@@ -489,6 +489,8 @@ fn rw_read_take(l: &Obj, me: Thread) -> bool {
 
 fn rw_write_take(l: &Obj, me: Thread) -> bool {
     if l.state.compare_exchange(0, RW_WRITER, SeqCst, SeqCst).is_err() {
+        #[cfg(test)]
+        rw_test_hook::fire();
         return false;
     }
     l.count.store(1, Relaxed);
@@ -557,4 +559,25 @@ pub(crate) fn rw_unwrite(l: &Obj, me: Thread) {
 /// IsWriteLockHeldByCurrentThread.
 pub(crate) fn rw_write_held(l: &Obj, me: Thread) -> bool {
     l.owner.load(SeqCst) == me
+}
+
+#[cfg(test)]
+pub(crate) mod rw_test_hook {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static ON_WRITE_TAKE_FAIL: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
+    }
+
+    pub(crate) fn set(f: Option<Box<dyn FnMut()>>) {
+        ON_WRITE_TAKE_FAIL.with(|slot| *slot.borrow_mut() = f);
+    }
+
+    pub(crate) fn fire() {
+        ON_WRITE_TAKE_FAIL.with(|slot| {
+            if let Some(f) = slot.borrow_mut().as_mut() {
+                f();
+            }
+        });
+    }
 }

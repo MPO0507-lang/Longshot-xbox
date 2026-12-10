@@ -714,6 +714,44 @@ fn rwlock_writer_that_waits_for_readers_never_turns_a_reader_away() {
     assert_eq!((o.owner.load(SeqCst), o.state.load(SeqCst), o.waiters.load(SeqCst)), (0, 0, 0));
 }
 
+/// Deterministic controlled interleaving for F1: pause a writer inside `rw_write_take` while a reader holds
+/// the lock, then run `TryAcquireReadLock` on another thread while the writer is paused at that exact point.
+#[test]
+fn rwlock_paused_writer_attempt_does_not_reject_concurrent_reader() {
+    let l = keys();
+    hos_sync_init(l, Kind::RwLock as u32);
+    assert_eq!(hos_sync_rw_read(l, 1, 0), 1);
+    let o = table::obj(l, Kind::RwLock);
+    let paused = Arc::new(Barrier::new(2));
+    let resume = Arc::new(Barrier::new(2));
+    let (p, r) = (paused.clone(), resume.clone());
+    let writer = thread::spawn(move || {
+        crate::prim::rw_test_hook::set(Some(Box::new(move || {
+            p.wait();
+            r.wait();
+        })));
+        let got = hos_sync_rw_write(l, 2, 1);
+        crate::prim::rw_test_hook::set(None);
+        got
+    });
+    // Wait until the writer is deterministically paused inside its failed rw_write_take attempt.
+    paused.wait();
+    assert_eq!(o.owner.load(SeqCst), 0, "writer must not publish speculative owner while reader holds lock");
+    assert_eq!(o.state.load(SeqCst), 1, "state must still reflect only the active reader");
+    assert_eq!(
+        hos_sync_rw_read(l, 9, 1),
+        1,
+        "concurrent TryAcquireReadLock must succeed while a writer attempt is paused"
+    );
+    assert_eq!(o.state.load(SeqCst), 2);
+    hos_sync_rw_unread(l);
+    // Resume the paused writer and verify it failed to acquire.
+    resume.wait();
+    assert_eq!(writer.join().unwrap(), 0);
+    hos_sync_rw_unread(l);
+    assert_eq!((o.owner.load(SeqCst), o.state.load(SeqCst), o.waiters.load(SeqCst)), (0, 0, 0));
+}
+
 /// Six readers and two writers: a writer is alone, readers are never beside one, and nobody is left asleep.
 #[test]
 fn rwlock_excludes_writers_among_eight_threads() {
