@@ -1,5 +1,6 @@
 import files from "longshot/files";
 import settings from "longshot/settings";
+import { formatRefused } from "../data/format.js";
 export const gameLook = () => settings.get("gameLook") === true;
 export const lookByGame = (m) => m.data.gameLook === true || gameLook();
 export function lookPieces(m) {
@@ -8,8 +9,9 @@ export function lookPieces(m) {
     if (!files.exists(path))
         return [];
     const doc = JSON.parse(files.textSync(path));
-    if (doc.format !== "flame.look-pieces/1")
-        throw new Error(`${path}: format ${doc.format}, not flame.look-pieces/1`);
+    const refused = formatRefused(doc.format, "look-pieces", 1);
+    if (refused)
+        throw new Error(`${path}: format ${doc.format}: ${refused}`);
     if (!Array.isArray(doc.pieces))
         throw new Error(`${path}: no pieces (export the map again)`);
     doc.pieces.forEach((p, k) => {

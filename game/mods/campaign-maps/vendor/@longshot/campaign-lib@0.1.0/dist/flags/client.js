@@ -3,7 +3,9 @@ import * as log from "longshot/log";
 import { event, load } from "longshot/mods";
 import { save } from "longshot/storage";
 import { MODS } from "../data/mods.js";
+import { there } from "../data/siblings.js";
 const LIB = MODS.flags;
+const here = there(LIB, "keeping the campaign's flags (each reads unset, none is set)");
 let lib = null;
 const flagsLib = () => (lib ??= load(LIB).catch(() => null));
 const all = async () => {
@@ -23,6 +25,8 @@ function fill(flags) {
 }
 let unanswered = false;
 function refill() {
+    if (!here)
+        return void fill({});
     const g = ++generation;
     ready = false;
     all().then((flags) => g === generation && fill(flags), () => {
@@ -53,6 +57,8 @@ event(`${LIB}:reset`).on(({ flags }) => {
 });
 try {
     save.loaded.on(() => {
+        if (!here)
+            return;
         generation++;
         ready = false;
     });
@@ -74,6 +80,17 @@ export function getFlag(name) {
     }
 }
 const NAME = /^:[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
+let saidRefused = false;
+function refused(name) {
+    if (!saidRefused) {
+        saidRefused = true;
+        log.info(`flags: "${name}" is not set, nor any flag after it: no flags mod (${LIB}) is in this game to keep it`);
+    }
+    return false;
+}
+export function flagsKept() {
+    return here;
+}
 export function setFlag(name, value) {
     if (!name.startsWith(":"))
         throw new Error(`${name}: the campaign writes its own flags only (":id")`);
@@ -81,6 +98,8 @@ export function setFlag(name, value) {
         throw new Error(`${name}: a campaign flag is ":", a letter, then letters, digits, "_", "-" and ".", at most 64`);
     if (!Number.isInteger(value) || value < -0x80000000 || value > 0x7fffffff)
         throw new Error(`${name}: ${value} is not a whole number of 32 bits`);
+    if (!here)
+        return refused(name);
     if (!ready || state().mode === "title")
         return false;
     if (copy[name] === value)

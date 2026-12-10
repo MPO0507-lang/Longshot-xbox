@@ -35,7 +35,7 @@
   },
   "properties": {
     "$schema": { "type": "string" },
-    "format": { "const": "flame.mapedit/1" },
+    "format": { "type": "string", "pattern": "^([a-z][a-z0-9]*(-[a-z0-9]+)*\\.)?mapedit/1$", "description": "The structure and its version, a prefix before it or not: \"mapedit/1\", the toolbox's \"flame.mapedit/1\", or the campaign's own prefix (its data/campaign/campaign.json)" },
     "id": { "type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$", "description": "Its folder's name." },
     "map": { "type": "string", "pattern": "^[A-Z][A-Za-z0-9]*(_[A-Za-z0-9]+)*$", "description": "The game map (KakarikoVillage_Child)." },
     "as": { "type": "string", "pattern": "^[A-Z][A-Za-z0-9]{0,31}$", "description": "A map of the campaign's own made of the game map's files, this its id (OldKakariko): the edit is applied to it, the game's map left as it is. Left out: the edit is the game map's." },
