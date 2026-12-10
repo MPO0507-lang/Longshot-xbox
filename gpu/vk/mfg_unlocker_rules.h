@@ -8,7 +8,11 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <string_view>
+#ifdef _WIN32
+#include <windows.h>   // (CompareStringOrdinal: same_folder)
+#endif
 
 namespace mkwvk::mfg_unlocker_rules {
 
@@ -35,17 +39,42 @@ inline bool is_product(std::wstring_view name) {
     return same_name(name, L"MFG Unlocker");
 }
 
-/// The folder of a path, a long path's \\?\ left out: what is before its last \ or /; empty for a bare name
-inline std::wstring_view folder_of(std::wstring_view path) {
-    if (path.substr(0, 4) == L"\\\\?\\") path.remove_prefix(4);
-    const std::size_t at = path.find_last_of(L"\\/");
-    return at == std::wstring_view::npos ? std::wstring_view{} : path.substr(0, at);
+/// A path in one spelling, for comparing folders: \ for /, a long path's \\?\ left out, and a network path's long form
+/// \\?\UNC\server\share written as \\server\share (GetModuleFileNameW keeps the spelling each file was loaded by)
+inline std::wstring plain_path(std::wstring_view path) {
+    std::wstring plain(path);
+    for (wchar_t& ch : plain)
+        if (ch == L'/') ch = L'\\';
+    if (plain.size() >= 8 && same_name(std::wstring_view(plain).substr(0, 8), L"\\\\?\\UNC\\"))
+        plain.erase(2, 6);   // (\\?\UNC\server: \\server)
+    else if (plain.compare(0, 4, L"\\\\?\\") == 0)
+        plain.erase(0, 4);
+    return plain;
 }
 
-/// Whether module's file is in program's own folder, as Windows compares names (either slash, any case)
+/// The folder of a path, in plain_path's spelling: what is before its last \; empty for a bare name
+inline std::wstring folder_of(std::wstring_view path) {
+    const std::wstring plain = plain_path(path);
+    const std::size_t at = plain.find_last_of(L'\\');
+    return at == std::wstring::npos ? std::wstring{} : plain.substr(0, at);
+}
+
+/// Two folders' names the same as Windows' file system compares them: on Windows ordinal, in any case by Windows' own
+/// table (a folder named with É and é too), as vk_progcache.cpp compares; elsewhere (the tests) the ASCII letters'
+inline bool same_folder(std::wstring_view a, std::wstring_view b) {
+#ifdef _WIN32
+    return a.size() <= 0x7fffffffu && b.size() <= 0x7fffffffu &&
+           CompareStringOrdinal(a.data(), int(a.size()), b.data(), int(b.size()), TRUE) == CSTR_EQUAL;
+#else
+    return same_name(a, b);
+#endif
+}
+
+/// Whether module's file is in program's own folder, as Windows compares names (either slash, any case, a long or a
+/// network path in either spelling)
 inline bool beside_program(std::wstring_view module, std::wstring_view program) {
-    const std::wstring_view folder = folder_of(module);
-    return !folder.empty() && same_name(folder, folder_of(program));
+    const std::wstring folder = folder_of(module);
+    return !folder.empty() && same_folder(folder, folder_of(program));
 }
 
 /// LsFrameStats.framegen_with for the frames shown: MFG Unlocker's only while DLSS FG makes them (or holds them, paused),

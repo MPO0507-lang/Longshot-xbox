@@ -40,6 +40,9 @@ def check_source():
     need("work.framegen_with = mfg_unlocker_rules::framegen_with(" in vk, "vk_stats.cpp fills framegen_with by the rules")
     loaded = vk[vk.index("static bool mfg_unlocker_loaded()"):]
     need(loaded.index("#else") > loaded.index("K32EnumProcessModules"), "the modules are read on Windows only")
+    need("dlss && mfg_unlocker_loaded()" in vk, "the DLLs are looked at only while DLSS FG makes the frames")
+    rules = read("gpu/vk/mfg_unlocker_rules.h")
+    need("CompareStringOrdinal(" in rules, "folders compare by Windows' own table on Windows")
     need("LOAD_LIBRARY_SEARCH_SYSTEM32" in loaded, "version.dll comes from System32 alone")
     need("LoadLibrary" not in loaded.replace('LoadLibraryExW(L"version.dll"', ""), "the renderer loads nothing else")
     schema = read("game/modapi/schema/types.toml")

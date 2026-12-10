@@ -337,11 +337,11 @@ void stats_tick() {
         work.game_fps = work.framegen ? game : shown;   // (the game's own against its cap, with frame generation too)
         const char* who = work.framegen ? framegen_maker_name() : nullptr;   // (DLSS FG, FSR 3.1 FG or Built-in FG, or DLSS FG paused)
         stats_put(work.framegen_by, sizeof work.framegen_by, who ? who : "");
-        // (MFG Unlocker: a line of its own under the frame generation line, only while DLSS FG makes the frames)
+        // (MFG Unlocker: a line of its own under the frame generation line, only while DLSS FG makes the frames; its
+        // DLLs are looked at only then, never for FSR 3.1 FG or the built-in one)
         const FgMaker maker = work.framegen ? framegen_maker() : FgMaker::None;
-        work.framegen_with = mfg_unlocker_rules::framegen_with(work.framegen != 0,
-                                                               maker == FgMaker::Dlss || maker == FgMaker::DlssPaused,
-                                                               work.framegen && mfg_unlocker_loaded());
+        const bool dlss = maker == FgMaker::Dlss || maker == FgMaker::DlssPaused;
+        work.framegen_with = mfg_unlocker_rules::framegen_with(work.framegen != 0, dlss, dlss && mfg_unlocker_loaded());
         changed = true;
     }
     if (now >= texts_next) {   // (the lines past the number: four times a second, each over the last half second)

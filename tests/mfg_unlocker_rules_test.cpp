@@ -1,5 +1,6 @@
 // (tests/test_mfg_unlocker.py) gpu/vk/mfg_unlocker_rules.h: how the renderer knows MFG Unlocker by its version resource
-// and its place beside the game's program, and when the FPS counter says the DLSS FG it shows runs with it
+// and its place beside the game's program, and when the FPS counter says the DLSS FG it shows runs with it. Built for
+// Windows too (tests/run_all.py with llvm-mingw), where the folders compare by Windows' own table
 #include "../gpu/vk/mfg_unlocker_rules.h"
 
 #include <cstdio>
@@ -29,6 +30,21 @@ int main() {
     CHECK(!beside_program(L"C:\\Games\\Longshot\\builds\\default2\\winmm.dll", program));
     CHECK(!beside_program(L"winmm.dll", program));
     CHECK(!beside_program(L"C:\\Games\\Longshot\\builds\\default\\winmm.dll", L"longshot-game.exe"));
+    // (a network path in either spelling, each way round: \\?\UNC\server\share is \\server\share)
+    const std::wstring_view shared = L"\\\\server\\share\\Longshot\\longshot-game.exe";
+    CHECK(beside_program(L"\\\\?\\UNC\\server\\share\\Longshot\\winmm.dll", shared));
+    CHECK(beside_program(L"\\\\?\\unc\\server\\share\\Longshot\\winmm.dll", shared));
+    CHECK(beside_program(L"\\\\server\\share\\Longshot\\winmm.dll", L"\\\\?\\UNC\\server\\share\\Longshot\\longshot-game.exe"));
+    CHECK(beside_program(L"//server/share/Longshot/winmm.dll", shared));
+    CHECK(!beside_program(L"\\\\?\\UNC\\server\\other\\Longshot\\winmm.dll", shared));
+    CHECK(!beside_program(L"\\\\?\\UNC\\server\\share\\Longshot\\winmm.dll", program));
+    CHECK(plain_path(L"\\\\?\\UNC\\server\\share\\a.dll") == L"\\\\server\\share\\a.dll");
+    CHECK(plain_path(L"\\\\?\\C:\\a.dll") == L"C:\\a.dll");
+#ifdef _WIN32
+    // (a folder named with a letter beyond ASCII, in either case: the same folder to Windows)
+    CHECK(beside_program(L"C:\\Jeux\\\u00c9t\u00c9\\winmm.dll", L"C:\\Jeux\\\u00e9t\u00e9\\longshot-game.exe"));
+    CHECK(!beside_program(L"C:\\Jeux\\\u00c9t\u00c9\\winmm.dll", L"C:\\Jeux\\Ete\\longshot-game.exe"));
+#endif
 
     // ---- what the FPS counter is told ----
     CHECK(framegen_with(true, true, true) == kMfgUnlocker);
