@@ -33,10 +33,11 @@ inline constexpr uint64_t kBudget = 8ull << 20;
 
 /// Why Skip Upscaler Wait cannot run on this device (nullptr: it can). uma: no mirrors, and RX_VK_SKIP_TAIL_UMA not off
 constexpr const char* off_reason(bool mirrors, bool uma, bool ub, bool draws_only) {
-    return !mirrors && !uma ? "no VRAM mirrors"
-           : !ub ? "a part's uniform updates are not written at its end (split_ub_flush)"
+    // (uma is false wherever ub or draws_only keeps it off, vk_memory.cpp memory_tail_uma: their reasons first)
+    return !ub ? "a part's uniform updates are not written at its end (split_ub_flush)"
            : draws_only ? "a part ends only before a plain draw here (split_before_draw)"
-                        : nullptr;
+           : !mirrors && !uma ? "no VRAM mirrors"
+                              : nullptr;
 }
 
 /// A binding of n bytes the GPU only reads, in a tail that has copied `copied` bytes so far: kWhys, a copy; else why it is

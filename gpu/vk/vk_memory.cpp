@@ -3054,9 +3054,13 @@ uint64_t memory_in_place_part() { return mem_in_place_part.load(); }
 // A copy lives in its recording's stream and is used in that recording only: the bind stamp is new at every part
 // (memory_begin_submission), and while the copies run nothing keyed on it keeps one (vk_draw.cpp: the read spans, the kept
 // vertex streams, the storage and uniform descriptors' memos), so a binding after the frame is given up is looked up again.
-// RX_VK_SKIP_TAIL_UMA=0: none of it, and Skip Upscaler Wait off with no mirrors, as before
+// RX_VK_SKIP_TAIL_UMA=0: none of it, and Skip Upscaler Wait off with no mirrors, as before. Nor where skip_tail_on's other
+// rules keep it off whatever the row says (a part's uniform updates not written at its end, a part's end only before a
+// plain draw: Intel's with no mirrors): no tail can begin there, so the GPU's writes are not kept for one either
 bool memory_tail_uma() {
-    static const bool on = !memory_mirrors_on() && env_on_or("RX_VK_SKIP_TAIL_UMA", 1);
+    // (dev.policy: set before the first pool, as mirror_on reads it; split_before_draw is vk_replay.cpp part_ends_before_draw)
+    static const bool on = !memory_mirrors_on() && dev.policy.split_ub_flush && !dev.policy.split_before_draw &&
+                           env_on_or("RX_VK_SKIP_TAIL_UMA", 1);
     return on;
 }
 std::atomic<bool> mem_tail_on{false};   // (between a frame's upscale and its present, while its copies hold: memory_tail_on)
@@ -6961,8 +6965,9 @@ BufferRef gpu_buffer_read(uint64_t gpu, uint64_t size) {
     const uint64_t part = rec_part();
     Copy& kept = copies[bind_slot(guest, size) & 63];
     if (size && kept.guest == guest && kept.size == size && kept.part == part) return kept.ref;
-    int why = size && gpu_pool_end(gpu) >= gpu + size ? skip_tail_uma::read_verdict(size, tail_bytes, tail_write_pending(guest, size))
-                                                      : skip_tail_uma::kOther;
+    // (the pool by the guest address: gpu_pool_end knows none for a virtual pool's, from 1 TB; stream_read takes either)
+    int why = size && gpu_pool_end(guest) >= guest + size ? skip_tail_uma::read_verdict(size, tail_bytes, tail_write_pending(guest, size))
+                                                          : skip_tail_uma::kOther;
     BufferRef copy{};
     if (why == skip_tail_uma::kWhys && !(copy = stream_read(gpu, size))) why = skip_tail_uma::kOther;
     if (why != skip_tail_uma::kWhys) {

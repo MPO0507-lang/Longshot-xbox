@@ -332,7 +332,7 @@ BufferRef stream_copy(const void* src, uint64_t n);   // vk_draw.cpp: bytes in t
 BufferRef gpu_buffer_read(uint64_t gpu, uint64_t size);
 BufferRef stream_read(uint64_t gpu, uint64_t n);   // vk_draw.cpp: guest memory as submitted, copied into the recording's stream
 /// (longshot, RX_VK_SKIP_TAIL_UMA: vk_memory.cpp) Skip Upscaler Wait with no VRAM mirrors. memory_tail_uma: the device has no
-/// mirrors and the switch is not off. memory_tail_begin: the part recorded now begins a frame's tail (its gameplay upscale);
+/// mirrors, skip_tail_on's other rules let it (split_ub_flush, no split_before_draw) and the switch is not off. memory_tail_begin: the part recorded now begins a frame's tail (its gameplay upscale);
 /// memory_tail_end: the frame's present, its tail over. memory_tail_on: between them, while the tail's reads are copies.
 /// memory_tail_in_place_part: the newest part of a tail that touched guest memory in place after all (skip_tail_wait: the
 /// whole frame waited for). memory_tail_global: a draw or dispatch whose program follows pointers through the guest page

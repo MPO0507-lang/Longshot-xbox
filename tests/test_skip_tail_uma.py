@@ -9,6 +9,10 @@ once what the device can.
 What is checked:
  - skip_tail_on: on with no mirrors where each part's uniform updates are written at its end and a part may end before a
    dispatch; off there with RX_VK_SKIP_TAIL_UMA=0 (off, false, no), as before the switch; with mirrors as before.
+ - where it is off with no mirrors (the switch, or a device whose parts' uniform updates are not written at their end or
+   whose parts end only before a plain draw) memory_tail_uma is false and the GPU's writes are not kept for a tail;
+ - a virtual pool's address (from 1 TB) is a copy too, its pool found by the guest address the host maps it to; one
+   mapped into no pool gives the frame up, one mapped for less than the range is not bound, as everywhere;
  - in a tail (from the part that begins at the upscale to the frame's present) a binding the GPU only reads is a copy in
    the recording's stream, holding the bytes as they were, is no read in place (memory_in_place_part stands), and the
    limiter's wait ends at the part before the upscale, once the frame's present is recorded;
@@ -21,7 +25,7 @@ What is checked:
    wait from the frame before;
  - the log line every 600th and 3000th tail names every reason;
  - the wiring, read from the source: where the tail begins and ends, what tells it of writes, programs and stops, and that
-   nothing keyed on the bind stamp keeps a copy.
+   nothing keyed on the bind stamp keeps a copy, nor gives a tail what a head bound where the stamp stands.
 Each MUST_FAIL variant breaks one of these in the source text and must make its case fail.
 
 python -I -B tests/test_skip_tail_uma.py [--cxx g++]
@@ -87,9 +91,19 @@ static std::vector<uint8_t> guest_mem(1u << 20), stream_mem;
 static bool stream_full = false;
 static int stream_reads = 0;
 uint64_t mem_rec_value = 0, mem_completed = 0;
+// (a virtual pool's addresses, from 1 TB: VIRT is mapped into the small pool, VIRT_OUT to guest memory no pool holds)
+static const uint64_t VIRT = (1ull << 40) + 0x5000, VIRT_AT = POOL_LO + 0x40000, VIRT_OUT = (1ull << 40) + 0x900000,
+                      VIRT_OUT_AT = 0x20000000ull, VIRT_N = 0x1000;
 static struct Host {
-    const uint8_t* gpu_ptr(uint64_t, uint64_t* avail) { *avail = 0; return nullptr; }
-    uint64_t gpu_guest(uint64_t gpu) { return gpu; }
+    const uint8_t* gpu_ptr(uint64_t gpu, uint64_t* avail) {   // (avail: how far the host maps it on in one piece)
+        const uint64_t lo = gpu >= VIRT && gpu < VIRT + VIRT_N ? VIRT : gpu >= VIRT_OUT && gpu < VIRT_OUT + VIRT_N ? VIRT_OUT : 0;
+        *avail = lo ? lo + VIRT_N - gpu : 0;
+        return lo ? guest_mem.data() : nullptr;
+    }
+    uint64_t gpu_guest(uint64_t gpu) {
+        return gpu < (1ull << 40) ? gpu : gpu >= VIRT && gpu < VIRT + VIRT_N ? VIRT_AT + (gpu - VIRT)
+               : gpu >= VIRT_OUT && gpu < VIRT_OUT + VIRT_N ? VIRT_OUT_AT + (gpu - VIRT_OUT) : 0;
+    }
 } host_one, *host = &host_one;
 static bool in_pool(uint64_t gpu, uint64_t n, VkBuffer* buf = nullptr, uint64_t* lo = nullptr) {
     const bool small = gpu >= POOL_LO && gpu + n <= POOL_HI, big = gpu >= BIG_LO && gpu + n <= BIG_HI;
@@ -98,9 +112,11 @@ static bool in_pool(uint64_t gpu, uint64_t n, VkBuffer* buf = nullptr, uint64_t*
     return small || big;
 }
 uint64_t gpu_pool_end(uint64_t gpu) { return gpu >= POOL_LO && gpu < POOL_HI ? POOL_HI : gpu >= BIG_LO && gpu < BIG_HI ? BIG_HI : 0; }
-// (vk_draw.cpp stream_read: guest memory as submitted, copied into the recording's stream)
+// (vk_draw.cpp stream_read: guest memory as submitted, copied into the recording's stream; memory_read_as_submitted takes a
+// virtual pool's address as the host maps it)
 BufferRef stream_read(uint64_t gpu, uint64_t n) {
     if (stream_full || !n) return {};
+    gpu = host->gpu_guest(gpu);
     const uint64_t at = (stream_mem.size() + 255) & ~255ull;
     stream_mem.resize(at + n);
     if (gpu >= POOL_LO && gpu + n <= POOL_HI) std::memcpy(&stream_mem[at], &guest_mem[gpu - POOL_LO], n);
@@ -118,6 +134,11 @@ namespace {
 // (gpu_buffer_bind and gpu_buffer as vk_memory.cpp has them for a pool with no mirror, their hooks as main() reads them
 // from the source: a written binding tells the tail, every binding of the pool itself is noted as a read in place)
 BufferRef gpu_buffer_bind(uint64_t gpu, uint64_t size, bool written) {
+    if (gpu >= (1ull << 40)) {
+        uint64_t avail = 0;
+        if (!host->gpu_ptr(gpu, &avail) || avail < size) return {};
+        gpu = host->gpu_guest(gpu);
+    }
     if (written) tail_gpu_write(gpu, size);
     VkBuffer buf = 0;
     uint64_t lo = 0;
@@ -357,6 +378,17 @@ static int run_uma() {
           "nor while the frame before's is not done on the GPU");
     mem_completed = next_value;
     CHECK(frame_wait([&] { after = gpu_buffer_read(X, 256); }) == 1 && after.buffer == STREAM, "done on the GPU: copies again (1)");
+    // a virtual pool's address: the pool is the one holding the guest address the host maps it to
+    mem_completed = next_value;
+    fill(VIRT_AT, 256, 0xDD);
+    CHECK(frame_wait([&] { after = gpu_buffer_read(VIRT, 256); }) == 1 && copy_is(after, 0xDD) && after.size == 256,
+          "a virtual pool's address (from 1 TB) in the tail: a copy of the bytes it is mapped to, the frame waited for up to its upscale (1)");
+    mem_completed = next_value;
+    CHECK(frame_wait([&] { after = gpu_buffer_read(VIRT_OUT, 64); }) == -1 && !after && why(skip_tail_uma::kOther) == 5,
+          "a virtual address mapped into no pool: not bound, the whole frame (-1), other");
+    mem_completed = next_value;
+    CHECK(frame_wait([&] { after = gpu_buffer_read(VIRT + VIRT_N - 64, 256); }) == 1 && !after && why(skip_tail_uma::kOther) == 5,
+          "one mapped for less than the range: not bound, as gpu_buffer_bind, and nothing read in place (1)");
     // the limiter's other rules, as with mirrors
     mem_completed = next_value;
     blocked_n = 1;
@@ -380,18 +412,17 @@ static int run_uma() {
     return fails;
 }
 
-static int run_off(bool mirrors_decide) {   // (no mirrors with the switch off, or a device that cannot)
+static int run_off() {   // (no mirrors with the switch off, or a device that cannot)
     CHECK(!skip_tail_on(), "Skip Upscaler Wait is off here");
-    CHECK(mirrors_decide || !memory_tail_uma(), "RX_VK_SKIP_TAIL_UMA off: no copies");
+    CHECK(!memory_tail_uma(), "RX_VK_SKIP_TAIL_UMA off, or a device whose other rules keep Skip Upscaler Wait off: no copies");
+    mem_rec_value = 5;
+    memory_tail_write_note(W, 256), (void)gpu_buffer_bind(U, 64, true);
+    CHECK(tail_writes.empty(), "and the GPU's writes are not kept for a tail that cannot begin");
     frame(5);
     const uint64_t part = upscale();
     CHECK(splits == 0 && part_no == part && !memory_tail_on(), "no part ended before the upscale, no tail begun");
-    if (!mirrors_decide) {
-        memory_tail_begin();
-        CHECK(!memory_tail_on(), "and none can begin");
-    } else {
-        memory_tail_end();
-    }
+    memory_tail_begin();
+    CHECK(!memory_tail_on(), "and none can begin");
     fill(X, 256, 0xAA);
     const BufferRef r = gpu_buffer_read(X, 256);
     CHECK(r.buffer == POOL && !stream_reads, "a read binding is the pool's, no copy");
@@ -420,7 +451,7 @@ static int run_mirrors() {   // (VRAM mirrors: as before the switch)
 int main(int argc, char** argv) {
     const std::string mode = argc > 1 ? argv[1] : "";
     skip_tail_note_upscale(7, 9);   // (the gameplay upscale's program: serial 7, code 9)
-    const int bad = mode == "uma" ? run_uma() : mode == "mirrors" ? run_mirrors() : run_off(mode == "cannot");
+    const int bad = mode == "uma" ? run_uma() : mode == "mirrors" ? run_mirrors() : run_off();
     printf("%s\n", bad ? "FAILED" : "all cases hold");
     return bad ? 1 : 0;
 }
@@ -435,6 +466,11 @@ RUNS = (("uma", "0", "1", "0", None), ("uma", "0", "1", "0", "1"),
 # (a broken variant: the text it breaks, what it becomes, and the case that must then fail)
 MUST_FAIL = (
     ("switch_ignored", 'env_on_or("RX_VK_SKIP_TAIL_UMA", 1)', "true", 2),
+    ("writes_kept_with_late_uniform_updates", "dev.policy.split_ub_flush && !dev.policy.split_before_draw &&",
+     "!dev.policy.split_before_draw &&", 6),
+    ("writes_kept_with_parts_ending_at_draws", "dev.policy.split_ub_flush && !dev.policy.split_before_draw &&",
+     "dev.policy.split_ub_flush &&", 7),
+    ("virtual_pool_asked_by_gpu_address", "gpu_pool_end(guest) >= guest + size", "gpu_pool_end(gpu) >= gpu + size", 0),
     ("global_mem_unnoted", "    tail_fall(stores ? skip_tail_uma::kGlobalStore : skip_tail_uma::kGlobalMem);\n", "", 0),
     ("read_span_in_tail", "    if (memory_tail_on()) [[unlikely]] return gpu_buffer_read(addr, size);\n", "", 0),
     ("written_unnoted", "    tail_fall(skip_tail_uma::kSsboWrite);\n", "", 0),
@@ -501,6 +537,14 @@ def wiring(replay, memory, draw):
     built = block(draw, "void build_descriptors(const NvnState& s, const Program& p) {")
     store = built.index("tex_desc_memo::ssbo_store(*sm_st, base, n, sm_stamp, b);")
     need("!memory_tail_on()" in built[store - 300:store], "the storage descriptors' memo keeps a tail's copy")
+    flat = squash(built)
+    need("!watch_prog() && !stats_frame_now() && !memory_tail_on()) ? tex_desc_memo_mode : 0;" in flat and
+         flat.index("const int sm_mode =") < flat.index("tex_desc_memo::ssbo_lookup("),
+         "the storage descriptors' memo is looked up in a tail: a head's entry, the pool's, where the bind stamp stands")
+    need("bd_ub_gen, memory_tail_on() ? ~lean_bind_stamp() : lean_bind_stamp(), bd_cap_view," in flat,
+         "a uniform descriptor built in a tail is kept under the bind stamp: its copy, or a head's where the stamp stands")
+    need("if (!memory_tail_on() && vertex_bind_reuse(vb_addr, vb_size, vb_stamp," in squash(drawn),
+         "a tail's draw reuses a vertex stream a head bound, the pool's, where the bind stamp stands")
     need("e.bind_stamp = memory_tail_on() ? ~cur_bind_stamp : cur_bind_stamp;" in
          block(draw, "void update_ubo_descriptors(const NvnState& s, const Program& p, std::vector<uint32_t>& dirty_writes) {"),
          "the uniform descriptors' skip keeps a tail's copy")

@@ -5804,15 +5804,17 @@ void build_descriptors(const NvnState& s, const Program& p) {
                 if (out.ubo_delta_safe && d.index + k >= 3 && d.index + k < 3 + 16) {
                     const nvn_p_bind_buf& u = s.ubo[ns][d.index + k - 3];
                     out.ubo_entries.push_back({write_idx, buf_idx, (uint8_t)ns, (uint8_t)(d.index + k), (uint8_t)si,
-                                               u.addr, u.size, bd_ub_gen, lean_bind_stamp(), bd_cap_view, bi});
+                                               u.addr, u.size, bd_ub_gen, memory_tail_on() ? ~lean_bind_stamp() : lean_bind_stamp(), bd_cap_view,
+                                               bi});   // (a tail's copy is not kept: update_ubo_descriptors)
                 }
                 if (slow_desc_timing()) slow_descriptor(t0, "uniform buffer", d.index + k, out.bufs.back().range);
             }
             w.pBufferInfo = &out.bufs[first];
             out.writes.push_back(w);
         }
+        // (RX_VK_SKIP_TAIL_UMA: in a tail no memo, read or kept; a head's entry is the pool's even where the bind stamp stands)
         const int sm_mode = (!info.storage_buffers_descriptors.empty() && tex_desc_memo_mode != 0 && !dump_on() &&
-                             !watch_prog() && !stats_frame_now())
+                             !watch_prog() && !stats_frame_now() && !memory_tail_on())
                                 ? tex_desc_memo_mode
                                 : 0;
         tex_desc_memo::State* sm_st = sm_mode != 0 ? &tex_desc_memo_tls() : nullptr;
@@ -12795,7 +12797,9 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             const uint64_t vb_addr = s.vbuf[b].address, vb_size = std::max<uint64_t>(s.vbuf[b].size, 1);
             const uint64_t vb_stamp = lean_bind_stamp();
             BufferRef r;
-            if (vertex_bind_reuse(vb_addr, vb_size, vb_stamp, kept_vb[b].addr, kept_vb[b].size, kept_vb[b].stamp, kept_vb[b].ok))
+            // (RX_VK_SKIP_TAIL_UMA: a head's stream, the pool's, is not a tail's, even where the bind stamp stands)
+            if (!memory_tail_on() &&
+                vertex_bind_reuse(vb_addr, vb_size, vb_stamp, kept_vb[b].addr, kept_vb[b].size, kept_vb[b].stamp, kept_vb[b].ok))
                 r = kept_vb[b].ref;
             else {
                 // (RX_VK_SKIP_TAIL_UMA: a frame's tail reads a copy, not kept; a stream with no size is bound to its buffer's end)
