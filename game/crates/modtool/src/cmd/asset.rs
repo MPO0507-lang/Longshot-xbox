@@ -182,25 +182,54 @@ impl Mod {
         self.patch_paths(rel).into_iter().next().unwrap_or_else(|| self.dir.join("romfs").join(&name))
     }
 
-    /// Every patch the mod has of `rel`, the one the game applies first: `romfs/`'s, then `romfslite/`'s, and in each
-    /// the spellings of the suffix last by name first (the loader's walk goes by name order and keeps a path's last).
+    /// Every patch the mod has of `rel`, the one the game applies first, found as the loader finds them: each file of
+    /// `romfs/`, then of `romfslite/`, whose path [`binpatch::target_of`] names a path of the same key as `rel` (any
+    /// case, the loader's [`content::layers::key`]); in each root, the last by path first (the loader's walk goes by
+    /// name order and keeps a path's last).
     fn patch_paths(&self, rel: &str) -> Vec<PathBuf> {
-        let name = format!("{rel}{}", binpatch::EXTENSION);
+        let want = content::layers::key(rel);
         let mut out = Vec::new();
         for top in ["romfs", "romfslite"] {
-            let at = self.dir.join(top).join(&name);
-            let leaf = at.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            let Some(Ok(rd)) = at.parent().map(std::fs::read_dir) else { continue };
-            let mut found: Vec<PathBuf> = rd
-                .flatten()
-                .filter(|e| e.file_name().to_string_lossy().eq_ignore_ascii_case(&leaf) && e.path().is_file())
-                .map(|e| e.path())
+            let root = self.dir.join(top);
+            let mut files = Vec::new();
+            if !root.is_dir() || walk(&root, "", &mut files).is_err() {
+                continue;
+            }
+            let mut found: Vec<String> = files
+                .into_iter()
+                .filter(|f| binpatch::target_of(f).is_some_and(|t| content::layers::key(t) == want))
                 .collect();
-            found.sort_by(|a, b| b.file_name().cmp(&a.file_name()));
-            out.extend(found);
+            found.sort_by(|a, b| b.as_bytes().cmp(a.as_bytes()));
+            out.extend(found.into_iter().map(|f| root.join(f)));
         }
         out
     }
+
+    /// `paths` removed, all or none: each moved aside first (a name the loader takes for no patch), moved back when
+    /// one cannot be, and the moved ones then deleted. A file moved aside that cannot be deleted is left under its
+    /// aside name, which serves nothing.
+    fn remove_all(&self, paths: &[PathBuf]) -> Result<()> {
+        let mut aside: Vec<(PathBuf, PathBuf)> = Vec::new();
+        for p in paths {
+            let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let to = p.with_file_name(format!(".{name}.{}.removed", std::process::id()));
+            if let Err(e) = std::fs::rename(p, &to) {
+                for (from, at) in aside.iter().rev() {
+                    let _ = std::fs::rename(at, from);
+                }
+                return Err(Error::Failed(format!(
+                    "{}: cannot be removed ({e}): no patch of it was removed",
+                    shown(&self.dir, p)
+                )));
+            }
+            aside.push((p.clone(), to));
+        }
+        for (_, at) in &aside {
+            let _ = std::fs::remove_file(at);
+        }
+        Ok(())
+    }
+
     /// The mod's whole copy of `rel`, as the game serves it: `romfs/`'s over `romfslite/`'s. `romfs/<rel>` when it
     /// has none.
     fn whole_path(&self, rel: &str) -> PathBuf {
@@ -223,20 +252,30 @@ impl Mod {
     /// No ignore rule keeps out a file git already tracks: where git is installed and the mod is in a work tree, a
     /// tracked file under the folder is refused too (`git ls-files`), before any copy. Without git, nothing tracks.
     fn ignore_extracted(&self) -> Result<()> {
-        let tracked =
-            std::process::Command::new("git").args(["ls-files", "-z", "--", EXTRACTED]).current_dir(&self.dir).output();
-        // (only no git, or no work tree, is nothing to check: git failing otherwise, a damaged index say, is refused)
-        let o = match tracked {
+        // (whether the mod is in a work tree by git's exit status alone, never its words, which are translated; no git,
+        // or no work tree, is nothing to check. In one, git failing to list, a damaged index say, is refused)
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(&self.dir)
+                .env("LC_ALL", "C")
+                .env_remove("LANGUAGE")
+                .output()
+        };
+        let o = match git(&["rev-parse", "--is-inside-work-tree"]) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => return Err(Error::Failed(format!("git ls-files cannot run ({e}): {EXTRACTED}/ is not written"))),
-            Ok(o) if !o.status.success() && String::from_utf8_lossy(&o.stderr).contains("not a git repository") => None,
-            Ok(o) if !o.status.success() => {
-                return Err(Error::Failed(format!(
-                    "git ls-files failed, so whether git tracks {EXTRACTED}/ is not known: {}",
-                    String::from_utf8_lossy(&o.stderr).trim()
-                )));
-            }
-            Ok(o) => Some(o),
+            Err(e) => return Err(Error::Failed(format!("git cannot run ({e}): {EXTRACTED}/ is not written"))),
+            Ok(o) if !o.status.success() || o.stdout.trim_ascii() != b"true" => None,
+            Ok(_) => match git(&["ls-files", "-z", "--", EXTRACTED]) {
+                Ok(o) if o.status.success() => Some(o),
+                Ok(o) => {
+                    return Err(Error::Failed(format!(
+                        "git ls-files failed, so whether git tracks {EXTRACTED}/ is not known: {}",
+                        String::from_utf8_lossy(&o.stderr).trim()
+                    )));
+                }
+                Err(e) => return Err(Error::Failed(format!("git cannot run ({e}): {EXTRACTED}/ is not written"))),
+            },
         };
         if let Some(o) = o
             && let Some(first) = o.stdout.split(|&c| c == 0).find(|n| !n.is_empty())
@@ -365,9 +404,7 @@ impl Mod {
             // applied in its place)
             let all = self.patch_paths(&rel);
             if !all.is_empty() {
-                for p in &all {
-                    std::fs::remove_file(p).map_err(|e| Error::io(p, e))?;
-                }
+                self.remove_all(&all)?;
                 let names: Vec<String> = all.iter().map(|p| shown(&self.dir, p)).collect();
                 return Ok(json!({"path": shown_patch, "action": "removed", "removed": names,
                     "note": format!("the file is the game's again; removed {}", names.join(", "))}));
@@ -738,12 +775,25 @@ mod tests {
         e[0] = b'Q';
         let p = content::binpatch::make(&table(), &e).unwrap();
         v.write("mod/romfs/Data/Table.bin.zs.lspatch", &p);
-        v.write("mod/romfslite/Data/Table.bin.zs.lspatch", &p);
+        v.write("mod/romfslite/data/TABLE.bin.zs.LsPatch", &p);
         v.write("mod/extracted-assets/Data/Table.bin", table());
+        // (all or none: a patch that cannot be removed leaves every one in place)
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let lite = m.join("romfslite/data");
+            std::fs::set_permissions(&lite, std::fs::Permissions::from_mode(0o555)).unwrap();
+            let (r, _) = b.run(&["asset", "diff", "--mod", &md]);
+            std::fs::set_permissions(&lite, std::fs::Permissions::from_mode(0o755)).unwrap();
+            if r.is_err() {
+                assert!(m.join("romfs/Data/Table.bin.zs.lspatch").exists(), "moved back");
+                assert!(m.join("romfslite/data/TABLE.bin.zs.LsPatch").exists());
+            }
+        }
         let (r, text) = b.run(&["asset", "diff", "--mod", &md]);
-        assert!(r.is_ok() && text.contains("romfslite/Data/Table.bin.zs.lspatch"), "{text}");
+        assert!(r.is_ok() && text.contains("romfslite/data/TABLE.bin.zs.LsPatch"), "{text}");
         assert!(!m.join("romfs/Data/Table.bin.zs.lspatch").exists());
-        assert!(!m.join("romfslite/Data/Table.bin.zs.lspatch").exists(), "never served in its place");
+        assert!(!m.join("romfslite/data/TABLE.bin.zs.LsPatch").exists(), "the loader's match, any case: removed too");
         // (a work tree whose index git cannot read: refused, not taken as nothing tracked)
         let git = |args: &[&str]| std::process::Command::new("git").args(args).current_dir(&m).output();
         if git(&["init", "-q"]).is_ok_and(|o| o.status.success()) {
