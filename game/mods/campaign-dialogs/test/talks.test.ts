@@ -29,7 +29,7 @@ export default inCampaign({
     const decls = (game.content?.plan as { decls: { kind: string; def: { target?: string } }[] }).decls;
     assert.ok(decls.some((d) => d.kind === "patch" && /_Talk_smith\.bfevfl\.zs$/.test(d.def.target ?? "")), "the smith's talk");
     assert.ok(decls.some((d) => d.kind === "messages"), "its message file");
-    assert.ok(game.logs.some((l) => /^Mapmaking toolbox: Dialogs: \d+ dialogs read; \d+ NPCs' talks made$/.test(l.text)), "its content's line");
+    assert.ok(game.logs.some((l) => /^dialogs: \d+ dialogs read; \d+ NPCs' talks made$/.test(l.text)), "its content's line");
   },
   "a talk's rupees are given as the fewest of the game's rupees, each in its item-get scene": (_game: FakeGame, assert) => {
     const B = "Obj_Rupee_Blue";

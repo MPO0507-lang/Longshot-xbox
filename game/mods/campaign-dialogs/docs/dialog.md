@@ -176,10 +176,12 @@ then the done flag, or to the `declined` / `short` lines and the dialog's off fl
 
 ## In a campaign of your own
 
-- **What it needs beside it**: the NPCs mod (who speaks, where it stands), the quests mod (a trigger's `step` and
-  `waiting`, the quest log), the items mod (`has`, `lacks`, `wearing`, `shown`, gifts), the shops mod (a keeper's
-  sale), the minigames mod (a host's round, `won`), the flags mod (`flags`, `unset`, `uses`, `does`), the maps and
-  pickups mods (the NPCs' reader reads them), as its `mod.toml` names them.
+- **What it works with**, each optional: the NPCs mod (who speaks, where it stands: without it there is no talk at
+  all), the quests mod (a trigger's `step` and `waiting`, the quest log), the items mod (`has`, `lacks`, `wearing`,
+  `shown` and gifts of the campaign's own items; the game's own need none), the shops mod (a keeper's sale), the
+  minigames mod (a host's round, `won`), the flags mod (`flags`, `unset`, `uses`, `does`), the maps mod (talks in the
+  campaign's maps). A dialog that names what a missing one gives is refused by name; the mod's README has the table
+  ("Works alone / with").
 - **Every mistake the data can say is refused when it is read**, naming the file and the field: an NPC, a step, an
   action or a tier that is not there, a dialog out of its NPC's folder, a keeper or a host with no dialog. Animations
   and faces are names of the player's own game, not checked: a wrong one shows nothing.

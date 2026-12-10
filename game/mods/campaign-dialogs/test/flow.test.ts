@@ -38,6 +38,10 @@ export default {
     game.fakeMod("system/campaign-minigames", { exports: {} });
     // (and its quest's step is done with an NPC, which asks for the NPCs mod)
     game.fakeMod("system/campaign-npcs", { exports: {} });
+    // (and its dialog does a quest's step and names items, which ask for the quests and items mods)
+    game.fakeMod("system/campaign-quests", { exports: {} });
+    game.fakeMod("system/campaign-items", { exports: {} });
+    game.fakeMod("system/campaign-shops", { exports: {} });
     game.addMod("test/fixture");
     await game.start();
     assert.equal(game.content?.error ?? null, null);

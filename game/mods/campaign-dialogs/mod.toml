@@ -5,9 +5,10 @@
 # ops: src/flow.ts; the NPCs submod's copies talk through the rows it names, `talkRow`), its entry picks the trigger to
 # say while Link stands by the NPC, plays its lines' sounds and faces (src/talk.ts) and does what a talk does once it
 # closed (the quests' steps, through the quests' shared runtime; gifts; flags; a minigame's round), and its debug page
-# "Mapmaking toolbox: Dialogs" (src/debug.tsx). Shared: the dialog reader and its triggers' pick (game/campaign-lib/src/dialogs/dialog.ts)
+# "Dialogs" (src/debug.tsx). Shared: the dialog reader and its triggers' pick (game/campaign-lib/src/dialogs/dialog.ts)
 # and the catalog checking each dialog against the NPCs and the quests' steps (game/campaign-lib/src/dialogs/catalog.ts). Why each
-# permission: the campaign's REVISIT.md.
+# permission: the campaign's REVISIT.md. Its siblings (flags, items, maps, minigames, npcs, quests, shops) are optional:
+# README.md, "Works alone / with".
 id = "system/campaign-dialogs"
 name = "Mapmaking toolbox: Dialogs"
 version = "0.1.0"
@@ -20,7 +21,7 @@ anchor = "data"
 content = "src/content.ts"
 entry = "src/main.tsx"
 permissions = ["actors.animate", "actors.read", "audio", "content.add", "content.patch", "items.grant", "items.read", "state.read", "state.write", "storage", "ui.settings", "ui.window"]
-dependencies = ["system/campaign-flags >= 0.1.0", "system/campaign-items >= 0.1.0", "system/campaign-maps >= 0.1.0", "system/campaign-minigames >= 0.1.0", "system/campaign-npcs >= 0.1.0", "system/campaign-pickups >= 0.1.0", "system/campaign-quests >= 0.1.0", "system/campaign-shops >= 0.1.0"]
+dependencies = ["? system/campaign-flags >= 0.1.0", "? system/campaign-items >= 0.1.0", "? system/campaign-maps >= 0.1.0", "? system/campaign-minigames >= 0.1.0", "? system/campaign-npcs >= 0.1.0", "? system/campaign-quests >= 0.1.0", "? system/campaign-shops >= 0.1.0"]
 multiplayer = "all"
 system = { enabled = "with-mods", required = false }
 

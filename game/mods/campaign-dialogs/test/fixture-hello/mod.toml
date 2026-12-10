@@ -1,0 +1,16 @@
+# A campaign of the tests' (test/siblings.test.ts): one NPC of a map of the game's own and its dialog of one line: it asks for the NPCs mod alone.
+id = "test/fixture-hello"
+name = "Fixture: a villager's hello"
+version = "0.1.0"
+api = "0.1"
+runtime = "js"
+entry = "src/main.js"
+saves = "separate"
+multiplayer = "all"
+dependencies = ["system/campaign-dialogs >= 0.1.0"]
+
+[campaign]
+title = "Fixture: a villager's hello"
+
+[game]
+builds = ["*"]

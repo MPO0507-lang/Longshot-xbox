@@ -1,0 +1,7 @@
+{
+  "format": "dialog/2",
+  "x-fixture": "Made up for the tests: one line, said always. It names no quest, no item, no minigame.",
+  "id": "keeper",
+  "npc": "keeper",
+  "triggers": [{ "id": "hello", "inquiries": ["Hello."] }]
+}

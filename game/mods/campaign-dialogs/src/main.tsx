@@ -1,18 +1,21 @@
 // The dialogs' runtime: talking to the NPCs of the campaign's maps is the game's own talk (talk.ts: the trigger to say
 // picked while Link stands by one, its lines' sounds and faces); what a talk does once its last line closed (the
 // quests' steps it said, through the quests' shared runtime; a trigger's count, gifts and flags; a round of its NPC's
-// minigame after a yes), and the debug page "Mapmaking toolbox: Dialogs" (debug.tsx: Talk to each NPC).
+// minigame after a yes), and the debug page "Dialogs" (debug.tsx: Talk to each NPC).
 
 import { has } from "longshot";
 import { list as actorList } from "longshot/actors";
 import { state as gameState, playEvent } from "longshot/game";
 import * as log from "longshot/log";
-import { event, load, registry } from "longshot/mods";
+import { event, registry } from "longshot/mods";
 import player from "longshot/player";
 import { Scroll, Window, mount, useState } from "longshot/ui";
 
 import { nextFrame } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/frames.js";
 import { loadData } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/load.js";
+import { MODS } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/mods.js";
+import { reach } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/reach.js";
+import { inGame } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/siblings.js";
 import { anchoredAtData, dataDir } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/read.js";
 import { getFlag, setFlag } from "../vendor/@longshot/campaign-lib@0.1.0/dist/flags/client.js";
 import { useMapsLaid } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/laid.js";
@@ -39,24 +42,27 @@ anchoredAtData();
 // callback may run)
 const read = await loadData([dataDir(ITEMS), dataDir(SHOPS), dataDir(MINIGAMES), dataDir(NPCS), dataDir(QUESTS), dataDir(SEEKS)]);
 await nextFrame();
-const items = readItems(read);
+// (each catalog read when its mod is in the game: the content module said what is off without it)
+const items = inGame(MODS.items) ? readItems(read) : [];
 // (where each NPC stands is in the maps as the maps submod laid them: set as this mod's places; asked once the maps
 // submod has started too, after a frame of this one's)
-const mapsLaid = useMapsLaid().then(
-  (l) => void (l ?? log.warn("dialogs: the maps submod laid no map")),
-  (e: unknown) => log.warn(`dialogs: the maps not read: ${String(e)}`),
-);
+const mapsLaid = inGame(MODS.maps)
+  ? useMapsLaid("a talk in a map of the campaign's").then(
+      (l) => void (l ?? log.warn("dialogs: the maps submod laid no map")),
+      (e: unknown) => log.warn(`dialogs: the maps not read: ${String(e)}`),
+    )
+  : Promise.resolve();
 await nextFrame();
-const shops = readShops(items, read);
+const shops = inGame(MODS.shops) ? readShops(items, read) : [];
 await nextFrame();
-const minigames = readMinigames(items, read);
-const seeks = readSeeks(read);
+const minigames = inGame(MODS.minigames) ? readMinigames(items, read) : [];
+const seeks = inGame(MODS.minigames) ? readSeeks(read) : [];
 await nextFrame();
-const npcs: Npc[] = await readNpcsSpread({ shops, minigames, seeks }, read, nextFrame);
+const npcs: Npc[] = inGame(MODS.npcs) ? await readNpcsSpread({ shops, minigames, seeks }, read, nextFrame) : [];
 checkSeeks(seeks, npcs);
 readFlagsWith((id) => getFlag(`:${id}`) !== 0);
 await nextFrame();
-const quests = readQuests({ items, npcs }, read);
+const quests = inGame(MODS.quests) ? readQuests({ items, npcs }, read) : [];
 await nextFrame();
 const dialogs = await readDialogsSpread({ npcs, quests, items }, read, nextFrame);
 await nextFrame();
@@ -135,8 +141,8 @@ function after(npc: Npc, said: readonly Trigger[], paid = false): void {
     // (its host throws the targets out, when the minigame says so: the key of the host's actor where Link is, the
     // NPCs submod's copies)
     const host = presentNow(npcs).find((x) => x.npc.id === g.host)?.key ?? null;
-    void load(MINIGAMES_MOD)
-      .then((lib) => (lib as MinigamesLib | null)?.startRound(g.id, host) ?? `${MINIGAMES_MOD} is not running`)
+    void reach<MinigamesLib>(MINIGAMES_MOD, "a round started from a talk")
+      .then((lib) => lib?.startRound(g.id, host) ?? `${MINIGAMES_MOD} is not running`)
       .then(
         (why) => {
           if (why) log.warn(`${g.id}: ${why}`);
@@ -191,7 +197,8 @@ function tellerOf(minigame: string, n: number): { npc: Npc; t: Trigger } | null 
 // prize on only to a prize told here (its registry "tellers"); its talk is played with the host as the starter
 // (`game.playEvent`). Not played (a game without it, the host not there, the game not taking it), the prize stays
 // owed: the same trigger is said the next time Link talks to the host.)
-try {
+// (no minigames mod in the game: no round, no prize to tell)
+if (inGame(MINIGAMES_MOD)) try {
   const tellers = registry<PrizeTeller>(`${MINIGAMES_MOD}:tellers`);
   for (const d of dialogs) for (const t of d.triggers) if (t.when.won !== undefined && t.when.prize !== undefined) tellers.add({ minigame: t.when.won, prize: t.when.prize });
 } catch (e) {
@@ -238,7 +245,7 @@ async function callOver(minigame: string, n: number): Promise<void> {
 function Debug() {
   const [open, setOpen] = useState(false);
   return (
-    <Window title="Mapmaking toolbox: Dialogs" onOpen={() => setOpen(true)} onClose={() => setOpen(false)}>
+    <Window title="Dialogs" onOpen={() => setOpen(true)} onClose={() => setOpen(false)}>
       {open ? <Scroll><TalksPage npcs={npcs} talk={talk} show={showTo} shown={shownTo} /></Scroll> : null}
     </Window>
   );

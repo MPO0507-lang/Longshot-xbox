@@ -2,7 +2,7 @@
 
 A Mapmaking toolbox mod (`game/mods/campaign-dialogs`): what the campaign's NPCs say, through the game's own talk (its
 Talk prompt, A, its message box). It makes each NPC's talk (its content module), runs the talks (its entry) and has its
-own debug page, "Mapmaking toolbox: Dialogs" (each NPC where it is now, Talk). Anchored at the campaign's `data/`
+own debug page, "Dialogs" (each NPC where it is now, Talk). Anchored at the campaign's `data/`
 (`anchor = "data"`): the dialogs are each NPC's `data/npcs/<npc>/dialog.json`, so another campaign can carry it over
 its own NPCs' dialogs.
 
@@ -27,7 +27,27 @@ Other mods import only `game/campaign-lib/src/dialogs/` (`@longshot/campaign-lib
 dialogs for its Flags page, the NPCs submod names its copies' talk by this submod's word (`TALKS_MOD`, `talkRow`).
 The talks' flags are this submod's (`system/campaign-dialogs:Say0`, `Line0n0`, `Done0`, ...).
 
-**Tests.** `Longshot.exe mod test game/mods/campaign-dialogs` runs them. Beside the campaign (`test/campaign.ts`; skipped where the
+## Works alone / with
+
+Every sibling is optional (`"? <id> >= 0.1.0"` in `mod.toml`): the mod starts without any of them, and only what
+reaches a missing one is off, said once in its log (`<sibling> is not here: <feature> is off`). A dialog that ASKS
+for a missing sibling is refused by name as the game starts, never read with the trigger dropped.
+
+| Sibling | What it adds | Without it | Refused without it |
+|---|---|---|---|
+| none (truly alone) | The mod starts, reads no dialog and makes no talk: a dialog is an NPC's of the campaign's, so it has no one to be said by (a talk of one of the game's own characters is "Not yet") | - | - |
+| **npcs** | The talks: each NPC's dialog made its talk in the game, picked and said while Link stands by it | No talk; the NPCs are not read | Every dialog (`<file> at npc: asks for the dialog of the NPC "<id>" ...: the npcs mod (<id>) is not in this game`) |
+| **flags** | A trigger's `when.flags`, its count (`uses`: first words said once), what it sets and clears, a prize owed | Every campaign flag reads unset: first words are said again each time, nothing a talk sets is kept | - |
+| **quests** | A quest's step done in a talk (`when.step`), words while one waits (`when.waiting`) | No step is done in a talk; the quests are not read | A trigger with `when.step` or `when.waiting` |
+| **minigames** | A round started at the yes of a host's question; a win's prize told in its host's talk (`when.won`) | No round started, no prize told | A trigger with `when.won` (and, in the NPCs' data, an NPC whose `talk` names a minigame) |
+| **shops** | A keeper's sale in its talk | No sale | (in the NPCs' data) an NPC whose `talk` names a shop |
+| **items** | Gifts and conditions on the campaign's own items (a tier by its id): `does.gives`, `when.has`, `lacks`, `wearing`, `shown` | The game's own items only: a talk gives `Item_Heart`, asks for `Item_Bottle`, sees a mask of the game's worn | A trigger that names a tier (a lower-case id) in any of those |
+| **maps** | Talks in the campaign's own maps (where the maps mod laid each map) | Talks in the game's own maps | (in the NPCs' data) an NPC with a place in a map of the campaign's |
+
+The pickups mod is no longer a dependency: the mod never called it.
+
+**Tests.** `Longshot.exe mod test game/mods/campaign-dialogs` runs them. Each sibling absent and truly alone:
+`test/siblings.test.ts` (`test/fixture-hello`, `test/fixture-none`). Beside the campaign (`test/campaign.ts`; skipped where the
 mod is alone): `test/talks.test.ts`, its debug page's Talk, its talks made and a talk's rupees. With no campaign:
 `test/alone.test.ts`; `test/talk.test.ts`, the talks' runtime over a dialog of the test's own (the trigger picked, the
 one the game says held to its end, a talk left open); `test/checks.test.ts`, what the reader and the catalog refuse.

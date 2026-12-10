@@ -5,7 +5,7 @@
       "name": "@longshot/campaign-lib",
       "version": "0.1.0",
       "license": "GPL-3.0-or-later",
-      "sha256": "e3c2f3c897537dd69a71ed38bf88c4fc3399b4711ecc504081a40c4c7078dca9",
+      "sha256": "bfca4f9b20739eec439516d8525127602589b447cf95a71681b3e6aa48000e62",
       "files": [
         "dist/data/files.d.ts",
         "dist/data/files.js",
@@ -92,7 +92,10 @@
   "imports": {
     "@longshot/campaign-lib/data/frames": "vendor/@longshot/campaign-lib@0.1.0/dist/data/frames.js",
     "@longshot/campaign-lib/data/load": "vendor/@longshot/campaign-lib@0.1.0/dist/data/load.js",
+    "@longshot/campaign-lib/data/mods": "vendor/@longshot/campaign-lib@0.1.0/dist/data/mods.js",
+    "@longshot/campaign-lib/data/reach": "vendor/@longshot/campaign-lib@0.1.0/dist/data/reach.js",
     "@longshot/campaign-lib/data/read": "vendor/@longshot/campaign-lib@0.1.0/dist/data/read.js",
+    "@longshot/campaign-lib/data/siblings": "vendor/@longshot/campaign-lib@0.1.0/dist/data/siblings.js",
     "@longshot/campaign-lib/dialogs/catalog": "vendor/@longshot/campaign-lib@0.1.0/dist/dialogs/catalog.js",
     "@longshot/campaign-lib/dialogs/dialog": "vendor/@longshot/campaign-lib@0.1.0/dist/dialogs/dialog.js",
     "@longshot/campaign-lib/flags/client": "vendor/@longshot/campaign-lib@0.1.0/dist/flags/client.js",

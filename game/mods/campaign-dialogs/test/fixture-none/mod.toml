@@ -1,0 +1,16 @@
+# A campaign of the tests' (test/siblings.test.ts): a campaign with no NPC and no dialog: the mod has nothing to read, and asks for no other mod.
+id = "test/fixture-none"
+name = "Fixture: no talk at all"
+version = "0.1.0"
+api = "0.1"
+runtime = "js"
+entry = "src/main.js"
+saves = "separate"
+multiplayer = "all"
+dependencies = ["system/campaign-dialogs >= 0.1.0"]
+
+[campaign]
+title = "Fixture: no talk at all"
+
+[game]
+builds = ["*"]

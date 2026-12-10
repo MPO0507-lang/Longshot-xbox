@@ -5,6 +5,8 @@
 
 import * as log from "longshot/log";
 
+import { MODS } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/mods.js";
+import { inGame, there } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/siblings.js";
 import { anchoredAtData } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/read.js";
 import { readItems, tierGameName } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/catalog.js";
 import { readMinigames } from "../vendor/@longshot/campaign-lib@0.1.0/dist/minigames/catalog.js";
@@ -17,13 +19,15 @@ import { readDialogs } from "../vendor/@longshot/campaign-lib@0.1.0/dist/dialogs
 import { type LogStep, declareDialogs } from "./declare.ts";
 
 anchoredAtData();
-const items = readItems();
+// (each sibling is optional: what is off without it is said once here, its data is not read, and a dialog or an NPC
+// that asks for it is refused by name as it is read)
+const items = there(MODS.items, "a talk that gives, or asks for, an item of the campaign's") ? readItems() : [];
 // (the items are made by the items submod: their game names, as it makes them)
 const made: { readonly [tier: string]: string } = Object.fromEntries(items.flatMap((it) => it.tiers.map((t) => [t.id, tierGameName(it, t)] as const)));
-const shops = readShops(items);
-const minigames = readMinigames(items);
-const npcs = readNpcs({ shops, minigames, seeks: readSeeks() });
-const quests = readQuests({ items, npcs });
+const shops = there(MODS.shops, "a keeper's sale in its talk") ? readShops(items) : [];
+const minigames = there(MODS.minigames, "a round started from a talk, a prize told in one") ? readMinigames(items) : [];
+const npcs = there(MODS.npcs, "the talks (each is an NPC's of the campaign's)") ? readNpcs({ shops, minigames, seeks: inGame(MODS.minigames) ? readSeeks() : [] }) : [];
+const quests = there(MODS.quests, "a quest's step done in a talk") ? readQuests({ items, npcs }) : [];
 const dialogs = readDialogs({ npcs, quests, items });
 // (a question's yes checks Link has the fee of its NPC's minigame)
 const fees = Object.fromEntries(npcs.flatMap((n) => {
@@ -48,4 +52,4 @@ for (const d of dialogs) {
   }
 }
 const talks = declareDialogs(dialogs, fees, (step) => logSteps.get(step), sales, (item) => made[item] ?? item, prizes);
-log.info(`Mapmaking toolbox: Dialogs: ${dialogs.length} dialogs read; ${Object.keys(talks).length} NPCs' talks made`);
+log.info(`dialogs: ${dialogs.length} dialogs read; ${Object.keys(talks).length} NPCs' talks made`);

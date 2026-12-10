@@ -5,6 +5,7 @@
 import type { FakeGame, Tests } from "longshot/testing";
 
 import { type Json, anchoredAtData } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/read.js";
+import { assumeSiblings } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/siblings.js";
 import { readDialogs } from "../vendor/@longshot/campaign-lib@0.1.0/dist/dialogs/catalog.js";
 import { readDialogFile } from "../vendor/@longshot/campaign-lib@0.1.0/dist/dialogs/dialog.js";
 import { readNpcFile } from "../vendor/@longshot/campaign-lib@0.1.0/dist/npcs/npc.js";
@@ -21,6 +22,8 @@ function read(dialog: { [k: string]: unknown } | readonly unknown[], npc = diver
   const whole = Array.isArray(dialog) ? { format: "flame.dialog/2", id: "diver", npc: "diver", triggers: dialog } : dialog;
   // (as the dialogs submod reads: anchored at the campaign's data folder)
   anchoredAtData();
+  // (read with no game started: the mods a dialog asks for (the NPCs, quests, items, minigames) are taken as there)
+  assumeSiblings("all");
   return readDialogs({ npcs: [npc], quests: QUESTS, ...(items ? { items } : {}) }, () => JSON.stringify(whole), () => true, () => [FILE]);
 }
 
@@ -60,6 +63,7 @@ export default {
     assert.throws(() => read([{ ...STEP, ask: { yes: "Yes", no: "No" } }, HELLO], diver({ minigame: "ember-pool-dive" })), /one of its triggers asks/);
     // (a keeper with no dialog at all: another NPC's file is the fixture's only one)
     const keeper = readNpcFile("npcs/keeper/npc.json", { format: "flame.npc/2", id: "keeper", name: "Keeper", look: "Npc_Test", age: "child", day: [{ map: "TestDomain", go: [0, 0, 0] }], talk: { shop: "goron-stall" } } as unknown as Json);
+    assumeSiblings("all");
     assert.throws(() => readDialogs({ npcs: [diver(), keeper], quests: QUESTS }, () => JSON.stringify({ format: "flame.dialog/2", id: "diver", npc: "diver", triggers: [STEP, HELLO] }), () => true, () => [FILE]), /keeper\/dialog\.json: keeper sells "goron-stall" in its talk.*has no dialog/);
   },
   "hours: midnight is 0:00 or 24:00, nothing past it; from midnight to midnight the wrong way round is refused": (_game: FakeGame, assert) => {
