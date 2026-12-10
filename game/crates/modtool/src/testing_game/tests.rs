@@ -2701,3 +2701,256 @@ update.on(() => {
     let r = run_dir(&s, None);
     assert_eq!(status_of(&r, "asked, then sent").status, Status::Passed, "{r:#?}");
 }
+
+/// System mods written beside this test's program (`system_mods/<name>`), where the fake game finds a build's own:
+/// each its name, its manifest (JSON, without its `id` and `system`) and its files. Taken away when dropped.
+struct BuildsOwn(Vec<PathBuf>);
+
+impl BuildsOwn {
+    fn new(mods: &[(&str, &str, &[(&str, &str)])]) -> Self {
+        let systems = std::env::current_exe().unwrap().parent().unwrap().join("system_mods");
+        let mut dirs = Vec::new();
+        for (name, manifest, files) in mods {
+            let dir = systems.join(name);
+            let _ = std::fs::remove_dir_all(&dir);
+            let text = crate::testing::toml_of(&format!(
+                r#"{{ "id": "system/{name}", "name": "{name}", "version": "1.0.0", "api": "0.1", "runtime": "js",
+  "system": {{ "enabled": "with-mods", "required": false }}, {manifest} }}"#
+            ));
+            api::manifest::parse_toml(text.as_bytes(), api::manifest::Reader::System)
+                .unwrap_or_else(|e| panic!("system/{name}: {e}"));
+            for (file, text) in files.iter().copied().chain([("mod.toml", text.as_str())]) {
+                std::fs::create_dir_all(dir.join(file).parent().unwrap()).unwrap();
+                std::fs::write(dir.join(file), text).unwrap();
+            }
+            dirs.push(dir);
+        }
+        Self(dirs)
+    }
+
+    fn dir(&self, k: usize) -> &Path {
+        &self.0[k]
+    }
+}
+
+impl Drop for BuildsOwn {
+    fn drop(&mut self) {
+        for d in &self.0 {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+}
+
+/// A plain mod (`local/t`) that depends on the system mods `deps`, with its one test file.
+fn a_mod_over_system_mods(name: &str, extra: &str, deps: &[&str], main: &str, tests: &str) -> Scratch {
+    let s = Scratch::new(name);
+    let deps: Vec<String> = deps.iter().map(|d| format!("\"system/{d}\"")).collect();
+    s.write(
+        "mod.toml",
+        crate::testing::toml_of(&format!(
+            r#"{{ "id": "local/t", "name": "T", "version": "0.1.0", "api": "0.1", "runtime": "js", "entry": "src/main.js",
+  "permissions": [], "dependencies": [{}]{extra} }}"#,
+            deps.join(", ")
+        )),
+    );
+    s.write("src/main.js", main);
+    s.write("test/t.test.js", tests);
+    s
+}
+
+fn all_pass(r: &Run, count: usize) {
+    for t in &r.tests {
+        assert_eq!(t.status, Status::Passed, "{}: {}", t.name, t.message);
+    }
+    assert_eq!(r.tests.len(), count);
+}
+
+/// The system mods run beside a tested system mod are the ones it depends on, never itself: one of them that names it
+/// back (an optional dependency) does not bring the build's own copy of it, started a second time beside the tested one.
+#[test]
+fn a_tested_system_mod_is_not_run_beside_itself() {
+    let own = BuildsOwn::new(&[
+        (
+            "zz-loop-tested",
+            r#""entry": "src/main.js", "permissions": [], "dependencies": ["system/zz-loop-other"]"#,
+            &[
+                ("src/main.js", "import log from \"longshot/log\";\nlog.info(\"tested started\");"),
+                (
+                    "test/t.test.js",
+                    r#"export default {
+  "started once, and not among the system mods beside it": async (game, assert) => {
+    await game.frames(3);
+    assert.deepEqual(game.logs.map((l) => l.text), ["tested started"]);
+    assert.deepEqual(game.systemMod("zz-loop-other").logs.map((l) => l.text), ["other started"]);
+    assert.throws(() => game.systemMod("zz-loop-tested"), /names no system\/zz-loop-tested/);
+    assert.deepEqual(game.faults, []);
+  },
+};"#,
+                ),
+            ],
+        ),
+        (
+            "zz-loop-other",
+            r#""entry": "src/main.js", "permissions": [], "dependencies": ["?system/zz-loop-tested"]"#,
+            &[("src/main.js", "import log from \"longshot/log\";\nlog.info(\"other started\");")],
+        ),
+    ]);
+    let r = run(own.dir(0), None, false, &mut |_| {}).expect("a run");
+    all_pass(&r, 1);
+}
+
+/// A stand-in the game refuses (its manifest: a permission that is none) takes no system mod's place: the build's own
+/// still runs beside the tested mod, and answers it.
+#[test]
+fn a_stand_in_refused_leaves_the_system_mod_it_named_in_place() {
+    let _own = BuildsOwn::new(&[(
+        "zz-kept",
+        r#""entry": "src/main.js", "permissions": [], "exports": ["ready"]"#,
+        &[("src/main.js", "import log from \"longshot/log\";\nlog.info(\"kept started\");\nexport const ready = () => \"the build's own\";")],
+    )]);
+    let s = a_mod_over_system_mods(
+        "stand-in-refused",
+        "",
+        &["zz-kept"],
+        "import log from \"longshot/log\";\nimport { load } from \"longshot/mods\";\n\
+         log.info(`answered by ${await (await load(\"system/zz-kept\")).ready()}`);",
+        r#"export default {
+  "a refused stand-in": async (game, assert) => {
+    assert.throws(() => game.fakeMod("system/zz-kept", { permissions: ["no.such"] }), /its manifest: permissions/);
+    for (let i = 0; i < 20 && game.logs.length === 0; i++) await game.frames(1);
+    assert.deepEqual(game.systemMod("zz-kept").logs.map((l) => l.text), ["kept started"]);
+    assert.deepEqual(game.logs.map((l) => l.text), ["answered by the build's own"]);
+  },
+};"#,
+    );
+    all_pass(&run_dir(&s, None), 1);
+}
+
+/// A system mod's content module reads its own settings (`longshot/settings`, as the loader's content stage has its
+/// manifest by then), and a system mod runs once: the tested mod's start again (`game.fresh()`) does not start a
+/// second copy of it beside the first.
+#[test]
+fn a_system_mod_s_content_module_reads_its_settings_and_it_runs_once_over_a_fresh_game() {
+    let _own = BuildsOwn::new(&[(
+        "zz-rated",
+        r#""content": "src/content.js", "entry": "src/main.js", "permissions": ["content.add", "state.read"], "multiplayer": "all",
+  "settings": [{ "id": "rate", "type": "slider", "label": "Rate", "min": 0, "max": 500, "step": 5, "default": 100 }]"#,
+        &[
+            (
+                "src/content.js",
+                "import { item } from \"longshot/content\";\nimport settings from \"longshot/settings\";\n\
+                 item({ id: `Lamp${settings.get(\"rate\")}`, from: \"Item_Test\" });",
+            ),
+            (
+                "src/main.js",
+                "import log from \"longshot/log\";\nimport { update } from \"longshot/game\";\nupdate.on(() => log.info(\"tick\"));",
+            ),
+        ],
+    )]);
+    let s = a_mod_over_system_mods(
+        "system-mod-content-settings",
+        "",
+        &["zz-rated"],
+        "",
+        r#"export default {
+  "its content module reads its setting": async (game, assert) => {
+    await game.frames(2);
+    const rated = game.systemMod("zz-rated");
+    assert.equal(rated.content.error, null, JSON.stringify(rated.content.error));
+    assert.deepEqual(Object.keys(rated.content.names), ["Lamp100"]);
+  },
+  "one copy of it after game.fresh()": async (game, assert) => {
+    const rated = game.systemMod("zz-rated");
+    const ticks = () => rated.logs.filter((l) => l.text === "tick").length;
+    await game.frames(3);
+    game.fresh();
+    await game.frames(2);
+    const before = ticks();
+    await game.frames(4);
+    assert.equal(ticks() - before, 4, "its update is told once a frame");
+    assert.deepEqual(rated.faults, []);
+  },
+};"#,
+    );
+    all_pass(&run_dir(&s, None), 2);
+}
+
+/// A system mod's saved flags (a content module's `flag({ saved: true })`, with `save.flags`) are the game's to refuse
+/// unless a campaign played brings it (the save profile counts a campaign's system mods and no other:
+/// `Loader::brought_by_campaign`): the fake game refuses them the same beside a plain mod, and takes them beside a
+/// campaign.
+#[test]
+fn a_system_mod_s_saved_flags_are_taken_only_beside_a_campaign() {
+    let _own = BuildsOwn::new(&[(
+        "zz-chests",
+        r#""content": "src/content.js", "permissions": ["content.add", "save.flags"], "multiplayer": "all""#,
+        &[(
+            "src/content.js",
+            "import { flag, place } from \"longshot/content\";\n\
+             place({ id: \"Chest1\", map: \"SomeField\", actor: \"Obj_SomeChest\", position: [10, 0, 4], age: \"child\" });\n\
+             flag({ id: \"Chest1\", kind: \"bool64\", saved: true });",
+        )],
+    )]);
+    let plain = a_mod_over_system_mods(
+        "system-mod-saved-flags-plain",
+        "",
+        &["zz-chests"],
+        "",
+        r#"export default {
+  "beside a plain mod": async (game, assert) => {
+    await game.frames(2);
+    assert.match(String(game.systemMod("zz-chests").content.error), /save\.flags/);
+  },
+};"#,
+    );
+    all_pass(&run_dir(&plain, None), 1);
+    let campaign = a_mod_over_system_mods(
+        "system-mod-saved-flags-campaign",
+        r#", "multiplayer": "all", "saves": "separate", "campaign": { "title": "C" }"#,
+        &["zz-chests"],
+        "",
+        r#"export default {
+  "beside a campaign": async (game, assert) => {
+    await game.frames(2);
+    const c = game.systemMod("zz-chests").content;
+    assert.equal(c.error, null, JSON.stringify(c.error));
+    assert.deepEqual(c.results.map((r) => r.kind), ["place", "flag"]);
+  },
+};"#,
+    );
+    all_pass(&run_dir(&campaign, None), 1);
+}
+
+/// Each test's game is a new one, and the system mods run beside the tested mod end with it as the tested mod does:
+/// an event one of them asked for and left waiting (`game.playEvent`, never sent) is dropped as the test's game ends
+/// (the queue of asks is the process's), and is not among the next test's (`game.events`).
+#[test]
+fn a_system_mod_s_event_left_waiting_ends_with_its_test_s_game() {
+    let _own = BuildsOwn::new(&[(
+        "zz-asker",
+        r#""entry": "src/main.js", "permissions": ["state.read", "state.write"], "multiplayer": "all""#,
+        &[(
+            "src/main.js",
+            "import { has } from \"longshot\";\nimport { playEvent, update } from \"longshot/game\";\nlet asked = false;\n\
+             update.on(() => {\n  if (asked || !has(\"game.playEvent\")) return;\n  asked = true;\n  playEvent(\"Mb_Left_By_A_System_Mod\");\n});",
+        )],
+    )]);
+    let s = a_mod_over_system_mods(
+        "system-mod-event-left-waiting",
+        "",
+        &["zz-asker"],
+        "",
+        r#"const one = async (game, assert) => {
+  game.enterMap("test-field");
+  assert.deepEqual(game.events, [], "none before the system mod asked");
+  await game.frames(3);
+  assert.deepEqual(game.events, [{ name: "Mb_Left_By_A_System_Mod", starter: null }]);
+};
+export default { "a test whose system mod leaves an event waiting": one, "the test after it": one };
+"#,
+    );
+    all_pass(&run_dir(&s, None), 2);
+    // (the last test's game ended: its system mod's ask went with it)
+    let left = game_core::events::waiting();
+    assert!(left.iter().all(|(name, _)| name != "Mb_Left_By_A_System_Mod"), "{left:?}");
+}
