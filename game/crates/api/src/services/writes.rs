@@ -651,6 +651,54 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_counters_write_goes_through_the_games_adder_so_the_save_keeps_it() {
+        // (#3719: `game.flags.set` on a counter wrote only its live value, so the game's next save, made from the
+        // save's copy, kept the old one: a dungeon's small keys back to 0 after a load. The game's own Int adder
+        // queues the change for the live value and the save's copy, as the Bool setter does for a switch.)
+        use game_core::locations::{Location, fake as places};
+        use host_sys::fake;
+        const MGR: u64 = 0x8000_0000;
+        const TABLE: u64 = 0x8001_0000;
+        const ENTRIES: u64 = 0x8002_0000;
+        const HOLDER: u64 = 0x8003_0000;
+        const ADDER: u64 = 0x8004_0000;
+        fake::reset();
+        places::reset();
+        for at in [MGR, TABLE, ENTRIES, HOLDER] {
+            fake::map(at, 0x2000);
+        }
+        fake::write_u64(HOLDER, HOLDER + 0x100);
+        fake::write_u64(HOLDER + 0x100, MGR);
+        places::set(Location::flags_manager, HOLDER);
+        // (one Int flag, its live value 1)
+        let hash = 0x1234_5679u32;
+        let c = game_core::flags::FlagKind::Int.container();
+        fake::write_u32(MGR + c.at + 8, 1);
+        fake::write_u64(MGR + c.at + 16, ENTRIES);
+        fake::write_u64(MGR + c.at + 24, TABLE);
+        fake::write_u32(MGR + c.at + 36, 4);
+        fake::write_u32(TABLE + u64::from(hash % 4) * 8, hash);
+        fake::write_u32(ENTRIES + c.value, 1);
+        let added = std::rc::Rc::new(std::cell::Cell::new(None));
+        let seen = std::rc::Rc::clone(&added);
+        fake::add_function(ADDER, move |a| {
+            if a[0] == MGR && a[2] == u64::from(hash) {
+                #[allow(clippy::cast_possible_truncation, reason = "the adder's delta is its 32 bits")]
+                seen.set(Some(a[1] as u32 as i32));
+            }
+            host_sys::call::CallResult::default()
+        });
+        places::set(Location::flags_addInt, ADDER);
+        fake::set_own_sp(Some(0x7000)); // (the acquire phase's main thread is a guest thread)
+
+        assert!(flag_write(hash, FlagKind::Int, 3));
+        assert_eq!(added.get(), Some(2), "1 -> 3: the game's adder given +2, which queues the save's copy too");
+        added.set(None);
+        assert!(flag_write(hash, FlagKind::Int, 0));
+        assert_eq!(added.get(), Some(-1), "1 -> 0: -1 (the live value is the game's until its queue is applied)");
+    }
+
+    #[test]
     fn links_magic_record_is_found_by_its_key() {
         let (mp, max) = (flag_hash(MAGIC_FLAG), flag_hash(MAGIC_MAX_FLAG));
         let with = |at: usize, len: usize, words: &[u32]| {
