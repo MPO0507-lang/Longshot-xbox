@@ -20,8 +20,14 @@
 // Set a flag through `setFlag` here, not through the flags submod's own export `set`: the export does not know the
 // title screen (it holds `storage` alone) and takes a flag there, which may still be there in the playthrough begun
 // next; `setFlag` refuses there. A mod that calls the export itself checks the game's mode first.
+//
+// The game's own flags (its story's switches and counters, by their names) are read here as always, and are written
+// only through `setGameFlag`, by a mod that holds `state.write` and for a file that says it writes them (the user's
+// rule: opt-in per file, the structure's docs warning that a story flag can skip or replay the game's events). Inside
+// the campaign's saves only: a campaign's submods run in its playthroughs alone. `watchFlag` hears a change of either
+// kind of flag.
 
-import { flags as game, state } from "longshot/game";
+import { flagChanged, flags as game, state } from "longshot/game";
 import * as log from "longshot/log";
 import { event, load } from "longshot/mods";
 import { save } from "longshot/storage";
@@ -173,4 +179,56 @@ export function setFlag(name: string, value: number): boolean {
     () => notKept(name, value), // (the submod stopped)
   );
   return true;
+}
+
+/** Said once each: a game flag the game refused to write. */
+const saidGame = new Set<string>();
+
+/** One of the game's own flags written (its name, `Event.Something`: a switch 0 or 1, a counter, an enum's value hash),
+ *  kept when the game saves, in the campaign's playthrough. The mod holds `state.write`, and writes only a flag a data
+ *  file says it writes (each structure's `writesGameFlags`): a story flag can skip or replay the game's events. False
+ *  when the game is not in play now (try again later), and when the game refuses it: a name it does not have, a flag
+ *  it does not let a mod write, a value outside its range (said once in the log, by name). A campaign flag's name
+ *  (`:id`) throws: that is `setFlag`'s. */
+export function setGameFlag(name: string, value: number): boolean {
+  if (name.startsWith(":")) throw new Error(`${name}: a campaign flag is set with setFlag`);
+  if (!Number.isInteger(value) || value < -0x80000000 || value > 0xffffffff) throw new Error(`${name}: ${value} is not a whole number of 32 bits`);
+  try {
+    if (state().mode !== "play") return false;
+    if (game.get(name) === value) return true;
+    return game.set(name, value);
+  } catch (e) {
+    if (!saidGame.has(name)) {
+      saidGame.add(name);
+      log.warn(`flags: the game's flag ${name} is not written (${e instanceof Error ? `${e.name}: ${e.message}` : String(e)})`);
+    }
+    return false;
+  }
+}
+
+/** A flag set, either kind: the campaign's own (`:id`) by `setFlag`, the game's (its name) by `setGameFlag`. A caller
+ *  that writes the game's checks first that its file says so. */
+export const setAnyFlag = (name: string, value: number): boolean => (name.startsWith(":") ? setFlag(name, value) : setGameFlag(name, value));
+
+/** Told each change of one flag, either kind, with its value now: the campaign's own (`:id`) as the flags submod keeps
+ *  it (a set; not a load, which `flagsReady` and a read tell), the game's (its name) as the game's `flagChanged`
+ *  sees it (once a frame; the first read tells nothing). A game name the game does not have, or a mod without
+ *  `state.read`, is told nothing (said once in the log). `off()` stops it. */
+export function watchFlag(name: string, listener: (value: number) => void): { off(): void } {
+  if (name.startsWith(":")) {
+    const sub = event<{ name: string; value: number }>(`${LIB}:changed`).on((e) => {
+      if (e.name === name) listener(e.value);
+    });
+    return { off: () => sub.off() };
+  }
+  try {
+    const sub = flagChanged.on((e) => listener(e.value), { flag: name });
+    return { off: () => sub.off() };
+  } catch (e) {
+    if (!saidGame.has(name)) {
+      saidGame.add(name);
+      log.warn(`flags: the game's flag ${name} is not watched (${e instanceof Error ? `${e.name}: ${e.message}` : String(e)})`);
+    }
+    return { off: () => {} };
+  }
 }
