@@ -1,5 +1,7 @@
 import files from "../data/files.js";
 import { At, assetFiles, dataDir, parsed } from "../data/read.js";
+import { wants } from "../data/siblings.js";
+import { campaignMap } from "../maps/names.js";
 import { gameId } from "../items/catalog.js";
 import { readEncounterFile } from "./encounter.js";
 import { isGameEnemy, readEnemyFile } from "./enemy.js";
@@ -116,6 +118,12 @@ function* battlesRead(read, items) {
         if (twin)
             new At(file).field("id").fail(`the id "${enc.id}" is ${twin}'s too`);
         encIds.set(enc.id, file);
+        if (campaignMap(enc.arena.map))
+            wants(new At(file).field("arena").field("map"), MODS.maps, `an arena in the campaign map "${enc.arena.map}" (one in a map of the game's own, KakarikoVillage, needs no maps mod)`);
+        enc.gives.forEach((g, i) => {
+            if (g.item && /^[a-z]/.test(g.item))
+                wants(new At(file).field("gives").index(i).field("item"), MODS.items, `the tier "${g.item}" (a prize of the game's own, Item_Heart, or rupees, needs no items mod)`);
+        });
         if (items)
             checkPrizes(enc, items, new At(file));
         enc.waves.forEach((w, i) => w.foes.forEach((f, k) => {
