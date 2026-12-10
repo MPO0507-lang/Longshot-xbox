@@ -1,20 +1,24 @@
 """Coalesced VK_ATTACHMENT_LOAD_OP_CLEAR for full-rect color and depth/stencil clears (RX_VK_CLEAR_LOAD_OP).
 
-Compiles the real PendingClears, pending_targets_match, begin_pass, end_pass,
+Compiles the real PendingClears, pending_targets_match, begin_pass, pending_clears, end_pass,
 clear_after_draws, draw_hazards, clear_color_target, clear_depth_stencil, and
 draw_pass_open straight out of gpu/vk/vk_draw.cpp and verifies:
   1. Full-rect color + depth clear (both orders) -> 1 vkCmdBeginRendering with LOAD_OP_CLEAR, 0 vkCmdClearAttachments.
   2. Multi-MRT color(0) + color(1) + depth + stencil (including raw uint32 clear bits) -> 1 LOAD_OP_CLEAR pass.
   3. Separate depth-only then stencil-only clears -> both aspects & values merged, full-aspect discard enabled.
-  4. Clear-only pass followed by end_pass -> flushed as LOAD_OP_CLEAR pass + vkCmdEndRendering with written/clears set.
+  4. Clear-only pass followed by end_pass -> flushed as LOAD_OP_CLEAR pass + vkCmdEndRendering with written/clears set;
+     a D24S8 depth-only clear flushed that way clears depth, loads stencil and does not discard.
   5. Clear target A then target B -> flushes A first, defers B until draw or end_pass.
   6. Clear color+depth then draw with different depth_layout (READ_ONLY) -> flushes clear-only pass first;
-     also draw_hazards flushes pending clear when a draw samples a cleared target.
+     also draw_hazards flushes pending clear when a draw samples a cleared target; and a queued clear tells its
+     targets they are written at once (gpu_written set, a texture pack's override detached, before any pass begins),
+     so a draw that samples a fresh target right after its clear is seen by draw_hazards and the clear is flushed first.
   7. Partial-rect clear and masked clear (mask != 0xF) -> fall back to vkCmdClearAttachments / masked draw
      while coalescing any prior pending full-rect clear on the same targets; clear_after_draws closes pass first.
   8. RX_VK_CLEAR_LOAD_OP=0 -> reverts to immediate LOAD_OP_LOAD + vkCmdClearAttachments behavior.
-  9. Negative controls: broken mutations (dropping end_pass pending flush, clobbering ds_val on merge,
-     ignoring depth_layout in pending_targets_match, dropping draw_hazards pending flush) MUST fail.
+  9. Negative controls: broken mutations (dropping end_pass pending flush, end_pass dropping the depth clear or
+     forwarding the wrong aspect, clobbering ds_val on merge, ignoring depth_layout in pending_targets_match, dropping
+     draw_hazards pending flush, a queued clear not telling its targets) MUST compile and MUST fail the assertion named.
 
     python -I -B tests/test_clear_load_op.py [--cxx clang++] --headers <vulkan-headers>
 """
@@ -63,6 +67,9 @@ struct Texture {
     VkImageLayout layout = VK_IMAGE_LAYOUT_GENERAL;
     uint32_t width = 0, height = 0, levels = 1, layers = 1;
     uint64_t guest_size = 0;
+    bool gpu_written = false;   // (what texture_written sets, and build_descriptors reads for gfx_sampled)
+    bool pack = false;          // (a texture pack's override, which texture_written detaches)
+    int rendered = 0;
 };
 
 struct Targets {
@@ -203,8 +210,8 @@ static int format_kind(VkFormat f) {
 static void full_barrier(VkCommandBuffer, const char* = "") { g_barriers++; }
 static void pass_start_barrier(VkCommandBuffer) { g_barriers++; }
 static void copy_block_attachment(VkCommandBuffer, const Texture&, VkImage, uint32_t, uint32_t, bool) {}
-static void texture_written(Texture*, const char*) {}
-static void texture_rendered(Texture*) {}
+static void texture_written(Texture* t, const char*) { if (t) t->gpu_written = true, t->pack = false; }
+static void texture_rendered(Texture* t) { if (t) t->rendered++; }
 static void texture_transition_layout(VkCommandBuffer, Texture* tex, VkImageLayout target, bool discard = false) {
     if (!tex || !(tex->aspect & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT))) return;
     if (tex->layout == target && !discard) return;
@@ -273,7 +280,7 @@ static void vkCmdDraw(VkCommandBuffer, uint32_t, uint32_t, uint32_t, uint32_t) {
 
 void end_pass(VkCommandBuffer cmd);
 
-''' + parts["draw_pass_open"] + "\n" + parts["pending_targets_match"] + "\n" + parts["begin_pass"] + "\n" + parts["clear_after_draws"] + "\n" + parts["draw_hazards"] + "\n" + parts["clear_color_target"] + "\n" + parts["clear_depth_stencil"] + "\n" + parts["end_pass"] + r'''
+''' + parts["draw_pass_open"] + "\n" + parts["pending_targets_match"] + "\n" + parts["begin_pass"] + "\n" + parts["pending_clears"] + "\n" + parts["clear_after_draws"] + "\n" + parts["draw_hazards"] + "\n" + parts["clear_color_target"] + "\n" + parts["clear_depth_stencil"] + "\n" + parts["end_pass"] + r'''
 
 template <class T> static T H(uint64_t v) { return reinterpret_cast<T>(static_cast<uintptr_t>(v)); }
 
@@ -441,6 +448,31 @@ int main() {
         }
     }
 
+    // 4 (D24S8 depth only): the real end_pass flushes a deferred depth-only clear of a depth+stencil target with the
+    // depth aspect alone: depth cleared, stencil loaded, and no discard (the stencil is kept).
+    {
+        g_clear_load_op = true;
+        g_pass = Pass{};
+        g_targets = make_mrt(&c0, nullptr, &d24s8, 1280, 720, 14);
+        d24s8.layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+        reset_log();
+        NvnState s{};
+        clear_depth_stencil(cmd, s, 1.0f, true, 0, 0);
+        EXPECT(g_begins.empty() && g_ends.empty() && g_pass.pending.active, "4e: D24S8 depth-only clear deferred");
+        end_pass(cmd);
+        EXPECT(g_begins.size() == 1 && g_ends.size() == 1 && g_clear_atts.empty() && !g_pass.pending.active,
+               "4f: end_pass flushes clear-only deferred depth clear");
+        if (g_begins.size() == 1 && g_ends.size() == 1) {
+            EXPECT(g_begins[0].depth_load == VK_ATTACHMENT_LOAD_OP_CLEAR && g_begins[0].ds_val.depth == 1.0f &&
+                       g_begins[0].stencil_load == VK_ATTACHMENT_LOAD_OP_LOAD &&
+                       g_begins[0].color_load[0] == VK_ATTACHMENT_LOAD_OP_LOAD &&
+                       g_begins[0].depth_layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+                   "4g: deferred D24S8 depth-only clear clears depth and loads stencil");
+            EXPECT(g_ends[0].clears == 1 && g_ends[0].written == (1u << 8), "4h: flushed pass recorded the depth clear");
+        }
+        EXPECT(g_trans.size() == 1 && !g_trans[0].discard, "4i: deferred D24S8 depth-only clear must NOT discard");
+    }
+
     // 5. Clear target A, then clear different target B -> flushes A first, defers B.
     {
         g_clear_load_op = true;
@@ -517,6 +549,62 @@ int main() {
         (void)draw_hazards(cmd, p, s, g_targets, samples);
         EXPECT((samples & 1u) == 1u && g_begins.size() == 1 && g_ends.size() == 1 && !g_pass.pending.active,
                "6d: draw_hazards flushed pending clear of sampled target c0 before draw pass");
+        g_gfx_sampled.clear();
+    }
+
+    // 6c. A queued clear tells its targets at once, as begin_pass did when a clear opened the pass: a fresh colour
+    // target (never written, a texture pack's override on it) is gpu_written and detached before any pass begins. The
+    // draw right after builds its descriptors first, and build_descriptors lists a sampled texture only when it is
+    // gpu_written: with that the draw's hazard is seen and the clear is flushed before the draw's pass.
+    {
+        g_clear_load_op = true;
+        g_pass = Pass{};
+        Texture fresh{0x6000, H<VkImage>(0x60), VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL, 1280, 720, 1, 1};
+        Texture fresh_d{0x7000, H<VkImage>(0x70), VK_FORMAT_D32_SFLOAT, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL, 1280, 720, 1, 1};
+        fresh.pack = true;
+        g_targets = make_mrt(&fresh, &c1, &fresh_d, 1280, 720, 15);
+        reset_log();
+        NvnState s{};
+        const float rgba[4] = {0.5f, 0.5f, 0.5f, 1.0f};
+        clear_color_target(cmd, s, 0, rgba, 0xF);
+        EXPECT(g_begins.empty() && g_pass.pending.active, "6e: clear of a fresh target deferred, no pass begun");
+        EXPECT(fresh.gpu_written && !fresh.pack && fresh.rendered,
+               "6f: queued colour clear marks its fresh target written and detaches its pack override before begin_pass");
+        EXPECT(fresh_d.gpu_written && fresh_d.rendered, "6g: queued clear marks the pass's writable depth target too");
+        g_gfx_sampled.clear();
+        g_gfx_depth_sampled.clear();
+        if (fresh.gpu_written) g_gfx_sampled.push_back(&fresh);   // (build_descriptors: `if (view && tex && tex->gpu_written)`)
+        g_draw_color_writes = 0x2; // writes c1, samples the fresh target
+        g_draw_depth_writes = false;
+        Program p{};
+        uint16_t samples = 0;
+        (void)draw_hazards(cmd, p, s, g_targets, samples);
+        EXPECT((samples & 1u) == 1u && g_begins.size() == 1 && g_ends.size() == 1 && !g_pass.pending.active,
+               "6h: the draw sampling the fresh cleared target flushed the clear before its own pass");
+        if (g_begins.size() == 1) EXPECT(g_begins[0].color_load[0] == VK_ATTACHMENT_LOAD_OP_CLEAR, "6i: flushed as LOAD_OP_CLEAR");
+        g_gfx_sampled.clear();
+    }
+
+    // 6d. The same for a fresh depth target a queued depth clear names.
+    {
+        g_clear_load_op = true;
+        g_pass = Pass{};
+        Texture fresh_d{0x8000, H<VkImage>(0x80), VK_FORMAT_D32_SFLOAT, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL, 1280, 720, 1, 1};
+        fresh_d.pack = true;
+        g_targets = make_mrt(&c0, nullptr, &fresh_d, 1280, 720, 16);
+        reset_log();
+        NvnState s{};
+        clear_depth_stencil(cmd, s, 1.0f, true, 0, 0);
+        EXPECT(g_begins.empty() && g_pass.pending.active && fresh_d.gpu_written && !fresh_d.pack && fresh_d.rendered,
+               "6j: queued depth clear marks its fresh target written and detaches its pack override before begin_pass");
+        g_gfx_sampled.clear();
+        if (fresh_d.gpu_written) g_gfx_sampled.push_back(&fresh_d);
+        g_draw_color_writes = 0x1;
+        Program p{};
+        uint16_t samples = 0;
+        (void)draw_hazards(cmd, p, s, g_targets, samples);
+        EXPECT((samples & (1u << 8)) && g_begins.size() == 1 && g_ends.size() == 1 && !g_pass.pending.active,
+               "6k: the draw sampling the fresh cleared depth flushed the clear before its own pass");
         g_gfx_sampled.clear();
     }
 
@@ -628,8 +716,8 @@ def build_and_run(cxx: str, headers: Path | None, name: str, source: str, tmp: P
         cmd += ["-I", str(headers)]
     cmd += [str(cpp), "-o", str(exe)]
     c = subprocess.run(cmd, capture_output=True, text=True)
-    if c.returncode != 0:
-        return c.returncode, c.stdout, f"compile failed:\n{c.stderr}"
+    if c.returncode != 0:   # (never a result: a negative control that does not compile has checked nothing)
+        raise SystemExit(f"FAIL: {name} does not compile:\n{c.stderr}")
     r = subprocess.run([str(exe)], capture_output=True, text=True)
     return r.returncode, r.stdout, r.stderr
 
@@ -660,6 +748,7 @@ def main() -> None:
         "draw_pass_open": block(draw_src, "bool draw_pass_open()"),
         "pending_targets_match": block(draw_src, "bool pending_targets_match("),
         "begin_pass": block(draw_src, "void begin_pass("),
+        "pending_clears": block(draw_src, "PendingClears& pending_clears("),
         "clear_after_draws": block(draw_src, "void clear_after_draws("),
         "draw_hazards": block(draw_src, "uint16_t draw_hazards("),
         "clear_color_target": block(draw_src, "void clear_color_target("),
@@ -675,44 +764,80 @@ def main() -> None:
         if out:
             print(out, end="")
         if rc != 0:
-            raise SystemExit(f"FAIL: real vk_draw.cpp clear_load_op check failed:\n{err}")
+            raise SystemExit(f"FAIL: real vk_draw.cpp clear_load_op check failed (exit {rc}):\n{err}")
 
-        # Negative controls: broken mutations MUST fail the test suite.
+        # Negative controls: each broken variant MUST compile (build_and_run fails the check otherwise: a variant that
+        # does not compile has run no assertion) and MUST fail the assertion named, by the fixture's own exit code.
         broken_cases = [
             (
                 "no_end_pass_flush",
                 "end_pass",
                 "if (ps.pending.active) {",
                 "if (false && ps.pending.active) {",
+                "4b: end_pass flushes clear-only pass",
+            ),
+            (
+                "end_pass_drops_depth_clear",
+                "end_pass",
+                "begin_pass(cmd, pend.at, pend.ds_aspect, pend.ds_val,",
+                "begin_pass(cmd, pend.at, 0, pend.ds_val,",
+                "4g: deferred D24S8 depth-only clear clears depth and loads stencil",
+            ),
+            (
+                "end_pass_wrong_aspect",
+                "end_pass",
+                "begin_pass(cmd, pend.at, pend.ds_aspect, pend.ds_val,",
+                "begin_pass(cmd, pend.at, pend.ds_aspect | VK_IMAGE_ASPECT_STENCIL_BIT, pend.ds_val,",
+                "4g: deferred D24S8 depth-only clear clears depth and loads stencil",
             ),
             (
                 "clobber_ds_val",
                 "clear_depth_stencil",
-                "if (aspect & VK_IMAGE_ASPECT_DEPTH_BIT) ps.pending.ds_val.depth = val.depth;\n"
-                "            if (aspect & VK_IMAGE_ASPECT_STENCIL_BIT) ps.pending.ds_val.stencil = val.stencil;",
-                "ps.pending.ds_val = val;",
+                "if (aspect & VK_IMAGE_ASPECT_DEPTH_BIT) pend.ds_val.depth = val.depth;\n"
+                "            if (aspect & VK_IMAGE_ASPECT_STENCIL_BIT) pend.ds_val.stencil = val.stencil;",
+                "pend.ds_val = val;",
+                "3d: depth value NOT clobbered by subsequent stencil-only clear",
             ),
             (
                 "ignore_depth_layout",
                 "pending_targets_match",
                 "if (a.depth && a.depth_layout != b.depth_layout) return false;",
                 "// broken: ignore depth_layout",
+                "6a: depth_layout mismatch flushes clear-only pass first",
             ),
             (
                 "no_draw_hazards_pending_flush",
                 "draw_hazards",
                 "if (samples & pending_written) end_pass(cmd);",
-                "// broken: ignore pending clear hazard",
+                "(void)pending_written;   // broken: ignore pending clear hazard (still used: -Werror)",
+                "6d: draw_hazards flushed pending clear of sampled target c0",
+            ),
+            (
+                "queued_clear_colour_not_written",
+                "pending_clears",
+                'texture_written(at.color[i], "a waiting clear\'s colour target");',
+                "(void)at.color[i];   // broken: told only when the pass begins",
+                "6f: queued colour clear marks its fresh target written",
+            ),
+            (
+                "queued_clear_depth_not_written",
+                "pending_clears",
+                'texture_written(at.depth, "a waiting clear\'s depth target");',
+                "(void)at.depth;   // broken: told only when the pass begins",
+                "6j: queued depth clear marks its fresh target written",
             ),
         ]
-        for label, key, needle, repl in broken_cases:
+        for label, key, needle, repl, expected in broken_cases:
             if needle not in parts[key]:
                 raise SystemExit(f"FAIL: negative control {label}: needle not found in {key}")
             mut = dict(parts)
             mut[key] = parts[key].replace(needle, repl, 1)
-            rc, _out, _err = build_and_run(a.cxx, a.headers, f"broken_{label}", make_fixture(mut), tmp)
+            rc, _out, err = build_and_run(a.cxx, a.headers, f"broken_{label}", make_fixture(mut), tmp)
             if rc == 0:
                 raise SystemExit(f"FAIL: negative control {label} unexpectedly passed!")
+            if rc != 1 or f": {expected}" not in err:
+                raise SystemExit(f"FAIL: negative control {label} (exit {rc}) did not fail its assertion "
+                                 f"{expected!r}:\n{err}")
         print(f"PASS: all {len(broken_cases)} negative controls caught broken variants")
 
 

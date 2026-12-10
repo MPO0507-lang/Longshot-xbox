@@ -342,7 +342,8 @@ int main() {
 '''
 
 
-def make_draw_fixture(begin_src: str, clear_src: str, helper_src: str, pending_struct_src: str, match_src: str) -> str:
+def make_draw_fixture(begin_src: str, clear_src: str, helper_src: str, pending_struct_src: str, match_src: str,
+                      pending_src: str) -> str:
     has_helper = bool(helper_src)
     return r'''
 #define VK_NO_PROTOTYPES
@@ -438,7 +439,7 @@ static std::vector<BeginRec> begins;
 static std::vector<ClearAttRec> clear_atts;
 static int end_count = 0, tex_written_count = 0;
 
-static void end_pass(VkCommandBuffer cmd);
+static void end_pass(VkCommandBuffer) { if (g_pass.open) { g_pass.open = false; end_count++; } }
 static void clear_after_draws(VkCommandBuffer cmd) { if (g_pass.open && g_pass.draws > 0) end_pass(cmd); }
 static void full_barrier(VkCommandBuffer, const char* = "") {}
 static void pass_start_barrier(VkCommandBuffer) {}
@@ -479,21 +480,7 @@ static void vkCmdClearAttachments(VkCommandBuffer, uint32_t n, const VkClearAtta
         clear_atts.push_back({a[i].aspectMask, a[i].clearValue.depthStencil, cr->rect});
 }
 
-''' + helper_src + "\n" + match_src + "\n" + begin_src + "\n" + clear_src + r'''
-
-static void end_pass(VkCommandBuffer cmd) {
-    if (g_pass.pending.active) {
-        PendingClears pend = g_pass.pending;
-        g_pass.pending = PendingClears{};
-        begin_pass(cmd, pend.at, pend.ds_aspect, pend.ds_val, pend.color_mask, pend.color_val);
-        g_pass.clears += pend.count;
-    }
-    if (g_pass.open) {
-        g_pass.open = false;
-        g_pass.depth_layout = VK_IMAGE_LAYOUT_UNDEFINED;
-        end_count++;
-    }
-}
+''' + helper_src + "\n" + match_src + "\n" + begin_src + "\n" + pending_src + "\n" + clear_src + r'''
 
 static void reset_log() {
     transitions.clear();
@@ -642,23 +629,7 @@ int main() {
     EXPECT(transitions.size() == 1 && transitions[0].discard,
            "consumed single-mip single-layer full-aspect depth clear discards prior contents");
     end_pass(cmd);
-    // D24S8 depth-only clear deferred then flushed via end_pass must NOT discard (stencil preserved).
-    reset_log();
-    d24s8.layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
-    g_targets.depth = &d24s8;
-    g_targets.depth_view = reinterpret_cast<VkImageView>(0x300);
-    g_targets.depth_format = d24s8.format;
-    clear_depth_stencil(cmd, s, 1.0f, true, 0, 0);
-    end_pass(cmd);
-    EXPECT(begins.size() == 1 && end_count == 1 && clear_atts.empty(),
-           "end_pass flushes clear-only deferred depth clear");
-    if (!begins.empty()) {
-        EXPECT(begins[0].depth_load == VK_ATTACHMENT_LOAD_OP_CLEAR &&
-                   begins[0].stencil_load == VK_ATTACHMENT_LOAD_OP_LOAD,
-               "deferred D24S8 depth-only clear loads stencil");
-    }
-    EXPECT(transitions.size() == 1 && !transitions[0].discard,
-           "deferred D24S8 depth-only clear must NOT discard");
+    // (a deferred clear flushed by end_pass, the D24S8 depth-only one too: tests/test_clear_load_op.py, over the real end_pass)
 
     if (fails) return 1;
     std::puts("PASS: begin_pass + clear_depth_stencil + Rule 5 depth layouts");
@@ -987,9 +958,10 @@ def main():
         helper_src = block(draw_src, "VkImageLayout depth_attachment_layout(") if "VkImageLayout depth_attachment_layout(" in draw_src else ""
         pending_struct_src = block(draw_src, "struct PendingClears {") + ";"
         match_src = block(draw_src, "bool pending_targets_match(")
+        pending_src = block(draw_src, "PendingClears& pending_clears(")
         rc, out, err = build_and_run(
             a.cxx, a.headers, "depth_draw",
-            make_draw_fixture(begin_src, clear_src, helper_src, pending_struct_src, match_src),
+            make_draw_fixture(begin_src, clear_src, helper_src, pending_struct_src, match_src, pending_src),
             tmp,
         )
         if out:
