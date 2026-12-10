@@ -352,10 +352,12 @@ is taken too. The game's files are read as [`data`](#data) reads them. `--mod` i
   `diff` writes the new one. Before any copy it writes `extracted-assets/.gitignore` (`*`), which git takes over every
   rule above it, so the copies are never committed whatever the mod's own `.gitignore` says (which it leaves as it is). A
   `.gitignore` inside `extracted-assets/`, or (where git is installed) a file there git already tracks, is refused
-  first: run `git rm --cached -r extracted-assets` for the latter.
+  first: run `git rm --cached -r extracted-assets` for the latter. When git is installed but cannot say (a damaged
+  index), nothing is written either.
 - `diff`: each edited file of `extracted-assets/` (or those named) written as its patch (whole or not at all: a
   patch there before is kept until the new one is complete), against the game's file; a
-  file that is the game's again has its patch removed. It says what it wrote.
+  file that is the game's again has every patch of it removed (`romfs/`'s and `romfslite/`'s, so none is served in
+  its place). It says what it wrote.
 - `edit`: `extracted-assets/<path>` made again from the game's file and the mod's patch (or whole copy).
 - `status`: each patch and whole game file in `romfs/` and `romfslite/` (a patch's suffix in any case, as the game
   takes it); for a patch, whether it was made from your game's file
