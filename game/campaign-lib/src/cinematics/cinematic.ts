@@ -128,6 +128,11 @@ function readEvent(v: J, at: string, length: number): CineEvent {
   const t = num(o.t, `${at}.t`, 0, length);
   const kinds = ["sound", "set", "play", "look"].filter((k) => k in o);
   if (kinds.length !== 1) fail(at, 'wants one of "sound", "set", "play" or "look"');
+  // (a field of another kind of event does nothing here: a mistake, said)
+  const own: { [kind: string]: readonly string[] } = { sound: ["at", "volume"], set: [], play: [], look: ["hidden", "effects", "over"] };
+  for (const k of Object.keys(o)) {
+    if (k !== "t" && k !== kinds[0] && !k.startsWith("x-") && !own[kinds[0]].includes(k)) fail(`${at}.${k}`, `is not a field of a "${kinds[0]}" event`);
+  }
   if (kinds[0] === "sound") {
     return {
       t,
@@ -152,7 +157,9 @@ function readEvent(v: J, at: string, length: number): CineEvent {
 
 /** A cinematic's file, read and checked (`file` names it in a fault). */
 export function readCinematic(file_: string, v: J): Cinematic {
-  const o = obj(v, file_, ["format", "length", "camera", "props", "fx", "link", "events"]);
+  // (its top may name its JSON Schema, for an editor: read by nothing, as in every structure's file)
+  const o = obj(v, file_, ["$schema", "format", "length", "camera", "props", "fx", "link", "events"]);
+  if (o.$schema !== undefined && typeof o.$schema !== "string") fail(`${file_}.$schema`, "wants its JSON Schema's address, a text");
   if (o.format !== "flame.cinematic/1") fail(`${file_}.format`, 'wants "flame.cinematic/1"');
   const length = num(o.length, `${file_}.length`, 0.1, 120);
   const camera = frames<CameraFrame>(o.camera, `${file_}.camera`, 7, length);
@@ -170,6 +177,7 @@ export function readCinematic(file_: string, v: J): Cinematic {
   const fx = arr(o.fx ?? [], `${file_}.fx`, 0, 16).map((x, i) => {
     const a = `${file_}.fx[${i}]`;
     const q = obj(x, a, ["image", "count", "spread", "rise", "life", "bone", "along", "frames"]);
+    if (q.along !== undefined && q.bone === undefined) fail(`${a}.along`, 'is along a bone of Link\'s: wants its "bone"');
     return {
       image: file(q.image, `${a}.image`, [".png"]),
       count: Math.round(num(q.count ?? 1, `${a}.count`, 1, 32)),
