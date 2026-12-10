@@ -22,6 +22,7 @@ def main():
     replay = (ROOT / "gpu/vk/vk_replay.cpp").read_text(encoding="utf-8")
     shared = block(replay, "uint64_t vk_retirement_value()") + "\n" + block(replay, "uint64_t vk_timeline_completed()") + "\n" + "\n".join(block(replay, m) for m in ["void queue_flush_locked()", "void submit_recording(", "void finish_recording(uint64_t value) {"])
     fixture = (ROOT / "tests/fsr_image_retirement_test.cpp").read_text(encoding="utf-8")
+    shared = block(replay, "bool batch_should_send(") + "\n" + shared
     with tempfile.TemporaryDirectory(prefix="fsr-retirement-") as tmp:
         for backend in ["vk_fsr3.cpp", "vk_fsr3fi.cpp"]:
             source = (ROOT / "gpu/vk" / backend).read_text(encoding="utf-8")
@@ -33,7 +34,7 @@ def main():
             exe = Path(tmp) / (backend + (".exe" if os.name == "nt" else ".test"))
             cpp.write_text(SETTINGS_CXX + code, encoding="utf-8")
             subprocess.run([args.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-Wno-missing-field-initializers", "-I" + args.headers, "-I" + str(ROOT / "gpu" / "vk"), str(cpp), "-o", str(exe)], check=True)
-            for case in ["pending", "resumed", "post-present", "batch", "completed", "several", "out-of-order", "empty", "no-timeline", "overflow", "queue-serial", "queue-batch", "queue-parallel", "queue-post-present"]:
+            for case in ["pending", "resumed", "post-present", "batch", "completed", "several", "out-of-order", "empty", "no-timeline", "overflow", "grouped", "queue-serial", "queue-batch", "queue-parallel", "queue-post-present"]:
                 subprocess.run([str(exe), case], check=True)
                 print(backend, case, "passed", flush=True)
 

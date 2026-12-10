@@ -68,7 +68,11 @@ int64_t st_batched_cbs = 0;
 enum { FR_OTHER, FR_CAP }; int flush_reason = FR_OTHER;
 bool batched = false;
 bool batch_on() { return batched; }
-bool batch_gpu_idle() { return false; }   // (#1993's flush at an idle GPU: none here)
+VKAPI_ATTR VkResult VKAPI_CALL vkGetSemaphoreCounterValue(VkDevice, VkSemaphore sem, uint64_t* value) {
+    need(sem == batch_tl, "query the batch timeline");
+    *value = 0;
+    return VK_SUCCESS;
+}
 bool texture_uploads_recorded() { return false; }
 // Stream flushing is a modeled boundary; keep the real submission's slot/order contract.
 int flushed_slot = -1;
@@ -148,8 +152,19 @@ void freed(uintptr_t id) { need(bundles[id].views == 3 && bundles[id].image, "co
 int main(int argc, char** argv) {
     need(argc == 2, "case required");
     const char* mode = argv[1];
+    if (!std::strcmp(mode, "grouped")) {
+        pend.cbs.resize(2);
+        need(batch_should_send(2), "idle GPU gets even a single recording");
+        batch_flushed = 1;
+        need(!batch_should_send(2), "an upload and its draw stay together as one recording");
+        need(batch_should_send(1), "two recordings feed the last running batch");
+        batch_flushed = 2;
+        need(!batch_should_send(1), "a busy queue keeps grouping");
+        return 0;
+    }
     if (!std::strncmp(mode, "queue-", 6)) {
         gpu_done = 20;
+        batch_next = batch_flushed = 2;   // two batches ahead of the mock GPU: the queue-batch test holds its work
         batched = !std::strcmp(mode, "queue-batch");
         Recording old; old.value = !std::strcmp(mode, "queue-post-present") ? 21 : 9; old.cmd = reinterpret_cast<VkCommandBuffer>(uintptr_t(11));
         command_uses[old.cmd] = {1};

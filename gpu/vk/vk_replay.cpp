@@ -636,9 +636,12 @@ uint64_t completed() {
 /// next wait or present while the GPU sat idle, and with serial replay the game waits for it mid-frame (take_capture's late
 /// pages), so the GPU would start cold just as it was waited for. ~10 flushes a frame of ~3.7 command buffers each: batching
 /// still groups the submits while the GPU is busy
-bool batch_gpu_idle() {
+bool batch_should_send(uint32_t added_buffers) {
     uint64_t done = 0;
-    return vkGetSemaphoreCounterValue(dev.device, batch_tl, &done) == VK_SUCCESS && done >= batch_flushed;
+    if (vkGetSemaphoreCounterValue(dev.device, batch_tl, &done) != VK_SUCCESS) return false;
+    if (done >= batch_flushed) return true;
+    // With just one batch still executing, send a group before it drains. An upload and its draw are one recording.
+    return batch_flushed - done == 1 && pend.cbs.size() > added_buffers;
 }
 bool batch_on() {
     static const bool on = [] {
@@ -1456,7 +1459,7 @@ void submit_recording(Recording& r, bool signal_value = true, uint64_t signal_at
         // (the batch_max setting, <command buffers>: held at most this many; 0 Auto, 32)
         static const size_t cap = settings_start().batch_max > 0 ? (size_t)settings_start().batch_max : 32;
         if (pend.cbs.size() >= cap) flush_reason = FR_CAP, queue_flush_locked();
-        if (!pend.cbs.empty() && batch_gpu_idle()) flush_reason = FR_OTHER, queue_flush_locked();   // (the GPU idle: batch_gpu_idle)
+        if (!pend.cbs.empty() && batch_should_send(n)) flush_reason = FR_OTHER, queue_flush_locked();
         return;
     }
     PROF(PROF_QSUBMIT);
@@ -1512,7 +1515,7 @@ void part_submit(const PartSubmit& s) {
             r.submitted = true;
             static const size_t cap = settings_start().batch_max > 0 ? (size_t)settings_start().batch_max : 32;
             if (pend.cbs.size() >= cap) flush_reason = FR_CAP, queue_flush_locked();
-            if (!pend.cbs.empty() && batch_gpu_idle()) flush_reason = FR_OTHER, queue_flush_locked();   // (the GPU idle: batch_gpu_idle)
+            if (!pend.cbs.empty() && batch_should_send(n)) flush_reason = FR_OTHER, queue_flush_locked();
             // (a wait that gave up on the parts before this one was held: its flush may have found nothing, and it waits for this)
             if (!pend.cbs.empty() && rec::take_flush_owed()) flush_reason = FR_WAIT, queue_flush_locked();
         } else {   // (not PROF_QSUBMIT: the replay's phases are the render thread's time, and this is the recorder's)
