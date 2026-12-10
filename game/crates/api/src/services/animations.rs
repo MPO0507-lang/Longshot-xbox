@@ -1,4 +1,4 @@
-//! `longshot/actors`' animations and faces: an actor's slots read (`animation`, `faceNames`), an animation played
+//! `longshot/actors`' animations and faces: an actor's slots read (`animation`, `animationNames`, `faceNames`), an animation played
 //! (`play`, `expression`), a slot's speed held (`setAnimRate`), the animation controller's variables set
 //! (`setAnimVar`), the game's own plays changed or cancelled by rules (`setAnimationRules`) and told (`animated`),
 //! over `game_core::anim`. A held speed and a mod's rules are live effects in the journal: a mod that stops takes them
@@ -128,6 +128,12 @@ impl Services {
                 })
                 .collect()
         }))
+    }
+
+    pub(crate) fn anim_names(&self, cx: &mut CallCx<'_>, actor: Handle) -> ApiResult<Option<Vec<String>>> {
+        let main = cx.main()?;
+        let Some(a) = Self::pose_actor(main, actor) else { return Ok(None) };
+        Ok(game_core::anim::names(a.address))
     }
 
     pub(crate) fn anim_face_names(&self, cx: &mut CallCx<'_>, actor: Handle) -> ApiResult<Option<Vec<String>>> {

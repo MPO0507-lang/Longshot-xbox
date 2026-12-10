@@ -393,7 +393,9 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
             game_core::pose::features().pose && actors_have(Actors::LIST)
         }
         "actors.freeze" => game_core::pose::features().hold && actors_have(Actors::LIST),
-        "actors.animation" | "actors.faceNames" => game_core::anim::features().read && actors_have(Actors::LIST),
+        "actors.animation" | "actors.faceNames" | "actors.animationNames" => {
+            game_core::anim::features().read && actors_have(Actors::LIST)
+        }
         "actors.play" | "actors.expression" | "actors.setAnimVar" | "actors.stopAnimation" => {
             game_core::anim::features().ask && actors_have(Actors::LIST)
         }

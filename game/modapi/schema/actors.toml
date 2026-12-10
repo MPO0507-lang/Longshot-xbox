@@ -435,6 +435,16 @@ params = [{ name = "actor", type = "Actor", doc = "The actor, Link too." }]
 returns = { type = "list<string>?", doc = "The names, in the game's order; null when they cannot be read." }
 
 [[function]]
+name = "animationNames"
+since = "0.1"
+permission = "actors.read"
+contexts = ["mod"]
+method = true
+doc = """Every animation state the actor's animation set has, as the game's data names them (the names `play` takes, the face's among them: `faceNames` lists those alone), read from the game's data when called, sorted and without repeats. The actor's own set, so a list differs from one kind of actor to the next: for a tool that shows what a character can do (an editor's animation list). Null for an actor gone or whose controller cannot be read. **Preview**: docs/dev/reference/actors.md#animations."""
+params = [{ name = "actor", type = "Actor", doc = "The actor, Link too." }]
+returns = { type = "list<string>?", doc = "The names, sorted; null when they cannot be read." }
+
+[[function]]
 name = "play"
 since = "0.1"
 permission = "actors.animate"

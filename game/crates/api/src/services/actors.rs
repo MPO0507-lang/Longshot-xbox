@@ -1634,6 +1634,10 @@ impl ActorsApi for Services {
         self.animation_read(cx, actor)
     }
 
+    fn animation_names(&self, cx: &mut CallCx<'_>, actor: Handle) -> ApiResult<Option<Vec<String>>> {
+        self.anim_names(cx, actor)
+    }
+
     fn face_names(&self, cx: &mut CallCx<'_>, actor: Handle) -> ApiResult<Option<Vec<String>>> {
         self.anim_face_names(cx, actor)
     }
