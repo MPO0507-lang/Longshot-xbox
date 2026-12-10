@@ -4,6 +4,10 @@ import type { CampaignMap } from "./read.js";
 export declare const MAPS_MOD: "system/campaign-maps";
 /** A campaign map's name in the game: its group's, when it is joined to others (places.ts). */
 export declare const mapGameName: (id: string) => string;
+/** The game's name of a campaign map that is its group's first (or joined to none): the maps' rule with no place read
+ *  (`mapGameName` asks the places, which only a mod that read the maps has). The start's map is always its group's
+ *  first: the maps mod lays that group out from it. */
+export declare const firstMapGameName: (id: string) => string;
 /** The campaign map Link is in: the one of the game map `map` (`state().map`) whose ground holds `at`, its group's
  *  first where none does or `at` is not known; undefined in a map of the game's own. */
 export declare function whereIs(maps: readonly CampaignMap[], map: string | null | undefined, at?: {
