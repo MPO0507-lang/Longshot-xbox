@@ -1,0 +1,38 @@
+{
+  "v": 1,
+  "packages": [
+    {
+      "name": "@longshot/campaign-lib",
+      "version": "0.1.0",
+      "license": "GPL-3.0-or-later",
+      "sha256": "b36221c541d1a222e884abe05313fe1d3c6918c5bbbd5d881df8a720fbf16cff",
+      "files": [
+        "dist/data/files.d.ts",
+        "dist/data/files.js",
+        "dist/data/load.d.ts",
+        "dist/data/load.js",
+        "dist/data/mods.d.ts",
+        "dist/data/mods.js",
+        "dist/data/names.d.ts",
+        "dist/data/names.js",
+        "dist/data/read.d.ts",
+        "dist/data/read.js",
+        "dist/flags/client.d.ts",
+        "dist/flags/client.js",
+        "dist/start/begun.d.ts",
+        "dist/start/begun.js",
+        "dist/start/start.d.ts",
+        "dist/start/start.js"
+      ]
+    }
+  ],
+  "imports": {
+    "@longshot/campaign-lib/data/load": "vendor/@longshot/campaign-lib@0.1.0/dist/data/load.js",
+    "@longshot/campaign-lib/data/mods": "vendor/@longshot/campaign-lib@0.1.0/dist/data/mods.js",
+    "@longshot/campaign-lib/data/names": "vendor/@longshot/campaign-lib@0.1.0/dist/data/names.js",
+    "@longshot/campaign-lib/data/read": "vendor/@longshot/campaign-lib@0.1.0/dist/data/read.js",
+    "@longshot/campaign-lib/flags/client": "vendor/@longshot/campaign-lib@0.1.0/dist/flags/client.js",
+    "@longshot/campaign-lib/start/begun": "vendor/@longshot/campaign-lib@0.1.0/dist/start/begun.js",
+    "@longshot/campaign-lib/start/start": "vendor/@longshot/campaign-lib@0.1.0/dist/start/start.js"
+  }
+}

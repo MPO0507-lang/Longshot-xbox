@@ -1,0 +1,6 @@
+{
+  "format": "flame.start/1",
+  "skip": ["Opening_Introduction"],
+  "arrive": "field:Gate",
+  "hour": 9
+}

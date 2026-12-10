@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://longshot.magicbean.dev/schemas/campaign/start.schema.json",
+  "title": "flame.start/1",
+  "description": "How a new game of the campaign starts: the game's one-shot events it skips, the campaign's map and arrival it begins at. game/mods/campaign-start/docs/start.md",
+  "type": "object",
+  "required": ["format"],
+  "patternProperties": { "^x-": {} },
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string" },
+    "format": { "const": "flame.start/1" },
+    "skip": {
+      "type": "array",
+      "maxItems": 16,
+      "uniqueItems": true,
+      "items": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]{0,78}$" }
+    },
+    "arrive": {
+      "description": "Where a new game begins: <map id>:<arrival point>, as an exit names it (emberfall:Gate)",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*:[A-Za-z][A-Za-z0-9_]*$"
+    },
+    "hour": {
+      "description": "The hour a new playthrough begins at, 0 up to 24, not 24 itself (9.5 half past nine): the game's clock set once, under its first load's screen",
+      "type": "number",
+      "minimum": 0,
+      "maximum": 23.99
+    }
+  }
+}

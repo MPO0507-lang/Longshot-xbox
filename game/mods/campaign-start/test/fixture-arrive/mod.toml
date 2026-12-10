@@ -1,0 +1,17 @@
+# A tiny campaign for this mod's tests run alone (test/beginning.test.ts): a start with an arrival and an hour, in
+# the campaign's data folder. Its map (field) is only named: no map is made, the test enters the game map by its name.
+id = "test/fixture-arrive"
+name = "Fixture: arrive"
+version = "0.1.0"
+api = "0.1"
+runtime = "js"
+entry = "src/main.js"
+saves = "separate"
+multiplayer = "all"
+dependencies = ["system/campaign-start >= 0.1.0"]
+
+[campaign]
+title = "Fixture: arrive"
+
+[game]
+builds = ["*"]

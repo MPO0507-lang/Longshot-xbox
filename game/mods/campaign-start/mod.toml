@@ -1,0 +1,24 @@
+#:schema https://longshot.magicbean.dev/schemas/mod.schema.json
+# Where a new playthrough of the campaign begins: a submod of the campaign (inline, game/mods/campaign-start), anchored at the
+# campaign's data folder (data/start/start.json: game/mods/campaign-start/docs/start.md). Its entry hands the game the one-shot events a
+# new game skips (the game's opening, as Longshot's Skip opening does) and takes a new playthrough to the start's
+# arrival when the game did not open it there, then sets the campaign flag :start.begun. Its shared code
+# (game/campaign-lib/src/start/: the start's reader, `begun`) is what the campaign's content (a new game loads the start's map) and the
+# systems that wait for the beginning (the NPCs) use of it.
+id = "system/campaign-start"
+name = "Mapmaking toolbox: Start"
+version = "0.1.0"
+description = "Where a new playthrough of the campaign begins: the opening skipped, Link at the start's arrival."
+author = "Longshot"
+license = "GPL-3.0-or-later"
+api = "0.1"
+runtime = "js"
+anchor = "data"
+entry = "src/main.ts"
+permissions = ["state.read", "state.write", "storage"]
+dependencies = ["system/campaign-flags >= 0.1.0"]
+multiplayer = "all"
+system = { enabled = "with-mods", required = false }
+
+[game]
+builds = ["*"]
