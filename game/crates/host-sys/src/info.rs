@@ -178,7 +178,7 @@ pub fn module_patch_offsets() -> Option<Vec<(u64, u64)>> {
     }
 }
 
-// Published once, at game_init (`switches::apply`), on the host's main thread before any guest thread runs; read
+// Published once at game_init, on the host's main thread before any guest thread runs; read
 // without a lock by hooks on every thread. Unset reads as unknown.
 #[cfg(not(feature = "fake"))]
 static EXEFS_WRITES: std::sync::OnceLock<Writes> = std::sync::OnceLock::new();

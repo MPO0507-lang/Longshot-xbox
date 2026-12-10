@@ -332,7 +332,7 @@ fails the comparison. In-game comparisons and CPU measurements for the cut are p
    it must catch (a wrong byte, a write left out, a write added, a wrong x10), the counts' lines, the interfaces'
    layout). Where a site is placed is checked by `cargo test -p sites` and `longshot-builder dev sites`.
 2. A build, then the game with `HOS_NATIVE_ANIMATION=check` where many models move (the Market): every `MISMATCHES`
-   count in the `animation` lines must be 0; the `animation declines` lines at the close say why calls ran lifted. The
+   count in the `animation` lines must be 0; the `animation declines` lines at the close say why calls ran lifted.
    For the model pass, build with `LONGSHOT_ANIMATION_PASS_CHECK=1` and run with `HOS_NATIVE_ANIMATION_PASS=check`.
    Check the `animation pass` line.
 3. Speed: main against the change, and the change with `HOS_NATIVE_ANIMATION=0` against main;
