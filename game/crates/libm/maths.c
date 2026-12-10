@@ -375,9 +375,9 @@ int kernel_entry(Ctx *c, uint64_t entry, unsigned id, int checked_trivial) {
     return 1;
 }
 
+/* The lift passes each hook its function's own context, never a null one. */
 #define LIBM_ENTRY(name, id) \
     int entry_sym_##name(Ctx *c, uint64_t entry) { \
-        if (!c) return 0; \
         return kernel_entry(c, entry, id, 0); \
     }
 
@@ -388,7 +388,6 @@ int kernel_entry(Ctx *c, uint64_t entry, unsigned id, int checked_trivial) {
         return kernel_entry(c, entry, id, 1); \
     } \
     int entry_sym_##name(Ctx *c, uint64_t entry) { \
-        if (!c) return 0; \
         if (!trivial(id, c->vreg[0][0], (uint32_t)c->vreg[1][0])) return entry_##name(c, entry); \
         if (atomic_load_explicit(&path, memory_order_relaxed) != LM_DIRECT) return diagnostic_entry(c, entry, id); \
         return 0; \
