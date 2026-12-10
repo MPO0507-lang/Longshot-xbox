@@ -23,7 +23,8 @@ import type { Item } from "@longshot/campaign-lib/items/item";
 import { giveItem } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/purse.js";
 import { flagsKept, getFlag, setFlag } from "../vendor/@longshot/campaign-lib@0.1.0/dist/flags/client.js";
 import { soldFlag } from "../vendor/@longshot/campaign-lib@0.1.0/dist/shops/catalog.js";
-import type { Shop } from "@longshot/campaign-lib/shops/shop";
+import type { Shop } from "../vendor/@longshot/campaign-lib@0.1.0/dist/shops/shop.js";
+import { gameMapFolder, giverId } from "../vendor/@longshot/campaign-lib@0.1.0/dist/shops/shop.js";
 import { saleNames } from "../vendor/@longshot/campaign-lib@0.1.0/dist/shops/sale.js";
 
 /** Seconds between two updates of the hide flags. */
@@ -110,6 +111,39 @@ export function priceShelf(shop: Shop, map: string): number {
   return n;
 }
 
+/** A game shop's prices (`way: "game"`) handed to the game: each priced goods by its name, and by its item where no
+ *  other priced offer of the shop names it, in the shop's map (and at its keeper's placement, `giver`). Goods it only
+ *  names keep the game's price. Answers how many were added: none in a build without rules.prices, or when another
+ *  mod holds the game's prices (`items.prices`: said in the log). */
+export function priceGameShop(shop: Shop, given?: (rule: { where: { item: string; map: string; giver?: string }; price: number }) => unknown): number {
+  const g = shop.game;
+  if (!g) return 0;
+  const priced = g.offers.filter((o) => o.price !== undefined);
+  if (!priced.length) return 0;
+  if (!given && !has("rules.prices.add")) {
+    log.warn(`${shop.id}: this game sets no prices (rules.prices): its goods keep the game's prices`);
+    return 0;
+  }
+  // (`given`: the tests' stand-in for the game's prices)
+  const add = given ?? ((r: Parameters<typeof prices.add>[0]) => prices.add(r));
+  const where = { map: gameMapFolder(g.map), ...(g.giver !== undefined ? { giver: giverId(g.giver) } : {}) };
+  let n = 0;
+  try {
+    for (const o of priced) {
+      add({ where: { item: o.goods, ...where }, price: o.price! });
+      n++;
+      if (o.item !== undefined && priced.filter((x) => x.item === o.item).length === 1) {
+        add({ where: { item: o.item, ...where }, price: o.price! });
+        n++;
+      }
+    }
+  } catch (e) {
+    // (another mod holds the game's prices, items.prices: a randomizer's shop; the game's prices stay)
+    log.warn(`${shop.id}: its prices are not handed to the game: ${String(e)}`);
+  }
+  return n;
+}
+
 /** A purchase at a shelf (the game's item get of `item`, bought): the first of its offers of that item with a stock
  *  not sold out counted. Answers the offer, or null when none counts it. */
 export function boughtAtShelf(shop: Shop, item: string): number | null {
@@ -137,8 +171,15 @@ export function keepShelves(shops: readonly Shop[]): void {
 /** The shops kept for their keepers' talks (`shops` in the campaign's order: their place is their flags' number), and
  *  the shelves for the game's shop. */
 export function startShops(campaign: readonly Item[], shops: readonly Shop[]): void {
-  // (a campaign with no shop: nothing to keep, nothing asked of the game each frame)
-  if (!shops.length) return;
+  // (the game's own shops changed in place: their prices handed to the game once, at the start; their goods set out
+  // by the content module)
+  for (const shop of shops) {
+    if (shop.way !== "game") continue;
+    const n = priceGameShop(shop);
+    if (n) log.info(`${shop.id}: ${n} prices handed to the game in ${gameMapFolder(shop.game!.map)}`);
+  }
+  // (a campaign with no shop of its own sale: nothing to keep, nothing asked of the game each frame)
+  if (!shops.some((s) => s.way !== "game")) return;
   // (said once, with what it means here; the flags' client says the rest)
   if (!flagsKept()) {
     const stocked = shops.some((s) => s.offers.some((o) => o.stock !== null));

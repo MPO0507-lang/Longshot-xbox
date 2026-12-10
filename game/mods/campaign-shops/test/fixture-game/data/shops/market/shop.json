@@ -1,0 +1,14 @@
+{
+  "format": "flame.shop/2",
+  "x-fixture": "Made up for the tests: the game's shop of TestMarket changed in place: the shield's price (by its goods and its item), the bombs set out at the nuts' goods placement 0xa1 and priced, the stick only named (the game's price and place).",
+  "id": "market",
+  "name": "The Test Market",
+  "way": "game",
+  "keeper": "Npc_Test_Shop_Child",
+  "map": "TestMarket_Child",
+  "offers": [
+    { "goods": "Shop_TestShield", "item": "Item_TestShield", "price": 5 },
+    { "goods": "Shop_TestBombs", "placement": "0xa1", "price": 12 },
+    { "goods": "Shop_TestStick" }
+  ]
+}

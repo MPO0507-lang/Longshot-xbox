@@ -1,0 +1,9 @@
+{
+  "format": "flame.shop/2",
+  "x-fixture": "Made up for the tests: a game shop only named, nothing stated: nothing of it changes.",
+  "id": "named-only",
+  "name": "The Other Shop",
+  "way": "game",
+  "keeper": "Npc_Test_Shop_Adult",
+  "map": "TestHarbour_Adult"
+}

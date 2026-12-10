@@ -94,5 +94,15 @@ tab, the shops mod (**Mapmaking toolbox: Shops** here), **Open debug page**.
 - **The campaign's own items**: `"item": "practice-blade-1"` sells a tier (the [items tutorial](../../campaign-items/docs/tutorial.md)).
 - **A shop counter**: `"way": "shelf"`, the game's shopkeeper and its goods laid in one of the campaign's maps
   ([shop.md](shop.md#the-shelf-the-games-own-shop)).
+- **One of the game's own shops, changed in place**: `"way": "game"` with the shop's map and the goods you change,
+  nothing else. A Deku Shield for 20 rupees in the Kokiri Shop:
+
+  ```json
+  { "format": "flame.shop/2", "id": "cheap-shields", "name": "The Kokiri Shop", "way": "game",
+    "map": "KokiriForest_Child", "offers": [{ "goods": "Shop_Weapon_Shield_Deku", "price": 20 }] }
+  ```
+
+  Every other goods keeps the game's price; a goods' `placement` sets another goods out in its place
+  ([shop.md](shop.md#a-game-shop-changed-in-place)).
 
 To remove the shop, delete its folder (`rm -r data/shops/wrens-remedies`) and the `talk` line from Old Wren's file.

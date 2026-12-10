@@ -1,0 +1,76 @@
+// One of the game's own shops changed in place (shop/2, `way: "game"`), over a campaign of the tests' (test/fixture-game:
+// made-up names and hashes): only what its file states reaches the game: the prices it states (rules.prices, by the
+// goods, by the item, in the shop's map), the goods it sets out at a placement (a placement patch of the map's dynamic
+// file, its Gyaml). A goods only named keeps the game's price and place, and a shop file only naming a game shop
+// declares nothing. The mod alone: no sibling in the game.
+
+import type { FakeGame, Tests } from "longshot/testing";
+
+import type { Json } from "@longshot/campaign-lib/data/read";
+import { readShopFile } from "../vendor/@longshot/campaign-lib@0.1.0/dist/shops/shop.js";
+import { absent } from "./absent.ts";
+import { priceGameShop } from "../src/runtime.ts";
+
+async function started(game: FakeGame): Promise<void> {
+  absent(game, "flags", "items", "maps", "dialogs");
+  game.addMod("test/fixture-game");
+  await game.start();
+  for (let n = 0; n < 240 && !game.content?.error && !game.logs.some((l) => /^shops: started$/.test(l.text)); n++) await game.frames(1);
+  await game.frames(3);
+}
+
+export default {
+  "a game shop changed in place: the outputs hold the goods it sets out alone, the prices it states alone; a mention changes nothing": async (game: FakeGame, assert) => {
+    await started(game);
+    assert.equal(game.content?.error ?? null, null, String(game.content?.error));
+    const outputs = Object.values(game.content!.outputs).filter((o) => typeof o !== "string") as unknown as { target?: string; placements?: Json[]; flags?: Json[] }[];
+    const placements = outputs.filter((o) => o.placements);
+    assert.deepEqual(placements.map((p) => p.target), ["Banc/TestMarket/TestMarket_Child_Dynamic.bcett.byml.zs"], "one patch: the market's dynamic placements; nothing of the harbour, only named");
+    assert.deepEqual(placements[0].placements, [{ op: "set", hash: "0xa1", path: "Gyaml", value: "Shop_TestBombs" }], "the bombs set out at 0xa1, and nothing else");
+    assert.ok(!JSON.stringify(game.content!.outputs).includes("Shop_TestStick"), "the stick only named: nothing of it");
+    assert.deepEqual(outputs.filter((o) => o.flags && o.flags.length), [], "no sale flags: a game shop sells the game's way");
+    // (the prices: the stated ones in the market's map, as handed to the game (this build's fake game has no table of
+    // prices to ask: the rules are read as made, below); the stick's none)
+    const logs = game.logs.map((l) => l.text);
+    // (this build's fake game has no rules.prices: the mod says the game's prices stay; with it, "3 prices handed")
+    assert.ok(logs.includes("market: 3 prices handed to the game in TestMarket") || logs.includes("market: this game sets no prices (rules.prices): its goods keep the game's prices"), logs.join(" | "));
+    assert.ok(!logs.some((l) => l.startsWith("named-only:")), "the shop only named: nothing said, nothing priced");
+    assert.deepEqual(logs.filter((l) => /fault|rror/.test(l)), []);
+    assert.deepEqual(game.faults, []);
+  },
+
+  "a game shop's prices: by each priced goods, by its item where no other offer names it, in its map, at its keeper's placement; a goods only named none": (_game: FakeGame, assert) => {
+    const shop = (offers: object[], giver?: string) => readShopFile("s.json", { format: "flame.shop/2", id: "s", name: "S", way: "game", map: "TestMarket_Child", ...(giver ? { giver } : {}), offers } as unknown as Json);
+    const made: unknown[] = [];
+    const add = (r: unknown) => made.push(r);
+    assert.equal(priceGameShop(shop([{ goods: "Shop_TestShield", item: "Item_TestShield", price: 5 }, { goods: "Shop_TestBombs", placement: "0xa1", price: 12 }, { goods: "Shop_TestStick" }]), add), 3);
+    assert.deepEqual(made, [
+      { where: { item: "Shop_TestShield", map: "TestMarket" }, price: 5 },
+      { where: { item: "Item_TestShield", map: "TestMarket" }, price: 5 },
+      { where: { item: "Shop_TestBombs", map: "TestMarket" }, price: 12 },
+    ]);
+    made.length = 0;
+    priceGameShop(shop([{ goods: "Shop_A", item: "Item_Nut", price: 5 }, { goods: "Shop_B", item: "Item_Nut", price: 9 }], "0xa1b2"), add);
+    assert.deepEqual(made, [
+      { where: { item: "Shop_A", map: "TestMarket", giver: "000000000000a1b2" }, price: 5 },
+      { where: { item: "Shop_B", map: "TestMarket", giver: "000000000000a1b2" }, price: 9 },
+    ], "two goods of one item: by their goods alone; the keeper's placement as the game names it");
+    made.length = 0;
+    assert.equal(priceGameShop(shop([{ goods: "Shop_TestStick" }]), add), 0);
+    assert.deepEqual(made, [], "only named: no price");
+  },
+
+  "a game shop's file: its map with its age, its keeper's placement, one goods a placement; a talk's fields refused": (_game: FakeGame, assert) => {
+    const shop = (o: object) => readShopFile("s.json", { format: "flame.shop/2", id: "s", name: "S", way: "game", map: "TestMarket_Child", ...o } as unknown as Json);
+    assert.deepEqual(shop({ giver: "0x00a1b2c3d4e5f607" }).game, { map: "TestMarket_Child", giver: "0x00a1b2c3d4e5f607", offers: [] });
+    assert.deepEqual(shop({}).offers, [], "a game shop has no sale of ours");
+    assert.throws(() => shop({ map: "TestMarket" }), /s\.json at map/, "the map with its age");
+    assert.throws(() => shop({ greeting: "Hi" }), /s\.json at greeting: is a talk's/);
+    assert.throws(() => shop({ offers: [{ goods: "Shop_A", placement: "0x1" }, { goods: "Shop_B", placement: "0x1" }] }), /offers\[1\]\.placement: is offer 0's too/);
+    assert.throws(() => shop({ offers: [{ item: "Item_A", price: 1 }] }), /offers\[0\]\.goods: wants the game's goods/);
+    assert.throws(() => shop({ offers: [{ goods: "Shop_A", stock: 1 }] }), /offers\[0\]: has no field "stock"/, "stock and presence: not yet (a game placement's Presence)");
+    // (version 1 reads as it did; a giver is a game shop's alone)
+    assert.equal(readShopFile("s.json", { format: "flame.shop/1", id: "s", name: "S", keeper: "smith", offers: [{ item: "Item_DekuNut", price: 5 }] } as unknown as Json).way, "talk");
+    assert.throws(() => readShopFile("s.json", { format: "flame.shop/2", id: "s", name: "S", keeper: "smith", giver: "0x1", offers: [{ item: "Item_DekuNut", price: 5 }] } as unknown as Json), /at giver: is a game shop's/);
+  },
+} satisfies Tests;

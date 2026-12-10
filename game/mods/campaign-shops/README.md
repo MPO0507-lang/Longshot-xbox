@@ -1,7 +1,7 @@
 # Mapmaking toolbox: Shops
 
 `system/campaign-shops`, one of Longshot's Mapmaking toolbox system mods: the campaign's shops (`data/shops/<id>/shop.json`,
-format `flame.shop/1`). It is anchored at the campaign's `data/` (`anchor = "data"`), so another campaign can carry it
+format `flame.shop/2`). It is anchored at the campaign's `data/` (`anchor = "data"`), so another campaign can carry it
 over its own `data/shops`.
 
 **For another campaign.** The code names no shop, keeper, item or map: every shop is the campaign's data
@@ -20,6 +20,7 @@ shop's own lines). The talk names this submod's flags by its id, so the submod:
 | content (`src/content.ts`) | declares each offer's sale flags: `Hide<s>n<k>` (its answer hidden) and `Bought<s>n<k>` (paid for), `s` the shop's place among the campaign's, `k` the offer's |
 | runtime (`src/runtime.ts`) | in play, keeps each hide flag up (sold out, or a flag of `requires` not set), and gives an offer once its bought flag goes up (the game's own item get), counting its stock in the campaign flag `:sold.<shop>.<k>` |
 | runtime, a shelf (`way: "shelf"`) | the game's own shop, placed by the maps submod where the map's scene lays it (`game/campaign-lib/src/shops/shelf.ts`): keeps each goods' flag (`OnShelf<Shop><k>`, its Presence: on while offered) and its sold-out board's (`SoldOut<Shop><k>`); hands the offers' prices to the game once Link is at the keeper (`rules.prices`, that map only: needs `actors.read`); counts a purchase there (the game's item get, `bought`) in `:sold.<shop>.<k>` |
+| content and runtime, a game shop (`way: "game"`) | one of the game's own shops changed in place, only what its file states: the goods set out at a placement in place of the game's (a placement patch of the map's dynamic file, `content.patch`), the goods' prices handed to the game at the start (`rules.prices`, in the shop's map). A file that only names a shop changes nothing. Its stock is not yet (phase C) |
 | debug page | "Mapmaking toolbox: Shops": each offer, what is left, and whether it is offered, read from the game while the page is open |
 
 What the start refuses, in words, with the file and the field (`game/campaign-lib/src/shops/shop.ts`,

@@ -23,7 +23,7 @@ export function ShopsPage({ items, shops }: { items: readonly Item[]; shops: rea
     <Section title="Shops">
       <Column gap={8}>
         {shops.length ? shops.flatMap((s) => [
-          <Text key={s.id}>{`${s.id} (${s.keeper ?? "no keeper"}): ${s.way === "shelf" ? `the game's shelf in ${s.map}` : "sold in the keeper's talk"}`}</Text>,
+          <Text key={s.id}>{`${s.id} (${s.keeper ?? "no keeper"}): ${s.way === "shelf" ? `the game's shelf in ${s.map}` : s.way === "game" ? `the game's own shop in ${s.game!.map}, changed in place: ${s.game!.offers.map((o) => `${o.goods}${o.price !== undefined ? ` ${o.price} rupees` : ""}${o.placement !== undefined ? ` at ${o.placement}` : ""}`).join(", ") || "nothing"}` : "sold in the keeper's talk"}`}</Text>,
           ...s.offers.map((_, k) => <OfferLine key={`${s.id}.${k}`} items={items} shop={s} k={k} />),
         ]) : <Text>No shops in data/shops.</Text>}
       </Column>

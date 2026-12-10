@@ -1,20 +1,21 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://longshot.magicbean.dev/schemas/campaign/shop.schema.json",
-  "title": "flame.shop/1",
+  "title": "flame.shop/2",
   "description": "A shop of the campaign: its keeper, where it is, how it sells, its offers. game/mods/campaign-shops/docs/shop.md. Read by game/campaign-lib/src/shops/shop.ts, which is the reference: this schema is for editors.",
   "type": "object",
-  "required": ["format", "id", "name", "offers"],
+  "required": ["format", "id", "name"],
   "patternProperties": { "^x-": {} },
   "additionalProperties": false,
   "properties": {
     "$schema": { "type": "string" },
-    "format": { "type": "string", "pattern": "^([a-z][a-z0-9]*(-[a-z0-9]+)*\\.)?shop/1$", "description": "The structure and its version, a prefix before it or not: \"shop/1\", the toolbox's \"flame.shop/1\", or the campaign's own prefix (its data/campaign/campaign.json)" },
+    "format": { "type": "string", "pattern": "^([a-z][a-z0-9]*(-[a-z0-9]+)*\\.)?shop/2$", "description": "The structure and its version, a prefix before it or not: \"shop/2\", the toolbox's \"flame.shop/2\", or the campaign's own prefix (its data/campaign/campaign.json)" },
     "id": { "$ref": "#/$defs/id" },
     "name": { "$ref": "#/$defs/localized" },
-    "way": { "enum": ["talk", "shelf"], "default": "talk", "description": "talk: sold in the keeper's talk; shelf: the game's own shelf shop, its goods set out in a campaign map" },
+    "way": { "enum": ["talk", "shelf", "game"], "default": "talk", "description": "talk: sold in the keeper's talk; shelf: the game's own shelf shop, its goods set out in a campaign map; game: one of the game's own shops changed in place, only what the file states" },
     "keeper": { "anyOf": [{ "$ref": "#/$defs/id" }, { "$ref": "#/$defs/gameName" }] },
     "map": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$" },
+    "giver": { "type": "string", "pattern": "^0x[0-9a-f]{1,16}$", "description": "A game shop's: its keeper's placement hash; its prices that keeper's alone" },
     "greeting": { "$ref": "#/$defs/localized" },
     "lines": {
       "description": "A talk shop's own words in its sale, each in the campaign's languages; one left out is the built-in line. price: with {item} and {price} where the offer's name and its price go",
@@ -35,19 +36,56 @@
         "bye": { "$ref": "#/$defs/localized", "description": "Nothing wanted (\"Come again!\")" }
       }
     },
-    "offers": { "type": "array", "minItems": 1, "maxItems": 32, "items": { "$ref": "#/$defs/offer" } }
+    "offers": { "type": "array", "maxItems": 32 }
   },
-  "if": { "required": ["way"], "properties": { "way": { "const": "shelf" } } },
-  "then": {
-    "required": ["keeper", "map"],
-    "not": { "anyOf": [{ "required": ["greeting"] }, { "required": ["lines"] }] },
-    "properties": {
-      "keeper": { "$ref": "#/$defs/gameName" },
-      "offers": { "items": { "required": ["goods", "slot"], "properties": { "item": { "$ref": "#/$defs/gameName" } } } }
+  "allOf": [
+    {
+      "if": { "required": ["way"], "properties": { "way": { "const": "game" } } },
+      "then": {
+        "required": ["map"],
+        "not": { "anyOf": [{ "required": ["greeting"] }, { "required": ["lines"] }] },
+        "properties": {
+          "keeper": { "$ref": "#/$defs/gameName" },
+          "map": { "pattern": "^[A-Z][A-Za-z0-9]*(_[A-Za-z0-9]+)*_(Child|Adult)(_(Alternative|MQ))?$", "description": "The game map with its age (KokiriForest_Child)" },
+          "offers": { "items": { "$ref": "#/$defs/gameOffer" } }
+        }
+      },
+      "else": {
+        "required": ["offers"],
+        "not": { "required": ["giver"] },
+        "properties": { "offers": { "minItems": 1, "items": { "$ref": "#/$defs/offer" } } }
+      }
+    },
+    {
+      "if": { "required": ["way"], "properties": { "way": { "const": "shelf" } } },
+      "then": {
+        "required": ["keeper", "map"],
+        "not": { "anyOf": [{ "required": ["greeting"] }, { "required": ["lines"] }] },
+        "properties": {
+          "keeper": { "$ref": "#/$defs/gameName" },
+          "offers": { "items": { "required": ["goods", "slot"], "properties": { "item": { "$ref": "#/$defs/gameName" } } } }
+        }
+      }
+    },
+    {
+      "if": { "not": { "required": ["way"], "properties": { "way": { "enum": ["shelf", "game"] } } } },
+      "then": { "properties": { "offers": { "items": { "not": { "anyOf": [{ "required": ["goods"] }, { "required": ["slot"] }, { "required": ["tag"] }] } } } } }
     }
-  },
-  "else": { "properties": { "offers": { "items": { "not": { "anyOf": [{ "required": ["goods"] }, { "required": ["slot"] }, { "required": ["tag"] }] } } } } },
+  ],
   "$defs": {
+    "gameOffer": {
+      "type": "object",
+      "description": "A goods of a game shop (way game) and what the file changes of it: its price, the goods set out at a placement in place of the game's. Neither: only named",
+      "required": ["goods"],
+      "patternProperties": { "^x-": {} },
+      "additionalProperties": false,
+      "properties": {
+        "goods": { "$ref": "#/$defs/gameName", "description": "The game's goods (Shop_Weapon_Shield_Deku): priced by its name; set out at placement when given" },
+        "item": { "$ref": "#/$defs/gameName", "description": "What its item get gives: priced by it too where no other offer of the shop names it" },
+        "price": { "type": "integer", "minimum": 0, "maximum": 999, "description": "In rupees, in place of the game's" },
+        "placement": { "type": "string", "pattern": "^0x[0-9a-f]{1,16}$", "description": "A goods placement of the map where goods is set out in place of the game's goods" }
+      }
+    },
     "id": { "type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$", "maxLength": 40 },
     "gameName": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]{0,62}$" },
     "flag": { "type": "string", "pattern": "^(:[A-Za-z][A-Za-z0-9._-]{0,63}|[A-Za-z][A-Za-z0-9_.]{0,63})$" },

@@ -1,0 +1,18 @@
+# A campaign of the tests' (test/game.test.ts): one of the game's own shops changed in place (made-up names and
+# hashes): one goods priced, one set out at a goods placement in place of the game's and priced, one only named; and a
+# second shop file that only names a game shop. Nothing else of the game's may change.
+id = "test/fixture-game"
+name = "Fixture: a game shop changed in place"
+version = "0.1.0"
+api = "0.1"
+runtime = "js"
+entry = "src/main.js"
+saves = "separate"
+multiplayer = "all"
+dependencies = ["system/campaign-shops >= 0.1.0"]
+
+[campaign]
+title = "Fixture: a game shop changed in place"
+
+[game]
+builds = ["*"]

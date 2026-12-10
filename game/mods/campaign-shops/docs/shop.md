@@ -1,4 +1,4 @@
-# Shop (`flame.shop/1`)
+# Shop (`flame.shop/2`)
 
 A shop: who keeps it, where it is, how it sells (its `way`) and its offers. Each offer is an item (a tier of the
 campaign's items by its id, or the game's own item by its name), how many a purchase gives, its price, how many
@@ -7,13 +7,15 @@ purchases the shop has (kept with the playthrough) and the flags it waits for be
 Two ways to sell: **`talk`** (the default), in the keeper's own talk ([below](#how-a-keeper-sells-in-its-talk-the-games-way));
 **`shelf`**, the game's own shop: the game's shopkeeper behind a counter in one of the campaign's maps, its goods set
 out on the shelf behind it, each looked at and bought the game's way ([below](#the-shelf-the-games-own-shop)).
+And one way to change a shop the game already has, where the game placed it: **`game`**, only what the file states
+(a goods' price, a goods set out in place of another): [below](#a-game-shop-changed-in-place).
 
 The two examples are Flame of Hope's shops (the Ember Forge, kept by its smith, and the Goron Stall of its village):
 another campaign writes its own in `data/shops/<id>/shop.json`, with the same fields.
 
 ```json
 {
-  "format": "flame.shop/1",
+  "format": "flame.shop/2",
   "id": "ember-forge",
   "name": { "en": "The Ember Forge", "fr": "La Forge de braise" },
   "keeper": "smith",
@@ -30,7 +32,7 @@ A shelf, Emberfall's Goron stall (`data/shops/goron-stall`):
 
 ```json
 {
-  "format": "flame.shop/1",
+  "format": "flame.shop/2",
   "id": "goron-stall",
   "name": { "en": "The Goron Stall", "fr": "L'étal goron" },
   "way": "shelf",
@@ -48,10 +50,10 @@ A shelf, Emberfall's Goron stall (`data/shops/goron-stall`):
 
 | Field | Type | | What |
 |---|---|---|---|
-| `format` | `"shop/1"`, a prefix before it or not | required | The structure and its version: bare, with the toolbox's word (`"flame.shop/1"`, as in these pages) or with your campaign's own prefix ([the format's prefix](../../../campaign-lib/docs/data.md#the-formats-prefix)) |
+| `format` | `"shop/2"`, a prefix before it or not | required | The structure and its version: bare, with the toolbox's word (`"flame.shop/2"`, as in these pages) or with your campaign's own prefix ([the format's prefix](../../../campaign-lib/docs/data.md#the-formats-prefix)) |
 | `id` | id | required | The shop's id |
 | `name` | text | required | The shop's name (the debug page) |
-| `way` | `"talk"` or `"shelf"` | `"talk"` | How it sells: in the keeper's talk, or the game's own shelf |
+| `way` | `"talk"`, `"shelf"` or `"game"` | `"talk"` | How it sells: in the keeper's talk, the game's own shelf in a campaign map, or one of the game's own shops changed in place ([below](#a-game-shop-changed-in-place)) |
 | `keeper` | NPC id or game actor name | (a shelf: required) | Who keeps it: an NPC of the campaign (`smith`: it sells in its talk, below; its NPC file names the shop, `talk.shop`) or the game's own actor (`Npc_Kokiri`). A shelf's is the game's shopkeeper (`Npc_Goron_011_Shop_Child`): its own talk and list of goods sell; no NPC's talk may name a shelf |
 | `map` | map name | (a shelf: required) | The map it is in; a shelf's is the campaign's map whose scene lays it out (`emberfall`: [map](../../campaign-maps/docs/map.md)'s `shelf` empties) |
 | `greeting` | text | (not a shelf's) | What the keeper says before the question of its offers: broken into the message box's lines (46 characters each) at word boundaries, refused if it takes more than its 3 lines |
@@ -167,6 +169,59 @@ loaded (or only at the next load); the price handed over is the one shown and pa
 | An offer hidden while sold out or not on the shelf; a purchase's item given and counted with the playthrough | Done: `game/mods/campaign-shops/src/runtime.ts`; tested in the fake game |
 | The shops on the debug page (each offer: on the shelf, left, why not), followed while it is open | Done: `game/mods/campaign-shops/src/debug.tsx` |
 
+## A game shop changed in place
+
+A shop of `way: "game"` is one the game already has (the Kokiri Shop, the Bazaar), where the game placed it: the file
+changes **only what it states**, while the campaign is played. Its keeper, talk, lines, list of goods and stock stay
+the game's. A file that only names a shop (no offer, or offers with nothing stated) changes nothing.
+
+```json
+{
+  "format": "flame.shop/2",
+  "id": "kokiri-prices",
+  "name": "The Kokiri Shop",
+  "way": "game",
+  "keeper": "Npc_Kokiri_001_Shop_Child",
+  "map": "KokiriForest_Child",
+  "offers": [
+    { "goods": "Shop_Weapon_Shield_Deku", "item": "Weapon_Shield_Deku", "price": 20 },
+    { "goods": "Shop_BombBundle_01", "placement": "0x1234567890abcdef", "price": 25 }
+  ]
+}
+```
+
+(The hash is made up: read a goods placement's from your own game, with the catalog mod's `game_map.py` or
+`read.placements`.)
+
+| Field | Type | | What |
+|---|---|---|---|
+| `map` | a game map with its age (`KokiriForest_Child`) | required | The map the shop is in: its prices are that map's (the game's name of it without the age), its goods placements that map's dynamic file's |
+| `keeper` | game actor name | none | The game's shopkeeper, for the debug page and your own reading |
+| `giver` | placement hash (`0x...`) | none | The keeper's placement: the prices are that keeper's alone (a map with two shops) |
+| `offers` | list of 0 to 32 | none | The goods it changes |
+
+An offer of a game shop:
+
+| Field | Type | | What |
+|---|---|---|---|
+| `goods` | game actor name | required | The game's goods (`Shop_Weapon_Shield_Deku`): what the shelf shows, priced by its name |
+| `item` | game item name | none | What its item get gives (`Weapon_Shield_Deku`): priced by it too, where no other offer of the shop names it |
+| `price` | 0 to 999 | the game's | Its price in rupees, in place of the game's (`rules.prices`, in the shop's map: at the keeper's `giver` when given) |
+| `placement` | placement hash (`0x...`) | none | A goods placement of the shop's map where `goods` is set out **in place of** the game's goods there (its `Gyaml`: a Longshot placement patch). The place in the keeper's list (`ShopItemIndex`) and the tag stay the placement's |
+
+What to know:
+
+- **Prices** are `rules.prices`, one mod's at a time (the claim `items.prices`): a randomizer's shop prices beside
+  your campaign keep the game's prices for yours, said in the shops mod's log. **Preview** in Longshot: the price shown
+  being the one paid is for a run to confirm.
+- **Goods swapped** take the place of the game's goods at that placement in every playthrough of your campaign. A hash
+  the map does not have is left out by Longshot and logged; nothing else of the map changes. The swapped goods ask
+  their own price unless the offer states one.
+- **Not yet (phase C)**: a game shop's **stock** (an offer sold out, a goods shown only once a flag is set) needs a
+  goods placement's Presence set by a patch, which Longshot does not add yet; a stock or `requires` on a game shop's
+  offer is refused. Nor a sale of ours in a game keeper's talk: that replaces the whole talk (below).
+- The shops mod holds `content.patch` for the swaps and `state.write` for the prices.
+
 ## Modelled from the game
 
 | Model | What it says |
@@ -175,9 +230,10 @@ loaded (or only at the next load); the price handed over is the one shown and pa
 
 **Not yet:**
 
-- A game shop changed in place (its prices, its goods, its stock). The only way to a keeper of the game's today is to
-  take him (an npc.json with `takes`) and give him a dialog, with or without a sale of ours in it (`talk.shop`): that
-  **replaces his whole talk, and his game shop with it**, while the campaign is played. It is not refused; the
+- A game shop's stock, sold-out goods, goods there only under a flag: phase C (a game placement's Presence; prices and
+  goods are `way: "game"`'s, above). A sale of ours in a game keeper's talk: the only way is to take him (an npc.json
+  with `takes`) and give him a dialog, with or without a sale of ours in it (`talk.shop`): that **replaces his whole
+  talk, and his game shop with it**, while the campaign is played. It is not refused; the
   dialogs mod says it as the game starts, a warning naming the keeper and his lost shop (its list of the game's
   keepers: `game/mods/campaign-dialogs/src/game-talks.json`, [dialog](../../campaign-dialogs/docs/dialog.md#not-yet)). A taken keeper with
   no dialog keeps his shop.
@@ -191,11 +247,13 @@ loaded (or only at the next load); the price handed over is the one shown and pa
 - Several shelves kept by the same game shopkeeper in maps joined into one (a group is named after its first map): the
   runtime tells a shelf's map by the game map's name, so two such shelves in one group are taken for the first.
 - Link's own nods (`EvtTalkYes`, `EvtTalkNo`, the hand-over) as the game's SimpleShop plays them.
-- A price that changes with the playthrough (the game's shops are `rules.prices`' to change, not this structure's).
+- A price that changes with the playthrough (a game shop's prices are set once, at the start).
 - An offer that is bought back or refilled at a time (the bombchu shop's stock, a bottle's contents).
 
 ## Versions
 
+- **2** (2026-12-10): `way: "game"` (one of the game's own shops changed in place: its goods' prices, goods set out in
+  place of the game's) and its `giver`. A version 1 file reads as it is.
 - **1** (2026-11-30): the first. 2026-12-02: an offer's `name` (optional: a file without it reads as before). 2026-12-04:
   `way` (optional, `talk` when left out) and a shelf's offer's `goods`, `slot`, `tag`. 2026-12-09: `lines` (optional: a
   talk shop's own words in its sale; a file without it says the built-in ones, as before).
