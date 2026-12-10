@@ -1,7 +1,8 @@
 // A rigged enemy on screen: each part of its rig a model following the enemy (gfx.world.model + follow: the game
 // moves it with the enemy, its offset and turn from the enemy's facing), posed every frame from the clip it plays:
 // `walk` while it moves (faster as it runs), `attack` while the game's behaviour for it attacks, `hit` when it is hit,
-// `death` once it falls (held), `idle` otherwise; 0.15 s blends from one clip to the next. A clip's marks play the
+// `death` once it falls (held), `idle` otherwise (`walk`, `attack` and `idle` are chosen here, in stepRig; the others
+// are played by the system that knows: playClip); 0.15 s blends from one clip to the next. A clip's marks play the
 // enemy's sounds of their names on it.
 
 import gfx from "longshot/gfx";
@@ -52,7 +53,8 @@ export function releaseRig(r: Rigged): void {
 
 /** Plays a clip from its start (a clip it lacks: nothing changes). */
 export function playClip(r: Rigged, clip: string, rate = 1): void {
-  if (!r.rig.clips[clip] || r.dead) return;
+  // (a clip of its own: `clips` is a plain object, and a name such as "constructor" is not one of its clips)
+  if (!Object.hasOwn(r.rig.clips, clip) || r.dead) return;
   if (clip === "death") r.dead = true;
   r.from = r.shown;
   r.fade = BLEND;
