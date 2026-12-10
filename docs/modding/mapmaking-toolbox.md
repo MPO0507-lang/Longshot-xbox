@@ -49,23 +49,29 @@ read through a migration (`game/campaign-lib/docs/data.md`).
 
 | Mod (`system/campaign-<name>`) | What it adds | Its data | Reaches | Without them |
 |---|---|---|---|---|
-| `flags` | The campaign's own flags, kept with the playthrough; every other mod keeps its state through it | none (any `:name`) | none | - |
-| `hud` | The one place the mods draw their lines over the game (a wave's count, a round's clock) | none | none | - |
+| `flags` | The campaign's own flags, kept with the playthrough; every other mod keeps its state through it | none (any `:name`) | none | it reaches none: it runs alone |
+| `hud` | The one place the mods draw their lines over the game (a wave's count, a round's clock) | none | none | it reaches none: it runs alone |
 | `maps` | Maps modelled in Blender and built in the game's textures by name; arrivals, exits, seams between maps, chests, struck rocks, eye switches, lights, music; edits of the game's own maps | `maps/<id>/map.json` + `map.glb`, `props/`, `mapedits/` | flags, items, pickups, shops | being made optional |
 | `items` | Items with tiers, each its own model drawn over the game's actor (in hand, sheathed, in the item-get); upgrades; items given by an amiibo | `items/<id>/item.json` | flags | being made optional |
 | `pickups` | Things lying in a map until taken, given as an item of the game's or a campaign tier | `pickups/<id>/pickup.json` | flags, items | being made optional |
 | `npcs` | Characters with a day: where each stands by the hour, the walks between its places, its pose, its sounds, its reactions to an item shown | `npcs/<id>/npc.json` | flags, maps, items, quests, minigames | being made optional |
 | `dialogs` | Talks through the game's own Talk prompt and message box: questions, item-gets in a talk, a keeper's sale, a prize told by a minigame's host | `npcs/<npc>/dialog.json` | flags, npcs, quests, shops, minigames, items | being made optional |
 | `quests` | Quests in the game's own quest log: steps done in a talk or by themselves, steps gone past, a carried object brought to someone | `quests/<id>/quest.json`, `carriables/` | flags, npcs, items, maps, minigames | being made optional |
-| `quest-log` | The game's quest log under the campaign's name | `quest-log/quest-log.json` | none | - |
+| `quest-log` | The game's quest log under the campaign's name | `quest-log/quest-log.json` | none | it reaches none: it runs alone |
 | `shops` | A keeper selling in its talk; a shelf whose goods lie in the map; stock and conditions | `shops/<id>/shop.json` | flags, items, maps | being made optional |
 | `minigames` | Rounds with a host, a fee, a clock and prizes (a dive for thrown rupees); hide and seek | `minigames/<id>/minigame.json`, `seeks/` | flags, hud, items, maps | being made optional |
 | `battles` | Enemies modelled and rigged in Blender (by parts or by bones); encounters in arenas, in waves | `enemies/<id>/enemy.json` (+ rig or bones), `encounters/` | flags, hud, items, maps | being made optional |
 | `scenes` | Shots played when a flag rises in a map: the camera, a character acting, art and sound, skippable | `scenes/<id>/scene.json` | cinematics, flags, items, maps | being made optional |
-| `cinematics` | The cinematic format and its player, exported from Blender | a cinematic file a scene or a finale names | none | - |
+| `cinematics` | The cinematic format and its player, exported from Blender | a cinematic file a scene or a finale names | none | it reaches none: it runs alone |
 | `start` | Where and when a new game begins, and what of the game's opening is skipped | `start/start.json` | flags, maps | being made optional |
 | `finale` | The credits that roll once the story's last flag is set | `finale/<id>/finale.json` | flags | being made optional |
 | `core` | The systems' data checked against each other at the start; the debug page of the campaign's flags | none | every system present | being made optional |
+
+**When one of these four is the one missing** (done): with no `flags` mod every other mod runs and keeps nothing: each
+flag reads unset, a set is refused and said once in the asking mod's log, so nothing is remembered across a load. With
+no `hud` mod a battle's wave and a round's clock are not shown, the battle and the round play. `cinematics` and
+`quest-log` are named only by the mods that use them (the scenes; no one): without the quest log's mod the game's
+quest log keeps its own name.
 
 "Reaches" is a call into another toolbox mod while the game runs, or a thing of the other's that must exist in the
 game. Each mod reads the others' data structures with its own copy of the shared readers, so reading never needs a

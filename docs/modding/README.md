@@ -67,6 +67,8 @@ How to do one thing, each starting with an example:
 - [The title screen](title-screen.md): a row of your own in the title's list, and your logo in place of the game's.
 - [Campaigns](campaigns.md): a story of its own, picked at the title screen, in saves of its own and with only its own
   mods.
+- [The Mapmaking toolbox](mapmaking-toolbox.md): the system mods with which a campaign is made of data alone (maps,
+  items, characters, talks, quests, shops, minigames, battles, scenes): what each is and how they fit.
 - [The network](net.md) and [workers](workers.md).
 - [Local IPC](ipc.md): another program's Unix socket or Windows named pipe, ones the manifest declares (system mods
   only for now).
