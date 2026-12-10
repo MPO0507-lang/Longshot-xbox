@@ -54,6 +54,12 @@ fn every_table_reads_and_each_rule_has_its_value() {
                 assert!(!host.sites.contains_key(&s.ident()), "{}: a wrap site with a slot", s.name);
                 continue;
             }
+            if s.code().is_some_and(|c| c.native.is_some()) {
+                // (a native row: the lift calls its area's adapter from a thin wrapper, the area's byte its switch: no
+                // flag, no slot)
+                assert!(!host.sites.contains_key(&s.ident()), "{}: a native site with a slot", s.name);
+                continue;
+            }
             assert_eq!(host.sites.get(&s.ident()), Some(&s.name), "{}: no flag and slot", s.name);
             // (as few words as find it: docs/dev/reference/hooks.md, what the repository may hold)
             if let Some(sig) = s.code().and_then(|c| c.signature.as_ref()) {
@@ -89,8 +95,12 @@ fn the_worker_outcome_sites_are_listed() {
     let host = tables.host().unwrap().expect("game/sites/sites.toml");
     for b in builds() {
         let sites = load(&tables, &b, Some(&host)).unwrap().unwrap().sites;
-        let want: std::collections::BTreeMap<String, String> =
-            sites.iter().filter(|s| s.decides_on_worker()).map(|s| (s.ident(), s.name.clone())).collect();
+        let want: std::collections::BTreeMap<String, String> = sites
+            .iter()
+            // (a native row has no slot to refuse a handler in: the lift calls its adapter directly)
+            .filter(|s| s.decides_on_worker() && !s.code().is_some_and(|c| c.native.is_some()))
+            .map(|s| (s.ident(), s.name.clone()))
+            .collect();
         assert!(!want.is_empty(), "no worker-thread outcome site in {b}: this check reads the table wrong");
         assert_eq!(host.outcome, want, "the rows' outcome sites are not {b}'s");
     }
