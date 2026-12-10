@@ -192,7 +192,7 @@ changeActor({
 });
 ```
 
-It takes `model` (yours, or a game model's: `modelOf`), `skin`, `components`, `add`, `remove`, `gameParams`, `rows` (the actor's own
+It takes `model` (yours, or a game model's: `modelOf`), `skin`, `components`, `add`, `remove`, `gameParams`, `talk` ([a character's talk](#the-talk-of-a-game-character)), `rows` (the actor's own
 rows in `ActorInfo`, `GameActorInfo` and `PouchActorInfo`: set where the row has the path) and `animations`, as `actor()`
 does, and an item's `icon`, as `item()` does (the game's icon file of the actor's own name: an item of the game's taken
 over, its texts changed with [`text`](#texts) on its own labels; its `model` or `skin` is its pause menu's too: the menu
@@ -207,7 +207,44 @@ Two mods may change one actor: their changes are made one over the other, in the
 place** (one component's path, one row's field, or a component one takes away and the other changes) are a conflict,
 named in the log and on both mods' Mods tab lines: the one lower in the list is used. Turned off, the game's own actor is
 back at the next start. **Preview**: a game run has shown one changed actor, adult Link (`Player_Adult`) given Dark
-Link's model; no other change of a game actor has been run yet.
+Link's model, and a game character's talk replaced ([below](#the-talk-of-a-game-character)); no other change of a game
+actor has been run yet.
+
+### The talk of a game character
+
+```ts
+changeActor({ actor: "Npc_SomeVillager", talk: "Mb_Talk_Smith" });
+```
+
+**`talk`** gives one of the game's own characters, where the game placed it, a talk of yours in place of its own: the
+name of an EventSetting row, made as [a copy's talk](#a-talk-of-its-own) is (the row and its flow are your patches).
+It changes the talk and nothing else of the character:
+
+- **Only the talk's entry.** A character's schedule (its `AISchedule` component's file) has a default schedule and one
+  for each state of the story the character changes in, and each has a list of what starts an event: the talk (Link
+  talks to it), what it does as Link comes near, a meeting with other characters. `talk` sets the event of the talk's
+  entry in the default schedule and in each schedule of the story's that has one. The other entries, the schedules'
+  actions (its day), the story's conditions and every other value of the file are the game's: the file Longshot makes
+  on the player's PC differs from the game's in those event names alone.
+- **A state with no talk gets none.** Where the game gives the character no talk (it only reacts as Link comes near, or
+  cannot be talked to at that point of the story), it still has none. A character with no talk in any state is refused
+  at the start, by name (`plan.talk`): there is nothing to take the place of.
+- **No pack.** With `talk` alone the actor is not copied or rebuilt: the change is one typed patch of the schedule's
+  file. With other changes in the same `changeActor`, those make its pack as always and the talk is still the patch.
+- **With a schedule.** [`schedule`](#a-schedule) or `patrol` of the same character changes the same file at other
+  places (its actions): the two go together, in either order.
+- **What it replaces is the whole talk event.** A character whose talk is more than words (a shop's sale, a task it
+  gives, a game it runs) does those inside that event: with your talk in its place they are not started. What the
+  game starts another way (its near reaction, a meeting's talk, a scene that casts the character by name) is untouched.
+- **Characters that share a schedule.** The game gives some variants of a character the same schedule file (a shop
+  keeper and the keeper of a later point of the story): a talk set on one is the talk of all that name that file. The
+  patch's `target` in the stage's outputs is the file. Two different talks of one mod on characters of one file are
+  refused at the start (`plan.talk`, naming both).
+
+Two mods that give one character a talk are a conflict as two patches of one key are: the one lower in the list is
+used, and the log names both. Turned off, the character's own talk is back at the next start. `has("content.changeActor.talk")`
+says whether this Longshot has it. **Seen in a game run**: a villager of the game's said a mod's lines at every place of
+its day and while it walked, its name in the talk box its own.
 
 ## Components
 
@@ -548,6 +585,7 @@ played. The game counts a wait in frames, 30 to a second.
 | `actor` | the actor that is placed there: the game's, or [your own](#your-own-actors-and-placements) | (required) |
 | `placement` | that actor's placement in the path's map: its id, 16 hex digits | (required) |
 | `gait` | `"walk"` or `"run"` | `"walk"`: the actor's own walk |
+| `keepTalk` | `true`: refused where its own talk would not answer ([below](#the-characters-own-talk-on-a-day-of-yours)) | made all the same |
 
 **Not every character can run.** A run plays the actor's own run animation, and many of the game's people have
 none: of the five Hylian bodies looked at (`ML`, `MN`, `MO`, `WN`, `WX`) only `MN` has one; the dogs and cuccos do.
@@ -617,7 +655,38 @@ It returns the placement's id. What it makes, beside what a patrol makes:
   the anchor of its number), with its start. The character walks to the place by itself when the hour comes.
 
 A schedule walks **one path** (its placement names one rail; several actions may walk it) and goes to **at most 9
-places**. The hours are the game's clock: where the game holds the time still, the action of that hour holds.
+places**. The hours are the game's clock: where the game holds the time still, the action of that hour holds. In a new
+game of the original story the game's opening holds it at 6:00 in every map until the story lets it go; a campaign
+whose new game begins in a map of its own ([`newGame`](#maps)) has it free from the start, in the game's villages too.
+
+**Seen in a game run** (a villager of the game's, its day replaced): it changes action at each hour, walks to the
+place by itself and stands there as given; a map loaded at any hour finds it at that hour's action (before the day's
+first hour, the last action's), never at the place the game gave it.
+
+### The character's own talk on a day of yours
+
+A patrol or a schedule leaves the character's talk alone, but the game's talk may depend on its day. Many of the
+game's villagers with a day of several places talk through an event that first asks which action the character is at
+(its place's number, and whether it has arrived) and has an answer for each action of its own day: at any other action
+the talk ends as it starts (the Talk prompt shows, and pressing it does nothing). So:
+
+- **Your places take the numbers of its game day first**, in the order its game day goes to them (then those of the
+  story's other states it can be talked in, then the rest): a character whose game day goes to two places says its own
+  words at the first two places of your day. What it says at each is what the game wrote for that number (words about
+  its own spot may come at yours). A state of the story in which the character cannot be talked to does not count: its
+  talk never runs there, so its places say nothing of what the talk answers.
+- **Past those, and on a walk its game day does not have, its own talk may not answer.** The schedule's patch says so
+  in its `description` (`its own talk may not answer at place 3, its walk (its game day goes to 2 places and walks no
+  path)`), and **`keepTalk: true`** makes it a refusal at the start instead (`plan.patrol`, naming the places): for a
+  mod that must never leave a character mute.
+- **A talk of yours answers everywhere**: with [`changeActor`'s `talk`](#the-talk-of-a-game-character) for the same
+  character (or a copy's own `talk`) the game's talk is not what plays, and nothing is said or refused. That holds for
+  a talk whose event does not ask which action the character is at: a row that starts one of the game's own talks that
+  do ask (another villager's, say) answers only at the actions it has a case for, and is not checked.
+- This is read from the character's schedule, not from its talk's event: a talk that does not ask the action answers
+  everywhere whatever the numbers, and one that leaves out an action of its own day (a character asleep at home) is
+  silent there as it is in the game. A character the game gives no talk, or no day in the states it talks in, is not
+  checked. Try the talk of the character you choose.
 
 ### Your own actors and placements
 
@@ -650,9 +719,8 @@ its own): without one the placement is still the game's actor, and the stage say
 
 - **A schedule under a flag of the story.** A patrol or a schedule is the same in every state of the story (the
   game's own talk for each state is kept); a routine of your own for one state only is not yet.
-- **Talking to every walker.** In the adult village's test one walker stopped and talked, and two did not answer the
-  talk button while on their paths (one of them answers at its other placement, which follows no path). Why is not
-  yet known, so try the talk of the character you choose.
+- **Talking to every walker.** A game character whose own day has no walk may not answer the talk button on yours
+  ([its own talk on a day of yours](#the-characters-own-talk-on-a-day-of-yours)): give it a talk of yours.
 - **More than one path a schedule**, and sleeping.
 - **A point's wait until a flag**, which the game's rails have beside the wait in seconds.
 - **Other kinds of rail** (a moving platform's, a sound's). A typed patch's [`rails`](files.md#rows-placements-texts-flags-and-rails)
