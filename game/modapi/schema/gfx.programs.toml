@@ -87,8 +87,8 @@ name = "watch"
 since = "0.1"
 permission = "gfx.seen"
 contexts = ["mod"]
-doc = """Has the renderer note each present whether the program was drawn (or dispatched), for `seen`. A mod watches at \
-most 64 programs (its hooks' cap). An ArgumentError for a key that is not 16 hex digits."""
+doc = """Has the renderer note each present whether the program was drawn (or dispatched), for `seen`. A watch is one of \
+the mod's hooks: a mod has at most 256, the mods 1,024 together. An ArgumentError for a key that is not 16 hex digits."""
 params = [{ name = "program", type = "string", doc = "The program's key, 16 hex digits." }]
 returns = { type = "ProgramHook", doc = "The watch, live until it is released or the mod stops." }
 throws = ["LimitError"]

@@ -26,7 +26,8 @@ settings.
 | `rules.damageDealt` | every other actor's: an enemy, a boss, a character with health | the same place, for that actor |
 
 Each has one function, `add(rule)`, which returns a `Rule`. A `Rule` is a handle: `remove()` takes it out (it returns
-false when it was already removed), and so does the end of a `using` block. A mod has at most 64 rules at once.
+false when it was already removed), and so does the end of a `using` block. Both sides and `rules.actorLife` share one pool: a mod has at most 512
+of these rules at once, the mods together 1,024.
 
 ## A rule
 
@@ -245,7 +246,7 @@ bottles.add({ where: { gives: "Item_Bottle_Milk" }, give: { item: "Item_Bottle_R
 
 Both are contents by their names. The game's own pouch turns each name into its number when the rules reach it (at a
 frame's serial point, once a save is loaded): a name it does not know leaves the rule out, and the log says so. A later
-rule for the same content wins, across mods too; at most 64 a mod; `state.write`. **Preview**: read from the game's code,
+rule for the same content wins, across mods too; at most 256 a mod, the mods together 256; `state.write`. **Preview**: read from the game's code,
 not confirmed by a run yet. In the fake game, `game.bottleFor(content)` is what a bottle the game would fill with
 `content` is filled with now. Where the game fills one: [docs/dev/reference/items.md](../dev/reference/items.md#what-a-bottle-is-filled-with).
 
