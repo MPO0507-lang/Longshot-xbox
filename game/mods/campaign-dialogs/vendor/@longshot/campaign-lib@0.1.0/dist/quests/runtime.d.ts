@@ -29,5 +29,6 @@ export declare const gonePast: (step: Step) => boolean;
  *  next step waits for something (a playthrough that did things out of order catches up at once). Gives the steps done,
  *  `<quest>/<step>`. */
 export declare function stepsByThemselves(campaign: readonly Item[], quests: readonly Quest[]): string[];
-/** A quest back to its start (the debug page): its progress and the flags its steps set cleared. */
+/** A quest back to its start (the debug page): its progress and the campaign's flags its steps set cleared (the game's
+ *  own it wrote stay: clearing a story flag could replay the game's events). */
 export declare function resetQuest(q: Quest): void;
