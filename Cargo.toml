@@ -37,6 +37,7 @@ members = [
     "game/crates/host-sys",
     "game/crates/game-core",
     "game/crates/animation",
+    "game/crates/bounds",
     "game/crates/cloth",
     "game/crates/native-hook",
     "game/crates/native-build",
@@ -132,6 +133,7 @@ guest = { path = "game/crates/guest" }
 host-sys = { path = "game/crates/host-sys" }
 game-core = { path = "game/crates/game-core" }
 animation = { path = "game/crates/animation" }
+bounds = { path = "game/crates/bounds" }
 cloth = { path = "game/crates/cloth" }
 native-hook = { path = "game/crates/native-hook" }
 native-build = { path = "game/crates/native-build" }

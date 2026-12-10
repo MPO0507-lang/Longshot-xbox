@@ -564,6 +564,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "bounds"
+version = "0.1.0"
+dependencies = [
+ "bounds",
+ "cc",
+ "game-sites",
+ "host-sys",
+ "native-build",
+ "native-hook",
+]
+
+[[package]]
 name = "build-assets"
 version = "0.1.0"
 dependencies = [
@@ -2022,6 +2034,7 @@ name = "game-core"
 version = "0.1.0"
 dependencies = [
  "animation",
+ "bounds",
  "build-assets",
  "cloth",
  "game-sites",
@@ -3336,6 +3349,7 @@ dependencies = [
  "animation",
  "api",
  "binds",
+ "bounds",
  "build-core",
  "build-driver",
  "cloth",

@@ -156,6 +156,7 @@ pub extern "C" fn game_init() -> c_int {
     runtime::arm_title_skip(&loader);
     // (the mods' ExeFS patches built in behind switches: set as their mods are at this start)
     switches::apply(&loader, &game_dir);
+    bounds::refresh_patch_ranges();
     // (the mods' content modules, before the layers: their outputs are served as the mods' own files)
     let rom = Arc::new(content::merge::HostRom::new());
     runtime::content_stage(&mut loader, &saves, &rom);
@@ -188,6 +189,8 @@ pub extern "C" fn game_init() -> c_int {
 pub extern "C" fn game_shutdown() {
     runtime::shutdown();
     settings_now::flush();
+    // HOS_NATIVE_BOUNDS selects the model bounds kernels and their counts.
+    bounds::end();
     // (HOS_CLOTH_DECLINES: the cloth's last counts in the log)
     cloth::end();
     // (HOS_NATIVE_OCC_RASTER=check: the compares' last counts in the log)
