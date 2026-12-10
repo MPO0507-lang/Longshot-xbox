@@ -132,7 +132,8 @@ schedules have none is `plan.talk`. A `changeActor` of `talk` alone writes no pa
 copy's `talk` is still the whole list set (`talk_ops`): its schedule is its own component, and the entries it loses
 start events that cast the copied character. Variants of a character name one schedule file
 (`Npc_Kokiri_001_Shop_Child_ShortStock` the shop keeper's), which `GameFiles::schedule_of` follows: the patch's target
-is the file, whichever of them was named.
+is the file, whichever of them was named, and two different talks of one mod on one file are `plan.talk` (one patch
+of the same layer would silently win).
 
 **The places' numbers, and the character's own talk.** A game run of `content.schedule` on Npc_Hylia_012_Child (the
 child's Kakariko; its game day is `Action5` three times and `Action2`) showed its own talk answering only at the

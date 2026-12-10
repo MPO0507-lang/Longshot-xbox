@@ -2150,7 +2150,7 @@ impl Content {
     /// talk. An actor with no schedule, or whose schedules have no talk, stops the content: there is nothing to
     /// take the place of.
     fn changed_talks(&self, g: &Game<'_>) -> Result<Vec<(&Decl, GameSchedule)>, OutputError> {
-        let mut out = Vec::new();
+        let mut out: Vec<(&Decl, GameSchedule)> = Vec::new();
         for e in self.decls.iter().filter(|e| e.kind == Kind::ChangeActor && e.json.get("talk").is_some()) {
             let s = match g.files {
                 Some(f) if f.reads_files() => f.schedule_of(&e.name),
@@ -2161,6 +2161,19 @@ impl Content {
                 return Err(OutputError::Talk {
                     actor: e.name.clone(),
                     why: format!("no schedule of {} has a talk (an OnPlayerTalk entry) to take the place of", s.file),
+                });
+            }
+            // (variants of a character that share one schedule file share its talk: two different ones of this mod
+            // would set the same keys, the last silently)
+            let row = str_field(&e.json, "talk");
+            if let Some((other, _)) = out.iter().find(|(o, t)| t.file == s.file && str_field(&o.json, "talk") != row) {
+                return Err(OutputError::Talk {
+                    actor: e.name.clone(),
+                    why: format!(
+                        "its schedule file {} is {}'s too, given another talk: one talk a file (a talk set on one is \
+                         the talk of both)",
+                        s.file, other.name
+                    ),
                 });
             }
             out.push((e, s));
@@ -4154,6 +4167,44 @@ mod tests {
         let out = three(true).outputs(&Game { files: Some(&mute), ..Game::default() }).unwrap();
         let day = String::from_utf8_lossy(output(&out, "patches/schedule-0.json")).into_owned();
         assert!(!day.contains("may not answer"), "{day}");
+    }
+
+    #[test]
+    fn two_talks_of_one_mod_on_one_schedule_file_are_refused() {
+        // (a character and its variant of a later point of the story share one schedule file, as the game's shop
+        // keepers do: two different talks of one mod would set the same keys, the last one silently winning)
+        struct Shared(Village);
+        impl GameFiles for Shared {
+            fn model_of(&self, name: &str) -> Result<GameModel, String> {
+                self.0.model_of(name)
+            }
+            fn file(&self, path: &str) -> Option<Vec<u8>> {
+                self.0.file(path)
+            }
+            fn schedule_of(&self, actor: &str) -> Result<GameSchedule, String> {
+                self.0.schedule_of(if actor == "Npc_Villager_Later" { "Npc_Villager" } else { actor })
+            }
+            fn runs(&self, actor: &str) -> Result<bool, String> {
+                self.0.runs(actor)
+            }
+        }
+        let game = Shared(storied_village());
+        let both = |later: &str| {
+            let mut c = Content::new("a/b", "");
+            c.declare("changeActor", br#"{"actor": "Npc_Villager", "talk": "Mb_Talk_Smith"}"#).unwrap();
+            let def = format!(r#"{{"actor": "Npc_Villager_Later", "talk": "{later}"}}"#);
+            c.declare("changeActor", def.as_bytes()).unwrap();
+            c.outputs(&Game { files: Some(&game), ..Game::default() })
+        };
+        let e = both("Mb_Talk_Other").expect_err("two talks of one file");
+        assert_eq!(e.code(), "plan.talk");
+        let why = e.to_string();
+        assert!(
+            why.contains("Npc_Villager_Later") && why.contains("Npc_Villager's") && why.contains(".bgyml"),
+            "{why}"
+        );
+        // (the same talk for both is what either gives: made)
+        assert!(both("Mb_Talk_Smith").is_ok());
     }
 
     /// The storied villager with no walk in its game day (its default's `Wander1` taken out).

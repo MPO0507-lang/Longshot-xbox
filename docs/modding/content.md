@@ -238,7 +238,8 @@ It changes the talk and nothing else of the character:
   game starts another way (its near reaction, a meeting's talk, a scene that casts the character by name) is untouched.
 - **Characters that share a schedule.** The game gives some variants of a character the same schedule file (a shop
   keeper and the keeper of a later point of the story): a talk set on one is the talk of all that name that file. The
-  patch's `target` in the stage's outputs is the file.
+  patch's `target` in the stage's outputs is the file. Two different talks of one mod on characters of one file are
+  refused at the start (`plan.talk`, naming both).
 
 Two mods that give one character a talk are a conflict as two patches of one key are: the one lower in the list is
 used, and the log names both. Turned off, the character's own talk is back at the next start. `has("content.changeActor.talk")`
