@@ -90,6 +90,10 @@ export type Dialog = {
   readonly npc: string;
   /** In the order they are tried: the first that holds is said. */
   readonly triggers: readonly Trigger[];
+  /** A character of the game's taken (npc/3 `takes`): whether its talk starts with it turning to Link, as the game's
+   *  own talks do (true when left out; `false` for one that keeps facing its work). Not for a new character, whose
+   *  copy's talk turns it already. */
+  readonly turn?: boolean;
 };
 
 const SOUND = [".wav", ".ogg"];
@@ -216,7 +220,7 @@ function readTrigger(v: Json, at: At): Trigger {
 }
 
 function readDialog(o: { readonly [key: string]: Json }, at: At): Dialog {
-  object(o, at, ["format", "id", "npc", "triggers"]);
+  object(o, at, ["format", "id", "npc", "triggers", "turn"]);
   const triggers = list(o.triggers, at.field("triggers"), { min: 1, max: 64 }).map((x, i) => readTrigger(x, at.field("triggers").index(i)));
   const seen = new Set<string>();
   triggers.forEach((t, i) => {
@@ -227,6 +231,7 @@ function readDialog(o: { readonly [key: string]: Json }, at: At): Dialog {
     id: text(o.id, at.field("id"), { pattern: ID, max: 20 }),
     npc: text(o.npc, at.field("npc"), { pattern: ID, max: 20 }),
     triggers,
+    ...(o.turn !== undefined ? { turn: o.turn === true || o.turn === false ? o.turn : at.field("turn").fail("is true or false") } : {}),
   };
 }
 
