@@ -181,11 +181,32 @@ export type Walk = {
     readonly state?: string;
     readonly stand?: string;
 };
+/** One of the game's enemies taken (`takes`, version 3): every one of it, in every map, while the campaign is played.
+ *  Each stat present changes that part of it, a stat absent stays the game's; with `takes` alone nothing changes. */
+export type TakenEnemy = {
+    readonly id: string;
+    /** The game's enemy (`Enemy_Octorok`). */
+    readonly takes: string;
+    /** The stats the file states, each in place of the game's: its life (its actor's MaxLife, every one of it), its
+     *  hits on Link times `attack`, Link's hits on it times `guard`. */
+    readonly stats: Partial<Stats>;
+};
+/** An enemy file: one of the campaign's (`enemy`), or one of the game's taken (`taken`). */
+export type EnemyFile = {
+    readonly enemy: Enemy;
+} | {
+    readonly taken: TakenEnemy;
+};
 /** The keys of a value that should be an object of free names (sounds, cues): none for one that is not, which `object`
  *  then refuses with its place (`Object.keys(null)` throws a bare TypeError, with no file). */
 export declare const keysOf: (v: Json | undefined) => string[];
-export declare const ENEMY: Versions<Enemy>;
+export declare const ENEMY: Versions<EnemyFile>;
+/** Either kind of enemy file. */
+export declare function readEnemyEntry(file: string, value: Json): EnemyFile;
+/** An enemy of the campaign's (one that takes one of the game's is refused: `readTakenEnemyFile`). */
 export declare function readEnemyFile(file: string, value: Json): Enemy;
+/** One of the game's enemies taken (`takes`). */
+export declare function readTakenEnemyFile(file: string, value: Json): TakenEnemy;
 /** Whether a name is the game's enemy (`Enemy_Octorok`) rather than one of the campaign's (`cinder-golem`). */
 export declare const isGameEnemy: (name: string) => boolean;
 /** The meshes an enemy's moves throw (their `spawn` steps), to read before a battle. */
