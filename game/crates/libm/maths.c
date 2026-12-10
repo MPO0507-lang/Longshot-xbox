@@ -199,14 +199,18 @@ void ls_libm_store(unsigned id, Ctx *c, const LibmOutput *out) {
 
 int ls_libm_diagnostics(Ctx *c, uint64_t entry, unsigned id);
 
+/* Keep the distinction between a CPU decline and diagnostics out of the direct entry. */
+__attribute__((cold, noinline))
+static int diagnostic_entry(Ctx *c, uint64_t entry, unsigned id, unsigned char mode) {
+    if (mode == LM_DISABLED) return 0;
+    return ls_libm_diagnostics(c, entry, id);
+}
+
 #define LIBM_ENTRY(name, id) \
     int entry_sym_##name(Ctx *c, uint64_t entry) { \
         if (!c) return 0; \
         const unsigned char mode = atomic_load_explicit(&path, memory_order_relaxed); \
-        if (mode != LM_DIRECT) { \
-            if (mode == LM_DISABLED) return 0; \
-            return ls_libm_diagnostics(c, entry, id); \
-        } \
+        if (mode != LM_DIRECT) return diagnostic_entry(c, entry, id, mode); \
         LibmOutput out; \
         if (prepare(id, c, &out) != LM_ANSWER) return 0; \
         store(id, c, &out); \
