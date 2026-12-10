@@ -27,7 +27,12 @@ enum {   /* why a call was declined (BSPHERE_OK: done); when several apply, the 
    spheres = how many spheres were folded in (0 when there is no record); merged = how many of them took the merged
    sphere (SPEC.md 3.5); replaced = how many replaced the record whole (3.4). The float status is left as it was.
    Returned 0 (declined): nothing written anywhere in guest memory; why = the reason; the three counts are unspecified.
-   The caller keeps *s outside guest memory and no other thread writes the guest bytes the call uses during the call. */
+   The caller keeps *s outside guest memory and no other thread writes the guest bytes the call uses during the call.
+   Host float environment at entry (INTERFACE.md): MXCSR 0x1F80 when fz is 0, 0x9FC0 (flush-to-zero and
+   denormals-are-zero) when fz is 1, so plain SSE arithmetic flushes as the game's does; its six sticky flags may hold
+   anything at entry and say nothing about this call. On return the control bits are as at entry and no flag set at
+   entry is cleared. Every call in SPEC.md section 4's class is answered; a call outside it (any call with a NaN among
+   its results is outside it) may be declined with BSPHERE_CLASS, or answered if exact. */
 /* What a done call leaves below the stack pointer (SPEC.md 5.1), for the caller to write there (left's bits) */
 enum {
     BSPHERE_LEFT_SAVED = 1,   /* a record: the 16-byte save area just below the stack pointer (the caller writes it) */

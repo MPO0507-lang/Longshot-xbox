@@ -4644,6 +4644,19 @@ name = "map.floorTab" # A floor tab of the pause map chosen or not (tab, chosen,
 builds.e0f3ccfa = { fn = "f_80b49190" }
 
 [[site]]
+name = "bounds.boundingSphere"
+engine = "hos_site_bounds_boundingsphere"
+doc = "A model's bounding sphere from its bone spheres; a nonzero answer completes the call"
+can_return = true
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:bounds", "x1:ptr:owner"]
+signature_offset = 0x24
+signature = "3941696c"
+guards = [{ offset = 0x0, signature = "f9401c09" }, { offset = 0xc, signature = "d10243ff" }, { offset = 0x1c, signature = "f9401028" }]
+builds.e0f3ccfa = { fn = "f_800a8400" }
+
+[[site]]
 name = "bounds.modelBox"
 engine = "hos_site_bounds_modelbox"
 doc = "A model's world-space bounding box; a nonzero answer completes the call"

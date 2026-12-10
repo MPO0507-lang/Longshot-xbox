@@ -73,7 +73,7 @@ fn modes_and_residual_worker_counts() {
     setup("0", 1 << 36);
     assert!(callbacks().is_empty());
     setup("1", 1 << 36);
-    assert_eq!(callbacks().len(), 1);
+    assert_eq!(callbacks().len(), 2);
     fake::set_switch("HOS_AB", "HOS_NATIVE_BOUNDS=0,3,60");
     let (_, installed) = callbacks().into_iter().find(|(name, _)| *name == MODEL_BOX.site).unwrap();
     let site = SiteId::by_name(MODEL_BOX.site).unwrap();
@@ -100,16 +100,11 @@ fn modes_and_residual_worker_counts() {
     assert!(fake::log_lines().iter().any(|(_, s)| s.contains("bounds declines modelBox") && s.contains("FPCR")));
 }
 
-/// The unwired pieces' sites, slower than main's lift: none is in the site table or installed, in any mode.
-const UNWIRED: [&str; 5] = [
-    "bounds.boundingSphere",
-    "bounds.rotation",
-    "bounds.rotationZero",
-    "bounds.rotationAcosEnd",
-    "bounds.rotationZeroEnd",
-];
+/// The unwired piece's sites, slower than main's lift: none is in the site table or installed, in any mode.
+const UNWIRED: [&str; 4] =
+    ["bounds.rotation", "bounds.rotationZero", "bounds.rotationAcosEnd", "bounds.rotationZeroEnd"];
 #[test]
-fn only_the_model_box_is_installed() {
+fn only_the_model_box_and_the_bounding_sphere_are_installed() {
     let _lock = TEST.lock().unwrap();
     for (mode, ab) in [("1", None), ("1", Some("HOS_NATIVE_BOUNDS=0,3,60")), ("check", None)] {
         setup(mode, 1 << 36);
@@ -117,16 +112,16 @@ fn only_the_model_box_is_installed() {
             fake::set_switch("HOS_AB", ab);
         }
         let installed: Vec<_> = callbacks().into_iter().map(|(site, _)| site).collect();
-        assert_eq!(installed, [MODEL_BOX.site], "{mode}");
+        assert_eq!(installed, [MODEL_BOX.site, BOUNDING_SPHERE.site], "{mode}");
         for site in UNWIRED {
             assert!(SiteId::by_name(site).is_none(), "{site}");
         }
     }
-    // Their counts are not logged either.
+    // Its counts are not logged either.
     end();
     let lines = fake::log_lines();
     assert!(lines.iter().any(|(_, s)| s.contains("modelBox: calls")));
-    assert!(!lines.iter().any(|(_, s)| s.contains("boundingSphere") || s.contains("rotation")));
+    assert!(!lines.iter().any(|(_, s)| s.contains("rotation")));
 }
 
 #[test]
@@ -337,6 +332,32 @@ fn both_fresh_kernels_decline_a_product_that_rounds_up_under_fz() {
     fake::write(base + 1280, &near_one.to_le_bytes());
     assert_eq!(fire(1, &mut c), 0);
     assert!(fake::marks().is_empty());
+}
+
+#[test]
+fn the_bounding_sphere_declines_a_sum_that_flushes_under_fz_and_answers_it_without() {
+    let _lock = TEST.lock().unwrap();
+    let base = 1 << 36;
+    // One sphere: its centre's first lane is (1 x -0x00800001) + 0x00800002, the smallest subnormal. Under FZ the sum is
+    // flushed (an Underflow the routine raises, which an answer would not leave), so the call is the lifted code's;
+    // without FZ it is the subnormal itself, answered.
+    for (fpcr, answered) in [(1 << 24, 0), (0, 1)] {
+        setup("1", base);
+        let mut c = arguments(1, base);
+        c.fpcr = fpcr;
+        fake::write(base + 1024, &1f32.to_le_bytes());
+        fake::write(base + 1024 + 48, &f32::from_bits(0x0080_0002).to_le_bytes());
+        fake::write(base + 1280, &(-f32::from_bits(0x0080_0001)).to_le_bytes());
+        let at = AtWord::set(if fpcr == 0 { native_hook::fp::DEFAULT } else { GAME_WORD });
+        let got = fire(1, &mut c);
+        drop(at);
+        assert_eq!(got, answered, "FPCR {fpcr:#x}");
+        if answered == 0 {
+            assert!(fake::marks().is_empty());
+        } else {
+            assert_eq!(fake::read(base + 256, 4), 1u32.to_le_bytes());
+        }
+    }
 }
 
 #[test]
@@ -600,7 +621,7 @@ impl Drop for AtWord {
 #[cfg(target_arch = "x86_64")]
 #[test]
 fn on_a_game_threads_float_control_both_kernels_run_at_their_proofs_and_the_callers_comes_back() {
-    use native_hook::fp::{DEFAULT, mxcsr};
+    use native_hook::fp::{DEFAULT, FLUSH, mxcsr};
     let _lock = TEST.lock().unwrap();
     BOX_KERNEL.set(seen_box);
     BSPHERE_KERNEL.set(seen_sphere);
@@ -617,7 +638,9 @@ fn on_a_game_threads_float_control_both_kernels_run_at_their_proofs_and_the_call
             let after = mxcsr();
             drop(at);
             assert_eq!((answered, after), (1, word), "piece {id}: answered, the caller's word back");
-            assert_eq!(SEEN.get(), DEFAULT | (word & 0x3f), "piece {id}: the kernel entered at the default");
+            // The model box at the default; the bounding sphere at the game's own word for its call's FZ (set here).
+            let proof = if id == 0 { DEFAULT } else { FLUSH };
+            assert_eq!(SEEN.get(), proof | (word & 0x3f), "piece {id}: the kernel entered at its proof's word");
             got.push((fake::marks(), fake::read(base, SIZE), c.x, c.vreg, c.fpsr, c.n, c.z, c.c, c.v));
         }
         assert!(got[0] == got[1], "piece {id}: the same answer and bytes at {GAME_WORD:#x} as at {DEFAULT:#x}");
@@ -634,10 +657,13 @@ fn on_a_game_threads_float_control_both_kernels_run_at_their_proofs_and_the_call
         let answered = fire(id, &mut c);
         let after = mxcsr();
         drop(at);
-        assert_eq!((answered, after), (0, GAME_WORD), "piece {id}: the class declined at the game thread's word");
+        assert_eq!(answered, 0, "piece {id}: the class declined at the game thread's word");
+        // The thread's control bits and its flags back; the sphere's kernel, entered at the thread's own word with no
+        // write, may leave a flag of its own arithmetic raised (INTERFACE.md), which no guest state reads.
+        assert_eq!((after & !0x3f, after & GAME_WORD), (GAME_WORD & !0x3f, GAME_WORD), "piece {id}: the word back");
         assert!(fake::marks().is_empty());
     }
-    // Check mode: the kernel at the default, the lifted routine at the thread's word.
+    // Check mode: the kernel at its proof's word, the lifted routine at the thread's word.
     for (id, piece) in PIECES.iter().enumerate() {
         setup("check", base);
         let mut c = if id == 0 { populated_box(base) } else { arguments(id, base) };
@@ -652,7 +678,8 @@ fn on_a_game_threads_float_control_both_kernels_run_at_their_proofs_and_the_call
         assert_eq!(fire(id, &mut c), 1);
         let after = mxcsr();
         drop(at);
-        assert_eq!((SEEN.get(), lifted.get(), after), (DEFAULT | 0x20, GAME_WORD, GAME_WORD), "piece {id}");
+        let proof = if id == 0 { DEFAULT } else { FLUSH };
+        assert_eq!((SEEN.get(), lifted.get(), after), (proof | 0x20, GAME_WORD, GAME_WORD), "piece {id}");
     }
     BOX_KERNEL.set(ffi::bounds_model_box_80ba37a0);
     BSPHERE_KERNEL.set(ffi::bounds_bsphere_800a8400);

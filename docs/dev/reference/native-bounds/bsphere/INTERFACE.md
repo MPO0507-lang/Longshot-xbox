@@ -44,13 +44,29 @@ The caller also guarantees: `*s` is a live, writable host object outside guest m
 never changes a guest byte); `mem` maps the whole window as above; and no other thread writes the guest bytes the call
 uses while the call runs.
 
-**The host float environment.** The kernel is entered with the x86 MXCSR at round to nearest, flush-to-zero and
-denormals-are-zero off, all exceptions masked; its status flags may hold anything. On every return, done or declined,
-MXCSR's control bits (rounding, flush-to-zero, denormals-are-zero, the exception masks) must be as they were at entry;
-if the kernel changes them it puts them back. MXCSR's status flags are not part of the result: the host's own
-arithmetic, the kernel's included, may leave them raised (the guest's float status is kept apart from them). The check
-fails a call that changes the control bits. The kernel reports no guest float status: an answered call leaves the
-guest's status as it was (SPEC.md section 4).
+**The host float environment.** The area's hook enters the kernel as the game's own float mode: the x86 MXCSR is
+`0x1F80` when `fz` is 0 and `0x9FC0` (flush-to-zero and denormals-are-zero on) when `fz` is 1; round to nearest, every
+exception masked. So the host's own SSE arithmetic already flushes as the Arm does under flush-to-zero, and the kernel
+need not emulate flushing operation by operation. The six sticky exception flags (the low six bits: invalid, denormal
+operand, divide by zero, overflow, underflow, precision) are the calling thread's and **may hold any of the 64
+combinations at entry**: in the game about two calls in three arrive with a flag other than precision already set. An
+incoming flag says nothing about this call: a kernel that reads the flags to judge its own arithmetic must not take an
+incoming flag for its own (clear them first and put them back, or do not rely on them), because a call declined on
+account of incoming flags counts as a decline of a plain call and fails the check. On every return, done or declined,
+MXCSR's control bits (rounding, flush-to-zero, denormals-are-zero, the masks) must be as at entry and every sticky flag
+that was set at entry must still be set; the kernel's own arithmetic may leave more flags raised. The check enters the
+candidate this way, with every flag combination in turn at both `fz` settings, and fails a call that returns with the
+control bits changed or an incoming flag cleared. The kernel reports no guest float status: an answered call leaves
+the guest's status as it was (SPEC.md section 4), so a call that would raise a guest status bit other than Inexact is
+answered by nobody but the game's routine: decline it.
+
+**Which calls must be answered, and which may be declined.** Every call in SPEC.md section 4's class must be answered,
+at any incoming flags. Outside the class the kernel chooses: it may decline (reason `BSPHERE_CLASS`), or answer when
+its bytes and the unchanged guest status are exactly the game's routine's (the check compares every answer bit for bit
+with the game's routine, status included). In particular **a call any of whose results is a NaN** (a computed NaN, or
+a NaN input reaching a result) **may be declined**, writing nothing: so the kernel may compute the whole call with
+plain host arithmetic into private storage, test the results once at the end, and decline or store. It need not apply
+the Arm's NaN rules to each operation; SPEC.md section 4.1 keeps them for a kernel that chooses to answer such calls.
 
 ## The result
 
@@ -75,9 +91,8 @@ unspecified (the caller does not read them):
 | `BSPHERE_ALIAS` | every range is valid, and the record overlaps another range the call uses, or the record or a range the call reads overlaps the working area (SPEC.md section 5) |
 | `BSPHERE_CLASS` | ranges and overlaps are fine, and some float operation of the call is outside SPEC.md section 4's class |
 
-The kernel answers exactly the calls SPEC.md section 4's rule names and declines every other one: the check compares
-each call's outcome (done, or the reason) with the reference kernel's, case by case. The caller then runs the game's
-own routine on the unchanged memory.
+The kernel answers at least the calls of SPEC.md section 4's class (see above); range and overlap declines are
+required and keep their reasons. After a decline the caller runs the game's own routine on the unchanged memory.
 
 There is no exit register state: the routine returns no value and leaves nothing else a caller can see, so the kernel
 reports nothing but memory and what the routine leaves below the stack pointer (`left`, `last`).

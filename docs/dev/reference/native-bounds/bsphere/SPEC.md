@@ -150,12 +150,21 @@ with `count` below 2, only 3.2 happens.
 
 **The rule.** A call is answered (done) exactly when it passes section 5's range and overlap rules and every float
 operation it does (3.1 for every sphere; 3.3 for every later sphere; and 3.4 or 3.5, whichever each later sphere takes)
-is in the class below. Every other call is declined, with nothing written anywhere (the game's routine then runs), and
-with the first reason that applies in this order: range, overlap, class (`INTERFACE.md`). In the class, IEEE binary32
+is in the class below. Every other call may be declined, with nothing written anywhere (the game's routine then runs), and
+with the first reason that applies in this order: range, overlap, class (`INTERFACE.md`). Range and overlap declines
+are required. The class is the floor of what must be answered, not a ceiling: a call outside it may also be answered
+when the kernel gives the game's exact bytes and the call raises no status bit but Inexact (4.1). In the class, IEEE binary32
 gives the Arm result bits, flush-to-zero changes nothing, and Inexact is the only status bit raised; since Inexact is
 already set, the call leaves the status unchanged. Write first only when you know the whole call is answered. The check
-compares each call's outcome (done, or the reason) with the reference kernel's, case by case: answering fewer calls, or
-more, fails it.
+fails a candidate that declines a call of the class; it compares every answer, inside the class or not, bit for bit.
+
+**The host does the flushing.** The kernel is entered with the host's float mode set as the call's `fz` (INTERFACE.md):
+with `fz` 1 the host's own arithmetic treats a subnormal operand as zero and gives zero for a tiny result, as the Arm
+does. So the class needs no per-operation emulation: one way to answer it is to compute the whole call with plain host
+operations into private storage and to test once at the end that the call stayed in the class, then store or decline.
+One difference remains and the class is drawn round it: the Arm judges a result tiny before rounding and the host
+after, so a result whose magnitude is exactly the smallest normal number may be a zero on the Arm; the class leaves
+such results out (*large*), and a kernel that answers one must know which it was.
 
 **How membership is tested.** For an operation with operands `a`, `b` (and `w`), `t` is the IEEE binary32 result,
 rounded to nearest even, computed with flushing off from the operands' bits as they are (never flushed first); the
@@ -183,6 +192,17 @@ additions, the subtraction and product of step 3, both compares of steps 4 and 5
 every operation of 3.5 (the square root, both divisions, the products, additions and the subtraction, four lanes in
 step 7). (Consequences, for orientation: any NaN or infinity among the floats read declines the call; equal centres
 give `dist2 = 0`, which is below `limit`, so 3.4 takes them; on the merge path `dist2 >= limit >= EPS > 0`.)
+
+### 4.1 Outside the class
+
+A kernel may decline every call outside the class; every call with a NaN among its operands or results is outside it.
+A kernel may answer a call outside the class only when it leaves the game's exact bytes and the call raises no guest
+status bit but Inexact (an answered call leaves the status as it was). Under flush-to-zero a subnormal operand raises
+the input-denormal status bit and a flushed tiny result raises Underflow; an overflow raises Overflow; a division by
+zero raises Divide-by-zero; a NaN made from numbers, a signalling NaN operand, or a NaN in an ordered comparison raises
+Invalid. So a call outside the class can be answered only when the status bits it would raise are already set at the
+call, which the kernel is not told: in practice, decline. This file does not give the operand order that decides which
+of two NaN operands is kept, so a call with a NaN operand cannot be answered from it: decline those always.
 
 ## 5. Memory: what is used, validated, read and written
 

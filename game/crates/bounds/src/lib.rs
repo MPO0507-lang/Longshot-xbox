@@ -116,9 +116,9 @@ const BOUNDING_SPHERE: Piece = Piece {
     ab: |cx| if ab_off() { 0 } else { run::<2, false>(&BOUNDING_SPHERE, cx) },
     answer: pieces::bounding_sphere,
 };
-// Independent entry hooks. Removing a piece here leaves the others and their counters intact. Bounding sphere (and
-// rotation below) are unwired: slower than main's lift, their sites are not in the site table, so `callbacks` leaves
-// them out and the game runs their translated code. Their callbacks stay for the crate's tests.
+// Independent entry hooks. Removing a piece here leaves the others and their counters intact. Rotation (below) is
+// unwired: slower than main's lift, its sites are not in the site table, so `callbacks` leaves it out and the game runs
+// its translated code. Its callbacks stay for the crate's tests.
 const PIECES: &[&Piece] = &[&MODEL_BOX, &BOUNDING_SPHERE];
 const ROTATION_COUNTER: (usize, &str) = (2, "bounds.rotation");
 
@@ -322,7 +322,7 @@ fn placed(site: &str) -> bool {
     game_sites::SiteId::by_name(site).is_some()
 }
 
-/// Callbacks selected at startup by HOS_NATIVE_BOUNDS: the wired pieces' only (model box).
+/// Callbacks selected at startup by HOS_NATIVE_BOUNDS: the wired pieces' only (model box and bounding sphere).
 #[must_use]
 pub fn callbacks() -> Vec<(&'static str, SiteFn)> {
     every_callback().into_iter().filter(|&(site, _)| placed(site)).collect()

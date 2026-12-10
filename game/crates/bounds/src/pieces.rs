@@ -151,8 +151,9 @@ pub fn bounding_sphere(cx: &mut SiteCx, fz: i32, check: bool, frame: &mut [Outpu
         let kernel = super::tests::BSPHERE_KERNEL.get();
         #[cfg(not(test))]
         let kernel = ffi::bounds_bsphere_800a8400;
-        // At the float control the kernel's proof had (native_hook::fp), the caller's put back after.
-        let done = native_hook::fp::at_default(|| {
+        // At the game's own float control for the call's FZ, the word the kernel's proof entered it at
+        // (native_hook::fp): no MXCSR write on the game's threads, whose word follows FZ; the caller's put back after.
+        let done = native_hook::fp::at_game_fz(fz != 0, || {
             // SAFETY: every selected pointer addresses the private buffer for the duration of this call.
             unsafe { kernel(&mut call) }
         });
@@ -170,7 +171,7 @@ pub fn bounding_sphere(cx: &mut SiteCx, fz: i32, check: bool, frame: &mut [Outpu
             let at = (crate::shadow::STACK - STACK_RESIDUE) as usize;
             input::copy(sp - STACK_RESIDUE, &mut bytes[at..at + 12])?;
             bytes[crate::shadow::OUT..crate::shadow::OUT + RECORD_SIZE].copy_from_slice(&out.expected);
-            let done = native_hook::fp::at_default(|| {
+            let done = native_hook::fp::at_game_fz(fz != 0, || {
                 // SAFETY: the private graph and all its ranges are unchanged.
                 unsafe { kernel(&mut call) }
             });
