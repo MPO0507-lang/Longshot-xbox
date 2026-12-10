@@ -144,8 +144,9 @@ is read by players as before; to update it, move to the tools without changing a
   publish` copied beside them at the URLs the index names: a published release never changes.
 - **The same key.** Its public key is the index's `key`. A PEM written by `mod publish --new-key`, or by `openssl
   genpkey`, is what `--key-file` takes as it is, and so is the 32-byte seed raw or as 64 hex digits. A seed kept in
-  base64, which `mod publish` also took, is not: decode it first, `base64 -d seed.b64 > seed.key`, and give
-  `seed.key` (keep it as secret as the PEM).
+  base64, which `mod publish` also took, is not: decode it into a new file only you can read,
+  `(umask 077 && base64 -d seed.b64 > ~/keys/seed.key)` (a file that already exists keeps its permissions), and give
+  that file (keep it as secret as the PEM).
 - **The same name.** Give `--name` the index's `name`, or the name players see changes.
 - **The current index as the first `--published`.** Download the hosted `longshot-repo.json` and build with
   `--published` pointing at it: every mod and release in it is carried over as it is, so you need submission files
