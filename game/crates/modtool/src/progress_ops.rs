@@ -252,7 +252,7 @@ pub(crate) fn save_progress_mark(
 const MARK_TEMPORARY: &str = ".progress-mark";
 
 /// `d` written to `path` whole or not at all, as `build_core::fsx::write_atomic` writes, through a temporary file of
-/// the mark's own name ([`MARK_TEMPORARY`]).
+/// the mark's own name ([`MARK_TEMPORARY`]); its folder flushed after the rename ([`dir_synced`]).
 fn write_marked(path: &Path, d: &[u8]) -> std::io::Result<()> {
     let mut name = path.file_name().unwrap_or_default().to_os_string();
     name.push(MARK_TEMPORARY);
@@ -267,7 +267,24 @@ fn write_marked(path: &Path, d: &[u8]) -> std::io::Result<()> {
     if written.is_err() {
         let _ = fs::remove_file(&tmp);
     }
-    written
+    written.and_then(|()| dir_synced(path.parent().unwrap_or(Path::new("."))))
+}
+
+/// `dir`'s entries flushed to the disk, so a rename into it (a backup's name, the save's) outlives a power cut: on
+/// Linux and macOS a file's flush does not carry its name. Windows' NTFS logs a rename itself, and std has no handle
+/// to flush a folder through there: nothing to do; nor on a file system that takes no flush of a folder (EINVAL: the
+/// rename stands, a mark is not failed for it).
+fn dir_synced(dir: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    match fs::File::open(dir)?.sync_all() {
+        Err(e) if !matches!(e.kind(), std::io::ErrorKind::InvalidInput | std::io::ErrorKind::Unsupported) => {
+            return Err(e);
+        }
+        _ => {}
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
+    Ok(())
 }
 
 /// Whether `name` is a temporary file a mark made, its whole name: `<base>.progress-mark.<pid>-<n>.tmp`, `base` one
@@ -305,10 +322,15 @@ fn leftovers_removed(dir: &Path, is_base: impl Fn(&str) -> bool) {
 }
 
 /// `d` written as a new file in `dir`, never over an earlier backup: `<ms>-slot_NN-progress.sav`, `-2`… then. The
-/// name appears only once the copy is whole and flushed (a failed write leaves nothing under it); the save lock held
-/// by the caller means nothing else picks the same name meanwhile.
+/// name appears only once the copy is whole and flushed, with its folder (and the folder's own entry when it was just
+/// made): a backup's name always holds a whole save, before the save is replaced (a failed write leaves nothing under
+/// it); the save lock held by the caller means nothing else picks the same name meanwhile.
 fn new_backup(dir: &Path, slot: u8, d: &[u8]) -> Result<PathBuf, OpError> {
-    fs::create_dir_all(dir).map_err(|e| failed(format!("{}: {e}", dir.display())))?;
+    if !dir.is_dir() {
+        let why = |e: std::io::Error| failed(format!("{}: {e}", dir.display()));
+        fs::create_dir_all(dir).map_err(why)?;
+        dir_synced(dir.parent().unwrap_or(Path::new("."))).map_err(why)?;
+    }
     let when = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |t| t.as_millis());
     for n in 1..100 {
         let p = dir.join(if n == 1 {
