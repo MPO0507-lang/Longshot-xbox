@@ -676,8 +676,8 @@ impl Place {
     }
 
     /// A moved source's cached files (its listing) copied to its new folder, when that has no listing yet. The
-    /// listing goes last and whole (written to a temporary name, then renamed), so an interrupted copy leaves none
-    /// there, and the next read copies again.
+    /// listing goes last and whole (written to a temporary name, then linked in), so an interrupted copy leaves none
+    /// there and the next read copies again, and a listing another builder wrote there meanwhile is never replaced.
     fn carry_listing(&self, from: &Path, to: &Path) {
         if to.join("listing.json").exists() {
             return;
@@ -692,7 +692,19 @@ impl Place {
                 let _ = std::fs::copy(e.path(), to.join(e.file_name()));
             }
         }
-        let _ = build_core::fsx::write_atomic(&to.join("listing.json"), &listing);
+        // (never over a listing another builder has written meanwhile, a fresher one from the new address: written
+        // under a temporary name, then linked in, which fails if one is there already)
+        let tmp = build_core::fsx::temporary(&to.join("listing.json"));
+        if std::fs::write(&tmp, &listing).is_ok() {
+            match std::fs::hard_link(&tmp, to.join("listing.json")) {
+                // (a drive without hard links: renamed in, as before, unless one came meanwhile)
+                Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists && !to.join("listing.json").exists() => {
+                    let _ = std::fs::rename(&tmp, to.join("listing.json"));
+                }
+                _ => (),
+            }
+        }
+        let _ = std::fs::remove_file(&tmp);
     }
 
     /// The default repos added already, each by its URL now (a former URL moved), once.
