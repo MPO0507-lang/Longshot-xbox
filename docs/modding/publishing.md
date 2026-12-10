@@ -158,7 +158,8 @@ is read by players as before; to update it, move to the tools without changing a
 
 **Never put unmodified game files in it**: no dumps, keys, the game's code, or anything else made from the game
 (extracted assets, generated `*.skeleton.gltf`). A mod may ship its changes to game files, best as [asset
-patches](files.md#asset-patches), which store the changes and copy the rest from the player's game; a whole modified file is shown with a warning.
+patches](files.md#asset-patches), which copy the spans the diff finds from the player's game and store every other byte literally
+(your changes, and possibly unchanged bytes beside them, up to the whole file: [what a patch stores](lspatch.md)); a whole modified file is shown with a warning.
 
 ## The kinds of source
 

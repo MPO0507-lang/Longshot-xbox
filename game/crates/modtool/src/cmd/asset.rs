@@ -47,8 +47,11 @@ pub(crate) fn run(args: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) -> Resul
         return Err(Error::Usage("mod asset <extract|diff|edit|status|to-patch> [path...] [--mod DIR]".into()));
     };
     let dir = PathBuf::from(a.value("--mod").unwrap_or("."));
-    if !api::manifest::file::has(&dir) && !dir.join("romfs").is_dir() {
-        return Err(Error::Failed(format!("{}: not a mod's folder (no mod.toml, no romfs/)", dir.display())));
+    if !api::manifest::file::has(&dir) && !["romfs", "romfslite", "romfs_ext"].iter().any(|d| dir.join(d).is_dir()) {
+        return Err(Error::Failed(format!(
+            "{}: not a mod's folder (no mod.toml, no romfs/, romfslite/ or romfs_ext/)",
+            dir.display()
+        )));
     }
     let need = |what: &str| {
         if paths.is_empty() {
@@ -172,19 +175,18 @@ struct Mod {
 }
 
 impl Mod {
-    /// The mod's patch of `rel`: the one it has, its suffix in any case as the loader takes it, else where a new one
-    /// goes.
+    /// The mod's patch of `rel` the game applies: `romfs/`'s, else `romfslite/`'s (a layer's `romfs/` over its
+    /// `romfslite/`, as the loader takes them), its suffix in any case; else where a new one goes, `romfs/`.
     fn patch_path(&self, rel: &str) -> PathBuf {
-        let new = self.dir.join("romfs").join(format!("{rel}{}", binpatch::EXTENSION));
-        let leaf = new.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        new.parent()
-            .and_then(|d| std::fs::read_dir(d).ok())
-            .and_then(|r| {
-                r.flatten()
-                    .find(|e| e.file_name().to_string_lossy().eq_ignore_ascii_case(&leaf) && e.path().is_file())
-                    .map(|e| e.path())
+        let name = format!("{rel}{}", binpatch::EXTENSION);
+        let found = |top: &str| {
+            let at = self.dir.join(top).join(&name);
+            let leaf = at.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            std::fs::read_dir(at.parent()?).ok()?.flatten().find_map(|e| {
+                (e.file_name().to_string_lossy().eq_ignore_ascii_case(&leaf) && e.path().is_file()).then(|| e.path())
             })
-            .unwrap_or(new)
+        };
+        found("romfs").or_else(|| found("romfslite")).unwrap_or_else(|| self.dir.join("romfs").join(&name))
     }
     /// The mod's whole copy of `rel`, as the game serves it: `romfs/`'s over `romfslite/`'s. `romfs/<rel>` when it
     /// has none.
@@ -201,9 +203,22 @@ impl Mod {
     /// rules over every one above it (the mod's, a repository's, the global excludes), so whatever those say, no file
     /// in the folder is ever added, and the mod's own `.gitignore` is never parsed or rewritten. Written before any
     /// game data, and again when it was changed.
+    ///
+    /// A deeper `.gitignore` inside the folder would take precedence over that `*` for its files: one is refused
+    /// before any copy is written.
     fn ignore_extracted(&self) -> Result<()> {
         let dir = self.dir.join(EXTRACTED);
         let path = dir.join(".gitignore");
+        if dir.is_dir() {
+            let mut all = Vec::new();
+            walk(&dir, "", &mut all)?;
+            if let Some(nested) = all.iter().find(|f| f.contains('/') && f.rsplit('/').next() == Some(".gitignore")) {
+                return Err(Error::Failed(format!(
+                    "{EXTRACTED}/{nested}: a .gitignore inside {EXTRACTED}/ could let git take your game's files: \
+                     remove it"
+                )));
+            }
+        }
         if std::fs::read(&path).is_ok_and(|b| b == IGNORE_ALL.as_bytes()) {
             return Ok(());
         }
@@ -367,6 +382,8 @@ impl Mod {
                             json!({"path": shown_f, "state": "patch: not served",
                             "note": format!("the mod ships {rel} whole too, which the game serves")})
                         }
+                        Ok(_) if self.patch_path(rel) != root.join(f) => json!({"path": shown_f,
+                            "state": "patch: not served", "note": "the mod's romfs/ patch of it is applied instead"}),
                         Ok(h) if h.fits(&game.plain(rel)?) => {
                             json!({"path": shown_f, "state": "patch: matches your game"})
                         }
@@ -416,12 +433,13 @@ fn write(path: &Path, data: &[u8]) -> Result<()> {
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
     let tmp = path.with_file_name(format!(".{name}.{}-{nanos}.tmp", std::process::id()));
-    let done = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&tmp)
-        .and_then(|mut f| std::io::Write::write_all(&mut f, data).and_then(|()| f.sync_all()))
-        .and_then(|()| std::fs::rename(&tmp, path));
+    // (a name already there is not this write's: the error, and nothing removed)
+    let mut file =
+        std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp).map_err(|e| Error::io(&tmp, e))?;
+    let done = std::io::Write::write_all(&mut file, data).and_then(|()| file.sync_all()).and_then(|()| {
+        drop(file);
+        std::fs::rename(&tmp, path)
+    });
     if let Err(e) = done {
         let _ = std::fs::remove_file(&tmp);
         return Err(Error::io(path, e));
@@ -592,5 +610,31 @@ mod tests {
             let ignored = git(&["check-ignore", "-q", "extracted-assets/Data/Table.bin"]).unwrap();
             assert!(ignored.status.success(), "git ignores the copies");
         }
+    }
+
+    #[test]
+    fn a_manifestless_romfslite_mod_and_its_patch_and_a_nested_ignore_file() {
+        let (v, b, m) = setup("asset-lite");
+        std::fs::remove_file(m.join("mod.toml")).unwrap();
+        let mut edited = table();
+        edited[3] = b'L';
+        v.write("mod/romfslite/Data/Table.bin.zs.lspatch", content::binpatch::make(&table(), &edited).unwrap());
+        let md = m.to_string_lossy().into_owned();
+        let (r, text) = b.run(&["asset", "status", "--mod", &md]);
+        assert!(r.is_ok() && text.contains("romfslite/Data/Table.bin.zs.lspatch: patch: matches your game"), "{text}");
+        // (romfslite/'s patch is the one the game applies: extract starts from it, diff writes it)
+        assert!(b.run(&["asset", "extract", "Data/Table.bin", "--mod", &md]).0.is_ok());
+        assert_eq!(std::fs::read(m.join("extracted-assets/Data/Table.bin")).unwrap(), edited);
+        edited[4] = b'M';
+        std::fs::write(m.join("extracted-assets/Data/Table.bin"), &edited).unwrap();
+        assert!(b.run(&["asset", "diff", "--mod", &md]).0.is_ok());
+        assert!(!m.join("romfs").exists(), "no second patch in romfs/");
+        let p = std::fs::read(m.join("romfslite/Data/Table.bin.zs.lspatch")).unwrap();
+        assert_eq!(content::binpatch::apply(&table(), &p).unwrap(), edited);
+        // (a .gitignore inside extracted-assets/ is refused before any copy is written)
+        v.write("mod/extracted-assets/UI/.gitignore", "!*\n");
+        let (r, _) = b.run(&["asset", "extract", "UI/Plain.txt", "--mod", &md]);
+        assert!(r.is_err());
+        assert!(!m.join("extracted-assets/UI/Plain.txt").exists());
     }
 }
