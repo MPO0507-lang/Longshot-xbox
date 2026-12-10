@@ -5,7 +5,9 @@
 import files from "../data/files.ts";
 
 import { At, type Json, assetFiles, dataDir, parsed } from "../data/read.ts";
+import { wants } from "../data/siblings.ts";
 import type { Item } from "../items/item.ts";
+import { campaignMap } from "../maps/names.ts";
 import { type Minigame, readMinigameFile } from "./minigame.ts";
 import { MODS } from "../data/mods.ts";
 
@@ -28,6 +30,13 @@ function checked(read: { file: string; game: Minigame }[], items: readonly Item[
     const other = ids.get(game.id);
     if (other) new At(file).field("id").fail(`the id "${game.id}" is ${other}'s too`);
     ids.set(game.id, file);
+    // (what a minigame asks of a sibling mod: a round in one of the campaign's maps is measured from where the maps mod
+    // laid it, a prize that is a tier of the campaign's is the items mod's. Refused by name when that mod is not in the
+    // game; a round in a map of the game's own, a prize of the game's own or rupees, need no mod)
+    if (game.map !== undefined && campaignMap(game.map)) wants(new At(file).field("map"), MODS.maps, `a round in the campaign map "${game.map}" (one in a map of the game's own, ZoraDomain, needs no maps mod)`);
+    game.prizes.forEach((p, i) => {
+      if (p.item && /^[a-z]/.test(p.item)) wants(new At(file).field("prizes").index(i).field("item"), MODS.items, `the tier "${p.item}" (a prize of the game's own, Item_Heart, or rupees, needs no items mod)`);
+    });
     game.prizes.forEach((p, i) => {
       if (p.item && /^[a-z]/.test(p.item) && !tiers.has(p.item)) new At(file).field("prizes").index(i).field("item").fail(`"${p.item}" is no tier of the campaign's items`);
     });
