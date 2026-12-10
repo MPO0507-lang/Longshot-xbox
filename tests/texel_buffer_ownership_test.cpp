@@ -57,6 +57,9 @@ struct Pool {
 Pool first_pool{0x1000, 0x2000, 0, 0, handle<VkBuffer>(1), {}, {}, 0x100000};
 Pool second_pool{0x2000, 0x3000, 0, 0, handle<VkBuffer>(2), {}, {}, 0x200000};
 std::mutex pools_mu;
+namespace skip_tail_uma { enum { kTexUpload }; }   // (RX_VK_SKIP_TAIL_UMA: tests/test_skip_tail_uma.py)
+void tail_fall(int) {}
+void memory_tail_write_note(uint64_t, uint64_t) {}
 void note_in_place_read(bool = false) {}   // (the readback's part wait: tests/test_readback_part.py)
 Pool* pool_of(uint64_t guest, uint64_t) {
     lookups++;

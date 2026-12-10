@@ -125,12 +125,14 @@ struct Texture { uint32_t id = 0; VkImage image = VK_NULL_HANDLE; VkImageLayout 
                  VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT; uint32_t levels = 1, layers = 1, width = 64, height = 64; };
 struct StageInfo { bool uses_global_memory = false; };
 struct Stage { StageInfo info; int nvn_stage = 0; VkShaderStageFlagBits vk_stage = VK_SHADER_STAGE_VERTEX_BIT; };
+static void memory_tail_global(bool) {}   // (RX_VK_SKIP_TAIL_UMA: tests/test_skip_tail_uma.py)
 struct Program {
     uint64_t key = 0x1234;
     VkPipelineLayout layout = VK_NULL_HANDLE;
     VkShaderStageFlags push_stages = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
     bool uses_push = true, uses_render_area = false, fallback = false, fallback_task = false, compute = false;
     std::vector<Stage> stages;
+    uint8_t global_mem = 0;   // (RX_VK_SKIP_TAIL_UMA: tests/test_skip_tail_uma.py)
 };
 struct NvnState { uint64_t rt_serial = 1; };
 struct Targets {

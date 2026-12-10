@@ -79,6 +79,7 @@
 #include "cxx_escape.h"   // (the replay's threads: their exceptions said, a start that fails at the commit limit stops as out of memory)
 #include "hold_gpu.h"   // (longshot: sync_watch's rule for queues stopped past hold_ms)
 #include "frame_overlap.h"   // (longshot: when the game's frame wait is answered, and where the presents are made)
+#include "skip_tail_uma.h"   // (longshot, RX_VK_SKIP_TAIL_UMA: Skip Upscaler Wait with no VRAM mirrors)
 #include "part_adaptive_fast.h"
 #include "submit_retry.h"    // (longshot, #1879: a submit refused for want of memory made again)
 #include "rt_pin.h"   // (longshot: where the render thread may run, RX_VK_RT_HOME: rt_place)
@@ -2073,6 +2074,11 @@ void flush_ub_updates(VkCommandBuffer cmd) {
     memory_writer_note(kRbWriterUb, 0);   // (RX_VK_LOG_RB_WRITERS: what these write is the uniform updates')
     GprofSpan gp(cmd, "ubupd (the stream's uniform updates -> guest memory, with its barriers)");
     gp.items = (int)(ub_updates.size() - ub_first_of_recording);
+    // (RX_VK_SKIP_TAIL_UMA: bytes of the command list stored, nothing read of guest memory: a tail's own do not give its frame up)
+    const struct TailStores {
+        TailStores() { memory_tail_stores(true); }
+        ~TailStores() { memory_tail_stores(false); }
+    } tail_stores;
     UbBatch batch;
     for (size_t i = ub_first_of_recording; i < ub_updates.size(); i++) {
         uint64_t gpu = ub_updates[i].dst, n = ub_updates[i].bytes.size();
@@ -3193,6 +3199,7 @@ void skip_tail_before_dispatch(VkCommandBuffer& cmd, const NvnState& s) {
     split_part(cmd);
     if (!rec_cur || rec_cur->part == part) return;
     st_skip_tail_splits++;
+    memory_tail_begin();   // (RX_VK_SKIP_TAIL_UMA, no VRAM mirrors: from here to the frame's present the GPU reads copies)
     {
         std::lock_guard lk(skip_tail_mu);
         skip_tail_parts.emplace_back(value, part);
@@ -3923,6 +3930,7 @@ bool run_submit(const uint64_t* handles, int n, uint64_t value, uint64_t queue, 
         if (stop) break;
     }
     if (stop) {
+        memory_tail_unfinished();   // (RX_VK_SKIP_TAIL_UMA: the rest of a tail it is in comes later, maybe after its present)
         QueueRun& q = qruns[queue];
         q.waiting = true;
         q.handles.assign(handles, handles + n);
@@ -6795,6 +6803,7 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
                               VkFormat framegen_format = VK_FORMAT_UNDEFINED);
 
 void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation = 0) {
+    memory_tail_end();   // (RX_VK_SKIP_TAIL_UMA: before the limiter hears of the present, its tail's verdict is whole; the row off too)
     if (skip_tail_on()) {   // (HOS_FRAME_SKIP_TAIL: the frame's end; a frame presented without a part before an upscale has none)
         skip_tail_presented.store(rec_cur_value, std::memory_order_release);
         { std::lock_guard mk(rec_map_mu); }   // (as skip_tail_split's note)
@@ -11130,7 +11139,12 @@ void fill_replay_table(MkwVkRenderer& t) {
 //   2. the replay has recorded the frame's jobs up to its value, and noted the part before its upscale (skip_tail_split):
 //      what the GPU reads of guest memory is then copied (mirrors);
 //   3. that part is done on the GPU.
-// The old wait where that does not hold: no VRAM mirrors (the GPU reads guest memory itself), each part's uniform updates not
+// With no VRAM mirrors the GPU reads guest memory itself, and 2 holds another way (RX_VK_SKIP_TAIL_UMA, vk_memory.cpp
+// memory_tail_begin): from the upscale to the frame's present the bindings the GPU only reads are copies made as the replay
+// records them, so the wait also takes the frame's present recorded (every copy made before the game goes on), and the
+// frame is given up where its tail touches guest memory in place after all (memory_tail_in_place_part: a program following
+// pointers, a written binding, a read of what the GPU has yet to write).
+// The old wait where that does not hold: no VRAM mirrors with RX_VK_SKIP_TAIL_UMA=0, each part's uniform updates not
 // written at its end (split_ub_flush off: the last part would write the frame's all), no upscale in the frame (menus,
 // movies, loading screens: the frame presented, or a later value recorded, with no part noted), a later part reading guest memory in place
 // (memory_in_place_part), and the wait out of time (the old wait then has the call's own). The game is never more than one frame
@@ -11141,16 +11155,14 @@ bool skip_tail_on() {
         const bool mirrors = memory_mirrors_on(), ub = dev.policy.split_ub_flush;
         // (the part before the upscale ends before a dispatch: where a part may end only before a plain draw, Intel's, it is off)
         const bool draws_only = part_ends_before_draw();
-        const bool v = mirrors && ub && !draws_only;
-        return v ? nullptr : !mirrors ? "no VRAM mirrors"
-                           : !ub ? "a part's uniform updates are not written at its end (split_ub_flush)"
-                                 : "a part ends only before a plain draw here (split_before_draw)";
+        // (no mirrors: where the tail's reads are copies, RX_VK_SKIP_TAIL_UMA not off; skip_tail_uma.h has the rule)
+        return skip_tail_uma::off_reason(mirrors, !mirrors && memory_tail_uma(), ub, draws_only);
     }();
     const bool want = skip_tail_want.load(std::memory_order_relaxed) != 0;   // (the Skip Upscaler Wait row, at once; HOS_FRAME_SKIP_TAIL sets it)
     static std::atomic<int> said{-1};
     if (said.load(std::memory_order_relaxed) != (int)want && said.exchange((int)want) != (int)want)
         logf("vk: Skip Upscaler Wait (HOS_FRAME_SKIP_TAIL): %s%s", !want ? "off" : no ? "off, " : "on: the frame limiter waits for the frame before up to its upscale",
-             want && no ? no : "");
+             want && no ? no : want && memory_tail_uma() ? "; no VRAM mirrors: its tail reads copies (RX_VK_SKIP_TAIL_UMA)" : "");
     return want && !no;
 }
 void skip_tail_note_upscale(uint64_t serial, uint64_t code) {
@@ -11218,6 +11230,9 @@ int skip_tail_wait(uint64_t f, uint64_t timeout_ns) {
     }
     uint64_t part = 0;   // (2: the part before f's upscale; none once f's present is replayed, or a later value recorded, without it)
     uint64_t before = 0;   // (the frame before's part)
+    // (RX_VK_SKIP_TAIL_UMA, no VRAM mirrors: the tail's reads are copies the replay makes as it records them, so the tail is
+    // recorded whole, up to f's present, before the game goes on to write what they are copied from)
+    const bool uma = memory_tail_uma();
     for (;;) {
         std::unique_lock mk(rec_map_mu);
         {   // (under rec_map_mu: a note or a present after this look takes it before its notify, so this wait hears of it)
@@ -11230,20 +11245,21 @@ int skip_tail_wait(uint64_t f, uint64_t timeout_ns) {
                 }
             }
         }
-        if (part) break;
-        if (skip_tail_presented.load(std::memory_order_acquire) >= f || (!value_rec.empty() && value_rec.rbegin()->first > f))
+        const bool presented = skip_tail_presented.load(std::memory_order_acquire) >= f;
+        if (part && (!uma || presented)) break;
+        if (presented || (!value_rec.empty() && value_rec.rbegin()->first > f))
             return no_point++, -1;
         if (!timeout_ns) return 0;
         const auto t = std::chrono::steady_clock::now();
         if (t >= end) return out_of_time++, -1;
         rec_map_cv.wait_until(mk, std::min(end, t + std::chrono::milliseconds(1)));
     }
-    if (memory_in_place_part() > part) return in_place++, -1;
+    if ((uma ? memory_tail_in_place_part() : memory_in_place_part()) > part) return in_place++, -1;
     // (a submission stopped at an event wait (blocked_n): the rest of its recording, the frame's tail among it, is not made yet,
     // and what it reads of guest memory in place is not in memory_in_place_part. Where a part since the frame before's read
     // guest memory in place, that rest may too: the old wait. Measured: ~1 % of frames, Castle Town, the render thread on and
     // off)
-    if (blocked_n.load() && memory_in_place_part() > before) return in_place++, -1;
+    if (blocked_n.load() && (uma || memory_in_place_part() > before)) return in_place++, -1;
     const int done = vk_part_or_next_wait(part, timeout_ns ? left() : 0);   // (3)
     if (done < 0) return -1;
     if (done == 0) return timeout_ns ? (out_of_time++, -1) : 0;

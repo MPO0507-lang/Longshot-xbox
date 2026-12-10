@@ -510,6 +510,7 @@ void burst_end() { burst_open = false; }
 void rb_span_close() {}
 void finish_recording(uint64_t) {}
 void log_order_stats() {}
+void memory_tail_unfinished() {}   // (RX_VK_SKIP_TAIL_UMA: tests/test_skip_tail_uma.py)
 bool dump_pending() { return false; }
 bool dump_on() { return false; }
 void dump_write() {}

@@ -187,6 +187,8 @@ BufferRef gpu_buffer_bind(uint64_t addr, uint64_t, bool) {
     ++buffer_lookups;
     return {reinterpret_cast<VkBuffer>(static_cast<uintptr_t>(addr)), 16};
 }
+bool memory_tail_on() { return false; }   // (RX_VK_SKIP_TAIL_UMA: tests/test_skip_tail_uma.py)
+BufferRef gpu_buffer_read(uint64_t addr, uint64_t n) { return gpu_buffer_bind(addr, n, false); }
 VKAPI_ATTR void VKAPI_CALL vkCmdBindPipeline(VkCommandBuffer, VkPipelineBindPoint point, VkPipeline pl) {
     ++pipeline_binds;
     if (point != VK_PIPELINE_BIND_POINT_GRAPHICS) ++binding_errors;

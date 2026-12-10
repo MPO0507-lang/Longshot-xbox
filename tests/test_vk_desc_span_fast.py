@@ -233,6 +233,7 @@ static thread_local void* tl_span_out = nullptr;
 static void maybe_populate_read_span(Pool&, uint64_t, uint64_t, uint64_t, VkBuffer, bool = false) {}
 static void note_in_place_read(bool = false) { g_note_in_place++; }
 static void early_in_place_write(uint64_t, uint64_t, uint64_t) {}
+static void tail_gpu_write(uint64_t, uint64_t) {}   // (RX_VK_SKIP_TAIL_UMA: tests/test_skip_tail_uma.py)
 static Pool* pool_of(uint64_t guest, uint64_t size) {
     g_pool_of_calls++;
     if (!size || size > UINT64_MAX - guest) return nullptr;
@@ -783,6 +784,7 @@ static uint64_t memory_capture_view() { return g_cap_view; }
 static bool ub_snapshot_wanted() { return false; }
 static int ub_snap_dedup_mode() { return 1; }
 static int ubo_ssbo_fast_mode = 1;
+static bool memory_tail_on() { return false; }   // (RX_VK_SKIP_TAIL_UMA: tests/test_skip_tail_uma.py)
 
 @DESC_WRITER_STRUCT@
 static DescWriter g_dw;

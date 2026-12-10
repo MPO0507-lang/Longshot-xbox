@@ -324,6 +324,29 @@ BufferRef gpu_buffer(uint64_t gpu, uint64_t size);   // (empty when no pool hold
 /// imported pool. written: the GPU may write it (copied back to guest memory at the submission's end).
 BufferRef gpu_buffer_bind(uint64_t gpu, uint64_t size, bool written);
 BufferRef stream_copy(const void* src, uint64_t n);   // vk_draw.cpp: bytes in the recording's stream, as a binding
+/// (longshot, RX_VK_SKIP_TAIL_UMA: vk_memory.cpp) A binding the GPU only reads, never one a shader may write through:
+/// gpu_buffer_bind's, but in a frame's tail with no VRAM mirrors, where it is a copy of the range as submitted in the
+/// recording's stream (stream_read) and no read of guest memory in place. For a uniform, storage, vertex or index binding:
+/// the stream is no indirect buffer (vk_draw.cpp kStreamUse), so a draw's indirect arguments stay gpu_buffer_bind's. Its answer is not kept past the draw while
+/// memory_tail_on: a copy is the recording's own, and stale once the frame is given up and the GPU writes the range
+BufferRef gpu_buffer_read(uint64_t gpu, uint64_t size);
+BufferRef stream_read(uint64_t gpu, uint64_t n);   // vk_draw.cpp: guest memory as submitted, copied into the recording's stream
+/// (longshot, RX_VK_SKIP_TAIL_UMA: vk_memory.cpp) Skip Upscaler Wait with no VRAM mirrors. memory_tail_uma: the device has no
+/// mirrors and the switch is not off. memory_tail_begin: the part recorded now begins a frame's tail (its gameplay upscale);
+/// memory_tail_end: the frame's present, its tail over. memory_tail_on: between them, while the tail's reads are copies.
+/// memory_tail_in_place_part: the newest part of a tail that touched guest memory in place after all (skip_tail_wait: the
+/// whole frame waited for). memory_tail_global: a draw or dispatch whose program follows pointers through the guest page
+/// table (stores: it writes through them). memory_tail_unfinished: the submission stopped at a wait, the rest of its tail
+/// comes later. memory_tail_stores: the bindings written from here on are the stream's own uniform updates (on), no more (off)
+bool memory_tail_uma();
+void memory_tail_begin();
+void memory_tail_end();
+extern std::atomic<bool> mem_tail_on;
+inline bool memory_tail_on() { return mem_tail_on.load(std::memory_order_relaxed); }
+uint64_t memory_tail_in_place_part();
+void memory_tail_global(bool stores);
+void memory_tail_unfinished();
+void memory_tail_stores(bool on);
 /// Authored constants in the recording's stream: never recycled until its recording completes.
 /// Fill mapped, then flush memory through binding.offset + binding.size before GPU use.
 struct UniformUpload {
@@ -528,8 +551,9 @@ int vk_part_or_next_wait(uint64_t part, uint64_t timeout_ns);
 /// rec_map_mu, which nothing that holds it waits on another lock but skip_tail_mu: it may be called with wb_pages_mu held
 uint64_t vk_parts_reached();
 uint64_t vk_part_seq(uint64_t part);
-/// (longshot) HOS_FRAME_SKIP_TAIL=1 on a card with VRAM mirrors: the game's frame limiter waits for the frame before only up to its
-/// gameplay upscale (vk_replay.cpp skip_tail_wait), and a capture's late pages for their writer's part (vk_memory.cpp)
+/// (longshot) HOS_FRAME_SKIP_TAIL=1 on a card with VRAM mirrors, or with none where the tail reads copies (memory_tail_uma): the
+/// game's frame limiter waits for the frame before only up to its gameplay upscale (vk_replay.cpp skip_tail_wait), and a
+/// capture's late pages for their writer's part (vk_memory.cpp)
 bool skip_tail_on();
 /// (vk_replay.cpp) the Skip Upscaler Wait row as the menu last applied it (settings/upscaler.cpp), for the threads that wait and
 /// record: opts is the menu's own

@@ -74,14 +74,14 @@ def main():
     # the frame limiter's part before the upscale (HOS_FRAME_SKIP_TAIL) ends before a dispatch: the switch is off wherever a
     # part may end only before a plain draw
     tail = block(replay, "bool skip_tail_on() {")
-    need("skip_tail_on", tail, ["const bool draws_only = part_ends_before_draw();", "&& !draws_only;"])
+    need("skip_tail_on", tail, ["const bool draws_only = part_ends_before_draw();", "skip_tail_uma::off_reason(mirrors, !mirrors && memory_tail_uma(), ub, draws_only);"])
     before = block(replay, "void skip_tail_before_dispatch(VkCommandBuffer& cmd, const NvnState& s) {")
     need("skip_tail_before_dispatch", before, ["if (!s.has_prog || !skip_tail_on()) return;"])
 
     # the frame limiter's part before the upscale (HOS_FRAME_SKIP_TAIL) ends before a dispatch: the switch is off wherever a
     # part may end only before a plain draw
     tail = block(replay, "bool skip_tail_on() {")
-    need("skip_tail_on", tail, ["const bool draws_only = part_ends_before_draw();", "&& !draws_only;"])
+    need("skip_tail_on", tail, ["const bool draws_only = part_ends_before_draw();", "skip_tail_uma::off_reason(mirrors, !mirrors && memory_tail_uma(), ub, draws_only);"])
     before = block(replay, "void skip_tail_before_dispatch(VkCommandBuffer& cmd, const NvnState& s) {")
     need("skip_tail_before_dispatch", before, ["if (!s.has_prog || !skip_tail_on()) return;"])
 

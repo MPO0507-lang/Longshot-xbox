@@ -69,6 +69,13 @@ std::condition_variable rec_map_cv;
 static std::map<uint64_t, uint64_t> value_rec;   // (value -> its first part)
 static uint64_t in_place = 0;                    // (the newest part that read guest memory in place)
 static uint64_t memory_in_place_part() { return in_place; }
+// (RX_VK_SKIP_TAIL_UMA, a tail that reads copies where there are no mirrors: off here, the no-mirrors case is that switch's =0;
+// tests/test_skip_tail_uma.py has it on)
+/* RULE */
+using namespace mkwvk;
+static bool memory_tail_uma() { return false; }
+static void memory_tail_begin() {}
+static uint64_t memory_tail_in_place_part() { return 0; }
 static std::atomic<int> blocked_n{0};
 // (the render thread's queue: the jobs handed over with their values, and the newest done)
 enum { FR_WAIT = 1 };
@@ -223,7 +230,8 @@ def main():
     a = p.parse_args()
     replay = (ROOT / "gpu/vk/vk_replay.cpp").read_text(encoding="utf-8")
     note = between(replay, "std::mutex skip_tail_mu;", "void split_part(VkCommandBuffer& cmd) {")
-    src = (FIXTURE.replace("/* BEFORE_DRAW */", block(replay, "bool part_ends_before_draw() {"))
+    rule = (ROOT / "gpu/vk/skip_tail_uma.h").read_text(encoding="utf-8").replace("#pragma once", "")
+    src = (FIXTURE.replace("/* RULE */", rule).replace("/* BEFORE_DRAW */", block(replay, "bool part_ends_before_draw() {"))
            .replace("/* NOTE */", note)
            .replace("/* ON */", block(replay, "bool skip_tail_on() {") + "\n" + block(replay, "void skip_tail_note_upscale(uint64_t serial, uint64_t code) {"))
            .replace("/* WAIT */", block(replay, "int skip_tail_wait(uint64_t f, uint64_t timeout_ns) {")))

@@ -1107,6 +1107,9 @@ void ensure_layout(Program& p) {
     for (const Stage& st : p.stages) p.uses_push |= st.info.uses_rescaling_uniform;
     // (the page table: compute, and (EvilOOT) the graphics stages, which follow global memory as the fallback)
     for (const Stage& st : p.stages) p.uses_push |= st.info.uses_global_memory;
+    for (const Stage& st : p.stages)   // (RX_VK_SKIP_TAIL_UMA: push_constants tells vk_memory.cpp of each such draw and dispatch)
+        p.global_mem |= (st.info.uses_global_memory || st.info.stores_global_memory ? 1 : 0) | (st.info.stores_global_memory ? 2 : 0);
+    if (p.fallback) p.global_mem |= 1;   // (the mesh fallback's compute stages read the game's memory by its addresses)
     for (const Stage& st : p.stages) p.uses_push |= (st.vk_stage & VK_SHADER_STAGE_TASK_BIT_EXT) != 0;   // (its first workgroup)
     if (p.fallback) p.uses_push = true;   // (its records' and payloads' addresses)
     std::atomic_thread_fence(std::memory_order_release);   // (the layout last: a thread that sees it sees the rest)
@@ -5151,6 +5154,8 @@ inline void ubo_ssbo_fast_log_summary_if_due() {
 /// Resolves a read-only UBO/SSBO GPU range through the per-thread 64x2-way L1 ReadSpanTable when
 /// RX_VK_UBO_SSBO_FAST is on, validating 1:1 parity against gpu_buffer_bind in =check mode.
 [[gnu::always_inline]] inline BufferRef fast_read_bind(uint64_t addr, uint64_t size) {
+    // (RX_VK_SKIP_TAIL_UMA: a frame's tail with no VRAM mirrors reads a copy, never a span of the pool itself, and keeps none)
+    if (memory_tail_on()) [[unlikely]] return gpu_buffer_read(addr, size);
     if (ubo_ssbo_fast_mode == 0) return gpu_buffer_bind(addr, size, false);
     const uint64_t stamp = g_bind_stamp_fast.load(std::memory_order_relaxed);
     if (ubo_ssbo_fast_mode == 1) {
@@ -5958,7 +5963,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
                 // end are whatever the constant buffer holds there, bound only when they look like a buffer
                 const bool plausible = d.count == 1 || (size && size <= (256ull << 20) && host->gpu_guest(base));
                 BufferRef b = addr && plausible
-                                  ? (ubo_ssbo_fast_mode != 0 && !d.is_written && !bare && !wide_n
+                                  ? ((ubo_ssbo_fast_mode != 0 || memory_tail_on()) && !d.is_written && !bare && !wide_n
                                          ? fast_read_bind(base, n)
                                          : gpu_buffer_bind(base, n, d.is_written && !bare))
                                   : BufferRef{};
@@ -6143,7 +6148,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
                     }
                     const uint64_t stamp_now = lean_bind_stamp();
                     if (stamp_now != sm_stamp) sm_stamp = stamp_now;
-                    if (b.buffer && size != 0 && size <= (256ull << 20) &&
+                    if (b.buffer && size != 0 && size <= (256ull << 20) && !memory_tail_on() &&   // (a tail's copy is not kept: gpu_buffer_read)
                         (!info.native_global_bounds || d.count > 1 || d.cbuf_index == 0)) {
                         tex_desc_memo::ssbo_store(*sm_st, base, n, sm_stamp, b);
                     }
@@ -6500,7 +6505,7 @@ void update_ubo_descriptors(const NvnState& s, const Program& p, std::vector<uin
             e.addr = u.addr;
             e.size = u.size;
             e.ub_gen = cur_ub_gen;
-            e.bind_stamp = cur_bind_stamp;
+            e.bind_stamp = memory_tail_on() ? ~cur_bind_stamp : cur_bind_stamp;   // (a tail's copy is not kept: gpu_buffer_read)
             e.cap_view = cur_cap_view;
             e.cached = bi;
         }
@@ -7614,6 +7619,17 @@ thread_local uint64_t fallback_payload_address = 0, fallback_records_address = 0
 thread_local uint32_t fallback_fit_shift = 0;
 thread_local uint64_t fallback_indirect_input = 0;
 
+/// (longshot, RX_VK_SKIP_TAIL_UMA) At each draw and dispatch: a frame's tail given up since this thread's last one (or over).
+/// What was bound up to it are copies in the recording's stream (gpu_buffer_read), and what gave the frame up may be a GPU
+/// write of a range one of them holds: nothing bound is taken as still bound, as at a recording's start, so the next
+/// descriptors and streams are looked up again, in place
+inline void tail_copies_check() {
+    static thread_local bool was = false;
+    const bool on = memory_tail_on();
+    if (was && !on) [[unlikely]] bound().reset(), descriptors_disturbed();
+    was = on;
+}
+
 void push_constants(VkCommandBuffer cmd, const Program& p, const Targets* at, uint32_t fallback_first = 0) {
     checkpoint(cmd, p, at ? 'd' : 'c');
     {   // (frame overlap, vk_replay.cpp: each draw and dispatch counted here, where every one comes by whatever it pushes.
@@ -7623,6 +7639,8 @@ void push_constants(VkCommandBuffer cmd, const Program& p, const Targets* at, ui
         if (at && p.uses_push)
             for (const Stage& st : p.stages) follows |= st.info.uses_global_memory;
         frame_overlap_op(follows);
+        // (RX_VK_SKIP_TAIL_UMA: what such a program reads has no binding a tail could copy, what it stores no range)
+        if (p.global_mem) memory_tail_global((p.global_mem & 2) != 0);
     }
     if (!p.uses_push) return;   // (most programs read none: a push a draw was ~5% of the replay's commands)
     uint8_t data[kPushSize]{};
@@ -11761,6 +11779,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
 #ifdef TRACY_ENABLE
     HT_SCOPE_DRAW("draw");
 #endif
+    tail_copies_check();
     const int lean_mode = draw_overhead_lean_mode;
     // (PROF_HOT stays on whatever the switch: the regular "a frame's replay time" line, the slow-frame log, the frame trace
     // and the performance summary all read PROF_DRAW/DESC/PIPE/PROGRAM/CMDS, and the per-draw phases are sampled already)
@@ -12779,8 +12798,10 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             if (vertex_bind_reuse(vb_addr, vb_size, vb_stamp, kept_vb[b].addr, kept_vb[b].size, kept_vb[b].stamp, kept_vb[b].ok))
                 r = kept_vb[b].ref;
             else {
-                r = gpu_buffer_bind(vb_addr, vb_size, false);
-                kept_vb[b] = {vb_addr, vb_size, lean_bind_stamp(), r, r ? 1 : 0};
+                // (RX_VK_SKIP_TAIL_UMA: a frame's tail reads a copy, not kept; a stream with no size is bound to its buffer's end)
+                const bool tail = memory_tail_on() && s.vbuf[b].size;
+                r = tail ? gpu_buffer_read(vb_addr, vb_size) : gpu_buffer_bind(vb_addr, vb_size, false);
+                kept_vb[b] = {vb_addr, vb_size, lean_bind_stamp(), r, r && !tail ? 1 : 0};
             }
             if (!r) {
                 complete = false;
@@ -12881,7 +12902,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         BufferRef ib;
         {
             FINE_SCOPE(FT_VERTEX);
-            ib = gpu_buffer_bind(d.ibuf, (uint64_t)std::max(d.count, 1) * unit, false);
+            ib = gpu_buffer_read(d.ibuf, (uint64_t)std::max(d.count, 1) * unit);
             if (!ib) SKIP_HERE();
             FINE_N(FC_IBIND, 1);
             // (the index buffer bound at its buffer's start and the draw's own place given as its first index: a pool's
@@ -15816,6 +15837,7 @@ void compute_optimize(Program& q) {
 void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t z, uint64_t indirect,
               const TurfActorSnapshot& turf_actor) {
     PROF(PROF_DISPATCH);
+    tail_copies_check();
     mesh_batch_drop();   // (RX_VK_MESH_CONV=2: it may write the counts of the draws after it)
     DispatchClock dclock;
     s.grid[0] = indirect ? 1 : x, s.grid[1] = indirect ? 1 : y, s.grid[2] = indirect ? 1 : z;
@@ -16847,6 +16869,19 @@ BufferRef stream_copy(const void* src, uint64_t n) {
     const uint64_t at = stream_alloc(n, align);
     if (at == UINT64_MAX) return {};
     std::memcpy(cur->mapped + at, src, n);
+    return {cur->stream, at, n, 0};
+}
+
+/// (longshot, RX_VK_SKIP_TAIL_UMA: vk_memory.cpp gpu_buffer_read) n bytes of guest memory from gpu as the submission has them
+/// (memory_read_as_submitted), copied into the recording's stream, as a binding; empty when there is no recording, no room, or
+/// no such memory
+BufferRef stream_read(uint64_t gpu, uint64_t n) {
+    if (!cur || !n) return {};
+    const uint64_t align = std::max<uint64_t>({256, dev.props.limits.minUniformBufferOffsetAlignment,
+                                               dev.props.limits.minStorageBufferOffsetAlignment});
+    if (!stream_reserve(n, align)) return {};   // (room first: the read goes into the stream's mapping)
+    const uint64_t at = stream_alloc(n, align);
+    if (at == UINT64_MAX || !memory_read_as_submitted(gpu, cur->mapped + at, n)) return {};
     return {cur->stream, at, n, 0};
 }
 

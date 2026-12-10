@@ -48,6 +48,7 @@ static bool desc_span_fast_on() { return true; }
 static thread_local void* tl_span_out = nullptr;
 static void maybe_populate_read_span(Pool&, uint64_t, uint64_t, uint64_t, VkBuffer, bool = false) {}
 static void note_in_place_read(bool = false) {}   // (the readback's part wait: tests/test_readback_part.py checks every such read is noted)
+static void tail_gpu_write(uint64_t, uint64_t) {}   // (RX_VK_SKIP_TAIL_UMA: tests/test_skip_tail_uma.py)
 static void early_in_place_write(uint64_t, uint64_t, uint64_t) {}   // (RX_VK_READBACK_EARLY: tests/test_readback_early.py)
 static Pool* pool_of(uint64_t guest, uint64_t size) {
     ++lookups;
