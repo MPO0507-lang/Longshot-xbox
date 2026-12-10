@@ -174,7 +174,8 @@ fn pass_mode_at_call() -> Mode {
 }
 
 /// The animation's engine callbacks, by site: the leaf pieces' (the curves and the bone matrices) unless
-/// `HOS_NATIVE_ANIMATION=0`, the model pass's unless `HOS_NATIVE_ANIMATION_PASS=0`, and none in a game build other
+/// `HOS_NATIVE_ANIMATION=0` (the plain hooks, or, while `HOS_NATIVE_ANIMATION_PASS=check`, hooks that stand aside
+/// for the pass's reference), the model pass's unless `HOS_NATIVE_ANIMATION_PASS=0`, and none in a game build other
 /// than the one whose addresses `layout.rs` names (the site rows may find these routines in another build; the hooks'
 /// table cells, evaluators and entries are e0f3ccfa's). Called once at start (`game_core::engine::install`).
 #[must_use]
@@ -192,7 +193,13 @@ pub fn callbacks() -> Vec<(&'static str, SiteFn)> {
         return v;
     }
     if m != Mode::Off {
-        v.extend_from_slice(ENGINE);
+        // (the reference test only while the pass compares: the plain hooks do not read it)
+        if p == Mode::Check {
+            v.push(("animation.curves", on_curves_aside));
+            v.push(("animation.bones", on_bones_aside));
+        } else {
+            v.extend_from_slice(ENGINE);
+        }
     }
     if p != Mode::Off {
         v.push(("animation.pass", pass::on_pass as SiteFn));
@@ -207,6 +214,28 @@ pub fn callbacks() -> Vec<(&'static str, SiteFn)> {
 /// `main` @ `fe0f4577d`'s lift (#2235), their kernels and hooks kept and tested: the two blends, the world matrices (the
 /// kernel alone, offline bench), the rotation rows and the palette's loops (the production hook).
 const ENGINE: &[(&str, SiteFn)] = &[("animation.curves", curves::on_curves), ("animation.bones", bones::on_bones)];
+
+/// Whether this call is inside the pass's translated primary part (check mode's reference).
+fn in_pass_reference(cx: &mut SiteCx<'_, '_>) -> bool {
+    // SAFETY: the context belongs to this callback for the duration of the read.
+    pass::in_reference(unsafe { &*ctx(cx) })
+}
+
+/// `animation.curves` while the pass is in check mode: the plain hook, standing aside for its reference.
+fn on_curves_aside(cx: &mut SiteCx<'_, '_>) -> i32 {
+    if in_pass_reference(cx) {
+        return 0;
+    }
+    curves::on_curves(cx)
+}
+
+/// `animation.bones` while the pass is in check mode: the plain hook, standing aside for its reference.
+fn on_bones_aside(cx: &mut SiteCx<'_, '_>) -> i32 {
+    if in_pass_reference(cx) {
+        return 0;
+    }
+    bones::on_bones(cx)
+}
 
 /// At the close (the game's shutdown): the run's counts, and a line a piece with the reasons calls ran lifted.
 pub fn end() {

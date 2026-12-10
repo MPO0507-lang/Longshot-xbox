@@ -418,6 +418,22 @@ fn the_pass_has_its_own_switch() {
     assert_eq!(crate::pass_mode(), Mode::Check);
 }
 
+#[test]
+fn the_leaf_callbacks_are_the_plain_ones_with_the_pass_on_or_off() {
+    let _g = crate::test_start(Mode::On);
+    let installed = |name: &str| crate::callbacks().into_iter().find(|(n, _)| *n == name).expect(name).1;
+    for pass in [Mode::Off, Mode::On] {
+        crate::PASS_MODE.store(pass as u8, Relaxed);
+        assert_eq!(
+            installed("animation.curves"),
+            crate::curves::on_curves as game_sites::SiteFn,
+            "pass {}",
+            pass as u8
+        );
+        assert_eq!(installed("animation.bones"), crate::bones::on_bones as game_sites::SiteFn, "pass {}", pass as u8);
+    }
+}
+
 /// The lift executes the primary part when the jump callback answers zero and reaches this before site.
 fn reference(c: &mut Ctx, regions: &[(u64, Vec<u8>)]) {
     assert_eq!(run(c), 0);
@@ -436,7 +452,10 @@ fn end_reference(c: &mut Ctx) {
 fn bone_hooks_stand_aside_during_the_pass_reference_only() {
     let _g = test_start_pass(Mode::Check);
     let id = SiteId::by_name("animation.bones").unwrap();
-    let leaf = |c: &mut Ctx| Handler::Fn(crate::bones::on_bones).run_for_test(id, c);
+    let leaf = |c: &mut Ctx| {
+        let f = crate::callbacks().into_iter().find(|(name, _)| *name == "animation.bones").expect("bones").1;
+        Handler::Fn(f).run_for_test(id, c)
+    };
     // A zero-bone pose is an ordinary answer at both CPU levels.
     fake::add_function(crate::layout::BONES_FN, |_| host_sys::call::CallResult { x0: 0, s0: 0., s1: 0. });
     for mode in [Mode::On, Mode::Check] {

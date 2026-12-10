@@ -151,8 +151,7 @@ fn store<W: Whole>(s: &mut W::Staged, c: *mut Ctx) {
 /// A whole function's hook (the piece's callback calls it).
 pub(crate) fn hook<W: Whole>(cx: &mut SiteCx<'_, '_>) -> i32 {
     let mode = W::mode_at_call();
-    // SAFETY: the context belongs to this callback for the duration of the read.
-    if mode == Mode::Off || (W::PIECE != Piece::Pass && crate::pass::in_reference(unsafe { &*crate::ctx(cx) })) {
+    if mode == Mode::Off {
         return 0;
     }
     let c = crate::ctx(cx);
