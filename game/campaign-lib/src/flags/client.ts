@@ -8,8 +8,14 @@
 // written at once by `setFlag` (then sent to the submod). Until the copy is filled, `setFlag` writes nothing (false, as
 // with no playthrough): a system never counts a step over flags it has not read yet.
 //
-// A mod that uses this names the flags submod in its `dependencies` and holds `state.read` (the game's flags, the
-// title screen) and `storage` (a load is heard as it happens: nothing is written over the playthrough left meanwhile).
+// A mod that uses this names the flags submod in its `dependencies`, optional (`"? <its id> >= 0.1.0"`), and holds
+// `state.read` (the game's flags, the title screen) and `storage` (a load is heard as it happens: nothing is written
+// over the playthrough left meanwhile).
+//
+// With no flags mod in the game (not installed, or off: ../data/siblings.ts) the mod runs and keeps nothing: the copy is
+// ready at once and empty, so every campaign flag reads unset (0), `setFlag` refuses (false) and the log says so once.
+// What waits for the flags does not wait; what a flag would have kept (a step done, a purchase) is not kept. The game's
+// own flags read as always.
 //
 // Set a flag through `setFlag` here, not through the flags submod's own export `set`: the export does not know the
 // title screen (it holds `storage` alone) and takes a flag there, which may still be there in the playthrough begun
@@ -20,8 +26,12 @@ import * as log from "longshot/log";
 import { event, load } from "longshot/mods";
 import { save } from "longshot/storage";
 import { MODS } from "../data/mods.ts";
+import { there } from "../data/siblings.ts";
 
 const LIB = MODS.flags;
+
+/** The flags mod is in this game. Without it (said once here): every campaign flag unset, none set. */
+const here = there(LIB, "keeping the campaign's flags (each reads unset, none is set)");
 
 type Lib = {
   all(): Promise<{ readonly [name: string]: number }>;
@@ -54,6 +64,8 @@ function fill(flags: { readonly [name: string]: number }): void {
 let unanswered = false;
 
 function refill(): void {
+  // (no flags mod: the copy is the empty one, ready)
+  if (!here) return void fill({});
   const g = ++generation;
   ready = false;
   all().then(
@@ -92,6 +104,7 @@ try {
   // (another playthrough: heard here at the frame's acquire phase, before the submod's reset, so nothing is written
   //  over the old copy meanwhile; a mod without storage waits for the reset alone)
   save.loaded.on(() => {
+    if (!here) return;
     generation++;
     ready = false;
   });
@@ -100,7 +113,8 @@ try {
 }
 refill();
 
-/** The copy has the playthrough's flags (false for the first frames, and after a load until the submod says). */
+/** The copy has the playthrough's flags (false for the first frames, and after a load until the submod says; with no
+ *  flags mod in the game, true at once: the empty copy is all there is). */
 export function flagsReady(): boolean {
   return ready;
 }
@@ -119,8 +133,26 @@ export function getFlag(name: string): number {
  *  digits, "_", "-" and ".", at most 64 after the ":". */
 const NAME = /^:[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
 
+/** Said once: a flag set with no flags mod is kept nowhere. */
+let saidRefused = false;
+
+function refused(name: string): false {
+  if (!saidRefused) {
+    saidRefused = true;
+    log.info(`flags: "${name}" is not set, nor any flag after it: no flags mod (${LIB}) is in this game to keep it`);
+  }
+  return false;
+}
+
+/** Whether the campaign's flags are kept at all: the flags mod is in this game. Without it every flag reads unset and
+ *  `setFlag` refuses; a system asks this to say what it then does not keep. */
+export function flagsKept(): boolean {
+  return here;
+}
+
 /** One of the campaign's own flags set (`:id`, to a whole number of 32 bits), kept when the game saves. False when
- *  there is no playthrough to keep it in (the title screen), or its flags are not read yet. A new game has no slot
+ *  there is no playthrough to keep it in (the title screen), its flags are not read yet, or no flags mod is in the game
+ *  (said once in the log). A new game has no slot
  *  until its first save: its flags are the playthrough's all the same. A name or a value the flags submod does not
  *  keep throws here, as it is set (it would be refused there a frame later, and lost at the next load).
  *  This, not the flags submod's export `set`, is how a mod sets a flag: the export takes one on the title screen too
@@ -129,6 +161,7 @@ export function setFlag(name: string, value: number): boolean {
   if (!name.startsWith(":")) throw new Error(`${name}: the campaign writes its own flags only (":id")`);
   if (!NAME.test(name)) throw new Error(`${name}: a campaign flag is ":", a letter, then letters, digits, "_", "-" and ".", at most 64`);
   if (!Number.isInteger(value) || value < -0x80000000 || value > 0x7fffffff) throw new Error(`${name}: ${value} is not a whole number of 32 bits`);
+  if (!here) return refused(name);
   if (!ready || state().mode === "title") return false;
   if (copy[name] === value) return true;
   copy[name] = value;
