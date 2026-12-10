@@ -323,6 +323,18 @@ pub fn unpack_embedded(cache: &Path) -> Result<Unpacked> {
     Ok(u)
 }
 
+/// Whether `dir` is the tree the program carries, unpacked by it ([`unpack`]: its complete record names the carried
+/// pack's tree), wherever and by whichever run: a release's `dev sources` folder named back with `--root`.
+pub fn is_carried(dir: &Path) -> bool {
+    let pack = embedded();
+    !pack.is_empty() && members(pack).is_ok_and(|all| unpacked_as(dir, &tree_hash(&all)))
+}
+
+/// Whether `dir` holds a tree unpacked whole whose pack's tree hash is `hash` (its complete record).
+fn unpacked_as(dir: &Path, hash: &str) -> bool {
+    std::fs::read_to_string(dir.join(COMPLETE)).ok().is_some_and(|n| n.split_whitespace().next() == Some(hash))
+}
+
 /// The tree the program carries, once [`unpack_embedded`] unpacked it; `None` before, or in a program that carries none.
 pub fn carried_tree() -> Option<&'static Path> {
     CARRIED_TREE.get().map(PathBuf::as_path)
@@ -562,9 +574,7 @@ pub fn unpack(pack: &[u8], cache: &Path) -> Result<Unpacked> {
         })
         .collect();
     // (each tool once in the cache: the tree links its files)
-    let complete_tree = std::fs::read_to_string(dir.join(COMPLETE))
-        .ok()
-        .is_some_and(|n| n.split_whitespace().next() == Some(hash.as_str()));
+    let complete_tree = unpacked_as(&dir, &hash);
     if !complete_tree {
         // (the carried pack hashed whole, once: a download cut short or damaged is said as such)
         if !pack.is_empty() && std::ptr::eq(pack.as_ptr(), embedded().as_ptr()) {

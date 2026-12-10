@@ -449,7 +449,16 @@ pub fn check_module_abi(gen_dir: &Path, root: &Path) -> Result<()> {
 /// tree's host is compiled against the lift's header and would build a module whose tables it does not keep as the runtime
 /// reads them (a tree before the marks' summary would mark pages and not their groups).
 pub fn check_tree_module_abi(root: &Path) -> Result<()> {
-    check_tree_module_abi_of(root, crate::sources::carried_tree())
+    check_tree_module_abi_of(root, carried(root).as_deref())
+}
+
+/// The tree the program carries, for a check of `root`: `root` itself where the program unpacked it, in this run or an
+/// earlier one ([`crate::sources::is_carried`]: named back with `--root`), else the one this run unpacked, if any.
+fn carried(root: &Path) -> Option<PathBuf> {
+    if crate::sources::is_carried(root) {
+        return Some(root.to_path_buf());
+    }
+    crate::sources::carried_tree().map(Path::to_path_buf)
 }
 
 /// [`check_tree_module_abi`], the program carrying the tree `carried` ([`tree_module_abi_of`]).
@@ -475,7 +484,7 @@ fn check_tree_module_abi_of(root: &Path, carried: Option<&Path>) -> Result<()> {
 /// pack named by `--root` or LONGSHOT_ROOT, maybe an older release's, whose host may be written against an older table)
 /// is refused, as its ABI cannot be known. A header there without an ABI the builder can read: refused too.
 pub fn tree_module_abi(root: &Path) -> Result<u32> {
-    tree_module_abi_of(root, crate::sources::carried_tree())
+    tree_module_abi_of(root, carried(root).as_deref())
 }
 
 /// [`tree_module_abi`], the program carrying the tree `carried`.

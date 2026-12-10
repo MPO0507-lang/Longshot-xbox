@@ -168,16 +168,24 @@ pub fn run(args: &[String]) -> ExitCode {
 /// The lift, the work folder of its gen/ held as a build holds it: a compile checks the lift's runtime header against its
 /// tree under that lock and then reads the units, so a lift here waits for no one but may not replace them in between
 /// ([`build_core::lock::WorkLock`]; another build there: refused). Only a work folder's gen/ (the one `dev compile --work`
-/// reads) in a work folder that is there: a lift into another folder holds no one off. A lift whose image is not there
-/// answers so first, with no lift run and no folder or lock made; the lift checks the image again under the lock.
+/// reads): a lift into another folder holds no one off. A lift whose image is not there answers so first, with no lift
+/// run and no folder or lock made; the lift checks the image again under the lock. No lock either where the gen/ named
+/// runs through a file (the lift itself fails there), nor where the lock's file can't be made (a folder this user may
+/// not write: no build can hold it either).
 fn lift(o: &LiftOptions, r: &Reporter) -> build_core::Result<()> {
     whole::image_there(&o.image)?;
-    let work = work_of(&o.gen_dir).filter(|w| w.is_dir());
-    let _lock = work.map(|w| build_core::lock::WorkLock::take(&w)).transpose()?;
+    let through_a_file = o.gen_dir.ancestors().any(|a| a.exists() && !a.is_dir());
+    let work = work_of(&o.gen_dir).filter(|_| !through_a_file);
+    let _lock = match work.map(|w| build_core::lock::WorkLock::take(&w)) {
+        Some(Err(e)) if e.code() == "work_folder_busy" => return Err(e),
+        Some(Ok(lock)) => Some(lock),
+        Some(Err(_)) | None => None,
+    };
     whole::run(o, r).map(|_| ())
 }
 
-/// The work folder of the lift writing `gen_dir` when that is a work folder's gen/ (`gen` in any case): its parent, by name
+/// The work folder of the lift writing `gen_dir` when that is a work folder's gen/ (`gen`, in any case where case does not
+/// count): its parent, by name
 /// as a build names it (made absolute, `.` and `..` taken off by name: `--gen .` from inside a work folder's gen/ is that
 /// work folder's). A gen/ reached through a link or a mount is the folder it is named in, as a build's own work folder
 /// is: the builder holds folders by the paths it is given.
@@ -192,8 +200,9 @@ fn work_of(gen_dir: &std::path::Path) -> Option<std::path::PathBuf> {
             c => whole.push(c),
         }
     }
-    // (a name of the case a folder's may differ in, as on Windows and macOS)
-    if !whole.file_name()?.eq_ignore_ascii_case("gen") {
+    // (on Windows and macOS a folder's name may differ in case: GEN/ is gen/ there, and another folder elsewhere)
+    let name = whole.file_name()?;
+    if !(name == "gen" || cfg!(any(windows, target_os = "macos")) && name.eq_ignore_ascii_case("gen")) {
         return None;
     }
     whole.parent().map(std::path::Path::to_path_buf)
@@ -226,7 +235,16 @@ mod tests {
         let elsewhere = code(&["--image", &image, "--gen", &other]);
         let made = d.join("gen").exists();
         drop(held);
-        let free = code(&["--work", &w]);
+        // (a test of this process that starts a program at that moment holds a copy of the lock's file between its fork
+        // and its exec: a few tries, as build-core's lock test allows)
+        let mut free = code(&["--work", &w]);
+        for _ in 0..50 {
+            if free != "work_folder_busy" {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            free = code(&["--work", &w]);
+        }
         let typo = d.join("typo");
         let missing = code(&["--work", &s(typo.clone())]);
         let typo_made = typo.exists();
@@ -268,7 +286,14 @@ mod tests {
         assert!(ends(&found, "work"), "gen/. names gen/: its parent the work folder, {found:?}");
         assert!(ends(&through, "work"), "gen/child/.. names gen/: its parent the work folder, {through:?}");
         assert_eq!(other, None, "gen-a/ is no work folder's gen/");
-        assert!(ends(&upper, "work"), "GEN/ is gen/ where case does not count: its parent the work folder, {upper:?}");
+        if cfg!(any(windows, target_os = "macos")) {
+            assert!(
+                ends(&upper, "work"),
+                "GEN/ is gen/ where case does not count: its parent the work folder, {upper:?}"
+            );
+        } else {
+            assert_eq!(upper, None, "GEN/ is another folder where case counts");
+        }
         assert_eq!(relative, Some(std::env::current_dir().unwrap()), "--gen gen: the folder it is named from");
         if let Some(linked) = linked {
             assert!(ends(&linked, "linked"), "a linked gen/: the folder the link is in, {linked:?}");
