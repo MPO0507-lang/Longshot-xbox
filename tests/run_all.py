@@ -83,6 +83,7 @@ import contextlib
 import importlib.util
 import itertools
 import json
+import math
 import os
 import re
 import shutil
@@ -663,7 +664,7 @@ def load_times(path=TIMES, root=ROOT):
             continue
         mine = data.get(OS) if isinstance(data, dict) else None
         out.update({k: float(v) for k, v in (mine if isinstance(mine, dict) else {}).items()
-                    if isinstance(v, (int, float)) and not isinstance(v, bool)})
+                    if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v >= 0})
     if root:
         out = {k: v for k, v in out.items() if k == BYTE_COMPILE_ATOM or os.path.exists(os.path.join(root, k))}
     return out
@@ -733,14 +734,15 @@ def default_base():
 
 
 def changed_files(base):
-    """The files changed since base's merge base with HEAD, committed or not, and the untracked ones (git, repository paths)"""
+    """The files changed since base's merge base with HEAD, committed or not, and the untracked ones (git, repository paths;
+    a renamed file's old path too, and paths as they are, not quoted)"""
     def git(*args):
-        r = subprocess.run(["git", "-C", ROOT] + list(args), capture_output=True, text=True)
+        r = subprocess.run(["git", "-C", ROOT, "-c", "core.quotePath=false"] + list(args), capture_output=True, text=True)
         if r.returncode:
             raise SystemExit("--changed: git %s: %s" % (" ".join(args), r.stderr.strip()))
-        return [line.strip() for line in r.stdout.splitlines() if line.strip()]
-    mb = git("merge-base", "HEAD", base)[0]
-    return sorted(set(git("diff", "--name-only", mb)) | set(git("ls-files", "--others", "--exclude-standard")))
+        return [line for line in r.stdout.replace("\0", "\n").splitlines() if line.strip()]
+    mb = git("merge-base", "HEAD", base)[0].strip()
+    return sorted(set(git("diff", "--name-only", "--no-renames", "-z", mb)) | set(git("ls-files", "-z", "--others", "--exclude-standard")))
 
 
 def glob_match(pattern, path):

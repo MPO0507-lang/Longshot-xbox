@@ -388,11 +388,11 @@ jobs:
           if [ -f "$TIMES" ]; then times=(--times "$TIMES"); else echo "no timings of main's: tests/run_all_times.json"; fi
           python3 -I -B tests/run_all.py --changed "$BASE" --budget 30 --skip-alone --strict "${times[@]}"
       - name: Save clippy's cache
-        if: ${{ !cancelled() && needs.plan.outputs.save == 'true' && steps.cargo-cache.outputs.cache-hit != 'true' }}
+        if: ${{ success() && needs.plan.outputs.save == 'true' && steps.cargo-cache.outputs.cache-hit != 'true' }}
         run: |
           python3 -I scripts/ci_source_times.py record target
           python3 -I scripts/ci_cargo_prune.py target
-      - if: ${{ !cancelled() && needs.plan.outputs.save == 'true' && steps.cargo-cache.outputs.cache-hit != 'true' }}
+      - if: ${{ success() && needs.plan.outputs.save == 'true' && steps.cargo-cache.outputs.cache-hit != 'true' }}
         uses: https://github.com/actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -451,39 +451,6 @@ jobs:
       - name: The tools (no CI image for this commit yet)
         if: needs.plan.outputs.checks_ready != 'true'
         run: scripts/linux/ci_setup.sh --github-env --image checks
-      # (the rust job's cargo cache, read only: the dependencies and the workspace's crates as main's newest run built
-      # them, longshot-builder's dev build and record_child among them, which that job builds on main for this one. The
-      # workspace is compiled once a push to main, by the job that compiles the most of it; here, and in rust, only
-      # what changed since. Dated back as in quick)
-      - name: Restore the workspace's cargo cache
-        uses: https://github.com/actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            /opt/cargo/registry/index
-            /opt/cargo/registry/cache
-            target
-          key: cargo-dev-${{ needs.plan.outputs.rust }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
-          restore-keys: |
-            cargo-dev-${{ needs.plan.outputs.rust }}-${{ hashFiles('Cargo.lock') }}-
-            cargo-dev-${{ needs.plan.outputs.rust }}-
-      # (the release builder's own build, target/release: written here by a push to main, an entry per commit; restored
-      # always, so its record and the dev build's are dated back together, whether or not this run builds it)
-      - name: Restore the release builder's cargo cache
-        id: release-cache
-        uses: https://github.com/actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: target/release
-          key: cargo-release-builder-${{ needs.plan.outputs.rust }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
-          restore-keys: |
-            cargo-release-builder-${{ needs.plan.outputs.rust }}-${{ hashFiles('Cargo.lock') }}-
-            cargo-release-builder-${{ needs.plan.outputs.rust }}-
-      # (a file is dated back only when both restored builds have it as it is: scripts/ci_source_times.py)
-      - name: The cached builds' unchanged files dated back
-        run: python3 -I scripts/ci_source_times.py apply target target/release
-      - name: The generated shaders
-        run: |
-          scripts/ci_shaders.sh
-          python3 -I scripts/ci_source_times.py apply target target/release
       # (the newest main's runs left (job times); none, and the parts split by the committed tests/run_all_times.json)
       - name: Restore the checks' timings
         uses: https://github.com/actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -514,6 +481,41 @@ jobs:
           python3 -I -B tests/run_all.py --list --strict --skip-alone > "$pick/all"
           python3 -I -B tests/run_all.py --list --strict --skip-alone --changed "$BASE" > "$pick/changed"
           python3 -I scripts/ci_test_parts.py --all "$pick/all" --changed "$pick/changed" "${times[@]}"
+      # (the rust job's cargo cache, read only: the dependencies and the workspace's crates as main's newest run built
+      # them, longshot-builder's dev build and record_child among them, which that job builds on main for this one. The
+      # workspace is compiled once a push to main, by the job that compiles the most of it; here, and in rust, only
+      # what changed since. Dated back as in quick)
+      - name: Restore the workspace's cargo cache
+        uses: https://github.com/actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            /opt/cargo/registry/index
+            /opt/cargo/registry/cache
+            target
+          key: cargo-dev-${{ needs.plan.outputs.rust }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+          restore-keys: |
+            cargo-dev-${{ needs.plan.outputs.rust }}-${{ hashFiles('Cargo.lock') }}-
+            cargo-dev-${{ needs.plan.outputs.rust }}-
+      # (the release builder's own build, target/release: written here by a push to main, an entry per commit; restored
+      # only when this run builds it (main, or a picked check runs it), so its record and the dev build's are dated back
+      # together; otherwise the dev build's record alone dates the files back)
+      - name: Restore the release builder's cargo cache
+        id: release-cache
+        if: needs.plan.outputs.tier == 'main' || steps.pick.outputs.release == 'true'
+        uses: https://github.com/actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/release
+          key: cargo-release-builder-${{ needs.plan.outputs.rust }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+          restore-keys: |
+            cargo-release-builder-${{ needs.plan.outputs.rust }}-${{ hashFiles('Cargo.lock') }}-
+            cargo-release-builder-${{ needs.plan.outputs.rust }}-
+      # (a file is dated back only when both restored builds have it as it is: scripts/ci_source_times.py)
+      - name: The cached builds' unchanged files dated back
+        run: python3 -I scripts/ci_source_times.py apply target target/release
+      - name: The generated shaders
+        run: |
+          scripts/ci_shaders.sh
+          python3 -I scripts/ci_source_times.py apply target target/release
       - name: longshot-builder (dev; release on main or for the checks that run it) and record_child
         env:
           RELEASE: ${{ needs.plan.outputs.tier == 'main' || steps.pick.outputs.release == 'true' }}
@@ -572,12 +574,12 @@ jobs:
           path: ${{ runner.temp }}/ccache
           key: ${{ steps.ccache.outputs.key }}
       - name: The release builder's cargo cache, made smaller
-        if: ${{ !cancelled() && needs.plan.outputs.save == 'true' && steps.release-cache.outputs.cache-hit != 'true' }}
+        if: ${{ success() && needs.plan.outputs.save == 'true' && steps.release-cache.outputs.cache-hit != 'true' }}
         run: |
           python3 -I scripts/ci_source_times.py record target/release
           python3 -I scripts/ci_cargo_prune.py target/release
       - name: Save the release builder's cargo cache
-        if: ${{ !cancelled() && needs.plan.outputs.save == 'true' && steps.release-cache.outputs.cache-hit != 'true' }}
+        if: ${{ success() && needs.plan.outputs.save == 'true' && steps.release-cache.outputs.cache-hit != 'true' }}
         uses: https://github.com/actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/release
@@ -664,7 +666,8 @@ jobs:
           files="$RUNNER_TEMP/changed-files"
           : > "$files"
           if [ "$AFFECTED" = true ] && merge_base=$(scripts/ci_merge_base.sh "$ORIGIN" "$BASE"); then
-            git diff --name-only "$merge_base" HEAD > "$files"
+            # (both paths of a rename, and paths as they are: NUL-separated)
+            git diff --name-only --no-renames -z "$merge_base" HEAD > "$files"
           fi
           python3 -I scripts/ci_rust_affected.py --files-from "$files"
       # (the files generated into the repository, checked in and compared with what their sources make now: schema-gen's
@@ -719,17 +722,17 @@ jobs:
       # so they are outputs of their own. After the tests, in this job's time, so the build job (which the tests' parts
       # wait for) never builds the workspace's dependencies twice from a cold cache; a no-op once warm)
       - name: The build job's dev builds, for the cache
-        if: ${{ !cancelled() && needs.plan.outputs.save == 'true' && steps.cargo-cache.outputs.cache-hit != 'true' }}
+        if: ${{ success() && needs.plan.outputs.save == 'true' && steps.cargo-cache.outputs.cache-hit != 'true' }}
         run: |
           cargo build --locked -q -p longshot-builder
           cargo build --locked -q -p crash --example record_child
       - name: The cargo cache, made smaller
-        if: ${{ !cancelled() && needs.plan.outputs.save == 'true' && steps.cargo-cache.outputs.cache-hit != 'true' }}
+        if: ${{ success() && needs.plan.outputs.save == 'true' && steps.cargo-cache.outputs.cache-hit != 'true' }}
         run: |
           python3 -I scripts/ci_source_times.py record target
           python3 -I scripts/ci_cargo_prune.py target
       - name: Save the workspace's cargo cache
-        if: ${{ !cancelled() && needs.plan.outputs.save == 'true' && steps.cargo-cache.outputs.cache-hit != 'true' }}
+        if: ${{ success() && needs.plan.outputs.save == 'true' && steps.cargo-cache.outputs.cache-hit != 'true' }}
         uses: https://github.com/actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -802,12 +805,12 @@ jobs:
         if: ${{ !cancelled() }}
         run: cargo test --release --doc --workspace --exclude modtool --locked
       - name: The cargo cache, made smaller
-        if: ${{ !cancelled() && needs.plan.outputs.save == 'true' && steps.cargo-cache.outputs.cache-hit != 'true' }}
+        if: ${{ success() && needs.plan.outputs.save == 'true' && steps.cargo-cache.outputs.cache-hit != 'true' }}
         run: |
           python3 -I scripts/ci_source_times.py record target
           python3 -I scripts/ci_cargo_prune.py target
       - name: Save the release tests' cargo cache
-        if: ${{ !cancelled() && needs.plan.outputs.save == 'true' && steps.cargo-cache.outputs.cache-hit != 'true' }}
+        if: ${{ success() && needs.plan.outputs.save == 'true' && steps.cargo-cache.outputs.cache-hit != 'true' }}
         uses: https://github.com/actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |

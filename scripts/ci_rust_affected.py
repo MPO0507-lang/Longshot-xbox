@@ -152,6 +152,13 @@ class Workspace:
         rx = re.compile("|".join(alts))
         return {name for name, text in self.texts().items() if rx.search(text)}
 
+    def including(self, path: str) -> set[str]:
+        """The packages whose own Rust compiles path, a Rust file of another's, as their own: a `#[path = "..."]` or an
+        `include!(...)` that names its file name"""
+        base = path.rsplit("/", 1)[-1]
+        rx = re.compile(r'(?:#\[path\s*=\s*"|include!\s*\()[^\n]*?(?<![\w.-])' + re.escape(base) + '"')
+        return {name for name, text in self.texts().items() if rx.search(text)}
+
     def with_users(self, names: set[str]) -> set[str]:
         """names and every local package that depends on one of them, directly or not"""
         out, todo = set(names), list(names)
@@ -174,7 +181,7 @@ def affected(ws: Workspace, files: list[str]) -> tuple[bool, set[str], list[str]
             return True, set(ws.members), [f"{f}: the whole workspace"]
         owner = ws.owner(f)
         rust = f.endswith(SOURCE_SUFFIXES) or f.rsplit("/", 1)[-1] in SOURCE_NAMES
-        named = set() if rust else ws.naming(f)
+        named = ws.including(f) - {owner} if rust else ws.naming(f)
         if owner:
             picked.add(owner)
             why.append(f"{f}: {owner}" + (f", named by {', '.join(sorted(named))}" if named else ""))
@@ -202,13 +209,15 @@ def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0], allow_abbrev=False)
     ap.add_argument("--metadata", help="cargo metadata's JSON (default: run cargo metadata --format-version 1 --locked)")
     ap.add_argument("--root", default=".", help="the workspace's root, where the paths are relative to (default .)")
-    ap.add_argument("--files-from", help="the changed files, one a line (- for standard input)")
+    ap.add_argument("--files-from", help="the changed files, NUL-separated or one a line (- for standard input)")
     ap.add_argument("files", nargs="*")
     a = ap.parse_args(argv)
     files = list(a.files)
     if a.files_from:
         text = sys.stdin.read() if a.files_from == "-" else Path(a.files_from).read_text(encoding="utf-8")
-        files += [line.strip() for line in text.splitlines() if line.strip()]
+        # (NUL-separated, as git diff -z gives them, else one a line)
+        files += text.split("\0") if "\0" in text else [line.strip() for line in text.splitlines()]
+        files = [f for f in files if f.strip()]
     if a.metadata:
         metadata = json.loads(Path(a.metadata).read_text(encoding="utf-8"))
     else:

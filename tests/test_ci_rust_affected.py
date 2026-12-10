@@ -103,6 +103,21 @@ class Affected(unittest.TestCase):
         self.assertEqual(self.pick("docs/modding/examples/hello/mod.toml"), (False, {"modtool"}))
         self.assertEqual(self.pick("tests/fixtures/av1-4.webm"), (False, {"longshot-game"}))
 
+    def test_a_rust_file_another_package_compiles_as_its_own(self):
+        # (build-core's examples take longshot-game's builder_link/files.rs by #[path]; release include!s a .rs)
+        (self.root / "builder/crates/a64/src/client.rs").write_text(
+            '#[path = "../../../../game/crates/cloth/src/simd.rs"]\nmod simd;\n', encoding="utf-8")
+        (self.root / "builder/crates/release/src/gen.rs").write_text(
+            'include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../game/crates/guest/src/table.rs"));\n',
+            encoding="utf-8")
+        self.ws = ra.Workspace(metadata(self.root), self.root)
+        self.assertEqual(self.pick("game/crates/cloth/src/simd.rs"),
+                         (False, {"cloth", "longshot-game", "a64", "lift", "longshot-builder"}))
+        self.assertEqual(self.pick("game/crates/guest/src/table.rs"),
+                         (False, {"guest", "api", "modtool", "longshot-game", "release", "longshot-builder"}))
+        # (a file name in a comment or a plain string is no compile)
+        self.assertEqual(self.pick("game/crates/cloth/src/lib.rs"), (False, {"cloth", "longshot-game"}))
+
     def test_a_folder_named_in_a_comment_is_no_read(self):
         # ("docs/dev notes" in a comment: no string ends at the folder)
         self.assertEqual(self.pick("docs/dev/setup.md"), (False, set()))
@@ -129,6 +144,15 @@ class Affected(unittest.TestCase):
         self.assertIn("whole=false", lines)
         self.assertIn("packages=a64 lift longshot-builder", lines)
         self.assertIn("modtool=false", lines)
+        # (NUL-separated, as git diff -z writes them: a renamed file's both paths, a name as it is)
+        (self.root / "files").write_text("docs/x.md\0game/crates/cloth/src/lib.rs\0docs/caf\u00e9 notes.md\0",
+                                         encoding="utf-8")
+        gh.unlink()
+        r = subprocess.run([sys.executable, "-I", str(SCRIPT), "--metadata", str(self.root / "meta.json"), "--root",
+                            str(self.root), "--files-from", str(self.root / "files")], capture_output=True, text=True,
+                           env=env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("packages=cloth longshot-game", gh.read_text().splitlines())
 
 
 class Workflow(unittest.TestCase):
@@ -139,6 +163,26 @@ class Workflow(unittest.TestCase):
         text = CI.read_text(encoding="utf-8")
         self.rust = re.search(r"(?ms)^  rust:\n(.*?)(?=^  [\w-]+:\n)", text).group(1)
         self.quick = re.search(r"(?ms)^  quick:\n(.*?)(?=^  [\w-]+:\n)", text).group(1)
+
+    def test_a_cargo_cache_is_written_by_a_run_that_succeeded_alone(self):
+        # (a record of source hashes beside a build that failed would date files back that were never built)
+        text = CI.read_text(encoding="utf-8")
+        steps = re.split(r"(?m)^      - ", text)
+        writes = [st for st in steps if "ci_source_times.py record" in st
+                  or ("cache/save@" in st and re.search(r"key: cargo-", st))]
+        self.assertGreaterEqual(len(writes), 8)
+        for st in writes:
+            self.assertIn("if: ${{ success() && needs.plan.outputs.save == 'true'", st, st[:200])
+
+    def test_the_release_builders_cache_only_when_it_is_built(self):
+        text = CI.read_text(encoding="utf-8")
+        build = re.search(r"(?ms)^  build:\n(.*?)(?=^  [\w-]+:\n)", text).group(1)
+        self.assertLess(build.index("id: pick"), build.index("id: release-cache"))
+        self.assertIn("id: release-cache\n        if: needs.plan.outputs.tier == 'main' || steps.pick.outputs.release == 'true'",
+                      build)
+
+    def test_both_paths_of_a_rename(self):
+        self.assertIn('git diff --name-only --no-renames -z "$merge_base" HEAD', self.rust)
 
     def test_only_a_ready_pull_request_narrows(self):
         self.assertIn("AFFECTED: ${{ github.event_name == 'pull_request' && needs.plan.outputs.tier == 'full' }}",

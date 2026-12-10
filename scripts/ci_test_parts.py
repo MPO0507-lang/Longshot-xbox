@@ -54,7 +54,7 @@ def load_times(paths: list[str]) -> dict[str, float]:
             continue
         mine = data.get(OS_NAME) if isinstance(data, dict) else None
         out.update({k: float(v) for k, v in (mine if isinstance(mine, dict) else {}).items()
-                    if isinstance(v, (int, float)) and not isinstance(v, bool)})
+                    if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v >= 0})
     return out
 
 

@@ -9,9 +9,11 @@ origin=${1:?the origin URL}
 base=${2:?the base commit}
 git config --global --add safe.directory "$PWD"
 git fetch -q --depth=1 "$origin" "$base"
+# (the checked-out commit by its hash: in a fetch, HEAD would be the origin's default branch, not this checkout)
+head=$(git rev-parse HEAD)
 for depth in 20 100 500 2000; do
   git merge-base HEAD "$base" > /dev/null 2>&1 && break
-  git fetch -q --deepen="$depth" "$origin" "$base" HEAD
+  git fetch -q --deepen="$depth" "$origin" "$base" "$head"
 done
 if ! git merge-base HEAD "$base" 2> /dev/null; then
   echo "::warning::no merge base with ${base:0:12} in 2000 commits: everything runs" >&2
