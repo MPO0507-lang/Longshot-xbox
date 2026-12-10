@@ -1087,17 +1087,23 @@ pub fn run(o: &LiftOptions, r: &Reporter) -> Result<LiftOutcome> {
     run_with(o, r).map(|(out, _)| out)
 }
 
+/// The game's image the lift reads, in `image`: its two files there, or the player told it is missing.
+pub fn image_there(image: &Path) -> Result<()> {
+    if !image.join("image.bin").is_file() || !image.join("image.json").is_file() {
+        return Err(Error::player(
+            "image_missing",
+            format!("The game's image is missing from {} (image.bin, image.json).", image.display()),
+        ));
+    }
+    Ok(())
+}
+
 /// The whole lift, and its [`Session`] when it was worked out (a lift done now; not one unchanged or restored), for
 /// [`Texts`].
 pub fn run_with(o: &LiftOptions, r: &Reporter) -> Result<(LiftOutcome, Option<Arc<Session>>)> {
     let t0 = Instant::now();
     r.stage(Stage::Lift, "Translating the game's code");
-    if !o.image.join("image.bin").is_file() || !o.image.join("image.json").is_file() {
-        return Err(Error::player(
-            "image_missing",
-            format!("The game's image is missing from {} (image.bin, image.json).", o.image.display()),
-        ));
-    }
+    image_there(&o.image)?;
     let differs = o.codegen.abi_differs();
     if !differs.is_empty() {
         // (a game module's IR has the runtime's fixed choices: builder/rt/a64_config.h)

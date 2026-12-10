@@ -168,18 +168,19 @@ pub fn run(args: &[String]) -> ExitCode {
 /// The lift, the work folder of its gen/ held as a build holds it: a compile checks the lift's runtime header against its
 /// tree under that lock and then reads the units, so a lift here waits for no one but may not replace them in between
 /// ([`build_core::lock::WorkLock`]; another build there: refused). Only a work folder's gen/ (the one `dev compile --work`
-/// reads), and only once its image folder is there: a lift into another folder holds no one off, and one that cannot
-/// start makes no folder and no lock.
+/// reads) in a work folder that is there: a lift into another folder holds no one off. A lift whose image is not there
+/// answers so first, with no lift run and no folder or lock made; the lift checks the image again under the lock.
 fn lift(o: &LiftOptions, r: &Reporter) -> build_core::Result<()> {
-    let work = work_of(&o.gen_dir).filter(|_| o.image.is_dir());
+    whole::image_there(&o.image)?;
+    let work = work_of(&o.gen_dir).filter(|w| w.is_dir());
     let _lock = work.map(|w| build_core::lock::WorkLock::take(&w)).transpose()?;
     whole::run(o, r).map(|_| ())
 }
 
-/// The work folder of the lift writing `gen_dir` when that is a work folder's gen/: its parent, by name as a build names it
-/// (made absolute, `.` and `..` taken off by name: `--gen .` from inside a work folder's gen/ is that work folder's). A
-/// gen/ reached through a link or a mount is the folder it is named in, as a build's own work folder is: the builder holds
-/// folders by the paths it is given.
+/// The work folder of the lift writing `gen_dir` when that is a work folder's gen/ (`gen` in any case): its parent, by name
+/// as a build names it (made absolute, `.` and `..` taken off by name: `--gen .` from inside a work folder's gen/ is that
+/// work folder's). A gen/ reached through a link or a mount is the folder it is named in, as a build's own work folder
+/// is: the builder holds folders by the paths it is given.
 fn work_of(gen_dir: &std::path::Path) -> Option<std::path::PathBuf> {
     let mut whole = std::path::PathBuf::new();
     for c in std::path::absolute(gen_dir).unwrap_or(gen_dir.to_path_buf()).components() {
@@ -191,7 +192,8 @@ fn work_of(gen_dir: &std::path::Path) -> Option<std::path::PathBuf> {
             c => whole.push(c),
         }
     }
-    if whole.file_name()? != "gen" {
+    // (a name of the case a folder's may differ in, as on Windows and macOS)
+    if !whole.file_name()?.eq_ignore_ascii_case("gen") {
         return None;
     }
     whole.parent().map(std::path::Path::to_path_buf)
@@ -205,10 +207,13 @@ mod tests {
     #[test]
     fn a_lift_alone_holds_its_work_folder_as_a_build_does() {
         // (a build's lock on the work folder: `dev lift --work` there refused as busy before it reads or writes anything;
-        // once the build is gone, the same lift goes on, to the image's missing files; `--gen` takes gen/'s parent; a lift
-        // into a folder of another name holds no one off; one whose image folder is not there makes nothing)
+        // once the build is gone, the same lift goes on (to its image's empty files); `--gen` takes gen/'s parent; a lift
+        // into a folder of another name holds no one off; one whose image is not there makes nothing)
         let d = std::env::temp_dir().join(format!("longshot-builder-lift-lock-{}", std::process::id()));
         std::fs::create_dir_all(d.join("image")).unwrap();
+        for f in ["image.bin", "image.json"] {
+            std::fs::write(d.join("image").join(f), "").unwrap();
+        }
         let r = build_core::report::Reporter::stdout(build_core::report::Format::Json);
         let code = |args: &[&str]| {
             let all: Vec<String> = args.iter().map(|s| s.to_string()).collect();
@@ -228,8 +233,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         assert_eq!(busy, ("work_folder_busy", "work_folder_busy"), "a build holds the folder");
         assert!(!made, "nothing written while refused");
-        assert_eq!(elsewhere, "image_missing", "a lift into gen-a/ is no work folder's: not held off");
-        assert_eq!(free, "image_missing", "the folder free: the lift itself");
+        assert_ne!(elsewhere, "work_folder_busy", "a lift into gen-a/ is no work folder's: not held off");
+        assert_ne!(free, "work_folder_busy", "the folder free: the lift itself");
         assert_eq!(missing, "image_missing", "no image folder: the lift's own answer");
         assert!(!typo_made, "and no folder made for it");
     }
@@ -243,6 +248,7 @@ mod tests {
         let found = super::work_of(&d.join("work").join("gen").join("."));
         let through = super::work_of(&d.join("work").join("gen").join("child").join(".."));
         let other = super::work_of(&d.join("work").join("gen-a"));
+        let upper = super::work_of(&d.join("work").join("GEN"));
         let relative = super::work_of(std::path::Path::new("gen"));
         std::fs::create_dir_all(d.join("elsewhere").join("out")).unwrap();
         let link = d.join("linked").join("gen");
@@ -262,6 +268,7 @@ mod tests {
         assert!(ends(&found, "work"), "gen/. names gen/: its parent the work folder, {found:?}");
         assert!(ends(&through, "work"), "gen/child/.. names gen/: its parent the work folder, {through:?}");
         assert_eq!(other, None, "gen-a/ is no work folder's gen/");
+        assert!(ends(&upper, "work"), "GEN/ is gen/ where case does not count: its parent the work folder, {upper:?}");
         assert_eq!(relative, Some(std::env::current_dir().unwrap()), "--gen gen: the folder it is named from");
         if let Some(linked) = linked {
             assert!(ends(&linked, "linked"), "a linked gen/: the folder the link is in, {linked:?}");
