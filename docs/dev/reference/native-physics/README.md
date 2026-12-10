@@ -4,13 +4,13 @@ The `BRIEF*` and `*-as-given*` files stay as given to record what each kernel wr
 
 Three routines of the game's physics run on host kernels behind `HOS_NATIVE_PHYSICS`: the box of a convex vertex set,
 the box of the EPA's points and the EPA's plane set-up (the expanding polytope's new faces and their planes). Six more
-kernels remain available for offline checks. Each kernel was written from a behavioural spec, and each hook answers a
-whole function and hands back only what a caller can see. The kernels are in `game/crates/physics/kernels/`. The
-crate's `build.rs` compiles them into the game's Rust. The hooks are in `game/crates/physics/src/`.
+kernels remain available for offline checks. Each kernel was written from a behavioural spec. The lift calls each
+wired piece's adapter directly through a thin whole-function wrapper. The kernels and adapters are in
+`game/crates/physics/kernels/`. The Rust check entries are in `game/crates/physics/src/`.
 
 ## The pieces
 
-| Piece (folder) | Game routine | Site | What the hook hands back |
+| Piece (folder) | Game routine | Site | What a native answer hands back |
 |---|---|---|---|
 | Vertex box (`vbox`) | f_81746440, whole | `physics.vertexBox` | the box (two corners of four singles) |
 | World box (`worldbox`) | f_81a040bc with the transform composition f_8170341c it calls, whole | Unwired | the box |
@@ -22,7 +22,9 @@ crate's `build.rs` compiles them into the game's Rust. The hooks are in `game/cr
 | Triangle (`triangle`) | f_80171a90, whole | Unwired | the shape's vertex, plane and mark arrays, four of its fields and the shape address in x0 |
 | EPA plane set-up (`epasetup`) | f_8173a5c0 with the plane step f_8173a830 it calls, whole | `physics.epaSetup` | the bytes of the solver state the routine stores (the new faces' records, rows and links, the spare list's words); x0 as given (the state, which the routine keeps) |
 
-Every installed site is an `entry` site that can return. Declined calls and unwired routines run lifted.
+Each wired piece has a native `entry` row that can return. The lift wraps the EPA plane set-up only when
+its code and the plane step it absorbs satisfy the native-piece rules.
+Declined calls and unwired routines run lifted.
 
 Since `main`'s #2235 (`LONGSHOT_FP_NATIVE`, its lifted float code without the per-operation NaN checks) three pieces
 are slower than main's lift as bare kernels (main's own object of the routine against the kernel, 2,000 kit cases, 51

@@ -17,9 +17,9 @@ use host_sys::fake;
 use crate::ffi::{self, BODYBOX_QC};
 use crate::layout::{
     BODYBOX_FN, BOX_BYTES, CONSTANTS_CELL, CONTACT_FN, EPA_BOX_X, EPA_COUNT_X, EPA_POINTS_X, EPA_TRANSFORM_X,
-    EPABOX_FN, INITIAL_BOUND, RELXF_FN, SHAPE_TABLE_CELL, SUPPORT_FN, SUPPORT_GROUPING, SUPPORT_LABELS,
-    SUPPORT_ROUND_CELL, SUPPORT_THREE_WAY, TRIANGLE_FN, TRIANGLE_UNIT, VBOX_BOX_X, VBOX_DESCRIPTOR_X, VBOX_FN,
-    VBOX_TRANSFORM_X, WORLDBOX_FN, EPASETUP_FN, EPASETUP_TABLE, EPASETUP_TABLE_CELL,
+    EPABOX_FN, EPASETUP_FN, EPASETUP_TABLE, EPASETUP_TABLE_CELL, INITIAL_BOUND, RELXF_FN, SHAPE_TABLE_CELL, SUPPORT_FN,
+    SUPPORT_GROUPING, SUPPORT_LABELS, SUPPORT_ROUND_CELL, SUPPORT_THREE_WAY, TRIANGLE_FN, TRIANGLE_UNIT, VBOX_BOX_X,
+    VBOX_DESCRIPTOR_X, VBOX_FN, VBOX_TRANSFORM_X, WORLDBOX_FN,
 };
 use crate::stats::{self, Piece, Reason, S};
 use crate::whole::{FAULT, Fault};
@@ -127,8 +127,10 @@ unsafe extern "C" {
     /// The wired pieces' adapters as `kernels/physics_native.c` is built over the stand-in host.
     fn fake_native_physics_vertexBox(c: *mut Ctx, body: crate::whole::Body);
     fn fake_native_physics_epaBox(c: *mut Ctx, body: crate::whole::Body);
+    fn fake_native_physics_epaSetup(c: *mut Ctx, body: crate::whole::Body);
     /// The values that file takes from `layout.rs`, in its order.
     static fake_physics_native_layout: [u64; 9];
+    static fake_physics_native_epasetup_layout: [u64; 20];
 }
 
 /// A wired site's adapter, as the lift's wrapper jumps to it.
@@ -136,6 +138,7 @@ fn adapter(site: &str) -> unsafe extern "C" fn(*mut Ctx, crate::whole::Body) {
     match site {
         "physics.vertexBox" => fake_native_physics_vertexBox,
         "physics.epaBox" => fake_native_physics_epaBox,
+        "physics.epaSetup" => fake_native_physics_epaSetup,
         _ => panic!("{site}: not wired"),
     }
 }
@@ -1397,6 +1400,37 @@ fn the_adapters_take_layouts_values() {
         EPA_BOX_X as u64,
     ];
     assert_eq!(got, want, "kernels/physics_native.c's values are not layout.rs's");
+
+    use crate::layout::{
+        EPA_ANCHORS, EPA_DISTANCE, EPA_HEAD, EPA_INVERSE, EPA_MARK, EPA_NORMALS, EPA_PATH, EPA_RECORDS, EPA_RESIDUAL,
+        EPA_RETIRED_DISTANCE, EPA_SNAPPED, EPA_SPARE, EPA_TOLERANCE, EPASETUP_FRAME, EPASETUP_SPAN_END,
+        EPASETUP_SPAN_START, EPASETUP_STATE_X,
+    };
+    // SAFETY: a constant array from the EPA plane set-up adapter.
+    let got = unsafe { fake_physics_native_epasetup_layout };
+    let want = [
+        EPASETUP_STATE_X as u64,
+        EPASETUP_FRAME,
+        EPASETUP_TABLE,
+        EPASETUP_TABLE_CELL,
+        EPASETUP_SPAN_START,
+        EPASETUP_SPAN_END,
+        u64::from(EPA_RETIRED_DISTANCE),
+        EPA_MARK,
+        EPA_RECORDS,
+        EPA_ANCHORS,
+        EPA_NORMALS,
+        EPA_INVERSE,
+        EPA_DISTANCE,
+        EPA_TOLERANCE,
+        EPA_PATH,
+        EPA_SNAPPED,
+        EPA_RESIDUAL,
+        EPA_HEAD,
+        EPA_NEXT,
+        EPA_SPARE,
+    ];
+    assert_eq!(got, want, "kernels/physics_native_epasetup.c's values are not layout.rs's");
 }
 
 /// What a call left: its answer, its regions' bytes, the ranges it marked, the thread's MXCSR after it.
@@ -1447,6 +1481,22 @@ const KINDS: [Kind; 8] = [
     }),
 ];
 
+const EPA_SETUP_KINDS: &[Kind] = &[
+    ("ordinary", |_, _| {}),
+    ("FZ", |_, c| c.fpcr = 1 << 24),
+    ("the gate shut (DN)", |_, c| c.fpcr = 1 << 25),
+    ("the output in the image", |_, c| c.x[0] = DATA_PAGE + 0x8000),
+    ("the state outside the window", |_, c| c.x[0] = OUTSIDE),
+    ("the frame outside the window", |_, c| c.x[31] = OUTSIDE),
+    ("the frame in the image", |_, c| c.x[31] = DATA_PAGE + 0x8000),
+    ("an unaligned stack pointer", |_, c| c.x[31] += 1),
+    ("the span over the frame", |_, c| c.x[31] = EPA_STATE + 0x160),
+    ("the second table over the frame", |_, c| fake::write_u64(EPASETUP_TABLE_CELL, c.x[31] - 0x60)),
+    ("the second table outside the window", |_, _| fake::write_u64(EPASETUP_TABLE_CELL, OUTSIDE)),
+    ("a NaN coming in", |_, _| fake::write(EPA_STATE + EPA_VERTICES + 16 * 7, &NAN_IN.to_le_bytes())),
+    ("a count declined", |_, _| fake::write_u32(EPA_STATE + 0xd54, 200)),
+];
+
 #[test]
 fn each_wired_pieces_adapter_answers_as_its_hook() {
     // (the thread at the default word, and at a game thread's under FZ: the vertex box's adapter enters its kernel at
@@ -1457,7 +1507,8 @@ fn each_wired_pieces_adapter_answers_as_its_hook() {
     let words = [native_hook::fp::DEFAULT];
     let (mut answered, mut declined) = (0, 0);
     for (site, _, make, _) in CASES.into_iter().filter(|(s, ..)| crate::WIRED.iter().any(|(e, _)| e == s)) {
-        for (kind, change) in KINDS {
+        let kinds = if site == "physics.epaSetup" { EPA_SETUP_KINDS } else { &KINDS };
+        for &(kind, change) in kinds {
             for word in words {
                 let _g = test_start(Mode::On);
                 let mut a = make();
@@ -1499,6 +1550,7 @@ fn check_entry(site: &str) -> unsafe extern "C" fn(*mut Ctx, crate::whole::Body)
     match site {
         "physics.vertexBox" => crate::native_check_physics_vertexBox,
         "physics.epaBox" => crate::native_check_physics_epaBox,
+        "physics.epaSetup" => crate::native_check_physics_epaSetup,
         _ => panic!("{site}: not wired"),
     }
 }
@@ -1514,10 +1566,17 @@ unsafe extern "C" fn epabox_body(c: *mut Ctx) {
     assert!(unsafe { host_sys::call::run_on(c, EPABOX_FN) }, "no stand-in routine");
 }
 
+unsafe extern "C" fn epasetup_body(c: *mut Ctx) {
+    // SAFETY: the test's own context.
+    assert!(unsafe { host_sys::call::run_on(c, EPASETUP_FN) }, "no stand-in routine");
+}
+
 fn body(site: &str) -> crate::whole::Body {
     match site {
         "physics.vertexBox" => vbox_body,
-        _ => epabox_body,
+        "physics.epaBox" => epabox_body,
+        "physics.epaSetup" => epasetup_body,
+        _ => panic!("{site}: not wired"),
     }
 }
 
@@ -1535,13 +1594,14 @@ fn the_check_entries_compare_with_the_body_they_are_given() {
             if body_off {
                 want[0][0] ^= 1;
             }
-            lifted(routine(site), regions_of(site), want.clone(), 0x77);
+            let x0 = if site == "physics.epaSetup" { c0.x[0] } else { 0x77 };
+            lifted(routine(site), regions_of(site), want.clone(), x0);
             FAULT.set(fault.map(|f| f(piece)));
             let mut c = make();
             // SAFETY: the stand-in's memory and the test's own context.
             unsafe { check_entry(site)(&mut c, body(site)) };
             assert_eq!(snapshot(&regions_of(site)), want, "{site}: the body's bytes are not the ones kept");
-            assert_eq!(c.x[0], 0x77, "{site}: the body's x0 not kept");
+            assert_eq!(c.x[0], x0, "{site}: the body's x0 not kept");
             stats::commit();
             assert_eq!(stats::total(piece, S::Checked), 1, "{site}: not compared");
             assert_eq!(stats::total(piece, S::Mismatch), mismatches, "{site}, {fault:?} {body_off}");

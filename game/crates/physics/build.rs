@@ -36,8 +36,8 @@ const OFFLINE: &[&str] = &[
     "kernels/physics_triangle.c",
 ];
 
-/// The wired pieces' adapters (the vertex box's and the EPA box's), called by the lift's wrappers.
-const ADAPTERS: &str = "kernels/physics_native.c";
+/// The wired pieces' adapters, called by the lift's wrappers.
+const ADAPTERS: &[&str] = &["kernels/physics_native.c", "kernels/physics_native_epasetup.c"];
 
 /// The kernels that write MXCSR without `#pragma STDC FENV_ACCESS ON`, compiled with
 /// `-ffp-model=strict` (the crate's rule above): the convex vertex box, the body box update, the relative placement,
@@ -65,7 +65,7 @@ fn main() {
     }
     for (name, fake) in [("physics_native", false), ("physics_native_fake", true)] {
         let mut a = build(false);
-        a.file(ADAPTERS).include("kernels").include(&hook).include(&rt);
+        a.files(ADAPTERS).include("kernels").include(&hook).include(&rt);
         if fake {
             a.define("NATIVE_HOOK_FAKE", None);
         }

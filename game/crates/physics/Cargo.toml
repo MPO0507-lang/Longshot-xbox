@@ -1,6 +1,6 @@
 [package]
 name = "physics"
-description = "The physics boxes, contacts and shape set-ups on host kernels (HOS_NATIVE_PHYSICS): the kernels' C and the hooks on the physics.* sites"
+description = "The physics boxes, contacts and shape set-ups on host kernels (HOS_NATIVE_PHYSICS), with direct lift adapters for the wired pieces"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

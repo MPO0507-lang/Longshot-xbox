@@ -14,10 +14,13 @@ See [Native physics](../../../docs/dev/reference/native-physics/README.md) for t
   meaning). `build.rs` compiles the wired kernels with `cc` (clang and the game's CPU level by `native-build`, gnu11,
   no contraction, no strict aliasing) into `liblongshot_rs.a`. The `fake` feature adds the unwired kernels, hooks and
   `kernels/layout.c` for the game-free tests. The layout fixture measures the interfaces for `src/ffi.rs`'s test.
-- `kernels/physics_native.c`: the wired pieces' adapters, `native_physics_vertexBox` and `native_physics_epaBox`, which
+- `kernels/physics_native.c`: the box adapters, `native_physics_vertexBox` and `native_physics_epaBox`, which
   the lift's wrappers call: the gate, the box outside the game's image, the initial bound, the kernel (the vertex box's
   at MXCSR's default word), the box's pages marked; C over `native-hook`'s `include/native_hook.h`. Built twice: for
   the game, and over the stand-in host for the tests (`fake_native_...`).
+- `kernels/physics_native_epasetup.c`: `native_physics_epaSetup` uses the same C helpers. It checks the routine's
+  96-byte frame, calls the kernel at the default MXCSR word, validates and publishes the solver state's stores in
+  order, and marks the pages it wrote. The adapter leaves x0 holding the state's address.
 - `src/lib.rs`: the switch into the area's byte `hos_native_physics` (`start()`, from `game_core::engine::install`;
   bound to `HOS_AB` on the plain path), the wired pieces' check entries (`native_check_physics_vertexBox`,
   `native_check_physics_epaBox`, `native_check_physics_epaSetup`), the float-mode gate, the guest-memory resolvers the hooks give the kernels (the
@@ -31,8 +34,8 @@ See [Native physics](../../../docs/dev/reference/native-physics/README.md) for t
 - `src/shadow.rs`: check mode's private copies: a checked call's kernel runs on copies of the memory it is given, so
   the lifted routine runs on memory the kernel never touched. `src/vbox.rs`, `worldbox.rs`, `bodybox.rs`, `contact.rs`, `epabox.rs`, `support.rs`,
   `relxf.rs`, `triangle.rs` and `epasetup.rs` are each piece's own: its arguments, the module's data it is given, the
-  regions it may write. The contact set-up's and the EPA plane set-up's kernels write no guest memory: their hooks
-  make the stores the kernel returns, in the routine's order.
+  regions it may write. The contact hook and the EPA plane set-up adapter and check entry publish the stores their
+  kernels return, in the routine's order.
 - `src/stats.rs`: the counts (a call's published whole into its thread's table; a thread's table merged into the
   retired totals when it ends; one coherent snapshot for every line), the `physics` lines and the `physics declines`
   lines, over `native-hook`'s clock, lines and tables.
@@ -55,13 +58,11 @@ audit found:
 
 ## Hook costs
 
-The plain path uses `native_hook::mem::hook_read` for ordinary loads. It rejects invalid ranges and follows the
-lift's first-touch and fault behavior. A read on a page the routine may not read on that call uses `copy_out`. The
-float-mode, frame, output protection and kernel gates still apply.
-Only check mode needs copies of the register file and the regions to compare. A plain callback updates the returned
-registers directly, marks the ranges it actually wrote and publishes only its own counters in one transaction.
-The offline contact callback passes a stack buffer to its kernel and copies the returned store payloads in order, as
-required by its interface.
+The production-hook measurements below predate the direct adapters. A plain callback applied the float-mode,
+frame, output and kernel checks, then updated the returned registers, marked the pages it wrote and published its
+counters. The Rust hooks apply the same memory rules in tests. An ordinary load uses `native_hook::mem::hook_read`
+and follows the lift's first-touch and fault behavior. A speculative read uses `copy_out`. Check mode copies the
+register file and the regions to compare.
 
 The support point uses the speed pass of its fresh kernel. The isolated kernel bench measured 14.5 ns on
 x86-64-v3 and 15.0 ns on plain x86-64, and the speed pass passed all 16 configurations in its exactness gate.
@@ -82,7 +83,7 @@ from the preceding hook-cost round.
 | vertexBox | 158.09 | 157.97 | 71.12 | wired |
 | worldBox | 76.29 | 78.53 | 53.69 | wired until main's #2235; slower since through the production hook (below), left unwired |
 | support | 39.25 | 39.01 | 77.04 | slower (77.04 against 39.25), left unwired; the kernel alone too since #2235 (below) |
-| epaSetup | | | | wired after #2235; timed through the production hook since (below) |
+| epaSetup | | | | wired after #2235 and now called directly (below) |
 
 Since `main`'s #2235 (`LONGSHOT_FP_NATIVE`: the lifted float code without its per-operation NaN checks, two to five
 times faster), the baseline bench (main's own object of each routine against the branch's kernel alone, 2,000 kit
@@ -104,14 +105,18 @@ counted. It is left unwired: its kernel, its hook (with its guard) and the tests
 |---|---:|---:|---|
 | worldBox | 51.30 | 43.00 | slower (51.30 against 43.00 ns a call, the production hook against `main` @ `fe0f4577d`'s lift), left unwired |
 
-The EPA plane set-up, before the direct-call port, was timed through the production hook on a quiet PC against main's lift:
-faster (295.46 against 317.38 ns a call). In check mode in the child Market (2026-12-07) it compared 885,543 calls:
-0 mismatches, none declined.
+Before the direct-call port, the EPA plane set-up took 295.46 ns a call through the production hook against
+317.38 ns for main's lift. The hook's check run in the child Market (2026-12-07) compared 885,543 calls with
+zero mismatches or declines.
 
 The wired pieces have native rows in `game/sites/sites.toml` (and their lines in `builder/crates/sites/tests/
 site_owners.txt`). An unwired piece has neither, so its lifted routine is lifted as without this.
 
 ### Called by the lift directly
+
+The EPA plane set-up uses the same area byte and wrapper as the two boxes. The lift decides whether to wrap it by
+checking the setup routine and its plane step. The adapter keeps the hook's frame and output checks, ordered
+stores and page marks. Check mode compares the state's full span and x0, the callee-saved registers, and FPSR.
 
 Since the wired pieces' rows became native ones, the lift's wrapper of each routine jumps to its adapter (the
 [native pieces](../../../docs/dev/reference/hooks.md#native-pieces)). Timed on the r1207 production harness against

@@ -239,14 +239,6 @@ fn diff(regions: &[Region], want: &[Option<Vec<u8>>]) -> Option<String> {
 /// wrapper): run on the context, it does what the translated routine does.
 pub(crate) type Body = unsafe extern "C" fn(*mut Ctx);
 
-/// The EPA plane set-up's direct entry over the hook's answer.
-pub(crate) unsafe fn plain_entry<W: Whole>(c: *mut Ctx, body: Body) {
-    // SAFETY: the wrapper handed us its context and the routine's own body.
-    if (unsafe { answer::<W, false>(&*c) }).is_err() {
-        unsafe { body(c) };
-    }
-}
-
 /// A wired piece's check entry (`native_check_<piece>`, which the lift's wrapper jumps to while the area's byte says
 /// `check`): check mode (the module's comment) with the routine's own `body` run on the context, called directly; the
 /// body alone where the call is not compared. The body runs once either way, and its result is the one kept.

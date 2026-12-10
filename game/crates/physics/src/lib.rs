@@ -5,7 +5,7 @@
 //! Each kernel (`kernels/physics_*.c`) was written from a behavioural spec in docs/dev/reference/native-physics/.
 //! A wired piece answers a whole function, called directly by the lift: its site row is a native one (`native =
 //! "physics"`), so the lift writes the routine as a thin wrapper that reads the area's byte ([`hos_native_physics`]) and
-//! calls the piece's adapter (`kernels/physics_native.c`, C over native-hook's `include/native_hook.h`) or its check
+//! calls the piece's adapter (C over native-hook's `include/native_hook.h`) or its check
 //! entry, and runs the routine's own body when the call is declined. The lift writes that wrapper only in the build the
 //! row's entry names (`builds.e0f3ccfa`, whose addresses `layout.rs` holds) and only where the routine's code and every
 //! routine its kernel absorbs is the game's own: an ExeFS patch of the build over any of it leaves the routine
@@ -189,26 +189,13 @@ pub unsafe extern "C" fn native_check_physics_epaSetup(c: *mut Ctx, body: whole:
     whole::check_entry::<epasetup::EpaSetup>(c, body);
 }
 
-/// The EPA plane set-up's direct entry over the hook's answer.
-///
-/// # Safety
-///
-/// As [`native_check_physics_vertexBox`].
-#[unsafe(no_mangle)]
-#[allow(non_snake_case)]
-pub unsafe extern "C" fn native_physics_epaSetup(c: *mut Ctx, body: whole::Body) {
-    // SAFETY: the wrapper handed us its context and the routine's own body.
-    unsafe { whole::plain_entry::<epasetup::EpaSetup>(c, body) }
-}
-
 /// The wired pieces, by site: their adapters and check entries are what the game runs; their hooks behind a site's
 /// callback are the adapters' reference in the tests.
-pub(crate) const WIRED: &[(&str, SiteFn)] =
-    &[
-        ("physics.vertexBox", vbox::on_vbox),
-        ("physics.epaBox", epabox::on_epabox),
-        ("physics.epaSetup", epasetup::on_epasetup),
-    ];
+pub(crate) const WIRED: &[(&str, SiteFn)] = &[
+    ("physics.vertexBox", vbox::on_vbox),
+    ("physics.epaBox", epabox::on_epabox),
+    ("physics.epaSetup", epasetup::on_epasetup),
+];
 
 /// The pieces whose hooks are kept for tests. Their site rows are absent so the lift adds no flag check.
 #[cfg(test)]
