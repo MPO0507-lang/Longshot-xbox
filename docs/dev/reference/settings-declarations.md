@@ -222,10 +222,11 @@ other values of a picker are not listed.
 A change heard (`profileChanged`, `stateChanged`) is read once at the next frame; what did not change keeps its objects,
 so only a changed line is drawn again.
 
-**The notice at the start.** The loader counts, once, at the first frame at which no mod of the start is still to
-start, the player's mods with a readable manifest that are on and did not load or start
-(`longshot/mods-host`'s `startupFailed()`; null before). The count is the session's: a mod switched, added or stopped
-later does not change it. At the first frame of play (`game.state().mode` is `play`) with a count, the mod posts one
+**The notice at the start.** The loader counts the player's mods with a readable manifest that are on and did not load
+or start: those the start rules out at once, then each other one whose own start fails, as it has it. When none is left
+to start, the count is the session's (`longshot/mods-host`'s `startupFailed()`; null before). A switch is not a failure,
+whether it stops a mod that had started or one still to start, and a mod added or stopped later does not change the
+count. At the first frame of play (`game.state().mode` is `play`) with a count, the mod posts one
 [notice](../../modding/ui.md#notices) for 10 seconds when it is above zero, and keeps that it has looked (`dev.keep`, so a
 hot reload does not say it again). Not counted: a mod that is off, one the player has something to do for first
 (permissions, which the game asks for by itself; its code's warning; a build), Longshot's own mods, a `mod.toml` that

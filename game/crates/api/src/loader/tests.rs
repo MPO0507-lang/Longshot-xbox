@@ -189,25 +189,28 @@ fn rows_follow_the_list_and_scripts_start_one_a_frame() {
     assert_eq!(snap.rows[0].note, "Running.");
 }
 
-/// The start's count ([`TabSnapshot::startup_failed`]): the mods on that did not load or start, taken once every start
-/// has been made, and not moved by what is switched afterwards.
+/// The start's count ([`TabSnapshot::startup_failed`]): the mods on that did not load or start, given once every mod
+/// has had its start. A switch is not a failure, made while others are still starting or later.
 #[test]
 fn the_starts_failures_are_counted_once_every_mod_has_had_its_start() {
     let disk = Arc::new(MemDisk::new());
-    for id in ["a/bad", "a/lib", "a/off"] {
-        disk.put(format!("/p/mods/{id}/mod.toml"), script_mod(id, ""));
+    for id in ["a/lib", "a/user", "a/base", "a/after", "a/bad", "a/off"] {
         disk.put(format!("/p/mods/{id}/main.js"), "");
     }
+    for id in ["a/lib", "a/base", "a/bad", "a/off"] {
+        disk.put(format!("/p/mods/{id}/mod.toml"), script_mod(id, ""));
+    }
     disk.put("/p/mods/a/user/mod.toml", script_mod("a/user", "") + "dependencies = [\"a/lib\"]\n");
-    disk.put("/p/mods/a/user/main.js", "");
+    disk.put("/p/mods/a/after/mod.toml", script_mod("a/after", "") + "dependencies = [\"a/base\"]\n");
     disk.put("/p/mods/a/needs/mod.toml", script_mod("a/needs", "") + "dependencies = [\"a/missing\"]\n");
     disk.put("/p/mods/a/needs/main.js", "");
     disk.put("/p/mods/a/waits/mod.toml", script_mod("a/waits", "\"storage\""));
     disk.put("/p/mods/a/waits/main.js", "");
     disk.put(
         "/p/profile.json",
-        "{\"mods\":[{\"id\":\"a/bad\",\"on\":true},{\"id\":\"a/lib\",\"on\":true},{\"id\":\"a/user\",\"on\":true},\
-         {\"id\":\"a/needs\",\"on\":true},{\"id\":\"a/waits\",\"on\":true},{\"id\":\"a/off\",\"on\":false}]}",
+        "{\"mods\":[{\"id\":\"a/lib\",\"on\":true},{\"id\":\"a/user\",\"on\":true},{\"id\":\"a/base\",\"on\":true},\
+         {\"id\":\"a/after\",\"on\":true},{\"id\":\"a/bad\",\"on\":true},{\"id\":\"a/needs\",\"on\":true},\
+         {\"id\":\"a/waits\",\"on\":true},{\"id\":\"a/off\",\"on\":false}]}",
     );
     let main = MainThread::for_tests();
     let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
@@ -217,18 +220,25 @@ fn the_starts_failures_are_counted_once_every_mod_has_had_its_start() {
     assert_eq!(l.tab().snapshot(false).startup_failed, None, "none has had its start");
     let mut s = Scripts { fail: Some("a/bad".into()), ..Scripts::default() };
     l.frame(&main, &mut services, &mut s);
-    assert_eq!(l.tab().snapshot(false).startup_failed, None, "others still to start");
-    for _ in 0..4 {
-        l.frame(&main, &mut services, &mut s);
-    }
-    // (a/bad's entry threw, a/needs lacks a mod; a/waits waits for the player and a/off is off)
-    assert_eq!(l.tab().snapshot(false).startup_failed, Some(2));
-    // (a/lib switched off afterwards stops a/user, which is then not loaded: it did start)
+    l.frame(&main, &mut services, &mut s);
+    assert_eq!(s.started, ["a/lib", "a/user"]);
+    // (while others still start: a/lib off stops a/user, which had started, and a/base off before a/after's turn)
     l.tab().edit(Edit::Switch { id: "a/lib".into(), on: false });
-    for _ in 0..4 {
+    l.tab().edit(Edit::Switch { id: "a/base".into(), on: false });
+    assert_eq!(l.tab().snapshot(false).startup_failed, None, "others still to start");
+    for _ in 0..6 {
         l.frame(&main, &mut services, &mut s);
     }
-    assert_eq!(l.rows()[l.row("a/user").unwrap()].state, State::NotLoaded);
+    let state = |l: &Loader, id: &str| l.rows()[l.row(id).unwrap()].state;
+    assert_eq!(state(&l, "a/user"), State::NotLoaded);
+    assert_eq!(state(&l, "a/after"), State::NotLoaded);
+    // (a/bad's entry threw and a/needs lacks a mod; a/waits waits for the player and a/off is off)
+    assert_eq!(l.tab().snapshot(false).startup_failed, Some(2));
+    // (nor does a switch afterwards move it)
+    l.tab().edit(Edit::Switch { id: "a/bad".into(), on: false });
+    for _ in 0..3 {
+        l.frame(&main, &mut services, &mut s);
+    }
     assert_eq!(l.tab().snapshot(false).startup_failed, Some(2));
 }
 
