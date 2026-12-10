@@ -1112,13 +1112,33 @@ guards = [
 ]
 builds.e0f3ccfa = { fn = "f_814f9460" }
 
-# e0f3ccfa: the pose evaluator's bone-modifier routine f_801d99a0 (g3d's bone modifiers: curve drivers and look-at
-# chains; called from f_801d7ac0 twice and f_837f4b90 once). Of its four driver-list sums and two descendant scans, the
-# second sum alone is wired: a jump from the block that sets its loop up, entered once a pass, to the loop's single way
-# out; poseSumBEnd at the way out is check mode's compare. The other five are slower than main's lift (or not timed)
-# and left unwired, with no rows (game/crates/animation/src/pose.rs). The signature finds the routine (its first sum's
-# set-up: the constants it loads, the count kept, the list's flag read); the guards are the words that keep or read the
-# registers the callback reads (the state in x19, the list in x24, the count in w0) and the way out's first read.
+# The pose evaluator's driver-list sums and descendant scans. Each wired stretch jumps from its
+# loop setup to its way out. The End site observes the lifted result in check mode.
+[[site]]
+name = "animation.poseSumA"
+engine = "hos_site_animation_pose_sum_a"
+doc = "A pass of the pose evaluator's driver-list sum is about to start (x19 the modifier state, x24 the list, w0 the drivers): non-zero, the host did it (v14 the sum)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x19:ptr:state", "x24:ptr:list", "w0:i32:count"]
+signature_offset = 0x330
+signature = "0f01668f 2f00e40e aa1f03f4 2a0003fc 1e2e100d 3941bb08"   # (the set-up's constants, the count kept, the list read)
+guards = [
+    { offset = 0x40, signature = "aa0003f3" },     # (the state kept from the entry)
+    { offset = 0x1174, signature = "3941bf08" },   # (the way out reads the list)
+]
+builds.e0f3ccfa = { fn = "f_801d99a0", offset = 0x330, to = 0x1174 }   # (the set-up) # (the loop's way out)
+
+[[site]]
+name = "animation.poseSumAEnd"
+engine = "hos_site_animation_pose_sum_a_end"
+doc = "A pass of the pose evaluator's driver-list sum has ended (its way out)"
+at = "before"
+shape = "event"
+thread = "worker"
+builds.e0f3ccfa = { fn = "f_801d99a0", within = "animation.poseSumA", offset = 0x1174 }
+
 [[site]]
 name = "animation.poseSumB"
 engine = "hos_site_animation_pose_sum_b"

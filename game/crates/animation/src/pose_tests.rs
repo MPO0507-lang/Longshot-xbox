@@ -53,8 +53,8 @@ fn mapped() {
 /// The site's callback run on `c`, as the hook would.
 fn run(site: &str, c: &mut Ctx) -> i32 {
     if let Some(&(_, f)) = crate::UNWIRED_POSE.iter().find(|(s, _)| *s == site) {
-        // An unwired site has no row, so no id: its callback reads the guest context alone, so the wired sum's id does.
-        return Handler::Fn(f).run_for_test(SiteId::by_name("animation.poseSumB").expect("a site of the table"), c);
+        // An unwired site has no row, so no id: its callback reads the guest context alone, so the bone site's ID works.
+        return Handler::Fn(f).run_for_test(SiteId::by_name("animation.bones").expect("a site of the table"), c);
     }
     let f = crate::callbacks().into_iter().find(|(s, _)| *s == site).unwrap_or_else(|| panic!("{site}: no callback")).1;
     Handler::Fn(f).run_for_test(SiteId::by_name(site).expect("a site of the table"), c)
@@ -213,7 +213,6 @@ fn the_switch_installs_the_wired_pose_site_and_check_mode_its_way_out() {
             }
         }
     }
-    assert_eq!(pose::WIRED, 1 << 1, "sum b alone");
     assert_eq!(pose::ENDS_MISSING.load(Relaxed), 0);
 }
 
@@ -499,8 +498,8 @@ fn a_build_without_a_way_out_compares_nothing_there() {
     // (a build of these addresses whose lift placed no way out for the first scan: as the start found it)
     pose::ENDS_MISSING.store(1 << 4, Relaxed);
     let mut c = scan_call(0);
-    // (the scan is unwired, with no row: the wired sum's id; the callback reads the guest context alone)
-    let id = SiteId::by_name("animation.poseSumB").expect("a site of the table");
+    // The callback reads the guest context alone.
+    let id = SiteId::by_name("animation.bones").expect("a site of the table");
     assert_eq!(Handler::Fn(pose::on_scan_e).run_for_test(id, &mut c), 0);
     let s = |x| stats::total(Piece::PoseScan, x);
     assert_eq!((s(S::Native), s(S::Unchecked), s(S::Pending)), (1, 1, 0));

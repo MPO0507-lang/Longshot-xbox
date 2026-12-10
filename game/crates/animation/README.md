@@ -59,21 +59,17 @@ table above's.
 | palette | 300.3 | 298.2 | 285.3 | wired (unwired since #2235, above) |
 | bones | 8,523.0 | 8,554.2 | 1,652.6 | wired |
 | world | 565.4 | 570.0 | 469.3 | wired (unwired since #2235, above) |
-| poseSumA (a pass) | 419.93 | 420.03 | 430.49 | slower (430.49 against 419.93 ns a pass), left unwired |
+| poseSumA (a pass) | 415.40 | 415.35 | 376.20 | wired |
 | poseSumB (a pass) | 457.52 | 466.40 | 445.21 | wired |
 | poseSumC | | | | not timed, left unwired |
 | poseSumD (a pass) | 399.03 | 396.41 | 447.09 | slower (447.09 against 399.03 ns a pass), left unwired |
 | poseScanE (a pass) | 148.49 | 162.13 | 302.91 | slower (302.91 against 148.49 ns a pass), left unwired |
 | poseScanF (a pass) | 169.07 | 203.60 | 302.82 | slower (302.82 against 169.07 ns a pass), left unwired |
 
-The pose stretches of `f_801d99a0` (the four driver-list sums and the two descendant scans) were timed on 2026-12-07
-with a cut of the routine's IR at each stretch, entered at its head and left at its way out, the same for main, off
-and on (three interleaved trials, seven for sum a; the median of the trial medians; a quiet PC). Sum c's way out was
-not mapped in main's IR in the time box, so it was not timed. Only sum b beats main's lift and is wired
-(`animation.poseSumB`, its way out `animation.poseSumBEnd` in check mode). The other five are left unwired: no rows
-in `game/sites/sites.toml` (an off site still costs the lift a flag check), nothing installed (`UNWIRED_POSE` in
-`src/lib.rs`, `pose::WIRED`); their hooks and kernels stay, and the tests run them on the stand-in host. A later,
-wider rewrite can call them directly or put their rows back.
+The 2026-12-10 pose timing uses interleaved main, off and on arms on one pinned CPU. The bench
+enters each cut at its loop head and leaves at its way out. The lift at `da57646a1` supplies
+the main arm. Each new row uses a median of at least three trials below 10% total system CPU.
+The wired rows have a jump at the head and a check-mode observer at the way out.
 
 TSC brackets on the original callbacks put counter publication at 89 ns for blend, 78 for blendQuat,
 81 for rotRows, 86 for curves and 93 for palette. A plain call now publishes only its changed counters under

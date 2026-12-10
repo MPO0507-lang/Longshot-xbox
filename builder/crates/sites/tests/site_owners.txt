@@ -104,6 +104,8 @@ physics.vertexBox	core
 physics.epaBox	core
 animation.curves	core
 animation.bones	core
+animation.poseSumA	core
+animation.poseSumAEnd	core
 animation.poseSumB	core
 animation.poseSumBEnd	core
 movie.frameCount	core

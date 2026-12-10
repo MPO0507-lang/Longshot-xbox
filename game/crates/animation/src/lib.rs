@@ -13,7 +13,7 @@
 //! | palette | the two loops of `f_81500200` | a model's skinning matrix palette | unwired ([`palette`]) |
 //! | world | `f_81501180` | the bones' world matrices from their parents | unwired ([`world`]) |
 //! | bones | `f_814f9460` | the bones' blended records to their local matrices | entry, can return ([`bones`]) |
-//! | pose sum | the four driver-list sums of `f_801d99a0` | a pass over a list of curve drivers: their sum, and the bone angle inputs it fills | a jump over the second sum's loop; the other three unwired ([`pose`]) |
+//! | pose sum | the four driver-list sums of `f_801d99a0` | a pass over a list of curve drivers: their sum, and the bone angle inputs it fills | jumps over sum A, sum B ([`pose`]) |
 //! | pose scan | the two descendant scans of `f_801d99a0` | the bones below a changed one marked "model transform stale" | unwired ([`pose`]) |
 //!
 //! What a hook hands back: what is read after it, and nothing else. A whole function: the memory it writes and its
@@ -23,11 +23,9 @@
 //! the one register the rest of `f_81500200` reads of what the loops leave. The pose stretches: the runs their kernels
 //! return, and for a sum the sum and the set-up's constants that the rest of `f_801d99a0` reads ([`pose`]).
 //!
-//! Each wired hook is a hook site (docs/dev/reference/hooks.md): the `animation.*` rows of `game/sites/sites.toml` (the
-//! curves, the bone matrices and pose sum b). The callbacks are engine callbacks ([`callbacks`], installed at start by
-//! `game_core::engine`). An unwired piece has no site and no callback; its hook is run by the tests alone (the
-//! palette's, a jump over the loops, with check mode's compare at their way out).
-//! The pose sum's `animation.poseSumBEnd` callback is installed only in check mode.
+//! The engine installs the wired callbacks ([`callbacks`]) at start. Their rows are in
+//! `game/sites/sites.toml`. The pose exit callbacks run in check mode. Offline tests exercise
+//! the unwired pieces.
 //!
 //! A wired piece answers only when the module reports the expected site and the code spans in [`layout`] are clear
 //! of ExeFS writes and placed mod hooks. `native_hook::Stock` caches the result on the first call. A patched span, a
@@ -174,28 +172,25 @@ pub fn callbacks() -> Vec<(&'static str, SiteFn)> {
     v
 }
 
-/// The pieces that beat the lift in the production-hook timing: of the pose stretches, sum b alone ([`pose::WIRED`]).
+/// The pieces that beat main's lift in production-hook timing.
 const ENGINE: &[(&str, SiteFn)] = &[
     ("animation.curves", curves::on_curves),
     ("animation.bones", bones::on_bones),
+    ("animation.poseSumA", pose::on_sum_a),
     ("animation.poseSumB", pose::on_sum_b),
 ];
 
 /// Check mode's compares at the wired pose loops' ways out.
-const POSE_ENDS: &[(&str, SiteFn)] = &[("animation.poseSumBEnd", pose::on_sum_b_end)];
+const POSE_ENDS: &[(&str, SiteFn)] =
+    &[("animation.poseSumAEnd", pose::on_sum_a_end), ("animation.poseSumBEnd", pose::on_sum_b_end)];
 
-/// The pose stretches left unwired, with their ways out: slower than main's lift in the production-hook timing (ns a
-/// pass: sum a 430.49 against 419.93, sum d 447.09 against 399.03, scan e 302.91 against 148.49, scan f 302.82 against
-/// 169.07), or not timed (sum c). No site rows (an off site still costs the lift a flag check), nothing installed; kept
-/// for offline checks and a later rewrite, and run by the tests on the stand-in host.
-#[cfg_attr(not(test), allow(dead_code, reason = "measured slower than main's lift; kept for offline checks"))]
+/// The pose stretches kept for offline checks on the stand-in host.
+#[cfg_attr(not(test), allow(dead_code, reason = "kept for offline checks"))]
 pub(crate) const UNWIRED_POSE: &[(&str, SiteFn)] = &[
-    ("animation.poseSumA", pose::on_sum_a),
     ("animation.poseSumC", pose::on_sum_c),
     ("animation.poseSumD", pose::on_sum_d),
     ("animation.poseScanE", pose::on_scan_e),
     ("animation.poseScanF", pose::on_scan_f),
-    ("animation.poseSumAEnd", pose::on_sum_a_end),
     ("animation.poseSumCEnd", pose::on_sum_c_end),
     ("animation.poseSumDEnd", pose::on_sum_d_end),
     ("animation.poseScanEEnd", pose::on_scan_e_end),
