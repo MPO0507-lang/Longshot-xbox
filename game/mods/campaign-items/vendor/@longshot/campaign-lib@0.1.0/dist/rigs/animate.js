@@ -20,7 +20,7 @@ export function releaseRig(r) {
     r.shapes.length = 0;
 }
 export function playClip(r, clip, rate = 1) {
-    if (!r.rig.clips[clip] || r.dead)
+    if (!Object.hasOwn(r.rig.clips, clip) || r.dead)
         return;
     if (clip === "death")
         r.dead = true;
