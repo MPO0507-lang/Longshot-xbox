@@ -105,8 +105,8 @@ const DLSS_PAUSED: u8 = 4;
 /// which the menu shows first, under the row's name: `"^"`), from 2x on an RTX 20 or 30 (`LS_ROW_MFG_UNLOCKER_FROM_2X`),
 /// from 3x on an RTX 40 (`_FROM_3X`; the renderer's `mfg_unlocker_rules.h` `experimental_from`), up to the slider's top
 /// (the most frames DLSS FG makes here, its choiceTop), at every value; one multiplier alone when the top is the first,
-/// none when it is below. None without the mod or on an RTX 50 (no bit), or with another maker, unless RX_VK_DLSS_FG=1
-/// chooses DLSS FG for the run. The slider's values keep their own "N x".
+/// none when it is below or DLSS FG reports no top. None without the mod or on an RTX 50 (no bit), or with another
+/// maker, unless RX_VK_DLSS_FG=1 chooses DLSS FG for the run. The slider's values keep their own "N x".
 #[test]
 fn mfg_unlocker_heads_the_multipliers_help() {
     use host_sys::settings_link::{ROW_MFG_UNLOCKER_FROM_2X, ROW_MFG_UNLOCKER_FROM_3X};
@@ -144,8 +144,18 @@ fn mfg_unlocker_heads_the_multipliers_help() {
     assert!(!lead(&a, 2).is_some_and(|l| is_line(&l)), "an RTX 40 whose runtime stops at 2x: none");
     a.s.row_bits = ROW_MFG_UNLOCKER_FROM_2X;
     assert_eq!(lead(&a, 2), Some(with(ONE, vec![json!(2)])), "an RTX 20 or 30 whose runtime stops at 2x");
-    a.caps = None;
-    assert_eq!(lead(&a, 2), Some(with(RANGE, vec![json!(2), json!(8)])), "no capabilities: the slider's own top, 8x");
+    // (no top from DLSS FG: no capabilities yet, or a runtime reporting none, as with a non-temporal upscaler; the
+    // slider's own 8x is not the mod's)
+    for bits in [ROW_MFG_UNLOCKER_FROM_2X, ROW_MFG_UNLOCKER_FROM_3X] {
+        a.s.row_bits = bits;
+        for (caps, why) in [(None, "no capabilities"), (most(0), "dlss_fg_most 0")] {
+            a.caps = caps;
+            for v in 2..=8 {
+                assert!(!lead(&a, v).is_some_and(|l| is_line(&l)), "{why} (bits {bits:#x}): none at {v}x");
+            }
+        }
+    }
+    a.s.row_bits = ROW_MFG_UNLOCKER_FROM_2X;
     a.caps = most(5);
     for by in [1, 2] {
         a.settings.insert("frame_generation_by", by);
