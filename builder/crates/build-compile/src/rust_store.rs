@@ -62,6 +62,9 @@ const EXTRA: &[&str] = &[
     "tests/mod_vectors",
     // (build-core's build script reads the switch table: a build dependency of the game's)
     "gpu/vk/switches.def",
+    // (the native adapters' native_hook.h takes the lift's guest context)
+    "builder/rt/a64.h",
+    "builder/rt/a64_config.h",
     // (api's build script makes the shaders current (gen-shaders, with the glslang tools.lock pins); it writes nothing
     // when gen/shaders/STAMP is: STAMP's files, [`stamp_files`])
     "tools.lock",
@@ -532,6 +535,8 @@ mod tests {
         write(&d, "gpu/vk/shaders/a_spv.h", "h");
         write(&d, "gpu/vk/shaders/other.c", "not the Rust's");
         write(&d, "gpu/vk/switches.def", "SW(A, keep, bool, \"x\", \"y\")\n");
+        write(&d, "builder/rt/a64.h", "/* guest context */");
+        write(&d, "builder/rt/a64_config.h", "/* runtime config */");
         d
     }
 
@@ -542,6 +547,10 @@ mod tests {
         let names: Vec<&str> = i.files.keys().map(String::as_str).collect();
         assert!(names.contains(&"builder/crates/core/src/lib.rs"), "a build dependency's crate: {names:?}");
         assert!(names.contains(&"gpu/vk/shaders/a_spv.h") && names.contains(&"gpu/vk/shaders/a.vert"), "STAMP's");
+        assert!(
+            names.contains(&"builder/rt/a64.h") && names.contains(&"builder/rt/a64_config.h"),
+            "the native adapters' headers"
+        );
         assert!(
             names.contains(&"gpu/vk/switches.def"),
             "the switch table, build-core's build script's (in the key too)"
