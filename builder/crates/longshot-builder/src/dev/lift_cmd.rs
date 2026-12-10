@@ -201,27 +201,32 @@ fn lift(o: &LiftOptions, r: &Reporter) -> build_core::Result<()> {
 /// holds however it named the folder. The path is made absolute (on Windows that takes `..` off by name, as Windows
 /// does) and its parent kept as named: on Linux and macOS a `..` goes through what is before it, a link's target
 /// included, and the system follows it so when it opens the lock's file. A path ending in `..` (`--gen gen/child/..`)
-/// names no folder by its name: it is named by the deepest part of the path given that reaches the same folder (gen/
-/// for `work/gen/rt/..`, gen/ a link or not), or where it is not there yet, by `..` taken off by name. gen/ itself is not
-/// followed: a linked gen/ is held in the folder the link is in, as a build holds it.
+/// names no folder by its name: it is named by the deepest part of the path given that reaches the same folder and is
+/// named gen (gen/ for `work/gen/rt/..`, gen/ a link or not), else by the folder it reaches, or where that is not there
+/// yet, by `..` taken off by name. gen/ itself is not followed: a linked gen/ is held in the folder the link is in, as a
+/// build holds it.
 fn work_of(gen_dir: &std::path::Path) -> Option<std::path::PathBuf> {
     // (`.` and trailing separators off)
     let named: std::path::PathBuf =
         std::path::absolute(gen_dir).unwrap_or(gen_dir.to_path_buf()).components().collect();
+    // (on Windows and macOS a folder's name may differ in case: GEN/ is gen/ there, and another folder elsewhere)
+    let is_gen = |p: &std::path::Path| {
+        p.file_name()
+            .is_some_and(|n| n == "gen" || cfg!(any(windows, target_os = "macos")) && n.eq_ignore_ascii_case("gen"))
+    };
     let named = match named.components().next_back() {
         Some(std::path::Component::ParentDir) => match std::fs::canonicalize(&named) {
             Ok(real) => named
                 .ancestors()
-                .filter(|a| matches!(a.components().next_back(), Some(std::path::Component::Normal(_))))
-                .find(|a| std::fs::canonicalize(a).is_ok_and(|r| r == real))
-                .map_or(real, std::path::Path::to_path_buf),
+                .filter(|a| is_gen(a) && std::fs::canonicalize(a).is_ok_and(|r| r == real))
+                .map(std::path::Path::to_path_buf)
+                .next()
+                .unwrap_or(real),
             Err(_) => by_name(&named),
         },
         _ => named,
     };
-    // (on Windows and macOS a folder's name may differ in case: GEN/ is gen/ there, and another folder elsewhere)
-    let name = named.file_name()?;
-    if !(name == "gen" || cfg!(any(windows, target_os = "macos")) && name.eq_ignore_ascii_case("gen")) {
+    if !is_gen(&named) {
         return None;
     }
     named.parent().map(std::path::Path::to_path_buf)
@@ -333,6 +338,14 @@ mod tests {
         let other = super::work_of(&d.join("work").join("gen-a"));
         let upper = super::work_of(&d.join("work").join("GEN"));
         let relative = super::work_of(std::path::Path::new("gen"));
+        // (work/current a link to work/gen: `work/current/rt/..` reaches gen/, named gen: work's)
+        std::fs::create_dir_all(d.join("work").join("gen").join("rt")).unwrap();
+        #[cfg(unix)]
+        let current = std::os::unix::fs::symlink(d.join("work").join("gen"), d.join("work").join("current"))
+            .is_ok()
+            .then(|| super::work_of(&d.join("work").join("current").join("rt").join("..")));
+        #[cfg(windows)]
+        let current: Option<Option<std::path::PathBuf>> = None;
         std::fs::create_dir_all(d.join("elsewhere").join("out")).unwrap();
         let link = d.join("linked").join("gen");
         std::fs::create_dir_all(d.join("linked")).unwrap();
@@ -365,6 +378,9 @@ mod tests {
         assert_eq!(relative, Some(std::env::current_dir().unwrap()), "--gen gen: the folder it is named from");
         if let Some(linked) = linked {
             assert!(ends(&linked, "linked"), "a linked gen/: the folder the link is in, {linked:?}");
+        }
+        if let Some(current) = current {
+            assert!(ends(&current, "work"), "a link to gen/ named by rt/..: gen/'s work folder, {current:?}");
         }
         if let Some(back) = back {
             assert!(ends(&back, "linked"), "a linked gen/ named by rt/..: the folder the link is in, {back:?}");
