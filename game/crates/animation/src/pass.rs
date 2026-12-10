@@ -504,7 +504,9 @@ fn destinations(model: u64, bind: u64, passes: u32) -> Option<Vec<Region>> {
             let results = u64_at(clip.checked_add(CLIP_RESULTS)?)?;
             add(results, CLIP_RESULT * n, "a clip's results")?;
             let bindings = u64_at(clip.checked_add(CLIP_BINDINGS)?)?;
-            let cache = u64_at(clip.checked_add(CLIP_CACHE)?)?;
+            let capacity = u32_at(clip.checked_add(CLIP_CACHE_CAPACITY)?)? as i32;
+            let used = u32_at(clip.checked_add(CLIP_CACHE_USED)?)? as i32;
+            let cache = if (1..=capacity).contains(&used) { u64_at(clip.checked_add(CLIP_CACHE)?)? } else { 0 };
             let heads = u64_at(clip.checked_add(CLIP_HEADERS)?)?;
             let mut curves = 0u64;
             for k in follow(n)? {

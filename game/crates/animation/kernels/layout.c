@@ -27,6 +27,8 @@ const uint64_t animation_layout[] = {
     ANIM_BONES_IN_WEIGHT, ANIM_BONES_OUT_SCALE,
     sizeof(AnimPassLibrary), F(AnimPassLibrary, ready_cell), F(AnimPassLibrary, rotation_cells),
     F(AnimPassLibrary, sine_table_cell), F(AnimPassLibrary, blend_quaternions), F(AnimPassLibrary, pose_observer_cells),
+    F(AnimPassLibrary, rotation_angle_rows), F(AnimPassLibrary, conversion_table_cell),
+    F(AnimPassLibrary, convert_rows), F(AnimPassLibrary, convert_quaternions),
     sizeof(AnimPassCall), F(AnimPassCall, passes), F(AnimPassCall, fz), F(AnimPassCall, library),
     F(AnimPassCall, view), F(AnimPassCall, image), F(AnimPassCall, image_base), F(AnimPassCall, image_bytes),
     F(AnimPassCall, store), F(AnimPassCall, runs), sizeof(AnimPassRun), F(AnimPassRun, bytes), F(AnimPassRun, n),

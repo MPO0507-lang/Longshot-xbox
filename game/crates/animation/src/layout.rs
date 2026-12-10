@@ -262,9 +262,9 @@ pub(crate) const BINDINGS_X: usize = 1;
 pub(crate) const PASSES_X: usize = 27;
 
 /// The library the pass kernel is told of (`AnimPassLibrary`): the curves' dispatch, the cells it reads (the class
-/// guard's ready byte's cell, the primary class's method cell, the sampling, rotation-row and blend method tables'
+/// guard's ready byte's cell, the primary class's method cell, the sampling, rotation-row, blend and conversion
 /// cells, the sine table's and the two polynomials' cells) and the method entries it recognises (sample if changed,
-/// the cached sampler, the rotation rows, the angle and quaternion blends).
+/// the cached sampler, both rotation-row methods, the angle and quaternion blends and pose conversions).
 pub(crate) static PASS_LIBRARY: crate::ffi::PassLibrary = crate::ffi::PassLibrary {
     curves: CURVE_DISPATCH,
     ready_cell: 0x84ca_3058,
@@ -281,6 +281,10 @@ pub(crate) static PASS_LIBRARY: crate::ffi::PassLibrary = crate::ffi::PassLibrar
     blend_angles: 0x814f_59a0,
     blend_quaternions: 0x814f_5a60,
     pose_observer_cells: [0x84cd_94e0, 0x84cd_94e8],
+    rotation_angle_rows: 0x814f_5260,
+    conversion_table_cell: 0x84cb_4e98,
+    convert_rows: 0x814f_7bc0,
+    convert_quaternions: 0x814f_7f80,
 };
 
 /// The routine through the primary part's end, its absorbed helpers, the two default observer methods,
@@ -299,6 +303,7 @@ const PASS_SPANS: &[(u64, u64)] = &[
     (0x802c_83c0, 0xc0),
     (0x802c_8480, 0xa0),
     (0x802c_8520, 0x120),
+    (0x8075_3ee0, 0xf0),
     (0x814e_e4a0, 0x120),
     (0x814e_f080, 0x180),
     (0x814e_f200, 0x180),
@@ -316,11 +321,14 @@ const PASS_SPANS: &[(u64, u64)] = &[
     (0x814e_fe40, 0x1b0),
     (0x814f_0620, 0xe0),
     (0x814f_3500, 0x120),
+    (PASS_LIBRARY.rotation_angle_rows, 0x1d0),
     (0x814f_5430, 0x310),
     (0x814f_59a0, 0xc0),
     (0x814f_5a60, 0xc0),
     (0x814f_6c60, 0x240),
     (0x814f_7080, 0x2c0),
+    (PASS_LIBRARY.convert_rows, 0x3c0),
+    (PASS_LIBRARY.convert_quaternions, 0xe0),
     (0x814f_9460, 0x430),
     (0x83ad_d930, 0x10),
     (0x83ad_d940, 0x10),
@@ -359,9 +367,12 @@ pub(crate) const ACCUMULATOR: u64 = 80;
 pub(crate) const LAYER: u64 = 176;
 pub(crate) const LAYER_FLAGS: u64 = 172;
 pub(crate) const LAYER_CLIP: u64 = 24;
-/// A clip's curve cache records, its last sampled clock (a float), its results (48 bytes a bone), its result count
-/// (u16), its per-bone headers (56 bytes a bone; the curve count a u8 at +46 of each).
+/// A clip's curve cache records and its capacity and used counts (signed 32-bit), its last sampled clock (a float),
+/// its results (48 bytes a bone), its result count (u16), and its per-bone headers (56 bytes a bone; the curve count
+/// a u8 at +46 of each).
 pub(crate) const CLIP_CACHE: u64 = 48;
+pub(crate) const CLIP_CACHE_CAPACITY: u64 = 56;
+pub(crate) const CLIP_CACHE_USED: u64 = 60;
 pub(crate) const CLIP_CLOCK: u64 = 64;
 pub(crate) const CLIP_RESULTS: u64 = 72;
 pub(crate) const CLIP_RESULT_COUNT: u64 = 100;

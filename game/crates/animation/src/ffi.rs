@@ -178,6 +178,10 @@ pub struct PassLibrary {
     pub blend_angles: u64,
     pub blend_quaternions: u64,
     pub pose_observer_cells: [u64; 2],
+    pub rotation_angle_rows: u64,
+    pub conversion_table_cell: u64,
+    pub convert_rows: u64,
+    pub convert_quaternions: u64,
 }
 
 /// `AnimPassView`: the guest bytes `[a, a + n)` as they were when the call began, to read, or null.
@@ -196,7 +200,7 @@ pub struct PassRun {
 /// `ANIM_PASS_STORE_BYTES`: the private storage a call lends its kernel.
 pub const PASS_STORE_BYTES: usize = 1 << 20;
 /// `ANIM_PASS_MAX_RUNS`: the room of a call's run list.
-pub const PASS_MAX_RUNS: usize = 8192;
+pub const PASS_MAX_RUNS: usize = 16_384;
 
 /// `AnimPassCall`: the pass's arguments; the hook's one service, `view` (a guest range's entry bytes to read, in
 /// place); the game's image, readable in place; the private storage and the run list the kernel fills (the bytes the
@@ -230,7 +234,7 @@ pub const PASS_WHY: [&str; 10] = [
     "a value outside the class it answers",
     "an operation this build cannot do",
     "a layer to bind again",
-    "a mode it leaves to the game (rotation selector, paired layers, pose conversion, float control)",
+    "a mode it leaves to the game (rotation selector, paired layers)",
 ];
 
 /// The reason of a kernel that gives none (the blends, the rotation rows, the curves, the palette).
@@ -288,7 +292,7 @@ pub fn kernels_fma() -> bool {
 }
 
 #[cfg(test)]
-const LAYOUT_N: usize = 64;
+const LAYOUT_N: usize = 68;
 
 /// The structs' sizes and offsets and the headers' values, as Rust has them, in `kernels/layout.c`'s order.
 #[cfg(test)]
@@ -346,6 +350,10 @@ fn rust_layout() -> [(&'static str, u64); LAYOUT_N] {
         ("sine_table_cell", o(offset_of!(PassLibrary, sine_table_cell))),
         ("blend_quaternions", o(offset_of!(PassLibrary, blend_quaternions))),
         ("pose_observer_cells", o(offset_of!(PassLibrary, pose_observer_cells))),
+        ("rotation_angle_rows", o(offset_of!(PassLibrary, rotation_angle_rows))),
+        ("conversion_table_cell", o(offset_of!(PassLibrary, conversion_table_cell))),
+        ("convert_rows", o(offset_of!(PassLibrary, convert_rows))),
+        ("convert_quaternions", o(offset_of!(PassLibrary, convert_quaternions))),
         ("sizeof AnimPassCall", o(size_of::<PassCall>())),
         ("pass passes", o(offset_of!(PassCall, passes))),
         ("pass fz", o(offset_of!(PassCall, fz))),

@@ -17,7 +17,10 @@ typedef struct AnimPassLibrary {
     uint64_t sine_table_cell, sine_polynomial_cell, cosine_polynomial_cell;
     uint64_t sample_if_changed, sample_cached, rotation_rows;
     uint64_t blend_angles, blend_quaternions;
-    uint64_t pose_observer_cells[2];   /* the pose observer's two default method identities, held in these cells */
+    uint64_t pose_observer_cells[2];   /* addresses of the cells holding the pose observer's two default identities */
+    uint64_t rotation_angle_rows;      /* the angle-only row method (SPEC.md Appendix B, section 4.4) */
+    uint64_t conversion_table_cell;    /* holds the address of the pose-conversion method table */
+    uint64_t convert_rows, convert_quaternions;   /* the two pose-conversion method identities */
 } AnimPassLibrary;
 
 enum AnimPassReason {
@@ -39,7 +42,7 @@ typedef struct AnimPassRun {
 } AnimPassRun;
 
 #define ANIM_PASS_STORE_BYTES (1u << 20)   /* the call's private storage */
-#define ANIM_PASS_MAX_RUNS 8192u           /* the room of the run list */
+#define ANIM_PASS_MAX_RUNS 16384u          /* the room of the run list */
 
 /* One call at the hook's site: the primary part of a model's animation pass (SPEC.md, "Where the unit starts and ends").
    The binding-source observer has already run as the game's code; the secondary and material records run as the

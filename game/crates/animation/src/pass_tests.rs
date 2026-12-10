@@ -37,9 +37,9 @@ const CLOCK: u64 = HEAP + 0x520;
 const BINDING_WORDS: u64 = HEAP + 0x540;
 const RESULTS: u64 = HEAP + 0x600;
 const OBJ: u64 = HEAP + 0x700;
-const VTABLE: u64 = HEAP + 0x7c0;
+const VTABLE: u64 = HEAP + 0x980;
 const SKEL: u64 = HEAP + 0x800;
-const READY: u64 = HEAP + 0x900;
+const READY: u64 = IMAGE.0 + 0x100;
 const ACC: u64 = HEAP + 0x1000;
 const OUT: u64 = TOP + 0x100;
 /// The stack pointer at the call: far from the data (the 64 KiB below it are the pass's frames).
@@ -93,6 +93,8 @@ fn model() {
     fake::write_u64(CLIP, METHODS);
     fake::write_u64(METHODS + 24, PASS_LIBRARY.sample_if_changed);
     fake::write_u64(CLIP + 8, CLOCK);
+    // The cache is disabled. Its unused pointer need not name a readable allocation.
+    fake::write_u64(CLIP + crate::layout::CLIP_CACHE, HEAP + 0x80_0000);
     fake::write(CLOCK, &f32s(&[0.5]));
     fake::write(CLIP + 64, &f32s(&[0.5]));
     fake::write_u64(CLIP + 72, RESULTS);
@@ -281,7 +283,16 @@ fn patched_or_unknown_code_runs_the_pass_translated() {
         assert!(piece.spans().iter().all(|s| spans.contains(s)), "a piece the pass absorbs, span for span");
     }
     let l = &PASS_LIBRARY;
-    let named = [l.sample_if_changed, l.sample_cached, l.rotation_rows, l.blend_angles, l.blend_quaternions];
+    let named = [
+        l.sample_if_changed,
+        l.sample_cached,
+        l.rotation_rows,
+        l.rotation_angle_rows,
+        l.blend_angles,
+        l.blend_quaternions,
+        l.convert_rows,
+        l.convert_quaternions,
+    ];
     for f in named.into_iter().chain([BLEND_FN, BLEND_QUAT_FN]) {
         assert!(spans.iter().any(|s| s.0 == f), "{f:#x}");
     }
