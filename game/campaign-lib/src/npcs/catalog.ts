@@ -4,7 +4,9 @@
 
 import files from "../data/files.ts";
 
+import { MODS } from "../data/mods.ts";
 import { At, type Json, assetFiles, dataDir, parsed } from "../data/read.ts";
+import { inGame, missing, wants } from "../data/siblings.ts";
 import { gameId } from "../items/catalog.ts";
 import { type Action, type Npc, mapsOf, readNpcFile } from "./npc.ts";
 import { type Seek, hideFlag } from "../minigames/seek.ts";
@@ -41,8 +43,10 @@ export async function readNpcsSpread(known: Known, read: (file: string) => strin
 
 /** A hider's day with its seek's spots: one action a spot (at the day's start, the last of the day: it wins over its
  *  own place while held), each held while its spot's flag is set (the seek's runtime sets the one picked for it). */
-function hiding(npc: Npc, seeks: readonly Seek[], at: At): Npc {
+export function hiding(npc: Npc, seeks: readonly Seek[], at: At): Npc {
   if (!npc.hide) return npc;
+  // (a seek is the minigames mod's to play: with none in the game no spot is ever picked, and the day asks)
+  wants(at.field("day"), MODS.minigames, `a day that hides in the seek "${npc.hide}"`);
   const s = seeks.find((x) => x.id === npc.hide);
   if (!s) return at.field("day").fail(`hides in "${npc.hide}": no such seek in data/seeks`);
   if (!s.hiders.some((h) => h.npc === npc.id)) at.field("day").fail(`hides in "${s.id}", which does not name it among its hiders`);
@@ -62,12 +66,30 @@ export function checkSeeks(seeks: readonly Seek[], npcs: readonly Npc[]): void {
   }
 }
 
+/** What an NPC asks of the sibling mods, each refused by name when that mod is not in the game (../data/siblings.ts),
+ *  whoever reads the NPCs: a place of its day in one of the campaign's maps (the maps mod makes them; a day in the
+ *  game's own maps needs no mod), a talk that sells (the shops mod) or starts a round (the minigames mod), a reaction
+ *  to an item shown (the items mod tells the show) or to a carriable brought (the quests mod tells it: either will do). */
+export function asks(npc: Npc, at: At): void {
+  const inOwn = npc.day.findIndex((a) => campaignMap(a.map));
+  if (inOwn >= 0) wants(at.field("day"), MODS.maps, `a place of its day in the campaign map "${npc.day[inOwn].map}" (a day in the game's own maps, KakarikoVillage, needs no maps mod)`);
+  if (npc.talk?.shop) wants(at.field("talk").field("shop"), MODS.shops, `a talk that sells the shop "${npc.talk.shop}"`);
+  if (npc.talk?.minigame) wants(at.field("talk").field("minigame"), MODS.minigames, `a talk that starts the minigame "${npc.talk.minigame}"`);
+  (npc.reacts ?? []).forEach((r, i) => {
+    const to = at.field("reacts").index(i).field("to");
+    // (what it reacts to is an item or a tier of the campaign's, shown (the items mod tells the show), or a carriable,
+    // brought (the quests mod tells it): this reader has neither catalog, so either mod will do)
+    if (!inGame(MODS.items) && !inGame(MODS.quests)) to.fail(`${missing(MODS.items, `a reaction to "${r.to}" shown or brought`)}, nor the quests mod (${MODS.quests}), which tells a carriable brought`);
+  });
+}
+
 function checked(read: { file: string; npc: Npc }[], known: Known): Npc[] {
   const ids = new Map<string, string>();
   for (const { file, npc } of read) {
     const other = ids.get(npc.id);
     if (other) new At(file).field("id").fail(`the id "${npc.id}" is ${other}'s too`);
     ids.set(npc.id, file);
+    asks(npc, new At(file));
     const t = npc.talk;
     if (t?.shop && known.shops && !known.shops.some((s) => s.id === t.shop)) new At(file).field("talk").field("shop").fail(`no shop "${t.shop}" in data/shops`);
     if (t?.shop && known.shops?.some((s) => s.id === t.shop && s.way === "shelf")) new At(file).field("talk").field("shop").fail(`"${t.shop}" is a shelf, sold by the game's own keeper: no talk sells it`);
