@@ -3,7 +3,7 @@
 // plain values: each map's place, each map's ground), instead of each mod parsing every map's scene again (four parses
 // at once ran past the 5 ms a callback may, and a mod whose start faulted placed nothing).
 
-import { load } from "longshot/mods";
+import { reach } from "../data/reach.ts";
 
 import { MAPS_MOD, mapGameName } from "./names.ts";
 import type { WalkPath } from "./map.ts";
@@ -43,9 +43,10 @@ export function laidOf(maps: readonly CampaignMap[]): Laid {
 }
 
 /** The maps as the maps submod laid them, set as this mod's places (`placed`, `mapGameName`...): null when the maps
- *  submod is not running or read no map. */
-export async function useMapsLaid(): Promise<Laid | null> {
-  const lib = (await load(MAPS_MOD)) as MapsLib | null;
+ *  submod is not in this game (said once, for `feature`: what the caller then leaves out), is not running, or read no
+ *  map. An entry's call (it reaches the maps mod's exports). */
+export async function useMapsLaid(feature = "placing things in the campaign's maps"): Promise<Laid | null> {
+  const lib = await reach<MapsLib>(MAPS_MOD, feature);
   const l = lib ? await lib.laid() : null;
   if (l) setPlaces(new Map(l.places));
   if (l) setWalkPaths(l.walks ?? []);
