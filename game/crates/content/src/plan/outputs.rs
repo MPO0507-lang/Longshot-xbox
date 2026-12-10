@@ -2785,11 +2785,13 @@ impl<'a> Routine<'a> {
     }
 
     /// The actions the actor's own talk may have no answer at, in words (`place 4`, `its walk`): a place past the
-    /// numbers its game day goes to, a walk when its game day has none. The game's talks that ask which action the
-    /// character is at (`EventQueryAIScheduleCheckActorActionAll`) answer for their own day's actions and end at
-    /// once for the others. None when the game's schedule was not read.
+    /// numbers its game day goes to, a walk when its game day has none, in the states it can be talked in
+    /// ([`talking_actions`]). The game's talks that ask which action the character is at
+    /// (`EventQueryAIScheduleCheckActorActionAll`) answer for their own day's actions and end at once for the others.
+    /// None when no state it talks in has actions: the game's schedule was not read, the character has no talk to
+    /// keep, or no day where it talks.
     fn silent(&self, s: &GameSchedule) -> Vec<String> {
-        if s.game_actions.iter().all(Vec::is_empty) {
+        if talking_actions(s).next().is_none() {
             return Vec::new();
         }
         let known = game_numbers(s).len();
@@ -2797,7 +2799,7 @@ impl<'a> Routine<'a> {
             .map(|k| format!("place {}", k + 1))
             .collect();
         let wander = crate::patch::flag_hash(SCHEDULE_WANDER.as_bytes());
-        let walks = s.game_actions.iter().flatten().any(|a| a.kind == wander);
+        let walks = talking_actions(s).any(|a| a.kind == wander);
         if !walks && self.actions.iter().any(|a| a.go.is_none()) {
             out.push("its walk".to_owned());
         }
@@ -2807,7 +2809,7 @@ impl<'a> Routine<'a> {
     /// What the actor's game day does, in words: for a message about its talk.
     fn game_day(s: &GameSchedule) -> String {
         let wander = crate::patch::flag_hash(SCHEDULE_WANDER.as_bytes());
-        let walks = s.game_actions.iter().flatten().any(|a| a.kind == wander);
+        let walks = talking_actions(s).any(|a| a.kind == wander);
         let n = game_numbers(s).len();
         format!(
             "its game day goes to {n} place{} and {}",
@@ -2826,14 +2828,24 @@ fn schedule_for<'s>(
     schedules.iter().find(|(i, _)| routines[*i].actor == r.actor).map(|(_, s)| s)
 }
 
-/// The numbers of the places the game's own schedules go to (`Action<n>`, 1 to 9), in the order they first come: the
-/// default schedule's actions, then each story schedule's. An action with no `ActionType` is the first kind
-/// (`Action1`), as the game reads a key left out.
+/// The game's actions of the schedules that have a talk (the default's, then the story's): a state the character
+/// cannot be talked in never starts its talk, so its actions say nothing of what the talk answers.
+fn talking_actions(s: &GameSchedule) -> impl Iterator<Item = &GameAction> {
+    s.game_actions
+        .iter()
+        .enumerate()
+        .filter(|(k, _)| s.talks.get(*k).is_some_and(|t| !t.is_empty()))
+        .flat_map(|(_, a)| a)
+}
+
+/// The numbers of the places the game's own schedules go to (`Action<n>`, 1 to 9) in the states the character talks
+/// in ([`talking_actions`]), in the order they first come: the default schedule's actions, then each story
+/// schedule's. An action with no `ActionType` is the first kind (`Action1`), as the game reads a key left out.
 fn game_numbers(s: &GameSchedule) -> Vec<usize> {
     let hashes: Vec<u32> =
         (1..=crate::plan::SCHEDULE_PLACES).map(|n| crate::patch::flag_hash(format!("Action{n}").as_bytes())).collect();
     let mut out = Vec::new();
-    for a in s.game_actions.iter().flatten() {
+    for a in talking_actions(s) {
         let n = if a.kind == 0 { Some(1) } else { hashes.iter().position(|h| *h == a.kind).map(|k| k + 1) };
         if let Some(n) = n.filter(|n| !out.contains(n)) {
             out.push(n);
@@ -3971,7 +3983,8 @@ mod tests {
     #[test]
     fn a_game_characters_places_take_its_game_days_own_action_numbers() {
         // (the villager's game day goes to Action5 then Action2 (and walks between): its own talk asks which action
-        // it is at and answers only at those; a day of the mod's is numbered by them first, so its talk still answers)
+        // it is at and answers only at those; a day of the mod's is numbered by them first, so its talk still answers.
+        // Action3 is only in states it cannot be talked in: the third place takes the first number left, 1)
         let mut c = Content::new("a/b", "");
         let def = br#"{"actor": "Npc_Villager", "placement": "00a1b2c3d4e5f607", "map": "Village", "age": "adult",
             "actions": [{"at": "6:00", "go": [4, 0, 2]}, {"at": "12:00", "go": [8, 0, 2]}, {"at": "18:00", "go": [1, 0, 30]}]}"#;
@@ -3991,8 +4004,8 @@ mod tests {
                 .collect()
         };
         let hash = |name: &str| crate::patch::flag_hash(name.as_bytes());
-        let want = vec![hash("Action5"), hash("Action2"), hash("Action3")];
-        assert_eq!(kinds(root.get("DefaultSchedule").unwrap()), want, "the game day's numbers, then the story's");
+        let want = vec![hash("Action5"), hash("Action2"), hash("Action1")];
+        assert_eq!(kinds(root.get("DefaultSchedule").unwrap()), want, "the talking days' numbers, then the rest");
         for story in root.get("ConditionalSchedule").and_then(Node::as_array).unwrap() {
             assert_eq!(kinds(story), want, "the same in each state of the story");
         }
@@ -4000,7 +4013,7 @@ mod tests {
         let file = "Banc/Village/Village_Adult_Static.bcett.byml.zs";
         let anchors = String::from_utf8_lossy(output(&out, "patches/anchors-0.json")).into_owned();
         let walk = String::from_utf8_lossy(output(&out, "patches/walk-0.json")).into_owned();
-        for (n, at) in [(5, "[4, 0, 2]"), (2, "[8, 0, 2]"), (3, "[1, 0, 30]")] {
+        for (n, at) in [(5, "[4, 0, 2]"), (2, "[8, 0, 2]"), (1, "[1, 0, 30]")] {
             let id = format!("0x{:016x}", anchor_hash("a/b", file, 0x00a1_b2c3_d4e5_f607, n));
             let anchor =
                 anchors.lines().find(|l| l.contains(&id)).unwrap_or_else(|| panic!("no anchor {n}: {anchors}"));
@@ -4008,9 +4021,9 @@ mod tests {
             assert!(anchor.contains(&format!("\"Translate\": {at}")), "{anchor}");
             assert!(walk.contains(&format!("\"link\": \"{id}\"")), "{walk}");
         }
-        // (every place has a number of the game's day: nothing said of its talk)
+        // (the third place has no number of its talking days: said in the patch)
         let day = String::from_utf8_lossy(output(&out, "patches/schedule-0.json")).into_owned();
-        assert!(!day.contains("may not answer"), "{day}");
+        assert!(day.contains("its own talk may not answer at place 3 ("), "{day}");
     }
 
     #[test]
@@ -4037,12 +4050,12 @@ mod tests {
         let fits =
             r#"{"at": "6:00", "go": [4, 0, 2]}, {"at": "12:00", "walk": "RAIL"}, {"at": "18:00", "go": [1, 0, 30]}"#;
         assert!(made(&schedule(fits, true).unwrap()).is_ok());
-        // (a fourth place: the game's day goes to three numbers (5 and 2, and 3 in the story's states), no more)
+        // (a third and a fourth place: the states it talks in go to two numbers (5 and 2), no more)
         let more = r#"{"at": "6:00", "go": [4, 0, 2]}, {"at": "9:00", "go": [5, 0, 2]}, {"at": "12:00", "go": [6, 0, 2]},
             {"at": "18:00", "go": [1, 0, 30]}"#;
         let out = made(&schedule(more, false).unwrap()).expect("not asked: made, the patch saying so");
         let day = String::from_utf8_lossy(output(&out, "patches/schedule-0.json")).into_owned();
-        assert!(day.contains("its own talk may not answer at place 4"), "{day}");
+        assert!(day.contains("its own talk may not answer at place 3, place 4"), "{day}");
         let e = made(&schedule(more, true).unwrap()).unwrap_err();
         assert_eq!(e.code(), "plan.patrol");
         let why = e.to_string();
@@ -4110,6 +4123,37 @@ mod tests {
             doc("Mb_Talk_Smith", "Mb_Talk_Smith"),
             "both talks the mod's, the near reaction the game's"
         );
+    }
+
+    #[test]
+    fn only_the_states_a_character_talks_in_give_its_places_numbers() {
+        // (the storied villager talks in its default state and the story's first: Action5 and Action2. Action3 is
+        // only in the states it cannot be talked in, so its talk gives no sign of answering there)
+        let three = |keep: bool| {
+            let mut c = Content::new("a/b", "");
+            let keep = if keep { r#", "keepTalk": true"# } else { "" };
+            let def = format!(
+                r#"{{"actor": "Npc_Villager", "placement": "00a1b2c3d4e5f607", "map": "Village", "age": "adult"{keep},
+                    "actions": [{{"at": "6:00", "go": [4, 0, 2]}}, {{"at": "12:00", "go": [8, 0, 2]}},
+                    {{"at": "18:00", "go": [1, 0, 30]}}]}}"#
+            );
+            c.declare("schedule", def.as_bytes()).unwrap();
+            c
+        };
+        let game = storied_village();
+        let e = three(true).outputs(&Game { files: Some(&game), ..Game::default() }).unwrap_err();
+        assert_eq!(e.code(), "plan.patrol");
+        assert!(e.to_string().contains("place 3") && e.to_string().contains("2 places"), "{e}");
+        let out = three(false).outputs(&Game { files: Some(&game), ..Game::default() }).unwrap();
+        let day = String::from_utf8_lossy(output(&out, "patches/schedule-0.json")).into_owned();
+        assert!(day.contains("its own talk may not answer at place 3"), "{day}");
+        // (a character nobody can talk to has no talk to keep: nothing said, nothing refused)
+        let mut mute = storied_village();
+        mute.schedule = GameSchedule::read(mute.schedule.file.clone(), village_schedule().root.as_ref());
+        assert!(mute.schedule.talks.iter().all(Vec::is_empty));
+        let out = three(true).outputs(&Game { files: Some(&mute), ..Game::default() }).unwrap();
+        let day = String::from_utf8_lossy(output(&out, "patches/schedule-0.json")).into_owned();
+        assert!(!day.contains("may not answer"), "{day}");
     }
 
     /// The storied villager with no walk in its game day (its default's `Wander1` taken out).

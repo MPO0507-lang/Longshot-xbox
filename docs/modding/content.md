@@ -669,10 +669,11 @@ game's villagers with a day of several places talk through an event that first a
 (its place's number, and whether it has arrived) and has an answer for each action of its own day: at any other action
 the talk ends as it starts (the Talk prompt shows, and pressing it does nothing). So:
 
-- **Your places take the numbers of its game day first**, in the order its game day goes to them (then the numbers
-  the story's other states use, then the rest): a character whose game day goes to two places says its own words at
-  the first two places of your day. What it says at each is what the game wrote for that number (words about its own
-  spot may come at yours).
+- **Your places take the numbers of its game day first**, in the order its game day goes to them (then those of the
+  story's other states it can be talked in, then the rest): a character whose game day goes to two places says its own
+  words at the first two places of your day. What it says at each is what the game wrote for that number (words about
+  its own spot may come at yours). A state of the story in which the character cannot be talked to does not count: its
+  talk never runs there, so its places say nothing of what the talk answers.
 - **Past those, and on a walk its game day does not have, its own talk may not answer.** The schedule's patch says so
   in its `description` (`its own talk may not answer at place 3, its walk (its game day goes to 2 places and walks no
   path)`), and **`keepTalk: true`** makes it a refusal at the start instead (`plan.patrol`, naming the places): for a
@@ -681,7 +682,8 @@ the talk ends as it starts (the Talk prompt shows, and pressing it does nothing)
   character (or a copy's own `talk`) the game's talk is not what plays, and nothing is said or refused.
 - This is read from the character's schedule, not from its talk's event: a talk that does not ask the action answers
   everywhere whatever the numbers, and one that leaves out an action of its own day (a character asleep at home) is
-  silent there as it is in the game. Try the talk of the character you choose.
+  silent there as it is in the game. A character the game gives no talk, or no day in the states it talks in, is not
+  checked. Try the talk of the character you choose.
 
 ### Your own actors and placements
 

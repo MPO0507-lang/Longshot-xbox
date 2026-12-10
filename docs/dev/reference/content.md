@@ -144,10 +144,11 @@ other to `GameSystemActor.EventTriggerSendErrorToEventResource` ("a flow that is
 of Kokiri Forest and that village start so (the villagers with days; 8 with that error event); a row with no
 `ActionType` answers as `Action1`. This explains the two walkers that did not answer in the adult village. So the stage
 numbers a game character's places by its game day's own numbers (`game_numbers`: the default schedule's in their
-order, then the story schedules', then the unused from 1; `Routine::places`), the anchors and links with them
+order, then the story schedules', each only where the schedule has a talk (`talking_actions`: a state with no
+`OnPlayerTalk` never starts the talk), then the unused from 1; `Routine::places`), the anchors and links with them
 (the placement keeps its game links: with two `AnchorAction<n>` links the character went to the one linked last, the
 stage's, in three runs). What its schedule gives no number for (`Routine::silent`: a place past them, a walk with no
-`Wander1` in any of its schedules) is said in the patch's `description`, and refused with `keepTalk`
+`Wander1` in any of its schedules with a talk; nothing for a character with no talk, or no actions where it talks) is said in the patch's `description`, and refused with `keepTalk`
 (`plan.patrol`), unless the mod gives the actor a talk. It is the schedule that is read, not the flow: a flow may
 leave out an action of its own day (Npc_Hylia_014_Child's has no case for its `Action1` and `Action5`, its home and
 its meeting).
