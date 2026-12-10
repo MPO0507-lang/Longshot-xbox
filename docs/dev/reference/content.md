@@ -119,6 +119,21 @@ without it stands still, as seen in a run with Npc_Hylia_005_Adult (an `MO` body
 player's schedule file first (`GameFiles::schedule_of`) to set what is there and add what is not, and the map's file to
 refuse a placement that is not there or is another actor's.
 
+**A game character's talk.** `changeActor({ actor, talk })` (`Content::changed_talks`, `talk_patches`) is a keys patch
+of the same file, `patches/talk-<n>.json`: `set <schedule>/EventEntry/<i>/EventName` for the default schedule and each
+story schedule, `<i>` the index of that schedule's `OnPlayerTalk` entry (`GameSchedule::talks`, found by its `$type`,
+`game__aischedule__OnPlayerTalk`, or its `$parent`). Read from the schedule files of the 45 characters of Kokiri Forest
+and the child's Kakariko: an `EventEntry` holds at most one `OnPlayerTalk` (136 of 142 schedules have one, at index 0,
+1 or 2), beside `OnNearPlayer` (83: `EventName`, `Distance`) and `OnActorGathering` (25: `TalkEventName`,
+`NearEventName`, `TargetAction`, `TargetActor`) entries, and a story schedule names its condition as `ConditionFlag`
+(a Bool or BoolExp flag's name), sometimes with `IsReverseCondition`. So the talk is one entry among the character's
+triggers and the patch names that entry's one key: nothing is added to a schedule with no talk, and an actor whose
+schedules have none is `plan.talk`. A `changeActor` of `talk` alone writes no pack spec (`talk_alone`). An `actor()`
+copy's `talk` is still the whole list set (`talk_ops`): its schedule is its own component, and the entries it loses
+start events that cast the copied character. Variants of a character name one schedule file
+(`Npc_Kokiri_001_Shop_Child_ShortStock` the shop keeper's), which `GameFiles::schedule_of` follows: the patch's target
+is the file, whichever of them was named.
+
 **A day of several actions.** The game's schedules of one action are `Always`; its days of two are a `Noon` and a
 `Night` action with a start hour each; its days of more (up to twelve) are `Free` actions, each with `StartTime` and
 often `StartTime_Minutes` (uints). `content.schedule` writes one action as `Always` and several as `Free` with both

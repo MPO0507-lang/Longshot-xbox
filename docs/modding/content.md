@@ -192,7 +192,7 @@ changeActor({
 });
 ```
 
-It takes `model` (yours, or a game model's: `modelOf`), `skin`, `components`, `add`, `remove`, `gameParams`, `rows` (the actor's own
+It takes `model` (yours, or a game model's: `modelOf`), `skin`, `components`, `add`, `remove`, `gameParams`, `talk` ([a character's talk](#the-talk-of-a-game-character)), `rows` (the actor's own
 rows in `ActorInfo`, `GameActorInfo` and `PouchActorInfo`: set where the row has the path) and `animations`, as `actor()`
 does, and an item's `icon`, as `item()` does (the game's icon file of the actor's own name: an item of the game's taken
 over, its texts changed with [`text`](#texts) on its own labels; its `model` or `skin` is its pause menu's too: the menu
@@ -207,7 +207,43 @@ Two mods may change one actor: their changes are made one over the other, in the
 place** (one component's path, one row's field, or a component one takes away and the other changes) are a conflict,
 named in the log and on both mods' Mods tab lines: the one lower in the list is used. Turned off, the game's own actor is
 back at the next start. **Preview**: a game run has shown one changed actor, adult Link (`Player_Adult`) given Dark
-Link's model; no other change of a game actor has been run yet.
+Link's model, and a game character's talk replaced ([below](#the-talk-of-a-game-character)); no other change of a game
+actor has been run yet.
+
+### The talk of a game character
+
+```ts
+changeActor({ actor: "Npc_SomeVillager", talk: "Mb_Talk_Smith" });
+```
+
+**`talk`** gives one of the game's own characters, where the game placed it, a talk of yours in place of its own: the
+name of an EventSetting row, made as [a copy's talk](#a-talk-of-its-own) is (the row and its flow are your patches).
+It changes the talk and nothing else of the character:
+
+- **Only the talk's entry.** A character's schedule (its `AISchedule` component's file) has a default schedule and one
+  for each state of the story the character changes in, and each has a list of what starts an event: the talk (Link
+  talks to it), what it does as Link comes near, a meeting with other characters. `talk` sets the event of the talk's
+  entry in the default schedule and in each schedule of the story's that has one. The other entries, the schedules'
+  actions (its day), the story's conditions and every other value of the file are the game's: the file Longshot makes
+  on the player's PC differs from the game's in those event names alone.
+- **A state with no talk gets none.** Where the game gives the character no talk (it only reacts as Link comes near, or
+  cannot be talked to at that point of the story), it still has none. A character with no talk in any state is refused
+  at the start, by name (`plan.talk`): there is nothing to take the place of.
+- **No pack.** With `talk` alone the actor is not copied or rebuilt: the change is one typed patch of the schedule's
+  file. With other changes in the same `changeActor`, those make its pack as always and the talk is still the patch.
+- **With a schedule.** [`schedule`](#a-schedule) or `patrol` of the same character changes the same file at other
+  places (its actions): the two go together, in either order.
+- **What it replaces is the whole talk event.** A character whose talk is more than words (a shop's sale, a task it
+  gives, a game it runs) does those inside that event: with your talk in its place they are not started. What the
+  game starts another way (its near reaction, a meeting's talk, a scene that casts the character by name) is untouched.
+- **Characters that share a schedule.** The game gives some variants of a character the same schedule file (a shop
+  keeper and the keeper of a later point of the story): a talk set on one is the talk of all that name that file. The
+  patch's `target` in the stage's outputs is the file.
+
+Two mods that give one character a talk are a conflict as two patches of one key are: the one lower in the list is
+used, and the log names both. Turned off, the character's own talk is back at the next start. `has("content.changeActor.talk")`
+says whether this Longshot has it. **Seen in a game run**: a villager of the game's said a mod's lines at every place of
+its day and while it walked, its name in the talk box its own.
 
 ## Components
 

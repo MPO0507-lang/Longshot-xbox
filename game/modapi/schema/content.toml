@@ -300,6 +300,11 @@ export type ContentActorChange = {
   /** An item of the game's taken over: its icon in the pause menu, a .png of the mod's made the game's icon texture of
    *  the actor's own name (`UI/Tex/Icon/<actor>`), or `{ file, shadow }`, as `item()`'s. Preview. */
   readonly icon?: string | { readonly file: string; readonly shadow?: string };
+  /** One of the game's characters: the EventSetting row (`RSDB/EventSetting`) that starts as Link talks to it, in place
+   *  of its own talk, in every state of the story it has a talk in. Only the talk: its schedule, what it does as Link
+   *  comes near, its meetings and the story's conditions stay the game's, and with `talk` alone the actor gets no pack
+   *  (docs/modding/content.md#the-talk-of-a-game-character). `has("content.changeActor.talk")`. */
+  readonly talk?: string;
 };
 export type ContentFlag = {
   /** The mod's own name for it: a letter, then letters and digits, at most 24. A `bool64` flag's is the id of one of the
@@ -654,14 +659,17 @@ name = "changeActor"
 since = "0.1"
 permission = "content.add"
 contexts = ["content"]
+features = ["content.changeActor.talk"]
 doc = """Changes one of the game's own actors: `actor()`'s kit (a model, a skin, components changed, added and taken away, \
 its rows, animations; an item's icon) applied to the game's actor's own pack under its own name, so every one the game places changes \
-(docs/modding/content.md#changing-the-games-actors). Not `change.actor`: `change` is the function that changes a \
+(docs/modding/content.md#changing-the-games-actors). `talk` gives one of the game's characters a talk of the mod's in \
+place of its own and changes nothing else of it (docs/modding/content.md#the-talk-of-a-game-character). Not \
+`change.actor`: `change` is the function that changes a \
 placement. Two mods changing one place of one actor (a component's path, a row's field) are a conflict, named in the \
 log and on both mods' lines; the one lower in the list is used. One `changeActor` an actor a mod; a mod's own actor is \
 changed in its `actor()`."""
 params = [
-  { name = "def", type = "value", doc = """The change: `{ actor, model?, skin?, components?, add?, remove?, gameParams?, rows?, animations?, icon? }` \
+  { name = "def", type = "value", doc = """The change: `{ actor, model?, skin?, components?, add?, remove?, gameParams?, rows?, animations?, icon?, talk? }` \
 (docs/modding/content.md#changing-the-games-actors)""" },
 ]
 ts = "changeActor(def: ContentActorChange): string"

@@ -6768,6 +6768,127 @@
      ]
     }
    }
+  },
+  {
+   "name": "a game character's talk (changeActor's talk): the talk entry of its schedule's file alone, no pack for it; with another change the pack and the talk's patch; refusals",
+   "mod": "local/talkers",
+   "game": {
+    "tables": {
+     "ActorInfo": "RSDB/ActorInfo.Product.1.rstbl.byml.zs"
+    },
+    "models": {}
+   },
+   "decls": [
+    {
+     "kind": "changeActor",
+     "def": {
+      "actor": "Npc_Villager",
+      "talk": "Mb_Talk_Smith"
+     }
+    },
+    {
+     "kind": "changeActor",
+     "def": {
+      "actor": "Npc_Guard",
+      "talk": "Mb_Talk_Guard",
+      "rows": {
+       "ActorInfo": {
+        "CalcRadius": 2.0
+       }
+      }
+     }
+    },
+    {
+     "kind": "changeActor",
+     "def": {
+      "actor": "Npc_Other",
+      "talk": "a/b"
+     }
+    },
+    {
+     "kind": "changeActor",
+     "def": {
+      "actor": "Npc_Other",
+      "talk": 7
+     }
+    }
+   ],
+   "results": [
+    {
+     "result": "Npc_Villager"
+    },
+    {
+     "result": "Npc_Guard"
+    },
+    {
+     "error": "names the EventSetting row"
+    },
+    {
+     "error": "names the EventSetting row"
+    }
+   ],
+   "outputs": {
+    "patches/rows-ActorInfo.json": {
+     "description": "the content stage: new actors' rows",
+     "target": "RSDB/ActorInfo.Product.1.rstbl.byml.zs",
+     "rows": [
+      {
+       "op": "set",
+       "key": "Npc_Guard",
+       "path": "CalcRadius",
+       "value": 2.0
+      }
+     ]
+    },
+    "patches/talk-0.json": {
+     "description": "the content stage: the talk of Npc_Villager",
+     "target": "Component/AIScheduleParam/Npc_Villager.game__component__AIScheduleParam.bgyml",
+     "ops": [
+      {
+       "op": "set",
+       "path": "DefaultSchedule/EventEntry/0/EventName",
+       "value": "Work/Event/EventSetting/Mb_Talk_Smith.engine__event__EventSettingParam.gyml"
+      }
+     ]
+    },
+    "patches/talk-1.json": {
+     "description": "the content stage: the talk of Npc_Guard",
+     "target": "Component/AIScheduleParam/Npc_Guard.game__component__AIScheduleParam.bgyml",
+     "ops": [
+      {
+       "op": "set",
+       "path": "DefaultSchedule/EventEntry/0/EventName",
+       "value": "Work/Event/EventSetting/Mb_Talk_Guard.engine__event__EventSettingParam.gyml"
+      }
+     ]
+    },
+    "packs/Npc_Guard.txt": "longshot content pack 1\nname Npc_Guard\nfrom Npc_Guard\n",
+    "plan.json": {
+     "content": 1,
+     "mod": "local/talkers",
+     "decls": [
+      {
+       "kind": "changeActor",
+       "def": {
+        "actor": "Npc_Villager",
+        "talk": "Mb_Talk_Smith"
+       }
+      },
+      {
+       "kind": "changeActor",
+       "def": {
+        "actor": "Npc_Guard",
+        "talk": "Mb_Talk_Guard",
+        "rows": {
+         "ActorInfo": {
+          "CalcRadius": 2.0
+         }
+        }
+       }
+      }
+     ]
+    }
+   }
   }
  ]
 }

@@ -744,7 +744,7 @@ fn modelof_ok(d: &Json) -> R<String> {
 /// name.
 fn change_actor_ok(c: &Content, d: &Json, own_id: &mut String) -> R<String> {
     const KNOWN: &[&str] =
-        &["actor", "model", "skin", "components", "add", "remove", "gameParams", "rows", "animations", "icon"];
+        &["actor", "model", "skin", "components", "add", "remove", "gameParams", "rows", "animations", "icon", "talk"];
     let what = "a changed actor";
     only(d, KNOWN, what)?;
     let Some(actor) = str_field(d, "actor").filter(|a| game_name_ok(a)) else {
@@ -762,8 +762,11 @@ fn change_actor_ok(c: &Content, d: &Json, own_id: &mut String) -> R<String> {
     if count(d) < 2 {
         bail!(
             "a changed actor changes something: \"model\", \"skin\", \"components\", \"add\", \"remove\", \"rows\", \
-             \"animations\" or \"icon\""
+             \"animations\", \"icon\" or \"talk\""
         );
+    }
+    if d.get("talk").is_some_and(|t| !t.as_str().is_some_and(game_name_ok)) {
+        bail!("{what}'s \"talk\" names the EventSetting row its talk is (letters, digits and _)");
     }
     model_named_ok(c, d, what)?;
     let id = format!("C{:08x}", super::fnv32(actor.as_bytes()));
