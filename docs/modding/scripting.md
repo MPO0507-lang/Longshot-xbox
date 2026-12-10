@@ -12,7 +12,7 @@
 > Mods that replace the game's files work today: see [Using mods](../user/using-mods.md).
 
 <!-- generated:version -->
-This guide describes API **0.1** (schema sha256 `0c508988a5a93110`).
+This guide describes API **0.1** (schema sha256 `4840bb59cd39541d`).
 <!-- /generated:version -->
 The tables marked *from the schema* below are written by the API's generator, as are the [reference](reference.md)
 and the [permission table](permissions.md), so they always say what the API really has.
@@ -384,7 +384,7 @@ The API is a few modules, each imported by name. *From the schema:*
 <!-- generated:modules -->
 | Module | What it is | Exports | Permission | Reference |
 |---|---|---|---|---|
-| `longshot` | The API itself: its version, `has()`, the error classes, the types the other modules share, and `stopping`, before the player's switch in the Mods tab stops the mod. | `LongshotError`, `ArgumentError`, `ContextError`, `PermissionError`, `NotAvailableError`, `UnknownNameError`, `ClaimError`, `StaleHandleError`, `ModCallError`, `NetError`, `MemoryError`, `NewerDataError`, `QuotaError`, `WriteRefusedError`, `LimitError`, `NotFoundError`, `HostError`, `SettingsHostError`, `ModsHostError`, `version`, `has`, `stopping` | `none` | [longshot](reference.md#longshot) |
+| `longshot` | The API itself: its version, `has()`, the error classes, the types the other modules share, and `stopping`, before the player's switch in the Mods tab stops the mod. | `LongshotError`, `ArgumentError`, `ContextError`, `PermissionError`, `NotAvailableError`, `UnknownNameError`, `ClaimError`, `StaleHandleError`, `ModCallError`, `NetError`, `MemoryError`, `NewerDataError`, `QuotaError`, `WriteRefusedError`, `LimitError`, `NotFoundError`, `HostError`, `SettingsHostError`, `ModsHostError`, `version`, `has`, `hasMod`, `stopping` | `none` | [longshot](reference.md#longshot) |
 | `longshot/game` | The game as a whole: its state, its flags, and the events of its frame. | `state`, `after`, `setTime`, `pause`, `holdMap`, `playEvent`, `skipPrompt`, `frame`, `update`, `mapLoading`, `mapLoaded`, `saveWriting`, `flagChanged`, `paused`, `songPlayed`, `textShown`, `flags`, `pauseMenu` | `camera.write`, `none`, `state.read`, `state.write`, `ui.pausemenu` | [longshot/game](reference.md#longshotgame) |
 | `longshot/player` | Link. | `state`, `target`, `attention`, `set`, `setPosition`, `kill`, `resetAirPeak`, `setSpeedRate`, `clearSpeedRate`, `setAge`, `provideStat` | `actors.read`, `state.read`, `state.write` | [longshot/player](reference.md#longshotplayer) |
 | `longshot/log` | The mod's log. | `debug`, `info`, `warn`, `error` | `none` | [longshot/log](reference.md#longshotlog) |
