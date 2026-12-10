@@ -98,9 +98,31 @@ static int has_v3(void) {
     return __get_cpuid(0x80000001, &a, &b, &c, &d) && (c & extended) == extended;
 }
 
+/* MXCSR reaches a kernel's result through three controls: the rounding mode,
+   FTZ and DAZ. One packed add shows all three without reading the register,
+   which costs more than these kernels on some CPUs. Lanes 0 and 1 round to
+   (1, 1 + ulp) under round-to-nearest alone. Lane 2 has normal operands and
+   an exact subnormal sum that FTZ flushes. Lane 3 adds a subnormal that DAZ
+   reads as zero. The probe raises no invalid, divide or overflow flag. */
+static const _Alignas(16) uint32_t probe_addend[2][4] = {
+    {0x3f800000u, 0x3f800000u, 0x00c00000u, 0x00400000u},
+    {0x32800000u, 0x33c00000u, 0x80800000u, 0x00800000u}};
+static const _Alignas(16) uint32_t probe_sum[2][4] = {
+    {0x3f800000u, 0x3f800001u, 0x00400000u, 0x00c00000u},   /* nearest, no flush */
+    {0x3f800000u, 0x3f800001u, 0x00000000u, 0x00800000u}};  /* nearest, FTZ and DAZ */
+
+static inline __attribute__((always_inline)) int controls_match(int fz) {
+    __m128 sum = _mm_load_ps((const float *)probe_addend[0]);
+    __asm__("addps %1, %0" : "+x"(sum) : "m"(*(const __m128 *)probe_addend[1]));
+    const __m128i same = _mm_cmpeq_epi32(_mm_castps_si128(sum), _mm_load_si128((const __m128i *)probe_sum[fz]));
+    return _mm_movemask_epi8(same) == 0xffff;
+}
+
+static int other_controls(unsigned id, const Ctx *c, uint64_t out[2]);
+
 /* Inline into each entry so only that export's inputs, gates and kernel remain. */
 static inline __attribute__((always_inline))
-int eval(unsigned id, const Ctx *c, uint64_t out[2], int checked_trivial) {
+int eval(unsigned id, const Ctx *c, uint64_t out[2], int checked_trivial, int controls_set) {
     const uint64_t fpcr = c->fpcr;
     const uint64_t fz = UINT64_C(1) << 24;
     if (fpcr & ~fz) return LM_FPCR;
@@ -156,16 +178,10 @@ int eval(unsigned id, const Ctx *c, uint64_t out[2], int checked_trivial) {
         return LM_ANSWER;
     }
 
-    /* Sticky flags don't affect the kernels. Restoring directly from the
-       slot stmxcsr wrote helps the short entries. Keep the intrinsic spill
-       sequence where the slot version regressed timings. */
-    const int intrinsic_csr = id == LM_SINCOSF || id == LM_POWF || id == LM_ATAN2F;
-    unsigned saved;
-    if (intrinsic_csr) saved = _mm_getcsr();
-    else __asm__ volatile("stmxcsr %0" : "=m"(saved) :: "memory");
-    const unsigned mode = fpcr ? 0x9fc0u : 0x1f80u;
-    const unsigned controls = intrinsic_csr ? saved : saved & ~63u;
-    if (controls != mode) _mm_setcsr(mode);
+    /* A game thread already runs at the kernel's controls (MXCSR follows
+       FPCR.FZ), so the kernel runs as the thread is and leaves the flags it
+       raises. Nothing reads the host's flags: FPSR is guest state. */
+    if (!controls_set && __builtin_expect(!controls_match(fpcr != 0), 0)) return other_controls(id, c, out);
     uint64_t result = 0, second = 0;
     if (wide) {
         double arg, value;
@@ -180,8 +196,6 @@ int eval(unsigned id, const Ctx *c, uint64_t out[2], int checked_trivial) {
     } else {
         result = as_uint(one_float(id, as_float((uint32_t)a), as_float((uint32_t)b)));
     }
-    if (intrinsic_csr) _mm_setcsr(saved);
-    else __asm__ volatile("ldmxcsr %0" :: "m"(saved) : "memory");
     /* Inside (-1, 1), even the smallest acos result is normal. The
        atanf kernel returns small arguments unchanged and the larger
        results are normal, so its input gate covers the FZ cutoff. */
@@ -194,6 +208,17 @@ int eval(unsigned id, const Ctx *c, uint64_t out[2], int checked_trivial) {
     out[0] = result;
     out[1] = second;
     return LM_ANSWER;
+}
+
+/* Any other caller's controls: run every gate and the kernel again at the
+   word the kernel needs, then put the caller's whole word back. */
+__attribute__((cold, noinline))
+static int other_controls(unsigned id, const Ctx *c, uint64_t out[2]) {
+    const unsigned saved = _mm_getcsr();
+    _mm_setcsr(c->fpcr ? 0x9fc0u : 0x1f80u);
+    const int why = eval(id, c, out, 0, 1);
+    _mm_setcsr(saved);
+    return why;
 }
 
 /* Published before the lift's enable byte. Fold CPU support into the byte the C entry already tests. */
@@ -239,7 +264,7 @@ static inline int resolve_pair(const Ctx *c, LibmOutput *out) {
 
 static inline __attribute__((always_inline))
 int prepare(unsigned id, const Ctx *c, LibmOutput *out, int checked_trivial) {
-    const int why = eval(id, c, out->values, checked_trivial);
+    const int why = eval(id, c, out->values, checked_trivial, 0);
     if (why != LM_ANSWER || id != LM_SINCOSF) return why;
     return resolve_pair(c, out);
 }

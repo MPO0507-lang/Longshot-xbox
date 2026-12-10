@@ -366,37 +366,69 @@ fn installed_entry_routes_only_diagnostics_to_rust() {
     }
 }
 
+fn mxcsr() -> u32 {
+    let mut word: u32 = 0;
+    unsafe {
+        core::arch::asm!("stmxcsr [{}]", in(reg) &mut word, options(nostack, preserves_flags));
+    }
+    word
+}
+
+unsafe fn set_mxcsr(word: u32) {
+    unsafe {
+        core::arch::asm!("ldmxcsr [{}]", in(reg) &word, options(nostack, preserves_flags));
+    }
+}
+
 #[test]
-fn mxcsr_is_restored_on_answers_and_after_a_computed_decline() {
+fn other_controls_come_back_on_answers_and_after_a_computed_decline() {
     if !cpu_can_answer() {
         return;
     }
-    fn read() -> u32 {
-        let mut word: u32 = 0;
-        unsafe {
-            core::arch::asm!("stmxcsr [{}]", in(reg) &mut word, options(nostack, preserves_flags));
-        }
-        word
-    }
-    unsafe fn write(word: u32) {
-        unsafe {
-            core::arch::asm!("ldmxcsr [{}]", in(reg) &word, options(nostack, preserves_flags));
-        }
-    }
-    let saved = read();
+    let saved = mxcsr();
     for (id, mode, answered) in [(1, 0, 1), (3, 1 << 24, 0)] {
         let changed = 0xffe5; // masked traps, toward zero, DAZ/FTZ and sticky flags
         let mut c = Ctx::zeroed();
         c.fpcr = mode;
         unsafe {
-            write(changed);
+            set_mxcsr(changed);
         }
         let got = unsafe { ENTRIES[id](&raw mut c, 0) };
-        let actual = read();
+        let actual = mxcsr();
         unsafe {
-            write(saved);
+            set_mxcsr(saved);
         }
-        assert_eq!((got, actual), (answered, changed));
+        // The probe ran first, so its flags (underflow here) stay raised beside the caller's.
+        assert_eq!((got, actual & !0x3f, actual & changed & 0x3f), (answered, changed & !0x3f, changed & 0x3f));
+    }
+}
+
+#[test]
+fn the_game_controls_are_never_written_and_no_flag_is_cleared() {
+    if !cpu_can_answer() {
+        return;
+    }
+    let saved = mxcsr();
+    for (mode, controls) in [(0, 0x1f80), (1 << 24, 0x9fc0)] {
+        for flags in [0, 0x15, 0x3f] {
+            for (id, answered) in [(1, 1), (3, i32::from(mode == 0))] {
+                let mut c = Ctx::zeroed();
+                c.fpcr = mode;
+                c.vreg[0][0] = u64::from(0.5f32.to_bits());
+                if id == 3 && mode != 0 {
+                    c.vreg[0][0] = u64::from(f32::MIN_POSITIVE.to_bits()); // a tiny sine: declined after the kernel
+                }
+                unsafe {
+                    set_mxcsr(controls | flags);
+                }
+                let got = unsafe { ENTRIES[id](&raw mut c, 0) };
+                let left = mxcsr();
+                unsafe {
+                    set_mxcsr(saved);
+                }
+                assert_eq!((got, left & !0x3f, left & flags), (answered, controls, flags));
+            }
+        }
     }
 }
 
