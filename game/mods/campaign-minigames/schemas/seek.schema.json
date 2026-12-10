@@ -20,7 +20,7 @@
       "type": "string"
     },
     "format": {
-      "const": "flame.seek/1"
+      "type": "string", "pattern": "^([a-z][a-z0-9]*(-[a-z0-9]+)*\\.)?seek/1$", "description": "The structure and its version, a prefix before it or not: \"seek/1\", the toolbox's \"flame.seek/1\", or the campaign's own prefix (its data/campaign/campaign.json)"
     },
     "id": {
       "$ref": "#/$defs/id",
