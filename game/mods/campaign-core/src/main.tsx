@@ -7,7 +7,6 @@ import { Tabs } from "longshot/ui/kit";
 
 import { nextFrame } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/frames.js";
 import { loadData } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/load.js";
-import { MODS } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/mods.js";
 import { dataDir } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/read.js";
 import { ITEMS, readItems } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/catalog.js";
 import { useMapsLaid } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/laid.js";
@@ -21,13 +20,10 @@ import { SEEKS, doneFlag, readSeeks } from "../vendor/@longshot/campaign-lib@0.1
 import { QUESTS, progressFlag, readQuests } from "../vendor/@longshot/campaign-lib@0.1.0/dist/quests/catalog.js";
 import { ENCOUNTERS, ENEMIES, readBattlesSpread, wonFlag } from "../vendor/@longshot/campaign-lib@0.1.0/dist/battles/catalog.js";
 import { type Npc, readFlagsWith } from "../vendor/@longshot/campaign-lib@0.1.0/dist/npcs/npc.js";
-import { presentNow } from "../vendor/@longshot/campaign-lib@0.1.0/dist/npcs/present.js";
 import { readDialogsSpread } from "../vendor/@longshot/campaign-lib@0.1.0/dist/dialogs/catalog.js";
 import { saidFlag } from "../vendor/@longshot/campaign-lib@0.1.0/dist/dialogs/dialog.js";
 import { getFlag } from "../vendor/@longshot/campaign-lib@0.1.0/dist/flags/client.js";
-import { update } from "longshot/game";
 import * as log from "longshot/log";
-import { load } from "longshot/mods";
 import { PICKUPS, type Pickup, readPickups } from "../vendor/@longshot/campaign-lib@0.1.0/dist/pickups/pickup.js";
 
 anchoredAtData();
@@ -56,7 +52,7 @@ await nextFrame();
 const seeks = readSeeks(read);
 await nextFrame();
 // (the NPCs are the NPCs submod's, game/mods/campaign-npcs: it makes their copies, spawns them in the campaign's maps and keeps them
-// by the hour; the campaign reads them for the scenes, which it tells where they stand: presentNow)
+// by the hour, and tells the scenes where they stand; the campaign reads them for its cross-checks and debug page)
 const npcs: Npc[] = await readNpcsSpread({ shops, minigames, seeks }, read, nextFrame);
 checkSeeks(seeks, npcs);
 await nextFrame();
@@ -77,23 +73,7 @@ await nextFrame();
 // (talking to the NPCs is the dialogs submod's, game/mods/campaign-dialogs: the game's talk, what a talk does, its debug page "Flame of
 // Hope: Dialogs"; the dialogs are read here for the debug page's flags)
 // (the scenes are the scenes submod's, game/mods/campaign-scenes: a flag rising in a map plays its shots, a shot's NPC by its actor.
-// The NPCs spawned where Link is are told to it as they change, by id: their actors' keys)
-startTellingScenes();
-
-/** The NPCs spawned where Link is, told to the scenes submod (`npcsHere`) at each change. */
-function startTellingScenes(): void {
-  type Scenes = { npcsHere(keys: { [npc: string]: string }): Promise<void> };
-  const lib = (load(MODS.scenes) as Promise<Scenes | null>).catch(() => null);
-  let told = "{}";
-  update.on(() => {
-    const keys: { [npc: string]: string } = {};
-    for (const p of presentNow(npcs)) if (p.key) keys[p.npc.id] = p.key;
-    const now = JSON.stringify(keys);
-    if (now === told) return;
-    told = now;
-    void lib.then((l) => l?.npcsHere(keys)).catch((e: unknown) => log.warn(`scenes: the NPCs here not told: ${String(e)}`));
-  });
-}
+// The NPCs spawned where Link is are told to it by the NPCs submod itself, its event "here": no glue of the campaign's)
 
 /** The campaign's own flags its data names, for the debug page. */
 const ownFlags = [

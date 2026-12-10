@@ -7,11 +7,11 @@ anchor).
 - **Content module** (`src/content.ts`): reads every system's data and checks them against each other (the NPCs
   against the shops, minigames and seeks; the scenes against the NPCs and maps), and says in the log what the campaign
   has. It declares nothing: each system's content is its own mod's.
-- **Entry** (`src/main.tsx`): tells `system/campaign-scenes` which NPCs are where Link is (`npcsHere`), hands
-  `system/campaign-items` the looks the pickups lie in (`lieAs`), and mounts a debug page with the campaign's own flags.
-- **Settings:** none. **Sites:** none. **Permissions:** `content.add` and `state.read` for the reads, `storage`,
-  `save.flags`, `actors.read` and `audio` for the readers it shares with the systems, `ui.window` and `ui.settings` for
-  the debug page.
+- **Entry** (`src/main.tsx`): reads the systems' data once more for its cross-checks and mounts a debug page with the
+  campaign's own flags. It is no glue between the systems: each tells the others what they need itself (the NPCs tell
+  the scenes who is where Link is, the pickups tell the items what lies in a tier's look).
+- **Settings:** none. **Sites:** none. **Permissions:** `content.add` and `state.read` for the reads, `storage` for
+  the readers it shares with the systems, `ui.settings` for the debug page.
 - **With no campaign played** it reads nothing and says so once in its log.
 
 Test it through a campaign's own tests (`Longshot.exe mod test <campaign>`): the fake game runs this checkout's system
