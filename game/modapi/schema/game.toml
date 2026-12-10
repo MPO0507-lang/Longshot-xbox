@@ -151,7 +151,7 @@ read them all again and again (`flags.getMany`). The flags are read as `flagChan
 after `update`; the first read tells nothing), and count with them: a list is 1 to 1,024 names (ArgumentError \
 otherwise, and for an empty or too long name), a name the game does not have is refused at `on()` \
 (UnknownNameError), and at most 1,024 flags are watched at once, all mods and both events together (LimitError past \
-that). The watch costs the frame one read of the game's flags per flag listed, every frame: list only the flags the \
+that, unless every flag the list names is watched already). The watch costs the frame one read of the game's flags per flag listed, every frame: list only the flags the \
 mod needs. `flagsChanged.on(fn, { flags: ["PlayerStatus.Life", ":Seen"] })`."""
 
 [[filter]]
