@@ -1225,9 +1225,12 @@
           stop() { call("discordStop", { endpoint }); },
         };
       },
-      systemMod(name, { off = false } = {}) {
+      systemMod(name, { off = false, absent = false } = {}) {
         name = name.replace(/^system\//, "");
-        const { id } = call("systemMod", { name, off });
+        const { id } = call("systemMod", { name, off, absent });
+        // (this build has no such system mod: nothing of it to reach)
+        if (absent)
+          return { id, absent: true };
         const m = {
           id,
           setSetting(key, value) {

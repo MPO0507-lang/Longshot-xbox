@@ -268,6 +268,9 @@ permission of the caller's (`guard`), keys what it keeps by `caller()`, and limi
   after those it needs, its `anchor` at the campaign tested (or added), its content module before its entry.
   `game.mod("system/<name>")` is the same handle (its log, faults, content report and store), and
   `game.fakeMod("system/<name>", { exports })` a stand-in that takes its place.
+- `game.systemMod(name, { absent: true })`: this build has no such system mod (not switched off: not there). A mod
+  that names it optional (`"? system/<name>"`) runs: `hasMod` and `running` say false, `load` answers null. A mod that
+  requires it is refused at its start, and so is a system mod that requires it. A mod is tested truly alone so.
 
 ## The mod inspector
 
