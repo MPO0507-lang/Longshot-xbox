@@ -350,7 +350,9 @@ is taken too. The game's files are read as [`data`](#data) reads them. `--mod` i
   applied. A copy with edits no patch holds yet is not written over without `--force`. After a game update that
   changed the file, the old patch no longer applies: `--force` extracts this game's file and keeps the old patch until
   `diff` writes the new one. Before any copy it writes `extracted-assets/.gitignore` (`*`), which git takes over every
-  rule above it, so the copies are never committed whatever the mod's own `.gitignore` says (which it leaves as it is).
+  rule above it, so the copies are never committed whatever the mod's own `.gitignore` says (which it leaves as it is). A
+  `.gitignore` inside `extracted-assets/`, or (where git is installed) a file there git already tracks, is refused
+  first: run `git rm --cached -r extracted-assets` for the latter.
 - `diff`: each edited file of `extracted-assets/` (or those named) written as its patch (whole or not at all: a
   patch there before is kept until the new one is complete), against the game's file; a
   file that is the game's again has its patch removed. It says what it wrote.

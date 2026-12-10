@@ -211,7 +211,25 @@ impl Mod {
     ///
     /// A deeper `.gitignore` inside the folder would take precedence over that `*` for its files: one is refused
     /// before any copy is written.
+    ///
+    /// No ignore rule keeps out a file git already tracks: where git is installed and the mod is in a work tree, a
+    /// tracked file under the folder is refused too (`git ls-files`), before any copy. Without git, nothing tracks.
     fn ignore_extracted(&self) -> Result<()> {
+        let tracked = std::process::Command::new("git")
+            .args(["ls-files", "-z", "--", EXTRACTED])
+            .current_dir(&self.dir)
+            .stderr(std::process::Stdio::null())
+            .output();
+        if let Ok(o) = tracked
+            && o.status.success()
+            && let Some(first) = o.stdout.split(|&c| c == 0).find(|n| !n.is_empty())
+        {
+            return Err(Error::Failed(format!(
+                "{}: git tracks it, so your game's files would be committed: run `git rm --cached -r {EXTRACTED}` (and \
+                 commit that) first",
+                String::from_utf8_lossy(first)
+            )));
+        }
         let dir = self.dir.join(EXTRACTED);
         let path = dir.join(".gitignore");
         if dir.is_dir() {
@@ -667,5 +685,24 @@ mod tests {
             text.contains("Table.bin.zs.LSPATCH: patch: not served (romfs/Data/Table.bin.zs.lspatch is applied"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn a_file_git_tracks_in_extracted_assets_is_refused() {
+        let (v, b, m) = setup("asset-tracked");
+        let md = m.to_string_lossy().into_owned();
+        let git = |args: &[&str]| std::process::Command::new("git").args(args).current_dir(&m).output();
+        if !git(&["init", "-q"]).is_ok_and(|o| o.status.success()) {
+            return; // (no git here: nothing tracks)
+        }
+        v.write("mod/extracted-assets/UI/Plain.txt", "committed by mistake");
+        assert!(git(&["add", "-f", "extracted-assets/UI/Plain.txt"]).unwrap().status.success());
+        for sub in ["extract", "edit"] {
+            let (r, _) = b.run(&["asset", sub, "UI/Plain.txt", "--force", "--mod", &md]);
+            assert!(r.is_err_and(|e| e.to_string().contains("git rm --cached -r extracted-assets")), "{sub}");
+        }
+        assert_eq!(std::fs::read(m.join("extracted-assets/UI/Plain.txt")).unwrap(), b"committed by mistake");
+        assert!(git(&["rm", "-q", "--cached", "-r", "extracted-assets"]).unwrap().status.success());
+        assert!(b.run(&["asset", "extract", "UI/Plain.txt", "--force", "--mod", &md]).0.is_ok());
     }
 }
