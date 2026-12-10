@@ -1,0 +1,7 @@
+{
+  "format": "encounter/1",
+  "id": "room",
+  "name": "Two Octoroks",
+  "arena": { "map": "FakeRiver", "at": [0, 0, 0], "radius": 5 },
+  "waves": [ { "foes": [{ "enemy": "tough", "at": [0, 0, 6] }] } ]
+}

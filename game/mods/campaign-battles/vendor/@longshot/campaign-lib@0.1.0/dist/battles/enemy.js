@@ -1,5 +1,27 @@
-import { GAME_NAME, ID, list, localized, number, object, optional, path, readFile, text } from "../data/read.js";
+import { At, GAME_NAME, ID, list, localized, number, object, optional, path, readFile, text } from "../data/read.js";
 export const DEFAULT_CARRIER = "Enemy_Stalfos";
+const GAME_ENEMY = /^Enemy_[A-Za-z0-9_]{1,56}$/;
+const TAKEN_FIELDS = ["format", "id", "takes", "stats"];
+function readTaken(o, at) {
+    for (const k of Object.keys(o)) {
+        if (TAKEN_FIELDS.includes(k) || k.startsWith("x-"))
+            continue;
+        if (k === "from" || k === "carrier")
+            at.field(k).fail("a taken enemy is the game's own: one of its own (a copy), placed apart, is an enemy without takes");
+        at.field(k).fail("is not yet for one of the game's enemies taken (its look, moves, sounds and name stay the game's): only its stats");
+    }
+    const takes = text(o.takes, at.field("takes"), { pattern: GAME_ENEMY });
+    const s = o.stats === undefined ? {} : object(o.stats, at.field("stats"), ["life", "attack", "guard"]);
+    const sa = at.field("stats");
+    const life = optional(s, "life", sa, (x, a) => number(x, a, { min: 1, max: 4000, whole: true }));
+    const attack = optional(s, "attack", sa, (x, a) => number(x, a, { min: 0, max: 10 }));
+    const guard = optional(s, "guard", sa, (x, a) => number(x, a, { min: 0, max: 10 }));
+    return {
+        id: text(o.id, at.field("id"), { pattern: ID, max: 20 }),
+        takes,
+        stats: { ...(life !== undefined ? { life } : {}), ...(attack !== undefined ? { attack } : {}), ...(guard !== undefined ? { guard } : {}) },
+    };
+}
 const NAME = /^[a-z][a-z0-9-]{0,31}$/;
 export const keysOf = (v) => (v !== null && typeof v === "object" && !Array.isArray(v) ? Object.keys(v) : []);
 const bool = (x, a) => (typeof x === "boolean" ? x : a.fail("wants true or false"));
@@ -294,9 +316,26 @@ function migrateV1(v) {
     });
     return { ...v, moves: out };
 }
-export const ENEMY = { structure: "enemy", current: 2, migrate: { 1: migrateV1 }, read: readEnemy };
-export function readEnemyFile(file, value) {
+export const ENEMY = {
+    structure: "enemy",
+    current: 3,
+    migrate: { 1: migrateV1, 2: (v) => v },
+    read: (o, at) => ("takes" in o ? { taken: readTaken(o, at) } : { enemy: readEnemy(o, at) }),
+};
+export function readEnemyEntry(file, value) {
     return readFile(ENEMY, file, value);
+}
+export function readEnemyFile(file, value) {
+    const r = readEnemyEntry(file, value);
+    if ("taken" in r)
+        return new At(file).field("takes").fail("takes one of the game's enemies: not an enemy of the campaign's");
+    return r.enemy;
+}
+export function readTakenEnemyFile(file, value) {
+    const r = readEnemyEntry(file, value);
+    if ("enemy" in r)
+        return new At(file).field("takes").fail("wants the game's enemy it takes");
+    return r.taken;
 }
 export const isGameEnemy = (name) => GAME_NAME.test(name) && name.startsWith("Enemy_");
 export const thrown = (e) => [...new Set(e.moves.flatMap((m) => m.steps.flatMap((s) => (s.step === "spawn" ? [s.mesh] : []))))];

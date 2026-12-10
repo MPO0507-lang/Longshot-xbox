@@ -1,0 +1,1 @@
+{ "format": "enemy/3", "id": "soft-keese", "takes": "Enemy_Keese", "stats": { "guard": 0.5 } }

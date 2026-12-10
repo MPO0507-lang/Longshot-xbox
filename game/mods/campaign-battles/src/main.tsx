@@ -1,6 +1,7 @@
 // The battles' runtime: an encounter started when Link walks into its arena (runtime.ts: its waves spawned, a campaign
 // enemy's mesh drawn over its game enemy, its moves, clips and sounds played, a win's prize given and counted in the
-// campaign flag `:won.<id>`), its HUD line and the debug page "Battles" (ui.tsx).
+// campaign flag `:won.<id>`), its HUD line and the debug page "Battles" (ui.tsx); the game's enemies taken given their
+// stated attack and guard (takes.ts).
 
 import * as log from "longshot/log";
 import { Scroll, Window, mount, useState } from "longshot/ui";
@@ -14,6 +15,7 @@ import { ITEMS, readItems } from "../vendor/@longshot/campaign-lib@0.1.0/dist/it
 import { ENCOUNTERS, ENEMIES, readBattlesSpread } from "../vendor/@longshot/campaign-lib@0.1.0/dist/battles/catalog.js";
 import { useMapsLaid } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/laid.js";
 import { loadAssets, startBattles } from "./runtime.ts";
+import { ruleTaken } from "./takes.ts";
 import { BattlesPage, startBattleHud } from "./ui.tsx";
 
 anchoredAtData();
@@ -23,7 +25,9 @@ const read = await loadData([dataDir(ITEMS), dataDir(ENEMIES), dataDir(ENCOUNTER
 const items = inGame(MODS.items) ? readItems(read) : [];
 await nextFrame();
 // (a frame between its files: the start, with every mod of the campaign starting at once, within the 5 ms a callback may)
-const { enemies, encounters } = await readBattlesSpread(read, nextFrame, items);
+const { enemies, encounters, taken } = await readBattlesSpread(read, nextFrame, items);
+// (the game's enemies taken: their stated attack and guard, every one of them, from the start)
+ruleTaken(taken);
 // (read off the game's thread while the rest starts: a battle needs them only once it starts)
 void loadAssets(enemies);
 // (an arena of a campaign map lies where the maps submod laid that map: a map joined to others is part of their one

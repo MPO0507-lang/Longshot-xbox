@@ -1,16 +1,19 @@
 import { At } from "../data/read.js";
 import type { Item } from "../items/item.js";
 import { type Encounter } from "./encounter.js";
-import { type Enemy } from "./enemy.js";
+import { type Enemy, type TakenEnemy } from "./enemy.js";
 import { type Bones } from "./bones.js";
 /** The battles' folders of the campaign's data (`dataDir(ENEMIES)`: `data/enemies` from the campaign). */
 export declare const ENEMIES = "enemies";
 export declare const ENCOUNTERS = "encounters";
 /** The battles submod's id (its export: nothing yet; its content: the enemies' copies). */
 export declare const BATTLES_MOD: "system/campaign-battles";
+/** The campaign's enemies (`enemies`: its own and its copies), the game's enemies it takes (`taken`: changed in place),
+ *  and its encounters. */
 type Battles = {
     enemies: Enemy[];
     encounters: Encounter[];
+    taken: TakenEnemy[];
 };
 /** An enemy's moves and cues against its body's clips (its `bones` file, read): a `clip` step's clip is one of them
  *  (or its rig's, which this does not read), a wait's mark and a cue's mark are marks of the clip they are about, and

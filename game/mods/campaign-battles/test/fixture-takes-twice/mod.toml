@@ -1,0 +1,16 @@
+# A campaign of this mod's tests (test/takes.test.ts) refused at its start: two files take one game enemy.
+id = "test/fixture-takes-twice"
+name = "Fixture: one game enemy taken twice"
+version = "0.1.0"
+api = "0.1"
+runtime = "js"
+entry = "src/main.js"
+saves = "separate"
+multiplayer = "all"
+dependencies = ["system/campaign-battles >= 0.1.0"]
+
+[campaign]
+title = "Fixture: one game enemy taken twice"
+
+[game]
+builds = ["*"]

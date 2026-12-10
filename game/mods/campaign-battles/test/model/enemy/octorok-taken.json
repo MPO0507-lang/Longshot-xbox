@@ -1,0 +1,7 @@
+{
+  "format": "flame.enemy/3",
+  "x-model": "The game's own Octoroks, every one in every map, made tougher for the campaign: more life and harder rocks. Only these two stats change; their look, their spitting and where the game placed them stay the game's. The numbers are made up (nothing read from the game).",
+  "id": "tough-octorok",
+  "takes": "Enemy_Octorok",
+  "stats": { "life": 12, "attack": 1.5 }
+}

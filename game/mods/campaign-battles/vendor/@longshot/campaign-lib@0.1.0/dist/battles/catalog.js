@@ -4,7 +4,7 @@ import { wants } from "../data/siblings.js";
 import { campaignMap } from "../maps/names.js";
 import { gameId } from "../items/catalog.js";
 import { readEncounterFile } from "./encounter.js";
-import { isGameEnemy, readEnemyFile } from "./enemy.js";
+import { isGameEnemy, readEnemyEntry } from "./enemy.js";
 import { readBonesFile } from "./bones.js";
 import { MODS } from "../data/mods.js";
 export const ENEMIES = "enemies";
@@ -80,12 +80,27 @@ export function checkPrizes(enc, items, at) {
 }
 function* battlesRead(read, items) {
     const enemies = [];
+    const taken = [];
     const ids = new Map();
+    const takenIds = new Map();
+    const takers = new Map();
     for (const file of assetFiles(files.list, dataDir(ENEMIES), "enemy")) {
-        const e = readEnemyFile(file, parsed(file, read(file)));
-        const other = ids.get(e.id);
+        const r = readEnemyEntry(file, parsed(file, read(file)));
+        const id = "taken" in r ? r.taken.id : r.enemy.id;
+        const other = ids.get(id) ?? takenIds.get(id);
         if (other)
-            new At(file).field("id").fail(`the id "${e.id}" is ${other}'s too`);
+            new At(file).field("id").fail(`the id "${id}" is ${other}'s too`);
+        if ("taken" in r) {
+            const twin = takers.get(r.taken.takes);
+            if (twin)
+                new At(file).field("takes").fail(`${twin} takes ${r.taken.takes} already`);
+            takers.set(r.taken.takes, file);
+            takenIds.set(id, file);
+            taken.push(r.taken);
+            yield;
+            continue;
+        }
+        const e = r.enemy;
         ids.set(e.id, file);
         const at = new At(file);
         const need = (f, where) => {
@@ -127,13 +142,17 @@ function* battlesRead(read, items) {
         if (items)
             checkPrizes(enc, items, new At(file));
         enc.waves.forEach((w, i) => w.foes.forEach((f, k) => {
+            const at = new At(file).field("waves").index(i).field("foes").index(k).field("enemy");
+            const t = taken.find((x) => x.id === f.enemy);
+            if (t)
+                at.fail(`"${f.enemy}" takes the game's ${t.takes}: name the game's enemy ("${t.takes}"), every one of which it changes`);
             if (!isGameEnemy(f.enemy) && !ids.has(f.enemy))
-                new At(file).field("waves").index(i).field("foes").index(k).field("enemy").fail(`no enemy "${f.enemy}" in the enemies`);
+                at.fail(`no enemy "${f.enemy}" in the enemies`);
         }));
         encounters.push(enc);
         yield;
     }
-    return { enemies, encounters };
+    return { enemies, encounters, taken };
 }
 export const spawnType = (enemy) => (isGameEnemy(enemy) ? enemy : `:${gameId(enemy)}`);
 export const wonFlag = (enc) => `:won.${enc.id}`;

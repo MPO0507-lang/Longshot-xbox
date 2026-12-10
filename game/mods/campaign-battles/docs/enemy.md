@@ -1,4 +1,4 @@
-# Enemy (`flame.enemy/2`)
+# Enemy (`flame.enemy/3`)
 
 An enemy of the campaign: a copy of a game enemy (its behaviour, attacks and collision) with stats of its own, or **one
 of the campaign's own** (`"from": "own"`) carried by a game enemy that gives it only its life, its hit box and its
@@ -6,7 +6,8 @@ damage events. Optionally a mesh of the campaign's (made in Blender) drawn in pl
 parts played by its own clips, its own sounds, and moves of the campaign's on top of the game enemy's own, each a list
 of steps. How it fights is data: its walk, its moves, when each is taken, the sounds its clips and animations cue.
 Nothing of the game's ships: the copy is made on the player's PC from their own game (`content.actor`), and the mesh,
-clips and sounds are the campaign's own files.
+clips and sounds are the campaign's own files. Or **one of the game's enemies taken** (`takes`): every one of it, in
+every map, changed in place in the stats the file states ([below](#one-of-the-games-enemies-takes)).
 
 The examples here are Flame of Hope's two enemies, the Cinder Golem and the Grave Stalfos: a campaign of your own
 writes its own in `data/enemies/<id>/enemy.json`, each asset's files beside it. The paths of their make scripts
@@ -58,6 +59,42 @@ writes its own in `data/enemies/<id>/enemy.json`, each asset's files beside it. 
 | `cues` | clip or state → cues | none | Sounds on its clips' marks and its animation states' times ([below](#cues-sounds-on-its-clips-and-animations)) |
 | `walk` | `{ speed, near, state, stand }` | none | It walks to Link itself: the campaign holds its place each frame (the game enemy's own way of moving overruled: a Moblin charges, a lunge of metres in a moment) and steps it toward him at `speed` metres a second, turned to him, stopping `near` metres (2) from him; its rig's `walk` clip plays at that speed, or, without a rig, `state`: the game animation its body plays meanwhile, by its state's name and `stand`: the one it is put in once it stops (near Link, or a move of its own on), so it never walks on the spot. It walks once the game has made it appear (its behaviour past `Appear`, which waits for its own animation), and while it walks the game's own plays of its body are cancelled (the runtime's animation rules), given back when it stops; a one-shot behaviour of the game's AI the walk cuts short (`BackStep`) may wait for its animation for good, hence `stand`. The Cinder Golem walks so (its own rig). The Grave Stalfos has no walk: the campaign's maps have a navmesh ([map](../../campaign-maps/docs/map.md#navmesh)), on which the game's Stalfos moves by its own AI (runs at Link, strafes in its `Walk`, backsteps), as in Kakariko |
 | `bones` | its folder's `bones.json` | none | Its body's clips ([bones.md](bones.md)): a Blender animation of the game skeleton's bones, which its `clip` steps play |
+
+### One of the game's enemies (`takes`)
+
+A file that `takes` one of the game's enemies changes **every one of it, in every map** (those the game placed and those
+an encounter spawns by the game's name), while the campaign is played: only the stats the file states, the rest staying
+the game's. A file with `takes` alone changes nothing (it names the enemy, and the enemy stays the game's).
+
+```json
+{ "format": "flame.enemy/3", "id": "tough-octorok", "takes": "Enemy_Octorok", "stats": { "life": 12, "attack": 1.5 } }
+```
+
+| Field | | What |
+|---|---|---|
+| `takes` | required | The game's enemy, by its actor's name (`Enemy_Octorok`) |
+| `stats.life` | none: the game's | Its life in quarter hearts: its actor's own `MaxLife`, changed in place (Longshot's `changeActor`) |
+| `stats.attack` | none: the game's | Its blows on Link times this (a damage rule on its type, `rules.damageTaken`) |
+| `stats.guard` | none: the game's | Link's hits on it times this (`rules.damageDealt` on its type) |
+| `from`, `carrier`, `name`, `mesh`, `sounds`, `moves`, `pick`, `rest`, `cues`, `walk`, `bones` | refused | Its look, moves, sounds and name stay the game's |
+
+- **Every one, everywhere**: there is no single one changed in place. One of them placed or behaving differently is a
+  new enemy, a copy (`from`, above), placed apart (an encounter's foe).
+- An encounter's foe of it names the game's enemy (`"enemy": "Enemy_Octorok"`), which is already changed; naming the
+  file's id is refused, and so are two files taking one enemy.
+- Its life is made on the player's PC as the campaign starts (the content stage); its attack and guard are rules the
+  submod sets as it starts. Both are the campaign's playthroughs' only: the original story's Octoroks stay the game's.
+- The damage rules match the enemy by its **type** (its life parameters' name, as `longshot/actors` gives it), which
+  for the game's enemies is taken to be its actor's name, as Longshot's own examples write it: an enemy whose type is
+  another is not matched (a game run will say; its life, by `changeActor`, is its actor's either way).
+
+To change the game's Octoroks, step by step:
+
+1. Write `data/enemies/<id>/enemy.json` with `takes` and only the stats you want changed.
+2. Start the campaign: the log says `battles: 1 of the game's enemies taken, 1 given a life of the campaign's` and, for
+   an attack or a guard, `battles: the game's Enemy_Octorok attack changed`.
+3. Meet one anywhere in the game while the campaign is played: it takes the hits and deals the blows you stated.
+4. To undo it, delete the file (a file with `takes` alone is the same as none).
 
 ### An own enemy and its carrier
 
@@ -176,6 +213,11 @@ it; a `clip` step, a wait's mark or a cue's mark the `bones` file lacks; a foe o
 of the campaign's nor `Enemy_...`; a prize that is no tier of the campaign's items. Not checked (found in play, or in the log): that `from`, a carrier, an `anim` or a
 walk's `state` are names the player's game has; a clip name of a rig; the bones a clip turns.
 
+**Not yet for one of the game's enemies (`takes`):** its look (a mesh over every one of it), its moves, its sounds;
+one of them placed by the game counted in an encounter (an encounter spawns its own foes: the game's room's foes and
+bars are its placements', which a mod cannot yet make present only under a flag), so a room of the game's cannot be
+made a battle of the campaign's in place.
+
 **Not yet:** a rig's parts are rigid (Longshot's `gfx.world.model` reads no skins: no bending mesh), lit by one light
 from above, not by the game's. It follows the enemy's place and facing; its clips are chosen from what the enemy does,
 not played by the game's own animation, so a game attack's hit and the `attack` clip's slam are not timed together. A
@@ -202,12 +244,15 @@ for the battles that use it; an enemy without one moves by itself. And `play` (a
 
 ## Modelled from the game
 
-`game/mods/campaign-battles/test/model/enemy/`: `stronger-octorok.json`, the game's Octorok toughened as a mod over the story would
-(three times its life, its rocks twice as hard); `stalfos-guard-leap.json`, the game's Stalfos's way of fighting as
+`game/mods/campaign-battles/test/model/enemy/`: `stronger-octorok.json`, the game's Octorok toughened as a copy (three times its
+life, its rocks twice as hard); `octorok-taken.json`, every one of the game's Octoroks toughened in place (`takes`); `stalfos-guard-leap.json`, the game's Stalfos's way of fighting as
 steps (its guard up, a jump at Link and a slash where it lands, picked at random); `own-wisp.json`, an enemy of no game
 look on the default carrier.
 
 ## Versions
+
+- **3** (2026-12-10): `takes`, one of the game's enemies changed in place (only its stated stats). A version-2 file
+  reads as it did.
 
 - **2** (2026-12-04): a move is a list of `steps` (with `first`, `odds`, `face`), `pick`, `rest`, `cues`, and
   `"from": "own"` with `carrier`. A version 1 file still reads: its `leap-slam`, `ground-slam` and `bone-throw` moves

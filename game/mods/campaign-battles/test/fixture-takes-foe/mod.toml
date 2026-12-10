@@ -1,0 +1,16 @@
+# A campaign of this mod's tests (test/takes.test.ts) refused at its start: an encounter names a taken enemy by its file.
+id = "test/fixture-takes-foe"
+name = "Fixture: an encounter naming a taken enemy"
+version = "0.1.0"
+api = "0.1"
+runtime = "js"
+entry = "src/main.js"
+saves = "separate"
+multiplayer = "all"
+dependencies = ["system/campaign-battles >= 0.1.0"]
+
+[campaign]
+title = "Fixture: an encounter naming a taken enemy"
+
+[game]
+builds = ["*"]

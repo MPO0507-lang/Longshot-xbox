@@ -1,0 +1,18 @@
+# A campaign of this mod's tests (test/takes.test.ts): three of the game's enemies taken, every one of each changed in
+# place (made-up stats): the Octorok given a life and a harder blow, the Keese a softer guard, the Stalfos only named
+# (nothing of it changes).
+id = "test/fixture-takes"
+name = "Fixture: the game's enemies taken"
+version = "0.1.0"
+api = "0.1"
+runtime = "js"
+entry = "src/main.js"
+saves = "separate"
+multiplayer = "all"
+dependencies = ["system/campaign-battles >= 0.1.0"]
+
+[campaign]
+title = "Fixture: the game's enemies taken"
+
+[game]
+builds = ["*"]

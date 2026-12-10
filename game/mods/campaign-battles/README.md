@@ -1,7 +1,8 @@
 # Mapmaking toolbox: Battles
 
 `system/campaign-battles`, one of Longshot's Mapmaking toolbox system mods: the campaign's battles, its enemies
-(`data/enemies/<id>/enemy.json`, format `flame.enemy/2`: game/mods/campaign-battles/docs/enemy.md) and its encounters
+(`data/enemies/<id>/enemy.json`, format `flame.enemy/3`: game/mods/campaign-battles/docs/enemy.md; one may also take one of the
+game's enemies, `takes`, changing every one of it in place in the stats it states) and its encounters
 (`data/encounters/<id>/encounter.json`, format `flame.encounter/1`: game/mods/campaign-battles/docs/encounter.md). It is anchored at the
 campaign's `data/` (`anchor = "data"`), so another campaign can carry it over its own enemies and encounters. It was
 the campaign root's `src/battles` until 2026-12-04.

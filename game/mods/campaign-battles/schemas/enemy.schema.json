@@ -1,16 +1,40 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://longshot.magicbean.dev/schemas/campaign/enemy.schema.json",
-  "title": "flame.enemy/2",
-  "description": "An enemy of the campaign. game/mods/campaign-battles/docs/enemy.md",
+  "title": "flame.enemy/3",
+  "description": "An enemy of the campaign; or (takes, version 3) one of the game's enemies changed in place, every one of it, in the stats the file states. game/mods/campaign-battles/docs/enemy.md",
   "type": "object",
   "required": [
     "format",
-    "id",
-    "name",
-    "from",
-    "stats"
+    "id"
   ],
+  "if": {
+    "required": [
+      "takes"
+    ]
+  },
+  "then": {
+    "propertyNames": {
+      "anyOf": [
+        { "enum": ["$schema", "format", "id", "takes", "stats"] },
+        { "pattern": "^x-" }
+      ]
+    }
+  },
+  "else": {
+    "required": [
+      "name",
+      "from",
+      "stats"
+    ],
+    "properties": {
+      "stats": {
+        "required": [
+          "life"
+        ]
+      }
+    }
+  },
   "patternProperties": {
     "^x-": {}
   },
@@ -20,7 +44,7 @@
       "type": "string"
     },
     "format": {
-      "type": "string", "pattern": "^([a-z][a-z0-9]*(-[a-z0-9]+)*\\.)?enemy/2$", "description": "The structure and its version, a prefix before it or not: \"enemy/2\", the toolbox's \"flame.enemy/2\", or the campaign's own prefix (its data/campaign/campaign.json)"
+      "type": "string", "pattern": "^([a-z][a-z0-9]*(-[a-z0-9]+)*\\.)?enemy/[23]$", "description": "The structure and its version, a prefix before it or not: \"enemy/3\", the toolbox's \"flame.enemy/3\", or the campaign's own prefix (its data/campaign/campaign.json)"
     },
     "id": {
       "type": "string",
@@ -42,6 +66,11 @@
         }
       ]
     },
+    "takes": {
+      "description": "One of the game's enemies taken (version 3): every one of it, in every map, changed in place in the stats this file states (each left out stays the game's); with takes alone nothing changes. Only format, id, takes and stats then",
+      "type": "string",
+      "pattern": "^Enemy_[A-Za-z0-9_]{1,56}$"
+    },
     "carrier": {
       "description": "An own enemy's carrier (its life, hit box and damage events; its look hidden): Enemy_Stalfos when left out",
       "type": "string",
@@ -49,9 +78,6 @@
     },
     "stats": {
       "type": "object",
-      "required": [
-        "life"
-      ],
       "patternProperties": {
         "^x-": {}
       },
