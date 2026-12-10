@@ -2,19 +2,70 @@
 //! mixer's buffers and calls the kernel; a call with no buffer or no samples does nothing. No function allocates,
 //! locks or panics on what the mixer can pass.
 //!
+//! Each is written once, as a private function that is inlined whole (with the kernel it calls) into a build a CPU
+//! level, and exported by `tiered!` as the function that takes the build for the CPU it runs on
+//! ([`crate::tier::Tier`]): the same bits from every build.
+//!
 //! What a slice is made of here, and what never is:
 //! - the mixer's own buffers and state (its statics, and its locals it has written), under the audio lock: `&[T]` and
 //!   `&mut [T]`, through [`input`] and [`output`], which make none of a null pointer or of no values;
 //! - a voice's output frame, a local of the mixer's that it does not clear: `&mut [MaybeUninit<f32>]`, written only;
 //! - the game's wave data: never a reference. It is loaded through the raw pointer, each byte once, and only the
-//!   frames the run takes ([`hos_audio_dsp_voice_run`]).
+//!   frames the run takes ([`hos_audio_dsp_voice_run`]). The loads are plain ones, so the bytes must be mapped,
+//!   written before and left unchanged for as long as the mixer holds the wave buffer: from the game's
+//!   `AppendWaveBuffer` until the buffer is released, which is `nn::audio`'s rule for the game and what the mixer's
+//!   own C loops need of it too.
 #![allow(unsafe_code)]
 
-use core::ffi::c_int;
+use core::ffi::{c_char, c_int};
 use core::mem::MaybeUninit;
 use core::slice;
 
-use crate::voice::{self, Adpcm, RUN_SRC, STEP_MAX};
+use crate::tier::Tier;
+use crate::voice::{self, Adpcm, RUN_SRC, Run, STEP_MAX, Steps};
+
+/// Exports `$kernel` (a function of this module, inlined whole) to the C as `$export`: compiled once for each of
+/// [`crate::tier::Tier`]'s levels, the call taking the highest the CPU has.
+macro_rules! tiered {
+    ($export:ident = $kernel:ident($($arg:ident: $ty:ty),*) $(-> $ret:ty)?) => {
+        #[doc = concat!("`", stringify!($kernel), "` as the C calls it, in the build for the CPU's level.")]
+        ///
+        /// # Safety
+        #[doc = concat!("`", stringify!($kernel), "`'s.")]
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn $export($($arg: $ty),*) $(-> $ret)? {
+            #[cfg(target_arch = "x86_64")]
+            {
+                #[target_feature(enable = "sse4.1")]
+                unsafe fn sse41($($arg: $ty),*) $(-> $ret)? {
+                    // SAFETY: the kernel's contract, which is this function's.
+                    unsafe { $kernel($($arg),*) }
+                }
+                #[target_feature(enable = "avx2,fma")]
+                unsafe fn avx2($($arg: $ty),*) $(-> $ret)? {
+                    // SAFETY: the kernel's contract, which is this function's.
+                    unsafe { $kernel($($arg),*) }
+                }
+                #[target_feature(enable = "avx512f,avx512bw,avx512vl")]
+                unsafe fn avx512($($arg: $ty),*) $(-> $ret)? {
+                    // SAFETY: the kernel's contract, which is this function's.
+                    unsafe { $kernel($($arg),*) }
+                }
+                // SAFETY (each arm): the CPU has the features the build is compiled for, a `Tier` of that level
+                // being made only once `is_x86_feature_detected!` has reported them all (`tier.rs`); and the
+                // kernel's contract is the caller's, passed on as it came.
+                match $crate::tier::Tier::current().level() {
+                    $crate::tier::Tier::AVX512 => return unsafe { avx512($($arg),*) },
+                    $crate::tier::Tier::AVX2 => return unsafe { avx2($($arg),*) },
+                    $crate::tier::Tier::SSE41 => return unsafe { sse41($($arg),*) },
+                    _ => {}
+                }
+            }
+            // SAFETY: the kernel's contract is the caller's.
+            unsafe { $kernel($($arg),*) }
+        }
+    };
+}
 
 /// `HOS_AUDIO_DSP_PCM16`: a voice of interleaved PCM16.
 pub const FORMAT_PCM16: i32 = 1;
@@ -66,10 +117,36 @@ pub struct VoiceRun {
     pub yn2: i16,
 }
 
+// `HosAudioVoiceRun` as `host/audio_dsp.h` lays it out, whose own `_Static_assert` names the same numbers (the
+// host's targets are 64-bit; `tests.rs` holds the header's constants to this crate's).
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    use core::mem::{align_of, offset_of, size_of};
+    assert!(size_of::<VoiceRun>() == 112 && align_of::<VoiceRun>() == 8);
+    assert!(offset_of!(VoiceRun, pos) == 16 && offset_of!(VoiceRun, frac) == 32 && offset_of!(VoiceRun, prev) == 48);
+    assert!(offset_of!(VoiceRun, out) == 72 && offset_of!(VoiceRun, stride) == 80 && offset_of!(VoiceRun, vol0) == 100);
+    assert!(offset_of!(VoiceRun, yn1) == 108 && offset_of!(VoiceRun, yn2) == 110);
+};
+
+/// The level the kernels run at on this CPU ([`Tier`]): `baseline`, `sse4.1`, `avx2` or `avx512`, a string that
+/// lasts as long as the program (the mixer's log line names it).
+#[unsafe(no_mangle)]
+pub extern "C" fn hos_audio_dsp_tier_name() -> *const c_char {
+    Tier::current().name().as_ptr()
+}
+
+/// [`Tier::cap`]: the calls from here on at `level` at most (1 the baseline, 2 SSE4.1, 3 AVX2, 4 AVX-512), never
+/// above the CPU's; the level they take is returned. The fixture's, to compare and time each level in the mixer.
+#[unsafe(no_mangle)]
+pub extern "C" fn hos_audio_dsp_tier_cap(level: c_int) -> c_int {
+    c_int::from(Tier::cap(level.clamp(1, 4) as u8).level())
+}
+
 /// The slice of `n` values at `p`, `None` for no pointer or a count below 1.
 ///
 /// # Safety
 /// `p` is null or valid for reads of `n` values for `'a`, with nothing writing them meanwhile.
+#[inline(always)]
 unsafe fn input<'a, T>(p: *const T, n: c_int) -> Option<&'a [T]> {
     let n = usize::try_from(n).ok().filter(|n| *n > 0)?;
     // SAFETY: not null, and the caller's contract.
@@ -82,6 +159,7 @@ unsafe fn input<'a, T>(p: *const T, n: c_int) -> Option<&'a [T]> {
 /// `p` is null or valid for reads and writes of `n` values for `'a`, with nothing else reading or writing them
 /// meanwhile, and the values are ones that were written before (the mixer's statics, or a local it has filled): a
 /// buffer that may never have been written is not borrowed this way ([`hos_audio_dsp_voice_run`]'s `out`).
+#[inline(always)]
 unsafe fn output<'a, T>(p: *mut T, n: c_int) -> Option<&'a mut [T]> {
     let n = usize::try_from(n).ok().filter(|n| *n > 0)?;
     // SAFETY: not null, and the caller's contract.
@@ -92,18 +170,20 @@ unsafe fn output<'a, T>(p: *mut T, n: c_int) -> Option<&'a mut [T]> {
 /// the next one is not the kernel's (the wave buffer's end or its data's, a format or a step it does not take). The
 /// state in `run` is then as the C would leave it after those samples, or untouched for 0.
 ///
-/// The wave data is read as the mixer's C reads it, and no further: only the frames the run takes (the plan is made
-/// first, from the numbers alone), each byte once, through the raw pointer, with no reference made to it. It is the
-/// game's memory, which this cannot lock: `nn::audio` has the game leave a wave buffer's data as it is from the
-/// append until the buffer is released, and a game that wrote it meanwhile would get, here as from the C's loads,
-/// the old bytes or the new in a sample, and nothing else (no value read is used as a size, an index or a place).
+/// The wave data is read as the mixer's C reads it, and no further: only the frames the run takes (the steps are
+/// worked out first, from the numbers alone), each byte once, through the raw pointer, with no reference made to
+/// it. Those are plain loads of the game's memory, which nothing here can lock, so the bytes must not change under
+/// them: a wave buffer's data stays mapped, written and unchanged from `AppendWaveBuffer` until the buffer is
+/// released. That is `nn::audio`'s own rule for the game, and the mixer's C loops need the same of it; a game that
+/// wrote the data meanwhile would race with either side's loads, which neither defines.
 ///
 /// # Safety
-/// `run` is null or a valid `HosAudioVoiceRun`: `data` mapped and readable for `size` bytes, `prev` and `cur` for
-/// `channels` values each (written before, apart from each other), `coefs` for 16 (ADPCM), `out` writable for
-/// `channels * stride` values that nothing else holds (they need not have been written).
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn hos_audio_dsp_voice_run(run: *mut VoiceRun) -> c_int {
+/// `run` is null or a valid `HosAudioVoiceRun`: `data` mapped, written before and written by nothing during the call
+/// for `size` bytes, `prev` and `cur` for `channels` values each (written before, apart from each other), `coefs`
+/// for 16 (ADPCM), `out` writable for `channels * stride` values that nothing else holds (they need not have been
+/// written).
+#[inline(always)]
+unsafe fn voice_run(run: *mut VoiceRun) -> c_int {
     // SAFETY: null or valid, the caller's contract.
     let Some(r) = (unsafe { run.as_mut() }) else { return 0 };
     let (Ok(channels), Ok(stride), Ok(first), Ok(count), Ok(pos), Ok(end), Ok(size)) = (
@@ -135,122 +215,148 @@ pub unsafe extern "C" fn hos_audio_dsp_voice_run(run: *mut VoiceRun) -> c_int {
     let (data, vol0, dvol) = (r.data, r.vol0, r.dvol);
     // (the frames the run can take: no more than the wave buffer has left, the line holds, or the steps can reach)
     let most = (limit - pos).min(RUN_SRC).min((count as f64 * r.step) as usize + 3);
-    // The steps first, from the numbers alone: the wave data is read only once the plan says which frames the run
-    // takes, and no frame past them.
-    let plan = voice::plan(r.frac, r.step, most, count);
-    if plan.out == 0 {
+    // The steps first, from the numbers alone: the wave data is read only once they say which frames the run takes,
+    // and no frame past them. (No array below is cleared: each is written as far as the run goes, and read no
+    // further.)
+    let mut room = Steps::new();
+    let steps = Run::steps(&mut room, r.frac, r.step, most, count);
+    let (samples, src) = (steps.out(), steps.src());
+    if samples == 0 {
         return 0;
     }
-    let src = plan.src;
     // SAFETY: `prev` and `cur` hold a value a channel, the caller's contract (not null, checked above); they are
     // the voice's own, apart from each other and from everything else here.
     let (prev, cur) =
         unsafe { (slice::from_raw_parts_mut(r.prev, channels), slice::from_raw_parts_mut(r.cur, channels)) };
-    // Channel c's frames pos .. pos + src into `line`, after its `prev` and `cur`.
-    let pcm16 = |line: &mut [f32; RUN_SRC + 2], c: usize| {
-        for (k, s) in line[2..2 + src].iter_mut().enumerate() {
-            // SAFETY: frame pos + k is one the run takes, below `held` (src is at most `most`), so its `channels`
-            // samples lie within `size` bytes of `data`. A load through the raw pointer, unaligned, each sample
-            // once: no reference is ever made to the game's memory (see the function's contract on `data`).
-            let raw = unsafe { data.add(((pos + k) * channels + c) * 2).cast::<i16>().read_unaligned() };
-            *s = voice::sample(i16::from_le(raw));
-        }
-    };
-    let mut line = [0.0f32; RUN_SRC + 2];
-    (line[0], line[1]) = (prev[0], cur[0]);
-    if r.format == FORMAT_PCM16 {
-        pcm16(&mut line, 0);
-    } else if src > 0 {
-        // (the 8-byte frames of 14 samples that hold the run's: at most 38, the last one up to the byte of the
-        // run's last sample, as far as the C's own reads go)
-        let last = pos + src - 1;
-        let (from, to) = (pos / 14, last / 14);
-        let mut bytes = [0u8; (RUN_SRC / 14 + 2) * 8];
-        let n = (to - from) * 8 + 2 + (last % 14) / 2;
-        // SAFETY: sample `last` is below `held`, so its frame `to` ends within `size` bytes of `data`, and n bytes
-        // from frame `from` end within frame `to`; n is at most `bytes`' length (src is at most RUN_SRC), and
-        // `bytes` is a local. A copy through the raw pointer, each byte once: the decoder reads the copy, never
-        // the game's memory.
-        unsafe { core::ptr::copy_nonoverlapping(data.add(from * 8), bytes.as_mut_ptr(), n) };
-        // SAFETY: sixteen coefficients, the caller's contract (checked not null above).
-        let coefs = unsafe { r.coefs.cast::<[i16; 16]>().read_unaligned() };
-        let mut decoder = Adpcm { coefs, yn1: r.yn1, yn2: r.yn2 };
-        decoder.decode(&bytes[..(to - from + 1) * 8], pos % 14, &mut line[2..2 + src]);
-        // (the history after the frames taken, which are all that was decoded)
-        (r.yn1, r.yn2) = (decoder.yn1, decoder.yn2);
-    }
+    // A channel's line: its `prev`, its `cur`, then its frames pos .. pos + src.
+    let mut line = [MaybeUninit::<f32>::uninit(); RUN_SRC + 2];
     for c in 0..channels {
-        if c > 0 {
-            (line[0], line[1]) = (prev[c], cur[c]);
-            pcm16(&mut line, c);
+        line[0].write(prev[c]);
+        line[1].write(cur[c]);
+        let frames = &mut line[2..2 + src];
+        if r.format == FORMAT_PCM16 {
+            // SAFETY (the loads below, and this place): frame pos + k is one the run takes, below `held` (src is at
+            // most `most`), so its `channels` samples lie within `size` bytes of `data`, which are written and
+            // unchanged for the call (the contract on `data`); with no frame taken, the place is not loaded from,
+            // and is within the data or at its end (pos is below `held`). Loads through the raw pointer, unaligned,
+            // each sample once: no reference is made to the game's memory.
+            let channel = unsafe { data.add((pos * channels + c) * 2).cast::<i16>() };
+            if channels == 1 {
+                // (one channel: the samples lie one after another, and the loop is written wide)
+                for (k, s) in frames.iter_mut().enumerate() {
+                    s.write(voice::sample(i16::from_le(unsafe { channel.add(k).read_unaligned() })));
+                }
+            } else {
+                for (k, s) in frames.iter_mut().enumerate() {
+                    s.write(voice::sample(i16::from_le(unsafe { channel.add(k * channels).read_unaligned() })));
+                }
+            }
+        } else if src > 0 {
+            // (mono. The 8-byte frames of 14 samples that hold the run's: at most 38, the last one up to the byte
+            // of the run's last sample, as far as the C's own reads go)
+            let last = pos + src - 1;
+            let (from, to) = (pos / 14, last / 14);
+            let (read, whole) = ((to - from) * 8 + 2 + (last % 14) / 2, (to - from + 1) * 8);
+            let mut bytes = [MaybeUninit::<u8>::uninit(); (RUN_SRC / 14 + 2) * 8];
+            // (the last frame's eight bytes cleared first, one store: the copy then leaves zeros after the byte of
+            // the run's last sample, which hold no sample of the run's)
+            bytes[whole - 8..whole].fill(MaybeUninit::new(0));
+            // SAFETY: sample `last` is below `held`, so its frame `to` ends within `size` bytes of `data`, and
+            // `read` bytes from frame `from` end within frame `to`; they are written and unchanged for the call
+            // (the contract on `data`). `read` is at most `whole`, which is at most `bytes`' length (src is at most
+            // RUN_SRC), and `bytes` is a local. A copy through the raw pointer, each byte once: the decoder reads
+            // the copy, never the game's memory.
+            unsafe { core::ptr::copy_nonoverlapping(data.add(from * 8), bytes.as_mut_ptr().cast::<u8>(), read) };
+            // SAFETY: the first `read` bytes were copied in, and the rest up to `whole` are among the last eight,
+            // cleared before the copy (`read` is at least `whole` less 6).
+            let stream = unsafe { bytes[..whole].assume_init_ref() };
+            // SAFETY: sixteen coefficients, the caller's contract (checked not null above).
+            let coefs = unsafe { r.coefs.cast::<[i16; 16]>().read_unaligned() };
+            let mut decoder = Adpcm { coefs, yn1: r.yn1, yn2: r.yn2 };
+            if decoder.decode(stream, pos % 14, frames) != src {
+                return 0; // (never: the frames copied hold the run's samples. Nothing was touched)
+            }
+            // (the history after the frames taken, which are all that was decoded)
+            (r.yn1, r.yn2) = (decoder.yn1, decoder.yn2);
         }
-        // SAFETY: channel c's samples first .. first + plan.out lie in its `stride` (plan.out is at most count, and
+        // SAFETY: the line's first src + 2 values are written: the two above, and its frames 2 .. 2 + src each by
+        // the PCM16 loop, or all by the decoder (it answered src, their number; it has none to write for src 0).
+        let line = unsafe { line[..src + 2].assume_init_ref() };
+        // SAFETY: channel c's samples first .. first + samples lie in its `stride` (`samples` is at most count, and
         // first + count at most stride), within the `channels * stride` the caller gives, and nothing else holds
         // them. They may never have been written (the mixer's frame is a local it does not clear), so they are
         // borrowed as `MaybeUninit` and only written.
         let out =
-            unsafe { slice::from_raw_parts_mut(r.out.add(c * stride + first).cast::<MaybeUninit<f32>>(), plan.out) };
-        voice::interpolate(out, &line, &plan, first, vol0, dvol);
+            unsafe { slice::from_raw_parts_mut(r.out.add(c * stride + first).cast::<MaybeUninit<f32>>(), samples) };
+        steps.interpolate(out, line, first, vol0, dvol);
         (prev[c], cur[c]) = (line[src], line[src + 1]);
     }
     r.pos += src as i64;
-    r.frac = plan.frac;
-    plan.out as c_int
+    r.frac = steps.frac();
+    samples as c_int
 }
+tiered!(hos_audio_dsp_voice_run = voice_run(run: *mut VoiceRun) -> c_int);
 
 /// [`crate::mix_ramp`] over `n` samples.
 ///
 /// # Safety
 /// `dst` and `src` are null or valid for `n` values, and do not overlap.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn hos_audio_dsp_mix_ramp(dst: *mut f32, src: *const f32, n: c_int, g0: f32, dg: f32) {
+#[inline(always)]
+unsafe fn mix_ramp(dst: *mut f32, src: *const f32, n: c_int, g0: f32, dg: f32) {
     // SAFETY: the caller's contract.
     if let (Some(dst), Some(src)) = unsafe { (output(dst, n), input(src, n)) } {
         crate::mix_ramp(dst, src, g0, dg);
     }
 }
+tiered!(hos_audio_dsp_mix_ramp = mix_ramp(dst: *mut f32, src: *const f32, n: c_int, g0: f32, dg: f32));
 
 /// [`crate::mix_gain`] over `n` samples.
 ///
 /// # Safety
 /// `dst` and `src` are null or valid for `n` values, and do not overlap.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn hos_audio_dsp_mix_gain(dst: *mut f32, src: *const f32, n: c_int, g: f32) {
+#[inline(always)]
+unsafe fn mix_gain(dst: *mut f32, src: *const f32, n: c_int, g: f32) {
     // SAFETY: the caller's contract.
     if let (Some(dst), Some(src)) = unsafe { (output(dst, n), input(src, n)) } {
         crate::mix_gain(dst, src, g);
     }
 }
+tiered!(hos_audio_dsp_mix_gain = mix_gain(dst: *mut f32, src: *const f32, n: c_int, g: f32));
 
 /// [`crate::mix_gain2`] over `n` samples.
 ///
 /// # Safety
 /// `dst` and `src` are null or valid for `n` values, and do not overlap.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn hos_audio_dsp_mix_gain2(dst: *mut f32, src: *const f32, n: c_int, g: f32, side: f32) {
+#[inline(always)]
+unsafe fn mix_gain2(dst: *mut f32, src: *const f32, n: c_int, g: f32, side: f32) {
     // SAFETY: the caller's contract.
     if let (Some(dst), Some(src)) = unsafe { (output(dst, n), input(src, n)) } {
         crate::mix_gain2(dst, src, g, side);
     }
 }
+tiered!(hos_audio_dsp_mix_gain2 = mix_gain2(dst: *mut f32, src: *const f32, n: c_int, g: f32, side: f32));
 
 /// [`crate::silent`]: 1 when the `n` samples are all zeros (none: 1).
 ///
 /// # Safety
 /// `samples` is null or valid for `n` values.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn hos_audio_dsp_silent(samples: *const f32, n: c_int) -> c_int {
+#[inline(always)]
+unsafe fn silent(samples: *const f32, n: c_int) -> c_int {
     // SAFETY: the caller's contract.
-    c_int::from(unsafe { input(samples, n) }.is_none_or(crate::silent))
+    match unsafe { input(samples, n) } {
+        Some(samples) => c_int::from(crate::silent(samples)),
+        None => 1,
+    }
 }
+tiered!(hos_audio_dsp_silent = silent(samples: *const f32, n: c_int) -> c_int);
 
 /// [`crate::biquad`] over `n` samples, in place.
 ///
 /// # Safety
 /// `samples` is null or valid for `n` values; `b`, `a` and `z` are null (nothing is done) or valid for 3, 2 and 2,
 /// and `z` is no part of the others.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn hos_audio_dsp_biquad(samples: *mut f32, n: c_int, b: *const f32, a: *const f32, z: *mut f32) {
+#[inline(always)]
+unsafe fn biquad(samples: *mut f32, n: c_int, b: *const f32, a: *const f32, z: *mut f32) {
     // SAFETY: the caller's contract: the samples, and three, two and two values read (the coefficients) or held
     // (the state) for the call.
     unsafe {
@@ -267,21 +373,15 @@ pub unsafe extern "C" fn hos_audio_dsp_biquad(samples: *mut f32, n: c_int, b: *c
         }
     }
 }
+tiered!(hos_audio_dsp_biquad = biquad(samples: *mut f32, n: c_int, b: *const f32, a: *const f32, z: *mut f32));
 
 /// [`crate::biquad_q14`] over `n` samples.
 ///
 /// # Safety
 /// `out` and `input` are null or valid for `n` values and do not overlap; `b`, `a` and `st` are null (nothing is
 /// done) or valid for 3, 2 and 4, and `st` is no part of the others.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn hos_audio_dsp_biquad_q14(
-    out: *mut i32,
-    input: *const i32,
-    b: *const i16,
-    a: *const i16,
-    st: *mut f32,
-    n: c_int,
-) {
+#[inline(always)]
+unsafe fn biquad_q14(out: *mut i32, input: *const i32, b: *const i16, a: *const i16, st: *mut f32, n: c_int) {
     // SAFETY: the caller's contract: the samples, and three, two and four values read (the coefficients) or held
     // (the state) for the call.
     unsafe {
@@ -294,38 +394,46 @@ pub unsafe extern "C" fn hos_audio_dsp_biquad_q14(
         }
     }
 }
+tiered!(
+    hos_audio_dsp_biquad_q14 = biquad_q14(
+        out: *mut i32, input: *const i32, b: *const i16,
+        a: *const i16, st: *mut f32, n: c_int
+    )
+);
 
 /// [`crate::to_pcm32`] over `n` samples.
 ///
 /// # Safety
 /// `dst` and `src` are null or valid for `n` values, and do not overlap.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn hos_audio_dsp_to_pcm32(dst: *mut i32, src: *const f32, n: c_int) {
+#[inline(always)]
+unsafe fn to_pcm32(dst: *mut i32, src: *const f32, n: c_int) {
     // SAFETY: the caller's contract.
     if let (Some(dst), Some(src)) = unsafe { (output(dst, n), input(src, n)) } {
         crate::to_pcm32(dst, src);
     }
 }
+tiered!(hos_audio_dsp_to_pcm32 = to_pcm32(dst: *mut i32, src: *const f32, n: c_int));
 
 /// [`crate::from_pcm32`] over `n` samples.
 ///
 /// # Safety
 /// `dst` and `src` are null or valid for `n` values, and do not overlap.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn hos_audio_dsp_from_pcm32(dst: *mut f32, src: *const i32, n: c_int) {
+#[inline(always)]
+unsafe fn from_pcm32(dst: *mut f32, src: *const i32, n: c_int) {
     // SAFETY: the caller's contract.
     if let (Some(dst), Some(src)) = unsafe { (output(dst, n), input(src, n)) } {
         crate::from_pcm32(dst, src);
     }
 }
+tiered!(hos_audio_dsp_from_pcm32 = from_pcm32(dst: *mut f32, src: *const i32, n: c_int));
 
 /// [`crate::limit`] over `channels` channels of `frames` samples each, one after another at `planar`: the envelope
 /// the frame ends with (`env` when there is nothing to limit).
 ///
 /// # Safety
 /// `planar` is null or valid for `channels * frames` values.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn hos_audio_dsp_limit(
+#[inline(always)]
+unsafe fn limit(
     planar: *mut f32,
     channels: c_int,
     frames: c_int,
@@ -341,17 +449,24 @@ pub unsafe extern "C" fn hos_audio_dsp_limit(
         None => env,
     }
 }
+tiered!(
+    hos_audio_dsp_limit = limit(
+        planar: *mut f32, channels: c_int, frames: c_int, gain_in: f32,
+        threshold: f32, gain_out: f32, env: f32
+    ) -> f32
+);
 
 /// [`crate::to_s16`]: `channels` channels of `frames` samples each at `planar` to `frames` interleaved frames at
 /// `pcm`.
 ///
 /// # Safety
 /// `pcm` and `planar` are null or valid for `channels * frames` values, and do not overlap.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn hos_audio_dsp_to_s16(pcm: *mut i16, planar: *const f32, channels: c_int, frames: c_int) {
+#[inline(always)]
+unsafe fn to_s16(pcm: *mut i16, planar: *const f32, channels: c_int, frames: c_int) {
     let (Ok(frames_n), Some(n)) = (usize::try_from(frames), channels.checked_mul(frames)) else { return };
     // SAFETY: the caller's contract.
     if let (Some(pcm), Some(planar)) = unsafe { (output(pcm, n), input(planar, n)) } {
         crate::to_s16(pcm, planar, frames_n);
     }
 }
+tiered!(hos_audio_dsp_to_s16 = to_s16(pcm: *mut i16, planar: *const f32, channels: c_int, frames: c_int));

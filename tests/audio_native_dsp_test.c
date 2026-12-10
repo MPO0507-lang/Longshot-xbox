@@ -1,9 +1,11 @@
 /* The mixer itself (host/nn_audio.c from its constants to render_frame's end: tests/test_audio_native_dsp.py cuts it
    into audio_native_dsp.inc) run on authored voices with its own C loops, with the Rust kernels of
    game/crates/hos-audio-dsp (HOS_NATIVE_AUDIO_DSP), and with the two flipped every frame as HOS_AB may: every PCM
-   sample and the state after every frame must be the same bits. Then the two timed on a busier scene. No game, no
-   audio device. */
+   sample and the state after every frame must be the same bits, at every CPU level the kernels have a build for and
+   this CPU runs. Then the calls a frame costs for the voices and channels the kernels have nothing to gain on, the
+   line the mixer logs, and the C and each level timed on a busier scene. No game, no audio device. */
 #include <math.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -23,7 +25,17 @@ typedef int CRITICAL_SECTION;
 static void InitializeCriticalSection(int *lock) { *lock = 0; }
 static void EnterCriticalSection(int *lock) { CHECK(!*lock); *lock = 1; }
 static void LeaveCriticalSection(int *lock) { CHECK(*lock); *lock = 0; }
-static void hos_log(const char *format, ...) { (void)format; }
+/* The mixer's log: the line that says which loops it runs is kept (main checks it is said once, and what it says). */
+static int said_lines;
+static char said[200];
+static void hos_log(const char *format, ...) {
+    if (strncmp(format, "audio: native DSP", 17) && strncmp(format, "audio: C reference DSP", 22)) return;
+    va_list args;
+    va_start(args, format);
+    vsnprintf(said, sizeof said, format, args);
+    va_end(args);
+    said_lines++;
+}
 #define GP(value) ((void *)(uintptr_t)(value))
 static void *hos_guest_range(uint64_t a, uint64_t n) { (void)n; return GP(a); }   /* (here the guest's addresses are the host's) */
 #define G64(value) (*(uint64_t *)GP(value))
@@ -31,6 +43,12 @@ static void *hos_guest_range(uint64_t a, uint64_t n) { (void)n; return GP(a); } 
 #include "../host/audio_source.h"
 #include "../host/pad_speaker.h"
 #include "../host/audio_dsp.h"   /* (with it the cut below has its calls of the kernels) */
+/* The mixer's calls of a run and of a channel's silence, counted on their way to the kernels (calls(), below). */
+static long run_calls, silent_calls;
+static int counted_voice_run(HosAudioVoiceRun *run) { run_calls++; return hos_audio_dsp_voice_run(run); }
+static int counted_silent(const float *samples, int n) { silent_calls++; return hos_audio_dsp_silent(samples, n); }
+#define hos_audio_dsp_voice_run counted_voice_run
+#define hos_audio_dsp_silent counted_silent
 /* The switch, as the test sets it for a frame (host/hos.h's hos_ab_value stands behind this in the game). normal is
    what the mixer read from the environment: 1, the default with the variable unset, which tests/test_audio_native_dsp.py
    takes out of this program's environment whatever the shell it was started from has. */
@@ -50,7 +68,7 @@ static uint32_t rnd(void) { seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed
 static float unit(void) { return (float)(int32_t)rnd() / 2147483648.0f; }   /* -1 up to 1 */
 
 /* ---- the scene: voices of every kind the mixer takes, fed wave buffers as a game's sound thread would ---- */
-enum { NV = 16, NWAVE = 4, WAVE = 16384 };
+enum { NV = 19, NWAVE = 4, WAVE = 16384, WILD = 16, ONE_FRAME = 17 };
 static _Alignas(16) uint8_t wave[NV][NWAVE][WAVE];
 static int16_t context[NV][NWAVE][3];
 static int fed[NV];
@@ -72,6 +90,10 @@ static const struct { int format, channels, rate; float pitch; int frames, loop;
     {FMT_ADPCM, 2, 32000, 1.0f, 3000, 0},      /* (stepped by the C either way: ADPCM is mono) */
     {FMT_ADPCM, 1, 32000, 0.37f, 41, 0},       /* short ADPCM buffers that start within a frame, a context each */
     {FMT_PCM16, 2, 22050, 7.9f, 4000, 1},      /* many source frames an output sample */
+    {FMT_ADPCM, 1, 32000, 1.0f, 500, 1},       /* WILD: headers, coefficients and a history no encoder writes, whose sums
+                                                  pass 32 bits; looping, the history from the context at each loop */
+    {FMT_PCM16, 1, 48000, 1.0f, 1, 1},         /* ONE_FRAME: a wave buffer of one frame, looping: every sample at its end */
+    {FMT_PCM16, 1, 48000, 130.0f, 8000, 1},    /* a step near the kernel's line: runs of three samples, or four */
 };
 
 static void feed(int i) {   /* one more wave buffer for voice i */
@@ -79,8 +101,9 @@ static void feed(int i) {   /* one more wave buffer for voice i */
     if (v->nwb >= NWAVE - 1) return;
     const int k = fed[i]++ % NWAVE, format = kinds[i].format;
     for (int b = 0; b < WAVE; b++) wave[i][k][b] = (uint8_t)rnd();
-    if (format == FMT_ADPCM)
+    if (format == FMT_ADPCM && i != WILD)
         for (int b = 0; b < WAVE; b += 8) wave[i][k][b] &= 0x7B;   /* (the scales an encoder writes) */
+    if (i == WILD) wave[i][k][0] = 0x0F;   /* (the frame the context's history meets: the first coefficient pair, a scale of 2^15) */
     if (format == FMT_FLOAT) {
         float *f = (float *)wave[i][k];
         static const float odd[] = {NAN, INFINITY, -INFINITY, -0.0f, 1e-42f, -1e-42f, 3e38f};
@@ -89,13 +112,14 @@ static void feed(int i) {   /* one more wave buffer for voice i */
     const int bytes = format == FMT_PCM16 ? 2 * kinds[i].channels : format == FMT_FLOAT ? 4 * kinds[i].channels : kinds[i].channels;
     const int held = format == FMT_ADPCM ? WAVE / 8 * 14 : WAVE / bytes;
     int end = kinds[i].frames, start = 0;
-    if (end <= held) end -= (int)(rnd() % 7);
+    if (end <= held && i != ONE_FRAME) end -= (int)(rnd() % 7);
     if (i == 14 || i == 3) start = (int)(rnd() % 20);
     if (start >= end) start = 0;
     context[i][k][1] = (int16_t)rnd(), context[i][k][2] = (int16_t)rnd();
+    if (i == WILD) context[i][k][1] = context[i][k][2] = INT16_MIN;   /* (x the first pair, twice -2^15: 2^31, past an int32) */
     v->wb[v->nwb] = 0x1000u * (unsigned)i + (unsigned)fed[i];
     v->wbc[v->nwb] = (WB){.buffer = (uintptr_t)wave[i][k], .size = WAVE, .start = start, .end = end, .loop = kinds[i].loop,
-                          .context = format == FMT_ADPCM && (i == 14 || k & 1) ? (uintptr_t)context[i][k] : 0,
+                          .context = format == FMT_ADPCM && (i == 14 || i == WILD || k & 1) ? (uintptr_t)context[i][k] : 0,
                           .source = (int)(rnd() % 4)};
     v->nwb++;
 }
@@ -154,6 +178,11 @@ static void scene(void) {
         v->format = kinds[i].format, v->channels = kinds[i].channels, v->rate = kinds[i].rate, v->pitch = kinds[i].pitch;
         v->volume = 1.0f;
         for (int k = 0; k < 16; k++) v->coefs[k] = (int16_t)((int)(rnd() % 4096) - 2048);
+        if (i == WILD) {
+            static const int16_t wild[16] = {INT16_MIN, INT16_MIN, INT16_MAX, INT16_MAX, -1, 1, 0, 0,
+                                             2048, -2048, 30000, -30000, 7, 9, INT16_MIN, INT16_MAX};
+            memcpy(v->coefs, wild, sizeof wild);
+        }
         if (i % 3 == 0) v->dest_kind = DEST_SPLITTER, v->dest = 0;
         else v->dest_kind = DEST_MIX, v->dest = i % 3 == 1 ? 0 : 2;
         if (i == 5) v->dest_kind = DEST_MIX, v->dest = 2;   /* (what is not a number goes through the reverb, which drops it) */
@@ -255,7 +284,10 @@ static void same(const Run *a, const Run *b, const char *what) {
     CHECK(a->played == b->played && a->released == b->released);
 }
 
-static void compare(int channels, int pad, int tv_delay) {
+static int top;   /* the CPU's level, the highest the kernels run at here: 1 the baseline to 4 (main) */
+
+/* levels: the kernels held to each level below the CPU's too, in turn (their builds for a lesser CPU, run here) */
+static void compare(int channels, int pad, int tv_delay, int levels) {
     pad_on = pad, pad_tv_delay = tv_delay;
     for (int how = 0; how < 3; how++) run(&runs[how], how, channels);
     /* (the scene is one worth comparing: sound, clipped now and then, buffers finished and released) */
@@ -268,6 +300,79 @@ static void compare(int channels, int pad, int tv_delay) {
     printf("  %d channels%s: %d frames the same bits (%lld source frames, %lld wave buffers released, %d samples clipped)\n",
            channels, pad ? tv_delay ? ", the pad's speaker and the TV held back" : ", the pad's speaker" : "", FRAMES,
            (long long)runs[0].played, (long long)runs[0].released, clipped);
+    for (int level = 1; levels && level < top; level++) {
+        CHECK(hos_audio_dsp_tier_cap(level) == level);
+        char what[64];
+        snprintf(what, sizeof what, "the kernels held to %s", hos_audio_dsp_tier_name());
+        run(&runs[KERNELS], KERNELS, channels);
+        same(&runs[C_LOOPS], &runs[KERNELS], what);
+        printf("    and %s: the same bits\n", what);
+    }
+    CHECK(hos_audio_dsp_tier_cap(4) == top);
+}
+
+/* ---- the calls a frame costs where the kernels have nothing to gain ---- */
+static void lone_voice(int i, int format, int rate, float pitch, int frames, int loop, int bytes) {
+    Voice *v = &voices[i];
+    v->used = 1, v->state = PLAY_STARTED, v->snap = 1, v->volume = 1.0f;
+    v->format = format, v->channels = 1, v->rate = rate, v->pitch = pitch;
+    for (int b = 0; b < WAVE; b++) wave[i][0][b] = (uint8_t)rnd();
+    for (int k = 0; k < 16; k++) v->coefs[k] = (int16_t)((int)(rnd() % 4096) - 2048);
+    v->wb[0] = 1, v->nwb = 1;
+    v->wbc[0] = (WB){.buffer = (uintptr_t)wave[i][0], .size = (uint64_t)bytes, .end = frames, .loop = (uint8_t)loop, .source = -1};
+}
+static void frames_of(int n) {
+    static int16_t pcm[FRAME * 6];
+    run_calls = silent_calls = 0;
+    for (int f = 0; f < n; f++) render_frame(pcm, 6);
+}
+static void calls(void) {
+    enum { N = 50 };
+    pad_on = pad_tv_delay = 0, native_now = 1;
+    /* Voices whose runs come to nothing or next to it: asked about once or twice a frame, not at each of its 240
+       samples (which was a call a sample under the mixer's lock, each slower than the C's step). */
+    reset();
+    for (int m = 0; m < 3; m++) mixes[m].used = 1, mixes[m].volume = 1.0f, mixes[m].buffers = m ? 2 : 6;
+    mixes[0].final_mix = 1, mixes[0].dest_kind = DEST_NONE;
+    mixes[1].dest_kind = mixes[2].dest_kind = DEST_MIX, mixes[1].dest = mixes[2].dest = 0;
+    sink_mix = 0, sink_n = 6;
+    lone_voice(0, FMT_PCM16, 48000, 1.0f, 1, 1, WAVE);        /* a wave buffer of one frame, looping */
+    lone_voice(1, FMT_PCM16, 32000, 1.0f, 30000, 0, 2000);    /* an end past its data: silence from frame 1000 on */
+    lone_voice(2, FMT_ADPCM, 32000, 1.0f, 60000, 0, 800);     /* the same, ADPCM: from sample 1400 on */
+    lone_voice(3, FMT_PCM16, 48000, 200.0f, 8000, 1, WAVE);   /* 200 source frames a sample: runs of two */
+    for (int i = 0; i < 4; i++) voices[i].dest_kind = DEST_MIX, voices[i].dest = 0, voices[i].vol[0][0] = voices[i].ramp_vol[0][0] = 0.1f;
+    frames_of(N);
+    CHECK(voices[1].nwb && voices[2].nwb && voices[1].pos > 1000 && voices[2].pos > 1400);   /* (past their data, still playing) */
+    CHECK(run_calls >= 4 * N && run_calls <= 2 * 4 * N);
+    printf("  calls: %ld runs asked for in %d frames of 4 voices the kernel takes little or nothing of (240 a frame each, asked a sample at a time)\n",
+           run_calls, N);
+
+    /* A channel's silence: looked for once for all a splitter's destinations that take it as the voice left it, once
+       more for each destination that filters it, and not at all where no buffer has a volume for it. */
+    reset();
+    for (int m = 0; m < 3; m++) mixes[m].used = 1, mixes[m].volume = 1.0f, mixes[m].buffers = m ? 2 : 6;
+    mixes[0].final_mix = 1, mixes[0].dest_kind = DEST_NONE;
+    mixes[1].dest_kind = mixes[2].dest_kind = DEST_MIX, mixes[1].dest = mixes[2].dest = 0;
+    Splitter *sp = &splitters[0];
+    sp->used = 1, sp->channels = 1, sp->dests = 3, sp->dest_mix[0] = 0, sp->dest_mix[1] = 1, sp->dest_mix[2] = 2;
+    for (int d = 0; d < 3; d++) sp->vol[d][0][0] = sp->vol[d][0][1] = 0.1f;
+    memcpy(sp->ramp, sp->vol, sizeof sp->ramp);
+    for (int i = 0; i < 2; i++) lone_voice(i, FMT_PCM16, 48000, 1.0f, 8000, 1, WAVE), voices[i].dest_kind = DEST_SPLITTER, voices[i].dest = 0;
+    frames_of(N);
+    CHECK(silent_calls == 2 * N);   /* (three destinations, two buffers each: once a voice all the same) */
+    sp->bq_on[2][0] = 1, sp->bq_epoch[2][0] = 1, biquad_set(sp->bq_b[2][0], sp->bq_a[2][0]);
+    frames_of(N);
+    CHECK(silent_calls == 2 * N + 2 * N);   /* (and once more for the destination with a filter: its own samples) */
+    memset(sp->vol, 0, sizeof sp->vol), memset(sp->ramp, 0, sizeof sp->ramp);
+    frames_of(N);
+    CHECK(silent_calls == 0);   /* (no volume anywhere: nothing would be added, nothing is read) */
+    for (int i = 0; i < 2; i++) voices[i].dest_kind = DEST_MIX, voices[i].dest = 0, voices[i].snap = 1;
+    frames_of(N);
+    CHECK(silent_calls == 0);   /* (straight to a mix that takes none of it) */
+    for (int i = 0; i < 2; i++) voices[i].vol[0][1] = voices[i].vol[0][4] = 0.1f, voices[i].snap = 1;
+    frames_of(N);
+    CHECK(silent_calls == 2 * N);   /* (and into two of its buffers: once a voice) */
+    printf("  calls: a channel's silence looked for once a voice for a splitter's unfiltered destinations and a mix's buffers, never where no volume takes it\n");
 }
 
 /* ---- the time of a frame on a busier scene: 64 voices as a game plays them, to a splitter or a mix ---- */
@@ -319,16 +424,21 @@ static double now(void) {   /* seconds on a clock that only goes forward (the wa
 #endif
 }
 static int by_time(const void *a, const void *b) { return (*(const double *)a > *(const double *)b) - (*(const double *)a < *(const double *)b); }
-static void bench(void) {
-    enum { N = 2000, ROUNDS = 5 };
+static void bench(void) {   /* how: 0 the C loops, then the kernels held to level 1 (the baseline) up to the CPU's */
+    enum { N = 2000, ROUNDS = 5, WAYS = 5 };
     static int16_t pcm[FRAME * 6];
-    double times[2][ROUNDS], median[2];
-    uint64_t sum[2] = {0, 0};
+    double times[WAYS][ROUNDS], median[WAYS];
+    uint64_t sum[WAYS] = {0};
+    char names[WAYS][16] = {"the C loops"};
     pad_on = pad_tv_delay = 0;
     for (int round = 0; round < ROUNDS; round++)
-        for (int how = 0; how < 2; how++) {
+        for (int how = 0; how <= top; how++) {
             bench_scene();
-            native_now = how;
+            native_now = how > 0;
+            if (how) {
+                CHECK(hos_audio_dsp_tier_cap(how) == how);
+                snprintf(names[how], sizeof names[how], "%s", hos_audio_dsp_tier_name());
+            }
             uint64_t s = 0;
             const double t0 = now();
             for (int f = 0; f < N; f++) {
@@ -340,29 +450,45 @@ static void bench(void) {
             times[how][round] = (now() - t0) / N;
             sum[how] = s;
         }
-    CHECK(sum[0] == sum[1]);
-    /* (the median of the rounds, the two ways run in turn, and every round beside it: the spread is there to see) */
-    for (int how = 0; how < 2; how++) {
+    CHECK(hos_audio_dsp_tier_cap(4) == top);
+    /* (the median of the rounds, the ways run in turn, and every round beside it: the spread is there to see) */
+    for (int how = 0; how <= top; how++) {
+        CHECK(sum[how] == sum[0]);
         double sorted[ROUNDS];
         memcpy(sorted, times[how], sizeof sorted);
         qsort(sorted, ROUNDS, sizeof sorted[0], by_time);
         median[how] = sorted[ROUNDS / 2];
     }
-    printf("  time: %d voices, a frame of 240 samples, the median of %d rounds: %.1f us on the C loops, %.1f us on the kernels (%.2fx; %.2f %% and %.2f %% of a core at 200 frames a second)\n",
-           BV, ROUNDS, median[0] * 1e6, median[1] * 1e6, median[0] / median[1], median[0] * 200 * 100, median[1] * 200 * 100);
-    for (int how = 0; how < 2; how++) {
-        printf("    %s, each round (us):", how ? "the kernels" : "the C loops");
+    printf("  time: %d voices, a frame of 240 samples, the median of %d rounds: %.1f us on the C loops, %.1f us on the kernels (%s, this CPU's level: %.2fx; %.2f %% and %.2f %% of a core at 200 frames a second)\n",
+           BV, ROUNDS, median[0] * 1e6, median[top] * 1e6, names[top], median[0] / median[top], median[0] * 200 * 100,
+           median[top] * 200 * 100);
+    for (int how = 0; how <= top; how++) {
+        printf("    %s%s, median %.1f us, each round:", how ? "the kernels held to " : "", names[how], median[how] * 1e6);
         for (int round = 0; round < ROUNDS; round++) printf(" %.1f", times[how][round] * 1e6);
         printf("\n");
     }
 }
 
-int main(void) {
-    compare(2, 0, 0);
-    compare(6, 0, 0);
-    compare(6, 1, 0);
-    compare(2, 1, 480);
-    bench();
+int main(int argc, char **argv) {
+    top = hos_audio_dsp_tier_cap(4);
+    CHECK(top >= 1 && top <= 4 && !said_lines);
+    compare(2, 0, 0, 0);
+    /* (the mixer said which loops it runs at its first frame, which the C loops ran, and has not said it again) */
+    CHECK(said_lines == 1 && !strcmp(said, "audio: C reference DSP active (HOS_NATIVE_AUDIO_DSP=unset)"));
+    compare(6, 0, 0, 1);
+    compare(6, 1, 0, 0);
+    compare(2, 1, 480, 0);
+    calls();
+    if (argc > 1 && !strcmp(argv[1], "--bench")) bench();
+    /* the line of a first frame on the kernels: the level they run at */
+    static int16_t pcm[FRAME * 6];
+    char want[200];
+    snprintf(want, sizeof want, "audio: native DSP kernels active (tier: %s, HOS_NATIVE_AUDIO_DSP=unset)", hos_audio_dsp_tier_name());
+    CHECK(said_lines == 1);
+    au_native_said = 0, native_now = 1;
+    render_frame(pcm, 6), render_frame(pcm, 6);
+    CHECK(said_lines == 2 && !strcmp(said, want));
+    printf("  log: %s\n", said);
     printf("PASS: the mixer on the Rust kernels gives the C loops' samples and state\n");
     return 0;
 }

@@ -141,6 +141,17 @@ static int au_native_dsp(void) {
     if (v < 0) v = env_on_or("HOS_NATIVE_AUDIO_DSP", 1);
     return hos_ab_value("HOS_NATIVE_AUDIO_DSP", v);
 }
+/* Which loops the mixer runs, said once, at its first frame: the kernels and the CPU level they run at (the crate's
+   tier.rs), or the C loops, with what the switch was set to. (An A/B that flips it afterwards has its own lines:
+   host/hos_ab.c.) */
+static int au_native_said;
+static void au_native_say(void) {
+    if (__atomic_exchange_n(&au_native_said, 1, __ATOMIC_RELAXED)) return;
+    const char *set = getenv("HOS_NATIVE_AUDIO_DSP");
+    if (!set) set = "unset";
+    if (au_native) hos_log("audio: native DSP kernels active (tier: %s, HOS_NATIVE_AUDIO_DSP=%.16s)", hos_audio_dsp_tier_name(), set);
+    else hos_log("audio: C reference DSP active (HOS_NATIVE_AUDIO_DSP=%.16s)", set);
+}
 #endif
 
 static void au_lock(void) {
@@ -231,8 +242,13 @@ static int16_t adpcm_sample(Voice *v, const WB *w, int64_t s) {
     if (nibble >= 8) nibble -= 16;
     const int idx = (header >> 4) & 7, scale = 1 << (header & 0xF);
     const int c1 = v->coefs[idx * 2], c2 = v->coefs[idx * 2 + 1];
-    int32_t val = ((nibble * scale) << 11) + c1 * v->yn1 + c2 * v->yn2;
-    val = (val + 1024) >> 11;
+    /* (the sum in 32 unsigned bits, which wrap; then its sign back, and the shift that keeps the sign. An encoder's
+       stream never passes 32 bits, but a header, coefficients and a history that are not an encoder's may, and a
+       signed sum that overflows or a negative shifted left is not defined. The kernel's decoder wraps the same way:
+       game/crates/hos-audio-dsp's voice.rs. No product here passes 31 bits: a nibble x a scale is 2^18 at most, a
+       coefficient x a sample 2^30) */
+    const uint32_t sum = ((uint32_t)(nibble * scale) << 11) + (uint32_t)(c1 * v->yn1) + (uint32_t)(c2 * v->yn2) + 1024u;
+    int32_t val = (int32_t)sum >> 11;
     if (val > 32767) val = 32767;
     if (val < -32768) val = -32768;
     v->yn2 = v->yn1;
@@ -1287,16 +1303,22 @@ static void render_voice(Voice *v) {
     /* (whether the kernel takes this voice's runs at all, asked once a frame and not at each sample: interleaved PCM16
        or mono ADPCM, at a step it takes. Any other voice (PCM8, float, ADPCM of several channels, a pitch past the
        kernel's line) is stepped by the loop below alone, with no call that could only answer 0) */
-    const int runs = au_native && step > 0.0 && step <= HOS_AUDIO_DSP_STEP_MAX &&
-                     (v->format == FMT_PCM16 ? v->channels >= 1 && v->channels <= MAX_CH
-                                             : v->format == FMT_ADPCM && v->channels == 1);
+    int runs = au_native && step > 0.0 && step <= HOS_AUDIO_DSP_STEP_MAX &&
+               (v->format == FMT_PCM16 ? v->channels >= 1 && v->channels <= MAX_CH
+                                       : v->format == FMT_ADPCM && v->channels == 1);
+    int stepped = 0;   /* the next sample is the loop's below: the run before it stopped at it */
 #endif
     for (int i = 0; i < FRAME; i++) {
 #ifdef HOS_AUDIO_DSP_H
         /* (the samples that take their source frames from the current wave buffer, in one call: the steps below, flat.
-           It stops before a sample that would take a frame at the buffer's end, which is stepped below; no buffer
-           starts within a run, so the voice's route stands through it. out is not cleared: the kernel only writes it) */
-        if (runs && v->nwb && v->started_wb) {
+           It stops before a sample that would take a frame at the buffer's end, which is stepped below, with no call
+           that could only answer 0 for it; no buffer starts within a run, so the voice's route stands through it. out
+           is not cleared: the kernel only writes it.
+           A run of fewer than 4 samples is the frame's last: the voice is the loop's below from there. Such a voice
+           had a call a sample, 240 a frame under the mixer's lock, each slower than the step it stood for: data that
+           ends before the wave buffer's end says, a wave buffer of a frame or two that loops, a step near the kernel's
+           line. The samples are the same either way; an ordinary wave buffer's end costs no call at all) */
+        if (runs && !stepped && v->nwb && v->started_wb) {
             const WB *w = &v->wbc[0];
             HosAudioVoiceRun run = {.data = (const uint8_t *)GP(w->buffer), .size = w->size, .pos = v->pos, .end = w->end,
                                     .frac = v->frac, .step = step, .prev = v->prev, .cur = v->cur, .coefs = v->coefs,
@@ -1304,6 +1326,7 @@ static void render_voice(Voice *v) {
                                     .format = v->format == FMT_PCM16 ? HOS_AUDIO_DSP_PCM16 : HOS_AUDIO_DSP_ADPCM,
                                     .channels = v->channels, .vol0 = vol0, .dvol = dvol, .yn1 = v->yn1, .yn2 = v->yn2};
             const int n = hos_audio_dsp_voice_run(&run);
+            if (n < 4) runs = 0;
             if (n > 0) {
                 v->played += run.pos - v->pos;
                 v->pos = run.pos, v->frac = run.frac, v->yn1 = run.yn1, v->yn2 = run.yn2;
@@ -1317,9 +1340,11 @@ static void render_voice(Voice *v) {
                 }
                 for (int k = 0; k < n; k++) pad[i + k] = pad_mode;
                 i += n - 1;
+                stepped = 1;
                 continue;
             }
         }
+        stepped = 0;
 #endif
         v->frac += step;
         while (v->frac >= 1.0) {
@@ -1356,15 +1381,17 @@ static void render_voice(Voice *v) {
         for (int ch = 0; ch < v->channels; ch++) {
 #ifdef HOS_AUDIO_DSP_H
             /* (a channel of zeros adds nothing: a mix buffer starts the frame at +0 and is only added to until the
-               voices are done, so it is never -0, and anything else plus a zero is itself) */
-            const int zeros = au_native && hos_audio_dsp_silent(out[ch], FRAME);
+               voices are done, so it is never -0, and anything else plus a zero is itself. Asked at the first buffer
+               that has a volume, so a channel no buffer takes is not read at all; -1: not asked yet) */
+            int zeros = -1;
 #endif
             for (int b = 0; b < m->buffers; b++) {
                 const float g0 = v->ramp_vol[ch][b], g1 = v->vol[ch][b];
                 if (g0 == 0.0f && g1 == 0.0f) continue;
                 const float dg = (g1 - g0) / FRAME;
 #ifdef HOS_AUDIO_DSP_H
-                if (zeros && fabsf(g0) < 1e30f && fabsf(dg) < 1e30f) continue;   /* (a gain that is a number: 0 x it is 0) */
+                if (au_native && zeros < 0) zeros = hos_audio_dsp_silent(out[ch], FRAME);
+                if (zeros > 0 && fabsf(g0) < 1e30f && fabsf(dg) < 1e30f) continue;   /* (a gain that is a number: 0 x it is 0) */
                 if (au_native && !speaker_on) {
                     hos_audio_dsp_mix_ramp(m->buf[b], out[ch], FRAME, g0, dg);
                     continue;
@@ -1378,6 +1405,13 @@ static void render_voice(Voice *v) {
         }
     } else if (v->dest_kind == DEST_SPLITTER && splitters[v->dest].used) {
         Splitter *s = &splitters[v->dest];
+#ifdef HOS_AUDIO_DSP_H
+        /* (whether each channel is zeros as the voice left it, asked once for all the destinations that take it
+           unfiltered, and only when one of them has a volume for it; -1: not asked yet. A destination's filtered
+           copy is its own, asked for there) */
+        int plain_zeros[MAX_CH];
+        for (int ch = 0; ch < MAX_CH; ch++) plain_zeros[ch] = -1;
+#endif
         for (int d = 0; d < s->dests; d++) {
             const int mi = s->dest_mix[d];
             if (mi < 0 || !mixes[mi].used) continue;
@@ -1398,14 +1432,18 @@ static void render_voice(Voice *v) {
                     samples = filtered;
                 }
 #ifdef HOS_AUDIO_DSP_H
-                const int zeros = au_native && hos_audio_dsp_silent(samples, FRAME);   /* (as to a mix, above) */
+                int zeros = samples == filtered ? -1 : plain_zeros[ch];   /* (as to a mix, above) */
 #endif
                 for (int b = 0; b < m->buffers; b++) {
                     const float g0 = s->ramp[d][ch][b], g1 = s->vol[d][ch][b];
                     if (g0 == 0.0f && g1 == 0.0f) continue;
                     const float dg = (g1 - g0) / FRAME;
 #ifdef HOS_AUDIO_DSP_H
-                    if (zeros && fabsf(g0) < 1e30f && fabsf(dg) < 1e30f) continue;
+                    if (au_native && zeros < 0) {
+                        zeros = hos_audio_dsp_silent(samples, FRAME);
+                        if (samples != filtered) plain_zeros[ch] = zeros;
+                    }
+                    if (zeros > 0 && fabsf(g0) < 1e30f && fabsf(dg) < 1e30f) continue;
                     if (au_native && !speaker_on) {
                         hos_audio_dsp_mix_ramp(m->buf[b], samples, FRAME, g0, dg);
                         continue;
@@ -1430,6 +1468,7 @@ static int mix_depth(int i, int guard) {   /* how many sub mixes lie between thi
 static void render_frame(int16_t *pcm, int channels) {   /* 240 frames of the device's 2 or 6 channels */
 #ifdef HOS_AUDIO_DSP_H
     au_native = au_native_dsp();
+    au_native_say();
 #endif
     for (int m = 0; m < MAX_MIXES; m++)
         if (mixes[m].used) {

@@ -5,10 +5,12 @@
 // (the C's loops are written here as the C writes them: by index)
 #![allow(clippy::needless_range_loop)]
 
+use core::mem::MaybeUninit;
 use std::time::Instant;
 
-use crate::ffi::{FORMAT_ADPCM, FORMAT_PCM16, VoiceRun, hos_audio_dsp_voice_run};
-use crate::voice::{self, RUN_SRC};
+use crate::ffi::{self, FORMAT_ADPCM, FORMAT_PCM16, VoiceRun, hos_audio_dsp_voice_run};
+use crate::tier::Tier;
+use crate::voice::{self, RUN_OUT, RUN_SRC, Steps};
 
 const FRAME: usize = 240;
 
@@ -275,9 +277,13 @@ fn clone(v: &CVoice) -> CVoice {
 }
 
 /// The voice rendered both ways over several frames: the same samples, the same state.
-fn same_voice(mut c: CVoice, step: f64, what: &str) {
+fn same_voice(c: CVoice, step: f64, what: &str) {
+    same_voice_from(c, step, 0.37, what);
+}
+
+/// [`same_voice`] from the fraction `frac`.
+fn same_voice_from(mut c: CVoice, step: f64, mut frac: f64, what: &str) {
     let mut n = clone(&c);
-    let mut frac = 0.37;
     for frame in 0..6 {
         c.frac = frac;
         n.frac = frac;
@@ -375,17 +381,105 @@ fn voice_run_stops_at_the_end_and_at_the_data() {
 
 #[test]
 fn plan_takes_no_more_than_it_may() {
-    let p = voice::plan(0.0, 1.0, 1000, 1000);
-    assert_eq!((p.out, p.src), (voice::RUN_OUT, voice::RUN_OUT));
-    let p = voice::plan(0.5, 200.0, 100_000, 240);
-    assert!(p.src <= RUN_SRC && p.out == 2, "{} {}", p.src, p.out);
-    let p = voice::plan(0.25, 0.25, 0, 240);
-    assert_eq!((p.out, p.src, p.frac), (2, 0, 0.75), "the samples before the first frame taken");
-    assert_eq!((&p.at[..2], &p.t[..2]), (&[0, 0][..], &[0.5f32, 0.75][..]));
+    let mut room = Steps::new();
+    let p = voice::plan(&mut room, 0.0, 1.0, 1000, 1000);
+    assert_eq!((p.out(), p.src()), (RUN_OUT, RUN_OUT));
+    let p = voice::plan(&mut room, 0.5, 200.0, 100_000, 240);
+    assert!(p.src() <= RUN_SRC && p.out() == 2, "{} {}", p.src(), p.out());
+    let p = voice::plan(&mut room, 0.25, 0.25, 0, 240);
+    assert_eq!((p.out(), p.src(), p.frac()), (2, 0, 0.75), "the samples before the first frame taken");
+    assert_eq!((p.at(), p.t()), (&[0, 0][..], &[0.5f32, 0.75][..]));
     // (a whole step: the fraction stands, and every sample is still given, with the frames it has taken)
-    let p = voice::plan(0.5, 2.0, 9, 240);
-    assert_eq!((p.out, p.src, p.frac), (4, 8, 0.5));
-    assert_eq!((&p.at[..4], &p.t[..4]), (&[2, 4, 6, 8][..], &[0.5f32; 4][..]));
+    let p = voice::plan(&mut room, 0.5, 2.0, 9, 240);
+    assert_eq!((p.out(), p.src(), p.frac()), (4, 8, 0.5));
+    assert_eq!((p.at(), p.t()), (&[2, 4, 6, 8][..], &[0.5f32; 4][..]));
+    // (no step of any plan names a frame past the run's: what `interpolate` reads the line by)
+    for (frac, step, avail, count) in [(0.0, 1.0, 1000, 1000), (0.9, 255.9, 600, 240), (0.5, 0.011, 3, 240)] {
+        let p = voice::plan(&mut room, frac, step, avail, count);
+        assert!(p.at().iter().all(|at| usize::from(*at) <= p.src()) && p.src() <= avail.min(RUN_SRC));
+        assert_eq!(p.at().len(), p.t().len());
+    }
+}
+
+/// The fractions a step of 1 turns on: none, one below 2^-52 (which the first sum rounds away), the largest (whose
+/// sum rounds up to 2, two frames for the first sample), and ordinary ones.
+fn unit_fractions(rng: &mut Rng) -> Vec<f64> {
+    let mut fractions = vec![0.0, 0.37, 0.5, 2f64.powi(-60), 5e-324, 0.1, 1.0 - f64::EPSILON / 2.0, 1.0 - f64::EPSILON];
+    fractions.extend((0..40).map(|_| (rng.next() >> 11) as f64 / (1u64 << 53) as f64));
+    fractions
+}
+
+/// A step of exactly 1 worked without a plan is the plan's run: the same samples, frames and fraction, and the
+/// same bits out of the same line, whatever the line holds. And the plan's is the C's stepping
+/// (`plan_is_the_c_stepping`), which is held here to the run itself too.
+#[test]
+fn unit_step_is_the_plan_and_the_c_stepping() {
+    let mut rng = Rng(0x0001_0000_0000_0001);
+    let mut compared = 0;
+    for frac in unit_fractions(&mut rng) {
+        for avail in [0, 1, 2, 3, 100, 239, 240, 241, 255, 256, 257, 511, 512, 600] {
+            for count in [0, 1, 2, 3, 239, 240, 256, 300] {
+                let mut room = Steps::new();
+                let (p, u) = (voice::plan(&mut room, frac, 1.0, avail, count), voice::unit(frac, avail, count));
+                let what = format!("from {frac:e}, {avail} frames, {count} samples");
+                assert_eq!((u.out(), u.src(), u.frac().to_bits()), (p.out(), p.src(), p.frac().to_bits()), "{what}");
+                // the C: a sample at a time
+                let (mut f, mut src) = (frac, 0);
+                for i in 0..count.min(RUN_OUT) {
+                    let (mut next, mut takes) = (f + 1.0, 0);
+                    while next >= 1.0 {
+                        next -= 1.0;
+                        takes += 1;
+                    }
+                    if src + takes > avail.min(RUN_SRC) {
+                        assert_eq!(u.out(), i, "{what}: where it stops");
+                        break;
+                    }
+                    (f, src) = (next, src + takes);
+                    assert!(u.out() > i, "{what}: stopped at {}", u.out());
+                }
+                assert_eq!((u.src(), u.frac().to_bits()), (src, f.to_bits()), "{what}: against the C");
+                // the same line through both
+                let line = if compared % 3 == 0 { hard(&mut rng, RUN_SRC + 2) } else { rng.samples(RUN_SRC + 2) };
+                let first = compared % 5;
+                let (mut want, mut got) = ([MaybeUninit::new(7.0f32); RUN_OUT], [MaybeUninit::new(7.0f32); RUN_OUT]);
+                voice::interpolate(&mut want[..p.out()], &line[..p.src() + 2], &p, first, 0.7, -0.001);
+                voice::interpolate_unit(&mut got[..u.out()], &line[..u.src() + 2], &u, first, 0.7, -0.001);
+                // SAFETY: both arrays were made whole.
+                let (want, got) = unsafe { (want.assume_init_ref().to_vec(), got.assume_init_ref().to_vec()) };
+                assert_eq!(bits(&want), bits(&got), "{what}");
+                assert!(want[p.out()..].iter().all(|s| *s == 7.0), "{what}: nothing past the run is written");
+                compared += 1;
+            }
+        }
+    }
+    assert!(compared > 5000);
+    // (a line shorter than the run's is not read past its end: nothing is written)
+    let u = voice::unit(0.25, 100, 240);
+    let mut out = [MaybeUninit::new(7.0f32); RUN_OUT];
+    voice::interpolate_unit(&mut out[..u.out()], &[0.5; 101], &u, 0, 1.0, 0.0);
+    // SAFETY: made whole.
+    assert!(unsafe { out.assume_init_ref() }.iter().all(|s| *s == 7.0));
+}
+
+/// The mixer's own voices at a step of exactly 1, through the function the C calls, against the C's stepping:
+/// every fraction that matters, each format and channel count, from the start of a wave buffer and from within a
+/// frame of ADPCM, to the buffer's end and through it.
+#[test]
+fn voice_run_at_a_step_of_one_is_the_c_loop() {
+    let mut rng = Rng(0x0BAD_5EED_0000_0001);
+    for frac in unit_fractions(&mut rng).into_iter().take(14) {
+        for channels in [1, 2, 6, 8] {
+            for (frames, start) in [(5000, 0), (5000, 5), (100, 0), (2, 0), (1, 0)] {
+                let v = voice(&mut rng, FORMAT_PCM16, channels, frames, start.min(frames as i64 - 1));
+                same_voice_from(v, 1.0, frac, &format!("pcm16 x{channels}, {frames} frames from {frac:e}"));
+            }
+        }
+        for (frames, start) in [(7000, 0), (7000, 5), (7000, 13), (7000, 14), (7000, 27), (100, 0), (15, 13), (1, 0)] {
+            let v = voice(&mut rng, FORMAT_ADPCM, 1, frames, start);
+            same_voice_from(v, 1.0, frac, &format!("adpcm, {frames} frames from {start}, from {frac:e}"));
+        }
+    }
 }
 
 /// The plan against the C's own stepping, on steps and fractions of every size: the same frames taken at each
@@ -407,7 +501,8 @@ fn plan_is_the_c_stepping() {
         }
         let frac = if round % 7 == 0 { 0.0 } else { (rng.next() >> 11) as f64 / (1u64 << 53) as f64 };
         let avail = (rng.next() % 600) as usize;
-        let p = voice::plan(frac, step, avail, 240);
+        let mut room = Steps::new();
+        let p = voice::plan(&mut room, frac, step, avail, 240);
         let (mut f, mut src) = (frac, 0);
         for i in 0..240 {
             let (mut next, mut takes) = (f + step, 0);
@@ -416,18 +511,18 @@ fn plan_is_the_c_stepping() {
                 takes += 1;
             }
             if src + takes > avail.min(RUN_SRC) {
-                assert_eq!(p.out, i, "step {step} from {frac}: where it stops");
+                assert_eq!(p.out(), i, "step {step} from {frac}: where it stops");
                 break;
             }
             (f, src) = (next, src + takes);
-            assert!(p.out > i, "step {step} from {frac}: stopped at {} of {avail}", p.out);
+            assert!(p.out() > i, "step {step} from {frac}: stopped at {} of {avail}", p.out());
             assert_eq!(
-                (usize::from(p.at[i]), p.t[i].to_bits()),
+                (usize::from(p.at()[i]), p.t()[i].to_bits()),
                 (src, (f as f32).to_bits()),
                 "step {step} from {frac}: sample {i}"
             );
         }
-        assert_eq!((p.src, p.frac.to_bits()), (src, f.to_bits()), "step {step} from {frac}");
+        assert_eq!((p.src(), p.frac().to_bits()), (src, f.to_bits()), "step {step} from {frac}");
     }
 }
 
@@ -483,12 +578,22 @@ fn a_broken_ramp_is_caught() {
     assert_ne!(bits(&want), bits(&got));
     // (and a decoder that forgets its history between runs is not the C's: two runs against one)
     let v = voice(&mut rng, FORMAT_ADPCM, 1, 400, 0);
-    let (mut whole, mut halves) = ([0.0f32; 200], [0.0f32; 200]);
-    voice::Adpcm { coefs: v.coefs, yn1: 0, yn2: 0 }.decode(&v.data, 0, &mut whole);
-    voice::Adpcm { coefs: v.coefs, yn1: 0, yn2: 0 }.decode(&v.data, 0, &mut halves[..98]);
-    voice::Adpcm { coefs: v.coefs, yn1: 0, yn2: 0 }.decode(&v.data[56..], 0, &mut halves[98..]);
+    let decoded = |frames: &[u8], wanted: usize| {
+        let mut out = vec![MaybeUninit::<f32>::uninit(); wanted];
+        let written = voice::Adpcm { coefs: v.coefs, yn1: 0, yn2: 0 }.decode(frames, 0, &mut out);
+        // SAFETY: the decoder wrote that many, from the start.
+        out[..written].iter().map(|s| unsafe { s.assume_init() }).collect::<Vec<f32>>()
+    };
+    let (whole, mut halves) = (decoded(&v.data, 200), decoded(&v.data, 98));
+    halves.extend(decoded(&v.data[56..], 102));
+    assert_eq!((whole.len(), halves.len()), (200, 200));
     assert_eq!(bits(&whole[..98]), bits(&halves[..98]));
     assert_ne!(bits(&whole), bits(&halves));
+    // (the decoder says how many samples it wrote: no more than its whole frames hold, which is all a run reads)
+    assert_eq!(
+        (decoded(&v.data[..16], 200).len(), decoded(&v.data[..15], 200).len(), decoded(&[], 9).len()),
+        (28, 14, 0)
+    );
 }
 
 #[test]
@@ -498,6 +603,28 @@ fn silent_is_all_zeros_of_either_sign() {
         let mut v = vec![0.0f32; FRAME];
         v[FRAME - 1] = odd;
         assert!(!crate::silent(&v), "{odd}");
+    }
+    // (it stops at the first sixteen with a sound in them: a sound anywhere is still one, at every length)
+    for n in [1, 2, 15, 16, 17, 31, 32, 33, 239, FRAME] {
+        let zeros: Vec<f32> = (0..n).map(|i| if i % 3 == 0 { -0.0 } else { 0.0 }).collect();
+        assert!(crate::silent(&zeros), "{n} zeros");
+        for at in 0..n {
+            let mut v = zeros.clone();
+            v[at] = if at % 2 == 0 { 1e-45 } else { f32::NAN };
+            // SAFETY: the vector, of its length.
+            assert!(
+                !crate::silent(&v) && unsafe { ffi::hos_audio_dsp_silent(v.as_ptr(), n as i32) } == 0,
+                "{at} of {n}"
+            );
+        }
+        // SAFETY: the vector, of its length; then no buffer and no samples, which are silence.
+        unsafe {
+            assert_eq!(ffi::hos_audio_dsp_silent(zeros.as_ptr(), n as i32), 1);
+            assert_eq!(
+                (ffi::hos_audio_dsp_silent(core::ptr::null(), 4), ffi::hos_audio_dsp_silent(zeros.as_ptr(), 0)),
+                (1, 1)
+            );
+        }
     }
     // (what the mixer leaves out for it: zeros under a gain that is a number, into a buffer that is never -0)
     let (mut buf, zeros) = ([0.0f32, 1.5, -2.0, 1e-45], [0.0f32, -0.0, 0.0, -0.0]);
@@ -658,10 +785,234 @@ fn conversions_are_the_c_loops() {
     }
 }
 
-/// The run kernel's time against the stepping above: a look, never a failure, and a rough one (the tests' profiles
-/// keep the overflow checks the game's leaves out). The C itself, in the mixer, built as the game is, is timed by
-/// tests/test_audio_native_dsp.py.
+// ---- the C's side of the boundary ----
+
+/// `host/audio_dsp.h` says what this crate says: the largest step, the formats' numbers and the run's size (the
+/// header's `_Static_assert` and `ffi.rs`'s hold each side's layout to the number; this holds the two numbers, and
+/// the constants no compiler compares, to each other).
 #[test]
+fn the_header_is_the_crate() {
+    let header = include_str!("../../../../host/audio_dsp.h");
+    let after = |text: &str| {
+        let rest = &header[header.find(text).unwrap_or_else(|| panic!("{text} is not in the header")) + text.len()..];
+        rest.split(|c: char| !(c.is_ascii_digit() || c == '.')).next().unwrap().to_owned()
+    };
+    assert_eq!(after("#define HOS_AUDIO_DSP_STEP_MAX ").parse::<f64>().unwrap(), voice::STEP_MAX);
+    assert_eq!(after("HOS_AUDIO_DSP_PCM16 = ").parse::<i32>().unwrap(), FORMAT_PCM16);
+    assert_eq!(after("HOS_AUDIO_DSP_ADPCM = ").parse::<i32>().unwrap(), FORMAT_ADPCM);
+    assert_eq!(after("sizeof(HosAudioVoiceRun) == ").parse::<usize>().unwrap(), size_of::<VoiceRun>());
+    for (field, at) in [("frac", core::mem::offset_of!(VoiceRun, frac)), ("out", core::mem::offset_of!(VoiceRun, out))]
+    {
+        assert_eq!(after(&format!("offsetof(HosAudioVoiceRun, {field}) == ")).parse::<usize>().unwrap(), at, "{field}");
+    }
+}
+
+/// The level's name the mixer logs is the level a call runs at, for every level the CPU has.
+#[test]
+fn the_tier_name_is_the_level_a_call_takes() {
+    let names = ["baseline", "sse4.1", "avx2", "avx512"];
+    for tier in Tier::supported() {
+        // SAFETY: a string that lasts the program.
+        let name = tier.run_at(|| unsafe { core::ffi::CStr::from_ptr(ffi::hos_audio_dsp_tier_name()) });
+        assert_eq!(name.to_str().unwrap(), names[usize::from(tier.level() - Tier::BASELINE)]);
+    }
+    // SAFETY: as above.
+    let now = unsafe { core::ffi::CStr::from_ptr(ffi::hos_audio_dsp_tier_name()) };
+    assert_eq!(now.to_str().unwrap(), names[Tier::supported().count() - 1], "the CPU's highest");
+    // (a cap above the CPU's level is the CPU's level, never more: the only cap tried here, since the level is every
+    // test's; the fixture caps it lower, in the mixer)
+    let top = Tier::supported().last().unwrap();
+    assert_eq!((Tier::cap(u8::MAX), ffi::hos_audio_dsp_tier_cap(i32::MAX)), (top, i32::from(top.level())));
+}
+
+// ---- every level's build against the baseline's ----
+
+/// What every exported kernel gives and leaves behind on the same inputs, through the functions the C calls: the
+/// floats as [`bits`] (every NaN the one NaN), the rest as they are. The inputs are the other tests' worst: values
+/// that are not numbers, infinities, denormals, zeros of both signs, clipping, ties, lengths that are no multiple
+/// of a vector's (so a build's tail loop runs too) and lengths below one.
+fn every_kernel() -> Vec<u32> {
+    let mut rng = Rng(0x5EED_0FA1_1713_5001);
+    let mut seen: Vec<u32> = Vec::new();
+    let lengths = [FRAME, 1, 3, 7, 15, 16, 17, 31, 33, 63, 65, 239];
+    let gains = [(0.0, 0.0), (0.7, -0.7 / 240.0), (-3.0, 0.01), (1e-41, 1e-44), (f32::NAN, 0.0), (1e38, 1e37)];
+    for n in lengths {
+        let len = n as i32;
+        for src in [rng.samples(n), hard(&mut rng, n), vec![-0.0; n], vec![1e-40; n]] {
+            let start = hard(&mut rng, n);
+            for (g0, dg) in gains {
+                let (mut ramp, mut gain, mut gain2) = (start.clone(), start.clone(), start.clone());
+                // SAFETY (every call here): the vectors named, of the lengths given.
+                unsafe {
+                    ffi::hos_audio_dsp_mix_ramp(ramp.as_mut_ptr(), src.as_ptr(), len, g0, dg);
+                    ffi::hos_audio_dsp_mix_gain(gain.as_mut_ptr(), src.as_ptr(), len, g0);
+                    ffi::hos_audio_dsp_mix_gain2(gain2.as_mut_ptr(), src.as_ptr(), len, g0, 0.75);
+                }
+                for v in [ramp, gain, gain2] {
+                    seen.extend(bits(&v));
+                }
+            }
+            // SAFETY: as above.
+            seen.push(unsafe { ffi::hos_audio_dsp_silent(src.as_ptr(), len) } as u32);
+            // (and a sound at the end of zeros alone: read whole, not left at the first sixteen)
+            let mut last = vec![0.0f32; n];
+            last[n - 1] = 1e-45;
+            // SAFETY: as above.
+            seen.push(unsafe { ffi::hos_audio_dsp_silent(last.as_ptr(), len) } as u32);
+
+            for (b, a) in
+                [([0.2f32, 0.4, 0.2], [0.5f32, -0.3]), ([1.0, -2.0, 1.0], [1.9, -0.95]), ([f32::NAN; 3], [0.0; 2])]
+            {
+                let (mut samples, mut z) = (src.clone(), [0.0f32, -0.0]);
+                for _ in 0..2 {
+                    // SAFETY: as above; three, two and two values.
+                    unsafe {
+                        ffi::hos_audio_dsp_biquad(samples.as_mut_ptr(), len, b.as_ptr(), a.as_ptr(), z.as_mut_ptr())
+                    };
+                    seen.extend(bits(&samples));
+                    seen.extend(bits(&z));
+                }
+            }
+
+            // (the effects' edges: ties and the ends of an int32 among the samples)
+            let mut edges = src.clone();
+            for (e, v) in edges.iter_mut().zip([0.5, 1.5, 2.5, -2.5, 2147483520.0, -2147483904.0, 8388607.5f32]) {
+                *e = v / 32768.0;
+            }
+            let (mut pcm, mut filtered, mut back) = (vec![0i32; n], vec![0i32; n], vec![0.0f32; n]);
+            let (b, a, mut st) = ([3000i16, 6000, 3000], [9000i16, -5000], [0.0f32; 4]);
+            // SAFETY: as above; three, two and four values.
+            unsafe {
+                ffi::hos_audio_dsp_to_pcm32(pcm.as_mut_ptr(), edges.as_ptr(), len);
+                ffi::hos_audio_dsp_biquad_q14(
+                    filtered.as_mut_ptr(),
+                    pcm.as_ptr(),
+                    b.as_ptr(),
+                    a.as_ptr(),
+                    st.as_mut_ptr(),
+                    len,
+                );
+                ffi::hos_audio_dsp_from_pcm32(back.as_mut_ptr(), filtered.as_ptr(), len);
+            }
+            seen.extend(pcm.iter().chain(&filtered).map(|v| *v as u32));
+            seen.extend(bits(&back));
+            seen.extend(bits(&st));
+        }
+
+        // the device's end: the limiter, then PCM16 (most samples within range, some clipped, some not numbers)
+        for channels in [1usize, 2, 6] {
+            let mut planar = hard(&mut rng, channels * n);
+            for (i, s) in planar.iter_mut().enumerate().filter(|(i, _)| i % 7 != 3) {
+                *s = if i % 5 == 0 { *s / 30000.0 } else { *s / 70000.0 };
+            }
+            let mut pcm = vec![0i16; channels * n];
+            for (gain_in, threshold, gain_out) in [(1.0, 1.0, 1.0), (1.5, 0.5, 0.8), (4.0, 0.1, 2.0)] {
+                // SAFETY: as above; `channels` channels of `n`.
+                let env = unsafe {
+                    ffi::hos_audio_dsp_to_s16(pcm.as_mut_ptr(), planar.as_ptr(), channels as i32, len);
+                    ffi::hos_audio_dsp_limit(
+                        planar.as_mut_ptr(),
+                        channels as i32,
+                        len,
+                        gain_in,
+                        threshold,
+                        gain_out,
+                        0.9,
+                    )
+                };
+                seen.extend(pcm.iter().map(|v| *v as u32));
+                seen.extend(bits(&planar));
+                seen.extend(bits(&[env]));
+            }
+        }
+    }
+
+    // the voices' runs: both formats, every step, wave buffers that end within a frame, ADPCM headers no encoder
+    // writes; the samples, how many, and the state each run leaves
+    let mut voices: Vec<CVoice> = Vec::new();
+    for channels in [1, 2, 6, 8] {
+        voices.push(voice(&mut rng, FORMAT_PCM16, channels, 5000, 5));
+    }
+    for start in [0, 5, 13, 27] {
+        voices.push(voice(&mut rng, FORMAT_ADPCM, 1, 7000, start));
+    }
+    voices.push(voice(&mut rng, FORMAT_PCM16, 2, 100, 0));
+    voices.push(voice(&mut rng, FORMAT_ADPCM, 1, 100, 0));
+    let mut wild = voice(&mut rng, FORMAT_ADPCM, 1, 7000, 3);
+    for (i, b) in wild.data.iter_mut().enumerate() {
+        *b = (i * 37 + 11) as u8 | if i % 8 == 0 { 0x0C } else { 0 };
+    }
+    wild.coefs = [i16::MIN, i16::MIN, i16::MAX, i16::MAX, -1, 1, 0, 0, 2048, -2048, 30000, -30000, 7, 9, -32768, 32767];
+    voices.push(wild);
+    let mut odd = voice(&mut rng, FORMAT_PCM16, 2, 5000, 0);
+    (odd.prev[0], odd.cur[1]) = (f32::NAN, -0.0);
+    voices.push(odd);
+    // (a step of exactly 1 from each fraction its own path turns on: none, one the first sum rounds away, the largest)
+    for v in &voices {
+        for frac in [0.0, 2f64.powi(-60), 1.0 - f64::EPSILON / 2.0] {
+            let mut v = clone(v);
+            v.frac = frac;
+            let mut out = [[0.0f32; FRAME]; 8];
+            seen.push(native_render(&mut v, &mut out, 3, 1.0, 0.5, 0.001) as u32);
+            seen.extend(out[..v.channels].iter().flat_map(|ch| bits(ch)));
+            seen.extend([v.pos as u32, v.frac.to_bits() as u32, (v.frac.to_bits() >> 32) as u32, v.yn1 as u32]);
+        }
+    }
+    for v in &voices {
+        for step in STEPS {
+            let mut v = clone(v);
+            v.frac = 0.37;
+            for (frame, (vol0, dvol)) in [(0.5, 0.001), (0.0, 0.0), (f32::INFINITY, -1e-41)].into_iter().enumerate() {
+                let mut out = [[0.0f32; FRAME]; 8];
+                let n = native_render(&mut v, &mut out, frame * 17, step, vol0, dvol);
+                seen.push(n as u32);
+                seen.extend(out[..v.channels].iter().flat_map(|ch| bits(ch)));
+                seen.extend([v.pos as u32, v.frac.to_bits() as u32, (v.frac.to_bits() >> 32) as u32]);
+                seen.extend([v.yn1 as u32, v.yn2 as u32]);
+                seen.extend(bits(&v.prev).into_iter().chain(bits(&v.cur)));
+            }
+        }
+    }
+    seen
+}
+
+/// Every level the CPU has gives the baseline's bits, kernel by kernel: the build a call takes is nothing a sample
+/// shows. (A CPU without a level does not try it: the level's build would not run.)
+#[test]
+fn all_supported_isa_tiers_match_baseline() {
+    let tiers: Vec<Tier> = Tier::supported().collect();
+    assert_eq!(tiers[0].level(), Tier::BASELINE);
+    assert!(tiers.windows(2).all(|w| w[1].level() == w[0].level() + 1) && tiers.len() <= usize::from(Tier::AVX512));
+    assert_eq!(Tier::current(), *tiers.last().unwrap(), "a call takes the highest level the CPU has");
+    let baseline = tiers[0].run_at(|| {
+        assert_eq!(Tier::current().level(), Tier::BASELINE);
+        every_kernel()
+    });
+    assert!(baseline.len() > 300_000, "{} values compared", baseline.len());
+    for tier in &tiers[1..] {
+        let got = tier.run_at(|| {
+            assert_eq!(Tier::current(), *tier);
+            every_kernel()
+        });
+        assert_eq!(got.len(), baseline.len(), "level {}", tier.level());
+        if let Some(at) = (0..got.len()).find(|i| got[*i] != baseline[*i]) {
+            panic!("level {}: value {at} is {:#010x}, the baseline's {:#010x}", tier.level(), got[at], baseline[at]);
+        }
+    }
+    assert_eq!(Tier::current(), *tiers.last().unwrap(), "the level is the CPU's again after the comparison");
+    println!("levels compared with the baseline: {:?}", tiers[1..].iter().map(|t| t.level()).collect::<Vec<_>>());
+    // (the comparison has teeth: one sample's last bit is seen)
+    let mut other = baseline.clone();
+    other[baseline.len() / 2] ^= 1;
+    assert_ne!(other, baseline);
+}
+
+/// The run kernel's time against the stepping above: a look, never a failure, and a rough one (the tests' profiles
+/// keep the overflow checks the game's leaves out). Opt-in via
+/// `cargo test -p hos-audio-dsp --release -- --ignored --nocapture`. The C itself, in the mixer, built as the game
+/// is, is timed by `tests/test_audio_native_dsp.py --bench`.
+#[test]
+#[ignore = "opt-in benchmark: cargo test -p hos-audio-dsp --release -- --ignored --nocapture"]
 fn timing() {
     fn best(mut f: impl FnMut()) -> f64 {
         (0..7)
@@ -697,4 +1048,58 @@ fn timing() {
     line("ADPCM mono, pitch 1.5", FORMAT_ADPCM, 1, 1.5);
     line("PCM16 mono, 48 kHz", FORMAT_PCM16, 1, 1.0);
     line("PCM16 stereo, 44.1 kHz", FORMAT_PCM16, 2, 44100.0 / 48000.0);
+
+    // each level's build of each kernel, a frame of the mixer's: which gain from a wider build, and which (the
+    // recurrences) do not. The filters pass the signal through and the limiter's gain is 1, so a frame's samples are
+    // the same every round.
+    let per_level = |what: &str, f: &mut dyn FnMut()| {
+        let times: Vec<String> = Tier::supported()
+            .map(|tier| {
+                let t = tier.run_at(|| {
+                    best(|| {
+                        for _ in 0..rounds {
+                            f();
+                        }
+                    })
+                });
+                format!("level {} {:.0} ns", tier.level(), t * 1e9 / rounds as f64)
+            })
+            .collect();
+        println!("timing: {what}: {}", times.join(", "));
+    };
+    let (src, mut dst) = (rng.samples(6 * FRAME), vec![0.0f32; 6 * FRAME]);
+    let (mut ints, mut ints_out, mut pcm) = (vec![0i32; FRAME], vec![0i32; FRAME], vec![0i16; 6 * FRAME]);
+    let (b, a, mut z, mut st) = ([1.0f32, 0.0, 0.0], [0.0f32; 2], [0.0f32; 2], [0.0f32; 4]);
+    let (bq, aq) = ([16384i16, 0, 0], [0i16; 2]);
+    let (n, d, s, i, o) = (FRAME as i32, dst.as_mut_ptr(), src.as_ptr(), ints.as_mut_ptr(), ints_out.as_mut_ptr());
+    // SAFETY (every call below): the vectors above, of the lengths given.
+    per_level("mix_ramp", &mut || unsafe { ffi::hos_audio_dsp_mix_ramp(d, s, n, 0.5, 1e-4) });
+    per_level("mix_gain", &mut || unsafe { ffi::hos_audio_dsp_mix_gain(d, s, n, 0.5) });
+    per_level("mix_gain2", &mut || unsafe { ffi::hos_audio_dsp_mix_gain2(d, s, n, 0.5, 0.7) });
+    per_level("silent (zeros)", &mut || {
+        let ptr = std::hint::black_box(i.cast());
+        std::hint::black_box(unsafe { ffi::hos_audio_dsp_silent(ptr, n) });
+    });
+    per_level("biquad", &mut || unsafe { ffi::hos_audio_dsp_biquad(d, n, b.as_ptr(), a.as_ptr(), z.as_mut_ptr()) });
+    per_level("to_pcm32", &mut || unsafe { ffi::hos_audio_dsp_to_pcm32(i, s, n) });
+    per_level("biquad_q14", &mut || unsafe {
+        ffi::hos_audio_dsp_biquad_q14(o, i, bq.as_ptr(), aq.as_ptr(), st.as_mut_ptr(), n);
+    });
+    per_level("from_pcm32", &mut || unsafe { ffi::hos_audio_dsp_from_pcm32(d, i, n) });
+    dst.copy_from_slice(&src);
+    let d = dst.as_mut_ptr();
+    per_level("limit, 6 channels", &mut || _ = unsafe { ffi::hos_audio_dsp_limit(d, 6, n, 1.0, 10.0, 1.0, 1.0) });
+    per_level("to_s16, 6 channels", &mut || unsafe { ffi::hos_audio_dsp_to_s16(pcm.as_mut_ptr(), s, 6, n) });
+    for (what, format, channels, step) in [
+        ("run, ADPCM mono, 32 kHz", FORMAT_ADPCM, 1, 32000.0 / 48000.0),
+        ("run, PCM16 mono, 48 kHz", FORMAT_PCM16, 1, 1.0),
+        ("run, PCM16 stereo, 44.1 kHz", FORMAT_PCM16, 2, 44100.0 / 48000.0),
+    ] {
+        let mut v = voice(&mut rng, format, channels, 1 << 20, 0);
+        let mut out = [[0.0f32; FRAME]; 8];
+        per_level(what, &mut || {
+            (v.pos, v.frac) = (0, 0.0);
+            native_render(&mut v, &mut out, 0, step, 1.0, 0.0);
+        });
+    }
 }

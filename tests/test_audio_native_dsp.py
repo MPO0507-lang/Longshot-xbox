@@ -3,15 +3,24 @@
 host/nn_audio.c from its constants to render_frame's end is cut out and compiled around authored voices
 (tests/audio_native_dsp_test.c): ADPCM and PCM16 at steps below, at and above 1, looping, wave buffers that end within a
 frame, formats the kernels leave to the C, volumes ramped and at 0, clipping, values that are not numbers, a splitter
-with filters, sub mixes, the effects, the limiter, the pad's speaker. Each scene runs with the switch off, on, and flipped
-every frame (as HOS_AB may flip it): every PCM sample and the state after every frame must be the same bits. The kernels
+with filters, sub mixes, the effects, the limiter, the pad's speaker, ADPCM whose header, coefficients and history no
+encoder writes (the decoder's sum passes 32 bits), a wave buffer of one frame that loops. Each scene runs with the
+switch off, on, and flipped every frame (as HOS_AB may flip it), and with the kernels held to each CPU level below this
+CPU's (hos_audio_dsp_tier_cap): every PCM sample and the state after every frame must be the same bits. The kernels
 are game/crates/hos-audio-dsp's, built here as the game's are (cargo, the game profile) and linked as a library.
 
-Then each way is timed on 64 voices, in turn, five rounds each on a monotonic clock, and the medians and every round
-printed: a look, never a failure. The CPU level of each side is its own: --c-march for the C, --rust-cpu for the
-kernels, --march for both (the C with no contraction either way, as the game's). A release compiles the C for x86-64-v3
-and carries its Rust at Rust's baseline (scripts/longshot_builder.py), so its pairing is --c-march x86-64-v3 --rust-cpu
-x86-64; a build from the checkout gives the Rust the C's level (the builder's rust.rs cc_env), --march x86-64-v3.
+The fixture also counts the kernels' calls (a voice whose runs come to nothing is not asked about at every sample; a
+channel's silence is looked for once, and not at all where no volume takes it) and reads the mixer's log: the line
+that says which loops run, and at which CPU level, said once.
+
+Then the C loops and the kernels at each level the CPU has are timed on 64 voices, in turn, five rounds each on a
+monotonic clock, and the medians and every round printed: a look, never a failure. The CPU level of each side is its
+own: --c-march for the C, --rust-cpu for the kernels, --march for both (the C with no contraction either way, as the
+game's). A release compiles the C for x86-64-v3 and carries its Rust at Rust's baseline (scripts/longshot_builder.py),
+so its pairing is --c-march x86-64-v3 --rust-cpu x86-64; a build from the checkout gives the Rust the C's level (the
+builder's rust.rs cc_env), --march x86-64-v3. Whatever they are built for, the kernels run in the build for the CPU's
+level (the crate's tier.rs: x86-64 alone, SSE4.1, AVX2 + FMA, AVX-512); the crate's own tests hold every level the CPU
+has to the baseline too, kernel by kernel (all_supported_isa_tiers_match_baseline).
 
 The fixture runs without the shell's HOS_ variables: the mixer reads HOS_NATIVE_AUDIO_DSP itself (the fixture checks it
 finds the default, on), and a shell that set it to 0, or any other of the mixer's switches, must not change what is
@@ -26,9 +35,9 @@ python -I -B tests/test_audio_native_dsp.py [--cc clang] [--cargo cargo] [--marc
 links the kernels' x86_64-pc-windows-gnullvm library; else clang or cc on PATH)
 """
 import argparse
-import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -52,7 +61,16 @@ BROKEN = [
     ("the ADPCM history not taken back from a run",
      ", v->yn1 = run.yn1, v->yn2 = run.yn2;", ";"),
     ("a run asked for before the wave buffer's start is set up",
-     "if (runs && v->nwb && v->started_wb) {", "if (runs && v->nwb) {"),
+     "if (runs && !stepped && v->nwb && v->started_wb) {", "if (runs && !stepped && v->nwb) {"),
+    ("a voice whose runs come to nothing asked about at every sample",
+     "            if (n < 4) runs = 0;\n", ""),
+    ("a channel's silence looked for again at each of a splitter's destinations",
+     "                        if (samples != filtered) plain_zeros[ch] = zeros;\n", ""),
+    ("a channel's silence looked for where no buffer has a volume for it",
+     "            int zeros = -1;\n", "            int zeros = au_native && hos_audio_dsp_silent(out[ch], FRAME);\n"),
+    ("the C's ADPCM sum not wrapped at 32 bits, as the kernel's is",
+     "    int32_t val = (int32_t)sum >> 11;\n",
+     "    int32_t val = (int32_t)(((int64_t)(nibble * scale) * 2048 + c1 * v->yn1 + (int64_t)(c2 * v->yn2) + 1024) >> 11);\n"),
     ("a ramp that starts a sample early",
      "hos_audio_dsp_mix_ramp(m->buf[b], out[ch], FRAME, g0, dg);", "hos_audio_dsp_mix_ramp(m->buf[b], out[ch], FRAME, g0 - dg, dg);"),
     ("the limiter's envelope not kept",
@@ -105,25 +123,58 @@ def c_flags(c_march, windows):
     return [*(["-march=" + c_march] if c_march else []), *([] if windows else ["-D_POSIX_C_SOURCE=200809L"])]
 
 
-def kernels(cargo, march):
-    """The crate as a static library, built as the game's Rust is: its file"""
-    command = [cargo, "rustc", "--locked", "-p", "hos-audio-dsp", "--lib", "--profile", "game", "--crate-type", "staticlib",
-               "--message-format=json"]
+def sibling_rustc(cargo_path, _resolve=lambda p: p.resolve()):
+    """Find rustc beside cargo_path first (preserving shim directories and symlinks as an absolute path), then beside its resolved target."""
+    ext = ".exe" if os.name == "nt" else ""
+    p = Path(cargo_path)
+    if not p.is_absolute():
+        p = Path.cwd() / p
+    for base in (p, _resolve(p)):
+        cand = base.with_name("rustc" + ext)
+        if cand.is_file():
+            return str(cand)
+    return None
+
+
+def resolve_rustc(cargo_arg):
+    """Resolve rustc from an explicit --cargo / LONGSHOT_CARGO toolchain, or from PATH when unset."""
+    explicit = cargo_arg or os.environ.get("LONGSHOT_CARGO")
+    if explicit:
+        found = shutil.which(explicit)
+        return sibling_rustc(found) if found else None
+    found_cargo = shutil.which("cargo")
+    if found_cargo:
+        found_rustc = sibling_rustc(found_cargo)
+        if found_rustc:
+            return found_rustc
+    return shutil.which("rustc")
+
+
+def kernels(rustc_cmd, march, out_dir):
+    """Build the dependency-free hos-audio-dsp crate directly with rustc (using [profile.game] flags) so offline
+    container runs never need Cargo workspace registry resolution."""
+    ws = (ROOT / "Cargo.toml").read_text(encoding="utf-8")
+    ed = re.search(r'^edition\s*=\s*"(\d+)"', ws, re.M)
+    edition = ed.group(1) if ed else "2024"
+    library = str(Path(out_dir) / "libhos_audio_dsp.a")
+    command = [
+        rustc_cmd, str(ROOT / "game/crates/hos-audio-dsp/src/lib.rs"),
+        "--crate-name", "hos_audio_dsp",
+        "--crate-type", "staticlib",
+        "--edition", edition,
+        "-C", "opt-level=3",
+        "-C", "panic=abort",
+        "-C", "overflow-checks=no",
+        "-C", "lto=thin",
+        "-C", "codegen-units=1",
+        "-o", library,
+    ]
     if os.name == "nt":   # (llvm-mingw's Windows, the target the game's C and Rust are built for)
         command += ["--target", "x86_64-pc-windows-gnullvm"]
-    env = dict(os.environ)
     if march:
-        env["RUSTFLAGS"] = "-Ctarget-cpu=" + march
-    result = run(command, cwd=ROOT, env=env, timeout=900)
-    library = None
-    for line in result.stdout.splitlines():
-        try:
-            message = json.loads(line)
-        except ValueError:
-            continue
-        if message.get("reason") == "compiler-artifact" and message.get("target", {}).get("name") in ("hos_audio_dsp", "hos-audio-dsp"):
-            library = next((name for name in message["filenames"] if name.endswith((".a", ".lib"))), library)
-    if result.returncode or not library:
+        command += ["-C", "target-cpu=" + march]
+    result = run(command, cwd=ROOT, timeout=300)
+    if result.returncode or not Path(library).is_file():
         print(result.stderr, end="", file=sys.stderr)
         raise SystemExit("the kernels did not build: " + " ".join(command))
     return library
@@ -137,24 +188,48 @@ def main():
     parser.add_argument("--c-march", default=None, help="the C's CPU level (a release's: x86-64-v3)")
     parser.add_argument("--rust-cpu", default=None, help="the kernels' CPU level (a release's: x86-64, Rust's baseline)")
     parser.add_argument("--source", type=Path, default=ROOT / "host/nn_audio.c")
+    parser.add_argument("--bench", action="store_true", help="also run the 5-round 64-voice timing loop")
     args = parser.parse_args()
     c_march, rust_cpu = args.c_march or args.march, args.rust_cpu or args.march
     cc = compiler(args.cc)
-    cargo = args.cargo or os.environ.get("LONGSHOT_CARGO") or shutil.which("cargo")
+    rustc = resolve_rustc(args.cargo)
     # (the environment's own rule, checked here: a shell's switch at 0 is not the fixture's)
     assert fixture_environment({"HOS_NATIVE_AUDIO_DSP": "0", "HOS_AB": "x", "hos_audio_stats": "1", "PATH": "p"}) == {"PATH": "p"}
     assert c_flags("x86-64-v3", False) == ["-march=x86-64-v3", "-D_POSIX_C_SOURCE=200809L"] and c_flags(None, True) == []
-    if not cc or not cargo:
-        print("SKIP: no C compiler or no cargo")
-        return
+    assert resolve_rustc("__nonexistent_cargo_path__") is None
+    with tempfile.TemporaryDirectory(prefix="audio-shim-") as shim_tmp:
+        ext = ".exe" if os.name == "nt" else ""
+        shim_dir, real_dir = Path(shim_tmp) / "shim", Path(shim_tmp) / "real"
+        shim_dir.mkdir(), real_dir.mkdir()
+        shim_cargo, shim_rustc = shim_dir / ("cargo" + ext), shim_dir / ("rustc" + ext)
+        real_disp = real_dir / ("rustup" + ext)
+        shim_cargo.write_text("", encoding="utf-8")
+        shim_rustc.write_text("", encoding="utf-8")
+        real_disp.write_text("", encoding="utf-8")
+        os.chmod(shim_cargo, 0o755)
+        assert sibling_rustc(str(shim_cargo), _resolve=lambda _: real_disp) == str(shim_rustc)
+        old_cwd = os.getcwd()
+        try:
+            os.chdir(shim_dir)
+            expected_rel = str(Path.cwd() / shim_rustc.name)
+            rel_hit = sibling_rustc("./cargo" + ext, _resolve=lambda _: real_disp)
+            assert rel_hit == expected_rel and os.path.isabs(rel_hit)
+            rel_res = resolve_rustc("./cargo" + ext)
+            assert rel_res == expected_rel and os.path.isabs(rel_res)
+        finally:
+            os.chdir(old_cwd)
+        shim_rustc.unlink()
+        assert sibling_rustc(str(shim_cargo), _resolve=lambda _: real_disp) is None
+    if not cc or not rustc:
+        raise SystemExit("FAIL: no C compiler or no rustc/cargo (set --cc / LONGSHOT_MINGW and --cargo / LONGSHOT_CARGO)")
     source = args.source.read_text(encoding="utf-8")
     mixer = between(source, "#define FRAME 240", "/* (the output's platform parts")
-    library = kernels(cargo, rust_cpu)
     system = ["-lntdll", "-luserenv", "-lws2_32", "-lbcrypt"] if os.name == "nt" else ["-lpthread", "-ldl", "-lm"]
     with tempfile.TemporaryDirectory(prefix="audio-native-dsp-") as temporary:
         folder = Path(temporary)
+        library = kernels(rustc, rust_cpu, folder)
 
-        def fixture(text, name):
+        def fixture(text, name, extra_args=()):
             (folder / "audio_native_dsp.inc").write_text(text, encoding="utf-8")
             executable = folder / (name + ".exe")
             command = [*cc, "-std=c11", "-O2", "-ffp-contract=off", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
@@ -166,9 +241,10 @@ def main():
             if built.returncode:
                 print(built.stdout + built.stderr, end="", file=sys.stderr)
                 raise SystemExit("the fixture did not compile (%s)" % name)
-            return run([str(executable)], timeout=600, env=fixture_environment(os.environ, shutil.which(cc[0]) or cc[0]))
+            return run([str(executable), *extra_args], timeout=600,
+                       env=fixture_environment(os.environ, shutil.which(cc[0]) or cc[0]))
 
-        result = fixture(mixer, "fixture")
+        result = fixture(mixer, "fixture", ("--bench",) if args.bench else ())
         print(result.stdout, end="")
         print(result.stderr, end="", file=sys.stderr)
         if result.returncode:
