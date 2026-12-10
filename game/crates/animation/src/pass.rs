@@ -67,6 +67,30 @@ fn kernel() -> Kernel {
 #[derive(Clone, Copy)]
 struct StorePage([u8; 4096]);
 
+/// The image mapping stays fixed for the run. Its two spans bound the kernel's reads and the hook's writes.
+struct Image {
+    spans: [(u64, u64); 2],
+    ptr: *const u8,
+    base: u64,
+    bytes: u64,
+}
+
+impl Image {
+    fn loaded() -> Self {
+        let (base, end) = host_sys::info::image_span();
+        let main = host_sys::info::main_image();
+        let spans = [(base, end), (main.base, main.base.wrapping_add(main.size))];
+        let bytes = end.saturating_sub(base);
+        if bytes != 0
+            && let Some(ptr) = native_hook::mem::host(base, bytes)
+        {
+            Self { spans, ptr, base, bytes }
+        } else {
+            Self { spans, ptr: core::ptr::null(), base: 0, bytes: 0 }
+        }
+    }
+}
+
 /// A thread's storage for one call of the pass: lent to the kernel while it runs, read by the hook once it returned.
 /// Empty until the thread's first call that reaches the kernel ([`Answer::room`]).
 pub(crate) struct Answer {
@@ -78,8 +102,7 @@ pub(crate) struct Answer {
     count: usize,
     /// Each run's host pointer, resolved when the list was checked.
     dst: Vec<*mut u8>,
-    /// The game's loaded image and its main module (start, end), read at the call's start: no run may lie there.
-    image: [(u64, u64); 2],
+    image: Image,
     /// The ranges the last answer stored (the proof's and the tests' look at the bytes the hook wrote).
     #[cfg(any(test, feature = "fake"))]
     stored: Vec<(u64, u64)>,
@@ -94,7 +117,7 @@ impl Answer {
             runs: Box::default(),
             count: 0,
             dst: Vec::new(),
-            image: [(0, 0); 2],
+            image: Image::loaded(),
             #[cfg(any(test, feature = "fake"))]
             stored: Vec::new(),
         }
@@ -123,20 +146,18 @@ impl Answer {
         true
     }
 
-    /// A call's start: no answer.
+    /// The stand-in host can replace the image between calls. Reset the per-call diagnostics along with it.
+    #[cfg(any(test, feature = "fake"))]
     fn begin(&mut self) {
         self.count = 0;
-        let (base, end) = host_sys::info::image_span();
-        let main = host_sys::info::main_image();
-        self.image = [(base, end), (main.base, main.base.wrapping_add(main.size))];
-        #[cfg(any(test, feature = "fake"))]
+        self.image = Image::loaded();
         self.stored.clear();
     }
 
     /// Whether any byte of `[a, a + n)` lies in the game's loaded image or its main module.
     #[inline]
     fn in_image(&self, a: u64, n: u64) -> bool {
-        self.image.iter().any(|&(lo, hi)| hi > lo && native_hook::mem::overlaps(a, n, lo, hi - lo))
+        self.image.spans.iter().any(|&(lo, hi)| hi > lo && native_hook::mem::overlaps(a, n, lo, hi - lo))
     }
 
     /// The kernel's list of `n` runs checked whole, before anything is stored: no more runs than the list holds; each
@@ -363,15 +384,14 @@ impl<const MEMOIZE: bool> Whole for Pass<MEMOIZE> {
         if MEMOIZE && again(key) {
             return Err(Reason::Again);
         }
-        s.begin();
         #[cfg(any(test, feature = "fake"))]
-        VIEWED.with_borrow_mut(Vec::clear);
+        {
+            s.begin();
+            VIEWED.with_borrow_mut(Vec::clear);
+        }
         if !s.room() {
             return Err(Reason::Kernel(ffi::PASS_ROOM));
         }
-        // (the image in place, when its span is one range of the window; else the kernel is told of none)
-        let (base, end) = s.image[0];
-        let image = if end > base { native_hook::mem::host(base, end - base) } else { None };
         let call = PassCall {
             model: c.x[MODEL_X],
             bindings: c.x[BINDINGS_X],
@@ -379,9 +399,9 @@ impl<const MEMOIZE: bool> Whole for Pass<MEMOIZE> {
             fz: crate::fz(c.fpcr),
             library: &raw const PASS_LIBRARY,
             view,
-            image: image.map_or(core::ptr::null(), <*mut u8>::cast_const),
-            image_base: if image.is_some() { base } else { 0 },
-            image_bytes: if image.is_some() { end - base } else { 0 },
+            image: s.image.ptr,
+            image_base: s.image.base,
+            image_bytes: s.image.bytes,
             store: s.store.as_mut_ptr().cast(),
             runs: s.runs.as_mut_ptr(),
         };
