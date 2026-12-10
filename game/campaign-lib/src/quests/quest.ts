@@ -1,4 +1,4 @@
-// The quest structure, "flame.quest/5" (game/mods/campaign-quests/docs/quest.md): steps in order, each done by talking to its NPC once what
+// The quest structure, "flame.quest/6" (game/mods/campaign-quests/docs/quest.md): steps in order, each done by talking to its NPC once what
 // it needs is there; a step takes what it asks for, sets flags and gives a reward. Its progress is kept with the
 // playthrough. What the NPC says is its dialog's (data/npcs/<id>/dialog.json: a trigger on the step), not the quest's. What the
 // game's quest log says of it (the Mapmaking toolbox: the game's Threads of Time) is each step's `log`.
@@ -23,9 +23,11 @@ import {
 import { type Gift, itemName, readGift } from "../items/gift.ts";
 export { type Gift, itemName, readGift };
 
-/** What a step asks for: flags set, items held (the game's by name, a campaign tier by id), rupees, and carriables
- *  brought (each put down by the step's NPC while the step is next: carriable.md). */
+/** What a step asks for: flags set, items held (the game's by name, a campaign tier by id), rupees, carriables
+ *  brought (each put down by the step's NPC while the step is next: carriable.md), and the map Link is in (`map`: one
+ *  of the game's by its name, or the campaign's by its id). */
 export type Needs = {
+  readonly map?: string;
   readonly flags: readonly string[];
   readonly items: { readonly [item: string]: number };
   readonly rupees: number;
@@ -75,8 +77,13 @@ export type Quest = {
 const GAME_FLAG = /^[A-Za-z][A-Za-z0-9_.]{0,63}$/;
 
 
+/** A map Link is in: one of the campaign's by its id (lower case: `emberfall`), or one of the game's by its name (a
+ *  capital first: `KakarikoVillage`; its age's file and variants are the same map). */
+const MAP = /^([a-z][a-z0-9]*(-[a-z0-9]+)*|[A-Z][A-Za-z0-9]*(_[A-Za-z0-9]+)*)$/;
+
 function readNeeds(v: Json, at: At): Needs {
-  const o = object(v, at, ["flags", "items", "rupees", "brought"]);
+  const o = object(v, at, ["map", "flags", "items", "rupees", "brought"]);
+  const map = optional(o, "map", at, (x, a) => text(x, a, { pattern: MAP, max: 64 }));
   const items: { [k: string]: number } = {};
   if (o.items !== undefined) {
     const ia = at.field("items");
@@ -85,6 +92,7 @@ function readNeeds(v: Json, at: At): Needs {
     for (const [k, n] of Object.entries(object(o.items, ia, named))) items[itemName(k, ia)] = number(n, ia.field(k), { min: 1, max: 999, whole: true });
   }
   return {
+    ...(map !== undefined ? { map } : {}),
     flags: (optional(o, "flags", at, (x, a) => list(x, a, { max: 16 })) ?? []).map((f, i) => text(f, at.field("flags").index(i), { pattern: FLAG })),
     items,
     rupees: optional(o, "rupees", at, (x, a) => number(x, a, { min: 1, max: 999, whole: true })) ?? 0,
@@ -126,8 +134,8 @@ function readStep(v: Json, at: At): Step {
     ...(o.log !== undefined ? { log: readLog(o.log, at.field("log")) } : {}),
   };
   // (done by itself: with something to wait for, or it would be done the moment it is next)
-  if (npc === null && !step.needs.flags.length && !Object.keys(step.needs.items).length && !step.needs.rupees && !step.needs.brought.length) {
-    at.fail("a step with no npc is done by itself once what it needs is there: it wants needs (a flag, an item)");
+  if (npc === null && step.needs.map === undefined && !step.needs.flags.length && !Object.keys(step.needs.items).length && !step.needs.rupees && !step.needs.brought.length) {
+    at.fail("a step with no npc is done by itself once what it needs is there: it wants needs (a map reached, a flag, an item)");
   }
   // (gone past: a talk's step; a step done by itself has no talk to go past, its needs are what it waits for)
   if (npc === null && step.past.length) at.field("past").fail("a step with no npc is done by itself: it has no talk to go past");
@@ -186,9 +194,9 @@ function fromV1(o: { readonly [key: string]: Json }): { readonly [key: string]: 
 }
 
 /** Version 3 added the quest's `kind` and its steps' `log` (the game's quest log), version 4 a step's `past`, version 5
- *  the quest's `writesGameFlags` (a step's `sets` on the game's own flags, opt-in), all optional: a file of versions 2
- *  to 4 is one of version 5 as it is. */
-export const QUEST: Versions<Quest> = { structure: "quest", current: 5, migrate: { 1: fromV1, 2: (o) => o, 3: (o) => o, 4: (o) => o }, read: readQuest };
+ *  the quest's `writesGameFlags` (a step's `sets` on the game's own flags, opt-in), version 6 a step's `needs.map` (a
+ *  map reached), all optional: a file of versions 2 to 5 is one of version 6 as it is. */
+export const QUEST: Versions<Quest> = { structure: "quest", current: 6, migrate: { 1: fromV1, 2: (o) => o, 3: (o) => o, 4: (o) => o, 5: (o) => o }, read: readQuest };
 
 export function readQuestFile(file: string, value: Json): Quest {
   return readFile(QUEST, file, value);
