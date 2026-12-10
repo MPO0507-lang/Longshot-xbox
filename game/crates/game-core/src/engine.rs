@@ -52,6 +52,7 @@ pub fn install(wiring: Wiring) {
     crate::session::wire(wiring);
     // (the physics pieces the lift calls directly: HOS_NATIVE_PHYSICS into the byte their wrappers read)
     physics::start();
+    spatial::start();
     for cb in callbacks() {
         if let Some(site) = SiteId::by_name(cb.site) {
             chain::install_engine(site, cb.handler);

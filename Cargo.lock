@@ -2017,6 +2017,7 @@ dependencies = [
  "occ-raster",
  "physics",
  "serde_json",
+ "spatial",
  "thiserror 2.0.21",
 ]
 
@@ -3340,6 +3341,7 @@ dependencies = [
  "schema",
  "script",
  "serde_json",
+ "spatial",
  "sysmod-camera-centering",
  "sysmod-cheats",
  "sysmod-controls",
@@ -6452,6 +6454,16 @@ dependencies = [
  "web-sys",
  "windows-sys 0.61.2",
  "x11rb",
+]
+
+[[package]]
+name = "spatial"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "host-sys",
+ "native-build",
+ "native-hook",
 ]
 
 [[package]]
