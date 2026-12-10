@@ -111,7 +111,7 @@ the feature it adds, what happens without it).
 | Call | What |
 |---|---|
 | `there(MODS.hud, "the wave's line")` | Whether the sibling is in this game (Longshot's `hasMod`: it answers before the sibling runs, in a content module too). When it is not: `false`, and one line in the mod's log, once a feature: `hud is not here: the wave's line is off` |
-| `await reach<Hud>(MODS.hud, "the wave's line")` | The sibling's exports (Longshot's `load`), or `null` when it is not in the game (the same line, once) or does not run |
+| `await reach<Hud>(MODS.hud, "the wave's line")` | The sibling's exports (Longshot's `load`), or `null` when it is not in the game (the same line, once) or does not run. In `src/data/reach.ts`, apart from the rest: it imports `longshot/mods`, which a content module may not, and `siblings.ts` is a content module's too |
 | `wants(at, MODS.shops, "a keeper's sale")` | A data file asks, at `at`, for something of the sibling. With the sibling there: nothing. Without it the file is refused as any broken file is, naming the file, the field and the mod to add: `data/npcs/smith/npc.json at sells: asks for a keeper's sale: the shops mod (<its id>) is not in this game` |
 | `inGame(id)`, `missing(id, what)` | The bare question with no line said, and `wants`' message for a reader that fails its own way |
 
@@ -126,5 +126,6 @@ flags read as always.
 On a Longshot from before `hasMod`, `there` cannot ask: every sibling is taken as there, as when each was required.
 
 In a test, a sibling is absent when the test does not add it (`game.addMod`); for a system mod of Longshot's own,
-`game.systemMod("<name>", { absent: true })`. Each mod has one test a sibling absent, and one with every sibling
-absent.
+`game.systemMod("<name>", { absent: true })`: each mod's `test/absent.ts` does the one or the other (`absent(game,
+"flags", "items")`, before the game's first frame). Each mod has one test a sibling absent, and one with every
+sibling absent (`test/siblings.test.ts`). The helper itself is tested in `game/mods/campaign-flags/test/siblings.test.ts`.

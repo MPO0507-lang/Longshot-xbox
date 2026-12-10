@@ -5,16 +5,17 @@
 //
 //   there(MODS.hud, "the wave's line")           is it in this game? said once when not: "hud is not here: the wave's line is off"
 //   await reach<Hud>(MODS.hud, "the wave's line") its exports (longshot/mods `load`), null when it is not there or not running
+//                                                (in ./reach.ts: a content module may not import longshot/mods, and
+//                                                this file is a content module's too)
 //   wants(at, MODS.shops, "a keeper's sale")     a data file asks for it: a DataError naming the file, the field and the mod to add
 //
 // A mod names each sibling it reaches as an optional dependency (`"? <id> >= <version>"`), which also loads it after
 // the sibling when the sibling is there. Over Longshot's `hasMod` (it answers before the sibling runs, at the content
-// stage too) and `load`. A Longshot from before `hasMod` cannot say: every sibling is taken as there, as when each was
+// stage too). A Longshot from before `hasMod` cannot say: every sibling is taken as there, as when each was
 // required.
 
 import * as longshot from "longshot";
 import * as log from "longshot/log";
-import { load } from "longshot/mods";
 
 import { MODS } from "./mods.ts";
 import type { At } from "./read.ts";
@@ -56,17 +57,6 @@ function off(id: string, feature: string): void {
   if (said.has(key)) return;
   said.add(key);
   log.info(`${nameOf(id)} is not here: ${feature} is off`);
-}
-
-/** Sibling `id`'s exports, for `feature`: null when it is not in this game (said once, as `there`), or is and does
- *  not run (stopped, failed: Longshot's `load` answers null, and a refused call is taken as null too). */
-export async function reach<T>(id: string, feature: string): Promise<T | null> {
-  if (!there(id, feature)) return null;
-  try {
-    return (await load(id)) as T | null;
-  } catch {
-    return null;
-  }
 }
 
 /** A data file asks, at `at`, for something of sibling `id` (`what`: "a keeper's sale", "the tier \"ember-blade-1\""):
