@@ -169,17 +169,21 @@ pub fn run(args: &[String]) -> ExitCode {
 /// tree under that lock and then reads the units, so a lift here waits for no one but may not replace them in between
 /// ([`build_core::lock::WorkLock`]; another build there: refused). Only a work folder's gen/ (the one `dev compile --work`
 /// reads): a lift into another folder holds no one off. A lift whose image is not there answers so first, with no lift
-/// run and no folder or lock made; the lift checks the image again under the lock. No lock either where the gen/ named
-/// runs through a file (the lift itself fails there), nor where the lock's file can't be made (a folder this user may
-/// not write: no build can hold it either).
+/// run and no folder or lock made; the lift checks the image again under the lock. A gen/ named through a file is
+/// refused at once (bad_data). No lock where the lock's file can't be made (a folder this user may not write: no build
+/// can hold it either).
 fn lift(o: &LiftOptions, r: &Reporter) -> build_core::Result<()> {
     whole::image_there(&o.image)?;
     // (the path as the system takes it: made absolute, which on Windows also takes `..` off by name; trailing separators
     // and `.` off, so that a gen/ that is a file is seen as one; on Linux `..` kept, as it goes through what is before it)
     let named: std::path::PathBuf = std::path::absolute(&o.gen_dir).unwrap_or(o.gen_dir.clone()).components().collect();
-    let through_a_file = named.ancestors().any(|a| a.exists() && !a.is_dir());
-    let work = work_of(&o.gen_dir).filter(|_| !through_a_file);
-    let _lock = match work.map(|w| build_core::lock::WorkLock::take(&w)) {
+    if let Some(file) = named.ancestors().find(|a| a.exists() && !a.is_dir()) {
+        return Err(build_core::Error::format(
+            "the lift's gen/ folder",
+            format!("{} runs through {}, a file, not a folder", o.gen_dir.display(), file.display()),
+        ));
+    }
+    let _lock = match work_of(&o.gen_dir).map(|w| build_core::lock::WorkLock::take(&w)) {
         Some(Err(e)) if e.code() == "work_folder_busy" => return Err(e),
         Some(Ok(lock)) => Some(lock),
         Some(Err(_)) | None => None,
@@ -237,9 +241,10 @@ mod tests {
         let busy = (code(&["--work", &w]), code(&["--image", &image, "--gen", &gen_dir]));
         let elsewhere = code(&["--image", &image, "--gen", &other]);
         // (a gen/ named through a file: Windows takes `..` off by name, so it is the work folder's gen/ and held off; on
-        // Linux it goes through the file and the lift fails itself, with no lock taken)
+        // Linux it goes through the file: refused at once, with no lock taken)
         std::fs::write(d.join("build.log"), "").unwrap();
         let through = code(&["--image", &image, "--gen", &s(d.join("build.log").join("..").join("gen"))]);
+        let filed = code(&["--image", &image, "--gen", &s(d.join("build.log"))]);
         let made = d.join("gen").exists();
         drop(held);
         // (a test of this process that starts a program at that moment holds a copy of the lock's file between its fork
@@ -259,7 +264,8 @@ mod tests {
         assert_eq!(busy, ("work_folder_busy", "work_folder_busy"), "a build holds the folder");
         assert!(!made, "nothing written while refused");
         assert_ne!(elsewhere, "work_folder_busy", "a lift into gen-a/ is no work folder's: not held off");
-        assert_eq!(through == "work_folder_busy", cfg!(windows), "a gen/ through a file: {through}");
+        assert_eq!(through, if cfg!(windows) { "work_folder_busy" } else { "bad_data" }, "a gen/ through a file");
+        assert_eq!(filed, "bad_data", "a gen/ that is a file: refused at once");
         assert_ne!(free, "work_folder_busy", "the folder free: the lift itself");
         assert_eq!(missing, "image_missing", "no image folder: the lift's own answer");
         assert!(!typo_made, "and no folder made for it");

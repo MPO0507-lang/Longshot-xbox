@@ -326,7 +326,11 @@ pub fn unpack_embedded(cache: &Path) -> Result<Unpacked> {
 /// Whether `dir` is the tree the program carries, unpacked by it ([`unpack`]: its complete record names the carried
 /// pack's tree), wherever and by whichever run: a release's `dev sources` folder named back with `--root`.
 pub fn is_carried(dir: &Path) -> bool {
-    let pack = embedded();
+    unpacked_from(embedded(), dir)
+}
+
+/// Whether `dir` is `pack`'s tree, unpacked whole ([`unpack`]: its complete record names the pack's tree hash).
+fn unpacked_from(pack: &[u8], dir: &Path) -> bool {
     !pack.is_empty() && members(pack).is_ok_and(|all| unpacked_as(dir, &tree_hash(&all)))
 }
 
@@ -1420,6 +1424,23 @@ mod tests {
         // (a folder another builder left half done is replaced)
         std::fs::remove_file(v.dir.join(COMPLETE)).unwrap();
         assert_eq!(unpack(&two, &cache).unwrap().fresh, 1);
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    #[test]
+    fn a_pack_s_unpacked_tree_is_known_as_its_own_wherever_it_is_named_and_no_other_is() {
+        let _one = serial();
+        let cache = scratch("known");
+        let one = pack(&[("tree/host", member(&[("host/a.c", b"int a;")]))]);
+        let two = pack(&[("tree/host", member(&[("host/a.c", b"int b;")]))]);
+        let u = unpack(&one, &cache).unwrap();
+        assert!(unpacked_from(&one, &u.dir), "its own unpacked tree");
+        assert!(unpacked_from(&one, &u.dir.join(".").join("host").join("..")), "named another way");
+        assert!(!unpacked_from(&two, &u.dir), "another pack's");
+        assert!(!unpacked_from(&[], &u.dir), "a program that carries no pack");
+        assert!(!unpacked_from(&one, &cache), "a folder that is not the tree");
+        std::fs::remove_file(u.dir.join(COMPLETE)).unwrap();
+        assert!(!unpacked_from(&one, &u.dir), "a tree not unpacked whole");
         let _ = std::fs::remove_dir_all(&cache);
     }
 
