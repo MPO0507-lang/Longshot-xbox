@@ -131,6 +131,11 @@ medians, each layout's range:
 | vertexBox | 81.36 to 81.46 | 82.09 to 82.27 | 59.46 to 59.66 | 72.05 to 72.62 (95.81 at one layout) |
 | epaBox | 67.89 to 68.07 | 68.26 to 68.42 | 48.44 to 48.49 | 61.96 to 62.33 (87.15 at one layout) |
 
+The direct-call EPA plane set-up stayed wired on the production adapter. On 2026-12-10, with the
+same pinned main lift, its medians across four code layouts were 320.36 ns main, 320.76 ns off and
+238.97 ns on per pass. Each layout had five eligible interleaved trials on one logical CPU. The
+area-byte test cost 0.41 ns per pass against main before rounding the separate medians.
+
 Some links run a variant about 24 ns slower with the same code (today's hook at one layout each here, and the
 direct path's first, framed wrapper at two of the vertex box's): DESIGN.md's layout penalty. What each step left on
 the answered path costs, each taken out alone (timing only), at the layouts where neither ran slow:
