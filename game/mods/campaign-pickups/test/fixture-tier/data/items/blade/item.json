@@ -1,0 +1,9 @@
+{
+  "format": "flame.item/1",
+  "x-what": "Made up for the tests: a sword drawn by a mesh of the campaign's (blade.glb here is a placeholder, never drawn: the fake game reads no mesh).",
+  "id": "blade",
+  "kind": "weapon",
+  "from": "Weapon_Sword_Kokiri",
+  "mesh": "blade.glb",
+  "tiers": [{ "id": "blade-1", "name": "Blade" }]
+}

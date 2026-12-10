@@ -38,9 +38,9 @@ maps, its `at` says where:
 
 | Field | Type | | What |
 |---|---|---|---|
-| `format` | `"flame.pickup/1"` | required | The structure and its version |
+| `format` | `"pickup/1"`, a prefix before it or not | required | The structure and its version: bare, with the toolbox's word (`"flame.pickup/1"`, as in these pages) or with your campaign's own prefix ([the format's prefix](../../../campaign-lib/docs/data.md#the-formats-prefix)) |
 | `id` | id, at most 24 | required | Its id: a map's `pickup` names it; the game item made of it is `Obj_<word>_<Id>` (`Obj_M7ca6e111_GoronBracelet`) |
-| `gives` | the game's item name, or a tier's id | required | What Link gets: the game's item (`Item_Gauntlet_Goron`, a capital first, as the game names its own), or a tier of the campaign's (`rare-metal`, data/items; a lower-case name that is no tier is refused at the start): its model lies there and rises in his hands (a tier drawn by a `mesh` has it drawn over the copy, lying and raised: the pickups tell the items submod; a tier drawn as a `model` lies as that model) |
+| `gives` | the game's item name, or a tier's id | required | What Link gets: the game's item (`Item_Gauntlet_Goron`, a capital first, as the game names its own), or a tier of the campaign's (`rare-metal`, data/items; a lower-case name that is no tier is refused at the start, and so is any tier when the items mod is not in the game: [README](../README.md#works-alone--with)): its model lies there and rises in his hands (a tier drawn by a `mesh` has it drawn over the copy, lying and raised: the pickups tell the items submod; a tier drawn as a `model` lies as that model) |
 | `appears` | a campaign flag's id | none | It lies there only once this flag is set (`GuardianDown`: as the guardian falls, the map's Presence following its own flag `<Id>Lies`, kept by the runtime; no other pickup's `flag` may be that name); without it, from the start |
 | `name` | text | required | The item's name in the get box's title and the pouch |
 | `getMessage` | text | required | The get box's words: broken into the message box's lines (46 characters each) at word boundaries, refused if it takes more than its 3 lines |

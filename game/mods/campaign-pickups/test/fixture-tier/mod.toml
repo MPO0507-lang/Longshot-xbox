@@ -1,0 +1,17 @@
+# A campaign whose one pickup gives a tier of its own items (test/siblings.test.ts): read with the items mod in the
+# game, refused by name without it.
+id = "test/fixture-tier"
+name = "Tier"
+version = "0.1.0"
+api = "0.1"
+runtime = "js"
+entry = "src/main.js"
+saves = "separate"
+multiplayer = "all"
+dependencies = ["system/campaign-pickups >= 0.1.0"]
+
+[campaign]
+title = "Tier"
+
+[game]
+builds = ["*"]

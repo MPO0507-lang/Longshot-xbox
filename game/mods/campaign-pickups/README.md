@@ -15,15 +15,29 @@ names that hold `magicbean/flame-of-hope` are this copy's ids.
 |---|---|
 | content (`src/content.ts`) | each pickup a copy of the game's piece of heart, `Obj_<word>_<Id>` (`<word>` the word of this mod's id), with its item's model, pouch entry and get animations, and the campaign's texts |
 | runtime (`src/runtime.ts`) | a taken copy swapped for the item it gives (`items.grant`, keyed: once a playthrough) and its flag set; a pickup that `appears` kept there by its lies flag; a pickup with `at` spawned at its place of a game map while Link is there at that age, not taken (its flag not set, its copy not in his pouch), and there by its `appears` flag (`actors.spawn`, `actors.read`), taken away otherwise |
-| entry (`src/main.ts`) | the pickups that give a tier drawn by a mesh told to the items submod (its export `lieAs`), which draws the tier's mesh over each copy lying in a map |
+| entry (`src/main.ts`) | the pickups that give a tier drawn by a mesh told to the items submod (its export `lieAs`), which draws the tier's mesh over each copy lying in a map. This mod is the one that tells it (each call replaces what was told before): a campaign needs no glue of its own for it |
 
 The maps lay the copies of the campaign maps' pickups by name (`game/campaign-lib/src/pickups/pickup.ts`:
-`pickupItem`). It needs the flags submod (`appears` and `flag` are campaign flags, kept with the playthrough) and the
-items submod (a pickup may give one of the campaign's tiers).
+`pickupItem`).
+
+## Works alone / with
+
+The mod reaches two others, the flags and the items, and names both optional (`"? <id> >= 0.1.0"`): with neither
+it starts, and a pickup of one of the game's own items at a place of a game map lies there and is taken.
+
+| Sibling | What it adds | Without it |
+|---|---|---|
+| flags (`system/campaign-flags`) | a pickup taken is kept as taken with the playthrough (`flag`); a pickup may wait for a flag (`appears`) | A pickup taken is given and does not lie there again at once (remembered until the next load), but nothing keeps it: **after a load it lies there again**. A pickup that `appears` on a campaign flag never does (the flag reads unset). No file is refused. Said once in the log: `flags is not here: ...`, and `pickups: no flags mod: a pickup taken lies there again after a load` (naming the pickups that wait for a flag) |
+| items (`system/campaign-items`) | a pickup may give a tier of the campaign's items (`"gives": "rare-metal"`), lying in the tier's own look (this mod tells the items which copies lie in a tier's mesh: its export `lieAs`) | A pickup of the game's own item (`"gives": "Item_Bottle"`) is made, lies and is taken as ever. **A pickup that gives a tier is refused by name** as the game starts: `pickups/<id>/pickup.json at gives: asks for the tier "rare-metal" (...): the items mod (<its id>) is not in this game`. The campaign's items are not read. Said once: `items is not here: a pickup that gives a campaign tier, and a tier's look on one lying is off` |
+| maps | a pickup lying in one of the campaign's own maps (an empty `pickup = "<id>"` of the map's scene: the maps mod lays it) | This mod does not reach the maps mod. Without it there are no campaign maps: only a pickup with `at` (a place of a game map) lies anywhere |
+
+The items mod in the game and refusing or stopped: the pickups lie in the game's look, said once
+(`pickups: the items' looks not told what lies`), never a fault of this mod's.
 
 What the start refuses, in words, with the file and the field (`game/campaign-lib/src/pickups/pickup.ts`): a
 field the structure does not have, two pickups of one id or of one flag, a pickup whose lies flag (`<Id>Lies`) is
-another's flag, a `gives` in lower case that is no tier of the campaign's items, an `at` in one of the campaign's own
+another's flag, a `gives` in lower case that is no tier of the campaign's items (or any tier at all when the items
+mod is not in the game), an `at` in one of the campaign's own
 maps, a file that is not JSON. (`Longshot.exe mod check` does not read a campaign's data: these are said as the game
 starts, in its log, and by the mod's tests.)
 
@@ -38,7 +52,8 @@ same way (`@longshot/campaign-lib/data/read`, `flags/client`, `items/...`), each
 dependency in its mod.toml.
 
 `Longshot.exe mod test game/mods/campaign-pickups` runs its tests: with no campaign (`test/alone.test.ts`), with a small campaign of
-its own (`test/fixture`: a bottle at a place of a game map; `test/fixture.test.ts`, `test/review.test.ts`), and with
+its own (`test/fixture`: a bottle at a place of a game map; `test/fixture.test.ts`, `test/review.test.ts`), without
+each sibling and truly alone (`test/siblings.test.ts`, with `test/fixture-tier`: a pickup that gives a tier), and with
 Flame of Hope beside it (`test/pickups.test.ts`, `test/campaign.ts`; skipped out of the campaign). The campaign's own
 tests play its pickups taken (`test/pickups.test.ts` and `test/quests.test.ts` at its root: the bracelet and the star
 iron).

@@ -2,27 +2,34 @@
 // flags (runtime.ts).
 
 import * as log from "longshot/log";
-import { load } from "longshot/mods";
 
 import { loadData } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/load.js";
 import { anchoredAtData, dataDir } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/read.js";
+import { reach } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/reach.js";
+import { inGame } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/siblings.js";
 import { ITEMS, ITEMS_MOD, readItems } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/catalog.js";
 import { PICKUPS, readPickups } from "../vendor/@longshot/campaign-lib@0.1.0/dist/pickups/pickup.js";
+import { TIERS } from "./declare.ts";
 import { lyingAs, startPickups } from "./runtime.ts";
 
 anchoredAtData();
 
-const read = await loadData([dataDir(ITEMS), dataDir(PICKUPS)]);
-const items = readItems(read);
+// (with no items mod in the game: no tier is made, the campaign's items are not read, and a pickup that gives one is
+// refused by name as the pickups are read)
+// (asked with no line here: the content module has said it once)
+const tiers = inGame(ITEMS_MOD);
+const read = await loadData([...(tiers ? [dataDir(ITEMS)] : []), dataDir(PICKUPS)]);
+const items = tiers ? readItems(read) : [];
 const pickups = readPickups(read, new Set(items.flatMap((it) => it.tiers.map((t) => t.id))));
 startPickups(pickups, items);
-// (a pickup that gives a tier drawn by a mesh lies there in that mesh: the items submod draws it over the copy, told
-// which copies stand for which tier. None in a campaign whose pickups give the game's items or tiers drawn as models)
+// (a pickup that gives a tier drawn by a mesh lies there in that mesh: the items mod draws it over the copy, told here
+// which copies stand for which tier (its export `lieAs`: each call replaces what was told before, so one mod tells it,
+// this one). None in a campaign whose pickups give the game's items or tiers drawn as models. The items mod stopped,
+// or refusing: the pickups lie in the game's look, said once; never a fault of this mod's)
 const lying = lyingAs(pickups, items);
 if (Object.keys(lying).length) {
-  void (load(ITEMS_MOD) as Promise<{ lieAs(map: { [file: string]: string }): Promise<void> } | null>).then(
-    (lib) => lib?.lieAs(lying),
-    (e: unknown) => log.warn(`pickups: the items' looks not told what lies: ${String(e)}`),
-  );
+  void reach<{ lieAs(map: { [file: string]: string }): Promise<void> }>(ITEMS_MOD, TIERS)
+    .then((lib) => lib?.lieAs(lying))
+    .catch((e: unknown) => log.warn(`pickups: the items' looks not told what lies: ${String(e)}`));
 }
 log.info("pickups: started");

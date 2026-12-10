@@ -9,6 +9,7 @@ import { DataError } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/read
 import { readItemFile } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/item.js";
 import * as pickup from "../vendor/@longshot/campaign-lib@0.1.0/dist/pickups/pickup.js";
 import { pickupItem, readPickupFile } from "../vendor/@longshot/campaign-lib@0.1.0/dist/pickups/pickup.js";
+import { beside } from "./absent.ts";
 import * as declare from "../src/declare.ts";
 import * as runtime from "../src/runtime.ts";
 
@@ -32,7 +33,10 @@ const ITEMS = [
 ].map((it) => readItemFile(`data/items/${it.id}/item.json`, it as unknown as Json));
 
 export default {
-  "what a pickup gives is an item of the game's or a tier there is: a tier's id written wrong is refused at the start": (_game: FakeGame, assert) => {
+  "what a pickup gives is an item of the game's or a tier there is: a tier's id written wrong is refused at the start": async (game: FakeGame, assert) => {
+    // (a pickup that gives a tier asks for the items mod: it is in this game)
+    beside(game, "items");
+    await game.start();
     const tiers = new Set(["rare-metal"]);
     pickup.checkPickups([read({}), read({ id: "star-iron", gives: "rare-metal", flag: "RareMetalTaken" })], tiers);
     assert.equal(broken(() => pickup.checkPickups([read({ gives: "rare-metall" })], tiers)),

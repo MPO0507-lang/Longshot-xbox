@@ -4,12 +4,15 @@
 import * as log from "longshot/log";
 
 import { anchoredAtData } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/read.js";
-import { readItems } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/catalog.js";
+import { there } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/siblings.js";
+import { ITEMS_MOD, readItems } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/catalog.js";
 import { readPickups } from "../vendor/@longshot/campaign-lib@0.1.0/dist/pickups/pickup.js";
-import { declarePickups, tiersOf } from "./declare.ts";
+import { TIERS, declarePickups, tiersOf } from "./declare.ts";
 
 anchoredAtData();
-const items = readItems();
+// (the campaign's items are read for the pickups that give a tier: with no items mod in the game no tier is made, so
+// none is read, and a pickup that gives one is refused by name)
+const items = there(ITEMS_MOD, TIERS) ? readItems() : [];
 // (what a pickup gives is checked against the items: a tier there is, or an item of the game's)
 const pickups = readPickups(undefined, new Set(items.flatMap((it) => it.tiers.map((t) => t.id))));
 // (a pickup that gives a tier is copied from the game's item the tier is, takes over or is built on: the game copies

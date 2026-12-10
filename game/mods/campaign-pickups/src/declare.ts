@@ -8,6 +8,9 @@ import { HIDDEN, gameId, gameItemOf } from "../vendor/@longshot/campaign-lib@0.1
 import type { Item, Tier } from "@longshot/campaign-lib/items/item";
 import type { Pickup } from "@longshot/campaign-lib/pickups/pickup";
 
+/** What is off with no items mod in the game, as the log says it once (content and entry alike). */
+export const TIERS = "a pickup that gives a campaign tier, and a tier's look on one lying";
+
 /** The piece of heart: what a pickup lies there and is taken as. */
 export const LYING = "Obj_Heart_Piece";
 

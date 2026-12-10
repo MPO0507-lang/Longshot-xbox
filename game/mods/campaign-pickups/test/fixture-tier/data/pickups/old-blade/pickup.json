@@ -1,0 +1,9 @@
+{
+  "format": "flame.pickup/1",
+  "id": "old-blade",
+  "gives": "blade-1",
+  "name": "Old Blade",
+  "getMessage": "You got an old blade!",
+  "flag": "OldBladeTaken",
+  "at": { "map": "ZoraDomain", "position": [1.5, 0, 12] }
+}
