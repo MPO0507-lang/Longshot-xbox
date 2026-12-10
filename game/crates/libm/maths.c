@@ -128,7 +128,12 @@ int eval(unsigned id, const Ctx *c, uint64_t out[2]) {
         return LM_NAN_INPUT;
     }
     if (trivial(id, a, (uint32_t)b)) return LM_TRIVIAL;
-    if (fpcr && ((x && x < normal) || (y && y < normal))) return LM_SUBNORMAL_INPUT;
+    if (id == LM_ATANF) {
+        /* The tiny-argument branch of musl atanf returns its argument. */
+        if (fpcr && x < 2 * normal) return x && x < normal ? LM_SUBNORMAL_INPUT : LM_TINY_OUTPUT;
+    } else if (fpcr && ((x && x < normal) || (y && y < normal))) {
+        return LM_SUBNORMAL_INPUT;
+    }
 
     /* These inputs are below the FZ tiny-result gate even before rounding. */
     if (fpcr && ((id == LM_EXPF && (uint32_t)a >= 0xc2b40000u) ||     /* -90 */
@@ -155,7 +160,7 @@ int eval(unsigned id, const Ctx *c, uint64_t out[2]) {
     /* Sticky flags don't affect the kernels. Restoring directly from the
        slot stmxcsr wrote helps the short entries. Keep the intrinsic spill
        sequence where the slot version regressed timings. */
-    const int intrinsic_csr = id == LM_SINCOSF || id == LM_POWF || id == LM_ATAN2F || id == LM_ATANF;
+    const int intrinsic_csr = id == LM_SINCOSF || id == LM_POWF || id == LM_ATAN2F;
     unsigned saved;
     if (intrinsic_csr) saved = _mm_getcsr();
     else __asm__ volatile("stmxcsr %0" : "=m"(saved) :: "memory");
@@ -178,9 +183,10 @@ int eval(unsigned id, const Ctx *c, uint64_t out[2]) {
     }
     if (intrinsic_csr) _mm_setcsr(saved);
     else __asm__ volatile("ldmxcsr %0" :: "m"(saved) : "memory");
-    /* Inside (-1, 1), acos stays normal even at its smallest result,
-       at the representable argument immediately below 1. */
-    if (!inverse_cosine) {
+    /* Inside (-1, 1), even the smallest acos result is normal. The
+       atanf kernel returns small arguments unchanged and the larger
+       results are normal, so its input gate covers the FZ cutoff. */
+    if (!inverse_cosine && id != LM_ATANF) {
         const uint64_t magnitude = result & mask, other = second & mask;
         if (magnitude > inf || other > inf) return LM_NAN_OUTPUT;
         if (fpcr && (magnitude < 2 * normal || (id == LM_SINCOSF && other < 2 * normal)))
