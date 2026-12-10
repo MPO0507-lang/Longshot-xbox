@@ -1,14 +1,16 @@
 // The HUD's client, for the campaign's other submods: `hudLine(id, text)` shows a line of theirs on the campaign's HUD
 // (the hud submod's export `show`), null takes it away. Only a change is sent; one said before the HUD has started (a
 // mod's own start: the submods start together) is sent again each frame until it is taken. A mod that uses it names
-// the hud submod in its dependencies, and needs `state.read` (it waits for the next frame: game.update). The id is
+// the hud submod in its dependencies (optional), and needs `state.read` (it waits for the next frame: game.update). The id is
 // this mod's own: the HUD keeps a line by the mod that said it, so another mod's line of the same id is another line.
-// With no HUD (not installed, turned off) the lines are not shown and nothing else changes: after 10 s without it, a
-// change is tried once, not every frame.
+// The hud submod is optional (`"? <its id> >= 0.1.0"`): with no HUD in the game (not installed, turned off:
+// ../data/siblings.ts) the lines are not shown, nothing is sent and nothing else changes, said once in the mod's log.
+// With a HUD that is there and does not answer (stopped by a fault): after 10 s without it, a change is tried once, not
+// every frame.
 
 import { update } from "longshot/game";
-import { load } from "longshot/mods";
 import { MODS } from "../data/mods.ts";
+import { reach, there } from "../data/siblings.ts";
 
 export const HUD_MOD = MODS.hud;
 
@@ -42,7 +44,7 @@ async function send(): Promise<void> {
   try {
     let tries = 0;
     for (const most = absent ? 1 : TRIES; tries < most && behind().length; tries++) {
-      const hud = (await (load(HUD_MOD) as Promise<HudLib | null>).catch(() => null)) ?? null;
+      const hud = await reach<HudLib>(HUD_MOD, FEATURE);
       for (const [id, text] of behind()) {
         if (!hud) break;
         try {
@@ -61,9 +63,14 @@ async function send(): Promise<void> {
   }
 }
 
+/** What is off with no HUD, as the log says it once. */
+const FEATURE = "its lines over the game";
+
 /** The line `id` on the HUD now: `text`, or none (null). Called every frame is fine: only a change is sent. */
 export function hudLine(id: string, text: string | null): void {
   if (wanted.has(id) && wanted.get(id) === text) return;
   wanted.set(id, text);
+  // (no HUD in this game: the line is kept as wanted and never sent)
+  if (!there(HUD_MOD, FEATURE)) return;
   void send();
 }

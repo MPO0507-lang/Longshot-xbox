@@ -1,10 +1,15 @@
 // The data API's reader: every structure of the campaign's data (data/**/*.json) is read through it, so a file that
 // breaks its structure's API says where and why, and an older version of a structure is brought to the current one.
 //
-// Every data file names its structure and version first: `"format": "flame.<structure>/<version>"`. A structure's
+// Every data file names its structure and version first: `"format": "<structure>/<version>"`, a prefix before it or
+// not (`quest/4`, the toolbox's `flame.quest/4`, a campaign's own `myth.quest/4`: format.ts). A structure's
 // version changes only for a change that would break a reader (a field renamed, removed, or its meaning changed);
 // adding an optional field keeps the version. Each structure keeps a migration from each older version to the next,
 // so a file written years ago still reads. See game/campaign-lib/docs/data.md.
+
+import files from "longshot/files";
+
+import { PREFIX, formatPrefix, parseFormat, prefixKnown, prefixRefused, written } from "./format.ts";
 
 /** A value of a data file: JSON. */
 export type Json = null | boolean | number | string | readonly Json[] | { readonly [key: string]: Json };
@@ -198,6 +203,67 @@ export type Versions<T> = {
   readonly read: (v: { readonly [key: string]: Json }, at: At) => T;
 };
 
+/** The campaign's own settings for the systems, `campaign/campaign.json` in its data folder ("campaign/1"; optional:
+ *  a campaign with none has no setting of its own): `prefix`, the campaign's own word before its files' formats
+ *  (format.ts). Read by each mod once, before its first data file. */
+export type CampaignSettings = { readonly prefix: string | null };
+
+/** The settings' file, as this mod reads it (`dataDir`). */
+export const settingsFile = (): string => dataDir("campaign/campaign.json");
+
+const SETTINGS: Versions<CampaignSettings> = {
+  structure: "campaign",
+  current: 1,
+  migrate: {},
+  read: (o, at) => {
+    object(o, at, ["format", "prefix"]);
+    return { prefix: optional(o, "prefix", at, (v, a) => text(v, a, { pattern: PREFIX, max: 24 })) ?? null };
+  },
+};
+
+/** The settings' file read (its text), and the campaign's prefix set from it; `null`: the campaign has no such file.
+ *  The file's own format is written as any other's: bare, with the toolbox's word, or with the prefix it gives. */
+export function readSettings(textOf: string | null): CampaignSettings {
+  if (textOf === null) {
+    formatPrefix(null);
+    return { prefix: null };
+  }
+  const file = settingsFile();
+  const value = parsed(file, textOf);
+  // (its own prefix is the one it gives: known before its format is checked)
+  const given = value !== null && typeof value === "object" && !Array.isArray(value) ? (value as { readonly [key: string]: Json }).prefix : undefined;
+  formatPrefix(typeof given === "string" && PREFIX.test(given) ? given : null);
+  const settings = readFile(SETTINGS, file, value);
+  formatPrefix(settings.prefix);
+  return settings;
+}
+
+/** The settings read where they can be, when they are not yet: at the content stage (a read at the call), and with
+ *  no campaign (none to read: no prefix of its own). A mod's entry cannot read at the call: its `loadData` reads them
+ *  with its data (load.ts), and until then any prefix is taken. */
+function settingsRead(): void {
+  if (prefixKnown()) return;
+  const file = settingsFile();
+  let there: boolean;
+  try {
+    there = files.exists(file);
+  } catch (e) {
+    // (an anchored read with no campaign played: Longshot's ContextError, as files.ts takes it)
+    if ((e as { name?: string }).name !== "ContextError") throw e;
+    there = false;
+  }
+  if (!there) return void readSettings(null);
+  let textOf: string;
+  try {
+    textOf = files.textSync(file);
+  } catch (e) {
+    // (a mod's own script: no read at the call. Left unknown; loadData reads it)
+    if ((e as { name?: string }).name === "ContextError") return;
+    throw e;
+  }
+  readSettings(textOf);
+}
+
 /** A data file of a structure: its `format` read, brought to the current version, then read. Its top may also name its
  *  JSON Schema (`$schema`), which no structure reads. */
 export function readFile<T>(versions: Versions<T>, file: string, value: Json): T {
@@ -212,18 +278,22 @@ export function readFile<T>(versions: Versions<T>, file: string, value: Json): T
     const { $schema: _schema, ...rest } = o;
     o = rest;
   }
-  const format = o.format;
-  const m = typeof format === "string" ? /^flame\.([a-z]+(?:-[a-z]+)*)\/([1-9][0-9]*)$/.exec(format) : null;
-  if (!m) return at.field("format").fail(`wants "flame.${versions.structure}/${versions.current}" first`);
-  if (m[1] !== versions.structure) at.field("format").fail(`is a ${m[1]}, not a ${versions.structure}`);
-  let version = Number(m[2]);
+  settingsRead();
+  const f = parseFormat(o.format);
+  if (!f) return at.field("format").fail(`wants ${written(versions.structure, versions.current)} first`);
+  if (f.structure !== versions.structure) at.field("format").fail(`is a ${f.structure}, not a ${versions.structure}`);
+  const refused = prefixRefused(f);
+  if (refused) at.field("format").fail(refused);
+  let version = f.version;
   if (version > versions.current) {
     at.field("format").fail(`is version ${version}: this campaign's systems read up to ${versions.current} (update them)`);
   }
+  // (a migration's file keeps its prefix: the version alone moves)
+  const prefix = f.prefix === null ? "" : `${f.prefix}.`;
   while (version < versions.current) {
     const step = versions.migrate[version];
     if (!step) at.field("format").fail(`version ${version} has no migration (the oldest kept is newer)`);
-    o = { ...step(o), format: `flame.${versions.structure}/${version + 1}` };
+    o = { ...step(o), format: `${prefix}${versions.structure}/${version + 1}` };
     version += 1;
   }
   return versions.read(o, at);
