@@ -361,6 +361,11 @@ mod tests {
         assert!(p.fresh);
         assert_eq!(p.dirty, [0, 0, 4, 4]);
         assert_eq!(p.pixels, vec![6; 16]);
+        assert_eq!(
+            p.whole.as_deref(),
+            Some(&[6u8; 16][..]),
+            "the newer frame's whole, not the older held frame's snapshot"
+        );
     }
 
     /// A page the newer frame left alone and the earlier one changed: the merged frame takes the earlier take's whole
