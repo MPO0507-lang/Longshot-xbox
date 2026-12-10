@@ -114,7 +114,8 @@ fn sincos_checks_only_the_two_guest_words() {
     assert_eq!(host_sys::fake::read(B, 4), 1.0f32.to_le_bytes());
     assert_eq!(host_sys::fake::read(A, 1), [0xa5]);
     assert_eq!(host_sys::fake::read(A + 5, 55), [0xa5; 55]);
-    assert_eq!(host_sys::fake::marks(), [(A + 1, 4), (B, 4)]);
+    // Both words lie on one page, which takes one mark.
+    assert_eq!(host_sys::fake::marks(), [(A + 1, 4)]);
     host_sys::fake::add_function(ENTRY, |args| {
         host_sys::fake::write_u32(args[0], 0);
         host_sys::fake::write_u32(args[1], 1.0f32.to_bits());
@@ -147,6 +148,32 @@ fn sincos_checks_only_the_two_guest_words() {
     assert!(host_sys::fake::log_lines().iter().any(|(_, l)| {
         l.contains("sincosf mismatch fpcr=0x0 input=00000000 native=00000000 3f800000 lifted=00000000 00000000")
     }));
+}
+
+#[test]
+fn sincos_marks_every_page_it_wrote() {
+    if !cpu_can_answer() {
+        return;
+    }
+    const PAGE: u64 = (1 << 39) - 4096;
+    for (a, b, second) in [
+        (PAGE - 16, PAGE - 4, None),
+        (PAGE - 4, PAGE - 16, None),
+        (PAGE - 8, PAGE + 4, Some((PAGE + 4, 4))),
+        (PAGE + 4, PAGE - 8, Some((PAGE - 8, 4))),
+        (PAGE - 12, PAGE - 2, Some((PAGE - 2, 4))),
+        (PAGE - 2, PAGE + 8, Some((PAGE + 8, 4))),
+    ] {
+        let _memory = pair_memory(PAGE - 16, 32, (0, 0));
+        let mut c = Ctx::zeroed();
+        c.x[0] = a;
+        c.x[1] = b;
+        assert_eq!(unsafe { entry_sym_sincosf(&raw mut c, 0) }, 1);
+        assert_eq!(host_sys::fake::read(a, 4), 0u32.to_le_bytes());
+        assert_eq!(host_sys::fake::read(b, 4), 1.0f32.to_le_bytes());
+        let marks: Vec<(u64, u64)> = [(a, 4)].into_iter().chain(second).collect();
+        assert_eq!(host_sys::fake::marks(), marks);
+    }
 }
 
 #[test]

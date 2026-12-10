@@ -98,6 +98,56 @@ static int has_v3(void) {
     return __get_cpuid(0x80000001, &a, &b, &c, &d) && (c & extended) == extended;
 }
 
+/* The host's window and image span stay fixed once the game starts. Only sincosf uses them.
+   clear_from and clear_span give the longest run of guest addresses where a four-byte word
+   is in the window, off the image and at a host address that is not null. */
+static uintptr_t guest_base;
+static uint64_t guest_end, image_base, image_end, clear_from, clear_span;
+
+void ls_libm_set_memory(uintptr_t base, uint64_t end, uint64_t first, uint64_t last) {
+    guest_base = base;
+    guest_end = end;
+    image_base = first;
+    image_end = last;
+    const uint64_t top = end < 4 ? 0 : end - 3;
+    uint64_t from = 0, to = top;
+    if (first < last) {
+        /* A word at first - 3 or later reaches the image. Keep the longer side of it. */
+        const uint64_t reach = first < 3 ? 0 : first - 3;
+        const uint64_t below = reach < top ? reach : top, above = last < top ? last : top;
+        if (below >= top - above) to = below;
+        else from = above;
+    }
+    const uint64_t null_at = 0 - (uint64_t)base;
+    if (null_at >= from && null_at < to) {
+        if (null_at - from >= to - null_at - 1) to = null_at;
+        else from = null_at + 1;
+    }
+    clear_from = from;
+    clear_span = to - from;
+}
+
+/* The host range check, then the image and overlap gates, before either store. */
+static inline int resolve_pair(const Ctx *c, LibmOutput *out) {
+    const uint64_t a = c->x[0], b = c->x[1];
+    const uintptr_t base = guest_base;
+    void *const first = (void *)(base + a), *const second = (void *)(base + b);
+    const uint64_t from = clear_from, span = clear_span;
+    if (__builtin_expect(a - from >= span || b - from >= span, 0)) {
+        const uint64_t end = guest_end;
+        if (a >= end || 4 > end - a || b >= end || 4 > end - b) return LM_GUEST_RANGE;
+        if (!first || !second) return LM_GUEST_RANGE;
+        const uint64_t lo = image_base, hi = image_end;
+        if (lo < hi && ((a < hi && lo < a + 4) || (b < hi && lo < b + 4))) return LM_IMAGE;
+    }
+    if (a - b + 3 < 7) return LM_OVERLAP;
+    out->addresses[0] = a;
+    out->addresses[1] = b;
+    out->words[0] = first;
+    out->words[1] = second;
+    return LM_ANSWER;
+}
+
 /* MXCSR reaches a kernel's result through three controls: the rounding mode,
    FTZ and DAZ. One packed add shows all three without reading the register,
    which costs more than these kernels on some CPUs. Lanes 0 and 1 round to
@@ -126,7 +176,8 @@ enum { LM_CONTROLS = -1 };
    a scan of all 2^32 arguments in both modes found the kernels' NaN and
    FZ-tiny results at exactly the arguments tested here. */
 static inline __attribute__((always_inline))
-int eval_at(unsigned id, const Ctx *c, uint64_t out[2], int checked_trivial, int controls_set, int flush) {
+int eval_at(unsigned id, const Ctx *c, LibmOutput *o, int checked_trivial, int controls_set, int flush, int direct) {
+    uint64_t *const out = o->values;
     const int inverse_cosine = id == LM_ACOS || id == LM_ACOSF;
     const int wide = id == LM_ACOS || id == LM_ROUND;
     const int pair = id == LM_ATAN2F || id == LM_POWF || id == LM_FMODF;
@@ -185,6 +236,12 @@ int eval_at(unsigned id, const Ctx *c, uint64_t out[2], int checked_trivial, int
     /* A game thread already runs at the kernel's controls (MXCSR follows
        FPCR.FZ), so the kernel runs as the thread is and leaves the flags it
        raises. Nothing reads the host's flags: FPSR is guest state. */
+    /* No gate follows the sincosf kernel, so its entry lets it write the two guest words. */
+    const int writes = direct && id == LM_SINCOSF;
+    if (writes) {
+        const int why = resolve_pair(c, o);
+        if (why != LM_ANSWER) return why;
+    }
     if (!controls_set && __builtin_expect(!controls_match(flush), 0)) return LM_CONTROLS;
     uint64_t result = 0, second = 0;
     if (wide) {
@@ -192,6 +249,9 @@ int eval_at(unsigned id, const Ctx *c, uint64_t out[2], int checked_trivial, int
         memcpy(&arg, &a, sizeof arg);
         value = libm_mu_acos(arg);
         memcpy(&result, &value, sizeof result);
+    } else if (writes) {
+        libm_or_sincosf(as_float((uint32_t)a), o->words[0], o->words[1]);
+        return LM_ANSWER;
     } else if (id == LM_SINCOSF) {
         float s, c;
         libm_or_sincosf(as_float((uint32_t)a), &s, &c);
@@ -213,16 +273,16 @@ int eval_at(unsigned id, const Ctx *c, uint64_t out[2], int checked_trivial, int
 
 /* An entry takes each FZ mode down its own path. The shared callers keep one. */
 static inline __attribute__((always_inline))
-int eval(unsigned id, const Ctx *c, uint64_t out[2], int checked_trivial, int controls_set, int split) {
+int eval(unsigned id, const Ctx *c, LibmOutput *out, int checked_trivial, int controls_set, int split) {
     const uint64_t fpcr = c->fpcr;
     const uint64_t fz = UINT64_C(1) << 24;
     if (split) {
-        if (!fpcr) return eval_at(id, c, out, checked_trivial, controls_set, 0);
-        if (fpcr == fz) return eval_at(id, c, out, checked_trivial, controls_set, 1);
+        if (!fpcr) return eval_at(id, c, out, checked_trivial, controls_set, 0, 1);
+        if (fpcr == fz) return eval_at(id, c, out, checked_trivial, controls_set, 1, 1);
         return LM_FPCR;
     }
     if (fpcr & ~fz) return LM_FPCR;
-    return eval_at(id, c, out, checked_trivial, controls_set, fpcr != 0);
+    return eval_at(id, c, out, checked_trivial, controls_set, fpcr != 0, 0);
 }
 
 /* Published before the lift's enable byte. Fold CPU support into the byte the C entry already tests. */
@@ -237,39 +297,10 @@ void ls_libm_set_path(int diagnostics, int supported) {
     atomic_store_explicit(&path, mode, memory_order_relaxed);
 }
 
-/* The host's window and image span stay fixed once the game starts. Only sincosf uses them. */
-static uintptr_t guest_base;
-static uint64_t guest_end, image_base, image_end;
-
-void ls_libm_set_memory(uintptr_t base, uint64_t end, uint64_t first, uint64_t last) {
-    guest_base = base;
-    guest_end = end;
-    image_base = first;
-    image_end = last;
-}
-
-/* The host range check, then the image and overlap gates, before either store. */
-static inline int resolve_pair(const Ctx *c, LibmOutput *out) {
-    const uint64_t a = c->x[0], b = c->x[1];
-    const uint64_t end = guest_end;
-    if (a >= end || 4 > end - a || b >= end || 4 > end - b) return LM_GUEST_RANGE;
-    const uintptr_t base = guest_base;
-    void *const first = (void *)(base + a), *const second = (void *)(base + b);
-    if (!first || !second) return LM_GUEST_RANGE;
-    const uint64_t lo = image_base, hi = image_end;
-    if (lo < hi && ((a < hi && lo < a + 4) || (b < hi && lo < b + 4))) return LM_IMAGE;
-    if (a < b + 4 && b < a + 4) return LM_OVERLAP;
-    out->addresses[0] = a;
-    out->addresses[1] = b;
-    out->words[0] = first;
-    out->words[1] = second;
-    return LM_ANSWER;
-}
-
 static inline __attribute__((always_inline))
 int prepare(unsigned id, const Ctx *c, LibmOutput *out, int checked_trivial, int controls_set, int split) {
-    const int why = eval(id, c, out->values, checked_trivial, controls_set, split);
-    if (why != LM_ANSWER || id != LM_SINCOSF) return why;
+    const int why = eval(id, c, out, checked_trivial, controls_set, split);
+    if (why != LM_ANSWER || id != LM_SINCOSF || split) return why;
     return resolve_pair(c, out);
 }
 
@@ -288,13 +319,17 @@ static int prepare_at_controls(unsigned id, const Ctx *c, LibmOutput *out) {
 void hos_guest_mark(uint64_t a, unsigned size);
 
 static inline __attribute__((always_inline))
-void store(unsigned id, Ctx *c, const LibmOutput *out) {
+void store(unsigned id, Ctx *c, const LibmOutput *out, int written) {
     if (id == LM_SINCOSF) {
-        for (unsigned i = 0; i < 2; ++i) {
-            const uint32_t bits = (uint32_t)out->values[i];
-            memcpy(out->words[i], &bits, sizeof bits);
-            hos_guest_mark(out->addresses[i], sizeof bits);
+        const uint64_t a = out->addresses[0], b = out->addresses[1];
+        const uint32_t sine = (uint32_t)out->values[0], cosine = (uint32_t)out->values[1];
+        if (!written) {
+            memcpy(out->words[0], &sine, sizeof sine);
+            memcpy(out->words[1], &cosine, sizeof cosine);
         }
+        /* Both stores come before their marks. Two words on one page share its mark. */
+        hos_guest_mark(a, sizeof sine);
+        if (((a ^ (b + 3)) | (b ^ (a + 3))) >> 12) hos_guest_mark(b, sizeof cosine);
     } else {
         _mm_storeu_si128((__m128i *)c->vreg[0], _mm_cvtsi64_si128((long long)out->values[0]));
     }
@@ -308,7 +343,7 @@ int ls_libm_prepare(unsigned id, const Ctx *c, LibmOutput *out) {
 }
 
 void ls_libm_store(unsigned id, Ctx *c, const LibmOutput *out) {
-    store(id, c, out);
+    store(id, c, out, 0);
 }
 
 int ls_libm_diagnostics(Ctx *c, uint64_t entry, unsigned id);
@@ -326,7 +361,7 @@ __attribute__((cold, noinline))
 static int entry_at_controls(Ctx *c, unsigned id) {
     LibmOutput out;
     if (prepare_at_controls(id, c, &out) != LM_ANSWER) return 0;
-    store(id, c, &out);
+    store(id, c, &out, 0);
     return 1;
 }
 
@@ -336,7 +371,7 @@ int kernel_entry(Ctx *c, uint64_t entry, unsigned id, int checked_trivial) {
     LibmOutput out;
     const int why = prepare(id, c, &out, checked_trivial, 0, 1);
     if (why != LM_ANSWER) return __builtin_expect(why == LM_CONTROLS, 0) ? entry_at_controls(c, id) : 0;
-    store(id, c, &out);
+    store(id, c, &out, 1);
     return 1;
 }
 
