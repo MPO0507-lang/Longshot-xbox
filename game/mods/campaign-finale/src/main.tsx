@@ -1,7 +1,7 @@
-// The campaign's finale: the credits that roll once the Flame Altar is kindled (credits.tsx), read from the campaign's
-// finale (data/finale/flame-altar: the altar, its lore, the credits' pages). The altar itself is a map's (Emberfall's
-// make.py), its talk an NPC's (data/npcs/the-altar), its kindling a scene (data/scenes/altar-kindled). Its debug page,
-// "Mapmaking toolbox: Finale": Roll the credits now, to see a change of their pages without playing to the end.
+// The campaign's finale: the credits that roll once the flag the campaign names is set (credits.tsx), read from the
+// campaign's finale (data/finale/<id>: the flag, the credits' pages and colours). What sets the flag is the campaign's
+// own (a scene's end, a talk, a quest's last step). Its debug page, "Finale": Roll the credits now, to see a change of
+// their pages without playing to the end.
 
 import * as log from "longshot/log";
 import { Text, Window, mount, useState } from "longshot/ui";
@@ -23,7 +23,7 @@ function Debug() {
   const [open, setOpen] = useState(false);
   const [said, setSaid] = useState("");
   return (
-    <Window title="Mapmaking toolbox: Finale" onOpen={() => setOpen(true)} onClose={() => setOpen(false)}>
+    <Window title="Finale" onOpen={() => setOpen(true)} onClose={() => setOpen(false)}>
       {open ? (
         <Section title="Credits">
           <Text>{finale ? `${finale.id}: ${finale.credits.pages.length} pages, ${finale.credits.page} s each` : "No finale in data/finale."}</Text>

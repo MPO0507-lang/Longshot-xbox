@@ -1,9 +1,10 @@
-// The credits: once the Flame Altar is kindled (its scene's seen flag) and they have not rolled yet, they roll over the
+// The credits: once the finale's flag is set (`when`: the campaign's ending) and they have not rolled yet, they roll over the
 // game, page by page in the middle of the screen (a dark box: the page's heading, its lines under it), the game's HUD
 // hidden and Link held still meanwhile; at their end the game is given back and their seen flag set: they roll once.
 // The play leaving in the middle (the menu's title, a load) stops them unseen: they roll again the next time.
-// Rolled from the debug page before the altar is kindled, they are a look at the pages: their seen flag is left, so
-// the playthrough's own credits still roll after its kindling.
+// Rolled from the debug page before that flag is set, they are a look at the pages: their seen flag is left, so
+// the playthrough's own credits still roll after its ending. With no flags mod in the game no flag is ever set: they
+// roll from the debug page only (said once).
 
 import { state as gameState, update } from "longshot/game";
 import { lang } from "longshot/i18n";
@@ -13,18 +14,22 @@ import { Box, Text, hideGameHud, mount, styles } from "longshot/ui";
 import { Column } from "longshot/ui/kit";
 import type { Handle, Subscription } from "longshot";
 
-import { flagsReady, getFlag, setFlag } from "../vendor/@longshot/campaign-lib@0.1.0/dist/flags/client.js";
+import { flagsKept, flagsReady, getFlag, setFlag } from "../vendor/@longshot/campaign-lib@0.1.0/dist/flags/client.js";
 import { type Finale, pageAt, said } from "../vendor/@longshot/campaign-lib@0.1.0/dist/finale/finale.js";
 
-const s = styles({
-  page: { background: "#000000c8", padding: { left: 48, right: 48, top: 28, bottom: 32 }, borderRadius: 12 },
-  title: { color: "#ffb347", fontSize: "$text.title", textWrapMode: "noWrap" },
-  line: { color: "#ffffff", fontSize: "$text.large", textWrapMode: "noWrap" },
-});
+/** A page's styles, in the finale's colours (`credits.style`): made once, as the credits are started. */
+const stylesOf = (finale: Finale) =>
+  styles({
+    page: { background: finale.credits.style.box, padding: { left: 48, right: 48, top: 28, bottom: 32 }, borderRadius: 12 },
+    title: { color: finale.credits.style.title, fontSize: "$text.title", textWrapMode: "noWrap" },
+    line: { color: finale.credits.style.line, fontSize: "$text.large", textWrapMode: "noWrap" },
+  });
+type Styles = ReturnType<typeof stylesOf>;
 
-function Page(props: { finale: Finale; index: number }) {
+function Page(props: { finale: Finale; index: number; s: Styles }) {
   const page = props.finale.credits.pages[props.index];
   const l = lang();
+  const s = props.s;
   return (
     <Box style={s.page}>
       <Column gap={10} align="center">
@@ -43,16 +48,18 @@ type Rolling = { t: number; page: number; shown: ReturnType<typeof mount>; hud: 
 let rollNow: (() => boolean) | null = null;
 
 /** The debug page's Roll the credits: they roll now, in play, unless they are rolling; their seen flag is set at the
- *  end as after a kindling, when the altar is kindled (before it they are only shown). False outside play or while
+ *  end as after the ending, when the finale's flag is set (before it they are only shown). False outside play or while
  *  they roll. */
 export function rollCredits(): boolean {
   return rollNow ? rollNow() : false;
 }
 
 export function startCredits(finale: Finale): void {
-  const kindled = `:${finale.altar.kindled}`;
+  const when = `:${finale.when}`;
   const seen = `:${finale.credits.seen}`;
-  /** Seconds the altar has been kindled with the credits not rolled, before they start. */
+  const s = stylesOf(finale);
+  if (!flagsKept()) log.info(`finale: no flags mod keeps ${finale.when}: the credits roll from the debug page only`);
+  /** Seconds the finale's flag has been set with the credits not rolled, before they start. */
   let waited = 0;
   let rolling: Rolling | null = null;
 
@@ -64,8 +71,8 @@ export function startCredits(finale: Finale): void {
     r.hud?.release();
     r.hold.off();
     if (!done) return log.info("finale: the credits stopped before their end: they roll again");
-    // (seen once the playthrough's altar is kindled: a roll from the debug page before it leaves the flag)
-    if (!flagsReady() || getFlag(kindled) !== 1) return log.info(`finale: the credits rolled (the altar not kindled: ${finale.credits.seen} left)`);
+    // (seen once the playthrough's ending is reached: a roll from the debug page before it leaves the flag)
+    if (!flagsReady() || getFlag(when) === 0) return log.info(`finale: the credits rolled (${finale.when} not set: ${finale.credits.seen} left)`);
     log.info(setFlag(seen, 1) ? `finale: the credits rolled, ${finale.credits.seen} set` : `finale: the credits rolled, ${finale.credits.seen} not kept: they roll again`);
   };
 
@@ -76,7 +83,7 @@ export function startCredits(finale: Finale): void {
     } catch (e) {
       log.warn(`finale: the game's HUD not hidden: ${String(e)}`);
     }
-    const shown = mount(<Page finale={finale} index={0} />, { surface: "hud", region: "center", id: "credits", title: "Credits", hideWithGame: false });
+    const shown = mount(<Page finale={finale} index={0} s={s} />, { surface: "hud", region: "center", id: "credits", title: "Credits", hideWithGame: false });
     rolling = { t: 0, page: 0, shown, hud, hold: pad.intercept((d) => d.cancel()) };
     log.info(`finale: the credits roll (${finale.credits.pages.length} pages)`);
   };
@@ -98,11 +105,11 @@ export function startCredits(finale: Finale): void {
       if (i === null) return stop(true);
       if (i !== r.page) {
         r.page = i;
-        r.shown.update(<Page finale={finale} index={i} />);
+        r.shown.update(<Page finale={finale} index={i} s={s} />);
       }
       return;
     }
-    if (g.mode !== "play" || g.loading || !flagsReady() || getFlag(kindled) !== 1 || getFlag(seen) === 1) {
+    if (g.mode !== "play" || g.loading || !flagsReady() || getFlag(when) === 0 || getFlag(seen) !== 0) {
       waited = 0;
       return;
     }

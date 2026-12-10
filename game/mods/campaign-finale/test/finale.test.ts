@@ -1,5 +1,5 @@
-// The finale (game/mods/campaign-finale/docs/finale.md), with the campaign beside it: once the Flame Altar is kindled (its scene's seen
-// flag, AltarKindled), the credits roll page by page in the middle of the screen, the game's HUD hidden and Link held
+// The finale (game/mods/campaign-finale/docs/finale.md), with the campaign beside it: once the finale's flag is set (Flame of Hope's
+// is AltarKindled, its kindling scene's seen flag), the credits roll page by page in the middle of the screen, the game's HUD hidden and Link held
 // still, then all given back and CreditsSeen set: once. A load in the middle stops them unseen. The altar, its talk
 // and its scene are tested with the campaign (its test/quests.test.ts, game/mods/campaign-scenes, game/mods/campaign-npcs).
 
@@ -75,21 +75,39 @@ export default inCampaign({
     assert.ok(!said_(game).some((t) => t.startsWith("finale: the credits roll (")), "seen: none");
   },
 
-  "finale: its flags each its own, the credits' pages by the clock, a text in the menu's language": (_game: FakeGame, assert) => {
+  "finale: its flags each its own, the credits' pages by the clock, their colours, a text in the menu's language": (_game: FakeGame, assert) => {
     const base = {
-      format: "flame.finale/1", id: "f", map: "m",
-      altar: { at: [0, 0, 0], lit: "Lit", kindled: "Kindled", look: { cold: "Obj_A", lit: "Obj_B", grass: "Obj_C", stone: "Tex_D" } },
-      lore: { title: { en: "The Last Fire", fr: "Le Dernier Feu" }, text: "Once." },
-      credits: { page: 5, seen: "Seen", pages: [{ title: "A", lines: ["a"] }, { title: "B", lines: ["b"] }] },
+      format: "flame.finale/2", id: "f", when: "Ended",
+      credits: { page: 5, seen: "Seen", pages: [{ title: { en: "The Last Fire", fr: "Le Dernier Feu" }, lines: ["a"] }, { title: "B", lines: ["b"] }] },
     };
     const f = readFinaleFile("f.json", base as unknown as Json);
-    assert.equal(f.credits.after, 1, "a second after the kindling by default");
+    assert.equal(f.when, "Ended");
+    assert.equal(f.credits.after, 1, "a second after the flag by default");
     assert.deepEqual([pageAt(f, 0), pageAt(f, 5.1), pageAt(f, 9.9), pageAt(f, 10)], [0, 1, 1, null]);
-    assert.equal(said(f.lore.title, "fr"), "Le Dernier Feu");
-    assert.equal(said(f.lore.title, "pt-BR"), "The Last Fire", "English for a language it lacks");
-    assert.throws(() => readFinaleFile("x.json", { ...base, altar: { ...base.altar, kindled: "Lit" } } as unknown as Json), /lit flag/);
-    assert.throws(() => readFinaleFile("x.json", { ...base, credits: { ...base.credits, seen: "Kindled" } } as unknown as Json), /altar's flags/);
+    assert.equal(said(f.credits.pages[0].title, "fr"), "Le Dernier Feu");
+    assert.equal(said(f.credits.pages[0].title, "pt-BR"), "The Last Fire", "English for a language it lacks");
+    assert.deepEqual(f.credits.style, { title: "#ffb347", line: "#ffffff", box: "#000000c8" }, "no style: the mod's colours");
+    const styled = readFinaleFile("f.json", { ...base, credits: { ...base.credits, style: { title: "#88ccff", box: "#101020" } } } as unknown as Json);
+    assert.deepEqual(styled.credits.style, { title: "#88ccff", line: "#ffffff", box: "#101020" }, "each colour optional");
+    assert.throws(() => readFinaleFile("x.json", { ...base, credits: { ...base.credits, style: { title: "orange" } } } as unknown as Json), /x\.json at credits\.style\.title/);
+    assert.throws(() => readFinaleFile("x.json", { ...base, credits: { ...base.credits, seen: "Ended" } } as unknown as Json), /would never roll/);
     assert.throws(() => readFinaleFile("x.json", { ...base, credits: { ...base.credits, pages: [] } } as unknown as Json), /pages/);
-    assert.throws(() => readFinaleFile("x.json", { ...base, altar: { ...base.altar, look: { ...base.altar.look, lit: "not a name" } } } as unknown as Json), /look/);
+    assert.throws(() => readFinaleFile("x.json", { ...base, when: ":Ended" } as unknown as Json), /x\.json at when/, "an id, without the colon");
+    assert.throws(() => readFinaleFile("x.json", { ...base, map: "m" } as unknown as Json), /has no field "map"/, "the altar's fields are no longer the format's");
+    assert.equal(readFinaleFile("f.json", { ...base, format: "finale/2" } as unknown as Json).when, "Ended", "with no prefix");
+  },
+
+  "finale: a version 1 file reads still: the flag its credits waited for (altar.kindled) is `when`, the altar and its lore left out": (_game: FakeGame, assert) => {
+    const v1 = {
+      format: "flame.finale/1", id: "f", map: "m", "x-note": "mine",
+      altar: { at: [0, 0, 0], lit: "Lit", kindled: "Kindled", look: { cold: "Obj_A", lit: "Obj_B", grass: "Obj_C", stone: "Tex_D" } },
+      lore: { title: { en: "The Last Fire", fr: "Le Dernier Feu" }, text: "Once." },
+      credits: { after: 1.5, page: 5, seen: "Seen", pages: [{ title: "A", lines: ["a"] }] },
+    };
+    const v2 = { format: "flame.finale/2", id: "f", when: "Kindled", credits: v1.credits };
+    assert.deepEqual(readFinaleFile("f.json", v1 as unknown as Json), readFinaleFile("f.json", v2 as unknown as Json));
+    assert.equal(readFinaleFile("f.json", v1 as unknown as Json).when, "Kindled", "not its lit flag: the credits rolled after the kindling");
+    assert.throws(() => readFinaleFile("x.json", { ...v1, credits: { ...v1.credits, seen: "Kindled" } } as unknown as Json), /would never roll/);
+    assert.throws(() => readFinaleFile("x.json", { ...v1, altar: {} } as unknown as Json), /x\.json at when/, "a version 1 file with no kindled flag");
   },
 }) satisfies Tests;

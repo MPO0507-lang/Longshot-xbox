@@ -27,7 +27,7 @@ async function rollFromThePage(game: FakeGame): Promise<void> {
 }
 
 export default {
-  "rolled from the debug page before the altar is kindled, the credits are not marked seen: they still roll after the kindling": async (game: FakeGame, assert) => {
+  "rolled from the debug page before the finale's flag is set, the credits are not marked seen: they still roll after the kindling": async (game: FakeGame, assert) => {
     const kept: { [name: string]: number } = {};
     await playing(game, kept);
     await rollFromThePage(game);
@@ -37,7 +37,7 @@ export default {
     assert.equal(game.hudHidden, false, "the game's HUD back");
   },
 
-  "once the altar is kindled they roll by themselves, and are kept as seen by the flags mod": async (game: FakeGame, assert) => {
+  "once the finale's flag is set they roll by themselves, and are kept as seen by the flags mod": async (game: FakeGame, assert) => {
     const kept: { [name: string]: number } = { ":AltarKindled": 1 };
     await playing(game, kept);
     for (let n = 0; n < 1800 && !said(game).some((l) => l.startsWith("finale: the credits rolled")); n += 10) await game.frames(10);

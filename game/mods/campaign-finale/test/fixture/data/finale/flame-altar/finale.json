@@ -1,29 +1,8 @@
 {
-  "format": "flame.finale/1",
+  "format": "flame.finale/2",
   "id": "flame-altar",
-  "x-what": "The campaign's ending: the Flame Altar of Emberfall, whose flame went out long ago. The Sunfire Blade (the Ember Blade's third tier) carries that same flame, woken in its steel by the smith's last forge, and its talk at the altar (data/npcs/the-altar) plays the kindling (data/scenes/altar-kindled), which lights it (AltarLit) and ends with AltarKindled: then the credits below roll, once. The altar's place and look are Emberfall's make.py (altar(12, -11)); `look` names the game's objects it is made of, and `lore` its story, for a title screen to show the altar lit and tell it.",
-  "map": "emberfall",
-  "altar": {
-    "at": [12, 0.5, 11],
-    "lit": "AltarLit",
-    "kindled": "AltarKindled",
-    "look": {
-      "cold": "Obj_CandleStick_A_02",
-      "lit": "Obj_CandleStick_A_01",
-      "grass": "Obj_Plant_Grass_A_01",
-      "stone": "CmnTex_Rock_Goron_Block_T_Alb"
-    }
-  },
-  "lore": {
-    "title": {
-      "en": "The Last Fire",
-      "fr": "Le Dernier Feu"
-    },
-    "text": {
-      "en": "Long ago a flame burned on Emberfall's altar that never went out.\nOne night it died. Only a blade of full fire, forged in the\nsmith's last forge, could carry it home.",
-      "fr": "Jadis brûlait sur l'autel d'Emberfall une flamme éternelle.\nUne nuit, elle mourut. Seule une lame de plein feu, forgée\nau dernier feu du forgeron, pouvait la ramener."
-    }
-  },
+  "x-what": "The campaign's ending: once the campaign flag AltarKindled is set the credits below roll, once. In Flame of Hope that flag is the kindling scene's seen flag (data/scenes/altar-kindled), played by the Flame Altar's talk (data/npcs/the-altar) with the Sunfire Blade held. The altar itself is Emberfall's (data/maps/emberfall: its make.py's altar(12, -11), the map.json's x-altar note); its story is its character's (data/npcs/the-altar/npc.json's x-lore).",
+  "when": "AltarKindled",
   "credits": {
     "after": 1.5,
     "page": 5,
