@@ -1,5 +1,6 @@
-// A campaign's edit of one of the game's maps (data/mapedits/<id>/mapedit.json, `flame.mapedit/1`: the maps submod's
-// docs/mapedit.md): its placements removed, moved, turned, sized or made another actor, and new ones added, each named
+// A campaign's edit of one of the game's maps (data/mapedits/<id>/mapedit.json, `flame.mapedit/2`: the maps submod's
+// docs/mapedit.md): its placements removed, moved, turned, sized or made another actor, a parameter of theirs changed
+// (`Dynamic/<key>`: a chest's drop, a door's flag), and new ones added, with their parameters or not, each named
 // by its `Hash`, as Longshot's placement patches name them (its docs/modding/files.md, "Placements in a map"). Written
 // by the catalog submod's Blender tool (game/campaign-tools/catalog/tools/game_map.py) from a working copy of the game map; the game's
 // terrain, collision and baked light stay the game's. The maps submod's content part gives each layer's ops to
@@ -15,11 +16,19 @@ export const MAPEDITS = "mapedits";
 export type Layer = "static" | "dynamic";
 export const LAYERS: readonly Layer[] = ["static", "dynamic"];
 
+/** A value of a placement's parameters (its `Dynamic`): a text, a number or a yes/no, as the game's are. */
+export type Param = string | number | boolean;
+/** The types Longshot's patch may give a number set in a parameter (files.md: "`type` names another"). */
+export const PARAM_TYPES = ["bool", "int", "uint", "float", "int64", "uint64", "double", "string"] as const;
+export type ParamType = (typeof PARAM_TYPES)[number];
+
 /** One op of Longshot's placement patch. */
 export type PlacementOp =
   | { readonly op: "remove"; readonly hash: string }
   | { readonly op: "set"; readonly hash: string; readonly path: "Translate" | "Rotate" | "Scale" | "Gyaml"; readonly value: Json }
-  | { readonly op: "add"; readonly hash: string; readonly value: { readonly Gyaml: string; readonly Translate: readonly number[]; readonly Rotate: readonly number[]; readonly Scale: readonly number[] } };
+  /** A parameter of the placement (`Dynamic/Drop__DropActor`), its value's type the game's unless `type` names another. */
+  | { readonly op: "set"; readonly hash: string; readonly path: `Dynamic/${string}`; readonly value: Param; readonly type?: ParamType }
+  | { readonly op: "add"; readonly hash: string; readonly value: { readonly Gyaml: string; readonly Translate: readonly number[]; readonly Rotate: readonly number[]; readonly Scale: readonly number[]; readonly Dynamic?: { readonly [key: string]: Param } } };
 
 export type MapEdit = {
   readonly id: string;
@@ -36,34 +45,64 @@ const MAP_NAME = /^[A-Z][A-Za-z0-9]*(_[A-Za-z0-9]+)*$/;
 const HASH = /^0x[0-9a-f]{1,16}$/;
 /** A map of the campaign's own's id, as content.map takes one: a capital, then letters and digits. */
 const OWN = /^[A-Z][A-Za-z0-9]{0,31}$/;
+/** A parameter's key in a placement's `Dynamic` (`Drop__DropActor`, `IsOpened`), as the game writes it. */
+const PARAM_KEY = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
+
+function param(v: Json | undefined, at: At): Param {
+  if (typeof v === "boolean") return v;
+  if (typeof v === "number") return number(v, at);
+  if (typeof v === "string") return text(v, at, { max: 256 });
+  return at.fail("wants a text, a number or true/false (a placement's parameter)");
+}
+
+function params(v: Json | undefined, at: At): { [key: string]: Param } {
+  if (v === null || v === undefined || typeof v !== "object" || Array.isArray(v)) return at.fail("wants an object, a parameter's key to its value");
+  const out: { [key: string]: Param } = {};
+  for (const [k, x] of Object.entries(v)) {
+    if (!PARAM_KEY.test(k)) at.field(k).fail("is not a parameter's key (letters, digits and _, as the game writes them)");
+    out[k] = param(x, at.field(k));
+  }
+  return out;
+}
 
 function three(v: Json | undefined, at: At): number[] {
   return list(v, at, { min: 3, max: 3 }).map((x, i) => number(x, at.index(i)));
 }
 
 function opOf(v: Json, at: At): PlacementOp {
-  const o = object(v, at, ["op", "hash", "path", "value"]);
+  const o = object(v, at, ["op", "hash", "path", "value", "type"]);
   const hash = text(o.hash, at.field("hash"), { pattern: HASH });
+  const path = o.op === "set" ? text(o.path, at.field("path")) : undefined;
+  const dynamic = path?.startsWith("Dynamic/") === true;
+  if (o.type !== undefined && !dynamic) at.field("type").fail("is for a set of a parameter (a Dynamic/<key> path) only");
   switch (o.op) {
     case "remove":
       return { op: "remove", hash };
     case "set": {
-      const path = text(o.path, at.field("path"));
       if (path === "Gyaml") return { op: "set", hash, path, value: text(o.value, at.field("value"), { pattern: GAME_NAME }) };
-      if (path !== "Translate" && path !== "Rotate" && path !== "Scale") return at.field("path").fail("wants Translate, Rotate, Scale or Gyaml");
+      if (path !== undefined && dynamic) {
+        const key = path.slice("Dynamic/".length);
+        if (!PARAM_KEY.test(key)) return at.field("path").fail("wants Dynamic/<key>, the key a parameter's (letters, digits and _)");
+        const value = param(o.value, at.field("value"));
+        if (o.type === undefined) return { op: "set", hash, path: `Dynamic/${key}`, value };
+        const type = text(o.type, at.field("type"));
+        if (!(PARAM_TYPES as readonly string[]).includes(type)) return at.field("type").fail(`wants one of ${PARAM_TYPES.join(", ")}`);
+        return { op: "set", hash, path: `Dynamic/${key}`, value, type: type as ParamType };
+      }
+      if (path !== "Translate" && path !== "Rotate" && path !== "Scale") return at.field("path").fail("wants Translate, Rotate, Scale, Gyaml or Dynamic/<key>");
       return { op: "set", hash, path, value: three(o.value, at.field("value")) };
     }
     case "add": {
-      const w = object(o.value, at.field("value"), ["Gyaml", "Translate", "Rotate", "Scale"]);
+      const w = object(o.value, at.field("value"), ["Gyaml", "Translate", "Rotate", "Scale", "Dynamic"]);
       const va = at.field("value");
-      return {
-        op: "add", hash, value: {
-          Gyaml: text(w.Gyaml, va.field("Gyaml"), { pattern: GAME_NAME }),
-          Translate: three(w.Translate, va.field("Translate")),
-          Rotate: w.Rotate === undefined ? [0, 0, 0] : three(w.Rotate, va.field("Rotate")),
-          Scale: w.Scale === undefined ? [1, 1, 1] : three(w.Scale, va.field("Scale")),
-        },
+      const value = {
+        Gyaml: text(w.Gyaml, va.field("Gyaml"), { pattern: GAME_NAME }),
+        Translate: three(w.Translate, va.field("Translate")),
+        Rotate: w.Rotate === undefined ? [0, 0, 0] : three(w.Rotate, va.field("Rotate")),
+        Scale: w.Scale === undefined ? [1, 1, 1] : three(w.Scale, va.field("Scale")),
       };
+      // (its parameters only when stated: an actor added without them has the game's defaults)
+      return { op: "add", hash, value: w.Dynamic === undefined ? value : { ...value, Dynamic: params(w.Dynamic, va.field("Dynamic")) } };
     }
     default:
       return at.field("op").fail("wants remove, set or add");
@@ -72,8 +111,9 @@ function opOf(v: Json, at: At): PlacementOp {
 
 export const MAPEDIT: Versions<MapEdit> = {
   structure: "mapedit",
-  current: 1,
-  migrate: {},
+  // (2: a placement's parameters, `Dynamic/<key>` sets and an added placement's `Dynamic`; a version-1 file reads as it did)
+  current: 2,
+  migrate: { 1: (v) => v },
   read(o, at) {
     object(o, at, ["format", "id", "map", "as", "static", "dynamic"]);
     const id = text(o.id, at.field("id"), { pattern: ID });
