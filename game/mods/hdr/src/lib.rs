@@ -80,7 +80,7 @@ impl Hdr {
     fn read(&mut self, cx: &mut ModCx<'_>) {
         self.hdr = setting_i64(cx, HDR);
         self.tone = setting_i64(cx, TONE_MAPPER);
-        self.base_exposure_only = cx.settings().get(LOCAL_EXPOSURE).is_some_and(|v| !bool::of_value(&v));
+        self.base_exposure_only = cx.settings().get(LOCAL_EXPOSURE).is_ok_and(|v| !bool::of_value(&v));
     }
 
     /// The plan of the settings and the renderer now, applied when it changed.
