@@ -81,6 +81,8 @@ export function optional(o, name, at, read) {
 export function localized(v, at) {
     if (typeof v === "string")
         return text(v, at, { max: 200 });
+    if (v === null || typeof v !== "object" || Array.isArray(v))
+        at.fail('wants a text, or one for each language ({ "en": "...", "fr": "..." })');
     const o = object(v, at, Object.keys(v));
     const out = {};
     for (const [k, t] of Object.entries(o)) {
@@ -161,7 +163,7 @@ export function readFile(versions, file, value) {
         o = rest;
     }
     const format = o.format;
-    const m = typeof format === "string" ? /^flame\.([a-z]+)\/([1-9][0-9]*)$/.exec(format) : null;
+    const m = typeof format === "string" ? /^flame\.([a-z]+(?:-[a-z]+)*)\/([1-9][0-9]*)$/.exec(format) : null;
     if (!m)
         return at.field("format").fail(`wants "flame.${versions.structure}/${versions.current}" first`);
     if (m[1] !== versions.structure)
