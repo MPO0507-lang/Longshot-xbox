@@ -1994,6 +1994,40 @@ fog_sky_scattering_percent = 150
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// #3747: before 4.0 the Compact menu key was a choice, 0 Right Shift and 1 Right Ctrl. Read as a key's name, as
+    /// the line is now, they are the digit keys. A 3.x `settings.ini` gives the key that was chosen, and so does the
+    /// `settings.toml` that 4.0 and 4.1 wrote the number into.
+    #[test]
+    fn an_older_files_compact_menu_key_is_the_key_it_chose() {
+        let decls = options_store::area_decls;
+        for (old, name, vk) in [("0", "RShift", 0xA1), ("1", "RCtrl", 0xA3)] {
+            for version in ["options_version=8\n", "options_version=6\n", ""] {
+                let ini = format!("{version}compact_menu_key={old}\n");
+                let d = DocOptions::from_text(&ini, None, decls(), None, &[]);
+                assert_eq!(d.file_line("compact_menu_key").as_deref(), Some(name), "settings.ini: {ini:?}");
+                assert_eq!(d.snapshot().compact_menu_key, vk, "settings.ini: {ini:?}");
+            }
+            for table in ["\"system/interface\"", "lines"] {
+                let toml = format!("[{table}]\ncompact_menu_key = {old}\n");
+                let d = DocOptions::from_file(&toml, None, decls(), &[]);
+                assert_eq!(d.file_line("compact_menu_key").as_deref(), Some(name), "settings.toml: {toml:?}");
+                assert_eq!(d.snapshot().compact_menu_key, vk, "settings.toml: {toml:?}");
+            }
+        }
+    }
+
+    /// The digit keys 0 and 1 can still be bound: a key is written as text, which an older file's number is not.
+    #[test]
+    fn a_digit_bound_as_the_compact_menu_key_stays_that_digit() {
+        let decls = options_store::area_decls;
+        for (digit, vk) in [("0", 0x30), ("1", 0x31)] {
+            let d = DocOptions::from_file("", None, decls(), &[]);
+            d.set_line("compact_menu_key", digit);
+            let restarted = DocOptions::from_file(&d.file_text(), None, decls(), &[]);
+            assert_eq!(restarted.snapshot().compact_menu_key, vk, "{}", d.file_text());
+        }
+    }
+
     #[test]
     fn a_settings_file_that_cannot_be_read_is_never_written_this_run() {
         let dir = scratch("unread");
