@@ -7,9 +7,6 @@ export declare function inGame(id: string): boolean;
 /** Whether sibling `id` is in this game, asked before `feature` reaches it. When it is not, said once in the log
  *  ("shops is not here: laying a shelf is off") and false: the caller leaves the feature out. */
 export declare function there(id: string, feature: string): boolean;
-/** Sibling `id`'s exports, for `feature`: null when it is not in this game (said once, as `there`), or is and does
- *  not run (stopped, failed: Longshot's `load` answers null, and a refused call is taken as null too). */
-export declare function reach<T>(id: string, feature: string): Promise<T | null>;
 /** A data file asks, at `at`, for something of sibling `id` (`what`: "a keeper's sale", "the tier \"ember-blade-1\""):
  *  with the sibling in the game nothing happens; without it the file is refused, naming the field and the mod to add
  *  ("data/npcs/smith/npc.json at sells: asks for a keeper's sale: the shops mod (<id>) is not in this game"). */
