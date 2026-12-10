@@ -715,3 +715,31 @@ fn framegen_rows_wire_live_ux_and_display_hz_hints() {
         Some(t("> 90 Hz handheld: 30, 45, or 90 FPS divides evenly for smooth pacing."))
     );
 }
+
+#[test]
+fn drs_min_rounds_height_up_and_resolution_options_are_ascending() {
+    let d = declared();
+    let mut a = At::new();
+    a.s.render_size[0] = [4416, 1864];
+    a.settings.insert("dlss", 3); // AMD FSR 3.1
+    assert_eq!(
+        a.note(&d, "drs_min_scale", 0),
+        Some(with("%dx%d", vec![json!(1472), json!(622)])),
+        "4416x1864 at 4/12 rounds both axes up, matching C++ share_size"
+    );
+
+    use crate::manifest::{Reader, SettingType, parse_toml};
+    let path = format!("{}/../../mods/graphics/mod.toml", env!("CARGO_MANIFEST_DIR"));
+    let man = parse_toml(&std::fs::read(path).expect("mod.toml"), Reader::System).expect("graphics");
+    let res = man.settings.iter().find(|s| s.id == "resolution").expect("resolution");
+    assert!(res.native.shown_order.is_empty(), "ascending options need no shownOrder");
+    assert_eq!(
+        res.kind,
+        SettingType::Choice {
+            options: vec!["33%", "42%", "50%", "58%", "67%", "75%", "83%", "92%", "100%"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+        }
+    );
+}

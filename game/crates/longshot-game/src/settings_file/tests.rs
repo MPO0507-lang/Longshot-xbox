@@ -279,3 +279,25 @@ fn the_menu_theme_is_named_and_a_mods_theme_not_there_is_kept() {
     crate::options_store::write_values(&mut doc, &decls, &values);
     assert_eq!(doc.value_text("menu_theme"), Some("me/gone:theme"));
 }
+
+#[test]
+fn resolution_reads_percent_strings_and_round_trips_legacy_ids() {
+    let s = schema();
+    let r = read("[\"system/graphics\"]\nresolution = \"67%\"\n", &s).expect("TOML");
+    assert!(r.dropped.is_empty(), "{:?}", r.dropped);
+    assert_eq!(r.doc.value_text("resolution"), Some("8"), "67% decodes to canonical 8/12");
+    let written = write(&r.doc, &s, &BTreeMap::new());
+    let t: Table = written.parse().expect("TOML");
+    assert_eq!(t["system/graphics"]["resolution"].as_integer(), Some(3), "writes legacy disk id 3\n{written}");
+
+    let mut bad = Vec::new();
+    let (cli_pct, _) = crate::run_set::parse("system/graphics:resolution=67%");
+    let o_pct = overrides(&s, &cli_pct, &[], &BTreeMap::new(), &mut bad);
+    assert!(bad.is_empty(), "{bad:?}");
+    assert_eq!(o_pct, vec![("resolution".to_owned(), "8".to_owned())]);
+
+    let (cli_legacy, _) = crate::run_set::parse("system/graphics:resolution=3");
+    let o_legacy = overrides(&s, &cli_legacy, &[], &BTreeMap::new(), &mut bad);
+    assert!(bad.is_empty(), "{bad:?}");
+    assert_eq!(o_legacy, vec![("resolution".to_owned(), "8".to_owned())]);
+}
