@@ -1329,6 +1329,11 @@ impl Content {
                 }
             }
             match e.kind {
+                Kind::Alias => {
+                    // (the player's own game file, copied by the stage: "game:<path>")
+                    let from = str_field(&e.json, "from").unwrap_or_default();
+                    o.copy(format!("romfs/{}", e.name), format!("game:{from}"));
+                }
                 Kind::Sound => {
                     // (the mod's sound made the game's stream: "bwav:<loop>:<file>")
                     o.copy(format!("romfs/Sound/Resource/Stream/{}.bwav", e.name), sound_from(e));

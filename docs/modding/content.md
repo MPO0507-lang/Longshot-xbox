@@ -710,6 +710,52 @@ the archive in memory and the rest from a stream of its own, so replacing one me
 metadata and its prefetch exactly; until that writer exists, a mod's own short sounds are played with
 [longshot/audio](audio.md).
 
+## A game file at another path (alias)
+
+```ts
+import { alias } from "longshot/content";
+
+alias({
+  from: "Model/Player_Adult_Demo_Animation.Skeleton.bfres.zs",   // the game's file
+  to: "Model/Player_Adult_02_H_Animation.Skeleton.bfres.zs",     // where the game finds it too
+});
+```
+
+`alias` serves one of the game's own files at a second path of its RomFS: where the game asks for `to`, it reads a copy
+of `from`. The copy is made by the content stage on the player's PC from **their own game**, once (a start with the same
+files copies nothing; a game update that changes `from` makes it again), so your mod ships nothing of the game. It needs
+`content.add`, and returns `to`.
+
+It is for a file the game expects beside another and lacks. The case it was made for: an actor that plays another
+actor's animation file **retargeted** (`IsRetarget: true` in its Animation component's `AnimationResources`, as the
+game's young Epona plays the adult horse's) needs the skeleton that file was made for, `<file>.Skeleton.bfres.zs`
+beside it in `Model/`. Only some of the game's animation files have one. Name a file without one and the game waits for it
+when it loads the actor, and the load never ends. A skeleton of the same model served under the file's name is enough:
+
+```ts
+import { alias, patch } from "longshot/content";
+
+// child Link plays adult Link's riding clips, fitted to his own skeleton
+patch({
+  target: "Component/AnimationParam/Player_Child.engine__component__AnimationParam.bgyml",
+  ops: [{ op: "add", path: "AnimationResources/-",
+          value: { IsRetarget: true, RetargetModel: "Skeleton", ModelProjectName: "Player_Adult_02_H_Animation" } }],
+});
+alias({
+  from: "Model/Player_Adult_Demo_Animation.Skeleton.bfres.zs",
+  to: "Model/Player_Adult_02_H_Animation.Skeleton.bfres.zs",
+});
+```
+
+| Field | What |
+|---|---|
+| `from` | the game's file: its RomFS path, `/` between its parts, no leading `/`, no `.` or `..` part, no `\` or `:` |
+| `to` | the path it is served at too, the same rules; it ends in `.zs` when `from` does, and not when it does not |
+
+A `from` the game does not have is not served: the log says so (`mods: <id>: content: romfs/<to> is not made: ...`).
+A `to` the game has already is served the copy in its place, as a file of your mod's `romfs/` would be, and two mods'
+files at one path follow the list's order ([files](files.md)). One alias a path in a mod.
+
 ## Flags
 
 ```ts

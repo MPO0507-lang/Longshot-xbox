@@ -55,6 +55,7 @@ pub(super) fn check(c: &Content, k: Kind, src: Src<'_>) -> Result<Checked, Decla
         Kind::Path => path_ok(c, d),
         Kind::Patrol => patrol_ok(c, d),
         Kind::Schedule => schedule_ok(c, d),
+        Kind::Alias => alias_ok(c, d),
     };
     name.map(|name| Checked { name, own_id }).map_err(|why| DeclareError::Invalid { why })
 }
@@ -1442,6 +1443,47 @@ fn sound_ok(c: &Content, d: &Json) -> R<String> {
         bail!("the stream {replace} is this mod's sound already");
     }
     Ok(replace.to_owned())
+}
+
+/// An alias: one of the game's RomFS files (`from`) served at another RomFS path (`to`), copied from the player's own
+/// game by the stage, so the mod ships nothing of it. Both are RomFS paths ("Model/X.bfres.zs"); both end in `.zs`, or
+/// neither does (the copy is the game's file as it is). Named by `to`: one alias a path.
+fn alias_ok(c: &Content, d: &Json) -> R<String> {
+    only(d, &["from", "to"], "an alias")?;
+    let path = |k: &str| str_field(d, k).filter(|p| romfs_path_ok(p));
+    let (Some(from), Some(to)) = (path("from"), path("to")) else {
+        bail!(
+            "an alias's \"from\" and \"to\" are paths in the game's RomFS (\"Model/X.bfres.zs\"): no leading '/', no \
+             '.' or '..' part, no '\\' or ':', at most {ROMFS_PATH} bytes"
+        );
+    };
+    if from.eq_ignore_ascii_case(to) {
+        bail!("an alias serves a file at another path: \"from\" and \"to\" are the same ({})", cut(to, 60));
+    }
+    if from.ends_with(".zs") != to.ends_with(".zs") {
+        bail!(
+            "an alias's \"from\" and \"to\" both end in .zs, or neither does: the file is served as the game has it ({} \
+             to {})",
+            cut(from, 60),
+            cut(to, 60)
+        );
+    }
+    if c.decls.iter().any(|e| e.kind == Kind::Alias && e.name.eq_ignore_ascii_case(to)) {
+        bail!("{} is this mod's alias already", cut(to, 60));
+    }
+    Ok(to.to_owned())
+}
+
+/// The longest RomFS path an alias names.
+const ROMFS_PATH: usize = 255;
+
+/// A path in the game's RomFS as an alias names it: relative, with `/` between its parts, none empty, `.` or `..`, and
+/// no `\`, `:` or NUL.
+fn romfs_path_ok(p: &str) -> bool {
+    !p.is_empty()
+        && p.len() <= ROMFS_PATH
+        && !p.contains(['\\', ':', '\0'])
+        && p.split('/').all(|part| !part.is_empty() && part != "." && part != "..")
 }
 
 /// A flag: its op of a flags patch, read by [`crate::patch::check`], so the stage and the patch have one rule.

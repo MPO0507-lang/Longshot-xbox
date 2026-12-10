@@ -209,6 +209,9 @@ fn recipe_file(from: &str) -> &str {
     from
 }
 
+/// The `from` of an alias's output: the game's RomFS path after it, read from the player's own game.
+const GAME_COPY: &str = "game:";
+
 /// A path the outputs name, kept inside the stage's folder.
 fn out_ok(rel: &str) -> bool {
     !rel.is_empty() && !rel.contains(['\\', ':']) && rel.split('/').all(|p| !p.is_empty() && p != "." && p != "..")
@@ -519,7 +522,11 @@ impl Loader {
                 OutputFile::Bytes(b) => key = mix(key, b),
                 OutputFile::Copy { from } => {
                     key = mix_str(key, from);
-                    let (size, at) = disk.meta(&root.join(recipe_file(from))).unwrap_or((0, 0));
+                    // (an alias's game file by its size: a game update that changes it makes the copy again)
+                    let (size, at) = match from.strip_prefix(GAME_COPY) {
+                        Some(game) => (rom.game_size(game).unwrap_or(0), 0),
+                        None => disk.meta(&root.join(recipe_file(from))).unwrap_or((0, 0)),
+                    };
                     key = mix(mix(key, &size.to_le_bytes()), &at.to_le_bytes());
                 }
             }
@@ -554,7 +561,8 @@ impl Loader {
         Some((dir, Some(written)))
     }
 
-    /// One copied or made output: a file of the mod's as it is (`<file>`), as a zstd frame (`zs:<file>`), a PNG or KTX2
+    /// One copied or made output: one of the player's own game files (`game:<RomFS path>`, an alias), a file of the
+    /// mod's as it is (`<file>`), as a zstd frame (`zs:<file>`), a PNG or KTX2
     /// made a BNTX texture (`bntx:<bc7|rgba8>-<srgb|unorm>:<file>`), or a WAV or Ogg Vorbis sound made the game's
     /// stream at `rel` (`bwav:<game|none|sample>:<file>`: its channels, and its loop as asked).
     fn make_copy(
@@ -571,6 +579,15 @@ impl Loader {
             |file: &str| disk.read_inside(root, file, ASSET_MAX).map_err(|e| format!("{file} cannot be read: {e}"));
         if !path.parent().is_some_and(|p| disk.make_dirs(p)) {
             return Err(format!("{} cannot be made", path.display()));
+        }
+        if let Some(game) = from.strip_prefix(GAME_COPY) {
+            // (an alias: the player's own game file, decoded and written again as it was, a zstd frame for a .zs)
+            let data = rom.game(game).ok_or_else(|| format!("the game has no {game} to serve at {rel}"))?;
+            return if rom.write(path, &data, game.ends_with(".zs")) {
+                Ok(())
+            } else {
+                Err("it cannot be written".into())
+            };
         }
         if let Some(file) = from.strip_prefix("zs:") {
             let data = read(file)?;

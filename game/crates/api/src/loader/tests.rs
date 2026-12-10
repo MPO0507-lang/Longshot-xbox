@@ -2517,6 +2517,7 @@ impl crate::script::ContentRunner for Declares {
                 "item" => ContentApi::item(services, &mut cx, &def).map(drop),
                 "patch" => ContentApi::patch(services, &mut cx, &def),
                 "sound" => ContentApi::sound(services, &mut cx, &def).map(drop),
+                "alias" => ContentApi::alias(services, &mut cx, &def).map(drop),
                 _ => return Err(format!("no kind {kind}")),
             };
             r.map_err(|e| e.message)?;
@@ -2652,6 +2653,35 @@ fn a_content_sound_is_made_the_games_stream_and_served() {
     let made = served(&layers, &disk, STREAM).expect("the stream is served the mod's");
     let s = content::assets::bwav::stream(STREAM, &made).expect("a stream's BWAV");
     assert_eq!(s, content::assets::bwav::Stream { channels: 2, loops: true }, "the game's channels and loop");
+}
+
+#[test]
+fn a_content_alias_serves_the_players_game_file_at_its_path_and_a_missing_one_nowhere() {
+    const FROM: &str = "Model/Hero_Demo.Skeleton.bfres.zs";
+    const TO: &str = "Model/Hero_Ride.Skeleton.bfres.zs";
+    let disk = Arc::new(MemDisk::new());
+    content_mod(
+        &disk,
+        "mooki/alias",
+        &format!(
+            "alias {{\"from\": \"{FROM}\", \"to\": \"{TO}\"}}\nalias {{\"from\": \"Model/None.bin.zs\", \"to\": \
+             \"Model/Gone.bin.zs\"}}"
+        ),
+        "\"content.add\"",
+    );
+    disk.put("/p/profile.json", "{\"mods\":[{\"id\":\"mooki/alias\",\"granted\":[\"content.add\"]}]}");
+    let mut rom = boots_game(&disk);
+    rom.game.insert(FROM.to_owned(), b"the game's skeleton".to_vec());
+    let mut stage = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    let mut run = Declares { disk: Arc::clone(&disk), ran: Vec::new() };
+    let mut l = Loader::new(config(&disk, &[]));
+    l.scan();
+    assert_eq!(l.content_stage(&mut stage, &mut run, &rom), 1);
+    let layers = content::layers::Layers::new();
+    l.publish_layers(&layers, Some(&rom), None);
+    let made = served(&layers, &disk, TO).expect("the alias is served");
+    assert_eq!(made, b"the game's skeleton", "the player's own game file, at the alias's path");
+    assert_eq!(served(&layers, &disk, "Model/Gone.bin.zs"), None, "a game file the game lacks is not served");
 }
 
 #[test]

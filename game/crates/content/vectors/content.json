@@ -6768,6 +6768,148 @@
      ]
     }
    }
+  },
+  {
+   "name": "aliases: a game file served at another path (copied by the stage from the player's game), and refusals",
+   "mod": "local/alias",
+   "game": {
+    "mals": [
+     "Mals/USen.Product.1.sarc.zs"
+    ],
+    "tables": {}
+   },
+   "decls": [
+    {
+     "kind": "alias",
+     "def": {
+      "from": "Model/Made_Hero_Demo.Skeleton.bfres.zs",
+      "to": "Model/Made_Hero_Ride.Skeleton.bfres.zs"
+     }
+    },
+    {
+     "kind": "alias",
+     "def": {
+      "from": "Made/Plain.bin",
+      "to": "Made/Other.bin"
+     }
+    },
+    {
+     "kind": "alias",
+     "def": {
+      "from": "Made/A.bin",
+      "to": "Made/Other.bin"
+     }
+    },
+    {
+     "kind": "alias",
+     "def": {
+      "from": "Made/A.bin",
+      "to": "Made/A.bin"
+     }
+    },
+    {
+     "kind": "alias",
+     "def": {
+      "from": "Made/A.bin.zs",
+      "to": "Made/B.bin"
+     }
+    },
+    {
+     "kind": "alias",
+     "def": {
+      "from": "../A.bin",
+      "to": "Made/B.bin"
+     }
+    },
+    {
+     "kind": "alias",
+     "def": {
+      "from": "/Made/A.bin",
+      "to": "Made/B.bin"
+     }
+    },
+    {
+     "kind": "alias",
+     "def": {
+      "from": "Made/A.bin",
+      "to": "C:/B.bin"
+     }
+    },
+    {
+     "kind": "alias",
+     "def": {
+      "from": "Made/A.bin"
+     }
+    },
+    {
+     "kind": "alias",
+     "def": {
+      "from": "Made/A.bin",
+      "to": "Made/B.bin",
+      "zs": true
+     }
+    }
+   ],
+   "results": [
+    {
+     "result": "Model/Made_Hero_Ride.Skeleton.bfres.zs"
+    },
+    {
+     "result": "Made/Other.bin"
+    },
+    {
+     "error": "Made/Other.bin is this mod's alias already"
+    },
+    {
+     "error": "an alias serves a file at another path"
+    },
+    {
+     "error": "an alias's \"from\" and \"to\" both end in .zs, or neither does"
+    },
+    {
+     "error": "an alias's \"from\" and \"to\" are paths in the game's RomFS"
+    },
+    {
+     "error": "an alias's \"from\" and \"to\" are paths in the game's RomFS"
+    },
+    {
+     "error": "an alias's \"from\" and \"to\" are paths in the game's RomFS"
+    },
+    {
+     "error": "an alias's \"from\" and \"to\" are paths in the game's RomFS"
+    },
+    {
+     "error": "an alias has the field \"zs\", which it does not take"
+    }
+   ],
+   "outputs": {
+    "romfs/Model/Made_Hero_Ride.Skeleton.bfres.zs": {
+     "from": "game:Model/Made_Hero_Demo.Skeleton.bfres.zs"
+    },
+    "romfs/Made/Other.bin": {
+     "from": "game:Made/Plain.bin"
+    },
+    "plan.json": {
+     "content": 1,
+     "mod": "local/alias",
+     "decls": [
+      {
+       "kind": "alias",
+       "def": {
+        "from": "Model/Made_Hero_Demo.Skeleton.bfres.zs",
+        "to": "Model/Made_Hero_Ride.Skeleton.bfres.zs"
+       }
+      },
+      {
+       "kind": "alias",
+       "def": {
+        "from": "Made/Plain.bin",
+        "to": "Made/Other.bin"
+       }
+      }
+     ]
+    }
+   }
   }
  ]
 }
