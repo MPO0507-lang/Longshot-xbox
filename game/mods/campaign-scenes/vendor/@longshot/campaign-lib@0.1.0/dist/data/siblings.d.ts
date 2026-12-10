@@ -2,6 +2,9 @@ import type { At } from "./read.js";
 /** A sibling's short name, as the log and a refusal say it (`shops` of `<owner>/<campaign>.shops`); a mod that is
  *  none of the systems: its id. */
 export declare function nameOf(id: string): string;
+/** For a test that reads data with no game started (a reader's own test: Longshot's `hasMod` answers for a started
+ *  game): these siblings are taken as there, `"all"` every one; `null` asks the game again. Never called by a mod. */
+export declare function assumeSiblings(ids: readonly string[] | "all" | null): void;
 /** Whether a mod is in this game (it loads in this run), asked without a word in the log. */
 export declare function inGame(id: string): boolean;
 /** Whether sibling `id` is in this game, asked before `feature` reaches it. When it is not, said once in the log
