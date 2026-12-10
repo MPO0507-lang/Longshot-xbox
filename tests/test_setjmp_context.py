@@ -69,9 +69,9 @@ volatile int hos_fp_native;
 @PRODUCTION@
 
 #define FLUSH 0x8040u   /* (FTZ and DAZ) */
-static void guest_fz(Ctx *c, int fz, int native) {
+static void set_fp_state(Ctx *c, int fz) {
     c->fpcr = (uint64_t)fz << 24;
-    if (native) _mm_setcsr(fz ? (_mm_getcsr() | FLUSH) : (_mm_getcsr() & ~FLUSH));
+    _mm_setcsr(fz ? (_mm_getcsr() | FLUSH) : (_mm_getcsr() & ~FLUSH));
 }
 
 int main(void) {
@@ -81,10 +81,12 @@ int main(void) {
         for (int fz = 0; fz < 2; fz++) {
             volatile int back = 0;
             hos_fp_native = native;
-            guest_fz(&c, !fz, native);
+            /* Set distinct flush bits before and after setjmp in both modes: with native == 1, longjmp updates the
+               saved MXCSR from live c->fpcr (fz); with native == 0, longjmp restores the MXCSR saved at setjmp (!fz). */
+            set_fp_state(&c, !fz);
             void **sj = recomp_sj_push(&c, 0x1000, 0, 0, 0);
             if (recomp_sj_setjmp(sj) == 0) {
-                guest_fz(&c, fz, native);
+                set_fp_state(&c, fz);
                 hos_setjmp_return(&c, 0x2000);   /* (no slot's return address: not a longjmp) */
                 hos_setjmp_return(&c, 0x1000);
                 CHECK(0, "a jump to a pushed slot's return address did not longjmp");
@@ -94,7 +96,7 @@ int main(void) {
             _mm_setcsr(saved);
             CHECK(back && recomp_sj_target(sj) == 0x1000, "the longjmp's target");
             if (native) CHECK(flush == (fz ? FLUSH : 0), "the longjmp came back without the flush of the FPCR the guest has now");
-            else CHECK(flush == 0, "without a native lift, the longjmp came back with a flush");
+            else CHECK(flush == (!fz ? FLUSH : 0), "without a native lift, the longjmp did not restore the saved MXCSR flush bits");
             recomp_sj_pop(sj);
         }
     CHECK(logs == 4, "each longjmp is logged");

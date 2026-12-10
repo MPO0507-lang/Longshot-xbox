@@ -44,11 +44,15 @@
 /* (builder/crates/sem/src/fpfast.rs `native`: a build has it unless LONGSHOT_FP_NATIVE is an off word) The lifted
    code's float add, subtract, multiply, divide, multiply-add and square root run as the host's operation without their
    check for a subnormal, so the host thread's MXCSR flushes as FPCR.FZ says: FTZ and DAZ with FZ, neither without (the
-   host's own code that a game thread runs, its host calls, runs under it too). A lift made so calls this after each MSR
-   FPCR with the value written (without the context: it touches no guest state); a guest thread's start and a fiber's
-   call it with the FPCR they start with once a lifted write has (hos_fp_native), so neither runs under its maker's
-   flush (Linux's pthread_create passes the maker's MXCSR on). A lift without it never calls it, and nothing here
-   runs. */
+   host's own code that a game thread runs, its host calls, runs under it too; the lifted conversions to an integer
+   that have no check in any build give one result under either). A lift made so calls this after each MSR FPCR with
+   the value written (without the context: it touches no guest state), from a function whose own six are their exact
+   helpers and that is inlined into no caller and has no callee inlined into it, so none of them is compiled across the
+   call; a guest thread's start and a fiber's call it with the FPCR they start with once a lifted write has
+   (hos_fp_native), so neither runs under its maker's flush (Linux's pthread_create passes the maker's MXCSR on). A
+   lift without it never calls it, and nothing here runs. hos_fp_native is set by the first game thread that writes
+   FPCR and read by each thread and fiber that starts and by a longjmp (hos_setjmp.c), on other threads: every access
+   of it is atomic, and it is set by an exchange, so of two threads whose first writes race one alone logs. */
 volatile int hos_fp_native;
 void a64_fpn_mxcsr(uint64_t fpcr);
 void a64_fpn_mxcsr(uint64_t fpcr) {
@@ -57,10 +61,9 @@ void a64_fpn_mxcsr(uint64_t fpcr) {
     m = (fpcr >> 24 & 1) ? (m | 0x8040u) : (m & ~0x8040u);   /* (FTZ bit 15, DAZ bit 6) */
     _mm_setcsr(m);
 #endif
-    if (!hos_fp_native) {
-        hos_fp_native = 1;
+    /* (the load first: every later write only reads the flag) */
+    if (!__atomic_load_n(&hos_fp_native, __ATOMIC_RELAXED) && __atomic_exchange_n(&hos_fp_native, 1, __ATOMIC_RELAXED) == 0)
         hos_log("fp: LONGSHOT_FP_NATIVE: the thread's MXCSR follows FPCR.FZ (the first write: FZ %d)", (int)(fpcr >> 24 & 1));
-    }
 }
 
 struct HosThread {
@@ -872,7 +875,7 @@ static DWORD WINAPI thread_main(void *p) {
     c->x[31] = (t->stack + t->stack_size) & ~15ULL;
     /* (LONGSHOT_FP_NATIVE: the thread's MXCSR follows its own FPCR from its first instruction, not its maker's, which
        a thread made on Linux inherits) */
-    if (hos_fp_native) a64_fpn_mxcsr(c->fpcr);
+    if (__atomic_load_n(&hos_fp_native, __ATOMIC_RELAXED)) a64_fpn_mxcsr(c->fpcr);
     A64Fn f = hos_game_lookup(t->entry);
     if (!f) hos_fatal(c, "thread %s: entry %#llx is not a function", t->name, (unsigned long long)t->entry);
     hos_vcore_back();   /* (virtual cores: before any guest code) */
@@ -2201,7 +2204,7 @@ static void WINAPI fiber_main(void *p) {
     c->x[31] = (f->stack + f->size) & ~15ULL;
     /* (LONGSHOT_FP_NATIVE: a fiber has a float state of its own (FIBER_FLAG_FLOAT_SWITCH) and its creator's FPCR
        (fiber_switch): its MXCSR follows that FPCR's FZ from its first instruction) */
-    if (hos_fp_native) a64_fpn_mxcsr(c->fpcr);
+    if (__atomic_load_n(&hos_fp_native, __ATOMIC_RELAXED)) a64_fpn_mxcsr(c->fpcr);
     hos_game_icall(c, f->fn);   /* FiberType* (*)(void*) */
     const uint64_t next = c->x[0];
     f->done = 1;

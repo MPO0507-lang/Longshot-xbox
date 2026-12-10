@@ -879,232 +879,11 @@ fn more_sites_behave_as_their_contracts_say() {
     assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stdout));
 }
 
-// ---- LONGSHOT_FP_NATIVE comparisons and ToInt match exact semantics on real x86-64 hardware ----
-
-const FP_NATIVE_HARNESS: &str = r#"
-#include <stdint.h>
-#include <stdio.h>
-#include <string.h>
-#if defined(__x86_64__) || defined(_M_X64)
-#include <immintrin.h>
-#endif
-
-typedef struct {
-    uint64_t x[32], pc;
-    uint8_t nzcv[4];
-    int halted;
-    uint64_t v[32][2];
-    uint64_t tpidr, tpidrro, fpcr, fpsr;
-    uint8_t rest[864 - 816];
-} Ctx;
-
-uint8_t a64_dirty[4096];
-
-static void set_daz_ftz(uint64_t fpcr) {
-#if defined(__x86_64__) || defined(_M_X64)
-    unsigned m = _mm_getcsr();
-    m = (fpcr >> 24 & 1) ? (m | 0x8040u) : (m & ~0x8040u);
-    _mm_setcsr(m);
-#else
-    (void)fpcr;
-#endif
-}
-
-static unsigned save_mxcsr(void) {
-#if defined(__x86_64__) || defined(_M_X64)
-    return _mm_getcsr();
-#else
-    return 0;
-#endif
-}
-
-static void restore_mxcsr(unsigned m) {
-#if defined(__x86_64__) || defined(_M_X64)
-    _mm_setcsr(m);
-#else
-    (void)m;
-#endif
-}
-
-DECLS
-
-/* (below SSE4.1 LLVM rounds to even through the C library, and Windows' has no such function; nearbyint is it under
-   MXCSR's rounding to nearest, which nothing here changes) */
-float nearbyintf(float);
-double nearbyint(double);
-float roundevenf(float x) { return nearbyintf(x); }
-double roundeven(double x) { return nearbyint(x); }
-
-static int bad = 0;
-
-static void check_one(unsigned idx, const char *name, const Ctx *init, uint64_t fpcr) {
-    Ctx a = *init, b = *init;
-    a.fpcr = b.fpcr = fpcr;
-    unsigned saved = save_mxcsr();
-    set_daz_ftz(0);
-    exact_fns[idx](&a);
-    set_daz_ftz(fpcr);
-    native_fns[idx](&b);
-    restore_mxcsr(saved);
-    if (memcmp(&a, &b, sizeof a) != 0) {
-        printf("FAIL %s fz=%d: nzcv %d%d%d%d vs %d%d%d%d, x0 %llx vs %llx, v0 %016llx:%016llx vs %016llx:%016llx\n",
-               name, (int)(fpcr >> 24 & 1),
-               a.nzcv[0], a.nzcv[1], a.nzcv[2], a.nzcv[3],
-               b.nzcv[0], b.nzcv[1], b.nzcv[2], b.nzcv[3],
-               (unsigned long long)a.x[0], (unsigned long long)b.x[0],
-               (unsigned long long)a.v[0][1], (unsigned long long)a.v[0][0],
-               (unsigned long long)b.v[0][1], (unsigned long long)b.v[0][0]);
-        bad = 1;
-    }
-}
-
-static uint64_t pack4s(uint32_t a, uint32_t b, uint32_t c, uint32_t d, uint64_t *hi) {
-    *hi = ((uint64_t)d << 32) | c;
-    return ((uint64_t)b << 32) | a;
-}
-
-static void run_native(unsigned idx, Ctx *c, uint64_t fpcr) {
-    c->fpcr = fpcr;
-    unsigned saved = save_mxcsr();
-    set_daz_ftz(fpcr);
-    native_fns[idx](c);
-    restore_mxcsr(saved);
-}
-
-int main(void) {
-    const uint32_t f32s[] = {
-        0x00000000u, 0x80000000u, /* +0.0, -0.0 */
-        0x00000001u, 0x80000001u, /* +min_sub, -min_sub */
-        0x007fffffu, 0x807fffffu, /* +max_sub, -max_sub */
-        0x00800000u, 0x80800000u, /* +min_norm, -min_norm */
-        0x3f000000u, 0xbf000000u, /* +0.5, -0.5 */
-        0x3f800000u, 0xbf800000u, /* +1.0, -1.0 */
-        0x4f000000u, 0xcf000000u, /* +2^31 (INT32_MAX+1), -2^31 (INT32_MIN) */
-        0x4f800000u, 0x4effffffu, /* +2^32 (UINT32_MAX+1), largest float < 2^31 */
-        0x7f800000u, 0xff800000u, /* +inf, -inf */
-        0x7fc00001u, 0xffc00002u, /* +qNaN, -qNaN */
-        0x7f800001u, 0xff800002u, /* +sNaN, -sNaN */
-    };
-    const uint64_t f64s[] = {
-        0x0000000000000000ULL, 0x8000000000000000ULL,
-        0x0000000000000001ULL, 0x8000000000000001ULL,
-        0x000fffffffffffffULL, 0x800fffffffffffffULL,
-        0x0010000000000000ULL, 0x8010000000000000ULL,
-        0x3ff0000000000000ULL, 0xbff0000000000000ULL,
-        0x43e0000000000000ULL, 0xc3e0000000000000ULL, /* +2^63, -2^63 */
-        0x43f0000000000000ULL, 0x7ff0000000000000ULL, /* +2^64, +inf */
-        0xfff0000000000000ULL, 0x7ff8000000000001ULL, /* -inf, +qNaN */
-        0x7ff0000000000001ULL, 0xfff8000000000002ULL, /* +sNaN, -qNaN */
-    };
-    const uint16_t f16s[] = {
-        0x0000u, 0x8000u, 0x0001u, 0x8001u, 0x03ffu, 0x83ffu,
-        0x0400u, 0x8400u, 0x3c00u, 0xbc00u, 0x7c00u, 0xfc00u, 0x7e01u, 0x7c01u,
-    };
-    const unsigned nf32 = sizeof f32s / sizeof *f32s;
-    const unsigned nf64 = sizeof f64s / sizeof *f64s;
-    const unsigned nf16 = sizeof f16s / sizeof *f16s;
-    const uint64_t fpcrs[2] = { 0, 1ULL << 24 };
-
-    /* 1. Compare exact vs native across all f32/f64/f16 pairs under FZ=0 and FZ=1 */
-    for (int fz = 0; fz < 2; fz++) {
-        uint64_t fpcr = fpcrs[fz];
-        for (unsigned i = 0; i < nf32; i++) {
-            for (unsigned j = 0; j < nf32; j++) {
-                Ctx init; memset(&init, 0, sizeof init);
-                init.nzcv[1] = (uint8_t)(i & 1);
-                init.v[1][0] = f32s[i];
-                init.v[2][0] = f32s[j];
-                /* scalar f32 compares: indices 0..5 */
-                for (unsigned k = 0; k < 6; k++) check_one(k, names[k], &init, fpcr);
-                /* 4s SIMD compares: indices 12..21 */
-                init.v[1][0] = pack4s(f32s[i], f32s[j], f32s[(i + 3) % nf32], f32s[(j + 5) % nf32], &init.v[1][1]);
-                init.v[2][0] = pack4s(f32s[j], f32s[i], f32s[(j + 1) % nf32], f32s[(i + 7) % nf32], &init.v[2][1]);
-                for (unsigned k = 12; k < 22; k++) check_one(k, names[k], &init, fpcr);
-            }
-            /* f32 ToInt (scalar & 4s): indices 22..35 */
-            Ctx init; memset(&init, 0, sizeof init);
-            init.v[1][0] = pack4s(f32s[i], f32s[(i + 2) % nf32], f32s[(i + 4) % nf32], f32s[(i + 6) % nf32], &init.v[1][1]);
-            for (unsigned k = 22; k < 36; k++) check_one(k, names[k], &init, fpcr);
-        }
-        for (unsigned i = 0; i < nf64; i++) {
-            for (unsigned j = 0; j < nf64; j++) {
-                Ctx init; memset(&init, 0, sizeof init);
-                init.v[1][0] = f64s[i]; init.v[1][1] = f64s[(i + 3) % nf64];
-                init.v[2][0] = f64s[j]; init.v[2][1] = f64s[(j + 5) % nf64];
-                /* f64 compares: indices 6..11 */
-                for (unsigned k = 6; k < 12; k++) check_one(k, names[k], &init, fpcr);
-            }
-            /* f64 ToInt: indices 36..37 */
-            Ctx init; memset(&init, 0, sizeof init);
-            init.v[1][0] = f64s[i];
-            check_one(36, names[36], &init, fpcr);
-            check_one(37, names[37], &init, fpcr);
-        }
-        for (unsigned i = 0; i < nf16; i++) {
-            for (unsigned j = 0; j < nf16; j++) {
-                Ctx init; memset(&init, 0, sizeof init);
-                init.v[1][0] = (uint64_t)f16s[i] | ((uint64_t)f16s[j] << 16) | ((uint64_t)f16s[(i + 1) % nf16] << 32) | ((uint64_t)f16s[(j + 1) % nf16] << 48);
-                init.v[2][0] = (uint64_t)f16s[j] | ((uint64_t)f16s[i] << 16) | ((uint64_t)f16s[(j + 2) % nf16] << 32) | ((uint64_t)f16s[(i + 2) % nf16] << 48);
-                /* f16 compares: indices 38..41 */
-                for (unsigned k = 38; k < 42; k++) check_one(k, names[k], &init, fpcr);
-            }
-        }
-    }
-
-    /* 2. Ground-truth ARM64 subnormal & edge assertions */
-    {
-        /* fcmp s1, #0.0 (idx 1): +subnormal -> GT (0010) with FZ=0, EQ (0110) with FZ=1 */
-        Ctx c; memset(&c, 0, sizeof c); c.v[1][0] = 0x00000001u;
-        run_native(1, &c, 0);
-        if (c.nzcv[0] != 0 || c.nzcv[1] != 0 || c.nzcv[2] != 1 || c.nzcv[3] != 0) { printf("FAIL fcmp +sub FZ=0\n"); bad = 1; }
-        run_native(1, &c, 1ULL << 24);
-        if (c.nzcv[0] != 0 || c.nzcv[1] != 1 || c.nzcv[2] != 1 || c.nzcv[3] != 0) { printf("FAIL fcmp +sub FZ=1\n"); bad = 1; }
-        /* -subnormal -> LT (1000) with FZ=0, EQ (0110) with FZ=1 */
-        c.v[1][0] = 0x80000001u;
-        run_native(1, &c, 0);
-        if (c.nzcv[0] != 1 || c.nzcv[1] != 0 || c.nzcv[2] != 0 || c.nzcv[3] != 0) { printf("FAIL fcmp -sub FZ=0\n"); bad = 1; }
-        run_native(1, &c, 1ULL << 24);
-        if (c.nzcv[0] != 0 || c.nzcv[1] != 1 || c.nzcv[2] != 1 || c.nzcv[3] != 0) { printf("FAIL fcmp -sub FZ=1\n"); bad = 1; }
-        /* fcmp h1, #0.0 (idx 39): +f16_sub -> GT (0010) under BOTH FZ=0 and FZ=1 (halves never flushed) */
-        c.v[1][0] = 0x0001u;
-        for (int fz = 0; fz < 2; fz++) {
-            run_native(39, &c, fpcrs[fz]);
-            if (c.nzcv[0] != 0 || c.nzcv[1] != 0 || c.nzcv[2] != 1 || c.nzcv[3] != 0) { printf("FAIL fcmp h1 +sub fz=%d\n", fz); bad = 1; }
-        }
-        /* fcmeq v0.4s, v1.4s, #0.0 (idx 17): [+sub, -sub, +min_norm, qNaN] */
-        memset(&c, 0, sizeof c);
-        c.v[1][0] = pack4s(0x00000001u, 0x80000001u, 0x00800000u, 0x7fc00001u, &c.v[1][1]);
-        run_native(17, &c, 0);
-        if (c.v[0][0] != 0 || c.v[0][1] != 0) { printf("FAIL fcmeq 4s FZ=0\n"); bad = 1; }
-        run_native(17, &c, 1ULL << 24);
-        if (c.v[0][0] != 0xffffffffffffffffULL || c.v[0][1] != 0) { printf("FAIL fcmeq 4s FZ=1\n"); bad = 1; }
-        /* fcvtms w0, s1 (idx 31): -sub -> -1 (0xffffffff) with FZ=0, 0 with FZ=1 */
-        memset(&c, 0, sizeof c); c.v[1][0] = 0x80000001u;
-        run_native(31, &c, 0);
-        if (c.x[0] != 0xffffffffu) { printf("FAIL fcvtms -sub FZ=0: %llx\n", (unsigned long long)c.x[0]); bad = 1; }
-        run_native(31, &c, 1ULL << 24);
-        if (c.x[0] != 0) { printf("FAIL fcvtms -sub FZ=1: %llx\n", (unsigned long long)c.x[0]); bad = 1; }
-        /* fcvtps w0, s1 (idx 32): +sub -> 1 with FZ=0, 0 with FZ=1 */
-        memset(&c, 0, sizeof c); c.v[1][0] = 0x00000001u;
-        run_native(32, &c, 0);
-        if (c.x[0] != 1) { printf("FAIL fcvtps +sub FZ=0: %llx\n", (unsigned long long)c.x[0]); bad = 1; }
-        run_native(32, &c, 1ULL << 24);
-        if (c.x[0] != 0) { printf("FAIL fcvtps +sub FZ=1: %llx\n", (unsigned long long)c.x[0]); bad = 1; }
-        /* fcvtzs w0, s1 (idx 22) & fcvtmu w0, s1 (idx 30) on -sub: 0 under both FZ=0 and FZ=1 */
-        memset(&c, 0, sizeof c); c.v[1][0] = 0x80000001u;
-        for (int fz = 0; fz < 2; fz++) {
-            run_native(22, &c, fpcrs[fz]);
-            if (c.x[0] != 0) { printf("FAIL fcvtzs -sub fz=%d\n", fz); bad = 1; }
-            run_native(30, &c, fpcrs[fz]);
-            if (c.x[0] != 0) { printf("FAIL fcvtmu -sub fz=%d\n", fz); bad = 1; }
-        }
-    }
-    return bad;
-}
-"#;
+// ---- the conversions to an integer with no check are the architecture's under either flush, on the host ----
 
 /// The x86-64 levels this CPU runs, lowest first: the baseline always, v2 and v3 where the CPU has every feature LLVM
-/// gives the level (LAHF/SAHF, which std does not detect, read from CPUID: leaf 0x8000_0001, ECX bit 0).
+/// gives the level (LAHF/SAHF, which std does not detect, read from CPUID: leaf 0x8000_0001, ECX bit 0). The host's
+/// roundings are instructions from v2 (SSE4.1) and the C library's below it.
 #[cfg(target_arch = "x86_64")]
 fn host_levels() -> Vec<&'static str> {
     use std::arch::is_x86_feature_detected as has;
@@ -1138,130 +917,318 @@ fn host_levels() -> Vec<&'static str> {
     Vec::new()
 }
 
+/// `name`'s body in the module `text`.
+fn body_of<'a>(text: &'a str, name: &str) -> &'a str {
+    let from = text.split(&format!("define void @{name}(")).nth(1).unwrap_or_else(|| panic!("no {name}:\n{text}"));
+    from.split("\n}").next().unwrap()
+}
+
+/// That the module `text` leaves the float environment to the host's MXCSR alone: none of the attributes or
+/// intrinsics that tell LLVM about it (the pinned clang's `denormal_fpenv` is not one LLVM 18 reads).
+fn no_float_environment(text: &str) {
+    for word in ["denormal_fpenv", "denormal-fp-math", "llvm.is.constant", "llvm.arithmetic.fence", "strictfp"] {
+        assert!(!text.contains(word), "{word} in the module:\n{text}");
+    }
+    assert!(text.contains("attributes #0 = { nounwind uwtable }\n"), "{text}");
+    assert!(text.contains("attributes #1 = { nounwind uwtable cold }\n"), "{text}");
+}
+
+/// The C harness of [`a_conversion_to_an_integer_is_the_architecture_s_under_either_flush`]: each conversion of each
+/// value, under FPCR.FZ clear and set and MXCSR's FTZ and DAZ clear (a build with `LONGSHOT_FP_NATIVE=0`) and as FZ
+/// (a build with it), against FPToFixed worked out here in doubles (`fixed`: every scaling exact, the rounding the C
+/// library's) and, of a subnormal, against the answer written down (`of_subnormal`). A conversion with no check runs
+/// with FZ clear under FTZ and DAZ too, which no thread has: its result is one whatever MXCSR is.
+const TO_INT_HARNESS: &str = r#"
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <immintrin.h>
+
+typedef struct {
+    uint64_t x[32], pc;
+    uint8_t nzcv[4];
+    int halted;
+    uint64_t v[32][2];
+    uint64_t tpidr, tpidrro, fpcr, fpsr;
+    uint8_t rest[864 - 816];
+} Ctx;
+
+uint8_t a64_dirty[4096];
+
+/* (below SSE4.1 LLVM rounds to even through the C library, and Windows' has no such function; nearbyint is it under
+   MXCSR's rounding to nearest, which nothing here changes) */
+float roundevenf(float x) { return nearbyintf(x); }
+double roundeven(double x) { return nearbyint(x); }
+
+enum { S1, D1, V4S, V2D };                  /* (the operand: s1, d1, v1.4s, v1.2d; the result in x0 or v0) */
+enum { ZERO, EVEN, AWAY, MINUS, PLUS };     /* (the rounding) */
+typedef struct {
+    void (*fn)(Ctx *);
+    const char *name;
+    int from, fbits, mode, uns, bits, direct;
+} Case;
+
+CASES
+
+#define FLUSH 0x8040u   /* (FTZ and DAZ) */
+
+/* FPToFixed of `d` (a single's value is a double's), `sub` where the operand is subnormal. */
+static uint64_t fixed(const Case *k, double d, int sub, int fz) {
+    if (d != d) return 0;
+    if (fz && sub) d = copysign(0.0, d);
+    d = ldexp(d, k->fbits);
+    switch (k->mode) {
+        case ZERO: d = trunc(d); break;
+        case EVEN: d = nearbyint(d); break;
+        case AWAY: d = round(d); break;
+        case MINUS: d = floor(d); break;
+        default: d = ceil(d);
+    }
+    const uint64_t ones = k->bits == 64 ? ~0ULL : 0xffffffffu;
+    if (k->uns) return d <= 0 ? 0 : d >= ldexp(1.0, k->bits) ? ones : (uint64_t)d;
+    const double top = ldexp(1.0, k->bits - 1);
+    const uint64_t min = 1ULL << (k->bits - 1);
+    return d <= -top ? min : d >= top ? min - 1 : (uint64_t)(int64_t)d & ones;
+}
+
+/* A subnormal's conversion, written down: 0, but with FZ clear 1 towards plus infinity of a positive one, and -1
+   towards minus infinity of a negative one where signed. */
+static uint64_t of_subnormal(const Case *k, int negative, int fz) {
+    if (fz) return 0;
+    if (k->mode == PLUS) return !negative;
+    if (k->mode == MINUS && !k->uns) return negative ? (k->bits == 64 ? ~0ULL : 0xffffffffu) : 0;
+    return 0;
+}
+
+static const uint32_t f32s[] = {
+    0x00000000u, 0x80000000u, 0x00000001u, 0x80000001u, 0x007fffffu, 0x807fffffu, 0x00800000u, 0x80800000u,
+    0x1f000000u, 0x1f800000u, 0x9f800000u, 0x3b000000u, 0x3b800000u, 0xbb800000u,       /* 2^-65, 2^-64, 2^-9, 2^-8 */
+    0x3e800000u, 0x3effffffu, 0x3f000000u, 0xbf000000u, 0x3f400000u, 0xbf400000u,       /* a quarter to three quarters */
+    0x3f800000u, 0xbf800000u, 0x3fc00000u, 0xbfc00000u, 0x40200000u, 0xc0200000u,       /* 1, 1.5, 2.5 */
+    0x4effffffu, 0x4f000000u, 0xcf000000u, 0xcf000001u, 0x4f7fffffu, 0x4f800000u,       /* about 2^31 and 2^32 */
+    0x5effffffu, 0x5f000000u, 0xdf000000u, 0xdf000001u, 0x5f7fffffu, 0x5f800000u,       /* about 2^63 and 2^64 */
+    0x7f7fffffu, 0xff7fffffu, 0x7f800000u, 0xff800000u, 0x7fc00001u, 0xffc00002u, 0x7f800001u, 0xff800002u,
+};
+static const uint64_t f64s[] = {
+    0x0000000000000000ULL, 0x8000000000000000ULL, 0x0000000000000001ULL, 0x8000000000000001ULL,
+    0x000fffffffffffffULL, 0x800fffffffffffffULL, 0x0010000000000000ULL, 0x8010000000000000ULL,
+    0x3be0000000000000ULL, 0x3bf0000000000000ULL, 0xbbf0000000000000ULL,               /* 2^-65, 2^-64 */
+    0x3fd0000000000000ULL, 0x3fdfffffffffffffULL, 0x3fe0000000000000ULL, 0xbfe0000000000000ULL,
+    0x3fe8000000000000ULL, 0xbfe8000000000000ULL, 0x3ff0000000000000ULL, 0xbff0000000000000ULL,
+    0x3ff8000000000000ULL, 0xbff8000000000000ULL, 0x4004000000000000ULL, 0xc004000000000000ULL,
+    0x41dfffffffe00000ULL, 0x41e0000000000000ULL, 0xc1e0000000000000ULL, 0xc1e0000000100000ULL, /* about 2^31 */
+    0x41efffffffe00000ULL, 0x41effffffff00000ULL, 0x41f0000000000000ULL,                         /* about 2^32 */
+    0x43dfffffffffffffULL, 0x43e0000000000000ULL, 0xc3e0000000000000ULL, 0xc3e0000000000001ULL, /* about 2^63 */
+    0x43efffffffffffffULL, 0x43f0000000000000ULL,                                                /* about 2^64 */
+    0x7fefffffffffffffULL, 0xffefffffffffffffULL, 0x7ff0000000000000ULL, 0xfff0000000000000ULL,
+    0x7ff8000000000001ULL, 0xfff8000000000002ULL, 0x7ff0000000000001ULL, 0xfff0000000000002ULL,
+};
+#define COUNT(a) (sizeof(a) / sizeof *(a))
+
+static int bad, ran, subnormals;
+
+/* The lane `lane` of the operand that starts at the value `i`: its value, whether it is subnormal and negative. */
+static double lane_of(const Case *k, unsigned i, unsigned lane, int *sub, int *negative) {
+    if (k->from == S1 || k->from == V4S) {
+        const uint32_t b = f32s[(i + lane) % COUNT(f32s)];
+        float f; memcpy(&f, &b, 4);
+        *sub = !(b & 0x7f800000u) && (b & 0x007fffffu);
+        *negative = b >> 31;
+        return f;
+    }
+    const uint64_t b = f64s[(i + lane) % COUNT(f64s)];
+    double d; memcpy(&d, &b, 8);
+    *sub = !(b & 0x7ff0000000000000ULL) && (b & 0x000fffffffffffffULL);
+    *negative = (int)(b >> 63);
+    return d;
+}
+
+static void run(const Case *k, unsigned i, int fz, int flush) {
+    const unsigned lanes = k->from == V4S ? 4 : k->from == V2D ? 2 : 1;
+    uint64_t want[2] = {0, 0};
+    for (unsigned lane = 0; lane < lanes; lane++) {
+        int sub, negative;
+        const double d = lane_of(k, i, lane, &sub, &negative);
+        const uint64_t r = fixed(k, d, sub, fz);
+        if (sub) {
+            subnormals++;
+            if (r != of_subnormal(k, negative, fz)) {
+                printf("FAIL the harness's own FPToFixed of a subnormal: %s\n", k->name);
+                bad = 1;
+            }
+        }
+        if (k->from == V4S) want[lane / 2] |= r << (32 * (lane % 2));
+        else want[lane] = r;
+    }
+    Ctx c; memset(&c, 0, sizeof c);
+    c.x[0] = 0xdeadbeefdeadbeefULL;
+    c.fpcr = (uint64_t)fz << 24;
+    if (k->from == S1 || k->from == V4S) {
+        /* (a scalar's register holds other values above it: they are not read) */
+        for (unsigned lane = 0; lane < 4; lane++)
+            c.v[1][lane / 2] |= (uint64_t)f32s[(i + lane) % COUNT(f32s)] << (32 * (lane % 2));
+    } else {
+        c.v[1][0] = f64s[i % COUNT(f64s)];
+        c.v[1][1] = f64s[(i + 1) % COUNT(f64s)];
+    }
+    const unsigned saved = _mm_getcsr();
+    _mm_setcsr(flush ? (saved | FLUSH) : (saved & ~FLUSH));
+    k->fn(&c);
+    _mm_setcsr(saved);
+    ran++;
+    const uint64_t got[2] = {lanes == 1 ? c.x[0] : c.v[0][0], lanes == 1 ? 0 : c.v[0][1]};
+    if (got[0] != want[0] || got[1] != want[1]) {
+        if (bad++ < 40)
+            printf("FAIL %s of value %u, FZ=%d, FTZ and DAZ %d: %016llx %016llx, not %016llx %016llx\n", k->name, i, fz,
+                   flush, (unsigned long long)got[0], (unsigned long long)got[1], (unsigned long long)want[0],
+                   (unsigned long long)want[1]);
+    }
+}
+
+int main(void) {
+    for (unsigned n = 0; n < COUNT(cases); n++) {
+        const Case *k = &cases[n];
+        const unsigned values = k->from == S1 || k->from == V4S ? COUNT(f32s) : COUNT(f64s);
+        for (unsigned i = 0; i < values; i++)
+            for (int fz = 0; fz < 2; fz++)
+                for (int flush = 0; flush < 2; flush++)
+                    if (!flush || fz || k->direct) run(k, i, fz, flush);
+    }
+    printf("%d conversions, %d of a subnormal\n", ran, subnormals);
+    return bad != 0;
+}
+"#;
+
 #[test]
-fn fp_native_comparisons_and_to_int_match_exact_under_both_fz() {
-    let cases: &[(u32, &str)] = &[
-        // 0..6: scalar f32 compares
-        (0x1e22_2020, "fcmp s1, s2"),
-        (0x1e20_2028, "fcmp s1, #0.0"),
-        (0x1e22_2030, "fcmpe s1, s2"),
-        (0x1e20_2038, "fcmpe s1, #0.0"),
-        (0x1e22_0425, "fccmp s1, s2, #5, eq"),
-        (0x1e22_1435, "fccmpe s1, s2, #5, ne"),
-        // 6..12: f64 compares (scalar & vector)
-        (0x1e62_2020, "fcmp d1, d2"),
-        (0x1e60_2028, "fcmp d1, #0.0"),
-        (0x4e62_e420, "fcmeq v0.2d, v1.2d, v2.2d"),
-        (0x6e62_ec20, "facge v0.2d, v1.2d, v2.2d"),
-        (0x4ee0_d820, "fcmeq v0.2d, v1.2d, #0.0"),
-        (0x4ee0_e820, "fcmlt v0.2d, v1.2d, #0.0"),
-        // 12..22: 4s SIMD compares
-        (0x4e22_e420, "fcmeq v0.4s, v1.4s, v2.4s"),
-        (0x6e22_e420, "fcmge v0.4s, v1.4s, v2.4s"),
-        (0x6ea2_e420, "fcmgt v0.4s, v1.4s, v2.4s"),
-        (0x6e22_ec20, "facge v0.4s, v1.4s, v2.4s"),
-        (0x6ea2_ec20, "facgt v0.4s, v1.4s, v2.4s"),
-        (0x4ea0_d820, "fcmeq v0.4s, v1.4s, #0.0"),
-        (0x6ea0_c820, "fcmge v0.4s, v1.4s, #0.0"),
-        (0x4ea0_c820, "fcmgt v0.4s, v1.4s, #0.0"),
-        (0x6ea0_d820, "fcmle v0.4s, v1.4s, #0.0"),
-        (0x4ea0_e820, "fcmlt v0.4s, v1.4s, #0.0"),
-        // 22..36: f32 ToInt (scalar, fixed-point, vector)
-        (0x1e38_0020, "fcvtzs w0, s1"),
-        (0x1e39_0020, "fcvtzu w0, s1"),
-        (0x1e18_e020, "fcvtzs w0, s1, #8"),
-        (0x1e19_e020, "fcvtzu w0, s1, #8"),
-        (0x1e20_0020, "fcvtns w0, s1"),
-        (0x1e21_0020, "fcvtnu w0, s1"),
-        (0x1e24_0020, "fcvtas w0, s1"),
-        (0x1e25_0020, "fcvtau w0, s1"),
-        (0x1e31_0020, "fcvtmu w0, s1"),
-        (0x1e30_0020, "fcvtms w0, s1"),
-        (0x1e28_0020, "fcvtps w0, s1"),
-        (0x1e29_0020, "fcvtpu w0, s1"),
-        (0x4ea1_b820, "fcvtzs v0.4s, v1.4s"),
-        (0x6ea1_b820, "fcvtzu v0.4s, v1.4s"),
-        // 36..38: f64 ToInt
-        (0x9e78_0020, "fcvtzs x0, d1"),
-        (0x9e79_0020, "fcvtzu x0, d1"),
-        // 38..42: f16 compares
-        (0x1ee2_2020, "fcmp h1, h2"),
-        (0x1ee0_2028, "fcmp h1, #0.0"),
-        (0x0e42_2420, "fcmeq v0.4h, v1.4h, v2.4h"),
-        (0x0ef8_d820, "fcmeq v0.4h, v1.4h, #0.0"),
+fn a_conversion_to_an_integer_is_the_architecture_s_under_either_flush() {
+    const S1: &str = "S1";
+    const D1: &str = "D1";
+    const V4S: &str = "V4S";
+    const V2D: &str = "V2D";
+    // (the word, its text, the operand, the fraction bits, the rounding, unsigned, the result's bits)
+    type Case = (u32, &'static str, &'static str, u32, &'static str, bool, u32);
+    // (no check, no helper: towards zero, to nearest, ties to even or away, and unsigned towards minus infinity)
+    let direct: &[Case] = &[
+        (0x1e38_0020, "fcvtzs w0, s1", S1, 0, "ZERO", false, 32),
+        (0x1e39_0020, "fcvtzu w0, s1", S1, 0, "ZERO", true, 32),
+        (0x1e20_0020, "fcvtns w0, s1", S1, 0, "EVEN", false, 32),
+        (0x1e21_0020, "fcvtnu w0, s1", S1, 0, "EVEN", true, 32),
+        (0x1e24_0020, "fcvtas w0, s1", S1, 0, "AWAY", false, 32),
+        (0x1e25_0020, "fcvtau w0, s1", S1, 0, "AWAY", true, 32),
+        (0x1e31_0020, "fcvtmu w0, s1", S1, 0, "MINUS", true, 32),
+        (0x9e38_0020, "fcvtzs x0, s1", S1, 0, "ZERO", false, 64),
+        (0x9e31_0020, "fcvtmu x0, s1", S1, 0, "MINUS", true, 64),
+        (0x9e78_0020, "fcvtzs x0, d1", D1, 0, "ZERO", false, 64),
+        (0x9e79_0020, "fcvtzu x0, d1", D1, 0, "ZERO", true, 64),
+        (0x9e60_0020, "fcvtns x0, d1", D1, 0, "EVEN", false, 64),
+        (0x9e65_0020, "fcvtau x0, d1", D1, 0, "AWAY", true, 64),
+        (0x9e71_0020, "fcvtmu x0, d1", D1, 0, "MINUS", true, 64),
+        (0x1e78_0020, "fcvtzs w0, d1", D1, 0, "ZERO", false, 32),
+        (0x1e61_0020, "fcvtnu w0, d1", D1, 0, "EVEN", true, 32),
+        (0x1e18_e020, "fcvtzs w0, s1, #8", S1, 8, "ZERO", false, 32),
+        (0x1e19_e020, "fcvtzu w0, s1, #8", S1, 8, "ZERO", true, 32),
+        (0x1e18_8020, "fcvtzs w0, s1, #32", S1, 32, "ZERO", false, 32),
+        (0x9e19_0020, "fcvtzu x0, s1, #64", S1, 64, "ZERO", true, 64),
+        (0x9e58_0020, "fcvtzs x0, d1, #64", D1, 64, "ZERO", false, 64),
+        (0x9e59_0020, "fcvtzu x0, d1, #64", D1, 64, "ZERO", true, 64),
+        (0x4ea1_b820, "fcvtzs v0.4s, v1.4s", V4S, 0, "ZERO", false, 32),
+        (0x6ea1_b820, "fcvtzu v0.4s, v1.4s", V4S, 0, "ZERO", true, 32),
+        (0x4e21_a820, "fcvtns v0.4s, v1.4s", V4S, 0, "EVEN", false, 32),
+        (0x6e21_a820, "fcvtnu v0.4s, v1.4s", V4S, 0, "EVEN", true, 32),
+        (0x4e21_c820, "fcvtas v0.4s, v1.4s", V4S, 0, "AWAY", false, 32),
+        (0x6e21_c820, "fcvtau v0.4s, v1.4s", V4S, 0, "AWAY", true, 32),
+        (0x6e21_b820, "fcvtmu v0.4s, v1.4s", V4S, 0, "MINUS", true, 32),
+        (0x4ee1_b820, "fcvtzs v0.2d, v1.2d", V2D, 0, "ZERO", false, 64),
+        (0x6ee1_b820, "fcvtzu v0.2d, v1.2d", V2D, 0, "ZERO", true, 64),
+        (0x4e61_a820, "fcvtns v0.2d, v1.2d", V2D, 0, "EVEN", false, 64),
+        (0x6e61_b820, "fcvtmu v0.2d, v1.2d", V2D, 0, "MINUS", true, 64),
+        (0x4f38_fc20, "fcvtzs v0.4s, v1.4s, #8", V4S, 8, "ZERO", false, 32),
+        (0x6f38_fc20, "fcvtzu v0.4s, v1.4s, #8", V4S, 8, "ZERO", true, 32),
+        (0x4f40_fc20, "fcvtzs v0.2d, v1.2d, #64", V2D, 64, "ZERO", false, 64),
+        (0x6f40_fc20, "fcvtzu v0.2d, v1.2d, #64", V2D, 64, "ZERO", true, 64),
+    ];
+    // (their check kept: towards plus infinity, and signed towards minus infinity)
+    let checked: &[Case] = &[
+        (0x1e30_0020, "fcvtms w0, s1", S1, 0, "MINUS", false, 32),
+        (0x1e28_0020, "fcvtps w0, s1", S1, 0, "PLUS", false, 32),
+        (0x1e29_0020, "fcvtpu w0, s1", S1, 0, "PLUS", true, 32),
+        (0x9e70_0020, "fcvtms x0, d1", D1, 0, "MINUS", false, 64),
+        (0x9e68_0020, "fcvtps x0, d1", D1, 0, "PLUS", false, 64),
+        (0x9e69_0020, "fcvtpu x0, d1", D1, 0, "PLUS", true, 64),
+        (0x4e21_b820, "fcvtms v0.4s, v1.4s", V4S, 0, "MINUS", false, 32),
+        (0x4ea1_a820, "fcvtps v0.4s, v1.4s", V4S, 0, "PLUS", false, 32),
+        (0x6ea1_a820, "fcvtpu v0.4s, v1.4s", V4S, 0, "PLUS", true, 32),
+        (0x4e61_b820, "fcvtms v0.2d, v1.2d", V2D, 0, "MINUS", false, 64),
+        (0x4ee1_a820, "fcvtps v0.2d, v1.2d", V2D, 0, "PLUS", false, 64),
     ];
     let opts = llvm::Options { polls: false, mark_bitmap: false, dirty_pages: 4096, ..llvm::Options::default() };
-    let (mut m_exact, mut m_native) = (llvm::Module::new(opts), llvm::Module::new(opts));
-    let mut decls = String::new();
-    let (mut exact_list, mut native_list, mut name_list) = (Vec::new(), Vec::new(), Vec::new());
-    for (k, &(w, desc)) in cases.iter().enumerate() {
-        let mut exact = single(w, BASE + 4 * k as u64).unwrap_or_else(|| panic!("{desc} ({w:08x}) did not lift"));
-        let mut nat = exact.clone();
-        exact.set_symbol(format!("exact_{k}"));
-        nat.set_symbol(format!("native_{k}"));
-        sem::native(&mut nat);
-        passes::simplify(&mut exact);
-        passes::simplify(&mut nat);
-        exact.verify().unwrap();
-        nat.verify().unwrap();
-        m_exact.add(&exact, llvm::Runs::default());
-        m_native.add(&nat, llvm::Runs::default());
-        decls.push_str(&format!("void exact_{k}(Ctx *); void native_{k}(Ctx *);\n"));
-        exact_list.push(format!("exact_{k}"));
-        native_list.push(format!("native_{k}"));
-        name_list.push(format!("{desc:?}"));
+    let mut m = llvm::Module::new(opts);
+    let (mut decls, mut rows) = (String::new(), String::new());
+    let all = direct.iter().map(|c| (c, true)).chain(checked.iter().map(|c| (c, false)));
+    for (k, (&(w, text, from, fbits, mode, unsigned, bits), is_direct)) in all.enumerate() {
+        let mut f = single(w, BASE + 4 * k as u64).unwrap_or_else(|| panic!("{text} ({w:08x}) did not lift"));
+        f.set_symbol(format!("t_{k}"));
+        // (as a build lifts it: native has nothing of these to take, the conversions with a check keep it)
+        let before = f.clone();
+        assert_eq!(sem::native(&mut f), sem::NativeStats::default(), "{text}");
+        assert_eq!(f, before, "{text}");
+        passes::simplify(&mut f);
+        f.verify().unwrap();
+        m.add(&f, llvm::Runs::default());
+        decls.push_str(&format!("void t_{k}(Ctx *);\n"));
+        let (unsigned, is_direct) = (u8::from(unsigned), u8::from(is_direct));
+        rows.push_str(&format!("    {{t_{k}, {text:?}, {from}, {fbits}, {mode}, {unsigned}, {bits}, {is_direct}}},\n"));
     }
-    let ir_exact = m_exact.finish();
-    let ir_native = m_native.finish();
-    // (native calls a compare helper only for what the compiler knows: its tests go through is.constant (sem's own
-    // test holds every one of them to it; a scalar comparison's two helpers share one test))
-    let calls = |ir: &str| ir.lines().filter(|l| l.contains("call ") && l.contains("@lifter.fp.cmp.")).count();
-    let known = |ir: &str| ir.lines().filter(|l| l.contains("call i1 @llvm.is.constant.i1(")).count();
-    assert!(calls(&ir_exact) > 0 && known(&ir_exact) == 0, "exact IR calls compare helpers on a run-time test");
-    assert!(known(&ir_native) > 0 && calls(&ir_native) == calls(&ir_exact), "native IR keeps them for known values");
-    assert!(!ir_exact.contains("lifter.fp.toint.i32.s.0.zero"), "FCVTZS needs no helper");
-    assert!(!ir_exact.contains("lifter.fp.toint.i32.u.0.floor"), "FCVTMU needs no helper");
-    assert!(ir_native.contains("call i32 @lifter.fp.toint.i32.s.0.floor"), "FCVTMS keeps its helper call");
-    assert!(ir_native.contains("call i32 @lifter.fp.toint.i32.s.0.ceil"), "FCVTPS keeps its helper call");
-
+    let ir = m.finish();
+    no_float_environment(&ir);
+    for k in 0..direct.len() + checked.len() {
+        let (name, body) = (format!("t_{k}"), body_of(&ir, &format!("t_{k}")));
+        let helper = body.contains("@lifter.fp.toint.");
+        let class = body.contains("@llvm.is.fpclass.");
+        let convert = body.contains("@llvm.fptosi.sat.") || body.contains("@llvm.fptoui.sat.");
+        assert!(convert, "{name} converts on the host:\n{body}");
+        assert_eq!((helper, class), (k >= direct.len(), k >= direct.len()), "{name}:\n{body}");
+    }
     let Some(clang) = clang() else { return };
-    if !cfg!(target_arch = "x86_64") {
+    let levels = host_levels();
+    if levels.is_empty() {
         return;
     }
-    decls.push_str(&format!("static void (*const exact_fns[])(Ctx *) = {{{}}};\n", exact_list.join(", ")));
-    decls.push_str(&format!("static void (*const native_fns[])(Ctx *) = {{{}}};\n", native_list.join(", ")));
-    decls.push_str(&format!("static const char *const names[] = {{{}}};\n", name_list.join(", ")));
-    let harness = FP_NATIVE_HARNESS.replace("DECLS", &decls);
-    let dir = std::env::temp_dir().join(format!("longshot-builder-fp-native-cmp-{}", std::process::id()));
+    let cases = format!("{decls}static const Case cases[] = {{\n{rows}}};\n");
+    let dir = std::env::temp_dir().join(format!("longshot-builder-to-int-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("exact.ll"), &ir_exact).unwrap();
-    std::fs::write(dir.join("native.ll"), &ir_native).unwrap();
-    std::fs::write(dir.join("h.c"), &harness).unwrap();
-    for arch in host_levels() {
+    std::fs::write(dir.join("f.ll"), &ir).unwrap();
+    std::fs::write(dir.join("h.c"), TO_INT_HARNESS.replace("CASES", &cases)).unwrap();
+    let mut ran = Vec::new();
+    for arch in levels {
         let exe = dir.join(format!("t-{arch}{}", if cfg!(windows) { ".exe" } else { "" }));
         let mut cmd = std::process::Command::new(clang);
-        cmd.args(["-O2", &format!("-march={arch}"), "-Wno-override-module"])
-            .arg(dir.join("h.c"))
-            .arg(dir.join("exact.ll"))
-            .arg(dir.join("native.ll"))
-            .arg("-o")
-            .arg(&exe);
+        cmd.args(["-O2", &format!("-march={arch}"), "-Wno-override-module"]).arg(dir.join("h.c")).arg(dir.join("f.ll"));
+        cmd.arg("-o").arg(&exe);
         if !cfg!(windows) {
             cmd.arg("-lm");
         }
         let built = cmd.output().unwrap();
         assert!(built.status.success(), "{arch}: {}", String::from_utf8_lossy(&built.stderr));
-        let ran = std::process::Command::new(&exe).output().unwrap();
-        assert!(ran.status.success(), "{arch}: {}", String::from_utf8_lossy(&ran.stdout));
+        ran.push((arch, std::process::Command::new(&exe).output().unwrap()));
     }
     let _ = std::fs::remove_dir_all(&dir);
+    for (arch, ran) in ran {
+        let out = String::from_utf8_lossy(&ran.stdout).into_owned();
+        assert!(ran.status.success(), "{arch}: {out}");
+        // (every value of every conversion ran, a subnormal among them)
+        let counts: Vec<usize> = out.split_whitespace().filter_map(|w| w.parse().ok()).collect();
+        assert!(counts.len() == 2 && counts[0] > 1000 && counts[1] > 100, "{arch}: {out}");
+    }
 }
 
-// ---- a native operation on each side of an MSR FPCR sees the flush of its own side, compiled at -O2 ----
+// ---- a float operation on each side of an MSR FPCR has the flush of its own side, compiled at -O2 ----
 
 /// The C harness of [`an_operation_after_an_fpcr_write_is_not_the_one_before_it`]: the hook as the host's
-/// (host/hos_thread.c), and each comparing function run with a positive subnormal in s1, FZ clear, and FZ in x2; the
-/// multiplying one with FZ set and 0 in x2.
+/// (host/hos_thread.c), and each function run with the smallest normal single in s1 and a half in s2, under each FZ
+/// (and MXCSR as the hook leaves it for that FZ), with the other FZ in x2 for its MSR FPCR. Each multiplies s1 by s2
+/// into s3 before the write and into s4 after it: a subnormal, which is a zero on the side where FZ is set.
 const FPCR_WRITE_HARNESS: &str = r#"
 #include <stdint.h>
 #include <stdio.h>
@@ -1276,72 +1243,76 @@ typedef struct {
     uint8_t rest[864 - 816];
 } Ctx;
 uint8_t a64_dirty[4096];
+#define FLUSH 0x8040u   /* (FTZ and DAZ) */
 void a64_fpn_mxcsr(uint64_t fpcr) {
     unsigned m = _mm_getcsr();
-    _mm_setcsr((fpcr >> 24 & 1) ? (m | 0x8040u) : (m & ~0x8040u));
+    _mm_setcsr((fpcr >> 24 & 1) ? (m | FLUSH) : (m & ~FLUSH));
 }
-void in_block(Ctx *); void f_80000000(Ctx *); void arith_in_block(Ctx *);
+void in_block(Ctx *); void f_80000000(Ctx *); void f_80000018(Ctx *);
 int main(void) {
-    static void (*const fns[])(Ctx *) = {in_block, f_80000000};
-    static const char *const names[] = {"in one block", "in a function called between them"};
+    static void (*const fns[])(Ctx *) = {in_block, f_80000000, f_80000018};
+    static const char *const names[] = {"in the multiplications' block", "in a function called between them",
+                                        "between two calls of the multiplication"};
     const unsigned saved = _mm_getcsr();
     int bad = 0;
-    for (unsigned k = 0; k < 2; k++) {
-        Ctx c; memset(&c, 0, sizeof c);
-        c.v[1][0] = 1; c.x[2] = 1ULL << 24;
-        a64_fpn_mxcsr(0);
-        fns[k](&c);
-        _mm_setcsr(saved);
-        if (c.x[1] != 1 || c.x[3] != 1 || c.fpcr != 1ULL << 24) {
-            printf("FAIL the write %s: greater before %llu (1), equal after %llu (1)\n", names[k],
-                   (unsigned long long)c.x[1], (unsigned long long)c.x[3]);
-            bad = 1;
+    for (unsigned k = 0; k < 3; k++)
+        for (uint64_t fz = 0; fz < 2; fz++) {
+            Ctx c; memset(&c, 0, sizeof c);
+            c.v[1][0] = 0x00800000u; c.v[2][0] = 0x3f000000u;
+            c.fpcr = fz << 24; c.x[2] = (fz ^ 1) << 24;
+            a64_fpn_mxcsr(c.fpcr);
+            fns[k](&c);
+            const unsigned flush = _mm_getcsr() & FLUSH;
+            _mm_setcsr(saved);
+            const uint64_t before = fz ? 0 : 0x00400000u, after = fz ? 0x00400000u : 0;
+            if (c.v[3][0] != before || c.v[4][0] != after || c.fpcr != c.x[2] || flush != (fz ? 0 : FLUSH)) {
+                printf("FAIL the write %s, FZ %d before it: the product before %llx (%llx), after %llx (%llx)\n",
+                       names[k], (int)fz, (unsigned long long)c.v[3][0], (unsigned long long)before,
+                       (unsigned long long)c.v[4][0], (unsigned long long)after);
+                bad = 1;
+            }
         }
-    }
-    /* (the smallest normal halved under FZ, then again with FZ cleared between the two: flushed, then a subnormal) */
-    Ctx c; memset(&c, 0, sizeof c);
-    c.v[1][0] = 0x00800000u; c.v[2][0] = 0x3f000000u; c.fpcr = 1ULL << 24;
-    a64_fpn_mxcsr(c.fpcr);
-    arith_in_block(&c);
-    _mm_setcsr(saved);
-    if (c.v[3][0] != 0 || c.v[4][0] != 0x00400000u || c.fpcr != 0) {
-        printf("FAIL the write between two fmul: before %llx (0), after %llx (400000)\n",
-               (unsigned long long)c.v[3][0], (unsigned long long)c.v[4][0]);
-        bad = 1;
-    }
     return bad;
 }
 "#;
 
 #[test]
 fn an_operation_after_an_fpcr_write_is_not_the_one_before_it() {
-    const FCMP_S1_0: u32 = 0x1e20_2028; // fcmp s1, #0.0
-    const CSET_W1_GT: u32 = 0x1a9f_d7e1; // cset w1, gt
-    const CSET_W3_EQ: u32 = 0x1a9f_17e3; // cset w3, eq
+    const FMUL_S3: u32 = 0x1e22_0823; // fmul s3, s1, s2
+    const FMUL_S4: u32 = 0x1e22_0824; // fmul s4, s1, s2
     const MSR_FPCR_X2: u32 = 0xd51b_4402; // msr fpcr, x2
     assert_eq!(sem::NATIVE_FPCR_HOOK, llvm::FP_ENV_HOOK);
     let opts = llvm::Options { polls: false, mark_bitmap: false, dirty_pages: 4096, ..llvm::Options::default() };
     let mut m = llvm::Module::new(opts);
-    // (the write between the two comparisons, in their block: the function's operations are their exact helpers)
-    let mut f = straight(&[FCMP_S1_0, CSET_W1_GT, MSR_FPCR_X2, FCMP_S1_0, CSET_W3_EQ], BASE + 0x100).unwrap();
+    // (the write between the two multiplications, in their block: the function's operations are their exact helpers)
+    let mut f = straight(&[FMUL_S3, MSR_FPCR_X2, FMUL_S4], BASE + 0x100).unwrap();
     f.set_symbol("in_block".to_string());
     assert_eq!(sem::native(&mut f), sem::NativeStats { plain: 0, fpcr_writes: 1 });
     passes::simplify(&mut f);
     f.verify().unwrap();
     m.add(&f, llvm::Runs::default());
-    // (the same of an arithmetic operation, whose host result FTZ flushes: both of the same operands, FZ set before
-    // the write (the harness) and cleared by it)
-    let mut f = straight(&[0x1e22_0823, MSR_FPCR_X2, 0x1e22_0824], BASE + 0x200).unwrap(); // fmul s3 / s4, s1, s2
-    f.set_symbol("arith_in_block".to_string());
-    assert_eq!(sem::native(&mut f), sem::NativeStats { plain: 0, fpcr_writes: 1 });
-    passes::simplify(&mut f);
-    f.verify().unwrap();
-    m.add(&f, llvm::Runs::default());
-    // (the write in a function called between them: the caller's checks go, and the callee is not inlined into it)
-    let img = image(&[FCMP_S1_0, CSET_W1_GT, BL_FWD_8 + 2, FCMP_S1_0, CSET_W3_EQ, RET, MSR_FPCR_X2, RET]);
-    let p = plan(&[(BASE, 6), (BASE + 24, 2)]);
+    // (the write in a function called between them: the caller's checks go, and the writer is not inlined into it;
+    // and from 0x18 the other way round, the multiplication in a function the writer calls on each side of its write:
+    // that callee's check goes, and it is not inlined into the writer)
+    let img = image(&[
+        FMUL_S3,
+        BL_FWD_8 + 1,
+        FMUL_S4,
+        RET,
+        MSR_FPCR_X2,
+        RET,
+        BL_FWD_8 + 4,
+        0x1e20_4003, // fmov s3, s0
+        MSR_FPCR_X2,
+        BL_FWD_8 + 1,
+        0x1e20_4004, // fmov s4, s0
+        RET,
+        0x1e22_0820, // fmul s0, s1, s2
+        RET,
+    ]);
+    let p = plan(&[(BASE, 4), (BASE + 0x10, 2), (BASE + 0x18, 6), (BASE + 0x30, 2)]);
     let program = Program::new(&img, &p, &NONE);
-    for (entry, stats) in [(BASE, (4, 0)), (BASE + 24, (0, 1))] {
+    for (entry, stats) in [(BASE, (2, 0)), (BASE + 0x10, (0, 1)), (BASE + 0x18, (0, 1)), (BASE + 0x30, (1, 0))] {
         let mut f = program.lift(entry).unwrap().body;
         let n = sem::native(&mut f);
         assert_eq!((n.plain, n.fpcr_writes), stats, "{entry:#x}");
@@ -1350,138 +1321,40 @@ fn an_operation_after_an_fpcr_write_is_not_the_one_before_it() {
         m.add(&f, llvm::Runs::default());
     }
     let text = m.finish();
+    no_float_environment(&text);
+    let (writers, others) = (["in_block", "f_80000010", "f_80000018"], ["f_80000000", "f_80000030"]);
     let define = |name: &str| text.lines().find(|l| l.starts_with(&format!("define void @{name}("))).unwrap();
-    assert!(define("in_block").contains(" #4"), "the function that calls the hook is noinline:\n{text}");
-    assert!(define("f_80000018").contains(" #4"), "the function that calls the hook is noinline:\n{text}");
-    assert!(!define("f_80000000").contains(" #4"), "{text}");
-    let Some(clang) = clang() else { return };
-    if host_levels().is_empty() {
-        return;
+    let calls = |name: &str| -> Vec<&str> {
+        body_of(&text, name).lines().map(str::trim).filter(|l| l.contains("call ") && !l.contains("@llvm.")).collect()
+    };
+    // (a function that calls the hook is noinline, and so is every call in it, the hook's own and its callees')
+    for name in writers {
+        assert!(define(name).contains(" #4"), "{name} is noinline:\n{text}");
+        let calls = calls(name);
+        assert!(calls.iter().any(|l| l.contains("call void @a64_fpn_mxcsr(i64 ")), "{name} calls the hook:\n{text}");
+        assert!(calls.iter().all(|l| l.ends_with(" noinline")), "{name}'s calls are noinline:\n{text}");
     }
+    // (its own multiplications are their exact helper's, each on a branch always taken: no test of the host's
+    // product, which nothing reads)
+    let in_block = body_of(&text, "in_block");
+    assert_eq!(calls("in_block").iter().filter(|l| l.contains("@lifter.fp.mul.f32.f32.i64(")).count(), 2, "{text}");
+    assert_eq!(in_block.matches("br i1 true, label %h").count(), 2, "{in_block}");
+    assert!(!in_block.contains("@llvm.is.fpclass."), "{in_block}");
+    assert_eq!(calls("f_80000018").iter().filter(|l| l.contains("call void @f_80000030(")).count(), 2, "{text}");
+    // (the others are as without a writer in the module: not noinline, no call of theirs noinline, and their
+    // multiplications the host's alone)
+    for name in others {
+        assert!(!define(name).contains(" #4"), "{name}:\n{text}");
+        assert!(calls(name).iter().all(|l| !l.contains("noinline") && !l.contains("@lifter.fp.")), "{name}:\n{text}");
+        assert!(body_of(&text, name).contains(" fmul float "), "{name}:\n{text}");
+    }
+    assert_eq!(calls("f_80000000"), ["call void @f_80000010(ptr %c)"], "{text}");
+    let Some(clang) = clang() else { return };
     let dir = std::env::temp_dir().join(format!("longshot-builder-fpcr-write-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("f.ll"), text).unwrap();
     std::fs::write(dir.join("h.c"), FPCR_WRITE_HARNESS).unwrap();
-    let exe = dir.join(format!("t{}", if cfg!(windows) { ".exe" } else { "" }));
-    let built = std::process::Command::new(clang)
-        .args(["-O2", "-Wno-override-module"])
-        .arg(dir.join("h.c"))
-        .arg(dir.join("f.ll"))
-        .arg("-o")
-        .arg(&exe)
-        .output()
-        .unwrap();
-    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
-    let ran = std::process::Command::new(&exe).output().unwrap();
-    let _ = std::fs::remove_dir_all(&dir);
-    assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stdout));
-}
-
-// ---- a native operation of values LLVM knows has the flush of the FPCR at run time, compiled at -O2 ----
-
-/// The C harness of [`a_native_operation_of_known_subnormals_has_the_run_s_flush`]: each function run under FZ clear
-/// and set, MXCSR as the hook leaves it (host/hos_thread.c), s1 and d1 the smallest positive subnormal on entry (what
-/// `run` compares; the others write their own).
-const KNOWN_SUBNORMAL_HARNESS: &str = r#"
-#include <stdint.h>
-#include <stdio.h>
-#include <string.h>
-#include <immintrin.h>
-typedef struct {
-    uint64_t x[32], pc;
-    uint8_t nzcv[4];
-    int halted;
-    uint64_t v[32][2];
-    uint64_t tpidr, tpidrro, fpcr, fpsr;
-    uint8_t rest[864 - 816];
-} Ctx;
-uint8_t a64_dirty[4096];
-void known_f32(Ctx *); void known_f64(Ctx *); void run_f32(Ctx *); void run_f64(Ctx *); void known_arith(Ctx *);
-int main(void) {
-    static void (*const cmps[])(Ctx *) = {known_f32, known_f64, run_f32, run_f64};
-    static const char *const names[] = {"fcmp s1, #0.0 of a known 1", "fcmp d1, #0.0 of a known 1",
-                                        "fcmp s1, #0.0 of the run's 1", "fcmp d1, #0.0 of the run's 1"};
-    const unsigned saved = _mm_getcsr();
-    int bad = 0;
-    for (unsigned fz = 0; fz < 2; fz++) {
-        for (unsigned k = 0; k < 4; k++) {
-            Ctx c; memset(&c, 0, sizeof c);
-            c.v[1][0] = 1; c.fpcr = (uint64_t)fz << 24;
-            _mm_setcsr(fz ? (saved | 0x8040u) : (saved & ~0x8040u));
-            cmps[k](&c);
-            _mm_setcsr(saved);
-            if (c.x[1] != !fz || c.x[3] != fz) {
-                printf("FAIL %s, FZ=%u: greater %llu (%u), equal %llu (%u)\n", names[k], fz,
-                       (unsigned long long)c.x[1], !fz, (unsigned long long)c.x[3], fz);
-                bad = 1;
-            }
-        }
-        Ctx c; memset(&c, 0, sizeof c);
-        c.fpcr = (uint64_t)fz << 24;
-        _mm_setcsr(fz ? (saved | 0x8040u) : (saved & ~0x8040u));
-        known_arith(&c);
-        _mm_setcsr(saved);
-        /* (1 + 1 of subnormals: 2, or 0 + 0; the smallest normal halved: a subnormal, or flushed) */
-        const uint64_t sum = fz ? 0 : 2, half = fz ? 0 : 0x00400000u;
-        if (c.v[4][0] != sum || c.v[3][0] != half) {
-            printf("FAIL the arithmetic, FZ=%u: fadd %llx (%llx), fmul %llx (%llx)\n", fz,
-                   (unsigned long long)c.v[4][0], (unsigned long long)sum,
-                   (unsigned long long)c.v[3][0], (unsigned long long)half);
-            bad = 1;
-        }
-    }
-    return bad;
-}
-"#;
-
-#[test]
-fn a_native_operation_of_known_subnormals_has_the_run_s_flush() {
-    const MOV_W0_1: u32 = 0x5280_0020; // mov w0, #1
-    const MOV_X0_1: u32 = 0xd280_0020; // mov x0, #1
-    const FMOV_S1_W0: u32 = 0x1e27_0001; // fmov s1, w0
-    const FMOV_D1_X0: u32 = 0x9e67_0001; // fmov d1, x0
-    const FCMP_S1_0: u32 = 0x1e20_2028; // fcmp s1, #0.0
-    const FCMP_D1_0: u32 = 0x1e60_2028; // fcmp d1, #0.0
-    const CSET_W1_GT: u32 = 0x1a9f_d7e1; // cset w1, gt
-    const CSET_W3_EQ: u32 = 0x1a9f_17e3; // cset w3, eq
-    let arith = [
-        MOV_W0_1,
-        FMOV_S1_W0,
-        0x1e21_2824, // fadd s4, s1, s1
-        0x52a0_1000, // mov w0, #0x00800000 (the smallest normal)
-        FMOV_S1_W0,
-        0x1e2c_1002, // fmov s2, #0.5
-        0x1e22_0823, // fmul s3, s1, s2
-    ];
-    let cases: [(&str, &[u32], usize); 5] = [
-        ("known_f32", &[MOV_W0_1, FMOV_S1_W0, FCMP_S1_0, CSET_W1_GT, CSET_W3_EQ], 2),
-        ("known_f64", &[MOV_X0_1, FMOV_D1_X0, FCMP_D1_0, CSET_W1_GT, CSET_W3_EQ], 2),
-        ("run_f32", &[FCMP_S1_0, CSET_W1_GT, CSET_W3_EQ], 2),
-        ("run_f64", &[FCMP_D1_0, CSET_W1_GT, CSET_W3_EQ], 2),
-        ("known_arith", &arith, 2),
-    ];
-    let opts = llvm::Options { polls: false, mark_bitmap: false, dirty_pages: 4096, ..llvm::Options::default() };
-    let mut m = llvm::Module::new(opts);
-    for (k, (name, words, plain)) in cases.into_iter().enumerate() {
-        let mut f = straight(words, BASE + 0x100 * k as u64).unwrap();
-        f.set_symbol(name.to_string());
-        assert_eq!(sem::native(&mut f), sem::NativeStats { plain, fpcr_writes: 0 }, "{name}");
-        passes::simplify(&mut f);
-        f.verify().unwrap();
-        m.add(&f, llvm::Runs::default());
-    }
-    let text = m.finish();
-    assert!(text.contains("call i1 @llvm.is.constant.i1("), "the checks left are of what the compiler knows:\n{text}");
-    let Some(clang) = clang() else { return };
-    if host_levels().is_empty() {
-        return;
-    }
-    let dir = std::env::temp_dir().join(format!("longshot-builder-known-subnormal-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("f.ll"), text).unwrap();
-    std::fs::write(dir.join("h.c"), KNOWN_SUBNORMAL_HARNESS).unwrap();
-    let exe = dir.join(format!("t{}", if cfg!(windows) { ".exe" } else { "" }));
-    let run = |args: &[&str], out: &std::path::Path| {
+    let compile = |args: &[&str], out: &std::path::Path| {
         let built = std::process::Command::new(clang)
             .args(["-O2", "-Wno-override-module"])
             .args(args)
@@ -1492,26 +1365,22 @@ fn a_native_operation_of_known_subnormals_has_the_run_s_flush() {
             .unwrap();
         assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
     };
-    run(&["-S"], &dir.join("f.s"));
-    run(&["-S", "-emit-llvm"], &dir.join("o.ll"));
-    let asm = std::fs::read_to_string(dir.join("f.s")).unwrap();
+    // (after LLVM's passes the calls stand: the writer in its caller, and the multiplication twice in the writer)
+    compile(&["-S", "-emit-llvm"], &dir.join("o.ll"));
     let optimized = std::fs::read_to_string(dir.join("o.ll")).unwrap();
-    run(&[dir.join("h.c").to_str().unwrap()], &exe);
-    let ran = std::process::Command::new(&exe).output().unwrap();
-    let _ = std::fs::remove_dir_all(&dir);
-    assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stdout));
-    // (of a value of the run, the host's comparison alone is left: no test of its class (is.fpclass, a call in the
-    // IR), no helper's call)
-    for (name, compare) in [("run_f32", "ucomiss"), ("run_f64", "ucomisd")] {
-        let ir = optimized.split(&format!("@{name}(")).nth(1).and_then(|t| t.split("\n}").next()).expect(name);
-        assert!(ir.contains(" fcmp ") && !ir.contains("call "), "{name} is its comparisons alone:\n{ir}");
-        let body = asm.split(&format!("\n{name}:")).nth(1).and_then(|t| t.split("retq").next()).expect(name);
-        assert!(body.contains(compare) && !body.contains("call"), "{name} compares on the host:\n{body}");
+    let mut ran = Vec::new();
+    for arch in host_levels() {
+        let exe = dir.join(format!("t-{arch}{}", if cfg!(windows) { ".exe" } else { "" }));
+        compile(&[&format!("-march={arch}"), dir.join("h.c").to_str().unwrap()], &exe);
+        ran.push((arch, std::process::Command::new(&exe).output().unwrap()));
     }
-    // (of a subnormal LLVM knows, the answer is not folded: it reads FPCR, in the function or in the helper it calls)
-    for name in ["known_f32", "known_f64", "known_arith"] {
-        let ir = optimized.split(&format!("@{name}(")).nth(1).and_then(|t| t.split("\n}").next()).expect(name);
-        assert!(ir.contains("@lifter.fp."), "{name} calls the exact helper:\n{ir}");
+    let _ = std::fs::remove_dir_all(&dir);
+    let kept = |name: &str, callee: &str| body_of(&optimized, name).matches(&format!("@{callee}(")).count();
+    assert_eq!(kept("f_80000000", "f_80000010"), 1, "the writer stays a call in its caller:\n{optimized}");
+    assert_eq!(kept("f_80000018", "f_80000030"), 2, "the writer's callee stays two calls in it:\n{optimized}");
+    assert_eq!(kept("f_80000018", "a64_fpn_mxcsr"), 1, "{optimized}");
+    for (arch, ran) in ran {
+        assert!(ran.status.success(), "{arch}: {}", String::from_utf8_lossy(&ran.stdout));
     }
 }
 

@@ -10,7 +10,9 @@ for the GPU (the runtime's a64_dirty), unless it wrote through SP. Game-free: ev
 Two more kinds of run use the same comparison. Fixed edge states (edge_cases), for what random states seldom reach:
 SDIV and UDIV of the most negative number by -1 and by 0, CMP and CMN of the signed extremes and their neighbours,
 CCMP and CCMN under every condition, TBL and TBX with indices at and past the table's end (and tables that wrap from
-V31 to V0), EXT at every position; each of those words must lift. And sequences (--sequences): random runs of 2 to
+V31 to V0), EXT at every position, the conversions to an integer of subnormals and the values around them under FZ
+clear and set (those with no check, where a subnormal gives 0 flushed or not, and those that keep theirs); each of
+those words must lift. And sequences (--sequences): random runs of 2 to
 SEQ_MAX of the covered words, lifted as one function (`dev words --seq`, `lift::straight`) and run by Unicorn from the
 first to the last, so that one word's result is the next one's input and the IR passes see more than one instruction.
 Each memory word's base register points at the page at the start; a run where Unicorn's accesses leave the page (an
@@ -32,15 +34,15 @@ modules of their own and run under every FPCR of FZ and DN: without the middle p
 and each other state for state, and the second must have run the fast path, the middle path and the helper) and with its
 wrong test (`--fp-nan-mid-broken`: the operands' lanes untested), which must differ: the negative control.
 
-A build leaves the fast paths of FPAdd, FPSub, FPMul, FPDiv, FPMulAdd, FPSqrt and float comparisons without their check
+A build leaves the fast paths of FPAdd, FPSub, FPMul, FPDiv, FPMulAdd and FPSqrt without their check
 (LONGSHOT_FP_NATIVE, on unless an off word; `dev words --fp-native`: builder/crates/sem/src/fpfast.rs `native`), and a
 game thread's MXCSR has FTZ and DAZ as its FPCR has FZ. There the host's NaN stands where the architecture's would
-(x86's default NaN is negative, FPCR.DN is not followed, and which operand's NaN passes on can differ; comparisons return
-flags or lane masks, so even their NaNs match). `--fp-native`
+(x86's default NaN is negative, FPCR.DN is not followed, and which operand's NaN passes on can differ). `--fp-native`
 lifts every word and sequence so and makes each run under that MXCSR (the runtime's lifter_call); then a lane of those
-float-producing forms (NATIVE_FORMS, at the precision the word's text names) may hold another NaN than Unicorn's, and
-nothing else may differ (min_normal_kept aside): comparisons and every other form are held to the exact model under that
-MXCSR too. The sequences leave NATIVE_FORMS out there (a NaN's bits can reach a general register through a later word).
+forms (NATIVE_FORMS, at the precision the word's text names) may hold another NaN than Unicorn's, and nothing else may
+differ (min_normal_kept aside): every other form, the ones that keep their check and the conversions to an integer
+that have none in any build, is held to the exact model under that MXCSR too. The sequences leave those forms out there
+(a NaN's bits can reach a general register through a later word).
 Whatever it says, the fixed NaN cases also run so (a fourth module, under every FPCR of FZ and DN): those forms must
 have no check left (no fast path counted) and FMULX its own, and their results must match Unicorn but for NaN bits.
 
@@ -346,8 +348,10 @@ def edge_cases(rng):
     of 0, 1, -1, the signed extremes and their neighbours, where the signed overflow sets V; CCMP and CCMN, register and
     immediate, under every condition from flags that pass and fail it; TBL and TBX of one to four registers, with
     indices just inside and just past the table (16 n - 1, 16 n), 255, and tables that wrap from V31 to V0 or hold the
-    index or the destination register; EXT at every position. A W form's operands carry garbage in their upper 32 bits,
-    which it must ignore. What is not given is drawn at random as for any word."""
+    index or the destination register; EXT at every position; the conversions to an integer, scalar and vector, of
+    each rounding and with fraction bits, of subnormals and the values around them under FZ clear and set. A W form's
+    operands carry garbage in their upper 32 bits, which it must ignore. What is not given is drawn at random as for
+    any word."""
     cases = []
 
     def width(value, sf):
@@ -391,51 +395,46 @@ def edge_cases(rng):
         for imm in range(16 if q else 8):
             for rn, rm, rd in ((1, 2, 0), (1, 1, 0), (1, 2, 1), (1, 2, 2)):
                 cases.append((0x2E000000 | q << 30 | rm << 16 | imm << 11 | rn << 5 | rd, {}))
-    # Float comparisons (FCMP, FCMPE, FCCMP, FCCMPE, SIMD FCMEQ/FCMGE/FCMGT/FACGE/FACGT/FCMLE/FCMLT) and ToInt
-    # conversions under both FZ=0 and FZ=1 with subnormals, ±0, ±inf, NaNs and integer range extremes.
-    f32_edges = [0x00000000, 0x80000000, 0x00000001, 0x80000001, 0x007FFFFF, 0x807FFFFF,
-                 0x00800000, 0x3F800000, 0xBF800000, 0x4F000000, 0xCF000000, 0x4F800000,
-                 0x7F800000, 0xFF800000, 0x7FC00001, 0x7F800001]
+    # The conversions to an integer under FZ clear and set, of what a flush changes and what it must not: subnormals
+    # beside zeros, the smallest normals, halves and ties, the integers' extremes, infinities and NaNs. Towards zero,
+    # to nearest (ties to even or away) and, unsigned, towards minus infinity are the host's conversion with no check:
+    # a subnormal gives 0 flushed or not (fpfast.rs `subnormal_indifferent`). Towards plus infinity, and signed towards
+    # minus infinity, keep their check: a subnormal gives 1 or -1 with FZ clear and 0 with it set.
+    f32_edges = [0x00000000, 0x80000000, 0x00000001, 0x80000001, 0x007FFFFF, 0x807FFFFF, 0x00800000, 0x80800000,
+                 0x1F000000, 0x1F800000, 0x3B000000, 0x3B800000, 0x3EFFFFFF, 0x3F000000, 0xBF000000, 0x3F800000,
+                 0xBF800000, 0x3FC00000, 0xBFC00000, 0x40200000, 0xC0200000, 0x4EFFFFFF, 0x4F000000, 0xCF000000,
+                 0x4F800000, 0x5F000000, 0xDF000000, 0x5F800000, 0x7F800000, 0xFF800000, 0x7FC00001, 0x7F800001]
     f64_edges = [0x0000000000000000, 0x8000000000000000, 0x0000000000000001, 0x8000000000000001,
-                 0x0010000000000000, 0x3FF0000000000000, 0x7FF0000000000000, 0x7FF8000000000001]
-    f16_edges = [0x0000, 0x8000, 0x0001, 0x8001, 0x0400, 0x3C00, 0x7C00, 0x7E01]
+                 0x000FFFFFFFFFFFFF, 0x800FFFFFFFFFFFFF, 0x0010000000000000, 0x8010000000000000,
+                 0x3BE0000000000000, 0x3BF0000000000000, 0x3FDFFFFFFFFFFFFF, 0x3FE0000000000000,
+                 0xBFE0000000000000, 0x3FF0000000000000, 0xBFF0000000000000, 0x3FF8000000000000,
+                 0xC004000000000000, 0x41E0000000000000, 0xC1E0000000100000, 0x41F0000000000000,
+                 0x43E0000000000000, 0xC3E0000000000000, 0x43F0000000000000, 0x7FF0000000000000,
+                 0xFFF0000000000000, 0x7FF8000000000001, 0x7FF0000000000001]
+    from_single = (0x1E380020, 0x1E390020, 0x9E380020,               # fcvtzs w0 / fcvtzu w0 / fcvtzs x0, s1
+                   0x1E200020, 0x1E210020, 0x1E240020, 0x1E250020,   # fcvtns / fcvtnu / fcvtas / fcvtau w0, s1
+                   0x1E310020, 0x9E310020,                           # fcvtmu w0 / x0, s1
+                   0x1E18E020, 0x1E19E020, 0x1E188020, 0x9E190020,   # fcvtzs / fcvtzu w0, s1, #8; #32; x0, s1, #64
+                   0x4EA1B820, 0x6EA1B820, 0x4E21A820, 0x6E21A820,   # fcvtzs / fcvtzu / fcvtns / fcvtnu v0.4s, v1.4s
+                   0x4E21C820, 0x6E21C820, 0x6E21B820,               # fcvtas / fcvtau / fcvtmu v0.4s, v1.4s
+                   0x4F38FC20, 0x6F38FC20,                           # fcvtzs / fcvtzu v0.4s, v1.4s, #8
+                   0x1E300020, 0x1E280020, 0x1E290020,               # (checked) fcvtms / fcvtps / fcvtpu w0, s1
+                   0x4E21B820, 0x4EA1A820, 0x6EA1A820)               # (checked) fcvtms / fcvtps / fcvtpu v0.4s, v1.4s
+    from_double = (0x9E780020, 0x9E790020, 0x1E780020,               # fcvtzs x0 / fcvtzu x0 / fcvtzs w0, d1
+                   0x9E600020, 0x1E610020, 0x9E650020, 0x9E710020,   # fcvtns x0 / fcvtnu w0 / fcvtau x0 / fcvtmu x0, d1
+                   0x9E580020, 0x9E590020,                           # fcvtzs / fcvtzu x0, d1, #64
+                   0x4EE1B820, 0x6EE1B820, 0x4E61A820, 0x6E61B820,   # fcvtzs / fcvtzu / fcvtns / fcvtmu v0.2d, v1.2d
+                   0x4F40FC20, 0x6F40FC20,                           # fcvtzs / fcvtzu v0.2d, v1.2d, #64
+                   0x9E700020, 0x9E680020, 0x9E690020,               # (checked) fcvtms / fcvtps / fcvtpu x0, d1
+                   0x4E61B820, 0x4EE1A820)                           # (checked) fcvtms / fcvtps v0.2d, v1.2d
     for fpcr in (0, FPCR_FZ):
-        for a, b in ((0x00000001, 0x00000000), (0x80000001, 0x00000000), (0x00000001, 0x80000001),
-                     (0x007FFFFF, 0x00800000), (0x7FC00001, 0x00000001), (0x7F800001, 0x7F800000),
-                     (0x00000000, 0x80000000), (0xFF800000, 0x7F800000)):
-            v1 = sum(f32_edges[(k + (a & 3)) % len(f32_edges)] << (32 * k) for k in range(4))
-            v2 = sum(f32_edges[(k + (b & 3) + 1) % len(f32_edges)] << (32 * k) for k in range(4))
-            v1 = (v1 & ~0xFFFFFFFF) | a
-            v2 = (v2 & ~0xFFFFFFFF) | b
-            # (FCCMP ... eq and FCCMPE ... ne with Z set and clear: each compares its operands under one, and gives its
-            # immediate flags under the other)
-            for w in (0x1E220425, 0x1E221435):                           # fccmp s1, s2, #5, eq / fccmpe s1, s2, #5, ne
-                for nzcv in (0b0000, 0b0100):
-                    cases.append((w, {"v": {1: v1, 2: v2}, "nzcv": nzcv, "fpcr": fpcr}))
-            for w in (0x1E222020, 0x1E202028, 0x1E222030, 0x1E202038,   # fcmp/fcmpe s1, s2 / #0.0
-                      0x4E22E420, 0x6E22E420, 0x6EA2E420,                # fcmeq/fcmge/fcmgt v0.4s
-                      0x6E22EC20, 0x6EA2EC20,                            # facge/facgt v0.4s
-                      0x4EA0D820, 0x6EA0C820, 0x4EA0C820, 0x6EA0D820, 0x4EA0E820):   # fcmp0 v0.4s
-                cases.append((w, {"v": {1: v1, 2: v2}, "nzcv": 0b0100, "fpcr": fpcr}))
-        for x in f32_edges:
-            v1 = sum(f32_edges[(k + (x & 7)) % len(f32_edges)] << (32 * k) for k in range(4))
-            v1 = (v1 & ~0xFFFFFFFF) | x
-            for w in (0x1E380020, 0x1E390020, 0x1E18E020, 0x1E19E020,    # fcvtzs/u w0, s1 (int & #8)
-                      0x1E200020, 0x1E210020, 0x1E240020, 0x1E250020,    # fcvtn/a s/u w0, s1
-                      0x1E310020, 0x1E300020, 0x1E280020, 0x1E290020,    # fcvtm/p s/u w0, s1
-                      0x4EA1B820, 0x6EA1B820):                           # fcvtzs/u v0.4s
-                cases.append((w, {"v": {1: v1}, "fpcr": fpcr}))
+        # (each value in the lane a scalar reads, the next ones above it: a vector's other lanes)
+        for i in range(len(f32_edges)):
+            v1 = sum(f32_edges[(i + k) % len(f32_edges)] << 32 * k for k in range(4))
+            cases.extend((w, {"v": {1: v1}, "fpcr": fpcr}) for w in from_single)
         for i in range(len(f64_edges)):
-            a, b = f64_edges[i], f64_edges[(i + 1) % len(f64_edges)]
-            v1, v2 = a | b << 64, b | a << 64
-            for w in (0x1E622020, 0x1E602028, 0x4E62E420, 0x6E62EC20, 0x4EE0D820, 0x4EE0E820,
-                      0x9E780020, 0x9E790020):
-                cases.append((w, {"v": {1: v1, 2: v2}, "fpcr": fpcr}))
-        for i in range(len(f16_edges)):
-            v1 = sum(f16_edges[(i + k) % len(f16_edges)] << (16 * k) for k in range(4))
-            v2 = sum(f16_edges[(i + k + 1) % len(f16_edges)] << (16 * k) for k in range(4))
-            for w in (0x1EE22020, 0x1EE02028, 0x0E422420, 0x0EF8D820):   # fcmp h1, fcmeq v0.4h
-                cases.append((w, {"v": {1: v1, 2: v2}, "fpcr": fpcr}))
+            v1 = f64_edges[i] | f64_edges[(i + 1) % len(f64_edges)] << 64
+            cases.extend((w, {"v": {1: v1}, "fpcr": fpcr}) for w in from_double)
     return cases
 
 

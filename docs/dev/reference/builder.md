@@ -676,36 +676,32 @@ are not covered, and stop the guest where it reaches one, as an undefined instru
 FPCR.AHP and FZ16 are not modelled. The differences from the architecture this leaves are listed in
 `tests/test_lifter_semantics.py`, which checks every form against Unicorn.
 
-Each arithmetic operation, square root, rounding, min/max, conversion, comparison and FRECPS/FRSQRTS has a fast path
+Each arithmetic operation, square root, rounding, min/max, conversion and FRECPS/FRSQRTS has a fast path
 (`crates/sem/src/fpfast.rs`): the host's IEEE operation inline, which under the host's MXCSR (round to nearest, DAZ and
 FTZ clear) is the exact result unless the result is a NaN or, with FPCR.FZ, an operand or the result is subnormal. The
 check is a NaN result or any subnormal (FZ or not: rare, and it keeps the check to an `is.fpclass` per value). Then (a
 branch weighted unlikely) the exact semantics run instead, in a helper written once per unit (`internal`, `noinline`,
-`cold`), taking the operands and FPCR. The semantics check counts both paths and fails unless both ran. Where a
-subnormal changes nothing there is no check, in any build: a comparison of halves (FZ flushes no half) and a
-comparison's unordered test (a flush makes or removes no NaN) are the host's comparison alone, and so is a conversion
-to an integer towards zero, to nearest (ties to even or away) or, unsigned, towards minus infinity (a subnormal
-scaled by at most 2^64 is below a half: 0 flushed or not). A single- or double-precision comparison's equal, less and
-greater tests check their operands for a subnormal; the conversions towards plus infinity and the signed one towards
-minus infinity check theirs too.
+`cold`), taking the operands and FPCR. The semantics check counts both paths and fails unless both ran. A conversion
+to an integer towards zero, to nearest (ties to even or away) or, unsigned, towards minus infinity has no check, in any
+build: a subnormal scaled by at most 2^64 is below a half, so it converts to 0 flushed or not, and the host's
+conversion alone is exact whatever FPCR.FZ and MXCSR are. The conversions towards plus infinity, and the signed one
+towards minus infinity, keep their check: a subnormal is 1 or -1 there, and 0 once flushed.
 
-A build leaves the add, subtract, multiply, divide, fused multiply-add, square root and those comparisons without that
-check at run time (`native` in `crates/sem/src/fpfast.rs`, before the other passes; `LONGSHOT_FP_NATIVE=0` keeps it:
-[build switches](build.md#build-switches)). The check stays for the values LLVM knows when it compiles (its test read
-through `llvm.is.constant`, false of a value of the run and gone with the helper's call): MXCSR flushes what the host
-computes, not what LLVM folds, so of `mov w0, #1; fmov s1, w0; fcmp s1, #0.0` LLVM would make "greater" whatever FZ
-is; with the test, a subnormal it knows goes to the exact helper, which reads FZ from FPCR. No function attribute does
-this in LLVM 23: `denormal_fpenv(dynamic)` stops those folds in the IR's optimizer but not in instruction selection,
-nor for the square root and the fused multiply-add, and a function with it inlines no callee without it. A value LLVM
-comes to know only after it lowers `is.constant` (late in its pipeline) is not covered. Their flush otherwise comes
-from the host: every MSR FPCR is followed by a call of
+A build leaves the add, subtract, multiply, divide, fused multiply-add and square root without that check (`native` in
+`crates/sem/src/fpfast.rs`, before the other passes; `LONGSHOT_FP_NATIVE=0` keeps it: [build
+switches](build.md#build-switches)). Their flush then comes from the host: every MSR FPCR is followed by a call of
 `a64_fpn_mxcsr` with the value written (`host/hos_thread.c`), which gives the thread's MXCSR FTZ and DAZ as FPCR has
 FZ, and a guest thread's start and a fiber's do the same with the FPCR they start with; a guest longjmp, which restores
 no FPCR, comes back under the MXCSR its setjmp saved with the flush of the FPCR it has then (`host/hos_setjmp.c`). A
-function that writes FPCR runs every float operation with a fast path through its exact helper, and is compiled
-`noinline`: to LLVM the host's operation is a pure function of its operands, so of two on the same values, one on each
-side of the write, it could compute one for both (and a check of the result would not catch it: a result FTZ flushed
-is a zero); each helper's call reads the flush from the FPCR of its own side (the game has 7 such writes). On Linux a thread made by
+function that writes FPCR runs every float operation with a fast path through its exact helper, and is compiled apart:
+it is `noinline`, and so is every call in it. To LLVM the host's operation is a pure function of its operands, so of
+two on the same values, one on each side of the write, it could compute one for both (and a check of the result would
+not catch it: a result FTZ flushed is a zero); each helper's call reads the flush from the FPCR of its own side.
+Inlined into a caller, the hook's call would stand between that caller's host operations, and with a callee inlined
+into it, between the callee's (the game has 7 such writes). Not covered in such a function: LLVM may still compile on
+the other side of the hook's call a float operation with no fast path (a comparison, which is the host's inline) and a
+helper's call whose value one path alone reads; one of the side where FZ is clear then takes a subnormal for a zero. On
+Linux a thread made by
 `pthread_create` would inherit its maker's MXCSR: the `CreateThread` shim starts each at the default (`0x1F80`), as
 Windows does, so a thread whose FPCR.FZ is 0 never flushes. Host threads made with `std::thread` or Rust's threads
 still inherit their maker's; they run host code only. x86 flushes under FTZ and DAZ as the model does (a

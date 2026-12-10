@@ -729,9 +729,6 @@ pub enum Op {
     },
     /// Whether the float `a` is of the class: an `i1` (a lane mask of vectors).
     FClass(FClass, Value),
-    /// `a` (an `i1`) where the compiler works its value out when it compiles the function, and false where it does
-    /// not (LLVM's `is.constant`): a test that costs nothing at run time. Never true where `a` is false.
-    Known(Value),
     /// `a op b`, floats of one type.
     FBin(FBinOp, Value, Value),
     /// `op a`, a float.
@@ -1045,8 +1042,7 @@ impl Op {
             | Op::Splat(_, v)
             | Op::Reduce(_, v)
             | Op::Lookup(_, v)
-            | Op::FClass(_, v)
-            | Op::Known(v) => vec![v],
+            | Op::FClass(_, v) => vec![v],
             Op::Bin(_, a, b)
             | Op::Cmp(_, a, b)
             | Op::FBin(_, a, b)
@@ -1410,7 +1406,6 @@ impl Function {
             Op::Bin(_, a, _) | Op::Un(_, a) | Op::FBin(_, a, _) | Op::FUn(_, a) | Op::Fma(a, ..) => of(a),
             Op::Select(_, a, _) | Op::Insert(a, ..) => of(a),
             Op::FCmp(_, a, _) | Op::FClass(_, a) => of(a).map(|t| t.with_elem(Type::I1)),
-            Op::Known(_) => Some(Type::I1),
             Op::Checked { fast, .. } => of(fast),
             Op::Extract(a, _) | Op::ExtractAt(a, _) | Op::Reduce(_, a) => of(a).map(Type::elem),
             Op::Shuffle(a, _, mask) => {
@@ -1480,8 +1475,7 @@ impl Op {
             | Op::Lookup(..)
             | Op::Param { .. }
             | Op::Checked { .. }
-            | Op::FClass(..)
-            | Op::Known(_) => true,
+            | Op::FClass(..) => true,
             Op::Get(_)
             | Op::Set(..)
             | Op::Load { .. }
@@ -1527,7 +1521,6 @@ impl Display for Op {
                 write!(f, "{fast} unless {slow}: h{}({})", helper.0, args.join(", "))
             }
             Op::FClass(c, a) => write!(f, "fclass {} {a}", format!("{c:?}").to_lowercase()),
-            Op::Known(a) => write!(f, "known {a}"),
             Op::FBin(op, a, b) => write!(f, "f{} {a}, {b}", format!("{op:?}").to_lowercase()),
             Op::FUn(op, a) => write!(f, "f{} {a}", format!("{op:?}").to_lowercase()),
             Op::Fma(a, b, c) => write!(f, "fma {a}, {b}, {c}"),

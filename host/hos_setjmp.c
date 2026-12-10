@@ -248,7 +248,7 @@ void hos_setjmp_return(Ctx *c, uint64_t target) {
            buffer's, at 240) gets its flush from that FPCR, not the one the setjmp ran under. Without it a guest that
            set FZ after its setjmp came back with FTZ and DAZ clear, and the lifted code's float operations, which
            leave the flush to MXCSR, did not flush) */
-        if (hos_fp_native) {
+        if (__atomic_load_n(&hos_fp_native, __ATOMIC_RELAXED)) {
             uint32_t mxcsr;
             memcpy(&mxcsr, (char *)s->buf + 240, sizeof mxcsr);
             mxcsr = (c->fpcr >> 24 & 1) ? (mxcsr | 0x8040u) : (mxcsr & ~0x8040u);   /* (FTZ bit 15, DAZ bit 6) */

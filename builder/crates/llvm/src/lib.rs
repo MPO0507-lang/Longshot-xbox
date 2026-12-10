@@ -13,9 +13,7 @@
 //! call of the helper, whose value a phi takes. Each helper is written once per module, `internal`, `noinline` and
 //! `cold`, reading no memory: LLVM keeps the slow path out of the hot code and lays it apart. A helper with a middle
 //! path ([`mir::Mid`]) has the slow path call its test first, then its value where the test is false and the helper
-//! where it is true; the middle path's two are `alwaysinline`, so they are code of the slow path itself. A check of
-//! what the compiler knows alone ([`Op::Known`]: `llvm.is.constant` of the test, and the test) is the same branch: LLVM
-//! takes it where it has folded the test to true, and drops it with the helper's call where it has not.
+//! where it is true; the middle path's two are `alwaysinline`, so they are code of the slow path itself.
 
 use mir::{
     BinOp, BlockId, Callee, Dest, Edge, FBinOp, FCast, FClass, FPred, FUnOp, Flag, Function, Global, HostArg, Loc, Op,
@@ -470,9 +468,10 @@ fn mangle(ty: Type) -> String {
 
 /// The host function a lift calls after each MSR FPCR where the float fast paths go without their check (sem's
 /// `NATIVE_FPCR_HOOK`, the same name: lift's tests hold them equal): the thread's flush changes in it. A function that
-/// calls it is written noinline. Its own float operations are their exact helpers (sem's `native`), and inlined into
-/// a caller whose checks are gone, the call would stand between that caller's operations, which LLVM takes for pure:
-/// one before the call and one after, of the same values, would be computed once.
+/// calls it is written noinline, and so is each call in it. Its own float operations are their exact helpers (sem's
+/// `native`); inlined into a caller whose checks are gone, or with such a callee inlined into it, the call would stand
+/// between that function's operations, which LLVM takes for pure: one before the call and one after, of the same
+/// values, would be computed once.
 pub const FP_ENV_HOOK: &str = "a64_fpn_mxcsr";
 
 /// The mask of `llvm.is.fpclass`'s classes that are subnormal (negative and positive).
@@ -606,6 +605,8 @@ struct FnWriter<'m, 'f> {
     counters: Vec<(profile::Counter, u32)>,
     /// With [`Options::watch_stores`]: the guest stores written so far in each guest block (by its address).
     stores: BTreeMap<u64, u32>,
+    /// Whether it calls [`FP_ENV_HOOK`]: its calls are written noinline.
+    hooked: bool,
 }
 
 impl<'m, 'f> FnWriter<'m, 'f> {
@@ -622,6 +623,11 @@ impl<'m, 'f> FnWriter<'m, 'f> {
             }
         }
         let sync = sync::sync(f, m.opts.callee_saved);
+        let hooked = f.blocks().any(|(_, b)| {
+            b.insts
+                .iter()
+                .any(|&v| matches!(&f.inst(v).op, Op::HostCall { callee: Callee::Named(n), .. } if n == FP_ENV_HOOK))
+        });
         FnWriter {
             m,
             f,
@@ -636,6 +642,7 @@ impl<'m, 'f> FnWriter<'m, 'f> {
             runs,
             counters: Vec::new(),
             stores: BTreeMap::new(),
+            hooked,
         }
     }
 
@@ -651,8 +658,13 @@ impl<'m, 'f> FnWriter<'m, 'f> {
     }
 
     fn line(&mut self, text: impl AsRef<str>) {
+        let text = text.as_ref();
         self.out.push_str("  ");
-        self.out.push_str(text.as_ref());
+        self.out.push_str(text);
+        // (no callee is inlined into a function that calls FP_ENV_HOOK: see there. Every call but an intrinsic's)
+        if self.hooked && text.contains("call ") && !text.contains("@llvm.") {
+            self.out.push_str(" noinline");
+        }
         self.out.push('\n');
     }
 
@@ -721,11 +733,12 @@ impl<'m, 'f> FnWriter<'m, 'f> {
     fn write(mut self) -> String {
         let name = self.f.name();
         // (made for hot-cold splitting, a setjmp owner noinline: split_cold; and one that calls FP_ENV_HOOK always)
-        let has = |want: &dyn Fn(&Op) -> bool| {
-            self.f.blocks().any(|(_, b)| b.insts.iter().any(|&v| want(&self.f.inst(v).op)))
-        };
-        let noinline = self.m.split.is_some() && has(&|op| matches!(op, Op::SetjmpCall { .. }))
-            || has(&|op| matches!(op, Op::HostCall { callee: Callee::Named(n), .. } if n == FP_ENV_HOOK));
+        let setjmp = self.m.split.is_some()
+            && self
+                .f
+                .blocks()
+                .any(|(_, b)| b.insts.iter().any(|&v| matches!(self.f.inst(v).op, Op::SetjmpCall { .. })));
+        let noinline = setjmp || self.hooked;
         let attrs = match (self.runs.cold, noinline) {
             (true, false) => "#1",
             (true, true) => "#1 #4",
@@ -1342,12 +1355,6 @@ impl<'m, 'f> FnWriter<'m, 'f> {
                 let args = [self.arg(a), ("i32".to_string(), mask.to_string())];
                 self.call_intrinsic(&dst, "is.fpclass", ty.with_elem(Type::I1), &[ty], &args);
             }
-            Op::Known(a) => {
-                // (false until LLVM folds `a`, and false for good where it has not when it lowers the intrinsic)
-                let k = self.temp();
-                self.call_intrinsic(&k, "is.constant", Type::I1, &[Type::I1], &[self.arg(a)]);
-                self.line(format!("{dst} = and i1 {k}, {}", self.val(a)));
-            }
             Op::Checked { fast, slow, helper, args } => {
                 let f: &Function = self.f;
                 let h = f.helper(helper);
@@ -1355,18 +1362,12 @@ impl<'m, 'f> FnWriter<'m, 'f> {
                 let cond = self.val(slow);
                 let (call, join) = (self.temp(), self.temp());
                 let (call, join) = (format!("h{}", &call[2..]), format!("j{}", &join[2..]));
-                // (a check of what the compiler knows alone is no check at run time: not counted)
-                let counted = !matches!(f.inst(slow).op, Op::Known(_));
-                if counted {
-                    self.count_check("@lifter_fast_checks");
-                }
+                self.count_check("@lifter_fast_checks");
                 let from = self.at.clone();
                 let unlikely = self.m.unlikely();
                 self.line(format!("br i1 {cond}, label %{call}, label %{join}, !prof {unlikely}"));
                 self.label(&call);
-                if counted {
-                    self.count_check("@lifter_slow_checks");
-                }
+                self.count_check("@lifter_slow_checks");
                 let values = args;
                 let args: Vec<String> = values.iter().map(|&a| self.typed(a)).collect();
                 // (a middle path: its test of the operands (the arguments but the last, FPCR) and the fast value, then
