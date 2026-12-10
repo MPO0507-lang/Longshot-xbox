@@ -1,10 +1,11 @@
-// The enemy structure, "flame.enemy/2" (game/mods/campaign-battles/docs/enemy.md): an enemy of the campaign, a copy of a game enemy (its
+// The enemy structure, "flame.enemy/3" (game/mods/campaign-battles/docs/enemy.md): an enemy of the campaign, a copy of a game enemy (its
 // behaviour) with stats of its own, or one of its own on a carrier (`"from": "own"`: a game enemy used only for its
 // life, its hit box and its damage events, its look hidden under the campaign's mesh). How it fights is data: its walk,
 // its moves (each a list of steps the battles submod's src/moves.ts runs in order), when each is taken, its sounds and
-// the sounds its clips and animations cue.
+// the sounds its clips and animations cue. Or (`takes`, version 3) one of the game's enemies changed in place, every one
+// of it in every map: only the stats the file states; a file that only names it changes nothing.
 
-import { GAME_NAME, ID, type At, type Json, type Localized, type Versions, list, localized, number, object, optional, path, readFile, text } from "../data/read.ts";
+import { At, GAME_NAME, ID, type Json, type Localized, type Versions, list, localized, number, object, optional, path, readFile, text } from "../data/read.ts";
 
 export type Stats = {
   /** Its life in quarter hearts. */
@@ -118,6 +119,43 @@ export type Enemy = {
  *  Stalfos's guard stance: the game's AI, its one-shot behaviours cut short by the walk, may not play its own again); a rig
  *  plays its own `walk` clip. */
 export type Walk = { readonly speed: number; readonly near: number; readonly state?: string; readonly stand?: string };
+
+/** One of the game's enemies taken (`takes`, version 3): every one of it, in every map, while the campaign is played.
+ *  Each stat present changes that part of it, a stat absent stays the game's; with `takes` alone nothing changes. */
+export type TakenEnemy = {
+  readonly id: string;
+  /** The game's enemy (`Enemy_Octorok`). */
+  readonly takes: string;
+  /** The stats the file states, each in place of the game's: its life (its actor's MaxLife, every one of it), its
+   *  hits on Link times `attack`, Link's hits on it times `guard`. */
+  readonly stats: Partial<Stats>;
+};
+
+/** An enemy file: one of the campaign's (`enemy`), or one of the game's taken (`taken`). */
+export type EnemyFile = { readonly enemy: Enemy } | { readonly taken: TakenEnemy };
+
+const GAME_ENEMY = /^Enemy_[A-Za-z0-9_]{1,56}$/;
+/** What a taken enemy may say (the rest is the game's own: its look, its moves, its name). */
+const TAKEN_FIELDS = ["format", "id", "takes", "stats"];
+
+function readTaken(o: { readonly [key: string]: Json }, at: At): TakenEnemy {
+  for (const k of Object.keys(o)) {
+    if (TAKEN_FIELDS.includes(k) || k.startsWith("x-")) continue;
+    if (k === "from" || k === "carrier") at.field(k).fail("a taken enemy is the game's own: one of its own (a copy), placed apart, is an enemy without takes");
+    at.field(k).fail("is not yet for one of the game's enemies taken (its look, moves, sounds and name stay the game's): only its stats");
+  }
+  const takes = text(o.takes, at.field("takes"), { pattern: GAME_ENEMY });
+  const s = o.stats === undefined ? {} : object(o.stats, at.field("stats"), ["life", "attack", "guard"]);
+  const sa = at.field("stats");
+  const life = optional(s, "life", sa, (x, a) => number(x, a, { min: 1, max: 4000, whole: true }));
+  const attack = optional(s, "attack", sa, (x, a) => number(x, a, { min: 0, max: 10 }));
+  const guard = optional(s, "guard", sa, (x, a) => number(x, a, { min: 0, max: 10 }));
+  return {
+    id: text(o.id, at.field("id"), { pattern: ID, max: 20 }),
+    takes,
+    stats: { ...(life !== undefined ? { life } : {}), ...(attack !== undefined ? { attack } : {}), ...(guard !== undefined ? { guard } : {}) },
+  };
+}
 
 const NAME = /^[a-z][a-z0-9-]{0,31}$/;
 /** The keys of a value that should be an object of free names (sounds, cues): none for one that is not, which `object`
@@ -413,10 +451,31 @@ function migrateV1(v: { readonly [key: string]: Json }): { readonly [key: string
   return { ...v, moves: out };
 }
 
-export const ENEMY: Versions<Enemy> = { structure: "enemy", current: 2, migrate: { 1: migrateV1 }, read: readEnemy };
+// (3: `takes`, one of the game's enemies changed in place; a version-2 file reads as it did)
+export const ENEMY: Versions<EnemyFile> = {
+  structure: "enemy",
+  current: 3,
+  migrate: { 1: migrateV1, 2: (v) => v },
+  read: (o, at) => ("takes" in o ? { taken: readTaken(o, at) } : { enemy: readEnemy(o, at) }),
+};
 
-export function readEnemyFile(file: string, value: Json): Enemy {
+/** Either kind of enemy file. */
+export function readEnemyEntry(file: string, value: Json): EnemyFile {
   return readFile(ENEMY, file, value);
+}
+
+/** An enemy of the campaign's (one that takes one of the game's is refused: `readTakenEnemyFile`). */
+export function readEnemyFile(file: string, value: Json): Enemy {
+  const r = readEnemyEntry(file, value);
+  if ("taken" in r) return new At(file).field("takes").fail("takes one of the game's enemies: not an enemy of the campaign's");
+  return r.enemy;
+}
+
+/** One of the game's enemies taken (`takes`). */
+export function readTakenEnemyFile(file: string, value: Json): TakenEnemy {
+  const r = readEnemyEntry(file, value);
+  if ("enemy" in r) return new At(file).field("takes").fail("wants the game's enemy it takes");
+  return r.taken;
 }
 
 /** Whether a name is the game's enemy (`Enemy_Octorok`) rather than one of the campaign's (`cinder-golem`). */
