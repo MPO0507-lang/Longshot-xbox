@@ -113,8 +113,8 @@ function* dialogsRead(known: Known, read: (file: string) => string, exists: (fil
       // actions have no ids; and the game walks it, telling no one where it is going)
       if (npc!.takes && t.when.at !== undefined) wants(ta.field("when").field("at"), MODS.npcs, `the action "${t.when.at}" of ${d.npc}'s day (its "day", which the NPCs mod gives the character)`);
       if (npc!.takes && t.when.going !== undefined) ta.field("when").field("going").fail(`${d.npc} is a character of the game's (its "takes"): the game walks it and does not say where it is going; "at" holds once it is there`);
-      // (the game's show plays a copy's ShowItemReplaceEventParam, which the NPCs mod gives its new characters only)
-      if (npc!.takes && t.when.shown !== undefined) ta.field("when").field("shown").fail(`${d.npc} is a character of the game's (its "takes"): an item shown to it is not yet answered (its own show is the game's)`);
+      // (the game's show plays the character's ShowItemReplaceEventParam: a new character's copies get theirs from the
+      // NPCs mod, a character of the game's taken from this dialog's own mod with its talk, in place of its own show)
       for (const k of ["at", "going"] as const) {
         const place = t.when[k];
         if (place !== undefined && !npc!.day.some((a) => a.id === place)) {
