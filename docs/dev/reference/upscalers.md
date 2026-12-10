@@ -143,11 +143,14 @@ game runs its own morphological anti-aliasing before the upscale (programs `26fe
 the tone map), so the input is already smoothed.
 
 EASU takes the packed formats the game's scene uses. With the RGBA16F scene (Native HDR with PsychoV35) a fixed share
-does not reach it, so `RX_VK_FIXED_SHARE_EASU` has no effect there: `upscale_stub` draws it with the typed RGBA16F
-fallback instead, the same one the 75% network and the full-size pass take, which decodes the perceptual input rather
+does not reach it, so `RX_VK_FIXED_SHARE_EASU` has no effect there: `upscale_stub` draws it with the same typed fallback,
+which decodes the perceptual input rather
 than blitting it into a linear output. Under that scene the game's own descriptors carry NVN's `RGBA16F` on both sides,
-not the packed `RGB9E5` input and `R11G11B10F` output a failed upscale otherwise shows; the fallback takes either pair,
-and the Vulkan images of both sides must be RGBA16F. When that typed path cannot draw (a pair with only one side
+not the packed `RGB9E5` input and `R11G11B10F` output a failed upscale otherwise shows. The gate accepts those packed
+descriptors too, but in practice only the game's RGBA16F input can draw: a sampled `RGB9E5F` view is `E5B9G9R9` (a
+format is forced only on storage views), which fails the typed path's RGBA16F view check, and the Vulkan images of both
+sides must be RGBA16F as well. A packed input therefore ends at the linear blit for a fixed share and the full-size
+pass, or returns false for the 75% network, as before. When that typed path cannot draw (a pair with only one side
 RGBA16F, a pipeline that was not made, a size or swizzle it does not take), a fixed share and the full-size pass keep
 the linear blit, as on main; the 75% network's is never blitted. The fallback samples the input bilinearly and adds no
 edge smoothing of its own (the 75% network's stand-in runs FXAA; a fixed share's does not).
