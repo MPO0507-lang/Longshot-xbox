@@ -30,7 +30,7 @@ Its exports, for other mods (`load("system/campaign-items")`, each an async call
 
 | | |
 |---|---|
-| `lieAs(map)` | which of the game's items lying in the maps stand for a tier, `{ "<the lying actor's file>": "<tier id>" }`: the tier's mesh is drawn over each. Told by whoever lays them: Flame of Hope's own entry (`src/main.tsx` at the campaign's root) tells its pickups that give a tier; each call replaces the map before it |
+| `lieAs(map)` | which of the game's items lying in the maps stand for a tier, `{ "<the lying actor's file>": "<tier id>" }`: the tier's mesh is drawn over each. Told by the mod that lays them, the pickups mod (`game/mods/campaign-pickups/src/main.ts`: the copies of the tiers drawn by a mesh); each call replaces the map before it, so one mod tells it |
 | `stageLook(item, { hidden?, effects?, over? })` | a scene's staging of an item's look (the scenes submod): hidden on Link while a scene has it elsewhere, its effects scaled (0.2 to 5), reached over `over` seconds. The caller gives it back (`{ hidden: false, effects: 1 }`): the items keep it as asked until then |
 | `fitMount(id, "drawn" \| "sheathed", mount \| null)` | fits an item's mount by eye while the game runs (a dev eval), until the game restarts; the values found go into the item's file |
 
