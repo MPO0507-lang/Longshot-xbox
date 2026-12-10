@@ -1,6 +1,7 @@
 // The quests system's runtime: which step of each quest is next, what it still needs, and talking to its NPC (the
 // step done when everything is there: what it needs taken, its flags set, its reward given, the progress kept).
 
+import { state } from "longshot/game";
 import * as log from "longshot/log";
 
 import type { Item } from "../items/item.ts";
@@ -9,6 +10,16 @@ import { addRupees, giveItem, holds, rupees, takeItem } from "../items/purse.ts"
 import { broughtFlag } from "./carriable.ts";
 import { progressFlag } from "./catalog.ts";
 import type { Quest, Step } from "./quest.ts";
+import { inMap } from "../maps/names.ts";
+
+/** The game's map Link is in now (`state().map`), or null out of play or where the state is not to be read. */
+function mapNow(): string | null {
+  try {
+    return state().map ?? null;
+  } catch {
+    return null;
+  }
+}
 
 
 /** How many of its steps are done. */
@@ -23,6 +34,9 @@ export type Spent = { readonly items: Map<string, number>; rupees: number };
 
 /** What the next step still needs, null when all is there. `spent`: what this pass has taken already. */
 export function stillNeeds(campaign: readonly Item[], q: Quest, step: Step, spent?: Spent): string | null {
+  // (a map reached: Link in it now, as the game names the map he is in; a campaign map by the game map the maps mod
+  // made of it)
+  if (step.needs.map !== undefined && !inMap(mapNow(), step.needs.map)) return `needs Link in ${step.needs.map}`;
   const flags = [...(stepsDone(q) === 0 ? q.requires : []), ...step.needs.flags].filter((f) => getFlag(f) === 0);
   if (flags.length) return `needs ${flags.join(", ")}`;
   const away = step.needs.brought.filter((c) => getFlag(broughtFlag(c)) === 0);
