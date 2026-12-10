@@ -1399,7 +1399,11 @@ fn a_moved_source_keeps_its_last_listing_while_the_new_address_fails() {
     // (not carried at all, as on a drive without hard links: the listing at its former URL is read)
     let place = crate::sources::Place::new(w.b.cache.path());
     let moved = place.read().unwrap().sources.remove(0);
-    std::fs::remove_file(place.dir_of(&moved).join("listing.json")).unwrap();
+    // (absent already where hard links aren't, which is the case this covers)
+    match std::fs::remove_file(place.dir_of(&moved).join("listing.json")) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => panic!("{e}"),
+        _ => (),
+    }
     let list = w.cli(Op::Sources(SourcesArgs::default()));
     assert_eq!((list[0]["url"].as_str(), list[0]["mods"].as_u64()), (Some(new), Some(1)), "{list}");
 }
