@@ -3944,6 +3944,7 @@ bool run_submit(const uint64_t* handles, int n, uint64_t value, uint64_t queue, 
         rec_open_values.push_back(value);
     }
     if (!burst_open) rb_span_close(), finish_recording(value);   // (a burst's: at its end)
+    else if (rec_cur) end_pass(rec_cur->cmd);   // (materialize open passes / deferred clears before releasing replay_mu so texture finalizers cannot race them)
     if (stop) return false;
     if (pushed.load() < value) pushed = value;
     st_submits++;

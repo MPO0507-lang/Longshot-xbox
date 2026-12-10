@@ -1,24 +1,32 @@
 """Coalesced VK_ATTACHMENT_LOAD_OP_CLEAR for full-rect color and depth/stencil clears (RX_VK_CLEAR_LOAD_OP).
 
 Compiles the real PendingClears, pending_targets_match, begin_pass, pending_clears, end_pass,
-clear_after_draws, draw_hazards, clear_color_target, clear_depth_stencil, and
-draw_pass_open straight out of gpu/vk/vk_draw.cpp and verifies:
+clear_after_draws, draw_hazards, clear_color_target, clear_depth_stencil,
+draw_pass_open and draw()'s loop over the depths it samples straight out of gpu/vk/vk_draw.cpp and verifies:
   1. Full-rect color + depth clear (both orders) -> 1 vkCmdBeginRendering with LOAD_OP_CLEAR, 0 vkCmdClearAttachments.
   2. Multi-MRT color(0) + color(1) + depth + stencil (including raw uint32 clear bits) -> 1 LOAD_OP_CLEAR pass.
   3. Separate depth-only then stencil-only clears -> both aspects & values merged, full-aspect discard enabled.
   4. Clear-only pass followed by end_pass -> flushed as LOAD_OP_CLEAR pass + vkCmdEndRendering with written/clears set;
      a D24S8 depth-only clear flushed that way clears depth, loads stencil and does not discard.
   5. Clear target A then target B -> flushes A first, defers B until draw or end_pass.
-  6. Clear color+depth then draw with different depth_layout (READ_ONLY) -> flushes clear-only pass first;
-     also draw_hazards flushes pending clear when a draw samples a cleared target; and a queued clear tells its
+  6. Clear color+depth then draw with different depth_layout (READ_ONLY) -> flushes clear-only pass first, while a
+     colour clear alone goes into the READ_ONLY draw's own pass (one pass, one layout change);
+     also draw_hazards flushes pending clear when a draw samples a cleared target it does not write, and keeps it
+     for a draw that writes the target it samples; and a queued clear tells its
      targets they are written at once (gpu_written set, a texture pack's override detached, before any pass begins),
-     so a draw that samples a fresh target right after its clear is seen by draw_hazards and the clear is flushed first.
+     so a draw that samples a fresh target right after its clear is seen by draw_hazards and the clear is flushed first;
+     and queued clears whose pass attaches a depth go out before draw() checks the layout of that depth it samples
+     (a depth clear always; colour clears alone unless they wait for the draw's own targets).
   7. Partial-rect clear and masked clear (mask != 0xF) -> fall back to vkCmdClearAttachments / masked draw
-     while coalescing any prior pending full-rect clear on the same targets; clear_after_draws closes pass first.
-  8. RX_VK_CLEAR_LOAD_OP=0 -> reverts to immediate LOAD_OP_LOAD + vkCmdClearAttachments behavior.
+     while coalescing any prior pending full-rect clear on the same targets; clear_after_draws closes pass first;
+     a colour clear clipped to nothing opens the pass and clears nothing, as with the switch off.
+  8. RX_VK_CLEAR_LOAD_OP=0 -> reverts to immediate LOAD_OP_LOAD + vkCmdClearAttachments behavior, colour first and
+     depth first (whose depth clear is the pass's load op, as before the switch, and is counted as one).
   9. Negative controls: broken mutations (dropping end_pass pending flush, end_pass dropping the depth clear or
-     forwarding the wrong aspect, clobbering ds_val on merge, ignoring depth_layout in pending_targets_match, dropping
-     draw_hazards pending flush, a queued clear not telling its targets) MUST compile and MUST fail the assertion named.
+     forwarding the wrong aspect, clobbering ds_val on merge, ignoring depth_layout in pending_targets_match or
+     comparing it for colour clears too, dropping draw_hazards pending flush or its `& ~writes`, draw() checking a
+     sampled depth's layout before the queued clear is out, flushing its own targets' colour clears for it or keeping
+     other targets' waiting, a clipped clear returning early, RX_VK_CLEAR_LOAD_OP=0's depth-first clear not counted, a queued clear not telling its targets) MUST compile and MUST fail the assertion named.
 
     python -I -B tests/test_clear_load_op.py [--cxx clang++] --headers <vulkan-headers>
 """
@@ -140,7 +148,9 @@ static CmdBound& bound() { return g_bound; }
 static bool cmd_fast_on() { return g_cmd_fast; }
 static bool clear_load_op_on() { return g_clear_load_op; }
 static Targets targets(NvnState&) { return g_targets; }
+static bool g_clip_empty = false;   // (the scissor clips the clear to nothing)
 static VkRect2D clear_rect(const NvnState& s, uint32_t w, uint32_t h) {
+    if (g_clip_empty) return {{0, 0}, {0, 0}};
     if (s.scissor.extent.width > 0 && s.scissor.extent.height > 0) return s.scissor;
     return {{0, 0}, {w, h}};
 }
@@ -282,6 +292,15 @@ void end_pass(VkCommandBuffer cmd);
 
 ''' + parts["draw_pass_open"] + "\n" + parts["pending_targets_match"] + "\n" + parts["begin_pass"] + "\n" + parts["pending_clears"] + "\n" + parts["clear_after_draws"] + "\n" + parts["draw_hazards"] + "\n" + parts["clear_color_target"] + "\n" + parts["clear_depth_stencil"] + "\n" + parts["end_pass"] + r'''
 
+static bool is_depth_texture(const Texture* t) {
+    return t && (t->aspect & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT));
+}
+// draw()'s own loop over the depths it samples, as it stands there: after draw_hazards, before the draw's begin_pass
+static void sampled_depth_layouts(VkCommandBuffer cmd, const Targets& at, bool depth_fb) {
+    Pass& ps = pass();
+    ''' + parts["sampled_depth_layouts"] + r'''
+}
+
 template <class T> static T H(uint64_t v) { return reinterpret_cast<T>(static_cast<uintptr_t>(v)); }
 
 static Targets make_mrt(Texture* c0, Texture* c1, Texture* d, uint32_t w, uint32_t h, uint64_t serial) {
@@ -326,6 +345,7 @@ int main() {
         d32.layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
         reset_log();
         NvnState s{};
+        const int64_t lo0 = st_load_op_clears;
         const float rgba[4] = {0.25f, 0.5f, 0.75f, 1.0f};
         clear_color_target(cmd, s, 0, rgba, 0xF);
         EXPECT(g_begins.empty() && g_clear_atts.empty() && draw_pass_open(),
@@ -346,6 +366,7 @@ int main() {
         EXPECT(g_pass.clears == 2 && (g_pass.written & ((1u << 0) | (1u << 8))) == ((1u << 0) | (1u << 8)),
                "1g: pass clears and written bits accounted");
         EXPECT(g_trans.size() == 1 && g_trans[0].discard, "1h: full-aspect D32 clear discards prior layout");
+        EXPECT(st_load_op_clears - lo0 == 2, "1i: both queued clears counted as load-op clears");
         end_pass(cmd);
     }
 
@@ -531,6 +552,48 @@ int main() {
         end_pass(cmd);
     }
 
+    // 6a (colour alone). A queued colour clear and a draw that only reads the depth (READ_ONLY), as draw() runs them:
+    // draw_hazards, the sampled depths' layouts, begin_pass. No depth clear waits, so the depth's layout is the draw's to
+    // choose: ONE pass, the colour cleared by its load op, the depth changed to READ_ONLY once (not to ATTACHMENT_OPTIMAL
+    // for a clear-only pass and back).
+    {
+        g_clear_load_op = true;
+        g_pass = Pass{};
+        g_targets = make_mrt(&c0, nullptr, &d32, 1280, 720, 17);
+        d32.layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;   // (written by the pass before)
+        reset_log();
+        NvnState s{};
+        const float rgba[4] = {0, 0, 0, 1};
+        clear_color_target(cmd, s, 0, rgba, 0xF);
+        g_gfx_sampled.clear();
+        g_gfx_depth_sampled = {&d32};
+        g_draw_color_writes = 0x1;
+        g_draw_depth_writes = false;
+        Program p{};
+        uint16_t samples = 0;
+        (void)draw_hazards(cmd, p, s, g_targets, samples);
+        Targets ro = g_targets;
+        ro.depth_layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+        sampled_depth_layouts(cmd, ro, false);
+        EXPECT(g_begins.empty() && g_pass.pending.active,
+               "6l: a colour clear alone waits through the sampled depth's layout change");
+        begin_pass(cmd, ro);
+        EXPECT((samples & (1u << 8)) && g_begins.size() == 1 && g_ends.empty() && g_clear_atts.empty() && !g_pass.pending.active,
+               "6m: colour clear alone + READ_ONLY depth draw is ONE pass");
+        if (g_begins.size() == 1) {
+            EXPECT(g_begins[0].color_load[0] == VK_ATTACHMENT_LOAD_OP_CLEAR &&
+                       g_begins[0].depth_load == VK_ATTACHMENT_LOAD_OP_LOAD &&
+                       g_begins[0].depth_layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
+                   "6n: that pass clears the colour by its load op and loads the depth READ_ONLY");
+        }
+        EXPECT(g_pass.clears == 1 && g_pass.written == 1u, "6o: the clear counted in the draw's pass");
+        EXPECT(g_trans.size() == 1 && g_trans[0].tex == &d32 && !g_trans[0].discard &&
+                   g_trans[0].to == VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
+               "6p: the depth changes layout once, to READ_ONLY");
+        end_pass(cmd);
+        g_gfx_depth_sampled.clear();
+    }
+
     // 6b. draw_hazards flushes pending clear when a subsequent draw samples a target just cleared in pending.
     {
         g_clear_load_op = true;
@@ -550,6 +613,34 @@ int main() {
         EXPECT((samples & 1u) == 1u && g_begins.size() == 1 && g_ends.size() == 1 && !g_pass.pending.active,
                "6d: draw_hazards flushed pending clear of sampled target c0 before draw pass");
         g_gfx_sampled.clear();
+    }
+
+    // 6b (self-sampling). The same clear, and a draw that samples c0 AND writes it: the hazard is the draw's own (left as
+    // it is, as in an open pass), so the clear stays for the draw's pass: one pass, cleared by its load op.
+    {
+        g_clear_load_op = true;
+        g_pass = Pass{};
+        g_targets = make_mrt(&c0, &c1, nullptr, 1280, 720, 18);
+        reset_log();
+        NvnState s{};
+        const float rgba[4] = {0.5f, 0.5f, 0.5f, 1.0f};
+        clear_color_target(cmd, s, 0, rgba, 0xF);
+        g_gfx_sampled = {&c0};
+        g_gfx_depth_sampled.clear();
+        g_draw_color_writes = 0x1; // writes c0, samples c0
+        g_draw_depth_writes = false;
+        Program p{};
+        uint16_t samples = 0;
+        const uint16_t writes = draw_hazards(cmd, p, s, g_targets, samples);
+        EXPECT((samples & 1u) && (writes & 1u) && g_begins.empty() && g_ends.empty() && g_pass.pending.active,
+               "6q: a draw that samples and writes the cleared target does not flush the clear early");
+        begin_pass(cmd, g_targets);
+        EXPECT(g_begins.size() == 1 && g_ends.empty() && g_clear_atts.empty() &&
+                   g_begins[0].color_load[0] == VK_ATTACHMENT_LOAD_OP_CLEAR,
+               "6r: the self-sampling draw's own pass clears the target by its load op");
+        end_pass(cmd);
+        g_gfx_sampled.clear();
+        g_draw_color_writes = 0x1;
     }
 
     // 6c. A queued clear tells its targets at once, as begin_pass did when a clear opened the pass: a fresh colour
@@ -606,6 +697,80 @@ int main() {
         EXPECT((samples & (1u << 8)) && g_begins.size() == 1 && g_ends.size() == 1 && !g_pass.pending.active,
                "6k: the draw sampling the fresh cleared depth flushed the clear before its own pass");
         g_gfx_sampled.clear();
+    }
+
+    // 6e. A queued depth clear and a draw to OTHER targets that samples that depth, already READ_ONLY from the frame
+    // before. The clear's pass leaves the depth in ATTACHMENT_OPTIMAL, so it must be out before draw() checks the layout:
+    // checked first, the depth looks right, nothing is changed, the draw's begin_pass then flushes the clear and the draw
+    // samples a depth in ATTACHMENT_OPTIMAL.
+    {
+        g_clear_load_op = true;
+        g_pass = Pass{};
+        const Targets atA = make_mrt(&c0, nullptr, &d32, 1280, 720, 19);
+        const Targets atB = make_mrt(&c_other, nullptr, nullptr, 640, 360, 20);
+        d32.layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+        reset_log();
+        NvnState s{};
+        g_targets = atA;
+        clear_depth_stencil(cmd, s, 1.0f, true, 0, 0);
+        EXPECT(g_begins.empty() && g_pass.pending.active, "6s: depth clear queued");
+        g_targets = atB;
+        g_gfx_sampled = {&d32};
+        g_gfx_depth_sampled = {&d32};
+        g_draw_color_writes = 0x1;
+        g_draw_depth_writes = false;
+        Program p{};
+        uint16_t samples = 0;
+        (void)draw_hazards(cmd, p, s, atB, samples);
+        sampled_depth_layouts(cmd, atB, false);
+        EXPECT(g_begins.size() == 1 && g_ends.size() == 1 && !g_pass.pending.active && g_trans.size() == 2,
+               "6t: the queued depth clear is flushed where the sampled depth's layout is checked");
+        if (g_begins.size() == 1 && g_trans.size() == 2) {
+            EXPECT(g_begins[0].depth_load == VK_ATTACHMENT_LOAD_OP_CLEAR &&
+                       g_trans[0].to == VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL && g_trans[0].discard &&
+                       g_trans[1].from == VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL &&
+                       g_trans[1].to == VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL && !g_trans[1].discard,
+                   "6u: cleared in ATTACHMENT_OPTIMAL first, changed to READ_ONLY after");
+        }
+        begin_pass(cmd, atB);
+        EXPECT(d32.layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL && g_begins.size() == 2,
+               "6v: the sampled depth is READ_ONLY when the sampling draw's pass begins");
+        end_pass(cmd);
+        g_gfx_sampled.clear();
+        g_gfx_depth_sampled.clear();
+    }
+
+    // 6f. Colour clears alone, waiting for targets {c0, d32}, and a draw to OTHER targets that samples d32. Their pass
+    // attaches d32 in ATTACHMENT_OPTIMAL, so they cannot wait as in 6a: left waiting, the draw's begin_pass flushes them
+    // after d32 was made READ_ONLY, and the draw samples it in ATTACHMENT_OPTIMAL.
+    {
+        g_clear_load_op = true;
+        g_pass = Pass{};
+        const Targets atA = make_mrt(&c0, nullptr, &d32, 1280, 720, 24);
+        const Targets atB = make_mrt(&c_other, nullptr, nullptr, 640, 360, 25);
+        d32.layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+        reset_log();
+        NvnState s{};
+        const float rgba[4] = {0, 0, 0, 1};
+        g_targets = atA;
+        clear_color_target(cmd, s, 0, rgba, 0xF);
+        g_targets = atB;
+        g_gfx_sampled = {&d32};
+        g_gfx_depth_sampled = {&d32};
+        g_draw_color_writes = 0x1;
+        g_draw_depth_writes = false;
+        Program p{};
+        uint16_t samples = 0;
+        (void)draw_hazards(cmd, p, s, atB, samples);
+        sampled_depth_layouts(cmd, atB, false);
+        EXPECT(g_begins.size() == 1 && g_ends.size() == 1 && !g_pass.pending.active,
+               "6w: colour clears waiting for other targets go out before their depth's layout is checked");
+        begin_pass(cmd, atB);
+        EXPECT(d32.layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL && g_begins.size() == 2,
+               "6x: the depth other targets' waiting colour clears attach is READ_ONLY when the sampling draw's pass begins");
+        end_pass(cmd);
+        g_gfx_sampled.clear();
+        g_gfx_depth_sampled.clear();
     }
 
     // 7a. Full-rect clear followed by partial-rect clear on SAME targets -> full-rect uses LOAD_OP_CLEAR, partial uses vkCmdClearAttachments in same pass.
@@ -670,6 +835,30 @@ int main() {
         end_pass(cmd);
     }
 
+    // 7d. A colour clear clipped to nothing, both ways the switch is: it opens the targets' pass (they are told they
+    // are written, a texture pack's override detached) and clears nothing, as before the switch. Not queued, not counted.
+    for (int on = 0; on < 2; on++) {
+        g_clear_load_op = on != 0;
+        g_pass = Pass{};
+        Texture fresh{0x9000, H<VkImage>(0x90), VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL, 1280, 720, 1, 1};
+        fresh.pack = true;
+        g_targets = make_mrt(&fresh, nullptr, nullptr, 1280, 720, 21 + on);
+        reset_log();
+        NvnState s{};
+        const int64_t n0 = st_clears, lo0 = st_load_op_clears;
+        const float r0[4] = {1, 1, 1, 1};
+        g_clip_empty = true;
+        clear_color_target(cmd, s, 0, r0, 0xF);
+        g_clip_empty = false;
+        EXPECT(g_begins.size() == 1 && g_ends.empty() && g_clear_atts.empty() && !g_pass.pending.active && g_pass.open &&
+                   fresh.gpu_written && !fresh.pack && fresh.rendered == 1,
+               "7h: a clear clipped to nothing opens its targets' pass and tells them, either way the switch is");
+        if (g_begins.size() == 1) EXPECT(g_begins[0].color_load[0] == VK_ATTACHMENT_LOAD_OP_LOAD, "7i: and clears nothing");
+        EXPECT(st_clears == n0 && st_load_op_clears == lo0 && g_pass.clears == 0 && g_pass.written == 0,
+               "7j: a clear clipped to nothing is not counted");
+        end_pass(cmd);
+    }
+
     // 8. RX_VK_CLEAR_LOAD_OP=0 -> reverts to exact old behavior (LOAD_OP_LOAD + vkCmdClearAttachments).
     {
         g_clear_load_op = false;
@@ -677,6 +866,7 @@ int main() {
         g_targets = make_mrt(&c0, nullptr, &d32, 1280, 720, 13);
         reset_log();
         NvnState s{};
+        const int64_t n0 = st_clears, lo0 = st_load_op_clears;
         const float r0[4] = {0.2f, 0.3f, 0.4f, 1.0f};
         clear_color_target(cmd, s, 0, r0, 0xF);
         clear_depth_stencil(cmd, s, 1.0f, true, 0, 0);
@@ -688,6 +878,36 @@ int main() {
                        g_begins[0].depth_load == VK_ATTACHMENT_LOAD_OP_LOAD,
                    "8b: RX_VK_CLEAR_LOAD_OP=0 uses LOAD_OP_LOAD for color and depth when color cleared first");
         }
+        EXPECT(st_clears - n0 == 2 && st_load_op_clears == lo0,
+               "8c: RX_VK_CLEAR_LOAD_OP=0, colour first: 2 clears, none by a load op");
+        end_pass(cmd);
+    }
+
+    // 8 (depth first). RX_VK_CLEAR_LOAD_OP=0 as before the switch: the depth clear opens the pass at once and is its
+    // load op (counted as one: it is no vkCmdClearAttachments), the colour clear after it a vkCmdClearAttachments.
+    {
+        g_clear_load_op = false;
+        g_pass = Pass{};
+        g_targets = make_mrt(&c0, nullptr, &d32, 1280, 720, 23);
+        reset_log();
+        NvnState s{};
+        const int64_t n0 = st_clears, lo0 = st_load_op_clears;
+        const float r0[4] = {0.2f, 0.3f, 0.4f, 1.0f};
+        clear_depth_stencil(cmd, s, 1.0f, true, 0, 0);
+        EXPECT(g_begins.size() == 1 && g_clear_atts.empty() && g_pass.open && !g_pass.pending.active,
+               "8d: RX_VK_CLEAR_LOAD_OP=0, depth first: the depth clear opens the pass at once, nothing queued");
+        clear_color_target(cmd, s, 0, r0, 0xF);
+        begin_pass(cmd, g_targets);
+        EXPECT(g_begins.size() == 1 && g_ends.empty() && g_clear_atts.size() == 1 && !g_pass.pending.active,
+               "8e: RX_VK_CLEAR_LOAD_OP=0, depth first: one pass, the colour by 1 vkCmdClearAttachments");
+        if (g_begins.size() == 1 && g_clear_atts.size() == 1) {
+            EXPECT(g_begins[0].depth_load == VK_ATTACHMENT_LOAD_OP_CLEAR && g_begins[0].ds_val.depth == 1.0f &&
+                       g_begins[0].color_load[0] == VK_ATTACHMENT_LOAD_OP_LOAD &&
+                       g_clear_atts[0].aspect == VK_IMAGE_ASPECT_COLOR_BIT,
+                   "8f: RX_VK_CLEAR_LOAD_OP=0, depth first: depth by the pass's load op, colour loaded then cleared");
+        }
+        EXPECT(st_clears - n0 == 2 && st_load_op_clears - lo0 == 1,
+               "8g: RX_VK_CLEAR_LOAD_OP=0, depth first: 2 clears, the depth's one by a load op");
         end_pass(cmd);
     }
 
@@ -696,7 +916,7 @@ int main() {
     EXPECT(st_passes > 0 && st_clears > 0 && st_load_op_clears > 0 && st_masked_clears == 1,
            "stats: passes, clears, load_op_clears, masked_clears counters updated");
     EXPECT(st_load_op_clears < st_clears,
-           "stats: load_op_clears excludes partial, masked, and RX_VK_CLEAR_LOAD_OP=0 clears");
+           "stats: load_op_clears excludes partial, masked and vkCmdClearAttachments clears");
     EXPECT(g_barriers > 0 && g_desc_disturbed >= 0, "stats: barriers and descriptor invalidation tracked");
 
     if (fails) return 1;
@@ -729,9 +949,10 @@ def check_wiring(draw_src: str) -> None:
     begin_rec = block(draw_src, "void draw_begin_recording(")
     if "clear_load_op_begin_recording();" not in begin_rec:
         raise SystemExit("FAIL: draw_begin_recording does not call clear_load_op_begin_recording()")
-    draw_fn = block(draw_src, "void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d)")
-    if "if (ps.pending.active && ps.pending.at.depth == t) end_pass(cmd);" not in draw_fn:
-        raise SystemExit("FAIL: draw() must flush pending clear targeting sampled depth before layout transition")
+    replay_src = (VK / "vk_replay.cpp").read_text(encoding="utf-8")
+    run_sub = block(replay_src, "bool run_submit(")
+    if "else if (rec_cur) end_pass(rec_cur->cmd);" not in run_sub:
+        raise SystemExit("FAIL: run_submit must flush pending clears via end_pass before releasing replay_mu during a burst")
 
 
 def main() -> None:
@@ -754,6 +975,9 @@ def main() -> None:
         "clear_color_target": block(draw_src, "void clear_color_target("),
         "clear_depth_stencil": block(draw_src, "void clear_depth_stencil("),
         "end_pass": block(draw_src, "void end_pass("),
+        # (draw()'s loop over the depths it samples: compiled as it stands, 6a and 6e run it)
+        "sampled_depth_layouts": block(block(draw_src, "void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d)"),
+                                       "for (Texture* t : gfx_depth_sampled()) {"),
     }
 
     with tempfile.TemporaryDirectory(prefix="clear-load-op-") as tmp_s:
@@ -801,9 +1025,59 @@ def main() -> None:
             (
                 "ignore_depth_layout",
                 "pending_targets_match",
-                "if (a.depth && a.depth_layout != b.depth_layout) return false;",
+                "if (p.ds_aspect && a.depth_layout != b.depth_layout) return false;",
                 "// broken: ignore depth_layout",
                 "6a: depth_layout mismatch flushes clear-only pass first",
+            ),
+            (
+                "depth_layout_for_colour_clears_too",
+                "pending_targets_match",
+                "if (p.ds_aspect && a.depth_layout != b.depth_layout) return false;",
+                "if (a.depth && a.depth_layout != b.depth_layout) return false;",
+                "6m: colour clear alone + READ_ONLY depth draw is ONE pass",
+            ),
+            (
+                "sampled_depth_flushes_colour_clears",
+                "sampled_depth_layouts",
+                "if (!ps.pending.ds_aspect && t == at.depth && pending_targets_match(ps.pending, at))",
+                "if (false)   // broken: the waiting colour clears always go out for the sampled depth",
+                "6l: a colour clear alone waits through the sampled depth's layout change",
+            ),
+            (
+                "sampled_depth_checked_before_clear",
+                "sampled_depth_layouts",
+                "            else\n                end_pass(cmd);",
+                "            else\n                (void)0;   // broken: the layout is checked with the depth clear still waiting",
+                "6v: the sampled depth is READ_ONLY when the sampling draw's pass begins",
+            ),
+            (
+                "sampled_depth_colour_clears_of_other_targets_wait",
+                "sampled_depth_layouts",
+                "if (!ps.pending.ds_aspect && t == at.depth && pending_targets_match(ps.pending, at))",
+                "if (!ps.pending.ds_aspect)   // broken: colour clears wait whatever targets the draw has",
+                "6x: the depth other targets' waiting colour clears attach is READ_ONLY when the sampling draw's pass begins",
+            ),
+            (
+                "self_sampling_flushes",
+                "draw_hazards",
+                "if (samples & pending_written & ~writes) end_pass(cmd);",
+                "if (samples & pending_written) end_pass(cmd);",
+                "6q: a draw that samples and writes the cleared target does not flush the clear early",
+            ),
+            (
+                "clipped_clear_returns_early",
+                "clear_color_target",
+                "    if (clear_load_op_on() && mask == 0xF && full_rect && rect.extent.width && rect.extent.height) {",
+                "    if (clear_load_op_on() && (!rect.extent.width || !rect.extent.height)) return;   // broken: on only\n"
+                "    if (clear_load_op_on() && mask == 0xF && full_rect) {",
+                "7h: a clear clipped to nothing opens its targets' pass and tells them",
+            ),
+            (
+                "off_depth_first_not_counted",
+                "clear_depth_stencil",
+                "        begin_pass(cmd, at, aspect, val);\n        st_load_op_clears++;",
+                "        begin_pass(cmd, at, aspect, val);\n        (void)0;",
+                "8g: RX_VK_CLEAR_LOAD_OP=0, depth first: 2 clears, the depth's one by a load op",
             ),
             (
                 "no_draw_hazards_pending_flush",

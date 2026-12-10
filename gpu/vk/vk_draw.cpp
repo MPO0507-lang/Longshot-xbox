@@ -7309,6 +7309,7 @@ void checkpoints_report() {
 namespace {
 
 // ---- the open render pass ----
+// (its Texture*s never outlive replay_mu: clears come from the replay's op loop alone, run_submit ends every pass/pending clear before releasing replay_mu even inside a burst, and textures are released only between replay_mu sections: texture_frame, texture_released)
 struct PendingClears {
     bool active = false;              // (the fields below are read only while it is set: pending_clears sets them afresh)
     Targets at{};                     // (whole: the flush opens the pass with it, begin_pass. Copied once a pending pass, not a clear)
@@ -7473,11 +7474,15 @@ VkImageLayout depth_attachment_layout(bool samples_depth, bool writes_depth, boo
     return VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
 }
 
-bool pending_targets_match(const Targets& a, const Targets& b) {
+/// Whether the clears waiting are for these targets. The depth's layout counts only while a depth or stencil clear waits
+/// (that one needs ATTACHMENT_OPTIMAL): colour clears alone go into the pass in whatever layout its first draw asks for,
+/// so a draw that only reads the depth takes them with no clear-only pass and no layout change there and back.
+bool pending_targets_match(const PendingClears& p, const Targets& b) {
+    const Targets& a = p.at;
     if (a.depth_view != b.depth_view || a.n != b.n || a.width != b.width || a.height != b.height ||
         a.samples != b.samples)
         return false;
-    if (a.depth && a.depth_layout != b.depth_layout) return false;
+    if (p.ds_aspect && a.depth_layout != b.depth_layout) return false;
     for (int i = 0; i < a.n; i++)
         if (a.color_view[i] != b.color_view[i]) return false;
     return true;
@@ -7497,7 +7502,7 @@ void begin_pass(VkCommandBuffer cmd, const Targets& at, VkImageAspectFlags depth
     }
     if (same) return;
     int consumed_clears = 0;
-    if (ps.pending.active && !depth_clear_aspect && !color_clear_mask && pending_targets_match(ps.pending.at, at)) {
+    if (ps.pending.active && !depth_clear_aspect && !color_clear_mask && pending_targets_match(ps.pending, at)) {
         ps.pending.active = false;   // (read in place, no copy: nothing writes it again before this pass has begun)
         color_clear_mask = ps.pending.color_mask;
         color_clear_val = ps.pending.color_val;
@@ -7588,7 +7593,7 @@ void begin_pass(VkCommandBuffer cmd, const Targets& at, VkImageAspectFlags depth
 PendingClears& pending_clears(VkCommandBuffer cmd, const Targets& at) {
     Pass& ps = pass();
     if (ps.open) end_pass(cmd);
-    if (ps.pending.active && !pending_targets_match(ps.pending.at, at)) end_pass(cmd);
+    if (ps.pending.active && !pending_targets_match(ps.pending, at)) end_pass(cmd);
     if (!ps.pending.active) {
         ps.pending.active = true;
         ps.pending.at = at;
@@ -7597,9 +7602,8 @@ PendingClears& pending_clears(VkCommandBuffer cmd, const Targets& at) {
             texture_written(at.color[i], "a waiting clear's colour target");
             texture_rendered(at.color[i]);
         }
-        if (at.depth) {
-            if (at.depth_layout != VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL)
-                texture_written(at.depth, "a waiting clear's depth target");
+        if (at.depth) {   // (never read-only here: targets() and clear_depth_stencil both give ATTACHMENT_OPTIMAL)
+            texture_written(at.depth, "a waiting clear's depth target");
             texture_rendered(at.depth);
         }
     }
@@ -8380,6 +8384,8 @@ int format_kind(VkFormat f) {   // 0 float, 1 unsigned integer, 2 signed integer
     }
 }
 
+// (st_load_op_clears: the clears a pass's load op made, with no vkCmdClearAttachments. With RX_VK_CLEAR_LOAD_OP=0 those are
+// the depth clears that open a pass, as before the switch; with it on, every full-rect clear not in its targets' open pass)
 int64_t st_clears, st_masked_clears, st_load_op_clears;
 bool clear_load_op_on();
 
@@ -8471,7 +8477,7 @@ uint16_t draw_hazards(VkCommandBuffer cmd, const Program& p, const NvnState& s, 
                  (unsigned long long)p.key, (unsigned)feedback, at.width, at.height);
     }
     if (!ps.open) {
-        if (ps.pending.active && samples && pending_targets_match(ps.pending.at, at)) {
+        if (ps.pending.active && samples && pending_targets_match(ps.pending, at)) {
             const uint16_t pending_written =
                 (uint16_t)(ps.pending.color_mask | (ps.pending.ds_aspect ? (1u << 8) : 0));
             if (samples & pending_written & ~writes) end_pass(cmd);
@@ -8514,21 +8520,19 @@ void clear_color_target(VkCommandBuffer cmd, NvnState& s, int index, const float
     const VkRect2D rect = clear_rect(s, lw, lh);
     const bool full_rect = rect.offset.x == 0 && rect.offset.y == 0 &&
                            rect.extent.width == lw && rect.extent.height == lh;
-    if (clear_load_op_on()) {
-        if (!rect.extent.width || !rect.extent.height) return;
-        if (mask == 0xF && full_rect) {
-            Pass& ps = pass();
-            bool same_open = ps.open && ps.depth == at.depth_view && (!at.depth || ps.depth_layout == at.depth_layout) &&
-                             ps.n == at.n && ps.width == at.width && ps.height == at.height;
-            for (int i = 0; i < at.n && same_open; i++) same_open = ps.color[i] == at.color_view[i];
-            if (!same_open) {
-                PendingClears& pend = pending_clears(cmd, at);
-                pend.color_mask |= (uint8_t)(1u << index);
-                std::memcpy(&pend.color_val[index], rgba, 16);
-                pend.count++;
-                st_clears++, st_load_op_clears++;
-                return;
-            }
+    // (a clear clipped to nothing is not queued: it opens the pass and clears nothing, as it always did)
+    if (clear_load_op_on() && mask == 0xF && full_rect && rect.extent.width && rect.extent.height) {
+        Pass& ps = pass();
+        bool same_open = ps.open && ps.depth == at.depth_view && (!at.depth || ps.depth_layout == at.depth_layout) &&
+                         ps.n == at.n && ps.width == at.width && ps.height == at.height;
+        for (int i = 0; i < at.n && same_open; i++) same_open = ps.color[i] == at.color_view[i];
+        if (!same_open) {
+            PendingClears& pend = pending_clears(cmd, at);
+            pend.color_mask |= (uint8_t)(1u << index);
+            std::memcpy(&pend.color_val[index], rgba, 16);
+            pend.count++;
+            st_clears++, st_load_op_clears++;
+            return;
         }
     }
     begin_pass(cmd, at);
@@ -8586,7 +8590,7 @@ void clear_depth_stencil(VkCommandBuffer cmd, NvnState& s, float depth, bool dep
                            rect.extent.width == at.width && rect.extent.height == at.height;
     if (!same_open && full_rect) {
         if (clear_load_op_on()) {
-            PendingClears& pend = pending_clears(cmd, at);   // (at.depth_layout is ATTACHMENT_OPTIMAL: the match compares it)
+            PendingClears& pend = pending_clears(cmd, at);   // (at.depth_layout is ATTACHMENT_OPTIMAL: the match compares it from now on)
             pend.ds_aspect |= aspect;
             if (aspect & VK_IMAGE_ASPECT_DEPTH_BIT) pend.ds_val.depth = val.depth;
             if (aspect & VK_IMAGE_ASPECT_STENCIL_BIT) pend.ds_val.stencil = val.stencil;
@@ -8595,7 +8599,7 @@ void clear_depth_stencil(VkCommandBuffer cmd, NvnState& s, float depth, bool dep
             return;
         }
         begin_pass(cmd, at, aspect, val);
-        st_load_op_clears++;
+        st_load_op_clears++;   // (RX_VK_CLEAR_LOAD_OP=0: this pass's load op clears it, as on main: counted for what it is)
     } else {
         begin_pass(cmd, at);
         VkClearAttachment ca{};
@@ -8641,7 +8645,13 @@ void cmd_fast_begin_recording() {
 }
 thread_local bool g_clear_load_op = true;
 void clear_load_op_begin_recording() {
-    static const int env = env_on_or("RX_VK_CLEAR_LOAD_OP", 1) ? 1 : 0;
+    static const int env = [] {
+        const int on = env_on_or("RX_VK_CLEAR_LOAD_OP", 1) ? 1 : 0;
+        logf("vk: RX_VK_CLEAR_LOAD_OP=%d: %s (HOS_AB may flip it by recording)", on,
+             on ? "full-rect clears wait for their pass and go out as its LOAD_OP_CLEAR"
+                : "clears go out at once, as before (vkCmdClearAttachments; a depth clear that opens a pass, by its load op)");
+        return on;
+    }();
     // (HOS_AB=RX_VK_CLEAR_LOAD_OP=<v>: each recording runs one way whole; end_pass flushes pending clears before recording end)
     const int v = host && host->ab_value ? host->ab_value("RX_VK_CLEAR_LOAD_OP", env) : env;
     g_clear_load_op = v != 0;
@@ -12535,7 +12545,15 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         if (!is_depth_texture(t)) continue;
         const VkImageLayout want = (depth_fb && t == at.depth) ? VK_IMAGE_LAYOUT_GENERAL
                                                                : VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
-        if (ps.pending.active && ps.pending.at.depth == t) end_pass(cmd);
+        if (ps.pending.active && ps.pending.at.depth == t) {
+            // (the clears waiting go out first: their pass attaches t in ATTACHMENT_OPTIMAL and leaves it so, a depth clear
+            // or not, which the check below must see. But colour clears alone, waiting for this draw's own targets, go
+            // into its pass, which attaches t as `want`: no pass is open, so t changes layout here and they wait on)
+            if (!ps.pending.ds_aspect && t == at.depth && pending_targets_match(ps.pending, at))
+                texture_transition_layout(cmd, t, want);
+            else
+                end_pass(cmd);
+        }
         if (t->layout != want) end_pass(cmd);
         texture_transition_layout(cmd, t, want);
     }
