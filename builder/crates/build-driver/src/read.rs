@@ -349,6 +349,36 @@ mod tests {
         std::fs::remove_dir_all(&d).unwrap();
     }
 
+    /// A dump on another file system than the game folder, where no hard link can be made: its romfs is not copied
+    /// into the game folder (26 GB, issue 3695), the game is told where to read it instead. Needs a second file system
+    /// to refuse the link: /dev/shm, where it is not the one the scratch folder is on.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_dump_that_can_t_be_linked_is_read_where_it_is_not_copied() {
+        use std::os::unix::fs::MetadataExt;
+        let d = crate::scratch("romfs-no-link");
+        let shm = Path::new("/dev/shm");
+        if shm.metadata().map_or(true, |m| m.dev() == d.metadata().unwrap().dev()) {
+            eprintln!("not tried: /dev/shm is not a second file system here");
+            return;
+        }
+        let far = shm.join(format!("build-driver-romfs-no-link-{}", std::process::id()));
+        let (dump, out, staging) = (far.join("dump/romfs"), d.join("out"), d.join("staging"));
+        stand_in_dump(&dump);
+        std::fs::create_dir_all(&staging).unwrap();
+        let game = GameSource::Folder { romfs: dump.clone(), exefs: far.join("dump/exefs") };
+        let r = Reporter::to(Format::Json, Box::new(std::io::sink()));
+        let placed = ReadStage.romfs(&game, &out, &staging, &r);
+        let copied = out.join("romfs/Pack/ZsDic.pack.zs").exists();
+        let named = std::fs::read_to_string(staging.join("longshot_romfs.dir"));
+        std::fs::remove_dir_all(&far).unwrap();
+        placed.unwrap();
+        assert!(!copied, "the romfs was copied into the game folder");
+        assert!(!out.join("romfs").exists(), "no part of a romfs folder is left to be read before the dump's");
+        assert_eq!(Path::new(&named.unwrap()), dump);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
     #[test]
     fn a_profiles_accepted_manifest_mods_are_its_exefs_mods_in_its_order() {
         let d = crate::scratch("manifest-mods");
