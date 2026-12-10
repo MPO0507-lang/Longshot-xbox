@@ -1,6 +1,7 @@
-// The NPC structure, "flame.npc/2" (game/mods/campaign-npcs/docs/npc.md): a character of the campaign, its look (a game character it is
+// The NPC structure, "flame.npc/3" (game/mods/campaign-npcs/docs/npc.md): a character of the campaign, its look (a game character it is
 // a copy of), its name, its day across the maps (where it is from each hour, standing or walking), and what talking to
-// it does. Shared code of the NPCs submod: the campaign's dialogs, quests and scenes read the NPCs with it.
+// it does; or a character the game placed, taken where it stands (`takes`): what its file states is changed, the rest
+// stays the game's. Shared code of the NPCs submod: the campaign's dialogs, quests and scenes read the NPCs with it.
 
 import {
   GAME_NAME,
@@ -62,7 +63,15 @@ export type Action = {
   | { readonly walk: readonly Point[]; readonly closed: boolean }
   /** In a campaign map: a path drawn in the map, by name, walked round (closed) or there and back. */
   | { readonly path: string }
+  /** A taken character whose file gives no day: the game's own day, which this reader does not know (one action,
+   *  at every hour, in its map: so every reader of a day finds it there). */
+  | { readonly own: true }
 );
+
+/** A character the game placed, taken where it stands: its actor (`Npc_Hylia_012_Child`), the game map it is placed
+ *  in (`KakarikoVillage`; the NPC's `age` picks the map's file) and its placement there (16 hex digits, as
+ *  `read.placements` and `mod catalog --maps` give it). */
+export type Takes = { readonly actor: string; readonly map: string; readonly placement: string };
 
 /** A path drawn in a map: its name (map.ts `WalkPath`). */
 const PATH_NAME = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
@@ -103,9 +112,16 @@ export type Talk = { readonly shop?: string; readonly minigame?: string };
 
 export type Npc = {
   readonly id: string;
+  /** Its name. A taken character's is the game's own unless its file gives one (`renamed`); left out, its actor's. */
   readonly name: Localized;
-  /** The game's character it is a copy of (`Npc_Hylia_035_Child`): its model, animations and behaviour. */
+  /** The game's character it is a copy of (`Npc_Hylia_035_Child`): its model, animations and behaviour. A taken
+   *  character's own actor. */
   readonly look: string;
+  /** A character the game placed, taken where it stands (no copy is made): only what its file states is changed (its
+   *  name, its day, its talk by a dialog); the rest of it stays the game's. */
+  readonly takes?: Takes;
+  /** A taken character whose file gives it a name: the game's own label of its name is replaced. */
+  readonly renamed?: true;
   /** Which version of the maps it lives in. */
   readonly age: "child" | "adult";
   /** Its day, in the order of the hours: each action holds until the next one's hour, the last through the night. */
@@ -152,7 +168,25 @@ function readPoint(v: Json, at: At): Point {
   return [x, y, z];
 }
 
-function readAction(v: Json, at: At, one: boolean): Action {
+/** What a taken character's action may not have: the game walks it by its own schedule, in its own map, in every
+ *  state of the story. */
+const NOT_TAKEN: { readonly [key: string]: string } = {
+  pose: "is a campaign map's (the game walks a taken character: its animation is \"animation\")",
+  rate: "is a pose's, a campaign map's",
+  expression: "is a campaign map's (held by the NPCs mod where it spawns a copy: a taken character is the game's)",
+  path: "is a campaign map's drawn path (a taken character walks \"walk\": its points)",
+  by: "is a campaign map's drawn path (the game finds a taken character's way)",
+  out: "is a campaign map's (a taken character stays in its map)",
+  while: "is not yet for a taken character (the game's schedule takes no flag of the campaign's): give its whole day",
+};
+
+function readAction(v: Json, at: At, one: boolean, takes?: Takes): Action {
+  if (takes && v !== null && typeof v === "object" && !Array.isArray(v)) {
+    for (const k of Object.keys(NOT_TAKEN)) if ((v as { readonly [key: string]: Json })[k] !== undefined) at.field(k).fail(NOT_TAKEN[k]);
+    const m = (v as { readonly [key: string]: Json }).map;
+    if (m !== undefined && m !== takes.map) at.field("map").fail(`is "${takes.map}", the map it is taken in (its "takes"), or left out: a taken character stays in its map`);
+    v = { ...(v as { readonly [key: string]: Json }), map: takes.map };
+  }
   const o = object(v, at, ["id", "at", "map", "gait", "go", "face", "animation", "pose", "rate", "expression", "sound", "walk", "closed", "path", "by", "while", "out"]);
   const id = optional(o, "id", at, (x, a) => text(x, a, { pattern: ID, max: 32 }));
   const cond = optional(o, "while", at, (x, a) => text(x, a, { pattern: /^!?[A-Za-z][A-Za-z0-9_.-]{0,63}$/ }));
@@ -246,8 +280,66 @@ function readTalk(v: Json, at: At): Talk {
   return { ...(shop !== undefined ? { shop } : {}), ...(minigame !== undefined ? { minigame } : {}) };
 }
 
+const PLACEMENT = /^(0x)?[0-9a-fA-F]{16}$/;
+
+function readTakes(v: Json, at: At): Takes {
+  const t = object(v, at, ["actor", "map", "placement"]);
+  const map = text(t.map, at.field("map"), { pattern: MAP });
+  if (campaignMap(map)) at.field("map").fail(`"${map}" is a map of the campaign's: a character is taken where the game placed it, in a map of the game's (KakarikoVillage)`);
+  const placement = text(t.placement ?? at.field("placement").fail("wants its placement's id (16 hex digits: the NPCs' debug page's \"Take this one\", or mod catalog --maps, gives it)"), at.field("placement"), { pattern: PLACEMENT });
+  return { actor: text(t.actor, at.field("actor"), { pattern: GAME_NAME }), map, placement: placement.replace(/^0x/, "").toLowerCase() };
+}
+
+/** A character the game placed, taken where it stands. A field present changes that part of it, a field absent leaves
+ *  it the game's: with `takes` alone nothing of it changes (the file names it: a quest's step, a scene's shot). */
+function readTaken(o: { readonly [key: string]: Json }, at: At): Npc {
+  for (const [k, why] of [
+    ["look", "a taken character has its own body (its actor's): no look"],
+    ["moves", "the game walks a taken character by its own schedule: no moves"],
+    ["unseen", "a taken character is the game's, seen as the game shows it"],
+  ] as const) {
+    if (o[k] !== undefined) at.field(k).fail(why);
+  }
+  object(o, at, ["format", "id", "takes", "name", "age", "day", "talk", "voice", "reacts"]);
+  const age = text(o.age, at.field("age"));
+  if (age !== "child" && age !== "adult") return at.field("age").fail('wants "child" or "adult": which of its map\'s two files it is placed in');
+  const takes = readTakes(o.takes, at.field("takes"));
+  const all = o.day === undefined ? [] : list(o.day, at.field("day"), { min: 1, max: 10 });
+  all.forEach((x, i) => {
+    if (x !== null && typeof x === "object" && !Array.isArray(x) && "hide" in x) at.field("day").index(i).fail("hides in a seek: not a taken character (the seek's spots are held by a flag, which the game's schedule does not take)");
+  });
+  const day: Action[] = all.length ? all.map((x, i) => readAction(x, at.field("day").index(i), all.length === 1, takes)) : [{ at: 0, map: takes.map, gait: "walk", own: true }];
+  for (let i = 1; i < day.length; i++) {
+    if (day[i].at <= day[i - 1].at) at.field("day").index(i).field("at").fail("comes before the action above it: the day is in the order of the hours");
+  }
+  day.forEach((a, i) => {
+    if (a.id !== undefined && day.findIndex((b) => b.id === a.id) < i) at.field("day").index(i).field("id").fail(`"${a.id}" names an action above already`);
+  });
+  // (what the game's schedule of one character holds: one path, 9 places, 10 actions)
+  if (day.filter((a) => "walk" in a).length > 1) at.field("day").fail(`walks two paths in ${takes.map}: one a map`);
+  if (day.filter((a) => "go" in a).length > 9) at.field("day").fail(`goes to more than 9 places in ${takes.map}`);
+  const talk = optional(o, "talk", at, readTalk);
+  const voice = optional(o, "voice", at, (x, a) => path(x, a, SOUND));
+  const reacts = optional(o, "reacts", at, (x, a) => list(x, a, { min: 1, max: 8 }).map((r, i) => readReaction(r, a.index(i))));
+  const name = optional(o, "name", at, (x, a) => localized(x, a));
+  return {
+    id: text(o.id, at.field("id"), { pattern: ID, max: 20 }),
+    name: name ?? takes.actor,
+    look: takes.actor,
+    takes,
+    ...(name !== undefined ? { renamed: true as const } : {}),
+    age,
+    day,
+    ...(talk !== undefined ? { talk } : {}),
+    ...(voice !== undefined ? { voice } : {}),
+    ...(reacts !== undefined ? { reacts } : {}),
+  };
+}
+
 function readNpc(o: { readonly [key: string]: Json }, at: At): Npc {
+  if (o.takes !== undefined) return readTaken(o, at);
   object(o, at, ["format", "id", "name", "look", "age", "day", "talk", "voice", "unseen", "reacts", "moves"]);
+  if (o.look === undefined) at.fail('wants one of "look" (a new character: the game\'s character it is a copy of) and "takes" (a character the game placed, taken where it stands)');
   const age = text(o.age, at.field("age"));
   if (age !== "child" && age !== "adult") return at.field("age").fail('wants "child" or "adult"');
   const all = list(o.day, at.field("day"), { min: 1, max: 16 });
@@ -315,7 +407,11 @@ function fromV1(o: { readonly [key: string]: Json }): { readonly [key: string]: 
   return Object.keys(rest).length ? { ...others, talk: rest } : others;
 }
 
-export const NPC: Versions<Npc> = { structure: "npc", current: 2, migrate: { 1: fromV1 }, read: readNpc };
+/** Version 3 adds `takes`: a version-2 file is a `look` NPC, read as it is. */
+export const NPC: Versions<Npc> = { structure: "npc", current: 3, migrate: { 1: fromV1, 2: (o) => o }, read: readNpc };
+
+/** Whether a taken character's file gives it a day: without one its day is the game's own (`own`). */
+export const ownDay = (npc: Npc): boolean => npc.day.some((a) => "own" in a);
 
 export function readNpcFile(file: string, value: Json): Npc {
   return readFile(NPC, file, value);
