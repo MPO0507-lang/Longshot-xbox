@@ -111,5 +111,6 @@ plans as the campaigns library's campaign flags.
 system has them, through the client and through the exports (`test/client.test.ts`, with `test/user`, a small mod
 beside it): set and read back, said to the others, kept by a save, dropped by going back to it, another slot's, the
 title screen, a name the store refuses, the flags mod stopped. With no flags mod at all (a system that runs and keeps
-nothing): the campaign's `test/lib.test.ts`, with the same `test/user`. The campaign's own tests run it beside the
+nothing): the HUD mod's `test/siblings.test.ts`, with the same `test/user` (the flags mod cannot be absent from its
+own tests). This mod's `test/siblings.test.ts` tests the siblings' helper every system asks, and a system with no HUD. The campaign's own tests run it beside the
 campaign (`test/flags.ts`: `withFlags`).
