@@ -91,6 +91,7 @@ fn the_vectors() {
             pouch_actor_info: table("PouchActorInfo"),
             game_data_list: game.get("flags").and_then(Json::as_str),
             pouch_table: None,
+            event_setting: None,
             files: Some(&models),
         };
         let want_error = case.get("outputsError").and_then(Json::as_str);
