@@ -2741,6 +2741,23 @@ impl Drop for BuildsOwn {
     }
 }
 
+/// A plain mod (`local/t`) that depends on the system mods `deps`, with its one test file.
+fn a_mod_over_system_mods(name: &str, extra: &str, deps: &[&str], main: &str, tests: &str) -> Scratch {
+    let s = Scratch::new(name);
+    let deps: Vec<String> = deps.iter().map(|d| format!("\"system/{d}\"")).collect();
+    s.write(
+        "mod.toml",
+        crate::testing::toml_of(&format!(
+            r#"{{ "id": "local/t", "name": "T", "version": "0.1.0", "api": "0.1", "runtime": "js", "entry": "src/main.js",
+  "permissions": [], "dependencies": [{}]{extra} }}"#,
+            deps.join(", ")
+        )),
+    );
+    s.write("src/main.js", main);
+    s.write("test/t.test.js", tests);
+    s
+}
+
 fn all_pass(r: &Run, count: usize) {
     for t in &r.tests {
         assert_eq!(t.status, Status::Passed, "{}: {}", t.name, t.message);
@@ -2780,4 +2797,31 @@ fn a_tested_system_mod_is_not_run_beside_itself() {
     ]);
     let r = run(own.dir(0), None, false, &mut |_| {}).expect("a run");
     all_pass(&r, 1);
+}
+
+/// A stand-in the game refuses (its manifest: a permission that is none) takes no system mod's place: the build's own
+/// still runs beside the tested mod, and answers it.
+#[test]
+fn a_stand_in_refused_leaves_the_system_mod_it_named_in_place() {
+    let _own = BuildsOwn::new(&[(
+        "zz-kept",
+        r#""entry": "src/main.js", "permissions": [], "exports": ["ready"]"#,
+        &[("src/main.js", "import log from \"longshot/log\";\nlog.info(\"kept started\");\nexport const ready = () => \"the build's own\";")],
+    )]);
+    let s = a_mod_over_system_mods(
+        "stand-in-refused",
+        "",
+        &["zz-kept"],
+        "import log from \"longshot/log\";\nimport { load } from \"longshot/mods\";\n\
+         log.info(`answered by ${await (await load(\"system/zz-kept\")).ready()}`);",
+        r#"export default {
+  "a refused stand-in": async (game, assert) => {
+    assert.throws(() => game.fakeMod("system/zz-kept", { permissions: ["no.such"] }), /its manifest: permissions/);
+    for (let i = 0; i < 20 && game.logs.length === 0; i++) await game.frames(1);
+    assert.deepEqual(game.systemMod("zz-kept").logs.map((l) => l.text), ["kept started"]);
+    assert.deepEqual(game.logs.map((l) => l.text), ["answered by the build's own"]);
+  },
+};"#,
+    );
+    all_pass(&run_dir(&s, None), 1);
 }
