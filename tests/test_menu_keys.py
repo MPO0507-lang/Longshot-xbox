@@ -40,6 +40,7 @@ FIXTURE = r'''#include "gpu/vk/vk_ui_keys.h"
 #endif
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); std::exit(1); } } while (0)
 using namespace mkwvk::ui_keys;
+namespace ui_keys = mkwvk::ui_keys;
 static void expect(int a, int b, int confirm, int back, int line) {
     int c = -9, k = -9;
     confirm_back(a, b, &c, &k);
@@ -87,6 +88,31 @@ int main(int argc, char** argv) {
         }
         CHECK(overrides == 1);
     }
+    {   // (component wiring: focused pop-out input and the still-visible Insert footer)
+        constexpr int HOS_BIND_MENU_PAD = 1, HOS_BIND_PAD = 2, HOS_SW_A = 0, HOS_SW_B = 1;
+        constexpr uint32_t MKW_UI_OUT_FOCUS = 1;
+        static const struct Host {
+            int (*binding)(int, int, int);
+            int (*prompt_face)();
+        } input_host{
+            [](int kind, int button, int) -> int {
+                if (kind == HOS_BIND_MENU_PAD)
+                    return (3 << 13) | (1 << 12) | (kSouth << 8) | (kWest << 4) | kNorth;
+                return button == HOS_SW_A ? kEast : kSouth;
+            },
+            [] { return 2; }
+        }, *host = &input_host;
+        const bool modal = true, hosting = true;
+        const uint32_t last = 0;
+        const auto* pop_focus = host;
+        struct Input { uint32_t glyphs = 0; } in;
+        const auto glyphs = [](int face) { return face == 2 ? 2u : 0u; };
+        RENDERER_FACE_ROUTE
+        RENDERER_FACE_GLYPHS
+        CHECK(confirm == kEast && back == kSouth && !custom);  // pop-out follows the game's A and B
+        const uint32_t insert_glyphs = 2u | ((kWest + 1u) << 8) | ((kNorth + 1u) << 12) | ((kSouth + 1u) << 16);
+        CHECK(in.glyphs == insert_glyphs);  // Insert still shows Square, Triangle and Cross
+    }
     {   // (a held key repeats: after 0.35 s, 12 a second, 30 a second once held 1.5 s)
         HeldRepeats r;
         const int64_t ms = 1000000;
@@ -113,13 +139,17 @@ def main():
     store = (ROOT / "game/crates/longshot-game/src/options_store.rs").read_text(encoding="utf-8")
     if 'if version < 5 && matches!(values.get("menu_shortcut"), Some(Saved::Int(0))) {' not in store:
         raise SystemExit("FAIL: options_store.rs: the game does not move an older file's Insert or F1 to Insert, F1 or Esc")
+    ui = (ROOT / "gpu/vk/vk_ui.cpp").read_text(encoding="utf-8")
+    route = ui.split("    const bool hosting = hosted_asked && ui_hosted();\n", 1)[1].split("    if (dev.offscreen)", 1)[0]
+    glyph_start = ui.index("    in.glyphs = glyphs(")
+    glyphs = ui[glyph_start:ui.index("    in.keys = keys.data()", glyph_start)]
+    fixture = FIXTURE.replace("        RENDERER_FACE_ROUTE", route).replace("        RENDERER_FACE_GLYPHS", glyphs)
     with tempfile.TemporaryDirectory(prefix="menu-keys-") as tmp:
         cpp, exe = Path(tmp) / "fixture.cpp", Path(tmp) / "fixture"
-        cpp.write_text(FIXTURE, encoding="utf-8")
+        cpp.write_text(fixture, encoding="utf-8")
         subprocess.run([a.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-I" + str(ROOT), str(cpp), "-o", str(exe)],
                        check=True)
         subprocess.run([str(exe)], check=True)
-    ui = (ROOT / "gpu/vk/vk_ui.cpp").read_text(encoding="utf-8")
     if not re.search(r"take_keys\(in, keys\);\s*repeat_keys\(in, keys, front, now\);", ui):
         raise SystemExit("FAIL: vk_ui.cpp: the hosted page's held keys do not repeat")
     win = (ROOT / "host/display.c").read_text(encoding="utf-8")

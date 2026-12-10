@@ -66,6 +66,10 @@ def declared():
 
 def main():
     decls = declared()
+    reset = decls["bindings_reset"][1]
+    for field in ("help", "confirm"):
+        if "Follow bindings" not in reset.get(field, ""):
+            fail(f"bindings_reset: {field} must tell the player Insert Confirm and Back return to Follow bindings")
     renderer_keys = {
         k for k, v in ini.FROZEN.items()
         if v.startswith("&") and v not in ini.MOVED and k not in ini.RETIRED
