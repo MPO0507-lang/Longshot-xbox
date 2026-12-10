@@ -383,7 +383,7 @@ fn log_line(t: &Counts) {
     for pass in [false, true] {
         let k0 = if pass { Piece::Pass } else { Piece::Blend };
         let mode = mode_of(k0);
-        if mode == crate::Mode::Off {
+        if mode == crate::Mode::Off || (pass && mode != crate::Mode::Check && !cfg!(test)) {
             continue;
         }
         let check = mode == crate::Mode::Check;

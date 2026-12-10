@@ -136,7 +136,8 @@ targets and material records execute in the game on both paths. The kernel runs 
 
 The decline memory keys on the model, binding source and primary mask bit. A persistent decline skips seven
 matching calls before retry. A transient decline retries on the next call. In plain mode `HOS_AB` may flip
-the switch. Setting `HOS_NATIVE_ANIMATION_PASS=0` installs neither pass callback.
+the switch. Pass counters are collected in check mode. Setting `HOS_NATIVE_ANIMATION_PASS=0` installs neither
+pass callback.
 
 **Check mode.** Build the lift with `LONGSHOT_ANIMATION_PASS_CHECK=1`, then run with
 `HOS_NATIVE_ANIMATION_PASS=check`. The jump callback stages the expected bytes without publishing them, snapshots possible

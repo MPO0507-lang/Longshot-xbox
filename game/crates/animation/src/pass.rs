@@ -597,15 +597,22 @@ pub(crate) fn in_reference(c: &Ctx) -> bool {
 
 /// A nonzero answer skips the translated primary part.
 pub(crate) fn on_pass(cx: &mut SiteCx<'_, '_>) -> i32 {
-    crate::stats::plain_done(Piece::Pass, whole::plain::<Pass<true>>(cx))
+    plain_result(whole::plain::<Pass<true>>(cx))
 }
 
 /// Installed when the run's A/B plan can switch off this pass.
 pub(crate) fn on_pass_ab(cx: &mut SiteCx<'_, '_>) -> i32 {
     if crate::pass_ab_off() {
-        return crate::stats::plain_done(Piece::Pass, Err(Reason::Ab));
+        return plain_result(Err(Reason::Ab));
     }
     on_pass(cx)
+}
+
+fn plain_result(result: Result<(), Reason>) -> i32 {
+    #[cfg(test)]
+    return crate::stats::plain_done(Piece::Pass, result);
+    #[cfg(not(test))]
+    i32::from(result.is_ok())
 }
 
 /// Stage the answer and let the same invocation execute its translated primary part.
