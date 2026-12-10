@@ -346,7 +346,8 @@ impl<const MEMOIZE: bool> Whole for Pass<MEMOIZE> {
         c.x[29].saturating_add(16).max(c.x[31].saturating_add(FRAME_PASSES + 4))
     }
     fn code() -> Option<&'static native_hook::Stock> {
-        Some(&crate::layout::PASS_CODE)
+        // The plain callback is only installed for stock code. Check mode still reports patched calls.
+        (!MEMOIZE).then_some(&crate::layout::PASS_CODE)
     }
     type Staged = Answer;
     fn staged() -> &'static LocalKey<RefCell<Answer>> {

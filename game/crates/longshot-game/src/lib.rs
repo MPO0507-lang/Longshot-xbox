@@ -111,6 +111,7 @@ pub extern "C" fn game_init() -> c_int {
     if STARTED.swap(true, Ordering::AcqRel) {
         return 0;
     }
+    switches::publish_patch_ranges();
     game_core::engine::install(game_core::engine::Wiring { save_request: save_notes::request });
     install_native_engine();
     fog_palettes::install();

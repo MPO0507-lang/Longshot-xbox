@@ -428,6 +428,8 @@ fn a_piece_is_stock_only_where_the_build_says_no_patch_writes_its_code() {
     }
     host_sys::info::set_exefs_writes(Some(vec![]));
     assert!(!piece.is_stock(), "the first answer is kept");
+    assert!(piece.verify(), "startup admission sees the loaded module");
+    assert!(!piece.is_stock(), "the startup check leaves the call cache alone");
     assert_eq!(piece.spans(), &CODE);
 }
 

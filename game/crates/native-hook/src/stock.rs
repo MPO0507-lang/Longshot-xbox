@@ -29,6 +29,12 @@ impl Stock {
         Self { spans, state: AtomicU8::new(UNASKED), extra }
     }
 
+    /// Verify admission against the loaded module, without reading or updating the per-call cache.
+    #[must_use]
+    pub fn verify(&self) -> bool {
+        host_sys::info::exefs_overlaps(self.spans) == Some(false) && (self.extra)()
+    }
+
     /// Whether the build reports no ExeFS writes to these spans and the additional guard, if any, passes.
     /// Concurrent first calls can evaluate the same immutable build metadata and store the same answer.
     #[must_use]
@@ -37,7 +43,7 @@ impl Stock {
             STOCK => true,
             NOT_STOCK => false,
             _ => {
-                let stock = host_sys::info::exefs_overlaps(self.spans) == Some(false) && (self.extra)();
+                let stock = self.verify();
                 self.state.store(if stock { STOCK } else { NOT_STOCK }, Relaxed);
                 stock
             }

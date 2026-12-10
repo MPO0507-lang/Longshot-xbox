@@ -16,17 +16,15 @@ pub static hos_patch_on: [AtomicU8; 256] = [const { AtomicU8::new(1) }; 256];
 /// The switches set and their bytes written: on the host's main thread at `game_init`, after the loader's scan and
 /// before the guest's first instruction. How many bytes were written.
 pub fn apply(loader: &Loader, game_dir: &Path) -> usize {
-    start(game_dir, |id| loader.switch_on(id), &hos_patch_on)
+    apply_at_start(game_dir, |id| loader.switch_on(id), &hos_patch_on)
 }
 
-/// [`apply`]'s work: the build's patch ranges published for the native hooks (the game module's own, never a file of
-/// the game folder: [`patch_ranges`]), then the switches set.
-fn start(game_dir: &Path, on: impl Fn(&str) -> bool, flags: &[AtomicU8; 256]) -> usize {
+/// Publish the loaded module's patch ranges before installing native hooks.
+pub(crate) fn publish_patch_ranges() {
     host_sys::info::set_exefs_writes(patch_ranges(
         host_sys::info::module_patch_offsets(),
         host_sys::info::main_image(),
     ));
-    apply_at_start(game_dir, on, flags)
 }
 
 fn apply_at_start(game_dir: &Path, on: impl Fn(&str) -> bool, flags: &[AtomicU8; 256]) -> usize {
@@ -168,16 +166,15 @@ mod patch_ranges_tests {
         let dir = std::env::temp_dir().join(format!("longshot-patch-ranges-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("exefs_ranges.txt"), "patch-ranges-v1 []\n").unwrap();
-        let flags = [const { AtomicU8::new(0) }; 256];
         let routine = [(0x8000_1010, 0x20)];
         host_sys::fake::reset();
         host_sys::fake::set_main_image(MainImage { base: 0x8000_0000, size: 0x2000, code_end: 0x1800 });
         host_sys::fake::set_module_patch_offsets(Some(vec![(0x1020, 0x1024)]));
-        start(&dir, |_| true, &flags);
+        publish_patch_ranges();
         assert_eq!(host_sys::info::exefs_overlaps(&routine), Some(true), "this build's patch is seen");
         assert_eq!(host_sys::info::exefs_overlaps(&[(0x8000_1000, 0x10)]), Some(false), "beside it: stock");
         host_sys::fake::set_module_patch_offsets(None);
-        start(&dir, |_| true, &flags);
+        publish_patch_ranges();
         assert_eq!(host_sys::info::exefs_overlaps(&routine), None, "a module that does not say: unknown");
         std::fs::remove_dir_all(&dir).unwrap();
     }

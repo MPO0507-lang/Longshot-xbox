@@ -195,6 +195,10 @@ pub fn callbacks() -> Vec<(&'static str, SiteFn)> {
         );
         p = Mode::Off;
     }
+    if p == Mode::On && !layout::PASS_CODE.verify() {
+        host_sys::log::info("animation: model pass code patched or unknown; using the translated pass");
+        p = Mode::Off;
+    }
     if host_sys::info::build_id() != layout::BUILD {
         host_sys::log::info(&format!(
             "animation: this game build is not the one the hooks' addresses are of ({}): no animation hook installed",
