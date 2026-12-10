@@ -29,7 +29,6 @@ use host_sys::ctx::Ctx;
 use native_hook::Regs;
 use native_hook::mem::mark;
 
-use crate::Mode;
 use crate::ffi::{self, PASS_MAX_RUNS, PASS_STORE_BYTES, PassCall, PassRun};
 use crate::layout::*;
 use crate::stats::{Piece, Reason};
@@ -336,9 +335,9 @@ extern "C" fn view(a: u64, n: u64) -> *const c_void {
 }
 
 /// `f_802c7420`.
-pub(crate) struct Pass;
+struct Pass<const MEMOIZE: bool>;
 
-impl Whole for Pass {
+impl<const MEMOIZE: bool> Whole for Pass<MEMOIZE> {
     const PIECE: Piece = Piece::Pass;
     const FN: u64 = PASS_FN;
     const RET: Ret = Ret::Dead;
@@ -358,10 +357,9 @@ impl Whole for Pass {
     }
     fn answer(c: &Ctx, s: &mut Answer) -> Result<(), Reason> {
         // (check mode runs the kernel on every call: it is what is compared)
-        let memo = crate::pass_mode() == Mode::On;
         let key = (c.x[MODEL_X], c.x[BINDINGS_X], c.x[PASSES_X] as u32 & 1);
         // (the declined-model memory first: a call it skips costs no more than this)
-        if memo && again(key) {
+        if MEMOIZE && again(key) {
             return Err(Reason::Again);
         }
         s.begin();
@@ -393,7 +391,7 @@ impl Whole for Pass {
         RUNNING.set(false);
         // (the whole list checked here, while the routine's frame is set: nothing is stored yet)
         let accepted = done != 0 && s.accept(listed);
-        if memo {
+        if MEMOIZE {
             remember(key, if done == 0 { !TRANSIENT.contains(&why) } else { !accepted });
         }
         if done == 0 {
@@ -415,12 +413,6 @@ impl Whole for Pass {
     }
     fn destinations(entry: &Regs) -> Option<Vec<Region>> {
         destinations(entry.x[MODEL_X], entry.x[BINDINGS_X], entry.x[PASSES_X] as u32)
-    }
-    fn mode_at_call() -> Mode {
-        crate::pass_mode_at_call()
-    }
-    fn ab_off() -> bool {
-        crate::pass_ab_off()
     }
 }
 
@@ -582,14 +574,22 @@ pub(crate) fn in_reference(c: &Ctx) -> bool {
         .with_borrow(|pending| pending.as_ref().is_some_and(|p| core::ptr::eq(p.context, c) && c.x[31] <= p.regs.x[31]))
 }
 
-/// On the plain path a nonzero answer skips the translated primary part. In check mode keep the answer
-/// in host storage and return zero so the same invocation executes its original primary part.
+/// A nonzero answer skips the translated primary part.
 pub(crate) fn on_pass(cx: &mut SiteCx<'_, '_>) -> i32 {
-    use crate::stats::{self, S};
-    if crate::pass_mode() != Mode::Check {
-        return whole::hook::<Pass>(cx);
+    crate::stats::plain_done(Piece::Pass, whole::plain::<Pass<true>>(cx))
+}
+
+/// Installed when the run's A/B plan can switch off this pass.
+pub(crate) fn on_pass_ab(cx: &mut SiteCx<'_, '_>) -> i32 {
+    if crate::pass_ab_off() {
+        return crate::stats::plain_done(Piece::Pass, Err(Reason::Ab));
     }
-    crate::pass_mode_at_call();
+    on_pass(cx)
+}
+
+/// Stage the answer and let the same invocation execute its translated primary part.
+pub(crate) fn on_pass_check(cx: &mut SiteCx<'_, '_>) -> i32 {
+    use crate::stats::{self, S};
     let k = Piece::Pass;
     if PENDING.take().is_some() {
         stats::count(k, S::Pending, -1);
@@ -600,8 +600,8 @@ pub(crate) fn on_pass(cx: &mut SiteCx<'_, '_>) -> i32 {
     // SAFETY: the callback owns its context, read only while staging the answer.
     let c = unsafe { &*crate::ctx(cx) };
     let answer = ANSWER.with_borrow_mut(|s| {
-        whole::answer::<Pass>(c, s)?;
-        Ok(whole::Expected::new::<Pass>(&regs, s))
+        whole::answer::<Pass<false>>(c, s)?;
+        Ok(whole::Expected::new::<Pass<false>>(&regs, s))
     });
     match answer {
         Ok(expected) => {

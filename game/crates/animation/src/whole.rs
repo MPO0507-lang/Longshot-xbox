@@ -103,14 +103,6 @@ pub(crate) trait Whole {
             }
         });
     }
-    /// The piece's switch at a call (the leaf pieces' `HOS_NATIVE_ANIMATION` by default).
-    fn mode_at_call() -> Mode {
-        crate::mode_at_call()
-    }
-    /// Whether `HOS_AB` runs this call on its switch's off side (plain path only).
-    fn ab_off() -> bool {
-        ab_off()
-    }
 }
 
 /// Every output of the staged answer accepted by [`crate::store`].
@@ -150,27 +142,31 @@ fn store<W: Whole>(s: &mut W::Staged, c: *mut Ctx) {
 
 /// A whole function's hook (the piece's callback calls it).
 pub(crate) fn hook<W: Whole>(cx: &mut SiteCx<'_, '_>) -> i32 {
-    let mode = W::mode_at_call();
+    let mode = crate::mode_at_call();
     if mode == Mode::Off {
         return 0;
     }
-    let c = crate::ctx(cx);
     let k = W::PIECE;
     if mode == Mode::Check {
         if W::inside().get() {
             return 0;
         }
         stats::count(k, S::Calls, 1);
-        return check::<W>(c);
+        return check::<W>(crate::ctx(cx));
     }
-    if W::ab_off() {
+    if ab_off() {
         return stats::plain_done(k, Err(Reason::Ab));
     }
-    let done = W::staged().with_borrow_mut(|s| {
+    stats::plain_done(k, plain::<W>(cx))
+}
+
+/// Stage and publish a plain answer in the context owned by this callback.
+pub(crate) fn plain<W: Whole>(cx: &mut SiteCx<'_, '_>) -> Result<(), Reason> {
+    let c = crate::ctx(cx);
+    W::staged().with_borrow_mut(|s| {
         // SAFETY: the running hook's context; read while nothing writes it.
         answer::<W>(unsafe { &*c }, s).map(|()| store::<W>(s, c))
-    });
-    stats::plain_done(k, done)
+    })
 }
 
 /// Check mode's expected bytes: each destination's entry bytes with the answer's writes laid over them in order; and

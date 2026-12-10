@@ -260,6 +260,7 @@ fn a_declined_pass_writes_nothing_and_says_why() {
     unchanged(&mut c);
     assert_eq!(stats::total_why(Piece::Pass, Reason::Kernel(1)), 1, "range: no view in the frame");
     // the pass's switch off for this call (HOS_AB)
+    fake::set_switch("HOS_AB", "HOS_NATIVE_ANIMATION_PASS=0");
     fake::set_ab("HOS_NATIVE_ANIMATION_PASS", Some(0));
     let mut c = call(7);
     unchanged(&mut c);

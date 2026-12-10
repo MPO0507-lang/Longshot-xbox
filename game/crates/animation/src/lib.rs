@@ -157,8 +157,8 @@ fn mode_at_call() -> Mode {
     mode_of(m)
 }
 
-/// The model pass's mode at a call, its first call saying it in the log.
-fn pass_mode_at_call() -> Mode {
+/// Log the model pass's switch when its callback is installed.
+fn log_pass_mode() {
     let m = bits_of(&PASS_MODE, PASS_SWITCH);
     if first_call(&PASS_MODE, m) && mode_of(m) != Mode::Off {
         host_sys::log::info(&format!(
@@ -170,7 +170,6 @@ fn pass_mode_at_call() -> Mode {
             }
         ));
     }
-    mode_of(m)
 }
 
 /// The animation's engine callbacks, by site: the leaf pieces' (the curves and the bone matrices) unless
@@ -213,9 +212,16 @@ pub fn callbacks() -> Vec<(&'static str, SiteFn)> {
         }
     }
     if p != Mode::Off {
-        v.push(("animation.pass", pass::on_pass as SiteFn));
+        log_pass_mode();
         if p == Mode::Check {
+            v.push(("animation.pass", pass::on_pass_check));
             v.push(("animation.passEnd", pass::on_pass_end as SiteFn));
+        } else if host_sys::paths::switch("HOS_AB")
+            .is_some_and(|plan| plan.split_once('=').is_some_and(|(name, _)| name == PASS_SWITCH))
+        {
+            v.push(("animation.pass", pass::on_pass_ab));
+        } else {
+            v.push(("animation.pass", pass::on_pass));
         }
     }
     v
