@@ -1,7 +1,7 @@
-// The minigames' runtime with no campaign but a fixture's (test/fixture-rounds: a minigame its host throws out, one set
-// out at once, a seek of two hiders), played by the mod itself over the fake game. The flags, maps, HUD and dialogs
-// mods are stand-ins (as the game runs the real ones beside it); the fixture campaign's own code starts a round as a
-// campaign's talk does, when the test's driver says so. Link, his rupees and the targets are the fake game's.
+// The minigames' runtime with no campaign but a fixture's (test/fixture-rounds: a minigame its host throws out, one
+// whose host is the game's actor, one set out at once, a seek of two hiders), played by the mod itself over the fake
+// game. The flags, maps, HUD and dialogs mods are stand-ins (as the game runs the real ones beside it); the fixture
+// campaign's own code starts a round as a campaign's talk does, when the test's driver says so. Link, his rupees and the targets are the fake game's.
 
 import { list } from "longshot/actors";
 import type { FakeGame, Tests } from "longshot/testing";
@@ -27,7 +27,7 @@ async function begin(game: FakeGame, startFlags: { [name: string]: number } = {}
   game.fakeMod(HUD, { exports: { show: (id: string, text: string | null) => void (lines[id] = text) } });
   const dialogs = game.fakeMod(DIALOGS, {});
   const driver = game.fakeMod("test/driver", {});
-  game.addMod("test/fixture-rounds");
+  const fixture = game.addMod("test/fixture-rounds");
   await game.start();
   for (let n = 0; n < 240 && !said(game).includes("minigames: started"); n++) await game.frames(1);
   game.loadSlot(0);
@@ -43,6 +43,8 @@ async function begin(game: FakeGame, startFlags: { [name: string]: number } = {}
     },
     reset: () => flagsMod.emit("reset", { flags: { ...flags } }),
     hud: () => lines.dive ?? null,
+    /** What the fixture campaign's talk said of a round it started ("fixture: startRound <id>: on", or why not). */
+    asked: () => fixture.logs.map((l) => l.text).filter((l) => l.startsWith("fixture: ")),
     start: (id: string, host?: string) => void driver.emit("start", { id, host: host ?? null }),
     teller: (minigame: string, prize: number) => dialogs.addEntry(`${MINIGAMES}:tellers`, { minigame, prize }),
   };
@@ -166,6 +168,30 @@ export default {
     assert.equal(t.flags[":PairFound"], 1, "what it sets");
     await game.frames(2 * 60);
     assert.equal(game.player()?.rupees, 55, "once");
+  },
+
+  "a host of the game's (its actor's name) is found in the map by its file: it throws the targets out": async (game: FakeGame, assert) => {
+    const t = await begin(game);
+    // (a second one far off: the nearest to Link throws)
+    game.setActor("far-thrower", { type: "NpcCommon", file: "Npc_Test_Thrower", position: { x: 160, y: 0, z: 160 } });
+    game.setActor("game-thrower", { type: "NpcCommon", file: "Npc_Test_Thrower", position: { x: 100, y: 0, z: 97 } });
+    await game.frames(2);
+    t.start("game-toss");
+    assert.ok(await until(game, () => game.camera.view?.overridden === true, 60), `the throw on, no key given: ${t.asked().join(" | ")} | ${said(game).join(" | ")}`);
+    assert.deepEqual(t.asked(), ["fixture: startRound game-toss: on"]);
+    assert.ok(await until(game, () => rupees(game).length >= 1, 4 * 60), "the first thrown");
+    // (it leaves the thrower's hands: the near one's, not the far one's)
+    const from = rupees(game)[0].position;
+    assert.ok(Math.hypot(from.x - 100, from.z - 97) < 3, `thrown from the thrower near Link: ${JSON.stringify(from)}`);
+  },
+
+  "a host of the game's not in the map: the round is refused, said, and nothing is thrown": async (game: FakeGame, assert) => {
+    const t = await begin(game);
+    t.start("game-toss");
+    await game.frames(30);
+    assert.deepEqual(t.asked(), ["fixture: startRound game-toss: its host Npc_Test_Thrower (an actor of the game's) is not in this map near Link: nobody throws its targets out"]);
+    assert.equal(rupees(game).length, 0, "no target set out");
+    assert.notEqual(game.camera.view?.overridden, true, "no throw");
   },
 
   "the debug page's row says why a round cannot start": async (game: FakeGame, assert) => {

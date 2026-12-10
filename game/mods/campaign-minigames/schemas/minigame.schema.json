@@ -13,7 +13,7 @@
     "id": { "$ref": "#/$defs/id" },
     "name": { "$ref": "#/$defs/localized" },
     "kind": { "const": "dive" },
-    "host": { "anyOf": [{ "$ref": "#/$defs/id" }, { "$ref": "#/$defs/gameName" }] },
+    "host": { "anyOf": [{ "$ref": "#/$defs/id" }, { "$ref": "#/$defs/gameName" }], "description": "Who runs it: an NPC of data/npcs by its id, or the game's own actor by its name (found in the map Link is in as the round starts, the nearest to him; with a throw, a round whose host is not there is refused)." },
     "map": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$" },
     "fee": { "type": "integer", "minimum": 0, "maximum": 999 },
     "time": { "type": "number", "minimum": 5, "maximum": 600 },

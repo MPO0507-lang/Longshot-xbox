@@ -1,0 +1,18 @@
+{
+  "format": "flame.minigame/1",
+  "x-fixture": "Made up for the tests: the toss, its host a character of the game's named by its actor (no NPC of the campaign's), found in the map by its file.",
+  "id": "game-toss",
+  "name": "The Game's Toss",
+  "kind": "dive",
+  "host": "Npc_Test_Thrower",
+  "fee": 10,
+  "time": 30,
+  "origin": "player",
+  "targets": [
+    { "actor": "Obj_Rupee_Green", "at": [3, 0, 0] },
+    { "actor": "Obj_Rupee_Green", "at": [-3, 0, 0] },
+    { "actor": "Obj_Rupee_Green", "at": [0, 0, 4] }
+  ],
+  "prizes": [{ "rupees": 20 }],
+  "throw": { "eye": [0, 4, -6], "look": [0, 0, 2], "every": 0.5, "flight": 0.5 }
+}

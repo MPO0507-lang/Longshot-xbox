@@ -34,7 +34,7 @@ sounds beside it.
 | `id` | id | required | The minigame's id |
 | `name` | text | required | Its name |
 | `kind` | `"dive"` | required | What is played (the one kind so far) |
-| `host` | NPC id or game actor name | | Who runs it: an NPC of the campaign (the NPC system starts a round when Link talks to it) or the game's own actor |
+| `host` | NPC id or game actor name | | Who runs it: an NPC of the campaign (the NPC system starts a round when Link talks to it; a character of the game's taken, its npc.json's `takes`, is one too) or the game's own actor by its name (`Npc_Zora_002`): found as the round starts in the map Link is in, by its file, the nearest to him. With a `throw`, a round whose game-actor host is not there is refused, its reason said (`its host <actor> (an actor of the game's) is not in this map near Link: nobody throws its targets out`) |
 | `map` | map name | | The map it is played in |
 | `fee` | 0 to 999 | 0 | Rupees a round costs, paid as it starts; given back when the game makes none of its targets |
 | `time` | 5 to 600 | required | Seconds a round lasts, of play: the clock stands still while the game is paused (its pause menu, or a mod holding it), and it starts once every target is out |
@@ -60,6 +60,7 @@ sounds beside it.
 | The win and lose sounds (`win`, `lose`) once at the round's end | Done: `dive.ts` (`end`), played by the minigames submod (`longshot/audio`); tested in the fake game |
 | Started from the debug page | Done: the minigames submod's debug page, "Minigames" |
 | Started by its host when Link talks to it | Done: a yes to the host's question (the campaign's talk) starts a round through the submod's export `startRound(id, host)`, the host's actor throwing the targets out (`throw`); tested in the fake game (`test/minigames.test.ts`) |
+| A host of the game's named by its actor (`host: "Npc_..."`) | Done: `startRound` finds it in the map by its file (`actors.list`), the nearest to Link, and it throws; not there with a `throw`, the round is refused and why is said; tested in the fake game (`test/runtime.test.ts`, `test/fixture-rounds`'s `game-toss`) |
 
 ## Modelled from the game
 
@@ -85,7 +86,8 @@ sounds beside it.
 
 ## Versions
 
-- **1** (2026-11-30): the first.
+- **1** (2026-11-30): the first. 2026-12-10: a `host` that is the game's actor is found in the map (it was taken for an NPC's id and never
+  found: its throw was skipped with nothing said); no field changed.
 
 ## Adding a minigame's sounds
 

@@ -2,19 +2,21 @@
 // hide-and-seek games (seeks.ts: each hider's spot picked and kept, the gifts once all are found; where a hider stands
 // is the NPCs', who read the seeks through this submod's shared code, game/campaign-lib/src/minigames/seek.ts).
 // `startRound` starts a round for another mod: the campaign's talk, after a yes to its host's question, names the
-// host's actor (the campaign's NPCs are the campaign's), which throws the targets out.
+// host's actor (the campaign's NPCs are the campaign's), which throws the targets out; a host of the game's (its
+// actor's name) is found in the map by its file.
 
 import { list as actorList } from "longshot/actors";
 import audio from "longshot/audio";
 import * as log from "longshot/log";
 import { event, registry } from "longshot/mods";
+import player from "longshot/player";
 import { Scroll, Window, mount, useState } from "longshot/ui";
 
 import { loadData } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/load.js";
 import { MODS } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/mods.js";
 import { reach } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/reach.js";
 import { there } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/siblings.js";
-import { anchoredAtData, dataDir } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/read.js";
+import { ID, anchoredAtData, dataDir } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/read.js";
 import { ITEMS, readItems } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/catalog.js";
 import { type MapsLib, useMapsLaid } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/laid.js";
 import { MAPS_MOD } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/names.js";
@@ -104,9 +106,25 @@ export async function startRound(id: string, host?: string | null): Promise<stri
   if (!g) return `no minigame "${id}" in data/minigames`;
   const why = cannotStart(g);
   if (why) return why;
-  const actor = () => (host ? actorList({ key: host })[0]?.actor : undefined);
+  // (a host of the game's, its actor's name (`Npc_Zora_002`), has no talk of ours to name its key: it is found in the
+  // map Link is in, by its file, the nearest to him. A throw with no such host here is refused, said, never thrown by
+  // nobody)
+  const game = g.host !== undefined && !ID.test(g.host) ? g.host : null;
+  const key = host ?? (game ? gameHost(game) : null);
+  if (g.throw && game && !key) return `its host ${game} (an actor of the game's) is not in this map near Link: nobody throws its targets out`;
+  const actor = () => (key ? actorList({ key })[0]?.actor : undefined);
   void startDive(items, g, { host: actor, music: playMusic, sound: playSound, award }).catch((e: unknown) => log.warn(`${g.id}: ${String(e)}`));
   return null;
+}
+
+/** The key of the game's actor `file` in the map Link is in, the nearest to him when the map has it twice; null when
+ *  the game lists none (another map, or asleep far from Link). */
+function gameHost(file: string): string | null {
+  const all = actorList({ file, limit: 8 });
+  const p = all.length > 1 ? player.state()?.position : undefined;
+  if (!p) return all[0]?.key ?? null;
+  const far = (a: (typeof all)[number]): number => (a.position ? Math.hypot(a.position.x - p.x, a.position.z - p.z) : Infinity);
+  return all.reduce((best, a) => (far(a) < far(best) ? a : best)).key;
 }
 
 function Debug() {
