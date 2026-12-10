@@ -53,6 +53,42 @@ replace = [
   ["for (auto& x : qs) x.pNext = nullptr;", ""],
 ]
 
+# (gpu_clock's check: the rules (gpu/vk/gpu_clock.h) and the waits' timing (vk_gpu_clock.h), whole, so that the handheld
+# APU check's negative controls below can change the rules; the waits' header takes the rules' cut for gpu_clock.h, so the
+# check holds one copy of them)
+[gpu_clock_rules]
+source = "gpu/vk/gpu_clock.h"
+whole = true
+
+[[gpu_clock_rules.mutant]]
+name = "the unit limit off by one"
+replace = [["if (a.cus > kHandheldCus)", "if (a.cus > kHandheldCus + 1)"]]
+
+[[gpu_clock_rules.mutant]]
+name = "the FUSION check dropped"
+replace = [["if (!a.fusion) return", "if (false) return"]]
+
+[[gpu_clock_rules.mutant]]
+name = "the battery check dropped"
+replace = [["if (!a.battery) return", "if (false) return"]]
+
+[[gpu_clock_rules.mutant]]
+name = "a 256-bit bus let through"
+replace = [["if (a.bus_bits >= kWideBusBits)", "if (a.bus_bits > kWideBusBits)"]]
+
+[[gpu_clock_rules.mutant]]
+name = "the check not asked at the start"
+replace = [["f.handheld = io.handheld();", "(void)io;"]]
+
+[[gpu_clock_rules.mutant]]
+name = "adaptive taken on any AMD GPU"
+replace = [["if (!f.deck && !f.handheld)", "if (!f.deck && !f.amd)"]]
+
+[gpu_clock_waits]
+source = "gpu/vk/vk_gpu_clock.h"
+whole = true
+replace = [['#include "gpu_clock.h"', '#include "cut/gpu_clock_rules.inc"']]
+
 [gpu_clock_device]   # (the whole file, its renderer headers declared by the check)
 source = "gpu/vk/vk_gpu_clock.cpp"
 whole = true
@@ -75,3 +111,142 @@ name = "the game's waits not sampled once a late read back confirms the standard
 replace = [
   ["gpu_clock_adapting.store(true, std::memory_order_relaxed);\n        logf(\"vk: GPU clock: adaptive: the power level reads back", "gpu_clock_adapting.store(false, std::memory_order_relaxed);\n        logf(\"vk: GPU clock: adaptive: the power level reads back"],
 ]
+
+# (the handheld APU check's negative controls in the device code: each must fail the check)
+[[gpu_clock_device.mutant]]
+name = "a controller's battery taken as the system's"
+replace = [['return strcmp(scope, "Device") != 0;', "return 1;"]]
+
+[[gpu_clock_device.mutant]]
+name = "a battery of scope System refused"
+replace = [
+  ['return strcmp(scope, "Device") != 0;',
+   'return strcmp(scope, "Device") != 0 && strcmp(scope, "System") != 0;'],
+]
+
+[[gpu_clock_device.mutant]]
+name = "a scope whose read is refused taken as the system's battery"
+replace = [["if (!read) return 0;", "if (!read) return 1;"]]
+
+[[gpu_clock_device.mutant]]
+name = "a scope that cannot be opened taken as none"
+replace = [["if (!s) return errno == ENOENT ? -1 : 0;", "if (!s) return -1;"]]
+
+[[gpu_clock_device.mutant]]
+name = "a supply gone between its type and its scope taken as the system's battery"
+replace = [
+  ['if (says < 0) says = read_line(p, type, sizeof type) && !strcmp(type, "Battery");',
+   "if (says < 0) says = 1;"],
+]
+
+[[gpu_clock_device.mutant]]
+name = "a supply still being added taken as the system's battery"
+replace = [
+  ["says = added ? system_scope(q, scope, sizeof scope) : 0;",
+   "says = system_scope(q, scope, sizeof scope);"],
+]
+
+[[gpu_clock_device.mutant]]
+name = "a supply added during the check: its scope not asked again"
+replace = [["says = added ? system_scope(q, scope, sizeof scope) : 0;", "says = added ? -1 : 0;"]]
+
+[[gpu_clock_device.mutant]]
+name = "the scan stopped at the first battery"
+replace = [
+  ["found = says > 0;",
+   "found = says > 0;\n            break;"],
+]
+
+[[gpu_clock_device.mutant]]
+name = "a scope there but not readable on the second ask taken as none"
+replace = [
+  ['if (says < 0) says = read_line(p, type, sizeof type) && !strcmp(type, "Battery");',
+   'if (says < 0 || (says == 0 && !*scope)) says = read_line(p, type, sizeof type) && !strcmp(type, "Battery");'],
+]
+
+[[gpu_clock_device.mutant]]
+name = "the type read again after a scope that said no"
+replace = [
+  ["says = added ? system_scope(q, scope, sizeof scope) : 0;",
+   "says = added ? system_scope(q, scope, sizeof scope) : 0;\n                if (says == 0) (void)read_line(p, type, sizeof type);"],
+]
+
+[[gpu_clock_device.mutant]]
+name = "a supply's power folder left open"
+replace = [["if (added) closedir(added);", "(void)0;"]]
+
+[[gpu_clock_device.mutant]]
+name = "the hwmon scan stopped at the first other entry"
+replace = [
+  ['if (strncmp(e->d_name, "hwmon", 5)) continue;',
+   'if (strncmp(e->d_name, "hwmon", 5)) break;'],
+]
+
+[[gpu_clock_device.mutant]]
+name = "the supplies folder left open at a battery of scope System"
+replace = [
+  ["int says = system_scope(q, scope, sizeof scope);",
+   "int says = system_scope(q, scope, sizeof scope);\n            if (says > 0) return true;"],
+]
+
+[[gpu_clock_device.mutant]]
+name = "the probe's node as descriptor 0 left open"
+replace = [
+  ["            ::close(fd);\n        }\n        a.battery",
+   "            if (fd > 0) ::close(fd);\n        }\n        a.battery"],
+]
+
+[[gpu_clock_device.mutant]]
+name = "the hwmon folder left open with no power file read"
+replace = [
+  ["        closedir(d);\n        return uw;",
+   "        if (uw < 0) return uw;\n        closedir(d);\n        return uw;"],
+]
+
+[[gpu_clock_device.mutant]]
+name = "the node as descriptor 0 not asked"
+replace = [
+  ["        const int fd = open();\n        if (fd >= 0) {",
+   "        const int fd = open();\n        if (fd > 0) {"],
+]
+
+[[gpu_clock_device.mutant]]
+name = "FUSION beside other flags refused"
+replace = [["a.fusion = (flags & kFusion) != 0;", "a.fusion = flags == kFusion;"]]
+
+[[gpu_clock_device.mutant]]
+name = "any flag taken for FUSION"
+replace = [["a.fusion = (flags & kFusion) != 0;", "a.fusion = flags != 0;"]]
+
+[[gpu_clock_device.mutant]]
+name = "the hwmon folder left open"
+replace = [
+  ["        closedir(d);\n        return uw;",
+   "        return uw;"],
+]
+
+[[gpu_clock_device.mutant]]
+name = "the node left open when its query is refused"
+replace = [
+  ["                a.read = true, a.fusion = (flags & kFusion) != 0;\n            }\n            ::close(fd);",
+   "                a.read = true, a.fusion = (flags & kFusion) != 0;\n                ::close(fd);\n            }"],
+]
+
+[[gpu_clock_device.mutant]]
+name = "the request's size and query swapped"
+replace = [
+  ["    uint64_t pointer;\n    uint32_t size, query;",
+   "    uint64_t pointer;\n    uint32_t query, size;"],
+]
+build_fails = true   # (a layout the kernel fixes: the check's static_assert refuses it)
+build_error = "device-info query is the kernel's uapi"
+
+[[gpu_clock_device.mutant]]
+name = "the memory bus read at another offset"
+replace = [["kBusAt = 180", "kBusAt = 184"]]
+build_fails = true   # (a layout the kernel fixes: the check's static_assert refuses it)
+build_error = "device-info query is the kernel's uapi"
+
+[[gpu_clock_device.mutant]]
+name = "no battery asked for"
+replace = [["a.battery = battery();", "a.battery = true;"]]
