@@ -244,7 +244,21 @@ pub(crate) fn save_progress_mark(
     let backup = new_backup(&backups, a.slot, &before)?;
     write_marked(&file, &after)
         .map_err(|e| failed(format!("{}: {e} (the save before is kept: {})", file.display(), backup.display())))?;
-    Ok(json!({ "backup": backup.display().to_string() }))
+    // (the save replaced: a flush of its folder that fails no longer undoes the mark, it is said beside it)
+    Ok(marked(&backup, dir_synced(file.parent().unwrap_or(profile))))
+}
+
+/// A mark's answer: its backup, and `unconfirmed`, why, when the save was replaced but its folder could not be
+/// flushed ([`dir_synced`]): the slot holds the marked save (its revision is another: read it again), though a power
+/// cut could still bring back the one before, kept as the backup.
+fn marked(backup: &Path, flushed: std::io::Result<()>) -> Value {
+    let unconfirmed = flushed.err().map(|e| {
+        format!(
+            "the line is marked, but the save's folder could not be flushed to the disk ({e}): read the slot again;              the save before is {}",
+            backup.display()
+        )
+    });
+    json!({ "backup": backup.display().to_string(), "unconfirmed": unconfirmed })
 }
 
 /// What a mark's temporary files are named after the file they become: `<name>.progress-mark.<pid>-<n>.tmp`, a name
@@ -252,7 +266,8 @@ pub(crate) fn save_progress_mark(
 const MARK_TEMPORARY: &str = ".progress-mark";
 
 /// `d` written to `path` whole or not at all, as `build_core::fsx::write_atomic` writes, through a temporary file of
-/// the mark's own name ([`MARK_TEMPORARY`]); its folder flushed after the rename ([`dir_synced`]).
+/// the mark's own name ([`MARK_TEMPORARY`]). Its folder is the caller's to flush ([`dir_synced`]): a backup's before
+/// the save is replaced, the save's after, without undoing it.
 fn write_marked(path: &Path, d: &[u8]) -> std::io::Result<()> {
     let mut name = path.file_name().unwrap_or_default().to_os_string();
     name.push(MARK_TEMPORARY);
@@ -267,7 +282,7 @@ fn write_marked(path: &Path, d: &[u8]) -> std::io::Result<()> {
     if written.is_err() {
         let _ = fs::remove_file(&tmp);
     }
-    written.and_then(|()| dir_synced(path.parent().unwrap_or(Path::new("."))))
+    written
 }
 
 /// `dir`'s entries flushed to the disk, so a rename into it (a backup's name, the save's) outlives a power cut: on
@@ -339,7 +354,10 @@ fn new_backup(dir: &Path, slot: u8, d: &[u8]) -> Result<PathBuf, OpError> {
             format!("{when}-slot_{slot:02}-{n}-progress.sav")
         });
         if fs::symlink_metadata(&p).is_err() {
-            return write_marked(&p, d).map(|()| p).map_err(|e| failed(format!("{}: {e}", dir.display())));
+            return write_marked(&p, d)
+                .and_then(|()| dir_synced(dir))
+                .map(|()| p)
+                .map_err(|e| failed(format!("{}: {e}", dir.display())));
         }
     }
     Err(failed("too many backups at once"))
@@ -535,6 +553,18 @@ mod tests {
         let text = "#chapter\t0\nchest.field.b\t0\tField\tField\tchest\titem\tbool IsTreasureBoxOpen.@Field_Adult:Chest:1 0\t\t";
         let r = progress::resolve(text, &p);
         assert_eq!(r.unresolved, ["@Field_Adult:Chest:1"]);
+    }
+
+    /// The save replaced, a flush of its folder that fails (EIO: a disk going away) is not a failed mark: the slot holds
+    /// the marked save, and a mark retried with the read's revision would be refused as stale. It is said beside it.
+    #[test]
+    fn a_mark_whose_folder_is_not_flushed_is_said_done_with_its_backup() {
+        let r = marked(Path::new("b/1-slot_00-progress.sav"), Err(std::io::Error::other("EIO")));
+        assert_eq!(r["backup"], Path::new("b/1-slot_00-progress.sav").display().to_string());
+        let why = r["unconfirmed"].as_str().expect("said");
+        assert!(why.contains("the line is marked") && why.contains("read the slot again"), "{why}");
+        assert!(why.contains("1-slot_00-progress.sav") && why.contains("EIO"), "{why}");
+        assert!(marked(Path::new("b"), Ok(()))["unconfirmed"].is_null(), "flushed: nothing to say");
     }
 
     #[test]

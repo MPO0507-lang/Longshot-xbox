@@ -284,6 +284,9 @@ pub(crate) fn run(op: Op, args: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) 
             let args = ops::SaveProgressMarkArgs { slot, line: line.clone(), revision };
             let r = perform(cx, ops::Op::SaveProgressMark(args))?;
             out.line(format!("line {line} marked done in slot {slot}; the save before is {}", s(&r, "backup")));
+            if let Some(why) = r["unconfirmed"].as_str() {
+                out.line(why.to_owned());
+            }
             out.result(r);
         }
     }
