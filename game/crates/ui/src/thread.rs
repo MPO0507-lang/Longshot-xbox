@@ -370,17 +370,15 @@ mod tests {
     fn a_page_merged_from_an_earlier_frame_still_sends_whole() {
         // (#3296: the merged frame took the earlier take's rect and texels, but not its `whole`: the next carry had
         //  no texels for the union, kept that rect and lost the held frame's, leaving glyphs blank.)
-        let r1 = [0, 0, 1, 1];
-        let merged = merge(
-            frame(1, vec![page(1, false, r1, 5)], vec![]),
-            frame(2, vec![page(1, false, [0; 4], 6)], vec![]),
-            &|_| None,
-        );
+        let mut changed = page(1, false, [0, 0, 1, 1], 5);
+        changed.whole = Some(Arc::from([5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7]));
+        let merged =
+            merge(frame(2, vec![changed], vec![]), frame(3, vec![page(1, false, [0; 4], 6)], vec![]), &|_| None);
         let f = carry(frame(1, vec![page(1, false, [3, 3, 1, 1], 7)], vec![]), merged);
         let p = &f.pages[0];
         assert!(p.fresh, "the page sent whole, not the merged frame's rect alone: {p:?}");
         assert_eq!(p.dirty, [0, 0, 4, 4], "the whole page, the union of both rects");
-        assert_eq!(p.pixels, vec![5; 16], "the earlier take's texels, whole");
+        assert_eq!(p.pixels, [5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7], "both dirty texels survive");
     }
 
     /// A present the UI's thread did not take yet keeps its presses in the next (l8: a headless run's scripted Tab, one
