@@ -349,9 +349,10 @@ is taken too. The game's files are read as [`data`](#data) reads them. `--mod` i
   game serves it with the mod: its whole copy (`romfs/`'s, else `romfslite/`'s) when it ships one, else its patch
   applied. A copy with edits no patch holds yet is not written over without `--force`. After a game update that
   changed the file, the old patch no longer applies: `--force` extracts this game's file and keeps the old patch until
-  `diff` writes the new one. It adds `extracted-assets/` to the mod's `.gitignore` (made when there is none; `init`
-  writes it too).
-- `diff`: each edited file (written whole or not at all: a patch there before is kept until the new one is complete) of `extracted-assets/` (or those named) written as its patch, against the game's file; a
+  `diff` writes the new one. Before any copy it writes `extracted-assets/.gitignore` (`*`), which git takes over every
+  rule above it, so the copies are never committed whatever the mod's own `.gitignore` says (which it leaves as it is).
+- `diff`: each edited file of `extracted-assets/` (or those named) written as its patch (whole or not at all: a
+  patch there before is kept until the new one is complete), against the game's file; a
   file that is the game's again has its patch removed. It says what it wrote.
 - `edit`: `extracted-assets/<path>` made again from the game's file and the mod's patch (or whole copy).
 - `status`: each patch and whole game file in `romfs/` and `romfslite/` (a patch's suffix in any case, as the game

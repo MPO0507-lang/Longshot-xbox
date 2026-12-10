@@ -2666,7 +2666,7 @@ mod tests {
         // (a rebuild without the stub, and one whose stub file is gone: the folder is a change, served again)
         layers.enable_rebuilds();
         let b2 = layers.rebuild().unwrap();
-        assert!(b2.changes().iter().any(|c| c.key == "old" && c.is_dir && c.now.is_none()));
+        assert!(b2.changes().iter().any(|c| c.key == "old" && c.whole_folder && c.now.is_none()));
         drop(b2);
         let mut b3 = layers.rebuild().unwrap();
         let changes = b3.drop_gone(|p| p.ends_with("Old.stub"));

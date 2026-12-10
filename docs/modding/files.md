@@ -78,8 +78,9 @@ found in `modcache/members.txt`. A start with the same files makes nothing again
 ## Asset patches
 
 To change a game file that no typed patch covers (a texture, a model, a sound archive, a table of a format of its
-own), **ship an asset patch, not the whole file**: `romfs/<game path>.lspatch`, a binary patch of the game's file that
-holds only your changes. It is the recommended way to ship any changed game file:
+own), **ship an asset patch, not the whole file**: `romfs/<game path>.lspatch`, a binary patch against the game's file:
+the parts it finds in the game's file are copied from the player's copy, and the rest is stored (your changes, and
+sometimes unchanged bytes around them, [the format](lspatch.md)). It is the recommended way to ship any changed game file:
 
 - your mod carries your changes, not the game's file: what is unchanged is copied from the player's game (a few
   unchanged bytes beside an edit may be stored with it, [the format](lspatch.md));
@@ -94,7 +95,8 @@ mods/
 
 Make one with [`Longshot.exe mod asset`](tools.md#asset): `mod asset extract Model/Link.bfres` writes the game's file,
 decompressed, to `extracted-assets/Model/Link.bfres` in your mod's folder; edit it; `mod asset diff` writes the patch.
-`extracted-assets/` is your game's data: the mod's `.gitignore` lists it and it is never packed or shipped. A mod that
+`extracted-assets/` is your game's data: a `.gitignore` of its own keeps it out of git whatever your mod's says, and it
+is never packed or shipped. A mod that
 already ships whole game files turns each into a patch with `mod asset to-patch <path>`.
 
 How it is served:

@@ -4660,23 +4660,21 @@ fn add_tree(
                 b.add(&key, &host, &path, 0, 0, true, layer);
                 n += add_tree(disk, b, &host, &path, layer, depth + 1, parts);
             }
-            EntryKind::File if is_asset_patch(&path) => {
-                let ext = content::binpatch::EXTENSION.len();
-                let target = &path[..path.len() - ext];
-                // (the layer's later patch of a path takes the earlier's place, as its later copy does: romfs/'s over
-                // romfslite/'s)
-                let k = content::layers::key(target);
-                parts.assets.retain(|a| a.layer != layer || content::layers::key(&a.rel) != k);
-                parts.assets.push(content::merge::AssetPatch {
-                    layer,
-                    rel: target.to_owned(),
-                    host: disk.host_path(&host),
-                });
-                n += 1;
-            }
             EntryKind::File => {
-                let (size, mtime) = disk.meta(&host).unwrap_or((0, 0));
-                b.add(&key, &disk.host_path(&host), &path, size, mtime, false, layer);
+                if let Some(target) = content::binpatch::target_of(&path) {
+                    // (the layer's later patch of a path takes the earlier's place, as its later copy does: romfs/'s
+                    // over romfslite/'s)
+                    let k = content::layers::key(target);
+                    parts.assets.retain(|a| a.layer != layer || content::layers::key(&a.rel) != k);
+                    parts.assets.push(content::merge::AssetPatch {
+                        layer,
+                        rel: target.to_owned(),
+                        host: disk.host_path(&host),
+                    });
+                } else {
+                    let (size, mtime) = disk.meta(&host).unwrap_or((0, 0));
+                    b.add(&key, &disk.host_path(&host), &path, size, mtime, false, layer);
+                }
                 n += 1;
             }
             EntryKind::Other => {}
@@ -4718,13 +4716,6 @@ fn add_ext(disk: &dyn Disk, dir: &Path, rel: &str, layer: usize, depth: usize, o
             EntryKind::Other => {}
         }
     }
-}
-
-/// Whether a RomFS path names an asset patch (`<path>.lspatch`, any case, with a name before it).
-fn is_asset_patch(path: &str) -> bool {
-    let ext = content::binpatch::EXTENSION;
-    let leaf = path.rsplit('/').next().unwrap_or(path);
-    leaf.len() > ext.len() && leaf.as_bytes()[leaf.len() - ext.len()..].eq_ignore_ascii_case(ext.as_bytes())
 }
 
 /// The member files under `dir`, a mod's folder named as the archive `archive` (`member`: `dir`'s path inside it),

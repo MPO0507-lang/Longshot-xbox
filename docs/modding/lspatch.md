@@ -13,8 +13,8 @@ patches (`romfs_ext/<path>.ips`, which Longshot also applies, [files.md](files.m
   and they keep working when the compressed file is written anew;
 - they name the **original's SHA-256**, so a patch applied to another version of the file (a game update) is refused,
   never turned into a damaged file; IPS has no such check;
-- they hold the author's changes and little else: what the diff finds in the original is copied from it, not stored.
-  What it does not find is stored as added bytes, which can include some unchanged bytes beside an edit (a span
+- they copy what the diff finds in the original from the player's own file, and store the rest. That rest is the
+  author's changes, and can be more: what the diff does not find is stored as added bytes, which can include some unchanged bytes beside an edit (a span
   shorter than the 16 bytes it matches by) or, for a file it finds nothing of (a very short one, or one rewritten
   throughout), the whole result. `mod asset diff` says each patch's size: a patch near the file's own size holds most
   of the file.

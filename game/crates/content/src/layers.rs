@@ -212,6 +212,9 @@ pub struct Change {
     pub now: Option<PathBuf>,
     /// Whether it is a folder now.
     pub is_dir: bool,
+    /// A folder an emulator mod's stub takes out or gives back: every path under it is served otherwise, opened or
+    /// not, so a reload counts it as a path the game has loaded (the restart note is offered).
+    pub whole_folder: bool,
 }
 
 /// Why a rebuild could not begin.
@@ -489,13 +492,21 @@ impl Builder<'_> {
                 was: a.host.map(Path::to_owned),
                 now: b.host.map(Path::to_owned),
                 is_dir: b.is_dir,
+                whole_folder: false,
             });
         }
         // (a folder a stub takes out, or gives back: every path under it is served otherwise, the game's own files too)
         for (dir, absent) in &self.table.removed_dirs {
             if !base.removed_dirs.iter().any(|(d, a)| d == dir && a == absent) {
                 let was = base.find(dir).and_then(Entry::served).map(Path::to_owned);
-                out.push(Change { key: dir.clone(), rel: dir.clone(), was, now: Some(absent.clone()), is_dir: true });
+                out.push(Change {
+                    key: dir.clone(),
+                    rel: dir.clone(),
+                    was,
+                    now: Some(absent.clone()),
+                    is_dir: true,
+                    whole_folder: true,
+                });
             }
         }
         for (dir, absent) in &base.removed_dirs {
@@ -506,6 +517,7 @@ impl Builder<'_> {
                     was: Some(absent.clone()),
                     now: None,
                     is_dir: true,
+                    whole_folder: true,
                 });
             }
         }
@@ -520,6 +532,7 @@ impl Builder<'_> {
                     was: Some(was.to_owned()),
                     now: None,
                     is_dir: false,
+                    whole_folder: false,
                 });
             }
         }

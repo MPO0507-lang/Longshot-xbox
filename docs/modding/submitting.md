@@ -51,8 +51,8 @@ release too.
   `mod.toml`, `src/`, `vendor/`, the mod's assets, data, README and licences. Tests, `types/`, `node_modules/`, the
   npm and TypeScript project files and dot files stay in your repository and are not shipped.
 - **Changed game files: as asset patches.** A mod may change the game's files. Ship each change as an
-  [asset patch](files.md#asset-patches) (`romfs/<path>.lspatch`, made with [`mod asset`](tools.md#asset)): it holds
-  your changes alone. A whole modified game file in `romfs/` is allowed too, and the index shows a warning beside a
+  [asset patch](files.md#asset-patches) (`romfs/<path>.lspatch`, made with [`mod asset`](tools.md#asset)): it stores
+  your changes, and copies the rest from each player's own game. A whole modified game file in `romfs/` is allowed too, and the index shows a warning beside a
   release that ships one.
 - **Never in it**: an unmodified game file, keys, the game's code, dumps, or anything else made from the game (your
   `extracted-assets/`, a generated `*.skeleton.gltf`), not even in the repository's history. No compiled programs or

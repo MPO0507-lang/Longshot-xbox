@@ -137,6 +137,16 @@ impl Head {
     }
 }
 
+/// The path an asset patch's path patches: `path` without its [`EXTENSION`], in any case, with a name before it in
+/// its last part; `None` when it is no asset patch's. The one rule the loader and `mod asset` share.
+#[must_use]
+pub fn target_of(path: &str) -> Option<&str> {
+    let n = EXTENSION.len();
+    let leaf = path.rsplit('/').next().unwrap_or(path);
+    (leaf.len() > n && leaf.as_bytes()[leaf.len() - n..].eq_ignore_ascii_case(EXTENSION.as_bytes()))
+        .then(|| &path[..path.len() - n])
+}
+
 /// SHA-256 of `data`.
 #[must_use]
 pub fn sha256(data: &[u8]) -> [u8; 32] {
@@ -564,6 +574,14 @@ mod tests {
         let p = make(original, result).unwrap();
         assert_eq!(apply(original, &p).unwrap(), result);
         p
+    }
+
+    #[test]
+    fn a_patchs_target_in_any_case() {
+        assert_eq!(target_of("UI/a.zs.lspatch"), Some("UI/a.zs"));
+        assert_eq!(target_of("UI/a.zs.LsPatch"), Some("UI/a.zs"));
+        assert_eq!(target_of("UI/.lspatch"), None);
+        assert_eq!(target_of("UI/a.zs"), None);
     }
 
     #[test]

@@ -5673,3 +5673,32 @@ fn a_layers_romfs_patch_takes_the_place_of_its_romfslite_one() {
     assert_eq!(parts.assets.len(), 1);
     assert!(parts.assets[0].host.ends_with("romfs/Data/X.bin.LSPATCH"));
 }
+
+/// F1 (#3774): a package whose only files are the emulators' other RomFS folders is unpacked and served.
+#[test]
+fn a_package_of_romfslite_alone_is_served() {
+    let d = scratch("package-romfslite");
+    std::fs::create_dir_all(d.join("mods")).unwrap();
+    let manifest = "id = \"a/lite\"\nname = \"a/lite\"\nversion = \"1.0.0\"\napi = \"0.3\"\n";
+    let zip = code_mods::testkit::zip_stored(&[
+        ("mod.toml", manifest.as_bytes()),
+        ("romfslite/UI/a.bin", b"lite"),
+        ("romfs_ext/UI/gone.bin.stub", b""),
+    ]);
+    std::fs::write(d.join("mods/lite.lsmod"), zip).unwrap();
+    std::fs::write(d.join("profile.json"), br#"{"v":1,"mods":[{"id":"a/lite","on":true}]}"#).unwrap();
+    let mut l = Loader::new(LoaderConfig {
+        disk: Arc::new(crate::disk::OsDisk),
+        packages: Arc::new(crate::loader::ArchivePackages),
+        game_dir: d.clone(),
+        profile: Some(d.clone()),
+        cache_dir: d.join("modcache"),
+        ..config(&Arc::new(MemDisk::new()), &[])
+    });
+    l.scan();
+    let layers = content::layers::Layers::new();
+    assert_eq!(l.publish_layers(&layers, None, None), 1, "its romfslite/ file");
+    let a = layers.live().find(&content::layers::key("UI/a.bin")).and_then(|e| e.served().map(Path::to_owned));
+    assert!(a.is_some_and(|p| p.ends_with("romfslite/UI/a.bin")));
+    std::fs::remove_dir_all(&d).unwrap();
+}
