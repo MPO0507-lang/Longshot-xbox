@@ -8,8 +8,10 @@ every frame (as HOS_AB may flip it): every PCM sample and the state after every 
 are game/crates/hos-audio-dsp's, built here as the game's are (cargo, the game profile) and linked as a library.
 
 Then each way is timed on 64 voices, in turn, five rounds each on a monotonic clock, and the medians and every round
-printed: a look, never a failure. --march x86-64-v3 builds both for the CPU level the game is built for (the C with no
-contraction either way, as the game's).
+printed: a look, never a failure. The CPU level of each side is its own: --c-march for the C, --rust-cpu for the
+kernels, --march for both (the C with no contraction either way, as the game's). A release compiles the C for x86-64-v3
+and carries its Rust at Rust's baseline (scripts/longshot_builder.py), so its pairing is --c-march x86-64-v3 --rust-cpu
+x86-64; a build from the checkout gives the Rust the C's level (the builder's rust.rs cc_env), --march x86-64-v3.
 
 The fixture runs without the shell's HOS_ variables: the mixer reads HOS_NATIVE_AUDIO_DSP itself (the fixture checks it
 finds the default, on), and a shell that set it to 0, or any other of the mixer's switches, must not change what is
@@ -19,6 +21,7 @@ Each change of BROKEN to the cut source must make the fixture fail: the comparis
 No game, no audio device.
 
 python -I -B tests/test_audio_native_dsp.py [--cc clang] [--cargo cargo] [--march x86-64-v3]
+    [--c-march x86-64-v3] [--rust-cpu x86-64]
 (the compiler: --cc, else $CC; then on Windows LONGSHOT_MINGW's or the checkout's tools/llvm-mingw's clang, the one that
 links the kernels' x86_64-pc-windows-gnullvm library; else clang or cc on PATH)
 """
@@ -95,6 +98,13 @@ def fixture_environment(environ, cc=""):
     return env
 
 
+def c_flags(c_march, windows):
+    """The fixture's flags that depend on the CPU level and the system. Off Windows, _POSIX_C_SOURCE on the command
+    line: the forced include (longshot_env.h) brings <stdlib.h> in before the fixture's own lines, and glibc under
+    -std=c11 has then chosen its features without clock_gettime and CLOCK_MONOTONIC"""
+    return [*(["-march=" + c_march] if c_march else []), *([] if windows else ["-D_POSIX_C_SOURCE=200809L"])]
+
+
 def kernels(cargo, march):
     """The crate as a static library, built as the game's Rust is: its file"""
     command = [cargo, "rustc", "--locked", "-p", "hos-audio-dsp", "--lib", "--profile", "game", "--crate-type", "staticlib",
@@ -123,19 +133,23 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cc", default=None)
     parser.add_argument("--cargo", default=None)
-    parser.add_argument("--march", default=None, help="the CPU level both sides are built for (the game's: x86-64-v3)")
+    parser.add_argument("--march", default=None, help="the CPU level both sides are built for: --c-march and --rust-cpu in one")
+    parser.add_argument("--c-march", default=None, help="the C's CPU level (a release's: x86-64-v3)")
+    parser.add_argument("--rust-cpu", default=None, help="the kernels' CPU level (a release's: x86-64, Rust's baseline)")
     parser.add_argument("--source", type=Path, default=ROOT / "host/nn_audio.c")
     args = parser.parse_args()
+    c_march, rust_cpu = args.c_march or args.march, args.rust_cpu or args.march
     cc = compiler(args.cc)
     cargo = args.cargo or os.environ.get("LONGSHOT_CARGO") or shutil.which("cargo")
     # (the environment's own rule, checked here: a shell's switch at 0 is not the fixture's)
     assert fixture_environment({"HOS_NATIVE_AUDIO_DSP": "0", "HOS_AB": "x", "hos_audio_stats": "1", "PATH": "p"}) == {"PATH": "p"}
+    assert c_flags("x86-64-v3", False) == ["-march=x86-64-v3", "-D_POSIX_C_SOURCE=200809L"] and c_flags(None, True) == []
     if not cc or not cargo:
         print("SKIP: no C compiler or no cargo")
         return
     source = args.source.read_text(encoding="utf-8")
     mixer = between(source, "#define FRAME 240", "/* (the output's platform parts")
-    library = kernels(cargo, args.march)
+    library = kernels(cargo, rust_cpu)
     system = ["-lntdll", "-luserenv", "-lws2_32", "-lbcrypt"] if os.name == "nt" else ["-lpthread", "-ldl", "-lm"]
     with tempfile.TemporaryDirectory(prefix="audio-native-dsp-") as temporary:
         folder = Path(temporary)
@@ -145,7 +159,7 @@ def main():
             executable = folder / (name + ".exe")
             command = [*cc, "-std=c11", "-O2", "-ffp-contract=off", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
                        "-Wno-unused-variable", "-Wno-unused-parameter", "-Wno-unused-but-set-variable",
-                       *(["-march=" + args.march] if args.march else []),
+                       *c_flags(c_march, os.name == "nt"),
                        "-include", str(ENV_ON_H), "-I" + str(folder), str(ROOT / "tests/audio_native_dsp_test.c"),
                        library, *system, "-lm", "-o", str(executable)]
             built = run(command, timeout=300)

@@ -12,7 +12,9 @@
 __declspec(dllimport) int __stdcall QueryPerformanceCounter(int64_t *count);
 __declspec(dllimport) int __stdcall QueryPerformanceFrequency(int64_t *frequency);
 #else
+#ifndef _POSIX_C_SOURCE   /* (tests/test_audio_native_dsp.py gives it on the command line, before the forced include) */
 #define _POSIX_C_SOURCE 200809L
+#endif
 #include <time.h>
 #endif
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #x); exit(1); } } while (0)

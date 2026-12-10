@@ -39,6 +39,7 @@ Used by `host/nn_audio.c`, through `longshot-rs` (the game's one static library)
 ```
 cargo test -p hos-audio-dsp
 python -I -B tests/test_audio_native_dsp.py [--cc clang] [--cargo cargo] [--march x86-64-v3]
+    [--c-march x86-64-v3] [--rust-cpu x86-64]
 ```
 
 The first holds each kernel to its C loop written out a sample at a time in Rust: steps below, at and above 1 and 40 000
@@ -48,7 +49,28 @@ numbers, denormals, and a ramp and a decoder broken on purpose, which must not p
 The second is the mixer itself: `host/nn_audio.c` from its constants to `render_frame`'s end compiled around authored
 voices, run with the switch off, on and flipped every frame, every PCM sample and the state after every frame compared;
 six changes that break it must each fail. The fixture runs without the shell's `HOS_` switches. It then times a frame
-of 64 voices both ways, in turn, on a monotonic clock, and prints the medians and every round (2026-12-10, a Ryzen 7
-5700X3D, both sides built for x86-64-v3: 228 us on the C loops, 135 to 141 us on the kernels; the kernels read a
-wave buffer's frames only after the steps say which ones the run takes, which costs the first channel its place
-inside the stepping loop, 99 us before).
+of 64 voices both ways, in turn, on a monotonic clock, and prints the medians and every round.
+
+Each side's CPU level is its own: `--c-march` for the C, `--rust-cpu` for the kernels, `--march` for both. A release
+compiles the C for x86-64-v3 and carries its Rust at Rust's baseline (`scripts/longshot_builder.py`), so the pairing
+players run is the first below; a build from the checkout gives the Rust the C's level (the builder's `rust.rs`), the
+second. 2026-12-10, a Ryzen 7 5700X3D, Windows, llvm-mingw 20261104's clang, Rust 1.99.1, us for a frame:
+
+| built as | the C loops, median | the kernels, median | |
+| --- | --- | --- | --- |
+| a release: `--c-march x86-64-v3 --rust-cpu x86-64` | 220.8 | 149.7 | 1.47x |
+| both at v3: `--march x86-64-v3` | 224.4 | 130.2 | 1.72x |
+
+| built as | the C loops, each round | the kernels, each round |
+| --- | --- | --- |
+| a release | 222.2 220.8 220.2 220.4 232.8 | 148.5 149.4 149.7 150.2 162.8 |
+| both at v3 | 224.4 231.0 226.4 218.7 216.9 | 130.2 129.7 131.4 130.4 128.6 |
+
+These are the last of four runs of each, taken in turn; the PC was busier in the earlier ones. All four medians, in the
+order run: a release, 283.6, 240.1, 223.7, 220.8 on the C loops and 195.2, 156.4, 160.2, 149.7 on the kernels (1.45x,
+1.54x, 1.40x, 1.47x); both at v3, 225.5, 222.8, 227.1, 224.4 and 136.6, 133.0, 131.3, 130.2 (1.65x, 1.68x, 1.73x,
+1.72x). The C is the same build in both, so its spread between them is the PC's. At the baseline the kernels are 15
+to 22 % slower than at v3 in the three quieter runs, and still ahead of the C loops in every run, by 1.40x at the least.
+
+The kernels read a wave buffer's frames only after the steps say which ones the run takes, which costs the first
+channel its place inside the stepping loop (99 us before, both at v3).
