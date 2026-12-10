@@ -65,6 +65,11 @@ pub fn key(rel: &str) -> String {
     out
 }
 
+/// Whether `key` is the folder `dir` (a key) or a path under it.
+fn under_or_at(key: &str, dir: &str) -> bool {
+    key.strip_prefix(dir).is_some_and(|r| r.is_empty() || r.starts_with('/'))
+}
+
 /// FNV-1a 64 of a key: the opened paths' hash.
 fn key_hash(s: &str) -> u64 {
     s.bytes().fold(0xcbf2_9ce4_8422_2325, |h, c| (h ^ u64::from(c)).wrapping_mul(0x100_0000_01b3))
@@ -486,6 +491,18 @@ impl Builder<'_> {
                 is_dir: b.is_dir,
             });
         }
+        // (a folder a stub takes out, or gives back: every path under it is served otherwise, the game's own files too)
+        for (dir, absent) in &self.table.removed_dirs {
+            if !base.removed_dirs.iter().any(|(d, a)| d == dir && a == absent) {
+                let was = base.find(dir).and_then(Entry::served).map(Path::to_owned);
+                out.push(Change { key: dir.clone(), rel: dir.clone(), was, now: Some(absent.clone()), is_dir: true });
+            }
+        }
+        for (dir, absent) in &base.removed_dirs {
+            if !self.table.removed_dirs.iter().any(|(d, _)| d == dir) {
+                out.push(Change { key: dir.clone(), rel: dir.clone(), was: Some(absent.clone()), now: None, is_dir: true });
+            }
+        }
         for (key, p) in &base.paths {
             if self.table.paths.contains_key(key) {
                 continue;
@@ -544,6 +561,8 @@ impl Builder<'_> {
         let Some(base) = &self.base else { return Vec::new() };
         self.table = Table::clone(base);
         self.table.served.retain(|s| !gone(&s.host));
+        // (a folder's stub gone: the folder is served again; its absent path is under the stub's own)
+        self.table.removed_dirs.retain(|(_, absent)| !absent.parent().is_some_and(&gone));
         let made_lost = self.table.inputs.iter().any(|p| gone(p))
             || self.table.paths.values().any(|p| p.made.is_some() && p.copies.iter().any(|c| gone(&c.host)));
         for p in self.table.paths.values_mut() {
@@ -788,7 +807,7 @@ impl Layers {
             return Some(startup);
         }
         if let Some((_, absent)) =
-            t.removed_dirs.iter().find(|(d, _)| key.strip_prefix(d.as_str()).is_some_and(|r| r.starts_with('/')))
+            t.removed_dirs.iter().find(|(d, _)| under_or_at(&key, d))
         {
             return Some(absent.clone());
         }
@@ -872,9 +891,8 @@ impl Layers {
             if name.is_empty() || name.contains('/') {
                 continue;
             }
-            // (the name as the mod spells it: the host file's last part)
-            let host = top.host.to_string_lossy();
-            let real = host.rsplit(['\\', '/']).next().unwrap_or(&host).to_owned();
+            // (the name as the mod spells it: the path's last part, never a made file's name in modcache/)
+            let real = p.rel.rsplit('/').next().unwrap_or(&p.rel).to_owned();
             if base_dir.is_some_and(|d| d.join(&real).exists()) {
                 continue;
             }

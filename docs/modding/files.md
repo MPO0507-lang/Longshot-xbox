@@ -120,7 +120,8 @@ have the RomFS folders the emulators of yuzu's lineage read besides `romfs/`, an
   game's own). Of several mods' `.ips` for one path only the one of the mod lowest in the list applies, as an emulator
   applies one. As on the emulators, a record past the file's end refuses the whole patch, one that runs past it is cut
   there (a patch never grows a file), and a patch with no end marker is refused: the file is served as it was, and the
-  log says so. The patched file is served whole, so several mods' copies of that path are not merged.
+  log says so. The patched file is served whole, so several mods' copies of that path are not merged. Unlike on the emulators, a
+  file larger than 256 MiB is not patched (the log says so).
 - **`romfs_ext/<path>.stub`**: the file or folder at `<path>` is taken out of the RomFS (any mod's stub): the game's
   open of it finds nothing. A folder listing still names a removed game file.
 

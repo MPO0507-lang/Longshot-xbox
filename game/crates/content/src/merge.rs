@@ -805,21 +805,32 @@ impl Step<'_, '_, '_> {
             };
             let Some(base) = base else {
                 self.count(e.layer).ext_failed += 1;
-                self.say(&format!("{who}: romfs_ext/{}.ips: no file to patch, or it cannot be read", e.rel));
-                continue;
-            };
-            let Some(ips_bytes) = self.rom.host(&e.host, false) else { continue };
-            let Some(made) = crate::ips::apply(&base, &ips_bytes) else {
-                self.count(e.layer).ext_failed += 1;
+                let large = self.rom.game_size(&e.rel).is_some_and(|n| n > PART_MAX as u64);
                 self.say(&format!(
-                    "{who}: romfs_ext/{}.ips: not applied (not an IPS patch the emulators apply)",
-                    e.rel
+                    "{who}: romfs_ext/{}.ips: {}",
+                    e.rel,
+                    if large {
+                        "not applied: the file is larger than 256 MiB, the most an IPS patch is applied to here"
+                    } else {
+                        "no file to patch, or it cannot be read"
+                    }
                 ));
                 continue;
             };
+            let Some(ips_bytes) = self.rom.host(&e.host, false) else { continue };
             let made_key = mix(mix(mix_str(SEED, "longshot ips 1"), &base), &ips_bytes);
             let path = self.made_path(&e.rel, made_key);
-            if !self.rom.exists(&path) {
+            // (found made: the patch is not applied again. Its name is of the base's and the patch's bytes, and an
+            // IPS patch never changes a file's length, so a file of another length is one cut short: made again)
+            if self.rom.host_size(&path) != Some(base.len() as u64) {
+                let Some(made) = crate::ips::apply(&base, &ips_bytes) else {
+                    self.count(e.layer).ext_failed += 1;
+                    self.say(&format!(
+                        "{who}: romfs_ext/{}.ips: not applied (not an IPS patch the emulators apply)",
+                        e.rel
+                    ));
+                    continue;
+                };
                 // (written as it is: the bytes as stored, a .zs's frame and all)
                 if !self.rom.write(&path, &made, false) {
                     self.count(e.layer).ext_failed += 1;
@@ -2644,9 +2655,24 @@ mod tests {
         assert_eq!(served("UI/gone.bin"), None, "removed");
         assert!(b.find(&layers::key("UI/gone.bin")).unwrap().served().unwrap().starts_with("/mods/1/romfs_ext"));
         assert_eq!(out.counts[&1].ext_failed, 1, "a file the game lacks");
+        let mut b0 = layers.builder();
+        b0.add(&layers::key("UI/b.bin"), Path::new("/mods/1/romfs/UI/b.bin"), "UI/b.bin", 6, 1, false, 1);
+        let again = merge(&mut b0, &parts, &rom, Path::new("/g/modcache"), &name);
+        assert_eq!(again.written, 0, "found made: not applied again");
         b.publish();
         assert!(layers.resolve("Old/x.bin").is_some_and(|p| p.starts_with("/mods/1/romfs_ext/Old.stub")), "a folder");
         assert!(layers.resolve("Oldx.bin").is_none());
+        assert!(layers.resolve("Old").is_some(), "the folder itself too");
+        // (a rebuild without the stub, and one whose stub file is gone: the folder is a change, served again)
+        layers.enable_rebuilds();
+        let b2 = layers.rebuild().unwrap();
+        assert!(b2.changes().iter().any(|c| c.key == "old" && c.is_dir && c.now.is_none()));
+        drop(b2);
+        let mut b3 = layers.rebuild().unwrap();
+        let changes = b3.drop_gone(|p| p.ends_with("Old.stub"));
+        assert!(changes.iter().any(|c| c.key == "old" && c.now.is_none()));
+        b3.publish();
+        assert!(layers.resolve("Old/x.bin").is_none());
     }
 
     #[test]
@@ -2717,6 +2743,19 @@ mod tests {
         let mut b = layers.builder();
         let again = merge(&mut b, &parts, &rom, Path::new("/g/modcache"), &name);
         assert_eq!((again.served, again.counts[&1].assets_failed), (0, 1));
+    }
+
+    #[test]
+    fn a_patched_file_is_listed_by_its_own_name() {
+        let mut rom = MemRom::default();
+        rom.game.insert("Data/Table.bin".into(), vec![1; 100]);
+        let parts = Parts { assets: vec![asset(&rom, 1, "Data/Table.bin", &[1; 100], &[2; 100])], ..Parts::default() };
+        let layers = Layers::new();
+        let mut b = layers.builder();
+        merge(&mut b, &parts, &rom, Path::new("/g/modcache"), &name);
+        b.publish();
+        let names: Vec<String> = layers.dir_extras("Data", None).into_iter().map(|e| e.name).collect();
+        assert_eq!(names, ["Table.bin"], "never the made file's name in modcache/");
     }
 
     #[test]
