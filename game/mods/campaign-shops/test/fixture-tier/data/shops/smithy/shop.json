@@ -1,0 +1,8 @@
+{
+  "format": "flame.shop/1",
+  "x-what": "Made up for the tests: a smithy sold in its keeper's talk, offering a tier of the campaign's items (the Giant's Knife of data/items/biggoron-sword).",
+  "id": "smithy",
+  "name": "The Smithy",
+  "keeper": "Npc_Goron_001",
+  "offers": [{ "item": "giants-knife", "price": 200 }]
+}

@@ -1,0 +1,17 @@
+# A campaign with one shop sold in its keeper's talk, of the game's own items alone (test/siblings.test.ts): what
+# the mod keeps and gives with no other system mod in the game.
+id = "test/fixture-talk"
+name = "Talk"
+version = "0.1.0"
+api = "0.1"
+runtime = "js"
+entry = "src/main.js"
+saves = "separate"
+multiplayer = "all"
+dependencies = ["system/campaign-shops >= 0.1.0"]
+
+[campaign]
+title = "Talk"
+
+[game]
+builds = ["*"]

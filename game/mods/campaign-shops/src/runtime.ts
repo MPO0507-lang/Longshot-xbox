@@ -21,7 +21,7 @@ import { shelfFlag, soldOutFlag } from "../vendor/@longshot/campaign-lib@0.1.0/d
 
 import type { Item } from "@longshot/campaign-lib/items/item";
 import { giveItem } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/purse.js";
-import { getFlag, setFlag } from "../vendor/@longshot/campaign-lib@0.1.0/dist/flags/client.js";
+import { flagsKept, getFlag, setFlag } from "../vendor/@longshot/campaign-lib@0.1.0/dist/flags/client.js";
 import { soldFlag } from "../vendor/@longshot/campaign-lib@0.1.0/dist/shops/catalog.js";
 import type { Shop } from "@longshot/campaign-lib/shops/shop";
 import { saleNames } from "../vendor/@longshot/campaign-lib@0.1.0/dist/shops/sale.js";
@@ -64,7 +64,8 @@ const write = (id: string, v: number): void => {
 /** Offer `k` of shop `s` paid for in its keeper's talk: the purchase counted, the item given. */
 export function bought(campaign: readonly Item[], shop: Shop, k: number): void {
   const o = shop.offers[k];
-  if (o.stock !== null && !setFlag(`:${soldFlag(shop, k)}`, sold(shop, k) + 1)) log.warn(`${shop.id}: no playthrough to count the purchase in`);
+  // (no flags mod in the game: nothing counts a purchase, said once at the start)
+  if (o.stock !== null && flagsKept() && !setFlag(`:${soldFlag(shop, k)}`, sold(shop, k) + 1)) log.warn(`${shop.id}: no playthrough to count the purchase in`);
   giveItem(campaign, o.item, o.count);
   log.info(`${shop.id}: bought ${o.count} ${o.item} for ${o.price}`);
 }
@@ -114,7 +115,7 @@ export function priceShelf(shop: Shop, map: string): number {
 export function boughtAtShelf(shop: Shop, item: string): number | null {
   const k = shop.offers.findIndex((o, k) => o.item === item && o.stock !== null && sold(shop, k) < o.stock);
   if (k < 0) return null;
-  if (!setFlag(`:${soldFlag(shop, k)}`, sold(shop, k) + 1)) log.warn(`${shop.id}: no playthrough to count the purchase in`);
+  if (flagsKept() && !setFlag(`:${soldFlag(shop, k)}`, sold(shop, k) + 1)) log.warn(`${shop.id}: no playthrough to count the purchase in`);
   log.info(`${shop.id}: bought ${shop.offers[k].item} at the shelf (${sold(shop, k)} of ${shop.offers[k].stock})`);
   return k;
 }
@@ -138,6 +139,12 @@ export function keepShelves(shops: readonly Shop[]): void {
 export function startShops(campaign: readonly Item[], shops: readonly Shop[]): void {
   // (a campaign with no shop: nothing to keep, nothing asked of the game each frame)
   if (!shops.length) return;
+  // (said once, with what it means here; the flags' client says the rest)
+  if (!flagsKept()) {
+    const stocked = shops.some((s) => s.offers.some((o) => o.stock !== null));
+    const waiting = shops.some((s) => s.offers.some((o) => o.requires.some((f) => f.startsWith(":"))));
+    log.info(`shops: no flags mod: a purchase is not counted${stocked ? " (an offer's stock never runs out)" : ""}${waiting ? "; an offer that requires a campaign flag is never on the shelf" : ""}`);
+  }
   // (a bought flag gives once as it goes from 0 to 1, should the script fail to clear it)
   const last = new Map<string, number>();
   let wait = 0;

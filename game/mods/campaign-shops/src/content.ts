@@ -4,10 +4,14 @@
 import * as log from "longshot/log";
 
 import { anchoredAtData } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/read.js";
-import { readItems } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/catalog.js";
+import { there } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/siblings.js";
+import { ITEMS_MOD, readItems } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/catalog.js";
 import { readShops } from "../vendor/@longshot/campaign-lib@0.1.0/dist/shops/catalog.js";
+import { TIERS } from "./off.ts";
 import { declareSaleFlags } from "../vendor/@longshot/campaign-lib@0.1.0/dist/shops/sale.js";
 
 anchoredAtData();
-const shops = readShops(readItems());
+// (the campaign's items are read for the offers of a tier: with no items mod in the game no tier is made, so none is
+// read, and an offer of one is refused by name)
+const shops = readShops(there(ITEMS_MOD, TIERS) ? readItems() : []);
 log.info(`Mapmaking toolbox: Shops: ${shops.length} shops, ${declareSaleFlags(shops)} sale flags`);

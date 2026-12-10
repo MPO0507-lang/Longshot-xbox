@@ -1,0 +1,11 @@
+{
+  "format": "flame.shop/1",
+  "x-what": "Made up for the tests: a stand sold in its keeper's talk, the game's own items alone. The nuts have a stock of one; the arrows wait for a campaign flag.",
+  "id": "nut-stand",
+  "name": "The Nut Stand",
+  "keeper": "Npc_Kokiri_001",
+  "offers": [
+    { "item": "Item_DekuNut", "count": 5, "price": 15, "stock": 1 },
+    { "item": "Item_Arrow", "count": 10, "price": 20, "requires": [":StandHired"] }
+  ]
+}

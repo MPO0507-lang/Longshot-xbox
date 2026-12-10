@@ -48,7 +48,7 @@ A shelf, Emberfall's Goron stall (`data/shops/goron-stall`):
 
 | Field | Type | | What |
 |---|---|---|---|
-| `format` | `"flame.shop/1"` | required | The structure and its version |
+| `format` | `"shop/1"`, a prefix before it or not | required | The structure and its version: bare, with the toolbox's word (`"flame.shop/1"`, as in these pages) or with your campaign's own prefix ([the format's prefix](../../../campaign-lib/docs/data.md#the-formats-prefix)) |
 | `id` | id | required | The shop's id |
 | `name` | text | required | The shop's name (the debug page) |
 | `way` | `"talk"` or `"shelf"` | `"talk"` | How it sells: in the keeper's talk, or the game's own shelf |

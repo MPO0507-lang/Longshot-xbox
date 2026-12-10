@@ -17,7 +17,9 @@ anchor = "data"
 content = "src/content.ts"
 entry = "src/main.tsx"
 permissions = ["actors.read", "content.add", "items.grant", "items.read", "state.read", "state.write", "storage", "ui.settings", "ui.window"]
-dependencies = ["system/campaign-flags >= 0.1.0", "system/campaign-items >= 0.1.0"]
+# Both optional: without the flags a purchase is not counted; without the items a shop sells the game's own items only
+# (README.md, "Works alone / with": the dialogs and the maps too, which reach this mod and are not reached by it).
+dependencies = ["? system/campaign-flags >= 0.1.0", "? system/campaign-items >= 0.1.0"]
 multiplayer = "all"
 system = { enabled = "with-mods", required = false }
 
