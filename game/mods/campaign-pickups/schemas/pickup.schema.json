@@ -1,10 +1,16 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://longshot.magicbean.dev/schemas/campaign/pickup.schema.json",
-  "title": "flame.pickup/1",
-  "description": "An item of the game's lying in a campaign map, or at a place of one of the game's own maps, taken as a piece of heart is. game/mods/campaign-pickups/docs/pickup.md. Read by game/campaign-lib/src/pickups/pickup.ts, which is the reference: this schema is for editors.",
+  "title": "flame.pickup/2",
+  "description": "An item of the game's lying in a campaign map, or at a place of one of the game's own maps, taken as a piece of heart is; or (takes, version 2) a chest or an item the game placed, changed where it is: only what the file states. game/mods/campaign-pickups/docs/pickup.md. Read by game/campaign-lib/src/pickups/pickup.ts, which is the reference: this schema is for editors.",
   "type": "object",
-  "required": ["format", "id", "gives", "name", "getMessage", "flag"],
+  "required": ["format", "id"],
+  "if": { "required": ["takes"] },
+  "then": {
+    "not": { "anyOf": [ { "required": ["at"] }, { "required": ["appears"] } ] },
+    "dependentRequired": { "name": ["gives", "getMessage"], "getMessage": ["gives", "name"], "description": ["gives", "name", "getMessage"] }
+  },
+  "else": { "required": ["gives", "name", "getMessage", "flag"] },
   "patternProperties": { "^x-": {} },
   "additionalProperties": false,
   "$defs": {
@@ -22,14 +28,22 @@
   },
   "properties": {
     "$schema": { "type": "string" },
-    "format": { "type": "string", "pattern": "^([a-z][a-z0-9]*(-[a-z0-9]+)*\\.)?pickup/1$", "description": "The structure and its version, a prefix before it or not: \"pickup/1\", the toolbox's \"flame.pickup/1\", or the campaign's own prefix (its data/campaign/campaign.json)" },
+    "format": { "type": "string", "pattern": "^([a-z][a-z0-9]*(-[a-z0-9]+)*\\.)?pickup/[12]$", "description": "The structure and its version, a prefix before it or not: \"pickup/2\", the toolbox's \"flame.pickup/1\", or the campaign's own prefix (its data/campaign/campaign.json)" },
     "id": { "type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$", "maxLength": 24 },
     "gives": { "description": "What Link gets: the game's item (Item_Gauntlet_Goron, a capital first) or a tier of the campaign's by its id (rare-metal); a lower-case name that is no tier is refused at the start", "anyOf": [{ "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]{0,62}$" }, { "type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$" }] },
     "appears": { "description": "The campaign flag it lies there only once set; else from the start", "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$" },
     "name": { "$ref": "#/$defs/text" },
     "getMessage": { "$ref": "#/$defs/text" },
     "description": { "$ref": "#/$defs/text" },
-    "flag": { "description": "The campaign flag set once it is taken", "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$" },
+    "takes": {
+      "description": "A chest or an item the game placed, changed where it is (version 2): only what the file states (gives, the get box's words, flag); with takes alone nothing of it changes. Not with at or appears",
+      "type": "object", "required": ["map", "placement"], "patternProperties": { "^x-": {} }, "additionalProperties": false,
+      "properties": {
+        "map": { "description": "The game map it is in (KokiriForest), a capital first", "type": "string", "pattern": "^[A-Z][A-Za-z0-9_]{0,62}$" },
+        "placement": { "description": "Its placement's id: 16 hex digits, 0x before them or not (items.checked's location, or mod catalog --maps, gives it)", "type": "string", "pattern": "^(0x)?[0-9a-fA-F]{16}$" }
+      }
+    },
+    "flag": { "description": "The campaign flag set once it is taken (with takes: once the game's chest or item there is opened or taken; optional)", "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$" },
     "at": {
       "description": "Where it lies in one of the game's own maps (the pickups runtime sets it there while Link is in that map, at that age, until it is taken); left out: a campaign map lays it with an empty (pickup = \"<id>\")",
       "type": "object", "required": ["map", "position"], "patternProperties": { "^x-": {} }, "additionalProperties": false,

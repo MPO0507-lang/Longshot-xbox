@@ -6,7 +6,17 @@ import { item, model } from "longshot/content";
 
 import { HIDDEN, gameId, gameItemOf } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/catalog.js";
 import type { Item, Tier } from "@longshot/campaign-lib/items/item";
-import type { Pickup } from "@longshot/campaign-lib/pickups/pickup";
+import { type Pickup, type TakenPickup, takenCopied } from "../vendor/@longshot/campaign-lib@0.1.0/dist/pickups/pickup.js";
+
+/** What a copy of the piece of heart is made of: a pickup lying in a map, or one of the game's taken whose gift has
+ *  the campaign's words (`takenCopied`). */
+export type Copy = Pick<Pickup, "id" | "gives" | "name" | "getMessage" | "description">;
+
+/** A taken pickup's copy, when it is given through one (`takenCopied`); null when it gives the item itself or nothing. */
+export function copyOfTaken(t: TakenPickup): Copy | null {
+  if (!takenCopied(t)) return null;
+  return { id: t.id, gives: t.gives!, name: t.name!, getMessage: t.getMessage!, ...(t.description !== undefined ? { description: t.description } : {}) };
+}
 
 /** What is off with no items mod in the game, as the log says it once (content and entry alike). */
 export const TIERS = "a pickup that gives a campaign tier, and a tier's look on one lying";
@@ -32,7 +42,7 @@ export function tiersOf(items: readonly Item[]): { tiers: { [tier: string]: stri
  *  `mesh` is drawn over it, game/mods/campaign-items/src/look.ts). */
 /** `models`: each tier drawn by the game as its own model (its `model`): the copy is drawn in that model, made again
  *  here for it (a model made by the items submod is that mod's, not this one's). */
-export function declarePickups(pickups: readonly Pickup[], tiers: { readonly [tier: string]: string } = {}, meshed: ReadonlySet<string> = new Set(),
+export function declarePickups(pickups: readonly Copy[], tiers: { readonly [tier: string]: string } = {}, meshed: ReadonlySet<string> = new Set(),
   models: { readonly [tier: string]: NonNullable<Tier["model"]> } = {}): { [id: string]: string } {
   const made: { [id: string]: string } = {};
   for (const p of pickups) {

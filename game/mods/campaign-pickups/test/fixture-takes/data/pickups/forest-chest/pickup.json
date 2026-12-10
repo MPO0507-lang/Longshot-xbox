@@ -1,0 +1,7 @@
+{
+  "format": "pickup/2",
+  "id": "forest-chest",
+  "takes": { "map": "FakeForest", "placement": "0x00A1B2C3D4E5F607" },
+  "gives": "Item_Bomb",
+  "flag": "ForestChestOpened"
+}

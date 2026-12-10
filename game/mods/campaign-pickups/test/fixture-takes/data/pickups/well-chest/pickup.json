@@ -1,0 +1,8 @@
+{
+  "format": "pickup/2",
+  "id": "well-chest",
+  "takes": { "map": "FakeVillage", "placement": "0123456789abcdef" },
+  "gives": "Item_Bottle",
+  "name": { "en": "Old Bottle" },
+  "getMessage": { "en": "You got an old bottle!\nIt smells of the well." }
+}

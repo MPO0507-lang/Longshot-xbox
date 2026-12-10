@@ -1,0 +1,18 @@
+# A campaign of this mod's tests (test/takes.test.ts): three chests the game placed, taken where they are (made-up map
+# and placement ids): one gives another of the game's items and sets a flag once opened, one gives a bottle with the
+# campaign's own words, one is only named (nothing of it changes).
+id = "test/fixture-takes"
+name = "Fixture: the game's chests taken"
+version = "0.1.0"
+api = "0.1"
+runtime = "js"
+entry = "src/main.js"
+saves = "separate"
+multiplayer = "all"
+dependencies = ["system/campaign-pickups >= 0.1.0"]
+
+[campaign]
+title = "Fixture: the game's chests taken"
+
+[game]
+builds = ["*"]
