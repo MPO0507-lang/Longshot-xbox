@@ -1735,13 +1735,21 @@ impl Content {
                 // a schedule of many states and settings can pass either)
                 // (its own talk kept, as asked: every action one of its game day's, unless the mod gives it a talk)
                 let silent = if self.talks(r.actor) { Vec::new() } else { r.silent(&schedule) };
-                if !silent.is_empty() && r.decl.json.get("keepTalk").and_then(Json::as_bool) == Some(true) {
-                    return Err(fail(format!(
-                        "the talk of {game_actor} is not kept: its own talk may not answer at {} ({}): fewer places, \
+                // (asked on any routine of the actor: its patrols share this one schedule, read at the first)
+                let keeps = routines
+                    .iter()
+                    .find(|k| k.actor == r.actor && k.decl.json.get("keepTalk").and_then(Json::as_bool) == Some(true));
+                if let Some(k) = keeps.filter(|_| !silent.is_empty()) {
+                    return Err(OutputError::Patrol {
+                        kind: k.decl.kind.name(),
+                        placement: k.decl.name.clone(),
+                        why: format!(
+                            "the talk of {game_actor} is not kept: its own talk may not answer at {} ({}): fewer places, \
                          or a talk of the mod's (changeActor's talk)",
-                        silent.join(", "),
-                        Routine::game_day(&schedule)
-                    )));
+                            silent.join(", "),
+                            Routine::game_day(&schedule)
+                        ),
+                    });
                 }
                 let (file, ops) = schedule_patch_file(own.is_some(), r, &schedule, &silent);
                 if ops > crate::patch::OPS || file.0.len() >= crate::patch::MAX {
@@ -4057,6 +4065,53 @@ mod tests {
         let bad = br#"{"actor": "Npc_Villager", "placement": "00a1b2c3d4e5f607", "map": "Village", "age": "adult",
             "keepTalk": "yes", "actions": [{"go": [4, 0, 2]}]}"#;
         assert!(c.declare("schedule", bad).is_err(), "true or false");
+    }
+
+    /// The storied villager with no walk in its game day (its default's `Wander1` taken out).
+    fn storied_schedule_without_walk() -> GameSchedule {
+        let mut doc = storied_schedule("");
+        let noon = crate::patch::Patch::parse(
+            br#"{"target": "x", "ops": [{"op": "remove", "path": "DefaultSchedule/ActionSchedule/1"}]}"#,
+        )
+        .unwrap();
+        assert!(
+            crate::patch::apply(&mut doc, &[crate::patch::PatchUse { patch: &noon, layer: 1 }]).failures.is_empty()
+        );
+        GameSchedule::read(GameSchedule::named("Npc_Villager").file, doc.root.as_ref())
+    }
+
+    #[test]
+    fn keep_talk_on_any_patrol_of_an_actor_is_checked() {
+        // (two placements of the villager, each patrolling; its game day has no walk, so its own talk may not answer
+        // on either. The schedule is one for both, read once: `keepTalk` on the second is still a refusal)
+        let at = Node::Array(vec![Node::Float(1.0), Node::Float(0.0), Node::Float(2.0)]);
+        let placed = |hash: u64| {
+            dict(vec![("Gyaml", Node::string("Npc_Villager")), ("Hash", Node::UInt64(hash)), ("Translate", at.clone())])
+        };
+        let map = byml(dict(vec![(
+            "Actors",
+            Node::Array(vec![placed(0x00a1_b2c3_d4e5_f607), placed(0x00a1_b2c3_d4e5_f608)]),
+        )]));
+        let game = Village { map: map.write().unwrap(), schedule: storied_schedule_without_walk(), ..village() };
+        let two = |keep_first: bool, keep_second: bool| {
+            let mut c = patrol_content(
+                "Npc_Villager",
+                "00a1b2c3d4e5f607",
+                if keep_first { r#", "keepTalk": true"# } else { "" },
+            );
+            let rail = c.decls.iter().find(|e| e.kind == Kind::Path).unwrap().name.clone();
+            let keep = if keep_second { r#", "keepTalk": true"# } else { "" };
+            let def =
+                format!(r#"{{"path": "{rail}", "actor": "Npc_Villager", "placement": "00a1b2c3d4e5f608"{keep}}}"#);
+            c.declare("patrol", def.as_bytes()).unwrap();
+            c.outputs(&Game { files: Some(&game), ..Game::default() })
+        };
+        assert!(two(false, false).is_ok(), "not asked: made");
+        let e = two(true, false).unwrap_err();
+        assert!(e.to_string().contains("its walk"), "{e}");
+        let e = two(false, true).expect_err("the second patrol's keepTalk is a refusal too");
+        assert_eq!(e.code(), "plan.patrol");
+        assert!(e.to_string().contains("its walk") && e.to_string().contains("0x00a1b2c3d4e5f608"), "{e}");
     }
 
     #[test]
