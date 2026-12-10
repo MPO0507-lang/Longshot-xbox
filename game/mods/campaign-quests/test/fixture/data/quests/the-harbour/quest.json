@@ -1,0 +1,7 @@
+{
+  "format": "flame.quest/6",
+  "id": "the-harbour",
+  "name": { "en": "The Harbour" },
+  "x-why": "A step done by itself once Link reaches one of the game's maps (TestHarbour, a made-up name: either age's file), its campaign flag set then.",
+  "steps": [{ "id": "reached", "needs": { "map": "TestHarbour" }, "sets": [":HarbourReached"] }]
+}

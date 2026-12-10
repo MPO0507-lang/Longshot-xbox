@@ -108,6 +108,24 @@ export default {
     const written = game.writes.filter((w) => w.call === "game.flags.set").map((w) => `${w.flag}=${w.value} ${w.result}`);
     assert.deepEqual(written, ["Event.TestGateOpen=1 ok"], "the one game flag the file opts in to, and no other (the bridge only read)");
   },
+  "a step on a map reached is done once Link is in that map, as the game names it (either age's file), and not before": async (game: FakeGame, assert) => {
+    const { flags } = await begin(game, "test/fixture");
+    game.enterMap("TestVillage", { timeOfDay: 9 });
+    await game.frames(60);
+    assert.equal(flags[":quest.the-harbour"] ?? 0, 0, "in the village: waiting");
+    game.enterMap("TestHarbourside_Adult", { timeOfDay: 9 });
+    await game.frames(60);
+    assert.equal(flags[":quest.the-harbour"] ?? 0, 0, "a map whose name only begins the same: not it");
+    game.enterMap("TestHarbour_Adult", { timeOfDay: 9 });
+    await game.frames(60);
+    assert.equal(flags[":quest.the-harbour"], 1, `done by itself in the harbour: ${said(game).join(" | ")}`);
+    assert.equal(flags[":HarbourReached"], 1);
+    // (the reader: a map's name or a campaign map's id; a step with no npc may wait on a map alone)
+    const q = (needs: object) => readQuestFile("q.json", { format: "flame.quest/6", id: "q", name: "Q", steps: [{ id: "a", needs }] } as unknown as Json);
+    assert.equal(q({ map: "emberfall" }).steps[0].needs.map, "emberfall");
+    assert.throws(() => q({ map: "Ember Fall" }), /needs\.map/);
+    assert.deepEqual(readQuestFile("q.json", { format: "flame.quest/5", id: "q", name: "Q", steps: [{ id: "a", needs: { flags: [":F"] } }] } as unknown as Json).steps[0].needs.map, undefined, "a version 5 file reads as it did");
+  },
   "a carriable out lies at its home; carried down a height it is not lost; fallen that far from his hands it is, and lies at its home again": async (game: FakeGame, assert) => {
     await begin(game, "test/fixture", { ":quest.the-errand": 1 });
     game.setPlayer({ position: { x: 30, y: LIFT, z: 30 } });

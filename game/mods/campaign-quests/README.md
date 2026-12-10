@@ -8,7 +8,7 @@
 |---|---|
 | content (`src/content.ts`, `src/declare.ts`) | each quest whose steps all have their `log` a challenge of the game's quest log: a row of its Challenge table copied from a listed side event, its progress flag, its entry in the log's list (20 at most: a quest takes the place of one of the game's own), its texts in every language |
 | quest log (`src/log.ts`) | the log's tab opened (the story the campaign skips opens it), and each logged quest's challenge flag set to its progress after a load (the game does not save a mod's flag) |
-| steps by themselves (`src/by-itself.ts`) | a step with no NPC (a web burnt, a rock lifted) done once what it needs is there, and a talk's step the story has gone past (`past`), looked at a few times a second in play |
+| steps by themselves (`src/by-itself.ts`) | a step with no NPC (a web burnt, a rock lifted, a map reached: `needs.map`) done once what it needs is there, and a talk's step the story has gone past (`past`), looked at a few times a second in play |
 | carriables (`src/carry.ts`) | a thing Link carries in his hands from the step that hands it to the NPC it is brought to (`data/carriables`, [docs/carriable.md](docs/carriable.md)): the game's own liftable actor, the carriable's look drawn on it |
 | debug page | "Quests": each quest's progress, its next step and what it still needs, Reset |
 

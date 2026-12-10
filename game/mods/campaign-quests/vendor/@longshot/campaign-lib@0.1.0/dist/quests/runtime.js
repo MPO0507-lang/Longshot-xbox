@@ -1,11 +1,23 @@
+import { state } from "longshot/game";
 import * as log from "longshot/log";
 import { getFlag, setAnyFlag, setFlag } from "../flags/client.js";
 import { addRupees, giveItem, holds, rupees, takeItem } from "../items/purse.js";
 import { broughtFlag } from "./carriable.js";
 import { progressFlag } from "./catalog.js";
+import { inMap } from "../maps/names.js";
+function mapNow() {
+    try {
+        return state().map ?? null;
+    }
+    catch {
+        return null;
+    }
+}
 export const stepsDone = (q) => getFlag(progressFlag(q));
 export const nextStep = (q) => q.steps[stepsDone(q)] ?? null;
 export function stillNeeds(campaign, q, step, spent) {
+    if (step.needs.map !== undefined && !inMap(mapNow(), step.needs.map))
+        return `needs Link in ${step.needs.map}`;
     const flags = [...(stepsDone(q) === 0 ? q.requires : []), ...step.needs.flags].filter((f) => getFlag(f) === 0);
     if (flags.length)
         return `needs ${flags.join(", ")}`;

@@ -1,4 +1,4 @@
-# Quest (`flame.quest/5`)
+# Quest (`flame.quest/6`)
 
 A quest: steps in order, each done by talking to its NPC once what it needs is there. A step takes what it asks for,
 sets the campaign's flags (and the game's own, when the file says so) and gives a reward; how many steps are done is kept with the playthrough
@@ -16,7 +16,7 @@ campaign's: the game's menu shows it (Minus, its middle tab). The step's talk mo
 
 ```json
 {
-  "format": "flame.quest/5",
+  "format": "flame.quest/6",
   "id": "the-last-fire",
   "name": "The Last Fire",
   "kind": "main",
@@ -50,7 +50,7 @@ campaign's: the game's menu shows it (Minus, its middle tab). The step's talk mo
 
 | Field | Type | | What |
 |---|---|---|---|
-| `format` | `"flame.quest/5"` | required | The structure and its version |
+| `format` | `"flame.quest/6"` | required | The structure and its version (a file of versions 1 to 5 reads the same) |
 | `id` | id | required | The quest's id |
 | `name` | text | required | Its name (the quest log's title too) |
 | `kind` | `"main"` or `"side"` | `"side"` | Where the game's quest log lists it: with the main story or the side events |
@@ -64,7 +64,7 @@ campaign's: the game's menu shows it (Minus, its middle tab). The step's talk mo
 |---|---|---|---|
 | `id` | id | required | The step's id, once in the quest |
 | `npc` | NPC id | none | Who it is done with, in its talk: an NPC of `data/npcs` (checked), new (its `look`) or a character of the game's taken (its npc.json's `takes`: [npc.md](../../campaign-npcs/docs/npc.md); taking it changes nothing of it by itself, and a step on it needs no NPCs mod). A game actor's name (`Npc_Hylia_012_Adult`) is refused as the game starts: it would have no talk of ours, and the quest would wait on it in silence; take the character with an npc.json and name that file's id. Without one the step is done by itself as soon as all it needs is there (checked a few times a second in play): it must then need something, a flag or an item (The Last Fire's `the-web-burns` needs `:WebBurnt`, which the burnt web's `gone` sets) |
-| `needs` | `{ flags, items, rupees, brought }` | nothing | Flags set (the campaign's `:name` or the game's), items held (`{ "Item_Bomb": 5 }`, a tier by its id), rupees, [carriables](carriable.md) brought (`["lost-cucco"]`: each put down by the step's NPC while the step is next; the step's `npc` is then an NPC of the campaign's, checked, and one step wants a carriable) |
+| `needs` | `{ map, flags, items, rupees, brought }` | nothing | The map Link is in (`map`: one of the game's by its name, `KakarikoVillage`, either age's file; or one of the campaign's by its id, which asks for the maps mod: the game map it is made into, so a map laid with others in one counts in any of them). A step with no `npc` and a `map` is done as Link reaches it. Flags set (the campaign's `:name` or the game's), items held (`{ "Item_Bomb": 5 }`, a tier by its id), rupees, [carriables](carriable.md) brought (`["lost-cucco"]`: each put down by the step's NPC while the step is next; the step's `npc` is then an NPC of the campaign's, checked, and one step wants a carriable) |
 | `takes` | boolean | `true` | Whether the items and rupees it needs are taken, or only shown |
 | `past` | list of 1 to 16 flags | none | For a talk's step: flags that show the story has gone past it. Once all are set while the step is next, it is done with no talk: nothing is taken, what it `sets` and `gives` is still set and given, its `log` entry is written. Without it only the talk does the step, and a player who did things out of order is stuck behind it: The Last Fire's `a-stick-and-a-flame` (showing Old Wren the stick) is past once `:WebBurnt` is set, `free-at-last` (Bolder's thanks) once `:HeartContainerTaken` is. What the NPC's dialog does on that step (`does`) is not done: give `past` only to a talk whose dialog gives nothing the story needs |
 | `sets` | list of flags | none | Set to 1 as it is done: the campaign's own (`:FlameBladeForged`: what an item's upgrade or a shop's offer may wait for), or one of the game's by its name when the file's `writesGameFlags` names it |
@@ -90,7 +90,7 @@ A step reads the game's flags as it reads the campaign's (`needs.flags`, `past`,
 
 ```json
 {
-  "format": "flame.quest/5",
+  "format": "flame.quest/6",
   "id": "the-gate",
   "name": "The Old Gate",
   "writesGameFlags": ["Some.GameFlag"],
@@ -124,7 +124,7 @@ Read this before you write one:
   only ever moved forward here, and whether the game itself puts a challenge at `Ready` as a save loads has not been
   checked in the game: such a quest may show in the log early.
 - A step against the clock (the game's frog that must reach the lab in time).
-- A step done by something other than talking: a place reached, a minigame won (a step done by itself reads what the
+- A step done by something other than talking or a map reached: a place within a map, a minigame won (a step done by itself reads what the
   win left: The Last Fire's `the-pearl` needs the pearl, the Ember Pool's first prize, which Nessa's talk gives as the
   round is won; a step could need `:wins.<id>`).
 - Branches: a step with two ways on.
@@ -155,3 +155,5 @@ Read this before you write one:
 - **4** (2026-12-09): a step's `past`. Optional: a version-3 file reads as it is.
 - **5** (2026-12-10): the quest's `writesGameFlags`, and a step's `sets` on the game's own flags it names (opt-in).
   Optional: a version-4 file reads as it is (its `sets` were the campaign's flags only, which they still may be).
+- **6** (2026-12-10): a step's `needs.map` (a map reached, the game's or the campaign's). Optional: a version-5 file
+  reads as it is.
