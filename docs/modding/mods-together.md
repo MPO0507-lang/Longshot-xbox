@@ -93,6 +93,20 @@ if (minimap) await minimap.addPin({ x: 1, y: 2 });
 serial phase with an object of its exports, each an async function, or `null` when that mod is not running. A mod that is
 not a dependency is refused with `ArgumentError`. `running(id)` says whether a mod is running now.
 
+**Before it runs: `hasMod(id)`.** `running` is false for every mod until it has started, and a content module runs
+before any mod does. `hasMod(id)` (from `longshot`, in a content module too) says whether a mod is part of this run:
+installed (or one of Longshot's system mods), switched on, and chosen by the resolver to load. A mod names another as
+an optional dependency and asks it to switch off what needs the other:
+
+```ts
+import { hasMod } from "longshot";
+// mod.toml: dependencies = ["? ana/minimap >= 1.1.0"]
+const pins = hasMod("ana/minimap");          // false: missing, off, held or refused; an id that is no mod's
+if (!pins) log.info("no minimap: the pins are left out");
+```
+
+A content module's kept plan follows it: the plan made while a mod it names loaded is not taken once that mod does not.
+
 ### System mods as libraries
 
 Longshot's own [system mods](system-mods.md) are libraries like any other: a system mod lists `exports`, and any mod names

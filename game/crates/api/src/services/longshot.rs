@@ -199,6 +199,10 @@ impl LongshotApi for Services {
         // (None: a name this API version does not have, from a mod for a newer one: false, not an error)
         Ok(feature.is_some_and(|f| self.feature(f)))
     }
+
+    fn has_mod(&self, _cx: &mut CallCx<'_>, id: &str) -> ApiResult<bool> {
+        Ok(self.loads_mod(id))
+    }
 }
 
 impl LogApi for Services {

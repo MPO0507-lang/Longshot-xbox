@@ -176,8 +176,13 @@ pub fn choose(mods: &[ProfileMod], names: &BTreeMap<String, String>) -> Profile 
     if owners.is_empty() {
         return Profile::default_profile();
     }
+    // (the folder is named by the player's mods alone: a system mod a campaign brings is an owner (its saved flags are
+    // taken, the profile is not vanilla-compatible) but not part of the name, so a campaign's saves stay in the
+    // campaign's folder whichever of Longshot's system mods hold `save.flags` in this version. Only system mods:
+    // theirs, as there is no other name)
+    let named = owners.keys().any(|id| !id.starts_with("system/"));
     let mut folder = String::new();
-    for (i, (id, name)) in owners.iter().enumerate() {
+    for (i, (id, name)) in owners.iter().filter(|(id, _)| !named || !id.starts_with("system/")).enumerate() {
         if i > 0 {
             folder.push('+');
         }
@@ -389,6 +394,25 @@ mod tests {
         assert_eq!(p.owners.keys().collect::<Vec<_>>(), ["a/sep", "z/flags"]);
         // (without the flags mod, another profile: the one with its flags is never loaded without it)
         assert_eq!(choose(&[m("a/sep", true, false)], &BTreeMap::new()).folder.as_deref(), Some("a~sep"));
+    }
+
+    /// A campaign made of system mods: its folder is the campaign's, with or without a system mod that holds
+    /// `save.flags` (which still owns its part: its saved flags are taken, the profile is not vanilla-compatible).
+    #[test]
+    fn a_system_mod_is_an_owner_but_not_part_of_the_folders_name() {
+        let none = BTreeMap::new();
+        let without = choose(&[m("mooki/story", true, false), m("system/maps", false, false)], &none);
+        let with = choose(&[m("mooki/story", true, false), m("system/maps", false, true)], &none);
+        assert_eq!(without.folder.as_deref(), Some("mooki~story"));
+        assert_eq!(with.folder.as_deref(), Some("mooki~story"), "the same folder");
+        assert!(without.vanilla_compatible && !with.vanilla_compatible);
+        assert!(with.owners.contains_key("system/maps"), "its saved flags are taken");
+        // (the player's own mods name the folder as before, each with its name)
+        let names = BTreeMap::from([("mooki/story".to_owned(), "seed-1".to_owned())]);
+        let both = choose(&[m("a/sep", true, false), m("mooki/story", true, false), m("system/maps", false, true)], &names);
+        assert_eq!(both.folder.as_deref(), Some("a~sep+mooki~story@seed-1"));
+        // (no player's mod among the owners: the system mods' own names, as there is no other)
+        assert_eq!(choose(&[m("system/maps", false, true)], &none).folder.as_deref(), Some("system~maps"));
     }
 
     #[test]
