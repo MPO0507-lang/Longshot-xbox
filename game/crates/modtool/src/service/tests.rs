@@ -454,6 +454,7 @@ fn update_and_remove() {
     }));
     let inst = w.cli(Op::Installed(InstalledArgs::default()));
     assert_eq!(hud(&inst)["update"]["version"], "1.1.0");
+    assert!(hud(&inst)["update"]["size"].is_u64());
     assert_eq!(hud(&inst)["source"], "https://site.example/longshot-repo.json");
     let r = w.cli(Op::Update(Pick { id: "a/hud".into(), source: None, version: None, sha256: None, plan: false }));
     assert_eq!((r["from"].as_str(), r["to"].as_str()), (Some("1.0.0"), Some("1.1.0")));
@@ -788,6 +789,7 @@ fn a_withdrawn_release_is_never_the_newest_and_releases_say_their_licence() {
     w.add("https://site.example/longshot-repo.json");
     let r = w.cli(Op::Search(SearchArgs::default()));
     assert_eq!(r["mods"][0]["latest"]["version"], "1.0.0", "the withdrawn 1.1.0 is not offered");
+    assert!(r["mods"][0]["latest"]["size"].is_u64(), "its size, for the launcher to show");
     assert_eq!((r["mods"][0]["licence"].as_str(), r["mods"][0]["categories"][0].as_str()), (Some("MIT"), Some("ui")));
     let d = w.cli(Op::Details(DetailsArgs { id: "a/hud".into(), source: None }));
     assert_eq!(d["versions"][1]["withdrawn"], true);

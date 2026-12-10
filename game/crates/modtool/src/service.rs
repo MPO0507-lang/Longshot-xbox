@@ -517,7 +517,7 @@ fn search(a: &SearchArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
                 "id": o.m.id, "name": o.m.name.as_deref().unwrap_or(&o.m.id), "summary": o.m.summary,
                 "description": o.m.description, "source_code": o.m.source_code, "tags": o.m.tags, "icon": media(env, o.m.icon.as_deref()), "source": o.source.spec(),
                 "from_repo": o.source.kind == Kind::Repo,
-                "latest": latest.map(|r| json!({"version": r.version, "api": r.api, "sha256": r.sha256})),
+                "latest": latest.map(|r| json!({"version": r.version, "api": r.api, "sha256": r.sha256, "size": r.size})),
                 "risk": latest.map(|r| crate::tier::of(r).0), "unsafe": latest.is_some_and(crate::tier::is_unsafe),
                 "replaces_game_files": latest.is_some_and(|r| r.replaces_game_files),
                 "fits": latest.and_then(repo::fits),
@@ -864,7 +864,7 @@ fn installed_list(env: &Env<'_, '_>, dir: &Path) -> Result<Vec<Value>, OpError> 
                 out.push(json!({
                     "id": id, "name": name, "version": version, "sha256": hash, "on": on, "source": source,
                     "pinned": pinned,
-                    "update": update.map(|r| json!({"version": r.version, "sha256": r.sha256})),
+                    "update": update.map(|r| json!({"version": r.version, "sha256": r.sha256, "size": r.size})),
                 }));
             }
             Some(Pin::Manual { path }) => out.push(json!({
