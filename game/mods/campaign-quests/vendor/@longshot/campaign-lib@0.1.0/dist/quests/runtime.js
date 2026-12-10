@@ -1,5 +1,5 @@
 import * as log from "longshot/log";
-import { getFlag, setFlag } from "../flags/client.js";
+import { getFlag, setAnyFlag, setFlag } from "../flags/client.js";
 import { addRupees, giveItem, holds, rupees, takeItem } from "../items/purse.js";
 import { broughtFlag } from "./carriable.js";
 import { progressFlag } from "./catalog.js";
@@ -70,7 +70,7 @@ function passSteps(campaign, quests) {
 }
 function finish(campaign, step) {
     for (const f of step.sets)
-        setFlag(f, 1);
+        setAnyFlag(f, 1);
     for (const g of step.gives) {
         if (g.item)
             giveItem(campaign, g.item, g.count);
@@ -107,6 +107,6 @@ function doSteps(campaign, quests, npc, only, spent = { items: new Map(), rupees
 export function resetQuest(q) {
     setFlag(progressFlag(q), 0);
     for (const s of q.steps)
-        for (const f of [...s.sets, ...s.needs.brought.map(broughtFlag)])
+        for (const f of [...s.sets.filter((f) => f.startsWith(":")), ...s.needs.brought.map(broughtFlag)])
             setFlag(f, 0);
 }

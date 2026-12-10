@@ -28,6 +28,8 @@ export type Step = {
      *  it is next, it is done with no talk (nothing taken; what it sets and gives still set and given). None: only its
      *  talk does it. */
     readonly past: readonly string[];
+    /** Flags set to 1 as it is done: the campaign's own (`:id`), or the game's by name when the quest's file names them in
+     *  its `writesGameFlags` (opt-in: a story flag can skip or replay the game's events). */
     readonly sets: readonly string[];
     readonly gives: readonly Gift[];
     /** Carriables handed to Link as it is done: each lies at his feet then (carriable.md). */
@@ -43,8 +45,12 @@ export type Quest = {
     /** Flags that must be set before its first step can be done. */
     readonly requires: readonly string[];
     readonly steps: readonly Step[];
+    /** The game's own flags its steps set (`sets`), each named here by the file: the opt-in that lets a quest write the
+     *  game's story. Empty: it writes the campaign's flags alone. */
+    readonly writesGameFlags: readonly string[];
 };
-/** Version 3 added the quest's `kind` and its steps' `log` (the game's quest log), version 4 a step's `past`, all
- *  optional: a version-2 or version-3 file is one of version 4 as it is. */
+/** Version 3 added the quest's `kind` and its steps' `log` (the game's quest log), version 4 a step's `past`, version 5
+ *  the quest's `writesGameFlags` (a step's `sets` on the game's own flags, opt-in), all optional: a file of versions 2
+ *  to 4 is one of version 5 as it is. */
 export declare const QUEST: Versions<Quest>;
 export declare function readQuestFile(file: string, value: Json): Quest;

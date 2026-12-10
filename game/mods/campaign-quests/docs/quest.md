@@ -1,7 +1,7 @@
-# Quest (`flame.quest/4`)
+# Quest (`flame.quest/5`)
 
 A quest: steps in order, each done by talking to its NPC once what it needs is there. A step takes what it asks for,
-sets the campaign's flags and gives a reward; how many steps are done is kept with the playthrough
+sets the campaign's flags (and the game's own, when the file says so) and gives a reward; how many steps are done is kept with the playthrough
 (`:quest.<id>`). What the NPC says is its [dialog](../../campaign-dialogs/docs/dialog.md)'s: a trigger on the step (`"when": { "step":
 "<quest>/<step>" }`), and one on `waiting` for its words while the step still needs something.
 
@@ -16,7 +16,7 @@ campaign's: the game's menu shows it (Minus, its middle tab). The step's talk mo
 
 ```json
 {
-  "format": "flame.quest/4",
+  "format": "flame.quest/5",
   "id": "the-last-fire",
   "name": "The Last Fire",
   "kind": "main",
@@ -50,12 +50,13 @@ campaign's: the game's menu shows it (Minus, its middle tab). The step's talk mo
 
 | Field | Type | | What |
 |---|---|---|---|
-| `format` | `"flame.quest/4"` | required | The structure and its version |
+| `format` | `"flame.quest/5"` | required | The structure and its version |
 | `id` | id | required | The quest's id |
 | `name` | text | required | Its name (the quest log's title too) |
 | `kind` | `"main"` or `"side"` | `"side"` | Where the game's quest log lists it: with the main story or the side events |
 | `requires` | list of flags | none | Flags that must be set before its first step can be done |
 | `steps` | list of 1 to 32 | required | Its steps, done in this order |
+| `writesGameFlags` | list of 1 to 16 game flag names | none | **Opt-in**: the game's own flags its steps' `sets` write ([below](#writing-the-games-own-flags)). Each must be set by a step; a step's `sets` naming a game flag not listed here is refused as the game starts |
 
 ### A step
 
@@ -66,7 +67,7 @@ campaign's: the game's menu shows it (Minus, its middle tab). The step's talk mo
 | `needs` | `{ flags, items, rupees, brought }` | nothing | Flags set (the campaign's `:name` or the game's), items held (`{ "Item_Bomb": 5 }`, a tier by its id), rupees, [carriables](carriable.md) brought (`["lost-cucco"]`: each put down by the step's NPC while the step is next; the step's `npc` is then an NPC of the campaign's, checked, and one step wants a carriable) |
 | `takes` | boolean | `true` | Whether the items and rupees it needs are taken, or only shown |
 | `past` | list of 1 to 16 flags | none | For a talk's step: flags that show the story has gone past it. Once all are set while the step is next, it is done with no talk: nothing is taken, what it `sets` and `gives` is still set and given, its `log` entry is written. Without it only the talk does the step, and a player who did things out of order is stuck behind it: The Last Fire's `a-stick-and-a-flame` (showing Old Wren the stick) is past once `:WebBurnt` is set, `free-at-last` (Bolder's thanks) once `:HeartContainerTaken` is. What the NPC's dialog does on that step (`does`) is not done: give `past` only to a talk whose dialog gives nothing the story needs |
-| `sets` | list of the campaign's flags | none | Set as it is done (`:FlameBladeForged`: what an item's upgrade or a shop's offer may wait for) |
+| `sets` | list of flags | none | Set to 1 as it is done: the campaign's own (`:FlameBladeForged`: what an item's upgrade or a shop's offer may wait for), or one of the game's by its name when the file's `writesGameFlags` names it |
 | `gives` | list of 1 to 8 | none | Each an `item` (`count`) and/or `rupees` |
 | `hands` | list of 1 to 4 [carriables](carriable.md) | none | Handed to Link as it is done: each lies at his feet then, his to carry (`["lost-cucco"]`). One step hands a carriable (checked) |
 | `log` | `{ text, next? }` | none | The game's quest log once it is done: `text` what happened (up to 200 characters; `\n` breaks a line, about 55 characters a line as the game's), `next` the hint for what to do next. Every step of a quest has one or the quest is not in the log |
@@ -81,6 +82,35 @@ campaign's: the game's menu shows it (Minus, its middle tab). The step's talk mo
 | The quests submod's debug page, "Quests": progress, the next step and what it still needs, Reset | Done |
 | Talking in the game itself | The game's own talk ([dialog.md](../../campaign-dialogs/docs/dialog.md)) |
 | In the game's quest log: each quest a challenge of the game's (a row of its Challenge table copied from a listed side event, `SubEvent_GetMelodySun`, with the quest's kind and steps; its entry in the log's own list, `Game/UI/ChallengeMenu/ChallengeMenuTable`, without which it is never shown; its texts `ChallengeMsg/Info_<name>.msbt` in every language; its progress the Enum flag `Step_<name>`: `NotReady`, `Ready`, the steps, `Complete`). A step's talk moves it with the game's challenge action (`ChallengeSystemActor.EventExecuteProgressChallengeStep`, as the game's opening does); the game does not save a mod's flag, so in play the flag is set when it is behind the quest's progress (never ahead of a talk's own move; put back only when the quest itself went back: the debug page's Reset, an older save loaded). The log's tab opened (`UI_IsFinishChallengeMenuOpenEvent`, `UI_IsOpenChallengeMenuOnce`: the game's story sets them, which a new campaign game skips; without, the tab is "???", "Unavailable right now.") | Done: `game/campaign-lib/src/quests/challenge.ts` (the names and values), `game/mods/campaign-quests/src/declare.ts` (the content), `src/log.ts` (the flag kept up), the talk's action in `game/mods/campaign-dialogs/src/declare.ts`; the flag's values in the fake game (`test/quests.test.ts`); in the game: the list shows "The Last Fire" at its first step after the smith's talk (2026-12-02) |
+
+## Writing the game's own flags
+
+A step reads the game's flags as it reads the campaign's (`needs.flags`, `past`, `requires`: a name without `:`). It
+**writes** one only when the quest's file says so: the flag in the file's `writesGameFlags`, then in a step's `sets`.
+
+```json
+{
+  "format": "flame.quest/5",
+  "id": "the-gate",
+  "name": "The Old Gate",
+  "writesGameFlags": ["Some.GameFlag"],
+  "steps": [{ "id": "opened", "npc": "gatekeeper", "sets": [":GateQuestDone", "Some.GameFlag"] }]
+}
+```
+
+(`Some.GameFlag` stands for a name of Longshot's flag list: the game's, as `game.flags` takes it.)
+
+Read this before you write one:
+
+- **It can skip or replay the game's events.** A flag the game sets as a cutscene ends skips that cutscene when a
+  quest sets it first; a door's or a chest's flag opens it; a challenge's step moved on can leave one of the game's own
+  quests half-done or unfinishable. Write only flags whose meaning you have checked in the game.
+- **A switch or a counter, set to 1.** The game refuses a flag it does not let a mod write, or a name it does not have:
+  the step is still done, and the quests mod's log names the flag once (`flags: the game's flag ... is not written`).
+- **In the campaign's saves only.** A campaign's mods run only in its own playthroughs: the player's own story never
+  sees the write.
+- **The debug page's Reset** puts the quest back and clears the campaign's flags its steps set, never the game's.
+- The quests mod holds `state.write` for it (it has it already: Link's rupees and items).
 
 ## Modelled from the game
 
@@ -123,3 +153,5 @@ campaign's: the game's menu shows it (Minus, its middle tab). The step's talk mo
 - **3** (2026-12-02): the quest's `kind` and its steps' `log`, for the game's quest log. Both optional: a version-2 file
   reads as it is (a side quest, not in the log).
 - **4** (2026-12-09): a step's `past`. Optional: a version-3 file reads as it is.
+- **5** (2026-12-10): the quest's `writesGameFlags`, and a step's `sets` on the game's own flags it names (opt-in).
+  Optional: a version-4 file reads as it is (its `sets` were the campaign's flags only, which they still may be).

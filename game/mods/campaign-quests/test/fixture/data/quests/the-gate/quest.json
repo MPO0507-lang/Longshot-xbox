@@ -1,0 +1,14 @@
+{
+  "format": "flame.quest/5",
+  "id": "the-gate",
+  "name": { "en": "The Gate" },
+  "x-why": "A quest that writes one of the game's own flags (made-up names), opted in by writesGameFlags: done by itself once the game's bridge is down (a game flag only read) and the campaign's :GateKey is set, it sets the campaign's :GateDone and the game's Event.TestGateOpen. The bridge's flag is only named: it is never written.",
+  "writesGameFlags": ["Event.TestGateOpen"],
+  "steps": [
+    {
+      "id": "opened",
+      "needs": { "flags": ["Event.TestBridgeDown", ":GateKey"] },
+      "sets": [":GateDone", "Event.TestGateOpen"]
+    }
+  ]
+}

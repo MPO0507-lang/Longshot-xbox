@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://longshot.magicbean.dev/schemas/campaign/quest.schema.json",
-  "title": "flame.quest/4",
+  "title": "flame.quest/5",
   "description": "A quest of the campaign: steps in order, each done by talking to its NPC. game/mods/campaign-quests/docs/quest.md",
   "type": "object",
   "required": [
@@ -19,7 +19,7 @@
       "type": "string"
     },
     "format": {
-      "type": "string", "pattern": "^([a-z][a-z0-9]*(-[a-z0-9]+)*\\.)?quest/4$", "description": "The structure and its version, a prefix before it or not: \"quest/4\", the toolbox's \"flame.quest/4\", or the campaign's own prefix (its data/campaign/campaign.json)"
+      "type": "string", "pattern": "^([a-z][a-z0-9]*(-[a-z0-9]+)*\\.)?quest/5$", "description": "The structure and its version, a prefix before it or not: \"quest/5\", the toolbox's \"flame.quest/5\", or the campaign's own prefix (its data/campaign/campaign.json)"
     },
     "id": {
       "$ref": "#/$defs/id"
@@ -48,6 +48,17 @@
       "items": {
         "$ref": "#/$defs/step"
       }
+    },
+    "writesGameFlags": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 16,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z][A-Za-z0-9_.]{0,63}$"
+      },
+      "description": "Opt-in: the game's own flags (by name, no \":\") the steps' sets write, each set by a step. A story flag written can skip or replay the game's events, in the campaign's saves only (quest.md). A step's sets naming a game flag not listed here is refused."
     }
   },
   "$defs": {
@@ -73,10 +84,6 @@
     "flag": {
       "type": "string",
       "pattern": "^(:[A-Za-z][A-Za-z0-9._-]{0,63}|[A-Za-z][A-Za-z0-9_.]{0,63})$"
-    },
-    "ownFlag": {
-      "type": "string",
-      "pattern": "^:[A-Za-z][A-Za-z0-9._-]{0,63}$"
     },
     "localized": {
       "anyOf": [
@@ -168,8 +175,9 @@
           "type": "array",
           "maxItems": 16,
           "items": {
-            "$ref": "#/$defs/ownFlag"
-          }
+            "$ref": "#/$defs/flag"
+          },
+          "description": "Flags set to 1 as the step is done: the campaign's own (\":id\"), or one of the game's by name when the file's writesGameFlags names it."
         },
         "gives": {
           "type": "array",

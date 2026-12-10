@@ -91,6 +91,23 @@ export default {
     await game.frames(60);
     assert.deepEqual([flags[":quest.the-toll"] ?? 0, flags[":quest.the-other-toll"] ?? 0].sort(), [0, 1], `one toll paid with 50 rupees: ${said(game).join(" | ")}`);
   },
+  "a step writes the game's own flag its file opts in to, and no other: one only read is never written": async (game: FakeGame, assert) => {
+    game.setFlag("Event.TestBridgeDown", 0, { kind: "bool" });
+    game.setFlag("Event.TestGateOpen", 0, { kind: "bool" });
+    const { flags, flag } = await begin(game, "test/fixture");
+    game.enterMap("TestVillage", { timeOfDay: 9 });
+    await game.frames(30);
+    flag(":GateKey", 1);
+    await game.frames(30);
+    assert.equal(flags[":quest.the-gate"] ?? 0, 0, "the game's bridge not down yet: waiting");
+    game.setFlag("Event.TestBridgeDown", 1, { kind: "bool" });
+    await game.frames(60);
+    assert.equal(flags[":quest.the-gate"], 1, `done by itself: ${said(game).join(" | ")}`);
+    assert.equal(flags[":GateDone"], 1, "the campaign's flag set");
+    assert.equal(game.flag("Event.TestGateOpen"), 1, "the game's flag its file names, written");
+    const written = game.writes.filter((w) => w.call === "game.flags.set").map((w) => `${w.flag}=${w.value} ${w.result}`);
+    assert.deepEqual(written, ["Event.TestGateOpen=1 ok"], "the one game flag the file opts in to, and no other (the bridge only read)");
+  },
   "a carriable out lies at its home; carried down a height it is not lost; fallen that far from his hands it is, and lies at its home again": async (game: FakeGame, assert) => {
     await begin(game, "test/fixture", { ":quest.the-errand": 1 });
     game.setPlayer({ position: { x: 30, y: LIFT, z: 30 } });

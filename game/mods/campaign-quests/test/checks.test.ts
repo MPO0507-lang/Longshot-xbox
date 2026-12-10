@@ -41,4 +41,16 @@ export default {
     assert.throws(() => quest({ items: null }), /quests\/q\/quest\.json at steps\[0\]\.needs\.items: wants an object/);
     assert.throws(() => quest({ items: ["Item_Bomb"] }), /needs\.items: wants an object/);
   },
+  "a step writes one of the game's own flags only when its file says so (writesGameFlags); a version-4 file reads as it was": (_game: FakeGame, assert) => {
+    const quest = (o: object) => readQuestFile("quests/q/quest.json", { format: "flame.quest/5", id: "q", name: "Q", ...o } as unknown as Json);
+    const opened = { id: "a", npc: "keeper", sets: [":Done", "Event.TestGateOpen"] };
+    assert.throws(() => quest({ steps: [opened] }), /quests\/q\/quest\.json at steps\[0\]\.sets\[1\]: "Event\.TestGateOpen" is one of the game's own flags: .*"writesGameFlags": \["Event\.TestGateOpen"\]/, "not opted in: refused, by name");
+    assert.deepEqual(quest({ writesGameFlags: ["Event.TestGateOpen"], steps: [opened] }).steps[0].sets, [":Done", "Event.TestGateOpen"]);
+    assert.throws(() => quest({ writesGameFlags: ["Event.TestGateOpen", "Event.TestOther"], steps: [opened] }), /writesGameFlags\[1\]: "Event\.TestOther": no step sets it/);
+    assert.throws(() => quest({ writesGameFlags: [":Done"], steps: [opened] }), /writesGameFlags\[0\]/, "a campaign flag is no game flag");
+    // (version 4: no writesGameFlags, its sets the campaign's alone, read as they were; a game flag there refused as before)
+    const v4 = readQuestFile("quests/q/quest.json", { format: "flame.quest/4", id: "q", name: "Q", steps: [{ id: "a", npc: "keeper", sets: [":Done"] }] } as unknown as Json);
+    assert.deepEqual([v4.steps[0].sets, v4.writesGameFlags], [[":Done"], []]);
+    assert.throws(() => readQuestFile("quests/q/quest.json", { format: "flame.quest/4", id: "q", name: "Q", steps: [opened] } as unknown as Json), /is one of the game's own flags/);
+  },
 } satisfies Tests;

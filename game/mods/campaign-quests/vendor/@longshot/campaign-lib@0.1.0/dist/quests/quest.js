@@ -1,7 +1,7 @@
 import { FLAG, GAME_NAME, ID, list, localized, number, object, optional, readFile, text, } from "../data/read.js";
 import { itemName, readGift } from "../items/gift.js";
 export { itemName, readGift };
-const OWN = /^:[A-Za-z][A-Za-z0-9._-]{0,63}$/;
+const GAME_FLAG = /^[A-Za-z][A-Za-z0-9_.]{0,63}$/;
 function readNeeds(v, at) {
     const o = object(v, at, ["flags", "items", "rupees", "brought"]);
     const items = {};
@@ -42,7 +42,7 @@ function readStep(v, at) {
         needs: optional(o, "needs", at, readNeeds) ?? { flags: [], items: {}, rupees: 0, brought: [] },
         takes,
         past: (optional(o, "past", at, (x, a) => list(x, a, { min: 1, max: 16 })) ?? []).map((f, i) => text(f, at.field("past").index(i), { pattern: FLAG })),
-        sets: (optional(o, "sets", at, (x, a) => list(x, a, { max: 16 })) ?? []).map((f, i) => text(f, at.field("sets").index(i), { pattern: OWN })),
+        sets: (optional(o, "sets", at, (x, a) => list(x, a, { max: 16 })) ?? []).map((f, i) => text(f, at.field("sets").index(i), { pattern: FLAG })),
         gives: (optional(o, "gives", at, (x, a) => list(x, a, { max: 8 })) ?? []).map((g, i) => readGift(g, at.field("gives").index(i))),
         hands: (optional(o, "hands", at, (x, a) => list(x, a, { min: 1, max: 4 })) ?? []).map((c, i) => text(c, at.field("hands").index(i), { pattern: ID, max: 24 })),
         ...(o.log !== undefined ? { log: readLog(o.log, at.field("log")) } : {}),
@@ -57,13 +57,26 @@ function readStep(v, at) {
     return step;
 }
 function readQuest(o, at) {
-    object(o, at, ["format", "id", "name", "kind", "requires", "steps"]);
+    object(o, at, ["format", "id", "name", "kind", "requires", "steps", "writesGameFlags"]);
     const kind = optional(o, "kind", at, (x, a) => {
         if (x !== "main" && x !== "side")
             a.fail(`wants "main" or "side"`);
         return x;
     }) ?? "side";
     const steps = list(o.steps, at.field("steps"), { min: 1, max: 32 }).map((x, i) => readStep(x, at.field("steps").index(i)));
+    const writesAt = at.field("writesGameFlags");
+    const writes = (optional(o, "writesGameFlags", at, (x, a) => list(x, a, { min: 1, max: 16 })) ?? []).map((f, i) => text(f, writesAt.index(i), { pattern: GAME_FLAG }));
+    writes.forEach((f, i) => {
+        if (writes.indexOf(f) !== i)
+            writesAt.index(i).fail(`"${f}" is there twice`);
+        if (!steps.some((s) => s.sets.includes(f)))
+            writesAt.index(i).fail(`"${f}": no step sets it (a step's sets)`);
+    });
+    steps.forEach((s, i) => s.sets.forEach((f, j) => {
+        if (!f.startsWith(":") && !writes.includes(f)) {
+            at.field("steps").index(i).field("sets").index(j).fail(`"${f}" is one of the game's own flags: a quest writes the game's story only when its file says so, "writesGameFlags": ["${f}"] (it can skip or replay the game's events: quest.md), or name a flag of the campaign's (":${f}")`);
+        }
+    }));
     const seen = new Set();
     steps.forEach((s, i) => {
         if (seen.has(s.id))
@@ -76,6 +89,7 @@ function readQuest(o, at) {
         kind,
         requires: (optional(o, "requires", at, (x, a) => list(x, a, { max: 16 })) ?? []).map((f, i) => text(f, at.field("requires").index(i), { pattern: FLAG })),
         steps,
+        writesGameFlags: writes,
     };
 }
 function fromV1(o) {
@@ -89,7 +103,7 @@ function fromV1(o) {
     });
     return { ...o, steps };
 }
-export const QUEST = { structure: "quest", current: 4, migrate: { 1: fromV1, 2: (o) => o, 3: (o) => o }, read: readQuest };
+export const QUEST = { structure: "quest", current: 5, migrate: { 1: fromV1, 2: (o) => o, 3: (o) => o, 4: (o) => o }, read: readQuest };
 export function readQuestFile(file, value) {
     return readFile(QUEST, file, value);
 }
