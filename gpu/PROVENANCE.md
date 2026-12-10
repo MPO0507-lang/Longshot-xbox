@@ -35,8 +35,10 @@ the Windows fallback in builds made with wgpu-native until 2026-11-14, when it s
 paths above name them as they were. `render/` keeps the headers the host and the Vulkan back end use (`rx.h`,
 `rx_nvn.h`, `nvn_api.h`). mkw-recomp's earlier Vulkan stand-in (`mkw_gpu.cpp`, `build-gpu.bat`) did not come over.
 `third_party/suyu/` was removed on 2026-12-10: none of its sources had been compiled since its texture decoders gave way
-to `vk/texdecode/` (the rest, the WGSL recompiler among it, went earlier), and no header the renderer, the host or a
-check reads came from it. Its two licence texts moved to `LICENSES/`.
+to `vk/texdecode/` (the rest, the WGSL recompiler among it, went earlier), and the renderer and the host no longer read
+any of its headers. Two checks still did (`tests/test_amd_subgroup_profiles.py` and `tests/test_shader_profile_caps.py`
+took `common/common_types.h` from it): with its removal they take it from `vk/compat/`, as the renderer does. Its two
+licence texts moved to `LICENSES/`.
 
 The Vulkan back end in `vk/` is mkw-recomp's. Its design follows totk-pc-recomp's NVN-on-Vulkan runtime (MIT; pools
 imported as host memory, the VRAM mirror, page write generations, background pipeline builds, textures keyed by storage
