@@ -476,6 +476,8 @@ fn resolved(loader: &Loader, services: &Services) {
             .filter(|r| r.system || loader.row_loads(r))
             .filter_map(|r| loader.row_manifest(r).map(|m| (r.id.as_str(), m)))
     };
+    // (and the mods that load now, for `hasMod`: the same ids make no list)
+    loader.tell_loading(services);
     if services.resolved_is(mods()) {
         return;
     }
