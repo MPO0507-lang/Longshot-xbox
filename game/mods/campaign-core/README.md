@@ -17,5 +17,6 @@ anchor).
   uses in its own manifest.
 - **With no campaign played** it reads nothing and says so once in its log.
 
-Test it through a campaign's own tests (`Longshot.exe mod test <campaign>`): the fake game runs this checkout's system
-mods beside the campaign.
+`Longshot.exe mod test game/mods/campaign-core` runs it with no other system in the game (`test/alone.test.ts`: each
+cross-check said off once, no fault). With the systems, test it through a campaign's own tests
+(`Longshot.exe mod test <campaign>`): the fake game runs this checkout's system mods beside the campaign.
