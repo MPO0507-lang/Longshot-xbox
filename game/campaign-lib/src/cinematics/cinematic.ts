@@ -9,6 +9,8 @@
 // of Link's, sized each frame) and its timeline's events (a sound played, a flag set, Link's body playing a state, an
 // item's look staged). Read with no campaign's code: the reader checks the structure on its own.
 
+import { formatRefused } from "../data/format.ts";
+
 export type Vec = readonly [number, number, number];
 
 /** A camera's key: its time (seconds), its eye, the point it looks at, and its vertical field of view (degrees). */
@@ -160,7 +162,9 @@ export function readCinematic(file_: string, v: J): Cinematic {
   // (its top may name its JSON Schema, for an editor: read by nothing, as in every structure's file)
   const o = obj(v, file_, ["$schema", "format", "length", "camera", "props", "fx", "link", "events"]);
   if (o.$schema !== undefined && typeof o.$schema !== "string") fail(`${file_}.$schema`, "wants its JSON Schema's address, a text");
-  if (o.format !== "flame.cinematic/1") fail(`${file_}.format`, 'wants "flame.cinematic/1"');
+  // (a prefix before it or not, as every structure's format: ../data/format.ts)
+  const refused = formatRefused(o.format, "cinematic", 1);
+  if (refused) fail(`${file_}.format`, refused);
   const length = num(o.length, `${file_}.length`, 0.1, 120);
   const camera = frames<CameraFrame>(o.camera, `${file_}.camera`, 7, length);
   for (let i = 0; i < camera.length; i++) {
