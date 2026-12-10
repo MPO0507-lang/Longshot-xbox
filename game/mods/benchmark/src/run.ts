@@ -16,10 +16,9 @@ import stats from "longshot/stats";
 import storage from "longshot/storage";
 import { after, every, now } from "longshot/time";
 import world from "longshot/world";
-import { areaResult, areaRows, missingFrames, routeFailure, routeFrames, settledSince } from "./measure.ts";
+import { STALL_MS, areaResult, areaRows, missingFrames, routeFailure, routeFrames, settledSince, stalled, totalResult } from "./measure.ts";
 import type { RouteMark, RouteOutcome } from "./measure.ts";
 import type { AreaFrames } from "./measure.ts";
-import { metrics } from "./measure.ts";
 import { showBadge } from "./results.tsx";
 import type { Area } from "./script.ts";
 import { AREAS, BENCHMARK_VERSION, MAP_NAMES, ROUTE_MAX_S, ROUTE_SETTLE_S, MEASURED_S, SETTLE_S, STEPS, stepAt } from "./script.ts";
@@ -90,8 +89,31 @@ async function travel(destination: string): Promise<void> {
   throw new Stopped(`The teleport to ${destination} was refused: ${why}`);
 }
 
-/** An area's measured stretch: Link moved by the steps, every frame presented in it kept with whether he moved. */
-async function measure(frames: AreaFrames): Promise<void> {
+/** Times a timed scene is measured again after its presents stalled before the run stops. */
+const STALL_TRIES = 3;
+
+/** An area's measured stretch, whole: Link moved by the steps, every frame presented in it kept with whether he moved.
+ *  A stretch whose presents stalled over `STALL_MS` (the window behind another with Pause in background on) counts for
+ *  nothing: measured again from its start, `STALL_TRIES` times at most, then the run stops. */
+async function measure(area: string, frames: AreaFrames): Promise<void> {
+  for (let attempt = 1; ; attempt++) {
+    const got = await measureOnce();
+    if (got) {
+      frames.ms.push(...got.ms);
+      frames.moving.push(...got.moving);
+      return;
+    }
+    if (attempt >= STALL_TRIES)
+      throw new Stopped(`${area}: the game stopped drawing for over ${STALL_MS / 1000} s, ${STALL_TRIES} times (was its window in front?)`);
+    log.warn(`benchmark: ${area}: the game stopped drawing for over ${STALL_MS / 1000} s: measured again`);
+    await settled(inPlay, 1, 600, `${area}: Link was not back in play`);
+  }
+}
+
+/** One try of a timed scene's stretch: its frames, or null when its presents stalled. */
+async function measureOnce(): Promise<{ ms: number[]; moving: boolean[] } | null> {
+  const frames = { ms: [] as number[], moving: [] as boolean[] };
+  const ats: number[] = [];
   const start = now();
   const end = start + MEASURED_S * 1000;
   let since = start;
@@ -105,22 +127,26 @@ async function measure(frames: AreaFrames): Promise<void> {
       const t = at[i]!;
       if (t <= since || t > end)
         continue;
+      ats.push(t);
       frames.ms.push(ms[i]!);
       frames.moving.push(STEPS[stepAt((t - start) / 1000)]?.kind === "forward");
     }
     since = Math.max(since, h.next);
   };
   try {
-    while (now() < end) {
-      const step = STEPS[stepAt((now() - start) / 1000)];
+    for (let t = now(); t < end; t = now()) {
+      const step = STEPS[stepAt((t - start) / 1000)];
       want.forward = step?.kind === "forward";
       take();
+      if (stalled(start, ats, t))
+        return null;
       await sleep(0.25);
     }
   } finally {
     want.forward = false;
   }
   take();
+  return stalled(start, ats, end) ? null : frames;
 }
 
 /** The results' header: what the frames were drawn with. */
@@ -156,6 +182,28 @@ export function keep(result: Record<string, unknown>, at: number, unseen: boolea
   storage.global.set("history", [{ ...result, at }, ...list].slice(0, KEPT));
   if (unseen)
     storage.global.set("unseen", true);
+}
+
+/** Why a run the menu asked for stopped, kept for the player's game it starts again: shown once there. */
+export function keepStopped(why: string): void {
+  storage.global.set("stopped", why.slice(0, 200));
+}
+
+/** The stopped reason a menu run left, taken: null when none (or it was shown already). */
+export function takeStopped(): string | null {
+  const why = storage.global.get("stopped");
+  if (typeof why !== "string" || why === "")
+    return null;
+  storage.global.set("stopped", "");
+  return why;
+}
+
+/** Ends `run` with `why`: said in the log, kept for the player's game when the menu asked for it, then stopped. */
+export function stopRun(run: Run, why: string): void {
+  log.warn(`benchmark: ${why}`);
+  if (run.from === "menu")
+    keepStopped(why);
+  benchmark.stop(why.slice(0, 200));
 }
 
 /** `benchmark.playback()`'s answer: where the playback is, and as of its end the outcome, kept until the next play. */
@@ -299,7 +347,7 @@ export async function drive(run: Run): Promise<void> {
           benchmark.noon();
           await sleep(1 + SETTLE_S);
           await settled(inPlay, 0.5, 60, `${area.name}: Link was not in play`);
-          await measure(areas[i]!);
+          await measure(area.name, areas[i]!);
         }
         const got = areas[i]!.ms.length - before;
         counts[pass]!.push(got);
@@ -313,15 +361,14 @@ export async function drive(run: Run): Promise<void> {
     if (missing)
       throw new Stopped(missing);
     const results = areas.flatMap((a) => areaRows(a, (m) => MAP_NAMES[m] ?? m)).map(areaResult);
-    const all = areas.flatMap((a) => a.ms);
-    const result = { ...about(run), areas: results, total: metrics(all) };
+    const total = totalResult(areas);
+    const result = { ...about(run), areas: results, total };
     keep(result, Date.now(), run.from === "menu");
-    log.info(`benchmark: done, ${all.length} frames measured`);
+    log.info(`benchmark: done, ${total.frames} frames measured`);
     benchmark.finish(result as never);
   } catch (e) {
     const why = e instanceof Stopped ? e.message : `The benchmark failed: ${String(e)}`;
-    log.warn(`benchmark: ${why}`);
-    benchmark.stop(why.slice(0, 200));
+    stopRun(run, why);
   } finally {
     asking.off();
     badge?.unmount();

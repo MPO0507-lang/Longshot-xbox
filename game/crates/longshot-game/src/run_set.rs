@@ -31,30 +31,51 @@ pub fn env() -> BTreeMap<(String, String), String> {
     .clone()
 }
 
-/// A benchmark preset's run's own settings, read once: the Graphics and Display tabs' defaults ([`benchmark_standard`])
-/// with `LONGSHOT_SET` (the builder's: the preset's size, no upscaler, no cap, V-Sync off) over them. They hold over
+/// A benchmark run's own settings, read once: every run's ([`benchmark_every_run`]: uncapped, V-Sync off, no
+/// fast-forward, ...) in every benchmark run, preset or not; in a preset's run the Graphics and Display tabs' defaults
+/// ([`benchmark_standard`]) under `LONGSHOT_SET` (the builder's: the preset's size, no upscaler) too. They hold over
 /// every other override of the run (a switch, the game's `--set` or `--settings`): each one they beat is said in the
 /// log ([`benchmark_conflicts`]). Empty in any other run.
 #[must_use]
 pub fn benchmark_final() -> BTreeMap<(String, String), String> {
     static SET: OnceLock<BTreeMap<(String, String), String>> = OnceLock::new();
     SET.get_or_init(|| {
+        let Some(run) = api::benchmark::run_of(host_sys::paths::switch) else { return BTreeMap::new() };
         let mut all = benchmark_standard(host_sys::paths::switch);
-        if all.is_empty() {
-            return all;
-        }
-        if let Some(text) = host_sys::paths::switch(SWITCH) {
+        if !all.is_empty()
+            && let Some(text) = host_sys::paths::switch(SWITCH)
+        {
             let set = parse(&text).0;
-            let preset = api::benchmark::run_of(host_sys::paths::switch).and_then(|r| r.preset);
-            for name in benchmark_set_conflicts(preset.as_deref(), &all, &set) {
+            for name in benchmark_set_conflicts(run.preset.as_deref(), &all, &set) {
                 host_sys::log::warn(&format!("benchmark: LONGSHOT_SET sets {name}, not the preset's standard value"));
                 api::benchmark::mark_conflict(&name);
             }
             all.extend(set);
         }
+        // (last: no entry of the run, the builder's LONGSHOT_SET included, makes a benchmark capped, synced or fast)
+        all.extend(benchmark_every_run());
         all
     })
     .clone()
+}
+
+/// The settings every benchmark run holds, preset or not (`longshot-builder`'s benchmark.rs `EVERY_RUN`, kept in
+/// step): a cap, V-Sync or fast-forward would measure them, not the PC.
+#[must_use]
+pub fn benchmark_every_run() -> BTreeMap<(String, String), String> {
+    [
+        ("system/skip-title", "skip_opening", "1"),
+        ("system/graphics", "vsync", "2"),
+        ("system/graphics", "frame_rate_cap", "8"),
+        ("system/developer", "autosave:", "0"),
+        ("system/fps-counter", "fps_counter", "5"),
+        ("system/controls", "mouse_camera", "2"),
+        ("system/developer", "skip_cinematics", "1"),
+        ("system/gameplay", "fast_forward_trigger", "0"),
+    ]
+    .into_iter()
+    .map(|(id, key, v)| ((id.to_owned(), key.to_owned()), v.to_owned()))
+    .collect()
 }
 
 /// The output size of benchmark preset `preset` (the builder's `output_res`, `longshot-builder`'s benchmark.rs).
@@ -68,23 +89,18 @@ fn preset_size(preset: &str) -> Option<&'static str> {
 /// The builder's own `LONGSHOT_SET` entries in a run of benchmark preset `preset` (`longshot-builder`'s benchmark.rs:
 /// `EVERY_RUN` and the preset's), as (id, key) and value.
 fn benchmark_builder_own(preset: &str) -> BTreeMap<(String, String), String> {
-    let mut own: Vec<(&str, &str, String)> = vec![
-        ("system/skip-title", "skip_opening", "1".into()),
-        ("system/graphics", "vsync", "2".into()),
-        ("system/graphics", "frame_rate_cap", "8".into()),
-        ("system/developer", "autosave:", "0".into()),
-        ("system/fps-counter", "fps_counter", "5".into()),
-        ("system/controls", "mouse_camera", "2".into()),
-        ("system/developer", "skip_cinematics", "1".into()),
+    let mut own = benchmark_every_run();
+    let mut preset_own: Vec<(&str, &str, String)> = vec![
         ("system/graphics", "dlss", "6".into()),
         ("system/graphics", "dynamic_resolution", "0".into()),
         ("system/graphics", "resolution", "1".into()),
         ("system/graphics", "frame_generation", "0".into()),
     ];
     if let Some(size) = preset_size(preset) {
-        own.push(("system/graphics", "output_res", size.into()));
+        preset_own.push(("system/graphics", "output_res", size.into()));
     }
-    own.into_iter().map(|(id, key, v)| ((id.to_owned(), key.to_owned()), v)).collect()
+    own.extend(preset_own.into_iter().map(|(id, key, v)| ((id.to_owned(), key.to_owned()), v)));
+    own
 }
 
 /// The `LONGSHOT_SET` entries of a run of benchmark preset `preset` that are not its standard value (the builder's
@@ -116,7 +132,7 @@ pub fn benchmark_conflicts(
             && v != value
         {
             host_sys::log::warn(&format!(
-                "benchmark: {from} sets {id}'s {key} to {value}: the preset's {v} holds for this run"
+                "benchmark: {from} sets {id}'s {key} to {value}: the benchmark's {v} holds for this run"
             ));
             api::benchmark::mark_conflict(&format!("{id}:{key}={value} ({from}, not used)"));
         }
@@ -141,6 +157,13 @@ pub fn benchmark_launch_conflicts(read: impl Fn(&str) -> Option<String>) -> Vec<
     for why in &out {
         host_sys::log::warn(&format!("benchmark: {why} caps the frame rate over the benchmark's uncapped run"));
         api::benchmark::mark_conflict(why);
+    }
+    // (host/nn_vi.c reads it itself, over the Resolution setting: a preset's 100% or the player's own)
+    if let Some(v) = read("HOS_RES_SCALE") {
+        let why = format!("HOS_RES_SCALE={}", v.trim());
+        host_sys::log::warn(&format!("benchmark: {why} sets the render scale over the benchmark's settings"));
+        api::benchmark::mark_conflict(&why);
+        out.push(why);
     }
     out
 }
@@ -465,6 +488,37 @@ mod tests {
             _ => None,
         };
         assert_eq!(benchmark_launch_conflicts(blank), vec!["HOS_FPS_MAX (empty: 60)"], "an empty one caps too");
+        let scaled = |k: &str| match k {
+            api::benchmark::FROM_VAR => Some("menu".to_owned()),
+            api::benchmark::PRESET_VAR => Some("1080p".to_owned()),
+            "HOS_RES_SCALE" => Some("0.5".to_owned()),
+            _ => None,
+        };
+        assert_eq!(benchmark_launch_conflicts(scaled), vec!["HOS_RES_SCALE=0.5"], "a halved render scale is said");
+        let plain = |k: &str| (k == "HOS_RES_SCALE").then(|| "0.5".to_owned());
+        assert!(benchmark_launch_conflicts(plain).is_empty(), "no benchmark, no conflict");
+    }
+
+    #[test]
+    fn every_benchmark_run_holds_uncapped_without_fast_forward() {
+        let all = benchmark_every_run();
+        let get = |id: &str, key: &str| all.get(&(id.to_owned(), key.to_owned())).map(String::as_str);
+        assert_eq!(get("system/graphics", "vsync"), Some("2"), "V-Sync Off");
+        assert_eq!(get("system/graphics", "frame_rate_cap"), Some("8"), "Uncapped");
+        assert_eq!(get("system/gameplay", "fast_forward_trigger"), Some("0"), "fast-forward Off");
+        // (a player's --set of V-Sync in a run with no preset is beaten, not forwarded: the result says so)
+        let (cli, _) = parse("system/graphics:vsync=1,system/gameplay:fast_forward_trigger=4");
+        let beaten: Vec<_> = cli.iter().filter(|(k, v)| all.get(*k).is_some_and(|w| w != *v)).collect();
+        assert_eq!(beaten.len(), 2);
+        // (every key exists in its mod: the builder's EVERY_RUN and this table name the same settings)
+        let decls = system_settings();
+        for (id, key) in all.keys() {
+            assert!(
+                decls.iter().any(|(m, d)| m == id && d.iter().any(|d| d.key.as_ref() == key.trim_end_matches(':')
+                    || d.key.as_ref() == key.as_str())),
+                "{id}:{key} is no setting"
+            );
+        }
     }
 
     #[test]

@@ -197,6 +197,28 @@ pub fn play(start: bool, sync: i32, path: Option<&str>) -> i32 {
     }
 }
 
+/// A playback of `path` in Follow, whatever `HOS_INPUT_VERIFY` says (the benchmark's route): Link pinned to the
+/// recording by the game clock's time. It stops at its start, said in the log, when Follow cannot be had (a build
+/// without the game clock). The answers of [`play`].
+pub fn play_follow(path: &str) -> i32 {
+    #[cfg(not(feature = "fake"))]
+    {
+        if path.len() > PATH_MAX {
+            return -1;
+        }
+        let Ok(path) = std::ffi::CString::new(path) else { return -1 };
+        // SAFETY: the path lives for the call.
+        unsafe { ffi::hos_input_play_follow(path.as_ptr()) }
+    }
+    #[cfg(feature = "fake")]
+    {
+        fake::with(|f| {
+            f.asked.push(format!("play follow {path}"));
+            f.play_answer
+        })
+    }
+}
+
 #[cfg(not(feature = "fake"))]
 mod ffi {
     unsafe extern "C" {
@@ -205,6 +227,7 @@ mod ffi {
         pub fn hos_input_record_start(path: *const core::ffi::c_char, route: i32) -> i32;
         pub fn hos_input_record_stop();
         pub fn hos_input_play_start(path: *const core::ffi::c_char, sync: i32, sync_max: f32) -> i32;
+        pub fn hos_input_play_follow(path: *const core::ffi::c_char) -> i32;
         pub fn hos_input_play_stop();
     }
 }

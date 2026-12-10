@@ -185,3 +185,29 @@ export function areaResult(a: AreaFrames): AreaResult {
   };
   return { name: a.name, ...metrics(a.ms), idle: part(false), moving: part(true) };
 }
+
+/** The longest gap between presented frames a timed scene takes, in ms: past it (the window behind another with Pause
+ *  in background on, a hang) the scene is measured again from its start, never a part of its window counted. */
+export const STALL_MS = 1000;
+
+/** Whether presents stalled in a timed scene's stretch from `start` to `t`: a gap over `limit` ms between `start`, each
+ *  frame presented (`at`, in order) and `t`. */
+export function stalled(start: number, at: readonly number[], t: number, limit = STALL_MS): boolean {
+  let last = start;
+  for (const a of at) {
+    if (a - last > limit)
+      return true;
+    last = Math.max(last, a);
+  }
+  return t - last > limit;
+}
+
+/** The whole run's results (`All`): every area's frames together, with their still and moving parts, as an area's. */
+export function totalResult(areas: readonly AreaFrames[]): Omit<AreaResult, "name"> {
+  const { name: _, ...total } = areaResult({
+    name: "All",
+    ms: areas.flatMap((a) => a.ms),
+    moving: areas.flatMap((a) => a.moving),
+  });
+  return total;
+}

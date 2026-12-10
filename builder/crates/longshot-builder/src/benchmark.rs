@@ -1,5 +1,5 @@
 //! `play --benchmark`: the game's built-in benchmark asked for (build_driver::play::BENCHMARK_VAR), and its result read
-//! from the run's log once the game ends. The game writes one `[benchmark] benchmark: result <json>` line on its stderr
+//! from the start's own stderr (the lines the builder's relay kept, [`TAG`]) once the game ends. The game writes one `[benchmark] benchmark: result <json>` line on its stderr
 //! when done (then exits 0), or `[benchmark] benchmark: stopped: <why>` (then exits 3; api/src/services/benchmark.rs):
 //! a whole line of the log, nothing before it.
 
@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+/// The start of every line of the benchmark's record: the lines the relay keeps of a benchmark start.
+pub const TAG: &[u8] = b"[benchmark] benchmark: ";
 /// The start of the result line; the line's rest is the result's JSON.
 const RESULT: &str = "[benchmark] benchmark: result ";
 /// The start of the stopped line; the line's rest is why.
@@ -47,8 +49,11 @@ fn preset(name: &str) -> Option<&'static str> {
 /// "Off" and Frame rate cap 8 "Uncapped": a cap or V-Sync would measure the cap, not the PC. Autosave
 /// off (the run's saves are thrown away, and "Saving" mid-run is noise), and the FPS counter on 5 "Dev", so the run
 /// shows its numbers and the version, GPU and driver it ran on. The mouse camera 2 "Off": a run takes no input. Skip
-/// cinematics on: a story cutscene a run walks into (a first visit's) is skipped, as no area measures one.
-const EVERY_RUN: [&str; 7] = [
+/// cinematics on: a story cutscene a run walks into (a first visit's) is skipped, as no area measures one. The
+/// fast-forward trigger 0 "Off" (game/mods/gameplay): a held trigger or F2 would speed the run's game time. The game
+/// holds these over every other override of a benchmark start, preset or not (run_set.rs `benchmark_every_run`, kept
+/// in step).
+const EVERY_RUN: [&str; 8] = [
     "system/skip-title:skip_opening=1",
     "system/graphics:vsync=2",
     "system/graphics:frame_rate_cap=8",
@@ -56,6 +61,7 @@ const EVERY_RUN: [&str; 7] = [
     "system/fps-counter:fps_counter=5",
     "system/controls:mouse_camera=2",
     "system/developer:skip_cinematics=1",
+    "system/gameplay:fast_forward_trigger=0",
 ];
 
 /// The game's variables for a benchmark start: who asked (`cli`, `menu`), its passes and preset, and its LONGSHOT_SET
@@ -352,16 +358,19 @@ pub fn table(result: &Value) -> String {
     out
 }
 
-/// The benchmark's start, once it ended: its log file (none when it had none) and its exit status.
+/// The benchmark's start, once it ended: its log file (none when it had none), its own record's lines and its exit
+/// status.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ran {
-    /// The start's log file.
+    /// The start's log file (said where to look; never read: another start of the folder may have turned it over).
     pub log: Option<PathBuf>,
+    /// The lines starting [`TAG`] the relay kept of this start's stderr (none: no relay).
+    pub lines: Option<String>,
     /// Its exit status.
     pub status: i32,
 }
 
-/// After the game ended: the benchmark's start's log said in play's output format (`format`, on `out`: a
+/// After the game ended: the benchmark's start's own lines said in play's output format (`format`, on `out`: a
 /// `benchmark_result` event for `--output json`, else the table), the JSON written to `--benchmark-out`, and play's
 /// exit code: 0 for a result from a start that exited 0, else 1 (stopped, no result, no log, a failed exit, or no
 /// benchmark start at all: `ran` none). Why not, on stderr.
@@ -372,9 +381,8 @@ pub fn report(
     mut out: Box<dyn Write + Send>,
 ) -> i32 {
     let log = ran.and_then(|r| r.log.as_deref());
-    let text = log.and_then(|p| std::fs::read(p).ok()).map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
     let shown = log.map_or("none".to_string(), |p| p.display().to_string());
-    let value = match text.as_deref().map_or(Outcome::Missing, find) {
+    let value = match ran.and_then(|r| r.lines.as_deref()).map_or(Outcome::Missing, find) {
         Outcome::Result(v) => v,
         Outcome::Stopped(why) => {
             eprintln!("The benchmark stopped: {why}");
@@ -579,17 +587,24 @@ mod tests {
             let file = std::fs::File::create(&log).unwrap();
             let capped = build_core::game_log::Capped::new(file, &dir, 1 << 20, 1 << 20);
             let who = crash::redact::Who::here();
-            build_core::game_log::relay(stderr.as_bytes(), Some(capped), None::<std::io::Sink>, &|l| {
-                who.redact_bytes(l)
-            });
-            log
+            let kept = build_core::game_log::relay_keeping(
+                stderr.as_bytes(),
+                Some(capped),
+                None::<std::io::Sink>,
+                &|l| who.redact_bytes(l),
+                TAG,
+            );
+            Some(kept.text())
         };
         let game = format!("[hos host] starting\n[benchmark] benchmark: result {GOOD}\n[hos host] bye\n");
         let ok = relayed("ok.log", &game);
+        // (another profile's start of the same folder turned the shared log over since: its file is never read)
+        let shared = dir.join("longshot_log.txt");
+        std::fs::write(&shared, "[benchmark] benchmark: stopped: another run\n").unwrap();
         let b = Benchmark { passes: 1, preset: None, out: Some(dir.join("r.json")) };
         // (--output json: one event line on stdout, nothing else)
         let out = Shared::default();
-        let ran = Ran { log: Some(ok.clone()), status: 0 };
+        let ran = Ran { log: Some(shared.clone()), lines: ok.clone(), status: 0 };
         assert_eq!(report(&b, Some(&ran), Format::Json, Box::new(out.clone())), 0);
         let lines: Vec<Value> = out.text().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
         assert_eq!(lines.len(), 1, "{}", out.text());
@@ -607,10 +622,10 @@ mod tests {
         let stopped = relayed("stopped.log", "[benchmark] benchmark: stopped: Link fell out\n");
         let b = Benchmark { passes: 1, preset: None, out: None };
         for (ran, format) in [
-            (Some(Ran { log: Some(stopped), status: 3 }), Format::Json),
-            (Some(Ran { log: Some(ok.clone()), status: 1 }), Format::Text),
-            (Some(Ran { log: Some(ok), status: 139 }), Format::Json),
-            (Some(Ran { log: None, status: 0 }), Format::Text),
+            (Some(Ran { log: None, lines: stopped, status: 3 }), Format::Json),
+            (Some(Ran { log: None, lines: ok.clone(), status: 1 }), Format::Text),
+            (Some(Ran { log: None, lines: ok, status: 139 }), Format::Json),
+            (Some(Ran { log: Some(shared.clone()), lines: None, status: 0 }), Format::Text),
             (None, Format::Json),
         ] {
             let out = Shared::default();
@@ -682,6 +697,7 @@ mod tests {
             ("system/graphics", "frame_generation", "Off"),
             ("system/fps-counter", "fps_counter", "Dev"),
             ("system/controls", "mouse_camera", "Off"),
+            ("system/gameplay", "fast_forward_trigger", "Off"),
         ];
         let v = vars("cli", 1, Some("1080p"), None);
         let set = v.iter().find(|(k, _)| *k == "LONGSHOT_SET").map(|(_, v)| v.clone()).unwrap();
@@ -716,7 +732,7 @@ mod tests {
                          "idle":{"fps":62.0},"moving":{"fps":60.0}},
                         {"name":"Hyrule Field (Market side)","fps":90.0}],
                "total":{"frames":9000,"seconds":80,"fps":70.0,"low1":45.0,"low01":39.0,"p99Ms":21.0,"maxMs":44.0,
-                        "hitches":2}}"#,
+                        "hitches":2,"idle":{"fps":72.0},"moving":{"fps":66.0}}}"#,
         )
         .unwrap();
         let t = table(&v);
@@ -748,7 +764,7 @@ mod tests {
         );
         assert_eq!(
             lines[11],
-            "All                            70.0    45.0      39.0    21.0    44.0        2          -           -"
+            "All                            70.0    45.0      39.0    21.0    44.0        2       72.0        66.0"
         );
         let changed = table(&serde_json::json!({"preset":"1080p","changed":["system/crt:crt_filter=1"]}));
         assert!(changed.contains("  Settings   preset 1080p, changed: system/crt:crt_filter=1\n"), "{changed}");

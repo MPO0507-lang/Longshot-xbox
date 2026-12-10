@@ -690,6 +690,10 @@ impl WriteQueue {
         };
         let e = &mut self.pending[slot].e;
         e.what |= what.bits();
+        if w.pos.is_some() {
+            // (how the position is set is the latest position write's: an ordinary move after an exact one is a move)
+            e.what = (e.what & !WriteKinds::EXACT.bits()) | (what.bits() & WriteKinds::EXACT.bits());
+        }
         if let Some(v) = w.life {
             e.value = v;
         }
@@ -1250,6 +1254,35 @@ mod tests {
     fn peak_sampled(k: u64) -> Option<f32> {
         crate::player::seen(actor(k));
         crate::player::air_peak(actor(k))
+    }
+
+    /// Two position writes before the actor's update: how it is set is the latest's (exact then ordinary: a move;
+    /// ordinary then exact: exact), and the position the latest's.
+    #[test]
+    fn the_latest_position_write_says_whether_it_is_exact() {
+        link_with_air_peak();
+        let list = listed(&[0]);
+        let link = WriteTarget::Address(actor(0));
+        let exact = ActorWrite { pos: Some([1.0, 2.0, 3.0]), exact: true, ..ActorWrite::new(link) };
+        let moved = ActorWrite { pos: Some([4.0, 5.0, 6.0]), ..ActorWrite::new(link) };
+        for (writes, want, pos) in [
+            ([exact, moved], WriteKinds::POS, [4.0, 5.0, 6.0]),
+            ([moved, exact], WriteKinds::POS | WriteKinds::EXACT, [1.0, 2.0, 3.0]),
+        ] {
+            let mut q = queue();
+            let mut published = Published::default();
+            assert_eq!(
+                q.writes(&list, features(), &writes, &mut |t| {
+                    published.0.push(t);
+                    true
+                }),
+                2
+            );
+            let table = published.0[0].as_deref().unwrap();
+            assert_eq!(table.n, 1, "merged into one write");
+            let e = table.entries()[0];
+            assert_eq!((WriteKinds(e.what), e.pos), (want, pos));
+        }
     }
 
     /// A reset accepted while a move for Link is published, and his update takes the move from that table before the

@@ -132,6 +132,30 @@ function Line({ n, total }: { n: Numbers; total?: boolean }) {
   );
 }
 
+/** The small window saying why the last run the menu asked for stopped, open and focused (the results window's look). */
+export function showStopped(why: string): Mounted {
+  const w: Mounted = mount(
+    <Window title="Benchmark stopped" width={640} popOut={false} style={s.window}>
+      <Box style={s.full}>
+        <Column gap="$space.2" style={s.full}>
+          <Text>The benchmark stopped before its end, so it has no result:</Text>
+          <Text>{why}</Text>
+          <Box style={s.buttons}>
+            <Row justify="end" gap="$space.2">
+              <Button onPress={() => {
+                if (!benchmark.openLogs()) log.info("benchmark: the logs folder opens only in a game Longshot Builder started");
+              }}>Open logs</Button>
+              <Button onPress={() => w.close()}>Close</Button>
+            </Row>
+          </Box>
+        </Column>
+      </Box>
+    </Window>,
+    { open: true, focus: true },
+  );
+  return w;
+}
+
 /** The window of `r` (one kept result), open and focused. */
 export function showResults(r: Record<string, unknown>): Mounted {
   const areas = Array.isArray(r.areas) ? (r.areas as Numbers[]) : [];

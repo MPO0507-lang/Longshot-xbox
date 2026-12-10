@@ -338,11 +338,14 @@ HOS_INPUT_PLAY=run.jsonl   LONGSHOT_SET=system/gameplay:game_speed=0 HOS_FIXED_T
   in the named location `camera.viewInputs`). A replay holds each update to them exactly, by its frame and its call within the frame (`i`), so one
   more or one fewer camera update, motion read or Link update in a frame (the jobs' race) leaves the frames after it
   alone. It logs the first that differs, and ends with `input: playback over at frame N of N: ...`.
-- **Two modes.** A replay in a running game (the Insert menu, the bridge's `play`, a benchmark's route) is **Follow**: it
-  plays at the run's own speed and step and holds Link and the camera to the recording by the game clock's time. One from
-  a load (`HOS_INPUT_PLAY`), or with `HOS_INPUT_VERIFY=1`, is **Verify**: the game's own physics, corrected, for tests.
-  The log says which at the start, and at the end the wall time and the game's time played against the recording's
-  length.
+- **Two modes.** A replay in a running game (the Insert menu, the bridge's `play`) with its drift correction on is
+  **Follow**: it plays at the run's own speed and step and holds Link and the camera to the recording by the game
+  clock's time. One from a load (`HOS_INPUT_PLAY`), one with its drift correction off (the menu's Drift correction Off,
+  the bridge's `sync=0`, `dev.py ab --route --sync 0`), or any with `HOS_INPUT_VERIFY=1`, is **Verify**: the game's
+  own physics, corrected (or not, at sync 0), for tests. The benchmark's route asks for Follow itself
+  (`hos_input_play_follow`), whatever `HOS_INPUT_VERIFY` says, so it is followed the same way on every PC; where Follow
+  cannot be had (a build without the game clock) it stops at its start and the log says why. The log says the mode at
+  the start, and at the end the wall time and the game's time played against the recording's length.
 - **Follow.** At Real time or a cap above 60 the game's updates fall between the recording's frames, so each frame
   takes the recording's input at the game clock's time, and at every update Link is pinned to where the recording has
   him then (a mark held until the frame before the next, then a straight line to it), not to the nearest frame. The pin
@@ -360,7 +363,8 @@ HOS_INPUT_PLAY=run.jsonl   LONGSHOT_SET=system/gameplay:game_speed=0 HOS_FIXED_T
   do), turned to the mark's facing where it has one (the flight's turn: the move's rotation and his pose), and the
   camera's block and inputs are written back, at every update (`HOS_INPUT_SYNC=<n>`: every n-th; `0`: never,
   the exact test). Only past `HOS_INPUT_SYNC_MIN` (0.05 m): a move is not free (it lands an update late and runs his
-  collision), and one every update for a millimetre made a drift of its own. Only while Link is within
+  collision), and one every update for a millimetre made a drift of its own. His facing is checked on its own: apart
+  by more than 0.05 rad, he is turned back in place where he stands even when his position is within the minimum. Only while Link is within
   `HOS_INPUT_SYNC_MAX` (1 m) of the mark: further than that, the replay went
   another way (a hit taken, a door missed), which is not float noise. It is said once (`input: the replay diverged at
   frame N: ...`) and nothing is put back after it, so a test fails on it rather than being steered back. Velocities, other

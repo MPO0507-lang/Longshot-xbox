@@ -1143,7 +1143,7 @@ pub fn open() -> Arc<DocOptions> {
         let mut bad = Vec::new();
         let (files, cli, env) = (crate::modtool::run_settings().1, crate::run_set::cli(), crate::run_set::env());
         let mut overrides = settings_file::overrides(&schema, &cli, &files, &env, &mut bad);
-        // (a benchmark preset's run: its own settings over every other override of the run, each one beaten said;
+        // (a benchmark run: its own settings over every other override of the run, each one beaten said;
         // the launch options the host reads itself said too)
         crate::run_set::benchmark_launch_conflicts(host_sys::paths::switch);
         let held = crate::run_set::benchmark_final();
@@ -1153,7 +1153,7 @@ pub fn open() -> Arc<DocOptions> {
             for (line, text) in &mine {
                 if let Some((_, other)) = overrides.iter().find(|(l, t)| l == line && t != text) {
                     host_sys::log::warn(&format!(
-                        "benchmark: --set, --settings or a switch sets {line} to {other}: the preset's {text} holds"
+                        "benchmark: --set, --settings or a switch sets {line} to {other}: the benchmark's {text} holds"
                     ));
                     api::benchmark::mark_conflict(&format!("{line}={other} (not used)"));
                 }

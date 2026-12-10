@@ -587,7 +587,9 @@ int main(int argc, char **argv) {
         if (fr == 25 && getenv("RUNREC"))   /* (RUNREC=here: no path named, as the Debug tab's Record input) */
             printf("RECSTART %d %d\n", fr, hos_input_record_start(strcmp(getenv("RUNREC"), "here") ? getenv("RUNREC") : NULL,
                                                                  getenv("RUNROUTE") != NULL));
-        if (fr == 25 && getenv("RUNPLAY")) printf("PLAYSTART %d %d\n", fr, hos_input_play_start(getenv("RUNPLAY"), 1, 1.0f));
+        if (fr == 25 && getenv("RUNPLAY"))
+            printf("PLAYSTART %d %d\n", fr, getenv("RUNFOLLOW") ? hos_input_play_follow(getenv("RUNPLAY")) :
+                   hos_input_play_start(getenv("RUNPLAY"), getenv("RUNSYNC") ? atoi(getenv("RUNSYNC")) : 1, 1.0f));
         if (fr == 100 && getenv("RUNREC")) hos_input_record_stop();
         MoviePad given;
         const int played = hos_input_movie_begin(&given);
@@ -670,7 +672,10 @@ int main(int argc, char **argv) {
             if (landing) x = land_x, landing = 0;   /* (a put lands at his next update, in place of its move: as the game's) */
             else if (p.stick[1] == 32767) x += 0.25f;   /* (he walks while the frame's pad pushes the stick up) */
             if (fr == drift) x += 0.5f;   /* (a bump: he stays half a metre off unless put back) */
-            const float pos[3] = {x, 2.0f, -3.0f};
+            /* (FACE: his facing given, 0; FACEDRIFT=<frame>: from it 0.3 rad off and 1 cm aside, under HOS_INPUT_SYNC_MIN) */
+            const int face_drift = getenv("FACEDRIFT") && fr >= atoi(getenv("FACEDRIFT"));
+            const float pos[3] = {x + (face_drift ? 0.01f : 0.0f), 2.0f, -3.0f};
+            const float face = getenv("FACE") ? (face_drift ? 0.3f : 0.0f) : NAN;
             float to[3], to_face, to_vel[3];
             int exact, dropped = 0;   /* (the Debug tools, before the marks: as game_update_player_cheats before the link hook) */
             const int live = fr == action_at + (scramble ? 3 : 0) ? 1005 : 0;
@@ -678,8 +683,9 @@ int main(int argc, char **argv) {
             if (act || dropped) printf("ACTION %d %d %d\n", fr, act, dropped);
             hos_input_movie_action_taken(act);
             for (int call = 0; call < calls; call++)
-                if (hos_input_movie_link(pos, NAN, NULL, to, &to_face, to_vel, &exact)) {
+                if (hos_input_movie_link(pos, face, NULL, to, &to_face, to_vel, &exact)) {
                     printf("SNAP %d %g\n", fr, (double)to[0]);
+                    if (isfinite(to_face)) printf("TURN %d %g %g\n", fr, (double)to[0], (double)to_face);
                     land_x = to[0], landing = 1;   /* (put back, as the game's move of his controller does) */
                 }
         }
@@ -735,11 +741,18 @@ def wiring():
                         ("void hos_input_movie_menu(int kind, uint64_t screen, uint64_t button, const char *key) {",
                          "if (!__atomic_load_n(&S.rec, __ATOMIC_RELAXED)) return;"),
                         ("int hos_input_movie_action(int live, int *dropped) {", "*dropped = 0;"),
-                        ("void hos_input_movie_action_taken(int a) {", "if (!a || !__atomic_load_n(&S.rec, __ATOMIC_RELAXED)) return;"),
-                        ("int hos_input_movie_link(const float pos[3], float face, const float *vel, float to[3], float *to_face, float to_vel[3],",
-                         "int *exact) {")):
+                        ("void hos_input_movie_action_taken(int a) {", "if (!a || !__atomic_load_n(&S.rec, __ATOMIC_RELAXED)) return;")):
         body = block(movie_c, head).split("\n")
         check(len(body) > 1 and body[1].strip().startswith(first), "%s does not return at once with neither switch set" % head)
+    # (Link's hook: its whole signature, its outputs cleared, then the return with neither switch set, before any lock
+    #  or playback work)
+    link_sig = ("int hos_input_movie_link(const float pos[3], float face, const float *vel, float to[3], float *to_face, "
+                "float to_vel[3],\n                         int *exact) {\n")
+    check(movie_c.count(link_sig) == 1, "hos_input_movie_link's signature is not the one the hook calls")
+    link_body = movie_c[movie_c.index(link_sig) + len(link_sig):].split("\n")
+    check(link_body[0].strip() == "*to_face = NAN, *exact = 0;" and
+          link_body[1].strip() == "if (movie_mode_now() == MOVIE_OFF) return 0;",
+          "hos_input_movie_link does not return at once with neither switch set: %s" % link_body[:2])
     check(six.index("live = hos_input_movie_gyro(") < six.index("const int n = live ? live : count;"),
           "the motion read hands out readings the recording did not see")
     script = block(hid, "static void scripted_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4]) {")
@@ -804,14 +817,14 @@ def run(exe, env_extra, frames=150):
     env = dict(os.environ)
     for k in ("HOS_INPUT_RECORD", "HOS_INPUT_PLAY", "HOS_INPUT_FROM", "DRIFT", "SCRAMBLE", "FAKE_REALTIME", "MENUSCREEN", "TWOREADS",
               "LINKMID", "EXTRA", "VIEWDRIFT", "HOS_INPUT_SYNC", "HOS_INPUT_SYNC_MAX", "INDRIFT", "MENUREFUSE", "EXTRAHOOKS",
-              "SKIPHOOKS", "LOAD", "ACTIONAT", "CLOCKSTEP", "FAKEOPT", "FAKEMAP", "RUNREC", "RUNPLAY", "RUNROUTE", "HOS_INPUT_ROUTE", "HOS_INPUT_HERE",
+              "SKIPHOOKS", "LOAD", "ACTIONAT", "CLOCKSTEP", "FAKEOPT", "FAKEMAP", "RUNREC", "RUNPLAY", "RUNFOLLOW", "RUNSYNC", "FACE", "FACEDRIFT", "HOS_INPUT_VERIFY", "RUNROUTE", "HOS_INPUT_ROUTE", "HOS_INPUT_HERE",
               "HOS_INPUT_SAVE"):
         env.pop(k, None)
     env.update(env_extra)
     r = subprocess.run([str(exe), str(frames)], text=True, capture_output=True, env=env, timeout=60)
     check(r.returncode == 0, "fixture failed:\n" + r.stdout + r.stderr)
     out = {"READ": {}, "GYRO": {}, "CAM": {}, "MENU": [], "READ2": {}, "VIEW": {}, "SNAP": {}, "COUNTS": {}, "OPT": {},
-           "ACTION": {}, "RECSTART": {}, "PLAYSTART": {}, "TELEPORT": {}}
+           "ACTION": {}, "RECSTART": {}, "PLAYSTART": {}, "TELEPORT": {}, "TURN": {}}
     logs = []
     for ln in r.stdout.splitlines():
         kind, _, rest = ln.partition(" ")
@@ -1003,6 +1016,18 @@ def glue(cc, tmp):
     check(got["SNAP"] == {93: ["13.75"]}, "every fourth update: Link's corrections %s" % got["SNAP"])
     print("PASS: HOS_INPUT_SYNC=4 puts Link back at every fourth update")
 
+    # his facing apart with his position within HOS_INPUT_SYNC_MIN (1 cm aside): turned back in place, where he stands,
+    # not moved; nothing at all with HOS_INPUT_SYNC=0
+    faced = tmp / "faced.jsonl"
+    run(exe, {"HOS_INPUT_RECORD": str(faced), "FACE": "1"})
+    got, logs = run(exe, {"HOS_INPUT_PLAY": str(faced), "FACE": "1", "FACEDRIFT": "90"}, 150)
+    turns = got["TURN"]
+    check(turns and min(turns) == 90 and turns[90][1] == "0" and float(turns[90][0]) == float(got["SNAP"][90][0]) and
+          all(fr in turns for fr in got["SNAP"]), "a facing apart, his position close: %s %s" % (sorted(turns)[:3], got["SNAP"].get(90)))
+    got, _ = run(exe, {"HOS_INPUT_PLAY": str(faced), "FACE": "1", "FACEDRIFT": "90", "HOS_INPUT_SYNC": "0"}, 150)
+    check(not got["TURN"], "HOS_INPUT_SYNC=0 turned him: %s" % sorted(got["TURN"])[:3])
+    print("PASS: Verify turns Link back to the recording's facing whether or not his position drifted past HOS_INPUT_SYNC_MIN")
+
     # past HOS_INPUT_SYNC_MAX: the replay went another way. Said once, nothing put back after it (a test fails on it)
     got, logs = run(exe, {"HOS_INPUT_PLAY": str(rec), "DRIFT": "90", "VIEWDRIFT": "100", "HOS_INPUT_SYNC_MAX": "0.1"}, 150)
     div = [ln for ln in logs if "diverged at frame" in ln]
@@ -1083,6 +1108,18 @@ def glue(cc, tmp):
     ok, start = runtime_played(got, 25)
     check(got["PLAYSTART"] == {25: ["1"]} and ok and any("Link stands still after" in ln for ln in logs),
           "run-time playback: %s %s %s" % (start, sorted(got["SNAP"])[:8], [ln for ln in logs if "playback:" in ln]))
+    # the mode: a running game's play with its drift correction on is Follow by default; sync 0 (the menu's Drift
+    # correction Off, the bridge's sync=0) and HOS_INPUT_VERIFY=1 are Verify; the benchmark's play_follow is Follow
+    # whatever HOS_INPUT_VERIFY says
+    def follows(env):
+        got, logs = run(exe, dict({"RUNPLAY": str(runtime), "SCRAMBLE": "1", "FAKEMAP": "Field"}, **env), 150)
+        return got["PLAYSTART"] == {25: ["1"]}, any("input: Follow:" in ln for ln in logs)
+    modes = {"default": follows({}), "sync 0": follows({"RUNSYNC": "0"}), "verify": follows({"HOS_INPUT_VERIFY": "1"}),
+             "follow asked": follows({"RUNFOLLOW": "1", "HOS_INPUT_VERIFY": "1"})}
+    check(modes == {"default": (True, True), "sync 0": (True, False), "verify": (True, False), "follow asked": (True, True)},
+          "the replay's mode: %s" % modes)
+    print("PASS: Follow by default in a running game with drift correction, Verify with sync 0 or HOS_INPUT_VERIFY=1, "
+          "Follow when asked for (the benchmark) whatever HOS_INPUT_VERIFY says")
     # Link in another map: the Debug tab's teleport to the recording's first (asked at his update, taken at the frame
     # after, a load of 15 frames), then put at the recording's start, and the start after he stood there
     got, logs = run(exe, {"RUNPLAY": str(runtime), "SCRAMBLE": "1", "FAKEMAP": "Market"}, 150)

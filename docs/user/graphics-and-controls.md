@@ -265,8 +265,10 @@ nothing is kept), skips the opening, and goes to two demanding places in turn: t
 **Hyrule Field** as Link comes out of the Market. In each, at noon, Link stands still for 10 seconds, runs forward for
 5, stands for 10, runs for 5 and stands for 10 while every frame is timed. Then a recorded route plays: Link is taken to
 **Zora's Domain** and walks through it while it is timed. It plays at real speed, Link and the camera held to the recording, so every PC sees the same walk. Link takes no damage. It takes about three minutes, with **Benchmark v0.1** in the top left corner and the FPS counter on **Dev**; the controller, the mouse, the
-keyboard and the menu do nothing until it ends (closing the window stops it). Then the game starts again into your game
-and shows the results:
+keyboard and the menu do nothing until it ends (closing the window stops it). Keep the game's window in front: a timed
+place whose frames stop for over a second (the window behind another, with **Pause in background** on) is timed again
+from its start, and a run that cannot time it whole stops. Then the game starts again into your game and shows the
+results, or, when the run stopped, why:
 
 - **Avg FPS**: the average frame rate.
 - **1% low** and **0.1% low**: the frame rates of the slowest 1% and 0.1% of frames. Lower lows than the average mean
@@ -274,7 +276,8 @@ and shows the results:
 - **p99 ms** and **Max ms**: the frame time 99% of frames beat, and the slowest frame.
 - **Hitches**: frames over 50 ms and over three times the usual frame, the stutters you see (a shader built for the
   first time is one).
-- **Still FPS** and **Moving FPS**: the average frame rate while Link stands, and while he runs.
+- **Still FPS** and **Moving FPS**: the average frame rate while Link stands, and while he runs (on the **All** row,
+  over every place).
 
 Above them it says what it ran on: the benchmark's version, Longshot's, the GPU and driver, the CPU, the size drawn and
 the upscaler, and the settings. **Copy** puts all of it on the clipboard as text, **Open logs** opens the folder of the
@@ -284,7 +287,9 @@ game's logs (each run's log keeps its result).
 **1440p**, **4K**) that sets that output resolution with no upscaler and no frame generation, and every other row of
 the Graphics and Display tabs (filtering, grass, shadows, post-processing, HDR, the CRT filter and the rest) at its default, for the benchmark alone: use
 a preset to compare PCs. Your screen's rows (fullscreen, monitor) and the HUD's placement stay yours. Every benchmark
-runs with V-Sync off, no frame rate cap, Autosave off and Skip cinematics on, so it measures the PC, not the cap. **Last results**, there once a benchmark has run, shows the last results again.
+runs with V-Sync off, no frame rate cap, no fast-forward, Autosave off and Skip cinematics on, so it measures the PC,
+not the cap; a setting you give it on the command line does not change these. A launch option that caps the frame rate
+or scales the picture (`HOS_FPS_MAX`, `HOS_RES_SCALE`) is named in the results' **Settings** line as a change. **Last results**, there once a benchmark has run, shows the last results again.
 
 From a terminal, `longshot-builder play --benchmark` runs it and prints the results instead (the program in your
 Longshot version's folder; `--preset 1080p` for a preset, `--passes 3` to go round three times, `--benchmark-out

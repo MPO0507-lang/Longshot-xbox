@@ -3,9 +3,10 @@
 // no window without results.
 
 import type { Tests } from "longshot/testing";
-import { HITCH_MS, areaResult, areaRows, metrics, missingFrames, routeFailure, routeFrames, settledSince } from "../src/measure.ts";
+import { HITCH_MS, STALL_MS, areaResult, areaRows, metrics, missingFrames, routeFailure, routeFrames, settledSince, stalled, totalResult } from "../src/measure.ts";
 import type { RouteMark } from "../src/measure.ts";
-import { asText, badgeText, details, shown } from "../src/results.tsx";
+import { asText, badgeText, details, showStopped, shown } from "../src/results.tsx";
+import { keepStopped, takeStopped } from "../src/run.ts";
 import { AREAS, BENCHMARK_VERSION, MEASURED_S, PRESETS, STEPS, presetOf, stepAt } from "../src/script.ts";
 
 const texts = (game: { logs: { text: string }[] }) => game.logs.map((l) => l.text);
@@ -108,6 +109,27 @@ export default {
     assert.equal(r.moving.fps, 50);
   },
 
+  "a timed scene whose presents stalled counts for nothing": (_game, assert) => {
+    const every16 = Array.from({ length: 60 }, (_, i) => 16 * (i + 1));
+    assert.ok(!stalled(0, every16, 16 * 60 + 100), "presents all along");
+    assert.ok(stalled(0, [...every16, 16 * 60 + STALL_MS + 1], 16 * 61 + STALL_MS + 10), "a gap between two frames");
+    assert.ok(stalled(0, every16, 16 * 60 + STALL_MS + 1), "none since, to the poll (the window behind another, paused)");
+    assert.ok(stalled(0, [], STALL_MS + 1), "none from the start");
+    assert.ok(stalled(5000, [6100], 6200), "the first frame late after the start");
+    assert.ok(!stalled(0, [], STALL_MS), "not yet");
+  },
+
+  "the whole run's still and moving parts": (_game, assert) => {
+    const t = totalResult([
+      { name: "Market", ms: [10, 10], moving: [false, false] },
+      { name: "Field", ms: [20, 20], moving: [true, true] },
+    ]);
+    assert.equal(t.frames, 4);
+    assert.equal(t.idle.fps, 100);
+    assert.equal(t.moving.fps, 50);
+    assert.ok(!("name" in t), "no name: the row is All");
+  },
+
   "the script": (_game, assert) => {
     assert.deepEqual(AREAS.map((a) => a.destination), ["Market", "Hyrule Field (Market side)", "Zora's Domain"]);
     assert.deepEqual(AREAS.map((a) => a.route ?? null), [null, null, "zora-domain"], "Zora's Domain by its route");
@@ -160,7 +182,8 @@ export default {
     const text = asText({ benchmark: "0.1", passes: 1,
       areas: [{ name: "Market", fps: 61.24, low1: 48, low01: 40.1, p99Ms: 19.8, maxMs: 44, hitches: 0,
         idle: { fps: 62 }, moving: { fps: 60 } }],
-      total: { frames: 9000, seconds: 80, fps: 70, low1: 45, low01: 39, p99Ms: 21, maxMs: 44, hitches: 2 } });
+      total: { frames: 9000, seconds: 80, fps: 70, low1: 45, low01: 39, p99Ms: 21, maxMs: 44, hitches: 2,
+        idle: { fps: 72 }, moving: { fps: 66 } } });
     assert.equal(text, [
       "Longshot benchmark results",
       "  Benchmark  v0.1",
@@ -169,7 +192,7 @@ export default {
       "",
       "Area                        Avg FPS  1% low  0.1% low  p99 ms  Max ms  Hitches  Still FPS  Moving FPS",
       "Market                         61.2    48.0      40.1    19.8    44.0        0       62.0        60.0",
-      "All                            70.0    45.0      39.0    21.0    44.0        2          -           -",
+      "All                            70.0    45.0      39.0    21.0    44.0        2       72.0        66.0",
       "",
     ].join("\n"));
   },
@@ -180,5 +203,17 @@ export default {
     assert.ok(!texts(game).some((t) => t.startsWith("benchmark: run")), "no run in a player's game");
     const open = game.ui.tree().filter((r) => !r.closed);
     assert.equal(open.length, 0, "no window without results: " + JSON.stringify(open).slice(0, 400));
+  },
+
+  "a menu run that stopped is said once in the player's game": async (game, assert) => {
+    await game.frames(2);
+    assert.equal(takeStopped(), null, "none kept");
+    keepStopped("Market: the game stopped drawing");
+    assert.equal(takeStopped(), "Market: the game stopped drawing", "kept across the restart");
+    assert.equal(takeStopped(), null, "once");
+    // (the window mounts; the fake game shows a test's own mounts nowhere, so its look is the game run's to check)
+    const w = showStopped("Market: the game stopped drawing");
+    assert.ok(w, "the stopped window mounted");
+    w.close();
   },
 } satisfies Tests;

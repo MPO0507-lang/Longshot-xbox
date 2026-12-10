@@ -10,8 +10,8 @@ import log from "longshot/log";
 import settings, { changed } from "longshot/settings";
 import storage from "longshot/storage";
 import { after } from "longshot/time";
-import { showResults } from "./results.tsx";
-import { drive } from "./run.ts";
+import { showResults, showStopped } from "./results.tsx";
+import { drive, stopRun, takeStopped } from "./run.ts";
 import { presetOf } from "./script.ts";
 
 /** The newest kept results, or null. */
@@ -23,10 +23,7 @@ function newest(): Record<string, unknown> | null {
 const run = benchmark.run();
 if (run) {
   // (whatever goes wrong ends the run: never a run left waiting)
-  drive(run).catch((e: unknown) => {
-    log.warn(`benchmark: ${String(e)}`);
-    benchmark.stop(`The benchmark failed: ${String(e)}`.slice(0, 200));
-  });
+  drive(run).catch((e: unknown) => { stopRun(run, `The benchmark failed: ${String(e)}`); });
 } else {
   changed.on("run_benchmark", () => {
     const v: unknown = settings.get("benchmark_preset");
@@ -42,6 +39,17 @@ if (run) {
     else
       log.info("benchmark: no results yet");
   });
+  // (a run the menu asked for that stopped, back in the player's game: why, once)
+  const stopped = takeStopped();
+  if (stopped !== null)
+    after(1, () => {
+      try {
+        showStopped(stopped);
+        log.info("benchmark: the last run's stop shown");
+      } catch (e) {
+        log.warn(`benchmark: the stopped window could not open: ${String(e)}`);
+      }
+    });
   // (a run the menu asked for, back in the player's game: its results, once)
   if (storage.global.get("unseen") === true) {
     storage.global.set("unseen", false);

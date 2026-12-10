@@ -624,6 +624,9 @@ impl Host for Player<'_> {
         let nowhere = build_core::game_log::nowhere();
         // (with a log file or without one: every start's stderr goes through the redacting relay)
         let stderr_tee = redacting_tee(log.map(|(_, file)| file), &tails, nowhere);
+        // (a benchmark start's result and stopped lines, from this child's own stream: the log file it shares with any
+        // other start of the folder (another profile's) may be another run's by the time it is read)
+        let benchmark_lines = stderr_tee.as_ref().filter(|_| benchmark).map(|t| t.keep_lines(crate::benchmark::TAG));
         // (the crash block: a crashing game writes its numbers there and waits; the builder reads the game from outside
         // and writes the record after the run, build_core::crash_block, crash::record)
         let block = build_core::crash_block::Block::new()
@@ -694,8 +697,11 @@ impl Host for Player<'_> {
             crate::after::after_game(&paths, pid, started, status, watch.oom(), end);
         }
         if benchmark {
-            self.benchmark_ran =
-                Some(crate::benchmark::Ran { log: self.last_log.clone(), status: exit_status(status) });
+            self.benchmark_ran = Some(crate::benchmark::Ran {
+                log: self.last_log.clone(),
+                lines: benchmark_lines.map(|k| k.text()),
+                status: exit_status(status),
+            });
         }
         Ok(play::Started { status: exit_status(status), restart: restart.action })
     }

@@ -127,6 +127,7 @@ typedef struct {
     float sync_max;                     /* (HOS_INPUT_SYNC_MAX: metres past which Link is not put back: diverged) */
     float sync_min;                     /* (HOS_INPUT_SYNC_MIN: metres under which Link is left where he is) */
     int follow;                         /* (Follow: pinned to the recording by game time; 0 Verify: the game's physics, corrected) */
+    int want;                           /* (the mode asked for: MOVIE_WANT_*) */
     float last_vel[3];                  /* (recording: Link's velocity in the last mark) */
     int64_t wall0;                      /* (hos_now_ns at frame 0) */
     uint32_t syncs_input, syncs_view, syncs_link;
@@ -153,6 +154,7 @@ typedef struct {
     char path[1024], rec_path[1024], map[64];
 } MovieState;
 static MovieState S;
+enum { MOVIE_WANT_DEFAULT, MOVIE_WANT_FOLLOW };   /* (S.want) */
 #define MOVIE_VIEW_MIN 0.05f    /* (degrees: Follow's camera left where it is under it) */
 #define MOVIE_FOLLOW_LAG 2.0    /* (updates: the actor's direct set shows that many on) */
 #define MOVIE_FOLLOW_APART 0.01f   /* (metres: Follow's Link counted as apart past it) */
@@ -482,8 +484,18 @@ static void movie_start(double clock) {
        of it a frame) */
     S.clock0 = clock, S.by_clock = clock >= 0;
     S.wall0 = hos_now_ns();
+    /* (the mode: Follow when asked for (the benchmark's play), else by default for a running game's play with its drift
+       correction on (sync above 0) and HOS_INPUT_VERIFY unset; Verify otherwise: from the switches, sync 0 (the menu's
+       Drift correction Off, the bridge's sync=0, dev.py ab --sync 0), or HOS_INPUT_VERIFY=1) */
     const char *verify = getenv("HOS_INPUT_VERIFY");
-    S.follow = movie_mode == MOVIE_PLAY && S.runtime && S.by_clock && !(verify && *verify && strcmp(verify, "0"));
+    const int verify_on = verify && *verify && strcmp(verify, "0");
+    S.follow = movie_mode == MOVIE_PLAY && (S.want == MOVIE_WANT_FOLLOW || (S.want == MOVIE_WANT_DEFAULT && S.runtime &&
+                                                                            S.sync > 0 && !verify_on));
+    if (S.follow && !S.by_clock) {   /* (Follow is by the game clock: a build without the step's hook has none) */
+        hos_log("input: playback: Follow needs the game clock, which this build does not read (the step's hook): not played");
+        S.follow = 0, S.over = 1;
+        return;
+    }
     if (S.follow)
         hos_log("input: Follow: Link and the camera are held to the recording by the game clock's time, at the run's own "
                 "speed (HOS_INPUT_VERIFY=1: the game's physics, corrected)");
@@ -1081,13 +1093,17 @@ int hos_input_movie_link(const float pos[3], float face, const float *vel, float
                         if (d > S.sync_largest) S.sync_largest = d;
                     }
                 }
-            } else if (face_apart && S.sync && !S.diverged && k % (uint32_t)S.sync == 0) {
-                memcpy(to, m->pos, sizeof m->pos);   /* (in place, only turned back: not a distance) */
-                put = 1;
+            }
+            /* (his facing on its own, whether or not his position drifted: a position within HOS_INPUT_SYNC_MIN is not
+               put back, but a facing apart still is, in place where he stands: not a distance) */
+            int turned = 0;
+            if (!put && face_apart && S.sync && !S.diverged && k % (uint32_t)S.sync == 0) {
+                memcpy(to, pos, sizeof to[0] * 3);
+                put = turned = 1;
             }
             /* (the game's move of his controller lands an update late: he is put where the recording has him that
                many updates on (the mark of that update, when he moved then), so the update between is not lost) */
-            if (put) {
+            if (put && !turned) {
                 const size_t ahead = (size_t)(m - S.tape.m) + 1;
                 if (ahead < S.tape.nm && S.tape.m[ahead].f <= fr + 1) memcpy(to, S.tape.m[ahead].pos, sizeof to[0] * 3);
             }
@@ -1210,7 +1226,19 @@ void hos_input_record_stop(void) {
 /* A playback of path (NULL: the last recording made) from Link's next update, put back at every sync-th update while
    within sync_max metres (sync 0: never). 1 started; 0 something recorded or played already; -1 no such file, or not a
    recording; -2 the recording starts on a map no teleport goes to */
+static int movie_play_start(const char *path, int sync, float sync_max, int want);
+
 int hos_input_play_start(const char *path, int sync, float sync_max) {
+    return movie_play_start(path, sync, sync_max, MOVIE_WANT_DEFAULT);
+}
+
+/* A playback of path in Follow, whatever HOS_INPUT_VERIFY says (the benchmark's route: followed the same way on every PC);
+   as hos_input_play_start otherwise. It stops at its start, said in the log, when Follow cannot be had (no game clock) */
+int hos_input_play_follow(const char *path) {
+    return movie_play_start(path, 1, 1.0f, MOVIE_WANT_FOLLOW);
+}
+
+static int movie_play_start(const char *path, int sync, float sync_max, int want) {
     if (path && strlen(path) >= sizeof S.path) {   /* (a path the playback cannot hold whole: refused, never cut) */
         hos_log("input: playback: a path of %zu bytes is past the %zu it can hold: not played", strlen(path), sizeof S.path - 1);
         return -1;
@@ -1262,7 +1290,7 @@ int hos_input_play_start(const char *path, int sync, float sync_max) {
         }
     }
     if (r == 1) {
-        S.runtime = 1;
+        S.runtime = 1, S.want = want;
         hos_log("input: playback of %s from Link's next update", file);
         __atomic_store_n(&movie_mode, MOVIE_PLAY, __ATOMIC_RELEASE);
     } else {

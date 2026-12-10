@@ -142,8 +142,9 @@ impl BenchmarkApi for Services {
             ));
             return Ok(false);
         };
-        // (Drift correction at every update: a route followed the same way on every PC)
-        let r = host_sys::movies::play(true, 1, Some(path));
+        // (Follow, asked for whatever HOS_INPUT_VERIFY says: a route followed the same way on every PC; the host stops it
+        // at its start, saying why, where Follow cannot be had)
+        let r = host_sys::movies::play_follow(path);
         if r != 1 {
             host_sys::log::warn(&format!("benchmark: the route {route} was not played ({r})"));
         }
