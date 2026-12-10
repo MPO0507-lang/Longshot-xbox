@@ -349,6 +349,7 @@ mod tests {
                 if saves.get() == 1 {
                     return Err(std::io::Error::other("EIO"));
                 }
+                assert_eq!(fs::read(&file).unwrap(), before, "the retry flushes before the save is replaced");
             }
             Ok(())
         };
