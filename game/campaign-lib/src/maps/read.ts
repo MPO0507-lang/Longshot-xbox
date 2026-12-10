@@ -6,10 +6,13 @@
 
 import files from "../data/files.ts";
 
+import { MODS } from "../data/mods.ts";
+import { word } from "../data/names.ts";
 import { type Json, assetFiles, dataDir, parsed } from "../data/read.ts";
-import { type Pickup, liesFlag, pickupItem } from "../pickups/pickup.ts";
+import { inGame, missing } from "../data/siblings.ts";
+import { type Pickup, liesFlag, pickupItem, readPickups } from "../pickups/pickup.ts";
 import type { Shop } from "../shops/shop.ts";
-import { ANCHOR_OUT, SHELF, STAND_OUT, TAG_BACK, TAG_DOWN, shelfFlag, shelfSpot, shelves, soldOutFlag } from "../shops/shelf.ts";
+import { ANCHOR_OUT, SHELF, STAND_OUT, TAG_BACK, TAG_DOWN, readShopsForMaps, shelfFlag, shelfSpot, shelves, soldOutFlag } from "../shops/shelf.ts";
 import { glbJson, glbText, sceneNodes } from "./glb.ts";
 import { type Layout, type Link, type MapData, type Placed, type Vec3, layoutOf, readMapFile } from "./map.ts";
 import { gameId } from "./places.ts";
@@ -22,6 +25,25 @@ export const MAPS = "maps";
 
 export type CampaignMap = { readonly data: MapData; readonly layout: Layout };
 
+/** What is laid in the maps and is another mod's: the campaign's pickups (the pickups mod's) and its shelf shops (the
+ *  shops mod's), each read when its mod is in the game and none of it when it is not (../data/siblings.ts). A scene
+ *  that lays one all the same is refused by name as the maps are read (`withPickups`, `withShelves`). What every
+ *  reader of the maps gives `readMaps` and `loadMaps`. */
+export function laidIn(read?: (file: string) => string): { readonly pickups: Pickup[]; readonly shops: Shop[] } {
+  return { pickups: inGame(MODS.pickups) ? readPickups(read) : [], shops: inGame(MODS.shops) ? readShopsForMaps(read) : [] };
+}
+
+/** A scene that places an item the items mod makes (a campaign tier, by its game name: a chest's drop, an item lying
+ *  there) asks for the items mod: refused by name when it is not in the game. The game's own items need no mod. */
+export function checkTiers(scene: string, layout: Layout): void {
+  if (inGame(MODS.items)) return;
+  const made = `_${word(MODS.items)}_`;
+  for (const a of layout.actors) {
+    const named = [a.actor, ...Object.values(a.params ?? {}).map((p) => (typeof p === "object" ? p.value : p))].find((v) => typeof v === "string" && v.includes(made));
+    if (named !== undefined) throw new Error(`${scene}: places ${a.actor} with the campaign item ${String(named)}: ${missing(MODS.items, "an item of the campaign's (one of the game's own, Item_Bottle, needs no items mod)")}`);
+  }
+}
+
 /** Every map of the campaign, read and its scene laid out (a broken one throws, naming the file); the pickups and the
  *  shelf shops laid in them made what stands there. */
 export function readMaps(pickups: readonly Pickup[] = [], shops: readonly Shop[] = []): CampaignMap[] {
@@ -29,6 +51,7 @@ export function readMaps(pickups: readonly Pickup[] = [], shops: readonly Shop[]
     const data = readMapFile(file, parsed(file, files.textSync(file)));
     if (!files.exists(data.scene)) throw new Error(`${file}: names ${data.scene}, which the campaign does not have`);
     const layout = layoutOf(data.scene, sceneNodes(glbJson(files.bytesSync(data.scene))));
+    checkTiers(data.scene, layout);
     return { data, layout: withShelves(data.scene, data.id, withPickups(data.scene, layout, pickups), shops) };
   });
   checkShelvesLaid(maps, shops);
@@ -58,7 +81,10 @@ export function checkWays(maps: readonly CampaignMap[]): void {
 /** A layout's pickups (`pickup`) made what lies there: the pickup's item, there until its flag is set (one that
  *  `appears`: while its lies flag is, pickups/runtime.ts keeping it). */
 export function withPickups(scene: string, layout: Layout, pickups: readonly Pickup[]): Layout {
-  if (!layout.actors.some((a) => a.pickup)) return layout;
+  const first = layout.actors.find((a) => a.pickup);
+  if (!first) return layout;
+  // (a pickup is the pickups mod's to make and keep: with none in the game nothing lies there, and the scene asks)
+  if (!inGame(MODS.pickups)) throw new Error(`${scene}: lays the pickup ${first.pickup}: ${missing(MODS.pickups, "a pickup laid in a map (an empty with the custom property pickup)")}`);
   const byId = new Map(pickups.map((p) => [p.id, p] as const));
   return {
     ...layout,
@@ -89,6 +115,7 @@ export async function loadMaps(pause: () => Promise<void> = () => Promise.resolv
     const nodes = sceneNodes(scene);
     await pause();
     const laid = layoutOf(data.scene, nodes);
+    checkTiers(data.scene, laid);
     await pause();
     out.push({ data, layout: withShelves(data.scene, data.id, withPickups(data.scene, laid, pickups), shops) });
     await pause();
@@ -111,7 +138,10 @@ const along = (p: Vec3, yaw: number, out: number, up = 0): Vec3 => {
  *  an offer with a stock gets the game's sold-out board, there once it is sold out. The shop's map must be this one,
  *  and each of its offers laid once. */
 export function withShelves(scene: string, map: string, layout: Layout, shops: readonly Shop[]): Layout {
-  if (!layout.actors.some((a) => a.shelf)) return layout;
+  const first = layout.actors.find((a) => a.shelf);
+  if (!first) return layout;
+  // (a shelf shop is the shops mod's to run: with none in the game no shelf is laid, and the scene asks)
+  if (!inGame(MODS.shops)) throw new Error(`${scene}: lays the shelf ${first.shelf}: ${missing(MODS.shops, "a shelf shop laid in a map (an empty with the custom property shelf)")}`);
   const byId = new Map(shelves(shops).map((s) => [s.id, s] as const));
   const actors: Placed[] = [...layout.actors];
   const keepers = new Map<string, number>();
