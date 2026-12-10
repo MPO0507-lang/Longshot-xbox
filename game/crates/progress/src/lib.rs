@@ -490,14 +490,15 @@ pub fn references(text: &str) -> Vec<(String, String)> {
 pub struct Resolved {
     /// The text, each reference written as its placement's id (decimal), for [`Catalogue::read`].
     pub text: String,
-    /// The references the placements given did not have (written as 0; their line's effects left out, so it is not
-    /// marked): a map or an actor the game lacks, or a rank past its placements.
+    /// The references the placements given did not have (written as 0; their line's test made `never` and its
+    /// effects left out, so it is never done nor marked): a map or an actor the game lacks, or a rank past its
+    /// placements.
     pub unresolved: Vec<String>,
 }
 
 /// `text` with each placement reference (README) written as its id, from `placements` (the player's own game's, read
-/// at run time: the catalogue holds no id). A line with a reference not found keeps it as 0 (never done) and no
-/// effects (not markable).
+/// at run time: the catalogue holds no id). A line with a reference not found is unresolved whole: its test `never`
+/// (never done, whatever else it names) and no effects (not markable); the reference is written as 0.
 pub fn resolve(text: &str, placements: &Placements) -> Resolved {
     let mut sorted: HashMap<(&str, &str), Vec<u64>> = HashMap::new();
     for ((m, a), ids) in placements {
@@ -544,8 +545,15 @@ pub fn resolve(text: &str, placements: &Placements) -> Resolved {
             out.push_str(rest);
             *c = out;
         }
-        if missing && let Some(effects) = col.get_mut(8) {
-            effects.clear();
+        // (a line with a reference missing is unresolved whole: never done, not even through an alternative that
+        // resolved, nor through a `not`, and never marked)
+        if missing {
+            if let Some(test) = col.get_mut(6) {
+                "never".clone_into(test);
+            }
+            if let Some(effects) = col.get_mut(8) {
+                effects.clear();
+            }
         }
         lines.push(col.join("\t"));
     }

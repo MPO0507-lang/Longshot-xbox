@@ -264,13 +264,31 @@ fn a_reference_resolves_from_the_players_placements() {
     let lines: Vec<Vec<&str>> = r.text.lines().skip(1).map(|l| l.split('\t').collect()).collect();
     assert_eq!(lines[0][6..], ["bool IsTreasureBoxOpen.20 0", "", "set IsTreasureBoxOpen.20 1"], "by id, the 2nd");
     assert_eq!(lines[1][6..], ["key 7", "key 30", "key 7 ; key 9"], "the only one; the 3rd; an offset");
-    assert_eq!(lines[2][6..], ["gs 5", "", ""], "Field:Chest has three: no rank, no id, and no effects then");
-    assert_eq!(lines[3][6..], ["key 0", "", ""], "a map the game lacks");
+    assert_eq!(lines[2][6..], ["never", "", ""], "Field:Chest has three: no rank, no id, the line unresolved");
+    assert_eq!(lines[3][6..], ["never", "", ""], "a map the game lacks");
     assert_eq!(r.unresolved, ["@Cave:Heart", "@Field:Chest"]);
     let c = Catalogue::read(&r.text).unwrap();
     assert_eq!((c.items[0].placements.as_slice(), c.items[3].placements.as_slice()), (&[20u64][..], &[][..]));
     assert!(!c.items[3].can_mark() && c.items[1].can_mark());
     assert!(Catalogue::read(text).is_err(), "a text not resolved is refused, not read with its references hashed");
+}
+
+/// A line one of whose references is missing is unresolved whole, as the Lost Woods bridge chest's two maps when the
+/// game lacks one: never done through the alternative that resolved (nor through a `not`), never marked.
+#[test]
+fn a_line_with_one_reference_of_two_missing_is_never_done() {
+    let placements: Placements = [(("Field".into(), "Chest".into()), vec![10])].into();
+    let text = "#chapter\t0\n\
+                chest.field.a\t0\tField\tField\tchest\titem\tbool IsTreasureBoxOpen.@Field:Chest 0/bool IsTreasureBoxOpen.@Cave:Chest 0\t\tset IsTreasureBoxOpen.@Field:Chest 1\n\
+                chest.field.b\t0\tField\tField\tchest\titem\tnot bool IsTreasureBoxOpen.@Cave:Chest 0\t\t";
+    let r = resolve(text, &placements);
+    assert_eq!(r.unresolved, ["@Cave:Chest"]);
+    let c = Catalogue::read(&r.text).unwrap();
+    let opened = Save::read(&save(&[(hash(b"IsTreasureBoxOpen.10"), 1)], &[], &[])).unwrap();
+    for i in &c.items {
+        assert!(!i.done(&opened), "{}: {}", i.id, i.test_text);
+        assert!(i.placements.is_empty() && !i.can_mark(), "{}", i.id);
+    }
 }
 
 /// Every Piece of Heart line gives exactly one Piece of Heart when marked, minigame rewards included (Fishing Pond and
