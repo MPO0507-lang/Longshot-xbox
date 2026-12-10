@@ -1812,12 +1812,19 @@ static void holder(Ctx *c, int what) {
 }
 /* Ready now? Consumes an auto-clear event's signal, as the kernel does when a wait is satisfied by it. */
 /* (under mw_lock: lookups without the vcore checkpoint, obj_nockpt) */
-static int holder_ready(Obj *h) {
+/* (longshot) native: HOS_NATIVE_SYNC_FAST is on (wait_any reads it once), and the events and the semaphores are
+   game/crates/hos-sync's: its poll of each, which claims an auto-clear event's signal the same way and makes no
+   checkpoint either. Timers and queues are this file's both ways */
+static int holder_ready(Obj *h, int native) {
     switch (h->sem_max) {
-    case H_EVENT: return event_peek(obj_nockpt(h->event, K_EVENT));
+    case H_EVENT: return native ? hos_sync_event_peek(h->event) : event_peek(obj_nockpt(h->event, K_EVENT));
     case H_TIMER: { Obj *t = obj_nockpt(h->event, K_TIMER); return t->due_ns && hos_now_ns() >= t->due_ns; }
     case H_THREAD: return 0;   /* thread exit is not tracked as an object yet */
-    case H_SEMA: { Obj *s = obj_nockpt(h->event, K_SEMA); return __atomic_load_n(&s->sem, __ATOMIC_ACQUIRE) > 0; }
+    case H_SEMA: {
+        if (native) return hos_sync_sema_ready(h->event);
+        Obj *s = obj_nockpt(h->event, K_SEMA);
+        return __atomic_load_n(&s->sem, __ATOMIC_ACQUIRE) > 0;
+    }
     case H_QUEUE_NOT_EMPTY: { Obj *q = obj_nockpt(h->event, K_QUEUE); return __atomic_load_n(&q->qlen, __ATOMIC_ACQUIRE) > 0; }
     case H_QUEUE_NOT_FULL: { Obj *q = obj_nockpt(h->event, K_QUEUE); return __atomic_load_n(&q->qlen, __ATOMIC_ACQUIRE) < q->qcap; }
     default: return 0;         /* native handles: never, without a kernel behind them */
@@ -1866,10 +1873,15 @@ HLE(_ZN2nn2os21UnlinkMultiWaitHolderEPNS0_19MultiWaitHolderTypeE) {
     ReleaseSRWLockExclusive(&mw_lock);
 }
 /* WaitAny / TimedWaitAny / TryWaitAny -> the first ready holder, or 0. timeout_ns: < 0 forever, 0 try.
-   Events signaled through event_signal poke mw_cv; everything else is re-checked every 5 ms. */
+   Events signaled through event_signal poke mw_cv; everything else is re-checked every 5 ms.
+   (longshot) The one loop for both of HOS_NATIVE_SYNC_FAST's ways: which side has the events and the semaphores is
+   read here, once, before the lock, and holder_ready polls that side. A time too long to add to the clock (the game's
+   own number: over 290 years) ends at the clock's last value, not at a sum that wrapped to the past */
 static uint64_t wait_any(uint64_t multiwait, int64_t timeout_ns) {
     Obj *mw = obj(multiwait, K_MULTIWAIT);
-    int64_t deadline = timeout_ns > 0 ? hos_now_ns() + timeout_ns : 0;
+    const int native = native_sync();
+    const int64_t start = timeout_ns > 0 ? hos_now_ns() : 0;
+    int64_t deadline = timeout_ns <= 0 ? 0 : timeout_ns > INT64_MAX - start ? INT64_MAX : start + timeout_ns;
     const int chain = timeout_ns != 0 && hos_chain_on;   /* (outside mw_lock: the scan's region calls nothing else) */
 #ifdef TRACY_ENABLE
     HT_WAIT_IF(tz, timeout_ns != 0, "WaitAny");
@@ -1882,7 +1894,7 @@ static uint64_t wait_any(uint64_t multiwait, int64_t timeout_ns) {
     for (;;) {
         int64_t wake = deadline ? deadline : INT64_MAX;
         for (int i = 0; i < mw->nlinks && !found; i++) {
-            if (holder_ready(mw->links[i])) found = mw->links[i]->key, found_watch = holder_watch(mw->links[i]);
+            if (holder_ready(mw->links[i], native)) found = mw->links[i]->key, found_watch = holder_watch(mw->links[i]);
             else if (mw->links[i]->sem_max == H_TIMER) {
                 const int64_t due = obj_nockpt(mw->links[i]->event, K_TIMER)->due_ns;
                 if (due && due < wake) wake = due;

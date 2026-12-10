@@ -6,12 +6,6 @@ use crate::prim;
 use crate::table::{self, Kind};
 use std::sync::atomic::AtomicU32;
 
-/// [`hos_sync_mutex_lock`]'s answer: the first attempt found the mutex owned by another thread.
-pub const HOS_SYNC_WAITED: u32 = 1;
-/// [`hos_sync_mutex_lock`]'s and [`hos_sync_mutex_unlock`]'s answer: the mutex's number was written to its guest
-/// word, whose page the host then marks written.
-pub const HOS_SYNC_WROTE: u32 = 2;
-
 /// The host's switches for the run ([`crate::NO_HANDOFF`] ...), before the first object is made.
 #[unsafe(no_mangle)]
 pub extern "C" fn hos_sync_configure(flags: u32) {
@@ -43,29 +37,29 @@ unsafe fn guest_word<'a>(word: *mut u32) -> Option<&'a AtomicU32> {
     (!word.is_null()).then(|| unsafe { AtomicU32::from_ptr(word) })
 }
 
-/// LockMutex: recursive for `me`. `word`: the mutex's guest word, or null. Answers [`HOS_SYNC_WAITED`] and
-/// [`HOS_SYNC_WROTE`]; `lr` is the guest caller, for the scheduling trace.
+/// LockMutex: recursive for `me`; 1 when the first attempt found the mutex owned by another thread. `word`: the
+/// mutex's guest word, or null; `mode`: `HOS_MUTEX_GUEST_ID`'s, 1 (the lookup cache before the word) or 2 (the word
+/// first). A number stored in the word is told to the host at once (`hos_sync_native_wrote`), before any wait. `lr`
+/// is the guest caller, for the scheduling trace.
 ///
 /// # Safety
 /// `word` is null, or a 4-byte aligned `uint32_t` in committed guest memory that stays so for the call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn hos_sync_mutex_lock(key: u64, word: *mut u32, me: u64, lr: u64) -> u32 {
+pub unsafe extern "C" fn hos_sync_mutex_lock(key: u64, word: *mut u32, mode: i32, me: u64, lr: u64) -> i32 {
     // SAFETY: the caller's contract is this function's.
-    let (m, wrote) = table::mutex(key, unsafe { guest_word(word) });
-    let waited = prim::mutex_lock(m, me, lr);
-    (u32::from(waited) * HOS_SYNC_WAITED) | (u32::from(wrote) * HOS_SYNC_WROTE)
+    let m = table::mutex(key, unsafe { guest_word(word) }, mode == 1);
+    i32::from(prim::mutex_lock(m, me, lr))
 }
 
-/// UnlockMutex; answers [`HOS_SYNC_WROTE`].
+/// UnlockMutex; `word` and `mode` as [`hos_sync_mutex_lock`]'s.
 ///
 /// # Safety
 /// `word` is null, or a 4-byte aligned `uint32_t` in committed guest memory that stays so for the call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn hos_sync_mutex_unlock(key: u64, word: *mut u32, me: u64) -> u32 {
+pub unsafe extern "C" fn hos_sync_mutex_unlock(key: u64, word: *mut u32, mode: i32, me: u64) {
     // SAFETY: the caller's contract is this function's.
-    let (m, wrote) = table::mutex(key, unsafe { guest_word(word) });
+    let m = table::mutex(key, unsafe { guest_word(word) }, mode == 1);
     prim::mutex_unlock(m, me);
-    u32::from(wrote) * HOS_SYNC_WROTE
 }
 
 /// TryLockMutex: 1 when `me` has it.

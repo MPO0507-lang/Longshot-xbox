@@ -2,6 +2,7 @@
 //! and the cache, as the game's threads do: each takes its own range of guest addresses.
 
 use crate::ffi::*;
+use crate::hooks::testing::marks;
 use crate::table::{self, Kind, testing};
 use std::sync::atomic::Ordering::{Relaxed, SeqCst};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64};
@@ -22,14 +23,25 @@ fn graves() -> std::sync::MutexGuard<'static, ()> {
     GRAVES.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn lock(key: u64, me: u64) -> u32 {
+fn lock(key: u64, me: u64) -> i32 {
     // SAFETY: no guest word.
-    unsafe { hos_sync_mutex_lock(key, std::ptr::null_mut(), me, 0) }
+    unsafe { hos_sync_mutex_lock(key, std::ptr::null_mut(), 0, me, 0) }
 }
 
 fn unlock(key: u64, me: u64) {
     // SAFETY: no guest word.
-    unsafe { hos_sync_mutex_unlock(key, std::ptr::null_mut(), me) };
+    unsafe { hos_sync_mutex_unlock(key, std::ptr::null_mut(), 0, me) };
+}
+
+/// LockMutex and UnlockMutex with the mutex's guest word, in `HOS_MUTEX_GUEST_ID`'s `mode` (1 or 2).
+fn lock_word(key: u64, word: &AtomicU32, mode: i32, me: u64) -> i32 {
+    // SAFETY: the word is the test's own, alive for the call.
+    unsafe { hos_sync_mutex_lock(key, word.as_ptr(), mode, me, 0) }
+}
+
+fn unlock_word(key: u64, word: &AtomicU32, mode: i32, me: u64) {
+    // SAFETY: the word is the test's own, alive for the call.
+    unsafe { hos_sync_mutex_unlock(key, word.as_ptr(), mode, me) };
 }
 
 /// `f` on `n` threads, each given its number from 1 (a thread's name to the mutexes), all started together.
@@ -100,7 +112,7 @@ fn mutex_lock_says_when_it_waited_for_another_owner() {
     });
     until(|| table::obj(m, Kind::Mutex).waiters.load(SeqCst) == 1);
     unlock(m, 1);
-    assert_eq!(waiter.join().unwrap() & HOS_SYNC_WAITED, HOS_SYNC_WAITED);
+    assert_eq!(waiter.join().unwrap(), 1);
 }
 
 #[test]
@@ -140,27 +152,85 @@ fn mutex_excludes_across_eight_threads() {
 fn mutex_number_is_kept_in_its_guest_word() {
     let m = keys();
     let word = AtomicU32::new(0xdead_beef); // (the game's bytes: never taken for a number)
-    // SAFETY: the word is this test's own, alive for each call.
-    let (first, second) =
-        unsafe { (hos_sync_mutex_lock(m, word.as_ptr(), 1, 0), hos_sync_mutex_unlock(m, word.as_ptr(), 1)) };
-    assert_eq!(first, HOS_SYNC_WROTE);
-    assert_eq!(second, 0, "the word names the mutex now");
+    lock_word(m, &word, 2, 1);
     let o = table::obj(m, Kind::Mutex);
-    assert_eq!(word.load(Relaxed), o.id());
+    assert_eq!((word.load(Relaxed), marks(&word)), (o.id(), 1), "written, and its page marked");
+    unlock_word(m, &word, 2, 1);
+    assert_eq!(marks(&word), 1, "the word names the mutex now: not written again");
     // (another mutex's number in the word: checked against the address, not taken)
     let other = keys();
     lock(other, 2);
     word.store(table::obj(other, Kind::Mutex).id(), Relaxed);
-    // SAFETY: as above.
-    assert_eq!(unsafe { hos_sync_mutex_lock(m, word.as_ptr(), 1, 0) }, HOS_SYNC_WROTE);
-    assert_eq!(word.load(Relaxed), o.id());
+    lock_word(m, &word, 2, 1);
+    assert_eq!((word.load(Relaxed), marks(&word)), (o.id(), 2));
     assert_eq!(o.owner.load(SeqCst), 1);
     assert_eq!(table::obj(other, Kind::Mutex).owner.load(SeqCst), 2);
     // (finalized: the number no longer names a mutex of that address)
     hos_sync_drop(m);
-    // SAFETY: as above.
-    unsafe { hos_sync_mutex_lock(m, word.as_ptr(), 3, 0) };
+    lock_word(m, &word, 2, 3);
     assert_eq!(table::obj(m, Kind::Mutex).owner.load(SeqCst), 3, "the mutex made again, not the dead one's state");
+}
+
+/// The page of a guest word the lookup writes is marked before the lock waits for the mutex's owner: a capture of
+/// the page taken during that wait must see the mark (host/nn_os_sync.c's obj_by_word marks at its store too).
+#[test]
+fn mutex_guest_word_is_marked_before_the_lock_waits() {
+    for mode in [1, 2] {
+        let m = keys();
+        let word = Arc::new(AtomicU32::new(0));
+        assert_eq!(lock(m, 1), 0); // (no word yet: the next lock is its first write)
+        let w = word.clone();
+        let waiter = thread::spawn(move || {
+            let waited = lock_word(m, &w, mode, 2);
+            unlock_word(m, &w, mode, 2);
+            waited
+        });
+        let o = table::obj(m, Kind::Mutex);
+        until(|| o.waiters.load(SeqCst) == 1);
+        assert_eq!(o.owner.load(SeqCst), 1, "the waiter is asleep behind the owner");
+        assert_eq!((word.load(Relaxed), marks(&word)), (o.id(), 1), "mode {mode}: stored and marked while it waits");
+        unlock(m, 1);
+        assert_eq!(waiter.join().unwrap(), 1);
+        assert_eq!(marks(&word), 1);
+    }
+}
+
+/// `HOS_MUTEX_GUEST_ID`'s two orders: =2 asks the guest word before the cache, =1 the cache before the word. A word
+/// that names the mutex answers a =2 lookup with the cache left as it was; a =1 lookup misses the cache first, takes
+/// the word's object and puts it in the cache, and a =1 hit still sets a word that differs.
+#[test]
+fn mutex_lookup_order_follows_the_guest_word_mode() {
+    let m = keys();
+    let word = AtomicU32::new(0);
+    lock_word(m, &word, 2, 1);
+    unlock_word(m, &word, 2, 1);
+    let o = table::obj(m, Kind::Mutex);
+    assert_eq!((word.load(Relaxed), marks(&word)), (o.id(), 1));
+    // (=2: the word first)
+    testing::uncache(m);
+    lock_word(m, &word, 2, 1);
+    unlock_word(m, &word, 2, 1);
+    assert!(!testing::cached(m, Kind::Mutex), "=2: the word answered, the cache was not asked");
+    assert_eq!(marks(&word), 1);
+    // (=1: the cache first, the word where it misses)
+    lock_word(m, &word, 1, 1);
+    assert!(testing::cached(m, Kind::Mutex), "=1: the cache was asked first, missed, and has the word's object now");
+    assert_eq!((o.owner.load(SeqCst), marks(&word)), (1, 1), "the word's object, and the word as it was");
+    unlock_word(m, &word, 1, 1);
+    // (=1, a hit: the word is read after it all the same, and set where it differs; =2 leaves a hit's word alone
+    // only because the word itself answered)
+    word.store(0, Relaxed);
+    lock_word(m, &word, 1, 2);
+    assert_eq!((word.load(Relaxed), marks(&word), o.owner.load(SeqCst)), (o.id(), 2, 2));
+    unlock_word(m, &word, 1, 2);
+    // (=1 and a word that names another address's mutex, the cache empty: not taken, as with =2)
+    let other = keys();
+    lock(other, 3);
+    word.store(table::obj(other, Kind::Mutex).id(), Relaxed);
+    testing::uncache(m);
+    lock_word(m, &word, 1, 2);
+    assert_eq!((word.load(Relaxed), marks(&word), o.owner.load(SeqCst)), (o.id(), 3, 2));
+    assert_eq!(table::obj(other, Kind::Mutex).owner.load(SeqCst), 3);
 }
 
 // ---- condition variable ----------------------------------------------------------------------------------------------
@@ -565,6 +635,57 @@ fn rwlock_readers_hold_it_together_and_a_writer_waits_for_them() {
     assert!(wrote.load(SeqCst));
 }
 
+/// A writer that cannot have the lock never turns a reader away. While one thread holds a read lock, writers try
+/// for it without a pause, and one sleeps for it: every TryAcquireReadLock made meanwhile gets in, as it does under
+/// host/nn_os_sync.c's lock, where a writer looks at the readers and takes the lock in one step. (A writer that
+/// named itself owner before it looked at the readers turned these away.)
+#[test]
+fn rwlock_writer_that_waits_for_readers_never_turns_a_reader_away() {
+    const TRIES: u32 = 200_000;
+    let l = keys();
+    hos_sync_init(l, Kind::RwLock as u32);
+    assert_eq!(hos_sync_rw_read(l, 1, 0), 1);
+    let stop = Arc::new(AtomicBool::new(false));
+    let trying = Arc::new(Barrier::new(4));
+    let writers: Vec<_> = (2..=4)
+        .map(|me| {
+            let (stop, trying) = (stop.clone(), trying.clone());
+            thread::spawn(move || {
+                trying.wait();
+                let mut got = 0u32;
+                while !stop.load(SeqCst) {
+                    got += hos_sync_rw_write(l, me, 1) as u32;
+                }
+                got
+            })
+        })
+        .collect();
+    let sleeper = thread::spawn(move || {
+        hos_sync_rw_write(l, 5, 0);
+        hos_sync_rw_unwrite(l, 5);
+    });
+    let o = table::obj(l, Kind::RwLock);
+    until(|| o.waiters.load(SeqCst) == 1);
+    trying.wait();
+    for n in 0..TRIES {
+        assert_eq!(
+            hos_sync_rw_read(l, 9, 1),
+            1,
+            "try {n}: a reader turned away by a writer that does not hold the lock"
+        );
+        assert_eq!(o.owner.load(SeqCst), 0, "a writer named itself owner beside readers");
+        hos_sync_rw_unread(l); // (this wakes the sleeping writer, which tries again and sleeps again)
+    }
+    stop.store(true, SeqCst);
+    for w in writers {
+        assert_eq!(w.join().unwrap(), 0, "a writer got in beside a reader");
+    }
+    assert_eq!(o.state.load(SeqCst), 1, "the first reader is still the only one in");
+    hos_sync_rw_unread(l);
+    sleeper.join().unwrap();
+    assert_eq!((o.owner.load(SeqCst), o.state.load(SeqCst), o.waiters.load(SeqCst)), (0, 0, 0));
+}
+
 /// Six readers and two writers: a writer is alone, readers are never beside one, and nobody is left asleep.
 #[test]
 fn rwlock_excludes_writers_among_eight_threads() {
@@ -680,24 +801,59 @@ fn a_finalized_object_goes_to_another_address_only_after_its_wait() {
     for i in 0..N {
         hos_sync_drop(base + i * 0x40);
     }
-    assert_eq!(testing::addresses_in(base..base + 0x100_0000), N as usize, "the tombstones keep their addresses");
+    assert_eq!(testing::addresses_in(base..base + 0x80_0000), N as usize, "the tombstones keep their addresses");
     // (one made again before the wait is over is not given away)
     hos_sync_event_init(base, 1, 0);
     testing::reclaim_after(Duration::from_secs(29));
-    assert_eq!(testing::addresses_in(base..base + 0x100_0000), N as usize);
-    testing::reclaim_after(Duration::from_secs(31));
-    assert_eq!(testing::addresses_in(base..base + 0x100_0000), 1, "the table does not grow with dead addresses");
-    assert_eq!(hos_sync_event_wait(base, 0, 1), 1);
-    // (a dead object's memory under another address: the old address finds a new object, not that one)
+    assert_eq!(testing::addresses_in(base..base + 0x80_0000), N as usize);
+    // (the wait over: a dead object's memory is a spare, and a new address takes it. The reclaim and the reuse are
+    // one step under the table's lock, so no other test's new object takes the spare between them)
     let stolen = table::slot(old[1]).unwrap();
-    let other =
-        (0..N * 4).map(|i| base + 0x80_0000 + i * 0x40).find(|&k| std::ptr::eq(table::obj(k, Kind::Sema), stolen));
-    if let Some(other) = other {
-        hos_sync_sema_init(other, 7, 0);
-        assert_eq!(hos_sync_event_wait(base + 0x40, 0, 1), 0);
-        assert!(!std::ptr::eq(table::obj(base + 0x40, Kind::Event), stolen));
-        assert_eq!(stolen.state.load(Relaxed), 7);
+    let other = base + 0x80_0000;
+    assert!(
+        testing::reclaim_then_reuse(Duration::from_secs(31), old[1], other, Kind::Sema),
+        "the reclaimed object was not given to the spares, or a new address did not take it"
+    );
+    assert_eq!(testing::addresses_in(base..base + 0x80_0000), 1, "the table does not grow with dead addresses");
+    assert_eq!(hos_sync_event_wait(base, 0, 1), 1);
+    // (the old address finds a new object, not the one that is the other address's now)
+    assert!(std::ptr::eq(table::obj(other, Kind::Sema), stolen));
+    hos_sync_sema_init(other, 7, 0);
+    assert_eq!(hos_sync_event_wait(base + 0x40, 0, 1), 0);
+    assert!(!std::ptr::eq(table::obj(base + 0x40, Kind::Event), stolen));
+    assert_eq!((stolen.key(), stolen.state.load(Relaxed)), (other, 7));
+}
+
+/// A game loop that initializes and finalizes the same objects every frame (an event on a stack) keeps one grave an
+/// object, whatever the number of frames, and no new address: the finalize itself retires what is due, and adds a
+/// record only for an object that has none.
+#[test]
+fn addresses_finalized_and_initialized_again_keep_one_grave_each() {
+    let _alone = graves(); // (a test that moves the graves' clock would give these away between two frames)
+    const SLOTS: u64 = 8;
+    const FRAMES: u32 = 12_000;
+    let base = keys();
+    let key = |i: u64| base + i * 0x40;
+    let ids: Vec<u32> = (0..SLOTS).map(|i| table::obj(key(i), Kind::Event).id()).collect();
+    for frame in 0..FRAMES {
+        for i in 0..SLOTS {
+            hos_sync_event_init(key(i), 1, 1);
+            assert_eq!(table::obj(key(i), Kind::Event).id(), ids[i as usize], "frame {frame}: its own memory");
+            hos_sync_drop(key(i));
+        }
+        assert_eq!(testing::graves_of(&ids), SLOTS as usize, "frame {frame}: one grave an object, no more");
     }
+    assert_eq!(testing::addresses_in(base..base + 0x100_0000), SLOTS as usize);
+    // (the frames over, and no new address made after: finalizes of addresses the table has retire them. The first,
+    // 31 s on, finds each record older than its object's last finalize and keeps it 30 s more; the second gives the
+    // eight to the spares)
+    let more = [table::obj(key(SLOTS), Kind::Event).id(), table::obj(key(SLOTS + 1), Kind::Event).id()];
+    testing::kill_after(key(SLOTS), Duration::from_secs(31));
+    assert_eq!(testing::graves_of(&ids), SLOTS as usize, "finalized again since: not given away 30 s after the first");
+    assert_eq!(testing::addresses_in(base..base + 0x100_0000), SLOTS as usize + 2);
+    testing::kill_after(key(SLOTS + 1), Duration::from_secs(31));
+    assert_eq!((testing::graves_of(&ids), testing::graves_of(&more)), (0, 1), "the eight and the first of the two");
+    assert_eq!(testing::addresses_in(base..base + 0x100_0000), 1, "their addresses forgotten");
 }
 
 #[test]
@@ -716,9 +872,8 @@ fn a_condition_variable_with_a_waiter_in_is_not_given_away() {
     testing::reclaim_after(Duration::from_secs(31));
     assert_eq!(testing::addresses_in(cv..cv + 1), 1, "its memory stays its address's while the waiter is in");
     waiter.join().unwrap();
-    // (looked at again 30 s on, the waiter out: given away. This also takes its grave, dated by the clock this test
-    // moved, out of the way of the graves behind it)
-    testing::reclaim_after(Duration::from_secs(62));
+    // (looked at again 30 s on, the waiter out: given away)
+    testing::reclaim_after(Duration::from_secs(31));
     assert_eq!(testing::addresses_in(cv..cv + 1), 0);
 }
 
@@ -746,9 +901,8 @@ fn an_address_too_large_for_an_identity_goes_through_the_table() {
     assert_eq!(hos_sync_mutex_try_lock(k, 2), 0);
     assert!(!testing::cached(k, Kind::Mutex));
     let word = AtomicU32::new(0);
-    // SAFETY: the word is this test's own, alive for the call.
-    assert_eq!(unsafe { hos_sync_mutex_unlock(k, word.as_ptr(), 1) }, 0, "its word is left alone");
-    assert_eq!(word.load(Relaxed), 0);
+    unlock_word(k, &word, 2, 1);
+    assert_eq!((word.load(Relaxed), marks(&word)), (0, 0), "its word is left alone");
     assert_eq!(hos_sync_mutex_try_lock(k, 2), 1);
     hos_sync_drop(k);
     assert_eq!(hos_sync_mutex_try_lock(k, 3), 1, "made again after its finalize");

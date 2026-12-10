@@ -5,7 +5,7 @@
 //! memory, and is checked by the object's identity word: the address and the kind in one atomic, 0 while the object is
 //! dead. A finalized object stays its address's (the same address initialized again takes it as it is: an object on a
 //! stack, every frame) and goes to another address only 30 s later, and not while a condition variable's waiter is
-//! still in it.
+//! still in it. What is kept for that is one record an object, however often its address is finalized.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release, SeqCst};
@@ -52,7 +52,8 @@ pub(crate) struct Obj {
     ident: AtomicU64,
     /// Mutex, reader/writer lock: the thread that holds it (for writing), 0 for none.
     pub(crate) owner: AtomicU64,
-    /// Event: signaled. Semaphore: its count. Reader/writer lock: its readers.
+    /// Event: signaled. Semaphore: its count. Reader/writer lock: its readers, and the sign bit while a writer holds
+    /// it.
     pub(crate) state: AtomicI32,
     /// Mutex, reader/writer lock: how many times the owner holds it (the owner's alone).
     pub(crate) count: AtomicU32,
@@ -66,6 +67,8 @@ pub(crate) struct Obj {
     pub(crate) limit: AtomicI32,
     /// Event: a wait that finds it signaled clears it.
     pub(crate) auto_clear: AtomicBool,
+    /// (the table's lock held) A grave names it: one at most, however often its address is finalized.
+    graved: AtomicBool,
     kind: AtomicU8,
     /// How many times this memory was made an object: a condition variable's waiter still in from an earlier one
     /// (a misuse) is told apart by it.
@@ -90,6 +93,7 @@ impl Obj {
             cv_waiting: AtomicU32::new(0),
             limit: AtomicI32::new(0),
             auto_clear: AtomicBool::new(false),
+            graved: AtomicBool::new(false),
             kind: AtomicU8::new(0),
             life: AtomicU32::new(0),
             spin_misses: AtomicU32::new(0),
@@ -177,7 +181,7 @@ struct Table {
     made: u32,
     /// Objects no address has.
     free: Vec<u32>,
-    /// The finalized ones, oldest first.
+    /// The finalized ones, oldest first: one an object at most ([`Obj::graved`]), so no longer than the objects made.
     graves: VecDeque<Grave>,
 }
 
@@ -222,18 +226,22 @@ impl Table {
     }
 
     /// The objects finalized over 30 s before `now` and not made again since given to the spares, their addresses
-    /// forgotten; one a condition variable's waiter is still in (a misuse) is looked at again 30 s on.
+    /// forgotten. One made again and alive has no grave until its next finalize; one made again and finalized again
+    /// since, or one a condition variable's waiter is still in (a misuse), is looked at again 30 s on.
     fn reclaim(&mut self, now: Instant) {
         while self.graves.front().is_some_and(|g| now.saturating_duration_since(g.at) > GRAVE_AGE) {
             let Some(g) = self.graves.pop_front() else { break };
             let Some(o) = slot(g.id) else { continue };
-            if o.kind.load(Relaxed) != 0 || o.life.load(Relaxed) != g.life {
+            if o.kind.load(Relaxed) != 0 {
+                o.graved.store(false, Relaxed);
                 continue;
             }
-            if o.cv_waiting.load(SeqCst) > 0 {
-                self.graves.push_back(Grave { at: now, ..g });
+            let life = o.life.load(Relaxed);
+            if life != g.life || o.cv_waiting.load(SeqCst) > 0 {
+                self.graves.push_back(Grave { id: g.id, life, at: now });
                 continue;
             }
+            o.graved.store(false, Relaxed);
             let key = o.key();
             if self.by_key.get(&key) == Some(&g.id) {
                 self.by_key.remove(&key);
@@ -282,34 +290,50 @@ pub(crate) fn fresh(key: u64, kind: Kind) -> &'static Obj {
     o
 }
 
-/// `key` finalized: its object dead, of whatever kind.
+/// `key` finalized: its object dead, of whatever kind. The graves whose wait is over are given to the spares here
+/// too (a game that only finalizes and initializes the addresses it has makes no new one), and the object gets a
+/// grave only when it has none: an address finalized every frame keeps one record, not one a frame.
 pub(crate) fn kill(key: u64) {
+    kill_at(key, Instant::now());
+}
+
+fn kill_at(key: u64, now: Instant) {
     let mut t = table();
     let Some(o) = t.at(key).filter(|o| o.kind.load(Relaxed) != 0) else { return };
     o.ident.store(0, Release);
     o.kind.store(0, Relaxed);
-    if !crate::config(crate::KEEP_DEAD) {
-        t.graves.push_back(Grave { id: o.id, life: o.life.load(Relaxed), at: Instant::now() });
+    t.reclaim(now);
+    if !crate::config(crate::KEEP_DEAD) && !o.graved.swap(true, Relaxed) {
+        t.graves.push_back(Grave { id: o.id, life: o.life.load(Relaxed), at: now });
     }
 }
 
-/// A mutex by the number kept in its guest `MutexType` (`word`, when the host could reach it): the object the word
-/// names while it is still that address's mutex, else the lookup, after which the word is the object's number.
-/// `true` when the word was written.
-pub(crate) fn mutex(key: u64, word: Option<&AtomicU32>) -> (&'static Obj, bool) {
+/// A mutex by the number kept in its guest `MutexType` (`word`, when the host could reach it), in
+/// `HOS_MUTEX_GUEST_ID`'s order (host/nn_os_sync.c, obj_by_word). Unless `cache_first` (=2), the object the word names
+/// while it is still that address's mutex, and only then the lookup; with it (=1), the cache, the word where the cache
+/// misses, then the table. A lookup the word did not answer first reads the word once more and writes the object's
+/// number where it differs, and the host marks the word's page at once ([`crate::hooks::wrote`]): before the caller
+/// waits for the mutex.
+pub(crate) fn mutex(key: u64, word: Option<&AtomicU32>, cache_first: bool) -> &'static Obj {
     let want = ident(key, Kind::Mutex);
-    let Some(word) = word.filter(|_| want != 0) else { return (obj(key, Kind::Mutex), false) };
-    if let Some(o) = slot(word.load(Relaxed))
-        && o.ident.load(Acquire) == want
-    {
-        return (o, false);
-    }
-    let o = obj(key, Kind::Mutex);
-    let wrote = word.load(Relaxed) != o.id;
-    if wrote {
+    let Some(word) = word.filter(|_| want != 0) else { return obj(key, Kind::Mutex) };
+    let named = || slot(word.load(Relaxed)).filter(|o| o.ident.load(Acquire) == want);
+    let o = if cache_first {
+        cache_find(key, want).unwrap_or_else(|| {
+            let o = named().unwrap_or_else(|| lookup(key, Kind::Mutex));
+            cache_put(key, o.id);
+            o
+        })
+    } else if let Some(o) = named() {
+        return o;
+    } else {
+        obj(key, Kind::Mutex)
+    };
+    if word.load(Relaxed) != o.id {
         word.store(o.id, Relaxed);
+        crate::hooks::wrote(word);
     }
-    (o, wrote)
+    o
 }
 
 // ---- the cache: one for every thread, read without a lock ------------------------------------------------------------
@@ -366,9 +390,20 @@ pub(crate) mod testing {
         cache_find(key, ident(key, kind)).is_some()
     }
 
+    /// (after a step made at a later time than now) The graves that step dated later than now are dated now, so the
+    /// graves stay oldest first, as the game's clock keeps them, and a later test's are not held up behind them.
+    fn settle(t: &mut Table) {
+        let now = Instant::now();
+        for g in t.graves.iter_mut().filter(|g| g.at > now) {
+            g.at = now;
+        }
+    }
+
     /// The graves as they are `after` from now.
     pub(crate) fn reclaim_after(after: Duration) {
-        table().reclaim(Instant::now() + after);
+        let mut t = table();
+        t.reclaim(Instant::now() + after);
+        settle(&mut t);
     }
 
     /// How many addresses the table holds, live or dead.
@@ -378,5 +413,39 @@ pub(crate) mod testing {
 
     pub(crate) fn dead(o: &Obj) -> bool {
         o.ident.load(Relaxed) == 0
+    }
+
+    /// `key` finalized `after` from now.
+    pub(crate) fn kill_after(key: u64, after: Duration) {
+        kill_at(key, Instant::now() + after);
+        settle(&mut table());
+    }
+
+    /// How many graves name one of `ids`.
+    pub(crate) fn graves_of(ids: &[u32]) -> usize {
+        table().graves.iter().filter(|g| ids.contains(&g.id)).count()
+    }
+
+    /// The graves as they are `after` from now, and then, with nothing let in between, the new address `key` made
+    /// in the spare `id`: `false` when `id` is no spare (it was not given back), and `key` is then not made.
+    pub(crate) fn reclaim_then_reuse(after: Duration, id: u32, key: u64, kind: Kind) -> bool {
+        let mut t = table();
+        t.reclaim(Instant::now() + after);
+        settle(&mut t);
+        let Some(at) = t.free.iter().position(|spare| *spare == id) else { return false };
+        let top = t.free.len() - 1;
+        t.free.swap(at, top);
+        assert!(t.at(key).is_none(), "{key:#x} has an object already");
+        t.make(key, kind).id == id
+    }
+
+    /// `key` out of the cache, as when other addresses pushed it out.
+    pub(crate) fn uncache(key: u64) {
+        let (set, tag) = place(key);
+        for e in &set.0 {
+            if (e.load(Relaxed) >> 32) as u32 == tag {
+                e.store(0, Relaxed);
+            }
+        }
     }
 }

@@ -465,11 +465,16 @@ pub(crate) fn sema_release(s: &Obj, n: i32) {
 }
 
 // ---- reader/writer locks: the write owner may also take read locks and relock for write ------------------------------
-// A reader counts itself in (`state`) and then reads the owner; a writer takes the owner and then reads the count. One
-// of the two sees the other and steps back (the reader's count out, the writer's owner given up), so a reader and a
-// writer never both hold it. A writer that finds readers steps back before it waits: readers keep coming in while a
-// writer waits, as in the C, so a thread that takes a read lock it already holds is never stopped behind a writer.
-// Every step back wakes the sleepers, since one of them may have seen it.
+// One word (`state`) is the lock: its readers, and the sign bit while a writer holds it. A reader comes in with one
+// compare-and-swap that counts it while no writer holds the word (or the writer is itself), a writer with one that takes
+// the word from 0: no readers and no writer, checked and claimed at once. So a writer that cannot have the lock never
+// shows in it, and a reader is turned away only by a writer that holds it, as under host/nn_os_sync.c's lock. `owner`
+// names the writer for its own relocks and reads: set after the word is taken, cleared before it is given back, and
+// only ever compared with the calling thread. Readers keep coming in while a writer waits, as in the C, so a thread
+// that takes a read lock it already holds is never stopped behind a writer.
+
+/// (`state`'s sign bit) A writer holds it.
+const RW_WRITER: i32 = i32::MIN;
 
 fn rw_wake(l: &Obj) {
     if l.waiters.load(SeqCst) != 0 {
@@ -479,35 +484,24 @@ fn rw_wake(l: &Obj) {
 }
 
 fn rw_read_take(l: &Obj, me: Thread) -> bool {
-    l.state.fetch_add(1, SeqCst);
-    let owner = l.owner.load(SeqCst);
-    if owner == 0 || owner == me {
-        return true;
-    }
-    l.state.fetch_sub(1, SeqCst);
-    false
+    l.state.try_update(SeqCst, SeqCst, |s| (s >= 0 || l.owner.load(SeqCst) == me).then(|| s + 1)).is_ok()
 }
 
 fn rw_write_take(l: &Obj, me: Thread) -> bool {
-    if l.owner.compare_exchange(0, me, SeqCst, Relaxed).is_err() {
+    if l.state.compare_exchange(0, RW_WRITER, SeqCst, SeqCst).is_err() {
         return false;
     }
-    if l.state.load(SeqCst) == 0 {
-        l.count.store(1, Relaxed);
-        return true;
-    }
-    l.owner.store(0, SeqCst);
-    false
+    l.count.store(1, Relaxed);
+    l.owner.store(me, SeqCst);
+    true
 }
 
-/// (an attempt that failed has stepped back: the sleepers woken; then asleep until a release or a step back)
+/// (an attempt failed) Asleep until a release lets `take` through.
 fn rw_wait(l: &Obj, take: impl Fn() -> bool) {
-    rw_wake(l);
     let mut g = lock(&l.lk);
     l.waiters.fetch_add(1, SeqCst);
     while !take() {
-        // (an attempt here is under the lock, so its step back can only stop one made without it, whose thread then
-        // comes here and looks again; in steps of 2 s all the same, as a mutex's sleep)
+        // (in steps of 2 s all the same, as a mutex's sleep)
         g = sleep(l, g, Some(Duration::from_secs(2)));
     }
     l.waiters.fetch_sub(1, SeqCst);
@@ -519,7 +513,6 @@ pub(crate) fn rw_read(l: &Obj, me: Thread, try_only: bool) -> bool {
         return true;
     }
     if try_only {
-        rw_wake(l);
         return false;
     }
     rw_wait(l, || rw_read_take(l, me));
@@ -528,7 +521,7 @@ pub(crate) fn rw_read(l: &Obj, me: Thread, try_only: bool) -> bool {
 
 /// ReleaseReadLock; one with no reader in changes nothing.
 pub(crate) fn rw_unread(l: &Obj) {
-    let _ = l.state.try_update(SeqCst, SeqCst, |n| (n > 0).then(|| n - 1));
+    let _ = l.state.try_update(SeqCst, SeqCst, |s| ((s & !RW_WRITER) > 0).then(|| s - 1));
     rw_wake(l);
 }
 
@@ -542,20 +535,20 @@ pub(crate) fn rw_write(l: &Obj, me: Thread, try_only: bool) -> bool {
         return true;
     }
     if try_only {
-        rw_wake(l);
         return false;
     }
     rw_wait(l, || rw_write_take(l, me));
     true
 }
 
-/// ReleaseWriteLock; a thread that does not hold it changes nothing.
+/// ReleaseWriteLock; a thread that does not hold it changes nothing. Readers its owner still has in stay in.
 pub(crate) fn rw_unwrite(l: &Obj, me: Thread) {
     if l.owner.load(SeqCst) == me {
         let count = l.count.load(Relaxed).wrapping_sub(1);
         l.count.store(count, Relaxed);
         if count == 0 {
             l.owner.store(0, SeqCst);
+            l.state.fetch_and(!RW_WRITER, SeqCst);
         }
     }
     rw_wake(l);

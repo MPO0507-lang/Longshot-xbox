@@ -14,26 +14,29 @@
 #define NAT_CHECKPOINT() hos_vcore_checkpoint()   /* (virtual cores: every nn::os call, where a better waiter takes the core) */
 static inline uint64_t nat_self(void) { return (uint64_t)(uintptr_t)hos_self(); }
 
-/* ---- mutex: its number in the guest's own MutexType, as obj_by_word keeps it (HOS_MUTEX_GUEST_ID; =0: the guest
-   struct is left alone). The word only where obj_by_word would touch it: in the guest window, on a 4-byte boundary,
-   above the null pointer's pages; the Rust reads and writes it as an atomic, and the page is marked when it wrote */
-static uint32_t *nat_mutex_word(uint64_t key) {
-    if (!mutex_guest_id() || key < MUTEX_GUEST_LOW || ((key + MUTEX_GUEST_WORD) & 3)) return NULL;
+/* ---- mutex: its number in the guest's own MutexType, as obj_by_word keeps it, in HOS_MUTEX_GUEST_ID's mode, which
+   goes to the Rust's lookup with the word: 1 the lookup cache before the word, 2 the word first; 0, the guest struct is
+   left alone. The word only where obj_by_word would touch it: in the guest window, on a 4-byte boundary, above the null
+   pointer's pages; the Rust reads and writes it as an atomic, and says so at once when it wrote (hos_sync_native_wrote) */
+static uint32_t *nat_mutex_word(uint64_t key, int mode) {
+    if (!mode || key < MUTEX_GUEST_LOW || ((key + MUTEX_GUEST_WORD) & 3)) return NULL;
     char *m = (char *)hos_guest_range(key, MUTEX_GUEST_WORD + 4);
     return m ? (uint32_t *)(m + MUTEX_GUEST_WORD) : NULL;
 }
 static int nat_mutex_lock(uint64_t key, uint64_t lr) {   /* 1: the first attempt found it owned by another thread */
     NAT_CHECKPOINT();
-    uint32_t *w = nat_mutex_word(key);
-    const uint32_t said = hos_sync_mutex_lock(key, w, nat_self(), lr);
-    if (said & HOS_SYNC_WROTE) HOS_WRITTEN(w, 4);
-    return (said & HOS_SYNC_WAITED) != 0;
+    const int mode = mutex_guest_id();
+    return hos_sync_mutex_lock(key, nat_mutex_word(key, mode), mode, nat_self(), lr);
 }
 static void nat_mutex_unlock(uint64_t key) {
     NAT_CHECKPOINT();
-    uint32_t *w = nat_mutex_word(key);
-    if (hos_sync_mutex_unlock(key, w, nat_self()) & HOS_SYNC_WROTE) HOS_WRITTEN(w, 4);
+    const int mode = mutex_guest_id();
+    hos_sync_mutex_unlock(key, nat_mutex_word(key, mode), mode, nat_self());
 }
+/* (the Rust's lookup, right after its store of a mutex's number in the guest word and before it tries for the mutex:
+   the page marked as obj_by_word marks it, the write then the mark, so a capture taken while the lock sleeps behind
+   the mutex's owner has the change) */
+void hos_sync_native_wrote(uint32_t *word) { HOS_WRITTEN(word, 4); }
 /* (the Rust's mutex_lock, with the mutex's lock held: the holder cannot unlock, end and be freed while it is named) */
 void hos_sync_native_stuck(uint64_t key, uint64_t owner, uint32_t waiters) {
     char holder[48] = "nobody", waiter[48];
@@ -80,43 +83,8 @@ static int nat_sema_acquire_for(uint64_t key, int64_t ns) {
     return hos_sync_sema_acquire_for(key, ns);
 }
 
-/* ---- WaitAny: wait_any with the events and the semaphores read from the Rust (under mw_lock: neither lookup makes a
-   checkpoint, as obj_nockpt makes none); the holders, the timers and the queues are this file's either way */
-static int nat_holder_ready(Obj *h) {
-    switch (h->sem_max) {
-    case H_EVENT: return hos_sync_event_peek(h->event);
-    case H_SEMA: return hos_sync_sema_ready(h->event);
-    default: return holder_ready(h);
-    }
-}
-static uint64_t nat_wait_any(uint64_t multiwait, int64_t timeout_ns) {
-    Obj *mw = obj(multiwait, K_MULTIWAIT);
-    int64_t deadline = timeout_ns > 0 ? hos_now_ns() + timeout_ns : 0;
-    const int chain = timeout_ns != 0 && hos_chain_on;
-    if (chain) hos_chain_note(HOS_CHAIN_WAIT, multiwait, 0);
-    AcquireSRWLockExclusive(&mw_lock);
-    InterlockedIncrement(&mw_waiting);
-    uint64_t found = 0, found_watch = 0;
-    for (;;) {
-        int64_t wake = deadline ? deadline : INT64_MAX;
-        for (int i = 0; i < mw->nlinks && !found; i++) {
-            if (nat_holder_ready(mw->links[i])) found = mw->links[i]->key, found_watch = holder_watch(mw->links[i]);
-            else if (mw->links[i]->sem_max == H_TIMER) {
-                const int64_t due = obj_nockpt(mw->links[i]->event, K_TIMER)->due_ns;
-                if (due && due < wake) wake = due;
-            }
-        }
-        if (found) break;
-        const int64_t now = hos_now_ns();
-        if (timeout_ns == 0 || (timeout_ns > 0 && now >= deadline)) break;
-        const int64_t left = wake - now;
-        hos_cv_sleep(&mw_cv, &mw_lock, left < 1000000 ? 1 : left < 5000000 ? (DWORD)((left + 999999) / 1000000) : 5);
-    }
-    InterlockedDecrement(&mw_waiting);
-    ReleaseSRWLockExclusive(&mw_lock);
-    if (chain) hos_chain_note(HOS_CHAIN_WOKE, found_watch ? found_watch : multiwait, 0);
-    return found;
-}
+/* (WaitAny, TimedWaitAny and TryWaitAny are not routed: nn_os_sync.c's wait_any is the one loop for both ways, and its
+   holder_ready reads a watched event or semaphore from the Rust when the switch is on) */
 
 /* ---- the functions, in nn_os_sync.c's order ---------------------------------------------------------------- */
 NAT(_ZN2nn2os15InitializeMutexEPNS0_9MutexTypeEbi) { NAT_CHECKPOINT(); hos_sync_init(ARG(0), K_MUTEX); }
@@ -165,9 +133,6 @@ NAT(_ZN2nn2os16AcquireWriteLockEPNS0_20ReaderWriterLockTypeE) { NAT_CHECKPOINT()
 NAT(_ZN2nn2os19TryAcquireWriteLockEPNS0_20ReaderWriterLockTypeE) { NAT_CHECKPOINT(); RET(hos_sync_rw_write(ARG(0), nat_self(), 1)); }
 NAT(_ZN2nn2os16ReleaseWriteLockEPNS0_20ReaderWriterLockTypeE) { NAT_CHECKPOINT(); hos_sync_rw_unwrite(ARG(0), nat_self()); }
 NAT(_ZN2nn2os30IsWriteLockHeldByCurrentThreadEPKNS0_20ReaderWriterLockTypeE) { NAT_CHECKPOINT(); RET(hos_sync_rw_write_held(ARG(0), nat_self())); }
-NAT(_ZN2nn2os7WaitAnyEPNS0_13MultiWaitTypeE) { RET(nat_wait_any(ARG(0), -1)); }
-NAT(_ZN2nn2os12TimedWaitAnyEPNS0_13MultiWaitTypeENS_8TimeSpanE) { RET(nat_wait_any(ARG(0), (int64_t)ARG(1) > 0 ? (int64_t)ARG(1) : 0)); }
-NAT(_ZN2nn2os10TryWaitAnyEPNS0_13MultiWaitTypeE) { RET(nat_wait_any(ARG(0), 0)); }
 NAT(_ZN2nn2os17CreateSystemEventEPNS0_15SystemEventTypeENS0_14EventClearModeEb) { nat_event_init(ARG(0), 0, (int)ARG(1)); RET(0); }
 NAT(_ZN2nn2os17SignalSystemEventEPNS0_15SystemEventTypeE) { nat_event_signal(ARG(0)); }
 NAT(_ZN2nn2os20TimedWaitSystemEventEPNS0_15SystemEventTypeENS_8TimeSpanE) { RET(nat_event_wait(ARG(0), (int64_t)ARG(1) > 0 ? (int64_t)ARG(1) : 1, (int64_t)ARG(1) <= 0)); }

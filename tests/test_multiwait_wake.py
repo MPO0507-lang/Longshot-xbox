@@ -103,6 +103,11 @@ typedef struct { uint64_t x[8]; } Ctx;
 static SRWLOCK mw_lock = SRWLOCK_INIT;
 static CONDITION_VARIABLE mw_cv = CONDITION_VARIABLE_INIT;
 static volatile LONG mw_waiting;
+/* (HOS_NATIVE_SYNC_FAST, host/nn_os_sync_native.h: off here, so the one loop polls this file's own events and
+   semaphores; the other side's polls, game/crates/hos-sync's, are tests/test_native_sync_bridge.py's) */
+static int native_sync(void) { return 0; }
+static int hos_sync_event_peek(uint64_t key) { (void)key; puts("FAIL: the native event's poll with the switch off"); exit(1); }
+static int hos_sync_sema_ready(uint64_t key) { (void)key; puts("FAIL: the native semaphore's poll with the switch off"); exit(1); }
 FUNCTIONS
 static int bad;
 static int count(uint64_t k) { int i = mw_watched_at_locked(k); return i < 0 ? 0 : mw_watched[i].n; }
@@ -248,7 +253,11 @@ def main():
                      "InterlockedCompareExchange", "InterlockedExchange", "__atomic_load_n", "__atomic_store_n",
                      "__atomic_compare_exchange_n",
                      "__builtin_ctz", "malloc", "calloc", "realloc", "free", "memset", "memcpy", "memmove", "getenv", "env_on",
-                     "env_on_or", "hos_now_ns", "offsetof"}
+                     "env_on_or", "hos_now_ns", "offsetof",
+                     # (HOS_NATIVE_SYNC_FAST's polls of an event and a semaphore, game/crates/hos-sync: a lookup that
+                     # takes at most that table's host lock and the object's own on a first use, then an atomic read or
+                     # a compare-and-swap; no virtual core given up or waited for, no sleep)
+                     "hos_sync_event_peek", "hos_sync_sema_ready"}
     not_calls = {"if", "for", "while", "switch", "return", "sizeof", "case", "SLEEP_LETS_MW_LOCK_GO"}
 
     def code_of(s):   # (comments blanked: words in them are not calls)
@@ -350,8 +359,8 @@ def main():
                  "static Obj *obj_nockpt(uint64_t key, int kind) { (*lookup_hook)();"),
                 ("a call through an array element in obj_nockpt", "static Obj *obj_nockpt(uint64_t key, int kind) {",
                  "static Obj *obj_nockpt(uint64_t key, int kind) { lookup_observers[0]();"),
-                ("event_wait back in the scan", "return event_peek(obj_nockpt(h->event, K_EVENT));",
-                 "return event_wait(obj_nockpt(h->event, K_EVENT), 0, 1);"),
+                ("event_wait back in the scan", ": event_peek(obj_nockpt(h->event, K_EVENT));",
+                 ": event_wait(obj_nockpt(h->event, K_EVENT), 0, 1);"),
                 ("a checkpoint in event_peek", "static int event_peek(Obj *e) {",
                  "static int event_peek(Obj *e) { hos_vcore_checkpoint();"),
                 ("a periodic checkpoint in WaitAny's holder loop", "for (int i = 0; i < mw->nlinks && !found; i++) {",

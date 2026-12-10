@@ -19,6 +19,8 @@ unsafe extern "C" {
     /// A lock of the guest mutex `key` has waited 10 s: the log line naming the waiter and the holder `owner`
     /// (host/nn_os_sync_native.h).
     fn hos_sync_native_stuck(key: u64, owner: u64, waiters: u32);
+    /// A mutex's number was stored in its guest word `word`: its page marked written (host/nn_os_sync_native_hle.h).
+    fn hos_sync_native_wrote(word: *mut u32);
 }
 
 /// The calling guest thread gives its virtual core up for a sleep: `true` when it held one.
@@ -70,4 +72,28 @@ pub(crate) fn stuck(key: u64, owner: u64, waiters: u32) {
     }
     #[cfg(test)]
     let _ = (key, owner, waiters);
+}
+
+/// A mutex's number was just stored in its guest word: the host marks the page written (`HOS_WRITTEN`), now, the
+/// store made and the mutex not yet waited for, so a capture of the page taken during that wait has the mark.
+pub(crate) fn wrote(word: &std::sync::atomic::AtomicU32) {
+    #[cfg(not(test))]
+    // SAFETY: the word is in committed guest memory for the call (the lookup's contract).
+    unsafe {
+        hos_sync_native_wrote(word.as_ptr());
+    }
+    #[cfg(test)]
+    testing::MARKS.lock().unwrap_or_else(|e| e.into_inner()).push(word.as_ptr() as usize);
+}
+
+#[cfg(test)]
+pub(crate) mod testing {
+    /// Every word marked so far, by its address.
+    pub(super) static MARKS: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
+
+    /// How many times `word` was marked written.
+    pub(crate) fn marks(word: &std::sync::atomic::AtomicU32) -> usize {
+        let at = word.as_ptr() as usize;
+        MARKS.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|w| **w == at).count()
+    }
 }

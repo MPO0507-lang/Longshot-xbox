@@ -6,10 +6,19 @@ of the list would run host/nn_os_sync.c's own object beside the native one of th
 added there without its line would signal an event no native waiter sleeps on. A line for a function of another kind
 (a queue, a timer, a multi-wait holder) would do the reverse. So, read from the source:
 
-- every HLE in nn_os_sync.c that touches one of the five kinds (by its body: the kind, event_init, sema_init,
-  wait_any; a Finalize by the type it takes) has its NAT_<sym> line and its NAT(<sym>) function, and no other has;
+- every HLE in nn_os_sync.c that touches one of the five kinds (by its body: the kind, event_init, sema_init; a
+  Finalize by the type it takes) has its NAT_<sym> line and its NAT(<sym>) function, and no other has;
 - the seven functions other host files call for those kinds (hos.h) are renamed and defined over both ways;
-- the form an unrouted function takes (HLE_C) is hos.h's HLE, word for word.
+- the form an unrouted function takes (HLE_C) is hos.h's HLE, word for word;
+- WaitAny is one loop for both ways (wait_any, unrouted): it reads the switch once and its holder_ready polls an event
+  or a semaphore on the side that has it; the native side has no loop, lock or sleep of WaitAny's own;
+- a diagnostic keeps nn_os_sync.c's objects only when it is on by the rule its own code reads it with: one read with
+  env_on there is read with env_on for the switch (HOS_WAKE_LAT=0 or HOS_WAIT_LOG=off is off, and takes nothing away),
+  HOS_MUTEX_WATCH by watch_mutex's own address, and no rule is "set to anything";
+- LockMutex and UnlockMutex hand HOS_MUTEX_GUEST_ID's mode (0, 1 or 2) to the native lookup with the guest word, and
+  the word's page is marked from the lookup's own call at its store (hos_sync_native_wrote), not after the lock.
+
+tests/test_native_sync_bridge.py runs the bridge itself, with the crate linked.
 
 python -I -B tests/test_native_sync_routes.py
 """
@@ -47,11 +56,68 @@ def macro(text, head):
 
 def native(sym, body):
     """Whether the HLE function sym, with that body, is one of the five kinds'"""
-    if re.search(r"\bK_(MUTEX|COND|EVENT|SEMA|RWLOCK)\b|\b(event_init|sema_init|wait_any)\(", body):
+    if re.search(r"\bK_(MUTEX|COND|EVENT|SEMA|RWLOCK)\b|\b(event_init|sema_init)\(", body):
         return True
     if re.search(r"\bdrop\(ARG\(0\)\)", body):
         return "SystemEventD2" in sym or any(re.search(r"\d+%sE$" % t, sym) for t in NATIVE_TYPES)
     return False
+
+
+def one_wait_any(src, hle):
+    """WaitAny's loop is nn_os_sync.c's alone, and picks the side its events and semaphores are polled on"""
+    bad = []
+    loop = block(src, src.index("static uint64_t wait_any(uint64_t multiwait, int64_t timeout_ns) {"))
+    ready = block(src, src.index("static int holder_ready(Obj *h, int native) {"))
+    if "const int native = native_sync();" not in loop or loop.index("native_sync()") > loop.index("AcquireSRWLockExclusive(&mw_lock)"):
+        bad.append("wait_any does not read the switch once, before it takes mw_lock")
+    if "holder_ready(mw->links[i], native)" not in loop:
+        bad.append("wait_any's scan does not pass the switch to holder_ready")
+    for kind, poll in (("H_EVENT", "hos_sync_event_peek(h->event)"), ("H_SEMA", "hos_sync_sema_ready(h->event)")):
+        case = ready[ready.index("case %s:" % kind):]
+        if poll not in case[:case.index("case ", 5)]:
+            bad.append("holder_ready's %s does not poll the native object when the switch is on" % kind)
+    for word in ("mw_lock", "mw_cv", "hos_cv_sleep", "wait_any", "holder_ready"):
+        if re.search(r"\b%s\b" % word, re.sub(r"/\*.*?\*/", " ", hle, flags=re.S)):
+            bad.append("nn_os_sync_native_hle.h uses %s: WaitAny's loop is nn_os_sync.c's, one for both ways" % word)
+    return bad
+
+
+def diagnostics(src, top):
+    """Each diagnostic that keeps nn_os_sync.c's objects is read for the switch by its own code's rule"""
+    bad = []
+    kept = block(top, top.index("static const char *native_sync_kept_for(void) {"))
+    first = block(top, top.index("int native_sync_first(void) {"))
+    names = set(re.findall(r'"(HOS_\w+)"', kept))
+    want = {"HOS_MUTEX_WATCH", "HOS_MUTEX_TRACE", "HOS_WAIT_LOG", "HOS_LONG_WAITS", "HOS_WAIT_WHO", "HOS_PROFILE_GATE", "HOS_WAKE_LAT"}
+    if names != want:
+        bad.append("native_sync_kept_for names %s, not the seven diagnostics" % sorted(names ^ want))
+    flags = re.search(r"flags\[\] = \{([^}]*)\}", kept)
+    flags = set(re.findall(r'"(HOS_\w+)"', flags.group(1))) if flags else set()
+    for name in sorted(names):
+        if 'env_on("%s")' % name in src:
+            if name not in flags or 'getenv("%s")' % name in kept:
+                bad.append("%s is read with env_on in nn_os_sync.c and not for the switch: =0 would take the switch away" % name)
+        elif name in flags or 'getenv("%s")' % name not in src:
+            bad.append("%s is not read with env_on in nn_os_sync.c: the switch must use that code's own rule" % name)
+    if 'getenv("HOS_MUTEX_WATCH")' in kept or "watch_mutex()" not in kept:
+        bad.append("HOS_MUTEX_WATCH keeps the objects by watch_mutex's own address, 0 off")
+    if "native_sync_kept_for()" not in first or "getenv(" in first:
+        bad.append("native_sync_first decides by native_sync_kept_for alone, with no rule of its own")
+    return bad
+
+
+def mutex_word(hle):
+    """The guest word's mode reaches the native lookup, and its page is marked at the store"""
+    bad = []
+    for call in ("hos_sync_mutex_lock(key, nat_mutex_word(key, mode), mode, nat_self(), lr)",
+                 "hos_sync_mutex_unlock(key, nat_mutex_word(key, mode), mode, nat_self())"):
+        if call not in hle:
+            bad.append("nn_os_sync_native_hle.h does not make the call %s" % call)
+    if hle.count("const int mode = mutex_guest_id();") != 2 or hle.count("mutex_guest_id()") != 2:
+        bad.append("LockMutex's and UnlockMutex's native side read HOS_MUTEX_GUEST_ID's mode once each, as a mode (not on or off)")
+    if "void hos_sync_native_wrote(uint32_t *word) { HOS_WRITTEN(word, 4); }" not in hle or hle.count("HOS_WRITTEN(") != 1:
+        bad.append("the guest word's page is marked in hos_sync_native_wrote alone, which the lookup calls at its store")
+    return bad
 
 
 def main():
@@ -68,7 +134,7 @@ def main():
         bad.append("nn_os_sync_native.h routes %s, which is no function of the five kinds in nn_os_sync.c" % sym)
     for sym in sorted(routed ^ made):
         bad.append("%s: a NAT_ line and a NAT() function go together" % sym)
-    if len(want) < 60:
+    if len(want) < 58:
         bad.append("only %d functions of the five kinds found in nn_os_sync.c: this check no longer reads it" % len(want))
     for name in SHARED:
         if not re.search(r"^(int|void) %s\(" % name, src, re.M):
@@ -83,11 +149,13 @@ def main():
         bad.append("nn_os_sync.c ends with its include of nn_os_sync_native_hle.h")
     if macro((ROOT / "host" / "hos.h").read_text(encoding="utf-8"), "#define HLE(sym)") != macro(top, "#define HLE_C(sym)"):
         bad.append("nn_os_sync_native.h's HLE_C is no longer host/hos.h's HLE: an unrouted function must be as hos.h makes it")
+    bad += one_wait_any(src, hle) + diagnostics(src, top) + mutex_word(hle)
     if bad:
         print("FAIL: HOS_NATIVE_SYNC_FAST's routing\n  " + "\n  ".join(bad))
         return 1
     print("PASS: %d nn::os functions of the five kinds routed, each with its native side; %d shared host functions over "
-          "both ways; an unrouted function is hos.h's own" % (len(routed), len(SHARED)))
+          "both ways; an unrouted function is hos.h's own; one WaitAny loop; the diagnostics by their own rules; the guest "
+          "word's mode and mark" % (len(routed), len(SHARED)))
     return 0
 
 
