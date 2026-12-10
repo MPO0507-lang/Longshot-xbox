@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://longshot.magicbean.dev/schemas/campaign/scene.schema.json",
-  "title": "flame.scene/1",
-  "description": "A short cutscene in a campaign map, played once when a campaign flag rises there. game/mods/campaign-scenes/docs/scene.md",
+  "title": "flame.scene/3",
+  "description": "A short cutscene in a map, played once when a flag rises there (the campaign's, or one of the game's, only read). game/mods/campaign-scenes/docs/scene.md",
   "type": "object",
   "required": [
     "format",
@@ -18,7 +18,11 @@
   "$defs": {
     "flag": {
       "type": "string",
-      "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}$"
+      "pattern": "^:[A-Za-z][A-Za-z0-9_.-]{0,63}$"
+    },
+    "anyFlag": {
+      "type": "string",
+      "pattern": "^(:[A-Za-z][A-Za-z0-9_.-]{0,63}|[A-Za-z][A-Za-z0-9_.]{0,63})$"
     },
     "point": {
       "type": "array",
@@ -116,7 +120,7 @@
           }
         },
         "sets": {
-          "description": "A campaign flag set as the shot starts (a placement's presence: the altar's flame lit)",
+          "description": "A campaign flag (\":id\") set as the shot starts (a placement's presence: the altar's flame lit)",
           "$ref": "#/$defs/flag"
         }
       }
@@ -127,7 +131,9 @@
       "type": "string"
     },
     "format": {
-      "type": "string", "pattern": "^([a-z][a-z0-9]*(-[a-z0-9]+)*\\.)?scene/1$", "description": "The structure and its version, a prefix before it or not: \"scene/1\", the toolbox's \"flame.scene/1\", or the campaign's own prefix (its data/campaign/campaign.json)"
+      "type": "string",
+      "pattern": "^([a-z][a-z0-9]*(-[a-z0-9]+)*\\.)?scene/[123]$",
+      "description": "The structure and its version, a prefix before it or not: \"scene/3\", the toolbox's \"flame.scene/3\", or the campaign's own prefix (its data/campaign/campaign.json). A version 1 or 2 file reads the same"
     },
     "id": {
       "type": "string",
@@ -141,11 +147,11 @@
       "maxLength": 32
     },
     "starts": {
-      "description": "The campaign flag that starts it",
-      "$ref": "#/$defs/flag"
+      "description": "The flag that starts it: the campaign's (\":id\") or one of the game's by its name (only read)",
+      "$ref": "#/$defs/anyFlag"
     },
     "seen": {
-      "description": "The campaign flag set once it has played",
+      "description": "The campaign flag (\":id\") set once it has played",
       "$ref": "#/$defs/flag"
     },
     "skippable": {
@@ -217,6 +223,73 @@
         }
       },
       "description": "With cinematic: where it plays"
+    },
+    "event": {
+      "description": "One of the game's own events played as the scene (game.playEvent): its EventSetting row's name, or with its starter, a campaign NPC's id",
+      "oneOf": [
+        {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_]{1,79}$"
+        },
+        {
+          "type": "object",
+          "required": [
+            "name"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_]{1,79}$"
+            },
+            "starter": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$",
+              "maxLength": 32
+            }
+          }
+        }
+      ]
+    },
+    "skips": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 8,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9_]{1,79}$"
+      },
+      "description": "Opt-in: the game's cutscenes this file skips by name while the campaign is played (rules.skips). Skip only events a run has shown to skip cleanly: one with no branch for a skip may leave the game waiting (scene.md)"
+    },
+    "ends": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 4,
+      "description": "The game's cutscenes ended early: the flow goes no further than before while the flag is set",
+      "items": {
+        "type": "object",
+        "required": [
+          "flow",
+          "before",
+          "while"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "flow": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$"
+          },
+          "before": {
+            "type": "string",
+            "pattern": "^@?[A-Za-z][A-Za-z0-9_]{0,63}$"
+          },
+          "while": {
+            "type": "string",
+            "pattern": "^(:[A-Za-z][A-Za-z0-9_.-]{0,63}|[A-Za-z][A-Za-z0-9_.]{0,63})$"
+          }
+        }
+      }
     }
   },
   "oneOf": [
@@ -225,8 +298,17 @@
         "shots"
       ],
       "not": {
-        "required": [
-          "cinematic"
+        "anyOf": [
+          {
+            "required": [
+              "cinematic"
+            ]
+          },
+          {
+            "required": [
+              "event"
+            ]
+          }
         ]
       }
     },
@@ -236,8 +318,41 @@
         "origin"
       ],
       "not": {
-        "required": [
-          "shots"
+        "anyOf": [
+          {
+            "required": [
+              "shots"
+            ]
+          },
+          {
+            "required": [
+              "event"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "required": [
+        "event"
+      ],
+      "not": {
+        "anyOf": [
+          {
+            "required": [
+              "shots"
+            ]
+          },
+          {
+            "required": [
+              "cinematic"
+            ]
+          },
+          {
+            "required": [
+              "skippable"
+            ]
+          }
         ]
       }
     }

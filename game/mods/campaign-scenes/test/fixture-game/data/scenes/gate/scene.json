@@ -1,0 +1,14 @@
+{
+  "format": "flame.scene/3",
+  "x-fixture": "Made up for the tests: a scene of ours that skips one of the game's cutscenes by name (opt-in) and ends another early: before its Event7 while the campaign's :GateHeld is set, before its Event9 while the game's Event.TestGateBroken is.",
+  "id": "gate",
+  "map": "yard",
+  "starts": ":GateOpen",
+  "seen": ":GateSeen",
+  "shots": [{ "for": 1, "eye": [0, 2, -5], "look": [0, 1, 0] }],
+  "skips": ["Dm_Test_Intro"],
+  "ends": [
+    { "flow": "Dm_Test_Gate", "before": "Event7", "while": ":GateHeld" },
+    { "flow": "Dm_Test_Gate", "before": "Event9", "while": "Event.TestGateBroken" }
+  ]
+}

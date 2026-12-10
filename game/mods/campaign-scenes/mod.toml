@@ -6,7 +6,8 @@
 # `seen` flag set. It reads the maps through the maps submod's shared code; the NPCs spawned where Link is are told
 # to it by the NPCs submod (its event `here`), or by a campaign's own code (`npcsHere`). Its reader (game/campaign-lib/src/scenes/scene.ts) is shared code: the campaign's
 # content module checks the scenes with it. The cinematics mod is its one required sibling (a scene is a cinematic
-# played); flags, items, maps and npcs are optional: README.md, "Works alone / with".
+# played); flags, items, maps and npcs are optional: README.md, "Works alone / with". A scene's file may also play one
+# of the game's events, skip the game's cutscenes it names (opt-in) or end one early under a flag (its content module).
 id = "system/campaign-scenes"
 name = "Mapmaking toolbox: Scenes"
 version = "0.1.0"
@@ -17,7 +18,8 @@ api = "0.1"
 runtime = "js"
 anchor = "data"
 entry = "src/main.ts"
-permissions = ["actors.animate", "actors.read", "actors.write", "audio", "camera.write", "gfx.world", "input.write", "state.read", "storage"]
+content = "src/content.ts"
+permissions = ["actors.animate", "actors.read", "actors.write", "audio", "camera.write", "content.add", "content.patch", "gfx.world", "input.write", "state.read", "state.write", "storage"]
 exports = ["npcsHere"]
 dependencies = ["system/campaign-cinematics >= 0.1.0", "? system/campaign-flags >= 0.1.0", "? system/campaign-items >= 0.1.0", "? system/campaign-maps >= 0.1.0", "? system/campaign-npcs >= 0.1.0"]
 multiplayer = "all"

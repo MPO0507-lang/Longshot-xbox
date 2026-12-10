@@ -1,7 +1,7 @@
 # Mapmaking toolbox: Scenes
 
 `system/campaign-scenes`: the campaign's scenes (short cutscenes), an inline submod anchored at the campaign's
-`data/` (it plays `data/scenes/<id>/scene.json`, format `flame.scene/1`: game/mods/campaign-scenes/docs/scene.md).
+`data/` (it plays `data/scenes/<id>/scene.json`, format `flame.scene/3`: game/mods/campaign-scenes/docs/scene.md).
 
 **For another campaign.** The mod holds no scene: it plays the ones of the campaign it is played with
 (`data/scenes/<id>/`, each scene's cinematic and its files beside it; with no such folder, or no campaign at all, it
@@ -13,13 +13,14 @@ does not read a campaign's data.
 
 | | |
 |---|---|
-| entry (`src/main.ts`, `src/runtime.ts`) | a scene whose `starts` flag is set while Link is in its map, and not yet `seen`, starts after its `after` seconds: the camera the scene's shot by shot (`camera.override`, cut or glided), the controller held (`pad.intercept`), a shot's NPC playing a state of its body and going to its `to`; at its end both are given back and its `seen` flag set. A map load, the menu or a load stops it unseen (a cinematic's sounds with it): it plays again the next time. Nothing starts until the playthrough's flags are read |
+| entry (`src/main.ts`, `src/runtime.ts`) | a scene whose `starts` flag (the campaign's, or one of the game's, only read) is set while Link is in its map, and not yet `seen`, starts after its `after` seconds: the camera the scene's shot by shot (`camera.override`, cut or glided), the controller held (`pad.intercept`), a shot's NPC playing a state of its body and going to its `to`; at its end both are given back and its `seen` flag set. A map load, the menu or a load stops it unseen (a cinematic's sounds with it): it plays again the next time. Nothing starts until the playthrough's flags are read |
+| the game's own cutscenes (`src/main.ts`, `src/runtime.ts`, content module `src/content.ts`) | only what a scene's file states: a game `event` played as the scene (`game.playEvent`, seen once the game takes it); `skips`, the game's cutscenes skipped by name (`rules.skips`, opt-in a file at a time, each logged: read the warning in scene.md); `ends`, a game cutscene ended early at one of its events while a flag is set (a flow patch; a campaign flag stood for by the mod's own content flag, kept equal in play). A scene with none of them changes nothing of the game's |
 | export `npcsHere(keys)` | the campaign's NPCs spawned where Link is, `{ npc id: actor key }`: told at each change, so a shot finds its NPC's actor. The NPCs mod tells them by itself (its event `here`, which this mod hears: nothing to call); the export is for a campaign whose own code spawns its characters |
 | shared code (`game/campaign-lib/src/scenes/scene.ts`, in the campaign's package, vendored) | the scene reader: the campaign's content module checks the scenes with it (their NPCs and maps the campaign's) |
 
 It asks the maps submod where each map lies and which one Link is in (its export `laid`). Its flags are the
-campaign's, kept with the playthrough by the flags submod (`@longshot/campaign-lib/flags/client`): it declares no content
-of its own. Its manifest also names the pickups, shops and start mods, which it does not use (they were needed by its
+campaign's, kept with the playthrough by the flags submod (`@longshot/campaign-lib/flags/client`): its content module
+declares only the game's flows a scene's `ends` changes, and a content flag for each that a campaign flag holds. Its manifest also names the pickups, shops and start mods, which it does not use (they were needed by its
 tests before the shared code was a vendored package).
 
 ## Works alone / with
@@ -32,7 +33,7 @@ ASKS for a missing sibling is refused by name as the mod starts.
 | Sibling | What it adds | Without it | Refused without it |
 |---|---|---|---|
 | **cinematics** (required) | A scene's cinematic made in Blender: its format and its player | The mod does not load | - |
-| **flags** | The flag a scene starts on, its `seen`, what a shot `sets` | No campaign flag is ever set: no scene plays. Said once: `scenes: no flags mod keeps the flag a scene starts on: no scene plays` | - |
+| **flags** | The flag a scene starts on, its `seen`, what a shot `sets` | No campaign flag is ever set and none is kept seen: no scene plays (one on a game flag neither). Said once: `scenes: no flags mod keeps the flag a scene starts on: no scene plays` | - |
 | **maps** | Scenes in the campaign's own maps, placed where the maps mod laid each map | Scenes in the game's own maps only (`"map": "KakarikoVillage"`: their places are the game's own, as written) | A scene whose `map` is a map of the campaign's (a lower-case id): `<file> at map: asks for a scene in the campaign map "<id>" ...: the maps mod (<id>) is not in this game` |
 | **npcs** | The NPCs spawned where Link is, told at each change (its event `here`): a shot's NPC plays its state and goes somewhere | No NPC is told, unless a campaign's own code tells them (`npcsHere`): a shot's NPC then plays none | - |
 | **items** | A cinematic's props (a tier's mesh shown) and an item's look staged on Link | No prop, no look staged | A cinematic with a prop: its scene does not play, said at the start (`<cinematic> at props[0].item: asks for the tier "<id>" shown: the items mod (<id>) is not in this game`) |

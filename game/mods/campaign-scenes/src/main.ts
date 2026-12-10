@@ -11,6 +11,7 @@ import player from "longshot/player";
 import settings from "longshot/settings";
 
 import { event } from "longshot/mods";
+import { skips as gameSkips } from "longshot/rules";
 import { type Feature, has } from "longshot";
 
 import { type Cinematic, readCinematic } from "../vendor/@longshot/campaign-lib@0.1.0/dist/cinematics/cinematic.js";
@@ -19,14 +20,14 @@ import { loadData } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/load.
 import { MODS } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/mods.js";
 import { reach } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/reach.js";
 import { missing, there } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/siblings.js";
-import { flagsKept } from "../vendor/@longshot/campaign-lib@0.1.0/dist/flags/client.js";
+import { flagsKept, flagsReady, getFlag } from "../vendor/@longshot/campaign-lib@0.1.0/dist/flags/client.js";
 import { campaignMap, inMap } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/names.js";
 import { ITEMS, readItems } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/catalog.js";
 import { anchoredAtData, dataDir, parsed } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/read.js";
 import { type Laid, useMapsLaid, whereLaid } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/laid.js";
 import { startScenes } from "./runtime.ts";
 import { skipPromptOf } from "../vendor/@longshot/campaign-lib@0.1.0/dist/scenes/skip.js";
-import { SCENES, readScenes } from "../vendor/@longshot/campaign-lib@0.1.0/dist/scenes/scene.js";
+import { SCENES, endFlag, readScenes } from "../vendor/@longshot/campaign-lib@0.1.0/dist/scenes/scene.js";
 
 anchoredAtData();
 const ITEMS_MOD = MODS.items;
@@ -65,7 +66,7 @@ function cinematicOf(s: (typeof scenes)[number]): Cinematic | undefined {
       // (a prop is a tier of the campaign's items drawn by its mesh, which the items mod makes: with none in the game
       // the cinematic asks, and its scene does not play)
       if (c.props.length && !there(ITEMS_MOD, "a campaign item shown in a cinematic")) throw new Error(`${s.cinematic.file} at props[0].item: ${missing(ITEMS_MOD, `the tier "${c.props[0].item}" shown`)}`);
-      const own = c.events.find((e) => "set" in e && (e.set === s.starts || e.set === s.seen));
+      const own = c.events.find((e) => "set" in e && (`:${e.set}` === s.starts || e.set === s.seen));
       if (own && "set" in own) throw new Error(`${s.cinematic.file}: its timeline sets ${own.set}, the scene's own starts or seen flag`);
       cinematics.set(s.id, c);
     } catch (e) {
@@ -93,6 +94,45 @@ const mapsRead = useMapsLaid("a scene in a map of the campaign's").then(
 /** The hidden run setting naming the scenes a run skips (`system/campaign-scenes:skip=intro`). */
 const SKIP = "skip";
 const openSkip = skipPromptOf(game, (f) => has(f as Feature));
+
+// (the game's cutscenes a scene's file skips by name, opt-in a file at a time (its `skips`): each said in the log, as
+// rules.skips asks, so a run that hangs on one names it)
+for (const s of scenes) for (const name of s.skips) {
+  if (!has("rules.skips")) {
+    log.warn(`scenes: ${s.id}: this Longshot skips none of the game's events (rules.skips): ${name} plays`);
+    continue;
+  }
+  try {
+    gameSkips.add({ event: name });
+    log.info(`scenes: ${s.id} skips the game's event ${name} (its file's skips)`);
+  } catch (e) {
+    log.warn(`scenes: ${s.id}: the game's event ${name} not skipped: ${String(e)}`);
+  }
+}
+
+// (the game's cutscenes a scene ends early under a campaign flag: the flow reads the game's flags alone, so this mod's
+// own content flag stands for the campaign's (the content module's `endFlag`), kept equal to it while in play)
+const ends = scenes.flatMap((s) => s.ends.flatMap((e, k) => (e.while.startsWith(":") ? [{ campaign: e.while, own: `:${endFlag(s, k)}` }] : [])));
+if (ends.length) {
+  let look = 0;
+  let said = false;
+  game.update.on((e) => {
+    look -= e.dt;
+    if (look > 0) return;
+    look = 0.25;
+    const st = gameState();
+    if (st.mode !== "play" || st.loading || !flagsReady()) return;
+    try {
+      for (const x of ends) {
+        const want = getFlag(x.campaign) !== 0 ? 1 : 0;
+        if (Number(game.flags.get(x.own)) !== want) game.flags.set(x.own, want);
+      }
+    } catch (err) {
+      if (!said) log.warn(`scenes: the flags that end the game's cutscenes not kept: ${String(err)}`);
+      said = true;
+    }
+  });
+}
 if (!openSkip) log.info("scenes: this Longshot has no game.skipPrompt: the scenes play unskippable");
 
 startScenes(scenes, {
@@ -109,6 +149,8 @@ startScenes(scenes, {
   // (the player's skip: the game's own prompt and input, Longshot's game.skipPrompt; a build without it plays every
   // scene unskippable)
   ...(openSkip ? { openSkip } : {}),
+  // (a scene of one of the game's events: Longshot's game.playEvent, its starter an actor's key)
+  ...(has("game.playEvent") ? { playEvent: (name: string, starter?: string) => game.playEvent(name, starter ? { starter } : undefined) as Promise<{ played: boolean; why?: string }> } : {}),
   cinematicOf,
   meshOf: (tier) => meshes.get(tier),
   stageLook: (item, want) => {

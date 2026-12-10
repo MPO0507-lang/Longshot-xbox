@@ -1,0 +1,9 @@
+{
+  "format": "flame.scene/2",
+  "x-fixture": "Made up for the tests: a version 2 scene of shots alone: nothing of the game's changes for it.",
+  "id": "plain",
+  "map": "yard",
+  "starts": ":PlainNow",
+  "seen": ":PlainSeen",
+  "shots": [{ "for": 1, "eye": [0, 2, -5], "look": [0, 1, 0] }]
+}

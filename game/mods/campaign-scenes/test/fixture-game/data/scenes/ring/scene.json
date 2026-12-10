@@ -1,0 +1,9 @@
+{
+  "format": "flame.scene/3",
+  "x-fixture": "Made up for the tests: one of the game's own events (Dm_Test_Bell, a made-up name) played as the scene once the campaign's flag is set, by Link; seen by the campaign's flag once the game takes it.",
+  "id": "ring",
+  "map": "yard",
+  "starts": ":RingNow",
+  "seen": ":RingSeen",
+  "event": "Dm_Test_Bell"
+}

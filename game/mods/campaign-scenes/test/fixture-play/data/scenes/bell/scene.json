@@ -1,0 +1,9 @@
+{
+  "format": "flame.scene/2",
+  "x-fixture": "Made up for the tests: a shot of the yard once one of the game's own flags is set (Event.TestBellRung, a made-up name), only read; its seen flag is the campaign's.",
+  "id": "bell",
+  "map": "yard",
+  "starts": "Event.TestBellRung",
+  "seen": ":BellSeen",
+  "shots": [{ "for": 1, "eye": [0, 2, -5], "look": [0, 1, 0] }]
+}

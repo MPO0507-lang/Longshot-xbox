@@ -22,7 +22,7 @@ import type { OpenSkipPrompt, SkipPrompt } from "@longshot/campaign-lib/scenes/s
 import { type Playing as CinePlaying, playCinematic } from "../vendor/@longshot/campaign-lib@0.1.0/dist/cinematics/player.js";
 import { placed } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/places.js";
 import { campaignMap } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/names.js";
-import { flagsReady, getFlag, setFlag } from "../vendor/@longshot/campaign-lib@0.1.0/dist/flags/client.js";
+import { flagsKept, flagsReady, getFlag, setFlag } from "../vendor/@longshot/campaign-lib@0.1.0/dist/flags/client.js";
 import { type Point, type Scene, lengthOf } from "../vendor/@longshot/campaign-lib@0.1.0/dist/scenes/scene.js";
 
 /** A point of a scene's data in the game: in a map of the campaign's, lifted and moved to where the maps mod laid that
@@ -53,6 +53,9 @@ export type SceneHooks = {
   /** The game's skip prompt over a scene as it starts (Longshot's game.skipPrompt; a double in the tests): none, the
    *  scene plays unskippable. */
   readonly openSkip?: OpenSkipPrompt;
+  /** One of the game's events started by its name, its starter an actor's key (else Link): Longshot's game.playEvent.
+   *  None: a scene of a game event does not play, said once. */
+  readonly playEvent?: (name: string, starter?: string) => Promise<{ played: boolean; why?: string }>;
 };
 
 type View = { eye: Vec3; look: Vec3 };
@@ -256,9 +259,50 @@ export function startScenes(scenes: readonly Scene[], hooks: SceneHooks): void {
       taken.hold?.off();
     }
   };
+  /** Scenes of a game event asked of the game, not answered yet. */
+  const asking = new Set<string>();
+  /** A scene of one of the game's events: asked of the game by its name (its starter the NPC's actor where Link is,
+   *  else Link); seen once the game takes it. Not taken (its starter gone, the game would not start it), it is asked
+   *  again at the next look while its flag is set, said once. */
+  const startEvent = (scene: Scene, skip: boolean) => {
+    const e = scene.event!;
+    if (skip) {
+      setFlag(`:${scene.seen}`, 1);
+      log.info(`scenes: ${scene.id} skipped, ${scene.seen} set`);
+      return;
+    }
+    if (asking.has(scene.id)) return;
+    const once = (why: string) => {
+      if (failed.has(scene.id)) return;
+      failed.add(scene.id);
+      log.warn(`scenes: ${scene.id}: the game's event ${e.name} not played (${why}): asked again while its flag is set`);
+    };
+    if (!hooks.playEvent) {
+      log.warn(`scenes: ${scene.id}: this Longshot starts none of the game's events (game.playEvent): ${e.name} not played`);
+      broken.add(scene.id);
+      return;
+    }
+    const starter = e.starter !== undefined ? hooks.keyOf?.(e.starter) : undefined;
+    if (e.starter !== undefined && !starter) return once(`its starter ${e.starter} is not here`);
+    asking.add(scene.id);
+    log.info(`scenes: ${scene.id} starts the game's event ${e.name}${e.starter ? ` (${e.starter} its starter)` : ""}`);
+    hooks.playEvent(e.name, starter).then(
+      (r) => {
+        asking.delete(scene.id);
+        if (!r.played) return once(r.why ?? "the game did not take it");
+        setFlag(`:${scene.seen}`, 1);
+        log.info(`scenes: ${scene.id} played the game's event ${e.name}, ${scene.seen} set`);
+      },
+      (err: unknown) => {
+        asking.delete(scene.id);
+        once(String(err));
+      },
+    );
+  };
   const start = (scene: Scene, taken: { view: CameraOverride | null; hold: Subscription | null }) => {
     const skip = hooks.skips?.(scene) === true;
     if (skip) log.info(`scenes: ${scene.id} skipped by the run: what stays after it done`);
+    if (scene.event) return startEvent(scene, skip);
     if (skip && !scene.cinematic) return skipShots(scene);
     const cine = scene.cinematic ? hooks.cinematicOf?.(scene) : undefined;
     if (scene.cinematic) {
@@ -442,8 +486,11 @@ export function startScenes(scenes: readonly Scene[], hooks: SceneHooks): void {
     wait = EVERY;
     // (the playthrough's flags not read yet, the first frames and after a load: the copy is no playthrough's, or the one
     //  before's, where a scene seen in this one may be still to play)
-    if (!flagsReady()) return;
-    const scene = scenes.find((x) => x.map === map && !broken.has(x.id) && getFlag(`:${x.starts}`) !== 0 && getFlag(`:${x.seen}`) === 0);
+    // (no flags mod: nothing keeps a scene seen, so none starts by itself: one on a game flag would play again at each
+    //  look)
+    if (!flagsReady() || !flagsKept()) return;
+    // (`starts` by its full name: the campaign's `:id` or one of the game's, only read)
+    const scene = scenes.find((x) => x.map === map && !broken.has(x.id) && getFlag(x.starts) !== 0 && getFlag(`:${x.seen}`) === 0);
     if (scene) due = { scene, in: scene.after };
   };
 

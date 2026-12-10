@@ -9,6 +9,8 @@ import type { FakeGame, Tests } from "longshot/testing";
 import { LIFT } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/map.js";
 
 import { mapGameName } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/names.js";
+import type { Json } from "@longshot/campaign-lib/data/read";
+import { readSceneFile } from "../vendor/@longshot/campaign-lib@0.1.0/dist/scenes/scene.js";
 
 const FLAGS = "system/campaign-flags";
 const MAPS = "system/campaign-maps";
@@ -79,6 +81,31 @@ export default {
     assert.equal(t.flags[":DoorSeen"], 1, "seen");
   },
 
+  "a scene starting on one of the game's own flags plays once the game sets it, seen by the campaign's flag; the game's flag only read": async (game: FakeGame, assert) => {
+    game.setFlag("Event.TestBellRung", 0, { kind: "bool" });
+    const t = await begin(game);
+    await game.frames(60);
+    assert.ok(!said(game).some((l) => l.startsWith("scenes: bell")), "the game's bell not rung: no scene");
+    game.setFlag("Event.TestBellRung", 1, { kind: "bool" });
+    assert.ok(await until(game, () => overridden(game), 60), `it plays: ${said(game).join(" | ")}`);
+    assert.ok(await until(game, () => !overridden(game), 5 * 60), "to its end");
+    assert.equal(t.flags[":BellSeen"], 1, "seen: the campaign's flag");
+    assert.deepEqual(Object.keys(t.flags), [":BellSeen"], "nothing else of the campaign's set");
+    assert.deepEqual(game.writes.filter((w) => w.call === "game.flags.set"), [], "nothing of the game's written");
+    await game.frames(120);
+    assert.equal(said(game).filter((l) => l === "scenes: bell played, BellSeen set").length, 1, `once: ${said(game).join(" | ")}`);
+  },
+  "flame.scene/2 writes the campaign's flags with their colon, the game's by name for starts alone; a version 1 file reads the same": (_game: FakeGame, assert) => {
+    const shots = [{ for: 1, eye: [0, 1, 0], look: [0, 0, 1], sets: ":Lit" }];
+    const v2 = (o: object) => readSceneFile("s.json", { format: "flame.scene/2", id: "s", map: "m", starts: ":Go", seen: ":Seen", shots, ...o } as unknown as Json);
+    assert.deepEqual([v2({}).starts, v2({}).seen, v2({}).shots[0].sets], [":Go", "Seen", "Lit"]);
+    assert.equal(v2({ starts: "Event.TestBellRung" }).starts, "Event.TestBellRung", "one of the game's, by name");
+    assert.throws(() => v2({ seen: "Event.TestSeen" }), /s\.json at seen/, "seen: the campaign's alone");
+    assert.throws(() => v2({ shots: [{ ...shots[0], sets: "Event.TestLit" }] }), /s\.json at shots\[0\]\.sets/, "a shot sets the campaign's alone");
+    assert.throws(() => v2({ seen: ":Go" }), /would never start/);
+    const v1 = readSceneFile("s.json", { format: "flame.scene/1", id: "s", map: "m", starts: "Go", seen: "Seen", shots: [{ ...shots[0], sets: "Lit" }] } as unknown as Json);
+    assert.deepEqual(v1, v2({}), "the same scene");
+  },
   "a cinematic stopped by a map load takes its sounds with it; played to its end, they ring out": async (game: FakeGame, assert) => {
     const t = await begin(game);
     t.flag(":SparkLit", 1);
