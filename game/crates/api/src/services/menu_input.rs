@@ -108,6 +108,24 @@ pub fn confirm_back(a: i32, b: i32) -> (i32, i32) {
     (confirm, back)
 }
 
+/// Menu-only physical face choices (0 follows bindings; 1..=4 are south,
+/// east, west, north). An explicit choice takes priority over a default.
+#[must_use]
+pub fn menu_face_buttons(a: i32, b: i32, confirm_choice: i32, back_choice: i32) -> (i32, i32) {
+    let choice = |value| (1..=4).contains(&value).then(|| value - 1);
+    let chosen_confirm = choice(confirm_choice);
+    let chosen_back = choice(back_choice);
+    let confirm = chosen_confirm.unwrap_or_else(|| confirm_back(a, b).0);
+    let back = chosen_back.unwrap_or_else(|| confirm_back(confirm, b).1);
+    if confirm != back {
+        (confirm, back)
+    } else if chosen_confirm.is_none() && chosen_back.is_some() {
+        (if back == pad::SOUTH { pad::EAST } else { pad::SOUTH }, back)
+    } else {
+        confirm_back(confirm, back)
+    }
+}
+
 /// The button that pastes into a text field: the top face button, else the first of the left, the right and the bottom
 /// that neither confirms nor goes back.
 fn paste_button(confirm: i32, back: i32) -> i32 {
@@ -557,7 +575,7 @@ impl Menu {
             _ => None,
         };
         let mut toggle = f1 || insert || button.is_some_and(hit) || chord_now;
-        let (_, back_button) = confirm_back(i.bound.0, i.bound.1);
+        let (confirm_button, back_button) = confirm_back(i.bound.0, i.bound.1);
         let mut back = self.open && hit(back_button);
 
         if let Some((key, at)) = self.script.tick(i.now_ns, i.preview) {
@@ -569,26 +587,36 @@ impl Menu {
                 "the menu closed"
             };
             host_sys::log::info(&format!("vk: menu script: {key} at {at:.1} s ({place})"));
+            let position = match key.as_str() {
+                "PADS" => Some(pad::SOUTH),
+                "PADE" => Some(pad::EAST),
+                "PADW" => Some(pad::WEST),
+                "PADN" => Some(pad::NORTH),
+                _ => None,
+            };
             if self.hosted {
+                let (confirm, back) = if self.open { (confirm_button, back_button) } else { (pad::SOUTH, pad::EAST) };
                 self.script_nav |= match key.as_str() {
                     "UP" => nav::UP,
                     "DOWN" => nav::DOWN,
                     "LEFT" => nav::LEFT,
                     "RIGHT" => nav::RIGHT,
-                    "ENTER" | "PADS" => nav::CONFIRM,
-                    "ESC" | "PADE" => nav::BACK,
+                    "ENTER" => nav::CONFIRM,
+                    "ESC" => nav::BACK,
                     "TABL" => nav::TAB_PREV,
                     "TABR" => nav::TAB_NEXT,
                     "COMPACT" => nav::COMPACT,
+                    _ if position == Some(confirm) => nav::CONFIRM,
+                    _ if position == Some(back) => nav::BACK,
                     _ => 0,
                 };
             }
             toggle |= key == "INS";
             esc |= key == "ESC";
-            if let Some(position) = ["PADS", "PADE", "PADW", "PADN"].iter().position(|p| *p == key)
+            if let Some(position) = position
                 && self.open
             {
-                back |= i32::try_from(position).is_ok_and(|p| p == back_button);
+                back |= position == back_button;
                 shell.pad_used = true;
             }
         }

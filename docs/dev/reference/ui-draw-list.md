@@ -23,7 +23,7 @@ overlays' own. A coverage page is an R8 texture seen as white with its coverage 
 RGBA8 one (sRGB for an sRGB target). It is an approximation of this contract on purpose: an SDF drawer with the formulas
 below may replace the tessellation later, against the same frames.
 
-`MKW_UI_VERSION` is 16 (16: the output's `hits` and `seen`, the input's `wheel_at` and `serial`; 15: the pop-out ask's `flags`, `MKW_UI_POPOUT_ON_TOP`, where its padding was; 14: separate pop-out navigation repeats in the input; 13: no `host_rect`, `host_mod`, `host_surface`, `bar_rect` or `menu_*` in the input: what is hosted is the game's; 2: a border's width a side; 3: the output's copy, label, help, Back and close, the root groups, the hosted page's input; 4: the input's `bar_rect`, the hosted page's banner group; 5: the input's `taken`; 6: the output's `focus`; 7: the input's `menu_unit` and `menu_safe`; 8: the GRADIENT quad; 9: the input's `now_ns`; 10: the output's `cursor`; 11: the input's `menu_share`; 12: the windows popped out, the input's `popouts`, `pointer_in` and `focus_in` and the output's `popouts`). It changes with any struct or rule below; a renderer draws nothing of a frame whose `version` is
+`MKW_UI_VERSION` is 17 (17: the input glyphs field also carries Insert face positions; 16: the output's `hits` and `seen`, the input's `wheel_at` and `serial`; 15: the pop-out ask's `flags`, `MKW_UI_POPOUT_ON_TOP`, where its padding was; 14: separate pop-out navigation repeats in the input; 13: no `host_rect`, `host_mod`, `host_surface`, `bar_rect` or `menu_*` in the input: what is hosted is the game's; 2: a border's width a side; 3: the output's copy, label, help, Back and close, the root groups, the hosted page's input; 4: the input's `bar_rect`, the hosted page's banner group; 5: the input's `taken`; 6: the output's `focus`; 7: the input's `menu_unit` and `menu_safe`; 8: the GRADIENT quad; 9: the input's `now_ns`; 10: the output's `cursor`; 11: the input's `menu_share`; 12: the windows popped out, the input's `popouts`, `pointer_in` and `focus_in` and the output's `popouts`). It changes with any struct or rule below; a renderer draws nothing of a frame whose `version` is
 not its own.
 
 ## Getting a frame
@@ -261,8 +261,8 @@ drawn with a white texel or skipped; say so in the log once.
 `MkwUiInput` (160 bytes, `gpu/vk/ui_draw.h`) is the renderer's input of one present: `flags` (`MKW_UI_IN_*`: the
 pointer in the window, the last input the controller's, Shift, Ctrl, `taken`, pop-outs), `pointer` (the target's
 pixels), `buttons`, `pressed`, `released` (`MKW_UI_BUTTON_*`), `nav` (the arrows and the D-pad, the left stick too while the Insert menu is open, confirm and back as the
-player's A and B are bound, the shoulders, Delete; the keyboard's tab and page keys are `keys`: `Core::menu_keys`,
-`page_keys`; a held one repeated), `wheel`, `dt`, `glyphs` (the controller's face for prompts), `keys` (Windows key
+player's Insert choices while that menu has the input, or its gameplay A and B elsewhere, the shoulders, Delete; the keyboard's tab and page keys are `keys`: `Core::menu_keys`,
+`page_keys`; a held one repeated), `wheel`, `dt`, `glyphs` (the prompt family in bits 0–7, and Insert Confirm, Back and Compact in bits 8–11, 12–15 and 16–19; each position is the physical pad index plus one, with zero selecting the family default. The hosted Insert page, its slot fillers and the engine's hint bar use the encoded positions. Independent roots use the gameplay button positions for PlayStation prompts and the family default for other prompts), `keys` (Windows key
 codes pressed), `text` (typed UTF-8), `compose` and `compose_caret` (an input method's composition, UTF-8, its caret in
 bytes: the Vulkan renderer's from `MkwVkHost.text_compose`, version 66, which the window's thread fills from SDL's text
 editing events or Windows' `WM_IME_COMPOSITION`), `taken` (with `MKW_UI_IN_TAKEN`: the `serial` of the last frame whose

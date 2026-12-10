@@ -329,6 +329,22 @@ fn compact_and_confirm_buttons() {
 }
 
 #[test]
+fn menu_face_overrides_keep_the_gameplay_bindings_as_fallback() {
+    let nintendo = (pad::EAST, pad::SOUTH);
+    let pc = (pad::SOUTH, pad::EAST);
+    for (a, b) in [nintendo, pc, (pad::NORTH, pad::WEST), (-1, -1)] {
+        assert_eq!(menu_face_buttons(a, b, 0, 0), confirm_back(a, b));
+        assert_eq!(menu_face_buttons(a, b, 1, 2), pc);
+        assert_eq!(menu_face_buttons(a, b, -1, 99), confirm_back(a, b));
+    }
+    assert_eq!(menu_face_buttons(nintendo.0, nintendo.1, 0, 2), pc);
+    assert_eq!(menu_face_buttons(nintendo.0, nintendo.1, 1, 0), pc);
+    assert_eq!(menu_face_buttons(nintendo.0, nintendo.1, 3, 3), (pad::WEST, pad::EAST));
+    assert_eq!(menu_face_buttons(9, pad::SOUTH, 4, 0), (pad::NORTH, pad::SOUTH), "A on a shoulder");
+    assert_eq!(menu_face_buttons(nintendo.0, nintendo.1, 0, 0), nintendo, "reset both rows");
+}
+
+#[test]
 fn the_menu_s_unit() {
     let (u, margin, share) = unit(720.0, 2);
     assert!((u - 0.9).abs() < 1e-6 && (margin - 18.0).abs() < 1e-4 && (share - 1.0).abs() < 1e-6);
@@ -352,6 +368,19 @@ fn a_test_s_script() {
     assert_eq!(s.tick(5_000_000_000, false), None, "waits for the preview's question");
     assert_eq!(s.tick(6_000_000_000, true), None);
     assert_eq!(s.tick(7_000_000_000, false), Some(("ENTER".into(), 1.0)));
+}
+
+#[test]
+fn hosted_insert_scripts_use_the_selected_physical_buttons() {
+    let mut r = Rig::new();
+    r.at.bound = (pad::WEST, pad::NORTH);
+    r.press(vk::F1);
+    assert!(r.tick());
+    r.m.script = Script::new("0:PADW,0:PADN,0:ENTER,0:ESC");
+    for expected in [nav::CONFIRM, nav::BACK, nav::CONFIRM, nav::BACK] {
+        r.begin();
+        assert_eq!(r.m.script_nav, expected);
+    }
 }
 
 #[test]

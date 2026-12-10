@@ -137,6 +137,7 @@ unsafe fn input_of(c: &InputC) -> Input {
         dt: c.dt,
         now_ns: if c.version >= 9 { c.now_ns } else { 0 },
         glyphs: c.glyphs,
+        gameplay_glyphs: None,
         keys: keys.to_vec(),
         repeat_keys: if c.version >= 14 {
             // SAFETY: the caller's: `nrepeat_keys` readable key codes.

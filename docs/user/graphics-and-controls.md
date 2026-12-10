@@ -8,11 +8,13 @@ which settings to start with on your PC, and what every row does.
 | Input | Open or close the menu | Move around it |
 |---|---|---|
 | **Keyboard** | <kbd>F1</kbd>, <kbd>Insert</kbd> or <kbd>Esc</kbd> | <kbd>Q</kbd> and <kbd>E</kbd> (or <kbd>Tab</kbd> and <kbd>Shift</kbd>+<kbd>Tab</kbd>) switch tabs, the arrow keys choose and change, <kbd>Enter</kbd> changes too, <kbd>Esc</kbd> goes back |
-| **Controller** | **Select** and **Start** together, or the button picked in **Controls → Controller menu button** (**Home** by default; a back button, or the touchpad's click on a DualShock 4 or DualSense) | LB and RB (or the triggers) switch tabs, the D-pad or the left stick chooses and changes, A changes and opens a page, B goes back |
+| **Controller** | **Select** and **Start** together, or the button picked in **Controls → Controller menu button** (**Home** by default; a back button, or the touchpad's click on a DualShock 4 or DualSense) | LB and RB (or the triggers) switch tabs. Use the D-pad or left stick to move and the displayed Confirm and Back buttons to open or leave a page. |
 | **Mouse** | | Click a tab or a row's name, click the left or right half of a value to lower or raise it, drag a slider, turn the wheel to scroll, right-click to go back |
 
 - <kbd>F1</kbd> always opens the menu. **Controls → Menu shortcut** can take <kbd>Esc</kbd> or <kbd>Insert</kbd> off
   the list.
+- **Controls → Menu confirm button** and **Menu back button** each offer Follow bindings or a face-button position.
+  Follow bindings uses the game's A and B bindings for Confirm and Back.
 - Each row's help, beside the list, says what the row does and what the chosen value does.
 - **Search settings**, at the top of every tab, finds a row by its name, its choices or its help, on any tab and on the
   Mods tab. Press <kbd>Enter</kbd> to type (with a controller, the **ABC** button opens keys on the screen), then pick a
@@ -175,8 +177,10 @@ preset.
 | | Button prompts | Auto, Switch, Xbox, PlayStation 4, PlayStation 5, Steam Deck, Keyboard (on the Controls page; changes at once where the game allows it, else after a restart) | Auto |
 | | Keyboard | Opens the Keyboard page (on the Controls page): each control's two keys (Confirm, then the key; Delete puts it back), its Reset, its Toggle where it has one, and Reset to defaults | |
 | | Controller | Opens the Controller page (on the Controls page): each control's two gamepad inputs, its Reset, its Toggle where it has one, and Reset to defaults | |
-| | Reset to defaults | an action, on the Keyboard and Controller pages: puts every binding back to its default, after asking first | — |
+| | Reset to defaults | an action, on the Keyboard and Controller pages: after asking first, restores every binding and returns Insert Confirm and Back to Follow bindings | — |
 | | Camera speed | 50% to 400%, in steps of 25 | 100% |
+| | Menu confirm button | Follow bindings, Bottom, Right, Left or Top | Follow bindings |
+| | Menu back button | Follow bindings, Bottom, Right, Left or Top | Follow bindings |
 | | Disable camera centering | Off, On | Off |
 | | Sprint | Off, On (a press of <kbd>Shift</kbd> or the left stick pressed in makes your character run, without rolling, until they stop or do something else; the Keyboard and Controller pages' Sprint: Toggle checkbox, on by default, turns off to sprint only while you hold it; turning Sprint on moves Shift and the left stick's press to Sprint) | Off |
 | | Controller in background | Off, On; off, and locked, while Pause in background (Gameplay) is on | Off |
@@ -617,11 +621,11 @@ only once the save is written; if it cannot be saved, it stays open and says so.
 
 **Change a binding** on the Controls tab's **Controls** page, then **Keyboard** or **Controller**: each control is a
 row, its name, then its two keys (or its two gamepad inputs), then **Reset**. On the Keyboard page choose a key's box,
-press <kbd>Enter</kbd> (or the bottom face button), then the new key; <kbd>Esc</kbd> cancels, and <kbd>Delete</kbd> on
+press <kbd>Enter</kbd> or the menu's Confirm button, then the new key; <kbd>Esc</kbd> cancels, and <kbd>Delete</kbd> on
 a box puts that control's defaults back. On the Controller page each input is a list of the gamepad's inputs. **Reset**
 restores that control's default gamepad and keyboard bindings and its Toggle's default (on for Sprint, off for the
 buttons); it is disabled when the row already matches its defaults. **Reset to defaults** at the bottom of either page
-restores all controls together. Both resets ask for confirmation. If a new binding is already in use, the menu names
+restores all controls together and returns Insert Confirm and Back to Follow bindings. Both resets ask for confirmation. If a new binding is already in use, the menu names
 the input and the affected control, and asks: Rebind removes the old assignment and applies the new one. A control's
 **Toggle** checkbox, under its row, makes a Switch button stay held from one press to the next (off by default), and
 Sprint run from a press until you stop or the next press instead of while held (on by default), when the Controls
