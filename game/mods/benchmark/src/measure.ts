@@ -211,3 +211,33 @@ export function totalResult(areas: readonly AreaFrames[]): Omit<AreaResult, "nam
   });
   return total;
 }
+
+/** Whether a timed scene's frames cover its whole window: a frame in every one of its `steps` steps (`stepOf` a frame's
+ *  seconds into the window), so both runs forward and the still parts around them were measured. */
+export function coversSteps(seconds: readonly number[], steps: number, stepOf: (s: number) => number): boolean {
+  const seen = new Set(seconds.map(stepOf));
+  for (let i = 0; i < steps; i++)
+    if (!seen.has(i))
+      return false;
+  return true;
+}
+
+/** A timed scene in `tries` tries at most, each one whole: `place` (the teleport, Link and the camera put back, the
+ *  settle) then `once` (the timed window and its steps from their start), which gives null for a try that cannot count;
+ *  `again` told before each retry. The first try's result that counts, or null when none did. */
+export async function sceneTries<T>(
+  tries: number,
+  place: () => Promise<void>,
+  once: () => Promise<T | null>,
+  again: (attempt: number) => void,
+): Promise<T | null> {
+  for (let attempt = 1; attempt <= tries; attempt++) {
+    if (attempt > 1)
+      again(attempt);
+    await place();
+    const got = await once();
+    if (got !== null)
+      return got;
+  }
+  return null;
+}

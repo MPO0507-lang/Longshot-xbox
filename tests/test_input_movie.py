@@ -551,7 +551,7 @@ static int two_reads(int frames) {
 }
 
 int main(int argc, char **argv) {
-    hos_step_probe = (uint64_t)(uintptr_t)fake_step;
+    hos_step_probe = getenv("NOCLOCK") ? 0 : (uint64_t)(uintptr_t)fake_step;   /* (NOCLOCK: a build without the step's hook) */
     if (getenv("TWOREADS")) return two_reads(argc > 1 ? atoi(argv[1]) : 60);
     const int frames = argc > 1 ? atoi(argv[1]) : 150, drift = getenv("DRIFT") ? atoi(getenv("DRIFT")) : -1;
     const int scramble = getenv("SCRAMBLE") != NULL;
@@ -685,10 +685,16 @@ int main(int argc, char **argv) {
             for (int call = 0; call < calls; call++)
                 if (hos_input_movie_link(pos, face, NULL, to, &to_face, to_vel, &exact)) {
                     printf("SNAP %d %g\n", fr, (double)to[0]);
+                    if (exact) printf("PIN %d\n", fr);
                     if (isfinite(to_face)) printf("TURN %d %g %g\n", fr, (double)to[0], (double)to_face);
                     land_x = to[0], landing = 1;   /* (put back, as the game's move of his controller does) */
                 }
         }
+    }
+    if (getenv("RUNPLAY")) {   /* (how the last playback ended: over, clean, diverged) */
+        HosInputMovieStatus st;
+        hos_input_movie_status(&st);
+        printf("LAST %d %d %d\n", (int)st.last_over, (int)st.last_clean, (int)st.last_diverged);
     }
     printf("COUNTS 0 %d %d\n", lock_takes, guest_reads);
     return 0;
@@ -817,14 +823,14 @@ def run(exe, env_extra, frames=150):
     env = dict(os.environ)
     for k in ("HOS_INPUT_RECORD", "HOS_INPUT_PLAY", "HOS_INPUT_FROM", "DRIFT", "SCRAMBLE", "FAKE_REALTIME", "MENUSCREEN", "TWOREADS",
               "LINKMID", "EXTRA", "VIEWDRIFT", "HOS_INPUT_SYNC", "HOS_INPUT_SYNC_MAX", "INDRIFT", "MENUREFUSE", "EXTRAHOOKS",
-              "SKIPHOOKS", "LOAD", "ACTIONAT", "CLOCKSTEP", "FAKEOPT", "FAKEMAP", "RUNREC", "RUNPLAY", "RUNFOLLOW", "RUNSYNC", "FACE", "FACEDRIFT", "HOS_INPUT_VERIFY", "RUNROUTE", "HOS_INPUT_ROUTE", "HOS_INPUT_HERE",
+              "SKIPHOOKS", "LOAD", "ACTIONAT", "CLOCKSTEP", "FAKEOPT", "FAKEMAP", "RUNREC", "RUNPLAY", "RUNFOLLOW", "RUNSYNC", "NOCLOCK", "FACE", "FACEDRIFT", "HOS_INPUT_VERIFY", "RUNROUTE", "HOS_INPUT_ROUTE", "HOS_INPUT_HERE",
               "HOS_INPUT_SAVE"):
         env.pop(k, None)
     env.update(env_extra)
     r = subprocess.run([str(exe), str(frames)], text=True, capture_output=True, env=env, timeout=60)
     check(r.returncode == 0, "fixture failed:\n" + r.stdout + r.stderr)
     out = {"READ": {}, "GYRO": {}, "CAM": {}, "MENU": [], "READ2": {}, "VIEW": {}, "SNAP": {}, "COUNTS": {}, "OPT": {},
-           "ACTION": {}, "RECSTART": {}, "PLAYSTART": {}, "TELEPORT": {}, "TURN": {}}
+           "ACTION": {}, "RECSTART": {}, "PLAYSTART": {}, "TELEPORT": {}, "TURN": {}, "PIN": {}, "LAST": {}}
     logs = []
     for ln in r.stdout.splitlines():
         kind, _, rest = ln.partition(" ")
@@ -1120,6 +1126,26 @@ def glue(cc, tmp):
           "the replay's mode: %s" % modes)
     print("PASS: Follow by default in a running game with drift correction, Verify with sync 0 or HOS_INPUT_VERIFY=1, "
           "Follow when asked for (the benchmark) whatever HOS_INPUT_VERIFY says")
+    # Follow honours the interval: sync 3 pins at every third of Link's updates (after the start's settle), as Verify
+    # corrects; sync 1 at every one
+    got, logs = run(exe, {"RUNPLAY": str(runtime), "SCRAMBLE": "1", "FAKEMAP": "Field", "RUNSYNC": "3"}, 150)
+    pins = sorted(got["PIN"])
+    gaps = {b - a for a, b in zip(pins[32:], pins[33:])}   # (past the start's settle: MOVIE_SETTLE, 30 updates)
+    check(any("input: Follow:" in ln for ln in logs) and len(pins) > 40 and gaps == {3}, "Follow at sync 3: pins %s" % pins[28:50])
+    got, logs = run(exe, {"RUNPLAY": str(runtime), "SCRAMBLE": "1", "FAKEMAP": "Field"}, 150)
+    pins = sorted(got["PIN"])
+    check({b - a for a, b in zip(pins[32:], pins[33:])} == {1}, "Follow at sync 1: pins %s" % pins[:20])
+    print("PASS: Follow pins Link at every sync-th update, as Verify corrects")
+    # no game clock (a build without the step's hook): a default play falls back to Verify and ends clean; Follow asked
+    # for (the benchmark) ends at once, not clean, saying why
+    got, logs = run(exe, {"RUNPLAY": str(runtime), "SCRAMBLE": "1", "FAKEMAP": "Field", "NOCLOCK": "1"}, 150)
+    check(not got["PIN"] and any("no game clock in this build" in ln for ln in logs) and got["LAST"] == {1: ["1", "0"]},
+          "no clock, the default play: %s %s" % (got["LAST"], [ln for ln in logs if "playback" in ln][-3:]))
+    got, logs = run(exe, {"RUNPLAY": str(runtime), "SCRAMBLE": "1", "FAKEMAP": "Field", "NOCLOCK": "1", "RUNFOLLOW": "1"}, 150)
+    check(not got["PIN"] and got["LAST"] == {1: ["0", "1"]} and
+          any("Follow was asked for and needs the game clock" in ln for ln in logs),
+          "no clock, Follow asked for: %s %s" % (got["LAST"], logs[-4:]))
+    print("PASS: without the game clock a default play is Verify, and Follow asked for ends not clean, saying why")
     # Link in another map: the Debug tab's teleport to the recording's first (asked at his update, taken at the frame
     # after, a load of 15 frames), then put at the recording's start, and the start after he stood there
     got, logs = run(exe, {"RUNPLAY": str(runtime), "SCRAMBLE": "1", "FAKEMAP": "Market"}, 150)

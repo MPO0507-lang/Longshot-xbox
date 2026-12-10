@@ -492,9 +492,13 @@ static void movie_start(double clock) {
     S.follow = movie_mode == MOVIE_PLAY && (S.want == MOVIE_WANT_FOLLOW || (S.want == MOVIE_WANT_DEFAULT && S.runtime &&
                                                                             S.sync > 0 && !verify_on));
     if (S.follow && !S.by_clock) {   /* (Follow is by the game clock: a build without the step's hook has none) */
-        hos_log("input: playback: Follow needs the game clock, which this build does not read (the step's hook): not played");
-        S.follow = 0, S.over = 1;
-        return;
+        S.follow = 0;
+        if (S.want == MOVIE_WANT_FOLLOW) {   /* (asked for (the benchmark): ended, not clean, saying why) */
+            movie_diverge(0, "Follow was asked for and needs the game clock, which this build does not read (the step's hook)");
+            S.over = 1;
+            return;
+        }
+        hos_log("input: playback: no game clock in this build (the step's hook): Verify, the game's physics corrected");
     }
     if (S.follow)
         hos_log("input: Follow: Link and the camera are held to the recording by the game clock's time, at the run's own "
@@ -960,12 +964,14 @@ static void movie_prep_step(void) {
    recording has him MOVIE_FOLLOW_LAG updates of game time on, less one update of its velocity then, and his velocity is set
    to that (a velocity left to his controller ran away: in the air he fell faster at every update while set back). The
    distance before each pin is what the end reports */
-static int movie_follow(const float pos[3], double now, double prev_update, uint32_t fr, float to[3], float *to_face,
-                        float to_vel[3]) {
+static int movie_follow(const float pos[3], double now, double prev_update, uint32_t k, uint32_t fr, float to[3],
+                        float *to_face, float to_vel[3]) {
     float want[3];
     const double t = now - S.clock0;
     if (now < 0 || S.diverged || !movie_tape_pos_at(&S.tape, t, want)) return 0;
     const float d = movie_dist(pos, want);
+    /* (pinned at every S.sync-th update, as Verify corrects: the bridge's and the menu's interval; past the settle) */
+    const int pin = S.checked < MOVIE_SETTLE || S.sync <= 1 || k % (uint32_t)S.sync == 0;
     if (++S.checked > MOVIE_SETTLE) {
         if (d > MOVIE_FOLLOW_APART) {
             if (!S.drifts)
@@ -973,8 +979,10 @@ static int movie_follow(const float pos[3], double now, double prev_update, uint
                         S.checked - 1, fr, t, (double)d);
             S.drifts++;
         }
-        S.syncs_link++, S.sync_total += d;
-        if (d > S.sync_largest) S.sync_largest = d;
+        if (pin) {
+            S.syncs_link++, S.sync_total += d;
+            if (d > S.sync_largest) S.sync_largest = d;
+        }
         if (d > S.sync_max) {
             char why[96];
             snprintf(why, sizeof why, "Link %.3f m from the recording, past HOS_INPUT_SYNC_MAX (%.2f m)", (double)d,
@@ -983,6 +991,7 @@ static int movie_follow(const float pos[3], double now, double prev_update, uint
             return 0;
         }
     }
+    if (!pin) return 0;
     const double step = prev_update >= 0 && now > prev_update && now - prev_update < 4.0 ? now - prev_update : 1.0;
     const double t2 = t + MOVIE_FOLLOW_LAG * step;
     float at2[3], before[3];
@@ -1054,7 +1063,7 @@ int hos_input_movie_link(const float pos[3], float face, const float *vel, float
         S.have_pos = 1;
     }
     if (movie_mode == MOVIE_PLAY && S.follow) {
-        put = movie_follow(pos, now, prev_update, fr, to, to_face, to_vel);
+        put = movie_follow(pos, now, prev_update, k, fr, to, to_face, to_vel);
         *exact = put;
     } else if (movie_mode == MOVIE_PLAY) {
         const MovieMark *m = movie_tape_mark(&S.tape, fr, at);

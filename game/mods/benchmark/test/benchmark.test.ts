@@ -3,7 +3,7 @@
 // no window without results.
 
 import type { Tests } from "longshot/testing";
-import { HITCH_MS, STALL_MS, areaResult, areaRows, metrics, missingFrames, routeFailure, routeFrames, settledSince, stalled, totalResult } from "../src/measure.ts";
+import { HITCH_MS, STALL_MS, areaResult, areaRows, metrics, missingFrames, routeFailure, routeFrames, settledSince, stalled, totalResult, coversSteps, sceneTries } from "../src/measure.ts";
 import type { RouteMark } from "../src/measure.ts";
 import { asText, badgeText, details, showStopped, shown } from "../src/results.tsx";
 import { keepStopped, takeStopped } from "../src/run.ts";
@@ -117,6 +117,23 @@ export default {
     assert.ok(stalled(0, [], STALL_MS + 1), "none from the start");
     assert.ok(stalled(5000, [6100], 6200), "the first frame late after the start");
     assert.ok(!stalled(0, [], STALL_MS), "not yet");
+  },
+
+  "a retried scene is placed again and runs its steps from the start": async (_game, assert) => {
+    const calls: string[] = [];
+    let n = 0;
+    const got = await sceneTries(3, async () => { calls.push("place"); }, async () => {
+      calls.push("steps");
+      return ++n < 2 ? null : "whole";
+    }, (a) => { calls.push(`again ${a}`); });
+    assert.equal(got, "whole");
+    assert.deepEqual(calls, ["place", "steps", "again 2", "place", "steps"], "the teleport and settle before every try");
+    const none = await sceneTries(2, async () => {}, async () => null, () => {});
+    assert.equal(none, null, "no try counted: the run stops");
+    // (the kept try covers the whole window: a frame in each of the five steps, both runs forward)
+    const every = Array.from({ length: MEASURED_S * 10 }, (_, i) => i / 10);
+    assert.ok(coversSteps(every, STEPS.length, stepAt));
+    assert.ok(!coversSteps(every.filter((t) => t < 25), STEPS.length, stepAt), "the second run and the end missing");
   },
 
   "the whole run's still and moving parts": (_game, assert) => {

@@ -16,7 +16,7 @@ import stats from "longshot/stats";
 import storage from "longshot/storage";
 import { after, every, now } from "longshot/time";
 import world from "longshot/world";
-import { STALL_MS, areaResult, areaRows, missingFrames, routeFailure, routeFrames, settledSince, stalled, totalResult } from "./measure.ts";
+import { STALL_MS, areaResult, areaRows, missingFrames, routeFailure, routeFrames, settledSince, stalled, totalResult, coversSteps, sceneTries } from "./measure.ts";
 import type { RouteMark, RouteOutcome } from "./measure.ts";
 import type { AreaFrames } from "./measure.ts";
 import { showBadge } from "./results.tsx";
@@ -92,22 +92,24 @@ async function travel(destination: string): Promise<void> {
 /** Times a timed scene is measured again after its presents stalled before the run stops. */
 const STALL_TRIES = 3;
 
-/** An area's measured stretch, whole: Link moved by the steps, every frame presented in it kept with whether he moved.
- *  A stretch whose presents stalled over `STALL_MS` (the window behind another with Pause in background on) counts for
- *  nothing: measured again from its start, `STALL_TRIES` times at most, then the run stops. */
-async function measure(area: string, frames: AreaFrames): Promise<void> {
-  for (let attempt = 1; ; attempt++) {
-    const got = await measureOnce();
-    if (got) {
-      frames.ms.push(...got.ms);
-      frames.moving.push(...got.moving);
-      return;
-    }
-    if (attempt >= STALL_TRIES)
-      throw new Stopped(`${area}: the game stopped drawing for over ${STALL_MS / 1000} s, ${STALL_TRIES} times (was its window in front?)`);
-    log.warn(`benchmark: ${area}: the game stopped drawing for over ${STALL_MS / 1000} s: measured again`);
-    await settled(inPlay, 1, 600, `${area}: Link was not back in play`);
-  }
+/** A timed area, whole: Link taken to it (the teleport puts him and the camera at its start), noon, the settle, then its
+ *  measured stretch with Link moved by the steps, every frame presented kept with whether he moved. A try whose
+ *  presents stalled over `STALL_MS` (the window behind another with Pause in background on) or that misses a step
+ *  counts for nothing: the whole scene again from the teleport, `STALL_TRIES` tries at most, then the run stops. */
+async function timedScene(area: Area, frames: AreaFrames): Promise<void> {
+  const place = async () => {
+    await travel(area.destination);
+    benchmark.noon();
+    await sleep(1 + SETTLE_S);
+    await settled(inPlay, 0.5, 60, `${area.name}: Link was not in play`);
+  };
+  const got = await sceneTries(STALL_TRIES, place, measureOnce, () => {
+    log.warn(`benchmark: ${area.name}: the game stopped drawing for over ${STALL_MS / 1000} s: the scene again from its start`);
+  });
+  if (!got)
+    throw new Stopped(`${area.name}: the game stopped drawing for over ${STALL_MS / 1000} s, ${STALL_TRIES} times (was its window in front?)`);
+  frames.ms.push(...got.ms);
+  frames.moving.push(...got.moving);
 }
 
 /** One try of a timed scene's stretch: its frames, or null when its presents stalled. */
@@ -146,7 +148,8 @@ async function measureOnce(): Promise<{ ms: number[]; moving: boolean[] } | null
     want.forward = false;
   }
   take();
-  return stalled(start, ats, end) ? null : frames;
+  const whole = !stalled(start, ats, end) && coversSteps(ats.map((t) => (t - start) / 1000), STEPS.length, stepAt);
+  return whole ? frames : null;
 }
 
 /** The results' header: what the frames were drawn with. */
@@ -343,11 +346,7 @@ export async function drive(run: Run): Promise<void> {
         if (area.route) {
           await playRoute(area, areas[i]!);
         } else {
-          await travel(area.destination);
-          benchmark.noon();
-          await sleep(1 + SETTLE_S);
-          await settled(inPlay, 0.5, 60, `${area.name}: Link was not in play`);
-          await measure(area.name, areas[i]!);
+          await timedScene(area, areas[i]!);
         }
         const got = areas[i]!.ms.length - before;
         counts[pass]!.push(got);

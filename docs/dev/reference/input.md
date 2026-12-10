@@ -344,7 +344,9 @@ HOS_INPUT_PLAY=run.jsonl   LONGSHOT_SET=system/gameplay:game_speed=0 HOS_FIXED_T
   the bridge's `sync=0`, `dev.py ab --route --sync 0`), or any with `HOS_INPUT_VERIFY=1`, is **Verify**: the game's
   own physics, corrected (or not, at sync 0), for tests. The benchmark's route asks for Follow itself
   (`hos_input_play_follow`), whatever `HOS_INPUT_VERIFY` says, so it is followed the same way on every PC; where Follow
-  cannot be had (a build without the game clock) it stops at its start and the log says why. The log says the mode at
+  cannot be had (a build without the game clock) it ends at its start, not clean, and the log says why. A default play
+  in such a build is Verify. Follow pins at every n-th update as Verify corrects (the bridge's and the menu's `sync`;
+  the benchmark's 1). The log says the mode at
   the start, and at the end the wall time and the game's time played against the recording's length.
 - **Follow.** At Real time or a cap above 60 the game's updates fall between the recording's frames, so each frame
   takes the recording's input at the game clock's time, and at every update Link is pinned to where the recording has
