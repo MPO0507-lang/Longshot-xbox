@@ -1,0 +1,23 @@
+#:schema https://longshot.magicbean.dev/schemas/mod.schema.json
+# The campaign's finale: a submod of the campaign (inline, game/mods/campaign-finale), anchored at the campaign's data folder. It
+# reads the campaign's finale (data/finale, game/mods/campaign-finale/docs/finale.md) and rolls its credits once the Flame Altar is kindled
+# (the scene's seen flag), page by page in the middle of the screen, the game's HUD hidden and Link held still, once.
+# The altar is Emberfall's (its make.py), its talk the-altar's dialog, its kindling the scene altar-kindled. Why each
+# permission: the campaign's REVISIT.md.
+id = "system/campaign-finale"
+name = "Mapmaking toolbox: Finale"
+version = "0.1.0"
+description = "The campaign's ending: the credits that roll once the Flame Altar burns again."
+author = "Longshot"
+license = "GPL-3.0-or-later"
+api = "0.1"
+runtime = "js"
+anchor = "data"
+entry = "src/main.tsx"
+permissions = ["camera.write", "input.write", "state.read", "storage", "ui.hud", "ui.settings"]
+dependencies = ["system/campaign-flags >= 0.1.0"]
+multiplayer = "all"
+system = { enabled = "with-mods", required = false }
+
+[game]
+builds = ["*"]

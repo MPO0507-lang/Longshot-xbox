@@ -1,0 +1,49 @@
+// The credits with a small campaign of the tests' (test/fixture) and a stand-in for the flags mod, so they are played
+// with the mod's folder out of Flame of Hope too: rolled from the debug page, and what is kept at their end.
+
+import type { FakeGame, Tests } from "longshot/testing";
+
+const FLAGS = "system/campaign-flags";
+
+/** The finale over the fixture campaign, in play in a map, the flags mod stood in by `flags` (what it keeps). */
+async function playing(game: FakeGame, flags: { [name: string]: number }): Promise<void> {
+  game.addMod("test/fixture");
+  const mod = game.fakeMod(FLAGS, { exports: { all: () => ({ ...flags }), set: (name: string, value: number) => ((flags[name] = value), true) } });
+  await game.start();
+  for (let n = 0; n < 240 && !game.logs.some((l) => /started$/.test(l.text)); n++) await game.frames(1);
+  game.enterMap("Field", { timeOfDay: 9 });
+  // (a playthrough in play: the flags mod tells its flags, as it does at each change of playthrough)
+  mod.emit("reset", { flags: { ...flags } });
+  await game.frames(5);
+}
+
+const said = (game: FakeGame) => game.logs.map((l) => l.text);
+
+async function rollFromThePage(game: FakeGame): Promise<void> {
+  game.ui.openDebug();
+  await game.frames(5);
+  game.ui.activate(game.ui.find({ kind: "Pressable", label: "Roll the credits" }));
+  for (let n = 0; n < 1800 && !said(game).some((l) => l.startsWith("finale: the credits rolled")); n += 10) await game.frames(10);
+}
+
+export default {
+  "rolled from the debug page before the altar is kindled, the credits are not marked seen: they still roll after the kindling": async (game: FakeGame, assert) => {
+    const kept: { [name: string]: number } = {};
+    await playing(game, kept);
+    await rollFromThePage(game);
+    assert.ok(said(game).some((l) => l.startsWith("finale: the credits roll (")), said(game).join(" | "));
+    assert.ok(said(game).some((l) => l.startsWith("finale: the credits rolled")), said(game).join(" | "));
+    assert.deepEqual(kept, {}, "a look at the pages: nothing of the playthrough changed");
+    assert.equal(game.hudHidden, false, "the game's HUD back");
+  },
+
+  "once the altar is kindled they roll by themselves, and are kept as seen by the flags mod": async (game: FakeGame, assert) => {
+    const kept: { [name: string]: number } = { ":AltarKindled": 1 };
+    await playing(game, kept);
+    for (let n = 0; n < 1800 && !said(game).some((l) => l.startsWith("finale: the credits rolled")); n += 10) await game.frames(10);
+    assert.equal(kept[":CreditsSeen"], 1);
+    assert.ok(said(game).includes("finale: the credits rolled, CreditsSeen set"), said(game).join(" | "));
+    await game.frames(300);
+    assert.equal(said(game).filter((l) => l.startsWith("finale: the credits roll (")).length, 1, "once");
+  },
+} satisfies Tests;

@@ -1,0 +1,85 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://longshot.magicbean.dev/schemas/campaign/finale.schema.json",
+  "title": "flame.finale/1",
+  "description": "The campaign's ending: the Flame Altar (its map, place, flags, the game's objects it is made of), its lore, and the credits that roll once it is kindled. game/mods/campaign-finale/docs/finale.md",
+  "type": "object",
+  "required": ["format", "id", "map", "altar", "lore", "credits"],
+  "patternProperties": { "^x-": {} },
+  "additionalProperties": false,
+  "$defs": {
+    "flag": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$" },
+    "gameName": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]{0,62}$" },
+    "point": { "type": "array", "items": { "type": "number", "minimum": -10000, "maximum": 10000 }, "minItems": 3, "maxItems": 3 },
+    "localized": {
+      "anyOf": [
+        { "type": "string", "minLength": 1, "maxLength": 200 },
+        { "type": "object", "required": ["en"], "propertyNames": { "pattern": "^[a-z]{2}(-[A-Z]{2})?$" }, "additionalProperties": { "type": "string", "minLength": 1, "maxLength": 200 } }
+      ]
+    }
+  },
+  "properties": {
+    "$schema": { "type": "string" },
+    "format": { "const": "flame.finale/1" },
+    "id": { "type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$", "maxLength": 32 },
+    "map": { "description": "The campaign map the altar stands in", "type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$", "maxLength": 32 },
+    "altar": {
+      "type": "object",
+      "required": ["at", "lit", "kindled", "look"],
+      "patternProperties": { "^x-": {} },
+      "additionalProperties": false,
+      "properties": {
+        "at": { "description": "Its brazier, the map's own metres (as an NPC's go)", "$ref": "#/$defs/point" },
+        "lit": { "description": "Set once its flame burns (the placements' presence)", "$ref": "#/$defs/flag" },
+        "kindled": { "description": "Set once the kindling is over (the scene's seen): the credits roll after it", "$ref": "#/$defs/flag" },
+        "look": {
+          "description": "The game's objects it is made of, by name",
+          "type": "object",
+          "required": ["cold", "lit", "grass", "stone"],
+          "patternProperties": { "^x-": {} },
+          "additionalProperties": false,
+          "properties": {
+            "cold": { "description": "Its brazier cold (an actor)", "$ref": "#/$defs/gameName" },
+            "lit": { "description": "Its brazier burning (an actor)", "$ref": "#/$defs/gameName" },
+            "grass": { "description": "The grass round it (an actor)", "$ref": "#/$defs/gameName" },
+            "stone": { "description": "Its stone (a texture)", "$ref": "#/$defs/gameName" }
+          }
+        }
+      }
+    },
+    "lore": {
+      "description": "Its story, as a title screen tells it",
+      "type": "object",
+      "required": ["title", "text"],
+      "patternProperties": { "^x-": {} },
+      "additionalProperties": false,
+      "properties": { "title": { "$ref": "#/$defs/localized" }, "text": { "$ref": "#/$defs/localized" } }
+    },
+    "credits": {
+      "type": "object",
+      "required": ["seen", "pages"],
+      "patternProperties": { "^x-": {} },
+      "additionalProperties": false,
+      "properties": {
+        "after": { "description": "Seconds after the kindling they start", "type": "number", "minimum": 0, "maximum": 30 },
+        "page": { "description": "Each page's seconds", "type": "number", "minimum": 1, "maximum": 20 },
+        "seen": { "description": "Set once they have rolled to their end: they roll once", "$ref": "#/$defs/flag" },
+        "pages": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 20,
+          "items": {
+            "type": "object",
+            "required": ["title", "lines"],
+            "patternProperties": { "^x-": {} },
+            "additionalProperties": false,
+            "properties": {
+              "title": { "$ref": "#/$defs/localized" },
+              "lines": { "type": "array", "minItems": 1, "maxItems": 12, "items": { "$ref": "#/$defs/localized" } }
+            }
+          }
+        }
+      }
+    }
+  }
+}
