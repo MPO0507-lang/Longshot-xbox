@@ -1017,4 +1017,70 @@ mod tests {
         let _ = effects_step(&mut state());
         assert_eq!(frame(false), [5], "the second, after its own Decide");
     }
+
+    /// Each call to a stood-in game function: (function, its arguments).
+    type Calls = Rc<RefCell<Vec<(u64, Vec<u64>)>>>;
+
+    /// The game functions a click calls, stood in for.
+    fn click_calls() -> Calls {
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        for f in [BUTTON_DECIDE, UI_SOUND, CONTROL_SELECT, CONTROL_UNSELECT] {
+            let calls = Rc::clone(&calls);
+            host_sys::fake::add_function(f.0, move |a| {
+                calls.borrow_mut().push((f.0, a.to_vec()));
+                host_sys::call::CallResult::default()
+            });
+        }
+        calls
+    }
+
+    /// The `menu.update` site run for `screen`, as the game's menu screens' update enters it.
+    fn menu_update(screen: u64) {
+        let mut regs = guest::Ctx::zeroed();
+        regs.x[crate::layout::menus::UPDATE_SCREEN_REG] = screen;
+        assert_eq!(crate::engine::run_site("menu.update", &mut regs), 0);
+    }
+
+    #[test]
+    fn the_menu_update_site_clicks_with_the_game_s_functions() {
+        let _one = two_on_a_page();
+        let calls = click_calls();
+        a_button_to_press();
+        // (the button's owner and control, and the System page's Options button with its control)
+        ptr(0x80_4000 + BUTTON_OWNER, 0xb0_0000);
+        ptr(0x80_4000 + BUTTON_CONTROL, 0xb1_0000);
+        for at in [0xa0_0000u64, 0xa1_0000] {
+            host_sys::fake::map(at, 0x100);
+        }
+        ptr(0xa0_0000 + SOUND_BUTTON, 0xa1_0000);
+        ptr(0xa1_0000 + BUTTON_CONTROL, 0xa2_0000);
+        state().page.system = 0xa0_0000;
+        assert!(host_sys::fake::press_menu_button());
+        menu_update(8);
+        assert!(calls.borrow().is_empty(), "another menu screen's update makes nothing");
+        menu_update(7);
+        assert_eq!(
+            *calls.borrow(),
+            [(BUTTON_DECIDE.0, vec![0x80_4000]), (UI_SOUND.0, vec![0xb0_0000, 0xa2_0000, 0x90_0000 + SOUND_AT])],
+            "Decide on the button, the sound under Options' control"
+        );
+        assert!(frame(false).is_empty(), "held");
+        decide_ends();
+        menu_update(7);
+        assert_eq!(calls.borrow()[2..], [(CONTROL_SELECT.0, vec![0xb1_0000])], "its selected look again");
+        assert_eq!(frame(false), [5]);
+    }
+
+    #[test]
+    fn a_click_whose_decide_does_not_start_gives_its_press_at_once() {
+        let _one = two_on_a_page();
+        let calls = click_calls();
+        a_button_to_press();
+        // (no owner: the click cannot be made)
+        ptr(0x80_4000 + BUTTON_CONTROL, 0xb1_0000);
+        assert!(host_sys::fake::press_menu_button());
+        menu_update(7);
+        assert!(calls.borrow().is_empty());
+        assert_eq!(frame(false), [5], "nothing plays, so nothing is waited for");
+    }
 }
