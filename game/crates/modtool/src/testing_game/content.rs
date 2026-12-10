@@ -105,6 +105,7 @@ fn report(c: &Content, id: &ModId, root: &Path, actors: Option<&[String]>) -> J 
         pouch_actor_info: Some(ROMFS.pouch_actor_info),
         game_data_list: Some(ROMFS.flags),
         pouch_table: Some(POUCH_TABLE),
+        event_setting: None,
         files: Some(&FakeFiles),
     };
     let (outputs, error) = match c.outputs(&game) {
