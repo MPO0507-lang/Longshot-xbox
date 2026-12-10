@@ -3589,4 +3589,57 @@ export default {
         `${label}: reset selects 8 (67%, index 4), not 4 (33%)`);
     }
   },
+
+  "Dynamic res. min. filters unsupported stops per upscaler while preserving saved floor": async (game: Game, assert: Assert) => {
+    const dlssDecl = {
+      page: "graphics", kind: "choice", key: "dlss", label: "Upscaler", opens: "",
+      lo: 0, hi: 7, step: 1, default: 0,
+      choices: ["Game's own", "NVIDIA DLSS", "AMD FSR 3.1", "AMD FSR 4",
+        "Intel XeSS", "Snapdragon GSR 2", "MAKO Scaler", "Off (no upscaling)"],
+      notPickable: [],
+    } as any;
+    const drsMinDecl = {
+      page: "graphics", kind: "choice", key: "drs_min_scale", label: "Dynamic res. min.", opens: "",
+      lo: 0, hi: 5, step: 1, default: 2,
+      choices: ["33%", "42%", "50% (default)", "58%", "67%", "75%"],
+      notPickable: [],
+    } as any;
+
+    await started(game, [dlssDecl, drsMinDecl]);
+    await showTabOf(game, "graphics");
+
+    // FSR 4: all 6 stops pickable; saved 42% (opt 1) highlights index 1.
+    game.menu.setRow("dlss", { value: UPSCALER.FSR4 });
+    game.menu.setRow("drs_min_scale", { value: 1 });
+    await reread(game);
+    assert.deepEqual(input(game, "drs_min_scale").props.options,
+      ["33%", "42%", "50% (default)", "58%", "67%", "75%"], "FSR 4 offers all 6 stops");
+    assert.equal(input(game, "drs_min_scale").value, 1, "FSR 4 highlights saved 42% (index 1)");
+
+    // Switch to DLSS: omits 42%, highlights effective 50% (index 1) without mutating saved value.
+    const askedBeforeSwitch = (game.menu.asked as string[]).length;
+    game.menu.setRow("dlss", { value: UPSCALER.DLSS });
+    await reread(game);
+    const dlssDrs = input(game, "drs_min_scale");
+    assert.deepEqual(dlssDrs.props.options,
+      ["33%", "50% (default)", "58%", "67%", "75%"], "DLSS excludes unsupported 42%");
+    assert.equal(dlssDrs.value, 1, "DLSS highlights effective 50% (index 1) for saved 42%");
+    assert.deepEqual((game.menu.asked as string[]).slice(askedBeforeSwitch), [],
+      "switching to DLSS does not overwrite saved 42%");
+
+    // Switch to Game's own: omits 33% and 42%, highlights effective 50% (index 0) without mutating saved value.
+    game.menu.setRow("dlss", { value: UPSCALER.GAME });
+    await reread(game);
+    const gameDrs = input(game, "drs_min_scale");
+    assert.deepEqual(gameDrs.props.options,
+      ["50% (default)", "58%", "67%", "75%"], "Game's own excludes unsupported 33% and 42%");
+    assert.equal(gameDrs.value, 0, "Game's own highlights effective 50% (index 0) for saved 42%");
+    assert.deepEqual((game.menu.asked as string[]).slice(askedBeforeSwitch), [],
+      "switching to Game's own does not overwrite saved 42%");
+
+    // Switch back to FSR 4: saved 42% returns automatically.
+    game.menu.setRow("dlss", { value: UPSCALER.FSR4 });
+    await reread(game);
+    assert.equal(input(game, "drs_min_scale").value, 1, "saved 42% returns on FSR 4");
+  },
 };

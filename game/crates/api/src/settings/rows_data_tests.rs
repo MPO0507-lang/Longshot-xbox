@@ -739,3 +739,43 @@ fn drs_min_rounds_height_up_and_resolution_options_are_ascending() {
         }
     );
 }
+
+/// Dynamic res. min.'s `hintWhen`: reports the active clamp with the unified template when the saved floor is
+/// unsupported by the active upscaler, and stays clear when supported.
+#[test]
+fn drs_min_clamped_hint_explains_saved_to_effective_floor() {
+    const HINT: &str =
+        "Saved %d%% -> %d%% on %s. Your saved %d%% returns when you switch back to an upscaler that supports it.";
+    let d = declared();
+    let mut a = At::new();
+
+    // DLSS skips 42% (option 1 -> effective 50%); 33% (option 0) and 50..75% are supported.
+    a.settings.insert("dlss", 1);
+    assert_eq!(a.hint(&d, "drs_min_scale", 0), None, "DLSS supports 33%");
+    assert_eq!(
+        a.hint(&d, "drs_min_scale", 1),
+        Some(with(HINT, vec![json!(42), json!(50), t("NVIDIA DLSS"), json!(42)])),
+        "DLSS clamps saved 42% to 50%"
+    );
+    assert_eq!(a.hint(&d, "drs_min_scale", 2), None, "DLSS supports 50%");
+
+    // Game's own starts at 50%: 33% (option 0) and 42% (option 1) both clamp to 50%.
+    a.settings.insert("dlss", 0);
+    assert_eq!(
+        a.hint(&d, "drs_min_scale", 0),
+        Some(with(HINT, vec![json!(33), json!(50), t("Game's own"), json!(33)])),
+        "Game's own clamps saved 33% to 50%"
+    );
+    assert_eq!(
+        a.hint(&d, "drs_min_scale", 1),
+        Some(with(HINT, vec![json!(42), json!(50), t("Game's own"), json!(42)])),
+        "Game's own clamps saved 42% to 50%"
+    );
+    assert_eq!(a.hint(&d, "drs_min_scale", 2), None, "Game's own supports 50%");
+
+    // FSR 4 supports all 6 stops (33%..75%).
+    a.settings.insert("dlss", 3);
+    for opt in 0..=5 {
+        assert_eq!(a.hint(&d, "drs_min_scale", opt), None, "FSR 4 supports option {opt}");
+    }
+}
