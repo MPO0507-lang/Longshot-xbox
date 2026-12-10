@@ -319,7 +319,6 @@ struct State {
     VkFormat present_format = VK_FORMAT_UNDEFINED;
     bool sized = false;                  ///< the images but `made` exist, at the sizes above
     uint32_t ready = 0;                  ///< how many of `made` exist (as many as a set has asked for: ensure_made)
-    uint32_t made_most = kMaxMade;       ///< how many could be made at this size: one past it was refused (ensure_made)
     uint32_t general = 0;                ///< made[0..general) are in GENERAL; those after, made since, are not yet
     bool of_half_res = false;            ///< optical flow runs on luma mips 1..6 (uw/2 x uh/2) instead of 0..6
     uint32_t of_width = 0, of_height = 0; ///< luma dimensions the optical flow search runs at (uw/2 x uh/2 or uw x uh)
@@ -737,27 +736,12 @@ uint32_t frames_wanted() {
 bool ensure_made(uint32_t n) {
     n = std::min(n, kMaxMade);
     if (n <= g.ready) return true;
-    // (more than could be made at this size: none of this set, and no allocation tried again. The caller takes a set only
-    // whole (vk_framegen.cpp fsr3fi_frames): a shorter one was made and thrown away each present, the refused allocation
-    // tried again each time. The renderer's own interpolation makes this set; one of as many as there are, FSR 3.1)
-    if (n > g.made_most) return false;
     for (uint32_t i = g.ready; i < n; i++) {
         if (!make_image(g.made[i], g.present_format, g.width, g.height)) {
-            if (i > 0) {
-                logf("vk: fsr3fi: made frame %u of %u could not be made: FSR 3.1 makes sets of up to %u frames at %ux%u", i + 1,
-                     n, i, g.width, g.height);
-                g.ready = g.made_most = i;
-                return false;
-            }
-            // (not even one: the end of it, as prepare's other allocations, its images let go)
-            logf("vk: fsr3fi: made frame 1 of %u could not be made: FSR 3.1 frame generation is off for the run", n);
-            g.failed = true;
-            for (Image* t : all_images()) drop_image(*t);
-            g.sized = false;
-            g.ready = g.general = 0;
-            g.in_general = g.render_in_general = false;
-            g.width = g.height = g.render_width = g.render_height = 0;
-            return false;
+            // (not the end of it: the frames there are kept, and the set asks for as many as there are)
+            logf("vk: fsr3fi: made frame %u of %u could not be made: %u made a frame", i + 1, n, i);
+            g.ready = i;
+            return i > 0;
         }
         g.ready = i + 1;
     }
@@ -895,7 +879,6 @@ bool prepare(uint32_t width, uint32_t height, uint32_t render_width, uint32_t re
     // (the made frames of the size before: made again at this one, as many as asked, by ensure_made below)
     for (Image& t : g.made) drop_image(t);
     g.ready = g.general = 0;
-    g.made_most = kMaxMade;   // (a new size: as many as asked tried again)
     if (!made) {
         g.failed = true;
         for (Image* t : all_images()) drop_image(*t);
@@ -1366,7 +1349,6 @@ void release() {
         for (Image& t : g.made) n += t.image != VK_NULL_HANDLE, drop_image(t);
         g.ready = 0;
         g.general = 0;
-        g.made_most = kMaxMade;
         g.sized = false;
         g.in_general = g.render_in_general = false;
         g.width = g.height = g.render_width = g.render_height = 0;
