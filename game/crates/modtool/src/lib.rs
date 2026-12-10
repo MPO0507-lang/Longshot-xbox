@@ -248,17 +248,24 @@ pub(crate) mod testing;
 
 #[cfg(test)]
 mod usage_tests {
-    /// Every command `run` dispatches by name (each arm's first name, help aside) is in `mod help` (USAGE).
+    /// Every command `run` dispatches by name (each arm's first name, help aside) has its line in `mod help` (USAGE).
     #[test]
     fn mod_help_lists_every_command() {
         let src = include_str!("lib.rs");
         let body = &src[src.find("pub fn run(").unwrap()..];
-        let words: Vec<&str> = super::USAGE.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-')).collect();
+        // (a command's own line starts with its name, or names it after a `|` among others: `enable <id> | disable <id>`)
+        let listed = |n: &str| {
+            super::USAGE
+                .replace("{RUNNING}", "\n")
+                .lines()
+                .map(str::trim_start)
+                .any(|l| l.split(" | ").any(|part| part.split_whitespace().next() == Some(n)))
+        };
         let missing: Vec<&str> = body
             .lines()
             .filter_map(|l| l.trim_start().strip_prefix('"')?.split_once('"').filter(|(_, r)| r.contains("=>")))
             .map(|(n, _)| n)
-            .filter(|n| *n != "help" && !words.contains(n))
+            .filter(|n| *n != "help" && !listed(n))
             .collect();
         assert!(missing.is_empty(), "not in mod help: {missing:?}");
     }

@@ -1338,7 +1338,15 @@ fn progress_passes_its_tests() {
 fn the_progress_window_open_as_its_catalogue_fails_says_why() {
     let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../mods/progress");
     let s = Scratch::new("progress-broken");
-    for f in ["mod.toml", "strings/fr.json", "src/entry.ts", "src/main.tsx", "src/shared.ts", "src/view.ts", "src/companions.tsx"] {
+    for f in [
+        "mod.toml",
+        "strings/fr.json",
+        "src/entry.ts",
+        "src/main.tsx",
+        "src/shared.ts",
+        "src/view.ts",
+        "src/companions.tsx",
+    ] {
         s.write(f, std::fs::read(src.join(f)).unwrap());
     }
     let tsv = std::fs::read_to_string(src.join("data/catalogue.tsv")).unwrap();

@@ -639,6 +639,24 @@ export default {
     assert.equal(changes(game), was + 2, "a change that moves no count: " + said(game, READER).join(" | "));
   },
 
+  "a save loaded tells the counts again, the same as the last one's told": async (game, assert) => {
+    game.enterMap("GerudoValley");
+    game.setFlag(CLIFF_CHEST, 0, { kind: "bool" });
+    readers(game, "reader");
+    game.setSetting("progress_corner", 2);
+    await catalogueRead(game);
+    await game.frames(120);
+    const was = changes(game);
+    assert.ok(was > 0, said(game, READER).join(" | "));
+    game.toTitle();
+    await game.frames(60);
+    game.setState({ mode: "loading" });
+    await game.frames(1);   // (the load seen, game.mapLoaded comes as it ends)
+    game.enterMap("GerudoValley");
+    await game.frames(240);
+    assert.ok(changes(game) > was, "told again after the load: " + said(game, READER).join(" | "));
+  },
+
   "a mod without state.read is refused the counts": async (game, assert) => {
     game.enterMap("GerudoValley");
     const ask = readers(game, "noperm");

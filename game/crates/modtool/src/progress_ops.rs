@@ -170,10 +170,16 @@ fn write_marked(path: &Path, d: &[u8]) -> std::io::Result<()> {
 
 /// `dir`'s entries flushed to the disk, so a rename into it (a backup's name, the save's) outlives a power cut: on
 /// Linux and macOS a file's flush does not carry its name. Windows' NTFS logs a rename itself, and std has no handle
-/// to flush a folder through there: nothing to do.
+/// to flush a folder through there: nothing to do; nor on a file system that takes no flush of a folder (EINVAL: the
+/// rename stands, a mark is not failed for it).
 fn dir_synced(dir: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
-    fs::File::open(dir)?.sync_all()?;
+    match fs::File::open(dir)?.sync_all() {
+        Err(e) if !matches!(e.kind(), std::io::ErrorKind::InvalidInput | std::io::ErrorKind::Unsupported) => {
+            return Err(e);
+        }
+        _ => {}
+    }
     #[cfg(not(unix))]
     let _ = dir;
     Ok(())

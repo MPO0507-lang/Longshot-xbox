@@ -540,7 +540,6 @@ fn scripts_subs(scripts: &dyn ScriptHost, ev: EventId) -> Vec<(ModId, Option<Val
 }
 
 impl Services {
-
     /// `game.state()`'s value now (a native mod's through [`super::ModApi::game_state`]).
     #[must_use]
     pub fn game_state_now(&self) -> GameState {

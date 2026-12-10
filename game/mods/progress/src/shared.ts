@@ -132,6 +132,7 @@ function readSpread(c: Catalogue): void {
 export function readValues(c: Catalogue, start = true): Values | null {
   if (state().mode === "title") {
     values = null;
+    told = "";   // (the next save's counts told, the same as the last one's or not: a reader may have cleared its own)
     return null;
   }
   if (!values || (start && now() - valuesAt > STALE_MS)) {
@@ -261,6 +262,7 @@ void loaded.then((c) => {
     failedMap = "";
     retryMs = 0;
     values = null;   // (another save's maybe: the next read is a whole one, at once, and the one under way ends)
+    told = "";   // (and its counts told again, the same as the last save's or not: a reader may have cleared its own)
     readNo++;
     readingAt = null;
   });

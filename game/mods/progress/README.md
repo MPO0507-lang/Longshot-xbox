@@ -5,7 +5,7 @@ areas on the left (Link's first), each with its bar and one mark (✓ when done,
 the right, kind by kind, what is feasible first (◆), then what is not yet (a padlock), then what is done (✓), each line
 with the one thing to know about it; the line chosen in full below. The header has the totals (Gold Skulltulas and
 Pieces of Heart among them), Show (feasible now, what is left so far, or all) and the kinds of reward shown, both kept
-between openings. Its key (F2, or Plus and B on a controller; the player's own: the key on the Gameplay tab, the chord in the Mods tab) opens and closes it;
+between openings. Its key (F2, or both stick presses on a controller; the player's own: the key on the Gameplay tab, the chord in the Mods tab) opens and closes it;
 Esc, B or its close box closes it. Show and the rewards row are controls of the header (the mouse, or the controller's
 focus): a focused window gets no other action than the one that closes it, so they have no key of their own.
 
@@ -13,7 +13,7 @@ focus): a focused window gets no other action than the one that closes it, so th
   modtool ops the launcher calls). Words written by hand in French and English, the game's own flag and enum value
   names, and placement ids; no game file.
 - `src/view.ts`: the rules (pure): the catalogue read (a part at a time), the lines' state from the game's values, the
-  atlas's areas and groups, each line's value cell. `src/main.tsx`: the window. The catalogue is read at most 2 ms a
+  atlas's areas and groups, each line's value cell. `src/main.tsx`: the window. The catalogue is read at most 1 ms a
   frame as the mod starts. The game's values are read (`flags.getMany`, `flags.placements`) when the window or a
   companion asks: open, the window every 0.25 s; in play, the corner panel and the marks every second. A read is
   spread over some 7 frames (64 flags a frame, then the placements), whole at once only after a load or when the
