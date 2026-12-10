@@ -5,6 +5,8 @@
 import files from "../data/files.ts";
 
 import { At, type Json, assetFiles, dataDir, parsed } from "../data/read.ts";
+import { wants } from "../data/siblings.ts";
+import { campaignMap } from "../maps/names.ts";
 import { gameId } from "../items/catalog.ts";
 import type { Item } from "../items/item.ts";
 import { type Encounter, readEncounterFile } from "./encounter.ts";
@@ -132,6 +134,13 @@ function* battlesRead(read: (file: string) => string, items?: readonly Item[]): 
     const twin = encIds.get(enc.id);
     if (twin) new At(file).field("id").fail(`the id "${enc.id}" is ${twin}'s too`);
     encIds.set(enc.id, file);
+    // (what an encounter asks of a sibling mod: an arena in one of the campaign's maps is the maps mod's to make, a
+    // prize that is a tier of the campaign's the items mod's. Refused by name when that mod is not in the game; an
+    // arena in a map of the game's and a prize of the game's own need no mod)
+    if (campaignMap(enc.arena.map)) wants(new At(file).field("arena").field("map"), MODS.maps, `an arena in the campaign map "${enc.arena.map}" (one in a map of the game's own, KakarikoVillage, needs no maps mod)`);
+    enc.gives.forEach((g, i) => {
+      if (g.item && /^[a-z]/.test(g.item)) wants(new At(file).field("gives").index(i).field("item"), MODS.items, `the tier "${g.item}" (a prize of the game's own, Item_Heart, or rupees, needs no items mod)`);
+    });
     if (items) checkPrizes(enc, items, new At(file));
     enc.waves.forEach((w, i) =>
       w.foes.forEach((f, k) => {
