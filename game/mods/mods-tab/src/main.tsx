@@ -23,11 +23,12 @@ import { BuiltinTheme, Button, Checkbox, Choice, Column, Fact, Field, Keybind, L
  Slider, SubPage, TextInput } from "longshot/ui/kit";
 import * as host from "longshot/mods-host";
 import type { ModsHostArg, ModsHostMod, ModsHostPermission, ModsHostSetting, ModsHostTab } from "longshot/mods-host";
+import dev from "longshot/dev";
 import game, { update } from "longshot/game";
 import log from "longshot/log";
 import { event } from "longshot/mods";
 import { lang as langNow, t } from "longshot/i18n";
-import { LIST, about, failedLine, failedMods, join, listStatus, modHelp, modName, nameOf, placeLabel, restartLine,
+import { LIST, about, failedLine, join, listStatus, modHelp, modName, nameOf, placeLabel, restartLine,
   riskMark, rowIdOf, safeLine, statusText, up } from "./view.ts";
 import type { Page } from "./view.ts";
 
@@ -669,23 +670,26 @@ function ModsTab() {
   );
 }
 
-// A mod of the player's that did not load or start would just seem to do nothing: said once a start, in one notice, as
-// play first begins (not on the title screen, which Skip title screen leaves at once), when every mod has had its start.
-// The reason is on the mod's page here.
-const atPlay = update.on(() => {
-  if (game.state().mode !== "play")
-    return;
-  const tab = host.tab();
-  // (no list yet, or a mod still to start: a later frame)
-  if (!tab.mods.length || tab.mods.some((r) => !r.system && r.enabled && r.page?.status === "starting"))
-    return;
-  atPlay.off();
-  const n = failedMods(tab);
-  if (n > 0) {
-    log.info(`told the player that ${n} of their mods did not load`);
-    notify(failedLine(n), { seconds: 10 });
-  }
-});
+// A mod of the player's that did not load or start would just seem to do nothing: said once a session, in one notice,
+// as play first begins (not on the title screen, which Skip title screen leaves at once). The loader counts them once
+// every mod has had its start (not tab(), which writes every mod's page: too large with many); the reason is on the
+// mod's page here. Kept through a hot reload of this mod's sources, so it is not said again.
+const start = dev.keep("startNotice", () => ({ said: false }));
+if (!start.said) {
+  const atPlay = update.on(() => {
+    if (game.state().mode !== "play")
+      return;
+    const n = host.startupFailed();
+    if (n === null)   // (a mod still to start: a later frame)
+      return;
+    atPlay.off();
+    start.said = true;
+    if (n > 0) {
+      log.info(`told the player that ${n} of their mods did not load`);
+      notify(failedLine(n), { seconds: 10 });
+    }
+  });
+}
 
 // (the menu's search chose something of the tab's: its page, the control asking for the focus; only system/menu can
 // emit this)

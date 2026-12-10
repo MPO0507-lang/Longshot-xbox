@@ -550,6 +550,8 @@ pub struct Loader {
     /// A rebuild of the layers under way off the game's thread, and the edited folders that wait for it.
     rebuilding: Option<hot::Running>,
     edits_waiting: Vec<PathBuf>,
+    /// How the start went for the player's mods ([`TabSnapshot::startup_failed`]): taken once.
+    startup_failed: Option<u32>,
     /// The resource size table the start served (`None` inside: the game's own), what a rebuild holds files to.
     start_sizes: Option<Option<Vec<u8>>>,
     /// A tool's reading of the start, without the game ([`Loader::offline`]): the API features are not checked.
@@ -1204,6 +1206,7 @@ impl Loader {
             layers_host: None,
             rebuilding: None,
             edits_waiting: Vec::new(),
+            startup_failed: None,
             start_sizes: None,
             offline: false,
             skipped: Vec::new(),
@@ -3225,6 +3228,11 @@ impl Loader {
             self.want_start = self.start_pending(main, services, scripts);
             self.tab_dirty = true;
         }
+        // (every mod of the start has had its start: how it went, kept before any later switch changes a row)
+        if self.startup_failed.is_none() && !self.rows.iter().any(|r| r.state == State::Pending && !r.gone) {
+            self.startup_failed = Some(self.count_startup_failures());
+            self.tab_dirty = true;
+        }
         game_sites::cost_step!("loader.natives", self.native_frames(main, services));
         // (dev.reloading, order 18, and the reloads, before stopping, 19: stopped here, started next frame)
         game_sites::cost_step!("loader.watch", self.watch_frame(main, services, scripts));
@@ -3268,6 +3276,22 @@ impl Loader {
         if self.tab_dirty || self.tab.wants_refresh() {
             game_sites::cost_step!("loader.publish", self.publish(services));
         }
+    }
+
+    /// The player's mods with a manifest that are on and did not load or start, by the rows as they are now. Not one
+    /// the player has something to answer first (permissions, its code's warning, a build), nor Longshot's own.
+    fn count_startup_failures(&self) -> u32 {
+        let failed = |i: &usize| {
+            let r = &self.rows[*i];
+            !r.system
+                && r.enabled
+                && !r.asks
+                && !r.waits_build
+                && r.exefs.as_ref().is_none_or(|e| e.waiting == 0)
+                && matches!(r.state, State::Broken | State::NotLoaded | State::Held | State::Cannot | State::Failed)
+                && self.found_of(*i).is_some()
+        };
+        u32::try_from((0..self.rows.len()).filter(failed).count()).unwrap_or(u32::MAX)
     }
 
     /// The next mod that waits to start, started: one a frame, in load order (its dependencies run before its entry
@@ -4318,6 +4342,7 @@ impl Loader {
             unsaved: self.unsaved,
             restart_later: self.restart_note.due(),
             safe_start: self.cfg.safe_start,
+            startup_failed: self.startup_failed,
         });
         self.tab_dirty = false;
     }
