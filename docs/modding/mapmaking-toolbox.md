@@ -43,18 +43,19 @@ your-story/
 
 ```json
 {
-  "format": "finale/2",
+  "format": "finale/3",
   "id": "ending",
-  "when": "FerryTaken",
+  "when": ":FerryTaken",
   "credits": {
-    "seen": "CreditsSeen",
+    "seen": ":CreditsSeen",
     "pages": [{ "title": "Your Story", "lines": [{ "en": "Thank you for playing" }] }]
   }
 }
 ```
 
-(`finale/ending/finale.json`: the credits roll once the campaign flag `FerryTaken` is set, whoever sets it: a talk, a
-quest's step, a scene. A finale needs `system/campaign-finale` among the dependencies.)
+(`finale/ending/finale.json`: the credits roll once the campaign flag `:FerryTaken` is set, whoever sets it: a talk, a
+quest's step, a scene. A name with no `:` is one of the game's own flags, only read. A finale needs
+`system/campaign-finale` among the dependencies.)
 
 Each toolbox mod is **anchored** at the played campaign's `data/` folder (`anchor = "data"` in its manifest): it reads
 whichever campaign names it, ships no campaign's data, and with no campaign played it reads nothing and does nothing.
@@ -84,7 +85,7 @@ once its optional settings file gives one (`data/campaign/campaign.json`:
 | `scenes` | Shots played when a flag rises in a map: the camera, a character acting, art and sound, skippable | `scenes/<id>/scene.json` | cinematics (required), flags, items, maps, npcs | it needs cinematics (a scene is a cinematic played) and nothing else: scenes play in the game's own maps. Without flags, no scene plays; without npcs, a shot's NPC plays nothing; a scene in a campaign map without maps is refused by name |
 | `cinematics` | The cinematic format and its player, exported from Blender | a cinematic file a scene or a finale names | none | it reaches none: it runs alone |
 | `start` | Where and when a new game begins, and what of the game's opening is skipped | `start/start.json` | flags, maps | it hands the game the opening's skips. Without flags, the beginning plays again at each load; without maps, the game's own start is used and a start that names an arrival is refused by name |
-| `finale` | The credits that roll once a flag the campaign names is set | `finale/<id>/finale.json` | flags | the credits are read, checked and rolled from the debug page. Without flags, they never roll by themselves and nothing is kept |
+| `finale` | The credits that roll once a flag the campaign names is set (its own, or one of the game's) | `finale/<id>/finale.json` | flags | the credits are read, checked and rolled from the debug page. Without flags, they never roll by themselves and nothing is kept |
 | `core` | The systems' data checked against each other at the start; the debug page of the campaign's flags | none | every system, each optional | it reads and checks only the systems that are in the game, and its debug page lists only their flags |
 
 **When one of flags, hud, cinematics or quest-log is the one missing**: with no `flags` mod every other mod runs and
