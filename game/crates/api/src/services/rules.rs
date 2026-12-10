@@ -776,4 +776,191 @@ mod tests {
         assert!(life_amounts(&mut g, Some(1001.0), None, None, None, 0).is_err());
         assert!(life_amounts(&mut g, None, None, Some(0), None, 1).is_err(), "an actor's life is at least 1");
     }
+
+    // ---- several mods' rewards and prices ----
+
+    use std::sync::Arc;
+
+    use crate::bindings::{PriceWhere, RewardGive, RewardWhere};
+    use crate::call::{CallHost, HeapCharge, HeapCounter, Promise, Settlements};
+    use crate::disk::MemDisk;
+    use crate::error::ErrorClass;
+    use crate::manifest::{Reader, parse};
+    use crate::perms::Grants;
+    use crate::value::{CallbackId, Value};
+
+    struct Host(Arc<Settlements>);
+
+    impl CallHost for Host {
+        fn promise(&mut self) -> Promise {
+            self.0.promise(1)
+        }
+        fn call_now(&mut self, _cb: CallbackId) -> ApiResult<Value> {
+            Err(ApiError::host("none"))
+        }
+        fn keep(&mut self, _cb: CallbackId) {}
+        fn release(&mut self, _cb: CallbackId) {}
+        fn charge(&mut self, bytes: usize) -> Option<HeapCharge> {
+            HeapCharge::take(&HeapCounter::new(1 << 20), bytes)
+        }
+        fn fault(&mut self, _at: &str, _what: &str) {}
+    }
+
+    const A: &str = "a/chests";
+    const B: &str = "b/prizes";
+
+    /// Services with mods `a/chests` and `b/prizes` running, in that load order.
+    fn two_mods(main: &MainThread) -> Services {
+        let mut s = Services::for_tests(Arc::new(MemDisk::new()));
+        for id in [A, B] {
+            let json = format!(
+                "{{\"id\":\"{id}\",\"name\":\"X\",\"version\":\"1.0.0\",\"permissions\":[\"state.write\"],\"multiplayer\":\"all\"}}"
+            );
+            let m = Arc::new(parse(json.as_bytes(), Reader::Player).unwrap());
+            s.mod_starting(main, &ModId::new(id), &m, &Grants::from_names(["state.write"]), false);
+        }
+        s
+    }
+
+    fn drop_rule(location: &str, item: &str) -> RewardRule {
+        RewardRule {
+            r#where: Some(RewardWhere { location: Some(location.into()), ..RewardWhere::default() }),
+            give: Some(RewardGive { item: Some(item.into()), ..RewardGive::default() }),
+        }
+    }
+
+    fn gift_rule(gives: &str, map: Option<&str>, item: &str) -> RewardRule {
+        RewardRule {
+            r#where: Some(RewardWhere {
+                gives: Some(gives.into()),
+                map: map.map(Into::into),
+                ..RewardWhere::default()
+            }),
+            give: Some(RewardGive { item: Some(item.into()), ..RewardGive::default() }),
+        }
+    }
+
+    fn price_rule(item: Option<&str>, map: Option<&str>, price: i64) -> PriceRule {
+        PriceRule {
+            r#where: Some(PriceWhere { item: item.map(Into::into), map: map.map(Into::into), ..PriceWhere::default() }),
+            price: Some(price),
+        }
+    }
+
+    fn reward(s: &Services, main: &MainThread, id: &str, rule: &RewardRule) -> ApiResult<Handle> {
+        let (id, mut h) = (ModId::new(id), Host(Arc::default()));
+        RulesRewardsApi::add(s, &mut CallCx::on_main(main, &id, &mut h), rule)
+    }
+
+    fn price(s: &Services, main: &MainThread, id: &str, rule: &PriceRule) -> ApiResult<Handle> {
+        let (id, mut h) = (ModId::new(id), Host(Arc::default()));
+        RulesPricesApi::add(s, &mut CallCx::on_main(main, &id, &mut h), rule)
+    }
+
+    /// The drops' table the game would be given now: (place, item).
+    fn drops(s: &Services) -> Vec<(u64, String)> {
+        let all: Vec<Reward> = s
+            .rules_of(Kind::Reward)
+            .iter()
+            .filter_map(|x| if let Rule::Reward(d) = x { Some(*d) } else { None })
+            .collect();
+        let t = game_core::rewards::RewardTable::new(&all);
+        t.map(|t| t.rewards().iter().map(|r| (r.id, r.item.as_str().to_owned())).collect()).unwrap_or_default()
+    }
+
+    fn gifts(s: &Services) -> Vec<String> {
+        s.rules_of(Kind::Reward)
+            .iter()
+            .filter_map(|x| if let Rule::Gift(g) = x { Some(g.item.as_str().to_owned()) } else { None })
+            .collect()
+    }
+
+    fn prices(s: &Services) -> Vec<u32> {
+        s.rules_of(Kind::Price)
+            .iter()
+            .filter_map(|x| if let Rule::Price { price, .. } = x { Some(price.price) } else { None })
+            .collect()
+    }
+
+    #[test]
+    fn two_mods_rewarding_different_places_both_apply() {
+        let main = MainThread::for_tests();
+        let s = two_mods(&main);
+        reward(&s, &main, A, &drop_rule("KokiriForest/00000000000000a1", "Item_Bomb")).unwrap();
+        // (a second mod's chest, and a minigame's prize: other places)
+        reward(&s, &main, B, &drop_rule("KokiriForest/00000000000000b2", "Item_Arrow"))
+            .expect("another mod's reward at another place");
+        reward(&s, &main, B, &gift_rule("Item_Rupee_Purple", Some("MarketTown"), "Obj_Heart_Piece"))
+            .expect("another mod's prize");
+        assert_eq!(drops(&s), [(0xa1, "Item_Bomb".to_owned()), (0xb2, "Item_Arrow".to_owned())]);
+        assert_eq!(gifts(&s), ["Obj_Heart_Piece"]);
+        // (prices too: one shop's item each)
+        price(&s, &main, A, &price_rule(Some("Item_Shield_Deku"), None, 1)).unwrap();
+        price(&s, &main, B, &price_rule(Some("Item_Bomb"), Some("KokiriForest"), 2)).expect("another mod's price");
+        assert_eq!(prices(&s), [1, 2]);
+    }
+
+    #[test]
+    fn two_mods_rewarding_one_place_the_second_is_refused_naming_both() {
+        let main = MainThread::for_tests();
+        let mut s = two_mods(&main);
+        reward(&s, &main, A, &drop_rule("KokiriForest/00000000000000a1", "Item_Bomb")).unwrap();
+        // (the id alone names the same place)
+        let e = reward(&s, &main, B, &drop_rule("00000000000000a1", "Item_Arrow")).expect_err("one place, two mods");
+        assert_eq!(e.class, ErrorClass::Claim);
+        assert!(e.message.contains(A) && e.message.contains(B) && e.message.contains("00000000000000a1"), "{e}");
+        assert_eq!(e.fields, [Some("items.rewards".to_owned()), Some(A.to_owned())]);
+        assert_eq!(drops(&s), [(0xa1, "Item_Bomb".to_owned())], "the first mod's reward kept");
+
+        reward(&s, &main, A, &gift_rule("Item_Rupee_Purple", Some("MarketTown"), "Obj_Heart_Piece")).unwrap();
+        let e = reward(&s, &main, B, &gift_rule("Item_Rupee_Purple", Some("MarketTown"), "Item_Bomb"))
+            .expect_err("one event's give, two mods");
+        assert!(e.class == ErrorClass::Claim && e.message.contains(A) && e.message.contains(B), "{e}");
+        // (the same give in any map is another place: the map's wins there)
+        reward(&s, &main, B, &gift_rule("Item_Rupee_Purple", None, "Item_Bomb")).expect("a give in any map");
+
+        price(&s, &main, A, &price_rule(Some("Item_Bomb"), Some("KokiriForest"), 1)).unwrap();
+        let e = price(&s, &main, B, &price_rule(Some("Item_Bomb"), Some("KokiriForest"), 2))
+            .expect_err("one offer, two mods");
+        assert!(e.class == ErrorClass::Claim && e.message.contains(A) && e.message.contains(B), "{e}");
+        assert_eq!(e.fields[0].as_deref(), Some("items.prices"));
+        assert_eq!(prices(&s), [1]);
+
+        // (the first mod stopped: the place is free)
+        s.mod_stopped(&main, &ModId::new(A));
+        reward(&s, &main, B, &drop_rule("00000000000000a1", "Item_Arrow")).expect("a stopped mod's place");
+        assert_eq!(drops(&s), [(0xa1, "Item_Arrow".to_owned())]);
+    }
+
+    #[test]
+    fn one_mod_alone_rewards_as_before() {
+        let main = MainThread::for_tests();
+        let s = two_mods(&main);
+        let first = reward(&s, &main, A, &drop_rule("KokiriForest/00000000000000a1", "Item_Bomb")).unwrap();
+        assert_eq!(s.claims.borrow().holder("items.rewards"), Some(A), "the first reward takes the claim");
+        let later = reward(&s, &main, A, &drop_rule("00000000000000a1", "Item_Arrow")).unwrap();
+        assert_eq!(drops(&s), [(0xa1, "Item_Arrow".to_owned())], "a later reward of the mod's for one place wins");
+        let mut h = Host(Arc::default());
+        let id = ModId::new(A);
+        let mut cx = CallCx::on_main(&main, &id, &mut h);
+        assert!(RulesApi::remove(&s, &mut cx, later).unwrap());
+        assert_eq!(drops(&s), [(0xa1, "Item_Bomb".to_owned())]);
+        assert!(RulesApi::remove(&s, &mut cx, first).unwrap());
+        assert_eq!(s.claims.borrow().holder("items.rewards"), None, "the last one removed gives the claim back");
+        assert!(drops(&s).is_empty());
+    }
+
+    #[test]
+    fn a_mod_that_declares_the_claim_rewards_alone() {
+        let main = MainThread::for_tests();
+        let s = two_mods(&main);
+        // (a randomizer: its manifest's claims hold every place for it)
+        s.claims.borrow_mut().declare(A, &["items.rewards".to_owned()]);
+        let e = reward(&s, &main, B, &drop_rule("00000000000000b2", "Item_Arrow")).expect_err("declared by another");
+        assert!(e.class == ErrorClass::Claim && e.message.contains(A), "{e}");
+        reward(&s, &main, A, &drop_rule("00000000000000a1", "Item_Bomb")).unwrap();
+        let e = reward(&s, &main, B, &gift_rule("Item_Bomb", None, "Item_Arrow")).expect_err("held by a randomizer");
+        assert!(e.class == ErrorClass::Claim && e.message.contains(A), "{e}");
+        assert_eq!(drops(&s), [(0xa1, "Item_Bomb".to_owned())]);
+    }
 }
