@@ -78,6 +78,30 @@ fn a_passing_and_a_failing_test_each_in_a_game_of_its_own() {
     assert_eq!(r.counts(), (2, 1, 0));
 }
 
+/// `game.state().savedPlace` is the save caption's place in play, and nothing on the title screen, where the game keeps
+/// the last save's flags (as `map` and `age`).
+#[test]
+fn the_saved_place_is_none_on_the_title_screen() {
+    let s = a_mod(
+        "saved-place",
+        "",
+        r#"import { state } from "longshot/game";
+export default {
+  "the caption's place in play, none on the title": async (game, assert) => {
+    game.enterMap("test-field");
+    game.setFlag("CaptionData.LocationName", "KokiriForest");
+    await game.frames(1);
+    assert.equal(state().savedPlace, "KokiriForest");
+    game.toTitle();
+    await game.frames(1);
+    assert.equal(state().savedPlace ?? null, null, "the flag still set: the last save's");
+  },
+};"#,
+    );
+    let r = run_dir(&s, None);
+    assert_eq!(status_of(&r, "the caption's place in play, none on the title").status, Status::Passed, "{r:#?}");
+}
+
 /// `player.state().airPeakY` is the top of Link's jump as his life component keeps it (his y while he stands), and
 /// `player.resetAirPeak()` puts his y there after the frame's `update`, in play only.
 #[test]

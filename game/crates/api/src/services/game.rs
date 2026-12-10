@@ -154,9 +154,49 @@ fn filter_names(f: &Value) -> Vec<&str> {
     }
 }
 
-/// The distinct flags the watched events' listeners name, by hash, all mods and both events together.
-fn watched_hashes(watched: &[(ModId, Option<Value>)]) -> HashSet<u32> {
-    watched.iter().filter_map(|(_, f)| f.as_ref()).flat_map(filter_names).map(flag_hash).collect()
+/// The distinct flags the watched events' listeners name, by hash, all mods and both events together: those whose mod
+/// holds `state.read`, as `game_events_step` watches them. A listener whose permission was taken back holds no room;
+/// given back, its flags are watched again as far as the game's watch goes (past it, the first are, told in the log).
+fn watched_hashes(s: &Services, watched: &[(ModId, Option<Value>)]) -> HashSet<u32> {
+    watched
+        .iter()
+        .filter(|(id, _)| s.holds(id, "state.read"))
+        .filter_map(|(_, f)| f.as_ref())
+        .flat_map(filter_names)
+        .map(flag_hash)
+        .collect()
+}
+
+/// The flags the watched events' listeners name (`subs`, flagChanged's first `n_singles`, then flagsChanged's): each
+/// name once, its hash and whether a flagChanged listener names it; the hashes for the game's watch, each once; and
+/// whether some were left out. The game watches FLAGS_MAX hashes, as `on()` counts them: another name of a hash
+/// watched already takes no more room, so every flag `on()` let in is watched.
+fn watch_list(subs: &[(ModId, Option<Value>)], n_singles: usize) -> (Vec<(String, u32, bool)>, Vec<u32>, bool) {
+    let mut names: Vec<(String, u32, bool)> = Vec::new();
+    let mut at: HashMap<&str, usize> = HashMap::new();
+    let mut hashes: Vec<u32> = Vec::new();
+    let mut seen = HashSet::new();
+    let mut full = false;
+    for (i, (_, f)) in subs.iter().enumerate() {
+        let one = i < n_singles;
+        for n in f.as_ref().map(filter_names).unwrap_or_default() {
+            if let Some(&k) = at.get(n) {
+                names[k].2 |= one;
+                continue;
+            }
+            let h = flag_hash(n);
+            if n.len() > FLAG_NAME || (!seen.contains(&h) && hashes.len() == game_core::watch::FLAGS_MAX) {
+                full = true;
+                continue;
+            }
+            if seen.insert(h) {
+                hashes.push(h);
+            }
+            at.insert(n, names.len());
+            names.push((n.to_owned(), h, one));
+        }
+    }
+    (names, hashes, full)
 }
 
 /// The `UnknownNameError` of `evaluate` and the enums' reads when the game's flag list cannot be read.
@@ -221,7 +261,7 @@ impl Services {
             Cow::Borrowed(_) => None,
             Cow::Owned(n) => Some(with_field(filter, "flag", Value::String(n.clone()))),
         };
-        let distinct = watched_hashes(watched);
+        let distinct = watched_hashes(self, watched);
         if !distinct.contains(&h) && distinct.len() >= game_core::watch::FLAGS_MAX {
             return Err(ApiError::limit(format!(
                 "longshot/game flagChanged.on(): {} flags are watched already, all mods together",
@@ -267,7 +307,7 @@ impl Services {
                 names.push(serde_json::Value::String(name.into_owned()));
             }
         }
-        let distinct = watched_hashes(watched);
+        let distinct = watched_hashes(self, watched);
         let added = hashes.iter().filter(|h| !distinct.contains(h)).count();
         if distinct.len() + added > game_core::watch::FLAGS_MAX {
             return Err(ApiError::limit(format!(
@@ -337,31 +377,13 @@ impl Services {
         let lists = subs.len() > n_singles;
         let remade = self.game_events.borrow().watch_subs != subs;
         if remade {
-            let mut names: Vec<(String, u32, bool)> = Vec::new();
-            let mut at: HashMap<&str, usize> = HashMap::new();
-            let mut full = false;
-            for (i, (_, f)) in subs.iter().enumerate() {
-                let one = i < n_singles;
-                for n in f.as_ref().map(filter_names).unwrap_or_default() {
-                    if let Some(&k) = at.get(n) {
-                        names[k].2 |= one;
-                        continue;
-                    }
-                    if names.len() == game_core::watch::FLAGS_MAX || n.len() > FLAG_NAME {
-                        full = true;
-                        continue;
-                    }
-                    at.insert(n, names.len());
-                    names.push((n.to_owned(), flag_hash(n), one));
-                }
-            }
-            let hashes: Vec<u32> = {
-                let mut seen = HashSet::new();
-                names.iter().map(|&(_, h, _)| h).filter(|h| seen.insert(*h)).collect()
-            };
+            let (names, hashes, full) = watch_list(&subs, n_singles);
             game_core::watch::flags_set(main, &hashes);
             let mut ev = self.game_events.borrow_mut();
-            if full && !ev.told_full {
+            // (told once each time the listeners go past the watch: a permission given back can do it again)
+            if !full {
+                ev.told_full = false;
+            } else if !ev.told_full {
                 ev.told_full = true;
                 host_sys::log::warn(&format!(
                     "script runtime: more than {} flags named by flagChanged and flagsChanged listeners: the first {} \
@@ -518,6 +540,7 @@ fn scripts_subs(scripts: &dyn ScriptHost, ev: EventId) -> Vec<(ModId, Option<Val
 }
 
 impl Services {
+
     /// `game.state()`'s value now (a native mod's through [`super::ModApi::game_state`]).
     #[must_use]
     pub fn game_state_now(&self) -> GameState {
@@ -533,7 +556,9 @@ impl Services {
             time_of_day: s.hours.filter(|h| (0.0..24.0).contains(h)),
             // (the game's own flag, at the title too: a save's load from the file select, before there is a map)
             loading: s.loading == Some(true),
+            // (none on the title screen, as map and age: the game keeps the last save's text there)
             saved_place: game_core::flags::GameData::current()
+                .filter(|_| mode != GameMode::Title)
                 .and_then(|d| d.text(*CAPTION_PLACE))
                 .filter(|p| !p.is_empty() && p.is_ascii()),
         }
@@ -845,6 +870,29 @@ impl PlayerApi for Services {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two names of one hash (`Test.S84711` and `Test.S107732`, a murmur3 collision) take one place in the game's
+    /// watch, as `on()` counts them: a list of 1,024 names over 1,023 hashes and one single flag more are all watched.
+    #[test]
+    fn two_names_of_one_hash_take_one_place_in_the_watch() {
+        assert_eq!(flag_hash("Test.S84711"), flag_hash("Test.S107732"));
+        let mut list: Vec<Value> = ["Test.S84711", "Test.S107732"].iter().map(|n| Value::String((*n).into())).collect();
+        list.extend((0..game_core::watch::FLAGS_MAX - 2).map(|i| Value::String(format!("Test.F{i}"))));
+        let filter = |field: &str, v: Value| Some(Value::Record(vec![(field.into(), v)]));
+        let subs = vec![
+            (ModId::new("me/a"), filter("flag", Value::String("Test.Last".into()))),
+            (ModId::new("me/b"), filter("flags", Value::List(list))),
+        ];
+        let (names, hashes, full) = watch_list(&subs, 1);
+        assert_eq!((names.len(), hashes.len(), full), (1025, game_core::watch::FLAGS_MAX, false));
+        assert!(names.iter().any(|(n, _, _)| n == &format!("Test.F{}", game_core::watch::FLAGS_MAX - 3)), "the last");
+        assert_eq!(names[0], ("Test.Last".into(), flag_hash("Test.Last"), true), "flagChanged's");
+        // (one flag more: left out, and said)
+        let mut more = subs.clone();
+        more.push((ModId::new("me/c"), filter("flag", Value::String("Test.More".into()))));
+        let (names, hashes, full) = watch_list(&more, 1);
+        assert_eq!((names.len(), hashes.len(), full), (1025, game_core::watch::FLAGS_MAX, true));
+    }
 
     /// The FNV-1a 32 of `s`, written out here: what `content.flag` names a mod's flags by.
     fn fnv32(s: &str) -> u32 {
