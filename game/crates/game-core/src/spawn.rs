@@ -1416,6 +1416,28 @@ mod tests {
     }
 
     #[test]
+    fn a_character_running_on_is_still_made() {
+        // (a character goes on from state 4 to 5 and 6 as it runs: still the mod's, until it is torn down, 7 to 11)
+        spawn_world();
+        let sp: &'static Spawner = Box::leak(Box::new(Spawner::new()));
+        let main = MainThread::for_tests();
+        let slot = sp.ask(&main, "Npc_Gerudo_003_Adult", &[0.0; 3], &ROT).unwrap();
+        let mut link = LinkSide::new();
+        update(sp, &mut link, Gate::Active);
+        fake::write_u32(REQUEST, 3);
+        make_actor(b"Npc_Gerudo_003_Adult\0");
+        update(sp, &mut link, Gate::Active);
+        for st in [5, 6] {
+            fake::write_u32(MADE_ACTOR + layout::ACTOR_STATE.offset(), st);
+            update(sp, &mut link, Gate::Active);
+            assert_eq!(sp.poll(slot).state, SpawnState::Made, "state {st}");
+        }
+        fake::write_u32(MADE_ACTOR + layout::ACTOR_STATE.offset(), 7);
+        update(sp, &mut link, Gate::Active);
+        assert_eq!(sp.poll(slot).state, SpawnState::Ended(SpawnWhy::Gone));
+    }
+
+    #[test]
     fn a_request_the_game_gives_up_is_dropped() {
         let calls = spawn_world();
         let sp: &'static Spawner = Box::leak(Box::new(Spawner::new()));
