@@ -1075,6 +1075,6 @@
  "1920x1080, with no upscaler and no frame generation. Your own settings are not changed.": "1920x1080、アップスケーラーなし、フレーム生成なし。あなたの設定は変わりません。",
  "2560x1440, with no upscaler and no frame generation. Your own settings are not changed.": "2560x1440、アップスケーラーなし、フレーム生成なし。あなたの設定は変わりません。",
  "3840x2160, with no upscaler and no frame generation. Your own settings are not changed.": "3840x2160、アップスケーラーなし、フレーム生成なし。あなたの設定は変わりません。",
- "%d x": "%d x",
- "%d x (Experimental)": "%d x（実験的）"
+ "^! 2x-6x EXPERIMENTAL - Enabled by MFG Unlocker": "^! 2x-6x 実験的 - MFG Unlocker により有効",
+ "^! 3x-6x EXPERIMENTAL - Enabled by MFG Unlocker": "^! 3x-6x 実験的 - MFG Unlocker により有効"
 }

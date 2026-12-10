@@ -4,8 +4,8 @@
 // program as winmm.dll (LongshotLauncher#464), so Windows loads it with the program. The renderer only tells the FPS
 // counter that the DLSS FG it shows runs with it (vk_stats.cpp, LsFrameStats.framegen_with, longshot/stats'
 // frameGenerationWith): it finds it among the program's DLLs by its version resource and its folder, and never calls it.
-// The menu tags the Frame gen. multiplier's values only the mod makes as experimental (experimental_from, caps.cpp's
-// LS_ROW_MFG_UNLOCKER_FROM_*). Tested without Windows: tests/test_mfg_unlocker.py
+// The menu's Frame gen. multiplier help names the multipliers only the mod makes as experimental (experimental_from,
+// caps.cpp's LS_ROW_MFG_UNLOCKER_FROM_*). Tested without Windows: tests/test_mfg_unlocker.py
 #pragma once
 #include <cstddef>
 #include <cstdint>
@@ -86,7 +86,7 @@ inline uint32_t framegen_with(bool framegen, bool dlss_making, bool loaded) {
     return framegen && dlss_making && loaded ? kMfgUnlocker : kNothing;
 }
 
-/// The first Frame gen. multiplier only MFG Unlocker makes on a GPU of arch, which the menu tags experimental while the
+/// The first Frame gen. multiplier only MFG Unlocker makes on a GPU of arch, which the menu names experimental while the
 /// mod is loaded and DLSS FG can run: 2 (2x) on an RTX 20 or 30, whose own DLSS FG makes no frames; 3 (3x) on an RTX 40,
 /// whose own makes 2x; 0 (none) on an RTX 50, whose own makes them all, and on every other GPU
 inline int experimental_from(GpuArch arch) {

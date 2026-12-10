@@ -119,16 +119,12 @@ presetExempt = true
 abi = ["renderer"]
 place = { tab = "display", section = "framegen" }
 
-# (MFG Unlocker, a community mod (NVIDIA GPU only), loaded beside the game while DLSS FG can run: the multipliers only it
-# makes tagged experimental, while DLSS FG is chosen. LS_ROW_MFG_UNLOCKER_FROM_2X on an RTX 20 or 30, whose own DLSS FG
-# makes none; LS_ROW_MFG_UNLOCKER_FROM_3X on an RTX 40, whose own makes 2x (mfg_unlocker_rules.h experimental_from). A
-# slider with a textWhen has each value's text from it: the others' is the slider's own "2 x")
+# (framegen.multiplierHint: while MFG Unlocker, a community mod (NVIDIA GPU only), is loaded beside the game, DLSS FG can
+# run and DLSS FG is chosen, its first line, at the top of the help box, names the multipliers only the mod makes:
+# "2x-6x EXPERIMENTAL" on an RTX 20 or 30 (LS_ROW_MFG_UNLOCKER_FROM_2X), "3x-6x" on an RTX 40 (_FROM_3X); facts.rs
+# mfg_unlocker_line)
 [[settings]]
 id = "frame_generation_multiplier"
-textWhen = [
-  { when = "frame_generation_by == 0 && (bit(status.rowBits, 256) || value >= 3 && bit(status.rowBits, 512))", text = "%d x (Experimental)", vars = ["value"] },
-  { text = "%d x", vars = ["value"] },
-]
 hintWhen = [
   { from = "framegen.multiplierHint" },
 ]

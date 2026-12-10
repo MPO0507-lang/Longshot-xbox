@@ -1,8 +1,8 @@
 """MFG Unlocker in the FPS counter (gpu/vk/mfg_unlocker_rules.h, vk_stats.cpp, the stats' framegen_with, longshot/stats'
-frameGenerationWith, the fps-counter mod's line) and in the menu (the Frame gen. multiplier's values only the mod makes,
-tagged experimental by GPU: caps.cpp's LS_ROW_MFG_UNLOCKER_FROM_*), without a GPU, Windows or the mod: the rules, compiled
-and run (tests/mfg_unlocker_rules_test.cpp); the renderer fills framegen_with only through them, and only on Windows; the
-field is the C header's, host-sys's mirror's, the API schema's and the counter's.
+frameGenerationWith, the fps-counter mod's line) and in the menu (the Frame gen. multiplier's help box first names the
+multipliers only the mod makes, by GPU: caps.cpp's LS_ROW_MFG_UNLOCKER_FROM_*, facts.rs mfg_unlocker_line), without a GPU,
+Windows or the mod: the rules, compiled and run (tests/mfg_unlocker_rules_test.cpp); the renderer fills framegen_with only
+through them, and only on Windows; the field is the C header's, host-sys's mirror's, the API schema's and the counter's.
 
 python -I -B tests/test_mfg_unlocker.py [--cxx g++]
 """
@@ -52,8 +52,14 @@ def check_source():
     graphics = read("game/mods/graphics/mod.toml")
     mult = graphics[graphics.index('id = "frame_generation_multiplier"'):]
     mult = mult[:mult.index("[[settings]]")]
-    need('when = "frame_generation_by == 0 && (bit(status.rowBits, 256) || value >= 3 && bit(status.rowBits, 512))", '
-         'text = "%d x (Experimental)"' in mult, "the Frame gen. multiplier's values only the mod makes are tagged")
+    need('{ from = "framegen.multiplierHint" }' in mult and "textWhen" not in mult,
+         "the Frame gen. multiplier's hint is the provider's, its values their own text")
+    facts = read("game/crates/api/src/settings/facts.rs")
+    need('"^! 2x-6x EXPERIMENTAL - Enabled by MFG Unlocker"' in facts
+         and '"^! 3x-6x EXPERIMENTAL - Enabled by MFG Unlocker"' in facts, "MFG Unlocker's line, by GPU")
+    need("Some(line) => join_hints(line, hint)," in facts, "the line first in the multiplier's hint")
+    view = read("game/mods/menu/src/view.ts")
+    need("return fitHelp(d.help, [rest, s.locked], lead);" in view, "the menu shows a ^ paragraph first")
     by = graphics[graphics.index('id = "frame_generation_by"'):]
     need("noteWhen" not in by[:by.index("[[settings]]")], "Frame generation by's DLSS FG has no tag of its own")
     rules = read("gpu/vk/mfg_unlocker_rules.h")

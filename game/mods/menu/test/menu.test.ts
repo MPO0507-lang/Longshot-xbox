@@ -9,8 +9,9 @@
 // questions asked first (the renderer's restart question and the Output resolution preview's countdown, from its
 // status), the Microphone level line, the bindings and what goes back to the game.
 
-import { BIND, MENU_OWN, RESOLUTION_PERCENT, UPSCALER, askingOf, fitHelp, isFullScaleUpscaler, laidOut, pageLines,
-  resolutionChoices, snapRenderResolution, swapOf, tabShown, upscalerEngines, upscalerLabels, valuesOf } from "../src/view.ts";
+import { BIND, MENU_OWN, RESOLUTION_PERCENT, UPSCALER, askingOf, fitHelp, isFullScaleUpscaler, laidOut, leadOf,
+  pageLines, resolutionChoices, snapRenderResolution, swapOf, tabShown, upscalerEngines, upscalerLabels,
+  valuesOf } from "../src/view.ts";
 import { textsOf } from "../src/shared.ts";
 import { PAGES, TABS } from "../src/layout.ts";
 import type { Entry, Panel } from "../src/layout.ts";
@@ -1762,6 +1763,22 @@ export default {
     assert.equal(fitHelp("Help.", ["Я".repeat(600)]), "Я".repeat(510) + "…",
       "a hint too long alone: the help left out, the hint cut at its end");
     assert.equal(fitHelp("Help.", ["", "Locked."]), "Help.\n\nLocked.", "what fits as it is, the empty lines left out");
+    assert.equal(fitHelp("界".repeat(400), ["a".repeat(100)], "! Lead."),
+      "! Lead.\n\n" + "界".repeat(303) + "…\n\n" + "a".repeat(100),
+      "a lead first, whole: the help cut to the room it and the hint leave");
+  },
+
+  "a hint's paragraph that starts with ^ leads the help box, under the row's name (MFG Unlocker's line)": async (
+    _game: Game, assert: Assert) => {
+    const line = "! 3x-6x EXPERIMENTAL - Enabled by MFG Unlocker";
+    const cadence = "2 generated frames.\n[Real]  +  +  [Real]";
+    assert.deepEqual(leadOf(`^${line}\n\n${cadence}`), { lead: line, rest: cadence });
+    const plain = "1 generated frame.\n\n! 60 x 2 = 120 FPS";
+    assert.deepEqual(leadOf(plain), { lead: "", rest: plain }, "no ^: the hint as it is");
+    assert.deepEqual(leadOf(""), { lead: "", rest: "" });
+    const { lead, rest } = leadOf(`^${line}\n\n${cadence}`);
+    assert.equal(fitHelp("How many frames.", [rest], lead), `${line}\n\nHow many frames.\n\n${cadence}`,
+      "the lead first, then the help, then the rest of the hint");
   },
 
   "a declaration's texts are shown in the menu's language": async (game: Game, assert: Assert) => {

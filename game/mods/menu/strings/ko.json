@@ -1078,6 +1078,6 @@
  "1920x1080, with no upscaler and no frame generation. Your own settings are not changed.": "1920x1080, 업스케일러 없음, 프레임 생성 없음. 내 설정은 바뀌지 않습니다.",
  "2560x1440, with no upscaler and no frame generation. Your own settings are not changed.": "2560x1440, 업스케일러 없음, 프레임 생성 없음. 내 설정은 바뀌지 않습니다.",
  "3840x2160, with no upscaler and no frame generation. Your own settings are not changed.": "3840x2160, 업스케일러 없음, 프레임 생성 없음. 내 설정은 바뀌지 않습니다.",
- "%d x": "%d x",
- "%d x (Experimental)": "%d x (실험적)"
+ "^! 2x-6x EXPERIMENTAL - Enabled by MFG Unlocker": "^! 2x-6x 실험적 - MFG Unlocker로 활성화됨",
+ "^! 3x-6x EXPERIMENTAL - Enabled by MFG Unlocker": "^! 3x-6x 실험적 - MFG Unlocker로 활성화됨"
 }

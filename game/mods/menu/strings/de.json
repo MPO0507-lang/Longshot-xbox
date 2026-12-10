@@ -1065,6 +1065,6 @@
  "1920x1080, with no upscaler and no frame generation. Your own settings are not changed.": "1920x1080, ohne Upscaler und ohne Frame Generation. Deine eigenen Einstellungen bleiben unverändert.",
  "2560x1440, with no upscaler and no frame generation. Your own settings are not changed.": "2560x1440, ohne Upscaler und ohne Frame Generation. Deine eigenen Einstellungen bleiben unverändert.",
  "3840x2160, with no upscaler and no frame generation. Your own settings are not changed.": "3840x2160, ohne Upscaler und ohne Frame Generation. Deine eigenen Einstellungen bleiben unverändert.",
- "%d x": "%d x",
- "%d x (Experimental)": "%d x (Experimentell)"
+ "^! 2x-6x EXPERIMENTAL - Enabled by MFG Unlocker": "^! 2x-6x EXPERIMENTELL - Aktiviert durch MFG Unlocker",
+ "^! 3x-6x EXPERIMENTAL - Enabled by MFG Unlocker": "^! 3x-6x EXPERIMENTELL - Aktiviert durch MFG Unlocker"
 }

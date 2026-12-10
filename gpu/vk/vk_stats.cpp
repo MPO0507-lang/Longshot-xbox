@@ -90,7 +90,7 @@ bool mfg_unlocker_loaded() {
 
 /// The first Frame gen. multiplier only MFG Unlocker makes on this GPU (mfg_unlocker_rules.h experimental_from): 2 on an
 /// RTX 20 or 30, 3 on an RTX 40, 0 on any other GPU. RX_VK_MFG_UNLOCKER_AS=20, 30, 40 or 50, a test, takes that RTX
-/// series' instead, to see the menu's tag on another GPU (an RTX 50, where the Launcher places the mod with its own test
+/// series' instead, to see the menu's line on another GPU (an RTX 50, where the Launcher places the mod with its own test
 /// switch). Here, beside the rules' windows.h, so caps.cpp need not include it
 int mfg_unlocker_experimental_from() {
     static const int as = [] {

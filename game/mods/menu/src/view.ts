@@ -538,9 +538,21 @@ export const START: View = { tab: 0, page: null, asking: null };
 
 /** The help shown while a row has the focus: its help, then the line about its value, then why it is locked, in the
  *  help box's bytes (a help a mod declares fits on its own, but not always in another language with the other two:
- *  Game frame rate cap's in Russian, #3101), the help cut rather than the other two. */
+ *  Game frame rate cap's in Russian, #3101), the help cut rather than the other two. A paragraph of the line about its
+ *  value that starts with `^` comes first instead, under the row's name, the `^` left out ({@link leadOf}: MFG
+ *  Unlocker's line on the Frame gen. multiplier). */
 export function helpOf(d: SettingsHostDecl, s: SettingsHostRow): string {
-  return fitHelp(d.help, [s.hint, s.locked]);
+  const { lead, rest } = leadOf(s.hint);
+  return fitHelp(d.help, [rest, s.locked], lead);
+}
+
+/** A hint's paragraphs that start with `^` (`lead`, the `^` left out) and the others (`rest`), each in its order. */
+export function leadOf(hint: string): { lead: string; rest: string } {
+  const paras = hint.split("\n\n");
+  return {
+    lead: paras.filter((p) => p.startsWith("^")).map((p) => p.slice(1)).join("\n\n"),
+    rest: paras.filter((p) => !p.startsWith("^")).join("\n\n"),
+  };
 }
 
 /** The most bytes of UTF-8 an input's `help` takes (the UI refuses more: `longshot/ui`'s create faults). */
@@ -573,19 +585,19 @@ function cutTo(s: string, max: number): string {
   return (space > out.length / 2 ? out.slice(0, space) : out).trimEnd() + "…";
 }
 
-/** A help box's text: `first`, then the `kept` lines given (the empty ones left out), each after a blank line, in
- *  {@link HELP_BYTES}; `first` is cut to the room the kept lines leave, and only when they alone are too long is the
- *  whole cut at its end. */
-export function fitHelp(first: string, kept: readonly string[]): string {
+/** A help box's text: `lead` (none by default), then `first`, then the `kept` lines given (the empty ones left out),
+ *  each after a blank line, in {@link HELP_BYTES}; `first` is cut to the room `lead` and the kept lines leave, and only
+ *  when they alone are too long is the whole cut at its end. */
+export function fitHelp(first: string, kept: readonly string[], lead = ""): string {
   const tail = kept.filter((t) => t !== "").join("\n\n");
-  const all = [first, tail].filter((t) => t !== "").join("\n\n");
+  const all = [lead, first, tail].filter((t) => t !== "").join("\n\n");
   // (a UTF-16 unit is 3 bytes of UTF-8 at most, a pair 4: short text fits uncounted, and most fits counted once)
   if (all.length * 3 <= HELP_BYTES || utf8Bytes(all) <= HELP_BYTES)
     return all;
-  const room = HELP_BYTES - (tail === "" ? 0 : utf8Bytes(tail) + 2);
-  // (less room than a few words: the kept lines alone)
+  const room = HELP_BYTES - (tail === "" ? 0 : utf8Bytes(tail) + 2) - (lead === "" ? 0 : utf8Bytes(lead) + 2);
+  // (less room than a few words: the lead and the kept lines alone)
   const head = first === "" || room < 32 ? "" : cutTo(first, room);
-  return cutTo([head, tail].filter((t) => t !== "").join("\n\n"), HELP_BYTES);
+  return cutTo([lead, head, tail].filter((t) => t !== "").join("\n\n"), HELP_BYTES);
 }
 
 /** Upscaler (`dlss`) values matching `gpu/vk/upscaler_rows.h` and `engine_rules.rs`. */

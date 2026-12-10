@@ -100,36 +100,41 @@ const DLSS: u8 = 2;
 const FSR3: u8 = 3;
 const DLSS_PAUSED: u8 = 4;
 
-/// MFG Unlocker (a community mod, NVIDIA GPU only) loaded beside the game while DLSS FG can run: the Frame gen.
-/// multiplier's values only it makes read "N x (Experimental)" while DLSS FG is chosen, 2x and up on an RTX 20 or 30
-/// (`LS_ROW_MFG_UNLOCKER_FROM_2X`), 3x and up on an RTX 40 (`LS_ROW_MFG_UNLOCKER_FROM_3X`; the renderer's
-/// `mfg_unlocker_rules.h` `experimental_from`). Every other value, every value without the mod or on an RTX 50 (no bit),
-/// and every value with another maker, reads the slider's own "N x".
+/// MFG Unlocker (a community mod, NVIDIA GPU only) loaded beside the game while DLSS FG can run, and DLSS FG chosen: the
+/// Frame gen. multiplier's hint starts with the line naming the multipliers only it makes (facts.rs mfg_unlocker_line,
+/// which the menu shows first, under the row's name: `"^"`), "2x-6x" on an RTX 20 or 30 (`LS_ROW_MFG_UNLOCKER_FROM_2X`),
+/// "3x-6x" on an RTX 40 (`_FROM_3X`; the renderer's `mfg_unlocker_rules.h` `experimental_from`), at every value; none
+/// without the mod or on an RTX 50 (no bit), and none with another maker. The slider's values keep their own "N x".
 #[test]
-fn mfg_unlocker_tags_the_multipliers_only_it_makes() {
+fn mfg_unlocker_heads_the_multipliers_help() {
     use host_sys::settings_link::{ROW_MFG_UNLOCKER_FROM_2X, ROW_MFG_UNLOCKER_FROM_3X};
+    const FROM_2X: &str = "^! 2x-6x EXPERIMENTAL - Enabled by MFG Unlocker";
+    const FROM_3X: &str = "^! 3x-6x EXPERIMENTAL - Enabled by MFG Unlocker";
     let d = declared();
     let mut a = At::new();
     a.settings.insert("frame_generation_by", 0);
-    let text = |a: &At, v: i64| a.text(&d, "frame_generation_multiplier", v);
-    let tagged = |v: i64| Some(with("%d x (Experimental)", vec![json!(v)]));
-    let plain = |v: i64| Some(with("%d x", vec![json!(v)]));
+    // (the hint's first paragraph: the line before the rest, "%s\n\n%s")
+    let lead = |a: &At, v: i64| {
+        a.hint(&d, "frame_generation_multiplier", v).and_then(|h| (h["key"] == "%s\n\n%s").then(|| h["vars"][0].clone()))
+    };
     for v in 2..=8 {
-        assert_eq!(text(&a, v), plain(v), "without the mod, or on an RTX 50: {v}x");
+        assert!(lead(&a, v).is_none_or(|l| l != t(FROM_2X) && l != t(FROM_3X)), "without the mod, or on an RTX 50: {v}x");
     }
     a.s.row_bits = ROW_MFG_UNLOCKER_FROM_2X;
     for v in 2..=8 {
-        assert_eq!(text(&a, v), tagged(v), "an RTX 20 or 30: {v}x");
+        assert_eq!(lead(&a, v), Some(t(FROM_2X)), "an RTX 20 or 30, at {v}x");
     }
     a.s.row_bits = ROW_MFG_UNLOCKER_FROM_3X;
-    assert_eq!(text(&a, 2), plain(2), "an RTX 40's own 2x");
-    for v in 3..=8 {
-        assert_eq!(text(&a, v), tagged(v), "an RTX 40: {v}x");
+    for v in 2..=8 {
+        assert_eq!(lead(&a, v), Some(t(FROM_3X)), "an RTX 40, at {v}x");
     }
+    let rest = a.hint(&d, "frame_generation_multiplier", 3).unwrap();
+    assert_eq!(rest["vars"][1]["key"], "%s\n%s", "the multiplier's own lines after it");
     for by in [1, 2] {
         a.settings.insert("frame_generation_by", by);
-        assert_eq!(text(&a, 4), plain(4), "Built-in FG (1) or FSR 3.1 FG (2): {by}");
+        assert!(lead(&a, 4).is_none_or(|l| l != t(FROM_3X)), "Built-in FG (1) or FSR 3.1 FG (2): {by}");
     }
+    assert!(d["frame_generation_multiplier"].text_when.is_empty(), "the slider's values keep their own text");
     assert_eq!(a.note(&d, "frame_generation_by", 0), None, "Frame generation by's DLSS FG: no tag of its own");
 }
 

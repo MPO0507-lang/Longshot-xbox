@@ -101,13 +101,15 @@ pub const COMPUTED: &[(&str, &[&str])] = &[
             "status.rowBits",
         ],
     ),
-    // (two-line cadence bar + live framegen UX hint for Frame generation multiplier)
+    // (two-line cadence bar + live framegen UX hint for Frame generation multiplier, after MFG Unlocker's line)
     (
         "framegen.multiplierHint",
         &[
             "value",
             "status.fgMaker",
+            "status.rowBits",
             "frame_generation",
+            "frame_generation_by",
             "frame_generation_multiplier",
             "frame_generation_target",
             "frame_rate_cap",
@@ -351,9 +353,14 @@ impl Names for Ctx<'_> {
             "framegen.capHint" => self.framegen_hint(true, None),
             "framegen.multiplierHint" => {
                 let mult = multiplier_hint(self.value, self.status.is_some_and(|s| s.fg_maker == 3));
-                Some(match self.framegen_hint(false, Some(self.value)) {
+                let hint = match self.framegen_hint(false, Some(self.value)) {
                     Some(h) => join_hints(mult, h),
                     None => mult,
+                };
+                let bits = self.status.map_or(0, |s| s.row_bits);
+                Some(match mfg_unlocker_line(bits, (self.setting)("frame_generation_by")) {
+                    Some(line) => join_hints(line, hint),
+                    None => hint,
                 })
             }
             _ => None,
@@ -433,6 +440,24 @@ fn clean_target_divisors(target: i64) -> Option<String> {
         .map(|k| (target / k).to_string())
         .collect();
     (!divs.is_empty()).then(|| divs.join(", "))
+}
+
+/// MFG Unlocker's line on the Frame gen. multiplier (a community mod, NVIDIA GPU only), while the renderer says it is
+/// loaded and makes this GPU's DLSS FG multipliers past NVIDIA's own (`row_bits`' `LS_ROW_MFG_UNLOCKER_FROM_*`: from 2x
+/// on an RTX 20 or 30, from 3x on an RTX 40) and DLSS FG is chosen (Frame generation by `by`, 0). A warning (`"! "`)
+/// the menu shows first, under the row's name (`"^"`: menu view.ts helpOf), not after its help.
+fn mfg_unlocker_line(row_bits: u32, by: Option<i64>) -> Option<J> {
+    use host_sys::settings_link::{ROW_MFG_UNLOCKER_FROM_2X, ROW_MFG_UNLOCKER_FROM_3X};
+    if by.unwrap_or(0) != 0 {
+        return None;
+    }
+    if row_bits & ROW_MFG_UNLOCKER_FROM_2X != 0 {
+        Some(text_json("^! 2x-6x EXPERIMENTAL - Enabled by MFG Unlocker"))
+    } else if row_bits & ROW_MFG_UNLOCKER_FROM_3X != 0 {
+        Some(text_json("^! 3x-6x EXPERIMENTAL - Enabled by MFG Unlocker"))
+    } else {
+        None
+    }
 }
 
 /// Join two hint text values on separate paragraphs (`"%s\n\n%s"`).
