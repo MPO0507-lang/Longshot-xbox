@@ -11246,8 +11246,16 @@ int skip_tail_wait(uint64_t f, uint64_t timeout_ns) {
         }
         const bool presented = skip_tail_presented.load(std::memory_order_acquire) >= f;
         if (part && (!uma || presented)) break;
+        if (part && uma && memory_tail_in_place_part() > part) return in_place++, -1;
         if (!part && (presented || (!value_rec.empty() && value_rec.rbegin()->first > f)))
             return no_point++, -1;
+        if (part && uma) {
+            mk.unlock();
+            if (vk_timeline_completed() >= f) return no_point++, -1;
+            mk.lock();
+            if (skip_tail_presented.load(std::memory_order_acquire) >= f) break;
+            if (memory_tail_in_place_part() > part) return in_place++, -1;
+        }
         if (!timeout_ns) return 0;
         const auto t = std::chrono::steady_clock::now();
         if (t >= end) return out_of_time++, -1;

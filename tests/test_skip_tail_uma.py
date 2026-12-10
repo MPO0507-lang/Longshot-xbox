@@ -219,6 +219,7 @@ static bool rt_held_wait_until(std::unique_lock<std::mutex>& lk, Cv& cv, std::ch
 }
 static uint64_t queue_flush_for(int, uint64_t) { return 0; }
 static std::atomic<uint64_t> gpu_done{0};   // (the parts done on the GPU)
+static uint64_t vk_timeline_completed() { return mem_completed; }
 static int vk_part_or_next_wait(uint64_t part, uint64_t timeout_ns) {
     const auto end = std::chrono::steady_clock::now() + std::chrono::nanoseconds(timeout_ns);
     while (gpu_done.load() < part) {
@@ -446,6 +447,9 @@ static int run_uma() {
     value_rec[next_value + 1] = part_no + 1;   // (the frame's next submit, recorded before its present: several a frame)
     CHECK(skip_tail_wait(next_value, 0) == 0, "the upscale's part known, a later submit recorded, the present not: not yet (0), not given up");
     CHECK(skip_tail_wait(next_value, 3000000ull) == -1, "no present before the time is out: as before (-1)");
+    mem_completed = next_value;
+    CHECK(skip_tail_wait(next_value, kLong) == -1, "original fence already completed before present: fall back immediately (-1), never hang");
+    mem_completed = next_value - 1;
     present();
     CHECK(skip_tail_wait(next_value, 0) == 1 && skip_tail_wait(next_value, kLong) == 1,
           "then its present: the frame waited for up to its upscale (1)");

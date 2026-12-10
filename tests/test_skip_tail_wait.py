@@ -96,6 +96,7 @@ static bool rt_held_wait_until(std::unique_lock<std::mutex>& lk, Cv& cv, std::ch
 static uint64_t queue_flush_for(int, uint64_t) { return 0; }
 // (the GPU: parts done up to gpu_done; vk_part_or_next_wait's answer for the part, as the timeline would give it)
 static std::atomic<uint64_t> gpu_done{0};
+static uint64_t vk_timeline_completed() { return 0; }
 static int vk_part_or_next_wait(uint64_t part, uint64_t timeout_ns) {
     const auto end = std::chrono::steady_clock::now() + std::chrono::nanoseconds(timeout_ns);
     while (gpu_done.load() < part) {
