@@ -343,8 +343,16 @@ word of its text files (`.ts`, `.js`, `.json`, `.py`, `.toml`, `.md`) and of its
 game's `ActorInfo` or a texture of its `Tex/` (`vendor/`, `node_modules/`, `dist/` left out); `--actors` adds names. `--maps` adds whole game maps (as `mod data --lists maps`
 names them, `KakarikoVillage_Child`): `game/maps/<map>.json`, each placement of its `_Static` and `_Dynamic` files with
 its actor, its `hash` (its `Hash`, `"0x"` and 16 hex digits: what a [placement patch](files.md#rows-placements-texts-flags-and-rails)
-names it by), its layer, its place, turn (radians) and size, and all their actors' models: an overlay to lay a mod's
-map out against. `--all-maps` adds every map the game has (child and adult, each variant); the maps a run before wrote
+names it by), its layer, its place, turn (radians) and size, its links (`links`: `{to, name}`, `to` the linked
+placement's hash: a character's `AnchorAction<n>` places) and the rails it follows (`rails`: their hashes), the map's
+rails (`rails`: `{hash, layer, closed, points}`), and all their actors' models: an overlay to lay a mod's map out
+against. Each character the maps place (an `Npc_` actor) gets `game/characters/<Actor>.json`: its schedule file
+(`file`, from its pack's `AIScheduleRef`), the actors of the game whose schedule is that same file (`shares`: a
+schedule or a talk given to one is theirs too), and its schedules (`schedules`: the default, then each story state's
+with its `condition` flag and `reverse`), each with its rows (`division`, `kind`, `start` `"H:MM"`, null for
+`Always`, `arrival` its arrival animation; a hash the catalog cannot name is `"0x"` and 8 hex digits) and the events it
+starts (`events`: `type` `OnPlayerTalk`, `OnNearPlayer`, `OnActorGathering`..., `row` the EventSetting row): what a
+mod changing a character's day ([`schedule`](content.md)) or talk reads first. `--all-maps` adds every map the game has (child and adult, each variant); the maps a run before wrote
 stay in the index. The game is read where the builder has your game's files (as [`data`](#data) reads them), or in
 `--game`'s folder (a built game's: its romfs index there or in its `data/`).
 
@@ -357,7 +365,8 @@ already written from the same game is not made again. `--out` defaults to the bu
 game's, so **never commit or ship it**: its `index.json` carries the same notice, and `check` and `pack` refuse a folder
 holding it, every file under it.
 
-Result: `{"folder", "made", "kept", "missing"}`; `index.json` names the maps too (`"maps": {map: {"file", "placements"}}`).
+Result: `{"folder", "made", "kept", "missing"}`; `index.json` names the maps too (`"maps": {map: {"file", "placements"}}`)
+and the characters (`"characters": {actor: file}`).
 
 ### sites port
 
