@@ -5,7 +5,9 @@
 // does not find). Its "Talk" starts at a check for each trigger, on a flag of the campaign's that the runtime sets while
 // Link stands by the NPC and that trigger is the one to say: set, the talk says the trigger's lines, each a flag set (the
 // runtime plays its sound) then the line (`EventTalk`, its animation the line's), and after the last one the dialog's
-// done flag; none set, the talk ends at once. An EventSetting row names the flow (`<word>_Talk_<npc>`, `talkRow`); the
+// done flag; none set, the talk ends at once. A character of the game's taken (npc/3 `takes`) turns to Link first,
+// unless its dialog says `"turn": false`; its talk is given it where the game placed it (content.ts: changeActor's
+// `talk`, the row in place of its own in its schedule file). An EventSetting row names the flow (`<word>_Talk_<npc>`, `talkRow`); the
 // NPC's copies talk through it (the NPCs submod makes them, naming the row the same way: their schedule's OnPlayerTalk). The texts are one message file of
 // the campaign's (`EventFlowMsg/<word>_Talk.msbt`). A trigger that asks (`ask`) ends on the game's two-way question:
 // its last line names two answers (labels of four digits in that file: the game's `ChoiceLabel`), and a check of the
@@ -67,6 +69,10 @@ const EVENT_SETTINGS = "RSDB/EventSetting.Product.111.rstbl.byml.zs";
  *  without one does not start. Each dialog's is the base talk's, its flow being made of the base's. */
 const EVENT_INFO = "RSDB/GameAnalyzedEventInfo.Product.111.rstbl.byml.zs";
 
+/** The turn to Link a taken character's talk starts with: the game's talks' own (`EventTriggerLookAtObject`, Target 2 the
+ *  player, no actor or instance named, no offset). */
+export const TURN = { Target: 2, ActorName: "", InstanceName: "", OffsetBase: 0, ResetArriveTransformFixed: false } as const;
+
 /** The EventSetting a dialog's talk is (what an actor's schedule names in its OnPlayerTalk). */
 export const eventName = (row: string): string => `Work/Event/EventSetting/${row}.engine__event__EventSettingParam.gyml`;
 
@@ -85,6 +91,7 @@ export function declareDialogs(
   sales: { readonly [npc: string]: Sale } = {},
   gameItem: (item: string) => string = (item) => item,
   prizes: { readonly [minigame: string]: readonly Prize[] } = {},
+  turning: ReadonlySet<string> = new Set(),
 ): { [npc: string]: string } {
   if (!dialogs.length) return {};
   const all = numbered(dialogs);
@@ -229,6 +236,13 @@ export function declareDialogs(
       say(k, t, t.inquiries, 0, end, question);
       ops.push({ op: "branch", id: `S${k}`, before: next, flag: `:${names.say(k)}`, then: `L${k}n0` });
       next = `S${k}`;
+    }
+    // (a character of the game's taken (`turning`): its talk starts with it turning to Link, as the game's own talks
+    // do (Npc_EventStarter's EventTriggerLookAtObject, Target 2: the player), its copy's talk not being there to)
+    if (talk && turning.has(dialog.npc)) {
+      ops.push({ op: "actor", id: "Turner", actor: "Npc_EventStarter", actions: ["EventTriggerLookAtObject"] });
+      ops.push({ op: "action", id: "Turn", actor: "Npc_EventStarter", action: "EventTriggerLookAtObject", params: TURN, next });
+      next = "Turn";
     }
     ops.push({ op: "entry", id: "Start", entry: "Talk", to: next });
     if (!name.startsWith(`${word}_`)) throw new Error(`${name}: the NPCs' copies name a talk of another mod than the one making it (${word})`);

@@ -31,6 +31,11 @@
       "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$",
       "maxLength": 20
     },
+    "turn": {
+      "type": "boolean",
+      "default": true,
+      "description": "For a character of the game's taken (its npc.json's \"takes\"): its talk starts with it turning to Link, as the game's own talks do. false: it keeps facing its work. Refused on a new character (its \"look\"), whose talk turns it already."
+    },
     "triggers": {
       "type": "array",
       "minItems": 1,

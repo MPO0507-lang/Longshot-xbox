@@ -23,7 +23,7 @@ import { ITEMS, isTierOf, readItems } from "../vendor/@longshot/campaign-lib@0.1
 import { addRupees, giveItem, holdsOrBetter } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/purse.js";
 import { MINIGAMES, MINIGAMES_MOD, type MinigamesLib, type PrizeTeller, type PrizeWon, prizeFlag, readMinigames } from "../vendor/@longshot/campaign-lib@0.1.0/dist/minigames/catalog.js";
 import { SEEKS, readSeeks } from "../vendor/@longshot/campaign-lib@0.1.0/dist/minigames/seek.js";
-import { NPCS, checkSeeks, readNpcsSpread } from "../vendor/@longshot/campaign-lib@0.1.0/dist/npcs/catalog.js";
+import { NPCS, checkSeeks, readNpcsSpread, readTakenNpcsSpread } from "../vendor/@longshot/campaign-lib@0.1.0/dist/npcs/catalog.js";
 import { type Npc, actionAt, readFlagsWith } from "../vendor/@longshot/campaign-lib@0.1.0/dist/npcs/npc.js";
 import { talkRow } from "../vendor/@longshot/campaign-lib@0.1.0/dist/npcs/names.js";
 import { goingNow, presentNow } from "../vendor/@longshot/campaign-lib@0.1.0/dist/npcs/present.js";
@@ -58,8 +58,9 @@ await nextFrame();
 const minigames = inGame(MODS.minigames) ? readMinigames(items, read) : [];
 const seeks = inGame(MODS.minigames) ? readSeeks(read) : [];
 await nextFrame();
-const npcs: Npc[] = inGame(MODS.npcs) ? await readNpcsSpread({ shops, minigames, seeks }, read, nextFrame) : [];
-checkSeeks(seeks, npcs);
+// (without the NPCs mod, the characters of the game's taken still talk: content.ts gave them their talk)
+const npcs: Npc[] = inGame(MODS.npcs) ? await readNpcsSpread({ shops, minigames, seeks }, read, nextFrame) : await readTakenNpcsSpread(read, nextFrame);
+if (inGame(MODS.npcs)) checkSeeks(seeks, npcs);
 readFlagsWith((id) => getFlag(`:${id}`) !== 0);
 await nextFrame();
 const quests = inGame(MODS.quests) ? readQuests({ items, npcs }, read) : [];

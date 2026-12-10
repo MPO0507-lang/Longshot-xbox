@@ -1,0 +1,9 @@
+{
+  "format": "dialog/2",
+  "id": "smith",
+  "npc": "smith",
+  "triggers": [
+    { "id": "first", "uses": 1, "inquiries": ["New here? The forge is hot today."] },
+    { "id": "everyday", "inquiries": ["Mind the sparks."] }
+  ]
+}

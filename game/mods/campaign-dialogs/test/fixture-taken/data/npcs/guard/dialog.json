@@ -1,0 +1,7 @@
+{
+  "format": "dialog/2",
+  "id": "guard",
+  "npc": "guard",
+  "turn": false,
+  "triggers": [{ "id": "post", "inquiries": ["Eyes on the road, sorry."] }]
+}

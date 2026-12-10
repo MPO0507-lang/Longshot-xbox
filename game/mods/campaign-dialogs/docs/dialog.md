@@ -46,6 +46,7 @@ items. The names written `Like_This` are the game's own.
 | `id` | id | required | The dialog's id: its folder's name, as its NPC's (checked). It names its lines' labels and its triggers' counts |
 | `npc` | NPC id | required | Who speaks: an NPC of `data/npcs`, one dialog an NPC (checked) |
 | `triggers` | list of 1 to 64 | required | Tried in order: the first that holds is said |
+| `turn` | `true` / `false` | `true` | A character of the game's taken ([npc](../../campaign-npcs/docs/npc.md): `takes`) only: its talk starts with it turning to Link, as the game's own talks do; `false` keeps it facing its work (a guard at his post). Refused on a new character (`look`): its copy's talk turns it already |
 
 ### A trigger
 
@@ -66,8 +67,8 @@ items. The names written `Like_This` are the game's own.
 | `waiting` | The NPC's step that is next but still needs something; or a step done by itself (no `npc`, any NPC may wait on it): Nessa's words while The Last Fire waits for the pearl |
 | `flags` / `unset` | Flags all set / none set (the campaign's `:id`, the game's by name). For what Link carries, ask the item (`has`, `lacks`) rather than a flag set when he got it |
 | `hours` | `[from, to]`, whole or `"h:mm"`, across midnight when `from` is later. Midnight is `0` or `"24:00"` (nothing past it): `[18, 0]` is the evening, `[0, 6]` the small hours; two hours that are the same are refused |
-| `at` | The action of the NPC's day it is at now, by its `id` (data/npcs: an action's `id`; checked) |
-| `going` | The action of the NPC's day it is **on its way to**, by its `id` (checked): walking to its place in a campaign map, or walking its round (a `walk` action), with its look's `moves` ([npc](../../campaign-npcs/docs/npc.md#moves)). Once it stands there, `at` holds instead. A hider's spots are all `hide` |
+| `at` | The action of the NPC's day it is at now, by its `id` (data/npcs: an action's `id`; checked). A taken character's (`takes`) needs its `day` of the NPCs mod's, so the NPCs mod (refused by name without it); it holds by the hour, the game walking it there |
+| `going` | The action of the NPC's day it is **on its way to**, by its `id` (checked): walking to its place in a campaign map, or walking its round (a `walk` action), with its look's `moves` ([npc](../../campaign-npcs/docs/npc.md#moves)). Once it stands there, `at` holds instead. A hider's spots are all `hide`. Not for a taken character (`takes`, refused): the game walks it and does not say where to |
 | `has` | Items Link has, each at least that many: `{ "Item_Scale_Silver": 1 }` (the game's by name, a campaign tier by id). A campaign tier counts its item's later tiers too: an upgrade replaces the tier it improves, so `ember-blade-2` holds with the Sunfire Blade (`ember-blade-3`) in hand, and `lacks: ["ember-blade-2"]` means neither. A name in lower case is a tier of the campaign's items (checked, here and in `lacks`, `wearing`, `shown` and a gift's `item`: a mistyped one is refused when the data is read) |
 | `lacks` | Items Link has none of, a list: `["pearl"]` (the game's by name, a campaign tier by id; a tier and its item's later ones, as `has`) |
 | `wearing` | What Link wears, any one of a list: `["tux-mask"]` (a head armor of the game's by name, `Armor_Child_Mask_Keaton`; a campaign tier by id). Worn is its actor standing at Link's feet, as the game sets a worn armor's (a campaign tier's: the very item the items mod made of it, by its whole name, `Armor_<the items mod's word>_TuxMask`: not the game's mask it is made from, nor another mod's actor that ends in the same name). Each NPC has a line for the Tux Mask before its everyday words: the game's villagers answer masks the same way |
@@ -140,6 +141,7 @@ A text alone (a string: one language), or:
 | The debug page's Talk (its Talks tab): the same pick, at once, its words shown | Done |
 | A minigame won (`won`, `prize`): the prize owed, its talk played at once with the NPC as the starter (`game.playEvent`: its say flag set and the trigger held wherever Link is), the prize given in the game's item-get after the trigger's lines, no longer owed once said; not played, said at Link's next talk | Done: `declare.ts` (the prize's item-get), `talk.ts` (`hold`), `main.tsx` (the minigames submod's registry `tellers` and event `won`); tested in the fake game (`test/quests.test.ts`: the dive's first win, the pearl; the second, 20 rupees) |
 | An item shown (`shown`): the NPC's show, its own flow and row; its copies' ShowItemReplaceEventParam (the guard's, Npc_Hylia_Soldier_003) naming it; the trigger picked beside the talk's, its own done flag (`Shown<d>`) | Done: `declare.ts`, `talk.ts`, `game/mods/campaign-npcs/src/declare.ts`; tested in the fake game (`test/talks.test.ts`: the smith's show); in the game (2026-12-06): the pearl on ZR before the smith, his second forge's lines, the Flame Blade's item-get, the pearl and the Ember Blade gone (13 of 17). The debug page's Show beside Talk |
+| A character of the game's taken (npc/3 `takes`): its dialog's talk given it where the game placed it (Longshot's `changeActor({ actor, talk })`: the row in place of its own talk in its schedule file, in every state of the story that has one; no pack, no copy), with or without the NPCs mod; its talk starting with its turn to Link (`turn`); the actors sharing its schedule file named in the log (they get the talk too); the trigger picked while Link stands by the game's own actor (by its file, the nearest to Link) | Done: `content.ts`, `declare.ts` (`TURN`); tested in the fake game (`test/taken.test.ts`, `test/fixture-taken`: a smith who turns, a guard who does not, with and without the NPCs mod; Link by the smith's actor picks his first words; the refusals). On a Longshot without `content.changeActor.talk` the talk is not given, said once by name. In the game (2026-12-10, Longshot's mapmaking-toolbox base): a Kakariko villager (`Npc_Hylia_051_Child`) taken, her dialog's first words then her everyday ones (`uses: 1`) in the game's box; talked to from her side, she looks at Link (head and shoulders: her body keeps its yaw) |
 
 How it reaches the game: each NPC is the game's plain character `Npc_Hylia_001_Adult` with its look's body taken in
 (model, animations, skeleton, physics, voice: the NPCs submod's game/mods/campaign-npcs/src/declare.ts), and its talk is the dialog's
@@ -147,7 +149,7 @@ own: an event flow of the campaign's (`Event/EventFlow/<word>_Talk_<npc>.bfevfl.
 copies' `talk`: `talkRow`), made from a talk of the game's whose only character is
 the one Link talks to, so **no other character of the game is cast into it** (a look's own talk names its cast, and the
 game makes each one it does not find: a second smith, his friend). An EventSetting row of that name names the flow; the
-NPC's schedule starts it as Link talks (Longshot's `actor({ talk })`). The flow's `Talk` is a check for each trigger, on
+NPC's schedule starts it as Link talks (Longshot's `actor({ talk })`; a taken character's own schedule file, `changeActor({ actor, talk })`, its flow starting with `Npc_EventStarter`'s `EventTriggerLookAtObject`, Target 2: Link). The flow's `Talk` is a check for each trigger, on
 a flag of the campaign's (`Say<k>`) that the runtime sets while Link stands within 6 m of the NPC and that trigger is the
 one to say. The branch says the trigger's lines (`EventTalk`, the campaign's message file
 `EventFlowMsg/<word>_Talk.msbt`), each after a flag the runtime hears (`Line<k>n<i>`: its sound, its face), then sets the
@@ -173,11 +175,18 @@ then the done flag, or to the `declined` / `short` lines and the dialog's off fl
 - Questions of three or four answers (`ChoiceNumber` 3 and 4, `EventQueryTalkChoice3`): `ask` is the two-way one.
 - The game's rupee display beside a question about a fee (`UISystemActor`'s `EventTriggerOpenRupeeDisplay`).
 - Words when Link only walks by (the game's `Near` balloon): the NPC's talk has none.
+- A taken character's `going`, and an item shown to it: the game walks it and plays its own show.
+- A taken character's name over the talk box: the game's own talk shows it, a dialog of ours shows none yet.
+- A taken character turning its whole body to Link: `turn` is the game's look-at (`EventTriggerLookAtObject`, Target
+  2), which turns its head and shoulders; its other params (`WorldPos`, `PosOffset`) are vectors a flow patch cannot
+  give yet.
+- What a taken character's own talk did beside its words (a shop's sale, a task, a game it runs): a dialog of ours
+  replaces the whole talk event, so those are not started (Longshot's content.md, "The talk of a game character").
 
 ## In a campaign of your own
 
-- **What it works with**, each optional: the NPCs mod (who speaks, where it stands: without it there is no talk at
-  all), the quests mod (a trigger's `step` and `waiting`, the quest log), the items mod (`has`, `lacks`, `wearing`,
+- **What it works with**, each optional: the NPCs mod (the new characters who speak and where they stand: without
+  it only the game's characters taken, `takes`, talk), the quests mod (a trigger's `step` and `waiting`, the quest log), the items mod (`has`, `lacks`, `wearing`,
   `shown` and gifts of the campaign's own items; the game's own need none), the shops mod (a keeper's sale), the
   minigames mod (a host's round, `won`), the flags mod (`flags`, `unset`, `uses`, `does`), the maps mod (talks in the
   campaign's maps). A dialog that names what a missing one gives is refused by name; the mod's README has the table
@@ -193,6 +202,7 @@ then the done flag, or to the `declined` / `short` lines and the dialog's off fl
 
 ## Versions
 
+- **2** (2026-12-10): `turn` (optional: a file without it reads the same).
 - **2** (2026-12-01): `when.at`, `when.has`, `when.lacks`, `uses` and `does`. A version 1 file reads as version 2: its
   `once: true` is `uses: 1`.
 - **1** (2026-12-01): the first. The words of quests (`says`, `waiting`: quest version 1) and of NPCs (`talk.says`:

@@ -53,13 +53,13 @@ const ok = (game: FakeGame, assert: Assert, dialogs = 1) => {
 };
 
 export default {
-  "with no NPCs mod: a dialog (it is an NPC's of the campaign's) is refused by name; the NPCs are not read": async (game: FakeGame, assert) => {
+  "with no NPCs mod: a new character's dialog (its look) is refused by name; the new characters are not read": async (game: FakeGame, assert) => {
     await over(game, "fixture-hello", "npcs");
     assert.equal(
       String(game.content?.error ?? "").replace(/^.*?(?=npcs\/)/, "").replace(/ \(at DataError .*$/, ""),
-      `npcs/keeper/dialog.json at npc: asks for the dialog of the NPC "keeper" (a talk is an NPC's of the campaign's): the npcs mod (${MODS.npcs}) is not in this game`,
+      `npcs/keeper/dialog.json at npc: asks for the dialog of the NPC "keeper" (a new character's talk; one of the game's characters taken, "takes", needs no NPCs mod): the npcs mod (${MODS.npcs}) is not in this game`,
     );
-    assert.deepEqual(notHere(game), ["npcs is not here: the talks (each is an NPC's of the campaign's) is off"]);
+    assert.deepEqual(notHere(game), ["npcs is not here: the new characters' talks (a character of the game's taken talks all the same) is off"]);
   },
 
   "with no quests mod: a talk with no step is made; a trigger on a quest's step is refused by name": async (game: FakeGame, assert) => {

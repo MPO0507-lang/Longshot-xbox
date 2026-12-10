@@ -3,6 +3,8 @@
 // minigame host's fee checked at a yes, a round's prize given in its host's talk as it is won (`when.won`), and a
 // quest's step in the game's quest log moved on by its talk.
 
+import { has } from "longshot";
+import { changeActor } from "longshot/content";
 import * as log from "longshot/log";
 
 import { MODS } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/mods.js";
@@ -11,7 +13,8 @@ import { anchoredAtData } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data
 import { readItems, tierGameName } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/catalog.js";
 import { readMinigames } from "../vendor/@longshot/campaign-lib@0.1.0/dist/minigames/catalog.js";
 import { readSeeks } from "../vendor/@longshot/campaign-lib@0.1.0/dist/minigames/seek.js";
-import { readNpcs } from "../vendor/@longshot/campaign-lib@0.1.0/dist/npcs/catalog.js";
+import { readNpcs, readTakenNpcs } from "../vendor/@longshot/campaign-lib@0.1.0/dist/npcs/catalog.js";
+import { sharingSchedule } from "../vendor/@longshot/campaign-lib@0.1.0/dist/npcs/names.js";
 import { readQuests } from "../vendor/@longshot/campaign-lib@0.1.0/dist/quests/catalog.js";
 import { challengeName, challengeValue, logged } from "../vendor/@longshot/campaign-lib@0.1.0/dist/quests/challenge.js";
 import { readShops, saleOf } from "../vendor/@longshot/campaign-lib@0.1.0/dist/shops/catalog.js";
@@ -26,7 +29,11 @@ const items = there(MODS.items, "a talk that gives, or asks for, an item of the 
 const made: { readonly [tier: string]: string } = Object.fromEntries(items.flatMap((it) => it.tiers.map((t) => [t.id, tierGameName(it, t)] as const)));
 const shops = there(MODS.shops, "a keeper's sale in its talk") ? readShops(items) : [];
 const minigames = there(MODS.minigames, "a round started from a talk, a prize told in one") ? readMinigames(items) : [];
-const npcs = there(MODS.npcs, "the talks (each is an NPC's of the campaign's)") ? readNpcs({ shops, minigames, seeks: inGame(MODS.minigames) ? readSeeks() : [] }) : [];
+// (without the NPCs mod, the characters of the game's taken (`takes`) still talk: their talk is a patch of their
+// schedule file, below; the new characters (`look`) are the NPCs mod's to make)
+const npcs = there(MODS.npcs, "the new characters' talks (a character of the game's taken talks all the same)")
+  ? readNpcs({ shops, minigames, seeks: inGame(MODS.minigames) ? readSeeks() : [] })
+  : readTakenNpcs();
 const quests = there(MODS.quests, "a quest's step done in a talk") ? readQuests({ items, npcs }) : [];
 const dialogs = readDialogs({ npcs, quests, items });
 // (a question's yes checks Link has the fee of its NPC's minigame)
@@ -51,5 +58,23 @@ for (const d of dialogs) {
     if (t.when.prize > n) throw new Error(`data/npcs/${d.npc}/dialog.json: ${t.id}'s when.prize ${t.when.prize}: "${t.when.won}" has ${n} prize${n === 1 ? "" : "s"}`);
   }
 }
-const talks = declareDialogs(dialogs, fees, (step) => logSteps.get(step), sales, (item) => made[item] ?? item, prizes);
-log.info(`dialogs: ${dialogs.length} dialogs read; ${Object.keys(talks).length} NPCs' talks made`);
+// (a character of the game's taken: its talk turns it to Link first unless its dialog says not)
+const taken = new Map(npcs.flatMap((n) => (n.takes ? [[n.id, n.takes.actor] as const] : [])));
+const turning = new Set(dialogs.filter((d) => taken.has(d.npc) && d.turn !== false).map((d) => d.npc));
+const talks = declareDialogs(dialogs, fees, (step) => logSteps.get(step), sales, (item) => made[item] ?? item, prizes, turning);
+// (and its talk given it where the game placed it: the row in place of its own talk in its schedule file, every
+// state of the story's that has one; the actors sharing that file get it too, said here)
+let bound = 0;
+for (const d of dialogs) {
+  const actor = taken.get(d.npc);
+  if (actor === undefined || talks[d.npc] === undefined) continue;
+  if (!has("content.changeActor.talk")) {
+    log.warn(`dialogs: this Longshot cannot give a character of the game's a talk (no content.changeActor.talk): ${d.npc}'s dialog (${actor}) is not said`);
+    continue;
+  }
+  changeActor({ actor, talk: talks[d.npc] });
+  bound++;
+  const others = sharingSchedule(actor).slice(1);
+  if (others.length) log.info(`dialogs: ${d.npc}'s talk is ${others.join(", ")}'s too (${actor}'s schedule file is theirs)`);
+}
+log.info(`dialogs: ${dialogs.length} dialogs read; ${Object.keys(talks).length} NPCs' talks made${bound ? `, ${bound} of the game's characters given theirs` : ""}`);

@@ -35,8 +35,8 @@ for a missing sibling is refused by name as the game starts, never read with the
 
 | Sibling | What it adds | Without it | Refused without it |
 |---|---|---|---|
-| none (truly alone) | The mod starts, reads no dialog and makes no talk: a dialog is an NPC's of the campaign's, so it has no one to be said by (a talk of one of the game's own characters is "Not yet") | - | - |
-| **npcs** | The talks: each NPC's dialog made its talk in the game, picked and said while Link stands by it | No talk; the NPCs are not read | Every dialog (`<file> at npc: asks for the dialog of the NPC "<id>" ...: the npcs mod (<id>) is not in this game`) |
+| none (truly alone) | The mod starts and makes the talks of the game's characters taken (npc/3 `takes`: a patch of each one's schedule file, Longshot's `changeActor`'s `talk`); a new character's dialog asks for the NPCs mod | - | - |
+| **npcs** | The new characters' talks (a `look`: its copies made by the NPCs mod), and a taken character's `day` (`when.at`) | No talk for a new character, which is not read; a taken one talks all the same | A new character's dialog (`<file> at npc: asks for the dialog of the NPC "<id>" ...: the npcs mod (<id>) is not in this game`); a taken one's `when.at` |
 | **flags** | A trigger's `when.flags`, its count (`uses`: first words said once), what it sets and clears, a prize owed | Every campaign flag reads unset: first words are said again each time, nothing a talk sets is kept | - |
 | **quests** | A quest's step done in a talk (`when.step`), words while one waits (`when.waiting`) | No step is done in a talk; the quests are not read | A trigger with `when.step` or `when.waiting` |
 | **minigames** | A round started at the yes of a host's question; a win's prize told in its host's talk (`when.won`) | No round started, no prize told | A trigger with `when.won` (and, in the NPCs' data, an NPC whose `talk` names a minigame) |
@@ -47,7 +47,8 @@ for a missing sibling is refused by name as the game starts, never read with the
 The pickups mod is no longer a dependency: the mod never called it.
 
 **Tests.** `Longshot.exe mod test game/mods/campaign-dialogs` runs them. Each sibling absent and truly alone:
-`test/siblings.test.ts` (`test/fixture-hello`, `test/fixture-none`). Beside the campaign (`test/campaign.ts`; skipped where the
+`test/siblings.test.ts` (`test/fixture-hello`, `test/fixture-none`). The game's characters taken, with and without the
+NPCs mod: `test/taken.test.ts` (`test/fixture-taken`). Beside the campaign (`test/campaign.ts`; skipped where the
 mod is alone): `test/talks.test.ts`, its debug page's Talk, its talks made and a talk's rupees. With no campaign:
 `test/alone.test.ts`; `test/talk.test.ts`, the talks' runtime over a dialog of the test's own (the trigger picked, the
 one the game says held to its end, a talk left open); `test/checks.test.ts`, what the reader and the catalog refuse.

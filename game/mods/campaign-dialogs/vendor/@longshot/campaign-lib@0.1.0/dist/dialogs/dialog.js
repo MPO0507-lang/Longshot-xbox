@@ -121,7 +121,7 @@ function readTrigger(v, at) {
     };
 }
 function readDialog(o, at) {
-    object(o, at, ["format", "id", "npc", "triggers"]);
+    object(o, at, ["format", "id", "npc", "triggers", "turn"]);
     const triggers = list(o.triggers, at.field("triggers"), { min: 1, max: 64 }).map((x, i) => readTrigger(x, at.field("triggers").index(i)));
     const seen = new Set();
     triggers.forEach((t, i) => {
@@ -133,6 +133,7 @@ function readDialog(o, at) {
         id: text(o.id, at.field("id"), { pattern: ID, max: 20 }),
         npc: text(o.npc, at.field("npc"), { pattern: ID, max: 20 }),
         triggers,
+        ...(o.turn !== undefined ? { turn: o.turn === true || o.turn === false ? o.turn : at.field("turn").fail("is true or false") } : {}),
     };
 }
 function fromV1(o) {

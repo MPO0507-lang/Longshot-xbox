@@ -1,0 +1,18 @@
+# A campaign of the tests' (test/taken.test.ts): two characters the game placed, taken where they stand (made-up names),
+# each given a dialog: the smith turns to Link as his talk starts, the guard keeps facing his post ("turn": false). It
+# asks for the dialogs mod alone: a taken character's talk needs no NPCs mod.
+id = "test/fixture-taken"
+name = "Fixture: the game's characters given a talk"
+version = "0.1.0"
+api = "0.1"
+runtime = "js"
+entry = "src/main.js"
+saves = "separate"
+multiplayer = "all"
+dependencies = ["system/campaign-dialogs >= 0.1.0"]
+
+[campaign]
+title = "Fixture: the game's characters given a talk"
+
+[game]
+builds = ["*"]
