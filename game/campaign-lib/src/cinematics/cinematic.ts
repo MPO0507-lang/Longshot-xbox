@@ -41,7 +41,7 @@ export type Fx = {
 export type CineEvent =
   | { readonly t: number; readonly sound: string; readonly at?: Vec; readonly volume: number }
   | { readonly t: number; readonly set: string }
-  | { readonly t: number; readonly play: string | null }
+  | { readonly t: number; readonly play: string | null; readonly npc?: string }
   | { readonly t: number; readonly look: string; readonly hidden?: boolean; readonly effects?: number; readonly over?: number };
 
 export type Cinematic = {
@@ -118,6 +118,8 @@ function frames<T extends readonly number[]>(v: J, at: string, n: number, length
 const FILE = /^[a-z0-9_][a-z0-9_.-]*\/?[a-z0-9_.-]*$/;
 const NAME = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
 const ID = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
+/** An NPC a `play` names: one of the campaign's by its id, or a character of the game's by its actor's name. */
+const NPC = /^([a-z][a-z0-9]*(-[a-z0-9]+)*|[A-Z][A-Za-z0-9_]{0,63})$/;
 
 function file(v: J, at: string, ext: readonly string[]): string {
   const f = str(v, at, FILE);
@@ -126,12 +128,12 @@ function file(v: J, at: string, ext: readonly string[]): string {
 }
 
 function readEvent(v: J, at: string, length: number): CineEvent {
-  const o = obj(v, at, ["t", "sound", "at", "volume", "set", "play", "look", "hidden", "effects", "over"]);
+  const o = obj(v, at, ["t", "sound", "at", "volume", "set", "play", "npc", "look", "hidden", "effects", "over"]);
   const t = num(o.t, `${at}.t`, 0, length);
   const kinds = ["sound", "set", "play", "look"].filter((k) => k in o);
   if (kinds.length !== 1) fail(at, 'wants one of "sound", "set", "play" or "look"');
   // (a field of another kind of event does nothing here: a mistake, said)
-  const own: { [kind: string]: readonly string[] } = { sound: ["at", "volume"], set: [], play: [], look: ["hidden", "effects", "over"] };
+  const own: { [kind: string]: readonly string[] } = { sound: ["at", "volume"], set: [], play: ["npc"], look: ["hidden", "effects", "over"] };
   for (const k of Object.keys(o)) {
     if (k !== "t" && k !== kinds[0] && !k.startsWith("x-") && !own[kinds[0]].includes(k)) fail(`${at}.${k}`, `is not a field of a "${kinds[0]}" event`);
   }
@@ -144,7 +146,11 @@ function readEvent(v: J, at: string, length: number): CineEvent {
     };
   }
   if (kinds[0] === "set") return { t, set: str(o.set, `${at}.set`, NAME) };
-  if (kinds[0] === "play") return { t, play: o.play === null ? null : str(o.play, `${at}.play`, NAME) };
+  if (kinds[0] === "play") {
+    // (an NPC's body (version 2): one of the campaign's by its id, or a character of the game's own by its actor's name)
+    const npc = o.npc === undefined ? undefined : str(o.npc, `${at}.npc`, NPC);
+    return { t, play: o.play === null ? null : str(o.play, `${at}.play`, NAME), ...(npc !== undefined ? { npc } : {}) };
+  }
   const hidden = o.hidden === undefined ? undefined : typeof o.hidden === "boolean" ? o.hidden : fail(`${at}.hidden`, "is true or false");
   const effects = o.effects === undefined ? undefined : num(o.effects, `${at}.effects`, 0.2, 5);
   if (hidden === undefined && effects === undefined) fail(at, 'a look wants "hidden", "effects" or both');
@@ -163,7 +169,8 @@ export function readCinematic(file_: string, v: J): Cinematic {
   const o = obj(v, file_, ["$schema", "format", "length", "camera", "props", "fx", "link", "events"]);
   if (o.$schema !== undefined && typeof o.$schema !== "string") fail(`${file_}.$schema`, "wants its JSON Schema's address, a text");
   // (a prefix before it or not, as every structure's format: ../data/format.ts)
-  const refused = formatRefused(o.format, "cinematic", 1);
+  // (version 2 added a `play`'s `npc`: a version 1 file reads as it is)
+  const refused = formatRefused(o.format, "cinematic", 1) && formatRefused(o.format, "cinematic", 2);
   if (refused) fail(`${file_}.format`, refused);
   const length = num(o.length, `${file_}.length`, 0.1, 120);
   const camera = frames<CameraFrame>(o.camera, `${file_}.camera`, 7, length);
