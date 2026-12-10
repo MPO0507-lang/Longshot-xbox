@@ -34,7 +34,8 @@ and says how the official index uses them. The commands below run from the root 
    need Python 3.11 or newer and `git`; signing also needs OpenSSL 3 or Python's `cryptography` package. Delete what
    is the official index's: the submissions under `mods/`, and the old `longshot-repo.json`, its `.sig` and the
    `.lsmod` at the root. `site/` (the official website) and `.forgejo/` (its pull-request check) are optional.
-2. **Make a key.**
+2. **Make a key** (already running an index made with `mod publish`? Keep its key, its URL and its files:
+   [moving an index from `mod publish`](#moving-an-index-from-mod-publish)).
 
    ```sh
    python3 -I tools/keygen.py ~/keys/my-index.pem
@@ -101,16 +102,18 @@ and says how the official index uses them. The commands below run from the root 
    ```
 
 7. **Host the two files** side by side on any HTTPS host that serves them as they are: the signature must be at the
-   index's URL with `.sig` added, and the index's URL must end in `/longshot-repo.json`. Commit them to a branch of
-   your fork and use the raw file's address (on Forgejo or Gitea
+   index's URL with `.sig` added, and the index's URL must end in `/longshot-repo.json`. Copy both from `build/`
+   (which git ignores) to the root of a branch of your fork, commit them there and use the raw file's address (on Forgejo or Gitea
    `https://<forge>/<owner>/<repo>/raw/branch/<branch>/longshot-repo.json`, on GitHub
    `https://raw.githubusercontent.com/<owner>/<repo>/<branch>/longshot-repo.json`), or put them on a static site.
    The address must stay the same from one update to the next, so not one that names a release's tag. A git address
    works too when the two files are at the root of the repository's default branch, but only on a PC that has `git`
    installed, which most Windows PCs do not.
 8. **Give players the URL and the key.** They add the index's URL in the launcher (**Add mods**, then **Manage
-   repositories**: paste it, check the key it shows, add it) or with `Longshot.exe mod source add <url>`, then
-   `--yes` once the name, key and mods it shows are right. The game's Mods tab cannot add a source: once added in the
+   repositories**: paste it, check the key it shows, add it) or on the command line: `Longshot.exe mod source add
+   <url>` shows its name, key and mods, and once the key is checked against yours, `Longshot.exe mod source add <url>
+   --accept-key <the checked key> --yes` adds it. With `--accept-key` the index is fetched again and taken only if
+   signed by that key; `--yes` alone accepts whatever key the second fetch names. The game's Mods tab cannot add a source: once added in the
    launcher, its mods show there too. Put your public key where players can check it (your fork's README), so they
    can compare it with the one they are shown.
 9. **Publish an update.** Add the new release to the mod's file (a new `[[release]]` at the end; a new mod is a new
@@ -131,6 +134,26 @@ and says how the official index uses them. The commands below run from the root 
 10. **A lost or changed key.** Without the private key you cannot sign the index again, and a new key makes every
     player's refresh fail (`key_changed`) until they accept it on purpose: `Longshot.exe mod source add <url>
     --accept-key <new public key> --yes`. Tell them first, and how to check the new key.
+
+### Moving an index from `mod publish`
+
+Builders before this change had a `mod publish` command, which wrote and signed the index itself. An index it made
+is read by players as before; to update it, move to the tools without changing anything players have:
+
+- **The same URL.** Keep serving `longshot-repo.json` and its `.sig` where they are now, and the packages `mod
+  publish` copied beside them at the URLs the index names: a published release never changes.
+- **The same key.** Its public key is the index's `key`. A PEM written by `mod publish --new-key`, or by `openssl
+  genpkey`, is what `--key-file` takes as it is, and so is the 32-byte seed raw or as 64 hex digits. A seed kept in
+  base64, which `mod publish` also took, is not: decode it first, `base64 -d seed.b64 > seed.key`, and give
+  `seed.key` (keep it as secret as the PEM).
+- **The same name.** Give `--name` the index's `name`, or the name players see changes.
+- **The current index as the first `--published`.** Download the hosted `longshot-repo.json` and build with
+  `--published` pointing at it: every mod and release in it is carried over as it is, so you need submission files
+  only for the mods you add releases to, with the new `[[release]]` in them (a release already published may be
+  listed too, pinned the same way: the same commit, or the same files and `sha256`). Run `verify_index.py` on the
+  hosted URL first: the tools read an index as Longshot does, except that a release's `git` URL must be `https://`,
+  so an index with a release `mod publish --git` pinned at an `ssh://` or `user@host:path` address can't be carried
+  over.
 
 **Never put game files in it**: nothing from the game, its keys, or anything made from them (dumps, extracted
 assets, generated `*.skeleton.gltf`). Mods ship only their own source and assets.
@@ -211,10 +234,11 @@ Releases of two sources are never mixed: an installed mod remembers its source, 
   bytes), `permissions` (the manifest's), and its files one of two ways (or both):
   - **`files`**: release files, `.lsmod` packages at HTTPS URLs, each holding the same files (mirrors);
   - **`git`**: a commit of a git repository (`url`, the full `commit` id, and `path`, the mod's folder in it).
-- A release may also say `api_minor` (the minor of the manifest's `api`, which decides what fits a 0.x API),
-  `dependencies` (the manifest's, as it writes them), `licence` (its SPDX expression), `prerelease`, `withdrawn` (taken
-  back: never offered as the newest, an update or a dependency) and `replaces_game_files` (it ships a `romfs/`), all
-  optional. LongshotMods' tools write them from the release's own `mod.toml`.
+- A release may also say, all optional: from its `mod.toml`, `api_minor` (the minor of `api`, which decides what
+  fits a 0.x API), `dependencies` (as the manifest writes them) and `licence` (its `license`, an SPDX expression; the
+  reader takes `license` as the key's name too); from the submission, `prerelease` and `withdrawn` (taken back: never
+  offered as the newest, an update or a dependency, and not installed unless named by its version); and, from the
+  release's files, `replaces_game_files` (it ships a `romfs/`), which the tools set themselves.
 - Refused too: a release with neither `git` nor `files`, a URL that is not HTTPS (git's may also be `ssh://` or
   `user@host:path`), a hash that is not 64 lower-case hex digits, an id or a version the manifest reader would refuse,
   and an id, or a mod's version, twice.
@@ -235,7 +259,8 @@ files as the builder does.
 ## Accepting a key
 
 A repo's key is accepted **when the player adds the repo**: `source add` shows the key the index names, and adding it
-(`--yes`, or the launcher's Add) accepts that key. From then on every fetch of the index must be signed by it.
+(`--yes`, or the launcher's Add) accepts that key; `--accept-key <key> --yes` accepts only the key given, refusing an
+index signed by another. From then on every fetch of the index must be signed by it.
 
 When a repo's index names another key, or its signature does not verify, the fetch is refused (`key_changed`,
 `signature`) and the source keeps what it listed before. The player accepts a new key only on purpose: `source add <url>
