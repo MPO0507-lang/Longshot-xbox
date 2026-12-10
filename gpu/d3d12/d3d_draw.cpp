@@ -4102,6 +4102,9 @@ struct BindKept {
 /// the pipeline: the viewports and scissors (vp: the viewports, whose first one's size the runtime data takes), the blend factor,
 /// the stencil reference. Each is set on the list when it differs from what the list holds (bound_targets). s: the State, or a
 /// BindState kept
+/// (end of this file) The blend factor a draw sets on the list: the state's blend constant, or its alpha in every channel
+void blend_factor_of(const State& s, float out[4]);
+
 template <class S>
 void targets_set(ID3D12GraphicsCommandList* l, const S& s, const DrawTargets& g, D3D12_CPU_DESCRIPTOR_HANDLE dsv, D3D12_VIEWPORT vp[16]) {
     BoundTargets& b = bound_targets;
@@ -4147,9 +4150,13 @@ void targets_set(ID3D12GraphicsCommandList* l, const S& s, const DrawTargets& g,
         l->RSSetScissorRects(16, sc);
         std::memcpy(b.sc, sc, sizeof b.sc);
     }
-    if (fresh || std::memcmp(b.blend, s.blend_color, sizeof b.blend)) {
-        l->OMSetBlendFactor(s.blend_color);
-        std::memcpy(b.blend, s.blend_color, sizeof b.blend);
+    // (blend_color: the factor blend_factor_of gives, a BindState's kept as it gave it)
+    float factor[4];
+    if constexpr (std::is_same_v<S, State>) blend_factor_of(s, factor);
+    else std::memcpy(factor, s.blend_color, sizeof factor);
+    if (fresh || std::memcmp(b.blend, factor, sizeof b.blend)) {
+        l->OMSetBlendFactor(factor);
+        std::memcpy(b.blend, factor, sizeof b.blend);
     }
     const UINT stencil = s.stencil_ref[0] & 0xFF;
     if (fresh || b.stencil != stencil) {
@@ -4188,7 +4195,7 @@ void bind_targets(ID3D12GraphicsCommandList* l, const State& s, const DrawTarget
         k.depth_near = s.depth_near, k.depth_far = s.depth_far;
         std::memcpy(k.scissor, s.scissor, sizeof k.scissor);
         std::memcpy(k.stencil_ref, s.stencil_ref, sizeof k.stencil_ref);
-        std::memcpy(k.blend_color, s.blend_color, sizeof k.blend_color);
+        blend_factor_of(s, k.blend_color);   // (as targets_set sets it from the State)
         return;
     }
     targets_set(l, s, g, dsv, vp);
@@ -7073,5 +7080,44 @@ std::string vram_more_line() {
              (unsigned long long)(batch_payload_bytes >> 20), (unsigned long long)(mirrors_bytes >> 20));
     return b;
 }
+
+namespace {   // (the one targets_set declares it in)
+
+// doc: docs/d3d12.md#43-what-a-draw-sets-again
+/// The blend factor a draw sets on the list (OMSetBlendFactor): the state's blend constant, or its alpha in every channel where
+/// the colour factors of the targets that blend take the constant's alpha alone. D3D12's colour factor BLEND_FACTOR is the
+/// constant's colour, and its alpha there (ALPHA_FACTOR) needs a device feature (d3d_pipeline.cpp blend_factor): NVN's
+/// CONSTANT_ALPHA in a colour factor was the whole constant. The title menu's buttons blend white, constant (1, 1, 1, a), by
+/// it: solid boxes behind their text where Vulkan has them faded. An alpha factor reads the constant's alpha either way.
+/// A draw whose colour factors take both the constant's colour and its alpha: the constant, as before (logged once).
+/// RX_D3D12_BLEND_ALPHA_CONSTANT=0: the constant, as before
+void blend_factor_of(const State& s, float out[4]) {
+    std::memcpy(out, s.blend_color, 16);
+    static const bool on = env_int("RX_D3D12_BLEND_ALPHA_CONSTANT", 1) != 0;
+    if (!on || !s.color.blend_en) return;
+    const auto is_alpha = [](uint32_t f) {
+        return f == NVN_BLEND_FUNC_CONSTANT_ALPHA || f == NVN_BLEND_FUNC_ONE_MINUS_CONSTANT_ALPHA;
+    };
+    const auto is_colour = [](uint32_t f) {
+        return f == NVN_BLEND_FUNC_CONSTANT_COLOR || f == NVN_BLEND_FUNC_ONE_MINUS_CONSTANT_COLOR;
+    };
+    bool alpha = false, colour = false;
+    for (int i = 0; i < 8; i++) {
+        if (!((s.color.blend_en >> i) & 1)) continue;
+        const nvn_blend_st& n = s.blend[i];
+        if (n.eq_rgb == NVN_BLEND_EQUATION_MIN || n.eq_rgb == NVN_BLEND_EQUATION_MAX) continue;   // (no factors: blend_desc)
+        alpha = alpha || is_alpha(n.src_rgb) || is_alpha(n.dst_rgb);
+        colour = colour || is_colour(n.src_rgb) || is_colour(n.dst_rgb);
+    }
+    if (!alpha) return;
+    if (colour) {
+        static int told;
+        if (told++ < 2) logf("d3d12: draws: a blend takes both the blend constant's colour and its alpha: the colour there");
+        return;
+    }
+    out[0] = out[1] = out[2] = s.blend_color[3];
+}
+
+}  // namespace
 
 }  // namespace d3d

@@ -383,6 +383,7 @@ def main():
         "draw_targets": block(src, "struct DrawTargets {"),
         "bound": bound,
         "bind_targets": "\n".join([block(src, "struct BindState {") + ";", block(src, "struct BindKept {") + ";",
+                                   "void blend_factor_of(const State& s, float out[4]) { std::memcpy(out, s.blend_color, sizeof s.blend_color); }",
                                    block(src, "template <class S>\nvoid targets_set("),
                                    block(src, "void bind_targets(ID3D12GraphicsCommandList* l, const State& s, const DrawTargets& g,")]),
     }

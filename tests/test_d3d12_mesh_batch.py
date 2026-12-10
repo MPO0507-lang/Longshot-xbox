@@ -1953,6 +1953,7 @@ def cuts_of():
             block(draw, "bool stage_writes_memory(const Stage& st) {"),
             block(draw, "struct BindState {") + ";",
             block(draw, "struct BindKept {") + ";",
+            "void blend_factor_of(const State& s, float out[4]) { std::memcpy(out, s.blend_color, sizeof s.blend_color); }",
             block(draw, "template <class S>\nvoid targets_set("),
             block(draw, "void bind_targets(ID3D12GraphicsCommandList* l, const State& s, const DrawTargets& g,"),
         ]),

@@ -623,6 +623,7 @@ def main():
     bind_targets = block(draw, BIND_TARGETS)
     if "struct BindKept {" in draw:   # (its second half, targets_set, and what a mesh batch's member keeps)
         bind_targets = "\n".join([block(draw, "struct BindState {") + ";", block(draw, "struct BindKept {") + ";",
+                                  "void blend_factor_of(const State& s, float out[4]) { std::memcpy(out, s.blend_color, sizeof s.blend_color); }",
                                   block(draw, "template <class S>\nvoid targets_set("), bind_targets])
     code = HARNESS
     for k, v in (("@@KEY@@", block(tex, "struct Key {")), ("@@KEY_HASH@@", block(tex, "struct KeyHash {")),
