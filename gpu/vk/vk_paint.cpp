@@ -894,9 +894,6 @@ void layout(VkCommandBuffer cmd, VkImage image, VkImageLayout from, VkImageLayou
     d.imageMemoryBarrierCount = 1, d.pImageMemoryBarriers = &b;
     vkCmdPipelineBarrier2(cmd, &d);
 }
-/// The paper white of the recording in hand (record_target takes it once): the host publishes settings between reads, and an
-/// image's coding (upload), its pixels and the tints drawn over it must use the one value
-static int recording_white = 200;
 /// tex's pixels in rect (x, y, w, h), in its image's format, into dst
 void pixels(const Texture& tex, int x, int y, int w, int h, unsigned char* dst) {
     const int bpp = tex.bpp();
@@ -904,7 +901,7 @@ void pixels(const Texture& tex, int x, int y, int w, int h, unsigned char* dst) 
         const unsigned char* src = tex.pixels.data() + ((size_t)(y + row) * tex.w + x) * bpp;
         unsigned char* out = dst + (size_t)row * w * bpp;
         if (tex.format == Format::kRgba8 && dev.hdr) {   // (a colour image, as HDR10 shows it)
-            const float white = (float)recording_white;
+            const float white = (float)std::clamp(settings_now().hdr_paper_white, 80, 400);
             for (int i = 0; i < w; i++) {
                 Col c;
                 memcpy(&c, src + i * 4, 4);
@@ -941,7 +938,7 @@ bool upload(VkCommandBuffer cmd, Texture& tex) {
     // (create_swapchain): an image made for another is made again, whole, from its pixels)
     const uint32_t coded = tex.format != Format::kRgba8 ? 0u
                            : (srgb_target ? 1u : 0u) |
-                                 (dev.hdr ? (uint32_t)recording_white << 1 : 0u);
+                                 (dev.hdr ? (uint32_t)std::clamp(settings_now().hdr_paper_white, 80, 400) << 1 : 0u);
     if (tex.up && coded != tex.coded) {
         Dead d{presents};
         d.image = tex.image, d.alloc = tex.alloc, d.view = tex.view, d.set = tex.set;
@@ -1495,7 +1492,6 @@ static bool record_target(VkCommandBuffer cmd, VkImage image, VkImageView view, 
     offscreen_was_drawn = false;
     presents++;
     reap(false);
-    recording_white = std::clamp(settings_now().hdr_paper_white, 80, 400);   // (once: upload, pixels and colours below)
     if (!ready || !image || !view) return false;
     bool textures_ok = true;   // (a texture that could not be made has no descriptor: draws that sample it must not be recorded)
     for (Texture* t : live) textures_ok &= upload(cmd, *t);
@@ -1505,7 +1501,7 @@ static bool record_target(VkCommandBuffer cmd, VkImage image, VkImageView view, 
         return false;
     }
     Colours colours;
-    colours.mode = mode, colours.hdr = hdr, colours.white = (float)recording_white;
+    colours.mode = mode, colours.hdr = hdr, colours.white = (float)std::clamp(settings_now().hdr_paper_white, 80, 400);
     if (off.list && off.image && off.view && off.w && off.h && off.list->IdxBuffer.Size) {   // (its glyphs and images are up)
         Colours plain;   // (the labels: linear for an sRGB target alone; the scene's own passes after the world layer
                          // apply the Colour vision mode and HDR10 to them)

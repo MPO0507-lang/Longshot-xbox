@@ -104,17 +104,13 @@ int main(int argc, char** argv) {
     int fail = 0;
     prepare(3840, 2160, 2560, 1440, VK_FORMAT_A2B10G10R10_UNORM_PACK32, 7);   /* (8x: seven made frames) */
     const int tries = made_tries;
-    for (int present = 0; present < 3; present++) {   /* (the next presents ask for the same set) */
-        const bool prepared = prepare(3840, 2160, 2560, 1440, VK_FORMAT_A2B10G10R10_UNORM_PACK32, 7);
-        /* (some made: a set past them is prepared all the same, its history kept, and generate takes none of it: g.made_most
-           is what it reads. None made: not prepared) */
-        if (prepared != (refuse_made > 0) || (refuse_made > 0 && g.made_most != (uint32_t)refuse_made)) {
-            std::fprintf(stderr, "FAIL: made frame %d refused: a set of 7 %s (made_most %u)\n", refuse_made + 1,
-                         prepared ? "prepared with no cap kept" : "not prepared though some were made", g.made_most);
+    for (int present = 0; present < 3; present++)   /* (the next presents ask for the same set) */
+        if (prepare(3840, 2160, 2560, 1440, VK_FORMAT_A2B10G10R10_UNORM_PACK32, 7)) {
+            std::fprintf(stderr, "FAIL: made frame %d refused: a set of 7 still prepared (%u made): its passes recorded for "
+                         "a set the caller throws away\n", refuse_made + 1, g.ready);
             fail = 1;
             break;
         }
-    }
     if (made_tries != tries) {
         std::fprintf(stderr, "FAIL: made frame %d refused: its allocation tried %d more times over 3 presents\n",
                      refuse_made + 1, made_tries - tries);
@@ -126,28 +122,6 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "FAIL: made frame %d refused: a set of 4 %s\n", refuse_made + 1,
                      fits ? "allocated again" : "was not prepared, though 4 were made");
         fail = 1;
-    }
-    if (refuse_made == 0) {
-        /* (the first image refused: not for good. Not again at once, again after a wait at that size, and at once at another) */
-        if (g.failed) {
-            std::fprintf(stderr, "FAIL: the first made frame refused: frame generation is off for the run\n");
-            fail = 1;
-        }
-        refuse_made = -1;   /* (the old images retired: the memory is there) */
-        int calls = 0;
-        while (calls < 400 && !prepare(3840, 2160, 2560, 1440, VK_FORMAT_A2B10G10R10_UNORM_PACK32, 7)) calls++;
-        if (calls < 100 || calls > 150) {
-            std::fprintf(stderr, "FAIL: the first made frame refused: tried again after %d presents, not about 120\n", calls);
-            fail = 1;
-        }
-        release();
-        refuse_made = 0;
-        prepare(3840, 2160, 2560, 1440, VK_FORMAT_A2B10G10R10_UNORM_PACK32, 7);   /* (refused again) */
-        refuse_made = -1;
-        if (!prepare(2560, 1440, 1706, 960, VK_FORMAT_A2B10G10R10_UNORM_PACK32, 7)) {
-            std::fprintf(stderr, "FAIL: the first made frame refused at 4K: not tried at once at another size\n");
-            fail = 1;
-        }
     }
     release();   /* (frame generation stopped) */
     if (live_images) {
@@ -188,9 +162,6 @@ def main():
         "bool prepare(",
         "void release()",
     ))
-    # (generate, which a harness cannot run: a set past what was made at this size makes none of it, its history still kept)
-    if "if (count > g.made_most) count = 0;" not in block(fi, "uint32_t generate(VkCommandBuffer cmd, const Inputs& in"):
-        raise SystemExit("FAIL: vk_fsr3fi.cpp generate: a set past made_most must make none (history kept), not return early")
     code = HARNESS.replace("@STRUCTS@", structs).replace("@FUNCTIONS@", fns)
     failed = []
     with tempfile.TemporaryDirectory(prefix="fsr3fi-made-failure-") as tmp:

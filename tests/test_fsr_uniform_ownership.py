@@ -38,7 +38,7 @@ def main():
             fields = "slot_fi=0,slot_pyramid=0,slot_of=0,slot_of_spd=0" if fi else "slot_fsr=0,slot_spd=0"
             # (frame interpolation: generate returns how many frames it made, 0 for none, and has a block per made frame;
             # these are made frame 0's, of a set with none to make: AMD's midpoint, the bytes as set)
-            ready = "uint32_t ready=1,made_most=7,of_width=1920,of_height=1080,of_levels=7;" if fi else ""
+            ready = "uint32_t ready=1,of_width=1920,of_height=1080,of_levels=7;" if fi else ""
             state = "struct { VkDeviceSize " + fields + ",frame_stride=0;bool lut_uploaded=true,first_evaluation=true,first_frame=true,prepared_dynamic=false;uint64_t sequence=0;uint32_t parity=0;" + ready + "Image made[1];} g;"
             refused = "return 0;" if fi else "return false;"
             if fi:
