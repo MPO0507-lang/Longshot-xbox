@@ -449,7 +449,12 @@ pub fn check_module_abi(gen_dir: &Path, root: &Path) -> Result<()> {
 /// tree's host is compiled against the lift's header and would build a module whose tables it does not keep as the runtime
 /// reads them (a tree before the marks' summary would mark pages and not their groups).
 pub fn check_tree_module_abi(root: &Path) -> Result<()> {
-    let (tree, here) = (tree_module_abi(root)?, lift::whole::module_abi_here());
+    check_tree_module_abi_of(root, crate::sources::carried_tree())
+}
+
+/// [`check_tree_module_abi`], the program carrying the tree `carried` ([`tree_module_abi_of`]).
+fn check_tree_module_abi_of(root: &Path, carried: Option<&Path>) -> Result<()> {
+    let (tree, here) = (tree_module_abi_of(root, carried)?, lift::whole::module_abi_here());
     if tree == here {
         return Ok(());
     }
@@ -464,13 +469,31 @@ pub fn check_tree_module_abi(root: &Path) -> Result<()> {
 }
 
 /// The game module's ABI the tree at `root` speaks: its runtime header's (builder/rt/a64.h A64_MODULE_ABI), which its host
-/// is written against; for a tree without one, this builder's own (the lift's, [`lift::whole::module_abi_here`]): the
-/// source pack a player's builder carries and builds from has the host and no builder/ (sources.rs TREE), its runtime
-/// being the builder's own, so such a tree is this builder's by how it is made. A header there without an ABI the
-/// builder can read: refused, not taken as this builder's.
+/// is written against. A tree without one speaks this builder's own (the lift's, [`lift::whole::module_abi_here`]) only
+/// where it is the source pack this builder carries and builds from ([`crate::sources::carried_tree`]): that pack has the
+/// host and no builder/ (sources.rs TREE), its runtime being the builder's own. Any other tree without one (an unpacked
+/// pack named by `--root` or LONGSHOT_ROOT, maybe an older release's, whose host may be written against an older table)
+/// is refused, as its ABI cannot be known. A header there without an ABI the builder can read: refused too.
 pub fn tree_module_abi(root: &Path) -> Result<u32> {
+    tree_module_abi_of(root, crate::sources::carried_tree())
+}
+
+/// [`tree_module_abi`], the program carrying the tree `carried`.
+fn tree_module_abi_of(root: &Path, carried: Option<&Path>) -> Result<u32> {
     let h = root.join("builder").join("rt").join("a64.h");
-    Ok(header_module_abi(&h, "the tree to build")?.unwrap_or_else(lift::whole::module_abi_here))
+    match header_module_abi(&h, "the tree to build")? {
+        Some(abi) => Ok(abi),
+        None if carried == Some(root) => Ok(lift::whole::module_abi_here()),
+        None => Err(Error::format(
+            "the tree to build",
+            format!(
+                "{} has no builder/rt/a64.h, so the game module's ABI its host is written against is not known (only the \
+                 source pack this builder carries is taken as its own): name a checkout of Longshot, or build the pack with \
+                 the builder that carries it",
+                root.display()
+            ),
+        )),
+    }
 }
 
 /// The game module's ABI the runtime header at `path` speaks: None, no such file; refused (`what`, with the path), a file
@@ -804,19 +827,26 @@ mod tests {
     #[test]
     fn a_build_refuses_a_tree_of_another_module_abi() {
         // (a tree of the older table, ABI 2, refused, naming both; one without a runtime header (a host and no header, as
-        // the source pack a player's builder carries: sources.rs TREE), or of this ABI, built)
+        // the source pack a player's builder carries: sources.rs TREE) built where it is the tree the builder carries and
+        // refused where it is not (an unpacked pack named by --root); one of this ABI, built)
         let root = std::env::temp_dir().join(format!("build-driver-build-abi-{}", std::process::id()));
         let rt = root.join("builder").join("rt");
         std::fs::create_dir_all(&rt).unwrap();
         std::fs::create_dir_all(root.join("host")).unwrap();
         let here = lift::whole::module_abi_here();
-        let none = super::check_tree_module_abi(&root);
+        let none = super::check_tree_module_abi_of(&root, Some(&root));
+        let named = super::check_tree_module_abi_of(&root, None);
+        let other = super::check_tree_module_abi_of(&root, Some(&root.join("carried")));
         std::fs::write(rt.join("a64.h"), format!("#define A64_MODULE_ABI {}\n", here - 1)).unwrap();
         let older = super::check_tree_module_abi(&root);
         std::fs::write(rt.join("a64.h"), format!("#define A64_MODULE_ABI {here}\n")).unwrap();
         let same = super::check_tree_module_abi(&root);
         let _ = std::fs::remove_dir_all(&root);
         assert!(none.is_ok() && same.is_ok(), "{none:?} {same:?}");
+        for (refused, what) in [(named, "no tree carried"), (other, "another tree carried")] {
+            let e = refused.unwrap_err().to_string();
+            assert!(e.contains("has no builder/rt/a64.h") && e.contains("not known"), "a headerless tree, {what}: {e}");
+        }
         let e = older.unwrap_err().to_string();
         assert!(e.contains(&format!("ABI {}", here - 1)) && e.contains(&format!("writes {here}")), "{e}");
     }
@@ -947,15 +977,31 @@ mod tests {
     #[test]
     fn a_compile_alone_checks_the_lift_against_the_tree_it_compiles() {
         // (`--root` another checkout, of the older table: its lift of the same ABI passes, as its host is written against
-        // it, and one of this builder's ABI is refused; a tree without a runtime header: this builder's own)
+        // it, and one of this builder's ABI is refused; a tree without a runtime header: this builder's own where it is the
+        // tree the builder carries, else refused)
         let d = std::env::temp_dir().join(format!("build-driver-tree-abi-{}", std::process::id()));
         let (root, gen_dir) = (d.join("tree"), d.join("work").join("gen"));
         std::fs::create_dir_all(root.join("builder").join("rt")).unwrap();
         std::fs::create_dir_all(gen_dir.join("rt")).unwrap();
         let here = lift::whole::module_abi_here();
         let older = format!("#define A64_MODULE_ABI {}\n", here - 1);
-        assert_eq!(super::tree_module_abi(&root).unwrap(), here, "no header in the tree: the builder's own");
+        assert_eq!(
+            super::tree_module_abi_of(&root, Some(&root)).unwrap(),
+            here,
+            "no header, the carried tree: the builder's"
+        );
+        let e = super::tree_module_abi_of(&root, None).unwrap_err().to_string();
+        assert!(
+            e.contains("has no builder/rt/a64.h") && e.contains("not known"),
+            "no header, a tree named: refused, {e}"
+        );
+        assert!(super::tree_module_abi_of(&root, Some(&d.join("carried"))).is_err(), "no header, not the carried tree");
         std::fs::write(root.join("builder").join("rt").join("a64.h"), &older).unwrap();
+        assert_eq!(
+            super::tree_module_abi_of(&root, Some(&root)).unwrap(),
+            here - 1,
+            "the tree's header, carried or not"
+        );
         assert_eq!(super::tree_module_abi(&root).unwrap(), here - 1, "the tree's own header");
         std::fs::write(gen_dir.join("rt").join("a64.h"), &older).unwrap();
         let same = super::check_module_abi(&gen_dir, &root);

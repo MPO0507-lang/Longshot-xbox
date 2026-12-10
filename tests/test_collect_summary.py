@@ -20,7 +20,9 @@ tests check the IR). The checks:
   the next range sharing its page, and a mark published in the group before; a page marked before the walk and marked
   again right after its take (random, and at the page two taken groups' windows share): found once in the walk and once
   in the next;
-- five threads (three writers bumping a page's version before they mark it, two walks) for half a second: once the
+- (where the fixture's threads are built, POSIX's: not on Windows, which runs the rest; and with the vector reader, as
+  the word walk's plain loads beside atomic writers are a data race in C's memory model) five threads (three writers
+  bumping a page's version before they mark it, two walks) for half a second: once the
   writers stop and two last walks run, every page's latest version was read by a walk after a mark of it was taken, and
   no mark of the walked pages is left (a mark whose group's byte was lost);
 - HOS_COLLECT_SUMMARY: on unset, off by the switches' one rule, logged once; the host's two callbacks (host_collect,
@@ -47,7 +49,6 @@ import tempfile
 from pathlib import Path
 
 RUN_ALL_ARGS = ["--cc", "{cc}"]
-RUN_ALL_SKIP = {"windows": "the fixture's threads are POSIX's (pthread): the code is the same C on every OS"}
 
 ROOT = Path(__file__).resolve().parents[1]
 OFF = ("", "0", "false", "off", "no")
@@ -55,14 +56,20 @@ OFF = ("", "0", "false", "off", "no")
 FIXTURE = r"""
 #define _POSIX_C_SOURCE 200112L
 #define _GNU_SOURCE
+/* (FIXTURE_THREADS 0: no threads, as on Windows, where the fixture's threads (POSIX's) are not built) */
+#ifndef FIXTURE_THREADS
+#define FIXTURE_THREADS 1
+#endif
+#if FIXTURE_THREADS
 #include <pthread.h>
+#include <unistd.h>
+#endif
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-#include <unistd.h>
 #include "a64.h"            /* (rt/a64.h itself, its a64_config.h scaled: A64_DIRTY_PAGES 0x10000) */
 #include "longshot_env.h"   /* (env_value_off: the switches' one rule) */
 
@@ -478,6 +485,7 @@ static void writers_order(void) {
     memset(a64_dirty, 0, sizeof a64_dirty);
 }
 
+#if FIXTURE_THREADS
 static int stop;
 /* (a progress guard, not a proof of the interleavings (the seams test those, one by one): a writer's writes made while
    a walker was in its walk's span, a walker's walks that found pages and had such writes made in that span; both before
@@ -578,6 +586,7 @@ static void threads(void) {
     printf("threads: %ld pages written by three threads beside two walks (%ld, %ld and %ld writes, %ld and %ld walks side by "
            "side), the latest of each read\n", pages, writes_made[0], writes_made[1], writes_made[2], walks_made[1], walks_made[0]);
 }
+#endif
 
 /* (the host's two callbacks pick the walk by the switch: the summary walk takes the group's byte, collect_in leaves it) */
 static int callbacks_pick(int on) {
@@ -625,7 +634,14 @@ int main(int argc, char **argv) {
     writers_order();
     if (!bad) random_rounds();
     if (!bad) seams();
+#if FIXTURE_THREADS && HOS_MARKS_VECTOR
     if (!bad) threads();
+#else
+    /* (no threads beside the walks: in a build without them (FIXTURE_THREADS 0), or for the word walk alone, which reads
+       the marks with plain loads while the writers store them atomically, a data race in C's memory model, so nothing a
+       test can rely on; the rounds and seams above are the checks of both) */
+    if (!bad) printf("threads: not run (%s)\n", FIXTURE_THREADS ? "the word walk's plain loads" : "a build without the fixture's threads");
+#endif
     if (!bad && !callbacks_pick(1)) bad = 1;
     return bad;
 }
@@ -743,7 +759,9 @@ def build(cc, tmp, name, backend, mem, hos, a64, config, defines=()):
     c.write_text(fixture(backend, mem, hos), encoding="utf-8")
     exe = d / "fixture"
     x86 = platform.machine().lower() in ("x86_64", "amd64")
-    r = subprocess.run([cc, "-O1", "-std=gnu11", *(["-mcx16"] if x86 else []), "-pthread", "-Wall", "-Wno-unused-function", "-I", str(d),
+    # (Windows: no threads, so no -pthread: FIXTURE_THREADS 0)
+    threads = ["-DFIXTURE_THREADS=0"] if sys.platform == "win32" else ["-pthread"]
+    r = subprocess.run([cc, "-O1", "-std=gnu11", *(["-mcx16"] if x86 else []), *threads, "-Wall", "-Wno-unused-function", "-I", str(d),
                         "-I", str(ROOT / "gpu" / "vk" / "compat"), *defines, str(c), "-o", str(exe)], capture_output=True, text=True)
     if r.returncode:
         sys.exit(f"{name}: the fixture did not build:\n{r.stderr}")
@@ -754,9 +772,6 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--cc", default="gcc")
     a = p.parse_args()
-    if sys.platform == "win32":
-        print("SKIP: the fixture's threads are POSIX's")
-        return 0
     backend = (ROOT / "host" / "rx_backend.c").read_text(encoding="utf-8")
     mem = (ROOT / "host" / "hos_mem.c").read_text(encoding="utf-8")
     hos = (ROOT / "host" / "hos.h").read_text(encoding="utf-8")

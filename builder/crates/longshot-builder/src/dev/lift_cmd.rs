@@ -156,8 +156,8 @@ pub fn run(args: &[String]) -> ExitCode {
     };
     let json = a.json || crate::output::chosen() == crate::output::Output::Json;
     let r = Reporter::stdout(if json { Format::Json } else { Format::Text });
-    match whole::run(&a.o, &r) {
-        Ok(_) => ExitCode::SUCCESS,
+    match lift(&a.o, &r) {
+        Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             r.error(&e);
             ExitCode::FAILURE
@@ -165,10 +165,44 @@ pub fn run(args: &[String]) -> ExitCode {
     }
 }
 
+/// The lift, its work folder (`gen/`'s parent, the folder a build's compile holds) held as a build holds it: a compile
+/// checks the lift's runtime header against its tree under that lock and then reads the units, so a lift here waits for
+/// no one but may not replace them in between ([`build_core::lock::WorkLock`]; another build there: refused).
+fn lift(o: &LiftOptions, r: &Reporter) -> build_core::Result<()> {
+    let work = o.gen_dir.parent().filter(|w| !w.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
+    let _lock = build_core::lock::WorkLock::take(work)?;
+    whole::run(o, r).map(|_| ())
+}
+
 #[cfg(test)]
 mod tests {
     use super::parse;
     use std::collections::BTreeSet;
+
+    #[test]
+    fn a_lift_alone_holds_its_work_folder_as_a_build_does() {
+        // (a build's lock on the work folder: `dev lift --work` there refused as busy before it reads or writes anything;
+        // once the build is gone, the same lift goes on, to the missing image; `--gen` takes gen/'s parent)
+        let d = std::env::temp_dir().join(format!("longshot-builder-lift-lock-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let r = build_core::report::Reporter::stdout(build_core::report::Format::Json);
+        let code = |args: &[&str]| {
+            let all: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+            super::lift(&parse(&all).unwrap().o, &r).unwrap_err().code()
+        };
+        let w = d.to_str().unwrap();
+        let (image, gen_dir) = (d.join("image"), d.join("gen"));
+        let (image, gen_dir) = (image.to_str().unwrap(), gen_dir.to_str().unwrap());
+        let held = build_core::lock::WorkLock::take(&d).unwrap();
+        let busy = (code(&["--work", w]), code(&["--image", image, "--gen", gen_dir]));
+        let made = d.join("gen").exists();
+        drop(held);
+        let free = code(&["--work", w]);
+        let _ = std::fs::remove_dir_all(&d);
+        assert_eq!(busy, ("work_folder_busy", "work_folder_busy"), "a build holds the folder");
+        assert!(!made, "nothing written while refused");
+        assert_eq!(free, "image_missing", "the folder free: the lift itself");
+    }
 
     fn mid(args: &[&str]) -> Result<Option<BTreeSet<u64>>, String> {
         let mut all: Vec<String> = ["--work", "w"].iter().map(|s| s.to_string()).collect();

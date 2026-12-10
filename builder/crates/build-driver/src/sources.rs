@@ -323,6 +323,11 @@ pub fn unpack_embedded(cache: &Path) -> Result<Unpacked> {
     Ok(u)
 }
 
+/// The tree the program carries, once [`unpack_embedded`] unpacked it; `None` before, or in a program that carries none.
+pub fn carried_tree() -> Option<&'static Path> {
+    CARRIED_TREE.get().map(PathBuf::as_path)
+}
+
 /// Where the tree a release carries holds the game's Rust built from it for `target`'s platform:
 /// `longshot-rs/prebuilt/<platform>/<library>` (the release adds it to the pack: `longshot-packager release sources
 /// --add`). A checkout never has it.
@@ -334,7 +339,7 @@ pub fn carried_rust_path(target: build_compile::rust::Target) -> PathBuf {
 /// (unpacked by [`unpack_embedded`]) and that tree holds the library for this system's platform
 /// ([`carried_rust_path`]), that file; else `None`, and cargo builds the tree's (build-compile's `rust`).
 pub fn carried_rust(root: &Path) -> Option<build_compile::rust::Carried> {
-    carried_rust_of(build_compile::rust::Target::this_system(), CARRIED_TREE.get().map(PathBuf::as_path), root)
+    carried_rust_of(build_compile::rust::Target::this_system(), carried_tree(), root)
 }
 
 /// [`carried_rust`] for `target`, the program carrying the tree `tree`.
