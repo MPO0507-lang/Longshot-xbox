@@ -78,6 +78,7 @@ function soundOf(path) {
         loaded.set(path, (s = audio.load(path)));
     return s;
 }
+export const NPC_NEAR = 60;
 export function playCinematic(c, hooks) {
     const view = hooks.skip === true ? null : camera.override();
     try {
@@ -98,7 +99,9 @@ function playOn(c, hooks, view) {
     let skipping = hooks.skip === true;
     let t = 0;
     let next = 0;
-    let ruled = false;
+    let linkHeld = false;
+    const npcsHeld = new Map();
+    let ruled = "[]";
     let over = false;
     const looks = new Set();
     const voices = [];
@@ -184,19 +187,30 @@ function playOn(c, hooks, view) {
         }
         return put !== 0;
     };
-    const rule = (hold) => {
-        if (hold === ruled)
+    const rule = () => {
+        const rules = [
+            ...(linkHeld ? [{ type: "Player", slot: animSlots.body, cancel: true }] : []),
+            ...[...npcsHeld.values()].map((key) => ({ key, slot: animSlots.body, cancel: true })),
+        ];
+        const now = JSON.stringify(rules);
+        if (now === ruled)
             return;
         try {
-            if (hold)
-                setAnimationRules([{ type: "Player", slot: animSlots.body, cancel: true }]);
+            if (rules.length)
+                setAnimationRules(rules);
             else
                 clearAnimationRules();
-            ruled = hold;
+            ruled = now;
         }
         catch (e) {
-            hooks.log(`cinematics: Link's body ${hold ? "not held" : "not given back"}: ${String(e)}`);
+            hooks.log(`cinematics: the bodies ${rules.length ? "not held" : "not given back"}: ${String(e)}`);
         }
+    };
+    const npcOf = (who) => {
+        if (!/^[A-Z]/.test(who))
+            return hooks.npc?.(who);
+        const found = actorList({ file: who, near: { position: hooks.origin.at, within: NPC_NEAR }, nearest: true, limit: 1 })[0];
+        return found ? { actor: found.actor, key: found.key } : undefined;
     };
     const fire = (e) => {
         if ("sound" in e) {
@@ -214,11 +228,30 @@ function playOn(c, hooks, view) {
             hooks.setFlag(e.set);
             hooks.log(`cinematics: ${e.set} set`);
         }
+        else if ("play" in e && e.npc !== undefined) {
+            if (!e.play) {
+                npcsHeld.delete(e.npc);
+                return rule();
+            }
+            const n = npcOf(e.npc);
+            if (!n)
+                return hooks.log(`cinematics: ${e.npc} is not here: its ${e.play} not played`);
+            npcsHeld.set(e.npc, n.key);
+            rule();
+            try {
+                if (!play(n.actor, animSlots.body, e.play))
+                    hooks.log(`cinematics: ${e.npc}'s ${e.play} not played now`);
+            }
+            catch (err) {
+                hooks.log(`cinematics: ${e.npc}'s ${e.play}: ${String(err)}`);
+            }
+        }
         else if ("play" in e) {
             const l = hooks.link();
+            linkHeld = e.play !== null;
+            rule();
             if (!e.play)
-                return rule(false);
-            rule(true);
+                return;
             try {
                 if (l && !play(l, animSlots.body, e.play))
                     hooks.log(`cinematics: Link's ${e.play} not played now`);
@@ -256,7 +289,9 @@ function playOn(c, hooks, view) {
         for (const f of fx)
             for (const s of f.sprites)
                 s.shape?.release();
-        rule(false);
+        linkHeld = false;
+        npcsHeld.clear();
+        rule();
         for (const item of looks)
             hooks.stageLook?.(item, { hidden: false, effects: 1, over: 0.5 });
     };

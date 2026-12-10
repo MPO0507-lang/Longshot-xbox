@@ -322,6 +322,12 @@ export function startScenes(scenes: readonly Scene[], hooks: SceneHooks): void {
           origin: { at: v(inMapOf(scene.map, o.at)), face: o.face },
           file: (name) => dir + name,
           link: hooks.link,
+          // (one of the campaign's NPCs a cinematic names, where the NPCs mod spawned it; the game's own are the player's)
+          npc: (id) => {
+            const actor = hooks.actorOf(id);
+            const key = hooks.keyOf?.(id);
+            return actor && key ? { actor, key } : undefined;
+          },
           meshOf: (tier) => hooks.meshOf?.(tier),
           setFlag: (name) => setFlag(`:${name}`, 1),
           ...(hooks.stageLook ? { stageLook: hooks.stageLook } : {}),

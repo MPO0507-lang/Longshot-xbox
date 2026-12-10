@@ -14,6 +14,12 @@ export type CinematicHooks = {
     readonly meshOf: (item: string) => string | undefined;
     /** A flag set by the timeline. */
     readonly setFlag: (name: string) => void;
+    /** One of the campaign's NPCs where Link is, by its id: its actor and its key (the actors' list's), if it is there. A
+     *  character of the game's own is found by the player itself (its actor's name, the nearest to the origin). */
+    readonly npc?: (id: string) => {
+        readonly actor: Actor;
+        readonly key: string;
+    } | undefined;
     /** An item's look on Link staged (hidden, its effects scaled over `over` seconds); given back at the end. */
     readonly stageLook?: (item: string, want: {
         hidden?: boolean;
@@ -35,4 +41,6 @@ export type Playing = {
     skip(): void;
 };
 /** A cinematic started: the camera taken now; each `frame` plays on. A start that fails gives the camera back. */
+/** How far from a cinematic's origin a character of the game's it names is looked for, in metres. */
+export declare const NPC_NEAR = 60;
 export declare function playCinematic(c: Cinematic, hooks: CinematicHooks): Playing;

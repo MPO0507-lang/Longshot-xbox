@@ -1,0 +1,13 @@
+{
+  "format": "flame.cinematic/2",
+  "x-fixture": "Made up for the tests, by hand: the camera still; the game's smith (the nearest to the origin) hammers, the campaign's runner cheers, both given back before the end.",
+  "length": 2,
+  "camera": [[0, 0, 2, -5, 0, 1, 0, 40]],
+  "events": [
+    { "t": 0, "play": "Act_Hammer", "npc": "Npc_Test_Smith" },
+    { "t": 0.5, "play": "Cheer", "npc": "runner" },
+    { "t": 1, "set": "ForgeStruck" },
+    { "t": 1.5, "play": null, "npc": "Npc_Test_Smith" },
+    { "t": 1.5, "play": null, "npc": "runner" }
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "format": "flame.scene/1",
+  "x-fixture": "Made up for the tests: a cinematic in which a character of the game's (Npc_Test_Smith, a made-up actor name) hammers, then the campaign's NPC (runner) cheers, each given back.",
+  "id": "forge",
+  "map": "yard",
+  "starts": "ForgeLit",
+  "seen": "ForgeSeen",
+  "cinematic": "cinematic.json",
+  "origin": { "at": [0, 0, 0] }
+}

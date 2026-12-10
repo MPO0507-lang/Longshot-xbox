@@ -3,7 +3,7 @@
 // stand-ins of the flags and maps mods; the fixture campaign's own code tells the scenes mod an NPC's actor and holds
 // the camera, when the test's driver says so. The camera, the controller and the sounds are the fake game's.
 
-import { list } from "longshot/actors";
+import { animSlots, list } from "longshot/actors";
 import type { FakeGame, Tests } from "longshot/testing";
 
 import { LIFT } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/map.js";
@@ -159,6 +159,34 @@ export default {
     assert.ok(await until(game, () => t.flags[":RunnerSeen"] === 1, 3 * 60), "to the shot's end");
     assert.ok(moved().at(-1)! > 9.5, `there as the shot ends: ${moved().at(-1)}`);
     assert.ok(moved().every((x, i, a) => i === 0 || x - a[i - 1] < 0.5), "step by step all the way");
+  },
+
+  "a cinematic plays a character of the game's by its actor's name (the nearest to its origin) and the campaign's NPC by its id, each held, then given back": async (game: FakeGame, assert) => {
+    const t = await begin(game);
+    // (two of the game's smiths: one at the forge, one far off, past the 60 m a cinematic looks within)
+    game.setActor("smith", { type: "NpcCommon", file: "Npc_Test_Smith", position: { x: 3, y: LIFT, z: 1 } });
+    game.setActor("far-smith", { type: "NpcCommon", file: "Npc_Test_Smith", position: { x: 200, y: LIFT, z: 0 } });
+    game.setActor("runner", { type: "NpcCommon", file: "Npc_Runner", position: { x: -2, y: LIFT, z: 0 } });
+    for (const k of ["smith", "far-smith", "runner"]) game.setFaces(k, ["Act_Hammer", "Cheer"]);
+    await game.frames(2);
+    const keyOf = (file: string, x: number) => list({ file }).find((a) => Math.round(a.actor.info()?.position?.x ?? NaN) === x)?.key;
+    const smith = keyOf("Npc_Test_Smith", 3);
+    const runner = keyOf("Npc_Runner", -2);
+    assert.ok(smith && runner, "listed");
+    t.npcs({ runner: runner! });
+    await game.frames(2);
+    t.flag(":ForgeLit", 1);
+    const playing = (k: string) => game.animation(k).slots.map((x) => x.name).filter((n) => n === "Act_Hammer" || n === "Cheer");
+    // (held: the game's own play of its body cancelled by the mod's rules)
+    const gameMay = (k: string) => game.playAnimation(k, animSlots.body, "Idle");
+    assert.ok(await until(game, () => t.flags[":ForgeStruck"] === 1, 3 * 60), `its timeline ran: ${said(game).join(" | ")}`);
+    assert.deepEqual(playing("smith"), ["Act_Hammer"], "the game's smith at the forge hammers");
+    assert.deepEqual(playing("far-smith"), [], "not the one far off");
+    assert.deepEqual(playing("runner"), ["Cheer"], "the campaign's NPC cheers");
+    assert.deepEqual([gameMay("smith"), gameMay("runner"), gameMay("far-smith")], [false, false, true], "both bodies held: the game's own plays of them cancelled; the far one's not");
+    assert.ok(await until(game, () => t.flags[":ForgeSeen"] === 1, 3 * 60), "to its end");
+    assert.deepEqual([gameMay("smith"), gameMay("runner")], [true, true], "both given back");
+    assert.equal(said(game).filter((l) => /cinematics: .* is not here/.test(l)).length, 0, said(game).join(" | "));
   },
 
   "a scene that cannot start while another mod holds the camera starts once it is let go, and gives the controller back": async (game: FakeGame, assert) => {
