@@ -355,8 +355,10 @@ pub fn sound_gate_step(g: &mut SoundGate, phase: u32, step: f32, timed: bool) ->
 /// keeps the cadence: counted in game steps, 3 of 4 left at 4x ran the job on four frames running once it was let go.
 /// The game time the remainder was built of at the old multiplier is owed to the next run (`feed`), which hands
 /// what it covers and what is owed ([`SoundFeed::handed`]): `whole` on a run of partial steps, the frame's own step on
-/// a full one (a 60th of real time or more, F7: three 4x frames and a full 1x frame hand 3.25). With one multiplier
-/// throughout every run hands what it did before, `whole` or the frame's step, bit for bit.
+/// a full one (a 60th of real time or more). The first full frame after a change of multiplier hands everything still
+/// pending, what is owed and the remainder, so none waits for a run of partial steps that may never come (F7: three 4x
+/// frames and a full 1x frame hand 4, the 3 pending and its own 1). With one multiplier throughout every run hands
+/// what it did before, `whole` or the frame's step, bit for bit, and a full frame keeps the remainder as on main.
 pub fn sound_gate_step_ff(
     g: &mut SoundGate,
     feed: &mut SoundFeed,
@@ -389,10 +391,14 @@ pub fn sound_gate_step_ff(
     feed.handed = whole;
     let real = step / whole;
     if real >= 1.0 {
-        // (a 60th of real time or more: runs with its own step and what is owed, the remainder kept for the next
-        //  partial ones)
+        // (a 60th of real time or more: runs with its own step, the remainder kept for the next partial ones; after a
+        //  change of multiplier (something owed) with everything pending too, the remainder's game time included)
         g.run = true;
-        feed.handed = (step + feed.owed).max(0.0);
+        let pending = if feed.owed == 0.0 { 0.0 } else { feed.owed + g.part * whole };
+        if feed.owed != 0.0 {
+            g.part = 0.0;
+        }
+        feed.handed = (step + pending).max(0.0);
         feed.owed = 0.0;
         return true;
     }
@@ -1806,19 +1812,29 @@ mod tests {
         assert!(!sound_gate_step_ff(&mut g, &mut f, 0, 1.0, true, 4.0));
         assert!(sound_gate_step_ff(&mut g, &mut f, 0, 1.0, true, 4.0));
         assert!((f.handed - 2.5).abs() < 1e-6, "0.5 at 1x and 2 at 4x: {}", f.handed);
-        // (bot review F7: three short 4x frames, then a full 1x frame: it runs with its own step and the 2.25 owed, 3.25
-        //  in all, and the remainder's 0.75 goes with the next run of partial steps)
+        // (bot review F7: three short 4x frames, then a full 1x frame: it runs with its own step and all 3 pending (the
+        //  2.25 owed and the remainder's 0.75), 4 in all; the next run is a whole 60th of real time later)
         let (mut g, mut f) = (SoundGate::default(), SoundFeed::default());
         for _ in 0..3 {
             assert!(!sound_gate_step_ff(&mut g, &mut f, 0, 1.0, true, 4.0));
         }
         assert!(sound_gate_step_ff(&mut g, &mut f, 0, 1.0, true, 1.0));
-        assert!((f.handed - 3.25).abs() < 1e-6, "a full frame after letting go: {}", f.handed);
-        assert_eq!(sound_step_rule_ff(bits(1.0), true, f.handed), bits(3.25), "the music manager");
-        assert_eq!(sound_job_step_rule_ff(bits(1.0), false, true, f.handed), bits(3.25), "the engine");
-        assert!((float(sound_seconds_rule_ff(bits(1.0 / 60.0), bits(1.0), true, f.handed)) - 3.25 / 60.0).abs() < 1e-7);
-        assert!(sound_gate_step_ff(&mut g, &mut f, 0, 0.25, true, 1.0), "0.75 left and 0.25: a run");
+        assert!((f.handed - 4.0).abs() < 1e-6, "a full frame after letting go: {}", f.handed);
+        assert_eq!(sound_step_rule_ff(bits(1.0), true, f.handed), bits(4.0), "the music manager");
+        assert_eq!(sound_job_step_rule_ff(bits(1.0), false, true, f.handed), bits(4.0), "the engine");
+        assert!((float(sound_seconds_rule_ff(bits(1.0 / 60.0), bits(1.0), true, f.handed)) - 4.0 / 60.0).abs() < 1e-7);
+        // (nothing left pending: full frames after it hand their own step, and partial ones run a 60th later)
+        assert!(sound_gate_step_ff(&mut g, &mut f, 0, 1.0, true, 1.0));
         assert_eq!(f.handed, 1.0);
+        let runs: Vec<bool> = (0..4).map(|_| sound_gate_step_ff(&mut g, &mut f, 0, 0.25, true, 1.0)).collect();
+        assert_eq!(runs, [false, false, false, true]);
+        assert_eq!(f.handed, 1.0);
+        // (the game time handed is the game time played: 3 at 4x, 2 full, 4 quarters)
+        // (with no change of multiplier a full frame keeps the remainder, as main: 0.5, then a full 1.0 hands 1.0)
+        let (mut g, mut f) = (SoundGate::default(), SoundFeed::default());
+        assert!(!sound_gate_step_ff(&mut g, &mut f, 0, 0.5, true, 1.0));
+        assert!(sound_gate_step_ff(&mut g, &mut f, 0, 1.0, true, 1.0));
+        assert_eq!((f.handed, g.part), (1.0, 0.5));
         // (and with nothing owed a full frame hands its own step, as before, bit for bit)
         assert_eq!(sound_seconds_rule_ff(bits(0.3), bits(1.5), true, 1.5), bits(0.3));
     }
@@ -1904,14 +1920,14 @@ mod tests {
         assert_eq!(next, [false, false, false, true], "no run on the frames right after it");
 
         // Three short 4x frames, then a full 1x frame (F7): it runs, and both the engine and the music manager are
-        // handed its step and the 2.25 owed, 3.25 (3.25/60 s).
+        // handed its step and all 3 pending, 4 (4/60 s).
         for _ in 0..3 {
             assert!(!frame(1.0, 240, 400, true).0);
         }
         let (run, engine, feed) = frame(1.0, 240, 100, true);
-        assert!(run && (engine - 3.25).abs() < 1e-5, "{run} {engine}");
+        assert!(run && (engine - 4.0).abs() < 1e-5, "{run} {engine}");
         let (step, seconds) = feed.expect("the music manager runs with the job");
-        assert!((step - 3.25).abs() < 1e-5 && (seconds - 3.25 / 60.0).abs() < 1e-6, "{step} {seconds}");
+        assert!((step - 4.0).abs() < 1e-5 && (seconds - 4.0 / 60.0).abs() < 1e-6, "{step} {seconds}");
 
         // A gap over 250 ms keeps the last step and its multiplier: the trigger let go meanwhile does not change the
         // frame's (F3). Held 4x up to a run, then the step 1 kept: still held to 60 Hz.
