@@ -98,6 +98,8 @@ export type Localized = string | { readonly [language: string]: string };
 
 export function localized(v: Json, at: At): Localized {
   if (typeof v === "string") return text(v, at, { max: 200 });
+  // (left out, null, a number, a list: said as any broken field is, with its file and its place)
+  if (v === null || typeof v !== "object" || Array.isArray(v)) at.fail('wants a text, or one for each language ({ "en": "...", "fr": "..." })');
   const o = object(v, at, Object.keys(v as object));
   const out: { [language: string]: string } = {};
   for (const [k, t] of Object.entries(o)) {
@@ -184,7 +186,7 @@ export const ID = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
 export const GAME_NAME = /^[A-Za-z][A-Za-z0-9_]{0,62}$/;
 
 /** A flag a structure names: the campaign's own (`:SmithDone`, `:wins.ember-pool-dive`: kept with the playthrough,
- *  src/state/flags.ts) or the game's by its name (`Event.Something`). */
+ *  by the flags submod: ../flags/client.ts) or the game's by its name (`Event.Something`). */
 export const FLAG = /^(:[A-Za-z][A-Za-z0-9._-]{0,63}|[A-Za-z][A-Za-z0-9_.]{0,63})$/;
 
 /** A structure's versions: the current one's reader, and each older version's migration to the next. */
@@ -211,7 +213,7 @@ export function readFile<T>(versions: Versions<T>, file: string, value: Json): T
     o = rest;
   }
   const format = o.format;
-  const m = typeof format === "string" ? /^flame\.([a-z]+)\/([1-9][0-9]*)$/.exec(format) : null;
+  const m = typeof format === "string" ? /^flame\.([a-z]+(?:-[a-z]+)*)\/([1-9][0-9]*)$/.exec(format) : null;
   if (!m) return at.field("format").fail(`wants "flame.${versions.structure}/${versions.current}" first`);
   if (m[1] !== versions.structure) at.field("format").fail(`is a ${m[1]}, not a ${versions.structure}`);
   let version = Number(m[2]);

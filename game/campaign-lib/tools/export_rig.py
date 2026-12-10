@@ -32,6 +32,8 @@ def pose(o):
 def export(asset_dir):
     scene = bpy.context.scene
     parts = sorted((o for o in scene.objects if "part" in o), key=lambda o: o["part"])
+    if not parts:
+        sys.exit('export_rig: no object of this scene has a "part" custom property: nothing to export')
     for o in parts:
         o.animation_data_create()
         o.animation_data.action = None
@@ -56,6 +58,9 @@ def export(asset_dir):
     clips = sorted({a.name.split(".", 1)[0] for a in bpy.data.actions if "." in a.name})
     for clip in clips:
         acts = {o["part"]: bpy.data.actions.get(f"{clip}.{o['part']}") for o in parts}
+        if not any(acts.values()):
+            sys.exit(f'export_rig: the clip "{clip}" has no action "{clip}.<part>" for a part of this scene '
+                     f'(parts: {", ".join(o["part"] for o in parts)})')
         end = max(int(a.frame_range[1]) for a in acts.values() if a)
         for o in parts:
             a = acts[o["part"]]
