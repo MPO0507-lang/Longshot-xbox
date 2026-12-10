@@ -2,7 +2,7 @@
    the driver-list sum with the fill of a bone's three angle inputs, and the descendant scan. */
 #include <stdint.h>
 #include <string.h>
-#include <emmintrin.h>
+#include <immintrin.h>
 #include "anim_pose.h"
 #ifdef __FMA__
 #include "pose_libm.h"
@@ -24,7 +24,6 @@ static const uint8_t zpage[4096 + 64];   /* what a failed request reads (the cal
    or cannot be had whole, falls back to the field alone. */
 
 #define PC_N 16
-typedef struct { uint64_t pg; const uint8_t *p; } PSlot;   /* a whole page asked for: its address, its host */
 
 typedef struct {
     PoseRange range;
@@ -32,7 +31,8 @@ typedef struct {
     PoseWrite *w;
     uint32_t nw, room;
     int why;
-    PSlot pc[PC_N];
+    uint64_t page[PC_N];
+    uintptr_t bias[PC_N];  /* host address minus guest address */
 } Base;
 
 static inline void fail(Base *B, int r) { if (!B->why) B->why = r; }
@@ -47,7 +47,7 @@ static void base_init(Base *B, PoseRange range, uint64_t stack, PoseWrite *w, ui
     B->nw = 0;
     B->room = room;
     B->why = 0;
-    for (int i = 0; i < PC_N; i++) B->pc[i].pg = 1;   /* no page */
+    memset(B->page, 0xFF, sizeof(B->page));   /* no page */
 }
 
 static const uint8_t *req(Base *B, uint64_t at, uint64_t n)
@@ -58,26 +58,36 @@ static const uint8_t *req(Base *B, uint64_t at, uint64_t n)
     return h;
 }
 
-static const uint8_t *pslow(Base *B, uint64_t at, uint32_t n)
+static __attribute__((noinline)) const uint8_t *page_miss(Base *B, uint64_t at)
 {
     uint64_t pg = at & ~(uint64_t)4095;
-    if ((at & 4095u) + n <= 4096u && !meets(pg, 4096, B->slo, STACK_LEN)) {
+    if (!meets(pg, 4096, B->slo, STACK_LEN)) {
         const uint8_t *h = B->range(pg, 4096);
         if (h) {
-            PSlot *s = &B->pc[(at >> 12) & (PC_N - 1)];
-            s->pg = pg; s->p = h;
+            unsigned i = (at >> 12) & (PC_N - 1);
+            B->page[i] = at >> 12;
+            B->bias[i] = (uintptr_t)h - pg;
             return h + (at - pg);
         }
     }
-    return req(B, at, n);
+    return NULL;
+}
+
+static inline const uint8_t *page_ptr(Base *B, uint64_t at)
+{
+    uint64_t pg = at >> 12;
+    unsigned i = pg & (PC_N - 1);
+    if (LIKELY(B->page[i] == pg)) return (const uint8_t *)(B->bias[i] + at);
+    return page_miss(B, at);
 }
 
 static inline const uint8_t *wraw(Base *B, uint64_t at, uint32_t n)
 {
-    const PSlot *s = &B->pc[(at >> 12) & (PC_N - 1)];
-    uint64_t in = at & 4095u;
-    if (LIKELY(s->pg == at - in && in + n <= 4096u)) return s->p + in;
-    return pslow(B, at, n);
+    if (LIKELY((at & 4095u) + n <= 4096u)) {
+        const uint8_t *p = page_ptr(B, at);
+        if (LIKELY(p)) return p;
+    }
+    return req(B, at, n);
 }
 
 /* a structural read after one of the call's own writes over it is declined */
@@ -108,6 +118,16 @@ static __attribute__((unused)) void ovl(Base *B, uint64_t at, uint32_t n, void *
     }
 }
 
+static inline __attribute__((unused)) uint8_t cache_flag(Base *B, uint64_t at)
+{
+    for (uint32_t i = B->nw; i != 0;) {
+        const PoseWrite *w = &B->w[--i];
+        uint64_t off = at - w->at;
+        if (off < w->n) return w->bytes[off];
+    }
+    return *wraw(B, at, 1);
+}
+
 static inline uint8_t g8(Base *B, uint64_t at) { return *wget(B, at, 1); }
 static inline __attribute__((unused)) uint16_t g16(Base *B, uint64_t at) { uint16_t v; memcpy(&v, wget(B, at, 2), 2); return v; }
 static inline uint32_t g32(Base *B, uint64_t at) { uint32_t v; memcpy(&v, wget(B, at, 4), 4); return v; }
@@ -124,7 +144,8 @@ static inline const uint8_t *view(Base *B, uint64_t obj, uint64_t lo, uint32_t n
 {
     uint64_t at = obj + lo;
     if (UNLIKELY((at & 4095u) + n > 4096u)) return NULL;
-    const uint8_t *p = wraw(B, at, n);
+    const uint8_t *p = page_ptr(B, at);
+    if (UNLIKELY(!p)) return NULL;
     if (UNLIKELY(B->nw != 0))
         for (uint32_t i = 0; i < B->nw; i++)
             if (meets(at, n, B->w[i].at, B->w[i].n)) return NULL;
@@ -156,7 +177,7 @@ static int live(Base *B, uint64_t obj)
 }
 
 /* the property's own field may be used: its flag's bit 0, or a parent handle that is not live (else a decline) */
-static inline int prop_own(Base *B, const uint8_t *v, uint64_t obj, uint32_t flag)
+static inline __attribute__((unused)) int prop_own(Base *B, const uint8_t *v, uint64_t obj, uint32_t flag)
 {
     if (!(v8(B, v, obj, flag) & 1) && live(B, obj)) { fail(B, POSE_PARENT); return 0; }
     return 1;
@@ -172,11 +193,9 @@ typedef struct {
     uint32_t after[CHAIN_MAX + 1];
 } Chain;
 
-/* s0's next pointer is at s0 + 0x18, read through the view v of object obj */
-static void chain_build(Base *B, const uint8_t *v, uint64_t obj, uint64_t s0, Chain *ch)
+static void chain_build(Base *B, uint64_t s0, uint64_t nx, Chain *ch)
 {
     uint32_t cnt[CHAIN_MAX + 1];
-    uint64_t nx = v64(B, v, obj, s0 - obj + 0x18);
     int k = 0;
     ch->seg[0] = s0;
     while (nx && !B->why) {
@@ -203,14 +222,26 @@ static uint64_t chain_slot(Base *B, const uint8_t *v, uint64_t obj, const Chain 
     }
 }
 
-/* ------------------------------------------------------------------------------------------------------------ */
-/* The float class (SPEC 1.2): operands and results are gathered and tested in one pass per driver. */
+#ifdef __FMA__
+static __attribute__((noinline)) uint64_t setup_slot(Base *B, const uint8_t *v,
+                                                     uint64_t holder, uint64_t next, int32_t bone)
+{
+    Chain chain;
+    chain_build(B, holder + 0x88, next, &chain);
+    return B->why ? 0 : chain_slot(B, v, holder, &chain, bone);
+}
+#endif
 
-#define OBUF 192
-#define RBUF 384
+/* ------------------------------------------------------------------------------------------------------------ */
+/* The float class (SPEC 1.2): classify batches of operands and results. */
+
+/* Bounds for one driver, including a fill and up to 85 three-float keys. */
+#define DRIVER_OPERANDS 128
+#define DRIVER_RESULTS 208
+#define OBUF (DRIVER_OPERANDS + 64)
+#define RBUF (2 * DRIVER_RESULTS)
 
 #ifdef __AVX2__
-#include <immintrin.h>
 /* the largest magnitude seen (bits), and the smallest nonzero magnitude less one, for results and for operands */
 typedef struct { __m256i mx, mnr, mno; } Cls;
 static inline void cls_init(Cls *c)
@@ -220,7 +251,7 @@ static inline void cls_init(Cls *c)
 }
 static inline __m256i cls_fold(__m256i *mx, __m256i mn, float *b, float *e)
 {
-    while ((e - b) & 7) *e++ = 0.0f;
+    _mm256_storeu_ps(e, _mm256_setzero_ps());
     const __m256i msk = _mm256_set1_epi32(0x7fffffff), one = _mm256_set1_epi32(1);
     __m256i m = *mx;
     for (; b < e; b += 8) {
@@ -257,7 +288,7 @@ typedef struct { __m128i acc; int32_t olim, rlim; } Cls;
 static inline void cls_init(Cls *c) { c->acc = _mm_setzero_si128(); }
 static inline void cls_fold(Cls *c, float *b, float *e, int32_t lim)
 {
-    while ((e - b) & 3) *e++ = 0.0f;
+    _mm_storeu_ps(e, _mm_setzero_ps());
     const __m128i msk = _mm_set1_epi32(0x7fffffff), big = _mm_set1_epi32(0x7f7fffff), L = _mm_set1_epi32(lim);
     const __m128i z = _mm_setzero_si128();
     __m128i acc = c->acc;
@@ -285,7 +316,7 @@ typedef struct {
     Base B;
     uint64_t state, sk;
     const uint8_t *sv;     /* view of the state's fields +0x08 to +0x6F */
-    Chain chl, chh;
+    Chain chl;
 } Sum;
 
 static inline const uint8_t *state_view(Sum *S) { return view(&S->B, S->state, 8, 0x68); }
@@ -298,18 +329,61 @@ static inline __attribute__((always_inline)) float rec(float **p, float v) { **p
 #define R(e) rec(&r, (e))
 #define O(e) rec(&o, (e))
 
+/* In the accepted float class, section 5.4 reaches atan2 with x > 0. */
+static inline float atan2_positive(float y, float x, uint32_t abs_y)
+{
+    uint32_t ix = pose_bits(x);
+    if (!abs_y || ix == 0x3f800000u) return pose_atanf(y);
+    if (ix + (26u << 23) < abs_y) return __builtin_copysignf(0x1.921fb6p+0f, y);
+    return pose_atanf(y / x);
+}
+
 typedef struct { float x, y, z, w; } Q4;
+
+static inline __m128 qvec(Q4 q)
+{
+    __m128 v;
+    memcpy(&v, &q, sizeof(v));
+    return v;
+}
+
+static inline Q4 qcomponents(__m128 v)
+{
+    Q4 q;
+    memcpy(&q, &v, sizeof(q));
+    return q;
+}
+
+static inline __m128 record4(float **pr, __m128 v)
+{
+    _mm_storeu_ps(*pr, v);
+    *pr += 4;
+    return v;
+}
+
+static inline __m128 record3(float **pr, __m128 v)
+{
+    _mm_storeu_ps(*pr, v);
+    *pr += 3;
+    return v;
+}
 
 static inline __attribute__((always_inline)) Q4 qmul(float **pr, Q4 P, Q4 Q)
 {
-    float *r = *pr, t;
-    Q4 out;
-    t = R(P.x * Q.w); t = R(FMA(P.w, Q.x, t)); t = R(FMA(P.y, Q.z, t)); out.x = R(FMA(-P.z, Q.y, t));
-    t = -R(Q.z * P.x); t = R(FMA(P.w, Q.y, t)); t = R(FMA(P.y, Q.w, t)); out.y = R(FMA(P.z, Q.x, t));
-    t = R(P.x * Q.y); t = R(FMA(P.w, Q.z, t)); t = R(FMA(-P.y, Q.x, t)); out.z = R(FMA(P.z, Q.w, t));
-    t = -R(Q.x * P.x); t = R(FMA(P.w, Q.w, t)); t = R(FMA(-P.y, Q.y, t)); out.w = R(FMA(-P.z, Q.z, t));
-    *pr = r;
-    return out;
+    /* The lanes are x, y, z, w. Keep each component's product and three
+       successive fused operations in the order specified in section 5.2. */
+    const __m128 sign13 = _mm_castsi128_ps(_mm_set_epi32(INT32_MIN, 0, INT32_MIN, 0));
+    const __m128 sign23 = _mm_castsi128_ps(_mm_set_epi32(INT32_MIN, INT32_MIN, 0, 0));
+    const __m128 sign03 = _mm_castsi128_ps(_mm_set_epi32(INT32_MIN, 0, 0, INT32_MIN));
+    __m128 q = qvec(Q);
+    __m128 t = _mm_mul_ps(_mm_set1_ps(P.x), _mm_shuffle_ps(q, q, _MM_SHUFFLE(0, 1, 2, 3)));
+    t = record4(pr, _mm_xor_ps(t, sign13));
+    t = record4(pr, _mm_fmadd_ps(_mm_set1_ps(P.w), q, t));
+    t = record4(pr, _mm_fmadd_ps(_mm_xor_ps(_mm_set1_ps(P.y), sign23),
+                                _mm_shuffle_ps(q, q, _MM_SHUFFLE(1, 0, 3, 2)), t));
+    t = record4(pr, _mm_fmadd_ps(_mm_xor_ps(_mm_set1_ps(P.z), sign03),
+                                _mm_shuffle_ps(q, q, _MM_SHUFFLE(2, 3, 0, 1)), t));
+    return qcomponents(t);
 }
 
 static inline __attribute__((always_inline)) Q4 qinv(float **pr, Q4 Q)
@@ -322,7 +396,8 @@ static inline __attribute__((always_inline)) Q4 qinv(float **pr, Q4 Q)
         out.x = -Q.x; out.y = -Q.y; out.z = -Q.z; out.w = Q.w;
     } else {
         float inv = R(1.0f / n);
-        out.x = -R(Q.x * inv); out.y = -R(Q.y * inv); out.z = -R(Q.z * inv); out.w = R(Q.w * inv);
+        out = qcomponents(record4(&r, _mm_mul_ps(qvec(Q), _mm_set1_ps(inv))));
+        out.x = -out.x; out.y = -out.y; out.z = -out.z;
     }
     *pr = r;
     return out;
@@ -337,7 +412,7 @@ static inline __attribute__((always_inline)) Q4 qnorm(float **pr, Q4 U)
     l = R(fsqrt(l));
     if (l > 0x1.99999ap-44f) {
         float s = R(1.0f / l);
-        U.x = R(U.x * s); U.y = R(U.y * s); U.z = R(U.z * s); U.w = R(U.w * s);
+        U = qcomponents(record4(&r, _mm_mul_ps(qvec(U), _mm_set1_ps(s))));
     }
     *pr = r;
     return U;
@@ -370,7 +445,7 @@ static inline int entry_usable(const uint8_t *p, int32_t *third)
 }
 
 /* SPEC 5: the fill of bone b's three angle inputs */
-static void fill(Sum *S, Acc *A, int32_t b)
+static __attribute__((noinline)) void fill(Sum *S, Acc *A, int32_t b)
 {
     Base *B = &S->B;
     const uint64_t st = S->state;
@@ -378,12 +453,14 @@ static void fill(Sum *S, Acc *A, int32_t b)
 
     /* 5.1 the reference rotation G */
     uint64_t holder = g64(B, v64(B, sv, st, 0x10) + 0x150);
-    const uint8_t *hv = view(B, holder, 0x10, 0xCB);
+    const uint8_t *hv = view(B, holder, 0x98, 0x43);
     if (!prop_own(B, hv, holder, 0xDA)) return;
-    chain_build(B, hv, holder, holder + 0x88, &S->chh);
+    uint64_t next = v64(B, hv, holder, 0xA0);
+    uint64_t slot = next ? setup_slot(B, hv, holder, next, b)
+                         : v64(B, hv, holder, 0x98) + 8 * (uint64_t)(int64_t)b;
     if (B->why) return;
-    uint64_t setup = g64(B, chain_slot(B, hv, holder, &S->chh, (int64_t)b));
-    const uint8_t *uv = view(B, setup, 0x10, 0x82);
+    uint64_t setup = g64(B, slot);
+    const uint8_t *uv = view(B, setup, 0x6C, 0x26);
     if (!prop_own(B, uv, setup, 0x8C)) return;
     int32_t ref_entry = (int32_t)v32(B, uv, setup, 0x7C);
     uint32_t ec = v32(B, sv, st, 0x20);
@@ -456,21 +533,30 @@ static void fill(Sum *S, Acc *A, int32_t b)
     if (B->why) return;
     O(P.x); O(P.y); O(P.z); O(P.w); O(Ax); O(Ay); O(Az);
     Q4 T = qmul(&r, P, G);
-    float tx = R(T.x + T.x), ty = R(T.y + T.y), tw = R(T.w + T.w), tz = R(T.z + T.z);
-    float xx = R(T.x * tx), yx = R(T.y * tx), yy = R(T.y * ty), zy = R(T.z * ty), zx = R(T.z * tx);
-    float zw = R(T.z * tw), yw = R(T.y * tw), xw = R(T.x * tw), zz = R(T.z * tz);
+    __m128 t = qvec(T), doubled = record4(&r, _mm_add_ps(t, t));
+    __m128 xyz = _mm_shuffle_ps(t, t, _MM_SHUFFLE(2, 2, 1, 0));
+    Q4 px = qcomponents(record3(&r, _mm_mul_ps(xyz, _mm_shuffle_ps(doubled, doubled, 0x00))));
+    Q4 pw = qcomponents(record3(&r, _mm_mul_ps(xyz, _mm_shuffle_ps(doubled, doubled, 0xFF))));
+    Q4 py = qcomponents(record3(&r, _mm_mul_ps(_mm_shuffle_ps(t, t, _MM_SHUFFLE(2, 2, 2, 1)),
+                                              _mm_shuffle_ps(doubled, doubled, _MM_SHUFFLE(2, 2, 1, 1)))));
+    float xx = px.x, yx = px.y, zx = px.z;
+    float xw = pw.x, yw = pw.y, zw = pw.z;
+    float yy = py.x, zy = py.y, zz = py.z;
     float oxx = R(1.0f - xx);
     float m00 = R(R(1.0f - yy) - zz), m01 = R(yx - zw), m02 = R(zx + yw);
     float m10 = R(yx + zw), m11 = R(oxx - zz), m12 = R(zy - xw);
     float m20 = R(zx - yw), m21 = R(zy + xw), m22 = R(oxx - yy);
-    float wx = R(FMA(m02, Az, R(FMA(m00, Ax, R(m01 * Ay)))));
-    float wy = R(FMA(m12, Az, R(FMA(m10, Ax, R(m11 * Ay)))));
-    float wz = R(FMA(m22, Az, R(FMA(m20, Ax, R(m21 * Ay)))));
+    __m128 axis = record3(&r, _mm_mul_ps(_mm_setr_ps(m01, m11, m21, m21), _mm_set1_ps(Ay)));
+    axis = record3(&r, _mm_fmadd_ps(_mm_setr_ps(m00, m10, m20, m20), _mm_set1_ps(Ax), axis));
+    axis = record3(&r, _mm_fmadd_ps(_mm_setr_ps(m02, m12, m22, m22), _mm_set1_ps(Az), axis));
+    Q4 a = qcomponents(axis);
+    float wx = a.x, wy = a.y, wz = a.z;
     float al = R(fsqrt(R(FMA(wz, wz, R(FMA(wx, wx, R(wy * wy)))))));
     float Vx = 0.0f, Vy = 0.0f, Vz = 0.0f;
     if (!(al <= 0x1.99999ap-44f)) {
         float sc = R(1.0f / al);
-        Vx = R(wx * sc); Vy = R(wy * sc); Vz = R(wz * sc);
+        Q4 v = qcomponents(record3(&r, _mm_mul_ps(axis, _mm_set1_ps(sc))));
+        Vx = v.x; Vy = v.y; Vz = v.z;
     }
     Q4 Q;
     {
@@ -517,9 +603,9 @@ static void fill(Sum *S, Acc *A, int32_t b)
         float nb = R(FMA(Bz, Vz, R(FMA(Bx, Vx, R(By * Vy)))));
         uint32_t ana = pose_bits(na) & 0x7fffffffu, anb = pose_bits(nb) & 0x7fffffffu;
         if ((ana && ana < 0x0D800000u) || (anb && anb < 0x0D800000u)) fail(B, POSE_VALUE);
-        float ta = R(pose_atan2f(na, h));
+        float ta = R(atan2_positive(na, h, ana));
         angle_a = R(ta + ta);
-        float tb = R(pose_atan2f(nb, h));
+        float tb = R(atan2_positive(nb, h, anb));
         angle_b = R(tb + tb);
         Q4 W = qmul(&r, qinv(&r, Sw), Q);
         float c = W.w;
@@ -543,22 +629,32 @@ static void fill(Sum *S, Acc *A, int32_t b)
     if (B->why) return;
 
     /* 5.5 */
-    if (B->nw + 2 > B->room) { fail(B, POSE_ROOM); return; }
+    if (B->room - B->nw < 2) { fail(B, POSE_ROOM); return; }
     PoseWrite *w1 = &B->w[B->nw];
     w1->at = out;
     w1->n = 12;
     memcpy(w1->bytes, &angle_a, 4); memcpy(w1->bytes + 4, &angle_b, 4); memcpy(w1->bytes + 8, &twist, 4);
     B->nw++;
-    uint32_t fc = g32(B, st + 0x60);       /* read after the 12 bytes are written: field reads, checked */
-    uint64_t fa = g64(B, st + 0x68);
+    /* The existing view covers these fields unless the new write overlaps. */
+    const uint8_t *after = meets(out, 12, st + 0x60, 0x10) ? NULL : sv;
+    uint32_t fc = v32(B, after, st, 0x60);
+    uint64_t fa = v64(B, after, st, 0x68);
     uint64_t fb = fa + pick(b, fc);
-    uint8_t v;
-    ovl(B, fb, 1, &v);
+    uint8_t v = cache_flag(B, fb);
     PoseWrite *w2 = &B->w[B->nw];
     w2->at = fb;
     w2->n = 1;
     w2->bytes[0] = (uint8_t)(v | 1u);
     B->nw++;
+}
+
+static inline const uint8_t *after_fill(Base *B, const uint8_t *v, uint64_t at, uint32_t n)
+{
+    /* Earlier writes were checked when the view was built. The last two
+       runs are the only changes since then. */
+    const PoseWrite *angles = &B->w[B->nw - 2];
+    const PoseWrite *flag = &B->w[B->nw - 1];
+    return meets(at, n, angles->at, 12) || meets(at, n, flag->at, 1) ? NULL : v;
 }
 
 /* SPEC 4 */
@@ -630,23 +726,32 @@ static float drive(Sum *S, Acc *A, uint64_t d, const uint8_t *dv, int32_t src, i
     const uint64_t st = S->state;
     const unsigned bit = (unsigned)kind / 3u;
     uint64_t fa = v64(B, S->sv, st, 0x68);
-    uint8_t fl;
-    if (LIKELY(B->nw == 0)) fl = *wraw(B, fa + (uint64_t)(int64_t)src, 1);
-    else ovl(B, fa + (uint64_t)(int64_t)src, 1, &fl);
+    uint8_t fl = cache_flag(B, fa + (uint64_t)(int64_t)src);
     if (B->why) return 0.0f;
     if (!((fl >> bit) & 1u)) {
         if (bit) { fail(B, POSE_KIND); return 0.0f; }
         uint32_t nw = B->nw;
         fill(S, A, src);
         if (B->why) return 0.0f;
-        if (B->nw != nw) { S->sv = state_view(S); dv = view(B, d, 0x10, 0x53); }
+        if (B->nw != nw) {
+            S->sv = after_fill(B, S->sv, st + 8, 0x68);
+            dv = after_fill(B, dv, d + 0x40, 0x23);
+        }
     }
     uint32_t cc = v32(B, S->sv, st, 0x50);
     uint64_t ca = v64(B, S->sv, st, 0x58);
     uint64_t xa = ca + 0x28 * pick(src, cc) + offs[kind];
     float x;
-    if (LIKELY(B->nw == 0)) memcpy(&x, wraw(B, xa, 4), 4);
-    else ovl(B, xa, 4, &x);
+    if (LIKELY(B->nw == 0)) {
+        memcpy(&x, wraw(B, xa, 4), 4);
+    } else {
+        /* The latest fill's angle write can fully supply this input. */
+        const PoseWrite *angles = &B->w[B->nw - 2];
+        const PoseWrite *flag = &B->w[B->nw - 1];
+        uint64_t off = xa - angles->at;
+        if (off <= 8 && !meets(xa, 4, flag->at, 1)) memcpy(&x, angles->bytes + off, 4);
+        else ovl(B, xa, 4, &x);
+    }
     *A->o++ = x;
     if (!prop_own(B, dv, d, 0x62)) return 0.0f;
     int32_t ck = (int32_t)v32(B, dv, d, 0x40);
@@ -658,7 +763,7 @@ static float drive(Sum *S, Acc *A, uint64_t d, const uint8_t *dv, int32_t src, i
 }
 #endif /* __FMA__ */
 
-int anim_pose_driver_sum(const PoseSumCall *call, uint32_t *sum, uint32_t *write_count, int *why)
+static __attribute__((noinline)) int driver_sum(const PoseSumCall *call, uint32_t *sum, uint32_t *write_count, int *why)
 {
     *sum = 0;
     *write_count = 0;
@@ -668,7 +773,8 @@ int anim_pose_driver_sum(const PoseSumCall *call, uint32_t *sum, uint32_t *write
     base_init(B, call->range, call->stack, call->writes, call->room);
     S.sk = 0;
     const uint64_t st = S.state = call->state, L = call->list;
-    float ob[OBUF + 4], rb[RBUF + 4];
+    float ob[OBUF + 8], rb[RBUF + 8];
+    Acc A = {rb, ob};
     Cls cls;
     cls_init(&cls);
 #ifndef __AVX2__
@@ -678,26 +784,39 @@ int anim_pose_driver_sum(const PoseSumCall *call, uint32_t *sum, uint32_t *write
     float total = 0.0f;
     uint32_t prep_nw = UINT32_MAX;
     const uint8_t *lv = NULL;
+    const uint8_t *slots = NULL;
+    uint64_t arr = 0, next = 0;
+    uint32_t fc = 0;
     for (uint32_t i = 0; i < call->count; i++) {
         if (B->nw != prep_nw) {
             /* step 1 and the list's chain: the same every driver, read again only after a write */
             prep_nw = B->nw;
-            lv = view(B, L, 0x10, 0x5F);
+            lv = view(B, L, 0x48, 0x27);
             if (!(v8(B, lv, L, 0x6E) & 1) && live(B, L)) fail(B, POSE_LINK);
             if (B->why) break;
-            chain_build(B, lv, L, L + 0x38, &S.chl);
+            next = v64(B, lv, L, 0x50);
+            if (next) {
+                chain_build(B, L + 0x38, next, &S.chl);
+            } else {
+                arr = v64(B, lv, L, 0x48);
+                if (call->count <= 512) slots = view(B, arr, 0, 8 * call->count);
+            }
             S.sv = state_view(&S);
+            fc = v32(B, S.sv, st, 0x60);
             if (B->why) break;
         }
-        uint64_t d = g64(B, chain_slot(B, lv, L, &S.chl, (int64_t)i));
-        const uint8_t *dv = view(B, d, 0x10, 0x53);
-        if (!prop_own(B, dv, d, 0x60)) break;
+        uint64_t d = next ? g64(B, chain_slot(B, lv, L, &S.chl, (int64_t)i))
+                          : v64(B, slots, arr, 8 * (uint64_t)i);
+        const uint8_t *dv = view(B, d, 0x40, 0x23);
+        uint8_t src_flag = v8(B, dv, d, 0x60);
+        uint8_t kind_flag = v8(B, dv, d, 0x61);
+        if (!(src_flag & kind_flag & 1) && live(B, d)) {
+            fail(B, POSE_PARENT);
+            break;
+        }
         int32_t src = (int32_t)v32(B, dv, d, 0x5C);
-        if (!prop_own(B, dv, d, 0x61)) break;
-        uint32_t fc = v32(B, S.sv, st, 0x60);
         if (B->why) break;
         float value = 0.0f;
-        Acc A = {rb, ob};
         if ((uint32_t)src < fc) {
             int32_t kind = (int32_t)v32(B, dv, d, 0x58);
             if ((uint32_t)kind <= 8u) {
@@ -712,9 +831,13 @@ int anim_pose_driver_sum(const PoseSumCall *call, uint32_t *sum, uint32_t *write
         }
         total = total + value;
         *A.r++ = total;
-        cls_add(&cls, rb, A.r, ob, A.o);
+        if (UNLIKELY(A.r > rb + RBUF - DRIVER_RESULTS || A.o > ob + OBUF - DRIVER_OPERANDS)) {
+            cls_add(&cls, rb, A.r, ob, A.o);
+            A = (Acc){rb, ob};
+        }
     }
     if (B->why) return decline(why, B->why);
+    cls_add(&cls, rb, A.r, ob, A.o);
     if (cls_bad(&cls, call->fz)) return decline(why, POSE_VALUE);
     for (uint32_t k = 0; k < B->nw; k++) {
         const PoseWrite *w = &B->w[k];
@@ -729,43 +852,90 @@ int anim_pose_driver_sum(const PoseSumCall *call, uint32_t *sum, uint32_t *write
     return 1;
 }
 
+int anim_pose_driver_sum(const PoseSumCall *call, uint32_t *sum, uint32_t *write_count, int *why)
+{
+#ifdef __FMA__
+    if (call->fz && call->count) {
+        /* Gradual underflow lets classification see the rounded magnitude even
+           when flushing would have produced zero. Restore the caller's flags. */
+        unsigned csr = _mm_getcsr();
+        _mm_setcsr(csr & ~(_MM_FLUSH_ZERO_MASK | _MM_DENORMALS_ZERO_MASK));
+        int done = driver_sum(call, sum, write_count, why);
+        _mm_setcsr(csr);
+        return done;
+    }
+#endif
+    return driver_sum(call, sum, write_count, why);
+}
+
 /* ------------------------------------------------------------------------------------------------------------ */
 /* SPEC 6: the descendant scan */
 
-int anim_pose_descendant_scan(const PoseScanCall *call, uint32_t *write_count, int *why)
+static inline uint32_t flag_bits32(const uint8_t *p, int shift)
 {
-    Base B;
-    base_init(&B, call->range, call->stack, call->writes, call->room);
-    *write_count = 0;
-    const int64_t first = call->first;
-    if (first < INT32_MIN || first > INT32_MAX) return decline(why, POSE_ROOM);
-    const uint32_t nv = call->count - (uint32_t)first;
-    if (nv == 0 || nv > 4096u) return decline(why, POSE_ROOM);
-    const int64_t last = first + (int64_t)nv - 1;
-    const uint64_t sk = call->skeleton;
-    const uint32_t fc = g32(&B, sk + 0x60);
-    const uint64_t fa = g64(&B, sk + 0x68);
-    if (B.why) return decline(why, B.why);
-    if (fc >= 0x80000000u) return decline(why, POSE_ROOM);
+#ifdef __AVX2__
+    __m256i v = _mm256_loadu_si256((const __m256i *)p);
+    return (uint32_t)_mm256_movemask_epi8(_mm256_slli_epi16(v, shift));
+#else
+    __m128i a = _mm_loadu_si128((const __m128i *)p);
+    __m128i b = _mm_loadu_si128((const __m128i *)(p + 16));
+    return (uint32_t)_mm_movemask_epi8(_mm_slli_epi16(a, shift)) |
+           ((uint32_t)_mm_movemask_epi8(_mm_slli_epi16(b, shift)) << 16);
+#endif
+}
 
-    const int64_t j0 = first > 0 ? first : 0;
-    int64_t jE = -1;
-    uint64_t h = 0, pe = 0, pelen = 0;
-    const uint8_t *par = NULL;
-    if (last >= 0) {
-        h = g64(&B, sk + 8);
-        const int32_t bc = (int32_t)g32(&B, h + 0x18);
-        jE = last < (int64_t)bc - 1 ? last : (int64_t)bc - 1;
-        if (jE >= j0) {
-            uint64_t pa = g64(&B, h + 0x20);
-            if (B.why) return decline(why, B.why);
-            pe = pa + 4 * (uint64_t)j0;
-            pelen = 4 * (uint64_t)(jE - j0) + 2;
-            par = req(&B, pe, pelen);
+static inline void scan_run(PoseWrite *w, uint64_t at, unsigned n)
+{
+    w->at = at;
+    w->n = n;
+    memset(w->bytes, 2, sizeof(w->bytes));
+}
+
+static int scan_runs(const uint8_t *buf, uint64_t at, unsigned len,
+                     PoseWrite *w, unsigned *nr, unsigned room)
+{
+    while (len) {
+        unsigned block = len < 64 ? len : 64;
+        uint64_t mask = flag_bits32(buf, 5);
+        if (block > 32) mask |= (uint64_t)flag_bits32(buf + 32, 5) << 32;
+        if (block < 64) mask &= (UINT64_C(1) << block) - 1;
+        unsigned pos = 0;
+        while (mask) {
+            unsigned skip = __builtin_ctzll(mask);
+            pos += skip;
+            if (len > 64 && pos > 52) { block = pos; break; }
+            mask >>= skip;
+            unsigned n = __builtin_ctzll(~mask | (UINT64_C(1) << 12));
+            if (*nr >= room) return 0;
+            scan_run(&w[(*nr)++], at + pos, n);
+            mask >>= n;
+            pos += n;
         }
-        if (B.why) return decline(why, B.why);
+        buf += block;
+        at += block;
+        len -= block;
     }
+    return 1;
+}
 
+static inline int scan_flags_overlap(uint64_t fl, uint64_t span, uint64_t sk,
+                                     int64_t last, uint64_t h, uint64_t pe, uint64_t pelen)
+{
+    return meets(fl, span, sk + 8, 8) || meets(fl, span, sk + 0x60, 0x11) ||
+           (last >= 0 && meets(fl, span, h + 0x18, 0x10)) ||
+           (pelen && meets(fl, span, pe, pelen));
+}
+
+static __attribute__((noinline)) int scan_general(Base *B, const PoseScanCall *call,
+                                                  int64_t last, uint32_t fc, uint64_t fa,
+                                                  uint64_t h, uint64_t pe, uint64_t pelen,
+                                                  const uint8_t *par, int64_t jE)
+{
+    const int64_t first = call->first;
+    const int64_t j0 = first > 0 ? first : 0;
+    const uint64_t sk = call->skeleton;
+    uint32_t nr = 0;
+    PoseWrite *w = call->writes;
     /* the flag bytes used */
     int64_t lo = INT64_MAX, hi = -1;
     if (first < 0 || last >= (int64_t)fc) lo = hi = 0;
@@ -784,16 +954,14 @@ int anim_pose_descendant_scan(const PoseScanCall *call, uint32_t *write_count, i
         }
     }
     const uint64_t span = (uint64_t)(hi - lo) + 1;
-    if (span > 4096u) return decline(why, POSE_ROOM);
+    if (span > 4096u) return -POSE_ROOM;
     const uint64_t fl = fa + (uint64_t)lo;
-    if (meets(fl, span, sk + 8, 8) || meets(fl, span, sk + 0x60, 0x11)) return decline(why, POSE_ALIAS);
-    if (last >= 0 && (meets(fl, span, h + 0x18, 0x10) || (sk + 0x70) - (h + 0x18) < 0x10))
-        return decline(why, POSE_ALIAS);
-    if (par && (meets(fl, span, pe, pelen) || (sk + 0x70) - pe < pelen)) return decline(why, POSE_ALIAS);
-    const uint8_t *src = req(&B, fl, span);
-    if (B.why) return decline(why, B.why);
-    uint8_t buf[4096];
+    if (scan_flags_overlap(fl, span, sk, last, h, pe, pelen)) return -POSE_ALIAS;
+    const uint8_t *src = wraw(B, fl, (uint32_t)span);
+    if (B->why) return -B->why;
+    uint8_t buf[4096 + 31];
     memcpy(buf, src, span);
+    memset(buf + span, 0, 31);
 
     /* pass 1 */
     if (par) {
@@ -803,31 +971,123 @@ int anim_pose_descendant_scan(const PoseScanCall *call, uint32_t *write_count, i
             if (up == -1) continue;
             if (buf[(int64_t)pick(up, fc) - lo] & 4) {
                 uint8_t *pj = &buf[(int64_t)pick(j, fc) - lo];
-                if (*pj & 1) return decline(why, POSE_SKELETON);
+                if (*pj & 1) return -POSE_SKELETON;
                 *pj |= 4;
             }
         }
     }
     /* pass 2 */
-    uint16_t wl[4096];
-    uint32_t nwr = 0;
-    for (int64_t j = first; j <= last; j++) {
-        uint64_t ix = (uint64_t)((int64_t)pick(j, fc) - lo);
-        if (buf[ix] & 4) { buf[ix] = 2; wl[nwr++] = (uint16_t)ix; }
+    int64_t begin = j0;
+    const int64_t end = last < (int64_t)fc - 1 ? last : (int64_t)fc - 1;
+    if ((first < 0 || last >= (int64_t)fc) && (begin > 0 || end < 0)) {
+        if (begin == 1 && begin <= end) {
+            begin = 0;
+        } else if (buf[0] & 4) {      /* Out-of-range visits all use flag zero. */
+            if (!call->room) return -POSE_ROOM;
+            scan_run(&w[nr++], fa, 1);
+        }
     }
-    if (!nwr) { *why = POSE_DONE; return 1; }
-    if (meets(sk + 0x70, 1, B.slo, STACK_LEN)) return decline(why, POSE_ALIAS);
+    if (begin <= end && !scan_runs(buf + (begin - lo), fa + (uint64_t)begin,
+                                   (unsigned)(end - begin + 1), w, &nr, call->room))
+        return -POSE_ROOM;
+    return (int)nr;
+}
+
+int anim_pose_descendant_scan(const PoseScanCall *call, uint32_t *write_count, int *why)
+{
+    Base B;
+    base_init(&B, call->range, call->stack, call->writes, call->room);
+    *write_count = 0;
+    const int64_t first = call->first;
+    if (first < INT32_MIN || first > INT32_MAX) return decline(why, POSE_ROOM);
+    const uint32_t nv = call->count - (uint32_t)first;
+    if (nv == 0 || nv > 4096u) return decline(why, POSE_ROOM);
+    const int64_t last = first + (int64_t)nv - 1;
+    const uint64_t sk = call->skeleton;
+    const uint8_t *fields = wraw(&B, sk + 0x60, 16);
+    uint32_t fc;
+    uint64_t fa;
+    memcpy(&fc, fields, 4);
+    memcpy(&fa, fields + 8, 8);
+    if (B.why) return decline(why, B.why);
+    if (fc >= 0x80000000u) return decline(why, POSE_ROOM);
+
+    const int64_t j0 = first > 0 ? first : 0;
+    int64_t jE = -1;
+    uint64_t h = 0, pe = 0, pelen = 0;
+    const uint8_t *par = NULL;
+    if (last >= 0) {
+        h = g64(&B, sk + 8);
+        const int32_t bc = (int32_t)g32(&B, h + 0x18);
+        jE = last < (int64_t)bc - 1 ? last : (int64_t)bc - 1;
+        if (jE >= j0) {
+            uint64_t pa = g64(&B, h + 0x20);
+            if (B.why) return decline(why, B.why);
+            pe = pa + 4 * (uint64_t)j0;
+            pelen = 4 * (uint64_t)(jE - j0) + 2;
+            par = wraw(&B, pe, (uint32_t)pelen);
+        }
+        if (B.why) return decline(why, B.why);
+    }
+
+    if ((last >= 0 && (sk + 0x70) - (h + 0x18) < 0x10) ||
+        (pelen && (sk + 0x70) - pe < pelen))
+        return decline(why, POSE_ALIAS);
     uint32_t nr = 0;
     PoseWrite *w = call->writes;
-    for (uint32_t k = 0; k < nwr;) {
-        uint32_t s = k++;
-        while (k < nwr && wl[k] == wl[k - 1] + 1 && k - s < 12) k++;
-        if (nr >= call->room) return decline(why, POSE_ROOM);
-        w[nr].at = fl + wl[s];
-        w[nr].n = k - s;
-        memset(w[nr].bytes, 2, k - s);
-        nr++;
+
+    /* A small, page-local flag array fits in a word. Use it only when the
+       entire array is disjoint from the structure and stack. */
+    if (first >= 0 && last < (int64_t)fc && fc <= 64) {
+        unsigned width = fc <= 32 ? 32 : 64;
+        if ((fa & 4095u) + width <= 4096u &&
+            !meets(fa, width, B.slo, STACK_LEN) &&
+            !scan_flags_overlap(fa, fc, sk, last, h, pe, pelen)) {
+            uint64_t pg = fa >> 12;
+            unsigned i = pg & (PC_N - 1);
+            const uint8_t *flags = B.page[i] == pg
+                ? (const uint8_t *)(B.bias[i] + fa) : B.range(fa, width);
+            if (flags) {
+                uint64_t marks = flag_bits32(flags, 5);
+                uint64_t stale = flag_bits32(flags, 7), propagated = 0;
+                if (width == 64) {
+                    marks |= (uint64_t)flag_bits32(flags + 32, 5) << 32;
+                    stale |= (uint64_t)flag_bits32(flags + 32, 7) << 32;
+                }
+                for (int32_t j = (int32_t)first; j <= (int32_t)jE; j++) {
+                    int16_t up;
+                    memcpy(&up, par + 4 * (j - (int32_t)first), 2);
+                    uint64_t mark = ((marks >> pick(up, fc)) & (up != -1)) << j;
+                    marks |= mark;
+                    propagated |= mark;
+                }
+                if (propagated & stale) return decline(why, POSE_SKELETON);
+                marks >>= first;
+                if (nv < 64) marks &= (UINT64_C(1) << nv) - 1;
+                uint64_t at = fa + (uint64_t)first;
+                while (marks) {
+                    unsigned skip = __builtin_ctzll(marks);
+                    at += skip;
+                    marks >>= skip;
+                    unsigned n = __builtin_ctzll(~marks | (UINT64_C(1) << 12));
+                    if (nr >= call->room) return decline(why, POSE_ROOM);
+                    scan_run(&w[nr++], at, n);
+                    at += n;
+                    marks >>= n;
+                }
+                goto finish;
+            }
+        }
     }
+
+    {
+        int result = scan_general(&B, call, last, fc, fa, h, pe, pelen, par, jE);
+        if (result < 0) return decline(why, -result);
+        nr = (uint32_t)result;
+    }
+finish:
+    if (!nr) { *why = POSE_DONE; return 1; }
+    if (meets(sk + 0x70, 1, B.slo, STACK_LEN)) return decline(why, POSE_ALIAS);
     if (nr >= call->room) return decline(why, POSE_ROOM);
     w[nr].at = sk + 0x70;
     w[nr].n = 1;

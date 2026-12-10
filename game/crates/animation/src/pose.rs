@@ -202,7 +202,7 @@ fn sum_answer<'r>(s: &SumSite, c: &Ctx, runs: &'r mut [PoseWrite]) -> Result<(u3
     };
     let (mut sum, mut n, mut why) = (0u32, 0u32, 0 as c_int);
     // (at the float control its proof had: native_hook::fp)
-    if native_hook::fp::at_default(|| (kernels().0)(&call, &mut sum, &mut n, &mut why)) == 0 {
+    if native_hook::fp::at_game_fz(call.fz != 0, || (kernels().0)(&call, &mut sum, &mut n, &mut why)) == 0 {
         return Err(Reason::Kernel(why));
     }
     Ok((sum, accepted(runs, n)?))
@@ -225,7 +225,7 @@ fn scan_answer<'r>(i: usize, c: &Ctx, runs: &'r mut [PoseWrite]) -> Result<&'r [
         room: runs.len() as u32,
     };
     let (mut n, mut why) = (0u32, 0 as c_int);
-    if native_hook::fp::at_default(|| (kernels().1)(&call, &mut n, &mut why)) == 0 {
+    if native_hook::fp::at_game_fz(crate::fz(c.fpcr) != 0, || (kernels().1)(&call, &mut n, &mut why)) == 0 {
         return Err(Reason::Kernel(why));
     }
     accepted(runs, n)

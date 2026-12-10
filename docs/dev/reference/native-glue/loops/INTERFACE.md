@@ -96,8 +96,13 @@ the walk's `result->next` too: the entry iteration `done` visits (what the end t
 | `pair_seed` | the first value of a pair node's first double word |
 | `mem` | as above |
 
-## The float state
+## Floating-point state at entry
 
-The loops do no float arithmetic (SPEC.md 0.2). A kernel reads and changes no float control or status: the guest's
-FPSR (its cumulative flags and its saturation flag QC) stays as it was, and FPCR (flush to zero or not) changes
-nothing. Longshot's lift raises no cumulative float flag either; the caller has no float gate for these kernels.
+`native_hook::fp::at_game_fz` enters the kernel with MXCSR `0x1F80` when guest FPCR.FZ is clear and `0x9FC0`
+when it is set. The calling thread's six sticky exception flags are carried into either word. Every incoming
+combination is valid. An ordinary call must be answered whole for every combination.
+
+The loops use integer operations (SPEC.md 0.2). The kernel preserves MXCSR and guest FPSR, including the cumulative
+flags and saturation flag QC. A call with a NaN floating-point result may be declined so the translated code can run
+it. Any answered NaN must match bit for bit. Both loops publish only integer fields. The check compares all published
+bytes bit for bit, including integer fields with NaN bit patterns.

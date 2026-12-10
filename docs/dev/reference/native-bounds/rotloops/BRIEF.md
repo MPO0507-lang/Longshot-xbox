@@ -1,6 +1,6 @@
 # Brief for the session that writes the bounding-sphere kernel
 
-The complete prompt the implementer was given: the run's implementer brief, filled in for this kit.
+The complete prompt for the implementer, from `run\briefs\implementer.md`.
 
 ---
 

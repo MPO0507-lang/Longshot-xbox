@@ -108,7 +108,13 @@ pub fn log(final_counts: bool) {
     let mut line = Lines::new("bounds".to_owned());
     let rotation = cfg!(feature = "fake").then_some(ROTATION_COUNTER);
     // Only the wired pieces: an unwired piece is never called.
-    for (id, site) in PIECES.iter().map(|p| (p.slot, p.site)).chain(rotation).chain([OBJECT_SPHERE_COUNTER]).filter(|&(id, site)| id == OBJECT_SPHERE_COUNTER.0 || placed(site)) {
+    for (id, site) in PIECES
+        .iter()
+        .map(|p| (p.slot, p.site))
+        .chain(rotation)
+        .chain([OBJECT_SPHERE_COUNTER])
+        .filter(|&(id, site)| id == OBJECT_SPHERE_COUNTER.0 || placed(site))
+    {
         let sum = |s| workers.sum(id, s);
         let mut table = Table::default();
         for error in ERRORS {

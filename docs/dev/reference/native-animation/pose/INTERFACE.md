@@ -39,8 +39,10 @@ intrinsics headers.
 - **Float status: none.** Longshot's translated code raises none of the console's cumulative status flags, so a
   kernel is told every one of them is set already and reports none. SPEC.md 1.2 says which operands and results
   decline a call instead.
-- **The host's float environment.** A kernel is entered with the x86 MXCSR at round to nearest, flush-to-zero and
-  denormals-are-zero off, all exceptions masked. If it changes MXCSR it puts it back before returning.
+- **The host's float environment.** `native_hook::fp::at_game_fz` enters either kernel at x86 MXCSR `0x1F80`, or
+  `0x9FC0` when guest FZ is set (FTZ and DAZ on). The caller's six sticky exception flags are ORed into that word.
+  All 64 flag combinations can arrive at either setting. On return, preserve the entry controls and each incoming
+  sticky flag. The call may accrue host sticky flags. Incoming flags alone never justify a decline.
 - **Result.** Return 1 with the outputs filled and `*why = POSE_DONE`, or 0 with `*why` set to a reason below: then
   nothing is stored and the caller runs the game's own loop; the other outputs (`*sum`, `*write_count`, the runs) are
   unspecified on a decline and the caller ignores them. Declines cost speed, not correctness, but a kernel that
@@ -70,7 +72,12 @@ does hold a kernel to is *whether* a call may be declined:
 |---|---|---|---|
 | ordinary | no decline, except `POSE_VALUE` in at most 2 % of them | `POSE_BUILD` or `POSE_VALUE` only | no decline |
 | must be declined | a decline, any reason | a decline, any reason | a decline, any reason |
+| the sum or an angle the call stores is a NaN | may decline | may decline | applies to the sum only |
 | the rest | a decline (any reason), or an exact answer | the same | the same |
+
+The NaN allowance is determined from the game's result and falls outside the ordinary value-decline budget. The
+translated code runs on a decline. An answer must match every bit, including the sign and payload of every NaN.
+The FZ boundary cases in SPEC.md 1.2 still require a decline.
 
 ## `anim_pose_driver_sum`
 

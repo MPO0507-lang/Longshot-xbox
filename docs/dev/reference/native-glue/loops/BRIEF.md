@@ -1,3 +1,9 @@
+# Brief for the session that writes the glue loops kernel
+
+The complete prompt for the implementer, from `run\briefs\implementer.md`.
+
+---
+
 Write `glue_loops.c`, the host kernel for **the two filing loops of the physics glue** (the item walk, which gives
 active records a new item and files their pairs, and the pair loop, which files the pairs of two bodies' active lane
 records), from the specification in this folder. Time box: two hours; at the end of it, stop and report where you are.

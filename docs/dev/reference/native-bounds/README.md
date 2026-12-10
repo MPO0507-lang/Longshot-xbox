@@ -97,3 +97,11 @@ The real-hook comparisons used seeds 11 and 31, both heap placements and both FZ
 The in-game check run (2026-12-06), with all three pieces wired, merged every native area and set every switch to `check`. It ran in child Market and child Kakariko, a few minutes each, with 0 mismatches. The CPU A/B at a 60 fps cap, with process CPU split by side, measured bounds at +0.17%. That is within the A/A noise of about ±1%. The game shows no measurable gain or loss from bounds. The offline tables above give medians only, without their spreads. Rotation's offline margin is 1.3% (398.90 against 404.16 ns).
 
 With `HOS_NATIVE_BOUNDS=0`, the branch's sites still cost time in the offline runs: 87.26 ns per model box (2,824.74 against 2,737.48) and 14.01 ns per rotation (418.17 against 404.16). Bounding sphere's was within 5 ns of main. The unwired pieces' sites have since left the table and cost nothing.
+
+## Object sphere speed round
+
+The Sol kit pass, Codex session `01a25db2-45f3-7270-955a-a166a7056163`, revised the
+[spec](rotloops/SPEC.md) and [interface](rotloops/INTERFACE.md) for the game's FZ entry and
+all incoming sticky flag masks. Codex Sol session `01a25dc2-4711-7111-87ee-ed465ea82d4a`
+wrote the faster kernel from that kit and the [speed brief](rotloops/BRIEF-speed.md). The
+exact gate passed 16/16 for the replacement.

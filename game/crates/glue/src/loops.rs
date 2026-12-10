@@ -452,12 +452,13 @@ fn pairs_call(x: &[u64; 32], other: bool, mem: Memory) -> PairsCall {
 
 /// Runs the pair kernel on the call the registers give; its outcome with the stores in guest memory, or the reason
 /// with guest memory as it was.
-fn run_pairs(x: &[u64; 32], other: bool, store: &mut Store) -> Result<(Outcome, u64), Decline> {
+fn run_pairs(x: &[u64; 32], fz: bool, other: bool, store: &mut Store) -> Result<(Outcome, u64), Decline> {
     let call = pairs_call(x, other, store.memory());
     let mut result = PairsResult::default();
-    // SAFETY: the header's interface; the kernel reads guest memory only in the window it is given (at or above
-    // 0x10000, below its end) and stores only through `publish`.
-    let answer = unsafe { pairs_kernel()(&call, &mut result) };
+    let answer = native_hook::fp::at_game_fz(fz, || {
+        // SAFETY: the kernel reads only within the window and stores only through `publish`.
+        unsafe { pairs_kernel()(&call, &mut result) }
+    });
     store.settle(answer, result.why, result.done, call.remaining).map(|o| (o, call.cell))
 }
 
@@ -477,9 +478,9 @@ pub(crate) fn pairs<const OTHER: bool, const AB: bool>(cx: &mut SiteCx<'_, '_>) 
     };
     let c = ctx(cx);
     // SAFETY: the context the lifted code handed this hook; its registers are this thread's for the call.
-    let x = unsafe { &mut (*c).x };
+    let (x, fz) = unsafe { (&mut (*c).x, (*c).fpcr & (1 << 24) != 0) };
     let mut store = Store::new(w, true);
-    let outcome = run_pairs(x, OTHER, &mut store);
+    let outcome = run_pairs(x, fz, OTHER, &mut store);
     store.finish();
     match outcome {
         Ok((Outcome::Done, _)) => {
@@ -643,7 +644,7 @@ fn predict(context: usize, mut regs: Regs, other: bool) -> Result<Pending, Decli
         }
     };
     store.regions = Some(regions);
-    let outcome = run_pairs(&regs.x, other, &mut store);
+    let outcome = run_pairs(&regs.x, regs.fz() != 0, other, &mut store);
     let mut want = Vec::new();
     if outcome.is_ok() {
         for (at, len) in by_page(store.regions.as_deref().unwrap_or_default()) {
@@ -737,7 +738,7 @@ pub(crate) fn items<const AB: bool>(cx: &mut SiteCx<'_, '_>) -> i32 {
     };
     let c = ctx(cx);
     // SAFETY: as in `pairs`.
-    let x = unsafe { &mut (*c).x };
+    let (x, fz) = unsafe { (&mut (*c).x, (*c).fpcr & (1 << 24) != 0) };
     let mut store = Store::new(w, true);
     let call = ItemsCall {
         owner: x[OWNER],
@@ -756,8 +757,10 @@ pub(crate) fn items<const AB: bool>(cx: &mut SiteCx<'_, '_>) -> i32 {
         mem: store.memory(),
     };
     let mut result = ItemsResult::default();
-    // SAFETY: as in `run_pairs`.
-    let answer = unsafe { items_kernel()(&call, &mut result) };
+    let answer = native_hook::fp::at_game_fz(fz, || {
+        // SAFETY: the kernel reads only within the window and stores only through `publish`.
+        unsafe { items_kernel()(&call, &mut result) }
+    });
     let outcome = store.settle(answer, result.why, u64::from(result.done), u64::from(call.count));
     store.finish();
     match outcome {

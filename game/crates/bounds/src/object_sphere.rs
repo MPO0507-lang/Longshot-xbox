@@ -136,8 +136,8 @@ impl Pass {
         let kernel: Kernel = KERNEL.get();
         #[cfg(not(test))]
         let kernel: Kernel = bounds_rotloops;
-        // At the float control the kernel's proof had (native_hook::fp), the caller's put back after.
-        let done = native_hook::fp::at_default(|| {
+        // The kernel uses the game's float control for this call's FZ.
+        let done = native_hook::fp::at_game_fz(call.fz != 0, || {
             // SAFETY: both structures are local; the kernel reads guest memory only through `view`.
             unsafe { kernel(&call, &mut answer, &mut reason) }
         });

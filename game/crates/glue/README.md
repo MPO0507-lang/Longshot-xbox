@@ -88,8 +88,8 @@ or a decline comes only before an element where the routine itself faults.
   stores nothing, and what the call's earlier lists stored is put back from the old bytes kept as each run is stored, so
   the call is declined with guest memory as it was. Every page stored on is marked for the write watch.
 - After the loop the routine reads only x19 to x29 and SP, which the loop leaves as they are: a done answer writes no
-  register. No flag is handed back: the head and the way out set the flags before they read any. The loop does no
-  float arithmetic; FPSR is left as given.
+  register. No flag is handed back: the head and the way out set the flags before they read any. The loop uses integer operations and preserves MXCSR and FPSR. Its hook enters the kernel through
+  `native_hook::fp::at_game_fz` with the game's float control and incoming sticky flags.
 - The routine holds its world's mutex around the loop (taken before the set-up, released at the way out); the hooks
   neither take nor release it.
 - **Check mode.** The kernel reads back what it stored earlier in the same call (the pool's count and free list), so it

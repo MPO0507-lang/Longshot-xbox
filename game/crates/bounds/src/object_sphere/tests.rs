@@ -393,29 +393,35 @@ unsafe extern "C" fn seen_pass(call: &Call, out: &mut Answer, reason: &mut i32) 
 
 #[cfg(target_arch = "x86_64")]
 #[test]
-fn on_a_game_threads_float_control_the_kernel_runs_at_its_proofs_and_the_callers_comes_back() {
+fn object_sphere_kernel_enters_at_guest_fz_and_keeps_every_incoming_flag() {
     use crate::tests::{AtWord, GAME_WORD, SEEN};
-    use native_hook::fp::{DEFAULT, mxcsr};
+    use native_hook::fp::{DEFAULT, FLUSH, mxcsr};
     let _lock = TEST.lock().unwrap();
     KERNEL.set(seen_pass);
     let base = BASES[0];
-    let mut got = Vec::new();
-    for word in [DEFAULT, GAME_WORD] {
-        let mut c = case(base, "1", false);
-        SEEN.set(0);
-        let at = AtWord::set(word);
-        let answered = fire(COUNTER.1, &mut c);
-        let after = mxcsr();
-        drop(at);
-        // (at the default the thread is already there, so the kernel's inexact square root leaves its flag)
-        assert_eq!((answered, after & !0x3f), (1, word & !0x3f), "answered, the caller's control word back");
-        assert_eq!(SEEN.get(), DEFAULT | (word & 0x3f), "the kernel entered at the default");
-        got.push((fake::marks(), state(base, &c)));
+    for (fz, expected) in [(false, DEFAULT), (true, FLUSH)] {
+        let mut ordinary = None;
+        for flags in 0..64 {
+            let word = if flags % 2 == 0 { DEFAULT } else { FLUSH } | flags;
+            let mut c = case(base, "1", false);
+            c.fpcr = u64::from(fz) << 24;
+            SEEN.set(0);
+            let at = AtWord::set(word);
+            let answered = fire(COUNTER.1, &mut c);
+            let after = mxcsr();
+            drop(at);
+            assert_eq!(answered, 1, "FZ {fz}, flags {flags:#x}");
+            assert_eq!(SEEN.get(), expected | flags);
+            assert_eq!(after & !0x3f, word & !0x3f);
+            assert_eq!(after & flags, flags);
+            let got = (fake::marks(), state(base, &c));
+            assert!(ordinary.get_or_insert_with(|| got.clone()) == &got);
+        }
     }
     KERNEL.set(bounds_rotloops);
-    assert!(got[0] == got[1], "the same answer and bytes at {GAME_WORD:#x} as at {DEFAULT:#x}");
     // The FZ boundary class is declined at the game thread's word too, nothing written.
     let mut c = case(base, "1", false);
+    c.fpcr = 1 << 24;
     f32s(base + ENT + E_SCALE, &[f32::from_bits(0x00ff_ffff)]);
     let at = AtWord::set(GAME_WORD);
     let answered = fire(COUNTER.1, &mut c);

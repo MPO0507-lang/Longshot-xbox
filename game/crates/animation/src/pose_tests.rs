@@ -534,28 +534,33 @@ fn the_close_logs_a_line_and_a_declines_line_for_each_pose_piece() {
 
 #[cfg(target_arch = "x86_64")]
 #[test]
-fn on_a_game_threads_float_control_the_kernels_run_at_the_default_and_the_callers_comes_back() {
-    use native_hook::fp::{DEFAULT, mxcsr, set_mxcsr};
-    const GAME: u32 = 0x9FC0 | 0x20;
+fn pose_kernels_enter_at_guest_fz_and_keep_every_incoming_flag() {
+    use native_hook::fp::{DEFAULT, FLUSH, mxcsr, set_mxcsr};
     let _g = test_start(Mode::On);
     pose::KERNELS.set((seen_sum, seen_scan));
     for (site, sum) in [("animation.poseSumB", true), ("animation.poseScanE", false)] {
-        let mut got = Vec::new();
-        for word in [DEFAULT, GAME] {
-            let mut c = if sum { sum_call(1) } else { scan_call(0) };
-            c.fpcr = 1 << 24;
-            SEEN.set(0);
-            let own = mxcsr();
-            // SAFETY: a valid word; the thread's own is put back below.
-            unsafe { set_mxcsr(word) };
-            let answered = run(site, &mut c);
-            let after = mxcsr();
-            // SAFETY: the thread's own word.
-            unsafe { set_mxcsr(own) };
-            assert_eq!((after, SEEN.get()), (word, DEFAULT | (word & 0x3f)), "{site}");
-            got.push((answered, written(), c.vreg));
+        for (fz, expected) in [(false, DEFAULT), (true, FLUSH)] {
+            let mut ordinary = None;
+            for flags in 0..64 {
+                let word = if flags % 2 == 0 { DEFAULT } else { FLUSH } | flags;
+                let mut c = if sum { sum_call(1) } else { scan_call(0) };
+                c.fpcr = u64::from(fz) << 24;
+                SEEN.set(0);
+                let own = mxcsr();
+                // SAFETY: a valid word; the thread's own is put back below.
+                unsafe { set_mxcsr(word) };
+                let answered = run(site, &mut c);
+                let after = mxcsr();
+                // SAFETY: the thread's own word.
+                unsafe { set_mxcsr(own) };
+                assert_eq!(answered, 1, "{site}, FZ {fz}, flags {flags:#x}");
+                assert_eq!(SEEN.get(), expected | flags, "{site}");
+                assert_eq!(after & !0x3f, word & !0x3f, "{site}");
+                assert_eq!(after & flags, flags, "{site}");
+                let got = (written(), c.vreg);
+                assert_eq!(ordinary.get_or_insert_with(|| got.clone()), &got, "{site}");
+            }
         }
-        assert!(got[0] == got[1], "{site}: the same at {GAME:#x} as at {DEFAULT:#x}");
     }
 }
 

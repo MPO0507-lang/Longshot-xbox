@@ -47,10 +47,15 @@ answer). After a 0, `*out` is not looked at. The kernel never writes guest memor
 of them is right, and the code is never compared with an expected one; it only feeds the counts the check prints. The
 check fails a return of 0 with `*reason` 0 or outside the four, and a return of 1 with `*reason` other than 0.
 
-It must decline where SPEC.md says so. It may decline more (a decline is always exact, the translated code then runs
-the pass), but the check holds a candidate to answering every ordinary call (finite data, no class, the routine
-finishing the pass) in the `x86-64-v3` build. A build without a hardware fused multiply-add (`__FMA__` not defined)
-may decline every call that needs `fma` (the full box), or compute `fma` exactly in software.
+Answer every ordinary call (finite data, no boundary class, the routine finishing the pass), including with incoming
+sticky flags set. A build without a hardware fused multiply-add (`__FMA__` absent) may decline ordinary full boxes
+that need `fma`, or compute `fma` exactly in software. If that build answers a full box with clear flags, it must also
+answer the same box with any incoming flags.
+
+A call whose result contains a NaN may be declined. The translated code then runs the pass. If the kernel answers,
+the check compares the entire result bit for bit, including the NaN's sign, payload and quiet bit. The required
+declines in SPEC.md still apply where the routine leaves the stretch, the reads overlap stores, or a product or
+fused operation meets the flush boundary class.
 
 ## Views
 
@@ -79,10 +84,11 @@ must decline, never be dereferenced).
 
 ## Float environment
 
-The kernel runs with the host's default float environment (MXCSR on x86: round to nearest, exceptions masked, no
-flush-to-zero, no denormals-are-zero) and must leave it as it found it. The host's status bits are not looked at:
-decide from the values. The float status the game sees is as Longshot runs the game: the translated code raises no
-cumulative status flag, so the hook treats every flag as already set and the kernel reports none (SPEC.md 1.4).
+The hook enters the kernel through `native_hook::fp::at_game_fz`. MXCSR is `0x1F80` for `fz = 0` and `0x9FC0` for
+`fz = 1`, ORed with the calling thread's six incoming sticky exception flags. Both words select round to nearest
+and mask host exceptions. `0x9FC0` also enables flush-to-zero and denormals-are-zero. Any of the 64 flag combinations
+can be present at either control word. Preserve the control bits and every incoming sticky flag on answer or decline.
+Host operations may raise additional sticky flags. The kernel reports no guest cumulative float flags (SPEC.md 1.4).
 
 ## What the hook does with the answer
 

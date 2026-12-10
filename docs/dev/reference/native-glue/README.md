@@ -141,3 +141,10 @@ can apply, so a leaf answers only while the build's patch ranges (in the game mo
 routine (`game/crates/native-hook/README.md`, "Patched code runs translated"). A patched routine, or a build
 with no ranges, runs translated on every call, counted as declined ("patched or unknown code").
 `HOS_NATIVE_GLUE=0` runs the translated code for every call.
+
+## Pair loop speed round
+
+The Sol kit pass, Codex session `01a25db2-3772-7301-93dd-55823174d4f9`, revised the
+[interface](loops/INTERFACE.md) for the game's FZ entry and all incoming sticky flag masks.
+Claude Fable 5.2 wrote the replacement from the kit and [speed brief](loops/BRIEF-speed.md).
+The implementer session ID is not recorded. The exact gate passed 16/16 for the replacement.

@@ -27,15 +27,16 @@ sum rounded. `sqrt` is the correctly rounded square root. Comparisons are the pl
 
 ### 1.2 The float class, and the declines it decides
 
-A kernel answers only when every float operation the routine performs on the call, as sections 3 to 5 list them, is
-in this class; otherwise it declines with `POSE_VALUE`. That includes operations whose results go unused (5.3 and 5.4
-say where); a kernel that skips such an operation still declines when it would be out of the class:
+The kernel answers a finite-result call only if every float operation the routine performs in sections 3 to 5 is
+in this class. Outside the class it declines with `POSE_VALUE`. Include operations whose results go unused (5.3 and
+5.4 say where). A call with a NaN in its sum or stored angles may also be declined. If answered, it requires
+bit-for-bit agreement on the sum and all stores, including the NaN bits.
 
 1. Every operand of every arithmetic operation, square root, comparison and library call is finite (no NaN, no
    infinity), and every result is finite.
-2. When the call runs with flush-to-zero on (`fz` = 1): every operand is zero or normal (magnitude at least
-   `2^-126`), and every result of an arithmetic operation, square root or library call is zero or has magnitude
-   **above** `2^-126`.
+2. When the call runs with flush-to-zero on (`fz` = 1): every operand before input flush is zero or normal (magnitude
+   at least `2^-126`), and every result of an arithmetic operation, square root or library call, evaluated with host
+   flush disabled, is zero or has magnitude **above** `2^-126`.
 3. The first operand of the arc tangent (section 5.4) is zero or has magnitude at least `2^-100`, whatever `fz` is.
 
 A sign change is not an operation. The sum's running total and the three stored angles are results like any other.
@@ -43,11 +44,12 @@ A sign change is not an operation. The sum's running total and the three stored 
 Why this is exact. With flush-to-zero off, the console computes exactly these IEEE operations on finite values,
 subnormals included, so the host's results are the console's. With flush-to-zero on, the console replaces a subnormal
 operand by zero and returns zero for a result that is tiny before rounding; rule 2 excludes both. In particular a
-result whose exact value lies in `[2^-126 - 2^-150, 2^-126)` rounds up to exactly `2^-126` on the host, while the
-console returns zero (and the translated code the host runs returns `2^-126`): such a result has magnitude exactly
-`2^-126`, which rule 2 declines, so that the translated code decides. No operation that passes rule 2 can be in that
-class, for any operation of sections 3 to 5. Rule 1 keeps out the cases where the console's choice of NaN would
-matter. Rule 3 keeps the arc tangent's own quotient far from the tiny range.
+result whose exact magnitude lies in `[2^-126 - 2^-150, 2^-126)` rounds up to magnitude `2^-126` with gradual
+underflow. The console flushes it to zero. The translated code can keep the rounded minimum normal in that class,
+so the call must decline. With FTZ and DAZ set at entry, a host zero can hide an out-of-class result. A call must
+distinguish a zero it can accept from a required decline even when the relevant host exception flag was already set.
+Rule 1 avoids depending on the console's choice of NaN for the finite class. Rule 3 keeps the arc tangent's own
+quotient far from the tiny range.
 
 Float status: the routine's operations raise only cumulative flags, which the caller treats as already set. The
 kernels report none in any case.

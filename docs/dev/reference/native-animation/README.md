@@ -367,3 +367,11 @@ The checks are not in this repository: they need a dump of the game.
   fix round's bone and rotation-row reads and before the curves' new kernel; both are owed again on the current head.
 - The Rust not yet built on a Linux system (its C compiled for Linux, the crate's build checked with Linux's target on
   this PC).
+
+## Pose speed round
+
+The Sol kit pass, Codex session `01a25db2-4da0-74a1-b3e3-e3f0c01830e5`, revised the
+[spec](pose/SPEC.md) and [interface](pose/INTERFACE.md) for the game's FZ entry and every
+incoming sticky flag mask. It exposed a required FZ boundary decline the earlier sum kernel
+answered. Codex Sol session `01a25dbe-d087-71c1-af34-e53b40606d47` wrote the replacement
+from the kit and [speed brief](pose/BRIEF-speed.md). The exact gate passed 16/16 for the replacement.

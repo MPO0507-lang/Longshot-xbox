@@ -50,7 +50,7 @@
 //! code's (both left as they were). Each kernel runs at the MXCSR its offline proof entered it at, whatever the game
 //! thread's (FTZ and DAZ under FZ since #2235): the curves' and the world matrices' at the game's own word for the
 //! call's FZ (`native_hook::fp::at_game_fz`: `0x1F80`, or `0x9FC0` under FZ; no write on a game thread, already there),
-//! the others' at the default word (`native_hook::fp::at_default`).
+//! the pose sum and scan use that same entry. The remaining kernels run at the default word (`native_hook::fp::at_default`).
 //!
 //! The log: an `animation` line at most every 10 s while calls come, and at the close with an `animation declines`
 //! line a piece ([`stats`]); in check mode the first mismatch's detail.

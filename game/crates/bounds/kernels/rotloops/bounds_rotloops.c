@@ -182,15 +182,15 @@ static ALWAYS int pass(const BoundsRotloopsCall *call, BoundsRotloopsResult *out
     if (!po) goto range;
     const uint64_t E = ld64(po + 0x00), W = ld64(po + 0x08);
     const uint32_t marks = ld32(po + 0x5c);
-    const int leave_full = !W | !ld64(po + 0x90) | ((call->state & 0x20) != 0);   /* conditions 9, 11, 14 */
     out->bias = ld32(po + 0x58);
     out->marks = marks & ~0x1000u;
 
     const unsigned char *py = view(Y + 0x8e0, 0x78);
     if (!py) goto range;
     const uint64_t L = ld64(py + 0x70);
-    out->first_viewer = ld64(py);
-    if (ld64(py) == call->viewers_end) goto path;
+    const uint64_t first = ld64(py);
+    if (first == call->viewers_end) goto path;
+    out->first_viewer = first;
     CHECK(Y, 0x8e0, 0x78);
 
     /* the listener's views come last (they only decide whether the pass goes on); what they gate is known now */
@@ -198,28 +198,32 @@ static ALWAYS int pass(const BoundsRotloopsCall *call, BoundsRotloopsResult *out
     if (wrote & ((marks & 0x800) != 0)) goto path;
     out->marks_written = (uint32_t)wrote;
 
+    uint64_t S = 0;
+    if (W) {
+        CHECK(W, 0x150, 8);
+        const unsigned char *pw = view(W + 0x150, 8);
+        if (!pw) goto range;
+        S = ld64(pw);
+    }
+
     /* the entity: one span from kind or pos to hi.x, and on to hi.z when that adds no page */
     CHECK(E, 0x2c, 0x3a4);
     const uint64_t eo = kind ? 0x2c : 0x31c;
-    const uint64_t pg = (E + 0x3c7) >> 12;
-    uint64_t eend = ((E + 0x3cf) >> 12) == pg ? 0x3d0 : ((E + 0x3cb) >> 12) == pg ? 0x3cc : 0x3c8;
+    /* Bytes left on the page containing the last byte of hi.x. */
+    const unsigned room = (unsigned)(-E - 0x3c8) & 0xfff;
+    uint64_t eend = 0x3c8 + (room < 8 ? room & 4 : 8);
     const unsigned char *pe = view(E + eo, eend - eo);
     if (!pe) goto range;
     pe -= eo;   /* pe + k: E + k, used only with k in [eo, eend) */
     if (kind && ld32(pe + 0x2c) != 4) goto path;
 
-    const __m128 m3 = _mm_castsi128_ps(_mm_setr_epi32(-1, -1, -1, 0));
-    __m128 Lo = _mm_and_ps(_mm_loadu_ps((const float *)(pe + 0x3b8)), m3), Hi;
+    /* The packed comparisons and sphere checks use only the first three coordinate lanes. */
+    __m128 Lo = _mm_loadu_ps((const float *)(pe + 0x3b8)), Hi;
     int empty, hiy = 0, hiz = 0;
     if (eend == 0x3d0) {
         Hi = _mm_castsi128_ps(_mm_srli_si128(_mm_castps_si128(_mm_loadu_ps((const float *)(pe + 0x3c0))), 4));
-        __m128 a = Lo, b = Hi;
-        if (fz) {   /* comparisons on flushed operands (NaN kept) */
-            const __m128 am = _mm_castsi128_ps(_mm_set1_epi32(0x7fffffff)), n = _mm_castsi128_ps(_mm_set1_epi32(NB));
-            a = _mm_and_ps(a, _mm_cmpnlt_ps(_mm_and_ps(a, am), n));
-            b = _mm_and_ps(b, _mm_cmpnlt_ps(_mm_and_ps(b, am), n));
-        }
-        int gt = _mm_movemask_ps(_mm_cmpgt_ps(a, b));
+        /* The hook sets DAZ in MXCSR when the comparisons must flush operands. */
+        int gt = _mm_movemask_ps(_mm_cmpgt_ps(Lo, Hi)) & 7;
         empty = gt != 0;
         hiy = !(gt & 1);
         hiz = !(gt & 3);
@@ -227,7 +231,7 @@ static ALWAYS int pass(const BoundsRotloopsCall *call, BoundsRotloopsResult *out
         float lo[3], hi[3] = {0.0f, 0.0f, 0.0f};
         memcpy(lo, pe + 0x3b8, 12);
         hi[0] = ldf(pe + 0x3c4);
-        empty = fl(lo[0], fz) > fl(hi[0], fz);
+        empty = lo[0] > hi[0];
         if (!empty) {
             hiy = 1;
             if (eend >= 0x3cc) hi[1] = ldf(pe + 0x3c8);
@@ -238,7 +242,7 @@ static ALWAYS int pass(const BoundsRotloopsCall *call, BoundsRotloopsResult *out
                 hi[1] = ldf(p);
                 if (n == 8) { hi[2] = ldf(p + 4); eend = 0x3d0; }
             }
-            empty = fl(lo[1], fz) > fl(hi[1], fz);
+            empty = lo[1] > hi[1];
         }
         if (!empty) {
             hiz = 1;
@@ -247,14 +251,14 @@ static ALWAYS int pass(const BoundsRotloopsCall *call, BoundsRotloopsResult *out
                 if (!p) goto range;
                 hi[2] = ldf(p);
             }
-            empty = fl(lo[2], fz) > fl(hi[2], fz);
+            empty = lo[2] > hi[2];
         }
         Hi = _mm_setr_ps(hi[0], hi[1], hi[2], 0.0f);
     }
 
-    if ((!empty) & leave_full) goto path;
+    if (!empty && (!W || !ld64(po + 0x90) || (call->state & 0x20))) goto path;   /* conditions 9, 11, 14 */
 
-    /* A full box: the part of the sphere that does not need f, started before the owner's views so that it runs
+    /* A full box: the part of the sphere that does not need f, started before the settings and listener views so it runs
        beside them. With fz, every nonzero input at or above 2^-15 (f too, tested later) keeps every value of the
        pass out of (0, N]: flushing changes nothing and no product meets the class, so the IEEE evaluation is
        exact; otherwise sphere_exact() evaluates it operation by operation. */
@@ -262,8 +266,8 @@ static ALWAYS int pass(const BoundsRotloopsCall *call, BoundsRotloopsResult *out
     __m128 q = h;
     int tiny = 0, bad = 0;
     if (!empty) {
-        const __m128 P = _mm_and_ps(_mm_loadu_ps((const float *)(pe + 0x31c)), m3);
-        const __m128 Sc = _mm_and_ps(_mm_loadu_ps((const float *)(pe + 0x34c)), m3);
+        const __m128 P = _mm_loadu_ps((const float *)(pe + 0x31c));
+        const __m128 Sc = _mm_loadu_ps((const float *)(pe + 0x34c));
         if (fz) {
 #if defined(__SSE4_1__)
             /* 2|x| - 2 as unsigned is below 0x6ffffffe exactly when 0 < |x| < 2^-15 */
@@ -273,7 +277,7 @@ static ALWAYS int pass(const BoundsRotloopsCall *call, BoundsRotloopsResult *out
             __m128i u2 = _mm_sub_epi32(_mm_slli_epi32(_mm_castps_si128(Lo), 1), two);
             __m128i u3 = _mm_sub_epi32(_mm_slli_epi32(_mm_castps_si128(Hi), 1), two);
             __m128i mn = _mm_min_epu32(_mm_min_epu32(u0, u1), _mm_min_epu32(u2, u3));
-            tiny = _mm_movemask_epi8(_mm_cmpeq_epi32(_mm_min_epu32(mn, _mm_set1_epi32(0x6ffffffd)), mn));
+            tiny = _mm_movemask_epi8(_mm_cmpeq_epi32(_mm_min_epu32(mn, _mm_set1_epi32(0x6ffffffd)), mn)) & 0xfff;
 #else
             const __m128 am = _mm_castsi128_ps(_mm_set1_epi32(0x7fffffff)), th = _mm_set1_ps(0x1p-15f);
             const __m128 z = _mm_setzero_ps();
@@ -281,7 +285,7 @@ static ALWAYS int pass(const BoundsRotloopsCall *call, BoundsRotloopsResult *out
             __m128 t1 = _mm_andnot_ps(_mm_cmpeq_ps(Sc, z), _mm_cmplt_ps(_mm_and_ps(Sc, am), th));
             __m128 t2 = _mm_andnot_ps(_mm_cmpeq_ps(Lo, z), _mm_cmplt_ps(_mm_and_ps(Lo, am), th));
             __m128 t3 = _mm_andnot_ps(_mm_cmpeq_ps(Hi, z), _mm_cmplt_ps(_mm_and_ps(Hi, am), th));
-            tiny = _mm_movemask_ps(_mm_or_ps(_mm_or_ps(t0, t1), _mm_or_ps(t2, t3)));
+            tiny = _mm_movemask_ps(_mm_or_ps(_mm_or_ps(t0, t1), _mm_or_ps(t2, t3))) & 7;
 #endif
         }
         __m128 hs = _mm_mul_ps(Sc, h);
@@ -304,37 +308,21 @@ static ALWAYS int pass(const BoundsRotloopsCall *call, BoundsRotloopsResult *out
         q = _mm_sqrt_ps(_mm_unpacklo_ps(full, ground));                  /* sqrt(full), sqrt(ground) */
         __m128 hr = _mm_add_ss(height, M);
         const __m128i am = _mm_set1_epi32(0x7fffffff), big = _mm_set1_epi32(0x7f7fffff);
-        bad = _mm_movemask_epi8(_mm_cmpgt_epi32(_mm_and_si128(_mm_castps_si128(C), am), big));
+        bad = _mm_movemask_epi8(_mm_cmpgt_epi32(_mm_and_si128(_mm_castps_si128(C), am), big)) & 0xfff;
         _mm_storeu_ps((float *)(void *)out->center, C);   /* the radius slot is written again below */
         /* height + M and its half are finite when height is (then the radius check covers height) */
         _mm_store_ss((float *)(void *)&out->height_reach, hr);
         _mm_store_ss((float *)(void *)&out->half_height, _mm_mul_ss(hr, h));
     }
 
-    uint64_t S = 0;
     uint32_t margin = 0;
     float f = 1.0f;
-    if (W) {
-        CHECK(W, 0x150, 8);
-        const unsigned char *pw = view(W + 0x150, 8);
-        if (!pw) goto range;
-        S = ld64(pw);
-    }
     if (S) {
         CHECK(S, 0x38, 0x80);
-        /* S + 0x38 .. S + 0xb8 on one page: that page is read either way (margin), so the span need not wait for
-           the box; else the box decides it */
-        const unsigned char *ps;
-        if (__builtin_expect(((S + 0x38) >> 12) == ((S + 0xb7) >> 12), 1)) {
-            ps = view(S + 0x38, 0x80);
-            if (!ps) goto range;
-            ps -= 0x38;
-        } else {
-            const uint64_t so = empty ? 0x78 : 0x38, sn = empty ? 0x38 : 0x80;
-            ps = view(S + so, sn);
-            if (!ps) goto range;
-            ps -= so;
-        }
+        const uint64_t so = empty ? 0x78 : 0x38, sn = empty ? 0x38 : 0x80;
+        const unsigned char *ps = view(S + so, sn);
+        if (!ps) goto range;
+        ps -= so;
         if (!(ps[0xaf] & 1)) goto path;
         margin = ld32(ps + 0x78);
         if (!empty) {

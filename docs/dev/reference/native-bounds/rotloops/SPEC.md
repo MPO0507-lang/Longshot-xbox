@@ -39,9 +39,10 @@ With `fz` = 1 (flush-to-zero mode on):
 ### 1.2 NaN and infinity
 
 The kernel **must decline** when any operand or any result of an arithmetic operation of sections 3 and 4 (a sum,
-difference, product, `fma`, square root) is a NaN or an infinity (a square root of a number below zero is a NaN). It
-never has to produce a NaN. Comparisons (section 2.2) and copies may meet NaNs and infinities: they follow the rules
-written there.
+difference, product, `fma`, square root) is a NaN or an infinity, except that when a handed-back float is a NaN, the
+kernel may decline or answer with exactly the float bits the pass leaves. A square root of a negative number gives
+a NaN. Comparisons (section 2.2) and copies may meet NaNs and infinities and follow the rules written there. A copied
+NaN in the result also permits a decline. The other required declines still apply.
 
 ### 1.3 The flush-to-zero boundary class
 
@@ -125,7 +126,7 @@ Always:
    after that store (`E`'s fields, `O.owner`, `O.link`, `O.bias`, `W.settings`, `S`'s fields, `Y.first`). Such a read
    would see the stored value (game records do not overlap so; the kernel may decline whenever the spans it reads
    overlap those bytes).
-8. Sections 1.2 and 1.3: no NaN or infinity in the arithmetic, no boundary class.
+8. The arithmetic meets the nonfinite rules in section 1.2 and never enters the boundary class in section 1.3.
 
 Only when the box is not empty (with an empty box none of these fields or bits is looked at):
 
