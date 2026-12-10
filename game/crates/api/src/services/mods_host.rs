@@ -907,6 +907,18 @@ mod tests {
         // (the kit's NFD, beyond Latin: what `"Chế độ".toLowerCase().normalize("NFD")` less U+0300..U+036F gives)
         assert_eq!(folded("Chế độ"), "che do", "Vietnamese: the kit finds `che do` in it");
         assert_eq!(folded(&folded("CHE DO")), folded("che do"));
+        assert_eq!(
+            folded("Tiếng Việt: Đường phố Hà Nội"),
+            "tieng viet: duong pho ha noi",
+            "Vietnamese, two marks a letter"
+        );
+        assert_eq!(folded("Ê\u{301}"), "e", "a decomposed capital with its accent");
+        assert_eq!(folded("\u{105c9}"), "\u{105d2}", "a Unicode 16 letter, as the game's QuickJS-ng decomposes it");
+        assert_eq!(
+            folded("\u{16d68}"),
+            "\u{16d67}\u{16d67}",
+            "a Unicode 17 letter, as the game's QuickJS-ng decomposes it"
+        );
         assert_eq!(folded("Άλφα ΏΡΑ"), "αλφα ωρα", "Greek");
         assert_eq!(folded("Ёлка й"), "елка и", "Cyrillic");
         assert_eq!(folded("한"), "\u{1112}\u{1161}\u{11ab}", "a Hangul syllable as its jamo");
