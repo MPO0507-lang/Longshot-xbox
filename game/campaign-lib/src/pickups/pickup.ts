@@ -1,7 +1,9 @@
-// The pickup structure, "flame.pickup/1" (game/mods/campaign-pickups/docs/pickup.md): an item of the game's lying in one of the campaign's
+// The pickup structure, "flame.pickup/2" (game/mods/campaign-pickups/docs/pickup.md): an item of the game's lying in one of the campaign's
 // maps, or at a place of one of the game's own maps (`at`), taken as a piece of heart is (the game's Take, Link's
 // item-get pose, the get box with the campaign's words): the Goron's Bracelet before the trapped Goron; the Star Iron
-// where the Cinder Hall's guardian fell, once it has; a bottle by Zora's Domain's pool.
+// where the Cinder Hall's guardian fell, once it has; a bottle by Zora's Domain's pool. Or (`takes`, version 2) a chest
+// or an item the game placed, changed where it is: only what the file states (what it gives, the get box's words, a
+// flag set once it is opened); a file that only names it changes nothing.
 
 import files from "../data/files.ts";
 
@@ -37,6 +39,36 @@ export type GameAt = { readonly map: string; readonly position: readonly [number
 /** A game map's name: a capital first (`ZoraDomain`); the campaign's own maps' ids are lower case (`emberfall`). */
 const GAME_MAP = /^[A-Z][A-Za-z0-9_]{0,62}$/;
 
+/** A chest or an item the game placed (`takes`): the game map it is in and its placement's id (16 hex digits, as
+ *  `items.checked` and `mod catalog --maps` give it). */
+export type Takes = { readonly map: string; readonly placement: string };
+
+/** A chest or an item of the game's taken where the game placed it (pickup/2 `takes`): each field present changes that
+ *  part of it, a field absent leaves it the game's. With `takes` alone nothing of it changes. */
+export type TakenPickup = {
+  readonly id: string;
+  readonly takes: Takes;
+  /** What it gives in place of the game's item (a game item, or a tier of the campaign's); none: the game's own. */
+  readonly gives?: string;
+  /** The get box's title and words (and caption) of what it gives, the campaign's; none: the given item's own. */
+  readonly name?: Localized;
+  readonly getMessage?: Localized;
+  readonly description?: Localized;
+  /** The campaign's flag set once it is opened or taken; none: no flag of the campaign's. */
+  readonly flag?: string;
+};
+
+const PLACEMENT = /^(0x)?[0-9a-fA-F]{16}$/;
+
+function readTakes(v: Json, at: At): Takes {
+  const o = object(v, at, ["map", "placement"]);
+  const map = text(o.map, at.field("map"));
+  if (/^[a-z]/.test(map)) at.field("map").fail(`"${map}" is one of the campaign's maps: \`takes\` is for a chest or an item the game placed, in one of its own maps`);
+  if (!GAME_MAP.test(map)) at.field("map").fail(`"${map}" is not a game map's name (KokiriForest)`);
+  const placement = text(o.placement ?? at.field("placement").fail("wants its placement's id (16 hex digits: items.checked's location, or mod catalog --maps, gives it)"), at.field("placement"), { pattern: PLACEMENT });
+  return { map, placement: placement.replace(/^0x/, "").toLowerCase() };
+}
+
 function readAt(v: Json, at: At): GameAt {
   const o = object(v, at, ["map", "position", "age"]);
   const map = text(o.map, at.field("map"));
@@ -56,11 +88,40 @@ function readAt(v: Json, at: At): GameAt {
 /** A campaign flag's id, as the maps name one (`presence`, `gone`). */
 const FLAG_ID = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
 
+const GIVES = (gives: string, at: At): string => {
+  if (!ID.test(gives) && !GAME_NAME.test(gives)) at.fail(`"${gives}" is neither a tier of the campaign's nor an item of the game's`);
+  return gives;
+};
+
+function readTakenObject(o: { readonly [key: string]: Json }, at: At): TakenPickup {
+  object(o, at, ["format", "id", "takes", "gives", "appears", "name", "getMessage", "description", "flag", "at"]);
+  if (o.at !== undefined) at.field("at").fail("a pickup that takes one of the game's stays where the game placed it: `at` is for a new one");
+  if (o.appears !== undefined) at.field("appears").fail("is not yet for one of the game's (it is there as the game has it)");
+  const gives = optional(o, "gives", at, (x, a) => GIVES(text(x, a), a));
+  const name = optional(o, "name", at, localized);
+  const getMessage = optional(o, "getMessage", at, (x, a) => boxed(localized(x, a), a));
+  const description = optional(o, "description", at, localized);
+  // (the get box's words are those of what it gives: ours only with a gift of ours, and then a title and words both)
+  const texts = [name, getMessage, description].some((t) => t !== undefined);
+  if (texts && gives === undefined) at.field("gives").fail("wants what it gives: the get box's words are given with it (left out, the game's item and its own words stay)");
+  if (texts && name === undefined) at.field("name").fail("wants the get box's title too (or no words of ours at all: the given item's own)");
+  if (texts && getMessage === undefined) at.field("getMessage").fail("wants the get box's words too (or no words of ours at all: the given item's own)");
+  const flag = optional(o, "flag", at, (x, a) => text(x, a, { pattern: FLAG_ID }));
+  return {
+    id: text(o.id, at.field("id"), { pattern: ID, max: 24 }),
+    takes: readTakes(o.takes, at.field("takes")),
+    ...(gives !== undefined ? { gives } : {}),
+    ...(name !== undefined ? { name } : {}),
+    ...(getMessage !== undefined ? { getMessage } : {}),
+    ...(description !== undefined ? { description } : {}),
+    ...(flag !== undefined ? { flag } : {}),
+  };
+}
+
 function readPickupObject(o: { readonly [key: string]: Json }, at: At): Pickup {
   object(o, at, ["format", "id", "gives", "appears", "name", "getMessage", "description", "flag", "at"]);
   const description = optional(o, "description", at, localized);
-  const gives = text(o.gives, at.field("gives"));
-  if (!ID.test(gives) && !GAME_NAME.test(gives)) at.field("gives").fail(`"${gives}" is neither a tier of the campaign's nor an item of the game's`);
+  const gives = GIVES(text(o.gives, at.field("gives")), at.field("gives"));
   const appears = optional(o, "appears", at, (x, a) => text(x, a, { pattern: FLAG_ID }));
   const where = optional(o, "at", at, readAt);
   return {
@@ -75,10 +136,29 @@ function readPickupObject(o: { readonly [key: string]: Json }, at: At): Pickup {
   };
 }
 
-export const PICKUP: Versions<Pickup> = { structure: "pickup", current: 1, migrate: {}, read: readPickupObject };
+/** A pickup file: one lying in a map (`placed`), or one of the game's taken (`taken`). */
+export type PickupFile = { readonly placed: Pickup } | { readonly taken: TakenPickup };
 
+// (2: `takes`, one of the game's changed in place; a version-1 file reads as it did)
+export const PICKUP: Versions<PickupFile> = {
+  structure: "pickup",
+  current: 2,
+  migrate: { 1: (v) => v },
+  read: (o, at) => ("takes" in o ? { taken: readTakenObject(o, at) } : { placed: readPickupObject(o, at) }),
+};
+
+/** A pickup lying in a map (one that takes one of the game's is refused: `readTakenPickupFile`). */
 export function readPickupFile(file: string, value: Json): Pickup {
-  return readFile(PICKUP, file, value);
+  const r = readFile(PICKUP, file, value);
+  if ("taken" in r) new At(file).field("takes").fail("takes one of the game's: not a pickup lying in a map");
+  return (r as { placed: Pickup }).placed;
+}
+
+/** A pickup that takes one of the game's chests or items (`takes`). */
+export function readTakenPickupFile(file: string, value: Json): TakenPickup {
+  const r = readFile(PICKUP, file, value);
+  if ("placed" in r) new At(file).field("takes").fail("wants the chest or item of the game's it takes");
+  return (r as { taken: TakenPickup }).taken;
 }
 
 /** The folder of the campaign's pickups, in its data folder (`dataDir(PICKUPS)` reads it). */
@@ -90,9 +170,17 @@ export const PICKUPS_MOD = MODS.pickups;
 /** The campaign's pickups, read and checked (`checkPickups`). `tiers`: the ids of the campaign's items' tiers, for the
  *  mods that have read the items (the pickups' own content and entry): what a pickup gives is then checked too. */
 export function readPickups(read: (file: string) => string = files.textSync, tiers?: ReadonlySet<string>): Pickup[] {
-  const all = assetFiles(files.list, dataDir(PICKUPS), "pickup").map((file) => ({ file, pickup: readPickupFile(file, parsed(file, read(file))) }));
-  checkPickups(all, tiers);
-  return all.map((r) => r.pickup);
+  return readAllPickups(read, tiers).placed;
+}
+
+/** The campaign's pickups, both kinds: those lying in its maps or at a place of a game map (`placed`), and the game's
+ *  chests and items it takes (`taken`), read and checked together (one id and one flag a pickup, whichever kind). */
+export function readAllPickups(read: (file: string) => string = files.textSync, tiers?: ReadonlySet<string>): { placed: Pickup[]; taken: TakenPickup[] } {
+  const all = assetFiles(files.list, dataDir(PICKUPS), "pickup").map((file) => ({ file, read: readFile(PICKUP, file, parsed(file, read(file))) }));
+  const placed = all.flatMap((r) => ("placed" in r.read ? [{ file: r.file, pickup: r.read.placed }] : []));
+  const taken = all.flatMap((r) => ("taken" in r.read ? [{ file: r.file, pickup: r.read.taken }] : []));
+  checkPickups(placed, tiers, taken);
+  return { placed: placed.map((r) => r.pickup), taken: taken.map((r) => r.pickup) };
 }
 
 /** The pickups together: ids and flags each once; the flag a pickup that `appears` lies there by (`<Id>Lies`,
@@ -100,9 +188,25 @@ export function readPickups(read: (file: string) => string = files.textSync, tie
  *  one of them or an item of the game's (a capital first, as the game names its own: a lower-case name that is no tier
  *  is a tier's id written wrong, said here and not found as the pickup is taken). A pickup that gives a tier asks for
  *  the items mod: refused by name when that mod is not in the game (../data/siblings.ts), whoever reads it. */
-export function checkPickups(all: readonly { readonly file: string; readonly pickup: Pickup }[], tiers?: ReadonlySet<string>): void {
+export function checkPickups(all: readonly { readonly file: string; readonly pickup: Pickup }[], tiers?: ReadonlySet<string>,
+  taken: readonly { readonly file: string; readonly pickup: TakenPickup }[] = []): void {
   const ids = new Map<string, string>();
   const flags = new Map<string, string>();
+  const places = new Map<string, string>();
+  for (const { file, pickup: p } of taken) {
+    if (ids.has(p.id)) new At(file).field("id").fail(`the id "${p.id}" is ${ids.get(p.id)}'s too`);
+    ids.set(p.id, file);
+    if (p.flag !== undefined) {
+      if (flags.has(p.flag)) new At(file).field("flag").fail(`the flag "${p.flag}" is ${flags.get(p.flag)}'s too`);
+      flags.set(p.flag, file);
+    }
+    // (one file a placement: two would give two things for one chest, the later one silently)
+    if (places.has(p.takes.placement)) new At(file).field("takes.placement").fail(`${p.takes.placement} is taken by ${places.get(p.takes.placement)} already`);
+    places.set(p.takes.placement, file);
+    if (p.gives === undefined) continue;
+    if (/^[a-z]/.test(p.gives)) wants(new At(file).field("gives"), MODS.items, `the tier "${p.gives}" (one of the game's own items, Item_Bomb, needs no items mod)`);
+    if (tiers && /^[a-z]/.test(p.gives) && !tiers.has(p.gives)) new At(file).field("gives").fail(`"${p.gives}" is no tier of the campaign's items (the game's items are named as the game names them: Item_Bomb)`);
+  }
   for (const { file, pickup: p } of all) {
     if (ids.has(p.id)) new At(file).field("id").fail(`the id "${p.id}" is ${ids.get(p.id)}'s too`);
     if (flags.has(p.flag)) new At(file).field("flag").fail(`the flag "${p.flag}" is ${flags.get(p.flag)}'s too`);
@@ -126,11 +230,18 @@ export function checkPickups(all: readonly { readonly file: string; readonly pic
 
 /** The game item made of it, as the pickups submod makes it (a copy of the piece of heart: `Obj_<word>_<Id>`, the
  *  submod's word), for the maps (a placement) and the runtime. */
-export const pickupItem = (p: Pickup): string => `Obj_${wordOf(PICKUPS_MOD)}_${gameId(p.id)}`;
+export const pickupItem = (p: { readonly id: string }): string => `Obj_${wordOf(PICKUPS_MOD)}_${gameId(p.id)}`;
 
 /** The campaign's flag a pickup that `appears` lies there by: set while that flag is and it is not taken yet (the
  *  runtime keeps it, the placement's Presence follows it); `null` for one there from the start. */
 export const liesFlag = (p: Pickup): string | null => (p.appears ? `${gameId(p.id)}Lies` : null);
+
+/** A taken pickup's place as `items.checked` and `rules.rewards` name it: `<map>/<placement id>`. */
+export const takenLocation = (p: TakenPickup): string => `${p.takes.map}/${p.takes.placement}`;
+
+/** Whether a taken pickup gives through a copy of the piece of heart made for it (the get box's words are the
+ *  campaign's), not the given item itself (its own words). */
+export const takenCopied = (p: TakenPickup): boolean => p.gives !== undefined && p.name !== undefined;
 
 /** Whether the game's map Link is in (`state().map`: `ZoraDomain`, or the game's `ZoraDomain_Child`) and his age are
  *  those of a pickup's place in a game map. */
