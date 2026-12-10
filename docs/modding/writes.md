@@ -138,7 +138,8 @@ Every switch is 0 or 1, and every counter fits 32 bits (−2,147,483,648 to 2,14
 
 A write changes the game's own data, and **the game saves its data as it always does**: the next save, by the player or
 the game's own autosave, is meant to keep the change (a switch's, written through the game's setter, goes to the
-save's copy with it, and so does a counter's, through the game's adder). There is no separate copy:
+save's copy with it, and so does a counter's, through the game's adder; Link's life and magic, written in place,
+are [not yet checked](#not-yet-checked-in-the-game)). There is no separate copy:
 
 - turning the mod off (or any stop of it) **undoes its changes not saved yet**, each only where the game still has the
   mod's value; changes already in a save stay ([lifecycle](scripting.md#undoing-a-mods-changes)). A mod whose folder
@@ -224,6 +225,7 @@ run must confirm is in [the reference](../dev/reference/world.md#the-worlds-stat
 These need a run in the game before the writes leave preview:
 
 - a switch written through the game's setter shows up by the next frame, and is in the next save;
+- Link's life and magic, written in place, are in the next save;
 - the HUD follows a life or rupee write (the hearts and the rupee count redraw);
 - the moment a write is made (after the last `update` listener, at the acquire phase): that the game's own update in
   that frame does not overwrite a counter the mods just wrote. Link's life is the exception found so far: the game copies
