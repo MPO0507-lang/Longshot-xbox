@@ -25,6 +25,7 @@
 #include "video_core/textures/decoders.h"
 #include "../vk/target_overlap.h"
 #include "../vk/texture_budget.h"
+#include "../vk/astc_bc_policy.h"
 
 #include <algorithm>
 #include <atomic>
@@ -1166,6 +1167,7 @@ struct Tex {
     uint64_t gpu_wrote = 0;            // (when the GPU last copied into it, as use_count counts: newer than a target's use, it is current)
     bool uploaded = false;
     bool astc_gpu = false;     // (made with unordered access: its ASTC blocks are decoded on the GPU, upload_astc)
+    bool bc = false;           // (ASTC kept as BC3, not RGBA8: decoded and encoded on the GPU, astc_decode_bc; astc_gpu too)
     uint64_t bytes = 0;        // (its VRAM)
     uint64_t used_frame = 0;   // (the presents counted when a draw, a copy or an upload last took it: textures_frame's age)
     SrvCache srvs;             // (its SRVs made so far)
@@ -1216,6 +1218,67 @@ std::atomic<int64_t> st_frame_ns{0};   // (textures_frame's time: the performanc
 void tex_used(Tex* x) { x->used_frame = tex_now; }
 std::atomic<int64_t> st_textures{0}, st_uploads{0}, st_upload_bytes{0}, st_refused{0};   // (api_stats reads them)
 int unaligned_blocks = -1;   // (D3D12_OPTIONS8: a block-compressed texture's size other than whole blocks)
+
+/// Whether the device takes block-compressed textures of sizes other than whole blocks (D3D12_OPTIONS8), asked once
+bool unaligned_ok() {
+    if (unaligned_blocks < 0) {
+        D3D12_FEATURE_DATA_D3D12_OPTIONS8 o8{};
+        unaligned_blocks = SUCCEEDED(dev.dev->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS8, &o8, sizeof o8)) &&
+                           o8.UnalignedBlockTexturesSupported;
+        logf("d3d12: block-compressed textures of sizes other than whole blocks: %s",
+             unaligned_blocks ? "taken as they are" : "rounded up (their last blocks' texels sample past the edge)");
+    }
+    return unaligned_blocks > 0;
+}
+
+// doc: docs/d3d12.md#83-astc-on-the-gpu
+/// (longshot) Whether an ASTC texture is kept as BC3 (8 bits a texel) rather than RGBA8 (32), as the Vulkan back end keeps them
+/// (gpu/vk/vk_texture.cpp): 2D, at most 2048 texels each way; from blocks of 6 x 6 texels up (2.25 bits a texel or less: BC3's
+/// 8 keep what they have) of any size, the finer ones (UI, characters) from 64 MB as RGBA8, or every one where `all`
+/// (astc_bc_policy.h: the driver allows the process under 8.5 GB of VRAM, or an integrated GPU). A size other than whole
+/// blocks only where the device takes one (`unaligned`). w, h: the texture's texels; levels, layers: the resource's;
+/// bw, bh: the ASTC footprint
+bool astc_bc_wanted(uint32_t w, uint32_t h, uint32_t levels, uint32_t layers, int bw, int bh, bool all, bool unaligned) {
+    if (!w || !h || w > 2048 || h > 2048 || !levels || !layers) return false;
+    if (!unaligned && ((w & 3) || (h & 3))) return false;
+    uint64_t px = 0;
+    for (uint32_t l = 0; l < levels; l++) px += (uint64_t)std::max(1u, w >> l) * std::max(1u, h >> l);
+    const uint64_t min_bytes = (bw * bh >= 36 || all) ? 0 : 64ull << 20;
+    return px * layers * 4 >= min_bytes;
+}
+
+/// astc_bc_wanted's `all`, asked once: RX_D3D12_ASTC_BC=1 yes; unset, astc_bc_policy.h's rule by what the driver allows the
+/// process and whether the GPU is integrated (UMA)
+bool astc_bc_all() {
+    static int all = -1;
+    if (all >= 0) return all > 0;
+    const char* e = getenv("RX_D3D12_ASTC_BC");
+    if (e && *e == '1') {
+        all = 1;
+        logf("d3d12: RX_D3D12_ASTC_BC=1: every large ASTC texture kept as BC3");
+        return true;
+    }
+    uint64_t allowed = 0;
+    Ref<IDXGIAdapter3> a3;
+    DXGI_QUERY_VIDEO_MEMORY_INFO local{};
+    if (dev.adapter && SUCCEEDED(dev.adapter->QueryInterface(IID_PPV_ARGS(a3.put()))) &&
+        SUCCEEDED(a3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &local)))
+        allowed = local.Budget;
+    D3D12_FEATURE_DATA_ARCHITECTURE arch{};
+    const bool integrated =
+        SUCCEEDED(dev.dev->CheckFeatureSupport(D3D12_FEATURE_ARCHITECTURE, &arch, sizeof arch)) && arch.UMA;
+    all = astc_bc_policy::all(allowed, integrated) ? 1 : 0;
+    logf("d3d12: %llu MB of VRAM allowed%s: %s", (unsigned long long)(allowed >> 20), integrated ? ", an integrated GPU" : "",
+         all ? "all large ASTC textures kept as BC3" : "large ASTC textures of blocks of 6 x 6 texels and up kept as BC3");
+    return all > 0;
+}
+int64_t st_bc = 0, st_bc_bytes = 0, st_bc_back = 0;   // (replay_mu) ASTC textures made as BC3 and their VRAM; made RGBA8 again
+std::unordered_set<uint64_t> bc_refused;   // (replay_mu) the keys of the ones made RGBA8 again for a copy: they stay RGBA8
+
+/// The SRV format of a BC3 texture for its RGBA8 view's (sRGB stays sRGB)
+DXGI_FORMAT bc3_view(DXGI_FORMAT rgba8) {
+    return rgba8 == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB ? DXGI_FORMAT_BC3_UNORM_SRGB : DXGI_FORMAT_BC3_UNORM;
+}
 
 // doc: docs/d3d12.md#87-textures-memory
 // (replay_mu) The heaps' free space given back to the driver. A texture let go leaves its range free inside its heap, and a
@@ -1442,6 +1505,7 @@ bool upload_astc(Tex* x) {
         chain = std::max(chain, g.offset + g.swizzled);
         AstcLevel a;
         a.level = level, a.offset = g.offset;
+        a.w = g.w, a.h = g.h;
         a.groups[0] = (g.tw + 7) / 8, a.groups[1] = (g.th + 7) / 8;
         levels.push_back(a);
     }
@@ -1472,7 +1536,7 @@ bool upload_astc(Tex* x) {
         if (!p) return false;
         std::memcpy(p, src, bytes);
         st_upload_bytes += (int64_t)bytes;
-        if (!astc_decode(x->res.get(), buf, off, bytes, layer0, n, levels)) return false;
+        if (!(x->bc ? astc_decode_bc : astc_decode)(x->res.get(), buf, off, bytes, layer0, n, levels)) return false;
     }
     return true;
 }
@@ -1597,14 +1661,7 @@ Tex* tex_make(const nvn_tex* t, const SampleFormat& f, std::unique_ptr<Tex>& slo
         return nullptr;
     }
     if (bw > 1 && !f.astc) {   // (block-compressed: a size of whole blocks, unless the device takes others)
-        if (unaligned_blocks < 0) {
-            D3D12_FEATURE_DATA_D3D12_OPTIONS8 o8{};
-            unaligned_blocks = SUCCEEDED(dev.dev->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS8, &o8, sizeof o8)) &&
-                               o8.UnalignedBlockTexturesSupported;
-            logf("d3d12: block-compressed textures of sizes other than whole blocks: %s",
-                 unaligned_blocks ? "taken as they are" : "rounded up (their last blocks' texels sample past the edge)");
-        }
-        if (!unaligned_blocks) w = (w + bw - 1) / bw * bw, h = (h + bh - 1) / bh * bh;
+        if (!unaligned_ok()) w = (w + bw - 1) / bw * bw, h = (h + bh - 1) / bh * bh;
     }
     uint32_t full = 1;   // (the most levels a texture of its size has)
     for (uint32_t m = std::max({w, h, depth}); m > 1; m >>= 1) full++;
@@ -1618,7 +1675,11 @@ Tex* tex_make(const nvn_tex* t, const SampleFormat& f, std::unique_ptr<Tex>& slo
     // (ASTC the GPU decodes: written through a UAV of each level, docs/d3d12.md section 8.3)
     x->astc_gpu = f.astc && rd.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && astc_fits(t->d, t->L, levels, layers) &&
                   astc_gpu_ready();
-    if (x->astc_gpu) rd.Flags |= D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+    // (a large one as BC3, as the Vulkan back end keeps them: a quarter of the VRAM; not one a copy made RGBA8 again)
+    x->bc = x->astc_gpu && !bc_refused.count(KeyHash{}(key_of(t, f.res))) &&
+            astc_bc_wanted(w, h, levels, layers, bw, bh, astc_bc_all(), unaligned_ok()) && astc_bc_ready();
+    if (x->bc) rd.Format = DXGI_FORMAT_BC3_TYPELESS;
+    else if (x->astc_gpu) rd.Flags |= D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
     uint32_t heap = 0;
     uint64_t at = 0, span = 0, align = 0;
     if (tex_heaps_on() && tex_place_res(rd, x->res, &heap, &at, &span, &align)) {   // (8 MB or less: in a heap, docs/d3d12.md 8.7)
@@ -1642,6 +1703,7 @@ Tex* tex_make(const nvn_tex* t, const SampleFormat& f, std::unique_ptr<Tex>& slo
     name_object(x->res.get(), "texture %#llx %ux%ux%u, NVN format %#x", (unsigned long long)t->gpu, w, h, rd.DepthOrArraySize,
                 (unsigned)t->d.format);
     tex_bytes += x->bytes;
+    if (x->bc) st_bc++, st_bc_bytes += (int64_t)x->bytes;
     const Key key = key_of(t, f.res);
     if (tex_gone.count(KeyHash{}(key))) st_remade++;
     upload_other(key, t);
@@ -1821,8 +1883,8 @@ bool tex_refresh(Tex* x) {
     // (a new committed one of all-zero storage: the resource is zero already. The 12288 x 12288 D16 shadow map's 288 MB, fresh
     // and zero, are more than the upload ring holds. One placed in a heap holds what was there before it: always written)
     if (x->uploaded || x->heap >= 0 || !storage_all_zero(x->gpu, x->L.size)) {
-        if (x->astc_gpu) {
-            transition(x->res.get(), x->state, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        if (x->astc_gpu) {   // (BC3 takes the encoder's copies, RGBA8 the decoder's writes)
+            transition(x->res.get(), x->state, x->bc ? D3D12_RESOURCE_STATE_COPY_DEST : D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
             if (!upload_astc(x)) return false;
         } else {
             transition(x->res.get(), x->state, D3D12_RESOURCE_STATE_COPY_DEST);
@@ -1991,7 +2053,7 @@ bool texture_srv(const nvn_tex* t, const nvn_view* v, D3D12_SRV_DIMENSION dim, D
     tex_used(x);
     if (!tex_refresh(x)) return false;
     transition(x->res.get(), x->state, kSampled);
-    if (make_srv(x->res.get(), vf.view, map, v, dim, at, &x->srvs)) return true;
+    if (make_srv(x->res.get(), x->bc ? bc3_view(vf.view) : vf.view, map, v, dim, at, &x->srvs)) return true;
     refused("its shape", t, dim);
     return false;
 }
@@ -2215,6 +2277,22 @@ struct Held {
     }
 };
 
+/// (held_for) A copy into or out of an ASTC texture kept as BC3: copies take its texels as RGBA8, so it is made RGBA8 again, from
+/// its storage, and stays so (bc_refused); the old one is let go once the GPU is past the list open now (tex_graves)
+void bc_back(const nvn_tex* t, const SampleFormat& f, std::unique_ptr<Tex>& slot) {
+    const int64_t n = ++st_bc_back;
+    if (n <= 8 || !(n & (n - 1)))
+        logf("d3d12: an ASTC texture kept as BC3 is copied (NVN format %#x, %ux%u): made RGBA8 again (%lld so far)",
+             (unsigned)t->d.format, t->d.width, t->d.height, (long long)n);
+    bc_refused.insert(KeyHash{}(key_of(t, f.res)));
+    tex_graves.emplace_back();
+    tex_graves.back().value = dev.signaled + 1;
+    tex_graves.back().res.p = slot->res.p, slot->res.p = nullptr;
+    tex_bytes -= std::min<uint64_t>(tex_bytes, slot->bytes);
+    slot.reset();
+    found_gen++;
+}
+
 bool held_for(const nvn_tex* t, bool all, Held& h) {
     h = Held{};
     h.f = sample_format(t->d.format);
@@ -2224,6 +2302,7 @@ bool held_for(const nvn_tex* t, bool all, Held& h) {
         h.target = rt, h.res = rt->res.get();
     } else {
         auto& slot = sampled[key_of(t, h.f.res)];
+        if (slot && slot->bc) bc_back(t, h.f, slot);   // (its texels are RGBA8 to a copy)
         Tex* x = slot ? slot.get() : tex_make(t, h.f, slot);
         if (!x || !x->res) return false;
         tex_used(x);
@@ -2526,16 +2605,18 @@ void textures_frame(int64_t present) {
 std::string textures_line() {
     unsigned heaps = 0;
     for (const TexHeap& h : tex_heaps) heaps += h.heap ? 1 : 0;
-    char b[512];
+    char b[640];
     snprintf(b, sizeof b,
              "textures: %zu held, %llu MB; %lld let go (%lld MB), %lld of them made again; %lld made where one of another "
              "upload is held; %lld placed in heaps, %u heaps of %llu MB held (%llu MB of them free), %lld made, %lld let go; "
-             "%lld moved (%lld MB), %lld heaps emptied",
+             "%lld moved (%lld MB), %lld heaps emptied; %lld ASTC ones made as BC3 (%lld MB), %lld of them made RGBA8 again "
+             "for a copy",
              sampled.size(), (unsigned long long)(tex_bytes >> 20), (long long)st_evicted, (long long)(st_evicted_bytes >> 20),
              (long long)st_remade, (long long)st_upload_other, (long long)st_tex_placed, heaps,
              (unsigned long long)(kTexHeapBytes >> 20),
              (unsigned long long)(tex_heaps_free() >> 20), (long long)st_tex_heaps_made, (long long)st_tex_heaps_gone,
-             (long long)st_tex_moved, (long long)(st_tex_moved_bytes >> 20), (long long)st_tex_drained);
+             (long long)st_tex_moved, (long long)(st_tex_moved_bytes >> 20), (long long)st_tex_drained, (long long)st_bc,
+             (long long)(st_bc_bytes >> 20), (long long)st_bc_back);
     return b;
 }
 

@@ -9,6 +9,7 @@ host = [
     { name = "astc_texels", source = "astc_decoder", defines = ["ASTC_TO_TEXELS"] },
     { name = "astc_bc", source = "astc_decoder", defines = ["ASTC_TO_BC"] },
     { name = "bc3_from_texels" },
+    { name = "bc3_texels_pitched", source = "bc3_from_texels", defines = ["OUT_PITCH"] },
     { name = "bc7_encoder" },
     { name = "bc_encoder" },
     { name = "block_linear_unswizzle_2d" },

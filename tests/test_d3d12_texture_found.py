@@ -188,11 +188,13 @@ const nvn_view* colour_view(const Target*, const nvn_view* v, uint32_t, uint32_t
 
 // ---- the sampled textures (d3d_texture.cpp's Tex, what the cut reads of it)
 struct Tex {
+    bool bc = false;   // (ASTC kept as BC3: none here, tests/test_d3d12_astc_bc.py)
     Ref<ID3D12Resource> res;
     D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_COMMON;
     uint64_t gpu_wrote = 0;
     SrvCache srvs;
 };
+DXGI_FORMAT bc3_view(DXGI_FORMAT f) { return f; }
 Counted<Key, std::unique_ptr<Tex>, KeyHash> sampled;
 std::atomic<int> memos_now{0};   // (d3d_draw.cpp's RX_D3D12_MEMOS: 4 texture_srv's memo by texture id)
 @@FOUND@@

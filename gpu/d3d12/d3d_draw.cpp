@@ -33,6 +33,8 @@
 #include "../vk/shaders/movie_upscale_comp_spv.h"   // (upscale_stub's shaders, the Vulkan back end's)
 #include "../vk/shaders/taau_upscale_comp_spv.h"
 #include "../vk/host_shaders/astc_decoder_comp_spv.h"   // (astc_decode's, the Vulkan back end's decoder)
+#include "../vk/host_shaders/astc_texels_comp_spv.h"    // (astc_decode_bc's: the decoder built to write its texels into a buffer)
+#include "../vk/host_shaders/bc3_texels_pitched_comp_spv.h"   // (astc_decode_bc's: the Vulkan back end's BC3 encoder, rows pitched)
 #include "shaders/back_diff_comp_spv.h"                 // (back_diffs')
 #include "../vk/page_table_census.h"   // (the page table's windows, as the shaders read it)
 
@@ -5429,6 +5431,215 @@ bool astc_decode(ID3D12Resource* res, ID3D12Resource* buf, uint64_t offset, uint
         l->SetComputeRoot32BitConstants(1, kRuntimeWords, words, 0);
         set_tables(l, true, astc.p, &t);
         l->Dispatch(a.groups[0], a.groups[1], layers);
+    }
+    diag_aside_end();
+    return ok;
+}
+
+// doc: docs/d3d12.md#83-astc-on-the-gpu
+// ASTC kept as BC3 (the Vulkan back end's texel route, gpu/vk/vk_texture.cpp bc3t_ready): the decoder built with ASTC_TO_TEXELS
+// writes a level's texels into a buffer, one word each, and the Vulkan back end's BC3 encoder (bc3_from_texels.comp, built with
+// OUT_PITCH) encodes them into another, its rows of blocks and its layers at the pitches a copy into a texture reads, which is
+// copied into the BC3 texture a layer at a time. 8 bits a texel where RGBA8 takes 32
+namespace {
+/// A UAV barrier on everything (as the mesh draws' uav_barrier, counted the same)
+void bc_uav_barrier(ID3D12GraphicsCommandList* l) {
+    count_barriers(kBarrierUav, 1);
+    D3D12_RESOURCE_BARRIER b{};
+    b.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+    l->ResourceBarrier(1, &b);
+}
+
+struct AstcBc {
+    Program dec, enc;
+    Ref<ID3D12PipelineState> dec_pso, enc_pso;
+    Ref<ID3D12Resource> texels, out;   // (kBcTexelBytes and kBcOutBytes of VRAM)
+    bool tried = false;
+} astc_bc;
+constexpr uint64_t kBcTexelBytes = 64ull << 20;   // (a word a texel: four layers of a 2048 x 2048 level)
+constexpr uint64_t kBcOutBytes = 24ull << 20;     // (the blocks of the texels' 64 MB, and the pitches' padding)
+
+bool astc_bc_buffer(uint64_t bytes, Ref<ID3D12Resource>& r, const char* name) {
+    D3D12_HEAP_PROPERTIES hp{};
+    hp.Type = D3D12_HEAP_TYPE_DEFAULT;
+    D3D12_RESOURCE_DESC rd{};
+    rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    rd.Width = bytes;
+    rd.Height = 1, rd.DepthOrArraySize = 1, rd.MipLevels = 1;
+    rd.SampleDesc.Count = 1;
+    rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    rd.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+    if (!device_ok(dev.dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COMMON, nullptr,
+                                                    IID_PPV_ARGS(r.put())),
+                   "CreateCommittedResource (ASTC as BC3)"))
+        return false;
+    name_object(r.get(), "%s", name);
+    return true;
+}
+
+bool astc_bc_pass(const uint32_t* spv, size_t words, Program& p, Ref<ID3D12PipelineState>& pso, const char* name) {
+    std::string why;
+    const std::vector<uint32_t> spirv = without_non_writable(spv, words);
+    if (!builtin_program(spirv.data(), spirv.size(), p, why)) {
+        logf("d3d12: %s does not translate (%s): ASTC textures stay RGBA8", name, why.c_str());
+        return false;
+    }
+    const Stage& st = p.stages[0];
+    if (st.count[kCbv] || st.count[kSrv] || st.count[kUav] != 2 || st.count[kSampler]) {
+        logf("d3d12: %s's registers are not two UAVs: ASTC textures stay RGBA8", name);
+        return false;
+    }
+    D3D12_COMPUTE_PIPELINE_STATE_DESC d{};
+    d.pRootSignature = root_compute.get();
+    d.CS = {st.dxil.data(), st.dxil.size()};
+    if (!device_ok(dev.dev->CreateComputePipelineState(&d, IID_PPV_ARGS(pso.put())), "CreateComputePipelineState (ASTC as BC3)")) {
+        debug_messages();
+        pso.reset();
+        return false;
+    }
+    return true;
+}
+
+/// Two raw UAVs at t.first: a's from a_first words, b's whole
+void astc_bc_views(const Tables& t, ID3D12Resource* a, uint64_t a_first, uint64_t a_words, ID3D12Resource* b, uint64_t b_words) {
+    D3D12_UNORDERED_ACCESS_VIEW_DESC u{};
+    u.Format = DXGI_FORMAT_R32_TYPELESS;
+    u.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
+    u.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
+    u.Buffer.FirstElement = a_first, u.Buffer.NumElements = (UINT)a_words;
+    view_uav(a, nullptr, &u, view_at(t.first));
+    u.Buffer.FirstElement = 0, u.Buffer.NumElements = (UINT)b_words;
+    view_uav(b, nullptr, &u, view_at(t.first + 1));
+}
+
+void astc_bc_dispatch(ID3D12GraphicsCommandList* l, const Program& p, ID3D12PipelineState* pso, const Tables& t,
+                      const uint32_t* push, uint32_t words, uint32_t x, uint32_t y, uint32_t z) {
+    set_heaps(l);
+    if (compute_root_at != flushes) {
+        l->SetComputeRootSignature(root_compute.get());
+        compute_root_at = flushes;
+    }
+    set_pso(l, pso);
+    uint32_t all[kPushWords]{};
+    std::memcpy(all, push, std::min<uint32_t>(words, kPushWords) * 4);
+    l->SetComputeRoot32BitConstants(0, kPushWords, all, 0);
+    dxil_spirv_compute_runtime_data rt{};
+    rt.group_count_x = x, rt.group_count_y = y, rt.group_count_z = z;
+    uint32_t rw[kRuntimeWords]{};
+    std::memcpy(rw, &rt, sizeof rt);
+    l->SetComputeRoot32BitConstants(1, kRuntimeWords, rw, 0);
+    set_tables(l, true, p, &t);
+    l->Dispatch(x, y, z);
+}
+}  // namespace
+
+bool astc_bc_layout(uint32_t row_pitch, uint32_t block_rows, uint32_t* pitch, uint32_t* layer) {
+    if (!row_pitch || (row_pitch % D3D12_TEXTURE_DATA_PITCH_ALIGNMENT) || !block_rows) return false;
+    *pitch = row_pitch / 16;   // (blocks: 16 bytes each)
+    const uint64_t per = (uint64_t)*pitch * block_rows, align = D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT / 16;
+    const uint64_t l = (per + align - 1) / align * align;
+    if (l > 0xFFFFFFFFull) return false;
+    *layer = (uint32_t)l;
+    return true;
+}
+
+bool astc_bc_ready() {
+    if (astc_bc.tried) return astc_bc.enc_pso.get() != nullptr;
+    astc_bc.tried = true;
+    const char* e = getenv("RX_D3D12_ASTC_BC");
+    if (e && *e == '0') {
+        logf("d3d12: RX_D3D12_ASTC_BC=0: ASTC textures stay RGBA8");
+        return false;
+    }
+    if (!astc_gpu_ready()) return false;
+    if (!astc_bc_pass(ASTC_TEXELS_COMP_SPV, sizeof ASTC_TEXELS_COMP_SPV / 4, astc_bc.dec, astc_bc.dec_pso, "the ASTC decoder to texels") ||
+        !astc_bc_pass(BC3_TEXELS_PITCHED_COMP_SPV, sizeof BC3_TEXELS_PITCHED_COMP_SPV / 4, astc_bc.enc, astc_bc.enc_pso,
+                      "the BC3 encoder") ||
+        !astc_bc_buffer(kBcTexelBytes, astc_bc.texels, "ASTC as BC3: the texels") ||
+        !astc_bc_buffer(kBcOutBytes, astc_bc.out, "ASTC as BC3: the blocks")) {
+        astc_bc.enc_pso.reset();
+        return false;
+    }
+    logf("d3d12: large ASTC textures can be kept as BC3 (the Vulkan back end's decoder and encoder, %llu MB of VRAM for them; "
+         "RX_D3D12_ASTC_BC=0: RGBA8)", (unsigned long long)((kBcTexelBytes + kBcOutBytes) >> 20));
+    return true;
+}
+
+bool astc_decode_bc(ID3D12Resource* res, ID3D12Resource* buf, uint64_t offset, uint64_t bytes, uint32_t layer0, uint32_t layers,
+                    const std::vector<AstcLevel>& levels) {
+    if (!astc_bc_ready() || !bytes || bytes > kAstcRunBytes || !layers) return false;
+    ID3D12GraphicsCommandList* l = cmd();
+    if (!l) return false;
+    diag_aside("ASTC as BC3");
+    buffer_use(l, astc.in.get(), D3D12_RESOURCE_STATE_COPY_DEST);
+    l->CopyBufferRegion(astc.in.get(), 0, buf, offset, bytes), list_copied();
+    const D3D12_RESOURCE_DESC rd = desc_of(res);
+    bool ok = true;
+    for (const AstcLevel& a : levels) {
+        if (a.offset >= bytes || (a.offset & 15) || !a.groups[0] || !a.groups[1] || !a.w || !a.h) continue;
+        // (where the copy wants the level's blocks: GetCopyableFootprints' row pitch, and its rows of blocks)
+        D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp{};
+        UINT rows = 0;
+        UINT64 row_size = 0, sub_bytes = 0;
+        dev.dev->GetCopyableFootprints(&rd, a.level + layer0 * rd.MipLevels, 1, 0, &fp, &rows, &row_size, &sub_bytes);
+        uint32_t pitch = 0, per_layer = 0;
+        if (!astc_bc_layout(fp.Footprint.RowPitch, rows, &pitch, &per_layer)) {
+            ok = false;
+            break;
+        }
+        const uint64_t texels = (uint64_t)a.w * a.h;
+        const uint32_t batch = (uint32_t)std::min<uint64_t>({layers, kBcTexelBytes / 4 / texels, kBcOutBytes / 16 / per_layer});
+        if (!batch) {
+            ok = false;
+            break;
+        }
+        const uint64_t stride = a.push[2];   // (the bytes from a layer to the next, as the decoder reads them)
+        for (uint32_t j = 0; j < layers && ok; j += batch) {
+            const uint32_t n = std::min(batch, layers - j);
+            const uint64_t from = a.offset + j * stride;
+            if (from >= bytes) break;
+            Tables td, te;
+            td.n[kUav] = te.n[kUav] = 2;
+            td.first = views.alloc(2, 1);
+            te.first = td.first == kNone ? kNone : views.alloc(2, 1);
+            if (td.first == kNone || te.first == kNone) {
+                ok = false;
+                break;
+            }
+            astc_bc_views(td, astc.in.get(), from / 4, (bytes - from) / 4, astc_bc.texels.get(), kBcTexelBytes / 4);
+            astc_bc_views(te, astc_bc.texels.get(), 0, kBcTexelBytes / 4, astc_bc.out.get(), kBcOutBytes / 4);
+            l = cmd();   // (the views' take may have sent the open list: the copy went with it)
+            if (!l) {
+                ok = false;
+                break;
+            }
+            buffer_use(l, astc.in.get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+            buffer_use(l, astc_bc.texels.get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+            buffer_use(l, astc_bc.out.get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+            bc_uav_barrier(l);   // (the last batch's encoder read the texels this decode writes)
+            uint32_t dp[14];   // (the decoder's eleven words, then the texel buffer's level: its size, its first word)
+            std::memcpy(dp, a.push, sizeof a.push);
+            dp[11] = a.w, dp[12] = a.h, dp[13] = 0;
+            astc_bc_dispatch(l, astc_bc.dec, astc_bc.dec_pso.get(), td, dp, 14, a.groups[0], a.groups[1], n);
+            bc_uav_barrier(l);
+            const uint32_t columns = (a.w + 3) / 4, block_rows = (a.h + 3) / 4;
+            // (bc3_from_texels.comp's: in_offset, width, height, out_offset, mode (0: BC3), then OUT_PITCH's two)
+            const uint32_t ep[7] = {0, a.w, a.h, 0, 0, pitch, per_layer};
+            astc_bc_dispatch(l, astc_bc.enc, astc_bc.enc_pso.get(), te, ep, 7, (columns + 7) / 8, (block_rows + 7) / 8, n);
+            buffer_use(l, astc_bc.out.get(), D3D12_RESOURCE_STATE_COPY_SOURCE);
+            for (uint32_t k = 0; k < n; k++) {
+                D3D12_TEXTURE_COPY_LOCATION dst{}, src{};
+                dst.pResource = res;
+                dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+                dst.SubresourceIndex = a.level + (layer0 + j + k) * rd.MipLevels;
+                src.pResource = astc_bc.out.get();
+                src.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+                src.PlacedFootprint = fp;
+                src.PlacedFootprint.Offset = (uint64_t)k * per_layer * 16;
+                l->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+            }
+            list_copied();
+        }
     }
     diag_aside_end();
     return ok;

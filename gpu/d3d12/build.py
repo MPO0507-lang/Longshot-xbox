@@ -232,8 +232,10 @@ def own_headers(spirv_headers):
     out += [os.path.join(VK, f) for f in ("vk_api.h", "vk_present_rect.h", "switches.h", "switches.def", "vk_paths.h",
                                           "hold_gpu.h", "page_table_census.h", "auto_settings.h", "xess_rules.h",
                                           "scene_camera.h", "dlss_math.h", "dlss_checks.h", "temporal_jitter.h",
-                                          "vk_fps.h", "fps_stats.h", "perf_report.h", "perf_report_schema.h")]
+                                          "vk_fps.h", "fps_stats.h", "perf_report.h", "perf_report_schema.h", "astc_bc_policy.h")]
     out.append(os.path.join(VK, "shaders", "movie_upscale_comp_spv.h"))   # (d3d_draw.cpp's upscale stand-in)
+    out += [os.path.join(VK, "host_shaders", f) for f in ("astc_decoder_comp_spv.h", "astc_texels_comp_spv.h",
+                                                         "bc3_texels_pitched_comp_spv.h")]   # (d3d_draw.cpp's ASTC passes)
     out += [os.path.join(VK, "shaders", f) for f in ("dlss_prep_comp_spv.h", "dlss_out_comp_spv.h")]   # (d3d_temporal.cpp's)
     out += [os.path.join(GPU, "render", f) for f in ("rx_nvn.h", "nvn_api.h")]
     xefg = [d for d in [xefg_headers()] if d]

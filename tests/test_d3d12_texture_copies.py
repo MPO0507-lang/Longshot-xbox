@@ -227,6 +227,7 @@ SampleFormat sample_format(int f) {
 }
 // (a texture of its own: sampled's, made as tex_make makes it, in COPY_DEST; tex_refresh's upload counted)
 struct Tex {
+    bool bc = false;   // (ASTC kept as BC3: none here, tests/test_d3d12_astc_bc.py)
     nvn_texlayout L{};
     uint64_t gpu = 0;
     Ref<ID3D12Resource> res;
@@ -236,6 +237,7 @@ struct Tex {
     bool uploaded = false;
     int uploads = 0;
 };
+void bc_back(const nvn_tex*, const SampleFormat&, std::unique_ptr<Tex>&) {}
 std::map<uint64_t, std::unique_ptr<Tex>> sampled;
 uint64_t key_of(const nvn_tex* t, DXGI_FORMAT) { return t->gpu; }
 Tex* tex_make(const nvn_tex* t, const SampleFormat& f, std::unique_ptr<Tex>& slot) {

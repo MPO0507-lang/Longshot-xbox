@@ -157,6 +157,10 @@ bool astc_decode(ID3D12Resource* res, ID3D12Resource* buf, uint64_t offset, uint
     runs.push_back({bytes, layer0, layers, levels});
     return !decoder_refuses;
 }
+// (a BC3 one's runs: none here, every stand-in texture is RGBA8; tests/test_d3d12_astc_bc.py checks that route)
+bool astc_decode_bc(ID3D12Resource*, ID3D12Resource*, uint64_t, uint64_t, uint32_t, uint32_t, const std::vector<AstcLevel>&) {
+    return false;
+}
 struct Res {
     ID3D12Resource* get() const { return &tex_res; }
 };
@@ -165,6 +169,7 @@ struct Tex {
     nvn_texlayout L{};
     uint64_t gpu = 0x100000000ull;
     uint32_t levels = 1, layers = 1;
+    bool bc = false;
     Res res;
 };
 

@@ -166,6 +166,7 @@ struct AstcLevel {
     /// the level's blocks across and down (the decoder leaves the blocks past them alone), and 1 for an sRGB format (the
     /// decoder's sRGB mode: endpoints widened as (v << 8) | 0x80, not v * 257)
     uint32_t push[11]{};
+    uint32_t w = 0, h = 0;   // its texels across and down (astc_decode_bc's texel buffer)
 };
 constexpr uint64_t kAstcRunBytes = 32ull << 20;   // (the most blocks astc_decode takes at once: its buffer in VRAM)
 /// (d3d_draw.cpp, replay_mu) Whether ASTC textures are decoded on the GPU: the decoder translated, its pipeline and buffer
@@ -177,6 +178,18 @@ bool astc_gpu_ready();
 /// send the open list to the GPU
 bool astc_decode(ID3D12Resource* res, ID3D12Resource* buf, uint64_t offset, uint64_t bytes, uint32_t layer0, uint32_t layers,
                  const std::vector<AstcLevel>& levels);
+/// (d3d_draw.cpp, replay_mu) Whether large ASTC textures can be kept as BC3 (astc_decode_bc): the decoder to texels and the BC3
+/// encoder translated, their pipelines and buffers made, at the first call. RX_D3D12_ASTC_BC=0: no (docs/d3d12.md section 8.3)
+bool astc_bc_ready();
+/// (d3d_draw.cpp) A BC3 level's blocks as astc_decode_bc's encoder lays them out for the copy into the texture: from the copy's
+/// row pitch (bytes, a multiple of 256) and rows of blocks, a row of blocks' pitch and a layer's, in blocks of 16 bytes (a
+/// layer at a multiple of 512 bytes). false: not a pitch a copy takes
+bool astc_bc_layout(uint32_t row_pitch, uint32_t block_rows, uint32_t* pitch, uint32_t* layer);
+/// (d3d_draw.cpp, replay_mu) astc_decode's run into a BC3 texture (res: BC3, in COPY_DEST): each level of the run's layers
+/// decoded into a texel buffer, encoded as BC3 and copied in, as many layers at a time as the buffers hold. false: no
+/// encoder, no views, or a pitch a copy does not take
+bool astc_decode_bc(ID3D12Resource* res, ID3D12Resource* buf, uint64_t offset, uint64_t bytes, uint32_t layer0, uint32_t layers,
+                    const std::vector<AstcLevel>& levels);
 /// (d3d_draw.cpp) A compute shader of the back end's own: the Vulkan back end's SPIR-V, translated once (builtin_program)
 struct BuiltinPass;
 /// (d3d_draw.cpp, replay_mu) spv translated and its pipeline made, the first time: null when it does not translate or its registers
