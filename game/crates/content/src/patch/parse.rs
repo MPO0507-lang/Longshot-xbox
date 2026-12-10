@@ -479,9 +479,18 @@ fn read_flow_op(o: &Value) -> Result<PatchOp, Why> {
             "query",
             "cases",
             "flowchart",
+            "switch",
+            "answer",
+            "like",
         ],
-        "op, id, actor, action, params, next, before, flag, then, entry, to, actions, queries, query, cases, flowchart",
+        "op, id, actor, action, params, next, before, flag, then, entry, to, actions, queries, query, cases, flowchart, \
+         switch, answer, like",
     )?;
+    if o.get("op").and_then(Value::as_str) != Some("case")
+        && let Some(other) = ["switch", "answer", "like"].iter().find(|k| o.get(k).is_some())
+    {
+        return Err(format!("only a case op has \"{other}\""));
+    }
     if o.get("op").and_then(Value::as_str) != Some("subflow") && o.get("flowchart").is_some() {
         return Err("only a subflow op has \"flowchart\"".to_owned());
     }
@@ -501,6 +510,7 @@ fn read_flow_op(o: &Value) -> Result<PatchOp, Why> {
         Some("actor") => return read_actor_op(o),
         Some("switch") => return read_switch_op(o),
         Some("subflow") => return read_subflow_op(o),
+        Some("case") => return read_case_op(o),
         Some("entry") => {
             if let Some(other) =
                 ["actor", "action", "params", "next", "before", "flag", "then"].iter().find(|k| o.get(k).is_some())
@@ -518,8 +528,8 @@ fn read_flow_op(o: &Value) -> Result<PatchOp, Why> {
         _ => {
             return Err("a flow op is \"action\" (a new action event), \"branch\" (a flag checked before an event), \
                         \"switch\" (a query's answer choosing the next event), \"subflow\" (a call of another flow's \
-                        entry point), \"entry\" (where an entry point starts) or \"actor\" (an actor the flow's events \
-                        can name)"
+                        entry point), \"entry\" (where an entry point starts), \"case\" (where a switch's answer \
+                        goes) or \"actor\" (an actor the flow's events can name)"
                 .to_owned());
         }
     };
@@ -651,6 +661,44 @@ fn read_subflow_op(o: &Value) -> Result<PatchOp, Why> {
         return Err("a subflow op's \"next\" is an event's name or an id (text)".to_owned());
     }
     check_params(o, "a subflow", true)?;
+    let mut op = new_op(OpKind::Add);
+    set_value(&mut op, o);
+    key_path(&mut op, o.get("id").and_then(Value::as_str).unwrap_or(""), None)?;
+    Ok(op)
+}
+
+/// A whole number from 0 that a switch's answer is (a u32).
+fn answer_ok(v: Option<&Value>) -> bool {
+    matches!(v, Some(Value::Num(n)) if n.int.is_some() && (0.0..=4_294_967_295.0).contains(&n.value))
+}
+
+/// A case op: the `switch` (an event of the flow's that is a switch, by its name or `"@<entry point>"`) sends its
+/// `answer` where it sends the answer `like`, or `to` an event (a name or an id): one of the two. No event is made.
+fn read_case_op(o: &Value) -> Result<PatchOp, Why> {
+    if let Some(other) =
+        ["actor", "action", "params", "next", "before", "flag", "then", "entry"].iter().find(|k| o.get(k).is_some())
+    {
+        return Err(format!("a case op has no \"{other}\""));
+    }
+    if !o.get("id").and_then(Value::as_str).is_some_and(crate::plan::id_ok) {
+        return Err(
+            "a flow op's \"id\" is the mod's own name for its event: a letter, then letters and digits, at most 24"
+                .to_owned(),
+        );
+    }
+    let where_to = match (o.get("like"), o.get("to")) {
+        (Some(_), None) => answer_ok(o.get("like")),
+        (None, Some(_)) => flow_name(o, "to"),
+        _ => false,
+    };
+    if !flow_name(o, "switch") || !answer_ok(o.get("answer")) || !where_to {
+        return Err(
+            "a case op names its \"switch\" (an event's name, or \"@<entry point>\"), the \"answer\" it sends (a \
+                    whole number from 0), and where: \"like\" (another answer of the switch) or \"to\" (an event's \
+                    name or an id)"
+                .to_owned(),
+        );
+    }
     let mut op = new_op(OpKind::Add);
     set_value(&mut op, o);
     key_path(&mut op, o.get("id").and_then(Value::as_str).unwrap_or(""), None)?;

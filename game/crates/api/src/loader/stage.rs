@@ -88,6 +88,8 @@ struct Facts {
     tables: [Option<String>; 3],
     flags: Option<String>,
     pouch: Option<String>,
+    /// The events' table (`RSDB/EventSetting.*`): a character's talk, its flow.
+    events: Option<String>,
 }
 
 /// The last file by name of a folder of the game's whose name starts with `prefix` and ends with `suffix`.
@@ -116,6 +118,7 @@ fn facts(rom: &dyn Rom) -> Facts {
         tables: prefix.map(|p| last_of(rom, "RSDB", p, ".rstbl.byml.zs")),
         flags: last_of(rom, "GameData", "GameDataList.Product.", ".byml.zs"),
         pouch: [POUCH_TABLE.to_owned(), format!("{POUCH_TABLE}.zs")].into_iter().find(|p| rom.game_size(p).is_some()),
+        events: last_of(rom, "RSDB", "EventSetting.Product.", ".rstbl.byml.zs"),
     }
 }
 
@@ -547,6 +550,7 @@ impl Loader {
             pouch_actor_info: f.tables[2].as_deref(),
             game_data_list: f.flags.as_deref(),
             pouch_table: f.pouch.as_deref(),
+            event_setting: f.events.as_deref(),
             files: Some(&game_rom),
         };
         if c.entries().any(|e| e.kind == content::plan::Kind::Flag) && f.flags.is_none() {
