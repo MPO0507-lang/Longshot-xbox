@@ -6,7 +6,7 @@ version = "0.1.0"
 api = "0.1"
 runtime = "js"
 entry = "src/main.ts"
-permissions = ["state.read", "storage"]
+permissions = ["state.read", "state.write", "storage"]
 dependencies = ["? system/campaign-flags >= 0.1.0"]
 multiplayer = "all"
 

@@ -140,3 +140,12 @@ A mod reads and sets flags through this submod's exports, calls between mods
 (`@longshot/campaign-lib/flags/client`: `flagsReady`, `getFlag`, `setFlag`) is that copy, and what every system of the
 toolbox uses. The [README](../README.md) has both, what a flag's name and value may be, and what the title screen and
 a load do.
+
+## The game's own flags
+
+Everything above is a flag of your campaign's (`:` and an id). The game's own story flags (a cutscene seen, a door
+opened) are named without the `:`, as Longshot's name list writes them, and every structure that reads a flag reads
+them the same way: a step's `needs.flags`, a scene's `starts`, the finale's `when`. Writing one is opt-in: the file
+names it in its `writesGameFlags` (a quest, [quest.md](../../campaign-quests/docs/quest.md)), and the
+[README](../README.md#the-games-own-flags-read-watched-written-opt-in) says what such a write can skip or replay. It
+stays in your campaign's saves.

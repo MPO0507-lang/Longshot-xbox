@@ -66,6 +66,30 @@ getFlag("PlayerStatus.Life"); // no ":": one of the game's own flags, by its nam
 - **With this mod in the game and stopped** (by a fault): the client is not ready, no write is taken, and the log
   says so once (`flags: ... does not answer`): what waits for the flags waits.
 
+### The game's own flags: read, watched, written (opt-in)
+
+The game's story is kept in its own flags (a cutscene seen, a door opened, a challenge's step), by their names in
+Longshot's name list (no `:`). The client reads them as it reads the campaign's (`getFlag("Event.Something")`), and:
+
+- `watchFlag(name, (value) => ...)`: a change of one flag, either kind, told with its value (the game's through
+  Longshot's `game.flagChanged`, once a frame: the first read tells nothing). `off()` stops it.
+- `setGameFlag(name, value)`: one of the game's flags written (a switch 0 or 1, a counter, an enum's value hash), kept
+  by the game's save **of the campaign's playthrough**. False outside play (try again) and when the game refuses it (a
+  name it does not have, a flag on its deny list, a value outside its range: said once in the log). The mod holds
+  `state.write`. `setAnyFlag(name, value)` picks `setFlag` or `setGameFlag` by the name.
+
+**Writing the game's story is opt-in, per data file.** A structure that writes a game flag (a quest step's `sets`)
+names it in the file's `writesGameFlags`; one it does not name is refused at the start. What to know before you write
+one:
+
+- **It can skip or replay the game's events.** A cutscene's "seen" flag set skips it, cleared plays it again; a door's
+  or a chest's flag opens it or shuts it; a challenge's step moved on can leave the game's own quest half-done. Set
+  only the flags whose meaning you have checked in the game.
+- **It stays in the campaign's saves.** A campaign's submods run only in its own playthroughs (`saves = "separate"`):
+  the player's own story, outside the campaign, never sees the write.
+- **Nothing clears it for you**: a quest reset from its debug page clears the campaign's flags it set, never the
+  game's.
+
 A mod that calls the exports itself (another campaign's, with no shared package) checks the game's mode first, as
 the client does: `set` takes a flag on the title screen too.
 
@@ -102,7 +126,8 @@ unset and keeps nothing:
 
 (Each system's own README says the same in its "Works alone / with" table, and is the reference for that system.)
 
-The game's flags are read by their names (`game.flags`), not here. A portable piece: what Longshot's campaigns.md
+The game's flags are read by their names (`game.flags`), not here (a system writes one only as its file says,
+[above](#the-games-own-flags-read-watched-written-opt-in)). A portable piece: what Longshot's campaigns.md
 plans as the campaigns library's campaign flags.
 
 ## Tests
