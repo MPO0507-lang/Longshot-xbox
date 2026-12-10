@@ -36,7 +36,7 @@
 //!   `set` with `"rail"` (a rail's hash) in place of a path and value makes the placement follow that rail of the file:
 //!   its `Rails` names the rail (in place of one of the same kind it named) and its `MoveRadius` reaches it. A `set`
 //!   with `"link"` (a placement's hash) links it to that placement of the file the same way: its `Links` leads there
-//!   (in place of its link to a placement of the same actor), and its `MoveRadius` reaches it.
+//!   (in place of its links to placements of the same actor, all of them), and its `MoveRadius` reaches it.
 //! - `"rails"`: a map's rails (the paths its actors follow), by their 64-bit `"hash"`: `add` appends `"value"` with its
 //!   Hash set and every number of the game's type (a point's `Hash` a uint64, written `"0x..."` or as a number; its
 //!   `Translate`, `Control0`, `Control1`, `Rotate` and distances floats); `set` changes `"path"` inside the rail;
