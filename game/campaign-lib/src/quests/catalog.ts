@@ -5,6 +5,7 @@
 import files from "../data/files.ts";
 
 import { At, type Json, assetFiles, dataDir, parsed } from "../data/read.ts";
+import { wants } from "../data/siblings.ts";
 import type { Item } from "../items/item.ts";
 import type { Npc } from "../npcs/npc.ts";
 import type { Carriable } from "./carriable.ts";
@@ -37,6 +38,15 @@ export function readQuests(
     ids.set(q.id, file);
     q.steps.forEach((s, i) => {
       const at = new At(file).field("steps").index(i);
+      // (what a step asks of a sibling mod, refused by name when that mod is not in the game: a step done with an NPC
+      // of the campaign's (the NPCs mod makes them; a step done by itself, or with a character of the game's, needs
+      // none), a tier of the campaign's it takes, asks for or gives (the items mod makes them; the game's own items
+      // and rupees need none))
+      if (s.npc !== null && /^[a-z]/.test(s.npc)) wants(at.field("npc"), MODS.npcs, `a step done with the NPC "${s.npc}" (a step with no npc, done by itself, needs no NPCs mod)`);
+      for (const name of Object.keys(s.needs.items)) if (/^[a-z]/.test(name)) wants(at.field("needs").field("items").field(name), MODS.items, `the tier "${name}" (an item of the game's own, Item_Bottle, needs no items mod)`);
+      s.gives.forEach((g, k) => {
+        if (g.item && /^[a-z]/.test(g.item)) wants(at.field("gives").index(k).field("item"), MODS.items, `the tier "${g.item}" (a gift of the game's own, Item_Heart, or rupees, needs no items mod)`);
+      });
       if (s.npc !== null && /^[a-z]/.test(s.npc) && !npcs.has(s.npc)) at.field("npc").fail(`no NPC "${s.npc}" in data/npcs`);
       for (const name of [...Object.keys(s.needs.items), ...s.gives.flatMap((g) => (g.item ? [g.item] : []))])
         if (/^[a-z]/.test(name) && !tiers.has(name)) at.fail(`"${name}" is no tier of the campaign's items`);
