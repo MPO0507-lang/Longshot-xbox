@@ -1175,13 +1175,20 @@ jobs:
           path: ${{ runner.temp }}/parts
           merge-multiple: true
       # (the older timings the parts' times go over: a check whose part's upload never arrived keeps its older time, so
-      # the next split and Quick's --budget still know it. The newest saved, else the committed file)
+      # the next split and Quick's --budget still know it. The newest saved, else the committed file. Restored at the
+      # path it was saved from, as a cache is only found for the same paths, then moved aside for the merge)
       - name: Restore the older timings
         uses: https://github.com/actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/older-times
+          path: ${{ runner.temp }}/run-all-times
           key: run-all-times-${{ github.run_id }}-older
           restore-keys: run-all-times-
+      - name: The older timings, aside
+        run: |
+          mkdir -p "$RUNNER_TEMP/older-times"
+          if [ -f "$RUNNER_TEMP/run-all-times/run-all-times.json" ]; then
+            mv "$RUNNER_TEMP/run-all-times/run-all-times.json" "$RUNNER_TEMP/older-times/"
+          fi
       - name: Check out the merge script and the committed timings
         uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

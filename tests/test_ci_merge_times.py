@@ -54,6 +54,10 @@ class Merge(unittest.TestCase):
                                    [{"linux": {"tests/a.py": 4}}, {"linux": {"tests/new.py": 7}}])
         self.assertEqual(out, {"linux": {"tests/a.py": 4, "tests/new.py": 7}, "windows": {"tests/w.py": 3}})
 
+    def test_a_check_that_got_fast_loses_its_older_time(self):
+        out, _, _ = self.run_merge({"linux": {"tests/a.py": 40, "tests/b.py": 9}}, [{"linux": {"tests/a.py": 0.8}}])
+        self.assertEqual(out, {"linux": {"tests/b.py": 9}})   # (a: now under 2 s, counted as 1 s again)
+
     def test_no_part_saves_nothing_and_passes(self):
         out, gh, said = self.run_merge({"linux": {"tests/a.py": 10}}, [])
         self.assertIsNone(out)
@@ -61,8 +65,8 @@ class Merge(unittest.TestCase):
         self.assertIn("no part's timings", said)
 
     def test_an_unreadable_part_is_left_out(self):
-        out, gh, said = self.run_merge(None, [{"linux": {"tests/a.py": 1}}], bad=("part-9.json",))
-        self.assertEqual(out, {"linux": {"tests/a.py": 1}})
+        out, gh, said = self.run_merge(None, [{"linux": {"tests/a.py": 5}}], bad=("part-9.json",))
+        self.assertEqual(out, {"linux": {"tests/a.py": 5}})
         self.assertIn("part-9.json left out", said)
 
 
@@ -82,8 +86,12 @@ class Workflow(unittest.TestCase):
             self.assertIn("steps.merge.outputs.merged == 'true'", step(self.ci, name))
 
     def test_the_older_timings_are_restored_first(self):
+        # (from the path they were saved at: actions/cache finds a cache only for the same paths)
         restore = step(self.ci, "Restore the older timings")
         self.assertIn("restore-keys: run-all-times-", restore)
+        saved = re.search(r"path: (.*)", step(self.ci, "Save the timings")).group(1)
+        self.assertEqual(re.search(r"path: (.*)", restore).group(1), saved)
+        self.assertIn("older-times", step(self.ci, "The older timings, aside"))
 
 
 if __name__ == "__main__":

@@ -4,9 +4,10 @@
     python3 -I scripts/ci_merge_times.py --older OLD.json --parts DIR --out NEW.json [--github-output FILE]
 
 OLD.json is the newest saved timings (the cache run-all-times-<run>, else tests/run_all_times.json), DIR holds what
-each part of the tests job wrote with run_all.py --times-out (`{os: {check: seconds}}`). Each part's times replace the
-older ones of the checks it ran; a check whose part's upload never arrived (a forge error) keeps its older time, so the
-next split and Quick's --budget still know it. A part file that can't be read is left out with a warning. When no part
+each part of the tests job wrote with run_all.py --times-out (`{os: {check: seconds}}`, every check the part ran, a fast
+one too). Each part's times replace the older ones of the checks it ran; a check whose part's upload never arrived (a
+forge error) keeps its older time, so the next split and Quick's --budget still know it. The merged file keeps the checks
+of TIMES_MIN seconds or more, as run_all.py's own (a check that got fast is dropped, counted as 1 s again). A part file that can't be read is left out with a warning. When no part
 arrived nothing is written and `merged=false` goes to --github-output: the job passes and saves nothing. Standard
 library only.
 """
@@ -14,6 +15,8 @@ import argparse
 import json
 import pathlib
 import sys
+
+TIMES_MIN = 2.0   # (as tests/run_all.py's TIMES_MIN: the timings keep the checks that took this long or longer)
 
 
 def read(path):
@@ -35,6 +38,7 @@ def merge(older, parts):
         used += 1
         for os_name, times in part.items():
             merged.setdefault(os_name, {}).update(times)
+    merged = {os_name: {c: t for c, t in times.items() if t >= TIMES_MIN} for os_name, times in merged.items()}
     return merged, used
 
 
