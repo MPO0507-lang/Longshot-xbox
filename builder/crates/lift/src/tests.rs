@@ -1205,25 +1205,16 @@ fn fp_native_comparisons_and_to_int_match_exact_under_both_fz() {
     }
     let ir_exact = m_exact.finish();
     let ir_native = m_native.finish();
-    // (native drops every call of lifter.fp.cmp.* (unreferenced internal definitions are dropped by LLVM))
-    assert!(
-        ir_exact.lines().any(|l| l.contains("call ") && l.contains("@lifter.fp.cmp.")),
-        "exact IR calls compare helpers"
-    );
-    assert!(
-        !ir_native.lines().any(|l| l.contains("call ") && l.contains("@lifter.fp.cmp.")),
-        "native IR has no compare helper calls"
-    );
+    // (native calls a compare helper only for what the compiler knows: its tests go through is.constant (sem's own
+    // test holds every one of them to it; a scalar comparison's two helpers share one test))
+    let calls = |ir: &str| ir.lines().filter(|l| l.contains("call ") && l.contains("@lifter.fp.cmp.")).count();
+    let known = |ir: &str| ir.lines().filter(|l| l.contains("call i1 @llvm.is.constant.i1(")).count();
+    assert!(calls(&ir_exact) > 0 && known(&ir_exact) == 0, "exact IR calls compare helpers on a run-time test");
+    assert!(known(&ir_native) > 0 && calls(&ir_native) == calls(&ir_exact), "native IR keeps them for known values");
     assert!(!ir_exact.contains("lifter.fp.toint.i32.s.0.zero"), "FCVTZS needs no helper");
     assert!(!ir_exact.contains("lifter.fp.toint.i32.u.0.floor"), "FCVTMU needs no helper");
     assert!(ir_native.contains("call i32 @lifter.fp.toint.i32.s.0.floor"), "FCVTMS keeps its helper call");
     assert!(ir_native.contains("call i32 @lifter.fp.toint.i32.s.0.ceil"), "FCVTPS keeps its helper call");
-    assert!(
-        ir_native.len() < ir_exact.len(),
-        "native IR ({}) smaller than exact ({})",
-        ir_native.len(),
-        ir_exact.len()
-    );
 
     let Some(clang) = clang() else { return };
     if !cfg!(target_arch = "x86_64") {
@@ -1356,6 +1347,144 @@ fn a_comparison_after_an_fpcr_write_is_not_the_one_before_it() {
     let ran = std::process::Command::new(&exe).output().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
     assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stdout));
+}
+
+// ---- a native operation of values LLVM knows has the flush of the FPCR at run time, compiled at -O2 ----
+
+/// The C harness of [`a_native_operation_of_known_subnormals_has_the_run_s_flush`]: each function run under FZ clear
+/// and set, MXCSR as the hook leaves it (host/hos_thread.c), s1 and d1 the smallest positive subnormal on entry (what
+/// `run` compares; the others write their own).
+const KNOWN_SUBNORMAL_HARNESS: &str = r#"
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <immintrin.h>
+typedef struct {
+    uint64_t x[32], pc;
+    uint8_t nzcv[4];
+    int halted;
+    uint64_t v[32][2];
+    uint64_t tpidr, tpidrro, fpcr, fpsr;
+    uint8_t rest[864 - 816];
+} Ctx;
+uint8_t a64_dirty[4096];
+void known_f32(Ctx *); void known_f64(Ctx *); void run_f32(Ctx *); void run_f64(Ctx *); void known_arith(Ctx *);
+int main(void) {
+    static void (*const cmps[])(Ctx *) = {known_f32, known_f64, run_f32, run_f64};
+    static const char *const names[] = {"fcmp s1, #0.0 of a known 1", "fcmp d1, #0.0 of a known 1",
+                                        "fcmp s1, #0.0 of the run's 1", "fcmp d1, #0.0 of the run's 1"};
+    const unsigned saved = _mm_getcsr();
+    int bad = 0;
+    for (unsigned fz = 0; fz < 2; fz++) {
+        for (unsigned k = 0; k < 4; k++) {
+            Ctx c; memset(&c, 0, sizeof c);
+            c.v[1][0] = 1; c.fpcr = (uint64_t)fz << 24;
+            _mm_setcsr(fz ? (saved | 0x8040u) : (saved & ~0x8040u));
+            cmps[k](&c);
+            _mm_setcsr(saved);
+            if (c.x[1] != !fz || c.x[3] != fz) {
+                printf("FAIL %s, FZ=%u: greater %llu (%u), equal %llu (%u)\n", names[k], fz,
+                       (unsigned long long)c.x[1], !fz, (unsigned long long)c.x[3], fz);
+                bad = 1;
+            }
+        }
+        Ctx c; memset(&c, 0, sizeof c);
+        c.fpcr = (uint64_t)fz << 24;
+        _mm_setcsr(fz ? (saved | 0x8040u) : (saved & ~0x8040u));
+        known_arith(&c);
+        _mm_setcsr(saved);
+        /* (1 + 1 of subnormals: 2, or 0 + 0; the smallest normal halved: a subnormal, or flushed) */
+        const uint64_t sum = fz ? 0 : 2, half = fz ? 0 : 0x00400000u;
+        if (c.v[4][0] != sum || c.v[3][0] != half) {
+            printf("FAIL the arithmetic, FZ=%u: fadd %llx (%llx), fmul %llx (%llx)\n", fz,
+                   (unsigned long long)c.v[4][0], (unsigned long long)sum,
+                   (unsigned long long)c.v[3][0], (unsigned long long)half);
+            bad = 1;
+        }
+    }
+    return bad;
+}
+"#;
+
+#[test]
+fn a_native_operation_of_known_subnormals_has_the_run_s_flush() {
+    const MOV_W0_1: u32 = 0x5280_0020; // mov w0, #1
+    const MOV_X0_1: u32 = 0xd280_0020; // mov x0, #1
+    const FMOV_S1_W0: u32 = 0x1e27_0001; // fmov s1, w0
+    const FMOV_D1_X0: u32 = 0x9e67_0001; // fmov d1, x0
+    const FCMP_S1_0: u32 = 0x1e20_2028; // fcmp s1, #0.0
+    const FCMP_D1_0: u32 = 0x1e60_2028; // fcmp d1, #0.0
+    const CSET_W1_GT: u32 = 0x1a9f_d7e1; // cset w1, gt
+    const CSET_W3_EQ: u32 = 0x1a9f_17e3; // cset w3, eq
+    let arith = [
+        MOV_W0_1,
+        FMOV_S1_W0,
+        0x1e21_2824, // fadd s4, s1, s1
+        0x52a0_1000, // mov w0, #0x00800000 (the smallest normal)
+        FMOV_S1_W0,
+        0x1e2c_1002, // fmov s2, #0.5
+        0x1e22_0823, // fmul s3, s1, s2
+    ];
+    let cases: [(&str, &[u32], usize); 5] = [
+        ("known_f32", &[MOV_W0_1, FMOV_S1_W0, FCMP_S1_0, CSET_W1_GT, CSET_W3_EQ], 2),
+        ("known_f64", &[MOV_X0_1, FMOV_D1_X0, FCMP_D1_0, CSET_W1_GT, CSET_W3_EQ], 2),
+        ("run_f32", &[FCMP_S1_0, CSET_W1_GT, CSET_W3_EQ], 2),
+        ("run_f64", &[FCMP_D1_0, CSET_W1_GT, CSET_W3_EQ], 2),
+        ("known_arith", &arith, 2),
+    ];
+    let opts = llvm::Options { polls: false, mark_bitmap: false, dirty_pages: 4096, ..llvm::Options::default() };
+    let mut m = llvm::Module::new(opts);
+    for (k, (name, words, plain)) in cases.into_iter().enumerate() {
+        let mut f = straight(words, BASE + 0x100 * k as u64).unwrap();
+        f.set_symbol(name.to_string());
+        assert_eq!(sem::native(&mut f), sem::NativeStats { plain, fpcr_writes: 0 }, "{name}");
+        passes::simplify(&mut f);
+        f.verify().unwrap();
+        m.add(&f, llvm::Runs::default());
+    }
+    let text = m.finish();
+    assert!(text.contains("call i1 @llvm.is.constant.i1("), "the checks left are of what the compiler knows:\n{text}");
+    let Some(clang) = clang() else { return };
+    if host_levels().is_empty() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("longshot-builder-known-subnormal-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("f.ll"), text).unwrap();
+    std::fs::write(dir.join("h.c"), KNOWN_SUBNORMAL_HARNESS).unwrap();
+    let exe = dir.join(format!("t{}", if cfg!(windows) { ".exe" } else { "" }));
+    let run = |args: &[&str], out: &std::path::Path| {
+        let built = std::process::Command::new(clang)
+            .args(["-O2", "-Wno-override-module"])
+            .args(args)
+            .arg(dir.join("f.ll"))
+            .arg("-o")
+            .arg(out)
+            .output()
+            .unwrap();
+        assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    };
+    run(&["-S"], &dir.join("f.s"));
+    run(&["-S", "-emit-llvm"], &dir.join("o.ll"));
+    let asm = std::fs::read_to_string(dir.join("f.s")).unwrap();
+    let optimized = std::fs::read_to_string(dir.join("o.ll")).unwrap();
+    run(&[dir.join("h.c").to_str().unwrap()], &exe);
+    let ran = std::process::Command::new(&exe).output().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stdout));
+    // (of a value of the run, the host's comparison alone is left: no test of its class (is.fpclass, a call in the
+    // IR), no helper's call)
+    for (name, compare) in [("run_f32", "ucomiss"), ("run_f64", "ucomisd")] {
+        let ir = optimized.split(&format!("@{name}(")).nth(1).and_then(|t| t.split("\n}").next()).expect(name);
+        assert!(ir.contains(" fcmp ") && !ir.contains("call "), "{name} is its comparisons alone:\n{ir}");
+        let body = asm.split(&format!("\n{name}:")).nth(1).and_then(|t| t.split("retq").next()).expect(name);
+        assert!(body.contains(compare) && !body.contains("call"), "{name} compares on the host:\n{body}");
+    }
+    // (of a subnormal LLVM knows, the answer is not folded: it reads FPCR, in the function or in the helper it calls)
+    for name in ["known_f32", "known_f64", "known_arith"] {
+        let ir = optimized.split(&format!("@{name}(")).nth(1).and_then(|t| t.split("\n}").next()).expect(name);
+        assert!(ir.contains("@lifter.fp."), "{name} calls the exact helper:\n{ir}");
+    }
 }
 
 // ---- the lifter's key covers every crate that shapes the lifted code ----

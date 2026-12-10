@@ -13,7 +13,9 @@
 //! call of the helper, whose value a phi takes. Each helper is written once per module, `internal`, `noinline` and
 //! `cold`, reading no memory: LLVM keeps the slow path out of the hot code and lays it apart. A helper with a middle
 //! path ([`mir::Mid`]) has the slow path call its test first, then its value where the test is false and the helper
-//! where it is true; the middle path's two are `alwaysinline`, so they are code of the slow path itself.
+//! where it is true; the middle path's two are `alwaysinline`, so they are code of the slow path itself. A check of
+//! what the compiler knows alone ([`Op::Known`]: `llvm.is.constant` of the test, and the test) is the same branch: LLVM
+//! takes it where it has folded the test to true, and drops it with the helper's call where it has not.
 
 use mir::{
     BinOp, BlockId, Callee, Dest, Edge, FBinOp, FCast, FClass, FPred, FUnOp, Flag, Function, Global, HostArg, Loc, Op,
@@ -1340,6 +1342,12 @@ impl<'m, 'f> FnWriter<'m, 'f> {
                 let args = [self.arg(a), ("i32".to_string(), mask.to_string())];
                 self.call_intrinsic(&dst, "is.fpclass", ty.with_elem(Type::I1), &[ty], &args);
             }
+            Op::Known(a) => {
+                // (false until LLVM folds `a`, and false for good where it has not when it lowers the intrinsic)
+                let k = self.temp();
+                self.call_intrinsic(&k, "is.constant", Type::I1, &[Type::I1], &[self.arg(a)]);
+                self.line(format!("{dst} = and i1 {k}, {}", self.val(a)));
+            }
             Op::Checked { fast, slow, helper, args } => {
                 let f: &Function = self.f;
                 let h = f.helper(helper);
@@ -1347,12 +1355,18 @@ impl<'m, 'f> FnWriter<'m, 'f> {
                 let cond = self.val(slow);
                 let (call, join) = (self.temp(), self.temp());
                 let (call, join) = (format!("h{}", &call[2..]), format!("j{}", &join[2..]));
-                self.count_check("@lifter_fast_checks");
+                // (a check of what the compiler knows alone is no check at run time: not counted)
+                let counted = !matches!(f.inst(slow).op, Op::Known(_));
+                if counted {
+                    self.count_check("@lifter_fast_checks");
+                }
                 let from = self.at.clone();
                 let unlikely = self.m.unlikely();
                 self.line(format!("br i1 {cond}, label %{call}, label %{join}, !prof {unlikely}"));
                 self.label(&call);
-                self.count_check("@lifter_slow_checks");
+                if counted {
+                    self.count_check("@lifter_slow_checks");
+                }
                 let values = args;
                 let args: Vec<String> = values.iter().map(|&a| self.typed(a)).collect();
                 // (a middle path: its test of the operands (the arguments but the last, FPCR) and the fast value, then

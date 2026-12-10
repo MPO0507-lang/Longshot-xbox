@@ -249,9 +249,9 @@ const MID_KINDS: [Fast; 6] = [
     Fast::MulAdd,
 ];
 
-/// The kinds [`native`] leaves without their check: FPAdd, FPSub, FPMul, FPDiv, FPMulAdd, FPSqrt and the float
-/// comparisons (FPCompare / FCMEQ / FCMGE / FCMGT / FACGE / FACGT / FCMLE / FCMLT), whose fast value is Arm's (but for
-/// a NaN result's encoding, on the operations that return a float) once the host's MXCSR flushes as FPCR.FZ does.
+/// The kinds [`native`] leaves without their run-time check: FPAdd, FPSub, FPMul, FPDiv, FPMulAdd, FPSqrt and the
+/// float comparisons (FPCompare / FCMEQ / FCMGE / FCMGT / FACGE / FACGT / FCMLE / FCMLT), whose fast value is Arm's (but
+/// for a NaN result's encoding, on the operations that return a float) once the host's MXCSR flushes as FPCR.FZ does.
 const NATIVE_KINDS: [Fast; 11] = [
     Fast::Arith(FBinOp::Add),
     Fast::Arith(FBinOp::Sub),
@@ -270,10 +270,11 @@ const NATIVE_KINDS: [Fast; 11] = [
 /// MXCSR follows the new FPCR's FZ.
 pub const NATIVE_FPCR_HOOK: &str = "a64_fpn_mxcsr";
 
-/// What [`native`] did to a function: the fast paths left without their check, and the FPCR writes given the hook.
+/// What [`native`] did to a function: the fast paths left without their run-time check, and the FPCR writes given the
+/// hook.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct NativeStats {
-    /// [`Op::Checked`] operations replaced by their fast value.
+    /// [`Op::Checked`] operations whose check is now of what the compiler knows alone ([`Op::Known`]).
     pub plain: usize,
     /// FPCR writes followed by a call of [`NATIVE_FPCR_HOOK`].
     pub fpcr_writes: usize,
@@ -286,19 +287,30 @@ impl std::ops::AddAssign for NativeStats {
     }
 }
 
-/// The float fast paths a build leaves without their check (`LONGSHOT_FP_NATIVE`, on unless an off word): FPAdd, FPSub,
-/// FPMul, FPDiv, FPMulAdd, FPSqrt and the float comparisons (FCMP, FCMPE, FCCMP, FCCMPE, FCMEQ, FCMGE, FCMGT, FACGE,
-/// FACGT, FCMLE, FCMLT) as the host's operation alone, without the test of their operands and result for a NaN or a
-/// subnormal and the exact helper behind it; every MSR FPCR followed by [`NATIVE_FPCR_HOOK`], so that the host
-/// thread's MXCSR has FTZ and DAZ as FPCR has FZ (the host sets it too where a fiber starts with the FPCR it inherits).
+/// The float fast paths a build leaves without their run-time check (`LONGSHOT_FP_NATIVE`, on unless an off word):
+/// FPAdd, FPSub, FPMul, FPDiv, FPMulAdd, FPSqrt and the float comparisons (FCMP, FCMPE, FCCMP, FCCMPE, FCMEQ, FCMGE,
+/// FCMGT, FACGE, FACGT, FCMLE, FCMLT) as the host's operation alone at run time, without the test of their operands
+/// and result for a NaN or a subnormal; every MSR FPCR followed by [`NATIVE_FPCR_HOOK`], so that the host thread's MXCSR
+/// has FTZ and DAZ as FPCR has FZ (the host sets it too where a fiber starts with the FPCR it inherits).
 /// x86's flush under FTZ and DAZ is the model's (fp.rs: a result tiny after rounding); what differs from the model is a
 /// NaN result's encoding on the operations that return a float (x86's default NaN is negative, it does not follow
 /// FPCR.DN, and which operand's NaN an operation passes on can differ; comparisons return flags or lane masks, so even
 /// their NaN results match the model). The other float operations (min and max, conversions, roundings, FMULX, the
 /// reciprocal steps) keep their check: their values, not only their NaNs, differ on x86; it still sends a subnormal
 /// operand to the exact semantics, and a result FTZ flushes is one FZ flushes too. tests/test_lifter_semantics.py runs
-/// both under the MXCSR this gives (`--fp-native`, and its fixed NaN cases always). Nothing else of `f` changes; the
-/// helpers no fast path calls any more are left for the compiler to drop.
+/// both under the MXCSR this gives (`--fp-native`, and its fixed NaN cases always). Nothing else of `f` changes.
+///
+/// **The check stays for what the compiler knows** ([`Op::Known`] of it: no test at run time). MXCSR flushes what the
+/// host computes when the game runs, not what LLVM computes when it compiles: of `mov w0, #1; fmov s1, w0;
+/// fcmp s1, #0.0` it knows both operands and folds the comparison to greater, the answer without a flush, and no host
+/// comparison is left for DAZ to change. So where LLVM knows the check's outcome, the check holds as before: a subnormal
+/// operand or result (or a NaN result) it knows goes to the exact helper, which reads the flush from FPCR; where it
+/// knows there is none, its own result is right under either flush; and where it does not know (a value of the run),
+/// the test is false and gone with the helper's call, the host's operation alone left.
+/// (No function attribute does it in LLVM 23: `denormal_fpenv(dynamic)` stops the folds of the IR's optimizer for
+/// fcmp, fadd, fsub, fmul and fdiv but not for sqrt and fma, instruction selection folds them all regardless, and a
+/// function with it inlines no callee without it. What is left: a value LLVM comes to know only after it has lowered
+/// `is.constant`, late in its pipeline.)
 ///
 /// **A function that writes FPCR keeps every check** (it gets the hook alone). To LLVM the host's operation is a pure
 /// function of its operands: of two on the same values, one before an MSR FPCR and one after, it may compute one and
@@ -314,29 +326,21 @@ pub fn native(f: &mut Function) -> NativeStats {
         .filter(|(_, h)| !writes_fpcr && NATIVE_KINDS.iter().any(|k| k.helper_name(&h.params) == h.name))
         .map(|(id, _)| id)
         .collect();
-    let mut subst: std::collections::HashMap<Value, Value> = std::collections::HashMap::new();
-    for (_, b) in f.blocks() {
-        for &v in &b.insts {
-            if let Op::Checked { fast, helper, .. } = f.inst(v).op
-                && plain.contains(&helper)
-            {
-                subst.insert(v, fast);
-            }
-        }
-    }
-    let mut stats = NativeStats { plain: subst.len(), fpcr_writes: 0 };
+    let mut stats = NativeStats::default();
     for b in 0..f.block_count() {
         let b = mir::BlockId(b as u32);
         let insts = f.block(b).insts.clone();
         let mut kept = Vec::with_capacity(insts.len());
         for v in insts {
-            if subst.contains_key(&v) {
-                continue;
-            }
-            for x in f.op_mut(v).operands_mut() {
-                if let Some(&y) = subst.get(x) {
-                    *x = y;
+            if let Op::Checked { slow, helper, .. } = f.inst(v).op
+                && plain.contains(&helper)
+            {
+                let known = f.detached(Op::Known(slow));
+                kept.push(known);
+                if let Op::Checked { slow, .. } = f.op_mut(v) {
+                    *slow = known;
                 }
+                stats.plain += 1;
             }
             kept.push(v);
             if let Op::Set(Loc::Fpcr, x) = f.inst(v).op {
@@ -350,11 +354,6 @@ pub fn native(f: &mut Function) -> NativeStats {
             }
         }
         f.set_insts(b, kept);
-        if let Some(x) = f.term_mut(b).and_then(|t| t.operand_mut())
-            && let Some(&y) = subst.get(x)
-        {
-            *x = y;
-        }
     }
     stats
 }
@@ -528,7 +527,7 @@ mod tests {
     }
 
     #[test]
-    fn native_drops_the_checks_of_add_sub_mul_div_muladd_and_sqrt_alone_and_hooks_fpcr_writes() {
+    fn native_leaves_add_sub_mul_div_muladd_and_sqrt_alone_a_check_of_the_known_and_hooks_fpcr_writes() {
         let mut words = vec![
             0x4e22_d420, // fadd v0.4s, v1.4s, v2.4s
             0x4ea2_d420, // fsub v0.4s, v1.4s, v2.4s
@@ -546,16 +545,21 @@ mod tests {
         let stats = native(&mut f);
         f.verify().unwrap();
         assert_eq!(stats, NativeStats { plain: 7, fpcr_writes: 0 });
-        let insts = f.block(f.start).insts.clone();
-        let kept: Vec<String> = insts
-            .iter()
-            .filter_map(|&v| match f.inst(v).op {
-                Op::Checked { helper, .. } => Some(f.helper(helper).name.clone()),
-                _ => None,
-            })
-            .collect();
+        // (a run-time check: one whose test is not of what the compiler knows alone)
+        let run_time = |f: &Function| -> Vec<String> {
+            let insts = &f.block(f.start).insts;
+            insts
+                .iter()
+                .filter_map(|&v| match f.inst(v).op {
+                    Op::Checked { slow, helper, .. } if !matches!(f.inst(slow).op, Op::Known(_)) => {
+                        Some(f.helper(helper).name.clone())
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
         assert_eq!(
-            kept,
+            run_time(&f),
             [
                 "lifter.fp.mulx.v4f32.v4f32.i64",
                 "lifter.fp.max.f32.f32.i64",
@@ -563,15 +567,19 @@ mod tests {
                 "lifter.fp.cvt.f64.f32.i64"
             ]
         );
-        // (no value of the function names a fast path taken out)
-        let gone: Vec<Value> = lowered(&words)
-            .blocks()
-            .flat_map(|(_, b)| b.insts.clone())
-            .filter(|&v| !insts.contains(&v) && v.0 < f.inst_count() as u32)
-            .collect();
-        for &v in &insts {
-            for x in f.inst(v).op.operands() {
-                assert!(!gone.contains(&x), "{v:?} still reads {x:?}, a fast path taken out:\n{f}");
+        // (the others keep their helper and their test, read through Op::Known right before them: nothing else of the
+        // block changes)
+        let (before, after) = (lowered(&words), &f);
+        let insts = &after.block(after.start).insts;
+        let old: Vec<Value> = insts.iter().copied().filter(|&v| !matches!(after.inst(v).op, Op::Known(_))).collect();
+        assert_eq!(old, before.block(before.start).insts);
+        for (at, &v) in insts.iter().enumerate() {
+            if let Op::Checked { slow, .. } = after.inst(v).op
+                && let Op::Known(test) = after.inst(slow).op
+            {
+                assert_eq!(insts[at - 1], slow, "{after}");
+                let Op::Checked { slow: was, .. } = before.inst(v).op else { unreachable!() };
+                assert_eq!(test, was, "{after}");
             }
         }
         // (the same with an FPCR write, and comparisons on both sides of it: every check kept, so that the flush is
@@ -708,7 +716,7 @@ mod tests {
     }
 
     #[test]
-    fn native_drops_checks_of_float_comparisons_leaving_direct_fcmp() {
+    fn native_leaves_float_comparisons_a_check_of_the_known_alone() {
         let words = [
             0x1e22_2020, // fcmp s1, s2
             0x1e20_2028, // fcmp s1, #0.0
@@ -763,11 +771,17 @@ mod tests {
         let stats = native(&mut f);
         f.verify().unwrap();
         assert_eq!(stats, NativeStats { plain: 38, fpcr_writes: 0 });
-        let checks_after =
-            f.block(f.start).insts.iter().filter(|&&v| matches!(f.inst(v).op, Op::Checked { .. })).count();
-        assert_eq!(checks_after, 0, "no Op::Checked left after native():\n{f}");
+        // (every check is of what the compiler knows now, its helper kept for that)
+        let insts = &f.block(f.start).insts;
+        let checks: Vec<Value> =
+            insts.iter().copied().filter(|&v| matches!(f.inst(v).op, Op::Checked { .. })).collect();
+        assert_eq!(checks.len(), 38);
+        for v in checks {
+            let Op::Checked { slow, .. } = f.inst(v).op else { unreachable!() };
+            assert!(matches!(f.inst(slow).op, Op::Known(_)), "{v:?} is tested at run time:\n{f}");
+        }
         // (direct Op::FCmp ops are emitted for every comparison: 9 * 3 + 20 = 47)
-        let fcmps = f.block(f.start).insts.iter().filter(|&&v| matches!(f.inst(v).op, Op::FCmp(..))).count();
+        let fcmps = insts.iter().filter(|&&v| matches!(f.inst(v).op, Op::FCmp(..))).count();
         assert_eq!(fcmps, 47);
     }
 

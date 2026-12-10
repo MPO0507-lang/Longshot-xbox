@@ -230,8 +230,10 @@ class SetjmpLongjmpTests(unittest.TestCase):
             source = Path(temporary) / "setjmp_longjmp.c"
             source.write_text(LONGJMP_FIXTURE.replace("@PRODUCTION@", production), encoding="utf-8")
             executable = Path(temporary) / "check.exe"
-            result = subprocess.run([compiler, "-x", "c", "-std=c11", "-Wall", "-Wextra", "-Werror", "-pthread",
-                                     str(source), "-o", str(executable)], capture_output=True, text=True)
+            # (the assembly wrappers read their parameters from the ABI's registers, never by name: unused, to GCC)
+            result = subprocess.run([compiler, "-x", "c", "-std=c11", "-Wall", "-Wextra", "-Werror",
+                                     "-Wno-unused-parameter", "-pthread", str(source), "-o", str(executable)],
+                                    capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             result = subprocess.run([str(executable)], capture_output=True, text=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

@@ -236,6 +236,7 @@ impl Checker<'_> {
                 Some(_) => {}
             },
             FClass(_, x) => float(self.operand(b, pos, *x)?, v)?,
+            Known(x) => self.of(b, pos, *x, Type::I1, "the test")?,
             Checked { fast, slow, helper, args } => {
                 if self.params.is_some() {
                     return Err(format!("{v}: a helper's call in a helper"));

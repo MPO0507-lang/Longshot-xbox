@@ -690,8 +690,15 @@ greater tests check their operands for a subnormal; the conversions towards plus
 minus infinity check theirs too.
 
 A build leaves the add, subtract, multiply, divide, fused multiply-add, square root and those comparisons without that
-check (`native` in `crates/sem/src/fpfast.rs`, before the other passes; `LONGSHOT_FP_NATIVE=0` keeps it: [build
-switches](build.md#build-switches)). Their flush then comes from the host: every MSR FPCR is followed by a call of
+check at run time (`native` in `crates/sem/src/fpfast.rs`, before the other passes; `LONGSHOT_FP_NATIVE=0` keeps it:
+[build switches](build.md#build-switches)). The check stays for the values LLVM knows when it compiles (its test read
+through `llvm.is.constant`, false of a value of the run and gone with the helper's call): MXCSR flushes what the host
+computes, not what LLVM folds, so of `mov w0, #1; fmov s1, w0; fcmp s1, #0.0` LLVM would make "greater" whatever FZ
+is; with the test, a subnormal it knows goes to the exact helper, which reads FZ from FPCR. No function attribute does
+this in LLVM 23: `denormal_fpenv(dynamic)` stops those folds in the IR's optimizer but not in instruction selection,
+nor for the square root and the fused multiply-add, and a function with it inlines no callee without it. A value LLVM
+comes to know only after it lowers `is.constant` (late in its pipeline) is not covered. Their flush otherwise comes
+from the host: every MSR FPCR is followed by a call of
 `a64_fpn_mxcsr` with the value written (`host/hos_thread.c`), which gives the thread's MXCSR FTZ and DAZ as FPCR has
 FZ, and a guest thread's start and a fiber's do the same with the FPCR they start with; a guest longjmp, which restores
 no FPCR, comes back under the MXCSR its setjmp saved with the flush of the FPCR it has then (`host/hos_setjmp.c`). A
