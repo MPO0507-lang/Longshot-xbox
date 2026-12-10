@@ -31,6 +31,9 @@ export declare const CARRIABLES = "carriables";
 /** The campaign's carriables, read: ids each once. */
 /** Whether the campaign has carriables (a campaign may have none: no data/carriables folder). */
 export declare function hasCarriables(): boolean;
+/** What a carriable asks of a sibling mod: its home is a place of one of the campaign's maps (the maps mod's). Refused
+ *  by name when that mod is not in the game. */
+export declare function carriableAsks(c: Carriable, file: string): void;
 export declare function readCarriables(read?: (file: string) => string): Carriable[];
 /** The campaign flag set once a carriable is brought to the step that needs it (its `needs.brought`). */
 export declare const broughtFlag: (id: string) => string;

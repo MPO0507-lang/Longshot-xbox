@@ -1,12 +1,11 @@
 #:schema https://longshot.magicbean.dev/schemas/mod.schema.json
 # The campaign systems' core: what was a campaign's own code. Its content module checks the systems' data against each
-# other (the NPCs against the shops, minigames and seeks; the scenes against the NPCs and maps); its entry tells the
-# scenes which NPCs are where Link is, hands the items the pickups' looks, and shows the campaign's own flags on a debug
-# page. Anchored at the played campaign's data folder, as every system: a campaign that depends on it has no code.
+# other (the NPCs against the shops, minigames and seeks; the scenes against the NPCs and maps); its entry shows the
+# campaign's own flags on a debug page (it is no glue: each system tells the others what they need itself). Anchored at the played campaign's data folder, as every system: a campaign that depends on it has no code.
 id = "system/campaign-core"
 name = "Mapmaking toolbox: Core"
 version = "0.1.0"
-description = "The campaign systems together: their data checked against each other, the scenes told who is here, the flags' debug page."
+description = "The campaign systems together: their data checked against each other, the flags' debug page."
 author = "Longshot"
 license = "GPL-3.0-or-later"
 api = "0.1"
