@@ -11,30 +11,33 @@ offline bench (`main`'s own object of the routine against the kernel, 2,000 kit 
 ns a call, before the hook's own cost and the float-control guard) finds four kernels slower than that lift. The
 production-hook timing (`main`'s object against the release callback with the float-control guard, every arm at the
 game thread's MXCSR for the case's FZ; three interleaved trials of 28 rounds, the same sign in every trial; median ns
-per answered call) finds two more pieces slower, the rotation rows among them though their kernel alone is faster. The
-curves, on a kernel written on 2026-12-09 from their kit revised for speed and widened to a game thread's prior
-exception flags, and the bone matrices are wired:
+per answered call) finds three more pieces slower, the rotation rows and the world matrices among them though their
+kernels alone are faster. The curves, on a kernel of 2026-12-09 written from their kit revised for speed and widened to
+a game thread's prior exception flags, then sped up from that kit, and the bone matrices are wired:
 
 | Piece | Verdict |
 |---|---|
 | blend | slower (38.10 against 16.52 ns a call, the kernel alone against `main` @ `fe0f4577d`'s lift, offline bench), left unwired |
 | blendQuat | slower (28.64 against 19.67 ns a call, the kernel alone against `main` @ `fe0f4577d`'s lift, offline bench), left unwired |
 | rotRows | slower (51.20 against 41.92 ns a call, the production hook against `main` @ `fe0f4577d`'s lift), left unwired; the kernel alone: faster (29.91 against 44.78 ns a call, the same bench) |
-| curves | faster (129.58 against 146.51 ns a call, the production hook against `main` @ `0ffba5481`'s lift), wired; the first kernel was slower (275.30 against 267.24 ns a call, the kernel alone against `main` @ `fe0f4577d`'s lift, offline bench) |
+| curves | faster (100.79 against 146.14 ns a call, the production hook against `main` @ `0ffba5481`'s lift), wired; the kernel alone: 74.41 against 195.50 ns a call (its kit's bench against the same lift); the first kernel was slower (275.30 against 267.24 ns a call, the kernel alone against `main` @ `fe0f4577d`'s lift, offline bench) |
 | palette | slower (297.57 against 97.07 ns a call, the production hook against `main` @ `fe0f4577d`'s lift), left unwired |
 | bones | faster (2,074.61 against 6,892.99 ns a call, the production hook against `main` @ `0ffba5481`'s lift), wired |
-| world | slower (596.74 against 488.31 ns a call, the kernel alone against `main` @ `fe0f4577d`'s lift, offline bench), left unwired |
+| world | slower (403.53 against 269.94 ns a call, the production hook against `main` @ `0ffba5481`'s lift), left unwired; the kernel alone: faster (345.43 against 479.94 ns a call, its kit's bench against the same lift) |
 
 An unwired piece has no site and no callback: the game runs its translated code, as on `main`. Its kernel, its hook
 and their tests stay (the tests run the hook directly).
 
-The curves' numbers (2026-12-09) and the bones' (2026-12-08): the branch's lift of the routine with the site and the
-release callback against `main` @ `0ffba5481`'s own object of it, on ordinary inputs on which main, off and on agree on
-every observable byte, each answered (270 for the curves, 320 for the bones); every arm at the game thread's MXCSR for
-the case's FZ (for the curves carrying prior exception flags as their widened kit's mix has them, two of every three
-calls a flag other than inexact); one pinned core, interleaved arms, five trials of 28 rounds, medians. Site off:
-147.63 (curves) and 6,851.36 (bones). The curves gave the same verdict at two more code layouts, every function moved
-by 720 and by 4,432 bytes (main 146.70 and 146.44, on 124.55 and 124.99). The curves' kernel of 2026-12-08 gave 106.23
+The curves' and the world matrices' numbers (2026-12-09, on their new kernels) and the bones' (2026-12-08): the
+branch's lift of the routine with the site (the world matrices' restored for the timing alone) and the release callback
+against `main` @ `0ffba5481`'s own object of it, on ordinary inputs on which main, off and on agree on every observable
+byte, each answered (270 for the curves, 320 for the world matrices and for the bones); every arm at the game thread's
+MXCSR for the case's FZ (for the curves and the world matrices carrying prior exception flags as their kits' mix has
+them, two of every three calls a flag other than inexact); one pinned core, interleaved arms, five trials of 28 rounds,
+medians, the same sign in every trial; total CPU 14 to 35 % during the curves' and the world matrices' trials. Site off: 147.28 (curves), 263.51
+(world) and 6,851.36 (bones). Through the same hook the curves' kernel it replaced gave 129.58 against 146.51, the
+world matrices' 459.27 against 269.80 (three trials). The world kernel alone is faster than the lift on its kit's bench
+(about 27 bones a call); through the hook, on these inputs, it is slower. The curves' kernel of 2026-12-08 gave 106.23
 against 145.93 through the same hook with no prior flags, but declined two thirds of the game's calls (the reference,
 "How the kernels were made"). A plain call's counts are published in one go (`stats::plain_done`): taking that
 publication out moved the curves' hook by under 1 ns a call (2026-12-08: 106.23 to 105.78), so the counting costs no
@@ -161,18 +164,19 @@ the lifted code's: both leave it as it was.
 
 Each hook calls its kernel at the MXCSR its offline proof entered it at, the caller's whole word put back after. Since
 `LONGSHOT_FP_NATIVE` (#2235) a game thread's MXCSR follows FPCR.FZ, `0x9FC0` (FTZ and DAZ) while the game runs with FZ.
-The curves' kernel was proven at that word (its kit's interface): it runs inside `native_hook::fp::at_game_fz`, MXCSR at
-`0x1F80`, or `0x9FC0` under the call's FZ (the caller's flags kept); on a game thread, already at that word, it costs a
-read of MXCSR and no write. The flags a game thread's MXCSR holds are its earlier work's: the curves' kernel answers
-under any of them as with none and leaves them set. The other kernels were proven at the default word and only save and
+The curves' and the world matrices' kernels were proven at that word (their kits' interfaces): they run inside
+`native_hook::fp::at_game_fz`, MXCSR at `0x1F80`, or `0x9FC0` under the call's FZ (the caller's flags kept); on a game
+thread, already at that word, it costs a read of MXCSR and no write. The flags a game thread's MXCSR holds are its
+earlier work's: those two kernels answer under any of them as with none and leave them set. The other kernels were proven at the default word and only save and
 restore MXCSR, so they run inside `native_hook::fp::at_default` (`0x1F80`, the caller's flags kept); without it they
 would compute under a word their proofs never entered them at. The guard is one a hook call, around the whole kernel
 (the bone and palette kernels' loops over records are inside it), in on and check mode alike; check mode's lifted run
 stays outside it, at the thread's word. The unwired pieces' hooks keep it. A test runs the curves' and the bone
 matrices' hooks, and the unwired rotation rows', palette's and world matrices', at `0x9FC0` and at `0x1F80` and finds
 the same answer and bytes, each kernel entered at its proof's word, and the caller's word back; another runs the curves'
-at FZ off and on from either word; a third runs the curves' from each of the 64 combinations of the six flags at either
-FZ and finds the answer and bytes of the clean word, the thread's flags kept (the kernel of 2026-12-08 failed it). The
+at FZ off and on from either word; two more run the curves' and the world matrices' from each of the 64 combinations of
+the six flags at either FZ and find the answer and bytes of the clean word, the thread's flags kept (the curves' kernel
+of 2026-12-08 failed it). The
 curves' kernel answers only in a build with FMA (`-Ctarget-cpu=x86-64-v3` or above): at the baseline it declines every
 call, and these tests check that.
 
@@ -180,14 +184,13 @@ call, and these tests check that.
 
 Since `LONGSHOT_FP_NATIVE` (#2235) the lift's add, subtract, multiply, divide, fused multiply-add and square root give
 x86's NaN bits where they make a NaN (the default NaN `0xFFC00000`, x86's choice between two NaN operands), not the
-Arm's. So the world kernel declines, with `nan`, a call in which one of its products, fused steps, sums or quotients
-gives a NaN, and the lifted code stores the lift's bits. It computes every bone into its staged answer first and the
-hook stores nothing of a declined call. A NaN only copied (a parent's matrix copied whole, the parent's last column in
-the compensated case) is not an operation's and is answered as before. The kernel's fast path never makes one: it
-answers only when every value it met lies within [2^-20, 2^20] or is zero, and the exact replay decides the rest. (The
-world matrices are unwired since; the decline stays in the kernel.) The curves' kernel of 2026-12-09 may decline a
-call whose curve values or cache floats would hold a NaN, made or carried from an input (its kit's interface), and
-gives every NaN it answers with the game's exact bits.
+Arm's. The world kernel of 2026-12-09 may decline, with `nan`, a call in which an operation makes or carries a NaN into
+a float the call stores, and gives every such NaN it answers with the game's exact bits (its kit's interface); it
+computes every bone into its staged answer first and the hook stores nothing of a declined call. A NaN only copied (a
+parent's matrix copied whole, the parent's last column in the compensated case) is stored as its bits. (The world
+matrices are unwired.) The curves' kernel of 2026-12-09 likewise may decline a call whose curve values or cache floats
+would hold a NaN, made or carried from an input (its kit's interface), and gives every NaN it answers with the game's
+exact bits.
 
 ## Code mods (ExeFS patches)
 

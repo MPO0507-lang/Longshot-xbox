@@ -56,9 +56,23 @@ and its other effects (scratch registers, condition flags) are dead at its retur
 - **Float status: none.** Longshot's lift raises none of the Arm's cumulative status flags, so a kernel is told every
   one of them is set already and reports none: there is no status result, and the guest's status is left as it was.
   SPEC.md 0.4 lists which operations would raise which flag; none of them decides a result or a decline here.
-- **The host's float environment.** The kernel is entered with the x86 MXCSR at round to nearest, flush-to-zero and
-  denormals-are-zero off, all exceptions masked (status flags: anything). If it changes MXCSR it puts it back before
-  returning.
+- **The host's float environment.** The kernel is entered with the x86 MXCSR at the game's own float control for the
+  call: `0x1F80` when `fz` is 0 (round to nearest, every exception masked), `0x9FC0` when `fz` is 1 (the same with
+  flush-to-zero and denormals-are-zero on), ORed with the calling thread's six sticky exception flags, which may have
+  ANY value from 0 to 63 (in the game about two calls in three arrive with a flag other than precision already set).
+  The hook does this (`native_hook::fp::at_game_fz`). So the host's own SSE and FMA arithmetic already rounds to
+  nearest, and under `fz` = 1 already reads a subnormal operand as a zero and flushes a result that is subnormal once
+  rounded: the kernel need not emulate flush-to-zero per operation. What host arithmetic does NOT give is SPEC.md
+  0.5's class (it stores 2^-126 where the Arm stores a zero: such a call must still be declined) and the Arm's choice
+  of NaN (below). An incoming flag says nothing about this call: a kernel that reads the host's flags to learn what
+  its own operations did must not take a flag that was set before it started as its own. A plain call must be
+  answered whatever flags it is entered with. On every return, a decline included, the control bits are as at entry
+  and no flag that was set at entry is cleared (its own arithmetic may add flags).
+- **NaNs.** A call in which a NaN is made by an operation or carried by one into a float the call stores may be
+  declined, `ANIM_WORLD_NAN`, writing nothing: the game's code then runs that call. So a kernel may compute with plain
+  host arithmetic and test what it computed once at the end, instead of applying SPEC.md 0.3's rules to each
+  operation. A kernel that answers such a call must give SPEC.md 0.3's bits exactly; the check compares them. NaNs
+  that are only copied (SPEC.md 2.4, 2.3's `P3`) are stored as their bits and are no reason to decline.
 - **Result.** Return 1 with `*o` filled and `*why = ANIM_WORLD_DONE`, or 0 with `*why` set to a reason below: then
   nothing is to be stored, and the caller runs the game's own code. A call with `first >= end` reads nothing and is
   done: return 1 with `written` = 0 (the caller then reads nothing else of `*o`).
@@ -73,8 +87,8 @@ and its other effects (scratch registers, condition flags) are dead at its retur
 | `ANIM_WORLD_ALIAS` | the written block overlaps one of the fields SPEC.md 2.7 lists (MUST decline) |
 | `ANIM_WORLD_SIZE` | more than `ANIM_WORLD_MAX` bones (MUST decline) |
 | `ANIM_WORLD_VALUE` | a value the kernel does not compute itself (may decline): see below |
+| `ANIM_WORLD_NAN` | an operation of the call makes or carries a NaN (may decline; see "NaNs") |
 | `ANIM_WORLD_NARROW` | under `fz` = 1, an operation the call performs has an exact value in the flush boundary class of SPEC.md 0.5, where the Arm and Longshot's lift store different values (MUST decline, so that the kernel and the translated code agree) |
-| `ANIM_WORLD_NAN` | an operation the call performs (a product, fused step, sum or quotient of SPEC.md section 2) gives a NaN: main's lift (since #2235, `LONGSHOT_FP_NATIVE`) gives x86's NaN bits there, not the Arm's of SPEC.md 0.3 (MUST decline, added 2026-12-07; a NaN only copied, SPEC.md 2.3's `P3` and 2.4, is not one) |
 | `ANIM_WORLD_NOFMA` | the build has no fused multiply-add instruction (`__FMA__` undefined) and the kernel does not compute the fused operation another exact way (may decline) |
 
 The MUST rows are calls whose result the kernel cannot give: answering one is a failure. The "may" rows are the

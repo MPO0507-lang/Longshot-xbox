@@ -4,7 +4,12 @@
 
    The kernel reads guest memory only through the call's resolver, and never writes guest memory: it returns the bytes
    to store, and the caller stores them. A declined call has returned nothing to store; the caller then runs the
-   game's own code. */
+   game's own code.
+
+   Entered with the host MXCSR at the game's float control for the call (0x1F80, or 0x9FC0 = flush-to-zero and
+   denormals-are-zero on when the call's fz is 1), ORed with whatever sticky exception flags the thread already had
+   (any of the 64 combinations). Plain host arithmetic therefore flushes as the call's fz says; it does not give the
+   flush boundary class (ANIM_WORLD_NARROW) or the Arm's NaN bits (ANIM_WORLD_NAN may decline those). */
 #ifndef ANIM_WORLD_H
 #define ANIM_WORLD_H
 #include <stdint.h>
@@ -50,8 +55,9 @@ enum {
     ANIM_WORLD_NOFMA,      /* the build has no fused multiply-add and the kernel does not compute one otherwise */
     ANIM_WORLD_NARROW,     /* under flush-to-zero, an operation's exact value lies in the flush boundary class (SPEC.md
                               0.5), where Longshot's lift stores another value than the Arm: the call must be declined */
-    ANIM_WORLD_NAN,        /* an operation's result is a NaN (one a product, fused step, sum or quotient makes, not one
-                              copied as its bits): main's lift gives x86's NaN bits there, not the Arm's */
+    ANIM_WORLD_NAN,        /* a float the call would store, or a step on the way to one, is a NaN that an operation made
+                              or carried (not one copied as its bits): the kernel may leave such a call to the game's
+                              code instead of applying the Arm's NaN rules */
     ANIM_WORLD_NREASONS
 };
 #define ANIM_WORLD_REASON_NAMES {"done", "range", "store", "alias", "size", "value", "nofma", "narrow", "nan"}

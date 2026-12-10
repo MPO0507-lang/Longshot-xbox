@@ -83,8 +83,10 @@ impl Whole for World {
         };
         let mut why: c_int = 0;
         let o = &raw mut **s;
-        // (at the float control its proof had: native_hook::fp)
-        if native_hook::fp::at_default(|| kernel()(&call, o, &mut why)) == 0 {
+        // (at the game's float control for the call's FZ, the word its proof had, the thread's flags kept: no write of
+        // MXCSR on a game thread)
+        let fz = call.fz != 0;
+        if native_hook::fp::at_game_fz(fz, || kernel()(&call, o, &mut why)) == 0 {
             return Err(Reason::Kernel(why));
         }
         Ok(())

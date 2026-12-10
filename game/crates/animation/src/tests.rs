@@ -245,7 +245,8 @@ fn world_kernel(fz: c_int) -> Option<Vec<u8>> {
     // SAFETY: zeroed integers and bytes: a valid answer to fill.
     let mut o = unsafe { Box::<WorldOut>::new_zeroed().assume_init() };
     let mut why: c_int = 0;
-    let done = world::real_kernel(&call, &raw mut *o, &mut why);
+    // (at the word the hook enters it at: the game's float control for the call's FZ)
+    let done = native_hook::fp::at_game_fz(fz != 0, || world::real_kernel(&call, &raw mut *o, &mut why));
     (done != 0).then(|| o.data[..o.bytes as usize].to_vec())
 }
 
@@ -1343,15 +1344,15 @@ fn on_a_game_threads_float_control_each_kernel_runs_at_its_proofs_and_the_caller
             let after = mxcsr();
             drop(at);
             assert_eq!(after, word, "{}: the caller's word back", w.site);
-            // (the curves' kernel at the game's own word for FZ, the others' at the default)
-            let entered = if w.piece == Piece::Curves { FLUSH } else { DEFAULT };
+            // (the curves' and the world matrices' kernels at the game's own word for FZ, the others' at the default)
+            let entered = if matches!(w.piece, Piece::Curves | Piece::World) { FLUSH } else { DEFAULT };
             assert_eq!(SEEN.get(), entered | (word & 0x3f), "{}: the kernel entered at its proof's word", w.site);
             assert_eq!(answered, i32::from(fma || !w.fma), "{}", w.site);
             got.push((answered, fake::read(w.out.0, w.out.1), c.x, c.vreg, c.fpsr, c.n, c.z));
         }
         assert!(got[0] == got[1], "{}: the same answer and bytes at {GAME:#x} as at {DEFAULT:#x}", w.site);
     }
-    // check mode: the kernel at the default, the lifted routine at the thread's word, the two equal
+    // check mode: the kernel at the game's word for FZ, the lifted routine at the thread's word, the two equal
     crate::MODE.store(Mode::Check as u8, Relaxed);
     let mut c = world_call();
     c.fpcr = 1 << 24;
@@ -1368,7 +1369,7 @@ fn on_a_game_threads_float_control_each_kernel_runs_at_its_proofs_and_the_caller
     assert_eq!(run("animation.world", &mut c), 1);
     let after = mxcsr();
     drop(at);
-    assert_eq!((after, SEEN.get(), lifted_at.load(Relaxed)), (GAME, DEFAULT | 0x20, GAME));
+    assert_eq!((after, SEEN.get(), lifted_at.load(Relaxed)), (GAME, FLUSH | 0x20, GAME));
     assert_eq!((stats::total(Piece::World, S::Checked), stats::total(Piece::World, S::Mismatch)), (1, 0));
 }
 
@@ -1434,6 +1435,36 @@ fn the_curves_kernel_answers_whatever_flags_the_thread_already_has() {
             assert_eq!(clean.0, i32::from(fma), "fz {fz}: the clean word answered (with FMA)");
             assert!(got == *clean, "fz {fz} {word:#x}: the same answer and bytes as from the clean word");
             assert_eq!(stats::total_why(Piece::Curves, Reason::Kernel(0)), i64::from(!fma), "fz {fz} {word:#x}");
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn the_world_kernel_answers_whatever_flags_the_thread_already_has() {
+    // The world matrices' kernel is entered as the curves' is (world/INTERFACE.md, "The host's float environment"): at
+    // the game's word for the call's FZ with the thread's flags as they are; a flag raised before the call says
+    // nothing of this call. It answers in any x86-64 build.
+    use native_hook::fp::{DEFAULT, FLUSH, mxcsr};
+    for fz in [false, true] {
+        let control = if fz { FLUSH } else { DEFAULT };
+        let mut clean = None;
+        // the six flags in every combination, the clean word first
+        for flags in 0..0x40u32 {
+            let _g = test_start(Mode::On);
+            let mut c = world_call();
+            c.fpcr = u64::from(fz) << 24;
+            let word = control | flags;
+            let at = AtWord::set(word);
+            let answered = run("animation.world", &mut c);
+            let after = mxcsr();
+            drop(at);
+            assert_eq!(after & !0x3f, control, "fz {fz} {word:#x}: the control bits as they were");
+            assert_eq!(after & flags, flags, "fz {fz} {word:#x}: the thread's flags kept");
+            let got = (answered, fake::read(WORLD + 64, 64), c.x, c.vreg, c.fpsr);
+            let clean = clean.get_or_insert_with(|| got.clone());
+            assert_eq!(clean.0, 1, "fz {fz}: the clean word answered");
+            assert!(got == *clean, "fz {fz} {word:#x}: the same answer and bytes as from the clean word");
         }
     }
 }

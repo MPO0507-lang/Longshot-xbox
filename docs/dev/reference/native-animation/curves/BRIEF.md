@@ -1,7 +1,8 @@
 # Brief for the session that wrote the curve kernel
 
-The complete prompt the implementing run received (its kernel is `game/crates/animation/kernels/anim_curves.c`, written
-on 2026-12-09 from the kit widened to the game's entry state: README.md, "How the kernels were made"). The kit's
+The complete prompt the implementing run received (its kernel, written on 2026-12-09 from the kit widened to the
+game's entry state, is the one two speed runs then made faster into `game/crates/animation/kernels/anim_curves.c`:
+`BRIEF-speed.md`, and README.md, "How the kernels were made"). The kit's
 `SPEC.md`, `INTERFACE.md` and the kernel's header are this folder's `SPEC.md`, `INTERFACE.md` and the crate's
 `kernels/anim_curves.h`; the check and its harness need the game and are not in the repository. The briefs of the
 kernels it replaced are `BRIEF-2026-12-08.md` and `BRIEF-2026-12-05.md`.
