@@ -1,14 +1,63 @@
 use super::*;
 
+type Entry = unsafe extern "C" fn(*mut Ctx, u64) -> i32;
+
+macro_rules! entries {
+    ($($name:ident),+ $(,)?) => {
+        unsafe extern "C" {
+            $(fn $name(c: *mut Ctx, entry: u64) -> i32;)+
+        }
+        const ENTRIES: [Entry; EXPORTS.len()] = [$($name),+];
+    };
+}
+
+entries!(
+    entry_sym_powf,
+    entry_sym_expf,
+    entry_sym_exp2f,
+    entry_sym_sinf,
+    entry_sym_cosf,
+    entry_sym_sincosf,
+    entry_sym_acos,
+    entry_sym_acosf,
+    entry_sym_atan2f,
+    entry_sym_logf,
+    entry_sym_log2f,
+    entry_sym_log10f,
+    entry_sym_atanf,
+    entry_sym_tanf,
+    entry_sym_asinf,
+    entry_sym_fmodf,
+    entry_sym_round,
+);
+
+fn set_direct() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| unsafe { ls_libm_set_path(0, ls_libm_cpu_supported()) });
+}
+
 fn cpu_can_answer() -> bool {
-    let mut out = [0; 2];
+    set_direct();
+    let mut c = Ctx::zeroed();
     // A baseline CPU must decline even exp(0), before entering any vendored function.
-    let reason = unsafe { ls_libm_eval(1, 0, 0, 0, out.as_mut_ptr()) };
-    assert!(reason == 0 || reason == 1);
-    if reason == 1 {
+    let answered = unsafe { entry_sym_expf(&raw mut c, 0) };
+    if answered == 0 {
         eprintln!("skipping v3 numerical cases on this CPU; native calls decline");
     }
-    reason == 0
+    assert_eq!(c.vreg[0], if answered == 0 { [0, 0] } else { [u64::from(1.0f32.to_bits()), 0] });
+    answered == 1
+}
+
+// The C adapter sees the same contiguous window and end check as on the real host.
+// Pair tests each publish their stand-in's window and hold this guard while calling C.
+fn pair_memory(base: u64, len: usize, image: (u64, u64)) -> std::sync::MutexGuard<'static, ()> {
+    static PAIR: Mutex<()> = Mutex::new(());
+    let guard = PAIR.lock().unwrap();
+    host_sys::fake::reset();
+    host_sys::fake::map(base, len);
+    let host = host_sys::mem::range(base, len as u64).unwrap().as_ptr() as usize;
+    unsafe { ls_libm_set_memory(host.wrapping_sub(base as usize), base + len as u64, image.0, image.1) };
+    guard
 }
 
 /// This thread's counts flushed into the totals.
@@ -48,19 +97,23 @@ fn sincos_checks_only_the_two_guest_words() {
     if !cpu_can_answer() {
         return;
     }
-    const A: u64 = 1 << 36;
-    const B: u64 = (1 << 39) - 5;
+    const A: u64 = (1 << 39) - 64;
+    const B: u64 = (1 << 39) - 4;
     const ENTRY: u64 = 0x8100_0200;
-    host_sys::fake::reset();
-    host_sys::fake::map(A, 8);
-    host_sys::fake::map(B, 5);
+    let _memory = pair_memory(A, 64, (0, 0));
+    host_sys::fake::write(A, &[0xa5; 64]);
     let mut c = Ctx::zeroed();
     c.x[0] = A + 1;
     c.x[1] = B;
     c.fpsr = 1 << 27;
-    assert_eq!(unsafe { dispatch(&raw mut c, ENTRY, SINCOS, Mode::On, true) }, 1);
+    c.vreg[0][1] = u64::MAX;
+    assert_eq!(unsafe { entry_sym_sincosf(&raw mut c, ENTRY) }, 1);
+    assert_eq!(c.vreg[0], [0, u64::MAX]);
+    assert_eq!(c.fpsr, 1 << 27);
     assert_eq!(host_sys::fake::read(A + 1, 4), 0u32.to_le_bytes());
     assert_eq!(host_sys::fake::read(B, 4), 1.0f32.to_le_bytes());
+    assert_eq!(host_sys::fake::read(A, 1), [0xa5]);
+    assert_eq!(host_sys::fake::read(A + 5, 55), [0xa5; 55]);
     assert_eq!(host_sys::fake::marks(), [(A + 1, 4), (B, 4)]);
     host_sys::fake::add_function(ENTRY, |args| {
         host_sys::fake::write_u32(args[0], 0);
@@ -98,21 +151,28 @@ fn sincos_checks_only_the_two_guest_words() {
 
 #[test]
 fn declines_preserve_registers_and_guest_memory() {
-    const BASE: u64 = 1 << 36;
-    host_sys::fake::reset();
-    host_sys::fake::map(BASE, 8);
-    host_sys::fake::write(BASE, &[0x5a; 8]);
+    if !cpu_can_answer() {
+        return;
+    }
+    const BASE: u64 = (1 << 39) - 16;
+    let _memory = pair_memory(BASE, 16, (0, 0));
+    host_sys::fake::write(BASE, &[0x5a; 16]);
     let mut c = Ctx::zeroed();
     c.vreg[0] = [0, u64::MAX];
     c.x[0] = BASE;
-    for b in [BASE, BASE + 2, (1 << 39) - 1] {
+    let mut output = Output::default();
+    for (b, reason) in [(BASE, 10), (BASE + 2, 10), ((1 << 39) - 1, 9), (1 << 39, 9), (u64::MAX, 9)] {
         c.x[1] = b;
-        assert_eq!(unsafe { dispatch(&raw mut c, 0, SINCOS, Mode::On, true) }, 0);
+        assert_eq!(unsafe { entry_sym_sincosf(&raw mut c, 0) }, 0);
+        assert_eq!(unsafe { ls_libm_prepare(SINCOS as u32, &raw const c, &raw mut output) }, reason);
     }
+    c.x[0] = u64::MAX;
+    c.x[1] = BASE;
+    assert_eq!(unsafe { entry_sym_sincosf(&raw mut c, 0) }, 0);
     c.fpcr = 1 << 25;
-    assert_eq!(unsafe { dispatch(&raw mut c, 0, 1, Mode::On, true) }, 0);
+    assert_eq!(unsafe { entry_sym_expf(&raw mut c, 0) }, 0);
     assert_eq!(c.vreg[0], [0, u64::MAX]);
-    assert_eq!(host_sys::fake::read(BASE, 8), [0x5a; 8]);
+    assert_eq!(host_sys::fake::read(BASE, 16), [0x5a; 16]);
     assert!(host_sys::fake::marks().is_empty());
 }
 
@@ -133,35 +193,26 @@ fn sincos_declines_if_either_word_meets_the_loaded_image() {
         return;
     }
     const BASE: u64 = 1 << 36;
-    host_sys::fake::reset();
-    host_sys::fake::map(BASE, 40);
-    host_sys::fake::set_image_span(BASE + 8, BASE + 24);
+    let _memory = pair_memory(BASE, 40, (BASE + 8, BASE + 24));
+    let mut output = Output::default();
     for (a, b) in [(5, 32), (32, 23), (12, 32)] {
         host_sys::fake::write(BASE, &[0xa5; 40]);
         let mut c = Ctx::zeroed();
         c.x[0] = BASE + a;
         c.x[1] = BASE + b;
-        assert_eq!(unsafe { dispatch(&raw mut c, 0, SINCOS, Mode::On, true) }, 0);
+        assert_eq!(unsafe { entry_sym_sincosf(&raw mut c, 0) }, 0);
+        assert_eq!(unsafe { ls_libm_prepare(SINCOS as u32, &raw const c, &raw mut output) }, 14);
         assert_eq!(host_sys::fake::read(BASE, 40), [0xa5; 40]);
         assert!(host_sys::fake::marks().is_empty());
     }
     let mut c = Ctx::zeroed();
     c.x[0] = BASE + 4;
     c.x[1] = BASE + 24;
-    assert_eq!(unsafe { dispatch(&raw mut c, 0, SINCOS, Mode::On, true) }, 1);
+    assert_eq!(unsafe { entry_sym_sincosf(&raw mut c, 0) }, 1);
 }
 
 #[test]
 fn declines_cover_both_operands_and_preserve_the_outputs() {
-    unsafe extern "C" {
-        fn ls_libm_eval_on(cpu: i32, id: u32, fpcr: u64, a: u64, b: u64, out: *mut u64) -> i32;
-    }
-    let init = [41, 42];
-    let mut out = init;
-    for id in 0..EXPORTS.len() as u32 {
-        assert_eq!(unsafe { ls_libm_eval_on(0, id, 0, 0, 0, out.as_mut_ptr()) }, 1);
-        assert_eq!(out, init);
-    }
     if !cpu_can_answer() {
         return;
     }
@@ -176,14 +227,29 @@ fn declines_cover_both_operands_and_preserve_the_outputs() {
         (0, 0, one, nan, 4),
         (8, 0, one, nan, 4),
         (6, 0, f64::NAN.to_bits(), 0, 4),
+        (8, 0, 0, one, 3),
+        (15, 0, one, nan, 4),
+        (15, 0, one, 0, 6),
+        (16, 0, f64::NAN.to_bits(), 0, 4),
         (3, fz, 1, 0, 5),
         (8, fz, one, 1, 5),
         (9, 0, minus, 0, 6),
         (3, fz, 0, 0, 7),
+        (5, fz, 0, 0, 7),
         (2, fz, u64::from((-126.0f32).to_bits()), 0, 7),
     ] {
-        assert_eq!(unsafe { ls_libm_eval(id, mode, a, b, out.as_mut_ptr()) }, why);
-        assert_eq!(out, init);
+        let mut c = Ctx::zeroed();
+        c.fpcr = mode;
+        c.fpsr = 0x91;
+        c.vreg[0] = [a, u64::MAX];
+        c.vreg[1] = [b, u64::MAX];
+        let mut output = Output { values: [41, 42], ..Output::default() };
+        assert_eq!(unsafe { ENTRIES[id](&raw mut c, 0) }, 0, "{}", EXPORTS[id]);
+        assert_eq!(unsafe { ls_libm_prepare(id as u32, &raw const c, &raw mut output) }, why);
+        assert_eq!(output.values, [41, 42]);
+        assert_eq!(c.vreg[0], [a, u64::MAX]);
+        assert_eq!(c.vreg[1], [b, u64::MAX]);
+        assert_eq!(c.fpsr, 0x91);
     }
 }
 
@@ -199,19 +265,26 @@ fn scalar_results_and_binary_argument_order() {
         (2, 3.0, 0.0, 8.0),
         (10, 8.0, 0.0, 3.0),
         (8, 1.0, 0.0, std::f32::consts::FRAC_PI_2),
+        (15, -5.5, 2.0, -1.5),
     ] {
         c.vreg[0] = [u64::from(a.to_bits()) | (u64::MAX << 32), u64::MAX];
         c.vreg[1][0] = u64::from(b.to_bits());
-        assert_eq!(unsafe { dispatch(&raw mut c, 0, id, Mode::On, false) }, 1);
+        assert_eq!(unsafe { ENTRIES[id](&raw mut c, 0) }, 1);
         assert_eq!(c.vreg[0], [u64::from(result.to_bits()), 0]);
     }
     c.vreg[0] = [0, u64::MAX];
-    assert_eq!(unsafe { dispatch(&raw mut c, 0, ACOS, Mode::On, false) }, 1);
+    assert_eq!(unsafe { entry_sym_acos(&raw mut c, 0) }, 1);
     assert_eq!(c.vreg[0], [std::f64::consts::FRAC_PI_2.to_bits(), 0]);
+    for (a, expected) in [(2.5f64, 3.0f64), (-2.5, -3.0), (-0.25, -0.0)] {
+        c.vreg[0] = [a.to_bits(), u64::MAX];
+        assert_eq!(unsafe { entry_sym_round(&raw mut c, 0) }, 1);
+        assert_eq!(c.vreg[0], [expected.to_bits(), 0]);
+    }
 }
 
 #[test]
 fn off_and_missing_lift_leave_the_scalar_context_alone() {
+    set_direct();
     host_sys::fake::reset();
     for mode in [Mode::Off, Mode::Check] {
         let mut c = Ctx::zeroed();
@@ -220,6 +293,76 @@ fn off_and_missing_lift_leave_the_scalar_context_alone() {
         assert_eq!(unsafe { dispatch(&raw mut c, 0x8000_0800, 1, mode, true) }, 0);
         assert_eq!(c.vreg[0], [0, u64::MAX]);
         assert_eq!(c.fpsr, 0x91);
+    }
+}
+
+#[test]
+fn installed_entry_routes_only_diagnostics_to_rust() {
+    const CHILD: &str = "LONGSHOT_LIBM_ENTRY_TEST";
+    let Some(case) = std::env::var_os(CHILD) else {
+        for case in ["off", "plain", "log", "check", "no-cpu"] {
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "tests::installed_entry_routes_only_diagnostics_to_rust"])
+                .env(CHILD, case)
+                .output()
+                .unwrap();
+            assert!(result.status.success(), "{case}: {}", String::from_utf8_lossy(&result.stdout));
+        }
+        return;
+    };
+    let mut c = Ctx::zeroed();
+    c.vreg[0][1] = u64::MAX;
+    // Before installation, even an entry invoked directly cannot enter a v3 kernel or mutate the context.
+    for entry in ENTRIES {
+        assert_eq!(unsafe { entry(&raw mut c, 0) }, 0);
+        assert_eq!(c.vreg[0], [0, u64::MAX]);
+    }
+    let case = case.to_str().unwrap();
+    host_sys::fake::reset();
+    host_sys::fake::set_switch(
+        "HOS_NATIVE_LIBM",
+        match case {
+            "off" => "0",
+            "check" => "check",
+            _ => "1",
+        },
+    );
+    host_sys::fake::set_switch("HOS_NATIVE_LIBM_LOG", if matches!(case, "log" | "no-cpu") { "1" } else { "0" });
+    if case == "no-cpu" {
+        unsafe { ls_libm_set_path(1, 0) };
+        for (id, entry) in ENTRIES.into_iter().enumerate() {
+            let mut output = Output { values: [41, 42], ..Output::default() };
+            assert_eq!(unsafe { ls_libm_prepare(id as u32, &raw const c, &raw mut output) }, 1);
+            assert_eq!(output.values, [41, 42]);
+            assert_eq!(unsafe { entry(&raw mut c, 0) }, 0);
+            assert_eq!(c.vreg[0], [0, u64::MAX]);
+        }
+        flushed();
+        assert!((0..ENTRIES.len()).all(|id| STATS.get(id, 1) == 1));
+        return;
+    }
+    const ENTRY: u64 = 0x8100_0000;
+    host_sys::fake::add_function(ENTRY, |_| host_sys::call::CallResult { x0: 123, s0: 2.0, s1: 0.0 });
+    install();
+    assert_eq!(ACTIVE.load(Relaxed), u8::from(case != "off"));
+    let answered = unsafe { entry_sym_expf(&raw mut c, ENTRY) };
+    flushed();
+    if case == "off" {
+        assert_eq!(answered, 0);
+    }
+    let diag = matches!(case, "log" | "check");
+    assert_eq!(STATS.get(1, 0), i64::from(diag && answered == 1));
+    assert_eq!(STATS.get(1, 1), i64::from(diag && answered == 0));
+    if answered == 0 {
+        assert_eq!(c.vreg[0], [0, u64::MAX]);
+    } else if case == "check" {
+        assert_eq!(STATS.get(1, COMPARED), 1);
+        assert_eq!(STATS.get(1, MISMATCH), 1);
+        assert_eq!(c.vreg[0][0], u64::from(2.0f32.to_bits()));
+        assert_eq!(c.x[0], 123);
+    } else {
+        assert_eq!(c.vreg[0], [u64::from(1.0f32.to_bits()), 0]);
+        assert_eq!(c.x[0], 0);
     }
 }
 
@@ -241,18 +384,19 @@ fn mxcsr_is_restored_on_answers_and_after_a_computed_decline() {
         }
     }
     let saved = read();
-    for (id, mode, why) in [(1, 0, 0), (3, 1 << 24, 7)] {
+    for (id, mode, answered) in [(1, 0, 1), (3, 1 << 24, 0)] {
         let changed = 0xffe5; // masked traps, toward zero, DAZ/FTZ and sticky flags
-        let mut out = [0; 2];
+        let mut c = Ctx::zeroed();
+        c.fpcr = mode;
         unsafe {
             write(changed);
         }
-        let reason = unsafe { ls_libm_eval(id, mode, 0, 0, out.as_mut_ptr()) };
+        let got = unsafe { ENTRIES[id](&raw mut c, 0) };
         let actual = read();
         unsafe {
             write(saved);
         }
-        assert_eq!((reason, actual), (why, changed));
+        assert_eq!((got, actual), (answered, changed));
     }
 }
 
@@ -275,7 +419,7 @@ fn ffi_enum_order_matches_the_rust_tables() {
     let mut reasons = names("LibmResult");
     assert_eq!(reasons[0], "answer");
     reasons[0] = "answered".into();
-    assert_eq!(reasons, COUNTS[..OFF]);
+    assert_eq!(reasons, COUNTS);
 }
 
 #[test]

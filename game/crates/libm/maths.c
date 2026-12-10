@@ -1,8 +1,10 @@
 /* The dispatcher is built for baseline x86-64. The vendored functions live in
    separate x86-64-v3 objects. Guest cumulative flags are never synthesized. */
 #include "maths.h"
+#include "a64.h"
 #include <cpuid.h>
 #include <immintrin.h>
+#include <math.h>
 #include <stdatomic.h>
 #pragma STDC FENV_ACCESS ON
 #include <string.h>
@@ -52,6 +54,7 @@ static float one_float(unsigned id, float x, float y) {
     case LM_ATANF: return libm_mu_atanf(x);
     case LM_TANF: return libm_mu_tanf(x);
     case LM_ASINF: return libm_mu_asinf(x);
+    case LM_FMODF: return fmodf(x, y);
     default: __builtin_unreachable();
     }
 }
@@ -73,22 +76,15 @@ static int has_v3(void) {
     return __get_cpuid(0x80000001, &a, &b, &c, &d) && (c & extended) == extended;
 }
 
-int ls_libm_cpu_supported(void) {
-    static atomic_int cached;
-    int state = atomic_load_explicit(&cached, memory_order_relaxed);
-    if (!state) {
-        state = has_v3() ? 1 : -1;
-        atomic_store_explicit(&cached, state, memory_order_relaxed);
-    }
-    return state > 0;
-}
-
-int ls_libm_eval_on(int supported, unsigned id, uint64_t fpcr, uint64_t a, uint64_t b, uint64_t out[2]) {
-    if (!supported) return LM_CPU;
+/* Inline into each entry so only that export's inputs, gates and kernel remain. */
+static inline __attribute__((always_inline))
+int eval(unsigned id, const Ctx *c, uint64_t out[2]) {
+    const uint64_t fpcr = c->fpcr;
     const uint64_t fz = UINT64_C(1) << 24;
     if (fpcr & ~fz) return LM_FPCR;
-    const int wide = id == LM_ACOS;
-    const int pair = id == LM_ATAN2F || id == LM_POWF;
+    const int wide = id == LM_ACOS || id == LM_ROUND;
+    const int pair = id == LM_ATAN2F || id == LM_POWF || id == LM_FMODF;
+    const uint64_t a = c->vreg[0][0], b = pair ? c->vreg[1][0] : 0;
     const uint64_t mask = wide ? INT64_MAX : INT32_MAX;
     const uint64_t normal = wide ? UINT64_C(0x0010000000000000) : 0x00800000u;
     const uint64_t inf = wide ? UINT64_C(0x7ff0000000000000) : 0x7f800000u;
@@ -106,7 +102,7 @@ int ls_libm_eval_on(int supported, unsigned id, uint64_t fpcr, uint64_t a, uint6
     if (wide) {
         double arg, value;
         memcpy(&arg, &a, sizeof arg);
-        value = libm_mu_acos(arg);
+        value = id == LM_ACOS ? libm_mu_acos(arg) : round(arg);
         memcpy(&result, &value, sizeof result);
     } else if (id == LM_SINCOSF) {
         float s, c;
@@ -126,6 +122,111 @@ int ls_libm_eval_on(int supported, unsigned id, uint64_t fpcr, uint64_t a, uint6
     return LM_ANSWER;
 }
 
-int ls_libm_eval(unsigned id, uint64_t fpcr, uint64_t a, uint64_t b, uint64_t out[2]) {
-    return ls_libm_eval_on(ls_libm_cpu_supported(), id, fpcr, a, b, out);
+/* Published before the lift's enable byte. Fold CPU support into the byte the C entry already tests. */
+enum { LM_DISABLED, LM_DIRECT, LM_DIAGNOSTICS, LM_DIAGNOSTICS_NO_CPU };
+static atomic_uchar path;
+
+int ls_libm_cpu_supported(void) { return has_v3(); }
+
+void ls_libm_set_path(int diagnostics, int supported) {
+    const unsigned char mode = diagnostics ? (supported ? LM_DIAGNOSTICS : LM_DIAGNOSTICS_NO_CPU)
+                                           : (supported ? LM_DIRECT : LM_DISABLED);
+    atomic_store_explicit(&path, mode, memory_order_relaxed);
 }
+
+/* The host's window and image span stay fixed once the game starts. Only sincosf uses them. */
+static uintptr_t guest_base;
+static uint64_t guest_end, image_base, image_end;
+
+void ls_libm_set_memory(uintptr_t base, uint64_t end, uint64_t first, uint64_t last) {
+    guest_base = base;
+    guest_end = end;
+    image_base = first;
+    image_end = last;
+}
+
+/* The host range check, then the image and overlap gates, before either store. */
+static inline int resolve_pair(const Ctx *c, LibmOutput *out) {
+    const uint64_t a = c->x[0], b = c->x[1];
+    const uint64_t end = guest_end;
+    if (a >= end || 4 > end - a || b >= end || 4 > end - b) return LM_GUEST_RANGE;
+    const uintptr_t base = guest_base;
+    void *const first = (void *)(base + a), *const second = (void *)(base + b);
+    if (!first || !second) return LM_GUEST_RANGE;
+    const uint64_t lo = image_base, hi = image_end;
+    if (lo < hi && ((a < hi && lo < a + 4) || (b < hi && lo < b + 4))) return LM_IMAGE;
+    if (a < b + 4 && b < a + 4) return LM_OVERLAP;
+    out->addresses[0] = a;
+    out->addresses[1] = b;
+    out->words[0] = first;
+    out->words[1] = second;
+    return LM_ANSWER;
+}
+
+static inline __attribute__((always_inline))
+int prepare(unsigned id, const Ctx *c, LibmOutput *out) {
+    const int why = eval(id, c, out->values);
+    if (why != LM_ANSWER || id != LM_SINCOSF) return why;
+    return resolve_pair(c, out);
+}
+
+/* From host/game_host.h. Match the write watch used by the lifted stores. */
+void hos_guest_mark(uint64_t a, unsigned size);
+
+static inline __attribute__((always_inline))
+void store(unsigned id, Ctx *c, const LibmOutput *out) {
+    if (id == LM_SINCOSF) {
+        for (unsigned i = 0; i < 2; ++i) {
+            const uint32_t bits = (uint32_t)out->values[i];
+            memcpy(out->words[i], &bits, sizeof bits);
+            hos_guest_mark(out->addresses[i], sizeof bits);
+        }
+    } else {
+        c->vreg[0][0] = out->values[0];
+        c->vreg[0][1] = 0;
+    }
+}
+
+int ls_libm_prepare(unsigned id, const Ctx *c, LibmOutput *out) {
+    const unsigned char mode = atomic_load_explicit(&path, memory_order_relaxed);
+    if (mode == LM_DISABLED || mode == LM_DIAGNOSTICS_NO_CPU) return LM_CPU;
+    return prepare(id, c, out);
+}
+
+void ls_libm_store(unsigned id, Ctx *c, const LibmOutput *out) {
+    store(id, c, out);
+}
+
+int ls_libm_diagnostics(Ctx *c, uint64_t entry, unsigned id);
+
+#define LIBM_ENTRY(name, id) \
+    int entry_sym_##name(Ctx *c, uint64_t entry) { \
+        if (!c) return 0; \
+        const unsigned char mode = atomic_load_explicit(&path, memory_order_relaxed); \
+        if (mode != LM_DIRECT) { \
+            if (mode == LM_DISABLED) return 0; \
+            return ls_libm_diagnostics(c, entry, id); \
+        } \
+        LibmOutput out; \
+        if (prepare(id, c, &out) != LM_ANSWER) return 0; \
+        store(id, c, &out); \
+        return 1; \
+    }
+
+LIBM_ENTRY(powf, LM_POWF)
+LIBM_ENTRY(expf, LM_EXPF)
+LIBM_ENTRY(exp2f, LM_EXP2F)
+LIBM_ENTRY(sinf, LM_SINF)
+LIBM_ENTRY(cosf, LM_COSF)
+LIBM_ENTRY(sincosf, LM_SINCOSF)
+LIBM_ENTRY(acos, LM_ACOS)
+LIBM_ENTRY(acosf, LM_ACOSF)
+LIBM_ENTRY(atan2f, LM_ATAN2F)
+LIBM_ENTRY(logf, LM_LOGF)
+LIBM_ENTRY(log2f, LM_LOG2F)
+LIBM_ENTRY(log10f, LM_LOG10F)
+LIBM_ENTRY(atanf, LM_ATANF)
+LIBM_ENTRY(tanf, LM_TANF)
+LIBM_ENTRY(asinf, LM_ASINF)
+LIBM_ENTRY(fmodf, LM_FMODF)
+LIBM_ENTRY(round, LM_ROUND)

@@ -32,18 +32,24 @@ static WINDOW_BASE: core::sync::atomic::AtomicUsize = core::sync::atomic::Atomic
 #[cfg(not(feature = "fake"))]
 static WINDOW_END: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
-/// The guest window's host base and end, asked of the host the first time (any thread; a race asks twice and gets
-/// the same values, which never change in a run).
-#[cfg(not(feature = "fake"))]
+/// The guest window's host base and end, fixed for the run. The stand-in has no contiguous guest window.
 #[inline]
-fn window() -> (usize, u64) {
-    use core::sync::atomic::Ordering::{Acquire, Relaxed};
-    // (acquire: the end is stored after the base with release, so an end seen means its base is seen; on x86 a plain load)
-    let end = WINDOW_END.load(Acquire);
-    if end != 0 {
-        return (WINDOW_BASE.load(Relaxed), end);
+#[must_use]
+pub fn window() -> (usize, u64) {
+    #[cfg(not(feature = "fake"))]
+    {
+        use core::sync::atomic::Ordering::{Acquire, Relaxed};
+        // The end is published after the base. A race on the first call asks the host twice for the same values.
+        let end = WINDOW_END.load(Acquire);
+        if end != 0 {
+            return (WINDOW_BASE.load(Relaxed), end);
+        }
+        window_slow()
     }
-    window_slow()
+    #[cfg(feature = "fake")]
+    {
+        (0, 0)
+    }
 }
 
 #[cfg(not(feature = "fake"))]

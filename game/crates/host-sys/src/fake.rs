@@ -238,6 +238,12 @@ pub(crate) fn mark(addr: u64, len: u64) {
     with(|h| h.marks.push((addr, len)));
 }
 
+// The game's C kernels also call the host's write watch directly.
+#[unsafe(no_mangle)]
+extern "C" fn hos_guest_mark(addr: u64, size: core::ffi::c_uint) {
+    mark(addr, u64::from(size));
+}
+
 /// The ranges the code under test marked as written, in order.
 #[must_use]
 pub fn marks() -> Vec<(u64, u64)> {

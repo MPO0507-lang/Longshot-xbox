@@ -3,22 +3,22 @@
 
 use host_sys::ctx::Ctx;
 use native_hook::{
-    Mode, mem,
+    Mode,
     stats::{Lines, Local, Totals},
 };
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering::Relaxed};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, Once, OnceLock};
 
-/// The exports by `call`'s index, in the order of maths.h. Only acos has a binary64 return. sincosf returns through two
-/// pointers.
-pub const EXPORTS: [&str; 15] = [
+/// The exports in the order of maths.h.
+const EXPORTS: [&str; 17] = [
     "powf", "expf", "exp2f", "sinf", "cosf", "sincosf", "acos", "acosf", "atan2f", "logf", "log2f", "log10f", "atanf",
-    "tanf", "asinf",
+    "tanf", "asinf", "fmodf", "round",
 ];
 const SINCOS: usize = 5;
 const ACOS: usize = 6;
-// maths.h's LibmResult values followed by the host hook's outcomes.
+const ROUND: usize = 16;
+// maths.h's LibmResult values, in order.
 const COUNTS: [&str; 15] = [
     "answered",
     "cpu",
@@ -37,12 +37,9 @@ const COUNTS: [&str; 15] = [
     "image",
 ];
 const OFF: usize = 8;
-const GUEST_RANGE: usize = 9;
-const OVERLAP: usize = 10;
 const LIFT_UNAVAILABLE: usize = 11;
 const COMPARED: usize = 12;
 const MISMATCH: usize = 13;
-const IMAGE: usize = 14;
 #[unsafe(export_name = "game_libm_active")]
 static ACTIVE: AtomicU8 = AtomicU8::new(0);
 static REPORTED: [AtomicBool; EXPORTS.len()] = [const { AtomicBool::new(false) }; EXPORTS.len()];
@@ -70,7 +67,21 @@ fn settings() -> (Mode, bool) {
 
 /// Enable the entry hooks before the first guest instruction. Off leaves the lifted enable byte zero.
 pub fn install() {
-    ACTIVE.store(u8::from(settings().0 != Mode::Off), Relaxed);
+    static INSTALLED: Once = Once::new();
+    INSTALLED.call_once(|| {
+        let (mode, count) = settings();
+        if mode == Mode::Off {
+            return;
+        }
+        let (base, end) = host_sys::mem::window();
+        let (first, last) = host_sys::info::image_span();
+        // SAFETY: the host's spans are fixed for the run. Install before any guest instruction.
+        unsafe {
+            ls_libm_set_memory(base, end, first, last);
+            ls_libm_set_path(i32::from(count), ls_libm_cpu_supported());
+        }
+        ACTIVE.store(1, Relaxed);
+    });
 }
 
 // A lifted back edge can poll and resume this guest thread on another host thread.
@@ -97,63 +108,38 @@ impl Drop for Comparison {
 }
 
 unsafe extern "C" {
-    fn ls_libm_eval(id: u32, fpcr: u64, a: u64, b: u64, out: *mut u64) -> i32;
+    fn ls_libm_cpu_supported() -> i32;
+    fn ls_libm_set_path(diagnostics: i32, supported: i32);
+    fn ls_libm_set_memory(base: usize, end: u64, image_base: u64, image_end: u64);
+    fn ls_libm_prepare(id: u32, c: *const Ctx, out: *mut Output) -> i32;
+    fn ls_libm_store(id: u32, c: *mut Ctx, out: *const Output);
 }
 
-enum Output {
-    Float,
-    Double,
-    Pair { addresses: [u64; 2], spans: [mem::Span; 2] },
+#[repr(C)]
+#[derive(Default)]
+struct Output {
+    values: [u64; 2],
+    addresses: [u64; 2],
+    words: [*const u32; 2],
 }
 
 impl Output {
-    unsafe fn resolve(id: usize, c: *mut Ctx) -> Result<Self, usize> {
-        if id != SINCOS {
-            return Ok(if id == ACOS { Self::Double } else { Self::Float });
-        }
-        // SAFETY: the two pointer arguments are live on entry.
-        let [a, b] = unsafe { [(*c).x[0], (*c).x[1]] };
-        let spans = [mem::span(a, 4).ok_or(GUEST_RANGE)?, mem::span(b, 4).ok_or(GUEST_RANGE)?];
-        let (base, end) = host_sys::info::image_span();
-        if base < end && [a, b].iter().any(|&addr| addr < end && base < addr + 4) {
-            return Err(IMAGE);
-        }
-        if mem::overlaps(a, 4, b, 4) {
-            return Err(OVERLAP);
-        }
-        Ok(Self::Pair { addresses: [a, b], spans })
-    }
-
-    unsafe fn store(&self, c: *mut Ctx, values: [u64; 2]) {
-        if let Self::Pair { addresses, spans } = self {
-            for ((a, span), value) in addresses.iter().zip(spans).zip(values) {
-                // SAFETY: resolve checked both four-byte ranges before writing either one.
-                unsafe { span.ptr().cast::<u32>().write_unaligned(value as u32) };
-                mem::mark(*a, 4);
+    unsafe fn read(&self, id: usize, c: *const Ctx) -> [u64; 2] {
+        match id {
+            SINCOS => {
+                // SAFETY: the C candidate checked both ranges. The host window has stayed fixed across the lift.
+                self.words.map(|word| u64::from(unsafe { word.read_unaligned() }))
             }
-        } else {
-            // SAFETY: scalar FP results define V0, with the higher bits zeroed.
-            unsafe { (*c).vreg[0] = [values[0], 0] };
-        }
-    }
-
-    unsafe fn read(&self, c: *mut Ctx) -> [u64; 2] {
-        match self {
-            Self::Pair { spans, .. } => spans.map(|s| u64::from(s.ld32(0))),
-            // SAFETY: S0 or D0 is the ABI return value.
-            Self::Float => [unsafe { (*c).vreg[0][0] } & u64::from(u32::MAX), 0],
-            Self::Double => [unsafe { (*c).vreg[0][0] }, 0],
+            // SAFETY: D0 or S0 is the live ABI return value.
+            ACOS | ROUND => [unsafe { (*c).vreg[0][0] }, 0],
+            _ => [unsafe { (*c).vreg[0][0] } & u64::from(u32::MAX), 0],
         }
     }
 }
 
-/// Handle an SDK entry. Zero continues the lift with untouched state.
-///
-/// # Safety
-///
-/// `c` is the current guest thread's context during the entry hook, with no live borrow across the lifted call.
-/// `entry` is the address the builder resolved for this export.
-pub unsafe fn call(c: *mut Ctx, entry: u64, export: u32) -> i32 {
+// Only the C diagnostic arm calls this with a live guest context and the resolved entry.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ls_libm_diagnostics(c: *mut Ctx, entry: u64, export: u32) -> i32 {
     let id = export as usize;
     if id >= EXPORTS.len() || c.is_null() {
         return 0;
@@ -195,21 +181,14 @@ unsafe fn dispatch(c: *mut Ctx, entry: u64, id: usize, mode: Mode, count: bool) 
     };
     // SAFETY: read only the call arguments and FPCR, no reference lives across run_on.
     let (fpcr, a, b) = unsafe { ((*c).fpcr, (*c).vreg[0][0], (*c).vreg[1][0]) };
-    let mut values = [0; 2];
-    // SAFETY: valid export index, and two local output words. The dispatcher checks the CPU before any v3 code.
-    let why = unsafe { ls_libm_eval(id as u32, fpcr, a, b, values.as_mut_ptr()) };
+    let mut output = Output::default();
+    // SAFETY: valid export index and live guest context. C checks the CPU and resolves any guest outputs.
+    let why = unsafe { ls_libm_prepare(id as u32, c, &raw mut output) };
     if why != 0 {
         record(why as usize, false);
         return 0;
     }
-    // SAFETY: same guest context. Both output ranges are checked before any write.
-    let output = match unsafe { Output::resolve(id, c) } {
-        Ok(o) => o,
-        Err(why) => {
-            record(why, false);
-            return 0;
-        }
-    };
+    let values = output.values;
     if mode == Mode::Check {
         // SAFETY: the entry was resolved by the lift and c is this invocation's guest context.
         let ran = unsafe { host_sys::call::run_on(c, entry) };
@@ -218,7 +197,7 @@ unsafe fn dispatch(c: *mut Ctx, entry: u64, id: usize, mode: Mode, count: bool) 
             return 0;
         }
         // SAFETY: the lifted result is live. Native outputs stayed in local storage.
-        let got = unsafe { output.read(c) };
+        let got = unsafe { output.read(id, c) };
         if got != values {
             // (in the thread's table with this call's comparison, so a flushed total never has more mismatches than
             // comparisons)
@@ -227,14 +206,14 @@ unsafe fn dispatch(c: *mut Ctx, entry: u64, id: usize, mode: Mode, count: bool) 
             }
             if !REPORTED[id].swap(true, Relaxed) {
                 let (input, native, lifted) = match id {
-                    ACOS => (format!("{a:016x}"), format!("{:016x}", values[0]), format!("{:016x}", got[0])),
+                    ACOS | ROUND => (format!("{a:016x}"), format!("{:016x}", values[0]), format!("{:016x}", got[0])),
                     SINCOS => (
                         format!("{:08x}", a as u32),
                         format!("{:08x} {:08x}", values[0], values[1]),
                         format!("{:08x} {:08x}", got[0], got[1]),
                     ),
                     _ => {
-                        let input = if id == 0 || id == 8 {
+                        let input = if matches!(id, 0 | 8 | 15) {
                             format!("{:08x} {:08x}", a as u32, b as u32)
                         } else {
                             format!("{:08x}", a as u32)
@@ -250,7 +229,7 @@ unsafe fn dispatch(c: *mut Ctx, entry: u64, id: usize, mode: Mode, count: bool) 
         }
     } else {
         // SAFETY: the output was resolved for this call.
-        unsafe { output.store(c, values) };
+        unsafe { ls_libm_store(id as u32, c, &raw const output) };
     }
     record(0, mode == Mode::Check);
     1

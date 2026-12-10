@@ -53,6 +53,9 @@ const EXTRA: &[&str] = &[
     "third_party/renhdrum/src",
     "third_party/arm-optimized-routines/math",
     "third_party/musl/src/math",
+    // (libm's C entries take the lift's guest context)
+    "builder/rt/a64.h",
+    "builder/rt/a64_config.h",
     "third_party/fonts",
     "third_party/oxc-runtime",
     "docs/modding/template",
@@ -534,6 +537,8 @@ mod tests {
         write(&d, "gpu/vk/shaders/a_spv.h", "h");
         write(&d, "gpu/vk/shaders/other.c", "not the Rust's");
         write(&d, "gpu/vk/switches.def", "SW(A, keep, bool, \"x\", \"y\")\n");
+        write(&d, "builder/rt/a64.h", "/* guest context */");
+        write(&d, "builder/rt/a64_config.h", "/* runtime config */");
         d
     }
 
@@ -544,6 +549,7 @@ mod tests {
         let names: Vec<&str> = i.files.keys().map(String::as_str).collect();
         assert!(names.contains(&"builder/crates/core/src/lib.rs"), "a build dependency's crate: {names:?}");
         assert!(names.contains(&"gpu/vk/shaders/a_spv.h") && names.contains(&"gpu/vk/shaders/a.vert"), "STAMP's");
+        assert!(names.contains(&"builder/rt/a64.h") && names.contains(&"builder/rt/a64_config.h"), "libm's headers");
         assert!(
             names.contains(&"gpu/vk/switches.def"),
             "the switch table, build-core's build script's (in the key too)"

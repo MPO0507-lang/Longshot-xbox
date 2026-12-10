@@ -196,21 +196,6 @@ pub extern "C" fn game_shutdown() {
     occ_raster::end();
 }
 
-/// The SDK maths export `game_libm_call` answers (its `export_`, the index in game/crates/libm/maths.h): expf, the one
-/// host/sdk_maths.c hooks.
-pub const GAME_LIBM_EXPF: u32 = 1;
-
-/// An SDK maths export on its calling thread (`export_`: a `GAME_LIBM_*`). A nonzero answer returns from the lift.
-///
-/// # Safety
-///
-/// The symbol hook supplies its current guest context and the resolved SDK entry.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn game_libm_call(c: *mut core::ffi::c_void, entry: u64, export: u32) -> i32 {
-    // SAFETY: the SDK hook hands through its guest context for this call.
-    unsafe { longshot_libm::call(c.cast(), entry, export) }
-}
-
 /// Frees memory the game side handed to the host or the renderer (a JSON answer of the control bridge's).
 ///
 /// # Safety
@@ -250,13 +235,6 @@ mod native_engine_tests {
 
 #[cfg(test)]
 mod libm_tests {
-    use super::*;
-
-    #[test]
-    fn the_libm_indices_name_their_exports() {
-        assert_eq!(longshot_libm::EXPORTS[GAME_LIBM_EXPF as usize], "expf");
-    }
-
     /// powf, acos, log2f, log10f and tanf are slower than main's lift since #2235 and left unwired: the host hooks expf
     /// alone, and the game runs its translated code at the others.
     #[test]

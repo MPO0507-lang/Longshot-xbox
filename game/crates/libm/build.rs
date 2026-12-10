@@ -42,7 +42,10 @@ fn main() {
     println!("cargo:rerun-if-changed=maths.h");
     println!("cargo:rerun-if-changed=maths.c");
     println!("cargo:rerun-if-changed=vendor");
-    build("x86-64").flag("-frounding-math").file("maths.c").compile("longshot_libm_dispatch");
+    let rt = "../../../builder/rt";
+    println!("cargo:rerun-if-changed={rt}/a64.h");
+    println!("cargo:rerun-if-changed={rt}/a64_config.h");
+    build("x86-64").include(rt).flag("-frounding-math").file("maths.c").compile("longshot_libm_dispatch");
     let mut arm = build("x86-64-v3");
     arm.flag("-include")
         .flag("vendor/prefix_or.h")

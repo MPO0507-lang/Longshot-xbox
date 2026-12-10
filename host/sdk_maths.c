@@ -1,5 +1,4 @@
-/* The lift resolves each SDK export by name and supplies its guest entry for check mode. */
+/* The lift selects the SDK export here. Its C entry is built by the libm crate. */
 #include "hos.h"
-#include "../game/game.h"
 
-ENTRY_HOOK_SYM_AT(expf, game_libm_active) { return game_libm_call(c, entry, GAME_LIBM_EXPF); }
+ENTRY_HOOK_SYM_AT(expf, game_libm_active);
