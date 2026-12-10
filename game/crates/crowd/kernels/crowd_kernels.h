@@ -1,6 +1,6 @@
 /* Three Havok AI collision avoidance routines answered on the host with the game's exact bits: the interface of their
-   kernels, crowd_capsule.c (the capsule routine) and crowd_kernels.c (the neighbour routine and the choice loop). What
-   each computes: SPEC.md. What each argument and result means, and when a call is declined: INTERFACE.md.
+   kernels, crowd_capsule.c (the capsule routine), crowd_agent.c (the neighbour routine) and crowd_kernels.c (the choice
+   loop). What each computes: SPEC.md. What each argument and result means, and when a call is declined: INTERFACE.md.
 
    A kernel reads guest memory only through the call's resolver, and never writes guest memory: it returns the bytes
    to store, and the caller stores them. A declined call has returned nothing to store; the caller then runs the
@@ -59,7 +59,12 @@ typedef struct CrowdCapsuleCall {
     CrowdRange store;     /* ranges the routine writes: NULL when not all mapped or when any byte lies in the game image */
 } CrowdCapsuleCall;
 
-/* The neighbour routine's arguments (SPEC.md section 2). */
+/* The neighbour routine's arguments (SPEC.md section 2).
+   The caller sets MXCSR's control bits to 0x1f80 for fz=0 or 0x9fc0 for fz=1 (FTZ and DAZ) and restores
+   its saved word after either return, so host arithmetic flushes as the game does for the call. The six
+   exception flags are the caller's: any may be set on entry, and none is a reason to decline. A computed
+   or propagated NaN in a stored lane permits CROWD_OUT with no guest write: the outputs may be completed
+   with plain host arithmetic and tested once. An answered NaN must match every bit. */
 typedef struct CrowdAgentCall {
     uint64_t self;        /* the character (its fields: SPEC.md 2, "Inputs") */
     uint64_t other;       /* the neighbouring character */

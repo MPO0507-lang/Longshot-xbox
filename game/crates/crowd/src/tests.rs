@@ -41,17 +41,10 @@ fn worker_host() {
     host_sys::info::set_exefs_writes(Some(vec![]));
 }
 
-/// The unwired piece's hook (slower than the lift: no site, no callback), run by name here alone.
-const UNWIRED: [(&str, game_sites::SiteFn); 1] = [("crowd.agent", whole::on_agent)];
-
-/// The site's callback run on `c`, as the hook would (an unwired piece's hook as an installed one would run).
+/// The site's callback run on `c`, as the hook would.
 fn run(site: &str, c: &mut Ctx) -> i32 {
-    let f = UNWIRED.iter().find(|(s, _)| *s == site).map(|&(_, f)| f).unwrap_or_else(|| {
-        crate::callbacks().into_iter().find(|(s, _)| *s == site).unwrap_or_else(|| panic!("{site}: no callback")).1
-    });
-    // (the hooks use the context alone: an unwired piece, which has no site, runs at the choice loop's)
-    let id = SiteId::by_name(site).unwrap_or_else(|| SiteId::by_name("crowd.choose").expect("a site of the table"));
-    Handler::Fn(f).run_for_test(id, c)
+    let f = crate::callbacks().into_iter().find(|(s, _)| *s == site).unwrap_or_else(|| panic!("{site}: no callback")).1;
+    Handler::Fn(f).run_for_test(SiteId::by_name(site).expect("a site of the table"), c)
 }
 
 fn f32s(v: &[f32]) -> Vec<u8> {
@@ -168,7 +161,7 @@ fn the_switch_decides_the_callbacks() {
     assert!(crate::callbacks().is_empty(), "HOS_NATIVE_CROWD=0: no hook");
     crate::MODE.store(Mode::On as u8, Relaxed);
     let on: Vec<&str> = crate::callbacks().iter().map(|(s, _)| *s).collect();
-    assert_eq!(on, ["crowd.capsule", "crowd.choose"], "the way out only in check mode");
+    assert_eq!(on, ["crowd.capsule", "crowd.agent", "crowd.choose"], "the way out only in check mode");
     crate::MODE.store(Mode::Check as u8, Relaxed);
     let mut check: Vec<&str> = crate::callbacks().iter().map(|(s, _)| *s).collect();
     // every crowd site of the table has its callback, and every callback names a site of the table
@@ -177,20 +170,6 @@ fn the_switch_decides_the_callbacks() {
     check.sort_unstable();
     assert_eq!(table, check);
     assert_eq!(crate::END_MISSING.load(Relaxed), 0);
-}
-
-#[test]
-fn the_slower_pieces_are_not_installed() {
-    // agent: slower than main's lift, left unwired: no site in the table, no callback in any mode
-    for m in [Mode::Off, Mode::On, Mode::Check] {
-        let _g = test_start(m);
-        let installed = crate::callbacks();
-        for (site, _) in UNWIRED {
-            assert!(SiteId::by_name(site).is_none(), "{site}: no site");
-            assert!(!installed.iter().any(|(s, _)| *s == site), "{m:?} {site}: no callback");
-            assert!(!crate::ENGINE.iter().any(|(s, _)| *s == site), "{site}: not an engine hook");
-        }
-    }
 }
 
 #[test]
@@ -738,24 +717,31 @@ fn under_flush_to_zero_and_any_status_the_hooks_leave_fpsr_as_it_was() {
 
 #[cfg(target_arch = "x86_64")]
 #[test]
-fn the_capsule_runs_at_the_games_float_control_and_the_threads_comes_back() {
+fn the_whole_routines_run_at_the_games_float_control_and_the_threads_comes_back() {
     use native_hook::fp::{DEFAULT, FLUSH, mxcsr, set_mxcsr};
     let _g = test_start(Mode::On);
     let before = mxcsr();
-    // a thread at either word with a flag raised (the game's follows FZ; the other is a thread that does not), each FZ:
-    // the kernel runs at the call's own word (as its reads find it), the thread's flags kept, and the thread's word
-    // comes back
-    for fz in [false, true] {
-        for thread in [DEFAULT | 0x20, FLUSH | 0x20] {
-            // SAFETY: valid words; the test thread's own is put back at the end.
-            unsafe { set_mxcsr(thread) };
-            let mut c = capsule(0.2);
-            c.fpcr = u64::from(fz) << 24;
-            crate::RANGE_MXCSR.set(0);
-            assert_eq!(run("crowd.capsule", &mut c), 1, "fz {fz} thread {thread:#x}: done");
-            let inside = if fz { FLUSH } else { DEFAULT } | 0x20;
-            assert_eq!(crate::RANGE_MXCSR.get() & !0x1F, inside, "fz {fz} thread {thread:#x}: the kernel's word");
-            assert_eq!(mxcsr() & !0x1F, thread, "fz {fz} thread {thread:#x}: the thread's word back");
+    // a thread at either word with a flag raised, or all six (the game's follows FZ; the other is a thread that does
+    // not), each FZ, each whole routine: the kernel runs at the call's own word (as its reads find it), the thread's
+    // flags kept, answers, and the thread's word comes back
+    for (_, site, _, case) in wired().into_iter().filter(|w| w.0 != Piece::Choose) {
+        for fz in [false, true] {
+            for flags in [0x20, 0x3F] {
+                for thread in [DEFAULT | flags, FLUSH | flags] {
+                    // SAFETY: valid words; the test thread's own is put back at the end.
+                    unsafe { set_mxcsr(thread) };
+                    let mut c = case();
+                    c.fpcr = u64::from(fz) << 24;
+                    crate::RANGE_MXCSR.set(0);
+                    let at = format!("{site} fz {fz} thread {thread:#x}");
+                    assert_eq!(run(site, &mut c), 1, "{at}: done");
+                    let inside = if fz { FLUSH } else { DEFAULT } | flags;
+                    assert_eq!(crate::RANGE_MXCSR.get() & !0x1F, inside & !0x1F, "{at}: the kernel's word");
+                    assert_eq!(crate::RANGE_MXCSR.get() & flags, flags, "{at}: the thread's flags kept");
+                    assert_eq!(mxcsr() & !0x1F, thread & !0x1F, "{at}: the thread's word back");
+                    assert_eq!(mxcsr() & flags, flags, "{at}: the thread's flags back");
+                }
+            }
         }
     }
     // SAFETY: the word the test thread started with.
@@ -1046,11 +1032,10 @@ fn a_failed_snapshot_test_leaves_no_worker_running() {
     assert_eq!(live.load(Relaxed), 0, "every worker stopped and joined while the failure unwound");
 }
 
-/// A piece's hook (the unwired ones' as [`run`] runs them): its site, its spans, and a fresh call of it that the kernel
-/// answers.
+/// A piece's hook: its site, its spans, and a fresh call of it that the kernel answers.
 type Wired = (Piece, &'static str, &'static [(u64, u64)], fn() -> Ctx);
 
-/// Each piece's hook, wired or not.
+/// Each piece's hook.
 fn wired() -> [Wired; 3] {
     [
         (Piece::Capsule, "crowd.capsule", &crate::layout::CAPSULE_CODE, || capsule(0.2)),

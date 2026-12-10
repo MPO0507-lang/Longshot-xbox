@@ -64,17 +64,19 @@ A kernel reports no float status. Longshot runs the game with a lift that raises
 flags (Invalid, Divide-by-zero, Overflow, Underflow, Inexact, Input-denormal), so the host raises none either: a
 kernel is told every flag is set already, and its answer leaves the guest's status as it was.
 
-The capsule may work from its results as described in section 1. For the other routines, the flags still decide
-declines. The rules of 0.4 and 3.5 are about values, and the x86 status flags are one way to find
-the calls they decline. With MXCSR `0x1f80` (round to nearest, nothing flushed, every exception masked), as for the
-neighbour routine: Denormal (DE) rises when an operation takes a subnormal operand, Underflow (UE) when a result is tiny
-and inexact. Divisions by zero and `inf * 0` happen on purpose in ordinary calls (masked lanes): they are done like
+The capsule may work from its results as described in section 1, and the neighbour from its results as described
+in 0.4 ("The neighbour's float environment"). The rules of 0.4 and 3.5 are about values. The x86 status flags are one
+way to find the calls they decline, but only for a kernel that clears them itself first: the neighbour kernel is
+entered with any of the six x86 exception flags already set (INTERFACE.md), so a flag it finds set says nothing about
+its own operations. With nothing flushed (MXCSR `0x1f80`) Denormal (DE) rises when an operation takes a subnormal
+operand, Underflow (UE) when a result is tiny and inexact. Divisions by zero and `inf * 0` happen on purpose in ordinary calls (masked lanes): they are done like
 every other operation, and their results matter only where the rules below look at them.
 
 ### 0.4 What a kernel must decline (return "not done", nothing to store; the lifted routine then runs)
 
 The capsule's float rules are in section 1. Its memory, store and zero-length rules below still apply.
-- **Neighbour kernel ("no tiny value" rule):** any product or quotient (any lane, thrown-away lanes too)
+- **Neighbour kernel ("no tiny value" rule; a decline that is always allowed, and required only of a kernel that does
+  not follow "The neighbour's float environment" below):** any product or quotient (any lane, thrown-away lanes too)
   whose magnitude is nonzero and below `2^-100` (bits of `|r|` below `0x0d800000`): decline (`value`). Under flush to
   zero (FPCR.FZ = 1, the `fz` argument) also decline when any float the routine reads (listed per routine) is nonzero
   and below `2^-100`. Then every sum is zero or `>= 2^-123`, nothing is subnormal anywhere, and FZ, tininess and
@@ -107,6 +109,26 @@ bitwise steps of these routines (sign flips, absolute values, selects and AND op
 ones or all zeros) never make a subnormal from a normal value. So flush to zero, of operands or of results, never
 changes a bit of a done neighbour call: it computes the same way at FZ = 0 and FZ = 1, and FZ only widens the "tiny
 read" decline.
+
+**The neighbour's float environment (2026-12-09).** The caller enters the neighbour kernel with the host's float
+control set as the game's is for the call: nothing flushed when `fz` is 0, and when `fz` is 1 results flushed to zero
+and subnormal operands read as zero (INTERFACE.md). So a kernel may do every operation of section 2 as one plain host
+operation, in the grouping and order written, with no test per operation, and the flushing is done by the hardware:
+- `fz = 0`: IEEE arithmetic; subnormal operands and results are kept.
+- `fz = 1`: arithmetic and comparisons take a subnormal operand as a zero of its sign, and a nonzero result that is
+  tiny before rounding becomes a zero of its sign. Loads, stores, bit tests (`exp0`, `zs`), sign flips, absolute values
+  and selections keep the bits they are given.
+- The one place the host and the game differ under `fz = 1`: a product or quotient whose exact value is below the
+  smallest normal magnitude (`2^-126`) but rounds up to it. The game gives zero, the host the smallest normal. Guard
+  such a result, or decline the call (`value`), wherever it can reach a stored bit, the return value or a branch.
+- **NaNs.** A call that would store a NaN in any lane of the three outputs (computed, or an input NaN carried into a
+  result) may be declined (`out`), nothing written: the kernel may stage its outputs and test them once at the end.
+  A NaN in a lane that is thrown away happens in ordinary calls and is no reason to decline. The NaN rules above
+  (Arm's maximum, `order`, the signalling compares giving false) stay as written for a kernel that answers; an
+  answered NaN must have the game's sign, quiet bit and payload.
+- The "no tiny value" rule and the subnormal half of `order` and of the `out` rule stay allowed as declines. A kernel
+  that follows the rules of this paragraph need not make them: every call it answers is compared bit for bit, and a
+  call it declines although its geometry is plain and its results hold no NaN counts against it (HARNESS.md).
 
 The gate before a kernel is called is the caller's: FPCR at its default, or FZ alone. FPSR is not looked at.
 

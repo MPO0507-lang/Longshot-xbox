@@ -1,11 +1,12 @@
 //! The two whole functions, hooked at their entry (`entry` sites that can return): the capsule obstacle's time to
-//! impact (`f_820e2520`, wired: `crowd.capsule`) and the neighbour's time to collision and penalty (`f_820e1d60`,
-//! unwired: run by the crate's tests alone).
+//! impact (`f_820e2520`, `crowd.capsule`) and the neighbour's time to collision and penalty (`f_820e1d60`,
+//! `crowd.agent`).
 //!
 //! The capsule's kernel (`kernels/crowd_capsule.c`) is entered at the game's own float control for the call's FPCR.FZ
 //! ([`native_hook::fp::at_game_fz`]: MXCSR `0x1F80`, or `0x9FC0` with FTZ and DAZ under FZ), the caller's word back
-//! after; on the game's threads MXCSR already follows FZ, so it is not written. The neighbour's sets its own word and
-//! puts the caller's back (`kernels/crowd_kernels.c`).
+//! after; on the game's threads MXCSR already follows FZ, so it is not written. The neighbour's (`kernels/crowd_agent.c`)
+//! is entered the same way, with the thread's six exception flags as they are (any may be set; none is a reason for it
+//! to decline).
 //!
 //! The hook binds the routine's arguments (layout.rs: the argument registers, the stack pointer) to the kernel's call
 //! by meaning. The kernel reads on the pages the routine reads on that call (through [`crate::range`]), accepts every
@@ -91,8 +92,11 @@ pub(crate) fn agent_kernel(x: &[u64; 32], fz: c_int, o: *mut Out, why: &mut c_in
         range: crate::range,
         store: crate::store,
     };
-    // SAFETY: as capsule_kernel's.
-    unsafe { ffi::crowd_agent(&raw const call, o, why) }
+    // (entered as the capsule's, at the game's float control for the call's FZ, the word its proof had)
+    native_hook::fp::at_game_fz(fz != 0, || {
+        // SAFETY: as capsule_kernel's.
+        unsafe { ffi::crowd_agent(&raw const call, o, why) }
+    })
 }
 
 /// The two kernels the hooks run.
@@ -103,7 +107,7 @@ pub(crate) struct Kernels {
 }
 
 impl Kernels {
-    /// The kernels of `kernels/crowd_kernels.c`.
+    /// The kernels of `kernels/crowd_capsule.c` and `kernels/crowd_agent.c`.
     pub const REAL: Self = Self { capsule: capsule_kernel, agent: agent_kernel };
 }
 

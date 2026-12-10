@@ -1,24 +1,22 @@
-# Native crowd: three collision avoidance routines, two wired
+# Native crowd: three collision avoidance routines
 
 The game's Havok AI collision avoidance (the townspeople steering round obstacles and each other) has three of its
-routines on host kernels: two whole functions and one loop inside a larger routine. The capsule routine and the loop
-run on their kernels behind `HOS_NATIVE_CROWD`; the neighbour routine measured slower than `main`'s lift and is left
-unwired (the table below): its kernel and hook stay in the crate, run by its tests, and the game runs it translated.
-The kernels were written from a behavioural spec, and each hook hands back only what is read after it. This page says
+routines on host kernels: two whole functions and one loop inside a larger routine, all three behind
+`HOS_NATIVE_CROWD`. The kernels were written from a behavioural spec, and each hook hands back only what is read after it. This page says
 how the kernels were made, how they are hooked, what was proven, and how to test a change. The kernels are
-`game/crates/crowd/kernels/crowd_capsule.c` (the capsule routine) and `crowd_kernels.c` (the other two), C compiled into the game's Rust by the crate's `build.rs`; the hooks are
+`game/crates/crowd/kernels/crowd_capsule.c` (the capsule routine), `crowd_agent.c` (the neighbour routine) and
+`crowd_kernels.c` (the choice loop), C compiled into the game's Rust by the crate's `build.rs`; the hooks are
 the Rust of `game/crates/crowd/src/` (`lib.rs`'s top comment is the short version).
 
 ## The pieces
 
 | Piece | Game routine | Site | What the hook hands back |
 |---|---|---|---|
-| Capsule obstacles' time to impact | f_820e2520, whole | `crowd.capsule` (entry, can return): faster (113.03 against 153.01 ns a call through the production hook against `main` @ `0ffba5481`'s lift) | the score table and the accumulator it writes, x0 |
-| A neighbour's time to collision and penalty | f_820e1d60, whole | none: slower (379.05 against 219.56 ns a call, the kernel alone against `main` @ `fe0f4577d`'s lift, offline bench), left unwired | (the unwired hook) the penalty table, the score table and the accumulator it writes, x0 |
+| Capsule obstacles' time to impact | f_820e2520, whole | `crowd.capsule` (entry, can return): faster (107.14 against 152.79 ns a call through the production hook against `main` @ `0ffba5481`'s lift) | the score table and the accumulator it writes, x0 |
+| A neighbour's time to collision and penalty | f_820e1d60, whole | `crowd.agent` (entry, can return): faster (203.57 against 239.45 ns a call through the production hook against `main` @ `0ffba5481`'s lift) | the penalty table, the score table and the accumulator it writes, x0 |
 | The best candidate's choice | the scoring loop of f_820e3140 | `crowd.choose` (a jump to the loop's way out) | the best score of each lane and its group's index (v21, v28) |
 
-All three are routines of the collision avoidance's worker thread. What stays translated: the neighbour routine
-(unwired), the rest of f_820e3140 around its loop (the call before it, the pick of the best lane after it), the loop
+All three are routines of the collision avoidance's worker thread. What stays translated: the rest of f_820e3140 around its loop (the call before it, the pick of the best lane after it), the loop
 while the Havok monitor records (its calls and stores), and any call a kernel declines.
 
 ## What a hook hands back
@@ -26,8 +24,7 @@ while the Havok monitor records (its calls and stores), and any call a kernel de
 The rule, from the review of #2036: memory, the return value and the callee-saved registers are what a caller can see.
 A hook writes those and what the rest of its own routine reads, and no other register and no flags.
 
-- **The two whole functions** (the neighbour's unwired: what its hook does when a test runs it) store what the routine stores, in
-  its order (the accumulator, the penalty table, the score table), and set x0. Everything else the routine leaves (its
+- **The two whole functions** store what the routine stores, in its order (the accumulator, the penalty table, the score table), and set x0. Everything else the routine leaves (its
   scratch registers, the flags) is dead at its return: the capsule routine's one caller (f_820e2350) masks w0 and
   returns to f_820def60, which writes them before it reads them; the neighbour routine's one caller (f_820def60) does
   the same right after the call. The kernel computes none of it. A region the kernel would write must be accepted by the
@@ -64,11 +61,9 @@ would not, so none can commit memory or fault where the routine would not. Write
 [hooks.md](../hooks.md) defines the forms. The three `crowd.*` rows of `game/sites/sites.toml` say what each is and where
 it is in the supported build.
 
-- `crowd.capsule` is an `entry` site that can return. Its signature is its frame's size (the kernel's reads may not
-  meet the frame) and its first read of the candidate block, the frame's set-up between masked.
-- `crowd.agent` was an `entry` site that can return (its signature the neighbour's weight read and tested, with one
-  guard word for its own frame). Its row was taken out when the kernel measured slower than `main`'s lift (the table
-  above), so the lift places nothing at the routine; the crate's tests run the hook under that name without a site.
+- `crowd.capsule` and `crowd.agent` are `entry` sites that can return. The capsule's signature is its frame's size
+  (the kernel's reads may not meet the frame) and its first read of the candidate block, the frame's set-up between
+  masked; the neighbour's is its read and test of the neighbour's weight, with one guard word for its own frame.
 - `crowd.choose` is a `jump` at the branch from the loop's set-up to its head (the loop's first entry: no group done),
   to the loop's way out. Its signature is the loop head's first reads (two frame words and the times table; the word
   between, masked, uses the count of groups done, which is zero at this first entry: the loop's bound is not data, it
@@ -85,11 +80,13 @@ it is in the supported build.
 ## The float status
 
 As the cloth's: the kernels run with flush to zero as the guest thread has it (FPCR.FZ), behind the float-mode gate
-(FPCR at its default but FZ). The capsule's kernel is entered at the game's own float control for the call's FZ
+(FPCR at its default but FZ). The capsule's and the neighbour's kernels are entered at the game's own float control
+for the call's FZ
 (`native_hook::fp::at_game_fz`: MXCSR `0x1F80`, or `0x9FC0` with FTZ and DAZ under FZ, the caller's word back after),
-so its host arithmetic flushes as the Arm's FZ does (INTERFACE.md, "Capsule entry"); since `main`'s #2235 a game
-thread's MXCSR already follows FZ, so on the game's threads it costs a read of MXCSR and no write. The other two
-kernels set their own word and put the caller's back. The lift computes the game's floats with none of FPSR's cumulative flags raised
+so their host arithmetic flushes as the Arm's FZ does (INTERFACE.md, "Capsule entry" and "Neighbour entry"); since
+`main`'s #2235 a game thread's MXCSR already follows FZ, so on the game's threads it costs a read of MXCSR and no write.
+The thread's six exception flags stay as they are: the neighbour's kernel is entered with any of them set and none is
+a reason for it to decline. The choice loop's kernel sets its own word and puts the caller's back. The lift computes the game's floats with none of FPSR's cumulative flags raised
 (`builder/crates/sem/src/fp.rs`), so the kernels' interface tells them every flag is set already: they report none,
 and FPSR is left as it was. Check mode compares FPSR against the lifted code's (both unchanged).
 
@@ -125,8 +122,27 @@ alone, given only `SPEC.md`, `INTERFACE.md`, the header and the check's output: 
 `2026-12-08_210624_codex_speed-impl-capsule`, session `01a258c4-38e4-7972-af54-e97e2337e3bf`, about 37 minutes. Its
 commands read those three files and its own candidate and nothing else (no game code, no dump, no earlier kernel, no
 harness source). It passed the check (four seeds of 20,000 cases, flush-to-zero off and on, both builds, data at
-64 GB and below 2^39: 0 mismatches) at 75.69 against 154.66 ns a call for `main`'s lift, the kernel alone. The file
-is as the run wrote it; the neighbour's and the choice loop's kernels stay in `crowd_kernels.c`, unchanged.
+64 GB and below 2^39: 0 mismatches) at 75.69 against 154.66 ns a call for `main`'s lift, the kernel alone.
+
+**The capsule's kernel, made faster** (`crowd_capsule.c`, 2026-12-09). A Codex run with gpt-6.2-sol (`sol-capsule`,
+session `01a25db1-cc55-7aa2-a7ea-78d99f120251`, about 17 minutes) took that kernel (with two small changes to its
+score loop's set-up: when it decodes the candidates first, and its unroll hint) and made it faster, given `SPEC.md`,
+`INTERFACE.md`, the header, the check's description and the check's output, and told not to open the check's sources
+or what it builds; it kept the kernel exact against the same check (0 mismatches, no plain declines, four seeds of
+20,000 cases, both builds) at 68.67 to 70.88 against about 154.5 ns a call for `main`'s lift, the kernel alone, from
+73.15 at its start (its own runs). The file is as the run wrote it.
+
+**The neighbour's kernel, rewritten for speed** (`crowd_agent.c`, 2026-12-09). After `main`'s #2235 the neighbour's
+lift was faster than its kernel, so the kit was revised for the neighbour (2026-12-09, a Fable agent): the kernel
+entered at the game's own float control for the call's FZ with the thread's exception flags as they are, any of them
+set (INTERFACE.md, "Neighbour entry"; SPEC.md 0.4, "The neighbour's float environment"), and a call whose result holds
+a NaN allowed to be declined ("Neighbour NaNs"). A fresh run then wrote the neighbour's kernel from that revision alone,
+given only `SPEC.md`, `INTERFACE.md`, the header and the check's output: Codex with gpt-6.2-astra, run
+`2026-12-09_053228_codex_speed-impl-neighbour`, session `01a25a93-8e11-7561-a114-410a7cf013f8`, about 57 minutes.
+`BRIEF-neighbour.md` is its prompt. It passed the check (four seeds of 20,000 cases, both builds, every exception-flag
+mask at entry: 0 mismatches, no plain declines) at 143.43 against 218.12 ns a call for `main`'s lift, the kernel alone.
+The file is as the run wrote it. The choice loop's kernel stays in `crowd_kernels.c`, unchanged (its object code the
+same as before the other two left the file).
 
 ## What was proven
 
@@ -148,7 +164,8 @@ is as the run wrote it; the neighbour's and the choice loop's kernels stay in `c
    object of the unit against the kernel, 2,000 kit cases, 51 interleaved rounds, medians) found the capsule slower
    (191.65 against 155.54 ns a call, the kernel alone against `main` @ `fe0f4577d`'s lift, offline bench), left unwired,
    and the agent slower (379.05 against 219.56 ns a call, the kernel alone against `main` @ `fe0f4577d`'s lift, offline
-   bench), left unwired; the choice loop stays wired. The capsule is wired again on its new kernel (5).
+   bench), left unwired; the choice loop stays wired. The capsule is wired again on its new kernel (5), the neighbour on
+   its new one (6).
 5. **The capsule's new kernel** (2026-12-08): the kit's check, 0 mismatches over four seeds of 20,000 cases, both
    builds, flush-to-zero off and on, data at 64 GB and just below 2^39, with the revised kit's extra cases (NaN payloads
    in the incoming accumulator, an output in the game's image). Its hook, the crate's own callback on the stand-in
@@ -161,6 +178,18 @@ is as the run wrote it; the neighbour's and the choice loop's kernels stay in `c
    thread's, one pinned core, interleaved arms, five trials of 28 rounds, medians): faster (113.03 against 153.01 ns a
    call); the site's flag alone (the branch, site off) 159.35. The hook counts a plain call in one publication of its two
    or three counts (`stats::plain`): the earlier per-call publication of every count cell cost about 60 ns a call.
+6. **The capsule's faster kernel and the neighbour's new one** (2026-12-09), each file as the crate compiles it: the
+   kit's check, 0 mismatches over four seeds of 20,000 cases a routine, both builds, flush-to-zero off and on, data at
+   64 GB and just below 2^39, no plain declines (capsule: answered 16,024, 16,191, 15,989 and 16,065; neighbour, entered
+   with every exception-flag mask: 16,283, 16,142, 16,139 and 16,266); the choice loop's file, unchanged, the same
+   (14,540, 14,618, 14,539 and 14,542 answered). Speed through the production hook as in 5 (the branch's lift with the
+   site and the release callback against `main` @ `0ffba5481`'s own object of the routine, 320 ordinary inputs on which
+   main, the site off and the hook agree on every observable byte and the hook answers each, the thread's MXCSR as a
+   game thread's, one pinned core, interleaved arms, five trials of 28 rounds, medians; a busy PC, 13 to 27 % load):
+   the capsule faster (107.14 against 152.79 ns a call; site off 158.92), the neighbour faster (203.57 against 239.45;
+   site off 243.28), so the neighbour's `crowd.agent` row and callback come back. The kernels alone (the kit's bench:
+   main's object against the kernel, 2,000 cases, 51 interleaved rounds, medians): capsule 69.17 against 154.49,
+   neighbour 143.64 against 219.63.
 
 The offline check (1 and 2) is not in this repository: it needs a dump of the game.
 

@@ -104,9 +104,10 @@ INLINE Batch pick(IBatch m, Batch a, Batch b)
 
 INLINE Batch earlier(IBatch active, Batch t, Batch old, int fz)
 {
-    /* Inactive lanes compare unordered. Under DAZ use a bitwise select
-       so a subnormal old score survives. Otherwise MIN selects its
-       second operand on unordered or equal, including opposite zeros. */
+    /* Inactive lanes compare unordered. Under DAZ the bitwise select
+       preserves the old bits, including subnormals. Otherwise MIN forwards
+       its second operand unchanged on unordered or equal, including a
+       signaling NaN or the opposite signed zero. */
     Batch live = (Batch)((IBatch)t | ~active);
     if (fz) return pick(live < old, t, old);
 #ifdef __AVX2__
@@ -229,6 +230,36 @@ INLINE void unpack_bytes(const uint8_t *p, Batch *u, Batch *w)
 #endif
 }
 
+INLINE Batch round_parameter(const Geometry *g, Batch one, Batch u, Batch w,
+                             int guard, int fz, IBatch *flags)
+{
+    Batch su = wide(g->su), sw = wide(g->sw);
+    Batch cross = checked(su*w, guard, flags) - checked(sw*u, guard, flags);
+    Batch cross2 = checked(wide(g->eu)*w, guard, flags) - checked(wide(g->ew)*u, guard, flags);
+    IBatch parallel = fz ? cross == 0 : ((IBatch)cross & 0x7f800000) == 0;
+    Batch inv = checked(one/cross, guard, flags);
+    Batch pb = {0};
+    if (any(parallel)) {
+        inv = (Batch)((IBatch)inv & ~parallel);
+        Batch along = checked(sw*w, guard, flags) + checked(su*u, guard, flags);
+        pb = (Batch)((IBatch)one & (cross == 0) & (along < 0));
+    }
+    Batch s = checked(cross2*inv, guard, flags);
+    /* MIN selects one on equality or unordered. A NaN in pb
+       implies one (and thus cl) is NaN. MAX selects cl then.
+       Opposite zero signs in the projection can only change
+       zero signs in qu/qw and b. The test b < 0 excludes
+       those signed-zero b values, and c uses squares. */
+#ifdef __AVX2__
+    Batch cl = _mm256_min_ps(s, one);
+    Batch largest = _mm256_max_ps(pb, cl);
+#else
+    Batch cl = _mm_min_ps(s, one);
+    Batch largest = _mm_max_ps(pb, cl);
+#endif
+    return largest;
+}
+
 /* Compile each ordinary contact path as its own loop. guard enables the
    full set of boundary tests for FZ inputs outside the exponent bounds. */
 INLINE int scores(const Geometry *g, enum Contact mode, int guard, int fz,
@@ -236,7 +267,7 @@ INLINE int scores(const Geometry *g, enum Contact mode, int guard, int fz,
 {
     const int lanes = sizeof(Batch) / sizeof(float);
     Batch step = wide(g->step), offset = wide(g->offset), one = wide(g->ones);
-    IBatch flags = {0}, nan = {0};
+    IBatch flags = {0};
     Batch u = wide(g->first_u), w = wide(g->first_w);
 #ifdef __AVX2__
     __m128i first_bytes = _mm_loadl_epi64((const __m128i *)bytes);
@@ -245,28 +276,40 @@ INLINE int scores(const Geometry *g, enum Contact mode, int guard, int fz,
     w = _mm256_permute2f128_ps(w, second, 0x30);
 #endif
     enum { batches = 128 / (sizeof(Batch) / sizeof(float)) };
-    /* Decode ahead on the ordinary round path so its quadratic can use
-       the vector registers otherwise occupied by the byte decoder. */
+    /* Stage the decoded velocities before scoring. The ordinary round path
+       also stages the clamped projection and squared speed, leaving the
+       quadratic loop fewer live vectors and no projection division. */
     Batch decoded_u[batches], decoded_w[batches];
-    int decode_first = mode == ROUND && !guard;
+    Batch decoded_speed[batches], decoded_projection[batches];
+    int decode_first = !guard;
     if (decode_first) {
         decoded_u[0] = u;
         decoded_w[0] = w;
+        if (mode == ROUND) {
+            decoded_speed[0] = (w*w) + (u*u);
+            decoded_projection[0] = round_parameter(g, one, u, w, 0, fz, &flags);
+        }
         for (int k = 1; k < batches; ++k) {
             Batch qu, qw;
             unpack_bytes(bytes + 2*k*lanes-8, &qu, &qw);
-            decoded_u[k] = offset + step*qu;
-            decoded_w[k] = offset + step*qw;
+            qu = offset + step*qu;
+            qw = offset + step*qw;
+            decoded_u[k] = qu;
+            decoded_w[k] = qw;
+            if (mode == ROUND) {
+                decoded_speed[k] = (qw*qw) + (qu*qu);
+                decoded_projection[k] = round_parameter(g, one, qu, qw, 0, fz, &flags);
+            }
         }
     }
-#pragma GCC unroll 16
+#pragma GCC unroll 2
     for (int i = 0; ; i += lanes) {
         if (decode_first) {
             u = decoded_u[i/lanes];
             w = decoded_w[i/lanes];
         }
         Batch old, result;
-        memcpy(&old, table+4*i, sizeof old);
+        if (mode != ROUND) memcpy(&old, table+4*i, sizeof old);
         if (mode == FAR_END || mode == NEAR_END) {
             /* A finite side implies finite segment projections, hence finite
                axis components 0..2. Their dot with zero is signed zero.
@@ -286,61 +329,45 @@ INLINE int scores(const Geometry *g, enum Contact mode, int guard, int fz,
                 Batch t = DIV(-b - square_root(d), a);
                 result = earlier((b < 0) & real, t, old, fz);
             }
-        } else {
+        } else if (mode == SIDE || mode == THIN) {
             Batch su = wide(g->su), sw = wide(g->sw);
             Batch cross = MUL(su, w) - MUL(sw, u);
             if (mode == SIDE) {
                 result = pick(cross <= 0, step, old);
             } else {
                 Batch cross2 = MUL(wide(g->eu), w) - MUL(wide(g->ew), u);
-                if (mode == THIN) {
-                    /* With DAZ a zero denominator gives infinity or NaN. Neither
-                       can produce s in the open interval (0,one). */
-                    Batch inv = fz ? DIV(one, cross) : inverse(cross, one, guard, &flags);
-                    Batch s = MUL(cross2, inv);
-                    Batch t = MUL(wide(g->reach), inv);
-                    result = earlier((s < one) & (s > 0) & (t > 0), t, old, fz);
-                } else {
-                    IBatch parallel = fz ? cross == 0 : ((IBatch)cross & 0x7f800000) == 0;
-                    Batch inv = DIV(one, cross);
-                    Batch pb = {0};
-                    if (any(parallel)) {
-                        inv = (Batch)((IBatch)inv & ~parallel);
-                        Batch along = MUL(sw, w) + MUL(su, u);
-                        pb = (Batch)((IBatch)one & (cross == 0) & (along < 0));
-                    }
-                    Batch s = MUL(cross2, inv);
-                    /* MIN selects one on equality or unordered. A NaN in pb
-                       implies one (and thus cl) is NaN. MAX selects cl then.
-                       Opposite zero signs in the projection can only change
-                       zero signs in qu/qw and b. The test b < 0 excludes
-                       those signed-zero b values, and c uses squares. */
-#ifdef __AVX2__
-                    Batch cl = _mm256_min_ps(s, one);
-                    Batch largest = _mm256_max_ps(pb, cl);
-#else
-                    Batch cl = _mm_min_ps(s, one);
-                    Batch largest = _mm_max_ps(pb, cl);
-#endif
-                    Batch qu = wide(g->ru) - MUL(su, largest);
-                    Batch qw = wide(g->rw) - MUL(sw, largest);
-                    Batch speed = (w*w) + (u*u);
-                    Batch b = MUL(u, qu) + MUL(w, qw);
-                    Batch c = (qw*qw) + ((qu*qu) - wide(g->radius2));
-                    Batch d = (b*b) - checked(speed*c, fz, &flags);
-                    IBatch real = d > 0;
-                    Batch root = -b - square_root(d);
-                    /* In the bounded FZ loop a zero speed requires two zero
-                       coordinates. Its b < 0 test is then false. */
-                    Batch iv = (fz && !guard) ? one/speed : inverse(speed, one, guard, &flags);
-                    Batch t = MUL(wide(g->time_factor), MUL(iv, root));
-                    result = earlier((b < 0) & real, t, old, fz);
-                }
+                /* With DAZ a zero denominator gives infinity or NaN. Neither
+                   can produce s in the open interval (0,one). */
+                Batch inv = fz ? DIV(one, cross) : inverse(cross, one, guard, &flags);
+                Batch s = MUL(cross2, inv);
+                Batch t = MUL(wide(g->reach), inv);
+                result = earlier((s < one) & (s > 0) & (t > 0), t, old, fz);
             }
+        } else {
+            Batch largest = decode_first ? decoded_projection[i/lanes] :
+                round_parameter(g, one, u, w, guard, fz, &flags);
+            Batch qu = wide(g->ru) - MUL(wide(g->su), largest);
+            Batch qw = wide(g->rw) - MUL(wide(g->sw), largest);
+            Batch speed = decode_first ? decoded_speed[i/lanes] : (w*w) + (u*u);
+            Batch b = MUL(u, qu) + MUL(w, qw);
+            Batch c = (qw*qw) + ((qu*qu) - wide(g->radius2));
+            Batch d = (b*b) - checked(speed*c, fz, &flags);
+            IBatch real = d > 0;
+            Batch root = -b - square_root(d);
+            /* In the bounded FZ loop a zero speed requires two zero
+               coordinates. Its b < 0 test is then false. */
+            Batch iv = checked(one/speed, guard, &flags);
+            /* Squared speed is nonnegative. Apply the exp0 rule with a
+               single integer comparison. A NaN speed already masks t. */
+            if (!fz || guard)
+                iv = (Batch)((IBatch)iv & ((IBatch)speed > 0x007fffff));
+            Batch t = MUL(wide(g->time_factor), MUL(iv, root));
+            memcpy(&old, table+4*i, sizeof old);
+            result = earlier((b < 0) & real, t, old, fz);
         }
+        /* A table NaN can only be copied from old or step. An unordered
+           candidate score never replaces old. */
         memcpy(out + 4*i, &result, sizeof result);
-        Batch possible_nan = (mode == SIDE || mode == NEAR_END) ? result : old;
-        nan |= possible_nan != possible_nan;
         if (i == 128-lanes) break;
         if (!decode_first) {
             unpack_bytes(bytes + 2*(i+lanes)-8, &u, &w);
@@ -352,7 +379,7 @@ INLINE int scores(const Geometry *g, enum Contact mode, int guard, int fz,
     typedef uint64_t RawGroup __attribute__((aligned(1), may_alias));
     (void)*(const volatile RawGroup *)(bytes+248);
     if (fz && any(flags)) return CROWD_VALUE;
-    return any(nan) ? CROWD_OUT : CROWD_DONE;
+    return CROWD_DONE;
 }
 
 /* Keep the uncommon per-operation checks out of the ordinary loops. */

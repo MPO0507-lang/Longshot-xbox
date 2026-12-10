@@ -1,7 +1,8 @@
 /* The guest layouts the crowd kernels read, by name: the offsets SPEC.md gives for each routine's data. (The hooks'
    own bindings, the routines' registers and frame words, are game/crates/crowd/src/layout.rs's.) Included by
-   crowd_kernels.c; the names replaced its literals one for one, the object code unchanged. (crowd_capsule.c, the capsule
-   routine's kernel, is kept as its writer proved it, with its own literals: the frame below and the block's offsets.) */
+   crowd_kernels.c; the names replaced its literals one for one, the object code unchanged. (crowd_capsule.c and
+   crowd_agent.c, the capsule's and the neighbour's kernels, are kept as their writers proved them, with their own
+   literals: the frames below, the block's and the character's offsets, the constant table's rows.) */
 #ifndef CROWD_LAYOUT_H
 #define CROWD_LAYOUT_H
 

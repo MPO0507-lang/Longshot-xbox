@@ -1,8 +1,8 @@
 # Crowd kernels: the C interface
 
-The shared header, `crowd_kernels.h`, declares three functions. The capsule's kernel was rewritten for speed from this
-revision of the kit (its candidate one file supplying `crowd_capsule` alone): in this repository `crowd_capsule.c`; the
-other two are `crowd_kernels.c`.
+The shared header, `crowd_kernels.h`, declares three functions. The capsule's and the neighbour's kernels were
+rewritten for speed from revisions of this kit (each candidate one file supplying its one function): in this repository
+`crowd_capsule.c` and `crowd_agent.c`; the choice loop's is `crowd_kernels.c`.
 
 ```c
 int crowd_capsule(const CrowdCapsuleCall *call, CrowdOut *o, int *why);     /* SPEC.md section 1 */
@@ -38,7 +38,17 @@ and the standard C headers and intrinsics headers.
 - **Capsule NaNs.** A computed or propagated NaN in a lane the routine stores permits a whole-call decline
   (`CROWD_OUT`). Stage the outputs, test them once if desired, and leave all guest bytes untouched on decline.
   The caller runs the translated routine. Every answered NaN must have the game's exact sign, quiet bit and payload.
-- **Neighbour and choice entry.** These kernels are entered with the x86 MXCSR at round to nearest, flush-to-zero and
+- **Neighbour entry (2026-12-09).** The caller sets MXCSR's control bits to `0x1f80` when `call->fz == 0` or `0x9fc0`
+  when it is 1 (FTZ and DAZ together; round to nearest even, every exception masked), and puts its own word back after
+  either return. So host SSE and AVX arithmetic already flushes as the game does for the call, and the kernel need not
+  set MXCSR or emulate flushing per operation (SPEC.md 0.4, "The neighbour's float environment", has the one boundary
+  that still needs care). **The six exception flags are as the caller's thread had them: any of them may be set on
+  entry**, and in the game most calls arrive with some set. A kernel must not decline because of a flag it did not
+  raise itself: one that reads the flags has to clear them first and put the entry word back before returning.
+- **Neighbour NaNs.** A NaN, computed or carried from an input, in a lane the call stores permits a whole-call decline
+  (`CROWD_OUT`): stage the outputs, test them once at the end if desired, write nothing on decline. The caller then
+  runs the translated routine. Every answered NaN must have the game's exact sign, quiet bit and payload.
+- **Choice entry.** This kernel is entered with the x86 MXCSR at round to nearest, flush-to-zero and
   denormals-are-zero off, all exceptions masked (status flags: anything). If it changes MXCSR it puts it back before
   returning. A file compiled with `#pragma STDC FENV_ACCESS ON`, with MXCSR read and written by volatile asm, keeps the
   compiler from moving or dropping float operations; the signalling ordered compares must be inline asm (SPEC.md 0,
