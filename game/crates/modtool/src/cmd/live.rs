@@ -289,7 +289,7 @@ fn log_line(l: &Value) -> String {
     format!("{:<5} {}", l["level"].as_str().unwrap_or(""), plain(l["text"].as_str().unwrap_or("")))
 }
 
-/// The lines `mod log --follow` asks for each time: all the game keeps of a mod's (its last 200).
+/// The lines `mod log --follow` asks for each time: the most the control bridge exposes per mod (200).
 const FOLLOWED: u64 = 200;
 
 /// The lines of `now` not in `before`: past the longest end of `before` that `now` starts with (the game keeps the
