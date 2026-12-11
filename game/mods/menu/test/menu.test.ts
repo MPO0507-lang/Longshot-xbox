@@ -2729,11 +2729,11 @@ export default {
     const last = () => (game.menu.pagesTold as string[]).at(-1);
     await showTabOf(game, "audio");
     assert.equal(last(), "audio", "Audio shown: told");
+    const before = (game.menu.pagesTold as string[]).length;
     await showTabOf(game, "mods");
     assert.equal(last(), "", "the Mods tab: no page told, the renderer's Audio work stops");
-    const before = (game.menu.pagesTold as string[]).length;
     await game.frames(4);
-    assert.equal((game.menu.pagesTold as string[]).length, before, "told once");
+    assert.equal((game.menu.pagesTold as string[]).length, before + 1, "told once");
     await showTabOf(game, "audio");
     assert.equal(last(), "audio", "back to Audio: told again");
   },

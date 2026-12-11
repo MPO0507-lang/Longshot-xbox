@@ -976,6 +976,7 @@ open and the status. A new generation forgets the declarations and rows kept (th
   generation before too (read only when never read); `showing(keys)` tells the game the page shown is the one of those
   rows (a read of its first, unless the last read told it already): the renderer runs page-bound work, such as the
   microphone test on Audio, by it. `showing([])` says no settings page is shown (a `rows([])` read: the page told
-  before is let go, its work stopped).
+  before is let go, its work stopped). It is a one-time update: a later row read (a reloaded page while the tab
+  stays shown) can tell a page again.
 - A row's `useRow` reads it by itself when it was not read with its page; while a page's read is
   pending, a line draws the row it had.
