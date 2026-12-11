@@ -401,9 +401,17 @@ plays (the game's plain arrival when left out).
 
 The game's own entrances are actors that register as they start, and it holds about five that are near each other: with
 more, an arrival at a later one never starts (a black screen that stays). So yours are there only as they are needed: each
-has a flag of its own, which `travelTo` and the exits set for the one arrived at. With `always: true` one is there at every
-time, for an exit of the **game's** that leads to it (a `change` of its `NextBancParamNameChild` and `NextStartPosName`):
-keep those to four near each other, the game's counted.
+has a flag of its own, which `travelTo` and the exits set for the one arrived at, clearing the map's others (in the map
+Link is in, the one he stands at stays). With `always: true` one is there at every time, for an exit of the **game's**
+that leads to it (a `change` of its `NextBancParamNameChild` and `NextStartPosName`): keep those to four near each other,
+the game's counted.
+
+An exit asks for its travel once each time Link steps into it. Travels are taken one at a time, one every 8 s and not
+while a map loads: one that is not taken has the flags it changed put back, and the exit asks again 2 s later while he
+stays in it (the log says why it was not taken). Link arriving inside an exit is not taken by it until he has stepped out.
+
+**Preview**: a game run has taken Link by `travelTo` to an entrance of a map made by `map()`, and by its exit to its other
+entrance; an entrance in a map of the game's is yet to be seen.
 
 ## Maps
 
@@ -420,8 +428,10 @@ body (`.bphsc`), which a tool of yours makes (Longshot has none yet); without on
 its parameters after the copy. It needs an [entrance](#entrances-and-exits) to be reached by. It has no grass, no height
 fog and no people's paths of the map it is like: those are tied to that map's ground.
 
-Read from the game's 80 maps. **Preview**: a map put together this way by hand has loaded, drawn and been walked; one made by
-`map()` is yet to be seen.
+Made from reading the game's own maps (their table rows, parameters and baked light). With the game, a map is refused at
+the content stage when the game has no map table Longshot reads: nothing could travel to it. **Preview**: a game run has
+travelled to a map made by `map()`, stood Link in it and taken him out by its exit; its `params` and other `like` maps
+are yet to be seen.
 
 ## Changing the game's placements
 

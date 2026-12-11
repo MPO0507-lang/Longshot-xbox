@@ -317,14 +317,13 @@ impl Services {
         self.content.borrow().added.get(&owner)?.arrival(id)
     }
 
-    /// The flags of the running mods' entrances in the map `map` (by the game's name), but for `but`.
+    /// The flags of the mods' entrances in the map `map` (by the game's name), but for `but`: every mod's whose content
+    /// was added, a stopped one's too (its flags stay in the game's data, and one left set holds its entrance there).
     pub(crate) fn content_arrival_flags(&self, map: &str, but: Option<&str>) -> Vec<String> {
         let s = self.content.borrow();
-        let running = self.running.borrow();
         s.added
-            .iter()
-            .filter(|(id, _)| running.contains_key(*id))
-            .flat_map(|(_, c)| c.arrivals())
+            .values()
+            .flat_map(content::plan::Content::arrivals)
             .filter(|a| a.maps.iter().flatten().any(|m| m == map))
             .filter_map(|a| a.flag)
             .filter(|f| Some(f.as_str()) != but)

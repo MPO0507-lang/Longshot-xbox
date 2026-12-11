@@ -195,9 +195,10 @@ impl Exit {
     }
 }
 
-/// The flag an entrance is there by.
+/// The flag an entrance is there by: `<word>.Arrive_<id>`, which no `content.flag` of the mod's can be (a flag's id is
+/// letters and digits).
 fn flag_of(c: &Content, e: &Decl) -> Option<String> {
-    (e.json.get("always") != Some(&Json::Bool(true))).then(|| format!("{}.Arrive{}", c.word, e.id))
+    (e.json.get("always") != Some(&Json::Bool(true))).then(|| format!("{}.Arrive_{}", c.word, e.id))
 }
 
 fn arrival(c: &Content, e: &Decl) -> Arrival {
@@ -310,6 +311,9 @@ fn entrances(c: &Content) -> (FileOps, Vec<String>) {
                 link(horse),
                 start = e.name
             );
+            // (where the game's own entrances put the parts, from reading them: the actor above the ground Link
+            // arrives on, here 1 m; the anchor he walks to as he leaves the map behind him, 13.6 m, within the game's
+            // own range; his horse's ahead of him, 5 m, as the game's own entrances have it)
             let up = [at[0], at[1] + 1.0, at[2]];
             let ops = [
                 placed(hash("entrance"), "FieldAndDungeonEntranceEventRequestActor", &e.name, up, turn, &more),
@@ -385,6 +389,11 @@ pub(super) fn files(c: &Content, g: &Game<'_>) -> Result<Vec<(String, OutputFile
     let mut out: Vec<(String, OutputFile)> = Vec::new();
     for e in c.decls.iter().filter(|e| e.kind == Kind::Map) {
         let fail = |why: String| OutputError::Map { map: e.name.clone(), why };
+        // (with a game, a map needs its row in the game's map table, or nothing could travel to it: refused, not made
+        // half; without one, a stand-in, nothing is read)
+        if g.files.is_some() && g.banc_info.is_none() {
+            return Err(fail("the game has no map table this reads (RSDB/GameBancInfo.Product.*)".to_owned()));
+        }
         let like = str_field(&e.json, "like").unwrap_or_default();
         let (name, game) = (&e.name, g.files.filter(|f| f.reads_files()));
         let params = format!("Banc/GameBancParam/{like}.game__banc__GameBancParam.bgyml");
@@ -521,7 +530,7 @@ mod tests {
         assert!(rows.contains(&format!("\"key\": \"{map}\", \"from\": \"Market_Child\"")), "{rows}");
         let cave = of("patches/entrance-0.json");
         assert!(cave.contains(&format!("Banc/{map}/{map}_Static.bcett.byml.zs")), "{cave}");
-        assert!(cave.contains(&format!("\"FlagName\": \"{}.ArriveMouth\"", c.word)), "{cave}");
+        assert!(cave.contains(&format!("\"FlagName\": \"{}.Arrive_Mouth\"", c.word)), "{cave}");
         assert_eq!(cave.matches("\"op\": \"add\"").count(), 3, "{cave}");
         let child = of("patches/entrance-1.json");
         assert!(child.contains("Village_Child_Static") && !child.contains("Presence"), "{child}");
@@ -531,8 +540,11 @@ mod tests {
         assert!(starts.contains(&format!("\"path\": \"{map}\", \"value\": {{\"\": {{\"Rot\": [0.0, ")), "{starts}");
         assert_eq!(
             flag_ops(&c),
-            [format!("{{\"op\": \"add\", \"name\": \"{}.ArriveMouth\", \"kind\": \"bool\"}}", c.word)]
+            [format!("{{\"op\": \"add\", \"name\": \"{}.Arrive_Mouth\", \"kind\": \"bool\"}}", c.word)]
         );
+        // (a flag of the mod's own of that look is another flag)
+        let own = c.declare("flag", br#"{"id": "ArriveMouth", "kind": "bool"}"#).unwrap();
+        assert_ne!(Some(own), c.arrival("Mouth").unwrap().flag);
         let a = c.arrival("Mouth").unwrap();
         assert_eq!(a.maps, [Some(map.clone()), Some(map.clone())]);
         assert_eq!((a.start.as_str(), a.boot.as_str()), (mouth.as_str(), ARRIVE));
@@ -579,6 +591,36 @@ mod tests {
         let main = root.get("Banc").and_then(|b| b.get("Main")).and_then(Node::text).map(str::to_owned);
         assert_eq!(main, Some(format!("Work/Banc/Scene/{map}/{map}.bcett.json")));
         assert_eq!(made[3].1, OutputFile::Copy { from: "zs:maps/cave.bphsc".to_owned() });
+    }
+
+    #[test]
+    fn a_map_is_refused_when_the_game_has_no_map_table() {
+        struct NoFiles;
+        impl super::super::GameFiles for NoFiles {
+            fn model_of(&self, _: &str) -> Result<super::super::GameModel, String> {
+                Err(String::new())
+            }
+            fn file(&self, _: &str) -> Option<Vec<u8>> {
+                None
+            }
+            fn reads_files(&self) -> bool {
+                false
+            }
+            fn schedule_of(&self, actor: &str) -> Result<super::super::GameSchedule, String> {
+                Ok(super::super::GameSchedule::named(actor))
+            }
+            fn runs(&self, _: &str) -> Result<bool, String> {
+                Ok(true)
+            }
+        }
+        let mut c = Content::new("a/b", "");
+        c.declare("map", br#"{"id": "Cave", "like": "Market_Child"}"#).unwrap();
+        let g = Game { files: Some(&NoFiles), ..Game::default() };
+        let e = files(&c, &g).unwrap_err();
+        assert!(e.to_string().contains("no map table"), "{e}");
+        let g = Game { banc_info: Some("RSDB/GameBancInfo.Product.100.rstbl.byml.zs"), ..g };
+        assert!(files(&c, &g).is_ok());
+        assert!(patches(&c, &g).iter().any(|(p, _)| p == "patches/rows-GameBancInfo.json"));
     }
 
     #[test]
