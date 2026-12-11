@@ -92,8 +92,6 @@ const NONE: u16 = 0xffff;
 /// The most states (an event and the flags known there) the loop guard looks at for one check: a chain of checks of
 /// many flags whose cases meet again has a state for every combination of them.
 const ROUTES_MAX: usize = 1 << 16;
-/// The most known flags the loop guard keeps in all its states (each 4 bytes): a few MB at most.
-const KNOWN_MAX: usize = 1 << 20;
 
 /// Where an event names another: in the events' copy, or in the file's copy (cases, forks' branches).
 #[derive(Clone, Copy)]
@@ -609,6 +607,35 @@ impl Work<'_> {
             _ => Vec::new(),
         }
     }
+    /// The flow's links all checked, once, before any op: each switch's, subflow switch's and fork's list inside the
+    /// bytes before the relocation table, and every link, fork's join and entry point naming one of the flow's events
+    /// (or none). The search and `redirect` read these: a flow that fails is refused.
+    fn check_links(&self) -> Result<(), String> {
+        let n = self.f.nevents;
+        for i in 0..n {
+            let e = i * self.f.es;
+            let t = self.ev[e + EV_TYPE];
+            let links = self.links(i);
+            let lists = matches!(t, EV_SWITCH | EV_SUBFLOW_SWITCH | EV_FORK);
+            if lists && links.len() != usize::from(r16(&self.ev, e + EV_A)) {
+                return Err(format!(
+                    "an event flow whose event {i}'s cases or branches are not before its relocation table"
+                ));
+            }
+            let to =
+                links.into_iter().map(|(s, _)| self.slot(s)).chain((t == EV_FORK).then(|| r16(&self.ev, e + EV_B)));
+            if let Some(bad) = to.into_iter().find(|&x| x != NONE && usize::from(x) >= n) {
+                return Err(format!("an event flow whose event {i} goes on to event {bad}, which it does not have"));
+            }
+        }
+        for k in 0..self.f.nentries {
+            let x = r16(&self.file, self.f.entries + k * ENTRY_SIZE + ENTRY_MAIN);
+            if x != NONE && usize::from(x) >= n {
+                return Err(format!("an event flow whose entry point starts at event {x}, which it does not have"));
+            }
+        }
+        Ok(())
+    }
     /// A game fork's join, when `i` is a fork.
     fn fork_join(&self, i: usize) -> Option<usize> {
         let e = i * self.f.es;
@@ -666,74 +693,80 @@ impl Work<'_> {
     /// the check takes over. The flags this patch's checks read are known along a route until something that may
     /// change one (an action, a subflow): a check of a known flag takes only the case its value takes. A fork's join
     /// is followed but is no link to `before`. The event whose link is `before`, when it is; `Err` when the search
-    /// would keep more than [`ROUTES_MAX`] states or [`KNOWN_MAX`] known flags in all (the check is refused).
+    /// would keep more than [`ROUTES_MAX`] states of 24 bytes (the check is refused). The first 64 flags are tracked.
     fn reaches(&self, then: usize, before: usize, flag: &str) -> Result<Option<usize>, ()> {
         // (`then` the same event as `before`: the check's case 0 keeps its own link to it, no loop)
         if then == before {
             return Ok(None);
         }
-        // (the flags by a small id: the new check's 0, each new check's its own name's)
-        let mut ids: std::collections::BTreeMap<&str, u16> = std::collections::BTreeMap::from([(flag, 0)]);
-        let branch_flag: Vec<Option<u16>> = self
+        // (the flags by a small id, the new check's 0: the first 64 are tracked, a bit each, the others never known,
+        // so their checks take both cases. A state, an event and the flags known there, is a fixed 24 bytes)
+        let mut ids: std::collections::BTreeMap<&str, u32> = std::collections::BTreeMap::from([(flag, 0)]);
+        let branch_bit: Vec<u64> = self
             .nw
             .iter()
             .map(|x| match &x.kind {
                 Kind::Branch { flag, .. } => {
-                    let n = u16_of(ids.len());
-                    Some(*ids.entry(flag.as_str()).or_insert(n))
+                    let n = u32::try_from(ids.len()).unwrap_or(u32::MAX);
+                    1u64.checked_shl(*ids.entry(flag.as_str()).or_insert(n)).unwrap_or(0)
                 }
-                Kind::Action { .. } => None,
+                Kind::Action { .. } => 0,
             })
             .collect();
-        // (a state: an event and the flags known there, sorted by id)
-        type Known = Vec<(u16, bool)>;
-        let start: (usize, Known) = (then, vec![(0, true)]);
-        let mut kept = start.1.len();
-        let mut seen = std::collections::BTreeSet::from([start.clone()]);
+        // (known: the bits of the flags known; set: of those, the ones set)
+        type State = (usize, u64, u64);
+        let total = self.f.nevents + self.nw.len();
+        let start: State = (then, 1, 1);
+        let mut seen = std::collections::BTreeSet::from([start]);
         let mut todo = vec![start];
-        while let Some((at, known)) = todo.pop() {
-            // (each event it goes on to, whether by a link, the flags known there)
-            let mut to: Vec<(usize, bool, Known)> = Vec::new();
-            if at < self.f.nevents {
-                for (s, keep) in self.links(at) {
-                    let n = self.slot(s);
-                    if n != NONE {
-                        to.push((usize::from(n), true, if keep { known.clone() } else { Vec::new() }));
-                    }
-                }
-                to.extend(self.fork_join(at).map(|j| (j, false, Vec::new())));
-            } else {
-                let k = at - self.f.nevents;
-                match &self.nw[k].kind {
-                    Kind::Action { next, .. } if *next != NONE => to.push((usize::from(*next), true, Vec::new())),
-                    Kind::Action { .. } => {}
-                    Kind::Branch { then, before, .. } => {
-                        let id = branch_flag[k].unwrap_or(0);
-                        let was = known.iter().find(|(f, _)| *f == id).map(|&(_, v)| v);
-                        for (set, c) in [(true, *then), (false, *before)] {
-                            if was.is_none_or(|v| v == set) {
-                                let mut k = known.clone();
-                                if was.is_none() {
-                                    let p = k.partition_point(|(f, _)| *f < id);
-                                    k.insert(p, (id, set));
-                                }
-                                to.push((usize::from(c), true, k));
-                            }
-                        }
-                    }
-                }
-            }
-            for (n, link, k) in to {
+        while let Some((at, known, set)) = todo.pop() {
+            let mut step = |n: usize, link: bool, st: (u64, u64)| -> Result<Option<usize>, ()> {
                 if link && n == before {
                     return Ok(Some(at));
                 }
-                let len = k.len();
-                if seen.insert((n, k.clone())) {
-                    kept += len;
-                    if seen.len() > ROUTES_MAX || kept > KNOWN_MAX {
+                // (a link past the events: the flow's are checked before any op, the new ones name events found)
+                if n < total && seen.insert((n, st.0, st.1)) {
+                    if seen.len() > ROUTES_MAX {
                         return Err(());
                     }
-                    todo.push((n, k));
+                    todo.push((n, st.0, st.1));
+                }
+                Ok(None)
+            };
+            if at < self.f.nevents {
+                for (s, keep) in self.links(at) {
+                    let n = self.slot(s);
+                    if n != NONE
+                        && let Some(r) = step(usize::from(n), true, if keep { (known, set) } else { (0, 0) })?
+                    {
+                        return Ok(Some(r));
+                    }
+                }
+                if let Some(j) = self.fork_join(at) {
+                    step(j, false, (0, 0))?;
+                }
+                continue;
+            }
+            let k = at - self.f.nevents;
+            match &self.nw[k].kind {
+                Kind::Action { next, .. } => {
+                    if *next != NONE
+                        && let Some(r) = step(usize::from(*next), true, (0, 0))?
+                    {
+                        return Ok(Some(r));
+                    }
+                }
+                Kind::Branch { then, before: b, .. } => {
+                    let bit = branch_bit[k];
+                    for (on, c) in [(true, *then), (false, *b)] {
+                        let v = if on { bit } else { 0 };
+                        if known & bit != 0 && set & bit != v {
+                            continue;
+                        }
+                        if let Some(r) = step(usize::from(c), true, (known | bit, (set & !bit) | v))? {
+                            return Ok(Some(r));
+                        }
+                    }
                 }
             }
         }
@@ -808,7 +841,7 @@ impl Work<'_> {
         let reached = self.reaches(t, b, &flag).map_err(|()| {
             format!(
                 "the check's routes from \"{}\" (then) are too many to tell whether it routes to itself (over \
-                 {ROUTES_MAX} ways through the flow's checks, or {KNOWN_MAX} flags known along them): put it before another event",
+                 {ROUTES_MAX} ways through the flow's checks): put it before another event",
                 cut(then, 80)
             )
         })?;
@@ -1147,6 +1180,7 @@ fn apply_one(
     let file = bytes[..f.relt].to_vec();
     let mut w =
         Work { f, actors: Vec::new(), verbs: std::collections::BTreeMap::new(), ev, file, nw: Vec::new(), prefix };
+    w.check_links()?;
     let mut done = 0;
     for (i, op) in ops.iter().enumerate() {
         match w.op(op) {
@@ -1846,7 +1880,53 @@ pub(crate) mod tests {
         w64(&mut f, e + EV_PARAMS, u64::MAX - 1);
         let p = patch(r#"{"op": "branch", "id": "C", "before": "A", "flag": "Test.F", "then": "Fork"}"#);
         let out = apply(&f, &[PatchUse { patch: &p, layer: 1 }], &names);
-        assert!(out.failures.is_empty(), "the fork's branches are not read: {:?}", out.failures);
+        assert!(out.flow.is_none(), "refused");
+        assert!(out.failures[0].why.contains("cases or branches"), "{:?}", out.failures);
+        // (a link to an event the flow does not have: refused before any op, never followed)
+        for (i, at) in [(0, EV_A), (4, EV_A), (1, EV_B)] {
+            let mut f = made_up_flow();
+            let e = event_at(&f, i);
+            w16(&mut f, e + at, 200);
+            let out = apply(&f, &[PatchUse { patch: &p, layer: 1 }], &names);
+            assert!(out.flow.is_none() && out.failures[0].why.contains("which it does not have"), "{:?}", out.failures);
+        }
+    }
+
+    #[test]
+    fn flows_with_random_bytes_changed_are_refused_or_patched_never_a_panic() {
+        // (a mod's own file in the place of the game's may be anything: each of these is read, refused or patched,
+        // quickly, with every kind of op and the loop guard on)
+        let base = made_up_flow();
+        let p = patch(&format!(
+            "{PATCH_A},{}",
+            r#"{"op": "branch", "id": "L1", "before": "Choice", "flag": "Test.F", "then": "Join"},
+               {"op": "branch", "id": "L2", "before": "End0", "flag": "Test.F", "then": "Fork"},
+               {"op": "branch", "id": "L3", "before": "A", "flag": "Test.G", "then": "Choice"}"#
+        ));
+        let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut rand = || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        let t = std::time::Instant::now();
+        for _ in 0..3000 {
+            let mut f = base.clone();
+            for _ in 0..1 + rand() % 8 {
+                let at = (rand() % f.len() as u64) as usize;
+                f[at] = match rand() % 4 {
+                    0 => 0xff,
+                    1 => 0,
+                    _ => rand() as u8,
+                };
+            }
+            let out = apply(&f, &[PatchUse { patch: &p, layer: 1 }], &names);
+            if let Some(made) = out.flow {
+                assert!(made.len() <= MAX, "within the largest flow");
+            }
+        }
+        assert!(t.elapsed().as_secs() < 60, "quick: {:?}", t.elapsed());
     }
 
     /// The made-up flow with the text `from` (in its string pool) changed to `to`, of the same length.
