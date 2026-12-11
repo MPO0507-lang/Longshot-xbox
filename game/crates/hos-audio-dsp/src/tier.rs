@@ -9,7 +9,9 @@
 //! | [`Tier::BASELINE`] | x86-64 alone (SSE2), or it is not an x86-64 | every CPU |
 //! | [`Tier::SSE41`] | `sse4.1` | x86-64-v2: Nehalem, Bulldozer, Jaguar |
 //! | [`Tier::AVX2`] | and `avx2`, `fma` | x86-64-v3: Haswell, Zen (the Steam Deck's Zen 2) |
-//! | [`Tier::AVX512`] | and `avx512f`, `avx512bw`, `avx512vl` | x86-64-v4: Skylake-X, Zen 4 |
+//!
+//! There is no AVX-512 level: a CPU that has it takes AVX2's. Nothing here could test a build for it, and AVX2's whole
+//! gain over the baseline is about half a microsecond an audio frame.
 //!
 //! Every level gives the same IEEE bits for every finite and infinite sample (signed zero included) and identical NaN
 //! class for NaN inputs (scalar and vector operations may produce distinct NaN signs/payloads). A build differs from
@@ -42,10 +44,8 @@ impl Tier {
     pub const SSE41: u8 = 2;
     /// `avx2` and `fma`, with [`Tier::SSE41`]'s.
     pub const AVX2: u8 = 3;
-    /// `avx512f`, `avx512bw` and `avx512vl`, with [`Tier::AVX2`]'s.
-    pub const AVX512: u8 = 4;
 
-    /// The level's number: [`Tier::BASELINE`] to [`Tier::AVX512`].
+    /// The level's number: [`Tier::BASELINE`] to [`Tier::AVX2`].
     pub fn level(self) -> u8 {
         self.0
     }
@@ -55,7 +55,6 @@ impl Tier {
         match self.0 {
             Tier::SSE41 => c"sse4.1",
             Tier::AVX2 => c"avx2",
-            Tier::AVX512 => c"avx512",
             _ => c"baseline",
         }
     }
@@ -123,10 +122,7 @@ fn detect() -> u8 {
         if !(has!("avx2") && has!("fma")) {
             return Tier::SSE41;
         }
-        if !(has!("avx512f") && has!("avx512bw") && has!("avx512vl")) {
-            return Tier::AVX2;
-        }
-        Tier::AVX512
+        Tier::AVX2
     }
     #[cfg(not(target_arch = "x86_64"))]
     Tier::BASELINE

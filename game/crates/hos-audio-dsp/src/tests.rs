@@ -810,7 +810,7 @@ fn the_header_is_the_crate() {
 /// The level's name the mixer logs is the level a call runs at, for every level the CPU has.
 #[test]
 fn the_tier_name_is_the_level_a_call_takes() {
-    let names = ["baseline", "sse4.1", "avx2", "avx512"];
+    let names = ["baseline", "sse4.1", "avx2"];
     for tier in Tier::supported() {
         // SAFETY: a string that lasts the program.
         let name = tier.run_at(|| unsafe { core::ffi::CStr::from_ptr(ffi::hos_audio_dsp_tier_name()) });
@@ -982,7 +982,7 @@ fn every_kernel() -> Vec<u32> {
 fn all_supported_isa_tiers_match_baseline() {
     let tiers: Vec<Tier> = Tier::supported().collect();
     assert_eq!(tiers[0].level(), Tier::BASELINE);
-    assert!(tiers.windows(2).all(|w| w[1].level() == w[0].level() + 1) && tiers.len() <= usize::from(Tier::AVX512));
+    assert!(tiers.windows(2).all(|w| w[1].level() == w[0].level() + 1) && tiers.len() <= usize::from(Tier::AVX2));
     assert_eq!(Tier::current(), *tiers.last().unwrap(), "a call takes the highest level the CPU has");
     let baseline = tiers[0].run_at(|| {
         assert_eq!(Tier::current().level(), Tier::BASELINE);

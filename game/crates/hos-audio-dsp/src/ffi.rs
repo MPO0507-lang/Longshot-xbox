@@ -46,16 +46,10 @@ macro_rules! tiered {
                     // SAFETY: the kernel's contract, which is this function's.
                     unsafe { $kernel($($arg),*) }
                 }
-                #[target_feature(enable = "avx512f,avx512bw,avx512vl")]
-                unsafe fn avx512($($arg: $ty),*) $(-> $ret)? {
-                    // SAFETY: the kernel's contract, which is this function's.
-                    unsafe { $kernel($($arg),*) }
-                }
                 // SAFETY (each arm): the CPU has the features the build is compiled for, a `Tier` of that level
                 // being made only once `is_x86_feature_detected!` has reported them all (`tier.rs`); and the
                 // kernel's contract is the caller's, passed on as it came.
                 match $crate::tier::Tier::current().level() {
-                    $crate::tier::Tier::AVX512 => return unsafe { avx512($($arg),*) },
                     $crate::tier::Tier::AVX2 => return unsafe { avx2($($arg),*) },
                     $crate::tier::Tier::SSE41 => return unsafe { sse41($($arg),*) },
                     _ => {}
@@ -128,14 +122,14 @@ const _: () = {
     assert!(offset_of!(VoiceRun, yn1) == 108 && offset_of!(VoiceRun, yn2) == 110);
 };
 
-/// The level the kernels run at on this CPU ([`Tier`]): `baseline`, `sse4.1`, `avx2` or `avx512`, a string that
+/// The level the kernels run at on this CPU ([`Tier`]): `baseline`, `sse4.1` or `avx2`, a string that
 /// lasts as long as the program (the mixer's log line names it).
 #[unsafe(no_mangle)]
 pub extern "C" fn hos_audio_dsp_tier_name() -> *const c_char {
     Tier::current().name().as_ptr()
 }
 
-/// [`Tier::cap`]: the calls from here on at `level` at most (1 the baseline, 2 SSE4.1, 3 AVX2, 4 AVX-512), never
+/// [`Tier::cap`]: the calls from here on at `level` at most (1 the baseline, 2 SSE4.1, 3 AVX2), never
 /// above the CPU's; the level they take is returned. The fixture's, to compare and time each level in the mixer.
 #[unsafe(no_mangle)]
 pub extern "C" fn hos_audio_dsp_tier_cap(level: c_int) -> c_int {

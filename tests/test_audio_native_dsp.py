@@ -19,7 +19,7 @@ own: --c-march for the C, --rust-cpu for the kernels, --march for both (the C wi
 game's). A release compiles the C for x86-64-v3 and carries its Rust at Rust's baseline (scripts/longshot_builder.py),
 so its pairing is --c-march x86-64-v3 --rust-cpu x86-64; a build from the checkout gives the Rust the C's level (the
 builder's rust.rs cc_env), --march x86-64-v3. Whatever they are built for, the kernels run in the build for the CPU's
-level (the crate's tier.rs: x86-64 alone, SSE4.1, AVX2 + FMA, AVX-512); the crate's own tests hold every level the CPU
+level (the crate's tier.rs: x86-64 alone, SSE4.1, AVX2 + FMA); the crate's own tests hold every level the CPU
 has to the baseline too, kernel by kernel (all_supported_isa_tiers_match_baseline).
 
 The fixture runs without the shell's HOS_ variables: the mixer reads HOS_NATIVE_AUDIO_DSP itself (the fixture checks it

@@ -25,7 +25,7 @@ loop reads and writes.
   in them), `biquad` (a voice's or a splitter route's filter), `biquad_q14`, `to_pcm32`, `from_pcm32` (a mix's biquad
   filter effect and the effects' edges), `limit` and `to_s16` (the light limiter and the PCM16 for the device).
 - `src/tier.rs`: the CPU's level, asked once (`is_x86_feature_detected!`) and kept in an atomic, a load a call:
-  x86-64 alone (and every other architecture), SSE4.1, AVX2 + FMA, AVX-512 (F, BW, VL), and its name for the mixer's
+  x86-64 alone (and every other architecture), SSE4.1 and AVX2 + FMA, and its name for the mixer's
   log. See [CPU levels](#cpu-levels).
 - `src/ffi.rs`: the C side, `hos_audio_dsp_*` (`host/audio_dsp.h`): the only `unsafe` but `voice.rs`'s unwritten
   room. Each function is compiled once a level (`tiered!`) and a call takes the build for the CPU it runs on.
@@ -50,7 +50,7 @@ zeros, so leaving it out would not be the same bits.
 ## CPU levels
 
 A release carries the game's Rust as one archive for every CPU, compiled at Rust's baseline (x86-64, SSE2), while its
-C is compiled for x86-64-v3. So each exported kernel is compiled four times from the one source, and a call takes the
+C is compiled for x86-64-v3. So each exported kernel is compiled three times from the one source, and a call takes the
 highest level the CPU has:
 
 | level | the CPU has | CPUs |
@@ -58,7 +58,9 @@ highest level the CPU has:
 | 1, the baseline | x86-64 alone, or it is not an x86-64 | every CPU |
 | 2 | `sse4.1` | x86-64-v2: Nehalem, Bulldozer, Jaguar and later |
 | 3 | and `avx2`, `fma` | x86-64-v3: Haswell and later, Zen and later (the Steam Deck) |
-| 4 | and `avx512f`, `avx512bw`, `avx512vl` | x86-64-v4: Skylake-X, Ice Lake, Zen 4 and later |
+
+A CPU with AVX-512 takes level 3: no machine here could test a build for it, and level 3's whole gain over the baseline
+is about half a microsecond an audio frame.
 
 A build is a `#[target_feature]` function with the kernel inlined whole into it (the kernels and the run's parts are
 `#[inline(always)]` for that), called only for a level the CPU has reported. `hos_audio_dsp_tier_name` is the level's
@@ -67,9 +69,6 @@ never asks). Every level gives the same bits: the
 operations are IEEE's at any width, and none joins a multiply to an add (Rust contracts nothing unless `mul_add` is
 written, and the library's assembly has no fused instruction at any level). `all_supported_isa_tiers_match_baseline`
 holds every level the CPU has to the baseline, kernel by kernel, through the functions the C calls.
-
-Level 4 is compiled here (its builds are 512 bits wide in the assembly) and has not run: no PC it was written on has
-AVX-512. The test runs it on a CPU that has it.
 
 What a level changes, a frame of 240 samples in ns (the release build of
 `cargo test -p hos-audio-dsp --release -- --ignored timing --nocapture`, run alone on one core at high priority;

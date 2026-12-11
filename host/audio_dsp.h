@@ -10,7 +10,7 @@
    The game's wave data (a run's data) is read with plain loads, here as by the C loops: its bytes must stay mapped,
    written and unchanged from the game's AppendWaveBuffer until the wave buffer is released. That is nn::audio's rule
    for the game; a game that wrote them meanwhile would race with the mixer's reads on either side of the switch.
-   Each kernel is compiled once a CPU level (the crate's tier.rs: x86-64 alone, SSE4.1, AVX2, AVX-512), and a call
+   Each kernel is compiled once a CPU level (the crate's tier.rs: x86-64 alone, SSE4.1, AVX2), and a call
    takes the highest the CPU has: the same bits from every one. */
 #ifndef HOS_AUDIO_DSP_H
 #define HOS_AUDIO_DSP_H
@@ -42,9 +42,9 @@ _Static_assert(offsetof(HosAudioVoiceRun, frac) == 32 && offsetof(HosAudioVoiceR
                offsetof(HosAudioVoiceRun, vol0) == 100 && offsetof(HosAudioVoiceRun, yn2) == 110,
                "HosAudioVoiceRun's fields are not where the crate's VoiceRun has them");
 
-/* The CPU level the kernels run at: "baseline", "sse4.1", "avx2" or "avx512" (a string that lasts the program). */
+/* The CPU level the kernels run at: "baseline", "sse4.1" or "avx2" (a string that lasts the program). */
 const char *hos_audio_dsp_tier_name(void);
-/* The kernels held to level at most from here on (1 the baseline, 2 SSE4.1, 3 AVX2, 4 AVX-512), never above the CPU's:
+/* The kernels held to level at most from here on (1 the baseline, 2 SSE4.1, 3 AVX2), never above the CPU's:
    the level they take. tests/audio_native_dsp_test.c's, to compare and time each level; the game never asks. */
 int hos_audio_dsp_tier_cap(int level);
 
