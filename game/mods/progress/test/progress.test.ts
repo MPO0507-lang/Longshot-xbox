@@ -441,12 +441,12 @@ export default {
     await Promise.resolve();
     assert.equal(reads.of(c, "Field").size, 0, "not asked again before its wait");
     assert.equal(asked, 1);
-    clock = PlacementReads.FIRST_MS;
+    clock = PlacementReads.RETRY_MS;
     reads.of(c, "Field");
     await Promise.resolve();
-    assert.equal(asked, 2, "asked again once the wait is over");
+    assert.equal(asked, 2, "asked again a second later");
     assert.deepEqual(reads.of(c, "Field").get("00000000000000ff"), [1, 2, 3], "read, once the queue had room");
-    assert.deepEqual(said, [], "nothing said: it came back before the longest wait");
+    assert.deepEqual(said, [], "nothing said: one refusal is the queue full for a moment");
   },
 
   "the line chosen stays chosen when a line above it is done and leaves the list": async (game, assert) => {

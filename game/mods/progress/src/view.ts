@@ -103,17 +103,18 @@ const IN_FIELD = new Set(["HyruleField", "LakeHylia", "LonLonRanch"]);
 
 /** A map's placements read for their positions (only the catalogue's lines', by id), the one map Link is in. A read
  *  refused, at once (LimitError with the content queue full of other mods' reads: `ask` throws) or later, is asked again
- *  for that map after FIRST_MS, doubling up to MAX_MS, when `warn` says it once for that map. `ask` and `clock` are
- *  the game's (content.read.placements, time.now), a test's in the tests. */
+ *  RETRY_MS after, until it is read; `warn` says it once for that map, after WARN_AFTER refusals in a row (one or two
+ *  are the queue full for a moment). `ask` and `clock` are the game's (content.read.placements, time.now), a test's in
+ *  the tests. */
 export class PlacementReads {
-  static readonly FIRST_MS = 1000;
-  static readonly MAX_MS = 30000;
+  static readonly RETRY_MS = 1000;
+  static readonly WARN_AFTER = 30;
   /** The map whose placements were read last (or are being read), and their positions by id */
   private map = "";
   private positions = new Map<string, [number, number, number]>();
-  private failedMap = "";
+  /** When a read refused is asked again, and the refusals in a row since the last load */
   private retryAt = 0;
-  private retryMs = 0;
+  private refused = 0;
   /** The maps whose failure `warn` has said */
   private readonly said = new Set<string>();
 
@@ -125,7 +126,7 @@ export class PlacementReads {
 
   /** The positions in `map` of `c`'s placements, by id: empty until its placements are read */
   of(c: Catalogue, map: string | null): ReadonlyMap<string, [number, number, number]> {
-    if (map && map !== this.map && (map !== this.failedMap || this.clock() >= this.retryAt)) {
+    if (map && map !== this.map && this.clock() >= this.retryAt) {
       this.map = map;
       this.positions = new Map();
       const got = this.positions, wanted = new Set(c.lines.flatMap((l) => l.placements));
@@ -135,24 +136,18 @@ export class PlacementReads {
       } catch (e) {
         asked = Promise.reject(e);   // (refused at once: as a read refused later, asked again)
       }
+      // (another map's read since, or a load: that one's)
       asked.then((list) => {
-        // (another map's read since, or a load: that one's, its backoff too)
-        if (this.positions !== got)
-          return;
-        if (this.failedMap === map)
-          this.failedMap = "";
-        for (const p of list ?? [])
-          if (wanted.has(p.id))
-            got.set(p.id, p.position);
+        if (this.positions === got)
+          for (const p of list ?? [])
+            if (wanted.has(p.id))
+              got.set(p.id, p.position);
       }, (e: unknown) => {
-        // (another map's read since, or a load: that one's)
         if (this.positions !== got)
           return;
         this.map = "";
-        this.retryMs = this.failedMap === map ? Math.min(this.retryMs * 2, PlacementReads.MAX_MS) : PlacementReads.FIRST_MS;
-        this.failedMap = map;
-        this.retryAt = this.clock() + this.retryMs;
-        if (this.retryMs === PlacementReads.MAX_MS && !this.said.has(map)) {
+        this.retryAt = this.clock() + PlacementReads.RETRY_MS;
+        if (++this.refused === PlacementReads.WARN_AFTER && !this.said.has(map)) {
           this.said.add(map);
           this.warn(map, e);
         }
@@ -165,8 +160,8 @@ export class PlacementReads {
   reset(): void {
     this.map = "";
     this.positions = new Map();
-    this.failedMap = "";
-    this.retryMs = 0;
+    this.retryAt = 0;
+    this.refused = 0;
   }
 }
 
