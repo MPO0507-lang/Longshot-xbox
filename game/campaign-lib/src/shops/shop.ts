@@ -211,6 +211,21 @@ function readGameShop(o: { readonly [key: string]: Json }, at: At, base: { id: s
   return { ...base, way: "game", offers: [], game: { map, ...(giver !== undefined ? { giver } : {}), offers } };
 }
 
+/** A shop's id as a flag's part: `goron-stall` is `GoronStall` (a shelf's flags, ./shelf.ts). */
+export const flagPart = (id: string): string => id.split("-").map((w) => w[0].toUpperCase() + w.slice(1)).join("");
+
+/** A campaign flag's name, at most (Longshot's content stage: a declaration's id). */
+export const FLAG_MAX = 24;
+
+/** The shelf flags' names are `OnShelf`/`SoldOut`, the id's part and the offer's index: refused here, naming the shop,
+ *  when the longest is past a flag's most (Longshot would refuse the flag at the game's start without naming it). */
+function shelfIdFits(id: string, offers: number, at: At): void {
+  const longest = `OnShelf${flagPart(id)}${offers - 1}`;
+  if (longest.length <= FLAG_MAX) return;
+  const room = FLAG_MAX - "OnShelf".length - String(offers - 1).length;
+  at.field("id").fail(`"${id}" is too long for a shelf shop: its flags' names (${longest}, ${longest.length} characters) are ${FLAG_MAX} at most, so ${room} letters and digits besides the dashes`);
+}
+
 function readShop(o: { readonly [key: string]: Json }, at: At): Shop {
   object(o, at, ["format", "id", "name", "way", "keeper", "map", "giver", "greeting", "lines", "offers"]);
   const way = (optional(o, "way", at, (x, a) => {
@@ -245,8 +260,10 @@ function readShop(o: { readonly [key: string]: Json }, at: At): Shop {
       slots.set(x.slot!, i);
     });
   }
+  const id = text(o.id, at.field("id"), { pattern: ID, max: 40 });
+  if (way === "shelf") shelfIdFits(id, offers.length, at);
   return {
-    id: text(o.id, at.field("id"), { pattern: ID, max: 40 }),
+    id,
     name: localized(o.name ?? at.field("name").fail("wants its name"), at.field("name")),
     way,
     ...(keeper !== undefined ? { keeper } : {}),
