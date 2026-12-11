@@ -111,7 +111,7 @@ pub enum Reader {
 named_enum::named_enum!(Reader { Renderer => "renderer", Host => "host" });
 
 /// How a setting's value is written in `longshot_options.ini` and in the snapshot, when not as its whole number.
-/// Every form is the one the renderer's file had, so a player's file reads the same (`tests/test_menu_ini_keys.py`).
+/// Every form is the one the renderer's file had, so a player's file reads the same (`game/crates/api/tests/settings_keys.rs`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
 pub enum Codec {
     /// `key=<number>` (a toggle's 0 or 1; a choice's `first` plus its index).
@@ -285,6 +285,8 @@ pub struct NativeUse {
     /// The headings of a choice's options on a picking button's page (`"headings"`): each a title and the first option
     /// under it, in order.
     pub headings: Vec<(String, i64)>,
+    /// A button whose press closes the Insert menu first (`"closesMenu"`): what it opens is shown over the game.
+    pub closes_menu: bool,
     /// A choice held at its ends, as a slider (`"stopsAtEnds"`).
     pub stops_at_ends: bool,
     /// A slider that goes round past its ends (`"wraps"`).
@@ -474,7 +476,7 @@ pub struct Section {
 #[derive(Debug, Clone, PartialEq)]
 pub struct SettingDecl {
     /// Its key: the line in `longshot_options.ini` for [`Store::Options`] (never changed: players' files and
-    /// `tests/test_menu_ini_keys.py`'s FROZEN hold it), else its id in `mod.toml`.
+    /// `game/crates/api/tests/settings_keys.rs`'s FROZEN hold it), else its id in `mod.toml`.
     pub key: Cow<'static, str>,
     /// What it holds.
     pub kind: SettingKind,

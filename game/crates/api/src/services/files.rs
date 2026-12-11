@@ -357,6 +357,32 @@ mod tests {
     }
 
     #[test]
+    fn async_reads_are_sized_by_their_disk() {
+        // (a store mod's files are in no folder of the real disk: the limits still see their sizes)
+        let disk = crate::disk::MemDisk::new();
+        disk.put("/store/@pin/a~b/big.bin", vec![0u8; FILES_MAX + 1]);
+        disk.put("/store/@pin/a~b/small.bin", vec![0u8; 6000]);
+        let root = PathBuf::from("/store/@pin/a~b");
+        let s = Services::for_tests(Arc::new(disk));
+        let id = ModId::new("a/b");
+        s.set_mod_root(&id, Some(root));
+        let main = game_sites::MainThread::for_tests();
+        let mut host = crate::services::together::tests::Host::new();
+        let cx = CallCx::on_main(&main, &id, &mut host);
+        let settle = Arc::new(crate::call::Settlements::default());
+        // (a file over the most a read takes is refused, not read)
+        s.files_enqueue(&cx, "big.bin", Kind::Bytes, settle.promise(1)).unwrap();
+        let got = settle.take(&main);
+        assert_eq!(got.len(), 1);
+        assert!(matches!(&got[0].1, crate::call::Settled::Whole(Err(e)) if e.message.contains("more than")));
+        // (and a read is charged its size against the mod's reads waiting)
+        let held = Waiting::take(&s.files.borrow().pending, &id, FILES_PENDING - 1000).unwrap();
+        assert!(s.files_enqueue(&cx, "small.bin", Kind::Bytes, settle.promise(2)).is_err());
+        drop(held);
+        assert!(settle.take(&main).is_empty());
+    }
+
+    #[test]
     fn paths_stay_inside_the_mods_folder() {
         assert_eq!(path_ok("data/table.json", false).as_deref(), Ok("data/table.json"));
         assert_eq!(path_ok("", true).as_deref(), Ok(""));
