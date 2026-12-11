@@ -5,7 +5,7 @@
 
 import type { FakeGame, Tests } from "longshot/testing";
 
-import type { Json } from "@longshot/campaign-lib/data/read";
+import type { Json } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/read.js";
 import { readEnemyFile, readTakenEnemyFile } from "../vendor/@longshot/campaign-lib@0.1.0/dist/battles/enemy.js";
 import { absent } from "./absent.ts";
 import octorok from "./model/enemy/octorok-taken.json" with { type: "json" };

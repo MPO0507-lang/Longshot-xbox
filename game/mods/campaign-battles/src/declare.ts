@@ -8,7 +8,7 @@ import { actor, changeActor } from "longshot/content";
 import * as log from "longshot/log";
 
 import { gameId } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/catalog.js";
-import type { Enemy, TakenEnemy } from "@longshot/campaign-lib/battles/enemy";
+import type { Enemy, TakenEnemy } from "../vendor/@longshot/campaign-lib@0.1.0/dist/battles/enemy.js";
 
 export function declareEnemies(enemies: readonly Enemy[]): { [id: string]: string } {
   const made: { [id: string]: string } = {};

@@ -6,7 +6,7 @@
 import type { Actor } from "longshot";
 import type { FakeGame, Tests } from "longshot/testing";
 
-import type { Json } from "@longshot/campaign-lib/data/read";
+import type { Json } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/read.js";
 import { type Bones, readBonesFile } from "../vendor/@longshot/campaign-lib@0.1.0/dist/battles/bones.js";
 import { DEFAULT_CARRIER, type Enemy, readEnemyFile } from "../vendor/@longshot/campaign-lib@0.1.0/dist/battles/enemy.js";
 import { type Bone, type World, movesFor, moving, stepMoves, stopMoves } from "../src/moves.ts";

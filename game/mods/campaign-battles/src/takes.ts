@@ -6,7 +6,7 @@ import { has } from "longshot";
 import * as log from "longshot/log";
 import { damageDealt, damageTaken } from "longshot/rules";
 
-import type { TakenEnemy } from "@longshot/campaign-lib/battles/enemy";
+import type { TakenEnemy } from "../vendor/@longshot/campaign-lib@0.1.0/dist/battles/enemy.js";
 
 /** Each taken enemy's stated attack and guard set as the game's damage rules. Answers what was set, `<actor> attack`
  *  or `<actor> guard`. */

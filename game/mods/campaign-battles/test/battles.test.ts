@@ -12,7 +12,7 @@ import type { FakeGame, Tests } from "longshot/testing";
 import { readEncounterFile } from "../vendor/@longshot/campaign-lib@0.1.0/dist/battles/encounter.js";
 import { readEnemyFile } from "../vendor/@longshot/campaign-lib@0.1.0/dist/battles/enemy.js";
 import { angles, place, slerp } from "../vendor/@longshot/campaign-lib@0.1.0/dist/rigs/pose.js";
-import type { Json } from "@longshot/campaign-lib/data/read";
+import type { Json } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/read.js";
 import { campaignTab, inCampaign, ownPage, started, storedFlags } from "./campaign.ts";
 import room from "./model/encounter/stalfos-room.json" with { type: "json" };
 import octorok from "./model/enemy/stronger-octorok.json" with { type: "json" };

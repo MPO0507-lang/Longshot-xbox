@@ -34,7 +34,7 @@ import { nextFrame } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/fram
 import { onGround } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/ground.js";
 import type { Json } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/read.js";
 import { parsed } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/read.js";
-import type { Item } from "@longshot/campaign-lib/items/item";
+import type { Item } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/item.js";
 import { placed, turnOf, turned } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/places.js";
 import { campaignMap, inMap } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/names.js";
 import { flagsReady, getFlag, setFlag } from "../vendor/@longshot/campaign-lib@0.1.0/dist/flags/client.js";
@@ -47,7 +47,7 @@ import {
   stepRig,
 } from "../vendor/@longshot/campaign-lib@0.1.0/dist/rigs/animate.js";
 import { spawnType, wonFlag } from "../vendor/@longshot/campaign-lib@0.1.0/dist/battles/catalog.js";
-import type { Encounter } from "@longshot/campaign-lib/battles/encounter";
+import type { Encounter } from "../vendor/@longshot/campaign-lib@0.1.0/dist/battles/encounter.js";
 import { type Enemy, type PosedBone, thrown } from "../vendor/@longshot/campaign-lib@0.1.0/dist/battles/enemy.js";
 import { type Bones, readBonesFile } from "../vendor/@longshot/campaign-lib@0.1.0/dist/battles/bones.js";
 import { type Bone, type Moves, type World, movesFor, moving, stepBones, stepMoves, stopMoves } from "./moves.ts";

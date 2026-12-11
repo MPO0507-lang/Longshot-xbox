@@ -10,9 +10,9 @@ import { Button, Column, Grid, Section } from "longshot/ui/kit";
 
 import { onGround } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/ground.js";
 import { hudLine } from "../vendor/@longshot/campaign-lib@0.1.0/dist/hud/client.js";
-import type { Item } from "@longshot/campaign-lib/items/item";
-import type { Encounter } from "@longshot/campaign-lib/battles/encounter";
-import type { Enemy } from "@longshot/campaign-lib/battles/enemy";
+import type { Item } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/item.js";
+import type { Encounter } from "../vendor/@longshot/campaign-lib@0.1.0/dist/battles/encounter.js";
+import type { Enemy } from "../vendor/@longshot/campaign-lib@0.1.0/dist/battles/enemy.js";
 import { cannotStart, current, lastOutcome, startEncounter, stopEncounter, wins } from "./runtime.ts";
 
 /** The battle's line on the campaign's HUD (the hud submod) while one is on: its wave, the foes left. */

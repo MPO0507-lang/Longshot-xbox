@@ -21,7 +21,15 @@
 import type { Actor } from "longshot";
 import gfx from "longshot/gfx";
 
-import type { Cue, Enemy, Impact, Move, Place, PosedBone, Step } from "@longshot/campaign-lib/battles/enemy";
+import type {
+  Cue,
+  Enemy,
+  Impact,
+  Move,
+  Place,
+  PosedBone,
+  Step,
+} from "../vendor/@longshot/campaign-lib@0.1.0/dist/battles/enemy.js";
 import { type Bones, sampleBones } from "../vendor/@longshot/campaign-lib@0.1.0/dist/battles/bones.js";
 import { onGround } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/ground.js";
 

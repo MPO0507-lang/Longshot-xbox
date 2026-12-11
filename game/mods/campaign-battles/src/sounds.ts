@@ -4,7 +4,7 @@
 import audio from "longshot/audio";
 import * as log from "longshot/log";
 
-import type { Enemy } from "@longshot/campaign-lib/battles/enemy";
+import type { Enemy } from "../vendor/@longshot/campaign-lib@0.1.0/dist/battles/enemy.js";
 
 type Sound = ReturnType<typeof audio.load>;
 type Actor = Parameters<typeof audio.playOn>[1];
