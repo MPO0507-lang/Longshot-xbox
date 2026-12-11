@@ -5,7 +5,7 @@
 
 import type { AddedFakeMod, FakeGame, Tests } from "longshot/testing";
 
-import type { Json } from "@longshot/campaign-lib/data/read";
+import type { Json } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/read.js";
 import { pageAt, readFinaleFile, said } from "../vendor/@longshot/campaign-lib@0.1.0/dist/finale/finale.js";
 import { FLAGS, inCampaign, started, storedFlags } from "./campaign.ts";
 

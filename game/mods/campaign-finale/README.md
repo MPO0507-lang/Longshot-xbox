@@ -13,9 +13,9 @@ once. It holds nothing of one campaign: the flag the credits wait for, their pag
 Permissions: `ui.hud` (the credits' box), `camera.write` (the game's HUD hidden: `ui.hideGameHud`), `input.write` (Link held still), `state.read` (the
 frame, the play's mode) and `storage` (the flags submod's client hears a playthrough load). Why each: REVISIT.md.
 
-**Its code** is in `.src/`, with its comments: edit it there, then run `python3 -I tools/vendor.py` at the campaign's
-root, which writes `src/` (what ships, what the game loads and the tests import) from it without the comments,
-then formatted (`mod format`). Never edit `src/` by hand. A `src/` file named on this page is the same file in `.src/`.
+**Its code** is `src/`, with its comments: edit it there. `vendor/` holds the shared code it imports
+(`@longshot/campaign-lib`), written by `python3 -I game/campaign-lib/vendor.py` at Longshot's root, which also makes
+the `game/mods/node_modules` link an editor resolves it through: never edit `vendor/` by hand.
 
 ## Works alone / with
 
