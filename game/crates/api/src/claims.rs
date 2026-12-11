@@ -259,4 +259,25 @@ mod tests {
         c.undeclare("r/rando");
         assert!(c.take_shared(&main, "a/x", "items.rewards").is_err(), "held alone");
     }
+
+    /// The sole holder of a shared claim taking it alone (`take`: a native mod's `ModClaims::take`) keeps what it
+    /// holds: the count of its shared takes stays, so a release of one of them does not free the claim its other
+    /// rules still hold; and it is not refused for want of room, the claim being held already.
+    #[test]
+    fn the_sole_holder_of_a_shared_claim_taking_it_alone_keeps_its_count() {
+        let main = MainThread::for_tests();
+        let mut c = Claims::new();
+        c.take_shared(&main, "a/x", "items.rewards").unwrap();
+        c.take_shared(&main, "a/x", "items.rewards").unwrap();
+        for k in 1..CLAIMS {
+            c.take(&main, "b/fill", &format!("fill.{k}")).unwrap();
+        }
+        c.take(&main, "a/x", "items.rewards").expect("held already: no room needed");
+        assert!(c.take_shared(&main, "c/z", "items.rewards").is_err(), "held alone now");
+        c.release(&main, "a/x", "items.rewards");
+        c.release(&main, "a/x", "items.rewards");
+        assert_eq!(c.holder("items.rewards"), Some("a/x"), "its third take is still held");
+        c.release(&main, "a/x", "items.rewards");
+        assert_eq!(c.holder("items.rewards"), None, "given back with its last release");
+    }
 }
