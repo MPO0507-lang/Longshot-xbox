@@ -2,7 +2,7 @@
 //! that does not start, the JSON), the fake game's setup (a map, Link, flags, settings, permissions) and the mod's UI
 //! as the test reads it; and every example mod's own tests.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::*;
 use crate::cx::OutputMode;
@@ -76,6 +76,30 @@ fn a_passing_and_a_failing_test_each_in_a_game_of_its_own() {
     assert!(f.message.contains("nothing logged on the title screen"), "{f:?}");
     assert_eq!(status_of(&r, "a fresh game").status, Status::Passed, "{r:#?}");
     assert_eq!(r.counts(), (2, 1, 0));
+}
+
+/// `game.state().savedPlace` is the save caption's place in play, and nothing on the title screen, where the game keeps
+/// the last save's flags (as `map` and `age`).
+#[test]
+fn the_saved_place_is_none_on_the_title_screen() {
+    let s = a_mod(
+        "saved-place",
+        "",
+        r#"import { state } from "longshot/game";
+export default {
+  "the caption's place in play, none on the title": async (game, assert) => {
+    game.enterMap("test-field");
+    game.setFlag("CaptionData.LocationName", "KokiriForest");
+    await game.frames(1);
+    assert.equal(state().savedPlace, "KokiriForest");
+    game.toTitle();
+    await game.frames(1);
+    assert.equal(state().savedPlace ?? null, null, "the flag still set: the last save's");
+  },
+};"#,
+    );
+    let r = run_dir(&s, None);
+    assert_eq!(status_of(&r, "the caption's place in play, none on the title").status, Status::Passed, "{r:#?}");
 }
 
 /// `player.state().airPeakY` is the top of Link's jump as his life component keeps it (his y while he stands), and
@@ -680,6 +704,215 @@ update.on(() => {
     assert_eq!(status_of(&r, "the mod's own flag by \":Seen\"").status, Status::Passed, "{r:#?}");
 }
 
+/// A counter (an Int flag other than Link's life and magic) written with `flags.set` goes through the game's Int adder
+/// (#3766), so the fake game has one: each write is taken, and the test reads the value back, up, down and by a
+/// difference past the adder's 32 bits (given in parts, in order).
+#[test]
+fn a_counter_written_by_the_mod_is_read_back_by_its_test() {
+    let s = a_mod(
+        "counter",
+        r#"import game, { flags, update } from "longshot/game";
+import log from "longshot/log";
+const steps = new Map([[7, 10], [10, -5], [-5, 2147483647]]);
+const done = new Set();
+update.on(() => {
+  if (game.state().mode !== "play" || !flags.has("Test.Count")) return;
+  const now = flags.get("Test.Count");
+  if (!steps.has(now) || done.has(now)) return;
+  done.add(now);
+  try { flags.set("Test.Count", steps.get(now)); log.info(`set ${now} -> ${steps.get(now)}`); }
+  catch (e) { log.info(`refused ${e.message}`); }
+});"#,
+        r#"export default {
+  "the counter": async (game, assert) => {
+    game.enterMap("test-field").setFlag("Test.Count", 7, { kind: "int" });
+    await game.frames(10);
+    const said = game.logs.map((l) => l.text).filter((t) => t.startsWith("set ") || t.startsWith("refused "));
+    assert.deepEqual(said, ["set 7 -> 10", "set 10 -> -5", "set -5 -> 2147483647"]);
+    assert.equal(game.flag("Test.Count"), 2147483647);
+  },
+};"#,
+    );
+    // (it writes a flag: state.write, and so says who in a session runs it)
+    let manifest = MANIFEST
+        .replace(r#"["state.read","#, r#"["state.read", "state.write","#)
+        .replace(r#""runtime": "js","#, r#""runtime": "js", "multiplayer": "all","#);
+    s.write("mod.toml", crate::testing::toml_of(&manifest));
+    let r = run_dir(&s, None);
+    assert_eq!(status_of(&r, "the counter").status, Status::Passed, "{r:#?}");
+}
+
+#[test]
+fn a_list_of_flags_is_told_its_changes_once_a_frame() {
+    let s = a_mod(
+        "flags-list",
+        r#"import { flagChanged, flagsChanged } from "longshot/game";
+import log from "longshot/log";
+const told = (e) => e.changes.map((c) => `${c.flag} ${c.previous}->${c.value}`).join(", ");
+flagsChanged.on((e) => log.info(`list ${told(e)} ${e.changes.every((c) => c.frame === e.frame)}`),
+  { flags: ["Test.B", ":Seen", "Test.A", "Test.B"] });
+flagsChanged.on((e) => log.info(`other ${told(e)}`), { flags: ["Test.C"] });
+flagChanged.on((e) => log.info(`one ${e.flag}`), { flag: "Test.C" });
+for (const bad of [[], ["Test.A", ""], ["Nope.Flag"], [3], "Test.A", undefined]) {
+  try { flagsChanged.on(() => {}, bad === undefined ? undefined : { flags: bad }); log.info("refused none"); }
+  catch (e) { log.info(`refused ${e.name}`); }
+}"#,
+        r#"// (the content flag's game name: "M", the FNV-1a of the mod's id, "." and its id, as content.flag makes it)
+let h = 0x811c9dc5;
+for (const c of "local/t") h = Math.imul(h ^ c.charCodeAt(0), 0x01000193) >>> 0;
+const SEEN = "M" + h.toString(16).padStart(8, "0") + ".Seen";
+export default {
+  "a list's changes in one call": async (game, assert) => {
+    game.enterMap("test-field").setFlag("Test.A", 0).setFlag("Test.B", 0).setFlag("Test.C", 0).setFlag(":Seen", false);
+    await game.frames(2);
+    game.setFlag("Test.A", 5).setFlag("Test.B", 1).setFlag(":Seen", true);
+    await game.frames(1);
+    game.setFlag("Test.C", 2);
+    await game.frames(1);
+    game.setFlag("Test.A", 6);
+    await game.frames(2);
+    const said = (p) => game.logs.map((l) => l.text).filter((t) => t.startsWith(p));
+    const all = game.logs.map((l) => l.text).join("\n");
+    assert.deepEqual(said("list "), [`list Test.B 0->1, ${SEEN} 0->1, Test.A 0->5 true`, "list Test.A 5->6 true"], all);
+    assert.deepEqual(said("other "), ["other Test.C 0->2"], all);
+    assert.deepEqual(said("one "), ["one Test.C"], "flagChanged beside it, for its own flag alone");
+    assert.deepEqual(said("refused "), ["refused ArgumentError", "refused ArgumentError", "refused UnknownNameError",
+      "refused ArgumentError", "refused ArgumentError", "refused ArgumentError"], all);
+  },
+};"#,
+    );
+    let r = run_dir(&s, None);
+    assert_eq!(status_of(&r, "a list's changes in one call").status, Status::Passed, "{r:#?}");
+}
+
+/// `longshot/progress` on the fake game: the catalogue, its lists and its texts, the states read at a save's first call, and
+/// `changed` telling only the lines a flag or a placement moved, once a read sees it; beside it, a load's
+/// `items.checksReset` and `storage.save.loaded`'s `playthroughId`.
+#[test]
+fn the_progress_states_follow_the_save_and_tell_their_changes() {
+    let s = Scratch::new("progress-states");
+    s.write(
+        "mod.toml",
+        crate::testing::toml_of(
+            r#"{ "id": "local/p", "name": "P", "version": "0.1.0", "api": "0.1", "runtime": "js",
+  "entry": "src/main.js", "permissions": ["state.read", "items.read", "storage"] }"#,
+        ),
+    );
+    s.write(
+        "src/main.js",
+        r#"import { update } from "longshot/game";
+import { checksReset, granted } from "longshot/items";
+import { catalogue, changed, details, lists, states, text } from "longshot/progress";
+import { save } from "longshot/storage";
+import log from "longshot/log";
+const FALL = "heart.gerudo_valley.waterfall", POE = "chest.hyrule_field.north_poe_chest";
+const { kinds, rewards, areas, stats, needsWords } = lists();
+log.info(`kinds ${kinds.map((k) => k.key).join(",")} ${text(kinds[4].textKey, { language: "en" })} ${rewards.map((r) => r.key).join(",")} ${text(rewards[7].textKey, { language: "fr" })} ${areas[0].key} ${stats.length} ${text(needsWords.find((w) => w.key === "or").textKey, { language: "fr" })}`);
+checksReset.on(() => log.info("reset"));
+granted.on((e) => log.info(`granted ${e.item} ${e.currentSave} ${e.pendingPlaythroughId}`));
+save.loaded.on((e) => log.info(`loaded ${typeof e.playthroughId}`));
+// (asked once the test has given the fake game its maps: the first ask resolves the catalogue's placements)
+let n = 0, ids = null;
+update.on(async () => {
+  ++n;
+  if (n === 2) {
+    log.info(`before ${states()}`);
+    const lines = await catalogue(), d = await details();
+    ids = lines.map((l) => l.id);
+    log.info(`catalogue ${ids.length > 400} ${lines[ids.indexOf(FALL)].placements} ${lines[ids.indexOf(POE)].placements} ${d[ids.indexOf(POE)].test} ${text(POE, { language: "fr" }) !== text(POE, { language: "en" })} ${text("no.such.key")} ${"effects" in lines[0]}`);
+    changed.on((e) => {
+      const mine = e.lines.filter((l) => l.id === FALL || l.id === POE).map((l) => `${l.id} ${l.previous}->${l.state}`);
+      log.info(`changed ${e.lines.length === ids.length ? "all" : "some"} ${mine.join(", ")}`);
+    });
+  }
+  if (n === 6) {
+    const st = states();
+    log.info(`states ${st.length === ids.length} ${st[ids.indexOf(FALL)]} ${st[ids.indexOf(POE)]}`);
+  }
+});"#,
+    );
+    s.write(
+        "test/t.test.js",
+        r#"export default {
+  "states and their changes": async (game, assert) => {
+    // (made-up placements for the two lines' maps, as the player's game would give them: the Poe chest is the second
+    // of its actor there by id; every other map is missing, its lines never done)
+    game.contentData({ placements: {
+      GerudoValley_Adult: [{ id: "00000000000b0001", actor: "Obj_GerudoValley_Heart_Piece" }],
+      HyruleField_Adult: [{ id: "00000000000a0009", actor: "Obj_TBox_A_01" }, { id: "00000000000a0002", actor: "Obj_TBox_A_01" }],
+    } });
+    game.enterMap("test-field");
+    game.saveGame(0);
+    game.loadSlot(0);
+    await game.frames(90);
+    game.setFlag("IsGet.Weapon_Sword_Master", true);
+    game.takeItem("Item_Bomb");
+    await game.frames(90);
+    game.checkPlace("00000000000b0001");
+    game.setFlag("IsTreasureBoxOpen.655369", true);
+    await game.frames(90);
+    // (the slot loaded again: its saved values back, the items' watch told of it, the states told as a whole)
+    game.loadSlot(0);
+    await game.frames(90);
+    const said = (p) => game.logs.map((l) => l.text).filter((t) => t.startsWith(p));
+    const all = game.logs.map((l) => l.text).join("\n");
+    assert.deepEqual(said("before "), ["before null"], "nothing before the placements are resolved: " + all);
+    assert.deepEqual(said("catalogue "), ["catalogue true 00000000000b0001 00000000000a0009 bool IsTreasureBoxOpen.655369 0 true null false"], all);
+    assert.deepEqual(said("kinds "), [
+      "kinds story,quest,minigame,trade,chest,heart,fairy,bean,poe,skulltula Chests item,heart,skulltula,fairy,rupees,dungeon,upgrade,other Tout le reste KokiriForest 5 ou",
+    ], all);
+    assert.deepEqual(said("states "), ["states true available locked"], all);
+    assert.deepEqual(said("changed "), [
+      "changed all heart.gerudo_valley.waterfall null->available, chest.hyrule_field.north_poe_chest null->locked",
+      "changed some chest.hyrule_field.north_poe_chest locked->available",
+      "changed some heart.gerudo_valley.waterfall available->done, chest.hyrule_field.north_poe_chest available->done",
+      "changed all heart.gerudo_valley.waterfall null->available, chest.hyrule_field.north_poe_chest null->locked",
+    ], all);
+    assert.deepEqual(said("reset"), ["reset", "reset"], "the watch's first places, taken as it went on, and the second load's: " + all);
+    assert.deepEqual(said("granted "), ["granted Item_Bomb true null"], "of the playthrough loaded: " + all);
+    assert.ok(said("loaded ").includes("loaded string"), all);
+  },
+};"#,
+    );
+    let r = run_dir(&s, None);
+    assert_eq!(status_of(&r, "states and their changes").status, Status::Passed, "{r:#?}");
+}
+
+#[test]
+fn a_listener_without_its_permission_does_not_keep_the_progress_reads_going() {
+    // (state.read taken back while changed's listener stays: the game must not read for it, else a change made
+    // meanwhile is read and told to no one, and never told once the permission is back)
+    let s = a_mod(
+        "progress-revoked",
+        r#"import { changed } from "longshot/progress";
+import log from "longshot/log";
+const POE = "chest.hyrule_field.north_poe_chest";
+changed.on((e) => {
+  const poe = e.lines.find((l) => l.id === POE);
+  log.info(`changed ${e.lines.length > 400 ? "all" : "some"}` + (poe ? ` poe ${poe.previous}->${poe.state}` : ""));
+});"#,
+        r#"export default {
+  "a change made while the permission is away is told once it is back": async (game, assert) => {
+    game.enterMap("test-field");
+    game.saveGame(0);
+    game.loadSlot(0);
+    await game.frames(120);
+    game.revoke("state.read");
+    await game.frames(10);
+    game.setFlag("IsGet.Weapon_Sword_Master", true);
+    await game.frames(150);
+    game.grant("state.read");
+    await game.frames(150);
+    const said = game.logs.map((l) => l.text).filter((t) => t.startsWith("changed "));
+    assert.deepEqual(said, ["changed all poe null->locked", "changed some poe locked->available"], game.logs.map((l) => l.text).join("\n"));
+  },
+};"#,
+    );
+    let r = run_dir(&s, None);
+    let t = status_of(&r, "a change made while the permission is away is told once it is back");
+    assert_eq!(t.status, Status::Passed, "{r:#?}");
+}
+
 #[test]
 fn songs_played_their_filter_and_a_flag_bound_to_how() {
     let s = a_mod(
@@ -1179,83 +1412,233 @@ fn every_example_passes_its_tests() {
     assert!(failed.is_empty(), "{passed} passed, {} failed:\n{}", failed.len(), failed.join("\n"));
 }
 
-/// A TypeScript system mod's own tests on the fake game, at least five of them run. A test for each mod, so they run
-/// side by side. `LONGSHOT_COST_REPORT=1`: each cost test's measured ms, its log line, printed passed or not.
-fn system_mod_passes_its_tests(name: &str) {
+/// The system mods whose tests time their own script CPU (cost ceilings times cpuScale, cpu_ref.rs), and the shards
+/// their other tests run in. Such a mod's timed tests (TIMED) are a test of their own, which .config/nextest.toml runs
+/// with the machine to itself; its other tests are split into that many tests, which run beside the rest (the menu's
+/// walk every page and control, minutes in one process). every_system_mod_passes_its_tests leaves these mods out.
+const COST_TIMED: [(&str, usize); 4] = [("menu", 16), ("mod-inspector", 3), ("fps-counter", 4), ("progress", 1)];
+
+/// The tests of COST_TIMED's mods that time their own script CPU (they read game.cpuScale), by the start of their name:
+/// a test that reads it in a shard fails, naming this list.
+const TIMED: [&str; 6] = [
+    "cost: ",
+    "speed: a tab switched to is drawn whole",
+    "a held scroll, an open dropdown, the pointer moving and typing cost the script almost nothing",
+    "every frame well under the script budget",
+    "cost: opened with many mods",
+    "in play, the corner panel always shown and the marks on, a second's work stays far under a callback's 5 ms",
+];
+
+fn timed(test: &str) -> bool {
+    TIMED.iter().any(|t| test.starts_with(t))
+}
+
+/// The fewest tests a system mod must pass (the floors its own test had before they ran side by side); any other mod at
+/// least one, unless every test of it needs the real game (grass's).
+fn passed_floor(name: &str) -> usize {
+    match name {
+        "menu" | "mods-tab" | "crt" | "colour-vision" | "area-names" | "mod-inspector" | "fps-counter"
+        | "benchmark" | "controller-speaker" | "progress" => 5,
+        "skip-title" => 4,
+        _ => 1,
+    }
+}
+
+/// A system mod's own tests on the fake game: what failed (empty: it passed). `LONGSHOT_COST_REPORT=1`: each cost test's
+/// measured ms, its log line, printed passed or not.
+fn system_mod_failures(dir: &Path) -> Vec<String> {
+    let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    system_mod_picked_failures(dir, None, passed_floor(&name))
+}
+
+/// [`system_mod_failures`] of the tests `pick` takes, `floor` of them at least passed.
+fn system_mod_picked_failures(dir: &Path, pick: Option<&dyn Fn(&str) -> bool>, floor: usize) -> Vec<String> {
     let report = std::env::var_os("LONGSHOT_COST_REPORT").is_some_and(|v| v == "1");
     let mut cost = |l: &str| {
         if l.contains("[test info]") && l.contains(" cost: ") {
             println!("{}", l.trim_start());
         }
     };
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../mods").join(name);
-    let r = run(&dir, None, report, &mut cost).expect("a run");
-    let failed: Vec<String> = r
+    let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let r = match super::run_picked(dir, None, report, &mut cost, pick) {
+        Ok(r) => r,
+        Err(e) => return vec![format!("{name}: {e}")],
+    };
+    let mut failed: Vec<String> = r
         .tests
         .iter()
         .filter(|t| t.status.failed())
         .map(|t| format!("{name}: {}: {}", t.name, t.message.lines().take(12).collect::<Vec<_>>().join(" | ")))
         .collect();
+    if r.tests.is_empty() {
+        failed.push(format!("{name}: no test found"));
+    }
+    // (runner.js skips a test that needs the real game as "real game only": a mod with only those, grass, passes none)
+    let game_only =
+        !r.tests.is_empty() && r.tests.iter().all(|t| t.status == Status::Skipped && t.message == "real game only");
+    if !r.tests.is_empty() && !game_only && r.counts().0 < floor {
+        failed.push(format!("{name}: {} passed, fewer than {floor}: {:?}", r.counts().0, r.counts()));
+    }
+    failed
+}
+
+fn system_mods() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../mods")
+}
+
+/// A COST_TIMED mod's timed tests (TIMED's), alone: each of them it has must pass.
+fn system_mod_timed_tests_pass(name: &str) {
+    let want = std::cell::Cell::new(0);
+    let pick = |t: &str| {
+        let is = timed(t);
+        want.set(want.get() + usize::from(is));
+        is
+    };
+    let mut failed = system_mod_picked_failures(&system_mods().join(name), Some(&pick), 1);
+    if want.get() == 0 {
+        failed.push(format!("{name}: none of its tests is in TIMED: take it out of COST_TIMED"));
+    }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
-    assert!(r.counts().0 >= 5, "{name}: its tests ran: {:?}", r.counts());
 }
 
-/// The Insert menu (`game/mods/menu`): the menu's parity with the C++ menu's every row.
-#[test]
-fn the_menu_passes_its_tests() {
-    system_mod_passes_its_tests("menu");
+/// Shard `i` of a COST_TIMED mod's other tests (every `n`th, from the `i`th, of those TIMED leaves), beside the other
+/// tests: a read of cpuScale fails there. Each shard must pass at least one, and the shards together the mod's floor.
+fn system_mod_shard_passes(name: &str, i: usize) {
+    let n = COST_TIMED.iter().find(|(m, _)| *m == name).map(|(_, n)| *n).expect("a COST_TIMED mod");
+    super::cpu_ref::refuse();
+    let j = std::cell::Cell::new(0);
+    let pick = |t: &str| {
+        if timed(t) {
+            return false;
+        }
+        let k = j.get();
+        j.set(k + 1);
+        k % n == i
+    };
+    let failed = system_mod_picked_failures(&system_mods().join(name), Some(&pick), 1);
+    // (the shards' floors together: at least the mod's own, with as many shards as tests at least)
+    let floor = passed_floor(name);
+    let mut failed = failed;
+    if j.get() < floor.max(n) {
+        failed.push(format!("{name}: {} tests besides TIMED's, fewer than {}", j.get(), floor.max(n)));
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
-/// The Mods tab (`game/mods/mods-tab`): its lines and edits.
+/// Every other system mod's own tests (`game/mods/<mod>/test/`), on the fake game, side by side: each must pass (tests
+/// that need the real game are skipped).
 #[test]
-fn the_mods_tab_passes_its_tests() {
-    system_mod_passes_its_tests("mods-tab");
+fn every_system_mod_passes_its_tests() {
+    let mut dirs: Vec<PathBuf> = std::fs::read_dir(system_mods())
+        .expect("game/mods")
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| api::manifest::file::has(p) && p.join("test").is_dir())
+        .collect();
+    dirs.sort();
+    // (the count of game/mods' folders with a test/ when this was written: a mod's tests can't drop out unseen)
+    assert!(dirs.len() >= 23, "the system mods with tests: {dirs:?}");
+    for (name, _) in COST_TIMED {
+        assert!(dirs.iter().any(|d| d.ends_with(name)), "{name}: no game/mods/{name}/test (COST_TIMED)");
+    }
+    dirs.retain(|d| !COST_TIMED.iter().any(|(n, _)| d.ends_with(n)));
+    let failed: Vec<String> = std::thread::scope(|scope| {
+        let handles: Vec<_> = dirs
+            .iter()
+            .map(|d| {
+                scope.spawn(move || {
+                    super::cpu_ref::refuse();
+                    system_mod_failures(d)
+                })
+            })
+            .collect();
+        handles.into_iter().flat_map(|h| h.join().expect("a mod's test thread")).collect()
+    });
+    assert!(failed.is_empty(), "{} failed:\n{}", failed.len(), failed.join("\n"));
 }
 
-/// The system mods that were Rust: the effects, rows and options lines the Rust mods made.
+/// The Insert menu (`game/mods/menu`): its cost tests, alone.
 #[test]
-fn the_crt_filter_passes_its_tests() {
-    system_mod_passes_its_tests("crt");
+fn the_menu_passes_its_timed_tests() {
+    system_mod_timed_tests_pass("menu");
 }
 
+/// The mod inspector's cost test, alone.
 #[test]
-fn colour_vision_passes_its_tests() {
-    system_mod_passes_its_tests("colour-vision");
+fn the_mod_inspector_passes_its_timed_tests() {
+    system_mod_timed_tests_pass("mod-inspector");
 }
 
+/// The FPS counter's cost test, alone.
 #[test]
-fn area_names_passes_its_tests() {
-    system_mod_passes_its_tests("area-names");
+fn the_fps_counter_passes_its_timed_tests() {
+    system_mod_timed_tests_pass("fps-counter");
 }
 
-/// The mod inspector: its window over stand-ins' numbers (`game.fakeMod`, `game.modStats`, `game.controls`).
+/// Progress's cost test (a second's work of the corner panel and the labels), alone.
 #[test]
-fn the_mod_inspector_passes_its_tests() {
-    system_mod_passes_its_tests("mod-inspector");
+fn the_progress_passes_its_timed_tests() {
+    system_mod_timed_tests_pass("progress");
 }
 
-/// The FPS counter: its levels over the fake renderer's statistics (`game.frameStats`).
-#[test]
-fn the_fps_counter_passes_its_tests() {
-    system_mod_passes_its_tests("fps-counter");
+/// COST_TIMED's shards, a test each: the menu's parity with the C++ menu's every row, the mod inspector's window over
+/// stand-ins' numbers (`game.fakeMod`, `game.modStats`, `game.controls`), the FPS counter's levels over the fake
+/// renderer's statistics (`game.frameStats`), Progress's window, corner panel and labels over `longshot/progress`.
+macro_rules! shards {
+    ($($test:ident: $name:literal, $i:literal;)*) => {$(
+        #[test]
+        fn $test() {
+            system_mod_shard_passes($name, $i);
+        }
+    )*};
 }
 
-/// Skip title screen (`game/mods/skip-title`) passes its own tests on the fake game: its rows, the skip asked for only
-/// with the row on, and the row turned off with no save.
+shards! {
+    the_menu_passes_its_tests_0: "menu", 0;
+    the_menu_passes_its_tests_1: "menu", 1;
+    the_menu_passes_its_tests_2: "menu", 2;
+    the_menu_passes_its_tests_3: "menu", 3;
+    the_menu_passes_its_tests_4: "menu", 4;
+    the_menu_passes_its_tests_5: "menu", 5;
+    the_menu_passes_its_tests_6: "menu", 6;
+    the_menu_passes_its_tests_7: "menu", 7;
+    the_menu_passes_its_tests_8: "menu", 8;
+    the_menu_passes_its_tests_9: "menu", 9;
+    the_menu_passes_its_tests_10: "menu", 10;
+    the_menu_passes_its_tests_11: "menu", 11;
+    the_menu_passes_its_tests_12: "menu", 12;
+    the_menu_passes_its_tests_13: "menu", 13;
+    the_menu_passes_its_tests_14: "menu", 14;
+    the_menu_passes_its_tests_15: "menu", 15;
+    the_mod_inspector_passes_its_tests_0: "mod-inspector", 0;
+    the_mod_inspector_passes_its_tests_1: "mod-inspector", 1;
+    the_mod_inspector_passes_its_tests_2: "mod-inspector", 2;
+    the_fps_counter_passes_its_tests_0: "fps-counter", 0;
+    the_fps_counter_passes_its_tests_1: "fps-counter", 1;
+    the_fps_counter_passes_its_tests_2: "fps-counter", 2;
+    the_fps_counter_passes_its_tests_3: "fps-counter", 3;
+    the_progress_passes_its_tests_0: "progress", 0;
+}
+
+/// Every shard of COST_TIMED is a test above: a mod's shards can't grow unseen past its tests.
 #[test]
-fn skip_title_passes_its_tests() {
-    let r = run(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../mods/skip-title"), None, false, &mut |_| {})
+fn every_shard_is_a_test() {
+    let src = include_str!("tests.rs");
+    for (name, n) in COST_TIMED {
+        let ours = src.matches(&format!(": \"{name}\", ")).count();
+        assert_eq!(ours, n, "{name}: {n} shards in COST_TIMED, {ours} in shards!");
+    }
+}
+
+/// The pause menu button (`game/mods/menu-button`): its text in the game's language (#3735).
+#[test]
+fn the_pause_menu_button_passes_its_tests() {
+    let r = run(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../mods/menu-button"), None, false, &mut |_| {})
         .expect("a run");
     let failed: Vec<String> =
         r.tests.iter().filter(|t| t.status.failed()).map(|t| format!("{}: {}", t.name, t.message)).collect();
     assert!(failed.is_empty(), "{}", failed.join("\n"));
-    assert!(r.counts().0 >= 4, "its tests ran: {:?}", r.counts());
-}
-
-/// Controller speaker (`game/mods/controller-speaker`) passes its own tests on the fake game.
-#[test]
-fn controller_speaker_passes_its_tests() {
-    system_mod_passes_its_tests("controller-speaker");
+    assert_eq!(r.counts().0, 2, "its tests ran: {:?}", r.counts());
 }
 
 /// The test of a made-up mod (`dir`'s mod.toml and src/main.js beside its other files) run alone: it must pass.
@@ -1535,10 +1918,12 @@ fn a_grant_with_show_puts_up_the_pickup_window_one_at_a_time() {
     );
     s.write(
         "src/main.js",
-        r#"import { grant, held } from "longshot/items";
+        r#"import { grant, granted, held } from "longshot/items";
 import log from "longshot/log";
 import settings, { changed } from "longshot/settings";
 import { save } from "longshot/storage";
+// (a listener, so items.read alone keeps the items watched once items.grant is taken back)
+granted.on(() => {});
 const give = (list) => {
   for (const item of list.split(" "))
     void grant(item.replace("!", ""), { count: 2, show: !item.endsWith("!") }).catch(() => {});
@@ -1783,6 +2168,171 @@ export default {
     );
     let r = run_dir(&s, None);
     let t = status_of(&r, "the test's grant is given");
+    assert_eq!(t.status, Status::Passed, "{t:?}");
+}
+
+/// The setup API's `game.give` gives its item though the mod lacks `items.grant`: the runner's setup holds it, and its
+/// grant is given while the mod's tests run. (Its setup held `items.grant` only for the call that queued the grant, so
+/// the frame's give never counted the mod: the grant waited for ever, never given, its Promise never settled.)
+#[test]
+fn game_give_is_given_though_the_mod_lacks_items_grant() {
+    let s = Scratch::new("give-without-grant");
+    s.write(
+        "mod.toml",
+        crate::testing::toml_of(
+            r#"{ "id": "local/n", "name": "N", "version": "0.1.0", "api": "0.1", "runtime": "js",
+  "entry": "src/main.js", "permissions": [], "multiplayer": "all" }"#,
+        ),
+    );
+    s.write("src/main.js", "export {};");
+    s.write(
+        "test/t.test.js",
+        r#"export default {
+  "game.give's item is given": async (game, assert) => {
+    game.enterMap("test-field");
+    await game.frames(1);
+    let result = null;
+    game.give("Item_Bomb", 2).then((r) => { result = r; });
+    await game.frames(3);
+    assert.deepEqual(game.grants.map((g) => [g.item, g.count, g.state]), [["Item_Bomb", 2, "given"]]);
+    assert.equal(result, "given");
+  },
+};"#,
+    );
+    let r = run_dir(&s, None);
+    let t = status_of(&r, "game.give's item is given");
+    assert_eq!(t.status, Status::Passed, "{t:?}");
+}
+
+/// The setup API's grant is given though the mod lacks `items.grant`, but no other grant of the mod's is: one the mod
+/// queued before its `items.grant` was taken back stays queued. (Every queued grant of the mod's was given while its
+/// tests ran.)
+#[test]
+fn game_give_gives_its_own_grant_alone() {
+    let s = Scratch::new("give-own-alone");
+    s.write(
+        "mod.toml",
+        crate::testing::toml_of(
+            r#"{ "id": "local/o", "name": "O", "version": "0.1.0", "api": "0.1", "runtime": "js",
+  "entry": "src/main.js", "permissions": ["items.grant"], "multiplayer": "all",
+  "settings": [{ "id": "key", "type": "text", "label": "Key" }] }"#,
+        ),
+    );
+    s.write(
+        "src/main.js",
+        r#"import { grant } from "longshot/items";
+import settings, { changed } from "longshot/settings";
+changed.on(() => void grant("Item_Arrow", { key: settings.get("key") }));"#,
+    );
+    s.write(
+        "test/t.test.js",
+        r#"export default {
+  "game.give's alone": async (game, assert) => {
+    game.enterMap("test-field");
+    game.setState({ mode: "movie" });
+    await game.frames(1);
+    game.setSetting("key", "old");
+    await game.frames(1);
+    game.revoke("items.grant");
+    await game.frames(1);
+    let result = null;
+    game.give("Item_Bomb").then((r) => { result = r; });
+    game.setState({ mode: "play" });
+    await game.frames(4);
+    assert.deepEqual(game.grants.map((g) => [g.item, g.state]), [["Item_Arrow", "queued"], ["Item_Bomb", "given"]]);
+    assert.equal(result, "given");
+  },
+};"#,
+    );
+    let r = run_dir(&s, None);
+    let t = status_of(&r, "game.give's alone");
+    assert_eq!(t.status, Status::Passed, "{t:?}");
+}
+
+/// A test run whose files throw as they load leaves no runner behind: its setup's grants reach nothing after, and a
+/// grant its files made as they loaded goes with it (as when a run ends), never given. (The mod runs first, holding
+/// `items.grant`, as in the game, where a mod's tests start once it runs.)
+#[test]
+fn a_runner_that_did_not_start_is_gone() {
+    let s = a_mod(
+        "runner-fails",
+        "export {};",
+        r#"import items from "longshot/items";
+items.grant("Item_Bomb", { key: "at-load" });
+throw new Error("at load");"#,
+    );
+    let text =
+        api::manifest::file::read(s.path(), usize::MAX).expect("read").expect("a mod.toml").json().expect("json");
+    let manifest = Arc::new(api::manifest::parse(&text, api::manifest::Reader::Player).expect("a manifest"));
+    let _one = ONE_GAME.lock().unwrap_or_else(PoisonError::into_inner);
+    let root = std::fs::canonicalize(s.path()).expect("the folder");
+    let mut session = session::Session::new(&root, manifest);
+    let grants = api::perms::Grants::from_names(["items.grant"]);
+    session.services_mut().perms.get_mut().started("local/t", grants);
+    let r = session.run(find_tests(s.path()), None, 0, &mut |_| {});
+    let why = r.expect_err("the runner failed to start");
+    assert!(why.contains("at load"), "its files threw, after their grant: {why}");
+    assert_eq!(session.services().grants_of("local/t"), [], "the failed run's grant is gone");
+    let perms = session.services().perms.borrow();
+    assert!(!perms.delivers("tests:local/t", api::bindings::Permission::ItemsGrant), "no runner left");
+}
+
+/// A Promise of `game.give`'s is the runner's: the mod turned off and on again before it is given, it is still
+/// settled. (The mod's stop let go of every Promise of its queue's, the runner's too.)
+#[test]
+fn game_give_s_promise_outlives_the_mod_s_stop() {
+    let s = a_mod(
+        "give-turn-off",
+        "export {};",
+        r#"export default {
+  "settled after a restart": async (game, assert) => {
+    game.enterMap("test-field");
+    game.setState({ mode: "movie" });
+    await game.frames(1);
+    let result = null;
+    game.give("Item_Bomb").then((r) => { result = r; });
+    await game.turnOff();
+    await game.turnOn();
+    game.setState({ mode: "play" });
+    await game.frames(4);
+    assert.deepEqual(game.grants.map((g) => [g.item, g.state]), [["Item_Bomb", "given"]]);
+    assert.equal(result, "given");
+  },
+};"#,
+    );
+    let r = run_dir(&s, None);
+    let t = status_of(&r, "settled after a restart");
+    assert_eq!(t.status, Status::Passed, "{t:?}");
+}
+
+/// A test's `game.give(":id")` names an item of its mod's content, as the mod's own `items.grant(":id")` does.
+#[test]
+fn game_give_takes_the_mod_s_own_item() {
+    let s = a_mod(
+        "give-own-item",
+        "export {};",
+        r#"export default {
+  "its own item": async (game, assert) => {
+    game.enterMap("test-field");
+    await game.frames(1);
+    assert.equal(game.content.error, null);
+    const result = await game.give(":Seven");
+    assert.equal(result, "given");
+    assert.deepEqual(game.grants.map((g) => [g.item, g.state]), [[game.content.names.Seven, "given"]]);
+  },
+};"#,
+    );
+    s.write(
+        "mod.toml",
+        crate::testing::toml_of(
+            &MANIFEST
+                .replace("\"state.read\", \"ui.hud\"", "\"content.add\"")
+                .replace("\"settings\":", "\"content\": \"src/content.js\", \"multiplayer\": \"all\", \"settings\":"),
+        ),
+    );
+    s.write("src/content.js", r#"import { item } from "longshot/content"; item({ id: "Seven", from: "Item_Test" });"#);
+    let r = run_dir(&s, None);
+    let t = status_of(&r, "its own item");
     assert_eq!(t.status, Status::Passed, "{t:?}");
 }
 
@@ -2269,4 +2819,209 @@ songPlayed.on((e) => log.info(`song ${e.frame}`));
     let r = run_dir(&s, None);
     let t = status_of(&r, "in order");
     assert_eq!(t.status, Status::Passed, "{r:#?}");
+}
+
+#[test]
+fn native_hud_actions_restore_unsaved_changes_and_preserve_later_game_state() {
+    let s = a_mod(
+        "native-hud-undo",
+        r#"
+import { has } from "longshot";
+import { flags, state, update } from "longshot/game";
+import * as items from "longshot/items";
+import * as player from "longshot/player";
+import { changed, get } from "longshot/settings";
+import log from "longshot/log";
+
+update.on(() => {
+  if (state().mode !== "play") return;
+  const value = get("warn_at");
+  if (value === 6) {
+    items.setEquipment("shield", "Weapon_Shield_Hylian");
+    player.refillMagic();
+  }
+  if (value === 7) log.info(JSON.stringify([
+    items.selectNativeItem("Item_NayruLove"),
+    items.setEquipment("shield", "Weapon_Shield_Mirror"),
+  ]));
+});
+changed.on("warn_at", () => {
+  const value = get("warn_at");
+  if (value === 2) {
+    log.info(JSON.stringify([
+      has("items.nativeItemEligible"), has("items.setEquipment"), has("player.refillMagic"),
+      items.nativeItemEligible("Weapon_Range_Bow"),
+      items.equipmentEligible("weapon", "Weapon_Sword_Kokiri"),
+      items.equipmentEligible("weapon", "Weapon_Sword_Master"),
+      items.setEquipment("weapon", "Weapon_Sword_Master"),
+      items.setEquipment("shield", "Weapon_Shield_Hylian"),
+      items.setAccessoryWorn(true),
+      items.selectNativeItem("Item_DinFire"),
+      items.nativeItemSelected("Item_DinFire"),
+      player.magic()?.current,
+      player.refillMagic(),
+      player.magic()?.current,
+    ]));
+  }
+  if (value === 3) log.info(JSON.stringify([
+    flags.text("PlayerStatus.EquipShield"), items.nativeItemSelected("Item_DinFire"),
+  ]));
+  if (value === 4) log.info(String(items.clearEquipment("accessory")));
+  if (value === 5) log.info(String(items.selectNativeItem("Item_NayruLove")));
+});
+"#,
+        r#"
+const shield = "PlayerStatus.EquipShield";
+const mask = "PlayerStatus.EquipHeadArmor";
+const worn = "PlayerStatus.IsActiveHeadArmor";
+const mp = "PlayerStatus.MP";
+
+async function enter(game) {
+  game.enterMap("test-field", { age: "child" })
+    .setHeld("Weapon_Shield_Deku", 1).setHeld("Weapon_Shield_Hylian", 1)
+    .setHeld("Weapon_Sword_Kokiri", 1).setHeld("Weapon_Sword_Master", 1)
+    .setHeld("Weapon_Range_Bow", 1).setHeld("Item_DinFire", 1)
+    .setHeld("Item_NayruLove", 1).setHeld("Item_Mask_Keaton", 1);
+  game.setFlag(shield, "Weapon_Shield_Deku", { kind: "text" });
+  game.setFlag(mask, "Armor_Child_Mask_Keaton", { kind: "text" });
+  game.setFlag("PlayerStatus.MPMax", 240, { kind: "int" });
+  game.setFlag(mp, 120, { kind: "int" });
+  await game.frames(2);
+}
+
+export default {
+  "stopping restores the native values after play resumes": async (game, assert) => {
+    await enter(game);
+    game.setSetting("warn_at", 2);
+    await game.frames(2);
+    assert.deepEqual(JSON.parse(game.logs.at(-1).text),
+      [true, true, true, false, true, false, false, true, true, true, true, 120, true, 240]);
+    assert.equal(game.flag(shield), "Weapon_Shield_Hylian");
+    assert.equal(game.flag(worn), 1);
+    game.setState({ mode: "paused" });
+    await game.turnOff();
+    await game.frames(2);
+    assert.equal(game.flag(shield), "Weapon_Shield_Hylian", "undo waits for play");
+    assert.equal(game.flag(mp), 240, "refill undo also waits for play");
+    game.setState({ mode: "play" });
+    await game.frames(2);
+    assert.equal(game.flag(shield), "Weapon_Shield_Deku");
+    assert.equal(game.flag(worn), 0);
+    assert.equal(game.flag(mp), 120);
+    await game.turnOn();
+    game.setSetting("warn_at", 3);
+    await game.frames(2);
+    assert.deepEqual(JSON.parse(game.logs.at(-1).text), ["Weapon_Shield_Deku", false]);
+  },
+  "restoring a cleared accessory restores both the assignment and wear": async (game, assert) => {
+    await enter(game);
+    game.setFlag(worn, true, { kind: "bool" });
+    game.setSetting("warn_at", 4);
+    await game.frames(2);
+    assert.equal(game.logs.at(-1).text, "true");
+    assert.equal(game.flag(mask), "");
+    await game.turnOff();
+    await game.frames(2);
+    assert.equal(game.flag(mask), "Armor_Child_Mask_Keaton");
+    assert.equal(game.flag(worn), 1);
+  },
+  "a later magic spend and player gear pick take precedence": async (game, assert) => {
+    await enter(game);
+    game.setSetting("warn_at", 2);
+    await game.frames(2);
+    game.setFlag(mp, 90, { kind: "int" });
+    game.setFlag(shield, "", { kind: "text" });
+    await game.turnOff();
+    await game.frames(2);
+    assert.equal(game.flag(mp), 90);
+    assert.equal(game.flag(shield), "");
+  },
+  "a new instance can reclaim the current value while the old undo waits": async (game, assert) => {
+    await enter(game);
+    game.setSetting("warn_at", 2);
+    await game.frames(2);
+    game.setState({ mode: "paused" });
+    await game.turnOff();
+    await game.turnOn();
+    game.setSetting("warn_at", 6);
+    await game.frames(2);
+    game.setState({ mode: "play" });
+    await game.frames(2);
+    assert.equal(game.flag(shield), "Weapon_Shield_Hylian");
+    assert.equal(game.flag(mp), 240);
+    await game.turnOff();
+    await game.frames(2);
+    assert.equal(game.flag(shield), "Weapon_Shield_Deku");
+    assert.equal(game.flag(mp), 120);
+  },
+  "refused native requests leave the old undo pending": async (game, assert) => {
+    await enter(game);
+    game.setSetting("warn_at", 2);
+    await game.frames(2);
+    game.setState({ mode: "paused" });
+    await game.turnOff();
+    await game.turnOn();
+    game.setHeld("Item_NayruLove", 0);
+    game.setSetting("warn_at", 7);
+    await game.frames(2);
+    assert.equal(game.flag(shield), "Weapon_Shield_Hylian", "undo waits for play");
+    game.setState({ mode: "play" });
+    await game.frames(2);
+    assert.deepEqual(JSON.parse(game.logs.at(-1).text), [false, false]);
+    game.setSetting("warn_at", 3);
+    await game.frames(2);
+    assert.deepEqual(JSON.parse(game.logs.at(-1).text), ["Weapon_Shield_Deku", false]);
+  },
+  "a refill after another spend restores the latest pre-refill amount": async (game, assert) => {
+    await enter(game);
+    game.setSetting("warn_at", 6);
+    await game.frames(2);
+    assert.equal(game.flag(mp), 240);
+    game.setFlag(mp, 60, { kind: "int" });
+    await game.frames(2);
+    assert.equal(game.flag(mp), 240);
+    await game.turnOff();
+    await game.frames(2);
+    assert.equal(game.flag(mp), 60);
+  },
+  "equipment undo waits for Link's original age": async (game, assert) => {
+    await enter(game);
+    game.setSetting("warn_at", 2);
+    await game.frames(2);
+    game.setState({ age: "adult" });
+    await game.turnOff();
+    await game.frames(2);
+    assert.equal(game.flag(shield), "Weapon_Shield_Hylian");
+    game.setState({ age: "child" });
+    await game.frames(2);
+    assert.equal(game.flag(shield), "Weapon_Shield_Deku");
+  },
+  "a completed save retains native changes": async (game, assert) => {
+    await enter(game);
+    game.setSetting("warn_at", 2);
+    await game.frames(2);
+    game.saveGame(0);
+    await game.frames(4);
+    await game.turnOff();
+    await game.frames(2);
+    assert.equal(game.flag(shield), "Weapon_Shield_Hylian");
+    assert.equal(game.flag(mp), 240);
+  },
+  "a refused selection leaves no assignment to record": async (game, assert) => {
+    await enter(game);
+    game.setHeld("Item_NayruLove", 0);
+    game.setSetting("warn_at", 5);
+    await game.frames(2);
+    assert.equal(game.logs.at(-1).text, "false");
+    assert.equal(game.flag(shield), "Weapon_Shield_Deku");
+  },
+};
+"#,
+    );
+    let manifest = MANIFEST
+        .replace(r#""entry":"#, r#""multiplayer":"host", "entry":"#)
+        .replace(r#"["state.read", "ui.hud"]"#, r#"["state.read", "state.write", "items.read", "ui.hud"]"#);
+    s.write("mod.toml", crate::testing::toml_of(&manifest));
+    let r = run_dir(&s, None);
+    assert_eq!(r.counts(), (9, 0, 0), "{r:#?}");
 }

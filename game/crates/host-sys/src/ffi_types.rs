@@ -21,6 +21,12 @@ pub struct GameCallMore {
     pub s0: *mut f32,
     /// Not null: the callee's s1 after the call.
     pub s1: *mut f32,
+    /// How many of `vargs` are set into v0 and up (0 to 8).
+    pub nvargs: c_int,
+    /// The float arguments, each a vector register's low 64 bits.
+    pub vargs: *const u64,
+    /// Not null: four values, the low 64 bits of the callee's v0 to v3.
+    pub vret: *mut u64,
 }
 
 /// One player camera update of an input recording's (`MovieCam` of `host/input_movie.h`).
@@ -45,6 +51,9 @@ pub struct MovieCam {
     pub dpitch: f32,
     /// The camera's update within frame `f`.
     pub i: u32,
+    /// Playing: the recording's view was written into the camera's block at this update, so the mouse camera takes
+    /// the block's angles as its own.
+    pub put: u32,
 }
 
 /// One menu choice of an input recording's (`MovieMenu` of `host/input_movie.h`).
