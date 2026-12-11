@@ -17,7 +17,11 @@ anchoredAtData();
 const read = await loadData([dataDir(START_DIR), dataDir(ITEMS)]);
 const start = readStart(read);
 // (a tier of the campaign's given as a playthrough begins is the items mod's to make: with none the start asks, by name)
-const campaign = start.gives.some((g) => g.item && /^[a-z]/.test(g.item)) && there(MODS.items, "a tier of the campaign's given as a playthrough begins") ? readItems(read) : [];
+const campaign =
+  start.gives.some((g) => g.item && /^[a-z]/.test(g.item)) &&
+  there(MODS.items, "a tier of the campaign's given as a playthrough begins")
+    ? readItems(read)
+    : [];
 applyStart(start);
 holdForHour(start);
 startBeginning(start, travelTo, hereIn(start), campaign);

@@ -41,7 +41,11 @@ const bare = (map: string): string => map.replace(/_(Alternative|MQ)$/, "").repl
  *  as written when a destination has it (`KakarikoVillage_Adult`, `InsideTheDekuTree`); a name without its age
  *  (`KakarikoVillage`) the destination's map of that place for `age` (Link's: the travel takes him in his age), else
  *  its other age's. A name no destination has stays as written (the travel says why it is not taken). */
-export function gameTravelName(map: string, age: "child" | "adult" | null | undefined, destinations: readonly { readonly child: string | null; readonly adult: string | null }[]): string {
+export function gameTravelName(
+  map: string,
+  age: "child" | "adult" | null | undefined,
+  destinations: readonly { readonly child: string | null; readonly adult: string | null }[],
+): string {
   if (destinations.some((d) => d.child === map || d.adult === map)) return map;
   const own = (name: string | null): name is string => name !== null && bare(name) === map;
   const d = destinations.find((x) => own(x.child) || own(x.adult));
@@ -62,7 +66,8 @@ function destinations(): readonly { readonly child: string | null; readonly adul
 
 /** The arrival's map as the game names it to travel there: a campaign map's game name, or one of the game's maps as
  *  its travel takes it (a name without its age: the map of Link's age, `gameTravelName`). */
-const travelName = (to: NonNullable<Start["arrive"]>): string => (to.game ? gameTravelName(to.map, state().age, destinations()) : mapName(to.map));
+const travelName = (to: NonNullable<Start["arrive"]>): string =>
+  to.game ? gameTravelName(to.map, state().age, destinations()) : mapName(to.map);
 
 /** Whether the game's map Link is in (`state().map`) is the arrival's: a campaign map's game name, or one of the game's
  *  maps in either age's file. */
@@ -186,8 +191,12 @@ export const BEGIN_AFTER = WAITS.begin;
 
 /** Whether a frame is one Link may be taken to the campaign's beginning in: in play (not loading, not on the title
  *  screen, not in a movie), in a playthrough not taken there yet, after `played` seconds of play of BEGIN_AFTER. */
-export const beginningDue = (s: { readonly mode: string; readonly loading: boolean }, begun: boolean, played: number, after: number = BEGIN_AFTER): boolean =>
-  !begun && s.mode === "play" && !s.loading && played >= after;
+export const beginningDue = (
+  s: { readonly mode: string; readonly loading: boolean },
+  begun: boolean,
+  played: number,
+  after: number = BEGIN_AFTER,
+): boolean => !begun && s.mode === "play" && !s.loading && played >= after;
 
 /** What the beginning asks the game for, where a test stands in for the game's own: Link's age switched (the game's
  *  player.setAge), the start's gifts given (`give`). */
@@ -251,7 +260,10 @@ export function startBeginning(
           busy = false;
           played = 0;
           if (r.done) log.info(`start: Link made ${start.age} as the playthrough begins`);
-          else log.warn(`start: Link not made ${start.age} (${r.why ?? "?"})${ageTries >= TRIES ? `: given up after ${TRIES} tries` : ""}`);
+          else
+            log.warn(
+              `start: Link not made ${start.age} (${r.why ?? "?"})${ageTries >= TRIES ? `: given up after ${TRIES} tries` : ""}`,
+            );
         },
         (err: unknown) => {
           busy = false;
@@ -306,7 +318,9 @@ export function give(start: Start, campaign: readonly Item[]): void {
       log.warn(`start: ${g.item ?? `${g.rupees} rupees`} not given: ${String(e)}`);
     }
   }
-  log.info(`start: given as the playthrough begins: ${start.gives.map((g) => [g.item ? `${g.count} ${g.item}` : "", g.rupees ? `${g.rupees} rupees` : ""].filter(Boolean).join(" and ")).join(", ")}`);
+  log.info(
+    `start: given as the playthrough begins: ${start.gives.map((g) => [g.item ? `${g.count} ${g.item}` : "", g.rupees ? `${g.rupees} rupees` : ""].filter(Boolean).join(" and ")).join(", ")}`,
+  );
 }
 
 /** Seconds a travel to the beginning waits for its map before it is given up, in a start that names no other
@@ -315,7 +329,12 @@ const ARRIVE_WITHIN = WAITS.arrive;
 
 /** Link taken to a map's arrival through the game's own travel (its arrival there: his place, his facing, his
  *  camera): true once that map is in play. */
-export async function travelTo(map: string, arrival: string, within: number = ARRIVE_WITHIN, game = false): Promise<boolean> {
+export async function travelTo(
+  map: string,
+  arrival: string,
+  within: number = ARRIVE_WITHIN,
+  game = false,
+): Promise<boolean> {
   const to = { map, start: arrival, ...(game ? { game: true as const } : {}) };
   const name = travelName(to);
   const r = await world.travel(name, arrival ? { start: arrival } : {});

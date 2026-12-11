@@ -20,6 +20,10 @@ played. With no such file it skips nothing and takes Link nowhere; with no campa
   position of it (the game's travel takes Link there after the game's own opening: no maps mod), `age` switches Link
   first (`player.setAge`), and `gives` are given once as the playthrough begins (`items.grant`, `player.set`).
 
+**Its code** is in `.src/`, with its comments: edit it there, then run `python3 -I tools/vendor.py` at the campaign's
+root, which writes `src/` (what ships, what the game loads and the tests import) from it without the comments,
+then formatted (`mod format`). Never edit `src/` by hand. A `src/` file named on this page is the same file in `.src/`.
+
 ## Works alone / with
 
 Every sibling is optional (`"? <id> >= 0.1.0"` in `mod.toml`): the mod starts without any of them, and only what
