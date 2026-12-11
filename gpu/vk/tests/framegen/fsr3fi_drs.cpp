@@ -153,11 +153,12 @@ TEST_CASE("FSR 3.1 FI: a render-size change makes only the 9 render-sized images
     EXPECT(g.first_frame && !g.in_general && g.parity == 0 && g.of_frame_index == 0);
     run_layout_transitions(cmd);
     EXPECT(counter_fills == 1);
-    // Partial make_render_set() OOM on render-only resize must drop EVERY image and mark g.failed cleanly
+    // Partial make_render_set() OOM on render-only resize must drop EVERY image cleanly and wait, not end for good (g.failed)
     reset_spies();
     fail_alloc_at = 4;
     EXPECT(!prepare(2560, 1440, 1280, 720, VK_FORMAT_R8G8B8A8_UNORM, 1));
-    EXPECT(g.failed && !g.sized && g.ready == 0 && g.general == 0 && !g.in_general);
+    EXPECT(!g.failed && g.retry_wait > 0 && g.retry_in == g.retry_wait);
+    EXPECT(!g.sized && g.ready == 0 && g.general == 0 && !g.in_general);
     EXPECT(g.width == 0 && g.height == 0 && g.render_width == 0 && g.render_height == 0);
     for (const Image* t : all_images()) EXPECT(t->image == VK_NULL_HANDLE);
     for (const Image& m : g.made) EXPECT(m.image == VK_NULL_HANDLE);

@@ -102,6 +102,11 @@ struct Inputs {
 /// Forgets the sequence, so the next frame is made with the reset flag set: a cut, a load, a resize.
 void reset();
 
+/// (longshot) Frame generation off or not this one, this present (vk_framegen.cpp framegen_idle, every such present): a refused
+/// allocation's wait and the most made frames a size could have are forgotten, so on again tries as many as asked at once, an
+/// Off and On quicker than release's too. The images are kept
+void off();
+
 /// (longshot) Frame generation off or not this one (vk_framegen.cpp framegen_idle): the images let go once the GPU is done with
 /// them, and those of earlier sizes too (free_dead ran only in generate). The next generate makes them again. Every present
 /// while it is idle: nothing to do once they are gone

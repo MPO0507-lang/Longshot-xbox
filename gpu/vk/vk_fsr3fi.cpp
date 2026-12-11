@@ -766,10 +766,12 @@ bool ensure_made(uint32_t n) {
     for (uint32_t i = g.ready; i < n; i++) {
         if (!make_image(g.made[i], g.present_format, g.width, g.height)) {
             if (i > 0) {
+                // (true, as for the first refused: what the backend keeps for the next frame is kept, and generate makes none
+                // of a set past made_most)
                 logf("vk: fsr3fi: made frame %u of %u could not be made: FSR 3.1 makes sets of up to %u frames at %ux%u", i + 1,
                      n, i, g.width, g.height);
                 g.ready = g.made_most = i;
-                return false;
+                return true;
             }
             // (not even one: none of a set made, and the allocation tried again later, not at once nor for good. What the
             // backend keeps for the next frame is kept, and generate makes none of it. A refusal that lasts waits twice as long
@@ -965,7 +967,11 @@ uint32_t generate(VkCommandBuffer cmd, const Inputs& in, const float* times, uin
     // (at least one made frame's image even for a set with none: the history below is kept for the next set either way)
     if (!prepare(in.width, in.height, in.render_width, in.render_height, in.color_format, std::max(1u, count)))
         return 0;
-    if (count > g.made_most) count = 0;   // (a set past the most made at this size: none; the passes below that keep the luma pair and the previous source still run)
+    // (a set past the most made frames this size could have, ensure_made: none of it, and the caller's own interpolation makes
+    // the set. What runs at count 0 still runs: the optical flow's luma and its pyramid, scene change detection, the search and
+    // its filter, reconstruct and dilate, then the copy into fi_previous_source and the luma pair's swap, so the next set has its
+    // history. Of the per-frame passes, from FI setup to inpainting, none runs, and no made frame's image is bound)
+    if (count > g.made_most) count = 0;
     count = std::min(count, g.ready);   // (as many as could be made: ensure_made)
 
     const UniformUpload uniforms = uniform_upload(g.frame_stride);
@@ -1393,9 +1399,13 @@ VkImage made_image(uint32_t i) { return i < g.ready ? g.made[i].image : VK_NULL_
 
 void reset() { g.first_frame = true; }
 
-void release() {
+void off() {
     g.retry_in = g.retry_wait = 0;
-    g.made_most = kMaxMade;   // (a first made frame refused, nothing made: that too is forgotten)
+    g.made_most = kMaxMade;   // (a made frame refused, as many as asked not made: that too is forgotten)
+}
+
+void release() {
+    off();
     if (g.ready || g.sized) {
         size_t n = 0;
         for (Image* t : all_images()) n += t->image != VK_NULL_HANDLE, drop_image(*t);

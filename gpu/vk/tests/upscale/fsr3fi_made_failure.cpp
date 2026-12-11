@@ -1,7 +1,8 @@
 // FSR 3.1 frame generation (vk_fsr3fi.cpp ensure_made, prepare, release) when the device refuses a made frame's image: the
 // next presents do not ask again at once, a set that fits what was made is still prepared, a refused first image keeps the
-// history and is tried again after a wait, a refused scratch rebuild is not for good either, and release() leaves no image
-// and no wait behind. The real functions over a stand-in allocator.
+// history and is tried again after a wait, a refused later one keeps the history too, a refused scratch rebuild is not for
+// good either, off() (every present frame generation is off) forgets the wait and the cap with the images kept, and release()
+// leaves no image and no wait behind. The real functions over a stand-in allocator.
 #include "check.h"
 #include "std_all.h"
 #include <cmath>
@@ -50,7 +51,8 @@ static uint64_t next_img_id = 0x1000;
 static int live_images = 0, made_tries = 0;
 static int refuse_made = -1;     // (the made frame whose image the device has no memory for)
 static bool refuse_scratch = false;   // (every other image refused)
-static void free_dead() {}
+static std::vector<int> dead;   // (the retirement queue release() sweeps: drop_image here frees at once)
+static void free_dead() { dead.clear(); }
 
 static void drop_image(Image& t) {
     if (t.image) live_images--;
@@ -88,9 +90,12 @@ static void clean() {
 TEST_CASE("a made frame refused after four were made: a set of seven is prepared with none of it, and nothing is tried again") {
     clean();
     refuse_made = 4;
-    prep(3840, 2160, 2560, 1440, 7);
+    CHECK(prep(3840, 2160, 2560, 1440, 7));   // (prepared: the history passes still run, generate makes none of the set)
     const int tries = made_tries;
     CHECK(g.made_most == 4);
+    CHECK(g.ready == 4);
+    CHECK(g.of_luma[0].image != VK_NULL_HANDLE);          // (the history kept)
+    CHECK(g.fi_previous_source.image != VK_NULL_HANDLE);
     for (int present = 0; present < 3; present++) {
         CHECK(prep(3840, 2160, 2560, 1440, 7));
         CHECK(g.made_most == 4);
@@ -131,17 +136,48 @@ TEST_CASE("the first made frame refused: the history is kept, the wait runs, the
     CHECK(live_images == 0);
 }
 
-TEST_CASE("frame generation off and on at once forgets a refused first made frame") {
+TEST_CASE("frame generation off and on at once forgets a refused first made frame, before release lets the images go") {
     clean();
     refuse_made = 0;
     prep(3840, 2160, 2560, 1440, 7);
     CHECK(g.made_most == 0);
-    release();   // (off)
+    CHECK(g.retry_in > 0);
+    off();   // (one present off: framegen_idle, long before its release)
     CHECK(g.made_most == kMaxMade);
     CHECK(g.retry_in == 0);
     CHECK(g.retry_wait == 0);
+    CHECK(g.sized);   // (the images kept)
     refuse_made = -1;
-    prep(3840, 2160, 2560, 1440, 7);   // (on: at once, no wait)
+    CHECK(prep(3840, 2160, 2560, 1440, 7));   // (on: at once, no wait)
+    CHECK(g.ready == 7);
+    release();
+    CHECK(live_images == 0);
+}
+
+TEST_CASE("frame generation off and on at once forgets a set's cap after four were made") {
+    clean();
+    refuse_made = 4;
+    CHECK(prep(3840, 2160, 2560, 1440, 7));
+    CHECK(g.made_most == 4);
+    off();
+    refuse_made = -1;
+    CHECK(prep(3840, 2160, 2560, 1440, 7));   // (on: the three more tried at once)
+    CHECK(g.ready == 7);
+    release();
+    CHECK(live_images == 0);
+}
+
+TEST_CASE("release forgets a refused first made frame and lets every image go") {
+    clean();
+    refuse_made = 0;
+    prep(3840, 2160, 2560, 1440, 7);
+    release();
+    CHECK(g.made_most == kMaxMade);
+    CHECK(g.retry_in == 0);
+    CHECK(g.retry_wait == 0);
+    CHECK(live_images == 0);
+    refuse_made = -1;
+    CHECK(prep(3840, 2160, 2560, 1440, 7));
     CHECK(g.ready == 7);
     release();
     CHECK(live_images == 0);

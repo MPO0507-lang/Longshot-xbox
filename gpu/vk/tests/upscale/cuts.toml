@@ -375,11 +375,20 @@ block = "struct State {"
 source = "gpu/vk/vk_fsr3fi.cpp"
 parts = [{block = "bool optical_flow_half_res("}, {block = "std::vector<Image*> display_images()"},
          {block = "std::vector<Image*> render_images()"}, {block = "std::vector<Image*> all_images()"},
-         {block = "void start_wait("}, {block = "bool ensure_made("}, {block = "bool prepare("}, {block = "void release()"}]
+         {block = "void start_wait("}, {block = "bool ensure_made("}, {block = "bool prepare("}, {block = "void off()"},
+         {block = "void release()"}]
 
 [[fsr3fi_mf_fns.mutant]]
-name = "release keeps a refused first made frame's cap"
-replace = [["    g.made_most = kMaxMade;   // (a first made frame refused, nothing made: that too is forgotten)\n", ""]]
+name = "off keeps a refused made frame's cap"
+replace = [["    g.made_most = kMaxMade;   // (a made frame refused, as many as asked not made: that too is forgotten)\n", ""]]
+
+[[fsr3fi_mf_fns.mutant]]
+name = "off keeps a refused first made frame's wait"
+replace = [["void off() {\n    g.retry_in = g.retry_wait = 0;\n", "void off() {\n"]]
+
+[[fsr3fi_mf_fns.mutant]]
+name = "a made frame refused after some were made skips the history passes"
+replace = [["g.made_most = i;\n                return true;", "g.made_most = i;\n                return false;"]]
 
 [[fsr3fi_mf_fns.mutant]]
 name = "a refused first made frame drops the history"
