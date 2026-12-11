@@ -131,7 +131,12 @@ const placements = new PlacementReads(
   (map) => read.placements(map),
   now,
   (map, e) => log.warn(`progress: the placements of ${map} cannot be read (${(e as Error)?.message ?? e}): no labels`
-    + ` there, tried again every ${PlacementReads.RETRY_MS / 1000} s`));
+    + ` there, tried again every ${PlacementReads.RETRY_MS / 1000} s`),
+  // (Link's area in the field comes from them: whoever follows the states reads it again)
+  () => {
+    for (const fn of onChangeFns)
+      fn();
+  });
 
 /** The positions of the catalogue's placements in the map Link is in, by id: empty until the map's are read */
 export function positionsNow(c: Catalogue): ReadonlyMap<string, [number, number, number]> {

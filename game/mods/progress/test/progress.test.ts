@@ -404,6 +404,21 @@ export default {
     assert.deepEqual(said, [], "nothing said: one refusal is the queue full for a moment");
   },
 
+  "a map's placements, once read, are told, so the window draws Link's area again": async (_game, assert) => {
+    const c = cat([{ placements: ["00000000000000ff"] }]);
+    let told = 0;
+    const reads = new PlacementReads(
+      () => Promise.resolve([{ id: "00000000000000ff", position: [1, 2, 3] as [number, number, number] }]),
+      () => 0, () => {}, () => told++);
+    reads.of(c, "Field");
+    assert.equal(told, 0, "not before the read ends");
+    await Promise.resolve();
+    assert.equal(told, 1, "told once read: with no line's state changed since, nothing else would draw the window again");
+    reads.of(c, "Field");
+    await Promise.resolve();
+    assert.equal(told, 1, "a map read is not read again");
+  },
+
   "the line chosen stays chosen when a line above it is done and leaves the list": async (game, assert) => {
     valley(game);
     await catalogueRead(game);

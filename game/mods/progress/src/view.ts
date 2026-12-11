@@ -104,8 +104,9 @@ const IN_FIELD = new Set(["HyruleField", "LakeHylia", "LonLonRanch"]);
 /** A map's placements read for their positions (only the catalogue's lines', by id), the one map Link is in. A read
  *  refused, at once (LimitError with the content queue full of other mods' reads: `ask` throws) or later, is asked again
  *  RETRY_MS after, until it is read; `warn` says it once for that map, after WARN_AFTER refusals in a row (one or two
- *  are the queue full for a moment). `ask` and `clock` are the game's (content.read.placements, time.now), a test's in
- *  the tests. */
+ *  are the queue full for a moment). `read` is told once a map's placements are read: the window, which reads Link's
+ *  area again only when told, draws it again then. `ask` and `clock` are the game's (content.read.placements,
+ *  time.now), a test's in the tests. */
 export class PlacementReads {
   static readonly RETRY_MS = 1000;
   static readonly WARN_AFTER = 30;
@@ -122,6 +123,7 @@ export class PlacementReads {
     private readonly ask: (map: string) => Promise<readonly { id: string; position: [number, number, number] }[] | null>,
     private readonly clock: () => number,
     private readonly warn: (map: string, e: unknown) => void,
+    private readonly read: () => void = () => {},
   ) {}
 
   /** The positions in `map` of `c`'s placements, by id: empty until its placements are read */
@@ -138,10 +140,12 @@ export class PlacementReads {
       }
       // (another map's read since, or a load: that one's)
       asked.then((list) => {
-        if (this.positions === got)
-          for (const p of list ?? [])
-            if (wanted.has(p.id))
-              got.set(p.id, p.position);
+        if (this.positions !== got)
+          return;
+        for (const p of list ?? [])
+          if (wanted.has(p.id))
+            got.set(p.id, p.position);
+        this.read();
       }, (e: unknown) => {
         if (this.positions !== got)
           return;
