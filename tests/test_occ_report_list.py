@@ -508,6 +508,7 @@ uint64_t burst_value = 0;
 void burst_begin(uint64_t value) { burst_open = true; burst_value = value; }
 void burst_end() { burst_open = false; }
 void rb_span_close() {}
+void end_pass(VkCommandBuffer) {}   // (vk_draw.cpp: within a burst, run_submit ends the open pass and its waiting clears)
 void finish_recording(uint64_t) {}
 void log_order_stats() {}
 bool dump_pending() { return false; }
