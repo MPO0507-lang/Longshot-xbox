@@ -125,7 +125,8 @@ struct Pass {
     PendingClears pending;
 };
 
-struct Program { uint64_t key = 0x1234; };
+struct Program { uint64_t key = 0x1234; bool fallback = false; };
+struct DrawArgs { bool mesh = false; };
 struct NvnState { VkRect2D scissor{{0, 0}, {0, 0}}; };
 struct BufferRef { VkBuffer buffer = VK_NULL_HANDLE; VkDeviceSize offset = 0; };
 struct CmdBound {
@@ -147,6 +148,10 @@ static Pass& pass() { return g_pass; }
 static CmdBound& bound() { return g_bound; }
 static bool cmd_fast_on() { return g_cmd_fast; }
 static bool clear_load_op_on() { return g_clear_load_op; }
+static int g_ab = -1;   // (the A/B's value for the switch, -1: no A/B, the normal value)
+static bool env_on_or(const char*, int dflt) { return dflt != 0; }
+static int ab_value(const char*, int normal) { return g_ab < 0 ? normal : g_ab; }
+static struct { int (*ab_value)(const char*, int); } g_host{ab_value}, *host = &g_host;
 static Targets targets(NvnState&) { return g_targets; }
 static bool g_clip_empty = false;   // (the scissor clips the clear to nothing)
 static VkRect2D clear_rect(const NvnState& s, uint32_t w, uint32_t h) {
@@ -296,10 +301,15 @@ static bool is_depth_texture(const Texture* t) {
     return t && (t->aspect & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT));
 }
 // draw()'s own loop over the depths it samples, as it stands there: after draw_hazards, before the draw's begin_pass
-static void sampled_depth_layouts(VkCommandBuffer cmd, const Targets& at, bool depth_fb, [[maybe_unused]] bool fallback_mesh = false) {
+static void sampled_depth_layouts(VkCommandBuffer cmd, const Targets& at, bool depth_fb, const Program& p = Program{},
+                                  const DrawArgs& d = DrawArgs{}) {
     Pass& ps = pass();
+    ''' + parts["fallback_mesh"] + r'''
+    (void)fallback_mesh;
     ''' + parts["sampled_depth_layouts"] + r'''
 }
+
+''' + parts["clear_load_op_begin_recording"] + r'''
 
 template <class T> static T H(uint64_t v) { return reinterpret_cast<T>(static_cast<uintptr_t>(v)); }
 
@@ -795,7 +805,11 @@ int main() {
         (void)draw_hazards(cmd, p, s, g_targets, samples);
         Targets ro = g_targets;
         ro.depth_layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
-        sampled_depth_layouts(cmd, ro, false, true);
+        Program fallback{};
+        fallback.fallback = true;
+        DrawArgs mesh{};
+        mesh.mesh = true;
+        sampled_depth_layouts(cmd, ro, false, fallback, mesh);
         EXPECT(g_begins.size() == 1 && g_ends.size() == 1 && !g_pass.pending.active,
                "6y: a fallback mesh draw's own targets' waiting colour clears go out before its depth's layout");
         end_pass(cmd);   // (fallback_record's, before its dispatch)
@@ -834,6 +848,18 @@ int main() {
                "9c: with the switch off nothing waits, and the flush does nothing");
         end_pass(cmd);
         g_clear_load_op = true;
+    }
+
+    // 10. The switch's reader: unset, on; a recording the A/B gives 0, off; one it gives 1, on.
+    {
+        const bool was = g_clear_load_op;
+        g_ab = -1, clear_load_op_begin_recording();
+        const bool normal = g_clear_load_op;
+        g_ab = 0, clear_load_op_begin_recording();
+        const bool off = g_clear_load_op;
+        g_ab = 1, clear_load_op_begin_recording();
+        EXPECT(normal && !off && g_clear_load_op, "10a: on by default, =0 off, =1 on, by recording");
+        g_ab = -1, g_clear_load_op = was;
     }
 
     // 7a. Full-rect clear followed by partial-rect clear on SAME targets -> full-rect uses LOAD_OP_CLEAR, partial uses vkCmdClearAttachments in same pass.
@@ -1006,6 +1032,13 @@ def build_and_run(cxx: str, headers: Path | None, name: str, source: str, tmp: P
     return r.returncode, r.stdout, r.stderr
 
 
+def one_line(src: str, start: str) -> str:
+    i = src.find(start)
+    if i < 0:
+        raise SystemExit(f"FAIL: {start!r} not found in the source (update the test)")
+    return src[i:src.index("\n", i)]
+
+
 def check_wiring(draw_src: str) -> None:
     switches = (VK / "switches.def").read_text(encoding="utf-8")
     if "SW(RX_VK_CLEAR_LOAD_OP," not in switches:
@@ -1047,6 +1080,9 @@ def main() -> None:
         "end_pass": block(draw_src, "void end_pass("),
         "flush_pending_clears": block(draw_src, "void flush_pending_clears("),
         # (draw()'s loop over the depths it samples: compiled as it stands, 6a and 6e run it)
+        "fallback_mesh": one_line(block(draw_src, "void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d)"),
+                                  "const bool fallback_mesh = "),
+        "clear_load_op_begin_recording": block(draw_src, "void clear_load_op_begin_recording("),
         "sampled_depth_layouts": block(block(draw_src, "void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d)"),
                                        "for (Texture* t : gfx_depth_sampled()) {"),
     }
@@ -1134,6 +1170,20 @@ def main() -> None:
                 "t == at.depth && !fallback_mesh && pending_targets_match",
                 "t == at.depth && pending_targets_match",
                 "6z: the depth is READ_ONLY when the fallback's dispatch samples it",
+            ),
+            (
+                "fallback_predicate_wrong_draws",
+                "fallback_mesh",
+                "p.fallback && d.mesh",
+                "p.fallback && !d.mesh",
+                "6y: a fallback mesh draw's own targets' waiting colour clears go out before its depth's layout",
+            ),
+            (
+                "switch_reader_inverted",
+                "clear_load_op_begin_recording",
+                "g_clear_load_op = v != 0;",
+                "g_clear_load_op = v == 0;",
+                "10a: on by default, =0 off, =1 on, by recording",
             ),
             (
                 "burst_flush_ends_open_pass",

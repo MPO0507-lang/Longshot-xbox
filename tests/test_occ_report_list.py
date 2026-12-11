@@ -511,7 +511,8 @@ void burst_end() { burst_open = false; }
 void rb_span_close() {}
 int burst_flushes = 0;   // (vk_draw.cpp's flush_pending_clears: within a burst, run_submit sends waiting clears out)
 void flush_pending_clears(VkCommandBuffer) { burst_flushes++; }
-void finish_recording(uint64_t) {}
+int finishes = 0;
+void finish_recording(uint64_t) { finishes++; }
 void log_order_stats() {}
 bool dump_pending() { return false; }
 bool dump_on() { return false; }
@@ -670,14 +671,14 @@ void burst_flush() {
     whole.put(NOP_END, nullptr, 0);
     const uint64_t hs = handle(stopped), hw = handle(whole);
     burst_begin(1);
-    burst_flushes = 0;
+    burst_flushes = 0, finishes = 0;
     CHECK(!run_submit(&hs, 1, 1, 11, false, TurfActorSnapshot{}, 0, nullptr, true));
     CHECK(burst_flushes == 1 && qruns.at(11).waiting);
     CHECK(run_submit(&hw, 1, 2, 12, false, TurfActorSnapshot{}, 0, nullptr, true));
-    CHECK(burst_flushes == 2);
+    CHECK(burst_flushes == 2 && finishes == 0);   // (the recording goes on across a burst's pieces)
     burst_end();
     CHECK(run_submit(&hw, 1, 3, 13, false, TurfActorSnapshot{}, 0, nullptr, true));
-    CHECK(burst_flushes == 2);
+    CHECK(burst_flushes == 2 && finishes == 1);
     std::puts("a burst piece sends its waiting clears out before run_submit returns, stopped or not; out of a burst, none");
 }
 '''
@@ -926,6 +927,10 @@ def main():
         if run(compile_fixture(args.cxx, tmp, "broken", fixture(dict(parts, RUN_STOP=late))), "burst_flush", env).returncode == 0:
             sys.exit("FAIL: the broken burst flush (after the stop's return) passed")
         print("PASS: broken, as it must be: the burst flush after the stop's return")
+        ended = parts["RUN_STOP"].replace(flush, flush + "\n    if (burst_open && rec_cur) finish_recording(value);")
+        if run(compile_fixture(args.cxx, tmp, "broken", fixture(dict(parts, RUN_STOP=ended))), "burst_flush", env).returncode == 0:
+            sys.exit("FAIL: the broken burst flush (the recording finished at each piece) passed")
+        print("PASS: broken, as it must be: the recording finished at each burst piece")
         must_pass(exe, "wrong", env, "check")
         must_pass(exe, "wrong", env, "0")
         must_pass(exe, "wrong_missing", env, "check")   # (a missing report the first difference: logged too)
