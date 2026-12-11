@@ -172,10 +172,16 @@ pub fn load(slot: u32) -> bool {
 pub fn step(caller: &mut impl Caller) {
     let Some(slot) = state().load.filter(|l| !l.picked).map(|l| l.slot) else { return };
     let picked = title::pick(caller, slot);
-    let mut s = state();
+    settle(&mut state(), slot, picked);
+}
+
+/// What the pick of `slot` came to, if that load is still asked for: the press may have expired while the pick ran
+/// (another button chosen, on the game's worker thread), and then nothing brings its load back.
+fn settle(s: &mut State, slot: u32, picked: Pick) {
+    let Some(load) = s.load.as_mut().filter(|l| l.slot == slot) else { return };
     match picked {
         Pick::NotYet => {}
-        Pick::Picked => s.load = Some(Load { slot, picked: true }),
+        Pick::Picked => load.picked = true,
         Pick::Cannot(why) => {
             host_sys::log::warn(&format!("title menu: save slot {slot} cannot be loaded: {why}"));
             s.load = None;
@@ -337,6 +343,19 @@ mod tests {
     use host_sys::fake;
 
     const GRAPH: u64 = 0x8000_0000;
+
+    #[test]
+    fn a_pick_does_not_bring_back_a_load_dropped_while_it_ran() {
+        let mut s = State { owner: None, presses: 0, pressed: None, load: None, patched: None };
+        settle(&mut s, 3, Pick::Picked);
+        assert!(s.load.is_none());
+        // (nor mark another slot's load, asked meanwhile)
+        s.load = Some(Load { slot: 4, picked: false });
+        settle(&mut s, 3, Pick::Picked);
+        assert!(s.load.is_some_and(|l| l.slot == 4 && !l.picked));
+        settle(&mut s, 4, Pick::Picked);
+        assert!(s.load.is_some_and(|l| l.picked));
+    }
 
     #[test]
     fn a_patched_word_is_put_back_only_into_its_own_graph() {

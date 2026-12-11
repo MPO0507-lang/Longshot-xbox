@@ -3897,6 +3897,9 @@ impl Loader {
                 }
             }
             Edit::Permission { id, name, on } => {
+                if !on {
+                    services.title_menu_revoked(&id, &name);
+                }
                 if let Some(save) =
                     services.perms.get_mut().switch(&id, &name, on, self.row(&id).is_some_and(|i| self.rows[i].system))
                 {

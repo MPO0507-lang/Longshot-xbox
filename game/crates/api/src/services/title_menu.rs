@@ -51,6 +51,20 @@ impl Services {
         }
     }
 
+    /// The player switched `permission` of `id` off in the Mods tab: the button goes back there and then, before the
+    /// switch is applied to the running mod at the next frame, so no load asked for is answered in between.
+    pub(crate) fn title_menu_revoked(&mut self, id: &str, permission: &str) {
+        if permission != Permission::UiTitlemenu.name() {
+            return;
+        }
+        let Some((owner, h)) = self.title_menu.get_mut().taken.clone() else { return };
+        if owner.as_str() == id
+            && let Some(live) = self.title_button_give(&owner, h)
+        {
+            self.live_end(live);
+        }
+    }
+
     /// A load asked for goes on, and the presses since the last frame go to the button.
     pub(crate) fn title_menu_step(&mut self, main: &MainThread, scripts: &mut dyn ScriptHost) {
         self.title_menu_check();
