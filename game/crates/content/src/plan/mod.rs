@@ -43,6 +43,7 @@ mod raw;
 #[cfg(test)]
 mod vectors;
 
+pub use declare::is_zs;
 pub use outputs::{Game, GameAction, GameFiles, GameModel, GameSchedule, Output, OutputError, OutputFile, RUN_CLIPS};
 
 use strict_json::JsonError;
@@ -133,10 +134,12 @@ pub enum Kind {
     Schedule,
     /// `content.map`: a map of the mod's own, a scene the game loads.
     Map,
+    /// `content.alias`: one of the player's own game files served at another RomFS path.
+    Alias,
 }
 
 impl Kind {
-    const ALL: [Kind; 17] = [
+    const ALL: [Kind; 18] = [
         Kind::Item,
         Kind::Actor,
         Kind::Model,
@@ -154,6 +157,7 @@ impl Kind {
         Kind::Patrol,
         Kind::Schedule,
         Kind::Map,
+        Kind::Alias,
     ];
 
     /// Its name as the content module and the plan write it ("item", "changeActor" ...).
@@ -177,6 +181,7 @@ impl Kind {
             Kind::Patrol => "patrol",
             Kind::Schedule => "schedule",
             Kind::Map => "map",
+            Kind::Alias => "alias",
         }
     }
 
@@ -194,7 +199,7 @@ impl Kind {
     /// Named by the mod's own id. The others are named by what they name: a text by its label, a change by the
     /// placement's id, a modelOf by the name given, a changeActor by the game's actor (its id the stage's own, "C" and
     /// 8 hex digits, for its skin's and animations' names), a patch by nothing, a message file by its file, a sound by
-    /// the stream it replaces, a patrol and a schedule by the placement that walks.
+    /// the stream it replaces, a patrol and a schedule by the placement that walks, an alias by the path it serves.
     fn has_id(self) -> bool {
         !matches!(
             self,
@@ -207,6 +212,7 @@ impl Kind {
                 | Kind::Sound
                 | Kind::Patrol
                 | Kind::Schedule
+                | Kind::Alias
         )
     }
 
