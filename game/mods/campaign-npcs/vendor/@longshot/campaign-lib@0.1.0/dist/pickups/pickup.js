@@ -164,6 +164,7 @@ export const pickupItem = (p) => `Obj_${wordOf(PICKUPS_MOD)}_${gameId(p.id)}`;
 export const liesFlag = (p) => (p.appears ? `${gameId(p.id)}Lies` : null);
 export const takenLocation = (p) => `${p.takes.map}/${p.takes.placement}`;
 export const takenCopied = (p) => p.gives !== undefined && p.name !== undefined;
+export const gameOpenedFlag = (p) => `IsTreasureBoxOpen.${BigInt(`0x${p.takes.placement}`).toString()}`;
 export function atHere(at, map, age) {
     if (!map || !(map === at.map || map.startsWith(`${at.map}_`)))
         return false;
