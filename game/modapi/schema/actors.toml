@@ -440,9 +440,9 @@ since = "0.1"
 permission = "actors.read"
 contexts = ["mod"]
 method = true
-doc = """Every animation state the actor's animation set has, as the game's data names them (the names `play` takes, the face's among them: `faceNames` lists those alone), read from the game's data when called, sorted and without repeats. The actor's own set, so a list differs from one kind of actor to the next: for a tool that shows what a character can do (an editor's animation list). Null for an actor gone or whose controller cannot be read. **Preview**: docs/dev/reference/actors.md#animations."""
+doc = """The animation states found in the actor's animation graphs, as the game's data names them (the names `play` takes, the face's among them: `faceNames` lists those alone), read from the game's data when called, sorted and without repeats. The actor's own set, so a list differs from one kind of actor to the next: for a tool that shows what a character can do (an editor's animation list). The list may be incomplete: an actor with several graphs gives the names of those that can be read, and a state no record of the graph names is missed. Null for an actor gone or when none of its graphs can be read. **Preview**: docs/dev/reference/actors.md#animations."""
 params = [{ name = "actor", type = "Actor", doc = "The actor, Link too." }]
-returns = { type = "list<string>?", doc = "The names, sorted; null when they cannot be read." }
+returns = { type = "list<string>?", doc = "The names found, sorted; null when no graph can be read." }
 
 [[function]]
 name = "play"
@@ -454,8 +454,9 @@ doc = """Plays an animation state on one slot of the actor's animation controlle
 nodes ask for one: the actor's next update makes the request (the game's own, so it cross-fades from what played \
 before, and its animation events fire). `name` is a state the actor's animation set has (`faceNames` lists the face \
 ones); a name it has not is ArgumentError where the set is known (read from the game's data, it may miss a state no record names), and the game's choice where it is not. The name is \
-kept by the engine for the session, so it outlives the animation in the slot; at most 1024 different names are kept in \
-all (LimitError past that). The game's own behaviour may play over it at any time, or wait for the animation it \
+kept by the engine for the session, so it outlives the animation in the slot; at most 128 different names are kept \
+for one mod, and 1024 in all (LimitError past either: a mod that plays every name of `animationNames` stops at its \
+128th). The game's own behaviour may play over it at any time, or wait for the animation it \
 expected: the changes are the actor's own to take, and **the game's behaviour plays its own state again at \
 the next update** (a waiting actor plays its waiting state at each update it is not playing it): to keep an animation, cancel the game's own \
 plays of that slot with `setAnimationRules` (a mod's own `play` and `expression` are never ruled). In play only: \

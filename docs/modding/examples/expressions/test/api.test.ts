@@ -1,7 +1,7 @@
 // The animation API's calls and refusals against the fake game, from the tests' own code (which holds the mod's
 // permissions: actors.read and actors.animate): what plays, what is held, what the rules do, and what is refused.
 
-import { animSlots, animated, animation, clearAnimRate, clearAnimationRules, expression, faceNames, list, play, setAnimRate, setAnimVar, setAnimationRules, stopAnimation } from "longshot/actors";
+import { animSlots, animated, animation, animationNames, clearAnimRate, clearAnimationRules, expression, faceNames, list, play, setAnimRate, setAnimVar, setAnimationRules, stopAnimation } from "longshot/actors";
 import type { Actor } from "longshot";
 import type { FakeGame, Tests } from "longshot/testing";
 
@@ -24,6 +24,26 @@ export default {
     assert.equal(slots.length, 9);
     assert.deepEqual(slots.filter((s) => s.label).map((s) => [s.slot, s.label]), [[0, "body"], [4, "face"], [6, "voice"], [8, "mask"]]);
     assert.equal(animation(actor("Pot"))!.every((s) => s.label === null), true, "the labels are Link's");
+  },
+
+  "animationNames lists each actor's own states, the faces among them, in both forms; a gone actor's is null": async (game, assert) => {
+    scene(game);
+    await game.frames(2);
+    const link = actor("Player");
+    const pot = actor("Pot");
+    const names = animationNames(link)!;
+    assert.deepEqual(names, [...names].sort(), "sorted");
+    assert.equal(new Set(names).size, names.length, "without repeats");
+    for (const n of ["FaceCalm", "FaceGlad", "Idle", "Walk", "Roll"]) assert.ok(names.includes(n), `${n} in Link's states`);
+    assert.deepEqual(link.animationNames(), names, "the method gives the export's list");
+    assert.deepEqual(names.filter((n) => n.startsWith("Face")), faceNames(link), "the faces are faceNames'");
+    const potNames = pot.animationNames()!;
+    assert.ok(potNames.includes("FaceCalm") && !potNames.includes("FaceGlad"), "the pot's own set");
+    assert.notDeepEqual(potNames, names, "a list differs from one actor to the next");
+    assert.equal(play(link, animSlots.body, names.find((n) => !n.startsWith("Face"))!), true, "a listed name plays");
+    game.removeActor("pot");
+    await game.frames(1);
+    assert.equal(animationNames(pot), null, "an actor gone");
   },
 
   "play and expression are made at the actor's next update, and unknown names are refused": async (game, assert) => {
