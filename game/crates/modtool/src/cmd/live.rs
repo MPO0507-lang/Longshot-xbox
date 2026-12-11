@@ -40,7 +40,11 @@ pub(crate) const COMMANDS: [(&str, &str, &str); 22] = [
         "<code> | -f FILE [--id ID] [--timeout S]",
         "code run in the mod's own runtime (mod run --eval); its value printed",
     ),
-    ("shot", "[PATH] [--after FRAME] [--overlays] [--timeout S]", "a PNG of the next present (PATH, else shots/ beside the socket); --overlays: as the window shows it, the mods' UI and the menu too"),
+    (
+        "shot",
+        "[PATH] [--after FRAME] [--overlays] [--timeout S]",
+        "a PNG of the next present (PATH, else shots/ beside the socket); --overlays: as the window shows it, the mods' UI and the menu too",
+    ),
     (
         "press",
         "<BUTTONS> [--frames N] [--at N] [--exclusive | --no-exclusive] [--no-wait] [--timeout S]",

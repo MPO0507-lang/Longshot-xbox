@@ -45,8 +45,8 @@ pub mod byml;
 /// CRC-32 (the `mod-archive` crate's, which its zip reader checks entries with).
 pub use mod_archive::crc;
 pub mod evfl;
-pub mod ips;
 pub mod foliage;
+pub mod ips;
 pub mod json;
 // (the parts that reach the host through host-sys: off in longshot-game's build script, which has no C host to link)
 #[cfg(feature = "runtime")]

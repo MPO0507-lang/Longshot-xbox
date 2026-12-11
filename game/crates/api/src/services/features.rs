@@ -238,7 +238,9 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
         "game.setTime" => state_has(st::MODE | st::TIME_OF_DAY) && game_core::layout::debug::SET_TIME.exists(),
         "game.mapLoading" | "game.mapLoaded" => state_has(st::LOADING | st::MAP),
         // (the map watch's loads, and the game's flags the after-load graph waits on: api::map_hold)
-        "game.holdMap" => state_has(st::LOADING | st::MAP) && game_core::locations::Location::flags_setBool.func().is_some(),
+        "game.holdMap" => {
+            state_has(st::LOADING | st::MAP) && game_core::locations::Location::flags_setBool.func().is_some()
+        }
         // (the game's own skip prompt screen and its find: api::services::skip_prompt)
         "game.skipPrompt" => game_core::skip_prompt::available(),
         // (the event request a teleport sends, as world.travel: a build without its calls refuses each ask, saying so)

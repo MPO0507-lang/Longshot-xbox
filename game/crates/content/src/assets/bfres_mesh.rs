@@ -731,7 +731,9 @@ mod tests {
 
     #[test]
     fn a_bone_index_in_the_integer_formats() {
-        for (format, size) in [(0x0203, 1), (0x0903, 2), (0x0A03, 2), (0x0B03, 4), (0x1203, 4), (0x1403, 4), (0x0B04, 4)] {
+        for (format, size) in
+            [(0x0203, 1), (0x0903, 2), (0x0A03, 2), (0x0B03, 4), (0x1203, 4), (0x1403, 4), (0x0B04, 4)]
+        {
             assert_eq!(size_of(format), size, "{format:#06x}");
             let mut o = [0xAAu8; 8];
             assert!(encode(format, [0.0; 4], &mut o), "{format:#06x}");

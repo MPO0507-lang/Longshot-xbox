@@ -110,8 +110,14 @@ pub(crate) fn run(args: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) -> Resul
     std::fs::create_dir_all(target.join("game/maps")).map_err(|e| Error::io(&target, e))?;
     // (the maps written before and still there kept in the index: a run adds maps, it never forgets them)
     let mut index_maps = previous_maps(&target);
-    let mut wanted: Vec<String> =
-        a.value("--maps").into_iter().flat_map(|l| l.split(',')).map(str::trim).filter(|m| !m.is_empty()).map(str::to_owned).collect();
+    let mut wanted: Vec<String> = a
+        .value("--maps")
+        .into_iter()
+        .flat_map(|l| l.split(','))
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .map(str::to_owned)
+        .collect();
     let named: BTreeSet<String> = wanted.iter().cloned().collect();
     if a.has("--all-maps") {
         // (every map of the game, child and adult and each variant: `mod data --lists maps`'s names)
@@ -310,7 +316,9 @@ fn map_placements(reader: &mut super::data::Reader<'_>, map: &str) -> Result<Vec
             // (its 64-bit Hash, the name a placement patch gives it: "0x" and 16 hex digits)
             let hash = match &p["Hash"] {
                 Value::Number(n) => n.as_u64().or_else(|| n.as_i64().map(|i| i as u64)),
-                Value::String(t) => t.parse::<u64>().ok().or_else(|| u64::from_str_radix(t.trim_start_matches("0x"), 16).ok()),
+                Value::String(t) => {
+                    t.parse::<u64>().ok().or_else(|| u64::from_str_radix(t.trim_start_matches("0x"), 16).ok())
+                }
                 _ => None,
             };
             out.push(json!({
@@ -337,9 +345,7 @@ fn previous_maps(target: &Path) -> serde_json::Map<String, Value> {
         .ok()
         .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
         .and_then(|v| v["maps"].as_object().cloned())
-        .map(|m| {
-            m.into_iter().filter(|(_, e)| e["file"].as_str().is_some_and(|f| target.join(f).is_file())).collect()
-        })
+        .map(|m| m.into_iter().filter(|(_, e)| e["file"].as_str().is_some_and(|f| target.join(f).is_file())).collect())
         .unwrap_or_default()
 }
 

@@ -89,7 +89,8 @@ fn is_submod(folder: &Path) -> bool {
 /// package, the author's own shared code): it reaches the mod through `mod vendor`, as its copy in `vendor/`.
 fn is_package(folder: &Path) -> bool {
     std::fs::read_to_string(folder.join("package.json")).is_ok_and(|t| {
-        serde_json::from_str::<serde_json::Value>(&t).is_ok_and(|v| v.get("name").is_some_and(serde_json::Value::is_string))
+        serde_json::from_str::<serde_json::Value>(&t)
+            .is_ok_and(|v| v.get("name").is_some_and(serde_json::Value::is_string))
     })
 }
 
