@@ -247,12 +247,14 @@ impl DocOptions {
         let mut launcher = OptionsDoc::parse(&text);
         options_store::migrate_legacy_choices(&mut launcher, &self.decls);
         let mut doc = self.doc();
-        let before: BTreeMap<String, String> = doc
+        let mut before: BTreeMap<String, String> = doc
             .value_text(settings_file::LAUNCHER_READ)
             .unwrap_or_default()
             .split(';')
             .filter_map(|kv| kv.split_once('=').map(|(k, v)| (k.to_owned(), v.to_owned())))
             .collect();
+        // (the record an older Longshot made holds the old choice's key and index: the same value as the slider's)
+        options_store::migrate_legacy_pairs(&mut before, &self.decls);
         let (mut read, mut set) = (Vec::new(), Vec::new());
         for key in launcher.keys() {
             let (Some(d), Some(t)) = (self.decl(key), launcher.value_text(key)) else { continue };
@@ -1502,6 +1504,10 @@ mod tests {
         let d = doc("options_version=9\nstick_dead_zone=2\ndrs_target=6\n", &[]);
         assert_eq!(d.snapshot().stick_dead_zone_percent, 10, "the host's snapshot");
         assert_eq!(d.snapshot().drs_target_fps, 60);
+        // (what the menu's service reads: the options file's line, under the slider's key, and none under the old one)
+        let lines: &dyn api::settings::OptionsFile = &d;
+        assert_eq!(lines.line("stick_dead_zone_percent").as_deref(), Some("10"), "the menu's value");
+        assert_eq!(lines.line("stick_dead_zone"), None);
         let text = d.file_text();
         assert!(text.contains("stick_dead_zone_percent = 10"), "written under its own key\n{text}");
         assert!(!text.contains("stick_dead_zone ") && !text.contains("drs_target "), "the old lines gone\n{text}");
@@ -1996,6 +2002,25 @@ fog_sky_scattering_percent = 150
         let d = DocOptions::open(Some(file.clone()), options_store::area_decls(), None, &[]);
         assert_eq!(d.file_line("vsync").as_deref(), Some("0"), "changed in the launcher: set");
         assert_ne!(d.file_line("fullscreen").as_deref(), Some("1"), "still the game's");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A launcher that holds the choice a slider was (`stick_dead_zone=2`) and a record of it made before: the same value
+    /// as the slider's now, so a number picked in the game since stays.
+    #[test]
+    fn a_launchers_old_choice_and_its_record_do_not_overwrite_a_later_pick_in_the_game() {
+        let dir = scratch("launcher-slider");
+        let file = dir.join("settings.toml");
+        std::fs::write(dir.join(settings_file::LAUNCHER_FILE), "stick_dead_zone=2\n").expect("written");
+        let d = DocOptions::open(Some(file.clone()), options_store::area_decls(), None, &[]);
+        assert_eq!(d.file_line("stick_dead_zone_percent").as_deref(), Some("10"), "the launcher's third choice: 10%");
+        // (as the version before left it: the old key's index recorded; 30% picked in the game since)
+        d.set_line(settings_file::LAUNCHER_READ, "stick_dead_zone=2");
+        d.set_line("stick_dead_zone_percent", "30");
+        assert!(d.flush());
+        drop(d);
+        let d = DocOptions::open(Some(file), options_store::area_decls(), None, &[]);
+        assert_eq!(d.file_line("stick_dead_zone_percent").as_deref(), Some("30"), "unchanged in the launcher: the game's pick");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -117,6 +117,13 @@ fn a_run_set_with_the_old_choices_key_still_applies_as_the_slider() {
     let (named, _) = crate::run_set::parse("system/controls:stick_dead_zone=\"30\"");
     assert!(overrides(&s, &named, &[], &BTreeMap::new(), &mut bad)
         .contains(&("stick_dead_zone_percent".to_owned(), "30".to_owned())), "the quoted name 30 is 30%, not place 30");
+    // (a quoted one with no name like it is a place: "2" is the third; "5" is the name of 5%)
+    let (place, _) = crate::run_set::parse("system/controls:stick_dead_zone=\"2\",system/graphics:drs_target=\"6\"");
+    let mut place_bad = Vec::new();
+    let o = overrides(&s, &place, &[], &BTreeMap::new(), &mut place_bad);
+    assert!(o.contains(&("stick_dead_zone_percent".to_owned(), "10".to_owned())) && place_bad.is_empty(), "{o:?} {place_bad:?}");
+    let (name, _) = crate::run_set::parse("system/controls:stick_dead_zone=\"5\"");
+    assert!(overrides(&s, &name, &[], &BTreeMap::new(), &mut place_bad).contains(&("stick_dead_zone_percent".to_owned(), "5".to_owned())));
     // (a bare number is a place: 30 is past the six, never the name)
     let (bare, _) = crate::run_set::parse("system/controls:stick_dead_zone=30");
     let mut bare_bad = Vec::new();

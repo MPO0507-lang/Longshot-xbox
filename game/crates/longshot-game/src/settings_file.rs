@@ -570,7 +570,8 @@ fn one_value(schema: &Schema, id: &str, key: &str, value: &str, bad: &mut Vec<St
         let raw = value.trim();
         let text = raw.trim_matches('"');
         let picked = if raw.starts_with('"') {
-            was.iter().find(|(label, _)| name_of(label) == text)
+            // (a quoted one: the name, else the place a choice's index read from a string was)
+            was.iter().find(|(label, _)| name_of(label) == text).or_else(|| text.parse::<usize>().ok().and_then(|i| was.get(i)))
         } else {
             raw.parse::<usize>().ok().map_or_else(
                 || was.iter().find(|(label, _)| name_of(label) == text),

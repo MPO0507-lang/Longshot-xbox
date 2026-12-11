@@ -259,6 +259,20 @@ pub fn parse_size(text: &str) -> (u32, u32) {
 /// line before anything reads the file, and the old line taken out, so the value is the same for the menu, the host's
 /// snapshot and the file written next. A file that has the slider's own line keeps it; an old option the choice had
 /// none of (an index past its list) is left out, the default.
+pub fn migrate_legacy_pairs(pairs: &mut BTreeMap<String, String>, decls: &[SettingDecl]) {
+    for d in decls {
+        let Some((old, was)) = d.native.legacy_choice.as_ref() else { continue };
+        let Some(text) = pairs.remove(old.as_str()) else { continue };
+        if pairs.contains_key(d.key.as_ref()) {
+            continue;
+        }
+        if let Some(&(_, value)) = usize::try_from(atoi(&text)).ok().and_then(|i| was.get(i)) {
+            pairs.insert(d.key.to_string(), value.to_string());
+        }
+    }
+}
+
+/// [`migrate_legacy_pairs`] over a document's lines.
 pub fn migrate_legacy_choices(doc: &mut OptionsDoc, decls: &[SettingDecl]) -> bool {
     let mut moved = false;
     for d in decls {
