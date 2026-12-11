@@ -1708,6 +1708,27 @@ pub(crate) mod tests {
         write_flow("Npc_Villager", &TALK_ACTORS, &events)
     }
 
+    /// The talk of two characters through one flow, as the game shares some (`Npc_Villager.bfevfl`; nothing of the
+    /// game's): a switch on the action like [`talk_flow`]'s, whose `Action1` and `Action2` (0 to 3) go to the
+    /// villager's lines and `Action3` and `Action4` (4 to 7) to the other character's, every other one of the 22 to the
+    /// error event, and 22 (a walk) none.
+    pub(crate) fn shared_talk_flow() -> Vec<u8> {
+        let cases: Vec<(u32, u16)> = (0..22).map(|v| (v, if v < 8 { u16_of(v as usize + 1) } else { 9 })).collect();
+        let events = [
+            ("Event0", Ev::Switch(0, 0, Box::leak(cases.into_boxed_slice()))),
+            ("There1", Ev::Action(0, 0, NONE)),
+            ("Way1", Ev::Action(0, 0, NONE)),
+            ("There2", Ev::Action(0, 0, NONE)),
+            ("Way2", Ev::Action(0, 0, NONE)),
+            ("OtherThere3", Ev::Action(0, 0, NONE)),
+            ("OtherWay3", Ev::Action(0, 0, NONE)),
+            ("OtherThere4", Ev::Action(0, 0, NONE)),
+            ("OtherWay4", Ev::Action(0, 0, NONE)),
+            ("Error", Ev::Action(1, 0, NONE)),
+        ];
+        write_flow("Npc_Villager", &TALK_ACTORS, &events)
+    }
+
     /// A flow named `name` of these actors and events, its one entry point (`Talk`) starting at the first event.
     fn write_flow(name: &str, actors_of: &[(&str, &[&str], &[&str])], events_of: &[(&str, Ev)]) -> Vec<u8> {
         let mut w = Writer { b: Vec::new(), ptrs: BTreeSet::new() };
