@@ -3,12 +3,12 @@
 > **Preview, API 0.x.** The manifest field, the resolver's rule and the title menu's story action are built and tested
 > without the game (the vectors, the fake game); a game run confirms the action, the menu entry and the restart.
 
-A **campaign** is a modpack, a mod of mods, that tells another story than the game's: its own enemies, items,
-placements, map connections and flags, played in saves of its own. The player picks the story at the title screen or
-in the game's menu: the game's own, or one of the campaigns installed. Everything a campaign changes is done by the mods
-it brings, with the
-API's usual tools ([content](content.md), [actors](actors.md), [behaviour](behaviour.md), [rules](rules.md),
-[storage](storage.md)); what makes a mod a campaign is two lines of its `mod.toml`.
+A **campaign** is a modpack, a mod of mods, played in saves of its own. The player picks it at the title screen or in
+the game's menu: the game's own story, or one of the campaigns installed. While it is played, only it and the mods it
+names load. Most campaigns tell another story than the game's (their own enemies, items, placements, map connections
+and flags), but nothing requires one to: what makes a mod a campaign is two lines of its `mod.toml`, and everything it
+changes is done by the mods it brings, with the API's usual tools ([content](content.md), [actors](actors.md),
+[behaviour](behaviour.md), [rules](rules.md), [storage](storage.md)).
 
 **At its barest, a campaign is a separate save system**: a `mod.toml` with `[campaign]` and `saves = "separate"`, and no
 code. The title screen offers it, and picking it plays the game in saves of its own, with the player's other mods held
@@ -54,11 +54,20 @@ description = "Another story of Hyrule, with its own enemies and its own roads."
   story later without going back to the title.
 - **A choice starts the game again.** What a campaign adds is made while the game starts, and the saves it plays in are
   chosen then, so another story is another start: the chosen campaign is switched on, every other campaign off, and the
-  game restarts (the Mods tab's Restart now). Picking the story already played asks for no switch.
+  game restarts (the Mods tab's Restart now). Picking the story already played restarts nothing: it only undoes a
+  campaign switch made in the Mods tab since the start. A restart that does not come within 10 seconds (the game
+  refused it) gives the row back on the story played.
+- **The row follows the Mods tab.** A campaign installed, switched or taken out in the Mods tab is in the row's choice
+  at once; the story played stays the one this start plays until the game starts again.
 - **Each story has its own saves.** Original plays in the player's own save slots. A campaign plays in its mod's own save
   folder (`saves = "separate"`, [a mod's own save folder](storage.md#a-mods-own-save-folder)), so the stories never mix.
-- **No campaign installed, no story action.** With only the game's own story there is nothing to switch; the command
-  entry and the Mods tab still offer campaign switches (turn one on, the others off, then restart).
+- **No campaign installed, no story action.** With only the game's own story there is nothing to switch: no row at the
+  title screen and no **Choose your story** in the Insert menu.
+- **Another mod holding the title screen's entry** (any mod with `ui.titlemenu` that set one first,
+  [the title screen](title-menu.md#one-mod-at-a-time-the-entry-and-the-look)) leaves no room for the story row: the log
+  says so, and the Insert menu's command still switches the story.
+- **The row's setting**: Options' **Story entry at the title screen** (`ask_at_title`, on). Off, the row is gone at once
+  and the story is changed in the Mods tab or with the Insert menu's command.
 
 ## Only the campaign's own mods
 
@@ -67,20 +76,87 @@ mods it brings are its dependencies (required, `~`, `?` and `(?)`; not `!`), and
 mod of the player's is held with the reason `campaign` ("a campaign is played, and only the campaign's own mods load"),
 and so is every folder of the emulators' layout (a bare `romfs/`): put a campaign's files in its own mod, or in one it
 depends on. The player's switches are left as they are, so the player's own mods load again as soon as the original
-story is picked. This is the resolver's rule ([how the resolver decides](manifest.md#how-the-resolver-decides)), so the
-launcher and the game agree on it.
+story is picked. This is the game's resolver's rule ([how the resolver decides](manifest.md#how-the-resolver-decides));
+the launcher, which resolves mods on its own, does not know `[campaign]` yet, so it can show a list the game then holds
+back.
 
-With two campaigns on (the list edited by hand), the first in the list is played and the other is held the same way.
+With two campaigns on (the list edited by hand), the first in the list that can load is played and the other is held
+the same way. A campaign that cannot load (a dependency of its missing, off or at a version it does not take) is not
+played: the next campaign on is, else the original story with the player's mods.
+
+**A development mod is not held** (`LONGSHOT_DEV_MODS`, `Longshot.exe mod run`, below): it loads beside the campaign
+played, named in its dependencies or not, as Longshot's own system mods do.
 
 ## The rules of `[campaign]`
 
 | Field | | |
 |---|---|---|
-| `title` | required | Its name in the title menu's story action and the menu's story choice: 1 to 64 bytes, not only spaces |
+| `title` | required | Its name in the title screen's story row and the Insert menu's story choice: 1 to 64 bytes, not only spaces. The row shows at most 60 characters (56 while a choice is being made, between arrows): a longer title is cut with `…`, and a control character shows as a space |
 | `description` | optional | A line or two under it, at most 400 bytes |
+| `titleScreen` | optional | Its own title screen while it is the story played, files of its folder, each optional: `logo` (a `.png`), `video` (a `.webm`), `music` (a `.ogg` or `.wav`); a relative path with no `..`. Shown by `system/campaigns` ([the title screen](title-menu.md#a-campaigns-title-screen)) |
 
 A campaign needs `saves = "separate"`, and is a player's mod (not one of Longshot's own). A manifest that breaks a rule
 is refused, naming the field `campaign`.
+
+## A campaign as a modpack, or as a mod workspace
+
+A campaign does not have to tell a story. Two uses need nothing more than what is above:
+
+**A modpack**: a named set of mods with saves of its own, and no story data or code. Its `mod.toml` is `[campaign]`,
+`saves = "separate"` and the mods it plays with in `dependencies`; picking it at the title screen plays the game with
+exactly those mods, in their own saves, and picking the original story again gives the player's own mods and saves
+back.
+
+```toml
+id = "mooki/hard-mode"
+name = "Hard mode"
+version = "1.0.0"
+saves = "separate"
+dependencies = ["mooki/double-damage", "mooki/no-hearts-drop", "mooki/hud-timer"]
+
+[campaign]
+title = "Hard mode"
+description = "Double damage, no heart drops, a timer on screen."
+```
+
+What to know about it:
+
+- The title screen's row and the Insert menu's command still speak of a story: **Original Story** and **Choose your
+  story**.
+- The player's other mods are held off while it is played, as for any campaign: list in `dependencies` every mod the
+  pack plays with.
+- Its save folder is named after every loaded mod with `saves = "separate"` or save flags
+  ([a mod's own save folder](storage.md#a-mods-own-save-folder)): adding a mod of that kind to the pack, or taking one
+  out, moves its saves to another folder (the old one is kept, not read).
+- A pack's own copy of a mod (an inline submod, [below](#submods)) is the one played while the pack is; outside it, the
+  player's installed copy of that id is the player's own mod.
+
+**A mod workspace**: a campaign to develop mods in, away from the player's own mods and saves. The mods being worked
+on run as development mods ([developing from the campaign folder](#developing-from-the-campaign-folder));
+the Mods tab's **Debug** line of each opens the debug page it mounts ([a debug page](ui.md#a-debug-page)), as for any
+mod; and its save folder is its own, so its saves are disposable: a new game each run
+(`LONGSHOT_SET=system/skip-title:start=new`, no title screen) never touches the player's saves.
+
+```toml
+id = "me/workspace"
+name = "Workspace"
+version = "0.0.1"
+saves = "separate"
+
+[campaign]
+title = "Workspace"
+```
+
+```sh
+LONGSHOT_DEV_MODS=~/mods/lantern:~/mods/fishing Longshot.exe mod run ~/mods/lantern
+```
+
+What to know about it:
+
+- **Development mods load next to the workspace without being in its dependencies**; every other mod of the player's
+  is held off while it is played (reason `campaign`). A mod it should always play with, a library the mods being
+  worked on use, goes in its `dependencies` as for any campaign.
+- The workspace's saves are its own folder's: a save made there is not in the player's list, and the other way round.
 
 ## The same tools change the original story
 
@@ -97,8 +173,8 @@ on top of the title menu's story action, the `[campaign]` manifest field and the
 The pieces planned next are:
 
 - a content kit of data tables (an actor and enemy library, items, map edits) that a campaign and a plain mod share;
-- a runtime library (`mod:system/campaigns`) for campaign flags, spawns that depend on conditions, and links from
-  enemies and actions to flags;
+- a runtime library for campaign flags, spawns that depend on conditions, and links from enemies and actions to flags
+  (an npm package a campaign vendors into its mods, as [packages](packages.md) has it);
 - the engine gaps those need.
 
 How each piece of the projects being merged maps onto the API is written up as that work starts.
@@ -139,7 +215,8 @@ The rules keep a campaign's mods from bleeding into other play, while still lett
   (`missing`), as any dependency does.
 - **Inline submods are the campaign's alone.** No other mod can use them: not a mod of the player's, not another
   campaign, not another campaign's submods. A dependency on an inline submod's id is met only by an installed mod of
-  that id, never by the copy inside a campaign. An inline submod never loads outside its campaign.
+  that id, never by the copy inside a campaign. An inline submod never loads outside its campaign. Two campaigns may
+  each hold a copy of one id: each plays its own.
 - **An installed submod is a mod like any other.** Outside a campaign it loads when the player has it on, and any mod
   may depend on it. That is how campaigns share an editor or a library.
 - While a campaign is played, it and its submods load (inline and installed), with Longshot's own system mods, and the
@@ -166,8 +243,9 @@ mods/encounter-editor/ (planned, as the enemy editor)
   in the Mods tab, marked as the campaign's, on with it until the player switches it off, its permissions asked and
   kept as any mod's. It loads only while its campaign is played; otherwise it is not loaded, and says so. `mod pack`,
   the content hash and the store take a campaign's inline submods with it, each as its own files would ship (its
-  tests left out). **Not yet:** an installed mod with the id of an inline submod is left out whole, even outside the
-  campaign (the log names it): give the installed one another id.
+  tests left out). An installed mod with the id of an inline submod is the player's own mod outside the campaign (its
+  row, its switch, loaded as any mod); while the campaign is played, the campaign's inline copy is the one that loads
+  and the installed copy is left out (the log names it).
 
 ### Data in the campaign's folder
 
@@ -211,8 +289,8 @@ startup path entirely.
 ### The title screen module
 
 The story row and a campaign's own title screen come from `game.titleMenu` (`setEntry`, `showCampaign`), which any mod
-can use for its own title-screen choice: [the title screen](title-menu.md). A campaign declares its logo, video and music in its
-`mod.toml` (`[campaign.titleScreen]`), and they show while it is the story played.
+can use for its own title-screen choice: [the title screen](title-menu.md). A campaign declares its logo, video and
+music in its `mod.toml` (`[campaign.titleScreen]`), and they show while it is the story played.
 
 ### Developing from the campaign folder
 
@@ -241,7 +319,8 @@ turn each development mod on and to accept its code — only you can answer thos
 run's: each development mod is granted what its manifest lists, so its content module runs at every start (the
 unsafe tier only as you grant it in the game). Add every submod you are
 working on to `LONGSHOT_DEV_MODS`; a folder below the campaign's `mods/` is a mod of its own, not part of the campaign's
-own files. This is what lets one screen library be developed against two different campaigns: point the dev mods at
+own files. A development mod loads beside the campaign played even when the campaign does not name it in its
+dependencies. This is what lets one screen library be developed against two different campaigns: point the dev mods at
 the other campaign's root instead.
 
 ### Planned: extending entities, and behaviour in time
@@ -268,6 +347,6 @@ What it needs of the engine is schedules that depend on the day or a flag, and a
 ## Testing
 
 `game.modsTab.put({ mods })` gives the fake game a list, each mod's `page.campaign` its `{ title, description }`;
-`game.modsTab.edits()` is what a story choice asks of the loader (`switch <id> on|off`, then `restartToApply`). The
-menu entry's own tests are `game/mods/campaigns/test/`; the resolver's cases are
-`game/crates/api/vectors/resolve.json`'s "campaign:" ones.
+`game.modsTab.edits()` is what a story choice asks of the loader (`switch <id> on|off`, then `restartToApply`), and
+`game.titleMenu` is the title's list ([the title screen](title-menu.md#testing)). The story row's own tests are
+`game/mods/campaigns/test/`; the resolver's cases are `game/crates/api/vectors/resolve.json`'s "campaign:" ones.
