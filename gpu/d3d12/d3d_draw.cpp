@@ -584,9 +584,8 @@ bool setup() {
         logf("d3d12: draws: shader model 6.%d: the draws need 6.6; nothing is drawn", dev.caps.shader_model_minor);
         return false;
     }
-    // (the guest's warps are 32 lanes: a narrower host wave, or a wider one that runs two guest warps as one, makes the game's
-    // unpartitioned votes and ballots disagree. A range from 32 up is accepted (32 alone, or 32 to 64 with the wider wave
-    // warned about); RX_D3D12_STRICT_WAVES=1 requires exactly 32)
+    // (the guest's warps are 32 lanes. A narrower host wave is refused; a wider range is accepted, since the shader profile
+    // lowers it as partitioned guest warps (d3d_shader.cpp), and RX_D3D12_STRICT_WAVES=1 requires exactly 32)
     const bool narrow = dev.caps.wave_min < 32;
     const bool wider = dev.caps.wave_max > 32;
     if (narrow || (wider && env_on("RX_D3D12_STRICT_WAVES"))) {
@@ -595,8 +594,8 @@ bool setup() {
         return false;
     }
     if (wider)
-        logf("d3d12: draws: waves of %u to %u lanes; the guest's warps are 32 (RX_D3D12_STRICT_WAVES=1 refuses these adapters,\n"
-             "       and a driver that picks the wide wave can make the game's unpartitioned votes and ballots disagree)",
+        logf("d3d12: draws: waves of %u to %u lanes: the guest's 32-lane warps are lowered as partitioned guest warps "
+             "(RX_D3D12_STRICT_WAVES=1 refuses these adapters)",
              dev.caps.wave_min, dev.caps.wave_max);
     D3D12_HEAP_PROPERTIES hp{};
     hp.Type = D3D12_HEAP_TYPE_UPLOAD;
@@ -2699,7 +2698,7 @@ bool gp_push_searches(const uint32_t* push) {
 /// VRAM when a dispatch's atomics write it: the bounce above). Otherwise a snapshot, kStorageCap at most, whose stores stay in
 /// it. false: none (a null view goes there)
 bool storage_view(const State& s, const Stage& st, const Shader::StorageBufferDescriptor& d, uint32_t k,
-                  D3D12_CPU_DESCRIPTOR_HANDLE at) {
+                  D3D12_CPU_DESCRIPTOR_HANDLE at, bool* no_ring = nullptr) {
     const uint32_t off = d.cbuf_offset + k * 16;
     uint64_t addr = 0, size = 0;
     bool bare = false;
@@ -2817,7 +2816,10 @@ bool storage_view(const State& s, const Stage& st, const Shader::StorageBufferDe
         }
     }
     if (gp_on) gp_note(kGpSnapshot);   // (a snapshot in the storage ring: not in the table)
-    if (!storage.size) return false;   // (a snapshot needs the upload ring; a pool opened in place above does not)
+    if (!storage.size) {   // (a snapshot needs the upload ring; a pool opened in place above does not)
+        if (no_ring) *no_ring = true;
+        return false;
+    }
     if (n > kStorageCap) {
         static int logged;
         if (logged++ < 8)
@@ -3015,8 +3017,9 @@ bool stage_tables(const State& s, const Stage& st, Tables* t) {
         const auto& d = info.storage_buffers_descriptors[i];
         for (uint32_t k = 0; k < std::max(1u, d.count) && reg + k < t->n[kUav]; k++) {
             const D3D12_CPU_DESCRIPTOR_HANDLE at = view_at(uav0 + reg + k);
-            if (!storage_view(s, st, d, k, at)) {
-                if (!storage.size) {   // (no upload heap for a snapshot: leave the draw out, rather than a null UAV reading zeros)
+            bool no_ring = false;
+            if (!storage_view(s, st, d, k, at, &no_ring)) {
+                if (no_ring) {   // (no upload heap for a snapshot: leave the draw out, rather than a null UAV reading zeros)
                     static int told;
                     if (told++ < 8)
                         logf("d3d12: draws: no GPU upload heap for the storage ring, and a storage buffer is not in a pool "
