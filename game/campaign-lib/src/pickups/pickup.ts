@@ -243,6 +243,11 @@ export const takenLocation = (p: TakenPickup): string => `${p.takes.map}/${p.tak
  *  campaign's), not the given item itself (its own words). */
 export const takenCopied = (p: TakenPickup): boolean => p.gives !== undefined && p.name !== undefined;
 
+/** The game's own flag that says one of its chests is open: the switch `IsTreasureBoxOpen.<its placement id, in
+ *  decimal>` (the game's rule, the same for every chest it placed: 0 until opened, then 1; every save has one for each
+ *  chest). A place that is not a chest (a piece of heart, a collectible) has none: `flags.has` says no. */
+export const gameOpenedFlag = (p: TakenPickup): string => `IsTreasureBoxOpen.${BigInt(`0x${p.takes.placement}`).toString()}`;
+
 /** Whether the game's map Link is in (`state().map`: `ZoraDomain`, or the game's `ZoraDomain_Child`) and his age are
  *  those of a pickup's place in a game map. */
 export function atHere(at: GameAt, map: string | null | undefined, age: string | null | undefined): boolean {
