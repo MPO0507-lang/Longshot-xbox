@@ -16,8 +16,8 @@ export type MapData = {
   readonly sky?: string;
   /** true: the hour passes there (the sky follows it, the Sun's Song works); false: time stands still. */
   readonly clock?: boolean;
-  /** true: its look drawn by the game as its own models (look.ts) whatever the setting gameLook says (a map whose
-   *  game look is right); left out: by the world layer unless the setting is on. */
+  /** Its look drawn by the game as its own models (look.ts): left out or true, the default; false, by Longshot's world
+   *  layer (its look.glb) instead: a map whose look the game's models do not draw right yet. */
   readonly gameLook?: boolean;
   /** The light its campaign meshes are lit by through the day (shared/light.ts); left out, Longshot's default. */
   readonly light?: readonly LightKey[];
@@ -50,6 +50,9 @@ export type Placed = {
   readonly presence?: Presence;
   /** The campaign's flag set when the actor is struck: when something it drops appears at it (a tree's stick). */
   readonly struck?: string;
+  /** With `struck`: the game's actors it drops (a tree's `Obj_DekuStick`), the only ones whose appearing at it is its
+   *  strike; left out, its placement's own drop (`params.Drop__DropActor`), else any actor. */
+  readonly drops?: readonly string[];
   /** The campaign's flag set when the actor is gone for good while Link is near: destroyed (a web burnt, a rock blown
    *  up), not left behind. */
   readonly gone?: string;
@@ -503,6 +506,12 @@ export function layoutOf(file: string, nodes: readonly SceneNode[]): Layout {
         // (there only while a campaign flag says so; the flag set when it is struck)
         ...("presence" in x ? { presence: presenceOf(x.presence as Json, here.field("presence")) } : {}),
         ...("struck" in x ? { struck: text(x.struck as Json, here.field("struck"), { pattern: FLAG_ID }) } : {}),
+        // (what it drops: what its strike is told by)
+        ...("drops" in x
+          ? "struck" in x
+            ? { drops: list(x.drops as Json, here.field("drops"), { min: 1, max: 8 }).map((v, i) => text(v, here.field("drops").index(i), { pattern: GAME_NAME })) }
+            : here.field("drops").fail("is what a placement with struck drops: it goes with struck")
+          : {}),
         ...("gone" in x ? { gone: text(x.gone as Json, here.field("gone"), { pattern: FLAG_ID }) } : {}),
         ...("on" in x ? { on: text(x.on as Json, here.field("on"), { pattern: ON_ID }) } : {}),
         // (with on: its own flag's name; a torch lit by a flag)
