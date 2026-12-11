@@ -31,6 +31,8 @@ const VERB_NAME_FN: u64 = 0x30_0000_0000;
 /// Link twice, as the statues and expressions examples do, reaches one or the other by them).
 const SET_ENUM_FN: u64 = 0x30_0000_0100;
 const REGISTER_DAMAGE_FN: u64 = 0x30_0000_0200;
+/// The fake Int adder's address, beside them (a function only).
+const ADD_INT_FN: u64 = 0x30_0000_0300;
 /// The first address of the memory the fake game added after upstream's ([`World::alloc_apart`]): kept out of the
 /// world's allocations for the same reason, so every record upstream's fake game makes stays at upstream's address.
 const APART_BASE: u64 = 0x31_0000_0000;
@@ -130,6 +132,9 @@ thread_local! {
     /// hash and value, made at the end of the frame.
     static BOOL_SETS: std::cell::RefCell<Vec<(u32, bool)>> = const { std::cell::RefCell::new(Vec::new()) };
     static ENUM_SETS: std::cell::RefCell<Vec<(u32, u32)>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// The game's Int adder's calls (`flags.addInt`, `(GameDataMgr, delta, hash)`: a counter's write, queued as the
+    /// Bool setter's): each flag's hash and the difference added, made at the end of the frame in their order.
+    static INT_ADDS: std::cell::RefCell<Vec<(u32, i32)>> = const { std::cell::RefCell::new(Vec::new()) };
     /// Each behaviour's verb, its name's text in this world's memory: what the game's verb-name query answers.
     static VERB_TEXTS: std::cell::RefCell<HashMap<u32, u64>> = std::cell::RefCell::new(HashMap::new());
 }
@@ -487,6 +492,7 @@ impl World {
         locations::reset();
         BOOL_SETS.with_borrow_mut(Vec::clear);
         ENUM_SETS.with_borrow_mut(Vec::clear);
+        INT_ADDS.with_borrow_mut(Vec::clear);
         VERB_TEXTS.with_borrow_mut(HashMap::clear);
         SPAWN_ASKS.with_borrow_mut(Vec::clear);
         SPAWN_DELETES.with_borrow_mut(Vec::clear);
@@ -721,6 +727,16 @@ impl World {
             host_sys::call::CallResult::default()
         });
         locations::set(Location::flags_setEnum, set_enum);
+        // (the game's Int adder, `(GameDataMgr, delta, hash)`, through which every counter is written: queued as the
+        //  Bool setter's, the delta's 32 bits as the game takes them)
+        host_sys::fake::add_function(ADD_INT_FN, |a| {
+            if let Ok(hash) = u32::try_from(a[2]) {
+                #[allow(clippy::cast_possible_truncation, reason = "the adder takes the delta's low 32 bits")]
+                INT_ADDS.with_borrow_mut(|q| q.push((hash, a[1] as u32 as i32)));
+            }
+            host_sys::call::CallResult::default()
+        });
+        locations::set(Location::flags_addInt, ADD_INT_FN);
         let link = self.alloc(0x1000);
         let components = self.alloc(0x400);
         let movement = self.alloc(0x100);
@@ -2319,6 +2335,11 @@ impl World {
         }
         for (hash, v) in ENUM_SETS.with_borrow_mut(std::mem::take) {
             self.set_flag_hash(hash, &FlagValue::Enum(v));
+        }
+        for (hash, d) in INT_ADDS.with_borrow_mut(std::mem::take) {
+            if let Some(FlagValue::Int(now)) = self.flag_hash(hash) {
+                self.set_flag_hash(hash, &FlagValue::Int(now.wrapping_add(d)));
+            }
         }
         if matches!(self.mode, Mode::Play | Mode::Movie) {
             // (each actor's update makes the writes published for it: the site actors.write, played here)
