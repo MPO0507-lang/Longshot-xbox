@@ -296,9 +296,6 @@ fn declines_cover_both_operands_and_preserve_the_outputs() {
         (3, fz, 1, 0, 5),
         (8, fz, one, 1, 5),
         (9, 0, minus, 0, 6),
-        (3, fz, 0, 0, 7),
-        (5, fz, 0, 0, 7),
-        (2, fz, u64::from((-126.0f32).to_bits()), 0, 7),
     ] {
         let mut c = Ctx::zeroed();
         c.fpcr = mode;
@@ -516,14 +513,13 @@ fn the_game_controls_are_never_written_and_no_flag_is_cleared() {
     let saved = mxcsr();
     for (mode, controls) in [(0, 0x1f80), (1 << 24, 0x9fc0)] {
         for flags in [0, 0x15, 0x3f] {
-            for (id, answered) in [(1, 1), (3, i32::from(mode == 0))] {
+            for (id, arg, answered) in
+                [(1, 0.5, 1), (3, f32::MIN_POSITIVE, 1), (3, f32::from_bits(1), i32::from(mode == 0))]
+            {
                 let mut c = Ctx::zeroed();
                 c.x[31] = SP;
                 c.fpcr = mode;
-                c.vreg[0][0] = u64::from(0.5f32.to_bits());
-                if id == 3 && mode != 0 {
-                    c.vreg[0][0] = u64::from(f32::MIN_POSITIVE.to_bits()); // a tiny sine: declined after the kernel
-                }
+                c.vreg[0][0] = u64::from(arg.to_bits());
                 unsafe {
                     set_mxcsr(controls | flags);
                 }
