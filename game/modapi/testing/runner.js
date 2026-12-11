@@ -274,11 +274,10 @@
       const x = bytes(a), y = bytes(b);
       if (x.length !== y.length || !x.every((v, i) => v === y[i]))
         return false;
-      if (a instanceof ArrayBuffer)
-        return true;
-      // (a view's own enumerable properties, symbols too, but not its indices, which the bytes cover)
+      // (own enumerable properties, symbols too; a view's indices are left out, the bytes cover them)
+      const view = ArrayBuffer.isView(a);
       const own = (v) => Reflect.ownKeys(v).filter((k) => Object.prototype.propertyIsEnumerable.call(v, k)
-        && !(typeof k === "string" && /^(0|[1-9]\d*)$/.test(k)));
+        && !(view && typeof k === "string" && /^(0|[1-9]\d*)$/.test(k)));
       const ea = own(a), eb = own(b);
       return ea.length === eb.length && ea.every((k) => Object.prototype.hasOwnProperty.call(b, k) && same(a[k], b[k], seen));
     }
@@ -840,6 +839,8 @@
       for (const [file, ns] of files) {
         const tests = ns && ns.default;
         if (!tests || typeof tests !== "object") {
+          if (pick !== null)
+            (result.names ??= []).push("(the file)");
           if (pick === null || n++ === pick)
             result.tests.push({ file, name: "(the file)", status: "error", frames: 0, ms: 0, stack: "",
               message: "its default export must be an object of { \"test name\": async (game, assert) => {...} }" });
@@ -848,6 +849,8 @@
         for (const [name, entry] of Object.entries(tests)) {
           if (only !== null && !name.includes(only))
             continue;
+          if (pick !== null)
+            (result.names ??= []).push(name);   // (a fake game's run lists the names it keeps: modtool picks among them)
           if (pick !== null && n++ !== pick)
             continue;
           if (!ready) {
