@@ -897,13 +897,16 @@ void layout(VkCommandBuffer cmd, VkImage image, VkImageLayout from, VkImageLayou
 /// The paper white of the recording in hand (record_target takes it once): the host publishes settings between reads, and an
 /// image's coding (upload), its pixels and the tints drawn over it must use the one value
 static int recording_white = 200;
+/// Whether the colour images are coded as HDR10 for the recording in hand: the window's overlays alone; a capture and the
+/// pop-out windows' pictures are SDR (record_target sets it)
+static bool coding_hdr = false;
 /// tex's pixels in rect (x, y, w, h), in its image's format, into dst
 void pixels(const Texture& tex, int x, int y, int w, int h, unsigned char* dst) {
     const int bpp = tex.bpp();
     for (int row = 0; row < h; row++) {
         const unsigned char* src = tex.pixels.data() + ((size_t)(y + row) * tex.w + x) * bpp;
         unsigned char* out = dst + (size_t)row * w * bpp;
-        if (tex.format == Format::kRgba8 && dev.hdr) {   // (a colour image, as HDR10 shows it)
+        if (tex.format == Format::kRgba8 && coding_hdr) {   // (a colour image, as HDR10 shows it)
             const float white = (float)recording_white;
             for (int i = 0; i < w; i++) {
                 Col c;
@@ -941,7 +944,7 @@ bool upload(VkCommandBuffer cmd, Texture& tex) {
     // (create_swapchain): an image made for another is made again, whole, from its pixels)
     const uint32_t coded = tex.format != Format::kRgba8 ? 0u
                            : (srgb_target ? 1u : 0u) |
-                                 (dev.hdr ? (uint32_t)recording_white << 1 : 0u);
+                                 (coding_hdr ? (uint32_t)recording_white << 1 : 0u);
     if (tex.up && coded != tex.coded) {
         Dead d{presents};
         d.image = tex.image, d.alloc = tex.alloc, d.view = tex.view, d.set = tex.set;
@@ -1498,6 +1501,12 @@ static bool record_target(VkCommandBuffer cmd, VkImage image, VkImageView view, 
     recording_white = std::clamp(settings_now().hdr_paper_white, 80, 400);   // (once: upload, pixels and colours below)
     if (!ready || !image || !view) return false;
     bool textures_ok = true;   // (a texture that could not be made has no descriptor: draws that sample it must not be recorded)
+    // (the pop-out windows' pictures are SDR: with the window's HDR10 on, their pictures are drawn first, over the images
+    // coded for SDR, and the images are coded again for the window's overlays below)
+    bool popout_pending = false;
+    if (draw_popouts && hdr)
+        for (auto& [key, p] : popouts_) popout_pending |= p.list && p.list->IdxBuffer.Size;
+    coding_hdr = hdr && !popout_pending;
     for (Texture* t : live) textures_ok &= upload(cmd, *t);
     if (!textures_ok) {   // (this frame's overlays left out; the texture is tried again next frame)
         static bool told = false;
@@ -1519,6 +1528,11 @@ static bool record_target(VkCommandBuffer cmd, VkImage image, VkImageView view, 
             pc.mode = mode;
             if (!p.list->IdxBuffer.Size || draw_popout(cmd, p, pc)) p.list = nullptr;   // (else asked again next frame)
         }
+    }
+    if (popout_pending) {   // (the window's overlays: the images coded as HDR10 now)
+        coding_hdr = true;
+        for (Texture* t : live) textures_ok &= upload(cmd, *t);
+        if (!textures_ok) return false;
     }
     layout(cmd, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
            VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
