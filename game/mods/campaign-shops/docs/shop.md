@@ -191,11 +191,11 @@ the game's. A file that only names a shop (no offer, or offers with nothing stat
 ```
 
 (The hash is made up: read a goods placement's from your own game, with the catalog mod's `game_map.py` or
-`read.placements`.)
+`read.placements`, which also gives the file it is in, its `layer`.)
 
 | Field | Type | | What |
 |---|---|---|---|
-| `map` | a game map with its age (`KokiriForest_Child`) | required | The map the shop is in: its prices are that map's (the game's name of it without the age), its goods placements that map's dynamic file's |
+| `map` | a game map with its age (`KokiriForest_Child`) | required | The map the shop is in: its prices are that map's (the game's name of it without the age), its goods placements that map's (its static file, or its dynamic one by an offer's `layer`) |
 | `keeper` | game actor name | none | The game's shopkeeper, for the debug page and your own reading |
 | `giver` | placement hash (`0x...`) | none | The keeper's placement: the prices are that keeper's alone (a map with two shops) |
 | `offers` | list of 0 to 32 | none | The goods it changes |
@@ -208,6 +208,7 @@ An offer of a game shop:
 | `item` | game item name | none | What its item get gives (`Weapon_Shield_Deku`): priced by it too, where no other offer of the shop names it |
 | `price` | 0 to 999 | the game's | Its price in rupees, in place of the game's (`rules.prices`, in the shop's map: at the keeper's `giver` when given) |
 | `placement` | placement hash (`0x...`) | none | A goods placement of the shop's map where `goods` is set out **in place of** the game's goods there (its `Gyaml`: a Longshot placement patch). The place in the keeper's list (`ShopItemIndex`) and the tag stay the placement's |
+| `layer` | `"static"` or `"dynamic"` | `"static"` | The map's file that holds `placement` (`read.placements` gives a placement's `layer`): the game's shops keep their goods in the static file (`<map>_Static.bcett.byml.zs`), so leave it out unless your placement is a dynamic one. Only with a `placement` |
 
 What to know:
 
@@ -216,8 +217,11 @@ What to know:
   randomizer's shop: `items.prices` in its manifest's `claims`), keeps the game's price there, said in the shops mod's
   log; the shop's other prices are handed to the game. **Preview** in Longshot: the price shown being the one paid is
   for a run to confirm.
-- **Goods swapped** take the place of the game's goods at that placement in every playthrough of your campaign. A hash
-  the map does not have is left out by Longshot and logged; nothing else of the map changes. The swapped goods ask
+- **Goods swapped** take the place of the game's goods at that placement in every playthrough of your campaign. The
+  swap is a patch of the map's file that holds the placement: the static one unless the offer's `layer` says dynamic
+  (a content module cannot read the map to find it). A hash that file does not have makes Longshot refuse that patch,
+  said in the game's log ("op 1 does not apply ... the file has no placement of that hash"): check the hash and its
+  `layer`; nothing else of the map changes. The swapped goods ask
   their own price unless the offer states one.
 - **Not yet (phase C)**: a game shop's **stock** (an offer sold out, a goods shown only once a flag is set) needs a
   goods placement's Presence set by a patch, which Longshot does not add yet; a stock or `requires` on a game shop's

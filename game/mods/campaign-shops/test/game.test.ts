@@ -1,13 +1,13 @@
 // One of the game's own shops changed in place (shop/2, `way: "game"`), over a campaign of the tests' (test/fixture-game:
 // made-up names and hashes): only what its file states reaches the game: the prices it states (rules.prices, by the
-// goods, by the item, in the shop's map), the goods it sets out at a placement (a placement patch of the map's dynamic
-// file, its Gyaml). A goods only named keeps the game's price and place, and a shop file only naming a game shop
+// goods, by the item, in the shop's map), the goods it sets out at a placement (a placement patch of the map's file that
+// holds it: its static one, where the game's shops keep their goods, unless the offer says dynamic; its Gyaml). A goods only named keeps the game's price and place, and a shop file only naming a game shop
 // declares nothing. The mod alone: no sibling in the game.
 
 import type { FakeGame, Tests } from "longshot/testing";
 
 import type { Json } from "@longshot/campaign-lib/data/read";
-import { readShopFile } from "../vendor/@longshot/campaign-lib@0.1.0/dist/shops/shop.js";
+import { goodsPatches, readShopFile } from "../vendor/@longshot/campaign-lib@0.1.0/dist/shops/shop.js";
 import { absent } from "./absent.ts";
 import { priceGameShop } from "../src/runtime.ts";
 
@@ -25,7 +25,9 @@ export default {
     assert.equal(game.content?.error ?? null, null, String(game.content?.error));
     const outputs = Object.values(game.content!.outputs).filter((o) => typeof o !== "string") as unknown as { target?: string; placements?: Json[]; flags?: Json[] }[];
     const placements = outputs.filter((o) => o.placements);
-    assert.deepEqual(placements.map((p) => p.target), ["Banc/TestMarket/TestMarket_Child_Dynamic.bcett.byml.zs"], "one patch: the market's dynamic placements; nothing of the harbour, only named");
+    // (the game's shops keep their goods in the map's static file: an offer's placement is there unless its layer says
+    // dynamic; a patch of the file without it is refused whole, in the game)
+    assert.deepEqual(placements.map((p) => p.target), ["Banc/TestMarket/TestMarket_Child_Static.bcett.byml.zs"], "one patch: the market's static placements; nothing of the harbour, only named");
     assert.deepEqual(placements[0].placements, [{ op: "set", hash: "0xa1", path: "Gyaml", value: "Shop_TestBombs" }], "the bombs set out at 0xa1, and nothing else");
     assert.ok(!JSON.stringify(game.content!.outputs).includes("Shop_TestStick"), "the stick only named: nothing of it");
     assert.deepEqual(outputs.filter((o) => o.flags && o.flags.length), [], "no sale flags: a game shop sells the game's way");
@@ -37,6 +39,19 @@ export default {
     assert.ok(!logs.some((l) => l.startsWith("named-only:")), "the shop only named: nothing said, nothing priced");
     assert.deepEqual(logs.filter((l) => /fault|rror/.test(l)), []);
     assert.deepEqual(game.faults, []);
+  },
+
+  "a game shop's goods are set out in the map's static file, where the game's shops keep them, unless the offer says dynamic": (_game: FakeGame, assert) => {
+    const shop = (id: string, map: string, offers: object[]) => readShopFile("s.json", { format: "flame.shop/2", id, name: "S", way: "game", map, offers } as unknown as Json);
+    const made = goodsPatches([
+      shop("a", "TestMarket_Child", [{ goods: "Shop_A", placement: "0xa1" }, { goods: "Shop_B", placement: "0xb2", layer: "dynamic" }, { goods: "Shop_C", placement: "0xc3", layer: "static" }, { goods: "Shop_D" }]),
+      shop("b", "TestHarbour_Adult_Alternative", [{ goods: "Shop_E", placement: "0xe5" }]),
+    ]);
+    assert.deepEqual(made.map((p) => [p.target, p.placements.map((o) => `${o.hash} ${o.value}`)]), [
+      ["Banc/TestMarket/TestMarket_Child_Static.bcett.byml.zs", ["0xa1 Shop_A", "0xc3 Shop_C"]],
+      ["Banc/TestMarket/TestMarket_Child_Dynamic.bcett.byml.zs", ["0xb2 Shop_B"]],
+      ["Banc/TestHarbour/TestHarbour_Adult_Alternative_Static.bcett.byml.zs", ["0xe5 Shop_E"]],
+    ]);
   },
 
   "a game shop's prices: by each priced goods, by its item where no other offer names it, in its map, at its keeper's placement; a goods only named none": (_game: FakeGame, assert) => {
@@ -80,6 +95,10 @@ export default {
     assert.throws(() => shop({ offers: [{ goods: "Shop_A", placement: "0x1" }, { goods: "Shop_B", placement: "0x1" }] }), /offers\[1\]\.placement: is offer 0's too/);
     assert.throws(() => shop({ offers: [{ item: "Item_A", price: 1 }] }), /offers\[0\]\.goods: wants the game's goods/);
     assert.throws(() => shop({ offers: [{ goods: "Shop_A", stock: 1 }] }), /offers\[0\]: has no field "stock"/, "stock and presence: not yet (a game placement's Presence)");
+    // (the file of an offer's placement: static unless it says dynamic)
+    assert.deepEqual(shop({ offers: [{ goods: "Shop_A", placement: "0x1", layer: "dynamic" }] }).game?.offers, [{ goods: "Shop_A", placement: "0x1", layer: "dynamic" }]);
+    assert.throws(() => shop({ offers: [{ goods: "Shop_A", placement: "0x1", layer: "both" }] }), /offers\[0\]\.layer: "both" is not a map's file of placements/);
+    assert.throws(() => shop({ offers: [{ goods: "Shop_A", layer: "static" }] }), /offers\[0\]\.layer: is the file of the offer's placement: it has none/);
     // (version 1 reads as it did; a giver is a game shop's alone)
     assert.equal(readShopFile("s.json", { format: "flame.shop/1", id: "s", name: "S", keeper: "smith", offers: [{ item: "Item_DekuNut", price: 5 }] } as unknown as Json).way, "talk");
     assert.throws(() => readShopFile("s.json", { format: "flame.shop/2", id: "s", name: "S", keeper: "smith", giver: "0x1", offers: [{ item: "Item_DekuNut", price: 5 }] } as unknown as Json), /at giver: is a game shop's/);

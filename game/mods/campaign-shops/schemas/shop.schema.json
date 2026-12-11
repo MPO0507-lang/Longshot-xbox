@@ -83,8 +83,10 @@
         "goods": { "$ref": "#/$defs/gameName", "description": "The game's goods (Shop_Weapon_Shield_Deku): priced by its name; set out at placement when given" },
         "item": { "$ref": "#/$defs/gameName", "description": "What its item get gives: priced by it too where no other offer of the shop names it" },
         "price": { "type": "integer", "minimum": 0, "maximum": 999, "description": "In rupees, in place of the game's" },
-        "placement": { "type": "string", "pattern": "^0x[0-9a-f]{1,16}$", "description": "A goods placement of the map where goods is set out in place of the game's goods" }
-      }
+        "placement": { "type": "string", "pattern": "^0x[0-9a-f]{1,16}$", "description": "A goods placement of the map where goods is set out in place of the game's goods" },
+        "layer": { "enum": ["static", "dynamic"], "default": "static", "description": "The map's file that holds placement (read.placements' layer): static, where the game's shops keep their goods, unless it says dynamic" }
+      },
+      "dependentRequired": { "layer": ["placement"] }
     },
     "id": { "type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$", "maxLength": 40 },
     "gameName": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]{0,62}$" },
