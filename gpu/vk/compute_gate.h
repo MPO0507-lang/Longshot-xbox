@@ -247,9 +247,12 @@ public:
     template <class Avail, class Stop>
     bool enter(uint64_t weight_mb, Avail&& avail, Stop&& stop) {
         std::unique_lock lk(mu);
-        if (by_memory_ && refresh_ && !running_) budget_mb_ = budget_for(avail());
         bool waited = false;
         for (;;) {
+            // (a wait that was stopped ends before a turn freed by a leave() is taken: a stopped compile never starts)
+            if (waited && stop()) return false;
+            // (with none running a batch starts: on the memory available now, whether it asked first or waited)
+            if (by_memory_ && refresh_ && !running_) budget_mb_ = budget_for(avail());
             const bool memory_decides = by_memory_ && running_ && running_ < kMost && (!limit_ || running_ < limit_) &&
                                         running_mb_ + weight_mb <= budget_mb_;
             if (may_start(running_, running_mb_, weight_mb, limit_, by_memory_, budget_mb_, memory_decides ? avail() : kUnknownMB))
