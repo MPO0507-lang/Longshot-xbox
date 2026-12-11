@@ -924,10 +924,12 @@ impl Step<'_, '_, '_> {
         for ((_, member), files) in groups {
             let Some(&last) = files.last() else { continue };
             let lost = &files[..files.len() - 1];
-            let own = format!("{} (lower in the list) puts its own in", (self.names)(last.layer));
             let Some(data) = self.rom.host(&last.host, false) else {
                 self.count(last.layer).members_unused += 1;
-                self.say_lost(lost, &member, &own);
+                if !lost.is_empty() {
+                    let own = format!("{} (lower in the list) puts its own in", (self.names)(last.layer));
+                    self.say_lost(lost, &member, &own);
+                }
                 continue;
             };
             let mut packs: Vec<(String, bool)> = Vec::new();
@@ -941,24 +943,33 @@ impl Step<'_, '_, '_> {
             // (the layers lower in the list that won a pack it would go into, and those packs)
             let mut won: BTreeMap<usize, Vec<String>> = BTreeMap::new();
             for (pack, only_replace) in packs {
-                // (a mod lower in the list whose whole copy of the pack changes the member wins)
-                if let Some(top) = self.pack_changes(&pack, &member).filter(|&top| top > last.layer) {
-                    won.entry(top).or_default().push(pack);
-                    continue;
-                }
-                // (and one whose member file, through another archive, put the member in this pack: its bytes stay,
-                // and the archive this one names still has the member added when it lacks it)
-                if let Some(p) = self.put_one(&pack, &member)
-                    && let Some(top) = p.layer.filter(|&top| top > last.layer)
-                {
+                // (a mod lower in the list whose whole copy of the pack changes the member wins; so does one whose
+                // member file, through another archive, put the member in this pack: its bytes stay, and the archive
+                // this one names still has the member added when it lacks it. The higher of the two is the one whose
+                // bytes the pack writer ends up writing)
+                let whole = self.pack_changes(&pack, &member).filter(|&top| top > last.layer);
+                let queued = self.put_one(&pack, &member).and_then(|p| {
+                    let top = p.layer.filter(|&top| top > last.layer)?;
                     p.only_replace &= only_replace;
+                    Some(top)
+                });
+                if let Some(top) = whole.max(queued) {
                     won.entry(top).or_default().push(pack);
                     continue;
                 }
                 self.put(&pack, &member, data.clone(), only_replace, Some(last.layer));
                 used = true;
             }
-            let who = if used || won.is_empty() { own } else { self.winners(&won) };
+            let who = if used || won.is_empty() {
+                // (built only when a file of the group lost)
+                if lost.is_empty() {
+                    String::new()
+                } else {
+                    format!("{} (lower in the list) puts its own in", (self.names)(last.layer))
+                }
+            } else {
+                self.winners(&won)
+            };
             // (the group's other files lost to its last one, or to the layers that beat it in every pack)
             self.say_lost(lost, &member, &who);
             let c = self.count(last.layer);
@@ -2371,6 +2382,29 @@ mod tests {
         let pack = served[0].as_ref().unwrap();
         assert!(sarc::find(pack, b"x").unwrap().is_empty(), "only replaced in a copy without it: not added");
         assert_eq!(sarc::find(pack, b"y").unwrap(), [&b"Y3"[..]]);
+    }
+
+    /// A member file whose pack is also served whole by a mod lower in the list, while a mod lower still puts the member
+    /// in through another archive: the mod whose bytes are written is credited, not the whole copy's.
+    #[test]
+    fn a_member_file_credits_the_mod_whose_bytes_are_written() {
+        let (a, b) = ("Pack/Actor/A.pack.zs", "Pack/Actor/B.pack.zs");
+        host_sys::fake::reset();
+        let mut rom = MemRom::default();
+        rom.game.insert(a.into(), sarc::build(&[("x", b"X0")]).unwrap());
+        rom.game.insert(b.into(), sarc::build(&[("x", b"X0")]).unwrap());
+        // (mod1 ships a whole copy of A with x changed; mod2's file for B wins both packs)
+        rom.put("/mods/1/A.pack.zs", &sarc::build(&[("x", b"X1")]).unwrap());
+        rom.put("/mods/0/romfs/Pack/Actor/A.pack.zs/x", b"X0");
+        rom.put("/mods/2/romfs/Pack/Actor/B.pack.zs/x", b"X2");
+        let parts = Parts { members: vec![member_file(0, a, "x"), member_file(2, b, "x")], ..Parts::default() };
+        let (_, served) = run_out(&rom, &parts, &[(a, 1, "/mods/1/A.pack.zs")], &[a, b], &name);
+        for pack in &served {
+            assert_eq!(sarc::find(pack.as_ref().unwrap(), b"x").unwrap(), [&b"X2"[..]]);
+        }
+        let lines: Vec<String> = host_sys::fake::log_lines().into_iter().map(|(_, t)| t).collect();
+        let want = format!("mods: mod0's {a}/x is not used: mod2 (lower in the list) puts its own in {a}, {b}");
+        assert!(lines.contains(&want), "{lines:#?}");
     }
 
     /// A member file that loses its packs to two mods lower in the list (one's whole copy, one's member file) is said
