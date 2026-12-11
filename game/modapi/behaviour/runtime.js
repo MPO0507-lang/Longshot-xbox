@@ -363,7 +363,7 @@
   // ---- calls and queries from a tree, over the mod's flags
   const calls = new MapC();     // flag -> { fn, sub }
   const queries = new MapC();   // flag -> fn
-  let querySub = null, called = 0, answered = 0;
+  let called = 0, answered = 0;
 
   function flagOf(what, name) {
     if (typeof name !== "string" || !FLAG.test(name))
@@ -379,7 +379,8 @@
   // game.update in play (else the flag stays at 1, and a tree's next set changes nothing: no call heard again). A call
   // registered before the game's flags exist waits in `inits` until its flag can be read, then is set back if it is
   // nonzero. One update listener (`tickSub`) serves all of it, taken only while there is such work: a first call needs
-  // one subscription, as before, and if none is left to take the work waits for the next chance.
+  // one subscription shared with the queries' answers (`tickSub`: a mod's calls and queries together take one update
+  // slot), and if none is left to take the work waits for the next chance (taken again at each call's firing and off()).
   // A reset the tick made is in `sent` till the next tick, the frame's writes being made after every event of its frame:
   // the call's flag listener of that frame does not queue it twice, and off() of that frame writes the flag's value back
   // (a queued write cannot be taken back).
@@ -388,10 +389,10 @@
   const sent = new MapC();      // flag -> { reg, prev }: a reset the last tick queued, not yet made
   let tickSub = null;
   function wantTick() {
-    const want = unset.size > 0 || inits.size > 0 || sent.size > 0;
+    const want = unset.size > 0 || inits.size > 0 || sent.size > 0 || queries.size > 0;
     if (want && !tickSub) {
       try {
-        tickSub = G.update.on(tick);
+        tickSub = G.update.on(serial);
       } catch (e) {
         if (!(e instanceof L.LimitError))
           throw e;   // (no subscription left: the work waits for the next chance to take one)
@@ -399,6 +400,14 @@
     } else if (!want && tickSub) {
       tickSub.off();
       tickSub = null;
+    }
+  }
+  function serial() {
+    try {
+      if (queries.size)
+        answer();
+    } finally {
+      tick();
     }
   }
   function tick() {
@@ -449,12 +458,14 @@
     if (!ended && !inTick && sent.get(name)?.reg === reg)   // (this frame's tick queued it already)
       return null;
     try {
-      const prev = inTick ? G.flags.get(name) : 0;
+      const prev = ended ? 0 : G.flags.get(name);
       if (G.flags.set(name, 0) !== false) {
         unset.delete(name);
-        if (inTick) {
+        if (!ended) {   // (queued: till the next tick, an off() of this frame writes the value back)
           sent.set(name, { reg, prev });
           wantTick();
+          if (!tickSub)
+            sent.delete(name);   // (no tick to end it: not kept, else it would outlive the frame)
         }
         return null;
       }
@@ -486,6 +497,7 @@
       if (!e.value || calls.get(name) !== reg)
         return;
       inits.delete(name);   // (its flag exists now)
+      wantTick();   // (a tick the limit refused is taken again)
       called++;
       let threw = null;
       try {
@@ -569,18 +581,20 @@
     if (queries.size >= QUERIES)
       throw limitError("query()", "a mod has at most " + QUERIES + " queries");
     queries.set(name, fn);
-    if (!querySub)
-      querySub = G.update.on(answer);
+    try {
+      if (!tickSub)
+        tickSub = G.update.on(serial);
+    } catch (e) {
+      queries.delete(name);
+      throw e;
+    }
     let done = false;
     return disposer(() => {
       if (done)
         return;
       done = true;
       queries.delete(name);
-      if (!queries.size && querySub) {
-        querySub.off();
-        querySub = null;
-      }
+      wantTick();
     });
   }
 

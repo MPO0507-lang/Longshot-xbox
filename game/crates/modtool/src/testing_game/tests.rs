@@ -2455,7 +2455,8 @@ fn behaviour_callbacks_run_past_a_throw_and_a_call_survives_an_event() {
     { "id": "stop", "type": "slider", "label": "Stop", "min": 1, "max": 10, "step": 1, "default": 1 },
     { "id": "fill", "type": "slider", "label": "Fill", "min": 1, "max": 10, "step": 1, "default": 1 },
     { "id": "two", "type": "slider", "label": "Two", "min": 1, "max": 10, "step": 1, "default": 1 },
-    { "id": "rearm", "type": "slider", "label": "Rearm", "min": 1, "max": 10, "step": 1, "default": 1 }] }"#,
+    { "id": "rearm", "type": "slider", "label": "Rearm", "min": 1, "max": 10, "step": 1, "default": 1 },
+    { "id": "kill", "type": "slider", "label": "Kill", "min": 1, "max": 10, "step": 1, "default": 1 }] }"#,
         ),
     );
     s.write(
@@ -2468,7 +2469,7 @@ actor({ id: "Mb", from: "Enemy_Octorok", scripts: ["b.Multi"] });
     s.write(
         "src/main.js",
         r#"import { attach, call, component, query, stats } from "longshot/behaviour";
-import { flags, update } from "longshot/game";
+import { flags, update, flagChanged } from "longshot/game";
 import settings, { changed } from "longshot/settings";
 import log from "longshot/log";
 let h = 0x811c9dc5;
@@ -2484,6 +2485,8 @@ update.on(() => {
 });
 const ping = call(PING, (v) => log.info(`called ${v}`));
 changed.on("stop", () => ping.off());
+// (a listener after the call's own, in the same frame: the call's reset is queued by then)
+flagChanged.on((e) => { if (e.value && settings.get("kill") === 2) ping.off(); }, { flag: PING });
 const one = call(ONCE, (v) => { log.info(`once ${v}`); one.off(); });
 changed.on("rearm", () => call(ONCE, (v) => log.info(`again ${v}`)));
 query(word + ".Ask", () => settings.get("fill") * 3);   // (its answer meets the full frame too)
@@ -2630,6 +2633,16 @@ export default {
     await game.frames(3);
     assert.equal(game.flag(PING), 1, "no write of 0 after off()");
   },
+  "a call ended in the frame its reset was queued leaves its flag": async (game, assert) => {
+    start(game);
+    await game.frames(2);
+    game.setSetting("kill", 2);
+    await game.frames(1);
+    game.setFlag(PING, 1);
+    await game.frames(3);
+    assert.deepEqual(said(game, "called "), ["called 1"]);
+    assert.equal(game.flag(PING), 1, "no write of 0 after off()");
+  },
   "a spawn waiting its turn is dropped when its type was detached": async (game, assert) => {
     start(game);
     game.setActor("w", { type: "Enemy_Wolfos", life: 20, maxLife: 20 });
@@ -2652,6 +2665,7 @@ export default {
         "a call heard while the frame's writes are full is set back later, and the mod runs on",
         "types the content declared each get their spawns past a throw",
         "a call stopped in the frame the game returns to play leaves its flag",
+        "a call ended in the frame its reset was queued leaves its flag",
         "a spawn waiting its turn is dropped when its type was detached",
     ] {
         assert_eq!(status_of(&r, name).status, Status::Passed, "{name}: {r:#?}");
