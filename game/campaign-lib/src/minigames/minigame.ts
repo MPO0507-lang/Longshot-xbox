@@ -1,5 +1,6 @@
-// The minigame structure, "flame.minigame/1" (game/mods/campaign-minigames/docs/minigame.md): a game Link plays for a prize, its host, its fee
+// The minigame structure, "flame.minigame/2" (game/mods/campaign-minigames/docs/minigame.md): a game Link plays for a prize, its host, its fee
 // and time, and what it is made of. One kind so far, "dive": things set out under water, all to be picked up in time.
+// Version 2 adds `way: "game"`: one of the game's own minigames, its prizes changed in place (./game.ts reads it).
 
 import {
   FLAG,
@@ -99,7 +100,8 @@ function readPrize(v: Json, at: At): Prize {
 }
 
 function readMinigame(o: { readonly [key: string]: Json }, at: At): Minigame {
-  object(o, at, ["format", "id", "name", "kind", "host", "map", "fee", "time", "origin", "targets", "prizes", "requires", "throw", "music", "win", "lose"]);
+  object(o, at, ["format", "id", "name", "way", "kind", "host", "map", "fee", "time", "origin", "targets", "prizes", "requires", "throw", "music", "win", "lose"]);
+  if (o.way !== undefined && o.way !== "round") at.field("way").fail('wants "round" here (a game minigame, "game", is the minigames mod\'s alone)');
   const kind = text(o.kind, at.field("kind"));
   if (kind !== "dive") at.field("kind").fail('wants "dive" (the one kind so far)');
   const host = optional(o, "host", at, (x, a) => text(x, a));
@@ -134,7 +136,7 @@ function readMinigame(o: { readonly [key: string]: Json }, at: At): Minigame {
   };
 }
 
-export const MINIGAME: Versions<Minigame> = { structure: "minigame", current: 1, migrate: {}, read: readMinigame };
+export const MINIGAME: Versions<Minigame> = { structure: "minigame", current: 2, migrate: { 1: (o) => o }, read: readMinigame };
 
 export function readMinigameFile(file: string, value: Json): Minigame {
   return readFile(MINIGAME, file, value);
