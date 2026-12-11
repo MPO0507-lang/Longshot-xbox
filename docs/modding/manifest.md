@@ -176,7 +176,8 @@ longDescription = "DESCRIPTION.md"
 - `icon`: a PNG or JPEG. Square is best: 512×512, and 256×256 at least.
 - `images`: at most 8 PNG or JPEG pictures. **The first one is the mod's cover.** 16:9 is best: 1920×1080.
 - `longDescription`: a Markdown file, UTF-8, at most 64 KiB. The mod's page shows it in place of `description`, which
-  stays as it is for cards. `README.md` is never used for it: name the file you mean (it may be `README.md` itself).
+  stays as it is for cards. `README.md` is not chosen for it on its own: to use it, name it (`longDescription =
+  "README.md"`).
 
 Each picture is at most 4 MiB, each side 16 to 4096 pixels. The manifest is refused for a path that is not inside the
 mod, for a picture listed twice, or for more than 8 `images`; `Longshot.exe mod check` checks the files themselves

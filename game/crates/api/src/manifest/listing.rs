@@ -16,10 +16,15 @@ pub const IMAGE_SIDE_MAX: u32 = 4096;
 pub const LONG_DESCRIPTION_MAX: u64 = 64 << 10;
 
 /// What kind of image the bytes are (`"png"` or `"jpg"`) and its width and height, read from its header (PNG's IHDR,
-/// JPEG's first frame header, SOF0 to SOF15 but DHT, JPG and DAC); `None` for another kind or a header cut short.
+/// JPEG's first frame header, SOF0 to SOF15 but DHT, JPG and DAC); `None` for another kind or a header cut short: a PNG's
+/// whole IHDR chunk (its CRC included) and a JPEG's whole frame header, of the length it gives, must be there.
 #[must_use]
 pub fn image_size(b: &[u8]) -> Option<(&'static str, u32, u32)> {
-    if b.starts_with(b"\x89PNG\r\n\x1a\n") && b.get(12..16) == Some(b"IHDR") {
+    if b.starts_with(b"\x89PNG\r\n\x1a\n") && b.get(8..16) == Some(b"\0\0\0\x0dIHDR") {
+        // (8 bytes of signature, then the chunk: length, type, 13 bytes of data, CRC)
+        if b.len() < 33 {
+            return None;
+        }
         let w = u32::from_be_bytes(b.get(16..20)?.try_into().ok()?);
         let h = u32::from_be_bytes(b.get(20..24)?.try_into().ok()?);
         return Some(("png", w, h));
@@ -37,6 +42,11 @@ pub fn image_size(b: &[u8]) -> Option<(&'static str, u32, u32)> {
             }
             let len = usize::from(u16::from_be_bytes([b[i + 2], b[i + 3]]));
             if (0xC0..=0xCF).contains(&marker) && !matches!(marker, 0xC4 | 0xC8 | 0xCC) {
+                // (the length, precision, height, width, the count of components, then 3 bytes for each: all there)
+                let n = usize::from(*b.get(i + 9)?);
+                if n == 0 || len != 8 + 3 * n || i.checked_add(2)?.checked_add(len)? > b.len() {
+                    return None;
+                }
                 let h = u16::from_be_bytes([*b.get(i + 5)?, *b.get(i + 6)?]);
                 let w = u16::from_be_bytes([*b.get(i + 7)?, *b.get(i + 8)?]);
                 return Some(("jpg", u32::from(w), u32::from(h)));
@@ -81,15 +91,16 @@ pub(crate) mod tests {
         b.extend_from_slice(&w.to_be_bytes());
         b.extend_from_slice(&h.to_be_bytes());
         b.extend_from_slice(&[8, 6, 0, 0, 0]);
+        b.extend_from_slice(&[0, 0, 0, 0]); // (the CRC, not checked)
         b
     }
 
-    /// A JPEG's first bytes (an APP0, then a SOF0 of this size).
+    /// A JPEG's first bytes (an APP0, then a whole SOF0 of this size, one component).
     pub(crate) fn jpeg(w: u16, h: u16) -> Vec<u8> {
         let mut b = vec![0xFF, 0xD8, 0xFF, 0xE0, 0, 4, 0, 0, 0xFF, 0xC0, 0, 11, 8];
         b.extend_from_slice(&h.to_be_bytes());
         b.extend_from_slice(&w.to_be_bytes());
-        b.push(3);
+        b.extend_from_slice(&[1, 1, 0x11, 0]);
         b
     }
 
@@ -110,14 +121,18 @@ pub(crate) mod tests {
     fn truncated_headers_are_none() {
         let p = png(64, 64);
         let j = jpeg(64, 64);
-        for n in 0..p.len().min(24) {
+        for n in 0..p.len() {
             assert_eq!(image_size(&p[..n]), None, "png cut at {n}");
         }
-        for n in 0..j.len() - 1 {
+        for n in 0..j.len() {
             assert_eq!(image_size(&j[..n]), None, "jpeg cut at {n}");
         }
         // (a length that runs past the end)
         assert_eq!(image_size(&[0xFF, 0xD8, 0xFF, 0xE0, 0xFF, 0xFF, 0, 0]), None);
+        // (a frame header whose length is not its components')
+        let mut j = jpeg(64, 64);
+        j[11] = 17;
+        assert_eq!(image_size(&j), None);
     }
 
     #[test]

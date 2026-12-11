@@ -641,7 +641,7 @@ fn properties() -> J {
             "longDescription",
             json!({"type": "string", "pattern": path.clone(), "maxLength": 1024, "description":
                 "A UTF-8 Markdown file inside the mod (\"DESCRIPTION.md\"), at most 64 KiB: the mod's page shows it in \
-                 place of description, which cards still show. README.md is never read for it"}),
+                 place of description, which cards still show. README.md is not chosen for it on its own: name it to use it"}),
         ),
         (
             "runtime",

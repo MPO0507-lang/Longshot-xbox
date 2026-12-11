@@ -45,14 +45,14 @@ pub(crate) mod tests {
         let mut b = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
         b.extend_from_slice(&w.to_be_bytes());
         b.extend_from_slice(&h.to_be_bytes());
-        b.extend_from_slice(&[8, 6, 0, 0, 0]);
+        b.extend_from_slice(&[8, 6, 0, 0, 0, 0, 0, 0, 0]); // (and the CRC)
         b
     }
 
     #[test]
     fn sizes_read() {
         assert_eq!(image_size(&png(64, 32)), Some(("png", 64, 32)));
-        let jpeg = [0xFF, 0xD8, 0xFF, 0xE0, 0, 4, 0, 0, 0xFF, 0xC0, 0, 11, 8, 0, 20, 0, 40, 3];
+        let jpeg = [0xFF, 0xD8, 0xFF, 0xE0, 0, 4, 0, 0, 0xFF, 0xC0, 0, 11, 8, 0, 20, 0, 40, 1, 1, 0x11, 0];
         assert_eq!(image_size(&jpeg), Some(("jpg", 40, 20)));
         assert_eq!(image_size(b"GIF89a"), None);
         assert_eq!(image_size(&[0xFF, 0xD8, 0xFF, 0xE0, 0xFF, 0xFF]), None);

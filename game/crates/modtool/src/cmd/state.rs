@@ -271,7 +271,7 @@ pub(crate) fn installed_document(cx: &BuilderCx<'_>, profile: Option<PathBuf>, e
         for k in ["sha256", "source", "pinned", "update", "path"] {
             v[k] = entry.map_or(Value::Null, |e| e[k].clone());
         }
-        listing(cx, v);
+        listing(cx, v, entry);
         // (a mod of the emulators' layout with code is trusted by its code alone: an allow names that hash, bare as
         // any mod's, which is what `profile::plain_mod` checks)
         if v["kind"] == "files"
@@ -293,7 +293,7 @@ pub(crate) fn installed_document(cx: &BuilderCx<'_>, profile: Option<PathBuf>, e
         for k in ["sha256", "source", "pinned", "update", "path"] {
             v[k] = e[k].clone();
         }
-        listing(cx, &mut v);
+        listing(cx, &mut v, Some(e));
         mods.push(v);
     }
     let skipped: Vec<Value> =
@@ -302,18 +302,28 @@ pub(crate) fn installed_document(cx: &BuilderCx<'_>, profile: Option<PathBuf>, e
            "mods": mods})
 }
 
-/// A mod's listing (docs/modding/manifest.md#the-mods-listing) as absolute paths of its files: in its folder, or a
-/// source mod's in the builder's store (its version's blobs): `icon`, `images` and `long_description`, `null` (`[]`)
-/// for what it does not have or neither holds.
-fn listing(cx: &BuilderCx<'_>, v: &mut Value) {
-    let folder = v["folder"].as_str().map(PathBuf::from);
+/// A mod's listing (docs/modding/manifest.md#the-mods-listing) as absolute paths of its files, each judged as `mod
+/// check` judges it: a folder mod's in its folder (read as the loader reads a mod's files, no link on the way), a source
+/// mod's in the builder's store, of the copy the profile's `entry` pins (its version and content hash, as the loader
+/// opens it). `icon`, `images` and `long_description`, `null` (`[]`) for what it does not have; nothing for a package
+/// (`.lsmod`) copied into the profile's `mods/` by hand.
+fn listing(cx: &BuilderCx<'_>, v: &mut Value, entry: Option<&Value>) {
     let manifest = v["manifest"].clone();
-    let store = mod_store::Store::in_cache(&cx.cache_dir);
-    let (id, version) = (v["id"].as_str().unwrap_or_default(), v["version"].as_str().unwrap_or_default());
-    let paths = crate::service::listing_paths(&manifest, |rel| {
-        let p = folder.as_ref().map(|f| f.join(rel)).filter(|p| p.is_file());
-        p.map(|p| p.to_string_lossy().into_owned()).or_else(|| crate::service::stored_path(&store, id, version, rel))
-    });
+    let folder = v["folder"].as_str().map(PathBuf::from).filter(|f| f.is_dir());
+    let paths = if let Some(folder) = folder {
+        crate::service::listing_paths(&manifest, |rel, limit| {
+            let bytes = OsDisk.read_inside(&folder, rel, usize::try_from(limit).ok()?).ok()?;
+            Some((folder.join(rel), bytes))
+        })
+    } else {
+        let store = mod_store::Store::in_cache(&cx.cache_dir);
+        let id = v["id"].as_str().unwrap_or_default();
+        let pin = entry.and_then(|e| Some((e["version"].as_str()?, e["sha256"].as_str()?)));
+        match pin.and_then(|(version, hash)| crate::service::stored_copy(&store, id, version, hash)) {
+            Some(copy) => crate::service::listing_paths(&manifest, crate::service::stored_listing_file(&copy)),
+            None => crate::service::listing_paths(&Value::Null, |_, _| None),
+        }
+    };
     for k in ["icon", "images", "long_description"] {
         v[k] = paths[k].clone();
     }

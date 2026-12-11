@@ -901,10 +901,10 @@ mod tests {
             let mut b = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
             b.extend_from_slice(&w.to_be_bytes());
             b.extend_from_slice(&h.to_be_bytes());
-            b.extend_from_slice(&[8, 6, 0, 0, 0]);
+            b.extend_from_slice(&[8, 6, 0, 0, 0, 0, 0, 0, 0]); // (and the CRC)
             b
         };
-        let jpeg: &[u8] = &[0xFF, 0xD8, 0xFF, 0xC0, 0, 11, 8, 4, 56, 7, 128, 3];
+        let jpeg: &[u8] = &[0xFF, 0xD8, 0xFF, 0xC0, 0, 11, 8, 4, 56, 7, 128, 1, 1, 0x11, 0];
         let man = json!({"icon": "media/icon.png", "images": ["media/cover.jpg"], "longDescription": "DESCRIPTION.md"});
         let s = test_mod("check-listing", man, &[("DESCRIPTION.md", "# Hi\n")]);
         std::fs::create_dir_all(s.path().join("media")).unwrap();

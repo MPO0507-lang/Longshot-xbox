@@ -496,9 +496,11 @@ With `--output json` these are stable: keys are only ever added. `null` is a val
 - **A mod's own listing** ([`icon`, `images`, `longDescription`](manifest.md#the-mods-listing)) is given as absolute
   paths of files on the PC, so a launcher shows it offline: `"icon"` (a path or `null`), `"images"` (a list of paths,
   the first the cover; `[]` for none) and `"long_description"` (the Markdown file's path or `null`). A file the mod
-  lacks is left out. For a mod in the builder's store a path is its file's blob (`<cache>/mods/blobs/<2 hex>/<sha256>`,
-  no extension: read pictures by their first bytes); for a mod of the profile's own folder it is the file there. Read
-  them, never write them.
+  lacks, or one that fails `mod check`'s test of it (a picture that is not a PNG or JPEG of the allowed size, Markdown
+  over 64 KiB or not UTF-8, a file reached through a link), is left out. For a mod in the builder's store a path is its
+  file's blob (`<cache>/mods/blobs/<2 hex>/<sha256>`, no extension: read pictures by their first bytes); for a mod of
+  the profile's own folder it is the file there; a package (`.lsmod`) put in the profile's `mods/` by hand gives none
+  (install it, or unpack it into a folder). Read them, never write them.
 - `details`: the mod's `id`, `name`, `summary`, `description`, `source_code`, `manifest`, `readme`, `icon`, `screenshots`, `source`, `from_repo`,
   `licences`, `vendored`, `clash`, `categories`, `game_api`, `images`, `long_description` (the stored version's own
   listing, above; `icon` is the index's picture, else the mod's own), the newest release's `risk`, `unsafe`,
