@@ -192,25 +192,44 @@ impl GameFiles for GameRom<'_> {
     }
 
     fn animations_of(&self, actor: &str) -> Result<Vec<String>, String> {
-        let Some(pack) = self.0.game(&format!("Pack/Actor/{actor}.pack.zs")) else {
-            return Err(format!("the game has no actor {actor}"));
-        };
-        // (an actor with no Animation component has no clips at all)
-        let Ok((doc, _)) = content::pack::component(&pack, actor, "Animation") else { return Ok(Vec::new()) };
-        let list = doc.root.as_ref().and_then(|r| r.get("AnimationResources")).and_then(content::byml::Node::as_array);
-        Ok(list
-            .into_iter()
-            .flatten()
-            .filter_map(|r| r.get("ModelProjectName").and_then(content::byml::Node::text))
-            .filter(|project| !project.is_empty())
-            .map(str::to_owned)
-            .collect())
+        Ok(self.animation_entries(actor)?.into_iter().map(|(project, _)| project).collect())
+    }
+
+    fn retargets(&self, actor: &str) -> Vec<(String, String)> {
+        let entries = self.animation_entries(actor).unwrap_or_default();
+        entries.into_iter().filter_map(|(project, retarget)| Some((project, retarget?))).collect()
     }
 
     fn plays(&self, animations: &[String], clips: &[&str]) -> bool {
         animations.iter().any(|project| {
             self.0.game(&content::plan::animation_path(project)).is_some_and(|b| content::assets::anim_named(&b, clips))
         })
+    }
+}
+
+impl GameRom<'_> {
+    /// A game actor's animation files, in its Animation component's order: each one's name, and a retargeted one's
+    /// `RetargetModel` ("" when its entry names none).
+    fn animation_entries(&self, actor: &str) -> Result<Vec<(String, Option<String>)>, String> {
+        use content::byml::Node;
+        let Some(pack) = self.0.game(&format!("Pack/Actor/{actor}.pack.zs")) else {
+            return Err(format!("the game has no actor {actor}"));
+        };
+        // (an actor with no Animation component has no clips at all, and no list to add one to)
+        let Ok((doc, _)) = content::pack::component(&pack, actor, "Animation") else {
+            return Err(format!("the game's {actor} has no Animation component: it plays no animation files"));
+        };
+        let list = doc.root.as_ref().and_then(|r| r.get("AnimationResources")).and_then(Node::as_array);
+        Ok(list
+            .into_iter()
+            .flatten()
+            .filter_map(|r| {
+                let project = r.get("ModelProjectName").and_then(Node::text).filter(|p| !p.is_empty())?;
+                let retarget = matches!(r.get("IsRetarget"), Some(Node::Bool(true)))
+                    .then(|| r.get("RetargetModel").and_then(Node::text).unwrap_or_default().to_owned());
+                Some((project.to_owned(), retarget))
+            })
+            .collect())
     }
 }
 
@@ -610,7 +629,8 @@ impl Loader {
             }
         }
         let dir = self.cfg.cache_dir.join(CONTENT_DIR).join(format!("{key:016x}"));
-        // (what to say of it: written as it is made, and said again at each start)
+        // (what to say of it: written as it is made, and said again at each start. A folder made before the notes were
+        // has another key: `content::plan::VERSION` is in it, so no plan.json is found with notes never made)
         let notes_path = dir.join(NOTES_FILE);
         let say = |line: &str| warn(&format!("mods: {id}: content: {line}"));
         if disk.kind(&dir.join("plan.json")) == Some(EntryKind::File) {

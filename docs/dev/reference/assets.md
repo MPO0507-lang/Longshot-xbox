@@ -52,7 +52,10 @@ and the log names its clips and the bones it moves that the model lacks.
 the component's in each of the 148 actors compared, people, animals and objects. A run in which only the row of a copied
 character was changed showed the clips of the added file, so the row is read; whether the component is read too is not
 known, and both are written (`plan/outputs.rs`, `animation_rows`: rows ops that add inside the row, so two mods'
-changes of one game actor's are both there). **The game's own files** (`{ game }`, `{ from }`) are read from the player's game
+changes of one game actor's are both there). The game's rows have no empty list: a row with no files has no
+`AnimationResources`, so a row add at a list's start or end makes the list (`patch/apply.rs`, `apply_row`), as the pack's
+component patch does for a list neither the file nor its parents have (`pack.rs`, `patch_doc`). A retargeted file's entry
+has `IsRetarget` in both and `RetargetModel` in the component only, as the game's do; `{ from }` copies them. **The game's own files** (`{ game }`, `{ from }`) are read from the player's game
 as the outputs are made: `GameFiles::animations_of` is an actor's list. They are named in the lists and checked as a mod's
 are; nothing of them is copied.
 

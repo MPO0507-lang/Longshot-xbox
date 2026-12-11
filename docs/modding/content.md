@@ -125,8 +125,8 @@ const red = actor({
 ```
 
 A new actor is a **copy** of an existing one (`from`): its pack (`Pack/Actor/<from>.pack.zs`), as your PC's game has it
-(and as the mods above yours in the list changed it), under the new name. It behaves as the actor it copies; what you
-change is its parameters, its table rows and its model:
+(and as the mods above yours in the list changed it), under the new name. It may copy one of your own actors too, one
+declared before it. It behaves as the actor it copies; what you change is its parameters, its table rows and its model:
 
 - **`components`** (and `params`, the same with `Ref` always added): changes of its component files, [below](#components).
 - **`rows`**: changes of its rows in `ActorInfo` and `GameActorInfo` (and `PouchActorInfo`, for an item): paths in the
@@ -507,8 +507,8 @@ none: of the five Hylian bodies looked at (`ML`, `MN`, `MO`, `WN`, `WX`) only `M
 A `gait: "run"` for an actor without one is refused when the game starts (`plan.patrol`: "has no run"), since the
 character would stand where it is instead. An actor of your own may take another's run
 ([`animations: [{ from }]`](assets.md#the-games-own-animations)); one that brings animation files of yours is not
-checked. A character with **no walk** is not refused, since not every body that moves walks, but the log says so: it
-stays where it is placed.
+checked. A character with **no walk** is not refused, since not every body that moves walks (one of the game's floats
+along its path with no walk clip), but the log says so: a copy with none was seen to stay where it was placed.
 
 It returns the placement's id. What it makes:
 

@@ -365,6 +365,16 @@ fn anims_ok(d: &Json, what: &str) -> R {
             }
         }
     }
+    // (the row's list too: "animations" adds to it, in step with the component's)
+    for (k, _) in d.get("rows").and_then(|r| r.get("ActorInfo")).and_then(Json::as_object).unwrap_or_default() {
+        let k = k.strip_prefix('/').unwrap_or(k);
+        if k == "AnimationResources" || k.starts_with("AnimationResources/") {
+            bail!(
+                "{what} writes its ActorInfo row's AnimationResources and has \"animations\": the animations go into \
+                 that list, so one of them"
+            );
+        }
+    }
     for m in list {
         if m.as_object().is_some() {
             only(m, &["file", "game", "from", "order"], "an animation")?;
@@ -508,6 +518,14 @@ fn actor_ok(c: &Content, d: &Json, item: bool) -> R<String> {
     let Some(from) = str_field(d, "from").filter(|f| game_name_ok(f)) else {
         bail!("{what}'s \"from\" names the actor it copies (letters, digits and _)");
     };
+    // (a copy of one of the mod's own actors copies one declared before it: never itself, nor one that copies it)
+    if from.split('_').any(|p| p == c.word) && own_actor(c, from).is_none() {
+        bail!(
+            "{what}'s \"from\" {} is no actor of this mod's declared before it: it copies a game actor, or one this \
+             mod declared earlier",
+            cut(from, 63)
+        );
+    }
     model_named_ok(c, d, what)?;
     // (its category: what it copies' first part)
     let cat = match from.find('_') {
@@ -1858,5 +1876,38 @@ mod tests {
             .declare("actor", br#"{"id": "A", "from": "Obj_X", "params": {"Life": {"Max": 1}}, "remove": ["LifeRef"]}"#)
             .unwrap_err();
         assert_eq!(e.to_string(), "an actor names the component Life twice");
+    }
+
+    #[test]
+    fn an_actor_copies_one_of_the_mods_declared_before_it() {
+        let mut c = Content::new("a/b", "");
+        let word = c.word.clone();
+        let refused = |c: &mut Content, def: String| c.declare("actor", def.as_bytes()).unwrap_err().to_string();
+        // (itself, by the name it would have, and one declared after it: no copy goes round)
+        let e = refused(&mut c, format!(r#"{{"id": "A", "from": "Npc_{word}_A"}}"#));
+        assert!(e.contains("is no actor of this mod's declared before it"), "{e}");
+        assert!(refused(&mut c, format!(r#"{{"id": "A", "from": "Npc_{word}_B"}}"#)).contains("declared before it"));
+        let first = c.declare("actor", br#"{"id": "B", "from": "Npc_Villager"}"#).unwrap();
+        c.declare("actor", format!(r#"{{"id": "A", "from": "{first}"}}"#).as_bytes()).unwrap();
+    }
+
+    #[test]
+    fn animations_and_the_rows_list_they_go_into_are_not_both_written() {
+        let mut c = Content::new("a/b", "");
+        for path in ["AnimationResources", "/AnimationResources/0/ModelProjectName"] {
+            let def = format!(
+                r#"{{"id": "A", "from": "Npc_Villager", "animations": [{{"game": "X"}}],
+                    "rows": {{"ActorInfo": {{"{path}": []}}}}}}"#
+            );
+            let e = c.declare("actor", def.as_bytes()).unwrap_err().to_string();
+            assert!(e.contains("writes its ActorInfo row's AnimationResources and has \"animations\""), "{e}");
+        }
+        let def = r#"{"actor": "Npc_Villager", "animations": [{"game": "X"}], "rows": {"ActorInfo": {"AnimationResources": []}}}"#;
+        let e = c.declare("changeActor", def.as_bytes()).unwrap_err().to_string();
+        assert!(e.contains("writes its ActorInfo row's AnimationResources"), "{e}");
+        // (another path of the row stays the mod's)
+        let def =
+            r#"{"id": "A", "from": "Npc_Villager", "animations": [{"game": "X"}], "rows": {"ActorInfo": {"Size": 1}}}"#;
+        c.declare("actor", def.as_bytes()).unwrap();
     }
 }

@@ -65,7 +65,9 @@ export type ContentActor = {
  *  `.anim.bfres.zs`); one of the game's by name (`game`: `Model/<name>.anim.bfres.zs`); or every one of another game
  *  actor's that the actor lacks (`from`), such as a body's of the same skeleton that can walk. */
 export type ContentAnimation = string | ({ readonly order?: "first" | "last" } & (
-  | { readonly file: string } | { readonly game: string } | { readonly from: string }));
+  | { readonly file: string; readonly game?: never; readonly from?: never }
+  | { readonly game: string; readonly file?: never; readonly from?: never }
+  | { readonly from: string; readonly file?: never; readonly game?: never }));
 /** A skin's image: a PNG file in the mod's folder, or the file and how it is kept: `"auto"` (when left out: BC7, in the
  *  game texture's colour space), `"bc7"`, or `"rgba8"` (not compressed: 4 bytes a pixel, exact). At most 4096 a side. */
 export type ContentSkinImage = string | { readonly file: string; readonly format?: "auto" | "bc7" | "rgba8" };

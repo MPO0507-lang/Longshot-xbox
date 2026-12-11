@@ -1200,6 +1200,9 @@ impl Step<'_, '_, '_> {
         // (a "where" resolved as it applied: its matches are what conflicts are read from)
         let mut resolved: Vec<Option<Patch>> = Vec::new();
         let mut unmatched: Vec<(usize, usize)> = Vec::new();
+        // (a BYML file's own document before the patches: its conflicts read with it, two adds at one path going into a
+        //  list, or one of them into a map)
+        let mut before: Option<Document> = None;
         let (made, failures) = if fit.is_empty() {
             (None, Vec::new())
         } else if flow {
@@ -1214,6 +1217,7 @@ impl Step<'_, '_, '_> {
         } else {
             match Document::read(base) {
                 Ok(mut doc) => {
+                    before = Some(doc.clone());
                     let out = crate::patch::apply(&mut doc, &fit);
                     let made = if out.applied > 0 { doc.write().ok() } else { None };
                     (resolved, unmatched) = (out.resolved, out.unmatched);
@@ -1256,7 +1260,7 @@ impl Step<'_, '_, '_> {
             );
             self.say(&line);
         }
-        for c in crate::patch::conflicts(&checked) {
+        for c in crate::patch::conflicts_in(&checked, before.as_ref()) {
             let (lose, win) = (parts.patches[reads[c.loser].file].layer, parts.patches[reads[c.winner].file].layer);
             let (a, b) = ((self.names)(lose), (self.names)(win));
             let words =

@@ -884,15 +884,21 @@ fn patch_doc(b: &mut Build<'_>, doc: &mut Document, p: &Patch, what: &str, depth
         let Some((at, target)) = through else {
             let rel = op.relative;
             // an add into a list of the file's root that only a parent has (an AnimationParam's AnimationResources):
-            // the parent's list copied into the file first, so the add goes into the whole list
+            // the parent's list copied into the file first, so the add goes into the whole list; and one at the start
+            // or end of a list neither has makes it
             if matches!(op.op, OpKind::Add)
                 && op.parts.len() == 2
                 && matches!(doc.root, Some(Node::Dict(_)))
                 && walk(doc.root.as_ref(), &op.parts[..1]).is_none()
-                && let Some(list @ Node::Array(_)) = walk_inherited(doc, &parents, &op.parts[..1]).cloned()
-                && let Some(Node::Dict(root)) = doc.root.as_mut()
             {
-                root.insert(op.parts[0].as_str(), list);
+                let list = match walk_inherited(doc, &parents, &op.parts[..1]) {
+                    Some(list @ Node::Array(_)) => Some(list.clone()),
+                    None if matches!(op.parts[1].as_str(), "0" | "-") => Some(Node::Array(Vec::new())),
+                    _ => None,
+                };
+                if let (Some(list), Some(Node::Dict(root))) = (list, doc.root.as_mut()) {
+                    root.insert(op.parts[0].as_str(), list);
+                }
             }
             let applied = match &rel {
                 Some(rel) => apply_relative(doc, &parents, op, rel),
@@ -1690,6 +1696,30 @@ mod tests {
             make(&base, b"longshot content pack 1\nname Obj_N\nfrom Obj_A\ncomponent Life p.json", &mut reader(files))
                 .unwrap();
         assert_eq!(component(&made, "Obj_N", "Life").unwrap().0.root.unwrap().get("Life"), Some(&Node::Int(7)));
+    }
+
+    #[test]
+    fn an_add_at_a_lists_start_or_end_makes_the_list_neither_the_file_nor_a_parent_has() {
+        let param = file(dict(&[("Components", dict(&[("LifeRef", Node::string(&format!("?{LIFE_A}")))]))]));
+        let base = sarc::build(&[(PARAM_A, &param)]).unwrap();
+        let mut files = HashMap::new();
+        files.insert(format!("romfs:{LIFE_A}"), file(dict(&[("Life", Node::Int(3))])));
+        files.insert(
+            "p.json".into(),
+            br#"{"target":"component","ops":[{"op":"add","path":"List/-","value":2},
+                {"op":"add","path":"List/0","value":1}]}"#
+                .to_vec(),
+        );
+        let spec = b"longshot content pack 1\nname Obj_N\nfrom Obj_A\ncomponent Life p.json";
+        let made = make(&base, spec, &mut reader(files.clone())).unwrap();
+        let root = component(&made, "Obj_N", "Life").unwrap().0.root.unwrap();
+        assert_eq!(root.get("List"), Some(&Node::Array(vec![Node::Int(1), Node::Int(2)])));
+        // (at another place of a list it has not: no list is made, and the change is refused)
+        files.insert(
+            "p.json".into(),
+            br#"{"target":"component","ops":[{"op":"add","path":"List/1","value":2}]}"#.to_vec(),
+        );
+        assert!(make(&base, spec, &mut reader(files)).is_err());
     }
 
     #[test]
