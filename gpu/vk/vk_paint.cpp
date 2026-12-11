@@ -1208,8 +1208,9 @@ bool init() {
         return false;
     }
     // (the live textures' sets, and as many again for each present a released one's set waits, kFramesLater: a mod that
-    // swaps all its textures every frame still finds one. Past that, give_set leaves out only that texture's draws)
-    constexpr uint32_t kSets = (uint32_t)((16 + kUserTextures) * (1 + kFramesLater));
+    // swaps all its textures every frame still finds one. A colour texture holds two (the image and its spare, SDR and
+    // HDR10) and lets both go together, so twice that. Past that, give_set leaves out only that texture's draws)
+    constexpr uint32_t kSets = (uint32_t)(2 * (16 + kUserTextures) * (1 + kFramesLater));
     const VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kSets};
     VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     pi.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
