@@ -35,9 +35,9 @@ What it keeps (`src/store.ts`):
 - **Limits of the game's, not checked here**: at most 256 flags changed in one frame (each is one event of this mod's),
   and every flag of a playthrough together under 256 KB (the `reset` event carries them all): some thousands of flags.
 
-**Its code** is in `.src/`, with its comments: edit it there, then run `python3 -I tools/vendor.py` at the campaign's
-root, which writes `src/` (what ships, what the game loads and the tests import) from it without the comments,
-then formatted (`mod format`). Never edit `src/` by hand. A `src/` file named on this page is the same file in `.src/`.
+**Its code** is `src/`, with its comments: edit it there. `vendor/` holds the shared code it imports
+(`@longshot/campaign-lib`), written by `python3 -I game/campaign-lib/vendor.py` at Longshot's root, which also makes
+the `game/mods/node_modules` link an editor resolves it through: never edit `vendor/` by hand.
 
 ## From a system: the shared client
 
