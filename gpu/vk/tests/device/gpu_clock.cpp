@@ -16,7 +16,7 @@
 #include "cut/gpu_clock_rules.inc"   // (gpu/vk/gpu_clock.h, whole: cuts.toml)
 #include "cut/gpu_clock_waits.inc"   // (gpu/vk/vk_gpu_clock.h, whole: gpu_clock_timed and gpu_clock_waits, the waits as the
                                      // renderer's entries time them)
-#include "gpu_clock_mutant.h"   // (a mutant's run: nonzero only where its own check failed)
+#include "gpu_clock_mutant.h"   // (a mutant's run: the line that proves its own check failed)
 #include "std_all.h"
 #include <cstddef>
 #include <initializer_list>
@@ -207,25 +207,16 @@ static bool tick(gpu_clock::Worker<FakeIo>& wk, double share) {
     return wk.tick();
 }
 // (a negative control that names the check meant to catch it, its GPU_CLOCK_MUTANT_CATCH (cuts.toml): that check's failure
-// ends the run, failed (gpu_clock_mutant.h); another's is said and does not count, and every other end of the run exits
-// 0, so a control caught only elsewhere, or one that crashes first, is reported not caught)
+// prints the line the mutant's `output` asks for and ends the run (gpu_clock_mutant.h); a control that fails only at
+// other checks, or crashes first, ends without it and is reported not caught)
 static void expect(bool ok, const char* what) {
-#ifdef GPU_CLOCK_MUTANT_CATCH
-    if (!ok && !strstr(what, GPU_CLOCK_MUTANT_CATCH)) {
-        MESSAGE("failed, but not the check meant to catch this mutant: " << doctest::String(what));
-        return;
-    }
-#endif
     CHECK_MESSAGE(ok, what);
 #ifdef GPU_CLOCK_MUTANT_CATCH
-    if (!ok) gpu_clock_mutant::caught();
+    if (!ok && strstr(what, GPU_CLOCK_MUTANT_CATCH)) gpu_clock_mutant::caught();
 #endif
 }
 
 TEST_CASE("the GPU clock's rules and its thread") {
-#ifdef GPU_CLOCK_MUTANT_CATCH
-    gpu_clock_mutant::guard();   // (again: doctest put its own fatal-signal handlers in place for the test case)
-#endif
     const auto test_start = std::chrono::steady_clock::now();   // (the waits' clock, from the process's start, is within it)
     using namespace gpu_clock;
     expect(steam_deck("AMD Custom GPU 0405 (RADV VANGOGH)", nullptr, true), "the Deck LCD by its name");
