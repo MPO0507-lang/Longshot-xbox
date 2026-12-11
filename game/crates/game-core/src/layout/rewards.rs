@@ -30,6 +30,10 @@ pub const GIFT_CAP_MAX: i32 = 4096;
 pub const NODE_LINK: Field<u64> = Field::new(8);
 /// The owner actor, behind the node's +8 and its +8.
 pub const NODE_OWNER: Field<u64> = Field::new(0x1f0);
+/// In the event playing (EventMgr's, [`crate::layout::state::EVENTMGR_EVENT`]): an actor link (`{ class, handle, id }`)
+/// to the actor that started it. For a chest's item-get event, whose actions run in the game's PouchSystemActor, it is
+/// the chest (seen in runs on a small and a big chest; the event's +0xf0, another link, is the item's actor).
+pub const EVENT_STARTER: u64 = 0x98;
 /// A map's name, its NUL included.
 pub const MAP_CAP: usize = 64;
 /// Gifts in one table.

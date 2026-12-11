@@ -757,6 +757,67 @@ mod tests {
     }
 
     #[test]
+    fn a_gift_by_giver_reaches_the_chest_that_started_the_event() {
+        // (Willow Woods' report, part 2: a game chest gives its item through its item-get event, whose action runs in a
+        // system actor's tree, an actor of no place; the chest is the actor that started the event playing, and its
+        // placement record has bit 3, the saved-by-id bit, clear. A gift naming the chest as giver is matched.)
+        use crate::layout::{actors as la, flags as lf, state as ls};
+        fake::reset();
+        crate::locations::fake::reset();
+        fake::map(BASE, 0x2000);
+        let frame = BASE + 0x800;
+        let text = frame - 0x80;
+        fake::write_u64(frame - layout::GIFT_NAME_BELOW, text);
+        fake::write_u32(frame - layout::GIFT_CAP_BELOW, 32);
+        fake::write(text, b"Item_A\0");
+        // (the node's owner, [[[node + 8] + 8] + 0x1f0]: a system actor, its record's id all ones, bit 3 clear)
+        let (node, n1, n2, owner, owner_record) = (BASE, BASE + 0x40, BASE + 0x80, BASE + 0x900, BASE + 0xd00);
+        fake::write_u64(node + layout::NODE_LINK.offset(), n1);
+        fake::write_u64(n1 + layout::NODE_LINK.offset(), n2);
+        fake::write_u64(n2 + layout::NODE_OWNER.offset(), owner);
+        fake::write_u64(owner + lf::ACTOR_PLACEMENT.offset(), owner_record);
+        fake::write_u32(owner_record + lf::PLACEMENT_FLAGS.offset(), 0x0000_0100);
+        fake::write_u64(owner_record + lf::PLACEMENT_ID.offset(), u64::MAX);
+        // (the event manager's event playing, its starter link to the chest through the chest's handle)
+        let (slot, holder, events, event, handle) =
+            (BASE + 0x1000, BASE + 0x1010, BASE + 0x1020, BASE + 0x1100, BASE + 0x1200);
+        crate::locations::fake::set(Location::state_eventMgr, slot);
+        fake::write_u64(slot, holder);
+        fake::write_u64(holder, events);
+        fake::write_u64(events + ls::EVENTMGR_EVENT.offset(), event);
+        let (chest, chest_record) = (BASE + 0x1400, BASE + 0x1800);
+        fake::write_u64(event + layout::EVENT_STARTER + la::LINK_HANDLE.offset(), handle);
+        fake::write_u32(event + layout::EVENT_STARTER + la::LINK_ID.offset(), 0x21);
+        fake::write_u64(handle + la::HANDLE_ACTOR.offset(), chest);
+        fake::write_u32(handle + la::HANDLE_ID.offset(), 0x21);
+        fake::write_u32(chest + la::ID.offset(), 0x21);
+        fake::write_u32(chest + la::STATE.offset(), 4);
+        fake::write_u64(chest + lf::ACTOR_PLACEMENT.offset(), chest_record);
+        // (made-up flags with bit 3 clear, and a made-up id)
+        fake::write_u32(chest_record + lf::PLACEMENT_FLAGS.offset(), 0x0000_0071);
+        fake::write_u64(chest_record + lf::PLACEMENT_ID.offset(), 0x1234_5678_9abc_def0);
+        let t = GiftTable::new(&[Gift {
+            gives: ItemName::new("Item_A"),
+            giver: 0x1234_5678_9abc_def0,
+            item: ItemName::new("Item_B"),
+            ..Gift::default()
+        }])
+        .expect("a gift");
+        gift(&t, frame, node);
+        assert_eq!(fake::read(text, 7), b"Item_B\0", "the chest's item is the gift's");
+        // (another chest's event: not matched)
+        fake::write(text, b"Item_A\0");
+        fake::write_u64(chest_record + lf::PLACEMENT_ID.offset(), 0x0fed_cba9_8765_4321);
+        gift(&t, frame, node);
+        assert_eq!(fake::read(text, 7), b"Item_A\0", "another giver's");
+        // (no event playing: no giver)
+        fake::write_u64(chest_record + lf::PLACEMENT_ID.offset(), 0x1234_5678_9abc_def0);
+        fake::write_u64(events + ls::EVENTMGR_EVENT.offset(), 0);
+        gift(&t, frame, node);
+        assert_eq!(fake::read(text, 7), b"Item_A\0", "no event, no giver");
+    }
+
+    #[test]
     fn a_price_is_ruled_only_for_an_entry_of_the_shop() {
         fake::reset();
         crate::locations::fake::reset();
