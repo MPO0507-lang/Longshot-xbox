@@ -43,6 +43,9 @@ export type TakenPickup = {
     readonly description?: Localized;
     /** The campaign's flag set once it is opened or taken; none: no flag of the campaign's. */
     readonly flag?: string;
+    /** The campaign's flag it is there only once set (its map's loading takes it away until then: ../data/presence.ts);
+     *  none: there as the game has it. */
+    readonly appears?: string;
 };
 /** A pickup file: one lying in a map (`placed`), or one of the game's taken (`taken`). */
 export type PickupFile = {
