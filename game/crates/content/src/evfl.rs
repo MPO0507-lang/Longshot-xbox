@@ -1871,29 +1871,54 @@ pub(crate) mod tests {
         assert!(out.failures[0].why.contains("would route to itself"), "{:?}", out.failures);
     }
 
+    /// The made-up flow with its events replaced by `m` switches, each of `n` cases on one shared list (inside the
+    /// data, before the relocation table) whose every case goes to event 0.
+    fn shared_list_flow(m: usize, n: u16) -> Vec<u8> {
+        let mut f = made_up_flow();
+        let fc = r64(&f, r64(&f, 0x28) as usize) as usize;
+        let relt = r32(&f, HDR_RELT) as usize;
+        let table = f.split_off(relt);
+        let list = f.len();
+        for k in 0..usize::from(n) {
+            f.extend_from_slice(&u32_of(k).to_le_bytes());
+            f.extend_from_slice(&[0, 0, 0, 0]); // (to event 0)
+        }
+        let events = f.len();
+        for _ in 0..m {
+            let at = f.len();
+            f.resize(at + ES, 0);
+            f[at + EV_TYPE] = EV_SWITCH;
+            w16(&mut f, at + EV_A, n);
+            w64(&mut f, at + EV_CASES, list as u64);
+        }
+        w64(&mut f, fc + FC_EVENTS, events as u64);
+        w16(&mut f, fc + FC_EVENTS_N, u16_of(m));
+        let new_relt = f.len();
+        f.extend_from_slice(&table);
+        w32(&mut f, new_relt + 4, u32_of(new_relt));
+        w32(&mut f, HDR_RELT, u32_of(new_relt));
+        let len = u32_of(f.len());
+        w32(&mut f, HDR_SIZE, len);
+        f
+    }
+
     #[test]
     fn a_flow_whose_switches_share_one_long_case_list_is_refused_quickly() {
-        // (every event made a switch of 65535 cases on Choice's one list, which the file is far too small to hold)
-        let mut f = made_up_flow();
-        let cases = r64(&f, event_at(&f, 5) + EV_CASES);
-        for i in 0..EVENTS.len() {
-            let e = event_at(&f, i);
-            f[e + EV_TYPE] = EV_SWITCH;
-            w16(&mut f, e + EV_A, 0xffff);
-            w64(&mut f, e + EV_CASES, cases);
-        }
+        // (4000 switches on one list of 65535 valid cases, 512 KiB, inside the data: 2 GiB of cases declared in all,
+        // far over the file's 700 KiB. Without the limit, each branch op's `redirect` and the loop guard would read
+        // the list once per switch, 262 million entries)
+        let p = patch(
+            r#"{"op": "action", "id": "Tune", "actor": "EventSystemActor", "action": "EventWait"},
+               {"op": "branch", "id": "C", "before": "Tune", "flag": "Test.F", "then": "Tune"}"#,
+        );
+        let f = shared_list_flow(4000, 0xffff);
+        assert!(flow_read(&f).is_ok(), "a flow the reader takes: every list inside its data");
         let t = std::time::Instant::now();
-        let out = apply(&f, &[PatchUse { patch: &tune(), layer: 1 }], &names);
+        let out = apply(&f, &[PatchUse { patch: &p, layer: 1 }], &names);
         assert!(t.elapsed().as_millis() < 500, "{:?}", t.elapsed());
         assert!(out.flow.is_none() && out.failures[0].why.contains("more than its data holds"), "{:?}", out.failures);
-        // (two switches on one list the file holds: checked once, applied)
-        let mut f = made_up_flow();
-        let e = event_at(&f, 0);
-        f[e + EV_TYPE] = EV_SWITCH;
-        w16(&mut f, e + EV_A, 2);
-        w16(&mut f, e + EV_B, 1);
-        w64(&mut f, e + EV_CASES, cases);
-        let out = apply(&f, &[PatchUse { patch: &tune(), layer: 1 }], &names);
+        // (a few switches on one list the data holds: checked once, applied)
+        let out = apply(&shared_list_flow(4, 8), &[PatchUse { patch: &p, layer: 1 }], &names);
         assert!(out.flow.is_some(), "{:?}", out.failures);
     }
 
