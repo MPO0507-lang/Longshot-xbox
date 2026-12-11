@@ -108,7 +108,7 @@ int hos_keyboard_counts(int vk) { return keyboard_counts(vk); }
    keys GetAsyncKeyState reads while the game has them. Windows may keep a layout per app, so neither the caller (the
    settings' thread at the start, no window of its own, the default input language) nor the app the game was started
    from says it. -1 until a window of the game's is in front: the settings lay Auto out then (game/crates/longshot-game
-   settings_now.rs keyboard_layout). tests/test_keyboard_layout_detect.py */
+   settings_now.rs keyboard_layout). host/tests/input/keyboard_layout_detect.c */
 int hos_keyboard_layout(void) {
 #ifdef _WIN32
     const HWND front = GetForegroundWindow();

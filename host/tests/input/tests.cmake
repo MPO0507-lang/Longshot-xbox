@@ -74,3 +74,5 @@ ls_test(xinput_xbox_mode_no_api SOURCES xinput_xbox_mode.c NO_DOCTEST CUTS input
 ls_test(hold_toggle SOURCES hold_toggle.cpp WARN)
 # (batch 37: the menu's Stick range, issue 88)
 ls_test(stick_range SOURCES stick_range.cpp CUTS stick_range FLAGS -Wno-unused-function WARN)
+# (the Keyboard layout setting's Auto reads the layout of the game's window, once it is in front)
+ls_test(keyboard_layout_detect SOURCES keyboard_layout_detect.c NO_DOCTEST CUTS keyboard_layout FLAGS -std=c11 WARN)

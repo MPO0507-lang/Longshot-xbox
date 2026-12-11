@@ -1,4 +1,4 @@
-"""The Keyboard layout setting's Auto reads the keyboard the game's keys are read with (host/nn_hid.c hos_keyboard_layout).
+/* The Keyboard layout setting's Auto reads the keyboard the game's keys are read with (host/nn_hid.c hos_keyboard_layout).
 
 Windows names a letter key by the layout of the thread whose input it is: the game's keys (GetAsyncKeyState) by the
 layout of the thread owning the game's window, while it is in front. Windows may keep a layout per app: the app the
@@ -9,24 +9,10 @@ own (the settings' thread at the start: no window, the default input language) i
 
 hos_keyboard_layout is cut out of nn_hid.c and compiled against stand-ins for user32: the caller on the default input
 language, another app's window and the game's window, each thread on its own layout, each layout's keys at the US Q, W,
-E, R and Y places. The compiler is run_all.py's, else gcc.
+E, R and Y places.
 
-    python -I -B tests/test_keyboard_layout_detect.py [--cc CC]
-"""
-import argparse
-import subprocess
-import sys
-import tempfile
-from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).resolve().parent))   # (tests/srccut.py: python -I leaves this folder off the path)
-from srccut import block   # noqa: E402
-
-RUN_ALL_ARGS = ["--cc", "{cc}"]
-
-ROOT = Path(__file__).resolve().parents[1]
-
-FIXTURE = r'''#include <stddef.h>
+*/
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #ifndef _WIN32
@@ -71,7 +57,7 @@ static HKL GetKeyboardLayout(DWORD thread) {
 }
 static UINT MapVirtualKeyExW(UINT code, UINT map, HKL hkl) { return map == MAPVK_VSC_TO_VK ? key_at(code, hkl) : 0; }
 static UINT MapVirtualKeyW(UINT code, UINT map) { return MapVirtualKeyExW(code, map, hkl_of(caller_layout)); }
-@CUT@
+#include "cut/keyboard_layout.inc"
 int main(void) {
     (void)MapVirtualKeyW, (void)MapVirtualKeyExW, (void)GetForegroundWindow, (void)GetWindowThreadProcessId;
     (void)GetKeyboardLayout, (void)GetCurrentProcessId;   /* (the stand-ins the cut may leave unused) */
@@ -93,21 +79,3 @@ int main(void) {
     printf("PASS: Auto reads the keyboard of the game's window, once it is in front\n");
     return 0;
 }
-'''
-
-
-def main():
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--cc", default="gcc")
-    a = p.parse_args()
-    hid = (ROOT / "host" / "nn_hid.c").read_text(encoding="utf-8")
-    cut = block(hid, "int hos_keyboard_layout(void) {")
-    with tempfile.TemporaryDirectory(prefix="keyboard-layout-") as tmp:
-        c, exe = Path(tmp) / "fixture.c", Path(tmp) / "fixture"
-        c.write_text(FIXTURE.replace("@CUT@", cut), encoding="utf-8")
-        subprocess.run([a.cc, "-std=c11", "-Wall", "-Wextra", "-Werror", str(c), "-o", str(exe)], check=True)
-        subprocess.run([str(exe)], check=True)
-
-
-if __name__ == "__main__":
-    main()
