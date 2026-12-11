@@ -349,7 +349,11 @@ fn refusals_name_the_place_and_the_reason() {
     );
 
     let repo = Repo::new("refusals-field");
-    // (a list is a result record's field, as a path's points, never an options record's)
+    repo.edit("types.toml", "{ name = \"z\", type = \"number\"", "{ name = \"z\", type = \"list<bytes>\"");
+    assert_eq!(repo.refused(), "record Vec3 field z: a record field cannot be list<bytes> yet");
+
+    let repo = Repo::new("refusals-options-list");
+    // (an options record's list is of strings: a list of numbers is a result record's alone, as a path's points)
     repo.edit(
         "types.toml",
         "doc = \"What on() takes.\"\nfields = []",
