@@ -2,6 +2,7 @@ import { At, FLAG, GAME_NAME, ID, boxed, list, localized, number, object, option
 export const SALE_LINES = ["ask", "more", "nothing", "price", "yes", "no", "thanks", "declined", "short", "full", "bye"];
 const BOXED_LINES = ["ask", "thanks", "declined", "short", "full", "bye"];
 export const WAYS = ["talk", "shelf", "game"];
+const LAYERS = ["static", "dynamic"];
 const GAME_ACTOR = /^[A-Z][A-Za-z0-9_]{0,62}$/;
 const SLOTS = 31;
 function readOffer(v, at, way) {
@@ -41,15 +42,24 @@ const HASH = /^0x[0-9a-f]{1,16}$/;
 export const gameMapFolder = (map) => map.replace(/_(Alternative|MQ)$/, "").replace(/_(Child|Adult)$/, "");
 export const giverId = (hash) => hash.slice(2).padStart(16, "0");
 function readGameOffer(v, at) {
-    const o = object(v, at, ["goods", "item", "price", "placement"]);
+    const o = object(v, at, ["goods", "item", "price", "placement", "layer"]);
     const item = optional(o, "item", at, (x, a) => text(x, a, { pattern: GAME_NAME }));
     const price = optional(o, "price", at, (x, a) => number(x, a, { min: 0, max: 999, whole: true }));
     const placement = optional(o, "placement", at, (x, a) => text(x, a, { pattern: HASH }));
+    const layer = optional(o, "layer", at, (x, a) => {
+        const l = text(x, a);
+        if (!LAYERS.includes(l))
+            a.fail(`"${l}" is not a map's file of placements (${LAYERS.join(" or ")})`);
+        return l;
+    });
+    if (layer !== undefined && placement === undefined)
+        at.field("layer").fail("is the file of the offer's placement: it has none");
     return {
         goods: text(o.goods ?? at.field("goods").fail("wants the game's goods it is (Shop_Weapon_Shield_Deku)"), at.field("goods"), { pattern: GAME_ACTOR }),
         ...(item !== undefined ? { item } : {}),
         ...(price !== undefined ? { price } : {}),
         ...(placement !== undefined ? { placement } : {}),
+        ...(layer !== undefined ? { layer } : {}),
     };
 }
 function readGameShop(o, at, base) {
@@ -152,8 +162,9 @@ export function goodsPatches(shops) {
         for (const o of g.offers) {
             if (o.placement === undefined)
                 continue;
-            const target = `Banc/${gameMapFolder(g.map)}/${g.map}_Dynamic.bcett.byml.zs`;
-            const p = by.get(target) ?? { target, description: `the campaign's shops: goods set out in ${g.map}'s shops`, placements: [] };
+            const layer = o.layer ?? "static";
+            const target = `Banc/${gameMapFolder(g.map)}/${g.map}_${layer === "static" ? "Static" : "Dynamic"}.bcett.byml.zs`;
+            const p = by.get(target) ?? { target, description: `the campaign's shops: goods set out in ${g.map}'s shops (its ${layer} placements)`, placements: [] };
             p.placements.push({ op: "set", hash: o.placement, path: "Gyaml", value: o.goods });
             by.set(target, p);
         }
