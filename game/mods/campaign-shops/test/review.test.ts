@@ -49,6 +49,22 @@ const rules: Tests = {
     assert.deepEqual(sale.saleLanguages([...Object.values(sale.DEFAULT_LINES), undefined, { en: "Nuts", fr: "Noix" }]), ["en", "fr"]);
   },
 
+  "a shelf shop's id too long for its flags' names is refused by its reader, naming the id and the limit": (_game: FakeGame, assert) => {
+    // (a shelf's goods are there by a campaign flag named after the shop, OnShelf<Id><offer>: a content flag's name is
+    // 24 characters at most, which Longshot's content stage says without naming the shop)
+    assert.equal(
+      broken(() => shop({ ...SHELF, id: "kakariko-potion-shop", map: "emberfall" })),
+      'data/shops/stall/shop.json at id: "kakariko-potion-shop" is too long for a shelf shop: its flags\' names (OnShelfKakarikoPotionShop0, 26 characters) are 24 at most, so 16 letters and digits besides the dashes',
+    );
+    const many = { ...SHELF, map: "emberfall", offers: Array.from({ length: 12 }, (_, k) => ({ ...SHELF.offers[0], slot: k + 1 })) };
+    assert.match(broken(() => shop({ ...many, id: "abcdefghij-klmnop" })), /OnShelfAbcdefghijKlmnop11, 25 characters\) are 24 at most, so 15 letters/, "an offer past the tenth takes a digit more");
+    // (the ids that fit keep their flags' names: a saved game holds them)
+    assert.equal(shop({ ...SHELF, id: "goron-stall", map: "emberfall" }).id, "goron-stall");
+    assert.equal(shop({ ...SHELF, id: "abcdefghij-klmnop", map: "emberfall" }).id, "abcdefghij-klmnop", "16 letters, one offer: 24");
+    // (a talk or a game shop has no shelf flags: its longer id stays allowed)
+    assert.equal(shop({ id: "kakariko-potion-shop" }).id, "kakariko-potion-shop");
+  },
+
   "a line that is wrong says where and why": (_game: FakeGame, assert) => {
     assert.match(broken(() => shop({ lines: { hello: "Hi" } })), /^data\/shops\/stall\/shop\.json at lines: has no field "hello" \(it has ask, more, nothing, price, yes, no, thanks, declined, short, full, bye\)/);
     assert.equal(broken(() => shop({ lines: { price: "{item}. Buy it?" } })), "data/shops/stall/shop.json at lines.price: wants {item} and {price}, where the offer's name and its price go");

@@ -51,7 +51,7 @@ A shelf, Emberfall's Goron stall (`data/shops/goron-stall`):
 | Field | Type | | What |
 |---|---|---|---|
 | `format` | `"shop/2"`, a prefix before it or not | required | The structure and its version: bare, with the toolbox's word (`"flame.shop/2"`, as in these pages) or with your campaign's own prefix ([the format's prefix](../../../campaign-lib/docs/data.md#the-formats-prefix)) |
-| `id` | id | required | The shop's id |
+| `id` | id | required | The shop's id. A shelf shop's (`way: "shelf"`) names its flags (`OnShelf<Id><offer>`, `SoldOut<Id><offer>`: `goron-stall` makes `OnShelfGoronStall0`), which are 24 characters at most: 16 letters and digits besides the dashes (15 with more than 10 offers). The reader refuses a longer one, naming it |
 | `name` | text | required | The shop's name (the debug page) |
 | `way` | `"talk"`, `"shelf"` or `"game"` | `"talk"` | How it sells: in the keeper's talk, the game's own shelf in a campaign map, or one of the game's own shops changed in place ([below](#a-game-shop-changed-in-place)) |
 | `keeper` | NPC id or game actor name | (a shelf: required) | Who keeps it: an NPC of the campaign (`smith`: it sells in its talk, below; its NPC file names the shop, `talk.shop`) or the game's own actor (`Npc_Kokiri`). A shelf's is the game's shopkeeper (`Npc_Goron_011_Shop_Child`): its own talk and list of goods sell; no NPC's talk may name a shelf |

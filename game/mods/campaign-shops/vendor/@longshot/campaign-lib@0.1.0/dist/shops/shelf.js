@@ -1,6 +1,6 @@
 import files from "../data/files.js";
 import { assetFiles, dataDir, parsed } from "../data/read.js";
-import { readShopFile } from "./shop.js";
+import { flagPart, readShopFile } from "./shop.js";
 export const SHELF = {
     anchor: "AnchorAction1",
     stand: "DestinationAnchor",
@@ -10,7 +10,7 @@ export const ANCHOR_OUT = 0.25;
 export const STAND_OUT = 2.0;
 export const TAG_BACK = 0.1;
 export const TAG_DOWN = 0.02;
-const part = (id) => id.split("-").map((w) => w[0].toUpperCase() + w.slice(1)).join("");
+const part = flagPart;
 export const shelfFlag = (shop, k) => `OnShelf${part(shop.id)}${k}`;
 export const soldOutFlag = (shop, k) => `SoldOut${part(shop.id)}${k}`;
 export function shelfSpot(v) {
