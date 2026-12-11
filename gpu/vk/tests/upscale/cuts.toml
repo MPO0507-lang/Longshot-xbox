@@ -371,3 +371,7 @@ block = "bool gameplay_network(uint64_t key)"
 [upsk_rejected]
 source = "gpu/vk/vk_draw.cpp"
 block = "static bool temporal_rejected_network(VkCommandBuffer cmd, uint64_t key, Texture* src, const nvn_tex* in, Texture* dst,\n                                      const nvn_tex* out) {"
+
+[[upsk_rejected.mutant]]
+name = "the full-size pass offered to the upscalers as an unknown network (known = false)"
+replace = [["const bool known = gameplay_network(key);", "const bool known = false;"]]
