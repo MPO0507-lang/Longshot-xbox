@@ -1708,6 +1708,50 @@ mod tests {
     }
 
     #[test]
+    fn a_request_the_game_never_saves_is_not_a_later_saves_snapshot() {
+        // (#3718: the save manager holds back the requests made shortly after a load, so their save never comes; the
+        // pause menu's Save asks no request of its own, and must keep the data as it is then, not as it was at those)
+        host_sys::fake::reset();
+        let main = MainThread::for_tests();
+        let disk = Arc::new(MemDisk::new());
+        let mut s = storage(&disk);
+        Arc::get_mut(&mut s.writer).unwrap().synchronous = true;
+        let mut j = Journal::new();
+        s.attach(&main, "a/b", Version::new(1, 0, 0));
+        let notes = s.notes();
+        notes.note(Note::Read(4));
+        s.frame(&main, 0, None, &mut j);
+        s.set(&main, "a/b", Scope::Save, "k", "1").unwrap();
+        notes.note(Note::Request); // (as the map loads: held back, never written)
+        s.frame(&main, SECOND, None, &mut j);
+        s.set(&main, "a/b", Scope::Save, "k", "2").unwrap(); // (in play)
+        s.frame(&main, 60 * SECOND, None, &mut j);
+        notes.note(Note::Staged(5)); // (the pause menu's Save, a minute later)
+        notes.note(Note::Written(5));
+        s.frame(&main, 61 * SECOND, None, &mut j);
+        let saved = disk.text("/u/modstore/save/0001/slot_05/a~b.json").unwrap();
+        assert!(saved.contains("\"k\":2"), "the data as it was at the save: {saved}");
+        notes.note(Note::Read(5));
+        s.frame(&main, 62 * SECOND, None, &mut j);
+        assert_eq!(s.get(&main, "a/b", Scope::Save, "k").unwrap().as_deref(), Some("2"), "and loaded back");
+        assert_eq!(s.take_loaded(&main), Some(Some(5)));
+        // (a held-back request, then a save into a slot it makes a minute later: the data as it is then, kept as the
+        // playthrough's, as the request said a save was under way)
+        notes.note(Note::Request);
+        s.frame(&main, 63 * SECOND, None, &mut j);
+        s.set(&main, "a/b", Scope::Save, "k", "3").unwrap();
+        s.frame(&main, 120 * SECOND, None, &mut j);
+        notes.note(Note::Created(8));
+        notes.note(Note::Staged(8));
+        notes.note(Note::Written(8));
+        s.frame(&main, 121 * SECOND, None, &mut j);
+        let saved = disk.text("/u/modstore/save/0001/slot_08/a~b.json").unwrap();
+        assert!(saved.contains("\"k\":3"), "the data as it was at the save: {saved}");
+        assert_eq!(s.get(&main, "a/b", Scope::Save, "k").unwrap().as_deref(), Some("3"), "the data kept");
+        assert_eq!(s.take_loaded(&main), None, "no new playthrough told");
+    }
+
+    #[test]
     fn newer_data_is_refused_and_kept() {
         host_sys::fake::reset();
         let main = MainThread::for_tests();
