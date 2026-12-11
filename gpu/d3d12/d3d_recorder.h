@@ -137,13 +137,72 @@ ID3D12GraphicsCommandList* recorder_real(ID3D12GraphicsCommandList* l);
 /// (replay_mu) The recorder's line for the replay's 5 s report: empty while it took no list
 std::string recorder_line();
 
+/// Batch single-descriptor CBV_SRV_UAV copies within stage_tables/program_tables into one CopyDescriptors packet
+struct ViewCopyBatch {
+    static constexpr UINT kCap = 64;
+    D3D12_CPU_DESCRIPTOR_HANDLE dst[kCap];
+    D3D12_CPU_DESCRIPTOR_HANDLE src[kCap];
+    UINT n = 0;
+
+    void add(D3D12_CPU_DESCRIPTOR_HANDLE d, D3D12_CPU_DESCRIPTOR_HANDLE s) {
+        if (n == kCap) flush();
+        dst[n] = d;
+        src[n] = s;
+        n++;
+    }
+    void flush_if_src(D3D12_CPU_DESCRIPTOR_HANDLE h) {
+        for (UINT i = 0; i < n; i++) {
+            if (src[i].ptr == h.ptr) {
+                flush();
+                return;
+            }
+        }
+    }
+    void flush() {
+        if (!n) return;
+        ID3D12Device* x = dev.dev.get();
+        if (n == 1) {
+            const D3D12_CPU_DESCRIPTOR_HANDLE d = dst[0], s = src[0];
+            n = 0;
+            rec::Pack(0).call([x, d, s] {
+                x->CopyDescriptorsSimple(1, d, s, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+            });
+            return;
+        }
+        const UINT count = n;
+        rec::Pack k(count * 2 * sizeof(D3D12_CPU_DESCRIPTOR_HANDLE));
+        const auto* d = k.put(dst, count);
+        const auto* s = k.put(src, count);
+        n = 0;
+        k.call([x, count, d, s] {
+            x->CopyDescriptors(count, d, nullptr, count, s, nullptr, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+        });
+    }
+};
+inline thread_local ViewCopyBatch* view_copy_active = nullptr;
+struct ViewCopyScope {
+    ViewCopyBatch batch;
+    ViewCopyBatch* prev = view_copy_active;
+    ViewCopyScope() {
+        if (!prev) view_copy_active = &batch;
+    }
+    ~ViewCopyScope() {
+        if (!prev) {
+            batch.flush();
+            view_copy_active = nullptr;
+        }
+    }
+};
+
 /// (replay_mu) The descriptor writes: packed while the recorder is on, else made at once
 inline void view_cbv(const D3D12_CONSTANT_BUFFER_VIEW_DESC* desc, D3D12_CPU_DESCRIPTOR_HANDLE h) {
+    if (view_copy_active) view_copy_active->flush_if_src(h);
     ID3D12Device* x = dev.dev.get();
     const D3D12_CONSTANT_BUFFER_VIEW_DESC d = *desc;
     rec::Pack(0).call([x, d, h] { x->CreateConstantBufferView(&d, h); });
 }
 inline void view_srv(ID3D12Resource* r, const D3D12_SHADER_RESOURCE_VIEW_DESC* d, D3D12_CPU_DESCRIPTOR_HANDLE h) {
+    if (view_copy_active) view_copy_active->flush_if_src(h);
     ID3D12Device* x = dev.dev.get();
     if (!rec::prod.on) return x->CreateShaderResourceView(r, d, h);
     if (r) r->AddRef();   // (held until it is made: a resource let go meanwhile would be gone)
@@ -156,6 +215,7 @@ inline void view_srv(ID3D12Resource* r, const D3D12_SHADER_RESOURCE_VIEW_DESC* d
 }
 inline void view_uav(ID3D12Resource* r, ID3D12Resource* counter, const D3D12_UNORDERED_ACCESS_VIEW_DESC* d,
                      D3D12_CPU_DESCRIPTOR_HANDLE h) {
+    if (view_copy_active) view_copy_active->flush_if_src(h);
     ID3D12Device* x = dev.dev.get();
     if (!rec::prod.on) return x->CreateUnorderedAccessView(r, counter, d, h);
     if (r) r->AddRef();
@@ -195,8 +255,12 @@ inline void view_sampler(const D3D12_SAMPLER_DESC* desc, D3D12_CPU_DESCRIPTOR_HA
     const D3D12_SAMPLER_DESC d = *desc;
     rec::Pack(0).call([x, d, h] { x->CreateSampler(&d, h); });
 }
-/// n descriptors from src to dst (CopyDescriptorsSimple)
+/// n descriptors from src to dst (CopyDescriptorsSimple, or batched via ViewCopyScope)
 inline void view_copy(UINT n, D3D12_CPU_DESCRIPTOR_HANDLE dst, D3D12_CPU_DESCRIPTOR_HANDLE src, D3D12_DESCRIPTOR_HEAP_TYPE type) {
+    if (view_copy_active && n == 1 && type == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV) {
+        view_copy_active->add(dst, src);
+        return;
+    }
     ID3D12Device* x = dev.dev.get();
     rec::Pack(0).call([x, n, dst, src, type] { x->CopyDescriptorsSimple(n, dst, src, type); });
 }

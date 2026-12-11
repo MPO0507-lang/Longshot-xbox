@@ -419,6 +419,23 @@ void buffer_use(ID3D12GraphicsCommandList* l, ID3D12Resource* r, D3D12_RESOURCE_
     if (buffer_transition(r, to, &b)) l->ResourceBarrier(1, &b);
 }
 
+/// Batch multiple buffer transitions into a single ResourceBarrier call without allocating
+struct BarrierBatch {
+    D3D12_RESOURCE_BARRIER b[32];
+    UINT n = 0;
+    void add(ID3D12GraphicsCommandList* l, ID3D12Resource* r, D3D12_RESOURCE_STATES to) {
+        D3D12_RESOURCE_BARRIER x;
+        if (!buffer_transition(r, to, &x)) return;
+        b[n++] = x;
+        if (n == 32) send(l);
+    }
+    void send(ID3D12GraphicsCommandList* l) {
+        if (!n) return;
+        l->ResourceBarrier(n, b);
+        n = 0;
+    }
+};
+
 /// buffer_use on the open list, asked for only when the use takes a transition: one that takes none leaves a mesh batch
 /// waiting (cmd records it first)
 void buffer_use_now(ID3D12Resource* r, D3D12_RESOURCE_STATES to) {
@@ -1670,8 +1687,10 @@ bool back_diff_ready();
 /// shadows: the home as its pool has it
 void shadow_copy(ID3D12GraphicsCommandList* l, uint64_t at, uint64_t n) {
     if (!shadow_buf) return;
-    buffer_use(l, home_buf.get(), D3D12_RESOURCE_STATE_COPY_SOURCE);
-    buffer_use(l, shadow_buf.get(), D3D12_RESOURCE_STATE_COPY_DEST);
+    BarrierBatch bb;
+    bb.add(l, home_buf.get(), D3D12_RESOURCE_STATE_COPY_SOURCE);
+    bb.add(l, shadow_buf.get(), D3D12_RESOURCE_STATE_COPY_DEST);
+    bb.send(l);
     l->CopyBufferRegion(shadow_buf.get(), at, home_buf.get(), at, n);
 }
 
@@ -1692,22 +1711,27 @@ void live_back(ID3D12GraphicsCommandList* l, std::vector<LiveRange>& out) {
                 if (r.dirty) mark_back(r.lo, r.hi);
         diag_aside("the bounce: copies back to the pools");
         back_diffs(l, out, diffed);
+        BarrierBatch bb;
         for (size_t i = 0; i < out.size(); i++)
-            if (out[i].dirty && !diffed[i]) buffer_use(l, copy_buf(out[i]), D3D12_RESOURCE_STATE_COPY_SOURCE);
+            if (out[i].dirty && !diffed[i]) {
+                bb.add(l, copy_buf(out[i]), D3D12_RESOURCE_STATE_COPY_SOURCE);
+                bb.add(l, static_cast<ID3D12Resource*>(out[i].pool), D3D12_RESOURCE_STATE_COPY_DEST);
+            }
+        bb.send(l);
         for (size_t i = 0; i < out.size(); i++) {
             const LiveRange& r = out[i];
             if (!r.dirty || diffed[i]) continue;
             ID3D12Resource* pool = static_cast<ID3D12Resource*>(r.pool);
-            buffer_use(l, pool, D3D12_RESOURCE_STATE_COPY_DEST);
             l->CopyBufferRegion(pool, r.pool_off, copy_buf(r), r.at, r.hi - r.lo), list_copied();
             if (r.buf) shadow_copy(l, r.at, r.hi - r.lo);   // (its shadow: what went back)
             live_back_bytes += (int64_t)(r.hi - r.lo);
         }
         for (size_t i = 0; i < out.size(); i++)
-            if (out[i].dirty && !diffed[i])
-                buffer_use(l, static_cast<ID3D12Resource*>(out[i].pool), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        for (size_t i = 0; i < out.size(); i++)
-            if (out[i].dirty && !diffed[i]) buffer_use(l, copy_buf(out[i]), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+            if (out[i].dirty && !diffed[i]) {
+                bb.add(l, static_cast<ID3D12Resource*>(out[i].pool), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+                bb.add(l, copy_buf(out[i]), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+            }
+        bb.send(l);
         diag_aside_end();
     }
     for (size_t i = 0; i < out.size(); i++) {   // (its home: the pool's again, busy until this list has run)
@@ -1742,15 +1766,18 @@ LiveRange* home_take(ID3D12GraphicsCommandList* l, Home& h) {
     if (!runs.empty()) {
         ID3D12Resource* pool = static_cast<ID3D12Resource*>(h.pool);
         diag_aside("the bounce: copies into VRAM");
-        buffer_use(l, pool, D3D12_RESOURCE_STATE_COPY_SOURCE);
-        buffer_use(l, home_buf.get(), D3D12_RESOURCE_STATE_COPY_DEST);
+        BarrierBatch bb;
+        bb.add(l, pool, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        bb.add(l, home_buf.get(), D3D12_RESOURCE_STATE_COPY_DEST);
+        bb.send(l);
         for (const auto& [a, b] : runs) {
             l->CopyBufferRegion(home_buf.get(), h.at + (a - h.lo), pool, h.pool_off + (a - h.lo), b - a), list_copied();
             live_in_bytes += (int64_t)(b - a);
         }
         for (const auto& [a, b] : runs) shadow_copy(l, h.at + (a - h.lo), b - a);
-        buffer_use(l, home_buf.get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        buffer_use(l, pool, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        bb.add(l, home_buf.get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        bb.add(l, pool, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        bb.send(l);
         diag_aside_end();
     }
     if (!live.add({h.lo, h.hi, h.pool, h.pool_off, h.at, home_buf.get(), false, bounce_draw != nullptr})) return nullptr;
@@ -2898,6 +2925,7 @@ bool stage_tables(const State& s, const Stage& st, Tables* t) {
         if (t->first == kNone) return false;
     }
     const uint64_t srv0 = t->first + t->n[kCbv], uav0 = srv0 + t->n[kSrv];
+    ViewCopyScope copy_scope;
     thread_local std::vector<uint8_t> written;   // (kept: a draw's tables allocate nothing)
     written.assign(views_n, 0);
     const auto mark = [&](uint64_t slot) {
@@ -3022,6 +3050,7 @@ bool stage_tables(const State& s, const Stage& st, Tables* t) {
 
 /// Every stage's tables
 bool program_tables(const State& s, const Program& p, Tables* t) {
+    ViewCopyScope copy_scope;
     for (size_t k = 0; k < p.stages.size() && k < 2; k++)
         if (!stage_tables(s, p.stages[k], &t[k])) return false;
     return true;
@@ -4866,8 +4895,11 @@ static bool draw_one(const State& s, const Attachment color[8], const Attachment
     if (in_place) {
         taken = take_all(
             [&] {
-                if (ID3D12GraphicsCommandList* l = cmd())
-                    for (int i = 0; i < pools.n; i++) buffer_use(l, pools.r[i], kGeometryRead);
+                BarrierBatch bb;
+                if (ID3D12GraphicsCommandList* l = cmd()) {
+                    for (int i = 0; i < pools.n; i++) bb.add(l, pools.r[i], kGeometryRead);
+                    bb.send(l);
+                }
                 return program_tables(s, *p, tables);
             },
             global ? 2 : 1);
@@ -5921,12 +5953,15 @@ void args_watch(ID3D12GraphicsCommandList* l, ID3D12Resource* args, uint64_t off
 
 uint64_t dispatch_args_from(ID3D12GraphicsCommandList* l, ID3D12Resource* src, uint64_t off) {
     const uint64_t slot = indirect_slot();
-    buffer_use(l, src, D3D12_RESOURCE_STATE_COPY_SOURCE);
-    buffer_use(l, indirect_args.get(), D3D12_RESOURCE_STATE_COPY_DEST);
+    BarrierBatch bb;
+    bb.add(l, src, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    bb.add(l, indirect_args.get(), D3D12_RESOURCE_STATE_COPY_DEST);
+    bb.send(l);
     l->CopyBufferRegion(indirect_args.get(), slot, src, off, 12);
     l->CopyBufferRegion(indirect_args.get(), slot + 12, src, off, 12), list_copied();
-    buffer_use(l, indirect_args.get(), D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
-    buffer_use(l, src, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    bb.add(l, indirect_args.get(), D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
+    bb.add(l, src, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    bb.send(l);
     return slot;
 }
 }  // namespace
@@ -6764,8 +6799,10 @@ static bool mesh_one(const State& s, const Attachment color[8], const Attachment
     buffer_use(l, records, D3D12_RESOURCE_STATE_COPY_DEST);
     static Immediates im;
     im.header(records), im.send(l);
-    buffer_use(l, records, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-    buffer_use(l, payloads, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    BarrierBatch bb;
+    bb.add(l, records, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    bb.add(l, payloads, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    bb.send(l);
     if (compute_root_at != flushes) {
         l->SetComputeRootSignature(root_compute.get());
         compute_root_at = flushes;
@@ -6777,12 +6814,14 @@ static bool mesh_one(const State& s, const Attachment color[8], const Attachment
     const auto count_args = [&] {
         if (dlog && !watched) watched = true, args_watch(l, args, arg_off, 8, "mesh draw", m.indirect);
         const uint64_t slot = indirect_slot();
-        buffer_use(l, args, D3D12_RESOURCE_STATE_COPY_SOURCE);
-        buffer_use(l, indirect_args.get(), D3D12_RESOURCE_STATE_COPY_DEST);
+        bb.add(l, args, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        bb.add(l, indirect_args.get(), D3D12_RESOURCE_STATE_COPY_DEST);
+        bb.send(l);
         for (const uint64_t at : {slot, slot + 12}) l->CopyBufferRegion(indirect_args.get(), at, args, arg_off, 4), list_copied();
         im.ones(indirect_args.get(), slot), im.send(l);
-        buffer_use(l, indirect_args.get(), D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
-        buffer_use(l, args, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        bb.add(l, indirect_args.get(), D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
+        bb.add(l, args, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        bb.send(l);
         return slot;
     };
     // 2. the task stage: its workgroups the draw's count; each thread that keeps a meshlet takes an index of the mesh dispatch in
@@ -6821,11 +6860,13 @@ static bool mesh_one(const State& s, const Attachment color[8], const Attachment
     diag_aside("the mesh fallback: its draw");
     // 4. the draw: the records taken, a vertex each (its arguments copied out of the header once the mesh stage is done with them)
     const uint64_t draw_slot = indirect_slot();
-    buffer_use(l, records, D3D12_RESOURCE_STATE_COPY_SOURCE);
-    buffer_use(l, indirect_args.get(), D3D12_RESOURCE_STATE_COPY_DEST);
+    bb.add(l, records, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    bb.add(l, indirect_args.get(), D3D12_RESOURCE_STATE_COPY_DEST);
+    bb.send(l);
     l->CopyBufferRegion(indirect_args.get(), draw_slot, records, MESH_FALLBACK_DRAW_WORD * 4, 16), list_copied();
-    buffer_use(l, indirect_args.get(), D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
-    buffer_use(l, records, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    bb.add(l, indirect_args.get(), D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
+    bb.add(l, records, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    bb.send(l);
     if (graphics_root_at != flushes) {
         l->SetGraphicsRootSignature(root_graphics.get());
         graphics_root_at = flushes;

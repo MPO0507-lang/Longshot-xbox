@@ -43,7 +43,8 @@ using SIZE_T = size_t;
 
 struct D3D12_CPU_DESCRIPTOR_HANDLE { UINT64 ptr = 0; };
 enum D3D12_DESCRIPTOR_HEAP_TYPE { D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV = 0 };
-enum D3D12_RESOURCE_STATES : int {
+using D3D12_RESOURCE_STATES = int;
+enum : int {
     D3D12_RESOURCE_STATE_COMMON = 0,
     D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER = 0x1,
     D3D12_RESOURCE_STATE_INDEX_BUFFER = 0x2,
@@ -131,12 +132,6 @@ uint64_t flushes = 1;
 enum { kBarrierBuffer, kBarrierGeoStorage, kBarrierUav };
 void count_barriers(int, int64_t) {}
 void live_source(uint64_t, uint64_t, ID3D12Resource**, uint64_t*) {}
-constexpr D3D12_RESOURCE_STATES kGeometryRead =
-    (D3D12_RESOURCE_STATES)(D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER | D3D12_RESOURCE_STATE_INDEX_BUFFER |
-                            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-
-%(buffer_use)s
-
 struct ID3D12GraphicsCommandList {
     int calls = 0;
     UINT last_count = 0;
@@ -145,6 +140,8 @@ struct ID3D12GraphicsCommandList {
         last_count = n;
     }
 } list_obj;
+
+%(buffer_use)s
 
 }  // namespace d3d
 
@@ -192,11 +189,17 @@ int main() {
         return 1;
     }
 
-    // 2. Batch 6 buffer barriers into 1 ResourceBarrier(6, ...) call
+    // 2. First use on the list promotes implicitly from COMMON (0 barriers); transitioning all 6 next batches into 1 call
     ID3D12Resource bufs[6];
     BarrierBatch bb;
     list_obj.calls = 0;
     list_obj.last_count = 0;
+    for (int i = 0; i < 6; i++) bb.add(&list_obj, &bufs[i], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    bb.send(&list_obj);
+    if (list_obj.calls != 0) {
+        std::printf("FAIL: initial promotion from COMMON made %%d ResourceBarrier calls, expected 0\n", list_obj.calls);
+        return 1;
+    }
     for (int i = 0; i < 6; i++) bb.add(&list_obj, &bufs[i], D3D12_RESOURCE_STATE_COPY_SOURCE);
     bb.send(&list_obj);
     if (list_obj.calls != 1 || list_obj.last_count != 6) {
@@ -235,7 +238,7 @@ def main():
         return 1
 
     code = HARNESS % {
-        "views": between(rec_h, "inline void view_cbv(", "\n}  // namespace d3d"),
+        "views": between(rec_h, "struct ViewCopyBatch {", "\n}  // namespace d3d"),
         "buffer_use": between(draw, "struct BufferUse {", "void buffer_use_now("),
     }
     with tempfile.TemporaryDirectory(prefix="d3d12-batch-calls-") as tmp:
