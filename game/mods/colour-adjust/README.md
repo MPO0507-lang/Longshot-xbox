@@ -18,10 +18,24 @@ the Quality presets.
 - `picture_brightness` (slider, -100 to 100%, step 5; 0%): the picture lighter or darker, up to 1.5 stops either way.
 - `picture_contrast` (slider, 50 to 150%, step 5; 100%): around mid grey, in log light, so the highlights do not clip.
 - `picture_saturation` (slider, 0 to 200%, step 5; 100%): 0% is black and white.
-- `picture_gamma` (slider, 50 to 200%, step 5; 100%): moves the middle tones and keeps black and white where they
-  are; above 100% lifts the shadows, the usual fix for a screen that is too dark.
+- `picture_gamma` (slider, 0.50 to 2.00, step 0.05; 1.00): moves the middle tones and keeps black and white where they
+  are; above 1.00 lifts the shadows, the usual fix for a screen that is too dark.
 
 No keys.
+
+## How it grades
+
+In light, in this order: brightness, contrast (in log light around mid grey, no cut-off near black), gamma (on the
+luminance with one scale for the channels, so a colour keeps its hue and HDR highlights above white are left alone),
+saturation (moved away from grey only as far as the gamut allows, so it never brightens a colour), then a smooth
+roll-off of the luminance toward white (HDR: the peak brightness) when brightness or contrast can have raised it, so
+bright tones stay apart instead of clipping together.
+
+## Known limit
+
+On Windows with NVIDIA Streamline DLSS Frame Generation, any active output effect (this one with a slider moved, the CRT
+filter, Colour vision) makes the renderer withhold the HUD-less picture Streamline is otherwise given, so the HUD can
+move with the scene in generated frames. At the defaults the mod makes no effect, so nothing changes.
 
 ## API and permissions
 

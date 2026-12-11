@@ -1,20 +1,29 @@
 #version 450
 // Picture adjustment's one pass (game/mods/colour-adjust, docs/modding/gfx.md#output-effects): brightness, contrast,
-// saturation and gamma over the finished picture, for a screen that shows the game too dark, too flat or too dull. Run
+// gamma and saturation over the finished picture, for a screen that shows the game too dark, too flat or too dull. Run
 // after the CRT filter and before Colour vision's correction. The grade is taken in light, with the picture's white at 1:
 //  - On the SDR picture (hdr 0) its colours are as the display shows them, sRGB-encoded: they are decoded to light,
 //    graded and encoded again.
 //  - While the game presents HDR (hdr 1, the effect asks for nits) the picture is linear light in nits: it is divided by
-//    the paper white, graded and multiplied back, so the sliders move the same way.
+//    the paper white, graded and multiplied back, so the sliders move the same way. The most it may reach is the HDR
+//    peak (peakNits over paperWhite); SDR's is white.
 // brightness is in stops (0 as it is), contrast and saturation are factors (1 as it is) and gamma the exponent the
 // display's gamma is moved by (1 as it is, above 1 lifts the middle tones with black and white kept). The mod makes no
-// effect while all four are as they are.
+// effect while all four are as they are. In order:
+//  1. brightness, as a factor on the light;
+//  2. contrast, in log light around mid grey (black stays black: no cut-off near it);
+//  3. gamma, on the luminance with one scale for the three channels, so a colour keeps its hue and, in HDR, the
+//     highlights above white are left as they are;
+//  4. saturation, moved away from grey as far as the gamut allows, so it never brightens a colour;
+//  5. when brightness or contrast can push light past the most the screen shows: a smooth roll-off of the luminance
+//     toward that most (above 80% of it), so bright tones stay apart instead of clipping together.
 layout(set = 0, binding = 0) uniform sampler2D picture;
 layout(location = 0) out vec4 colour;
 layout(push_constant) uniform Params {
     vec4 OutputSize;    // the output: width, height, 1/width, 1/height
     float hdr;          // 1: nits
     float paperWhite;   // SDR white's nits in HDR
+    float peakNits;     // the HDR peak in nits (80 in SDR)
     float brightness;   // stops: 0 as it is, 1 twice as bright
     float contrast;     // 1 as it is, around mid grey
     float saturation;   // 1 as it is, 0 grey
@@ -37,14 +46,49 @@ void main() {
     const vec3 weights = hdr ? vec3(0.2627, 0.6780, 0.0593) : vec3(0.2126, 0.7152, 0.0722);
     const vec4 pixel = hdr ? vec4(texelFetch(picture, ivec2(gl_FragCoord.xy), 0).rgb, 1.0)
                            : textureLod(picture, gl_FragCoord.xy * pc.OutputSize.zw, 0.0);
+    // (the most light the screen shows, in the picture's white: 1 in SDR, the peak over the paper white in HDR)
+    const float limit = hdr ? max(pc.peakNits / pc.paperWhite, 1.0) : 1.0;
     vec3 c = hdr ? max(pixel.rgb, vec3(0.0)) / pc.paperWhite : srgb_decode(pixel.rgb);
+
+    // 1, 2: brightness and contrast (a power of the light, zero to zero)
     c *= exp2(pc.brightness);
-    // (contrast in log light, around mid grey: it never clips the highlights; black stays black)
     const float grey = 0.18;
-    c = grey * pow(max(c, vec3(1e-5)) / grey, vec3(pc.contrast)) * step(vec3(1e-5), c);
-    // (gamma moves the tones between black and white and leaves both: the HDR highlights above white are left alone)
-    c = mix(pow(c, vec3(1.0 / pc.gamma)), c, greaterThan(c, vec3(1.0)));
-    const float y = dot(c, weights);
-    c = max(mix(vec3(y), c, pc.saturation), vec3(0.0));
+    c = grey * pow(c / grey, vec3(pc.contrast));
+
+    // 3: gamma on the luminance, below white; one scale for the channels keeps the colour. In SDR the scale stops
+    // where a channel would pass white, so a lifted colour is not clipped into another hue.
+    float y = dot(c, weights);
+    if (y > 1e-12 && y < 1.0) {
+        float s = pow(y, 1.0 / pc.gamma) / y;
+        if (!hdr && s > 1.0) {
+            s = max(1.0, min(s, 1.0 / max(max(c.r, c.g), max(c.b, 1e-9))));
+        }
+        c *= s;
+    }
+
+    // 4: saturation, away from grey only as far as the gamut allows (no negative channel; in SDR none past white), so
+    // the luminance stays
+    y = dot(c, weights);
+    const vec3 chroma = c - y;
+    float k = pc.saturation;
+    if (k > 1.0) {
+        k = min(k, y / max(-min(chroma.r, min(chroma.g, chroma.b)), 1e-9));
+        if (!hdr) {
+            k = min(k, (1.0 - y) / max(max(chroma.r, max(chroma.g, chroma.b)), 1e-9));
+        }
+        k = max(k, 1.0);
+    }
+    c = max(y + k * chroma, vec3(0.0));
+
+    // 5: the roll-off of the highest lights, only where the first two can have raised them: from 80% of the limit it
+    // eases to the limit (the curve's slope is 1 where it starts, and it never passes the limit)
+    if (pc.brightness > 0.0 || pc.contrast > 1.0) {
+        y = dot(c, weights);
+        const float knee = 0.8 * limit;
+        if (y > knee) {
+            const float room = limit - knee;
+            c *= (knee + room * (1.0 - exp(-(y - knee) / room))) / y;
+        }
+    }
     colour = hdr ? vec4(c * pc.paperWhite, 1.0) : vec4(srgb_encode(c), pixel.a);
 }

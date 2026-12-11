@@ -29,7 +29,7 @@ export default {
     const [pass] = e.passes ?? [];
     assert.equal(pass.shader, "effects/adjust.glsl");
     assert.deepEqual(pass.inputs, [{ from: "picture", filter: "linear", edge: "clamp" }]);
-    assert.deepEqual(pass.fills, ["OutputSize", "hdr", "paperWhite"]);
+    assert.deepEqual(pass.fills, ["OutputSize", "hdr", "paperWhite", "peakNits"]);
     const p = pass.params;
     assert.ok(near(p.brightness[0], 0) && near(p.contrast[0], 1) && near(p.saturation[0], 1), JSON.stringify(p));
     assert.ok(near(p.gamma[0], 1.3), JSON.stringify(p));

@@ -88,7 +88,7 @@ preset.
 | | Brightness | -100% to 100%, in steps of 5: the whole picture lighter or darker, up to 1.5 stops either way (0 is the game's own picture; with every Picture row at its default the pass is not made) | 0 |
 | | Contrast | 50% to 150%, in steps of 5, around mid grey | 100% |
 | | Saturation | 0% (black and white) to 200%, in steps of 5 | 100% |
-| | Gamma | 50% to 200%, in steps of 5: moves the middle tones and keeps black and white; above 100% lifts the shadows, for a screen that shows the game too dark | 100% |
+| | Gamma | 0.50 to 2.00, in steps of 0.05: moves the middle tones and keeps black and white; above 1.00 lifts the shadows, for a screen that shows the game too dark | 1.00 |
 | | Colour vision | Off, Protan (red-green), Deutan (red-green), Tritan (blue-yellow). Changes apply immediately. | Off |
 | | HDR paper white | 80 to 400 nits, in steps of 10 (while HDR is on) | 200 nits |
 | | HDR peak brightness | 400 to 4000 nits, in steps of 100 (while HDR is on) | 1000 nits |
@@ -309,6 +309,11 @@ results.json` to keep them as JSON). It exits with 0 when the run finished.
   too flat or too dull. If the game looks too dark, raise **Gamma** first: it lifts the shadows and keeps black and
   white where they are. They grade the whole picture, the HUD with it, in SDR and in HDR, and are remembered. While all
   four are at their defaults nothing is drawn. Sharpness is the Graphics tab's **Sharpness** row.
+  Bright tones roll off smoothly toward white (in HDR, toward the peak brightness) instead of clipping together when
+  Brightness or Contrast raise them. On Windows with NVIDIA Streamline DLSS Frame Generation, any output effect (this one
+  with a slider moved, the CRT filter, Colour vision) makes the game withhold the picture from before the HUD that
+  Streamline is otherwise given, so the HUD can move with the scene in the generated frames; keep the four at their
+  defaults there if that bothers you.
 - **Colour vision:** in **Display → Accessibility**, choose **Off**, **Protan (red-green)**,
   **Deutan (red-green)** or **Tritan (blue-yellow)**. The setting takes effect immediately and is remembered.
   It shifts colour differences while preserving brightness. The three modes are fixed presets and their
