@@ -3,9 +3,9 @@
 import { Text, useGame } from "longshot/ui";
 import { Column, Section } from "longshot/ui/kit";
 
-import type { Item } from "@longshot/campaign-lib/items/item";
+import type { Item } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/item.js";
 import { offerName } from "../vendor/@longshot/campaign-lib@0.1.0/dist/shops/catalog.js";
-import type { Shop } from "@longshot/campaign-lib/shops/shop";
+import type { Shop } from "../vendor/@longshot/campaign-lib@0.1.0/dist/shops/shop.js";
 import { notOffered, sold } from "./runtime.ts";
 
 /** One offer's line: what is left of it and whether it is offered, read from the game while the page is open (a

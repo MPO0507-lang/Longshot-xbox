@@ -19,7 +19,7 @@ import { MODS } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/mods.js";
 import { gameId } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/catalog.js";
 import { shelfFlag, soldOutFlag } from "../vendor/@longshot/campaign-lib@0.1.0/dist/shops/shelf.js";
 
-import type { Item } from "@longshot/campaign-lib/items/item";
+import type { Item } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/item.js";
 import { giveItem } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/purse.js";
 import { flagsKept, getFlag, setFlag } from "../vendor/@longshot/campaign-lib@0.1.0/dist/flags/client.js";
 import { soldFlag } from "../vendor/@longshot/campaign-lib@0.1.0/dist/shops/catalog.js";

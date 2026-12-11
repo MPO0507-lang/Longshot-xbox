@@ -6,7 +6,7 @@
 
 import type { FakeGame, Tests } from "longshot/testing";
 
-import type { Json } from "@longshot/campaign-lib/data/read";
+import type { Json } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/read.js";
 import { goodsPatches, goodsPresence, readShopFile } from "../vendor/@longshot/campaign-lib@0.1.0/dist/shops/shop.js";
 import { absent } from "./absent.ts";
 import { priceGameShop } from "../src/runtime.ts";
