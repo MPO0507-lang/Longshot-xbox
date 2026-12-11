@@ -24,8 +24,10 @@ pub fn hero_in_game(game: &Path, r: &Reporter) -> Result<()> {
     let data = build_core::game_layout::data(game);
     let idx = data.join(INDEX_FILE);
     let folder = folder_of(game, &data);
-    let romfs: Box<dyn Romfs> = if idx.is_file() { Box::new(indexed(&idx)?) } else { Box::new(Folder::new(&folder)?) };
-    let where_the_movie_would_be = if idx.is_file() { idx.display().to_string() } else { folder.display().to_string() };
+    // (a dump's name, then the index, as the game reads them)
+    let indexed_here = idx.is_file() && !data.join(ROMFS_NOTE).is_file();
+    let romfs: Box<dyn Romfs> = if indexed_here { Box::new(indexed(&idx)?) } else { Box::new(Folder::new(&folder)?) };
+    let where_the_movie_would_be = if indexed_here { idx.display().to_string() } else { folder.display().to_string() };
     if build_assets::hero::recipe_in(romfs.as_ref()).is_none() {
         let movies = build_assets::hero::RECIPES.iter().map(|(_, recipe)| recipe.0).collect::<Vec<_>>().join(", ");
         return Err(Error::player(

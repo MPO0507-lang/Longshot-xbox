@@ -217,21 +217,16 @@ fn nup_of(image: Option<&str>, game: &str, cwd: &Path) -> Option<String> {
     exists(&index).then(|| nup_named(Path::new(&index))).flatten().and_then(|n| whole(Some(&n), cwd))
 }
 
-/// The dump's romfs folder the note beside the image names (the game folder's when started with nothing), when no
-/// romfs folder is beside the image.
-fn noted_romfs(image: Option<&str>, game: &str) -> Option<String> {
-    // (started with nothing, the game looks for the folder beside itself, and for the note in data/)
-    let (beside, dir) = match image {
-        Some(im) => {
-            let dir = PathBuf::from(&im[..im.rfind(['\\', '/'])?]);
-            (dir.clone(), dir)
-        }
-        None => (PathBuf::from(game), crate::game_layout::data(Path::new(game))),
+/// The note beside the image (the game folder's when started with nothing) and the dump's romfs folder it names,
+/// when that is the dump the game folder was built from.
+fn noted_romfs(image: Option<&str>, game: &str) -> Option<(String, String)> {
+    let dir = match image {
+        Some(im) => Path::new(im).parent()?.to_path_buf(),
+        None => crate::game_layout::data(Path::new(game)),
     };
-    if beside.join("romfs").exists() {
-        return None;
-    }
-    crate::game_layout::romfs_noted(&dir.join(crate::game_layout::ROMFS_NOTE))?.to_str().map(str::to_owned)
+    let note = dir.join(crate::game_layout::ROMFS_NOTE);
+    let romfs = crate::game_layout::romfs_granted(Path::new(game), &note)?;
+    Some((note.to_str()?.to_owned(), romfs.to_str()?.to_owned()))
 }
 
 /// The settings' own folder: the file's parent when that is named `settings`, else none (no folder of its own:
@@ -361,13 +356,11 @@ pub(crate) fn plan_for(cmd: &std::process::Command, settings: Option<&Path>) -> 
     let os_args: Vec<std::ffi::OsString> = cmd.get_args().map(std::ffi::OsStr::to_owned).collect();
     let user = crate::user_folder::user_of(Path::new(cmd.get_program()), &os_args, &cwd, &get, false, &mut notes)
         .and_then(|u| u.to_str().map(str::to_owned));
+    // (a dump read where it is, named beside the image, before any romfs folder: host/hos_main.c)
+    let noted = a.romfs.is_none().then(|| noted_romfs(image_arg(&a, &cwd).as_deref(), &game)).flatten();
     let romfs = match &a.romfs {
         Some(r) => whole(Some(r), &cwd),
-        None => {
-            let linked = beside.then(|| format!("{game}\\romfs"));
-            // (a dump read where it is, named beside the image, read when no romfs folder is there: host/hos_main.c)
-            noted_romfs(image_arg(&a, &cwd).as_deref(), &game).or(linked)
-        }
+        None => noted.as_ref().map(|n| n.1.clone()).or_else(|| beside.then(|| format!("{game}\\romfs"))),
     };
     let image = whole(a.image.as_deref(), &cwd);
 
@@ -470,6 +463,7 @@ pub(crate) fn plan_for(cmd: &std::process::Command, settings: Option<&Path>) -> 
         dev_mods,
         mod_store,
         romfs: romfs.filter(|r| is_dir(Some(r))),
+        romfs_note: noted.map(|n| n.0),
         image: image.filter(|i| exists(i)),
         nup: nup_of(image_arg(&a, &cwd).as_deref(), &game, &cwd),
         local_appdata: local.clone(),

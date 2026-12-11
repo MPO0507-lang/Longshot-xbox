@@ -161,6 +161,7 @@ int hos_romfs_dir_noted(const char *image, char *out, size_t cap) {
 }
 
 int hos_romfs_ready(void) { return hos_romfs_index || (hos_romfs_dir && os_stat(hos_romfs_dir, NULL) == 2); }
+int hos_romfs_is_dir(const char *path) { return os_stat(path, NULL) == 2; }
 
 /* the folder's path for rel: the folder, then each part of rel after the system's separator; 0 when too long */
 static int folder_path(const char *rel, char *out, size_t cap) {

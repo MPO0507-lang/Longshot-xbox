@@ -218,56 +218,108 @@ impl GameFiles for ReadStage {
                         ),
                     ));
                 }
-                // (hard links, never a copy of 26 GB. Linked now, before the swap, as no 26 GB is staged: the player's
-                // own files, which the old build reads the same)
-                // (noted before the first link when the builder makes it from nothing: a build stopped half way
-                // leaves a folder still known for the builder's)
-                let made = !there || empty;
-                if made {
-                    std::fs::create_dir_all(out).at(out)?;
-                    crate::folder::note_romfs_made(out);
-                }
-                let files = fsx::files_under(from)?.len();
-                let mut remove: Vec<String> = own.iter().map(|f| f.to_string()).collect();
-                let Some(refused) = fsx::link_tree_only(from, &dir)? else {
-                    return Ok(RomfsPlaced { files, remove, ..RomfsPlaced::default() });
-                };
-                // (a link refused: another drive, a file system without links. The game reads the dump where it is,
-                // named beside its image)
-                read_in_place(from, staging)?;
-                remove.retain(|f| f != ROMFS_NOTE);
-                // (a folder made now goes now: the game an earlier build left reads a romfs folder before anything
-                // else, and part of one is no romfs. One an earlier build made stays whole for it until the swap)
-                let romfs_dir = if made {
-                    fsx::remove_tree(&dir)?;
-                    RomfsDir::None
-                } else {
-                    RomfsDir::Remove
-                };
-                r.warn(
-                    "romfs_in_place",
-                    format!(
-                        "The game reads the romfs from your dump, as it can't be linked into the game folder \
-                         ({refused}): keep {} where it is.",
-                        layout::plain(from.clone()).display()
-                    ),
-                );
-                Ok(RomfsPlaced { files, romfs_dir, remove, ..RomfsPlaced::default() })
+                place_dump(from, out, staging, &own, r, &|a, b| std::fs::hard_link(a, b), on_share)
             }
         }
     }
 }
 
-/// `romfs`, a dump's, named in `staging` for the game to read where it is ([`ROMFS_NOTE`]).
+/// A dump's romfs `from` made the game folder `out`'s: hard-linked into its `romfs/`, or, where `link` is refused (the
+/// dump on another drive, a file system without links), read where it is, named in `staging`. Never copied, but from a
+/// network share (`share` says whether it is one), which the Windows sandbox can't let the game read.
+fn place_dump(
+    from: &Path,
+    out: &Path,
+    staging: &Path,
+    own: &[&str],
+    r: &Reporter,
+    link: &dyn Fn(&Path, &Path) -> std::io::Result<()>,
+    share: fn(&Path) -> bool,
+) -> Result<RomfsPlaced> {
+    let dir = out.join("romfs");
+    let there = dir.symlink_metadata().is_ok();
+    let empty = std::fs::read_dir(&dir).is_ok_and(|mut e| e.next().is_none()) && !dir.is_symlink();
+    // (linked now, before the swap, as no 26 GB is staged: the player's own files, which the old build reads the same.
+    // Noted before the first link when the builder makes it from nothing: a build stopped half way leaves a folder
+    // still known for the builder's)
+    let made = !there || empty;
+    if made {
+        std::fs::create_dir_all(out).at(out)?;
+        crate::folder::note_romfs_made(out);
+    }
+    let files = fsx::files_under(from)?.len();
+    let mut remove: Vec<String> = own.iter().map(|f| f.to_string()).collect();
+    let Some(refused) = fsx::link_tree_with(from, &dir, link)? else {
+        return Ok(RomfsPlaced { files, remove, ..RomfsPlaced::default() });
+    };
+    // (its whole path, links and `..` resolved, in the spelling the game and its sandbox take: a launcher's
+    // canonicalized path is `\\?\X:\...`)
+    let whole = layout::plain(std::fs::canonicalize(from).at(from)?);
+    if share(&whole) {
+        copy_from_share(from, &dir, out, r)?;
+        return Ok(RomfsPlaced { files, remove, ..RomfsPlaced::default() });
+    }
+    read_in_place(&whole, staging)?;
+    remove.retain(|f| f != ROMFS_NOTE);
+    // (a folder made now goes now, and its note with it, so one the player puts there later is theirs. One an earlier
+    // build made stays whole for that build's game until the swap)
+    let romfs_dir = if made {
+        fsx::remove_tree(&dir)?;
+        crate::folder::forget_romfs_made(out);
+        RomfsDir::None
+    } else {
+        RomfsDir::Remove
+    };
+    r.warn(
+        "romfs_in_place",
+        format!(
+            "The game reads the romfs from your dump, as it can't be linked into the game folder ({refused}): keep {} \
+             where it is.",
+            whole.display()
+        ),
+    );
+    Ok(RomfsPlaced { files, romfs_dir, remove, ..RomfsPlaced::default() })
+}
+
+/// Whether `path` (canonical, plain) is on a network share: Windows' `\\server\share\...`, which a mapped drive
+/// resolves to too.
+fn on_share(path: &Path) -> bool {
+    let text = path.to_string_lossy();
+    cfg!(windows) && text.starts_with(r"\\") && (!text.starts_with(r"\\?\") || text.starts_with(r"\\?\UNC\"))
+}
+
+/// A share's romfs copied into the game folder's `dir`, once there is room for it.
+fn copy_from_share(from: &Path, dir: &Path, out: &Path, r: &Reporter) -> Result<()> {
+    let size: u64 = fsx::files_under_with_metadata(from)?.iter().map(|(_, m)| m.len()).sum();
+    let gb = |n: u64| n as f64 / 1e9;
+    if let Some(free) = disk::free_bytes(out).filter(|&free| free < size) {
+        return Err(Error::player(
+            "romfs_no_room",
+            format!(
+                "Your dump is on a network share, so its files have to be copied into the game folder: {:.1} GB, and \
+                 {:.1} GB is free there. Free some space, move the dump to a drive of this PC, or build from your .nup \
+                 file.",
+                gb(size),
+                gb(free)
+            ),
+        ));
+    }
+    r.warn(
+        "romfs_copied",
+        format!("Your dump is on a network share, so its romfs is copied into the game folder: {:.1} GB.", gb(size)),
+    );
+    fsx::link_tree(from, dir)?;
+    Ok(())
+}
+
+/// `romfs`, a dump's (canonical, plain), named in `staging` for the game to read where it is ([`ROMFS_NOTE`]).
 fn read_in_place(romfs: &Path, staging: &Path) -> Result<()> {
-    // (its plain spelling, which the game and its sandbox take: a launcher's canonicalized path is `\\?\X:\...`)
-    let romfs = layout::plain(romfs.to_path_buf());
-    let Some(text) = romfs.to_str() else {
+    let Some(text) = romfs.to_str().filter(|t| build_core::game_layout::romfs_path_fits(t)) else {
         return Err(Error::player(
             "romfs_path_unreadable",
             format!(
-                "The game can't be told where your dump is, as its path has bytes that are no text: {}. Rename the \
-                 folder, then build again.",
+                "The game can't be told where your dump is: its path is too long, or has characters that are no text: \
+                 {}. Move or rename the folder, then build again.",
                 romfs.display()
             ),
         ));
@@ -389,6 +441,30 @@ mod tests {
         std::fs::create_dir_all(out.join("romfs")).unwrap();
         ReadStage.romfs(&game, &out, &staging, &r).unwrap();
         assert!(crate::folder::romfs_made_here(&out));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A refused link, whatever drives this PC has: the dump is named for the game, nothing is copied, and the game
+    /// folder's `romfs/` is forgotten with it, so one the player puts there later stays theirs.
+    #[test]
+    fn a_refused_link_names_the_dump_and_forgets_the_folder_it_made() {
+        let d = crate::scratch("romfs-refused");
+        let (dump, out, staging) = (d.join("dump/romfs"), d.join("out"), d.join("staging"));
+        stand_in_dump(&dump);
+        let r = Reporter::to(Format::Json, Box::new(std::io::sink()));
+        let refused = |_: &Path, _: &Path| Err(std::io::Error::other("refused"));
+        let placed = place_dump(&dump, &out, &staging, &[ROMFS_NOTE], &r, &refused, |_| false).unwrap();
+        assert!(!out.join("romfs").exists());
+        assert!(placed.remove.is_empty(), "the note this build installs is not removed");
+        let noted = build_core::game_layout::romfs_noted(&staging.join(ROMFS_NOTE)).unwrap();
+        assert_eq!(noted, layout::plain(std::fs::canonicalize(&dump).unwrap()));
+        std::fs::create_dir_all(out.join("romfs")).unwrap();
+        std::fs::write(out.join("romfs/theirs"), b"theirs").unwrap();
+        assert!(!crate::folder::romfs_made_here(&out), "the player's folder is not taken for the builder's");
+        // (a share's is copied, the Windows sandbox reading none)
+        let (out, staging) = (d.join("out-share"), d.join("staging-share"));
+        place_dump(&dump, &out, &staging, &[ROMFS_NOTE], &r, &refused, |_| true).unwrap();
+        assert!(out.join("romfs/Pack/ZsDic.pack.zs").is_file() && !staging.join(ROMFS_NOTE).exists());
         std::fs::remove_dir_all(&d).unwrap();
     }
 

@@ -733,7 +733,9 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
             // (an older build's system mods: embedded in the program now, never read from there; its RenHDrum
             // library: part of the game now)
             let library = rel == "renhdrum.so" || rel == "renhdrum.dll";
-            made || library || crate::sdk::is_tools(rel) || rel.starts_with(&format!("{SYSTEM_MODS}/"))
+            // (the name of a dump read in place, which the game reads before anything else: out in the swap itself)
+            let noted = rel == build_core::game_layout::ROMFS_NOTE;
+            made || noted || library || crate::sdk::is_tools(rel) || rel.starts_with(&format!("{SYSTEM_MODS}/"))
         })
         .map(|rel| p.out.join(rel))
         .filter(|dst| !files.iter().any(|f| &f.1 == dst))
@@ -1117,8 +1119,8 @@ pub fn index_only(game: &GameSource, out: &Path, st: &Stages, r: &Reporter) -> R
         r.log(format!("the game folder: {} removed (the index has none of them)", gone.join(", ")));
     }
     r.log(format!("romfs: {} files, {:.1} GB", placed.files, placed.bytes as f64 / GB as f64));
+    // (the record names what the folder now reads: the sandbox grants a dump's romfs by it)
     if let Ok(mut rec) = Record::read(out)
-        && matches!(rec.game, GameSource::Nup(_))
         && &rec.game != game
     {
         rec.game = game.clone();

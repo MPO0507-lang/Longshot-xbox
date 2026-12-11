@@ -74,7 +74,7 @@ flowchart TD
    thread, the assets (texts, prompts, shader list, pipeline lists, icon), into the work folder's `finish/`. The
    romfs's index, its note and the damaged files' list are written there too, and so are the game's name and icon:
    nothing of the game folder changes before the finish (but a dump's `romfs/`, linked into it: its 26 GB is not
-   staged, nor ever copied).
+   staged).
 3. **Lift** (`lift`, `lift::whole`): unchanged units kept by their keys, a whole lift taken from the lifts' store by
    its key. The units' texts are not written ([below](#the-units-texts)).
 4. **Compile** (`compile`, `build_compile`): every object by its key from the object store, the rest compiled (a lifted
@@ -196,7 +196,10 @@ There is no `romfs` folder: the game reads its romfs from the .nup. A game folde
 developer's) has its `romfs` hard-linked in instead, and no index. Where a link is refused (the dump on another drive, a
 file system without hard links), nothing is copied: `longshot_romfs.dir` names the dump's `romfs` folder, the build
 says so (`romfs_in_place`), and the game reads it there, so **the dump must stay where it was** (`romfs_moved` at the
-game's start otherwise). What the game writes at run time (`cache/`,
+game's start otherwise). The game reads that note before a `romfs` folder or an index, and it goes in and out with the
+build's swap; the sandbox lets the game read the folder only when the build record names the same dump. A dump on a
+Windows network share is copied instead (`romfs_copied`, after a check for room: `romfs_no_room`), as the sandbox can't
+read a share. What the game writes at run time (`cache/`,
 `logs/`, saves) is in [architecture](architecture.md#the-game-folder).
 
 ### The romfs, read in place
@@ -217,8 +220,8 @@ of at most 100 damaged ones.
 
 The game reads the romfs through one API, [`host/romfs.h`](../../../host/romfs.h) (`hos_romfs_stat`, `_read`,
 `_head`, `_list`, `_open`, `_file_read`, `_case`), over either place: the index (`host/romfs_index.c`) when the game
-folder has one, or a romfs folder (`--romfs <folder>`, or `romfs` beside the game, or else the one
-`longshot_romfs.dir` names). `host/nn_fs.c`, the game's own
+folder has one, or a romfs folder (`--romfs <folder>`, else the one `longshot_romfs.dir` names, else `romfs` beside
+the game). `host/nn_fs.c`, the game's own
 file calls, and the host's readers (the mods, the prompts, the sounds, the zstd dictionaries, the renderer's menu font)
 go through it. Every call may come from any thread: the index never changes once open, and a file is read at an offset.
 A zstd-stored file is decoded whole at its open, one copy for every open of it; closed copies are kept, 256 MB of

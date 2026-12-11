@@ -234,6 +234,14 @@ pub fn note_romfs_made(out: &Path) {
     let _ = write_note(out, &note);
 }
 
+/// [`note_romfs_made`] taken back: the folder it noted is gone again.
+pub fn forget_romfs_made(out: &Path) {
+    let mut note = read_note(out);
+    if note.remove("romfs/").is_some() {
+        let _ = write_note(out, &note);
+    }
+}
+
 /// Whether the game folder's `romfs/` is the builder's to remove: the installed note says a build made it, or (a
 /// build before the note said so) every file in it is a hard link of the file of the same place in the dump the
 /// folder's record says it was last built from. Never a folder of the player's own.
@@ -282,6 +290,11 @@ pub fn index_removals(out: &Path, remove: &[String], romfs_dir: crate::stages::R
     for rel in remove.iter().filter(|r| fsx::relative_ok(r)) {
         let p = build_core::game_layout::data(out).join(rel);
         if p.is_file() && std::fs::remove_file(&p).is_ok() {
+            // (out of the installed note too, or `verify` would call it missing)
+            let mut note = read_note(out);
+            if note.remove(&rel_name(out, &p)).is_some() {
+                let _ = write_note(out, &note);
+            }
             gone.push(rel.clone());
         }
     }
