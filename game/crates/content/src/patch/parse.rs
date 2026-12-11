@@ -573,8 +573,9 @@ fn read_flow_op(o: &Value) -> Result<PatchOp, Why> {
     Ok(op)
 }
 
-/// An action, switch or subflow op's `params`: at most 32, each named, a bool, a number (a whole one fits 32 bits) or
-/// text; a subflow's (`actors`) also an actor it passes, `{ "actor": name, "sub"?: name }`.
+/// An action, switch or subflow op's `params`: at most 32, each named, a bool, a number (a whole one fits 32 bits),
+/// text or a vector (`[x, y, z]`, three finite numbers: the game's `WorldPos`, `PosOffset`); a subflow's (`actors`)
+/// also an actor it passes, `{ "actor": name, "sub"?: name }`.
 fn check_params(o: &Value, what: &str, actors: bool) -> Result<(), Why> {
     let Some(params) = o.get("params") else { return Ok(()) };
     let Value::Obj(m) = params else {
@@ -587,6 +588,9 @@ fn check_params(o: &Value, what: &str, actors: bool) -> Result<(), Why> {
         let fits = match v {
             Value::Bool(_) | Value::Str(_) => true,
             Value::Num(n) => n.int.is_none() || (-2_147_483_648.0..=2_147_483_647.0).contains(&n.value),
+            Value::Arr(a) => {
+                a.len() == 3 && a.iter().all(|x| x.as_f64().is_some_and(|f| f.abs() <= f64::from(f32::MAX)))
+            }
             Value::Obj(a) if actors => {
                 a.iter().all(|(k, _)| k == "actor" || k == "sub")
                     && a.iter().all(|(_, v)| v.as_str().is_some_and(|s| s.is_empty() || name_ok(s, KEY_MAX)))
@@ -596,7 +600,8 @@ fn check_params(o: &Value, what: &str, actors: bool) -> Result<(), Why> {
         };
         if !name_ok(k, KEY_MAX) || !fits {
             return Err(format!(
-                "{what} op's params are named, each a bool, a number (a whole one fits 32 bits) or text{}: \"{}\" is not",
+                "{what} op's params are named, each a bool, a number (a whole one fits 32 bits), text or a vector ([x, y, z]: \
+                 three numbers){}: \"{}\" is not",
                 if actors { " (or an actor it passes, { \"actor\": name, \"sub\"?: name })" } else { "" },
                 cut(k, 60)
             ));
