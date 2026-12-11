@@ -5,6 +5,8 @@ CPU time, the texture uploads and destroys...) and adds their difference since t
 first frame has no frame before: its differences are the whole start-up, and `primed` is there to leave them out. It was set
 before the block that adds the phases and per-cause detail tested it, so only the waits were left out: the first map of
 every session ("Preparing shaders" or "Title and intro") got the start-up's phases, game thread time and uploads.
+The first frame's totals skipped are every counter perf_frame reads: the profiler's phases, the five waits, the game thread's
+three times, the late wait, the texture time, upload bytes and count, pipeline waits and textures destroyed.
 
 perf_frame is cut out of perf_report.cpp and compiled with perf_report.h over stand-ins for the counters, which hold a large
 start-up total at the first frame and grow by a known amount each frame after. After the first frame the map must hold
@@ -40,7 +42,7 @@ constexpr int PROF_COUNT = pr::kPhases;
 int64_t prof_ns[PROF_COUNT];
 /* (the counters, cumulative: the start-up's total at the first frame, then a frame's worth more each frame) */
 static int64_t start = 0;
-double shader_translate_wait_ms() { return (double)start; }
+double shader_translate_wait_ms() { return (double)start / 1e6; }
 int64_t texture_readback_wait_ns() { return start; }
 int64_t memory_late_wait_ns() { return start; }
 int64_t texture_frame_ns() { return start; }
@@ -75,6 +77,12 @@ int main() {
     int fail = 0;
     double phases = 0;
     for (int p = 0; p < pr::kPhases; p++) phases += totals.phase[p];
+    double waits = 0;
+    for (int k = 0; k < pr::kWaits; k++) waits += totals.wait[k];
+    if (waits) {
+        std::fprintf(stderr, "FAIL: the first frame added %.0f ms of waits\n", waits);
+        fail = 1;
+    }
     if (phases || totals.main_cpu_ms || totals.upload_mb || totals.uploads || totals.textures_gone || totals.late_wait_ms) {
         std::fprintf(stderr, "FAIL: the first frame added the start-up: phases %.0f ms, game thread %.0f ms, %.0f MB in %lld "
                      "uploads, %lld textures gone\n", phases, totals.main_cpu_ms, totals.upload_mb, (long long)totals.uploads,
@@ -87,6 +95,11 @@ int main() {
     if (totals.phase[0] != 1.0 || totals.main_cpu_ms != 1.0 || totals.uploads != frame) {
         std::fprintf(stderr, "FAIL: after the second frame: phase %.3f ms, game thread %.3f ms, %lld uploads; want one frame's: "
                      "1 ms, 1 ms, %lld\n", totals.phase[0], totals.main_cpu_ms, (long long)totals.uploads, (long long)frame);
+        fail = 1;
+    }
+    if (totals.wait[pr::kWaitTranslate] != 1.0 || totals.late_wait_ms != 1.0) {
+        std::fprintf(stderr, "FAIL: waits did not resume after the first frame: translate %.3f ms, late %.3f ms; want 1, 1\n",
+                     totals.wait[pr::kWaitTranslate], totals.late_wait_ms);
         fail = 1;
     }
     return fail;
