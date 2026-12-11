@@ -52,7 +52,7 @@ export const waitsOf = (start: Start): Waits => start.waits ?? WAITS;
 const EVENT = /^[A-Za-z][A-Za-z0-9_]{0,78}$/;
 
 /** A map's arrival point, as an exit names it: `<map id>:<arrival>` (`emberfall:Gate`); or one of the game's maps by its
- *  name and, after `:`, one of its start positions (`KakarikoVillage:StartPos_Gate`; none: its first entrance). */
+ *  name and, after `:`, one of its start positions (`KakarikoVillage:KakarikoVillage_Entrance`; none: its first entrance). */
 const ARRIVAL = /^([a-z][a-z0-9]*(-[a-z0-9]+)*:[A-Za-z][A-Za-z0-9_]*|[A-Z][A-Za-z0-9]*(_[A-Za-z0-9]+)*(:[A-Za-z][A-Za-z0-9_]{0,63})?)$/;
 
 /** Whether a start begins anything of its own: an arrival, an age, gifts. */
