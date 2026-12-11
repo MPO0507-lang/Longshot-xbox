@@ -155,7 +155,8 @@ fn look(disk: &dyn Disk, root: &Path, rel: &str) -> Option<(EntryKind, u64)> {
             return None;
         }
         if last {
-            let size = if k == EntryKind::File { std::fs::symlink_metadata(&at).map_or(0, |m| m.len()) } else { 0 };
+            // (through the disk: a store mod's file is a blob of the store, at a pin's folder that is in no disk)
+            let size = if k == EntryKind::File { disk.meta(&at).map_or(0, |(size, _)| size) } else { 0 };
             return (k != EntryKind::Other).then_some((k, size));
         }
     }

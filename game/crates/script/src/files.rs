@@ -6,7 +6,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError, RwLock};
 
-use api::disk::Disk;
+use api::disk::{Disk, DiskError, EntryKind};
 
 /// A path's bytes, at most (`longshot/files`' and a JSON module's).
 pub const PATH_MAX_BYTES: usize = 511;
@@ -80,6 +80,13 @@ pub fn use_disk(disk: Arc<dyn Disk>) {
     *DISK.write().unwrap_or_else(PoisonError::into_inner) = Some(disk);
 }
 
+/// The game's disk when `root` is a store mod's folder (a pin's, [`Disk::pin_source`]): its files are read there, not
+/// from the system's folders. A folder mod's are read below with no disk, as ever.
+fn store_disk(root: &Path) -> Option<Arc<dyn Disk>> {
+    let disk = DISK.read().unwrap_or_else(PoisonError::into_inner).clone()?;
+    disk.pin_source(root).is_some().then_some(disk)
+}
+
 /// `rel`'s parts, each a name a mod's file may have; why not.
 fn parts_of(rel: &str) -> Result<Vec<&str>, String> {
     if rel.is_empty() {
@@ -115,6 +122,15 @@ pub fn read_file(root: &Path, rel: &str, max: usize) -> Result<Vec<u8>, String> 
         }
         return Ok(b.to_vec());
     }
+    if let Some(disk) = store_disk(root) {
+        return disk.read_inside(root, rel, max).map_err(|e| match e {
+            DiskError::Missing => format!("{rel}: no such file in the mod's folder"),
+            DiskError::NotAFile | DiskError::Link => format!("{rel}: not a file (a folder or a link)"),
+            DiskError::TooLarge(_) => format!("{rel} is larger than the {max} bytes a mod's file may be here"),
+            DiskError::BadName(_) => format!("\"{rel}\" is not a name a mod's file may have"),
+            DiskError::Io(_) => format!("{rel} cannot be read"),
+        });
+    }
     // every folder on the way below root, then the file itself: none may be a link
     let mut at = root.to_path_buf();
     for part in &parts[..parts.len() - 1] {
@@ -149,9 +165,13 @@ pub fn file_is(root: &Path, rel: &str) -> bool {
     }
     // (each part a name a mod's file may have, as read_file checks: on Windows a ".." or "C:" part would look outside
     // the mod's folder, and say whether a file is there)
-    !rel.is_empty()
-        && rel.split('/').all(part_ok)
-        && std::fs::symlink_metadata(joined(root, rel)).is_ok_and(|m| m.is_file())
+    if rel.is_empty() || !rel.split('/').all(part_ok) {
+        return false;
+    }
+    match store_disk(root) {
+        Some(disk) => disk.kind(&joined(root, rel)) == Some(EntryKind::File),
+        None => std::fs::symlink_metadata(joined(root, rel)).is_ok_and(|m| m.is_file()),
+    }
 }
 
 fn hidden(p: &str) -> bool {
