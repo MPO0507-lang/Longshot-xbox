@@ -5,7 +5,7 @@
       "name": "@longshot/campaign-lib",
       "version": "0.1.0",
       "license": "GPL-3.0-or-later",
-      "sha256": "6a8363c6cb80bc669623c80e3d00177e7b19596a5206498e4953cd13179ac6d3",
+      "sha256": "3c2763aee16f76e10e4160f588ec88105d718d6a50f634b03f9a99bde4d6d426",
       "files": [
         "dist/cinematics/cinematic.d.ts",
         "dist/cinematics/cinematic.js",
@@ -23,6 +23,7 @@
         "dist/data/mods.js",
         "dist/data/names.d.ts",
         "dist/data/names.js",
+        "dist/data/presence.d.ts",
         "dist/data/reach.d.ts",
         "dist/data/reach.js",
         "dist/data/read.d.ts",
