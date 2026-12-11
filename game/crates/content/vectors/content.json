@@ -4460,7 +4460,7 @@
      "error": "a patch: op 1: a set op has \"path\" inside the row and \"value\""
     },
     {
-     "error": "a patch: op 1: an op has the key \"extra\", which is not one of op, path, value, type"
+     "error": "a patch: op 1: an op has the key \"extra\", which is not one of op, path, value, from, type"
     }
    ],
    "outputs": {

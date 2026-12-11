@@ -643,7 +643,8 @@ schedule({
   actor's own: the game's sleepers have `Rest_Sleep`, `Act_SitChair_Sleep`, `Sleep`). It is not woken.
 - **`states`** are other days, each while a flag is set (`not`: while it is clear): the game's flag by its name, yours by
   its id. Of the states whose flag holds **the last is the day**, after the game's own states of that character. In a state
-  the character's talk is that of its default schedule.
+  the character's talk is that of its default schedule. Only your own flags are checked when the mod is made: a flag the
+  game (or the other mod) does not have is never set, so its state is never the day.
 - A schedule with `states` and **no `actions`** leaves the character its own days, and gives it yours only while a flag holds.
 
 Read from the game's schedules; a game run has yet to confirm the three.

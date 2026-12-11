@@ -97,6 +97,9 @@ pub struct GameSchedule {
     /// Its `ConditionalSchedule`: the schedules the story's flags turn on, in the file's order, each by whether it
     /// has an `ActionSchedule`. Each has its own `EventEntry` too: what the character says in that state.
     pub conditional: Vec<bool>,
+    /// It has a `ConditionalSchedule` list, an empty one too (a state of the mod's goes at its end, where a file with
+    /// none is given the list).
+    pub story_list: bool,
     /// It has a `DefaultSchedule`.
     pub default: bool,
     /// Its `DefaultSchedule` has an `ActionSchedule`.
@@ -117,6 +120,7 @@ impl GameSchedule {
         GameSchedule {
             file: format!("Component/AIScheduleParam/{actor}.game__component__AIScheduleParam.bgyml"),
             conditional: Vec::new(),
+            story_list: false,
             default: true,
             actions: true,
             game_actions: Vec::new(),
@@ -138,6 +142,7 @@ impl GameSchedule {
         game_actions.extend(story.iter().map(|c| actions_of(Some(c))));
         GameSchedule {
             conditional: story.iter().map(|c| c.get("ActionSchedule").is_some()).collect(),
+            story_list: root.and_then(|r| r.get("ConditionalSchedule")).is_some(),
             default: default.is_some(),
             actions: default.is_some_and(|d| d.get("ActionSchedule").is_some()),
             game_actions,
@@ -1351,7 +1356,8 @@ impl Content {
             let not = if state.not { ", \"IsReverseCondition\": true" } else { "" };
             let value =
                 format!("{{\"ActionSchedule\": [{slots}], \"ConditionFlag\": {}{not}}}", json_str(flag.as_bytes()));
-            ops.push(if n == 0 {
+            // (the list made where the file has none; an empty one is added to, as one with the story's)
+            ops.push(if n == 0 && !s.story_list {
                 format!("{{\"op\": \"add\", \"path\": \"ConditionalSchedule\", \"value\": [{value}]}}")
             } else {
                 format!("{{\"op\": \"add\", \"path\": \"ConditionalSchedule/-\", \"value\": {value}}}")
@@ -2723,6 +2729,16 @@ mod tests {
         let ops = text_of(&out, "patches/schedule-0.json");
         assert!(!ops.contains("\"path\": \"DefaultSchedule"), "{ops}");
         assert!(ops.contains("{\"op\": \"add\", \"path\": \"ConditionalSchedule\", \"value\": [{"), "{ops}");
+        // a file whose list is there but empty: the state goes at its end, and the list stays the file's
+        game.schedule.story_list = true;
+        let out = c.outputs(&Game { files: Some(&game), ..Game::default() }).unwrap();
+        let ops = text_of(&out, "patches/schedule-0.json");
+        assert!(ops.contains("{\"op\": \"add\", \"path\": \"ConditionalSchedule/-\", \"value\": {"), "{ops}");
+        let mut schedule =
+            byml(dict(vec![("ConditionalSchedule", Node::Array(Vec::new())), ("DefaultSchedule", dict(vec![]))]));
+        applied(&mut schedule, output(&out, "patches/schedule-0.json"));
+        let root = schedule.root.unwrap();
+        assert_eq!(root.get("ConditionalSchedule").unwrap().as_array().unwrap().len(), 1);
     }
 
     #[test]
@@ -2953,6 +2969,7 @@ mod tests {
         game.schedule = GameSchedule {
             file: "Component/AIScheduleParam/Shared.bgyml".to_owned(),
             conditional: Vec::new(),
+            story_list: false,
             default: true,
             actions: false,
             game_actions: Vec::new(),

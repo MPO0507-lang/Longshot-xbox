@@ -274,7 +274,8 @@ export type ContentScheduleAction = {
       readonly animation?: string });
 /** A day a schedule has in place of its own while a flag is set. */
 export type ContentScheduleState = {
-  /** The flag, a bool: the game's by its name, this mod's by its id (`":Busy"`), or another mod's (`"owner/name:Busy"`). */
+  /** The flag, a bool: the game's by its name, this mod's by its id (`":Busy"`), or another mod's (`"owner/name:Busy"`).
+   *  Only this mod's are checked: a flag the game or that mod does not have is never set. */
   readonly flag: string;
   /** While the flag is clear. */
   readonly not?: boolean;
