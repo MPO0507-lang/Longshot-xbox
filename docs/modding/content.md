@@ -913,8 +913,9 @@ LifeRef: { LifeParameters: { MaxLife: 4 } } } }, placements: { KokiriForest_Chil
 "Obj_TreasureBox", params: { Drop__DropActor: "Item_Bomb" } }] }, maps: { GohmaStage: "DreamWorld" } })` gives the game's
 data (`maps`: the `Banc/` folder of a map `read.mapName` asks for, else its placements' folder; a text is written as `text()`
 takes one, its tags as `{tag:...}`); your content module's rows, texts (`patch`'s too),
-component changes, placements (`place`) and changed placements (`change`) are applied over it, as the game's layers do (a new actor's `read.component` is its copied actor's,
-changed).
+component changes and changed placements (`change`) are applied over it, as the game's layers do (a new actor's `read.component` is its copied actor's,
+changed; an op the game would refuse, such as `$mul` on a text, refuses it here too). Not yet: new placements (`place`),
+a path through another file a component names, a component's added animations and schedules, trees and models.
 
 ## Conflicts
 
