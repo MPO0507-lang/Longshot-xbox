@@ -135,7 +135,7 @@ name = "pressed"
 since = "0.1"
 permission = "ui.title"
 phase = "acquire"
-order = 34
+order = 38
 payload = "TitleScreenPressed"
 doc = """A press on the mod's entry while it has the focus: A, left or right, and with the capture on B, up or down too. \
 Delivered at the acquire phase, after the input's events, only to the mod whose entry it is."""
@@ -145,7 +145,7 @@ name = "focusChanged"
 since = "0.1"
 permission = "ui.title"
 phase = "acquire"
-order = 33
+order = 37
 payload = "TitleScreenFocus"
 doc = """The mod's entry got the focus or lost it (the focus moved, the title list left). Delivered at the acquire \
 phase, only to the mod whose entry it is."""
