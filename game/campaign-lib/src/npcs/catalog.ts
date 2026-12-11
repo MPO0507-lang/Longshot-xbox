@@ -45,20 +45,21 @@ export async function readNpcsSpread(known: Known, read: (file: string) => strin
 /** The characters of the game's the campaign takes (npc/3 `takes`), read alone: what a mod that talks through them
  *  reads when the NPCs mod is not in the game (the dialogs: a taken character's talk is a patch of its schedule, which
  *  no NPCs mod makes). The new characters (`look`) are left out unread: they are the NPCs mod's. Checked as
- *  `readNpcs` checks them (one NPC a schedule file, what each asks of the siblings). */
-export function readTakenNpcs(read: (file: string) => string = files.textSync): Npc[] {
-  return checked(takenOf(npcFiles(), read), {});
+ *  `readNpcs` checks them (one NPC a schedule file, what each asks of the siblings, and a talk's shop and minigame
+ *  against `known`'s, when given: the dialogs mod gives its). */
+export function readTakenNpcs(read: (file: string) => string = files.textSync, known: Known = {}): Npc[] {
+  return checked(takenOf(npcFiles(), read), known);
 }
 
 /** The same, spread over frames (`tick` awaited between files). */
-export async function readTakenNpcsSpread(read: (file: string) => string, tick: () => Promise<void>): Promise<Npc[]> {
+export async function readTakenNpcsSpread(read: (file: string) => string, tick: () => Promise<void>, known: Known = {}): Promise<Npc[]> {
   const out: { file: string; npc: Npc }[] = [];
   for (const file of npcFiles()) {
     await tick();
     out.push(...takenOf([file], read));
   }
   await tick();
-  return checked(out, {});
+  return checked(out, known);
 }
 
 /** The files of `names` that take a character, read (a `look` file not read at all: its errors are the NPCs mod's). */
