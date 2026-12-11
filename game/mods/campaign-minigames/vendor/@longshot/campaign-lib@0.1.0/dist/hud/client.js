@@ -3,31 +3,24 @@ import { MODS } from "../data/mods.js";
 import { reach } from "../data/reach.js";
 import { there } from "../data/siblings.js";
 export const HUD_MOD = MODS.hud;
-const wanted = new Map();
-const taken = new Map();
-let sending = false;
-let absent = false;
-const behind = () => [...wanted].filter(([id, t]) => !taken.has(id) || taken.get(id) !== t);
-const frame = () => new Promise((done) => {
-    const sub = update.on(() => {
-        sub.off();
-        done();
-    });
-});
 export const TRIES = 600;
-async function send() {
-    if (sending)
-        return;
-    sending = true;
-    try {
+const FEATURE = "its lines over the game";
+export function lineSender(hud, next, on) {
+    const wanted = new Map();
+    const taken = new Map();
+    let sending = null;
+    let again = false;
+    let absent = false;
+    const behind = () => [...wanted].filter(([id, t]) => !taken.has(id) || taken.get(id) !== t);
+    async function send() {
         let tries = 0;
-        for (const most = absent ? 1 : TRIES; tries < most && behind().length; tries++) {
-            const hud = await reach(HUD_MOD, FEATURE);
+        for (; tries < (absent ? 1 : TRIES) && behind().length; tries++) {
+            const h = await hud();
             for (const [id, text] of behind()) {
-                if (!hud)
+                if (!h)
                     break;
                 try {
-                    await hud.show(id, text);
+                    await h.show(id, text);
                     taken.set(id, text);
                     absent = false;
                 }
@@ -36,21 +29,44 @@ async function send() {
                 }
             }
             if (behind().length)
-                await frame();
+                await next();
         }
         if (tries >= TRIES)
             absent = true;
     }
-    finally {
-        sending = false;
-    }
+    const start = () => {
+        again = false;
+        sending = send().finally(() => {
+            sending = null;
+            if (again && behind().length)
+                start();
+        });
+    };
+    return {
+        line(id, text) {
+            if (wanted.has(id) && wanted.get(id) === text)
+                return;
+            wanted.set(id, text);
+            if (!on())
+                return;
+            if (sending)
+                again = true;
+            else
+                start();
+        },
+        get absent() {
+            return absent;
+        },
+        settled: () => sending ?? Promise.resolve(),
+    };
 }
-const FEATURE = "its lines over the game";
+const frame = () => new Promise((done) => {
+    const sub = update.on(() => {
+        sub.off();
+        done();
+    });
+});
+const sender = lineSender(() => reach(HUD_MOD, FEATURE), frame, () => there(HUD_MOD, FEATURE));
 export function hudLine(id, text) {
-    if (wanted.has(id) && wanted.get(id) === text)
-        return;
-    wanted.set(id, text);
-    if (!there(HUD_MOD, FEATURE))
-        return;
-    void send();
+    sender.line(id, text);
 }
