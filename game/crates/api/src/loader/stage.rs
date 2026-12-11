@@ -237,8 +237,15 @@ fn recipe_file(from: &str) -> &str {
 const GAME_COPY: &str = "game:";
 
 /// What a file made by a recipe is known by: its recipe, what it is made as (its name goes into it), and the file it is made
-/// of, by size and last write. `None` for a file of the mod's as it is, which needs no making, and for one that is not there.
-fn made_key(disk: &dyn crate::disk::Disk, rom: &dyn Rom, root: &Path, rel: &str, from: &str) -> Option<String> {
+/// of, by size and last write (a game file by its bytes' hash, `games`, which the outputs' key took as it read them).
+/// `None` for a file of the mod's as it is, which needs no making, and for one that is not there.
+fn made_key(
+    disk: &dyn crate::disk::Disk,
+    games: &BTreeMap<String, u64>,
+    root: &Path,
+    rel: &str,
+    from: &str,
+) -> Option<String> {
     let of = recipe_file(from);
     if of == from {
         return None;
@@ -247,7 +254,7 @@ fn made_key(disk: &dyn crate::disk::Disk, rom: &dyn Rom, root: &Path, rel: &str,
     let key = mix_str(mix_str(mix_str(key, rel), from), &root.to_string_lossy());
     // (a game file by its bytes, as the stage's key has it: a game update that changes it, at any size, makes it again)
     if let Some(file) = from.strip_prefix("game:") {
-        return Some(format!("{:016x}", mix(key, &rom.game(file)?)));
+        return Some(format!("{:016x}", mix(key, &games.get(file)?.to_le_bytes())));
     }
     let (size, at) = disk.meta(&root.join(of))?;
     Some(format!("{:016x}", mix(mix(key, &size.to_le_bytes()), &at.to_le_bytes())))
@@ -630,6 +637,8 @@ impl Loader {
         };
         // (the key: the plan's outputs, the mod's files they copy by size and last write)
         let mut key = mix(mix_str(SEED, "longshot content outputs"), &content::plan::VERSION.to_le_bytes());
+        // (each alias's game file read once, here: the made files' keys take its hash)
+        let mut games: BTreeMap<String, u64> = BTreeMap::new();
         for o in &outputs {
             key = mix_str(key, &o.path);
             match &o.file {
@@ -640,7 +649,11 @@ impl Loader {
                         // (an alias's game file by its bytes: a game update that changes it makes the copy again, and
                         // a file the game lacks, or cannot be read, is not one that is empty)
                         key = match rom.game(game) {
-                            Some(d) => mix(mix_str(key, "game file"), &d),
+                            Some(d) => {
+                                let h = mix(SEED, &d);
+                                games.insert(game.to_owned(), h);
+                                mix(mix_str(key, "game file"), &h.to_le_bytes())
+                            }
                             None if rom.game_size(game).is_some() => mix_str(key, "game file unreadable"),
                             None => mix_str(key, "no game file"),
                         };
@@ -666,7 +679,7 @@ impl Loader {
         let mut said = started;
         for (n, o) in outputs.iter().enumerate() {
             if n % BATCH == 0 {
-                images = self.make_images(root, &outputs[n..outputs.len().min(n + BATCH)], n, &made_dir, rom);
+                images = self.make_images(root, &outputs[n..outputs.len().min(n + BATCH)], n, &made_dir, &games);
             }
             let now = host_sys::time::now_ns();
             if now - said > SAY_NS {
@@ -689,7 +702,7 @@ impl Loader {
             let path = dir.join(&o.path);
             // (a file of a recipe, made before: the same file under this name)
             let key = match &o.file {
-                OutputFile::Copy { from } => made_key(disk, rom, root, &o.path, from),
+                OutputFile::Copy { from } => made_key(disk, &games, root, &o.path, from),
                 OutputFile::Bytes(_) => None,
             };
             let made_file = key.as_ref().map(|k| made_dir.join(k));
@@ -751,7 +764,7 @@ impl Loader {
         outputs: &[content::plan::Output],
         first: usize,
         made_dir: &Path,
-        rom: &dyn Rom,
+        games: &BTreeMap<String, u64>,
     ) -> BTreeMap<usize, Result<Vec<u8>, String>> {
         use content::assets::recipe::{Recipe, make_bntx};
         let disk = self.cfg.disk.as_ref();
@@ -759,7 +772,7 @@ impl Loader {
         for (k, o) in outputs.iter().enumerate() {
             let OutputFile::Copy { from } = &o.file else { continue };
             let Some(Recipe::Bntx { bc7, srgb, file }) = Recipe::parse(from) else { continue };
-            let made = made_key(disk, rom, root, &o.path, from).map(|k| made_dir.join(k));
+            let made = made_key(disk, games, root, &o.path, from).map(|k| made_dir.join(k));
             if out_ok(&o.path) && made.is_none_or(|m| disk.kind(&m) != Some(EntryKind::File)) {
                 jobs.push((first + k, &o.path, bc7, srgb, file));
             }
@@ -785,12 +798,14 @@ impl Loader {
     }
 
     /// The outputs of earlier versions, and of mods that are off, but for the newest few: their folders removed, and the made
-    /// files nothing that is left uses. A folder this start uses is never removed. How many folders went.
-    pub(super) fn sweep_content(&self) -> usize {
+    /// files nothing that is left uses. A folder served since the game started is never removed: this start's, and an
+    /// earlier one a rebuild while the game runs moved off (the game may still read its files). How many folders went.
+    pub(super) fn sweep_content(&mut self) -> usize {
+        self.content_served.extend(self.rows.iter().filter_map(|r| r.content_out.clone()));
         let disk = self.cfg.disk.as_ref();
         let base = self.cfg.cache_dir.join(CONTENT_DIR);
         let is_key = |n: &str| n.len() == 16 && n.bytes().all(|b| b.is_ascii_hexdigit());
-        let used: BTreeSet<&Path> = self.rows.iter().filter_map(|r| r.content_out.as_deref()).collect();
+        let used: BTreeSet<&Path> = self.content_served.iter().map(PathBuf::as_path).collect();
         let mut old: Vec<(u64, PathBuf)> = disk
             .list(&base)
             .unwrap_or_default()

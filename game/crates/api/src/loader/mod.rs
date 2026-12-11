@@ -556,6 +556,8 @@ pub struct Loader {
     /// The mods switched off while the game runs whose files stay served, since a content module below read them, as
     /// the log said once ([`Loader::hot_files`]).
     held_for_readers: Vec<String>,
+    /// The content stage's folders served since the game started, which a sweep keeps ([`Loader::sweep_content`]).
+    content_served: std::collections::BTreeSet<PathBuf>,
     /// The game's tree schema was looked at this run (made, or found made: the content stage's).
     schema_checked: bool,
     /// What hot reload's rebuild of the layers needs of the game ([`Loader::set_layers_host`]).
@@ -1226,6 +1228,7 @@ impl Loader {
             content_waits: Vec::new(),
             staged_before: None,
             held_for_readers: Vec::new(),
+            content_served: std::collections::BTreeSet::new(),
             schema_checked: false,
             layers_host: None,
             rebuilding: None,

@@ -22,8 +22,8 @@
 //!
 //! **The outputs** ([`Content::outputs`]), in the stage's folder (`modcache/content/<key>/`):
 //!
-//! - `patches/rows-<table>.json`, `patches/texts-<code>-<n>.json`, `patches/place-<n>.json`,
-//!   `patches/change-<n>.json`, `patches/flags.json`, `patches/patch-<n>.json` (each content.patch's text as given),
+//! - `patches/rows-<table>.json`, `patches/texts-<code>-<n>.json`, `patches/place-<n>.json`
+//!   (`place-<n>-<part>.json` when a map's placements need several), `patches/change-<n>.json`, `patches/flags.json`, `patches/patch-<n>.json` (each content.patch's text as given),
 //!   `patches/pouch.json` (the pause menu's slots), `patches/rails-<n>.json` (each map file's new rails),
 //!   `patches/anchors-<n>.json` (the places schedules go to), `patches/walk-<n>.json` (the placements that follow
 //!   the rails and are linked to the anchors: named so it applies after theirs and the placements' own) and

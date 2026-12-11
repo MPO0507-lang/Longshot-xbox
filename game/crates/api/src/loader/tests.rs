@@ -6487,3 +6487,64 @@ fn a_package_of_romfslite_alone_is_served() {
     assert!(a.is_some_and(|p| p.ends_with("romfslite/UI/a.bin")));
     std::fs::remove_dir_all(&d).unwrap();
 }
+
+/// The content stage's made files: a second version of a mod takes the file the first made for the same output (its key
+/// the same), and the sweep keeps the newest four old folders, every folder served since the start (one a rebuild moved
+/// off too) and the made files the folders left name.
+#[test]
+fn a_made_file_serves_the_next_version_and_the_sweep_keeps_what_is_used() {
+    const FROM: &str = "Model/Hero_Demo.Skeleton.bfres.zs";
+    let disk = Arc::new(MemDisk::new());
+    alias_mod(&disk, &[(FROM, "Model/A.bfres.zs")]);
+    let mut rom = boots_game(&disk);
+    rom.game.insert(FROM.to_owned(), b"the game's skeleton".to_vec());
+    let mut run = Declares { disk: Arc::clone(&disk), ran: Vec::new() };
+    let (made, first) = alias_start(&disk, &rom, &mut run, "Model/A.bfres.zs");
+    assert_eq!(made.as_deref(), Some(&b"the game's skeleton"[..]));
+    let base = first.parent().unwrap().to_path_buf();
+    let made_dir = base.join("made");
+    let key = disk.text(first.join("made.txt")).expect("the made files it uses").trim().to_owned();
+    assert_eq!(disk.get(made_dir.join(&key)).as_deref(), Some(&b"the game's skeleton"[..]));
+    // (a second version: its alias of the same file to the same path is the made file, not made again)
+    disk.put(made_dir.join(&key), "kept");
+    alias_mod(&disk, &[(FROM, "Model/A.bfres.zs"), (FROM, "Model/B.bfres.zs")]);
+    let mut stage = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    let mut l = Loader::new(config(&disk, &[]));
+    l.scan();
+    assert_eq!(l.content_stage(&mut stage, &mut run, &rom), 1);
+    let layers = content::layers::Layers::new();
+    l.publish_layers(&layers, Some(&rom), None);
+    let i = l.row("mooki/alias").unwrap();
+    let second = l.rows()[i].content_out.clone().unwrap();
+    assert_ne!(first, second);
+    assert_eq!(served(&layers, &disk, "Model/A.bfres.zs").as_deref(), Some(&b"kept"[..]), "the made file, linked");
+    assert_eq!(served(&layers, &disk, "Model/B.bfres.zs").as_deref(), Some(&b"the game's skeleton"[..]));
+    // the sweep: old folders (their plans' times unknown here: the newest by name), each naming a made file
+    let hex = |n: u64| format!("{n:016x}");
+    for n in 0..6 {
+        disk.put(base.join(hex(0xa0 + n)).join("plan.json"), "{}");
+        disk.put(base.join(hex(0xa0 + n)).join("made.txt"), hex(0xb0 + n));
+        disk.put(made_dir.join(hex(0xb0 + n)), "old");
+    }
+    disk.put(made_dir.join(hex(0xcc)), "named by none");
+    assert_eq!(l.sweep_content(), 3, "seven old folders: the newest four kept");
+    for n in 0..6 {
+        let gone = n < 3;
+        assert_eq!(disk.get(base.join(hex(0xa0 + n)).join("plan.json")).is_none(), gone, "folder {n}");
+        assert_eq!(disk.get(made_dir.join(hex(0xb0 + n))).is_none(), gone, "made file {n}");
+    }
+    assert!(disk.get(made_dir.join(hex(0xcc))).is_none(), "a made file no folder names");
+    assert!(disk.get(made_dir.join(&key)).is_some(), "the one the folders left name");
+    assert!(disk.get(second.join("plan.json")).is_some(), "the folder in use");
+    // (a rebuild while the game runs serves another folder: the one served before is kept, though it is the oldest)
+    let earlier = base.join(hex(1));
+    disk.put(earlier.join("plan.json"), "{}");
+    l.rows[i].content_out = Some(earlier.clone());
+    assert_eq!(l.sweep_content(), 0);
+    l.rows[i].content_out = Some(second.clone());
+    for n in 6..10 {
+        disk.put(base.join(hex(0xa0 + n)).join("plan.json"), "{}");
+    }
+    assert_eq!(l.sweep_content(), 4, "eight old folders that were never served: the newest four kept");
+    assert!(disk.get(earlier.join("plan.json")).is_some(), "a folder served since the start is kept");
+}

@@ -272,8 +272,20 @@ impl Disk for OsDisk {
     }
 
     fn link(&self, from: &Path, to: &Path) -> bool {
-        let _ = std::fs::remove_file(to);
-        std::fs::hard_link(from, to).is_ok()
+        // (made beside it under a passing name, then moved over it: a link that cannot be made, on a disk without them
+        // or across disks, leaves the older file as it was)
+        let mut tmp = to.as_os_str().to_owned();
+        tmp.push(".link");
+        let tmp = PathBuf::from(tmp);
+        let _ = std::fs::remove_file(&tmp);
+        if std::fs::hard_link(from, &tmp).is_err() {
+            return false;
+        }
+        if std::fs::rename(&tmp, to).is_ok() {
+            return true;
+        }
+        let _ = std::fs::remove_file(&tmp);
+        false
     }
 
     fn remove_file(&self, path: &Path) -> bool {
@@ -519,6 +531,22 @@ impl Disk for MemDisk {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_link_replaces_the_older_file_and_one_that_fails_leaves_it() {
+        let dir = std::env::temp_dir().join(format!("longshot-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (from, to) = (dir.join("made"), dir.join("out"));
+        std::fs::write(&from, b"new").unwrap();
+        std::fs::write(&to, b"old").unwrap();
+        assert!(!OsDisk.link(&dir.join("missing"), &to), "no file to link");
+        assert_eq!(std::fs::read(&to).unwrap(), b"old", "a link that failed leaves the older file");
+        assert!(OsDisk.link(&from, &to));
+        assert_eq!(std::fs::read(&to).unwrap(), b"new");
+        assert!(!dir.join("out.link").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     use super::*;
 
     /// The operating system's disk's edit lock is the profile's, the launcher's and the builder's: not taken while one

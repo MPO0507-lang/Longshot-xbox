@@ -627,35 +627,38 @@ impl Content {
             let mut part = 0;
             start(&mut b, file);
             for e in self.decls.iter().filter(|e| e.kind == Kind::Place && files_of(e).contains(file)) {
-                // (a patch file has a largest size: a map of many has several)
-                if any == PLACEMENTS {
+                let t = numbers(e.json.get("position"), 1.0, 0.0);
+                let r = numbers(e.json.get("rotation"), PI / 180.0, 0.0);
+                let s = numbers(e.json.get("scale"), 1.0, 1.0);
+                let srt = [s[0], s[1], s[2], r[0], r[1], r[2], t[0], t[1], t[2]];
+                let mut one = Buf::default();
+                one.s(&format!(
+                    "\n  {{\"op\": \"add\", \"hash\": \"0x{:016x}\", \"value\": {{\"Gyaml\": ",
+                    place_hash(&self.mod_id, file, &e.id)
+                ));
+                one.js(str_field(&e.json, "actor").unwrap_or_default());
+                one.s(&format!(", \"SRTHash\": {}, \"Translate\": {}", srt_hash(&srt), triple(&t)));
+                if e.json.get("rotation").is_some() {
+                    one.s(&format!(", \"Rotate\": {}", triple(&r)));
+                }
+                if e.json.get("scale").is_some() {
+                    one.s(&format!(", \"Scale\": {}", triple(&s)));
+                }
+                if let Some(p) = e.json.get("params").filter(|p| count(p) > 0) {
+                    one.s(", \"Dynamic\": ");
+                    one.s(e.raw(p));
+                }
+                one.s("}}");
+                // (a patch file has a largest size and count of ops: a map of many placements, or of large ones, has
+                // several)
+                if any == PLACEMENTS || (any > 0 && b.0.len() + 1 + one.0.len() + 4 > PLACEMENT_BYTES) {
                     b.s("\n]}\n");
                     o.emit(format!("patches/place-{fi}-{part}.json"), std::mem::take(&mut b));
                     (part, any) = (part + 1, 0);
                     start(&mut b, file);
                 }
-                let t = numbers(e.json.get("position"), 1.0, 0.0);
-                let r = numbers(e.json.get("rotation"), PI / 180.0, 0.0);
-                let s = numbers(e.json.get("scale"), 1.0, 1.0);
-                let srt = [s[0], s[1], s[2], r[0], r[1], r[2], t[0], t[1], t[2]];
                 b.sep(&mut any, ",");
-                b.s(&format!(
-                    "\n  {{\"op\": \"add\", \"hash\": \"0x{:016x}\", \"value\": {{\"Gyaml\": ",
-                    place_hash(&self.mod_id, file, &e.id)
-                ));
-                b.js(str_field(&e.json, "actor").unwrap_or_default());
-                b.s(&format!(", \"SRTHash\": {}, \"Translate\": {}", srt_hash(&srt), triple(&t)));
-                if e.json.get("rotation").is_some() {
-                    b.s(&format!(", \"Rotate\": {}", triple(&r)));
-                }
-                if e.json.get("scale").is_some() {
-                    b.s(&format!(", \"Scale\": {}", triple(&s)));
-                }
-                if let Some(p) = e.json.get("params").filter(|p| count(p) > 0) {
-                    b.s(", \"Dynamic\": ");
-                    b.s(e.raw(p));
-                }
-                b.s("}}");
+                b.0.extend_from_slice(&one.0);
             }
             b.s("\n]}\n");
             if any > 0 {
@@ -1495,8 +1498,11 @@ impl Content {
     }
 }
 
-/// Placements of one patch, at most: a patch file is at most [`crate::patch::MAX`] bytes.
+/// Placements of one patch, at most (under [`crate::patch::OPS`]).
 const PLACEMENTS: usize = 1500;
+/// Bytes of one placements patch, at most, short of [`crate::patch::MAX`] by more than one placement's largest (its
+/// `params` at most [`super::DEF_MAX`]): a part ends before the placement that would pass it.
+const PLACEMENT_BYTES: usize = 900 << 10;
 
 /// A routine's schedule as an actor's own AIScheduleRef component: its spec line and its patch.
 fn schedule_patch(o: &mut Out<'_>, e: &Decl, spec: &mut String, routine: &Routine<'_>, schedule: &GameSchedule) {
@@ -1940,6 +1946,29 @@ mod tests {
             count += crate::patch::Patch::parse(text).unwrap().ops.len();
         }
         assert_eq!(count, 3100);
+    }
+
+    #[test]
+    fn large_placements_are_split_by_their_bytes() {
+        // (each about 60 KB of params: 1,500 of them would be a patch of 90 MB, which the loader refuses)
+        let mut c = Content::new("a/b", "");
+        let text = "x".repeat(60_000);
+        for n in 0..40 {
+            let def = format!(
+                r#"{{"id": "P{n}", "map": "M", "age": "child", "actor": "Obj_A", "position": [{n}, 0, 0], "params": {{"Text": "{text}"}}}}"#
+            );
+            c.declare("place", def.as_bytes()).unwrap();
+        }
+        let out = c.outputs(&Game::default()).unwrap();
+        let parts: Vec<&Output> = out.iter().filter(|o| o.path.starts_with("patches/place-0")).collect();
+        assert!(parts.len() >= 3, "{} parts", parts.len());
+        let mut count = 0;
+        for p in parts {
+            let OutputFile::Bytes(text) = &p.file else { panic!("{} is no patch", p.path) };
+            assert!(text.len() < crate::patch::MAX, "{} is {} bytes", p.path, text.len());
+            count += crate::patch::Patch::parse(text).unwrap().ops.len();
+        }
+        assert_eq!(count, 40);
     }
 
     #[test]
