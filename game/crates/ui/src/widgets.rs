@@ -44,6 +44,8 @@ pub struct Grip {
     pub props: [Option<f32>; 4],
     /// Its place when it was taken: back to it when the resize ends with no onResize.
     pub before: Option<Place>,
+    /// Its laid-out size when it was taken: a resize let go drawn at it resized nothing.
+    pub drawn: [f32; 2],
 }
 
 /// What the player drags.
