@@ -1024,6 +1024,7 @@ dependencies = [
  "miniz_oxide 0.8.9",
  "mod-archive",
  "mod-manifest",
+ "ruzstd 0.8.3",
  "serde",
  "serde_json",
  "sha2",
@@ -2362,6 +2363,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5286b48a73829e3541cd9f533359c01150f7879e2716796eda0631ad5fe7e668"
 
 [[package]]
+name = "hos-audio-dsp"
+version = "0.1.0"
+
+[[package]]
+name = "hos-sync"
+version = "0.1.0"
+dependencies = [
+ "host-sys",
+]
+
+[[package]]
 name = "host-sys"
 version = "0.1.0"
 dependencies = [
@@ -3352,6 +3364,8 @@ name = "longshot-rs"
 version = "0.1.0"
 dependencies = [
  "game-core",
+ "hos-audio-dsp",
+ "hos-sync",
  "longshot-game",
  "renhdrum",
 ]
@@ -3558,6 +3572,7 @@ dependencies = [
  "base64 0.23.1",
  "build-assets",
  "build-core",
+ "cfg",
  "code-mods",
  "content",
  "ed25519-dalek",
@@ -3595,6 +3610,7 @@ dependencies = [
  "tar",
  "thiserror 2.0.21",
  "toml 1.2.2+spec-1.1.0",
+ "toml_edit",
 ]
 
 [[package]]

@@ -287,7 +287,8 @@
                       "enum": [
                         "romfs.read",
                         "memory.read",
-                        "stats.system"
+                        "stats.system",
+                        "hooks.call"
                       ]
                     }
                   }
@@ -303,7 +304,8 @@
                       "enum": [
                         "romfs.read",
                         "memory.read",
-                        "stats.system"
+                        "stats.system",
+                        "hooks.call"
                       ]
                     }
                   }
@@ -777,6 +779,10 @@
             "description": "Can add a button to the game's pause menu"
           },
           {
+            "const": "ui.titlemenu",
+            "description": "Can replace the title screen's Continue and choose which of your saves it loads"
+          },
+          {
             "const": "ui.window",
             "description": "Can open its own windows"
           },
@@ -899,6 +905,10 @@
           {
             "const": "benchmark",
             "description": "(Longshot's own system mods only) Can restart the game into Longshot's benchmark and end the benchmark's run"
+          },
+          {
+            "const": "hooks.call",
+            "description": "Can run the game's own functions with values it chooses, which can run any code on your PC, as you, with full access to your files: only for mods whose source you trust"
           },
           {
             "description": "net:<scheme>://<host>[:<port>]: talk to one server. Scheme wss or https only (ws: and http: are refused), a lower-case host, no path",
@@ -1011,6 +1021,10 @@
             "description": "Can add a button to the game's pause menu"
           },
           {
+            "const": "ui.titlemenu",
+            "description": "Can replace the title screen's Continue and choose which of your saves it loads"
+          },
+          {
             "const": "ui.window",
             "description": "Can open its own windows"
           },
@@ -1133,6 +1147,10 @@
           {
             "const": "benchmark",
             "description": "(Longshot's own system mods only) Can restart the game into Longshot's benchmark and end the benchmark's run"
+          },
+          {
+            "const": "hooks.call",
+            "description": "Can run the game's own functions with values it chooses, which can run any code on your PC, as you, with full access to your files: only for mods whose source you trust"
           },
           {
             "description": "net:<scheme>://<host>[:<port>]: talk to one server. Scheme wss or https only (ws: and http: are refused), a lower-case host, no path",

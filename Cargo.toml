@@ -37,6 +37,8 @@ members = [
     "game/crates/game-core",
     "game/crates/cloth",
     "game/crates/occ-raster",
+    "game/crates/hos-sync",
+    "game/crates/hos-audio-dsp",
     "game/crates/site-table",
     "game/crates/game-sites",
     "game/crates/schema",
@@ -120,6 +122,9 @@ host-sys = { path = "game/crates/host-sys" }
 game-core = { path = "game/crates/game-core" }
 cloth = { path = "game/crates/cloth" }
 occ-raster = { path = "game/crates/occ-raster" }
+hos-sync = { path = "game/crates/hos-sync" }
+# (the audio renderer's mixing loops, which host/nn_audio.c calls: HOS_NATIVE_AUDIO_DSP)
+hos-audio-dsp = { path = "game/crates/hos-audio-dsp" }
 game-sites = { path = "game/crates/game-sites" }
 schema = { path = "game/crates/schema" }
 content = { path = "game/crates/content" }
