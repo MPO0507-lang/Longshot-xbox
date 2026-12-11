@@ -1618,6 +1618,39 @@ mod tests {
         watch(&main, false);
     }
 
+    /// A save loaded from the pause menu reaches neither save.load nor the container (seen in the game: the save's
+    /// chest Bools change after its map's load, while Link plays): a lasting chest back to 0 is a load's, as a lasting
+    /// Bool64bitKey flag back to 0 is the scan's. That poll tells a reset and no check (a chest the loaded save has
+    /// open is not an opening); a chest the game resets by itself back to 0 is only noted. The ids are made up.
+    #[test]
+    fn a_lasting_chest_back_to_0_is_a_load_a_reset_and_no_check() {
+        let _one = WATCHING.lock().unwrap_or_else(PoisonError::into_inner);
+        const CHEST_A: u64 = 0x0a1b_2c3d_4e5f_6071;
+        const CHEST_B: u64 = 0xf7e6_d5c4_b3a2_9180;
+        const SHOP: u64 = 0x1357_9bdf_0246_8ace;
+        let save = FakeSave::new(&[CHEST_A, CHEST_B, SHOP], &[chest(CHEST_A), chest(CHEST_B), chest(SHOP)], 16);
+        // (the shop's chest: its Bool64bitKey entry resets)
+        fake::write(FakeSave::ENTRIES + 2 * flag_layout::BOOL64_STRIDE + layout::BOOL64_RESETS as u64, &[1]);
+        let main = MainThread::for_tests();
+        watch(&main, true);
+        assert_eq!(polled(&main), (1, vec![]), "the places taken as the watch went on");
+        save.set_bool(chest(CHEST_A), 1);
+        save.set_bool(chest(SHOP), 1);
+        assert_eq!(polled(&main), (0, vec![CHEST_A, SHOP]), "both opened in play");
+        save.set_bool(chest(SHOP), 0);
+        assert_eq!(polled(&main), (0, vec![]), "the shop's chest shut by the game: only noted");
+
+        // (a save loaded from the pause menu, in play: chest A shut in it, chest B open)
+        save.set_bool(chest(CHEST_A), 0);
+        save.set_bool(chest(CHEST_B), 1);
+        assert_eq!(polled(&main), (1, vec![]), "a lasting chest back to 0: a load's, a reset and no check");
+        assert_eq!((done(CHEST_A), done(CHEST_B)), (Some(false), Some(true)), "what a tracker reads then");
+        assert_eq!(polled(&main), (0, vec![]), "told once");
+        save.set_bool(chest(CHEST_A), 1);
+        assert_eq!(polled(&main), (0, vec![CHEST_A]), "chest A opened again: told");
+        watch(&main, false);
+    }
+
     /// The chests' list follows the save's places: a container rewritten in place (same address, same count, other
     /// ids: the scan's reload) makes the list anew, so a chest of the new places is watched; and a Bool table grown in
     /// play keeps each chest's last value, so a chest opened in that frame is still told. The ids are made up.
