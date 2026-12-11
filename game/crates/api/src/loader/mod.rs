@@ -1322,7 +1322,7 @@ impl Loader {
         (0..self.rows.len()).find(|&c| {
             self.row_loads(&self.rows[c])
                 && self.manifest(&self.rows[c].id).is_some_and(|m| m.campaign.is_some())
-                && self.reaches(c, id, 0)
+                && self.reaches(c, id)
         })
     }
 
@@ -1363,15 +1363,27 @@ impl Loader {
         }
     }
 
-    /// Whether the dependencies of the mod at `from` reach `id`.
-    fn reaches(&self, from: usize, id: &str, depth: usize) -> bool {
-        if depth > self.rows.len() {
-            return false;
+    /// Whether the dependencies of the mod at `from` reach `id`, followed through theirs (`!` left out): each mod once,
+    /// breadth first, so a web of mods that name each other (`~`) costs its size, not its paths.
+    fn reaches(&self, from: usize, id: &str) -> bool {
+        let mut seen = vec![false; self.rows.len()];
+        let mut next = std::collections::VecDeque::from([from]);
+        seen[from] = true;
+        while let Some(i) = next.pop_front() {
+            let Some(m) = self.manifest(&self.rows[i].id) else { continue };
+            for d in m.dependencies.iter().filter(|d| d.kind != DepKind::Incompatible) {
+                if d.id == id {
+                    return true;
+                }
+                if let Some(j) = self.row(&d.id)
+                    && !seen[j]
+                {
+                    seen[j] = true;
+                    next.push_back(j);
+                }
+            }
         }
-        let Some(m) = self.manifest(&self.rows[from].id) else { return false };
-        m.dependencies.iter().filter(|d| d.kind != DepKind::Incompatible).any(|d| {
-            d.id == id || (depth < self.rows.len() && self.row(&d.id).is_some_and(|j| self.reaches(j, id, depth + 1)))
-        })
+        false
     }
 
     /// A mod's manifest: the version chosen when it was, else the first copy found.
