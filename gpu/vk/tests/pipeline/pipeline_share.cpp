@@ -17,10 +17,6 @@ static std::vector<std::string> numbers(const std::string& t) {
     for (std::sregex_iterator m(t.begin(), t.end(), digits), e; m != e; ++m) out.push_back(m->str());
     return out;
 }
-static std::string toml_array(const std::string& table, const std::string& key) {   // (a multi-line [ ... ])
-    const size_t at = src_at(table, "\n" + key + " = [");
-    return table.substr(at, table.find("]", at) - at);
-}
 
 TEST_CASE("the game's share and the builder's agree, with the menu's names") {
     const std::string mine = read_repo_file("game/crates/longshot-game/src/pipeline_share.rs"),

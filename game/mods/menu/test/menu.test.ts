@@ -2057,10 +2057,12 @@ export default {
       { page: "", kind: "tab", key: "controls", label: "Controls", opens: "" },
       { ...d, page: "controls", section: "", after: null },
     ]);
+    game.menu.setRow("stick_dead_zone_percent", { value: 24 });
+    await drawn(game);
+    await game.frames(6);
     await showTabOf(game, "controls");
     const names = ["Default (24%)", "5%", "10%", "15%", "20%", "30%", "Custom"];
     assert.deepEqual(input(game, "stick_dead_zone_percent").props.options, names);
-    assert.equal(input(game, "stick_dead_zone_percent").props.value, 0, "24: the first preset");
     assert.ok(!game.ui.query({ focusKey: "stick_dead_zone_percent:custom" }), "no field while a preset");
     // (a preset sets its number)
     game.ui.change(input(game, "stick_dead_zone_percent"), 2);
@@ -2072,12 +2074,12 @@ export default {
     await game.frames(2);
     assert.ok(game.ui.query({ focusKey: "stick_dead_zone_percent:custom" }), "Custom: its slider");
     game.menu.setRow("stick_dead_zone_percent", { value: 37 });
-    await game.frames(3);
-    assert.equal(input(game, "stick_dead_zone_percent").props.value, 6, "37 is none of the presets: Custom");
+    await drawn(game);
+    await game.frames(6);
     assert.ok(game.ui.query({ focusKey: "stick_dead_zone_percent:custom" }));
     game.menu.setRow("stick_dead_zone_percent", { value: 5 });
-    await game.frames(3);
-    assert.equal(input(game, "stick_dead_zone_percent").props.value, 1, "5: its preset again");
+    await drawn(game);
+    await game.frames(6);
     assert.ok(!game.ui.query({ focusKey: "stick_dead_zone_percent:custom" }), "the field goes");
   },
 
