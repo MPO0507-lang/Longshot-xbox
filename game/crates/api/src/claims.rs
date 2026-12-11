@@ -21,6 +21,9 @@ use crate::error::{ApiError, ErrorClass};
 
 /// Claims held at once.
 pub const CLAIMS: usize = 16;
+/// The mods whose last refusal the Mods tab notes: as many as a profile's mods list holds
+/// ([`crate::services::mods_host::SET_MODS_MAX`]).
+pub const NOTES: usize = 256;
 /// The most bytes of a claim's name.
 pub const CLAIM_MAX: usize = 127;
 
@@ -49,7 +52,7 @@ pub struct Claims {
     held: BTreeMap<String, Held>,
     /// The claims each pending or running mod declares (the loader's).
     declared: BTreeMap<String, Vec<String>>,
-    /// The last claim each mod was refused, for its note (kept for the session, at most [`CLAIMS`] mods).
+    /// The last claim each mod was refused, for its note (kept for the session, at most [`NOTES`] mods).
     refused: Vec<(String, String)>,
 }
 
@@ -118,7 +121,11 @@ impl Claims {
         if claim.len() > CLAIM_MAX {
             return Err(ApiError::argument(format!("a claim's name is at most {CLAIM_MAX} bytes")));
         }
+        // (a claim another mod declares is kept for it, shared or not: a declarer started while others share it
+        // takes it once they are gone)
+        let declarer = self.declarer(claim, id).map(str::to_owned);
         let who = match self.held.get_mut(claim) {
+            Some(h) if h.shared && shared && declarer.is_some() => declarer,
             // (held: again by its holder, or beside the others when everyone shares it)
             Some(h) if h.shared && shared => {
                 match h.holders.iter_mut().find(|(m, _)| m == id) {
@@ -157,15 +164,17 @@ impl Claims {
         Ok(())
     }
 
-    /// What a mod was last refused, for its note in the Mods tab (a claim's, or a clash inside a shared claim's).
+    /// What a mod was last refused, for its note in the Mods tab (a claim's, or a clash inside a shared claim's): one
+    /// note a mod, at most [`NOTES`] mods (the oldest note let go past them).
     pub fn refuse(&mut self, id: &str, text: String) {
         if let Some(r) = self.refused.iter_mut().find(|(m, _)| m == id) {
             r.1 = text;
-        } else if self.refused.len() < CLAIMS {
-            self.refused.push((id.to_owned(), text));
-        } else if let Some(last) = self.refused.last_mut() {
-            *last = (id.to_owned(), text);
+            return;
         }
+        if self.refused.len() >= NOTES {
+            self.refused.remove(0);
+        }
+        self.refused.push((id.to_owned(), text));
     }
 
     /// Mod `id` releases `claim` once: given back at its last release.

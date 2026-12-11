@@ -258,26 +258,25 @@ impl Services {
         let main = cx.main()?;
         let id = cx.mod_id.clone();
         let kind = rule.kind();
-        let first = {
-            let r = self.rules.borrow();
-            let mine = r.count(&id, kind);
-            if let Some((n, why)) = per_mod
-                && mine >= n
-            {
-                return Err(ApiError::limit(why.to_owned()));
-            }
-            if r.count_all(kind) >= all.0 {
-                return Err(ApiError::limit(all.1.to_owned()));
-            }
-            mine == 0
-        };
+        let what = if kind == Kind::Price { "price" } else { "reward" };
         if let Some((c, place)) = claim {
+            // (a claim another mod declares is kept for it: no more places for the mods that share it, nor a new one)
+            let declarer = self.claims.borrow().declarer(c, id.as_str()).map(str::to_owned);
+            if let Some(who) = declarer {
+                self.claims.borrow_mut().refuse(id.as_str(), format!("Refused the claim {c}: {who} declares it."));
+                host_sys::log::warn(&format!(
+                    "script runtime: {id} asked for a {what} at {place}, but {who} declares the claim {c}: refused"
+                ));
+                return Err(ApiError::new(ErrorClass::Claim, format!("{who} holds the claim {c}"))
+                    .with_field(0, c)
+                    .with_field(1, who.as_str()));
+            }
+            // (a clash: told before the room, so the mod and the Mods tab know whose place it is)
             let other = {
                 let r = self.rules.borrow();
                 r.rules.iter().find(|(_, o, e)| **o != id && e.rule.same_place(&rule)).map(|(_, o, _)| o.clone())
             };
             if let Some(who) = other {
-                let what = if kind == Kind::Price { "price" } else { "reward" };
                 self.claims
                     .borrow_mut()
                     .refuse(id.as_str(), format!("Refused a {what} at {place}: {who} has one there."));
@@ -292,6 +291,29 @@ impl Services {
                 .with_field(1, who.as_str()));
             }
         }
+        let first = {
+            let r = self.rules.borrow();
+            let mine = r.count(&id, kind);
+            if let Some((n, why)) = per_mod
+                && mine >= n
+            {
+                return Err(ApiError::limit(why.to_owned()));
+            }
+            if r.count_all(kind) >= all.0 {
+                return Err(ApiError::limit(all.1.to_owned()));
+            }
+            // (the game's table of event gives is smaller than the rewards': a give past it is refused here, never
+            // taken and left out of the table)
+            let gifts_max = game_core::layout::rewards::GIFTS_MAX;
+            if matches!(rule, Rule::Gift(_))
+                && r.rules.iter().filter(|(_, _, e)| matches!(e.rule, Rule::Gift(_))).count() >= gifts_max
+            {
+                return Err(ApiError::limit(format!(
+                    "no room for another event's give now (the mods together have {gifts_max})"
+                )));
+            }
+            mine == 0
+        };
         // (the mod's first of a claimed kind: the claim, once)
         if first && let Some((c, _)) = claim {
             self.claims.borrow_mut().take_shared(main, id.as_str(), c)?;
