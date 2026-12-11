@@ -2336,6 +2336,75 @@ fn game_give_takes_the_mod_s_own_item() {
     assert_eq!(t.status, Status::Passed, "{t:?}");
 }
 
+/// The content module reads its mod's settings (`settings.get`), as in the game, where the loader knows the mod's
+/// manifest before its content stage; and `game.fresh()` runs it again when a setting marked `restart` changed, else
+/// keeps what it declared (docs/modding/content.md: what it declares is kept by its files and its restart settings).
+/// A setting the test gives before the start is the player's stored value: the stage reads it.
+#[test]
+fn the_content_module_reads_its_settings_and_runs_again_when_a_restart_setting_changed() {
+    let s = a_mod(
+        "content-settings",
+        "export {};",
+        r#"export default {
+  "content reads settings": async (game, assert) => {
+    game.enterMap("test-field");
+    await game.frames(1);
+    assert.equal(game.content.error, null);
+    assert.deepEqual(Object.keys(game.content.names), ["Seed1"]);
+    game.setSetting("seed", 3);
+    game.setSetting("warn_at", 5);
+    await game.frames(1);
+    assert.deepEqual(Object.keys(game.content.names), ["Seed1"], "the stage runs at the game's start only");
+    game.fresh().enterMap("test-field");
+    await game.frames(1);
+    assert.equal(game.content.error, null);
+    assert.deepEqual(Object.keys(game.content.names), ["Seed3"], "a restart setting changed: the module ran again");
+    const ran = game.content;
+    game.setSetting("warn_at", 7);
+    await game.frames(1);
+    game.fresh().enterMap("test-field");
+    await game.frames(1);
+    assert.deepEqual(game.content, ran, "no restart setting changed: what it declared is kept");
+  },
+  "a setting given before the start": async (game, assert) => {
+    game.setSetting("seed", 2);
+    game.enterMap("test-field");
+    await game.frames(1);
+    assert.equal(game.content.error, null);
+    assert.deepEqual(Object.keys(game.content.names), ["Seed2"], "the player's stored value, read at the stage");
+    assert.equal(game.setting("seed"), 2);
+  },
+};"#,
+    );
+    s.write(
+        "mod.toml",
+        crate::testing::toml_of(
+            &MANIFEST
+                .replace("\"state.read\", \"ui.hud\"", "\"content.add\"")
+                .replace(
+                    "\"settings\": [",
+                    "\"content\": \"src/content.js\", \"multiplayer\": \"all\", \"settings\": [",
+                )
+                .replace(
+                    "\"default\": 1 }",
+                    "\"default\": 1 }, { \"id\": \"seed\", \"type\": \"slider\", \"label\": \"Seed\", \"min\": 1, \
+                     \"max\": 10, \"step\": 1, \"default\": 1, \"restart\": true }",
+                ),
+        ),
+    );
+    s.write(
+        "src/content.js",
+        r#"import { item } from "longshot/content";
+import settings from "longshot/settings";
+item({ id: `Seed${settings.get("seed")}`, from: "Item_Test" });"#,
+    );
+    let r = run_dir(&s, None);
+    let t = status_of(&r, "content reads settings");
+    assert_eq!(t.status, Status::Passed, "{t:?}");
+    let t = status_of(&r, "a setting given before the start");
+    assert_eq!(t.status, Status::Passed, "{t:?}");
+}
+
 /// The two mods of the lib-and-dependent example (each in a folder of its own, beside the other) pass their tests.
 #[test]
 fn the_library_and_its_dependent_pass_their_tests() {
