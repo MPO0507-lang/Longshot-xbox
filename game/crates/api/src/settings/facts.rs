@@ -88,8 +88,8 @@ pub const COMPUTED: &[(&str, &[&str])] = &[
     // resolution draws it under the Upscaler, not snapped to the fixed ladder)
     ("drsMin.w", &["value", "status.renderSize", "dlss"]),
     ("drsMin.h", &["value", "status.renderSize", "dlss"]),
-    // (a text: the row's own line with why DLSS, FSR 4 and XeSS are not offered, each after it)
-    ("upscalers.whyLine", &["value"]),
+    // (a text: the row's own or fallback base line with why DLSS, FSR 4 and XeSS are not offered, each after it)
+    ("upscalers.whyLine", &["value", "status.rowBits"]),
     // (Visual FPS target's Display Hz (N) choice text from capabilities refresh_mhz)
     ("framegen.displayHzChoice", &[]),
     // (live display-aware framegen UX hint for Frame generation and Visual FPS target)
@@ -375,16 +375,27 @@ impl Names for Ctx<'_> {
 
     fn text(&self, name: &str) -> Option<J> {
         match name {
-            // (the game's own network: why DLSS, FSR 4 and XeSS are not offered, each after its own line)
-            "upscalers.whyLine" => Some(self.caps.map_or_else(
-                || self.hint.clone(),
-                |c| {
-                    c.upscaler_why().iter().filter(|w| !w.is_empty()).fold(
-                        self.hint.clone(),
-                        |line, why| json!({ "key": "%s %s", "vars": [line, { "key": why, "vars": [] }] }),
+            // (the game's own network: fallback base line when ROW_GAME_UPSCALE_FALLBACK is set, then why DLSS, FSR 4 and XeSS are not offered)
+            "upscalers.whyLine" => {
+                let base = if self
+                    .status
+                    .is_some_and(|s| s.row_bits & host_sys::settings_link::ROW_GAME_UPSCALE_FALLBACK != 0)
+                {
+                    text_json(
+                        "Fallback upscaling on this GPU (no native matrix multiplies for the game's network); FSR 3.1, GSR 2 or MAKO may look sharper.",
                     )
-                },
-            )),
+                } else {
+                    self.hint.clone()
+                };
+                Some(match self.caps {
+                    Some(c) => c
+                        .upscaler_why()
+                        .iter()
+                        .filter(|w| !w.is_empty())
+                        .fold(base, |line, why| json!({ "key": "%s %s", "vars": [line, { "key": why, "vars": [] }] })),
+                    None => base,
+                })
+            }
             "framegen.displayHzChoice" => self.caps.and_then(|c| display_hz_choice(c.refresh_mhz)),
             "framegen.uxHint" => self.framegen_hint(false, None),
             "framegen.capHint" => self.framegen_hint(true, None),

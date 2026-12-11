@@ -5,12 +5,19 @@
 #include "vk_rt.h"   // (rt::scene_supported: whether the Ray tracing rows are offered)
 #include "rt_offered.h"
 #include "vk_reflex.h"   // (reflex_fg_holds_on: the NVIDIA Reflex row's hint)
+#include "shader_recompiler/backend/spirv/mma_layout.h"   // (mma_software, mma_wmma16: Game's own fallback hint)
 
 namespace mkwvk {
 
 namespace {
 /// A name copied into a fixed field, NUL-ended, cut at a character's end (caps_name)
 void put_name(char* out, size_t cap, const std::string& name) { caps_name(out, cap, name.c_str()); }
+/// Whether `Game's own` falls back on this GPU (matches vk_coopmat.cpp / vk_shader.cpp's cooperative-matrix policy before per-program Wmma16Fits).
+bool game_upscale_fallback() {
+    return !dev.native_mma || Shader::Backend::SPIRV::mma_software ||
+           (dev.policy.networks_left_out && !Shader::Backend::SPIRV::mma_wmma16) ||
+           env_on("RX_VK_NO_F16") || !dev.vk12.shaderFloat16;
+}
 }  // namespace
 
 namespace {
@@ -142,7 +149,8 @@ int fill_renderer_status(LsRendererStatus* out) {
                         (auto_hw_handheld.load(std::memory_order_relaxed) ? LS_ROW_HANDHELD : 0u) |
                         (reflex_fg_holds_on() ? LS_ROW_REFLEX_FG : 0u) |
                         (mfg && mfg_from == 2 ? LS_ROW_MFG_UNLOCKER_FROM_2X : 0u) |
-                        (mfg && mfg_from == 3 ? LS_ROW_MFG_UNLOCKER_FROM_3X : 0u);
+                        (mfg && mfg_from == 3 ? LS_ROW_MFG_UNLOCKER_FROM_3X : 0u) |
+                        (game_upscale_fallback() ? LS_ROW_GAME_UPSCALE_FALLBACK : 0u);
         if (const char* e = dlss_preset_env())
             out->dlss_env_preset = (uint8_t)ur::preset_letter(ur::dlss_preset(opts.dlss_model, e));
         // (NVIDIA Streamline and the Frame generation rows' restarts: settings/framegen.cpp framegen_status_bits)

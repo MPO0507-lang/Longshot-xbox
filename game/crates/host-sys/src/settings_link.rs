@@ -124,6 +124,8 @@ pub const ROW_REFLEX_FG: u32 = 1 << 7;
 pub const ROW_MFG_UNLOCKER_FROM_2X: u32 = 1 << 8;
 /// The same on an RTX 40, whose own DLSS FG makes 2x: its 3x and up are tagged experimental.
 pub const ROW_MFG_UNLOCKER_FROM_3X: u32 = 1 << 9;
+/// `Game's own` upscaler runs fallback paths on this GPU (`vk_shader.cpp`).
+pub const ROW_GAME_UPSCALE_FALLBACK: u32 = 1 << 10;
 
 /// `LsCapabilities` (`game/settings_caps.h`): what this PC can run.
 #[repr(C)]
@@ -1453,7 +1455,7 @@ mod tests {
             ("LS_ROW_REFLEX_FG", ROW_REFLEX_FG),
             ("LS_ROW_MFG_UNLOCKER_FROM_2X", ROW_MFG_UNLOCKER_FROM_2X),
             ("LS_ROW_MFG_UNLOCKER_FROM_3X", ROW_MFG_UNLOCKER_FROM_3X),
-            ("LS_ROW_GAME_UPSCALE_FALLBACK", 1 << 10),
+            ("LS_ROW_GAME_UPSCALE_FALLBACK", ROW_GAME_UPSCALE_FALLBACK),
         ] {
             assert!(CAPS_H.contains(&format!("{name} = 1u << {}", bit.trailing_zeros())), "{name}: the header's bit");
         }

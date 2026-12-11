@@ -429,12 +429,12 @@ fn the_games_upscaler_says_when_it_falls_back_on_this_gpu() {
         "Fallback upscaling on this GPU (no native matrix multiplies for the game's network); FSR 3.1, GSR 2 or MAKO may look sharper.",
     );
     a.hint = own.clone();
-    a.s.row_bits = 1 << 10;
+    a.s.row_bits = host_sys::settings_link::ROW_GAME_UPSCALE_FALLBACK;
     assert_eq!(a.hint(&d, "dlss", 0), Some(fallback.clone()), "fallback GPU swaps base hint line even before caps");
     a.s.row_bits = 0;
     a.caps = Some(LsCapabilities::default());
     assert_eq!(a.hint(&d, "dlss", 0), Some(own.clone()), "native coopmat/WMMA16 GPU keeps default line");
-    a.s.row_bits = 1 << 10;
+    a.s.row_bits = host_sys::settings_link::ROW_GAME_UPSCALE_FALLBACK;
     assert_eq!(a.hint(&d, "dlss", 0), Some(fallback.clone()), "fallback GPU swaps base hint line");
     let xess = b"Intel XeSS: off for this run (RX_VK_XESS=0).";
     a.caps.as_mut().unwrap().upscaler_why[2][..xess.len()].copy_from_slice(xess);
