@@ -25,8 +25,8 @@ import { pad } from "longshot/input";
 import * as log from "longshot/log";
 import type { Actor, CameraOverride, Subscription, Vec3 } from "longshot";
 
-import type { Cinematic } from "@longshot/campaign-lib/cinematics/cinematic";
-import type { OpenSkipPrompt, SkipPrompt } from "@longshot/campaign-lib/scenes/skip";
+import type { Cinematic } from "../vendor/@longshot/campaign-lib@0.1.0/dist/cinematics/cinematic.js";
+import type { OpenSkipPrompt, SkipPrompt } from "../vendor/@longshot/campaign-lib@0.1.0/dist/scenes/skip.js";
 import {
   type Playing as CinePlaying,
   playCinematic,

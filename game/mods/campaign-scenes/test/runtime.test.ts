@@ -9,7 +9,7 @@ import type { FakeGame, Tests } from "longshot/testing";
 import { LIFT } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/map.js";
 
 import { mapGameName } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/names.js";
-import type { Json } from "@longshot/campaign-lib/data/read";
+import type { Json } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/read.js";
 import { readSceneFile } from "../vendor/@longshot/campaign-lib@0.1.0/dist/scenes/scene.js";
 
 const FLAGS = "system/campaign-flags";
