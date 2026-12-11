@@ -570,12 +570,111 @@ impl Fields<'_> {
     }
 }
 
+/// The fields an option given as a table replaces: a table carries its own hint, capability, value and place, so the
+/// lists beside `options` that said them an index at a time are refused with it.
+const OPTION_LISTS: [&str; 5] = ["hints", "choiceNeeds", "notPickable", "shownOrder", "first"];
+
+/// A choice's `options` given as a list of tables (`{ label, hint, value, needs, hidden }`, a bare label alone being
+/// the shorthand of `{ label }`), as the fields the checks read: its labels in value order, and the `hints`,
+/// `choiceNeeds`, `notPickable`, `shownOrder` and `first` that go with them. `None` for a list of bare labels, which
+/// is read as it is.
+///
+/// The list's order is the order the menu shows. `value` is what the options file and the snapshot hold for the
+/// option (every option gives one or none): the values are whole numbers that make one run, `first` the lowest, and
+/// the list is kept in value order, its own order given as `shownOrder`. `default` then names an option by its
+/// `value`, not its place. `needs` is the capability the option needs of this PC (`choiceNeeds`), `hidden` an option
+/// shown but never picked (`notPickable`).
+fn options_of_tables(obj: &serde_json::Map<String, J>) -> Result<Option<serde_json::Map<String, J>>, String> {
+    let Some(list) = obj.get("options").and_then(J::as_array) else { return Ok(None) };
+    if !list.iter().any(J::is_object) {
+        return Ok(None);
+    }
+    if let Some(field) = OPTION_LISTS.iter().find(|f| obj.contains_key(**f)) {
+        return Err(format!("\"{field}\" goes in each option when the options are tables"));
+    }
+    let table = |o: &J| -> Result<serde_json::Map<String, J>, String> {
+        match o {
+            J::String(label) => Ok(serde_json::Map::from_iter([("label".to_owned(), J::String(label.clone()))])),
+            J::Object(t) => {
+                if let Some(key) =
+                    t.keys().find(|k| !["label", "hint", "value", "needs", "hidden"].contains(&k.as_str()))
+                {
+                    return Err(format!("an option has no \"{key}\": label, hint, value, needs, hidden"));
+                }
+                Ok(t.clone())
+            }
+            _ => Err("an option is a label or a table with a \"label\"".into()),
+        }
+    };
+    let tables: Vec<_> = list.iter().map(table).collect::<Result<_, _>>()?;
+    let n = tables.len();
+    let given = tables.iter().filter(|t| t.contains_key("value")).count();
+    if given != 0 && given != n {
+        return Err("every option gives a \"value\", or none does".into());
+    }
+    let values: Vec<i64> = if given == 0 {
+        (0..n as i64).collect()
+    } else {
+        tables
+            .iter()
+            .map(|t| t["value"].as_i64().ok_or("an option's \"value\" is a whole number"))
+            .collect::<Result<_, _>>()?
+    };
+    // (the list kept in value order, as the checks and the saved settings count it)
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by_key(|i| values[*i]);
+    let first = values[order[0]];
+    if order.windows(2).any(|w| values[w[1]] != values[w[0]] + 1) {
+        return Err("the options' values are whole numbers one after another, each once".into());
+    }
+    let mut out = obj.clone();
+    let kept: Vec<&serde_json::Map<String, J>> = order.iter().map(|i| &tables[*i]).collect();
+    let field = |key: &str| kept.iter().map(|t| t.get(key).cloned()).collect::<Vec<_>>();
+    let labels: Vec<J> = field("label").into_iter().map(|l| l.unwrap_or(J::Null)).collect();
+    out.insert("options".into(), J::Array(labels));
+    let hints = field("hint");
+    if hints.iter().any(Option::is_some) {
+        out.insert("hints".into(), J::Array(hints.into_iter().map(|h| h.unwrap_or_else(|| "".into())).collect()));
+    }
+    let needs = field("needs");
+    if needs.iter().any(Option::is_some) {
+        out.insert("choiceNeeds".into(), J::Array(needs.into_iter().map(|h| h.unwrap_or_else(|| "".into())).collect()));
+    }
+    let hidden: Vec<J> =
+        (0..n).filter(|i| kept[*i].get("hidden").and_then(J::as_bool) == Some(true)).map(J::from).collect();
+    if !hidden.is_empty() {
+        out.insert("notPickable".into(), J::Array(hidden));
+    }
+    if order.iter().enumerate().any(|(i, o)| i != *o) {
+        // (each option's place in value order, in the order the list gave them)
+        let mut place = vec![0usize; n];
+        for (at, i) in order.iter().enumerate() {
+            place[*i] = at;
+        }
+        out.insert("shownOrder".into(), J::Array(place.into_iter().map(J::from).collect()));
+    }
+    if first != 0 {
+        out.insert("first".into(), J::from(first));
+    }
+    if given != 0
+        && let Some(d) = obj.get("default")
+    {
+        let at = d.as_i64().and_then(|d| values.iter().position(|v| *v == d)).and_then(|p| order.iter().position(|o| *o == p));
+        out.insert("default".into(), J::from(at.ok_or("\"default\" is one of the options' values")?));
+    }
+    Ok(Some(out))
+}
+
 /// One entry of `"settings"` read and checked as `settings.md` says; why not (the field at fault is `"settings"`).
 /// `system`: Longshot's own system mod's manifest, which alone may name a `legacyId` (until input
 /// movies name settings by key: the clean break) and have a `"button"`.
 pub fn read(x: &J, system: bool) -> Result<SettingSpec, String> {
     let Some(obj) = x.as_object() else { return Err("an entry that is not an object".into()) };
-    let f = Fields(obj);
+    let with_tables = options_of_tables(obj).map_err(|m| {
+        let id: String = obj.get("id").and_then(J::as_str).unwrap_or("").chars().take(80).collect();
+        format!("\"{id}\": {m}")
+    })?;
+    let f = Fields(with_tables.as_ref().unwrap_or(obj));
     let store = match f.get("store") {
         None => None,
         Some(J::String(s)) if s == "options" => Some(Store::Options),
