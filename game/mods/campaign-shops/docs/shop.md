@@ -223,8 +223,15 @@ What to know:
   swap is a patch of the map's file that holds the placement: the static one unless the offer's `layer` says dynamic
   (a content module cannot read the map to find it). A hash that file does not have makes Longshot refuse that patch,
   said in the game's log ("op 1 does not apply ... the file has no placement of that hash"): check the hash and its
-  `layer`; nothing else of the map changes. The swapped goods ask
-  their own price unless the offer states one.
+  `layer`; nothing else of the map changes.
+- **A swapped goods' price** is the price of the keeper's list at that placement's place (its `ShopItemIndex`), which
+  still names the goods the game had there: Longshot's `rules.prices` reads the item of the keeper's list entry, not
+  the goods set out. So a price stated by the swapped goods' name (or its item's) does not reach it, and it prices
+  any other place of the shop whose list entry has that name. To price the place, state the price on an offer of the
+  goods the game had there (its `goods` that name, no `placement`). Seen in the game (12-10): a heart set out at the
+  Kokiri Shop's nuts place was priced neither by `Shop_Heart` nor by `Obj_Heart`, only by a rule of the whole map;
+  `Shop_DekuStick` priced the stick's place. Not yet seen on a swapped place itself (the keeper of a new game sells
+  only the shield): a run with the full shop is to confirm it.
 - **Not yet (phase C)**: a game shop's **stock** (an offer sold out, a goods shown only once a flag is set) needs a
   goods placement's Presence set by a patch, which Longshot does not add yet; a stock or `requires` on a game shop's
   offer is refused. Nor a sale of ours in a game keeper's talk: that replaces the whole talk (below).
