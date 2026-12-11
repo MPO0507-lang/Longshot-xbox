@@ -143,6 +143,10 @@ static void install_existing(Texture& tex,bool alpha) {
 static void release(Texture& tex) {
     Dead d{presents}; d.image=tex.image, d.alloc=tex.alloc, d.view=tex.view, d.set=tex.set; dead.push_back(d);
     tex.image=VK_NULL_HANDLE; tex.view=VK_NULL_HANDLE; tex.set=VK_NULL_HANDLE;
+    if(tex.spare.image) {   // (and its spare, the other coding's image)
+        Dead s{presents}; s.image=tex.spare.image, s.alloc=tex.spare.alloc, s.view=tex.spare.view, s.set=tex.spare.set; dead.push_back(s);
+        tex.spare=Texture::Spare{};
+    }
 }
 // In a window the overlays are recorded into each present's copy (vk_replay.cpp present_image), and the CPU knows a copy is
 // done on the GPU only from present_image's wait for its frame slot: at present M, the copy of present M - S, S the ring's
@@ -188,12 +192,39 @@ static int run(const std::string& mode, bool is_coherent) {
         require(buffers.empty() && dead.empty(),"ring-destroy: all released");
         return 0;
     }
+    if(mode=="rgba-hdr-flip") {   // (a pop-out open under HDR10: each present codes the images for SDR, then HDR10 again)
+        coding_hdr=false;
+        require(upload({},tex),"SDR made"); submit();
+        coding_hdr=true;
+        require(upload({},tex) && pending.size()==1,"HDR10 made"); submit();
+        const size_t sets_two=sets.size(), images_two=images.size();
+        require(sets_two==2 && images_two==2,"both codings are kept, one set each");
+        const VkImage hdr_image=tex.image;
+        for(int present=1; present<=20; present++) {
+            presents=present;
+            coding_hdr=false; require(upload({},tex) && pending.empty(),"SDR swapped in, nothing made or copied");
+            require(images.at(tex.image).bytes==pattern(8,6,false,2),"the SDR image holds the sRGB bytes");
+            coding_hdr=true; require(upload({},tex) && pending.empty() && tex.image==hdr_image,"HDR10 swapped back, nothing made");
+            reap(false);
+            require(sets.size()==sets_two && images.size()==images_two,"repeated flips spend no descriptor set and make no image");
+            for(const Dead& d:dead) require(!d.image && !d.set,"a flip lets no image or set go");
+        }
+        recording_white=300;   // (another paper white: both old images are let go, only after the presents in flight)
+        presents=30;
+        require(upload({},tex) && pending.size()==1,"another white: made again"); submit();
+        const VkImage old_hdr=hdr_image; const VkImageView old_view=tex.view;
+        require(!dead.empty(),"the replaced images wait in the dead list");
+        ring_retire(30,[&]{ return !images.count(old_hdr); },"an HDR10 image replaced by another paper white");
+        require(images.size()==1 && sets.size()==1 && images.count(tex.image),"only the image in use is left");
+        (void)old_view;
+        finish(tex); std::puts("PASS: the SDR and HDR10 images swap without new sets"); return 0;
+    }
     if(mode=="rgba-hdr-switch") {   // (a colour image made for an SDR window, then the HDR row turned on in play: create_swapchain
                                     // sets coding_hdr; the image must be coded again, whole, as HDR10 shows it)
         require(upload({},tex) && pending.size()==1,"upload for the SDR window");
         const VkImage first=tex.image; submit();
         require(images.at(first).bytes==pattern(8,6,false,2),"SDR: the sRGB bytes as they are");
-        coding_hdr=true;
+        coding_hdr=true; presents=3;
         require(upload({},tex),"upload after the window became HDR10");
         if(tex.image==first || pending.size()!=1 || pending[0].image!=tex.image) {
             std::fprintf(stderr,"FAIL: the window became HDR10 and the colour image was not made again: still its sRGB bytes, "
@@ -218,7 +249,13 @@ static int run(const std::string& mode, bool is_coherent) {
         require(images.at(tex.image).bytes==pattern(8,6,false,2),"SDR again: the original bytes are back");
         // (every image the switches replaced is let go only after the presents in flight, with its view and set)
         require(!dead.empty() && images.size()>1,"the replaced images wait in the dead list while presents may still read them");
-        ring_retire(0,[&]{ return images.size()==1 && views.size()==1 && sets.size()==1 && buffers.empty(); },"a replaced colour image");
+        // (each replaced image lives through the presents in flight counted from the present that replaced it)
+        const VkImage replaced_first=first;
+        ring_retire(3,[&]{ return !images.count(replaced_first); },"the image an HDR switch replaced");
+        // (what is left: the image in use and the spare, the HDR10 image at the paper white now, kept for the next flip)
+        presents=100; reap(false);   // (long past every present in flight)
+        require(images.size()==2 && views.size()==2 && sets.size()==2 && buffers.empty(),"every other replaced image is let go in the end");
+        require(images.count(tex.spare.image) && tex.spare.coded!=tex.coded,"the spare is the other coding's image");
         require(images.count(tex.image) && views.count(tex.view) && sets.count(tex.set),"the image in use is never let go");
         finish(tex); std::puts("PASS: a colour image coded again when the window's HDR changes");
         return 0;
@@ -279,7 +316,7 @@ static int run_case(const char* name) {
 TEST_CASE("UI texture uploads and their retirement") {
   for (const char* cache : {"coherent", "noncoherent"})
     for (const char* c : {"rgba-create", "alpha-create", "rgba-dirty", "alpha-dirty", "failure-buffer", "failure-image", "failure-view",
-                          "failure-descriptor", "destroy", "ring-destroy", "idle", "headless", "rgba-hdr-switch"}) {
+                          "failure-descriptor", "destroy", "ring-destroy", "idle", "headless", "rgba-hdr-switch", "rgba-hdr-flip"}) {
       const SelfRun r = run_self(std::string(c) + " " + cache);
       CHECK_MESSAGE(r.status == 0, c, " ", cache, ": ", r.out);
     }

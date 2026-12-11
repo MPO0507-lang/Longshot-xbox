@@ -15,7 +15,11 @@ List frame;
 std::vector<Texture*> live;
 bool coding_hdr = false;   // (vk_paint.cpp coding_hdr: record_target sets it for the recording; upload reads it)
 std::vector<int> coded_as;   // (each upload's coding: 1 HDR10, 0 SDR)
-bool upload(VkCommandBuffer, Texture&) { calls += "U"; coded_as.push_back(coding_hdr); return can_make; }
+int recording_white = 200;   // (record_target's paper white, once per recording)
+std::vector<int> white_at_upload;   // (the paper white each upload coded with: recording_white at the time)
+bool upload(VkCommandBuffer, Texture&) {
+    calls += "U"; coded_as.push_back(coding_hdr); white_at_upload.push_back(recording_white); return can_make;
+}
 struct { std::vector<VkImageView> swap_views; std::vector<VkImage> swap_images; bool hdr = false; } dev;
 struct LsSettings { int hdr_paper_white = 200; } now_settings;   // (the game's snapshot)
 const LsSettings& settings_now() { return now_settings; }
@@ -57,7 +61,6 @@ void draw_offscreen(VkCommandBuffer, const Offscreen&, Colours&) { calls += "O";
 struct Popout { const List* list = nullptr; };
 std::unordered_map<uint64_t, Popout> popouts_;
 bool popout_done = true;
-int recording_white = 200;   // (record_target's paper white, once per recording)
 int popout_mode = -1;
 bool draw_popout(VkCommandBuffer, Popout&, Colours& c) { calls += "P"; popout_mode = c.mode; return popout_done; }
 #include "cut/uir_record.inc"
@@ -102,12 +105,15 @@ TEST_CASE("the overlays' pass: textures, barrier in, load and store, barrier out
     CHECK(calls == "rUUB[SD]B");
     CHECK((coded_as.size() >= 2 && coded_as[coded_as.size() - 1] == 0 && coded_as[coded_as.size() - 2] == 0));   // (a capture: SDR images)
     // (the uploads' paper white, the images' and the tints', is the one the recording took, though the setting moves)
-    calls.clear(), barriers.clear(), now_settings.hdr_paper_white = 300;
+    calls.clear(), barriers.clear(), now_settings.hdr_paper_white = 300, white_at_upload.clear();
     record(cmd, 0, 640, 360, 0);
     CHECK((recording_white == 300 && drawn_white == 300.0f));
+    CHECK((!white_at_upload.empty() && std::all_of(white_at_upload.begin(), white_at_upload.end(), [&](int w) { return (float)w == drawn_white; })));   // (uploads and tints: one white)
     now_settings.hdr_paper_white = 9999;   // (clamped, as the game's own setting is)
+    white_at_upload.clear();
     record(cmd, 0, 640, 360, 0);
     CHECK((recording_white == 400 && drawn_white == 400.0f));
+    CHECK((!white_at_upload.empty() && std::all_of(white_at_upload.begin(), white_at_upload.end(), [&](int w) { return w == 400; })));
     now_settings.hdr_paper_white = 200;
     calls.clear(), barriers.clear(), can_draw = false;
     CHECK(!record_capture(cmd, (VkImage)0x100, (VkImageView)0x200, 640, 360, 0));
