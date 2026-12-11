@@ -1,6 +1,6 @@
 name: Game problem
 about: A crash, freeze, wrong graphics, low fps or stutter, sound or controls while playing
-title: "Game: "
+title: "Game: <what goes wrong, one line>"
 labels: [kind/bug]
 body:
   - type: markdown
@@ -9,6 +9,7 @@ body:
         **The fastest way:** in the game, press Insert, then **Gameplay → Bug report**. It writes a folder with the answers below, both logs and a picture; open the link at the end of its `report.txt` (it fills in the first fields) and drag the folder's files in.
 
         Before you start: try the [newest release](https://git.magicbean.dev/MagicBeanDev/Longshot/releases), search the [open issues](https://git.magicbean.dev/MagicBeanDev/Longshot/issues) (add to one that matches), and write in English. **Never attach game files or saves.**
+        Write what goes wrong in the title, in one line: the title is the first thing anyone reads in the issue list.
   - type: input
     id: version
     attributes:

@@ -1,12 +1,13 @@
 name: Save problem
 about: A save lost or not loading, or a copy from Hookshot or an emulator that went wrong
-title: "Saves: "
+title: "Saves: <what went wrong with the save, one line>"
 labels: [kind/bug]
 body:
   - type: markdown
     attributes:
       value: |
         The [saves guide](https://git.magicbean.dev/MagicBeanDev/Longshot/src/branch/main/docs/user/updates-and-saves.md) has where saves are and how to move them: check it first. Every copy made by the launcher or `scripts/longshot_saves.py` keeps a backup of the save it replaced, in `oot-save-backups`. **Never attach your save files**: describe them instead.
+        Write what went wrong with the save in the title, in one line: the title is the first thing anyone reads in the issue list.
   - type: dropdown
     id: kind
     attributes:
