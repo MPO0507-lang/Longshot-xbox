@@ -1124,4 +1124,29 @@ mod tests {
         let e = price(&s, &main, B, &price_rule(Some("Item_Bomb"), Some("Elsewhere"), 2)).expect_err("no room");
         assert_eq!(e.class, ErrorClass::Limit, "{e}");
     }
+
+    /// Rules of different reach from two mods are no clash, and where both match the narrower one wins, whichever
+    /// mod loaded first: a price for an item in any map from one mod, the same item's in one map from the other, in
+    /// both load orders.
+    #[test]
+    fn the_narrower_of_two_mods_rules_wins_in_either_order() {
+        let main = MainThread::for_tests();
+        let broad = price_rule(Some("Item_Bomb"), None, 7);
+        let narrow = price_rule(Some("Item_Bomb"), Some("Shop"), 3);
+        for order in [[(A, &broad), (B, &narrow)], [(B, &narrow), (A, &broad)]] {
+            let s = two_mods(&main);
+            for (who, rule) in order {
+                price(&s, &main, who, rule).expect("no clash: different reach");
+            }
+            let all: Vec<Price> = s
+                .rules_of(Kind::Price)
+                .iter()
+                .filter_map(|x| if let Rule::Price { price, .. } = x { Some(*price) } else { None })
+                .collect();
+            let of = |map: &str| game_core::rewards::price_of(&all, b"Item_Bomb", hash(map), 0);
+            let first = order[0].0;
+            assert_eq!(of("Shop"), Some(3), "{first} first: the map's price in the map");
+            assert_eq!(of("Field"), Some(7), "{first} first: the broad one elsewhere");
+        }
+    }
 }
