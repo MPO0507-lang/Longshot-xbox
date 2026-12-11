@@ -1,8 +1,8 @@
 //! Calls into the game for the core fixes: a heap's own methods, from its vtable (the heap retry), and an actor
 //! handle's release (the owned horse).
 //!
-//! Each is called as the game would call it, with the failed call's return address as LR, and every register put back
-//! afterwards (the host's `game_call`).
+//! Each is called as the game would call it, with every register put back afterwards (the host's `game_call`). The heap
+//! methods get the failed call's return address as LR; the handle's release gets the default guest call's (LR 0).
 
 use guest::{CallOpts, GameFn};
 

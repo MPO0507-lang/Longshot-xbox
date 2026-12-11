@@ -67,10 +67,11 @@ handle object whose +0x48 must still be the id and whose +0x40 is the actor, in 
 down).
 
 A handle kept in a slot is the slot owner's to release (`actors.handleRelease`, f_80b4fa30 with the slot and 1: it
-frees a handle in state 9 and clears the slot, and declines 7, 10 and 11). The owned horse manager (OwnedHorseMgr) keeps
+returns a handle in state 9 to the free list, lets go of one in 8 (its actor already cut off) without touching it, and
+clears the slot in both; in 7 it still drives the actor's teardown, and it declines 10 and 11). The owned horse manager (OwnedHorseMgr) keeps
 a registered horse's copy so at +208 and never releases it once the copy is torn down with its map, while the scene
 load's wait for its horses counts such a handle as pending for ever: the core's `owned.horseWait`, at the wait's check
-(f_8102dd80), releases a torn-down copy's slot and marks the copy free (+368 = -1), as the manager's own reset does
+(f_8102dd80), releases the slot of a copy whose handle is in 8 or 9 and marks the copy free (+368 = -1), as the manager's own reset does
 (`game_core::fixes::owned_horse`).
 
 ### Lifting and throwing

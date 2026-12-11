@@ -355,10 +355,8 @@ pub mod ocb {
 pub mod owned_horse {
     use crate::mem::Field;
 
-    /// The manager's vtable: its first word ...
+    /// The manager's vtable: its first word, OwnedHorseMgr's (the location `actors.ownedHorseVtable`).
     pub const VTABLE_FIELD: Field<u64> = Field::new(0);
-    /// ... OwnedHorseMgr's.
-    pub const VTABLE: u64 = 0x84bc_1b28;
     /// The slot of the registered copy's actor handle (0: none); the wait polls it.
     pub const HANDLE_FIRST: u64 = 208;
     /// The second handle's slot, which the wait polls too.
@@ -372,12 +370,13 @@ pub mod owned_horse {
     pub const HANDLE_STATE: Field<u32> = Field::new(0);
     /// The state's bits of [`HANDLE_STATE`].
     pub const STATE_MASK: u32 = 0xffff;
-    /// The states of a handle whose actor is torn down (3 made, 4 in the map, 5 and 6 running: layout::spawn), the
-    /// first ...
-    pub const STATE_TEARDOWN_FIRST: u32 = 7;
-    /// ... and the last. The release (f_80b4e2e0) frees a handle in state 9 at once and declines 7, 10 and 11, which
-    /// keep their slot until a later poll.
-    pub const STATE_TEARDOWN_LAST: u32 = 11;
+    /// The states of a handle whose actor is gone, which the slot's release only lets go of (3 made, 4 in the map, 5
+    /// and 6 running: layout::spawn). The release (f_80b4fa30, then f_80b4e2e0 under the handles' lock +968 and the
+    /// handle's own +16) answers 8 with 1 and writes nothing to the handle: its actor was already cut off (the 7 to 8
+    /// step clears the handle's +8), and f_80b4fa30 then clears the slot. It returns a handle in 9 to the handles' free
+    /// list (state 0, +8 cleared). Left out: 7, where the release still drives the actor's teardown (f_806bf7d0,
+    /// f_800c6490 on the actor), and 10 and 11, which it declines.
+    pub const STATES_GONE: [u32; 2] = [8, 9];
     /// The release's second argument, as the reset and the unregister pass it.
     pub const RELEASE_ARG: u64 = 1;
 

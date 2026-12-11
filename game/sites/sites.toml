@@ -3713,6 +3713,9 @@ builds.e0f3ccfa = { fn = "f_80964e70" }
 name = "actors.handleRelease"     # (an actor handle's slot released: (slot, 1); OwnedHorseMgr's reset's)
 builds.e0f3ccfa = { fn = "f_80b4fa30" }
 [[location]]
+name = "actors.ownedHorseVtable"  # (OwnedHorseMgr's class: owned.horseWait acts on this manager only)
+builds.e0f3ccfa = { data = 0x84bc1b28 }
+[[location]]
 name = "actors.cctChangeRotation"
 builds.e0f3ccfa = { fn = "f_806d8910" }
 [[location]]

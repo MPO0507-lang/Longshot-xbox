@@ -136,6 +136,8 @@ locations! {
     actors_setPositionDirect = "actors.setPositionDirect",
     /// An actor handle's slot released: (slot, 1), the slot cleared when the handle is freed; 1 when it was.
     actors_handleRelease = "actors.handleRelease",
+    /// The owned horse manager's (OwnedHorseMgr's) vtable: owned.horseWait acts on that manager only.
+    actors_ownedHorseVtable = "actors.ownedHorseVtable",
     /// The character controller's rotation change.
     actors_cctChangeRotation = "actors.cctChangeRotation",
     /// The character controller's velocity set.
