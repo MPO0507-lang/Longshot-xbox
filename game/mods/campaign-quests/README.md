@@ -19,6 +19,10 @@
 its talks do a quest's step at once through the runtime, and its dialogs move a challenge on by its name. A quest's
 progress is a campaign flag (`:quest.<id>`, the flags submod's), so the campaign and this submod share it.
 
+**Its code** is in `.src/`, with its comments: edit it there, then run `python3 -I tools/vendor.py` at the campaign's
+root, which writes `src/` (what ships, what the game loads and the tests import) from it without the comments,
+then formatted (`mod format`). Never edit `src/` by hand. A `src/` file named on this page is the same file in `.src/`.
+
 ## Works alone / with
 
 Every sibling is optional (`"? <id> >= 0.1.0"` in `mod.toml`): the mod reads its quests and puts them in the game's

@@ -10,7 +10,13 @@ import * as log from "longshot/log";
 
 import { hash } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/names.js";
 import { getFlag } from "../vendor/@longshot/campaign-lib@0.1.0/dist/flags/client.js";
-import { NOT_READY, behind, challengeFlag, logged, wanted } from "../vendor/@longshot/campaign-lib@0.1.0/dist/quests/challenge.js";
+import {
+  NOT_READY,
+  behind,
+  challengeFlag,
+  logged,
+  wanted,
+} from "../vendor/@longshot/campaign-lib@0.1.0/dist/quests/challenge.js";
 import type { Quest } from "@longshot/campaign-lib/quests/quest";
 import { stepsDone } from "../vendor/@longshot/campaign-lib@0.1.0/dist/quests/runtime.js";
 

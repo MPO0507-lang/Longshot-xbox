@@ -5,13 +5,21 @@ import { Button, Grid, Section } from "longshot/ui/kit";
 
 import type { Item } from "@longshot/campaign-lib/items/item";
 import type { Quest } from "@longshot/campaign-lib/quests/quest";
-import { nextStep, resetQuest, stepsDone, stillNeeds } from "../vendor/@longshot/campaign-lib@0.1.0/dist/quests/runtime.js";
+import {
+  nextStep,
+  resetQuest,
+  stepsDone,
+  stillNeeds,
+} from "../vendor/@longshot/campaign-lib@0.1.0/dist/quests/runtime.js";
 
 function QuestRow({ campaign, quest }: { campaign: readonly Item[]; quest: Quest }) {
   const [n, line] = useGame(() => {
     const step = nextStep(quest);
     const why = step ? stillNeeds(campaign, quest, step) : null;
-    return [stepsDone(quest), step ? `next: ${step.id} at ${step.npc ?? "(by itself)"}${why ? `, ${why}` : ", ready"}` : "done"] as const;
+    return [
+      stepsDone(quest),
+      step ? `next: ${step.id} at ${step.npc ?? "(by itself)"}${why ? `, ${why}` : ", ready"}` : "done",
+    ] as const;
   });
   return (
     <>
@@ -26,7 +34,15 @@ function QuestRow({ campaign, quest }: { campaign: readonly Item[]; quest: Quest
 export function QuestsPage({ campaign, quests }: { campaign: readonly Item[]; quests: readonly Quest[] }) {
   return (
     <Section title="Quests">
-      {quests.length ? <Grid columns={4} gap={8}>{quests.map((q) => <QuestRow key={q.id} campaign={campaign} quest={q} />)}</Grid> : <Text>No quests in data/quests.</Text>}
+      {quests.length ? (
+        <Grid columns={4} gap={8}>
+          {quests.map((q) => (
+            <QuestRow key={q.id} campaign={campaign} quest={q} />
+          ))}
+        </Grid>
+      ) : (
+        <Text>No quests in data/quests.</Text>
+      )}
     </Section>
   );
 }

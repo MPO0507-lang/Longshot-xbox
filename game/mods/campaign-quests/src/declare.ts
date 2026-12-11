@@ -9,7 +9,16 @@ import * as log from "longshot/log";
 
 import type { Localized } from "@longshot/campaign-lib/data/read";
 import { hash } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/names.js";
-import { COMPLETE, NOT_READY, READY, challengeFlag, challengeName, challengeValues, logged, stepValue } from "../vendor/@longshot/campaign-lib@0.1.0/dist/quests/challenge.js";
+import {
+  COMPLETE,
+  NOT_READY,
+  READY,
+  challengeFlag,
+  challengeName,
+  challengeValues,
+  logged,
+  stepValue,
+} from "../vendor/@longshot/campaign-lib@0.1.0/dist/quests/challenge.js";
 import type { Quest } from "@longshot/campaign-lib/quests/quest";
 
 const CHALLENGES = "RSDB/Challenge.Product.111.rstbl.byml.zs";
@@ -27,10 +36,22 @@ const row = (name: string): string => `Work/Challenge/${name}.game__challenge__C
 /** Each language archive of the game, and the language codes its text is read in, in order: the archive's own region
  *  where the data writes one (`pt-BR`, `fr-CA`, `zh-TW`), then the language alone. */
 export const ARCHIVES: readonly (readonly [string, readonly string[]])[] = [
-  ["USen", ["en-US", "en"]], ["EUen", ["en-GB", "en"]], ["USfr", ["fr-CA", "fr"]], ["EUfr", ["fr-FR", "fr"]],
-  ["USes", ["es-MX", "es"]], ["EUes", ["es-ES", "es"]], ["EUde", ["de-DE", "de"]], ["EUit", ["it-IT", "it"]],
-  ["EUnl", ["nl-NL", "nl"]], ["EUpl", ["pl-PL", "pl"]], ["EUru", ["ru-RU", "ru"]], ["USpt", ["pt-BR", "pt"]],
-  ["JPja", ["ja-JP", "ja"]], ["KRko", ["ko-KR", "ko"]], ["CNzh", ["zh-CN", "zh"]], ["TWzh", ["zh-TW", "zh"]],
+  ["USen", ["en-US", "en"]],
+  ["EUen", ["en-GB", "en"]],
+  ["USfr", ["fr-CA", "fr"]],
+  ["EUfr", ["fr-FR", "fr"]],
+  ["USes", ["es-MX", "es"]],
+  ["EUes", ["es-ES", "es"]],
+  ["EUde", ["de-DE", "de"]],
+  ["EUit", ["it-IT", "it"]],
+  ["EUnl", ["nl-NL", "nl"]],
+  ["EUpl", ["pl-PL", "pl"]],
+  ["EUru", ["ru-RU", "ru"]],
+  ["USpt", ["pt-BR", "pt"]],
+  ["JPja", ["ja-JP", "ja"]],
+  ["KRko", ["ko-KR", "ko"]],
+  ["CNzh", ["zh-CN", "zh"]],
+  ["TWzh", ["zh-TW", "zh"]],
 ];
 
 /** A text in an archive's languages: the first of them it has, else English, else its first. */
@@ -75,14 +96,23 @@ export function declareChallenges(quests: readonly Quest[]): { [quest: string]: 
     patch({
       target: CHALLENGES,
       description,
-      rows: [{
-        op: "add",
-        key: row(name),
-        from: row(BASE),
-        set: { Category: hash(q.kind === "main" ? "Main" : "Sub"), Steps: [READY, ...q.steps.map(stepValue)].map(step) },
-      }],
+      rows: [
+        {
+          op: "add",
+          key: row(name),
+          from: row(BASE),
+          set: {
+            Category: hash(q.kind === "main" ? "Main" : "Sub"),
+            Steps: [READY, ...q.steps.map(stepValue)].map(step),
+          },
+        },
+      ],
     });
-    patch({ target: FLAGS, description, flags: [{ op: "add", name: challengeFlag(q), kind: "enum", values: challengeValues(q), default: NOT_READY }] });
+    patch({
+      target: FLAGS,
+      description,
+      flags: [{ op: "add", name: challengeFlag(q), kind: "enum", values: challengeValues(q), default: NOT_READY }],
+    });
     // (its entry in the log's list, in the place of one of the game's own from the last (the game's challenges are
     // never in a campaign's playthrough): the base's place and camera (a main quest's entry names no category, a side
     // event's the Sub one); the values that are 0 left out, as the game's entries leave them)
@@ -91,18 +121,21 @@ export function declareChallenges(quests: readonly Quest[]): { [quest: string]: 
       description,
       // (the game's entry taken out and the quest's put in at its place: a `set` over it kept the game's own keys, its
       // category among them, and the main quest was in none of the log's lists)
-      ops: [{ op: "remove", path: `ChallengeMenuParamArray/${entry}` }, {
-        op: "add",
-        path: `ChallengeMenuParamArray/${entry}`,
-        value: {
-          ActorPos: { X: 0.21928, Y: -0.30801 },
-          CameraFovy: 22.5,
-          CameraPosOffset: { X: -0.262, Y: 0.105 },
-          ...(q.kind === "main" ? {} : { Category: hash("Sub") }),
-          ChallengeShort: name,
-          IsSingleChallenge: true,
+      ops: [
+        { op: "remove", path: `ChallengeMenuParamArray/${entry}` },
+        {
+          op: "add",
+          path: `ChallengeMenuParamArray/${entry}`,
+          value: {
+            ActorPos: { X: 0.21928, Y: -0.30801 },
+            CameraFovy: 22.5,
+            CameraPosOffset: { X: -0.262, Y: 0.105 },
+            ...(q.kind === "main" ? {} : { Category: hash("Sub") }),
+            ChallengeShort: name,
+            IsSingleChallenge: true,
+          },
         },
-      }],
+      ],
     });
     const last = q.steps[q.steps.length - 1];
     for (const [archive, language] of ARCHIVES) {
@@ -110,11 +143,25 @@ export function declareChallenges(quests: readonly Quest[]): { [quest: string]: 
         { op: "set" as const, label: "Name", text: msbt(inLanguage(q.name, language)) },
         ...q.steps.flatMap((s) => [
           { op: "set" as const, label: stepValue(s), text: msbt(inLanguage(s.log!.text, language)) },
-          ...(s.log!.next ? [{ op: "set" as const, label: `${stepValue(s)}_NextAction`, text: msbt(inLanguage(s.log!.next, language)) }] : []),
+          ...(s.log!.next
+            ? [
+                {
+                  op: "set" as const,
+                  label: `${stepValue(s)}_NextAction`,
+                  text: msbt(inLanguage(s.log!.next, language)),
+                },
+              ]
+            : []),
         ]),
         { op: "set" as const, label: COMPLETE, text: msbt(inLanguage(last.log!.text, language)) },
       ];
-      patch({ target: `Mals/${archive}.Product.110.sarc.zs`, file: `ChallengeMsg/Info_${name}.msbt`, create: true, description, texts });
+      patch({
+        target: `Mals/${archive}.Product.110.sarc.zs`,
+        file: `ChallengeMsg/Info_${name}.msbt`,
+        create: true,
+        description,
+        texts,
+      });
     }
     made[q.id] = name;
   }

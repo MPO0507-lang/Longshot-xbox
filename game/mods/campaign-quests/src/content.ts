@@ -18,7 +18,9 @@ anchoredAtData();
 // as it is read. No items mod: the campaign's items are not read; no NPCs mod: nor its new NPCs (their "look"), while
 // the characters of the game's it takes (their "takes") are: a step done with one talks through the dialogs mod)
 const items = there(MODS.items, "a step that takes or gives an item of the campaign's") ? readItems() : [];
-const npcs = there(MODS.npcs, "a step done with a new NPC of the campaign's") ? readNpcs({ seeks: inGame(MODS.minigames) ? readSeeks() : [] }) : readTakenNpcs();
+const npcs = there(MODS.npcs, "a step done with a new NPC of the campaign's")
+  ? readNpcs({ seeks: inGame(MODS.minigames) ? readSeeks() : [] })
+  : readTakenNpcs();
 there(MODS.maps, "a carriable (it lies in a map of the campaign's)");
 const quests = readQuests({ items, npcs, carriables: readCarriables() });
 const challenges = declareChallenges(quests);

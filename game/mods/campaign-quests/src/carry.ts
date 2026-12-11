@@ -83,7 +83,8 @@ export const broughtTo = (lifted: boolean, at: Vec, by: Vec | null | undefined, 
 
 /** Whether a carriable at height `y` is lost: fallen more than `lost` below where it left Link's hands (`from`; null:
  *  never lifted). In his hands (`held`) it is not falling, wherever he carries it. */
-export const lostBelow = (held: boolean, y: number, from: number | null, lost: number): boolean => !held && from !== null && y < from - lost;
+export const lostBelow = (held: boolean, y: number, from: number | null, lost: number): boolean =>
+  !held && from !== null && y < from - lost;
 
 type Live = {
   key: string | null;
@@ -125,12 +126,38 @@ export function startCarry(
   if (!rs.length) return;
   const brought = event<Brought>("brought");
   const models = new Map<string, Promise<Awaited<ReturnType<typeof gfx.model>> | null>>();
-  const live = new Map<string, Live>(rs.map((r) => [r.c.id, { key: null, asked: false, gen: 0, tries: 0, wait: 0, missing: 0, lifted: false, shape: null, drawing: false, carried: false, frozen: false, liftedAt: null, wasOut: null }]));
-  for (const r of rs) log.info(`quests: ${r.c.id} carried as the game's ${r.c.by}${r.hands ? `, handed in ${r.hands.q.id}/${r.hands.q.steps[r.hands.k].id}` : ""}${r.brings ? `, brought to ${r.brings.step.npc} in ${r.brings.q.id}/${r.brings.step.id}` : ""}`);
+  const live = new Map<string, Live>(
+    rs.map((r) => [
+      r.c.id,
+      {
+        key: null,
+        asked: false,
+        gen: 0,
+        tries: 0,
+        wait: 0,
+        missing: 0,
+        lifted: false,
+        shape: null,
+        drawing: false,
+        carried: false,
+        frozen: false,
+        liftedAt: null,
+        wasOut: null,
+      },
+    ]),
+  );
+  for (const r of rs)
+    log.info(
+      `quests: ${r.c.id} carried as the game's ${r.c.by}${r.hands ? `, handed in ${r.hands.q.id}/${r.hands.q.steps[r.hands.k].id}` : ""}${r.brings ? `, brought to ${r.brings.step.npc} in ${r.brings.q.id}/${r.brings.step.id}` : ""}`,
+    );
 
   const modelOf = (c: Carriable) => {
     let m = models.get(c.id);
-    if (!m) models.set(c.id, (m = gfx.model(c.mesh).catch((e: unknown) => (log.warn(`quests: ${c.mesh}: ${String(e)}`), null))));
+    if (!m)
+      models.set(
+        c.id,
+        (m = gfx.model(c.mesh).catch((e: unknown) => (log.warn(`quests: ${c.mesh}: ${String(e)}`), null))),
+      );
     return m;
   };
   const letGo = (r: Route, why: string) => {
@@ -159,7 +186,11 @@ export function startCarry(
     void modelOf(r.c).then((model) => {
       l.drawing = false;
       if (!model || l.key !== key || l.shape) return;
-      l.shape = gfx.world.model(model, { x: r.c.offset[0], y: r.c.offset[1], z: r.c.offset[2] }, { scale: r.c.scale, occlude: "hide" });
+      l.shape = gfx.world.model(
+        model,
+        { x: r.c.offset[0], y: r.c.offset[1], z: r.c.offset[2] },
+        { scale: r.c.scale, occlude: "hide" },
+      );
       l.shape.follow(actor);
       log.info(`quests: ${r.c.id}'s look drawn on its ${r.c.by} (scale ${r.c.scale})`);
     });
@@ -288,7 +319,12 @@ export function startCarry(
         }
         if (l.tries >= TRIES) continue;
         // (before him, the way he faces: the game's Player actor has his facing)
-        if (handedNow) spawnAt(r, feetOf(me, actors.list({ type: "Player", limit: 4 }).find((a) => a.rotation)?.rotation?.yaw ?? 0), "at Link's feet");
+        if (handedNow)
+          spawnAt(
+            r,
+            feetOf(me, actors.list({ type: "Player", limit: 4 }).find((a) => a.rotation)?.rotation?.yaw ?? 0),
+            "at Link's feet",
+          );
         else {
           const h = placed(r.c.home.map, r.c.home.at);
           spawnAt(r, { x: h[0], y: h[1], z: h[2] }, "at its home");
@@ -316,7 +352,8 @@ export function startCarry(
         letGo(r, "lost below");
         continue;
       }
-      const lying = a.lift === "free" || a.lift === "putDown" || a.lift === "putAway" || a.lift === null || a.lift === undefined;
+      const lying =
+        a.lift === "free" || a.lift === "putDown" || a.lift === "putAway" || a.lift === null || a.lift === undefined;
       if (!lying) {
         l.carried = a.lift === "carried" || a.lift === "lifting";
         if (l.frozen) l.frozen = !actors.freeze(a.actor, false);

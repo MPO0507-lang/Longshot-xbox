@@ -12,7 +12,8 @@ import { stepsByThemselves } from "../vendor/@longshot/campaign-lib@0.1.0/dist/q
 const EVERY = 0.25;
 
 /** Whether any step of these quests is done with no talk: one with no npc, or a talk's step with `past` flags. */
-export const anyByItself = (quests: readonly Quest[]): boolean => quests.some((q) => q.steps.some((s) => s.npc === null || s.past.length > 0));
+export const anyByItself = (quests: readonly Quest[]): boolean =>
+  quests.some((q) => q.steps.some((s) => s.npc === null || s.past.length > 0));
 
 export function startStepsByThemselves(items: readonly Item[], quests: readonly Quest[]): void {
   if (!anyByItself(quests)) return;
