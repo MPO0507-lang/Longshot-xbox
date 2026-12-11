@@ -837,7 +837,9 @@ const night = flag({ id: "Night", kind: "bool", bind: { hours: [20, 6] } });   /
 
 A bool flag with `bind: { hours: [from, to] }` is set by Longshot while the game's clock is in those hours (over midnight
 where the second is the earlier), in play and while a map loads, so a map comes up as the hour has it: an event flow of
-yours branches on it as on `"ocarina.sung"`, with nothing waiting on your script. Longshot follows the clock for a mod
+yours branches on it as on `"ocarina.sung"`, with nothing waiting on your script. Longshot looks at the clock once a
+frame and sets the flag's live value then, before `hourPassed` is told: a flow the game runs in the same frame the hour
+turns still reads the hour before, and from the next frame on the new one. Longshot follows the clock for a mod
 that runs a script (its `main`); a mod of content alone has its hour flags left at their default for now. From a script
 the time is `state().timeOfDay`, the hours as they pass `hourPassed` (`longshot/game`), and `world.setTime` and
 `world.holdTime` set and hold it.

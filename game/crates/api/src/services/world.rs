@@ -95,17 +95,28 @@ pub(crate) struct WorldService {
 }
 
 /// The speed the clock runs at for these mods' holds and speeds: 0 while one holds it, else the product of the speeds
-/// (so the order the mods ran in does not matter), at most the game side's cap.
+/// (so the order the mods ran in does not matter), at most the game side's cap. A speed of 0 stops it whatever the
+/// others; the others' product is kept as `m * 2^e`, so a run of fast speeds does not overflow (nor a run of slow ones
+/// underflow) before the rest are taken.
 fn clock_rate_of(held: bool, rates: &[(ModId, f64)]) -> f64 {
-    if held {
+    let max = f64::from(game_core::video::CLOCK_RATE_MAX);
+    if held || rates.iter().any(|&(_, r)| r <= 0.0) {
         return 0.0;
     }
-    rates.iter().map(|(_, r)| r).product::<f64>().clamp(0.0, f64::from(game_core::video::CLOCK_RATE_MAX))
+    let (mut m, mut e) = (1.0f64, 0i32);
+    for &(_, r) in rates {
+        m *= r;
+        // (m back into [1, 2): a power of two, so the rounding is the plain product's)
+        let k = m.log2().floor() as i32;
+        m /= 2f64.powi(k);
+        e = e.saturating_add(k);
+    }
+    (m * 2f64.powi(e.clamp(-1100, 1100))).clamp(0.0, max)
 }
 
-/// A time of day as the clock takes it.
+/// A time of day as the clock takes it: at most the day's last second, so 23.9999 stays in the day.
 fn seconds_of(hours: f64) -> u64 {
-    (hours * 3600.0).round() as u64
+    (hours * 3600.0).round().min(86_399.0) as u64
 }
 
 /// How far it is from `from` on to `to` by the clock, in hours: 0 up to 24.
@@ -267,26 +278,31 @@ impl Services {
         game_core::video::set_clock_rate(clock_rate_of(!w.holders.is_empty(), &w.rates) as f32);
     }
 
-    /// The mods' flags bound to the clock's hours set as they are.
-    fn clock_step(&self) {
-        let binds = self.content_hour_binds();
-        if binds.is_empty() {
-            return;
-        }
-        let Some(now) = game_core::state::hours() else { return };
-        let Some(mgr) = game_core::flags::GameData::current() else { return };
-        for (flag, hours) in binds {
+    /// The running mods' flags bound to the clock's hours set as the clock has them (in play and while a map loads),
+    /// before `hourPassed` is told (`hours_step`): the live value at once, so a listener and the game's next update (a
+    /// map's flow) read the hour's, and the game's own setter too, so the save's copy follows. With no such flag, nothing
+    /// is read (the bindings are indexed as the mods' content is added).
+    pub(crate) fn clock_flags_step(&self) {
+        let mut clock: Option<Option<(f64, game_core::flags::GameData)>> = None;
+        let mut changed: Vec<(game_core::flags::GameData, u32, bool)> = Vec::new();
+        self.content_hour_binds(|flag, hours| {
+            let at = *clock.get_or_insert_with(|| game_core::state::hours().zip(game_core::flags::GameData::current()));
+            let Some((now, mgr)) = at else { return };
             let want = in_hours(now, hours);
             if mgr.bool(flag).is_some_and(|v| v != want) {
-                let _ = mgr.set_bool_queued(&mut game_core::call::OwnThread, flag, want);
+                changed.push((mgr, flag, want));
             }
+        });
+        // (the game's setter called with no service borrowed: it is a call into the game)
+        for (mgr, flag, want) in changed {
+            let _ = mgr.set_bool_queued(&mut game_core::call::OwnThread, flag, want);
+            let _ = mgr.set_bool(flag, want);
         }
     }
 
     /// The world's frame (after `update`, before the Promises settle): the rays answered or given up, and the travels
     /// taken settled.
     pub(crate) fn world_step(&mut self, main: &MainThread) {
-        self.clock_step();
         let running = !self.running.get_mut().is_empty();
         let frame = self.frame_no();
         let w = self.world.get_mut();
@@ -899,6 +915,7 @@ mod clock_tests {
         assert!(in_hours(3.0, [0.0, 0.0]), "the same hour: the whole day");
         assert_eq!((hours_on(23.0, 1.0), hours_on(1.0, 23.0)), (2.0, 22.0));
         assert_eq!(seconds_of(6.5), 23_400);
+        assert_eq!(seconds_of(23.9999), 86_399, "the day's last second, not the next day's midnight");
     }
 
     #[test]
@@ -909,5 +926,15 @@ mod clock_tests {
         assert_eq!(clock_rate_of(true, &[(m("a"), 3.0)]), 0.0, "held");
         let max = f64::from(game_core::video::CLOCK_RATE_MAX);
         assert_eq!(clock_rate_of(false, &[(m("a"), max), (m("b"), max)]), max, "capped");
+        // (174 mods at 60 overflow an f64's plain product: a 0 after them still stops the clock, and slower ones after
+        // them still bring it back down)
+        let mut many: Vec<(ModId, f64)> = (0..200).map(|i| (m(&format!("fast{i}")), 60.0)).collect();
+        many.push((m("stop"), 0.0));
+        assert_eq!(clock_rate_of(false, &many), 0.0, "a 0 after an overflow");
+        many.pop();
+        many.extend((0..200).map(|i| (m(&format!("slow{i}")), 1.0 / 60.0)));
+        assert!((clock_rate_of(false, &many) - 1.0).abs() < 1e-9, "{}", clock_rate_of(false, &many));
+        let tiny: Vec<(ModId, f64)> = (0..400).map(|i| (m(&format!("t{i}")), 1e-3)).collect();
+        assert_eq!(clock_rate_of(false, &tiny), 0.0, "underflows to stopped");
     }
 }

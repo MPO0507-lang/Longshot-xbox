@@ -263,7 +263,7 @@ doc = """Holds the clock where it is (`true`), or lets it go (`false`, or the mo
 of day does not run (its speed is 0, whatever `setTimeScale` says), from the next frame. The game's own sets of it (the \
 Sun's Song, a story's place) and `setTime` still move it, and it stays where they put it."""
 params = [{ name = "hold", type = "bool", doc = "Held, or let go." }]
-returns = { type = "bool", doc = "True; false when this build cannot hold the clock (`hasFeature(\"world.holdTime\")`)." }
+returns = { type = "bool", doc = "True: held or let go. In a build that cannot hold the clock the call throws `NotAvailableError` (`has(\"world.holdTime\")` is false)." }
 
 # The clock's speed (game_core::video::set_clock_rate): the game's own step of the time of day, at the site
 # frame.wholeTimeOfDay, multiplied, its fractions carried.
@@ -280,7 +280,7 @@ product of the running mods' (one at 0.5 and one at 0.4: 0.2), at most 60; a hol
 speeds. A mod's speed goes with its stop. The game's own sets of the time (the Sun's Song, a story's place, `setTime`) \
 are not slowed: they set it at once."""
 params = [{ name = "scale", type = "number", doc = "The speed: 0 (stopped) up to 60; 1 the game's own." }]
-returns = { type = "bool", doc = "True; false when this build cannot change the clock's speed (`hasFeature(\"world.setTimeScale\")`)." }
+returns = { type = "bool", doc = "True: the speed is set. In a build that cannot change the clock's speed the call throws `NotAvailableError` (`has(\"world.setTimeScale\")` is false)." }
 throws = ["ArgumentError"]
 
 [[function]]

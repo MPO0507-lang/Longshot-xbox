@@ -162,8 +162,12 @@ phase = "acquire"
 order = 37
 payload = "HourPassed"
 doc = """A whole hour of the game's clock passed: each of them, in order, when several did at once (the Sun's Song, a load that \
-took time, a time set), `jumped` then. What passed while a map loaded is told after it. The first frame a mod listens, and \
-the first after the title screen, tell nothing: the time then is `state().timeOfDay`'s."""
+took time, a time set), `jumped` then. The clock is looked at once a frame; nothing is told while a map loads, and what \
+passed meanwhile is told after it. A mod is told the hours that passed between two frames it listened at: its first frame \
+listening, and the first after the title screen, tell it nothing (the time then is `state().timeOfDay`'s), even on a frame \
+that crosses an hour. A clock set back by less than an hour (07:02 to 07:00) tells nothing; set back further, the day is \
+taken to go round to it, so each hour from the next on is told, `jumped` (07:30 to 06:24: 8 up to 23, then 0 up to 6). A \
+content flag bound to the hours (`bind: { hours }`) is already as the new hour has it when this is told."""
 
 [[filter]]
 name = "textShown"

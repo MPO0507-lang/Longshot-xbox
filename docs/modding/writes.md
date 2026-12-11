@@ -212,15 +212,16 @@ run must confirm is in [the reference](../dev/reference/world.md#the-worlds-stat
 
 ## The clock
 
-`longshot/world` sets the time of day and how fast it runs. Each needs `state.write`, and the game's state as
-`game.state().timeOfDay` reads it (`hasFeature("world.setTimeScale")` and the others say whether this build has them).
+`longshot/world` sets the time of day and how fast it runs. The three that change it need `state.write`, and
+`world.timeScale()` needs `state.read`, as `game.state().timeOfDay` reads the time. `has("world.setTimeScale")` and the
+others (`longshot`'s `has`) say whether this build has them: in one that does not, a call throws `NotAvailableError`.
 
 | Function | What it does |
 |---|---|
 | `world.setTime(hours)` | Sets the time of day at once, through the game's own set of its clock (`ExecuteWmSetTime`, as the Debug tab's hour): the sky, the people's schedules and the shops follow. In play only |
 | `world.setTimeScale(scale)` | How fast the time of day runs from the next frame: 1 the game's own, 0.2 a day 5 times as long, 3 three times as fast, 0 stopped, at most 60 |
 | `world.holdTime(hold)` | Stops the clock while any mod holds it (`true`), whatever the speeds; `false` or the mod's stop lets it go |
-| `world.timeScale()` | The speed the clock runs at now, all the mods' together |
+| `world.timeScale()` | The speed the clock runs at now, all the mods' together (`state.read`) |
 
 ```js
 import world from "longshot/world";
@@ -270,6 +271,7 @@ These need a run in the game before the writes leave preview:
   as the Market's Temple of Time for the adult (the age switch's fallback destination), with the save keeping his age;
 - the clock: `setTimeScale(0.2)` makes the sun move at a fifth of its speed at caps of 30, 60 and 144, `holdTime(true)`
   stops it, `setTime` moves it and the sky follows, and `hourPassed` tells each hour once (a jump's all at once);
+- a flag bound to the hours when the hour turns while a map loads: the value the new map's flow reads first;
 - what else the game counts from the clock's step (its second counter after the seconds of the day): whether any scene
   timer goes slower with a slower day.
 

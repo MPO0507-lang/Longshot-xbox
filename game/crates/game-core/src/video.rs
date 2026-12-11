@@ -645,20 +645,18 @@ pub fn clock_rate() -> f32 {
     f32::from_bits(CLOCK_RATE.load(Ordering::Relaxed))
 }
 
-/// Whether this build can change how fast the time of day runs: it has the site the clock's step is cut at.
+/// Whether this build can change how fast the time of day runs: this build places the site the clock's step is cut at
+/// (a site the shared table declares but the build does not place never runs).
 #[must_use]
 pub fn clock_rate_settable() -> bool {
-    game_sites::SiteId::by_name(TIME_OF_DAY_SITE).is_some()
+    game_sites::placed(TIME_OF_DAY_SITE)
 }
 
-/// The whole game seconds the time of day takes this frame: `amount_bits` (the game's `2 * step`) at `rate`. At 1 the
-/// counters' own rule (fractions kept when `carry`); at any other rate the fractions are always kept, as a slower day's
-/// share of a frame is under a second at 60 fps (0.4 at a fifth), which the game's cut would make 0: the clock would
-/// stop.
-fn time_of_day_whole(w: &mut FrameWhole, key: u64, amount_bits: u32, rate: f32, carry: bool) -> u32 {
-    if rate == 1.0 {
-        return w.whole(key, amount_bits, carry);
-    }
+/// The whole game seconds the time of day takes this frame at a speed other than 1: `amount_bits` (the game's
+/// `2 * step`) at `rate`, the fractions always kept, as a slower day's share of a frame is under a second at 60 fps
+/// (0.4 at a fifth), which the game's cut would make 0: the clock would stop. (At 1 the site takes the counters' own
+/// rule, as every `frame.whole*` site.)
+fn time_of_day_whole(w: &mut FrameWhole, key: u64, amount_bits: u32, rate: f32) -> u32 {
     w.whole(key, (f32::from_bits(amount_bits) * rate).to_bits(), true)
 }
 
@@ -672,7 +670,7 @@ pub(crate) fn on_frame_whole_time_of_day(cx: &mut SiteCx<'_, '_>) -> i32 {
         return 0;
     }
     let amount = g.vreg_u64(0) as u32;
-    let whole = time_of_day_whole(&mut lock(&WHOLE).counters, key, amount, rate, true);
+    let whole = time_of_day_whole(&mut lock(&WHOLE).counters, key, amount, rate);
     g.set_w(8, whole);
     0
 }
@@ -1604,25 +1602,53 @@ mod tests {
         assert!((239..=240).contains(&got), "a second's 240 substeps: {got}");
     }
 
+    /// The tests that set the process's one clock speed, one at a time.
+    static CLOCK_RATE_TEST: Mutex<()> = Mutex::new(());
+
     #[test]
     fn the_time_of_day_runs_at_the_rate_set() {
         let two = 2.0f32.to_bits(); // (2 * step at 60 fps: 2 game seconds a frame)
         let mut w = FrameWhole::new();
-        let normal: u32 = (0..300).map(|_| time_of_day_whole(&mut w, 0x40, two, 1.0, false)).sum();
-        assert_eq!(normal, 600, "at 1, the game's own: 2 a frame");
-        let fifth: u32 = (0..300).map(|_| time_of_day_whole(&mut w, 0x40, two, 0.2, false)).sum();
+        let fifth: u32 = (0..300).map(|_| time_of_day_whole(&mut w, 0x40, two, 0.2)).sum();
         assert_eq!(fifth, 120, "a day 5 times as long: 0.4 a frame, carried even where the game's cut is kept");
-        let stopped: u32 = (0..300).map(|_| time_of_day_whole(&mut w, 0x40, two, 0.0, true)).sum();
+        let stopped: u32 = (0..300).map(|_| time_of_day_whole(&mut w, 0x40, two, 0.0)).sum();
         assert_eq!(stopped, 0, "stopped");
-        let thrice: u32 = (0..300).map(|_| time_of_day_whole(&mut w, 0x40, two, 3.0, false)).sum();
+        let thrice: u32 = (0..300).map(|_| time_of_day_whole(&mut w, 0x40, two, 3.0)).sum();
         assert_eq!(thrice, 1800, "three times as fast");
         let step144 = (2.0f32 * 60.0 / 144.0).to_bits();
-        let at144: u32 = (0..144).map(|_| time_of_day_whole(&mut w, 0x50, step144, 0.5, false)).sum();
+        let at144: u32 = (0..144).map(|_| time_of_day_whole(&mut w, 0x50, step144, 0.5)).sum();
         assert!((59..=60).contains(&at144), "half speed at 144 fps: 60 game seconds a second, {at144}");
+    }
+
+    /// The hook as the game runs it: `frame.wholeTimeOfDay`'s callback over a register file holding the clock (`x19`)
+    /// and the frame's `2 * step` (`s0`), its `w8` read at the game's speed, a fifth and stopped.
+    #[test]
+    fn the_time_of_day_site_writes_w8_at_the_speed_set() {
+        let _one = CLOCK_RATE_TEST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let was = clock_rate();
+        let site = game_sites::SiteId::by_name(TIME_OF_DAY_SITE).expect("a site of the table");
+        let hook = game_sites::Handler::Fn(on_frame_whole_time_of_day);
+        // (a clock of the test's own: the counters are keyed by its address)
+        let w8_at = |rate: f32| -> u32 {
+            set_clock_rate(rate);
+            let mut raw = guest::Ctx::zeroed();
+            raw.x[19] = 0x7e57_c000;
+            raw.x[8] = 0xdead_beef_dead_beef;
+            raw.vreg[0] = [u64::from(2.0f32.to_bits()), 0];
+            hook.run_for_test(site, &mut raw);
+            assert_eq!(raw.x[8] >> 32, 0, "a w8 write: the upper half zeroed");
+            raw.x[8] as u32
+        };
+        assert_eq!(w8_at(1.0), 2, "the game's speed: its own 2 game seconds a frame");
+        let fifth: u32 = (0..10).map(|_| w8_at(0.2)).sum();
+        assert_eq!(fifth, 4, "a fifth: 0.4 a frame, its fractions carried");
+        assert_eq!((0..10).map(|_| w8_at(0.0)).sum::<u32>(), 0, "stopped");
+        set_clock_rate(was);
     }
 
     #[test]
     fn the_clock_rate_is_clamped() {
+        let _one = CLOCK_RATE_TEST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let was = clock_rate();
         set_clock_rate(f32::NAN);
         assert_eq!(clock_rate(), 1.0);

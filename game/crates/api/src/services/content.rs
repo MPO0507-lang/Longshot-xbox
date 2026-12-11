@@ -45,6 +45,9 @@ type ReadRequest = (ReadJob, Promise, fn(Promise, Json));
 pub(crate) struct ContentService {
     running: Option<(ModId, content::plan::Content)>,
     added: BTreeMap<ModId, content::plan::Content>,
+    /// Each added mod's flags bound to the clock's hours (`added`'s, those with any): their game hashes and hours,
+    /// indexed once as the content is added, for the frame's [`Services::content_hour_binds`].
+    hours: BTreeMap<ModId, Vec<(u32, [f64; 2])>>,
     reader: Option<Sender<ReadRequest>>,
     waiting: Arc<Mutex<usize>>,
 }
@@ -139,6 +142,18 @@ fn read_one(reader: &dyn ContentReader, gate: &PartGate, job: &ReadJob, promise:
     }
 }
 
+impl ContentService {
+    /// A mod's flags bound to the clock's hours indexed (or its entry let go when it has none).
+    fn index_hours(&mut self, id: &ModId, c: &content::plan::Content) {
+        let binds: Vec<(u32, [f64; 2])> = c.hour_binds().map(|(name, h)| (super::game::flag_hash(name), h)).collect();
+        if binds.is_empty() {
+            self.hours.remove(id);
+        } else {
+            self.hours.insert(id.clone(), binds);
+        }
+    }
+}
+
 fn word_ok(s: &str, max: usize, underscore: bool) -> bool {
     !s.is_empty() && s.len() <= max && s.bytes().all(|c| c.is_ascii_alphanumeric() || (underscore && c == b'_'))
 }
@@ -183,6 +198,7 @@ impl Services {
     pub fn content_end(&self) -> Option<content::plan::Content> {
         let mut s = self.content.borrow_mut();
         let (id, c) = s.running.take()?;
+        s.index_hours(&id, &c);
         s.added.insert(id, c.clone());
         Some(c)
     }
@@ -190,7 +206,9 @@ impl Services {
     /// A mod's declarations kept for the session's names (one whose plan came from the cache, its module not run; and
     /// at the first acquire phase, every stage's for the runtime's services).
     pub fn content_added(&self, id: &ModId, c: content::plan::Content) {
-        self.content.borrow_mut().added.insert(id.clone(), c);
+        let mut s = self.content.borrow_mut();
+        s.index_hours(id, &c);
+        s.added.insert(id.clone(), c);
     }
 
     /// The game's hashes of the running mods' content flags bound to `to` (`content.flag`'s `bind`, such as
@@ -205,15 +223,20 @@ impl Services {
             .collect()
     }
 
-    /// The game's hashes of the running mods' flags bound to the hours of the clock, each with its hours.
-    pub(crate) fn content_hour_binds(&self) -> Vec<(u32, [f64; 2])> {
+    /// Each running mod's flag bound to the hours of the clock, to `each` as its game hash and its hours, by mod id. From
+    /// the index made as the mods' content was added: with none, a frame looks at nothing more; with some, nothing is
+    /// parsed, hashed or made.
+    pub(crate) fn content_hour_binds(&self, mut each: impl FnMut(u32, [f64; 2])) {
         let s = self.content.borrow();
+        if s.hours.is_empty() {
+            return;
+        }
         let running = self.running.borrow();
-        s.added
-            .iter()
-            .filter(|(id, _)| running.contains_key(*id))
-            .flat_map(|(_, c)| c.hour_binds().map(|(name, h)| (super::game::flag_hash(name), h)))
-            .collect()
+        for (_, binds) in s.hours.iter().filter(|(id, _)| running.contains_key(*id)) {
+            for &(flag, hours) in binds {
+                each(flag, hours);
+            }
+        }
     }
 
     /// The running stage ends with nothing kept: its module failed.
@@ -223,7 +246,9 @@ impl Services {
 
     /// A mod's declarations let go: its outputs could not be made, so nothing of its content is in the game.
     pub fn content_forget(&self, id: &ModId) {
-        self.content.borrow_mut().added.remove(id);
+        let mut s = self.content.borrow_mut();
+        s.added.remove(id);
+        s.hours.remove(id);
     }
 
     /// The `[type, component]` pairs of a mod's content declarations (content.actor's `scripts`): each new actor's
