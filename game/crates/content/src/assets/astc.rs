@@ -473,6 +473,54 @@ mod tests {
         assert!(!block(&[0; 16], 4, 4, true, &mut out), "a reserved mode");
     }
 
+    /// sRGB as ARM's astcenc decodes it to 8 bits, alpha included (here `(c << 8) | 0x80` on all four channels, then the
+    /// top 8 bits; the renderer's texdecode does the same), checked against the renderer's ASTC vectors
+    /// (random and hand-built blocks of the 14 footprints, with the FNV-1a 64 of what astcenc gives, linear and sRGB; made
+    /// by `scripts/gen_texdecode_astc_vectors.py`, no game data). Every block this decodes as astcenc does in the linear
+    /// mode decodes as it does in sRGB too. (Where the two decoders differ in the linear mode already, mostly which
+    /// blocks are errors, the block says nothing of sRGB and is passed over.)
+    #[test]
+    fn srgb_blocks_decode_as_astcenc_does() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        // (#3754 moved it from tests/ to gpu/vk/tests/texture/)
+        let v = ["gpu/vk/tests/texture/texdecode_astc_vectors.vec", "tests/texdecode_astc_vectors.vec"]
+            .iter()
+            .find_map(|p| std::fs::read(root.join(p)).ok())
+            .expect("the renderer's ASTC vectors (texdecode_astc_vectors.vec)");
+        assert_eq!(&v[..8], b"ASTCVEC1");
+        let count = u32::from_le_bytes([v[8], v[9], v[10], v[11]]) as usize;
+        assert_eq!(v.len(), 12 + count * 36);
+        let fnv = |out: &[[u8; 4]]| {
+            out.iter()
+                .flatten()
+                .fold(0xcbf2_9ce4_8422_2325u64, |h, c| (h ^ u64::from(*c)).wrapping_mul(0x100_0000_01b3))
+        };
+        let (mut checked, mut bad) = (0, Vec::new());
+        for (i, r) in v[12..].as_chunks::<36>().0.iter().enumerate() {
+            let (bw, bh) = (u32::from(r[0]), u32::from(r[1]));
+            let raw: [u8; 16] = r[4..20].try_into().unwrap();
+            let same = |mode: usize| {
+                let mut out = vec![[0u8; 4]; (bw * bh) as usize];
+                let ok = block(&raw, bw, bh, mode == 1, &mut out);
+                let want = u64::from_le_bytes(r[20 + 8 * mode..28 + 8 * mode].try_into().unwrap());
+                ok && r[2] >> mode & 1 == 0 && fnv(&out) == want
+            };
+            if same(0) {
+                checked += 1;
+                if !same(1) {
+                    bad.push((i, bw, bh));
+                }
+            }
+        }
+        assert!(checked > 2000, "{checked} blocks decoded as astcenc does");
+        assert!(
+            bad.is_empty(),
+            "{} of {checked} blocks differ in sRGB only, the first {:?}",
+            bad.len(),
+            &bad[..bad.len().min(8)]
+        );
+    }
+
     /// Random blocks (xorshift64, FNV-1a of what they decode to) against a decoder written apart from this one, in Python
     /// from the same specification, whose pictures of real textures were looked at.
     #[test]

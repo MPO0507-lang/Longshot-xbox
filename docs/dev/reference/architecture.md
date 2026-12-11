@@ -781,6 +781,8 @@ How a texture pack's image takes a game texture's place (the Modding API spec's 
 The renderer also exports `mkwvk_texture_decode` (`gpu/vk/texture_decode.cpp`, looked up by name by `host/rx_backend.c` when
 the back end loads, given to the game side as `hos_texture_decode`): level 0 of a BNTX texture made RGBA8 on the CPU for an
 upscale recipe's job, by texdecode's block-linear and ASTC decoders and its own BC1 to BC5 and BC7 ones (`gpu/vk/tests/texture/texture_decode.cpp`).
+The content stage has a decoder of its own (`content::assets::decode`, [assets](assets.md#the-formats)): it runs at
+the game's start, before the renderer is loaded, so it cannot call this one.
 8. **The packs may change while the game runs.** A replacement has an id, one for its bytes and its image (path, size and
    time), which the game side keeps for the process: the renderer's decode thread and images are keyed by it, so a change
    never moves one under them. When `game_texture_replacements_generation` moves, `texture_frame` reads the list into a

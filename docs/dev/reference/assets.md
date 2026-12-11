@@ -10,6 +10,7 @@ made from the mod's own files and the player's own game the first time the game 
 | Skins and the checks of a mod's model and animations | `game/crates/content/src/assets/mod.rs` |
 | Models (BFRES): read, checked, renamed | `game/crates/content/src/assets/bfres.rs` |
 | Textures (BNTX), BC7 blocks, a mod's PNG or KTX2 images | `game/crates/content/src/assets/{bntx,bc7,png,ktx2}.rs` |
+| A texture of the game's read into RGBA8 (ASTC, BC1, BC3, BC7, RGBA8) | `game/crates/content/src/assets/{decode,astc}.rs` |
 | A mod's sound made one of the game's streams (BWAV) | `game/crates/content/src/assets/bwav.rs` |
 | The output recipes (`bntx:`, `bwav:`, `zs:`; an alias's `game:` is the stage's, `make_copy`) | `game/crates/content/src/assets/recipe.rs`, `game/crates/api/src/loader/stage.rs` |
 | A mod's glTF model, drawn by the world layer (not a game file) | `game/crates/content/src/assets/gltf.rs`; [World](world.md#shapes-and-models-in-the-scene) |
@@ -35,7 +36,20 @@ sRGB colour. Every other texture and byte of the model is the game's.
 - **BNTX** (`bntx.rs`): header version 4.1.1, platform `"Ounc"`, one BRTI, its data in a BRTD at 0x1000, the
   relocation table after it; the texture block-linear in the Switch 2's GOB (the Tegra X1's with the offset bits 5 and 6
   swapped), the block height of a level the first's lowered to its rows. R8G8B8A8 and BC7, unorm or sRGB, are written;
-  BC7 by the port of bc7enc (`bc7`).
+  BC7 by the port of bc7enc (`bc7`). `bntx::unswizzle` is `swizzle`'s other way, for reading a texture's blocks.
+- **A texture of the game's, read** (`decode.rs`, `astc.rs`): `decode::texture` gives a BNTX's first level of its first
+  texture (a plain 2D one) as RGBA8, rows top first, with the file's `Info`. The values are as stored: an sRGB
+  texture's stay sRGB, nothing is converted. It reads ASTC (2D, the LDR profile only: an HDR or reserved block is the
+  error colour, magenta), BC1, BC3, BC7 and RGBA8. Its errors are `DecodeError`, each with a code: `decode.not_plain`
+  (not one plain 2D texture), `decode.format` (another format), `decode.side` (a side over the caller's limit) and
+  `decode.past_end` (its data past the file's end). In sRGB, ASTC's endpoints are widened as ARM's astcenc and the
+  renderer's texdecode widen them in their 8-bit decode, alpha included, which the test checks against the renderer's
+  vectors (`texdecode_astc_vectors.vec`). That test checks the sRGB rule only. On the same vectors, this decoder
+  decodes some blocks astcenc calls errors (void extents it refuses, HDR endpoint modes), and about 1% of the other
+  blocks come out different. Telling which of the two follows the specification there is still to do.
+  The renderer has its own decoder (`gpu/vk/texture_decode.cpp`, `mkwvk_texture_decode`), but this one is separate on
+  purpose: the content stage runs at the game's start, before the window's thread loads the renderer, so it cannot
+  call it. Don't merge the two.
 - **BWAV** (`bwav.rs`): DSP-ADPCM, one or two channels, with a loop; the layout is the one `host/audio_source.h` reads.
 
 These were read from the game's own files on a PC with the game; each writer remakes the game's files byte for byte, or
