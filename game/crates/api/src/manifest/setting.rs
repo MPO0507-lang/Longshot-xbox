@@ -1170,7 +1170,7 @@ fn native_of(f: &Fields, system: bool, spec: &SettingSpec) -> Result<NativeUse, 
         }
     }
     if let Some(l) = f.get("legacyChoice") {
-        let SettingType::Slider { min, max, .. } = &spec.kind else {
+        let SettingType::Slider { .. } = &spec.kind else {
             return Err("\"legacyChoice\" is for a slider".into());
         };
         let why = "\"legacyChoice\" is { id, options }: the choice's id before, and each of its options as { label, value }";
@@ -1180,8 +1180,8 @@ fn native_of(f: &Fields, system: bool, spec: &SettingSpec) -> Result<NativeUse, 
         for o in t.get("options").and_then(J::as_array).filter(|l| (1..=OPTIONS_MAX).contains(&l.len())).ok_or(why)? {
             let o = o.as_object().filter(|o| o.keys().all(|k| k == "label" || k == "value")).ok_or(why)?;
             let label = o.get("label").and_then(J::as_str).filter(|l| text_ok(l, LABEL_MAX)).ok_or(why)?;
-            #[allow(clippy::cast_precision_loss, reason = "a value of the slider, far within f64's")]
-            let value = o.get("value").and_then(J::as_i64).filter(|v| (*v as f64) >= *min && (*v as f64) <= *max);
+            // (the number that option meant: a value of the slider or one of its presets, which may lie off its range)
+            let value = o.get("value").and_then(J::as_i64);
             options.push((label.to_owned(), value.ok_or(why)?));
         }
         n.legacy_choice = Some((old.to_owned(), options));
