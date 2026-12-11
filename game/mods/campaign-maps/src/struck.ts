@@ -32,18 +32,30 @@ export const GONE_AFTER = 0.5;
 const EVERY = 0.25;
 
 /** A placement that sets a flag when struck: its map's game name, where it stands in the game, its own file. */
-export type Strikable = { readonly map: string; readonly at: readonly [number, number, number]; readonly actor: string; readonly flag: string };
+export type Strikable = {
+  readonly map: string;
+  readonly at: readonly [number, number, number];
+  readonly actor: string;
+  readonly flag: string;
+};
 
 /** The maps' placements with `struck`, where they are in the game. */
 export function strikables(maps: readonly CampaignMap[]): Strikable[] {
   return maps.flatMap((m) =>
-    m.layout.actors.filter((a) => a.struck).map((a) => ({ map: gameName(m.data.id), at: placed(m.data.id, a.position), actor: a.actor, flag: a.struck! })),
+    m.layout.actors
+      .filter((a) => a.struck)
+      .map((a) => ({ map: gameName(m.data.id), at: placed(m.data.id, a.position), actor: a.actor, flag: a.struck! })),
   );
 }
 
 /** The placement an actor appearing at `p` in map `map` (a game name) was dropped by: within STRUCK_WITHIN of it along
  *  the ground, and not one of its own kind (the placement itself, made again). */
-export function struckBy(list: readonly Strikable[], map: string, file: string, p: { x: number; z: number }): Strikable | null {
+export function struckBy(
+  list: readonly Strikable[],
+  map: string,
+  file: string,
+  p: { x: number; z: number },
+): Strikable | null {
   for (const s of list) {
     if (s.map !== map || file === s.actor) continue;
     if (Math.hypot(p.x - s.at[0], p.z - s.at[2]) <= STRUCK_WITHIN) return s;
@@ -54,14 +66,19 @@ export function struckBy(list: readonly Strikable[], map: string, file: string, 
 /** The maps' placements with `gone`, where they are in the game (as strikables, `flag` the `gone` one). */
 export function goners(maps: readonly CampaignMap[]): Strikable[] {
   return maps.flatMap((m) =>
-    m.layout.actors.filter((a) => a.gone).map((a) => ({ map: gameName(m.data.id), at: placed(m.data.id, a.position), actor: a.actor, flag: a.gone! })),
+    m.layout.actors
+      .filter((a) => a.gone)
+      .map((a) => ({ map: gameName(m.data.id), at: placed(m.data.id, a.position), actor: a.actor, flag: a.gone! })),
   );
 }
 
 /** The actor of a placement's kind at its place now (its key), in the map shown. */
 function standing(g: Strikable): string | null {
   const at = { x: g.at[0], y: g.at[1], z: g.at[2] };
-  return actors.list({ near: { position: at, within: GONE_AT }, limit: 32 }).find((a) => String(a.file) === g.actor)?.key ?? null;
+  return (
+    actors.list({ near: { position: at, within: GONE_AT }, limit: 32 }).find((a) => String(a.file) === g.actor)?.key ??
+    null
+  );
 }
 
 /** Whether an actor appearing is a drop: not Link's own ammunition, which the game makes at his hand as he readies a
@@ -84,7 +101,10 @@ export function startStruck(maps: readonly CampaignMap[], own: ReadonlySet<strin
       // (a flag the game does not have: no map names it then)
     }
   };
-  for (const s of list) log.info(`maps: ${s.actor} watched in ${s.map} at ${s.at.map((v) => v.toFixed(2)).join(",")}: ${s.flag} set once it is struck`);
+  for (const s of list)
+    log.info(
+      `maps: ${s.actor} watched in ${s.map} at ${s.at.map((v) => v.toFixed(2)).join(",")}: ${s.flag} set once it is struck`,
+    );
   // (seconds since the map loaded, or changed: its own placements appear as it loads, and are no drop)
   let since = STRUCK_SETTLE;
   let shown: string | null = state().map;
@@ -107,7 +127,8 @@ export function startStruck(maps: readonly CampaignMap[], own: ReadonlySet<strin
       if (!info?.position || !map) return;
       const s = struckBy(list, map, e.file, info.position);
       if (!s || getFlag(`:${s.flag}`) !== 0) return;
-      if (!setFlag(`:${s.flag}`, 1) && !nothingKept()) log.warn(`maps: ${s.actor} struck with no playthrough to keep ${s.flag} in`);
+      if (!setFlag(`:${s.flag}`, 1) && !nothingKept())
+        log.warn(`maps: ${s.actor} struck with no playthrough to keep ${s.flag} in`);
       write(s.flag, 1);
       log.info(`maps: ${s.actor} struck (it dropped ${e.file}): ${s.flag} set`);
     });
@@ -116,12 +137,16 @@ export function startStruck(maps: readonly CampaignMap[], own: ReadonlySet<strin
   // (the actors standing at the placements, by key: refreshed each pass, so a removal says which placement it was)
   const pending: { g: Strikable; t: number }[] = [];
   const at = new Map<string, Strikable>();
-  for (const g of gone) log.info(`maps: ${g.actor} watched in ${g.map} at ${g.at.map((v) => v.toFixed(2)).join(",")}: ${g.flag} set once it is gone`);
+  for (const g of gone)
+    log.info(
+      `maps: ${g.actor} watched in ${g.map} at ${g.at.map((v) => v.toFixed(2)).join(",")}: ${g.flag} set once it is gone`,
+    );
   if (gone.length) {
     actors.removed.on((e) => {
       const g = at.get(e.key);
       at.delete(e.key);
-      if (g && getFlag(`:${g.flag}`) === 0 && !state().loading && !pending.some((x) => x.g === g)) pending.push({ g, t: GONE_AFTER });
+      if (g && getFlag(`:${g.flag}`) === 0 && !state().loading && !pending.some((x) => x.g === g))
+        pending.push({ g, t: GONE_AFTER });
     });
   }
   const keep = (): void => {
@@ -140,9 +165,11 @@ export function startStruck(maps: readonly CampaignMap[], own: ReadonlySet<strin
       pending.splice(i, 1);
       const s = state();
       const link = player.state()?.position;
-      if (s.map !== x.g.map || s.loading || !link || Math.hypot(link.x - x.g.at[0], link.z - x.g.at[2]) > GONE_NEAR) continue;
+      if (s.map !== x.g.map || s.loading || !link || Math.hypot(link.x - x.g.at[0], link.z - x.g.at[2]) > GONE_NEAR)
+        continue;
       if (standing(x.g)) continue;
-      if (!setFlag(`:${x.g.flag}`, 1) && !nothingKept()) log.warn(`maps: ${x.g.actor} gone with no playthrough to keep ${x.g.flag} in`);
+      if (!setFlag(`:${x.g.flag}`, 1) && !nothingKept())
+        log.warn(`maps: ${x.g.actor} gone with no playthrough to keep ${x.g.flag} in`);
       write(x.g.flag, 1);
       log.info(`maps: ${x.g.actor} gone: ${x.g.flag} set`);
     }

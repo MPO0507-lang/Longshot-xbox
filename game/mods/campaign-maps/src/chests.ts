@@ -43,7 +43,8 @@ export function startChests(maps: readonly CampaignMap[]): void {
   const seen = new Set<Here>();
   const takeAway = (c: Here): void => {
     const a = find(c);
-    if (a && actors.despawn(a.actor, { fade: false })) log.info(`maps: chest ${c.flag} in ${c.map} opened before: the game's taken away (its opened copy there)`);
+    if (a && actors.despawn(a.actor, { fade: false }))
+      log.info(`maps: chest ${c.flag} in ${c.map} opened before: the game's taken away (its opened copy there)`);
   };
   const hereNow = (map: string | null | undefined): Here[] => chests.filter((c) => c.game === map);
 
@@ -67,7 +68,8 @@ export function startChests(maps: readonly CampaignMap[]): void {
     const p = actors.list({ type: "Player", limit: 1 })[0]?.position;
     if (!p) return;
     for (const c of hereNow(me)) {
-      if (!isOpened(c) && Math.hypot(p.x - c.at.x, p.z - c.at.z) < 3) log.info(`maps: ${e.item} reached Link at chest ${c.flag} (${c.map})`);
+      if (!isOpened(c) && Math.hypot(p.x - c.at.x, p.z - c.at.z) < 3)
+        log.info(`maps: ${e.item} reached Link at chest ${c.flag} (${c.map})`);
     }
   });
 
@@ -96,5 +98,8 @@ export function startChests(maps: readonly CampaignMap[]): void {
       }
     }
   });
-  for (const c of chests) log.info(`maps: chest kept opened by the campaign's flags: ${c.actor}=${c.flag} at ${c.at.x.toFixed(2)},${c.at.y.toFixed(2)},${c.at.z.toFixed(2)} in ${c.game}${c.own ? " (there by its own flag)" : ""}`);
+  for (const c of chests)
+    log.info(
+      `maps: chest kept opened by the campaign's flags: ${c.actor}=${c.flag} at ${c.at.x.toFixed(2)},${c.at.y.toFixed(2)},${c.at.z.toFixed(2)} in ${c.game}${c.own ? " (there by its own flag)" : ""}`,
+    );
 }

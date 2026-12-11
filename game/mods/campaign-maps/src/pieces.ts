@@ -17,14 +17,19 @@ export const STEP = 0.4;
 export const HEIGHT = 1.6;
 
 /** Whether a piece of this presence is there now, by the campaign's flags (`flag`: the game's flag by its name). */
-export const present = (p: Presence, flag: (name: string) => number): boolean => (flag(presenceFlag(p)) !== 0) !== (p.not === true);
+export const present = (p: Presence, flag: (name: string) => number): boolean =>
+  (flag(presenceFlag(p)) !== 0) !== (p.not === true);
 
 /**
  * Where Link at `p` (in the game) is put to be out of the solid piece `b` (of the scene, at its place: lifted by LIFT,
  * turned about the up axis by its turn): null when he is not in it (beside it, over it, under it); else the nearest
  * point outside its sides, `radius` from them, along the ground, his height as it is.
  */
-export function keptOut(b: Box, p: { readonly x: number; readonly y: number; readonly z: number }, radius = LINK_RADIUS): { x: number; y: number; z: number } | null {
+export function keptOut(
+  b: Box,
+  p: { readonly x: number; readonly y: number; readonly z: number },
+  radius = LINK_RADIUS,
+): { x: number; y: number; z: number } | null {
   const feet = p.y - LIFT - b.position[1];
   const half = b.size[1] / 2;
   if (feet > half - STEP || feet + HEIGHT < -half) return null;

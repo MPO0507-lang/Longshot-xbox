@@ -31,7 +31,11 @@ const OWN_DONORS: Readonly<Record<string, string>> = {
  *  and turns it). */
 export function lookActors(m: CampaignMap): { actor: string; position: Vec3 }[] {
   // (an id: letters and digits, at most 24: Look, the map's id in words, the piece's number)
-  const word = m.data.id.split(/[^A-Za-z0-9]+/).map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join("").slice(0, 15);
+  const word = m.data.id
+    .split(/[^A-Za-z0-9]+/)
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+    .join("")
+    .slice(0, 15);
   return lookPieces(m).map((p, k) => {
     // (the set it wears where the game draws it: its material's look set, else its own)
     const set = (p.look ?? p.texture).replace(/_Alb$/, "");
@@ -43,7 +47,11 @@ export function lookActors(m: CampaignMap): { actor: string; position: Vec3 }[] 
           id,
           gltf: p.file,
           from: SHAPE,
-          gameTextures: { [`${SHAPE_SET}_Alb`]: `${set}_Alb`, [`${SHAPE_SET}_Nrm`]: `${set}_Nrm`, [`${SHAPE_SET}_Rgh`]: `${set}_Rgh` },
+          gameTextures: {
+            [`${SHAPE_SET}_Alb`]: `${set}_Alb`,
+            [`${SHAPE_SET}_Nrm`]: `${set}_Nrm`,
+            [`${SHAPE_SET}_Rgh`]: `${set}_Rgh`,
+          },
         });
     return { actor: actor({ id, from: DONOR, model: look }), position: p.position };
   });
@@ -56,7 +64,9 @@ const LAMP_INTENSITY = 0.1;
 /** A map's lamps as the game's own point lights, where each stands in the map's own space (the caller places it): a
  *  lamp shown by a flag is left out (the game's placement has no switch: it would burn before its flag); one with
  *  hours burns at every hour (the game's own lamps too: at noon the sun drowns it). */
-export const lampLights = (lamps: readonly Lamp[]): { position: Vec3; color: string; intensity: number; radius: number; flicker: boolean }[] =>
+export const lampLights = (
+  lamps: readonly Lamp[],
+): { position: Vec3; color: string; intensity: number; radius: number; flicker: boolean }[] =>
   lamps
     .filter((l) => !l.presence)
     .map((l) => ({

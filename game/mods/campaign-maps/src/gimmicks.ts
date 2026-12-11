@@ -27,7 +27,15 @@ import * as log from "longshot/log";
 
 import { nothingKept } from "./kept.ts";
 import { getFlag, setFlag } from "../vendor/@longshot/campaign-lib@0.1.0/dist/flags/client.js";
-import { type FallRule, type Gimmicks, type LightRule, type OnPart, aimedAt, onGroups, onParts } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/gimmicks.js";
+import {
+  type FallRule,
+  type Gimmicks,
+  type LightRule,
+  type OnPart,
+  aimedAt,
+  onGroups,
+  onParts,
+} from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/gimmicks.js";
 import { placed, turnOf, turned } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/places.js";
 import type { CampaignMap } from "@longshot/campaign-lib/maps/read";
 import { gameName } from "./runtime.ts";
@@ -43,7 +51,14 @@ const TRIES = 3;
 /** A torch the campaign lights: where it stands in the game, its map, how high its flame is (the rule's lift, by its
  *  size), how, and the flag that says it burns (a part's
  *  own, or a `lit` placement's) with, for a part, the game flag its tree sets once it burns. */
-export type Torch = { readonly map: string; readonly at: readonly [number, number, number]; readonly lift: number; readonly rule: LightRule; readonly flag: string; readonly told?: string };
+export type Torch = {
+  readonly map: string;
+  readonly at: readonly [number, number, number];
+  readonly lift: number;
+  readonly rule: LightRule;
+  readonly flag: string;
+  readonly told?: string;
+};
 
 /** The torches the campaign lights again: the `on` parts whose actor has a `lights` rule, and every `lit` placement
  *  (one whose actor has no rule throws, naming it). */
@@ -54,14 +69,31 @@ export function torches(maps: readonly CampaignMap[], g: Gimmicks, parts: readon
     const m = maps.find((x) => x.data.id === p.map)!;
     const a = m.layout.actors[p.index]!;
     const r = rule(a.actor);
-    if (r) out.push({ map: gameName(m.data.id), at: placed(m.data.id, a.position), lift: r.lift * (a.scale?.[1] ?? 1), rule: r, flag: p.part, told: p.part });
+    if (r)
+      out.push({
+        map: gameName(m.data.id),
+        at: placed(m.data.id, a.position),
+        lift: r.lift * (a.scale?.[1] ?? 1),
+        rule: r,
+        flag: p.part,
+        told: p.part,
+      });
   }
   for (const m of maps) {
     for (const a of m.layout.actors) {
       if (!a.lit) continue;
       const r = rule(a.actor);
-      if (!r) throw new Error(`maps/${m.data.id}: ${a.actor} is placed with lit = "${a.lit}", and maps/gimmicks.json has no "lights" rule for it`);
-      out.push({ map: gameName(m.data.id), at: placed(m.data.id, a.position), lift: r.lift * (a.scale?.[1] ?? 1), rule: r, flag: a.lit });
+      if (!r)
+        throw new Error(
+          `maps/${m.data.id}: ${a.actor} is placed with lit = "${a.lit}", and maps/gimmicks.json has no "lights" rule for it`,
+        );
+      out.push({
+        map: gameName(m.data.id),
+        at: placed(m.data.id, a.position),
+        lift: r.lift * (a.scale?.[1] ?? 1),
+        rule: r,
+        flag: a.lit,
+      });
     }
   }
   return out;
@@ -70,7 +102,12 @@ export function torches(maps: readonly CampaignMap[], g: Gimmicks, parts: readon
 /** A placement with `shot`, where it is in the game; `up` its own up axis, as long as it is tall (turned and sized with
  *  it: a web laid flat under a roof has its middle along it, not over its feet; one half the size, half as far),
  *  straight up when left out. */
-export type Target = { readonly map: string; readonly at: readonly [number, number, number]; readonly flag: string; readonly up?: readonly [number, number, number] };
+export type Target = {
+  readonly map: string;
+  readonly at: readonly [number, number, number];
+  readonly flag: string;
+  readonly up?: readonly [number, number, number];
+};
 
 /** The up axis of a placement turned by `rotate` (a layout's: radians about the game's X, then Y, then Z, as map.ts
  *  reads the empty's `rotate` in degrees). */
@@ -87,15 +124,35 @@ export function upOf(rotate: readonly [number, number, number] | undefined): [nu
 
 export function targets(maps: readonly CampaignMap[]): Target[] {
   return maps.flatMap((m) =>
-    m.layout.actors.filter((a) => a.shot).map((a) => ({
-      map: gameName(m.data.id), at: placed(m.data.id, a.position), flag: a.shot!, ...(a.rotate || a.scale ? { up: turned(upOf(a.rotate).map((v) => v * (a.scale?.[1] ?? 1)) as [number, number, number], turnOf(m.data.id)) } : {}),
-    })),
+    m.layout.actors
+      .filter((a) => a.shot)
+      .map((a) => ({
+        map: gameName(m.data.id),
+        at: placed(m.data.id, a.position),
+        flag: a.shot!,
+        ...(a.rotate || a.scale
+          ? {
+              up: turned(
+                upOf(a.rotate).map((v) => v * (a.scale?.[1] ?? 1)) as [number, number, number],
+                turnOf(m.data.id),
+              ),
+            }
+          : {}),
+      })),
   );
 }
 
 /** The flag a shot along `eye` → `look` in map `map` sets: the nearest target aimed at whose flag is not set yet. */
-export function shotTarget(list: readonly Target[], map: string, eye: { x: number; y: number; z: number }, look: { x: number; y: number; z: number },
-  near: number, far: number, isSet: (flag: string) => boolean, lift = 0.5): Target | null {
+export function shotTarget(
+  list: readonly Target[],
+  map: string,
+  eye: { x: number; y: number; z: number },
+  look: { x: number; y: number; z: number },
+  near: number,
+  far: number,
+  isSet: (flag: string) => boolean,
+  lift = 0.5,
+): Target | null {
   let best: Target | null = null;
   let bestD = Infinity;
   for (const t of list) {
@@ -121,14 +178,28 @@ const FALLER_NEAR = 1.0;
 const xyz = (p: readonly number[]): string => p.map((v) => v.toFixed(2)).join(",");
 
 /** A placement with `falls`, where it is in the game: held at `roof` (its `hangs` mark), resting at `floor` (its place). */
-export type Faller = { readonly map: string; readonly actor: string; readonly roof: readonly [number, number, number];
-  readonly floor: readonly [number, number, number]; readonly flag: string; readonly landed: string };
+export type Faller = {
+  readonly map: string;
+  readonly actor: string;
+  readonly roof: readonly [number, number, number];
+  readonly floor: readonly [number, number, number];
+  readonly flag: string;
+  readonly landed: string;
+};
 
 export function fallers(maps: readonly CampaignMap[]): Faller[] {
-  return maps.flatMap((m) => m.layout.actors.filter((a) => a.falls).map((a) => ({
-    map: gameName(m.data.id), actor: a.actor, roof: placed(m.data.id, m.layout.actors[a.falls!.from].position),
-    floor: placed(m.data.id, a.position), flag: a.falls!.flag, landed: a.falls!.landed,
-  })));
+  return maps.flatMap((m) =>
+    m.layout.actors
+      .filter((a) => a.falls)
+      .map((a) => ({
+        map: gameName(m.data.id),
+        actor: a.actor,
+        roof: placed(m.data.id, m.layout.actors[a.falls!.from].position),
+        floor: placed(m.data.id, a.position),
+        flag: a.falls!.flag,
+        landed: a.falls!.landed,
+      })),
+  );
 }
 
 /** Where a fall is `t` seconds after it was let go: straight down under GRAVITY (along the line from its roof to its
@@ -138,7 +209,10 @@ export function fallAt(f: Pick<Faller, "roof" | "floor">, t: number): { at: [num
   const fallen = (GRAVITY * t * t) / 2;
   if (drop <= 0 || fallen >= drop) return { at: [...f.floor] as [number, number, number], down: true };
   const k = fallen / drop;
-  return { at: [f.roof[0] + (f.floor[0] - f.roof[0]) * k, f.roof[1] - fallen, f.roof[2] + (f.floor[2] - f.roof[2]) * k], down: false };
+  return {
+    at: [f.roof[0] + (f.floor[0] - f.roof[0]) * k, f.roof[1] - fallen, f.roof[2] + (f.floor[2] - f.roof[2]) * k],
+    down: false,
+  };
 }
 
 /** Whether every part of an `on` flag is on, each read by `get` (its own flag). */
@@ -176,11 +250,20 @@ export function startGimmicks(maps: readonly CampaignMap[], g: Gimmicks): void {
   };
   for (const [flag, ps] of groups) {
     const where = [...new Set(ps.map((p) => gameName(p.map)))].join(",");
-    log.info(`maps: ${flag} set once ${ps.length === 1 ? "its placement is" : `its ${ps.length} placements are`} on, in ${where}`);
+    log.info(
+      `maps: ${flag} set once ${ps.length === 1 ? "its placement is" : `its ${ps.length} placements are`} on, in ${where}`,
+    );
   }
-  for (const t of list) log.info(`maps: ${t.flag} set by a shot at ${t.at.map((v) => v.toFixed(2)).join(",")} in ${t.map}`);
-  if (lamps.length) log.info(`maps: ${lamps.length} torch(es) lit by the campaign (${[...new Set(lamps.map((t) => t.flag))].join(", ")})`);
-  for (const f of falls) log.info(`maps: ${f.actor} in ${f.map} falls once ${f.flag} is set, from ${xyz(f.roof)} to ${xyz(f.floor)}; ${f.landed} once down`);
+  for (const t of list)
+    log.info(`maps: ${t.flag} set by a shot at ${t.at.map((v) => v.toFixed(2)).join(",")} in ${t.map}`);
+  if (lamps.length)
+    log.info(
+      `maps: ${lamps.length} torch(es) lit by the campaign (${[...new Set(lamps.map((t) => t.flag))].join(", ")})`,
+    );
+  for (const f of falls)
+    log.info(
+      `maps: ${f.actor} in ${f.map} falls once ${f.flag} is set, from ${xyz(f.roof)} to ${xyz(f.floor)}; ${f.landed} once down`,
+    );
 
   // (each fall of the map Link is in: its placement bound to a carrier, and once let go the seconds since)
   const fallRule: FallRule | undefined = g.falls;
@@ -189,7 +272,9 @@ export function startGimmicks(maps: readonly CampaignMap[], g: Gimmicks): void {
   // (the tries to hang each fall up in this visit of its map: its actor may be made after the load; three at most)
   const tries = new Map<Faller, number>();
   const near = (f: Faller): ActorInfo | undefined =>
-    actors.list({ near: { position: { x: f.floor[0], y: f.floor[1], z: f.floor[2] }, within: FALLER_NEAR }, limit: 32 }).find((a) => a.file === f.actor);
+    actors
+      .list({ near: { position: { x: f.floor[0], y: f.floor[1], z: f.floor[2] }, within: FALLER_NEAR }, limit: 32 })
+      .find((a) => a.file === f.actor);
   const carrierOf = (c: Carry): ActorInfo | undefined => (c.carrier ? actors.list({ key: c.carrier })[0] : undefined);
   const drop = (f: Faller, c: Carry, why: string): void => {
     actors.detach(c.actor);
@@ -207,7 +292,10 @@ export function startGimmicks(maps: readonly CampaignMap[], g: Gimmicks): void {
     carrying.set(f, c);
     let key: string | null = null;
     try {
-      key = await actors.spawn({ type: fallRule.carrier, position: { x: f.roof[0], y: f.roof[1] + fallRule.above, z: f.roof[2] } });
+      key = await actors.spawn({
+        type: fallRule.carrier,
+        position: { x: f.roof[0], y: f.roof[1] + fallRule.above, z: f.roof[2] },
+      });
     } catch (e) {
       // (refused: too many of the mod's actors at once, a type the game has not; said below, it stays on its floor)
       log.warn(`maps: ${fallRule.carrier} for ${f.actor} not made: ${String(e)}`);
@@ -224,7 +312,13 @@ export function startGimmicks(maps: readonly CampaignMap[], g: Gimmicks): void {
     }
     c.carrier = carrier.key;
     actors.setVisible(carrier.actor, false);
-    if (!actors.attach(a.actor, carrier.actor, { bone: fallRule.bone, offset: { x: 0, y: -fallRule.above, z: 0 }, mode: "position" })) {
+    if (
+      !actors.attach(a.actor, carrier.actor, {
+        bone: fallRule.bone,
+        offset: { x: 0, y: -fallRule.above, z: 0 },
+        mode: "position",
+      })
+    ) {
       actors.remove(carrier.key);
       carrying.delete(f);
       log.warn(`maps: ${f.actor} not hung up: not bound to the ${fallRule.carrier}; it stays on its floor`);
@@ -323,7 +417,8 @@ export function startGimmicks(maps: readonly CampaignMap[], g: Gimmicks): void {
     for (const p of parts) if (getFlag(`:${p.part}`) === 0 && read(p.part) === 1) set(p.part, `${p.recipe.actor} on`);
     for (const [flag, ps] of groups) {
       if (getFlag(`:${flag}`) !== 0) continue;
-      if (allOn(ps, (part) => getFlag(`:${part}`))) set(flag, ps.length === 1 ? `${ps[0].recipe.actor} on` : `all ${ps.length} on`);
+      if (allOn(ps, (part) => getFlag(`:${part}`)))
+        set(flag, ps.length === 1 ? `${ps[0].recipe.actor} on` : `all ${ps.length} on`);
     }
     for (const t of lamps) {
       if (t.told || t.map !== map) continue;
@@ -335,8 +430,10 @@ export function startGimmicks(maps: readonly CampaignMap[], g: Gimmicks): void {
       l.wait -= dt;
       if (l.wait > 0) continue;
       if ((t.told && read(t.told) === 1) || l.tries >= TRIES) {
-        if (t.told && read(t.told) === 1) log.info(`maps: ${t.flag}'s torch lit again (${l.tries === 1 ? "one fire" : `${l.tries} fires`})`);
-        if (l.tries >= TRIES && t.told && read(t.told) !== 1) log.info(`maps: ${t.flag}'s torch told nothing after ${TRIES} fires (burning still, or not there)`);
+        if (t.told && read(t.told) === 1)
+          log.info(`maps: ${t.flag}'s torch lit again (${l.tries === 1 ? "one fire" : `${l.tries} fires`})`);
+        if (l.tries >= TRIES && t.told && read(t.told) !== 1)
+          log.info(`maps: ${t.flag}'s torch told nothing after ${TRIES} fires (burning still, or not there)`);
         lighting.delete(t);
         continue;
       }
@@ -376,7 +473,16 @@ export function startGimmicks(maps: readonly CampaignMap[], g: Gimmicks): void {
       const loosed = cam !== null;
       const map = state().map;
       if (!loosed || !cam || !map) return;
-      const t = shotTarget(list, map, cam.position, cam.target, rule.near, rule.far, (f) => getFlag(`:${f}`) !== 0, rule.lift);
+      const t = shotTarget(
+        list,
+        map,
+        cam.position,
+        cam.target,
+        rule.near,
+        rule.far,
+        (f) => getFlag(`:${f}`) !== 0,
+        rule.lift,
+      );
       if (t) set(t.flag, "a shot at it");
     });
     mapLoading.on(() => {

@@ -21,12 +21,35 @@ import { holdMap, mapLoaded, mapLoading } from "longshot/game";
 import type { MapHold, Model, Subscription, Voice, WorldShape } from "longshot";
 
 import { type CampaignMap, gameId } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/read.js";
-import { type Box, LIFT, type Presence, type Start, type Vec3, pieceFile } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/map.js";
+import {
+  type Box,
+  LIFT,
+  type Presence,
+  type Start,
+  type Vec3,
+  pieceFile,
+} from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/map.js";
 import { keptOut, present } from "./pieces.ts";
 import { type Rooms, startRooms } from "./rooms.ts";
-import { memberAt, movedBox, placeOf, placed, placesOf, setPlaces, setWalkPaths, turnOf, walksOf } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/places.js";
+import {
+  memberAt,
+  movedBox,
+  placeOf,
+  placed,
+  placesOf,
+  setPlaces,
+  setWalkPaths,
+  turnOf,
+  walksOf,
+} from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/places.js";
 import { mapGameName } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/names.js";
-import { type Lamp, type Light, lampsNear, lightAt, litAt } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/light.js";
+import {
+  type Lamp,
+  type Light,
+  lampsNear,
+  lightAt,
+  litAt,
+} from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/light.js";
 
 import { getFlag } from "../vendor/@longshot/campaign-lib@0.1.0/dist/flags/client.js";
 import { LEAF_LEAVES, leafLeaves } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/leaf.js";
@@ -57,14 +80,20 @@ export function inside(b: Box, p: { x: number; y: number; z: number }): boolean 
   const dz = p.z - b.position[2];
   const x = Math.cos(t) * dx + Math.sin(t) * dz;
   const z = -Math.sin(t) * dx + Math.cos(t) * dz;
-  return Math.abs(x) <= b.size[0] / 2 && Math.abs(p.y - LIFT - b.position[1]) <= b.size[1] / 2 && Math.abs(z) <= b.size[2] / 2;
+  return (
+    Math.abs(x) <= b.size[0] / 2 &&
+    Math.abs(p.y - LIFT - b.position[1]) <= b.size[1] / 2 &&
+    Math.abs(z) <= b.size[2] / 2
+  );
 }
 
 /** Where a way from `from` (none: the campaign's beginning) into `to` arrives: the named arrival, else the one named
  *  From<from>, else the first. */
 export function arrivalIn(to: CampaignMap, from: string | null, named?: string): Start {
   const s = to.layout.starts;
-  return s.find((x) => x.name === named) ?? (from ? s.find((x) => x.name === `From${gameId(from)}`) : undefined) ?? s[0];
+  return (
+    s.find((x) => x.name === named) ?? (from ? s.find((x) => x.name === `From${gameId(from)}`) : undefined) ?? s[0]
+  );
 }
 
 /** Metres from the arrival within which Link stands at it, the game having taken the start the travel named. */
@@ -115,7 +144,14 @@ export type Maps = {
 };
 
 export function startMaps(maps: readonly CampaignMap[], first?: string): Maps {
-  if (!maps.length) return { goTo: () => Promise.resolve(false), here: () => undefined, visit: () => Promise.resolve(false), rooms: null, music: () => false };
+  if (!maps.length)
+    return {
+      goTo: () => Promise.resolve(false),
+      here: () => undefined,
+      visit: () => Promise.resolve(false),
+      rooms: null,
+      music: () => false,
+    };
   setPlaces(placesOf(maps, first));
   setWalkPaths(walksOf(maps));
   const rooms = startRooms(maps);
@@ -150,7 +186,10 @@ export function startMaps(maps: readonly CampaignMap[], first?: string): Maps {
   let keptBy: string | null = null;
   const load = (file: string) => {
     if (!models.has(file)) {
-      models.set(file, gfx.model(file).catch((err: unknown) => (log.warn(`maps: ${file}: ${String(err)}`), null)));
+      models.set(
+        file,
+        gfx.model(file).catch((err: unknown) => (log.warn(`maps: ${file}: ${String(err)}`), null)),
+      );
     }
     return models.get(file)!;
   };
@@ -158,7 +197,10 @@ export function startMaps(maps: readonly CampaignMap[], first?: string): Maps {
   // loaded later finds its models read, and its look is drawn from the load's last frame, never popping in after)
   void (async () => {
     for (const m of maps) {
-      const want = [lookOf(m), ...new Set(m.layout.pieces.filter((p) => p.drawn).map((p) => pieceFile(m.data.scene, p.presence)))];
+      const want = [
+        lookOf(m),
+        ...new Set(m.layout.pieces.filter((p) => p.drawn).map((p) => pieceFile(m.data.scene, p.presence))),
+      ];
       for (const f of want) if (files.exists(f)) await load(f);
     }
   })();
@@ -174,26 +216,32 @@ export function startMaps(maps: readonly CampaignMap[], first?: string): Maps {
       const [x, y, z] = placed(m.data.id, [0, 0, 0]);
       const file = lookOf(m);
       if (files.exists(file) && !gameDraws(m)) {
-        drawn.push(load(file).then((model) => {
-          if (!model || ticket !== showing) return;
-          shown.push(gfx.world.model(model, { x, y, z }, { maxDistance: LOOK_DISTANCE, yaw: turnOf(m.data.id) }));
-        }));
+        drawn.push(
+          load(file).then((model) => {
+            if (!model || ticket !== showing) return;
+            shown.push(gfx.world.model(model, { x, y, z }, { maxDistance: LOOK_DISTANCE, yaw: turnOf(m.data.id) }));
+          }),
+        );
       }
       // (its pieces: a file a presence, at the same place as its look)
       const keys = new Map<string, Presence>();
       for (const p of m.layout.pieces) if (p.drawn) keys.set(pieceFile(m.data.scene, p.presence), p.presence);
       for (const [pf, presence] of keys) {
         if (!files.exists(pf)) {
-          log.warn(`maps: ${m.data.id}: no ${pf} for its pieces by ${presence.not ? "!" : ""}${presence.flag} (export the map again)`);
+          log.warn(
+            `maps: ${m.data.id}: no ${pf} for its pieces by ${presence.not ? "!" : ""}${presence.flag} (export the map again)`,
+          );
           continue;
         }
-        drawn.push(load(pf).then((model) => {
-          if (!model || ticket !== showing) return;
-          const shape = gfx.world.model(model, { x, y, z }, { maxDistance: LOOK_DISTANCE, yaw: turnOf(m.data.id) });
-          const visible = present(presence, flag);
-          shape.setVisible(visible);
-          pieces.push({ shape, presence, visible });
-        }));
+        drawn.push(
+          load(pf).then((model) => {
+            if (!model || ticket !== showing) return;
+            const shape = gfx.world.model(model, { x, y, z }, { maxDistance: LOOK_DISTANCE, yaw: turnOf(m.data.id) });
+            const visible = present(presence, flag);
+            shape.setVisible(visible);
+            pieces.push({ shape, presence, visible });
+          }),
+        );
       }
     }
     return Promise.all(drawn).then(() => undefined);
@@ -232,7 +280,10 @@ export function startMaps(maps: readonly CampaignMap[], first?: string): Maps {
         if (out) {
           const ok = player.setPosition(out);
           // (said once a time he walks into it)
-          if (keptBy !== p.name) log.info(`maps: Link kept out of ${p.name} in ${m.data.id} (there by ${p.presence.not ? "!" : ""}${p.presence.flag})${ok ? "" : ": not taken"}`);
+          if (keptBy !== p.name)
+            log.info(
+              `maps: Link kept out of ${p.name} in ${m.data.id} (there by ${p.presence.not ? "!" : ""}${p.presence.flag})${ok ? "" : ": not taken"}`,
+            );
           keptBy = p.name;
           return;
         }
@@ -247,7 +298,10 @@ export function startMaps(maps: readonly CampaignMap[], first?: string): Maps {
   let inPlace: string | null = null;
   const hear = (m: CampaignMap | undefined) => {
     const want: (readonly [string, number])[] = [];
-    for (const [file, volume] of [[inPlace ?? m?.data.music, MUSIC_VOLUME], [m?.data.ambient, AMBIENT_VOLUME]] as const) {
+    for (const [file, volume] of [
+      [inPlace ?? m?.data.music, MUSIC_VOLUME],
+      [m?.data.ambient, AMBIENT_VOLUME],
+    ] as const) {
       if (file && files.exists(file)) want.push([file, volume]);
     }
     for (const v of voices) v.to = want.find(([f]) => f === v.file)?.[1] ?? 0;
@@ -256,8 +310,17 @@ export function startMaps(maps: readonly CampaignMap[], first?: string): Maps {
       try {
         if (!sounds.has(file)) sounds.set(file, audio.load(file, { stream: true }));
         const fadeIn = file === inPlace ? CUT_IN : FADE_IN;
-        voices.push({ file, voice: audio.play(sounds.get(file)!, { loop: true, volume: 0 }), at: 0, to: volume, age: 0, fadeIn });
-        log.info(`maps: ${m?.data.id ?? "no campaign map"}: ${file} plays${file === inPlace ? " (in the map's music's place)" : ""}`);
+        voices.push({
+          file,
+          voice: audio.play(sounds.get(file)!, { loop: true, volume: 0 }),
+          at: 0,
+          to: volume,
+          age: 0,
+          fadeIn,
+        });
+        log.info(
+          `maps: ${m?.data.id ?? "no campaign map"}: ${file} plays${file === inPlace ? " (in the map's music's place)" : ""}`,
+        );
       } catch (err) {
         log.warn(`maps: ${file}: ${String(err)}`);
       }
@@ -304,7 +367,9 @@ export function startMaps(maps: readonly CampaignMap[], first?: string): Maps {
       }
     }
     if (!canLamps) return;
-    const all = (group ?? []).flatMap((m) => (m.layout.lamps ?? []).map((lamp) => ({ lamp, at: placed(m.data.id, lamp.position) })));
+    const all = (group ?? []).flatMap((m) =>
+      (m.layout.lamps ?? []).map((lamp) => ({ lamp, at: placed(m.data.id, lamp.position) })),
+    );
     const p = player.state()?.position ?? null;
     const lamps = lampsNear(all, p, lampOn);
     // (moved only when the set lit changes: their places are fixed, so the same set is the same list)
@@ -340,7 +405,8 @@ export function startMaps(maps: readonly CampaignMap[], first?: string): Maps {
     held = null;
     const t = Date.now();
     void show(group).then(() => {
-      if (h && group) log.info(`maps: ${e.map}: look and pieces drawn ${Date.now() - t} ms after the load: its screen let go`);
+      if (h && group)
+        log.info(`maps: ${e.map}: look and pieces drawn ${Date.now() - t} ms after the load: its screen let go`);
       h?.release();
     });
     rooms.setGroup(group);
@@ -409,7 +475,12 @@ export function startMaps(maps: readonly CampaignMap[], first?: string): Maps {
       // put at it)
       const p = placed(place.id, place.at ?? place.start.position);
       const at = player.state()?.position;
-      if (place.at || !at || Math.hypot(at.x - p[0], at.z - p[2]) > ARRIVED_WITHIN || Math.abs(at.y - p[1]) > ARRIVED_WITHIN) {
+      if (
+        place.at ||
+        !at ||
+        Math.hypot(at.x - p[0], at.z - p[2]) > ARRIVED_WITHIN ||
+        Math.abs(at.y - p[1]) > ARRIVED_WITHIN
+      ) {
         const ok = player.setPosition({ x: p[0], y: p[1], z: p[2] });
         place.put?.(ok);
       } else place.put?.(true);
@@ -444,20 +515,25 @@ export function startMaps(maps: readonly CampaignMap[], first?: string): Maps {
     // (an exit's box at its map's place; a seam only to a map of another game map: within one, it is walked over)
     const at = (b: Box) => inside(movedBox(from, b), p);
     const way =
-      here.layout.exits.find((x) => at(x) && (!x.open || getFlag(`:${x.open}`) !== 0)) ?? here.layout.joins.find((x) => at(x) && placeOf(x.to).game !== placeOf(from).game);
+      here.layout.exits.find((x) => at(x) && (!x.open || getFlag(`:${x.open}`) !== 0)) ??
+      here.layout.joins.find((x) => at(x) && placeOf(x.to).game !== placeOf(from).game);
     if (!way) return;
     const target = "start" in way ? (way as { start: string }).start : undefined;
     // (a seam is walked over; an exit is walked into: Link goes on along his way in a moment, then the map changes)
     if (!("start" in way)) return void goTo(way.to, target, from);
     const c = movedBox(from, way).position;
     const d = { x: c[0] - p.x, z: c[2] - p.z };
-    walking = { left: WALK_IN, go: () => void goTo(way.to, target, from), hold: pad.intercept((draft) => {
-      const cam = camera.state();
-      if (!cam) return;
-      const s = stickFor(d, { x: cam.target.x - cam.position.x, z: cam.target.z - cam.position.z });
-      draft.left.x = s.x;
-      draft.left.y = s.y;
-    }) };
+    walking = {
+      left: WALK_IN,
+      go: () => void goTo(way.to, target, from),
+      hold: pad.intercept((draft) => {
+        const cam = camera.state();
+        if (!cam) return;
+        const s = stickFor(d, { x: cam.target.x - cam.position.x, z: cam.target.z - cam.position.z });
+        draft.left.x = s.x;
+        draft.left.y = s.y;
+      }),
+    };
   });
   // (a map of the campaign's already loaded when the maps started (their read takes a few frames, and a new game's
   // map can load in them): its look and its sound, as if it had just loaded)
@@ -473,7 +549,9 @@ export function startMaps(maps: readonly CampaignMap[], first?: string): Maps {
   const visit = async (id: string, at: Vec3): Promise<boolean> => {
     // (in that map's group already: put there at once, as an arrival is, at the next frame in play)
     if (group?.some((m) => m.data.id === id) && !going) {
-      return new Promise<boolean>((put) => (place = { id, start: { name: "", position: at, turn: 0 }, after: 0, at, put }));
+      return new Promise<boolean>(
+        (put) => (place = { id, start: { name: "", position: at, turn: 0 }, after: 0, at, put }),
+      );
     }
     if (!(await goTo(id, undefined, undefined, at))) return false;
     // (the map loaded: Link is put at `at` once it is in play)

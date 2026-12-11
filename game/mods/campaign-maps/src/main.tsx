@@ -55,13 +55,18 @@ const part = (what: string, start: () => void): void => {
     log.warn(`maps: ${what} not started: ${String(e)}`);
   }
 };
-const started = loadMaps(nextFrame, pickups, shops).then(
-  async (maps): Promise<Maps | null> => {
+const started = loadMaps(nextFrame, pickups, shops)
+  .then(async (maps): Promise<Maps | null> => {
     const run = startMaps(maps, begin?.map);
     mapsRun = { maps, run };
     laidNow = laidOf(maps);
     // (the ways drawn for the NPCs, each with its points: what the NPCs submod walks them along)
-    const ways = maps.flatMap((m) => (m.layout.walks ?? []).map((w) => `${m.data.id} ${w.name} (${w.points.length} points${w.closed ? ", round" : ""}: ${w.points.map((p) => `[${p.join(",")}]`).join(" ")})`));
+    const ways = maps.flatMap((m) =>
+      (m.layout.walks ?? []).map(
+        (w) =>
+          `${m.data.id} ${w.name} (${w.points.length} points${w.closed ? ", round" : ""}: ${w.points.map((p) => `[${p.join(",")}]`).join(" ")})`,
+      ),
+    );
     if (ways.length) log.info(`maps: walk paths: ${ways.join("; ")}`);
     await nextFrame();
     let gimmicks: Gimmicks = { on: [] };
@@ -71,7 +76,11 @@ const started = loadMaps(nextFrame, pickups, shops).then(
       log.warn(`maps: the gimmicks not read, none plays: ${String(e)}`);
     }
     // (the actors the maps make themselves, by file: no drop of a struck placement)
-    const own = new Set([GRIP, ...(gimmicks.lights ?? []).map((l) => l.fire), ...(gimmicks.falls ? [gimmicks.falls.carrier] : [])]);
+    const own = new Set([
+      GRIP,
+      ...(gimmicks.lights ?? []).map((l) => l.fire),
+      ...(gimmicks.falls ? [gimmicks.falls.carrier] : []),
+    ]);
     part("the struck and gone flags", () => startStruck(maps, own));
     part("the heavy rocks", () => startHeave(maps));
     part("the gimmicks", () => startGimmicks(maps, gimmicks));
@@ -79,12 +88,12 @@ const started = loadMaps(nextFrame, pickups, shops).then(
     part("the chests", () => startChests(maps));
     part("the clock", startClock);
     return run;
-  },
-).catch((e: unknown) => {
-  // (the maps not read, or not laid out: said, and every export answers as with no map)
-  log.warn(`maps: not read: ${String(e)}`);
-  return null;
-});
+  })
+  .catch((e: unknown) => {
+    // (the maps not read, or not laid out: said, and every export answers as with no map)
+    log.warn(`maps: not read: ${String(e)}`);
+    return null;
+  });
 startedMade(started);
 // (the game maps' placements an edit keeps there only under a flag: apart from the campaign's maps, which a campaign
 // with only edits of game maps may not have)
@@ -133,7 +142,11 @@ function Debug() {
   const [open, setOpen] = useState(false);
   return (
     <Window title="Maps" onOpen={() => setOpen(true)} onClose={() => setOpen(false)}>
-      {open ? <Scroll><MapsPage ready={() => mapsRun} /></Scroll> : null}
+      {open ? (
+        <Scroll>
+          <MapsPage ready={() => mapsRun} />
+        </Scroll>
+      ) : null}
     </Window>
   );
 }

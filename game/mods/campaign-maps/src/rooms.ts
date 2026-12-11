@@ -17,7 +17,14 @@ import { keptOut } from "./pieces.ts";
 import type { Room } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/map.js";
 import { roomFile } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/map.js";
 import type { CampaignMap } from "@longshot/campaign-lib/maps/read";
-import { type Pose, REST, distanceTo, lookAt, poseOf, posedBoxes } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/rooms.js";
+import {
+  type Pose,
+  REST,
+  distanceTo,
+  lookAt,
+  poseOf,
+  posedBoxes,
+} from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/rooms.js";
 
 import { flagsReady, getFlag } from "../vendor/@longshot/campaign-lib@0.1.0/dist/flags/client.js";
 
@@ -32,10 +39,20 @@ export type RoomAsk = {
   readonly shown?: boolean;
   /** Its pose set: the pivot's move from its rest (metres, the scene's axes) and its turn about it (degrees). Stops an
    *  animation playing. */
-  readonly pose?: { readonly move?: readonly [number, number, number]; readonly yaw?: number; readonly pitch?: number; readonly roll?: number };
+  readonly pose?: {
+    readonly move?: readonly [number, number, number];
+    readonly yaw?: number;
+    readonly pitch?: number;
+    readonly roll?: number;
+  };
   /** An animation of its own played from its start (`at`: from there, in seconds; `rate`: its speed, below 0 back;
    *  `loop`), or stopped where it is (null). */
-  readonly play?: { readonly anim: string; readonly at?: number; readonly rate?: number; readonly loop?: boolean } | null;
+  readonly play?: {
+    readonly anim: string;
+    readonly at?: number;
+    readonly rate?: number;
+    readonly loop?: boolean;
+  } | null;
   /** An animation's pose at a time (seconds): scrubbed, not played. */
   readonly scrub?: { readonly anim: string; readonly at: number };
 };
@@ -81,7 +98,17 @@ export function startRooms(maps: readonly CampaignMap[]) {
   const live = new Map<string, Live>();
   for (const m of maps) {
     for (const room of m.layout.rooms ?? []) {
-      live.set(key(m.data.id, room.name), { map: m, room, shown: true, pose: REST, playing: null, model: null, shape: null, drawn: "", seen: new Map() });
+      live.set(key(m.data.id, room.name), {
+        map: m,
+        room,
+        shown: true,
+        pose: REST,
+        playing: null,
+        model: null,
+        shape: null,
+        drawn: "",
+        seen: new Map(),
+      });
     }
   }
   // (the maps of the game map loaded: their rooms may be drawn)
@@ -117,12 +144,18 @@ export function startRooms(maps: readonly CampaignMap[]) {
       r.model = Promise.resolve(null);
       return;
     }
-    const asked = (r.model = gfx.model(file).catch((err: unknown) => (log.warn(`maps: ${file}: ${String(err)}`), null)));
+    const asked = (r.model = gfx
+      .model(file)
+      .catch((err: unknown) => (log.warn(`maps: ${file}: ${String(err)}`), null)));
     void asked.then((model) => {
       // (let go meanwhile, or another load since)
       if (!model || r.model !== asked) return;
       const { at, yaw, pitch, roll } = lookAt(r.map.data.id, r.room, r.pose);
-      r.shape = gfx.world.model(model, { x: at[0], y: at[1], z: at[2] }, { maxDistance: DRAW_DISTANCE, yaw, pitch, roll });
+      r.shape = gfx.world.model(
+        model,
+        { x: at[0], y: at[1], z: at[2] },
+        { maxDistance: DRAW_DISTANCE, yaw, pitch, roll },
+      );
       r.drawn = "";
       draw(r);
       log.info(`maps: ${r.map.data.id}'s room ${r.room.name} drawn`);
@@ -175,7 +208,11 @@ export function startRooms(maps: readonly CampaignMap[]) {
         if (r.playing.loop && anim.length > 0) r.playing.t = ((r.playing.t % anim.length) + anim.length) % anim.length;
         r.pose = poseOf(anim, r.playing.t);
         // (played through: it stays at its end, or its start played back)
-        if (!r.playing.loop && (r.playing.rate > 0 ? r.playing.t >= anim.length : r.playing.rate < 0 && r.playing.t <= 0)) r.playing = null;
+        if (
+          !r.playing.loop &&
+          (r.playing.rate > 0 ? r.playing.t >= anim.length : r.playing.rate < 0 && r.playing.t <= 0)
+        )
+          r.playing = null;
       }
       // (loaded near, let go well past)
       if (p) {
@@ -221,14 +258,22 @@ export function startRooms(maps: readonly CampaignMap[]) {
     if (!r) throw new Error(`maps: ${map} has no room ${room}`);
     const anim = (name: string) => {
       const x = r.room.anims[name];
-      if (!x) throw new Error(`maps: the room ${room} has no animation ${name} (${Object.keys(r.room.anims).join(", ") || "none"})`);
+      if (!x)
+        throw new Error(
+          `maps: the room ${room} has no animation ${name} (${Object.keys(r.room.anims).join(", ") || "none"})`,
+        );
       return x;
     };
     if (a.shown !== undefined) r.shown = a.shown;
     if (a.pose) {
       const n = (v: number | undefined, d: number) => (v !== undefined && Number.isFinite(v) ? v : d);
       const m = a.pose.move ?? r.pose.move;
-      r.pose = { move: [n(m[0], 0), n(m[1], 0), n(m[2], 0)], yaw: n(a.pose.yaw, r.pose.yaw), pitch: n(a.pose.pitch, r.pose.pitch), roll: n(a.pose.roll, r.pose.roll) };
+      r.pose = {
+        move: [n(m[0], 0), n(m[1], 0), n(m[2], 0)],
+        yaw: n(a.pose.yaw, r.pose.yaw),
+        pitch: n(a.pose.pitch, r.pose.pitch),
+        roll: n(a.pose.roll, r.pose.roll),
+      };
       r.playing = null;
     }
     if (a.play === null) r.playing = null;

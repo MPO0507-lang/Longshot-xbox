@@ -13,7 +13,9 @@ export function nothingKept(): boolean {
   if (flagsKept()) return false;
   if (!said) {
     said = true;
-    log.info("maps: no flags mod keeps the maps' flags: a chest opened, a switch pressed, a torch lit, a thing struck or gone is not kept");
+    log.info(
+      "maps: no flags mod keeps the maps' flags: a chest opened, a switch pressed, a torch lit, a thing struck or gone is not kept",
+    );
   }
   return true;
 }

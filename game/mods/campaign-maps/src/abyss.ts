@@ -9,7 +9,9 @@ export const ABYSS = ["Material_Stone", "Floor_Abyss"];
 
 /** A map's pit floor, under all its solids (content.map's): what falls off its edges or into a hole with no floor of
  *  its own lands on it, and falls out the game's way. Left out of the navmesh. None for a map of no solid. */
-export function abyssUnder(solids: readonly { position: readonly number[]; size: readonly number[] }[]): { position: [number, number, number]; size: [number, number, number]; navmesh: false; presets: string[] } | null {
+export function abyssUnder(
+  solids: readonly { position: readonly number[]; size: readonly number[] }[],
+): { position: [number, number, number]; size: [number, number, number]; navmesh: false; presets: string[] } | null {
   if (!solids.length) return null;
   // (each solid's reach about its centre, whatever its turn: half its diagonal)
   const reach = (s: { size: readonly number[] }) => Math.hypot(s.size[0], s.size[2]) / 2;
