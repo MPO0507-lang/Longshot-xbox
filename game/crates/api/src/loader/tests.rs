@@ -5801,6 +5801,68 @@ fn an_installed_copy_of_an_inline_submod_is_left_out_for_the_campaign_s() {
     assert!(l.loads("mooki/story.look"));
 }
 
+/// `campaign_with_inline`, and the player's own copy of `mooki/story.look` installed at its place
+/// (`mods/mooki/story.look/`), at another version than the campaign's.
+fn inline_and_installed(disk: &MemDisk, list: &str) {
+    campaign_with_inline(disk, list);
+    disk.put(
+        "/p/mods/mooki/story.look/mod.toml",
+        "id = \"mooki/story.look\"\nname = \"Look\"\nversion = \"0.2.0\"\napi = \"0.3\"\n",
+    );
+}
+
+#[test]
+fn while_the_campaign_is_played_its_inline_copy_loads_not_the_players() {
+    let disk = Arc::new(MemDisk::new());
+    inline_and_installed(&disk, "{\"mods\":[{\"id\":\"mooki/story\"},{\"id\":\"mooki/story.look\"}]}");
+    let mut l = Loader::new(config(&disk, &[]));
+    l.scan();
+    assert_eq!(l.campaign(), Some("mooki/story"));
+    assert!(l.loads("mooki/story.look"));
+    let look = &l.rows()[l.row("mooki/story.look").unwrap()];
+    assert_eq!(look.path, Path::new("/p/mods/mooki/story/mods/look"), "its files are the campaign's");
+    let v = l.manifest("mooki/story.look").unwrap().version.to_string();
+    assert_eq!(v, "0.1.0", "the campaign's copy is the one that loads, its code too");
+}
+
+#[test]
+fn outside_its_campaign_an_installed_copy_of_an_inline_submod_is_the_players_mod() {
+    let disk = Arc::new(MemDisk::new());
+    inline_and_installed(&disk, "{\"mods\":[{\"id\":\"mooki/story\",\"on\":false},{\"id\":\"mooki/story.look\"}]}");
+    let mut l = Loader::new(config(&disk, &[]));
+    l.scan();
+    assert_eq!(l.campaign(), None);
+    let look = &l.rows()[l.row("mooki/story.look").unwrap()];
+    assert!(l.loads("mooki/story.look"), "the player's own copy loads: {}", look.why);
+    assert_eq!(look.path, Path::new("/p/mods/mooki/story.look"));
+    assert_eq!(l.manifest("mooki/story.look").unwrap().version.to_string(), "0.2.0");
+}
+
+#[test]
+fn two_campaigns_may_each_hold_a_copy_of_one_inline_submod() {
+    let disk = Arc::new(MemDisk::new());
+    for (owner, title) in [("mooki/story", "Story"), ("mooki/other", "Other")] {
+        disk.put(
+            format!("/p/mods/{owner}/mod.toml"),
+            format!(
+                "id = \"{owner}\"\nname = \"{title}\"\nversion = \"1.0.0\"\napi = \"0.3\"\nsaves = \"separate\"\n\
+                 dependencies = [\"shared/look\"]\n[campaign]\ntitle = \"{title}\"\n"
+            ),
+        );
+        disk.put(
+            format!("/p/mods/{owner}/mods/look/mod.toml"),
+            "id = \"shared/look\"\nname = \"Look\"\nversion = \"0.1.0\"\napi = \"0.3\"\n",
+        );
+    }
+    disk.put("/p/profile.json", "{\"mods\":[{\"id\":\"mooki/other\"},{\"id\":\"mooki/story\",\"on\":false}]}");
+    let mut l = Loader::new(config(&disk, &[]));
+    l.scan();
+    let look = &l.rows()[l.row("shared/look").unwrap()];
+    assert_eq!(l.campaign(), Some("mooki/other"), "{}", look.why);
+    assert!(l.loads("shared/look"), "{}", look.why);
+    assert_eq!(look.path, Path::new("/p/mods/mooki/other/mods/look"), "the copy of the campaign played");
+}
+
 /// Packages held in memory: each a list of (name, text), unpacked into the test's disk.
 struct MemPackages {
     disk: Arc<MemDisk>,
