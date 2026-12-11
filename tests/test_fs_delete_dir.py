@@ -117,8 +117,12 @@ static void hos_fatal(Ctx *c, const char *f, ...) { (void)c; (void)f; abort(); }
 static const char *gstr(uint64_t a) { return (const char *)(uintptr_t)a; }
 static int fs_trace(void) { return 0; }
 static const char *rom_rel(const char *guest) { (void)guest; return NULL; }
-static void hos_mods_dir_extras(const char *rel, const char *base_dir, void (*fn)(void *, const char *, int, uint64_t),
-                                void *arg) { (void)rel, (void)base_dir, (void)fn, (void)arg; }
+static const char *romfs_rel(const char *path) { (void)path; return NULL; }   /* (host/nn_fs.c's: only a RomFS path answers) */
+typedef void (*HosRomfsVisit)(void *arg, const char *name, int is_dir, uint64_t size);   /* (host/romfs.h) */
+typedef struct HosRomfsFile HosRomfsFile;   /* (host/romfs.h's opaque type, named by nn_fs.c's Handle) */
+static int hos_romfs_list(const char *rel, HosRomfsVisit fn, void *arg) { (void)rel, (void)fn, (void)arg; return -1; }
+static void game_save_note(int kind, const char *rel) { (void)kind, (void)rel; }   /* (game/game.h) */
+static void hos_mods_dir_extras(const char *rel, int all, HosRomfsVisit fn, void *arg) { (void)rel, (void)all, (void)fn, (void)arg; }
 static int hos_mods_romfs(const char *rel, char *out, size_t cap) { (void)rel; (void)out; (void)cap; return 0; }
 /* (what the walk reaches for when the mount is a staged save, a branch this fixture never takes: the mount is in place) */
 typedef struct SaveNote SaveNote;
