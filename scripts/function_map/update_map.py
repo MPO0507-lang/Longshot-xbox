@@ -721,9 +721,9 @@ def demo_frames(rng, run, th, game, a2i, n=1200):
             "keys": [[k, a2i.get(k, -1)] for k in keys], "fns": fns}
 
 
-def per_frame(run, t0s, seen, ev, members, top=16):
+def per_frame(run, t0s, seen, ev, members):
     """Each presented frame of a run: its end (ms from the first one) and length, the sampling instants in it, and the
-    samples on the CPU in it by thread, layer and function (its top ones). A sample is in the frame whose present
+    samples on the CPU in it by thread, layer and function. A sample is in the frame whose present
     returned next after it: the sampler's "# t0_ns" and presents.csv are the same clock (QPC ns)."""
     from profiling import cpu as pcpu
     rows = pcpu.read_csv(str(Path(run) / "presents.csv")) if (Path(run) / "presents.csv").exists() else []
@@ -757,13 +757,13 @@ def per_frame(run, t0s, seen, ev, members, top=16):
             fns[k][key] += 1
     busy = sum(inst) or 1
     keep = sorted((t for t in thr if sum(thr[t]) >= 0.01 * busy), key=lambda t: -sum(thr[t]))   # (threads busy 1 % or more)
-    keys = sorted({k for c in fns for k, _ in c.most_common(top)})
+    keys = sorted({k for c in fns for k in c})
     ki = {k: j for j, k in enumerate(keys)}
     base = ends[first - 1]
     return {"run": Path(run).name, "end": [round((ends[k] - base) / 1e6, 2) for k in kept],
             "ms": [round((ends[k] - ends[k - 1]) / 1e6, 2) for k in kept], "inst": inst,
             "threads": [[t, len(members[t]) or 1, thr[t]] for t in keep], "lay": dict(lay), "keys": keys,
-            "fns": [[[ki[k], c] for k, c in f.most_common(top)] for f in fns]}
+            "fns": [[[ki[k], c] for k, c in f.most_common()] for f in fns]}
 
 
 def specs(run):
@@ -806,19 +806,22 @@ def limit_of(fps, gpu_ms, threads, gpu_share=None):
     if share is not None and share > 0.8:
         return {"kind": "gpu", "thread": None, "text": gpu + "That is close to all of it: the GPU is the likely limit, and CPU "
                 "savings would mostly free CPU rather than raise the frame rate."}
+    # (on the CPU over the whole window, not over the samples a thread was seen in: one seen twice, running both times,
+    # is not the limit)
+    occ = lambda t: round(t["cpu"] / (t.get("n") or 1), 1)
     one = [t for t in threads if not t["pool"]]
-    top = max(one, key=lambda t: (t["busy"], t["name"]), default=None)
-    if top and top["busy"] >= SATURATED:
-        return {"kind": "thread", "thread": top["name"], "text": gpu + f"{top['name']} is on the CPU {top['busy']} % of the "
+    top = max(one, key=lambda t: (occ(t), t["name"]), default=None)
+    if top and occ(top) >= SATURATED:
+        return {"kind": "thread", "thread": top["name"], "text": gpu + f"{top['name']} is on the CPU {occ(top)} % of the "
                 "time: it has no time left, so its own work sets the frame time. Making it cheaper raises the frame rate."}
-    pool = max((t for t in threads if t["pool"]), key=lambda t: (t["busy"], t["name"]), default=None)
-    if pool and pool["busy"] >= SATURATED:
+    pool = max((t for t in threads if t["pool"]), key=lambda t: (occ(t), t["name"]), default=None)
+    if pool and occ(pool) >= SATURATED:
         return {"kind": "pool", "thread": pool["name"], "text": gpu + f"The {pool['n']} threads of {pool['name']} are on "
-                f"the CPU {pool['busy']} % of the time on average: the pool is full, so its jobs set the frame time."}
+                f"the CPU {occ(pool)} % of the time on average: the pool is full, so its jobs set the frame time."}
     waits = "; ".join(f"{t['name']} runs {t['busy']} % of the time and waits most in {t['waits'][0][0]} ({t['waits'][0][1]} %)"
                       for t in threads if t["serial"] and t["waits"])
     return {"kind": "chain", "thread": top["name"] if top else None, "text": gpu + "No thread is saturated" +
-            (f": the closest is {top['name']}, busy {top['busy']} % ({100 - top['busy']:.0f} % left)" if top else "") +
+            (f": the closest is {top['name']}, on the CPU {occ(top)} % of the time ({100 - occ(top):.0f} % left)" if top else "") +
             ". The frame is most likely paced by hand-offs between threads, each waiting for another" +
             (f" ({waits})" if waits else "") + ". A saving on the threads the frame waits for can raise the frame rate; "
             "sampling can't say which wait ends last in each frame."}

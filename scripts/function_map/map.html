@@ -65,7 +65,7 @@
   #crumbs { grid-row:3; } #wrap { grid-row:4; }
   body.wide #wrap { grid-column:1/3; margin-right:20px; } body.wide #crumbs { grid-column:1/3; } body.wide aside, body.wide #controls { display:none; }
   #rbanner { background:#fff6dc; border:1px solid #e9c46a; border-radius:6px; padding:3px 10px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; min-width:0; }
-  #rbanner button { margin-left:8px; }
+  #rbanner button { margin-right:8px; }
   .specs { margin:0 0 10px; } .specs summary { cursor:pointer; color:var(--ink2); }
   #fchart { position:static; display:block; width:100%; height:190px; cursor:crosshair; border-radius:4px; }
   .fhead { display:flex; flex-wrap:wrap; gap:6px 18px; align-items:baseline; margin-bottom:6px; }
@@ -103,7 +103,7 @@
   .tdet .fnl { margin-left:0; }
   #tourov { position:fixed; inset:0; z-index:10; }
   #tourhole { position:fixed; border-radius:6px; box-shadow:0 0 0 4000px rgba(24,34,44,.55); outline:2px solid #fff; pointer-events:none; }
-  #tourcard { position:fixed; width:min(360px, calc(100vw - 24px)); background:var(--surf); border-radius:8px; padding:14px 16px 12px;
+  #tourcard { position:fixed; width:min(360px, calc(100vw - 24px)); max-height:calc(100vh - 24px); overflow:auto; background:var(--surf); border-radius:8px; padding:14px 16px 12px;
               box-shadow:0 8px 28px rgba(0,0,0,.25); }
   #tourcard h2 { margin:0 0 4px; font-size:16px; font-weight:600; } #tourcard p { margin:0 0 10px; }
   #tourcard .tnav { display:flex; gap:8px; align-items:center; } #tourcard .tnav span { flex:1; color:var(--ink2); font-size:12px; }
@@ -620,12 +620,13 @@ function start(M) {
   }
   function frameAt(F, ev) {
     const r = $("fchart").getBoundingClientRect(), T = F.end[F.end.length - 1] || 1, t = (ev.clientX - r.left - 44) / (r.width - 52) * T;
-    let lo = 0, hi = F.end.length - 1; while (lo < hi) { const m = (lo + hi) >> 1; if (F.end[m] < t) lo = m + 1; else hi = m; } return lo;
+    let lo = 0, hi = F.end.length - 1; while (lo < hi) { const m = (lo + hi) >> 1; if (F.end[m] < t) lo = m + 1; else hi = m; }
+    return t < F.end[lo] - F.ms[lo] - 0.5 ? -1 : lo;   // (-1: in a pause of the sampler, where no frame was kept)
   }
   function moments(F) {   // the slowest moments: slow frames, neighbours merged, slowest first
     const m = fstat(F).med, out = [];
     F.ms.forEach((x, k) => { if (x <= SLOW * m) return; const last = out[out.length - 1];
-      if (last && k - last.to <= 2) { last.to = k; last.worst = Math.max(last.worst, x); } else out.push({from: k, to: k, worst: x}); });
+      if (last && k - last.to <= 2 && F.end[k] - F.ms[k] - F.end[last.to] < 3 * m) { last.to = k; last.worst = Math.max(last.worst, x); } else out.push({from: k, to: k, worst: x}); });
     return out.sort((a, b) => b.worst - a.worst);
   }
   function frameView() {
@@ -647,8 +648,10 @@ function start(M) {
     for (const li of $("mainview").querySelectorAll(".moments li")) li.onclick = () => { fsel = [Math.max(0, +li.dataset.a - 2), +li.dataset.b]; fselShow(); };
     if ($("fslow")) $("fslow").onclick = () => { fsel = "slow"; fselShow(); };
     const c = $("fchart");
-    c.onmousedown = ev => { drag = [frameAt(F, ev), frameAt(F, ev)]; };
+    c.onmousedown = ev => { const k = frameAt(F, ev); drag = k < 0 ? null : [k, k]; };
     c.onmousemove = ev => { const k = frameAt(F, ev);
+      if (k < 0) { tip.innerHTML = "A pause of the sampler: no frames kept here"; tip.style.display = "block";
+        tip.style.left = Math.min(ev.clientX + 14, innerWidth - tip.offsetWidth - 8) + "px"; tip.style.top = ev.clientY + 14 + "px"; return; }
       if (drag) { drag[1] = k; fchart(); }
       tip.innerHTML = `<b>Frame ${k + 1}</b>: ${F.ms[k].toFixed(2)} ms, at ${(F.end[k] / 1000).toFixed(2)} s<br>` +
         (F.inst[k] ? `${F.inst[k]} sampling instant${F.inst[k] > 1 ? "s" : ""} in it` : "no samples in it: shorter than the sampling interval");
@@ -664,7 +667,10 @@ function start(M) {
     const ks = selKs(F);
     if (!ks.length) { $("fsel").innerHTML = `<h3>Nothing selected</h3><p>Pick a slow moment on the right, drag across the chart, or pool all the slow frames to see what ran in them, thread by thread, against a typical frame.</p>`; return; }
     const sel = sumOver(F, ks), st = fstat(F), few = sel.inst < 50;
-    if (!sel.inst) { $("fsel").innerHTML = `<h3>No samples here</h3><p>The sampler saw no instant in ${ks.length === 1 ? "this frame" : "these frames"}: they are shorter than its interval. Select a longer stretch, or pool all the slow frames.</p>`; return; }
+    const markUi = `<p><input id="fnote" type="text" placeholder="What happens here (it goes into the export: no game text)" style="width:70%" maxlength="300"> <button id="fmark">Mark this region</button></p>`;
+    const wireMark = () => { $("fmark").onclick = () => { const a = ks[0], b = ks[ks.length - 1];
+      marks.push({run: F.run, ri: F.ri ?? fr, from: fsel === "slow" ? -1 : a, to: fsel === "slow" ? -1 : b, note: $("fnote").value.trim()}); marksShow(); }; };
+    if (!sel.inst) { $("fsel").innerHTML = `<h3>No samples here</h3><p>The sampler saw no instant in ${ks.length === 1 ? "this frame" : "these frames"}: they are shorter than its interval. Select a longer stretch, or pool all the slow frames.</p>` + markUi; wireMark(); return; }
     const d = (a, b) => { const x = a - b; return Math.abs(x) < 0.05 ? `<td class="muted">0</td>` : `<td class="${x > 0 ? "up" : "down"}">${x > 0 ? "+" : ""}${x.toFixed(2)}</td>`; };
     const what = fsel === "slow" ? `all ${ks.length} slow frames, pooled` : ks.length === 1 ? `frame ${ks[0] + 1}` : `frames ${ks[0] + 1}–${ks[ks.length - 1] + 1}, ${(F.end[ks[0]] / 1000 - F.ms[ks[0]] / 1000).toFixed(2)}–${(F.end[ks[ks.length - 1]] / 1000).toFixed(2)} s`;
     const share = (x, j) => x.inst ? 100 * x.thr[j] / (x.inst * F.threads[j][1]) : 0;   // (running: share of the time, per thread of a pool)
@@ -683,11 +689,9 @@ function start(M) {
       `<table><tr><th>function: CPU ms a frame, most grown first</th><th>here</th><th>whole run</th><th>more here</th></tr>` +
       fns.map(([ki, a, b]) => { const [k, i] = F.keys[ki];
         return `<tr${i >= 0 ? ` class="click" data-i="${i}" title="Open it on the map"` : ""}><td>${esc(k)}${i >= 0 && nameOf(i) ? ` <span class="muted">${esc(nameOf(i).slice(0, 50))}</span>` : ""}${b < 0.005 ? ` <span class="tag">not in a typical frame</span>` : ""}</td><td>${a.toFixed(2)}</td><td>${b.toFixed(2)}</td>${d(a, b)}</tr>`; }).join("") + `</table>` +
-      `<p class="note">CPU time a frame, from the samples on the CPU; waits are left out. Running is the share of the time a thread is on the CPU (a pool's: per thread): a longer frame gives every thread more ms, so a thread whose share grew is the one that held it up. A pool's ms add its threads up. Functions: each frame's 16 busiest.</p>` +
-      `<p><input id="fnote" type="text" placeholder="What happens here (it goes into the export: no game text)" style="width:70%" maxlength="300"> <button id="fmark">Mark this region</button></p>`;
+      `<p class="note">CPU time a frame, from the samples on the CPU; waits are left out. Running is the share of the time a thread is on the CPU (a pool's: per thread): a longer frame gives every thread more ms, so a thread whose share grew is the one that held it up. A pool's ms add its threads up.</p>` + markUi;
     for (const tr of $("fsel").querySelectorAll("tr[data-i]")) tr.onclick = () => locate(+tr.dataset.i);
-    $("fmark").onclick = () => { const a = ks[0], b = ks[ks.length - 1];
-      marks.push({run: F.run, ri: fr, from: fsel === "slow" ? -1 : a, to: fsel === "slow" ? -1 : b, note: $("fnote").value.trim()}); marksShow(); };
+    wireMark();
   }
   function marksShow() {
     const el = $("fmarks"); if (!el) return;
@@ -696,7 +700,7 @@ function start(M) {
       `<p class="note">None yet. Select frames, say what happens there, and mark them: marks go into the exported report.</p>`;
     for (const li of el.querySelectorAll("li")) li.onclick = ev => { const m = marks[+li.dataset.j];
       if (ev.target.dataset.x !== undefined) { marks.splice(+ev.target.dataset.x, 1); marksShow(); return; }
-      const j = S.frames[m.ri] && S.frames[m.ri].run === m.run ? m.ri : S.frames.findIndex(f => f.run === m.run); if (j < 0) return;
+      let j = S.frames.findIndex((f, i) => (f.ri ?? i) === m.ri && f.run === m.run); if (j < 0) j = S.frames.findIndex(f => f.run === m.run); if (j < 0) return;
       if (j !== fr) { fr = j; fsel = m.from < 0 ? "slow" : [m.from, m.to]; frameView(); } else { fsel = m.from < 0 ? "slow" : [m.from, m.to]; fselShow(); } };
   }
 
@@ -720,7 +724,9 @@ function start(M) {
   function importReport(R) {   // a file from someone else: every number made a number, every text escaped where shown
     if (!R || R.format !== "longshot-perf-report" || R.version !== 1 || !R.samples) throw new Error("this is not a Longshot report (version 1)");
     const idx = new Map(M.addr.map((a, i) => [a, i])), miss = new Set(), D = R.samples;
-    const n = v => Number.isFinite(+v) ? +v : 0, str = v => String(v ?? ""), arr = v => Array.isArray(v) ? v : [];
+    const n = v => typeof v === "number" && Number.isFinite(v) ? v : typeof v === "string" && Number.isFinite(+v) ? +v : 0;
+    const str = v => typeof v === "string" ? v : typeof v === "number" || typeof v === "boolean" ? String(v) : "";
+    const arr = v => Array.isArray(v) ? v.filter(x => x != null) : [];   // (a null entry dropped: a run with one has arrays too short, and is left out)
     const I = a => { if (a == null) return -1; const i = idx.get(str(a)); if (i === undefined) { miss.add(str(a)); return -1; } return i; };
     const byIdx = o => { const r = {}; for (const [a, v] of Object.entries(o || {})) { const i = I(a); if (i >= 0) r[i] = n(v); } return r; };
     const lay = o => Object.fromEntries(Object.entries(o || {}).filter(([l]) => LAYER_ORDER.includes(l)).map(([l, v]) => [l, Array.isArray(v) ? v.map(n) : n(v)]));
@@ -733,24 +739,26 @@ function start(M) {
       fn: byIdx(D.fn),
       threads: arr(D.threads).map(t => ({name: str(t.name), pool: !!t.pool, n: n(t.n) || 1, serial: !!t.serial, cpu: n(t.cpu), busy: n(t.busy), lay: lay(t.lay),
         top: arr(t.top).map(([k, c, v, a]) => [str(k), str(c), n(v), I(a)]), waits: arr(t.waits).map(([w, v]) => [str(w), n(v)]), fns: byIdx(t.fns)})),
-      frames: arr(D.frames).map(F => ({run: str(F.run), end: arr(F.end).map(n), ms: arr(F.ms).map(n), inst: arr(F.inst).map(n),
+      frames: arr(D.frames).filter(F => typeof F === "object").map((F, ri) => ({ri, run: str(F.run), end: arr(F.end).map(n), ms: arr(F.ms).map(n), inst: arr(F.inst).map(n),
         threads: arr(F.threads).map(([t, m, c]) => [str(t), n(m) || 1, arr(c).map(n)]), lay: lay(F.lay),
         keys: arr(F.keys).map(([k, a]) => [str(k), I(a)]), fns: arr(F.fns).map(f => arr(f).map(([k, c]) => [n(k), n(c)]))})),
       specs: Object.fromEntries(Object.entries(R.specs || {}).map(([k, v]) => [k, str(v)]))};
     X.frames = X.frames.filter(F => { const k = F.ms.length;   // (a run whose arrays don't all have a value a frame is left out)
       return k && [F.end, F.inst, F.fns, ...F.threads.map(t => t[2]), ...Object.values(F.lay)].every(a => a.length === k) &&
         F.fns.every(f => f.every(([j]) => j >= 0 && j < F.keys.length && Number.isInteger(j))) &&
-        F.end.every((e, j) => e >= 0 && e < 864e5 && (!j || e >= F.end[j - 1])); });
-    const m2 = arr(R.marks).filter(m => m && typeof m === "object").map(m => ({run: str(m.run), ri: n(m.ri), from: n(m.from), to: n(m.to), note: str(m.note)}));
+        F.end.every((e, j) => e >= 0 && e < 864e5 && (!j || e >= F.end[j - 1])) && F.ms.every((x, j) => x > 0 && x <= 6e4 && x <= F.end[j] + 0.01); });
+    const m2 = arr(R.marks).filter(m => m && typeof m === "object").map(m => ({run: str(m.run), ri: Math.trunc(n(m.ri)), from: Math.trunc(n(m.from)), to: Math.trunc(n(m.to)), note: str(m.note)}));
     if (S === OWN) ownMarks = marks;
     S = X; marks = m2;
     fr = 0; fsel = null; samplesReady();
     const sp = X.specs, other = R.map && R.map.base && R.map.base !== M.meta.base;
-    $("rbanner").innerHTML = `Their report: ${esc([sp.cpu, sp.gpu, sp.os].filter(x => x).join(", ") || "no specs")}, made ${esc(str(R.made).slice(0, 10))}.` +
-      (miss.size ? ` <b>${miss.size} of its functions aren't on this map</b>${other ? " (made from another build)" : ""}.` : other ? " Made from another build." : "") +
-      (OWN ? `<button id="ownbtn">Back to this PC's runs</button>` : "");
+    $("rbanner").innerHTML = (OWN ? `<button id="ownbtn">Back to this PC's runs</button> ` : "") +
+      `Their report: ${esc([sp.cpu, sp.gpu, sp.os].filter(x => x).join(", ") || "no specs")}, made ${esc(str(R.made).slice(0, 10))}.` +
+      (miss.size ? ` <b>${miss.size} of its functions aren't on this map</b>${other ? " (made from another build)" : ""}.` : other ? " Made from another build." : "");
+    if (pinned) showSel(pinned, true);
     $("rbanner").hidden = false;
-    if ($("ownbtn")) $("ownbtn").onclick = () => { S = OWN; marks = ownMarks; fr = 0; fsel = null; samplesReady(); $("rbanner").hidden = true; setMode(mode); };
+    if ($("ownbtn")) $("ownbtn").onclick = () => { S = OWN; marks = ownMarks; fr = 0; fsel = null; samplesReady(); $("rbanner").hidden = true;
+      if (pinned) showSel(pinned, true); setMode(mode); };
     setMode(mode === "map" ? "overhead" : mode);
   }
   $("exportbtn").onclick = exportReport;
