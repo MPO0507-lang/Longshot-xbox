@@ -480,12 +480,13 @@ export function readFlagsWith(read: (id: string) => boolean): void {
 export const holdsNow = (a: { readonly while?: { readonly flag: string; readonly not?: true } }): boolean => !a.while || flagSet(a.while.flag) !== Boolean(a.while.not);
 
 /** What its day has it do at this hour: of the actions holding now (their `while`), the last started by then (the
- *  last of the day before the first); all of them when none holds. */
-export function actionAt(npc: Npc, hour: number): Action {
+ *  last of the day before the first); null when none holds (a day wholly under flags, none set as it wants): the NPC
+ *  is nowhere then, until one holds. */
+export function actionAt(npc: Npc, hour: number): Action | null {
   const day = npc.day.filter(holdsNow);
-  const of = day.length ? day : npc.day;
-  let a = of[of.length - 1];
-  for (const x of of) if (x.at <= hour) a = x;
+  if (!day.length) return null;
+  let a = day[day.length - 1];
+  for (const x of day) if (x.at <= hour) a = x;
   return a;
 }
 
