@@ -3,9 +3,9 @@
 // actor placed as the map's.
 import { actor, model } from "longshot/content";
 
-import type { Lamp } from "@longshot/campaign-lib/maps/light";
-import type { Vec3 } from "@longshot/campaign-lib/maps/map";
-import type { CampaignMap } from "@longshot/campaign-lib/maps/read";
+import type { Lamp } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/light.js";
+import type { Vec3 } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/map.js";
+import type { CampaignMap } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/read.js";
 import { lookPieces } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/look.js";
 
 /** The actor each piece is placed as: a static map piece of the game's (Kakariko's flagstone; no body of its own: the

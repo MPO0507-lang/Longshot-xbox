@@ -2,7 +2,7 @@
 // content.map's `rotate`), a map's turn in its group in degrees (places.ts: a joined map turned so its seam lies on its
 // neighbour's). Pure, apart from the content module so the tests and the runtime read it too.
 
-import type { Vec3 } from "@longshot/campaign-lib/maps/map";
+import type { Vec3 } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/map.js";
 import { turnOf } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/places.js";
 
 const RAD = Math.PI / 180;

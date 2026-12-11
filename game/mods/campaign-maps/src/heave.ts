@@ -13,7 +13,7 @@ import * as log from "longshot/log";
 import player from "longshot/player";
 
 import { getFlag } from "../vendor/@longshot/campaign-lib@0.1.0/dist/flags/client.js";
-import type { CampaignMap } from "@longshot/campaign-lib/maps/read";
+import type { CampaignMap } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/read.js";
 import { placed } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/places.js";
 import { gameName } from "./runtime.ts";
 

@@ -31,9 +31,9 @@ game name and which map Link is in (`names.ts`). The campaign's NPCs, battles, s
 dependency (`"? system/campaign-maps >= 0.1.0"`) and asks for the laid maps through `useMapsLaid` (it answers
 null with no maps mod in the game).
 
-**Its code** is in `.src/`, with its comments: edit it there, then run `python3 -I tools/vendor.py` at the campaign's
-root, which writes `src/` (what ships, what the game loads and the tests import) from it without the comments,
-then formatted (`mod format`). Never edit `src/` by hand. A `src/` file named on this page is the same file in `.src/`.
+**Its code** is `src/`, with its comments: edit it there. `vendor/` holds the shared code it imports
+(`@longshot/campaign-lib`), written by `python3 -I game/campaign-lib/vendor.py` at Longshot's root, which also makes
+the `game/mods/node_modules` link an editor resolves it through: never edit `vendor/` by hand.
 
 ## Works alone / with
 
@@ -63,7 +63,7 @@ starts).
 ## For mapmakers
 
 Everything a map needs is in this submod, so another campaign takes it whole. Nothing in its code names a map, a flag
-or an actor of Mapmaking toolbox: the docs' Emberfall, Ember Mine and their flags are that campaign's, as examples. A
+or an actor of Flame of Hope: the docs' Emberfall, Ember Mine and their flags are that campaign's, as examples. A
 campaign brings `data/maps/<id>/` and, only if it uses them, `data/maps/gimmicks.json`, `data/props/`,
 `data/mapedits/`, the pickups' and the shops' data and the start's ([docs/map.md](docs/map.md), "For another
 campaign").

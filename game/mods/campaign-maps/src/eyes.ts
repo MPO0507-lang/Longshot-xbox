@@ -16,8 +16,8 @@ import type { Actor } from "longshot";
 
 import { nothingKept } from "./kept.ts";
 import { getFlag, setFlag } from "../vendor/@longshot/campaign-lib@0.1.0/dist/flags/client.js";
-import type { Shot, Vec3 } from "@longshot/campaign-lib/maps/map";
-import type { CampaignMap } from "@longshot/campaign-lib/maps/read";
+import type { Shot, Vec3 } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/map.js";
+import type { CampaignMap } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/read.js";
 import { placed } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/places.js";
 import { yawIn } from "./placing.ts";
 import { gameName } from "./runtime.ts";

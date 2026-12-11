@@ -6,8 +6,8 @@
 import { Text, useGame, useState } from "longshot/ui";
 import { Button, Column, Grid, Row, Section } from "longshot/ui/kit";
 
-import type { CampaignMap } from "@longshot/campaign-lib/maps/read";
-import type { Placed, Vec3 } from "@longshot/campaign-lib/maps/map";
+import type { CampaignMap } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/read.js";
+import type { Placed, Vec3 } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/map.js";
 import type { Maps } from "./runtime.ts";
 import type { RoomAsk } from "./rooms.ts";
 

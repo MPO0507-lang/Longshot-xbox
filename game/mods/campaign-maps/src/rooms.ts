@@ -16,7 +16,7 @@ import type { Model, WorldShape } from "longshot";
 import { keptOut } from "./pieces.ts";
 import type { Room } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/map.js";
 import { roomFile } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/map.js";
-import type { CampaignMap } from "@longshot/campaign-lib/maps/read";
+import type { CampaignMap } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/read.js";
 import {
   type Pose,
   REST,

@@ -37,7 +37,7 @@ import {
   onParts,
 } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/gimmicks.js";
 import { placed, turnOf, turned } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/places.js";
-import type { CampaignMap } from "@longshot/campaign-lib/maps/read";
+import type { CampaignMap } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/read.js";
 import { gameName } from "./runtime.ts";
 
 /** Seconds between two passes over the `on` flags. */

@@ -15,7 +15,7 @@ import * as log from "longshot/log";
 import { getFlag, setFlag } from "../vendor/@longshot/campaign-lib@0.1.0/dist/flags/client.js";
 import { type Chest, chestsOf } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/chests.js";
 import { placed } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/places.js";
-import type { CampaignMap } from "@longshot/campaign-lib/maps/read";
+import type { CampaignMap } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/read.js";
 import { gameName } from "./runtime.ts";
 
 /** How near (m) a chest's actor is looked for at its place. */

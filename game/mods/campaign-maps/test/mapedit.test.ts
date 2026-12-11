@@ -3,7 +3,7 @@
 
 import type { FakeGame, Tests } from "longshot/testing";
 
-import type { Json } from "@longshot/campaign-lib/data/read";
+import type { Json } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/read.js";
 import { mapFolder, patchesOf, readMapEditFile } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/mapedit.js";
 import model from "./model/mapedit/fake-village.json" with { type: "json" };
 import { declareMapEdits } from "../src/mapedits.ts";
