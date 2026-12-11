@@ -445,7 +445,7 @@ pub fn model_check(
         return Err(AssetsError::NoBones);
     }
     if let Some(has) = has_texture
-        && let Some(t) = bfres::first_texture_without(model, &mut |t: &str| ENGINE_TEXTURES.contains(&t) || has(t))
+        && let Some(t) = bfres::first_texture_without(model, |t| ENGINE_TEXTURES.contains(&t) || has(t))
     {
         return Err(AssetsError::MissingTexture { texture: cut(&t, 150).to_owned() });
     }
