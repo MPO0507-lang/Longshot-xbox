@@ -11,7 +11,7 @@
 import files from "../data/files.ts";
 
 import { type Json, assetFiles, dataDir, parsed } from "../data/read.ts";
-import { type Shop, readShopFile } from "./shop.ts";
+import { type Shop, flagPart, readShopFile } from "./shop.ts";
 
 /** The game's own pieces of a shop, by name. */
 export const SHELF = {
@@ -30,8 +30,8 @@ export const STAND_OUT = 2.0;
 export const TAG_BACK = 0.1;
 export const TAG_DOWN = 0.02;
 
-/** A shop's id as a flag's part: `goron-stall` is `GoronStall`. */
-const part = (id: string): string => id.split("-").map((w) => w[0].toUpperCase() + w.slice(1)).join("");
+/** A shop's id as a flag's part (`goron-stall` is `GoronStall`): its reader refuses an id too long for the flags. */
+const part = flagPart;
 
 /** The campaign flag offer `k`'s goods (and tag) are on the shelf by: kept by the shops' runtime while the offer is
  *  offered (its flags set, what carries it held, not sold out). */
