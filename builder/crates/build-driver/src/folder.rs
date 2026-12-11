@@ -305,16 +305,17 @@ pub struct RecordGame {
 impl RecordGame {
     /// The record of `out`, if it has one that names other game files, written to name `game`.
     pub fn set(out: &Path, game: &GameSource) -> Result<RecordGame> {
-        let mut was = None;
+        let mut change = RecordGame { out: out.to_owned(), was: None };
         if let Ok(mut record) = Record::read(out)
             && &record.game != game
         {
-            let old = record.clone();
+            // (kept before the write: one that fails after the new record is in, removing an old builder's, is undone
+            // as `change` is dropped)
+            change.was = Some(record.clone());
             record.game = game.clone();
             record.write(out)?;
-            was = Some(old);
         }
-        Ok(RecordGame { out: out.to_owned(), was })
+        Ok(change)
     }
 
     /// The swap is in: the record stays. Whether it was changed.
@@ -364,7 +365,11 @@ impl RomfsSwap {
         if live.symlink_metadata().is_ok() {
             clear_swap_name(out, ROMFS_OLD)?;
             note_swap_folder(out, ROMFS_OLD, &live)?;
-            std::fs::rename(&live, &old).map_err(stuck)?;
+            std::fs::rename(&live, &old).map_err(|e| {
+                // (nothing moved: the note of the move goes, so nothing later is taken for the builder's by it)
+                drop_swap_folder(out, ROMFS_OLD);
+                stuck(e)
+            })?;
             swap.moved_old = true;
         }
         if replace {
