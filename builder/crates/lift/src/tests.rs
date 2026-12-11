@@ -533,7 +533,7 @@ fn a_symbol_hook_can_receive_its_resolved_entry() {
     assert!(has_entry, "{f}");
     let entry = f.block(f.start);
     assert!(entry.insts.iter().any(
-        |v| matches!(&f.inst(*v).op, mir::Op::HostLoad { global, .. } if global == &mir::Global::new("sdk_math_on"))
+        |v| matches!(&f.inst(*v).op, mir::Op::HostAtomicLoad { global, ty: mir::Type::I8, order: mir::Order::Relaxed } if global == &mir::Global::new("sdk_math_on"))
     ));
     assert!(!entry.insts.iter().any(|v| matches!(f.inst(*v).op, mir::Op::HostCall { .. })));
 }

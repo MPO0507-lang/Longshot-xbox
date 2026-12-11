@@ -10,11 +10,22 @@ use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering::Relaxed};
 use std::sync::{Mutex, Once, OnceLock};
 
-/// The exports in the order of maths.h.
-const EXPORTS: [&str; 17] = [
-    "powf", "expf", "exp2f", "sinf", "cosf", "sincosf", "acos", "acosf", "atan2f", "logf", "log2f", "log10f", "atanf",
-    "tanf", "asinf", "fmodf", "round",
-];
+macro_rules! exports {
+    ($($name:ident),+ $(,)?) => {
+        const EXPORTS: &[&str] = &[$(stringify!($name)),+];
+        const ACTIVE: &[&AtomicU8] = &[$({
+            #[unsafe(export_name = concat!("game_libm_active_", stringify!($name)))]
+            static BYTE: AtomicU8 = AtomicU8::new(0);
+            &BYTE
+        }),+];
+    };
+}
+
+// The order in maths.h is also the bit order of HOS_NATIVE_LIBM_MASK.
+exports!(
+    powf, expf, exp2f, sinf, cosf, sincosf, acos, acosf, atan2f, logf, log2f, log10f, atanf, tanf, asinf, fmodf, round
+);
+const ALL_EXPORTS: i32 = (1 << EXPORTS.len()) - 1;
 const SINCOS: usize = 5;
 const ACOS: usize = 6;
 const ROUND: usize = 16;
@@ -40,11 +51,10 @@ const OFF: usize = 8;
 const LIFT_UNAVAILABLE: usize = 11;
 const COMPARED: usize = 12;
 const MISMATCH: usize = 13;
-#[unsafe(export_name = "game_libm_active")]
-static ACTIVE: AtomicU8 = AtomicU8::new(0);
 static REPORTED: [AtomicBool; EXPORTS.len()] = [const { AtomicBool::new(false) }; EXPORTS.len()];
 static STATS: Totals<{ EXPORTS.len() }, { COUNTS.len() }> = Totals::new();
 static SETTINGS: OnceLock<(Mode, bool)> = OnceLock::new();
+static NORMAL_MASK: OnceLock<i32> = OnceLock::new();
 
 struct ThreadCounts(Local<{ EXPORTS.len() }, { COUNTS.len() }>);
 
@@ -65,7 +75,7 @@ fn settings() -> (Mode, bool) {
     })
 }
 
-/// Enable the entry hooks before the first guest instruction. Off leaves the lifted enable byte zero.
+/// Enable the selected entry hooks before the first guest instruction. Off leaves their enable bytes zero.
 pub fn install() {
     static INSTALLED: Once = Once::new();
     INSTALLED.call_once(|| {
@@ -80,8 +90,24 @@ pub fn install() {
             ls_libm_set_memory(base, end, first, last);
             ls_libm_set_path(i32::from(count), ls_libm_cpu_supported());
         }
-        ACTIVE.store(1, Relaxed);
+        let configured = host_sys::paths::switch("HOS_NATIVE_LIBM_MASK");
+        let normal = configured.as_deref().and_then(|s| s.trim().parse().ok());
+        NORMAL_MASK.get_or_init(|| normal.filter(|mask| (0..=ALL_EXPORTS).contains(mask)).unwrap_or(ALL_EXPORTS));
+        ls_libm_refresh_mask();
     });
+}
+
+/// The host's A/B thread calls this after publishing a new side. Each lifted entry
+/// loads only its own byte. Either implementation can run independently on a flip.
+#[unsafe(no_mangle)]
+extern "C" fn ls_libm_refresh_mask() {
+    if let Some(&normal) = NORMAL_MASK.get() {
+        let value = host_sys::paths::ab_value(c"HOS_NATIVE_LIBM_MASK", normal);
+        let mask = if (0..=ALL_EXPORTS).contains(&value) { value } else { normal };
+        for (id, byte) in ACTIVE.iter().enumerate() {
+            byte.store(u8::from(mask & (1 << id) != 0), Relaxed);
+        }
+    }
 }
 
 // A lifted back edge can poll and resume this guest thread on another host thread.

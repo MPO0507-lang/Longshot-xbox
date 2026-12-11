@@ -400,7 +400,7 @@ fn off_and_missing_lift_leave_the_scalar_context_alone() {
 fn installed_entry_routes_only_diagnostics_to_rust() {
     const CHILD: &str = "LONGSHOT_LIBM_ENTRY_TEST";
     let Some(case) = std::env::var_os(CHILD) else {
-        for case in ["off", "plain", "log", "check", "no-cpu"] {
+        for case in ["off", "plain", "log", "check", "no-cpu", "mask"] {
             let result = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "tests::installed_entry_routes_only_diagnostics_to_rust"])
                 .env(CHILD, case)
@@ -443,8 +443,27 @@ fn installed_entry_routes_only_diagnostics_to_rust() {
     }
     const ENTRY: u64 = 0x8100_0000;
     host_sys::fake::add_function(ENTRY, |_| host_sys::call::CallResult { x0: 123, s0: 2.0, s1: 0.0 });
+    if case == "mask" {
+        // Bits 0 and 16 are the first and last exports in the table.
+        host_sys::fake::set_switch("HOS_NATIVE_LIBM_MASK", "65537");
+    }
     install();
-    assert_eq!(ACTIVE.load(Relaxed), u8::from(case != "off"));
+    let active = || ACTIVE.iter().enumerate().fold(0, |mask, (id, byte)| mask | i32::from(byte.load(Relaxed)) << id);
+    if case == "mask" {
+        assert_eq!(active(), 65537);
+        for (flipped, expected) in [(Some(34), 34), (Some(0), 0), (Some(131072), 65537), (None, 65537)] {
+            host_sys::fake::set_ab("HOS_NATIVE_LIBM_MASK", flipped);
+            ls_libm_refresh_mask();
+            assert_eq!(active(), expected);
+        }
+        return;
+    }
+    assert_eq!(active(), if case == "off" { 0 } else { ALL_EXPORTS });
+    if case == "off" {
+        host_sys::fake::set_ab("HOS_NATIVE_LIBM_MASK", Some(ALL_EXPORTS));
+        ls_libm_refresh_mask();
+        assert_eq!(active(), 0);
+    }
     let answered = unsafe { entry_sym_expf(&raw mut c, ENTRY) };
     flushed();
     if case == "off" {

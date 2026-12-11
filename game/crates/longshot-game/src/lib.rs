@@ -245,7 +245,7 @@ mod libm_tests {
             "powf", "expf", "exp2f", "sinf", "cosf", "sincosf", "acos", "acosf", "atan2f", "logf", "log2f", "log10f",
             "atanf", "tanf", "asinf", "fmodf", "round",
         ];
-        let declarations = selected.map(|name| format!("ENTRY_HOOK_SYM_AT({name}, game_libm_active);"));
+        let declarations = selected.map(|name| format!("ENTRY_HOOK_SYM_AT({name}, game_libm_active_{name});"));
         assert_eq!(hooked, declarations);
     }
 }

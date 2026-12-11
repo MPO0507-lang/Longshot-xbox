@@ -9,7 +9,7 @@
 use crate::code::{Arg, Cond, Expr, Stmt};
 use cfg::plan::Plan;
 use image::Image;
-use mir::{Pred, Type};
+use mir::{Order, Pred, Type};
 use std::path::Path;
 
 /// The module whose functions are hooked: the SDK's. A game module's function of the same name keeps its own code.
@@ -127,7 +127,10 @@ pub fn code(h: &EntryHook, entry: u64) -> Vec<Stmt> {
     let asked = Cond::test(Pred::Ne, Expr::call(&format!("entry_sym_{}", h.symbol), args, Type::I32), Expr::k32(0));
     let cond = if h.least > 0 { Cond::test(Pred::Uge, Expr::x(2), Expr::k64(h.least)).and(asked) } else { asked };
     let cond = match &h.enable {
-        Some(flag) => Cond::test(Pred::Ne, Expr::Global(mir::Global::new(flag), Type::I8), Expr::k8(0)).and(cond),
+        Some(flag) => {
+            Cond::test(Pred::Ne, Expr::GlobalAtomic(mir::Global::new(flag), Type::I8, Order::Relaxed), Expr::k8(0))
+                .and(cond)
+        }
         None => cond,
     };
     vec![Stmt::If(cond, vec![Stmt::Return], vec![])]

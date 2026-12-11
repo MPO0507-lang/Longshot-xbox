@@ -27,6 +27,8 @@ void hos_log_at(int level, const char *fmt, ...) { (void)level; va_list a; va_st
 static int64_t fake_now;
 int64_t hos_now_ns(void) { return fake_now; }
 void hos_host_thread_register_self(const char *name) { (void)name; }
+static int libm_refreshes, libm_side;
+void ls_libm_refresh_mask(void) { ++libm_refreshes; libm_side = hos_ab_side(); }
 
 /* ---- the wired readers, cut from their sources */
 static int collect_wide(void) {
@@ -40,6 +42,7 @@ static void ab_reset(void) {
     memset(&ab, 0, sizeof ab), memset(ab_seen, 0, sizeof ab_seen), memset(ab_frames, 0, sizeof ab_frames);
     memset(ab_ns, 0, sizeof ab_ns);
     ab_read = 0, ab_last_present = 0, ab_ended = 0, hos_ab_side_now = -1;
+    libm_refreshes = 0, libm_side = -1;
 }
 static int seen_any(void) {
     for (int i = 0; i < 16; i++)
@@ -92,9 +95,14 @@ static void schedule(void) {
     fake_now = T0;
     CHECK(hos_ab_tick(T0) == T0 + S(20));
     CHECK(hos_ab_tick(T0 + S(19.999)) == T0 + S(20) && hos_ab_side() == -1);
+    CHECK(libm_refreshes == 0);
     CHECK(hos_ab_tick(T0 + S(20)) == T0 + S(23) && hos_ab_side() == 0);
+    CHECK(libm_refreshes == 1 && libm_side == 0);
     CHECK(hos_ab_tick(T0 + S(23)) == T0 + S(26) && hos_ab_side() == 1);
     CHECK(hos_ab_tick(T0 + S(25.99)) == T0 + S(26) && hos_ab_side() == 1);
+    CHECK(libm_refreshes == 2 && libm_side == 1);
+    CHECK(hos_ab_tick(T0 + S(26)) == T0 + S(29) && hos_ab_side() == 0);
+    CHECK(libm_refreshes == 3 && libm_side == 0);
     for (int ms = 0; ms <= 60000; ms += 10) {
         at(ms / 1000.0);
         CHECK(hos_ab_side() == expected_side(ms / 1000.0, 20, 3));

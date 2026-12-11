@@ -25,6 +25,7 @@
 #include <windows.h>
 
 void hos_host_thread_register_self(const char *name);   /* (mkw_glue.c: the thread's name) */
+void ls_libm_refresh_mask(void);   /* (longshot-libm: publish SDK maths entry bytes on a flip) */
 
 #define AB_SETTLE_NS 300000000LL   /* (a frame that ends this soon after a flip is the transition's) */
 #define AB_PERIOD_S 3.0
@@ -132,6 +133,7 @@ static int64_t hos_ab_tick(int64_t now) {
     if (!ab.on) return INT64_MAX;
     const int side = ab_side_at(&ab, now);
     const int was = __atomic_exchange_n(&hos_ab_side_now, side, __ATOMIC_RELAXED);
+    if (side != was) ls_libm_refresh_mask();
     if (side != was && was < 0)
         hos_log("ab: the warm-up is over: %s alternates now, its normal value and %d, %.1f s each", ab.name, ab.value, ab.period_s);
     else if (side != was)
