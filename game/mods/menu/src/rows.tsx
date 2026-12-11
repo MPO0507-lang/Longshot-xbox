@@ -194,39 +194,45 @@ const INDENT = "\u00a0\u00a0\u00a0\u00a0";
  *  number is set). One setting: a preset sets its number, the slider any other. */
 function PresetRow({ d, s, style, focus }: RowProps) {
   const presets = d.presets;
-  // (Custom picked while the value is a preset's: the slider shows, the value stays until it moves)
-  const [askedAt, setAskedAt] = useState<number | null>(null);
-  const asked = askedAt === s.value;
+  // (Custom picked: its slider stays up while it is adjusted, though a step lands on a preset's number, and until a
+  // preset is picked; a value that is none of the presets shows it whatever was picked)
+  const [pinned, setPinned] = useState(false);
+  // (Custom just picked: the slider takes the focus, once)
+  const [pickedAt, setPickedAt] = useState<number | null>(null);
   const at = presets.findIndex((p) => p.value === s.value);
-  const custom = at < 0 || asked;
+  const custom = at < 0 || pinned;
   const disabled = s.fixed || s.locked !== "";
-  const hint = !custom ? presets[at]?.hint ?? "" : "";
-  const help = hint ? `${helpOf(d, s)}\n\n${hint}` : helpOf(d, s);
+  const help = fitHelp(d.help, [custom ? "" : presets[at]?.hint ?? "", s.hint, s.locked]);
   const step = Math.max(d.step, 1);
   return (
     <>
       <Field label={d.label} style={style}>
         <Choice label={d.label} focusKey={d.key} autoFocus={focus} help={help} disabled={disabled}
           options={[...presets.map((p) => p.label), t("Custom")]} value={custom ? presets.length : at}
-          onReset={() => { setAskedAt(null); set(d, d.default); }}
+          onReset={() => { setPinned(false); setPickedAt(null); set(d, d.default); }}
           onChange={(i) => {
             const preset = presets[i];
             if (!preset) {
-              setAskedAt(s.value);
+              // (Custom: its slider; a value off the slider's range, a preset's such as Auto's 0, starts at its nearest end)
+              setPinned(true);
+              setPickedAt(s.value);
+              if (s.value < d.lo || s.value > d.hi)
+                set(d, Math.min(Math.max(s.value, d.lo), d.hi));
               return;
             }
-            setAskedAt(null);
+            setPinned(false);
+            setPickedAt(null);
             if (preset.value !== s.value)
               set(d, preset.value);
           }} />
       </Field>
       {custom ? (
         <Field label={`${INDENT}${t("Custom")}`}>
-          <Slider label={d.label} focusKey={`${d.key}:custom`} autoFocus={asked ? true : undefined} help={helpOf(d, s)}
-            disabled={disabled} value={s.value} min={d.lo} max={d.hi} step={step} unit={d.unit || undefined}
-            displayScale={d.displayScale ?? undefined}
+          <Slider label={d.label} focusKey={`${d.key}:custom`} autoFocus={pickedAt !== null ? true : undefined} help={help}
+            disabled={disabled} value={Math.min(Math.max(s.value, d.lo), d.hi)} min={d.lo} max={d.hi} step={step}
+            unit={d.unit || undefined} displayScale={d.displayScale ?? undefined}
             commitOnRelease={d.flags.commitOnRelease || undefined}
-            onChange={(v) => { setAskedAt(null); set(d, Math.round(v)); }} />
+            onChange={(v) => { setPinned(true); set(d, Math.round(v)); }} />
         </Field>
       ) : null}
     </>

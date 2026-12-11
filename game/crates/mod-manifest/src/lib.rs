@@ -122,6 +122,21 @@ pub fn options_of_tables(
                 {
                     return Err(format!("an option has no \"{key}\": label, hint, value, needs, hidden"));
                 }
+                // (each field is its own type: a mistyped one is found here, never left to do nothing)
+                let typed = [
+                    ("label", t.get("label").is_none_or(serde_json::Value::is_string)),
+                    ("hint", t.get("hint").is_none_or(serde_json::Value::is_string)),
+                    ("needs", t.get("needs").is_none_or(serde_json::Value::is_string)),
+                    ("hidden", t.get("hidden").is_none_or(serde_json::Value::is_boolean)),
+                    ("value", t.get("value").is_none_or(|v| v.as_i64().is_some())),
+                ];
+                if let Some((field, _)) = typed.iter().find(|(_, ok)| !ok) {
+                    return Err(format!("an option's \"{field}\" is {}", match *field {
+                        "hidden" => "true or false",
+                        "value" => "a whole number",
+                        _ => "text",
+                    }));
+                }
                 Ok(t.clone())
             }
             _ => Err("an option is a label or a table with a \"label\"".into()),
@@ -145,7 +160,7 @@ pub fn options_of_tables(
     let mut order: Vec<usize> = (0..n).collect();
     order.sort_by_key(|i| values[*i]);
     let first = values[order[0]];
-    if order.windows(2).any(|w| values[w[1]] != values[w[0]] + 1) {
+    if order.windows(2).any(|w| values[w[0]].checked_add(1) != Some(values[w[1]])) {
         return Err("the options' values are whole numbers one after another, each once".into());
     }
     let mut out = obj.clone();

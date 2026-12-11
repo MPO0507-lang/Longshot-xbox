@@ -401,7 +401,7 @@ fn setting() -> J {
         ),
         (
             "presets",
-            json!({"type": "array", "minItems": 1, "items": {"type": "object", "required": ["label", "value"],
+            json!({"type": "array", "minItems": 1, "maxItems": OPTIONS_MAX - 1, "items": {"type": "object", "required": ["label", "value"],
                 "properties": {"label": {"type": "string"}, "value": {"type": "integer"}, "hint": {"type": "string"}},
                 "additionalProperties": false}, "description":
                 "(Longshot's own area mods only; slider) named values of its scale: the menu lists them with a Custom \

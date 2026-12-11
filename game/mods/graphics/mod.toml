@@ -721,7 +721,7 @@ place = { tab = "graphics", section = "resolution", order = 37 }
 [[settings]]
 id = "drs_target_fps"
 type = "slider"
-min = 0
+min = 20
 max = 240
 step = 1
 default = 0

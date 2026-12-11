@@ -9,7 +9,7 @@
 // questions asked first (the renderer's restart question and the Output resolution preview's countdown, from its
 // status), the Microphone level line, the bindings and what goes back to the game.
 
-import { BIND, MENU_OWN, RESOLUTION_PERCENT, UPSCALER, askingOf, fitHelp, helpOf, hintLeads, isFullScaleUpscaler,
+import { BIND, MENU_OWN, RESOLUTION_PERCENT, UPSCALER, optionTexts, askingOf, fitHelp, helpOf, hintLeads, isFullScaleUpscaler,
   laidOut, leadOf, pageLines, resolutionChoices, snapRenderResolution, swapOf, tabShown, upscalerEngines,
   upscalerLabels, valuesOf } from "../src/view.ts";
 import { textsOf } from "../src/shared.ts";
@@ -2077,10 +2077,27 @@ export default {
     await drawn(game);
     await game.frames(6);
     assert.ok(game.ui.query({ focusKey: "stick_dead_zone_percent:custom" }));
+    // (a step of the slider that lands on a preset's number keeps the slider up: Custom 23, then 24, is still being adjusted)
+    game.menu.setRow("stick_dead_zone_percent", { value: 23 });
+    await drawn(game);
+    await game.frames(6);
+    game.ui.change(game.ui.find({ focusKey: "stick_dead_zone_percent:custom" }), 24);
+    await game.frames(2);
+    assert.equal((game.menu.asked as string[]).filter((x) => x.startsWith("set stick_dead_zone_percent ")).at(-1),
+      "set stick_dead_zone_percent 24", "the slider's own change handler");
+    game.menu.setRow("stick_dead_zone_percent", { value: 24 });
+    await drawn(game);
+    await game.frames(6);
+    assert.ok(game.ui.query({ focusKey: "stick_dead_zone_percent:custom" }), "24 is a preset's number: the slider stays up");
+    // (a preset picked from the dropdown ends it)
+    game.ui.change(input(game, "stick_dead_zone_percent"), 1);
+    await game.frames(2);
     game.menu.setRow("stick_dead_zone_percent", { value: 5 });
     await drawn(game);
     await game.frames(6);
     assert.ok(!game.ui.query({ focusKey: "stick_dead_zone_percent:custom" }), "the field goes");
+    // (a search reads the presets' names and hints as a choice's options)
+    assert.ok(optionTexts(d as never, null).names.includes("Default (24%)"), "a preset's name is searchable");
   },
 
   "Render resolution lists Auto, then lowest to highest; its values stay the game's, Left and Right step in the shown order":

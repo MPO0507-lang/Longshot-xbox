@@ -93,10 +93,34 @@ fn a_stick_dead_zone_saved_as_a_choice_is_read_once_as_its_percent() {
         assert_eq!(r.doc.value_text("stick_dead_zone_percent"), Some(percent), "{old}: {:?}", r.dropped);
         assert_eq!(r.doc.value_text("stick_dead_zone"), None, "read once, under its id now");
     }
+    // (an old choice that was none of the six, a name or an index past the list: the default, said, never a percent)
+    for bad in ["6", "\"huge\"", "-1"] {
+        let r = read(&format!("[\"system/controls\"]\nstick_dead_zone = {bad}\n"), &s).expect("TOML");
+        assert_eq!(r.doc.value_text("stick_dead_zone_percent"), None, "{bad}: the default");
+        assert!(r.dropped.iter().any(|d| d.contains("old choices")), "{bad}: {:?}", r.dropped);
+    }
     let both = read("[\"system/controls\"]\nstick_dead_zone = \"5\"\nstick_dead_zone_percent = 37\n", &s).expect("TOML");
     assert_eq!(both.doc.value_text("stick_dead_zone_percent"), Some("37"), "its id's value over the old one's");
     let any = read("[\"system/controls\"]\nstick_dead_zone_percent = 41\n", &s).expect("TOML");
     assert_eq!(any.doc.value_text("stick_dead_zone_percent"), Some("41"), "any percent in its range: Custom");
+}
+
+#[test]
+fn a_run_set_with_the_old_choices_key_still_applies_as_the_slider() {
+    let s = schema();
+    let mut bad = Vec::new();
+    let (cli, _) = crate::run_set::parse("system/controls:stick_dead_zone=2,system/graphics:drs_target=60");
+    let o = overrides(&s, &cli, &[], &BTreeMap::new(), &mut bad);
+    assert!(bad.is_empty(), "{bad:?}");
+    assert!(o.contains(&("stick_dead_zone_percent".to_owned(), "10".to_owned())), "index 2 was 10%: {o:?}");
+    assert!(o.contains(&("drs_target_fps".to_owned(), "60".to_owned())), "the name 60 was 60 FPS: {o:?}");
+    let (named, _) = crate::run_set::parse("system/controls:stick_dead_zone=30");
+    assert!(overrides(&s, &named, &[], &BTreeMap::new(), &mut bad)
+        .contains(&("stick_dead_zone_percent".to_owned(), "30".to_owned())));
+    let (past, _) = crate::run_set::parse("system/controls:stick_dead_zone=6");
+    let mut bad = Vec::new();
+    assert!(overrides(&s, &past, &[], &BTreeMap::new(), &mut bad).is_empty());
+    assert!(bad.iter().any(|b| b.contains("old choices")), "{bad:?}");
 }
 
 #[test]

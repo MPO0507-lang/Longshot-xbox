@@ -284,7 +284,11 @@ fn in_range(d: &SettingDecl, n: i64) -> Result<String, String> {
         return Ok(field.normalized(n));
     }
     match &d.kind {
-        SettingKind::Slider { lo, hi, .. } if !(*lo..=*hi).contains(&n) => Err(format!("{n} is not from {lo} to {hi}")),
+        SettingKind::Slider { lo, hi, .. }
+            if !(*lo..=*hi).contains(&n) && !d.native.presets.iter().any(|p| p.value == n) =>
+        {
+            Err(format!("{n} is not from {lo} to {hi}"))
+        }
         SettingKind::Choice { choices, .. } => {
             let count = i64::try_from(choices.len()).unwrap_or(i64::MAX);
             let first = d.native.first;
@@ -443,7 +447,14 @@ pub fn read(text: &str, schema: &Schema) -> Result<Read, String> {
                 if t.contains_key(now) || lines.lines().any(|l| l.split_once('=').is_some_and(|(k, _)| k == now)) {
                     continue;
                 }
-                let v = &legacy_value(d, key, v).unwrap_or_else(|| v.clone());
+                // (a slider that was a choice: the old option's number, or the default when it was none of the old choices)
+                let was_choice = d.native.legacy_choice.as_ref().is_some_and(|(id, _)| id == key);
+                let converted = was_choice.then(|| legacy_value(d, key, v));
+                if converted == Some(None) {
+                    out.dropped.push(format!("{table}.{key}: not one of its old choices"));
+                    continue;
+                }
+                let v = &converted.flatten().unwrap_or_else(|| v.clone());
                 match decode(d, v) {
                     Ok(text) if !text.contains(['\n', '\r']) => lines.push_str(&format!("{now}={text}\n")),
                     Ok(_) => out.dropped.push(format!("{table}.{key}: not a line the game keeps")),
@@ -548,6 +559,27 @@ pub fn overrides(
 /// Mod `id`'s setting `key` at `value` as its line, `None` when it is none the file keeps (a script mod's: the
 /// service's) or `value` is none of its values (said in `bad`).
 fn one_value(schema: &Schema, id: &str, key: &str, value: &str, bad: &mut Vec<String>) -> Option<(String, String)> {
+    // (the key of a slider that was a choice, as a run's `--set` or LONGSHOT_SET still names it: an option's index or name,
+    // as the number that option meant, set on the slider)
+    if schema.find(id, key).is_none()
+        && let Some(now) = schema.renamed(id, key)
+        && let Some(Owner { decl: Some(d), .. }) = schema.owner(now)
+        && let Some((_, was)) = d.native.legacy_choice.as_ref()
+    {
+        let text = value.trim().trim_matches('"');
+        let picked = text
+            .parse::<usize>()
+            .ok()
+            .and_then(|i| was.get(i))
+            .or_else(|| was.iter().find(|(label, _)| name_of(label) == text));
+        return match picked {
+            Some((_, number)) => one_value(schema, id, d.key.as_ref(), &number.to_string(), bad),
+            None => {
+                bad.push(format!("{id}:{key}={value}: not one of its old choices (now {})", d.key));
+                None
+            }
+        };
+    }
     let (line, Owner { decl: Some(d), .. }) = schema.find(id, key)? else { return None };
     let value = value.trim();
     let v = value.parse::<i64>().map_or_else(

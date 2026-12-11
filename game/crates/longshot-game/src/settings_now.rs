@@ -125,6 +125,7 @@ impl DocOptions {
     ) -> Self {
         let mut doc = OptionsDoc::parse(text);
         let fog_replaced = fog_profiles::discard_replaced(&mut doc);
+        let legacy_moved = options_store::migrate_legacy_choices(&mut doc, &decls);
         let mut values = options_store::read_values(&doc, &decls);
         let had = doc.has_options();
         let version = doc.value_text("options_version").map_or(0, options_store::atoi);
@@ -135,7 +136,7 @@ impl DocOptions {
         if moved {
             doc.set("options_version", &OPTIONS_VERSION.to_string());
         }
-        Self::with_doc(doc, path, decls, overrides, moved || fog_replaced, BTreeMap::new())
+        Self::with_doc(doc, path, decls, overrides, moved || fog_replaced || legacy_moved, BTreeMap::new())
     }
 
     /// `settings.toml`'s text read (not TOML: every setting at its default, the file copied beside itself as
@@ -1492,6 +1493,22 @@ mod tests {
     /// `settings.toml` as `d` would write it, read back as the next start reads it.
     fn next_start(d: &DocOptions) -> DocOptions {
         DocOptions::from_file(&d.file_text(), None, options_store::area_decls(), &[])
+    }
+
+    #[test]
+    fn an_older_options_file_with_the_choice_a_slider_was_gives_its_number_to_the_snapshot_and_the_next_start() {
+        // (stick_dead_zone=2: the third of the six choices, 10%; drs_target=6: the seventh, 60 FPS)
+        let d = doc("options_version=9\nstick_dead_zone=2\ndrs_target=6\n", &[]);
+        assert_eq!(d.snapshot().stick_dead_zone_percent, 10, "the host's snapshot");
+        assert_eq!(d.snapshot().drs_target_fps, 60);
+        let text = d.file_text();
+        assert!(text.contains("stick_dead_zone_percent = 10"), "written under its own key\n{text}");
+        assert!(!text.contains("stick_dead_zone ") && !text.contains("drs_target "), "the old lines gone\n{text}");
+        let again = next_start(&d);
+        assert_eq!((again.snapshot().stick_dead_zone_percent, again.snapshot().drs_target_fps), (10, 60), "the restart");
+        // (the slider's own line wins; an index past the old list is the default)
+        let own = doc("stick_dead_zone=2\nstick_dead_zone_percent=33\ndrs_target=99\n", &[]);
+        assert_eq!((own.snapshot().stick_dead_zone_percent, own.snapshot().drs_target_fps), (33, 0));
     }
 
     /// Sprint's gamepad input, its key, the left stick press's input and B's key.
