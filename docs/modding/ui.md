@@ -154,7 +154,7 @@ game/DESIGN.md, "Styles"; the types say each):
   `border`, `size`, `minSize`, `maxSize`, `aspectRatio`, `alignItems`, `alignSelf`, `justifyItems`, `justifySelf`,
   `alignContent`, `justifyContent`, `gap`, `flexDirection`, `flexWrap`, `flexBasis`, `flexGrow`, `flexShrink`,
   `gridTemplateRows`, `gridTemplateColumns`, `gridAutoFlow`, `gridRow`, `gridColumn`. A `Box` runs its children
-  across (taffy's and CSS's `row`); a `Window`'s and a `Scroll`'s run down unless their style gives `flexDirection`;
+  across (taffy's and CSS's `row`); a `Window`'s and a `Scroll`'s run down unless their style gives `flexDirection`; a `Window` keeps 24 px round its contents unless its style gives `padding` (`0`: its contents against its title bar and its edges);
 - **parley's text** (inherited): `color`, `fontSize`, `fontWeight`, `fontStyle`, `lineHeight`, `letterSpacing`,
   `wordSpacing`, `font`, `textAlign`, `textWrapMode`. `font` is which fonts come first: `"ui"`, the UI's own (Atkinson
   Hyperlegible Next, the default), or `"game"`, the game's menu fonts, read from the player's own files (the one
@@ -856,9 +856,10 @@ window by its title bar and, when `resizable`, resizes it; `onMove` and `onResiz
 `width` and `height` props win again when they change. A `fullscreen` window fills the screen and is never dragged.
 The player closing a window always closes it: `isOpen` turns false and `onClose` hears it after, as a notice.
 
-Where the host can show a window in a system window of its own (a desktop), the title bar has a pop-out box left of the
-close box: the player moves the window out of the game's picture, and the same box (or its close box, Esc or B) puts it
-back. `popOut={false}` takes that box away, for a window made for the game's picture (a popped-out one comes back).
+A window stays in the game's picture unless its mod opts in with `popOut`: then, where the host can show a window in a
+system window of its own (a desktop), the title bar has a pop-out box left of the close box: the player moves the
+window out of the game's picture, and the same box (or its close box, Esc or B) puts it back. Give it to a window the
+player may want beside the game (a tracker, a log, a tool); a window taking `popOut` away again while out comes back.
 A popped-out window is a window like any: when the player clicks the game, the game's window covers it, so with the game
 in full screen on one monitor it is out of view until the player switches to it (Alt+Tab). `popOutOnTop` asks the system
 to keep it above ordinary windows instead, other programs' too while it is out (Windows: a topmost window; Linux under
@@ -912,7 +913,8 @@ camera (30) and fades over its last `fade` metres (a fifth of it); it hides behi
 `maxDistance` or with its actor gone. Display only: it never takes input.
 
 **Behind the scene** (`occlude`): `"hide"` (the default) hides it when the scene's depth at its point is in front of
-it, `"fade"` dims it, `"none"` draws it anyway; tested at its point a frame or two late, eased over about 0.1 s.
+it, `"fade"` dims it (a label wholly behind the scene keeps 55% of its alpha, so it still reads; a `gfx.world` shape keeps a
+third), `"none"` draws it anyway; tested at its point a frame or two late, eased over about 0.1 s.
 
 ### In the scene: occlude="depth"
 

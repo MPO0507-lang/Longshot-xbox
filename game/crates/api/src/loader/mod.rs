@@ -550,6 +550,12 @@ pub struct Loader {
     /// A rebuild of the layers under way off the game's thread, and the edited folders that wait for it.
     rebuilding: Option<hot::Running>,
     edits_waiting: Vec<PathBuf>,
+    /// How the start went for the player's mods ([`TabSnapshot::startup_failed`]): taken once.
+    startup_failed: Option<u32>,
+    /// While it is being taken: the mods that have failed so far, and the player's mods whose own start is still to
+    /// come, by id.
+    start_failures: Vec<String>,
+    start_waiting: Vec<String>,
     /// The resource size table the start served (`None` inside: the game's own), what a rebuild holds files to.
     start_sizes: Option<Option<Vec<u8>>>,
     /// A tool's reading of the start, without the game ([`Loader::offline`]): the API features are not checked.
@@ -1024,21 +1030,32 @@ fn granted_now(text: Option<&[u8]>, job: &TrustJob) -> String {
 /// request to the builder starts once the close has stopped them. What came of it, and the file as it was left under
 /// the lock ([`TrustSeen`]).
 fn trust_save(disk: &dyn Disk, job: &TrustJob, tries: u32, state: &TrustShared) -> (TrustSaved, TrustSeen) {
-    let saved = |kept: bool| if kept { TrustSaved::Kept } else { TrustSaved::Not };
     let builder = || {
         // (the close stopped changes: no request to the builder starts either)
         if !state.admits_now() {
-            return false;
+            return TrustSaved::Not;
         }
-        host_sys::files::trust_set(&job.id, &job.key, &job.value).unwrap_or(false)
+        // (named for the copy the loader found: the builder makes it only while that is the profile's copy, under its
+        // lock, since the mod may be replaced between the check below and its write)
+        match host_sys::files::trust_set(&job.id, &job.key, &job.value, &job.from) {
+            Some(host_sys::files::TrustSet::Kept) => TrustSaved::Kept,
+            Some(host_sys::files::TrustSet::Replaced) => {
+                log(&format!(
+                    "mods: {}: {}: the profile's copy of the mod is another now (it was replaced): left as it is",
+                    job.id, job.key
+                ));
+                TrustSaved::Stale
+            }
+            Some(host_sys::files::TrustSet::Not) | None => TrustSaved::Not,
+        }
     };
     if job.confined {
-        // (a confined game reads the file, and never writes it: the builder, whose request names the mod alone, is not
-        // asked for a copy the file no longer names, which it would take the change to)
+        // (a confined game reads the file, and never writes it: the builder is not asked for a copy the file no longer
+        // names; one replaced after this check the builder finds itself, under the lock)
         if disk.read(&job.path, list::LIST_MAX - 1).is_ok_and(|t| replaced_copy(&t, job)) {
             return (TrustSaved::Stale, None);
         }
-        return (saved(builder()), None);
+        return (builder(), None);
     }
     let Some(dir) = job.path.parent() else { return (TrustSaved::Not, None) };
     for attempt in 0..tries {
@@ -1085,8 +1102,8 @@ fn trust_save(disk: &dyn Disk, job: &TrustJob, tries: u32, state: &TrustShared) 
         state.refused();
         drop(lock);
         return match builder() {
-            true => (TrustSaved::Kept, None),
-            false => (TrustSaved::Not, Some(text)),
+            TrustSaved::Not => (TrustSaved::Not, Some(text)),
+            saved => (saved, None),
         };
     }
     log(&format!(
@@ -1193,6 +1210,9 @@ impl Loader {
             layers_host: None,
             rebuilding: None,
             edits_waiting: Vec::new(),
+            startup_failed: None,
+            start_failures: Vec::new(),
+            start_waiting: Vec::new(),
             start_sizes: None,
             offline: false,
             skipped: Vec::new(),
@@ -1882,12 +1902,7 @@ impl Loader {
                     Some(root)
                 } else {
                     let p = self.cfg.packages.open(&self.found[c].path).ok()?;
-                    if !p.names().iter().any(|n| {
-                        n.starts_with("romfs/")
-                            || n.starts_with("patches/")
-                            || n.starts_with(language::DIR)
-                            || n.ends_with(manifest::THEME_SUFFIX)
-                    }) {
+                    if !p.names().iter().any(|n| package_file_served(n)) {
                         return None;
                     }
                     match self.unpack(c) {
@@ -1945,6 +1960,11 @@ impl Loader {
         for i in pending {
             self.prepare(main, services, i);
         }
+        // (the start's count begins with what is ruled out already; the others are counted as each has its start)
+        self.start_failures =
+            (0..self.rows.len()).filter(|&i| self.start_failed(i)).map(|i| self.rows[i].id.clone()).collect();
+        self.start_waiting =
+            self.rows.iter().filter(|r| !r.system && r.state == State::Pending).map(|r| r.id.clone()).collect();
         self.publish(services);
         self.watch_begin();
     }
@@ -2928,7 +2948,7 @@ impl Loader {
     /// textures only while the mods folder is watched.
     fn data_only(&self, r: &Row, m: &ModManifest) -> bool {
         let picture = |p: &ManifestPermission| *p == Permission::GfxShader || *p == Permission::GfxTextures;
-        let files = ["romfs", "patches"].iter().any(|d| self.has_folder(r, d));
+        let files = ROMFS_PARTS.iter().chain(&["patches"]).any(|d| self.has_folder(r, d));
         let textures = self.has_folder(r, "textures");
         !r.fixed
             && r.code_hash.is_none()
@@ -2965,7 +2985,7 @@ impl Loader {
             // (a script mod's or a content module's files are the start's and hot reload's)
             RowKind::Manifest { .. } => {
                 self.row_manifest(r).is_some_and(|m| !m.has_script() && m.content.is_none())
-                    && ["romfs", "patches"].iter().any(|d| self.has_folder(r, d))
+                    && ROMFS_PARTS.iter().chain(&["patches"]).any(|d| self.has_folder(r, d))
             }
             RowKind::NativeSystem(_) | RowKind::ScriptSystem => false,
         }
@@ -3195,6 +3215,8 @@ impl Loader {
             self.tab_dirty = true;
         }
         let answers = services.perms.get_mut().frame(main);
+        // (a permission the player just took back: what it holds goes now, not at the next frame)
+        services.title_menu_check();
         for (id, json) in answers.saves {
             self.grants_save(&id, &json);
         }
@@ -3213,6 +3235,10 @@ impl Loader {
         if self.want_start {
             self.want_start = self.start_pending(main, services, scripts);
             self.tab_dirty = true;
+        }
+        // (right after a start, before this frame's switches change any row)
+        if self.startup_failed.is_none() {
+            self.note_starts();
         }
         game_sites::cost_step!("loader.natives", self.native_frames(main, services));
         // (dev.reloading, order 18, and the reloads, before stopping, 19: stopped here, started next frame)
@@ -3257,6 +3283,47 @@ impl Loader {
         if self.tab_dirty || self.tab.wants_refresh() {
             game_sites::cost_step!("loader.publish", self.publish(services));
         }
+    }
+
+    /// Whether row `i` is a mod of the player's with a manifest that is on and did not load or start, as the row is
+    /// now. Not one the player has something to answer first (permissions, its code's warning, a build).
+    fn start_failed(&self, i: usize) -> bool {
+        let r = &self.rows[i];
+        !r.system
+            && r.enabled
+            && !r.asks
+            && !r.waits_build
+            && r.exefs.as_ref().is_none_or(|e| e.waiting == 0)
+            && matches!(r.state, State::Broken | State::NotLoaded | State::Held | State::Cannot | State::Failed)
+            && self.found_of(i).is_some()
+    }
+
+    /// Each mod of the start that has had its own start since the last look, noted when that failed. Only the start
+    /// itself counts: one a switch took out before its turn is not a failure, and neither is one a switch stops after
+    /// it (it did start). Once none is left to start, those that failed and are still on are counted, and the count is
+    /// the session's.
+    fn note_starts(&mut self) {
+        let mut waiting = std::mem::take(&mut self.start_waiting);
+        let mut failed = std::mem::take(&mut self.start_failures);
+        waiting.retain(|id| {
+            let Some(i) = self.row(id) else { return false };
+            let r = &self.rows[i];
+            if r.state == State::Pending && !r.gone {
+                return true;
+            }
+            if matches!(r.state, State::Cannot | State::Failed) && self.start_failed(i) {
+                failed.push(id.clone());
+            }
+            false
+        });
+        if waiting.is_empty() {
+            // (one the player has switched off since it failed is off, like any other)
+            let on = failed.iter().filter(|id| self.row(id).is_some_and(|i| self.rows[i].enabled)).count();
+            self.startup_failed = Some(u32::try_from(on).unwrap_or(u32::MAX));
+            self.tab_dirty = true;
+        }
+        self.start_waiting = waiting;
+        self.start_failures = failed;
     }
 
     /// The next mod that waits to start, started: one a frame, in load order (its dependencies run before its entry
@@ -3825,6 +3892,9 @@ impl Loader {
                 }
             }
             Edit::Permission { id, name, on } => {
+                if !on {
+                    services.title_menu_revoked(&id, &name);
+                }
                 if let Some(save) =
                     services.perms.get_mut().switch(&id, &name, on, self.row(&id).is_some_and(|i| self.rows[i].system))
                 {
@@ -4040,9 +4110,13 @@ impl Loader {
         }
         if !package {
             let dir = |d: &str| self.cfg.disk.kind(&r.path.join(d)) == Some(EntryKind::Dir);
-            for (d, what) in
-                [("romfs", "RomFS files"), ("patches", "file patches (patches/)"), ("textures", "textures")]
-            {
+            for (d, what) in [
+                ("romfs", "RomFS files"),
+                ("romfslite", "RomFS files (romfslite/)"),
+                ("romfs_ext", "RomFS patches and stubs (romfs_ext/)"),
+                ("patches", "file patches (patches/)"),
+                ("textures", "textures"),
+            ] {
                 if dir(d) {
                     has.push(what.to_owned());
                 }
@@ -4307,6 +4381,7 @@ impl Loader {
             unsaved: self.unsaved,
             restart_later: self.restart_note.due(),
             safe_start: self.cfg.safe_start,
+            startup_failed: self.startup_failed,
         });
         self.tab_dirty = false;
     }
@@ -4398,6 +4473,18 @@ struct LayerSource {
 /// own (`content::merge::Merged::archives`, by the mods' ids).
 type SharedArchives = std::collections::BTreeMap<String, Vec<(String, usize)>>;
 
+/// Whether a file of a package (its path in it) is one the layers serve, or a texts or theme file read from its
+/// unpacked folder: a package with one is unpacked for them.
+fn package_file_served(n: &str) -> bool {
+    ROMFS_PARTS.iter().any(|d| n.strip_prefix(d).is_some_and(|r| r.starts_with('/')))
+        || n.starts_with("patches/")
+        || n.starts_with(language::DIR)
+        || n.ends_with(manifest::THEME_SUFFIX)
+}
+
+/// A mod's folders of RomFS files the layers serve: `romfs/`, and the emulators' `romfslite/` and `romfs_ext/`.
+pub(crate) const ROMFS_PARTS: [&str; 3] = ["romfs", "romfslite", "romfs_ext"];
+
 /// Each source's layer added to `b` (see [`Loader::publish_layers`]), and with `rom` the merged-file step run over them:
 /// the files added, the layers, what the step did, and the archives it serves as one. `served`: a rebuild while the
 /// game runs, with the switched mods it serves (the layers' lines are not said again). Any thread.
@@ -4424,6 +4511,10 @@ fn build_layers(
         }
         let LayerSource { id, content: out, base, .. } = source;
         let romfs = base.as_ref().map(|b| b.join("romfs")).filter(|d| disk.kind(d) == Some(EntryKind::Dir));
+        // (the emulators' other RomFS folders: `romfslite/`, layered under the mod's `romfs/`, and `romfs_ext/`'s IPS
+        // patches and stubs, docs/modding/files.md)
+        let romfslite = base.as_ref().map(|b| b.join("romfslite")).filter(|d| disk.kind(d) == Some(EntryKind::Dir));
+        let romfs_ext = base.as_ref().map(|b| b.join("romfs_ext")).filter(|d| disk.kind(d) == Some(EntryKind::Dir));
         let patches = base.as_ref().map(|b| b.join("patches")).filter(|d| disk.kind(d) == Some(EntryKind::Dir));
         // (the game language the run is played in, when this mod adds it: its texts' folder)
         let language = source
@@ -4431,18 +4522,24 @@ fn build_layers(
             .as_ref()
             .and_then(|a| base.clone().map(|b| (a, b)))
             .filter(|(a, b)| disk.kind(&b.join(language::rel(&a.lang.id))) == Some(EntryKind::Dir));
-        if out.is_none() && romfs.is_none() && patches.is_none() && language.is_none() {
+        if out.is_none()
+            && romfs.is_none()
+            && romfslite.is_none()
+            && romfs_ext.is_none()
+            && patches.is_none()
+            && language.is_none()
+        {
             continue;
         }
         layer += 1;
         names.push(id.clone());
         let mut n = 0;
-        let had = (parts.patches.len(), parts.members.len());
+        let had = (parts.patches.len(), parts.members.len(), parts.assets.len());
         if let Some(out) = out {
             // (its content stage's outputs, as its own files: its own romfs folder's after them win a path)
             let r = out.join("romfs");
             if disk.kind(&r) == Some(EntryKind::Dir) {
-                n += add_tree(disk, b, &r, "", layer, 0, &mut parts.members);
+                n += add_tree(disk, b, &r, "", layer, 0, &mut parts);
             }
             let p = out.join("patches");
             if disk.kind(&p) == Some(EntryKind::Dir) {
@@ -4465,8 +4562,15 @@ fn build_layers(
                 });
             }
         }
+        // (as the emulators layer them: the mod's romfs/ over its romfslite/, a later copy of the layer's taking a path)
+        if let Some(root) = &romfslite {
+            n += add_tree(disk, b, root, "", layer, 0, &mut parts);
+        }
         if let Some(root) = &romfs {
-            n += add_tree(disk, b, root, "", layer, 0, &mut parts.members);
+            n += add_tree(disk, b, root, "", layer, 0, &mut parts);
+        }
+        if let Some(root) = &romfs_ext {
+            add_ext(disk, root, "", layer, 0, &mut parts.ext);
         }
         if let Some(p) = &patches {
             add_patches(disk, p, "patches", layer, 0, &mut parts.patches);
@@ -4488,11 +4592,12 @@ fn build_layers(
                 None => {}
             }
         }
-        let (np, nm) = (parts.patches.len() - had.0, parts.members.len() - had.1);
+        let (np, nm, na) = (parts.patches.len() - had.0, parts.members.len() - had.1, parts.assets.len() - had.2);
         if !again {
             log(&format!(
-                "mods: {}: {n} RomFS files{}{}",
+                "mods: {}: {n} RomFS files{}{}{}",
                 id,
+                if na > 0 { format!(" ({na} of them asset patches)") } else { String::new() },
                 if nm > 0 { format!(", {nm} member files") } else { String::new() },
                 if np > 0 { format!(", {np} typed patches") } else { String::new() }
             ));
@@ -4507,7 +4612,10 @@ fn build_layers(
                 merged = Some(content::merge::merge(b, &parts, rom, cache_dir, &name));
             }
             None if !parts.is_empty() => {
-                warn("mods: the mods' member files and typed patches are not applied: this run reads no game files");
+                warn(
+                    "mods: the mods' asset patches, member files and typed patches are not applied: this run reads no \
+                     game files",
+                );
             }
             None => {}
         }
@@ -4526,7 +4634,9 @@ fn build_layers(
 /// Every file and folder under `dir` added to the table being built as layer `layer`'s (`rel`: `dir`'s RomFS path,
 /// `""` for the `romfs` folder itself), by name order, links left out: how many files. A folder named as an archive
 /// (its name ends in `.zs`, any case) is not a folder of the RomFS: its files are members of that archive, by their
-/// path inside it ([`content::merge::MemberFile`], into `members`).
+/// path inside it ([`content::merge::MemberFile`], into `parts.members`). A file whose name ends in `.lspatch` (any
+/// case) is an asset patch of the game's file of its name without it ([`content::merge::AssetPatch`], into
+/// `parts.assets`), not a file of the RomFS.
 fn add_tree(
     disk: &dyn Disk,
     b: &mut content::layers::Builder<'_>,
@@ -4534,7 +4644,7 @@ fn add_tree(
     rel: &str,
     layer: usize,
     depth: usize,
-    members: &mut Vec<content::merge::MemberFile>,
+    parts: &mut content::merge::Parts,
 ) -> usize {
     if depth > ROMFS_DEPTH {
         return 0;
@@ -4549,21 +4659,68 @@ fn add_tree(
         let key = content::layers::key(&path);
         match e.kind {
             EntryKind::Dir if name.len() > 3 && name.as_bytes()[name.len() - 3..].eq_ignore_ascii_case(b".zs") => {
-                add_members(disk, &host, &path, "", layer, 0, members);
+                add_members(disk, &host, &path, "", layer, 0, &mut parts.members);
             }
             EntryKind::Dir => {
                 b.add(&key, &host, &path, 0, 0, true, layer);
-                n += add_tree(disk, b, &host, &path, layer, depth + 1, members);
+                n += add_tree(disk, b, &host, &path, layer, depth + 1, parts);
             }
             EntryKind::File => {
-                let (size, mtime) = disk.meta(&host).unwrap_or((0, 0));
-                b.add(&key, &disk.host_path(&host), &path, size, mtime, false, layer);
+                if let Some(target) = content::binpatch::target_of(&path) {
+                    // (the layer's later patch of a path takes the earlier's place, as its later copy does: romfs/'s
+                    // over romfslite/'s)
+                    let k = content::layers::key(target);
+                    parts.assets.retain(|a| a.layer != layer || content::layers::key(&a.rel) != k);
+                    parts.assets.push(content::merge::AssetPatch {
+                        layer,
+                        rel: target.to_owned(),
+                        host: disk.host_path(&host),
+                    });
+                } else {
+                    let (size, mtime) = disk.meta(&host).unwrap_or((0, 0));
+                    b.add(&key, &disk.host_path(&host), &path, size, mtime, false, layer);
+                }
                 n += 1;
             }
             EntryKind::Other => {}
         }
     }
     n
+}
+
+/// The IPS patches (`<path>.ips`) and stubs (`<path>.stub`) under `dir`, an emulator mod's `romfs_ext/` folder (`rel`:
+/// `dir`'s path in it), any case, links and other files left out.
+fn add_ext(disk: &dyn Disk, dir: &Path, rel: &str, layer: usize, depth: usize, out: &mut Vec<content::merge::ExtFile>) {
+    if depth > ROMFS_DEPTH {
+        return;
+    }
+    let Some(mut entries) = disk.list(dir) else { return };
+    entries.sort_by(|x, y| x.name.cmp(&y.name));
+    for e in entries {
+        let Some(name) = e.name else { continue };
+        let path = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
+        match e.kind {
+            EntryKind::Dir => add_ext(disk, &dir.join(&name), &path, layer, depth + 1, out),
+            EntryKind::File => {
+                let lower = name.to_ascii_lowercase();
+                let kind = if lower.ends_with(".ips") && lower.len() > 4 {
+                    content::merge::ExtKind::Ips
+                } else if lower.ends_with(".stub") && lower.len() > 5 {
+                    content::merge::ExtKind::Stub
+                } else {
+                    continue;
+                };
+                let cut = if kind == content::merge::ExtKind::Ips { 4 } else { 5 };
+                out.push(content::merge::ExtFile {
+                    layer,
+                    rel: path[..path.len() - cut].to_owned(),
+                    kind,
+                    host: disk.host_path(&dir.join(&name)),
+                });
+            }
+            EntryKind::Other => {}
+        }
+    }
 }
 
 /// The member files under `dir`, a mod's folder named as the archive `archive` (`member`: `dir`'s path inside it),
