@@ -327,8 +327,8 @@ impl Loader {
     }
 
     /// The plan's key: the mod's script files and mod.toml by content, its other files by path, size and last write,
-    /// its settings marked `restart` by value, and a library mod's anchored folder (the campaign's data it reads) the
-    /// same way: a campaign whose data changed runs the module again.
+    /// its settings marked `restart` by value, the mods that load (what `hasMod` answers), and a library mod's anchored
+    /// folder (the campaign's data it reads) the same way: a campaign whose data changed runs the module again.
     pub(super) fn plan_key(
         &self,
         services: &Services,
@@ -358,10 +358,11 @@ impl Loader {
                 Err(_) => mix_str(h, "(unreadable)"),
             };
         }
-        // (the mods it names that load: a module that asks `hasMod` of an optional one declares another content with
-        // it than without, so the plan kept for the one is not the other's)
-        for d in m.dependencies.iter().filter(|d| self.loads(&d.id)) {
-            h = mix_str(mix_str(h, "loads"), &d.id);
+        // (the mods that load: a module that asks `hasMod` of a mod declares another content with it than without, and
+        // it may ask any id, one it names or not (the campaign systems ask for their siblings), so the plan kept for one
+        // set of mods is not another's)
+        for r in self.rows.iter().filter(|r| self.row_loads(r)) {
+            h = mix_str(mix_str(h, "loads"), &r.id);
         }
         if let Some(data) = anchored {
             h = mix_str(h, "anchored");
