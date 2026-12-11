@@ -612,9 +612,39 @@ impl Work<'_> {
     /// (or none). The search and `redirect` read these: a flow that fails is refused.
     fn check_links(&self) -> Result<(), String> {
         let n = self.f.nevents;
+        // (first, from the counts alone: the lists' bytes in all no more than the bytes before the relocation table.
+        // The game's lists are each their own; a flow whose events share one long list many times over is refused,
+        // so this check, `redirect` and the loop guard read each at most as many entries as the file has bytes)
+        let mut bytes = 0usize;
+        for i in 0..n {
+            let e = i * self.f.es;
+            let count = usize::from(r16(&self.ev, e + EV_A));
+            bytes += match self.ev[e + EV_TYPE] {
+                EV_SWITCH | EV_SUBFLOW_SWITCH => count * 8,
+                EV_FORK => count * 2,
+                _ => 0,
+            };
+            if bytes > self.f.relt {
+                return Err("an event flow whose events' cases and branches are more than its data holds".to_owned());
+            }
+        }
+        let mut done = std::collections::BTreeSet::new();
         for i in 0..n {
             let e = i * self.f.es;
             let t = self.ev[e + EV_TYPE];
+            // (a list named again, the same place and count: checked once)
+            if matches!(t, EV_SWITCH | EV_SUBFLOW_SWITCH | EV_FORK)
+                && !done.insert((
+                    t == EV_FORK,
+                    r64(&self.ev, e + if t == EV_FORK { EV_PARAMS } else { EV_CASES }),
+                    r16(&self.ev, e + EV_A),
+                ))
+            {
+                if t == EV_FORK && r16(&self.ev, e + EV_B) != NONE && usize::from(r16(&self.ev, e + EV_B)) >= n {
+                    return Err(format!("an event flow whose event {i}'s join is an event it does not have"));
+                }
+                continue;
+            }
             let links = self.links(i);
             let lists = matches!(t, EV_SWITCH | EV_SUBFLOW_SWITCH | EV_FORK);
             if lists && links.len() != usize::from(r16(&self.ev, e + EV_A)) {
@@ -1839,6 +1869,32 @@ pub(crate) mod tests {
         let p = patch(r#"{"op": "branch", "id": "C", "before": "A", "flag": "Test.F", "then": "Fork"}"#);
         let out = apply(&made_up_flow(), &[PatchUse { patch: &p, layer: 1 }], &names);
         assert!(out.failures[0].why.contains("would route to itself"), "{:?}", out.failures);
+    }
+
+    #[test]
+    fn a_flow_whose_switches_share_one_long_case_list_is_refused_quickly() {
+        // (every event made a switch of 65535 cases on Choice's one list, which the file is far too small to hold)
+        let mut f = made_up_flow();
+        let cases = r64(&f, event_at(&f, 5) + EV_CASES);
+        for i in 0..EVENTS.len() {
+            let e = event_at(&f, i);
+            f[e + EV_TYPE] = EV_SWITCH;
+            w16(&mut f, e + EV_A, 0xffff);
+            w64(&mut f, e + EV_CASES, cases);
+        }
+        let t = std::time::Instant::now();
+        let out = apply(&f, &[PatchUse { patch: &tune(), layer: 1 }], &names);
+        assert!(t.elapsed().as_millis() < 500, "{:?}", t.elapsed());
+        assert!(out.flow.is_none() && out.failures[0].why.contains("more than its data holds"), "{:?}", out.failures);
+        // (two switches on one list the file holds: checked once, applied)
+        let mut f = made_up_flow();
+        let e = event_at(&f, 0);
+        f[e + EV_TYPE] = EV_SWITCH;
+        w16(&mut f, e + EV_A, 2);
+        w16(&mut f, e + EV_B, 1);
+        w64(&mut f, e + EV_CASES, cases);
+        let out = apply(&f, &[PatchUse { patch: &tune(), layer: 1 }], &names);
+        assert!(out.flow.is_some(), "{:?}", out.failures);
     }
 
     /// The made-up flow's event `i`'s offset in it.
