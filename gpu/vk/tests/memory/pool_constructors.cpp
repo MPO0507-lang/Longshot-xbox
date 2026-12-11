@@ -144,7 +144,14 @@ TEST_CASE("create_image and the images' pool: the setting, the memory object of 
     need(src_block(vma, "VmaPool images_pool() {"), {"std::call_once(image_pool_once, make_images_pool)"});
     need(src_block(vma, "bool create_image(const VkImageCreateInfo& ci"),
          {"pool == image_pool_if_made() && image_pool_small && !dedicated", "a memory object of its own %s in %.1f ms (%d so far)",
-          "the pool %s in %.1f ms"});
+          "the pool %s in %.1f ms",
+          // (the pool tried first, with the pool's own flags; the retry a copy of the create info with the dedicated bit set, and
+          // only beside the 8 MB blocks: an override pool's refusal goes straight on to VMA's own blocks; a refused retry too)
+          "pai.pool = pool;", "dai.flags |= VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;",
+          "vmaCreateImage(vma, &ci, &dai, &image, &allocation, nullptr) == VK_SUCCESS;", "if (own_ok) return made();",
+          "if (small) {",
+          "if (vmaCreateImage(vma, &ci, &ai, &image, &allocation, nullptr) == VK_SUCCESS) return made();",
+          "mb < 0 ? \"size unknown, \"", "const auto t0 = small ?"});
     need(src_block(vma, "uint64_t reusable_block_free(uint64_t block_free) {"),   // (the utility pool's free space, when the textures have a pool)
          {"texture_pool ? image_pool_if_made() : VK_NULL_HANDLE"});
 }

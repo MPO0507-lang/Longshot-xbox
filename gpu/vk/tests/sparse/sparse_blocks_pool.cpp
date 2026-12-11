@@ -58,7 +58,8 @@ int vmaAllocateMemory(int, const VkMemoryRequirements* r, const VmaAllocationCre
     return VK_SUCCESS;
 }
 void buffer_count(VmaAllocation, bool) {}
-VmaPool sparse_pool{};
+VmaPool sparse_pool{}, texture_pool{}, utility_pool{};   // (the textures' pool when they have one, the images' pool when made)
+VmaPool image_pool_if_made() { return utility_pool; }
 uint32_t sparse_pool_type = UINT32_MAX;
 std::atomic<uint32_t> sparse_pool_refused{};
 #include "cut/sparse_blocks_pool.inc"
@@ -107,6 +108,18 @@ static int run_case(const char* c) {
         REQ(!vram_compact::room_in_blocks(used, allowed, reusable_block_free(block_free), false));
         pool_block_bytes = 1024ull << 20, pool_allocation_bytes = 0;   // (more free there than counted in all: none left, not a wrap)
         REQ(reusable_block_free(block_free) == 0);
+        // (the images' pool: its free space is left out of the textures' only when they have a pool of their own; with the textures
+        // made in it, RX_VK_COMPACT=0, it stays counted)
+        pool_block_bytes = 256ull << 20, pool_allocation_bytes = 56ull << 20;   // (200 MB free in the sparse pool)
+        Pool utility{};
+        utility_pool = &utility;
+        REQ(reusable_block_free(block_free) == 600ull << 20);   // (no texture pool: the utility pool's is not taken off, same stand-in numbers)
+        Pool textures{};
+        texture_pool = &textures;
+        REQ(reusable_block_free(block_free) == 400ull << 20);   // (taken off twice: the stand-in gives both pools the same statistics)
+        REQ(!vram_compact::room_in_blocks(used, allowed, reusable_block_free(block_free), false));
+        texture_pool = nullptr;
+        REQ(reusable_block_free(block_free) == 600ull << 20);
         return 0;
     }
     // (the pool made, the driver refusing it a new block: the page asked again of VMA's default blocks, which may still hold room)

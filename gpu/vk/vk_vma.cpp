@@ -401,9 +401,10 @@ bool create_image(const VkImageCreateInfo& ci, VkImage& image, VmaAllocation& al
         double pool_ms = 0;
         bool tried_pool = false, pool_ok = false;
         if (pool != target_image_pool || target_pool_takes(ci, need)) {
-            const auto t0 = std::chrono::steady_clock::now();
+            // (the clock is read only for the 8 MB pool, the one whose refusal is told)
+            const auto t0 = small ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
             pool_ok = vmaCreateImage(vma, &ci, &pai, &image, &allocation, nullptr) == VK_SUCCESS;
-            pool_ms = ms_since(t0);
+            if (small) pool_ms = ms_since(t0);
             tried_pool = true;
         }
         if (pool_ok) return made();
@@ -413,13 +414,18 @@ bool create_image(const VkImageCreateInfo& ci, VkImage& image, VmaAllocation& al
             const auto t1 = std::chrono::steady_clock::now();
             const bool own_ok = vmaCreateImage(vma, &ci, &dai, &image, &allocation, nullptr) == VK_SUCCESS;
             const double own_ms = ms_since(t1);
-            // (a vkAllocateMemory each, ~170 ms on AMD's driver: the first 16 told, then the 32nd, 64th..., failed or not)
+            // (a vkAllocateMemory each, ~170 ms on AMD's driver for 128 MB ones: the first 16 told, then the 32nd, 64th..., failed
+            // or not. The size is the one made, or, refused, the one the image asked for)
             static std::atomic<int> own{0};
-            if (const int k = ++own; k <= 16 || !(k & (k - 1)))
-                logf("vk: a %ux%u image (format %d, %.2f MB) not taken by the images' pool (8 MB blocks): the pool %s in %.1f ms, "
+            if (const int k = ++own; k <= 16 || !(k & (k - 1))) {
+                VkMemoryRequirements asked{};
+                const VkMemoryRequirements* mr = need ? need->get() : image_requirements(ci, &asked) ? &asked : nullptr;
+                const double mb = own_ok ? allocation_size(allocation) / 1048576.0 : mr ? mr->size / 1048576.0 : -1.0;
+                logf("vk: a %ux%u image (format %d, %s%.2f MB) not taken by the images' pool (8 MB blocks): the pool %s in %.1f ms, "
                      "a memory object of its own %s in %.1f ms (%d so far)", ci.extent.width, ci.extent.height, (int)ci.format,
-                     own_ok ? allocation_size(allocation) / 1048576.0 : 0.0, tried_pool ? "refused it" : "not tried", pool_ms,
-                     own_ok ? "made" : "refused", own_ms, k);
+                     mb < 0 ? "size unknown, " : own_ok ? "" : "asked ", mb < 0 ? 0.0 : mb, tried_pool ? "refused it" : "not tried",
+                     pool_ms, own_ok ? "made" : "refused", own_ms, k);
+            }
             if (own_ok) return made();
         }
     }
