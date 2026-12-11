@@ -169,10 +169,10 @@ fn game_stream_head() -> Option<Vec<u8>> {
     host_sys::romfs::head(&host_sys::romfs::case(MUSIC)?, 0x200)
 }
 
-/// Whether the game's title music can be replaced: `Err` with why not (the game's stream is not one
-/// [`content::assets::bwav::from_sound`] can stand in for: in the game this was written for, 6 channels of another codec,
-/// begun from a prefetch in `Sound/Resource/Event_Dm_Title_0005.bars.zs` that a replacement would have to match). A game
-/// whose RomFS does not answer (the fake game) is let through: it makes no music.
+/// Whether the game's title music can be replaced: `Err` with why not (the game's stream is neither DSP-ADPCM that
+/// [`content::assets::bwav::from_sound`] makes nor Opus that [`content::assets::bwav::opus::write`] makes: the game's is
+/// 6 channels of Opus, begun from the prefetch in `Sound/Resource/Event_Dm_Title_0005.bars.zs`). A game whose RomFS does
+/// not answer (the fake game) is let through: it makes no music.
 pub fn music_replaceable() -> Result<(), String> {
     match game_stream_head() {
         Some(head) => music_kind(&head).map(|_| ()),

@@ -116,10 +116,9 @@ doc = """Plays this music in place of the title's, from the next time the title 
 WAV file of the mod's own folder, at most 16 MB, made the game's own stream on the player's PC as \
 `longshot/content`'s `sound` makes one (the title's channels, 48 kHz, looping as the title's does), on a thread of its \
 own and once: the next start with the same file finds it made. Until it is made, the game's music plays (the log says \
-when it is). False when another mod holds the title screen, or when the game's title music cannot be replaced yet: \
-**Preview**: the title's music in this game is a 6-channel stream of another codec, begun from a prefetch in the \
-event's sound archive, which no writer of Longshot's makes yet, so for now this answers false and the log says why \
-(docs/modding/title-screen.md#music)."""
+when it is). The title's music in this game is a 6-channel Opus stream: the file's left and right are put on its channels of \
+pan 0 and 1, the others silent, by the game's own Opus encoder (docs/modding/title-screen.md#music). False when \
+another mod holds the title screen, or when the file cannot be made the game's stream (the log says why)."""
 params = [{ name = "music", type = "string", doc = "The sound file's path in the mod's folder." }]
 returns = { type = "bool", doc = "True when it is being made (or found made) for the title's next start." }
 
@@ -135,7 +134,7 @@ name = "pressed"
 since = "0.1"
 permission = "ui.title"
 phase = "acquire"
-order = 34
+order = 38
 payload = "TitleScreenPressed"
 doc = """A press on the mod's entry while it has the focus: A, left or right, and with the capture on B, up or down too. \
 Delivered at the acquire phase, after the input's events, only to the mod whose entry it is."""
@@ -145,7 +144,7 @@ name = "focusChanged"
 since = "0.1"
 permission = "ui.title"
 phase = "acquire"
-order = 33
+order = 37
 payload = "TitleScreenFocus"
 doc = """The mod's entry got the focus or lost it (the focus moved, the title list left). Delivered at the acquire \
 phase, only to the mod whose entry it is."""
