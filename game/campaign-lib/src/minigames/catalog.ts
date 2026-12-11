@@ -17,10 +17,16 @@ export const MINIGAMES = "minigames";
 /** This submod: the campaign starts a round through it (its export `startRound`). */
 export const MINIGAMES_MOD = MODS.minigames;
 
-const gameFiles = (): string[] => assetFiles(files.list, dataDir(MINIGAMES), "minigame");
+/** Every minigame file of the campaign's data, read: a round or (`way: "game"`) a game minigame (./game.ts). */
+export const minigameFiles = (read: (file: string) => string = files.textSync): { file: string; value: Json }[] =>
+  assetFiles(files.list, dataDir(MINIGAMES), "minigame").map((file) => ({ file, value: parsed(file, read(file)) }));
+
+/** Whether a minigame file is a game minigame changed in place (`way: "game"`): no round of the campaign's. */
+export const gameWay = (v: Json): boolean => typeof v === "object" && v !== null && !Array.isArray(v) && (v as { way?: Json }).way === "game";
 
 export function readMinigames(items: readonly Item[], read: (file: string) => string = files.textSync): Minigame[] {
-  return checked(gameFiles().map((file) => ({ file, game: readMinigameFile(file, parsed(file, read(file))) })), items);
+  const rounds = minigameFiles(read).filter((f) => !gameWay(f.value));
+  return checked(rounds.map(({ file, value }) => ({ file, game: readMinigameFile(file, value) })), items);
 }
 
 function checked(read: { file: string; game: Minigame }[], items: readonly Item[]): Minigame[] {
