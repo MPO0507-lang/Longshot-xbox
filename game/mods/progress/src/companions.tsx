@@ -84,10 +84,9 @@ function Corner({ c, states, area }: { c: Catalogue; states: State[]; area: stri
 }
 
 let corner: Mounted | null = null;
-let cornerArea = "";
 
-/** The Progress window opens (main.tsx): the panel goes at once. HUD roots are drawn under the windows and the window's
- *  card is 90% opaque, so the panel would show through it; the ticks leave it off while the window is open
+/** The panel goes at once; main.tsx's as the Progress window opens: HUD roots are drawn under the windows and the
+ *  window's card is 90% opaque, so the panel would show through it. The ticks leave it off while the window is open
  *  (windowOpen), and show it again once it closes if it is always shown (on entering an area, the next area's) */
 export function hideCorner(): void {
   corner?.unmount();
@@ -105,6 +104,58 @@ function showCorner(c: Catalogue, states: State[], area: string, always: boolean
   corner?.unmount();
   corner = mount(el, { surface: "hud", id: "corner", title: t("Progress: the area's corner"), region: "right",
     margin: 24, ...(always ? {} : { for: CORNER_SECONDS }) });
+}
+
+/** Ticks in play since the last load or cutscene: the corner waits CORNER_AFTER of them, so it shows once the player
+ *  plays, not under a load's or an entrance cutscene's hidden HUD (where its seconds would run out unseen) */
+let inPlay = 0;
+const CORNER_AFTER = 3;
+/** What the panel shows: its area, the states, whether it was always shown, its language */
+let cornerArea = "";
+let cornerStates: State[] | null = null;
+let cornerWasAlways = false;
+let cornerLang = "";
+
+function updateCorner(changed: boolean): void {
+  const mode = Number(settings.get("progress_corner")), always = mode === CORNER_ALWAYS, g = state();
+  if (!changed)
+    inPlay = g.mode === "play" ? inPlay + 1 : 0;
+  // (the language changed in the menu: shown again, in it)
+  if (lang() !== cornerLang) {
+    cornerLang = lang();
+    if (corner?.isMounted) {
+      hideCorner();
+      cornerArea = "";
+    }
+  }
+  if (g.mode === "title" || mode === CORNER_OFF || (!always && cornerWasAlways))
+    hideCorner();
+  // (the title: the next save's first area is an entry, the same area as the last save's included)
+  if (g.mode === "title")
+    cornerArea = "";
+  cornerWasAlways = always;
+  if (g.mode !== "play" || mode === CORNER_OFF) {
+    follow("corner", false);
+    return;
+  }
+  // (the catalogue asked of the game at the first tick in play that needs it; shown from the tick after it came)
+  const c = catalogueNow();
+  if (!c) {
+    void load();
+    return;
+  }
+  const area = hereNow(c), shown = corner?.isMounted === true;
+  // (the game's values needed on entering an area, while it shows, or always shown: on entering an area, once its
+  //  seconds are over, nothing is read until the next area)
+  const reads = inPlay >= CORNER_AFTER && !windowOpen() && (area !== cornerArea || shown || always);
+  follow("corner", reads);
+  const now = reads ? statesNow() : null;
+  // (shown, it is drawn again only when a line's state changed, its seconds left as they are)
+  if (now && (area !== cornerArea || (shown ? now !== cornerStates : always))) {
+    showCorner(c, now, area, always, always || area === cornerArea);
+    cornerArea = area;
+    cornerStates = now;
+  }
 }
 
 // ---- the marks in the world ----
@@ -163,81 +214,41 @@ function clearMarks(): void {
   pins.clear();
 }
 
-// ---- the loop ----
+/** The language the marks are in */
+let marksLang = "";
 
-/** Ticks in play since the last load or cutscene: the corner waits CORNER_AFTER of them, so it shows once the player
- *  plays, not under a load's or an entrance cutscene's hidden HUD (where its seconds would run out unseen) */
-let inPlay = 0;
-let cornerWasAlways = false;
-const CORNER_AFTER = 3;
-/** The states the corner panel shows */
-let cornerStates: State[] | null = null;
-/** The language the panel and the marks are in */
-let shownLang = "";
-
-/** `changed`: a read of the game moved a line's state (onChange): shown now, with no tick counted in play */
-function tick(changed = false): void {
-  // (the language changed in the menu: the panel shown again and the marks mounted again, in it)
-  if (lang() !== shownLang) {
-    shownLang = lang();
+function updateMarks(): void {
+  const on = settings.get("progress_marks") === true, g = state();
+  // (off, the title, or the language changed in the menu: gone, mounted again in it)
+  if (!on || g.mode === "title" || lang() !== marksLang) {
     clearMarks();
-    if (corner?.isMounted) {
-      corner.unmount();
-      corner = null;
-      cornerArea = "";
-    }
+    marksLang = lang();
   }
-  const cornerMode = Number(settings.get("progress_corner"));
-  const marksOn = settings.get("progress_marks") === true;
-  const g = state();
-  if (!changed)
-    inPlay = g.mode === "play" ? inPlay + 1 : 0;
-  const always = cornerMode === CORNER_ALWAYS;
-  if (corner?.isMounted && (g.mode === "title" || cornerMode === CORNER_OFF || (!always && cornerWasAlways))) {
-    corner.unmount();
-    corner = null;
-  }
-  // (the title: the next save's first area is an entry, the same area as the last save's included)
-  if (g.mode === "title")
-    cornerArea = "";
-  cornerWasAlways = always;
-  // (the labels off, or the title: gone before any return below, whatever the panel does)
-  if (!marksOn || g.mode === "title")
-    clearMarks();
-  if (g.mode !== "play" || (cornerMode === CORNER_OFF && !marksOn)) {
-    follow("companions", false);
+  if (!on || g.mode !== "play") {
+    follow("marks", false);
     return;
   }
-  // (the catalogue asked of the game at the first tick in play that needs it; shown from the tick after it came)
   const c = catalogueNow();
   if (!c) {
     void load();
     return;
   }
-  const area = hereNow(c);
-  const shown = corner?.isMounted === true;
-  // (the panel needs the game's values on entering an area, while it shows, or always shown; the labels always. On
-  //  entering an area, once its seconds are over and the labels off, nothing is read until the next area)
-  const cornerReads = cornerMode !== CORNER_OFF && inPlay >= CORNER_AFTER && !windowOpen()
-    && (area !== cornerArea || shown || always);
-  follow("companions", cornerReads || marksOn);
-  if (!cornerReads && !marksOn)
-    return;
-  const now = statesNow();
-  if (!now)
-    return;
-  // (shown, it is drawn again only when a line's state changed, its seconds left as they are)
-  if (cornerReads && (area !== cornerArea || (shown ? now !== cornerStates : always))) {
-    showCorner(c, now, area, always, always || area === cornerArea);
-    cornerArea = area;
-    cornerStates = now;
-  }
+  // (the labels need the game's values all the time they are on)
+  follow("marks", true);
   // (on the next frame, with a callback's time of its own; the labels turned off meanwhile mount nothing)
-  if (marksOn)
-    after(0, () => {
-      if (settings.get("progress_marks") === true && state().mode === "play")
-        showMarks(c, now, Number(settings.get("progress_marks_distance")) || 40);
-    });
+  after(0, () => {
+    const states = statesNow();
+    if (states && settings.get("progress_marks") === true && state().mode === "play")
+      showMarks(c, states, Number(settings.get("progress_marks_distance")) || 40);
+  });
+}
+
+// ---- the loop ----
+
+/** `changed`: a read of the game moved a line's state (onChange): shown now, with no tick counted in play */
+function tick(changed = false): void {
+  updateCorner(changed);
+  updateMarks();
 }
 
 /** The loop, and when it last ran: a callback that runs out of its time ends its every() for good, so a map loaded
