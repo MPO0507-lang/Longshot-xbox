@@ -11,6 +11,7 @@ use host_sys::files::SaveProgress;
 use crate::call::{self, Caller};
 use crate::locations::Location;
 use crate::mem;
+use crate::pause::PauseType;
 
 /// How long a save may take to be committed before it counts as not made.
 pub const WAIT_NS: i64 = 10_000_000_000;
@@ -20,6 +21,23 @@ pub const WAIT_NS: i64 = 10_000_000_000;
 const REASON: u64 = 0;
 /// The component of the holder the save manager is (`saves.managerOf`).
 const MANAGER: u64 = 12;
+/// The pause types the game's pause menu holds while it is up.
+const PAUSE_MENU: u32 = PauseType::PreGame.bit() | PauseType::Game.bit() | PauseType::PostGame.bit();
+
+/// The reason the menu gives when a save fails.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Why {
+    /// None of the others (a timeout, a build or a moment with no save manager).
+    #[default]
+    Other,
+    /// The title screen or the file select is up.
+    Title,
+    Loading,
+    /// A conversation, cutscene or movie is playing.
+    Cutscene,
+    /// The game's pause menu is up: it holds its autosaves.
+    Paused,
+}
 
 /// Where the save under way is.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -34,7 +52,7 @@ enum At {
     /// Committed.
     Saved,
     /// Not made.
-    Failed,
+    Failed(Why),
 }
 
 #[derive(Debug, Default)]
@@ -61,19 +79,28 @@ impl Save {
         }
     }
 
-    /// A frame: `can` whether the game is one to save now, `saves` the host's saves so far, `request` the game's own
-    /// (false: not made).
-    fn step(&mut self, now: i64, saves: SaveProgress, can: impl FnOnce() -> bool, request: impl FnOnce() -> bool) {
+    /// A frame: `refusal` why the game is not one to save now (`None`: it is), `saves` the host's saves so far,
+    /// `request` the game's own (false: not made).
+    fn step(
+        &mut self,
+        now: i64,
+        saves: SaveProgress,
+        refusal: impl FnOnce() -> Option<Why>,
+        request: impl FnOnce() -> bool,
+    ) {
         let over = match self.at {
             At::Asked => {
-                if can() && request() {
+                if let Some(why) = refusal() {
+                    At::Failed(why)
+                } else if request() {
                     self.at = At::Waiting { before: saves.begun, until: now.saturating_add(WAIT_NS) };
                     return;
+                } else {
+                    At::Failed(Why::Other)
                 }
-                At::Failed
             }
             At::Waiting { before, until } if saves.done > before && saves.done_ns <= until => At::Saved,
-            At::Waiting { until, .. } if now >= until => At::Failed,
+            At::Waiting { until, .. } if now >= until => At::Failed(Why::Other),
             _ => return,
         };
         self.at = if std::mem::take(&mut self.again) { At::Asked } else { over };
@@ -84,16 +111,27 @@ impl Save {
             At::Idle => 0,
             At::Asked | At::Waiting { .. } => 1,
             At::Saved => 2,
-            At::Failed => 3,
+            At::Failed(_) => 3,
+        }
+    }
+
+    /// Why it failed ([`WHYS`]'s index), 0 when it did not.
+    fn why(&self) -> u8 {
+        match self.at {
+            At::Failed(why) => why as u8,
+            _ => 0,
         }
     }
 }
 
 /// The state's names, by [`Save::state`].
 const STATES: [&str; 4] = ["", "saving", "saved", "failed"];
+/// The failures' reasons, by [`Save::why`]: `""` for any other.
+const WHYS: [&str; 5] = ["", "title", "loading", "cutscene", "paused"];
 
 static SAVE: Mutex<Save> = Mutex::new(Save { run: 0, at: At::Idle, again: false });
-/// [`status`] without the lock, read every frame: the run, then the state in the low byte.
+/// [`status`] without the lock, read every frame: the run, then the reason in the second byte and the state in the low
+/// byte.
 static STATUS: AtomicU64 = AtomicU64::new(0);
 
 fn save() -> MutexGuard<'static, Save> {
@@ -101,7 +139,7 @@ fn save() -> MutexGuard<'static, Save> {
 }
 
 fn publish(s: &Save) {
-    STATUS.store(u64::from(s.run) << 8 | u64::from(s.state()), Ordering::Release);
+    STATUS.store(u64::from(s.run) << 16 | u64::from(s.why()) << 8 | u64::from(s.state()), Ordering::Release);
 }
 
 /// A save asked for.
@@ -113,23 +151,30 @@ pub fn ask() {
 
 /// A test's status in place of the real one, until `None`.
 #[cfg(feature = "fake")]
-static SAID: Mutex<Option<(u32, String)>> = Mutex::new(None);
+static SAID: Mutex<Option<(u32, String, String)>> = Mutex::new(None);
 
-/// A test's: [`status`] says this, `state` one of its names.
+/// A test's: [`status`] says this, `state` and `why` one of their names.
 #[cfg(feature = "fake")]
-pub fn set_for_tests(said: Option<(u32, &str)>) {
-    *SAID.lock().unwrap_or_else(PoisonError::into_inner) = said.map(|(run, state)| (run, state.to_owned()));
+pub fn set_for_tests(said: Option<(u32, &str, &str)>) {
+    *SAID.lock().unwrap_or_else(PoisonError::into_inner) =
+        said.map(|(run, state, why)| (run, state.to_owned(), why.to_owned()));
 }
 
-/// The latest request: which, and `""` (none yet), `"saving"`, `"saved"` or `"failed"`.
+/// The latest request: which, its state (`""` none yet, `"saving"`, `"saved"` or `"failed"`), and when it failed, why
+/// (`"title"`, `"loading"`, `"cutscene"`, `"paused"`, else `""`).
 #[must_use]
-pub fn status() -> (u32, &'static str) {
+pub fn status() -> (u32, &'static str, &'static str) {
     #[cfg(feature = "fake")]
-    if let Some((run, state)) = SAID.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
-        return (*run, STATES.iter().find(|s| *s == state).copied().unwrap_or(""));
+    if let Some((run, state, why)) = SAID.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
+        let name = |names: &[&'static str], by: &str| names.iter().find(|s| *s == &by).copied().unwrap_or("");
+        return (*run, name(&STATES, state), name(&WHYS, why));
     }
     let v = STATUS.load(Ordering::Acquire);
-    (u32::try_from(v >> 8).unwrap_or(0), STATES.get((v & 0xff) as usize).copied().unwrap_or(""))
+    (
+        u32::try_from(v >> 16).unwrap_or(0),
+        STATES.get((v & 0xff) as usize).copied().unwrap_or(""),
+        WHYS.get(((v >> 8) & 0xff) as usize).copied().unwrap_or(""),
+    )
 }
 
 /// What of the game says whether there is progress to save now.
@@ -140,6 +185,8 @@ struct Game {
     loading: bool,
     event: bool,
     movie: bool,
+    /// The game's pause menu is up.
+    paused: bool,
     /// A map is named, and Link has updated in this run. (However long ago: the game's own pause menu stops him.)
     played: bool,
 }
@@ -152,13 +199,32 @@ impl Game {
             loading: crate::state::loading(mgr) == Some(true),
             event: crate::state::event() == Some(true),
             movie: crate::video::movie_playing(),
+            paused: pause_menu_up(crate::pause::types(), crate::menus::up_now),
             played: crate::state::map(mgr).is_some_and(|m| !m.is_empty()) && crate::player::seen_ns().is_some(),
         }
     }
 
-    fn can_save(self) -> bool {
-        self.played && !self.title && !self.loading && !self.event && !self.movie
+    /// Reject the request before it reaches the save manager. The title screen can also set the loading flag.
+    fn refusal(self) -> Option<Why> {
+        if self.title {
+            Some(Why::Title)
+        } else if self.loading {
+            Some(Why::Loading)
+        } else if self.event || self.movie {
+            Some(Why::Cutscene)
+        } else if self.paused {
+            Some(Why::Paused)
+        } else if !self.played {
+            Some(Why::Other)
+        } else {
+            None
+        }
     }
+}
+
+/// Fall back to recent menu updates only when the pause manager is unavailable.
+fn pause_menu_up(types: Option<u32>, recent_menu: impl FnOnce() -> bool) -> bool {
+    types.map_or_else(recent_menu, |held| held & PAUSE_MENU != 0)
 }
 
 /// The game asked to save: false when this build or this moment has no save manager.
@@ -183,10 +249,15 @@ pub fn step(caller: &mut impl Caller) {
         return;
     }
     let before = s.at;
-    s.step(host_sys::time::now_ns(), host_sys::files::save_progress(), || Game::now().can_save(), || request(caller));
+    s.step(host_sys::time::now_ns(), host_sys::files::save_progress(), || Game::now().refusal(), || request(caller));
     publish(&s);
     if s.at != before {
-        host_sys::log::info(&format!("save now: {}", STATES[usize::from(s.state())]));
+        let (state, why) = (STATES[usize::from(s.state())], WHYS[usize::from(s.why())]);
+        if why.is_empty() {
+            host_sys::log::info(&format!("save now: {state}"));
+        } else {
+            host_sys::log::info(&format!("save now: {state} ({why})"));
+        }
     }
 }
 
@@ -199,7 +270,7 @@ mod tests {
     }
 
     fn told(s: &mut Save, begun: u32) {
-        s.step(0, saves(begun, 0, 0), || true, || true);
+        s.step(0, saves(begun, 0, 0), || None, || true);
     }
 
     fn look(s: &mut Save, now: i64, p: SaveProgress) {
@@ -250,24 +321,55 @@ mod tests {
     fn refused_or_never_committed_fails() {
         let mut s = Save::default();
         s.ask();
-        s.step(0, saves(0, 0, 0), || false, || unreachable!());
-        assert_eq!(s.state(), 3);
+        s.step(0, saves(0, 0, 0), || None, || false);
+        assert_eq!((s.state(), s.why()), (3, 0), "the game did not take the request");
         s.ask();
         told(&mut s, 0);
         look(&mut s, WAIT_NS, saves(1, 0, 0));
-        assert_eq!((s.run, s.state()), (2, 3));
+        assert_eq!((s.run, s.state(), s.why()), (2, 3, 0));
     }
 
     #[test]
-    fn no_save_off_play_and_one_in_a_long_pause() {
-        // (a pause menu held for any time keeps these: Link has updated, the map is named)
+    fn only_the_pause_menu_blocks_a_save_by_pause_type() {
+        for kind in PauseType::ALL {
+            let menu = matches!(kind, PauseType::PreGame | PauseType::Game | PauseType::PostGame);
+            assert_eq!(pause_menu_up(Some(kind.bit()), || unreachable!()), menu, "{kind:?}");
+        }
+        assert!(!pause_menu_up(Some(0), || true));
+        assert!(pause_menu_up(None, || true));
+        assert!(!pause_menu_up(None, || false));
+    }
+
+    #[test]
+    fn a_refusal_says_why() {
         let play = Game { played: true, ..Game::default() };
-        assert!(play.can_save());
+        assert_eq!(play.refusal(), None);
         // (back on the title, the map flag kept)
-        assert!(!Game { title: true, ..play }.can_save());
-        assert!(!Game { loading: true, ..play }.can_save());
-        assert!(!Game { event: true, ..play }.can_save());
-        assert!(!Game { movie: true, ..play }.can_save());
-        assert!(!Game::default().can_save());
+        assert_eq!(Game { title: true, loading: true, ..play }.refusal(), Some(Why::Title));
+        assert_eq!(Game { loading: true, ..play }.refusal(), Some(Why::Loading));
+        assert_eq!(Game { event: true, ..play }.refusal(), Some(Why::Cutscene));
+        assert_eq!(Game { movie: true, ..play }.refusal(), Some(Why::Cutscene));
+        assert_eq!(Game { paused: true, ..play }.refusal(), Some(Why::Paused));
+        assert_eq!(Game::default().refusal(), Some(Why::Other));
+        for (why, name) in
+            [(Why::Title, "title"), (Why::Loading, "loading"), (Why::Cutscene, "cutscene"), (Why::Paused, "paused")]
+        {
+            let mut s = Save::default();
+            s.ask();
+            s.step(0, saves(0, 0, 0), || Some(why), || unreachable!());
+            assert_eq!((s.state(), WHYS[usize::from(s.why())]), (3, name));
+        }
+    }
+
+    #[test]
+    fn the_status_carries_the_reason() {
+        let mut s = Save::default();
+        s.ask();
+        s.step(0, saves(0, 0, 0), || Some(Why::Cutscene), || unreachable!());
+        publish(&s);
+        assert_eq!(status(), (1, "failed", "cutscene"));
+        s.ask();
+        publish(&s);
+        assert_eq!(status(), (2, "saving", ""), "a new request has no reason yet");
     }
 }
