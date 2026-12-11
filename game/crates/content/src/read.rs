@@ -645,7 +645,8 @@ fn position(x: &Doc<'_>, off: u32) -> Option<String> {
     triple(x, off, 1.0)
 }
 
-/// Three finite numbers of a placement (its Translate, Rotate or Scale), each times `k`, as `[x,y,z]`.
+/// Three finite numbers of a placement (its Translate, Rotate or Scale), each times `k`, as `[x,y,z]`. A scaled one (a
+/// Rotate in degrees) is rounded to 1e-4, so a float32 pi reads 180, not 180.000005.
 fn triple(x: &Doc<'_>, off: u32, k: f64) -> Option<String> {
     let off = off as usize;
     if !x.fits(off, 4 + 4 + 12) || x.d[off] != 0xC0 || x.rd(off + 1, 3) != 3 {
@@ -654,7 +655,8 @@ fn triple(x: &Doc<'_>, off: u32, k: f64) -> Option<String> {
     let mut b = String::from("[");
     for i in 0..3 {
         let t = x.d[off + 4 + i];
-        let d = number(x, t, x.rd(off + 8 + 4 * i, 4))? * k;
+        let d = number(x, t, x.rd(off + 8 + 4 * i, 4))?;
+        let d = if k == 1.0 { d } else { (d * k * 1e4).round() / 1e4 + 0.0 };
         if !d.is_finite() {
             return None;
         }
@@ -713,11 +715,12 @@ fn placement_links(x: &Doc<'_>, o: &mut Out, actor: u32) {
 /// comma-separated).
 ///
 /// Each is `{"id": 16 lower-case hex digits, "actor", "layer", "file" (when given), "name" (its Name string, when it
-/// has one: a Gossip Stone's is its message's label), "position": [x, y, z], "rotation": its Rotate in degrees ([0, 0,
-/// 0] without one), "scale": its Scale ([1, 1, 1] without one), "params": its Dynamic as JSON, {} without one, "links":
-/// linked placement ids when there are any}`. An actor without a Gyaml or a Hash, with a Hash of 0, or with a Translate
-/// that is not three finite numbers is left out (a [`PlacementQuery::whole`] read fails instead); one without a
-/// Translate is at [0, 0, 0]. On an error `json` holds what was made before it.
+/// has one: a Gossip Stone's is its message's label), "position": [x, y, z], "rotation": its Rotate in degrees to 1e-4
+/// ([0, 0, 0] without one, or when it is not three finite numbers), "scale": its Scale ([1, 1, 1] likewise), "params":
+/// its Dynamic as JSON, {} without one, "links": linked placement ids when there are any}`. An actor without a Gyaml or a
+/// Hash, with a Hash of 0, or with a Translate that is not three finite numbers is left out (a
+/// [`PlacementQuery::whole`] read fails instead); one without a Translate is at [0, 0, 0]. On an error `json` holds what
+/// was made before it.
 pub fn placements_part(
     data: &[u8],
     q: &PlacementQuery<'_>,
@@ -1489,7 +1492,7 @@ mod tests {
         assert_eq!(count, 2);
         assert_eq!(
             json,
-            r#"{"id":"0000000000000011","actor":"Obj_A","layer":"main","file":"Banc/x.bcett.byml.zs","position":[1,2.5,-3],"rotation":[0,180.000005,0],"scale":[2,1,0.5],"params":{"Count":3}},{"id":"0000000000000022","actor":"Obj_C","layer":"main","file":"Banc/x.bcett.byml.zs","position":[0,0,0],"rotation":[0,0,0],"scale":[1,1,1],"params":{}}"#
+            r#"{"id":"0000000000000011","actor":"Obj_A","layer":"main","file":"Banc/x.bcett.byml.zs","position":[1,2.5,-3],"rotation":[0,180,0],"scale":[2,1,0.5],"params":{"Count":3}},{"id":"0000000000000022","actor":"Obj_C","layer":"main","file":"Banc/x.bcett.byml.zs","position":[0,0,0],"rotation":[0,0,0],"scale":[1,1,1],"params":{}}"#
         );
         // in parts of one byte: one placement each
         let (mut json, mut count, mut next) = (String::new(), 0, 0);
