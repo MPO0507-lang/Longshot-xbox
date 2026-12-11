@@ -23,10 +23,11 @@ export declare function readNpcsSpread(known: Known, read: (file: string) => str
 /** The characters of the game's the campaign takes (npc/3 `takes`), read alone: what a mod that talks through them
  *  reads when the NPCs mod is not in the game (the dialogs: a taken character's talk is a patch of its schedule, which
  *  no NPCs mod makes). The new characters (`look`) are left out unread: they are the NPCs mod's. Checked as
- *  `readNpcs` checks them (one NPC a schedule file, what each asks of the siblings). */
-export declare function readTakenNpcs(read?: (file: string) => string): Npc[];
+ *  `readNpcs` checks them (one NPC a schedule file, what each asks of the siblings, and a talk's shop and minigame
+ *  against `known`'s, when given: the dialogs mod gives its). */
+export declare function readTakenNpcs(read?: (file: string) => string, known?: Known): Npc[];
 /** The same, spread over frames (`tick` awaited between files). */
-export declare function readTakenNpcsSpread(read: (file: string) => string, tick: () => Promise<void>): Promise<Npc[]>;
+export declare function readTakenNpcsSpread(read: (file: string) => string, tick: () => Promise<void>, known?: Known): Promise<Npc[]>;
 /** A hider's day with its seek's spots: one action a spot (at the day's start, the last of the day: it wins over its
  *  own place while held), each held while its spot's flag is set (the seek's runtime sets the one picked for it). */
 export declare function hiding(npc: Npc, seeks: readonly Seek[], at: At): Npc;
