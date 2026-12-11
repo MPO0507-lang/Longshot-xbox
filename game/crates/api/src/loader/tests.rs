@@ -5767,6 +5767,25 @@ fn a_campaign_s_inline_submod_never_loads_without_it() {
 }
 
 #[test]
+fn a_campaign_that_cannot_load_is_said_on_what_it_lacks_and_the_players_mods_load() {
+    let disk = Arc::new(MemDisk::new());
+    campaign_with_inline(&disk, "{\"mods\":[{\"id\":\"mooki/story\"},{\"id\":\"a/plain\"}]}");
+    // (the campaign also needs a mod that is not installed)
+    disk.put(
+        "/p/mods/mooki/story/mod.toml",
+        "id = \"mooki/story\"\nname = \"Story\"\nversion = \"1.0.0\"\napi = \"0.3\"\nsaves = \"separate\"\n\
+         dependencies = [\"mooki/story.look\", \"a/missing\"]\n[campaign]\ntitle = \"Story\"\n",
+    );
+    let mut l = Loader::new(config(&disk, &[]));
+    l.scan();
+    assert_eq!(l.campaign(), None, "no campaign is played");
+    let story = &l.rows()[l.row("mooki/story").unwrap()];
+    assert_eq!(story.reason, Some(OffReason::DependencyMissing), "{}", story.why);
+    assert!(story.why.contains("a/missing"), "said on the mod it lacks, not on its own submod: {}", story.why);
+    assert!(l.loads("a/plain"), "the game's own story: the player's mods load");
+}
+
+#[test]
 fn an_installed_copy_of_an_inline_submod_is_left_out_for_the_campaign_s() {
     let disk = Arc::new(MemDisk::new());
     campaign_with_inline(&disk, "{\"mods\":[{\"id\":\"mooki/story\"}]}");
