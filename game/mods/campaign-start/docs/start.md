@@ -45,20 +45,23 @@ at each load. The mod's [README](../README.md) has the table.
 
 ## In one of the game's maps
 
-A campaign with no map of its own may begin in one of the game's: `"arrive": "KakarikoVillage:StartPos_Gate"`. The
+A campaign with no map of its own may begin in one of the game's: `"arrive": "KakarikoVillage:KakarikoVillage_Entrance"`. The
 game's New Game then loads the map it always does (no map of the campaign's takes Kokiri Forest's place); once its
 opening is over (the start's `skip`s, or the game's own) and the playthrough has been in play `waits.begin` seconds,
 Link is made the start's `age`, then taken to the map by the game's own travel (`world.travel`, the map's start
 position by name, as a door takes him; up to `waits.tries` tries), then given the start's `gives`, and
 `:start.begun` is set. A start position the map does not have is the game's to resolve (it may leave Link at the map's
-origin): take the name from the game's own map (its `StartPos` names). The map is named as the game names it; its
-age's file is the one used.
+origin): take the name from the game's own map (its start positions' names: Kakariko Village has
+`KakarikoVillage_Entrance` and `Kakariko_MountainTrailSide`, among others; `read.placements` lists a map's). The map is
+named as the game names it, with its age (`KakarikoVillage_Adult`) or without (`KakarikoVillage`): without, the
+start takes the place's map of Link's age once his `age` is made (the game's travel takes a map's full name, as
+`world.destinations()` lists them). A map of no age (`InsideTheDekuTree`) is named as it is.
 
 ```json
 {
   "format": "flame.start/2",
   "skip": ["Opening_Introduction", "Opening_LoadingKokiriForest"],
-  "arrive": "KakarikoVillage",
+  "arrive": "KakarikoVillage:Kakariko_MountainTrailSide",
   "age": "adult",
   "gives": [{ "item": "Item_Bottle" }, { "rupees": 50 }]
 }

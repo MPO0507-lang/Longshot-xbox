@@ -30,7 +30,7 @@
       }
     },
     "arrive": {
-      "description": "Where a new game begins: <map id>:<arrival point>, as an exit names it (emberfall:Gate); or one of the game's maps by its name and one of its start positions (KakarikoVillage:StartPos_Gate; none: its first entrance)",
+      "description": "Where a new game begins: <map id>:<arrival point>, as an exit names it (emberfall:Gate); or one of the game's maps by its name and one of its start positions (KakarikoVillage:KakarikoVillage_Entrance; none: its first entrance)",
       "type": "string",
       "pattern": "^([a-z][a-z0-9]*(-[a-z0-9]+)*:[A-Za-z][A-Za-z0-9_]*|[A-Z][A-Za-z0-9]*(_[A-Za-z0-9]+)*(:[A-Za-z][A-Za-z0-9_]{0,63})?)$"
     },

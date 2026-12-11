@@ -34,9 +34,35 @@ import { type Start, WAITS, beginsAnything, waitsOf } from "../vendor/@longshot/
  *  map is that first one). A start with an arrival asks for the maps mod (the reader refuses it without). */
 export const mapName = firstMapGameName;
 
+/** A game map's name without its age and variant (`KakarikoVillage_Adult_Alternative`: `KakarikoVillage`). */
+const bare = (map: string): string => map.replace(/_(Alternative|MQ)$/, "").replace(/_(Child|Adult)$/, "");
+
+/** One of the game's maps as the game's travel takes it (`world.travel`: a map `world.destinations()` lists): the name
+ *  as written when a destination has it (`KakarikoVillage_Adult`, `InsideTheDekuTree`); a name without its age
+ *  (`KakarikoVillage`) the destination's map of that place for `age` (Link's: the travel takes him in his age), else
+ *  its other age's. A name no destination has stays as written (the travel says why it is not taken). */
+export function gameTravelName(map: string, age: "child" | "adult" | null | undefined, destinations: readonly { readonly child: string | null; readonly adult: string | null }[]): string {
+  if (destinations.some((d) => d.child === map || d.adult === map)) return map;
+  const own = (name: string | null): name is string => name !== null && bare(name) === map;
+  const d = destinations.find((x) => own(x.child) || own(x.adult));
+  if (!d) return map;
+  const [first, second] = age === "adult" ? [d.adult, d.child] : [d.child, d.adult];
+  return own(first) ? first : own(second) ? second : map;
+}
+
+/** The game's destinations (none in a Longshot without world.destinations: the names stay as written). */
+function destinations(): readonly { readonly child: string | null; readonly adult: string | null }[] {
+  if (!has("world.destinations")) return [];
+  try {
+    return world.destinations();
+  } catch {
+    return [];
+  }
+}
+
 /** The arrival's map as the game names it to travel there: a campaign map's game name, or one of the game's maps as
- *  written. */
-const travelName = (to: NonNullable<Start["arrive"]>): string => (to.game ? to.map : mapName(to.map));
+ *  its travel takes it (a name without its age: the map of Link's age, `gameTravelName`). */
+const travelName = (to: NonNullable<Start["arrive"]>): string => (to.game ? gameTravelName(to.map, state().age, destinations()) : mapName(to.map));
 
 /** Whether the game's map Link is in (`state().map`) is the arrival's: a campaign map's game name, or one of the game's
  *  maps in either age's file. */

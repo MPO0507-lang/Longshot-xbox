@@ -4,7 +4,8 @@
 
 import type { FakeGame, Tests } from "longshot/testing";
 
-import { BEGIN_AFTER, atArrival, hereIn, startBeginning } from "../src/runtime.ts";
+import * as runtime from "../src/runtime.ts";
+import { BEGIN_AFTER, atArrival, hereIn, startBeginning, travelTo } from "../src/runtime.ts";
 import { readStartFile } from "../vendor/@longshot/campaign-lib@0.1.0/dist/start/start.js";
 import type { Json } from "@longshot/campaign-lib/data/read";
 
@@ -65,6 +66,31 @@ export default {
     await game.frames(AFTER * 2);
     assert.equal(asked.length, 3, asked.join(" | "));
     assert.deepEqual(game.faults, []);
+  },
+
+  "an arrival in a game map named without its age travels to that place's map of Link's age (the game's travel takes no bare name)": async (game: FakeGame, assert) => {
+    await game.start();
+    game.enterMap("TestVillage_Adult", { age: "adult", timeOfDay: 9 });
+    // (the fake game's travel knows the game's destinations: Kakariko Village is one, by its maps of either age; a bare
+    // name is no destination's, and the game's travel refuses it: UnknownNameError)
+    let refused: unknown = null;
+    try {
+      await travelTo("KakarikoVillage", "KakarikoVillage_Entrance", 1, true);
+    } catch (e) {
+      refused = e;
+    }
+    assert.equal(refused, null, `taken to the game's travel, not refused: ${String(refused)}`);
+    assert.deepEqual(game.faults, []);
+  },
+
+  "a game map's name for the travel: as written when a destination has it, else that place's map of Link's age": (_game: FakeGame, assert) => {
+    const places = [{ child: "TestVillage_Child", adult: "TestVillage_Adult" }, { child: "TestTree", adult: null }, { child: null, adult: "TestFort_Adult" }, { child: "TestCastle", adult: "TestRuin" }];
+    const name = (map: string, age: "child" | "adult" | null) => runtime.gameTravelName(map, age, places);
+    assert.deepEqual([name("TestVillage", "adult"), name("TestVillage", "child"), name("TestVillage", null)], ["TestVillage_Adult", "TestVillage_Child", "TestVillage_Child"]);
+    assert.deepEqual([name("TestVillage_Child", "adult"), name("TestTree", "adult"), name("TestCastle", "adult")], ["TestVillage_Child", "TestTree", "TestCastle"], "a destination's own map: as written");
+    assert.equal(name("TestFort", "child"), "TestFort_Adult", "a place of one age only: that age's map");
+    assert.equal(name("TestNowhere", "adult"), "TestNowhere", "no destination's: as written, the travel says why");
+    assert.equal(runtime.gameTravelName("TestVillage", "adult", []), "TestVillage", "no destinations to read: as written");
   },
 
   "a start with gifts and no arrival gives them once in play; Link already its age is not switched": async (game: FakeGame, assert) => {
