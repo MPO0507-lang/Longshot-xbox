@@ -4,11 +4,22 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Longshot native rewrites (local only: game-derived data)</title>
+<script>try { document.documentElement.dataset.theme = localStorage.getItem("fmap-theme") ||
+  (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"); } catch (e) {}</script>
 <style>
   :root {
     --page:#e8ecef; --surf:#ffffff; --ink:#18222c; --ink2:#5a6672; --line:#d5dbe0; --soft:#f3f5f7; --link:#1b64be;
-    --free:#d9dee3;
+    --free:#d9dee3; --unknown:#e6e6e6; --onink:#fff; --track:#eef1f3; --chart:#f7f9fa; --bar:#9aa6b1; --grpline:#c3cbd2;
+    --gpu:#33414e; --up:#b3261e; --down:#1f7a35; --warnbg:#fff6dc; --warnline:#e9c46a; --lim:#fdf3f1; --near:#fdf8ec;
+    --tipbg:#18222c; --tipink:#eef1f4; --tipink2:#a9b4bf; --o1:#006c10; --o2:#b87700; --o3:#3b2f99; --halo:#fff;
     font-family: Bahnschrift, "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  }
+  :root[data-theme=dark] {
+    color-scheme:dark;
+    --page:#0e1419; --surf:#172029; --ink:#e2e8ee; --ink2:#98a6b3; --line:#2c3843; --soft:#1e2832; --link:#70b2ff;
+    --free:#34404b; --unknown:#47525d; --onink:#0e1419; --track:#25303a; --chart:#121a21; --bar:#5b6875; --grpline:#3a4753;
+    --gpu:#a3b4c4; --up:#ff8073; --down:#62d27e; --warnbg:#3a3014; --warnline:#8f7120; --lim:#3b201d; --near:#342b16;
+    --tipbg:#2a3641; --tipink:#eef1f4; --tipink2:#a9b4bf; --o1:#4bd46b; --o2:#f6b93e; --o3:#a899ff; --halo:#0e1419;
   }
   * { box-sizing:border-box; }
   [hidden] { display:none !important; }
@@ -43,7 +54,7 @@
   .seg-btns { display:inline-flex; border:1px solid var(--line); border-radius:6px; overflow:hidden; background:var(--surf); }
   .seg-btns button { border:0; background:none; padding:4px 10px; cursor:pointer; }
   .seg-btns button + button { border-left:1px solid var(--line); }
-  .seg-btns button[aria-pressed=true] { background:var(--ink); color:#fff; }
+  .seg-btns button[aria-pressed=true] { background:var(--ink); color:var(--onink); }
   select, input[type=search] { padding:4px 6px; border:1px solid var(--line); border-radius:6px; background:var(--surf); }
   input[type=search] { width:230px; }
   .chips { display:flex; gap:4px; }
@@ -61,23 +72,23 @@
   #tools > button { border:1px solid var(--line); background:var(--surf); border-radius:999px; padding:3px 12px; cursor:pointer; color:var(--ink2); }
   #tools > button:hover { color:var(--ink); border-color:var(--ink2); }
   #tourbtn { padding:3px 12px 3px 4px !important; display:flex; gap:6px; align-items:center; }
-  #tourbtn b { display:inline-grid; place-items:center; width:20px; height:20px; border-radius:50%; background:var(--ink); color:#fff; font-size:12px; }
+  #tourbtn b { display:inline-grid; place-items:center; width:20px; height:20px; border-radius:50%; background:var(--ink); color:var(--onink); font-size:12px; }
   #crumbs { grid-row:3; } #wrap { grid-row:4; }
   body.wide #wrap { grid-column:1/3; margin-right:20px; } body.wide #crumbs { grid-column:1/3; } body.wide aside, body.wide #controls { display:none; }
-  #crumbs { flex-wrap:wrap; } #rbanner { flex:1 1 100%; order:3; background:#fff6dc; border:1px solid #e9c46a; border-radius:6px; padding:3px 10px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; min-width:0; }
+  #crumbs { flex-wrap:wrap; } #rbanner { flex:1 1 100%; order:3; background:var(--warnbg); border:1px solid var(--warnline); border-radius:6px; padding:3px 10px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; min-width:0; }
   #rbanner button { margin-right:8px; }
   .specs { margin:0 0 10px; } .specs summary { cursor:pointer; color:var(--ink2); }
   #fchart { position:static; display:block; width:100%; height:190px; cursor:crosshair; border-radius:4px; }
   .fhead { display:flex; flex-wrap:wrap; gap:6px 18px; align-items:baseline; margin-bottom:6px; }
   .fgrid { display:grid; grid-template-columns:minmax(0,1fr) 300px; gap:16px; margin-top:10px; }
   .fgrid h3 { font-size:14px; margin:4px 0 4px; font-weight:600; }
-  .fgrid table { margin-bottom:8px; } .fgrid td.up { color:#b3261e; font-weight:600; } .fgrid td.down { color:#1f7a35; }
+  .fgrid table { margin-bottom:8px; } .fgrid td.up { color:var(--up); font-weight:600; } .fgrid td.down { color:var(--down); }
   .moments li, .marks li { cursor:pointer; padding:3px 4px; border-bottom:1px solid var(--line); list-style:none; }
   .moments, .marks { padding:0; margin:0 0 10px; } .moments li:hover, .marks li:hover { background:var(--soft); }
-  .warn { background:#fff6dc; border-left:3px solid #e9a21d; padding:4px 8px; margin:4px 0 8px; }
+  .warn { background:var(--warnbg); border-left:3px solid #e9a21d; padding:4px 8px; margin:4px 0 8px; }
   #mainview { position:absolute; inset:0; overflow:auto; background:var(--surf); border:1px solid var(--line); border-radius:4px; padding:14px 18px; }
   .verdict { border-left:4px solid var(--ink); background:var(--soft); padding:8px 12px; margin-bottom:12px; max-width:110ch; }
-  .verdict.gpu { border-color:#33414e; } .verdict.thread, .verdict.pool { border-color:#c0392b; } .verdict.chain { border-color:#e9a21d; }
+  .verdict.gpu { border-color:var(--gpu); } .verdict.thread, .verdict.pool { border-color:#c0392b; } .verdict.chain { border-color:#e9a21d; }
   .verdict h2 { font-size:16px; margin:0 0 3px; font-weight:600; } .verdict p { margin:0; }
   .tlegend { display:flex; flex-wrap:wrap; gap:4px 14px; margin:0 0 6px; color:var(--ink2); font-size:12px; }
   .thead, .trow > summary, .trow.gpu > div { display:grid; grid-template-columns:minmax(150px,24%) minmax(160px,1fr) 7ch 9ch; gap:12px; align-items:center; }
@@ -89,12 +100,12 @@
   .trow[open] > summary::before { content:"\25BE"; }
   .trow > summary, .trow.gpu > div { padding-left:2ch; position:relative; }
   .trow.gpu > div { padding-top:5px; padding-bottom:5px; }
-  .trow.lim { background:#fdf3f1; } .trow.near { background:#fdf8ec; }
+  .trow.lim { background:var(--lim); } .trow.near { background:var(--near); }
   .tname { overflow-wrap:anywhere; }
   .tbusy, .tms { text-align:right; font-variant-numeric:tabular-nums; }
-  .tbar { position:relative; display:flex; height:16px; background:#eef1f3; border-radius:3px; overflow:hidden; }
-  .tbar i { height:100%; } .tbar i + i { box-shadow:inset 1px 0 0 #fff; }
-  .tbar .sat { position:absolute; left:90%; top:-2px; bottom:-2px; border-left:2px dashed #18222c; }
+  .tbar { position:relative; display:flex; height:16px; background:var(--track); border-radius:3px; overflow:hidden; }
+  .tbar i { height:100%; } .tbar i + i { box-shadow:inset 1px 0 0 var(--surf); }
+  .tbar .sat { position:absolute; left:90%; top:-2px; bottom:-2px; border-left:2px dashed var(--ink); }
   .badge { display:inline-block; margin-left:6px; padding:0 6px; border-radius:3px; background:#c0392b; color:#fff; font-size:11.5px; }
   .badge.near { background:#e9a21d; color:var(--ink); }
   .tag { display:inline-block; margin-left:6px; padding:0 5px; border:1px solid var(--line); border-radius:3px; color:var(--ink2); font-size:11.5px; }
@@ -103,12 +114,12 @@
   .tdet .fnl { margin-left:0; }
   #tourov { position:fixed; inset:0; z-index:10; }
   #tourhole { position:fixed; border-radius:6px; box-shadow:0 0 0 4000px rgba(24,34,44,.55); outline:2px solid #fff; pointer-events:none; }
-  #tourcard { position:fixed; width:min(360px, calc(100vw - 24px)); max-height:calc(100vh - 24px); overflow:auto; background:var(--surf); border-radius:8px; padding:14px 16px 12px;
+  #tourcard { position:fixed; width:min(360px, calc(100vw - 24px)); max-height:calc(100vh - 24px); overflow:auto; background:var(--surf); border:1px solid var(--line); border-radius:8px; padding:14px 16px 12px;
               box-shadow:0 8px 28px rgba(0,0,0,.25); }
   #tourcard h2 { margin:0 0 4px; font-size:16px; font-weight:600; } #tourcard p { margin:0 0 10px; }
   #tourcard .tnav { position:sticky; bottom:-12px; background:var(--surf); padding:6px 0 12px; display:flex; gap:8px; align-items:center; } #tourcard .tnav span { flex:1; color:var(--ink2); font-size:12px; }
   #tourcard button { border:1px solid var(--line); background:var(--surf); border-radius:6px; padding:4px 12px; cursor:pointer; }
-  #tourcard button.primary { background:var(--ink); color:#fff; border-color:var(--ink); }
+  #tourcard button.primary { background:var(--ink); color:var(--onink); border-color:var(--ink); }
   #showing { color:var(--ink2); margin-left:10px; }
   #wrap { grid-column:1; position:relative; margin:0 0 14px 20px; min-height:0; }
   canvas { position:absolute; inset:0; width:100%; height:100%; background:var(--surf); border:1px solid var(--line); border-radius:4px; cursor:pointer; }
@@ -142,10 +153,10 @@
   .risk { display:inline-block; min-width:30px; padding:0 5px; border-radius:3px; text-align:center; color:#fff; }
   .risk.l0 { background:#fbd9c1; color:var(--ink); } .risk.l1 { background:#f4a06e; color:var(--ink); }
   .risk.l2 { background:#d9602e; } .risk.l3 { background:#9e3210; }
-  #tip { position:fixed; pointer-events:none; background:var(--ink); color:#eef1f4; padding:8px 10px; border-radius:6px;
+  #tip { position:fixed; pointer-events:none; background:var(--tipbg); color:var(--tipink); padding:8px 10px; border-radius:6px;
          max-width:420px; font-size:12.5px; display:none; z-index:5; }
   #tip h2 { font-size:13.5px; margin:0 0 2px; } #tip .name { margin-bottom:4px; }
-  #tip dl.kv dt, #tip .muted, #tip .note { color:#a9b4bf; }
+  #tip dl.kv dt, #tip .muted, #tip .note { color:var(--tipink2); }
   .note { color:var(--ink2); font-size:12.5px; }
   @media (max-width: 900px) {
     body { grid-template-columns:1fr; grid-template-rows:auto auto auto 70vh auto; height:auto; overflow:auto; }
@@ -185,7 +196,7 @@
 </section>
 
 <div id="crumbs"><div class="seg-btns" role="group" aria-label="View" id="viewsw" hidden>
-  <button data-v="map" aria-pressed="true" title="Every game function as a box">All functions</button><button data-v="overhead" aria-pressed="false" title="Where the measured time goes and which thread limits the frame">Overhead</button><button data-v="frames" aria-pressed="false" title="Each frame's time, and what ran in the slow ones">Frames</button></div><div id="crumbtxt"></div><div id="rbanner" hidden></div><div id="tools"><button id="exportbtn" type="button" hidden title="Save the measured data, this PC's specs and your marked regions as one file to send">Export report</button><button id="importbtn" type="button" title="Open a report someone exported on their PC">Import report</button><input type="file" id="importfile" accept=".json,application/json" hidden><button id="tourbtn" type="button" title="A short guided tour of this page"><b>?</b>Tour</button></div></div>
+  <button data-v="map" aria-pressed="true" title="Every game function as a box">All functions</button><button data-v="overhead" aria-pressed="false" title="Where the measured time goes and which thread limits the frame">Overhead</button><button data-v="frames" aria-pressed="false" title="Each frame's time, and what ran in the slow ones">Frames</button></div><div id="crumbtxt"></div><div id="rbanner" hidden></div><div id="tools"><button id="exportbtn" type="button" hidden title="Save the measured data, this PC's specs and your marked regions as one file to send">Export report</button><button id="importbtn" type="button" title="Open a report someone exported on their PC">Import report</button><input type="file" id="importfile" accept=".json,application/json" hidden><button id="themebtn" type="button" title="Switch between a light and a dark page">Dark</button><button id="tourbtn" type="button" title="A short guided tour of this page"><b>?</b>Tour</button></div></div>
 <div id="wrap"><canvas id="cv" aria-label="Treemap of the game's functions"></canvas><div id="mainview" hidden></div></div>
 
 <aside>
@@ -205,10 +216,13 @@ const FORGE = "https://git.magicbean.dev/MagicBeanDev/Longshot/pulls/";
 // Kinds: eight categorical hues in fixed order, the minor kinds in greys (the key and the tooltip name them).
 const KCOL = {"rendering":"#257de0","animation":"#f47230","physics/collision":"#00b894","AI/actors":"#f2a600",
   "effects/particles":"#ee7fac","gameplay":"#008a17","audio":"#6a4ce2","UI/text":"#ec4647","OS/system":"#a8a8a8",
-  "maths":"#8a8a8a","network/online":"#6f6f6f","video/movie":"#c4c4c4","input":"#575757","unknown":"#e6e6e6"};
+  "maths":"#8a8a8a","network/online":"#6f6f6f","video/movie":"#c4c4c4","input":"#575757","unknown":"var(--unknown)"};
 const ST = ["Open", "Rewritten", "In a PR", "Claimed"], SCODE = {done:1, pr:2, claimed:3};
-const SCOL = ["#d9dee3", "#2e9e44", "#e9a21d", "#7a6ad8"];
-const OUT = {1:["#006c10",[]], 2:["#b87700",[6,3]], 3:["#3b2f99",[3,3]]};
+const SCOL = ["var(--free)", "#2e9e44", "#e9a21d", "#7a6ad8"];
+const OUT = {1:["var(--o1)",[]], 2:["var(--o2)",[6,3]], 3:["var(--o3)",[3,3]]};
+// A colour on a canvas: "var(--x)" is the theme's value (looked up once a theme).
+let THC = {};
+const cssv = c => c.startsWith("var(") ? (THC[c] ??= getComputedStyle(document.documentElement).getPropertyValue(c.slice(4, -1)).trim()) : c;
 // Rewrite risk: one hue, light to dark. Levels: low < 25, medium < 50, high from 50.
 const RBIN = [[0,"0–24 low","#fbd9c1"],[25,"25–49 medium","#f4a06e"],[50,"50–74 high","#d9602e"],[75,"75–100 very high","#9e3210"]];
 const rbin = r => r >= 75 ? 3 : r >= 50 ? 2 : r >= 25 ? 1 : 0;
@@ -358,7 +372,7 @@ function start(M) {
     const r = cv.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
     cv.width = r.width * dpr; cv.height = r.height * dpr; ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, r.width, r.height); rects = []; budget = 40000;
-    if (!view.items.length) { ctx.fillStyle = "#5a6672"; ctx.font = "14px Bahnschrift, system-ui";
+    if (!view.items.length) { ctx.fillStyle = cssv("var(--ink2)"); ctx.font = "14px Bahnschrift, system-ui";
       ctx.fillText(metric() === "time" && thr >= 0 && !Object.keys(S.threads[thr].fns).length ? `${S.threads[thr].name} runs no game code: open the Overhead tab to see its time.`
         : "No function matches these filters. Turn a filter off or clear the search.", 20, 32); return; }
     layout(view, 1, 1, r.width - 2, r.height - 2);
@@ -383,12 +397,14 @@ function start(M) {
     if (m === "status") { let k = 0; for (let s = 1; s < 4; s++) if (c.sw[s] > c.sw[k]) k = s; return SCOL[k]; }
     return KCOL[kname(c.kind)];
   }
+  // (the theme's neutral fills, var(...), take the theme's ink)
+  const textOn = col => col.startsWith("var(") ? cssv("var(--ink)") : DARK_TEXT.has(col) ? "#18222c" : "#fff";
   const DARK_TEXT = new Set(["#f2a600","#e6e6e6","#c4c4c4","#a8a8a8","#fbd9c1","#f4a06e","#d9dee3","#e9a21d","#ee7fac","#00b894"]);
   function outline(code, x, y, w, h, lw) {
     const [col, full] = OUT[code];
     const dash = w < 12 || h < 12 ? full.map(d => d / 2) : full;   // (a tiny box's loop is shorter than one whole dash)
-    ctx.setLineDash([]); ctx.strokeStyle = "#fff"; ctx.lineWidth = lw + 2; ctx.strokeRect(x + lw / 2, y + lw / 2, w - lw, h - lw);
-    ctx.setLineDash(dash); ctx.strokeStyle = col; ctx.lineWidth = lw; ctx.strokeRect(x + lw / 2, y + lw / 2, w - lw, h - lw);
+    ctx.setLineDash([]); ctx.strokeStyle = cssv("var(--halo)"); ctx.lineWidth = lw + 2; ctx.strokeRect(x + lw / 2, y + lw / 2, w - lw, h - lw);
+    ctx.setLineDash(dash); ctx.strokeStyle = cssv(col); ctx.lineWidth = lw; ctx.strokeRect(x + lw / 2, y + lw / 2, w - lw, h - lw);
     ctx.setLineDash([]);
   }
   function label(t, x, y, w, h, color, bold) {
@@ -403,27 +419,27 @@ function start(M) {
     const dim = $("fade").checked;
     if (c.leaf !== undefined) {
       const i = c.leaf, col = fillOf(c);
-      ctx.globalAlpha = dim && !st[i] ? 0.28 : 1; ctx.fillStyle = col; ctx.fillRect(x, y, w, h); ctx.globalAlpha = 1;
-      if (w > 3 && h > 3) { ctx.strokeStyle = "#fff"; ctx.lineWidth = 0.6; ctx.strokeRect(x, y, w, h); }
+      ctx.globalAlpha = dim && !st[i] ? 0.28 : 1; ctx.fillStyle = cssv(col); ctx.fillRect(x, y, w, h); ctx.globalAlpha = 1;
+      if (w > 3 && h > 3) { ctx.strokeStyle = cssv("var(--surf)"); ctx.lineWidth = 0.6; ctx.strokeRect(x, y, w, h); }
       if (st[i]) outline(st[i], x, y, Math.max(w, 3), Math.max(h, 3), w > 10 && h > 10 ? 3.5 : 2);
-      if (i === focus) { ctx.strokeStyle = "#18222c"; ctx.lineWidth = 4; ctx.strokeRect(x + 2, y + 2, Math.max(w - 4, 4), Math.max(h - 4, 4)); }
-      label(nameOf(i) || fname(i), x, y, w, h, DARK_TEXT.has(col) ? "#18222c" : "#fff");
+      if (i === focus) { ctx.strokeStyle = cssv("var(--ink)"); ctx.lineWidth = 4; ctx.strokeRect(x + 2, y + 2, Math.max(w - 4, 4), Math.max(h - 4, 4)); }
+      label(nameOf(i) || fname(i), x, y, w, h, textOn(col));
       rects.push([x, y, w, h, c]); return;
     }
     if (!c.agg && w >= 70 && h >= 40 && budget > 0) {
-      ctx.fillStyle = "#f3f5f7"; ctx.fillRect(x, y, w, h);
-      ctx.strokeStyle = "#c3cbd2"; ctx.lineWidth = 1; ctx.strokeRect(x + .5, y + .5, w - 1, h - 1);
-      label(`${c.label}   ${fmtW(c.w)}`, x, y, w, 15, "#18222c", true);
+      ctx.fillStyle = cssv("var(--soft)"); ctx.fillRect(x, y, w, h);
+      ctx.strokeStyle = cssv("var(--grpline)"); ctx.lineWidth = 1; ctx.strokeRect(x + .5, y + .5, w - 1, h - 1);
+      label(`${c.label}   ${fmtW(c.w)}`, x, y, w, 15, cssv("var(--ink)"), true);
       rects.push([x, y, w, 16, c]);
       layout(c, x + 2, y + 16, w - 4, h - 18);
     } else {
       const col = fillOf(c);
-      ctx.globalAlpha = dim && !c.best ? 0.28 : 0.8; ctx.fillStyle = col; ctx.fillRect(x, y, w, h); ctx.globalAlpha = 1;
+      ctx.globalAlpha = dim && !c.best ? 0.28 : 0.8; ctx.fillStyle = cssv(col); ctx.fillRect(x, y, w, h); ctx.globalAlpha = 1;
       if (c.agg && w > 6 && h > 6) { ctx.save(); ctx.beginPath(); ctx.rect(x, y, w, h); ctx.clip(); ctx.strokeStyle = "rgba(255,255,255,.55)"; ctx.lineWidth = 1;
         for (let d = -h; d < w; d += 6) { ctx.beginPath(); ctx.moveTo(x + d, y + h); ctx.lineTo(x + d + h, y); ctx.stroke(); } ctx.restore(); }
-      ctx.strokeStyle = "#fff"; ctx.lineWidth = 1; ctx.strokeRect(x, y, w, h);
+      ctx.strokeStyle = cssv("var(--surf)"); ctx.lineWidth = 1; ctx.strokeRect(x, y, w, h);
       if (c.best === 1 || c.best === 2) outline(c.best, x, y, w, h, 1.75);
-      label(c.label, x, y, w, h, DARK_TEXT.has(col) ? "#18222c" : "#fff");
+      label(c.label, x, y, w, h, textOn(col));
       rects.push([x, y, w, h, c]);
     }
   }
@@ -555,7 +571,7 @@ function start(M) {
         `${Object.keys(t.fns).length ? `<button data-j="${j}">Show its game functions on the map</button>` : ""}</div></div></details>`; };
     const gshare = S.gpu_share ?? (S.gpu_ms && frame ? S.gpu_ms / frame : 0);
     const gpu = S.gpu_ms && gshare ? `<div class="trow gpu"><div><span class="tname"><b>GPU</b> <span class="muted">its time a frame</span>` +
-      `${L.kind === "gpu" ? `<span class="badge">the limit</span>` : ""}</span><span class="tbar"><i style="width:${Math.min(100, 100 * gshare)}%;background:#33414e"></i><b class="sat"></b></span>` +
+      `${L.kind === "gpu" ? `<span class="badge">the limit</span>` : ""}</span><span class="tbar"><i style="width:${Math.min(100, 100 * gshare)}%;background:var(--gpu)"></i><b class="sat"></b></span>` +
       `<span class="tbusy">${Math.round(100 * gshare)} %</span><span class="tms">${S.gpu_ms.toFixed(2)} ms</span></div></div>` : "";
     const title = {gpu: "The GPU limits the frame", thread: `${esc(L.thread)} limits the frame`, pool: `${esc(L.thread)} limits the frame`,
       chain: "No single thread limits the frame"}[L.kind] || "What limits the frame";
@@ -563,7 +579,7 @@ function start(M) {
       `<p class="note">${srcNote()}${frame ? ` A frame takes ${frame.toFixed(1)} ms.` : ""} A bar is one thread's time: coloured while it runs, light grey while it waits. ` +
       `Past the dashed line (90 %) a thread has no time left, so it caps the frame rate.</p>` +
       `<div class="tlegend">${LAYER_ORDER.filter(l => S.threads.some(t => t.lay[l])).map(l => `<span><i class="key" style="background:${LCOL[l]}"></i>${LNAME[l]}</span>`).join("")}` +
-      `<span><i class="key" style="background:#eef1f3;outline:1px solid var(--line)"></i>Waiting, or not running yet or any more</span></div>` +
+      `<span><i class="key" style="background:var(--track);outline:1px solid var(--line)"></i>Waiting, or not running yet or any more</span></div>` +
       `<div class="thead"><span>thread</span><span>its time: running, then waiting</span><span>running</span><span>CPU a frame</span></div>` +
       gpu + keep.map(row).join("") +
       (quiet.length ? `<details class="trow"><summary><span class="tname muted">${quiet.length} quiet threads, running under 1 % of the time</span></summary><div>${quiet.map(row).join("")}</div></details>` : "") +
@@ -600,19 +616,19 @@ function start(M) {
     c.width = r.width * dpr; c.height = r.height * dpr; g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, r.width, r.height);
     const st = fstat(F), top = Math.max(st.p99 * 1.6, st.med * 2.2), T = F.end[F.end.length - 1] || 1, L = 44, W = r.width - L - 8, H = r.height - 20;
     const X = t => L + W * t / T, Y = v => 6 + (H - 6) * (1 - Math.min(v, top) / top), ks = new Set(selKs(F));
-    g.fillStyle = "#f7f9fa"; g.fillRect(L, 6, W, H - 6);
+    g.fillStyle = cssv("var(--chart)"); g.fillRect(L, 6, W, H - 6);
     for (let k = 0; k < F.ms.length; k++) {
       const x0 = X(F.end[k] - F.ms[k]), x1 = X(F.end[k]), y = Y(F.ms[k]);
-      g.fillStyle = ks.has(k) ? "#257de0" : F.ms[k] > SLOW * st.med ? "#d9602e" : "#9aa6b1";
+      g.fillStyle = ks.has(k) ? "#257de0" : F.ms[k] > SLOW * st.med ? "#d9602e" : cssv("var(--bar)");
       g.fillRect(x0, y, Math.max(x1 - x0 - 0.3, 0.8), H - y);
       if (F.ms[k] > top) { g.beginPath(); g.moveTo(x0 - 3, 9); g.lineTo(x0 + 3, 9); g.lineTo(x0, 3); g.fill(); }
     }
     g.font = "11px Bahnschrift, system-ui"; g.textBaseline = "middle";
     for (const [v, lab, dash, al] of [[st.med, `median ${st.med.toFixed(1)} ms`, [], "left"], [st.p99, `p99 ${st.p99.toFixed(1)} ms`, [4, 3], "right"]]) {
-      g.setLineDash(dash); g.strokeStyle = "#18222c"; g.lineWidth = 1; g.beginPath(); g.moveTo(L, Y(v)); g.lineTo(L + W, Y(v)); g.stroke(); g.setLineDash([]);
-      g.fillStyle = "#18222c"; g.textAlign = al; g.fillText(lab, al === "left" ? L + 4 : L + W - 4, Y(v) - 7);
+      g.setLineDash(dash); g.strokeStyle = cssv("var(--ink)"); g.lineWidth = 1; g.beginPath(); g.moveTo(L, Y(v)); g.lineTo(L + W, Y(v)); g.stroke(); g.setLineDash([]);
+      g.fillStyle = cssv("var(--ink)"); g.textAlign = al; g.fillText(lab, al === "left" ? L + 4 : L + W - 4, Y(v) - 7);
     }
-    g.fillStyle = "#5a6672"; g.textAlign = "right"; g.fillText(`${top.toFixed(0)} ms`, L - 4, 8); g.fillText("0", L - 4, H);
+    g.fillStyle = cssv("var(--ink2)"); g.textAlign = "right"; g.fillText(`${top.toFixed(0)} ms`, L - 4, 8); g.fillText("0", L - 4, H);
     g.textAlign = "center"; g.textBaseline = "top";
     const mag = 10 ** Math.floor(Math.log10(T / 5)), step = Math.max(1000, [1, 2, 5, 10].map(x => x * mag).find(x => T / x <= 8));
     for (let t = 0, j = 0; t <= T && j < 30; t += step, j++) g.fillText(`${t / 1000} s`, X(t), H + 4);
@@ -893,6 +909,14 @@ function start(M) {
     $("tnext").focus({preventScroll: true}); card.scrollTop = 0;
   }
   function tourEnd() { $("tourov").hidden = true; tourAt = -1; if (mode !== tourFrom) setMode(tourFrom); $("tourbtn").focus(); }
+  const themeLabel = () => { $("themebtn").textContent = document.documentElement.dataset.theme === "dark" ? "Light" : "Dark"; };
+  themeLabel();
+  $("themebtn").onclick = () => {
+    const t = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+    document.documentElement.dataset.theme = t; THC = {}; themeLabel();
+    try { localStorage.setItem("fmap-theme", t); } catch (e) {}
+    if (mode === "map") draw(); else if (mode === "frames" && S && S.frames && S.frames.length) fchart();
+  };
   $("tourbtn").onclick = () => { tourFrom = mode; tourAt = 0; $("tourov").hidden = false; tourShow(); };
   $("tourov").onclick = ev => { if (ev.target === $("tourov")) tourEnd(); };
   addEventListener("keydown", ev => { if (tourAt >= 0 && ev.key === "Escape") { ev.stopImmediatePropagation(); tourEnd(); } }, true);

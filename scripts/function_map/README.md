@@ -102,6 +102,11 @@ function: parallel arrays (`addr`, `size`, `cpu`, `risk`, `kind`, `lib`, `module
 counts), `name` and `status` keyed by index, `prs` and `meta`. Before rewriting a function, check its status there and
 on the forge, and claim it in `claims.json`.
 
+To see what limits the frame now, make a few sampled runs of the build you are looking at
+([profiling](../../docs/dev/reference/profiling.md)) and build the map with `--samples` (above): `REPORT.md` gets what
+limits the frame, each thread's time and waits, and per run the slow frames and the thread that grew in them;
+`map.html` shows the same in *Overhead* and *Frames*. Both stay on your PC.
+
 ## Reading the map
 
 - **Top:** how much of the game's CPU work and code is rewritten, in a pull request, claimed or still open.
@@ -114,7 +119,8 @@ on the forge, and claim it in `claims.json`.
   Click a group to zoom; Esc or right-click goes up; a click on a function keeps its details in the side panel.
 - **Side panel:** the key, *Next targets* (the busiest open functions up to a chosen risk; click one to find it),
   *Pull requests* (click to show only that one's functions), *About the data*. With `--samples`, the *Overhead* and
-  *Frames* views sit beside *All functions*. **Tour** walks through the page in a few steps.
+  *Frames* views sit beside *All functions*. **Tour** walks through the page in a few steps;
+  **Dark** (or **Light**) switches the theme, which starts as the system's and is remembered.
 
 ## Rewrite risk
 
