@@ -58,6 +58,16 @@ struct Texture {
     VmaAllocation alloc = nullptr;
     VkImageView view = VK_NULL_HANDLE;
     VkDescriptorSet set = VK_NULL_HANDLE;
+    // (a colour one's image made for the other of SDR and HDR10, kept while the window flips between them each present, as
+    // with a pop-out window open under HDR10: swapped in again, not made again, so no descriptor set is spent. Another
+    // paper white, or a texture given back, lets it go: upload, user_texture_release)
+    struct Spare {
+        VkImage image = VK_NULL_HANDLE;
+        VmaAllocation alloc = nullptr;
+        VkImageView view = VK_NULL_HANDLE;
+        VkDescriptorSet set = VK_NULL_HANDLE;
+        uint32_t coded = 0;
+    } spare;
     int bpp() const { return format == Format::kAlpha8 ? 1 : 4; }
 };
 
@@ -946,9 +956,25 @@ bool upload(VkCommandBuffer cmd, Texture& tex) {
                            : (srgb_target ? 1u : 0u) |
                                  (coding_hdr ? (uint32_t)recording_white << 1 : 0u);
     if (tex.up && coded != tex.coded) {
-        Dead d{presents};
-        d.image = tex.image, d.alloc = tex.alloc, d.view = tex.view, d.set = tex.set;
-        dead.push_back(d);   // (let go as a released texture's: kFramesLater)
+        const bool paper = (coded >> 1) && (tex.coded >> 1) && (coded >> 1) != (tex.coded >> 1);   // (HDR10 at another white)
+        const bool flip = !tex.kept && !paper;   // (SDR <-> HDR10: the image kept as the spare)
+        auto retire = [&](const Texture::Spare& v) {
+            if (!v.image) return;
+            Dead d{presents};
+            d.image = v.image, d.alloc = v.alloc, d.view = v.view, d.set = v.set;
+            dead.push_back(d);   // (let go as a released texture's: kFramesLater)
+        };
+        const Texture::Spare cur{tex.image, tex.alloc, tex.view, tex.set, tex.coded};
+        if (flip && tex.spare.image && tex.spare.coded == coded && tex.updates.empty()) {   // (the other one, made already)
+            tex.image = tex.spare.image, tex.alloc = tex.spare.alloc, tex.view = tex.spare.view, tex.set = tex.spare.set;
+            tex.coded = tex.spare.coded;
+            tex.spare = cur;
+            if (!tex.set) give_set(tex);
+            return true;
+        }
+        retire(tex.spare);
+        tex.spare = flip ? cur : Texture::Spare{};
+        if (!flip) retire(cur);
         tex.image = VK_NULL_HANDLE, tex.alloc = nullptr, tex.view = VK_NULL_HANDLE, tex.set = VK_NULL_HANDLE;
         tex.up = false;
         tex.updates.clear();   // (the whole made again)
@@ -1480,6 +1506,11 @@ void user_texture_release(Texture* tex) {
     if (tex->image) {
         Dead d{presents};
         d.image = tex->image, d.alloc = tex->alloc, d.view = tex->view, d.set = tex->set;
+        dead.push_back(d);
+    }
+    if (tex->spare.image) {
+        Dead d{presents};
+        d.image = tex->spare.image, d.alloc = tex->spare.alloc, d.view = tex->spare.view, d.set = tex->spare.set;
         dead.push_back(d);
     }
     delete tex;
