@@ -24,6 +24,6 @@ focus): a focused window gets no other action than the one that closes it, so th
   later. Inside Hyrule Field, Link's area (the lake, the ranch or the field) is the one of the catalogue's line placed
   nearest him (`content.read.placements`): the game keeps no place of his to read there, its own place volumes only
   showing a banner.
-- `test/`: its tests, `Longshot.exe mod test game/mods/progress` (also run by `cargo test -p modtool`, with the other
-  system mods' in `every_system_mod_passes_its_tests`).
+- `test/`: its tests, `Longshot.exe mod test game/mods/progress` (also run by `cargo test -p modtool`: its cost test
+  alone in `the_progress_passes_its_timed_tests`, the others in `the_progress_passes_its_tests_0`).
 - `strings/`: its own words in the menu's language; the catalogue's texts are `longshot/progress`'s.
