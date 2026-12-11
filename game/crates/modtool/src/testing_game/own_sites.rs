@@ -12,6 +12,7 @@ use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
 
+use api::services::calls::CallBuffer;
 use host_sys::call::{Registers, Returned};
 use serde_json::{Value as J, json};
 use sites::modsites::{self, FunctionRow, ListRow, ModSite, SiteRow};
@@ -70,8 +71,8 @@ fn value_of(d: &Arg, bits: u64) -> J {
 
 impl Function {
     /// One call: the arguments recorded; the answer's results in their registers, and an array it gives for a pointer
-    /// argument written into the array the call gave there (`buffers`, each its address and length), nowhere else.
-    fn call(&mut self, r: &Registers, buffers: &[(u64, usize)]) -> Returned {
+    /// argument written into the array the call gave for that argument (`buffers`), nowhere else.
+    fn call(&mut self, r: &Registers, buffers: &[CallBuffer]) -> Returned {
         let mut seen = serde_json::Map::new();
         for d in &self.args {
             let Some(name) = &d.name else { continue };
@@ -83,11 +84,13 @@ impl Function {
             };
             if let Some(J::Array(bytes)) = self.answer.get(name) {
                 let bytes: Vec<u8> = bytes.iter().map(|b| b.as_u64().unwrap_or(0) as u8).collect();
-                match buffers.iter().find(|(at, _)| *at == bits) {
-                    Some(&(_, len)) if bytes.len() <= len => host_sys::fake::write(bits, &bytes),
-                    Some(&(_, len)) => host_sys::log::warn(&format!(
-                        "sites.answer: {name} is {} bytes, the call gave an array of {len}: not written",
-                        bytes.len()
+                // (by the argument, never by the address: a number passed for a pointer may be any array's)
+                match buffers.iter().find(|b| b.argument == *name) {
+                    Some(b) if bytes.len() <= b.len => host_sys::fake::write(b.address, &bytes),
+                    Some(b) => host_sys::log::warn(&format!(
+                        "sites.answer: {name} is {} bytes, the call gave an array of {}: not written",
+                        bytes.len(),
+                        b.len
                     )),
                     None => host_sys::log::warn(&format!(
                         "sites.answer: the call gave no array for {name}: its bytes are not written"
@@ -304,6 +307,26 @@ export default {
   "a longer one is not": (game, assert) => run(game, assert, [9, 8, 7], "out 1 2"),
 };
 "#;
+
+    #[test]
+    fn an_answer_goes_into_its_own_arguments_array_and_no_other() {
+        use super::*;
+
+        host_sys::fake::reset();
+        host_sys::fake::map(0x7000_0000, 0x100);
+        let arg = |text: &str| Arg::parse(text).expect("an argument");
+        let mut f = Function { args: vec![arg("x0:ptr:out"), arg("x1:ptr:at")], ..Function::default() };
+        f.answer.insert("at".into(), json!([7, 7]));
+        // (`at` was passed as a number that happens to be where `out`'s array is)
+        let buffers = [CallBuffer { argument: "out".into(), address: 0x7000_0010, len: 4 }];
+        let mut r = Registers::default();
+        r.x[..2].copy_from_slice(&[0x7000_0010, 0x7000_0010]);
+        f.call(&r, &buffers);
+        assert_eq!(host_sys::fake::read(0x7000_0010, 4), [0, 0, 0, 0], "out's array is not at's to fill");
+        f.answer.insert("out".into(), json!([9, 8]));
+        f.call(&r, &buffers);
+        assert_eq!(host_sys::fake::read(0x7000_0010, 4), [9, 8, 0, 0]);
+    }
 
     #[test]
     fn a_call_keeps_a_zeros_sign_and_an_answer_stays_inside_its_array() {

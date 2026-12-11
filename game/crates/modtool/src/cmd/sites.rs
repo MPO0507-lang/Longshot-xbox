@@ -22,7 +22,8 @@
 //!
 //! A function the mod calls (`[[function]]`) is looked for the same way, and what is found must also be the entry of a
 //! function of the `--to` build, as the lift works them out from the image (and not an import's stub): the build takes
-//! no other. From an image that does not give its functions, a match is said to be unverified.
+//! no other, so a match elsewhere is passed over for the next finder. From an image that does not give its functions,
+//! a match is said to be unverified.
 //!
 //! The result (`--output json`, and `--json`'s text): `{"build", "sites": [{"name", "ok", "function", "why",
 //! "unverified", "suggest": {"signature", "function"} | null}]}`. The command fails when a site is not found.
@@ -92,11 +93,13 @@ pub(crate) fn run(args: &[OsString], _cx: &BuilderCx<'_>, out: &mut Out) -> Resu
     let old = a.value("--from").map(|f| Build::load(Path::new(f))).transpose()?;
     let new_space = new.space()?;
     let old_space = old.as_ref().map(Build::space).transpose()?;
-    let mut results =
-        port(&rows, (&new_space, new.id.as_str()), old_space.as_ref().zip(old.as_ref().map(|o| o.id.as_str())));
-    if let Some(functions) = results.get_mut(sites_only..).filter(|f| !f.is_empty()) {
-        check_entries(functions, new.plan().as_ref());
-    }
+    let plan = (rows.len() > sites_only).then(|| new.plan()).flatten();
+    let results = port(
+        &rows,
+        Functions { from: sites_only, plan: plan.as_ref() },
+        (&new_space, new.id.as_str()),
+        old_space.as_ref().zip(old.as_ref().map(|o| o.id.as_str())),
+    );
     let doc = json!({"build": new.id, "sites": results.iter().map(Ported::json).collect::<Vec<_>>()});
     if a.has("--json") && out.mode() == OutputMode::Text {
         out.line(serde_json::to_string_pretty(&doc).unwrap_or_default());
@@ -172,22 +175,21 @@ impl Build {
     }
 }
 
-/// Each function found held to the build's rule (`sites::modsites`, the lift's placement): the entry of a function,
-/// not an import's stub. With no `plan` each is marked unverified.
-fn check_entries(results: &mut [Ported], plan: Option<&cfg::plan::Plan>) {
-    for r in results {
-        let Ok(found) = &r.found else { continue };
-        let Some(plan) = plan else {
-            r.unverified = true;
-            continue;
-        };
-        let is_entry = sites::function_address(found)
-            .is_some_and(|a| plan.functions.contains_key(&a) && !plan.plt.contains_key(&a));
-        if !is_entry {
-            r.found = Err(format!("{found} is not the entry of a function of the game's"));
-            r.entry = None;
-            r.suggest = None;
-        }
+/// Which rows are functions to call (those `from` this one on), and what a match for one is held to.
+#[derive(Clone, Copy)]
+struct Functions<'a> {
+    from: usize,
+    /// The build's functions; `None` when the image does not give them.
+    plan: Option<&'a cfg::plan::Plan>,
+}
+
+/// The build's rule for a function to call (`sites::modsites`, the lift's placement): the entry of a function, not an
+/// import's stub. With no `plan` nothing is refused.
+fn entry_of_a_function(plan: Option<&cfg::plan::Plan>, found: &str) -> std::result::Result<(), String> {
+    let Some(plan) = plan else { return Ok(()) };
+    match sites::function_address(found) {
+        Some(a) if plan.functions.contains_key(&a) && !plan.plt.contains_key(&a) => Ok(()),
+        _ => Err(format!("{found} is not the entry of a function of the game's")),
     }
 }
 
@@ -284,17 +286,26 @@ fn entry_text(entry: u64, from: Option<&Table>, signature: Option<&str>) -> Stri
 }
 
 /// Each of the mod's own sites looked for in `new` (its space and build id): with `old` (a build one of its entries
-/// names), its code there grown into a longer signature when nothing else finds it.
-fn port(rows: &[Table], new: (&Space<'_>, &str), old: Option<(&Space<'_>, &str)>) -> Vec<Ported> {
+/// names), its code there grown into a longer signature when nothing else finds it. A match for one of `functions`
+/// that is no function's entry is passed over for the next finder.
+fn port(
+    rows: &[Table],
+    functions: Functions<'_>,
+    new: (&Space<'_>, &str),
+    old: Option<(&Space<'_>, &str)>,
+) -> Vec<Ported> {
     let mut out = Vec::new();
-    for row in rows {
+    for (i, row) in rows.iter().enumerate() {
+        let is_function = i >= functions.from;
+        let held = |found: &str| if is_function { entry_of_a_function(functions.plan, found) } else { Ok(()) };
         let name = row.get("name").and_then(toml::Value::as_str).unwrap_or_default().to_owned();
         let mut r = Ported { name, found: Err(String::new()), entry: None, suggest: None, unverified: false };
         if let Some(e) = build_entry(row, new.1) {
             r.found = match e.get("fn").and_then(toml::Value::as_str) {
-                Some(f) => Ok(f.to_owned()),
+                Some(f) => held(f).map(|()| f.to_owned()),
                 None => Ok("(no fn: a vslot's)".into()),
             };
+            r.unverified = is_function && functions.plan.is_none();
             out.push(r);
             continue;
         }
@@ -320,8 +331,11 @@ fn port(rows: &[Table], new: (&Space<'_>, &str), old: Option<(&Space<'_>, &str)>
         }
         let mut why = Vec::new();
         for (from, merged) in &tries {
-            match as_site(merged.clone()).and_then(|s| find_one(&s, false, new.0)) {
-                Ok((_, entry)) => {
+            let hit = as_site(merged.clone())
+                .and_then(|s| find_one(&s, false, new.0))
+                .and_then(|(_, entry)| held(&function(entry)).map(|()| entry));
+            match hit {
+                Ok(entry) => {
                     r.entry = Some(entry_text(entry, from.as_ref(), None));
                     r.found = Ok(function(entry));
                     break;
@@ -339,8 +353,9 @@ fn port(rows: &[Table], new: (&Space<'_>, &str), old: Option<(&Space<'_>, &str)>
                 && let Some(c) = site.code()
                 && let Some(sig) = &c.signature
                 && let Some((s, hit)) = longer(sig, at_old, space, new.0)
+                && let entry = hit.wrapping_sub_signed(c.signature_offset)
+                && held(&function(entry)).is_ok()
             {
-                let entry = hit.wrapping_sub_signed(c.signature_offset);
                 let text = s.to_string();
                 r.entry = Some(entry_text(entry, Some(e), Some(&text)));
                 r.suggest = Some((text, function(entry)));
@@ -353,6 +368,7 @@ fn port(rows: &[Table], new: (&Space<'_>, &str), old: Option<(&Space<'_>, &str)>
                 });
             }
         }
+        r.unverified = is_function && functions.plan.is_none() && r.found.is_ok();
         out.push(r);
     }
     out
@@ -390,12 +406,6 @@ fn write(table: &Path, text: &str, results: &[Ported], build: &str, out: &mut Ou
     Ok(())
 }
 
-/// The table a line opens as an item of an array of tables (`[[site]]`, however it is spaced or quoted).
-fn array_header(line: &str) -> Option<&str> {
-    let inner = line.trim_start().strip_prefix("[[")?.split_once("]]")?.0;
-    Some(inner.trim().trim_matches(['"', '\'']))
-}
-
 /// The first of `results` with an entry to write whose row in `text` has none for `build`.
 fn not_added<'a>(text: &str, results: &'a [Ported], build: &str) -> Option<&'a str> {
     let doc = text.parse::<Table>().ok();
@@ -410,45 +420,59 @@ fn not_added<'a>(text: &str, results: &'a [Ported], build: &str) -> Option<&'a s
     results.iter().find(|r| r.entry.is_some() && !has(&r.name)).map(|r| r.name.as_str())
 }
 
-/// The table's text with each found site's entry for `build` added to its row: a `builds.<key> = { ... }` line after
-/// the row's last key before any subtable of it (`[site.builds.<id>]`), so the line is the row's own.
+/// The table's text with each found site's entry for `build` added to its row, the rows and their keys taken where
+/// the TOML parser says they are (however a header or a key is written): a `builds.<key> = { ... }` line after the
+/// row's last key, before any subtable of it (`[site.builds.<id>]`), so the line is the row's own; into the row's
+/// `builds = { ... }` when it is written so. A row that is not a table of its own (an item of an inline array) is left
+/// as it is.
 fn add_entries(text: &str, results: &[Ported], build: &str) -> String {
-    let mut blocks: Vec<String> = Vec::new();
-    for line in text.split_inclusive('\n') {
-        match blocks.last_mut() {
-            Some(b) if array_header(line).is_none() => b.push_str(line),
-            _ => blocks.push(line.to_owned()),
+    let Ok(doc) = toml_edit::Document::parse(text) else { return text.to_owned() };
+    // (what goes in, and where)
+    let mut inserts: Vec<(usize, String)> = Vec::new();
+    for kind in ["site", "function"] {
+        for row in doc.get(kind).and_then(toml_edit::Item::as_array_of_tables).into_iter().flatten() {
+            let name = row.get("name").and_then(toml_edit::Item::as_str).unwrap_or_default();
+            let Some(entry) = results.iter().find(|r| r.name == name).and_then(|r| r.entry.as_ref()) else {
+                continue;
+            };
+            let builds = row.get("builds");
+            let taken: Vec<String> = builds
+                .and_then(toml_edit::Item::as_table_like)
+                .map(|t| t.iter().map(|(k, _)| k.to_owned()).collect())
+                .unwrap_or_default();
+            let key = key_for(build, &taken);
+            if let Some(inline) = builds.and_then(toml_edit::Item::as_inline_table) {
+                let Some(span) = inline.span() else { continue };
+                let comma = if inline.is_empty() { " " } else { "," };
+                inserts.push((span.start + 1, format!(" {key} = {{ {entry} }}{comma}")));
+                continue;
+            }
+            let Some(end) = last_value_end(row) else { continue };
+            let line = format!("builds.{key} = {{ {entry} }}\n");
+            match text[end..].find('\n') {
+                Some(n) => inserts.push((end + n + 1, line)),
+                None => inserts.push((text.len(), format!("\n{line}"))),
+            }
         }
     }
-    for b in &mut blocks {
-        let Some(key) = b.lines().next().and_then(array_header).filter(|k| ["site", "function"].contains(k)) else {
-            continue;
-        };
-        let key = key.to_owned();
-        let Ok(doc) = b.parse::<Table>() else { continue };
-        let row = doc.get(&key).and_then(toml::Value::as_array).and_then(|a| a.first()).and_then(toml::Value::as_table);
-        let Some(row) = row else { continue };
-        let name = row.get("name").and_then(toml::Value::as_str).unwrap_or_default();
-        let Some(entry) = results.iter().find(|r| r.name == name).and_then(|r| r.entry.as_ref()) else { continue };
-        let taken: Vec<String> =
-            row.get("builds").and_then(toml::Value::as_table).map(|t| t.keys().cloned().collect()).unwrap_or_default();
-        let line = format!("builds.{} = {{ {entry} }}\n", key_for(build, &taken));
-        let lines: Vec<&str> = b.split_inclusive('\n').collect();
-        let end = lines
-            .iter()
-            .position(|l| l.trim_start().starts_with('[') && array_header(l).is_none() && l.contains(']'))
-            .unwrap_or(lines.len());
-        let last = (0..end).rev().find(|&i| !lines[i].trim().is_empty() && !lines[i].trim_start().starts_with('#'));
-        let at = last.map_or(end, |i| i + 1);
-        let mut new: String = lines[..at].concat();
-        if !new.ends_with('\n') {
-            new.push('\n');
-        }
-        new.push_str(&line);
-        new.push_str(&lines[at..].concat());
-        *b = new;
+    inserts.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+    let mut new = text.to_owned();
+    for (at, what) in inserts {
+        new.insert_str(at, &what);
     }
-    blocks.concat()
+    new
+}
+
+/// Where the last of a table's own values ends, those of its dotted keys included; its subtables are not its own lines.
+fn last_value_end(table: &toml_edit::Table) -> Option<usize> {
+    table
+        .iter()
+        .filter_map(|(_, item)| match item {
+            toml_edit::Item::Value(v) => v.span().map(|s| s.end),
+            toml_edit::Item::Table(t) if t.is_dotted() => last_value_end(t),
+            _ => None,
+        })
+        .max()
 }
 
 #[cfg(test)]
@@ -571,36 +595,85 @@ mod tests {
 
     #[test]
     fn a_functions_entry_is_written_in_its_own_row_however_its_header_is_written() {
-        for header in ["[[function]]", "[[ function ]]", "  [[\"function\"]]  # one to call"] {
-            let text = format!("format = 1\n{header}\nname = \"count\"\ndoc = \"d\"\nsignature = \"d503201f\"\n");
-            let results = [found("count", "f_80000010")];
+        let keys = "name = \"count\"\ndoc = \"d\"\nsignature = \"d503201f\"\n";
+        let written = [
+            format!("[[function]]\n{keys}"),
+            format!("[[ function ]]\n{keys}"),
+            format!("  [[\"function\"]]  # one to call\n{keys}"),
+            format!("[['function']]\n{keys}"),
+            format!("[[\"func\\u0074ion\"]]\n{keys}"),
+            // (lines of a text that look like headers)
+            "[[function]]\nname = \"count\"\ndoc = \"\"\"\n[[function]]\n[not.a.table]\n\"\"\"\nsignature = \"d503201f\"\n"
+                .to_string(),
+            // (the row's builds as one inline table, with an entry or none)
+            format!("[[function]]\n{keys}builds = {{ aaaaaaaa = {{ fn = \"f_80000400\" }} }}\n"),
+            format!("[[function]]\n{keys}builds = {{}}\n"),
+            // (another row after it, and no newline at the end)
+            format!("[[function]]\n{keys}[[function]]\n{}", keys.replace("count", "other").trim_end()),
+        ];
+        let results = [found("count", "f_80000010"), found("other", "f_80000020")];
+        for table in written {
+            let text = format!("format = 1\n{table}");
             let out = add_entries(&text, &results, BUILD);
-            assert!(out.ends_with("builds.01234567 = { fn = \"f_80000010\" }\n"), "{header}: {out}");
-            assert!(sites::modsites::parse_mod_table(&out, "t").is_ok(), "the build still reads it");
-            assert_eq!(not_added(&out, &results, BUILD), None);
+            let rows = sites::modsites::function_rows(&out, "t").unwrap_or_else(|e| panic!("{e}: {out}"));
+            for (row, at) in rows.iter().zip(["f_80000010", "f_80000020"]) {
+                let entry = build_entry(row, BUILD).unwrap_or_else(|| panic!("no entry: {out}"));
+                assert_eq!(entry.get("fn").and_then(toml::Value::as_str), Some(at), "{out}");
+            }
+            assert_eq!(not_added(&out, &results[..rows.len()], BUILD), None, "{out}");
         }
-        // (a table written as no [[ ]] block is said to have no place for the entry, never left as it was in silence)
+        // (a row that is no table of its own is said to have no place for the entry, never left as it was in silence)
         let inline = "format = 1\nfunction = [{ name = \"count\", doc = \"d\", signature = \"d503201f\" }]\n";
         let results = [found("count", "f_80000010")];
         assert_eq!(not_added(&add_entries(inline, &results, BUILD), &results, BUILD), Some("count"));
     }
 
-    #[test]
-    fn a_function_found_is_a_functions_entry_and_no_import_stub() {
+    /// A plan with a function at each of `entries`, the ones in `stubs` import stubs.
+    fn plan(entries: &[u64], stubs: &[u64]) -> cfg::plan::Plan {
         let mut plan = cfg::plan::Plan::default();
-        for e in [0x8000_0000u64, 0x8000_0010] {
+        for &e in entries {
             plan.functions.insert(e, cfg::plan::Function::from_pcs([e, e + 4], Default::default()));
         }
-        plan.plt.insert(0x8000_0010, cfg::plan::Plt { target: 0x8000_0000, slot: 0x8000_1000 });
-        let mut results = [found("good", "f_80000000"), found("stub", "f_80000010"), found("inside", "f_80000004")];
-        check_entries(&mut results, Some(&plan));
-        assert!(results[0].found.is_ok() && results[0].entry.is_some() && !results[0].unverified);
-        for r in &results[1..] {
-            assert!(r.found.as_ref().is_err_and(|e| e.contains("not the entry")) && r.entry.is_none(), "{r:?}");
+        for &e in stubs {
+            plan.plt.insert(e, cfg::plan::Plt { target: 0x8000_0000, slot: 0x8000_1000 });
         }
-        let mut results = [found("inside", "f_80000004")];
-        check_entries(&mut results, None);
-        assert!(results[0].unverified && results[0].entry.is_some());
+        plan
+    }
+
+    #[test]
+    fn a_match_that_is_no_functions_entry_is_passed_over_for_the_next_finder() {
+        let s = Scratch::new("sites-port-entries");
+        // (A is at 0x80000004, inside the function at 0; E at 0x80000010, a function's entry; C at 0x80000018, a stub)
+        image(&s.path().join("new"), BUILD, &[0, A, 0, 0, E, 0, C, 0]);
+        let build = Build::load(&s.path().join("new")).expect("the image");
+        let space = build.space().expect("its code");
+        let function = |name: &str, sig: &str, other: &str| {
+            let table = format!(
+                "format = 1\n[[function]]\nname = \"{name}\"\ndoc = \"d\"\nsignature = \"{sig}\"\n\
+                 builds.11111111 = {{ fn = \"f_80000400\", signature = \"{other}\" }}\n"
+            );
+            sites::modsites::function_rows(&table, "t").expect("a function").remove(0)
+        };
+        let rows = [
+            // (its own signature lands inside a function, its other build's at an entry)
+            function("second", "aaaa0001", "eeee0005"),
+            // (inside a function, then an import's stub: no finder left)
+            function("neither", "aaaa0001", "cccc0003"),
+        ];
+        let plan = plan(&[0x8000_0000, 0x8000_0010, 0x8000_0018], &[0x8000_0018]);
+        let results = port(&rows, Functions { from: 0, plan: Some(&plan) }, (&space, BUILD), None);
+        assert_eq!(results[0].found.as_deref(), Ok("f_80000010"), "{results:?}");
+        assert!(results[0].entry.as_ref().is_some_and(|e| e.contains("f_80000010") && e.contains("eeee0005")));
+        let why = results[1].found.as_ref().expect_err("neither is an entry");
+        assert!(why.contains("f_80000004 is not the entry") && why.contains("f_80000018 is not the entry"), "{why}");
+        assert!(results[1].entry.is_none() && results.iter().all(|r| !r.unverified), "{results:?}");
+        // (with no functions to check by, the first match is taken and said to be unverified; a site is never held)
+        let results = port(&rows[..1], Functions { from: 0, plan: None }, (&space, BUILD), None);
+        assert_eq!(results[0].found.as_deref(), Ok("f_80000004"));
+        assert!(results[0].unverified);
+        let results = port(&rows[..1], Functions { from: 1, plan: Some(&plan) }, (&space, BUILD), None);
+        assert_eq!(results[0].found.as_deref(), Ok("f_80000004"));
+        assert!(!results[0].unverified);
     }
 
     #[test]

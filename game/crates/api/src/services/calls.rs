@@ -37,13 +37,24 @@ pub const CALL_BYTES: usize = 1024;
 const STACK_GAP: u64 = 256;
 
 thread_local! {
-    static BUFFERS: RefCell<Vec<(u64, usize)>> = const { RefCell::new(Vec::new()) };
+    static BUFFERS: RefCell<Vec<CallBuffer>> = const { RefCell::new(Vec::new()) };
 }
 
-/// The arrays of the call being made on this thread, each its address and length; empty outside one. For a stand-in
-/// for the game's function (the fake game's), which writes nowhere else.
+/// An array of the call being made: the argument it was given for, and where its bytes are.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallBuffer {
+    /// The argument's name.
+    pub argument: String,
+    /// The bytes' address.
+    pub address: u64,
+    /// How many there are.
+    pub len: usize,
+}
+
+/// The arrays of the call being made on this thread; empty outside one. For a stand-in for the game's function (the
+/// fake game's), which writes an argument's bytes into that argument's array and nowhere else.
 #[must_use]
-pub fn call_buffers() -> Vec<(u64, usize)> {
+pub fn call_buffers() -> Vec<CallBuffer> {
     BUFFERS.with_borrow(Clone::clone)
 }
 
@@ -219,7 +230,12 @@ fn make(c: &Call) -> ApiResult<J> {
             at += a.bytes.len().next_multiple_of(16) as u64;
         }
     }
-    BUFFERS.set(placed.iter().map(|(a, at)| (*at, a.bytes.len())).collect());
+    BUFFERS.set(
+        placed
+            .iter()
+            .map(|(a, at)| CallBuffer { argument: a.name.clone(), address: *at, len: a.bytes.len() })
+            .collect(),
+    );
     let got = guest::call_own_thread_regs(GameFn(c.address), frame, &registers);
     BUFFERS.set(Vec::new());
     let got = got.map_err(|_| gone())?;

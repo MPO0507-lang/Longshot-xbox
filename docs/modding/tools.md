@@ -350,8 +350,8 @@ build will find:
 - **needs a person**: not there, or there several times.
 
 A function the mod calls (`[[function]]`) is found the same way, and what is found must also be where a function of the
-build begins (and not an import's stub), or it needs a person. When the image doesn't give its functions, the match is
-reported as unverified.
+build begins (and not an import's stub): a match anywhere else is passed over for the next signature, and with none left
+it needs a person. When the image doesn't give its functions, the match is reported as unverified.
 
 A row that names one of the game's own sites is the game's table's to find, and left out. Nothing is sent anywhere;
 the suggestion's words are your build's, so check them before you publish them. `--json` prints the result; the
