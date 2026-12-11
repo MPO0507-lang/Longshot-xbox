@@ -1,0 +1,510 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Longshot native rewrites (local only: game-derived data)</title>
+<style>
+  :root {
+    --page:#e8ecef; --surf:#ffffff; --ink:#18222c; --ink2:#5a6672; --line:#d5dbe0; --soft:#f3f5f7; --link:#1b64be;
+    --free:#d9dee3;
+    font-family: Bahnschrift, "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; color:var(--ink); background:var(--page); font-size:13.5px; line-height:1.4;
+         display:grid; grid-template-columns:minmax(0,1fr) 380px; grid-template-rows:auto auto auto minmax(0,1fr);
+         height:100vh; overflow:hidden; }
+  button, select, input { font:inherit; color:inherit; }
+  :focus-visible { outline:2px solid var(--link); outline-offset:2px; }
+  a { color:var(--link); }
+  .muted { color:var(--ink2); }
+  .num { font-variant-numeric:tabular-nums; }
+
+  /* the one loud thing: how much of the game is native */
+  #hero { grid-column:1/3; display:grid; grid-template-columns:minmax(260px,330px) 1fr; gap:6px 28px;
+          padding:16px 20px 12px; background:var(--surf); border-bottom:1px solid var(--line); }
+  #hero h1 { margin:0; font-size:22px; font-weight:600; font-stretch:semi-condensed; letter-spacing:-.01em; line-height:1.15; }
+  #hero p { margin:4px 0 0; color:var(--ink2); max-width:60ch; }
+  .bars { display:grid; gap:10px; align-content:center; }
+  .bar { display:grid; grid-template-columns:118px 1fr; align-items:center; gap:12px; }
+  .bar > span { color:var(--ink2); text-align:right; }
+  .track { display:flex; gap:2px; height:26px; }
+  .seg { min-width:2px; height:100%; border-radius:3px; }
+  .seglab { display:flex; gap:18px; margin:3px 0 0 130px; flex-wrap:wrap; }
+  .seglab b { font-weight:600; }
+  .key { display:inline-block; width:11px; height:11px; border-radius:2px; margin-right:6px; vertical-align:-1px; }
+
+  /* controls: what you look at, then what you leave out */
+  #controls { grid-column:1/3; display:flex; flex-wrap:wrap; gap:8px 26px; align-items:end; padding:10px 20px;
+              background:var(--soft); border-bottom:1px solid var(--line); }
+  .ctl { display:grid; gap:3px; }
+  .ctl > label, .ctl > span { color:var(--ink2); font-size:12px; }
+  .seg-btns { display:inline-flex; border:1px solid var(--line); border-radius:6px; overflow:hidden; background:var(--surf); }
+  .seg-btns button { border:0; background:none; padding:4px 10px; cursor:pointer; }
+  .seg-btns button + button { border-left:1px solid var(--line); }
+  .seg-btns button[aria-pressed=true] { background:var(--ink); color:#fff; }
+  select, input[type=search] { padding:4px 6px; border:1px solid var(--line); border-radius:6px; background:var(--surf); }
+  input[type=search] { width:230px; }
+  .chips { display:flex; gap:4px; }
+  .chip { border:1px solid var(--line); border-radius:6px; background:var(--surf); padding:3px 8px; cursor:pointer; }
+  .chip[aria-pressed=false] { opacity:.45; text-decoration:line-through; }
+  #cpuctl input { width:150px; vertical-align:middle; }
+  #cpuval { display:inline-block; min-width:9ch; }
+
+  #crumbs { grid-column:1; padding:8px 20px 4px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  #crumbs button { border:0; background:none; color:var(--link); cursor:pointer; padding:0; }
+  #crumbs button:hover { text-decoration:underline; }
+  #showing { color:var(--ink2); margin-left:10px; }
+  #wrap { grid-column:1; position:relative; margin:0 0 14px 20px; min-height:0; }
+  canvas { position:absolute; inset:0; width:100%; height:100%; background:var(--surf); border:1px solid var(--line); border-radius:4px; cursor:pointer; }
+
+  aside { grid-column:2; grid-row:3/5; display:flex; flex-direction:column; min-height:0; margin:8px 20px 14px 14px; }
+  #sel { background:var(--surf); border:1px solid var(--line); border-radius:6px; padding:10px 12px; margin-bottom:10px; max-height:45vh; overflow:auto; }
+  #sel h2 { font-size:15px; margin:0 0 2px; font-weight:600; word-break:break-all; }
+  #sel .name { word-break:break-word; margin-bottom:6px; }
+  dl.kv { display:grid; grid-template-columns:auto 1fr; gap:2px 12px; margin:0; }
+  dl.kv dt { color:var(--ink2); } dl.kv dd { margin:0; font-variant-numeric:tabular-nums; }
+  .tabs { display:flex; gap:2px; }
+  .tabs button { border:1px solid var(--line); border-bottom:0; background:var(--soft); padding:5px 12px; border-radius:6px 6px 0 0; cursor:pointer; }
+  .tabs button[aria-selected=true] { background:var(--surf); font-weight:600; }
+  .panel { background:var(--surf); border:1px solid var(--line); border-radius:0 6px 6px 6px; padding:8px 12px; overflow:auto; flex:1; min-height:0; }
+  .panel h3 { font-size:13.5px; margin:12px 0 4px; font-weight:600; } .panel h3:first-child { margin-top:2px; }
+  table { border-collapse:collapse; width:100%; font-variant-numeric:tabular-nums; }
+  td, th { padding:3px 4px; text-align:right; border-bottom:1px solid var(--line); white-space:nowrap; vertical-align:top; }
+  td:first-child, th:first-child { text-align:left; white-space:normal; }
+  th { color:var(--ink2); font-weight:normal; font-size:12px; }
+  tr.click { cursor:pointer; } tr.click:hover { background:var(--soft); } tr.off { opacity:.35; }
+  .ol { display:inline-block; width:22px; height:12px; margin-right:6px; vertical-align:-2px; background:var(--free); border-radius:2px; }
+  .risk { display:inline-block; min-width:30px; padding:0 5px; border-radius:3px; text-align:center; color:#fff; }
+  .risk.l0 { background:#fbd9c1; color:var(--ink); } .risk.l1 { background:#f4a06e; color:var(--ink); }
+  .risk.l2 { background:#d9602e; } .risk.l3 { background:#9e3210; }
+  #tip { position:fixed; pointer-events:none; background:var(--ink); color:#eef1f4; padding:8px 10px; border-radius:6px;
+         max-width:420px; font-size:12.5px; display:none; z-index:5; }
+  #tip h2 { font-size:13.5px; margin:0 0 2px; } #tip .name { margin-bottom:4px; }
+  #tip dl.kv dt, #tip .muted, #tip .note { color:#a9b4bf; }
+  .note { color:var(--ink2); font-size:12.5px; }
+  @media (max-width: 900px) {
+    body { grid-template-columns:1fr; grid-template-rows:auto auto auto 70vh auto; height:auto; overflow:auto; }
+    #hero { grid-template-columns:1fr; } aside { grid-column:1; grid-row:auto; margin:0 12px 12px; } #wrap { margin:0 12px 12px; }
+  }
+</style>
+</head>
+<body>
+<section id="hero">
+  <div>
+    <h1>Native rewrites in Longshot</h1>
+    <p id="demo" hidden><b>Synthetic demo data:</b> every function, name and number below is made up.</p>
+    <p>Every lifted game function as a box, sized by its CPU work or its code. Outlines show what is rewritten or in a pull request; everything else is still open.</p>
+  </div>
+  <div class="bars" id="bars"></div>
+</section>
+
+<section id="controls" aria-label="View and filters">
+  <div class="ctl"><span id="lc">Colour by</span>
+    <div class="seg-btns" role="group" aria-labelledby="lc" id="colour">
+      <button data-v="kind" aria-pressed="true">What it does</button><button data-v="risk" aria-pressed="false">Rewrite risk</button><button data-v="status" aria-pressed="false">Who has it</button></div></div>
+  <div class="ctl"><span id="ls">Size by</span>
+    <div class="seg-btns" role="group" aria-labelledby="ls" id="metric">
+      <button data-v="cpu" aria-pressed="true">CPU work</button><button data-v="size" aria-pressed="false">Code size</button></div></div>
+  <div class="ctl"><label for="group">Group by</label><select id="group"></select></div>
+  <div class="ctl"><span id="lst">Show</span>
+    <div class="chips" role="group" aria-labelledby="lst" id="status">
+      <button class="chip" data-v="1" aria-pressed="true">Rewritten</button><button class="chip" data-v="2" aria-pressed="true">In a PR</button><button class="chip" data-v="3" aria-pressed="true">Claimed</button><button class="chip" data-v="0" aria-pressed="true">Open</button></div></div>
+  <div class="ctl" id="cpuctl"><label for="cpu">Hide functions below</label>
+    <div><input type="range" id="cpu" min="0" max="6" step="1" value="0"> <span id="cpuval" class="num"></span></div></div>
+  <div class="ctl"><label for="riskf">Rewrite risk</label>
+    <select id="riskf"><option value="3">any</option><option value="0">low only</option><option value="1">low or medium</option><option value="2">high only</option></select></div>
+  <div class="ctl"><label for="dev">Developer</label><select id="dev"><option value="">anyone</option></select></div>
+  <div class="ctl"><label for="q">Find</label><input type="search" id="q" placeholder="f_81b47080, hknp, #3317, a dev"></div>
+  <div class="ctl"><span>&nbsp;</span><label><input type="checkbox" id="fade"> Dim open functions</label></div>
+</section>
+
+<div id="crumbs"></div>
+<div id="wrap"><canvas id="cv" aria-label="Treemap of the game's functions"></canvas></div>
+
+<aside>
+  <div id="sel"><span class="muted">Point at a box to see what it is. Click a function to keep it here, click a group to zoom in. Esc or right-click goes back up.</span></div>
+  <div class="tabs" role="tablist">
+    <button role="tab" aria-selected="true" data-t="legend">Key</button><button role="tab" aria-selected="false" data-t="next">Next targets</button><button role="tab" aria-selected="false" data-t="prs">Pull requests</button><button role="tab" aria-selected="false" data-t="data">About the data</button>
+  </div>
+  <div class="panel" id="panel"></div>
+</aside>
+<div id="tip" role="tooltip"></div>
+
+<script src="map.data.js"></script>
+<script>
+"use strict";
+const FORGE = "https://git.magicbean.dev/MagicBeanDev/Longshot/pulls/";
+// Kinds: eight categorical hues in fixed order, the minor kinds in greys (the key and the tooltip name them).
+const KCOL = {"rendering":"#257de0","animation":"#f47230","physics/collision":"#00b894","AI/actors":"#f2a600",
+  "effects/particles":"#ee7fac","gameplay":"#008a17","audio":"#6a4ce2","UI/text":"#ec4647","OS/system":"#a8a8a8",
+  "maths":"#8a8a8a","network/online":"#6f6f6f","video/movie":"#c4c4c4","input":"#575757","unknown":"#e6e6e6"};
+const ST = ["Open", "Rewritten", "In a PR", "Claimed"], SCODE = {done:1, pr:2, claimed:3};
+const SCOL = ["#d9dee3", "#2e9e44", "#e9a21d", "#7a6ad8"];
+const OUT = {1:["#006c10",[]], 2:["#b87700",[5,3]], 3:["#3b2f99",[2,3]]};
+// Rewrite risk: one hue, light to dark. Levels: low < 25, medium < 50, high from 50.
+const RBIN = [[0,"0–24 low","#fbd9c1"],[25,"25–49 medium","#f4a06e"],[50,"50–74 high","#d9602e"],[75,"75–100 very high","#9e3210"]];
+const rbin = r => r >= 75 ? 3 : r >= 50 ? 2 : r >= 25 ? 1 : 0;
+const rlevel = r => r < 25 ? 0 : r < 50 ? 1 : 2;
+const RLEVEL = ["low", "medium", "high"];
+const CPU_STEPS = [[-1,""],[0,""],[1e-5,"0.001 %"],[1e-4,"0.01 %"],[5e-4,"0.05 %"],[1e-3,"0.1 %"],[5e-3,"0.5 %"]];
+const $ = id => document.getElementById(id);
+const esc = t => String(t).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"})[c]);
+const pressed = id => $(id).querySelector("[aria-pressed=true]").dataset.v;
+
+function start(M) {
+  const N = M.addr.length, size = M.size, cpu = M.cpu, kind = M.kind, lib = M.lib, mod = M.module, unit = M.unit, risk = M.risk;
+  if (M.meta.demo) $("demo").hidden = false;
+  const st = new Uint8Array(N), devOf = new Array(N).fill(""), prOf = new Int32Array(N);
+  for (const [i, s] of Object.entries(M.status)) { st[i] = SCODE[s.status] || 0; devOf[i] = s.dev || ""; prOf[i] = s.pr || 0; }
+  let cpuTot = 0, sizeTot = 0; for (let i = 0; i < N; i++) { cpuTot += cpu[i]; sizeTot += size[i]; }
+  const nameOf = i => M.name[i] || "", kname = k => M.kinds[k], fname = i => "f_" + M.addr[i];
+  function fmtPct(p) { return p === 0 ? "0 %" : p < 0.01 ? "<0.01 %" : p < 10 ? p.toFixed(2) + " %" : p.toFixed(1) + " %"; }
+  function fmtB(b) { return b >= 1e6 ? (b / 1e6).toFixed(1) + " MB" : b >= 1e3 ? (b / 1e3).toFixed(1) + " KB" : b + " B"; }
+  const pctC = x => fmtPct(100 * x / cpuTot), pctS = x => fmtPct(100 * x / sizeTot);
+  const metric = () => pressed("metric"), colour = () => pressed("colour");
+  const weight = i => metric() === "cpu" ? cpu[i] : size[i];
+  const fmtW = w => metric() === "cpu" ? pctC(w) + " of CPU" : fmtB(w);
+
+  // ---- hero: share of CPU work and of code, by status ----
+  (function hero() {
+    const c = [0, 0, 0, 0], s = [0, 0, 0, 0];
+    for (let i = 0; i < N; i++) { c[st[i]] += cpu[i]; s[st[i]] += size[i]; }
+    const order = [1, 2, 3, 0];
+    const bar = (lab, v, tot) => `<div class="bar"><span>${lab}</span><div class="track">` +
+      order.map(k => `<div class="seg" style="flex:${v[k] / tot} 0 0;background:${SCOL[k]}" title="${ST[k]}: ${fmtPct(100 * v[k] / tot)}"></div>`).join("") + `</div></div>`;
+    $("bars").innerHTML = bar("Share of CPU work", c, cpuTot) + bar("Share of code", s, sizeTot) +
+      `<div class="seglab">` + order.map(k => `<span><i class="key" style="background:${SCOL[k]}"></i>${ST[k]} <b class="num">${fmtPct(100 * c[k] / cpuTot)}</b> <span class="muted num">of CPU, ${fmtPct(100 * s[k] / sizeTot)} of code</span></span>`).join("") + `</div>`;
+  })();
+
+  const GROUPS = {
+    "Module, library, what it does": [i => M.modules[mod[i]], i => M.libs[lib[i]], i => kname(kind[i])],
+    "What it does, library": [i => kname(kind[i]), i => M.libs[lib[i]]],
+    "Who has it, developer, what it does": [i => ST[st[i]], i => devOf[i] || "nobody", i => kname(kind[i])],
+    "Rewrite risk, what it does": [i => "Risk " + RLEVEL[rlevel(risk[i])], i => kname(kind[i])],
+    "Module, what it does": [i => M.modules[mod[i]], i => kname(kind[i])],
+    "Module, lift unit": [i => M.modules[mod[i]], i => M.units[unit[i]]],
+    "Module, address (1 MB blocks)": [i => M.modules[mod[i]], i => "0x" + M.addr[i].slice(0, 3) + "00000"],
+  };
+  for (const g in GROUPS) $("group").add(new Option(g, g));
+  for (const d of [...new Set(devOf.filter(d => d))].sort()) $("dev").add(new Option(d, d));
+  $("dev").add(new Option("nobody", "-"));
+
+  const hiddenKinds = new Set();
+  let levels, root, view, pinned = null, focus = -1, rects = [];
+
+  function filtered() {
+    const sts = new Set([...$("status").querySelectorAll("[aria-pressed=true]")].map(e => +e.dataset.v));
+    const dev = $("dev").value, q = $("q").value.trim().toLowerCase(), rf = +$("riskf").value;
+    const [thr] = CPU_STEPS[+$("cpu").value], cmin = thr * cpuTot;
+    let qa = null, qpr = 0;
+    if (/^#\d+$/.test(q)) qpr = +q.slice(1); else if (/^(f_|0x)?[0-9a-f]{3,8}$/.test(q)) qa = q.replace(/^(f_|0x)/, "");
+    const out = [];
+    for (let i = 0; i < N; i++) {
+      if (!sts.has(st[i]) || hiddenKinds.has(kind[i]) || weight(i) <= 0) continue;
+      if (thr >= 0 && cpu[i] <= cmin) continue;
+      if (rf < 3 && (rf === 2 ? rlevel(risk[i]) !== 2 : rlevel(risk[i]) > rf)) continue;
+      if (dev && (dev === "-" ? devOf[i] : devOf[i] !== dev)) continue;
+      if (q && !(qpr ? prOf[i] === qpr : (qa && M.addr[i].startsWith(qa)) || nameOf(i).toLowerCase().includes(q) ||
+                 devOf[i].toLowerCase() === q || M.libs[lib[i]].toLowerCase().includes(q))) continue;
+      out.push(i);
+    }
+    return out;
+  }
+  function mk(label, items, depth, parent, agg) {
+    let w = 0, best = 0, rw = 0; const kw = {}, sw = [0, 0, 0, 0];
+    for (const i of items) { const x = weight(i); w += x; kw[kind[i]] = (kw[kind[i]] || 0) + x; rw += x * risk[i]; sw[st[i]] += x;
+      if (st[i] && (best === 0 || st[i] < best)) best = st[i]; }
+    let dk = 0, dw = -1; for (const k in kw) if (kw[k] > dw) { dw = kw[k]; dk = +k; }
+    return {label, items, depth, parent, w, kind: dk, risk: w ? rw / w : 0, sw, best, agg};
+  }
+  function children(n) {
+    if (n.kids) return n.kids;
+    if (n.depth >= levels.length) return n.kids = n.items.map(i => ({leaf: i, w: weight(i), parent: n})).sort((a, b) => b.w - a.w);
+    const f = levels[n.depth], g = new Map();
+    for (const i of n.items) { const k = f(i); let a = g.get(k); if (!a) g.set(k, a = []); a.push(i); }
+    if (g.size === 1 && n.agg) { n.depth++; return children(n); }
+    return n.kids = [...g].map(([k, a]) => mk(k, a, n.depth + 1, n)).sort((a, b) => b.w - a.w);
+  }
+  function rebuild(keepPath) {
+    const path = []; for (let n = view; n && n.parent; n = n.parent) path.unshift(n.label);
+    levels = GROUPS[$("group").value];
+    root = mk("Whole game", filtered(), 0, null); view = root;
+    if (keepPath) for (const l of path) { const c = children(view).find(c => c.leaf === undefined && c.label === l); if (!c) break; view = c; }
+    draw(); panel();
+  }
+  function locate(i) {  // zoom to the smallest group holding function i and mark it
+    if (!root.items.includes(i)) { $("q").value = fname(i); rebuild(false); }
+    focus = i; view = root;
+    for (;;) { const c = children(view).find(c => c.leaf === undefined && c.items.includes(i)); if (!c) break; view = c; }
+    pinned = {leaf: i}; showSel(pinned, true); draw();
+  }
+
+  // ---- squarified treemap ----
+  function squarify(items, x, y, w, h, total) {
+    const out = []; let i = 0; const scale = (w * h) / (total || 1);
+    while (i < items.length) {
+      const short = Math.min(w, h); let row = [], rs = 0, worst = Infinity;
+      while (i < items.length) {
+        const a = items[i].w * scale, s = rs + a, mx = row.length ? row[0].w * scale : a;
+        const nw = Math.max(short * short * mx / (s * s), (s * s) / (short * short * a));
+        if (row.length && nw > worst) break;
+        row.push(items[i]); rs = s; worst = nw; i++;
+      }
+      const thick = rs / short; let off = 0;
+      for (const it of row) { const len = it.w * scale / thick; out.push(w >= h ? [it, x, y + off, thick, len] : [it, x + off, y, len, thick]); off += len; }
+      if (w >= h) { x += thick; w -= thick; } else { y += thick; h -= thick; }
+    }
+    return out;
+  }
+  const cv = $("cv"), ctx = cv.getContext("2d");
+  let budget;
+  function draw() {
+    const r = cv.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+    cv.width = r.width * dpr; cv.height = r.height * dpr; ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, r.width, r.height); rects = []; budget = 40000;
+    crumbs();
+    if (!view.items.length) { ctx.fillStyle = "#5a6672"; ctx.font = "14px Bahnschrift, system-ui";
+      ctx.fillText("No function matches these filters. Turn a filter off or clear the search.", 20, 32); return; }
+    layout(view, 1, 1, r.width - 2, r.height - 2);
+  }
+  function layout(n, x, y, w, h) {
+    const kids = children(n), pxPer = (w * h) / (n.w || 1), keep = [], rest = [];
+    for (const c of kids) {
+      const marked = c.leaf !== undefined ? st[c.leaf] || c.leaf === focus : c.best || (focus >= 0 && c.items.includes(focus));
+      ((c.w * pxPer >= 6 || marked) && keep.length < 6000 ? keep : rest).push(c);
+    }
+    if (!keep.length) keep.push(rest.shift());
+    if (rest.length > 1) keep.push(mk(`${rest.length.toLocaleString()} smaller`, rest.flatMap(c => c.leaf !== undefined ? [c.leaf] : c.items), n.depth, n, true));
+    else keep.push(...rest);
+    keep.sort((a, b) => b.w - a.w);
+    for (const [c, cx, cy, cw, ch] of squarify(keep, x, y, w, h, n.w)) box(c, cx, cy, cw, ch);
+  }
+  function fillOf(c) {
+    const m = colour();
+    if (c.leaf !== undefined) { const i = c.leaf;
+      return m === "risk" ? RBIN[rbin(risk[i])][2] : m === "status" ? SCOL[st[i]] : KCOL[kname(kind[i])]; }
+    if (m === "risk") return RBIN[rbin(c.risk)][2];
+    if (m === "status") { let k = 0; for (let s = 1; s < 4; s++) if (c.sw[s] > c.sw[k]) k = s; return SCOL[k]; }
+    return KCOL[kname(c.kind)];
+  }
+  const DARK_TEXT = new Set(["#f2a600","#e6e6e6","#c4c4c4","#a8a8a8","#fbd9c1","#f4a06e","#d9dee3","#e9a21d","#ee7fac","#00b894"]);
+  function outline(code, x, y, w, h, lw) {
+    const [col, dash] = OUT[code];
+    ctx.setLineDash([]); ctx.strokeStyle = "#fff"; ctx.lineWidth = lw + 2; ctx.strokeRect(x + lw / 2, y + lw / 2, w - lw, h - lw);
+    ctx.setLineDash(dash); ctx.strokeStyle = col; ctx.lineWidth = lw; ctx.strokeRect(x + lw / 2, y + lw / 2, w - lw, h - lw);
+    ctx.setLineDash([]);
+  }
+  function label(t, x, y, w, h, color, bold) {
+    if (w < 30 || h < 13) return;
+    ctx.fillStyle = color; ctx.font = `${bold ? 600 : 400} 11.5px Bahnschrift, "Segoe UI", system-ui, sans-serif`;
+    let s = t; if (ctx.measureText(s).width > w - 6) { while (s.length > 1 && ctx.measureText(s + "…").width > w - 6) s = s.slice(0, -1); s += "…"; }
+    ctx.fillText(s, x + 4, y + 12);
+  }
+  function box(c, x, y, w, h) {
+    if (w < 0.5 || h < 0.5) return;
+    budget--;
+    const dim = $("fade").checked;
+    if (c.leaf !== undefined) {
+      const i = c.leaf, col = fillOf(c);
+      ctx.globalAlpha = dim && !st[i] ? 0.28 : 1; ctx.fillStyle = col; ctx.fillRect(x, y, w, h); ctx.globalAlpha = 1;
+      if (w > 3 && h > 3) { ctx.strokeStyle = "#fff"; ctx.lineWidth = 0.6; ctx.strokeRect(x, y, w, h); }
+      if (st[i]) outline(st[i], x, y, Math.max(w, 3), Math.max(h, 3), w > 10 && h > 10 ? 2.5 : 1.5);
+      if (i === focus) { ctx.strokeStyle = "#18222c"; ctx.lineWidth = 4; ctx.strokeRect(x + 2, y + 2, Math.max(w - 4, 4), Math.max(h - 4, 4)); }
+      label(nameOf(i) || fname(i), x, y, w, h, DARK_TEXT.has(col) ? "#18222c" : "#fff");
+      rects.push([x, y, w, h, c]); return;
+    }
+    if (!c.agg && w >= 70 && h >= 40 && budget > 0) {
+      ctx.fillStyle = "#f3f5f7"; ctx.fillRect(x, y, w, h);
+      ctx.strokeStyle = "#c3cbd2"; ctx.lineWidth = 1; ctx.strokeRect(x + .5, y + .5, w - 1, h - 1);
+      label(`${c.label}   ${fmtW(c.w)}`, x, y, w, 15, "#18222c", true);
+      rects.push([x, y, w, 16, c]);
+      layout(c, x + 2, y + 16, w - 4, h - 18);
+    } else {
+      const col = fillOf(c);
+      ctx.globalAlpha = dim && !c.best ? 0.28 : 0.8; ctx.fillStyle = col; ctx.fillRect(x, y, w, h); ctx.globalAlpha = 1;
+      if (c.agg && w > 6 && h > 6) { ctx.save(); ctx.beginPath(); ctx.rect(x, y, w, h); ctx.clip(); ctx.strokeStyle = "rgba(255,255,255,.55)"; ctx.lineWidth = 1;
+        for (let d = -h; d < w; d += 6) { ctx.beginPath(); ctx.moveTo(x + d, y + h); ctx.lineTo(x + d + h, y); ctx.stroke(); } ctx.restore(); }
+      ctx.strokeStyle = "#fff"; ctx.lineWidth = 1; ctx.strokeRect(x, y, w, h);
+      if (c.best === 1 || c.best === 2) outline(c.best, x, y, w, h, 1.25);
+      label(c.label, x, y, w, h, DARK_TEXT.has(col) ? "#18222c" : "#fff");
+      rects.push([x, y, w, h, c]);
+    }
+  }
+  function crumbs() {
+    const path = []; for (let n = view; n; n = n.parent) path.unshift(n);
+    const el = $("crumbs"); el.innerHTML = "";
+    path.forEach((n, k) => {
+      if (k) el.append(" › ");
+      if (k < path.length - 1) { const b = document.createElement("button"); b.textContent = n.label; b.onclick = () => { view = n; draw(); }; el.append(b); }
+      else { const s = document.createElement("b"); s.textContent = n.label; el.append(s); }
+    });
+    const sp = document.createElement("span"); sp.id = "showing"; sp.className = "num";
+    let c = 0, s = 0; for (const i of view.items) { c += cpu[i]; s += size[i]; }
+    sp.textContent = `${view.items.length.toLocaleString()} functions, ${pctC(c)} of CPU work, ${fmtB(s)} of code`;
+    el.append(sp);
+  }
+
+  // ---- details ----
+  function kv(rows) { return `<dl class="kv">${rows.filter(r => r).map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl>`; }
+  function riskBadge(r) { return `<span class="risk l${rbin(r)}">${r}</span> ${RLEVEL[rlevel(r)]}`; }
+  function why(i) {
+    const n = Math.max(size[i] / 4, 1), f = k => M["f_" + k][i], out = [];
+    out.push(`${(size[i] / 4).toLocaleString()} instructions`);
+    if (f("fp")) out.push(`${Math.round(100 * f("fp") / n)} % float or vector`);
+    if (f("fpctl")) out.push("touches FPCR/FPSR");
+    if (f("sync")) out.push(`${f("sync")} atomic or barrier instructions`);
+    if (f("icall")) out.push(`${f("icall")} indirect calls`);
+    if (f("calls")) out.push(`calls out ${f("calls")} times`);
+    if (f("svc")) out.push("makes system calls");
+    return out.join(", ");
+  }
+  function info(c, full) {
+    if (c.leaf === undefined) {
+      return `<h2>${esc(c.label)}</h2>` + kv([["Functions", c.items.length.toLocaleString()], ["Weight", fmtW(c.w)],
+        ["Mostly", kname(c.kind)], ["Mean risk", riskBadge(Math.round(c.risk))],
+        ["Rewritten", fmtW(c.sw[1])], ["In PRs", fmtW(c.sw[2])], ["Claimed", fmtW(c.sw[3])]]) +
+        (full ? "" : `<div class="note">Click to zoom in.</div>`);
+    }
+    const i = c.leaf, s = M.status[i] || {};
+    const ks = ["no evidence", "from its own name or strings", "guessed from its neighbours or library"][M.ksrc[i]];
+    return `<h2>${fname(i)}</h2>${nameOf(i) ? `<div class="name">${esc(nameOf(i))}</div>` : ""}` + kv([
+      ["Status", `<b>${ST[st[i]]}</b>${s.status === "target" ? ", listed as a next target" : ""}${s.dev ? " by " + esc(s.dev) : ""}${s.pr ? ` in <a href="${FORGE}${esc(s.pr)}" target="_blank" rel="noopener">#${esc(s.pr)}</a>` : ""}`],
+      s.switch && ["Switch", esc(s.switch)], s.note && ["Note", esc(s.note)],
+      ["CPU work", pctC(cpu[i]) + ' <span class="muted">(profile estimate)</span>'],
+      ["Code", fmtB(size[i])],
+      ["Does", `${kname(kind[i])} <span class="muted">(${ks})</span>`],
+      ["Rewrite risk", riskBadge(risk[i])], ["Why", why(i)],
+      ["Called from", M.f_callers[i] === 1 ? "1 place" : `${M.f_callers[i].toLocaleString()} places`],
+      ["Where", `${M.modules[mod[i]]}, ${esc(M.libs[lib[i]])}`],
+      full && ["Lift unit", esc(M.units[unit[i]])], full && s.src && ["Source", esc(s.src)]]);
+  }
+  function showSel(c, full) { $("sel").innerHTML = info(c, full) + (full && c.leaf !== undefined ? `<div class="note" style="margin-top:6px">Kept here. Click another function to change it.</div>` : ""); }
+  function hit(ev) {
+    const r = cv.getBoundingClientRect(), x = ev.clientX - r.left, y = ev.clientY - r.top;
+    for (let k = rects.length - 1; k >= 0; k--) { const [rx, ry, rw, rh, c] = rects[k];
+      if (x >= rx && x < rx + Math.max(rw, 3) && y >= ry && y < ry + Math.max(rh, 3)) return c; }
+    return null;
+  }
+  const tip = $("tip");
+  cv.onmousemove = ev => {
+    const c = hit(ev); if (!c) { tip.style.display = "none"; return; }
+    tip.innerHTML = info(c, false); tip.style.display = "block";
+    tip.style.left = Math.min(ev.clientX + 16, innerWidth - tip.offsetWidth - 8) + "px";
+    tip.style.top = Math.min(ev.clientY + 16, innerHeight - tip.offsetHeight - 8) + "px";
+    if (!pinned) showSel(c, false);
+  };
+  cv.onmouseleave = () => tip.style.display = "none";
+  cv.onclick = ev => {
+    const c = hit(ev); if (!c) return;
+    if (c.leaf !== undefined) { pinned = c; showSel(c, true); return; }
+    view = c; draw();
+  };
+  const up = () => { if (view.parent) { view = view.parent; draw(); } };
+  cv.oncontextmenu = ev => { ev.preventDefault(); up(); };
+  addEventListener("keydown", ev => { if (ev.key === "Escape" && !["INPUT", "SELECT"].includes(document.activeElement.tagName)) up(); });
+  addEventListener("resize", () => draw());
+
+  // ---- side panel tabs ----
+  let tab = "legend";
+  for (const b of document.querySelectorAll(".tabs button")) b.onclick = () => {
+    tab = b.dataset.t; for (const o of document.querySelectorAll(".tabs button")) o.setAttribute("aria-selected", o === b); panel(); };
+  function panel() { ({legend, next, prs, data})[tab](); }
+  function outlineKey() {
+    return `<h3>Outlines</h3><table>` +
+      `<tr><td><span class="ol" style="outline:2.5px solid ${OUT[1][0]}"></span>Rewritten on main</td></tr>` +
+      `<tr><td><span class="ol" style="outline:2.5px dashed ${OUT[2][0]}"></span>In an open pull request</td></tr>` +
+      `<tr><td><span class="ol" style="outline:2px dotted ${OUT[3][0]}"></span>Claimed in claims.json</td></tr>` +
+      `<tr><td><span class="ol"></span>Open: nobody has it</td></tr></table>` +
+      `<p class="note">A collapsed group with a thin outline holds rewritten or PR work. Striped boxes are many small functions folded together; click one to open it.</p>`;
+  }
+  function legend() {
+    const m = colour(); let h = "";
+    if (m === "kind") {
+      const kk = M.kinds.map(() => [0, 0, 0, 0]);
+      for (let i = 0; i < N; i++) { const r = kk[kind[i]]; r[0]++; r[1] += size[i]; r[2] += cpu[i]; if (st[i] === 1 || st[i] === 2) r[3] += cpu[i]; }
+      h = `<h3>Fill: what the function does</h3><p class="note">Click a row to hide or show that kind.</p><table><tr><th></th><th>CPU</th><th>code</th><th>native or in PR</th></tr>` +
+        M.kinds.map((k, j) => `<tr class="click${hiddenKinds.has(j) ? " off" : ""}" data-k="${j}"><td><i class="key" style="background:${KCOL[k]}"></i>${k}</td>` +
+          `<td>${pctC(kk[j][2])}</td><td>${pctS(kk[j][1])}</td><td>${kk[j][2] ? fmtPct(100 * kk[j][3] / kk[j][2]) : "-"}</td></tr>`).join("") + `</table>` +
+        `<p class="note">"Native or in PR" is the share of that kind's CPU work. Kinds are guessed for most of the game code; the tooltip says how.</p>`;
+    } else if (m === "risk") {
+      const b = RBIN.map(() => [0, 0, 0]);
+      for (let i = 0; i < N; i++) { const r = b[rbin(risk[i])]; r[0]++; r[1] += cpu[i]; if (!st[i]) r[2] += cpu[i]; }
+      h = `<h3>Fill: how risky a native rewrite is</h3><table><tr><th>score</th><th>functions</th><th>CPU</th><th>open CPU</th></tr>` +
+        RBIN.map((r, j) => `<tr><td><i class="key" style="background:${r[2]}"></i>${r[1]}</td><td>${b[j][0].toLocaleString()}</td><td>${pctC(b[j][1])}</td><td>${pctC(b[j][2])}</td></tr>`).join("") + `</table>` +
+        `<p class="note">A rough score from the function's own instructions: its size, its share of float and vector work (results must match bit for bit), FPCR/FPSR use, atomics and barriers, indirect calls, calls out and system calls. It knows nothing of what callers expect or of memory layout: read the code before trusting it.</p>`;
+    } else {
+      h = `<h3>Fill: who has it</h3><table>` + [1, 2, 3, 0].map(k => `<tr><td><i class="key" style="background:${SCOL[k]}"></i>${ST[k]}</td></tr>`).join("") + `</table>`;
+    }
+    const dev = {};
+    for (let i = 0; i < N; i++) if (st[i]) { const k = `${devOf[i] || "?"}|${st[i]}`; const d = dev[k] || (dev[k] = [0, 0, 0]); d[0]++; d[1] += size[i]; d[2] += cpu[i]; }
+    h += `<h3>By developer</h3><p class="note">Click a row to show only their functions.</p><table><tr><th></th><th>functions</th><th>CPU</th><th>code</th></tr>` +
+      Object.keys(dev).sort((a, b) => dev[b][2] - dev[a][2]).map(k => { const [d, s] = k.split("|");
+        return `<tr class="click" data-dev="${esc(d)}"><td>${esc(d)} <span class="muted">${ST[s].toLowerCase()}</span></td><td>${dev[k][0]}</td><td>${pctC(dev[k][2])}</td><td>${fmtB(dev[k][1])}</td></tr>`; }).join("") +
+      `</table><p class="note">"HLE" and "main" are the host's own answers to SDK functions.</p>`;
+    $("panel").innerHTML = h + outlineKey();
+    for (const tr of $("panel").querySelectorAll("tr[data-k]")) tr.onclick = () => { const j = +tr.dataset.k; hiddenKinds.has(j) ? hiddenKinds.delete(j) : hiddenKinds.add(j); rebuild(false); };
+    for (const tr of $("panel").querySelectorAll("tr[data-dev]")) tr.onclick = () => { $("dev").value = tr.dataset.dev; rebuild(false); };
+  }
+  let nextRisk = 1;
+  function next() {
+    const list = [];
+    for (let i = 0; i < N; i++) if (!st[i] && cpu[i] > 0 && rlevel(risk[i]) <= nextRisk) list.push(i);
+    list.sort((a, b) => cpu[b] - cpu[a]);
+    const top = list.slice(0, 40); let sum = 0; for (const i of top) sum += cpu[i];
+    $("panel").innerHTML = `<h3>Busiest functions nobody has</h3><p class="note">Ranked by CPU work. Click one to find it on the map.</p>
+      <label>Rewrite risk up to <select id="nr"><option value="0">low</option><option value="1">medium</option><option value="2">high</option></select></label>
+      <table><tr><th>function</th><th>CPU</th><th>code</th><th>risk</th></tr>` +
+      top.map(i => `<tr class="click" data-i="${i}"><td><i class="key" style="background:${KCOL[kname(kind[i])]}" title="${kname(kind[i])}"></i>${fname(i)}` +
+        `${(M.status[i] || {}).status === "target" ? ' <span class="muted">listed</span>' : ""}` +
+        `<br><span class="muted">${nameOf(i) ? esc(nameOf(i).slice(0, 70)) : `${kname(kind[i])}, ${esc(M.libs[lib[i]])}`}</span></td>` +
+        `<td>${pctC(cpu[i])}</td><td>${fmtB(size[i])}</td><td><span class="risk l${rbin(risk[i])}">${risk[i]}</span></td></tr>`).join("") +
+      `</table><p class="note">These ${top.length} together: ${pctC(sum)} of CPU work, an estimate from the committed play profile.</p>`;
+    $("nr").value = nextRisk; $("nr").onchange = () => { nextRisk = +$("nr").value; next(); };
+    for (const tr of $("panel").querySelectorAll("tr[data-i]")) tr.onclick = () => locate(+tr.dataset.i);
+  }
+  function prs() {
+    const cnt = {}; for (let i = 0; i < N; i++) if (st[i] === 2) { const c = cnt[prOf[i]] || (cnt[prOf[i]] = [0, 0, 0]); c[0]++; c[1] += size[i]; c[2] += cpu[i]; }
+    const z = [0, 0, 0];
+    $("panel").innerHTML = `<h3>Open pull requests with native rewrites</h3><p class="note">Click a row to show only its functions; the number opens the PR.</p>
+      <table><tr><th>pull request</th><th>functions</th><th>CPU</th></tr>` +
+      [...M.prs].sort((a, b) => (cnt[b.n] || z)[2] - (cnt[a.n] || z)[2]).map(p => { const c = cnt[p.n] || z;
+        return `<tr class="click" data-q="#${p.n}"><td><a href="${FORGE}${p.n}" target="_blank" rel="noopener">#${p.n}</a> ${esc(p.author)}${p.state === "wip" ? ' <span class="muted">draft</span>' : ""}` +
+          `<br><span class="muted">${esc(p.title.replace(/^WIP: /, ""))}</span></td><td>${c[0]}</td><td>${pctC(c[2])}</td></tr>`; }).join("") +
+      `</table><p class="note">A PR stacked on others shows only the functions it adds itself.</p>`;
+    for (const tr of $("panel").querySelectorAll("tr[data-q]")) tr.onclick = ev => { if (ev.target.tagName === "A") return; $("q").value = tr.dataset.q; rebuild(false); };
+  }
+  function data() {
+    $("panel").innerHTML = `<h3>Where this comes from</h3><p class="note">Made ${esc(M.meta.made)} from base build ${esc(M.meta.base)} and Longshot main ${esc(M.meta.main)}: ` +
+      `${M.meta.functions.toLocaleString()} lifted functions. CPU work: ${esc(M.meta.profile)}. Pull requests: forge ${esc(M.meta.forge)}. ` +
+      `claims.json entries applied: ${M.meta.claims}. To refresh, run scripts/function_map/update_map.py and reload this page; REPORT.md beside this page is the same as text, and the README beside the script says more.</p>` +
+      `<h3>What the map can't see</h3><ul class="note">${M.meta.gaps.map(g => `<li>${esc(g)}</li>`).join("")}</ul>` +
+      `<p class="note">Local only: names, addresses and sizes come from the game. Don't share this page or a picture of it.</p>`;
+  }
+
+  // ---- controls ----
+  function segGroup(id, onchange) {
+    for (const b of $(id).querySelectorAll("button")) b.onclick = () => {
+      if (id === "status") b.setAttribute("aria-pressed", b.getAttribute("aria-pressed") !== "true");
+      else for (const o of $(id).querySelectorAll("button")) o.setAttribute("aria-pressed", o === b);
+      onchange();
+    };
+  }
+  segGroup("colour", () => { draw(); if (tab === "legend") panel(); });
+  segGroup("metric", () => rebuild(true));
+  segGroup("status", () => rebuild(false));
+  const cpuLabel = () => { const v = +$("cpu").value; $("cpuval").textContent = v === 0 ? "nothing hidden" : v === 1 ? "no CPU work" : CPU_STEPS[v][1] + " of CPU"; };
+  let ct; $("cpu").oninput = () => { cpuLabel(); clearTimeout(ct); ct = setTimeout(() => rebuild(false), 120); };
+  for (const id of ["group", "dev", "riskf"]) $(id).onchange = () => rebuild(false);
+  $("fade").onchange = () => draw();
+  let qt; $("q").oninput = () => { clearTimeout(qt); qt = setTimeout(() => rebuild(false), 250); };
+  cpuLabel(); view = null; rebuild(false);
+}
+
+if (window.MAP) start(window.MAP);
+else fetch("map.json").then(r => r.json()).then(start).catch(() => {
+  document.body.innerHTML = "<p style='padding:24px;max-width:60ch'>The map has no data yet. Run update_map.py in this folder; it writes map.data.js next to this page. Then reload.</p>";
+});
+</script>
+</body>
+</html>

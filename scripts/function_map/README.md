@@ -1,0 +1,122 @@
+# The function map: native rewrites in lifted game code
+
+A treemap of every lifted game function, sized by CPU work or code, coloured by what it does or by rewrite risk, and
+outlined by who has it: rewritten natively on `main`, in an open pull request, claimed, or open. It also lists the
+busiest open functions as next targets. With it, a team can see which native rewrites exist, avoid working twice on one
+function, and pick the next one. `REPORT.md` holds the same as text, for agents and for reading without a browser.
+
+**The map is local only.** It names the game's functions by address, with their sizes and with names read from the
+game's strings. It is made from a build of the game, so the [rule with no
+exceptions](../../CONTRIBUTING.md#the-rule-with-no-exceptions) applies: never commit, upload, post or attach
+`map.json`, `map.data.js`, `REPORT.md`, `claims.json` or a screenshot of the real map. `--demo` makes made-up data
+of the same shape, for pictures and tests.
+
+## Make it, open it
+
+You need a full build of the game (`mise run build`), so that the work folder holds `gen/functions.txt` and `image/`,
+and Tooling beside the checkout for the forge (`../Tooling`, which `mise run setup` clones). Fetch main first: the map
+reads `origin/main` with `git show`, never this checkout's files.
+
+```sh
+git fetch origin main
+python -I scripts/function_map/update_map.py                 # about 40 s: reads the forge
+python -I scripts/function_map/update_map.py --no-forge      # about 8 s: the pull requests read last time
+python -I scripts/function_map/update_map.py --add-targets 25   # also list the 25 busiest open functions as targets
+```
+
+It writes `map.html`, `map.data.js`, `map.json`, `REPORT.md` and `cache/` to the development folder's `function-map/`
+(`dev.py paths home`; `--out DIR` for another), prints the totals and says what it could not map. Open `map.html`
+there (a double-click is fine: the data comes from `map.data.js` beside it). `--work DIR` takes another build's work
+folder, `--ref` another commit as main. It refuses an output folder inside the checkout. When the forge can't be read
+(offline, the sign-in run out), it goes on with the pull requests read last time and says so. Run it again whenever
+main, the pull requests or `claims.json` change: the same inputs give the same output.
+
+`--demo --out DIR` writes made-up data instead (no build, no forge): every function, name and number is invented.
+The pictures in this feature's pull request come from it.
+
+## Claims: claims.json
+
+`claims.json` beside the map is hand-edited and applied after everything automatic. Made on the first run, it holds
+its own help:
+
+```json
+"f_8173b340": {"status": "claimed", "dev": "name", "note": "collision cluster"},
+"f_81a20b40-f_81a24000": {"status": "claimed", "dev": "name"},
+"f_857774e0": {"status": "target", "note": "next target: 2.2 % of CPU work, risk 11"},
+"f_81b47080": {"status": "unclaimed"}
+```
+
+A key is a function (`f_…`, `0x…` or bare hex; an address inside a function means that function) or a range (every
+function whose entry is in it, end excluded). `status`: `done`, `pr`, `claimed`, `target` (a listed next target,
+still counted as open) or `unclaimed` (drops what the map found); optional `dev`, `pr`, `switch`, `note`.
+`--add-targets N` replaces the `target` entries with the N busiest open functions of low or medium risk (0 removes
+them). A `target` on a function the map has as rewritten, in a pull request or claimed is left out, and said.
+
+## For agents
+
+Read `REPORT.md`: who has what (by status, developer and pull request), the open pull requests, CPU work by rewrite
+risk and by kind, the next targets with the reasons for their risk, and what the map can't see. `map.json` has every
+function: parallel arrays (`addr`, `size`, `cpu`, `risk`, `kind`, `lib`, `module`, `unit`, the `f_*` instruction
+counts), `name` and `status` keyed by index, `prs` and `meta`. Before rewriting a function, check its status there and
+on the forge, and claim it in `claims.json`.
+
+## Reading the map
+
+- **Top:** how much of the game's CPU work and code is rewritten, in a pull request, claimed or still open.
+- **Colour by** what it does (kind), rewrite risk, or who has it. Outlines always show status: solid green is
+  rewritten on main, dashed amber is in an open pull request, dotted violet is claimed. Striped boxes are many small
+  functions folded together: click one to open it.
+- **Size by** CPU work (functions the profile never ran have no area) or code size.
+- **Filters:** status, *Hide functions below* a CPU share, rewrite risk, developer, and find (`f_81b47080`, a hex
+  prefix, `#3317`, a developer, a library). **Group by** module, library, kind, status, risk, lift unit or 1 MB block.
+  Click a group to zoom; Esc or right-click goes up; a click on a function keeps its details in the side panel.
+- **Side panel:** the key, *Next targets* (the busiest open functions up to a chosen risk; click one to find it),
+  *Pull requests* (click to show only that one's functions) and *About the data*.
+
+## Rewrite risk
+
+A rough 0-100 per function from its own instructions (`risk_of` in the script):
+
+| Points | For |
+|---|---|
+| up to 30 | size: 10 × log10(instructions / 20) |
+| up to 20 | share of float and vector instructions (results must match the game bit for bit) |
+| 10 | reads or sets FPCR/FPSR |
+| 20 | atomics, exclusives, acquire/release or barriers (thread ordering) |
+| up to 15 | indirect calls (BLR: virtual calls back into lifted code) |
+| up to 10 | calls out (BL) |
+| 15 | system calls (SVC) |
+
+Low is under 25, medium 25-49, high from 50. It knows nothing of what callers expect or of memory layout: read the
+code before trusting it. Rewrites on main for scale: cloth bend 29, zstd frames 33, cloth capsule 51, occlusion
+raster 60.
+
+## Where each piece comes from
+
+| Data | Source |
+|---|---|
+| Functions, sizes, lift units | the work folder's `gen/functions.txt` |
+| Modules, SDK names, HLE'd imports | `image/image.json` |
+| Names | `__PRETTY_FUNCTION__` strings a function uses (when at most two functions use the string), SDK exports, site and location names in `game/sites/sites.toml` |
+| Kind | the strings each function references (ADRP+ADD pairs in `image/image.bin`, keywords per kind, source paths weigh more), SDK namespaces, site names, a library's kind; then guessed from neighbours of the same kind (one source file's functions sit together) |
+| Library | the `.c`/`.cpp` paths a function references, spread to neighbours of the same library |
+| Rewrite risk, "called from" | each function's instructions in `image/image.bin` |
+| CPU work | `assets/profiles/guest.profile.xz`: block counts × block lengths, executed guest instructions; a block ends at its first branch, the next block the profile lists or its function's end. The map says so when the profile was recorded on another game build than the work folder's |
+| Rewritten on main | `sites.toml` rows for this build's game build id (the main module's, in `image/image.json`) of the native switches (`MAIN_SITES` in the script), `ENTRY_HOOK_SYM` lines in `host/*.c`, the HLE'd imports (`HOS_NATIVE_SYNC_FAST` for nn::os sync) |
+| Open pull requests | forge searches (`PR_QUERIES`) whose titles say native, then each one's diff (`[[site]]` rows it adds or moves for this game build, `ENTRY_HOOK_SYM` lines added to `.c` files outside `tests/`, `SW(` lines naming `f_` addresses that are new to the switch) and description rows naming `f_` addresses; a function several stacked pull requests name goes to the lowest number. Diffs are cached by head commit in `cache/`. |
+
+A pull request the map saw open is credited by itself once its sites reach main. Work merged before that needs a
+`MAIN_SITES` row or a `claims.json` entry.
+
+## What it can't see
+
+- **Kinds are mostly guesses:** the game module has no symbols. About a third of the code stays "unknown".
+- **CPU work is not time:** it is executed instructions in the committed play profile's scenes, not sampled CPU time.
+  For time, `perf.py cpu --guest-map` ([profiling](../../docs/dev/reference/profiling.md)).
+- **HLE'd imports that are never lifted** (host code answers them) are not on the map.
+- **A partial rewrite counts as the whole function** (its note gives the range). A function whose code is split in
+  pieces is taken as one range from its entry.
+- **A pull request is seen through what its diff and description name:** one that hooks functions some other way
+  shows fewer, one whose title doesn't say native is not read, and a description row naming a function it leaves
+  alone counts it. A pull request that changed after the map last read it and merged before the next read
+  is credited from the diff read last (the forge gives no diff of a merged pull request): `claims.json` corrects it. Correct odd ones in `claims.json`. Unpublished work shows only when claimed there.
