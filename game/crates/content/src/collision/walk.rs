@@ -22,7 +22,8 @@ const STEP: f32 = 0.6;
 const CHEST: f32 = 0.9;
 /// Floors nearer each other than this are one.
 const SAME: f32 = 0.05;
-/// Cells a ground has, at most: a larger one is not walked.
+/// Cells a ground has, at most, its triangles' and its water's: a larger one is not walked. It bounds the walk too: each
+/// floor is taken once, eight ways.
 const CELLS: usize = 6 << 20;
 
 type Cell = (i32, i32);
@@ -114,9 +115,14 @@ impl Ground {
                 }
             }
         }
-        // (water is swum on: a floor at its top)
+        // (water is swum on: a floor at its top; its cells counted as a triangle's are)
         for w in &shape.water {
             let reach = (w.size[0].hypot(w.size[2]) / 2.0 / cell).min(SIDE) as i32 + 1;
+            let side = 2 * reach as usize + 1;
+            cells = cells.saturating_add(side * side);
+            if cells > CELLS {
+                return None;
+            }
             let (cx, cz) = g.of(w.top[0], w.top[2]);
             let (s, c) = w.turn.sin_cos();
             for x in cx - reach..=cx + reach {
@@ -294,5 +300,23 @@ mod tests {
         let (seen, off) = g.walked(&[g.under([5.0, 1.0, 5.0]).unwrap().0]);
         assert!(seen.len() > 100_000, "it is swum in");
         assert!(off.iter().all(|p| p[0].abs() > 90.0 || p[2].abs() > 90.0), "only its own edges are walked off");
+    }
+
+    #[test]
+    fn a_ground_too_large_is_not_walked() {
+        let mut m = Mesh::default();
+        floor(&mut m, [0.0, 0.0], [10.0, 10.0], 1.0);
+        let mut s = shape(m);
+        // (an ocean of 10 km about a small floor: its cells alone are past the most)
+        s.water.push(WaterBox { top: [5.0, 0.0, 5.0], size: [10_000.0, 5.0, 10_000.0], turn: 0.0, material: 28 });
+        assert!(Ground::new(&s).is_none(), "water counts");
+        s.water.clear();
+        // (floors over more cells than the most)
+        let mut m = Mesh::default();
+        for k in 0..40 {
+            floor(&mut m, [0.0, 0.0], [1000.0, 1000.0], k as f32);
+        }
+        assert!(Ground::new(&shape(m)).is_none(), "triangles count");
+        assert!(Ground::new(&s).is_some());
     }
 }

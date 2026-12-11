@@ -2,7 +2,7 @@
 //! nothing here stops them.
 
 use super::outputs::numbers;
-use super::{Content, Decl, Kind, str_field};
+use super::{Content, Decl, Kind};
 use crate::json::Json;
 
 /// Entrances always there that may be near each other (the game holds about five of them, its own counted).
@@ -32,7 +32,8 @@ impl Content {
                     .is_some_and(|a| exit.maps.iter().flatten().any(|m| a.maps.iter().flatten().any(|n| n == m)));
                 if there && exit.holds(at(x)) {
                     out.push(format!(
-                        "content.exit {}: the entrance {} is inside its box: Link would be taken on as he arrives",
+                        "content.exit {}: the entrance {} is inside its box: Link arrives in it, and it takes him only once \
+                         he has stepped out of it and in again",
                         e.id, x.id
                     ));
                 }
@@ -40,9 +41,11 @@ impl Content {
         }
         let always: Vec<&&Decl> =
             entrances.iter().filter(|e| e.json.get("always") == Some(&Json::Bool(true))).collect();
+        // (in one map of the game's: a child's and an adult's entrance of one map are never there together)
+        let maps = |e: &Decl| self.arrival(&e.id).map(|a| a.maps).unwrap_or_default();
+        let shared = |a: &Decl, b: &Decl| maps(a).iter().flatten().any(|m| maps(b).iter().flatten().any(|n| n == m));
         for e in &always {
-            let map = str_field(&e.json, "map");
-            let near = always.iter().filter(|x| str_field(&x.json, "map") == map && far(at(x), at(e)) <= NEAR).count();
+            let near = always.iter().filter(|x| shared(x, e) && far(at(x), at(e)) <= NEAR).count();
             if near > ALWAYS {
                 out.push(format!(
                     "content.entrance {}: {near} entrances that are always there are within {NEAR:.0} of it: the game \
@@ -75,6 +78,13 @@ mod tests {
             add(
                 "entrance",
                 &format!(r#"{{"id": "E{n}", "map": "M", "age": "adult", "position": [{n}, 0, 0], "always": true}}"#),
+            );
+        }
+        // (four of the other age beside them, out of the exit's box: not counted with them)
+        for n in 0..4 {
+            add(
+                "entrance",
+                &format!(r#"{{"id": "C{n}", "map": "M", "age": "child", "position": [{n}, 0, 10], "always": true}}"#),
             );
         }
         let said = c.way_notes();

@@ -31,6 +31,7 @@ interface Way { from: Place; x: number; z: number; to: Vec3 }
 
 const shapes: WorldShape[] = [];
 let run = 0;   // the check that is being made: a later one, a map change or a clear ends it
+let shown = false;   // a check was started and not cleared since (it may have drawn nothing)
 
 function draw(from: Vec3, to: Vec3, color: string) {
   if (shapes.length < MOST)
@@ -39,6 +40,7 @@ function draw(from: Vec3, to: Vec3, color: string) {
 
 function clear() {
   run++;
+  shown = false;
   for (const s of shapes.splice(0))
     s.release();
 }
@@ -62,6 +64,7 @@ async function check() {
   if (!start)
     return;
   clear();
+  shown = true;
   const mine = run;
   const seen = new Set(["0,0"]);
   let todo: Place[] = [{ x: 0, z: 0, at: start }];
@@ -92,12 +95,11 @@ async function check() {
         } else if ("wall" in c) {
           walls++;
           draw(over(c.wall.position, -0.4), over(c.wall.position, 0.4), "#ffd030");
-        } else {
+        } else if (!seen.has(key)) {
+          // (one green line to each place, the first way there: the shapes go further)
           draw(from, over(c.place, 0.1), "#40e060");
-          if (!seen.has(key)) {
-            seen.add(key);
-            todo.push({ x: way.x, z: way.z, at: c.place });
-          }
+          seen.add(key);
+          todo.push({ x: way.x, z: way.z, at: c.place });
         }
       }
     }
@@ -108,7 +110,7 @@ async function check() {
 action("walk").pressed.on(() => {
   if (!has("world.capsuleCast"))
     return log.info("walk check: this build asks the game's collision nothing");
-  if (shapes.length)
+  if (shown)
     clear();
   else
     void check();

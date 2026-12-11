@@ -1271,9 +1271,11 @@ Of a [map of yours](#maps) made of a model, the stage says in the log's `content
 as it is made: an entrance with no ground under it, or well above it; an exit, a character or a door that cannot be walked
 to from the entrances; and where Link can walk off the ground with nothing below (not at an exit of yours). It walks the
 model in cells of half a metre, up ledges of at most 2.2 m, down any fall that ends on ground, through
-water: an estimate of what Link can do, so read its lines as places to look at. It says too an exit with an entrance inside
-its box (Link would be taken on as he arrives), and more entrances that are always there, near each other, than the game
-holds. None of them stops your content. For a map of the game's, and for what a moving thing blocks, the
+water: an estimate of what Link can do, so read its lines as places to look at. A floor is a triangle facing up, as the
+collision is solid from the side a triangle faces: one your model has facing down (flipped faces) is no floor, and "no
+ground under" or "cannot be walked to" over a floor that is there can mean its faces are the wrong way round. A map too large to walk in its cells is not checked (the log
+says so). It says too an exit with an entrance inside its box (Link arrives in it, and it takes him only once he has
+stepped out and in again), and more entrances that are always there, near each other in one map, than the game holds. None of them stops your content. For a map of the game's, and for what a moving thing blocks, the
 [walk-check](examples/walk-check) example draws the same over the game as you play.
 
 ## What is not yet
