@@ -4,7 +4,7 @@
 
 import type { FakeGame, Tests } from "longshot/testing";
 
-import type { Json, Localized } from "@longshot/campaign-lib/data/read";
+import type { Json, Localized } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/read.js";
 import { readShopFile } from "../vendor/@longshot/campaign-lib@0.1.0/dist/shops/shop.js";
 import { saleOf } from "../vendor/@longshot/campaign-lib@0.1.0/dist/shops/catalog.js";
 import { type Labels, saleOps } from "../src/sale.ts";

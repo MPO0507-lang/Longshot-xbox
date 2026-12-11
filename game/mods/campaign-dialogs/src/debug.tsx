@@ -8,7 +8,7 @@ import { t } from "longshot/i18n";
 import { Text, useGame, useState } from "longshot/ui";
 import { Button, Grid, Section } from "longshot/ui/kit";
 
-import type { Npc } from "@longshot/campaign-lib/npcs/npc";
+import type { Npc } from "../vendor/@longshot/campaign-lib@0.1.0/dist/npcs/npc.js";
 import { whereNow } from "../vendor/@longshot/campaign-lib@0.1.0/dist/npcs/present.js";
 
 const en = (t: string | { readonly [l: string]: string }): string => (typeof t === "string" ? t : t.en);

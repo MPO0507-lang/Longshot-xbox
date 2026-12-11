@@ -12,8 +12,8 @@ import { flags, state as gameState, update } from "longshot/game";
 import * as log from "longshot/log";
 import player from "longshot/player";
 
-import type { Npc } from "@longshot/campaign-lib/npcs/npc";
-import type { Present } from "@longshot/campaign-lib/npcs/present";
+import type { Npc } from "../vendor/@longshot/campaign-lib@0.1.0/dist/npcs/npc.js";
+import type { Present } from "../vendor/@longshot/campaign-lib@0.1.0/dist/npcs/present.js";
 import {
   type Dialog,
   type Moment,

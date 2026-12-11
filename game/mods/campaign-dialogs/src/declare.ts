@@ -24,8 +24,8 @@
 import { flag, messages, patch } from "longshot/content";
 import type { ContentPatchFlowOp } from "longshot/content";
 
-import type { Localized } from "@longshot/campaign-lib/data/read";
-import type { Prize } from "@longshot/campaign-lib/minigames/minigame";
+import type { Localized } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/read.js";
+import type { Prize } from "../vendor/@longshot/campaign-lib@0.1.0/dist/minigames/minigame.js";
 import { showRow, talkRow } from "../vendor/@longshot/campaign-lib@0.1.0/dist/npcs/names.js";
 import { type Sale, saleOps } from "./sale.ts";
 import { TALK, setFlag } from "./flow.ts";

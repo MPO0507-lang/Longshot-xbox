@@ -46,7 +46,7 @@ import { QUESTS, readQuests } from "../vendor/@longshot/campaign-lib@0.1.0/dist/
 import { stepsOf, talkForQuests } from "../vendor/@longshot/campaign-lib@0.1.0/dist/quests/runtime.js";
 import { SHOPS, readShops } from "../vendor/@longshot/campaign-lib@0.1.0/dist/shops/catalog.js";
 import { readDialogsSpread } from "../vendor/@longshot/campaign-lib@0.1.0/dist/dialogs/catalog.js";
-import type { Prize } from "@longshot/campaign-lib/minigames/minigame";
+import type { Prize } from "../vendor/@longshot/campaign-lib@0.1.0/dist/minigames/minigame.js";
 import {
   type Moment,
   type Trigger,
