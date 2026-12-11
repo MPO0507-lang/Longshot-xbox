@@ -5801,6 +5801,52 @@ fn an_installed_copy_of_an_inline_submod_is_left_out_for_the_campaign_s() {
     assert!(l.loads("mooki/story.look"));
 }
 
+/// A campaign whose 16 submods each need every other with `~` (no order: no cycle the resolver takes off), and a
+/// library with an `anchor` none of them names: finding the library's campaign follows each mod once, not every path.
+#[test]
+fn a_librarys_campaign_is_found_through_a_dense_web_of_dependencies_at_once() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let disk = Arc::new(MemDisk::new());
+        let n = 16;
+        let ids: Vec<String> = (0..n).map(|i| format!("mooki/part{i}")).collect();
+        for (i, id) in ids.iter().enumerate() {
+            let deps: Vec<String> = ids.iter().filter(|d| *d != id).map(|d| format!("\"~{d}\"")).collect();
+            disk.put(
+                format!("/p/mods/mooki/part{i}/mod.toml"),
+                format!(
+                    "id = \"{id}\"\nname = \"Part\"\nversion = \"1.0.0\"\napi = \"0.3\"\ndependencies = [{}]\n",
+                    deps.join(", ")
+                ),
+            );
+        }
+        disk.put(
+            "/p/mods/mooki/story/mod.toml",
+            "id = \"mooki/story\"\nname = \"Story\"\nversion = \"1.0.0\"\napi = \"0.3\"\nsaves = \"separate\"\n\
+             dependencies = [\"~mooki/part0\"]\n[campaign]\ntitle = \"Story\"\n",
+        );
+        disk.put(
+            "/p/mods/mooki/lib/mod.toml",
+            "id = \"mooki/lib\"\nname = \"Lib\"\nversion = \"1.0.0\"\napi = \"0.3\"\nanchor = \"data\"\n",
+        );
+        let list: Vec<String> = ["mooki/story".to_owned(), "mooki/lib".to_owned()]
+            .into_iter()
+            .chain(ids)
+            .map(|i| format!("{{\"id\":\"{i}\"}}"))
+            .collect();
+        disk.put("/p/profile.json", format!("{{\"mods\":[{}]}}", list.join(",")));
+        let mut l = Loader::new(config(&disk, &[]));
+        l.scan();
+        assert!(l.loads("mooki/part15"), "the parts load with the campaign");
+        let lib = l.row("mooki/lib").unwrap();
+        let part = l.row("mooki/part15").unwrap();
+        let _ = tx.send((l.campaign_of(lib), l.campaign_of(part).map(|c| l.rows()[c].id.clone())));
+    });
+    let (lib, part) = rx.recv_timeout(std::time::Duration::from_secs(10)).expect("found within 10 s");
+    assert_eq!(lib, None, "no campaign names the library");
+    assert_eq!(part.as_deref(), Some("mooki/story"));
+}
+
 #[test]
 fn a_development_mod_loads_beside_the_campaign_played() {
     let disk = Arc::new(MemDisk::new());
