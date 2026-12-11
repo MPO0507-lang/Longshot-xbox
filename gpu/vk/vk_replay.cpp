@@ -1514,10 +1514,10 @@ void part_submit(const PartSubmit& s) {
             r.batch = batch_next;
             r.submitted = true;
             static const size_t cap = settings_start().batch_max > 0 ? (size_t)settings_start().batch_max : 32;
-            if (pend.cbs.size() >= cap) flush_reason = FR_CAP, queue_flush_locked();
-            if (!pend.cbs.empty() && batch_should_send(n)) flush_reason = FR_OTHER, queue_flush_locked();
-            // (a wait that gave up on the parts before this one was held: its flush may have found nothing, and it waits for this)
-            if (!pend.cbs.empty() && rec::take_flush_owed()) flush_reason = FR_WAIT, queue_flush_locked();
+            // Consume this part's wait request before another reason sends the batch carrying it.
+            if (rec::take_flush_owed()) flush_reason = FR_WAIT, queue_flush_locked();
+            else if (pend.cbs.size() >= cap) flush_reason = FR_CAP, queue_flush_locked();
+            else if (batch_should_send(n)) flush_reason = FR_OTHER, queue_flush_locked();
         } else {   // (not PROF_QSUBMIT: the replay's phases are the render thread's time, and this is the recorder's)
             si.pNext = reflex_submit_id(nullptr, s.reflex);   // (NVIDIA Reflex: the frame it was recorded in)
             VkSemaphoreSubmitInfo sparse_wait;   // (longshot: after the sparse mirrors' binds, RX_VK_MIRROR_SPARSE)

@@ -63,17 +63,19 @@ struct { std::vector<VkCommandBufferSubmitInfo> cbs; uint64_t signal = 0, rec = 
 uint64_t reflex_frame() { return 0; }   // (vk_reflex.cpp: no Reflex here)
 const void* reflex_submit_id(const void* next, uint64_t = ~0ull) { return next; }   // (vk_reflex.cpp: no tag without Reflex)
 std::chrono::steady_clock::time_point pend_since;
-int st_flushes = 0, st_reason[2]{};
+int st_flushes = 0, st_reason[3]{};
 int64_t st_batched_cbs = 0;
-enum { FR_OTHER, FR_CAP }; int flush_reason = FR_OTHER;
+enum { FR_OTHER, FR_CAP, FR_WAIT }; int flush_reason = FR_OTHER;
 bool batched = false;
 bool batch_on() { return batched; }
+uint64_t batches_done = 0;
 VKAPI_ATTR VkResult VKAPI_CALL vkGetSemaphoreCounterValue(VkDevice, VkSemaphore sem, uint64_t* value) {
     need(sem == batch_tl, "query the batch timeline");
-    *value = 0;
+    *value = batches_done;
     return VK_SUCCESS;
 }
-bool texture_uploads_recorded() { return false; }
+bool uploads_recorded = false;
+bool texture_uploads_recorded() { return uploads_recorded; }
 // Stream flushing is a modeled boundary; keep the real submission's slot/order contract.
 int flushed_slot = -1;
 void draw_flush_recording(int slot) { flushed_slot = slot; }
@@ -128,14 +130,24 @@ inline void slot_begin(uint64_t) {}
 inline void slot_done() {}
 inline uint64_t produced() { return 0; }
 struct OwnSlot { OwnSlot() {} ~OwnSlot() {} };   // (a scope, as the real one)
-inline bool parts_wanted() { return false; }   // (RX_VK_RECORDER_PARTS: no recorder thread here, its parts made as before)
+bool t_recorder = false;
+inline bool parts_wanted() { return t_recorder; }   // hand off synchronously in recorder cases
+struct { std::atomic<uint64_t> flush_owed_upto{0}, parts_done{0}; } g_rec;
+// TAKE_FLUSH_OWED
 }   // namespace rec
 uint64_t rec_end_pos[64];   // (vk_replay.cpp: each slot's end in the recorder's ring)
 uint64_t occ_part_lo = UINT64_MAX, occ_part_hi = 0;   // (vk_replay.cpp, RX_VK_OCC_COPY: no occlusion queries here)
 void occ_copy_part(VkCommandBuffer) {}
-// (vk_replay.cpp, RX_VK_RECORDER_PARTS: a part's end and submit for the recorder thread, never asked for here: rec::parts_wanted)
+bool gtl_on() { return false; }
+uint64_t gtl_submit_ns[64];
+uint64_t gtl_now() { return 0; }
+void note_seq_sent(uint64_t) {}
 struct PartSubmit { Recording* r; uint64_t value, seq, reflex; bool uploads, signal_value, upload_begun; };
-void post_part_submit(const PartSubmit&) { need(false, "a part handed to a recorder thread"); }
+void part_submit(const PartSubmit&);
+void post_part_submit(const PartSubmit& s) {
+    part_submit(s);
+    ++rec::g_rec.parts_done;
+}
 // PRODUCTION
 void retire(uintptr_t id, uint64_t required) {
     bundles[id].required = required;
@@ -149,17 +161,52 @@ void retire(uintptr_t id, uint64_t required) {
 }
 void retained(uintptr_t id) { need(!bundles[id].views && !bundles[id].image, "pending bundle retained intact"); }
 void freed(uintptr_t id) { need(bundles[id].views == 3 && bundles[id].image, "completed bundle reclaimed"); }
+// Each buffer carries its own marker, in the order the driver's vkQueueSubmit2 sees it.
+void record(uintptr_t draw, uintptr_t upload = 0) {
+    Recording r;
+    r.cmd = reinterpret_cast<VkCommandBuffer>(draw);
+    command_uses[r.cmd] = {draw};
+    uploads_recorded = upload != 0;
+    if (upload) {
+        r.upload = reinterpret_cast<VkCommandBuffer>(upload);
+        r.upload_state.begun = true;
+        command_uses[r.upload] = {upload};
+    }
+    submit_recording(r, false);
+}
 int main(int argc, char** argv) {
     need(argc == 2, "case required");
     const char* mode = argv[1];
-    if (!std::strcmp(mode, "grouped")) {
-        pend.cbs.resize(2);
-        need(batch_should_send(2), "idle GPU gets even a single recording");
-        batch_flushed = 1;
-        need(!batch_should_send(2), "an upload and its draw stay together as one recording");
-        need(batch_should_send(1), "two recordings feed the last running batch");
-        batch_flushed = 2;
-        need(!batch_should_send(1), "a busy queue keeps grouping");
+    if (!std::strncmp(mode, "grouped-", 8)) {
+        rec::t_recorder = !std::strcmp(mode, "grouped-recorder");
+        batched = true;
+        record(1);
+        need(queued.size() == 1 && queued.back().uses == std::vector<uintptr_t>{1}, "idle GPU gets a single recording");
+        record(3, 2);
+        need(queued.size() == 1, "one upload-plus-draw recording stays held");
+        record(4);
+        need(queued.size() == 2 && queued.back().uses == std::vector<uintptr_t>{2, 3, 4}, "group sent once in order");
+        batches_done = 1;
+        record(5);
+        record(6);
+        need(queued.size() == 3 && queued.back().uses == std::vector<uintptr_t>{5, 6}, "two draws form a group too");
+        record(7);
+        record(8);
+        need(queued.size() == 3, "two in-flight batches keep grouping");
+        return 0;
+    }
+    if (!std::strncmp(mode, "owed-", 5)) {
+        rec::t_recorder = batched = true;
+        batch_next = batch_flushed = 1;
+        bool later = !std::strcmp(mode, "owed-later");
+        rec::g_rec.flush_owed_upto = later ? 3 : 2;
+        record(1);
+        need(queued.empty(), "the first recording is before the waiter's part");
+        record(2);
+        need(queued.size() == 1, "the ready group is sent");
+        need(rec::g_rec.flush_owed_upto == (later ? 3u : 0u), "consume only a due request at the grouped send");
+        record(3);
+        need(queued.size() == (later ? 2u : 1u) && !rec::g_rec.flush_owed_upto, "only the later waiter sends the lone recording");
         return 0;
     }
     if (!std::strncmp(mode, "queue-", 6)) {
