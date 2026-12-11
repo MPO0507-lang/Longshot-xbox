@@ -14,9 +14,10 @@ use std::rc::Rc;
 use game_sites::MainThread;
 
 use crate::bindings::{
-    ActorInfo, Age, EventId, FadeColor, FadeOptions, FadeState, FilterId, FlagChange, FlagsChange, GameApi, GameFlagsApi,
-    GameMode, GamePaused, GameState, MagicMeter, MapLoaded, MapLoading, PlayerApi, PlayerAttention, PlayerChanges,
-    PlayerStat, PlayerState, PositionOptions, SaveWriting, Song, SongPlayed, SongSource, TextShown, Vec3,
+    ActorInfo, Age, EventId, FadeColor, FadeOptions, FadeState, FilterId, FlagChange, FlagsChange, GameApi,
+    GameFlagsApi, GameMode, GamePaused, GameState, MagicMeter, MapLoaded, MapLoading, PlayerApi, PlayerAttention,
+    PlayerChanges, PlayerStat, PlayerState, PositionOptions, SaveWriting, Song, SongPlayed, SongSource, TextShown,
+    Vec3,
 };
 use crate::call::{CallCx, ModId, Promise};
 use crate::error::{ApiError, ApiResult, ErrorClass};
