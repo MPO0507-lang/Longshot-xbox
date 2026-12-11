@@ -22,7 +22,7 @@ model, picture or map of the game's is ever written into the campaign: a game as
 mistake is held out of every save (its meshes written empty, its pictures unpacked when they were packed) and refused
 by the export.
 
-**In a campaign of your own.** Nothing here names Mapmaking toolbox: the tools find the campaign above the open file (or
+**In a campaign of your own.** Nothing here names Flame of Hope: the tools find the campaign above the open file (or
 the working folder) by its `mod.toml` and `data/`, and its catalog by that `mod.toml`'s id. Take the folder whole.
 Where the catalog is looked for (and `LONGSHOT_CATALOG` for Windows, macOS or another place): [docs/catalog.md](docs/catalog.md).
 
