@@ -484,7 +484,11 @@ void clear_tex(VkCommandBuffer cmd, NvnState& st, const nvn_p_clear_tex& p) {
     }
     full_barrier(cmd);
     const bool fresh = !s.tex->gpu_written || s.tex->released || s.tex->only_cleared;
-    texture_written(s.tex);
+    // (a clear of one level, layer or rect leaves the rest of the texture as it was: what a failed upload had to take there stays)
+    const bool covers = whole && s.level == 0 && s.tex->levels == 1 && s.layer == 0 && s.layers >= s.tex->layers &&
+                        (!volume || (s.z == 0 && s.d >= s.tex->depth));
+    if (covers) texture_written(s.tex);
+    else texture_written_in_part(s.tex);
     s.tex->only_cleared = fresh && s.tex->aspect == VK_IMAGE_ASPECT_COLOR_BIT;
 }
 

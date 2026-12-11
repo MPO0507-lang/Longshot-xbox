@@ -237,6 +237,7 @@ unsigned image_level(const Texture* tex, unsigned level);
 unsigned view_layer(const nvn_view* v);
 /// The GPU wrote it (in the submission being recorded)
 void texture_written(Texture* tex, const char* why = "?");   // (why: who wrote it)
+void texture_written_in_part(Texture* tex);   // (a write of a part of it only, a clear of one level, layer or rect: a failed upload's pending ranges stay)
 /// The GPU writes [gpu, gpu + size) in the submission being recorded (a storage buffer, a buffer copy): textures over
 /// it are uploaded again from guest memory once that submission is done
 void texture_gpu_wrote(uint64_t gpu, uint64_t size);

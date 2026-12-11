@@ -4428,7 +4428,7 @@ bool texture_size_ok(VkImageType type, uint32_t w, uint32_t h, uint32_t z, uint3
 /// One mip level in texels (bw = bh = 1), or whole blocks for a compressed image.
 /// Round each mip extent up separately: even a 1x1 BC/ASTC level occupies one block.
 /// (Counted as texels, an ASTC image the GPU samples itself was 16 bytes a texel, 16 to 144 times its size, and
-/// BC1/BC4 twice theirs: tests/test_native_astc_texture_count.py)
+/// BC1/BC4 twice theirs: gpu/vk/tests/texture/astc_texture_count.cpp)
 uint64_t texture_level_units(uint32_t w, uint32_t h, uint32_t d, uint32_t bw, uint32_t bh) {
     w = std::max(1u, w), h = std::max(1u, h), d = std::max(1u, d), bw = std::max(1u, bw), bh = std::max(1u, bh);
     return (uint64_t)((w + bw - 1) / bw) * ((h + bh - 1) / bh) * d;
@@ -5738,7 +5738,10 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
                  "%llu)", tex->id, (unsigned long long)tex->gpu, tex->width, tex->height, tex->layers, tex->nvn_format,
                  (unsigned long long)frame_no, (unsigned long long)tex->last_written);
     }
-    if (tex->uploaded && !gpu_dirty && !tex->image_empty && !texture_dirty(*tex, since, dirty)) return tex;
+    // (longshot) a pending retry (a CPU write or a remapped page the failed upload over the GPU's texels had to take) counts as
+    // dirty here too: the game may have finalized the texture since, and a remap is reported once. The upload below is the
+    // whole image then (gpu_written), which takes it; the cutoff `since` stays for the CPU's ordinary writes
+    if (tex->uploaded && !gpu_dirty && !tex->image_empty && !texture_dirty(*tex, since, dirty) && tex->retry_dirty.empty()) return tex;
     const uint64_t gen = memory_generation();
     // (storage render targets took last, which the CPU has not written since: nothing to upload, the memory holds
     // nothing the GPU's images did not replace. The game's transient heaps move with the dynamic resolution, and a
@@ -5902,9 +5905,11 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
         tex->gpu_written = false;
         tex->released = false;
         tex->retry_frame = 0;
+        tex->retry_dirty.clear();   // (taken: the image is whole from memory)
     } else if (upload_never(*tex)) {
         tex->uploaded = true;   // (nothing to try again)
         tex->upload_gen = gen;
+        tex->retry_dirty.clear();
     } else {
         // (longshot) a BC3 image holds nothing until its encode has run. Marked uploaded, its blocks as the memory had them
         // were drawn as coloured noise, and never made again unless the game wrote its memory: the path, the trees and Saria
@@ -6873,7 +6878,7 @@ void texture_written(Texture* tex, const char* why) {
     // (longshot) A texture in a virtual pool that the GPU writes first is marked uploaded below without the first upload,
     // which notes its pages' mapping (texture_touch): its first check after the game finalized it took all of its storage
     // for remapped, and the whole image was uploaded from guest memory over the GPU's texels (the game's HUD button labels blank
-    // after a zone change). Noted here instead, by the writers that give a reason (tests/test_drawn_page_map.py lists them).
+    // after a zone change). Noted here instead, by the writers that give a reason (gpu/vk/tests/texture/drawn_page_map.cpp lists them).
     // The upscaler's stand-ins give none. A texture clear gives none: resolve() samples its texture first, which notes the map, unless
     // only writers that give none wrote it before (then as before)
     if (why && strcmp(why, "?") != 0 && tex->gpu >= (1ull << 40) && tex->page_map.empty() && tex->guest_size) {
@@ -6884,9 +6889,20 @@ void texture_written(Texture* tex, const char* why) {
     if (tex->pack) pack_detach(*tex, why ? why : "the GPU wrote it");   // (longshot: the GPU's texels are its content now)
     tex->gpu_written = true;
     tex->gpu_gen = memory_generation();
-    tex->retry_dirty.clear();   // (what a failed upload over the GPU's texels had to take is older than this write: not taken)
+    // (what a failed upload over the GPU's texels had to take is older than this write: not taken, nor waited for)
+    if (!tex->retry_dirty.empty()) tex->retry_dirty.clear(), tex->retry_frame = 0;
     tex->released = false;
     tex->uploaded = true;
+}
+// (longshot) A write of a part of the texture only (a clear of one level, layer or rect) leaves the rest as it was: what a failed
+// upload over the GPU's texels had to take there, and its wait, stay
+void texture_written_in_part(Texture* tex) {
+    if (!tex) return;
+    std::vector<std::pair<uint64_t, uint64_t>> pending = std::move(tex->retry_dirty);
+    const uint64_t wait = tex->retry_frame;
+    texture_written(tex);
+    tex->retry_dirty = std::move(pending);
+    if (!tex->retry_dirty.empty()) tex->retry_frame = wait;
 }
 
 
@@ -8274,9 +8290,10 @@ void texture_frame(uint64_t completed) {
     uint64_t reclaim = block_free;
     bool kept_only = false;   // (the textures' pool is down to its blocks made at the start: the 97% rule, below)
     if (compact_on()) {
-        uint64_t pool_blocks = 0, pool_free = 0, pool_kept = 0;
-        if (textures_pool_usage(&pool_blocks, &pool_free, &pool_kept)) reclaim = vram_compact::reclaimable(block_free, pool_free);
-        kept_only = vram_compact::kept_only(pool_blocks, pool_kept);
+        uint64_t pool_blocks = 0, pool_free = 0, pool_reserved = 0;
+        if (textures_pool_usage(&pool_blocks, &pool_free, nullptr, &pool_reserved))
+            reclaim = vram_compact::reclaimable(block_free, pool_free);
+        kept_only = vram_compact::kept_only(pool_blocks, pool_reserved);
     }
     const uint64_t pressure = used - std::min(used, reclaim);
     static uint64_t dynamic_floor = 0;
