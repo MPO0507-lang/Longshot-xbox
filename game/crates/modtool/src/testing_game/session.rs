@@ -183,7 +183,9 @@ fn systems_of(manifest: &ModManifest) -> Vec<SystemMod> {
     // (the tested mod is not among them: a system mod that names it back, optional or unordered, does not bring a
     // second copy of it from the build's own)
     let mut seen: Vec<String> = vec![manifest.id.clone()];
-    let deps = manifest.dependencies.iter().map(|d| d.id.as_str());
+    // (one it names incompatible is kept off, as the resolver keeps it off the game's)
+    let deps =
+        manifest.dependencies.iter().filter(|d| d.kind != api::manifest::DepKind::Incompatible).map(|d| d.id.as_str());
     let reads = manifest.reads.iter().filter_map(|r| r.split_once(':').map(|(m, _)| m));
     for id in deps.chain(reads) {
         system_and_its_own(id, &mut seen, &mut out);
@@ -1163,5 +1165,25 @@ fn level_name(l: LogLevel) -> &'static str {
         LogLevel::Info => "info",
         LogLevel::Warn => "warn",
         LogLevel::Error => "error",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A system mod the tested mod names incompatible (`"! system/discord"`) is not run beside it, as a system mod's
+    /// own incompatible dependency is not: only the ones it depends on are.
+    #[test]
+    fn an_incompatible_system_mod_is_not_run_beside_the_tested_mod() {
+        let manifest = |dep: &str| {
+            let text = format!(
+                "id = \"local/t\"\nname = \"T\"\nversion = \"0.1.0\"\napi = \"0.1\"\ndependencies = [\"{dep}\"]\n"
+            );
+            api::manifest::parse_toml(text.as_bytes(), api::manifest::Reader::Player).expect("a manifest")
+        };
+        let ids = |dep: &str| systems_of(&manifest(dep)).into_iter().map(|s| s.id).collect::<Vec<_>>();
+        assert_eq!(ids("system/discord"), ["system/discord"], "this checkout's own, run beside it");
+        assert_eq!(ids("! system/discord"), Vec::<String>::new(), "incompatible: not run");
     }
 }
