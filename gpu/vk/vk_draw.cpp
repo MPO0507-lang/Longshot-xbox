@@ -149,7 +149,7 @@ namespace {
 // Ryzen 9 3900X in Kokiri Forest (HOS_SAMPLE). Each one is reached through a plain thread_local pointer instead, which needs
 // no init function: TLS_OBJECT(name, type) makes name(), the calling thread's object, made on its first use and deleted when
 // the thread ends. Only the list that owns them has a destructor, and only a thread's first use of each object touches it.
-// A new per-thread object of a type with a constructor or destructor belongs here too (tests/test_tls_objects.py checks).
+// A new per-thread object of a type with a constructor or destructor belongs here too (gpu/vk/tests/draw/tls_objects.cpp checks).
 // (They go when the thread ends, with the list: no other thread_local's destructor may use them.)
 struct TlsOwned {
     void* object;
@@ -2618,7 +2618,7 @@ bool note_sane(PipeNote& n) {
 /// change: a note whose program variant the new translator does not make is passed over by the warm and the load, and play notes
 /// it again. They were stamped with the program cache's stamp and dropped with it at every translator change, and the preparation
 /// after an update then knew nothing of what play had drawn. Stamped now by how a note is laid out: kNotesFormat, raised with any
-/// change to PipeNote, NvnState or the NVN structs NvnState holds (tests/test_notes_format.py holds their fingerprint and fails
+/// change to PipeNote, NvnState or the NVN structs NvnState holds (gpu/vk/tests/pipeline/notes_format.cpp holds their fingerprint and fails
 /// until it is). A file of this translator stamped as before (pipelines_stamp_ok) is read too, and stamped anew when read
 constexpr uint32_t kNotesFormat = 1;
 uint64_t notes_stamp() {
@@ -7309,6 +7309,16 @@ void checkpoints_report() {
 namespace {
 
 // ---- the open render pass ----
+// (its Texture*s never outlive replay_mu: clears come from the replay's op loop alone, run_submit ends every pass/pending clear before releasing replay_mu even inside a burst, and textures are released only between replay_mu sections: texture_frame, texture_released)
+struct PendingClears {
+    bool active = false;              // (the fields below are read only while it is set: pending_clears sets them afresh)
+    Targets at{};                     // (whole: the flush opens the pass with it, begin_pass. Copied once a pending pass, not a clear)
+    uint8_t color_mask = 0;           // bit i: colour target i has a deferred full-rect LOAD_OP_CLEAR
+    VkClearColorValue color_val[8]{};
+    VkImageAspectFlags ds_aspect = 0; // DEPTH_BIT and/or STENCIL_BIT
+    VkClearDepthStencilValue ds_val{};
+    int count = 0;                    // logical clears folded into this pending pass (for pass().clears)
+};
 struct Pass {
     bool open = false;
     VkImageView color[8]{};
@@ -7332,12 +7342,16 @@ struct Pass {
     uint16_t sampled_targets = 0;          // (colour i bit i, depth bit 8: targets earlier draws sampled)
     uint16_t written = 0;                  // (its targets written so far: colour i bit i, depth bit 8)
     uint64_t rt_serial = ~0ull;
+    PendingClears pending;                 // (RX_VK_CLEAR_LOAD_OP: deferred full-rect clears; mutually exclusive with open)
 };
 TLS_OBJECT(pass, Pass)
 /// (vk_replay.cpp maybe_split) whether this thread's command buffer is inside a render pass: a part that ends with none open
 /// ends no pass of the game's early (nothing written out and read back in)
 }   // namespace
-bool draw_pass_open() { return pass().open; }
+bool draw_pass_open() {
+    const Pass& ps = pass();
+    return ps.open || ps.pending.active;
+}
 namespace {
 thread_local bool work_since_barrier = false;   // (GPU work recorded since the last full barrier: a dispatch orders after it)
 // what the command buffer has bound (draws skip what is already there): CmdBound, below, with the types it is made of
@@ -7460,18 +7474,42 @@ VkImageLayout depth_attachment_layout(bool samples_depth, bool writes_depth, boo
     return VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
 }
 
+/// Whether the clears waiting are for these targets. The depth's layout counts only while a depth or stencil clear waits
+/// (that one needs ATTACHMENT_OPTIMAL): colour clears alone go into the pass in whatever layout its first draw asks for,
+/// so a draw that only reads the depth takes them with no clear-only pass and no layout change there and back.
+bool pending_targets_match(const PendingClears& p, const Targets& b) {
+    const Targets& a = p.at;
+    if (a.depth_view != b.depth_view || a.n != b.n || a.width != b.width || a.height != b.height ||
+        a.samples != b.samples)
+        return false;
+    if (p.ds_aspect && a.depth_layout != b.depth_layout) return false;
+    for (int i = 0; i < a.n; i++)
+        if (a.color_view[i] != b.color_view[i]) return false;
+    return true;
+}
+
 void begin_pass(VkCommandBuffer cmd, const Targets& at, VkImageAspectFlags depth_clear_aspect = 0,
-                VkClearDepthStencilValue depth_clear_val = VkClearDepthStencilValue()) {
+                VkClearDepthStencilValue depth_clear_val = VkClearDepthStencilValue(),
+                uint8_t color_clear_mask = 0, const VkClearColorValue* color_clear_val = nullptr) {
     Pass& ps = pass();   // (once: the accessor is a call and a thread-local read at each use. The same object for the thread's life: draw_begin_recording resets it in place)
     bool same = false;
     if (cmd_fast_on() && ps.open && ps.rt_serial != ~0ull && ps.rt_serial == at.rt_serial) {
-        same = (!at.depth || ps.depth_layout == at.depth_layout) && !depth_clear_aspect;
+        same = (!at.depth || ps.depth_layout == at.depth_layout) && !depth_clear_aspect && !color_clear_mask;
     } else {
         same = ps.open && ps.depth == at.depth_view && (!at.depth || ps.depth_layout == at.depth_layout) &&
-               ps.n == at.n && ps.width == at.width && ps.height == at.height && !depth_clear_aspect;
+               ps.n == at.n && ps.width == at.width && ps.height == at.height && !depth_clear_aspect && !color_clear_mask;
         for (int i = 0; i < at.n && same; i++) same = ps.color[i] == at.color_view[i];
     }
     if (same) return;
+    int consumed_clears = 0;
+    if (ps.pending.active && !depth_clear_aspect && !color_clear_mask && pending_targets_match(ps.pending, at)) {
+        ps.pending.active = false;   // (read in place, no copy: nothing writes it again before this pass has begun)
+        color_clear_mask = ps.pending.color_mask;
+        color_clear_val = ps.pending.color_val;
+        depth_clear_aspect = ps.pending.ds_aspect;
+        depth_clear_val = ps.pending.ds_val;
+        consumed_clears = ps.pending.count;
+    }
     end_pass(cmd);
     if (at.has_block_images) {
         full_barrier(cmd, "barrier (before BC slice loads)");
@@ -7493,7 +7531,12 @@ void begin_pass(VkCommandBuffer cmd, const Targets& at, VkImageAspectFlags depth
         ca[i].sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
         ca[i].imageView = at.color_view[i];
         ca[i].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
-        ca[i].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+        if ((color_clear_mask & (1u << i)) && at.color_view[i] && color_clear_val) {
+            ca[i].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+            ca[i].clearValue.color = color_clear_val[i];
+        } else {
+            ca[i].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+        }
         ca[i].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
         ps.color[i] = at.color_view[i];
         ps.block_image[i] = at.block_image[i];
@@ -7532,11 +7575,39 @@ void begin_pass(VkCommandBuffer cmd, const Targets& at, VkImageAspectFlags depth
     gprof_begin(cmd);
     ps.draws = 0, ps.format0 = at.n ? at.color_format[0] : at.depth_format;
     ps.wm_or = 0, ps.wm_n = 0;
-    ps.clears = 0, ps.first_prog = 0;
+    ps.clears = consumed_clears, ps.first_prog = 0;
     ps.sampled.clear(), ps.sampled_targets = 0, ps.written = 0;
+    if (color_clear_mask) ps.written |= (uint16_t)color_clear_mask;
+    if (depth_clear_aspect) ps.written |= 1u << 8;
     vkCmdBeginRendering(cmd, &ri);
     ps.open = true;
     st_passes++;
+}
+
+/// (RX_VK_CLEAR_LOAD_OP) The full-rect clears waiting for these targets' pass, begun here when none wait (after the open
+/// pass, and the clears waiting for other targets). Only the Vulkan commands wait: the targets are told they are written
+/// and rendered into now, as begin_pass told them when a clear opened the pass at once. A draw that samples one right
+/// after builds its descriptors before any pass begins: it must find gpu_written set (else the texture stays out of
+/// gfx_sampled, draw_hazards misses it and the clear folds into the sampling draw's own pass) and a texture pack's
+/// override detached (else the draw binds the override).
+PendingClears& pending_clears(VkCommandBuffer cmd, const Targets& at) {
+    Pass& ps = pass();
+    if (ps.open) end_pass(cmd);
+    if (ps.pending.active && !pending_targets_match(ps.pending, at)) end_pass(cmd);
+    if (!ps.pending.active) {
+        ps.pending.active = true;
+        ps.pending.at = at;
+        ps.pending.color_mask = 0, ps.pending.ds_aspect = 0, ps.pending.ds_val = {}, ps.pending.count = 0;
+        for (int i = 0; i < at.n; i++) {
+            texture_written(at.color[i], "a waiting clear's colour target");
+            texture_rendered(at.color[i]);
+        }
+        if (at.depth) {   // (never read-only here: targets() and clear_depth_stencil both give ATTACHMENT_OPTIMAL)
+            texture_written(at.depth, "a waiting clear's depth target");
+            texture_rendered(at.depth);
+        }
+    }
+    return ps.pending;
 }
 
 /// The dynamic state a draw sets, compared with what the command buffer has (only what changed is set again: most
@@ -8313,7 +8384,10 @@ int format_kind(VkFormat f) {   // 0 float, 1 unsigned integer, 2 signed integer
     }
 }
 
-int64_t st_clears, st_masked_clears;
+// (st_load_op_clears: the clears a pass's load op made, with no vkCmdClearAttachments. With RX_VK_CLEAR_LOAD_OP=0 those are
+// the depth clears that open a pass, as before the switch; with it on, every full-rect clear not in its targets' open pass)
+int64_t st_clears, st_masked_clears, st_load_op_clears;
+bool clear_load_op_on();
 
 // doc: docs/dev/reference/architecture.md#rules-from-mkw (rule 5: clears after draws get a pass of their own)
 /// A clear after draws of the open pass: in a pass of its own, after a full barrier (begin_pass makes it). In the pass
@@ -8402,7 +8476,14 @@ uint16_t draw_hazards(VkCommandBuffer cmd, const Program& p, const NvnState& s, 
             logf("vk: a draw (program %016llx) samples targets it writes (mask %#x, %ux%u)",
                  (unsigned long long)p.key, (unsigned)feedback, at.width, at.height);
     }
-    if (!ps.open) return writes;
+    if (!ps.open) {
+        if (ps.pending.active && samples && pending_targets_match(ps.pending, at)) {
+            const uint16_t pending_written =
+                (uint16_t)(ps.pending.color_mask | (ps.pending.ds_aspect ? (1u << 8) : 0));
+            if (samples & pending_written & ~writes) end_pass(cmd);
+        }
+        return writes;
+    }
     if (cmd_fast_on() && !samples && !ps.sampled_targets) return writes;
     bool same = false;
     if (cmd_fast_on() && ps.rt_serial != ~0ull && ps.rt_serial == at.rt_serial) {
@@ -8435,9 +8516,26 @@ void clear_color_target(VkCommandBuffer cmd, NvnState& s, int index, const float
     const Targets at = targets(s);
     if (index < 0 || index >= at.n || !at.color_view[index]) return;
     clear_after_draws(cmd);
-    begin_pass(cmd, at);
     const uint32_t lw = at.width, lh = at.height;
     const VkRect2D rect = clear_rect(s, lw, lh);
+    const bool full_rect = rect.offset.x == 0 && rect.offset.y == 0 &&
+                           rect.extent.width == lw && rect.extent.height == lh;
+    // (a clear clipped to nothing is not queued: it opens the pass and clears nothing, as it always did)
+    if (clear_load_op_on() && mask == 0xF && full_rect && rect.extent.width && rect.extent.height) {
+        Pass& ps = pass();
+        bool same_open = ps.open && ps.depth == at.depth_view && (!at.depth || ps.depth_layout == at.depth_layout) &&
+                         ps.n == at.n && ps.width == at.width && ps.height == at.height;
+        for (int i = 0; i < at.n && same_open; i++) same_open = ps.color[i] == at.color_view[i];
+        if (!same_open) {
+            PendingClears& pend = pending_clears(cmd, at);
+            pend.color_mask |= (uint8_t)(1u << index);
+            std::memcpy(&pend.color_val[index], rgba, 16);
+            pend.count++;
+            st_clears++, st_load_op_clears++;
+            return;
+        }
+    }
+    begin_pass(cmd, at);
     if (!rect.extent.width || !rect.extent.height) return;
     st_clears++, pass().clears++;
     if (mask == 0xF) {
@@ -8491,7 +8589,19 @@ void clear_depth_stencil(VkCommandBuffer cmd, NvnState& s, float depth, bool dep
     const bool full_rect = rect.offset.x == 0 && rect.offset.y == 0 &&
                            rect.extent.width == at.width && rect.extent.height == at.height;
     if (!same_open && full_rect) {
+        if (clear_load_op_on()) {
+            PendingClears& pend = pending_clears(cmd, at);   // (at.depth_layout is ATTACHMENT_OPTIMAL: the match compares it from now on)
+            // (the write-mask rule is colour's: a stencil clear with a partial mask clears the whole aspect, as it does
+            // off this path too (logged above), so it waits here like an unmasked one)
+            pend.ds_aspect |= aspect;
+            if (aspect & VK_IMAGE_ASPECT_DEPTH_BIT) pend.ds_val.depth = val.depth;
+            if (aspect & VK_IMAGE_ASPECT_STENCIL_BIT) pend.ds_val.stencil = val.stencil;
+            pend.count++;
+            st_clears++, st_load_op_clears++;
+            return;
+        }
         begin_pass(cmd, at, aspect, val);
+        st_load_op_clears++;   // (RX_VK_CLEAR_LOAD_OP=0: this pass's load op clears it, as on main: counted for what it is)
     } else {
         begin_pass(cmd, at);
         VkClearAttachment ca{};
@@ -8504,8 +8614,9 @@ void clear_depth_stencil(VkCommandBuffer cmd, NvnState& s, float depth, bool dep
     st_clears++, pass().clears++;
 }
 
-void clear_stats(int64_t* clears, int64_t* masked) {
+void clear_stats(int64_t* clears, int64_t* masked, int64_t* load_op) {
     *clears = st_clears, *masked = st_masked_clears;
+    if (load_op) *load_op = st_load_op_clears;
 }
 void push_constants_disturbed() { bound().push_valid = false; }
 
@@ -8534,6 +8645,20 @@ void cmd_fast_begin_recording() {
     const int v = host && host->ab_value ? host->ab_value("RX_VK_CMD_FAST", env) : env;
     g_cmd_fast = v != 0;
 }
+thread_local bool g_clear_load_op = true;
+void clear_load_op_begin_recording() {
+    static const int env = [] {
+        const int on = env_on_or("RX_VK_CLEAR_LOAD_OP", 1) ? 1 : 0;
+        logf("vk: RX_VK_CLEAR_LOAD_OP=%d: %s (HOS_AB may flip it by recording)", on,
+             on ? "full-rect clears wait for their pass and go out as its LOAD_OP_CLEAR"
+                : "clears go out at once, as before (vkCmdClearAttachments; a depth clear that opens a pass, by its load op)");
+        return on;
+    }();
+    // (HOS_AB=RX_VK_CLEAR_LOAD_OP=<v>: each recording runs one way whole; end_pass flushes pending clears before recording end)
+    const int v = host && host->ab_value ? host->ab_value("RX_VK_CLEAR_LOAD_OP", env) : env;
+    g_clear_load_op = v != 0;
+}
+bool clear_load_op_on() { return g_clear_load_op; }
 } // namespace
 bool cmd_fast_on() { return g_cmd_fast; }
 static void sim_turf_begin_recording(RecordingRes& r) {
@@ -8582,6 +8707,7 @@ void draw_begin_recording(int slot, VkCommandBuffer cmd, uint64_t value) {
     rec_cmd = cmd;
     pipelines_undrawn_tick();   // (the pipelines made ahead that no draw took, let go after a while)
     cmd_fast_begin_recording();      // (RX_VK_CMD_FAST read for the recording; HOS_AB flips between recordings)
+    clear_load_op_begin_recording(); // (RX_VK_CLEAR_LOAD_OP read for the recording; HOS_AB flips between recordings)
     mesh_conv_begin_recording();   // (RX_VK_MESH_CONV read for the recording; the last batch let go)
     desc_span_fast_begin_recording();  // (RX_VK_DESC_SPAN_FAST read for the recording; HOS_AB flips between recordings)
     tex_desc_memo_begin_recording();   // (RX_VK_TEX_DESC_MEMO read for the recording; HOS_AB flips between recordings)
@@ -8906,6 +9032,12 @@ TLS_OBJECT(dump_mesh_indirect, std::vector<std::pair<uint64_t, uint64_t>>)   // 
 } // namespace
 void end_pass(VkCommandBuffer cmd) {
     Pass& ps = pass();   // (once: the accessor is a call and a thread-local read at each use. The same object for the thread's life: draw_begin_recording resets it in place)
+    if (ps.pending.active) {
+        ps.pending.active = false;   // (read in place, no copy: begin_pass's own end_pass finds none waiting, and nothing writes it)
+        const PendingClears& pend = ps.pending;
+        begin_pass(cmd, pend.at, pend.ds_aspect, pend.ds_val, pend.color_mask, pend.color_val);
+        ps.clears += pend.count;
+    }
     if (!ps.open) return;
     vkCmdEndRendering(cmd);
     ps.open = false;
@@ -8972,6 +9104,9 @@ void end_pass(VkCommandBuffer cmd) {
         }
     dump_sampled().clear();
     ps.prog = 0;
+}
+void flush_pending_clears(VkCommandBuffer cmd) {
+    if (pass().pending.active) end_pass(cmd);   // (no pass is open while clears wait: end_pass begins theirs and ends it)
 }
 
 // Keep the game's stock record window compatible for a producer or reader variant the IR pass cannot patch, then sample
@@ -12411,10 +12546,23 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         }
     }
     if (depth_fb || prev_depth_fb) descriptors_disturbed();
+    // (a mesh draw on the compute fallback draws in no pass of its own: fallback_record ends the pass, which would send
+    // clears left waiting out then, after t's layout below, and its dispatch would sample t in ATTACHMENT_OPTIMAL)
+    const bool fallback_mesh = p.fallback && d.mesh;
     for (Texture* t : gfx_depth_sampled()) {
         if (!is_depth_texture(t)) continue;
         const VkImageLayout want = (depth_fb && t == at.depth) ? VK_IMAGE_LAYOUT_GENERAL
                                                                : VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+        if (ps.pending.active && ps.pending.at.depth == t) {
+            // (the clears waiting go out first: their pass attaches t in ATTACHMENT_OPTIMAL and leaves it so, a depth clear
+            // or not, which the check below must see. But colour clears alone, waiting for this draw's own targets, go
+            // into its pass, which attaches t as `want`: no pass is open, so t changes layout here and they wait on. Not
+            // for a fallback mesh draw, which has no pass for them to go into)
+            if (!ps.pending.ds_aspect && t == at.depth && !fallback_mesh && pending_targets_match(ps.pending, at))
+                texture_transition_layout(cmd, t, want);
+            else
+                end_pass(cmd);
+        }
         if (t->layout != want) end_pass(cmd);
         texture_transition_layout(cmd, t, want);
     }
@@ -12985,8 +13133,8 @@ bool movie_upscale(VkCommandBuffer cmd, uint32_t in_handle, uint32_t out_handle,
 std::atomic<bool> movie_networks_slow{false};
 bool gameplay_network(uint64_t key) { return key == 0xfd029a317a9a4b94ull || key == 0x9dc98871eb7fc101ull; }
 /// (longshot) The Render resolution row's fixed shares' upscale networks, 67%, 58%, 50% and 33% (the last at 2048x1152). Where
-/// vk_shader.cpp leaves the cooperative-matrix networks out (a GPU not NVIDIA's, software multiplies, no f16) or the movie
-/// networks' linear rule takes them (movie_upscale_policy.h), upscale_stub draws their output: fixed_share_upscale
+/// vk_shader.cpp leaves the cooperative-matrix networks out, upscale_stub
+/// draws their output: fixed_share_upscale
 static bool fixed_share_network(uint64_t key) {
     return key == 0x6676619641320ba7ull || key == 0xf10782f9e58b6a7cull || key == 0x72ba090c70fe2614ull ||
            key == 0x0775215f8da720e6ull;
@@ -13120,8 +13268,9 @@ bool upscale_stub(VkCommandBuffer cmd, const NvnState& s, uint64_t key) {
             logf("vk: movie upscaling uses the linear compute path");
         return true;
     }
-    // Failed upscales can receive RGB9E5 bits in a shared R11 image, including the gameplay networks (the 75% TAAU and the
-    // full-size pass). Match the observed base-level 2D case only; other fallbacks keep their existing blit.
+    // Failed upscales can receive RGB9E5 bits in a shared R11 image, including the gameplay networks (the 75% spatial
+    // network preceded by SMAA, and the full-size pass). Match the observed base-level 2D case only; other fallbacks keep
+    // their existing blit.
     const bool gameplay_taau = key == 0xfd029a317a9a4b94ull;
     const bool gameplay_full = key == 0x9dc98871eb7fc101ull;
     if (gameplay_taau && scene_rgba16f() &&
@@ -13228,10 +13377,12 @@ bool upscale_stub(VkCommandBuffer cmd, const NvnState& s, uint64_t key) {
     return true;
 }
 
-/// (longshot) the game's gameplay TAAU network (fd029a317a9a4b94) stood in for: its input upscaled into its output
-/// (shaders/taau_upscale.comp). The network's translation loses the blue channel, the yellow cast over every
-/// scene; with this the picture is right, without the network's temporal anti-aliasing.
-/// RX_VK_TAAU_KEYS=<program key prefixes,...> (default fd029a317a9a4b94; "-": none, the network runs)
+/// (longshot) the game's 75% spatial gameplay network (fd029a317a9a4b94, preceded by SMAA) stood in for: its input
+/// upscaled into its output (shaders/taau_upscale.comp). Originally added when translation lost the blue channel (the
+/// yellow cast) and now kept as the fallback for slow software matrix multiplies or RX_VK_NO_F16, trading the
+/// network's neural spatial upscaling for a fast stand-in.
+/// RX_VK_TAAU_KEYS=<program key prefixes,...> (default "-": none, the network runs; defaults to "fd029a317a9a4b94"
+/// when software matrix multiplies or RX_VK_NO_F16 are active)
 bool taau_key(uint64_t key) {
     // (the real network where the card runs it as the console does; on the software multiplies it cost most of a frame on AMD's cards, and a
     // locked 60 with this in its place: Longshot issue 52)
@@ -15882,7 +16033,8 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
     const bool slow_network = cp && !cp->failed && !cp->stages.empty() &&
                               (movie_upscale_policy::use_linear(movie_upscale_mode(),
                                   movie_networks_slow.load(std::memory_order_relaxed), movie_keep_all_networks(),
-                                  cp->stages[0].info.uses_cooperative_matrix, gameplay_network(cp->key)) ||
+                                  cp->stages[0].info.uses_cooperative_matrix,
+                                  gameplay_network(cp->key) || fixed_share_network(cp->key)) ||
                                (force_stub && cp->stages[0].info.uses_cooperative_matrix &&
                                 (force_stub >= 2 || !gameplay_network(cp->key))));
     const uint64_t stub_key = (!cp || cp->failed || slow_network) ? compute_code_key(s) : 0;
