@@ -11,8 +11,9 @@
 //! ```
 //!
 //! A new action event: an action of one of the flow's actors (an actor and action the flow already has), its params (a
-//! bool, a whole number: an int, another number: a float, text: a string; none: no params), then `next` (an event, or
-//! none: the end of the branch). Its name in the flow is `<mod>.<id>` (the mod's id, then the op's id).
+//! bool, a whole number: an int, another number: a float, text: a string, `[x, y, z]`: a float array of 3, the game's
+//! vectors such as `WorldPos`; none: no params), then `next` (an event, or none: the end of the branch). Its name in the
+//! flow is `<mod>.<id>` (the mod's id, then the op's id).
 //!
 //! ```json
 //! { "op": "branch", "id": "TuneIfSung", "before": "Event19", "flag": ":Sung", "then": "Tune" }
@@ -112,6 +113,7 @@ const CT_INT: u8 = 2;
 const CT_BOOL: u8 = 3;
 const CT_FLOAT: u8 = 4;
 const CT_STRING: u8 = 5;
+const CT_FLOAT_ARRAY: u8 = 9; // a float array: the game's vectors (WorldPos, PosOffset), its count and its numbers
 const CT_ACTOR: u8 = 12; // an actor identifier: its name and sub name (two texts)
 const EV_SUBFLOW_FLOWCHART: usize = 0x18; // u64: the called flowchart's name (subflow)
 const EV_SUBFLOW_ENTRY: usize = 0x20; // u64: its entry point's name (subflow)
@@ -456,6 +458,8 @@ enum Param {
     Str(String),
     /// An actor identifier (a subflow's param): the actor's name and sub name.
     Actor(String, String),
+    /// A vector (`[x, y, z]`): the game's `WorldPos` and `PosOffset`, a float array of 3.
+    Vec3([f32; 3]),
 }
 
 enum Kind {
@@ -1005,6 +1009,12 @@ fn params_of(op: &PatchOp) -> Vec<(String, Param)> {
                 #[allow(clippy::cast_possible_truncation)]
                 Value::Num(n) => Param::Float(n.value as f32),
                 Value::Str(s) => Param::Str(s.clone()),
+                // (checked as the file is read: three finite numbers)
+                #[allow(clippy::cast_possible_truncation)]
+                Value::Arr(a) if a.len() == 3 => {
+                    let n = |k: usize| a[k].as_f64().unwrap_or(0.0) as f32;
+                    Param::Vec3([n(0), n(1), n(2)])
+                }
                 // (checked as the file is read: only a subflow's, `{ "actor", "sub"? }`)
                 Value::Obj(a) => {
                     let t =
@@ -1090,6 +1100,15 @@ fn write_container(o: &mut Out, params: &[(String, Param)]) -> Result<usize, Too
                 o.ptr(slot);
                 w16(&mut o.b, str_at, u16_of(s.len()));
                 o.b[str_at + 2..str_at + 2 + s.len()].copy_from_slice(s.as_bytes());
+            }
+            Param::Vec3(v) => {
+                // (its count, 3, in the item's header, the numbers after it: the game's own WorldPos)
+                o.b[item] = CT_FLOAT_ARRAY;
+                w16(&mut o.b, item + 2, 3);
+                let x = o.room(12)?;
+                for (k, f) in v.iter().enumerate() {
+                    w32(&mut o.b, x + 4 * k, f.to_bits());
+                }
             }
             Param::Actor(name, sub) => {
                 // (its name and sub name, each a pointer to a text of the pool: Container._write_item)
@@ -1867,6 +1886,8 @@ pub(crate) mod tests {
         F(f32),
         S(String),
         A(String, String),
+        /// A float array (the game's vectors: `WorldPos`, `PosOffset`), its item's count and its numbers.
+        V(Vec<f32>),
     }
     fn params(b: &[u8], at: usize) -> BTreeMap<String, P> {
         assert_eq!(b[at], 1, "params are a container");
@@ -1883,6 +1904,9 @@ pub(crate) mod tests {
                 3 => P::B(r32(b, item + 16) != 0),
                 4 => P::F(f32::from_bits(r32(b, item + 16))),
                 12 => P::A(pstr(b, r64(b, item + 16) as usize), pstr(b, r64(b, item + 24) as usize)),
+                9 => P::V(
+                    (0..usize::from(r16(b, item + 2))).map(|k| f32::from_bits(r32(b, item + 16 + 4 * k))).collect(),
+                ),
                 _ => P::S(pstr(b, r64(b, item + 16) as usize)),
             };
             out.insert(name, v);
@@ -2232,7 +2256,10 @@ pub(crate) mod tests {
                 r#"{"op": "subflow", "id": "S", "flowchart": "F", "entry": "E", "params": {"X": {"sub": "B"}}}"#,
                 "actor it passes",
             ),
-            (r#"{"op": "action", "id": "S", "actor": "A", "action": "B", "params": {"X": {"actor": "B"}}}"#, "or text"),
+            (
+                r#"{"op": "action", "id": "S", "actor": "A", "action": "B", "params": {"X": {"actor": "B"}}}"#,
+                "three numbers): ",
+            ),
             (r#"{"op": "action", "id": "S", "actor": "A", "action": "B", "flowchart": "F"}"#, "only a subflow"),
         ] {
             let why_read = Patch::parse(format!(r#"{{"target": "{TARGET}", "flow": [{bad}]}}"#).as_bytes())
@@ -2564,6 +2591,42 @@ pub(crate) mod tests {
         ] {
             let text = format!(r#"{{"target": "{TARGET}", "flow": [{bad}]}}"#);
             assert!(Patch::parse(text.as_bytes()).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_vector_param_is_the_games_three_numbers() {
+        // (as the game's talks turn a character's whole body to Link: Npc_EventStarter's EventNPCTurnToTarget, Target 2,
+        // its WorldPos and PosOffset vectors, each a float array of 3 in the event's params)
+        let p = patch(
+            r#"{"op": "action", "id": "Turn", "actor": "EventSystemActor", "action": "EventWait",
+                "params": {"Target": 2, "WorldPos": [1.5, -2, 300.25], "PosOffset": [0, 0, 0], "IsWaitEnd": true},
+                "next": "End1"},
+               {"op": "subflow", "id": "Call", "flowchart": "F", "entry": "E", "params": {"At": [0.5, 1, -1]}},
+               {"op": "entry", "id": "Go", "entry": "Talk", "to": "Turn"}"#,
+        );
+        let flow = made_up_flow();
+        let out = apply(&flow, &[PatchUse { patch: &p, layer: 3 }], &names);
+        assert_eq!(out.applied, 3, "{:?}", out.failures.iter().map(|f| &f.why).collect::<Vec<_>>());
+        let made = out.flow.unwrap();
+        let (ev, entry) = events(&made);
+        let e = |n: &str| ev.iter().find(|x| x.name == n).unwrap();
+        let turn = e("local/sing.Turn").params.as_ref().unwrap();
+        assert_eq!(turn["WorldPos"], P::V(vec![1.5, -2.0, 300.25]), "a vector, by its name");
+        assert_eq!(turn["PosOffset"], P::V(vec![0.0; 3]));
+        assert_eq!((&turn["Target"], &turn["IsWaitEnd"]), (&P::I(2), &P::B(true)), "beside the other params");
+        assert_eq!(e("local/sing.Call").params.as_ref().unwrap()["At"], P::V(vec![0.5, 1.0, -1.0]), "a subflow's too");
+        assert_eq!(usize::from(entry), ev.iter().position(|x| x.name == "local/sing.Turn").unwrap());
+        let (old_at, old_ptrs) = relt(&flow);
+        let (new_at, new_ptrs) = relt(&made);
+        assert!(old_ptrs.is_subset(&new_ptrs) && new_ptrs.iter().all(|p| p + 8 <= new_at) && old_at <= new_at);
+        // (what a vector is not: three numbers, each finite)
+        for bad in [r#"[1, 2]"#, r#"[1, 2, 3, 4]"#, r#"["a", "b", "c"]"#, r#"[1, true, 3]"#, r#"[]"#] {
+            let text = format!(
+                r#"{{"target": "{TARGET}", "flow": [{{"op": "action", "id": "A", "actor": "A", "action": "B", "params": {{"X": {bad}}}}}]}}"#
+            );
+            let why = Patch::parse(text.as_bytes()).err().map(|e| format!("{e:?}")).unwrap_or_default();
+            assert!(why.contains("a vector"), "{bad}: {why}");
         }
     }
 
