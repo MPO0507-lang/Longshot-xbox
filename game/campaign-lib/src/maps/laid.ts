@@ -27,7 +27,7 @@ export type Laid = {
 /** The maps submod's export, as another mod calls it. */
 export type MapsLib = {
   laid(): Promise<Laid | null>;
-  /** A music in the map's music's place (a minigame's round), null for the map's own (main.tsx `music`). */
+  /** A music in the map's music's place (a minigame's round), null for the map's own (main.ts `music`). */
   music(file: string | null): Promise<boolean>;
 };
 
