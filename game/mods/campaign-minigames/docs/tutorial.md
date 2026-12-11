@@ -22,7 +22,7 @@ Make the folder `data/minigames/tutorial-dash/` and in it `minigame.json`:
 
 ```json
 {
-  "format": "flame.minigame/1",
+  "format": "flame.minigame/2",
   "id": "tutorial-dash",
   "name": { "en": "The Rupee Dash", "fr": "La Course aux rubis" },
   "kind": "dive",

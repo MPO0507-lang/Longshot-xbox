@@ -3,7 +3,7 @@
 // is the NPCs', who read the seeks through this submod's shared code, game/campaign-lib/src/minigames/seek.ts).
 // `startRound` starts a round for another mod: the campaign's talk, after a yes to its host's question, names the
 // host's actor (the campaign's NPCs are the campaign's), which throws the targets out; a host of the game's (its
-// actor's name) is found in the map by its file.
+// actor's name) is found in the map by its file. A game minigame changed in place: game.ts.
 
 import { list as actorList } from "longshot/actors";
 import audio from "longshot/audio";
@@ -27,6 +27,8 @@ import { flagsKept, getFlag, setFlag } from "../vendor/@longshot/campaign-lib@0.
 import { addRupees, giveItem } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/purse.js";
 import { SEEKS, readSeeks } from "../vendor/@longshot/campaign-lib@0.1.0/dist/minigames/seek.js";
 import { startSeeks } from "./seeks.ts";
+import { setGamePrizes } from "./game.ts";
+import { readGameMinigames } from "../vendor/@longshot/campaign-lib@0.1.0/dist/minigames/game.js";
 import { MinigamesPage, startDiveHud } from "./ui.tsx";
 
 anchoredAtData();
@@ -41,6 +43,7 @@ const read = await loadData([dataDir(ITEMS), dataDir(MINIGAMES), dataDir(SEEKS)]
 // by name as it is read. No items mod: no item of the campaign's to give)
 const items = there(MODS.items, "a prize that is an item of the campaign's") ? readItems(read) : [];
 const minigames = readMinigames(items, read);
+setGamePrizes(readGameMinigames(items, minigames, read), items);
 startDiveHud();
 const seeks = readSeeks(read);
 startSeeks(items, seeks);

@@ -5,7 +5,7 @@
       "name": "@longshot/campaign-lib",
       "version": "0.1.0",
       "license": "GPL-3.0-or-later",
-      "sha256": "143ecbaf48807241c51c6728a55638954e94add4b855327972822d7b14ea4107",
+      "sha256": "071c44004bec9757644f4b2b0ad8efffebf6c8ee7963c64f0cc02a2958382e42",
       "files": [
         "dist/data/files.d.ts",
         "dist/data/files.js",
@@ -51,6 +51,8 @@
         "dist/maps/ways.js",
         "dist/minigames/catalog.d.ts",
         "dist/minigames/catalog.js",
+        "dist/minigames/game.d.ts",
+        "dist/minigames/game.js",
         "dist/minigames/minigame.d.ts",
         "dist/minigames/minigame.js",
         "dist/minigames/seek.d.ts",
@@ -74,6 +76,7 @@
     "@longshot/campaign-lib/maps/names": "vendor/@longshot/campaign-lib@0.1.0/dist/maps/names.js",
     "@longshot/campaign-lib/maps/places": "vendor/@longshot/campaign-lib@0.1.0/dist/maps/places.js",
     "@longshot/campaign-lib/minigames/catalog": "vendor/@longshot/campaign-lib@0.1.0/dist/minigames/catalog.js",
+    "@longshot/campaign-lib/minigames/game": "vendor/@longshot/campaign-lib@0.1.0/dist/minigames/game.js",
     "@longshot/campaign-lib/minigames/minigame": "vendor/@longshot/campaign-lib@0.1.0/dist/minigames/minigame.js",
     "@longshot/campaign-lib/minigames/seek": "vendor/@longshot/campaign-lib@0.1.0/dist/minigames/seek.js"
   }

@@ -1,17 +1,19 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://longshot.magicbean.dev/schemas/campaign/minigame.schema.json",
-  "title": "flame.minigame/1",
-  "description": "A minigame of the campaign: its host, fee, time, targets and prizes. game/mods/campaign-minigames/docs/minigame.md",
+  "title": "flame.minigame/2",
+  "description": "A minigame of the campaign: its host, fee, time, targets and prizes; or (way game) one of the game's own minigames, its prizes changed in place. game/mods/campaign-minigames/docs/minigame.md. Read by game/campaign-lib/src/minigames/minigame.ts, which is the reference: this schema is for editors.",
   "type": "object",
-  "required": ["format", "id", "name", "kind", "time", "targets", "prizes"],
+  "required": ["format", "id", "name", "prizes"],
   "patternProperties": { "^x-": {} },
   "additionalProperties": false,
   "properties": {
     "$schema": { "type": "string" },
-    "format": { "type": "string", "pattern": "^([a-z][a-z0-9]*(-[a-z0-9]+)*\\.)?minigame/1$", "description": "The structure and its version, a prefix before it or not: \"minigame/1\", the toolbox's \"flame.minigame/1\", or the campaign's own prefix (its data/campaign/campaign.json)" },
+    "format": { "type": "string", "pattern": "^([a-z][a-z0-9]*(-[a-z0-9]+)*\\.)?minigame/[12]$", "description": "The structure and its version, a prefix before it or not: \"minigame/2\", the toolbox's \"flame.minigame/2\", or the campaign's own prefix (its data/campaign/campaign.json); a version 1 file reads as it is" },
     "id": { "$ref": "#/$defs/id" },
     "name": { "$ref": "#/$defs/localized" },
+    "way": { "enum": ["round", "game"], "default": "round", "description": "round: a minigame of the campaign's own, played by this mod; game: one of the game's own minigames where the game has it, only its prizes changed (version 2)" },
+    "giver": { "type": "string", "pattern": "^0x[0-9a-f]{1,16}$", "description": "A game minigame's (way game): its host's placement hash; its prizes changed when that host gives them alone" },
     "kind": { "const": "dive" },
     "host": { "anyOf": [{ "$ref": "#/$defs/id" }, { "$ref": "#/$defs/gameName" }], "description": "Who runs it: an NPC of data/npcs by its id, or the game's own actor by its name (found in the map Link is in as the round starts, the nearest to him; with a throw, a round whose host is not there is refused)." },
     "map": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$" },
@@ -19,7 +21,7 @@
     "time": { "type": "number", "minimum": 5, "maximum": 600 },
     "origin": { "enum": ["map", "player"] },
     "targets": { "type": "array", "minItems": 1, "maxItems": 16, "items": { "$ref": "#/$defs/target" } },
-    "prizes": { "type": "array", "minItems": 1, "maxItems": 8, "items": { "$ref": "#/$defs/prize" } },
+    "prizes": { "type": "array", "minItems": 1, "maxItems": 8 },
     "requires": { "type": "array", "maxItems": 16, "items": { "$ref": "#/$defs/flag" } },
     "throw": { "$ref": "#/$defs/throw" },
     "music": {
@@ -41,7 +43,38 @@
       "pattern": "^[a-z0-9_][a-z0-9_./-]*\\.(ogg|wav)$"
     }
   },
+  "allOf": [
+    {
+      "if": { "required": ["way"], "properties": { "way": { "const": "game" } } },
+      "then": {
+        "required": ["map"],
+        "not": { "anyOf": [{ "required": ["kind"] }, { "required": ["fee"] }, { "required": ["time"] }, { "required": ["origin"] }, { "required": ["targets"] }, { "required": ["requires"] }, { "required": ["throw"] }, { "required": ["music"] }, { "required": ["win"] }, { "required": ["lose"] }] },
+        "properties": {
+          "host": { "$ref": "#/$defs/gameName", "description": "The game's own host, by its actor's name: for the debug page and your own reading" },
+          "map": { "pattern": "^[A-Z][A-Za-z0-9]*(_[A-Za-z0-9]+)*_(Child|Adult)(_(Alternative|MQ))?$", "description": "The game map it is played in, with its age (ZoraDomain_Child): its prizes changed in that map alone" },
+          "prizes": { "items": { "$ref": "#/$defs/gamePrize" } }
+        }
+      },
+      "else": {
+        "required": ["kind", "time", "targets"],
+        "not": { "required": ["giver"] },
+        "properties": { "prizes": { "items": { "$ref": "#/$defs/prize" } } }
+      }
+    }
+  ],
   "$defs": {
+    "gamePrize": {
+      "description": "A game minigame's prize changed: what the game's event gives, given as another item (Longshot's rules.rewards by what an event gives)",
+      "type": "object",
+      "required": ["gives", "item"],
+      "patternProperties": { "^x-": {} },
+      "additionalProperties": false,
+      "properties": {
+        "gives": { "$ref": "#/$defs/gameName", "description": "The item the game's event gives as the prize (Item_Scale_Silver)" },
+        "item": { "anyOf": [{ "$ref": "#/$defs/id" }, { "$ref": "#/$defs/gameName" }], "description": "What it gives instead: a tier of the campaign's items by its id (the items mod's), or the game's item by its name" },
+        "count": { "type": "integer", "minimum": 1, "maximum": 999, "description": "How many, in place of the event's own count (Preview in Longshot)" }
+      }
+    },
     "id": { "type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$", "maxLength": 40 },
     "gameName": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]{0,62}$" },
     "flag": { "type": "string", "pattern": "^(:[A-Za-z][A-Za-z0-9._-]{0,63}|[A-Za-z][A-Za-z0-9_.]{0,63})$" },

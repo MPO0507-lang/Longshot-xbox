@@ -1,0 +1,11 @@
+{
+  "format": "flame.minigame/2",
+  "x-model": "The game's own diving game at the top of the Zora's Domain waterfall, changed in place: its first win's Silver Scale given as the Golden Scale. Its fee, rounds, host and talk stay the game's.",
+  "x-not-yet": "Whether the game's event gives the Silver Scale by that item's name is the first thing a run checks (Longshot's rules.rewards by what an event gives). No giver is named: the game's dive may give its prize from its event flow, which matches no giver's placement.",
+  "id": "zora-diving-prize",
+  "name": "Zora's Domain diving game's prize",
+  "way": "game",
+  "host": "Npc_Zora_002",
+  "map": "ZoraDomain_Child",
+  "prizes": [{ "gives": "Item_Scale_Silver", "item": "Item_Scale_Gold" }]
+}

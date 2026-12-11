@@ -1,0 +1,11 @@
+{
+  "format": "flame.minigame/2",
+  "x-fixture": "Made up for the tests: a game's dive at a waterfall, its first prize given as another item, from its host's placement.",
+  "id": "waterfall-prize",
+  "name": "The Waterfall Dive's Prize",
+  "way": "game",
+  "host": "Npc_Test_Diver",
+  "map": "TestWaterfall_Child",
+  "giver": "0xa1b2",
+  "prizes": [{ "gives": "Item_Test_Scale", "item": "Item_Test_Pearl" }]
+}

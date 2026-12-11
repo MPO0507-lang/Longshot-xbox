@@ -1,0 +1,9 @@
+{
+  "format": "flame.minigame/2",
+  "x-fixture": "Made up for the tests: a game's archery range, its quiver prize given as more arrows, in any host's hands of its map.",
+  "id": "archery-prize",
+  "name": "The Range's Prize",
+  "way": "game",
+  "map": "TestRange_Adult",
+  "prizes": [{ "gives": "Item_Test_Quiver", "item": "Item_Test_Arrow", "count": 30 }]
+}

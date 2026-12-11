@@ -1,0 +1,20 @@
+# A campaign of the tests' (test/game.test.ts): two of the game's own minigames changed in place (minigame/2
+# `way: "game"`), with made-up names and hashes: their prizes handed to the game as rewards, nothing else of them.
+# Its own code rewards a chest of the game's, as the pickups mod does: two mods' rewards at once (Longshot's shared
+# claim items.rewards).
+id = "test/fixture-game"
+name = "Fixture: a game minigame"
+version = "0.1.0"
+api = "0.1"
+runtime = "js"
+entry = "src/main.js"
+saves = "separate"
+permissions = ["state.write"]
+multiplayer = "all"
+dependencies = ["system/campaign-minigames >= 0.1.0"]
+
+[campaign]
+title = "Fixture: a game minigame"
+
+[game]
+builds = ["*"]
