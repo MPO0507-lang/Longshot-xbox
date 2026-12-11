@@ -37,6 +37,7 @@ includes real gpu/vk/ubo_ssbo_fast.h, compiles against minimal stubs, and verifi
   - note_in_place_read monotonic maximum for outside=false/true under both switch states,
     including bind_memo and tl_pools hits and memory_note_in_place_read_fast();
   - cap_arena_bytes_for default gating when !mirror_on() vs mirror_on() vs explicit RX_VK_CAP_ARENA_MB;
+  - mirror_on()'s startup line gives the switch's value and whether it is in effect, mirrors on and off;
   - source wiring across switches.def, ubo_ssbo_fast.h, vk_memory.cpp, and vk_draw.cpp;
   - broken-variant negative controls (MUST_FAIL) proving regressions are caught.
 
@@ -876,6 +877,14 @@ static void test_cap_arena_gating() {
     CHECK(cap_arena_bytes_for(nullptr, false, kUnlim, true, true) == 0);
 }
 
+static void test_startup_line() {
+    // mirror_on()'s line, logged with mirrors on and off: RX_VK_MIRROR_OFF_FAST=<0|1>: <this>
+    CHECK(!std::strcmp(mirror_off_fast_state(false, true), "active (no VRAM mirrors)"));
+    CHECK(!std::strcmp(mirror_off_fast_state(false, false), "disabled (no VRAM mirrors)"));
+    CHECK(!std::strcmp(mirror_off_fast_state(true, true), "not in effect (VRAM mirrors on)"));
+    CHECK(!std::strcmp(mirror_off_fast_state(true, false), "not in effect (VRAM mirrors on)"));
+}
+
 } // namespace mkwvk
 
 int main() {
@@ -891,6 +900,7 @@ int main() {
     mkwvk::test_mirror_on_and_switch_off_preserved();
     mkwvk::test_note_in_place_read_monotonic();
     mkwvk::test_cap_arena_gating();
+    mkwvk::test_startup_line();
     if (mkwvk::g_fail) {
         std::printf("FAILED: %d checks\n", mkwvk::g_fail);
         return 1;
@@ -939,6 +949,11 @@ MUST_FAIL = (
     ("always_add_heat_mirror_off", "mem",
      "mirror_off_fast_active() ? nullptr : &p.heat,",
      "&p.heat,"),
+    # F11: with mirrors on, the startup line saying the switch is in effect
+    ("f11_mirrors_on_line_says_active", "mem",
+     'return mirrors ? "not in effect (VRAM mirrors on)" : on ?',
+     "return on ?",
+     "mirror_off_fast_state(true, true)"),
     ("skip_cap_arena_gate", "mem",
      "if (!(env && *env) && !mirrors && mirror_off_fast) mb = 0;",
      "if (false) mb = 0;"),
@@ -1013,6 +1028,10 @@ MUST_FAIL = (
 )
 
 
+STARTUP_LINE = re.compile(r'^\s*logf\("vk: RX_VK_MIRROR_OFF_FAST=%d: %s", mirror_off_fast_on\(\) \? 1 : 0, '
+                          r'mirror_off_fast_state\(v, mirror_off_fast_on\(\)\)\);', re.M)
+
+
 def check_source_wiring():
     sw = (ROOT / "gpu" / "vk" / "switches.def").read_text(encoding="utf-8")
     mem = (ROOT / "gpu" / "vk" / "vk_memory.cpp").read_text(encoding="utf-8")
@@ -1031,10 +1050,13 @@ def check_source_wiring():
         raise SystemExit("FAIL: cap_arena_bytes_wanted() does not delegate to cap_arena_bytes_for()")
     if "if (mirror_off_fast_active()) return;" not in block(mem, "void cap_prewarm_class("):
         raise SystemExit("FAIL: cap_prewarm_class() does not skip speculative prewarm when !mirror_on()")
-    # (one line a run where mirrors are off, and one where the arena's default went: a report's log says which mode it ran)
-    if '"vk: RX_VK_MIRROR_OFF_FAST %s (no VRAM mirrors)", mirror_off_fast_on() ? "active" : "disabled (=0)"' not in block(
-            mem, "bool mirror_on() {"):
-        raise SystemExit("FAIL: mirror_on() does not log whether RX_VK_MIRROR_OFF_FAST is active")
+    # (one line a run, mirrors on or off, with the switch's value, and one where the arena's default went: a report's log
+    # says which mode it ran; the line behind `if (!v)`, mirrors off only, must not pass)
+    if not STARTUP_LINE.search(block(mem, "bool mirror_on() {")):
+        raise SystemExit("FAIL: mirror_on() does not log RX_VK_MIRROR_OFF_FAST's value and state with mirrors on and off")
+    if STARTUP_LINE.search('        if (!v) logf("vk: RX_VK_MIRROR_OFF_FAST=%d: %s", mirror_off_fast_on() ? 1 : 0, '
+                           'mirror_off_fast_state(v, mirror_off_fast_on()));'):
+        raise SystemExit("FAIL: the startup line's check passes a line logged with mirrors off only")
     if "its default of %llu MB skipped with no VRAM mirrors (RX_VK_MIRROR_OFF_FAST)" not in block(
             mem, "uint64_t cap_arena_bytes_wanted() {"):
         raise SystemExit("FAIL: cap_arena_bytes_wanted() does not log the capture arena's default skipped")
@@ -1105,6 +1127,7 @@ def extract_mem_actual(mem_src):
     mem_actual = "\n\n".join([
         block(mem_src, "inline bool mirror_off_fast_active() {"),
         block(mem_src, "uint64_t cap_arena_bytes_for("),
+        block(mem_src, "const char* mirror_off_fast_state("),
         "std::atomic<uint64_t> mem_rec_part{0};\nSpyAtomic mem_in_place_part;",
         block(mem_src, "uint64_t rec_part() {"),
         block(mem_src, "void note_in_place_read("),

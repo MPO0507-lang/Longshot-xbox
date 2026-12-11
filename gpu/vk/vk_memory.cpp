@@ -1481,7 +1481,7 @@ void cap_note_made(bool at_capture, uint64_t size, double touch_ms) {
 }
 void cap_note_spare_taken() { capb_spare_taken++; }
 void cap_note_let_go(uint64_t size) { capb_let_go++, capb_let_go_bytes += (int64_t)size; }
-// (longshot, RX_VK_CAP_ARENA_MB: 768 on Linux with RX_VK_CAP_READY, where the spares may hold 768 MB; 0: none, as before; at most
+// (longshot, RX_VK_CAP_ARENA_MB: 768 with RX_VK_CAP_READY (on on Linux, off on Windows), where the spares may hold 768 MB; 0: none, as before; at most
 // 2048) The captures' buffers made inside the capture arena (vk_vma.cpp cap_arena_make): blocks of 256 MB of host-cached memory
 // made once, on a thread of its own at the first capture, kept mapped and touched there. A capture's buffer is then a buffer in a
 // block: made and destroyed with no memory object made or freed, nothing mapped and no page faulted in, on Linux each of which
@@ -1500,6 +1500,10 @@ bool mirror_off_fast_on() {
 }
 /// The switch in effect: on, and no VRAM mirrors
 inline bool mirror_off_fast_active() { return !mirror_on() && mirror_off_fast_on(); }
+/// mirror_on()'s line on the switch, with mirrors on or off: whether it is in effect
+const char* mirror_off_fast_state(bool mirrors, bool on) {
+    return mirrors ? "not in effect (VRAM mirrors on)" : on ? "active (no VRAM mirrors)" : "disabled (no VRAM mirrors)";
+}
 uint64_t cap_arena_bytes_for(const char* env, bool ready, uint64_t spare_max, bool mirrors, bool mirror_off_fast) {
     uint64_t mb = env && *env ? (uint64_t)std::max(0ll, atoll(env)) : (ready ? 768 : 0);
     if (!(env && *env) && spare_max < (768ull << 20)) mb = 0;   // (where the spares are held small: none)
@@ -5076,8 +5080,8 @@ bool mirror_on() {
         // -> 29.6 fps, Hyrule Field 27.5 -> 42.3), so every discrete card has them; buffer_mirrors=Off still turns them off
         const int v = dev.policy.mirrors;
         logf("vk: VRAM mirror of buffer pools %s", v ? "on" : "off");
-        // (once, where mirrors are off: a report says from the log which of the two its run had)
-        if (!v) logf("vk: RX_VK_MIRROR_OFF_FAST %s (no VRAM mirrors)", mirror_off_fast_on() ? "active" : "disabled (=0)");
+        // (once, with mirrors on or off: a report says from the log the switch's value and whether its run had it)
+        logf("vk: RX_VK_MIRROR_OFF_FAST=%d: %s", mirror_off_fast_on() ? 1 : 0, mirror_off_fast_state(v, mirror_off_fast_on()));
         g_mirror_off_fast_active.store(!v && mirror_off_fast_on(), std::memory_order_release);
         return v;
     }();
