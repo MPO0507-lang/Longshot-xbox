@@ -129,6 +129,46 @@ export default {
     assert.equal(game.titleMenu.label, "< Original Story >", "and it answers presses again");
   },
 
+  "a switch made in the Mods tab since the start is seen: the story played chosen again undoes it, with no restart": async (
+    game,
+    assert,
+  ) => {
+    await atTitle(game, [SYSTEM, HUD, journey(false)]);
+    // (the player turns the campaign on in the Mods tab, then closes the menu without restarting)
+    game.menu.open(true);
+    game.modsTab.put({ mods: [SYSTEM, HUD, journey(true)] });
+    await game.frames(3);
+    game.menu.open(false);
+    await game.frames(3);
+    assert.equal(game.titleMenu.label, "Original Story", "the entry shows the story this start plays");
+    await focus(game);
+    await tap(game, "a");
+    await tap(game, "a");
+    assert.deepEqual(game.modsTab.edits(), ["switch mooki/journey off"], "the switch undone; no restart");
+  },
+
+  "the setting turned off hides the entry at once, and back on shows it": async (game, assert) => {
+    await atTitle(game, [SYSTEM, HUD, journey(false)]);
+    assert.equal(game.titleMenu.label, "Original Story");
+    game.setSetting("ask_at_title", false);
+    await game.frames(3);
+    assert.equal(game.titleMenu.label, null, "gone");
+    game.setSetting("ask_at_title", true);
+    await game.frames(3);
+    assert.equal(game.titleMenu.label, "Original Story", "back");
+  },
+
+  "a start that skips the title still has the Insert menu's Choose your story": async (game, assert) => {
+    game.modsTab.put({ mods: [SYSTEM, HUD, journey(false)] });
+    await game.start();
+    game.enterMap("Field");   // (in play from the start: no title screen)
+    await game.frames(10);
+    assert.ok(
+      game.logs.some((l) => l.text.includes("Choose your story is there")),
+      JSON.stringify(game.logs.map((l) => l.text)),
+    );
+  },
+
   "right goes round to the original story, which turns every campaign off": async (game, assert) => {
     await atTitle(game, [SYSTEM, HUD, journey(true)]);
     await focus(game);
