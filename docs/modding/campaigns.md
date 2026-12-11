@@ -116,7 +116,7 @@ mod can use it. The systems known so far, in the order they move:
 | **New items** | The campaign's own items, given and placed like the game's | [`item`](content.md) and `place` |
 
 What the editors make is exported as the campaign's own data files (`patches/` and placements), so a released campaign
-plays without them. Their first port is the [Flame of Hope campaign](https://forgejo.gmatte.xyz/MagicBean-Mirror/Flame-of-Hope),
+plays without them. Their first port is the Flame of Hope campaign,
 whose base is a barebone campaign: its own saves and nothing else.
 
 ### Submods
@@ -145,10 +145,10 @@ The rules keep a campaign's mods from bleeding into other play, while still lett
 - While a campaign is played, it and its submods load (inline and installed), with Longshot's own system mods, and the
   rest of the player's mods are held off (`campaign`).
 
-The [campaign template](ssh://git@forgejo.gmatte.xyz:2022/MagicBean-Mirror/campaign-template.git) is the starting point
+A campaign template is the starting point
 for a new campaign; **keep it updated** as this layout, these manifest fields and the development flow change.
 
-The [Flame of Hope campaign](https://forgejo.gmatte.xyz/MagicBean-Mirror/Flame-of-Hope) is laid out this way:
+The Flame of Hope campaign, for example, is laid out this way:
 
 ```
 mod.toml               the campaign: [campaign], saves = "separate", dependencies = its submods
