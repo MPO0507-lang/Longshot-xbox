@@ -127,8 +127,11 @@ impl Claims {
                 }
                 return Ok(());
             }
-            Some(h) if !h.shared && h.holders.len() == 1 && h.holders[0].0 == id => {
+            // (again by its only holder: counted. A shared one taken alone (`take`) is held alone from now on,
+            // with the takes it had: its other releases still count)
+            Some(h) if h.holders.len() == 1 && h.holders[0].0 == id => {
                 h.holders[0].1 += 1;
+                h.shared &= shared;
                 return Ok(());
             }
             Some(h) => h.other(id).map(str::to_owned),
@@ -183,8 +186,15 @@ impl Claims {
     pub fn gone(&mut self, id: &str) {
         self.held.retain(|c, h| {
             if h.holds(id) {
-                host_sys::log::info(&format!("script runtime: {id} stopped: the claim {c} is free"));
                 h.holders.retain(|(m, _)| m != id);
+                if h.holders.is_empty() {
+                    host_sys::log::info(&format!("script runtime: {id} stopped: the claim {c} is free"));
+                } else {
+                    let others = h.holders.iter().map(|(m, _)| m.as_str()).collect::<Vec<_>>().join(", ");
+                    host_sys::log::info(&format!(
+                        "script runtime: {id} stopped: it no longer holds the shared claim {c} ({others} still do)"
+                    ));
+                }
             }
             !h.holders.is_empty()
         });
@@ -258,5 +268,41 @@ mod tests {
         c.take_shared(&main, "r/rando", "items.rewards").unwrap();
         c.undeclare("r/rando");
         assert!(c.take_shared(&main, "a/x", "items.rewards").is_err(), "held alone");
+    }
+
+    /// The sole holder of a shared claim taking it alone (`take`: a native mod's `ModClaims::take`) keeps what it
+    /// holds: the count of its shared takes stays, so a release of one of them does not free the claim its other
+    /// rules still hold; and it is not refused for want of room, the claim being held already.
+    #[test]
+    fn the_sole_holder_of_a_shared_claim_taking_it_alone_keeps_its_count() {
+        let main = MainThread::for_tests();
+        let mut c = Claims::new();
+        c.take_shared(&main, "a/x", "items.rewards").unwrap();
+        c.take_shared(&main, "a/x", "items.rewards").unwrap();
+        for k in 1..CLAIMS {
+            c.take(&main, "b/fill", &format!("fill.{k}")).unwrap();
+        }
+        c.take(&main, "a/x", "items.rewards").expect("held already: no room needed");
+        assert!(c.take_shared(&main, "c/z", "items.rewards").is_err(), "held alone now");
+        c.release(&main, "a/x", "items.rewards");
+        c.release(&main, "a/x", "items.rewards");
+        assert_eq!(c.holder("items.rewards"), Some("a/x"), "its third take is still held");
+        c.release(&main, "a/x", "items.rewards");
+        assert_eq!(c.holder("items.rewards"), None, "given back with its last release");
+    }
+
+    /// A stopped mod's shared claim that other mods still hold is not said to be free.
+    #[test]
+    fn a_stopped_mod_s_shared_claim_still_held_is_not_said_free() {
+        let main = MainThread::for_tests();
+        let mut c = Claims::new();
+        c.take_shared(&main, "a/x", "items.prices").unwrap();
+        c.take_shared(&main, "b/y", "items.prices").unwrap();
+        c.take(&main, "a/x", "camera").unwrap();
+        c.gone("a/x");
+        assert_eq!(c.holders("items.prices"), ["b/y"]);
+        let lines: Vec<String> = host_sys::fake::log_lines().into_iter().map(|(_, t)| t).collect();
+        assert!(lines.iter().any(|t| t == "script runtime: a/x stopped: the claim camera is free"), "{lines:?}");
+        assert!(!lines.iter().any(|t| t.contains("the claim items.prices is free")), "b/y holds it still: {lines:?}");
     }
 }
