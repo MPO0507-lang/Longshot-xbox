@@ -5,7 +5,7 @@ The shared code is one package, game/campaign-lib (`@longshot/campaign-lib`): th
 structures, names and helpers, in TypeScript (src/). A system mod ships its own files only, so:
 
 1. build: `tsgo -p game/campaign-lib` writes dist/ (JavaScript and declarations, never committed); a type error stops
-   here. The JavaScript is then built once more without its comments (the declarations keep theirs). Its API types are a system mod's (game/mods/campaign-core/types, written here by `longshot-builder mod types`).
+   here. The JavaScript is then built once more without its comments (the declarations keep theirs). Its API types are a system mod's (game/mods/campaign-core/types, written here by `longshot-builder mod types`): without that mod in the checkout, or when mod types fails, it stops there and says so.
 2. vendor: `longshot-builder mod vendor <mod>` in each game/mods/campaign-* whose src/ or test/ imports the package:
    only the files that mod reaches are copied into its vendor/, its imports rewritten to them, the copy recorded with
    its hash in vendor/longshot-vendor.json. The package is found through game/mods/node_modules/@longshot/campaign-lib
@@ -36,9 +36,19 @@ SOURCE_DIRS = ("src", "test")
 
 
 def build(tsgo, builder):
+    # (the package's API types are the core mod's (tsconfig.json includes them): without that mod, or without its
+    # types, the build would stop on tsgo's type errors, which do not say why)
     core = os.path.join(MODS, "campaign-core")
+    if not os.path.isfile(os.path.join(core, "mod.toml")):
+        sys.exit(f"{os.path.relpath(core, ROOT)} is not in this checkout: the package is built against its API types "
+                 "(tsconfig.json), so it builds where the campaign systems' core mod is")
     if not os.path.isfile(os.path.join(core, "types", "longshot.d.ts")):
-        subprocess.run([builder, "mod", "types", core], capture_output=True, text=True)
+        run = subprocess.run([builder, "mod", "types", core], capture_output=True, text=True)
+        # (judged by the types it wrote, not its exit: for a system/ id it writes them and still exits non-zero, the
+        #  mod's environment's types (longshot-env.d.ts) being Longshot's own built-in mods' alone)
+        if not os.path.isfile(os.path.join(core, "types", "longshot.d.ts")):
+            sys.exit(f"longshot-builder mod types {os.path.relpath(core, ROOT)} failed (the package's API types):\n"
+                     f"{run.stdout}{run.stderr}")
     shutil.rmtree(os.path.join(PKG, "dist"), ignore_errors=True)
     run = subprocess.run([tsgo, "-p", PKG], capture_output=True, text=True)
     if run.returncode != 0:
