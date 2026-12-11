@@ -246,9 +246,11 @@ void budget_refreshes() {
     expect(!gate.enter(kAmdHeavyMB, [&] { return avail.load(); }, [&] { return stops++ > 0; }),
            "the batch under way keeps its budget: no second turn beside the first");
     gate.leave(kAmdHeavyMB);
-    for (int i = 0; i < 4; i++)
-        expect(gate.enter(kAmdHeavyMB, [&] { return avail.load(); }, [] { return false; }), "the next batch runs several at once");
-    for (int i = 0; i < 4; i++) gate.leave(kAmdHeavyMB);
+    // (stop() true: one not let in at once returns false, so a stale budget fails here rather than hanging the suite)
+    int taken = 0;
+    for (int i = 0; i < 4; i++) taken += gate.enter(kAmdHeavyMB, [&] { return avail.load(); }, [] { return true; });
+    expect(taken == 4, "the next batch runs several at once");
+    for (int i = 0; i < taken; i++) gate.leave(kAmdHeavyMB);
     // (one that waited behind a compile starts the next batch when that one leaves: on the memory available then)
     avail = kReserveMB;
     gate.set(0, true, 0, true);
@@ -261,8 +263,9 @@ void budget_refreshes() {
     gate.leave(kAmdHeavyMB);
     waiter.join();
     expect(second.load(), "the waiter takes the next turn");
-    expect(gate.enter(kAmdHeavyMB, [&] { return avail.load(); }, [] { return false; }), "and the batch it started holds more than one");
-    gate.leave(kAmdHeavyMB);
+    const bool beside = gate.enter(kAmdHeavyMB, [&] { return avail.load(); }, [] { return true; });   // (not let in: false, no hang)
+    expect(beside, "and the batch it started holds more than one");
+    if (beside) gate.leave(kAmdHeavyMB);
     gate.leave(kAmdHeavyMB);
     // (a waiter stopped while it waited does not take the turn a leave() frees)
     gate.set(0, true, 0, true);
