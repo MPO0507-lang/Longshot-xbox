@@ -213,21 +213,21 @@ impl Mod {
         let mut aside: Vec<(PathBuf, PathBuf)> = Vec::new();
         for p in paths {
             let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            // (a name nothing has yet: a file already there, another run's left behind or the author's, is never
-            // written over)
-            let to = (0u32..)
-                .map(|n| p.with_file_name(format!(".{name}.{}.{n}.removed", std::process::id())))
-                .find(|t| std::fs::symlink_metadata(t).is_err())
-                .expect("a free name");
-            if let Err(e) = std::fs::rename(p, &to) {
-                for (from, at) in aside.iter().rev() {
-                    let _ = std::fs::rename(at, from);
+            let to = match move_aside(p, &name) {
+                Ok(to) => to,
+                Err(e) => {
+                    for (from, at) in aside.iter().rev() {
+                        // (back under its name only where nothing took it meanwhile)
+                        if std::fs::hard_link(at, from).is_ok() {
+                            let _ = std::fs::remove_file(at);
+                        }
+                    }
+                    return Err(Error::Failed(format!(
+                        "{}: cannot be removed ({e}): no patch of it was removed",
+                        shown(&self.dir, p)
+                    )));
                 }
-                return Err(Error::Failed(format!(
-                    "{}: cannot be removed ({e}): no patch of it was removed",
-                    shown(&self.dir, p)
-                )));
-            }
+            };
             aside.push((p.clone(), to));
         }
         for (_, at) in &aside {
@@ -302,6 +302,7 @@ impl Mod {
         }
         let dir = self.dir.join(EXTRACTED);
         let path = dir.join(".gitignore");
+        no_link_in(&self.dir, &path)?;
         if dir.is_dir() {
             let mut all = Vec::new();
             walk(&dir, "", &mut all)?;
@@ -377,6 +378,7 @@ impl Mod {
                 )));
             }
         }
+        no_link_in(&self.dir, &target)?;
         write(&target, modded.as_deref().unwrap_or(&original))?;
         let from = if stale {
             "this game's file: the mod's patch was made from another version; make your edits again, then diff"
@@ -547,7 +549,59 @@ fn write(path: &Path, data: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// The files under `dir` (`rel` its path), links left out.
+/// `p` moved to a new name beside it (`.<name>.<pid>.<n>.removed`, the first `n` free) that the loader takes for no
+/// patch: linked there first, which fails where the name is taken (never written over, however a file came to be
+/// there), then its own name removed. A file system without hard links (FAT, say) is an error, the file left.
+fn move_aside(p: &Path, name: &str) -> std::io::Result<PathBuf> {
+    for n in 0u32.. {
+        let to = p.with_file_name(format!(".{name}.{}.{n}.removed", std::process::id()));
+        match std::fs::hard_link(p, &to) {
+            Ok(()) => {
+                if let Err(e) = std::fs::remove_file(p) {
+                    let _ = std::fs::remove_file(&to);
+                    return Err(e);
+                }
+                return Ok(to);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::Error::other("no free name"))
+}
+
+/// `path`, under the mod's `extracted-assets/`, reached through no link: each folder from `extracted-assets/` itself
+/// down to `path`, and `path`, that exists is no symbolic link (nor junction), so a write there stays in the folder
+/// and never lands in a file git tracks elsewhere.
+fn no_link_in(dir: &Path, path: &Path) -> Result<()> {
+    let root = dir.join(EXTRACTED);
+    let rest = path.strip_prefix(&root).unwrap_or(Path::new(""));
+    let mut at = root.clone();
+    let check = |p: &Path| match std::fs::symlink_metadata(p) {
+        Ok(m) if m.file_type().is_symlink() || is_junction(&m) => Err(Error::Failed(format!(
+            "{}: a link: {EXTRACTED}/ and the folders in it must be real folders, so your game's files stay in it",
+            shown(dir, p)
+        ))),
+        _ => Ok(()),
+    };
+    check(&at)?;
+    for c in rest.components() {
+        at.push(c);
+        check(&at)?;
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn is_junction(m: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt as _;
+    m.file_attributes() & 0x400 != 0 // (FILE_ATTRIBUTE_REPARSE_POINT)
+}
+#[cfg(not(windows))]
+fn is_junction(_: &std::fs::Metadata) -> bool {
+    false
+}
+
 /// Whether `dir` is in a git repository by what is on disk, not git's word: `GIT_DIR` set, or a `.git` (a folder, or
 /// a worktree's file) in it or any folder above it.
 fn in_repository(dir: &Path) -> bool {
@@ -558,6 +612,7 @@ fn in_repository(dir: &Path) -> bool {
     dir.ancestors().any(|d| std::fs::symlink_metadata(d.join(".git")).is_ok())
 }
 
+/// The files under `dir` (`rel` its path), links left out.
 fn walk(dir: &Path, rel: &str, out: &mut Vec<String>) -> Result<()> {
     for e in std::fs::read_dir(dir).map_err(|e| Error::io(dir, e))? {
         let e = e.map_err(|e| Error::io(dir, e))?;
@@ -893,5 +948,40 @@ mod tests {
             assert!(r.is_err());
             assert!(m.join("romfs/Data/Table.bin.zs.lspatch").exists(), "nothing removed");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn extracting_never_follows_a_link_out_of_extracted_assets() {
+        let (v, b, m) = setup("asset-links");
+        let md = m.to_string_lossy().into_owned();
+        v.write("mod/src/Plain.txt", "the author's tracked file");
+        v.write("elsewhere/keep.txt", "x");
+        // (a folder inside it a link to the mod's tracked sources)
+        std::fs::create_dir_all(m.join("extracted-assets")).unwrap();
+        std::os::unix::fs::symlink(m.join("src"), m.join("extracted-assets/UI")).unwrap();
+        let (r, _) = b.run(&["asset", "extract", "UI/Plain.txt", "--force", "--mod", &md]);
+        assert!(r.is_err_and(|e| e.to_string().contains("a link")));
+        assert_eq!(std::fs::read(m.join("src/Plain.txt")).unwrap(), b"the author's tracked file");
+        // (extracted-assets/ itself a link)
+        std::fs::remove_file(m.join("extracted-assets/UI")).unwrap();
+        std::fs::remove_dir_all(m.join("extracted-assets")).unwrap();
+        std::os::unix::fs::symlink(v.path().join("elsewhere"), m.join("extracted-assets")).unwrap();
+        let (r, _) = b.run(&["asset", "extract", "UI/Plain.txt", "--force", "--mod", &md]);
+        assert!(r.is_err_and(|e| e.to_string().contains("a link")));
+        assert!(!v.path().join("elsewhere/.gitignore").exists() && !v.path().join("elsewhere/UI").exists());
+    }
+
+    #[test]
+    fn moving_aside_takes_the_next_name_never_one_taken() {
+        let v = Scratch::new("asset-move-aside");
+        let p = v.write("d/a.lspatch", "patch");
+        let pid = std::process::id();
+        let taken = v.write(&format!("d/.a.lspatch.{pid}.0.removed"), "the author's");
+        let to = super::move_aside(&p, "a.lspatch").unwrap();
+        assert_eq!(to, v.path().join(format!("d/.a.lspatch.{pid}.1.removed")));
+        assert!(!p.exists());
+        assert_eq!(std::fs::read(&to).unwrap(), b"patch");
+        assert_eq!(std::fs::read(&taken).unwrap(), b"the author's");
     }
 }
