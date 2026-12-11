@@ -423,7 +423,7 @@ fn not_added<'a>(text: &str, results: &'a [Ported], build: &str) -> Option<&'a s
 /// The table's text with each found site's entry for `build` added to its row, the rows and their keys taken where
 /// the TOML parser says they are (however a header or a key is written): a `builds.<key> = { ... }` line after the
 /// row's last key, before any subtable of it (`[site.builds.<id>]`), so the line is the row's own; into the row's
-/// `builds = { ... }` when it is written so. A row that is not a table of its own (an item of an inline array) is left
+/// `builds = { ... }` when it is written so, and into its `[site.builds]` table when it has that header. A row that is not a table of its own (an item of an inline array) is left
 /// as it is.
 fn add_entries(text: &str, results: &[Ported], build: &str) -> String {
     let Ok(doc) = toml_edit::Document::parse(text) else { return text.to_owned() };
@@ -447,8 +447,17 @@ fn add_entries(text: &str, results: &[Ported], build: &str) -> String {
                 inserts.push((span.start + 1, format!(" {key} = {{ {entry} }}{comma}")));
                 continue;
             }
-            let Some(end) = last_value_end(row) else { continue };
-            let line = format!("builds.{key} = {{ {entry} }}\n");
+            // (a [site.builds] header's table takes the key itself, under that header: a dotted builds.<key> before it
+            // would define the table twice)
+            let own_header = builds.and_then(toml_edit::Item::as_table).filter(|t| !t.is_implicit() && !t.is_dotted());
+            let (end, line) = match own_header {
+                Some(t) => {
+                    let end = last_value_end(t).or_else(|| t.span().map(|s| s.start));
+                    (end, format!("{key} = {{ {entry} }}\n"))
+                }
+                None => (last_value_end(row), format!("builds.{key} = {{ {entry} }}\n")),
+            };
+            let Some(end) = end else { continue };
             match text[end..].find('\n') {
                 Some(n) => inserts.push((end + n + 1, line)),
                 None => inserts.push((text.len(), format!("\n{line}"))),
@@ -626,6 +635,55 @@ mod tests {
         let inline = "format = 1\nfunction = [{ name = \"count\", doc = \"d\", signature = \"d503201f\" }]\n";
         let results = [found("count", "f_80000010")];
         assert_eq!(not_added(&add_entries(inline, &results, BUILD), &results, BUILD), Some("count"));
+    }
+
+    #[test]
+    fn an_entry_goes_into_a_rows_builds_table_when_it_has_that_header() {
+        let old = "aaaaaaaa = { fn = \"f_80000400\" }\n";
+        let shapes = [
+            format!("[KIND.builds]\n{old}"),
+            // (nothing under the header yet, and no newline after it)
+            "[KIND.builds]\n".to_string(),
+            "[KIND.builds]".to_string(),
+            // (spaced, with a comment; the entry there written with dotted keys)
+            "[ KIND . builds ]  # by build\naaaaaaaa.fn = \"f_80000400\"\n".to_string(),
+            // (with a build's own table under it, and none of the header's own keys)
+            "[KIND.builds]\n[KIND.builds.aaaaaaaa]\nfn = \"f_80000400\"\n".to_string(),
+            format!("[KIND.builds]\n{old}\n[KIND.builds.bbbbbbbb]\nfn = \"f_80000800\"\n"),
+        ];
+        let results = [found("count", "f_80000010")];
+        for kind in ["site", "function"] {
+            let first = if kind == "site" {
+                row("count", "signature = \"d503201f\"\n", "")
+            } else {
+                "[[function]]\nname = \"count\"\ndoc = \"d\"\nsignature = \"d503201f\"\n".to_string()
+            };
+            // (the row alone, and with another row after it)
+            let next = first.replace("count", "other");
+            for shape in &shapes {
+                let shape = shape.replace("KIND", kind);
+                let mut texts = vec![format!("format = 1\n{first}{shape}")];
+                if shape.ends_with('\n') {
+                    texts.push(format!("format = 1\n{first}{shape}\n{next}"));
+                }
+                for text in texts {
+                    let out = add_entries(&text, &results, BUILD);
+                    assert_eq!(not_added(&out, &results, BUILD), None, "{out}");
+                    let doc: Table = out.parse().unwrap_or_else(|e| panic!("{e}: {out}"));
+                    let rows = doc[kind].as_array().expect("the rows");
+                    let builds = rows[0]["builds"].as_table().expect("its builds");
+                    assert_eq!(builds["01234567"]["fn"].as_str(), Some("f_80000010"), "{out}");
+                    assert_eq!(builds.contains_key("aaaaaaaa"), text.contains("aaaaaaaa"), "{out}");
+                    assert!(rows[1..].iter().all(|r| r.get("builds").is_none()), "{out}");
+                    let read = if kind == "site" {
+                        sites::parse_rows(&out, "t", true).map(|_| ())
+                    } else {
+                        sites::modsites::function_rows(&out, "t").map(|_| ())
+                    };
+                    assert!(read.is_ok(), "{read:?}: {out}");
+                }
+            }
+        }
     }
 
     /// A plan with a function at each of `entries`, the ones in `stubs` import stubs.
