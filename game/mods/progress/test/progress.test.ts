@@ -59,6 +59,9 @@ function valley(game: FakeGame, texts?: Parameters<FakeGame["contentData"]>[0]["
     { id: FALL, actor: "Obj_GerudoValley_Heart_Piece", position: [0, 0, 10] },
     { id: CHEST, actor: "Obj_TBox_A_02", position: [5, 0, 0] },
   ] } });
+  // (the corner panel on entering an area and the labels on: off by default, a player turns them on)
+  game.setSetting("progress_corner", 1);
+  game.setSetting("progress_marks", true);
   game.enterMap(VALLEY);
   game.setFlag(CLIFF_CHEST, 0, { kind: "bool" });
   return game;
@@ -359,7 +362,7 @@ export default {
     assert.throws(() => game.ui.look(box), undefined, "the panel gone, nothing of it drawn");
   },
 
-  // (the default: the panel on entering an area, for CORNER_SECONDS)
+  // (valley()'s: the panel on entering an area, for CORNER_SECONDS)
   "the panel shown on entering an area follows a chest opened while it shows, and goes once its time is over": async (game, assert) => {
     valley(game);
     game.setSetting("progress_marks", false);
@@ -417,6 +420,7 @@ export default {
   // (a call refused at once, as read.placements with the content queue full refuses one: LimitError; here an
   //  ArgumentError, a map's name it does not take)
   "a map's placements refused at once are asked again, and the log says so once they keep failing": async (game, assert) => {
+    game.setSetting("progress_marks", true);
     game.enterMap("test-field").setPlayer({ position: { x: 0, y: 0, z: 0 } });
     await game.frames(45 * 60);
     const told = game.logs.filter((l) => l.text.includes("the placements of test-field cannot be read"));

@@ -29,7 +29,7 @@ type = "choice"
 label = "Side panel"
 options = ["Off", "On entering an area", "Always"]
 place = { tab = "gameplay", section = "progress", order = 10 }
-default = 1
+default = 0
 help = "A panel at the right of the screen while you play: what you can get now in the area you are in, and the story's next step."
 
 [[settings]]
@@ -37,7 +37,7 @@ id = "progress_marks"
 type = "toggle"
 label = "Labels over chests and Skulltulas"
 place = { tab = "gameplay", section = "progress", order = 20 }
-default = true
+default = false
 help = "A label floating over each chest, Piece of Heart and Gold Skulltula you can get now, near you; paler when a wall is in front of it."
 
 [[settings]]
