@@ -34,7 +34,7 @@ export function spotNow(
   map: string | null,
 ): Spot | null {
   const a = actionAt(npc, hour);
-  if (!campaignMap(a.map) || !inMap(map, a.map)) return null;
+  if (!a || !campaignMap(a.map) || !inMap(map, a.map)) return null;
   // (a drawn path: the map's own, by name; one the map does not draw puts the NPC nowhere)
   const drawn = "path" in a ? walkPathOf(a.map, a.path) : null;
   if ("path" in a && !drawn) return null;
@@ -106,7 +106,7 @@ export function presentNow(npcs: readonly Npc[]): Present[] {
     }
     // (a map of the game's: the game walks its copy by its schedule, so it is where the game has it)
     const now = actionAt(npc, hour);
-    if (campaignMap(now.map) || !inMap(s.map, now.map)) continue;
+    if (!now || campaignMap(now.map) || !inMap(s.map, now.map)) continue;
     const a = listed(npc, s.map, copies(npc).get(now.map));
     const p = a?.position;
     if (a && p) out.push({ npc, at: { x: p.x, y: p.y, z: p.z }, key: a.key });
@@ -140,7 +140,7 @@ export function takenHere(npc: Npc) {
 function listed(npc: Npc, map: string | null, first?: string) {
   const mine = [...copies(npc)].filter(([m]) => inMap(map, m)).map(([, id]) => id);
   for (const id of first !== undefined && mine.includes(first) ? [first, ...mine.filter((x) => x !== first)] : mine) {
-    const a = list({ file: copyRef(id) })[0];
+    const a = list({ file: copyRef(id), limit: 1 })[0];
     if (a) return a;
   }
   return null;
@@ -152,13 +152,16 @@ export function copyHere(npc: Npc) {
   if (npc.takes) return takenHere(npc);
   const s = gameState();
   const hour = s.timeOfDay;
-  return listed(npc, s.map, hour === null || hour === undefined ? undefined : copies(npc).get(actionAt(npc, hour).map));
+  const a = hour === null || hour === undefined ? null : actionAt(npc, hour);
+  return listed(npc, s.map, a ? copies(npc).get(a.map) : undefined);
 }
 
-/** Where the NPC is at this hour, by its day: the map and what it does there. */
-export function whereNow(npc: Npc): { map: string; doing: string } | null {
+/** Where the NPC is at this hour, by its day: the map and what it does there; `map` null when no action of its day
+ *  holds (nowhere); null with no clock. */
+export function whereNow(npc: Npc): { map: string | null; doing: string } | null {
   const hour = gameState().timeOfDay;
   if (hour === null || hour === undefined) return null;
   const a = actionAt(npc, hour);
+  if (!a) return { map: null, doing: "nowhere: no action of its day holds now" };
   return { map: a.map, doing: "own" in a ? "its own day (the game's)" : "go" in a ? (a.pose ?? a.animation ?? "standing") : "walking" };
 }
