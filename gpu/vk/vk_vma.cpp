@@ -755,7 +755,8 @@ bool create_buffer_cached(uint64_t size, VkBufferUsageFlags usage, VkBuffer& buf
 /// is no room for them all) and no more later: a buffer taken from it (create_buffer_in) asks the driver for no memory. A new
 /// block of create_buffer_cached took up to 9 ms (PC) and 21 ms (RTX 3060 Laptop) of the replay thread at an eviction (#3183's
 /// BC images kept in system memory). Null: none made; `made`: its blocks; `heap`: the Vulkan heap of its memory type, and
-/// whether that heap is device-local (its runs then tell system-heap pressure from VRAM's)
+/// whether that heap is device-local (its runs then tell system-heap pressure from VRAM's). A discrete GPU's pool is in a
+/// system heap or is none; an integrated one's may be device-local (its VRAM is the system memory)
 VmaPool create_cached_pool(uint64_t block_bytes, size_t blocks, VkBufferUsageFlags usage, size_t& made, uint32_t& heap,
                            bool& device_local) {
     made = 0, heap = 0, device_local = false;
@@ -766,10 +767,24 @@ VmaPool create_cached_pool(uint64_t block_bytes, size_t blocks, VkBufferUsageFla
     ai.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST;
     ai.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT;
     ai.priority = memory_tiers().rest;
+    if (dev.props.deviceType != VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) {
+        // (a discrete GPU: only host-visible types of a heap that is not device-local; AUTO_PREFER_HOST alone may pick a
+        // DEVICE_LOCAL | HOST_VISIBLE one, and the pool would take up to 1 GB of the VRAM the eviction is relieving, #3183 F3)
+        uint32_t mask = 0;
+        for (uint32_t i = 0; i < dev.memory.memoryTypeCount; i++) {
+            const VkMemoryType& mt = dev.memory.memoryTypes[i];
+            if ((mt.propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) &&
+                !(dev.memory.memoryHeaps[mt.heapIndex].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT))
+                mask |= 1u << i;
+        }
+        if (!mask) return VK_NULL_HANDLE;
+        ai.memoryTypeBits = mask;
+    }
     uint32_t type = 0;
     if (vmaFindMemoryTypeIndexForBufferInfo(vma, &bi, &ai, &type) != VK_SUCCESS) return VK_NULL_HANDLE;
     heap = dev.memory.memoryTypes[type].heapIndex;
     device_local = dev.memory.memoryHeaps[heap].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT;
+    if (device_local && dev.props.deviceType != VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) return VK_NULL_HANDLE;
     VmaPoolCreateInfo pi{};
     pi.memoryTypeIndex = type;
     pi.blockSize = block_bytes;

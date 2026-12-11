@@ -3776,8 +3776,19 @@ VmaPool keep_memory(uint64_t cap) {
             VmaPool p = create_cached_pool(kKeepBlock, bc_keep::pool_blocks(cap, kKeepBlock), kKeepUsage, made, heap, device_local);
             const uint64_t held = bc_keep::pool_cap(cap, made, kKeepBlock);
             if (p && !held) destroy_cached_pool(p), p = VK_NULL_HANDLE;   // (one block: none to spare)
-            if (p && keep_gone.load(std::memory_order_acquire)) {
-                destroy_cached_pool(p), p = VK_NULL_HANDLE;
+            bool gone = false;
+            {   // (the last look at keep_gone and the publication are one step against keep_give_back, which sets it under this
+                // lock: a pool made while pressure gave the cache back is not published after it, the review of #3183, F5)
+                std::lock_guard lk(keep_mu);
+                if (p && keep_gone.load(std::memory_order_acquire)) gone = true;
+                else {
+                    keep_pool_cap.store(held, std::memory_order_relaxed);
+                    keep_pool_bytes.store(p ? made * kKeepBlock : 0, std::memory_order_relaxed);
+                    keep_pool.store(p, std::memory_order_release);
+                }
+            }
+            if (gone) {   // (freed outside the lock)
+                destroy_cached_pool(p);
                 logf("vk: BC images kept: their memory made after memory pressure gave the cache back: freed at once");
                 return;
             }
@@ -3786,9 +3797,6 @@ VmaPool keep_memory(uint64_t cap) {
                  (unsigned long long)((p ? made * kKeepBlock : 0) >> 20), heap, device_local ? ", device-local" : "",
                  (long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count(),
                  p ? "" : ": none, no image kept", (unsigned long long)(held >> 20));
-            keep_pool_cap.store(held, std::memory_order_relaxed);
-            keep_pool_bytes.store(p ? made * kKeepBlock : 0, std::memory_order_relaxed);
-            keep_pool.store(p, std::memory_order_release);
         });
     return VK_NULL_HANDLE;
 }
@@ -4028,11 +4036,12 @@ bool keep_give_back() {
             logf("vk: Texture RAM cache: memory pressure before any image was kept; none kept this run");
         return false;
     }
-    if (!keep_cap() || keep_gone.exchange(true)) return false;   // (Off, or given back already: nothing to give, no line)
-    keep_gone_at.store(steady_ns(), std::memory_order_relaxed);
+    if (!keep_cap()) return false;   // (Off, or given back already: nothing to give, no line)
     std::vector<KeptBc> dropped;
     {
-        std::lock_guard lk(keep_mu);
+        std::lock_guard lk(keep_mu);   // (keep_gone is set under it: keep_memory's publication is before or after, not between)
+        if (keep_gone.exchange(true)) return false;
+        keep_gone_at.store(steady_ns(), std::memory_order_relaxed);
         kept_bc.clear(dropped);
         keep_dead.insert(keep_dead.end(), dropped.begin(), dropped.end());
     }
@@ -7191,6 +7200,9 @@ void texture_written(Texture* tex, const char* why) {
     }
     tex->last_written = frame_no;
     if (tex->pack) pack_detach(*tex, why ? why : "the GPU wrote it");   // (longshot: the GPU's texels are its content now)
+    if (tex->freed_listed || tex->reuse_retire) reuse_drop(*tex);   // (the GPU's texels are no longer the blocks' decode)
+    tex->blocks_hash = 0;   // (so no later CPU write that clears gpu_written makes the image stand for the old blocks: neither
+                            // finalized reuse nor keep_store, which saves by this hash, takes it; the review of #3183, F1)
     tex->gpu_written = true;
     tex->gpu_gen = memory_generation();
     tex->released = false;
@@ -8330,6 +8342,7 @@ void texture_frame(uint64_t completed) {
     pack_frame();   // (longshot: texture packs' decoded images, and the unused ones past the budget)
     if (memory_refused.exchange(false, std::memory_order_relaxed)) {   // (#1879: a submit refused for want of memory since the last)
         linux_entered_pressure = true;   // (every idle arena below)
+        if (keep_give_back()) keep_frame(completed);   // (the Texture RAM cache only saves decodes: given back first, F4)
         const uint64_t freed = reap_now(UINT64_MAX, true) + reap_now(UINT64_MAX, false);
         static int told;
         if (told++ < 16)
@@ -9215,7 +9228,7 @@ void texture_frame(uint64_t completed) {
     }
     VkCommandBuffer keep_cmd = VK_NULL_HANDLE;   // (the BC images kept in system memory: keep_store)
     // (keep_ahead_bytes; once the kept images' memory is there only: its keep_cap is decided by the first eviction, not a sweep)
-    if (const uint64_t ahead = keep_pool.load(std::memory_order_acquire) ? keep_ahead_bytes() : 0) {
+    if (const uint64_t ahead = !sweep && keep_pool.load(std::memory_order_acquire) ? keep_ahead_bytes() : 0) {
         std::unordered_set<const Texture*> going;   // (these copy below, if at all)
         for (const Evict& e : evict) going.insert(e.tex);
         uint64_t copied = 0;
@@ -9228,7 +9241,8 @@ void texture_frame(uint64_t completed) {
     for (const Evict& e : evict) {   // (and each one's bookkeeping and its end, as before)
         Texture* tex = e.tex;
         if (flush_later.count(tex)) continue;
-        keep_store(*tex, keep_cmd);   // (before destroy_later: its end waits for the copy)
+        if (!sweep) keep_store(*tex, keep_cmd);   // (before destroy_later: its end waits for the copy; not a sweep's, under the
+                                                  // budget: an alias evicted there is no pressure, Auto leaves the cache alone, F2)
         if (e.shifted) n_dead++, b_dead += tex->bytes;
         {   // (longshot) why it goes, and whether its texels go with it (evict_reason.h). The flush above can fail: then they did
             const bool lost = evict_reason::texels_lost(tex->gpu_written, e.overwritten, e.flush && flushed_ok.count(tex));

@@ -6,7 +6,7 @@
 // RX_VK_BC_KEEP_PRESENT_MB caps the bytes one present copies (PresentBudget). The copies' memory is made all at once, by a
 // thread of its own, at the first eviction (vk_texture.cpp keep_memory), not by the replay thread copy by copy.
 // RX_VK_BC_KEEP_AHEAD_MB copies the long-unused ones a few MB a pass before they are evicted (keep_ahead_bytes).
-// tests/test_bc_keep.py
+// gpu/vk/tests/texture/bc_keep.cpp
 #pragma once
 #include "astc_reuse.h"
 
@@ -54,11 +54,11 @@ inline uint64_t cap_bytes(int32_t setting, bool integrated, uint64_t ram, uint64
 /// The blocks of `block` bytes the copies' memory asks for: the cap's, and one more to spare (copies of different sizes leave gaps)
 inline size_t pool_blocks(uint64_t cap, uint64_t block) { return (size_t)(cap / block) + 1; }
 
-/// The memory kept at most once `made` blocks of the copies' memory are there: the cap when all pool_blocks are; fewer
-/// (create_cached_pool halves the count where the PC has no room for them all), what they hold less the block to spare, none
-/// under two. Without it the copies fill the blocks made, then every eviction fails to find room (no copy is dropped below the cap)
+/// The memory kept at most once `made` blocks of the copies' memory are there: the cap, but never more than the blocks made
+/// hold less one block to spare, even when all pool_blocks are made (a cap just below a block boundary would leave the spare
+/// almost empty, and a large copy would drop others before it found room); fewer made (create_cached_pool halves the count
+/// where the PC has no room for them all), the less; none under two. Without it the copies fill the blocks made, then every eviction fails to find room (no copy is dropped below the cap)
 inline uint64_t pool_cap(uint64_t cap, size_t made, uint64_t block) {
-    if (made >= pool_blocks(cap, block)) return cap;
     return made < 2 ? 0 : std::min(cap, (uint64_t)(made - 1) * block);
 }
 
