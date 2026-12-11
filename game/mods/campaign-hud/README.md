@@ -23,6 +23,10 @@ each frame until the HUD takes it. A mod that uses it names `system/campaign-hud
 optional one (`"? system/campaign-hud >= 0.1.0"`) and asks for `state.read` (the client waits on
 `game.update`).
 
+**Its code** is in `.src/`, with its comments: edit it there, then run `python3 -I tools/vendor.py` at the campaign's
+root, which writes `src/` (what ships, what the game loads and the tests import) from it without the comments,
+then formatted (`mod format`). Never edit `src/` by hand. A `src/` file named on this page is the same file in `.src/`.
+
 ## Works alone / with
 
 The HUD reaches no other mod and reads no flag: alone it starts and draws nothing until a mod says a line.

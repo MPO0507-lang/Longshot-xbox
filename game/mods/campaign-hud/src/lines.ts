@@ -14,7 +14,9 @@ const lines = new Map<string, Line>();
 /** A line's text as it is drawn: one line (its line breaks spaces), cut at LONGEST; null for none. */
 export function lineText(text: unknown): string | null {
   if (text === null || text === undefined) return null;
-  const t = String(text).replace(/\s*[\r\n]+\s*/g, " ").trim();
+  const t = String(text)
+    .replace(/\s*[\r\n]+\s*/g, " ")
+    .trim();
   if (t === "") return null;
   return t.length > LONGEST ? `${t.slice(0, LONGEST - 1)}…` : t;
 }
@@ -25,7 +27,12 @@ export const linesNow = (): Line[] => [...lines.values()];
 /** `mod`'s line `id` set to `text` (null, or no text: taken away), and the lines of the mods no longer running
  *  (`running`) taken away. Answers "changed" when what is drawn changed, "same" when not, and "full" for a new line
  *  past MOST_LINES (not shown). */
-export function setLine(mod: string, id: string, text: unknown, running: (mod: string) => boolean = () => true): "changed" | "same" | "full" {
+export function setLine(
+  mod: string,
+  id: string,
+  text: unknown,
+  running: (mod: string) => boolean = () => true,
+): "changed" | "same" | "full" {
   let changed = false;
   for (const [key, line] of lines) {
     if (line.mod === "" || running(line.mod)) continue;
