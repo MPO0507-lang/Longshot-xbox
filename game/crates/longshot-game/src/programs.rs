@@ -379,6 +379,25 @@ mod tests {
     }
 
     #[test]
+    fn curve_exposure_modes_have_distinct_wire_kinds() {
+        let find: Arc<[f32]> = vec![2.5, 0.5].into();
+        let ops: Arc<[u32]> = vec![1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0].into();
+        for (base_exposure_only, expected) in [(false, GAME_HOOK_CURVE), (true, GAME_HOOK_CURVE_BASE_EXPOSURE)] {
+            let curve = ProgramHookKind::Curve {
+                find: Arc::clone(&find),
+                weights: [0.3, 0.6, 0.1],
+                ops: Arc::clone(&ops),
+                base_exposure_only,
+            };
+            let p = make(3, &[hook(1, curve)], 0);
+            assert_eq!(p.list.count, 1);
+            // SAFETY: make owns the single entry in its published list.
+            let entry = unsafe { &*p.list.hooks };
+            assert_eq!(entry.kind, expected);
+        }
+    }
+
+    #[test]
     fn the_list_ends_with_the_worlds_composite() {
         let p = make(2, &[hook(1, ProgramHookKind::Watch { program: 7 })], world_program().0);
         assert_eq!(p.list.count, 2);

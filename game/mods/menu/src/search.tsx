@@ -130,6 +130,9 @@ function FinderOf({ onShow }: { onShow: (shown: Shown) => void }) {
     tab: null as ModsHostTab | null, skip: [] as string[], pages: false,
     /** What to draw at the next frame, and what was last drawn. */
     out: null as Shown | null, drawn: NONE_SHOWN });
+  const makePage = (i: number, decls: SettingsHostDecl[]): Made => ({
+    of: decls, layout: layouts[i]!, part: searchPart(SEARCHED[i]!, decls, keptRow, POWER_KEYS),
+  });
   const changed = () => { state.current.unread = true; };
   useEvent(mods.stateChanged, changed);
   useEvent(mods.profileChanged, changed);
@@ -144,12 +147,13 @@ function FinderOf({ onShow }: { onShow: (shown: Shown) => void }) {
       return;
     }
     at.still++;
-    // New declarations or visible rows invalidate that page's results.
-    const stale = at.made.findIndex((m, i) => read[i] !== m.of || layouts[i] !== m.layout);
+    // Refresh one changed page per frame. Keep the other indexed pages and publish once they are all current.
+    const stale = at.made.findIndex((m, i) => read[i] !== undefined && (read[i] !== m.of || layouts[i] !== m.layout));
     if (stale >= 0) {
-      at.made.length = stale;
-      at.next = null;
+      at.made[stale] = makePage(stale, read[stale]!);
+      at.out = null;
       at.due = true;
+      return;
     }
     if (at.out) {
       onShow(at.drawn = at.out);
@@ -183,9 +187,15 @@ function FinderOf({ onShow }: { onShow: (shown: Shown) => void }) {
       return;
     } else if (at.next) {
       // (matched here: the texts folded and kept with them, not all at once as they are searched)
-      const found = searchItems(at.query, at.next.part.entries).length > 0;
-      at.made.push(at.next);
+      const i = at.made.length;
+      const decls = read[i];
+      const next = at.next;
       at.next = null;
+      if (!decls)
+        return;
+      const made = next.of === decls && next.layout === layouts[i] ? next : makePage(i, decls);
+      const found = searchItems(at.query, made.part.entries).length > 0;
+      at.made.push(made);
       at.due = found || at.made.length === SEARCHED.length;
       at.behind ||= !at.due;
     } else if (at.rest) {
@@ -222,7 +232,7 @@ function FinderOf({ onShow }: { onShow: (shown: Shown) => void }) {
       const i = at.made.length;
       const decls = read[i];
       if (decls)
-        at.next = { of: decls, layout: layouts[i]!, part: searchPart(SEARCHED[i]!, decls, keptRow, POWER_KEYS) };
+        at.next = makePage(i, decls);
       else if (i < SEARCHED.length && asked <= i)
         setAsked(i + 1);
     }

@@ -38,7 +38,7 @@ class ProgramHooks(unittest.TestCase):
 
     def test_abi_in_order(self):
         api = read(VK / "vk_api.h")
-        self.assertGreaterEqual(api_version(api), 73)
+        self.assertGreaterEqual(api_version(api), 105, "the renderer understands GAME_HOOK_CURVE_BASE_EXPOSURE")
         members = host_members(api)
         self.assertTrue(in_order(members, ["clipboard_put", "game_program_hooks", "game_programs_seen", "scene_rgba16f"]))
         # (later versions' members after them: the game's settings, #2434 f)
@@ -54,7 +54,8 @@ class ProgramHooks(unittest.TestCase):
                                     ("game_programs_seen", "game_programs_seen"), ("scene_rgba16f", "host_scene_rgba16f")]), [])
         game = read(ROOT / "game" / "game.h")
         for name in ("#define GAME_HOOK_WATCH 1\n", "#define GAME_HOOK_PIPELINE 2\n", "#define GAME_HOOK_CURVE 3\n",
-                     "#define GAME_HOOK_CONSTANT 4\n", "#define GAME_HOOK_HISTORY 5\n", "#define GAME_PASS_AFTER_DRAW 4\n",
+                     "#define GAME_HOOK_CONSTANT 4\n", "#define GAME_HOOK_HISTORY 5\n",
+                     "#define GAME_HOOK_CURVE_BASE_EXPOSURE 7\n", "#define GAME_PASS_AFTER_DRAW 4\n",
                      "const struct GameProgramHookList *game_program_hooks(void);"):
             self.assertIn(name, game)
         # (GamePass.program last: the passes' layout grows at its end)
