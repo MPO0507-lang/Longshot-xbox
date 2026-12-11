@@ -220,8 +220,10 @@
     return new ProxyC(isArray(o) ? [] : {}, {
       get(t, key) { return key === 'length' ? capped(o, name) : o[key]; },
       set(t, key, v) { return reflectSet(o, key, v); },
-      has(t, key) { return key in o; },
-      deleteProperty(t, key) { return reflectDelete(o, key); },
+      // (an array target's own `length` is non-configurable: the language refuses a Proxy that says it is absent or
+      // deleted, which the mod's own Proxy may say, and the array methods' C never asks for either: say present, kept)
+      has(t, key) { return key === 'length' || key in o; },
+      deleteProperty(t, key) { return key === 'length' ? false : reflectDelete(o, key); },
     });
   }
   // The receiver the C gets; `wrap` when the method does not ask the interrupt itself.
