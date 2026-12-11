@@ -1530,6 +1530,32 @@ mod tests {
     }
 
     #[test]
+    fn a_polled_method_over_a_proxy_is_cut_by_the_interrupt() {
+        // (the methods that get a Proxy unwrapped rest on the engine's walk asking the interrupt: a length that answers 1
+        // to the guard and 2^40 to the C is walked until the CPU budget cuts it, not for ever)
+        for m in [
+            "every", "some", "forEach", "map", "filter", "reduce", "reduceRight", "find", "findIndex", "findLast",
+            "findLastIndex", "includes", "indexOf", "lastIndexOf",
+        ] {
+            let (md, r) = with_entry("");
+            assert_eq!(r, Ok(()));
+            let f = clock_fn(&md, || host_sys::fake::spend_user(10_000_000));
+            let every = m == "every";
+            let from = if m == "lastIndexOf" { "2 ** 40" } else { "0" };
+            let src = format!(
+                "(function (f) {{ let n = 0; const p = new Proxy({{}}, {{ get(o, k) {{ if (k === 'length') return n++ ? 2 ** 40 : 1; f(); }}, has() {{ f(); return true; }} }});\
+                 Array.prototype.{m}.call(p, () => {every}, {from}); }})"
+            );
+            assert!(!call_with(&md, &src, f), "{m} was not cut");
+            let e = md.last_error.borrow().clone();
+            // (map makes its result of the length first: the engine refuses 2^40 before it walks anything)
+            let refused = m == "map" && e.contains("invalid array length");
+            assert!(refused || e.contains("past the 50 ms of CPU it may"), "{m}: {e}");
+            md.destroy();
+        }
+    }
+
+    #[test]
     fn a_long_string_as_an_array_is_refused() {
         // (a string's length is its array length: join's C walks it)
         entry_passes(
@@ -1552,6 +1578,8 @@ mod tests {
              });\n\
              Array.prototype.fill.call(p, 7, 0, 1);\n\
              if (a[0] !== 7) throw new Error('not written');\n\
+             const odd = new Proxy([1], { has(o, k) { return k !== 'length' && k in o; }, deleteProperty(o, k) { return true; } });\n\
+             Array.prototype.join.call(odd); Array.prototype.fill.call(odd, 0);\n\
              const s = Array.prototype.slice.call(new Proxy([1, 2, 3], {}), 1);\n\
              if (!Array.isArray(s) || s.join() !== '2,3') throw new Error('sliced: ' + s);\n\
              class Mine extends Array {}\n\
