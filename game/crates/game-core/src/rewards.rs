@@ -268,9 +268,81 @@ pub fn drop(table: &RewardTable, drop: u64, info: u64) {
 
 // ---- what a placement's actor makes (rewards.content) ----
 
+/// Actors made as a reward by place (a chest's item): only counted.
+static MADE: AtomicU32 = AtomicU32::new(0);
+
+/// How many actors were made as a reward by place since the start.
+pub fn made() -> u32 {
+    MADE.load(Ordering::Relaxed)
+}
+
 /// (the site's inline C, before an AI's actor holder makes an actor by its file name, while "rewards.drop" is
 /// published: `hos_rewards_content`; `node` the AI's node, `frame` the frame holding the name's pointer)
-pub fn content(_table: &RewardTable, _node: u64, _frame: u64) {}
+///
+/// A reward whose placement id is the AI's owner's (read whether or not the save keeps the placement by it: a game
+/// chest's record has the saved-by-id bit clear) makes the reward's item instead: the holder is asked with the
+/// item's name, a text of the host's kept for the run ([`guest_name`]). So a chest holds the reward, its model, its
+/// get animation and text, and what its item-get event gives. The game's own text is never written.
+pub fn content(table: &RewardTable, node: u64, frame: u64) {
+    if table.rewards.is_empty() || node == 0 {
+        return;
+    }
+    let owner = layout::NODE_LINK
+        .read_ptr(node)
+        .and_then(|n1| layout::NODE_LINK.read_ptr(n1))
+        .and_then(|n2| layout::NODE_OWNER.read(n2));
+    let Some(id) = owner.and_then(flags::actor_placement_key) else { return };
+    let Ok(i) = table.rewards.binary_search_by_key(&id, |r| r.id) else { return };
+    let name = table.rewards[i].item.bytes();
+    if name.is_empty() {
+        return;
+    }
+    let Some(cell) = frame.checked_add(layout::CONTENT_NAME) else { return };
+    // (the frame's cell must hold a pointer now: a frame that is not the holder's is left alone)
+    if mem::read::<u64>(cell, 0).is_none_or(|p| p == 0) {
+        return;
+    }
+    let Some(text) = guest_name(name) else { return };
+    if mem::write::<u64>(cell, 0, text) {
+        MADE.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+std::thread_local! {
+    /// The texts [`guest_name`] made on this thread, by name.
+    static NAMES: std::cell::RefCell<Vec<(Vec<u8>, u64)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Texts one thread keeps (one an item: a mod's rewards name a few hundred items at most).
+const NAMES_MAX: usize = 1024;
+
+/// A text of `name` in guest memory the game may keep a pointer to: allocated once an item and a thread, never freed
+/// or written again (the game may read it after the request that named it returns). `None` when the host's region is
+/// full.
+fn guest_name(name: &[u8]) -> Option<u64> {
+    NAMES.with(|names| {
+        let mut names = names.borrow_mut();
+        // (an entry is used again only while it still holds its name: a fake host's reset in a test drops its memory)
+        if let Some(&(_, at)) = names.iter().find(|(n, at)| n == name && text_is(*at, name)) {
+            return Some(at);
+        }
+        let at = host_sys::mem::sys_alloc(name.len() as u64 + 1, 16)?;
+        if !write_name(at, name) {
+            return None;
+        }
+        names.retain(|(n, _)| n != name);
+        if names.len() < NAMES_MAX {
+            names.push((name.to_vec(), at));
+        }
+        Some(at)
+    })
+}
+
+/// Whether the text at `at` is `name`, its NUL included.
+fn text_is(at: u64, name: &[u8]) -> bool {
+    let mut b = vec![0u8; name.len() + 1];
+    mem::read_bytes(at, 0, &mut b) && b[..name.len()] == *name && b[name.len()] == 0
+}
 
 /// Writes a name and its NUL at `at`, and marks the bytes written.
 fn write_name(at: u64, name: &[u8]) -> bool {
