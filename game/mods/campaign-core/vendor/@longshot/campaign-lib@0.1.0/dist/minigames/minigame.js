@@ -35,7 +35,9 @@ function readPrize(v, at) {
     };
 }
 function readMinigame(o, at) {
-    object(o, at, ["format", "id", "name", "kind", "host", "map", "fee", "time", "origin", "targets", "prizes", "requires", "throw", "music", "win", "lose"]);
+    object(o, at, ["format", "id", "name", "way", "kind", "host", "map", "fee", "time", "origin", "targets", "prizes", "requires", "throw", "music", "win", "lose"]);
+    if (o.way !== undefined && o.way !== "round")
+        at.field("way").fail('wants "round" here (a game minigame, "game", is the minigames mod\'s alone)');
     const kind = text(o.kind, at.field("kind"));
     if (kind !== "dive")
         at.field("kind").fail('wants "dive" (the one kind so far)');
@@ -70,7 +72,7 @@ function readMinigame(o, at) {
         ...(lose !== undefined ? { lose } : {}),
     };
 }
-export const MINIGAME = { structure: "minigame", current: 1, migrate: {}, read: readMinigame };
+export const MINIGAME = { structure: "minigame", current: 2, migrate: { 1: (o) => o }, read: readMinigame };
 export function readMinigameFile(file, value) {
     return readFile(MINIGAME, file, value);
 }

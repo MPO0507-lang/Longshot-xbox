@@ -6,9 +6,11 @@ import { readMinigameFile } from "./minigame.js";
 import { MODS } from "../data/mods.js";
 export const MINIGAMES = "minigames";
 export const MINIGAMES_MOD = MODS.minigames;
-const gameFiles = () => assetFiles(files.list, dataDir(MINIGAMES), "minigame");
+export const minigameFiles = (read = files.textSync) => assetFiles(files.list, dataDir(MINIGAMES), "minigame").map((file) => ({ file, value: parsed(file, read(file)) }));
+export const gameWay = (v) => typeof v === "object" && v !== null && !Array.isArray(v) && v.way === "game";
 export function readMinigames(items, read = files.textSync) {
-    return checked(gameFiles().map((file) => ({ file, game: readMinigameFile(file, parsed(file, read(file))) })), items);
+    const rounds = minigameFiles(read).filter((f) => !gameWay(f.value));
+    return checked(rounds.map(({ file, value }) => ({ file, game: readMinigameFile(file, value) })), items);
 }
 function checked(read, items) {
     const tiers = new Set(items.flatMap((it) => it.tiers.map((t) => t.id)));
