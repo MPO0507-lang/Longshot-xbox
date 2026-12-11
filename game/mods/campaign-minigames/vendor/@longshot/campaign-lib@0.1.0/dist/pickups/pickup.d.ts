@@ -93,6 +93,10 @@ export declare const takenLocation: (p: TakenPickup) => string;
 /** Whether a taken pickup gives through a copy of the piece of heart made for it (the get box's words are the
  *  campaign's), not the given item itself (its own words). */
 export declare const takenCopied: (p: TakenPickup) => boolean;
+/** The game's own flag that says one of its chests is open: the switch `IsTreasureBoxOpen.<its placement id, in
+ *  decimal>` (the game's rule, the same for every chest it placed: 0 until opened, then 1; every save has one for each
+ *  chest). A place that is not a chest (a piece of heart, a collectible) has none: `flags.has` says no. */
+export declare const gameOpenedFlag: (p: TakenPickup) => string;
 /** Whether the game's map Link is in (`state().map`: `ZoraDomain`, or the game's `ZoraDomain_Child`) and his age are
  *  those of a pickup's place in a game map. */
 export declare function atHere(at: GameAt, map: string | null | undefined, age: string | null | undefined): boolean;
