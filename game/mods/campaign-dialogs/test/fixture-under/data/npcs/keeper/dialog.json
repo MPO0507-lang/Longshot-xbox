@@ -1,0 +1,7 @@
+{
+  "format": "dialog/2",
+  "id": "keeper",
+  "npc": "keeper",
+  "while": ":stand-open",
+  "triggers": [{ "id": "stand", "inquiries": ["Nuts for the road?"] }]
+}

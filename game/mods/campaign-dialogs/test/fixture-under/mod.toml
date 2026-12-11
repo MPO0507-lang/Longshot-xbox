@@ -1,0 +1,18 @@
+# A campaign of the tests' (test/under.test.ts): a shop keeper the game placed, taken where he stands (made-up names),
+# given a dialog with a sale of ours in it, said only while a flag of the campaign's is set (its "while"): his game talk,
+# which opens his shop, is his own while the flag is clear, so no loss is said.
+id = "test/fixture-under"
+name = "Fixture: a shop keeper of the game's given a talk under a flag"
+version = "0.1.0"
+api = "0.1"
+runtime = "js"
+entry = "src/main.js"
+saves = "separate"
+multiplayer = "all"
+dependencies = ["system/campaign-dialogs >= 0.1.0"]
+
+[campaign]
+title = "Fixture: a shop keeper of the game's given a talk under a flag"
+
+[game]
+builds = ["*"]

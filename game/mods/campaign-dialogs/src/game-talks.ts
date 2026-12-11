@@ -1,7 +1,8 @@
 // The game's characters whose own talk is more than words (a shop keeper's opens his shop), from the data list beside
 // this file (game-talks.json): a dialog of ours replaces such a character's whole talk event, so what that talk
 // started is gone while the campaign is played. Not refused: the mapmaker may mean it (a keeper who says other words
-// for a while); said in the log, naming the character and what is lost.
+// for a while); said in the log, naming the character and what is lost, and how to keep it: the dialog said under a
+// flag (`while`), the game's talk answering while the flag is clear.
 
 import list from "./game-talks.json" with { type: "json" };
 
@@ -24,10 +25,11 @@ export function moreThanWords(actor: string): GameTalk | null {
   return r ? { is: r.is, loses: r.loses } : null;
 }
 
-/** The warning said at the start for a taken character `npc` (the game's `actor`) given a talk of ours, or null. */
+/** The warning said at the start for a taken character `npc` (the game's `actor`) given a talk of ours, or null. Not
+ *  said for a dialog under a flag (`while`): the game's talk is kept while the flag is clear. */
 export function lostWithTalk(npc: string, actor: string): string | null {
   const t = moreThanWords(actor);
   if (!t) return null;
   // (the game's log keeps a line's first 255 characters: short words, the names in full)
-  return `dialogs: ${npc} (${actor}) is ${t.is}: our dialog replaces its whole game talk, so ${t.loses} is lost while the campaign is played; give it no dialog to keep it`;
+  return `dialogs: ${npc} (${actor}) is ${t.is}: our dialog replaces its whole game talk, so ${t.loses} is lost while the campaign is played; to keep it, say the dialog under a flag ("while")`;
 }

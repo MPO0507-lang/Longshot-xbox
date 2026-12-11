@@ -4,7 +4,7 @@
 // quest's step in the game's quest log moved on by its talk.
 
 import { has } from "longshot";
-import { changeActor } from "longshot/content";
+import { changeActor, flag } from "longshot/content";
 import * as log from "longshot/log";
 
 import { MODS } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/mods.js";
@@ -19,6 +19,7 @@ import { readQuests } from "../vendor/@longshot/campaign-lib@0.1.0/dist/quests/c
 import { challengeName, challengeValue, logged } from "../vendor/@longshot/campaign-lib@0.1.0/dist/quests/challenge.js";
 import { readShops, saleOf } from "../vendor/@longshot/campaign-lib@0.1.0/dist/shops/catalog.js";
 import { readDialogs } from "../vendor/@longshot/campaign-lib@0.1.0/dist/dialogs/catalog.js";
+import { names, underReads } from "../vendor/@longshot/campaign-lib@0.1.0/dist/dialogs/dialog.js";
 import { type LogStep, declareDialogs } from "./declare.ts";
 import { lostWithTalk } from "./game-talks.ts";
 
@@ -66,23 +67,34 @@ const talks = declareDialogs(dialogs, fees, (step) => logSteps.get(step), sales,
 // (and its talk given it where the game placed it: the row in place of its own talk in its schedule file, every
 // state of the story's that has one; the actors sharing that file get it too, said here. A dialog that answers an item
 // shown (`when.shown`) gives it its show as well: its ShowItemReplaceEventParam in place of its own, every one of it,
-// everywhere; a dialog with no `when.shown` leaves the game's show as it is)
+// everywhere; a dialog with no `when.shown` leaves the game's show as it is. A dialog said under a flag (`while`): the
+// talk given it only while the flag is set, its own whole game talk (a keeper's shop) while it is clear: Longshot's
+// changeActor `when`, the campaign's flag stood for by a content flag of this mod's kept equal to it in play, main.tsx)
 let bound = 0;
-for (const d of dialogs) {
+for (const [i, d] of dialogs.entries()) {
   const actor = taken.get(d.npc);
   if (actor === undefined || talks[d.npc] === undefined) continue;
   if (!has("content.changeActor.talk")) {
     log.warn(`dialogs: this Longshot cannot give a character of the game's a talk (no content.changeActor.talk): ${d.npc}'s dialog (${actor}) is not said`);
     continue;
   }
+  if (d.while !== undefined && !has("content.changeActor.when")) {
+    log.warn(`dialogs: this Longshot cannot give a talk under a flag (no content.changeActor.when): ${d.npc}'s dialog (${actor}) is not said, its game talk kept`);
+    continue;
+  }
+  if (d.while?.startsWith(":")) flag({ id: names.under(i), kind: "bool" });
   const shows = d.triggers.some((t) => t.when.shown !== undefined);
-  changeActor({ actor, talk: talks[d.npc], ...(shows ? { gameParams: showParams(d.npc) } : {}) });
+  // (`when`: a field of the Longshot that has the feature; its types may be an older one's)
+  const def = { actor, talk: talks[d.npc], ...(d.while !== undefined ? { when: underReads(d, i) } : {}), ...(shows ? { gameParams: showParams(d.npc) } : {}) };
+  changeActor(def as Parameters<typeof changeActor>[0]);
+  if (d.while !== undefined) log.info(`dialogs: ${d.npc}'s dialog is said while ${d.while} is set; ${actor}'s own game talk while it is clear`);
   if (shows) log.info(`dialogs: ${d.npc} answers ${d.triggers.find((t) => t.when.shown !== undefined)!.when.shown} shown in place of ${actor}'s own show`);
   bound++;
   const others = sharingSchedule(actor).slice(1);
   if (others.length) log.info(`dialogs: ${d.npc}'s talk is ${others.join(", ")}'s too (${actor}'s schedule file is theirs)`);
   // (a character whose game talk is more than words, a shop keeper, or one sharing its schedule file: what that talk
-  // started is lost with it, said)
+  // started is lost with it, said; under a flag it is kept while the flag is clear, nothing lost for good)
+  if (d.while !== undefined) continue;
   for (const a of [actor, ...others]) {
     const lost = lostWithTalk(d.npc, a);
     if (lost) log.warn(lost);

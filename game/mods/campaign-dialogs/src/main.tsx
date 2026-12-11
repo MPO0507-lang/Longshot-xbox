@@ -5,7 +5,7 @@
 
 import { has } from "longshot";
 import { list as actorList } from "longshot/actors";
-import { state as gameState, playEvent } from "longshot/game";
+import { flags as gameFlags, state as gameState, playEvent, update } from "longshot/game";
 import * as log from "longshot/log";
 import { event, registry } from "longshot/mods";
 import player from "longshot/player";
@@ -17,7 +17,7 @@ import { MODS } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/mods.js";
 import { reach } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/reach.js";
 import { inGame } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/siblings.js";
 import { anchoredAtData, dataDir } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/read.js";
-import { getFlag, setFlag } from "../vendor/@longshot/campaign-lib@0.1.0/dist/flags/client.js";
+import { flagsReady, getFlag, setFlag } from "../vendor/@longshot/campaign-lib@0.1.0/dist/flags/client.js";
 import { useMapsLaid } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/laid.js";
 import { ITEMS, isTierOf, readItems } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/catalog.js";
 import { addRupees, giveItem, holdsOrBetter } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/purse.js";
@@ -33,7 +33,7 @@ import { stepsOf, talkForQuests } from "../vendor/@longshot/campaign-lib@0.1.0/d
 import { SHOPS, readShops } from "../vendor/@longshot/campaign-lib@0.1.0/dist/shops/catalog.js";
 import { readDialogsSpread } from "../vendor/@longshot/campaign-lib@0.1.0/dist/dialogs/catalog.js";
 import type { Prize } from "@longshot/campaign-lib/minigames/minigame";
-import { type Moment, type Trigger, pick, saidFlag } from "../vendor/@longshot/campaign-lib@0.1.0/dist/dialogs/dialog.js";
+import { type Moment, type Trigger, names, pick, saidFlag } from "../vendor/@longshot/campaign-lib@0.1.0/dist/dialogs/dialog.js";
 import { TalksPage } from "./debug.tsx";
 import { startDialogs } from "./talk.ts";
 
@@ -176,6 +176,31 @@ const shownTo = (npc: Npc): readonly string[] => [...new Set((dialogs.find((x) =
 
 // (talking to the NPCs of the campaign's own maps, in play: the game's own talk)
 const talks = startDialogs(dialogs, npcs, { here: () => presentNow(npcs), moment: momentOf, after: (npc, said) => after(npc, said, true) });
+
+// (a taken character's dialog said under a campaign flag (`while`): the game's talk flow reads the game's flags alone, so
+// this mod's own content flag stands for the campaign's (the content module's `names.under`), kept equal to it while in
+// play; a game flag is read by the flow itself)
+const unders = dialogs.flatMap((d, i) => (d.while?.startsWith(":") ? [{ campaign: d.while, own: `:${names.under(i)}` }] : []));
+if (unders.length) {
+  let look = 0;
+  let warned = false;
+  update.on((e) => {
+    look -= e.dt;
+    if (look > 0) return;
+    look = 0.25;
+    const st = gameState();
+    if (st.mode !== "play" || st.loading || !flagsReady()) return;
+    try {
+      for (const x of unders) {
+        const want = getFlag(x.campaign) !== 0 ? 1 : 0;
+        if (Number(gameFlags.get(x.own)) !== want) gameFlags.set(x.own, want);
+      }
+    } catch (err) {
+      if (!warned) log.warn(`dialogs: the flags the game's characters' dialogs are said under not kept: ${String(err)}`);
+      warned = true;
+    }
+  });
+}
 
 /** The prize a `when.won` trigger's talk gives: its minigame's prize of that number. */
 function prizeOf(t: Trigger): Prize | undefined {

@@ -121,7 +121,7 @@ function readTrigger(v, at) {
     };
 }
 function readDialog(o, at) {
-    object(o, at, ["format", "id", "npc", "triggers", "turn"]);
+    object(o, at, ["format", "id", "npc", "triggers", "turn", "while"]);
     const triggers = list(o.triggers, at.field("triggers"), { min: 1, max: 64 }).map((x, i) => readTrigger(x, at.field("triggers").index(i)));
     const seen = new Set();
     triggers.forEach((t, i) => {
@@ -134,6 +134,7 @@ function readDialog(o, at) {
         npc: text(o.npc, at.field("npc"), { pattern: ID, max: 20 }),
         triggers,
         ...(o.turn !== undefined ? { turn: o.turn === true || o.turn === false ? o.turn : at.field("turn").fail("is true or false") } : {}),
+        ...(o.while !== undefined ? { while: text(o.while, at.field("while"), { pattern: FLAG }) } : {}),
     };
 }
 function fromV1(o) {
@@ -197,9 +198,11 @@ export const names = {
     shownDone: (d) => `Shown${d}`,
     off: (d) => `Off${d}`,
     quiet: "Quiet",
+    under: (d) => `Under${d}`,
     label: (dialog, t, i) => `${dialog.id}_${t.id}_${i}`,
     answer: (n) => String(n).padStart(4, "0"),
 };
+export const underReads = (d, i) => (d.while.startsWith(":") ? `:${names.under(i)}` : d.while);
 export function spoken(t) {
     return [...t.inquiries, ...(t.ask?.declined ?? []), ...(t.ask?.short ?? [])];
 }

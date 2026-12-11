@@ -37,7 +37,7 @@ for a missing sibling is refused by name as the game starts, never read with the
 |---|---|---|---|
 | none (truly alone) | The mod starts and makes the talks of the game's characters taken (npc/3 `takes`: a patch of each one's schedule file, Longshot's `changeActor`'s `talk`; and its show in place of the game's when its dialog answers an item shown, `gameParams`); a new character's dialog asks for the NPCs mod | - | - |
 | **npcs** | The new characters' talks (a `look`: its copies made by the NPCs mod), and a taken character's `day` (`when.at`) | No talk for a new character, which is not read; a taken one talks all the same | A new character's dialog (`<file> at npc: asks for the dialog of the NPC "<id>" ...: the npcs mod (<id>) is not in this game`); a taken one's `when.at` |
-| **flags** | A trigger's `when.flags`, its count (`uses`: first words said once), what it sets and clears, a prize owed | Every campaign flag reads unset: first words are said again each time, nothing a talk sets is kept | - |
+| **flags** | A trigger's `when.flags`, its count (`uses`: first words said once), what it sets and clears, a prize owed, a taken character's dialog under a campaign flag (`while`) | Every campaign flag reads unset: first words are said again each time, nothing a talk sets is kept; a dialog under a campaign flag is never said (the game's talk answers) | - |
 | **quests** | A quest's step done in a talk (`when.step`), words while one waits (`when.waiting`) | No step is done in a talk; the quests are not read | A trigger with `when.step` or `when.waiting` |
 | **minigames** | A round started at the yes of a host's question; a win's prize told in its host's talk (`when.won`) | No round started, no prize told | A trigger with `when.won` (and, in the NPCs' data, an NPC whose `talk` names a minigame) |
 | **shops** | A keeper's sale in its talk | No sale | (in the NPCs' data) an NPC whose `talk` names a shop |
@@ -49,7 +49,8 @@ The pickups mod is no longer a dependency: the mod never called it.
 **Tests.** `Longshot.exe mod test game/mods/campaign-dialogs` runs them. Each sibling absent and truly alone:
 `test/siblings.test.ts` (`test/fixture-hello`, `test/fixture-none`). The game's characters taken, with and without the
 NPCs mod: `test/taken.test.ts` (`test/fixture-taken`); a shop keeper of the game's given a dialog, its lost shop
-warned of: `test/keeper.test.ts` (`test/fixture-keeper`). Beside the campaign (`test/campaign.ts`; skipped where the
+warned of: `test/keeper.test.ts` (`test/fixture-keeper`); a keeper's dialog and sale under a flag (`while`), his
+shop his own while it is clear: `test/under.test.ts` (`test/fixture-under`). Beside the campaign (`test/campaign.ts`; skipped where the
 mod is alone): `test/talks.test.ts`, its debug page's Talk, its talks made and a talk's rupees. With no campaign:
 `test/alone.test.ts`; `test/talk.test.ts`, the talks' runtime over a dialog of the test's own (the trigger picked, the
 one the game says held to its end, a talk left open); `test/checks.test.ts`, what the reader and the catalog refuse.

@@ -47,6 +47,7 @@ items. The names written `Like_This` are the game's own.
 | `npc` | NPC id | required | Who speaks: an NPC of `data/npcs`, one dialog an NPC (checked) |
 | `triggers` | list of 1 to 64 | required | Tried in order: the first that holds is said |
 | `turn` | `true` / `false` | `true` | A character of the game's taken ([npc](../../campaign-npcs/docs/npc.md): `takes`) only: its talk starts with it turning to Link, as the game's own talks do; `false` keeps it facing its work (a guard at his post). Refused on a new character (`look`): its copy's talk turns it already |
+| `while` | flag | (always) | A character of the game's taken (`takes`) only: this dialog (and a keeper's sale in it) is its talk **only while this flag is set**; while it is clear the character has its own whole game talk, its shop, its game or its task with it ([below](#a-taken-characters-talk-under-a-flag-while)). The campaign's flag (`":stand-open"`) or one of the game's by its name. Left out: this dialog always, in place of its own. Refused on a new character (`look`), whose talk is this dialog alone |
 
 ### A trigger
 
@@ -131,6 +132,44 @@ A text alone (a string: one language), or:
 | `animation` | the game's animation name | none | Played on the NPC as it says the line (the game's talk, its `ASName`): one of its look's talk animations, as the game's own talks name them (`Act_Surprise_Wait`, `TalkMonolog`). A state of the look that is not a talk animation (`Crouch`) shows nothing, and the runtime cannot play one in a talk (`actors.play` is refused outside play) |
 | `expression` | the game's face name | none | The NPC's face as the line shows (`actors.expression`) |
 
+### A taken character's talk under a flag (`while`)
+
+A character of the game's taken keeps its own talk while a flag is clear and says this dialog while it is set: a
+keeper who sells your goods once a quest is done and his game shop before it, a host who runs your game for a while.
+
+```json
+{
+  "format": "flame.dialog/2",
+  "id": "kokiri-keeper",
+  "npc": "kokiri-keeper",
+  "while": ":stand-open",
+  "triggers": [{ "id": "stand", "inquiries": ["The Deku Tree sent nuts. Want some?"] }]
+}
+```
+
+(`kokiri-keeper` is an example: an `npc.json` beside it that `takes` the game's keeper, `Npc_Kokiri_001_Shop_Child`,
+and a `"talk": { "shop": "..." }` for a sale of yours in it.) Flag clear: Link talks to the keeper and the game's shop
+opens as always. Flag set: the keeper says this dialog, and sells your shop after it. The flag is read each time a talk
+starts.
+
+- **How**: Longshot's `changeActor({ actor, talk, when })` (feature `content.changeActor.when`). The character's
+  schedule file is not changed: the check is in the game's talk flow, before its first event, on to this mod's talk
+  while the flag is set. What the game's talk did stays the game's while the flag is clear, word for word.
+- **The campaign's flag** (`:id`, the flags mod's) is stood for in the game by a flag of this mod's,
+  `system/campaign-dialogs:Under<d>` (`d`: the dialog's place among the campaign's, by file), kept equal to it
+  while in play: set or cleared within a quarter second. **One of the game's flags** (its name, `Event.SomeFlag`) is
+  read by the talk itself.
+- **No lost-shop warning**: a keeper's shop is his again while the flag is clear, so the start says nothing of it (it
+  says `dialogs: <npc>'s dialog is said while <flag> is set; <actor>'s own game talk while it is clear`).
+- **A day of the NPCs mod's** (`day`): while the flag is clear the character's own talk answers at the places of your
+  day too (Longshot copies it there, `content.schedule.copyTalk`).
+- **Other characters through the same talk**: a talk event the game shares between characters (a schedule file
+  several variant actors share, or one talk row two characters name) gets the check for each of them: they say this
+  dialog under the flag too. Longshot names them in its flow patch's description.
+- **On a Longshot without `content.changeActor.when`** the dialog is not given at all (the character keeps its own
+  talk always), said once by name: `dialogs: this Longshot cannot give a talk under a flag (...)`. To have it always,
+  remove `while`.
+
 ## What the systems do with it
 
 | Part | Status |
@@ -141,7 +180,7 @@ A text alone (a string: one language), or:
 | The debug page's Talk (its Talks tab): the same pick, at once, its words shown | Done |
 | A minigame won (`won`, `prize`): the prize owed, its talk played at once with the NPC as the starter (`game.playEvent`: its say flag set and the trigger held wherever Link is), the prize given in the game's item-get after the trigger's lines, no longer owed once said; not played, said at Link's next talk | Done: `declare.ts` (the prize's item-get), `talk.ts` (`hold`), `main.tsx` (the minigames submod's registry `tellers` and event `won`); tested in the fake game (`test/quests.test.ts`: the dive's first win, the pearl; the second, 20 rupees) |
 | An item shown (`shown`): the NPC's show, its own flow and row; its copies' ShowItemReplaceEventParam (the guard's, Npc_Hylia_Soldier_003) naming it; the trigger picked beside the talk's, its own done flag (`Shown<d>`) | Done: `declare.ts`, `talk.ts`, `game/mods/campaign-npcs/src/declare.ts`; tested in the fake game (`test/talks.test.ts`: the smith's show); in the game (2026-12-06): the pearl on ZR before the smith, his second forge's lines, the Flame Blade's item-get, the pearl and the Ember Blade gone (13 of 17). The debug page's Show beside Talk |
-| A character of the game's taken (npc/3 `takes`): its dialog's talk given it where the game placed it (Longshot's `changeActor({ actor, talk })`: the row in place of its own talk in its schedule file, in every state of the story that has one; no pack, no copy), with or without the NPCs mod; its talk starting with its turn to Link (`turn`); the actors sharing its schedule file named in the log (they get the talk too); the trigger picked while Link stands by the game's own actor (by its file, the nearest to Link); a shop keeper's lost shop warned of by name (`game-talks.json`, below in Not yet); an item shown to it (`when.shown`): its show given with its talk (`gameParams`, its ShowItemReplaceEventParam in place of its own; only for a dialog that answers one) | Done: `content.ts`, `declare.ts` (`TURN`), `game-talks.ts`; tested in the fake game (`test/taken.test.ts`, `test/fixture-taken`: a smith who turns, a guard who does not, with and without the NPCs mod; Link by the smith's actor picks his first words; the smith answers a letter shown, his show given him and the guard's left the game's; `test/keeper.test.ts`, `test/fixture-keeper`: a keeper's lost shop said). On a Longshot without `content.changeActor.talk` the talk is not given, said once by name. In the game (2026-12-10, Longshot's mapmaking-toolbox base): a Kakariko villager (`Npc_Hylia_051_Child`) taken, her dialog's first words then her everyday ones (`uses: 1`) in the game's box; talked to from her side, she looks at Link (head and shoulders: her body keeps its yaw) |
+| A character of the game's taken (npc/3 `takes`): its dialog's talk given it where the game placed it (Longshot's `changeActor({ actor, talk })`: the row in place of its own talk in its schedule file, in every state of the story that has one; no pack, no copy), with or without the NPCs mod; its talk starting with its turn to Link (`turn`); the actors sharing its schedule file named in the log (they get the talk too); the trigger picked while Link stands by the game's own actor (by its file, the nearest to Link); a shop keeper's lost shop warned of by name (`game-talks.json`, below in Not yet); an item shown to it (`when.shown`): its show given with its talk (`gameParams`, its ShowItemReplaceEventParam in place of its own; only for a dialog that answers one) | Done: `content.ts`, `declare.ts` (`TURN`), `game-talks.ts`; tested in the fake game (`test/taken.test.ts`, `test/fixture-taken`: a smith who turns, a guard who does not, with and without the NPCs mod; Link by the smith's actor picks his first words; the smith answers a letter shown, his show given him and the guard's left the game's; `test/keeper.test.ts`, `test/fixture-keeper`: a keeper's lost shop said; `test/under.test.ts`, `test/fixture-under`: a keeper's dialog and sale under a campaign flag (`while`), given under the mod's flag that stands for it, kept equal to it in play, no loss said). On a Longshot without `content.changeActor.talk` the talk is not given, said once by name. In the game (2026-12-10, Longshot's mapmaking-toolbox base): a Kakariko villager (`Npc_Hylia_051_Child`) taken, her dialog's first words then her everyday ones (`uses: 1`) in the game's box; talked to from her side, she looks at Link (head and shoulders: her body keeps its yaw) |
 
 How it reaches the game: each NPC is the game's plain character `Npc_Hylia_001_Adult` with its look's body taken in
 (model, animations, skeleton, physics, voice: the NPCs submod's game/mods/campaign-npcs/src/declare.ts), and its talk is the dialog's
@@ -184,20 +223,22 @@ then the done flag, or to the `declined` / `short` lines and the dialog's off fl
 - What a taken character's own talk did beside its words (a shop's sale, a task, a game it runs): a dialog of ours
   replaces the whole talk event, so those are not started (Longshot's content.md, "The talk of a game character").
   **A shop keeper of the game's given a dialog (or a keeper's sale in its talk) loses his game shop while the campaign
-  is played.** It is not refused (you may mean it), but the start says it in the log, as a warning naming the
-  character and what is lost: `dialogs: <npc> (<actor>) is a shop keeper: our dialog replaces its whole game talk, so its
-  shop (its game talk opens it) is lost while the campaign is played; give it no dialog to keep it`. To keep his shop, give him no dialog. The mod cannot read from the game which
+  is played**, unless the dialog is said under a flag (`while`, [above](#a-taken-characters-talk-under-a-flag-while)):
+  then his shop is his while the flag is clear. It is not refused (you may mean it), but the start says it in the log,
+  as a warning naming the character and what is lost: `dialogs: <npc> (<actor>) is a shop keeper: our dialog replaces
+  its whole game talk, so its shop (its game talk opens it) is lost while the campaign is played; to keep it, say the
+  dialog under a flag ("while")`. A dialog with `while` is not warned of. The mod cannot read from the game which
   talks are more than words: it knows them from a data list, `game/mods/campaign-dialogs/src/game-talks.json` (the game's shop
   keepers by their names: `*_Shop`, `*_Shop_*`, `*BottleShop*`); a character it does not list (a minigame host, a
-  task giver) loses the same with no warning, so add the ones you find there. A talk of ours only under a flag, the
-  game's otherwise, needs a Longshot addition (a talk in a `ConditionalSchedule` entry of the mod's own).
+  task giver) loses the same with no warning, so add the ones you find there.
+- Both talks in one (a keeper's game shop offered beside a sale of ours): under a flag (`while`) it is one or the other.
 
 ## In a campaign of your own
 
 - **What it works with**, each optional: the NPCs mod (the new characters who speak and where they stand: without
   it only the game's characters taken, `takes`, talk), the quests mod (a trigger's `step` and `waiting`, the quest log), the items mod (`has`, `lacks`, `wearing`,
   `shown` and gifts of the campaign's own items; the game's own need none), the shops mod (a keeper's sale), the
-  minigames mod (a host's round, `won`), the flags mod (`flags`, `unset`, `uses`, `does`), the maps mod (talks in the
+  minigames mod (a host's round, `won`), the flags mod (`flags`, `unset`, `uses`, `does`, a `while` of the campaign's), the maps mod (talks in the
   campaign's maps). A dialog that names what a missing one gives is refused by name; the mod's README has the table
   ("Works alone / with").
 - **Every mistake the data can say is refused when it is read**, naming the file and the field: an NPC, a step, an
@@ -211,6 +252,7 @@ then the done flag, or to the `declined` / `short` lines and the dialog's off fl
 
 ## Versions
 
+- **2** (2026-12-10): `while`, a taken character's dialog under a flag (optional: a file without it reads the same).
 - **2** (2026-12-10): `turn` (optional: a file without it reads the same).
 - **2** (2026-12-01): `when.at`, `when.has`, `when.lacks`, `uses` and `does`. A version 1 file reads as version 2: its
   `once: true` is `uses: 1`.

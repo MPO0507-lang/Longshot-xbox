@@ -36,6 +36,10 @@
       "default": true,
       "description": "For a character of the game's taken (its npc.json's \"takes\"): its talk starts with it turning to Link, as the game's own talks do. false: it keeps facing its work. Refused on a new character (its \"look\"), whose talk turns it already."
     },
+    "while": {
+      "$ref": "#/$defs/flag",
+      "description": "For a character of the game's taken (its npc.json's \"takes\"): its talk is this dialog (and a keeper's sale in it) only while this flag is set, its own whole game talk (its shop, its game, its task) while it is clear: the campaign's flag (\":id\") or one of the game's by its name. Left out: this dialog always, in place of its own. Refused on a new character (its \"look\"), whose talk is this dialog alone. Needs a Longshot with content.changeActor.when (without it the dialog is not said, the game's talk kept)."
+    },
     "triggers": {
       "type": "array",
       "minItems": 1,
