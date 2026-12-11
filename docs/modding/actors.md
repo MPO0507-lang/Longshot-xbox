@@ -493,8 +493,12 @@ if (link && bones?.some((b) => b.name === "Head")) {
   the ground, a hand on a ledge) while the pose moves what is above it: after the pose, the engine turns the bone's
   parent and grandparent (the shin and the thigh, for a foot) so it reaches there, every frame and in the engine (no
   `pose` read). The parent bends on the side the pose bends it; a chain straight as posed bends the way the game bends
-  it, and one straight there too bends toward the model's front (a knee forward). Its `rotation` (for `add`) turns it
-  from the game's in its own axes; left out, or for `set`, it keeps the game's turn. A crouch lowers the hips and
+  it, and one straight there too bends toward the model's +z (Link's front: a knee forward). A model whose front is
+  another axis bends such a leg sideways or back: pose the parent a little bent (a knee a few degrees forward) to choose
+  the side. Its `rotation` (for `add`) turns it from the game's in its own axes; left out, or for `set`, it keeps the
+  game's turn. Its own `translation` is not where it goes: it changes the segment from its parent to it (the shin's
+  length and direction, for a foot) that the solve bends, and the bone still ends where the game put it; leave it out.
+  It applies as posed only when the chain cannot be solved. A crouch lowers the hips and
   plants both feet:
   `setPose(link.actor, [{ bone: "hips", translation: { y: -0.3 } }, { bone: "footL", plant: true }, { bone: "footR", plant: true }])`.
   The limits: the bone needs a parent and a grandparent, and their lengths reach only so far: a pose that moves the

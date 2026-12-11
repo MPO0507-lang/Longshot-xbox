@@ -363,6 +363,13 @@ mod tests {
     }
 
     #[test]
+    fn a_poses_plant_reaches_the_engine_and_is_false_left_out() {
+        assert!(check_bone(&BonePose { plant: Some(true), ..named("footL") }).unwrap().plant);
+        assert!(!check_bone(&BonePose { plant: Some(false), ..named("footL") }).unwrap().plant);
+        assert!(!check_bone(&named("footL")).unwrap().plant, "left out: not planted");
+    }
+
+    #[test]
     fn a_poses_numbers_are_checked() {
         let angle =
             |v| BonePose { rotation: Some(ActorAngles { pitch: Some(v), ..ActorAngles::default() }), ..named("A") };
