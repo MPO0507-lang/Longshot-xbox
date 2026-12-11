@@ -127,8 +127,11 @@ impl Claims {
                 }
                 return Ok(());
             }
-            Some(h) if !h.shared && h.holders.len() == 1 && h.holders[0].0 == id => {
+            // (again by its only holder: counted. A shared one taken alone (`take`) is held alone from now on,
+            // with the takes it had: its other releases still count)
+            Some(h) if h.holders.len() == 1 && h.holders[0].0 == id => {
                 h.holders[0].1 += 1;
+                h.shared &= shared;
                 return Ok(());
             }
             Some(h) => h.other(id).map(str::to_owned),
