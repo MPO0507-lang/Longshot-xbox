@@ -16,7 +16,7 @@ names that hold `magicbean/flame-of-hope` are this copy's ids.
 |---|---|
 | content (`src/content.ts`) | each pickup a copy of the game's piece of heart, `Obj_<word>_<Id>` (`<word>` the word of this mod's id), with its item's model, pouch entry and get animations, and the campaign's texts |
 | runtime (`src/runtime.ts`) | a taken copy swapped for the item it gives (`items.grant`, keyed: once a playthrough) and its flag set; a pickup that `appears` kept there by its lies flag; a pickup with `at` spawned at its place of a game map while Link is there at that age, not taken (its flag not set, its copy not in his pouch), and there by its `appears` flag (`actors.spawn`, `actors.read`), taken away otherwise |
-| takes (`src/takes.ts`) | a chest or an item of the game's taken: its gift set as the game's reward for its place (`rules.rewards`), a copy given swapped for its item, its flag set as the place is checked (`items.checked`) |
+| takes (`src/takes.ts`) | a chest or an item of the game's taken: its gift set as the game's reward for its place (`rules.rewards`), a copy given swapped for its item, its flag set as the place is checked (`items.checked`), and for a chest as the game's own open switch goes from 0 to 1 in a map (docs/pickup.md, "When a taken chest's flag is set") |
 | entry (`src/main.ts`) | the pickups that give a tier drawn by a mesh told to the items submod (its export `lieAs`), which draws the tier's mesh over each copy lying in a map. This mod is the one that tells it (each call replaces what was told before): a campaign needs no glue of its own for it |
 
 The maps lay the copies of the campaign maps' pickups by name (`game/campaign-lib/src/pickups/pickup.ts`:

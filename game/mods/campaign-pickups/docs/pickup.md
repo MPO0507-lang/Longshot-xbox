@@ -70,7 +70,7 @@ names the chest, and the chest stays the game's).
 | `takes` | required | `map`: the game map it is in (`KokiriForest`, a capital first); `placement`: its placement's id, 16 hex digits (`0x` before them or not) |
 | `gives` | none: the game's own | What it gives in place of the game's item: an item of the game's (`Item_Bomb`) or a tier of the campaign's (`rare-metal`, which needs the items mod, as above) |
 | `name`, `getMessage`, `description` | none: the given item's own | The get box's title, words and caption, the campaign's: with `gives` only, and `name` with `getMessage` |
-| `flag` | none | A campaign flag set once the game says the place is checked (the chest opened, the item taken): a quest's step may need it |
+| `flag` | none | A campaign flag set once the place is checked (the chest opened, the item taken): a quest's step may need it. A chest's is set as the game's own switch for it goes from 0 to 1 ([below](#when-a-taken-chests-flag-is-set)) |
 | `at`, `appears` | refused | It is where the game placed it, there as the game has it (see Not yet) |
 
 What each does:
@@ -95,10 +95,30 @@ What each does:
   sets back by itself (a pot, grass, a rupee that comes back) is never matched: its `gives` changes nothing.
 - One file a placement: a second file taking the same `placement` is refused by name.
 - **Not yet seen in the game.** The fake game's tests pass, but in a run of Longshot v4.1.0-163 (2026-12-10) two
-  Kokiri Forest chests taken this way still gave the game's own item, and opening them fired no `items.checked`, so
-  `flag` was not set either. Longshot lists both (a reward changing a chest's item, a chest opened firing one check) as
-  not yet confirmed in a run (its `docs/dev/reference/items.md`). Until a Longshot release confirms them, check your
+  Kokiri Forest chests taken this way still gave the game's own item. Longshot lists a reward changing a chest's item
+  as not yet confirmed in a run (its `docs/dev/reference/items.md`). Until a Longshot release confirms it, check your
   chest in the game before you rely on it.
+
+### When a taken chest's flag is set
+
+The game keeps whether one of its chests is open in a switch of its own, `IsTreasureBoxOpen.<the chest's placement id,
+in decimal>` (`0x00a1b2c3d4e5f607` is `IsTreasureBoxOpen.45514025410622983`): 0 until it is opened, then 1, in every
+save for every chest. A Longshot up to v4.1.0-163 fires no `items.checked` for a chest (it reads only the save's
+`Bool64bitKey` places, which a chest's opening does not change), so the submod reads that switch itself, for each
+taken chest with a `flag`, four times a second:
+
+- the switch going from 0 to 1 while Link is in a map (the chest's own opening event included) sets the flag, once;
+- on the title screen and while a map loads, and when a save is loaded, nothing is compared: the next look in a map
+  reads the switches anew. A save loaded with the chest already open sets nothing: the flag is the campaign's
+  playthrough's, set when its chest was opened in it;
+- a place that is no chest (a piece of heart, a collectible) has no such switch: its flag is set by `items.checked`
+  alone, as before.
+
+A Longshot that also fires `items.checked` for a chest (its fix reads the same switch: the check names the chest's
+`<map>/<placement>`) sets the same flag at the same opening: it is set once, whichever comes first, and the log may
+say `opened` twice. The rule is the game's, the same for every chest it placed, so nothing is written per chest: the
+`placement` in `takes` is all it needs. Seen in the game: one of Mido's house's chests' switch went from 0 to 1 as it
+was opened (2026-12-10), and another team checked the rule on 105 chests.
 
 ### Change a game chest's contents, step by step
 
@@ -123,7 +143,7 @@ parameter, per map), the maps submod's `mapedit` sets `Dynamic/Drop__DropActor` 
 | Read and checked at the start (ids and flags each once; a lies flag no other's; what it gives a tier there is or a game item; a map's `pickup` one of them) | Done: `game/campaign-lib/src/pickups/pickup.ts` (`checkPickups`), `game/mods/campaign-maps/src/content.ts`; tested (`game/mods/campaign-pickups/test/review.test.ts`). A mistake is said as the game starts, in its log (`mod check` does not read a campaign's data) |
 | Made an item of the game's (`content.item`): a copy of the piece of heart (`Obj_Heart_Piece`: it lies on the ground, the game's Take and item-get event) with the given item's pouch entry, model and get animations (`add` of its `PouchContentRef`, `ModelInfoRef`, `ASInfoRef`, `ASRef`, `AnimationRef`: the piece of heart's own animations hold another model away from Link's hands), and the texts under the copy's name (the get box reads them by it). A pickup that gives a tier is made of the game's item that tier is, takes over or is built on | Done: `game/mods/campaign-pickups/src/declare.ts` (the content module, `src/content.ts`); in the game (2026-12-03), the bracelet rises over Link with the game's flash and the box says its words |
 | In a game map (`at`): the game's maps cannot be given a flag's Presence (`content.place` has none), so the runtime sets it there itself: spawned (`actors.spawn`) while Link is in that map at that age, it is not taken (its flag not set, and its copy not in Link's pouch: the game's get event leaves the copy there until it is over, and none is set in its place meanwhile) and its `appears` flag (if any) is set; taken away (`remove`) when one of them no longer holds; the game removes it with its map, and it is spawned again at the next visit while it should lie there. Only the campaign's playthrough has it: the submod runs only while the campaign is played | Done: `game/mods/campaign-pickups/src/runtime.ts` (`keepPlaced`); tested in the fake game (`game/mods/campaign-pickups/test/pickups.test.ts`); **not yet played** |
-| One of the game's taken (`takes`): its `gives` the game's reward for its place (`rules.rewards`, needs `state.write`), through a copy when it has our words; its `flag` set on the place's check (`items.checked`); nothing for a file with `takes` alone | Done: `game/mods/campaign-pickups/src/takes.ts`, the copy in `src/declare.ts`; tested in the fake game (`game/mods/campaign-pickups/test/takes.test.ts`: the outputs and the reward table hold only what the files state) |
+| One of the game's taken (`takes`): its `gives` the game's reward for its place (`rules.rewards`, needs `state.write`), through a copy when it has our words; its `flag` set on the place's check (`items.checked`), and for a chest as its own switch goes from 0 to 1 in a map (`watchOpened`, `lookOpened`; not for a save loaded with it open); nothing for a file with `takes` alone | Done: `game/mods/campaign-pickups/src/takes.ts`, the copy in `src/declare.ts`; tested in the fake game (`game/mods/campaign-pickups/test/takes.test.ts`: the outputs and the reward table hold only what the files state; the switch 0 to 1 sets the flag, set at the start or while a map loads it does not) |
 | Taken: the get event leaves the copy in the pouch; in play, out of the event, the copy is taken back (`items.remove`), the game's item given (`items.grant`, keyed `pickup:<id>`: once) and the flag set | Done: `game/mods/campaign-pickups/src/runtime.ts`; tested in the fake game (the campaign's `test/quests.test.ts`); in the game, the bracelet held, `BraceletTaken` set, the quest moved on |
 
 ## Modelled from the game

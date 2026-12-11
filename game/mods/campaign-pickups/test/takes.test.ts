@@ -2,15 +2,16 @@
 // that part of it, a field absent leaves it the game's. The reader (each refusal by name; a version-1 file reads the
 // same), and the mod over a campaign of the tests' (test/fixture-takes): its outputs and the game's reward table hold
 // only what the files state (one copy, two rewards, nothing of the chest only named), a flag is set as its chest is
-// opened, a copy given is swapped for its item.
+// opened (the game's check, or the chest's own open switch going from 0 to 1 in a map: not one a save has set), a copy
+// given is swapped for its item.
 
 import type { FakeGame, Tests } from "longshot/testing";
 
 import type { Json } from "@longshot/campaign-lib/data/read";
 import { readItemFile } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/item.js";
-import { checkPickups, pickupItem, readPickupFile, readTakenPickupFile, takenCopied, takenLocation } from "../vendor/@longshot/campaign-lib@0.1.0/dist/pickups/pickup.js";
+import { checkPickups, gameOpenedFlag, pickupItem, readPickupFile, readTakenPickupFile, takenCopied, takenLocation } from "../vendor/@longshot/campaign-lib@0.1.0/dist/pickups/pickup.js";
 
-import { giftOf } from "../src/takes.ts";
+import { giftOf, lookOpened, watchOpened } from "../src/takes.ts";
 
 import { absent, beside } from "./absent.ts";
 
@@ -36,10 +37,14 @@ const BOMB = "00a1b2c3d4e5f607";
 const BOTTLE = "0123456789abcdef";
 const NAMED = "fedcba9876543210";
 const COPY = pickupItem({ id: "well-chest" });
+/** The bomb's chest's own open switch, as the game names it: its placement's id in decimal. */
+const SWITCH = "IsTreasureBoxOpen.45514025410622983";
 
 /** The mod over test/fixture-takes (the flags mod beside it, or none), started in a map of the game's. */
-async function chests(game: FakeGame, flags: boolean): Promise<void> {
+async function chests(game: FakeGame, flags: boolean, opened = 0): Promise<void> {
   absent(game, "items", ...(flags ? [] : ["flags"]));
+  // (the save's own switch of the bomb's chest: shut, or open as a save loaded can have it)
+  game.setFlag(SWITCH, opened);
   if (flags) beside(game, "flags");
   game.addMod("test/fixture-takes");
   game.enterMap("FakeForest", { age: "child" });
@@ -141,5 +146,51 @@ export default {
     assert.ok(texts(game).includes("pickups: forest-chest opened: ForestChestOpened set"), texts(game).filter((l) => /pickups/.test(l)).join(" | "));
     assert.deepEqual(texts(game).filter((l) => /named-chest/.test(l)), [], "the chest only named: nothing");
     assert.deepEqual(game.faults, []);
+  },
+
+  "a game chest's own open switch: its placement's id in decimal": (_game: FakeGame, assert) => {
+    const t = readTakenPickupFile(FILE, taken({ flag: "ChestOpened" }));
+    assert.equal(gameOpenedFlag(t), SWITCH, "IsTreasureBoxOpen.<id>, unsigned");
+    const high = readTakenPickupFile(FILE, taken({ takes: { ...TAKES, placement: NAMED } }));
+    assert.equal(gameOpenedFlag(high), "IsTreasureBoxOpen.18364758544493064720", "an id past 2^63 is not negative");
+    assert.equal(watchOpened([readTakenPickupFile(FILE, taken())]), null, "no flag of the campaign's: nothing watched");
+  },
+
+  "with the flags mod: the chest's own switch from 0 to 1 in a map sets its flag, with no check from the game": async (game: FakeGame, assert) => {
+    await chests(game, true);
+    assert.equal(game.content?.error ?? null, null, String(game.content?.error));
+    await game.frames(30);
+    assert.deepEqual(texts(game).filter((l) => /forest-chest opened/.test(l)), [], "shut: nothing");
+    game.setFlag(SWITCH, 1);
+    assert.ok(await until(game, () => texts(game).includes("pickups: forest-chest opened: ForestChestOpened set")), texts(game).filter((l) => /pickups/.test(l)).join(" | "));
+    await game.frames(30);
+    assert.equal(texts(game).filter((l) => /forest-chest opened/.test(l)).length, 1, "once");
+    assert.deepEqual(game.faults, []);
+  },
+
+  "with the flags mod: a chest a save has open sets no flag": async (game: FakeGame, assert) => {
+    await chests(game, true, 1);
+    assert.equal(game.content?.error ?? null, null, String(game.content?.error));
+    await game.frames(60);
+    assert.deepEqual(texts(game).filter((l) => /forest-chest opened/.test(l)), [], "open from the start: the save's, not an opening");
+    assert.deepEqual(game.faults, []);
+  },
+
+  "a chest's switch is compared in a map only: the title and a map's load take it anew, the chest's own event not": async (game: FakeGame, assert) => {
+    await chests(game, false);
+    const w = watchOpened([readTakenPickupFile(FILE, taken({ flag: "ChestOpened" })), readTakenPickupFile(FILE, taken({ id: "heart", flag: "HeartTaken", takes: { ...TAKES, placement: NAMED } }))])!;
+    assert.deepEqual(w.names, [SWITCH, "IsTreasureBoxOpen.18364758544493064720"]);
+    assert.deepEqual(lookOpened(w, { mode: "play", loading: false }), [], "the first look: read, nothing counted");
+    assert.deepEqual(w.was, [0, null], "the second place has no switch (no chest): never counted");
+    game.setFlag(SWITCH, 1);
+    assert.deepEqual(lookOpened(w, { mode: "loading", loading: true }), [], "a map loads: nothing compared");
+    assert.equal(w.was, null);
+    assert.deepEqual(lookOpened(w, { mode: "play", loading: false }), [], "set while it loaded: the save's");
+    game.setFlag(SWITCH, 0);
+    assert.deepEqual(lookOpened(w, { mode: "title" }), [], "the title");
+    assert.deepEqual(lookOpened(w, { mode: "play", loading: false }), []);
+    game.setFlag(SWITCH, 1);
+    assert.deepEqual(lookOpened(w, { mode: "movie", loading: false }), ["chest"], "set in the chest's own event: opened");
+    assert.deepEqual(lookOpened(w, { mode: "play", loading: false }), [], "once");
   },
 } satisfies Tests;
