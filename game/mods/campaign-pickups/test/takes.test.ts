@@ -176,7 +176,7 @@ export default {
     assert.deepEqual(game.faults, []);
   },
 
-  "a chest's switch is compared in a map only: the title and a map's load take it anew, the chest's own event not": async (game: FakeGame, assert) => {
+  "a chest's switch is compared in play and in events only: the title, a pause and a map's load take it anew": async (game: FakeGame, assert) => {
     await chests(game, false);
     const w = watchOpened([readTakenPickupFile(FILE, taken({ flag: "ChestOpened" })), readTakenPickupFile(FILE, taken({ id: "heart", flag: "HeartTaken", takes: { ...TAKES, placement: NAMED } }))])!;
     assert.deepEqual(w.names, [SWITCH, "IsTreasureBoxOpen.18364758544493064720"]);
@@ -188,6 +188,13 @@ export default {
     assert.deepEqual(lookOpened(w, { mode: "play", loading: false }), [], "set while it loaded: the save's");
     game.setFlag(SWITCH, 0);
     assert.deepEqual(lookOpened(w, { mode: "title" }), [], "the title");
+    assert.deepEqual(lookOpened(w, { mode: "play", loading: false }), []);
+    // (a save loaded from the pause menu: the game writes its switches while Link's update is stopped)
+    game.setFlag(SWITCH, 1);
+    assert.deepEqual(lookOpened(w, { mode: "paused", loading: false }), [], "paused: nothing compared");
+    assert.deepEqual(w.was, null);
+    assert.deepEqual(lookOpened(w, { mode: "play", loading: false }), [], "set while paused: the save's");
+    game.setFlag(SWITCH, 0);
     assert.deepEqual(lookOpened(w, { mode: "play", loading: false }), []);
     game.setFlag(SWITCH, 1);
     assert.deepEqual(lookOpened(w, { mode: "movie", loading: false }), ["chest"], "set in the chest's own event: opened");

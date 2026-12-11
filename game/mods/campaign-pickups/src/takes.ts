@@ -106,13 +106,14 @@ function read(name: string): number | null {
   }
 }
 
-/** One look at the chests' open switches, with the game's state `s`: one gone from 0 to 1 since the last look, in a map,
- *  is that chest opened, and its campaign flag is set (`onChecked`, as `items.checked` sets it). On the title or while
- *  a map loads nothing is compared and the next look in a map reads them anew, so a save loaded with a chest open (or
- *  a map's load that writes the save's switches) counts nothing. The chest's own event (a movie) is compared: the
- *  switch goes to 1 in it. Answers the ids opened. */
+/** One look at the chests' open switches, with the game's state `s`: one gone from 0 to 1 since the last look, while
+ *  Link plays or is in an event, is that chest opened, and its campaign flag is set (`onChecked`, as `items.checked`
+ *  sets it). The chest's own event (a movie) is compared: the switch goes to 1 in it. In any other mode (the title, a
+ *  pause, a map's load) nothing is compared and the next look in play reads them anew: a save's load writes its
+ *  switches then (from the title, or from the pause menu while Link's update is stopped), so a save loaded with a chest
+ *  open counts nothing. Answers the ids opened. */
 export function lookOpened(w: OpenedWatch, s: { readonly mode: string; readonly loading?: boolean | null }): string[] {
-  if (s.mode === "title" || s.mode === "loading" || s.loading) {
+  if ((s.mode !== "play" && s.mode !== "movie") || s.loading) {
     w.was = null;
     return [];
   }

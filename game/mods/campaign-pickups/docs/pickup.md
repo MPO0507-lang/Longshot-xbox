@@ -107,10 +107,12 @@ save for every chest. A Longshot up to v4.1.0-163 fires no `items.checked` for a
 `Bool64bitKey` places, which a chest's opening does not change), so the submod reads that switch itself, for each
 taken chest with a `flag`, four times a second:
 
-- the switch going from 0 to 1 while Link is in a map (the chest's own opening event included) sets the flag, once;
-- on the title screen and while a map loads, and when a save is loaded, nothing is compared: the next look in a map
-  reads the switches anew. A save loaded with the chest already open sets nothing: the flag is the campaign's
-  playthrough's, set when its chest was opened in it;
+- the switch going from 0 to 1 while Link plays or is in an event (`state().mode` `play` or `movie`: the chest's own
+  opening event included) sets the flag, once;
+- in any other mode (the title screen, a pause, a map's load), and when a save is loaded, nothing is compared: the
+  next look in play reads the switches anew. A save's load writes its switches in those modes (from the title, or
+  from the pause menu while Link's update is stopped), so a save loaded with the chest already open sets nothing: the
+  flag is the campaign's playthrough's, set when its chest was opened in it;
 - a place that is no chest (a piece of heart, a collectible) has no such switch: its flag is set by `items.checked`
   alone, as before.
 
