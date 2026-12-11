@@ -105,6 +105,34 @@ fn direction(m: &Mat, d: [f32; 3]) -> [f32; 3] {
     unit(v)
 }
 
+/// The matrix a normal is turned by: the inverse transpose of `m`'s turn and scale, as its cofactors times the sign of
+/// its determinant (its length does not matter: the normal is made a [`unit`]), so a bone scaled more along one axis than another leaves
+/// the normals square to the surface, and a mirror mirrors them.
+fn normal_matrix(m: &Mat) -> Mat {
+    let c = |r0: usize, r1: usize, c0: usize, c1: usize| m[r0][c0] * m[r1][c1] - m[r0][c1] * m[r1][c0];
+    let cof = [
+        [c(1, 2, 1, 2), -c(1, 2, 0, 2), c(1, 2, 0, 1)],
+        [-c(0, 2, 1, 2), c(0, 2, 0, 2), -c(0, 2, 0, 1)],
+        [c(0, 1, 1, 2), -c(0, 1, 0, 2), c(0, 1, 0, 1)],
+    ];
+    let s = if det(m) < 0.0 { -1.0 } else { 1.0 };
+    cof.map(|row| [row[0] * s, row[1] * s, row[2] * s, 0.0])
+}
+
+/// The determinant of `m`'s turn and scale: negative for a mirror (a negative scale), which winds triangles the other way.
+fn det(m: &Mat) -> f32 {
+    m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+        + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0])
+}
+
+/// Whether a texture name the model file gives is one to look up as `Tex/<name>.bntx.zs`: 1 to 127 letters, digits, `_`,
+/// `-` and `.`, not starting with a dot (no folder, from a damaged file).
+fn texture_name_ok(n: &str) -> bool {
+    (1..=127).contains(&n.len())
+        && !n.starts_with('.')
+        && n.bytes().all(|c| c.is_ascii_alphanumeric() || b"_-.".contains(&c))
+}
+
 fn unit(v: [f32; 3]) -> [f32; 3] {
     let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
     if l > 1e-8 && l.is_finite() { v.map(|c| c / l) } else { [0.0, 1.0, 0.0] }
@@ -491,6 +519,7 @@ pub fn read(b: &[u8], textures: &mut Textures<'_>, limits: &Limits) -> Result<Re
         let fixed = if s.skin == 0 { world.get(s.bone as usize).copied() } else { None };
         let first = m.indices.len() as u32;
         let mut remap: HashMap<u32, u32> = HashMap::new();
+        let mut mirrored: std::collections::HashSet<u32> = std::collections::HashSet::new();
         for t in 0..u64::from(l.count) {
             let at = (ia + isz * t) as usize;
             let raw = match isz {
@@ -521,9 +550,21 @@ pub fn read(b: &[u8], textures: &mut Textures<'_>, limits: &Limits) -> Result<Re
                 return err("a vertex that is not a number");
             }
             let id = m.vertices.len() as u32;
-            m.vertices.push(gltf::Vertex { position, normal: direction(&mtx, [n[0], n[1], n[2]]), uv: [u[0], u[1]] });
+            let normal = direction(&normal_matrix(&mtx), [n[0], n[1], n[2]]);
+            m.vertices.push(gltf::Vertex { position, normal, uv: [u[0], u[1]] });
+            if det(&mtx) < 0.0 {
+                mirrored.insert(id);
+            }
             remap.insert(v, id);
             m.indices.push(id);
+        }
+        // (a triangle placed by a mirroring bone is wound the other way: turned back, so its front stays its front)
+        if !mirrored.is_empty() {
+            for t in m.indices[first as usize..].as_chunks_mut::<3>().0 {
+                if mirrored.contains(&t[0]) {
+                    t.swap(1, 2);
+                }
+            }
         }
         // its base colour texture, read once for every part that has it
         let name = base.get(s.material as usize).cloned().flatten();
@@ -533,7 +574,11 @@ pub fn read(b: &[u8], textures: &mut Textures<'_>, limits: &Limits) -> Result<Re
                 if let Some(t) = tex_of.get(name) {
                     *t
                 } else {
-                    let got = if m.textures.len() >= limits.textures {
+                    let got = if !texture_name_ok(name) {
+                        let shown: String = name.chars().take(60).collect();
+                        out.notes.push(format!("the texture name {shown:?} the file gives is no texture's: left out"));
+                        Err(())
+                    } else if m.textures.len() >= limits.textures {
                         out.notes.push(format!("{name}: past {} textures, left out", limits.textures));
                         Err(())
                     } else {
@@ -600,6 +645,33 @@ pub fn read(b: &[u8], textures: &mut Textures<'_>, limits: &Limits) -> Result<Re
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn normals_turn_by_the_inverse_transpose_and_a_mirror_is_known() {
+        // (a bone twice as wide: a face at 45 degrees leans its normal toward y, as the face itself is flatter)
+        let wide: Mat = [[2.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
+        let n = direction(&normal_matrix(&wide), [1.0, 1.0, 0.0]);
+        let want = unit([0.5, 1.0, 0.0]);
+        assert!(n.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-6), "{n:?}");
+        assert!(det(&wide) > 0.0);
+        // (a mirror: the normal mirrors with the surface, and the triangles are to be turned back)
+        let mirror: Mat = [[-1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
+        assert!(det(&mirror) < 0.0);
+        assert_eq!(direction(&normal_matrix(&mirror), [1.0, 0.0, 0.0]), [-1.0, 0.0, 0.0]);
+        // (a turn alone: the normal turns with it)
+        let turn: Mat = [[0.0, -1.0, 0.0, 5.0], [1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
+        assert_eq!(direction(&normal_matrix(&turn), [1.0, 0.0, 0.0]), direction(&turn, [1.0, 0.0, 0.0]));
+    }
+
+    #[test]
+    fn a_texture_name_from_the_file_is_a_plain_name() {
+        assert!(texture_name_ok("Octorok_Body_Alb"));
+        assert!(texture_name_ok("Rock.01-a"));
+        for bad in ["", "../Model/x", "a/b", "a\\b", ".hidden", "a:b", "\u{e9}"] {
+            assert!(!texture_name_ok(bad), "{bad:?}");
+        }
+        assert!(!texture_name_ok(&"a".repeat(128)));
+    }
 
     #[test]
     fn halves() {
