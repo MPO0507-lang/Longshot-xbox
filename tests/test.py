@@ -332,20 +332,20 @@ def build_errors(log):
 
 
 def tsv_output(field):
-    """A mutants.tsv output field as the regex it carries: cuts.py _cmake_output writes the hex of its UTF-8; "-" (or
-    "", a row from before the column) for none"""
-    return bytes.fromhex(field).decode("utf-8") if field not in ("", "-") else "-"
+    """A mutants.tsv output field as the regex it carries: cuts.py _cmake_output writes the hex of its UTF-8; None for
+    none ("-", or "" in a row from before the column), never a pattern: a regex "-" is written as 2d"""
+    return bytes.fromhex(field).decode("utf-8") if field not in ("", "-") else None
 
 
 def run_verdict(returncode, out, want):
-    """None when a mutant's run caught it, else why not. A mutant without output (want "" or "-") is caught by any
+    """None when a mutant's run caught it, else why not. A mutant without output (want None) is caught by any
     nonzero status, a crash included, as before. A mutant opts in to a strict catch by naming its output (cuts.toml
     `output`, a regex): then only a normal exit with a nonzero status and that output in its stdout and stderr catch it,
     and a crash never does, as it proves no check failed: on POSIX a negative status (killed by a signal), on Windows an
     NTSTATUS exception code (0xC0000000 and up but 0xFFFFFFFF, an exit(-1); and 0x80000003, a breakpoint)"""
     if returncode == 0:
         return "PASSES"
-    if want in ("", "-"):
+    if want is None:
         return None
     if returncode < 0:
         return "crashed (signal %d)" % -returncode

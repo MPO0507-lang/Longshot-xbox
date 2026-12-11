@@ -32,15 +32,15 @@ class RunVerdict(unittest.TestCase):
             self.assertTrue(runner.run_verdict(3, "", WANT).startswith("failed without its output"))
 
     def test_a_mutant_without_output_is_caught_by_any_nonzero_status_as_before(self):
-        self.assertIsNone(runner.run_verdict(-11, "", "-"))
-        self.assertIsNone(runner.run_verdict(1, "", "-"))
-        self.assertIsNone(runner.run_verdict(1, "", ""))   # (a row from before the output column)
+        self.assertIsNone(runner.run_verdict(-11, "", None))
+        self.assertIsNone(runner.run_verdict(1, "", None))
+        self.assertIsNone(runner.run_verdict(1, "", runner.tsv_output("")))   # (a row from before the output column)
         with mock.patch.object(runner.os, "name", "nt"):
             for status in (0xC0000005, 0xC0000409, 0x80000003, 0xFFFFFFFF, 3):
-                self.assertIsNone(runner.run_verdict(status, "", "-"), hex(status))
+                self.assertIsNone(runner.run_verdict(status, "", None), hex(status))
 
     def test_a_pass_is_never_a_catch(self):
-        self.assertEqual(runner.run_verdict(0, "", "-"), "PASSES")
+        self.assertEqual(runner.run_verdict(0, "", None), "PASSES")
         self.assertEqual(runner.run_verdict(0, "GPU_CLOCK_MUTANT_CAUGHT: 17 compute units: not", WANT), "PASSES")
 
 
@@ -50,6 +50,17 @@ decoded = runner.tsv_output
 class OutputField(unittest.TestCase):
     def test_none(self):
         self.assertEqual(cuts._cmake_output("c", {"name": "m"}), "-")
+        self.assertIsNone(decoded("-"))
+        self.assertIsNone(decoded(""))
+
+    def test_a_literal_hyphen_is_a_pattern_not_none(self):   # (review F11)
+        field = cuts._cmake_output("c", {"name": "m", "output": "-"})
+        self.assertEqual(field, "2d")
+        want = decoded(field)
+        self.assertEqual(want, "-")
+        self.assertIsNone(runner.run_verdict(1, "a-b", want))
+        self.assertTrue(runner.run_verdict(1, "no hyphen here", want).startswith("failed without its output"))
+        self.assertTrue(runner.run_verdict(-11, "a-b", want).startswith("crashed"))
 
     def test_any_character_round_trips_and_matches_only_its_text(self):
         for rx in (r"\[", r"x\]", r"a;b", r"\$<X>", r'"q" \\ [ab]', "\u00e9t\u00e9: \\[1\\]"):
@@ -62,8 +73,8 @@ class OutputField(unittest.TestCase):
         self.assertTrue(runner.run_verdict(1, "ERROR ] here", bracket).startswith("failed without its output"))
 
     def test_adjacent_bracket_outputs_stay_apart_in_a_cmake_list(self):
-        outs = [r"\[", r"x;y", r"\]", "-"]
-        fields = [cuts._cmake_output("c", {"name": "m", "output": o}) if o != "-" else "-" for o in outs]
+        outs = [r"\[", r"x;y", r"\]", None]
+        fields = [cuts._cmake_output("c", {"name": "m", "output": o}) if o is not None else "-" for o in outs]
         cmake = shutil.which("cmake")
         if not cmake:
             self.assertEqual([decoded(f) for f in ";".join(fields).split(";")], outs)
