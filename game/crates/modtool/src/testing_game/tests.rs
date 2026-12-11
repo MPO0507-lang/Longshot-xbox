@@ -164,6 +164,61 @@ changed.on("try", () => log.info(`reset: ${player.resetAirPeak()}`));
     assert_eq!(cutscene.status, Status::Passed, "{r:#?}");
 }
 
+/// `camera.setViewTurn` in the fake game: the view drawn (`game.camera.view`) and the mod's `camera.state()` both turned,
+/// and neither says overridden (the view site's own word for an override, not "the hook gave a view"); 0 and 0 gives
+/// the game's view back.
+#[test]
+fn a_view_turn_turns_both_views_read_and_neither_is_overridden() {
+    let s = Scratch::new("view-turn");
+    s.write(
+        "mod.toml",
+        crate::testing::toml_of(
+            r#"{ "id": "local/turn", "name": "Turn", "version": "0.1.0", "api": "0.1", "runtime": "js",
+  "entry": "src/main.js", "permissions": ["state.read", "camera.write"],
+  "settings": [{ "id": "up", "type": "slider", "label": "Up", "min": 0, "max": 20, "step": 1, "default": 0 }] }"#,
+        ),
+    );
+    s.write(
+        "src/main.js",
+        r#"import camera from "longshot/camera";
+import { update } from "longshot/game";
+import settings, { changed } from "longshot/settings";
+import log from "longshot/log";
+changed.on("up", () => camera.setViewTurn(settings.get("up"), 0));
+update.on(() => {
+  const c = camera.state();
+  if (c) log.info(JSON.stringify({ y: c.target.y, overridden: c.overridden }));
+});
+"#,
+    );
+    s.write(
+        "test/t.test.js",
+        r#"export default {
+  "turned 10 degrees up, not overridden": async (game, assert) => {
+    game.enterMap("test-field");
+    game.camera.set({ position: { x: 0, y: 2, z: 5 }, target: { x: 0, y: 2, z: 0 }, fov: 50 });
+    await game.frames(2);
+    assert.equal(game.camera.view.target.y, 2, "no turn: the game's view");
+    game.setSetting("up", 10);
+    await game.frames(3);
+    const v = game.camera.view;
+    const want = 2 + 5 * Math.sin(10 * Math.PI / 180);
+    assert.ok(Math.abs(v.target.y - want) < 1e-6, "drawn turned: " + JSON.stringify(v.target));
+    assert.equal(v.overridden, false, "the drawn view is the game's, turned");
+    const state = JSON.parse(game.logs.at(-1).text);
+    assert.ok(Math.abs(state.y - want) < 1e-6, "state() reads the view drawn: " + JSON.stringify(state));
+    assert.equal(state.overridden, false);
+    game.setSetting("up", 0);
+    await game.frames(2);
+    assert.equal(game.camera.view.target.y, 2, "0 and 0: the game's view again");
+  },
+};"#,
+    );
+    let r = run_dir(&s, None);
+    let t = status_of(&r, "turned 10 degrees up, not overridden");
+    assert_eq!(t.status, Status::Passed, "{t:?}");
+}
+
 /// `player.target()` through the script API: the fake game's lock-on (`setTarget`) read as the list's snapshot of that
 /// actor, null when locked on to nothing, outside play and for an actor gone.
 #[test]

@@ -740,11 +740,21 @@ fn key_axis(up: &str, down: &str) -> i32 {
     key(up) - key(down)
 }
 
-/// The gameplay camera's right on the ground, unit; `(1, 0)` with no gameplay view.
+/// The gameplay camera's right on the ground, unit; `(1, 0)` with no gameplay view. While the view's matrix is a mod's
+/// turn of the game's view ([`VIEW_TURNED`]), the game's own right, from its eye and target: a turn of the picture alone
+/// does not steer the flight (an override's view does, as it did).
 fn camera_right() -> (f32, f32) {
     gameplay_view()
         .filter(|&v| is_gameplay_view(v))
-        .and_then(|v| Some((layout::VIEW_RIGHT_X.read(v)?, layout::VIEW_RIGHT_Z.read(v)?)))
+        .and_then(|v| {
+            if VIEW_TURNED.load(Ordering::Relaxed) {
+                let (eye, target) = (read_vec3_f64(v, layout::VIEW_EYE)?, read_vec3_f64(v, layout::VIEW_TARGET)?);
+                let r = game_view_right(eye, target);
+                #[allow(clippy::cast_possible_truncation, reason = "a unit axis: an f32 holds it")]
+                return Some((r[0] as f32, r[2] as f32));
+            }
+            Some((layout::VIEW_RIGHT_X.read(v)?, layout::VIEW_RIGHT_Z.read(v)?))
+        })
         .and_then(|(x, z)| {
             let length = x.hypot(z);
             (length > 0.01).then(|| (x / length, z / length))
@@ -1061,24 +1071,39 @@ impl FreeCamera {
     }
 }
 
-/// A script mod's camera override, at the free camera's place (`game_mod_view`): the game's eye and target recorded,
-/// and the override's view written in place of the game's matrix. `true` when it wrote one.
-fn mod_view(view: u64) -> bool {
+/// The right axis of the view the game builds from `eye` toward `target` (unrolled, as [`mod_view`] lays a view out).
+#[must_use]
+pub fn game_view_right(eye: [f64; 3], target: [f64; 3]) -> [f64; 3] {
+    let (x, y, z) = (eye[0] - target[0], eye[1] - target[1], eye[2] - target[2]);
+    view_axes(x.atan2(z), y.atan2(x.hypot(z)))[0]
+}
+
+/// The gameplay view's matrix is a mod's turn of the game's view (`camera.setViewTurn`), written by the view site last:
+/// the flight steers by the game's own right then ([`camera_right`]).
+static VIEW_TURNED: AtomicBool = AtomicBool::new(false);
+
+/// A script mod's camera override or turn of the view, at the free camera's place (`game_mod_view`): the game's eye and
+/// target recorded, and the view to draw written in place of the game's matrix. `turn`: a turn of the game's view may
+/// be drawn (not while the free camera flies: it keeps its own view). `Some(overridden)` when it wrote one: `true` an
+/// override's view, `false` the game's turned.
+fn mod_view(view: u64, turn: bool) -> Option<bool> {
     if !crate::camera::active() {
-        return false;
+        return None;
     }
     let (Some(eye), Some(target)) = (read_vec3_f64(view, layout::VIEW_EYE), read_vec3_f64(view, layout::VIEW_TARGET))
     else {
-        return false;
+        return None;
     };
     if !eye.iter().chain(&target).all(|v| v.is_finite()) {
-        return false;
+        return None;
     }
-    let Some((oe, ot)) = crate::camera::view_hook(eye, target) else { return false };
+    let d = crate::camera::view_hook(eye, target, turn)?;
+    let (oe, ot) = (d.eye, d.target);
     let (x, y, z) = (oe[0] - ot[0], oe[1] - ot[1], oe[2] - ot[2]);
-    let axes = crate::camera::rolled(view_axes(x.atan2(z), y.atan2(x.hypot(z))), crate::camera::roll());
+    // (the roll comes with the view it belongs to: an override's, read with it)
+    let axes = crate::camera::rolled(view_axes(x.atan2(z), y.atan2(x.hypot(z))), d.roll);
     write_matrix(view + layout::VIEW_MATRIX, &view_matrix(oe, axes));
-    true
+    Some(d.overridden)
 }
 
 /// The view matrix the frame is drawn with, once every writer has had its turn (the game's, the free camera's or a
@@ -1096,19 +1121,20 @@ fn record_matrix(view: u64) {
 }
 
 /// camera.view (`hos_game_free_view`): each view the game builds, after its own camera update. Only camera zero's
-/// gameplay view (the same matrix routine serves other cameras): a mod's view wins over the free camera (which starts
-/// again after it), then the free camera's, then the matrix is recorded for the mods.
+/// gameplay view (the same matrix routine serves other cameras): a mod's override wins over the free camera (which
+/// starts again after it), then the free camera's view, then a mod's turn of the game's view (`camera.setViewTurn`: the
+/// free camera keeps flying through it, unturned), then the matrix is recorded for the mods.
 pub fn free_view(view: u64) {
     if !is_gameplay_view(view) || gameplay_view() != Some(view) {
         return;
     }
     let mut fc = lock(&FREE);
     let out = view + layout::VIEW_MATRIX;
-    if mod_view(view) {
-        fc.step(0, out);
-    } else {
-        fc.step(if free_camera() { view } else { 0 }, out);
-    }
+    let free = free_camera();
+    let drawn = mod_view(view, !free);
+    VIEW_TURNED.store(drawn == Some(false), Ordering::Relaxed);
+    // (an override: the free camera lets go; a turn is drawn only while it is off)
+    fc.step(if free && drawn.is_none() { view } else { 0 }, out);
     drop(fc);
     record_matrix(view);
 }
@@ -1395,6 +1421,59 @@ mod tests {
         assert!(f64::from(float_within(pi)) <= pi);
         assert!(f64::from(float_within(-pi)) >= -pi);
         assert_eq!(float_within(0.5), 0.5);
+    }
+
+    /// A mod's turn of the view at the view site (`camera.setViewTurn`): the matrix is turned while the free camera is
+    /// off, and the flight steers by the game's own right then; with the free camera on, it keeps flying, from the
+    /// game's view and unturned. (The only test that sets the core's turn: the view site reads the one the API sets.)
+    #[test]
+    fn a_view_turn_turns_the_matrix_but_not_the_flight_or_the_free_camera() {
+        const R: u64 = 0x9100_0000;
+        let (holder, manager, cameras, camera, view) = (R, R + 0x100, R + 0x200, R + 0x300, R + 0x400);
+        fake::reset();
+        fake::map(layout::CAMERA_HOLDER, 8);
+        fake::map(R, 0x1000);
+        let ptr = |at: u64, v: u64| fake::write(at, &v.to_le_bytes());
+        ptr(layout::CAMERA_HOLDER, holder);
+        ptr(holder, manager);
+        fake::write(manager + layout::CAMERA_COUNT.offset(), &1u32.to_le_bytes());
+        ptr(manager + layout::CAMERA_LIST.offset(), cameras);
+        ptr(cameras, camera);
+        ptr(camera + layout::CAMERA_VIEW.offset(), view);
+        ptr(view, layout::VIEW_VTABLE);
+        let (eye, target) = ([1.0f64, 2.0, 3.0], [1.0f64, 2.0, 13.0]); // (looking along +z: its right is -x)
+        for (i, v) in eye.iter().chain(&target).enumerate() {
+            fake::write(view + layout::VIEW_EYE + 8 * i as u64, &v.to_le_bytes());
+        }
+        let game = view_matrix(eye, view_axes(core::f64::consts::PI, 0.0));
+        write_matrix(view + layout::VIEW_MATRIX, &game);
+        let matrix = || -> [f32; 12] {
+            core::array::from_fn(|i| mem::read::<f32>(view, layout::VIEW_MATRIX + 4 * i as u64).unwrap())
+        };
+        assert_eq!(gameplay_view(), Some(view));
+        let (x, z) = camera_right();
+        assert!((x + 1.0).abs() < 1e-6 && z.abs() < 1e-6, "the game's right: {x} {z}");
+
+        set_free_camera(false);
+        crate::camera::set_view_turn(0.0, 30.0);
+        free_view(view);
+        let turned = matrix();
+        assert!((turned[0] - game[0]).abs() > 0.1, "the matrix turned: {turned:?}");
+        let (x, z) = camera_right();
+        assert!((x + 1.0).abs() < 1e-6 && z.abs() < 1e-6, "the flight steers by the game's right: {x} {z}");
+
+        set_free_camera(true);
+        free_view(view);
+        free_view(view);
+        assert_eq!(lock(&FREE).active_view, view, "the free camera flies on through the turn");
+        let m = matrix();
+        assert!((0..12).all(|i| (m[i] - game[i]).abs() < 1e-5), "from the game's view, unturned: {m:?}");
+
+        set_free_camera(false);
+        crate::camera::set_view_turn(0.0, 0.0);
+        free_view(view);
+        assert!(!VIEW_TURNED.load(Ordering::Relaxed));
+        assert_eq!(lock(&FREE).active_view, 0);
     }
 
     #[test]

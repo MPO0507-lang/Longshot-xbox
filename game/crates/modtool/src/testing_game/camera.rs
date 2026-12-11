@@ -1,7 +1,8 @@
 //! The fake game's camera: the view the game builds each frame (a test's `game.camera.set`), handed to the hooks the
 //! game's view and lens sites call (`game_core::camera`'s `view_hook`, `fov_hook`, `matrix_hook`), its angle scaled by the
 //! mods' field-of-view factors as the game's lens does (`game_core::camera::lens`), and the view the game draws then: a
-//! mod's override while one is on.
+//! mod's override while one is on, else the game's view turned by the mods' turns (`camera.setViewTurn`), else the
+//! game's.
 
 use serde_json::{Value as J, json};
 
@@ -10,8 +11,9 @@ use serde_json::{Value as J, json};
 pub struct Camera {
     /// The game's own view: eye, target, vertical field of view in degrees (`None`: none, a title screen or a load).
     pub game: Option<([f64; 3], [f64; 3], f64)>,
-    /// The view drawn at the last frame: eye, target, degrees, overridden.
-    pub drawn: Option<([f64; 3], [f64; 3], f64, bool)>,
+    /// The view drawn at the last frame (its `overridden` the hook's own: a mod's override, not a turn of the game's view)
+    /// and its field of view in degrees.
+    pub drawn: Option<(game_core::camera::Drawn, f64)>,
 }
 
 impl Default for Camera {
@@ -78,10 +80,13 @@ impl Camera {
             self.drawn = None;
             return;
         };
-        let (e, t, overridden) = match game_core::camera::view_hook(eye, target) {
-            Some((e, t)) => (e, t, true),
-            None => (eye, target, false),
-        };
+        // (the hook's own word for an override: a turn alone draws the game's view turned, not overridden)
+        let drawn = game_core::camera::view_hook(eye, target, true).unwrap_or(game_core::camera::Drawn {
+            eye,
+            target,
+            roll: 0.0,
+            overridden: false,
+        });
         // (the game's lens: the mods' field-of-view factor on its angle, then an override's in its place)
         let game = fov.to_radians() as f32;
         let scaled = game_core::camera::lens::angle_at(game, game_core::camera::lens::scale());
@@ -90,24 +95,24 @@ impl Camera {
             Some(a) => degrees(a),
             None => scaled.map_or(fov, degrees),
         };
-        game_core::camera::matrix_hook(&matrix(e, t));
+        game_core::camera::matrix_hook(&matrix(drawn.eye, drawn.target));
         // (the game's lens is an f32 in radians: its degrees are given as that f32's shortest decimal, 20 and not
         //  19.999999 for a mod's 20)
         let angle = (angle as f32).to_string().parse().unwrap_or(angle);
-        self.drawn = Some((e, t, angle, overridden));
+        self.drawn = Some((drawn, angle));
     }
 
     /// `game.camera.view`: the view drawn, or null.
     pub fn view(&self) -> J {
         match self.drawn {
-            Some((e, t, fov, overridden)) => {
+            Some((d, fov)) => {
                 // (a rig's roll and lens, as the game's view and jitter sites put them on the picture)
                 let lens = game_core::camera::lens_now().map_or(
                     J::Null,
                     |[z, x, y]| json!({ "zoom": z, "x": f64::from(x) / 2.0, "y": f64::from(y) / 2.0 }),
                 );
-                let roll = if overridden { game_core::camera::roll() } else { 0.0 };
-                json!({ "position": point(e), "target": point(t), "fov": fov, "overridden": overridden, "roll": roll,
+                json!({ "position": point(d.eye), "target": point(d.target), "fov": fov, "overridden": d.overridden,
+                        "roll": d.roll,
                         "lens": lens })
             }
             None => J::Null,

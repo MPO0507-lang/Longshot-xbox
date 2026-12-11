@@ -47,11 +47,11 @@ the angle in its place. The built-in Field of view setting (`game/mods/fov`) is 
 
 ```js
 import camera from "longshot/camera";
-import { update } from "longshot/game";
+import { frame } from "longshot/game";
 
 let t = 0;
-const sway = update.on(() => {
-  t += 1 / 60;
+const sway = frame.on((f) => {
+  t += f.dt; // (seconds: the same sway at any frame rate)
   camera.setViewTurn(0.4 * Math.sin(t * 1.3), 0.6 * Math.sin(t)); // a gentle sway; the aim stays where it is
 });
 
@@ -66,9 +66,13 @@ view it builds, and nothing else: the game's camera and its aim are not written,
 aims while the picture looks another way. A sway or a shake is a turn changed each frame; with a turn of the aim of
 its own it splits a recoil between the shot and the screen (the aim takes the whole kick and the view is turned back
 by the part the player should not see). Each call replaces the mod's
-turn and every mod's turn adds; 0 and 0, or the mod stopping, takes it away. An override wins over it. It is applied
-where the game builds its view (`camera.view`, as an override's view is), with no script running there; `state()`
-reads the view drawn.
+turn and every mod's turn adds; 0 and 0, the mod stopping, or its `camera.write` taken back in the Mods tab takes it
+away. The -45 to 45 is each mod's own: several mods' turns add up past it. The view's pitch after the turn is held within
+89 degrees of level, so a camera already looking 80 degrees up moves only 9 more for a turn of 20 up. An override wins
+over it (and while an override is held with no view, its followed actor gone, the game's own view is drawn, unturned),
+and Debug's Free camera keeps its own view while it flies; No-clip flight steers by the game's view, not the turned one.
+It is applied where the game builds its view (`camera.view`, as an override's view is), with no script running there;
+`state()` reads the view drawn (`overridden` false: it is still the game's camera).
 
 ## Setting the view: camera.override
 

@@ -50,12 +50,14 @@ permission = "camera.write"
 contexts = ["mod"]
 doc = """Turns the view the game draws by `up` and `right` degrees about its eye, from the next view it builds, and \
 nothing else: the game's camera and its aim are left alone, so a shot still flies where the game aims while the picture \
-looks another way (a recoil the aim takes in full and the view only in part, a sway, a shake). Every mod's turn adds. \
-Each call replaces the mod's turn; 0 and 0, or the mod stopping, takes it away. An override wins over it. Applied where \
-the game builds its view, with no script running there. An ArgumentError past 45 degrees either way, or not a number."""
+looks another way (a recoil the aim takes in full and the view only in part, a sway, a shake). Every mod's turn adds \
+(the 45 degrees is each mod's: several add up past it). The view's pitch after the turn is held within 89 degrees of \
+level. Each call replaces the mod's turn; 0 and 0, the mod stopping, or its camera.write taken back takes it away. An \
+override wins over it, and the built-in free camera keeps its own view. Applied where the game builds its view, with no \
+script running there. An ArgumentError past 45 degrees either way, or not a number."""
 params = [
-  { name = "up", type = "number", doc = "Degrees up (negative: down), -45 to 45." },
-  { name = "right", type = "number", doc = "Degrees to the right (negative: left), -45 to 45." },
+  { name = "up", type = "number", doc = "Degrees up (negative: down), -45 to 45 for this mod; the view's pitch is held within 89 of level." },
+  { name = "right", type = "number", doc = "Degrees to the right (negative: left), -45 to 45 for this mod." },
 ]
 
 [[function]]

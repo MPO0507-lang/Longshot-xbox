@@ -46,6 +46,16 @@ between two equal even counts and drops a torn copy (`Last::Torn`: the API keeps
 record another thread is writing; the main thread's writes wait, since they must land. A watch carries a generation,
 so a hook in flight across a new watch does not write over its reset.
 
+A mod's turn of the view (`setViewTurn`: each mod's, a live effect, added on the main thread) is one 64-bit word, the
+two f32 angles with -0 made +0, so it is 0 exactly while none is on and the view site reads the turn and whether it is
+on with one load. `view_hook` returns what to draw (`Drawn`: eye, target, the override's roll with it, and whether it
+is an override): an override's view; nothing while an override is held with no view (its followed actor gone, Link
+not in play), so the game's own view is drawn unturned; else the game's view turned, unless the site draws the free
+camera's (`free_view` passes `turn` false while Debug's Free camera flies, which keeps flying). The flight's steering
+reads the game's right from the view's eye and target while the matrix is a turned one (`VIEW_TURNED`), so a turn of
+the picture alone does not steer it. The API takes a mod's turn away at the frame's input step once it no longer
+holds `camera.write` (`view_turn_step`).
+
 A view built within 250 ms (`LIVE_NS`) is the camera now; an older one means none (the title screen, a load), and
 `camera.state()` is null. With nothing watched or overridden each hook costs two loads (`active`).
 

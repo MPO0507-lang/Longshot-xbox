@@ -10,7 +10,7 @@ use game_sites::MainThread;
 
 use crate::bindings::{
     CameraAngles, CameraApi, CameraAttach, CameraLens, CameraLook, CameraOverrideApi, CameraRig, CameraState, Feature,
-    GameMode, GamePauseApi, HandleType, Vec3,
+    GameMode, GamePauseApi, HandleType, Permission, Vec3,
 };
 use crate::call::{CallCx, ModId};
 use crate::error::{ApiError, ApiResult, ErrorClass};
@@ -948,6 +948,29 @@ impl Services {
         Some(key)
     }
 
+    /// The frame's look at the mods' turns of the view (the main thread, each frame): the turn of a mod that no longer
+    /// holds `camera.write` (taken back in the Mods tab while it runs) taken away and its live effect ended, as its own
+    /// 0 and 0 would. Nothing while no mod turns the view.
+    pub(crate) fn view_turn_step(&self) {
+        let lost: Vec<ModId> = {
+            let c = self.camera.borrow();
+            if c.view_turns.is_empty() {
+                return;
+            }
+            let perms = self.perms.borrow();
+            c.view_turns
+                .iter()
+                .filter(|(m, _, _)| !perms.holds_p(m.as_str(), Permission::CameraWrite))
+                .map(|(m, _, _)| m.clone())
+                .collect()
+        };
+        for id in lost {
+            if let Some(key) = self.view_turn_give(&id) {
+                self.live_end(key);
+            }
+        }
+    }
+
     fn override_release(&self, main: &MainThread, id: &ModId, h: Handle) -> Option<LiveKey> {
         let mut c = self.camera.borrow_mut();
         let o = c.over.remove(id, h)?;
@@ -1353,8 +1376,12 @@ mod tests {
         assert_eq!(game_core::camera::lens::scale(), 1.0);
     }
 
+    /// The tests that publish a turn of the view to the core's (one for the process) take turns.
+    static VIEW_TURNS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn a_views_turn_is_held_to_45_degrees_replaced_by_each_call_and_0_takes_it_away() {
+        let _one = VIEW_TURNS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let main = MainThread::for_tests();
         let mut s = Services::for_tests(Arc::new(MemDisk::new()));
         let a = ModId::new("a/x");
@@ -1374,6 +1401,50 @@ mod tests {
             let e = CameraApi::set_view_turn(&s, &mut cx, up, right).expect_err("out of range");
             assert_eq!(e.class, ErrorClass::Argument, "{up} {right}");
         }
+    }
+
+    /// Two mods' turns add at the view site; a mod stopping takes only its own away, and one whose `camera.write` is
+    /// taken back while it runs loses its turn at the next frame's step, its live effect ended.
+    #[test]
+    fn the_mods_turns_add_at_the_view_and_each_stop_or_take_back_removes_its_own() {
+        let _one = VIEW_TURNS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let main = MainThread::for_tests();
+        let mut s = Services::for_tests(Arc::new(MemDisk::new()));
+        let (a, b) = (ModId::new("a/x"), ModId::new("b/y"));
+        for id in [&a, &b] {
+            let json =
+                format!("{{\"id\":\"{id}\",\"name\":\"X\",\"version\":\"1.0.0\",\"permissions\":[\"camera.write\"]}}");
+            let m = Arc::new(parse(json.as_bytes(), Reader::Player).unwrap());
+            s.mod_starting(&main, id, &m, &Grants::from_names(["camera.write"]), true);
+        }
+        let mut h = Host(Arc::default());
+        let turn = |s: &Services, id: &ModId, h: &mut Host, up: f64, right: f64| {
+            let mut cx = CallCx::on_main(&main, id, h);
+            CameraApi::set_view_turn(s, &mut cx, up, right).unwrap();
+        };
+        let (eye, target) = ([0.0, 1.0, 0.0], [0.0, 1.0, 10.0]);
+        let drawn = || game_core::camera::view_hook(eye, target, true).map(|d| (d.target, d.overridden));
+        let turned = |up: f64, right: f64| game_core::camera::view_turned(eye, target, up, right).unwrap();
+        let close = |a: [f64; 3], b: [f64; 3]| (0..3).all(|i| (a[i] - b[i]).abs() < 1e-9);
+        assert_eq!(drawn(), None, "no turn: the game's view");
+        turn(&s, &a, &mut h, 2.0, -1.0);
+        turn(&s, &b, &mut h, 3.0, 4.0);
+        let (t, overridden) = drawn().expect("turned");
+        assert!(close(t, turned(5.0, 3.0)) && !overridden, "both turns, added: {t:?}");
+        s.mod_stopped(&main, &a);
+        let (t, _) = drawn().expect("turned");
+        assert!(close(t, turned(3.0, 4.0)), "a's taken away, b's kept: {t:?}");
+        s.view_turn_step();
+        assert_eq!(s.camera.borrow().view_turns.len(), 1, "b still holds camera.write: kept");
+        // (camera.write taken back from b while it runs: its running grants without it, as the Mods tab's switch
+        //  leaves them at the frame)
+        s.perms.get_mut().started(b.as_str(), Grants::default());
+        s.view_turn_step();
+        assert_eq!(drawn(), None, "b's turn taken away with its permission");
+        assert!(s.camera.borrow().view_turns.is_empty());
+        assert!(s.journal.get_mut().take_live(&b).is_empty(), "its live effect ended");
+        s.mod_stopped(&main, &b);
+        assert_eq!(drawn(), None);
     }
 
     #[test]

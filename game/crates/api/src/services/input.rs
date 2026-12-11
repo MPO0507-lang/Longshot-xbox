@@ -354,6 +354,8 @@ impl Services {
         self.camera.get_mut().collide_step(main, frame);
         // (an actor a rig follows gone: the game's view)
         self.camera.get_mut().follow_step(main);
+        // (a turn of the view whose mod lost camera.write: taken away)
+        self.view_turn_step();
         // (the map's cursor shown on the pause map: the right stick and A are its, kept from the game, whose right
         //  stick would change the floor under it; the floor goes by the wheel and `map.setFloor`)
         let map = self.map_cursor_shown();
