@@ -113,6 +113,10 @@ void buffer_use(ID3D12GraphicsCommandList* l, ID3D12Resource*, D3D12_RESOURCE_ST
     CHECK(l, "buffer_use with no list");
     l->transitions++;
 }
+struct BarrierBatch {
+    void add(ID3D12GraphicsCommandList* l, ID3D12Resource* r, D3D12_RESOURCE_STATES to) { buffer_use(l, r, to); }
+    void send(ID3D12GraphicsCommandList*) {}
+};
 int copied = 0;
 void list_copied() { copied++; }
 

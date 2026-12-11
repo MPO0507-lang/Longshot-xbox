@@ -267,7 +267,9 @@ def wiring(src, fails):
     need = {
         "bool in_place = !converted && geometry_in_place(s, a, il.streams, restart, &ibv, vbv, &pools);":
             "draw_one: a draw whose indices the back end makes is never in place",
-        "for (int i = 0; i < pools.n; i++) buffer_use(l, pools.r[i], kGeometryRead);\n                return program_tables(s, *p, tables);":
+        "BarrierBatch bb;\n                if (ID3D12GraphicsCommandList* l = cmd()) {\n"
+        "                    for (int i = 0; i < pools.n; i++) bb.add(l, pools.r[i], kGeometryRead);\n"
+        "                    bb.send(l);\n                }\n                return program_tables(s, *p, tables);":
             "draw_one: the take puts the pools in kGeometryRead, then makes the tables",
         "if (taken && !pools.still_read()) {":
             "draw_one: a draw whose own views took a pool another way gives in place up",

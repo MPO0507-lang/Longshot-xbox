@@ -76,6 +76,10 @@ int64_t live_back_bytes = 0;
 void diag_aside(const char*) {}
 void diag_aside_end() {}
 void buffer_use(ID3D12GraphicsCommandList*, ID3D12Resource*, D3D12_RESOURCE_STATES) {}
+struct BarrierBatch {
+    void add(ID3D12GraphicsCommandList* l, ID3D12Resource* r, D3D12_RESOURCE_STATES to) { buffer_use(l, r, to); }
+    void send(ID3D12GraphicsCommandList*) {}
+};
 bool mirrors_wanted() { return false; }   // (the VRAM mirrors, RX_D3D12_MIRRORS: off here; tests/test_d3d12_mirrors.py has them)
 void mirror_mark(uint64_t, uint64_t) {}
 void mark_back(uint64_t, uint64_t) {}   // (a live copy going back written, marked: tests/test_d3d12_mirrors.py)
