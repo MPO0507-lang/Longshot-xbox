@@ -144,6 +144,7 @@ impl Resolution {
     }
 }
 
+#[derive(Clone)]
 struct Cand<'a> {
     entry: ListEntry<'a>,
     m: Option<usize>,
@@ -260,11 +261,10 @@ impl<'a> R<'a, '_> {
 
     /// Step 2b: a campaign is played whole. The first campaign still loading, in the list's order, is the one played;
     /// every other enabled mod of the player's that is not among its dependencies (followed through theirs, `!` and
-    /// `longshot` left out) is off, the other campaigns too. Longshot's own system mods load beside it.
-    fn campaign(&mut self) {
-        let Some(k) = (0..self.c.len()).find(|&i| self.c[i].alive && self.man(i).campaign.is_some()) else {
-            return;
-        };
+    /// `longshot` left out) is off, the other campaigns too. Longshot's own system mods load beside it. The campaign
+    /// chosen, if any.
+    fn campaign(&mut self) -> Option<usize> {
+        let k = (0..self.c.len()).find(|&i| self.c[i].alive && self.man(i).campaign.is_some())?;
         let played = self.man(k).id.clone();
         let mut own: Vec<&'a str> = vec![self.man(k).id.as_str()];
         let mut at = 0;
@@ -289,6 +289,7 @@ impl<'a> R<'a, '_> {
                 self.off(i, OffReason::Campaign, Some(played.clone()));
             }
         }
+        Some(k)
     }
 
     /// Every verdict of a round applied at once: whether any mod went off.
@@ -497,11 +498,21 @@ pub fn resolve(input: &Input<'_>) -> Resolution {
     let mut r = R { input, c, pending: vec![None; n] };
     r.choose();
     r.own_checks();
-    r.campaign();
-    r.dependencies();
-    r.conflicts();
-    r.dependencies();
-    r.cycles();
+    // (steps 2b to 5, again while the campaign played goes off in them: it is not played, with the reason it had, and
+    // the mods it held off are back for the next campaign on, or for the original story)
+    loop {
+        let before = r.c.clone();
+        let played = r.campaign();
+        r.dependencies();
+        r.conflicts();
+        r.dependencies();
+        r.cycles();
+        let Some(k) = played.filter(|&k| !r.c[k].alive) else { break };
+        let (reason, other) = (r.c[k].reason.expect("an off candidate has its reason"), r.c[k].other.take());
+        r.c = before;
+        r.pending.iter_mut().for_each(|p| *p = None);
+        r.off(k, reason, other);
+    }
     let order = r.order();
     let off =
         r.c.iter()

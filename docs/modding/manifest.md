@@ -349,6 +349,9 @@ depends on the order the resolver happens to look at mods in, and the launcher's
      campaign's own: one of its dependencies (required, `~`, `?` or `(?)`; not `!`), or theirs, followed to the end.
      Longshot's own system mods are not touched. A second campaign that is on goes off the same way. The mods that went
      off stay switched on in the list, and load again once no campaign is on.
+   - **A campaign that goes off in steps 3 to 5 is not played**: it keeps the reason it went off for, the mods it held
+     off are back, and steps 2b to 5 run again from there, for the next campaign on in the list (or none: the player's
+     own mods).
 3. **Dependencies, in rounds.** In each round, every loading mod is checked against the mods loading at the start of
    the round, and all that fail go off together; rounds repeat until one takes no mod off. A mod fails when:
    - a required (or `~`) dependency is not installed: `dependency-missing`;

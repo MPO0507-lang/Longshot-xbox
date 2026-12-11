@@ -3111,17 +3111,20 @@ impl Loader {
             list.push(i);
         }
         // (a campaign's inline submods load only while it is played: the campaign the list plays is found first, with
-        // every inline submod in, then the others' are left out and the list resolved again)
-        let played = {
+        // every inline submod in, then the others' are left out and the list resolved again. A campaign that does not
+        // load there keeps the first resolve's reason: the second, without its submods, would name one of them)
+        let (played, first_off) = {
             let entries: Vec<ListEntry<'_>> = list
                 .iter()
                 .map(|&i| ListEntry { id: &self.rows[i].id, enabled: true, version: self.rows[i].version.as_deref() })
                 .collect();
             let (idx, out) = self.resolve_with(&entries, false);
-            out.order
+            let played = out
+                .order
                 .iter()
                 .map(|&oi| &self.found[idx[oi]])
-                .find_map(|f| f.manifest.as_ref().filter(|m| m.campaign.is_some()).map(|m| m.id.clone()))
+                .find_map(|f| f.manifest.as_ref().filter(|m| m.campaign.is_some()).map(|m| m.id.clone()));
+            (played, out.off)
         };
         list.retain(|&i| {
             let Some(c) = self.rows[i].inline_of.clone() else { return true };
@@ -3137,7 +3140,17 @@ impl Loader {
             .iter()
             .map(|&i| ListEntry { id: &self.rows[i].id, enabled: true, version: self.rows[i].version.as_deref() })
             .collect();
-        let (idx, out) = self.resolve_with(&entries, true);
+        let (idx, mut out) = self.resolve_with(&entries, true);
+        for o in &mut out.off {
+            let on_own_submod = o
+                .other
+                .as_deref()
+                .and_then(|d| self.row(d))
+                .is_some_and(|d| self.rows[d].inline_of.as_deref() == Some(o.id.as_str()));
+            if on_own_submod && let Some(first) = first_off.iter().find(|f| f.id == o.id) {
+                o.clone_from(first);
+            }
+        }
         self.resolved = Resolved {
             installed: idx.iter().filter_map(|&i| self.found[i].manifest.clone()).collect(),
             list: entries.iter().map(|e| (e.id.to_owned(), e.version.map(str::to_owned))).collect(),
