@@ -25,4 +25,12 @@ export default {
     // (a note of the maker's own is still any key beginning x-)
     assert.equal(readNpcFile("npcs/x/npc.json", npc({ "x-note": "kept out of the read" })).id, "x");
   },
+  "data: a day's action out of order, or naming an action above, is said at its own place in the file, a hiding above it": (_game: FakeGame, assert) => {
+    const go = (at: string, more: { [key: string]: unknown } = {}) => ({ map: "TestVillage", go: [0, 0, 0], at, ...more });
+    const day = (...actions: unknown[]) => npc({ day: actions });
+    assert.throws(() => readNpcFile("npcs/x/npc.json", day({ hide: "tag" }, go("8:00"), go("6:00"))), /at day\[2\]\.at: comes before the action above it/);
+    assert.throws(() => readNpcFile("npcs/x/npc.json", day(go("6:00", { id: "a" }), { hide: "tag" }, go("8:00", { id: "a" }))), /at day\[2\]\.id: "a" names an action above already/);
+    // (no hiding: the places as before)
+    assert.throws(() => readNpcFile("npcs/x/npc.json", day(go("8:00"), go("6:00"))), /at day\[1\]\.at: comes before the action above it/);
+  },
 } satisfies Tests;
