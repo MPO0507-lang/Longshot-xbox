@@ -320,8 +320,16 @@ so the mod ships no part of the game's file:
 ```
 
 - **`action`** adds an action event: an `actor` and its `action` the flow already has (the game's own actions, by their
-  names in it), its `params` (a bool, a whole number, another number or text each; none: no params), then `next` (an
-  event; none: its branch ends there). A `GameDataName` param (the flag `EventTriggerSetGameDataBool` sets), and the
+  names in it), its `params` (a bool, a whole number, another number, text, or a vector `[x, y, z]` each; none: no
+  params), then `next` (an event; none: its branch ends there). A vector is the game's float array of 3, as its
+  `WorldPos` and `PosOffset` are (`has("content.patch.vector")`; an older Longshot refuses the patch). A character's
+  whole body turned to Link is `Npc_EventStarter`'s `EventNPCTurnToTarget` with `"Target": 2`, `"IsConfront": true`
+  and both vectors `[0, 0, 0]` (its other params as the game's talks give them: `IsWaitEnd` true, `FaceControlType` 1,
+  `ActorName`, `InstanceName`, `LookingControllerName` and `LookIKParameterVariationName` `""`, `Direction` 0,
+  `OffsetBase` 0, `IsReleaseThreaten` false, `EnableAutomaticallyPlayWaitASAfterTurn` true). Seen in a game run: with
+  `IsConfront` true the character ends facing Link, from behind too; false (most of the game's own uses) turns it
+  until Link is some 60° off its front and stops. `EventTriggerLookAtObject` (`"Target": 2`) turns the head and
+  shoulders only, and the game's greeting turn (`EventNPCTurnToObjectGreeting`) does nothing outside its talks' start. A `GameDataName` param (the flag `EventTriggerSetGameDataBool` sets), and the
   `ChoiceExcludeGameData1` to `5` params (the flags `EventTriggerExcludeNextTalkChoice` hides the next question's
   answers by), may name a mod's content flag by its id, as a `branch` does (`":Said"`); without a `:` it is a game
   flag's name.
