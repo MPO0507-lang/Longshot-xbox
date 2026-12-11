@@ -21,7 +21,7 @@
 //! The dungeon items (`Item_Dungeon_<Map|Compass|BossKey|SmallKey>_<dungeon>`) are no pouch contents either: the game
 //! keeps them in its `DungeonInfo.<dungeon>` flags, which give, held and take read and write.
 
-use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::cell::RefCell;
 use std::sync::{Mutex, OnceLock, PoisonError};
 
@@ -141,6 +141,8 @@ pub struct Grant {
     pub reason: Reason,
     /// 0: the game's own; else the tag [`give`] was given.
     pub tag: u32,
+    /// Its place relative to the game's save observations, sampled when the add began.
+    pub observed_at: u64,
 }
 
 /// A place checked (the C's `GameItemCheck`).
@@ -160,6 +162,9 @@ pub trait Sink {
     fn checked(&mut self, check: &Check) {
         let _ = check;
     }
+
+    /// The placement baseline was replaced without emitting individual checks.
+    fn checks_reset(&mut self) {}
 
     /// An item reached Link.
     fn granted(&mut self, grant: &Grant) {
@@ -188,6 +193,8 @@ pub struct Features {
     pub give: bool,
     /// [`held`]: the pouch's count.
     pub held: bool,
+    /// [`show`]: the pickup window's event action and its screen's look-up, beside [`give`]'s.
+    pub show: bool,
 }
 
 /// What this build provides (`game_items_features`).
@@ -198,6 +205,10 @@ pub fn features() -> Features {
         granted: Location::items_pouchAdd.func().is_some(),
         give: Location::items_addOrRemove.func().is_some(),
         held: Location::items_pouchCount.func().is_some(),
+        show: Location::items_addOrRemove.func().is_some()
+            && Location::items_pickUpWindow.func().is_some()
+            && Location::items_uiScreen.func().is_some()
+            && Location::saves_screenMgrRef.addr() != 0,
     }
 }
 
@@ -349,13 +360,25 @@ struct Recorded {
 }
 
 static RECORDED: Mutex<Recorded> = Mutex::new(Recorded { grants: Vec::new(), dropped: 0 });
-static WATCHING: AtomicBool = AtomicBool::new(false);
+/// Odd epochs have active hooks. Each start or stop invalidates in-flight records from other epochs.
+static WATCH_EPOCH: AtomicU32 = AtomicU32::new(0);
 /// save.load reached, and save requests let through (counters, any thread).
 static LOADS: AtomicU32 = AtomicU32::new(0);
 static SAVES: AtomicU32 = AtomicU32::new(0);
+/// The observations' counter ([`observation`]).
+static OBSERVATIONS: AtomicU64 = AtomicU64::new(0);
 
-fn record(g: Grant) {
+/// Order an item add or save note relative to the other observations from the game's threads.
+#[must_use]
+pub fn observation() -> u64 {
+    OBSERVATIONS.fetch_add(1, Ordering::Relaxed) + 1
+}
+
+fn record(g: Grant, epoch: u32) {
     let mut r = RECORDED.lock().unwrap_or_else(PoisonError::into_inner);
+    if epoch & 1 == 0 || WATCH_EPOCH.load(Ordering::Acquire) != epoch {
+        return;
+    }
     if r.grants.len() < layout::RECORDED_MAX {
         r.grants.push(g);
     } else {
@@ -367,6 +390,7 @@ fn record(g: Grant) {
 /// return pops.
 #[derive(Default)]
 struct Adds {
+    epoch: u32,
     open: Vec<Grant>,
     depth: usize,
     /// [`give`]'s tag while it calls the game on this thread.
@@ -380,28 +404,33 @@ thread_local! {
 }
 
 /// items.pouchAdd, the add's entry: x1 the name's string, w3 the count, w4 the game's reason.
-fn site_add(g: &mut GuestCtx<'_>) {
+fn site_add(g: &mut GuestCtx<'_>, epoch: u32) {
     let text = mem::read::<u64>(g.x(1), 0).unwrap_or(0);
     let item = String::from_utf8_lossy(&guest_text(text, layout::ITEM_CAP - 1)).into_owned();
     let count = g.w(3) as i32;
     let reason = Reason::of_game(g.w(4));
     ADDS.with_borrow_mut(|a| {
+        if a.epoch != epoch {
+            a.epoch = epoch;
+            a.depth = 0;
+            a.open.clear();
+        }
         let d = a.depth;
         a.depth += 1;
         // (deeper than the game goes: counted, not recorded)
         if d < layout::ADD_DEPTH {
             a.open.truncate(d);
-            a.open.push(Grant { item, count, reason, tag: a.tag });
+            a.open.push(Grant { item, count, reason, tag: a.tag, observed_at: observation() });
         }
     });
 }
 
 /// items.pouchAdded, the add's return: w0 bit 0 whether it added.
-fn site_added(g: &mut GuestCtx<'_>) {
+fn site_added(g: &mut GuestCtx<'_>, epoch: u32) {
     let added = g.x(0) & 1 != 0;
     let done = ADDS.with_borrow_mut(|a| {
         // (the site was turned on during this add: its entry was not seen)
-        if a.depth == 0 {
+        if a.epoch != epoch || a.depth == 0 {
             return None;
         }
         a.depth -= 1;
@@ -413,23 +442,28 @@ fn site_added(g: &mut GuestCtx<'_>) {
     });
     if let Some(open) = done
         && added
-        && WATCHING.load(Ordering::Relaxed)
         && open.count > 0
         && !open.item.is_empty()
     {
-        record(open);
+        record(open, epoch);
     }
 }
 
 /// The items.pouchAdd site's callback (on while the items are watched).
 pub(crate) fn on_items_pouch_add(cx: &mut SiteCx<'_, '_>) -> i32 {
-    site_add(cx.guest());
+    let epoch = WATCH_EPOCH.load(Ordering::Acquire);
+    if epoch & 1 != 0 {
+        site_add(cx.guest(), epoch);
+    }
     0
 }
 
 /// The items.pouchAdded site's callback (on while the items are watched).
 pub(crate) fn on_items_pouch_added(cx: &mut SiteCx<'_, '_>) -> i32 {
-    site_added(cx.guest());
+    let epoch = WATCH_EPOCH.load(Ordering::Acquire);
+    if epoch & 1 != 0 {
+        site_added(cx.guest(), epoch);
+    }
     0
 }
 
@@ -442,7 +476,7 @@ pub(crate) fn on_save_load(_cx: &mut SiteCx<'_, '_>) -> i32 {
 /// The save trace's note of a save request it let through (`game_items_note_save`: the save.request site's callback
 /// calls it). Any thread.
 pub fn note_save() {
-    if WATCHING.load(Ordering::Relaxed) {
+    if watching() {
         SAVES.fetch_add(1, Ordering::Release);
     }
 }
@@ -562,6 +596,9 @@ struct PollState {
     loads_seen: u32,
     load_active: bool,
     saves_seen: u32,
+    /// The watch was turned on with a save's places there: their copy was taken then, without a poll, so the next
+    /// poll tells `checks_reset` (the checks made while it was off were never compared).
+    armed: bool,
 }
 
 impl PollState {
@@ -585,6 +622,7 @@ impl PollState {
             loads_seen: 0,
             load_active: false,
             saves_seen: 0,
+            armed: false,
         }
     }
 }
@@ -603,11 +641,14 @@ fn sites() -> &'static [(Option<SiteId>, game_sites::SiteFn); 3] {
     })
 }
 
-/// The watch on or off (`game_items_watch`). On: the sites on, the flags compared from the next poll (its first takes
-/// the copy and reports nothing). Off: the sites off and the copies dropped.
+/// The watch on or off (`game_items_watch`). On: take a starting snapshot and turn on the sites.
+/// Off: turn off the sites and discard observations that have no remaining consumer.
 pub fn watch(main: &MainThread, on: bool) {
-    if on == WATCHING.load(Ordering::Relaxed) {
+    if on == watching() {
         return;
+    }
+    if !on {
+        WATCH_EPOCH.fetch_add(1, Ordering::Release);
     }
     let mut p = POLL.borrow(main);
     if on {
@@ -617,7 +658,17 @@ pub fn watch(main: &MainThread, on: bool) {
         p.song_was = [None; crate::layout::songs::SONGS_MAX];
         p.song_tag = [0; crate::layout::songs::SONGS_MAX];
         p.song_taken = [false; crate::layout::songs::SONGS_MAX];
-        WATCHING.store(true, Ordering::Release);
+        if let Some(mgr) = GameData::current() {
+            let p = &mut *p;
+            if let Some(entries) = bool64_now(mgr, &mut p.buf) {
+                p.scan.pass(entries, &p.buf, "", &mut |_| {});
+                p.armed = true;
+            }
+            for (known, &hash) in p.song_was.iter_mut().zip(&songs().flags) {
+                *known = mgr.bool(hash);
+            }
+        }
+        WATCH_EPOCH.fetch_add(1, Ordering::Release);
     }
     for (site, f) in sites() {
         // (a site this host lacks: that part of the watch is off)
@@ -626,16 +677,19 @@ pub fn watch(main: &MainThread, on: bool) {
         }
     }
     if !on {
-        WATCHING.store(false, Ordering::Release);
         p.scan.drop_copy();
+        p.armed = false;
         p.buf = Vec::new();
+        let mut recorded = RECORDED.lock().unwrap_or_else(PoisonError::into_inner);
+        recorded.grants.clear();
+        recorded.dropped = 0;
     }
 }
 
 /// Whether the items are watched (`game_items_watching`).
 #[must_use]
 pub fn watching() -> bool {
-    WATCHING.load(Ordering::Acquire)
+    WATCH_EPOCH.load(Ordering::Acquire) & 1 != 0
 }
 
 /// The container now, into `buf`: its entries' guest address, `None` when there is none (no save loaded).
@@ -654,6 +708,7 @@ fn bool64_now(mgr: GameData, buf: &mut Vec<u8>) -> Option<u64> {
 struct Report {
     saved: bool,
     checks: Vec<Check>,
+    checks_reset: bool,
     reloaded: Option<bool>,
     grants: Vec<Grant>,
     lost: u32,
@@ -662,7 +717,7 @@ struct Report {
 /// At the acquire phase: the save asked for, the checks, a reload and the adds since the last poll, in their order, to
 /// `sink` (`game_items_poll`). Nothing when not watching.
 pub fn poll(main: &MainThread, sink: &mut impl Sink) {
-    if !WATCHING.load(Ordering::Acquire) {
+    if !watching() {
         return;
     }
     let r = poll_report(main, songs());
@@ -671,6 +726,9 @@ pub fn poll(main: &MainThread, sink: &mut impl Sink) {
     }
     for c in &r.checks {
         sink.checked(c);
+    }
+    if r.checks_reset {
+        sink.checks_reset();
     }
     if let Some(certain) = r.reloaded {
         sink.reloaded(certain);
@@ -712,9 +770,16 @@ fn poll_report(main: &MainThread, songs: &Songs) -> Report {
             // (save.load said so: the copy taken anew, nothing reported)
             p.scan.drop_copy();
             p.scan.pass(entries, &p.buf, &map, &mut |_| {});
-        } else if p.scan.pass(entries, &p.buf, &map, &mut |c| out.checks.push(c)) == ScanOutcome::Reloaded {
-            reloaded = true;
+            out.checks_reset = true;
+        } else {
+            let outcome = p.scan.pass(entries, &p.buf, &map, &mut |c| out.checks.push(c));
+            out.checks_reset = outcome != ScanOutcome::Compared;
+            reloaded = outcome == ScanOutcome::Reloaded;
         }
+    }
+    // (a copy taken when the watch was turned on is a new baseline as a first pass's is: told the same way)
+    if std::mem::take(&mut p.armed) {
+        out.checks_reset = true;
     }
 
     // the songs
@@ -732,7 +797,16 @@ fn poll_report(main: &MainThread, songs: &Songs) -> Report {
     }
     for (i, &is) in now.iter().enumerate() {
         if !reloaded && is == Some(true) && p.song_was[i] == Some(false) {
-            record(Grant { item: songs.names[i].clone(), count: 1, reason: Reason::Learned, tag: p.song_tag[i] });
+            record(
+                Grant {
+                    item: songs.names[i].clone(),
+                    count: 1,
+                    reason: Reason::Learned,
+                    tag: p.song_tag[i],
+                    observed_at: observation(),
+                },
+                WATCH_EPOCH.load(Ordering::Acquire),
+            );
             p.song_tag[i] = 0;
         }
         if reloaded {
@@ -759,9 +833,21 @@ fn poll_report(main: &MainThread, songs: &Songs) -> Report {
 /// (`game_items_ready`).
 #[must_use]
 pub fn ready() -> bool {
+    crate::state::read().is_some_and(|s| ready_in(&s))
+}
+
+/// [`ready`] of a state already read (one read a frame serves both a caller's load check and this).
+#[must_use]
+pub fn ready_in(s: &crate::state::State) -> bool {
     // (a field not read counts as not so, as the C's state record had it: 0)
+    s.mode == crate::state::Mode::Play && s.event != Some(true) && s.loading != Some(true)
+}
+
+/// Native mutations require affirmative play, load, event and pause state.
+pub(crate) fn native_play() -> bool {
     crate::state::read()
-        .is_some_and(|s| s.mode == crate::state::Mode::Play && s.event != Some(true) && s.loading != Some(true))
+        .is_some_and(|s| s.mode == crate::state::Mode::Play && s.event == Some(false) && s.loading == Some(false))
+        && crate::pause::types() == Some(0)
 }
 
 /// A guest pointer's slot's value, `None` when unreadable or 0: the game's singletons, read through their slots.
@@ -785,7 +871,18 @@ pub fn pouch_change(caller: &mut impl Caller, name: &str, delta: i32) -> Option<
     {
         return None;
     }
-    // OneShotAddOrRemovePouchContent reads the event's parameters through pointers: they go below the caller's stack
+    let event = item_event(caller, name, delta)?;
+    let called = call::items::add_or_remove(caller, event);
+    crate::quick_select::invalidate_candidates();
+    called.ok()?;
+    // (two bits: 0 to 3)
+    layout::EVENT_STATUS.read(event).map(|s| (s >> layout::EVENT_STATUS_SHIFT) as i32)
+}
+
+/// The event the item actions read their parameters from, built below the caller's stack (they read it through
+/// pointers, so it stays put while they run): the item's name, `delta` and the reason Script. Its address, `None` when
+/// the thread has no guest stack or it could not be written.
+fn item_event(caller: &mut impl Caller, name: &str, delta: i32) -> Option<u64> {
     let event = caller.stack_pointer()?.checked_sub(layout::EVENT_FRAME)? & !0xf;
     let mut ev = [0u8; layout::EVENT_FRAME as usize];
     let at = |o: u64| o as usize;
@@ -798,12 +895,102 @@ pub fn pouch_change(caller: &mut impl Caller, name: &str, delta: i32) -> Option<
     ev[reason..reason + 8].copy_from_slice(&Location::items_reasonScript.addr().to_le_bytes());
     let d = at(layout::EVENT_DELTA.offset());
     ev[d..d + 4].copy_from_slice(&(delta as u32).to_le_bytes());
-    if !mem::write_bytes(event, 0, &ev) {
-        return None;
+    mem::write_bytes(event, 0, &ev).then_some(event)
+}
+
+/// The pickup window's screen, looked up as the window's event action looks it up: `None` when the UI's screens are
+/// not made yet, the window is not among them, or the call could not be made. The UI's holder and its manager are
+/// copied, never read in place: they come and go with the UI.
+fn pick_up_screen(caller: &mut impl Caller) -> Option<u64> {
+    let holder = slot(Location::saves_screenMgrRef)?;
+    let manager = mem::copy::<u64>(holder, 0).filter(|&m| m != 0)?;
+    let frame = caller.stack_pointer()?.checked_sub(layout::COUNT_FRAME)? & !0xf;
+    call::items::ui_screen(caller, frame, manager, layout::PICKUP_SCREEN_KEY).ok().filter(|&s| s != 0)
+}
+
+/// The pickup window's state, as its screen holds it ([`window`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Window {
+    /// A request waits (`PICKUP_PENDING`, non-zero).
+    pub pending: u8,
+    /// The request's wait left (`PICKUP_DELAY`).
+    pub delay: f32,
+    /// The show timers (`PICKUP_SHOWING`): above 0 while an item shows; they run down below 0 after.
+    pub showing: [f32; 2],
+}
+
+impl Window {
+    /// Whether it would show a request made now: no request waits, no wait is left, and it shows no item (a request
+    /// it takes while it shows one is dropped, not shown after). A NaN is no free window.
+    #[must_use]
+    pub fn free(&self) -> bool {
+        self.pending == 0 && self.delay <= 0.0 && self.showing.iter().all(|&t| t <= 0.0)
     }
-    call::items::add_or_remove(caller, event).ok()?;
-    // (two bits: 0 to 3)
-    layout::EVENT_STATUS.read(event).map(|s| (s >> layout::EVENT_STATUS_SHIFT) as i32)
+}
+
+/// The pickup window's state (`game_items_window`), `None` when it cannot be told: no window yet, or one of its
+/// fields could not be read. The window does not run while a map is loaded or arrived in, nor through a map change:
+/// one left while it showed an item, or with a request waiting, keeps its fields as they were until a request comes
+/// (seen in the game for the game's own pickups too: the next one it took ran the window again).
+pub fn window(caller: &mut impl Caller) -> Option<Window> {
+    let screen = pick_up_screen(caller)?;
+    let pending = layout::PICKUP_PENDING.copy(screen)?;
+    let delay = layout::PICKUP_DELAY.copy(screen)?;
+    let [Some(a), Some(b)] = layout::PICKUP_SHOWING.map(|f| f.copy(screen)) else {
+        return None;
+    };
+    Some(Window { pending, delay, showing: [a, b] })
+}
+
+/// Whether the pickup window would show a request made now (`game_items_window_free`, [`Window::free`]); `None` when
+/// it cannot be told ([`window`]).
+pub fn window_free(caller: &mut impl Caller) -> Option<bool> {
+    window(caller).map(|w| w.free())
+}
+
+/// The pickup window's state now, read on this guest thread ([`window`]; the acquire phase): `None` when it cannot
+/// be told, or no guest thread.
+#[must_use]
+pub fn window_now(main: &MainThread) -> Option<Window> {
+    let _ = main;
+    let mut own = OwnThread;
+    own.stack_pointer()?;
+    window(&mut own)
+}
+
+/// Whether the pickup window can show the item: a pouch content (a song or a dungeon item is a flag, which the
+/// window has no picture or count for).
+#[must_use]
+pub fn shows(name: &str) -> bool {
+    name_ok(name) && dungeon(name).is_none() && songs().of(name).is_none()
+}
+
+/// Asks the game's pickup window to show the item (`game_items_show`; the acquire phase, [`ready`]): the window over
+/// Link with the item's picture and how many he has, through the event action OneShotRequestOpenPickUpWindow, as a
+/// chest's event shows its content once it has given it. The window shows it after its own short wait, as for an item
+/// he picks up. `Ok(true)`: asked. `Ok(false)`: not now, the window is busy or cannot be told, or no guest thread (try
+/// at a later frame). `Err(Refused)`: this build cannot, or the item is no pouch content ([`shows`]). `checked`: the
+/// caller read the window at this frame ([`window_now`]) and found it free, or stuck (its fields as they were for a
+/// while: a window left in a map change, which a request runs again), so it is asked without a second look-up.
+pub fn show(main: &MainThread, name: &str, checked: bool) -> Result<bool, GiveError> {
+    let _ = main;
+    if !shows(name) || !features().show {
+        return Err(GiveError::Refused);
+    }
+    if adding_here() {
+        return Ok(false);
+    }
+    let mut own = OwnThread;
+    if own.stack_pointer().is_none() {
+        return Ok(false);
+    }
+    if !checked && !window(&mut own).is_some_and(|w| w.free()) {
+        return Ok(false);
+    }
+    let Some(event) = item_event(&mut own, name, 1) else {
+        return Ok(false);
+    };
+    Ok(call::items::pick_up_window(&mut own, event).is_ok())
 }
 
 /// The pouch manager's count of a content by name (`game_items_pouch_count`), `None` when the pouch is not ready or
@@ -894,7 +1081,10 @@ fn dungeon_change(d: Dungeon, name: &str, delta: i32, tag: u32) -> Result<i32, G
     if delta > 0 {
         // (reported to the next poll as the pouch's adds are: the grant's tag)
         if given > 0 {
-            record(Grant { item: name.to_owned(), count: given, reason: Reason::Script, tag });
+            record(
+                Grant { item: name.to_owned(), count: given, reason: Reason::Script, tag, observed_at: observation() },
+                WATCH_EPOCH.load(Ordering::Acquire),
+            );
         }
     }
     Ok(given)
@@ -905,7 +1095,7 @@ fn dungeon_change(d: Dungeon, name: &str, delta: i32, tag: u32) -> Result<i32, G
 /// add's tag be the inner one's, so a pouch content is not given or taken there (not now: the next frame can); a song
 /// or a dungeon item, which are flags, still is.
 fn adding_here() -> bool {
-    ADDS.with_borrow(|a| a.depth > 0)
+    ADDS.with_borrow(|a| a.depth > 0 && a.epoch == WATCH_EPOCH.load(Ordering::Acquire))
 }
 
 /// Gives Link `count` of the item named (`game_items_give`; the acquire phase, [`ready`]): a pouch content through
@@ -964,7 +1154,7 @@ fn give_of(main: &MainThread, songs: &Songs, name: &str, count: i32, tag: u32) -
     // ready. With the add site on (the service watched) a finish with no add of its tag is a full pouch
     match status {
         None => Err(GiveError::NotNow),
-        Some(layout::STATUS_DONE) if added || !WATCHING.load(Ordering::Relaxed) => {
+        Some(layout::STATUS_DONE) if added || !watching() => {
             Ok(Given::Taken(pouch_moved(before, pouch_count(&mut own, name), count)))
         }
         Some(layout::STATUS_DONE) => Ok(Given::Full),
@@ -1026,6 +1216,61 @@ mod tests {
     use crate::locations::fake as locations;
     use host_sys::call::CallResult;
     use host_sys::fake;
+
+    /// What a poll told: the checks' ids and the resets.
+    #[derive(Default)]
+    struct Told {
+        checks: Vec<u64>,
+        resets: u32,
+    }
+    impl Sink for Told {
+        fn checked(&mut self, check: &Check) {
+            self.checks.push(check.id);
+        }
+        fn checks_reset(&mut self) {
+            self.resets += 1;
+        }
+    }
+
+    /// The watch turned off (no mod may be told: a tracker's items.read taken back) and on again takes the places anew
+    /// with no poll: a place checked meanwhile is never compared, so the next poll must tell the reset, as a first
+    /// pass's baseline is told, for the tracker to read its places again.
+    #[test]
+    fn a_watch_turned_on_again_tells_its_new_baseline() {
+        const HOLDER: u64 = 0x8e00_0000;
+        const MGR: u64 = 0x8e10_0000;
+        const ENTRIES: u64 = 0x8e20_0000;
+        fake::reset();
+        locations::reset();
+        for at in [HOLDER, MGR, ENTRIES] {
+            fake::map(at, 0x1000);
+        }
+        fake::write_u64(HOLDER, HOLDER + 0x100);
+        fake::write_u64(HOLDER + 0x100, MGR);
+        locations::set(Location::flags_manager, HOLDER);
+        fake::write_u32(MGR + flag_layout::BOOL64_AT, 4);
+        fake::write_u64(MGR + flag_layout::BOOL64_AT + 8, ENTRIES);
+        for i in 0..4 {
+            fake::write_u64(ENTRIES + i * flag_layout::BOOL64_STRIDE, 0x100 + i);
+        }
+        let set = |i: u64| fake::write(ENTRIES + i * flag_layout::BOOL64_STRIDE + 12, &[1]);
+        let main = MainThread::for_tests();
+        let polled = || {
+            let mut t = Told::default();
+            poll(&main, &mut t);
+            (t.resets, t.checks)
+        };
+        watch(&main, true);
+        assert_eq!(polled(), (1, vec![]), "the places taken as the watch went on");
+        set(1);
+        assert_eq!(polled(), (0, vec![0x101]), "compared: the check told");
+        watch(&main, false);
+        set(2);
+        watch(&main, true);
+        assert_eq!(polled(), (1, vec![]), "checked while the watch was off: a reset, the tracker reads its places");
+        assert_eq!(polled(), (0, vec![]), "told once");
+        watch(&main, false);
+    }
 
     #[test]
     fn a_continuous_load_request_replays_grants_once() {
@@ -1122,11 +1367,11 @@ mod tests {
         let none = Songs { names: Vec::new(), flags: Vec::new() };
         let mut raw = guest::Ctx::zeroed();
         let mut g = GuestCtx::new(&mut raw);
-        site_add(&mut g);
+        site_add(&mut g, WATCH_EPOCH.load(Ordering::Acquire));
         assert_eq!(take_of(&main, &none, "Item_Bomb", 1), Err(GiveError::NotNow));
         assert!(matches!(give_of(&main, &none, "Item_Bomb", 1, 3), Err(GiveError::NotNow)));
         assert_eq!(ADDS.with_borrow(|a| (a.depth, a.tag)), (1, 0), "the add under way untouched");
-        site_added(&mut g);
+        site_added(&mut g, WATCH_EPOCH.load(Ordering::Acquire));
         assert!(!adding_here(), "its return seen: gives and takes go to the game again");
         ADDS.with_borrow_mut(|a| *a = Adds::default());
     }
@@ -1136,16 +1381,29 @@ mod tests {
         let mut raw = guest::Ctx::zeroed();
         let mut g = GuestCtx::new(&mut raw);
         ADDS.with_borrow_mut(|a| a.tag = 7);
-        site_add(&mut g);
-        site_add(&mut g);
+        site_add(&mut g, WATCH_EPOCH.load(Ordering::Acquire));
+        site_add(&mut g, WATCH_EPOCH.load(Ordering::Acquire));
         g.set_x(0, 0);
-        site_added(&mut g);
+        site_added(&mut g, WATCH_EPOCH.load(Ordering::Acquire));
         assert!(!ADDS.with_borrow(|a| a.added), "the inner add did not add");
         g.set_x(0, 1);
-        site_added(&mut g);
+        site_added(&mut g, WATCH_EPOCH.load(Ordering::Acquire));
         assert!(ADDS.with_borrow(|a| a.added), "the outer one did");
-        site_added(&mut g);
+        site_added(&mut g, WATCH_EPOCH.load(Ordering::Acquire));
         assert_eq!(ADDS.with_borrow(|a| a.depth), 0, "a return with no entry seen is left");
+        ADDS.with_borrow_mut(|a| *a = Adds::default());
+    }
+
+    #[test]
+    fn rearming_ignores_an_unmatched_pouch_add_from_an_older_watch() {
+        let mut raw = guest::Ctx::zeroed();
+        let mut g = GuestCtx::new(&mut raw);
+        site_add(&mut g, 1);
+        site_added(&mut g, 3);
+        site_add(&mut g, 3);
+        assert_eq!(ADDS.with_borrow(|a| a.depth), 1);
+        site_added(&mut g, 3);
+        assert_eq!(ADDS.with_borrow(|a| a.depth), 0);
         ADDS.with_borrow_mut(|a| *a = Adds::default());
     }
 
@@ -1184,6 +1442,141 @@ mod tests {
         assert_eq!(pouch_change(&mut g, "Item_Bomb", 0), None, "nothing to change");
         fake::write_u64(state, 0);
         assert_eq!(pouch_change(&mut g, "Item_Bomb", 3), None, "the pouch's state is not made yet");
+    }
+
+    /// The pickup window's screen and its look-up, as the game's UI has them: the screens' slot holds a holder of the
+    /// manager, whose look-up answers the window's key with the screen (and 0 for another key or manager). The
+    /// addresses are each distinct, so a look-up given the wrong one finds nothing.
+    const SCREENS_SLOT: u64 = STACK + 0x1400;
+    const HOLDER: u64 = STACK + 0x1410;
+    const MANAGER: u64 = STACK + 0x1420;
+    const SCREEN: u64 = STACK + 0x1800;
+    const LOOK_UP: u64 = 0x8d10_0000;
+    const WINDOW: u64 = 0x8d20_0000;
+
+    fn pick_up_ui() {
+        fake::reset();
+        locations::reset();
+        fake::map(STACK, 0x2000);
+        fake::write_u64(SCREENS_SLOT, HOLDER);
+        fake::write_u64(HOLDER, MANAGER);
+        locations::set(Location::saves_screenMgrRef, SCREENS_SLOT);
+        fake::add_function(LOOK_UP, |a| {
+            let found = a[0] == MANAGER && a[1] == layout::PICKUP_SCREEN_KEY;
+            CallResult { x0: if found { SCREEN } else { 0 }, ..CallResult::default() }
+        });
+        locations::set(Location::items_uiScreen, LOOK_UP);
+    }
+
+    fn window(pending: u8, delay: f32, showing: [f32; 2]) {
+        fake::write(SCREEN + layout::PICKUP_PENDING.offset(), &[pending]);
+        fake::write(SCREEN + layout::PICKUP_DELAY.offset(), &delay.to_le_bytes());
+        for (f, v) in layout::PICKUP_SHOWING.into_iter().zip(showing) {
+            fake::write(SCREEN + f.offset(), &v.to_le_bytes());
+        }
+    }
+
+    #[test]
+    fn the_pickup_window_is_free_only_with_nothing_waiting_and_nothing_shown() {
+        pick_up_ui();
+        let mut raw = guest::Ctx::zeroed();
+        raw.x[31] = STACK + 0xf08;
+        let mut g = GuestCtx::new(&mut raw);
+        // (its timers run below 0 once it has shown an item: free)
+        window(0, 0.0, [-30.0, -40.0]);
+        assert_eq!(window_free(&mut g), Some(true));
+        window(1, 0.0, [-30.0, -40.0]);
+        assert_eq!(window_free(&mut g), Some(false), "a request waits");
+        window(0, 19.0, [-30.0, -40.0]);
+        assert_eq!(window_free(&mut g), Some(false), "a request's wait is left");
+        window(0, 0.0, [8.0, -40.0]);
+        assert_eq!(window_free(&mut g), Some(false), "it shows an item");
+        window(0, 0.0, [-30.0, 3.0]);
+        assert_eq!(window_free(&mut g), Some(false), "its second timer runs");
+        window(0, f32::NAN, [-30.0, -40.0]);
+        assert_eq!(window_free(&mut g), Some(false), "a NaN is no free window");
+        window(0, 0.0, [-30.0, -40.0]);
+        fake::write_u64(HOLDER, 0);
+        assert_eq!(window_free(&mut g), None, "the UI's manager is not made yet");
+        fake::write_u64(HOLDER, MANAGER + 8);
+        assert_eq!(window_free(&mut g), None, "the manager has no pickup window");
+        fake::write_u64(HOLDER, MANAGER);
+        locations::reset();
+        assert_eq!(window_free(&mut g), None, "this build has no screens' slot");
+    }
+
+    #[test]
+    fn showing_needs_each_of_its_locations() {
+        let all = || {
+            pick_up_ui();
+            fake::add_function(0x8d00_0000, |_| CallResult::default());
+            fake::add_function(WINDOW, |_| CallResult::default());
+            locations::set(Location::items_addOrRemove, 0x8d00_0000);
+            locations::set(Location::items_pickUpWindow, WINDOW);
+        };
+        all();
+        assert!(features().show);
+        for missing in [
+            Location::items_addOrRemove,
+            Location::items_pickUpWindow,
+            Location::items_uiScreen,
+            Location::saves_screenMgrRef,
+        ] {
+            all();
+            locations::set(missing, 0);
+            assert!(!features().show, "{} missing", missing.name());
+        }
+    }
+
+    #[test]
+    fn a_show_asks_the_window_with_the_items_name_and_only_when_it_is_free() {
+        thread_local! {
+            static ASKED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+        }
+        pick_up_ui();
+        fake::add_function(0x8d00_0000, |_| CallResult::default());
+        locations::set(Location::items_addOrRemove, 0x8d00_0000);
+        locations::set(Location::items_reasonScript, 0x8c00_0000);
+        fake::add_function(WINDOW, |a| {
+            // (the name through the event's two pointers, as the game's action reads it)
+            let at = u64::from_le_bytes(fake::read(a[0] + 0x20, 8).try_into().unwrap());
+            let text = u64::from_le_bytes(fake::read(at, 8).try_into().unwrap());
+            let b = fake::read(text, 32);
+            let n = b.iter().position(|&c| c == 0).unwrap_or(b.len());
+            ASKED.with_borrow_mut(|v| v.push(String::from_utf8_lossy(&b[..n]).into_owned()));
+            CallResult::default()
+        });
+        locations::set(Location::items_pickUpWindow, WINDOW);
+        fake::set_own_sp(Some(STACK + 0xf08));
+        let main = MainThread::for_tests();
+        window(0, 0.0, [-30.0, -30.0]);
+        assert_eq!(show(&main, "Item_Bomb", false), Ok(true));
+        window(0, 0.0, [8.0, 8.0]);
+        assert_eq!(show(&main, "Item_Arrow", false), Ok(false), "busy: not asked");
+        assert_eq!(window_now(&main), Some(Window { pending: 0, delay: 0.0, showing: [8.0, 8.0] }));
+        window(0, 0.0, [-1.0, -1.0]);
+        assert_eq!(show(&main, "Item_Arrow", false), Ok(true));
+        // (left in a map change while it showed: its timers stay above 0, and a request asked as stuck runs it again)
+        window(0, 0.0, [8.5, 8.5]);
+        assert_eq!(
+            show(&main, "Item_Seed", true),
+            Ok(true),
+            "checked by the caller (stuck): asked though busy, not read again"
+        );
+        assert_eq!(ASKED.with_borrow(Clone::clone), ["Item_Bomb", "Item_Arrow", "Item_Seed"]);
+        assert_eq!(show(&main, "Item Bomb", false), Err(GiveError::Refused), "no item name");
+        assert_eq!(
+            show(&main, "Item_Dungeon_Map_ForestTemple", false),
+            Err(GiveError::Refused),
+            "a dungeon item is a flag"
+        );
+        fake::set_own_sp(None);
+        assert_eq!(show(&main, "Item_Bomb", false), Ok(false), "no guest thread");
+        locations::set(Location::items_pickUpWindow, 0);
+        fake::set_own_sp(Some(STACK + 0xf08));
+        assert_eq!(show(&main, "Item_Bomb", false), Err(GiveError::Refused), "this build cannot");
+        assert_eq!(ASKED.with_borrow(Vec::len), 3);
+        fake::set_own_sp(None);
     }
 
     #[test]
