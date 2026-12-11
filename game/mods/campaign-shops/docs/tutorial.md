@@ -102,8 +102,8 @@ tab, the shops mod (**Mapmaking toolbox: Shops** here), **Open debug page**.
     "map": "KokiriForest_Child", "offers": [{ "goods": "Shop_Weapon_Shield_Deku", "price": 20 }] }
   ```
 
-  Every other goods keeps the game's price; a goods' `placement` sets another goods out in its place
-  ([shop.md](shop.md#a-game-shop-changed-in-place)).
+  Every other goods keeps the game's price; a goods' `placement` sets another goods out in its place, priced by an
+  offer of the goods the game had there ([shop.md](shop.md#a-game-shop-changed-in-place)).
 - **Your sale in a game keeper's talk, for a while**: take the keeper ([npc tutorial](../../campaign-npcs/docs/tutorial.md),
   "Take a character of the game's instead"), name your shop in his `npc.json` (`"talk": { "shop": "wrens-remedies" }`)
   and give his `dialog.json` a flag, `"while": ":remedies-here"`: while the flag is set he says your words and sells

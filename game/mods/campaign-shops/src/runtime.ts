@@ -24,7 +24,8 @@ import { giveItem } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/purs
 import { flagsKept, getFlag, setFlag } from "../vendor/@longshot/campaign-lib@0.1.0/dist/flags/client.js";
 import { soldFlag } from "../vendor/@longshot/campaign-lib@0.1.0/dist/shops/catalog.js";
 import type { Shop } from "../vendor/@longshot/campaign-lib@0.1.0/dist/shops/shop.js";
-import { giverId } from "../vendor/@longshot/campaign-lib@0.1.0/dist/shops/shop.js";
+import { giverId, goodsPresence } from "../vendor/@longshot/campaign-lib@0.1.0/dist/shops/shop.js";
+import { flagSet, keepPresence } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/keep-presence.js";
 import { saleNames } from "../vendor/@longshot/campaign-lib@0.1.0/dist/shops/sale.js";
 
 /** Seconds between two updates of the hide flags. */
@@ -115,13 +116,20 @@ export function priceShelf(shop: Shop, map: string): number {
  *  other priced offer of the shop names it, in the shop's map (and at its keeper's placement, `giver`). The map is the
  *  file's, with its age (`KokiriForest_Child`): rules.prices matches the map as `state().map` names it, and a name
  *  without the age matches no map (a shop of both ages is two files, one a map). Goods it only names keep the game's
- *  price. Answers how many were added: none in a build without rules.prices, nor one another mod has (said in the
+ *  price; a swapped goods' (an offer with a `placement`) price is not handed, and the log says so. Answers how many were added: none in a build without rules.prices, nor one another mod has (said in the
  *  log). */
 export function priceGameShop(shop: Shop, given?: (rule: { where: { item: string; map: string; giver?: string }; price: number }) => unknown): number {
   const g = shop.game;
   if (!g) return 0;
   const priced = g.offers.filter((o) => o.price !== undefined);
-  if (!priced.length) return 0;
+  // (a swapped goods (an offer with a `placement`) is priced by the keeper's list entry at its place, which still names
+  // the goods the game had there: a rule by its own name or item never reaches it, and would price any other place
+  // whose entry has that name. Its price goes on an offer of the game's goods there: docs/shop.md)
+  for (const o of priced) {
+    if (o.placement !== undefined) log.warn(`${shop.id}: ${o.goods} at ${o.placement}: its price is not handed (the place keeps the price of the goods the game had there: state it on an offer of those goods)`);
+  }
+  const handed = priced.filter((o) => o.placement === undefined);
+  if (!handed.length) return 0;
   if (!given && !has("rules.prices.add")) {
     log.warn(`${shop.id}: this game sets no prices (rules.prices): its goods keep the game's prices`);
     return 0;
@@ -139,9 +147,9 @@ export function priceGameShop(shop: Shop, given?: (rule: { where: { item: string
       log.warn(`${shop.id}: the price of ${item} is not handed to the game: ${String(e)}`);
     }
   };
-  for (const o of priced) {
+  for (const o of handed) {
     one(o.goods, o.price!);
-    if (o.item !== undefined && priced.filter((x) => x.item === o.item).length === 1) one(o.item, o.price!);
+    if (o.item !== undefined && handed.filter((x) => x.item === o.item).length === 1) one(o.item, o.price!);
   }
   return n;
 }
@@ -180,6 +188,10 @@ export function startShops(campaign: readonly Item[], shops: readonly Shop[]): v
     const n = priceGameShop(shop);
     if (n) log.info(`${shop.id}: ${n} prices handed to the game in ${shop.game!.map}`);
   }
+  // (a game shop's goods on the shelf only under flags (`requires`): taken away as the map loads while one is clear)
+  const kept = goodsPresence(shops, flagSet);
+  keepPresence("shops", kept);
+  if (kept.length) log.info(`shops: ${kept.length} goods of the game's shops on the shelf by flags`);
   // (a campaign with no shop of its own sale: nothing to keep, nothing asked of the game each frame)
   if (!shops.some((s) => s.way !== "game")) return;
   // (said once, with what it means here; the flags' client says the rest)

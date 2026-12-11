@@ -185,12 +185,15 @@ the game's. A file that only names a shop (no offer, or offers with nothing stat
   "map": "KokiriForest_Child",
   "offers": [
     { "goods": "Shop_Weapon_Shield_Deku", "item": "Weapon_Shield_Deku", "price": 20 },
-    { "goods": "Shop_BombBundle_01", "placement": "0x1234567890abcdef", "price": 25 }
+    { "goods": "Shop_BombBundle_01", "placement": "0x1234567890abcdef" },
+    { "goods": "Shop_DekuNut_05", "price": 25 }
   ]
 }
 ```
 
-(The hash is made up: read a goods placement's from your own game, with the catalog mod's `game_map.py` or
+(The bombs are set out at the place `0x1234567890abcdef`, where the game had its nuts x5 (`Shop_DekuNut_05`): that
+place is priced by the offer of the nuts, the goods its keeper's list still names. The hash is made up: read a goods
+placement's from your own game, with the catalog mod's `game_map.py` or
 `read.placements`, which also gives the file it is in, its `layer`.)
 
 | Field | Type | | What |
@@ -206,9 +209,10 @@ An offer of a game shop:
 |---|---|---|---|
 | `goods` | game actor name | required | The game's goods (`Shop_Weapon_Shield_Deku`): what the shelf shows, priced by its name |
 | `item` | game item name | none | What its item get gives (`Weapon_Shield_Deku`): priced by it too, where no other offer of the shop names it |
-| `price` | 0 to 999 | the game's | Its price in rupees, in place of the game's (`rules.prices`, in the shop's map: at the keeper's `giver` when given) |
+| `price` | 0 to 999 | the game's | Its price in rupees, in place of the game's (`rules.prices`, in the shop's map: at the keeper's `giver` when given). Not on an offer with a `placement`: it is not handed (the log says so), see "A swapped goods' price" below |
 | `placement` | placement hash (`0x...`) | none | A goods placement of the shop's map where `goods` is set out **in place of** the game's goods there (its `Gyaml`: a Longshot placement patch). The place in the keeper's list (`ShopItemIndex`) and the tag stay the placement's |
 | `layer` | `"static"` or `"dynamic"` | `"static"` | The map's file that holds `placement` (`read.placements` gives a placement's `layer`): the game's shops keep their goods in the static file (`<map>_Static.bcett.byml.zs`), so leave it out unless your placement is a dynamic one. Only with a `placement` |
+| `requires` | list of 1 to 16 flags | none: always | Flags that must all be set for the goods at `placement` to be on the shelf (`":Name"` the campaign's, else the game's by its name): below, "Goods on the shelf only under flags". Only with a `placement` (for the game's own goods there, give its own name as `goods`) |
 
 What to know:
 
@@ -231,11 +235,25 @@ What to know:
   goods the game had there (its `goods` that name, no `placement`). Seen in the game (12-10): a heart set out at the
   Kokiri Shop's nuts place was priced neither by `Shop_Heart` nor by `Obj_Heart`, only by a rule of the whole map;
   `Shop_DekuStick` priced the stick's place. Not yet seen on a swapped place itself (the keeper of a new game sells
-  only the shield): a run with the full shop is to confirm it.
-- **Not yet (phase C)**: a game shop's **stock** (an offer sold out, a goods shown only once a flag is set) needs a
-  goods placement's Presence set by a patch, which Longshot does not add yet; a stock or `requires` on a game shop's
-  offer is refused. Nor a sale of ours in a game keeper's talk: that replaces the whole talk (below).
-- The shops mod holds `content.patch` for the swaps and `state.write` for the prices.
+  only the shield): a run with the full shop is to confirm it. So the shops mod hands **no** price rule for an offer
+  with a `placement`, by its goods or by its item (2026-12-11; before, it handed one by the swapped goods' name, which
+  never reached the swapped place and could price another place of the shop): a `price` there is left out and the
+  log says `<shop>: <goods> at <placement>: its price is not handed`.
+- **Goods on the shelf only under flags** (`requires`, 2026-12-11): the goods at the offer's `placement` are there
+  only once every flag is set. Longshot cannot give one of the game's placements a flag's Presence yet (the
+  toolbox's Phase C item LA-6), so the shops mod keeps it at run time with the shared keeper
+  (`game/campaign-lib/src/data/keep-presence.ts`): as the shop's map loads (the loading screen held until the
+  playthrough's flags are read) the goods' actor (its file at its place, from `read.placements`) is taken away while
+  a flag is clear (`actors.despawn`, nothing of the save written; the log: `shops: <shop> <goods> not there in <map>
+  (by its flag): ...`); a flag set while Link is in the shop puts the goods out from the next load of the map. The
+  keeper's own list entry for that place stays: **to confirm in a game run** how the keeper's shop takes a goods
+  taken away (the place empty, its entry skipped or still shown). With no flags mod a campaign flag reads unset: the
+  goods never come.
+- **Not yet (phase C)**: a game shop's **stock** (an offer sold out after so many purchases) needs a count the game
+  keeps per place; a `stock` on a game shop's offer is refused. Nor a sale of ours in a game keeper's talk: that
+  replaces the whole talk (below).
+- The shops mod holds `content.patch` for the swaps, `state.write` for the prices and the held loading screen, and
+  `content.read` and `actors.remove` for the goods under flags.
 
 ## Modelled from the game
 
@@ -245,8 +263,8 @@ What to know:
 
 **Not yet:**
 
-- A game shop's stock, sold-out goods, goods there only under a flag: phase C (a game placement's Presence; prices and
-  goods are `way: "game"`'s, above).
+- A game shop's stock and sold-out goods: phase C. Goods there only under a flag are `requires` (above), kept at run
+  time until a game placement's Presence can be set by a patch (LA-6).
 - A game keeper's shop and a sale of ours in one talk. A sale of ours in a game keeper's talk is made by taking him (an
   npc.json with `takes`, its `"talk": { "shop": "<a talk shop of yours>" }`) and giving him a dialog: **said under a
   flag** (the dialog's `while`, [dialog](../../campaign-dialogs/docs/dialog.md#a-taken-characters-talk-under-a-flag-while)), his
@@ -271,7 +289,8 @@ What to know:
 ## Versions
 
 - **2** (2026-12-10): `way: "game"` (one of the game's own shops changed in place: its goods' prices, goods set out in
-  place of the game's) and its `giver`. A version 1 file reads as it is.
+  place of the game's) and its `giver`. A version 1 file reads as it is. 2026-12-11: a game shop's offer's `requires`
+  (optional: a file without it reads as before).
 - **1** (2026-11-30): the first. 2026-12-02: an offer's `name` (optional: a file without it reads as before). 2026-12-04:
   `way` (optional, `talk` when left out) and a shelf's offer's `goods`, `slot`, `tag`. 2026-12-09: `lines` (optional: a
   talk shop's own words in its sale; a file without it says the built-in ones, as before).

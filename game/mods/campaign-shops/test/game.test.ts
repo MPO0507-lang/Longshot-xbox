@@ -7,7 +7,7 @@
 import type { FakeGame, Tests } from "longshot/testing";
 
 import type { Json } from "@longshot/campaign-lib/data/read";
-import { goodsPatches, readShopFile } from "../vendor/@longshot/campaign-lib@0.1.0/dist/shops/shop.js";
+import { goodsPatches, goodsPresence, readShopFile } from "../vendor/@longshot/campaign-lib@0.1.0/dist/shops/shop.js";
 import { absent } from "./absent.ts";
 import { priceGameShop } from "../src/runtime.ts";
 
@@ -34,9 +34,10 @@ export default {
     // (the prices: the stated ones in the market's map, as handed to the game (this build's fake game has no table of
     // prices to ask: the rules are read as made, below); the stick's none)
     const logs = game.logs.map((l) => l.text);
-    // (this build's fake game has no rules.prices: the mod says the game's prices stay; with it, "3 prices handed", in
+    // (this build's fake game has no rules.prices: the mod says the game's prices stay; with it, "2 prices handed", in
     // the map as state().map names it, with its age: rules.prices matches that name)
-    assert.ok(logs.includes("market: 3 prices handed to the game in TestMarket_Child") || logs.includes("market: this game sets no prices (rules.prices): its goods keep the game's prices"), logs.join(" | "));
+    assert.ok(logs.includes("market: 2 prices handed to the game in TestMarket_Child") || logs.includes("market: this game sets no prices (rules.prices): its goods keep the game's prices"), logs.join(" | "));
+    assert.ok(logs.some((l) => l.startsWith("market: Shop_TestBombs at 0xa1: its price is not handed")), "the bombs' price, set out at 0xa1, left out and said");
     assert.ok(!logs.some((l) => l.startsWith("named-only:")), "the shop only named: nothing said, nothing priced");
     assert.deepEqual(logs.filter((l) => /fault|rror/.test(l)), []);
     assert.deepEqual(game.faults, []);
@@ -59,12 +60,11 @@ export default {
     const shop = (offers: object[], giver?: string) => readShopFile("s.json", { format: "flame.shop/2", id: "s", name: "S", way: "game", map: "TestMarket_Child", ...(giver ? { giver } : {}), offers } as unknown as Json);
     const made: unknown[] = [];
     const add = (r: unknown) => made.push(r);
-    assert.equal(priceGameShop(shop([{ goods: "Shop_TestShield", item: "Item_TestShield", price: 5 }, { goods: "Shop_TestBombs", placement: "0xa1", price: 12 }, { goods: "Shop_TestStick" }]), add), 3);
+    assert.equal(priceGameShop(shop([{ goods: "Shop_TestShield", item: "Item_TestShield", price: 5 }, { goods: "Shop_TestBombs", placement: "0xa1", price: 12 }, { goods: "Shop_TestStick" }]), add), 2);
     assert.deepEqual(made, [
       { where: { item: "Shop_TestShield", map: "TestMarket_Child" }, price: 5 },
       { where: { item: "Item_TestShield", map: "TestMarket_Child" }, price: 5 },
-      { where: { item: "Shop_TestBombs", map: "TestMarket_Child" }, price: 12 },
-    ]);
+    ], "the bombs set out at 0xa1: no rule by their own name (below)");
     made.length = 0;
     priceGameShop(shop([{ goods: "Shop_A", item: "Item_Nut", price: 5 }, { goods: "Shop_B", item: "Item_Nut", price: 9 }], "0xa1b2"), add);
     assert.deepEqual(made, [
@@ -77,6 +77,67 @@ export default {
     // (a variant's map is priced by its own name too: the game plays it by that name)
     priceGameShop(readShopFile("s.json", { format: "flame.shop/2", id: "s", name: "S", way: "game", map: "TestHarbour_Adult_Alternative", offers: [{ goods: "Shop_A", price: 1 }] } as unknown as Json), add);
     assert.deepEqual(made, [{ where: { item: "Shop_A", map: "TestHarbour_Adult_Alternative" }, price: 1 }]);
+  },
+
+  "a swapped goods (an offer with a placement) gets no price rule by its own name or item: the keeper's list entry at its place keeps the game's goods' name, and such a rule would price another place whose entry has that name": (_game: FakeGame, assert) => {
+    const shop = readShopFile("s.json", { format: "flame.shop/2", id: "s", name: "S", way: "game", map: "TestMarket_Child", offers: [
+      // (the nuts' place shows bombs now: priced by an offer of the nuts, the goods its list entry still names)
+      { goods: "Shop_TestBombs", item: "Item_TestBomb", placement: "0xa1", price: 12 },
+      { goods: "Shop_TestNuts", price: 7 },
+      // (a place of the shop whose own entry is the bombs: the game's price, never the swapped place's)
+      { goods: "Shop_TestStick", item: "Item_TestBomb", price: 3 },
+    ] } as unknown as Json);
+    const made: { where: { item: string }; price: number }[] = [];
+    assert.equal(priceGameShop(shop, (r) => made.push(r)), 3);
+    assert.deepEqual(made.map((r) => `${r.where.item} ${r.price}`), ["Shop_TestNuts 7", "Shop_TestStick 3", "Item_TestBomb 3"],
+      "the swapped place's goods and item priced by nothing of its own; the stick's item is its own (the swapped offer does not count as a second one)");
+  },
+
+  "a game shop's goods on the shelf only under flags (requires): read with its placement, kept by the keeper as all its flags set": (_game: FakeGame, assert) => {
+    const shop = (offers: object[]) => readShopFile("s.json", { format: "flame.shop/2", id: "s", name: "S", way: "game", map: "TestMarket_Child", offers } as unknown as Json);
+    const s = shop([{ goods: "Shop_A", placement: "0xa1", requires: [":Stocked", "GameFlag"] }, { goods: "Shop_B", placement: "0xb2" }]);
+    assert.deepEqual(s.game?.offers[0], { goods: "Shop_A", placement: "0xa1", requires: [":Stocked", "GameFlag"] });
+    const flags: { [f: string]: boolean | null } = { ":Stocked": true, GameFlag: false };
+    const kept = goodsPresence([s], (f) => (f in flags ? flags[f] : false));
+    assert.deepEqual(kept.map((k) => [k.map, k.placement, k.what]), [["TestMarket_Child", "00000000000000a1", "s Shop_A"]], "only the offer with requires");
+    assert.equal(kept[0].there(), false, "one flag clear: not on the shelf");
+    flags.GameFlag = true;
+    assert.equal(kept[0].there(), true, "all set");
+    flags[":Stocked"] = null;
+    assert.equal(kept[0].there(), null, "a flag not read yet: not known");
+    assert.deepEqual(goodsPatches([s])[0].placements.length, 2, "requires adds no patch");
+    assert.throws(() => shop([{ goods: "Shop_A", requires: [":Stocked"] }]), /offers\[0\]\.requires: wants the goods' placement/);
+    assert.throws(() => shop([{ goods: "Shop_A", placement: "0xa1", requires: [] }]), /offers\[0\]\.requires/);
+    assert.throws(() => shop([{ goods: "Shop_A", placement: "0xa1", requires: ["a flag"] }]), /offers\[0\]\.requires\[0\]/);
+  },
+
+  "a game shop's goods that require a flag: taken away as the map loads while it is clear, on the shelf at the next load once it is set": async (game: FakeGame, assert) => {
+    game.contentData({ placements: { TestMarket_Child: [{ id: "00000000000000a1", actor: "Shop_TestBombs", layer: "static", position: [1, 0, 1] }] } });
+    game.setFlag("TestBombsStocked", 0);
+    await started(game);
+    assert.ok(game.logs.some((l) => l.text === "shops: 1 goods of the game's shops on the shelf by flags"), game.logs.map((l) => l.text).join(" | "));
+    const goods = () => game.actors({ file: "Shop_TestBombs" }).length;
+    let n = 0;
+    const market = async () => {
+      game.setActor(`bombs${n++}`, { file: "Shop_TestBombs", position: { x: 1, y: 0, z: 1 } });
+      game.setPlayer({ position: { x: 0, y: 0, z: 0 } });
+      await game.frames(2);
+      assert.equal(goods(), 1, `the goods set up (${n})`);
+      game.enterMap("TestMarket_Child");
+    };
+    // (Link in another map first: the game lists its actors in play)
+    game.enterMap("TestHarbour_Adult");
+    await game.frames(5);
+    await market();
+    for (let k = 0; k < 240 && goods() > 0; k++) await game.frames(1);
+    assert.equal(goods(), 0, "not on the shelf while its flag is clear");
+    game.setFlag("TestBombsStocked", 1);
+    game.enterMap("TestHarbour_Adult");
+    await game.frames(5);
+    await market();
+    await game.frames(60);
+    assert.equal(goods(), 1, "on the shelf once its flag is set");
+    assert.deepEqual(game.faults, []);
   },
 
   "a game shop's price another mod has (prices are shared, an offer one mod's) stays the game's; the shop's others are handed": (_game: FakeGame, assert) => {
