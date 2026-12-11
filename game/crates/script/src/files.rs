@@ -4,6 +4,9 @@
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, PoisonError, RwLock};
+
+use api::disk::Disk;
 
 /// A path's bytes, at most (`longshot/files`' and a JSON module's).
 pub const PATH_MAX_BYTES: usize = 511;
@@ -65,6 +68,16 @@ pub fn embedded(root: &Path) -> Option<&'static [(&'static str, &'static [u8])]>
         return None;
     }
     api::system_disk::built().into_iter().find(|(n, _)| *n == name).map(|(_, f)| f)
+}
+
+/// The game's disk (the loader's and the services'), for the folders it lays over the system's: a mod of the mod store
+/// is read at its pin's folder under the store (`api::store_disk`), which is in no disk. `None` (most tests, the
+/// tools'): none.
+static DISK: RwLock<Option<Arc<dyn Disk>>> = RwLock::new(None);
+
+/// The runtime reads a store mod's files through `disk`: the game's, as the loader read the mod's manifest through it.
+pub fn use_disk(disk: Arc<dyn Disk>) {
+    *DISK.write().unwrap_or_else(PoisonError::into_inner) = Some(disk);
 }
 
 /// `rel`'s parts, each a name a mod's file may have; why not.
@@ -444,6 +457,52 @@ mod tests {
         assert!(entries >= 12, "only {entries} script system mods have an entry");
         // (a player's mod of the same name elsewhere is read from its folder)
         assert!(embedded(Path::new("/l87-no-such-game/mods/skip-title")).is_none());
+    }
+
+    #[test]
+    fn a_store_mods_files_are_read_through_the_games_disk() {
+        use mod_store::{Data, Input, Meta, Source, Store};
+        // (a real store, as the builder installs it: a mod from a source, at its pin's folder, which is in no disk)
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../target/tmp")
+            .join(format!("script-store-files-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = dir.join("mods");
+        let files: [(&str, &[u8]); 4] = [
+            ("mod.toml", b"id = \"test/pinned\"\n"),
+            ("src/main.ts", b"import { x } from './lib/x.ts';\n"),
+            ("src/lib/x.ts", b"export const x = 1;\n"),
+            ("data/t.json", b"{\"k\": 1}"),
+        ];
+        let meta = Meta { id: "test/pinned".into(), version: "1.0.0".into(), source: Source::default(), expected: None };
+        let inputs = files.iter().map(|(p, d)| Input { path: (*p).into(), data: Data::Bytes(d.to_vec()) }).collect();
+        let hash = Store::at(&store).put(&meta, inputs, std::time::SystemTime::now()).expect("put").hash;
+        let root = api::store_disk::pin_dir(&store, "test/pinned", "1.0.0", &hash);
+        assert!(!root.exists(), "a pin's folder is in no disk");
+        let os: Arc<dyn Disk> = Arc::new(api::disk::OsDisk);
+        use_disk(Arc::new(api::store_disk::StoreDisk::new(os, &store)));
+
+        assert!(file_is(&root, "src/main.ts"), "the entry is found");
+        assert!(file_is(&root, "src/lib/x.ts"), "an import is found");
+        assert!(!file_is(&root, "src"), "a folder is no file");
+        assert!(!file_is(&root, "src/none.ts"));
+        assert_eq!(read_file(&root, "src/main.ts", 1 << 20).as_deref(), Ok(files[1].1));
+        assert_eq!(read_file(&root, "data/t.json", FILES_MAX).as_deref(), Ok(files[3].1));
+        assert!(read_file(&root, "src/main.ts", 4).is_err_and(|e| e.contains("larger")));
+        assert!(read_file(&root, "src", 1 << 20).is_err_and(|e| e.contains("not a file")));
+        assert!(read_file(&root, "src/none.ts", 1 << 20).is_err_and(|e| e.contains("no such file")));
+        assert!(read_file(&root, "../x", 1 << 20).is_err());
+        // (a folder mod beside it is still read from its folder, its links refused)
+        let folder = dir.join("folder-mod");
+        std::fs::create_dir_all(folder.join("src")).unwrap();
+        std::fs::write(folder.join("src/main.ts"), "x").unwrap();
+        assert_eq!(read_file(&folder, "src/main.ts", 16).as_deref(), Ok(&b"x"[..]));
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(folder.join("src"), folder.join("lib")).unwrap();
+            assert!(read_file(&folder, "lib/main.ts", 16).is_err(), "a link is not followed");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

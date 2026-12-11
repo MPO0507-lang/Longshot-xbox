@@ -411,7 +411,11 @@ fn disk() -> Arc<dyn api::disk::Disk> {
         None => os,
     };
     let game = paths::dir(Dir::Game).unwrap_or_else(|| PathBuf::from("."));
-    Arc::new(api::system_disk::SystemDisk::new(under, &api::system::embedded_dir(&game), api::system_disk::built()))
+    let disk: Arc<dyn api::disk::Disk> =
+        Arc::new(api::system_disk::SystemDisk::new(under, &api::system::embedded_dir(&game), api::system_disk::built()));
+    // (the script runtime reads a store mod's modules and JSON through it too: its pin's folder is in no disk)
+    script::files::use_disk(Arc::clone(&disk));
+    disk
 }
 
 /// The one per-save store's root when the run keeps its saves in a launcher profile's `saves/` (`LONGSHOT_PROFILE`, the
