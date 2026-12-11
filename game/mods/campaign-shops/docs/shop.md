@@ -195,7 +195,7 @@ the game's. A file that only names a shop (no offer, or offers with nothing stat
 
 | Field | Type | | What |
 |---|---|---|---|
-| `map` | a game map with its age (`KokiriForest_Child`) | required | The map the shop is in: its prices are that map's (the game's name of it without the age), its goods placements that map's (its static file, or its dynamic one by an offer's `layer`) |
+| `map` | a game map with its age (`KokiriForest_Child`) | required | The map the shop is in: its prices are that map's (by this name, with its age, as `state().map` names the map Link is in: a name without the age matches no map), its goods placements that map's (its static file, or its dynamic one by an offer's `layer`) |
 | `keeper` | game actor name | none | The game's shopkeeper, for the debug page and your own reading |
 | `giver` | placement hash (`0x...`) | none | The keeper's placement: the prices are that keeper's alone (a map with two shops) |
 | `offers` | list of 0 to 32 | none | The goods it changes |
@@ -217,6 +217,8 @@ What to know:
   randomizer's shop: `items.prices` in its manifest's `claims`), keeps the game's price there, said in the shops mod's
   log; the shop's other prices are handed to the game. **Preview** in Longshot: the price shown being the one paid is
   for a run to confirm.
+- **A shop of both ages** (one the game has in its child map and its adult map) is two maps: write one shop file for
+  each (`KokiriForest_Child`, `KokiriForest_Adult`), each with its own placements and prices.
 - **Goods swapped** take the place of the game's goods at that placement in every playthrough of your campaign. The
   swap is a patch of the map's file that holds the placement: the static one unless the offer's `layer` says dynamic
   (a content module cannot read the map to find it). A hash that file does not have makes Longshot refuse that patch,

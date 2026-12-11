@@ -24,7 +24,7 @@ import { giveItem } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/purs
 import { flagsKept, getFlag, setFlag } from "../vendor/@longshot/campaign-lib@0.1.0/dist/flags/client.js";
 import { soldFlag } from "../vendor/@longshot/campaign-lib@0.1.0/dist/shops/catalog.js";
 import type { Shop } from "../vendor/@longshot/campaign-lib@0.1.0/dist/shops/shop.js";
-import { gameMapFolder, giverId } from "../vendor/@longshot/campaign-lib@0.1.0/dist/shops/shop.js";
+import { giverId } from "../vendor/@longshot/campaign-lib@0.1.0/dist/shops/shop.js";
 import { saleNames } from "../vendor/@longshot/campaign-lib@0.1.0/dist/shops/sale.js";
 
 /** Seconds between two updates of the hide flags. */
@@ -112,9 +112,11 @@ export function priceShelf(shop: Shop, map: string): number {
 }
 
 /** A game shop's prices (`way: "game"`) handed to the game: each priced goods by its name, and by its item where no
- *  other priced offer of the shop names it, in the shop's map (and at its keeper's placement, `giver`). Goods it only
- *  names keep the game's price. Answers how many were added: none in a build without rules.prices, nor one another
- *  mod has (said in the log). */
+ *  other priced offer of the shop names it, in the shop's map (and at its keeper's placement, `giver`). The map is the
+ *  file's, with its age (`KokiriForest_Child`): rules.prices matches the map as `state().map` names it, and a name
+ *  without the age matches no map (a shop of both ages is two files, one a map). Goods it only names keep the game's
+ *  price. Answers how many were added: none in a build without rules.prices, nor one another mod has (said in the
+ *  log). */
 export function priceGameShop(shop: Shop, given?: (rule: { where: { item: string; map: string; giver?: string }; price: number }) => unknown): number {
   const g = shop.game;
   if (!g) return 0;
@@ -126,7 +128,7 @@ export function priceGameShop(shop: Shop, given?: (rule: { where: { item: string
   }
   // (`given`: the tests' stand-in for the game's prices)
   const add = given ?? ((r: Parameters<typeof prices.add>[0]) => prices.add(r));
-  const where = { map: gameMapFolder(g.map), ...(g.giver !== undefined ? { giver: giverId(g.giver) } : {}) };
+  const where = { map: g.map, ...(g.giver !== undefined ? { giver: giverId(g.giver) } : {}) };
   let n = 0;
   const one = (item: string, price: number) => {
     try {
@@ -176,7 +178,7 @@ export function startShops(campaign: readonly Item[], shops: readonly Shop[]): v
   for (const shop of shops) {
     if (shop.way !== "game") continue;
     const n = priceGameShop(shop);
-    if (n) log.info(`${shop.id}: ${n} prices handed to the game in ${gameMapFolder(shop.game!.map)}`);
+    if (n) log.info(`${shop.id}: ${n} prices handed to the game in ${shop.game!.map}`);
   }
   // (a campaign with no shop of its own sale: nothing to keep, nothing asked of the game each frame)
   if (!shops.some((s) => s.way !== "game")) return;

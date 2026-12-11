@@ -34,8 +34,9 @@ export default {
     // (the prices: the stated ones in the market's map, as handed to the game (this build's fake game has no table of
     // prices to ask: the rules are read as made, below); the stick's none)
     const logs = game.logs.map((l) => l.text);
-    // (this build's fake game has no rules.prices: the mod says the game's prices stay; with it, "3 prices handed")
-    assert.ok(logs.includes("market: 3 prices handed to the game in TestMarket") || logs.includes("market: this game sets no prices (rules.prices): its goods keep the game's prices"), logs.join(" | "));
+    // (this build's fake game has no rules.prices: the mod says the game's prices stay; with it, "3 prices handed", in
+    // the map as state().map names it, with its age: rules.prices matches that name)
+    assert.ok(logs.includes("market: 3 prices handed to the game in TestMarket_Child") || logs.includes("market: this game sets no prices (rules.prices): its goods keep the game's prices"), logs.join(" | "));
     assert.ok(!logs.some((l) => l.startsWith("named-only:")), "the shop only named: nothing said, nothing priced");
     assert.deepEqual(logs.filter((l) => /fault|rror/.test(l)), []);
     assert.deepEqual(game.faults, []);
@@ -54,25 +55,28 @@ export default {
     ]);
   },
 
-  "a game shop's prices: by each priced goods, by its item where no other offer names it, in its map, at its keeper's placement; a goods only named none": (_game: FakeGame, assert) => {
+  "a game shop's prices: by each priced goods, by its item where no other offer names it, in its map (with its age, as state().map names it), at its keeper's placement; a goods only named none": (_game: FakeGame, assert) => {
     const shop = (offers: object[], giver?: string) => readShopFile("s.json", { format: "flame.shop/2", id: "s", name: "S", way: "game", map: "TestMarket_Child", ...(giver ? { giver } : {}), offers } as unknown as Json);
     const made: unknown[] = [];
     const add = (r: unknown) => made.push(r);
     assert.equal(priceGameShop(shop([{ goods: "Shop_TestShield", item: "Item_TestShield", price: 5 }, { goods: "Shop_TestBombs", placement: "0xa1", price: 12 }, { goods: "Shop_TestStick" }]), add), 3);
     assert.deepEqual(made, [
-      { where: { item: "Shop_TestShield", map: "TestMarket" }, price: 5 },
-      { where: { item: "Item_TestShield", map: "TestMarket" }, price: 5 },
-      { where: { item: "Shop_TestBombs", map: "TestMarket" }, price: 12 },
+      { where: { item: "Shop_TestShield", map: "TestMarket_Child" }, price: 5 },
+      { where: { item: "Item_TestShield", map: "TestMarket_Child" }, price: 5 },
+      { where: { item: "Shop_TestBombs", map: "TestMarket_Child" }, price: 12 },
     ]);
     made.length = 0;
     priceGameShop(shop([{ goods: "Shop_A", item: "Item_Nut", price: 5 }, { goods: "Shop_B", item: "Item_Nut", price: 9 }], "0xa1b2"), add);
     assert.deepEqual(made, [
-      { where: { item: "Shop_A", map: "TestMarket", giver: "000000000000a1b2" }, price: 5 },
-      { where: { item: "Shop_B", map: "TestMarket", giver: "000000000000a1b2" }, price: 9 },
+      { where: { item: "Shop_A", map: "TestMarket_Child", giver: "000000000000a1b2" }, price: 5 },
+      { where: { item: "Shop_B", map: "TestMarket_Child", giver: "000000000000a1b2" }, price: 9 },
     ], "two goods of one item: by their goods alone; the keeper's placement as the game names it");
     made.length = 0;
     assert.equal(priceGameShop(shop([{ goods: "Shop_TestStick" }]), add), 0);
     assert.deepEqual(made, [], "only named: no price");
+    // (a variant's map is priced by its own name too: the game plays it by that name)
+    priceGameShop(readShopFile("s.json", { format: "flame.shop/2", id: "s", name: "S", way: "game", map: "TestHarbour_Adult_Alternative", offers: [{ goods: "Shop_A", price: 1 }] } as unknown as Json), add);
+    assert.deepEqual(made, [{ where: { item: "Shop_A", map: "TestHarbour_Adult_Alternative" }, price: 1 }]);
   },
 
   "a game shop's price another mod has (prices are shared, an offer one mod's) stays the game's; the shop's others are handed": (_game: FakeGame, assert) => {
