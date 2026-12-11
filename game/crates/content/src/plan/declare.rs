@@ -566,10 +566,16 @@ fn range_ok(d: &Json, what: &str) -> R {
         }
     }
     let range = range_of(d);
-    if range.iter().flatten().any(|n| !(1.0..=RANGE_MAX + RANGE_AHEAD).contains(n)) {
-        bail!("{what}'s \"range\" is a distance from 1 to {RANGE_MAX}, in the map's units");
-    }
+    // (active and drawn at most RANGE_MAX; loaded, read sooner, RANGE_AHEAD more: a single 2000 reads its files at 2100)
     let [active, drawn, loaded] = range;
+    if [active, drawn].iter().flatten().any(|n| !(1.0..=RANGE_MAX).contains(n))
+        || loaded.is_some_and(|n| !(1.0..=RANGE_MAX + RANGE_AHEAD).contains(&n))
+    {
+        bail!(
+            "{what}'s \"range\" is a distance from 1 to {RANGE_MAX}, in the map's units (\"loaded\" to {})",
+            RANGE_MAX + RANGE_AHEAD
+        );
+    }
     if let Some(loaded) = loaded
         && [active, drawn].iter().flatten().any(|n| *n > loaded)
     {
@@ -1947,6 +1953,11 @@ mod tests {
                 "changes its EquipmentUser component itself",
             ),
             (r#""range": 0"#, "an actor's \"range\" is a distance from 1 to 2000"),
+            // (active and drawn to 2000, loaded to 2100: a single distance over 2000 is refused too)
+            (r#""range": {"active": 2100}"#, "is a distance from 1 to 2000, in the map's units (\"loaded\" to 2100)"),
+            (r#""range": {"drawn": 2001}"#, "is a distance from 1 to 2000"),
+            (r#""range": {"loaded": 2101}"#, "is a distance from 1 to 2000"),
+            (r#""range": 2001"#, "is a distance from 1 to 2000"),
             (r#""range": {}"#, "an actor's \"range\" is a distance, or { active, drawn, loaded }"),
             (r#""range": {"seen": 3}"#, "an actor's range"),
             (r#""range": {"drawn": 200, "loaded": 100}"#, "its files are read (\"loaded\") before"),
@@ -1974,6 +1985,11 @@ mod tests {
         );
         c.declare("actor", def.as_bytes()).unwrap();
         assert_eq!(range_of(&c.decls.last().unwrap().json), [None, Some(150.0), Some(250.0)]);
+        // (the farthest: 2000, its files read at 2100)
+        c.declare("actor", br#"{"id": "Far", "from": "Npc_Villager", "range": 2000}"#).unwrap();
+        assert_eq!(range_of(&c.decls.last().unwrap().json), [Some(2000.0), Some(2000.0), Some(2100.0)]);
+        c.declare("actor", br#"{"id": "Far2", "from": "Npc_Villager", "range": {"drawn": 2000, "loaded": 2100}}"#)
+            .unwrap();
         let e = c.declare("item", br#"{"id": "It", "from": "Obj_Gem", "holds": {"left": "Obj_Lamp"}}"#).unwrap_err();
         assert!(e.to_string().contains("holds"), "{e}");
         let place = |n: &str| {

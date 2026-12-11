@@ -1025,8 +1025,6 @@ fn word_in(s: &str, word: &str) -> bool {
     })
 }
 
-/// The component word of a reference: "LiftableRef" Liftable, "ModelInfoRef" ModelInfo, "CppExecutorParam"
-/// CppExecutor.
 /// What a `component-from`'s copies are named: the new actor's name and the component's word (the actor's own files
 /// of those types may have the actor's name).
 fn component_from_name(name: &str, used: &str) -> String {
@@ -1063,6 +1061,8 @@ fn component_from(
     Ok((plan.used.clone(), value))
 }
 
+/// The component word of a reference: "LiftableRef" Liftable, "ModelInfoRef" ModelInfo, "CppExecutorParam"
+/// CppExecutor.
 fn word_of(reference: &str) -> &str {
     let r = if reference.len() > 3 { reference.strip_suffix("Ref").unwrap_or(reference) } else { reference };
     if r.len() > 5 { r.strip_suffix("Param").unwrap_or(r) } else { r }

@@ -190,7 +190,8 @@ out of sight with `holds: false`.
 
 A person of the game's lives and is drawn within 80 of the player (the map's units), and its files are read within 180.
 Past that it is not there: it does not walk, and stands at its place when the player comes near. `range` changes that for every one
-of the actor: one distance for living and being drawn (its files read 100 sooner), or `{ active, drawn, loaded }`. A single
+of the actor: one distance for living and being drawn (its files read 100 sooner), or `{ active, drawn, loaded }`, each
+from 1: `active` and `drawn` to 2000, `loaded` to 2100. A single
 placement is made farther away with `place({ createRange })`. Each actor that lives is work in every frame: widen the
 few a scene needs.
 

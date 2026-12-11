@@ -38,7 +38,8 @@ export type ContentAdd = { readonly ref: string; readonly file: string }
  *  all another of the game's actors holds and wears (`from`), as that one does. */
 export type ContentHolds = { readonly right?: string; readonly left?: string } | { readonly from: string };
 /** How far from the player things happen to an actor, in the map's units: one distance for all of them, or each by
- *  itself (a person of the game's: active and drawn within 80, loaded within 180). */
+ *  itself (a person of the game's: active and drawn within 80, loaded within 180). `active` and `drawn` are 1 to 2000,
+ *  `loaded` 1 to 2100. */
 export type ContentRange = number | {
   /** Within this it lives: it moves, plays its animations and keeps its hours. */
   readonly active?: number;
