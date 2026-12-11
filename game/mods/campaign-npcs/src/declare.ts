@@ -61,7 +61,12 @@ export function declareNpcs(
     // the guard's (Zelda's Letter's type), its event the NPC's show row)
     const show = shows[npc.id];
     const gameParams = show
-      ? { ShowItemReplaceEventParam: { from: SHOW_DONOR, set: { "ShowItemReplaceEventParamList/0/EventName": eventSetting(show) } } }
+      ? {
+          ShowItemReplaceEventParam: {
+            from: SHOW_DONOR,
+            set: { "ShowItemReplaceEventParamList/0/EventName": eventSetting(show) },
+          },
+        }
       : undefined;
     for (const [map, id] of copies(npc)) {
       const acts = npc.day.filter((a) => a.map === map);
@@ -85,7 +90,8 @@ export function declareNpcs(
         if ("walk" in a) return { points: a.walk, closed: a.closed };
         if ("path" in a) {
           const drawn = own ? walkPathOf(map, a.path) : null;
-          if (!drawn) throw new Error(`data/npcs/${npc.id}: its day walks the path "${a.path}", which ${map} does not draw`);
+          if (!drawn)
+            throw new Error(`data/npcs/${npc.id}: its day walks the path "${a.path}", which ${map} does not draw`);
           return drawn;
         }
         return null;
@@ -101,11 +107,19 @@ export function declareNpcs(
         position: at("go" in first ? first.go : firstRound!.points[0]),
       });
       const walker = acts.map(round).find((r) => r !== null) ?? null;
-      const rail = walker ? path({ id: `${id}Path`, map: game, age: npc.age, points: walker.points.map(at), closed: walker.closed }) : null;
+      const rail = walker
+        ? path({ id: `${id}Path`, map: game, age: npc.age, points: walker.points.map(at), closed: walker.closed })
+        : null;
       const actions: ContentScheduleAction[] = acts.map((a) => {
         const when = acts.length > 1 ? { at: clock(a.at) } : {};
         if (!("go" in a)) return { ...when, gait: a.gait, walk: rail! };
-        return { ...when, gait: a.gait, go: at(a.go), ...(a.face !== undefined ? { face: face(a.face) } : {}), ...(a.animation ? { animation: a.animation } : {}) };
+        return {
+          ...when,
+          gait: a.gait,
+          go: at(a.go),
+          ...(a.face !== undefined ? { face: face(a.face) } : {}),
+          ...(a.animation ? { animation: a.animation } : {}),
+        };
       });
       schedule({ actor: copy, placement, map: game, age: npc.age, actions });
     }
@@ -128,13 +142,17 @@ export const nameLabel = (actor: string): string => `${actor}_Name`;
  *  characters and their places and rails): its own placement moved and turned (`place`), a place of its game day moved
  *  (`changes`' `anchor`), its placement made to follow a new rail (`changes`' `rail`: `rail` is that path's id, made by
  *  the caller). Null when its file states none of these. */
-export function takenPlacements(npc: Npc, rail: string | null): { target: string; description: string; placements: ContentPatchPlacementOp[] } | null {
+export function takenPlacements(
+  npc: Npc,
+  rail: string | null,
+): { target: string; description: string; placements: ContentPatchPlacementOp[] } | null {
   const t = npc.takes;
   if (!t) return null;
   const ops: ContentPatchPlacementOp[] = [];
   const move = (hash: string, m: { go: Point; face?: number }): void => {
     ops.push({ op: "set", hash: `0x${hash}`, path: "Translate", value: [...m.go] });
-    if (m.face !== undefined) ops.push({ op: "set", hash: `0x${hash}`, path: "Rotate", value: [0, (m.face * Math.PI) / 180, 0] });
+    if (m.face !== undefined)
+      ops.push({ op: "set", hash: `0x${hash}`, path: "Rotate", value: [0, (m.face * Math.PI) / 180, 0] });
   };
   if (npc.place) move(t.placement, npc.place);
   for (const c of npc.changes ?? []) {
@@ -143,7 +161,11 @@ export function takenPlacements(npc: Npc, rail: string | null): { target: string
   }
   if (!ops.length) return null;
   const age = npc.age === "child" ? "Child" : "Adult";
-  return { target: `Banc/${t.map}/${t.map}_${age}_Static.bcett.byml.zs`, description: `the campaign's NPC ${npc.id}: ${t.actor}'s placements in ${t.map}`, placements: ops };
+  return {
+    target: `Banc/${t.map}/${t.map}_${age}_Static.bcett.byml.zs`,
+    description: `the campaign's NPC ${npc.id}: ${t.actor}'s placements in ${t.map}`,
+    placements: ops,
+  };
 }
 
 /** The characters the game placed, taken where they stand: what each one's file states is changed and nothing else of
@@ -157,7 +179,10 @@ export function takenPlacements(npc: Npc, rail: string | null): { target: string
  *  day, naming the places, where the game's talk would not answer; on a Longshot that cannot keep it either, the day
  *  is refused here.
  *  Gives the taken characters declared, by NPC: `{ name, day }`, what was changed. */
-export function declareTaken(npcs: readonly Npc[], talked: (npc: string) => boolean = () => false): { [npc: string]: { name: boolean; day: boolean; placements: number } } {
+export function declareTaken(
+  npcs: readonly Npc[],
+  talked: (npc: string) => boolean = () => false,
+): { [npc: string]: { name: boolean; day: boolean; placements: number } } {
   const made: { [npc: string]: { name: boolean; day: boolean; placements: number } } = {};
   for (const npc of npcs) {
     const t = npc.takes;
@@ -167,7 +192,10 @@ export function declareTaken(npcs: readonly Npc[], talked: (npc: string) => bool
     if (npc.renamed) text({ file: NAMES, label: nameLabel(t.actor), text: npc.name });
     // (its placement, its game day's places, its game day's path: a placement patch, only what its file states)
     const walked = npc.changes?.find((c) => "rail" in c);
-    const railed = walked && "rail" in walked ? path({ id: `${taken(npc.id)}Rail`, map: t.map, age: npc.age, points: walked.rail, closed: walked.closed }) : null;
+    const railed =
+      walked && "rail" in walked
+        ? path({ id: `${taken(npc.id)}Rail`, map: t.map, age: npc.age, points: walked.rail, closed: walked.closed })
+        : null;
     const moved = takenPlacements(npc, railed);
     if (moved) patch(moved);
     made[npc.id] = { name: !!npc.renamed, day, placements: moved?.placements.length ?? 0 };
@@ -182,18 +210,36 @@ export function declareTaken(npcs: readonly Npc[], talked: (npc: string) => bool
       );
     }
     const walker = npc.day.find((a) => "walk" in a);
-    const rail = walker && "walk" in walker ? path({ id: `${taken(npc.id)}Path`, map: t.map, age: npc.age, points: walker.walk, closed: walker.closed }) : null;
+    const rail =
+      walker && "walk" in walker
+        ? path({ id: `${taken(npc.id)}Path`, map: t.map, age: npc.age, points: walker.walk, closed: walker.closed })
+        : null;
     const actions: ContentScheduleAction[] = npc.day.map((a) => {
       const when = npc.day.length > 1 ? { at: clock(a.at) } : {};
-      if ("go" in a) return { ...when, gait: a.gait, go: a.go, ...(a.face !== undefined ? { face: a.face } : {}), ...(a.animation ? { animation: a.animation } : {}) };
+      if ("go" in a)
+        return {
+          ...when,
+          gait: a.gait,
+          go: a.go,
+          ...(a.face !== undefined ? { face: a.face } : {}),
+          ...(a.animation ? { animation: a.animation } : {}),
+        };
       return { ...when, gait: a.gait, walk: rail! };
     });
     // (`keepTalk`: a field of the Longshot that has the feature; its types may be an older one's)
-    const def = { actor: t.actor, placement: t.placement, map: t.map, age: npc.age, actions, ...(keep && !copied ? { keepTalk: true } : {}) };
+    const def = {
+      actor: t.actor,
+      placement: t.placement,
+      map: t.map,
+      age: npc.age,
+      actions,
+      ...(keep && !copied ? { keepTalk: true } : {}),
+    };
     schedule(def as ContentSchedule);
   }
   return made;
 }
 
 /** A taken character's content id: its NPC's id, as a path's id takes it (a letter, then letters and digits). */
-const taken = (id: string): string => `T${id.replace(/(^|-)([a-z0-9])/g, (_, _d, c: string) => c.toUpperCase())}`.slice(0, 20);
+const taken = (id: string): string =>
+  `T${id.replace(/(^|-)([a-z0-9])/g, (_, _d, c: string) => c.toUpperCase())}`.slice(0, 20);

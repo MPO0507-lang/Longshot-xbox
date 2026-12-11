@@ -18,8 +18,10 @@ api = "0.1"
 runtime = "js"
 anchor = "data"
 content = "src/content.ts"
-entry = "src/main.tsx"
-permissions = ["actors.animate", "actors.read", "actors.remove", "actors.spawn", "actors.write", "audio", "content.add", "content.patch", "content.read", "state.read", "state.write", "storage", "ui.settings", "ui.window"]
+entry = "src/main.ts"
+permissions = ["actors.animate", "actors.read", "actors.remove", "actors.spawn", "actors.write", "audio", "content.add", "content.patch", "content.read", "state.read", "state.write", "storage", "ui.settings"]
+# (what its content cannot do without: each NPC is a copy placed and scheduled; the API guide, "requires")
+requires = ["content.actor", "content.place", "content.path", "content.schedule"]
 exports = ["here"]
 dependencies = ["? system/campaign-flags >= 0.1.0", "? system/campaign-items >= 0.1.0", "? system/campaign-maps >= 0.1.0", "? system/campaign-minigames >= 0.1.0", "? system/campaign-start >= 0.1.0"]
 multiplayer = "all"

@@ -6,6 +6,17 @@
   },
   "look": "Npc_Zora_002",
   "age": "child",
+  "x-why": "A day in a map of the game's, and a hider of the kids' seek (its spots in a campaign map): it runs between them, so it has its look's moves.",
+  "moves": {
+    "walk": {
+      "play": "Walk",
+      "speed": 1
+    },
+    "run": {
+      "play": "Walk",
+      "speed": 3
+    }
+  },
   "day": [
     {
       "at": "8:00",

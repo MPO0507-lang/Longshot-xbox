@@ -8,7 +8,10 @@ export default {
     await game.start();
     await game.frames(120);
     const logs = game.logs.map((l) => l.text);
-    assert.deepEqual(logs.filter((l) => /fault|rror/.test(l)), []);
+    assert.deepEqual(
+      logs.filter((l) => /fault|rror/.test(l)),
+      [],
+    );
     assert.ok(logs.includes("no campaign: this mod has no data to read, and does nothing"), logs.join(" | "));
   },
 } satisfies Tests;

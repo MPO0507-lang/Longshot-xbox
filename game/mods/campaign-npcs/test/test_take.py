@@ -4,7 +4,7 @@ walk, a story state under a flag; a second character placed twice): npc.json tak
 else; game-day.json holds its schedules as day rows and carries the catalog's notice; a character placed twice wants
 its placement named; one the map does not place is refused; npc.json is not written over.
 
-Run: python3 -I game/mods/campaign-npcs/tools/test_take.py
+Run: python3 -I game/mods/campaign-npcs/test/test_take.py (in test/: it never ships with the mod)
 It prints PASS or FAIL lines and exits 1 on a failure.
 """
 
@@ -14,7 +14,7 @@ import subprocess
 import sys
 import tempfile
 
-TAKE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "take.py")
+TAKE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools", "take.py")
 # (the catalog's notice, written in two parts: whole, it would make this file one `mod check` refuses as the game's)
 NOTICE = "longshot mod data: made on this PC" + " from the player's own game (its names and texts). Keep it on this PC."
 failed = []

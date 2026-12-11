@@ -1,0 +1,7 @@
+{
+  "format": "dialog/2",
+  "x-fixture": "Made up for the tests: the keeper's words, which only the dialogs mod makes a talk of (test/siblings.test.ts).",
+  "id": "keeper",
+  "npc": "keeper",
+  "triggers": [{ "id": "everyday", "inquiries": ["A fine day."] }]
+}

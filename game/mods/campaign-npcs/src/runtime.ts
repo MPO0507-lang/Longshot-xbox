@@ -22,7 +22,8 @@ function check(npcs: readonly Npc[], gone: Set<string>): boolean {
       if ((campaignMap(map) && !scheduledIn(npc, map)) || !inMap(s.map, map)) continue;
       const w = whereNow(npc);
       // (its day has it in this copy's own map: it stays. Told by the map's name, not by the game map Link is in:
-      // joined campaign maps are one map of the game, and its copy in one is not its copy in the other)
+      // joined campaign maps are one map of the game, and its copy in one is not its copy in the other. No action
+      // of its day holding now: it is nowhere, taken away here too)
       if (!w || w.map === map || gone.has(id)) continue;
       // (none yet: the map's actors are listed a frame after it loads; looked for again over the next frames)
       const here = list({ file: `:${id}` });
@@ -31,7 +32,7 @@ function check(npcs: readonly Npc[], gone: Set<string>): boolean {
         continue;
       }
       for (const a of here) despawn(a.actor, { fade: true });
-      log.info(`${npc.id}: in ${w.map} at this hour, not in ${map}`);
+      log.info(`${npc.id}: ${w.map === null ? "nowhere" : `in ${w.map}`} at this hour, not in ${map}`);
       gone.add(id);
     }
   }

@@ -3,4 +3,6 @@
 import { event } from "longshot/mods";
 import * as log from "longshot/log";
 
-event("system/campaign-npcs:here").on(({ keys }) => log.info(`heard here: ${Object.keys(keys).sort().join(",") || "none"}`));
+event("system/campaign-npcs:here").on(({ keys }) =>
+  log.info(`heard here: ${Object.keys(keys).sort().join(",") || "none"}`),
+);

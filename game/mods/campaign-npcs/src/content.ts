@@ -32,14 +32,33 @@ const npcs = readNpcs({ seeks });
 checkSeeks(seeks, npcs);
 // (an NPC the runtime moves between places walks there: never a jump)
 checkMoves(npcs);
-const talks = Object.fromEntries(npcs.filter((n) => files.exists(`${dataDir(NPCS)}/${n.id}/dialog.json`)).map((n) => [n.id, talkRow(n.id)] as const));
+// (a talk and a show are rows the dialogs mod makes of an NPC's dialog.json: without it, none is named, and the NPC
+// stands and walks, and says nothing)
+const withDialog = npcs.filter((n) => files.exists(`${dataDir(NPCS)}/${n.id}/dialog.json`));
+const talks = Object.fromEntries(
+  (withDialog.length && there(MODS.dialogs, "an NPC's talk (its dialog.json)") ? withDialog : []).map(
+    (n) => [n.id, talkRow(n.id)] as const,
+  ),
+);
 // (an NPC whose dialog answers an item shown (a trigger's `when.shown`): its show, the row the dialogs make beside its
 // talk, played by the game when Link shows it the item)
+// (only looked into: the dialogs submod reads and checks the dialog, and refuses one that is not JSON, by its file;
+// here such a one is said and read as holding nothing, so it stops nothing of the NPCs)
+const dialogOf = (id: string): { triggers?: unknown; while?: unknown } | null => {
+  const file = `${dataDir(NPCS)}/${id}/dialog.json`;
+  try {
+    return JSON.parse(files.textSync(file)) as { triggers?: unknown; while?: unknown } | null;
+  } catch (e) {
+    log.warn(`npcs: ${file} is not JSON (${String(e)}): no show and no flag of it read here`);
+    return null;
+  }
+};
+const dialogs = new Map(Object.keys(talks).map((id) => [id, dialogOf(id)] as const));
 const shows = Object.fromEntries(
   Object.keys(talks)
     .filter((id) => {
-      // (only looked into: the dialogs submod reads and checks the dialog; one that is not as it should be answers no show here)
-      const d = JSON.parse(files.textSync(`${dataDir(NPCS)}/${id}/dialog.json`)) as { triggers?: unknown } | null;
+      // (one that is not as it should be answers no show here)
+      const d = dialogs.get(id) ?? null;
       const triggers: readonly unknown[] = Array.isArray(d?.triggers) ? d.triggers : [];
       return triggers.some((t) => (t as { when?: { shown?: unknown } } | null)?.when?.shown !== undefined);
     })
@@ -49,7 +68,7 @@ const shows = Object.fromEntries(
 // clear, on a day of ours too (Longshot copies it there), so it is not bound for good; only looked into, as above)
 const under = new Set(
   Object.keys(talks).filter((id) => {
-    const d = JSON.parse(files.textSync(`${dataDir(NPCS)}/${id}/dialog.json`)) as { while?: unknown } | null;
+    const d = dialogs.get(id) ?? null;
     return typeof d?.while === "string";
   }),
 );
@@ -63,5 +82,7 @@ const tookDay = Object.values(taken).filter((t) => t.day).length;
 const movedIn = Object.values(taken).filter((t) => t.placements).length;
 log.info(
   `npcs: ${npcs.length} NPCs, ${Object.values(copies).reduce((n, m) => n + Object.keys(m).length, 0)} copies placed, ${Object.keys(talks).length} talking through their dialogs, ${Object.keys(shows).length} answering an item shown` +
-    (Object.keys(taken).length ? `; ${Object.keys(taken).length} of the game's own taken (${tookDay} with a day of ours${movedIn ? `, ${movedIn} with placements changed` : ""})` : ""),
+    (Object.keys(taken).length
+      ? `; ${Object.keys(taken).length} of the game's own taken (${tookDay} with a day of ours${movedIn ? `, ${movedIn} with placements changed` : ""})`
+      : ""),
 );

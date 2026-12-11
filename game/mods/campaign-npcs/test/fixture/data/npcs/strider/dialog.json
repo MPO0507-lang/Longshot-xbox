@@ -1,0 +1,1 @@
+{ "format": "dialog/2", "id": "strider", "triggers": [ { "id": "everyday", "inquiries": ["(a dialog with a mistake: its closing brackets left out)"]

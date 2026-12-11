@@ -21,33 +21,61 @@ const bytesOf = (s: string): number[] =>
     return b;
   });
 const order = (a: string, b: string): number => {
-  const x = bytesOf(a), y = bytesOf(b);
+  const x = bytesOf(a),
+    y = bytesOf(b);
   for (let i = 0; i < Math.min(x.length, y.length); i++) if (x[i] !== y[i]) return x[i] - y[i];
   return x.length - y.length;
 };
 
 export function byml(root: Node): Uint8Array {
-  const keys = new Set<string>(), strings = new Set<string>();
+  const keys = new Set<string>(),
+    strings = new Set<string>();
   collect(root, keys, strings);
-  const keyList = [...keys].sort(order), strList = [...strings].sort(order);
+  const keyList = [...keys].sort(order),
+    strList = [...strings].sort(order);
   const out: number[] = [];
   const u8 = (v: number) => out.push(v & 0xff);
-  const u24 = (v: number) => { u8(v); u8(v >> 8); u8(v >> 16); };
-  const u32 = (v: number) => { u24(v); u8(v >>> 24); };
-  const set32 = (at: number, v: number) => { out[at] = v & 0xff; out[at + 1] = (v >> 8) & 0xff; out[at + 2] = (v >> 16) & 0xff; out[at + 3] = (v >>> 24) & 0xff; };
-  const align = () => { while (out.length % 4) u8(0); };
+  const u24 = (v: number) => {
+    u8(v);
+    u8(v >> 8);
+    u8(v >> 16);
+  };
+  const u32 = (v: number) => {
+    u24(v);
+    u8(v >>> 24);
+  };
+  const set32 = (at: number, v: number) => {
+    out[at] = v & 0xff;
+    out[at + 1] = (v >> 8) & 0xff;
+    out[at + 2] = (v >> 16) & 0xff;
+    out[at + 3] = (v >>> 24) & 0xff;
+  };
+  const align = () => {
+    while (out.length % 4) u8(0);
+  };
   const table = (list: string[]): number => {
     align();
     const start = out.length;
-    u8(0xc2); u24(list.length);
+    u8(0xc2);
+    u24(list.length);
     const offs = out.length;
     for (let i = 0; i <= list.length; i++) u32(0);
-    list.forEach((s, i) => { set32(offs + 4 * i, out.length - start); for (const b of bytesOf(s)) u8(b); u8(0); });
+    list.forEach((s, i) => {
+      set32(offs + 4 * i, out.length - start);
+      for (const b of bytesOf(s)) u8(b);
+      u8(0);
+    });
     set32(offs + 4 * list.length, out.length - start);
     return start;
   };
   // (the header, its offsets filled in below)
-  u8(0x59); u8(0x42); u8(7); u8(0); u32(0); u32(0); u32(0);
+  u8(0x59);
+  u8(0x42);
+  u8(7);
+  u8(0);
+  u32(0);
+  u32(0);
+  u32(0);
   set32(4, table(keyList));
   set32(8, table(strList));
   const node = (n: Node): number => {
@@ -56,7 +84,8 @@ export function byml(root: Node): Uint8Array {
       const kids = n.map((c) => (typeof c === "string" ? -1 : node(c)));
       align();
       const start = out.length;
-      u8(0xc0); u24(n.length);
+      u8(0xc0);
+      u24(n.length);
       for (const c of n) u8(typeof c === "string" ? 0xa0 : Array.isArray(c) ? 0xc0 : 0xc1);
       align();
       n.forEach((c, i) => u32(typeof c === "string" ? strList.indexOf(c) : kids[i]));
@@ -66,7 +95,8 @@ export function byml(root: Node): Uint8Array {
     const kids = entries.map(([, c]) => (typeof c === "string" ? -1 : node(c)));
     align();
     const start = out.length;
-    u8(0xc1); u24(entries.length);
+    u8(0xc1);
+    u24(entries.length);
     entries.forEach(([k, c], i) => {
       u24(keyList.indexOf(k));
       u8(typeof c === "string" ? 0xa0 : Array.isArray(c) ? 0xc0 : 0xc1);

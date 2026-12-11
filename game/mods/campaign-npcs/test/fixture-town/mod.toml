@@ -1,5 +1,5 @@
 # A campaign of the tests' (test/siblings.test.ts): one NPC whose day is in a map of the game's own (a made-up name),
-# with no talk, no seek and no reaction: it asks for no other mod.
+# with words (its dialog.json: a talk only with the dialogs mod), no seek and no reaction: it asks for no other mod.
 id = "test/fixture-town"
 name = "Fixture: a town"
 version = "0.1.0"

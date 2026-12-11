@@ -17,12 +17,27 @@ import { type V, along, lengthOf, nextWaypoint } from "../vendor/@longshot/campa
 /** What a walker does once at the end of its way. */
 export type Then =
   | { readonly kind: "stand" }
-  | { readonly kind: "round"; readonly points: readonly V[]; readonly closed: boolean; readonly i: number; readonly dir: 1 | -1 }
+  | {
+      readonly kind: "round";
+      readonly points: readonly V[];
+      readonly closed: boolean;
+      readonly i: number;
+      readonly dir: 1 | -1;
+    }
   | { readonly kind: "leave" };
 
 /** A walk on: its way (null while the game's path is asked), how far along it is, its move, and what then; `look`: the
  *  walker's look (its animation set: what a missing state is known by). */
-export type Walking = { points: V[] | null; d: number; length: number; readonly move: Move; readonly then: Then; readonly look?: string; played?: boolean; refused?: number };
+export type Walking = {
+  points: V[] | null;
+  d: number;
+  length: number;
+  readonly move: Move;
+  readonly then: Then;
+  readonly look?: string;
+  played?: boolean;
+  refused?: number;
+};
 
 /** The moves' states a look's animation set has not (the game's error once), by look and state: a walker of that look
  *  is put at its place. Another look with a state of the same name still walks. */
@@ -30,7 +45,8 @@ const missing = new Set<string>();
 const lack = (move: Move, look = ""): string => `${look}/${move.play}`;
 
 /** Frames in a row a move's state may be refused without an error (`play` answering false: the actor not animated
- *  that frame) before its look is taken to lack it. */
+ *  that frame, the game out of play) before that walk is given up: the walker put at its place, its look not in
+ *  question (only the game's error, thrown, says a look lacks a state). */
 const REFUSALS = 30;
 
 /** How far up or down a straight line may go when the game has no path to give (metres): a step on one floor. Farther
@@ -47,19 +63,38 @@ export async function route(from: V, to: V): Promise<V[]> {
 const straight = (from: V, to: V): V[] => (Math.abs(to.y - from.y) <= ONE_LEVEL ? [from, to] : [to]);
 
 /** The game's path over its navmesh from `from` to `to` (its ends the two places themselves), `whole`: only one that
- *  reaches `to`; null when it has none (no navmesh there, a build without `nav.path`, no such way). `toItsEnd`: a way
+ *  reaches `to`; null when it has none (no navmesh there, a build without `nav.path`, no such way; one that stops
+ *  short on another level than `to`: `navWay`). `toItsEnd`: a way
  *  that does not reach `to` ends where the navmesh does (a way out of the map off its floor: Emberfall's hole into the
  *  kids' hideout, walked to its rim), not on at `to`. */
 export async function gameRoute(from: V, to: V, whole: boolean, toItsEnd = false): Promise<V[] | null> {
   // (asked through `has`: a build without it has no path to give)
   if (!has("nav.path")) return null;
   try {
-    const r = await nav.path(from, to);
-    if (r && r.points.length >= 2 && (r.complete || !whole)) return r.complete || !toItsEnd ? [from, ...r.points.slice(1, -1), to] : [from, ...r.points.slice(1)];
+    return navWay(from, to, await nav.path(from, to), whole, toItsEnd);
   } catch (e) {
     log.warn(`npcs: the game's path from ${JSON.stringify(from)} to ${JSON.stringify(to)}: ${String(e)}`);
   }
   return null;
+}
+
+/** The way `gameRoute` makes of the game's answer `r` to `nav.path(from, to)` (null: no way). A whole path ends at
+ *  `to`. One that stops short is walked to where the navmesh ends, then on to `to` only when that is a step on one
+ *  level from there: farther (a grotto under the town) there is no way, and the walker is put at its place, never
+ *  walked through the ground. */
+export function navWay(
+  from: V,
+  to: V,
+  r: { readonly points: readonly V[]; readonly complete: boolean } | null,
+  whole: boolean,
+  toItsEnd: boolean,
+): V[] | null {
+  if (!r || r.points.length < 2 || !(r.complete || whole === false)) return null;
+  if (r.complete) return [from, ...r.points.slice(1, -1), to];
+  const way = [from, ...r.points.slice(1)];
+  if (toItsEnd) return way;
+  const end = r.points[r.points.length - 1];
+  return straight(end, to).length === 2 ? [...way, to] : null;
 }
 
 /** A leaving walker's way toward its way out of the map (`to`, an exit's place), never put there: the game's path as far
@@ -91,7 +126,9 @@ export async function wayOutOf(from: V, to: V): Promise<V[]> {
       }
       if (near) {
         const edge = { x: near.position.x, y: near.position.y, z: near.position.z };
-        log.info(`npcs: a way out toward ${at}: to the navmesh's nearest point ${[edge.x, edge.y, edge.z].map((v) => v.toFixed(1)).join(",")}`);
+        log.info(
+          `npcs: a way out toward ${at}: to the navmesh's nearest point ${[edge.x, edge.y, edge.z].map((v) => v.toFixed(1)).join(",")}`,
+        );
         return (await gameRoute(from, edge, true)) ?? straight(from, edge);
       }
     } catch (e) {
@@ -113,7 +150,15 @@ export function viaPath(from: V, via: readonly V[], to: V): V[] {
 /** A walk begun from `from` to `to`: straight when `via` is empty (a round's leg: drawn straight between its own
  *  points); else its way asked of the game, the walker waiting where it is meanwhile: the game's path over the
  *  navmesh, or, where it has no whole one, along the drawn path (`via`) the map has for it. */
-export function walkTo(from: V, to: V, move: Move, then: Then, still: () => boolean, via?: readonly V[], look?: string): Walking {
+export function walkTo(
+  from: V,
+  to: V,
+  move: Move,
+  then: Then,
+  still: () => boolean,
+  via?: readonly V[],
+  look?: string,
+): Walking {
   const w: Walking = { points: null, d: 0, length: 0, move, then, ...(look !== undefined ? { look } : {}) };
   if (via && !via.length) {
     w.points = [from, to];
@@ -170,20 +215,20 @@ export function step(key: string, w: Walking, dt: number): boolean {
   }
   // (played as each walk starts, and again whenever the body is found in another state)
   if (!missing.has(state) && (!w.played || animation(actor)?.[animSlots.body]?.name !== w.move.play)) {
-    let why: string | null = null;
     try {
-      // (the game refuses a state its look has not: thrown. Answered false, it could not play it this frame (the
-      // actor not animated just then): asked again the next, and only refused on and on is the look taken to lack it)
+      // (the game refuses a state its look has not: thrown, and the look known to lack it. Answered false, it could
+      // not play it this frame (the actor not animated just then, the game out of play): asked again the next, and
+      // refused on and on, this walk alone ends at its place)
       if (play(actor, animSlots.body, w.move.play)) {
         w.played = true;
         w.refused = 0;
-      } else if ((w.refused = (w.refused ?? 0) + 1) >= REFUSALS) why = `its look does not play ${w.move.play}`;
+      } else if ((w.refused = (w.refused ?? 0) + 1) >= REFUSALS) {
+        log.warn(`npcs: ${key}'s walk: ${w.move.play} not played for ${REFUSALS} frames: put at its place`);
+        w.d = w.length;
+      }
     } catch (e) {
-      why = String(e);
-    }
-    if (why !== null) {
       missing.add(state);
-      log.warn(`npcs: ${key}'s walk: ${why}: put at its place`);
+      log.warn(`npcs: ${key}'s walk: ${String(e)}: put at its place`);
       w.d = w.length;
     }
   }

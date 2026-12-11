@@ -56,9 +56,10 @@ export declare function takenHere(npc: Npc): import("longshot").ActorInfo | null
 /** The NPC's copy in the map Link is in (a game map's, scheduled there, or a campaign map's, spawned), as listed this
  *  frame, or null: of its copies there (joined campaign maps are one game map), its action's map's first. */
 export declare function copyHere(npc: Npc): import("longshot").ActorInfo | null;
-/** Where the NPC is at this hour, by its day: the map and what it does there. */
+/** Where the NPC is at this hour, by its day: the map and what it does there; `map` null when no action of its day
+ *  holds (nowhere); null with no clock. */
 export declare function whereNow(npc: Npc): {
-    map: string;
+    map: string | null;
     doing: string;
 } | null;
 export {};

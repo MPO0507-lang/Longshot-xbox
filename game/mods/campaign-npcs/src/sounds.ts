@@ -48,7 +48,7 @@ export function startNpcSounds(npcs: readonly Npc[]): void {
     if (hour === null || hour === undefined) return;
     for (const npc of npcs) {
       const a = actionAt(npc, hour);
-      if (!("go" in a) || !a.sound || !inMap(s.map, a.map)) {
+      if (!a || !("go" in a) || !a.sound || !inMap(s.map, a.map)) {
         next.delete(npc.id);
         continue;
       }

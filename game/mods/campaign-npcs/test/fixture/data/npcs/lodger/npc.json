@@ -4,9 +4,15 @@
   "name": {
     "en": "Lodger"
   },
-  "x-why": "Held by a flag in one campaign map (spawned there by the runtime), then plain in another (the game's schedule there): its spawned copy goes when its day moves on (test/runtime.test.ts).",
+  "x-why": "Held by a flag in one campaign map (spawned there by the runtime), then plain in another (the game's schedule there): its spawned copy walks out when its day moves on, so it has its look's move (test/runtime.test.ts).",
   "look": "Npc_Hylia_003_Child",
   "age": "child",
+  "moves": {
+    "walk": {
+      "play": "Walk",
+      "speed": 1
+    }
+  },
   "day": [
     {
       "at": 0,

@@ -56,7 +56,11 @@ function react(npc: Npc, r: Reaction, shown: Shown): void {
   changed();
   try {
     // (turned to Link: 0 faces +z)
-    setRotation(here.actor, { yaw: (Math.atan2(shown.at.x - p.x, shown.at.z - p.z) * 180) / Math.PI, pitch: 0, roll: 0 });
+    setRotation(here.actor, {
+      yaw: (Math.atan2(shown.at.x - p.x, shown.at.z - p.z) * 180) / Math.PI,
+      pitch: 0,
+      roll: 0,
+    });
     if (r.play) play(here.actor, animSlots.body, r.play, { blend: 0.15, rate: 1 });
     if (r.expression) play(here.actor, animSlots.face, r.expression);
   } catch (e) {
@@ -77,11 +81,11 @@ function react(npc: Npc, r: Reaction, shown: Shown): void {
 /** An NPC done reacting given back its day's animation there (a posed one its pose: present.ts), else standing. */
 function back(key: string, npc: Npc): void {
   const a = actionAt(npc, gameState().timeOfDay ?? 12);
-  if ("go" in a && a.pose) return;
+  if (a && "go" in a && a.pose) return;
   const actor = list({ key })[0]?.actor;
   if (!actor) return;
   try {
-    play(actor, animSlots.body, ("go" in a && a.animation) || "Wait", { blend: 0.3 });
+    play(actor, animSlots.body, (a && "go" in a && a.animation) || "Wait", { blend: 0.3 });
   } catch {
     // (a schedule's animation that is not a state of its graph: the game's schedule plays it again)
     try {

@@ -22,13 +22,16 @@ export function takeOne(actor, at, map, age, placed) {
     if (!mine.length)
         return { why: `${map} does not place ${actor}: the game brings it in itself (a scene, a state of the story), so it cannot be taken where it stands` };
     const far = (p) => Math.hypot(p.position[0] - at.x, p.position[2] - at.z);
-    const p = mine.reduce((best, x) => (far(x) < far(best) ? x : best));
+    const fixed = mine.filter((x) => x.layer !== "dynamic");
+    const p = (fixed.length ? fixed : mine).reduce((best, x) => (far(x) < far(best) ? x : best));
+    const dynamic = p.layer === "dynamic";
     const where = mapAndAge(map, age);
     const id = idOf(actor);
     const shared = sharingSchedule(actor).slice(1);
     const notes = [
         ...(mine.length > 1 ? [`${map} places ${actor} ${mine.length} times: this is the placement nearest to it; a day or a talk given it is every placement's`] : []),
         ...(shared.length ? [`${shared.join(", ")} share${shared.length === 1 ? "s" : ""} its schedule file: a day or a talk given it is theirs too`] : []),
+        ...(dynamic ? [`${map} places ${actor} in its dynamic file only: a "day", a "place" or "changes" is not yet (Longshot's schedule and placement patch are of the static file); its "name" can be given`] : []),
     ];
     return {
         npc: { format: "npc/3", id, takes: { actor, map: where.map, placement: p.id }, age: where.age },

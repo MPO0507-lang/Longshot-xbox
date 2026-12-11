@@ -5,7 +5,7 @@
       "name": "@longshot/campaign-lib",
       "version": "0.1.0",
       "license": "GPL-3.0-or-later",
-      "sha256": "c50eca53580ef36cf2105f5834441738a7d38d8b6848b62444b91f24ac9021b3",
+      "sha256": "666e060b0a140806add424bf2d4de25e37b12d06060c04eb4b0becb543b76efe",
       "files": [
         "dist/data/files.d.ts",
         "dist/data/files.js",
@@ -85,6 +85,7 @@
     }
   ],
   "imports": {
+    "@longshot/campaign-lib/data/files": "vendor/@longshot/campaign-lib@0.1.0/dist/data/files.js",
     "@longshot/campaign-lib/data/frames": "vendor/@longshot/campaign-lib@0.1.0/dist/data/frames.js",
     "@longshot/campaign-lib/data/ground": "vendor/@longshot/campaign-lib@0.1.0/dist/data/ground.js",
     "@longshot/campaign-lib/data/load": "vendor/@longshot/campaign-lib@0.1.0/dist/data/load.js",

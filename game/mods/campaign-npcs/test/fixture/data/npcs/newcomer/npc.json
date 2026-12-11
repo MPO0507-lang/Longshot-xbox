@@ -1,0 +1,24 @@
+{
+  "format": "flame.npc/2",
+  "id": "newcomer",
+  "name": {
+    "en": "Newcomer"
+  },
+  "x-why": "A day wholly under a flag: nowhere until it is set, then at its place in the town, its action's animation played there (test/runtime.test.ts).",
+  "look": "Npc_Hylia_003_Child",
+  "age": "child",
+  "day": [
+    {
+      "id": "arrived",
+      "at": 0,
+      "map": "emberfall",
+      "go": [
+        3,
+        0,
+        3
+      ],
+      "while": "Arrived",
+      "animation": "Roll"
+    }
+  ]
+}

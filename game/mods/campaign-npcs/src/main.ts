@@ -4,12 +4,13 @@
 // they are, for another mod (the campaign's talks, scenes, minigames): shared/present.ts.
 
 import * as log from "longshot/log";
-import { Scroll, Window, mount, useState } from "longshot/ui";
 
 import { nextFrame } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/frames.js";
 import { loadData } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/load.js";
+import { noCampaign } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/files.js";
 import { event } from "longshot/mods";
-import { update } from "longshot/game";
+import { mapLoaded, update } from "longshot/game";
+import { removed, spawned } from "longshot/actors";
 
 import { MODS } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/mods.js";
 import { inGame } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/siblings.js";
@@ -20,7 +21,7 @@ import { useMapsLaid } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/la
 import { SEEKS, readSeeks } from "../vendor/@longshot/campaign-lib@0.1.0/dist/minigames/seek.js";
 import { begun } from "../vendor/@longshot/campaign-lib@0.1.0/dist/start/begun.js";
 import { START_DIR, readStart } from "../vendor/@longshot/campaign-lib@0.1.0/dist/start/start.js";
-import { NpcsPage } from "./debug.tsx";
+import { mountDebug } from "./debug.tsx";
 import { startCampaignNpcs } from "./present.ts";
 import { startNpcs } from "./runtime.ts";
 import { NPCS, checkSeeks, readNpcsSpread } from "../vendor/@longshot/campaign-lib@0.1.0/dist/npcs/catalog.js";
@@ -64,15 +65,18 @@ const seeks = inGame(MODS.minigames) ? readSeeks(read) : [];
 const npcs: Npc[] = await readNpcsSpread({ seeks }, read, nextFrame);
 checkSeeks(seeks, npcs);
 await nextFrame();
-readFlagsWith((id) => getFlag(`:${id}`) !== 0);
-startNpcs(npcs);
-await mapsRead;
-// (none spawned before a new playthrough is taken to its start: that second load of the map would spawn them twice)
-startCampaignNpcs(npcs, () => begun(start));
-await nextFrame();
-startNpcSounds(npcs);
-startReactions(npcs);
-startTellingHere(npcs);
+// (no campaign played, so no NPC: nothing runs, no frame nor map load is listened to, the loading screen never held)
+if (!noCampaign()) {
+  readFlagsWith((id) => getFlag(`:${id}`) !== 0);
+  startNpcs(npcs);
+  await mapsRead;
+  // (none spawned before a new playthrough is taken to its start: that second load of the map would spawn them twice)
+  startCampaignNpcs(npcs, () => begun(start));
+  await nextFrame();
+  startNpcSounds(npcs);
+  startReactions(npcs);
+  startTellingHere(npcs);
+}
 
 /** The NPCs spawned where Link is, by id: their actors' keys, as last told (`here`). */
 let hereNow: { [npc: string]: string } = {};
@@ -82,9 +86,23 @@ let hereNow: { [npc: string]: string } = {};
  *  shot's NPC); `here()` answers the same for one that starts later. */
 const told = event<{ keys: { [npc: string]: string } }>("here");
 
+/** Seconds between looks at who is here, when no actor came or went: an NPC moves on by the hour. */
+const HERE_EVERY = 0.25;
+
 function startTellingHere(all: readonly Npc[]): void {
   let last = "{}";
-  update.on(() => {
+  // (looked at as an actor comes or goes, or the map loads, and a few times a second for the hour: not every frame)
+  let changed = true;
+  let wait = 0;
+  const look = () => void (changed = true);
+  spawned.on(look);
+  removed.on(look);
+  mapLoaded.on(look);
+  update.on((e) => {
+    wait -= e.dt;
+    if (!changed && wait > 0) return;
+    changed = false;
+    wait = HERE_EVERY;
     const keys: { [npc: string]: string } = {};
     for (const p of presentNow(all)) if (p.key) keys[p.npc.id] = p.key;
     const now = JSON.stringify(keys);
@@ -101,13 +119,5 @@ export function here(): { [npc: string]: string } {
   return { ...hereNow };
 }
 
-function Debug() {
-  const [open, setOpen] = useState(false);
-  return (
-    <Window title="NPCs" onOpen={() => setOpen(true)} onClose={() => setOpen(false)}>
-      {open ? <Scroll><NpcsPage npcs={npcs} /></Scroll> : null}
-    </Window>
-  );
-}
-mount(<Debug />, { surface: "debug" });
+mountDebug(npcs);
 log.info("npcs: started");

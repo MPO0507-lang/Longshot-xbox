@@ -12,7 +12,22 @@
 // `out` walks there, then is gone. A map's loading screen is held (game.holdMap) until the NPCs it has at that hour are
 // spawned, faced and doing their action there, so none pops in once the player sees the map.
 
-import { animSlots, animation, list, play, remove, removed, setAnimationRules, setAnimRate, setPosition, setRotation, setVisible, spawn, spawned, stopAnimation } from "longshot/actors";
+import {
+  animSlots,
+  animation,
+  list,
+  play,
+  remove,
+  removed,
+  setAnimationRules,
+  setAnimRate,
+  setPosition,
+  setRotation,
+  setVisible,
+  spawn,
+  spawned,
+  stopAnimation,
+} from "longshot/actors";
 import player from "longshot/player";
 import { holdMap, mapLoading, state as gameState, update } from "longshot/game";
 import type { MapHold } from "longshot";
@@ -102,7 +117,9 @@ function rule(present: Iterable<Present>, was: string): string {
   // (the API keeps 16 rules a mod: past them an NPC's pose, face or walk is the game's to play over; said once)
   if (rules.length > RULES_MAX && !rulesSaid) {
     rulesSaid = true;
-    log.warn(`npcs: ${rules.length} animation rules wanted, ${RULES_MAX} kept (actors.setAnimationRules' most): the NPCs past them are not held in their pose, face or walk`);
+    log.warn(
+      `npcs: ${rules.length} animation rules wanted, ${RULES_MAX} kept (actors.setAnimationRules' most): the NPCs past them are not held in their pose, face or walk`,
+    );
   }
   try {
     setAnimationRules(rules.slice(0, RULES_MAX));
@@ -147,21 +164,43 @@ function still(key: string, id: string): void {
 }
 
 /** An NPC's action's own animation at its place (`animation`, its look's state), played once the game lists it, as
- *  the game's schedules play theirs at a place: not held, the game's behaviour its own after it. A state its look has
- *  not is said once. */
+ *  the game's schedules play theirs at a place: not held, the game's behaviour its own after it. `play` answering false
+ *  (outside play: a menu, a scene; or the actor not animated that frame) is asked again the next frame: while the game
+ *  is out of play without counting, in play up to REFUSALS frames. A state its look has not (thrown), or refused on
+ *  and on in play, is said once. `still`: whether it is still that NPC's action there (else nothing more is asked). */
 const notDone = new Set<string>();
-function doing(key: string, name: string, id: string, tries = 0): void {
+const REFUSALS = 30;
+/** Frames an animation is asked again for while the game is out of play (a long scene): a minute. */
+const OUT_OF_PLAY = 3600;
+export function doing(
+  key: string,
+  name: string,
+  id: string,
+  still: () => boolean = () => true,
+  tries = 0,
+  refused = 0,
+): void {
+  if (!still()) return;
+  const again = (t: number, r: number) => void nextFrame().then(() => doing(key, name, id, still, t, r));
   const actor = list({ key })[0]?.actor;
   if (!actor) {
-    if (tries < 30) void nextFrame().then(() => doing(key, name, id, tries + 1));
+    if (tries < 30) again(tries + 1, refused);
     return;
   }
+  let why: string | null = null;
   try {
-    if (!play(actor, animSlots.body, name)) throw new Error("not played");
+    if (!play(actor, animSlots.body, name)) {
+      const inPlay = gameState().mode === "play";
+      if (inPlay ? refused + 1 < REFUSALS : tries < OUT_OF_PLAY)
+        return again(tries + 1, inPlay ? refused + 1 : refused);
+      why = "not played";
+    }
   } catch (e) {
-    if (!notDone.has(`${id}/${name}`)) log.warn(`npcs: ${id}'s ${name}: ${String(e)}`);
-    notDone.add(`${id}/${name}`);
+    why = String(e);
   }
+  if (why === null) return;
+  if (!notDone.has(`${id}/${name}`)) log.warn(`npcs: ${id}'s ${name}: ${why}`);
+  notDone.add(`${id}/${name}`);
 }
 
 /** An NPC turned to its facing (degrees about y), once the game lists it (a frame after its spawn, or a few). */
@@ -235,7 +274,9 @@ export function startCampaignNpcs(
     const all = spawning;
     spawning = [];
     // (let go whatever became of the spawns: one that failed never keeps the screen up)
-    void Promise.allSettled(all).then(() => nextFrame()).then(() => h.release());
+    void Promise.allSettled(all)
+      .then(() => nextFrame())
+      .then(() => h.release());
   };
   /** Each NPC's action at the last look while Link stayed in this map: one whose day takes it here from another map
    *  while Link watches walks in from the way it came (never made at its place). */
@@ -263,18 +304,25 @@ export function startCampaignNpcs(
   /** Its day takes it to the map `to`: it walks out by its way toward that map (its action's `out`, else the map's exit
    *  or seam to it), then is gone. */
   const walkOut = (p: Present, to: string) => {
-    if (!p.key)
-      return;
+    if (!p.key) return;
     const out = p.action.out ? placed(p.action.map, p.action.out) : wayOut(p.action.map, to);
-    if (!out)
-      return;
+    if (!out) return;
     log.info(`npcs: ${p.npc.id} walks out of the map, toward ${to}`);
     begin(p, here(p.key, p.at), { x: out[0], y: out[1], z: out[2] }, { kind: "leave" });
   };
   const walkOn = (p: Present, spot: Spot): void => {
     const from = here(p.key!, p.at);
-    Object.assign(p, { at: spot.at, yaw: spot.yaw, pose: spot.pose, rate: spot.rate, expression: spot.expression, action: spot.action });
-    log.info(`npcs: ${p.npc.id} ${spot.round ? "walks its round" : "walks to its next place"}${spot.action.id ? ` (${spot.action.id})` : ""}`);
+    Object.assign(p, {
+      at: spot.at,
+      yaw: spot.yaw,
+      pose: spot.pose,
+      rate: spot.rate,
+      expression: spot.expression,
+      action: spot.action,
+    });
+    log.info(
+      `npcs: ${p.npc.id} ${spot.round ? "walks its round" : "walks to its next place"}${spot.action.id ? ` (${spot.action.id})` : ""}`,
+    );
     if (spot.round) round(p, from, spot.round);
     else begin(p, from, spot.at, { kind: "stand" }, spot.via);
   };
@@ -286,8 +334,17 @@ export function startCampaignNpcs(
     const away = Math.hypot(from.x - spot.at.x, from.z - spot.at.z) > ARRIVED;
     const stays = away && !p.npc.unseen;
     // (its place is the new one even when it stays: asked once, not again each look)
-    Object.assign(p, { at: spot.at, yaw: spot.yaw, pose: spot.pose, rate: spot.rate, expression: spot.expression, action: spot.action, walk: null });
-    if (stays) log.warn(`npcs: ${p.npc.id} has no move to its next place (${spot.action.id ?? "?"}): it stays where it is`);
+    Object.assign(p, {
+      at: spot.at,
+      yaw: spot.yaw,
+      pose: spot.pose,
+      rate: spot.rate,
+      expression: spot.expression,
+      action: spot.action,
+      walk: null,
+    });
+    if (stays)
+      log.warn(`npcs: ${p.npc.id} has no move to its next place (${spot.action.id ?? "?"}): it stays where it is`);
     const actor = list({ key: p.key! })[0]?.actor;
     if (away && p.npc.unseen && actor) {
       try {
@@ -297,9 +354,14 @@ export function startCampaignNpcs(
       }
     }
     face(p.key!, spot.yaw);
-    log.info(`npcs: ${p.npc.id} ${away && p.npc.unseen ? "moved unseen" : "changes what it does in place"}${spot.action.id ? ` (${spot.action.id})` : ""}`);
+    log.info(
+      `npcs: ${p.npc.id} ${away && p.npc.unseen ? "moved unseen" : "changes what it does in place"}${spot.action.id ? ` (${spot.action.id})` : ""}`,
+    );
     ruled = rule(present.values(), ruled);
-    if (!p.pose && "go" in spot.action && spot.action.animation) doing(p.key!, spot.action.animation, p.npc.id);
+    if (!p.pose && "go" in spot.action && spot.action.animation) {
+      const key = p.key!;
+      doing(key, spot.action.animation, p.npc.id, () => p.key === key && p.action === spot.action && !p.walk);
+    }
     hold(p);
   };
   /** At the end of its way: on round, gone out of the map, or standing at its place. */
@@ -320,11 +382,14 @@ export function startCampaignNpcs(
       if (p.key) face(p.key, p.yaw);
       log.info(`npcs: ${id} at its place`);
       // (its action's own animation once there, as the game's schedules play theirs at a place: not held, the game's
-      // behaviour its own after it; a pose is held)
-      if (p.key && !p.pose && "go" in p.action && p.action.animation) doing(p.key, p.action.animation, id);
-      // (none: its move's state taken off its body, the game's behaviour playing its own standing again; else the
-      // walk's state stays on, its own motion carrying it on past its place: Bolder on the mine's terrace, 2026-12-08)
-      else if (p.key && !p.pose) still(p.key, id);
+      // behaviour its own after it; a pose is held. None: its move's state taken off its body, the game's behaviour
+      // playing its own standing again; else the walk's state stays on, its own motion carrying it on past its place:
+      // Bolder on the mine's terrace, 2026-12-08)
+      if (p.key && !p.pose && "go" in p.action && p.action.animation) {
+        const key = p.key;
+        const action = p.action;
+        doing(key, p.action.animation, id, () => p.key === key && p.action === action && !p.walk);
+      } else if (p.key && !p.pose) still(p.key, id);
       hold(p);
     }
     ruled = rule(present.values(), ruled);
@@ -340,7 +405,8 @@ export function startCampaignNpcs(
     if (stop) return;
     const dt = Math.min(0.1, Math.max(0, e.dt));
     // (one reacting to an item shown stands and reacts, as a talk stops it: its walk goes on once it is done)
-    for (const [id, p] of [...present]) if (p.walk && p.key && !reactingNow(p.key) && step(p.key, p.walk, dt)) arrive(id, p);
+    for (const [id, p] of [...present])
+      if (p.walk && p.key && !reactingNow(p.key) && step(p.key, p.walk, dt)) arrive(id, p);
   });
   // (the game stops updating a character's copy some 15 to 20 m from Link: the list says it removed, and lists it
   // again under a new key when it wakes as he comes back; kept meanwhile, asleep)
@@ -409,21 +475,38 @@ export function startCampaignNpcs(
     if (!ready()) return letGo();
     const hour = s.timeOfDay ?? 12;
     for (const npc of npcs) {
+      // (null: no action of its day holds now, so it is nowhere: one here goes, taken away)
       const a = actionAt(npc, hour);
       const before = prev.get(npc.id);
-      prev.set(npc.id, a);
+      if (a) prev.set(npc.id, a);
+      else prev.delete(npc.id);
       // (placed in its map with its schedule: the game's own, nothing spawned. One this runtime spawned here, whose
       // day has moved it on to such a map, still goes: walked out or taken away below, as for any other map)
-      const scheduled = campaignMap(a.map) && scheduledIn(npc, a.map);
+      const scheduled = !!a && campaignMap(a.map) && scheduledIn(npc, a.map);
       if (scheduled && !present.has(npc.id)) continue;
       const spot = scheduled ? null : spotNow(npc, hour, s.map);
-      if (!spot && "path" in a && inMap(s.map, a.map) && !walkPathOf(a.map, a.path) && !unknownPaths.has(`${a.map}/${a.path}`)) {
+      if (
+        !spot &&
+        a &&
+        "path" in a &&
+        inMap(s.map, a.map) &&
+        !walkPathOf(a.map, a.path) &&
+        !unknownPaths.has(`${a.map}/${a.path}`)
+      ) {
         unknownPaths.add(`${a.map}/${a.path}`);
         log.warn(`npcs: ${npc.id}: ${a.map} draws no path ${a.path} (its empties walk = "${a.path}/<k>"): not there`);
       }
       const was = present.get(npc.id);
       const same =
-        was && spot && was.at.x === spot.at.x && was.at.y === spot.at.y && was.at.z === spot.at.z && was.pose === spot.pose && was.rate === spot.rate && was.expression === spot.expression && was.action === spot.action;
+        was &&
+        spot &&
+        was.at.x === spot.at.x &&
+        was.at.y === spot.at.y &&
+        was.at.z === spot.at.z &&
+        was.pose === spot.pose &&
+        was.rate === spot.rate &&
+        was.expression === spot.expression &&
+        was.action === spot.action;
       if (same && was.asleep !== undefined) {
         // (asleep: given a few looks to wake once Link is near, then taken as gone: made again, a few times a visit)
         const l = player.state()?.position;
@@ -438,11 +521,17 @@ export function startCampaignNpcs(
           continue;
         }
         log.info(`npcs: ${npc.id} taken away by the game: made again`);
+      } else if (same && was.key && was.walk?.then.kind === "leave") {
+        // (on its way out, its day brought back to the place it left: it walks back there, the same actor)
+        if (moveOf(npc, spot.action) && !npc.unseen) walkOn(was, spot);
+        else settle(was, spot);
+        continue;
       } else if (same) {
         hold(was);
         continue;
-      } else if (was?.walk?.then.kind === "leave") {
-        // (on its way out of the map: it goes)
+      } else if (was?.walk?.then.kind === "leave" && !spot) {
+        // (on its way out of the map: it goes. Its day bringing it back here before it is gone, it walks back to its
+        // place, the same actor, below)
         continue;
       } else if (was?.key && spot && moveOf(npc, spot.action) && !npc.unseen) {
         walkOn(was, spot);
@@ -468,12 +557,28 @@ export function startCampaignNpcs(
           continue;
         }
         log.info(`npcs: ${npc.id} taken away by the game: made again`);
-      } else if (was?.key && !spot && moveOf(npc, was.action) && !npc.unseen && (was.action.out || wayOut(was.action.map, a.map))) {
+      } else if (
+        a &&
+        was?.key &&
+        !spot &&
+        moveOf(npc, was.action) &&
+        !npc.unseen &&
+        (was.action.out || wayOut(was.action.map, a.map))
+      ) {
         // (its day takes it to another map: it walks out by its way toward that map (its action's `out`, else the
         // map's exit or seam to it), then is gone)
         walkOut(was, a.map);
         continue;
-      } else if (was && was.key === null && was.asleep !== undefined && !spot && moveOf(npc, was.action) && !npc.unseen && (was.action.out || wayOut(was.action.map, a.map))) {
+      } else if (
+        a &&
+        was &&
+        was.key === null &&
+        was.asleep !== undefined &&
+        !spot &&
+        moveOf(npc, was.action) &&
+        !npc.unseen &&
+        (was.action.out || wayOut(was.action.map, a.map))
+      ) {
         // (asleep, the game keeping it (drawn where it stands, some 10 m from Link): taken away there it would vanish
         // before his eyes. It walks out as it wakes; one Link stands by that never wakes goes after a few looks)
         if (was.leaving !== a.map) {
@@ -521,17 +626,26 @@ export function startCampaignNpcs(
       present.set(npc.id, entry);
       // (come from another map while Link is here: in by the way from that map, walking to its place)
       const inBy =
-        before && before.map !== spot.action.map && !inMap(s.map, before.map) && !spot.round && moveOf(npc, spot.action) && !npc.unseen ? wayIn(spot.action.map, before.map) : null;
+        before &&
+        before.map !== spot.action.map &&
+        !inMap(s.map, before.map) &&
+        !spot.round &&
+        moveOf(npc, spot.action) &&
+        !npc.unseen
+          ? wayIn(spot.action.map, before.map)
+          : null;
       const from = inBy ? { x: inBy[0], y: inBy[1], z: inBy[2] } : spot.at;
       if (inBy) log.info(`npcs: ${npc.id} comes in from ${before!.map}`);
       // (the game's refusal of the ask itself (too many at once, a co-op room, a copy the content has not): as a spawn
       // it did not make, asked again later; the other NPCs and the loading screen go on)
       const ask = (): Promise<string | null> => {
         try {
-          return spawn({ type: copyType(spot.copy), position: from, rotation: { yaw: spot.yaw } }).catch((e: unknown) => {
-            log.warn(`npcs: ${npc.id}: its spawn failed: ${String(e)}`);
-            return null;
-          });
+          return spawn({ type: copyType(spot.copy), position: from, rotation: { yaw: spot.yaw } }).catch(
+            (e: unknown) => {
+              log.warn(`npcs: ${npc.id}: its spawn failed: ${String(e)}`);
+              return null;
+            },
+          );
         } catch (e) {
           log.warn(`npcs: ${npc.id}: not spawned: ${String(e)}`);
           return Promise.resolve(null);
@@ -550,7 +664,13 @@ export function startCampaignNpcs(
         if (key && npc.unseen) unsee(key, npc.id);
         // (standing at its place from its spawn: its action's own animation there, as once it walks there)
         if (key && inBy) begin(entry, from, spot.at, { kind: "stand" }, spot.via);
-        else if (key && !spot.pose && !spot.round && "go" in spot.action && spot.action.animation && !npc.unseen) doing(key, spot.action.animation, npc.id);
+        else if (key && !spot.pose && !spot.round && "go" in spot.action && spot.action.animation && !npc.unseen)
+          doing(
+            key,
+            spot.action.animation,
+            npc.id,
+            () => entry.key === key && entry.action === spot.action && !entry.walk,
+          );
         // (a `walk` path: round it, from its first point)
         if (key && spot.round && moveOf(npc, spot.action) && !npc.unseen) round(entry, spot.at, spot.round);
         ruled = rule(present.values(), ruled);

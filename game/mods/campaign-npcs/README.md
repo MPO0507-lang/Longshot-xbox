@@ -46,7 +46,7 @@ that ASKS for a missing sibling is refused by name as the game starts.
 | **start** | The NPCs of the campaign's maps spawn once the playthrough is at its beginning | They spawn at once | - |
 | **minigames** | A hider's spots (a day's `{ "hide": "<seek>" }`); a talk that starts a round (`talk.minigame`) | No seek is read; nobody hides | An NPC whose day hides in a seek, or whose `talk` names a minigame |
 | **shops** (not a dependency: named by the data alone) | A keeper's sale (`talk.shop`), run by the shops and dialogs mods | - | An NPC whose `talk` names a shop |
-| **dialogs** (not a dependency: asked by its presence alone) | A taken character's talk (its `dialog.json`), bound by the dialogs mod; then a day of ours needs no `keepTalk` | A taken character keeps its own talk, copied to its day by Longshot (or its day given `keepTalk`, below) | - |
+| **dialogs** (not a dependency: asked by its presence alone) | An NPC's talk and show (its `dialog.json`: the rows the dialogs mod makes); a taken character's talk, bound by the dialogs mod; then a day of ours needs no `keepTalk` | A copy stands and walks, and says nothing (its copy given no talk, said once); a taken character keeps its own talk, copied to its day by Longshot (or its day given `keepTalk`, below) | - |
 | Longshot's `content.schedule.copyTalk` (`has()`) | A taken character's own talk copied to the places and the walk of a day of ours its game day has no words for: nothing refused | `keepTalk` asked instead (below): Longshot refuses the day, and the mod's content, where his talk would not answer | - |
 | Longshot's `content.schedule.keepTalk` (`has()`) | Without the copy: a taken character's day of ours with its own talk kept | - | A taken character's `day` with no dialog of ours bound, on a Longshot with neither: `<file>: a "day" for <actor> needs a dialog ...` |
 | **items**, **quests** (their events alone) | A reaction (`reacts`) to an item shown (the items mod tells it) or a carriable brought (the quests mod tells it) | No reaction to what the missing one tells | An NPC with `reacts` when neither mod is in the game |
@@ -65,6 +65,6 @@ With a small campaign of its own (`test/fixture`): `test/fixture.test.ts`, and `
 of Hope does not have (joined and turned maps, a map of the game's, a day that goes on to a scheduled map, a copy the
 game refuses, a walker reacting). `test/data.test.ts`: the reader's top of a file. `test/takes.test.ts` with `test/fixture-taken`: the characters the
 game placed, taken (the reader's refusals, a version-2 file unchanged, the outputs only what the files state, told
-where Link is, truly alone, the debug page's Take this one). `python3 -I tools/test_take.py`: `tools/take.py` over a
+where Link is, truly alone, the debug page's Take this one). `python3 -I test/test_take.py`: `tools/take.py` over a
 made-up catalog. The NPCs' talks are the campaign's
 tests (`test/talks.test.ts`).

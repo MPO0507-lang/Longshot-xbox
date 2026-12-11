@@ -8,7 +8,7 @@ import { copyRef, sharingSchedule } from "./names.js";
 import { actionAt } from "./npc.js";
 export function spotNow(npc, hour, map) {
     const a = actionAt(npc, hour);
-    if (!campaignMap(a.map) || !inMap(map, a.map))
+    if (!a || !campaignMap(a.map) || !inMap(map, a.map))
         return null;
     const drawn = "path" in a ? walkPathOf(a.map, a.path) : null;
     if ("path" in a && !drawn)
@@ -57,7 +57,7 @@ export function presentNow(npcs) {
             continue;
         }
         const now = actionAt(npc, hour);
-        if (campaignMap(now.map) || !inMap(s.map, now.map))
+        if (!now || campaignMap(now.map) || !inMap(s.map, now.map))
             continue;
         const a = listed(npc, s.map, copies(npc).get(now.map));
         const p = a?.position;
@@ -81,7 +81,7 @@ export function takenHere(npc) {
 function listed(npc, map, first) {
     const mine = [...copies(npc)].filter(([m]) => inMap(map, m)).map(([, id]) => id);
     for (const id of first !== undefined && mine.includes(first) ? [first, ...mine.filter((x) => x !== first)] : mine) {
-        const a = list({ file: copyRef(id) })[0];
+        const a = list({ file: copyRef(id), limit: 1 })[0];
         if (a)
             return a;
     }
@@ -92,12 +92,15 @@ export function copyHere(npc) {
         return takenHere(npc);
     const s = gameState();
     const hour = s.timeOfDay;
-    return listed(npc, s.map, hour === null || hour === undefined ? undefined : copies(npc).get(actionAt(npc, hour).map));
+    const a = hour === null || hour === undefined ? null : actionAt(npc, hour);
+    return listed(npc, s.map, a ? copies(npc).get(a.map) : undefined);
 }
 export function whereNow(npc) {
     const hour = gameState().timeOfDay;
     if (hour === null || hour === undefined)
         return null;
     const a = actionAt(npc, hour);
+    if (!a)
+        return { map: null, doing: "nowhere: no action of its day holds now" };
     return { map: a.map, doing: "own" in a ? "its own day (the game's)" : "go" in a ? (a.pose ?? a.animation ?? "standing") : "walking" };
 }

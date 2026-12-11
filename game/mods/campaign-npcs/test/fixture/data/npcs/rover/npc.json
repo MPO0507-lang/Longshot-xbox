@@ -1,0 +1,45 @@
+{
+  "format": "flame.npc/2",
+  "id": "rover",
+  "name": {
+    "en": "Rover"
+  },
+  "x-why": "Moved by a flag out of the town by its way out, toward another campaign map, and back (test/runtime.test.ts).",
+  "look": "Npc_Hylia_003_Child",
+  "age": "child",
+  "moves": {
+    "walk": {
+      "play": "Walk",
+      "speed": 2
+    }
+  },
+  "day": [
+    {
+      "id": "home",
+      "at": 0,
+      "map": "emberfall",
+      "go": [
+        -10,
+        0,
+        0
+      ],
+      "out": [
+        -10,
+        0,
+        30
+      ],
+      "while": "!Gone"
+    },
+    {
+      "id": "away",
+      "at": 0,
+      "map": "meadow",
+      "go": [
+        1,
+        0,
+        1
+      ],
+      "while": "Gone"
+    }
+  ]
+}
