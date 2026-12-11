@@ -233,12 +233,15 @@ What to know:
 **Not yet:**
 
 - A game shop's stock, sold-out goods, goods there only under a flag: phase C (a game placement's Presence; prices and
-  goods are `way: "game"`'s, above). A sale of ours in a game keeper's talk: the only way is to take him (an npc.json
-  with `takes`) and give him a dialog, with or without a sale of ours in it (`talk.shop`): that **replaces his whole
-  talk, and his game shop with it**, while the campaign is played. It is not refused; the
-  dialogs mod says it as the game starts, a warning naming the keeper and his lost shop (its list of the game's
-  keepers: `game/mods/campaign-dialogs/src/game-talks.json`, [dialog](../../campaign-dialogs/docs/dialog.md#not-yet)). A taken keeper with
-  no dialog keeps his shop.
+  goods are `way: "game"`'s, above).
+- A game keeper's shop and a sale of ours in one talk. A sale of ours in a game keeper's talk is made by taking him (an
+  npc.json with `takes`, its `"talk": { "shop": "<a talk shop of yours>" }`) and giving him a dialog: **said under a
+  flag** (the dialog's `while`, [dialog](../../campaign-dialogs/docs/dialog.md#a-taken-characters-talk-under-a-flag-while)), his
+  talk sells yours while the flag is set and **his own game shop opens while it is clear** (Longshot's
+  `content.changeActor.when`; without it the dialog is not given, his shop kept). Without `while`, the dialog and its
+  sale **replace his whole talk, and his game shop with it**, while the campaign is played: not refused; the dialogs
+  mod says it as the game starts, a warning naming the keeper, his lost shop and the flag that keeps it (its list of
+  the game's keepers: `game/mods/campaign-dialogs/src/game-talks.json`). A taken keeper with no dialog keeps his shop.
 
 - A shelf in one of the game's own maps (the Kokiri model reads; the campaign lays shelves in its own maps only).
 - A shelf's keeper of the campaign's own (an NPC's look, a list of goods of the shop's choosing): a copy of the game's

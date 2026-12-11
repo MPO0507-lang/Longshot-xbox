@@ -104,5 +104,11 @@ tab, the shops mod (**Mapmaking toolbox: Shops** here), **Open debug page**.
 
   Every other goods keeps the game's price; a goods' `placement` sets another goods out in its place
   ([shop.md](shop.md#a-game-shop-changed-in-place)).
+- **Your sale in a game keeper's talk, for a while**: take the keeper ([npc tutorial](../../campaign-npcs/docs/tutorial.md),
+  "Take a character of the game's instead"), name your shop in his `npc.json` (`"talk": { "shop": "wrens-remedies" }`)
+  and give his `dialog.json` a flag, `"while": ":remedies-here"`: while the flag is set he says your words and sells
+  your shop; while it is clear his own game shop opens, as before
+  ([dialog.md](../../campaign-dialogs/docs/dialog.md#a-taken-characters-talk-under-a-flag-while)). Without `while` your sale
+  takes his game shop's place for the whole campaign (the log warns of it).
 
 To remove the shop, delete its folder (`rm -r data/shops/wrens-remedies`) and the `talk` line from Old Wren's file.
