@@ -38,7 +38,7 @@ ls_test(rgba16f_scene SOURCES rgba16f_scene.cpp "${REPO}/gpu/vk/fsr4_models.cpp"
         CUTS rs_gates rs_fsr3_engine rs_camera rs_independent rs_fi_colour rs_fi_reset rs_fi_accepted rs_switch FLAGS -O2 TIMEOUT 120)
 ls_test(rgba16f_scene_off SOURCES rgba16f_scene_off.cpp CUTS rs_off FLAGS -O1 -Wno-unused-function WARN)
 # (batch 23-24: the gameplay TAAU stand-in: its keys and guards, one process a configuration; its typed dispatch)
-ls_test(taau_stand_in SOURCES taau_stand_in.cpp CUTS taau_stand_in_fns NO_DOCTEST
+ls_test(taau_stand_in SOURCES taau_stand_in.cpp CUTS taau_stand_in_fns NO_DOCTEST INCLUDES "${REPO}/gpu/vk"
         FLAGS "SHELL:-include \"${REPO}/gpu/vk/compat/longshot_env.h\"" WARN)
 ls_test(taau_typed_dispatch SOURCES taau_typed_dispatch.cpp CUTS taau_typed_upscale NEEDS vulkan_headers FLAGS -O2)
 ls_test(temporal_history SOURCES temporal_history.cpp CUTS th_chain_decision th_fsr_decision th_chain_sink th_fsr_sink th_dlss_sink

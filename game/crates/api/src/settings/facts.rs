@@ -89,7 +89,7 @@ pub const COMPUTED: &[(&str, &[&str])] = &[
     ("drsMin.w", &["value", "status.renderSize", "dlss"]),
     ("drsMin.h", &["value", "status.renderSize", "dlss"]),
     // (a text: the row's own or fallback base line with why DLSS, FSR 4 and XeSS are not offered, each after it)
-    ("upscalers.whyLine", &["value", "status.rowBits"]),
+    ("upscalers.whyLine", &["value", "status.rowBits", "caps.fsr3", "caps.sgsr2"]),
     // (Visual FPS target's Display Hz (N) choice text from capabilities refresh_mhz)
     ("framegen.displayHzChoice", &[]),
     // (live display-aware framegen UX hint for Frame generation and Visual FPS target)
@@ -381,9 +381,7 @@ impl Names for Ctx<'_> {
                     .status
                     .is_some_and(|s| s.row_bits & host_sys::settings_link::ROW_GAME_UPSCALE_FALLBACK != 0)
                 {
-                    text_json(
-                        "Fallback upscaling on this GPU (no native matrix multiplies for the game's network); FSR 3.1, GSR 2 or MAKO may look sharper.",
-                    )
+                    text_json(game_upscale_fallback_hint(self.caps))
                 } else {
                     self.hint.clone()
                 };
@@ -435,6 +433,25 @@ fn preset_default(key: &str) -> Option<i64> {
         .map(|r| r.default)
         .or_else(|| sim_turf::ROWS.iter().position(|k| *k == key).map(|i| sim_turf::DEFAULTS[i]))
         .or_else(|| ray_tracing::ROWS.iter().position(|k| *k == key).map(|i| ray_tracing::DEFAULTS[i]))
+}
+
+fn game_upscale_fallback_hint(caps: Option<&LsCapabilities>) -> &'static str {
+    let fsr3 = caps.is_some_and(|c| c.has("fsr3"));
+    let sgsr2 = caps.is_some_and(|c| c.has("sgsr2"));
+    match (fsr3, sgsr2) {
+        (true, true) => {
+            "Fallback upscaling on this GPU (no native matrix multiplies for the game's network); FSR 3.1, GSR 2 or MAKO may look sharper."
+        }
+        (true, false) => {
+            "Fallback upscaling on this GPU (no native matrix multiplies for the game's network); FSR 3.1 or MAKO may look sharper."
+        }
+        (false, true) => {
+            "Fallback upscaling on this GPU (no native matrix multiplies for the game's network); GSR 2 or MAKO may look sharper."
+        }
+        (false, false) => {
+            "Fallback upscaling on this GPU (no native matrix multiplies for the game's network); MAKO may look sharper."
+        }
+    }
 }
 
 fn text_json(s: &str) -> J {

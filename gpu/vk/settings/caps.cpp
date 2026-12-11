@@ -5,6 +5,7 @@
 #include "vk_rt.h"   // (rt::scene_supported: whether the Ray tracing rows are offered)
 #include "rt_offered.h"
 #include "vk_reflex.h"   // (reflex_fg_holds_on: the NVIDIA Reflex row's hint)
+#include "game_upscale_policy.h"   // (shared gameplay upscaling fallback decision)
 #include "shader_recompiler/backend/spirv/mma_layout.h"   // (mma_software, mma_wmma16: Game's own fallback hint)
 
 namespace mkwvk {
@@ -12,11 +13,21 @@ namespace mkwvk {
 namespace {
 /// A name copied into a fixed field, NUL-ended, cut at a character's end (caps_name)
 void put_name(char* out, size_t cap, const std::string& name) { caps_name(out, cap, name.c_str()); }
-/// Whether `Game's own` falls back on this GPU (matches vk_coopmat.cpp / vk_shader.cpp's cooperative-matrix policy before per-program Wmma16Fits).
+/// Whether `Game's own` falls back on this GPU for the active gameplay network (shared with vk_shader.cpp / vk_draw.cpp).
 bool game_upscale_fallback() {
-    return !dev.native_mma || Shader::Backend::SPIRV::mma_software ||
-           (dev.policy.networks_left_out && !Shader::Backend::SPIRV::mma_wmma16) ||
-           env_on("RX_VK_NO_F16") || !dev.vk12.shaderFloat16;
+    const uint64_t key = game_upscale_policy::gameplay_key_for_resolution(settings_now().resolution);
+    game_upscale_policy::Inputs in{};
+    in.native_mma = dev.native_mma;
+    in.mma_software = Shader::Backend::SPIRV::mma_software;
+    in.networks_left_out = dev.policy.networks_left_out;
+    in.mma_wmma16 = Shader::Backend::SPIRV::mma_wmma16;
+    in.wmma16_fits = !game_upscale_policy::wmma16_fit_failed(key);
+    in.no_f16 = env_on("RX_VK_NO_F16");
+    in.shader_f16 = dev.vk12.shaderFloat16;
+    in.push_descriptor = dev.push_descriptor && vkCmdPushDescriptorSetKHR != nullptr;
+    in.env_network_keep = getenv("RX_VK_NETWORK_KEEP");
+    in.env_taau_keys = getenv("RX_VK_TAAU_KEYS");
+    return game_upscale_policy::uses_fallback(key, in);
 }
 }  // namespace
 

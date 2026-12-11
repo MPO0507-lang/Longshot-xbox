@@ -155,7 +155,7 @@ An expression: whole numbers, strings in quotes, names, `( )`, `!`, unary `-`, `
 - the computed facts, each with the names it reads (`settings::facts::COMPUTED`): `fg.running` (Frame generation as it
   runs while a change waits for a restart), `dlss.envPresetLetter`, `aspect.compare` and `output.compare` (a listed shape
   or size against 16:9 or the screen), `dlss5.preset`, `dlss5.noCustom`, `simTurf.preset`, and the text fact
-  `upscalers.whyLine` (the row's own line, or the fallback hint when `LS_ROW_GAME_UPSCALE_FALLBACK` is set, with why DLSS, FSR 4 and XeSS are not offered).
+  `upscalers.whyLine` (for Game's own, the row's hint or its fallback when `LS_ROW_GAME_UPSCALE_FALLBACK` is set, followed by the reasons DLSS, FSR 4 and XeSS are unavailable).
 
 What stays code: a binding's inputs (by its kind), a device list's missing device (by its `choicesFrom`), the Play
 recording rows (`services::recordings`), and the computed facts above.
