@@ -1581,12 +1581,13 @@ fn every_example_passes_its_tests() {
 /// their other tests run in. Such a mod's timed tests (TIMED) are a test of their own, which .config/nextest.toml runs
 /// with the machine to itself; its other tests are split into that many tests, which run beside the rest (the menu's
 /// walk every page and control, minutes in one process). every_system_mod_passes_its_tests leaves these mods out.
-const COST_TIMED: [(&str, usize); 3] = [("menu", 16), ("mod-inspector", 3), ("fps-counter", 4)];
+const COST_TIMED: [(&str, usize); 4] = [("menu", 16), ("mod-inspector", 3), ("fps-counter", 4), ("mods-tab", 3)];
 
 /// The tests of COST_TIMED's mods that time their own script CPU (they read game.cpuScale), by the start of their name:
 /// a test that reads it in a shard fails, naming this list.
-const TIMED: [&str; 5] = [
+const TIMED: [&str; 6] = [
     "cost: ",
+    "the tab costs nothing before the menu's first open",
     "speed: a tab switched to is drawn whole",
     "a held scroll, an open dropdown, the pointer moving and typing cost the script almost nothing",
     "every frame well under the script budget",
@@ -1741,9 +1742,15 @@ fn the_fps_counter_passes_its_timed_tests() {
     system_mod_timed_tests_pass("fps-counter");
 }
 
+/// The Mods tab's cost test (nothing built before the menu's first open), alone.
+#[test]
+fn the_mods_tab_passes_its_timed_tests() {
+    system_mod_timed_tests_pass("mods-tab");
+}
+
 /// COST_TIMED's shards, a test each: the menu's parity with the C++ menu's every row, the mod inspector's window over
 /// stand-ins' numbers (`game.fakeMod`, `game.modStats`, `game.controls`), the FPS counter's levels over the fake
-/// renderer's statistics (`game.frameStats`).
+/// renderer's statistics (`game.frameStats`), the Mods tab's rows and edits over a tab the test gives (`game.modsTab`).
 macro_rules! shards {
     ($($test:ident: $name:literal, $i:literal;)*) => {$(
         #[test]
@@ -1777,6 +1784,9 @@ shards! {
     the_fps_counter_passes_its_tests_1: "fps-counter", 1;
     the_fps_counter_passes_its_tests_2: "fps-counter", 2;
     the_fps_counter_passes_its_tests_3: "fps-counter", 3;
+    the_mods_tab_passes_its_tests_0: "mods-tab", 0;
+    the_mods_tab_passes_its_tests_1: "mods-tab", 1;
+    the_mods_tab_passes_its_tests_2: "mods-tab", 2;
 }
 
 /// Every shard of COST_TIMED is a test above: a mod's shards can't grow unseen past its tests.

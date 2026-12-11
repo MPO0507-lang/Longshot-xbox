@@ -14,5 +14,5 @@ priority = 100
 # (the longest tests first, so none of them starts last: the timed ones, which wait for the machine to themselves, and
 # the shards of the menu's tests that walk every page)
 [[profile.default.overrides]]
-filter = 'package(modtool) & test(/^testing_game::tests::the_(menu|fps_counter|mod_inspector)_passes_its_tests_[0-9]+$|^testing_game::tests::every_(example|system_mod)_passes_its_tests$/)'
+filter = 'package(modtool) & test(/^testing_game::tests::the_(menu|fps_counter|mod_inspector|mods_tab)_passes_its_tests_[0-9]+$|^testing_game::tests::every_(example|system_mod)_passes_its_tests$/)'
 priority = 50

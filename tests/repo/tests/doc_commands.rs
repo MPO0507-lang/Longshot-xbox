@@ -99,13 +99,15 @@ fn mod_commands() -> Vec<(String, Vec<&'static str>)> {
                 "emulators",
                 "gc",
                 "asset",
+                "catalog",
+                "bodies",
             ],
         ),
         (
             "game/crates/modtool/src/cmd/live.rs".into(),
             vec![
                 "status", "log", "reload", "restart", "relaunch", "eval", "shot", "press", "stick", "sequence",
-                "release", "wait", "teleport", "age", "option", "saves", "slots", "watch", "mem", "quit", "raw",
+                "release", "wait", "teleport", "age", "option", "saves", "slots", "watch", "mem", "quit", "raw", "nfc",
             ],
         ),
     ]

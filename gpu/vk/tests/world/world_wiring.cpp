@@ -23,3 +23,13 @@ TEST_CASE("the shaders' headers are made from their sources") {
         CHECK(read_file(out) == header.substr(header.find('\n') + 1));
     }
 }
+
+TEST_CASE("the mods' models are drawn into the scene at the upscale's dispatch, before the beforeUpscale effects") {
+    // (drawn over the picture after the upscale, the borders of the game's figures kept the fringes of the game's
+    // background the upscale had blended into them)
+    const std::string draw = read_repo_file("gpu/vk/vk_draw.cpp");
+    const size_t depth = src_at(draw, "world_depth_at(cmd, s, p);");
+    const size_t scene = src_at(draw, "world_layer_scene(cmd, scene_in, scene_format)", depth);
+    const size_t fx = src_at(draw, "fx_run(cmd, MKWVK_FX_BEFORE_UPSCALE", depth);
+    CHECK(scene < fx);
+}
