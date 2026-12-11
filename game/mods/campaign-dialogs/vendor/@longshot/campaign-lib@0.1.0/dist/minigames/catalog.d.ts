@@ -1,9 +1,17 @@
+import { type Json } from "../data/read.js";
 import type { Item } from "../items/item.js";
 import { type Minigame } from "./minigame.js";
 /** The minigames' folder of the campaign's data (`dataDir(MINIGAMES)`: `data/minigames` from the campaign). */
 export declare const MINIGAMES = "minigames";
 /** This submod: the campaign starts a round through it (its export `startRound`). */
 export declare const MINIGAMES_MOD: "system/campaign-minigames";
+/** Every minigame file of the campaign's data, read: a round or (`way: "game"`) a game minigame (./game.ts). */
+export declare const minigameFiles: (read?: (file: string) => string) => {
+    file: string;
+    value: Json;
+}[];
+/** Whether a minigame file is a game minigame changed in place (`way: "game"`): no round of the campaign's. */
+export declare const gameWay: (v: Json) => boolean;
 export declare function readMinigames(items: readonly Item[], read?: (file: string) => string): Minigame[];
 /** The campaign flag that counts a minigame's wins in the playthrough. */
 export declare const winsFlag: (game: Minigame) => string;
