@@ -18,9 +18,9 @@ import player from "longshot/player";
 import { originOf } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/places.js";
 import { addRupees, giveItem } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/purse.js";
 import { getFlag, setFlag } from "../vendor/@longshot/campaign-lib@0.1.0/dist/flags/client.js";
-import type { Item } from "@longshot/campaign-lib/items/item";
+import type { Item } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/item.js";
 import { prizeIndex, winsFlag } from "../vendor/@longshot/campaign-lib@0.1.0/dist/minigames/catalog.js";
-import type { Minigame, Prize } from "@longshot/campaign-lib/minigames/minigame";
+import type { Minigame, Prize } from "../vendor/@longshot/campaign-lib@0.1.0/dist/minigames/minigame.js";
 
 /** The game's fall, metres a second each second, as a thrown target flies (measured in a run, 2026-12-04: rupees
  *  thrown for 9.8 landed at 0.73 of their way, every one: about 15). */

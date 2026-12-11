@@ -8,9 +8,9 @@ import { Button, Column, Grid, Section } from "longshot/ui/kit";
 import * as log from "longshot/log";
 
 import { hudLine } from "../vendor/@longshot/campaign-lib@0.1.0/dist/hud/client.js";
-import type { Item } from "@longshot/campaign-lib/items/item";
+import type { Item } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/item.js";
 import { cannotStart, current, lastOutcome, nextPrize, stopDive, wins } from "./dive.ts";
-import type { Minigame, Prize } from "@longshot/campaign-lib/minigames/minigame";
+import type { Minigame, Prize } from "../vendor/@longshot/campaign-lib@0.1.0/dist/minigames/minigame.js";
 
 const prizeText = (p: Prize | null): string =>
   !p

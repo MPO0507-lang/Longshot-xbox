@@ -6,7 +6,7 @@ import { has } from "longshot";
 import * as log from "longshot/log";
 import { rewards } from "longshot/rules";
 
-import type { Item } from "@longshot/campaign-lib/items/item";
+import type { Item } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/item.js";
 import { tierGameName } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/catalog.js";
 import {
   type GameMinigame,

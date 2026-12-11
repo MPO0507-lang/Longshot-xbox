@@ -7,7 +7,7 @@ import type { AddedFakeMod, FakeGame, Tests } from "longshot/testing";
 
 import { CARRY, GRAVITY, throwVelocity } from "../src/dive.ts";
 import { readMinigameFile } from "../vendor/@longshot/campaign-lib@0.1.0/dist/minigames/minigame.js";
-import type { Json } from "@longshot/campaign-lib/data/read";
+import type { Json } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/read.js";
 import SONG from "./song.json" with { type: "json" };
 import { inCampaign, ownPage, started, storedFlags } from "./campaign.ts";
 

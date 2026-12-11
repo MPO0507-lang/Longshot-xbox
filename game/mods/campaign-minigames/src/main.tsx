@@ -28,7 +28,7 @@ import {
   prizeFlag,
   readMinigames,
 } from "../vendor/@longshot/campaign-lib@0.1.0/dist/minigames/catalog.js";
-import type { Minigame } from "@longshot/campaign-lib/minigames/minigame";
+import type { Minigame } from "../vendor/@longshot/campaign-lib@0.1.0/dist/minigames/minigame.js";
 import { flagsKept, getFlag, setFlag } from "../vendor/@longshot/campaign-lib@0.1.0/dist/flags/client.js";
 import { addRupees, giveItem } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/purse.js";
 import { SEEKS, readSeeks } from "../vendor/@longshot/campaign-lib@0.1.0/dist/minigames/seek.js";

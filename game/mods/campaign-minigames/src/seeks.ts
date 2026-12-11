@@ -6,7 +6,7 @@
 import { state as gameState, update } from "longshot/game";
 import * as log from "longshot/log";
 
-import type { Item } from "@longshot/campaign-lib/items/item";
+import type { Item } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/item.js";
 import { flagsKept, flagsReady, getFlag, setFlag } from "../vendor/@longshot/campaign-lib@0.1.0/dist/flags/client.js";
 import { addRupees, giveItem, holdsOrBetter } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/purse.js";
 import { type Seek, doneFlag, hideFlag, spotFlag } from "../vendor/@longshot/campaign-lib@0.1.0/dist/minigames/seek.js";
