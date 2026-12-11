@@ -52,8 +52,11 @@ other actor using that model keep their textures: only this copy's references ch
 
 ## Static meshes
 
-An actor or item can replace its visible geometry with one static mesh, while reusing a named shape's material from
-the copied actor. Conversion happens on the player's PC, as skins do:
+A static mesh is a `.lsmesh` file of your own (exported as below). For an object of the world (a table, a crate),
+make it a [prop](content.md#props): your mesh and textures, a box collision fitted to it, and no game actor's
+behaviour. An actor or item can also replace its visible geometry with one static mesh, while reusing a named shape's
+material from the copied actor, and keeping all of that actor's behaviour. Conversion happens on the player's PC, as
+skins do:
 
 ```ts
 const table = actor({

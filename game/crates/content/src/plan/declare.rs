@@ -133,7 +133,7 @@ fn label_ok(label: &str) -> bool {
 // ---- the shapes several kinds share
 
 /// Every key of `obj` one of `known`.
-fn only(obj: &Json, known: &[&str], what: &str) -> R {
+pub(super) fn only(obj: &Json, known: &[&str], what: &str) -> R {
     for (k, _) in obj.as_object().unwrap_or_default() {
         if !known.contains(&k.as_str()) {
             bail!("{what} has the field \"{}\", which it does not take", cut(k, 40));
@@ -207,7 +207,7 @@ impl Seen {
 }
 
 /// An actor's components (and params), add, remove and scripts (`docs/modding/content.md#components`).
-fn kit_ok(d: &Json, what: &str) -> R {
+pub(super) fn kit_ok(d: &Json, what: &str) -> R {
     let mut seen = Seen::default();
     for list in ["params", "components"] {
         let Some(v) = d.get(list) else { continue };

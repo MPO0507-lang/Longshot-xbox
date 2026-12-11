@@ -69,6 +69,32 @@ export type ContentActor = {
 /** A skin's image: a PNG file in the mod's folder, or the file and how it is kept: `"auto"` (when left out: BC7, in the
  *  game texture's colour space), `"bc7"`, or `"rgba8"` (not compressed: 4 bytes a pixel, exact). At most 4096 a side. */
 export type ContentSkinImage = string | { readonly file: string; readonly format?: "auto" | "bc7" | "rgba8" };
+/** A physics material a prop's collision may have: what steps, hits and sounds take of it (the game's `Material_<name>`). */
+export type ContentPropMaterial =
+  | "Wood" | "Wood_Thin" | "Wood_Thick" | "Stone" | "Stone_Heavy" | "Metal" | "Metal_Light" | "Metal_Heavy"
+  | "Glass" | "Cloth" | "Grass" | "Soil" | "Sand" | "Ice" | "Bone";
+export type ContentProp = {
+  /** The mod's own name for it: a letter, then letters and digits, at most 24 (shared with its items and actors). */
+  readonly id: string;
+  /** Its static mesh: a `.lsmesh` file of the mod's, as `scripts/blender_static_mesh.py` exports it (feet at the origin,
+   *  metres, one material). */
+  readonly mesh: string;
+  /** Its material's images, PNG files of the mod's: `basecolor`, and `normal` (OpenGL, +Y), `roughness` and `metallic`
+   *  when it has them (a flat normal, 0.6 roughness and no metal when left out). */
+  readonly textures: {
+    readonly basecolor: ContentSkinImage;
+    readonly normal?: ContentSkinImage;
+    readonly roughness?: ContentSkinImage;
+    readonly metallic?: ContentSkinImage;
+  };
+  /** `"box"` (when left out): a solid box fitted to the mesh's bounds, which Link stands on and walks around.
+   *  `"none"`: no collision at all. */
+  readonly collision?: "box" | "none";
+  /** Its collision's physics material (`"Wood"` when left out). Not with `collision: "none"`. */
+  readonly material?: ContentPropMaterial;
+  /** The mod's scripted components (`longshot/behaviour`'s `component()` names) its every one runs (at most 16). */
+  readonly scripts?: readonly string[];
+};
 /** A node of a behaviour tree: its index, its name (one node of that name), a new node's `id` (the tree's `add`), or
  *  `{ command }`: the node one of the tree's commands (its index or name) starts at in the tree copied. */
 export type ContentTreeNode = number | string | { readonly command: number | string };
@@ -426,6 +452,21 @@ params = [
 ]
 ts = "modelOf(actorOrModel: string): string"
 returns = { type = "string", doc = "The name given, the handle a `model` field takes." }
+
+[[function]]
+name = "prop"
+since = "0.1"
+permission = "content.add"
+contexts = ["content"]
+doc = """A prop: a static mesh of the mod's as a plain object of the world (a table, a crate, a statue), with its own \
+textures and a box collision fitted to it, and no behaviour (it does nothing until the mod's `scripts` or entry give it \
+some). Its model and pack are made on the player's PC from their game, as a skin's are; no game actor is named and none of \
+one's behaviour comes with it. Place it with `place` (docs/modding/content.md#props)."""
+params = [
+  { name = "def", type = "value", doc = "The prop: `{ id, mesh, textures, collision?, material?, scripts? }` (docs/modding/content.md#props)" },
+]
+ts = "prop(def: ContentProp): string"
+returns = { type = "string", doc = "The prop's game name, an actor's (`Obj_M1a2b3c4d_PicnicTable`), for `place` and `actors`." }
 
 [[function]]
 name = "place"

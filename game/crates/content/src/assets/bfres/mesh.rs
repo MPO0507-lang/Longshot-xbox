@@ -289,6 +289,12 @@ fn relocate(d: &Data<'_>, out: &mut [u8], sec: usize, insert: usize, add: usize)
     Ok(())
 }
 
+/// An LSMESH1 file's bounds, checked as an import checks it: the box's center and its half sizes, in metres.
+pub fn mesh_bounds(source: &[u8]) -> Result<([f32; 3], [f32; 3])> {
+    let g = Geometry::read(source)?;
+    Ok((g.center, g.half))
+}
+
 /// Import a portable mesh into a decompressed BFRES template, preserving its materials and skeleton.
 pub fn static_mesh(template: &[u8], source: &[u8], name: &str) -> Result<Vec<u8>> {
     let f = Fres::open(template).map_err(|_| INVALID)?;

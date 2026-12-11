@@ -338,6 +338,50 @@ actor is added ([Assets](assets.md#models)). `modelOf` names the game's own mode
 `content.model`'s). It is **Preview** with the rest of this page: a game run has drawn a changed game actor with
 another actor's model (adult Link with Dark Link's, `changeActor`) and a copied one (the pot above, with the Octorok's).
 
+## Props
+
+A **prop** is an object of the world made of your own mesh: a table, a crate, a statue. It names no game actor, and it
+does nothing: no prompt, no behaviour, nothing to pick up. It stands where you place it, drawn with your textures, and
+Link stands on it and walks around it.
+
+```ts
+import { place, prop } from "longshot/content";
+
+const table = prop({
+  id: "PicnicTable",
+  mesh: "models/table.lsmesh",                // scripts/blender_static_mesh.py's export (assets.md#static-meshes)
+  textures: {
+    basecolor: "textures/table_basecolor.png",
+    normal: "textures/table_normal.png",      // OpenGL (+Y); optional, as are roughness and metallic
+    roughness: "textures/table_roughness.png",
+  },
+  material: "Wood",                           // its collision's physics material; "Wood" when left out
+});
+place({ id: "TableSpot", map: "KakarikoVillage", age: "adult", actor: table, position: [-77.84, 96.76, 39.24] });
+```
+
+- **`mesh`**: a `.lsmesh` file, feet at its origin, in metres, one material ([Assets](assets.md#static-meshes)).
+- **`textures`**: PNG images (or `{ file, format }`, as a [skin's](assets.md#skins)): `basecolor`, and `normal`,
+  `roughness` and `metallic` when you have them. One left out is flat: no bumps, roughness 0.6, no metal.
+- **`collision`**: `"box"` (when left out), a solid box fitted to the mesh's bounds when the model is made, or `"none"`.
+  A box is the mesh's bounds, not its shape: under a table's top is solid too. Split an object that needs its gaps into
+  several props.
+- **`material`**: the box's physics material, what steps and hits sound like: `Wood` (when left out), `Wood_Thin`,
+  `Wood_Thick`, `Stone`, `Stone_Heavy`, `Metal`, `Metal_Light`, `Metal_Heavy`, `Glass`, `Cloth`, `Grass`, `Soil`,
+  `Sand`, `Ice` or `Bone`.
+- **`scripts`**: [scripted components](behaviour.md) every one of them runs, when you want it to do something.
+
+`prop` returns an actor's game name, as `actor` does: `place` it, spawn it with [`actors.spawn`](actors.md#spawning),
+find it with `actors.list`. Its id is shared with your items and actors.
+
+The model and the pack are made on the player's PC from their game, as a skin's are, and cached. Inside, a prop is
+made from one fixed recipe of the game's: the pack of a plain fixed object (the Lon Lon Ranch hurdle: simple-actor logic,
+spawned as a live actor near and far, the game's fixed-object physics), with your mesh drawn in place of its model in a
+plain opaque material and its boxes refitted. Nothing of the hurdle's behaviour comes with it, and a horse does not jump
+it. **Preview**: a game run placed a table, a crate and a third with `collision: "none"` in Kakariko: Link came to rest
+on the table's and the crate's tops (0.75 m and 0.55 m, their meshes' heights) and fell through the third to the ground.
+Whether the box follows a placement's `scale` is not known yet.
+
 ## Placements
 
 ```ts

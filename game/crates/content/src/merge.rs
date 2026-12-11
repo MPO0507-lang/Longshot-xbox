@@ -1477,6 +1477,11 @@ impl Step<'_, '_, '_> {
                     if rel == "schema:ainb" {
                         return step.rom.host(&step.cache_dir.join(crate::ainb::add::SCHEMA_FILE), false);
                     }
+                    // (a prop's physics patch, its boxes fitted to its staged mesh: crate::plan::prop)
+                    if let Some((material, mesh)) = rel.strip_prefix("box:").and_then(|r| r.split_once(':')) {
+                        let mesh = rel_ok(mesh).then(|| step.rom.host(&np.dir.join(mesh), false)).flatten()?;
+                        return crate::plan::prop::box_patch(material, &mesh);
+                    }
                     if rel.starts_with("schema:") || !rel_ok(rel) {
                         return None;
                     }

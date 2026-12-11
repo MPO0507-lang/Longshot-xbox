@@ -1143,6 +1143,10 @@ impl Content {
         let skin = e.json.get("skin").and_then(Json::as_object);
         let mesh = e.json.get("mesh").is_some();
         let (mi, trees) = self.component_patches(o, e, &mut spec, model.is_some() || skin.is_some() || mesh);
+        // (a prop's physics: its boxes fitted to its mesh when the pack is made)
+        if let Some(material) = str_field(&e.json, super::prop::BOX) {
+            spec.push_str(&super::prop::box_line(material, &format!("meshes/{}.lsmesh", e.name)));
+        }
         // (a routine of this actor's: its schedule a component of its own, a copy of the file the actor it
         // copies names, changed; the pack builder takes that file from the RomFS where the pack has none)
         let routine = schedules.iter().map(|(i, s)| (&routines[*i], s)).find(|(r, _)| r.actor == e.name);
@@ -1341,7 +1345,12 @@ impl Content {
                 }
                 // (a skin's images, for the pack's step)
                 for (k, (_, m)) in e.json.get("skin").and_then(Json::as_object).unwrap_or_default().iter().enumerate() {
-                    o.copy(format!("skins/{}/{k}.png", e.name), skin_file(m).unwrap_or_default());
+                    let file = skin_file(m).unwrap_or_default();
+                    match super::prop::flat_png(file) {
+                        // (a prop's texture it left out: a flat image)
+                        Some(png) => o.emit(format!("skins/{}/{k}.png", e.name), Buf(png)),
+                        None => o.copy(format!("skins/{}/{k}.png", e.name), file),
+                    }
                 }
                 // (a plain .anim.bfres made a frame: "zs:<file>")
                 for (k, m) in e.json.get("animations").and_then(Json::as_array).unwrap_or_default().iter().enumerate() {

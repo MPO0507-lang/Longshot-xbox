@@ -362,6 +362,9 @@ impl ContentApi for Services {
         let def = serde_json::json!({ "of": name }).to_string();
         self.declare("modelOf", &def)
     }
+    fn prop(&self, _cx: &mut CallCx<'_>, def: &Json) -> ApiResult<String> {
+        self.declare("prop", def.as_str())
+    }
     fn place(&self, _cx: &mut CallCx<'_>, def: &Json) -> ApiResult<String> {
         self.declare("place", def.as_str())
     }
