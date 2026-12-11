@@ -387,11 +387,8 @@ impl Jobs {
         loader: &mut Loader,
         scripts: &mut QuickJsHost,
     ) {
-        let Some(mut j) = take(ticket) else { return };
-        // (dropped since this frame's look at the jobs: not started now, let go of at the next frame)
-        if j.state == JobState::Dropped {
-            return;
-        }
+        // (none for a job dropped since this frame's look at the jobs: not started now, let go of at the next frame)
+        let Some(mut j) = copy_for_step(ticket) else { return };
         let done = run(main, &mut j, services, loader, scripts);
         put_back(j, done);
     }
@@ -399,9 +396,9 @@ impl Jobs {
 
 /// A copy of the job of that ticket for the main thread to work on ([`put_back`] writes it back): the job stays in
 /// the list meanwhile, so the bridge's `mod_job` still answers it waits, its `mod_drop` still finds it, and the
-/// jobs at once still count it.
-fn take(ticket: i32) -> Option<Job> {
-    lock().jobs.iter().find(|j| j.ticket == ticket).cloned()
+/// jobs at once still count it. None for a job that is gone or dropped (its step must not start it).
+fn copy_for_step(ticket: i32) -> Option<Job> {
+    lock().jobs.iter().find(|j| j.ticket == ticket && j.state != JobState::Dropped).cloned()
 }
 
 /// The main thread's copy of a job written back over the job (`done`: its reply). One the bridge dropped meanwhile
@@ -722,9 +719,19 @@ mod tests {
     #[test]
     fn a_job_being_stepped_is_waiting_for_the_bridge() {
         let t = ask(Kind::Restart, "me/held", None).unwrap();
-        let held = take(t).expect("the main thread's step holds it");
+        let held = copy_for_step(t).expect("the main thread's step holds it");
         assert_eq!(job(t)["state"], "waiting", "a job being stepped is not let go");
         drop(held);
+        lock().jobs.retain(|j| j.ticket != t);
+    }
+
+    /// A job dropped after the frame marked it running but before its step copies it is not started by that step.
+    #[test]
+    fn a_job_dropped_before_its_first_step_is_not_copied() {
+        let t = ask(Kind::Restart, "me/early", None).unwrap();
+        lock().jobs.iter_mut().find(|j| j.ticket == t).unwrap().state = JobState::Running;
+        drop_job(t);
+        assert!(copy_for_step(t).is_none(), "a dropped job is skipped by the step");
         lock().jobs.retain(|j| j.ticket != t);
     }
 
@@ -736,7 +743,7 @@ mod tests {
         for done in [None, Some(Ok(json!({})))] {
             let t = ask(Kind::Restart, "me/dropped", None).unwrap();
             lock().jobs.iter_mut().find(|j| j.ticket == t).unwrap().state = JobState::Running;
-            let mut held = take(t).unwrap();
+            let mut held = copy_for_step(t).unwrap();
             held.phase = 1;
             drop_job(t);
             let finished = done.is_some();
@@ -752,7 +759,7 @@ mod tests {
         // refused outside dev mode)
         let t = ask(Kind::Restart, "me/dropped", None).unwrap();
         lock().jobs.iter_mut().find(|j| j.ticket == t).unwrap().state = JobState::Running;
-        let mut held = take(t).unwrap();
+        let mut held = copy_for_step(t).unwrap();
         (held.kind, held.phase, held.serial) = (Kind::Eval, 1, 7);
         drop_job(t);
         put_back(held, None);
