@@ -81,9 +81,9 @@ pub const STAGED_MAX: usize = 4;
 /// How long a save request's snapshot waits for its save. The save manager holds back the requests made shortly after
 /// a load or a save, and their save never comes: past this, a request's snapshot is taken as one of those and let go,
 /// so a later save the game makes without a request (the pause menu's Save) keeps the data as it is then, not as it
-/// was at that request (#3718). It counts to when the slot's file closed ([`Note::Staged`]), or to the save written
-/// ([`Note::Written`]) when no close was seen, as the game did them, not to when their notes are read. As long as the
-/// power menu's Save waits for the save it asked for: a save that late counts as not made there too.
+/// was at that request (#3718). It counts to when the slot's file closed ([`Note::Staged`]), not to its commit nor to
+/// when the notes are read (a game that reports no close, such as modtool's test game, is judged at the commit). As
+/// long as the power menu's Save waits for the save it asked for: a save that late counts as not made there too.
 pub const REQUEST_WAIT_NS: i64 = game_core::save_now::WAIT_NS;
 /// A data version's highest.
 pub const DATA_VERSION_MAX: i64 = 2_147_483_647;
@@ -188,9 +188,15 @@ pub struct StorageNotes {
     shared: Arc<NotesShared>,
 }
 
-/// A note with its place among the item observations (`game_core::items::observation`) and the host's clock when it
-/// was queued.
-type Queued = (Note, u64, i64);
+/// A note as queued.
+#[derive(Clone, Copy)]
+struct Queued {
+    note: Note,
+    /// Its place among the item observations (`game_core::items::observation`).
+    order: u64,
+    /// The host's clock when it was queued.
+    at_ns: i64,
+}
 
 #[derive(Default)]
 struct NotesShared {
@@ -226,7 +232,7 @@ impl StorageNotes {
             g.0.pop_front();
             g.1 += 1;
         }
-        g.0.push_back((n, game_core::items::observation(), host_sys::time::now_ns()));
+        g.0.push_back(Queued { note: n, order: game_core::items::observation(), at_ns: host_sys::time::now_ns() });
     }
 
     fn take(&self) -> (Vec<Queued>, usize) {
@@ -692,7 +698,8 @@ struct Inner {
     /// The game asked for a save that is not written yet: a slot it makes now is that save's (the playthrough's own,
     /// as the game's autosave makes), not a new game's.
     saving: bool,
-    /// When the latest request's snapshot was taken (its note's clock), while a snapshot waits for its save.
+    /// When the latest request's note was queued (the host's clock; its snapshot is taken as the note is acted on):
+    /// the start of its snapshot's wait. Read only while a snapshot is pending.
     asked_ns: Option<i64>,
     title_was: bool,
     title_seen: bool,
@@ -1022,7 +1029,8 @@ impl Inner {
                 }
                 self.cur_slot = Some(slot);
                 self.saving = false;
-                self.snapshot_taken();
+                // (the wait is left as it is: this may be an earlier staged save's Commit, and a newer request's
+                // snapshot still waits for its own save)
             }
             Note::Staged(slot) => {
                 for k in 0..self.stores.len() {
@@ -1068,14 +1076,6 @@ impl Inner {
         }
     }
 
-    /// A save written: the request's wait is over, unless a newer request's snapshot is still pending (a request made
-    /// while an earlier staged save waited for its Commit).
-    fn snapshot_taken(&mut self) {
-        if self.stores.iter().all(|s| s.pending.is_none()) {
-            self.asked_ns = None;
-        }
-    }
-
     fn slot_changed(&mut self, c: SlotChange) {
         if self.slot_changes.len() == SLOT_CHANGES {
             self.slot_changes.pop_front();
@@ -1099,8 +1099,8 @@ impl Inner {
                 "mod storage: {lost} of the game's save notes were lost (more than {NOTES} in a frame)"
             ));
         }
-        for (n, observed_at, at_ns) in got {
-            self.act(writer, n, observed_at, at_ns, journal.as_deref_mut());
+        for q in got {
+            self.act(writer, q.note, q.order, q.at_ns, journal.as_deref_mut());
         }
     }
 
@@ -1314,7 +1314,7 @@ impl Storage {
             .0
             .iter()
             .rev()
-            .find_map(|&(note, order, _)| {
+            .find_map(|&Queued { note, order, .. }| {
                 (matches!(note, Note::Read(_)) && observed_at >= order).then_some(ItemSave::PendingLoad(order))
             })
             .unwrap_or(ItemSave::Current)
@@ -1842,6 +1842,34 @@ mod tests {
         s.flush_handle().flush(SECOND, Some(&mut j));
         let saved = disk.text("/u/modstore/save/0001/slot_06/a~b.json").unwrap();
         assert!(saved.contains("\"k\":3"), "the data as it was at the request: {saved}");
+    }
+
+    #[test]
+    fn the_wait_is_ten_seconds_to_the_nanosecond() {
+        // (a file closed at exactly REQUEST_WAIT_NS after its request still takes the request's snapshot, as the power
+        // menu's Save still counts a save committed at its WAIT_NS; one closed a nanosecond later does not)
+        for (late, want) in [(0, "1"), (1, "2")] {
+            host_sys::fake::reset();
+            let main = MainThread::for_tests();
+            let disk = Arc::new(MemDisk::new());
+            let mut s = storage(&disk);
+            Arc::get_mut(&mut s.writer).unwrap().synchronous = true;
+            let mut j = Journal::new();
+            s.attach(&main, "a/b", Version::new(1, 0, 0));
+            let notes = s.notes();
+            notes.note(Note::Read(4));
+            at(&mut s, &main, &mut j, 0);
+            s.set(&main, "a/b", Scope::Save, "k", "1").unwrap();
+            notes.note(Note::Request);
+            at(&mut s, &main, &mut j, 0);
+            s.set(&main, "a/b", Scope::Save, "k", "2").unwrap();
+            host_sys::fake::set_now(REQUEST_WAIT_NS + late);
+            notes.note(Note::Staged(5));
+            notes.note(Note::Written(5));
+            at(&mut s, &main, &mut j, REQUEST_WAIT_NS + late);
+            let saved = disk.text("/u/modstore/save/0001/slot_05/a~b.json").unwrap();
+            assert!(saved.contains(&format!("\"k\":{want}")), "closed {late} ns past the wait: {saved}");
+        }
     }
 
     #[test]
