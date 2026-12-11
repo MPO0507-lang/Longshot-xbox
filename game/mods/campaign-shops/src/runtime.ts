@@ -32,7 +32,8 @@ import { saleNames } from "../vendor/@longshot/campaign-lib@0.1.0/dist/shops/sal
 const EVERY = 0.2;
 
 /** How many of offer `k` were bought (0 for an offer with no stock). */
-export const sold = (shop: Shop, k: number): number => (shop.offers[k].stock === null ? 0 : getFlag(`:${soldFlag(shop, k)}`));
+export const sold = (shop: Shop, k: number): number =>
+  shop.offers[k].stock === null ? 0 : getFlag(`:${soldFlag(shop, k)}`);
 
 /** Whether offer `k` is on the shelf: its flags set, and what carries its item held. */
 export const shown = (shop: Shop, k: number): boolean =>
@@ -67,7 +68,8 @@ const write = (id: string, v: number): void => {
 export function bought(campaign: readonly Item[], shop: Shop, k: number): void {
   const o = shop.offers[k];
   // (no flags mod in the game: nothing counts a purchase, said once at the start)
-  if (o.stock !== null && flagsKept() && !setFlag(`:${soldFlag(shop, k)}`, sold(shop, k) + 1)) log.warn(`${shop.id}: no playthrough to count the purchase in`);
+  if (o.stock !== null && flagsKept() && !setFlag(`:${soldFlag(shop, k)}`, sold(shop, k) + 1))
+    log.warn(`${shop.id}: no playthrough to count the purchase in`);
   giveItem(campaign, o.item, o.count);
   log.info(`${shop.id}: bought ${o.count} ${o.item} for ${o.price}`);
 }
@@ -85,7 +87,10 @@ export function shelfHere(shops: readonly Shop[], map: string | null): Shop | nu
   const at = player.state()?.position;
   if (!at) return null;
   const near = list({ near: { position: at, within: AT_SHELF }, nearest: true, limit: 32 });
-  return shelfOf(shops.filter((s) => s.way === "shelf" && near.some((a) => String(a.file) === s.keeper)), map);
+  return shelfOf(
+    shops.filter((s) => s.way === "shelf" && near.some((a) => String(a.file) === s.keeper)),
+    map,
+  );
 }
 
 /** Of the shelves kept by the shopkeeper standing by Link (`here`, in the campaign's order), the one of the map he is
@@ -118,7 +123,10 @@ export function priceShelf(shop: Shop, map: string): number {
  *  without the age matches no map (a shop of both ages is two files, one a map). Goods it only names keep the game's
  *  price; a swapped goods' (an offer with a `placement`) price is not handed, and the log says so. Answers how many were added: none in a build without rules.prices, nor one another mod has (said in the
  *  log). */
-export function priceGameShop(shop: Shop, given?: (rule: { where: { item: string; map: string; giver?: string }; price: number }) => unknown): number {
+export function priceGameShop(
+  shop: Shop,
+  given?: (rule: { where: { item: string; map: string; giver?: string }; price: number }) => unknown,
+): number {
   const g = shop.game;
   if (!g) return 0;
   const priced = g.offers.filter((o) => o.price !== undefined);
@@ -126,7 +134,10 @@ export function priceGameShop(shop: Shop, given?: (rule: { where: { item: string
   // the goods the game had there: a rule by its own name or item never reaches it, and would price any other place
   // whose entry has that name. Its price goes on an offer of the game's goods there: docs/shop.md)
   for (const o of priced) {
-    if (o.placement !== undefined) log.warn(`${shop.id}: ${o.goods} at ${o.placement}: its price is not handed (the place keeps the price of the goods the game had there: state it on an offer of those goods)`);
+    if (o.placement !== undefined)
+      log.warn(
+        `${shop.id}: ${o.goods} at ${o.placement}: its price is not handed (the place keeps the price of the goods the game had there: state it on an offer of those goods)`,
+      );
   }
   const handed = priced.filter((o) => o.placement === undefined);
   if (!handed.length) return 0;
@@ -159,7 +170,8 @@ export function priceGameShop(shop: Shop, given?: (rule: { where: { item: string
 export function boughtAtShelf(shop: Shop, item: string): number | null {
   const k = shop.offers.findIndex((o, k) => o.item === item && o.stock !== null && sold(shop, k) < o.stock);
   if (k < 0) return null;
-  if (flagsKept() && !setFlag(`:${soldFlag(shop, k)}`, sold(shop, k) + 1)) log.warn(`${shop.id}: no playthrough to count the purchase in`);
+  if (flagsKept() && !setFlag(`:${soldFlag(shop, k)}`, sold(shop, k) + 1))
+    log.warn(`${shop.id}: no playthrough to count the purchase in`);
   log.info(`${shop.id}: bought ${shop.offers[k].item} at the shelf (${sold(shop, k)} of ${shop.offers[k].stock})`);
   return k;
 }
@@ -198,7 +210,9 @@ export function startShops(campaign: readonly Item[], shops: readonly Shop[]): v
   if (!flagsKept()) {
     const stocked = shops.some((s) => s.offers.some((o) => o.stock !== null));
     const waiting = shops.some((s) => s.offers.some((o) => o.requires.some((f) => f.startsWith(":"))));
-    log.info(`shops: no flags mod: a purchase is not counted${stocked ? " (an offer's stock never runs out)" : ""}${waiting ? "; an offer that requires a campaign flag is never on the shelf" : ""}`);
+    log.info(
+      `shops: no flags mod: a purchase is not counted${stocked ? " (an offer's stock never runs out)" : ""}${waiting ? "; an offer that requires a campaign flag is never on the shelf" : ""}`,
+    );
   }
   // (a bought flag gives once as it goes from 0 to 1, should the script fail to clear it)
   const last = new Map<string, number>();
@@ -222,21 +236,27 @@ export function startShops(campaign: readonly Item[], shops: readonly Shop[]): v
     // (the game's flags are the playthrough's: none on the title screen)
     if (state().mode !== "play") return;
     try {
-      shops.forEach((shop, s) =>
-        shop.way === "talk" && shop.offers.forEach((_, k) => {
-          const id = saleNames.bought(s, k);
-          const v = read(id);
-          const was = last.get(id) ?? 0;
-          last.set(id, v);
-          if (v === 0 || was !== 0) return;
-          write(id, 0);
-          bought(campaign, shop, k);
-        }),
+      shops.forEach(
+        (shop, s) =>
+          shop.way === "talk" &&
+          shop.offers.forEach((_, k) => {
+            const id = saleNames.bought(s, k);
+            const v = read(id);
+            const was = last.get(id) ?? 0;
+            last.set(id, v);
+            if (v === 0 || was !== 0) return;
+            write(id, 0);
+            bought(campaign, shop, k);
+          }),
       );
       wait -= e.dt;
       if (wait > 0) return;
       wait = EVERY;
-      shops.forEach((shop, s) => shop.way === "talk" && shop.offers.forEach((_, k) => write(saleNames.hide(s, k), notOffered(shop, k) === null ? 0 : 1)));
+      shops.forEach(
+        (shop, s) =>
+          shop.way === "talk" &&
+          shop.offers.forEach((_, k) => write(saleNames.hide(s, k), notOffered(shop, k) === null ? 0 : 1)),
+      );
       if (!shops.some((x) => x.way === "shelf")) return;
       keepShelves(shops);
       const map = state().map ?? null;
@@ -244,7 +264,11 @@ export function startShops(campaign: readonly Item[], shops: readonly Shop[]): v
       if (at && map && !priced.has(`${at.id}@${map}`)) {
         priced.add(`${at.id}@${map}`);
         const n = priceShelf(at, map);
-        log.info(n ? `${at.id}: ${n} prices handed to the game in ${map}` : `${at.id}: the goods ask the game's own prices in ${map} (this build has no rules.prices)`);
+        log.info(
+          n
+            ? `${at.id}: ${n} prices handed to the game in ${map}`
+            : `${at.id}: the goods ask the game's own prices in ${map} (this build has no rules.prices)`,
+        );
       }
     } catch (err) {
       if (faults++ < 5) log.error(`shops: ${String(err)}`);

@@ -4,4 +4,4 @@
 /** With no items mod. */
 export const TIERS = "an offer of a campaign tier";
 /** With no dialogs mod: a `talk` shop has no talk to sell in. */
-export const TALKS = "selling in a keeper's talk (a \"talk\" shop is kept and has no one to sell through)";
+export const TALKS = 'selling in a keeper\'s talk (a "talk" shop is kept and has no one to sell through)';

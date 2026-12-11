@@ -39,6 +39,10 @@ found by Link), `storage` (the flags' reader hears a save's load), `ui.window` a
 
 The talk takes the rupees itself.
 
+**Its code** is in `.src/`, with its comments: edit it there, then run `python3 -I tools/vendor.py` at the campaign's
+root, which writes `src/` (what ships, what the game loads and the tests import) from it without the comments,
+then formatted (`mod format`). Never edit `src/` by hand. A `src/` file named on this page is the same file in `.src/`.
+
 ## Works alone / with
 
 The mod reaches two others, the flags and the items, and names both optional (`"? <id> >= 0.1.0"`). Two more reach

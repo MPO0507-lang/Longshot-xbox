@@ -31,7 +31,11 @@ function Debug() {
   const [open, setOpen] = useState(false);
   return (
     <Window title="Mapmaking toolbox: Shops" onOpen={() => setOpen(true)} onClose={() => setOpen(false)}>
-      {open ? <Scroll><ShopsPage items={items} shops={shops} /></Scroll> : null}
+      {open ? (
+        <Scroll>
+          <ShopsPage items={items} shops={shops} />
+        </Scroll>
+      ) : null}
     </Window>
   );
 }

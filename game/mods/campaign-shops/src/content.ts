@@ -19,4 +19,6 @@ anchoredAtData();
 const shops = readShops(there(ITEMS_MOD, TIERS) ? readItems() : []);
 const goods = goodsPatches(shops);
 for (const p of goods) patch(p);
-log.info(`Mapmaking toolbox: Shops: ${shops.length} shops, ${declareSaleFlags(shops)} sale flags${goods.length ? `, goods set out in ${goods.reduce((n, p) => n + p.placements.length, 0)} of the game's places` : ""}`);
+log.info(
+  `Mapmaking toolbox: Shops: ${shops.length} shops, ${declareSaleFlags(shops)} sale flags${goods.length ? `, goods set out in ${goods.reduce((n, p) => n + p.placements.length, 0)} of the game's places` : ""}`,
+);
