@@ -443,7 +443,8 @@ mod tests {
         s.write("Ext/romfs/UI/d.bin.lspatch", "LSPATCH");
         assert!(is_emulator_mod(&s.path().join("Ext")));
         let (c, _) = converted(&s, "Ext");
-        let paths: Vec<&str> = c.files.iter().map(|(p, _)| p.as_str()).collect();
+        let all = read(&c);
+        let paths: Vec<&str> = all.iter().map(|(p, _)| p.as_str()).collect();
         assert_eq!(
             paths,
             [
