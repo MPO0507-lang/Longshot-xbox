@@ -285,9 +285,8 @@ struct Resource {
 struct State {
     bool tried = false;
     bool ok = false;
-    /// An allocation failed once: the images are not re-made every frame afterwards, because a
-    /// device that could not find the memory for them this frame will not find it in sixteen
-    /// milliseconds and the retry would be a stall a frame for the rest of the run.
+    /// The presented format cannot be a storage and sampled image: no retry. A refused allocation waits and is tried again
+    /// (start_wait), not for good.
     bool failed = false;
     Pipeline passes[P_COUNT];
     VkSampler linear = VK_NULL_HANDLE;
@@ -444,12 +443,19 @@ bool make_image(Image& t, VkFormat format, uint32_t width, uint32_t height, uint
     vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
     vi.format = format;
     vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, t.level_count, 0, 1};
-    if (vkCreateImageView(dev.device, &vi, nullptr, &t.view) != VK_SUCCESS) return false;
+    // (a view refused: the image and the views made so far are let go at once, no recording has used them)
+    if (vkCreateImageView(dev.device, &vi, nullptr, &t.view) != VK_SUCCESS) {
+        destroy_now(t);
+        return false;
+    }
     if (t.level_count > 1) {
         for (uint32_t level = 0; level < t.level_count; level++) {
             vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, level, 1, 0, 1};
             VkImageView v = VK_NULL_HANDLE;
-            if (vkCreateImageView(dev.device, &vi, nullptr, &v) != VK_SUCCESS) return false;
+            if (vkCreateImageView(dev.device, &vi, nullptr, &v) != VK_SUCCESS) {
+                destroy_now(t);
+                return false;
+            }
             t.levels.push_back(v);
         }
     }
@@ -735,6 +741,12 @@ uint32_t frames_wanted() {
     return asked() && !dlssg_active() && !headset::on() && capable() ? 1u : 0u;
 }
 
+void start_wait(uint32_t width, uint32_t height, VkFormat format) {
+    g.retry_wait = g.retry_wait ? std::min(g.retry_wait * 2, 3600u) : 120u;
+    g.retry_in = g.retry_wait;
+    g.refused_w = width, g.refused_h = height, g.refused_format = format;
+}
+
 /// The made frames' images, made[0..n): those not there yet are made (at the sizes prepare made the rest for) and left for
 /// generate to take to GENERAL (g.general). Only as many as a set has asked for: at 2x one, at 8x seven, each a frame at the
 /// display's size
@@ -745,7 +757,12 @@ bool ensure_made(uint32_t n) {
     // whole (vk_framegen.cpp fsr3fi_frames): a shorter one was made and thrown away each present, the refused allocation
     // tried again each time. The renderer's own interpolation makes this set; one of as many as there are, FSR 3.1. True all
     // the same: what the backend keeps for the next frame is kept, and generate makes none of it, vk_fsr3fi.cpp generate)
-    if (n > g.made_most) return true;
+    if (n > g.made_most) {
+        // (none made at this size, the first one refused: its wait runs here, the history kept meanwhile; then as many as asked
+        // are tried again)
+        if (g.made_most || !g.retry_in || --g.retry_in) return true;
+        g.made_most = kMaxMade;
+    }
     for (uint32_t i = g.ready; i < n; i++) {
         if (!make_image(g.made[i], g.present_format, g.width, g.height)) {
             if (i > 0) {
@@ -754,20 +771,14 @@ bool ensure_made(uint32_t n) {
                 g.ready = g.made_most = i;
                 return false;
             }
-            // (not even one: its images let go, and the allocation tried again later, not at once nor for good. The old images
-            // of a size just left are still on the GPU's timeline and may be what the memory was short of; a refusal that lasts
-            // waits twice as long each time, at most 3600 presents. Another size, or frame generation off and on: tried at once)
-            g.retry_wait = g.retry_wait ? std::min(g.retry_wait * 2, 3600u) : 120u;
+            // (not even one: none of a set made, and the allocation tried again later, not at once nor for good. What the
+            // backend keeps for the next frame is kept, and generate makes none of it. A refusal that lasts waits twice as long
+            // each time, at most 3600 presents. Another size, or frame generation off and on: tried at once)
+            start_wait(g.width, g.height, g.present_format);
             logf("vk: fsr3fi: made frame 1 of %u could not be made at %ux%u: FSR 3.1 frame generation waits %u presents", n,
                  g.width, g.height, g.retry_wait);
-            g.retry_in = g.retry_wait;
-            g.refused_w = g.width, g.refused_h = g.height, g.refused_format = g.present_format;
-            for (Image* t : all_images()) drop_image(*t);
-            g.sized = false;
-            g.ready = g.general = 0;
-            g.in_general = g.render_in_general = false;
-            g.width = g.height = g.render_width = g.render_height = 0;
-            return false;
+            g.ready = g.made_most = 0;
+            return true;
         }
         g.ready = i + 1;
     }
@@ -791,9 +802,10 @@ bool prepare(uint32_t width, uint32_t height, uint32_t render_width, uint32_t re
     if (present_format == VK_FORMAT_UNDEFINED) return false;
     if (g.retry_wait && (g.refused_w != width || g.refused_h != height || g.refused_format != present_format))
         g.retry_in = g.retry_wait = 0;   // (another size: tried at once, and the wait starts again)
-    if (g.retry_in) {
+    if (g.retry_in && !g.sized) {
         g.retry_in--;
-        return false;   // (the first made image was refused at this size: not asked again yet, ensure_made)
+        return false;   // (the scratch images were refused at this size: not asked again yet. A refused first made frame of a
+                        // sized backend waits in ensure_made, the history kept)
     }
     // The frame this backend writes is in the format it is presented in, because it is shown as a
     // frame and not read back into the game's target, and the interpolation and inpainting passes
@@ -845,7 +857,9 @@ bool prepare(uint32_t width, uint32_t height, uint32_t render_width, uint32_t re
         // render-sized scratch images and avoid tearing down display-sized optical-flow / pyramid / previous-source /
         // made images (vk_fsr3_inputs.cpp still signals a 1-frame reset via Inputs::reset on render-size change).
         if (!make_render_set()) {
-            g.failed = true;
+            start_wait(uw, uh, present_format);
+            logf("vk: fsr3fi: render images for %ux%u could not be made: FSR 3.1 frame generation waits %u presents", rw, rh,
+                 g.retry_wait);
             for (Image* t : all_images()) drop_image(*t);
             g.sized = false;
             g.ready = g.general = 0;
@@ -914,7 +928,9 @@ bool prepare(uint32_t width, uint32_t height, uint32_t render_width, uint32_t re
     g.ready = g.general = 0;
     g.made_most = kMaxMade;   // (a new size: as many as asked tried again)
     if (!made) {
-        g.failed = true;
+        // (an allocation refused: not for good. The images let go, and the size asked again after a wait, as for a made frame)
+        start_wait(uw, uh, present_format);
+        logf("vk: fsr3fi: images for %ux%u could not be made: FSR 3.1 frame generation waits %u presents", uw, uh, g.retry_wait);
         for (Image* t : all_images()) drop_image(*t);
         g.sized = false;
         g.in_general = g.render_in_general = false;
@@ -949,7 +965,7 @@ uint32_t generate(VkCommandBuffer cmd, const Inputs& in, const float* times, uin
     // (at least one made frame's image even for a set with none: the history below is kept for the next set either way)
     if (!prepare(in.width, in.height, in.render_width, in.render_height, in.color_format, std::max(1u, count)))
         return 0;
-    if (count > g.made_most) count = 0;   // (a set past the most made at this size: none, the history below still kept)
+    if (count > g.made_most) count = 0;   // (a set past the most made at this size: none; the passes below that keep the luma pair and the previous source still run)
     count = std::min(count, g.ready);   // (as many as could be made: ensure_made)
 
     const UniformUpload uniforms = uniform_upload(g.frame_stride);
@@ -1379,13 +1395,13 @@ void reset() { g.first_frame = true; }
 
 void release() {
     g.retry_in = g.retry_wait = 0;
-    if (g.ready) {
+    g.made_most = kMaxMade;   // (a first made frame refused, nothing made: that too is forgotten)
+    if (g.ready || g.sized) {
         size_t n = 0;
         for (Image* t : all_images()) n += t->image != VK_NULL_HANDLE, drop_image(*t);
         for (Image& t : g.made) n += t.image != VK_NULL_HANDLE, drop_image(t);
         g.ready = 0;
         g.general = 0;
-        g.made_most = kMaxMade;
         g.sized = false;
         g.in_general = g.render_in_general = false;
         g.width = g.height = g.render_width = g.render_height = 0;

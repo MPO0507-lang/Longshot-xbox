@@ -361,3 +361,26 @@ parts = [{between = ["const float kMaxLobe", "float distance_at("]}, {block = "f
 [sharpen_make]
 source = "gpu/vk/vk_sharpen.cpp"
 parts = [{block = "bool packed_stores() {"}, {block = "bool make_format(State& s, bool rgba) {"}]
+
+# (fsr3fi_made_failure: a made frame's image refused by the device)
+[fsr3fi_mf_image]
+source = "gpu/vk/vk_fsr3fi.cpp"
+block = "struct Image {"
+
+[fsr3fi_mf_state]
+source = "gpu/vk/vk_fsr3fi.cpp"
+block = "struct State {"
+
+[fsr3fi_mf_fns]
+source = "gpu/vk/vk_fsr3fi.cpp"
+parts = [{block = "bool optical_flow_half_res("}, {block = "std::vector<Image*> display_images()"},
+         {block = "std::vector<Image*> render_images()"}, {block = "std::vector<Image*> all_images()"},
+         {block = "void start_wait("}, {block = "bool ensure_made("}, {block = "bool prepare("}, {block = "void release()"}]
+
+[[fsr3fi_mf_fns.mutant]]
+name = "release keeps a refused first made frame's cap"
+replace = [["    g.made_most = kMaxMade;   // (a first made frame refused, nothing made: that too is forgotten)\n", ""]]
+
+[[fsr3fi_mf_fns.mutant]]
+name = "a refused first made frame drops the history"
+replace = [["            g.ready = g.made_most = 0;\n            return true;", "            for (Image* t : all_images()) drop_image(*t);\n            g.ready = g.made_most = 0;\n            return true;"]]
