@@ -19,12 +19,12 @@ The paired kit measured the kernel through the direct C entry against main's lif
 | `powf` | 26.48 / 7.80 | 26.48 / 7.80 | wired |
 | `expf` | 24.47 / 3.49 | 24.45 / 3.49 | wired |
 | `exp2f` | 6.99 / 3.01 | 6.96 / 3.01 | wired |
-| `sinf` | 22.47 / 3.87 | 22.47 / 3.87 | left unwired with open stack-residue leads |
+| `sinf` | 22.47 / 3.87 | 22.47 / 3.87 | wired with stack residue |
 | `cosf` | 11.81 / 3.88 | 11.81 / 3.88 | wired |
-| `sincosf` | 17.16 / 9.34 | 17.14 / 9.35 | left unwired with an open stack-residue lead |
+| `sincosf` | 17.16 / 9.34 | 17.14 / 9.35 | wired with stack residue |
 | `acos` | 12.16 / 4.87 | 12.16 / 4.87 | wired |
 | `acosf` | 4.99 / 3.47 | 4.99 / 3.47 | wired |
-| `atan2f` | 31.81 / 12.87 | 31.81 / 12.88 | left unwired because a later routine reads four bytes of stack residue |
+| `atan2f` | 31.81 / 12.87 | 31.81 / 12.88 | wired with stack residue |
 | `logf` | 16.95 / 3.48 | 16.95 / 3.48 | wired |
 | `log2f` | 25.94 / 3.01 | 25.94 / 3.01 | wired |
 | `log10f` | 24.76 / 5.72 | 24.76 / 5.72 | wired |
@@ -36,14 +36,16 @@ The paired kit measured the kernel through the direct C entry against main's lif
 
 Before #2235, an in-game A/B at a 60 fps cap measured 0.53 % less process CPU time with the six hooks wired at the time (`powf`, `expf`, `acos`, `log2f`, `log10f`, `tanf`). The test ran three times per side, with A/A noise of about ±1 %. The December 6, 2026 in-game check found zero mismatches after a few minutes each in child Market and child Kakariko with every native switch at `check`. The earlier timed path wrote MXCSR twice per answer. No Intel CPU has been measured yet.
 
-Correcting the caller's frame placement cleared the earlier data-path reads for `tanf`, `sincosf`, `sinf` and `asinf`. The corrected probe found no reader for `tanf`, `acos`, `expf`, `powf` or `asinf`. For `atan2f`, a hand check confirmed that a later routine returns four unwritten bytes in the upper half of a register. Whether a caller uses those bytes in play remains unknown. For `sincosf`, a random walk reached a stack-string read after stubbed calls. Only one of two test patterns changed a later write, so that lead remains open. Two random-walk leads also remain open for `sinf`.
+Correcting the caller's frame placement cleared the earlier data-path reads for `tanf`, `sincosf`, `sinf` and `asinf`. The corrected probe found no reader for `tanf`, `acos`, `expf`, `powf` or `asinf`. Three exports preserve callee-save bytes on the sampled read paths. `sinf` stores the incoming D8, FP and LR. `sincosf` stores the incoming D9, whose low byte reached a stack-string read. `atan2f` stores the upper half of the incoming LR, which a later routine can load from padding in an eight-byte slot. The entries derive the spills from the guest ABI registers, and check mode compares those bytes after the lift. The probes replay the continuations with only those spills present and compare the later writes, control flow and return state.
 
 The probe surveyed 150 cases for each export where it found residue. For `tanf`, 38 of those cases left stack bytes. `exp2f`, `logf`, `log2f` and `log10f` left no stack bytes in 100 to 120 cases each. The follow-up compared 100 cases with unknown memory zeroed and 300 random-walk runs, sampling at most 40 caller sites. Each continuation stopped within three returns above the routine's caller or one million instructions, whichever came first. A rare reader outside the sampled paths or beyond that horizon could go undetected.
 
 The fresh surveys found residue on 18 of 150 `acosf` inputs and all 150 `atanf` and `cosf` inputs. Each export had zero readers in 150 data continuations and 600 random walks. Both flip patterns changed one `atanf` walk, but the unflipped repeats also differed and the probe found no reader on that path. `fmodf` and `round` left no stack bytes in 150 cases each.
 
-**Reads.** The wired hooks read FPCR and take their first argument from S0 or, for `acos`, D0. `powf` takes its second argument from S1. These hooks access no guest memory. The unwired `sincosf` writes its two four-byte results through its pointer arguments, where the routine writes them, and check mode reads them back there. Its entry tests both addresses before the kernel, which then writes the two guest words itself, since nothing declines after it. Two words on one page take one write-watch mark. See the guest-memory read rule in the [`native-hook` README](../native-hook/README.md).
+The spill check used 150 data continuations and 300 random walks per export and FZ mode, with the same horizon. It found zero reproducible differences. The controls varied on six `atan2f` continuations per FZ mode and on one `sincosf` walk with FZ on. The paired lift check also compared the selected bytes with seeded callee saves throughout its numerical test cases in both modes.
 
-The scalar hooks write S0 or D0 and zero the rest of V0. Scratch registers and the stack below SP keep their earlier values. The entry selection relies on the stack probes' sampled paths. Check mode compares the scalar result alone.
+**Reads.** The hooks read FPCR and take their first argument from S0 or, for `acos` and `round`, D0. `powf`, `atan2f` and `fmodf` take their second argument from S1. The three entries with stack residue check the frame bounds before writing. `sincosf` also checks both output addresses and declines if either output touches the frame. Its kernel writes both four-byte results through the pointer arguments. Check mode reads them back there. Two words on one page take one write-watch mark. See the guest-memory read rule in the [`native-hook` README](../native-hook/README.md).
+
+The scalar hooks write S0 or D0 and zero the rest of V0. Scratch registers keep their earlier values. The entry selection relies on the stack probes' sampled paths.
 
 The sources and licences are listed in [the provenance file](PROVENANCE.md). Run the game-free hook tests with `python -I scripts/dev.py cargo -- test -p longshot-libm`.

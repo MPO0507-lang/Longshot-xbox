@@ -4,9 +4,12 @@
 ENTRY_HOOK_SYM_AT(powf, game_libm_active);
 ENTRY_HOOK_SYM_AT(expf, game_libm_active);
 ENTRY_HOOK_SYM_AT(exp2f, game_libm_active);
+ENTRY_HOOK_SYM_AT(sinf, game_libm_active);
 ENTRY_HOOK_SYM_AT(cosf, game_libm_active);
+ENTRY_HOOK_SYM_AT(sincosf, game_libm_active);
 ENTRY_HOOK_SYM_AT(acos, game_libm_active);
 ENTRY_HOOK_SYM_AT(acosf, game_libm_active);
+ENTRY_HOOK_SYM_AT(atan2f, game_libm_active);
 ENTRY_HOOK_SYM_AT(logf, game_libm_active);
 ENTRY_HOOK_SYM_AT(log2f, game_libm_active);
 ENTRY_HOOK_SYM_AT(log10f, game_libm_active);

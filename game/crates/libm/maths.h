@@ -14,10 +14,12 @@ enum LibmResult {
     LM_LIFT_UNAVAILABLE, LM_COMPARED, LM_MISMATCH, LM_IMAGE
 };
 
-/* Candidate results stay local until written. Only sincosf uses the guest addresses and host pointers. */
+/* Candidate results stay local until written. Only sincosf uses addresses and words. */
 typedef struct LibmOutput {
     uint64_t values[2];
     uint64_t addresses[2];
     void *words[2];
+    void *stack;
+    uint64_t residue[3];
 } LibmOutput;
 #endif

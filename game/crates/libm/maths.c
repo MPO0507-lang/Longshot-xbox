@@ -148,6 +148,40 @@ static inline int resolve_pair(const Ctx *c, LibmOutput *out) {
     return LM_ANSWER;
 }
 
+static inline unsigned residue_size(unsigned id) {
+    return id == LM_SINF ? 24 : id == LM_SINCOSF ? 8 : id == LM_ATAN2F ? 4 : 0;
+}
+
+/* Preserve the callee saves that a later frame can read. The bytes come from the
+   incoming ABI registers, independently of the libm result or the FZ mode. */
+static inline int resolve_residue(unsigned id, const Ctx *c, LibmOutput *out) {
+    const unsigned frame = id == LM_ATAN2F ? 80 : 64;
+    const uint64_t sp = c->x[31];
+    const uint64_t bottom = sp - frame;
+    if (__builtin_expect(sp < frame || sp > guest_end || (sp & 15), 0)) return LM_GUEST_RANGE;
+    if (__builtin_expect(image_base < image_end && bottom < image_end && image_base < sp, 0)) return LM_IMAGE;
+    if (id == LM_SINCOSF) {
+        const uint64_t a = out->addresses[0], b = out->addresses[1];
+        if (__builtin_expect(a - (bottom - 3) < frame + 3 || b - (bottom - 3) < frame + 3, 0)) return LM_OVERLAP;
+        out->stack = (void *)(guest_base + bottom);
+        out->residue[0] = c->vreg[9][0];
+    } else if (id == LM_SINF) {
+        out->stack = (void *)(guest_base + sp - 40);
+        out->residue[0] = c->vreg[8][0];
+        out->residue[1] = c->x[29];
+        out->residue[2] = c->x[30];
+    } else {
+        out->stack = (void *)(guest_base + sp - 20);
+        out->residue[0] = c->x[30] >> 32;
+    }
+    return out->stack ? LM_ANSWER : LM_GUEST_RANGE;
+}
+
+int ls_libm_residue_matches(unsigned id, const LibmOutput *out) {
+    const unsigned size = residue_size(id);
+    return !size || memcmp(out->stack, out->residue, size) == 0;
+}
+
 /* MXCSR reaches a kernel's result through three controls: the rounding mode,
    FTZ and DAZ. One packed add shows all three without reading the register,
    which costs more than these kernels on some CPUs. Lanes 0 and 1 round to
@@ -251,13 +285,16 @@ int eval_at(unsigned id, const Ctx *c, LibmOutput *o, int checked_trivial, int c
     /* A game thread already runs at the kernel's controls (MXCSR follows
        FPCR.FZ), so the kernel runs as the thread is and leaves the flags it
        raises. Nothing reads the host's flags: FPSR is guest state. */
-    /* No gate follows the sincosf kernel, so its entry lets it write the two guest words. */
     const int writes = direct && id == LM_SINCOSF;
-    if (writes) {
+    if (id == LM_SINCOSF) {
         const int why = resolve_pair(c, o);
         if (why != LM_ANSWER) return why;
     }
     if (!controls_set && __builtin_expect(!controls_match(fpcr), 0)) return LM_CONTROLS;
+    if (id == LM_SINF || id == LM_SINCOSF) {
+        const int why = resolve_residue(id, c, o);
+        if (why != LM_ANSWER) return why;
+    }
     uint64_t result = 0, second = 0;
     if (wide) {
         double arg, value;
@@ -280,6 +317,10 @@ int eval_at(unsigned id, const Ctx *c, LibmOutput *o, int checked_trivial, int c
         const uint64_t magnitude = result & mask;
         if (magnitude > inf) return LM_NAN_OUTPUT;
         if (magnitude < c->fpcr) return LM_TINY_OUTPUT;
+    }
+    if (id == LM_ATAN2F) {
+        const int why = resolve_residue(id, c, o);
+        if (why != LM_ANSWER) return why;
     }
     out[0] = result;
     out[1] = second;
@@ -305,20 +346,13 @@ void ls_libm_set_path(int diagnostics, int supported) {
     atomic_store_explicit(&path, mode, memory_order_relaxed);
 }
 
-static inline __attribute__((always_inline))
-int prepare(unsigned id, const Ctx *c, LibmOutput *out, int checked_trivial, int controls_set, int direct) {
-    const int why = eval(id, c, out, checked_trivial, controls_set, direct);
-    if (why != LM_ANSWER || id != LM_SINCOSF || direct) return why;
-    return resolve_pair(c, out);
-}
-
 /* Any other caller's controls: run every gate and the kernel again at the
    word the kernel needs, then put the caller's word back. */
 __attribute__((cold, noinline))
 static int prepare_at_controls(unsigned id, const Ctx *c, LibmOutput *out) {
     const unsigned saved = _mm_getcsr();
     _mm_setcsr(c->fpcr ? 0x9fc0u : 0x1f80u);
-    const int why = prepare(id, c, out, 0, 1, 0);
+    const int why = eval(id, c, out, 0, 1, 0);
     _mm_setcsr(saved);
     return why;
 }
@@ -328,6 +362,8 @@ void hos_guest_mark(uint64_t a, unsigned size);
 
 static inline __attribute__((always_inline))
 void store(unsigned id, Ctx *c, const LibmOutput *out, int written) {
+    const unsigned size = residue_size(id);
+    if (size) memcpy(out->stack, out->residue, size);
     if (id == LM_SINCOSF) {
         const uint64_t a = out->addresses[0], b = out->addresses[1];
         const uint32_t sine = (uint32_t)out->values[0], cosine = (uint32_t)out->values[1];
@@ -346,7 +382,7 @@ void store(unsigned id, Ctx *c, const LibmOutput *out, int written) {
 int ls_libm_prepare(unsigned id, const Ctx *c, LibmOutput *out) {
     const unsigned char mode = atomic_load_explicit(&path, memory_order_relaxed);
     if (mode == LM_DISABLED || mode == LM_DIAGNOSTICS_NO_CPU) return LM_CPU;
-    const int why = prepare(id, c, out, 0, 0, 0);
+    const int why = eval(id, c, out, 0, 0, 0);
     return why == LM_CONTROLS ? prepare_at_controls(id, c, out) : why;
 }
 
@@ -377,7 +413,7 @@ static inline __attribute__((always_inline))
 int kernel_entry(Ctx *c, uint64_t entry, unsigned id, int checked_trivial) {
     if (atomic_load_explicit(&path, memory_order_relaxed) != LM_DIRECT) return diagnostic_entry(c, entry, id);
     LibmOutput out;
-    const int why = prepare(id, c, &out, checked_trivial, 0, 1);
+    const int why = eval(id, c, &out, checked_trivial, 0, 1);
     if (why != LM_ANSWER) return __builtin_expect(why == LM_CONTROLS, 0) ? entry_at_controls(c, id) : 0;
     store(id, c, &out, 1);
     return 1;

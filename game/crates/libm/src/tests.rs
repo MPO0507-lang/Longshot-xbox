@@ -54,7 +54,9 @@ fn pair_memory(base: u64, len: usize, image: (u64, u64)) -> std::sync::MutexGuar
     static PAIR: Mutex<()> = Mutex::new(());
     let guard = PAIR.lock().unwrap();
     host_sys::fake::reset();
-    host_sys::fake::map(base, len);
+    // Give calls an aligned stack below the output buffers.
+    let first = base - 128;
+    host_sys::fake::map(first, len + 128);
     let host = host_sys::mem::range(base, len as u64).unwrap().as_ptr() as usize;
     unsafe { ls_libm_set_memory(host.wrapping_sub(base as usize), base + len as u64, image.0, image.1) };
     guard
@@ -105,6 +107,7 @@ fn sincos_checks_only_the_two_guest_words() {
     let mut c = Ctx::zeroed();
     c.x[0] = A + 1;
     c.x[1] = B;
+    c.x[31] = A;
     c.fpsr = 1 << 27;
     c.vreg[0][1] = u64::MAX;
     assert_eq!(unsafe { entry_sym_sincosf(&raw mut c, ENTRY) }, 1);
@@ -168,6 +171,7 @@ fn sincos_marks_every_page_it_wrote() {
         let mut c = Ctx::zeroed();
         c.x[0] = a;
         c.x[1] = b;
+        c.x[31] = PAGE - 16;
         assert_eq!(unsafe { entry_sym_sincosf(&raw mut c, 0) }, 1);
         assert_eq!(host_sys::fake::read(a, 4), 0u32.to_le_bytes());
         assert_eq!(host_sys::fake::read(b, 4), 1.0f32.to_le_bytes());
@@ -235,6 +239,7 @@ fn sincos_declines_if_either_word_meets_the_loaded_image() {
     let mut c = Ctx::zeroed();
     c.x[0] = BASE + 4;
     c.x[1] = BASE + 24;
+    c.x[31] = BASE;
     assert_eq!(unsafe { entry_sym_sincosf(&raw mut c, 0) }, 1);
 }
 
@@ -285,7 +290,10 @@ fn scalar_results_and_binary_argument_order() {
     if !cpu_can_answer() {
         return;
     }
+    const SP: u64 = 1 << 36;
+    let _memory = pair_memory(SP, 16, (0, 0));
     let mut c = Ctx::zeroed();
+    c.x[31] = SP;
     for (id, a, b, result) in [
         (0, 2.0f32, 10.0f32, 1024.0f32),
         (0, 10.0, 2.0, 100.0),
@@ -435,11 +443,14 @@ fn the_game_controls_are_never_written_and_no_flag_is_cleared() {
     if !cpu_can_answer() {
         return;
     }
+    const SP: u64 = 1 << 36;
+    let _memory = pair_memory(SP, 16, (0, 0));
     let saved = mxcsr();
     for (mode, controls) in [(0, 0x1f80), (1 << 24, 0x9fc0)] {
         for flags in [0, 0x15, 0x3f] {
             for (id, answered) in [(1, 1), (3, i32::from(mode == 0))] {
                 let mut c = Ctx::zeroed();
+                c.x[31] = SP;
                 c.fpcr = mode;
                 c.vreg[0][0] = u64::from(0.5f32.to_bits());
                 if id == 3 && mode != 0 {
@@ -457,6 +468,48 @@ fn the_game_controls_are_never_written_and_no_flag_is_cleared() {
             }
         }
     }
+}
+
+#[test]
+fn stack_residue_uses_only_the_live_abi_bytes() {
+    if !cpu_can_answer() {
+        return;
+    }
+    const SP: u64 = 1 << 36;
+    let _memory = pair_memory(SP, 16, (0, 0));
+    let mut c = Ctx::zeroed();
+    c.x[31] = SP;
+    c.x[29] = 0x1234_5678_aaaa_bbbb;
+    c.x[30] = 0x9876_5432_cccc_dddd;
+    c.vreg[8] = [0x3344_5566_7788_99aa, u64::MAX];
+    c.vreg[9] = [0x2233_4455_6677_8899, u64::MAX];
+
+    let sin = [c.vreg[8][0], c.x[29], c.x[30]].map(u64::to_le_bytes).concat();
+    for (id, offset, bytes) in [
+        (3, 40, sin),
+        (SINCOS, 64, c.vreg[9][0].to_le_bytes().to_vec()),
+        (8, 20, ((c.x[30] >> 32) as u32).to_le_bytes().to_vec()),
+    ] {
+        host_sys::fake::write(SP - 80, &[0x5a; 80]);
+        c.vreg[0][0] = u64::from(0.5f32.to_bits());
+        c.vreg[1][0] = u64::from(2.0f32.to_bits());
+        c.x[0] = SP;
+        c.x[1] = SP + 4;
+        let mut out = Output::default();
+        assert_eq!(unsafe { ls_libm_prepare(id as u32, &raw const c, &raw mut out) }, 0);
+        assert_eq!(unsafe { ls_libm_residue_matches(id as u32, &raw const out) }, 0);
+        assert_eq!(unsafe { ENTRIES[id](&raw mut c, 0) }, 1);
+        assert_eq!(unsafe { ls_libm_residue_matches(id as u32, &raw const out) }, 1);
+        let mut expected = [0x5a; 80];
+        expected[80 - offset..][..bytes.len()].copy_from_slice(&bytes);
+        assert_eq!(host_sys::fake::read(SP - 80, 80), expected);
+    }
+
+    c.x[0] = SP - 64;
+    c.x[1] = SP + 4;
+    let before = host_sys::fake::read(SP - 80, 96);
+    assert_eq!(unsafe { entry_sym_sincosf(&raw mut c, 0) }, 0);
+    assert_eq!(host_sys::fake::read(SP - 80, 96), before);
 }
 
 #[test]

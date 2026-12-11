@@ -113,6 +113,7 @@ unsafe extern "C" {
     fn ls_libm_set_memory(base: usize, end: u64, image_base: u64, image_end: u64);
     fn ls_libm_prepare(id: u32, c: *const Ctx, out: *mut Output) -> i32;
     fn ls_libm_store(id: u32, c: *mut Ctx, out: *const Output);
+    fn ls_libm_residue_matches(id: u32, out: *const Output) -> i32;
 }
 
 #[repr(C)]
@@ -121,6 +122,8 @@ struct Output {
     values: [u64; 2],
     addresses: [u64; 2],
     words: [*const u32; 2],
+    stack: *mut u8,
+    residue: [u64; 3],
 }
 
 impl Output {
@@ -198,7 +201,9 @@ unsafe fn dispatch(c: *mut Ctx, entry: u64, id: usize, mode: Mode, count: bool) 
         }
         // SAFETY: the lifted result is live. Native outputs stayed in local storage.
         let got = unsafe { output.read(id, c) };
-        if got != values {
+        // SAFETY: C checked the residue span before the lift ran and kept its expected bytes in output.
+        let residue_mismatch = unsafe { ls_libm_residue_matches(id as u32, &raw const output) } == 0;
+        if got != values || residue_mismatch {
             // (in the thread's table with this call's comparison, so a flushed total never has more mismatches than
             // comparisons)
             if count {
@@ -222,8 +227,9 @@ unsafe fn dispatch(c: *mut Ctx, entry: u64, id: usize, mode: Mode, count: bool) 
                     }
                 };
                 host_sys::log::warn(&format!(
-                    "libm: {} mismatch fpcr={fpcr:#x} input={input} native={native} lifted={lifted}",
-                    EXPORTS[id]
+                    "libm: {} mismatch fpcr={fpcr:#x} input={input} native={native} lifted={lifted}{}",
+                    EXPORTS[id],
+                    if residue_mismatch { " stack residue differs" } else { "" }
                 ));
             }
         }

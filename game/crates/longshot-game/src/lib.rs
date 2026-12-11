@@ -242,8 +242,8 @@ mod libm_tests {
         let shims = std::fs::read_to_string(&path).expect("host/sdk_maths.c");
         let hooked: Vec<_> = shims.lines().map(str::trim).filter(|line| line.starts_with("ENTRY_HOOK_SYM")).collect();
         let selected = [
-            "powf", "expf", "exp2f", "cosf", "acos", "acosf", "logf", "log2f", "log10f", "atanf", "tanf", "asinf", "fmodf",
-            "round",
+            "powf", "expf", "exp2f", "sinf", "cosf", "sincosf", "acos", "acosf", "atan2f", "logf", "log2f", "log10f",
+            "atanf", "tanf", "asinf", "fmodf", "round",
         ];
         let declarations = selected.map(|name| format!("ENTRY_HOOK_SYM_AT({name}, game_libm_active);"));
         assert_eq!(hooked, declarations);
