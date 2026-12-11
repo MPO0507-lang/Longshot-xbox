@@ -18,7 +18,12 @@ const withLogo = (on: boolean) => ({
   id: "mooki/legacy",
   name: "Legacy",
   enabled: on,
-  page: { campaign: { title: "Legacy", titleScreen: { logo: "test/logo.png", video: "test/title.webm", music: "test/title.ogg" } } },
+  page: {
+    campaign: {
+      title: "Legacy",
+      titleScreen: { logo: "test/logo.png", video: "test/title.webm", music: "test/title.ogg" },
+    },
+  },
 });
 const other = (on: boolean) => ({
   id: "mooki/other",
@@ -60,7 +65,10 @@ const long = (on: boolean) => ({
 });
 
 export default {
-  "a title of 64 bytes is cut to the entry's 60 characters, arrows and all, and nothing faults": async (game, assert) => {
+  "a title of 64 bytes is cut to the entry's 60 characters, arrows and all, and nothing faults": async (
+    game,
+    assert,
+  ) => {
     await atTitle(game, [SYSTEM, HUD, long(true)]);
     assert.deepEqual(game.faults, []);
     const shown = game.titleMenu.label ?? "";
@@ -101,7 +109,10 @@ export default {
     assert.equal(game.titleMenu.label, "Original Story");
   },
 
-  "a tab filled only after the title is up still gets the entry (the loader builds it as it is read)": async (game, assert) => {
+  "a tab filled only after the title is up still gets the entry (the loader builds it as it is read)": async (
+    game,
+    assert,
+  ) => {
     game.modsTab.put({ mods: [] });
     await game.start();
     game.toTitle();
@@ -113,7 +124,10 @@ export default {
     assert.ok(game.logs.some((l) => l.text.includes("the story entry is in the title list")));
   },
 
-  "pressed, left and right change the story; pressed again it switches and starts the game again": async (game, assert) => {
+  "pressed, left and right change the story; pressed again it switches and starts the game again": async (
+    game,
+    assert,
+  ) => {
     await atTitle(game, [SYSTEM, HUD, journey(false), other(true)]);
     await focus(game);
     await tap(game, "a");
@@ -135,28 +149,26 @@ export default {
     // (the fake game never restarts: the game's restart can be refused too, and the entry must not stay stuck)
     await game.frames(620);
     assert.equal(game.titleMenu.label, "Original Story", "the story this start plays");
-    await focus(game);   // (the fake list, up again: the game's is each frame)
+    await focus(game); // (the fake list, up again: the game's is each frame)
     await tap(game, "a");
     assert.equal(game.titleMenu.label, "< Original Story >", "and it answers presses again");
   },
 
-  "a switch made in the Mods tab since the start is seen: the story played chosen again undoes it, with no restart": async (
-    game,
-    assert,
-  ) => {
-    await atTitle(game, [SYSTEM, HUD, journey(false)]);
-    // (the player turns the campaign on in the Mods tab, then closes the menu without restarting)
-    game.menu.open(true);
-    game.modsTab.put({ mods: [SYSTEM, HUD, journey(true)] });
-    await game.frames(3);
-    game.menu.open(false);
-    await game.frames(3);
-    assert.equal(game.titleMenu.label, "Original Story", "the entry shows the story this start plays");
-    await focus(game);
-    await tap(game, "a");
-    await tap(game, "a");
-    assert.deepEqual(game.modsTab.edits(), ["switch mooki/journey off"], "the switch undone; no restart");
-  },
+  "a switch made in the Mods tab since the start is seen: the story played chosen again undoes it, with no restart":
+    async (game, assert) => {
+      await atTitle(game, [SYSTEM, HUD, journey(false)]);
+      // (the player turns the campaign on in the Mods tab, then closes the menu without restarting)
+      game.menu.open(true);
+      game.modsTab.put({ mods: [SYSTEM, HUD, journey(true)] });
+      await game.frames(3);
+      game.menu.open(false);
+      await game.frames(3);
+      assert.equal(game.titleMenu.label, "Original Story", "the entry shows the story this start plays");
+      await focus(game);
+      await tap(game, "a");
+      await tap(game, "a");
+      assert.deepEqual(game.modsTab.edits(), ["switch mooki/journey off"], "the switch undone; no restart");
+    },
 
   "the setting turned off hides the entry at once, and back on shows it": async (game, assert) => {
     await atTitle(game, [SYSTEM, HUD, journey(false)]);
@@ -172,7 +184,7 @@ export default {
   "a start that skips the title still has the Insert menu's Choose your story": async (game, assert) => {
     game.modsTab.put({ mods: [SYSTEM, HUD, journey(false)] });
     await game.start();
-    game.enterMap("Field");   // (in play from the start: no title screen)
+    game.enterMap("Field"); // (in play from the start: no title screen)
     await game.frames(10);
     assert.ok(
       game.logs.some((l) => l.text.includes("Choose your story is there")),
@@ -239,7 +251,10 @@ export default {
     assert.equal(game.titleMenu.music, "system/campaigns's mooki/legacy's music");
   },
 
-  "the original story played keeps the game's logo (a campaign's shows only once it is played)": async (game, assert) => {
+  "the original story played keeps the game's logo (a campaign's shows only once it is played)": async (
+    game,
+    assert,
+  ) => {
     await atTitle(game, [SYSTEM, HUD, withLogo(false)]);
     assert.equal(game.titleMenu.logo, null);
     await focus(game);
@@ -270,7 +285,10 @@ export default {
   },
 
   "the entry's steps: A starts a choice, left and right go round, B ends it": (_game, assert) => {
-    const stories = [{ id: ORIGINAL, title: "Original Story" }, { id: "z", title: "Zerim's Campaign" }];
+    const stories = [
+      { id: ORIGINAL, title: "Original Story" },
+      { id: "z", title: "Zerim's Campaign" },
+    ];
     let s = { shown: 0, choosing: false };
     assert.equal(labelOf(stories, s), "Original Story");
     s = step(stories, 0, s, "a").state;
@@ -281,12 +299,19 @@ export default {
     assert.equal(r.apply, 1, "A on another story switches to it");
     assert.equal(step(stories, 0, { shown: 0, choosing: true }, "a").apply, 0, "A on the story played chooses it too");
     assert.deepEqual(step(stories, 0, { shown: 1, choosing: true }, "b").state, { shown: 0, choosing: false });
-    assert.deepEqual(step(stories, 0, { shown: 0, choosing: false }, "right").state, { shown: 0, choosing: false },
-      "left and right do nothing outside a choice");
+    assert.deepEqual(
+      step(stories, 0, { shown: 0, choosing: false }, "right").state,
+      { shown: 0, choosing: false },
+      "left and right do nothing outside a choice",
+    );
   },
 
   "the entry's text fits its 60 characters, and a control character shows as a space": (_game, assert) => {
-    const stories = [{ id: ORIGINAL, title: "Original Story" }, { id: "l", title: LONG }, { id: "t", title: "Tab\there" }];
+    const stories = [
+      { id: ORIGINAL, title: "Original Story" },
+      { id: "l", title: LONG },
+      { id: "t", title: "Tab\there" },
+    ];
     for (const choosing of [false, true]) {
       const text = labelOf(stories, { shown: 1, choosing });
       assert.ok([...text].length <= 60, `${text}: ${[...text].length}`);

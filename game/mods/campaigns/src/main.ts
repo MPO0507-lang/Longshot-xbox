@@ -39,7 +39,10 @@ let campaigns: Campaign[] = [];
 let stories: Story[] = [];
 
 function playedAt(): number {
-  return Math.max(0, stories.findIndex((s) => s.id === played));
+  return Math.max(
+    0,
+    stories.findIndex((s) => s.id === played),
+  );
 }
 
 /** The frames a restart asked for has to come in before the story played is shown again (10 s at 60 fps). */
@@ -52,21 +55,18 @@ const RESTART_WAIT = 600;
 function choose(to: string): Promise<boolean> {
   const switches = switchesFor(campaigns, to);
   const restart = to !== played;
-  if (switches.length === 0 && !restart)
-    return Promise.resolve(false);
+  if (switches.length === 0 && !restart) return Promise.resolve(false);
   const name = to === ORIGINAL ? "the original story" : to;
   const set = switches.length === 0 ? Promise.resolve(true) : host.setMods(switches);
   return set.then((ok) => {
-    if (ok !== true)
-      throw new Error("the loader did not take the switches");
+    if (ok !== true) throw new Error("the loader did not take the switches");
     if (!restart) {
       log.info(`campaigns: ${name} chosen: the story this start plays, the Mods tab's switches since undone`);
       return false;
     }
     log.info(`campaigns: ${name} chosen: the game starts again`);
     return host.restartToApply().then((asked) => {
-      if (asked !== true)
-        throw new Error("the restart was not asked for");
+      if (asked !== true) throw new Error("the restart was not asked for");
       return true;
     });
   });
@@ -76,8 +76,7 @@ function choose(to: string): Promise<boolean> {
 function after(frames: number, then: () => void): void {
   let left = frames;
   const sub = update.on(() => {
-    if (--left > 0)
-      return;
+    if (--left > 0) return;
     sub.off();
     then();
   });
@@ -106,8 +105,7 @@ function show(): void {
     return;
   }
   if (!titleMenu.setEntry(labelOf(stories, now))) {
-    if (!warned)
-      log.warn("campaigns: another mod holds the title screen: no story entry");
+    if (!warned) log.warn("campaigns: another mod holds the title screen: no story entry");
     warned = true;
     entryShown = false;
     return;
@@ -118,8 +116,7 @@ function show(): void {
 }
 
 function set(next: EntryState): void {
-  if (next.choosing !== now.choosing)
-    titleMenu.setCapture(next.choosing);
+  if (next.choosing !== now.choosing) titleMenu.setCapture(next.choosing);
   now = next;
   show();
 }
@@ -131,17 +128,14 @@ function reset(): void {
 
 titleMenu.entryFocusChanged.on((e) => {
   // (the focus gone while choosing: the choice left as it was)
-  if (!e.focused && now.choosing && !switching)
-    reset();
+  if (!e.focused && now.choosing && !switching) reset();
 });
 
 titleMenu.entryPressed.on((e) => {
-  if (switching || !entryShown)
-    return;
+  if (switching || !entryShown) return;
   const r = press(stories, playedAt(), now, e.button);
   set(r.state);
-  if (r.apply === undefined)
-    return;
+  if (r.apply === undefined) return;
   const readOnly = readOnlyNow();
   if (readOnly !== null) {
     log.warn(`campaigns: the story cannot be changed now: ${readOnly}`);
@@ -172,8 +166,7 @@ titleMenu.entryPressed.on((e) => {
 
 // (the setting followed at once: off, the entry is gone; on again, it is back on the story played)
 changed.on(ASK_KEY, () => {
-  if (!switching)
-    now = { shown: playedAt(), choosing: false };
+  if (!switching) now = { shown: playedAt(), choosing: false };
   show();
 });
 
@@ -183,12 +176,12 @@ changed.on(ASK_KEY, () => {
  *  one's, entry or none. */
 function look(): void {
   const playing = campaigns.find((c) => c.id === played);
-  if (!playing?.titleScreen)
-    return;
-  if (titleMenu.showCampaign(playing.id))
-    log.info(`campaigns: ${playing.title}'s title screen in place of the game's`);
+  if (!playing?.titleScreen) return;
+  if (titleMenu.showCampaign(playing.id)) log.info(`campaigns: ${playing.title}'s title screen in place of the game's`);
   else
-    log.info(`campaigns: ${playing.title}'s title screen cannot be shown in this start (the title screen is another mod's)`);
+    log.info(
+      `campaigns: ${playing.title}'s title screen cannot be shown in this start (the title screen is another mod's)`,
+    );
 }
 
 /** The Insert menu's command: the stories as they are at the start (a campaign installed later comes with a restart). */
@@ -199,16 +192,16 @@ function commandNow(): void {
     {
       id: "story",
       label: t("Choose your story"),
-      help: t("Play the original story or a campaign. Changing the story restarts the game; each story keeps its own saves."),
+      help: t(
+        "Play the original story or a campaign. Changing the story restarts the game; each story keeps its own saves.",
+      ),
       args: [{ name: "story", label: t("Story"), type: "choice", options, default: options[Math.max(0, playedAt())] }],
     },
     (args) => {
       const at = typeof args.story === "string" ? options.indexOf(args.story) : -1;
       const readOnly = readOnlyNow();
-      if (readOnly !== null)
-        log.warn(`campaigns: the story cannot be changed now: ${readOnly}`);
-      else if (at >= 0)
-        choose(all[at].id).catch((e: unknown) => log.warn(`campaigns: the switch failed: ${why(e)}`));
+      if (readOnly !== null) log.warn(`campaigns: the story cannot be changed now: ${readOnly}`);
+      else if (at >= 0) choose(all[at].id).catch((e: unknown) => log.warn(`campaigns: the switch failed: ${why(e)}`));
     },
   );
   log.info("campaigns: the Insert menu's Choose your story is there");
@@ -241,16 +234,13 @@ function later(step: () => void): void {
 /** The tab read: false while it lists no mod yet. */
 function read(): boolean {
   const tab = host.tab();
-  if (tab.mods.length === 0)
-    return false;
+  if (tab.mods.length === 0) return false;
   campaigns = campaignsOf(tab);
   const first = played === null;
-  if (first)
-    played = playedOf(campaigns);
+  if (first) played = playedOf(campaigns);
   stories = [ORIGINAL_STORY, ...campaigns.map((c) => ({ id: c.id, title: c.title }))];
   if (campaigns.length === 0) {
-    if (first)
-      log.info("campaigns: none installed: only the original story");
+    if (first) log.info("campaigns: none installed: only the original story");
     later(show);
     return true;
   }
@@ -263,8 +253,7 @@ function read(): boolean {
     later(look);
   }
   later(() => {
-    if (!switching && (!now.choosing || now.shown >= stories.length))
-      now = { shown: playedAt(), choosing: false };
+    if (!switching && (!now.choosing || now.shown >= stories.length)) now = { shown: playedAt(), choosing: false };
     show();
   });
   return true;
@@ -274,13 +263,11 @@ let tries = 0;
 const watch = update.on(() => {
   if (read() || ++tries >= TRIES) {
     watch.off();
-    if (played === null)
-      log.warn(`campaigns: the Mods tab listed no mod in ${TRIES} frames: no story entry`);
+    if (played === null) log.warn(`campaigns: the Mods tab listed no mod in ${TRIES} frames: no story entry`);
   }
 });
 const again = () => {
-  if (played !== null)
-    read();
+  if (played !== null) read();
 };
 host.stateChanged.on(again);
 host.profileChanged.on(again);
