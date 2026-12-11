@@ -264,9 +264,9 @@ const NATIVE_KINDS: [Fast; 6] = [
     Fast::Sqrt,
 ];
 
-/// The host function the lifted code calls after each MSR FPCR under [`native`] (host/hos_thread.c): the thread's
-/// MXCSR follows the new FPCR's FZ.
-pub const NATIVE_FPCR_HOOK: &str = "a64_fpn_mxcsr";
+/// The host function the lifted code calls after each MSR FPCR under [`native`] (host/hos_thread.c), with the context
+/// and the value written: the thread's MXCSR follows the new FPCR's FZ.
+pub const NATIVE_FPCR_HOOK: &str = "a64_fpn_mxcsr_ctx";
 
 /// What [`native`] did to a function: the fast paths left without their check, and the FPCR writes given the hook.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -297,27 +297,32 @@ impl std::ops::AddAssign for NativeStats {
 /// tests/test_lifter_semantics.py runs both under the MXCSR this gives (`--fp-native`, and its fixed NaN cases
 /// always). Nothing else of `f` changes; the helpers no fast path calls any more are left for the compiler to drop.
 ///
-/// **A function that writes FPCR runs every float operation with a fast path through its exact helper** (and gets
-/// the hook): each [`Op::Checked`] of it, of every kind, has a slow condition that is always true. To LLVM the host's
-/// operation is a pure function of its operands: of two on the same values, one before an MSR FPCR and one after, it
-/// may compute one and use it for both (the hook's call takes no guest state, so the registers stay the same values
-/// across it), though the flush changed between them. Keeping the check is not enough: it tests the host's result, and
-/// the smallest normal halved under FTZ is a zero, neither a NaN nor a subnormal, which LLVM may use again after a
-/// write that clears FZ. The helper is not inlined and takes the FPCR of its own side of the write, so the two calls
-/// are two computations, each under the flush of its FPCR; [`nan_mid`] gives such a function no middle path, which
-/// would be the host's operation inline again. The LLVM writer keeps the hook's call apart from every host operation
-/// of another function: the function that calls it is noinline, so the call is never in a function whose checks are
-/// gone, and each call in it is noinline too, so no callee's operations come to stand on both sides of the hook
-/// (a callee that multiplies two registers, called before the write and after it, would multiply once). Across a
-/// call the registers go through the context and are read again, other values. (The game's whole lift has 7 FPCR
-/// writes.)
+/// **The hook's call takes the context** ([`mir::HostArg::Ctx`]), which the hook does not touch: the guest state is
+/// synced around the call as around any host call with it. To LLVM a float operation is a pure function of its
+/// operands, wherever it runs: one with no fast path, the host's inline in a function that writes FPCR as everywhere
+/// (a comparison: of operands the IR flushed where FZ is set, as they are where it is clear), and a helper's call,
+/// which reads no memory. With the registers in their slots across the hook's call, clang 23.1.5 at -O2 for x86-64
+/// compared `fcmp s1, #0.0` after the call of the `msr fpcr, x2` that follows it, and moved a helper's call past the
+/// hook's where one path alone read its value; either, of the side where FZ is clear, then ran under FTZ and DAZ and
+/// took a subnormal for a zero. With the context, every location written before the MSR FPCR is stored to the context
+/// before the call (the callee may read it), so what computed it, the comparison's flags or the helper's value, ran
+/// before the hook, under the flush of its side; and every location read after the write is loaded from the context
+/// after the call (the callee may have written it), a value LLVM does not know before the call, so nothing computed
+/// from it runs before the hook, and nothing computed before the hook is taken for it. lift's tests compile both at
+/// -O2 for each x86-64 level and run them.
 ///
-/// Not covered, in a function that writes FPCR: where LLVM puts what it takes for pure. A float operation with no
-/// fast path is the host's inline there as everywhere (a comparison: of operands the IR flushed where FZ is set, as
-/// they are where it is clear), and LLVM may compile it on the other side of the hook's call: clang 23.1.5 at -O2 for
-/// x86-64 compares `fcmp s1, #0.0` after the call of the `msr fpcr, x2` that follows it. And a helper reads no
-/// memory, so its call is pure too: LLVM moves it past the hook's where one path alone reads its value. Either, of
-/// the side where FZ is clear, then runs under FTZ and DAZ and takes a subnormal for a zero.
+/// **A function that writes FPCR also runs every float operation with a fast path through its exact helper** (and
+/// gets the hook): each [`Op::Checked`] of it, of every kind, has a slow condition that is always true. Of two host
+/// operations on the same values, one before an MSR FPCR and one after, LLVM may compute one and use it for both,
+/// though the flush changed between them (the sync gives the second other operands, read again after the hook's
+/// call; the helpers hold without it). Keeping the check would not be enough: it tests the host's result, and the smallest normal halved under FTZ is
+/// a zero, neither a NaN nor a subnormal, which LLVM could use again after a write that clears FZ. The helper is not
+/// inlined and takes the FPCR of its own side of the write, so the two calls are two computations, each under the
+/// flush of its FPCR; [`nan_mid`] gives such a function no middle path, which would be the host's operation inline
+/// again. The LLVM writer keeps the hook's call apart from every host operation of another function: the function
+/// that calls it is noinline, so the call is never in a function whose checks are gone, and each call in it is
+/// noinline too, so no callee's operations come to stand on both sides of the hook. (The game's whole lift has 7 FPCR
+/// writes.)
 pub fn native(f: &mut Function) -> NativeStats {
     if f.blocks().any(|(_, b)| b.insts.iter().any(|&v| matches!(f.inst(v).op, Op::Set(Loc::Fpcr, _)))) {
         return exact_and_hooked(f);
@@ -381,7 +386,7 @@ fn exact_and_hooked(f: &mut Function) -> NativeStats {
             if let Op::Set(Loc::Fpcr, x) = f.inst(v).op {
                 let hook = f.detached(Op::HostCall {
                     callee: mir::Callee::Named(NATIVE_FPCR_HOOK.into()),
-                    args: vec![mir::HostArg::Value(x)],
+                    args: vec![mir::HostArg::Ctx, mir::HostArg::Value(x)],
                     ret: None,
                 });
                 kept.push(hook);
@@ -610,7 +615,7 @@ mod tests {
         }
         // (the same with an FPCR write, and a multiplication after it of the operands of the one before it: every
         // operation its exact helper, so that the flush is the IR's own on each side, and the hook right after the
-        // write, given the value written)
+        // write, given the context and the value written)
         words.push(0xd51b_4400); // msr fpcr, x0
         words.push(0x1e22_0820); // fmul s0, s1, s2
         let mut f = lowered(&words);
@@ -637,7 +642,7 @@ mod tests {
             f.inst(insts[at + 1]).op,
             Op::HostCall {
                 callee: mir::Callee::Named(NATIVE_FPCR_HOOK.into()),
-                args: vec![mir::HostArg::Value(written)],
+                args: vec![mir::HostArg::Ctx, mir::HostArg::Value(written)],
                 ret: None
             }
         );

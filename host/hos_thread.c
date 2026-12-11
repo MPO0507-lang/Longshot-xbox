@@ -46,13 +46,15 @@
    check for a subnormal, so the host thread's MXCSR flushes as FPCR.FZ says: FTZ and DAZ with FZ, neither without (the
    host's own code that a game thread runs, its host calls, runs under it too; the lifted conversions to an integer
    that have no check in any build give one result under either). A lift made so calls this after each MSR FPCR with
-   the value written (without the context: it touches no guest state), from a function whose own six are their exact
-   helpers and that is inlined into no caller and has no callee inlined into it, so none of them is compiled across the
-   call; a guest thread's start and a fiber's call it with the FPCR they start with once a lifted write has
-   (hos_fp_native), so neither runs under its maker's flush (Linux's pthread_create passes the maker's MXCSR on). A
-   lift without it never calls it, and nothing here runs. hos_fp_native is set by the first game thread that writes
-   FPCR and read by each thread and fiber that starts and by a longjmp (hos_setjmp.c), on other threads: every access
-   of it is atomic, and it is set by an exchange, so of two threads whose first writes race one alone logs. */
+   the context and the value written (it touches no guest state: the context is there for the lifted code to store
+   what it computed before the write before the call, and to read its registers again after it, so that no float
+   operation is compiled on the other side of the call), from a function whose own six are their exact helpers and
+   that is inlined into no caller and has no callee inlined into it; a guest thread's start and a fiber's call it with
+   the FPCR they start with once a lifted write has (hos_fp_native), so neither runs under its maker's flush (Linux's
+   pthread_create passes the maker's MXCSR on). A lift without it never calls it, and nothing here runs. hos_fp_native
+   is set by the first game thread that writes FPCR and read by each thread and fiber that starts and by a longjmp
+   (hos_setjmp.c), on other threads: every access of it is atomic, and it is set by an exchange, so of two threads
+   whose first writes race one alone logs. */
 volatile int hos_fp_native;
 void a64_fpn_mxcsr(uint64_t fpcr);
 void a64_fpn_mxcsr(uint64_t fpcr) {

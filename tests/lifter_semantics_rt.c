@@ -29,7 +29,8 @@ uint64_t recomp_cntpct(void *c) { (void)c; return 0; }
 
 /* (dev words --fp-native) The hook the lifted code calls after an MSR FPCR, as the host's (host/hos_thread.c): MXCSR's
    FTZ and DAZ follow FPCR.FZ. */
-void a64_fpn_mxcsr(uint64_t fpcr) {
+void a64_fpn_mxcsr_ctx(void *c, uint64_t fpcr) {
+    (void)c;
 #if defined(__x86_64__) || defined(_M_X64)
     unsigned m = __builtin_ia32_stmxcsr();
     __builtin_ia32_ldmxcsr((fpcr >> 24 & 1) ? (m | 0x8040u) : (m & ~0x8040u));
@@ -43,7 +44,7 @@ void a64_fpn_mxcsr(uint64_t fpcr) {
 void lifter_call(void (*fn)(void *), void *ctx, uint64_t fpcr, int native) {
 #if defined(__x86_64__) || defined(_M_X64)
     unsigned saved = __builtin_ia32_stmxcsr();
-    if (native) a64_fpn_mxcsr(fpcr);
+    if (native) a64_fpn_mxcsr_ctx(ctx, fpcr);
     fn(ctx);
     __builtin_ia32_ldmxcsr(saved);
 #else

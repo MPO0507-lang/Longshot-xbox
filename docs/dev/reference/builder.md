@@ -690,17 +690,22 @@ towards minus infinity, keep their check: a subnormal is 1 or -1 there, and 0 on
 A build leaves the add, subtract, multiply, divide, fused multiply-add and square root without that check (`native` in
 `crates/sem/src/fpfast.rs`, before the other passes; `LONGSHOT_FP_NATIVE=0` keeps it: [build
 switches](build.md#build-switches)). Their flush then comes from the host: every MSR FPCR is followed by a call of
-`a64_fpn_mxcsr` with the value written (`host/hos_thread.c`), which gives the thread's MXCSR FTZ and DAZ as FPCR has
-FZ, and a guest thread's start and a fiber's do the same with the FPCR they start with; a guest longjmp, which restores
-no FPCR, comes back under the MXCSR its setjmp saved with the flush of the FPCR it has then (`host/hos_setjmp.c`). A
-function that writes FPCR runs every float operation with a fast path through its exact helper, and is compiled apart:
-it is `noinline`, and so is every call in it. To LLVM the host's operation is a pure function of its operands, so of
-two on the same values, one on each side of the write, it could compute one for both (and a check of the result would
-not catch it: a result FTZ flushed is a zero); each helper's call reads the flush from the FPCR of its own side.
-Inlined into a caller, the hook's call would stand between that caller's host operations, and with a callee inlined
-into it, between the callee's (the game has 7 such writes). Not covered in such a function: LLVM may still compile on
-the other side of the hook's call a float operation with no fast path (a comparison, which is the host's inline) and a
-helper's call whose value one path alone reads; one of the side where FZ is clear then takes a subnormal for a zero. On
+`a64_fpn_mxcsr_ctx` (`builder/rt/a64_rt.c`, wrapping `host/hos_thread.c`'s `a64_fpn_mxcsr`) with the context and the value written, which gives the thread's MXCSR FTZ and
+DAZ as FPCR has FZ, and a guest thread's start and a fiber's do the same with the FPCR they start with; a guest
+longjmp, which restores no FPCR, comes back under the MXCSR its setjmp saved with the flush of the FPCR it has then
+(`host/hos_setjmp.c`). The hook does not touch the context: its call takes it so that the guest state is synced around
+the call. To LLVM a
+float operation is a pure function of its operands wherever it runs, and with the registers in their slots across the
+call clang 23.1.5 at `-O2` compiled on the other side of it a float operation with no fast path (a comparison, which is
+the host's inline) and a helper's call whose value one path alone read; one of the side where FZ is clear then took a
+subnormal for a zero. With the context, every location written before the write is stored before the call, after what
+computed it, and every location read after the write is loaded after the call, a value LLVM does not know before it
+(`crates/lift/src/tests.rs` compiles both cases at `-O2` for each x86-64 level and runs them). A function that writes
+FPCR also runs every float operation with a fast path through its exact helper, and is compiled apart: it is
+`noinline`, and so is every call in it. Of two host operations on the same values, one on each side of the write, LLVM
+could compute one for both (and a check of the result would not catch it: a result FTZ flushed is a zero); each
+helper's call reads the flush from the FPCR of its own side. Inlined into a caller, the hook's call would stand between
+that caller's host operations, and with a callee inlined into it, between the callee's (the game has 7 such writes). On
 Linux a thread made by
 `pthread_create` would inherit its maker's MXCSR: the `CreateThread` shim starts each at the default (`0x1F80`), as
 Windows does, so a thread whose FPCR.FZ is 0 never flushes. Host threads made with `std::thread` or Rust's threads

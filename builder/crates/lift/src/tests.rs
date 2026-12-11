@@ -1244,7 +1244,8 @@ typedef struct {
 } Ctx;
 uint8_t a64_dirty[4096];
 #define FLUSH 0x8040u   /* (FTZ and DAZ) */
-void a64_fpn_mxcsr(uint64_t fpcr) {
+void a64_fpn_mxcsr_ctx(Ctx *c, uint64_t fpcr) {
+    (void)c;
     unsigned m = _mm_getcsr();
     _mm_setcsr((fpcr >> 24 & 1) ? (m | FLUSH) : (m & ~FLUSH));
 }
@@ -1260,7 +1261,7 @@ int main(void) {
             Ctx c; memset(&c, 0, sizeof c);
             c.v[1][0] = 0x00800000u; c.v[2][0] = 0x3f000000u;
             c.fpcr = fz << 24; c.x[2] = (fz ^ 1) << 24;
-            a64_fpn_mxcsr(c.fpcr);
+            a64_fpn_mxcsr_ctx(&c, c.fpcr);
             fns[k](&c);
             const unsigned flush = _mm_getcsr() & FLUSH;
             _mm_setcsr(saved);
@@ -1331,7 +1332,10 @@ fn an_operation_after_an_fpcr_write_is_not_the_one_before_it() {
     for name in writers {
         assert!(define(name).contains(" #4"), "{name} is noinline:\n{text}");
         let calls = calls(name);
-        assert!(calls.iter().any(|l| l.contains("call void @a64_fpn_mxcsr(i64 ")), "{name} calls the hook:\n{text}");
+        assert!(
+            calls.iter().any(|l| l.contains("call void @a64_fpn_mxcsr_ctx(ptr %c, i64 ")),
+            "{name} calls the hook:\n{text}"
+        );
         assert!(calls.iter().all(|l| l.ends_with(" noinline")), "{name}'s calls are noinline:\n{text}");
     }
     // (its own multiplications are their exact helper's, each on a branch always taken: no test of the host's
@@ -1378,7 +1382,203 @@ fn an_operation_after_an_fpcr_write_is_not_the_one_before_it() {
     let kept = |name: &str, callee: &str| body_of(&optimized, name).matches(&format!("@{callee}(")).count();
     assert_eq!(kept("f_80000000", "f_80000010"), 1, "the writer stays a call in its caller:\n{optimized}");
     assert_eq!(kept("f_80000018", "f_80000030"), 2, "the writer's callee stays two calls in it:\n{optimized}");
-    assert_eq!(kept("f_80000018", "a64_fpn_mxcsr"), 1, "{optimized}");
+    assert_eq!(kept("f_80000018", "a64_fpn_mxcsr_ctx"), 1, "{optimized}");
+    for (arch, ran) in ran {
+        assert!(ran.status.success(), "{arch}: {}", String::from_utf8_lossy(&ran.stdout));
+    }
+}
+
+// ---- what a function computes before its MSR FPCR runs before the hook's call, compiled at -O2 ----
+
+/// The C harness of [`what_is_computed_before_an_fpcr_write_runs_before_the_hook`]: the hook as the host's, and each
+/// function run under each FZ (and MXCSR as the hook leaves it for that FZ), with the other FZ in x2 for its MSR FPCR.
+/// The two of a comparison compare the smallest subnormal single in s1, positive and negative, with zero before the
+/// write: greater or less where FZ is clear before it, equal where it is set. `f_80000000` multiplies the smallest
+/// normal single by a half into s3 before the write, which the function it calls after it copies to x6 (x0 is not 0,
+/// the path of that call): a subnormal where FZ is clear before the write, a zero where it is set.
+const BEFORE_HOOK_HARNESS: &str = r#"
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <immintrin.h>
+typedef struct {
+    uint64_t x[32], pc;
+    uint8_t nzcv[4];
+    int halted;
+    uint64_t v[32][2];
+    uint64_t tpidr, tpidrro, fpcr, fpsr;
+    uint8_t rest[864 - 816];
+} Ctx;
+uint8_t a64_dirty[4096];
+#define FLUSH 0x8040u   /* (FTZ and DAZ) */
+void a64_fpn_mxcsr(uint64_t fpcr) {
+    unsigned m = _mm_getcsr();
+    _mm_setcsr((fpcr >> 24 & 1) ? (m | FLUSH) : (m & ~FLUSH));
+}
+void cmp_read_before(Ctx *); void cmp_read_after(Ctx *); void f_80000000(Ctx *);
+static unsigned saved;
+static int run(void (*fn)(Ctx *), Ctx *c, uint64_t fz) {
+    c->fpcr = fz << 24; c->x[2] = (fz ^ 1) << 24;
+    a64_fpn_mxcsr(c->fpcr);
+    fn(c);
+    const unsigned after = _mm_getcsr() & FLUSH;
+    _mm_setcsr(saved);
+    return after == ((fz ^ 1) ? FLUSH : 0);
+}
+int main(void) {
+    static void (*const cmps[])(Ctx *) = {cmp_read_before, cmp_read_after};
+    static const char *const names[] = {"read before the write", "read after the write"};
+    int bad = 0;
+    saved = _mm_getcsr();
+    for (uint64_t fz = 0; fz < 2; fz++) {
+        for (unsigned k = 0; k < 2; k++)
+            for (unsigned neg = 0; neg < 2; neg++) {
+                Ctx c; memset(&c, 0, sizeof c);
+                c.v[1][0] = neg ? 0x80000001u : 1; c.x[1] = 7;
+                const int mxcsr_ok = run(cmps[k], &c, fz);
+                /* (N, Z, C, V: less 1000, greater 0010, equal 0110) */
+                const uint8_t want[4] = {!fz && neg, fz, fz || !neg, 0};
+                const uint64_t gt = !fz && !neg;
+                if (!mxcsr_ok || memcmp(c.nzcv, want, 4) || c.x[1] != gt || c.fpcr != c.x[2]) {
+                    printf("FAIL the comparison %s, FZ %d before it, of the %s subnormal: mxcsr_ok %d, NZCV %d%d%d%d (%d%d%d%d), "
+                           "greater %llu (%d)\n", names[k], (int)fz, neg ? "negative" : "positive", mxcsr_ok, c.nzcv[0],
+                           c.nzcv[1], c.nzcv[2], c.nzcv[3], want[0], want[1], want[2], want[3],
+                           (unsigned long long)c.x[1], (int)gt);
+                    bad = 1;
+                }
+            }
+        Ctx c; memset(&c, 0, sizeof c);
+        c.v[1][0] = 0x00800000u; c.v[2][0] = 0x3f000000u; c.x[0] = 1; c.x[6] = 7;
+        const int mxcsr_ok = run(f_80000000, &c, fz);
+        const uint64_t product = fz ? 0 : 0x00400000u;
+        if (!mxcsr_ok || c.x[6] != product || c.v[3][0] != 0 || c.fpcr != c.x[2]) {
+            printf("FAIL the helper before the write, FZ %d before it: mxcsr_ok %d, the product %llx (%llx)\n", (int)fz,
+                   mxcsr_ok, (unsigned long long)c.x[6], (unsigned long long)product);
+            bad = 1;
+        }
+    }
+    return bad;
+}
+"#;
+
+#[test]
+fn what_is_computed_before_an_fpcr_write_runs_before_the_hook() {
+    const FCMP_S1_0: u32 = 0x1e20_2028; // fcmp s1, #0.0
+    const CSET_W1_GT: u32 = 0x1a9f_d7e1; // cset w1, gt
+    const MSR_FPCR_X2: u32 = 0xd51b_4402; // msr fpcr, x2
+    let opts = llvm::Options { polls: false, mark_bitmap: false, dirty_pages: 4096, ..llvm::Options::default() };
+    let mut m = llvm::Module::new(opts);
+    // (a comparison, which has no fast path: the host's inline, of operands the IR flushed where FZ is set; its flags
+    // read before the write and after it)
+    for (name, words) in [
+        ("cmp_read_before", [FCMP_S1_0, CSET_W1_GT, MSR_FPCR_X2]),
+        ("cmp_read_after", [FCMP_S1_0, MSR_FPCR_X2, CSET_W1_GT]),
+    ] {
+        let mut f = straight(&words, BASE + 0x100).unwrap();
+        f.set_symbol(name.to_string());
+        assert_eq!(sem::native(&mut f), sem::NativeStats { plain: 0, fpcr_writes: 1 });
+        passes::simplify(&mut f);
+        f.verify().unwrap();
+        m.add(&f, llvm::Runs::default());
+    }
+    // (a helper's value that one path alone reads after the write, the one that calls 0x18: the other writes s3 anew)
+    let img = image(&[
+        0x1e22_0823, // fmul s3, s1, s2
+        MSR_FPCR_X2,
+        CBZ_X0_8,
+        BL_FWD_8 + 1,
+        0x1e27_03e3, // fmov s3, wzr
+        RET,
+        0x1e26_0066, // fmov w6, s3
+        RET,
+    ]);
+    let p = plan(&[(BASE, 6), (BASE + 0x18, 2)]);
+    let program = Program::new(&img, &p, &NONE);
+    for (entry, writes) in [(BASE, 1), (BASE + 0x18, 0)] {
+        let mut f = program.lift(entry).unwrap().body;
+        assert_eq!(sem::native(&mut f), sem::NativeStats { plain: 0, fpcr_writes: writes }, "{entry:#x}");
+        passes::simplify(&mut f);
+        f.verify().unwrap();
+        m.add(&f, llvm::Runs::default());
+    }
+    let text = m.finish();
+    no_float_environment(&text);
+    // (the hook's call takes the context, so the state is synced around it: the flags and s3 go to the context before
+    // it, after what computed them, and the flags read after it come from the context again)
+    const HOOK: &str = "call void @a64_fpn_mxcsr_ctx(ptr %c, i64 ";
+    let around = |text: &str, name: &str| -> (String, String) {
+        let (before, after) = body_of(text, name).split_once(HOOK).unwrap_or_else(|| panic!("{name}:\n{text}"));
+        (before.to_string(), after.to_string())
+    };
+    let access = |part: &str, offset: u32, is_store: bool| -> bool {
+        let suffix = format!(" = getelementptr inbounds i8, ptr %c, i64 {offset}");
+        let p = part.lines().find(|l| l.trim_end().ends_with(&suffix));
+        p.and_then(|l| l.trim().split(' ').next()).is_some_and(|p| {
+            let needle = format!(", ptr {p}, align");
+            part.lines().any(|l| {
+                let t = l.trim_start();
+                l.contains(&needle) && if is_store { t.starts_with("store ") } else { t.contains(" = load ") }
+            })
+        })
+    };
+    for name in ["cmp_read_before", "cmp_read_after"] {
+        let (before, after) = around(&text, name);
+        assert!(before.contains(" = fcmp ") && !after.contains(" = fcmp "), "{name}:\n{text}");
+        // (N, Z, C and V, a byte each)
+        assert!((264..268).all(|o| access(&before, o, true)), "{name} stores the flags before the hook:\n{text}");
+    }
+    let (before, _) = around(&text, "cmp_read_before");
+    assert!(access(&before, 8, true), "x1 is stored before the hook:\n{text}");
+    let (_, after) = around(&text, "cmp_read_after");
+    assert!([264, 265, 267].into_iter().all(|o| access(&after, o, false)), "N, Z and V are read again:\n{text}");
+    let (before, after) = around(&text, "f_80000000");
+    const HELPER: &str = "@lifter.fp.mul.f32.f32.i64(";
+    assert!(before.contains(HELPER) && !after.contains(HELPER), "{text}");
+    assert!(access(&before, 320, true), "s3 is stored before the hook:\n{text}");
+    let Some(clang) = clang() else { return };
+    let dir = std::env::temp_dir().join(format!("longshot-builder-before-hook-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("f.ll"), text).unwrap();
+    std::fs::write(dir.join("h.c"), BEFORE_HOOK_HARNESS).unwrap();
+    // Link the real a64_fpn_mxcsr_ctx wrapper extracted from builder/rt/a64_rt.c in a separate translation unit
+    // against h.c's legacy 1-arg a64_fpn_mxcsr so this test fails if forwarding breaks.
+    let rt_src = include_str!("../../../rt/a64_rt.c");
+    let (_, rt_wrap) = rt_src.split_once("/* ---- LONGSHOT_FP_NATIVE:").expect("a64_rt.c FP hook wrapper");
+    std::fs::write(
+        dir.join("rt_wrap.c"),
+        format!("#include <stdint.h>\ntypedef struct GuestContext GuestContext;\n#define A64_HAS_DEFAULTS 0\n/* ---- LONGSHOT_FP_NATIVE:{rt_wrap}"),
+    )
+    .unwrap();
+    let compile = |args: &[&str], out: &std::path::Path| {
+        let built = std::process::Command::new(clang)
+            .args(["-O2", "-Wno-override-module"])
+            .args(args)
+            .arg(dir.join("f.ll"))
+            .arg("-o")
+            .arg(out)
+            .output()
+            .unwrap();
+        assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    };
+    compile(&["-S", "-emit-llvm"], &dir.join("o.ll"));
+    let optimized = std::fs::read_to_string(dir.join("o.ll")).unwrap();
+    let mut ran = Vec::new();
+    for arch in host_levels() {
+        let exe = dir.join(format!("t-{arch}{}", if cfg!(windows) { ".exe" } else { "" }));
+        compile(
+            &[&format!("-march={arch}"), dir.join("h.c").to_str().unwrap(), dir.join("rt_wrap.c").to_str().unwrap()],
+            &exe,
+        );
+        ran.push((arch, std::process::Command::new(&exe).output().unwrap()));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    // (after LLVM's passes too: no comparison and no helper's call past the hook's)
+    for name in ["cmp_read_before", "cmp_read_after"] {
+        let (before, after) = around(&optimized, name);
+        assert!(before.contains(" = fcmp ") && !after.contains(" = fcmp "), "{name}:\n{optimized}");
+    }
+    let (before, after) = around(&optimized, "f_80000000");
+    assert!(before.contains(HELPER) && !after.contains(HELPER), "{optimized}");
     for (arch, ran) in ran {
         assert!(ran.status.success(), "{arch}: {}", String::from_utf8_lossy(&ran.stdout));
     }

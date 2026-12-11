@@ -467,12 +467,13 @@ fn mangle(ty: Type) -> String {
 }
 
 /// The host function a lift calls after each MSR FPCR where the float fast paths go without their check (sem's
-/// `NATIVE_FPCR_HOOK`, the same name: lift's tests hold them equal): the thread's flush changes in it. A function that
-/// calls it is written noinline, and so is each call in it. Its own float operations are their exact helpers (sem's
-/// `native`); inlined into a caller whose checks are gone, or with such a callee inlined into it, the call would stand
-/// between that function's operations, which LLVM takes for pure: one before the call and one after, of the same
-/// values, would be computed once.
-pub const FP_ENV_HOOK: &str = "a64_fpn_mxcsr";
+/// `NATIVE_FPCR_HOOK`, the same name: lift's tests hold them equal): the thread's flush changes in it. Its call takes
+/// the context, so the state is synced around it (sync.rs): what the function computed before it is stored before
+/// it, and what it reads after it is loaded after it. A function that calls it is also written noinline, and so is
+/// each call in it. Its own float operations are their exact helpers (sem's `native`); inlined into a caller whose
+/// checks are gone, or with such a callee inlined into it, the call would stand between that function's operations,
+/// which LLVM takes for pure.
+pub const FP_ENV_HOOK: &str = "a64_fpn_mxcsr_ctx";
 
 /// The mask of `llvm.is.fpclass`'s classes that are subnormal (negative and positive).
 const FPCLASS_SUBNORMAL: u32 = 0x10 | 0x80;

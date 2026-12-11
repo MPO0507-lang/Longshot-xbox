@@ -416,3 +416,22 @@ A64_WEAK uint64_t a64_cntpct_host(void) {
 #endif
 
 uint64_t recomp_cntpct(GuestContext *c) { (void)c; return a64_cntpct_host(); }
+
+/* ---- LONGSHOT_FP_NATIVE: context-syncing wrapper around the host's 1-arg a64_fpn_mxcsr ------------------------ */
+/* Lifted FPCR writers call a64_fpn_mxcsr_ctx(c, fpcr) so live guest registers spill to Ctx before the hook and reload
+   afterward. Keeping this wrapper in the game module's a64_rt.c (separate TU + call-site noinline) preserves the
+   barrier while keeping a64_fpn_mxcsr as the module's sole FP-hook import (bidirectionally compatible with existing
+   same-ABI split runtimes). */
+#if A64_HAS_DEFAULTS
+A64_WEAK void a64_fpn_mxcsr(uint64_t fpcr) {
+#if (defined(__x86_64__) || defined(_M_X64)) && !defined(__EMSCRIPTEN__)
+    unsigned m = __builtin_ia32_stmxcsr();
+    __builtin_ia32_ldmxcsr((fpcr >> 24 & 1) ? (m | 0x8040u) : (m & ~0x8040u));
+#else
+    (void)fpcr;
+#endif
+}
+#else
+extern void a64_fpn_mxcsr(uint64_t fpcr);
+#endif
+void a64_fpn_mxcsr_ctx(GuestContext *c, uint64_t fpcr) { (void)c; a64_fpn_mxcsr(fpcr); }
