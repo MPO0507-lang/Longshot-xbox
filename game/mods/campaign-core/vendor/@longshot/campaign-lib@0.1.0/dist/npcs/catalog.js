@@ -132,16 +132,17 @@ export function checkMoves(npcs) {
     for (const npc of npcs) {
         if (npc.unseen)
             continue;
-        const own = mapsOf(npc).filter((m) => campaignMap(m) && !scheduledIn(npc, m));
+        const maps = mapsOf(npc);
+        const own = maps.filter((m) => campaignMap(m) && !scheduledIn(npc, m));
         for (const map of own) {
             const acts = npc.day.filter((a) => a.map === map);
             const places = new Set(acts.flatMap((a) => ("go" in a ? [a.go.join(",")] : [])));
-            const moving = own.length > 1 || places.size > 1 || acts.some((a) => !("go" in a) || a.out || a.by);
+            const moving = maps.length > 1 || places.size > 1 || acts.some((a) => !("go" in a) || a.out || a.by);
             const lacking = moving ? acts.find((a) => !npc.moves?.[a.gait]) : undefined;
             if (lacking) {
                 new At(`${dataDir(NPCS)}/${npc.id}/npc.json`)
                     .field("moves")
-                    .fail(`goes ${own.length > 1 ? "between maps and places" : `between its places in ${map}`} by ${lacking.gait}: wants its look's move for it (moves.${lacking.gait}), as an NPC always walks; a look with no ${lacking.gait} is given one: another look that has it`);
+                    .fail(`goes ${maps.length > 1 ? "between maps and places" : `between its places in ${map}`} by ${lacking.gait}: wants its look's move for it (moves.${lacking.gait}), as an NPC always walks; a look with no ${lacking.gait} is given one: another look that has it`);
             }
         }
     }

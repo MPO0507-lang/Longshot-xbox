@@ -335,9 +335,10 @@ export function readFlagsWith(read) {
 export const holdsNow = (a) => !a.while || flagSet(a.while.flag) !== Boolean(a.while.not);
 export function actionAt(npc, hour) {
     const day = npc.day.filter(holdsNow);
-    const of = day.length ? day : npc.day;
-    let a = of[of.length - 1];
-    for (const x of of)
+    if (!day.length)
+        return null;
+    let a = day[day.length - 1];
+    for (const x of day)
         if (x.at <= hour)
             a = x;
     return a;
