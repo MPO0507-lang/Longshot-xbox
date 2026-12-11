@@ -268,6 +268,43 @@ fn row_find(table: &[Node], column: &str, key: &str) -> Option<usize> {
     table.iter().position(|r| row_key(r, column) == Some(key.as_bytes()))
 }
 
+/// Whether an add goes into a list of `doc` (the document before any patch): the place its path's parent names is an
+/// array, or, in a row, a list the row lacks that the add makes (at the list's start or end).
+pub(super) fn into_list(doc: &Document, p: &Patch, op: &PatchOp) -> bool {
+    let Some((last, mut through)) = op.parts.split_last() else { return false };
+    let at_end = matches!(last.as_str(), "0" | "-");
+    let mut at = doc.root.as_ref();
+    if p.kind == PatchKind::Rows {
+        let Some(table) = at.and_then(Node::as_array) else { return false };
+        let column = p.column.as_deref().unwrap_or("__RowId");
+        let Some(row) = row_find(table, column, op.key.as_deref().unwrap_or_default()) else { return at_end };
+        at = table.get(row);
+        through = through.get(1..).unwrap_or_default();
+    }
+    for part in through {
+        at = at.and_then(|n| n.child(child_at(n, part)?));
+    }
+    match at {
+        Some(Node::Array(_)) => true,
+        None => p.kind == PatchKind::Rows && at_end,
+        Some(_) => false,
+    }
+}
+
+/// An empty list put at `list` of the dictionary `through` names in `node`, when that dictionary has no `list`.
+fn make_list(node: &mut Node, through: &[String], list: &str) {
+    let mut at = node;
+    for part in through {
+        let Some(i) = child_at(at, part) else { return };
+        let Some(next) = at.child_mut(i) else { return };
+        at = next;
+    }
+    // (a dictionary that has it keeps its own)
+    if let Node::Dict(d) = at {
+        d.insert(list, Node::Array(Vec::new()));
+    }
+}
+
 fn apply_row(doc: &mut Document, p: &Patch, op: &PatchOp) -> Result<(), Why> {
     let table = doc.root.as_mut().and_then(Node::as_array_mut).ok_or("the file is not a table (an array of rows)")?;
     let column = p.column.as_deref().unwrap_or("__RowId");
@@ -290,6 +327,13 @@ fn apply_row(doc: &mut Document, p: &Patch, op: &PatchOp) -> Result<(), Why> {
             let at = at.ok_or(NO_ROW)?;
             if op.parts.len() == 2 && op.parts[1] == column {
                 return Err("a row's key is not added (the row has it)");
+            }
+            // (an add at a list's start or end makes the list where the row has none: the game's rows leave an empty
+            // list out)
+            if let [through @ .., list, last] = &op.parts[1..]
+                && matches!(last.as_str(), "0" | "-")
+            {
+                make_list(&mut table[at], through, list);
             }
             return apply_at(&mut table[at], OpKind::Add, &op.parts[1..], op.raw.as_ref(), op.value_type);
         }
@@ -847,9 +891,18 @@ mod tests {
               {"op": "add", "key": "Obj_C", "path": "Life", "value": 3},
               {"op": "add", "key": "Obj_C", "path": "Life", "value": 4},
               {"op": "add", "key": "Obj_Q", "path": "List/-", "value": 1},
-              {"op": "add", "key": "Obj_B", "path": "__RowId", "value": "x"}]}"#,
+              {"op": "add", "key": "Obj_B", "path": "__RowId", "value": "x"},
+              {"op": "add", "key": "Obj_N", "value": {"__RowId": "Obj_N"}},
+              {"op": "add", "key": "Obj_N", "path": "List/-", "value": 5},
+              {"op": "add", "key": "Obj_N", "path": "List/0", "value": 4},
+              {"op": "add", "key": "Obj_N", "path": "Gone/1", "value": 1}]}"#,
         );
-        assert_eq!((a.applied, a.failures.len()), (5, 3), "{a:?}");
+        assert_eq!((a.applied, a.failures.len()), (8, 4), "{a:?}");
+        // (a list the row has not is made by an add at its start or end, not at another place)
+        let rows = d.root.as_ref().and_then(Node::as_array).unwrap();
+        let n = rows.iter().find(|r| r.get("__RowId").and_then(Node::text) == Some("Obj_N")).unwrap();
+        assert_eq!(*n.get("List").and_then(Node::as_array).unwrap(), [Node::Int(4), Node::Int(5)]);
+        assert_eq!(n.get("Gone"), None);
         let list = |d: &Document, i: usize| -> Vec<Node> {
             let rows = d.root.as_ref().and_then(Node::as_array).unwrap();
             rows[i].get("List").and_then(Node::as_array).unwrap().to_vec()

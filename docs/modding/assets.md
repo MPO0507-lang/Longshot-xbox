@@ -142,19 +142,25 @@ actor({
 ```
 
 Many of the game's people have only the clips the game has them play. One that sits behind a counter may have no clip of
-standing or walking, so a copy that is placed elsewhere holds its arms out, and one given a path stays where it is. A body
+standing or walking, so a copy that is placed elsewhere holds its arms out, and one given a path may stay where it is. A body
 with the **same skeleton** has the clips. Name it with `from`, or one of the game's animation files with `game`: no file
 of the game's ships, and a name the player's game does not have is the stage's error. Ask for it in the manifest with
 `content.actor.gameAnimations`.
 
-- `from` is a game actor: each animation file it has and the copied actor lacks is put in, in its order. `game` is a file's
-  name (`Model/<name>.anim.bfres.zs`); `read.component(actor, "Animation")` gives an actor's, as `AnimationResources`.
+- `from` is a game actor: each animation file it has and the copied actor lacks is put in, in its order (one the copied
+  actor's own copies were given already counts as had). A file it plays retargeted (`IsRetarget`) is retargeted in yours
+  too, from the same model. A file it names that the player's game lacks is the stage's error. `game` is a file's name
+  (`Model/<name>.anim.bfres.zs`); `read.component(actor, "Animation")` gives an actor's, as `AnimationResources`.
+- **Both lists.** The files go into the actor's Animation component and its `ActorInfo` row, each list made where it has
+  none. The actor needs an Animation component (one without is the stage's error), and `rows.ActorInfo` may not write
+  `AnimationResources` beside `animations`.
 - **Choose the same skeleton.** The bones are found by name, and those the model lacks are left as they are. The log names
   them, so a long list there is another kind of body.
 - **The log says what is missing** when your content is made: a character of a [patrol or a
-  schedule](content.md#paths-and-patrols) with no walk (`Def_Move_Walk`, or an animal's `Move_Walk`), and one of them, or
-  a new actor with a schedule, with no way of standing (`Def_Wait`, `Wait`). An actor that brings animation files of the
-  mod's is not looked at: they may hold the clip.
+  schedule](content.md#paths-and-patrols) with no walk (`Def_Move_Walk`, or an animal's `Move_Walk`: a copy with none was
+  seen to stay where it was placed, though one of the game's floats along with none), and one of them, or a new actor
+  with a schedule, with no way of standing (`Def_Wait`, `Wait`). An actor that brings animation files of the mod's is not
+  looked at: they may hold the clip.
 
 ### Making a clip: glTF and `mod anim`
 

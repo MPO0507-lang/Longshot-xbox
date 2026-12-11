@@ -394,9 +394,17 @@ pub struct Conflict {
 const CONFLICT_CHECKS: u64 = 4_000_000;
 
 /// The conflicts among `uses`, once a path and pair. Two adds at an array's end (`-`) both apply and are no conflict;
-/// the same set twice is none. Read from the ops alone, so it needs no document.
+/// the same set twice is none. Read from the ops alone, so it needs no document ([`conflicts_in`] reads one).
 #[must_use]
 pub fn conflicts(uses: &[PatchUse<'_>]) -> Vec<Conflict> {
+    conflicts_in(uses, None)
+}
+
+/// [`conflicts`], with the document the uses apply to when there is one: two adds at one path then go by the place's
+/// kind there (a keys or rows patch's). Into a list (at its end or at an index, or a list a row lacks, which the add
+/// makes) both apply and are no conflict; into a map the first is kept and the second refused, so the first is used.
+#[must_use]
+pub fn conflicts_in(uses: &[PatchUse<'_>], doc: Option<&crate::byml::Document>) -> Vec<Conflict> {
     let mut out: Vec<Conflict> = Vec::new();
     let mut checks = 0u64;
     for j in 1..uses.len() {
@@ -421,18 +429,21 @@ pub fn conflicts(uses: &[PatchUse<'_>]) -> Vec<Conflict> {
                     if !prefix_of(oa, ob) && !prefix_of(ob, oa) {
                         continue;
                     }
-                    // (two appends to one array: both apply)
-                    if oa.op == OpKind::Add && ob.op == OpKind::Add && oa.parts.len() == ob.parts.len() && appends(oa) {
+                    // (two adds at one path: into one list both apply; into a map the first stays)
+                    let both_add = oa.op == OpKind::Add && ob.op == OpKind::Add && oa.parts.len() == ob.parts.len();
+                    let read = doc.filter(|_| matches!(a.kind, PatchKind::Keys | PatchKind::Rows));
+                    let list = both_add && read.map_or_else(|| appends(oa), |d| apply::into_list(d, a, oa));
+                    // (into a map, two adds have one effect only of one value: "-" is a key there)
+                    let same = if both_add && read.is_some() { same_value(oa, ob) } else { same_effect(oa, ob) };
+                    if list || same {
                         continue;
                     }
-                    if same_effect(oa, ob) {
-                        continue;
-                    }
+                    let (loser, winner) = if both_add && read.is_some() { (j, i) } else { (i, j) };
                     let path = if oa.parts.len() <= ob.parts.len() { &oa.path } else { &ob.path };
-                    if out.iter().any(|c| c.loser == i && c.winner == j && &c.path == path) {
+                    if out.iter().any(|c| c.loser == loser && c.winner == winner && &c.path == path) {
                         continue;
                     }
-                    out.push(Conflict { path: path.clone(), loser: i, winner: j });
+                    out.push(Conflict { path: path.clone(), loser, winner });
                 }
             }
         }
@@ -457,6 +468,11 @@ fn same_effect(a: &PatchOp, b: &PatchOp) -> bool {
     if a.op == OpKind::Remove || appends(a) {
         return true;
     }
+    same_value(a, b)
+}
+
+/// Two ops write the same value (or copy the same thing).
+fn same_value(a: &PatchOp, b: &PatchOp) -> bool {
     a.from == b.from && a.value_type == b.value_type && a.flag == b.flag && a.raw == b.raw
 }
 
@@ -587,6 +603,55 @@ mod tests {
         let c = patch(r#"{"target": "t.byml", "ops": [{"op": "set", "path": "Same", "value": 3.0}]}"#);
         let uses = [PatchUse { patch: &a, layer: 1 }, PatchUse { patch: &c, layer: 2 }];
         assert_eq!(conflicts(&uses).len(), 1);
+    }
+
+    #[test]
+    fn two_adds_at_one_place_go_by_the_documents_kind_of_place() {
+        use crate::byml::{Dict, Document, Node};
+        let mut root = Dict::new();
+        root.insert("List", Node::Array(vec![Node::Int(0)]));
+        root.insert("Map", Node::Dict(Dict::new()));
+        let doc = Document { big_endian: false, version: 7, root: Some(Node::Dict(root)) };
+        let ops = |v: i32| {
+            patch(&format!(
+                r#"{{"target": "t.byml", "ops": [{{"op": "add", "path": "List/0", "value": {v}}},
+                {{"op": "add", "path": "Map/-", "value": {v}}}]}}"#
+            ))
+        };
+        let (a, b) = (ops(1), ops(2));
+        let uses = [PatchUse { patch: &a, layer: 1 }, PatchUse { patch: &b, layer: 2 }];
+        // (from the ops alone an insert at an index is taken for a write over another, and "-" for an append)
+        assert_eq!(conflicts(&uses), [Conflict { path: "List/0".to_owned(), loser: 0, winner: 1 }]);
+        // (with the document: both inserts apply; the map keeps the first add and refuses the second)
+        assert_eq!(conflicts_in(&uses, Some(&doc)), [Conflict { path: "Map/-".to_owned(), loser: 1, winner: 0 }]);
+        // (two mods' adds inside one row: into its list, or a list it lacks, both apply; a key, the first)
+        let row = |id: &str, list: bool| {
+            let mut d = Dict::new();
+            d.insert("__RowId", Node::string(id));
+            if list {
+                d.insert("List", Node::Array(vec![Node::Int(0)]));
+            }
+            Node::Dict(d)
+        };
+        let mut table =
+            Document { big_endian: false, version: 7, root: Some(Node::Array(vec![row("A", true), row("B", false)])) };
+        let rows = |v: i32| {
+            patch(&format!(
+                r#"{{"target": "t.byml", "rows": [{{"op": "add", "key": "A", "path": "List/0", "value": {v}}},
+                {{"op": "add", "key": "B", "path": "List/-", "value": {v}}},
+                {{"op": "add", "key": "B", "path": "Size", "value": {v}}}]}}"#
+            ))
+        };
+        let (a, b) = (rows(1), rows(2));
+        let uses = [PatchUse { patch: &a, layer: 1 }, PatchUse { patch: &b, layer: 2 }];
+        assert_eq!(conflicts_in(&uses, Some(&table)), [Conflict { path: "B/Size".to_owned(), loser: 1, winner: 0 }]);
+        let applied = apply(&mut table, &uses);
+        assert_eq!((applied.applied, applied.failures.len()), (5, 1), "{applied:?}");
+        let list = |i: usize| table.root.as_ref().unwrap().child(i).unwrap().get("List").cloned();
+        assert_eq!(list(0), Some(Node::Array(vec![Node::Int(2), Node::Int(1), Node::Int(0)])));
+        assert_eq!(list(1), Some(Node::Array(vec![Node::Int(1), Node::Int(2)])));
+        let size = table.root.as_ref().unwrap().child(1).unwrap().get("Size").cloned();
+        assert_eq!(size, Some(Node::Int(1)), "the first add's");
     }
 
     #[test]

@@ -1189,6 +1189,8 @@ impl Step<'_, '_, '_> {
             wrong.push(OpFailure { patch: i, op: 0, why });
         }
         let texts = fit.iter().any(|u| u.patch.kind == PatchKind::Texts);
+        // (a BYML file's conflicts read with it: two adds at one path go into a list, or one of them into a map)
+        let mut conflicts = None;
         let (made, failures) = if fit.is_empty() {
             (None, Vec::new())
         } else if flow {
@@ -1203,6 +1205,7 @@ impl Step<'_, '_, '_> {
         } else {
             match Document::read(base) {
                 Ok(mut doc) => {
+                    conflicts = Some(crate::patch::conflicts_in(&uses, Some(&doc)));
                     let out = crate::patch::apply(&mut doc, &fit);
                     let made = if out.applied > 0 { doc.write().ok() } else { None };
                     (made, out.failures)
@@ -1228,7 +1231,7 @@ impl Step<'_, '_, '_> {
         let mut failures: Vec<OpFailure> =
             failures.into_iter().map(|f| OpFailure { patch: index[f.patch], ..f }).collect();
         failures.append(&mut wrong);
-        for c in crate::patch::conflicts(&uses) {
+        for c in conflicts.unwrap_or_else(|| crate::patch::conflicts(&uses)) {
             let (lose, win) = (parts.patches[reads[c.loser].file].layer, parts.patches[reads[c.winner].file].layer);
             let (a, b) = ((self.names)(lose), (self.names)(win));
             let words =

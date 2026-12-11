@@ -54,7 +54,7 @@ use strict_json::JsonError;
 use crate::json::{self, Json};
 
 /// The outputs' rules' version: a change makes every mod's outputs again.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 /// Bytes of a declaration's id, at most.
 pub const ID: usize = 24;
 /// What a content flag may be bound to (`content.flag`'s `bind`): `"ocarina.sung"`, set as the ocarina recognises a
