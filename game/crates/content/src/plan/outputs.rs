@@ -275,6 +275,13 @@ pub(super) fn json_str(s: &[u8]) -> String {
 
 /// A number as C's `%.9g` writes it: 9 significant digits, the shorter of the fixed and the exponent forms, trailing
 /// zeros dropped.
+/// The model's name field a patch path changes, `ModelProjectName` or `FmdbName`, read as the patch reads the path (a
+/// leading `/`, `~` escapes, a part inside the field): `None` for any other path.
+fn model_field(path: &str) -> Option<&'static str> {
+    let parts = crate::patch::path_parts(path)?;
+    ["ModelProjectName", "FmdbName"].into_iter().find(|f| parts.first().is_some_and(|p| p == f))
+}
+
 fn fmt_g9(x: f64) -> String {
     if x == 0.0 {
         return if x.is_sign_negative() { "-0".to_owned() } else { "0".to_owned() };
@@ -453,7 +460,10 @@ impl Content {
                 }
                 for (k, v) in set.and_then(Json::as_object).unwrap_or_default() {
                     // (the model's names win)
-                    if ((model.is_some() || skin) && k == "ModelProjectName") || (model.is_some() && k == "FmdbName") {
+                    let field = model_field(k);
+                    if ((model.is_some() || skin) && field == Some("ModelProjectName"))
+                        || (model.is_some() && field == Some("FmdbName"))
+                    {
                         continue;
                     }
                     b.sep(&mut any, ",");
@@ -500,10 +510,11 @@ impl Content {
                     n = 1;
                 }
                 for (k, v) in set.and_then(Json::as_object).unwrap_or_default() {
-                    if model.is_some() && actor_info && (k == "ModelProjectName" || k == "FmdbName") {
+                    let field = model_field(k);
+                    if model.is_some() && actor_info && field.is_some() {
                         continue;
                     }
-                    if skin && actor_info && k == "ModelProjectName" {
+                    if skin && actor_info && field == Some("ModelProjectName") {
                         continue;
                     }
                     if n > 0 {
@@ -1297,7 +1308,7 @@ impl Content {
     /// model, skin or mesh gave it (a skin's and a mesh's model is made under the copied actor's FmdbName).
     fn model_info_ops(&self, p: &mut Buf, e: &Decl, mi: Option<&Json>) {
         for (k, v) in mi.and_then(Json::as_object).unwrap_or_default() {
-            if k == "ModelProjectName" || k == "FmdbName" {
+            if model_field(k).is_some() {
                 continue;
             }
             p.s(",\n  {\"op\": \"set\", \"path\": ");

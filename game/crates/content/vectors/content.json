@@ -716,12 +716,15 @@
       "model": "M7fcf5528_Lantern",
       "params": {
        "ModelInfo": {
-        "Scale/X": 2
+        "Scale/X": 2,
+        "/FmdbName": "ignored",
+        "/ModelProjectName": "ignored"
        }
       },
       "rows": {
        "ActorInfo": {
         "FmdbName": "ignored",
+        "/FmdbName": "ignored",
         "CalcRadius": 3
        }
       }
@@ -849,12 +852,15 @@
         "model": "M7fcf5528_Lantern",
         "params": {
          "ModelInfo": {
-          "Scale/X": 2
+          "Scale/X": 2,
+          "/FmdbName": "ignored",
+          "/ModelProjectName": "ignored"
          }
         },
         "rows": {
          "ActorInfo": {
           "FmdbName": "ignored",
+          "/FmdbName": "ignored",
           "CalcRadius": 3
          }
         }
