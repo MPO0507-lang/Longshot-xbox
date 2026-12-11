@@ -365,7 +365,7 @@ BROKEN = [
     ("RX_D3D12_SEND_IDLE on unless set", "list_switches", 'env_int("RX_D3D12_SEND_IDLE", 0)',
      'env_int("RX_D3D12_SEND_IDLE", 12)'),
     ("RX_D3D12_KEEP_LIVE on unless set, with the recorder on", "list_switches", 'env_int("RX_D3D12_KEEP_LIVE", 0)',
-     'env_int("RX_D3D12_KEEP_LIVE", recorder ? 1 : 0)'),
+     'env_int("RX_D3D12_KEEP_LIVE", 1)'),
     ("a texture's copy in the list's ring", "ring_upload", "const uint64_t at = upload.alloc(n, align);",
      "const uint64_t at = (upload_vram.size && list_switches().upload_vram ? upload_vram : upload).alloc(n, align);"),
     ("the ring in VRAM never freed", "rings_flushed", "    upload_vram.flushed(value);\n", ""),

@@ -803,6 +803,11 @@ bool run(Queue& q, bool force) {
             diag_replay_ran(c0, diag_clock());   // (RX_D3D12_GPU_TIMES' idle line)
         }
     } timed;
+    std::vector<Retire*> deferred;
+    const auto finish_deferred = [&](uint64_t gpu) {
+        for (Retire* r : deferred) retired_ready(r, gpu);
+        deferred.clear();
+    };
     while (!q.pending.empty()) {
         Pending& p = q.pending.front();
         const size_t at = p.at, off = p.off;
@@ -818,6 +823,8 @@ bool run(Queue& q, bool force) {
             if (!q.parked_ns || moved || force) q.parked_ns = host->now_ns();
             if (stopped_now) q.stopped_at = diag_clock();
             if (stopped_now) send_at_stop();
+            // (any earlier queued submits that finished before this wait still need their fence signal to retire)
+            if (!deferred.empty()) finish_deferred(cmd_flush());
             return false;
         }
         force = false;
@@ -828,7 +835,13 @@ bool run(Queue& q, bool force) {
             stopped_update();
             unparked_cv.notify_all();
         }
-        retired_ready(p.retire, cmd_flush());
+        if (q.pending.size() > 1) {
+            deferred.push_back(p.retire);
+        } else {
+            const uint64_t gpu = cmd_flush();
+            finish_deferred(gpu);
+            retired_ready(p.retire, gpu);
+        }
         q.pending.pop_front();
     }
     return true;

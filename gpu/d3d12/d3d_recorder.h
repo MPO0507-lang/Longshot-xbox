@@ -129,6 +129,8 @@ ID3D12GraphicsCommandList* recorder_proxy(ID3D12GraphicsCommandList* real);
 /// (replay_mu) What a proxy recorder_proxy made knows its list holds (RX_D3D12_MEMOS & 32, d3d_recorder.cpp ListMemo)
 /// forgotten: the list was reset past the proxy (cmd), or is handed out itself (cmd_direct)
 void recorder_memo_forget(ID3D12GraphicsCommandList* proxy);
+/// (replay_mu) Read-only indirect command signatures whose ExecuteIndirect never changes graphics roots or IA bindings
+void recorder_memo_keep_indirect(ID3D12CommandSignature* draw_sig, ID3D12CommandSignature* dispatch_sig);
 /// The real list of a proxy recorder_proxy made, any other list itself: what the lists' marks are kept by (d3d_diag.cpp, DRED
 /// reports the real list)
 ID3D12GraphicsCommandList* recorder_real(ID3D12GraphicsCommandList* l);

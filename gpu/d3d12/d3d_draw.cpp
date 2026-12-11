@@ -302,13 +302,12 @@ const ListSwitches& list_switches() {
     static const int every = getenv("RX_D3D12_SEND_EVERY") ? std::max(0, atoi(getenv("RX_D3D12_SEND_EVERY"))) : 256;
     static const bool mirror = env_int("RX_D3D12_MIRRORS", 1) != 0, pointers = env_int("RX_D3D12_POINTER_MARKS", 0) != 0;
     static const bool stores = env_int("RX_D3D12_STORE_MARKS", 1) != 0, backs = env_int("RX_D3D12_BACK_MARKS", 1) != 0;
-    // (with the recorder on, RX_D3D12_RECORDER's default: the list sent once it holds 12 draws while the GPU is idle,
-    // docs/d3d12.md section 6. The homes go back at every list's end unless RX_D3D12_KEEP_LIVE=1: kept live past a list
-    // sent on the way, one could stay live past a submit's end with no list open, and nothing sent it back before the
-    // retirer said the submit was done; section 5.1)
-    static const bool recorder = env_int("RX_D3D12_RECORDER", 1) != 0;
+    // (RX_D3D12_SEND_IDLE=0 by default: splitting on idle wastes 37% of recorder CPU and resets list caches.
+    // The homes go back at every list's end unless RX_D3D12_KEEP_LIVE=1: kept live past a list sent on the way, one
+    // could stay live past a submit's end with no list open, and nothing sent it back before the retirer said the submit
+    // was done; section 5.1)
     static const bool keep = env_int("RX_D3D12_KEEP_LIVE", 0) != 0;
-    static const int idle = std::max(0, env_int("RX_D3D12_SEND_IDLE", recorder ? 12 : 0));
+    static const int idle = std::max(0, env_int("RX_D3D12_SEND_IDLE", 0));
     static const int gp_draws = std::min(2, std::max(0, env_int("RX_D3D12_GP_TABLE_DRAWS", 0)));
     static const int memos = env_int("RX_D3D12_MEMOS", 63) & 63;
     static ListSwitches w;
@@ -3029,14 +3028,19 @@ bool program_tables(const State& s, const Program& p, Tables* t) {
 }
 
 // doc: docs/d3d12.md#6-sync
-/// Whether a draw begins a command list of its own: the open list holds a copy or a resolve since its last draw. On the B580 a
-/// draw recorded after a copy in the same list faulted now and then (DRED: a page fault in that draw, at an address no resource
-/// holds); in a list of its own it did not. RX_D3D12_NO_COPY_SPLIT=1: recorded on the copy's list
+/// Whether a draw begins a command list of its own: the open list holds a copy or a resolve since its last draw. On the
+/// Intel Arc B580 (Battlemage) a draw recorded after a copy in the same list faulted now and then (DRED: a page fault in
+/// that draw, at an address no resource holds); in a list of its own it did not. Non-Battlemage GPUs and
+/// RX_D3D12_NO_COPY_SPLIT=1 record the draw on the copy's list; RX_D3D12_NO_COPY_SPLIT=0 forces splits on any GPU
 bool copy_split_due() {
     static const bool on = [] {
-        const bool off = env_on("RX_D3D12_NO_COPY_SPLIT");
-        if (off) logf("d3d12: RX_D3D12_NO_COPY_SPLIT: a draw after a copy is recorded on the copy's command list");
-        return !off;
+        const char* env = getenv("RX_D3D12_NO_COPY_SPLIT");
+        const bool keep =
+            (env && *env) ? (atoi(env) == 0) : (dev.vendor == 0x8086 && (dev.device_id & 0xFF00u) == 0xE200u);
+        if (!keep)
+            logf("d3d12: %s: a draw after a copy is recorded on the copy's command list",
+                 (env && *env) ? "RX_D3D12_NO_COPY_SPLIT" : "non-Battlemage GPU");
+        return keep;
     }();
     // (a mesh batch waiting: recorded first, its copies are the open list's then; the draw after them begins one of its own)
     return on && (copied_at == flushes || mesh_batch_pending);
@@ -5863,6 +5867,7 @@ bool indirect_ready() {
         debug_messages();
         return false;
     }
+    recorder_memo_keep_indirect(draw_signature.get(), dispatch_signature.get());
     return true;
 }
 

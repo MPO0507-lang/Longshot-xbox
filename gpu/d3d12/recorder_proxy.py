@@ -118,7 +118,7 @@ MEMO = {
     "SetDescriptorHeaps": "memo.forget_tables();",
     "ClearState": "memo.forget();",
     "ExecuteBundle": "memo.forget();",
-    "ExecuteIndirect": "memo.forget();",
+    "ExecuteIndirect": "memo.execute_indirect(pCommandSignature);",
 }
 
 

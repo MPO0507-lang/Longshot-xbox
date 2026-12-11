@@ -142,6 +142,7 @@ struct ListMemo {
     static constexpr UINT kRoots = 64, kWords = 64;   // (a root signature's most parameters, and words)
     static constexpr UINT kSlots = D3D12_IA_VERTEX_INPUT_RESOURCE_SLOT_COUNT;
     static inline int64_t asked = 0, left = 0;        // (recorder_line's: the calls it was asked about, left out)
+    static inline ID3D12CommandSignature *keep_draw_sig = nullptr, *keep_dispatch_sig = nullptr;
     uint64_t words_known[kRoots]{};                   // (a root's constants: a bit a word, its value in words)
     uint32_t words[kRoots][kWords]{};
     uint64_t tables_known = 0;                        // (a bit a root parameter: its table in tables)
@@ -161,6 +162,9 @@ struct ListMemo {
         tables_known = 0;
     }
     void forget_tables() { tables_known = 0; }
+    void execute_indirect(ID3D12CommandSignature* sig) {
+        if (!sig || (sig != keep_draw_sig && sig != keep_dispatch_sig)) forget();
+    }
 
     static bool same(const D3D12_VERTEX_BUFFER_VIEW& a, const D3D12_VERTEX_BUFFER_VIEW& b) {
         return a.BufferLocation == b.BufferLocation && a.SizeInBytes == b.SizeInBytes && a.StrideInBytes == b.StrideInBytes;
@@ -532,7 +536,7 @@ public:
         Pack(0).call([l] { l->EndEvent(); });
     }
     void STDMETHODCALLTYPE ExecuteIndirect(ID3D12CommandSignature *pCommandSignature, UINT MaxCommandCount, ID3D12Resource *pArgumentBuffer, UINT64 ArgumentBufferOffset, ID3D12Resource *pCountBuffer, UINT64 CountBufferOffset) override {
-        memo.forget();
+        memo.execute_indirect(pCommandSignature);
         ID3D12GraphicsCommandList6* l = real;
         Pack(0).call([l, pCommandSignature, MaxCommandCount, pArgumentBuffer, ArgumentBufferOffset, pCountBuffer, CountBufferOffset] { l->ExecuteIndirect(pCommandSignature, MaxCommandCount, pArgumentBuffer, ArgumentBufferOffset, pCountBuffer, CountBufferOffset); });
     }
@@ -708,6 +712,11 @@ ID3D12GraphicsCommandList* recorder_proxy(ID3D12GraphicsCommandList* real) {
 
 void recorder_memo_forget(ID3D12GraphicsCommandList* proxy) {
     if (proxy) static_cast<ListProxy*>(proxy)->memo.forget();
+}
+
+void recorder_memo_keep_indirect(ID3D12CommandSignature* draw_sig, ID3D12CommandSignature* dispatch_sig) {
+    ListMemo::keep_draw_sig = draw_sig;
+    ListMemo::keep_dispatch_sig = dispatch_sig;
 }
 
 ID3D12GraphicsCommandList* recorder_real(ID3D12GraphicsCommandList* l) {
