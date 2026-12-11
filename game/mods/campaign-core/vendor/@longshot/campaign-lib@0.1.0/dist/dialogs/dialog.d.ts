@@ -1,13 +1,12 @@
 import { type Json, type Localized, type Versions } from "../data/read.js";
 import { type Gift } from "../items/gift.js";
 /** One line the NPC says: its text in the game's message box (read wrapped into the box's lines: `boxed`), with a sound of the dialog's folder (its path in the
- *  campaign, as read) played on the NPC as the line shows (none: the NPC's voice), the game's animation of its look
- *  (`ASName`: one its look's own talk plays, `TalkMonolog`) as it speaks, and a face (`actors.expression`). */
+ *  campaign, as read) played on the NPC as the line shows (none: the NPC's voice), and the game's animation of its look
+ *  (`ASName`: one its look's own talk plays, `TalkMonolog`) as it speaks. No face: refused (`expression`, Not yet). */
 export type Inquiry = {
     readonly text: Localized;
     readonly sound?: string;
     readonly animation?: string;
-    readonly expression?: string;
 };
 /** When a trigger speaks: every condition it names holds (none: always). `step` and `waiting` name a quest's step as
  *  `<quest>/<step>`: the step this talk does (its needs there), or the step next and still waiting on something. */

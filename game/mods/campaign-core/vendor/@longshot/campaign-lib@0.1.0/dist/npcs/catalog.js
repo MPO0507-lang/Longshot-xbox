@@ -24,17 +24,17 @@ export async function readNpcsSpread(known, read, tick) {
     await tick();
     return checked(out, known);
 }
-export function readTakenNpcs(read = files.textSync) {
-    return checked(takenOf(npcFiles(), read), {});
+export function readTakenNpcs(read = files.textSync, known = {}) {
+    return checked(takenOf(npcFiles(), read), known);
 }
-export async function readTakenNpcsSpread(read, tick) {
+export async function readTakenNpcsSpread(read, tick, known = {}) {
     const out = [];
     for (const file of npcFiles()) {
         await tick();
         out.push(...takenOf([file], read));
     }
     await tick();
-    return checked(out, {});
+    return checked(out, known);
 }
 function takenOf(names, read) {
     return names.flatMap((file) => {
