@@ -10,7 +10,7 @@ build of the game; never commit, upload or post it. --demo writes made-up data o
 Sources: the build's work folder (gen/functions.txt, image/), this checkout's --ref (game/sites/sites.toml, host/,
 assets/profiles/guest.profile.xz), the forge's open pull requests (../Tooling/scripts/forge.py), and claims.json in --out.
 """
-import argparse, bisect, collections, json, lzma, os, re, shutil, subprocess, sys, tempfile, time, tomllib
+import argparse, bisect, collections, itertools, json, lzma, os, platform, re, shutil, statistics, subprocess, sys, tempfile, time, tomllib
 from pathlib import Path
 import numpy as np
 
@@ -589,31 +589,37 @@ def read_samples(runs, maps, readobj, fn_of, gaps, top=8):
     inst, rates = 0, []
     cat, catfn, fn = collections.Counter(), collections.defaultdict(collections.Counter), collections.Counter()
     t_all, t_cpu = collections.Counter(), collections.Counter()
-    t_lay, t_fn, t_game = (collections.defaultdict(collections.Counter) for _ in range(3))
+    t_lay, t_fn, t_game, t_wait = (collections.defaultdict(collections.Counter) for _ in range(4))
+    members, gpus, per_run = collections.defaultdict(set), [], []
     for run in runs:
         path = pcpu.run_files(run) if Path(run).is_dir() else run
         if not path:
             sys.exit(f"update_map: {run} has no all.txt (HOS_SAMPLE_ALL)")
-        seen, seg = set(), 0
+        seen, seg, t0s, ev = set(), 0, [], []
         for line in psamples.lines(path):
-            if psamples.origin(line) is not None:   # (each resume starts the sampler's ms again)
+            if (o := psamples.origin(line)) is not None:   # (each resume starts the sampler's ms again)
                 seg += 1
+                t0s.append(o)
                 continue
             r = psamples.parse(line)
             if not r:
                 continue
             ms, thread, frames = r
             seen.add((seg, ms))   # (an instant even when every stack in it is empty)
+            raw = thread
             if thread.startswith(POOLS):
                 thread = re.sub(r"\d+$", "N", thread)   # (as perf.py: one row for each pool of workers)
             named = [names.of(f) for f in frames.split(";") if f]
             if not named:
                 continue
             t_all[thread] += 1
+            members[thread].add(raw)
             leaf = named[0]
-            if names.blocked(leaf):
+            if names.blocked(leaf):   # (where it waits: the SDK entry or our function, and the game function that called it)
+                t_wait[thread][pcpu.wait_key(named)] += 1
                 continue
             key, c = canon(leaf[0]), leaf[3]
+            ev.append((seg, ms, thread, layer_of(c), key))
             t_cpu[thread] += 1
             cat[c] += 1
             catfn[c][key] += 1
@@ -627,6 +633,10 @@ def read_samples(runs, maps, readobj, fn_of, gaps, top=8):
         win = Path(run) / "sample-window.json" if Path(run).is_dir() else None
         fps = pcpu.window_of(run)[0] if win and win.exists() and json.loads(win.read_text(encoding="utf-8")).get("cut_ok") else None
         rates.append((len(seen), fps))
+        if win and (g := pcpu.log_stats(run).get("gpu_ms")):   # (the renderer's own GPU time a frame, from the run's log)
+            gpus.append(g)
+        if Path(run).is_dir() and (f := per_frame(run, t0s, seen, ev, members)):
+            per_run.append(f)
     if not inst:
         sys.exit("update_map: --samples: no samples in " + ", ".join(runs))
     pc = lambda n: round(100 * n / inst, 4)
@@ -640,10 +650,12 @@ def read_samples(runs, maps, readobj, fn_of, gaps, top=8):
     fps = round(sum(n * f for n, f in rates) / inst, 2) if all(f for _, f in rates) else None
     # (C++ and Rust names shown demangled, without their parameters: llvm-cxxfilt beside --readobj, else symbols.demangler())
     shown = sorted({k for c in catfn.values() for k, _ in c.most_common(top)}
-                   | {k for f in t_fn.values() for (k, _), _ in f.most_common(top)})
+                   | {k for f in t_fn.values() for (k, _), _ in f.most_common(top)}
+                   | {w.split(" from ")[0] for f in t_wait.values() for w, _ in f.most_common(4) if w.startswith(("_Z", "_R"))}
+                   | {k for f in per_run for k in f["keys"]})
     mangled = [k for k in shown if k.startswith(("_Z", "_R"))]
     ro = shutil.which(readobj) if readobj else None   # (--readobj llvm-readobj: the one on PATH; none if it isn't found)
-    side = next((str(p) for e in ("", ".exe") if ro and (p := Path(ro).resolve().parent / ("llvm-cxxfilt" + e)).is_file()
+    side = next((str(p) for e in ("", ".exe") if ro and (p := Path(ro).absolute().parent / ("llvm-cxxfilt" + e)).is_file()
                  and os.access(p, os.X_OK)), None)
     tool = (side or psym.demangler()) if mangled else None
     nice = {}
@@ -664,14 +676,143 @@ def read_samples(runs, maps, readobj, fn_of, gaps, top=8):
         except (OSError, subprocess.SubprocessError):
             pass
     lab = lambda k: nice.get(k, k)
-    return {"runs": [Path(r).name for r in runs], "fps": fps, "instants": inst, "layers": LAYERS,
+    wlab = lambda w: " from ".join([lab(w.split(" from ")[0])] + w.split(" from ")[1:])
+    threads = [{"name": t, "pool": t.startswith(POOLS), "n": len(members[t]), "serial": t in pcpu.SERIAL, "cpu": pc(t_cpu[t]),
+                "busy": round(100 * t_cpu[t] / n, 1), "lay": {k: pc(m) for k, m in t_lay[t].most_common()},
+                "top": [[lab(k), c, pc(m), gidx(k)] for (k, c), m in t_fn[t].most_common(top)],
+                "waits": [[wlab(w), round(100 * m / n, 1)] for w, m in t_wait[t].most_common(4)],
+                "fns": {str(i): pc(m) for i, m in t_game[t].items()}}
+               for t, n in sorted(t_all.items(), key=lambda tn: (-t_cpu[tn[0]], tn[0]))]
+    gpu_ms = round(statistics.median(gpus), 2) if gpus else None
+    for f in per_run:
+        f["keys"] = [[lab(k), gidx(k)] for k in f["keys"]]
+    return {"runs": [Path(r).name for r in runs], "fps": fps, "instants": inst, "layers": LAYERS, "gpu_ms": gpu_ms,
+            "limit": limit_of(fps, gpu_ms, threads),
             "cats": [[c, layer_of(c), pc(n), [[lab(k), pc(m), gidx(k)] for k, m in catfn[c].most_common(top)]] for c, n in cat.most_common()],
-            "fn": {str(i): pc(n) for i, n in fn.items()},
-            "threads": [{"name": t, "pool": t.startswith(POOLS), "cpu": pc(t_cpu[t]), "busy": round(100 * t_cpu[t] / n, 1),
-                         "lay": {k: pc(m) for k, m in t_lay[t].most_common()},
-                         "top": [[lab(k), c, pc(m), gidx(k)] for (k, c), m in t_fn[t].most_common(top)],
-                         "fns": {str(i): pc(m) for i, m in t_game[t].items()}}
-                        for t, n in sorted(t_all.items(), key=lambda tn: (-t_cpu[tn[0]], tn[0]))]}
+            "fn": {str(i): pc(n) for i, n in fn.items()}, "threads": threads, "frames": per_run,
+            "specs": specs(runs[0]) if Path(runs[0]).is_dir() else {}}
+
+
+def demo_frames(rng, run, th, game, a2i, n=1200):
+    """Made-up frames of a demo run: about 10 ms each at 200 samples a second, with a slow frame now and then, where the
+    main thread runs longer and a made-up function shows up that a typical frame lacks"""
+    slow = set(int(x) for x in rng.choice(np.arange(20, n), 9, replace=False))
+    ms = [round(float(10.4 + rng.normal(0, 0.35) + (rng.uniform(14, 30) if k in slow else 0)), 2) for k in range(n)]
+    inst = [int(rng.poisson(x / 5)) for x in ms]
+    keys = game + ["demo_shader_compile", "demo_replay_submit", "demo_os_wait"]
+    thr, lay, fns = [], collections.defaultdict(lambda: [0] * n), []
+    for t in th:
+        m = 2 if t["name"].endswith("N") else 1
+        c = [int(rng.binomial(inst[k] * m, min(1.0, t["busy"] / 100 + (0.4 if k in slow and t["name"] == "Main thread" else 0))))
+             for k in range(n)]
+        thr.append([t["name"], m, c])
+        for k in range(n):
+            lay[max(t["lay"], key=t["lay"].get)][k] += c[k]
+    for k in range(n):
+        f = collections.Counter(int(x) for x in rng.choice(len(keys) - 3, 6))
+        f[len(keys) - 2] += 2
+        if k in slow:
+            f[len(keys) - 3] += int(inst[k] * 0.4)
+        fns.append([[j, c] for j, c in f.most_common(16)])
+    end = list(itertools.accumulate(ms))
+    return {"run": run, "end": [round(e, 2) for e in end], "ms": ms, "inst": inst, "threads": thr, "lay": dict(lay),
+            "keys": [[k, a2i.get(k, -1)] for k in keys], "fns": fns}
+
+
+def per_frame(run, t0s, seen, ev, members, top=16):
+    """Each presented frame of a run: its end (ms from the first one) and length, the sampling instants in it, and the
+    samples on the CPU in it by thread, layer and function (its top ones). A sample is in the frame whose present
+    returned next after it: the sampler's "# t0_ns" and presents.csv are the same clock (QPC ns)."""
+    from profiling import cpu as pcpu
+    rows = pcpu.read_csv(str(Path(run) / "presents.csv")) if (Path(run) / "presents.csv").exists() else []
+    if not rows or not t0s:
+        return None
+    at = lambda sg, ms: t0s[sg - 1] + int(float(ms) * 1e6) if sg >= 1 else None
+    ts = sorted(t for t in (at(sg, ms) for sg, ms in seen) if t is not None)
+    if not ts:
+        return None
+    ends = [int(r["return_ns"]) for r in rows]
+    first = bisect.bisect_left(ends, ts[0]) + 1   # (the first frame that began after sampling did: its whole span is sampled)
+    last = bisect.bisect_right(ends, ts[-1]) - 1   # (the last one that ended before sampling did)
+    if last - first < 1:
+        return None
+    n = last - first + 1
+    fidx = lambda t: (k - first) if first <= (k := bisect.bisect_left(ends, t)) <= last else -1
+    inst = [0] * n
+    for t in ts:
+        if (k := fidx(t)) >= 0:
+            inst[k] += 1
+    thr, lay, fns = collections.defaultdict(lambda: [0] * n), collections.defaultdict(lambda: [0] * n), [collections.Counter() for _ in range(n)]
+    for sg, ms, thread, layer, key in ev:
+        if (t := at(sg, ms)) is not None and (k := fidx(t)) >= 0:
+            thr[thread][k] += 1
+            lay[layer][k] += 1
+            fns[k][key] += 1
+    busy = sum(inst) or 1
+    keep = sorted((t for t in thr if sum(thr[t]) >= 0.01 * busy), key=lambda t: -sum(thr[t]))   # (threads busy 1 % or more)
+    keys = sorted({k for c in fns for k, _ in c.most_common(top)})
+    ki = {k: j for j, k in enumerate(keys)}
+    base = ends[first - 1]
+    return {"run": Path(run).name, "end": [round((ends[first + k] - base) / 1e6, 2) for k in range(n)],
+            "ms": [round((ends[first + k] - ends[first + k - 1]) / 1e6, 2) for k in range(n)], "inst": inst,
+            "threads": [[t, len(members[t]) or 1, thr[t]] for t in keep], "lay": dict(lay), "keys": keys,
+            "fns": [[[ki[k], c] for k, c in f.most_common(top)] for f in fns]}
+
+
+def specs(run):
+    """The PC and settings of a run, for a report shared with others: hardware, driver, OS, version and settings;
+    no paths, user names or anything from the game. The CPU and OS are this PC's (the one making the map)."""
+    from profiling import cpu as pcpu
+    log, out = pcpu.read_text(str(Path(run) / "game.log")), {}
+    for k, pat in (("gpu", r"vk: device \d+: (.+?), Vulkan"), ("driver", r"vk: driver: (.+)"),
+                   ("ram_mb", r"boot: (\d+) MB of memory,"), ("cores", r"reserved core selection: (\d+ cores, \d+ logical)")):
+        if m := re.search(pat, log):
+            out[k] = m.group(1).strip()
+    m = pcpu.machine(str(run))
+    out.update({k: m[k] for k in ("version", "switches", "menu", "options") if m.get(k)})
+    cpu = platform.processor()
+    try:
+        if sys.platform == "win32":
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0") as k:
+                cpu = winreg.QueryValueEx(k, "ProcessorNameString")[0].strip()
+        elif Path("/proc/cpuinfo").exists():
+            cpu = next((l.split(":", 1)[1].strip() for l in Path("/proc/cpuinfo").read_text().splitlines()
+                        if l.startswith("model name")), cpu)
+    except OSError:
+        pass
+    out.update(cpu=cpu, os=platform.platform(terse=True))
+    return {k: v for k, v in out.items() if v}
+
+
+SATURATED = 90   # (busy % at which a thread is taken to be the limit: it has no time left to do more each frame)
+
+
+def limit_of(fps, gpu_ms, threads):
+    """What most likely limits the frame, from the numbers: the GPU, a saturated thread or pool, or else the hand-offs
+    between threads (perf.py cpu's reading, with every single thread rather than the two serial ones). Busy is
+    occupancy: it shows which thread has no time left, not which awaited job finishes last in each frame."""
+    frame = 1000 / fps if fps else None
+    gpu = f"The GPU takes {gpu_ms:.1f} of the {frame:.1f} ms a frame. " if frame and gpu_ms else ""
+    if frame and gpu_ms and gpu_ms > 0.8 * frame:
+        return {"kind": "gpu", "thread": None, "text": gpu + "That is close to all of it: the GPU is the likely limit, and CPU "
+                "savings would mostly free CPU rather than raise the frame rate."}
+    one = [t for t in threads if not t["pool"]]
+    top = max(one, key=lambda t: (t["busy"], t["name"]), default=None)
+    if top and top["busy"] >= SATURATED:
+        return {"kind": "thread", "thread": top["name"], "text": gpu + f"{top['name']} is on the CPU {top['busy']} % of the "
+                "time: it has no time left, so its own work sets the frame time. Making it cheaper raises the frame rate."}
+    pool = max((t for t in threads if t["pool"]), key=lambda t: (t["busy"], t["name"]), default=None)
+    if pool and pool["busy"] >= SATURATED:
+        return {"kind": "pool", "thread": pool["name"], "text": gpu + f"The {pool['n']} threads of {pool['name']} are on "
+                f"the CPU {pool['busy']} % of the time on average: the pool is full, so its jobs set the frame time."}
+    waits = "; ".join(f"{t['name']} runs {t['busy']} % of the time and waits most in {t['waits'][0][0]} ({t['waits'][0][1]} %)"
+                      for t in threads if t["serial"] and t["waits"])
+    return {"kind": "chain", "thread": top["name"] if top else None, "text": gpu + "No thread is saturated" +
+            (f": the closest is {top['name']}, busy {top['busy']} % ({100 - top['busy']:.0f} % left)" if top else "") +
+            ". The frame is most likely paced by hand-offs between threads, each waiting for another" +
+            (f" ({waits})" if waits else "") + ". A saving on the threads the frame waits for can raise the frame rate; "
+            "sampling can't say which wait ends last in each frame."}
 
 
 def risk_of(ninsn, feat):
@@ -750,7 +891,10 @@ def demo(n=24000, seed=7):
                         tfn[(key, c)] += x
                         catfn[c][key] += x
         tot = float(sum(lay.values()))   # (sampled at every instant: busy is its share of a core, per thread of a pool)
-        th.append({"name": tn, "pool": tn.endswith("N"), "cpu": tot, "busy": round(tot / (2 if tn.endswith("N") else 1), 1),
+        busy = round(tot / (2 if tn.endswith("N") else 1), 1)
+        th.append({"name": tn, "pool": tn.endswith("N"), "n": 2 if tn.endswith("N") else 1, "serial": tn in ("Main thread", "Presentation"),
+                   "cpu": tot, "busy": busy, "waits": [[f"demo_wait_{k} from demo_caller_{k}", round((100 - busy) * x, 1)]
+                                                       for k, x in enumerate((0.6, 0.25, 0.1))] if busy < 100 else [],
                    "lay": {k: float(v) for k, v in sorted(lay.items(), key=lambda kv: -kv[1])},
                    "top": [[k, c, round(v, 4), -1] for (k, c), v in tfn.most_common(8)],
                    "fns": {str(i): round(v, 4) for i, v in tg.items()}})
@@ -759,8 +903,11 @@ def demo(n=24000, seed=7):
         for r in t["top"]:
             r[3] = a2i.get(r[0], -1)
     samples = {"runs": ["demo-run-1", "demo-run-2", "demo-run-3"], "fps": 96.0, "instants": 6000, "layers": LAYERS,
+               "gpu_ms": 4.6, "limit": limit_of(96.0, 4.6, th),
                "cats": [[c, layer_of(c), round(v, 4), [[k, round(x, 4), a2i.get(k, -1)] for k, x in catfn[c].most_common(8)]] for c, v in cat.most_common()],
-               "fn": {str(i): round(v, 4) for i, v in fnp.items()}, "threads": th}
+               "fn": {str(i): round(v, 4) for i, v in fnp.items()}, "threads": th,
+               "frames": [demo_frames(rng, r, th, [f"f_{addr[i]:08x}" for i in hotfn[:30]], a2i) for r in ("demo-run-1", "demo-run-2")],
+               "specs": {"cpu": "Demo CPU (made up)", "cores": "8 cores, 16 logical", "gpu": "Demo GPU (made up)", "ram_mb": "32768", "os": "Demo OS"}}
     return {"meta": {"made": time.strftime("%Y-%m-%d %H:%M"), "demo": True, "base": "demo", "main": "demo", "functions": n,
                      "profile": "made up (demo)", "forge": "not read (demo)", "claims": 0, "work": "none (demo)",
                      "gaps": ["Synthetic demo data: every function, name and number here is made up."]},
@@ -891,10 +1038,27 @@ def measured(S):
     out.append("\n| category | layer | % of a core | busiest functions (% of a core) |\n|---|---|---:|---|\n")
     out += [f"| {c} | {l} | {v:.2f} | {md(', '.join(f'{k} {x:.2f}' for k, x, _ in top[:4]))} |\n"
             for c, l, v, top in S["cats"] if v >= 0.1]
-    out.append("\n## Measured time by thread\n\n| thread | % of a core | busy | by layer | busiest functions |\n|---|---:|---:|---|---|\n")
-    out += [f"| {md(t['name'])}{' (a pool, added up)' if t['pool'] else ''} | {t['cpu']:.2f} | {t['busy']} % | "
-            f"{', '.join(f'{l} {v:.1f}' for l, v in t['lay'].items())} | {md(', '.join(f'{k} {v:.2f}' for k, _, v, _ in t['top'][:4]))} |\n"
+    lim = S.get("limit") or {}
+    out.append("\n## What limits the frame\n\n" + md(lim.get("text", "")) + "\n\nBusy is the share of a thread's samples on the "
+               f"CPU (a pool's: per thread, on average); at {SATURATED} % or more a thread is taken to be saturated.\n")
+    out.append("\n## Measured time by thread\n\n| thread | % of a core | busy | by layer | busiest functions | waits most in |\n"
+               "|---|---:|---:|---|---|---|\n")
+    out += [f"| {md(t['name'])}{' (a pool of ' + str(t['n']) + ', added up)' if t['pool'] else ''} | {t['cpu']:.2f} | {t['busy']} % | "
+            f"{', '.join(f'{l} {v:.1f}' for l, v in t['lay'].items())} | {md(', '.join(f'{k} {v:.2f}' for k, _, v, _ in t['top'][:4]))} | "
+            f"{md(', '.join(f'{w} {v}' for w, v in t.get('waits', [])[:2]))} |\n"
             for t in S["threads"]]
+    if S.get("frames"):
+        out.append("\n## Frames\n\nEach presented frame of a run, its samples on the CPU by thread. Slow: over 1.5 times the median. "
+                   "Grew: the thread whose share of the time on the CPU grew most in the slow frames, pooled.\n\n"
+                   "| run | frames | median ms | p99 ms | worst ms | slow | grew in the slow frames |\n|---|---:|---:|---:|---:|---:|---|\n")
+        for F in S["frames"]:
+            v = sorted(F["ms"])
+            med, slow = v[len(v) // 2], [k for k, x in enumerate(F["ms"]) if x > 1.5 * v[len(v) // 2]]
+            share = lambda ks, c, n: 100 * sum(c[k] for k in ks) / (sum(F["inst"][k] for k in ks) * n or 1)
+            every = range(len(v))
+            grew = max(((share(slow, c, n) - share(every, c, n), t) for t, n, c in F["threads"]), default=None) if slow else None
+            out.append(f"| {md(F['run'])} | {len(v)} | {med:.2f} | {v[min(len(v) - 1, int(0.99 * len(v)))]:.2f} | {v[-1]:.2f} | {len(slow)} | "
+                       + (f"{md(grew[1])} {grew[0]:+.0f} points" if grew and grew[0] >= 1 else "none") + " |\n")
     return "".join(out)
 
 

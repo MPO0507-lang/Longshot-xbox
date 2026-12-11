@@ -31,7 +31,7 @@ folder, `--ref` another commit as main. It refuses an output folder inside the c
 (offline, the sign-in run out), it goes on with the pull requests read last time and says so. Run it again whenever
 main, the pull requests or `claims.json` change: the same inputs give the same output.
 
-### Measured time: overhead layers and threads
+### Measured time: overhead, threads and frames
 
 Add sampled runs of the same build to see where the time really goes, game code and everything around it, and on
 which thread:
@@ -43,15 +43,30 @@ python -I scripts/function_map/update_map.py --samples RUN... [--maps DIR] [--re
 A run is a Windows profiling-mode folder (`HOS_PROFILE=1`) or any folder or file with `HOS_SAMPLE_ALL`'s `all.txt`
 ([profiling](../../docs/dev/reference/profiling.md)). Its frames are named with the build's linker maps (`--maps`,
 default the work folder's `build/`) and sorted with `perf.py cpu`'s categories. Several runs add up. Each sample is
-charged to the function it was in; a thread waiting in the system is off the CPU. The page gets two more tabs:
+charged to the function it was in; a thread waiting in the system is off the CPU. The page gets two more views beside
+*All functions*:
 
-- **Overhead:** the time by layer: game code, NVN to Vulkan (the host's NVN bridge and the renderer, `gpu/vk`), the
-  Horizon OS (HLE), the lifted-code runtime, the GPU driver, system libraries, the C runtime. Each layer opens into its
-  categories (replay and submit, memory and mirrors, descriptors, sync, virtual cores...) and their busiest functions.
-- **Threads:** each thread's time, how busy it is, its split by layer and its busiest functions. *Size the map by
-  this thread* draws the game functions it runs.
+- **Overhead:** what limits the frame, then each thread and the time by layer. The verdict: the GPU when its time (the
+  run's `vk: GPU time` lines) is over 0.8 of a frame; else a thread on the CPU 90 % of the time or more (a pool: on
+  average), which has no time left; else the hand-offs between threads, with the busiest one named as closest to the
+  limit. Each thread's bar is its time running, by layer, and waiting; a row opens into its layers, busiest functions
+  and where it waits most. Below, the time by layer: game code, NVN to Vulkan (the host's NVN bridge and the renderer,
+  `gpu/vk`), the Horizon OS (HLE), the lifted-code runtime, the GPU driver, system libraries, the C runtime, each
+  opening into its categories and their busiest functions.
+- **Frames:** each run's frame times (`presents.csv`, on the sampler's clock) with the median and p99, its slowest
+  moments, and what ran in a selection: a frame with the two before it, a stretch, or all the slow frames (over 1.5
+  times the median) pooled. Per thread the share of the time it ran there against the whole run (a longer frame gives
+  every thread more ms, so a share that grew points at the thread that held the frame up), per layer and per function
+  the CPU ms a frame. Sampling every 5 ms leaves about two samples in a 10 ms frame: one frame alone is rough, which the
+  page says; pool the slow frames for numbers. A region can be marked with a note.
 
-*Size by: Measured time* draws the treemap from the samples instead of the play profile's estimate, and a function's
+**Export report** saves one JSON file: the measured data, the PC's specs (CPU, GPU, driver, RAM, OS, Longshot version,
+switches and settings as the run logged them) and the marked regions. Game functions are in it by guest address only,
+as in the committed play profiles: no names from the game, no sizes, no code. **Import report** opens someone else's on
+this map (their addresses joined to yours; the page says how many aren't on it), so a player on other hardware can
+send the regions where their game stutters. A note is free text: it goes into the file as written.
+
+*Box size: CPU (measured)* draws the treemap from the samples instead of the play profile's estimate, and a function's
 details show its measured share. REPORT.md gets the same tables. `--readobj` names system DLLs' frames; without it
 they are one row per DLL. C++ and Rust names are shown demangled, without their parameters, when `llvm-cxxfilt` is
 beside `--readobj` or found as `perf.py` finds it. Time in percent is of one core (threads add up past 100 %), ms is of a frame when every run's
@@ -98,8 +113,8 @@ on the forge, and claim it in `claims.json`.
   prefix, `#3317`, a developer, a library). **Group by** module, library, kind, status, risk, lift unit or 1 MB block.
   Click a group to zoom; Esc or right-click goes up; a click on a function keeps its details in the side panel.
 - **Side panel:** the key, *Next targets* (the busiest open functions up to a chosen risk; click one to find it),
-  *Pull requests* (click to show only that one's functions), *About the data*, and with `--samples` *Overhead* and
-  *Threads*.
+  *Pull requests* (click to show only that one's functions), *About the data*. With `--samples`, the *Overhead* and
+  *Frames* views sit beside *All functions*. **Tour** walks through the page in a few steps.
 
 ## Rewrite risk
 

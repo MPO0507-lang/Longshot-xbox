@@ -100,7 +100,7 @@ def main():
         assert (Path(t) / "map.html").read_bytes() == (ROOT / "scripts/function_map/map.html").read_bytes()
         rep = (Path(t) / "REPORT.md").read_text(encoding="utf-8")
         assert "Synthetic demo data" in rep and "Local only" not in rep, rep[:300]
-        assert m["samples"]["threads"] and "## Measured time: game code" in rep
+        assert m["samples"]["threads"] and m["samples"]["frames"] and m["samples"]["specs"] and "## Measured time: game code" in rep
         targets = [s for s in m["status"].values() if s["status"] == "target"]
         listed = rep.split("## Next targets")[1].split("## What the map")[0].count("| yes |")
         assert len(targets) == 10 and listed == 10, (len(targets), listed)
@@ -153,6 +153,25 @@ def main():
                                             encoding="utf-8")
         (ov / "run" / "all.txt").write_text("0 A|longshot_vk.dll+1010\n0 B|longshot_vk.dll+2010\n", encoding="utf-8")
         O = um.read_samples([str(ov / "run")], ov, None, {}.get, [])
+        # (frames: presents at 0.5, 4.5, 8.5 and 13 ms after the sampler's t0, on the same clock; samples every ms or so)
+        fr = Path(t) / "fr"
+        fr.mkdir()
+        (fr / "all.txt").write_text("\n".join([
+            "# t0_ns 1000000000",
+            "0 sead::MainThread|longshot-game.exe+1010",    # before the first whole frame: left out
+            "1 sead::MainThread|longshot-game.exe+1010",    # frame 1 (0.5 to 4.5 ms)
+            "2 sead::MainThread|longshot-game.exe+1010",
+            "3 sead::MainThread|ntdll.dll+1010",            # waiting: an instant, not on the CPU
+            "6 sead::MainThread|longshot-game.exe+1010",    # frame 2 (4.5 to 8.5 ms)
+            "7 Worker|longshot-game.exe+4010",              # f_180002000: f_80002000's wrapped body
+            "7 sead::MainThread|ntdll.dll+1010",
+            "12 sead::MainThread|longshot-game.exe+1010",   # frame 3 (8.5 to 13 ms)
+            "14 sead::MainThread|ntdll.dll+1010"]) + "\n", encoding="utf-8")   # after the last whole frame
+        (fr / "presents.csv").write_text("frame,return_ns,interval_ns\n" + "".join(
+            f"{k},{e},0\n" for k, e in enumerate((1000500000, 1004500000, 1008500000, 1013000000))), encoding="utf-8")
+        (fr / "game.log").write_text("[hos host] boot: 16384 MB of memory, 0 MB of swap\n"
+                                     "[hos host] vk: device 0: Test GPU, Vulkan 1.3, driver 0x1, type 2, id 1:2\n", encoding="utf-8")
+        P = um.read_samples([str(fr)], t, None, {0x80001000: 7, 0x80002000: 9}.get, [])
     lay = {}
     for c, l, v, top in S["cats"]:
         lay[l] = lay.get(l, 0) + v
@@ -173,6 +192,16 @@ def main():
     assert both == (["mkwvk::draw(float)", "mkwvk::draw(int)"] if shown != "_ZN5mkwvk4drawEi" else ["_ZN5mkwvk4drawEf", "_ZN5mkwvk4drawEi"]), both
     print("PASS: read_samples: layers (the NVN bridge with NVN to Vulkan), categories, threads and their own game functions; "
           "waits off the CPU, a resume's instants apart, a wrapped body on its function")
+    F = P["frames"][0]
+    assert (F["end"], F["ms"], F["inst"]) == ([4.0, 8.0, 12.5], [4.0, 4.0, 4.5], [3, 2, 1]), F
+    assert F["threads"] == [["sead::MainThread", 1, [2, 1, 1]], ["Worker", 1, [0, 1, 0]]], F["threads"]
+    assert F["lay"] == {"game": [2, 2, 1]} and F["keys"] == [["f_80001000", 7], ["f_80002000", 9]], (F["lay"], F["keys"])
+    assert F["fns"] == [[[0, 2]], [[0, 1], [1, 1]], [[0, 1]]], F["fns"]
+    sp = P["specs"]
+    assert sp["gpu"] == "Test GPU" and sp["ram_mb"] == "16384" and sp.get("os"), sp
+    assert not any(t in str(v) for v in sp.values()), sp   # (no paths of this PC)
+    print("PASS: read_samples: each sample in its frame (presents and samples on one clock), the frames sampled whole, "
+          "by thread, layer and function; the run's PC specs without paths")
     rep = um.measured(S)
     assert "## Measured time by thread" in rep and "| render | 40.00 |" in rep and "| layer |" in rep and "| Sleeper | 0.00 |" in rep, rep
 
