@@ -1051,6 +1051,15 @@ declare module "longshot/testing" {
        *  own. The fake game plays neither, and makes no music. */
       readonly music: string | null;
     };
+    /** (a system mod's longshot/mods-host) The menu's Mods tab as the loader gives it: `put` sets the tab from now on
+     *  (its `mods`, each `{ id, name?, enabled?, system?, required?, page?: { campaign?: { title }, ... } }`, and the
+     *  tab's other fields: modtool's testing_game/menu.rs `put` lists them), which tab() reads and stateChanged tells
+     *  while the Insert menu shows the tab (`menu.open`); `edits` is what the mod asked of the loader since the last look
+     *  ("switch <id> on", "restartToApply", ...). */
+    readonly modsTab: {
+      put(tab: { readonly mods?: readonly object[]; readonly [field: string]: unknown }): FakeGame["modsTab"];
+      edits(): string[];
+    };
     /** Another mod holds a claim (null: no one). */
     claimHeldBy(claim: string, modId: string | null): this;
     /** (a system mod's longshot/mods inspect(), docs/modding/system-mods.md) The numbers inspect() gives for a mod, over
@@ -1311,6 +1320,8 @@ declare module "longshot/testing" {
     setGameLang(code: string): this;
     /** The texts of the buttons the mods put on the pause menu, in the page's order. */
     readonly pauseButtons: readonly string[];
+    /** The Insert menu open (`false`: closed). */
+    open(on?: boolean): this;
   }
 
   /** A test with options: where it runs (`fake: true` the fake game only, `game: true` the real game only), its timeout in
