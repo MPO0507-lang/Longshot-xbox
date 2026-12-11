@@ -212,6 +212,48 @@ fn the_pass_publishes_exactly_the_bytes_it_writes() {
     assert_eq!((stats::total(Piece::Pass, S::Calls), stats::total(Piece::Pass, S::Native)), (1, 1));
 }
 
+const SPARSE: u64 = HEAP + 0x20_0000;
+
+fn sparse_runs(call: &PassCall, runs: &mut u32, _: &mut c_int) -> c_int {
+    // SAFETY: the call lends this stub room for two store bytes and three runs.
+    unsafe {
+        call.store.cast::<[u8; 2]>().write([0x12, 0x34]);
+        for (i, offset) in [4095, 8, 3 * 4096].into_iter().enumerate() {
+            call.runs.add(i).write(PassRun { at: SPARSE + offset, bytes: call.store, n: 2 });
+        }
+    }
+    *runs = 3;
+    1
+}
+
+#[test]
+fn a_validated_span_stores_and_marks_its_runs_and_rejects_a_protected_run_whole() {
+    let _g = test_start_pass(Mode::On);
+    let mut c = call(7);
+    fake::map(SPARSE, 4 * 4096);
+    pass::KERNEL.set(sparse_runs);
+    assert_eq!(run(&mut c), 1);
+    let runs = vec![(SPARSE + 4095, 2), (SPARSE + 8, 2), (SPARSE + 3 * 4096, 2)];
+    assert_eq!(pass::last_writes(), runs);
+    let mut want = vec![0; 4 * 4096];
+    for (at, n) in runs {
+        let off = (at - SPARSE) as usize;
+        want[off..off + n as usize].copy_from_slice(&[0x12, 0x34]);
+    }
+    assert_eq!(fake::read(SPARSE, want.len()), want);
+    let marks = fake::marks();
+    let pages: Vec<_> = marks.iter().flat_map(|&(at, n)| at >> 12..=(at + n - 1) >> 12).collect();
+    let first = SPARSE >> 12;
+    assert_eq!(pages, [first, first + 1, first + 3]);
+
+    // The second run is in the active frame. Even the first, valid run must leave no write.
+    (c.x[31], c.x[29]) = (SPARSE - 16, SPARSE);
+    assert_eq!(run(&mut c), 0);
+    assert_eq!(stats::total_why(Piece::Pass, Reason::Output), 1);
+    assert!(pass::last_writes().is_empty());
+    assert_eq!(fake::marks(), marks);
+}
+
 #[test]
 fn a_state_cleared_after_the_observer_declines_with_nothing_written() {
     let _g = test_start_pass(Mode::On);

@@ -129,8 +129,10 @@ A worker lends the kernel a 1 MiB aligned store and room for 16,384 runs. The wo
 pointers. It allocates these fallibly after the code, FPCR and declined-model checks. The kernel reads guest spans
 in place and stages its writes in that store.
 The host checks each span against the guest window and excludes the running routine's stack frames.
-Before publishing anything, the hook validates every run's source, destination and size. It copies each run,
-marks the written pages and returns a nonzero answer. The jump then reaches the secondary part. A decline
+Before publishing anything, the hook checks every run's source and size. It resolves the destinations as one
+enclosing range outside the image and the stack frames when possible, or validates each destination separately.
+Resolving a range touches no guest pages. The hook copies the runs in their original order, marks the written
+pages and returns a nonzero answer. The jump then reaches the secondary part. A decline
 returns zero and the translated primary part executes on the original memory. The pending list, secondary
 targets and material records execute in the game on both paths. The kernel runs inside
 `native_hook::fp::at_default`, which may leave a sticky flag the kernel raised.

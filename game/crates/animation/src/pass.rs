@@ -12,9 +12,9 @@
 //!   its own copy of what the pass changes, and a list it fills with the runs of bytes the pass writes (a guest
 //!   address, a length, the bytes in the store). Nothing the kernel does before it returns reaches the game.
 //!
-//! An answer's list is checked whole before anything is stored (each run's bytes in the store, its range in the
-//! window, outside the game's image and the routine's stack frames); then each run is stored, and each page's span of
-//! them marked for the renderer's write watch: exactly the bytes the pass writes. A decline, or a list that fails the
+//! An answer's list is checked whole before anything is stored. Each run's source must be inside the store. The
+//! destinations are checked as one enclosing span when possible, or one by one. Then each run is stored in order
+//! and its pages marked for the renderer's write watch. A decline, or a list that fails the
 //! check, publishes nothing: the lifted pass runs on the memory as it was. A model whose pass declined runs lifted
 //! without the kernel for its next seven calls ([`again`]), so a decline that stays with a model costs its kernel's
 //! work once in eight calls.
@@ -102,7 +102,9 @@ pub(crate) struct Answer {
     /// The run list the kernel fills, and how many runs the last answer holds (none after a decline).
     runs: Box<[PassRun]>,
     count: usize,
-    /// Each run's host pointer, resolved when the list was checked.
+    /// The first guest address and host pointer of a span covering all the destinations, if accepted whole.
+    span: Option<(u64, *mut u8)>,
+    /// Each run's resolved host pointer when the destinations could not be accepted as a single span.
     dst: Vec<*mut u8>,
     image: Image,
     /// The ranges the last answer stored (the proof's and the tests' look at the bytes the hook wrote).
@@ -118,6 +120,7 @@ impl Answer {
             store: Box::default(),
             runs: Box::default(),
             count: 0,
+            span: None,
             dst: Vec::new(),
             image: Image::loaded(),
             #[cfg(any(test, feature = "fake"))]
@@ -165,44 +168,51 @@ impl Answer {
     /// The kernel's list of `n` runs checked whole, before anything is stored: no more runs than the list holds; each
     /// run at least a byte, its bytes inside the store, its guest range in the window (no wrap), outside the game's
     /// image and the routine's stack frames. `false` (no answer: nothing is published) when any run fails.
-    ///
-    /// Most runs follow one another on a page: a page that passes the same test whole is remembered, and the next
-    /// runs inside it take their pointers from it.
     fn accept(&mut self, n: u32) -> bool {
         let n = n as usize;
         if n > PASS_MAX_RUNS {
             return false;
         }
+        if n == 0 {
+            self.count = 0;
+            return true;
+        }
         let store = self.store.as_ptr() as usize;
-        self.dst.clear();
-        // (the page last accepted whole, by number, and its host pointer; no page has this number)
-        let (mut page, mut base): (u64, *mut u8) = (u64::MAX, core::ptr::null_mut());
+        let (mut lo, mut hi) = (u64::MAX, 0);
         for r in &self.runs[..n] {
-            let len = u64::from(r.n);
             let off = (r.bytes as usize).wrapping_sub(store);
-            if len == 0 || off >= PASS_STORE_BYTES || r.n as usize > PASS_STORE_BYTES - off {
+            if r.n == 0 || off >= PASS_STORE_BYTES || r.n as usize > PASS_STORE_BYTES - off {
                 return false;
             }
-            let last = r.at.wrapping_add(len - 1);
-            if r.at >> 12 == page && last >> 12 == page {
-                // SAFETY: the run lies inside the page `base` is the host pointer of (4096 bytes, accepted whole).
-                self.dst.push(unsafe { base.add((r.at & 0xfff) as usize) });
-                continue;
-            }
+            let Some(end) = r.at.checked_add(u64::from(r.n)) else { return false };
+            lo = lo.min(r.at);
+            hi = hi.max(end);
+        }
+        self.span = if !self.in_image(lo, hi - lo) {
+            // The host range check only resolves a pointer. It does not touch any of the intervening pages.
+            crate::guest(lo, hi - lo).map(|p| (lo, p))
+        } else {
+            None
+        };
+        if self.span.is_none() && !self.resolve_runs(n) {
+            return false;
+        }
+        self.count = n;
+        true
+    }
+
+    /// A hole in the enclosing span (such as the image or a frame) need not fall in any run.
+    #[cold]
+    fn resolve_runs(&mut self, n: usize) -> bool {
+        self.dst.clear();
+        for r in &self.runs[..n] {
+            let len = u64::from(r.n);
             if self.in_image(r.at, len) {
                 return false;
             }
             let Some(p) = crate::guest(r.at, len) else { return false };
             self.dst.push(p);
-            let start = r.at & !0xfff;
-            if last >> 12 == r.at >> 12
-                && !self.in_image(start, 4096)
-                && let Some(b) = crate::guest(start, 4096)
-            {
-                (page, base) = (r.at >> 12, b);
-            }
         }
-        self.count = n;
         true
     }
 
@@ -215,17 +225,31 @@ impl Answer {
         }
     }
 
-    /// The answer published: each run stored, and each page's span of them marked for the write watch (runs that
-    /// follow one another on a page are marked together, from the first's start to the last's end: the same page).
+    /// Store each run in order and mark its pages for the write watch.
     fn publish(&mut self) {
+        let runs = &self.runs[..self.count];
+        #[cfg(any(test, feature = "fake"))]
+        let wrote = |r: &PassRun| self.stored.push((r.at, u64::from(r.n)));
+        #[cfg(not(any(test, feature = "fake")))]
+        let wrote = |_: &PassRun| {};
+        if let Some((lo, base)) = self.span {
+            // Use the span pointer's provenance, with an offset that translates guest addresses in one addition.
+            let guest_zero = base.wrapping_sub(lo as usize);
+            let resolved = runs.iter().map(|r| (r, guest_zero.wrapping_add(r.at as usize)));
+            Self::publish_runs(resolved, wrote);
+        } else {
+            Self::publish_runs(runs.iter().zip(self.dst.iter().copied()), wrote);
+        }
+    }
+
+    fn publish_runs<'a>(runs: impl Iterator<Item = (&'a PassRun, *mut u8)>, mut wrote: impl FnMut(&PassRun)) {
         let mut span: Option<(u64, u64)> = None;
-        for (r, &p) in self.runs[..self.count].iter().zip(&self.dst) {
+        for (r, p) in runs {
             let n = r.n as usize;
             // SAFETY: `p` is the host pointer of the run's n guest bytes and `r.bytes` its n bytes in the store
             // (`accept`), apart.
             unsafe { copy(p, r.bytes, n) };
-            #[cfg(any(test, feature = "fake"))]
-            self.stored.push((r.at, u64::from(r.n)));
+            wrote(r);
             let (a, e) = (r.at, r.at + u64::from(r.n));
             span = match span {
                 Some((lo, hi)) if (lo >> 12) == (a >> 12) && (a >> 12) == ((e - 1) >> 12) => {
