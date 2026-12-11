@@ -89,6 +89,7 @@ bool replay_render_thread_on();
 #include <sys/sysmacros.h>
 
 #include "cut/gpu_clock_device.inc"
+#include "gpu_clock_mutant.h"   // (a mutant's run: nonzero only where its own check failed)
 
 namespace {
 
@@ -596,23 +597,17 @@ const bool first_failure_ends = [] {
     return v && !strcmp(v, "1");
 }();
 // (a negative control that names the check meant to catch it, its GPU_CLOCK_MUTANT_CATCH (cuts.toml): the run ends at its
-// first failure, and fails only where that failure's line holds the text; a failure at another check passes the run, so
-// the control is reported not caught)
-#ifdef GPU_CLOCK_MUTANT_CATCH
-const char* const mutant_catch = GPU_CLOCK_MUTANT_CATCH;
-#else
-const char* const mutant_catch = nullptr;
-#endif
+// first failure, failed only where that failure's line holds the text (gpu_clock_mutant.h); a failure at another check,
+// a crash or any other end exits 0, so the control is reported not caught)
 // (a check failed, its FAIL line printed: counted, and the run ended there under first_failure_ends or a mutant's catch)
 void failed(const std::string& line) {
     failures++;
-    if (mutant_catch) {
-        const bool caught = line.find(mutant_catch) != std::string::npos;
-        if (!caught) printf("NOT CAUGHT HERE: the first failure is not the check meant to catch this mutant (%s)\n", mutant_catch);
-        fflush(stdout);
-        fflush(stderr);
-        _exit(caught ? 1 : 0);
-    }
+#ifdef GPU_CLOCK_MUTANT_CATCH
+    if (line.find(GPU_CLOCK_MUTANT_CATCH) != std::string::npos) gpu_clock_mutant::caught();
+    printf("NOT CAUGHT HERE: the first failure is not the check meant to catch this mutant (%s)\n", GPU_CLOCK_MUTANT_CATCH);
+    fflush(nullptr);
+    gpu_clock_mutant::not_caught(0);
+#endif
     if (first_failure_ends) {
         fflush(stdout);
         fflush(stderr);
