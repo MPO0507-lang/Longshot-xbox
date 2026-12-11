@@ -840,6 +840,18 @@ int rx_start(void *hwnd) {
 /* (longshot) longshot --prepare-shaders: the Vulkan back end started with no window and no game, which prepares
    every shader in its start (gpu/vk/vk_main.cpp started_up) and is then let go. 0 when there is no usable Vulkan */
 int rx_prepare_shaders(void) {
+#ifdef _WIN32
+    /* (longshot) RX_D3D12=1 (HOS_D3D12=1), as rx_start: the Direct3D 12 back end's preparation in its place, the shader list
+       translated into its program cache (gpu/d3d12/d3d_prepare.cpp), to its end. One that does not load or finish leaves
+       Vulkan's to run instead */
+    const char *d3d12 = getenv("RX_D3D12");
+    if (!d3d12) d3d12 = getenv("HOS_D3D12");
+    if (d3d12 && d3d12[0] == '1') {
+        const MkwVkRenderer *d = load_vulkan("longshot_d3d12.dll");
+        if (d && d->start(NULL)) return 1;
+        hos_log("rx: the Direct3D 12 back end's preparation did not finish: Vulkan's instead");
+    }
+#endif
     const MkwVkRenderer *r = load_vulkan("longshot_vk.dll");
     return r && r->start(NULL);
 }

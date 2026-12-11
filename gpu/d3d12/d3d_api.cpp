@@ -91,6 +91,13 @@ int api_start(void* hwnd) {
         return 0;
     }
     replay_start();
+    if (env_on("LONGSHOT_PREPARE_ONLY")) {
+        // (longshot --prepare-shaders with RX_D3D12=1, host/rx_backend.c rx_prepare_shaders: no window and no game, only
+        // the shader list translated into the program cache, here, to its end; no XeSS. 0: it did not finish)
+        if (!prepare_start()) return 0;
+        started = true;
+        return 1;
+    }
     menu_window_known();   // (Auto (this PC)'s hardware, the window's screen among it: as the Vulkan back end, at its start)
     temporal_start();   // (Intel XeSS, when asked for: its library, a context and its pipelines built meanwhile)
     prepare_start();    // (RX_D3D12_PREPARE=1: the shader list translated into the program cache, the game going on)

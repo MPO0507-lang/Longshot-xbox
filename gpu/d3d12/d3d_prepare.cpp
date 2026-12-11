@@ -22,6 +22,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
 #include <cstring>
 #include <deque>
 #include <memory>
@@ -71,6 +72,15 @@ namespace {
 /// The back halves in flight at the most: each holds a program's translation until its worker has made it (memory, not time:
 /// the workers take them as they come)
 constexpr size_t kFlight = 16;
+
+bool finished;   // (a --prepare-shaders run's preparation went to its end: prepare_start's answer)
+
+/// A --prepare-shaders run (LONGSHOT_PREPARE_ONLY, host/hos_main.c): the builder reads the preparation's progress from stdout
+/// (builder/crates/build-driver/src/shaders.rs said: "@@stage", "@@progress <0..1>", "@@counts programs <done> <total>")
+bool told_builder() {
+    static const bool on = env_on("LONGSHOT_PREPARE_ONLY");
+    return on;
+}
 
 struct Counts {
     size_t looked = 0;            // programs of the list looked at
@@ -133,6 +143,7 @@ void run() {
          list.programs.size(), list.stages.size(), path.c_str());
     const int64_t total = (int64_t)list.programs.size();
     menu_prepare_progress(0, total, false);
+    if (told_builder()) std::printf("@@stage shaders Preparing the Direct3D 12 shaders\n"), std::fflush(stdout);
     Counts c;
     std::deque<std::unique_ptr<Program>> flight;
     // (the back halves done let go, whichever end first; while more than most are in flight, a moment waited and they looked
@@ -194,6 +205,11 @@ void run() {
         if (stopped) break;
         if (seconds() - told_at >= 5.0) {
             told_at = seconds();
+            if (told_builder()) {
+                std::printf("@@progress %.3f\n@@counts programs %zu %lld\n", 0.99 * (double)c.looked / (double)total, c.looked,
+                            (long long)total);
+                std::fflush(stdout);
+            }
             logf("d3d12: the preparation: %zu of %zu programs looked at, %zu variants translated (%zu of them for bone "
                  "indices, %zu for packed attributes 1 and 2), %zu kept already, %zu left to play; %.0f s",
                  c.looked, list.programs.size(), c.queued, c.bones, c.snorm, c.kept, c.failed + c.asks, told_at);
@@ -207,6 +223,11 @@ void run() {
         return;
     }
     menu_prepare_progress(total, total, true);
+    if (told_builder()) {
+        std::printf("@@counts programs %lld %lld\n@@progress 1.000\n", (long long)total, (long long)total);
+        std::fflush(stdout);
+        finished = true;
+    }
     logf("d3d12: the preparation: done in %.0f s: of %zu programs, %zu variants translated into the program cache (%zu for "
          "bone indices, %zu for packed attributes 1 and 2, %zu mesh programs; %zu failed in their back half, not kept), %zu "
          "kept already; left to play: %zu that ask whether a constant-buffer word is a storage buffer's address, %zu that fail "
@@ -217,9 +238,16 @@ void run() {
 
 }  // namespace
 
-void prepare_start() {
-    if (!env_on("RX_D3D12_PREPARE")) return;
+bool prepare_start() {
+    // (a --prepare-shaders run: the whole preparation here, in start(), before host/rx_backend.c rx_prepare_shaders lets the
+    // process end; each record is in the caches as it is made, d3d_progcache.cpp and d3d_pipestore.cpp)
+    if (told_builder()) {
+        run();
+        return finished;
+    }
+    if (!env_on("RX_D3D12_PREPARE")) return true;
     std::thread(run).detach();   // (Longshot leaves through ExitProcess: a run cut short leaves its last record to be cut off)
+    return true;
 }
 
 }  // namespace d3d

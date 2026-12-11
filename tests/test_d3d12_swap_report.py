@@ -105,7 +105,8 @@ static void present_stop() {}
 static void replay_start() {}
 static void menu_window_known() {}
 static void temporal_start() {}
-static void prepare_start() {}
+static bool prepare_start() { return true; }
+static bool env_on(const char*) { return false; }   // (LONGSHOT_PREPARE_ONLY: a played run's start here)
 static struct { std::string name = "Test GPU"; } dev;
 namespace {
 @@HELPER@@

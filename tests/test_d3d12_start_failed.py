@@ -177,7 +177,8 @@ static void replay_start() { replay_started++; }
 static void menu_window_known() {}
 static int temporal_started, prepare_started;
 void temporal_start() { temporal_started++; }
-void prepare_start() { prepare_started++; }
+bool prepare_start() { prepare_started++; return true; }
+bool env_on(const char*) { return false; }   // (LONGSHOT_PREPARE_ONLY: a played run's start here)
 }   // namespace d3d
 
 namespace mkwvk::switches { template <class F> void report(char**, F) {} }

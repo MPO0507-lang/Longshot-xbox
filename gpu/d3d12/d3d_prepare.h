@@ -28,6 +28,6 @@ struct SeedList {
 bool seed_list_read(FILE* f, SeedList* out);
 
 /// (api_start, the swapchain made) RX_D3D12_PREPARE=1: the preparation started on a thread of its own, the game going on
-void prepare_start();
+bool prepare_start();   // false: a --prepare-shaders run (LONGSHOT_PREPARE_ONLY) whose preparation did not finish
 
 }  // namespace d3d

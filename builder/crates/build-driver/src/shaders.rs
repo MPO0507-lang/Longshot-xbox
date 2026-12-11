@@ -212,7 +212,7 @@ fn prepare_in(
     r: &Reporter,
 ) -> bool {
     r.stage(Stage::Shaders, "Preparing the shaders");
-    match supervised(exe, folder, cache, profile, level, jobs, &|stream, line| said(r, stream, line), &|_| {}, &|| {
+    let done = match supervised(exe, folder, cache, profile, level, jobs, &|stream, line| said(r, stream, line), &|_| {}, &|| {
         false
     }) {
         Ok(()) => {
@@ -220,7 +220,60 @@ fn prepare_in(
             true
         }
         Err(why) => not_prepared(r, &why),
+    };
+    prepare_d3d12(exe, folder, cache, profile, level, jobs, r);
+    done
+}
+
+/// The Direct3D 12 back end's own preparation (gpu/d3d12/d3d_prepare.cpp), for a game folder that has it
+/// ([`D3D12_MODULE`] beside the game): `longshot --prepare-shaders` again with `RX_D3D12=1`, the game's shader list
+/// translated into that back end's program and pipeline caches in the game folder's `cache/`, so that its first start
+/// does not translate them behind a black window or in play (an hour on an Intel Arc A750 the first time; a later run
+/// only looks up what is kept). Its own stage; like the Vulkan one it never fails a build: what it leaves, the game's
+/// RX_D3D12_PREPARE or its draws make.
+fn prepare_d3d12(
+    exe: &Path,
+    folder: &Path,
+    cache: &Path,
+    profile: Option<&Path>,
+    level: CompileShaders,
+    jobs: usize,
+    r: &Reporter,
+) -> bool {
+    if !cfg!(windows) || !has_d3d12(exe) {
+        return false;
     }
+    r.stage(Stage::Shaders, "Preparing the Direct3D 12 shaders");
+    let run = supervised_as(
+        exe,
+        folder,
+        cache,
+        profile,
+        level,
+        jobs,
+        true,
+        &|stream, line| said(r, stream, line),
+        &|_| {},
+        &|| false,
+    );
+    match run {
+        Ok(()) => {
+            r.progress(1.0);
+            true
+        }
+        Err(why) => {
+            r.log(format!("shaders: the Direct3D 12 shaders were not prepared ({why}): the game prepares them as it runs"));
+            false
+        }
+    }
+}
+
+/// The Direct3D 12 back end's file, beside the game program (host/rx_backend.c loads it for RX_D3D12=1).
+pub const D3D12_MODULE: &str = "longshot_d3d12.dll";
+
+/// Whether the game program `exe` has the Direct3D 12 back end beside it ([`D3D12_MODULE`]).
+pub fn has_d3d12(exe: &Path) -> bool {
+    exe.parent().is_some_and(|dir| dir.join(D3D12_MODULE).is_file())
 }
 
 /// [`prepare`]'s runs under the supervisor, each line of theirs (and the supervisor's) given to `line`, each run's
@@ -236,6 +289,23 @@ fn supervised(
     profile: Option<&Path>,
     level: CompileShaders,
     jobs: usize,
+    line: &dyn Fn(Option<&'static str>, &str),
+    started: &dyn Fn(u32),
+    stop: &dyn Fn() -> bool,
+) -> std::result::Result<(), String> {
+    supervised_as(exe, folder, cache, profile, level, jobs, false, line, started, stop)
+}
+
+/// [`supervised`], on the Direct3D 12 back end when `d3d12` ([`prepare_d3d12`]).
+#[allow(clippy::too_many_arguments)]
+fn supervised_as(
+    exe: &Path,
+    folder: &Path,
+    cache: &Path,
+    profile: Option<&Path>,
+    level: CompileShaders,
+    jobs: usize,
+    d3d12: bool,
     line: &dyn Fn(Option<&'static str>, &str),
     started: &dyn Fn(u32),
     stop: &dyn Fn() -> bool,
@@ -258,7 +328,7 @@ fn supervised(
     };
     let start = |extra: &[String]| {
         cache_unavailable.set(false);
-        run_once(exe, folder, shared, profile, level, jobs, extra, &report, started, stop)
+        run_once(exe, folder, shared, profile, level, jobs, d3d12, extra, &report, started, stop)
     };
     let say = |text: String| line(None, &text);
     match crate::supervisor::supervise(start, cache, say, limit, crate::supervisor::Policy::default()) {
@@ -297,6 +367,7 @@ fn run_once(
     profile: Option<&Path>,
     level: CompileShaders,
     jobs: usize,
+    d3d12: bool,
     extra: &[String],
     line: &dyn Fn(Option<&'static str>, &str),
     started: &dyn Fn(u32),
@@ -309,6 +380,9 @@ fn run_once(
         cmd.env(crate::play::PROFILE_VAR, profile);
     }
     cmd.env("LONGSHOT_JOBS", jobs.to_string());
+    if d3d12 {
+        cmd.env("RX_D3D12", "1"); // (host/rx_backend.c rx_prepare_shaders: the Direct3D 12 back end's preparation)
+    }
     if let Some(dir) = shared {
         cmd.env(SHADER_CACHE_VAR, dir);
     }
@@ -1545,6 +1619,16 @@ pub fn not_prepared(r: &Reporter, why: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn d3d12_preparation_only_where_its_back_end_is() {
+        let dir = crate::scratch("d3d12-preparation");
+        let exe = dir.join("longshot.exe");
+        std::fs::write(&exe, b"").unwrap();
+        assert!(!has_d3d12(&exe));
+        std::fs::write(dir.join(D3D12_MODULE), b"").unwrap();
+        assert!(has_d3d12(&exe));
+    }
 
     #[test]
     fn pipeline_cache_probe_selects_the_same_gpu_as_the_renderer() {
