@@ -1349,6 +1349,25 @@ export default {
     assert.ok(!found(), "Expanded HDR is excluded even with a saved PsychoV35 selection");
   },
 
+  "search: an HDR visibility change keeps an unrelated result and its focus": async (game: Game, assert: Assert) => {
+    await started(game, menuDecls(game));
+    game.menu.setRow("hdr", { value: 2 });
+    game.menu.setRow("hdr_tone_mapper", { value: 1 });
+    await reread(game);
+    const result = "@result:anisotropic_filtering";
+    game.ui.submit(input(game, "@search"), "anisotropic filtering");
+    await game.frames(300);
+    await drawn(game);
+    assert.ok(drawnKeys(game).includes(result), "the Graphics result is open");
+    assert.equal(focusedKey(game), result, "the result has focus before HDR changes");
+    game.menu.setRow("hdr", { value: 0 });
+    for (let frame = 0; frame < 40; frame++) {
+      await game.frames(1);
+      assert.ok(drawnKeys(game).includes(result), "the unrelated result stays visible as HDR rows change");
+      assert.equal(focusedKey(game), result, "the unrelated result keeps focus as HDR rows change");
+    }
+  },
+
   "search: finds a setting on any page by its name, and takes you to it": async (game: Game, assert: Assert) => {
     await started(game, menuDecls(game));
     assert.notEqual(focusedKey(game), "@search", "the menu's focus starts on a row, not the search");
