@@ -109,7 +109,8 @@ impl Schema {
             }
             let line = d.native.codec.binding_line(&d.key).unwrap_or_else(|| d.key.to_string());
             if d.native.codec.has_line() || d.native.codec == Codec::Binding {
-                for old in &d.renamed_from {
+                // (a slider that was a choice: its choice's line is an old line of it, read by [`legacy_value`])
+                for old in d.renamed_from.iter().chain(d.native.legacy_choice.iter().map(|(id, _)| id)) {
                     let old_line = d.native.codec.binding_line(old).unwrap_or_else(|| old.clone());
                     renamed.entry((mod_id.clone(), old_line)).or_insert_with(|| line.clone());
                 }
@@ -411,6 +412,18 @@ pub struct Read {
     pub old_compact_menu_key: Option<&'static str>,
 }
 
+/// The number a slider that was a choice (`legacyChoice`) holds for its old line `old`'s value `v`: the option's name the
+/// file kept (or its index), as the option's own value. `None` when `d` was no such choice or `v` names no option.
+fn legacy_value(d: &SettingDecl, old: &str, v: &Value) -> Option<Value> {
+    let (_, was) = d.native.legacy_choice.as_ref().filter(|(id, _)| id == old)?;
+    let value = match v {
+        Value::String(name) => was.iter().find(|(label, _)| name_of(label) == *name)?.1,
+        Value::Integer(i) => was.get(usize::try_from(*i).ok()?)?.1,
+        _ => return None,
+    };
+    Some(Value::Integer(value))
+}
+
 /// The file's text read. `Err`: not TOML (the reason), every setting at its default.
 pub fn read(text: &str, schema: &Schema) -> Result<Read, String> {
     let all: Table = text.parse().map_err(|e: toml::de::Error| e.to_string())?;
@@ -430,6 +443,7 @@ pub fn read(text: &str, schema: &Schema) -> Result<Read, String> {
                 if t.contains_key(now) || lines.lines().any(|l| l.split_once('=').is_some_and(|(k, _)| k == now)) {
                     continue;
                 }
+                let v = &legacy_value(d, key, v).unwrap_or_else(|| v.clone());
                 match decode(d, v) {
                     Ok(text) if !text.contains(['\n', '\r']) => lines.push_str(&format!("{now}={text}\n")),
                     Ok(_) => out.dropped.push(format!("{table}.{key}: not a line the game keeps")),

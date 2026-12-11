@@ -85,6 +85,21 @@ fn a_renamed_settings_old_value_is_read_once_under_its_id_now() {
 }
 
 #[test]
+fn a_stick_dead_zone_saved_as_a_choice_is_read_once_as_its_percent() {
+    let s = schema();
+    // (the choice's name in settings.toml, as the six options were named, and its index in an older file)
+    for (old, percent) in [("\"default-24\"", "24"), ("\"5\"", "5"), ("\"30\"", "30"), ("3", "15")] {
+        let r = read(&format!("[\"system/controls\"]\nstick_dead_zone = {old}\n"), &s).expect("TOML");
+        assert_eq!(r.doc.value_text("stick_dead_zone_percent"), Some(percent), "{old}: {:?}", r.dropped);
+        assert_eq!(r.doc.value_text("stick_dead_zone"), None, "read once, under its id now");
+    }
+    let both = read("[\"system/controls\"]\nstick_dead_zone = \"5\"\nstick_dead_zone_percent = 37\n", &s).expect("TOML");
+    assert_eq!(both.doc.value_text("stick_dead_zone_percent"), Some("37"), "its id's value over the old one's");
+    let any = read("[\"system/controls\"]\nstick_dead_zone_percent = 41\n", &s).expect("TOML");
+    assert_eq!(any.doc.value_text("stick_dead_zone_percent"), Some("41"), "any percent in its range: Custom");
+}
+
+#[test]
 fn the_quality_presets_rows_are_a_layer_under_the_file() {
     let s = schema();
     let doc = lines("quality_preset=2\nsharpness=30\nframe_pacing=1\nmemory_budget=2\n");

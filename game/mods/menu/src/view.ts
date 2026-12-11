@@ -63,7 +63,7 @@ function own(kind: "tab" | "page" | "heading" | "link" | "line", key: string, pa
   label: string, opens = "", help = "", at?: { after?: string; before?: string; order?: number }): SettingsHostDecl {
   return { key, page, section, kind, label, help, lo: 0, hi: 0, step: 1, default: 0, choices: NONE, opens,
     choiceHints: NONE, verb: "", confirm: "", picks: "", headings: NONE, unit: null, displayScale: null, mod: MENU_OWN, after: at?.after ?? null,
-    before: at?.before ?? null, order: at?.order ?? 0, notPickable: NONE, shownOrder: NONE, flags: OWN_FLAGS };
+    before: at?.before ?? null, order: at?.order ?? 0, notPickable: NONE, shownOrder: NONE, presets: NONE, flags: OWN_FLAGS };
 }
 
 /** The lines of one tab or page: its headings in the layout's order (a section each, after the page's untitled top),

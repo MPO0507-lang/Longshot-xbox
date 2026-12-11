@@ -188,7 +188,7 @@ preset.
 | | Disable camera centering | Off, On | Off |
 | | Sprint | Off, On (a press of <kbd>Shift</kbd> or the left stick pressed in makes your character run, without rolling, until they stop or do something else; the Keyboard and Controller pages' Sprint: Toggle checkbox, on by default, turns off to sprint only while you hold it; turning Sprint on moves Shift and the left stick's press to Sprint) | Off |
 | | Controller in background | Off, On; off, and locked, while Pause in background (Gameplay) is on | Off |
-| | Stick dead zone | Default (24%), 5%, 10%, 15%, 20%, 30% | Default (24%) |
+| | Stick dead zone | Default (24%), 5%, 10%, 15%, 20%, 30%, or Custom: any percent from 0% to 50% | Default (24%) |
 | | Stick range | 70% to 100%, in steps of 5 | 95% |
 | | Invert camera X | Off, On | Off |
 | | Invert camera Y | Off, On | Off |
@@ -546,7 +546,8 @@ results.json` to keep them as JSON). It exits with 0 when the run finished.
   also keeps the aim's direction when you stop aiming, instead of swinging the camera back behind your character.
 - **Camera speed** is how fast the right stick and the camera keys turn the camera, in percent of the game's own.
 - **Stick dead zone:** how far a stick moves before it counts. Lower it for a precise stick, raise it for one that
-  drifts.
+  drifts. Pick one of the choices, or Custom, which shows a slider under the row for any whole percent from 0% to 50%.
+  A dead zone saved before Custom existed keeps its percent.
 - **Stick range:** how far a stick is pushed before the game counts it as fully tilted. Some controllers report a
   little less than the whole way on a full push, and your character rolls only from a full tilt, so they keep running
   instead.

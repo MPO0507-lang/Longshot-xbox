@@ -51,7 +51,7 @@ let system: Decl[] = [];
 let lines = new Map<string, Line[]>();
 function menuDecls(game: Game): Decl[] {
   system = (game.menu.systemSettings() as Decl[])
-    .map((d) => ({ ...d, lo: 0, hi: d.kind === "toggle" ? 1 : d.kind === "slider" ? 2 : 3, step: 1 }));
+    .map((d) => (d.presets ? d : { ...d, lo: 0, hi: d.kind === "toggle" ? 1 : d.kind === "slider" ? 2 : 3, step: 1 }));
   lines = new Map(PANELS.map((p) => [p.key, linesOf(system, p.key)]));
   return system;
 }
@@ -441,7 +441,7 @@ const PLACED: Record<string, readonly string[]> = {
   ],
   controls: [
     "# general", "> controls_page", "camera_speed", "disable_camera_centering", "sprint", "# controller",
-    "controller_in_background", "stick_dead_zone", "stick_range", "invert_camera_x", "invert_camera_y", "invert_aim_x",
+    "controller_in_background", "stick_dead_zone_percent", "stick_range", "invert_camera_x", "invert_camera_y", "invert_aim_x",
     "invert_aim_y", "ocarina_controls", "vibration",
     "rumble_strength", "test_vibration", "dualsense_hd_haptics", "dualsense_hd_triggers", "dualsense_light_bar", "touchpad_map_pause", "hookshot_deep_fire", "hookshot_cancel", "> motion", "dualsense_crisp_notes", "rumble_low_boost", "xbox_rumble_direct", "xbox_rumble_detail", "xbox_rumble_accents", "xbox_trigger_mix",
     "controller_menu_button",
@@ -606,7 +606,8 @@ export default {
           || d.key === "custom_output_size" || d.key === "save" || d.key === "restart" || d.key === "quit")
           continue;   // (Save, Restart and Quit: the banner's power menu's; Custom output size only while Custom)
         const n = input(game, d.key);
-        assert.equal(n.kind, INPUT[d.kind], `${d.key}'s input`);
+        // (a slider with named values (presets) is a Choice of them and Custom)
+        assert.equal(n.kind, d.presets ? "Choice" : INPUT[d.kind], `${d.key}'s input`);
         // (every input names its row: a button with a word of its own (Test microphone: Start test) shows the word, its
         //  label beside it)
         assert.equal(n.props.label, d.label, `${d.key}'s label`);
@@ -2049,6 +2050,37 @@ export default {
     ]);
   },
 
+  "a slider with presets is a Choice of them and Custom, its slider under it while the value is none of them": async (
+    game: Game, assert: Assert) => {
+    const d = menuDecls(game).find((x) => x.key === "stick_dead_zone_percent")!;
+    await started(game, [
+      { page: "", kind: "tab", key: "controls", label: "Controls", opens: "" },
+      { ...d, page: "controls", section: "", after: null },
+    ]);
+    await showTabOf(game, "controls");
+    const names = ["Default (24%)", "5%", "10%", "15%", "20%", "30%", "Custom"];
+    assert.deepEqual(input(game, "stick_dead_zone_percent").props.options, names);
+    assert.equal(input(game, "stick_dead_zone_percent").props.value, 0, "24: the first preset");
+    assert.ok(!game.ui.query({ focusKey: "stick_dead_zone_percent:custom" }), "no field while a preset");
+    // (a preset sets its number)
+    game.ui.change(input(game, "stick_dead_zone_percent"), 2);
+    await game.frames(2);
+    assert.equal((game.menu.asked as string[]).filter((x) => x.startsWith("set stick_dead_zone_percent ")).at(-1),
+      "set stick_dead_zone_percent 10");
+    // (Custom shows the slider and sets nothing yet; a value of the player's own keeps Custom)
+    game.ui.change(input(game, "stick_dead_zone_percent"), 6);
+    await game.frames(2);
+    assert.ok(game.ui.query({ focusKey: "stick_dead_zone_percent:custom" }), "Custom: its slider");
+    game.menu.setRow("stick_dead_zone_percent", { value: 37 });
+    await game.frames(3);
+    assert.equal(input(game, "stick_dead_zone_percent").props.value, 6, "37 is none of the presets: Custom");
+    assert.ok(game.ui.query({ focusKey: "stick_dead_zone_percent:custom" }));
+    game.menu.setRow("stick_dead_zone_percent", { value: 5 });
+    await game.frames(3);
+    assert.equal(input(game, "stick_dead_zone_percent").props.value, 1, "5: its preset again");
+    assert.ok(!game.ui.query({ focusKey: "stick_dead_zone_percent:custom" }), "the field goes");
+  },
+
   "Render resolution lists Auto, then lowest to highest; its values stay the game's, Left and Right step in the shown order":
     async (game: Game, assert: Assert) => {
     const { shownIf: _shownIf, ...d } = menuDecls(game).find((x) => x.key === "resolution")!;
@@ -2415,14 +2447,14 @@ export default {
     const title = () => game.ui.find({ label: "Controller", kind: "Pressable" });
     game.ui.activate(title());
     await game.frames(30);
-    assert.ok(!game.ui.query({ focusKey: "stick_dead_zone" }), "its rows are not there: they cost nothing");
+    assert.ok(!game.ui.query({ focusKey: "stick_dead_zone_percent" }), "its rows are not there: they cost nothing");
     await showTab(game, 0);
     await showTabOf(game, "controls");
     assert.ok(!title().props.selected, "still shut");
     game.ui.activate(title());
     await game.frames(30);
-    assert.ok(title().props.selected && game.ui.query({ focusKey: "stick_dead_zone" }), "open again");
-    assert.ok(game.ui.layout(input(game, "stick_dead_zone")).height > 20, "its rows there");
+    assert.ok(title().props.selected && game.ui.query({ focusKey: "stick_dead_zone_percent" }), "open again");
+    assert.ok(game.ui.layout(input(game, "stick_dead_zone_percent")).height > 20, "its rows there");
   },
 
   "a tab chosen again from one of its pages (a click, or Confirm on its title) goes back to the tab's top": async (

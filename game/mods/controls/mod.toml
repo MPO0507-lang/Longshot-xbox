@@ -240,9 +240,29 @@ abi = ["host"]
 place = { tab = "controls", section = "keyboard_mouse", order = 10 }
 
 [[settings]]
-id = "stick_dead_zone"
-type = "choice"
-options = ["Default (24%)", "5%", "10%", "15%", "20%", "30%"]
+id = "stick_dead_zone_percent"
+type = "slider"
+min = 0
+max = 50
+step = 1
+default = 24
+unit = "%"
+presets = [
+  { label = "Default (24%)", value = 24 },
+  { label = "5%", value = 5 },
+  { label = "10%", value = 10 },
+  { label = "15%", value = 15 },
+  { label = "20%", value = 20 },
+  { label = "30%", value = 30 },
+]
+legacyChoice = { id = "stick_dead_zone", options = [
+  { label = "Default (24%)", value = 24 },
+  { label = "5%", value = 5 },
+  { label = "10%", value = 10 },
+  { label = "15%", value = 15 },
+  { label = "20%", value = 20 },
+  { label = "30%", value = 30 },
+] }
 label = "Stick dead zone"
 help = "How far a stick moves from center in any direction before the game sees it. Lower for a precise stick, higher for one that drifts. The game's own dead zone still follows."
 store = "options"

@@ -5,7 +5,7 @@
 //! hands to the renderer and the host.
 
 /// The fields' hash (`LS_SETTINGS_LAYOUT`): a snapshot of another layout is refused.
-pub const LAYOUT: u64 = 0x14b76ea3220a3e92;
+pub const LAYOUT: u64 = 0x30a3b2c843981ed9;
 /// The bytes of a device's id field, its NUL included.
 pub const ID_BYTES: usize = 512;
 
@@ -46,7 +46,7 @@ pub struct LsSettings {
     pub camera_speed: i32,
     pub controller_in_background: i32,
     pub keyboard: i32,
-    pub stick_dead_zone: i32,
+    pub stick_dead_zone_percent: i32,
     pub stick_range: i32,
     pub vibration: i32,
     pub rumble_strength: i32,
@@ -365,7 +365,7 @@ pub static SETTINGS: [(&str, &str, &[&str], bool); 312] = [
     ("camera_speed", "int", &["host"], false),
     ("controller_in_background", "int", &["host"], false),
     ("keyboard", "int", &["host"], false),
-    ("stick_dead_zone", "int", &["host"], false),
+    ("stick_dead_zone_percent", "int", &["host"], false),
     ("stick_range", "int", &["host"], false),
     ("vibration", "int", &["renderer", "host"], false),
     ("rumble_strength", "int", &["host"], false),
@@ -690,7 +690,7 @@ impl LsSettings {
             camera_speed: 0,
             controller_in_background: 0,
             keyboard: 0,
-            stick_dead_zone: 0,
+            stick_dead_zone_percent: 0,
             stick_range: 0,
             vibration: 0,
             rumble_strength: 0,
@@ -1012,7 +1012,7 @@ impl LsSettings {
             "camera_speed" => self.camera_speed = v,
             "controller_in_background" => self.controller_in_background = v,
             "keyboard" => self.keyboard = v,
-            "stick_dead_zone" => self.stick_dead_zone = v,
+            "stick_dead_zone_percent" => self.stick_dead_zone_percent = v,
             "stick_range" => self.stick_range = v,
             "vibration" => self.vibration = v,
             "rumble_strength" => self.rumble_strength = v,
@@ -1332,7 +1332,7 @@ impl LsSettings {
             "camera_speed" => self.camera_speed,
             "controller_in_background" => self.controller_in_background,
             "keyboard" => self.keyboard,
-            "stick_dead_zone" => self.stick_dead_zone,
+            "stick_dead_zone_percent" => self.stick_dead_zone_percent,
             "stick_range" => self.stick_range,
             "vibration" => self.vibration,
             "rumble_strength" => self.rumble_strength,

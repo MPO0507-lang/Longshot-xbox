@@ -665,6 +665,13 @@ fn options_of_tables(obj: &serde_json::Map<String, J>) -> Result<Option<serde_js
     Ok(Some(out))
 }
 
+/// A setting's JSON with its `options` tables flattened as [`read`] reads them (the lists beside them given): for what
+/// takes the manifest's JSON as it is (the menu's tests' fake game). A setting with no tables is returned as it is.
+pub fn flat_options(setting: &J) -> Result<J, String> {
+    let Some(obj) = setting.as_object() else { return Ok(setting.clone()) };
+    Ok(options_of_tables(obj)?.map_or_else(|| setting.clone(), J::Object))
+}
+
 /// One entry of `"settings"` read and checked as `settings.md` says; why not (the field at fault is `"settings"`).
 /// `system`: Longshot's own system mod's manifest, which alone may name a `legacyId` (until input
 /// movies name settings by key: the clean break) and have a `"button"`.
@@ -1048,7 +1055,7 @@ fn headings_of(v: &J, options: usize) -> Result<Vec<(String, i64)>, String> {
 
 /// The fields of [`NativeUse`] (Longshot's own system mods only: a player's mod refused any of them).
 fn native_of(f: &Fields, system: bool, spec: &SettingSpec) -> Result<NativeUse, String> {
-    const FIELDS: [&str; 31] = [
+    const FIELDS: [&str; 33] = [
         "switchScale",
         "hidden",
         "switch",
@@ -1080,6 +1087,8 @@ fn native_of(f: &Fields, system: bool, spec: &SettingSpec) -> Result<NativeUse, 
         "notPickable",
         "shownOrder",
         "choiceTop",
+        "presets",
+        "legacyChoice",
     ];
     let mut n = NativeUse::default();
     if !system {
@@ -1206,6 +1215,48 @@ fn native_of(f: &Fields, system: bool, spec: &SettingSpec) -> Result<NativeUse, 
             let i = i.filter(|i| !n.shown_order.contains(i)).ok_or_else(bad)?;
             n.shown_order.push(i);
         }
+    }
+    if let Some(l) = f.get("presets") {
+        let SettingType::Slider { min, max, step, .. } = &spec.kind else {
+            return Err("\"presets\" is for a slider".into());
+        };
+        let why = "\"presets\" is a list of { label, value, hint }, each a value of the slider's own scale";
+        for p in l.as_array().filter(|l| (1..=OPTIONS_MAX).contains(&l.len())).ok_or(why)? {
+            let t = p.as_object().filter(|t| t.keys().all(|k| ["label", "value", "hint"].contains(&k.as_str())));
+            let t = t.ok_or(why)?;
+            let label = t.get("label").and_then(J::as_str).filter(|l| text_ok(l, LABEL_MAX)).ok_or(why)?;
+            let value = t.get("value").and_then(J::as_i64).ok_or(why)?;
+            let hint = match t.get("hint") {
+                None => "",
+                Some(h) => h.as_str().filter(|h| setting_text_ok(h, HELP_MAX)).ok_or(why)?,
+            };
+            #[allow(clippy::cast_precision_loss, reason = "a preset's number, far within f64's")]
+            let at = value as f64;
+            if at < *min || at > *max || !on_step(at, *min, *step) {
+                return Err(format!("the preset \"{label}\" is not a value of the slider: {value}"));
+            }
+            if n.presets.iter().any(|q| q.label == label || q.value == value) {
+                return Err(format!("the preset \"{label}\" or its value {value} twice"));
+            }
+            n.presets.push(crate::settings::decl::Preset { label: label.to_owned(), value, hint: hint.to_owned() });
+        }
+    }
+    if let Some(l) = f.get("legacyChoice") {
+        let SettingType::Slider { min, max, .. } = &spec.kind else {
+            return Err("\"legacyChoice\" is for a slider".into());
+        };
+        let why = "\"legacyChoice\" is { id, options }: the choice's id before, and each of its options as { label, value }";
+        let t = l.as_object().filter(|t| t.keys().all(|k| k == "id" || k == "options")).ok_or(why)?;
+        let old = t.get("id").and_then(J::as_str).filter(|i| id_ok(i, true) && *i != spec.id).ok_or(why)?;
+        let mut options = Vec::new();
+        for o in t.get("options").and_then(J::as_array).filter(|l| (1..=OPTIONS_MAX).contains(&l.len())).ok_or(why)? {
+            let o = o.as_object().filter(|o| o.keys().all(|k| k == "label" || k == "value")).ok_or(why)?;
+            let label = o.get("label").and_then(J::as_str).filter(|l| text_ok(l, LABEL_MAX)).ok_or(why)?;
+            #[allow(clippy::cast_precision_loss, reason = "a value of the slider, far within f64's")]
+            let value = o.get("value").and_then(J::as_i64).filter(|v| (*v as f64) >= *min && (*v as f64) <= *max);
+            options.push((label.to_owned(), value.ok_or(why)?));
+        }
+        n.legacy_choice = Some((old.to_owned(), options));
     }
     if f.has("choiceTop") && !matches!(spec.kind, SettingType::Choice { .. } | SettingType::Slider { .. }) {
         f.short("choiceTop", 32)?;
@@ -1468,5 +1519,92 @@ mod tests {
         assert_eq!(with(json!({"key": "F7"})), with(json!({"key": "F7", "pad": null})));
         assert_eq!(with(json!({"pad": "L"})), with(json!({"key": null, "pad": "L"})));
         assert_eq!(with(json!({})), with(json!({"key": null, "pad": null})));
+    }
+}
+
+
+#[cfg(test)]
+mod option_tables_tests {
+    use serde_json::json;
+
+    use super::{SettingType, read};
+
+    fn system(x: serde_json::Value) -> Result<super::SettingSpec, String> {
+        read(&x, true)
+    }
+
+    #[test]
+    fn options_as_tables_read_as_the_lists_beside_them_did() {
+        let t = system(json!({"id": "c", "type": "choice", "label": "C", "options": [
+            {"label": "A", "hint": "a."}, {"label": "B"}, {"label": "C", "hint": "c.", "needs": "dlss", "hidden": true}]}))
+        .unwrap();
+        assert!(matches!(&t.kind, SettingType::Choice { options } if options == &["A", "B", "C"]));
+        assert_eq!(t.hints, ["a.", "", "c."]);
+        assert_eq!(t.native.choice_needs, ["", "", "dlss"]);
+        assert_eq!(t.native.not_pickable, [2]);
+        // (the same as the lists it replaces)
+        let l = system(json!({"id": "c", "type": "choice", "label": "C", "options": ["A", "B", "C"],
+            "hints": ["a.", "", "c."], "choiceNeeds": ["", "", "dlss"], "notPickable": [2]}))
+        .unwrap();
+        assert_eq!((&t.hints, &t.native), (&l.hints, &l.native));
+    }
+
+    #[test]
+    fn a_value_puts_an_option_in_value_order_and_default_names_a_value() {
+        // (Frame rate cap's shape: listed Uncapped first, its values from -2)
+        let t = system(json!({"id": "c", "type": "choice", "label": "C", "default": 0, "options": [
+            {"label": "Uncapped", "value": 1}, {"label": "45", "value": -2}, {"label": "30", "value": -1},
+            {"label": "60", "value": 0}]}))
+        .unwrap();
+        assert!(matches!(&t.kind, SettingType::Choice { options } if options == &["45", "30", "60", "Uncapped"]));
+        assert_eq!(t.native.first, -2);
+        assert_eq!(t.native.shown_order, [3, 0, 1, 2], "the list's own order, by place in value order");
+        assert_eq!(t.default.as_f64(), Some(2.0), "the value 0 is the third in value order");
+    }
+
+    #[test]
+    fn options_that_make_no_run_or_repeat_the_old_lists_are_refused() {
+        for bad in [
+            json!([{"label": "A", "value": 1}, {"label": "B", "value": 3}]),
+            json!([{"label": "A", "value": 1}, {"label": "B", "value": 1}]),
+            json!([{"label": "A", "value": 1}, {"label": "B"}]),
+            json!([{"label": "A", "hind": "x"}]),
+        ] {
+            assert!(system(json!({"id": "c", "type": "choice", "label": "C", "options": bad})).is_err());
+        }
+        let both = json!({"id": "c", "type": "choice", "label": "C", "hints": ["x"], "options": [{"label": "A"}]});
+        assert!(system(both).unwrap_err().contains("goes in each option"));
+    }
+
+    #[test]
+    fn a_slider_takes_presets_of_its_own_scale_and_the_choice_it_was() {
+        let slider = |extra: serde_json::Value| {
+            let mut x = json!({"id": "s", "type": "slider", "label": "S", "min": 0, "max": 50, "step": 1, "default": 24});
+            x.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            system(x)
+        };
+        let ok = slider(json!({"presets": [{"label": "Default", "value": 24, "hint": "h."}, {"label": "5%", "value": 5}],
+            "legacyChoice": {"id": "s_old", "options": [{"label": "Default", "value": 24}, {"label": "5%", "value": 5}]}}))
+        .unwrap();
+        assert_eq!(ok.native.presets.len(), 2);
+        assert_eq!(ok.native.presets[0].hint, "h.");
+        assert_eq!(ok.native.legacy_choice.as_ref().unwrap().1[1], ("5%".to_owned(), 5));
+        for bad in [
+            json!({"presets": [{"label": "Far", "value": 99}]}),
+            json!({"presets": [{"label": "A", "value": 5}, {"label": "B", "value": 5}]}),
+            json!({"presets": [{"label": "A", "value": 5}, {"label": "A", "value": 6}]}),
+            json!({"presets": []}),
+            json!({"legacyChoice": {"id": "s", "options": [{"label": "A", "value": 5}]}}),
+            json!({"legacyChoice": {"id": "old", "options": [{"label": "A", "value": 99}]}}),
+        ] {
+            assert!(slider(bad.clone()).is_err(), "{bad}");
+        }
+        // (a player's mod has none of it)
+        let mine = read(&json!({"id": "s", "type": "slider", "label": "S", "min": 0, "max": 5,
+            "presets": [{"label": "A", "value": 1}]}), false);
+        assert!(mine.unwrap_err().contains("built-in"));
+        assert!(system(json!({"id": "c", "type": "toggle", "label": "C", "presets": [{"label": "A", "value": 1}]}))
+            .unwrap_err()
+            .contains("slider"));
     }
 }

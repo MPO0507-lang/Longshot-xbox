@@ -3,7 +3,7 @@
 #pragma once
 #include <stdint.h>
 
-#define LS_SETTINGS_LAYOUT 0x14b76ea3220a3e92ull   /* the fields' hash: a snapshot of another is refused */
+#define LS_SETTINGS_LAYOUT 0x30a3b2c843981ed9ull   /* the fields' hash: a snapshot of another is refused */
 #define LS_SETTINGS_ID_BYTES 512
 
 /* The game's settings a native side reads, as the game holds them now: the renderer gets one at its start and at
@@ -42,7 +42,7 @@ typedef struct LsSettings {
     int32_t camera_speed;                    /* camera_speed (controls: host) */
     int32_t controller_in_background;        /* controller_in_background (controls: host) */
     int32_t keyboard;                        /* keyboard (controls: host) */
-    int32_t stick_dead_zone;                 /* stick_dead_zone (controls: host) */
+    int32_t stick_dead_zone_percent;         /* stick_dead_zone_percent (controls: host) */
     int32_t stick_range;                     /* stick_range (controls: host) */
     int32_t vibration;                       /* vibration (controls: renderer, host) */
     int32_t rumble_strength;                 /* rumble_strength (controls: host) */
@@ -359,7 +359,7 @@ typedef struct LsSettings {
     X(camera_speed, "camera_speed") \
     X(controller_in_background, "controller_in_background") \
     X(keyboard, "keyboard") \
-    X(stick_dead_zone, "stick_dead_zone") \
+    X(stick_dead_zone_percent, "stick_dead_zone_percent") \
     X(stick_range, "stick_range") \
     X(vibration, "vibration") \
     X(rumble_strength, "rumble_strength") \

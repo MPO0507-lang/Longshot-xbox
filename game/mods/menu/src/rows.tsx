@@ -186,6 +186,50 @@ function OutputResRow({ d, s, style, focus, custom, customFocus }: RowProps) {
   );
 }
 
+/** A slider with named values (`presets`: Stick dead zone's Default (24%), 5%, 10%...): a Choice of them and Custom,
+ *  the slider itself under it while the value is none of them, or Custom was just picked (it keeps the value until a
+ *  number is set). One setting: a preset sets its number, the slider any other. */
+function PresetRow({ d, s, style, focus }: RowProps) {
+  const presets = d.presets;
+  // (Custom picked while the value is a preset's: the slider shows, the value stays until it moves)
+  const [askedAt, setAskedAt] = useState<number | null>(null);
+  const asked = askedAt === s.value;
+  const at = presets.findIndex((p) => p.value === s.value);
+  const custom = at < 0 || asked;
+  const disabled = s.fixed || s.locked !== "";
+  const hint = !custom ? presets[at]?.hint ?? "" : "";
+  const help = hint ? `${helpOf(d, s)}\n\n${hint}` : helpOf(d, s);
+  const step = Math.max(d.step, 1);
+  return (
+    <>
+      <Field label={d.label} style={style}>
+        <Choice label={d.label} focusKey={d.key} autoFocus={focus} help={help} disabled={disabled}
+          options={[...presets.map((p) => p.label), t("Custom")]} value={custom ? presets.length : at}
+          onReset={() => { setAskedAt(null); set(d, d.default); }}
+          onChange={(i) => {
+            const preset = presets[i];
+            if (!preset) {
+              setAskedAt(s.value);
+              return;
+            }
+            setAskedAt(null);
+            if (preset.value !== s.value)
+              set(d, preset.value);
+          }} />
+      </Field>
+      {custom ? (
+        <Field label={t("Custom")}>
+          <Slider label={d.label} focusKey={`${d.key}:custom`} autoFocus={asked ? true : undefined} help={helpOf(d, s)}
+            disabled={disabled} value={s.value} min={d.lo} max={d.hi} step={step} unit={d.unit || undefined}
+            displayScale={d.displayScale ?? undefined}
+            commitOnRelease={d.flags.commitOnRelease || undefined}
+            onChange={(v) => { setAskedAt(null); set(d, Math.round(v)); }} />
+        </Field>
+      ) : null}
+    </>
+  );
+}
+
 function ChoiceRow({ d, s, style, focus }: RowProps) {
   const values = valuesOf(d, choiceMost(d), s.value);
   const help = helpOf(d, s);
@@ -339,6 +383,8 @@ function SettingLineOf(props: RowProps): UiNode {
       return <RowComp {...props} />;
     }
     case "slider": {
+      if ((d.presets ?? []).length > 0)
+        return <PresetRow {...props} />;
       const unit = d.unit;   // (the renderer's: its values' texts the number and it, or null: texts of their own)
       // (texts of its own (Native, Auto): a Slider showing them, when it has few enough values; else its numbers)
       const values = unit === null ? valuesOf(d, CHOICES) : null;
