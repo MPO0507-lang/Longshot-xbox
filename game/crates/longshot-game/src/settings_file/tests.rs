@@ -109,14 +109,18 @@ fn a_stick_dead_zone_saved_as_a_choice_is_read_once_as_its_percent() {
 fn a_run_set_with_the_old_choices_key_still_applies_as_the_slider() {
     let s = schema();
     let mut bad = Vec::new();
-    let (cli, _) = crate::run_set::parse("system/controls:stick_dead_zone=2,system/graphics:drs_target=60");
+    let (cli, _) = crate::run_set::parse("system/controls:stick_dead_zone=2,system/graphics:drs_target=\"60\"");
     let o = overrides(&s, &cli, &[], &BTreeMap::new(), &mut bad);
     assert!(bad.is_empty(), "{bad:?}");
     assert!(o.contains(&("stick_dead_zone_percent".to_owned(), "10".to_owned())), "index 2 was 10%: {o:?}");
-    assert!(o.contains(&("drs_target_fps".to_owned(), "60".to_owned())), "the name 60 was 60 FPS: {o:?}");
-    let (named, _) = crate::run_set::parse("system/controls:stick_dead_zone=30");
+    assert!(o.contains(&("drs_target_fps".to_owned(), "60".to_owned())), "the quoted name 60 was 60 FPS: {o:?}");
+    let (named, _) = crate::run_set::parse("system/controls:stick_dead_zone=\"30\"");
     assert!(overrides(&s, &named, &[], &BTreeMap::new(), &mut bad)
-        .contains(&("stick_dead_zone_percent".to_owned(), "30".to_owned())));
+        .contains(&("stick_dead_zone_percent".to_owned(), "30".to_owned())), "the quoted name 30 is 30%, not place 30");
+    // (a bare number is a place: 30 is past the six, never the name)
+    let (bare, _) = crate::run_set::parse("system/controls:stick_dead_zone=30");
+    let mut bare_bad = Vec::new();
+    assert!(overrides(&s, &bare, &[], &BTreeMap::new(), &mut bare_bad).is_empty() && !bare_bad.is_empty());
     let (past, _) = crate::run_set::parse("system/controls:stick_dead_zone=6");
     let mut bad = Vec::new();
     assert!(overrides(&s, &past, &[], &BTreeMap::new(), &mut bad).is_empty());

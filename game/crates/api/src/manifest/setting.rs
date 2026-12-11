@@ -1170,7 +1170,7 @@ fn native_of(f: &Fields, system: bool, spec: &SettingSpec) -> Result<NativeUse, 
         }
     }
     if let Some(l) = f.get("legacyChoice") {
-        let SettingType::Slider { .. } = &spec.kind else {
+        let SettingType::Slider { min, max, step, .. } = &spec.kind else {
             return Err("\"legacyChoice\" is for a slider".into());
         };
         let why = "\"legacyChoice\" is { id, options }: the choice's id before, and each of its options as { label, value }";
@@ -1180,9 +1180,15 @@ fn native_of(f: &Fields, system: bool, spec: &SettingSpec) -> Result<NativeUse, 
         for o in t.get("options").and_then(J::as_array).filter(|l| (1..=OPTIONS_MAX).contains(&l.len())).ok_or(why)? {
             let o = o.as_object().filter(|o| o.keys().all(|k| k == "label" || k == "value")).ok_or(why)?;
             let label = o.get("label").and_then(J::as_str).filter(|l| text_ok(l, LABEL_MAX)).ok_or(why)?;
-            // (the number that option meant: a value of the slider or one of its presets, which may lie off its range)
-            let value = o.get("value").and_then(J::as_i64);
-            options.push((label.to_owned(), value.ok_or(why)?));
+            // (the number that option meant: a value the slider holds, on its step, or one of its presets)
+            let value = o.get("value").and_then(J::as_i64).ok_or(why)?;
+            #[allow(clippy::cast_precision_loss, reason = "a value of the slider, far within f64's")]
+            let at = value as f64;
+            let held = at >= *min && at <= *max && on_step(at, *min, *step);
+            if !held && !n.presets.iter().any(|p| p.value == value) {
+                return Err(format!("the old choice \"{label}\" means {value}, which the slider cannot hold"));
+            }
+            options.push((label.to_owned(), value));
         }
         n.legacy_choice = Some((old.to_owned(), options));
     }
@@ -1544,6 +1550,11 @@ mod option_tables_tests {
         let many = |n: usize| json!({"presets": (0..n).map(|i| json!({"label": format!("P{i}"), "value": i})).collect::<Vec<_>>()});
         assert!(slider(json!({"max": 2000, "presets": many(1023)["presets"]})).is_ok());
         assert!(slider(json!({"max": 2000, "presets": many(1024)["presets"]})).is_err());
+        // (an old choice must mean a value the slider holds or a preset: 10 FPS under a floor of 20 is neither)
+        let floor = |old: i64| slider(json!({"min": 20, "default": 30, "presets": [{"label": "Auto", "value": 0}],
+            "legacyChoice": {"id": "s_old", "options": [{"label": "A", "value": old}]}}));
+        assert!(floor(0).is_ok() && floor(30).is_ok(), "a preset, and a value on the slider");
+        assert!(floor(10).is_err() && floor(300).is_err());
         for bad in [
             json!({"presets": [{"label": "A", "value": 5}, {"label": "B", "value": 5}]}),
             json!({"presets": [{"label": "A", "value": 5}, {"label": "A", "value": 6}]}),

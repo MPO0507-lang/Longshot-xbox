@@ -244,7 +244,8 @@ impl DocOptions {
             return;
         };
         let Ok(text) = std::fs::read_to_string(&file) else { return };
-        let launcher = OptionsDoc::parse(&text);
+        let mut launcher = OptionsDoc::parse(&text);
+        options_store::migrate_legacy_choices(&mut launcher, &self.decls);
         let mut doc = self.doc();
         let before: BTreeMap<String, String> = doc
             .value_text(settings_file::LAUNCHER_READ)

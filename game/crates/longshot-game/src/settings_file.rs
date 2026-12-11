@@ -566,12 +566,17 @@ fn one_value(schema: &Schema, id: &str, key: &str, value: &str, bad: &mut Vec<St
         && let Some(Owner { decl: Some(d), .. }) = schema.owner(now)
         && let Some((_, was)) = d.native.legacy_choice.as_ref()
     {
-        let text = value.trim().trim_matches('"');
-        let picked = text
-            .parse::<usize>()
-            .ok()
-            .and_then(|i| was.get(i))
-            .or_else(|| was.iter().find(|(label, _)| name_of(label) == text));
+        // (as a choice's value always was: a bare whole number is its place, anything else, or a quoted one, its name)
+        let raw = value.trim();
+        let text = raw.trim_matches('"');
+        let picked = if raw.starts_with('"') {
+            was.iter().find(|(label, _)| name_of(label) == text)
+        } else {
+            raw.parse::<usize>().ok().map_or_else(
+                || was.iter().find(|(label, _)| name_of(label) == text),
+                |i| was.get(i),
+            )
+        };
         return match picked {
             Some((_, number)) => one_value(schema, id, d.key.as_ref(), &number.to_string(), bad),
             None => {

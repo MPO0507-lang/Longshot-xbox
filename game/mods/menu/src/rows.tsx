@@ -232,6 +232,8 @@ function PresetRow({ d, s, style, focus }: RowProps) {
             disabled={disabled} value={Math.min(Math.max(s.value, d.lo), d.hi)} min={d.lo} max={d.hi} step={step}
             unit={d.unit || undefined} displayScale={d.displayScale ?? undefined}
             commitOnRelease={d.flags.commitOnRelease || undefined}
+            // (editing ends when the focus leaves: a number that is a preset's then shows as that preset)
+            onBlur={() => { setPinned(false); setPickedAt(null); }}
             onChange={(v) => { setPinned(true); set(d, Math.round(v)); }} />
         </Field>
       ) : null}
