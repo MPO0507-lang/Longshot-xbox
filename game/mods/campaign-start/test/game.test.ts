@@ -7,7 +7,7 @@ import type { FakeGame, Tests } from "longshot/testing";
 import * as runtime from "../src/runtime.ts";
 import { BEGIN_AFTER, atArrival, hereIn, startBeginning, travelTo } from "../src/runtime.ts";
 import { readStartFile } from "../vendor/@longshot/campaign-lib@0.1.0/dist/start/start.js";
-import type { Json } from "@longshot/campaign-lib/data/read";
+import type { Json } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/read.js";
 
 const FLAGS = "system/campaign-flags";
 const AFTER = Math.ceil(BEGIN_AFTER * 60) + 60;

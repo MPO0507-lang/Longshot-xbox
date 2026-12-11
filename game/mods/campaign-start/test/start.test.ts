@@ -3,7 +3,7 @@
 
 import type { AddedFakeMod, FakeGame, Tests } from "longshot/testing";
 
-import type { Json } from "@longshot/campaign-lib/data/read";
+import type { Json } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/read.js";
 import { BEGIN_AFTER, atHour, beginningDue, mapName } from "../src/runtime.ts";
 import { readStartFile, waitsOf } from "../vendor/@longshot/campaign-lib@0.1.0/dist/start/start.js";
 import opening from "./model/start/skip-opening.json" with { type: "json" };

@@ -20,7 +20,7 @@ import { save } from "longshot/storage";
 import world from "longshot/world";
 import player from "longshot/player";
 
-import type { Item } from "@longshot/campaign-lib/items/item";
+import type { Item } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/item.js";
 import { addRupees, giveItem } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/purse.js";
 
 import { flagsKept, flagsReady, setFlag } from "../vendor/@longshot/campaign-lib@0.1.0/dist/flags/client.js";
