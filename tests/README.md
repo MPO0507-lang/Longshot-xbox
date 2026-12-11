@@ -140,7 +140,7 @@ if one does not build, or if one's run times out (300 s), unless the mutant says
 in its `[[<cut>.mutant]]`, or a `~` before its name in `MUTANTS`. Any nonzero status catches a mutant,
 a crash included. A mutant meant to fail one check in particular opts in to a strict catch by naming the output that
 proves it: `output = "<regex>"` in its `[[<cut>.mutant]]`, which its run's stdout and stderr must match (the check prints
-it where that check fails). Such a mutant is caught only by a normal exit with a nonzero status and that output: a crash
+it where that check fails; one that matches the empty string proves nothing and is refused). Such a mutant is caught only by a normal exit with a nonzero status and that output: a crash
 (a signal, a Windows exception code) proves no check failed and is no catch, nor is a failure without the output. A mutant meant not to compile (a type or a signature
 the check pins) says so: `build_fails = true` in its `[[<cut>.mutant]]` with `build_error`, the compiler message it must
 fail with (a regex), or a `!` before its name in `MUTANTS`, which must fail with a `static_assert`'s failure; so a cut that fails to generate or an unrelated error is no catch. They are left out of the default run; CI runs them on each push to `main` (the `tests-extra` job).

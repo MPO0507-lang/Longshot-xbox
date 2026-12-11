@@ -331,6 +331,12 @@ def build_errors(log):
     return out
 
 
+def tsv_output(field):
+    """A mutants.tsv output field as the regex it carries: cuts.py _cmake_output writes the hex of its UTF-8; "-" (or
+    "", a row from before the column) for none"""
+    return bytes.fromhex(field).decode("utf-8") if field not in ("", "-") else "-"
+
+
 def run_verdict(returncode, out, want):
     """None when a mutant's run caught it, else why not. A mutant without output (want "" or "-") is caught by any
     nonzero status, a crash included, as before. A mutant opts in to a strict catch by naming its output (cuts.toml
@@ -387,6 +393,7 @@ def run_mutants(a, build, areas, results, t):
     def judge(row):
         """None when the mutant is caught, else what is wrong"""
         target, check, exe, what, args, envs, build_fails, build_error, times_out, output = row[:10]
+        output = tsv_output(output)
         if check in broken:
             return "its check itself does not build or pass"
         if check in skipped:   # (its check can't run on this machine: nothing to judge)

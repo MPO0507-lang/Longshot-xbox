@@ -271,21 +271,22 @@ def _cmake_regex(name, m):
 
 
 def _cmake_output(name, m):
-    """A mutant's output (a regex its run's stdout and stderr must match for a catch, which then also refuses a crash), quoted for a CMake list; "-" when
-    it has none"""
+    """A mutant's output (a regex its run's stdout and stderr must match for a catch, which then also refuses a crash),
+    as the hex of its UTF-8 so no character of it can split or end a CMake list or a mutants.tsv row (tests/test.py
+    judge decodes it); "-" when it has none"""
     rx = m.get("output")
     if rx is None:
         return "-"
     if m.get("build_fails"):
         raise CutError("cuts: %s mutant %r: output on a build_fails mutant, which never runs" % (name, m["name"]))
-    if not rx or re.search(r"[;\t\n]|\$<", rx):
-        raise CutError("cuts: %s mutant %r: output is a regex that may not be empty or hold ;, a tab, a newline or $<"
-                       % (name, m["name"]))
     try:
-        re.compile(rx)
+        empty = re.compile(rx).search("")
     except re.error as e:
         raise CutError("cuts: %s mutant %r: output is not a regex: %s" % (name, m["name"], e)) from None
-    return rx.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$")
+    if empty:   # (it would match any run's output: it proves nothing)
+        raise CutError("cuts: %s mutant %r: output %r matches the empty string, so any run; name the text that proves "
+                       "the catch" % (name, m["name"], rx))
+    return rx.encode("utf-8").hex()
 
 
 def cmake(out, dirs):

@@ -1,5 +1,9 @@
 """The mutants' verdict (tests/test.py run_verdict) and their output field (tests/tools/cuts.py)"""
+import shutil
+import subprocess
+import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from tests.py.support import load
@@ -40,13 +44,40 @@ class RunVerdict(unittest.TestCase):
         self.assertEqual(runner.run_verdict(0, "GPU_CLOCK_MUTANT_CAUGHT: 17 compute units: not", WANT), "PASSES")
 
 
+decoded = runner.tsv_output
+
+
 class OutputField(unittest.TestCase):
-    def test_quoted_for_cmake_or_none(self):
+    def test_none(self):
         self.assertEqual(cuts._cmake_output("c", {"name": "m"}), "-")
-        self.assertEqual(cuts._cmake_output("c", {"name": "m", "output": r'a\.b "c" $d'}), r'a\\.b \"c\" \$d')
+
+    def test_any_character_round_trips_and_matches_only_its_text(self):
+        for rx in (r"\[", r"x\]", r"a;b", r"\$<X>", r'"q" \\ [ab]', "\u00e9t\u00e9: \\[1\\]"):
+            with self.subTest(rx=rx):
+                field = cuts._cmake_output("c", {"name": "m", "output": rx})
+                self.assertRegex(field, r"^[0-9a-f]+$")   # (nothing CMake or the TSV could split on)
+                self.assertEqual(decoded(field), rx)
+        bracket = decoded(cuts._cmake_output("c", {"name": "m", "output": r"\["}))
+        self.assertIsNone(runner.run_verdict(1, "ERROR [ here", bracket))
+        self.assertTrue(runner.run_verdict(1, "ERROR ] here", bracket).startswith("failed without its output"))
+
+    def test_adjacent_bracket_outputs_stay_apart_in_a_cmake_list(self):
+        outs = [r"\[", r"x;y", r"\]", "-"]
+        fields = [cuts._cmake_output("c", {"name": "m", "output": o}) if o != "-" else "-" for o in outs]
+        cmake = shutil.which("cmake")
+        if not cmake:
+            self.assertEqual([decoded(f) for f in ";".join(fields).split(";")], outs)
+            self.skipTest("no cmake here: the list checked as split by ;")
+        with tempfile.TemporaryDirectory() as d:
+            script = Path(d) / "list.cmake"
+            script.write_text('set(L "%s")\nforeach(k RANGE 0 %d)\n  list(GET L ${k} v)\n  message("${v}")\nendforeach()\n'
+                              % (";".join(fields), len(fields) - 1))
+            r = subprocess.run([cmake, "-P", str(script)], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual([decoded(f) for f in r.stderr.split()], outs)
 
     def test_refused(self):
-        for bad in ("", "a;b", "a\tb", "a\nb", "$<X>", "("):
+        for bad in ("", ".*", "a?", "x|", "^", "(", "[a"):
             with self.subTest(bad=bad), self.assertRaises(SystemExit):
                 cuts._cmake_output("c", {"name": "m", "output": bad})
         with self.assertRaises(SystemExit):   # (a build_fails mutant never runs)

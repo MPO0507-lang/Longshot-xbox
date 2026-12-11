@@ -455,7 +455,8 @@ function(ls_test id)
     else()
       # (tests/test.py --mutants reads this list: the target, the check it belongs to, what it breaks, the check's
       # ARGS and ENV, whether it is meant not to build, the compiler message it must then fail with ("-": a
-      # static_assert's), whether a time-out catches it, and the output its run must show with a normal exit ("-": any, a crash included)
+      # static_assert's), whether a time-out catches it, and the output its run must show with a normal exit (a regex, hex-encoded by cuts.py; "-": any, a crash
+      # included)
       string(REPLACE "\t" " " what "${what}")
       string(REPLACE ";" "|" args "${T_ARGS}")   # (a list's ; would split the row)
       string(REPLACE ";" "|" envs "${T_ENV}")
