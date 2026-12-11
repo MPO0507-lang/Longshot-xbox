@@ -765,9 +765,10 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
         }
         std::fs::create_dir_all(&dir).at(&dir)?;
     }
-    // (a dump's romfs/ moves with the files: dropped, and so moved back, when their swap fails)
-    let tree = folder::RomfsSwap::begin(&p.out, romfs.romfs_dir)?;
-    let n = folder::install(&p.out, &files, &fetched.pins, &remove, base)?;
+    // (a dump's romfs/ moves once the files are staged, just before they are swapped in, and back when that fails)
+    let (n, tree) = folder::install_with(&p.out, &files, &fetched.pins, &remove, base, || {
+        folder::RomfsSwap::begin(&p.out, romfs.romfs_dir)
+    })?;
     tree.commit();
     // (the swap went in: what the game folder has of the builder's that this build is not, out now, never before)
     let gone = folder::after_swap(&p.out, &romfs.remove, romfs.romfs_dir);
@@ -1114,9 +1115,13 @@ pub fn index_only(game: &GameSource, out: &Path, st: &Stages, r: &Reporter) -> R
             ));
         }
     }
-    // (in place: a developer's command, or a game folder whose game is already built)
-    let placed = st.game.romfs(game, out, &build_core::game_layout::data(out), r)?;
-    folder::RomfsSwap::begin(out, placed.romfs_dir)?.commit();
+    // (staged apart, then swapped in with the romfs folder as a build's finish does: a swap that fails leaves the
+    // game folder reading what it read before)
+    let staging = out.join(format!(".longshot-index.{}", std::process::id()));
+    std::fs::create_dir(&staging).at(&staging)?;
+    let placed = swap_index_in(game, out, &staging, st, r);
+    let _ = fsx::remove_tree(&staging);
+    let placed = placed?;
     // (only the index's own removals: nothing was installed, so an old builder's game in `bin/` stays playable)
     let gone = folder::index_removals(out, &placed.remove, placed.romfs_dir);
     if !gone.is_empty() {
@@ -1132,6 +1137,31 @@ pub fn index_only(game: &GameSource, out: &Path, st: &Stages, r: &Reporter) -> R
         r.log(format!("the game folder's record now names {}", game_name(game)));
     }
     Ok(())
+}
+
+/// The read stage's romfs into `staging`, then into the game folder `out`, all of it or nothing.
+fn swap_index_in(
+    game: &GameSource,
+    out: &Path,
+    staging: &Path,
+    st: &Stages,
+    r: &Reporter,
+) -> Result<stages::RomfsPlaced> {
+    let placed = st.game.romfs(game, out, staging, r)?;
+    let data = build_core::game_layout::data(out);
+    let files: Vec<(PathBuf, PathBuf)> =
+        fsx::files_under(staging)?.into_iter().map(|rel| (staging.join(&rel), data.join(rel))).collect();
+    let remove: Vec<PathBuf> = placed
+        .remove
+        .iter()
+        .filter(|rel| fsx::relative_ok(rel))
+        .map(|rel| data.join(rel))
+        .filter(|dst| !files.iter().any(|f| &f.1 == dst))
+        .collect();
+    let (_, tree) =
+        folder::install_with(out, &files, &[], &remove, None, || folder::RomfsSwap::begin(out, placed.romfs_dir))?;
+    tree.commit();
+    Ok(placed)
 }
 
 fn game_name(game: &GameSource) -> String {

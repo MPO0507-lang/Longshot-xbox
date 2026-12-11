@@ -93,7 +93,7 @@ fn open(at: &AssetPlaces<'_>) -> Result<Box<dyn Romfs>> {
     let new = at.out.join(crate::folder::ROMFS_NEW);
     let folder = match romfs_noted(&at.into.join(ROMFS_NOTE)) {
         Some(dump) => dump,
-        None if new.is_dir() => new,
+        None if new.is_dir() && crate::folder::owns_swap_folder(at.out, crate::folder::ROMFS_NEW) => new,
         None => at.out.join("romfs"),
     };
     Ok(Box::new(Folder::new(&folder)?))

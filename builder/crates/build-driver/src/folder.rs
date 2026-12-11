@@ -238,7 +238,54 @@ pub fn note_romfs_made(out: &Path) {
 /// reading until the swap.
 pub const ROMFS_NEW: &str = "romfs.longshot-new";
 /// The installed `romfs/` moved aside by a swap, removed once the swap is in.
-const ROMFS_OLD: &str = "romfs.longshot-old";
+pub const ROMFS_OLD: &str = "romfs.longshot-old";
+
+/// Whether the installed note says the folder `name` of the game folder is one a build made for a swap.
+pub fn owns_swap_folder(out: &Path, name: &str) -> bool {
+    read_note(out).contains_key(&format!("{name}/"))
+}
+
+/// The name `name` taken for a swap's folder: an earlier build's there is removed, and the note says the next one is
+/// the builder's. Anything else there is the player's: left as it is, and the build stops.
+pub fn claim_swap_folder(out: &Path, name: &str) -> Result<()> {
+    let path = out.join(name);
+    if path.symlink_metadata().is_ok() {
+        if !owns_swap_folder(out, name) {
+            return Err(Error::player(
+                "romfs_folder_theirs",
+                format!(
+                    "The game folder has {}, which the builder did not make, and it needs that name to replace the \
+                     romfs folder. Move it out of the game folder, then build again.",
+                    path.display()
+                ),
+            ));
+        }
+        fsx::remove_tree(&path)?;
+    }
+    std::fs::create_dir_all(out).map_err(|e| Error::io(out, e))?;
+    note_swap_folder(out, name).map_err(|e| Error::format("the build record", e))
+}
+
+fn note_swap_folder(out: &Path, name: &str) -> std::result::Result<(), String> {
+    let mut note = read_note(out);
+    note.insert(format!("{name}/"), Installed { sha256: TREE.into(), stat: (0, 0, 0) });
+    write_note(out, &note)
+}
+
+/// A swap's folder of the builder's removed, and its name given up (best effort: one that can't be removed stays noted,
+/// for the next build to remove).
+pub fn drop_swap_folder(out: &Path, name: &str) {
+    if !owns_swap_folder(out, name) {
+        return;
+    }
+    if fsx::remove_tree(&out.join(name)).is_ok() {
+        let mut note = read_note(out);
+        note.remove(&format!("{name}/"));
+        let _ = write_note(out, &note);
+    } else {
+        let _ = note_swap_folder(out, name);
+    }
+}
 
 /// The `romfs/` folder's part of a build's swap: the installed one moved aside and, for [`RomfsDir::Replace`], the new
 /// one moved in. Dropped without [`RomfsSwap::commit`] (the files' swap failed), both go back.
@@ -271,7 +318,7 @@ impl RomfsSwap {
             )
         };
         if live.symlink_metadata().is_ok() {
-            fsx::remove_tree(&old)?;
+            claim_swap_folder(out, ROMFS_OLD)?;
             std::fs::rename(&live, &old).map_err(stuck)?;
             swap.moved_old = true;
         }
@@ -293,8 +340,14 @@ impl RomfsSwap {
                 let _ = write_note(&self.out, &note);
             }
         }
+        if self.moved_new {
+            // (it is romfs/ now: its name is given up)
+            drop_swap_folder(&self.out, ROMFS_NEW);
+        }
         if self.moved_old {
-            let _ = fsx::remove_tree(&self.out.join(ROMFS_OLD));
+            // (noted again: the files' swap wrote the note as it was before this one began)
+            let _ = note_swap_folder(&self.out, ROMFS_OLD);
+            drop_swap_folder(&self.out, ROMFS_OLD);
         }
     }
 }
@@ -308,8 +361,9 @@ impl Drop for RomfsSwap {
         if self.moved_new {
             let _ = std::fs::rename(&live, self.out.join(ROMFS_NEW));
         }
-        if self.moved_old {
-            let _ = std::fs::rename(self.out.join(ROMFS_OLD), &live);
+        // (its name given up only once it is back: never a removal of what could not be moved)
+        if self.moved_old && std::fs::rename(self.out.join(ROMFS_OLD), &live).is_ok() {
+            drop_swap_folder(&self.out, ROMFS_OLD);
         }
     }
 }
@@ -606,6 +660,19 @@ pub fn install(
     remove: &[PathBuf],
     base: Option<&Path>,
 ) -> Result<InstallCount> {
+    install_with(out, files, pins, remove, base, || Ok(())).map(|(count, ())| count)
+}
+
+/// [`install`], with `before_swap` called once every new file is staged, just before the first is swapped in: what it
+/// returns is handed back after the swap, or dropped when the swap fails (a [`RomfsSwap`], which then moves back).
+pub fn install_with<T>(
+    out: &Path,
+    files: &[(PathBuf, PathBuf)],
+    pins: &[(PathBuf, &str)],
+    remove: &[PathBuf],
+    base: Option<&Path>,
+    before_swap: impl FnOnce() -> Result<T>,
+) -> Result<(InstallCount, T)> {
     let mut note = read_note(out);
     let base_note = base.map(read_note).unwrap_or_default();
     for rel in note.keys().filter(|r| !r.ends_with('/')) {
@@ -693,6 +760,13 @@ pub fn install(
     for dst in remove.iter().filter(|d| owned(&note, out, d)) {
         staged.push((dst.clone(), None, String::new()));
     }
+    let held = match before_swap() {
+        Ok(held) => held,
+        Err(e) => {
+            unstage(&staged);
+            return Err(e);
+        }
+    };
     // (each step: the old file aside, the new one in (none: a removal); undone in reverse on the first that fails)
     let mut done: Vec<(&PathBuf, Option<PathBuf>, bool)> = Vec::new();
     let mut failed = None;
@@ -757,7 +831,7 @@ pub fn install(
         count.copied += 1;
     }
     count.note_unwritten = write_note(out, &note).err();
-    Ok(count)
+    Ok((count, held))
 }
 
 /// `p`, writable by its owner (and no one more).

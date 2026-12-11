@@ -239,7 +239,7 @@ fn place_dump(
 ) -> Result<RomfsPlaced> {
     let (dir, new) = (out.join("romfs"), out.join(crate::folder::ROMFS_NEW));
     // (a stopped build's)
-    fsx::remove_tree(&new)?;
+    crate::folder::drop_swap_folder(out, crate::folder::ROMFS_NEW);
     let files = fsx::files_under(from)?;
     let mut remove: Vec<String> = own.iter().map(|f| f.to_string()).collect();
     // (linked whole already, by an earlier build: nothing to make, so an update that changes nothing stays quick)
@@ -247,6 +247,7 @@ fn place_dump(
         return Ok(RomfsPlaced { files: files.len(), remove, ..RomfsPlaced::default() });
     }
     let files = files.len();
+    crate::folder::claim_swap_folder(out, crate::folder::ROMFS_NEW)?;
     std::fs::create_dir_all(&new).at(&new)?;
     let replaced = RomfsPlaced { files, romfs_dir: RomfsDir::Replace, remove: remove.clone(), ..Default::default() };
     let Some(refused) = fsx::link_tree_with(from, &new, link)? else { return Ok(replaced) };
@@ -257,7 +258,7 @@ fn place_dump(
         copy_from_share(from, &new, out, r)?;
         return Ok(replaced);
     }
-    fsx::remove_tree(&new)?;
+    crate::folder::drop_swap_folder(out, crate::folder::ROMFS_NEW);
     read_in_place(&whole, staging)?;
     remove.retain(|f| f != ROMFS_NOTE);
     // (an earlier build's folder goes at the swap)
@@ -472,6 +473,21 @@ mod tests {
         assert!(installed_is(&new) && !out.join(crate::folder::ROMFS_NEW).exists());
         swapped(&out, placed);
         assert!(!out.join("romfs").exists() && !crate::folder::romfs_made_here(&out));
+        // (a player's own folder under a name a swap uses: left as it is, and the build says so)
+        let theirs = |name: &str| {
+            std::fs::create_dir_all(out.join(name)).unwrap();
+            std::fs::write(out.join(name).join("theirs"), b"theirs").unwrap();
+        };
+        theirs(crate::folder::ROMFS_NEW);
+        let e = place_dump(&old, &out, &staging, &[ROMFS_NOTE], &r, &link, |_| false).unwrap_err();
+        assert!(matches!(e, Error::Player { code: "romfs_folder_theirs", .. }), "{e}");
+        assert!(out.join(crate::folder::ROMFS_NEW).join("theirs").is_file());
+        std::fs::remove_dir_all(out.join(crate::folder::ROMFS_NEW)).unwrap();
+        swapped(&out, place(&old));
+        theirs(crate::folder::ROMFS_OLD);
+        let placed = place(&new);
+        assert!(crate::folder::RomfsSwap::begin(&out, placed.romfs_dir).is_err());
+        assert!(out.join(crate::folder::ROMFS_OLD).join("theirs").is_file() && installed_is(&old));
         std::fs::remove_dir_all(&d).unwrap();
     }
 
