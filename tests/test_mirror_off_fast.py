@@ -139,7 +139,8 @@ static std::unordered_map<uint64_t, uint64_t> direct_bytes_by_pool;
 [[maybe_unused]] static int64_t st_async_copies = 0;
 static uint64_t g_pool_of_calls = 0;
 
-static bool mirror_on() { return g_mirrors; }
+static int g_mirror_on_calls = 0;   // (test_startup_line: mirror_on() asked from inside its own static's initializer)
+static bool mirror_on() { return g_mirror_on_calls++, g_mirrors; }
 static bool mirror_off_fast_on() { return g_mirror_off_fast; }
 static bool desc_span_fast_on() { return g_desc_span_fast; }
 static bool g_async_import = true;   // (RX_VK_ASYNC_IMPORT)
@@ -896,11 +897,16 @@ static void test_startup_line() {
     for (int m = 0; m < 2; m++) {
         for (int f = 0; f < 2; f++) {
             dev.policy.mirrors = m, g_mirror_off_fast = f, g_log.clear();
+            const int calls = g_mirror_on_calls;
             CHECK(mirror_on_once() == (m != 0));
+            CHECK(g_mirror_on_calls == calls);   // (in the shipped build a call there re-enters mirror_on()'s static)
             char want[96];
             std::snprintf(want, sizeof want, "vk: RX_VK_MIRROR_OFF_FAST=%d: %s\n", f,
                           m ? "not in effect (VRAM mirrors on)" : f ? "active (no VRAM mirrors)" : "disabled (no VRAM mirrors)");
-            CHECK(g_log.find(want) != std::string::npos);
+            size_t lines = 0;   // (the switch's lines: this one alone)
+            for (size_t at = g_log.find("RX_VK_MIRROR_OFF_FAST"); at != std::string::npos; at = g_log.find("RX_VK_MIRROR_OFF_FAST", at + 1))
+                lines++;
+            CHECK(lines == 1 && g_log.find(want) != std::string::npos);
             CHECK(g_mirror_off_fast_active.load() == (!m && f));
         }
     }
@@ -976,6 +982,14 @@ MUST_FAIL = (
      'return mirrors ? "not in effect (VRAM mirrors on)" : on ?',
      "return on ?",
      "g_log.find(want)"),
+    ("f11_state_published_through_mirror_on", "mem",
+     "g_mirror_off_fast_active.store(!v && mirror_off_fast_on(), std::memory_order_release);",
+     "g_mirror_off_fast_active.store(!v && mirror_off_fast_active(), std::memory_order_release);",
+     "g_mirror_on_calls == calls"),
+    ("f11_second_line_with_mirrors_on", "mem",
+     "mirror_off_fast_state(v, mirror_off_fast_on()));",
+     'mirror_off_fast_state(v, mirror_off_fast_on()));\n        if (v) logf("vk: RX_VK_MIRROR_OFF_FAST=1: active (no VRAM mirrors)");',
+     "lines == 1"),
     ("f11_line_logged_with_mirrors_off_only", "mem",
      '        logf("vk: RX_VK_MIRROR_OFF_FAST=%d: %s",',
      '        if (!v)\n        logf("vk: RX_VK_MIRROR_OFF_FAST=%d: %s",',
