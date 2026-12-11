@@ -313,7 +313,7 @@ impl Fetcher<'_> {
     fn fetch_package(&self, url: &str) -> Result<Found, OpError> {
         let dir = self.sub("package")?;
         let got = self.net.download(url, DOWNLOAD_MAX, &dir, self.watch).map_err(net_error)?;
-        let m = read_package_file(&got.path, &dir, &download_limits(), Some(DOWNLOAD_MAX))?;
+        let m = read_package_file(&got.path, &dir, &download_limits(), Some(DOWNLOAD_MAX), self.watch.cancelled)?;
         let release = Release { files: vec![FileRef { url: url.to_owned() }], ..m.release(got.size) };
         let listing = Listing { content: Some(release.sha256.clone()), ..Listing::default() };
         Ok(Found {
@@ -355,7 +355,7 @@ impl Fetcher<'_> {
         }
         let pin =
             |commit: &str| GitPin { url: url.to_owned(), commit: commit.to_owned(), path: path.map(str::to_owned) };
-        let head_mod = read_folder(&at(&head_dir), Some(DOWNLOAD_MAX))?;
+        let head_mod = read_folder(&at(&head_dir), Some(DOWNLOAD_MAX), self.watch.cancelled)?;
         let mut commits = BTreeMap::new();
         let mut releases: Vec<Release> = Vec::new();
         // (the newest tags: a tag named as a version sorted by it, the rest after in the remote's order)
@@ -373,7 +373,7 @@ impl Fetcher<'_> {
                 None => {
                     let dir = self.sub(&format!("tag{n}"))?;
                     let got = self.net.git_fetch(url, commit, &dir, self.watch).map_err(net_error)?;
-                    let m = match read_folder(&at(&dir), Some(DOWNLOAD_MAX)) {
+                    let m = match read_folder(&at(&dir), Some(DOWNLOAD_MAX), self.watch.cancelled) {
                         Ok(m) => m,
                         // (a tag without the mod, or with a manifest this builder refuses, is no release)
                         Err(_) => continue,
@@ -473,6 +473,12 @@ impl ModBundle {
     /// Of shipped files: the manifest (`mod.toml`) read with the manifest reader (a
     /// player's mod), the content hash computed (a file's bytes read in parts).
     pub fn of(files: Vec<(String, Data)>) -> Result<Self, OpError> {
+        Self::of_watched(files, &|| false)
+    }
+
+    /// [`Self::of`], given up (`cancelled`) when the caller cancels: looked at between the files and between the
+    /// parts of each file hashed, a mod of 8 GiB taking a while.
+    pub fn of_watched(files: Vec<(String, Data)>, cancelled: &dyn Fn() -> bool) -> Result<Self, OpError> {
         use api::manifest::file;
         let (_, manifest) = files.iter().find(|(r, _)| r == file::NAME).ok_or_else(|| {
             // (a mod of the older format says so, rather than that its manifest is missing)
@@ -494,9 +500,13 @@ impl ModBundle {
         for (_, d) in &files {
             let (digest, n) = match d {
                 Data::Bytes(b) => (mods_stamp::hex(&mods_stamp::sha256(b)), b.len() as u64),
-                Data::File(p) => {
-                    crate::hash::of_file(p, &mut buf).map_err(|e| OpError::new("failed", e.to_string()))?
-                }
+                Data::File(p) => crate::hash::of_file_watched(p, &mut buf, cancelled).map_err(|e| {
+                    if cancelled() {
+                        OpError::new("cancelled", "cancelled")
+                    } else {
+                        OpError::new("failed", e.to_string())
+                    }
+                })?,
             };
             digests.push(digest);
             size = size.saturating_add(n);
@@ -572,7 +582,7 @@ fn read_capped(path: &Path, max: u64) -> Result<Vec<u8>, OpError> {
 /// A mod's folder read: its shipped files ([`crate::files::shipped`]), each at most `mod_store::FILE_MAX` bytes, at
 /// most `max` bytes together (`None`: any, the player's own disk), never read into memory (but `mod.toml`): the
 /// bundle's files are the folder's, which must stay until they are put.
-pub fn read_folder(dir: &Path, max: Option<u64>) -> Result<ModBundle, OpError> {
+pub fn read_folder(dir: &Path, max: Option<u64>, cancelled: &dyn Fn() -> bool) -> Result<ModBundle, OpError> {
     let shipped = crate::files::shipped(dir).map_err(|e| OpError::new("failed", e.to_string()))?;
     let mut files = Vec::with_capacity(shipped.len());
     let mut total = 0u64;
@@ -591,7 +601,7 @@ pub fn read_folder(dir: &Path, max: Option<u64>) -> Result<ModBundle, OpError> {
         }
         files.push((f.rel, Data::File(f.path)));
     }
-    ModBundle::of(files)
+    ModBundle::of_watched(files, cancelled)
 }
 
 /// What a package downloaded may hold: the archive reader's defaults (each entry at most `mod_store::FILE_MAX`, the
@@ -602,46 +612,98 @@ pub fn download_limits() -> content::archive::Limits {
 }
 
 /// A package (an `.lsmod`, or a `.zip` of a mod's folder) read from its file `path` with the game's package reader and
-/// `limits`, unpacked into `scratch` (a folder of the cache: refused first when its disk has no room for it), and read
-/// there as a mod's folder ([`read_folder`], at most `max` bytes): its one top folder holding the manifest, when the
-/// manifest is not at its root, is the mod. The bundle's files are in `scratch`, which must stay until they are put.
+/// `limits`: its shipped files chosen by their names in the archive, as a package's files are named (its one top
+/// folder holding the manifest, when the manifest is not at its root, is the mod: the other entries beside it, a
+/// `__MACOSX/` of `._` files, are not the mod's and never choose), each unpacked into a file of its own in `scratch`
+/// (a folder of the cache: refused first, `no_space`, when its disk has no room for them), named by its place in
+/// the archive, never by its name: the bundle's files keep the archive's names as they are, which a folder on a disk
+/// that ignores case would not (`assets/a` and `Assets/b` in one folder). At most `max` bytes together. The bundle's
+/// files are in `scratch`, which must stay until they are put. `cancelled` is looked at as each part is unpacked and
+/// hashed.
 pub fn read_package_file(
     path: &Path,
     scratch: &Path,
     limits: &content::archive::Limits,
     max: Option<u64>,
+    cancelled: &dyn Fn() -> bool,
 ) -> Result<ModBundle, OpError> {
     let bad = |e: &dyn std::fmt::Display| OpError::new("failed", format!("not a mod package: {e}"));
-    let unpacked = {
-        // (the archive closed before its file is removed: Windows removes no open file)
-        let a = content::archive::Archive::open(path, Some(limits)).map_err(|e| bad(&e))?;
-        let size = (0..a.count()).fold(0u64, |sum, i| sum.saturating_add(a.size(i)));
-        std::fs::create_dir_all(scratch).map_err(|e| OpError::new("failed", format!("{}: {e}", scratch.display())))?;
-        if let Some(free) = game_files::disk::free_bytes(scratch).filter(|&f| f < size) {
-            return Err(OpError::new(
-                "no_space",
-                format!("{}: unpacks to {size} bytes, {free} free on the cache's disk", path.display()),
-            ));
+    let gone = || OpError::new("cancelled", "cancelled");
+    // (the archive closed before its file is removed: Windows removes no open file)
+    let a = content::archive::Archive::open(path, Some(limits)).map_err(|e| bad(&e))?;
+    let mut entries: Vec<(String, usize)> = Vec::new();
+    for i in 0..a.count() {
+        if a.is_folder(i) {
+            continue;
         }
-        a.unpack(scratch).map_err(|e| bad(&e))?
-    };
-    let manifest = |d: &Path| api::manifest::file::has(d);
-    let root = if manifest(&unpacked) {
-        unpacked
+        let name = a.name(i).unwrap_or_default().to_owned();
+        if !build_core::fsx::relative_ok(&name) {
+            return Err(bad(&format!("an entry named {name}")));
+        }
+        entries.push((name, i));
+    }
+    // (a zip of the mod's folder: its one top folder, holding the manifest, is the mod; chosen by the names that ship)
+    let manifest = |n: &str| api::manifest::file::is_name(n);
+    let ships = |n: &str| crate::files::ships(n);
+    let prefix = if entries.iter().any(|(n, _)| manifest(n)) {
+        String::new()
     } else {
-        // (a zip of the mod's folder: its one top folder, holding the manifest, is the mod)
-        let top: Vec<PathBuf> = std::fs::read_dir(&unpacked)
-            .map_err(|e| OpError::new("failed", format!("{}: {e}", unpacked.display())))?
-            .flatten()
-            .filter(|e| crate::files::ships(&e.file_name().to_string_lossy()) || e.path().is_dir())
-            .map(|e| e.path())
-            .collect();
-        match top.as_slice() {
-            [one] if one.is_dir() && manifest(one) => one.clone(),
-            _ => unpacked,
+        match entries.iter().find_map(|(n, _)| n.split_once('/').filter(|(_, r)| manifest(r)).map(|(t, _)| t)) {
+            Some(top) if entries.iter().filter(|(n, _)| ships(n)).all(|(n, _)| n.starts_with(&format!("{top}/"))) => {
+                format!("{top}/")
+            }
+            _ => String::new(),
         }
     };
-    read_folder(&root, max)
+    let chosen: Vec<(String, usize)> = entries
+        .into_iter()
+        .filter_map(|(n, i)| n.strip_prefix(&prefix).map(|r| (r.to_owned(), i)))
+        .filter(|(r, _)| ships(r))
+        .collect();
+    let size = chosen.iter().fold(0u64, |sum, (_, i)| sum.saturating_add(a.size(*i)));
+    if let Some(max) = max.filter(|&m| size > m) {
+        return Err(OpError::new("failed", format!("{}: more than {max} bytes", path.display())));
+    }
+    std::fs::create_dir_all(scratch).map_err(|e| OpError::new("failed", format!("{}: {e}", scratch.display())))?;
+    let no_space = |free: u64| {
+        OpError::new(
+            "no_space",
+            format!("{}: unpacks to {size} bytes, {free} free on the cache's disk", path.display()),
+        )
+    };
+    if let Some(free) = game_files::disk::free_bytes(scratch).filter(|&f| f < size) {
+        return Err(no_space(free));
+    }
+    let mut files = Vec::with_capacity(chosen.len());
+    for (n, (rel, i)) in chosen.into_iter().enumerate() {
+        if cancelled() {
+            return Err(gone());
+        }
+        let to = scratch.join(format!("{n}.file"));
+        let mut out =
+            std::fs::File::create_new(&to).map_err(|e| OpError::new("failed", format!("{}: {e}", to.display())))?;
+        let mut full = false;
+        let got = a.extract(i, &mut |chunk| {
+            if cancelled() {
+                return Err(std::io::Error::other("cancelled"));
+            }
+            std::io::Write::write_all(&mut out, chunk).inspect_err(|e| {
+                full = e.kind() == std::io::ErrorKind::StorageFull;
+            })
+        });
+        if let Err(e) = got {
+            return Err(if cancelled() {
+                gone()
+            } else if full {
+                no_space(game_files::disk::free_bytes(scratch).unwrap_or(0))
+            } else {
+                bad(&e)
+            });
+        }
+        files.push((rel, Data::File(to)));
+    }
+    drop(a);
+    ModBundle::of_watched(files, cancelled)
 }
 
 /// The sources' file, the listings beside it.

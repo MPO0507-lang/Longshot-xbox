@@ -176,8 +176,29 @@ pub fn declared_length(headers: &str) -> Option<u64> {
     })
 }
 
+/// [`declared_length`] of curl's headers file at `path`, read as bytes: a header of other bytes than UTF-8 (a file's
+/// name in `Content-Disposition`) leaves the others readable. `None` when the file can't be read.
+#[must_use]
+pub fn declared_length_in(path: &Path) -> Option<u64> {
+    std::fs::read(path).ok().and_then(|h| declared_length(&String::from_utf8_lossy(&h)))
+}
+
 #[cfg(test)]
 mod tests {
+
+    /// A header of other bytes than UTF-8 (a file's name in `Content-Disposition`) leaves the size readable: the disk's
+    /// room is checked before the first byte.
+    #[test]
+    fn a_header_not_in_utf_8_leaves_the_length_readable() {
+        let tmp = crate::testing::Scratch::new("download-headers");
+        let heads = tmp.path().join("headers");
+        let mut h = b"HTTP/1.1 200 OK\r\nContent-Disposition: attachment; filename=\"caf\xe9.lsmod\"\r\n".to_vec();
+        h.extend_from_slice(b"Content-Length: 1234\r\n\r\n");
+        std::fs::write(&heads, h).unwrap();
+        assert_eq!(declared_length_in(&heads), Some(1234));
+        assert_eq!(declared_length_in(&tmp.path().join("none")), None);
+    }
+
     use super::*;
 
     fn files_in(dir: &Path) -> Vec<String> {

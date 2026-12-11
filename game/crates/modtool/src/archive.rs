@@ -128,7 +128,16 @@ impl<R: Read> Read for Bounded<'_, R> {
 /// `mod_store::FILE_MAX` in one file or [`crate::files::FILES_MAX`] files in the mod, more than [`UNPACKED_MAX`]
 /// unpacked or [`ENTRIES_MAX`] entries in all, more than the room on `into`'s disk (`no_space`). `cancelled` when the
 /// caller cancels. What it wrote is left in `into` on an error: the caller's scratch folder, removed with it.
-pub fn read(src: impl Read, path: Option<&str>, into: &Path, cancelled: &dyn Fn() -> bool) -> Result<(), OpError> {
+///
+/// Each file is written to a file of its own in `into`, named by its place in the archive, never by its name: the
+/// files given back keep the archive's names as they are (each beside the file holding its bytes), which a folder on a
+/// disk that ignores case would not (`assets/a` and `Assets/b` in one folder there).
+pub fn read(
+    src: impl Read,
+    path: Option<&str>,
+    into: &Path,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Vec<(String, std::path::PathBuf)>, OpError> {
     let free = game_files::disk::free_bytes(into);
     read_bounded(src, path, into, cancelled, Bounds { mod_max: DOWNLOAD_MAX, unpacked_max: UNPACKED_MAX, free })
 }
@@ -139,7 +148,7 @@ pub(crate) fn read_bounded(
     into: &Path,
     cancelled: &dyn Fn() -> bool,
     bounds: Bounds,
-) -> Result<(), OpError> {
+) -> Result<Vec<(String, std::path::PathBuf)>, OpError> {
     // (the cancel is told by the flag itself: the tar reader may wrap the stream's error in one of its own)
     let io = |e: std::io::Error| if cancelled() { OpError::new("cancelled", "cancelled") } else { bad(e) };
     let fail = |p: &Path, e: std::io::Error| OpError::new("failed", format!("{}: {e}", p.display()));
@@ -148,6 +157,7 @@ pub(crate) fn read_bounded(
     std::fs::create_dir_all(into).map_err(|e| fail(into, e))?;
     let mut top: Option<String> = None;
     let mut seen = std::collections::BTreeSet::new();
+    let mut files = Vec::new();
     let mut total = 0u64;
     for (n, entry) in tar.entries().map_err(io)?.enumerate() {
         if n >= ENTRIES_MAX {
@@ -202,10 +212,7 @@ pub(crate) fn read_bounded(
         if seen.len() > crate::files::FILES_MAX {
             return Err(bad(format!("more than {} files", crate::files::FILES_MAX)));
         }
-        let file = into.join(rel);
-        if let Some(parent) = file.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| fail(parent, e))?;
-        }
+        let file = into.join(format!("{}.file", files.len()));
         let mut out = std::fs::File::create_new(&file).map_err(|e| fail(&file, e))?;
         let size = match kind {
             tar::EntryType::Regular | tar::EntryType::Continuous => {
@@ -235,11 +242,12 @@ pub(crate) fn read_bounded(
         if bounds.free.is_some_and(|f| total > f) {
             return Err(no_space(into, total, bounds.free));
         }
+        files.push((rel.to_owned(), file));
     }
     if top.is_none() {
         return Err(bad("it is empty"));
     }
-    Ok(())
+    Ok(files)
 }
 
 fn no_space(into: &Path, total: u64, free: Option<u64>) -> OpError {
@@ -274,11 +282,9 @@ pub(crate) mod tests {
         let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let tmp = crate::testing::Scratch::new(&format!("targz-{n}"));
         let into = tmp.path().join("mod");
-        read_bounded(tgz, path, &into, cancelled, bounds)?;
-        let mut files: Vec<(String, Vec<u8>)> = crate::files::shipped(&into)
-            .unwrap()
+        let mut files: Vec<(String, Vec<u8>)> = read_bounded(tgz, path, &into, cancelled, bounds)?
             .into_iter()
-            .map(|f| (f.rel, std::fs::read(&f.path).unwrap()))
+            .map(|(rel, p)| (rel, std::fs::read(&p).unwrap()))
             .collect();
         files.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
         Ok(files)
@@ -405,6 +411,29 @@ pub(crate) mod tests {
         // (a cancel stops the read and says so)
         let e = read(&targz(&[("r/mod.toml", Some(b"1"))]), None, &|| true).unwrap_err();
         assert_eq!(e.code, "cancelled");
+    }
+
+    /// F5: the archive's names are kept as they are, each file's bytes in a file named by its place, never by its
+    /// name: a folder on a disk that ignores case would give `assets/a` and `Assets/b` one spelling.
+    #[test]
+    fn the_files_keep_the_archive_s_names() {
+        let tgz = targz(&[
+            ("r/", None),
+            ("r/mod.toml", Some(b"m")),
+            ("r/assets/a.txt", Some(b"a")),
+            ("r/Assets/b.txt", Some(b"b")),
+        ]);
+        let tmp = crate::testing::Scratch::new("targz-names");
+        let into = tmp.path().join("mod");
+        let bounds = Bounds { mod_max: DOWNLOAD_MAX, unpacked_max: UNPACKED_MAX, free: None };
+        let mut files = read_bounded(&tgz[..], None, &into, &|| false, bounds).unwrap();
+        files.sort();
+        let names: Vec<&str> = files.iter().map(|(r, _)| r.as_str()).collect();
+        assert_eq!(names, ["Assets/b.txt", "assets/a.txt", "mod.toml"]);
+        for (rel, p) in &files {
+            assert_eq!(p.parent(), Some(into.as_path()), "{rel}");
+            assert!(p.file_name().unwrap().to_string_lossy().ends_with(".file"), "{rel}: {}", p.display());
+        }
     }
 
     #[test]

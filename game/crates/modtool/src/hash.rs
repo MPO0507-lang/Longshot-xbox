@@ -31,12 +31,20 @@ pub fn of_dir(dir: &Path) -> Result<String> {
 
 /// A file's SHA-256 (lower-case hex) and its bytes, read in parts (`buf` the reads').
 pub(crate) fn of_file(path: &Path, buf: &mut [u8]) -> Result<(String, u64)> {
+    of_file_watched(path, buf, &|| false)
+}
+
+/// [`of_file`], given up between its parts when `cancelled` (an error: the caller tells the cancel by its flag).
+pub(crate) fn of_file_watched(path: &Path, buf: &mut [u8], cancelled: &dyn Fn() -> bool) -> Result<(String, u64)> {
     use content::archive::Digest as _;
     use std::io::Read as _;
     let mut file = std::fs::File::open(path).map_err(|e| Error::io(path, e))?;
     let mut h = content::archive::Sha256::new();
     let mut size = 0u64;
     loop {
+        if cancelled() {
+            return Err(Error::io(path, std::io::Error::other("cancelled")));
+        }
         match file.read(buf) {
             Ok(0) => break,
             Ok(n) => {

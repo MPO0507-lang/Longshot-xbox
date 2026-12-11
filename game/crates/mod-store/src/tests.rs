@@ -244,3 +244,12 @@ fn a_package_is_read_from_the_package_and_put_whole() {
     let r = store.put_package(&meta("a.b", "1.0.0"), &archive, t0()).unwrap();
     assert_eq!(r.hash, m.hash(), "the same hash from the package and from the store");
 }
+
+#[test]
+fn a_full_disk_is_said_as_no_space() {
+    let full = || std::io::Error::from(std::io::ErrorKind::StorageFull);
+    assert_eq!(Error::io("/c/mods/blobs/x", full()).code(), "no_space");
+    let blob = blobstore::Error::Io { path: "/c/mods/blobs/x".into(), source: full() };
+    assert_eq!(Error::Blob(blob).code(), "no_space");
+    assert_eq!(Error::io("/c/mods/x", std::io::Error::other("other")).code(), "failed");
+}

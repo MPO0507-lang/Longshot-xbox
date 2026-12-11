@@ -157,6 +157,82 @@ pub struct SystemNet {
 const POLL: Duration = Duration::from_millis(100);
 
 impl SystemNet {
+    /// curl writes the body to its standard output, read here a chunk at a time into the file
+    /// ([`crate::download::to_file`]), and the responses' headers to a file of their own (`-D`, flushed as they come,
+    /// before the body): the last one's `Content-Length` is the size checked against the disk's room before the first
+    /// byte is written (curl's `--max-filesize` refuses one past `cap` itself). One try: curl's exit code beside an
+    /// error, when curl ran.
+    fn download_once(
+        url: &str,
+        cap: u64,
+        dir: &Path,
+        watch: &Watch<'_>,
+    ) -> Result<Downloaded, (NetError, Option<i32>)> {
+        let failed = |why: String| (NetError::Failed(why), None);
+        std::fs::create_dir_all(dir).map_err(|e| failed(format!("{}: {e}", dir.display())))?;
+        let heads = build_core::fsx::temporary(&dir.join("headers"));
+        let mut cmd = build_core::child::command(Self::curl().map_err(|e| (e, None))?);
+        cmd.args(download_args(url, cap, &heads)).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut child = build_core::child::spawn(&mut cmd).map_err(|e| failed(format!("curl did not start: {e}")))?;
+        let stdout = child.stdout.take().expect("piped");
+        // (the body read on a thread of its own, a few chunks ahead at most: this one watches the cancel flag)
+        let (tx, rx) = std::sync::mpsc::sync_channel::<std::io::Result<Vec<u8>>>(4);
+        let reader = std::thread::spawn(move || {
+            let mut stdout = stdout;
+            loop {
+                let mut buf = vec![0u8; 1 << 16];
+                let sent = match std::io::Read::read(&mut stdout, &mut buf) {
+                    Ok(0) => return,
+                    Ok(n) => {
+                        buf.truncate(n);
+                        tx.send(Ok(buf))
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(e) => tx.send(Err(e)),
+                };
+                if sent.is_err() {
+                    return;
+                }
+            }
+        });
+        let mut body = Piped { rx, pending: Vec::new(), at: 0, cancelled: watch.cancelled };
+        // (the first chunk waited for: the headers are in their file by then)
+        let started = body.fill();
+        let declared = crate::download::declared_length_in(&heads);
+        let got =
+            started
+                .map_err(|e| {
+                    if (watch.cancelled)() { NetError::Cancelled } else { NetError::Failed(format!("{url}: {e}")) }
+                })
+                .and_then(|()| crate::download::to_file(&mut body, declared, cap, dir, url, watch));
+        drop(body);
+        if got.is_err() {
+            let _ = child.kill();
+        }
+        let status = child.wait();
+        let _ = reader.join();
+        let _ = std::fs::remove_file(&heads);
+        let status = status.map_err(|e| failed(format!("curl: {e}")))?;
+        // (curl's 63: past --max-filesize, by the size the server said or by the body)
+        if status.code() == Some(63) {
+            return Err((NetError::TooBig(url.into(), cap), Some(63)));
+        }
+        if !status.success() {
+            let mut err = String::new();
+            if let Some(mut e) = child.stderr.take() {
+                let _ = std::io::Read::read_to_string(&mut e, &mut err);
+            }
+            // (`got` dropped: its file removed; a cancel or the disk's room said as such, not as curl's failure)
+            return Err(match got {
+                Err(e @ (NetError::Cancelled | NetError::NoSpace(..) | NetError::TooBig(..))) => (e, None),
+                _ => {
+                    (NetError::Failed(format!("{url}: the download failed ({status}): {}", err.trim())), status.code())
+                }
+            });
+        }
+        got.map_err(|e| (e, None))
+    }
+
     fn curl() -> Result<PathBuf, NetError> {
         build_core::curl::downloader("curl", std::env::var_os("PATH"), &[])
             .ok_or_else(|| NetError::Failed("there is no curl on this PC (Windows 10 and 11 have one)".into()))
@@ -294,81 +370,33 @@ impl Net for SystemNet {
         Ok(bytes)
     }
 
-    /// curl writes the body to its standard output, read here a chunk at a time into the file
-    /// ([`crate::download::to_file`]), and the responses' headers to a file of their own (`-D`, flushed as they come,
-    /// before the body): the last one's `Content-Length` is the size checked against the disk's room before the first
-    /// byte is written (curl's `--max-filesize` refuses one past `cap` itself).
+    /// One curl at a time (each try a new file, its own hash and headers: curl's own `--retry` can't rewind what it
+    /// wrote to its standard output, and would join a failed try's bytes to the next one's), tried again a few times
+    /// after a failure that may pass ([`try_again`]: no answer, a timeout, a connection cut), waiting a little longer
+    /// each time.
     fn download(&self, url: &str, cap: u64, dir: &Path, watch: &Watch<'_>) -> Result<Downloaded, NetError> {
         if !https_ok(url) {
             return Err(NetError::Refused(url.into()));
         }
-        std::fs::create_dir_all(dir).map_err(|e| NetError::Failed(format!("{}: {e}", dir.display())))?;
-        let heads = build_core::fsx::temporary(&dir.join("headers"));
-        let mut cmd = build_core::child::command(Self::curl()?);
-        cmd.args(build_core::curl::CURL)
-            .args(build_core::curl::proxy_args(url))
-            .args(["-A", "longshot-mod", "--max-filesize", &cap.to_string(), "-D"])
-            .arg(&heads)
-            .args(["-o", "-", "--"])
-            .arg(url)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let mut child =
-            build_core::child::spawn(&mut cmd).map_err(|e| NetError::Failed(format!("curl did not start: {e}")))?;
-        let stdout = child.stdout.take().expect("piped");
-        // (the body read on a thread of its own, a few chunks ahead at most: this one watches the cancel flag)
-        let (tx, rx) = std::sync::mpsc::sync_channel::<std::io::Result<Vec<u8>>>(4);
-        let reader = std::thread::spawn(move || {
-            let mut stdout = stdout;
-            loop {
-                let mut buf = vec![0u8; 1 << 16];
-                let sent = match std::io::Read::read(&mut stdout, &mut buf) {
-                    Ok(0) => return,
-                    Ok(n) => {
-                        buf.truncate(n);
-                        tx.send(Ok(buf))
+        let mut wait = Duration::from_secs(1);
+        let mut tries = 0;
+        loop {
+            match Self::download_once(url, cap, dir, watch) {
+                Err((NetError::Failed(_), Some(code))) if tries < TRIES_MAX && try_again(code) => {
+                    tries += 1;
+                    let until = std::time::Instant::now() + wait;
+                    while std::time::Instant::now() < until {
+                        if (watch.cancelled)() {
+                            return Err(NetError::Cancelled);
+                        }
+                        std::thread::sleep(POLL);
                     }
-                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                    Err(e) => tx.send(Err(e)),
-                };
-                if sent.is_err() {
-                    return;
+                    wait *= 2;
                 }
+                Err((e, _)) => return Err(e),
+                Ok(got) => return Ok(got),
             }
-        });
-        let mut body = Piped { rx, pending: Vec::new(), at: 0, cancelled: watch.cancelled };
-        // (the first chunk waited for: the headers are in their file by then)
-        let started = body.fill();
-        let declared = std::fs::read_to_string(&heads).ok().and_then(|h| crate::download::declared_length(&h));
-        let got =
-            started
-                .map_err(|e| {
-                    if (watch.cancelled)() { NetError::Cancelled } else { NetError::Failed(format!("{url}: {e}")) }
-                })
-                .and_then(|()| crate::download::to_file(&mut body, declared, cap, dir, url, watch));
-        drop(body);
-        if got.is_err() {
-            let _ = child.kill();
         }
-        let status = child.wait();
-        let _ = reader.join();
-        let _ = std::fs::remove_file(&heads);
-        let status = status.map_err(|e| NetError::Failed(format!("curl: {e}")))?;
-        // (curl's 63: past --max-filesize, by the size the server said or by the body)
-        if status.code() == Some(63) {
-            return Err(NetError::TooBig(url.into(), cap));
-        }
-        let got = got?;
-        if !status.success() {
-            let mut err = String::new();
-            if let Some(mut e) = child.stderr.take() {
-                let _ = std::io::Read::read_to_string(&mut e, &mut err);
-            }
-            // (`got` dropped: its file removed)
-            return Err(NetError::Failed(format!("{url}: the download failed ({status}): {}", err.trim())));
-        }
-        Ok(got)
     }
 
     fn git_remote(&self, url: &str) -> Result<Remote, NetError> {
@@ -413,6 +441,37 @@ impl Net for SystemNet {
         let head = Self::run_git(Self::git().arg("-C").arg(into).args(["rev-parse", "HEAD"]), url)?;
         Ok(String::from_utf8_lossy(&head).trim().to_owned())
     }
+}
+
+/// How many times a download is tried again after a failure that may pass.
+const TRIES_MAX: u32 = 3;
+
+/// Whether curl's exit `code` is a failure that may pass if tried again: the host not found or not answering (6, 7),
+/// a transfer cut short or stalled (18, 28, 52, 55, 56), as curl's own `--retry` takes them.
+fn try_again(code: i32) -> bool {
+    matches!(code, 6 | 7 | 18 | 28 | 52 | 55 | 56)
+}
+
+/// curl's arguments for one try of a download: the builder's options but `--retry` ([`SystemNet::download`] tries
+/// again itself, each time from the start), the body to standard output, the headers to `heads`.
+fn download_args(url: &str, cap: u64, heads: &Path) -> Vec<std::ffi::OsString> {
+    let mut args: Vec<std::ffi::OsString> = Vec::new();
+    let mut skip = false;
+    for a in build_core::curl::CURL {
+        if std::mem::take(&mut skip) {
+            continue;
+        }
+        if a == "--retry" {
+            skip = true;
+            continue;
+        }
+        args.push(a.into());
+    }
+    args.extend(build_core::curl::proxy_args(url).into_iter().map(Into::into));
+    args.extend(["-A", "longshot-mod", "--max-filesize", &cap.to_string(), "-D"].map(Into::into));
+    args.push(heads.as_os_str().to_owned());
+    args.extend(["-o", "-", "--", url].map(Into::into));
+    args
 }
 
 /// curl's body as the reading thread passes it on: each read waits [`POLL`] at a time for the next chunk, and gives
@@ -527,6 +586,8 @@ pub struct FakeNet {
     pub log: Mutex<Vec<String>>,
     /// HTTPS URLs whose bodies are made as they are read: their length and the size the server says.
     pub sized: Mutex<BTreeMap<String, (u64, Option<u64>)>>,
+    /// Every [`Net::download`] asked for, in order: its URL and the most bytes it took.
+    pub downloads: Mutex<Vec<(String, u64)>>,
 }
 
 impl FakeNet {
@@ -582,6 +643,7 @@ impl Net for FakeNet {
             return Err(NetError::Cancelled);
         }
         self.logged(url.to_owned());
+        self.downloads.lock().expect("lock").push((url.to_owned(), cap));
         let sized = self.sized.lock().expect("lock").get(url).copied();
         if let Some((len, declared)) = sized {
             let mut body = std::io::Read::take(std::io::repeat(b'm'), len);
@@ -637,6 +699,25 @@ impl Net for FakeNet {
 
 #[cfg(test)]
 mod tests {
+
+    /// A download's curl never tries again itself: its `--retry` would write a second try's body after the first's
+    /// on the same standard output. The other options stay (HTTPS alone), and the tries are the downloader's own.
+    #[test]
+    fn a_download_s_curl_does_not_retry_and_its_own_tries_are_for_what_may_pass() {
+        let args = super::download_args("https://h/x.lsmod", 8 << 30, std::path::Path::new("/c/h"));
+        let args: Vec<String> = args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert!(!args.iter().any(|a| a == "--retry"), "{args:?}");
+        assert!(args.windows(2).any(|w| w[0] == "--proto" && w[1] == "=https"), "{args:?}");
+        assert!(args.windows(2).any(|w| w[0] == "--max-filesize" && w[1] == (8u64 << 30).to_string()), "{args:?}");
+        assert_eq!(args.last().map(String::as_str), Some("https://h/x.lsmod"));
+        for code in [6, 7, 18, 28, 52, 55, 56] {
+            assert!(super::try_again(code), "{code}");
+        }
+        // (an HTTP error, past --max-filesize, a bad option: never)
+        for code in [22, 63, 2, 60] {
+            assert!(!super::try_again(code), "{code}");
+        }
+    }
 
     /// A commit's files are checked out as committed, whatever the player's git config says of line ends: with
     /// `core.autocrlf = true` in it (common on Windows) git used to turn LF into CRLF and every git mod's hash failed.

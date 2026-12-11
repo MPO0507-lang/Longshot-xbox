@@ -355,6 +355,8 @@ fn source_add(a: &SourceAdd, env: &Env<'_, '_>) -> Result<Value, OpError> {
     } else {
         list.sources.push(source.clone());
     }
+    // (cancelled while the source was read: nothing of it is kept)
+    env.check()?;
     place.write_listing(&source, &found.listing)?;
     place.write(&list)?;
     out["added"] = Value::Bool(true);
@@ -935,12 +937,12 @@ fn fetch_release(env: &Env<'_, '_>, id: &str, r: &Release, scratch: &Path) -> Re
             let file = f.net.download(&url, DOWNLOAD_MAX, &f.scratch, f.watch).map_err(sources::net_error)?;
             let src = std::fs::File::open(&file.path)
                 .map_err(|e| OpError::new("failed", format!("{}: {e}", file.path.display())))?;
-            crate::archive::read(std::io::BufReader::new(src), g.path.as_deref(), &into, f.watch.cancelled)?;
-            sources::read_folder(&into, Some(DOWNLOAD_MAX))
+            let files =
+                crate::archive::read(std::io::BufReader::new(src), g.path.as_deref(), &into, f.watch.cancelled)?;
+            let files = files.into_iter().map(|(rel, p)| (rel, mod_store::Data::File(p))).collect();
+            ModBundle::of_watched(files, f.watch.cancelled)
         });
-        if got.as_ref().is_err() {
-            let _ = build_core::fsx::remove_tree(&dir);
-        }
+        drop_unless_wanted(&got, &r.sha256, &dir);
         match got {
             Ok(m) if m.sha256 == r.sha256 => return Ok(m),
             Ok(m) => archive_mismatch = Some(format!("{url} has the content hash {}", m.sha256)),
@@ -956,13 +958,14 @@ fn fetch_release(env: &Env<'_, '_>, id: &str, r: &Release, scratch: &Path) -> Re
                 sources::read_folder(
                     &g.path.as_deref().map_or_else(|| dir.clone(), |p| dir.join(p)),
                     Some(DOWNLOAD_MAX),
+                    f.watch.cancelled,
                 )
             })
         });
-        if got.as_ref().is_err() {
+        if !got.as_ref().is_ok_and(|m| m.sha256 == r.sha256) {
             writable(&dir);
-            let _ = build_core::fsx::remove_tree(&dir);
         }
+        drop_unless_wanted(&got, &r.sha256, &dir);
         match got {
             Ok(m) if m.sha256 == r.sha256 => return Ok(m),
             Ok(m) => mismatch = Some(format!("{} at {} has the content hash {}", g.url, g.commit, m.sha256)),
@@ -975,11 +978,15 @@ fn fetch_release(env: &Env<'_, '_>, id: &str, r: &Release, scratch: &Path) -> Re
         let dir = scratch.join(format!("file{n}"));
         let got = env.with_fetcher_in(&text, dir.clone(), |f| -> Result<ModBundle, OpError> {
             let got = f.net.download(&file.url, DOWNLOAD_MAX, &f.scratch, f.watch).map_err(sources::net_error)?;
-            sources::read_package_file(&got.path, &f.scratch, &sources::download_limits(), Some(DOWNLOAD_MAX))
+            sources::read_package_file(
+                &got.path,
+                &f.scratch,
+                &sources::download_limits(),
+                Some(DOWNLOAD_MAX),
+                f.watch.cancelled,
+            )
         });
-        if got.as_ref().is_err() {
-            let _ = build_core::fsx::remove_tree(&dir);
-        }
+        drop_unless_wanted(&got, &r.sha256, &dir);
         match got {
             Ok(m) if m.sha256 == r.sha256 => return Ok(m),
             Ok(m) => mismatch = Some(format!("{} has the content hash {}", file.url, m.sha256)),
@@ -1001,6 +1008,14 @@ fn fetch_release(env: &Env<'_, '_>, id: &str, r: &Release, scratch: &Path) -> Re
         )),
         (None, Some(e)) => Err(e),
         (None, None) => Err(OpError::new("not_found", format!("{id} {}: the release names no files", r.version))),
+    }
+}
+
+/// A try's folder of the scratch removed unless it holds the files wanted (`sha256`'s): a try that failed, or found
+/// other files, takes no room from the next one.
+fn drop_unless_wanted(got: &Result<ModBundle, OpError>, sha256: &str, dir: &Path) {
+    if !got.as_ref().is_ok_and(|m| m.sha256 == sha256) {
+        let _ = build_core::fsx::remove_tree(dir);
     }
 }
 
@@ -1482,27 +1497,46 @@ fn folder_name(id: &str) -> String {
     id.replace('/', "~")
 }
 
-/// A mod's files written as the folder `to` (what was there removed first), each copied in parts from its file.
+/// A mod's files written as the folder `to`, each copied in parts from its file: into a folder beside it first, which
+/// takes `to`'s place only once every file is there (what was there removed then, never before: a mod added again from
+/// its own folder in the profile is read whole before that folder goes). Nothing is left of the new folder on an
+/// error, and what was at `to` stays.
 fn write_files(files: &[(String, mod_store::Data)], to: &Path) -> Result<(), OpError> {
     let fail = |p: &Path, e: &dyn std::fmt::Display| OpError::new("failed", format!("{}: {e}", p.display()));
-    if to.exists() {
-        build_core::fsx::remove_tree(to).map_err(|e| fail(to, &e))?;
-    }
-    for (rel, data) in files {
-        let p = to.join(rel);
-        if let Some(parent) = p.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| fail(parent, &e))?;
-        }
-        match data {
-            mod_store::Data::Bytes(b) => std::fs::write(&p, b).map_err(|e| fail(&p, &e))?,
-            mod_store::Data::File(from) => {
-                let mut src = std::fs::File::open(from).map_err(|e| fail(from, &e))?;
-                let mut out = std::fs::File::create(&p).map_err(|e| fail(&p, &e))?;
-                std::io::copy(&mut src, &mut out).map_err(|e| fail(&p, &e))?;
+    let tmp = build_core::fsx::temporary(to);
+    let filled = (|| -> Result<(), OpError> {
+        for (rel, data) in files {
+            let p = tmp.join(rel);
+            if let Some(parent) = p.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| fail(parent, &e))?;
+            }
+            match data {
+                mod_store::Data::Bytes(b) => std::fs::write(&p, b).map_err(|e| fail(&p, &e))?,
+                mod_store::Data::File(from) => {
+                    let mut src = std::fs::File::open(from).map_err(|e| fail(from, &e))?;
+                    let mut out = std::fs::File::create(&p).map_err(|e| fail(&p, &e))?;
+                    std::io::copy(&mut src, &mut out).map_err(|e| {
+                        if e.kind() == std::io::ErrorKind::StorageFull {
+                            OpError::new("no_space", format!("{}: {e}", p.display()))
+                        } else {
+                            fail(&p, &e)
+                        }
+                    })?;
+                }
             }
         }
+        std::fs::create_dir_all(&tmp).map_err(|e| fail(&tmp, &e))?;
+        if std::fs::symlink_metadata(to).is_ok() {
+            writable(to);
+            build_core::fsx::remove_tree(to).map_err(|e| fail(to, &e))?;
+        }
+        build_core::fsx::rename(&tmp, to).map_err(|e| fail(to, &e))
+    })();
+    if filled.is_err() {
+        writable(&tmp);
+        let _ = build_core::fsx::remove_tree(&tmp);
     }
-    Ok(())
+    filled
 }
 
 /// Refused (`no_space`) when `dir`'s disk has not room for `size` more bytes.
@@ -1550,14 +1584,24 @@ fn add_file(a: &PathArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
     let path = Path::new(&a.path);
     let dir = env.profile_dir()?;
     let mods = dir.join("mods");
-    // (the player's own disk: no limit of bytes but its room; a package unpacked into a scratch folder of the cache,
-    // never read into memory, removed when the add is done)
-    let scratch = if path.is_dir() { None } else { Some(ScratchDir::new(env.place().scratch())?) };
-    let m = match &scratch {
-        None => sources::read_folder(path, None)?,
-        Some(s) => sources::read_package_file(path, s.path(), &own_package_limits(), None)?,
+    // (a .zip is unpacked into a folder of the profile's: its files may sit in a top folder, which a package may not)
+    let zip = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip"));
+    // (the player's own disk: no limit of bytes but its room. A package is copied into a scratch folder of the cache
+    // once, and that copy is what is read, checked and kept: the file given may change meanwhile, a download or a
+    // build writing it again. Kept as a package only when the game's own reader takes it (its limits: entries, bytes
+    // unpacked); one past them is unpacked into a folder of the profile, as a .zip is. The scratch folder goes when
+    // the add is done)
+    let scratch = ScratchDir::new(env.place().scratch())?;
+    let (m, keep) = if path.is_dir() {
+        (sources::read_folder(path, None, env.cancelled)?, None)
+    } else {
+        let staged = scratch.path().join("package");
+        copy_package(path, &staged)?;
+        let as_package = !zip && content::archive::Archive::open(&staged, None).is_ok();
+        let limits = if as_package { content::archive::Limits::default() } else { own_package_limits() };
+        let m = sources::read_package_file(&staged, &scratch.path().join("files"), &limits, None, env.cancelled)?;
+        (m, as_package.then_some(staged))
     };
-    let package = scratch.as_ref().map(|_| path);
     // (one only written down is not in the profile to the player: added with no --replace)
     let copied = Profile::read(&dir)?.entry(&m.id).is_some_and(profile::Entry::copied);
     let present = present_hash(env, &dir, &m.id).filter(|_| !copied);
@@ -1573,15 +1617,14 @@ fn add_file(a: &PathArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
             m.id
         )));
     }
-    // (a .zip is unpacked into a folder of the profile's: its files may sit in a top folder, which a package may not)
-    let zip = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip"));
-    let rel = match package {
-        Some(file) if !zip => {
+    env.check()?;
+    let rel = match &keep {
+        Some(staged) => {
             let name = format!("{}.lsmod", folder_name(&m.id));
-            copy_package(file, &mods.join(&name))?;
+            copy_package(staged, &mods.join(&name))?;
             format!("mods/{name}")
         }
-        _ => {
+        None => {
             let name = folder_name(&m.id);
             room_for(&mods, m.size)?;
             write_files(&m.files, &mods.join(&name))?;
