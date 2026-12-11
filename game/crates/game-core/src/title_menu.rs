@@ -280,29 +280,34 @@ fn set_name(req: u64, name: &str) -> bool {
 fn decided(req: u64) {
     let Some(owner) = state().owner else { return };
     let Some((node, graph)) = title_wait(req) else { return };
-    if name_of(req).as_deref() != Some(CONTINUE) {
-        // (another of the title's buttons: the player went on without the mod's menu)
-        forget();
-        return;
-    }
-    {
-        // (Continue again: this press takes the last one's place for a load; the mod still hears both)
-        let mut s = state();
-        (s.pressed, s.load) = (None, None);
-    }
-    if !has_save() {
-        return;
-    }
-    if route_at(graph, owner.route).is_none() {
-        host_sys::log::warn("title menu: this title graph is not one a load can be made on: Continue stays the game's");
-        return;
-    }
-    let Some(part) = mem::read_ptr(req, REQ_PART).filter(|&p| p != 0) else { return };
+    let part = takeable(req, graph, owner.route);
     let mut s = state();
-    if s.owner.is_some_and(|o| o.key == owner.key) && set_name(req, NOTHING) {
-        s.pressed = Some(Press { node, graph, part });
-        s.presses = s.presses.saturating_add(1);
+    match part {
+        Some(part) if s.owner.is_some_and(|o| o.key == owner.key) && set_name(req, NOTHING) => {
+            take_press(&mut s, Press { node, graph, part });
+        }
+        // (the game's from here: another button, or a Continue the mod cannot take. What it has not heard is stale)
+        _ => expire(&mut s),
     }
+}
+
+/// The part pressed, when the button decided is a Continue a mod can answer.
+fn takeable(req: u64, graph: u64, route: Route) -> Option<u64> {
+    if name_of(req).as_deref() != Some(CONTINUE) || !has_save() {
+        return None;
+    }
+    if route_at(graph, route).is_none() {
+        host_sys::log::warn("title menu: this title graph is not one a load can be made on: Continue stays the game's");
+        return None;
+    }
+    mem::read_ptr(req, REQ_PART).filter(|&p| p != 0)
+}
+
+/// A Continue taken for the mod: it takes the last one's place for a load, and the mod still hears both.
+fn take_press(s: &mut State, press: Press) {
+    s.pressed = Some(press);
+    s.load = None;
+    s.presses = s.presses.saturating_add(1);
 }
 
 /// `save.listName` (x20 the request).
@@ -378,6 +383,17 @@ mod tests {
         expire(&mut s);
         assert_eq!(s.presses, 0);
         assert!(s.pressed.is_none() && s.load.is_none());
+    }
+
+    #[test]
+    fn a_second_press_drops_the_first_ones_load_and_both_are_heard() {
+        let press = Press { node: GRAPH, graph: GRAPH, part: GRAPH };
+        let mut s = State { owner: None, presses: 0, pressed: None, load: None, patched: None };
+        take_press(&mut s, press);
+        s.load = Some(Load { slot: 1, picked: true });
+        take_press(&mut s, press);
+        assert_eq!(s.presses, 2);
+        assert!(s.pressed.is_some() && s.load.is_none());
     }
 
     #[test]
