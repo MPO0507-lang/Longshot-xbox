@@ -94,7 +94,8 @@ struct Apu {
     uint32_t cus = 0;        // (cu_active_number)
     uint32_t bus_bits = 0;   // (vram_bit_width; 0: not said, as an older kernel's shorter answer leaves it)
     bool battery = false;    // (a power supply of type Battery whose scope is not Device)
-    int64_t power_uw = -1;   // (the card's hwmon power1_cap_default, in microwatts; -1: no such file)
+    int64_t power_uw = -1;   // (the card's hwmon power1_cap_default, in microwatts; -1: no such file; -2: one there but not
+                             // read, or not a number)
 };
 constexpr uint32_t kHandheldCus = 16, kWideBusBits = 256;
 /// Why the GPU is not a handheld-class AMD APU, or null where it is one

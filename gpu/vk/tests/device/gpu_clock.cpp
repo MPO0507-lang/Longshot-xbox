@@ -205,7 +205,17 @@ static bool tick(gpu_clock::Worker<FakeIo>& wk, double share) {
     wk.io.w += (int64_t)(share * 500'000'000);
     return wk.tick();
 }
-static void expect(bool ok, const char* what) { CHECK_MESSAGE(ok, what); }
+// (a negative control that names the check meant to catch it, its GPU_CLOCK_MUTANT_CATCH (cuts.toml): that check's failure
+// fails the run; another's is said and does not count, so a control caught only elsewhere passes and is reported not caught)
+static void expect(bool ok, const char* what) {
+#ifdef GPU_CLOCK_MUTANT_CATCH
+    if (!ok && !strstr(what, GPU_CLOCK_MUTANT_CATCH)) {
+        MESSAGE("failed, but not the check meant to catch this mutant: " << doctest::String(what));
+        return;
+    }
+#endif
+    CHECK_MESSAGE(ok, what);
+}
 
 TEST_CASE("the GPU clock's rules and its thread") {
     const auto test_start = std::chrono::steady_clock::now();   // (the waits' clock, from the process's start, is within it)

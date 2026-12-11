@@ -583,9 +583,24 @@ const bool first_failure_ends = [] {
     const char* v = getenv("GPU_CLOCK_DEVICE_FIRST_FAILURE");
     return v && !strcmp(v, "1");
 }();
-// (a check failed: counted, and the run ended there under first_failure_ends)
-void failed() {
+// (a negative control that names the check meant to catch it, its GPU_CLOCK_MUTANT_CATCH (cuts.toml): the run ends at its
+// first failure, and fails only where that failure's line holds the text; a failure at another check passes the run, so
+// the control is reported not caught)
+#ifdef GPU_CLOCK_MUTANT_CATCH
+const char* const mutant_catch = GPU_CLOCK_MUTANT_CATCH;
+#else
+const char* const mutant_catch = nullptr;
+#endif
+// (a check failed, its FAIL line printed: counted, and the run ended there under first_failure_ends or a mutant's catch)
+void failed(const std::string& line) {
     failures++;
+    if (mutant_catch) {
+        const bool caught = line.find(mutant_catch) != std::string::npos;
+        if (!caught) printf("NOT CAUGHT HERE: the first failure is not the check meant to catch this mutant (%s)\n", mutant_catch);
+        fflush(stdout);
+        fflush(stderr);
+        _exit(caught ? 1 : 0);
+    }
     if (first_failure_ends) {
         fflush(stdout);
         fflush(stderr);
@@ -595,7 +610,7 @@ void failed() {
 void check(bool ok, const std::string& what) {
     if (!ok) {
         printf("FAIL  %s\n", what.c_str());
-        failed();
+        failed("FAIL  " + what);
     }
 }
 // (a rule's thread that missed its deadline may still run: the test stops here, before another case or the teardown
@@ -603,6 +618,7 @@ void check(bool ok, const std::string& what) {
 void must(bool ok, const std::string& what) {
     if (ok) return;
     printf("FAIL  %s (stopped here: the rule's thread may still run)\n", what.c_str());
+    failed("FAIL  " + what + " (stopped here: the rule's thread may still run)");
     fflush(stdout);
     fflush(stderr);
     _exit(1);
@@ -617,7 +633,7 @@ void calls_are(const std::string& what, const std::vector<std::string>& want) {
     std::lock_guard lk(mu);
     if (calls != want) {
         printf("FAIL  %s: the calls were%s\n      not%s\n", what.c_str(), joined(calls).c_str(), joined(want).c_str());
-        failed();
+        failed("FAIL  " + what + ": the calls were");
     }
 }
 bool logged(const char* part);
@@ -652,7 +668,7 @@ void calls_between_are(const std::string& what, const std::string& first, const 
     const std::vector<std::string> got(from, end == calls.end() ? end : end + 1);
     if (got != want) {
         printf("FAIL  %s: the calls were%s\n      not%s\n", what.c_str(), joined(got).c_str(), joined(want).c_str());
-        failed();
+        failed("FAIL  " + what + ": the calls were");
     }
 }
 // (the trace up to and with the first `last`: what a thread did after it is the next check's)
@@ -662,7 +678,7 @@ void calls_through_are(const std::string& what, const std::string& last, const s
     const std::vector<std::string> got(calls.begin(), end == calls.end() ? end : end + 1);
     if (got != want) {
         printf("FAIL  %s: the calls were%s\n      not%s\n", what.c_str(), joined(got).c_str(), joined(want).c_str());
-        failed();
+        failed("FAIL  " + what + ": the calls were");
     }
 }
 bool logged(const char* part) {
@@ -1048,12 +1064,37 @@ void handheld_cases() {
     with_power.files[std::string(kHwmon) + "/hwmon7/power1_cap_default"] = "15 W";
     reset(with_power);
     mkwvk::gpu_clock_device_created(true);
-    check(logged("the power limit: no power file)"), "a power file that is not a number: none read");
+    check(logged("the power limit: unavailable)"), "a power file that is not a number: unavailable");
     check(sys.dirs_open == 0, "a power file that is not a number: its folder closed");
+    with_power.files[std::string(kHwmon) + "/hwmon7/power1_cap_default"] = "15000000";
+    // (a power file there but refused at its open, or at its read: unavailable, not none)
+    System power_refused = with_power;
+    power_refused.open_errors[std::string(kHwmon) + "/hwmon7/power1_cap_default"] = EACCES;
+    reset(power_refused);
+    mkwvk::gpu_clock_device_created(true);
+    check(logged("the power limit: unavailable)") && sys.dirs_open == 0, "a power file that cannot be opened: unavailable");
+    System power_unread = with_power;
+    power_unread.read_errors[std::string(kHwmon) + "/hwmon7/power1_cap_default"] = EIO;
+    reset(power_unread);
+    mkwvk::gpu_clock_device_created(true);
+    check(logged("the power limit: unavailable)") && sys.dirs_open == 0, "a power file that cannot be read: unavailable");
     with_power.files.erase(std::string(kHwmon) + "/hwmon7/power1_cap_default");
     reset(with_power);
     mkwvk::gpu_clock_device_created(true);
     check(logged("the power limit: no power file)") && sys.dirs_open == 0, "a hwmon folder with no power file: closed");
+    // (the power file of the render node the device has: renderD129's, though renderD128's says another limit)
+    System second_node = ally;
+    second_node.minor = 129;
+    second_node.dirs[kHwmon] = {".", "..", "hwmon7"};
+    second_node.files[std::string(kHwmon) + "/hwmon7/power1_cap_default"] = "15000000";
+    const std::string hwmon129 = "/sys/dev/char/226:129/device/hwmon";
+    second_node.dirs[hwmon129] = {".", "..", "hwmon3"};
+    second_node.files[hwmon129 + "/hwmon3/power1_cap_default"] = "25000000";
+    reset(second_node);
+    mkwvk::gpu_clock_device_created(true);
+    check(logged("a battery: yes; the power limit: 25.0 W by default)"), "a second render node (226:129): its own power file read");
+    check(!logged("the power limit: 15.0 W by default)") && sys.dirs_open == 0,
+          "a second render node (226:129): not renderD128's power file, its folder closed");
 
     // (only a controller's battery, scope Device, on a desktop with the same APU: not handheld-class, the driver's own)
     System desk;

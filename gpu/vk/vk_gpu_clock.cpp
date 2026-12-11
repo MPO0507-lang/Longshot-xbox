@@ -319,6 +319,7 @@ struct DrmStart {
         char bus[24] = "not said", watts[48] = "no power file";
         if (a.bus_bits) snprintf(bus, sizeof bus, "%u bits", a.bus_bits);
         if (a.power_uw >= 0) snprintf(watts, sizeof watts, "%.1f W by default", a.power_uw / 1e6);
+        else if (a.power_uw == -2) snprintf(watts, sizeof watts, "unavailable");
         logf("vk: GPU clock: RX_VK_GPU_CLOCK=adaptive off the Steam Deck: %s%s (amdgpu's device info: %s, %u compute units, "
              "memory bus %s; a battery: %s; the power limit: %s)", no ? "not a handheld-class AMD APU: " : "a handheld-class AMD APU",
              no ? no : "", !a.read ? "not read" : a.fusion ? "an APU" : "not an APU", a.cus, bus, a.battery ? "yes" : "no", watts);
@@ -369,25 +370,30 @@ struct DrmStart {
         return found;
     }
     // (the card's hwmon power1_cap_default, the firmware's limit rather than one a tool set; -1: none, as on every APU
-    // but Van Gogh)
+    // but Van Gogh; -2: one there that could not be opened or read, or that is not a number, and none other read)
     int64_t power_cap() const {
         char dir[96];
         snprintf(dir, sizeof dir, "/sys/dev/char/%lld:%lld/device/hwmon", (long long)props.renderMajor, (long long)props.renderMinor);
         DIR* d = opendir(dir);
         if (!d) return -1;
         int64_t uw = -1;
+        bool there = false;   // (a power file seen but not read as a number: unavailable rather than none)
         for (const dirent* e; uw < 0 && (e = readdir(d));) {
             if (strncmp(e->d_name, "hwmon", 5)) continue;
             char p[384], text[32] = "";
             snprintf(p, sizeof p, "%s/%s/power1_cap_default", dir, e->d_name);
             char* end = nullptr;
+            errno = 0;   // (an empty file's fgets ends at once, errno as it was)
             if (read_line(p, text, sizeof text)) {
                 const long long v = strtoll(text, &end, 10);
                 if (end != text && *end == 0 && v >= 0) uw = v;
+                else there = true;
+            } else if (errno != ENOENT) {
+                there = true;
             }
         }
         closedir(d);
-        return uw;
+        return uw >= 0 ? uw : there ? -2 : -1;
     }
 };
 
