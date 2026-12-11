@@ -1,6 +1,6 @@
 //! The layout the core fixes read: the heaps of the OptimizeChangeBank thread, the job barriers' mask words, the
-//! high-fps fixes' time object, bodies and registers, the texture heap's ask, the preload manager, and the damaged
-//! textures' stand-ins.
+//! high-fps fixes' time object, bodies and registers, the texture heap's ask, the preload manager, the owned horse
+//! manager, and the damaged textures' stand-ins.
 //!
 //! Everything here is of the supported build (e0f3ccfa). A hook site's register is named here too (a `usize`, the X or
 //! vector register's number), as the site's table entry gives it.
@@ -348,6 +348,41 @@ pub mod ocb {
     pub const MANAGER_REG: usize = 19;
     /// ... the unit chosen (w21; bit 31 set: none).
     pub const CHOSEN_REG: usize = 21;
+}
+
+/// The owned horse manager, OwnedHorseMgr ([`crate::fixes::owned_horse`]), as its register (f_832bd500), its
+/// unregister (f_832bd820), its reset (f_832bbee0) and the scene load's wait for its horses (f_8102dd80) read it.
+pub mod owned_horse {
+    use crate::mem::Field;
+
+    /// The manager's vtable: its first word ...
+    pub const VTABLE_FIELD: Field<u64> = Field::new(0);
+    /// ... OwnedHorseMgr's.
+    pub const VTABLE: u64 = 0x84bc_1b28;
+    /// The slot of the registered copy's actor handle (0: none); the wait polls it.
+    pub const HANDLE_FIRST: u64 = 208;
+    /// The second handle's slot, which the wait polls too.
+    pub const HANDLE_SECOND: u64 = 216;
+    /// The copy held (i32): -1 free, 0 and up held. The register sets it to 0, the unregister and the reset to -1.
+    pub const HELD: Field<i32> = Field::new(368);
+    /// [`HELD`]'s value for a free copy.
+    pub const HELD_FREE: i32 = -1;
+
+    /// An actor handle's first word: its state in the low 16 bits.
+    pub const HANDLE_STATE: Field<u32> = Field::new(0);
+    /// The state's bits of [`HANDLE_STATE`].
+    pub const STATE_MASK: u32 = 0xffff;
+    /// The states of a handle whose actor is torn down (3 made, 4 in the map, 5 and 6 running: layout::spawn), the
+    /// first ...
+    pub const STATE_TEARDOWN_FIRST: u32 = 7;
+    /// ... and the last. The release (f_80b4e2e0) frees a handle in state 9 at once and declines 7, 10 and 11, which
+    /// keep their slot until a later poll.
+    pub const STATE_TEARDOWN_LAST: u32 = 11;
+    /// The release's second argument, as the reset and the unregister pass it.
+    pub const RELEASE_ARG: u64 = 1;
+
+    /// owned.horseWait (the wait's entry): the manager (x0).
+    pub const MANAGER_REG: usize = 0;
 }
 
 /// The textures an incomplete dump damages ([`crate::fixes::damaged_files`]).

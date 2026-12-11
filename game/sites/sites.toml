@@ -3695,6 +3695,9 @@ builds.e0f3ccfa = { fn = "f_806d2530" }
 name = "actors.setPositionDirect" # (the actor's own position set: SeqOneShotSetPlayerPos's, flag 0 directly)
 builds.e0f3ccfa = { fn = "f_80964e70" }
 [[location]]
+name = "actors.handleRelease"     # (an actor handle's slot released: (slot, 1); OwnedHorseMgr's reset's)
+builds.e0f3ccfa = { fn = "f_80b4fa30" }
+[[location]]
 name = "actors.cctChangeRotation"
 builds.e0f3ccfa = { fn = "f_806d8910" }
 [[location]]
