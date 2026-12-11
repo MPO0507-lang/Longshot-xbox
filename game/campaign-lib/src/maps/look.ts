@@ -5,10 +5,11 @@
 // material names one, a set whose own colour is the tinted one's, else its CmnTex_..._Alb; the _Nrm and _Rgh of the
 // same set), and placed where it stands as a static actor. The game draws it with its own
 // light, shadows, fog and upscaler; no texture is shipped. The readers, shared: the content module declares the pieces
-// (src/game-look.ts), the entry leaves the world layer's look out where the game draws it. A map is drawn so when its
-// map.json says `"gameLook": true`, or every map when the setting gameLook is on; else the world layer draws it.
+// (src/game-look.ts), the entry leaves the world layer's look out where the game draws it. Every map is drawn so by
+// default (the user's decision, 2026-12-11); one whose map.json says `"gameLook": false` is drawn by the world layer
+// (its look.glb), and so is every map on a Longshot whose content stage makes no model (`content.model`).
+import { has } from "longshot";
 import files from "longshot/files";
-import settings from "longshot/settings";
 
 import { formatRefused } from "../data/format.ts";
 import type { Vec3 } from "./map.ts";
@@ -25,12 +26,9 @@ export type LookPiece = {
   readonly position: Vec3;
 };
 
-/** Whether every map's look is the game's models (the setting; read once, at the content stage). */
-export const gameLook = (): boolean => settings.get("gameLook") === true;
-
-/** Whether a map's look is the game's models: its map.json says so (a map whose game look is right), or the setting
- *  does for every map. */
-export const lookByGame = (m: CampaignMap): boolean => m.data.gameLook === true || gameLook();
+/** Whether a map's look is the game's models: unless its map.json opts out (`"gameLook": false`), on a Longshot that
+ *  makes models (the content stage and the entry ask the same, so they agree). */
+export const lookByGame = (m: CampaignMap): boolean => m.data.gameLook !== false && has("content.model");
 
 /** A map's look pieces (none when its look was not cut: the world layer draws it). */
 export function lookPieces(m: CampaignMap): LookPiece[] {
@@ -62,6 +60,6 @@ export function lookPieces(m: CampaignMap): LookPiece[] {
 /** A map's look/pieces.json, there once the exporter cut its look. */
 const piecesFile = (m: CampaignMap): string => `${m.data.scene.replace(/[^/]*$/, "")}look/pieces.json`;
 
-/** Whether the game draws a map's look (the setting on, its look cut): the world layer then leaves it. Only whether
+/** Whether the game draws a map's look (not opted out, its look cut): the world layer then leaves it. Only whether
  *  the pieces are there, not read: the entry asks it in a game listener, where a file may not be read. */
 export const drawnByGame = (m: CampaignMap): boolean => lookByGame(m) && files.exists(piecesFile(m));
