@@ -18,9 +18,12 @@ focus): a focused window gets no other action than the one that closes it, so th
   `src/shared.ts`: the catalogue, the texts and the states, shared. `src/main.tsx`: the window. `src/companions.tsx`:
   the corner panel and the marks in the world. While the window is open, or the corner panel or the marks need them
   in play, Progress listens to `progress.changed`, so the game reads the save's values once a second; with none of
-  them, nothing is read. A check shows up to a second and a few frames later. Inside Hyrule Field, Link's area (the
-  lake, the ranch or the field) is the one of the catalogue's line placed nearest him (`content.read.placements`):
-  the game keeps no place of his to read there, its own place volumes only showing a banner.
-- `test/`: its tests, `Longshot.exe mod test game/mods/progress` (also run by `cargo test -p modtool`,
-  `progress_passes_its_tests`).
+  them, nothing is read. The window and the companions also ask `states()` themselves: with no read under 3 s old
+  (the first time in a save, or the window opened again with the corner panel and the marks off), the game reads the
+  whole catalogue at once, in that frame, then once a second again. A check shows up to a second and a few frames
+  later. Inside Hyrule Field, Link's area (the lake, the ranch or the field) is the one of the catalogue's line placed
+  nearest him (`content.read.placements`): the game keeps no place of his to read there, its own place volumes only
+  showing a banner.
+- `test/`: its tests, `Longshot.exe mod test game/mods/progress` (also run by `cargo test -p modtool`, with the other
+  system mods' in `every_system_mod_passes_its_tests`).
 - `strings/`: its own words in the menu's language; the catalogue's texts are `longshot/progress`'s.
