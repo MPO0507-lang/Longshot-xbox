@@ -217,10 +217,7 @@ impl Mod {
                 Ok(to) => to,
                 Err(e) => {
                     for (from, at) in aside.iter().rev() {
-                        // (back under its name only where nothing took it meanwhile)
-                        if std::fs::hard_link(at, from).is_ok() {
-                            let _ = std::fs::remove_file(at);
-                        }
+                        move_back(at, from);
                     }
                     return Err(Error::Failed(format!(
                         "{}: cannot be removed ({e}): no patch of it was removed",
@@ -551,11 +548,21 @@ fn write(path: &Path, data: &[u8]) -> Result<()> {
 
 /// `p` moved to a new name beside it (`.<name>.<pid>.<n>.removed`, the first `n` free) that the loader takes for no
 /// patch: linked there first, which fails where the name is taken (never written over, however a file came to be
-/// there), then its own name removed. A file system without hard links (FAT, say) is an error, the file left.
+/// there), then its own name removed. Where the file system makes no hard links (FAT and exFAT, a game drive or an SD
+/// card), a free name is looked for and the file renamed to it: a file made there between the two could be replaced.
 fn move_aside(p: &Path, name: &str) -> std::io::Result<PathBuf> {
+    move_aside_with(p, name, |a, b| std::fs::hard_link(a, b))
+}
+
+/// [`move_aside`], its link made by `link`.
+fn move_aside_with(
+    p: &Path,
+    name: &str,
+    link: impl Fn(&Path, &Path) -> std::io::Result<()>,
+) -> std::io::Result<PathBuf> {
     for n in 0u32.. {
         let to = p.with_file_name(format!(".{name}.{}.{n}.removed", std::process::id()));
-        match std::fs::hard_link(p, &to) {
+        match link(p, &to) {
             Ok(()) => {
                 if let Err(e) = std::fs::remove_file(p) {
                     let _ = std::fs::remove_file(&to);
@@ -564,10 +571,32 @@ fn move_aside(p: &Path, name: &str) -> std::io::Result<PathBuf> {
                 return Ok(to);
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(e),
+            Err(_) => {
+                if std::fs::symlink_metadata(&to).is_ok() {
+                    continue;
+                }
+                std::fs::rename(p, &to)?;
+                return Ok(to);
+            }
         }
     }
     Err(std::io::Error::other("no free name"))
+}
+
+/// A file moved aside put back under its name, only where nothing has that name: linked back, or renamed where the
+/// file system makes no hard links.
+fn move_back(at: &Path, from: &Path) {
+    match std::fs::hard_link(at, from) {
+        Ok(()) => {
+            let _ = std::fs::remove_file(at);
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(_) => {
+            if std::fs::symlink_metadata(from).is_err() {
+                let _ = std::fs::rename(at, from);
+            }
+        }
+    }
 }
 
 /// `path`, under the mod's `extracted-assets/`, reached through no link: each folder from `extracted-assets/` itself
@@ -983,5 +1012,23 @@ mod tests {
         assert!(!p.exists());
         assert_eq!(std::fs::read(&to).unwrap(), b"patch");
         assert_eq!(std::fs::read(&taken).unwrap(), b"the author's");
+    }
+
+    #[test]
+    fn moving_aside_renames_where_the_file_system_makes_no_hard_links() {
+        let v = Scratch::new("asset-move-aside-fat");
+        let p = v.write("d/a.lspatch", "patch");
+        let pid = std::process::id();
+        let taken = v.write(&format!("d/.a.lspatch.{pid}.0.removed"), "the author's");
+        let no_links = |_: &std::path::Path, _: &std::path::Path| {
+            Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "no hard links (FAT)"))
+        };
+        let to = super::move_aside_with(&p, "a.lspatch", no_links).unwrap();
+        assert_eq!(to, v.path().join(format!("d/.a.lspatch.{pid}.1.removed")));
+        assert!(!p.exists());
+        assert_eq!(std::fs::read(&to).unwrap(), b"patch");
+        assert_eq!(std::fs::read(&taken).unwrap(), b"the author's");
+        super::move_back(&to, &p);
+        assert_eq!(std::fs::read(&p).unwrap(), b"patch");
     }
 }
