@@ -10,7 +10,7 @@
 // knows no campaign. Skipped (`skip`: a run that leaves it out), it ends as it would have: Link put on his mark, the
 // timeline's flags, poses and looks done in their order and given back as at its end, with no camera, picture or sound.
 
-import { animSlots, clearAnimationRules, list as actorList, play, pose, setAnimationRules, setPosition, setRotation } from "longshot/actors";
+import { animSlots, animation, clearAnimationRules, list as actorList, play, pose, setAnimationRules, setPosition, setRotation } from "longshot/actors";
 import audio from "longshot/audio";
 import camera from "longshot/camera";
 import gfx from "longshot/gfx";
@@ -168,6 +168,10 @@ function playOn(c: Cinematic, hooks: CinematicHooks, view: CameraOverride | null
   /** The bodies held (Link's, and each NPC's by its key, as the cinematic names it), as last handed to the game. */
   let linkHeld = false;
   const npcsHeld = new Map<string, string>();
+  /** Each held NPC's actor and the state its body played before the cinematic held it (null: none, or not read), asked
+   *  of it again as it is given back: the game's behaviour of a character does not always ask for its own state again
+   *  (a game NPC stood in the cinematic's last state, or its waiting one, until talked to). */
+  const npcsBefore = new Map<string, { actor: Actor; state: string | null }>();
   let ruled = "[]";
   let over = false;
   const looks = new Set<string>();
@@ -271,6 +275,27 @@ function playOn(c: Cinematic, hooks: CinematicHooks, view: CameraOverride | null
     }
   };
 
+  /** The state an actor's body plays now (null: none, or not read: a Longshot without actors.animation). */
+  const bodyState = (actor: Actor): string | null => {
+    try {
+      return animation(actor)?.find((x) => x.slot === animSlots.body)?.name ?? null;
+    } catch {
+      return null;
+    }
+  };
+
+  /** NPC `npc`'s body given back (its rules cleared already): the state it played before the cinematic asked for again. */
+  const giveBack = (npc: string) => {
+    const was = npcsBefore.get(npc);
+    npcsBefore.delete(npc);
+    if (!was?.state) return;
+    try {
+      if (!play(was.actor, animSlots.body, was.state)) hooks.log(`cinematics: ${npc}'s own ${was.state} not played again now`);
+    } catch (err) {
+      hooks.log(`cinematics: ${npc}'s own ${was.state}: ${String(err)}`);
+    }
+  };
+
   /** An NPC the cinematic names: one of the campaign's by its id (the playing mod's), or one of the game's own by its
    *  actor's name, the nearest to the origin within NPC_NEAR metres. */
   const npcOf = (who: string): { actor: Actor; key: string } | undefined => {
@@ -295,10 +320,13 @@ function playOn(c: Cinematic, hooks: CinematicHooks, view: CameraOverride | null
     } else if ("play" in e && e.npc !== undefined) {
       if (!e.play) {
         npcsHeld.delete(e.npc);
-        return rule();
+        rule();
+        return giveBack(e.npc);
       }
       const n = npcOf(e.npc);
       if (!n) return hooks.log(`cinematics: ${e.npc} is not here: its ${e.play} not played`);
+      // (what it played before: read once, as it is first held)
+      if (!npcsBefore.has(e.npc)) npcsBefore.set(e.npc, { actor: n.actor, state: bodyState(n.actor) });
       npcsHeld.set(e.npc, n.key);
       rule();
       try {
@@ -347,6 +375,7 @@ function playOn(c: Cinematic, hooks: CinematicHooks, view: CameraOverride | null
     linkHeld = false;
     npcsHeld.clear();
     rule();
+    for (const npc of [...npcsBefore.keys()]) giveBack(npc);
     for (const item of looks) hooks.stageLook?.(item, { hidden: false, effects: 1, over: 0.5 });
   };
 
