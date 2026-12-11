@@ -765,7 +765,10 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
         }
         std::fs::create_dir_all(&dir).at(&dir)?;
     }
+    // (a dump's romfs/ moves with the files: dropped, and so moved back, when their swap fails)
+    let tree = folder::RomfsSwap::begin(&p.out, romfs.romfs_dir)?;
     let n = folder::install(&p.out, &files, &fetched.pins, &remove, base)?;
+    tree.commit();
     // (the swap went in: what the game folder has of the builder's that this build is not, out now, never before)
     let gone = folder::after_swap(&p.out, &romfs.remove, romfs.romfs_dir);
     if !gone.is_empty() {
@@ -1113,6 +1116,7 @@ pub fn index_only(game: &GameSource, out: &Path, st: &Stages, r: &Reporter) -> R
     }
     // (in place: a developer's command, or a game folder whose game is already built)
     let placed = st.game.romfs(game, out, &build_core::game_layout::data(out), r)?;
+    folder::RomfsSwap::begin(out, placed.romfs_dir)?.commit();
     // (only the index's own removals: nothing was installed, so an old builder's game in `bin/` stays playable)
     let gone = folder::index_removals(out, &placed.remove, placed.romfs_dir);
     if !gone.is_empty() {

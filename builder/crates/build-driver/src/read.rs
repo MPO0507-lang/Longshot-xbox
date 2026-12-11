@@ -224,9 +224,10 @@ impl GameFiles for ReadStage {
     }
 }
 
-/// A dump's romfs `from` made the game folder `out`'s: hard-linked into its `romfs/`, or, where `link` is refused (the
-/// dump on another drive, a file system without links), read where it is, named in `staging`. Never copied, but from a
-/// network share (`share` says whether it is one), which the Windows sandbox can't let the game read.
+/// A dump's romfs `from` made the game folder `out`'s: hard-linked beside its `romfs/`, to take that folder's place
+/// at the swap, or, where `link` is refused (the dump on another drive, a file system without links), read where it
+/// is, named in `staging`. Never copied, but from a network share (`share` says whether it is one), which the Windows
+/// sandbox can't let the game read. The installed `romfs/` is not touched here: the installed game reads it.
 fn place_dump(
     from: &Path,
     out: &Path,
@@ -236,40 +237,31 @@ fn place_dump(
     link: &dyn Fn(&Path, &Path) -> std::io::Result<()>,
     share: fn(&Path) -> bool,
 ) -> Result<RomfsPlaced> {
-    let dir = out.join("romfs");
-    let there = dir.symlink_metadata().is_ok();
-    let empty = std::fs::read_dir(&dir).is_ok_and(|mut e| e.next().is_none()) && !dir.is_symlink();
-    // (linked now, before the swap, as no 26 GB is staged: the player's own files, which the old build reads the same.
-    // Noted before the first link when the builder makes it from nothing: a build stopped half way leaves a folder
-    // still known for the builder's)
-    let made = !there || empty;
-    if made {
-        std::fs::create_dir_all(out).at(out)?;
-        crate::folder::note_romfs_made(out);
-    }
-    let files = fsx::files_under(from)?.len();
+    let (dir, new) = (out.join("romfs"), out.join(crate::folder::ROMFS_NEW));
+    // (a stopped build's)
+    fsx::remove_tree(&new)?;
+    let files = fsx::files_under(from)?;
     let mut remove: Vec<String> = own.iter().map(|f| f.to_string()).collect();
-    let Some(refused) = fsx::link_tree_with(from, &dir, link)? else {
-        return Ok(RomfsPlaced { files, remove, ..RomfsPlaced::default() });
-    };
+    // (linked whole already, by an earlier build: nothing to make, so an update that changes nothing stays quick)
+    if !files.is_empty() && files.iter().all(|rel| fsx::same_file(&from.join(rel), &dir.join(rel))) {
+        return Ok(RomfsPlaced { files: files.len(), remove, ..RomfsPlaced::default() });
+    }
+    let files = files.len();
+    std::fs::create_dir_all(&new).at(&new)?;
+    let replaced = RomfsPlaced { files, romfs_dir: RomfsDir::Replace, remove: remove.clone(), ..Default::default() };
+    let Some(refused) = fsx::link_tree_with(from, &new, link)? else { return Ok(replaced) };
     // (its whole path, links and `..` resolved, in the spelling the game and its sandbox take: a launcher's
     // canonicalized path is `\\?\X:\...`)
     let whole = layout::plain(std::fs::canonicalize(from).at(from)?);
     if share(&whole) {
-        copy_from_share(from, &dir, out, r)?;
-        return Ok(RomfsPlaced { files, remove, ..RomfsPlaced::default() });
+        copy_from_share(from, &new, out, r)?;
+        return Ok(replaced);
     }
+    fsx::remove_tree(&new)?;
     read_in_place(&whole, staging)?;
     remove.retain(|f| f != ROMFS_NOTE);
-    // (a folder made now goes now, and its note with it, so one the player puts there later is theirs. One an earlier
-    // build made stays whole for that build's game until the swap)
-    let romfs_dir = if made {
-        fsx::remove_tree(&dir)?;
-        crate::folder::forget_romfs_made(out);
-        RomfsDir::None
-    } else {
-        RomfsDir::Remove
-    };
+    // (an earlier build's folder goes at the swap)
+    let romfs_dir = if dir.symlink_metadata().is_ok() { RomfsDir::Remove } else { RomfsDir::None };
     r.warn(
         "romfs_in_place",
         format!(
@@ -430,17 +422,56 @@ mod tests {
         assert_eq!(std::fs::read(out.join("romfs/Pack/ZsDic.pack.zs")).unwrap(), b"theirs");
         assert!(!crate::folder::romfs_made_here(&out), "not taken for the builder's");
         // (none there: made, and noted the builder's; a build after links it again)
+        let build = || swapped(&out, ReadStage.romfs(&game, &out, &staging, &r).unwrap());
         fsx::remove_tree(&out.join("romfs")).unwrap();
-        ReadStage.romfs(&game, &out, &staging, &r).unwrap();
+        build();
         assert!(crate::folder::romfs_made_here(&out));
         assert!(fsx::same_file(&out.join("romfs/Pack/ZsDic.pack.zs"), &dump.join("Pack/ZsDic.pack.zs")));
-        ReadStage.romfs(&game, &out, &staging, &r).unwrap();
+        build();
         // (an empty one, as a stopped build or the player's mkdir leaves it: nothing to lose, made the builder's)
         fsx::remove_tree(&out.join("romfs")).unwrap();
         std::fs::remove_file(out.join(crate::folder::RECORD_FILE)).unwrap(); // (its note: the record's files)
         std::fs::create_dir_all(out.join("romfs")).unwrap();
-        ReadStage.romfs(&game, &out, &staging, &r).unwrap();
+        build();
         assert!(crate::folder::romfs_made_here(&out));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// What a build's swap does with what the read stage placed.
+    fn swapped(out: &Path, placed: RomfsPlaced) {
+        crate::folder::RomfsSwap::begin(out, placed.romfs_dir).unwrap().commit();
+    }
+
+    /// A rebuild leaves the installed `romfs/` as it was until its swap, and a swap that fails puts it back.
+    #[test]
+    fn a_rebuild_leaves_the_installed_romfs_until_its_swap() {
+        let d = crate::scratch("romfs-swap");
+        let (old, new, out, staging) = (d.join("old/romfs"), d.join("new/romfs"), d.join("out"), d.join("staging"));
+        stand_in_dump(&old);
+        stand_in_dump(&new);
+        let r = Reporter::to(Format::Json, Box::new(std::io::sink()));
+        let link = |a: &Path, b: &Path| std::fs::hard_link(a, b);
+        let place = |from: &Path| place_dump(from, &out, &staging, &[ROMFS_NOTE], &r, &link, |_| false).unwrap();
+        let installed_is =
+            |dump: &Path| fsx::same_file(&out.join("romfs/Pack/ZsDic.pack.zs"), &dump.join("Pack/ZsDic.pack.zs"));
+        swapped(&out, place(&old));
+        assert!(installed_is(&old));
+        let placed = place(&new);
+        assert!(installed_is(&old), "the build in progress changes nothing the installed game reads");
+        drop(crate::folder::RomfsSwap::begin(&out, placed.romfs_dir).unwrap());
+        assert!(installed_is(&old), "a swap that did not finish is undone");
+        swapped(&out, placed);
+        assert!(installed_is(&new) && crate::folder::romfs_made_here(&out));
+        // (a link refused part way: the installed folder stays whole until the swap takes it out)
+        let some = std::cell::Cell::new(0);
+        let part = |a: &Path, b: &Path| {
+            some.set(some.get() + 1);
+            if some.get() > 1 { Err(std::io::Error::other("refused")) } else { std::fs::hard_link(a, b) }
+        };
+        let placed = place_dump(&old, &out, &staging, &[ROMFS_NOTE], &r, &part, |_| false).unwrap();
+        assert!(installed_is(&new) && !out.join(crate::folder::ROMFS_NEW).exists());
+        swapped(&out, placed);
+        assert!(!out.join("romfs").exists() && !crate::folder::romfs_made_here(&out));
         std::fs::remove_dir_all(&d).unwrap();
     }
 
@@ -454,7 +485,7 @@ mod tests {
         let r = Reporter::to(Format::Json, Box::new(std::io::sink()));
         let refused = |_: &Path, _: &Path| Err(std::io::Error::other("refused"));
         let placed = place_dump(&dump, &out, &staging, &[ROMFS_NOTE], &r, &refused, |_| false).unwrap();
-        assert!(!out.join("romfs").exists());
+        assert!(!out.join("romfs").exists() && !out.join(crate::folder::ROMFS_NEW).exists());
         assert!(placed.remove.is_empty(), "the note this build installs is not removed");
         let noted = build_core::game_layout::romfs_noted(&staging.join(ROMFS_NOTE)).unwrap();
         assert_eq!(noted, layout::plain(std::fs::canonicalize(&dump).unwrap()));
@@ -463,7 +494,7 @@ mod tests {
         assert!(!crate::folder::romfs_made_here(&out), "the player's folder is not taken for the builder's");
         // (a share's is copied, the Windows sandbox reading none)
         let (out, staging) = (d.join("out-share"), d.join("staging-share"));
-        place_dump(&dump, &out, &staging, &[ROMFS_NOTE], &r, &refused, |_| true).unwrap();
+        swapped(&out, place_dump(&dump, &out, &staging, &[ROMFS_NOTE], &r, &refused, |_| true).unwrap());
         assert!(out.join("romfs/Pack/ZsDic.pack.zs").is_file() && !staging.join(ROMFS_NOTE).exists());
         std::fs::remove_dir_all(&d).unwrap();
     }

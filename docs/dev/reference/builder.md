@@ -73,8 +73,9 @@ flowchart TD
    its own, beside the patches, the image, the lift and the compile: it reads the .nup, they compute. Then, on that
    thread, the assets (texts, prompts, shader list, pipeline lists, icon), into the work folder's `finish/`. The
    romfs's index, its note and the damaged files' list are written there too, and so are the game's name and icon:
-   nothing of the game folder changes before the finish (but a dump's `romfs/`, linked into it: its 26 GB is not
-   staged).
+   nothing the installed game reads changes before the finish (a dump's romfs is linked into the game folder as
+   `romfs.longshot-new/`, as its 26 GB is not staged, and takes `romfs/`'s place in the finish's swap, which puts the
+   old folder back if it fails).
 3. **Lift** (`lift`, `lift::whole`): unchanged units kept by their keys, a whole lift taken from the lifts' store by
    its key. The units' texts are not written ([below](#the-units-texts)).
 4. **Compile** (`compile`, `build_compile`): every object by its key from the object store, the rest compiled (a lifted

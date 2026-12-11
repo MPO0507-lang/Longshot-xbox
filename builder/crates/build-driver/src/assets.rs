@@ -83,13 +83,20 @@ fn folder_of(game: &Path, data: &Path) -> PathBuf {
     romfs_noted(&data.join(ROMFS_NOTE)).unwrap_or_else(|| game.join("romfs"))
 }
 
-/// The game's romfs: the staged index, else the staged name of the dump's folder, else the game folder's linked one.
+/// The game's romfs: the staged index, else the staged name of the dump's folder, else the linked folder this build
+/// is about to put in, else the installed one.
 fn open(at: &AssetPlaces<'_>) -> Result<Box<dyn Romfs>> {
     let idx = at.into.join(INDEX_FILE);
     if idx.is_file() {
         return Ok(Box::new(indexed(&idx)?));
     }
-    Ok(Box::new(Folder::new(&folder_of(at.out, at.into))?))
+    let new = at.out.join(crate::folder::ROMFS_NEW);
+    let folder = match romfs_noted(&at.into.join(ROMFS_NOTE)) {
+        Some(dump) => dump,
+        None if new.is_dir() => new,
+        None => at.out.join("romfs"),
+    };
+    Ok(Box::new(Folder::new(&folder)?))
 }
 
 fn with<T>(at: &AssetPlaces<'_>, f: impl FnOnce(&build_assets::Finish<'_>) -> Result<T>) -> Result<T> {
