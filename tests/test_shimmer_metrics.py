@@ -348,7 +348,8 @@ class ShimmerMetricsTests(unittest.TestCase):
             self.assertEqual(plan_u["runs"][0]["env"]["RX_VK_AUTO_PRESET"], "0")
             self.assertEqual(plan_u["runs"][0]["env"]["HOS_ENV_FILE"], plan_u["runs"][0]["env_file"])
 
-        # --env LONGSHOT_SET preserves escaped commas intact and appends SKIP_TITLE with explicit precedence.
+        # --env LONGSHOT_SET preserves escaped commas intact (including trailing `\,`) and appends
+        # SKIP_TITLE as a separate entry with explicit precedence.
         raw_set = r"mod/a:label=hello\, world,mod/b:note=skip_title_screen=0"
         r_allow = subprocess.run([sys.executable, "-I", "-B", str(DEV_SCRIPT), "shimmer", "capture",
                                   "--moving", "--fps-cap", "30",
@@ -362,6 +363,31 @@ class ShimmerMetricsTests(unittest.TestCase):
         self.assertEqual(env0["RX_VK_AUTO_PRESET"], "0")
         self.assertIn("HOS_PRESENT_TRACE", env0)
         self.assertIn("HOS_ENV_FILE", env0)
+
+        trailing_escaped = r"mod/a:label=hello\,"
+        r_trail = subprocess.run([sys.executable, "-I", "-B", str(DEV_SCRIPT), "shimmer", "capture",
+                                  "--moving", "--fps-cap", "30",
+                                  "--env", f"LONGSHOT_SET={trailing_escaped}", "--dry-run"],
+                                 capture_output=True, text=True)
+        self.assertEqual(r_trail.returncode, 0, r_trail.stderr)
+        plan_t = json.loads(r_trail.stdout)
+        self.assertEqual(plan_t["runs"][0]["env"]["LONGSHOT_SET"], f"{trailing_escaped},{self.shimmer.SKIP_TITLE}")
+
+        # Direct _merge_longshot_set edge cases matching run_set.rs's `\,`-only escape grammar.
+        self.assertEqual(self.shimmer._merge_longshot_set(""), self.shimmer.SKIP_TITLE)
+        self.assertEqual(self.shimmer._merge_longshot_set(" , , "), self.shimmer.SKIP_TITLE)
+        self.assertEqual(
+            self.shimmer._merge_longshot_set(r",mod/a:label=hello\,, "),
+            f"{trailing_escaped},{self.shimmer.SKIP_TITLE}",
+        )
+        self.assertEqual(
+            self.shimmer._merge_longshot_set(r"mod/a:path=C:\dir\\,"),
+            rf"mod/a:path=C:\dir\\,,{self.shimmer.SKIP_TITLE}",
+        )
+        self.assertEqual(
+            self.shimmer._merge_longshot_set("mod/a:path=C:\\dir\\"),
+            f"mod/a:path=C:\\dir\\ ,{self.shimmer.SKIP_TITLE}",
+        )
 
         # Stale PNGs in --out are refused by _check_clean_run_dir.
         with self.assertRaisesRegex(ValueError, "stale PNGs"):

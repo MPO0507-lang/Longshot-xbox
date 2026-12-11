@@ -634,14 +634,25 @@ def _parse_env_list(items: list[str]) -> dict[str, str]:
     return env
 
 
+def _strip_unescaped_edge_commas(text: str) -> str:
+    """Strip whitespace and unescaped edge separator commas while keeping escaped `\\,` intact."""
+    s = (text or "").strip()
+    while s.startswith(","):
+        s = s[1:].lstrip()
+    while s.endswith(",") and not s.endswith(r"\,"):
+        s = s[:-1].rstrip()
+    return s
+
+
 def _merge_longshot_set(extra_val: str) -> str:
-    scripts_dir = str(Path(__file__).resolve().parent)
-    if scripts_dir not in sys.path:
-        sys.path.insert(0, scripts_dir)
-    from devtools import runset
-    # Preserve the supplied LONGSHOT_SET intact (including escaped commas `\,`) and append SKIP_TITLE
-    # last so run_set.rs's later-entry-wins rule gives skip_title_screen=1 explicit precedence.
-    return runset.joined(extra_val, [SKIP_TITLE])
+    # Preserve the supplied LONGSHOT_SET intact (including values ending in escaped commas `\,`)
+    # and append SKIP_TITLE last so run_set.rs's later-entry-wins rule gives skip_title_screen=1
+    # explicit precedence without letting a trailing backslash swallow the separator comma.
+    current = _strip_unescaped_edge_commas(extra_val)
+    if not current:
+        return SKIP_TITLE
+    sep = " ," if current.endswith("\\") else ","
+    return f"{current}{sep}{SKIP_TITLE}"
 
 
 RESERVED_CAPTURE_ENV = frozenset({
