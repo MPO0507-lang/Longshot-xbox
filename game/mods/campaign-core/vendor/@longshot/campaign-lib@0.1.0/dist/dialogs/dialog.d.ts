@@ -82,6 +82,11 @@ export type Dialog = {
      *  own talks do (true when left out; `false` for one that keeps facing its work). Not for a new character, whose
      *  copy's talk turns it already. */
     readonly turn?: boolean;
+    /** A character of the game's taken (npc/3 `takes`): its talk is this dialog (and a keeper's sale in it) only while
+     *  this flag is set, its own whole game talk (its shop, its game, its task) while it is clear: the campaign's flag
+     *  (`":id"`) or one of the game's by its name. Left out: this dialog always, in place of its own. Not for a new
+     *  character (`look`), whose talk is ours alone. */
+    readonly while?: string;
 };
 export declare const DIALOG: Versions<Dialog>;
 export declare function readDialogFile(file: string, value: Json): Dialog;
@@ -123,12 +128,19 @@ export declare const names: {
     off: (d: number) => string;
     /** Set by a talk with no trigger to say (it ends at once). */
     quiet: string;
+    /** Stands for the campaign's flag a taken character's dialog is said under (its `while`, a `":id"`): kept equal to
+     *  it by the runtime, read by the game's talk flow before it starts. */
+    under: (d: number) => string;
     /** The line's message label, in the campaign's talk file. */
     label: (dialog: Dialog, t: Trigger, i: number) => string;
     /** An answer's label: the game names a question's answers by number, a label of four digits in the question's own
      *  file (`ChoiceLabel1` 7: "0007"). `n` from 1, each question's two in a row. */
     answer: (n: number) => string;
 };
+/** The flag a taken character's dialog (`i`: its place among the campaign's) is said under, as its talk's check reads
+ *  it: one of the game's by its name as written; the campaign's (`":id"`) by the content flag that stands for it
+ *  (`names.under`). */
+export declare const underReads: (d: Dialog, i: number) => string;
 /** Every line a trigger may say, each by its place `i` (its flag `Line<k>n<i>`, its label): its inquiries, then its
  *  question's `declined` lines, then its `short` ones. */
 export declare function spoken(t: Trigger): readonly Inquiry[];

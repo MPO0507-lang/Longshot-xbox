@@ -48,6 +48,8 @@ function* dialogsRead(known, read, exists, list) {
             at.field("npc").fail(`no NPC "${d.npc}" in data/npcs`);
         if (d.turn !== undefined && !npc.takes)
             at.field("turn").fail(`${d.npc} is a new character (its "look"): its talk turns it to Link already; "turn" is for a character of the game's taken ("takes")`);
+        if (d.while !== undefined && !npc.takes)
+            at.field("while").fail(`${d.npc} is a new character (its "look"): its talk is this dialog alone; "while" is for a character of the game's taken ("takes"), its own talk kept while the flag is clear`);
         const folder = file.split("/").at(-2);
         if (folder !== d.npc)
             at.field("npc").fail(`a dialog is in its NPC's folder: this one is in ${dialogsDir()}/${folder}, not ${dialogsDir()}/${d.npc}`);
