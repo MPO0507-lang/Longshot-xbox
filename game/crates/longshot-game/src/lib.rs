@@ -241,7 +241,7 @@ mod libm_tests {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../host/sdk_maths.c");
         let shims = std::fs::read_to_string(&path).expect("host/sdk_maths.c");
         let hooked: Vec<_> = shims.lines().map(str::trim).filter(|line| line.starts_with("ENTRY_HOOK_SYM")).collect();
-        let selected = ["powf", "expf", "exp2f", "acos", "logf", "log2f", "log10f", "asinf"];
+        let selected = ["powf", "expf", "exp2f", "acos", "logf", "log2f", "log10f", "tanf", "asinf"];
         let declarations = selected.map(|name| format!("ENTRY_HOOK_SYM_AT({name}, game_libm_active);"));
         assert_eq!(hooked, declarations);
     }

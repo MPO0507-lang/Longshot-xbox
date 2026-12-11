@@ -8,4 +8,5 @@ ENTRY_HOOK_SYM_AT(acos, game_libm_active);
 ENTRY_HOOK_SYM_AT(logf, game_libm_active);
 ENTRY_HOOK_SYM_AT(log2f, game_libm_active);
 ENTRY_HOOK_SYM_AT(log10f, game_libm_active);
+ENTRY_HOOK_SYM_AT(tanf, game_libm_active);
 ENTRY_HOOK_SYM_AT(asinf, game_libm_active);

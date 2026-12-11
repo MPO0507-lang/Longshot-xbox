@@ -29,7 +29,7 @@ The paired kit measured the kernel through the direct C entry against main's lif
 | `log2f` | 25.94 / 3.01 | 25.94 / 3.01 | wired |
 | `log10f` | 24.76 / 5.72 | 24.76 / 5.72 | wired |
 | `atanf` | 20.54 / 3.88 | 20.54 / 3.88 | left unwired, 5.29× faster with FZ off and not yet probed for stack residue |
-| `tanf` | 6.42 / 3.49 | 6.41 / 3.49 | left unwired; 1.84× faster since the control probe (6.51 against 6.47 before it) |
+| `tanf` | 6.42 / 3.49 | 6.41 / 3.49 | wired |
 | `asinf` | 16.96 / 2.87 | 16.97 / 2.90 | wired |
 | `fmodf` | 20.54 / 5.17 | 17.74 / 5.17 | no entry hook yet |
 | `round` | 7.29 / 2.23 | 7.29 / 2.17 | no entry hook yet |
