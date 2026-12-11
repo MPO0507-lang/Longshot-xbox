@@ -79,14 +79,15 @@ host's `nn_fs.c`) asks `title_media::served` before `title_skip` and the layers.
 | The title's | RomFS path | Opened by | What is served |
 |---|---|---|---|
 | video | `Event/Movie/Dm_Title_0005.webm` | `MovieOperateThread`, once, as the title starts its movie (after the mods start) | the mod's WebM as it is (`video_ok`: EBML, DocType `webm`, a `V_AV1` track) |
-| music | `Sound/Resource/Stream/Dm_Title_0005.bwav` | the audio thread, beside the movie | the mod's Ogg/WAV made a BWAV (`bwav::from_sound`), cached in `modcache/title-screen/` |
+| music | `Sound/Resource/Stream/Dm_Title_0005.bwav` | the audio thread, beside the movie | the mod's Ogg/WAV made the game's stream (Opus here, `bwav::opus::write`; DSP-ADPCM `bwav::from_sound`), cached in `modcache/title-screen/` |
 
 The game's movie (probed 2026-11-30): WebM, AV1 Main 8-bit 4:2:0 1920x1080, 60/1 CFR, limited range, BT.709 primaries
 and matrix, sRGB transfer, no audio, a keyframe every 321 frames, 99.1 s. The host's `nn_video.c` decodes it (dav1d).
 
-**The music is not replaced yet.** The title's stream is 6 channels (pans 0 to 5) of codec 2, 48 kHz, 98.6 s, not
-looping; its first 49152 samples are a prefetch in `Sound/Resource/Event_Dm_Title_0005.bars.zs`, with the stream's
-CRC. The game plays the prefetch from the archive, then the rest from the stream, so a replacement needs both: a
-codec-2 BWAV writer, and the archive rebuilt with a prefetch of the new stream (content.md's "Not yet: a sound inside a
-`.bars` archive"). Until then `title_media::music_replaceable` refuses (`bwav::stream`: only 1 or 2 channels of
-DSP-ADPCM), `setMusic` answers false, and `showCampaign` leaves the music, said in the log.
+**The music.** The title's stream is 6 channels (pans 0 to 5) of Opus, 48 kHz, 98.6 s, not looping; its first 49152
+samples (`title_media::MUSIC_PREFETCH`, silent) are a prefetch in `Sound/Resource/Event_Dm_Title_0005.bars.zs`. The
+game plays the prefetch from the archive, then the rest from the stream, so a made stream keeps the prefetch's channel
+table: `title_media::make_music` encodes the mod's left and right with the game's own libopus (`host_sys::opus`) on
+the channels of pan 0 and 1, the others silent, each at its place in the game's file (`bwav::opus::write`), and the
+music starts after the silent prefetch. A game whose title stream is DSP-ADPCM gets `bwav::from_sound`'s. The player's
+side is docs/modding/title-screen.md#music.
