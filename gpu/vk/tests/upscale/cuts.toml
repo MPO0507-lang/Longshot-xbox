@@ -317,7 +317,7 @@ block = "void jitter_sample(MkwVkJitter* out)"
 source = "host/rx_backend.c"
 block = "int hos_dlss_jitter_clip("
 
-# (test_upscale_fallback: upscale_stub with the fixed shares' keys, finish_upscale_picture, and dispatch's stub branch)
+# (upscale_fallback: upscale_stub with the fixed shares' keys, finish_upscale_picture, and dispatch's stub branch)
 [upfb_stub]
 source = "gpu/vk/vk_draw.cpp"
 parts = [{block = "bool fixed_share_network(uint64_t key)"}, {block = "bool upscale_stub("}, {block = "static void finish_upscale_picture("}]
@@ -335,7 +335,7 @@ source = "gpu/vk/vk_draw.cpp"
 between = ["if (stub_picture)", "return void(st_dispatches++);"]
 end_first = true
 
-# (test_upscale_independent: the window scaler and its init)
+# (upscale_independent: the window scaler and its init)
 [upind_drop_pipe]
 source = "gpu/vk/vk_framegen.cpp"
 block = "void drop_pipe("
