@@ -59,7 +59,14 @@ export type World = {
 };
 
 /** A shockwave spreading: its ring redrawn bigger each frame until its time is up. */
-export type Wave = { readonly at: V; readonly radius: number; readonly time: number; readonly color: string; t: number; ring: Shape | null };
+export type Wave = {
+  readonly at: V;
+  readonly radius: number;
+  readonly time: number;
+  readonly color: string;
+  t: number;
+  ring: Shape | null;
+};
 
 /** A move running: the step it is at, the seconds into that step, the point it aims at, its rings. */
 type Run = {
@@ -94,13 +101,36 @@ export type Moves = {
   guarding: number;
 };
 /** A thing thrown (a `spawn` step's), flying: `damage` is what it does to Link, its enemy's attack counted in. */
-export type Bone = { readonly shape: Shape; pos: V; readonly dir: V; readonly speed: number; left: number; spin: number; readonly radius: number; readonly damage: number; readonly shieldable: boolean; readonly yaw: number; readonly from: Actor };
+export type Bone = {
+  readonly shape: Shape;
+  pos: V;
+  readonly dir: V;
+  readonly speed: number;
+  left: number;
+  spin: number;
+  readonly radius: number;
+  readonly damage: number;
+  readonly shieldable: boolean;
+  readonly yaw: number;
+  readonly from: Actor;
+};
 
 const FLASH = "#ffd060";
 const flat = (a: V, b: V) => Math.hypot(a.x - b.x, a.z - b.z);
 const yawTo = (a: V, b: V) => (Math.atan2(b.x - a.x, b.z - a.z) * 180) / Math.PI;
 
-export const movesFor = (e: Enemy): Moves => ({ cool: e.moves.map((m) => m.first), pause: 0, run: null, held: null, walking: 0, body: null, state: null, waves: [], unguard: null, guarding: 0 });
+export const movesFor = (e: Enemy): Moves => ({
+  cool: e.moves.map((m) => m.first),
+  pause: 0,
+  run: null,
+  held: null,
+  walking: 0,
+  body: null,
+  state: null,
+  waves: [],
+  unguard: null,
+  guarding: 0,
+});
 
 /** Whether one of its moves is on (the clip player can leave it be). */
 export const moving = (s: Moves): boolean => s.run !== null;
@@ -132,7 +162,13 @@ function playBody(e: Enemy, s: Moves, dt: number, w: World): void {
 }
 
 /** Its cues of a clip or a state that fall in (before, now]: each sound once, or each `every` seconds from its time. */
-function cue(cues: readonly Cue[] | undefined, before: number, now: number, marks: readonly { at: number; name: string }[], w: World): void {
+function cue(
+  cues: readonly Cue[] | undefined,
+  before: number,
+  now: number,
+  marks: readonly { at: number; name: string }[],
+  w: World,
+): void {
   if (!cues) return;
   for (const c of cues) {
     const at = c.at ?? marks.find((m) => m.name === c.mark)?.at;
@@ -184,7 +220,11 @@ function spread(s: Moves, dt: number): void {
       continue;
     }
     const u = v.t / v.time;
-    v.ring = gfx.world.circle({ x: v.at.x, y: v.at.y + 0.06, z: v.at.z }, Math.max(0.1, v.radius * Math.sqrt(u)), { color: v.color, width: Math.max(1, 8 * (1 - u)), occlude: "none" });
+    v.ring = gfx.world.circle({ x: v.at.x, y: v.at.y + 0.06, z: v.at.z }, Math.max(0.1, v.radius * Math.sqrt(u)), {
+      color: v.color,
+      width: Math.max(1, 8 * (1 - u)),
+      occlude: "none",
+    });
   }
 }
 
@@ -216,7 +256,11 @@ function walk(e: Enemy, s: Moves, foe: Foe, dt: number, w: World): void {
   if (!wk) return;
   // (more than 3 m from where it is held in a frame: placed there, by the game or a test, not a step or a charge of its
   // own, which come a metre a frame at most: held there from now on)
-  if (!s.held || s.run?.free || Math.hypot(foe.position.x - s.held.x, foe.position.y - s.held.y, foe.position.z - s.held.z) > PLACED) {
+  if (
+    !s.held ||
+    s.run?.free ||
+    Math.hypot(foe.position.x - s.held.x, foe.position.y - s.held.y, foe.position.z - s.held.z) > PLACED
+  ) {
     s.held = { ...foe.position };
     s.walking = 0;
     return;
@@ -231,7 +275,11 @@ function walk(e: Enemy, s: Moves, foe: Foe, dt: number, w: World): void {
     const d = flat(s.held, l);
     if (!moving(s) && d > wk.near) {
       const step = Math.min(wk.speed * dt, d - wk.near);
-      s.held = { x: s.held.x + ((l.x - s.held.x) / d) * step, y: s.held.y, z: s.held.z + ((l.z - s.held.z) / d) * step };
+      s.held = {
+        x: s.held.x + ((l.x - s.held.x) / d) * step,
+        y: s.held.y,
+        z: s.held.z + ((l.z - s.held.z) / d) * step,
+      };
       s.walking = wk.speed;
       // (the game's AI plays its own states while it stands; walked by the campaign, its walk is played again)
       if (wk.state && w.state?.() !== wk.state) w.animate?.(wk.state);
@@ -273,7 +321,16 @@ export function stepMoves(e: Enemy, s: Moves, foe: Foe, dt: number, w: World, bo
   if (i < 0) return;
   const m = e.moves[i];
   s.cool[i] = m.every;
-  s.run = { m, i: 0, t: 0, aim: null, from: { ...(s.held ?? foe.position) }, rings: [], waiting: null, free: m.steps.some((x) => x.step === "leap" || x.step === "dash") };
+  s.run = {
+    m,
+    i: 0,
+    t: 0,
+    aim: null,
+    from: { ...(s.held ?? foe.position) },
+    rings: [],
+    waiting: null,
+    free: m.steps.some((x) => x.step === "leap" || x.step === "dash"),
+  };
   // (its first steps at once, up to one that takes time: that one counts from the next frame)
   runSteps(e, s, s.run, foe, 0, w, bones);
 }
@@ -314,7 +371,8 @@ function step(e: Enemy, s: Moves, r: Run, st: Step, foe: Foe, dt: number, w: Wor
       // (where Link stood may be in the air, a jump or a ledge's edge: the point on the ground under it, once the
       //  navmesh answers, its rings moved there; not once the move has used it)
       void onGround(to).then((g) => {
-        if (s.run !== r || r.aim !== to || r.m.steps.slice(0, r.i).some((x) => x.step === "leap" || x.step === "hit")) return;
+        if (s.run !== r || r.aim !== to || r.m.steps.slice(0, r.i).some((x) => x.step === "leap" || x.step === "hit"))
+          return;
         r.aim = { x: g.x, y: g.y, z: g.z };
         for (const ring of r.rings) if (ring.at === "aim") ring.shape.moveTo({ x: g.x, y: g.y + 0.05, z: g.z });
       });
@@ -322,7 +380,15 @@ function step(e: Enemy, s: Moves, r: Run, st: Step, foe: Foe, dt: number, w: Wor
     }
     case "ring": {
       const p = at(st.at);
-      if (p) r.rings.push({ shape: gfx.world.circle({ x: p.x, y: p.y + 0.05, z: p.z }, st.radius, { color: st.color, width: 4, occlude: "none" }), at: st.at });
+      if (p)
+        r.rings.push({
+          shape: gfx.world.circle({ x: p.x, y: p.y + 0.05, z: p.z }, st.radius, {
+            color: st.color,
+            width: 4,
+            occlude: "none",
+          }),
+          at: st.at,
+        });
       return true;
     }
     case "wait": {
@@ -358,7 +424,11 @@ function step(e: Enemy, s: Moves, r: Run, st: Step, foe: Foe, dt: number, w: Wor
       r.t += dt;
       const u = Math.min(1, r.t / st.time);
       const lift = 4 * st.height * u * (1 - u);
-      foe.actor.setPosition({ x: r.from.x + (to.x - r.from.x) * u, y: r.from.y + (to.y - r.from.y) * u + lift, z: r.from.z + (to.z - r.from.z) * u });
+      foe.actor.setPosition({
+        x: r.from.x + (to.x - r.from.x) * u,
+        y: r.from.y + (to.y - r.from.y) * u + lift,
+        z: r.from.z + (to.z - r.from.z) * u,
+      });
       return u >= 1;
     }
     case "dash": {
@@ -404,7 +474,19 @@ function step(e: Enemy, s: Moves, r: Run, st: Step, foe: Foe, dt: number, w: Wor
       // (its hit is the enemy's: times its attack here, as a `hit` step's is where it is dealt; the thing flies on by
       //  itself, with no enemy to ask once it lands)
       const damage = Math.max(0, Math.round(st.damage * e.stats.attack));
-      bones.push({ shape, pos: from, dir, speed: st.speed, left: st.reach, spin: 0, radius: st.radius, damage, shieldable: st.shieldable, yaw, from: foe.actor });
+      bones.push({
+        shape,
+        pos: from,
+        dir,
+        speed: st.speed,
+        left: st.reach,
+        spin: 0,
+        radius: st.radius,
+        damage,
+        shieldable: st.shieldable,
+        yaw,
+        from: foe.actor,
+      });
       return true;
     }
     case "guard": {

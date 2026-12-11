@@ -20,4 +20,7 @@ const foes = declareEnemies(enemies);
 log.info(`battles: ${Object.keys(foes).length} enemies made, ${encounters.length} encounters checked`);
 // (the game's enemies taken: only the life a file states changes their actor, every one of it; attack and guard are
 // the runtime's rules)
-if (taken.length) log.info(`battles: ${taken.length} of the game's enemies taken, ${declareTaken(taken).length} given a life of the campaign's`);
+if (taken.length)
+  log.info(
+    `battles: ${taken.length} of the game's enemies taken, ${declareTaken(taken).length} given a life of the campaign's`,
+  );

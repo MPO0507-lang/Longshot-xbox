@@ -5,7 +5,23 @@
 // (moves.ts). Won when the last wave is down: what it sets and gives. Lost when Link falls or leaves the map.
 
 import type { Actor } from "longshot";
-import { animSlots, animation, clearPose, damaged, died, list, play, remove, removed, clearAnimationRules, setAnimationRules, setLife, setPose, setVisible, spawn } from "longshot/actors";
+import {
+  animSlots,
+  animation,
+  clearPose,
+  damaged,
+  died,
+  list,
+  play,
+  remove,
+  removed,
+  clearAnimationRules,
+  setAnimationRules,
+  setLife,
+  setPose,
+  setVisible,
+  spawn,
+} from "longshot/actors";
 import { rumble } from "longshot/input";
 import files from "longshot/files";
 import gfx from "longshot/gfx";
@@ -23,7 +39,13 @@ import { placed, turnOf, turned } from "../vendor/@longshot/campaign-lib@0.1.0/d
 import { campaignMap, inMap } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/names.js";
 import { flagsReady, getFlag, setFlag } from "../vendor/@longshot/campaign-lib@0.1.0/dist/flags/client.js";
 import { addRupees, giveItem } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/purse.js";
-import { type Rigged, playClip, releaseRig, rigOn, stepRig } from "../vendor/@longshot/campaign-lib@0.1.0/dist/rigs/animate.js";
+import {
+  type Rigged,
+  playClip,
+  releaseRig,
+  rigOn,
+  stepRig,
+} from "../vendor/@longshot/campaign-lib@0.1.0/dist/rigs/animate.js";
 import { spawnType, wonFlag } from "../vendor/@longshot/campaign-lib@0.1.0/dist/battles/catalog.js";
 import type { Encounter } from "@longshot/campaign-lib/battles/encounter";
 import { type Enemy, type PosedBone, thrown } from "../vendor/@longshot/campaign-lib@0.1.0/dist/battles/enemy.js";
@@ -77,7 +99,13 @@ type Battle = {
 };
 
 /** `type` is what it was spawned as (the game's actor file, or the campaign's copy `:<GameId>`): what makes another. */
-type Seen = { readonly type: string; readonly at: V; readonly yaw: number; readonly life: number | null; readonly enemy: string | null };
+type Seen = {
+  readonly type: string;
+  readonly at: V;
+  readonly yaw: number;
+  readonly life: number | null;
+  readonly enemy: string | null;
+};
 
 let battle: Battle | null = null;
 /** Fallen foes whose death clip still plays after their battle ended (the last one's, as a win ends it at once). */
@@ -194,7 +222,13 @@ function end(campaign: readonly Item[], won: boolean, why: string): void {
 function dress(b: Battle, key: string, e: Enemy): void {
   const a = list({ key })[0];
   if (!a) return;
-  const d: Dressed = { enemy: e, shape: null, rigged: null, moves: e.moves.length || e.walk ? movesFor(e) : null, dying: null };
+  const d: Dressed = {
+    enemy: e,
+    shape: null,
+    rigged: null,
+    moves: e.moves.length || e.walk ? movesFor(e) : null,
+    dying: null,
+  };
   const mesh = e.mesh;
   if (mesh?.file && models.has(mesh.file)) {
     const [x, y, z] = mesh.offset;
@@ -210,11 +244,13 @@ function dress(b: Battle, key: string, e: Enemy): void {
   b.ruled.add(a.type);
   // (its attack on the game's own blows of its type, which the game marks as another's; its moves' hits, actors.damage's,
   //  marked the player's, are scaled where they are dealt: stepDressed's hurt)
-  if (e.stats.attack !== 1) b.undo.push(damageTaken.add({ scale: e.stats.attack, where: { sourceKind: "other", source: { owner: a.type } } }));
+  if (e.stats.attack !== 1)
+    b.undo.push(damageTaken.add({ scale: e.stats.attack, where: { sourceKind: "other", source: { owner: a.type } } }));
   if (e.stats.guard !== 1) b.undo.push(damageDealt.add({ scale: e.stats.guard, where: { target: a.type } }));
   // (an own enemy's carrier fights only through the campaign's moves: its own blows, which the game marks as not the
   //  player's, do nothing; the moves' hits, actors.damage's, the game marks as the player's)
-  if (e.own) b.undo.push(damageTaken.add({ scale: 0, last: true, where: { sourceKind: "other", source: { owner: a.type } } }));
+  if (e.own)
+    b.undo.push(damageTaken.add({ scale: 0, last: true, where: { sourceKind: "other", source: { owner: a.type } } }));
 }
 
 /** An arena's point in the game: a campaign map's is its scene's, lifted and placed as the map is (`cinder-hall`); a game map's
@@ -274,7 +310,9 @@ function again(campaign: readonly Item[], b: Battle, key: string, last: Seen, en
   b.keys.delete(key);
   b.seen.delete(key);
   b.spawning++;
-  log.warn(`${b.enc.id}: ${last.enemy ?? last.type} taken away by the game with its life left (${last.life ?? "?"}): made again where it was`);
+  log.warn(
+    `${b.enc.id}: ${last.enemy ?? last.type} taken away by the game with its life left (${last.life ?? "?"}): made again where it was`,
+  );
   b.madeAs.delete(key);
   spawn({ type: last.type, position: last.at, rotation: { yaw: last.yaw } })
     .then((k) => {
@@ -471,7 +509,11 @@ function stepDressed(dressed: Map<string, Dressed>, dt: number, link: V | null, 
       const body = a.actor;
       const pose = (bones: readonly PosedBone[]) => {
         try {
-          if (bones.length) setPose(body, bones.map((b) => ({ bone: b.bone, rotation: b.turn, mode: "add" as const })));
+          if (bones.length)
+            setPose(
+              body,
+              bones.map((b) => ({ bone: b.bone, rotation: b.turn, mode: "add" as const })),
+            );
           else clearPose(body);
         } catch (e) {
           log.warn(`battles: ${d.enemy.id}'s pose: ${String(e)}`);
@@ -480,7 +522,21 @@ function stepDressed(dressed: Map<string, Dressed>, dt: number, link: V | null, 
       const clips = d.enemy.bones ? bonesOf.get(d.enemy.bones) : undefined;
       // (its moves' hits times its attack: actors.damage's hits are marked the player's, never its type's rule's)
       const hurt = (n: number, from: Actor) => hurtLink(Math.max(0, Math.round(n * d.enemy.stats.attack)), from);
-      const w: World = { link, hurt, blocks: linkBlocks, sound, models, pose, rumble: shake, state: () => animation(body)?.[animSlots.body]?.name ?? null, animate: (n: string) => void tryPlay(body, n, d.enemy.id), behaviour: () => a.behaviour ?? null, guard: () => guardUp(a.type), ...(clips ? { bones: clips } : {}), ...(rigged ? { clip: (n: string) => rigged.rig.clips[n] && playClip(rigged, n) } : {}) };
+      const w: World = {
+        link,
+        hurt,
+        blocks: linkBlocks,
+        sound,
+        models,
+        pose,
+        rumble: shake,
+        state: () => animation(body)?.[animSlots.body]?.name ?? null,
+        animate: (n: string) => void tryPlay(body, n, d.enemy.id),
+        behaviour: () => a.behaviour ?? null,
+        guard: () => guardUp(a.type),
+        ...(clips ? { bones: clips } : {}),
+        ...(rigged ? { clip: (n: string) => rigged.rig.clips[n] && playClip(rigged, n) } : {}),
+      };
       stepMoves(d.enemy, d.moves, { actor: a.actor, position: a.position }, dt, w, bones);
       if (d.moves.walking > 0 && d.enemy.walk?.state) walkers.push(key);
     }
@@ -502,7 +558,13 @@ function step(b: Battle, dt: number, link: V | null): void {
     if (!a?.position) continue;
     const life = b.lifeToSet.get(key);
     if (life !== undefined && setLife(a.actor, life)) b.lifeToSet.delete(key);
-    b.seen.set(key, { type: b.madeAs.get(key) ?? (a.file || a.type), at: { ...a.position }, yaw: a.rotation?.yaw ?? 0, life: a.life ?? null, enemy: b.dressed.get(key)?.enemy.id ?? null });
+    b.seen.set(key, {
+      type: b.madeAs.get(key) ?? (a.file || a.type),
+      at: { ...a.position },
+      yaw: a.rotation?.yaw ?? 0,
+      life: a.life ?? null,
+      enemy: b.dressed.get(key)?.enemy.id ?? null,
+    });
   }
   for (const [key, n] of b.toHide) {
     const a = list({ key })[0];
@@ -526,7 +588,21 @@ function step(b: Battle, dt: number, link: V | null): void {
 export function startEncounter(campaign: readonly Item[], enc: Encounter, enemies: readonly Enemy[]): string | null {
   const why = cannotStart(enc);
   if (why) return why;
-  const b: Battle = { enc, wave: 0, keys: new Set(), spawning: 0, undo: [], ruled: new Set(), dressed: new Map(), bones: [], toHide: new Map(), seen: new Map(), fallen: new Set(), lifeToSet: new Map(), madeAs: new Map() };
+  const b: Battle = {
+    enc,
+    wave: 0,
+    keys: new Set(),
+    spawning: 0,
+    undo: [],
+    ruled: new Set(),
+    dressed: new Map(),
+    bones: [],
+    toHide: new Map(),
+    seen: new Map(),
+    fallen: new Set(),
+    lifeToSet: new Map(),
+    madeAs: new Map(),
+  };
   battle = b;
   log.info(`${enc.id}: the battle starts`);
   startWave(campaign, b, enemies);
@@ -537,9 +613,12 @@ export function stopEncounter(campaign: readonly Item[]): void {
   end(campaign, false, "stopped");
 }
 
-
 /** The system's runtime: arenas watched, foes' ends heard, a fall or a map change ending the battle. */
-export function startBattles(campaign: readonly Item[], encounters: readonly Encounter[], enemies: readonly Enemy[]): void {
+export function startBattles(
+  campaign: readonly Item[],
+  encounters: readonly Encounter[],
+  enemies: readonly Enemy[],
+): void {
   died.on((e) => {
     battle?.fallen.add(e.key);
     fell(e.key);
@@ -560,7 +639,8 @@ export function startBattles(campaign: readonly Item[], encounters: readonly Enc
     // (taken away by the game with its life left, never fallen: not down, made again where it was)
     const b = battle;
     const last = b?.seen.get(e.key);
-    if (b && b.keys.has(e.key) && !b.fallen.has(e.key) && last && (last.life ?? 1) > 0) return again(campaign, b, e.key, last, enemies);
+    if (b && b.keys.has(e.key) && !b.fallen.has(e.key) && last && (last.life ?? 1) > 0)
+      return again(campaign, b, e.key, last, enemies);
     down(campaign, e.key, enemies);
   });
   mapLoading.on(() => {

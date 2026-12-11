@@ -32,7 +32,11 @@ function Row({ campaign, enc, enemies }: { campaign: readonly Item[]; enc: Encou
       {on ? (
         <Button label={`Stop ${enc.id}`} onPress={() => stopEncounter(campaign)} />
       ) : (
-        <Button label={`Start ${enc.id}`} disabled={why !== null} onPress={() => void startEncounter(campaign, enc, enemies)} />
+        <Button
+          label={`Start ${enc.id}`}
+          disabled={why !== null}
+          onPress={() => void startEncounter(campaign, enc, enemies)}
+        />
       )}
     </>
   );
@@ -52,19 +56,39 @@ function GroundCheck() {
   };
   return (
     <Column gap={4}>
-      <Text>{has("nav.closest") ? "Navmesh: the game answers; foes spawn and the Stalfos lands on its ground." : "Navmesh: not in this game build; foes spawn at the data's spots."}</Text>
+      <Text>
+        {has("nav.closest")
+          ? "Navmesh: the game answers; foes spawn and the Stalfos lands on its ground."
+          : "Navmesh: not in this game build; foes spawn at the data's spots."}
+      </Text>
       <Button label="Ground under Link" onPress={() => void check().then(setSaid)} />
       {said ? <Text>{said}</Text> : null}
     </Column>
   );
 }
 
-export function BattlesPage({ campaign, encounters, enemies }: { campaign: readonly Item[]; encounters: readonly Encounter[]; enemies: readonly Enemy[] }) {
+export function BattlesPage({
+  campaign,
+  encounters,
+  enemies,
+}: {
+  campaign: readonly Item[];
+  encounters: readonly Encounter[];
+  enemies: readonly Enemy[];
+}) {
   const last = useGame(() => lastOutcome());
   return (
     <Section title="Battles">
       <Column gap={8}>
-        {encounters.length ? <Grid columns={3} gap={8}>{encounters.map((e) => <Row key={e.id} campaign={campaign} enc={e} enemies={enemies} />)}</Grid> : <Text>No encounters in the campaign's data/encounters.</Text>}
+        {encounters.length ? (
+          <Grid columns={3} gap={8}>
+            {encounters.map((e) => (
+              <Row key={e.id} campaign={campaign} enc={e} enemies={enemies} />
+            ))}
+          </Grid>
+        ) : (
+          <Text>No encounters in the campaign's data/encounters.</Text>
+        )}
         {last ? <Text>{`Last battle: ${last.won ? "won" : "lost"}, ${last.why}`}</Text> : null}
         <GroundCheck />
       </Column>

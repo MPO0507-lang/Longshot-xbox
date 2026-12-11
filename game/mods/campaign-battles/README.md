@@ -33,6 +33,10 @@ over a fixture campaign, `test/fixture.test.ts`); `mod check` does not read a ca
 flags', the HUD's and the maps' clients, the items' purse and the rig player (`data/`, `flags/`, `hud/`, `maps/`,
 `items/`, `rigs/`), each vendored; the mods behind them (flags, hud, items and maps) are optional dependencies.
 
+**Its code** is in `.src/`, with its comments: edit it there, then run `python3 -I tools/vendor.py` at the campaign's
+root, which writes `src/` (what ships, what the game loads and the tests import) from it without the comments,
+then formatted (`mod format`). Never edit `src/` by hand. A `src/` file named on this page is the same file in `.src/`.
+
 ## Works alone / with
 
 Every sibling is optional (`"? <id> >= 0.1.0"` in `mod.toml`): the mod reads its enemies and encounters and plays its

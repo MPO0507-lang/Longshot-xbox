@@ -13,7 +13,11 @@ import type { Enemy, TakenEnemy } from "@longshot/campaign-lib/battles/enemy";
 export function declareEnemies(enemies: readonly Enemy[]): { [id: string]: string } {
   const made: { [id: string]: string } = {};
   for (const e of enemies) {
-    made[e.id] = actor({ id: gameId(e.id), from: e.from, components: { Life: { "LifeParameters/MaxLife": e.stats.life } } });
+    made[e.id] = actor({
+      id: gameId(e.id),
+      from: e.from,
+      components: { Life: { "LifeParameters/MaxLife": e.stats.life } },
+    });
   }
   return made;
 }
@@ -25,7 +29,9 @@ export function declareTaken(taken: readonly TakenEnemy[], change: typeof change
   const out: string[] = [];
   const living = taken.filter((t) => t.stats.life !== undefined);
   if (living.length && !has("content.changeActor")) {
-    log.warn(`battles: this game changes none of its own actors (content.changeActor): ${living.map((t) => t.takes).join(", ")} keep the game's life`);
+    log.warn(
+      `battles: this game changes none of its own actors (content.changeActor): ${living.map((t) => t.takes).join(", ")} keep the game's life`,
+    );
     return out;
   }
   for (const t of living) {

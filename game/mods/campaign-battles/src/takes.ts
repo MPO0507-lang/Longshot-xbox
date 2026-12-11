@@ -14,7 +14,9 @@ export function ruleTaken(taken: readonly TakenEnemy[]): string[] {
   const ruled = taken.filter((t) => t.stats.attack !== undefined || t.stats.guard !== undefined);
   if (!ruled.length) return [];
   if (!has("rules.damageTaken.add")) {
-    log.warn(`battles: this game has no damage rules: ${ruled.map((t) => t.takes).join(", ")} keep the game's attack and guard`);
+    log.warn(
+      `battles: this game has no damage rules: ${ruled.map((t) => t.takes).join(", ")} keep the game's attack and guard`,
+    );
     return [];
   }
   const set: string[] = [];

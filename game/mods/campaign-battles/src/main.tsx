@@ -33,10 +33,11 @@ void loadAssets(enemies);
 // (an arena of a campaign map lies where the maps submod laid that map: a map joined to others is part of their one
 //  game map, moved and turned in it. Asked before any arena is watched: without it every map is taken as a map of its
 //  own, and an encounter in a joined one never starts. No maps submod, or no map read: only the game's maps' arenas)
-if (inGame(MODS.maps)) await useMapsLaid("an encounter in a map of the campaign's").then(
-  (l) => void (l ?? (encounters.length && log.warn("battles: the maps submod laid no map"))),
-  (e: unknown) => log.warn(`battles: the maps not read: ${String(e)}`),
-);
+if (inGame(MODS.maps))
+  await useMapsLaid("an encounter in a map of the campaign's").then(
+    (l) => void (l ?? (encounters.length && log.warn("battles: the maps submod laid no map"))),
+    (e: unknown) => log.warn(`battles: the maps not read: ${String(e)}`),
+  );
 startBattles(items, encounters, enemies);
 startBattleHud();
 
@@ -44,7 +45,11 @@ function Debug() {
   const [open, setOpen] = useState(false);
   return (
     <Window title="Battles" onOpen={() => setOpen(true)} onClose={() => setOpen(false)}>
-      {open ? <Scroll><BattlesPage campaign={items} encounters={encounters} enemies={enemies} /></Scroll> : null}
+      {open ? (
+        <Scroll>
+          <BattlesPage campaign={items} encounters={encounters} enemies={enemies} />
+        </Scroll>
+      ) : null}
     </Window>
   );
 }
