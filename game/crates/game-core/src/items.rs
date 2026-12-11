@@ -15,8 +15,10 @@
 //!   from 0 to 1 is a check;
 //! - a chest opened is not: the game keeps it in a Bool of its own, `IsTreasureBoxOpen.<its id, in decimal>`
 //!   ([`flags::chest_flag`]), and its Bool64bitKey entry stays 0. The places that have such a Bool are the chests:
-//!   each one's Bool is read at each poll, and one gone from 0 to 1 while Link plays or is in an event is a check (a
-//!   save's load and a map's write them otherwise: [`crate::state::in_play`]);
+//!   each one's Bool is read at each poll, and one gone from 0 to 1 while Link plays or is in an event is a check
+//!   ([`crate::state::in_play`]). A save's load writes them after save.load, before Link plays again, and a map's
+//!   load may: their values are taken as they are then, a reset told when one changed. While Link reads as stopped
+//!   otherwise (the pause menu, a long frame) nothing is read, and an opening then is told once he plays;
 //! - a save loaded puts the flags back as that save had them: a lasting flag (one the game never resets by itself)
 //!   going from 1 to 0, or the container itself replaced, says so ([`Sink::reloaded`]).
 //!
@@ -602,17 +604,20 @@ type ChestsFrom = (u64, usize, Option<flags::FlagTable>);
 
 /// The game's chests: a chest's opening sets its own Bool ([`flags::chest_flag`]), never its Bool64bitKey entry, so
 /// the container's compare ([`Scan`]) does not see it. Which places are chests is read from the game itself: each
-/// Bool64bitKey entry (the save's places) whose id names such a Bool, once for each container (a few milliseconds
-/// at a save's load), then one byte read for each chest a pass.
+/// Bool64bitKey entry (the save's places) whose id names such a Bool, once for each container and at each load (a
+/// millisecond or so), then one byte read for each chest a pass.
 #[derive(Debug, Default)]
 struct Chests {
     from: Option<ChestsFrom>,
     list: Vec<Chest>,
+    /// A load was seen (a save's, the container replaced, the watch turned on, a bulk change) and Link has not played
+    /// since: the chests' Bools the game writes meanwhile are the load's, taken as they are ([`Chests::take`]).
+    settling: bool,
 }
 
 impl Chests {
     const fn new() -> Self {
-        Self { from: None, list: Vec::new() }
+        Self { from: None, list: Vec::new(), settling: false }
     }
 
     /// A chest's Bool now (its low bit), `None` when unreadable.
@@ -620,14 +625,21 @@ impl Chests {
         mem::read::<u8>(at, 0).map(|v| v & 1 != 0)
     }
 
-    /// The list for the containers now: made anew from the Bool64bitKey entries `now` (at `entries`) when they or the
-    /// Bool table are not the ones it was made from, each value read as it is. Whether it was made anew.
-    fn follow(&mut self, mgr: GameData, entries: u64, now: &[u8]) -> bool {
+    /// The list for the containers now, from the Bool64bitKey entries `now` (at `entries`). `load`: made anew (the
+    /// container rewritten, even in place, or a save's load), each value read as it is, and the load's values taken
+    /// until Link plays ([`settling`](Self::settling)). Else made anew only when the containers are not the ones it
+    /// was made from (a Bool table grown), each chest keeping its last value, so an opening in that frame is still
+    /// compared.
+    fn follow(&mut self, mgr: GameData, entries: u64, now: &[u8], load: bool) {
         let from = (entries, now.len(), mgr.table(FlagKind::Bool));
-        if self.from == Some(from) {
-            return false;
+        if load {
+            self.settling = true;
+        } else if self.from == Some(from) {
+            return;
         }
         let t0 = host_sys::time::now_ns();
+        let kept: std::collections::HashMap<u64, bool> =
+            if load { Default::default() } else { self.list.iter().map(|c| (c.id, c.was)).collect() };
         self.list.clear();
         let stride = flag_layout::BOOL64_STRIDE as usize;
         let value = FlagKind::Bool.container().value;
@@ -640,31 +652,34 @@ impl Chests {
             }
             let Some(entry) = mgr.entry(FlagKind::Bool, flags::chest_flag(id)) else { continue };
             let at = entry + value;
-            self.list.push(Chest { id, at, resets: e[layout::BOOL64_RESETS] != 0, was: Self::read(at) == Some(true) });
+            let was = kept.get(&id).copied().unwrap_or_else(|| Self::read(at) == Some(true));
+            self.list.push(Chest { id, at, resets: e[layout::BOOL64_RESETS] != 0, was });
         }
         self.from = Some(from);
-        // (once a save's load: what the list costs to make, and the per-poll reads it brings)
+        // (at a load: what the list costs to make, and the per-poll reads it brings)
         host_sys::log::info(&format!(
             "items: {} chests watched, of {} places ({:.1} ms)",
             self.list.len(),
             now.len() / stride,
             (host_sys::time::now_ns() - t0) as f64 / 1e6
         ));
-        true
     }
 
-    /// Each value read as it is now, nothing reported.
-    fn retake(&mut self) {
+    /// Each value read as it is now, nothing reported: whether one changed (a tracker reads its places again then).
+    fn take(&mut self) -> bool {
+        let mut changed = false;
         for c in &mut self.list {
             if let Some(v) = Self::read(c.at) {
+                changed |= c.was != v;
                 c.was = v;
             }
         }
+        changed
     }
 
     /// Each chest whose Bool went from 0 to 1 since the last pass to `checked`, with `map`; a chest that went back
-    /// to 0 (a load, or a chest the game resets) is only noted. More than [`layout::SCAN_MAX`] at once is a save's,
-    /// not the player's: none reported, and `false`.
+    /// to 0 (a chest the game resets) is only noted. More than [`layout::SCAN_MAX`] at once is a save's, not the
+    /// player's: none reported, and `false`.
     fn compare(&mut self, map: &str, checked: &mut dyn FnMut(Check)) -> bool {
         let mut ups = Vec::new();
         for (i, c) in self.list.iter_mut().enumerate() {
@@ -684,10 +699,43 @@ impl Chests {
         true
     }
 
+    /// The chests' pass of a poll whose container was compared (no load): while Link plays or is in an event, each
+    /// opening to `checked`; while a load settles or a map loads, the values taken as they are; while Link reads as
+    /// stopped otherwise (the pause menu, a long frame), nothing read: an opening then is compared once he plays.
+    fn pass(&mut self, mgr: GameData, map: &str, checked: &mut dyn FnMut(Check)) -> Passed {
+        let play = crate::state::in_play(mgr);
+        if self.settling || (!play && crate::state::loading(mgr) == Some(true)) {
+            if play {
+                self.settling = false;
+            }
+            return if self.take() { Passed::Taken } else { Passed::Quiet };
+        }
+        if !play {
+            return Passed::Quiet;
+        }
+        if self.compare(map, checked) {
+            return Passed::Quiet;
+        }
+        self.settling = true;
+        Passed::Bulk
+    }
+
     fn drop_list(&mut self) {
         self.from = None;
         self.list = Vec::new();
+        self.settling = false;
     }
+}
+
+/// What a [`Chests::pass`] did beside its checks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Passed {
+    /// Nothing more.
+    Quiet,
+    /// A load's values taken, one changed: a reset, for a tracker to read them.
+    Taken,
+    /// Past the bulk limit: a reset, no check told.
+    Bulk,
 }
 
 // ---- the poll (the acquire phase) ----
@@ -774,9 +822,7 @@ pub fn watch(main: &MainThread, on: bool) {
             let p = &mut *p;
             if let Some(entries) = bool64_now(mgr, &mut p.buf) {
                 p.scan.pass(entries, &p.buf, "", &mut |_| {});
-                if !p.chests.follow(mgr, entries, &p.buf) {
-                    p.chests.retake();
-                }
+                p.chests.follow(mgr, entries, &p.buf, true);
                 p.armed = true;
             }
             for (known, &hash) in p.song_was.iter_mut().zip(&songs().flags) {
@@ -882,31 +928,32 @@ fn poll_report(main: &MainThread, songs: &Songs) -> Report {
     // the checks: with no save loaded (no container) the copy stays as it was, so the next save's is a reload
     let map = mgr.and_then(crate::state::map).unwrap_or_default();
     if let Some((m, entries)) = mgr.and_then(|m| bool64_now(m, &mut p.buf).map(|e| (m, e))) {
-        let made = p.chests.follow(m, entries, &p.buf);
         if reloaded {
-            // (save.load said so: the copy taken anew, nothing reported)
+            // (save.load said so: the copy taken anew, nothing reported; the chests' list made anew too)
             p.scan.drop_copy();
             p.scan.pass(entries, &p.buf, &map, &mut |_| {});
-            p.chests.retake();
+            p.chests.follow(m, entries, &p.buf, true);
             out.checks_reset = true;
         } else {
             let outcome = p.scan.pass(entries, &p.buf, &map, &mut |c| out.checks.push(c));
             out.checks_reset = outcome != ScanOutcome::Compared;
             reloaded = outcome == ScanOutcome::Reloaded;
-            // the chests, compared where the container was and while Link plays or is in an event (a save's load
-            // writes its Bools after save.load, before Link's update runs again, and a map's load too: taken as they
-            // are); one the container told too is told once
-            if outcome == ScanOutcome::Compared && !made && crate::state::in_play(m) {
+            // the chests: their list made anew at the container's load (even rewritten in place), compared where the
+            // container was ([`Chests::pass`]); one the container told too is told once
+            p.chests.follow(m, entries, &p.buf, outcome != ScanOutcome::Compared);
+            if outcome == ScanOutcome::Compared {
                 let told = &mut out.checks;
-                if !p.chests.compare(&map, &mut |c| {
+                let passed = p.chests.pass(m, &map, &mut |c| {
                     if !told.iter().any(|o| o.id == c.id) {
                         told.push(c);
                     }
-                }) {
+                });
+                out.checks_reset |= passed != Passed::Quiet;
+                // (the bulk limit holds for the poll's checks together: past it, or the chests past it, none told)
+                if passed == Passed::Bulk || out.checks.len() > layout::SCAN_MAX as usize {
+                    out.checks.clear();
                     out.checks_reset = true;
                 }
-            } else {
-                p.chests.retake();
             }
         }
     }

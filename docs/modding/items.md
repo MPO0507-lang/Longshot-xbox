@@ -56,7 +56,8 @@ chest is which) are not in the API yet; a tracker keeps its own table from id to
   no lasting check, and most mods skip them. A save loaded does not report the places that save already had done.
   A chest is told by its own switch, which its opening sets (`IsTreasureBoxOpen.<its id, in decimal>`:
   [flag names](flag-names.md#chests-and-gold-skulltulas)); nothing is told for a chest a save loaded, or a map's
-  load, sets.
+  load, sets: the game writes those a little after the load's `checksReset`, and another `checksReset` is told then,
+  for a tracker to read its places again.
 - **Items**: everything that goes into Link's pouch (items, ammunition, masks, pieces of heart, Gold Skulltula tokens)
   and songs (`reason: "learned"`).
 - **Not items here**: rupees, hearts and heart containers (`player.state()` has them).
