@@ -118,7 +118,8 @@ pub fn is_name(name: &str) -> bool {
 /// A keybind's line (`<key>+<pad>`, `<key>`, `+<pad>`) cut into its key's name and its controller part, at the `+`
 /// that is the separator: the one that follows a recognized key name, or that starts a controller-only line. `Num+` is
 /// a key whose name itself ends in a `+`, so in `"Num++L"` the first `+` belongs to the key and the cut is at the
-/// second (`Num+` and `L`). A line with no such separator is all key. Blanks around the key's name are let through to find the cut, and kept in what it returns.
+/// second (`Num+` and `L`). A line with no such separator is all key. Blanks around the key's name are let through to
+/// find the cut, and kept in what it returns.
 /// A name has at most one `+`, its last character, so only the line's first two `+` are looked at, however long the
 /// line.
 #[must_use]
