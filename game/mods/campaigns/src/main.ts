@@ -11,10 +11,13 @@ import * as host from "longshot/mods-host";
 import { titleMenu, update } from "longshot/game";
 import settings, { changed } from "longshot/settings";
 import log from "longshot/log";
+import { t, tGame } from "longshot/i18n";
 import { ASK_KEY, ORIGINAL, campaignsOf, labelOf, playedOf, press, switchesFor } from "./view.ts";
 import type { Campaign, EntryState, Story } from "./view.ts";
 
-const ORIGINAL_STORY: Story = { id: ORIGINAL, title: "Original Story" };
+// (the entry sits among the game's own rows, drawn with its font: the game's language, which changes only with a
+// restart; the command is the Insert menu's, in the menu's language)
+const ORIGINAL_STORY: Story = { id: ORIGINAL, title: tGame("Original Story") };
 
 function why(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
@@ -195,9 +198,9 @@ function commandNow(): void {
   command(
     {
       id: "story",
-      label: "Choose your story",
-      help: "Play the original story or a campaign. Changing the story restarts the game; each story keeps its own saves.",
-      args: [{ name: "story", label: "Story", type: "choice", options, default: options[Math.max(0, playedAt())] }],
+      label: t("Choose your story"),
+      help: t("Play the original story or a campaign. Changing the story restarts the game; each story keeps its own saves."),
+      args: [{ name: "story", label: t("Story"), type: "choice", options, default: options[Math.max(0, playedAt())] }],
     },
     (args) => {
       const at = typeof args.story === "string" ? options.indexOf(args.story) : -1;
