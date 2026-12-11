@@ -73,6 +73,17 @@ export default {
     assert.deepEqual(game.faults, []);
   },
 
+  // (the entry sits among the game's own rows, drawn with its font: the game's language, not the Insert menu's)
+  "the entry's Original Story is in the game's language, whatever the menu's": {
+    fake: true,
+    run: async (game, assert) => {
+      game.menu.setGameLang("fr");
+      game.menu.setLang("de");
+      await atTitle(game, [SYSTEM, HUD, journey(false)]);
+      assert.equal(game.titleMenu.label, "Histoire originale");
+    },
+  },
+
   "no campaign installed: no entry": async (game, assert) => {
     await atTitle(game, [SYSTEM, HUD]);
     assert.equal(game.titleMenu.label, null, "no entry");
