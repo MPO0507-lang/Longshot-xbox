@@ -44,9 +44,8 @@ struct Data {
     tables: BTreeMap<String, Vec<J>>,
     texts: BTreeMap<String, Archive>,
     components: BTreeMap<String, BTreeMap<String, J>>,
-    maps: BTreeMap<String, String>,
-    /// Each map's placements, as the test wrote them.
     placements: BTreeMap<String, Vec<J>>,
+    maps: BTreeMap<String, String>,
     language: Option<String>,
     /// The content stage's texts (its outputs' `patches/texts-<code>-<n>.json`), over the game's.
     staged: BTreeMap<String, Archive>,
@@ -83,11 +82,11 @@ impl FakeReader {
         if let Some(c) = a.get("components") {
             d.components = obj_map(c, |a| Some(obj_map(a, |v| Some(v.clone()))));
         }
+        if let Some(placements) = a.get("placements") {
+            d.placements = obj_map(placements, |rows| rows.as_array().cloned());
+        }
         if let Some(m) = a.get("maps") {
             d.maps = obj_map(m, |f| f.as_str().map(str::to_owned));
-        }
-        if let Some(p) = a.get("placements") {
-            d.placements = obj_map(p, |list| list.as_array().cloned());
         }
         if let Some(l) = a.get("language").and_then(J::as_str) {
             d.language = Some(l.to_owned());
@@ -223,7 +222,7 @@ impl ContentReader for FakeReader {
             ReadJob::Component { actor, name } => {
                 Ok(self.lock().components.get(actor).and_then(|c| c.get(name)).map(J::to_string))
             }
-            ReadJob::Placements { map, param, actor } => Ok(self.placements(map, param.as_deref(), actor.as_deref())),
+            ReadJob::Placements { map, param, actor, .. } => Ok(self.placements(map, param.as_deref(), actor.as_deref())),
         }
     }
 }
@@ -243,7 +242,7 @@ mod tests {
         ]}}));
         let read = |map: &str, param: Option<&str>, actor: Option<&str>| -> Option<serde_json::Value> {
             let job =
-                ReadJob::Placements { map: map.into(), param: param.map(Into::into), actor: actor.map(Into::into) };
+                ReadJob::Placements { map: map.into(), param: param.map(Into::into), actor: actor.map(Into::into), whole: false };
             r.read(&job).expect("an answer").map(|t| serde_json::from_str(&t).expect("JSON"))
         };
         assert_eq!(
