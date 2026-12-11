@@ -4,8 +4,8 @@
 //! host function `longshot-game` exports ([`drop`], [`gift`], [`gift_count`], [`price`], [`bottle`] here). The lifted C
 //! reads none of a table's fields: only its pointer, which it hands on.
 //!
-//! **What a placement gives** (rewards.drop, rewards.dropOther; for randomizers: a chest's item, by the chest's
-//! placement id). When the game creates an actor that drops something (a chest, a pot, an enemy), it reads the drop's
+//! **What a placement gives** (rewards.drop, rewards.dropOther; for randomizers: a pot's or an enemy's drop, by its
+//! placement id). When the game creates an actor that drops something (a pot, an enemy), it reads the drop's
 //! actor name from the actor's placement (its dynamic parameter `Drop__DropActor`, or `Drop__OverwriteDropActor`) into
 //! the drop's record. The two callers of that reader are the sites, just after the call: a reward whose placement id is
 //! the dropping actor's writes its item's name in place of the game's. So a reward is the item the drop is, its model
@@ -15,7 +15,8 @@
 //!
 //! **What an event gives** (rewards.gift in OneShotAddOrRemovePouchContent): the item an event action is about to give,
 //! by its name, in a map (or any), from a giver's placement (or any), becomes another; rewards.giftCount, later in the
-//! same action, gives the gift's count.
+//! same action, gives the gift's count. The giver is the action's owner (an NPC whose own tree gives), else the actor
+//! that started the event: a game chest, which gives its item through its item-get event, not its drop.
 //!
 //! **What a shop asks** (rules.price, rules.priceOther): after the price reader of a shopkeeper's offers' set-up, the
 //! entry's price from the table, by its item, the host's map and the shopkeeper's placement. Whether the price set up
@@ -144,6 +145,24 @@ fn owner_placement(node: u64) -> u64 {
         .and_then(|n1| layout::NODE_LINK.read_ptr(n1))
         .and_then(|n2| layout::NODE_OWNER.read(n2));
     owner.and_then(flags::actor_placement_id).unwrap_or(0)
+}
+
+/// The giver of what an event action gives: the node's owner's placement ([`owner_placement`]: an NPC whose own tree
+/// gives, as a shopkeeper), else the placement id of the actor that started the event playing, whether or not the save
+/// keeps the placement by it. A game chest gives so: its item-get event's action runs in the game's PouchSystemActor,
+/// an actor of no place, and the event's starter is the chest, whose record has the saved-by-id bit clear. 0 for none.
+/// Bounded reads: the event's link is the game's own (an id, the handle's the same, an actor not being torn down).
+fn giver_placement(node: u64) -> u64 {
+    match owner_placement(node) {
+        0 => event_starter().and_then(flags::actor_placement_key).unwrap_or(0),
+        id => id,
+    }
+}
+
+/// The actor that started the event playing, `None` with no event (or none the link names now).
+fn event_starter() -> Option<u64> {
+    let event = crate::layout::state::EVENTMGR_EVENT.read_ptr(crate::travel::event_manager()?)?;
+    crate::actors::link_actor(event.checked_add(layout::EVENT_STARTER)?)
 }
 
 // ---- what a placement gives (rewards.drop) ----
@@ -377,7 +396,7 @@ pub fn gift(table: &GiftTable, frame: u64, node: u64) {
     if name.is_empty() {
         return;
     }
-    let Some(best) = table.best(&name, || owner_placement(node), current_map) else { return };
+    let Some(best) = table.best(&name, || giver_placement(node), current_map) else { return };
     let item = best.item.bytes();
     // (a name too long for the buffer: the game's own, never a cut name)
     if item.is_empty() || item.len() + 1 > cap as usize {
