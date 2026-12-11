@@ -190,6 +190,8 @@ pub struct RewardTable {
     _n: u32,
     _pad: u32,
     rewards: Box<[Reward]>,
+    /// Each reward's item as a text in guest memory, for `rewards.content` (0: none; [`RewardTable::with_texts`]).
+    texts: Box<[u64]>,
 }
 
 const _: () = assert!(core::mem::offset_of!(RewardTable, rewards) == 8);
@@ -209,7 +211,33 @@ impl RewardTable {
                 _ => kept.push(r),
             }
         }
-        (!kept.is_empty()).then(|| Self { _n: kept.len() as u32, _pad: 0, rewards: kept.into_boxed_slice() })
+        (!kept.is_empty()).then(|| Self {
+            _n: kept.len() as u32,
+            _pad: 0,
+            texts: vec![0; kept.len()].into_boxed_slice(),
+            rewards: kept.into_boxed_slice(),
+        })
+    }
+
+    /// The table with each reward's item as a text in guest memory, from the run's pool of item names
+    /// ([`NamePool`]), before it is published: `rewards.content` hands the game those texts and never allocates. A
+    /// name the pool cannot keep has none (its placement's actor makes its own item), said once in the log.
+    #[must_use]
+    pub fn with_texts(mut self) -> Self {
+        let mut pool = POOL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut missing = 0usize;
+        for (r, t) in self.rewards.iter().zip(self.texts.iter_mut()) {
+            *t = pool.text(r.item.bytes()).unwrap_or(0);
+            missing += usize::from(*t == 0 && !r.item.is_empty());
+        }
+        core::mem::drop(pool);
+        if missing > 0 && !POOL_FULL_SAID.swap(true, Ordering::Relaxed) {
+            host_sys::log::info(&format!(
+                "rewards: {missing} reward(s) by place have no text for their item (the run keeps at most {NAMES_MAX} \
+                 item names, or the host's memory is full): a chest rewarded so makes its own item"
+            ));
+        }
+        self
     }
 
     /// Its rewards, by id.
@@ -237,7 +265,7 @@ pub fn given() -> u32 {
 /// later rule for the same id wins. Any thread; the table replaced is freed once no site can still hold it.
 pub fn set(rewards: &[Reward]) -> Result<(), RewardsError> {
     let id = table_id("rewards.drop")?;
-    tables::publish(id, RewardTable::new(rewards).map(Box::new));
+    tables::publish(id, RewardTable::new(rewards).map(|t| Box::new(t.with_texts())));
     Ok(())
 }
 
@@ -268,21 +296,14 @@ pub fn drop(table: &RewardTable, drop: u64, info: u64) {
 
 // ---- what a placement's actor makes (rewards.content) ----
 
-/// Actors made as a reward by place (a chest's item): only counted.
-static MADE: AtomicU32 = AtomicU32::new(0);
-
-/// How many actors were made as a reward by place since the start.
-pub fn made() -> u32 {
-    MADE.load(Ordering::Relaxed)
-}
-
 /// (the site's inline C, before an AI's actor holder makes an actor by its file name, while "rewards.drop" is
 /// published: `hos_rewards_content`; `node` the AI's node, `frame` the frame holding the name's pointer)
 ///
 /// A reward whose placement id is the AI's owner's (read whether or not the save keeps the placement by it: a game
 /// chest's record has the saved-by-id bit clear) makes the reward's item instead: the holder is asked with the
-/// item's name, a text of the host's kept for the run ([`guest_name`]). So a chest holds the reward, its model, its
-/// get animation and text, and what its item-get event gives. The game's own text is never written.
+/// item's name, a text of the run's pool made when the table was ([`RewardTable::with_texts`]). So a chest holds the
+/// reward, its model, its get animation and text, and what its item-get event gives. The game's own text is never
+/// written, and nothing is allocated here.
 pub fn content(table: &RewardTable, node: u64, frame: u64) {
     if table.rewards.is_empty() || node == 0 {
         return;
@@ -293,49 +314,60 @@ pub fn content(table: &RewardTable, node: u64, frame: u64) {
         .and_then(|n2| layout::NODE_OWNER.read(n2));
     let Some(id) = owner.and_then(flags::actor_placement_key) else { return };
     let Ok(i) = table.rewards.binary_search_by_key(&id, |r| r.id) else { return };
-    let name = table.rewards[i].item.bytes();
-    if name.is_empty() {
-        return;
-    }
+    let Some(text) = table.texts.get(i).copied().filter(|&t| t != 0) else { return };
     let Some(cell) = frame.checked_add(layout::CONTENT_NAME) else { return };
     // (the frame's cell must hold a pointer now: a frame that is not the holder's is left alone)
     if mem::read::<u64>(cell, 0).is_none_or(|p| p == 0) {
         return;
     }
-    let Some(text) = guest_name(name) else { return };
-    if mem::write::<u64>(cell, 0, text) {
-        MADE.fetch_add(1, Ordering::Relaxed);
-    }
+    let _ = mem::write::<u64>(cell, 0, text); // (a cell that cannot be written: the game asks with its own name)
 }
 
-std::thread_local! {
-    /// The texts [`guest_name`] made on this thread, by name.
-    static NAMES: std::cell::RefCell<Vec<(Vec<u8>, u64)>> = const { std::cell::RefCell::new(Vec::new()) };
-}
-
-/// Texts one thread keeps (one an item: a mod's rewards name a few hundred items at most).
+/// Item names the run keeps as texts (one an item: a mod's rewards name a few hundred items at most): at most
+/// 64 KiB of the host's guest memory.
 const NAMES_MAX: usize = 1024;
 
-/// A text of `name` in guest memory the game may keep a pointer to: allocated once an item and a thread, never freed
-/// or written again (the game may read it after the request that named it returns). `None` when the host's region is
-/// full.
-fn guest_name(name: &[u8]) -> Option<u64> {
-    NAMES.with(|names| {
-        let mut names = names.borrow_mut();
-        // (an entry is used again only while it still holds its name: a fake host's reset in a test drops its memory)
-        if let Some(&(_, at)) = names.iter().find(|(n, at)| n == name && text_is(*at, name)) {
-            return Some(at);
-        }
-        let at = host_sys::mem::sys_alloc(name.len() as u64 + 1, 16)?;
-        if !write_name(at, name) {
+/// The run's item names as texts in guest memory ([`NamePool::text`]).
+static POOL: std::sync::Mutex<NamePool> = std::sync::Mutex::new(NamePool::new(NAMES_MAX));
+/// Whether the log said a reward's item had no text.
+static POOL_FULL_SAID: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// Item names as texts in guest memory the game may keep a pointer to: each allocated once for the run, never freed or
+/// written again (the game may read it after the request that named it returns), at most `cap` names.
+struct NamePool {
+    names: Vec<(Vec<u8>, u64)>,
+    cap: usize,
+}
+
+impl NamePool {
+    const fn new(cap: usize) -> Self {
+        Self { names: Vec::new(), cap }
+    }
+
+    /// The text of `name`: the pool's, else a new one while the pool has room. `None` for an empty name, a full pool,
+    /// or the host's memory full.
+    fn text(&mut self, name: &[u8]) -> Option<u64> {
+        if name.is_empty() {
             return None;
         }
-        names.retain(|(n, _)| n != name);
-        if names.len() < NAMES_MAX {
-            names.push((name.to_vec(), at));
+        let at = self.names.iter().position(|(n, _)| n == name);
+        // (an entry is used again while it still holds its name: a fake host's reset in a test drops its memory)
+        if let Some(at) = at.map(|i| self.names[i].1).filter(|&a| text_is(a, name)) {
+            return Some(at);
         }
-        Some(at)
-    })
+        if at.is_none() && self.names.len() >= self.cap {
+            return None;
+        }
+        let text = host_sys::mem::sys_alloc(name.len() as u64 + 1, 16)?;
+        if !write_name(text, name) {
+            return None;
+        }
+        match at {
+            Some(i) => self.names[i].1 = text,
+            None => self.names.push((name.to_vec(), text)),
+        }
+        Some(text)
+    }
 }
 
 /// Whether the text at `at` is `name`, its NUL included.
@@ -936,8 +968,9 @@ mod tests {
         fake::write(text, b"Item_A\0");
         fake::write_u64(frame + layout::CONTENT_NAME, text);
         let named = || u64::from_le_bytes(fake::read(frame + layout::CONTENT_NAME, 8).try_into().expect("8 bytes"));
-        let t =
-            RewardTable::new(&[Reward { id: 0x1234_5678_9abc_def0, item: ItemName::new("Item_B") }]).expect("a reward");
+        let t = RewardTable::new(&[Reward { id: 0x1234_5678_9abc_def0, item: ItemName::new("Item_B") }])
+            .expect("a reward")
+            .with_texts();
         content(&t, node, frame);
         assert_eq!(fake::read(named(), 7), b"Item_B\0", "the chest makes the reward's item");
         assert_eq!(fake::read(text, 7), b"Item_A\0", "the game's own text is left as it is");
@@ -955,6 +988,26 @@ mod tests {
         fake::write_u64(record + lf::PLACEMENT_ID.offset(), u64::MAX);
         content(&t, node, frame);
         assert_eq!(named(), text, "no place");
+    }
+
+    #[test]
+    fn the_name_pool_keeps_each_name_once_and_no_more_than_its_bound() {
+        fake::reset();
+        let mut pool = NamePool::new(2);
+        let a = pool.text(b"Item_A").expect("room");
+        assert_eq!(fake::read(a, 7), b"Item_A\0");
+        assert_eq!(pool.text(b"Item_A"), Some(a), "the same text again");
+        let b = pool.text(b"Item_B").expect("room");
+        assert_ne!(a, b);
+        assert_eq!(pool.text(b"Item_C"), None, "full: no new text");
+        assert_eq!(pool.text(b"Item_B"), Some(b), "a kept name still is");
+        assert_eq!(pool.text(b""), None);
+        // (the host's memory full: no text, nothing kept)
+        let mut pool = NamePool::new(2);
+        fake::set_sys_fail(true);
+        assert_eq!(pool.text(b"Item_A"), None);
+        fake::set_sys_fail(false);
+        assert!(pool.names.is_empty());
     }
 
     #[test]
