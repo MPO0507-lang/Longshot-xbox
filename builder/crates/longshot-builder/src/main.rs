@@ -99,7 +99,9 @@ const USAGE: &str =
                             (an upscaler's files added by hand: its vendor's repository ZIP at the pinned commit)
        longshot-builder info [--profile <id | dir>]
                             (this builder's version, protocol and capabilities, the profile and its game folder)
-       longshot-builder mod [--profile <id | dir>] [--output ..] <command> [its arguments]
+       longshot-builder modpack list|search|show|new|plan|install|update|reset|duplicate|remove|export|check|set [--profile <dir>] [--output json]
+       longshot-builder fits --profile <dir> [--modpack <folder>] [--versions <tags>] [--version-info <file>]
+       longshot-builder mod [--profile <id | dir>] [--modpack <folder>] [--output ..] <command> [its arguments]
                             (the mod tools, the Mod API's modtool crate: `mod help` lists them)
        longshot-builder dev <command> ...   (developers: longshot-builder dev help)
        longshot-builder --version
@@ -190,6 +192,7 @@ struct Args {
     guest_profile: Option<GuestProfile>,
     /// `--profile <id | dir>`: a launcher's profile id or a profile folder (play::resolve_profile).
     profile: Option<String>,
+    modpack: Option<String>,
     /// `perf-report --send`: the waiting summaries sent.
     send: bool,
     /// `perf-report --tick on|off`.
@@ -327,6 +330,7 @@ fn parse(args: &[String], dev: bool) -> std::result::Result<Args, Usage> {
                 }
                 a.flags.push((build_driver::play::BUILDS_DIR_VAR, dir));
             }
+            "--modpack" if !dev && cmd == "build" => a.modpack = Some(value()?),
             "--profile" if !dev && matches!(cmd, "build" | "doctor" | "verify") => a.profile = Some(value()?),
             flag if !dev && matches!(cmd, "build" | "doctor" | "verify") && flag.starts_with("--profile=") => {
                 a.profile = Some(flag["--profile=".len()..].to_string())
@@ -574,7 +578,15 @@ fn profile_of(a: &Args, exe: &Path) -> std::result::Result<(PathBuf, PathBuf, bu
     if let Some(modules) = effective {
         p.upscalers = modules;
     }
-    Ok((version, r.dir, p))
+    let dir = match &a.modpack {
+        Some(name) => {
+            let dir = build_driver::modhook::packs::resolve(&r.dir, name).map_err(|e| e.to_string())?;
+            play::check_pack(&version, &dir)?;
+            dir
+        }
+        None => r.dir,
+    };
+    Ok((version, dir, p))
 }
 
 /// `build --profile` (`ensure_built`, play's routine) or `dev build` (and `dev runtime --game`), by the builder of stamp `builder` (play's fast
@@ -613,7 +625,7 @@ fn build_cmd(a: &Args, exe: &Path, release: Option<&str>, builder: &str) -> Exit
     };
     // (one at a time per profile: a play of it (building, or its game running) or another build of it stops this one
     // here, said (single.rs); the work folder's lock stops a build of another profile sharing it)
-    let _held = match single::hold(&dir) {
+    let _held = match single::hold(build_driver::modhook::packs::parent(&dir).unwrap_or(&dir)) {
         Ok(held) => held,
         Err(status) => return ExitCode::from(u8::try_from(status).unwrap_or(1)),
     };
@@ -636,6 +648,14 @@ fn build_cmd(a: &Args, exe: &Path, release: Option<&str>, builder: &str) -> Exit
         .then_some(build_driver::play::RebuildReason::Upscaler);
     let done = build_driver::play::ensure_built(&version, &dir, &p, builder, force, &env, &mut checked, &mut build);
     after::wait_sent();
+    if done.is_ok() && build_driver::modhook::packs::parent(&dir).is_some() {
+        let stamp = build_driver::play::mods_stamp(&dir);
+        if let Err(e) =
+            build_driver::modhook::packs::remember(&dir, &version, stamp.as_deref().unwrap_or("default"), false)
+        {
+            return fail(e.to_string());
+        }
+    }
     match done {
         Ok(Some(_)) => ExitCode::SUCCESS,
         Ok(None) => {
@@ -752,6 +772,7 @@ fn verify_cmd(a: &Args, exe: &Path, builder: &str) -> ExitCode {
 /// subcommand; everything from the subcommand on is the hook's, untouched. Its cache is LONGSHOT_CACHE's.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct ModArgs {
+    modpack: Option<String>,
     profile: Option<String>,
     output: Option<output::Output>,
     rest: Vec<std::ffi::OsString>,
@@ -765,7 +786,7 @@ fn split_mod_args(args: &[String]) -> std::result::Result<ModArgs, String> {
             Some((n, v)) if n.starts_with("--") => (n, Some(v.to_string())),
             _ => (arg.as_str(), None),
         };
-        if !matches!(name, "--profile" | "--output") {
+        if !matches!(name, "--profile" | "--output" | "--modpack") {
             break;
         }
         i += 1;
@@ -778,6 +799,7 @@ fn split_mod_args(args: &[String]) -> std::result::Result<ModArgs, String> {
         };
         match name {
             "--profile" => m.profile = Some(value),
+            "--modpack" => m.modpack = Some(value),
             _ => m.output = Some(output::Output::parse(&value)?),
         }
     }
@@ -791,13 +813,47 @@ fn split_mod_args(args: &[String]) -> std::result::Result<ModArgs, String> {
 fn mod_line(args: &[String]) -> Option<Vec<String>> {
     let mut i = 0;
     while let Some(arg) = args.get(i) {
+        if matches!(arg.as_str(), "modpack" | "fits" | "version-info") {
+            let mut line = args[..i].to_vec();
+            let mut rest = vec![arg.clone()];
+            let mut it = args[i + 1..].iter();
+            while let Some(a) = it.next() {
+                if a == "--" {
+                    rest.push(a.clone());
+                    rest.extend(it.cloned());
+                    break;
+                }
+                let name = a.split('=').next().unwrap_or_default();
+                let global = matches!(name, "--profile" | "--output" | "--modpack");
+                let target = if global { &mut line } else { &mut rest };
+                target.push(a.clone());
+                if !a.contains('=')
+                    && (global || build_driver::modhook::packs::OPTIONS.contains(&name))
+                    && let Some(value) = it.next()
+                {
+                    target.push(value.clone());
+                }
+            }
+            line.extend(rest);
+            return Some(line);
+        }
         if arg == "mod" {
             let mut line = args[..i].to_vec();
-            line.extend_from_slice(&args[i + 1..]);
+            // A profile-scoped mod command also accepts --modpack after its verb. Preserve arguments
+            // after -- (e.g. the game's own command line).
+            let mut rest = args[i + 1..].to_vec();
+            let end = rest.iter().position(|a| a == "--").unwrap_or(rest.len());
+            if let Some(at) = rest[..end].iter().position(|s| s == "--modpack" || s.starts_with("--modpack=")) {
+                let count = if rest[at] == "--modpack" { 2 } else { 1 };
+                if at + count <= end {
+                    line.extend(rest.drain(at..at + count));
+                }
+            }
+            line.extend(rest);
             return Some(line);
         }
         let (name, inline) = arg.split_once('=').map_or((arg.as_str(), false), |(n, _)| (n, true));
-        if !matches!(name, "--profile" | "--output") {
+        if !matches!(name, "--profile" | "--output" | "--modpack") {
             return None;
         }
         i += if inline { 1 } else { 2 };
@@ -844,7 +900,17 @@ fn mod_cmd(
     };
     let version = exe.parent().unwrap_or(Path::new("."));
     let cache = layout::cache_root(build_driver::env_os);
-    let cx = build_driver::modhook::BuilderCx::resolve(version, profile.as_deref(), cache, out, &play, &play::confirm);
+    let mut cx =
+        build_driver::modhook::BuilderCx::resolve(version, profile.as_deref(), cache, out, &play, &play::confirm);
+    if let Some(name) = m.modpack {
+        if m.rest.first().is_some_and(|s| s == "modpack") {
+            return usage_error("select the parent profile for modpack commands".into(), out == output::Output::Json);
+        }
+        cx.profile_dir = match build_driver::modhook::packs::resolve(&cx.profile_dir, &name) {
+            Ok(dir) => dir,
+            Err(e) => return usage_error(e.to_string(), out == output::Output::Json),
+        };
+    }
     hook(&m.rest, &cx)
 }
 
@@ -1391,7 +1457,20 @@ fn game_channel(cmd: &mut std::process::Command) -> Result<play::GameChannel, St
     let exe = std::env::current_exe().unwrap_or_default();
     let version = exe.parent().map(Path::to_path_buf).unwrap_or_default();
     let builder = builder_stamp(&exe, build_driver::sources::embedded());
-    play::open_channel(cmd, &profile, &version, &builder, true).ok_or_else(|| "no channel for the game".to_owned())
+    let pack = match cmd.get_envs().find(|(k, _)| *k == "LONGSHOT_MODPACK") {
+        Some((_, v)) => v.map(std::ffi::OsStr::to_os_string),
+        None => std::env::var_os("LONGSHOT_MODPACK"),
+    };
+    let mut active = profile.clone();
+    if let Some(pack) = pack.filter(|p| !p.is_empty()).map(PathBuf::from) {
+        let name = pack.file_name().and_then(|s| s.to_str()).ok_or("invalid pack folder")?;
+        active = build_driver::modhook::packs::resolve(&profile, name).map_err(|e| e.to_string())?;
+        if active != pack {
+            return Err("LONGSHOT_MODPACK must be a pack of LONGSHOT_PROFILE".into());
+        }
+        cmd.env("LONGSHOT_MODPACK", &active);
+    }
+    play::open_channel(cmd, &active, &version, &builder, true).ok_or_else(|| "no channel for the game".to_owned())
 }
 
 fn main() -> ExitCode {
@@ -2030,6 +2109,12 @@ mod tests {
         let line = |s: &str| mod_line(&s.split_whitespace().map(String::from).collect::<Vec<_>>());
         let v = |s: &str| Some(s.split_whitespace().map(String::from).collect::<Vec<_>>());
         assert_eq!(line("mod installed"), v("installed"));
+        assert_eq!(line("mod installed --modpack local.test"), v("--modpack local.test installed"));
+        assert_eq!(line("modpack new --name --modpack --profile /p"), v("--profile /p modpack new --name --modpack"));
+        assert_eq!(
+            line("fits --profile /p --modpack local.test --versions v4"),
+            v("--profile /p --modpack local.test fits --versions v4")
+        );
         assert_eq!(line("--profile /p --output json mod tags"), v("--profile /p --output json tags"));
         assert_eq!(line("--output=json --profile mod mod source list"), v("--output=json --profile mod source list"));
         assert_eq!(line("--profile /p"), None, "a play");

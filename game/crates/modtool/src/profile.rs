@@ -981,6 +981,7 @@ pub fn known_profiles(cx: &BuilderCx<'_>) -> Vec<PathBuf> {
 /// with a profile's folder and no context (the builder's storage budget).
 #[must_use]
 pub fn profiles_beside(dir: &Path) -> Vec<PathBuf> {
+    let dir = crate::packs::parent(dir).unwrap_or(dir);
     let mut out = vec![dir.to_path_buf()];
     if let Some(parent) = dir.parent()
         && let Ok(entries) = std::fs::read_dir(parent)
@@ -989,6 +990,11 @@ pub fn profiles_beside(dir: &Path) -> Vec<PathBuf> {
             entries.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| *p != dir && p.join(FILE).is_file()).collect();
         siblings.sort();
         out.extend(siblings);
+    }
+    for i in 0..out.len() {
+        if let Ok(entries) = std::fs::read_dir(out[i].join("modpacks")) {
+            out.extend(entries.flatten().map(|e| e.path()).filter(|p| crate::packs::parent(p).is_some()));
+        }
     }
     out
 }
