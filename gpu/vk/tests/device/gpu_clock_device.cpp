@@ -577,10 +577,25 @@ NOT_OURS(int, lstat, (const char*, struct stat*), -1)
 namespace {
 
 int failures = 0;
+// (GPU_CLOCK_DEVICE_FIRST_FAILURE=1, to run a negative control (cuts.toml's mutants) by hand: the run ends at the first check
+// that fails, as a failure there is all a control needs; a run without it checks every case)
+const bool first_failure_ends = [] {
+    const char* v = getenv("GPU_CLOCK_DEVICE_FIRST_FAILURE");
+    return v && !strcmp(v, "1");
+}();
+// (a check failed: counted, and the run ended there under first_failure_ends)
+void failed() {
+    failures++;
+    if (first_failure_ends) {
+        fflush(stdout);
+        fflush(stderr);
+        _exit(1);
+    }
+}
 void check(bool ok, const std::string& what) {
     if (!ok) {
         printf("FAIL  %s\n", what.c_str());
-        failures++;
+        failed();
     }
 }
 // (a rule's thread that missed its deadline may still run: the test stops here, before another case or the teardown
@@ -602,7 +617,7 @@ void calls_are(const std::string& what, const std::vector<std::string>& want) {
     std::lock_guard lk(mu);
     if (calls != want) {
         printf("FAIL  %s: the calls were%s\n      not%s\n", what.c_str(), joined(calls).c_str(), joined(want).c_str());
-        failures++;
+        failed();
     }
 }
 bool logged(const char* part);
@@ -637,7 +652,7 @@ void calls_between_are(const std::string& what, const std::string& first, const 
     const std::vector<std::string> got(from, end == calls.end() ? end : end + 1);
     if (got != want) {
         printf("FAIL  %s: the calls were%s\n      not%s\n", what.c_str(), joined(got).c_str(), joined(want).c_str());
-        failures++;
+        failed();
     }
 }
 // (the trace up to and with the first `last`: what a thread did after it is the next check's)
@@ -647,7 +662,7 @@ void calls_through_are(const std::string& what, const std::string& last, const s
     const std::vector<std::string> got(calls.begin(), end == calls.end() ? end : end + 1);
     if (got != want) {
         printf("FAIL  %s: the calls were%s\n      not%s\n", what.c_str(), joined(got).c_str(), joined(want).c_str());
-        failures++;
+        failed();
     }
 }
 bool logged(const char* part) {
