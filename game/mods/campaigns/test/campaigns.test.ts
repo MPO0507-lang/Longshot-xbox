@@ -92,6 +92,24 @@ export default {
     },
   },
 
+  "a campaign switched on that cannot load is not the story played: the row says what this start plays": async (
+    game,
+    assert,
+  ) => {
+    // (the loader did not load it: a dependency of its missing; the original story is played, with the player's mods)
+    const broken = { ...journey(true), page: { ...journey(true).page, status: "notLoaded" } };
+    await atTitle(game, [SYSTEM, HUD, broken]);
+    assert.equal(game.titleMenu.label, "Original Story");
+    await focus(game);
+    await tap(game, "a");
+    await tap(game, "a");
+    assert.deepEqual(
+      game.modsTab.edits(),
+      ["switch mooki/journey off"],
+      "its switch undone, no restart: none is needed",
+    );
+  },
+
   "no campaign installed: no entry": async (game, assert) => {
     await atTitle(game, [SYSTEM, HUD]);
     assert.equal(game.titleMenu.label, null, "no entry");
