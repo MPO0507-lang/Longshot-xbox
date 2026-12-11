@@ -25,7 +25,7 @@ The first reward takes the claim `items.rewards` for the mod, beside the other m
 declares it), and the last one removed gives it back. A reward at a place another running mod's reward has (the same \
 `location`, or the same `gives`, `map` and `giver`) is a ClaimError naming both mods; a later reward of the mod's own \
 for the same place wins. The item is the drop itself (its model, and what reaches the pouch with the item's own \
-count); the mods have at most 4,096 rewards at once."""
+count); a mod has at most 4,096 rewards at once, the mods together 4,096."""
 params = [{ name = "rule", type = "RewardRule", doc = "The reward: which place, and what it gives." }]
 returns = { type = "Rule", doc = "The reward, to remove later (`remove()` of `longshot/rules`, or `using`)." }
 throws = ["LimitError", "ClaimError"]
