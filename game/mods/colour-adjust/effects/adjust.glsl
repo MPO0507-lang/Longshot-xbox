@@ -14,10 +14,12 @@
 //  2. contrast, in log light around mid grey (black stays black: no cut-off near it);
 //  3. gamma, on the luminance with one scale for the three channels, so a colour keeps its hue and, in HDR, the
 //     highlights above white are left as they are;
-//  4. saturation, moved away from grey as far as the gamut allows, so it never brightens a colour;
-//  5. when brightness or contrast can push light past the most the screen shows: a roll-off of the brightest channel
+//  4. when brightness or contrast can push light past the most the screen shows: a roll-off of the brightest channel
 //     above 80% of that most, in log light, that puts the brightest light the grade can make exactly on it, so white
-//     stays white, no channel clips on its own and bright tones stay apart instead of clipping together.
+//     stays white, no channel clips on its own and bright tones stay apart instead of clipping together (light above
+//     that most, an HDR input past the peak, goes on rising, slowly and in order);
+//  5. saturation, last, moved away from grey as far as the gamut that is left allows, so it never brightens or darkens
+//     a colour: the luminance the roll-off left is the one that stays.
 layout(set = 0, binding = 0) uniform sampler2D picture;
 layout(location = 0) out vec4 colour;
 layout(push_constant) uniform Params {
@@ -67,21 +69,7 @@ void main() {
         c *= s;
     }
 
-    // 4: saturation, away from grey only as far as the gamut allows (no negative channel; in SDR none past white), so
-    // the luminance stays
-    y = dot(c, weights);
-    const vec3 chroma = c - y;
-    float k = pc.saturation;
-    if (k > 1.0) {
-        k = min(k, y / max(-min(chroma.r, min(chroma.g, chroma.b)), 1e-9));
-        if (!hdr) {
-            k = min(k, (1.0 - y) / max(max(chroma.r, max(chroma.g, chroma.b)), 1e-9));
-        }
-        k = max(k, 1.0);
-    }
-    c = max(y + k * chroma, vec3(0.0));
-
-    // 5: the roll-off of the highest lights, only where brightness or contrast can raise the light past the limit. It goes
+    // 4: the roll-off of the highest lights, only where brightness or contrast can raise the light past the limit. It goes
     // by the brightest channel, so a saturated colour rolls off too instead of one channel clipping on its own, and
     // the three are scaled together (the colour keeps its hue). `top` is the most the grade can make of the brightest
     // light there is (the limit itself): from 80% of the limit up, a power of the level takes [knee, top] to
@@ -98,5 +86,18 @@ void main() {
             c *= knee * pow(level / knee, lift) / level;
         }
     }
+    // 5: saturation, last, so the roll-off above has already put the brightest light where it goes: away from grey only as
+    // far as the gamut that is left allows (no negative channel; none past white in SDR, none past the peak in HDR),
+    // so the luminance stays. A colour already past that (an HDR input past the peak) is not moved
+    y = dot(c, weights);
+    const vec3 chroma = c - y;
+    float k = pc.saturation;
+    if (k > 1.0) {
+        k = min(k, y / max(-min(chroma.r, min(chroma.g, chroma.b)), 1e-9));
+        k = min(k, (limit - y) / max(max(chroma.r, max(chroma.g, chroma.b)), 1e-9));
+        k = max(k, 1.0);
+    }
+    c = max(y + k * chroma, vec3(0.0));
+
     colour = hdr ? vec4(c * pc.paperWhite, 1.0) : vec4(srgb_encode(c), pixel.a);
 }
