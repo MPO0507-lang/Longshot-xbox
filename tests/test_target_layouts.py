@@ -20,7 +20,6 @@ python -I -B tests/test_target_layouts.py --cxx clang++ --headers <Vulkan-Header
 import argparse
 import os
 from pathlib import Path
-import re
 import subprocess
 import sys
 import tempfile

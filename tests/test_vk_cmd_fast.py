@@ -5,7 +5,6 @@ python -I -B tests/test_vk_cmd_fast.py [--cxx clang++] [--headers <Vulkan header
 """
 import argparse
 from pathlib import Path
-import re
 import subprocess
 import sys
 import tempfile
