@@ -322,7 +322,8 @@ function start(M) {
   }
   const DARK_TEXT = new Set(["#f2a600","#e6e6e6","#c4c4c4","#a8a8a8","#fbd9c1","#f4a06e","#d9dee3","#e9a21d","#ee7fac","#00b894"]);
   function outline(code, x, y, w, h, lw) {
-    const [col, dash] = OUT[code];
+    const [col, full] = OUT[code];
+    const dash = w < 12 || h < 12 ? full.map(d => d / 2) : full;   // (a tiny box's loop is shorter than one whole dash)
     ctx.setLineDash([]); ctx.strokeStyle = "#fff"; ctx.lineWidth = lw + 2; ctx.strokeRect(x + lw / 2, y + lw / 2, w - lw, h - lw);
     ctx.setLineDash(dash); ctx.strokeStyle = col; ctx.lineWidth = lw; ctx.strokeRect(x + lw / 2, y + lw / 2, w - lw, h - lw);
     ctx.setLineDash([]);

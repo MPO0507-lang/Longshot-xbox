@@ -10,7 +10,7 @@ build of the game; never commit, upload or post it. --demo writes made-up data o
 Sources: the build's work folder (gen/functions.txt, image/), this checkout's --ref (game/sites/sites.toml, host/,
 assets/profiles/guest.profile.xz), the forge's open pull requests (../Tooling/scripts/forge.py), and claims.json in --out.
 """
-import argparse, bisect, collections, json, lzma, re, shutil, subprocess, sys, tempfile, time, tomllib
+import argparse, bisect, collections, json, lzma, os, re, shutil, subprocess, sys, tempfile, time, tomllib
 from pathlib import Path
 import numpy as np
 
@@ -642,8 +642,9 @@ def read_samples(runs, maps, readobj, fn_of, gaps, top=8):
     shown = sorted({k for c in catfn.values() for k, _ in c.most_common(top)}
                    | {k for f in t_fn.values() for (k, _), _ in f.most_common(top)})
     mangled = [k for k in shown if k.startswith(("_Z", "_R"))]
-    ro = (shutil.which(readobj) or readobj) if readobj else None   # (--readobj llvm-readobj: the one on PATH)
-    side = next((str(p) for e in ("", ".exe") if ro and (p := Path(ro).with_name("llvm-cxxfilt" + e)).is_file()), None)
+    ro = shutil.which(readobj) if readobj else None   # (--readobj llvm-readobj: the one on PATH; none if it isn't found)
+    side = next((str(p) for e in ("", ".exe") if ro and (p := Path(ro).resolve().parent / ("llvm-cxxfilt" + e)).is_file()
+                 and os.access(p, os.X_OK)), None)
     tool = (side or psym.demangler()) if mangled else None
     nice = {}
     if tool:
@@ -657,7 +658,8 @@ def read_samples(runs, maps, readobj, fn_of, gaps, top=8):
                 short = collections.Counter([psym.bare(d) for d in out] + [k for k in shown if k not in full])
                 # (an overload keeps its parameters when another shown name has the same short form)
                 nice = {m: psym.bare(d) if short[psym.bare(d)] == 1 else d for m, d in full.items()}
-                same = collections.Counter(nice.values())   # (still one label for two symbols, e.g. D0/D1 destructors: mangled)
+                # (still one label for two symbols, e.g. D0/D1 destructors, or one already shown under it: mangled)
+                same = collections.Counter(list(nice.values()) + [k for k in shown if k not in full])
                 nice = {m: n if same[n] == 1 else m for m, n in nice.items()}
         except (OSError, subprocess.SubprocessError):
             pass
