@@ -832,6 +832,12 @@ bool memory_table_flush() {
     return true;
 }
 
+static bool create_page_table_buffer(uint64_t bytes, VkBuffer& buffer, VmaAllocation& allocation, void** mapped) {
+    const auto usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    if (dev.policy.cached_page_table && create_buffer_cached(bytes, usage, buffer, allocation, mapped, true, true)) return true;
+    return create_buffer(bytes, usage, true, buffer, allocation, mapped, true);
+}
+
 uint64_t memory_guest_pages() {
     static std::mutex mu;
     std::lock_guard lk(mu);
@@ -843,8 +849,7 @@ uint64_t memory_guest_pages() {
     VmaAllocation a = nullptr;
     void* mapped = nullptr;
     const uint64_t bytes = kPageTableEntries * 8;
-    if (!create_buffer(bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                       true, b, a, &mapped, true) || !mapped) {
+    if (!create_page_table_buffer(bytes, b, a, &mapped) || !mapped) {
         logf("vk: no page table of guest memory: pointers in no bound buffer read as 0");
         return 0;
     }
@@ -856,7 +861,8 @@ uint64_t memory_guest_pages() {
     std::lock_guard pk(pools_mu);
     guest_pages = (uint64_t*)mapped;
     for (auto& kv : imported) guest_pages_set(kv.second.lo, kv.second.hi, kv.second.address);
-    logf("vk: page table of guest memory at %#llx (%zu pools)", (unsigned long long)guest_pages_address, imported.size());
+    logf("vk: page table of guest memory at %#llx (%zu pools, %s)", (unsigned long long)guest_pages_address, imported.size(),
+         host_cached(a) ? "host cached" : "not host cached");
     return guest_pages_address;
 }
 
@@ -1054,7 +1060,7 @@ void memory_collect_written() {
         // recording's write-back. With RX_VK_CAPTURE=0 this is the only report of the game's writes (capture_make returns
         // first). Not the ones left to the next capture: take_capture reports those when the replay comes to it. Told here,
         // this recording's write-back filled them from guest memory, the game's newer words with it, and put the mirror's
-        // older ones over them (issue 2992; tests/test_wb_pending_capture.py)
+        // older ones over them (issue 2992; gpu/vk/tests/writeback/pending_capture.cpp)
         shadow_written_collected(stamped.data(), (int64_t)stamped.size());
     }
     if (pages) host->free_pages(pages);
@@ -2412,7 +2418,7 @@ std::mutex wb_pages_mu;
 // the chunk is first written back, as the page generations above. Write-backs are of imported pools only, which lie in the
 // GPU's windows, so few chunks are ever made. Values are never lowered or dropped: the readers (memory_writeback_value's
 // "ever written back" and its value against the GPU's progress, and the capture's wait, the same compare) read one the GPU
-// is past as "written back, nothing to wait for", whatever it is. tests/test_wb_pages.py)
+// is past as "written back, nothing to wait for", whatever it is. gpu/vk/tests/writeback/wb_pages.cpp)
 struct WbPages {
     std::vector<std::unique_ptr<uint64_t[]>> chunks = std::vector<std::unique_ptr<uint64_t[]>>(kPages / kChunkPages);
     bool any = false;
@@ -3620,7 +3626,7 @@ void stamps_drop_unused() {
 // with no history) until they are, and none go when too few are idle to make room. Only a late page's own block at the
 // full budget lets idle blocks go: the blocks made ahead fill the budget as before and let none go. A block let go comes
 // back as it was, in its kept buffer with its stamps, at its pages' next diff write-back (stamp_come_back), past the
-// budget if need be. tests/test_late_stamps_reclaim.py
+// budget if need be. gpu/vk/tests/late/late_stamps_reclaim.cpp
 constexpr uint64_t kStampIdle = 1024;   // (recordings, as kSnapIdle)
 constexpr size_t kStampBatch = 16;     // (the most let go at a look: 1 MB, destroyed together by stamps_reap)
 int64_t st_lf_reclaimed;               // (blocks let go idle, for the late pages' summary line)
@@ -3694,7 +3700,7 @@ bool stamp_block_make(Pool& p, uint64_t guest, StampMake kind = StampMake::own) 
 // the late pages' own: arriving in an area, the game writes 100-190 pages a capture of a new 4-8 MB pool the GPU writes back too,
 // each capture's late pages in other 64 KB blocks, and each new block cost a wait (4 cores: 6-20 waits an arrival, 20-250 ms each
 // while the GPU works through the arrival). The blocks are the same ones a later late page would make, sooner; the fixes' rules
-// (since, the shadow, the pool) are unchanged. Within kStampMax, as any block. tests/test_late_stamps_ahead.py
+// (since, the shadow, the pool) are unchanged. Within kStampMax, as any block. gpu/vk/tests/late/late_stamps_ahead.cpp
 bool late_stamps_ahead_on() {
     static const bool on = [] {
         const bool v = env_on_or("RX_VK_LATE_STAMPS_AHEAD", 1);
@@ -4438,7 +4444,7 @@ bool take_capture(std::unique_ptr<Capture> c, uint64_t value, uint64_t completed
     // (the write-back diff's shadows hear of the capture's pages here, in the replay's order, not as capture_make makes it. With
     // the replay behind, the write-backs of the submissions before come after that: a page unknown to its shadow there is filled
     // from guest memory with the words the game has written since, the mirror's older ones differ from them, and the diff put
-    // them back over the game's (issue 2992: torch flames). tests/test_wb_pending_capture.py)
+    // them back over the game's (issue 2992: torch flames). gpu/vk/tests/writeback/pending_capture.cpp)
     if (!c->pages.empty()) shadow_written(c->pages.data(), (int64_t)c->pages.size());
     bool fixed = false;   // (the late pages fixed on the GPU, no wait: late_fix_take)
     static thread_local std::vector<uint32_t> deferred;   // (indices into c->pages: late pages left to their reads)
@@ -8826,7 +8832,7 @@ void guest_cpu_wrote(uint64_t gpu, uint64_t n) {
     if (k) shadow_written_to(shadow_written_by_replay, pages, k);
 }
 // A run of a pool (offsets, in whole words) as the pass's chunks, in order: the words before its first 16-byte vector, the
-// vectors 64 KB at most at a time, the words after the last; emit(offset, bytes, vectors). (tests/test_wb_diff_split.py)
+// vectors 64 KB at most at a time, the words after the last; emit(offset, bytes, vectors). (gpu/vk/tests/writeback/diff_split.cpp)
 template <class F> void wbd_split(uint64_t at, uint64_t size, F&& emit) {
     const uint64_t end = at + size;
     const uint64_t body = std::min<uint64_t>(end, (at + 15) & ~(uint64_t)15), body_end = std::max<uint64_t>(body, end & ~(uint64_t)15);
