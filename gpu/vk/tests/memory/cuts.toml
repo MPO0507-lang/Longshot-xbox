@@ -12,7 +12,7 @@ replace = [["&& stamp == cached_stamp", ""]]
 [mem_pools]
 source = "gpu/vk/vk_vma.cpp"
 parts = [{block = "static uint64_t device_local_heap_bytes()"}, {block = "static const memory_priority::Tiers& memory_tiers() {"},
-         {block = "static size_t blocks_at_start("}, {block = "static size_t make_pool("}, {block = "VmaPool images_pool() {"},
+         {block = "static size_t blocks_at_start("}, {block = "static size_t make_pool("}, {block = "static void make_images_pool() {"}, {block = "VmaPool images_pool() {"},
          {block = "VmaPool textures_pool() {"}]
 
 [[mem_pools.mutant]]
