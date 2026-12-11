@@ -317,6 +317,11 @@ export type ContentActorChange = {
    *  comes near, its meetings and the story's conditions stay the game's, and with `talk` alone the actor gets no pack
    *  (docs/modding/content.md#the-talk-of-a-game-character). `has("content.changeActor.talk")`. */
   readonly talk?: string;
+  /** With `talk`: the talk is said only while this bool flag is set, and the character's own whole talk (a shop, a
+   *  game, a task it starts) while it is clear. The game's flag by its name, or a content flag by its id (`":Id"` the
+   *  mod's own, declared a `bool`; `"owner/name:Id"` another's). Its schedule's file is left as the game's; its talk's
+   *  flow is checked before it starts (docs/modding/content.md#a-talk-under-a-flag). `has("content.changeActor.when")`. */
+  readonly when?: string;
 };
 export type ContentFlag = {
   /** The mod's own name for it: a letter, then letters and digits, at most 24. A `bool64` flag's is the id of one of the
@@ -676,17 +681,18 @@ name = "changeActor"
 since = "0.1"
 permission = "content.add"
 contexts = ["content"]
-features = ["content.changeActor.talk"]
+features = ["content.changeActor.talk", "content.changeActor.when"]
 doc = """Changes one of the game's own actors: `actor()`'s kit (a model, a skin, components changed, added and taken away, \
 its rows, animations; an item's icon) applied to the game's actor's own pack under its own name, so every one the game places changes \
 (docs/modding/content.md#changing-the-games-actors). `talk` gives one of the game's characters a talk of the mod's in \
-place of its own and changes nothing else of it (docs/modding/content.md#the-talk-of-a-game-character). Not \
+place of its own and changes nothing else of it (docs/modding/content.md#the-talk-of-a-game-character); with `when`, \
+only while a flag is set, its own talk otherwise (docs/modding/content.md#a-talk-under-a-flag). Not \
 `change.actor`: `change` is the function that changes a \
 placement. Two mods changing one place of one actor (a component's path, a row's field) are a conflict, named in the \
 log and on both mods' lines; the one lower in the list is used. One `changeActor` an actor a mod; a mod's own actor is \
 changed in its `actor()`."""
 params = [
-  { name = "def", type = "value", doc = """The change: `{ actor, model?, skin?, components?, add?, remove?, gameParams?, rows?, animations?, icon?, talk? }` \
+  { name = "def", type = "value", doc = """The change: `{ actor, model?, skin?, components?, add?, remove?, gameParams?, rows?, animations?, icon?, talk?, when? }` \
 (docs/modding/content.md#changing-the-games-actors)""" },
 ]
 ts = "changeActor(def: ContentActorChange): string"
