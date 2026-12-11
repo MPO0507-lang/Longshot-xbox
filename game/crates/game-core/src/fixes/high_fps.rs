@@ -1863,6 +1863,8 @@ mod tests {
 
         // (F3's tie: two steps in a row of the same seconds at different multipliers. The newer one is published a
         // little longer, past the match's tolerance, so the game's step names its own pair whichever it was made from)
+        // (the timing state is shared with the live-hook tests: hold their guard through the final reset, #3716 F8)
+        let _live = live();
         crate::video::publish_step(bits(1.0 / 60.0), 240, 400);
         crate::video::publish_step(bits(1.0 / 60.0), 240, 100);
         let pairs = crate::video::timed_steps();
