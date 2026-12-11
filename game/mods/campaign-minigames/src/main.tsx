@@ -21,7 +21,13 @@ import { ITEMS, readItems } from "../vendor/@longshot/campaign-lib@0.1.0/dist/it
 import { type MapsLib, useMapsLaid } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/laid.js";
 import { MAPS_MOD } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/names.js";
 import { cannotStart, startDive } from "./dive.ts";
-import { MINIGAMES, type PrizeTeller, type PrizeWon, prizeFlag, readMinigames } from "../vendor/@longshot/campaign-lib@0.1.0/dist/minigames/catalog.js";
+import {
+  MINIGAMES,
+  type PrizeTeller,
+  type PrizeWon,
+  prizeFlag,
+  readMinigames,
+} from "../vendor/@longshot/campaign-lib@0.1.0/dist/minigames/catalog.js";
 import type { Minigame } from "@longshot/campaign-lib/minigames/minigame";
 import { flagsKept, getFlag, setFlag } from "../vendor/@longshot/campaign-lib@0.1.0/dist/flags/client.js";
 import { addRupees, giveItem } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/purse.js";
@@ -114,9 +120,12 @@ export async function startRound(id: string, host?: string | null): Promise<stri
   // nobody)
   const game = g.host !== undefined && !ID.test(g.host) ? g.host : null;
   const key = host ?? (game ? gameHost(game) : null);
-  if (g.throw && game && !key) return `its host ${game} (an actor of the game's) is not in this map near Link: nobody throws its targets out`;
+  if (g.throw && game && !key)
+    return `its host ${game} (an actor of the game's) is not in this map near Link: nobody throws its targets out`;
   const actor = () => (key ? actorList({ key })[0]?.actor : undefined);
-  void startDive(items, g, { host: actor, music: playMusic, sound: playSound, award }).catch((e: unknown) => log.warn(`${g.id}: ${String(e)}`));
+  void startDive(items, g, { host: actor, music: playMusic, sound: playSound, award }).catch((e: unknown) =>
+    log.warn(`${g.id}: ${String(e)}`),
+  );
   return null;
 }
 
@@ -126,7 +135,8 @@ function gameHost(file: string): string | null {
   const all = actorList({ file, limit: 8 });
   const p = all.length > 1 ? player.state()?.position : undefined;
   if (!p) return all[0]?.key ?? null;
-  const far = (a: (typeof all)[number]): number => (a.position ? Math.hypot(a.position.x - p.x, a.position.z - p.z) : Infinity);
+  const far = (a: (typeof all)[number]): number =>
+    a.position ? Math.hypot(a.position.x - p.x, a.position.z - p.z) : Infinity;
   return all.reduce((best, a) => (far(a) < far(best) ? a : best)).key;
 }
 
@@ -134,7 +144,11 @@ function Debug() {
   const [open, setOpen] = useState(false);
   return (
     <Window title="Minigames" onOpen={() => setOpen(true)} onClose={() => setOpen(false)}>
-      {open ? <Scroll><MinigamesPage campaign={items} games={minigames} start={(id) => startRound(id)} /></Scroll> : null}
+      {open ? (
+        <Scroll>
+          <MinigamesPage campaign={items} games={minigames} start={(id) => startRound(id)} />
+        </Scroll>
+      ) : null}
     </Window>
   );
 }

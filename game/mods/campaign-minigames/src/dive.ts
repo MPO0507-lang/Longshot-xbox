@@ -15,7 +15,6 @@ import { pad } from "longshot/input";
 import * as log from "longshot/log";
 import player from "longshot/player";
 
-
 import { originOf } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/places.js";
 import { addRupees, giveItem } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/purse.js";
 import { getFlag, setFlag } from "../vendor/@longshot/campaign-lib@0.1.0/dist/flags/client.js";
@@ -37,7 +36,11 @@ const SINK = 1.4;
 export const CARRY = 0.83;
 
 /** The velocity that flies a thing from `a` to `b` in `t` seconds under GRAVITY (along the ground, CARRY made up). */
-export function throwVelocity(a: { x: number; y: number; z: number }, b: { x: number; y: number; z: number }, t: number): { x: number; y: number; z: number } {
+export function throwVelocity(
+  a: { x: number; y: number; z: number },
+  b: { x: number; y: number; z: number },
+  t: number,
+): { x: number; y: number; z: number } {
   return { x: (b.x - a.x) / t / CARRY, y: (b.y - a.y + 0.5 * GRAVITY * t * t) / t, z: (b.z - a.z) / t / CARRY };
 }
 
@@ -81,7 +84,14 @@ let last: Outcome | null = null;
 /** The round being played: what is left and how long; null between rounds. */
 export function current(): { id: string; left: number; total: number; secondsLeft: number } | null {
   // (while they are being set out none is the round's yet: every one is still to pick up, not picked up already)
-  return round && { id: round.game.id, left: round.spawning ? round.total : round.keys.size, total: round.total, secondsLeft: Math.max(0, round.secondsLeft) };
+  return (
+    round && {
+      id: round.game.id,
+      left: round.spawning ? round.total : round.keys.size,
+      total: round.total,
+      secondsLeft: Math.max(0, round.secondsLeft),
+    }
+  );
 }
 
 /** How the last round ended. */
@@ -142,7 +152,20 @@ export async function startDive(campaign: readonly Item[], game: Minigame, hooks
   const o = game.origin === "player" ? s.position! : m ? { x: m[0], y: m[1], z: m[2] } : { x: 0, y: 0, z: 0 };
   const map = gameState().map;
   return new Promise<Outcome>((done) => {
-    const r: Round = { game, keys: new Set(), total: game.targets.length, secondsLeft: game.time, spawning: true, gone: new Set(), subs: [], done, playing: false, music: hooks.music, sound: hooks.sound, award: hooks.award };
+    const r: Round = {
+      game,
+      keys: new Set(),
+      total: game.targets.length,
+      secondsLeft: game.time,
+      spawning: true,
+      gone: new Set(),
+      subs: [],
+      done,
+      playing: false,
+      music: hooks.music,
+      sound: hooks.sound,
+      award: hooks.award,
+    };
     round = r;
     r.subs.push(
       update.on((f) => {
@@ -175,7 +198,8 @@ export async function startDive(campaign: readonly Item[], game: Minigame, hooks
       r.spawning = false;
       if (made.length === 0) {
         // (a round with nothing to pick up is no round: its fee back)
-        if (game.fee > 0 && !addRupees(game.fee)) log.warn(`${game.id}: its fee of ${game.fee} rupees could not be given back`);
+        if (game.fee > 0 && !addRupees(game.fee))
+          log.warn(`${game.id}: its fee of ${game.fee} rupees could not be given back`);
         return end(false, "the game made none of its targets", campaign);
       }
       if (r.keys.size === 0) return end(true, `all ${r.total} as they were set out`, campaign);
@@ -202,7 +226,13 @@ export async function startDive(campaign: readonly Item[], game: Minigame, hooks
 
 /** The targets thrown out by the host, one every `every` seconds, the camera on it all; settles with their keys once
  *  they are down (or the round is over). */
-async function thrown(r: Round, game: Minigame, host: Actor, from: { x: number; y: number; z: number }, at: (t: { x: number; y: number; z: number }) => { x: number; y: number; z: number }): Promise<(string | null)[]> {
+async function thrown(
+  r: Round,
+  game: Minigame,
+  host: Actor,
+  from: { x: number; y: number; z: number },
+  at: (t: { x: number; y: number; z: number }) => { x: number; y: number; z: number },
+): Promise<(string | null)[]> {
   const t = game.throw!;
   const view = camera.override({ blendSeconds: 0.8 });
   view.setPosition(at(t.eye));
@@ -240,7 +270,11 @@ async function thrown(r: Round, game: Minigame, host: Actor, from: { x: number; 
       if (round !== r) break;
       const to = at({ x: target.at.x, y: t.land ?? target.at.y, z: target.at.z });
       const d = Math.hypot(to.x - from.x, to.z - from.z) || 1;
-      const hand = { x: from.x + ((to.x - from.x) / d) * HAND_OUT, y: from.y + HAND_UP, z: from.z + ((to.z - from.z) / d) * HAND_OUT };
+      const hand = {
+        x: from.x + ((to.x - from.x) / d) * HAND_OUT,
+        y: from.y + HAND_UP,
+        z: from.z + ((to.z - from.z) / d) * HAND_OUT,
+      };
       const key = spawn({ type: target.actor, position: hand });
       keys.push(key);
       // (flown once the game lists it: a frame or a few after the spawn; its flight from where it is then)
