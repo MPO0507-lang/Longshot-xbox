@@ -152,6 +152,8 @@ struct ArrivalAsk {
     to: Arrived,
     /// The entrance with its mod's name, kept with the save once Link is there.
     name: String,
+    /// The map asked for is the one Link was in: no load comes between.
+    here: bool,
     /// An exit's.
     exit: bool,
     frames: i64,
@@ -369,8 +371,8 @@ impl Services {
             w.arrivals.remove(0);
         }
         let to = Arrived { map: map.to_owned(), flag: a.flag.clone() };
-        let name = name.to_owned();
-        w.arrivals.push(ArrivalAsk { ticket, undo, to, name, exit, frames: 0 });
+        let (name, here) = (name.to_owned(), here.as_deref() == Some(map));
+        w.arrivals.push(ArrivalAsk { ticket, undo, to, name, here, exit, frames: 0 });
         Ok(ticket)
     }
 
@@ -394,7 +396,7 @@ impl Services {
                     "not taken: Link was not in play (a menu, an event, a load) for 30 s".to_owned()
                 }
                 Some(Ok(())) => {
-                    self.arrival_asked(a.name, &a.to.map);
+                    self.arrival_asked(a.name, &a.to.map, a.here);
                     self.world.borrow_mut().arrived = Some(a.to);
                     continue;
                 }

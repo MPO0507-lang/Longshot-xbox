@@ -70,15 +70,59 @@ fn quoted(s: &str) -> String {
     format!("\"{s}\"")
 }
 
+/// What an adventure does in a frame of play in a save of its own.
+#[derive(Debug, PartialEq, Eq)]
+enum Does {
+    /// Link is at its start, and it has not begun: it begins.
+    Begin,
+    /// Nothing: begun, and he is in one of its maps (or it lets him go elsewhere).
+    Nothing,
+    /// He is taken to its start (not begun) or back ([`adventure_to`]).
+    Travel,
+}
+
+/// What an adventure does: `begun` kept with the save, `at_start` his last arrival its start, `in_its_maps` the map he
+/// is in one of its own.
+fn adventure_does(begun: bool, at_start: bool, stays: bool, in_its_maps: bool) -> Does {
+    if !begun && at_start {
+        Does::Begin
+    } else if begun && (!stays || in_its_maps) {
+        Does::Nothing
+    } else {
+        Does::Travel
+    }
+}
+
+/// Where an adventure takes Link: back to where he last came by when that is the adventure's own and it has begun, else to
+/// its start (`start` and `last` as `"owner/name:Id"`).
+fn adventure_to(id: &ModId, start: String, last: Option<String>, begun: bool) -> String {
+    let own = format!("{id}:");
+    last.filter(|l| begun && l.starts_with(&own)).unwrap_or(start)
+}
+
+/// A frame of a kept arrival's restore: the entrance whose flag is set now, if any. It holds while the save loads (out
+/// of play), and ends at the first frame of play after that; a save read while Link is still in play sets it at once.
+fn restore_frame(restore: &mut Option<String>, restoring: &mut bool, play: bool) -> Option<String> {
+    let to = restore.clone()?;
+    if !play {
+        *restoring = true;
+    } else if *restoring {
+        *restore = None;
+        return None;
+    }
+    Some(to)
+}
+
 impl Services {
     /// A reference to a mod's entrance with its mod's name in it.
     pub(crate) fn arrival_name(caller: &ModId, reference: &str) -> String {
         if reference.starts_with(':') { format!("{caller}{reference}") } else { reference.to_owned() }
     }
 
-    /// A travel to an entrance was asked for.
-    pub(crate) fn arrival_asked(&self, to: String, map: &str) {
-        self.adventure.borrow_mut().asked = Some(Asked { to, map: map.to_owned(), loading: false });
+    /// A travel to an entrance was taken (accepted by the game): kept with the save once Link is there. `here`: the map
+    /// is the one he is in, where no load may come between, so there is none to wait for.
+    pub(crate) fn arrival_asked(&self, to: String, map: &str, here: bool) {
+        self.adventure.borrow_mut().asked = Some(Asked { to, map: map.to_owned(), loading: here });
     }
 
     /// The last arrival followed and kept, and what was kept put back as a save loads.
@@ -108,13 +152,7 @@ impl Services {
             a.restoring = false;
             a.asked = None;
         }
-        let Some(to) = a.restore.clone() else { return };
-        if mode != GameMode::Play {
-            a.restoring = true;
-        } else if a.restoring {
-            a.restore = None;
-            return;
-        }
+        let Some(to) = restore_frame(&mut a.restore, &mut a.restoring, mode == GameMode::Play) else { return };
         // (each frame of the load: the flags the save brings are put over the session's)
         let flag = self.content_arrival(&ModId::new(""), &to).and_then(|x| x.flag);
         if let (Some(flag), Some(mgr)) = (flag, game_core::flags::GameData::current()) {
@@ -165,7 +203,8 @@ impl Services {
             let storage = self.storage.get_mut();
             (kept(storage, main, ARRIVAL), kept(storage, main, &begun).is_some())
         };
-        if !is_begun && last.as_deref() == Some(start.as_str()) {
+        let does = adventure_does(is_begun, last.as_deref() == Some(start.as_str()), a.stays, a.has(&map));
+        if does == Does::Begin {
             // (he is there: it has begun)
             let set = self.storage.get_mut().set(main, STORE, Scope::Save, &begun, &quoted("yes"));
             if let Err(e) = set {
@@ -175,7 +214,7 @@ impl Services {
             host_sys::log::info(&format!("mods: {id}: its adventure begins in {map}"));
             return;
         }
-        if is_begun && (!a.stays || a.has(&map)) {
+        if does == Does::Nothing {
             return;
         }
         let s = self.adventure.get_mut();
@@ -184,19 +223,66 @@ impl Services {
             return;
         }
         s.last_ask = frame;
-        // (back to where he last came by, when that is the adventure's)
-        let own = format!("{id}:");
-        let to = last.filter(|l| is_begun && l.starts_with(&own)).unwrap_or(start);
+        let to = adventure_to(&id, start, last, is_begun);
         let asked = match self.content_arrival(&id, &to) {
             Some(x) => self.arrival_ask(&to, &x, false).map(|_| ()),
             None => Err("no such entrance"),
         };
+        // (asked for: one not taken is logged as such, and asked again)
         match asked {
-            Ok(()) if is_begun => {
-                host_sys::log::info(&format!("mods: {id}: {map} is no map of its adventure's: to {to}"))
-            }
-            Ok(()) => host_sys::log::info(&format!("mods: {id}: a new game: to its adventure's start, {to}")),
+            Ok(()) if is_begun => host_sys::log::info(&format!(
+                "mods: {id}: {map} is no map of its adventure's: a travel to {to} asked for"
+            )),
+            Ok(()) => host_sys::log::info(&format!(
+                "mods: {id}: a new game: a travel to its adventure's start, {to}, asked for"
+            )),
             Err(why) => host_sys::log::warn(&format!("mods: {id}: its adventure's travel to {to}: {why}")),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_adventure_begins_stays_and_brings_him_back() {
+        assert_eq!(adventure_does(false, true, true, true), Does::Begin, "a new game, at its start");
+        assert_eq!(adventure_does(false, false, true, false), Does::Travel, "a new game elsewhere: to its start");
+        assert_eq!(
+            adventure_does(false, false, false, false),
+            Does::Travel,
+            "even when it lets him go: it begins first"
+        );
+        assert_eq!(adventure_does(true, false, true, true), Does::Nothing, "begun, in its maps");
+        assert_eq!(adventure_does(true, false, true, false), Does::Travel, "begun, out of them: back");
+        assert_eq!(adventure_does(true, false, false, false), Does::Nothing, "begun, and it lets him go");
+        assert_eq!(adventure_does(true, true, true, false), Does::Travel, "begun is kept once: back, not begun again");
+    }
+
+    #[test]
+    fn an_adventure_takes_him_back_to_where_he_last_came_by() {
+        let id = ModId::new("a/b");
+        let start = || "a/b:Shore".to_owned();
+        assert_eq!(adventure_to(&id, start(), Some("a/b:Cave".to_owned()), true), "a/b:Cave");
+        assert_eq!(adventure_to(&id, start(), Some("a/b:Cave".to_owned()), false), "a/b:Shore", "not begun: its start");
+        assert_eq!(adventure_to(&id, start(), Some("c/d:Gate".to_owned()), true), "a/b:Shore", "another mod's");
+        assert_eq!(adventure_to(&id, start(), Some("a/bc:Gate".to_owned()), true), "a/b:Shore", "a mod of a longer id");
+        assert_eq!(adventure_to(&id, start(), None, true), "a/b:Shore");
+    }
+
+    #[test]
+    fn a_kept_arrival_is_set_while_the_save_loads() {
+        let (mut restore, mut restoring) = (Some("a/b:Cave".to_owned()), false);
+        assert_eq!(
+            restore_frame(&mut restore, &mut restoring, true).as_deref(),
+            Some("a/b:Cave"),
+            "read in play: at once"
+        );
+        assert_eq!(restore_frame(&mut restore, &mut restoring, false).as_deref(), Some("a/b:Cave"), "the load");
+        assert_eq!(restore_frame(&mut restore, &mut restoring, false).as_deref(), Some("a/b:Cave"));
+        assert_eq!(restore_frame(&mut restore, &mut restoring, true), None, "in play after it: done");
+        assert_eq!(restore, None);
+        assert_eq!(restore_frame(&mut restore, &mut restoring, false), None, "nothing kept");
     }
 }
