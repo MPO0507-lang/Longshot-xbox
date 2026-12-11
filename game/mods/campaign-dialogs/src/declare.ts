@@ -30,7 +30,14 @@ import { showRow, talkRow } from "../vendor/@longshot/campaign-lib@0.1.0/dist/np
 import { type Sale, saleOps } from "./sale.ts";
 import { TALK, setFlag } from "./flow.ts";
 
-import { type Dialog, type Inquiry, type Trigger, names, numbered, spoken } from "../vendor/@longshot/campaign-lib@0.1.0/dist/dialogs/dialog.js";
+import {
+  type Dialog,
+  type Inquiry,
+  type Trigger,
+  names,
+  numbered,
+  spoken,
+} from "../vendor/@longshot/campaign-lib@0.1.0/dist/dialogs/dialog.js";
 
 /** The game's rupees, largest first: a talk gives rupees as these, each in the game's item-get scene (the rupee
  *  held up, its line said), as the game's own talks give one (a Kokiri child's blue rupee). */
@@ -72,7 +79,13 @@ const EVENT_INFO = "RSDB/GameAnalyzedEventInfo.Product.111.rstbl.byml.zs";
 /** The turn to Link a taken character's talk starts with, on a Longshot whose flow patches give no vector: the game's
  *  look-at (`EventTriggerLookAtObject`, Target 2 the player, no actor or instance named, no offset), its head and
  *  shoulders only. */
-export const TURN = { Target: 2, ActorName: "", InstanceName: "", OffsetBase: 0, ResetArriveTransformFixed: false } as const;
+export const TURN = {
+  Target: 2,
+  ActorName: "",
+  InstanceName: "",
+  OffsetBase: 0,
+  ResetArriveTransformFixed: false,
+} as const;
 /** The whole-body turn to Link: the game's own turn (`EventNPCTurnToTarget`, Target 2 the player, its params as the
  *  game's talks give them; its `WorldPos` and `PosOffset` vectors, unused for the player, a flow patch gives on a
  *  Longshot with `BODY_TURN`), `IsConfront` true: it ends facing Link (false stops it some 60 degrees short, seen in
@@ -98,7 +111,8 @@ export const TURN_BODY = {
 export const BODY_TURN = "content.patch.vector";
 
 /** The EventSetting a dialog's talk is (what an actor's schedule names in its OnPlayerTalk). */
-export const eventName = (row: string): string => `Work/Event/EventSetting/${row}.engine__event__EventSettingParam.gyml`;
+export const eventName = (row: string): string =>
+  `Work/Event/EventSetting/${row}.engine__event__EventSettingParam.gyml`;
 
 /** A quest's step in the game's quest log: the challenge and the step's value its talk moves it to (the game's own
  *  challenge action, its banner shown). */
@@ -137,7 +151,11 @@ export function declareDialogs(
   }
   // (the keepers' sales, their labels in the file too: their lines name the file once it is made)
   const FILE = "\u0000file";
-  const built = new Map(all.filter(({ dialog }) => sales[dialog.npc]).map(({ dialog }) => [dialog.npc, saleOps(sales[dialog.npc], FILE, labels, answer)]));
+  const built = new Map(
+    all
+      .filter(({ dialog }) => sales[dialog.npc])
+      .map(({ dialog }) => [dialog.npc, saleOps(sales[dialog.npc], FILE, labels, answer)]),
+  );
   // ("EventFlowMsg/<word>_Talk.msbt": a line is "<file without .msbt>:<label>")
   const file = messages({ file: "EventFlowMsg/Talk.msbt", labels }).replace(/\.msbt$/, "");
   // ("EventFlowMsg/<word>_Talk": the campaign's word names its flows and rows as its other game names: the NPCs
@@ -150,13 +168,27 @@ export function declareDialogs(
   // NPCs submod: its ShowItemReplaceEventParam), its own done flag)
   for (const { d, dialog, triggers: every } of all) {
     const shown = every.filter(({ t }) => t.when.shown !== undefined);
-    flow(d, dialog, every.filter(({ t }) => t.when.shown === undefined), names.done(d), talkRow(dialog.npc), true);
+    flow(
+      d,
+      dialog,
+      every.filter(({ t }) => t.when.shown === undefined),
+      names.done(d),
+      talkRow(dialog.npc),
+      true,
+    );
     if (shown.length) flow(d, dialog, shown, names.shownDone(d), showRow(dialog.npc), false);
     rows[dialog.npc] = talkRow(dialog.npc);
   }
   return rows;
 
-  function flow(d: number, dialog: Dialog, triggers: { k: number; t: Trigger }[], done: string, name: string, talk: boolean): void {
+  function flow(
+    d: number,
+    dialog: Dialog,
+    triggers: { k: number; t: Trigger }[],
+    done: string,
+    name: string,
+    talk: boolean,
+  ): void {
     flag({ id: done, kind: "bool" });
     // (each op names only events of the flow or ops before it: the end of a talk with nothing to say, the done, each
     // trigger's lines from the last, its check before the next trigger's, the entry point last)
@@ -166,7 +198,11 @@ export function declareDialogs(
       const p = op.op === "action" ? (op.params as { MessageId?: unknown } | undefined) : undefined;
       if (p && typeof p.MessageId === "string") p.MessageId = p.MessageId.replace(FILE, file);
     }
-    const ops: ContentPatchFlowOp[] = [...(sale?.ops ?? []), setFlag("Quiet", names.quiet, sale?.start), setFlag(`E${d}`, done, sale?.start)];
+    const ops: ContentPatchFlowOp[] = [
+      ...(sale?.ops ?? []),
+      setFlag("Quiet", names.quiet, sale?.start),
+      setFlag(`E${d}`, done, sale?.start),
+    ];
     const asks = triggers.filter(({ t }) => t.ask);
     const fee = fees[dialog.npc] ?? 0;
     if (asks.length) {
@@ -176,11 +212,23 @@ export function declareDialogs(
       if (fee > 0) ops.push({ op: "actor", id: "Purse", actor: "PouchSystemActor", queries: ["EventQueryHasRuppe"] });
     }
     if (triggers.some(({ t }) => t.when.step !== undefined && logged(t.when.step))) {
-      ops.push({ op: "actor", id: "Log", actor: "ChallengeSystemActor", actions: ["EventExecuteProgressChallengeStep"] });
+      ops.push({
+        op: "actor",
+        id: "Log",
+        actor: "ChallengeSystemActor",
+        actions: ["EventExecuteProgressChallengeStep"],
+      });
     }
     // (lines `from`..`to` of a trigger said in turn, the last going on to `end`, each its flag then its words: the
     // first one's flag's id, `end` when there are none)
-    const say = (k: number, t: (typeof triggers)[number]["t"], lines: readonly Inquiry[], from: number, end: string, extra: (i: number) => object = () => ({})): string => {
+    const say = (
+      k: number,
+      t: (typeof triggers)[number]["t"],
+      lines: readonly Inquiry[],
+      from: number,
+      end: string,
+      extra: (i: number) => object = () => ({}),
+    ): string => {
       const last = from + lines.length - 1;
       for (let i = last; i >= from; i--) {
         const q = lines[i - from];
@@ -190,7 +238,13 @@ export function declareDialogs(
           id: `T${k}n${i}`,
           actor: "Npc_EventStarter",
           action: "EventTalk",
-          params: { ...TALK, IsCloseDialog: i === last, ASName: q.animation ?? "", MessageId: `${file}:${names.label(dialog, t, i)}`, ...extra(i) },
+          params: {
+            ...TALK,
+            IsCloseDialog: i === last,
+            ASName: q.animation ?? "",
+            MessageId: `${file}:${names.label(dialog, t, i)}`,
+            ...extra(i),
+          },
           next: i === last ? end : `L${k}n${i + 1}`,
         });
         ops.push(setFlag(`L${k}n${i}`, names.line(k, i), `T${k}n${i}`));
@@ -209,7 +263,13 @@ export function declareDialogs(
           id: `C${k}`,
           actor: "ChallengeSystemActor",
           action: "EventExecuteProgressChallengeStep",
-          params: { ChallengeName: log.challenge, StepName: log.step, IsIgnoreChallengeProgressUI: false, IsIgnoreCompletedChallenge: true, IsWaitEnd: true },
+          params: {
+            ChallengeName: log.challenge,
+            StepName: log.step,
+            IsIgnoreChallengeProgressUI: false,
+            IsIgnoreCompletedChallenge: true,
+            IsWaitEnd: true,
+          },
           next: end,
         });
         end = `C${k}`;
@@ -232,7 +292,14 @@ export function declareDialogs(
             id: `G${k}r${j}`,
             flowchart: "Dm_SY_GetInEvent",
             entry: "GetInEvent_NotTurn",
-            params: { Target: 3, NpcInstanceName: "", ASName: "Wait", Npc_EventStarter: { actor: "Npc_EventStarter" }, ActorName: pieces[j], NpcActorName: "Npc_EventStarter" },
+            params: {
+              Target: 3,
+              NpcInstanceName: "",
+              ASName: "Wait",
+              Npc_EventStarter: { actor: "Npc_EventStarter" },
+              ActorName: pieces[j],
+              NpcActorName: "Npc_EventStarter",
+            },
             next,
           });
           next = `G${k}r${j}`;
@@ -250,13 +317,27 @@ export function declareDialogs(
         // (a question on a quest step is the step's: what it needs is its price, all there or the trigger is not said;
         // the fee is a round's, and a round follows no step's yes)
         if (fee > 0 && t.when.step === undefined) {
-          ops.push({ op: "switch", id: `P${k}`, actor: "PouchSystemActor", query: "EventQueryHasRuppe", params: { Value: fee }, cases: [yes, short] });
+          ops.push({
+            op: "switch",
+            id: `P${k}`,
+            actor: "PouchSystemActor",
+            query: "EventQueryHasRuppe",
+            params: { Value: fee },
+            cases: [yes, short],
+          });
           yes = `P${k}`;
         }
-        ops.push({ op: "switch", id: `A${k}`, actor: "GameSystemActor", query: "EventQueryTalkChoice2", cases: [yes, declined] });
+        ops.push({
+          op: "switch",
+          id: `A${k}`,
+          actor: "GameSystemActor",
+          query: "EventQueryTalkChoice2",
+          cases: [yes, declined],
+        });
         end = `A${k}`;
         const label = answers.get(k)!;
-        question = (i) => (i === n - 1 ? { IsCloseDialog: true, ChoiceNumber: 2, ChoiceLabel1: label, ChoiceLabel2: label + 1 } : {});
+        question = (i) =>
+          i === n - 1 ? { IsCloseDialog: true, ChoiceNumber: 2, ChoiceLabel1: label, ChoiceLabel2: label + 1 } : {};
       } else end = paid(end);
       say(k, t, t.inquiries, 0, end, question);
       ops.push({ op: "branch", id: `S${k}`, before: next, flag: `:${names.say(k)}`, then: `L${k}n0` });
@@ -268,11 +349,19 @@ export function declareDialogs(
     if (talk && turning.has(dialog.npc)) {
       const action = body ? "EventNPCTurnToTarget" : "EventTriggerLookAtObject";
       ops.push({ op: "actor", id: "Turner", actor: "Npc_EventStarter", actions: [action] });
-      ops.push({ op: "action", id: "Turn", actor: "Npc_EventStarter", action, params: body ? TURN_BODY : TURN, next } as ContentPatchFlowOp);
+      ops.push({
+        op: "action",
+        id: "Turn",
+        actor: "Npc_EventStarter",
+        action,
+        params: body ? TURN_BODY : TURN,
+        next,
+      } as ContentPatchFlowOp);
       next = "Turn";
     }
     ops.push({ op: "entry", id: "Start", entry: "Talk", to: next });
-    if (!name.startsWith(`${word}_`)) throw new Error(`${name}: the NPCs' copies name a talk of another mod than the one making it (${word})`);
+    if (!name.startsWith(`${word}_`))
+      throw new Error(`${name}: the NPCs' copies name a talk of another mod than the one making it (${word})`);
     patch({
       target: `Event/EventFlow/${name}.bfevfl.zs`,
       from: `Event/EventFlow/${BASE}.bfevfl.zs`,
@@ -284,6 +373,10 @@ export function declareDialogs(
       description: `${dialog.npc}'s ${talk ? "talk" : "show"}`,
       rows: [{ op: "add", key: name, from: BASE_ROW, set: { FlowchartFileName: `Work/Event/EventFlow/${name}.evfc` } }],
     });
-    patch({ target: EVENT_INFO, description: `${dialog.npc}'s ${talk ? "talk" : "show"}`, rows: [{ op: "add", key: name, from: BASE_ROW }] });
+    patch({
+      target: EVENT_INFO,
+      description: `${dialog.npc}'s ${talk ? "talk" : "show"}`,
+      rows: [{ op: "add", key: name, from: BASE_ROW }],
+    });
   }
 }

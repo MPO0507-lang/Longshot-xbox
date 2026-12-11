@@ -4,7 +4,7 @@ import player from "longshot/player";
 import { placed, turnOf, walkPathOf } from "../maps/places.js";
 import { campaignMap, inMap } from "../maps/names.js";
 import { copies } from "./catalog.js";
-import { copyRef } from "./names.js";
+import { copyRef, sharingSchedule } from "./names.js";
 import { actionAt } from "./npc.js";
 export function spotNow(npc, hour, map) {
     const a = actionAt(npc, hour);
@@ -71,7 +71,7 @@ export function takenHere(npc) {
     const s = gameState();
     if (!takenIn(npc, s.map))
         return null;
-    const all = list({ file: npc.takes.actor, limit: 8 });
+    const all = sharingSchedule(npc.takes.actor).flatMap((file) => list({ file, limit: 8 }));
     const p = all.length > 1 ? player.state()?.position : undefined;
     if (!p)
         return all[0] ?? null;

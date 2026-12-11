@@ -1,0 +1,10 @@
+{
+  "title": "Dialogues",
+  "talks": "Discussions",
+  "talk": "Parler à {npc}",
+  "show": "Montrer {item} à {npc}",
+  "where": "{map}, {doing}",
+  "noClock": "pas d'horloge",
+  "nothingSaid": "...",
+  "noNpcs": "Aucun PNJ dans data/npcs."
+}

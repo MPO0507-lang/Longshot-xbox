@@ -18,12 +18,13 @@ function readInquiry(v, at) {
     const o = object(v, at, ["text", "sound", "animation", "expression"]);
     const sound = optional(o, "sound", at, (x, a) => path(x, a, SOUND));
     const animation = optional(o, "animation", at, (x, a) => text(x, a, { pattern: CLIP }));
-    const expression = optional(o, "expression", at, (x, a) => text(x, a, { pattern: CLIP }));
+    if (o.expression !== undefined) {
+        at.field("expression").fail("a line's face is not shown yet: the line shows in the game's talk, an event, and a mod's face (actors.expression) plays in play only; the line's animation (\"animation\", the talk's own ASName) plays");
+    }
     return {
         text: boxed(localized(o.text ?? at.field("text").fail("wants what the NPC says"), at.field("text")), at.field("text")),
         ...(sound !== undefined ? { sound } : {}),
         ...(animation !== undefined ? { animation } : {}),
-        ...(expression !== undefined ? { expression } : {}),
     };
 }
 function readFlags(v, at) {

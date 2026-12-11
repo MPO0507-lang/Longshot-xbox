@@ -36,4 +36,3 @@ export const setFlag = (id: string, flagId: string, next?: string): ContentPatch
   params: { GameDataName: flagId.includes(":") ? flagId : `:${flagId}`, Value: true, Index: -1 },
   ...(next ? { next } : {}),
 });
-

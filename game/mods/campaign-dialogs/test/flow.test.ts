@@ -4,13 +4,24 @@
 
 import type { FakeGame, Tests } from "longshot/testing";
 
-type Op = { op: string; id: string; next?: string; cases?: string[]; then?: string; before?: string; to?: string; action?: string };
+type Op = {
+  op: string;
+  id: string;
+  next?: string;
+  cases?: string[];
+  then?: string;
+  before?: string;
+  to?: string;
+  action?: string;
+};
 type Decl = { kind: string; def: { target?: string; flow?: Op[] } };
 
 /** The flows made, by their file. */
 function flows(game: FakeGame): { target: string; ops: Op[] }[] {
   if (!game.content) throw new Error("no content stage");
-  return (game.content.plan as { decls: Decl[] }).decls.flatMap((d) => (d.kind === "patch" && d.def.flow ? [{ target: d.def.target ?? "", ops: d.def.flow }] : []));
+  return (game.content.plan as { decls: Decl[] }).decls.flatMap((d) =>
+    d.kind === "patch" && d.def.flow ? [{ target: d.def.target ?? "", ops: d.def.flow }] : [],
+  );
 }
 
 /** The ops no way from the entry reaches (an `actor` op is a cast member, not a step). A branch is put before
@@ -31,26 +42,29 @@ export function unreached(ops: readonly Op[]): string[] {
 }
 
 export default {
-  "every op of a talk's flow is reached from its entry: a question on a quest step moves the quest log on at yes": async (game: FakeGame, assert) => {
-    // (the fixture's shop is a shelf, which asks for the maps mod: a stand-in says it is in the game)
-    game.fakeMod("system/campaign-maps", { exports: { laid: () => null } });
-    // (and its diver hides in a seek, which asks for the minigames mod)
-    game.fakeMod("system/campaign-minigames", { exports: {} });
-    // (and its quest's step is done with an NPC, which asks for the NPCs mod)
-    game.fakeMod("system/campaign-npcs", { exports: {} });
-    // (and its dialog does a quest's step and names items, which ask for the quests and items mods)
-    game.fakeMod("system/campaign-quests", { exports: {} });
-    game.fakeMod("system/campaign-items", { exports: {} });
-    game.fakeMod("system/campaign-shops", { exports: {} });
-    game.addMod("test/fixture");
-    await game.start();
-    assert.equal(game.content?.error ?? null, null);
-    const made = flows(game);
-    const talk = made.find((f) => /_Talk_diver\.bfevfl\.zs$/.test(f.target));
-    assert.ok(talk, `the diver's talk made: ${made.map((f) => f.target).join(", ")}`);
-    // (the step's trigger asks, and its quest is in the game's quest log: the log's op is in its flow)
-    const log = talk!.ops.filter((o) => o.action === "EventExecuteProgressChallengeStep");
-    assert.equal(log.length, 1, "the quest log moved on by the step's talk");
-    for (const f of made) assert.deepEqual(unreached(f.ops), [], `${f.target}: ops no answer leads to`);
+  "every op of a talk's flow is reached from its entry: a question on a quest step moves the quest log on at yes": {
+    fake: true,
+    run: async (game: FakeGame, assert) => {
+      // (the fixture's shop is a shelf, which asks for the maps mod: a stand-in says it is in the game)
+      game.fakeMod("system/campaign-maps", { exports: { laid: () => null } });
+      // (and its diver hides in a seek, which asks for the minigames mod)
+      game.fakeMod("system/campaign-minigames", { exports: {} });
+      // (and its quest's step is done with an NPC, which asks for the NPCs mod)
+      game.fakeMod("system/campaign-npcs", { exports: {} });
+      // (and its dialog does a quest's step and names items, which ask for the quests and items mods)
+      game.fakeMod("system/campaign-quests", { exports: {} });
+      game.fakeMod("system/campaign-items", { exports: {} });
+      game.fakeMod("system/campaign-shops", { exports: {} });
+      game.addMod("test/fixture");
+      await game.start();
+      assert.equal(game.content?.error ?? null, null);
+      const made = flows(game);
+      const talk = made.find((f) => /_Talk_diver\.bfevfl\.zs$/.test(f.target));
+      assert.ok(talk, `the diver's talk made: ${made.map((f) => f.target).join(", ")}`);
+      // (the step's trigger asks, and its quest is in the game's quest log: the log's op is in its flow)
+      const log = talk!.ops.filter((o) => o.action === "EventExecuteProgressChallengeStep");
+      assert.equal(log.length, 1, "the quest log moved on by the step's talk");
+      for (const f of made) assert.deepEqual(unreached(f.ops), [], `${f.target}: ops no answer leads to`);
+    },
   },
 } satisfies Tests;

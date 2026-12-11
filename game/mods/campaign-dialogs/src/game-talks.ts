@@ -10,10 +10,18 @@ import list from "./game-talks.json" with { type: "json" };
 export type GameTalk = { readonly is: string; readonly loses: string };
 
 /** A game name's pattern (`*` any letters and digits, the rest as written) as a regular expression. */
-const pattern = (p: string): string => p.split("*").map((x) => x.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join("[A-Za-z0-9_]*");
+const pattern = (p: string): string =>
+  p
+    .split("*")
+    .map((x) => x.replace(/[.+?^${}()|[\]\\]/g, "\\$&"))
+    .join("[A-Za-z0-9_]*");
 
 /** The list's entries, each one's `actors` patterns one regular expression. */
-const RULES = (list as { readonly talks: readonly { readonly actors: readonly string[]; readonly is: string; readonly loses: string }[] }).talks.map((t) => ({
+const RULES = (
+  list as {
+    readonly talks: readonly { readonly actors: readonly string[]; readonly is: string; readonly loses: string }[];
+  }
+).talks.map((t) => ({
   re: new RegExp(`^(?:${t.actors.map(pattern).join("|")})$`),
   is: t.is,
   loses: t.loses,

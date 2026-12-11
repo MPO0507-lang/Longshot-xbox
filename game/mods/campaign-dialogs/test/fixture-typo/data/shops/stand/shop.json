@@ -1,0 +1,8 @@
+{
+  "format": "flame.shop/1",
+  "x-what": "Made up for the tests: a stand of the game's own items sold in a taken keeper's talk, a keeper whose talk names it mistyped.",
+  "id": "stand",
+  "name": "The Nut Stand",
+  "keeper": "keeper",
+  "offers": [{ "item": "Item_DekuNut", "count": 5, "price": 15 }]
+}

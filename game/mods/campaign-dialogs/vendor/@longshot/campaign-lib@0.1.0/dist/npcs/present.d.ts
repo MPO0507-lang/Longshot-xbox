@@ -48,9 +48,10 @@ export declare function presentNow(npcs: readonly Npc[]): Present[];
 /** Whether the game's map (`state().map`: `KakarikoVillage_Child`) is the file a taken character is placed in: its
  *  map, of its age (a map with one file for both ages is named alone). */
 export declare const takenIn: (npc: Npc, game: string | null) => boolean;
-/** A taken character as the game lists it in the map Link is in: the actor of its file there (the nearest to Link when
- *  the map places it twice: the list names no placement), or null (another map, the other age, asleep far from Link,
- *  or gone by the game's own story). */
+/** A taken character as the game lists it in the map Link is in: the actor of its file there, or of a variant that
+ *  shares its schedule file (`sharingSchedule`: its day and talk are theirs too, the Kokiri keeper's `_ShortStock`);
+ *  the nearest to Link when the map places more than one (the list names no placement), or null (another map, the
+ *  other age, asleep far from Link, or gone by the game's own story). */
 export declare function takenHere(npc: Npc): import("longshot").ActorInfo | null;
 /** The NPC's copy in the map Link is in (a game map's, scheduled there, or a campaign map's, spawned), as listed this
  *  frame, or null: of its copies there (joined campaign maps are one game map), its action's map's first. */

@@ -1,0 +1,18 @@
+# A campaign of the tests' (test/keeper.test.ts): a shop keeper the game placed, taken where he stands (made-up names),
+# whose talk names a shop mistyped ("stnad" for the stand): refused by name as the data is read, with or without the
+# NPCs mod.
+id = "test/fixture-typo"
+name = "Fixture: a taken keeper whose talk names a shop mistyped"
+version = "0.1.0"
+api = "0.1"
+runtime = "js"
+entry = "src/main.js"
+saves = "separate"
+multiplayer = "all"
+dependencies = ["system/campaign-dialogs >= 0.1.0"]
+
+[campaign]
+title = "Fixture: a taken keeper whose talk names a shop mistyped"
+
+[game]
+builds = ["*"]

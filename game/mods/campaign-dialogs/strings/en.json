@@ -1,0 +1,10 @@
+{
+  "title": "Dialogs",
+  "talks": "Talks",
+  "talk": "Talk to {npc}",
+  "show": "Show {item} to {npc}",
+  "where": "{map}, {doing}",
+  "noClock": "no clock",
+  "nothingSaid": "...",
+  "noNpcs": "No NPCs in data/npcs."
+}

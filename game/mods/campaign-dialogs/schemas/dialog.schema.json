@@ -333,9 +333,6 @@
             },
             "animation": {
               "$ref": "#/$defs/clip"
-            },
-            "expression": {
-              "$ref": "#/$defs/clip"
             }
           }
         }

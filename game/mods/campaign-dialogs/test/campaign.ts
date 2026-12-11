@@ -34,18 +34,26 @@ export function withCampaign(game: FakeGame): AddedFakeMod {
     for (const [id, dir] of SUBMODS) if (id !== game.manifest.id && !game.mod(id)) game.addMod(dir);
     return game.addMod("../..");
   } catch (e) {
-    if (/No such file|no mod\.toml/.test(String(e))) game.skip("needs Flame of Hope beside it: run inside the campaign");
+    if (/No such file|no mod\.toml/.test(String(e)))
+      game.skip("needs Flame of Hope beside it: run inside the campaign");
     throw e;
   }
 }
 
-/** Each test with the campaign beside the tested submod, as the game plays it. */
+/** Each test with the campaign beside the tested submod, as the game plays it: in the fake game only (`fake: true`,
+ *  testing.md), as the campaign is added with `game.addMod`, which the real game refuses (FakeOnlyError). */
 export function inCampaign<T extends Tests>(tests: T): T {
+  type Run = (g: FakeGame, a: unknown) => unknown;
   const out: { [name: string]: unknown } = {};
   for (const [name, t] of Object.entries(tests)) {
-    out[name] = (game: FakeGame, assert: unknown) => {
-      withCampaign(game);
-      return (t as (g: FakeGame, a: unknown) => unknown)(game, assert);
+    const opts = typeof t === "function" ? { run: t as Run } : (t as { run: Run });
+    out[name] = {
+      ...opts,
+      fake: true,
+      run: (game: FakeGame, assert: unknown) => {
+        withCampaign(game);
+        return opts.run(game, assert);
+      },
     };
   }
   return out as T;
@@ -82,7 +90,8 @@ export const CAMPAIGN = "magicbean/flame-of-hope";
 /** The campaign's own debug page open on one of its tabs (its Flags: a campaign flag set or cleared there), drawn. */
 export async function campaignTab(game: FakeGame, title: string): Promise<void> {
   const root = game.mod(CAMPAIGN) as AddedFakeMod | null;
-  for (let n = 0; n < 240 && !root?.logs.some((l) => l.text === "campaign: every system started"); n++) await game.frames(1);
+  for (let n = 0; n < 240 && !root?.logs.some((l) => l.text === "campaign: every system started"); n++)
+    await game.frames(1);
   if (!game.ui.debugPage(CAMPAIGN)?.open) {
     game.ui.openDebug(CAMPAIGN);
     await game.frames(2);

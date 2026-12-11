@@ -15,11 +15,12 @@ is done and not yet, and "In a campaign of your own" (the mods it needs beside i
 |---|---|
 | `src/content.ts` | The content module: reads the items, shops, minigames, NPCs, quests and dialogs, then makes each NPC's talk (`declareDialogs`) |
 | `src/declare.ts` | Each NPC's talk made an event flow of the campaign's: its lines, its question, the rupees and items it gives in the game's item-get scene (`rupeePieces`), a quest step's banner |
-| `src/sale.ts` | A keeper's sale in its talk (`saleOps`): the game's questions over the offers, the price, the purse's check, said in the shop's own lines (the shops' data, `lines`: [shop.md](../campaign-shops/docs/shop.md#the-keepers-lines); none is written in this mod) |
+| `src/sale.ts` | A keeper's sale in its talk (`saleOps`): the game's questions over the offers, the price, the purse's check, said in the shop's own lines (the shops' data, `lines`: the shops mod's `docs/shop.md`, "The keeper's lines"; none is written in this mod) |
 | `src/flow.ts` | The ops a talk's flow is made of (`TALK`, `setFlag`) |
-| `src/talk.ts` | The runtime (`startDialogs`): the trigger to say picked while Link stands by the NPC, its lines' sounds and faces, what the talk does once it ends |
+| `src/talk.ts` | The runtime (`startDialogs`): the trigger to say picked while Link stands by the NPC, its lines' sounds, what the talk does once it ends (in play) |
 | `src/main.tsx` | The entry: the moment a trigger is picked at, what a talk does after (a quest's steps, gifts, a minigame's round, the fee), a won round's host speaking to Link at once with its prize (`game.playEvent`), the debug page |
 | `src/debug.tsx` | The debug page's Talks (`TalksPage`) |
+| `strings/en.json`, `strings/fr.json` | The debug page's texts, in the menu's language (`longshot/i18n`'s `t`); the NPCs' names and words are the campaign's data |
 | `game/campaign-lib/src/dialogs/dialog.ts` | Shared: the dialog reader (`flame.dialog/2`, game/mods/campaign-dialogs/docs/dialog.md), a trigger's conditions and `pick`, the flags' names, `saidFlag` |
 | `game/campaign-lib/src/dialogs/catalog.ts` | Shared: the dialogs read from each NPC's folder and checked against the NPCs and the quests' steps (`readDialogs`, `readDialogsSpread`, `dialogsDir()`) |
 
@@ -49,12 +50,41 @@ The pickups mod is no longer a dependency: the mod never called it.
 **Tests.** `Longshot.exe mod test game/mods/campaign-dialogs` runs them. Each sibling absent and truly alone:
 `test/siblings.test.ts` (`test/fixture-hello`, `test/fixture-none`). The game's characters taken, with and without the
 NPCs mod: `test/taken.test.ts` (`test/fixture-taken`); a shop keeper of the game's given a dialog, its lost shop
-warned of: `test/keeper.test.ts` (`test/fixture-keeper`); a keeper's dialog and sale under a flag (`while`), his
+warned of, and a taken keeper whose talk names a shop mistyped refused with and without the NPCs mod:
+`test/keeper.test.ts` (`test/fixture-keeper`, `test/fixture-typo`); a keeper's dialog and sale under a flag (`while`), his
 shop his own while it is clear: `test/under.test.ts` (`test/fixture-under`). Beside the campaign (`test/campaign.ts`; skipped where the
 mod is alone): `test/talks.test.ts`, its debug page's Talk, its talks made and a talk's rupees. With no campaign:
 `test/alone.test.ts`; `test/talk.test.ts`, the talks' runtime over a dialog of the test's own (the trigger picked, the
-one the game says held to its end, a talk left open); `test/checks.test.ts`, what the reader and the catalog refuse.
+one the game says held to its end, a talk left open or let go, the mod's writes refused out of play as the game
+refuses them: what a talk does done back in play, its flags cleared there; where the NPCs stand asked only when
+needed); `test/taken.test.ts` also finds a taken character by a variant sharing its schedule file; `test/checks.test.ts`, what the reader and the catalog refuse, and the order a talk tries its triggers in.
+Tests that use the fake game's own helpers say `fake: true` (testing.md): `mod test --game` reports them skipped.
 With a small campaign of its own (`test/fixture`): `test/fixture.test.ts`, and `test/flow.test.ts`, every op of a
 talk's flow reached from its entry. Link talking to an NPC in a map needs the NPCs' copies spawned, which only the
 whole campaign does in the fake game: those are the campaign's tests (`test/talks.test.ts`, `test/dialogs.test.ts`,
 `test/quests.test.ts`, `test/shops.test.ts`).
+
+## Permissions
+
+| Permission | What it is for |
+|---|---|
+| `actors.read` | The NPC's actor where Link is (`actors.list`): how near Link stands for a trigger to be picked, and the actor a line's sound is played on |
+| `audio` | A line's sound, played on the NPC as the line shows (none: its voice) |
+| `content.add` | Each NPC's talk: its message file, its flags, its own event flow |
+| `content.patch` | The EventSetting row its copies talk through; a taken character's talk given it in its schedule file (`changeActor`) |
+| `items.grant` | A talk's gifts past the one its item-get gives (`does.gives`, a prize's count), through the items library's purse |
+| `items.read` | What Link holds and wears for a trigger's `has`, `lacks`, `wearing`, `shown` |
+| `state.read` | The game's mode, the hour, Link's place, the game's flags a trigger reads |
+| `state.write` | The talks' own flags (which trigger to say, cleared after a line and a talk), a taken character's flag stood for (`while`), a gift's rupees (`player.set`) |
+| `storage` | The campaign's flags read again at a load (the flags library hears it) |
+| `ui.settings` | Its debug page, "Dialogs" (each NPC, Talk, Show) |
+
+## Known
+
+- A talk's end is done once the game is in play again, a frame or so after its event (its steps, count, gifts,
+  flags, the round after a yes): the game takes no rupees nor flag of a mod's in a talk.
+- A line's face (`expression`) is refused: not shown yet (docs/dialog.md, Not yet).
+- A keeper's sale fills its offers' names and prices into its lines as the talk is made: a long name may take more
+  than the message box's three lines, which this mod does not check (Flame of Hope checks its own texts in a test of
+  its campaign).
+- Without the NPCs mod only the game's characters taken (`takes`) talk; a new character's dialog asks for it.

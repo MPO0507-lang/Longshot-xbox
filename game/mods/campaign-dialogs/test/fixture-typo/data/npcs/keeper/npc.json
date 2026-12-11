@@ -1,0 +1,7 @@
+{
+  "format": "npc/3",
+  "id": "keeper",
+  "takes": { "actor": "Npc_Test_001_Shop_Child", "map": "TestVillage", "placement": "00a1b2c3d4e5f613" },
+  "age": "child",
+  "talk": { "shop": "stnad" }
+}

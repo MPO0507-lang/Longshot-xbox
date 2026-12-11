@@ -2,11 +2,11 @@
 // stands by an NPC of a dialog, the trigger to say is picked (dialog.ts `pick`: the step a talk would do, the step still
 // waiting, the flags, the hour) and its say flag set, the others cleared: the NPC's talk takes that branch
 // (content.ts beside it). As each line shows, its line flag is seen: its sound plays on the NPC (none: the NPC's
-// voice) and its face is set. When the last line closes, the done flag is seen: what the talk does is done (`after`:
-// the steps it said, a `once` remembered, the NPC's shop or minigame). From its first line to its done, the trigger is
+// voice). When the last line closes, the done flag is seen: what the talk does is done (`after`:
+// the steps it said, a `once` remembered, the NPC's shop or minigame), once the game is in play again. From its first line to its done, the trigger is
 // held, whatever changes meanwhile.
 
-import { expression, list } from "longshot/actors";
+import { list } from "longshot/actors";
 import audio from "longshot/audio";
 import { flags, state as gameState, update } from "longshot/game";
 import * as log from "longshot/log";
@@ -14,7 +14,15 @@ import player from "longshot/player";
 
 import type { Npc } from "@longshot/campaign-lib/npcs/npc";
 import type { Present } from "@longshot/campaign-lib/npcs/present";
-import { type Dialog, type Moment, type Trigger, names, numbered, pick, spoken } from "../vendor/@longshot/campaign-lib@0.1.0/dist/dialogs/dialog.js";
+import {
+  type Dialog,
+  type Moment,
+  type Trigger,
+  names,
+  numbered,
+  pick,
+  spoken,
+} from "../vendor/@longshot/campaign-lib@0.1.0/dist/dialogs/dialog.js";
 
 /** How near Link stands for a trigger to be picked (metres): past the game's own talk reach. */
 export const NEAR = 6;
@@ -38,8 +46,14 @@ export type Hooks = {
 };
 
 /** The game as the talks read and write it: this mod's content flags by their id (`Say0`: the talk's flow reads and
- *  sets them), and whether the game is in play (not in a talk, an item-get, a menu). The game's own; a test hands its. */
-export type Game = { readonly read: (id: string) => number; readonly write: (id: string, v: number) => void; readonly inPlay: () => boolean };
+ *  sets them), whether the game is in play (not in a talk, an item-get, a menu), and whether the playthrough was left
+ *  (the title screen: what a talk owed is dropped, never done in the next one). The game's own; a test hands its. */
+export type Game = {
+  readonly read: (id: string) => number;
+  readonly write: (id: string, v: number) => void;
+  readonly inPlay: () => boolean;
+  readonly left?: () => boolean;
+};
 
 const GAME: Game = {
   read: (id) => {
@@ -57,6 +71,7 @@ const GAME: Game = {
     }
   },
   inPlay: () => gameState().mode === "play",
+  left: () => gameState().mode === "title",
 };
 
 /** What the runtime lets the rest of the dialogs submod do with the talks. */
@@ -70,7 +85,12 @@ export type Talks = {
 };
 
 /** The talks started over the campaign's dialogs (sorted as their files, as the content part numbered them). */
-export function startDialogs(dialogs: readonly Dialog[], npcs: readonly Npc[], hooks: Hooks, { read, write, inPlay }: Game = GAME): Talks {
+export function startDialogs(
+  dialogs: readonly Dialog[],
+  npcs: readonly Npc[],
+  hooks: Hooks,
+  { read, write, inPlay, left = () => false }: Game = GAME,
+): Talks {
   const sounds = new Map<string, Sound | null>();
   const sound = (file: string): Sound | null => {
     if (!sounds.has(file)) {
@@ -89,11 +109,35 @@ export function startDialogs(dialogs: readonly Dialog[], npcs: readonly Npc[], h
   // (`left`: the trigger the pick has just left, watched for `JUST_LEFT` seconds: the game's talk says the trigger
   // whose say flag it read as it started, which a pick made in that same moment may have changed since. `line`: its
   // first line's flag as last read)
-  type Talk = { d: number; dialog: Dialog; npc: Npc; triggers: { k: number; t: Trigger }[]; shown: boolean; done: string; chosen: number | null; held: number; begun: boolean; last: Map<string, number>; left: { k: number; line: number; time: number } | null };
+  type Talk = {
+    d: number;
+    dialog: Dialog;
+    npc: Npc;
+    triggers: { k: number; t: Trigger }[];
+    shown: boolean;
+    done: string;
+    chosen: number | null;
+    held: number;
+    begun: boolean;
+    last: Map<string, number>;
+    left: { k: number; line: number; time: number } | null;
+  };
   const talks: Talk[] = numbered(dialogs).flatMap(({ d, dialog, triggers }) => {
     const npc = npcs.find((n) => n.id === dialog.npc);
     if (!npc) return [];
-    const of = (shown: boolean): Talk => ({ d, dialog, npc, triggers: triggers.filter(({ t }) => (t.when.shown !== undefined) === shown), shown, done: shown ? names.shownDone(d) : names.done(d), chosen: null, held: 0, begun: false, last: new Map<string, number>(), left: null });
+    const of = (shown: boolean): Talk => ({
+      d,
+      dialog,
+      npc,
+      triggers: triggers.filter(({ t }) => (t.when.shown !== undefined) === shown),
+      shown,
+      done: shown ? names.shownDone(d) : names.done(d),
+      chosen: null,
+      held: 0,
+      begun: false,
+      last: new Map<string, number>(),
+      left: null,
+    });
     return triggers.some(({ t }) => t.when.shown !== undefined) ? [of(false), of(true)] : [of(false)];
   });
   /** Whether the flag went up since it was last read. */
@@ -106,7 +150,10 @@ export function startDialogs(dialogs: readonly Dialog[], npcs: readonly Npc[], h
   const choose = (talk: Talk, k: number | null) => {
     if (talk.chosen === k) return;
     // (the trigger left, should the game's talk have taken it already: its first line watched for a moment)
-    talk.left = talk.chosen !== null && !talk.begun ? { k: talk.chosen, line: read(names.line(talk.chosen, 0)), time: JUST_LEFT } : null;
+    talk.left =
+      talk.chosen !== null && !talk.begun
+        ? { k: talk.chosen, line: read(names.line(talk.chosen, 0)), time: JUST_LEFT }
+        : null;
     for (const x of talk.triggers) if (x.k === talk.chosen || x.k === k) write(names.say(x.k), x.k === k ? 1 : 0);
     talk.chosen = k;
     talk.begun = false;
@@ -114,7 +161,11 @@ export function startDialogs(dialogs: readonly Dialog[], npcs: readonly Npc[], h
     const t = talk.triggers.find((x) => x.k === k);
     if (!t) return;
     // (the flags cleared for the new talk, and taken as they are now, should one stay up)
-    for (const id of [...spoken(t.t).map((_, i) => names.line(t.k, i)), talk.done, ...(t.t.ask ? [names.off(talk.d)] : [])]) {
+    for (const id of [
+      ...spoken(t.t).map((_, i) => names.line(t.k, i)),
+      talk.done,
+      ...(t.t.ask ? [names.off(talk.d)] : []),
+    ]) {
       write(id, 0);
       talk.last.set(id, read(id));
     }
@@ -130,11 +181,19 @@ export function startDialogs(dialogs: readonly Dialog[], npcs: readonly Npc[], h
     talk.left = null;
     talk.begun = false;
     talk.last.clear();
-    for (const id of [...spoken(x.t).map((_, i) => names.line(x.k, i)).slice(1), talk.done, ...(x.t.ask ? [names.off(talk.d)] : [])]) talk.last.set(id, read(id));
+    for (const id of [
+      ...spoken(x.t)
+        .map((_, i) => names.line(x.k, i))
+        .slice(1),
+      talk.done,
+      ...(x.t.ask ? [names.off(talk.d)] : []),
+    ])
+      talk.last.set(id, read(id));
     talk.held = HELD;
   };
   /** Each say flag made what the pick wants (1 for the chosen trigger's, 0 for the others'), where it is not: a write
-   *  the game refused (not in play: a round starting, an item-get) is made again once it takes it. */
+   *  the game refused (not in play: a round starting, an item-get) is made again once it takes it (the pick runs in
+   *  play only). */
   const sync = (talk: Talk) => {
     for (const x of talk.triggers) {
       const want = x.k === talk.chosen ? 1 : 0;
@@ -160,6 +219,28 @@ export function startDialogs(dialogs: readonly Dialog[], npcs: readonly Npc[], h
     talk.held = 0;
     choose(talk, null);
   };
+  // (what each talk ended does, done once the game is in play: its done flag rises in its own event, out of play,
+  // where the game takes no rupees, no flag of its own and reads no purse (a gift's rupees, a step's price, a game flag
+  // a step sets). Dropped if the playthrough is left meanwhile)
+  const owed: { npc: Npc; said: readonly Trigger[] }[] = [];
+  const pay = (): void => {
+    if (!owed.length) return;
+    if (left()) {
+      log.warn(
+        `dialogs: the playthrough was left before ${owed.map((o) => o.npc.id).join(", ")}'s talk was done: not done`,
+      );
+      owed.length = 0;
+      return;
+    }
+    if (!inPlay()) return;
+    for (const o of owed.splice(0)) {
+      try {
+        hooks.after(o.npc, o.said);
+      } catch (err) {
+        log.error(`dialogs: ${o.npc.id}'s talk: ${String(err)}`);
+      }
+    }
+  };
   let wait = 0;
   let faults = 0;
   update.on((e) => {
@@ -171,9 +252,12 @@ export function startDialogs(dialogs: readonly Dialog[], npcs: readonly Npc[], h
     }
   });
   function frame(dt: number): void {
-    const here = hooks.here();
+    pay();
+    // (where the NPCs stand, asked once a frame at most and only when needed: at a pick, as a line shows. It is the
+    // game's actor list asked for each NPC)
+    let asked: readonly Present[] | null = null;
+    const here = (): readonly Present[] => (asked ??= hooks.here());
     for (const talk of talks) {
-      const p = here.find((x) => x.npc.id === talk.npc.id);
       // (the first line of the trigger the pick has just left shows, and no talk of the one chosen since has begun:
       // the game says the one left. Seen as its flag goes up)
       if (talk.left) {
@@ -192,6 +276,7 @@ export function startDialogs(dialogs: readonly Dialog[], npcs: readonly Npc[], h
           write(names.line(chosen.k, i), 0);
           talk.begun = true;
           if (talk.held === 0) talk.held = HELD;
+          const p = here().find((x) => x.npc.id === talk.npc.id);
           const actor = p?.key ? list({ key: p.key })[0]?.actor : undefined;
           const file = q.sound ?? talk.npc.voice;
           const s = file ? sound(file) : null;
@@ -201,20 +286,14 @@ export function startDialogs(dialogs: readonly Dialog[], npcs: readonly Npc[], h
           } catch (err) {
             log.warn(`dialogs: ${talk.npc.id}'s line: ${String(err)}`);
           }
-          if (q.expression && actor) {
-            try {
-              expression(actor, q.expression);
-            } catch (e) {
-              log.warn(`dialogs: ${talk.dialog.id}: the face ${q.expression}: ${String(e)}`);
-            }
-          }
         });
         if (rose(talk, talk.done)) {
           write(talk.done, 0);
           talk.held = 0;
           log.info(`dialogs: ${talk.npc.id} said ${chosen.t.id}${talk.shown ? " (shown)" : ""}`);
           choose(talk, null);
-          hooks.after(talk.npc, [chosen.t]);
+          owed.push({ npc: talk.npc, said: [chosen.t] });
+          pay();
           continue;
         }
         // (a question answered no, or yes with too few rupees: the talk ended, nothing done)
@@ -232,9 +311,15 @@ export function startDialogs(dialogs: readonly Dialog[], npcs: readonly Npc[], h
           talk.held = Math.max(talk.held - dt, 0);
           if (talk.held > 0) continue;
           log.warn(`dialogs: ${talk.npc.id}: ${chosen.t.id} began but never ended: let go`);
+          // (let go whole: its trigger no longer chosen nor begun, so the pick and `hold` take it afresh, its flags cleared)
+          choose(talk, null);
         }
       }
     }
+    // (the pick and the say flags' sync in play only: out of play (the talk's own event, an item-get, a menu) the game
+    // takes no write of the mod's, so a trigger chosen there would be recorded with its flags left up, and not chosen
+    // again once back in play: its next talk's lines and end never seen. Back in play, the first pick clears them)
+    if (!inPlay()) return;
     wait -= dt;
     if (wait > 0) return;
     wait = EVERY;
@@ -242,7 +327,7 @@ export function startDialogs(dialogs: readonly Dialog[], npcs: readonly Npc[], h
     for (const talk of talks) {
       if (talk.held > 0) continue;
       sync(talk);
-      const p = here.find((x) => x.npc.id === talk.npc.id);
+      const p = here().find((x) => x.npc.id === talk.npc.id);
       const now = p?.key ? (list({ key: p.key })[0]?.position ?? p.at) : p?.at;
       const near = at && now && Math.hypot(now.x - at.x, now.z - at.z) <= NEAR && Math.abs(now.y - at.y) <= 3;
       if (!near) {
