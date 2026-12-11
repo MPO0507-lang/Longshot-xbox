@@ -831,6 +831,7 @@ impl Content {
         let (schedules, copies) = self.routine_schedules(g, &routines)?;
         let talks = self.talk_schedules(g, &routines, &schedules)?;
         let changed_talks = self.changed_talks(g)?;
+        let flag_talks = self.flag_talks(g, &changed_talks)?;
         let mut models = Vec::new();
         for e in self.decls.iter().filter(|e| e.kind == Kind::ModelOf) {
             let m = match g.files {
@@ -876,6 +877,7 @@ impl Content {
         self.schedule_patches(&mut o, &routines, &schedules, &copies);
         Self::talk_copy_patches(&mut o, &routines, &schedules, &copies);
         Self::talk_patches(&mut o, &changed_talks);
+        Self::flag_talk_patches(&mut o, &flag_talks);
         self.flags_patch(&mut o, g);
         self.pack_specs(&mut o, &routines, &schedules, &talks);
         self.tree_specs(&mut o);
@@ -2104,10 +2106,13 @@ impl Content {
     }
 
     /// Whether the mod gives the actor a talk of its own (`changeActor`'s, or its `actor()`'s): the game's talk is then
-    /// not what answers.
+    /// not what answers. A talk under a flag (`when`) is not: the game's answers while the flag is clear.
     fn talks(&self, actor: &str) -> bool {
         self.decls.iter().any(|e| {
-            matches!(e.kind, Kind::ChangeActor | Kind::Actor) && e.name == actor && e.json.get("talk").is_some()
+            matches!(e.kind, Kind::ChangeActor | Kind::Actor)
+                && e.name == actor
+                && e.json.get("talk").is_some()
+                && e.json.get("when").is_none()
         })
     }
 
@@ -2248,8 +2253,12 @@ impl Content {
             }
             // (variants of a character that share one schedule file share its talk: two different ones of this mod
             // would set the same keys, the last silently)
-            let row = str_field(&e.json, "talk");
-            if let Some((other, _)) = out.iter().find(|(o, t)| t.file == s.file && str_field(&o.json, "talk") != row) {
+            // (a talk under a flag too: its check is in the flows of that file's talks, the same for both)
+            let talk = |d: &Decl| {
+                (str_field(&d.json, "talk") == str_field(&e.json, "talk"))
+                    && (str_field(&d.json, "when") == str_field(&e.json, "when"))
+            };
+            if let Some((other, _)) = out.iter().find(|(o, t)| t.file == s.file && !talk(o)) {
                 return Err(OutputError::Talk {
                     actor: e.name.clone(),
                     why: format!(
@@ -2269,7 +2278,8 @@ impl Content {
     /// and nothing else: the schedules' actions, their conditions, and their other entries (what the character does
     /// as Link comes near, its meetings with others) are the game's. A schedule with no talk gets none.
     fn talk_patches(o: &mut Out<'_>, talks: &[(&Decl, GameSchedule)]) {
-        for (k, (e, s)) in talks.iter().enumerate() {
+        // (a talk under a flag is not its schedule's: [`Content::flag_talk_patches`])
+        for (k, (e, s)) in talks.iter().filter(|(e, _)| e.json.get("when").is_none()).enumerate() {
             let row = str_field(&e.json, "talk").unwrap_or_default();
             let mut b = Buf::default();
             b.s(&format!("{{\"description\": \"the content stage: the talk of {}\", \"target\": ", e.name));
@@ -2290,6 +2300,245 @@ impl Content {
             b.s("\n]}\n");
             o.emit(format!("patches/talk-{k}.json"), b);
         }
+    }
+
+    /// Each changed game actor whose `talk` is said under a flag (`changeActor({ actor, talk, when })`): the game's
+    /// flows its talks start, each with its entry points (its schedule's talk rows read in the events' table, each
+    /// entry point there in the flow), the mod's flow and entry point (its row, the mod's own patch of the events'
+    /// table or a row of the game's), and what each event that starts at those entry points loads with the mod's flow
+    /// and its loads added (`RSDB/GameAnalyzedEventInfo`, beside the events' table). A game with no file to read (the
+    /// fake game) takes the actor's talk for its own flow's entry point `Talk`, and adds no loads. Refused (plan.talk):
+    /// a flag of the mod's that is not a bool it declares; a talk that cannot be read, or a flow or entry point the
+    /// game lacks.
+    fn flag_talks<'d>(
+        &'d self,
+        g: &Game<'_>,
+        talks: &[(&'d Decl, GameSchedule)],
+    ) -> Result<Vec<FlagTalk<'d>>, OutputError> {
+        let mut out = Vec::new();
+        for (e, s) in talks {
+            let Some(flag) = str_field(&e.json, "when") else { continue };
+            let fail = |why: String| OutputError::Talk { actor: e.name.clone(), why };
+            if let Some(id) = flag.strip_prefix(':') {
+                let bool_flag = self
+                    .decls
+                    .iter()
+                    .any(|f| f.kind == Kind::Flag && f.id == id && str_field(&f.json, "kind") == Some("bool"));
+                if !bool_flag {
+                    return Err(fail(format!(
+                        "its \"when\" {flag} names no bool flag of the mod's (content.flag, kind \"bool\")"
+                    )));
+                }
+            }
+            let row = str_field(&e.json, "talk").unwrap_or_default();
+            let read = g.files.filter(|f| f.reads_files()).zip(g.event_setting);
+            let Some((files, table_path)) = read else {
+                // (the fake game: no table to read; the mod's own row as its patch names it)
+                let own = self.own_row(EVENT_SETTING_TABLE, row);
+                let flow =
+                    own.and_then(|op| op_text(op, "FlowchartFileName")).and_then(|f| flow_name(&f).map(str::to_owned));
+                let entry = own.and_then(|op| op_text(op, "EntryPointName"));
+                out.push(FlagTalk {
+                    decl: e,
+                    flag: flag.to_owned(),
+                    ours: (flow.unwrap_or_else(|| row.to_owned()), entry.unwrap_or_else(|| "Talk".to_owned())),
+                    flows: vec![(format!("Event/EventFlow/{}.bfevfl.zs", e.name), vec!["Talk".to_owned()])],
+                    others: Vec::new(),
+                    loads: Vec::new(),
+                    info: None,
+                });
+                continue;
+            };
+            let table = read_table(files, table_path).map_err(fail)?;
+            let rows = table.root.as_ref().and_then(Node::as_array).map_or(&[][..], Vec::as_slice);
+            let named = |id: &str| rows.iter().find(|r| r.get("__RowId").and_then(Node::text) == Some(id));
+            let start = |r: &Node| -> Option<(String, String)> {
+                let flow = r.get("FlowchartFileName").and_then(Node::text).and_then(flow_file)?;
+                Some((flow, r.get("EntryPointName").and_then(Node::text)?.to_owned()))
+            };
+            // (the game's talks: each flow and its entry points)
+            let mut flows: Vec<(String, Vec<String>)> = Vec::new();
+            for talk in &s.talk_rows {
+                let Some(found) = named(talk) else {
+                    return Err(fail(format!("its talk {talk} is no row of {table_path}")));
+                };
+                let Some((flow, entry)) = start(found) else {
+                    return Err(fail(format!("its talk {talk} names no flow and entry point")));
+                };
+                match flows.iter_mut().find(|(f, _)| *f == flow) {
+                    Some((_, entries)) if entries.contains(&entry) => {}
+                    Some((_, entries)) => entries.push(entry),
+                    None => flows.push((flow, vec![entry])),
+                }
+            }
+            if flows.is_empty() {
+                return Err(fail(format!("no schedule of {} has a talk of a row to check the flag before", s.file)));
+            }
+            for (flow, entries) in &flows {
+                let Some(bytes) = files.file(flow) else { return Err(fail(format!("the game has no file {flow}"))) };
+                for entry in entries {
+                    crate::evfl::action_switches(&bytes, entry).map_err(|why| fail(format!("{flow}: {why}")))?;
+                }
+            }
+            // (the mod's talk: its own row of the table (a copy of a game row, what it sets), else a row of the game's)
+            let own = self.own_row(EVENT_SETTING_TABLE, row);
+            let from = own.and_then(|op| str_field(op, "from")).and_then(named);
+            let field = |key: &str| -> Option<String> {
+                match own {
+                    Some(op) => op_text(op, key).or_else(|| from?.get(key).and_then(Node::text).map(str::to_owned)),
+                    None => named(row)?.get(key).and_then(Node::text).map(str::to_owned),
+                }
+            };
+            let ours =
+                field("FlowchartFileName").and_then(|f| flow_name(&f).map(str::to_owned)).zip(field("EntryPointName"));
+            let Some(ours) = ours else {
+                return Err(fail(format!(
+                    "its talk {row} is neither a row the mod adds to {table_path} nor one of the game's, with a flow and \
+                     an entry point"
+                )));
+            };
+            // (what each event that starts at those entry points loads: the game's list, the mod's flow and its loads
+            // added at their places in it)
+            let info_path = event_info_of(table_path);
+            let info = read_table(files, &info_path).map_err(fail)?;
+            let infos = info.root.as_ref().and_then(Node::as_array).map_or(&[][..], Vec::as_slice);
+            let info_named = |id: &str| infos.iter().find(|r| r.get("__RowId").and_then(Node::text) == Some(id));
+            let list_of = |r: &Node| -> Vec<String> {
+                let l = r.get("SubFlowList").and_then(Node::as_array).map_or(&[][..], Vec::as_slice);
+                l.iter().filter_map(Node::text).map(str::to_owned).collect()
+            };
+            let own_info = self.own_row(EVENT_INFO_TABLE, row);
+            let theirs = match own_info {
+                Some(op) => op_list(op, "SubFlowList")
+                    .or_else(|| str_field(op, "from").and_then(info_named).map(list_of))
+                    .unwrap_or_default(),
+                None => info_named(row).map(list_of).unwrap_or_default(),
+            };
+            let mut loads: Vec<(String, Vec<String>)> = Vec::new();
+            let mut others: Vec<String> = Vec::new();
+            for r in rows {
+                let Some(at) = start(r) else { continue };
+                if !flows.iter().any(|(f, entries)| *f == at.0 && entries.contains(&at.1)) {
+                    continue;
+                }
+                let id = r.get("__RowId").and_then(Node::text).unwrap_or_default();
+                if !s.talk_rows.iter().any(|t| t == id) {
+                    others.push(id.to_owned());
+                }
+                // (an event the game has nothing of loads nothing: it does not start)
+                let Some(game) = info_named(id) else { continue };
+                let mut list = list_of(game);
+                let before = list.len();
+                for add in std::iter::once(&ours.0).chain(&theirs) {
+                    loaded(&mut list, add);
+                }
+                if list.len() > before {
+                    loads.push((id.to_owned(), list));
+                }
+            }
+            out.push(FlagTalk { decl: e, flag: flag.to_owned(), ours, flows, others, loads, info: Some(info_path) });
+        }
+        Ok(out)
+    }
+
+    /// The mod's own add of the row `key` to a table (`prefix`: the table's path up to its product number), in a
+    /// patch of its own: the op.
+    fn own_row(&self, prefix: &str, key: &str) -> Option<&Json> {
+        self.decls
+            .iter()
+            .filter(|e| e.kind == Kind::Patch && str_field(&e.json, "target").is_some_and(|t| t.starts_with(prefix)))
+            .flat_map(|e| e.json.get("rows").and_then(Json::as_array).unwrap_or_default())
+            .find(|op| str_field(op, "op") == Some("add") && str_field(op, "key") == Some(key))
+    }
+
+    /// Each talk under a flag ([`Content::flag_talks`]): a flow patch of each game flow its talks start, a check of the
+    /// flag before each of their entry points (`branch`, the flow's `GameDataActor` given its query where it lacks it):
+    /// set, a call of the mod's flow (`subflow`), then the end; clear, the game's own talk where it started. Every event
+    /// of the game's stays as it was. Then one rows patch of what those events load (`patches/talk-when-loads.json`).
+    /// Two talks of one file (variants of a character) check once.
+    fn flag_talk_patches(o: &mut Out<'_>, talks: &[FlagTalk<'_>]) {
+        let mut checked: Vec<(&str, &str, &FlagTalk<'_>)> = Vec::new();
+        let mut n = 0;
+        for (k, t) in talks.iter().enumerate() {
+            for (flow, entries) in &t.flows {
+                let same = |c: &FlagTalk<'_>| c.ours == t.ours && c.flag == t.flag;
+                let todo: Vec<&String> = entries
+                    .iter()
+                    .filter(|en| !checked.iter().any(|(f, e, c)| f == flow && e == en && same(c)))
+                    .collect();
+                if todo.is_empty() {
+                    continue;
+                }
+                let others = if t.others.is_empty() {
+                    String::new()
+                } else {
+                    format!("; also the talk of {} (its flow and entry point)", t.others.join(", "))
+                };
+                let mut b = Buf::default();
+                b.s("{\"description\": ");
+                b.js(&format!(
+                    "the content stage: the talk of {} while {} is set, its own while it is clear{others}",
+                    t.decl.name, t.flag
+                ));
+                b.s(", \"target\": ");
+                b.js(flow);
+                b.s(&format!(
+                    ", \"flow\": [\n  {{\"op\": \"actor\", \"id\": \"W{k}Data\", \"actor\": \"GameDataActor\", \
+                     \"queries\": [\"EventQueryIsGameDataBool\"]}},\n  {{\"op\": \"subflow\", \"id\": \"W{k}Talk\", \
+                     \"flowchart\": "
+                ));
+                b.js(&t.ours.0);
+                b.s(", \"entry\": ");
+                b.js(&t.ours.1);
+                b.s("}");
+                for (i, entry) in todo.iter().enumerate() {
+                    b.s(&format!(",\n  {{\"op\": \"branch\", \"id\": \"W{k}If{i}\", \"before\": "));
+                    b.js(&format!("@{entry}"));
+                    b.s(", \"flag\": ");
+                    b.js(&t.flag);
+                    b.s(&format!(", \"then\": \"W{k}Talk\"}}"));
+                    checked.push((flow, entry, t));
+                }
+                b.s("\n]}\n");
+                o.emit(format!("patches/talk-when-{n}.json"), b);
+                n += 1;
+            }
+        }
+        // (what the events load: one patch of the table, each row's list once, two talks' additions merged)
+        let mut rows: Vec<(&str, Vec<String>)> = Vec::new();
+        for t in talks {
+            for (row, list) in &t.loads {
+                match rows.iter_mut().find(|(r, _)| r == row) {
+                    Some((_, had)) => {
+                        for add in list {
+                            loaded(had, add);
+                        }
+                    }
+                    None => rows.push((row, list.clone())),
+                }
+            }
+        }
+        let Some(table) = talks.iter().find_map(|t| t.info.as_deref()) else { return };
+        if rows.is_empty() {
+            return;
+        }
+        let mut b = Buf::default();
+        b.s("{\"description\": \"the content stage: the talks under a flag, their flows loaded\", \"target\": ");
+        b.js(table);
+        b.s(", \"rows\": [");
+        for (i, (row, list)) in rows.iter().enumerate() {
+            b.s(if i > 0 { ",\n  " } else { "\n  " });
+            b.s("{\"op\": \"set\", \"key\": ");
+            b.js(row);
+            b.s(", \"path\": \"SubFlowList\", \"value\": [");
+            for (j, l) in list.iter().enumerate() {
+                b.s(if j > 0 { ", " } else { "" });
+                b.js(l);
+            }
+            b.s("]}");
+        }
+        b.s("\n]}\n");
+        o.emit("patches/talk-when-loads.json", b);
     }
 
     /// Each actor of the mod's with a `talk`: the schedule its copy has (its routine's, else the one of the actor it
@@ -2915,11 +3164,78 @@ fn talk_copy(g: &Game<'_>, files: &dyn GameFiles, r: &Routine<'_>, s: &GameSched
     out
 }
 
+/// The path of the events' table, up to its product number (a mod's patch of it names any).
+const EVENT_SETTING_TABLE: &str = "RSDB/EventSetting.";
+/// The path of the game's table of what each event loads (its flow's sub-flows), up to its product number.
+const EVENT_INFO_TABLE: &str = "RSDB/GameAnalyzedEventInfo.";
+
+/// The table of what each event loads beside the events' table `events` (`RSDB/EventSetting.Product.<n>...`): the
+/// game ships the two of one product number (`RSDB/GameAnalyzedEventInfo.Product.<n>...`).
+fn event_info_of(events: &str) -> String {
+    events.replacen(EVENT_SETTING_TABLE, EVENT_INFO_TABLE, 1)
+}
+
+/// A table of the game's (a BYML array of rows), or why it cannot be read.
+fn read_table(files: &dyn GameFiles, path: &str) -> Result<Document, String> {
+    match files.file(path).map(|b| Document::read(&b)) {
+        Some(Ok(d)) => Ok(d),
+        Some(Err(e)) => Err(format!("{path} cannot be read ({e})")),
+        None => Err(format!("the game has no {path}")),
+    }
+}
+
+/// The flow an EventSetting row names (`Work/Event/EventFlow/<name>.evfc`): its name, as a subflow calls it.
+fn flow_name(name: &str) -> Option<&str> {
+    let flow = name.strip_prefix("Work/Event/EventFlow/")?.strip_suffix(".evfc")?;
+    (!flow.is_empty() && !flow.contains('/')).then_some(flow)
+}
+
+/// A rows op's text of `key`: its whole row's (`value`), else what it sets.
+fn op_text(op: &Json, key: &str) -> Option<String> {
+    let v = op.get("value").and_then(|v| v.get(key)).or_else(|| op.get("set").and_then(|s| s.get(key)))?;
+    v.as_str().map(str::to_owned)
+}
+
+/// A rows op's list of texts of `key`: its whole row's (`value`), else what it sets.
+fn op_list(op: &Json, key: &str) -> Option<Vec<String>> {
+    let v = op.get("value").and_then(|v| v.get(key)).or_else(|| op.get("set").and_then(|s| s.get(key)))?;
+    Some(v.as_array()?.iter().filter_map(Json::as_str).map(str::to_owned).collect())
+}
+
+/// `add` put into a list of flows an event loads, once, at its place in the list's order (the game's lists are in
+/// the order of their names, letters' case aside).
+fn loaded(list: &mut Vec<String>, add: &str) {
+    if list.iter().any(|l| l == add) {
+        return;
+    }
+    let key = add.to_ascii_lowercase();
+    let at = list.iter().position(|l| l.to_ascii_lowercase() > key).unwrap_or(list.len());
+    list.insert(at, add.to_owned());
+}
+
+/// A game character's talk of the mod's said under a flag ([`Content::flag_talks`]).
+struct FlagTalk<'d> {
+    /// Its `changeActor`.
+    decl: &'d Decl,
+    /// The flag, as the flow's check names it.
+    flag: String,
+    /// The mod's flow (its name, as a subflow calls it) and its entry point.
+    ours: (String, String),
+    /// Each of the game's flows its talks start (the file), with their entry points.
+    flows: Vec<(String, Vec<String>)>,
+    /// The other rows of the events' table that start at one of those entry points (another's talk through them).
+    others: Vec<String>,
+    /// Each row of the events' table that starts at one of them, and what it loads with the mod's flow added.
+    loads: Vec<(String, Vec<String>)>,
+    /// The table of what each event loads, when read.
+    info: Option<String>,
+}
+
 /// A changed game actor whose `talk` is its only change.
 fn talk_alone(e: &Decl) -> bool {
     e.kind == Kind::ChangeActor
         && e.json.get("talk").is_some()
-        && e.json.as_object().is_some_and(|o| o.iter().all(|(k, _)| matches!(k.as_str(), "actor" | "talk")))
+        && e.json.as_object().is_some_and(|o| o.iter().all(|(k, _)| matches!(k.as_str(), "actor" | "talk" | "when")))
 }
 
 /// An actor's `talk` in its schedule: each schedule's `EventEntry` (the default's, the story's) the one talk, an
@@ -4588,6 +4904,256 @@ mod tests {
         );
         // (the same talk for both is what either gives: made)
         assert!(both("Mb_Talk_Smith").is_ok());
+    }
+
+    /// The game's table of what each event's flow loads, beside its events' table ([`EVENT_SETTING`]).
+    const EVENT_INFO: &str = "RSDB/GameAnalyzedEventInfo.Product.100.rstbl.byml.zs";
+    /// The talk of the mod's a game character says under a flag: its flow ([`TALK_FLOW`]'s game file made of a game
+    /// talk, as a dialog's is).
+    const OUR_FLOW: &str = "Mb_Talk_Smith";
+
+    /// The talker's village ([`talker`]), its events' table holding one more row of its talk's flow and entry point
+    /// (`Npc_Other_D_T`, another character's talk through the same), and the game's table of what each event loads
+    /// ([`EVENT_INFO`]: each talk's sub-flows).
+    struct FlagTalker {
+        talker: Talker,
+        table: Vec<u8>,
+        info: Vec<u8>,
+    }
+    impl GameFiles for FlagTalker {
+        fn model_of(&self, name: &str) -> Result<GameModel, String> {
+            self.talker.model_of(name)
+        }
+        fn file(&self, path: &str) -> Option<Vec<u8>> {
+            match path {
+                EVENT_SETTING => Some(self.table.clone()),
+                EVENT_INFO => Some(self.info.clone()),
+                _ => self.talker.file(path),
+            }
+        }
+        fn schedule_of(&self, actor: &str) -> Result<GameSchedule, String> {
+            self.talker.schedule_of(actor)
+        }
+        fn runs(&self, actor: &str) -> Result<bool, String> {
+            self.talker.runs(actor)
+        }
+    }
+
+    fn flag_talker(flow: Option<Vec<u8>>) -> FlagTalker {
+        let row = |id: &str, entry: &str| {
+            dict(vec![
+                ("EntryPointName", Node::string(entry)),
+                ("FlowchartFileName", Node::string("Work/Event/EventFlow/Npc_Villager.evfc")),
+                ("__RowId", Node::string(id)),
+            ])
+        };
+        let table = byml(Node::Array(vec![
+            row("Npc_Other_D_T", "Talk"),
+            row("Npc_Villager_D_N", "Near"),
+            row("Npc_Villager_D_T", "Talk"),
+        ]));
+        let loads = |id: &str, flows: &[&str]| {
+            dict(vec![
+                ("SubFlowList", Node::Array(flows.iter().map(|f| Node::string(f)).collect())),
+                ("__RowId", Node::string(id)),
+            ])
+        };
+        let info = byml(Node::Array(vec![
+            loads("Npc_Other_D_T", &["InitTalk"]),
+            loads("Npc_Villager_D_N", &[]),
+            loads("Npc_Villager_D_T", &["InitTalk", "NpcCommon"]),
+        ]));
+        FlagTalker { talker: talker(flow), table: table.write().unwrap(), info: info.write().unwrap() }
+    }
+
+    /// The game's table of what each event loads, as [`flag_talker`] has it.
+    fn flag_talker_info() -> Document {
+        Document::read(&flag_talker(None).info).unwrap()
+    }
+
+    /// A mod that gives the villager its talk ([`OUR_FLOW`], a row copied from the villager's own, made as a dialog's is,
+    /// its loads the dialog's own) while its flag `:Ours` is set: `when` as given (none: the talk whole, as before).
+    fn talk_under(when: Option<&str>) -> Content {
+        let mut c = Content::new("a/b", "");
+        c.declare("flag", br#"{"id": "Ours", "kind": "bool"}"#).unwrap();
+        let row = format!(
+            r#"{{"target": "{EVENT_SETTING}", "rows": [{{"op": "add", "key": "{OUR_FLOW}", "from": "Npc_Villager_D_T",
+                "set": {{"FlowchartFileName": "Work/Event/EventFlow/{OUR_FLOW}.evfc"}}}}]}}"#
+        );
+        c.declare("patch", row.as_bytes()).unwrap();
+        let loads = format!(
+            r#"{{"target": "{EVENT_INFO}", "rows": [{{"op": "add", "key": "{OUR_FLOW}", "from": "Npc_Villager_D_T",
+                "set": {{"SubFlowList": ["Dm_SY_GetInEvent", "InitTalk"]}}}}]}}"#
+        );
+        c.declare("patch", loads.as_bytes()).unwrap();
+        let when = when.map(|w| format!(r#", "when": "{w}""#)).unwrap_or_default();
+        let def = format!(r#"{{"actor": "Npc_Villager", "talk": "{OUR_FLOW}"{when}}}"#);
+        c.declare("changeActor", def.as_bytes()).expect("a talk under a flag");
+        c
+    }
+
+    /// The stage's rows patches of the table `target`.
+    fn rows_patches<'o>(out: &'o [Output], target: &str) -> Vec<&'o [u8]> {
+        out.iter()
+            .filter(|o| o.path.starts_with("patches/talk"))
+            .filter_map(|o| match &o.file {
+                OutputFile::Bytes(b) => Some(b.as_slice()),
+                OutputFile::Copy { .. } => None,
+            })
+            .filter(|b| String::from_utf8_lossy(b).contains(&format!("\"target\": \"{target}\"")))
+            .collect()
+    }
+
+    #[test]
+    fn a_talk_under_a_flag_leaves_the_games_schedule_and_its_talks_flow_as_they_were_while_the_flag_is_clear() {
+        let flow = crate::evfl::tests::talk_flow();
+        let game = flag_talker(Some(flow.clone()));
+        let g = Game { files: Some(&game), event_setting: Some(EVENT_SETTING), ..Game::default() };
+        let out = talk_under(Some(":Ours")).outputs(&g).expect("the talk under its flag");
+        // (its schedule's file: not patched at all, every talk entry still the game's)
+        let schedule = GameSchedule::named("Npc_Villager").file;
+        assert!(
+            !out.iter().any(|o| matches!(&o.file, OutputFile::Bytes(b)
+                if String::from_utf8_lossy(b).contains(&format!("\"target\": \"{schedule}\"")))),
+            "no patch of its schedule: {:?}",
+            out.iter().map(|o| &o.path).collect::<Vec<_>>()
+        );
+        // (its talk's flow: one patch, applied with nothing left out)
+        let patches = flow_patches(&out, TALK_FLOW);
+        assert_eq!(patches.len(), 1, "one patch of its talk's flow");
+        let text = String::from_utf8_lossy(patches[0]).into_owned();
+        assert!(text.contains("Npc_Other_D_T"), "the other talk through the same flow and entry is named: {text}");
+        let patch = crate::patch::Patch::parse(patches[0]).expect("a flow patch");
+        let made =
+            crate::evfl::apply(&flow, &[crate::patch::PatchUse { patch: &patch, layer: 1 }], &|_| "a/b".to_owned());
+        assert!(made.failures.is_empty(), "{:?}", made.failures);
+        let (before, first) = crate::evfl::tests::events(&flow);
+        let (after, now) = crate::evfl::tests::events(&made.flow.expect("the flow patched"));
+        // (every event of the game's as it was; the talk starts at a check of the flag whose clear side is the game's
+        // first event, and whose set side calls the mod's talk, then ends)
+        for (b, a) in before.iter().zip(&after) {
+            assert_eq!(format!("{b:?}"), format!("{a:?}"), "the game's events as they were");
+        }
+        let check = &after[usize::from(now)];
+        assert_ne!(now, first, "the talk starts at the check");
+        assert_eq!(check.kind, 1, "a switch: {check:?}");
+        assert_eq!(check.cases.get(&1), Some(&first), "clear: the game's own talk, where it started");
+        let call = &after[usize::from(*check.cases.get(&0).expect("set: the mod's talk"))];
+        assert_eq!(call.kind, 4, "a subflow: {call:?}");
+        assert_eq!(call.call, (OUR_FLOW.to_owned(), "Talk".to_owned()), "the mod's flow at its row's entry point");
+        assert_eq!(call.next, 0xffff, "the talk ends after it (no next event)");
+        // (the events' loads: the mod's flow and what it loads added to each talk that goes through that entry point;
+        // the game's own loads kept)
+        let loads = rows_patches(&out, EVENT_INFO);
+        assert_eq!(loads.len(), 1, "one patch of the events' loads");
+        let mut info = flag_talker_info();
+        applied(&mut info, loads[0]);
+        let list = |id: &str| -> Vec<String> {
+            let rows = info.root.as_ref().and_then(Node::as_array).unwrap();
+            let row = rows.iter().find(|r| r.get("__RowId").and_then(Node::text) == Some(id)).unwrap();
+            let list = row.get("SubFlowList").and_then(Node::as_array).unwrap();
+            list.iter().map(|n| n.text().unwrap().to_owned()).collect()
+        };
+        assert_eq!(list("Npc_Villager_D_T"), ["Dm_SY_GetInEvent", "InitTalk", OUR_FLOW, "NpcCommon"]);
+        assert_eq!(list("Npc_Other_D_T"), ["Dm_SY_GetInEvent", "InitTalk", OUR_FLOW]);
+        assert!(list("Npc_Villager_D_N").is_empty(), "its near event goes through another entry point");
+    }
+
+    #[test]
+    fn a_talk_without_a_flag_is_still_the_talk_entry_of_its_schedule_and_no_flow_is_patched() {
+        let game = flag_talker(Some(crate::evfl::tests::talk_flow()));
+        let g = Game { files: Some(&game), event_setting: Some(EVENT_SETTING), ..Game::default() };
+        let out = talk_under(None).outputs(&g).unwrap();
+        let talk = String::from_utf8_lossy(output(&out, "patches/talk-0.json")).into_owned();
+        assert!(talk.contains(&format!("/EventName\", \"value\": \"{OUR_TALK}\"")), "{talk}");
+        assert!(flow_patches(&out, TALK_FLOW).is_empty(), "the game's flow untouched");
+        assert!(rows_patches(&out, EVENT_INFO).is_empty(), "nor what its events load");
+    }
+
+    #[test]
+    fn a_talk_under_a_flag_keeps_the_games_talk_copied_to_a_day_of_the_mods() {
+        // (the game's talk still answers while the flag is clear: a day of the mod's longer than its game day gets
+        // it copied, as with no talk of the mod's; the flag's check goes before the copied talk's start)
+        let flow = crate::evfl::tests::talk_flow();
+        let game = flag_talker(Some(flow.clone()));
+        let g = Game { files: Some(&game), event_setting: Some(EVENT_SETTING), ..Game::default() };
+        let mut c = longer_day(true);
+        c.declare("flag", br#"{"id": "Ours", "kind": "bool"}"#).unwrap();
+        c.declare("changeActor", br#"{"actor": "Npc_Villager", "talk": "Npc_Other_D_T", "when": ":Ours"}"#).unwrap();
+        let out = c.outputs(&g).expect("kept: copied");
+        let day = String::from_utf8_lossy(output(&out, "patches/schedule-0.json")).into_owned();
+        assert!(!day.contains("may not answer"), "{day}");
+        let mut names: Vec<&str> = out
+            .iter()
+            .filter(|o| {
+                String::from_utf8_lossy(output(&out, &o.path)).contains(&format!("\"target\": \"{TALK_FLOW}\""))
+            })
+            .map(|o| o.path.as_str())
+            .collect();
+        names.sort_unstable();
+        assert_eq!(names.len(), 2, "the copy and the check: {names:?}");
+        let parsed: Vec<crate::patch::Patch> =
+            names.iter().map(|n| crate::patch::Patch::parse(output(&out, n)).unwrap()).collect();
+        let uses: Vec<crate::patch::PatchUse<'_>> =
+            parsed.iter().map(|p| crate::patch::PatchUse { patch: p, layer: 1 }).collect();
+        let made = crate::evfl::apply(&flow, &uses, &|_| "a/b".to_owned());
+        assert!(made.failures.is_empty(), "{:?}", made.failures);
+        // (with a talk of the mod's whole, nothing is copied, as before)
+        let mut whole = longer_day(true);
+        whole.declare("changeActor", br#"{"actor": "Npc_Villager", "talk": "Npc_Other_D_T"}"#).unwrap();
+        assert!(flow_patches(&whole.outputs(&g).unwrap(), TALK_FLOW).is_empty());
+    }
+
+    #[test]
+    fn a_talk_under_a_flag_is_refused_where_it_cannot_be_bound() {
+        // (`when` goes with a talk, and names a flag)
+        let mut c = Content::new("a/b", "");
+        for bad in [
+            r#"{"actor": "Npc_Villager", "when": ":Ours"}"#,
+            r#"{"actor": "Npc_Villager", "talk": "Mb_Talk_Smith", "when": 3}"#,
+            r#"{"actor": "Npc_Villager", "talk": "Mb_Talk_Smith", "when": ""}"#,
+            r#"{"actor": "Npc_Villager", "talk": "Mb_Talk_Smith", "when": ":no-id"}"#,
+        ] {
+            assert!(c.declare("changeActor", bad.as_bytes()).is_err(), "{bad}");
+        }
+        // (a flag of the mod's own that it does not declare, or that is not a bool)
+        let game = flag_talker(Some(crate::evfl::tests::talk_flow()));
+        let g = Game { files: Some(&game), event_setting: Some(EVENT_SETTING), ..Game::default() };
+        let e = talk_under(Some(":Nope")).outputs(&g).unwrap_err();
+        assert_eq!(e.code(), "plan.talk");
+        assert!(e.to_string().contains(":Nope"), "{e}");
+        let mut c = talk_under(Some(":Count"));
+        c.declare("flag", br#"{"id": "Count", "kind": "int"}"#).unwrap();
+        assert_eq!(c.outputs(&g).unwrap_err().code(), "plan.talk");
+        // (a game flag by its name, and another mod's flag: taken as written, the flow checking it)
+        assert!(talk_under(Some("Story_IsAfter")).outputs(&g).is_ok());
+        assert!(talk_under(Some("other/mod:Flag")).outputs(&g).is_ok());
+        // (its talk's flow the game does not have, or without the entry point its row names: nothing to check before)
+        let none = flag_talker(None);
+        let g = Game { files: Some(&none), event_setting: Some(EVENT_SETTING), ..Game::default() };
+        let e = talk_under(Some(":Ours")).outputs(&g).unwrap_err();
+        assert_eq!(e.code(), "plan.talk");
+        assert!(e.to_string().contains(TALK_FLOW), "{e}");
+        let elsewhere = flag_talker(Some(crate::evfl::tests::made_up_flow()));
+        let g = Game { files: Some(&elsewhere), event_setting: Some(EVENT_SETTING), ..Game::default() };
+        assert!(talk_under(Some(":Ours")).outputs(&g).is_ok(), "the made-up flow's entry point is Talk too");
+    }
+
+    #[test]
+    fn a_talk_under_a_flag_in_the_fake_game_checks_before_the_flow_of_the_actors_name() {
+        // (no game files to read: the actor's talk taken for its own flow's entry point Talk, as its schedule is taken
+        // for a file of its name; the mod's flow its row's, as the mod's patch names it)
+        let stand_in = NoFilesVillage(village());
+        let out = talk_under(Some(":Ours")).outputs(&Game { files: Some(&stand_in), ..Game::default() }).unwrap();
+        let patches = flow_patches(&out, TALK_FLOW);
+        assert_eq!(patches.len(), 1);
+        let text = String::from_utf8_lossy(patches[0]).into_owned();
+        assert!(
+            text.contains("\"before\": \"@Talk\"") && text.contains(&format!("\"flowchart\": \"{OUR_FLOW}\"")),
+            "{text}"
+        );
+        assert!(text.contains("\"flag\": \":Ours\""), "{text}");
+        assert!(!out.iter().any(|o| o.path == "patches/talk-0.json"), "no patch of its schedule");
     }
 
     #[test]
