@@ -1,4 +1,5 @@
 import { type Json, type Versions } from "../data/read.js";
+import { type Kept, type Presence } from "../data/presence.js";
 /** The folder of the campaign's edits of game maps, in its data folder. */
 export declare const MAPEDITS = "mapedits";
 export type Layer = "static" | "dynamic";
@@ -48,11 +49,22 @@ export type MapEdit = {
     readonly ops: {
         readonly [layer in Layer]: readonly PlacementOp[];
     };
+    /** Placements of the game map there only under a flag (`presence`): kept at run time by the maps submod (a game
+     *  placement cannot be given a Presence by a patch yet: ../data/keep-presence.ts). */
+    readonly presence?: readonly PlacementPresence[];
+};
+/** A placement of the game map there only while a flag says so: its `Hash`, the flag, `not` for while it is clear. */
+export type PlacementPresence = Presence & {
+    readonly hash: string;
 };
 export declare const MAPEDIT: Versions<MapEdit>;
 export declare function readMapEditFile(file: string, value: Json): MapEdit;
-/** Every edit of a game map the campaign has (a broken one throws, naming the file). */
-export declare function readMapEdits(): MapEdit[];
+/** The placements the edits keep there only under a flag (`presence`), as ../data/keep-presence.ts takes them; `on`
+ *  says whether one is there now (null: not known yet). */
+export declare function presenceOf(edits: readonly MapEdit[], on: (p: Presence) => boolean | null): Kept[];
+/** Every edit of a game map the campaign has (a broken one throws, naming the file). `read`: a file's text (the
+ *  runtime's, from loadData; the content stage reads at once). */
+export declare function readMapEdits(read?: (file: string) => string): MapEdit[];
 /** A game map's folder under `Banc/`: its name without its age and variant (`KakarikoVillage_Adult_Alternative` is in
  *  `KakarikoVillage`), as `mod catalog` finds it. */
 export declare function mapFolder(map: string): string;

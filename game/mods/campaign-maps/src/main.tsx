@@ -1,7 +1,7 @@
 // The maps' runtime: each campaign map's look drawn and its music played while Link is in it, its exits and seams
 // taken (runtime.ts), the strikable and gone placements' flags kept (struck.ts), the rocks too big for the game heaved
 // (heave.ts), the switches, torches and shot targets setting their flags (gimmicks.ts), the eye switches' flags set by
-// the shots that hit them (eyes.ts); and the debug
+// the shots that hit them (eyes.ts), the game maps' placements an edit keeps by a flag (presence.ts); and the debug
 // page's Maps. `goTo` takes Link to a map's arrival for another mod (the start's beginning); `music` plays another
 // music in the map's music's place (a minigame's round).
 
@@ -24,6 +24,8 @@ import { startStruck } from "./struck.ts";
 import { startClock } from "./clock.ts";
 import { startGimmicks } from "./gimmicks.ts";
 import { startChests } from "./chests.ts";
+import { startPresence } from "./presence.ts";
+import { MAPEDITS, readMapEdits } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/mapedit.js";
 import { type Gimmicks, loadGimmicks } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/gimmicks.js";
 import { MAPS } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/read.js";
 
@@ -34,7 +36,7 @@ anchoredAtData();
 let startedMade: (p: Promise<Maps | null>) => void = () => undefined;
 const ready = new Promise<Maps | null>((r) => (startedMade = r));
 
-const read = await loadData([dataDir(PICKUPS), dataDir("start"), dataDir("shops")]);
+const read = await loadData([dataDir(PICKUPS), dataDir("start"), dataDir("shops"), dataDir(MAPEDITS)]);
 // (the pickups lying in the maps: their copies taken are the game's items the pickups submod made; the shelf shops
 // standing in them, the shops submod's, where they stand only: their offers' tiers were checked by the content stage.
 // Each read when its mod is in the game: the content module said what is off without it)
@@ -84,6 +86,12 @@ const started = loadMaps(nextFrame, pickups, shops).then(
   return null;
 });
 startedMade(started);
+// (the game maps' placements an edit keeps there only under a flag: apart from the campaign's maps, which a campaign
+// with only edits of game maps may not have)
+part("the game placements kept by a flag", () => {
+  const n = startPresence(readMapEdits(read));
+  if (n) log.info(`maps: ${n} placements of the game's maps kept by a flag`);
+});
 
 /** Link taken to a campaign map's arrival (`arrival`, else the map's first): true once he is there (shared/names.ts
  *  says which map he is in). Another mod's call: the start's beginning. */

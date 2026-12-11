@@ -1,0 +1,10 @@
+{
+  "format": "mapedit/2",
+  "x-fixture": "Made up for the tests: FakeVillage_Child's pot 0xb2 there once :PotShown is set, its gate 0xa1 gone once the game's TestGateOpen is.",
+  "id": "village-flags",
+  "map": "FakeVillage_Child",
+  "presence": [
+    { "hash": "0xb2", "flag": ":PotShown" },
+    { "hash": "0x00000000000000a1", "flag": "TestGateOpen", "not": true }
+  ]
+}

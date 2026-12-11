@@ -1,4 +1,5 @@
 import { At, FLAG, GAME_NAME, ID, boxed, list, localized, number, object, optional, readFile, text, } from "../data/read.js";
+import { placementId } from "../data/presence.js";
 export const SALE_LINES = ["ask", "more", "nothing", "price", "yes", "no", "thanks", "declined", "short", "full", "bye"];
 const BOXED_LINES = ["ask", "thanks", "declined", "short", "full", "bye"];
 export const WAYS = ["talk", "shelf", "game"];
@@ -42,7 +43,7 @@ const HASH = /^0x[0-9a-f]{1,16}$/;
 export const gameMapFolder = (map) => map.replace(/_(Alternative|MQ)$/, "").replace(/_(Child|Adult)$/, "");
 export const giverId = (hash) => hash.slice(2).padStart(16, "0");
 function readGameOffer(v, at) {
-    const o = object(v, at, ["goods", "item", "price", "placement", "layer"]);
+    const o = object(v, at, ["goods", "item", "price", "placement", "layer", "requires"]);
     const item = optional(o, "item", at, (x, a) => text(x, a, { pattern: GAME_NAME }));
     const price = optional(o, "price", at, (x, a) => number(x, a, { min: 0, max: 999, whole: true }));
     const placement = optional(o, "placement", at, (x, a) => text(x, a, { pattern: HASH }));
@@ -54,12 +55,16 @@ function readGameOffer(v, at) {
     });
     if (layer !== undefined && placement === undefined)
         at.field("layer").fail("is the file of the offer's placement: it has none");
+    const requires = optional(o, "requires", at, (x, a) => list(x, a, { min: 1, max: 16 }).map((f, i) => text(f, a.index(i), { pattern: FLAG })));
+    if (requires !== undefined && placement === undefined)
+        at.field("requires").fail("wants the goods' placement: it is the placement that is on the shelf only once the flags are set (the game's own goods there: give its own name as goods)");
     return {
         goods: text(o.goods ?? at.field("goods").fail("wants the game's goods it is (Shop_Weapon_Shield_Deku)"), at.field("goods"), { pattern: GAME_ACTOR }),
         ...(item !== undefined ? { item } : {}),
         ...(price !== undefined ? { price } : {}),
         ...(placement !== undefined ? { placement } : {}),
         ...(layer !== undefined ? { layer } : {}),
+        ...(requires !== undefined ? { requires } : {}),
     };
 }
 function readGameShop(o, at, base) {
@@ -170,6 +175,19 @@ export function goodsPatches(shops) {
         }
     }
     return [...by.values()];
+}
+export function goodsPresence(shops, on) {
+    return shops.flatMap((shop) => (shop.game?.offers ?? []).flatMap((o) => o.requires === undefined || o.placement === undefined
+        ? []
+        : [{
+                map: shop.game.map,
+                placement: placementId(o.placement),
+                what: `${shop.id} ${o.goods}`,
+                there: () => {
+                    const all = o.requires.map(on);
+                    return all.includes(null) ? null : all.every((x) => x === true);
+                },
+            }]));
 }
 export const SHOP = { structure: "shop", current: 2, migrate: { 1: (o) => o }, read: readShop };
 export function readShopFile(file, value) {

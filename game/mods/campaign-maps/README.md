@@ -11,6 +11,7 @@ its scene `map.glb`, as Blender exports it, format `flame.map/1`: game/mods/camp
 | `src/struck.ts`, `src/heave.ts` | a placement struck or gone sets its flag; a rock too big for the game lifted through the game's small one |
 | `src/eyes.ts` | an eye switch hit by a shot (`eye`, `by`) sets its flag; a placement shown or hidden under the Lens of Truth (`lens`) is its presence on the game's own flag, read with the scene (`game/campaign-lib/src/maps/map.ts`) |
 | `src/gimmicks.ts`, `src/chests.ts` | the game's switches and torches telling the campaign they are on (`on`, `lit`), a slingshot shot's target (`shot`), a placement that falls (`falls`): `data/maps/gimmicks.json`; a chest kept opened |
+| `src/presence.ts` | an edit's `presence`: a game map's placement there only under a flag, taken away as its map loads (the loading screen held; `read.placements`, `actors.despawn`) while its flag says not there, or in play once it does (docs/mapedit.md, "A placement there by a flag") |
 | `src/rooms.ts`, `src/pieces.ts` | a map's rooms (drawn while Link is near, moved and shown from code or by a flag) and its pieces by a flag |
 | `src/clock.ts` | the day at the player's speed (the setting *Time speed*) |
 | debug page | "Maps": each map's teleports and objects, each with Go |
@@ -66,7 +67,7 @@ campaign").
 | | |
 |---|---|
 | [docs/map.md](docs/map.md) | the map's API: what each object of the Blender scene is by its custom properties (actors, arrivals, exits, seams, walls, water, pieces by a flag, gimmicks, eyes), `map.json`, the light and lamps, the materials' game textures and maps |
-| [docs/mapedit.md](docs/mapedit.md) | an edit of one of the game's own maps (`data/mapedits/<id>/`): placements removed, moved or added by Hash, their parameters (`Dynamic`: a chest's drop) set, made in Blender with the catalog submod's tool |
+| [docs/mapedit.md](docs/mapedit.md) | an edit of one of the game's own maps (`data/mapedits/<id>/`): placements removed, moved or added by Hash, their parameters (`Dynamic`: a chest's drop) set, made in Blender with the catalog submod's tool; placements there only under a flag (`presence`) |
 | [docs/props.md](docs/props.md) | the campaign's own props (`data/props/<id>/`: a decoration or an object made in Blender), placed by an empty `prop = "<id>"` |
 | [schemas/map.schema.json](schemas/map.schema.json), [schemas/gimmicks.schema.json](schemas/gimmicks.schema.json), [schemas/prop.schema.json](schemas/prop.schema.json) | the JSON Schemas of `map.json`, `gimmicks.json` and `prop.json` (for an editor) |
 | `tools/export_map.py` | the exporter: Blender's scene to `map.glb` (the map), `look.glb` (what is drawn), a `piece-<flag>.glb` a presence, the Sun and lamps; from Blender's Python console: `import sys; sys.path.insert(0, "<Longshot>/game/mods/campaign-maps/tools"); from export_map import export; export("<campaign>/data/maps/<id>")` |

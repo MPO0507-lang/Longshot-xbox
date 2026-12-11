@@ -1,5 +1,6 @@
 import files from "../data/files.js";
 import { At, GAME_NAME, ID, assetFiles, dataDir, list, number, object, readFile, text, parsed } from "../data/read.js";
+import { placementId, readPresence } from "../data/presence.js";
 export const MAPEDITS = "mapedits";
 export const LAYERS = ["static", "dynamic"];
 export const PARAM_TYPES = ["bool", "int", "uint", "float", "int64", "uint64", "double", "string"];
@@ -79,7 +80,7 @@ export const MAPEDIT = {
     current: 2,
     migrate: { 1: (v) => v },
     read(o, at) {
-        object(o, at, ["format", "id", "map", "as", "static", "dynamic"]);
+        object(o, at, ["format", "id", "map", "as", "static", "dynamic", "presence"]);
         const id = text(o.id, at.field("id"), { pattern: ID });
         const map = text(o.map, at.field("map"), { pattern: MAP_NAME });
         const as = o.as === undefined ? undefined : text(o.as, at.field("as"), { pattern: OWN });
@@ -95,7 +96,30 @@ export const MAPEDIT = {
                 seen.add(key);
             }
         }
-        return as === undefined ? { id, map, ops } : { id, map, as, ops };
+        const pa = at.field("presence");
+        const presence = o.presence === undefined ? undefined : list(o.presence, pa, { max: 64 }).map((v, i) => {
+            const a = pa.index(i);
+            const w = object(v, a, ["hash", "flag", "not"]);
+            const hash = text(w.hash ?? a.field("hash").fail("wants the placement's Hash (0x and hex digits)"), a.field("hash"), { pattern: HASH });
+            const { hash: _, ...rest } = w;
+            return { hash, ...readPresence(rest, a) };
+        });
+        if (presence !== undefined) {
+            if (as !== undefined)
+                pa.fail(`is for the game's ${map} itself: a copy made with "as" has placements of its own ids (not yet)`);
+            const seen = new Map();
+            presence.forEach((p, i) => {
+                const other = seen.get(placementId(p.hash));
+                if (other !== undefined)
+                    pa.index(i).field("hash").fail(`is presence[${other}]'s too: one flag a placement`);
+                seen.set(placementId(p.hash), i);
+                const removed = LAYERS.some((l) => ops[l].some((op) => op.op === "remove" && placementId(op.hash) === placementId(p.hash)));
+                if (removed)
+                    pa.index(i).field("hash").fail(`is removed by this edit: a placement removed is never there`);
+            });
+        }
+        const out = as === undefined ? { id, map, ops } : { id, map, as, ops };
+        return presence === undefined ? out : { ...out, presence };
     },
 };
 export function readMapEditFile(file, value) {
@@ -105,7 +129,10 @@ export function readMapEditFile(file, value) {
         new At(file).field("id").fail(`is "${e.id}", its folder "${folder}"`);
     return e;
 }
-export function readMapEdits() {
+export function presenceOf(edits, on) {
+    return edits.flatMap((e) => (e.presence ?? []).map((p) => ({ map: e.map, placement: placementId(p.hash), what: `${e.id} ${p.hash}`, there: () => on(p) })));
+}
+export function readMapEdits(read = files.textSync) {
     let listed;
     try {
         listed = files.list(dataDir(MAPEDITS));
@@ -115,7 +142,7 @@ export function readMapEdits() {
             return [];
         throw e;
     }
-    return assetFiles(() => listed, dataDir(MAPEDITS), "mapedit").map((file) => readMapEditFile(file, parsed(file, files.textSync(file))));
+    return assetFiles(() => listed, dataDir(MAPEDITS), "mapedit").map((file) => readMapEditFile(file, parsed(file, read(file))));
 }
 export function mapFolder(map) {
     return map.replace(/_(Alternative|MQ)$/, "").replace(/_(Child|Adult)$/, "");

@@ -67,6 +67,36 @@ Blender the catalog's "Edit a game map" names each empty `<actor>#<hash>`) and s
 
 That changes that one chest, in that map, to another of the game's actors.
 
+**A placement there by a flag (`presence`).** A list of the game map's placements, each there only while a flag is
+set (or, with `"not": true`, while it is clear): a chest only once a room is cleared, a gate gone once a quest opens
+it, a character's prop there for one chapter.
+
+```json
+{ "format": "mapedit/2", "id": "grove-gate", "map": "<GameMap>_Child",
+  "presence": [
+    { "hash": "<a chest's hash>", "flag": ":GroveCleared" },
+    { "hash": "<a gate's hash>", "flag": ":GroveGateOpen", "not": true }
+  ] }
+```
+
+- `hash`: the placement, as in the ops (either layer: the placement is found by its id). `flag`: `":Name"` a flag of
+  the campaign's (the flags mod keeps it), else one of the game's by its name. `not`: there while the flag is clear.
+- One flag a placement; not on a placement the same edit removes; not with `as` (a copy's placements have ids of their
+  own): each refused at the start, by name.
+- **Kept at run time**, as Longshot cannot give one of the game's placements a flag's Presence yet (a placements
+  patch sets only what a placement has; the toolbox's Phase C item LA-6). As the map loads, its loading screen held
+  (until the playthrough's flags are read, so nothing goes on an unread flag), the placement's actor (its file at its
+  place, from `read.placements`) is taken away while its flag says it is not there (`actors.despawn`: nothing of the
+  save written). In play, one whose flag comes to say "not there" (a gate opened while Link watches) is taken away
+  then; one whose flag comes to say "there" is there from the next load of its map, as the game reads its own
+  Presence as a map loads (said once in the log). The log: `maps: <id> <hash> not there in <map> (by its flag):
+  <actor> <id> taken away`.
+- A placement the map does not have, or whose actor is not found at its place (within 1 m), stays the game's, said
+  once. An actor whose body the game baked into the map (a wall piece) keeps that body when it is taken away: use it
+  for actors that make their own (a chest, a pot, a character, a door that moves).
+- The maps submod needs `content.read`, `actors.remove` and `state.write` for it (its manifest has them). The format
+  stays `mapedit/2` (an optional field, 2026-12-11).
+
 **A map of the campaign's own made of a game map.** With `"as": "<Id>"` (a capital, then letters and digits:
 `OldKakariko`), the edit makes a map of the campaign's own of the game map's files (Longshot's `content.map` `from`:
 its placements, collision, navmesh and baked light copied under its own name on the player's PC) and applies its
@@ -96,5 +126,6 @@ name is what `world.travel` takes, its arrivals the game map's.
   Longshot's `docs/modding/audio.md`, "The game's own sounds"), so a music of ours would play over the game's. A game
   stream can be replaced everywhere it plays (`longshot/content`'s `sound`, `docs/modding/content.md`, "Sounds"), which
   is not one map's. Waits for Longshot.
-- **Presence** of a game placement under a flag (there only while a flag is set), and the campaign maps' gimmicks (`on`,
-  `struck`, `gone`, `lit`, `eye`) on a game placement: campaign maps only.
+- **Presence** of a game placement as the game's own (a `Presence` the game reads as the map loads, with no frame of the
+  actor there first): `presence` above keeps it at run time until Longshot's placements patch can add one (LA-6).
+  The campaign maps' gimmicks (`on`, `struck`, `gone`, `lit`, `eye`) on a game placement: campaign maps only.

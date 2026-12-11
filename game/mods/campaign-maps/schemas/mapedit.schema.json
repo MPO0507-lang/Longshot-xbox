@@ -46,6 +46,11 @@
     "map": { "type": "string", "pattern": "^[A-Z][A-Za-z0-9]*(_[A-Za-z0-9]+)*$", "description": "The game map (KakarikoVillage_Child)." },
     "as": { "type": "string", "pattern": "^[A-Z][A-Za-z0-9]{0,31}$", "description": "A map of the campaign's own made of the game map's files, this its id (OldKakariko): the edit is applied to it, the game's map left as it is. Left out: the edit is the game map's." },
     "static": { "type": "array", "items": { "$ref": "#/$defs/op" } },
-    "dynamic": { "type": "array", "items": { "$ref": "#/$defs/op" } }
+    "dynamic": { "type": "array", "items": { "$ref": "#/$defs/op" } },
+    "presence": { "description": "Placements of the game map there only under a flag (2026-12-11), kept at run time: taken away as the map loads while the flag says not there, or in play once it does. Not with as", "type": "array", "maxItems": 64,
+      "items": { "type": "object", "required": ["hash", "flag"], "patternProperties": { "^x-": {} }, "additionalProperties": false,
+        "properties": { "hash": { "$ref": "#/$defs/hash" },
+          "flag": { "type": "string", "pattern": "^(:[A-Za-z][A-Za-z0-9._-]{0,63}|[A-Za-z][A-Za-z0-9_.]{0,63})$", "description": "\":Name\" a flag of the campaign's, else one of the game's by its name: there while it is set" },
+          "not": { "type": "boolean", "description": "There while the flag is clear instead" } } } }
   }
 }
