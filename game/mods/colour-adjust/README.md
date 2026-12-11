@@ -27,9 +27,11 @@ No keys.
 
 In light, in this order: brightness, contrast (in log light around mid grey, no cut-off near black), gamma (on the
 luminance with one scale for the channels, so a colour keeps its hue and HDR highlights above white are left alone),
-saturation (moved away from grey only as far as the gamut allows, so it never brightens a colour), then a smooth
-roll-off of the luminance toward white (HDR: the peak brightness) when brightness or contrast can have raised it, so
-bright tones stay apart instead of clipping together.
+saturation (moved away from grey only as far as the gamut allows, so it never brightens a colour), then, when
+brightness or contrast can have raised the light past white (HDR: the peak brightness), a roll-off of the luminance
+above 80% of it, in log light, that puts the brightest light the grade can make exactly on white: a white stays white,
+bright tones stay apart instead of clipping together, and the curve is the identity as the two sliders return to their
+defaults.
 
 ## Known limit
 

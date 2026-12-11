@@ -309,8 +309,8 @@ results.json` to keep them as JSON). It exits with 0 when the run finished.
   too flat or too dull. If the game looks too dark, raise **Gamma** first: it lifts the shadows and keeps black and
   white where they are. They grade the whole picture, the HUD with it, in SDR and in HDR, and are remembered. While all
   four are at their defaults nothing is drawn. Sharpness is the Graphics tab's **Sharpness** row.
-  Bright tones roll off smoothly toward white (in HDR, toward the peak brightness) instead of clipping together when
-  Brightness or Contrast raise them. On Windows with NVIDIA Streamline DLSS Frame Generation, any output effect (this one
+  When Brightness or Contrast raise the light, the bright tones are squeezed toward white (in HDR, the peak brightness)
+  so they stay apart instead of clipping together, and a white stays white. On Windows with NVIDIA Streamline DLSS Frame Generation, any output effect (this one
   with a slider moved, the CRT filter, Colour vision) makes the game withhold the picture from before the HUD that
   Streamline is otherwise given, so the HUD can move with the scene in the generated frames; keep the four at their
   defaults there if that bothers you.
