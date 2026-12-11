@@ -303,7 +303,8 @@ fn skin_change_ok(m: &Json, what: &str, texture: &str) -> R {
             "{what}'s skin of {k} has a \"file\" (an image in its place) or a \"game\", \"tint\" or \"paint\", not both"
         );
     }
-    if m.get("game").is_some_and(|g| !g.as_str().is_some_and(texture_name_ok)) {
+    // ("-" is the pack spec's "none": no texture is named so)
+    if m.get("game").is_some_and(|g| !g.as_str().is_some_and(|n| n != "-" && texture_name_ok(n))) {
         bail!("{what}'s skin of {k}: \"game\" is one of the game's textures, by its name");
     }
     if m.get("tint").is_some_and(|t| t.as_str().and_then(crate::pack::colour).is_none()) {
@@ -311,6 +312,14 @@ fn skin_change_ok(m: &Json, what: &str, texture: &str) -> R {
     }
     if m.get("paint").is_some_and(|p| !p.as_str().is_some_and(|f| file_ok(f) && f.ends_with(".png"))) {
         bail!("{what}'s skin of {k}: \"paint\" is a .png file in the mod's folder, laid over the texture by its alpha");
+    }
+    // (a tint or a paint changes the values: right for a colour, wrong for a normal map's or another data texture's)
+    let of = str_field(m, "game").unwrap_or(texture);
+    if (m.get("tint").is_some() || m.get("paint").is_some()) && !of.ends_with("_Alb") {
+        bail!(
+            "{what}'s skin of {k}: \"tint\" and \"paint\" are for a colour texture (_Alb), and {} is not",
+            cut(of, 60)
+        );
     }
     Ok(())
 }

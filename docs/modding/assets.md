@@ -54,6 +54,9 @@ other actor using that model keep their textures: only this copy's references ch
   tint, then the paint. Nothing of the game is in your mod: each is made on the player's PC from their game, once. A tint
   is for colour textures (`_Alb`), and only darkens, as a paint program's multiply layer does. With `game` alone nothing is
   made: the model names the other texture. Read: ASTC, BC1, BC3, BC7 and RGBA8, which the game's colour textures are.
+  A `tint` or a `paint` is refused on a texture whose name does not end in `_Alb` (the one `game` names, else the one
+  replaced): it would change a normal map's or another data texture's values. With `game` and `format: "auto"`, the
+  texture made takes the colour space and channel order of the texture `game` names, not of the one it replaces.
   **Preview**: a game run has yet to show one.
 - **Not with `model`**, and an actor's id that is also a `content.model`'s id is refused (they would share a name).
 - A skin applies to an actor of the mod's own (`actor` or `item`): the game's own actors are changed by a

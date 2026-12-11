@@ -2495,6 +2495,9 @@ mod tests {
             (r#"{"A": {"game": "a b"}}"#, "\"game\" is one of the game's textures"),
             (r#"{"A": {"paint": "p.jpg"}}"#, "\"paint\" is a .png file"),
             (r##"{"A": {"file": "p.png", "tint": "#ffffff"}}"##, "not both"),
+            (r#"{"A_Alb": {"game": "-"}}"#, "\"game\" is one of the game's textures"),
+            (r##"{"A_Nrm": {"tint": "#ffffff"}}"##, "for a colour texture"),
+            (r#"{"A_Alb": {"game": "B_Nrm", "paint": "p.png"}}"#, "and B_Nrm is not"),
         ] {
             let def = format!(r#"{{"id": "N", "from": "Animal_X", "skin": {skin}}}"#);
             let said = c.declare("actor", def.as_bytes()).unwrap_err().to_string();

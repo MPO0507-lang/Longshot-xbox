@@ -70,7 +70,7 @@ export type ContentSkinImage = string
   | { readonly file: string; readonly format?: "auto" | "bc7" | "rgba8" }
   | { /** The game's texture it is made of, by its name; the one it replaces when left out. */
       readonly game?: string;
-      /** A colour it is multiplied by: `"#ff8040"`. */
+      /** A colour it is multiplied by: `"#ff8040"`; for a colour texture only (its name ends in `_Alb`), as `paint`. */
       readonly tint?: string;
       /** A PNG file laid over it by its alpha, stretched to its size. */
       readonly paint?: string;
