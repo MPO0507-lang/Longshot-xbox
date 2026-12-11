@@ -1,11 +1,13 @@
-# The title screen module
+# The title screen: a mod's entry, logo, video and music
 
-`longshot/title-screen` gives one mod a row of its own in the title screen's list (Continue or New Game, Options).
-Mod-facing docs: [campaigns: the title screen module](../../modding/campaigns.md#the-title-screen-module). Code:
-[`game-core/src/title_menu.rs`](../../../game/crates/game-core/src/title_menu.rs) (the game side, from the menu
-screens' update hook) and [`api/src/services/title_screen.rs`](../../../game/crates/api/src/services/title_screen.rs) (who
-holds the row, its presses). Offsets in [`layout/menus.rs`](../../../game/crates/game-core/src/layout/menus.rs), found on
-build e0f3ccfa.
+`game.titleMenu`'s additions to Continue taken over (`replaceButton`): one mod's row of its own in the title screen's
+list (Continue or New Game, Options), and its logo, video and music in place of the game's. Mod-facing docs:
+[the title screen](../../modding/title-menu.md). Code:
+[`game-core/src/title_menu/entry.rs`](../../../game/crates/game-core/src/title_menu/entry.rs) (the game side, from the
+menu screens' update hook) and [`api/src/services/title_menu.rs`](../../../game/crates/api/src/services/title_menu.rs)
+(who holds the row, its presses). Offsets in [`layout/menus.rs`](../../../game/crates/game-core/src/layout/menus.rs),
+found on build e0f3ccfa. Continue taken over is [`game-core/src/title_menu.rs`](../../../game/crates/game-core/src/title_menu.rs)
+([the title screen: how the game side does it](../../modding/title-menu.md#how-the-game-side-does-it)).
 
 ## The list
 
@@ -52,7 +54,7 @@ still answers true (its `entry().shown` stays false).
 ## The logo
 
 The logo is a live texture replacement ([texture packs replace at upload](architecture.md#texture-packs-replace-at-upload),
-rule 7). When the start is asked for it (`Loader::title_logo_wanted`: a player's mod listing `ui.title` loads, or a
+rule 7). When the start is asked for it (`Loader::title_logo_wanted`: a player's mod listing `ui.titlemenu` loads, or a
 campaign is installed), `api::textures::start` reads the texture index and makes each language's logo textures live
 replacements, unless a texture pack replaces one:
 
@@ -90,4 +92,4 @@ game plays the prefetch from the archive, then the rest from the stream, so a ma
 table: `title_media::make_music` encodes the mod's left and right with the game's own libopus (`host_sys::opus`) on
 the channels of pan 0 and 1, the others silent, each at its place in the game's file (`bwav::opus::write`), and the
 music starts after the silent prefetch. A game whose title stream is DSP-ADPCM gets `bwav::from_sound`'s. The player's
-side is docs/modding/title-screen.md#music.
+side is docs/modding/title-menu.md#music.

@@ -1,5 +1,5 @@
 // Campaigns' tests on the fake game (Longshot.exe mod test game/mods/campaigns): the story entry in the title screen's
-// list (game.titleScreen) with the campaigns of a tab the test gives (game.modsTab.put), a choice made on it with the pad
+// list (game.titleMenu) with the campaigns of a tab the test gives (game.modsTab.put), a choice made on it with the pad
 // (game.input.setPad), the switches it asks of the loader and the restart after them (game.modsTab.edits), and the view's
 // steps. The mods are made up. That only a campaign's own mods load while it is played is the resolver's.
 
@@ -31,14 +31,14 @@ async function atTitle(game: FakeGame, mods: object[]) {
   game.modsTab.put({ mods });
   await game.start();
   game.toTitle();
-  game.titleScreen.list(true, false);
+  game.titleMenu.list(true, false);
   // (the tab read, then the command, the title screen and the entry, a frame each)
   await game.frames(5);
 }
 
 /** The focus moved onto the entry. */
 async function focus(game: FakeGame) {
-  game.titleScreen.list(true, true);
+  game.titleMenu.list(true, true);
   await game.frames(2);
 }
 
@@ -53,19 +53,19 @@ async function tap(game: FakeGame, button: string) {
 export default {
   "no campaign installed: no entry": async (game, assert) => {
     await atTitle(game, [SYSTEM, HUD]);
-    assert.equal(game.titleScreen.label, null, "no entry");
+    assert.equal(game.titleMenu.label, null, "no entry");
     assert.deepEqual(game.modsTab.edits(), []);
   },
 
   "the entry shows the story played, by its name": async (game, assert) => {
     await atTitle(game, [SYSTEM, HUD, journey(true), other(false)]);
-    assert.equal(game.titleScreen.label, "Hero's Journey");
+    assert.equal(game.titleMenu.label, "Hero's Journey");
     assert.deepEqual(game.faults, []);
   },
 
   "with no campaign on, the entry reads Original Story": async (game, assert) => {
     await atTitle(game, [SYSTEM, HUD, journey(false)]);
-    assert.equal(game.titleScreen.label, "Original Story");
+    assert.equal(game.titleMenu.label, "Original Story");
   },
 
   "a tab filled only after the title is up still gets the entry (the loader builds it as it is read)": async (game, assert) => {
@@ -73,10 +73,10 @@ export default {
     await game.start();
     game.toTitle();
     await game.frames(5);
-    assert.equal(game.titleScreen.label, null, "no tab yet: no entry");
+    assert.equal(game.titleMenu.label, null, "no tab yet: no entry");
     game.modsTab.put({ mods: [SYSTEM, HUD, journey(false)] });
     await game.frames(5);
-    assert.equal(game.titleScreen.label, "Original Story", "the entry, once the tab lists the mods");
+    assert.equal(game.titleMenu.label, "Original Story", "the entry, once the tab lists the mods");
     assert.ok(game.logs.some((l) => l.text.includes("the story entry is in the title list")));
   },
 
@@ -84,9 +84,9 @@ export default {
     await atTitle(game, [SYSTEM, HUD, journey(false), other(true)]);
     await focus(game);
     await tap(game, "a");
-    assert.equal(game.titleScreen.label, "< Other Tale >", "a choice: between arrows");
+    assert.equal(game.titleMenu.label, "< Other Tale >", "a choice: between arrows");
     await tap(game, "dpadLeft");
-    assert.equal(game.titleScreen.label, "< Hero's Journey >");
+    assert.equal(game.titleMenu.label, "< Hero's Journey >");
     assert.deepEqual(game.modsTab.edits(), [], "nothing switched while choosing");
     await tap(game, "a");
     assert.deepEqual(game.modsTab.edits(), ["switch mooki/journey on", "switch mooki/other off", "restartToApply"]);
@@ -97,7 +97,7 @@ export default {
     await focus(game);
     await tap(game, "a");
     await tap(game, "dpadRight");
-    assert.equal(game.titleScreen.label, "< Original Story >");
+    assert.equal(game.titleMenu.label, "< Original Story >");
     await tap(game, "a");
     assert.deepEqual(game.modsTab.edits(), ["switch mooki/journey off", "restartToApply"]);
   },
@@ -108,7 +108,7 @@ export default {
     await tap(game, "a");
     await tap(game, "dpadRight");
     await tap(game, "b");
-    assert.equal(game.titleScreen.label, "Original Story");
+    assert.equal(game.titleMenu.label, "Original Story");
     assert.deepEqual(game.modsTab.edits(), []);
   },
 
@@ -117,9 +117,9 @@ export default {
     await focus(game);
     await tap(game, "a");
     await tap(game, "dpadRight");
-    game.titleScreen.list(true, false);
+    game.titleMenu.list(true, false);
     await game.frames(2);
-    assert.equal(game.titleScreen.label, "Original Story");
+    assert.equal(game.titleMenu.label, "Original Story");
     assert.deepEqual(game.modsTab.edits(), []);
   },
 
@@ -128,7 +128,7 @@ export default {
     await focus(game);
     await tap(game, "a");
     await tap(game, "a");
-    assert.equal(game.titleScreen.label, "Original Story");
+    assert.equal(game.titleMenu.label, "Original Story");
     assert.deepEqual(game.modsTab.edits(), []);
   },
 
@@ -136,49 +136,49 @@ export default {
     await atTitle(game, [SYSTEM, HUD, journey(false)]);
     await tap(game, "a");
     await tap(game, "dpadRight");
-    assert.equal(game.titleScreen.label, "Original Story");
+    assert.equal(game.titleMenu.label, "Original Story");
     assert.deepEqual(game.modsTab.edits(), []);
   },
 
   "the campaign played shows its own logo in place of the game's": async (game, assert) => {
     await atTitle(game, [SYSTEM, HUD, withLogo(true)]);
-    assert.deepEqual(game.titleScreen.logo, { width: 64, height: 32, bytes: game.titleScreen.logo?.bytes ?? -1 });
+    assert.deepEqual(game.titleMenu.logo, { width: 64, height: 32, bytes: game.titleMenu.logo?.bytes ?? -1 });
   },
 
   "the campaign played has its own video and music at the title": async (game, assert) => {
     await atTitle(game, [SYSTEM, HUD, withLogo(true)]);
-    assert.equal(game.titleScreen.video, "title.webm");
-    assert.equal(game.titleScreen.music, "system/campaigns's mooki/legacy's music");
+    assert.equal(game.titleMenu.video, "title.webm");
+    assert.equal(game.titleMenu.music, "system/campaigns's mooki/legacy's music");
   },
 
   "the original story played keeps the game's logo (a campaign's shows only once it is played)": async (game, assert) => {
     await atTitle(game, [SYSTEM, HUD, withLogo(false)]);
-    assert.equal(game.titleScreen.logo, null);
+    assert.equal(game.titleMenu.logo, null);
     await focus(game);
     await tap(game, "a");
     await tap(game, "dpadRight");
-    assert.equal(game.titleScreen.label, "< Legacy >");
-    assert.equal(game.titleScreen.logo, null, "browsing does not show it: the switch restarts the game");
-    assert.equal(game.titleScreen.video, null);
-    assert.equal(game.titleScreen.music, null);
+    assert.equal(game.titleMenu.label, "< Legacy >");
+    assert.equal(game.titleMenu.logo, null, "browsing does not show it: the switch restarts the game");
+    assert.equal(game.titleMenu.video, null);
+    assert.equal(game.titleMenu.music, null);
   },
 
   "with the entry's setting off the played campaign's logo still shows": async (game, assert) => {
     game.setSetting("ask_at_title", false);
     await atTitle(game, [SYSTEM, HUD, withLogo(true)]);
-    assert.equal(game.titleScreen.label, null);
-    assert.equal(game.titleScreen.logo?.width, 64);
+    assert.equal(game.titleMenu.label, null);
+    assert.equal(game.titleMenu.logo?.width, 64);
   },
 
   "a campaign with no logo keeps the game's": async (game, assert) => {
     await atTitle(game, [SYSTEM, HUD, journey(true)]);
-    assert.equal(game.titleScreen.logo, null);
+    assert.equal(game.titleMenu.logo, null);
   },
 
   "with the setting off no entry shows": async (game, assert) => {
     game.setSetting("ask_at_title", false);
     await atTitle(game, [SYSTEM, HUD, journey(false)]);
-    assert.equal(game.titleScreen.label, null);
+    assert.equal(game.titleMenu.label, null);
   },
 
   "the entry's steps: A starts a choice, left and right go round, B ends it": (_game, assert) => {

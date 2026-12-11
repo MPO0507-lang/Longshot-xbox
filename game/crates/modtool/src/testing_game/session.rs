@@ -545,7 +545,7 @@ impl Session {
         self.services.set_removed_features(self.game.borrow().removed.clone());
         self.services.set_start(&root, true);
         // (the title screen as a game start leaves it: the game's logo, no entry; its logo swappable, as with a mod
-        // listing ui.title)
+        // listing ui.titlemenu)
         api::textures::stand_in_logo_swappable(true);
         api::textures::set_title_logo(None);
         api::title_media::set_video(None);

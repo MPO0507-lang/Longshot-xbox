@@ -165,7 +165,7 @@ pub struct Campaign {
 /// A campaign's title screen (`[campaign.titleScreen]`): files of its own folder, each `None` for the game's own.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CampaignTitleScreen {
-    /// The logo in place of the game's (`"logo"`): a PNG (`longshot/title-screen`'s `setLogo`).
+    /// The logo in place of the game's (`"logo"`): a PNG (`game.titleMenu`'s `setLogo`).
     pub logo: Option<String>,
     /// The title's video in place of the game's (`"video"`): a WebM of AV1 (`setVideo`).
     pub video: Option<String>,

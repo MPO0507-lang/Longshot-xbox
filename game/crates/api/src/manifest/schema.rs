@@ -508,7 +508,7 @@ fn campaign() -> J {
             "titleScreen": {
                 "type": "object",
                 "additionalProperties": false,
-                "description": "Its title screen, shown while it is the story shown or played (docs/modding/title-screen.md)",
+                "description": "Its title screen, shown while it is the story shown or played (docs/modding/title-menu.md)",
                 "properties": {
                     "logo": {"type": "string", "pattern": "\\.[pP][nN][gG]$",
                              "description": "A PNG of the campaign's folder in place of the game's logo"},

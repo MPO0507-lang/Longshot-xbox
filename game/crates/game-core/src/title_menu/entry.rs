@@ -12,7 +12,7 @@
 //! API's side (the main thread) sets what is wanted ([`set_entry`]) and reads whether the entry has the focus
 //! ([`focused`]); the input it takes from the game is the input service's (api::services::input).
 //!
-//! Found on build e0f3ccfa (docs/dev/reference/title-screen.md): on another build the screen is never this one and nothing
+//! Found on build e0f3ccfa (docs/dev/reference/title-menu.md): on another build the screen is never this one and nothing
 //! is shown.
 
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};

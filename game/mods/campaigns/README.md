@@ -14,8 +14,8 @@ Insert menu's command "Choose your story", for a start that skips the title. A c
 1. **The campaigns**: the Mods tab's rows (`mods.host`'s `tab()`) whose page has a `campaign`, in the list's order,
    read at the title once the tab lists any mod. The story played is the first of them that is on, else the original
    story. None installed: nothing is added.
-2. **The entry**: `longshot/title-screen`'s `setEntry` (its label), `setCapture` while choosing (left and right are
-   the entry's), and its `pressed` and `focusChanged` events. Another mod's entry in that place: no story entry, said
+2. **The entry**: `game.titleMenu`'s `setEntry` (its label), `setCapture` while choosing (left and right are
+   the entry's), and its `entryPressed` and `entryFocusChanged` events. Another mod's entry in that place: no story entry, said
    in the log.
 3. **The choice**: `setMods` turns the chosen campaign on and every other campaign off (the player's other mods are left
    as they are), then `restartToApply()`. The story played again changes nothing. When the host cannot change mods now
@@ -34,7 +34,7 @@ What a campaign holds back while it is played (the player's other mods) is the r
 ## API and permissions
 
 - `longshot/mods-host` (**`mods.host`**, system mods only): `tab()`, `state()`, `setMods()`, `restartToApply()`.
-- `longshot/title-screen` (**`ui.title`**): `setEntry`, `setCapture`, `pressed`, `focusChanged`, `showCampaign`.
+- `game.titleMenu` (**`ui.titlemenu`**): `setEntry`, `setCapture`, `entryPressed`, `entryFocusChanged`, `showCampaign`.
 - `longshot/mods`' `command` (the Insert menu's).
 - `longshot/game`'s `update` and `state()` (**`state.read`**).
 - `longshot/settings`, `longshot/log`.

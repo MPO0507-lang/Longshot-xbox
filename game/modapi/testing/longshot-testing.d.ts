@@ -1035,11 +1035,12 @@ declare module "longshot/testing" {
     frameStats(stats: FakeStats | null): this;
     /** What the mod's last stats.frame asked for (detail null: it has not asked since the last read of this). */
     readonly frameStatsAsked: { readonly detail: StatsDetail | null; readonly render: boolean };
-    /** The title screen's list, as longshot/title-screen sees it. */
-    readonly titleScreen: {
+    /** The title screen's list, as game.titleMenu's entry sees it (Continue taken over has no fake yet). */
+    readonly titleMenu: {
       /** The list up (`false`: gone, as in play) and the mod's entry focused (it moves there, or leaves). The next
-       *  frame tells the mod (`focusChanged`); a button held then (`input.setPad`) is a press on the entry (`pressed`). */
-      list(up?: boolean, focused?: boolean): FakeGame["titleScreen"];
+       *  frame tells the mod (`entryFocusChanged`); a button held then (`input.setPad`) is a press on the entry
+       *  (`entryPressed`). */
+      list(up?: boolean, focused?: boolean): FakeGame["titleMenu"];
       /** The text the mod's entry asks the list to show; null when it has none. */
       readonly label: string | null;
       /** The logo shown in place of the game's (`setLogo`): its PNG's size; null for the game's own. */

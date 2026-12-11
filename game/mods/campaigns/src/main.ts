@@ -1,5 +1,5 @@
 // Campaigns, a system mod (system/campaigns): with a campaign installed, the title screen's list gets an entry of its
-// own under Options (longshot/title-screen): the story played, by its name ("Original Story" for the game's own). Pressed,
+// own under Options (game.titleMenu's setEntry): the story played, by its name ("Original Story" for the game's own). Pressed,
 // it becomes a choice (`< Zerim's Campaign >`): left and right change the story, A switches to it (the chosen campaign
 // on, the others off) and starts the game again, since what a campaign adds and the saves it plays in are fixed as the
 // game starts; B, or the focus moving away, leaves it as it was. The same choice is a command of the Insert menu (for a
@@ -8,9 +8,8 @@
 
 import { command } from "longshot/mods";
 import * as host from "longshot/mods-host";
-import { state, update } from "longshot/game";
+import { state, titleMenu, update } from "longshot/game";
 import settings from "longshot/settings";
-import titleScreen from "longshot/title-screen";
 import log from "longshot/log";
 import { ASK_KEY, ORIGINAL, campaignsOf, labelOf, playedOf, press, switchesFor } from "./view.ts";
 import type { Campaign, EntryState, Story } from "./view.ts";
@@ -42,21 +41,21 @@ function entry(campaigns: readonly Campaign[]): void {
   let now: EntryState = { shown: played, choosing: false };
   let switching = false;
   const show = (): void => {
-    if (!titleScreen.setEntry(labelOf(stories, now)))
+    if (!titleMenu.setEntry(labelOf(stories, now)))
       log.warn("campaigns: another mod's entry holds the title list's place: no story entry");
   };
   const set = (next: EntryState): void => {
     if (next.choosing !== now.choosing)
-      titleScreen.setCapture(next.choosing);
+      titleMenu.setCapture(next.choosing);
     now = next;
     show();
   };
-  titleScreen.focusChanged.on((e) => {
+  titleMenu.entryFocusChanged.on((e) => {
     // (the focus gone while choosing: the choice left as it was)
     if (!e.focused && now.choosing && !switching)
       set({ shown: played, choosing: false });
   });
-  titleScreen.pressed.on((e) => {
+  titleMenu.entryPressed.on((e) => {
     if (switching)
       return;
     const r = press(stories, played, now, e.button);
@@ -88,7 +87,7 @@ function look(campaigns: readonly Campaign[]): void {
   const playing = campaigns.find((c) => c.id === playedOf(campaigns));
   if (!playing?.titleScreen)
     return;
-  if (titleScreen.showCampaign(playing.id))
+  if (titleMenu.showCampaign(playing.id))
     log.info(`campaigns: ${playing.title}'s title screen in place of the game's`);
   else
     log.info(`campaigns: ${playing.title}'s title screen cannot be shown in this start (the title screen is another mod's)`);

@@ -1905,19 +1905,19 @@ impl Loader {
         out
     }
 
-    /// Whether this start makes the title screen's logo swappable (`longshot/title-screen`'s `setLogo`): a mod of the
-    /// player's that loads lists `ui.title`, or a campaign is installed (`system/campaigns` shows its logo). Otherwise
+    /// Whether this start makes the title screen's logo swappable (`game.titleMenu`'s `setLogo`): a mod of the
+    /// player's that loads lists `ui.titlemenu`, or a campaign is installed (`system/campaigns` shows its logo). Otherwise
     /// the texture index is not read for it.
     #[must_use]
     pub fn title_logo_wanted(&self) -> bool {
         self.rows.iter().any(|r| {
             let Some(m) = self.manifest(&r.id) else { return false };
-            m.campaign.is_some() || (m.system.is_none() && self.loads(&r.id) && m.lists(Permission::UiTitle))
+            m.campaign.is_some() || (m.system.is_none() && self.loads(&r.id) && m.lists(Permission::UiTitlemenu))
         })
     }
 
     /// Each installed campaign's title screen (`[campaign.titleScreen]`: its logo, video and music), on or off, with
-    /// the files' paths: what `longshot/title-screen`'s `showCampaign` shows (a package's unpacked once). In the Mods
+    /// the files' paths: what `game.titleMenu`'s `showCampaign` shows (a package's unpacked once). In the Mods
     /// tab's order; a campaign that declares none is left out.
     pub fn campaign_title_screens(&mut self) -> Vec<(String, crate::title_media::CampaignFiles)> {
         let mut out = Vec::new();

@@ -181,9 +181,6 @@ impl ApiServices for Services {
     fn stats(&self) -> &dyn bindings::StatsApi {
         self
     }
-    fn title_screen(&self) -> &dyn bindings::TitleScreenApi {
-        self
-    }
     fn progress(&self) -> &dyn bindings::ProgressApi {
         self
     }

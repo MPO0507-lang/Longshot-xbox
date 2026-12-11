@@ -790,8 +790,8 @@ upscale recipe's job, by texdecode's block-linear and ASTC decoders and its own 
    hash its upload matched, kept on the texture, so nothing is read for it. A texture without one is read only while its
    storage is still what was uploaded (`pack_storage_unchanged`); one written since is looked up at its next upload. A
    texture the GPU wrote keeps the game's content. A decode thread that does not start is tried again 5 s on. Recipes stay the start's, so a pack with one waits for the next start.
-9. **The title screen's logo is a replacement that changes while the game runs** (`longshot/title-screen`:
-   [the title screen module](title-screen.md#the-logo)). Its seven textures are named from the index like a pack's when
+9. **The title screen's logo is a replacement that changes while the game runs** (`game.titleMenu`'s `setLogo`:
+   [the title screen](title-menu.md#the-logo)). Its seven textures are named from the index like a pack's when
    the start asks for them (`api::textures::start`'s `title_logo`), but they are on only while a mod has set a logo, and
    each new logo stamps them anew (`api::textures::title_logo_stamp`): to the renderer a new logo is another
    replacement, as an edited pack image is, and the swap above takes it in. `game_texture_replacements_generation`

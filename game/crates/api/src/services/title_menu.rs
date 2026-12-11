@@ -1,12 +1,16 @@
 //! `game.titleMenu` (permission `ui.titlemenu`): the title screen's Continue taken over by a mod, over
 //! [`game_core::title_menu`], whose sites note its presses and answer it for a load; the services' frame hands each
-//! press to its button's `pressed`, and gives the button back when the player takes the permission away.
+//! press to its button's `pressed`, and gives the button back when the player takes the permission away. And a mod's
+//! own entry in the title's list, its logo, video and music ([`entry`]).
+
+pub(crate) mod entry;
 
 use game_core::title_menu;
 use game_sites::MainThread;
 
 use crate::bindings::{
-    EventId, GameMode, GameTitleMenuApi, HandleType, Permission, TitleButton, TitleMenuButtonApi, TitleMenuPress,
+    EventId, GameMode, GameTitleMenuApi, HandleType, Permission, TitleButton, TitleEntry, TitleMenuButtonApi,
+    TitleMenuPress,
 };
 use crate::call::{CallCx, ModId};
 use crate::error::{ApiError, ApiResult};
@@ -114,6 +118,166 @@ impl GameTitleMenuApi for Services {
             *k = live;
         }
         Ok(h)
+    }
+
+    // ---- a mod's own entry, logo, video and music (entry) ----
+
+    fn set_entry(&self, cx: &mut CallCx<'_>, label: &str) -> ApiResult<bool> {
+        let n = label.chars().count();
+        if n == 0 || n > entry::LABEL_CHARS || label.chars().any(char::is_control) {
+            return Err(ApiError::argument("label: 1 to 60 characters, with no control characters"));
+        }
+        let mut t = self.title_screen.borrow_mut();
+        if !t.may(cx.mod_id) {
+            return Ok(false);
+        }
+        t.holder = Some(cx.mod_id.clone());
+        if t.entry.as_ref().is_none_or(|(_, l)| l != label) {
+            t.entry = Some((cx.mod_id.clone(), label.to_owned()));
+            game_core::title_menu::entry::set_entry(Some(label));
+        }
+        Ok(true)
+    }
+
+    fn remove_entry(&self, cx: &mut CallCx<'_>) -> ApiResult<()> {
+        let mut t = self.title_screen.borrow_mut();
+        if t.entry.as_ref().is_some_and(|(o, _)| o == cx.mod_id) {
+            t.entry = None;
+            t.capture = false;
+            t.focused = false;
+            t.held = 0;
+            game_core::title_menu::entry::set_entry(None);
+            t.settle();
+        }
+        Ok(())
+    }
+
+    fn set_logo(&self, cx: &mut CallCx<'_>, image: &str) -> ApiResult<bool> {
+        if !self.title_screen.borrow().may(cx.mod_id) || !crate::textures::title_logo_swappable() {
+            return Ok(false);
+        }
+        let png = self.files_now(cx, image)?;
+        self.title_logo_show(cx, image, png)
+    }
+
+    fn show_campaign(&self, cx: &mut CallCx<'_>, campaign: &str) -> ApiResult<bool> {
+        if !self.holds(cx.mod_id, "mods.host") {
+            return Err(ApiError::permission("mods.host"));
+        }
+        if !self.title_screen.borrow().may(cx.mod_id) {
+            return Ok(false);
+        }
+        let Some(files) = crate::title_media::campaign(campaign).filter(crate::title_media::CampaignFiles::any) else {
+            return Ok(false);
+        };
+        let mut any = false;
+        let said = |part: &str, e: &dyn std::fmt::Display| {
+            host_sys::log::warn(&format!("title screen: {campaign}'s {part} is not shown: {e}"));
+        };
+        if let Some(path) = &files.logo {
+            if !crate::textures::title_logo_swappable() {
+                said("logo", &"this start cannot swap the logo");
+            } else {
+                match self.disk.read(path, entry::LOGO_FILE_MAX) {
+                    Ok(png) => match self.title_logo_show(cx, &format!("{campaign}'s logo"), png) {
+                        Ok(shown) => any |= shown,
+                        Err(e) => said("logo", &e),
+                    },
+                    Err(e) => said("logo", &format!("{}: {e}", path.display())),
+                }
+            }
+        }
+        if let Some(path) = &files.video {
+            match self.title_video_show(cx, &format!("{campaign}'s video"), path.clone()) {
+                Ok(shown) => any |= shown,
+                Err(e) => said("video", &e),
+            }
+        }
+        if let Some(path) = &files.music {
+            match crate::title_media::music_replaceable() {
+                Ok(()) => any |= self.title_music_play(cx, &format!("{campaign}'s music"), path.clone()),
+                Err(e) => said("music", &e),
+            }
+        }
+        Ok(any)
+    }
+
+    fn set_capture(&self, cx: &mut CallCx<'_>, capture: bool) -> ApiResult<()> {
+        let mut t = self.title_screen.borrow_mut();
+        if t.entry.as_ref().is_some_and(|(o, _)| o == cx.mod_id) {
+            // (only while it has the focus: the capture is for a choice made on it)
+            t.capture = capture && t.focused;
+        }
+        Ok(())
+    }
+
+    fn reset_logo(&self, cx: &mut CallCx<'_>) -> ApiResult<()> {
+        let mut t = self.title_screen.borrow_mut();
+        if t.logo && t.holder.as_ref() == Some(cx.mod_id) {
+            t.logo = false;
+            crate::textures::set_title_logo(None);
+            t.settle();
+        }
+        Ok(())
+    }
+
+    fn set_video(&self, cx: &mut CallCx<'_>, video: &str) -> ApiResult<bool> {
+        if !self.title_screen.borrow().may(cx.mod_id) {
+            return Ok(false);
+        }
+        let file = self.files_host_file(cx, video)?;
+        self.title_video_show(cx, video, file)
+    }
+
+    fn reset_video(&self, cx: &mut CallCx<'_>) -> ApiResult<()> {
+        let mut t = self.title_screen.borrow_mut();
+        if t.video && t.holder.as_ref() == Some(cx.mod_id) {
+            t.video = false;
+            if crate::title_media::set_video(None) {
+                host_sys::log::info(&format!("title screen: {} put the game's video back", cx.mod_id));
+            }
+            t.settle();
+        }
+        Ok(())
+    }
+
+    fn set_music(&self, cx: &mut CallCx<'_>, music: &str) -> ApiResult<bool> {
+        if !self.title_screen.borrow().may(cx.mod_id) {
+            return Ok(false);
+        }
+        let lower = music.to_ascii_lowercase();
+        if !lower.ends_with(".ogg") && !lower.ends_with(".wav") {
+            return Err(ApiError::argument(format!(
+                "{music}: the title's music is an Ogg Vorbis (.ogg) or WAV (.wav) file"
+            )));
+        }
+        let file = self.files_host_file(cx, music)?;
+        if let Err(e) = crate::title_media::music_replaceable() {
+            host_sys::log::warn(&format!("title screen: {}'s music ({music}) is not played: {e}", cx.mod_id));
+            return Ok(false);
+        }
+        Ok(self.title_music_play(cx, music, file))
+    }
+
+    fn reset_music(&self, cx: &mut CallCx<'_>) -> ApiResult<()> {
+        let mut t = self.title_screen.borrow_mut();
+        if t.music && t.holder.as_ref() == Some(cx.mod_id) {
+            t.music = false;
+            crate::title_media::set_music(None);
+            host_sys::log::info(&format!("title screen: {} put the game's music back", cx.mod_id));
+            t.settle();
+        }
+        Ok(())
+    }
+
+    fn entry(&self, cx: &mut CallCx<'_>) -> ApiResult<Option<TitleEntry>> {
+        let t = self.title_screen.borrow();
+        Ok(t.entry.as_ref().filter(|(o, _)| o == cx.mod_id).map(|(_, label)| TitleEntry {
+            label: label.clone(),
+            shown: game_core::title_menu::entry::shown(),
+            focused: t.focused,
+            capture: t.capture,
+        }))
     }
 }
 

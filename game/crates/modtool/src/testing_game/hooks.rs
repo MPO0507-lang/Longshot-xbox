@@ -910,23 +910,23 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
             super::menu::put(a)
         }
         "modsTabEdits" => Ok(super::menu::edits()),
-        "titleScreenList" => {
+        "titleMenuList" => {
             let flag = |k: &str| a.get(k).and_then(J::as_bool).unwrap_or(false);
             game_core::title_menu::entry::fake_list(flag("up"), flag("focused"));
             Ok(J::Null)
         }
-        "titleScreenLogo" => Ok(api::textures::title_logo_png().map_or(J::Null, |png| {
+        "titleMenuLogo" => Ok(api::textures::title_logo_png().map_or(J::Null, |png| {
             match content::assets::png::decode_rgba(&png, 0) {
                 Ok(img) => serde_json::json!({ "width": img.width, "height": img.height, "bytes": png.len() }),
                 Err(_) => serde_json::json!({ "width": 0, "height": 0, "bytes": png.len() }),
             }
         })),
-        "titleScreenLabel" => Ok(game_core::title_menu::entry::wanted().map_or(J::Null, J::String)),
+        "titleMenuLabel" => Ok(game_core::title_menu::entry::wanted().map_or(J::Null, J::String)),
         // (the files a mod set, by their names: the fake game plays neither, nor makes the music)
-        "titleScreenVideo" => Ok(api::title_media::served(api::title_media::VIDEO)
+        "titleMenuVideo" => Ok(api::title_media::served(api::title_media::VIDEO)
             .and_then(|p| p.file_name().map(|n| J::String(n.to_string_lossy().into_owned())))
             .unwrap_or(J::Null)),
-        "titleScreenMusic" => Ok(api::title_media::music_asked().map_or(J::Null, J::String)),
+        "titleMenuMusic" => Ok(api::title_media::music_asked().map_or(J::Null, J::String)),
         "allowPause" => {
             if a.as_bool() == Some(false) {
                 World::lack(game_core::locations::Location::pause_request);

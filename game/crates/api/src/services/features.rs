@@ -157,8 +157,10 @@ fn sites_of(name: &str) -> &'static [&'static str] {
         // (a blocked hit: the game's guard function, noted by the core's own site)
         "actors.guarded" => &["actors.guard"],
         _ if member("actors") => &["actors.update"],
-        // (the title list's entry: shown and read from the menu screens' update)
-        _ if member("titleScreen") => &["menu.update"],
+        // (the title list's entry and look: shown and read from the menu screens' update)
+        _ if member("game.titleMenu") && !matches!(name, "game.titleMenu" | "game.titleMenu.replaceButton") => {
+            &["menu.update"]
+        }
         "items.checked" | "items.grant" | "items.pending" | "items.remove" => &["items.pouchAdd"],
         "items.granted" => &["items.pouchAdded"],
         // (the host's NFC reader counts the taps: no site of the game's)
@@ -202,6 +204,20 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
         // (all of its sites, not any of them)
         "game.pauseMenu" | "game.pauseMenu.addButton" => game_core::pause_buttons::available(),
         "game.titleMenu" | "game.titleMenu.replaceButton" => game_core::title_menu::available(),
+        // (a mod's own entry and look: the menu screens' update, its site checked above)
+        "game.titleMenu.setEntry"
+        | "game.titleMenu.removeEntry"
+        | "game.titleMenu.setCapture"
+        | "game.titleMenu.entry"
+        | "game.titleMenu.setLogo"
+        | "game.titleMenu.showCampaign"
+        | "game.titleMenu.resetLogo"
+        | "game.titleMenu.setVideo"
+        | "game.titleMenu.resetVideo"
+        | "game.titleMenu.setMusic"
+        | "game.titleMenu.resetMusic"
+        | "game.titleMenu.entryPressed"
+        | "game.titleMenu.entryFocusChanged" => true,
         "game.flags"
         | "game.flags.get"
         | "game.flags.has"
@@ -399,7 +415,7 @@ fn host_own(name: &str) -> Option<bool> {
         "stats",
         "benchmark",
     ];
-    const OWN_PREFIXES: [&str; 21] = [
+    const OWN_PREFIXES: [&str; 20] = [
         "log.",
         "settings.",
         "permissions.",
@@ -419,7 +435,6 @@ fn host_own(name: &str) -> Option<bool> {
         "modsHost.",
         "i18n.",
         "stats.",
-        "titleScreen.",
         "benchmark.",
     ];
     if name == "has" || OWN.contains(&name) {

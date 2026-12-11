@@ -506,7 +506,7 @@
         },
         "titleScreen": {
           "additionalProperties": false,
-          "description": "Its title screen, shown while it is the story shown or played (docs/modding/title-screen.md)",
+          "description": "Its title screen, shown while it is the story shown or played (docs/modding/title-menu.md)",
           "properties": {
             "logo": {
               "description": "A PNG of the campaign's folder in place of the game's logo",
@@ -847,15 +847,11 @@
           },
           {
             "const": "ui.titlemenu",
-            "description": "Can replace the title screen's Continue and choose which of your saves it loads"
+            "description": "Can change the title screen (its logo, video, music and an entry of its own), replace its Continue and choose which of your saves it loads"
           },
           {
             "const": "ui.window",
             "description": "Can open its own windows"
-          },
-          {
-            "const": "ui.title",
-            "description": "Can add an entry to the title screen's list"
           },
           {
             "const": "ui.settings",
@@ -1093,15 +1089,11 @@
           },
           {
             "const": "ui.titlemenu",
-            "description": "Can replace the title screen's Continue and choose which of your saves it loads"
+            "description": "Can change the title screen (its logo, video, music and an entry of its own), replace its Continue and choose which of your saves it loads"
           },
           {
             "const": "ui.window",
             "description": "Can open its own windows"
-          },
-          {
-            "const": "ui.title",
-            "description": "Can add an entry to the title screen's list"
           },
           {
             "const": "ui.settings",

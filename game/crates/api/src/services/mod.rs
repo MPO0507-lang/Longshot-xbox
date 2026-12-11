@@ -95,7 +95,6 @@ mod slots;
 mod stats;
 mod store;
 pub mod time;
-mod title_screen;
 mod title_menu;
 pub mod together;
 pub mod ui;
@@ -186,7 +185,7 @@ pub struct Services {
     title_menu: RefCell<title_menu::TitleMenuService>,
     progress: RefCell<progress::ProgressService>,
     settings_host: RefCell<settings_host::SettingsHostService>,
-    title_screen: RefCell<title_screen::TitleScreenService>,
+    title_screen: RefCell<title_menu::entry::TitleScreenService>,
     mods_host: RefCell<mods_host::ModsHostService>,
     memory: RefCell<memory::MemoryService>,
     hooks: RefCell<hooks::HooksService>,

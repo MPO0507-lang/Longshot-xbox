@@ -3002,9 +3002,9 @@ payload = "PauseMenuPress"
 doc = "The player chose the button (A, or a click)."
 
 [[enum]]
-name = "TitleScreenButton"
+name = "TitleEntryButton"
 since = "0.1"
-doc = "A press on a mod's title list entry (`TitleScreenPressed.button`)."
+doc = "A press on a mod's title list entry (`TitleEntryPress.button`)."
 values = [
   { name = "a", doc = "A (Enter, a click): the entry pressed." },
   { name = "b", doc = "B (Esc): only with the capture on." },
@@ -3015,9 +3015,9 @@ values = [
 ]
 
 [[record]]
-name = "TitleScreenEntry"
+name = "TitleEntry"
 since = "0.1"
-doc = "A mod's title list entry (`titleScreen.entry()`)."
+doc = "A mod's title list entry (`game.titleMenu.entry()`)."
 fields = [
   { name = "label", type = "string", doc = "Its text." },
   { name = "shown", type = "bool", doc = "The title list is up and shows it." },
@@ -3026,15 +3026,15 @@ fields = [
 ]
 
 [[record]]
-name = "TitleScreenPressed"
+name = "TitleEntryPress"
 since = "0.1"
-doc = "What `titleScreen.pressed` carries."
-fields = [{ name = "button", type = "TitleScreenButton", doc = "What was pressed." }]
+doc = "What `game.titleMenu.entryPressed` carries."
+fields = [{ name = "button", type = "TitleEntryButton", doc = "What was pressed." }]
 
 [[record]]
-name = "TitleScreenFocus"
+name = "TitleEntryFocus"
 since = "0.1"
-doc = "What `titleScreen.focusChanged` carries."
+doc = "What `game.titleMenu.entryFocusChanged` carries."
 fields = [{ name = "focused", type = "bool", doc = "It has the focus now." }]
 
 [[handle]]

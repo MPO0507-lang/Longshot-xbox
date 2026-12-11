@@ -210,8 +210,8 @@ startup path entirely.
 
 ### The title screen module
 
-The story row and a campaign's own title screen come from `longshot/title-screen`, which any mod can use for its own
-title-screen choice: [the title screen](title-screen.md). A campaign declares its logo, video and music in its
+The story row and a campaign's own title screen come from `game.titleMenu` (`setEntry`, `showCampaign`), which any mod
+can use for its own title-screen choice: [the title screen](title-menu.md). A campaign declares its logo, video and music in its
 `mod.toml` (`[campaign.titleScreen]`), and they show while it is the story played.
 
 ### Developing from the campaign folder

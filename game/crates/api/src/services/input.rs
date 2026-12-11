@@ -92,7 +92,7 @@ pub(crate) struct InputService {
     rumble: Option<(ModId, i64)>,
     /// The mods with a window of their own open (the UI's), which a pointer capture needs.
     pub(crate) windows: BTreeSet<ModId>,
-    /// The buttons a mod's title list entry keeps from the game while it has the focus (`longshot/title-screen`, set by
+    /// The buttons a mod's title list entry keeps from the game while it has the focus (`game.titleMenu`'s entry, set by
     /// its step each frame before this service's).
     pub(crate) title_take: u32,
 }
