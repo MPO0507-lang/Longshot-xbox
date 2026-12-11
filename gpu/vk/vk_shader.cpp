@@ -25,6 +25,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <string>
 #include <thread>
 #include <unordered_set>
@@ -826,9 +827,16 @@ struct Translation {
         for (const auto* block : program.blocks) bytes += block->Instructions().size() * sizeof(Shader::IR::Inst);
         program = {};
         if (bytes > kSparePoolBytes) return;
-        pools->flow_blocks.ReleaseContents();
-        pools->blocks.ReleaseContents();
-        pools->insts.ReleaseContents();
+        // (#2604) a pool that outgrew its first chunk is squashed into one chunk of its whole size: an allocation, here inside
+        // translate_into's NewNothrow scope, where a refused one throws std::bad_alloc at once. Out of a destructor that was
+        // std::terminate, the game's end with no crash record; refused, these pools are freed with the translation instead
+        try {
+            pools->flow_blocks.ReleaseContents();
+            pools->blocks.ReleaseContents();
+            pools->insts.ReleaseContents();
+        } catch (const std::bad_alloc&) {
+            return;
+        }
         spare_pools().push_back(std::move(pools));
     }
 };
@@ -1699,7 +1707,7 @@ uint64_t translator_stamp() {
     // threw the whole program cache away. What the libraries are good for is the prepare's second stamp, vk_draw.cpp warmed_stamp)
     // (and every other switch the translation reads: the storage buffer pass's (RX_VK_ALL_GLOBAL_PROGS) and the miss log's
     // buffer and block counters (RX_VK_MISS_LOG, RX_VK_BLOCK_PROBE): without them a switch did nothing for the programs
-    // already cached. tests/test_program_stamp_knobs.py checks the translator's switches against this list)
+    // already cached. gpu/vk/tests/program/stamp_knobs.cpp checks the translator's switches against this list)
     // (not a name that is no longer a switch (switches.def's GONE rows: nothing reads it), though it begins as a family
     // here does: a run that still sets one keeps the cache of a run that does not)
     for (char** e = _environ; e && *e; e++) {
@@ -1798,7 +1806,9 @@ void translate_into(Program& p, const NvnState& s, const Code* vsc, const Code* 
             // (longshot) The movie upscaler's dozen networks, on a card that cannot run them as the console does: their software matrix multiplies
             // took minutes each for AMD's compiler (the black screen with sound, Longshot issue 26: JaredEzz's analysis) and the movies ran at 10 fps
             // (issues 38, 43). Left out, the last pass becomes a linear upscale of the movie (upscale_stub in vk_draw.cpp): the same picture at 60
-            // fps, a little softer. The gameplay TAAU network stays. RX_VK_NETWORK_KEEP=<key prefixes>, "all": every one runs
+            // fps, a little softer. The default keep list exempts the 75% spatial gameplay network (fd029a317a9a4b94,
+            // preceded by SMAA) and the 100% pass (9dc98871eb7fc101) from that policy. RX_VK_NETWORK_KEEP=<key prefixes>,
+            // "all": exempt every network. Cooperative-matrix programs still require shader float16.
             if (t->program.info.uses_cooperative_matrix) {
                 static const std::string keep = getenv("RX_VK_NETWORK_KEEP") ? getenv("RX_VK_NETWORK_KEEP") : "fd029a317a9a4b94,9dc98871eb7fc101";   // (amd-fix: 9dc98871 resolves the dynamic-resolution scene to 2048x1152; left out, the 3D picture is black under the HUD)
                 char hex[24];

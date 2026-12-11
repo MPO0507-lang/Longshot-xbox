@@ -408,13 +408,15 @@ yourname/first-mod`); each new version tag is an update they are offered. Nothin
 tagged commit and checks its files. A mod in a sub-folder of a repository is added with `--path DIR`
 ([sources](publishing.md#the-kinds-of-source)).
 
-To offer several mods together, signed, publish them into a **repo**: `Longshot.exe mod publish` makes a release and its
-entry in the repo's index, pinning a pushed commit with `--git` ([the tools](tools.md#publish),
-[publishing](publishing.md)).
+**List it in the Longshot mods index**, which every player has without adding anything: submit the tagged release on
+[the mods website](https://longshot-mods.magicbean.dev/submit/) or by pull request ([publish to the
+index](publishing.md#publish-to-the-longshot-mods-index)). To offer several mods together under your own name and key
+(a community's collection, say), run **an index of your own**, built and signed with the official index's tools
+([running your own mod index](publishing.md#run-your-own-index)).
 
 **Or hand out one file.** `pack` makes an `.lsmod`, the mod in one file: for a player to copy into their profile's
-`mods` folder (or add with `Longshot.exe mod add <file>`), or to host at an HTTPS URL, as a source of its own or as the
-release file `mod publish` names by default:
+`mods` folder (or add with `Longshot.exe mod add <file>`), or to host at an HTTPS URL, as a source of its own or as a
+release's file in an index:
 
 ```sh
 Longshot.exe mod pack
@@ -453,7 +455,7 @@ Some things stay yours, whatever the agent does:
   game (or in the builder's own window for `mod allow`). No command or agent can answer them. A good agent tells you
   before one comes.
 - **New permissions.** Approve each one the agent wants to add. Refuse the unsafe ones (`native`, `memory.read`,
-  `memory.write`, `hooks.unsafe`, `exefs`) unless you really need them ([permissions](permissions.md)).
+  `memory.write`, `hooks.unsafe`, `hooks.call`, `exefs`) unless you really need them ([permissions](permissions.md)).
 - **Playing it.** The agent sees the game through its log, its status and screenshots; you see how it actually plays.
   Tell it what you saw.
 - **Your saves.** Tests in the real game play your newest save: tell the agent which save it may use, or keep it to

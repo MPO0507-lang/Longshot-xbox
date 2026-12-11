@@ -66,6 +66,14 @@ link, which names that actor only while it still has that serial (f_8039ad80). A
 handle object whose +0x48 must still be the id and whose +0x40 is the actor, in a state other than 7 to 11 (being torn
 down).
 
+A handle kept in a slot is the slot owner's to release (`actors.handleRelease`, f_80b4fa30 with the slot and 1: it
+returns a handle in state 9 to the free list, lets go of one in 8 (its actor already cut off) without touching it, and
+clears the slot in both; in 7 it still drives the actor's teardown, and it declines 10 and 11). The owned horse manager (OwnedHorseMgr) keeps
+a registered horse's copy so at +208 and never releases it once the copy is torn down with its map, while the scene
+load's wait for its horses counts such a handle as pending for ever: the core's `owned.horseWait`, at the wait's check
+(f_8102dd80), releases the slot of a copy whose handle is in 8 or 9 and marks the copy free (+368 = -1), as the manager's own reset does
+(`game_core::fixes::owned_horse`).
+
 ### Lifting and throwing
 
 The liftable component's state numbers are mapped to Longshot's: 2 lifting, 3 carried, 6 thrown, 7 fell, 4 putting
@@ -185,7 +193,7 @@ other. With nothing published the site is one relaxed load. How long a fuse has 
 ## Answers
 
 `actors.answer` answers a question an actor's behaviour tree asks the game, in place of the game's answer, for the
-actors its filter names. Each query has a table (at most 256 answers), built whole by the main thread and published
+actors its filter names. Each query has a table (at most 4,096 answers: every hook's 32), built whole by the main thread and published
 with one exchange; the site of each, an inline table rule just before the query stores its answer, finds the node's
 actor (node +8, +8, +0x1f0) and answers the mod's value, the game's for every other actor. No mod code runs on the
 game's thread: the table holds what the mods answered at the frame's serial point.

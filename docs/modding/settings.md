@@ -72,7 +72,7 @@ default = { key = "F7", pad = "Minus" }
 scope = "global"
 ```
 
-At most 64 settings. Every setting has:
+At most 512 settings. Every setting has:
 
 | Field | Required | What it is |
 |---|---|---|
@@ -101,7 +101,7 @@ not know are kept for later versions):
 | Type | Its value | Its fields | Default when none |
 |---|---|---|---|
 | `toggle` | `true` or `false` | | `false` |
-| `choice` | the index of an option, `0` to `options.length - 1` | `options`: 1 to 64 labels, none twice | `0` |
+| `choice` | the index of an option, `0` to `options.length - 1` | `options`: 1 to 1024 labels, none twice | `0` |
 | `slider` | a number from `min` to `max`, on a step from `min` | `min`, `max` (both required, `min` < `max`), `step` (> 0, default 1, at most 10000 steps), `unit` | `min` |
 | `number` | a number, within `min` and `max` when given, on a step from `min` (or 0) when `step` is given | `min`, `max`, `step`, `unit` (up to 16 bytes) | `min`, or `0` |
 | `text` | a string of at most `maxLength` bytes, no control character (no line break) | `maxLength` (1 to 4096, default 256), `secret` | `""` |
@@ -126,7 +126,7 @@ A setting with a `place` is also a row of the Insert menu, in that tab and secti
 `label`, `help`, `hints` and `defaultText`; `shownIf` hides it while another setting is off, `lockedBy` locks it while
 another is on, and `presetExempt` keeps the Quality presets off it. The player's change there is the same change as in the Mods tab: kept where the setting is
 kept, and told to the mod by `changed` (by `"player"`). The row goes when the mod stops. Longshot's own built-in mods
-declare their rows the same way (their keys are in `tests/test_menu_ini_keys.py`).
+declare their rows the same way (their keys are in `game/crates/api/tests/settings_keys.rs`).
 
 Where in the tab the row goes, by its `place` (Longshot's own rows go by the same rule):
 
@@ -149,7 +149,7 @@ tab's) are declared the same way, by Longshot's own **area mods**: `system/graph
 `system/controls`, `system/interface`, `system/gameplay` and `system/developer` (`game/mods/<area>`, Rust system mods
 with no code). The game owns their values as it owns every mod's; the renderer and the host read them as a typed
 snapshot, `LsSettings` (`game/settings_abi.h`, made by `cargo run -p schema-gen` from these files). Their keys are the
-lines players' files hold (`tests/test_menu_ini_keys.py`'s FROZEN, `tests/test_settings_area_keys.py`). Their own fields:
+lines players' files hold (`game/crates/api/tests/settings_keys.rs`'s FROZEN). Their own fields:
 
 | Field | |
 |---|---|
