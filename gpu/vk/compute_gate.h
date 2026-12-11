@@ -227,10 +227,13 @@ inline bool trims(bool gated, int64_t held_ms) { return gated && held_ms >= kTri
 /// The gate itself. No gate until set: every enter() returns at once
 class Gate {
 public:
-    /// (before the first enter, or at any time: the waiting compiles see it at their next look)
-    void set(unsigned limit, bool by_memory, uint64_t budget_mb = 0) {
+    /// (before the first enter, or at any time: the waiting compiles see it at their next look). refresh: the budget is
+    /// worked out again (budget_for) from the memory available whenever a compile asks with none running, so a batch that
+    /// starts after the memory came back (another program closed) runs as many as it now holds, and one after the memory
+    /// went runs fewer
+    void set(unsigned limit, bool by_memory, uint64_t budget_mb = 0, bool refresh = false) {
         std::lock_guard lk(mu);
-        limit_ = limit, by_memory_ = by_memory, budget_mb_ = budget_mb;
+        limit_ = limit, by_memory_ = by_memory, budget_mb_ = budget_mb, refresh_ = refresh;
         cv.notify_all();
     }
     bool on() {
@@ -244,6 +247,7 @@ public:
     template <class Avail, class Stop>
     bool enter(uint64_t weight_mb, Avail&& avail, Stop&& stop) {
         std::unique_lock lk(mu);
+        if (by_memory_ && refresh_ && !running_) budget_mb_ = budget_for(avail());
         bool waited = false;
         for (;;) {
             const bool memory_decides = by_memory_ && running_ && running_ < kMost && (!limit_ || running_ < limit_) &&
@@ -276,7 +280,7 @@ private:
     std::mutex mu;
     std::condition_variable cv;
     unsigned limit_ = 0, running_ = 0, most_ = 0;
-    bool by_memory_ = false;
+    bool by_memory_ = false, refresh_ = false;
     uint64_t budget_mb_ = 0, running_mb_ = 0, waits_ = 0;
 };
 
