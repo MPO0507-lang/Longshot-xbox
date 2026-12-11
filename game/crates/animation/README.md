@@ -165,7 +165,9 @@ turning it on or off lifts again. Run `HOS_NATIVE_ANIMATION_PASS=check`
 on a build without the setting and the pass falls back to the translated code, with a log line saying the build
 lacks `LONGSHOT_CHECK_SITES=1`. Measure CPU time on a plain build, never on a check build.
 It checks the selection and pose fields, clips, layers, caches, accumulators, object status and output bones,
-including scatter indices named by the bindings. The independent walk follows the changed binding table when
+including scatter indices named by the bindings. For each clip it compares the last sampled clock at +64 and
+follows the current clock pointer at +8 when its four bytes lie inside the layer array. Several clips can share
+the same current clock. The independent walk follows the changed binding table when
 a status store reaches its pointer and includes status bytes in the model or binding-source header. It also checks
 the continuation's live registers, saved frame arguments and floating-point controls and status.
 An incomplete snapshot or an entry that never reaches its
@@ -173,7 +175,8 @@ comparison counts as unchecked. The game continues with its own result.
 
 On an answered call each view lies on pages the routine reads or writes or inside the loaded image. The
 Unicorn proof checks the pages viewed and the bytes published, including stores of unchanged values.
-Fresh Codex Sol (`gpt-6.2-sol`) sessions wrote, sped up and fixed the kernel using the round-three kit's public files.
+Fresh Codex Sol (`gpt-6.2-sol`) sessions wrote, sped up and fixed the kernel using only the round-three-c kit's
+public files.
 See the [provenance and proof](../../../docs/dev/reference/native-animation/README.md#the-model-pass).
 
 ## Main parts

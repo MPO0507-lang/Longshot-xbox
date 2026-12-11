@@ -314,11 +314,16 @@ store into the binding header can redirect the next group's lookup. A status sto
 state field is visible when the remainder reads it again. The worker's run list holds 16,384 entries alongside
 the 1 MiB store.
 
+Round three-c also answers supported calls where the current clock lies wholly inside the layer array and the
+primary writes cannot reach it. A clip can point into another layer, and several clips can share a clock. The
+kernel follows the staged pointer at each clock read and stores the last sampled clock at clip +64. Check mode
+compares that field and follows clip +8 to snapshot the contained clock independently.
+
 ### How it was made
 
-Three fresh Codex Sol (`gpt-6.2-sol`) sessions did the writing, speed pass and fix pass using only the public files
-of the round-three behavioural kit. The crate uses the gated C file byte for byte and links its own curve, rotation
-and bone kernels.
+Four fresh Codex Sol (`gpt-6.2-sol`) sessions wrote, sped up and fixed the kernel in one writing pass, one speed
+pass and two fix passes using only the public files of the round-three-c behavioural kit. The crate uses the
+gated C file byte for byte and links its own curve, rotation and bone kernels.
 
 The earlier [spec](pass/SPEC.md), [interface](pass/INTERFACE.md) and [kernel brief](pass/BRIEF.md)
 document round one and the primary-part cut.
@@ -331,15 +336,17 @@ registers and stack. Unicorn continues from the jump target on an answer or the 
 final arena, caller stack, preserved registers, saturation bit, image and stop are compared with an
 uninterrupted run of the whole routine.
 
-The round-three proof passed 16 runs of 20,000 cases with zero mismatches, using seeds 11 and 31, guest data
-at 64 GiB and just below 2^39, and FZ off and on. The baseline build answered 22,492 cases and the x86-64-v3
-build answered 110,480. In those answers the model supplied its own bindings in 21,340 baseline cases and
-104,720 x86-64-v3 cases.
+The round-three-c proof passed 16 runs of 20,000 cases with zero mismatches, using seeds 11 and 31, guest data
+at 64 GiB and just below 2^39, and FZ off and on. The baseline build answered 23,148 cases, including 3,072 with
+a contained clock. The x86-64-v3 build answered 112,856 cases, including 14,336 with a contained clock. The
+model supplied its own bindings in every contained-clock answer.
 
-Of the 64 recorded models, the baseline answered 16 and x86-64-v3 answered all 64. Both builds compared
-20 header-store cases through `animation.passEnd` without a mismatch. The proof exercised the decline memory
-and caught 11 altered hooks, including an identity decline, either header store omitted and an entry-only
-destination walk. Round-three in-game comparisons and CPU measurements are pending.
+Of the 64 recorded models, the baseline answered 16 and x86-64-v3 answered all 64. Each build compared
+20 cases per family through `animation.passEnd` for the binding-table status store, the state-pointer status
+store and the contained clock, with zero mismatches. The comparison detected all 80 changes injected at the
+current or last sampled clock. Four further runs of 20,000 cases exercised the decline memory with zero
+mismatches. The altered-hook checks caught a contained-clock decline and snapshots taken from the wrong
+current-clock pointer or last-sampled field. Round-three-c in-game comparisons and CPU measurements are pending.
 
 ## Testing
 
