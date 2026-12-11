@@ -4287,12 +4287,22 @@ void pipes_remade(int64_t present) {
 /// the maps keep every one made: 1,700 of them ran an 8 GB card out of memory in 9 minutes of play. Its pso goes as the
 /// store's do (retired): released once the GPU passed the lists executed before this present, the last that drew with it.
 /// Not while the store's are made again (a remake waiting puts its pso in place at a present). RX_D3D12_PIPES_UNUSED=0:
-/// none let go
+/// none let go.
+/// While VRAM is over 85% of what the driver allows (vram_pressed), those unused in RX_D3D12_PIPES_UNUSED_PRESSED presents
+/// (300) go, down to RX_D3D12_PIPES_KEEP_PRESSED (256) held. A walk in Kokiri Forest on the A750 held 1,860 pipelines (about
+/// 2.3 GB) at 12 presents a second, where 3,600 presents are five minutes: none went, and the textures' budget let 5,500
+/// textures go (6 GB) and made 2,000 again, each a stall, with VRAM at 6.0 to 6.8 GB of 6.9. A pipeline made again comes from
+/// the pipeline store's blob, not a new compile
 void pipes_let_go(int64_t present) {
     pipes_present = present;
-    static const int64_t unused = env_int("RX_D3D12_PIPES_UNUSED", 3600);
-    static const int64_t keep = std::max(0, env_int("RX_D3D12_PIPES_KEEP", 512));
-    if (unused <= 0 || present % 60 || remakes_left.load() > 0) return;
+    static const int64_t unused_calm = env_int("RX_D3D12_PIPES_UNUSED", 3600);
+    static const int64_t keep_calm = std::max(0, env_int("RX_D3D12_PIPES_KEEP", 512));
+    static const int64_t unused_pressed = env_int("RX_D3D12_PIPES_UNUSED_PRESSED", 300);
+    static const int64_t keep_pressed = std::max(0, env_int("RX_D3D12_PIPES_KEEP_PRESSED", 256));
+    if (unused_calm <= 0 || present % 60 || remakes_left.load() > 0) return;
+    const bool pressed = unused_pressed > 0 && vram_pressed();
+    const int64_t unused = pressed ? std::min(unused_pressed, unused_calm) : unused_calm;
+    const int64_t keep = pressed ? std::min(keep_pressed, keep_calm) : keep_calm;
     std::vector<Pipe*> held, old;
     const auto look = [&](Pipe* pe) {
         if (!pe->pso.p || !pipe_made(*pe)) return;   // (refused, let go already, or being made)
@@ -4315,9 +4325,9 @@ void pipes_let_go(int64_t present) {
     static int64_t told_at = INT64_MIN / 2;
     if (present - told_at >= 1800) {
         told_at = present;
-        logf("d3d12: pipelines: %zu unused in %lld presents let go at present %lld (%zu held), %lld let go and %lld made "
-             "again in the run", n, (long long)unused, (long long)present, held.size() - n, (long long)pipes_let_go_n,
-             (long long)pipes_back_n);
+        logf("d3d12: pipelines: %zu unused in %lld presents let go at present %lld (%zu held)%s, %lld let go and %lld made "
+             "again in the run", n, (long long)unused, (long long)present, held.size() - n,
+             pressed ? ", VRAM over 85% of its budget" : "", (long long)pipes_let_go_n, (long long)pipes_back_n);
     }
 }
 

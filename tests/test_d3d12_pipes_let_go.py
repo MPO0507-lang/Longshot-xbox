@@ -22,7 +22,10 @@ pipes_let_go, pipelines_line, pipe_made, and the compute stages' lookup (compute
     queued again (a compute stage's ahead of the queue when the dispatch's is, and waited for as one it started), the same
     Pipe, with a new pso once that job ran, counted as made again; asked for again, nothing is queued;
   - the video memory line counts only the pipelines with a pso, and those let go and made again;
-  - RX_D3D12_PIPES_UNUSED=0: nothing is let go.
+  - RX_D3D12_PIPES_UNUSED=0: nothing is let go;
+  - while VRAM is over 85% of its budget (vram_pressed, textures_frame's look), those unused in
+    RX_D3D12_PIPES_UNUSED_PRESSED presents (300) go, down to RX_D3D12_PIPES_KEEP_PRESSED held, never one asked for since;
+    not pressed, the same presents let none go.
 And from the sources: the present lets go right after pipes_remade, with no list open; the graphics and compute lookups,
 and the memo, give their pipelines through pipe_use; each job's work is kept on its Pipe and pushed from there.
 
@@ -100,8 +103,11 @@ struct Ref {
 
 int unused_switch = 3600;   // (RX_D3D12_PIPES_UNUSED's value)
 int env_int(const char* name, int otherwise) {
-    return !std::strcmp(name, "RX_D3D12_PIPES_UNUSED") ? unused_switch : !std::strcmp(name, "RX_D3D12_PIPES_KEEP") ? 8 : otherwise;
+    return !std::strcmp(name, "RX_D3D12_PIPES_UNUSED") ? unused_switch : !std::strcmp(name, "RX_D3D12_PIPES_KEEP") ? 8
+         : !std::strcmp(name, "RX_D3D12_PIPES_KEEP_PRESSED") ? 4 : otherwise;   // (RX_D3D12_PIPES_UNUSED_PRESSED: its 300)
 }
+bool pressed_now = false;   // (textures_frame's look: VRAM over 85%% of its budget)
+bool vram_pressed() { return pressed_now; }
 std::vector<std::string> logged;
 void logf(const char* f, ...) {
     char b[600];
@@ -221,6 +227,25 @@ int main(int argc, char** argv) {
         run_jobs();
         presents(1, 8000);
         expect(held() == 20, "RX_D3D12_PIPES_UNUSED=0: nothing let go");
+        return fails ? 1 : 0;
+    }
+    if (argc > 1 && !std::strcmp(argv[1], "pressed")) {   // (VRAM over 85%% of its budget: sooner, down to fewer)
+        for (uint64_t k = 0; k < 20; k++) graphics(k);
+        run_jobs();
+        presents(1, 299);
+        expect(held() == 20, "pressed: none let go before 300 presents unused");
+        presents(300, 1200);
+        expect(held() == 20, "not pressed: none let go at 300 presents unused, the calm 3600 holds");
+        pressed_now = true;
+        pipes_present = 1150;
+        Pipe* recent = nullptr;
+        for (auto& kv : pipelines)
+            if (!recent) recent = kv.second.get(), pipe_use(recent);   // (asked for 50 presents before: kept)
+        presents(1201, 1260);
+        expect(held() == 4, "pressed: those unused in 300 presents let go, down to RX_D3D12_PIPES_KEEP_PRESSED (4)");
+        expect(recent && recent->pso.p && !recent->let_go, "pressed: never one asked for in the last 300 presents");
+        expect(!logged.empty() && logged.back().find("VRAM over 85%%") != std::string::npos, "pressed: said in the log");
+        pressed_now = false;
         return fails ? 1 : 0;
     }
     if (argc > 1 && !std::strcmp(argv[1], "few")) {   // (fewer than RX_D3D12_PIPES_KEEP held)
@@ -398,6 +423,8 @@ def main():
                 fails.append("RX_D3D12_PIPES_UNUSED=0 lets go of pipelines")
             if run([str(exe), "few"]):
                 fails.append("pipelines let go while fewer than RX_D3D12_PIPES_KEEP are held")
+            if run([str(exe), "pressed"]):
+                fails.append("with VRAM over 85% of its budget, the pipelines are not let go sooner and down to fewer")
     for f in fails:
         print("FAIL: " + f)
     if not fails:
