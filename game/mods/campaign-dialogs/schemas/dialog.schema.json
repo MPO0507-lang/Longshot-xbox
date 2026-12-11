@@ -34,7 +34,7 @@
     "turn": {
       "type": "boolean",
       "default": true,
-      "description": "For a character of the game's taken (its npc.json's \"takes\"): its talk starts with it turning to Link, as the game's own talks do. false: it keeps facing its work. Refused on a new character (its \"look\"), whose talk turns it already."
+      "description": "For a character of the game's taken (its npc.json's \"takes\"): its talk starts with it turning its whole body to Link, as the game's own talks do (on a Longshot without content.patch.vector, its head only). false: it keeps facing its work. Refused on a new character (its \"look\"), whose talk turns it already."
     },
     "while": {
       "$ref": "#/$defs/flag",

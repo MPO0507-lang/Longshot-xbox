@@ -20,7 +20,7 @@ import { challengeName, challengeValue, logged } from "../vendor/@longshot/campa
 import { readShops, saleOf } from "../vendor/@longshot/campaign-lib@0.1.0/dist/shops/catalog.js";
 import { readDialogs } from "../vendor/@longshot/campaign-lib@0.1.0/dist/dialogs/catalog.js";
 import { names, underReads } from "../vendor/@longshot/campaign-lib@0.1.0/dist/dialogs/dialog.js";
-import { type LogStep, declareDialogs } from "./declare.ts";
+import { BODY_TURN, type LogStep, declareDialogs } from "./declare.ts";
 import { lostWithTalk } from "./game-talks.ts";
 
 anchoredAtData();
@@ -63,7 +63,10 @@ for (const d of dialogs) {
 // (a character of the game's taken: its talk turns it to Link first unless its dialog says not)
 const taken = new Map(npcs.flatMap((n) => (n.takes ? [[n.id, n.takes.actor] as const] : [])));
 const turning = new Set(dialogs.filter((d) => taken.has(d.npc) && d.turn !== false).map((d) => d.npc));
-const talks = declareDialogs(dialogs, fees, (step) => logSteps.get(step), sales, (item) => made[item] ?? item, prizes, turning);
+// (its whole body, where this Longshot's flow patches take the game's vectors; else its head and shoulders, said once)
+const body = has(BODY_TURN);
+if (turning.size && !body) log.warn(`dialogs: this Longshot turns a taken character's head to Link, not its body (no ${BODY_TURN}): ${[...turning].join(", ")}`);
+const talks = declareDialogs(dialogs, fees, (step) => logSteps.get(step), sales, (item) => made[item] ?? item, prizes, turning, body);
 // (and its talk given it where the game placed it: the row in place of its own talk in its schedule file, every
 // state of the story's that has one; the actors sharing that file get it too, said here. A dialog that answers an item
 // shown (`when.shown`) gives it its show as well: its ShowItemReplaceEventParam in place of its own, every one of it,

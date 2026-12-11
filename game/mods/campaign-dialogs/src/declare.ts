@@ -69,9 +69,33 @@ const EVENT_SETTINGS = "RSDB/EventSetting.Product.111.rstbl.byml.zs";
  *  without one does not start. Each dialog's is the base talk's, its flow being made of the base's. */
 const EVENT_INFO = "RSDB/GameAnalyzedEventInfo.Product.111.rstbl.byml.zs";
 
-/** The turn to Link a taken character's talk starts with: the game's talks' own (`EventTriggerLookAtObject`, Target 2 the
- *  player, no actor or instance named, no offset). */
+/** The turn to Link a taken character's talk starts with, on a Longshot whose flow patches give no vector: the game's
+ *  look-at (`EventTriggerLookAtObject`, Target 2 the player, no actor or instance named, no offset), its head and
+ *  shoulders only. */
 export const TURN = { Target: 2, ActorName: "", InstanceName: "", OffsetBase: 0, ResetArriveTransformFixed: false } as const;
+/** The whole-body turn to Link: the game's own turn (`EventNPCTurnToTarget`, Target 2 the player, its params as the
+ *  game's talks give them; its `WorldPos` and `PosOffset` vectors, unused for the player, a flow patch gives on a
+ *  Longshot with `BODY_TURN`), `IsConfront` true: it ends facing Link (false stops it some 60 degrees short, seen in
+ *  the game). The game's talks turn the character in their shared start (InitTalk's subflow), which a talk of this
+ *  mod's, starting at its own events, does not reach. */
+export const TURN_BODY = {
+  Target: 2,
+  IsWaitEnd: true,
+  FaceControlType: 1,
+  IsConfront: true,
+  ActorName: "",
+  InstanceName: "",
+  WorldPos: [0, 0, 0],
+  PosOffset: [0, 0, 0],
+  Direction: 0,
+  OffsetBase: 0,
+  LookingControllerName: "",
+  LookIKParameterVariationName: "",
+  IsReleaseThreaten: false,
+  EnableAutomaticallyPlayWaitASAfterTurn: true,
+} as const;
+/** Longshot's feature that lets a flow patch give a vector param (`TURN_BODY`'s). */
+export const BODY_TURN = "content.patch.vector";
 
 /** The EventSetting a dialog's talk is (what an actor's schedule names in its OnPlayerTalk). */
 export const eventName = (row: string): string => `Work/Event/EventSetting/${row}.engine__event__EventSettingParam.gyml`;
@@ -92,6 +116,7 @@ export function declareDialogs(
   gameItem: (item: string) => string = (item) => item,
   prizes: { readonly [minigame: string]: readonly Prize[] } = {},
   turning: ReadonlySet<string> = new Set(),
+  body = false,
 ): { [npc: string]: string } {
   if (!dialogs.length) return {};
   const all = numbered(dialogs);
@@ -238,10 +263,12 @@ export function declareDialogs(
       next = `S${k}`;
     }
     // (a character of the game's taken (`turning`): its talk starts with it turning to Link, as the game's own talks
-    // do (Npc_EventStarter's EventTriggerLookAtObject, Target 2: the player), its copy's talk not being there to)
+    // do: its whole body (`body`: Npc_EventStarter's EventNPCTurnToTarget, Target 2, the player), else its head and
+    // shoulders (EventTriggerLookAtObject) on a Longshot without vector params; its copy's talk not being there to)
     if (talk && turning.has(dialog.npc)) {
-      ops.push({ op: "actor", id: "Turner", actor: "Npc_EventStarter", actions: ["EventTriggerLookAtObject"] });
-      ops.push({ op: "action", id: "Turn", actor: "Npc_EventStarter", action: "EventTriggerLookAtObject", params: TURN, next });
+      const action = body ? "EventNPCTurnToTarget" : "EventTriggerLookAtObject";
+      ops.push({ op: "actor", id: "Turner", actor: "Npc_EventStarter", actions: [action] });
+      ops.push({ op: "action", id: "Turn", actor: "Npc_EventStarter", action, params: body ? TURN_BODY : TURN, next } as ContentPatchFlowOp);
       next = "Turn";
     }
     ops.push({ op: "entry", id: "Start", entry: "Talk", to: next });

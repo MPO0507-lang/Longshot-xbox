@@ -21,6 +21,8 @@ const said = (game: FakeGame) => game.logs.map((l) => l.text);
 const SIBLINGS = ["flags", "items", "maps", "minigames", "npcs", "quests", "shops"] as const;
 const STAND: { [s: string]: object } = { flags: { all: () => ({}), set: () => true }, maps: { laid: () => null, music: () => false } };
 const talks = () => (longshot as { has?: (f: string) => boolean }).has?.("content.changeActor.talk") === true;
+/** Whether this Longshot's flow patches take a vector param: the smith's whole body turns, else his head. */
+const body = () => (longshot as { has?: (f: string) => boolean }).has?.("content.patch.vector") === true;
 
 /** The mod over the fixture, every sibling stood in but those named absent; started (or refused: `game.content.error`). */
 async function village(game: FakeGame, ...without: (keyof typeof MODS)[]): Promise<void> {
@@ -50,8 +52,21 @@ function given(game: FakeGame, assert: Assert): void {
   const smith = flowOf(game, "smith");
   const guard = flowOf(game, "guard");
   assert.ok(smith && guard, "each taken character's talk is a flow of the mod's");
-  assert.ok(smith.includes('"EventTriggerLookAtObject"') && smith.includes('"Target":2'), `the smith turns to Link as his talk starts: ${smith}`);
-  assert.ok(!guard.includes("EventTriggerLookAtObject"), "the guard keeps facing his post (turn: false)");
+  // (his talk's entry point starts at the turn, then goes on to what he says)
+  const ops = (JSON.parse(smith) as { flow: { op: string; id: string; action?: string; params?: { [k: string]: unknown }; to?: string; next?: string }[] }).flow;
+  const start = ops.find((o) => o.op === "entry" && o.id === "Start");
+  const turn = ops.find((o) => o.id === start?.to);
+  assert.ok(turn && turn.next, `the smith's talk starts at his turn to Link, then his words: ${JSON.stringify(start)}`);
+  if (body()) {
+    assert.equal(turn!.action, "EventNPCTurnToTarget", "his whole body turns to Link, the game's talks' own turn");
+    assert.deepEqual([turn!.params?.Target, turn!.params?.WorldPos, turn!.params?.PosOffset, turn!.params?.IsWaitEnd, turn!.params?.IsConfront], [2, [0, 0, 0], [0, 0, 0], true, true], "to the player (Target 2), its vectors given, waited for, ending face to face (IsConfront)");
+    assert.ok(!said(game).some((l) => /turns a taken character's head/.test(l)), "no fallback said");
+  } else {
+    assert.equal(turn!.action, "EventTriggerLookAtObject", "his head turns to Link (no vector params on this Longshot)");
+    assert.equal(turn!.params?.Target, 2);
+    assert.ok(said(game).some((l) => /turns a taken character's head to Link, not its body \(no content\.patch\.vector\): smith$/.test(l)), said(game).join(" | "));
+  }
+  assert.ok(!/EventTriggerLookAtObject|EventNPCTurnToTarget/.test(guard), "the guard keeps facing his post (turn: false)");
   if (!talks()) {
     assert.ok(said(game).some((l) => /no content\.changeActor\.talk\): smith's dialog \(Npc_Test_Smith\) is not said/.test(l)), said(game).join(" | "));
     return;
