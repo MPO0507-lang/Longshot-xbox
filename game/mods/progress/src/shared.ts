@@ -13,7 +13,7 @@ import type { Mounted, UiElement } from "longshot/ui";
 import { after, now } from "longshot/time";
 import { catalogue as progressCatalogue, changed, lists, states, text } from "longshot/progress";
 import log from "longshot/log";
-import { PlacementReads, Texts, areaOf, catalogueOf, nearestArea } from "./view";
+import { PlacementReads, STORY, Texts, areaOf, catalogueOf, nearestArea } from "./view";
 import type { Catalogue, State } from "./view";
 
 let catalogue: Catalogue | null = null;
@@ -21,8 +21,8 @@ let broken = "";
 let loading: Promise<Catalogue | null> | null = null;
 
 /** The catalogue, asked of the game at the first call (its placements are resolved from the player's game then, on
- *  a thread of the game's: not as the mod starts, but when the window or a companion first needs it); null when it
- *  cannot be read (`brokenWhy` says why) */
+ *  a thread of the game's: not as the mod starts, but when the window or a companion first needs it), and the areas'
+ *  names in the menu's language (again in another); null when it cannot be read (`brokenWhy` says why) */
 export function load(): Promise<Catalogue | null> {
   if (!loading) {
     let asked: Promise<Awaited<ReturnType<typeof progressCatalogue>>>;
@@ -31,20 +31,18 @@ export function load(): Promise<Catalogue | null> {
     } catch (e) {
       asked = Promise.reject(e);
     }
-    loading = asked.then((lines) => {
-      catalogue = catalogueOf(lines, lists());
-      gameName(catalogue, "");   // (the areas' names asked for now, so they are there when the panel first shows)
-      return catalogue;
-    }).catch((e: unknown) => {
+    loading = asked.then((lines) => catalogueOf(lines, lists())).catch((e: unknown) => {
       broken = (e as Error)?.message ?? String(e);
       return null;
     });
   }
-  return loading;
+  const language = lang();
+  return loading.then((c) => c && readNames(c, language).then(() => (catalogue = c)));
 }
 
+/** The catalogue once it and the areas' names in the menu's language are read (load), else null */
 export function catalogueNow(): Catalogue | null {
-  return catalogue;
+  return namesLang === lang() ? catalogue : null;
 }
 
 export function brokenWhy(): string {
@@ -152,13 +150,28 @@ mapLoaded.on(() => placements.reset());
 
 // ---- the areas' names, the game's own ----
 
-/** The areas' names as the game names them on its map screen, in the menu's language (content.read): read once a
- *  language, the catalogue's own until each arrives or when the game has none */
+/** The areas' names as the game names them on its map screen (content.read), in namesLang: read once a language, all
+ *  of them before the catalogue shows in it (catalogueNow), so no view is drawn before they are there */
 let names = new Map<string, string>();
 let namesLang = "";
-/** How many of the areas' names have arrived, in every language: a view drawn with fewer draws again */
-let namesArrived = 0;
-export const namesSeen = (): number => namesArrived;
+/** The language whose names are asked last, and that read */
+let namesAsked = "";
+let namesRead: Promise<void> = Promise.resolve();
+
+function readNames(c: Catalogue, language: string): Promise<void> {
+  if (language !== namesAsked) {
+    namesAsked = language;
+    const got = new Map<string, string>();
+    namesRead = Promise.all(c.places.map((k) => readName(k, language).then((n) => void (n && got.set(k, n)), () => {})))
+      .then(() => {
+        if (namesAsked === language) {
+          names = got;
+          namesLang = language;
+        }
+      });
+  }
+  return namesRead;
+}
 
 function readName(key: string, language: string): Promise<string | null> {
   // (an area is a map's name to its first "_", which mapName takes; Lake Hylia and Lon Lon Ranch are no maps of their
@@ -175,20 +188,5 @@ function readName(key: string, language: string): Promise<string | null> {
   return safely(() => read.mapName(key, { language })).then((n) => n ?? label(), () => label());
 }
 
-/** The game's name of area `key` in the menu's language, or undefined while it is read or when the game has none */
-export function gameName(c: Catalogue, key: string): string | undefined {
-  const language = lang();
-  if (language !== namesLang) {
-    namesLang = language;
-    names = new Map();
-    const got = names;
-    for (const k of c.places)
-      readName(k, language).then((n) => {
-        if (n) {
-          got.set(k, n);
-          namesArrived++;
-        }
-      }, () => {});
-  }
-  return names.get(key);
-}
+/** An area's name: the game's own, else the catalogue's (the story's, always) */
+export const placeName = (key: string): string => (key === STORY ? undefined : names.get(key)) ?? textsNow().place(key);

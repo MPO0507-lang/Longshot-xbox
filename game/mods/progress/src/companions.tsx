@@ -16,8 +16,8 @@ import { state as cameraState } from "longshot/camera";
 import settings from "longshot/settings";
 import { after, every, now } from "longshot/time";
 import { lang, t } from "longshot/i18n";
-import { catalogueNow, follow, gameName, hereNow, load, namesSeen, onChange, positionsNow, statesNow, textsNow,
-  windowOpen } from "./shared";
+import { catalogueNow, follow, hereNow, load, onChange, placeName, positionsNow, statesNow, textsNow, windowOpen }
+  from "./shared";
 import { KIND_ICONS, STORY, conditions, marks, nextStep } from "./view";
 import type { Catalogue, State } from "./view";
 
@@ -52,8 +52,6 @@ const s = styles({
   pinName: { fontSize: 16, color: "#ffffff", maxSize: { width: 280 } },
 });
 
-const place = (c: Catalogue, key: string): string => (key === STORY ? null : gameName(c, key)) ?? textsNow().place(key);
-
 // ---- the corner panel ----
 
 function Corner({ c, states, area }: { c: Catalogue; states: State[]; area: string }): UiNode {
@@ -64,7 +62,7 @@ function Corner({ c, states, area }: { c: Catalogue; states: State[]; area: stri
   return (
     <Box style={s.corner}>
       <Box style={s.head}>
-        <Text style={s.area} maxLines={1}>{place(c, area)}</Text>
+        <Text style={s.area} maxLines={1}>{placeName(area)}</Text>
         <Text style={s.count}>{t("{n} feasible", { n: here.length })}</Text>
       </Box>
       {here.slice(0, CORNER_LINES).map((i) => (
@@ -172,9 +170,8 @@ function clearMarks(): void {
 let inPlay = 0;
 let cornerWasAlways = false;
 const CORNER_AFTER = 3;
-/** The states the corner panel shows, and how many of the areas' names it had ([`namesSeen`]) */
+/** The states the corner panel shows */
 let cornerStates: State[] | null = null;
-let cornerNames = 0;
 /** The language the panel and the marks are in */
 let shownLang = "";
 
@@ -230,12 +227,10 @@ function tick(changed = false): void {
   if (!now)
     return;
   // (shown, it is drawn again only when a line's state changed, its seconds left as they are)
-  // (an area's name the game had not given yet when the panel was drawn: drawn again with it)
-  if (cornerReads && (area !== cornerArea || (shown ? now !== cornerStates || namesSeen() !== cornerNames : always))) {
+  if (cornerReads && (area !== cornerArea || (shown ? now !== cornerStates : always))) {
     showCorner(c, now, area, always, always || area === cornerArea);
     cornerArea = area;
     cornerStates = now;
-    cornerNames = namesSeen();
   }
   // (on the next frame, with a callback's time of its own; the labels turned off meanwhile mount nothing)
   if (marksOn)

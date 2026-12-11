@@ -389,7 +389,7 @@ export default {
     assert.equal(huds(), 0, "gone at the next tick, not when its seconds run out");
   },
 
-  "an area's name the game gives once the window is drawn shows without a change of the save's values": async (game, assert) => {
+  "an area's name the game gives in another language shows without a change of the save's values": async (game, assert) => {
     valley(game, { EUfr: { "LocationMsg/Location.msbt": { GerudoValley: "Vallée des Gerudo du jeu" } } });
     await catalogueRead(game);
     game.setSetting("progress_corner", 0);
@@ -397,7 +397,7 @@ export default {
     await game.frames(1);
     await pressKey(game);
     assert.ok(game.ui.text().includes("Gerudo Valley"), game.ui.text().slice(0, 300));
-    // (the window opened again in French: drawn at once with the catalogue's names, the game's read meanwhile)
+    // (the window opened again in French: drawn once the game's names in French are read, which come after the opening)
     game.menu.setLang("fr");
     await pressKey(game);
     await pressKey(game);

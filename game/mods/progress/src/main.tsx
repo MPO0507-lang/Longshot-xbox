@@ -7,23 +7,20 @@
 //
 // The rules are view.ts's; the catalogue, its texts and the lines' states (longshot/progress's), shared with the corner
 // panel and the marks in the world (companions.tsx), are shared.ts's. Nothing of the window runs while it is closed: it
-// is mounted when it opens. Open, it follows the lines' changes (the game reads the save's values once a second), looks
-// at Link's area every READ_EVERY seconds, and works the lists out again only when one of them changed.
+// is mounted when it opens. Open, it follows the lines' changes (the game reads the save's values once a second) and
+// works the lists out again only when one of them changed.
 
 import { Box, ButtonPrompt, Icon, List, Pressable, Text, Window, styles, useEffect, useMemo, useState } from "longshot/ui";
 import type { IconName, UiNode } from "longshot/ui";
 import { t } from "longshot/i18n";
 import { action } from "longshot/input";
-import { every } from "longshot/time";
 import { global as store } from "longshot/storage";
-import { brokenWhy, catalogueNow, closeWindow, follow, gameName, hereNow, load, namesSeen, onChange, openWindow, statesNow,
-  textsNow, windowOpen } from "./shared";
+import { brokenWhy, catalogueNow, closeWindow, follow, hereNow, load, onChange, openWindow, placeName, statesNow, textsNow,
+  windowOpen } from "./shared";
 import { KIND_ICONS, SHOWS, STORY, cell, conditions, current, groups, kindCount, nextStep, zones } from "./view";
 import type { Catalogue, Show, State } from "./view";
 import { hideCorner } from "./companions";
 
-/** Seconds between two looks at Link's area (and the lines' states) while the window is open */
-const READ_EVERY = 0.25;
 const ZONE_ROW = 44;
 const ROW = 40;
 const TEXT = 21;
@@ -134,20 +131,14 @@ const s = styles({
   heart: { color: "#ef8e80" },
 });
 
-/** The lines' states as the game read them last, and Link's area: a new object only when something changed (the
- *  states are the same array while no line's state changed), an area's name the game gave since included. While the
- *  window is open, the lines' changes are followed */
-function useGame(c: Catalogue): { states: State[] | null; here: string; names: number } {
-  const [now, setNow] = useState(() => ({ states: statesNow(), here: hereNow(c), names: namesSeen() }));
+/** The lines' states as the game read them last, and Link's area: read again when a line's state changed, which the
+ *  window follows while it is open (Link does not move meanwhile: the window has the input) */
+function useGame(c: Catalogue): { states: State[] | null; here: string } {
+  const [now, setNow] = useState(() => ({ states: statesNow(), here: hereNow(c) }));
   useEffect(() => {
-    const read = (): void => {
-      const states = statesNow(), here = hereNow(c), names = namesSeen();
-      setNow((was) => (was.states === states && was.here === here && was.names === names ? was : { states, here, names }));
-    };
     follow("window", true);
-    const sub = every(READ_EVERY, read), change = onChange(read);
+    const change = onChange(() => setNow({ states: statesNow(), here: hereNow(c) }));
     return () => {
-      sub.off();
       change.off();
       follow("window", false);
     };
@@ -273,7 +264,6 @@ function Atlas({ c }: { c: Catalogue }): UiNode {
   const gs = kindCount(c, states, "skulltula"), hearts = kindCount(c, states, "heart");
   const next = nextStep(c, states);
   const chapter = tx.chapter(current(c, states));
-  const placeName = (key: string): string => (key === STORY ? null : gameName(c, key)) ?? tx.place(key);
   // (the row chosen, the same for the List and the line shown in full: the one chosen, or on a kind's heading the
   //  first line under it)
   const atRow = rows.findIndex((r) => rowKey(r) === at.key);
