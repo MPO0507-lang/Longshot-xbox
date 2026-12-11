@@ -305,4 +305,19 @@ mod tests {
         assert!(lines.iter().any(|t| t == "script runtime: a/x stopped: the claim camera is free"), "{lines:?}");
         assert!(!lines.iter().any(|t| t.contains("the claim items.prices is free")), "b/y holds it still: {lines:?}");
     }
+
+    /// Each mod's last refusal stays its note in the Mods tab, whatever the number of mods refused: a 17th mod refused
+    /// does not take the 16th's note (the notes are a mod's each, not bound by the claims held at once).
+    #[test]
+    fn each_refused_mod_keeps_its_note() {
+        let main = MainThread::for_tests();
+        let mut c = Claims::new();
+        c.take(&main, "h/holder", "camera").unwrap();
+        for i in 0..=CLAIMS {
+            assert!(c.take(&main, &format!("m/{i}"), "camera").is_err());
+        }
+        for i in 0..=CLAIMS {
+            assert_eq!(c.note(&format!("m/{i}")), "Refused the claim camera: h/holder holds it.", "m/{i}");
+        }
+    }
 }

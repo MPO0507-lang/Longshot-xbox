@@ -872,8 +872,13 @@ mod tests {
 
     /// Services with mods `a/chests` and `b/prizes` running, in that load order.
     fn two_mods(main: &MainThread) -> Services {
+        mods(main, &[A, B])
+    }
+
+    /// Services with these mods running, in that load order.
+    fn mods(main: &MainThread, ids: &[&str]) -> Services {
         let mut s = Services::for_tests(Arc::new(MemDisk::new()));
-        for id in [A, B] {
+        for &id in ids {
             let json = format!(
                 "{{\"id\":\"{id}\",\"name\":\"X\",\"version\":\"1.0.0\",\"permissions\":[\"state.write\"],\"multiplayer\":\"all\"}}"
             );
@@ -1023,5 +1028,78 @@ mod tests {
         let e = reward(&s, &main, B, &gift_rule("Item_Bomb", None, "Item_Arrow")).expect_err("held by a randomizer");
         assert!(e.class == ErrorClass::Claim && e.message.contains(A), "{e}");
         assert_eq!(drops(&s), [(0xa1, "Item_Bomb".to_owned())]);
+    }
+
+    /// A mod that declares a shared claim, started while other mods share it (enabled in the Mods tab while they
+    /// run): its own rewards are refused while they hold places, and from then on the claim is kept for it, as a
+    /// declared claim is: no other mod joins the sharers, and the sharers add no more places. Once they stop, the
+    /// declarer takes it alone. The same for prices.
+    #[test]
+    fn a_declarer_started_while_others_share_keeps_the_claim_for_itself() {
+        const C: &str = "c/rando";
+        const D: &str = "d/late";
+        let main = MainThread::for_tests();
+        let mut s = mods(&main, &[A, B, C, D]);
+        reward(&s, &main, A, &drop_rule("00000000000000a1", "Item_Bomb")).unwrap();
+        reward(&s, &main, B, &drop_rule("00000000000000b2", "Item_Arrow")).unwrap();
+        price(&s, &main, A, &price_rule(Some("Item_Bomb"), None, 1)).unwrap();
+        price(&s, &main, B, &price_rule(Some("Item_Arrow"), None, 2)).unwrap();
+        // (the randomizer starts: its manifest declares both claims)
+        s.claims.borrow_mut().declare(C, &["items.rewards".to_owned(), "items.prices".to_owned()]);
+        let e = reward(&s, &main, C, &drop_rule("00000000000000c3", "Item_Bomb")).expect_err("others share it");
+        assert_eq!(e.fields, [Some("items.rewards".to_owned()), Some(A.to_owned())]);
+        for (who, place) in [(D, "00000000000000d4"), (A, "00000000000000a5"), (B, "00000000000000b6")] {
+            let e = reward(&s, &main, who, &drop_rule(place, "Item_Bomb")).expect_err("kept for the declarer");
+            assert_eq!(e.fields, [Some("items.rewards".to_owned()), Some(C.to_owned())], "{who}: {e}");
+            let e = price(&s, &main, who, &price_rule(Some("Item_Shield_Deku"), Some(place), 3))
+                .expect_err("prices kept for the declarer");
+            assert_eq!(e.fields, [Some("items.prices".to_owned()), Some(C.to_owned())], "{who}: {e}");
+        }
+        assert_eq!(drops(&s), [(0xa1, "Item_Bomb".to_owned()), (0xb2, "Item_Arrow".to_owned())]);
+        assert_eq!(prices(&s), [1, 2]);
+        // (the sharers stopped: the declarer's)
+        s.mod_stopped(&main, &ModId::new(A));
+        s.mod_stopped(&main, &ModId::new(B));
+        reward(&s, &main, C, &drop_rule("00000000000000c3", "Item_Bomb")).expect("the declarer's alone");
+        price(&s, &main, C, &price_rule(Some("Item_Bomb"), None, 4)).expect("its prices too");
+        assert_eq!(s.claims.borrow().holders("items.rewards"), [C]);
+    }
+
+    /// The game's table of event gives holds 1,024 (`GIFTS_MAX`), fewer than the rewards' 4,096: a give past it is
+    /// refused at its `add` (a `LimitError`), never taken and then left out of the table the game reads, where it
+    /// would still hold its place against another mod. Two mods, 600 gives each.
+    #[test]
+    fn event_gives_past_the_games_table_are_refused_at_their_add() {
+        let main = MainThread::for_tests();
+        let s = two_mods(&main);
+        let max = game_core::layout::rewards::GIFTS_MAX;
+        for i in 0..600 {
+            reward(&s, &main, A, &gift_rule(&format!("Item_A{i}"), None, "Item_Bomb")).expect("a's give");
+        }
+        for i in 0..max - 600 {
+            reward(&s, &main, B, &gift_rule(&format!("Item_B{i}"), None, "Item_Bomb")).expect("b's give");
+        }
+        let e = reward(&s, &main, B, &gift_rule("Item_B_last", None, "Item_Bomb")).expect_err("the table full");
+        assert_eq!(e.class, ErrorClass::Limit, "{e}");
+        assert_eq!(gifts(&s).len(), max, "every give taken is in the table");
+        reward(&s, &main, B, &drop_rule("00000000000000b2", "Item_Arrow")).expect("a chest's reward still has room");
+    }
+
+    /// A price for offers another mod has is refused as the clash it is (`ClaimError` naming both, the Mods tab's
+    /// note), even when the prices' table is full: the clash is told before the room.
+    #[test]
+    fn a_clash_is_told_even_with_the_table_full() {
+        let main = MainThread::for_tests();
+        let s = two_mods(&main);
+        let max = game_core::layout::rewards::PRICES_MAX;
+        for i in 0..max {
+            price(&s, &main, A, &price_rule(Some("Item_Bomb"), Some(&format!("Map{i}")), 1)).expect("a's price");
+        }
+        let e = price(&s, &main, B, &price_rule(Some("Item_Bomb"), Some("Map0"), 2)).expect_err("a's offers");
+        assert_eq!(e.class, ErrorClass::Claim, "{e}");
+        assert!(e.message.contains(A) && e.message.contains(B), "{e}");
+        assert!(s.claims.borrow().note(B).contains(A), "the Mods tab's note");
+        let e = price(&s, &main, B, &price_rule(Some("Item_Bomb"), Some("Elsewhere"), 2)).expect_err("no room");
+        assert_eq!(e.class, ErrorClass::Limit, "{e}");
     }
 }
