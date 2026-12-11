@@ -134,6 +134,23 @@ change is its parameters, its table rows and its model:
 It behaves as what it copies, unless you give it a behaviour of your own: a [scripted component](behaviour.md) (`scripts`)
 or a changed copy of its [behaviour tree](behaviour.md#trees), [new nodes](behaviour.md#new-nodes) and all.
 
+**A copy of a character that passes through the ground falls through it.** Some of the game's characters have a
+physics that does not stand on the ground: its character controller's `DefaultMoveState` is `"Free"` (a Kokiri's
+physics file is then named `..._ThroughGround`). Several of the Kokiri children are, and a few dozen Hylian, Goron and
+Zora characters, shopkeepers among them; so are the flying ones (fairies, Poes), whose copies were not tried. To tell
+one, read its physics from your mod's entry script (with `content.read`, [below](#reading-the-games-data)):
+`(await read.component("Npc_Kokiri_009_Child", "Physics"))?.ControllerSetPath?.PathCharacterController?.DefaultMoveState`,
+the actor by its game name or your actor's id (`":Id"`). The game holds its own one where it is; a copy, under its new name, is
+not held. It falls from its first frames and the game takes it away about two seconds later, far below the floor:
+after [`actors.spawn`](actors.md#spawning) settles with its key, `actors.list({ key })` comes back empty. A game run
+has shown it for copies of `Npc_Kokiri_009_Child`, `Npc_Kokiri_002_Child`, `Npc_Kokiri_011_Child` and
+`Npc_Hylia_050_Child`, each beside the game's own, which stood. Give such a copy a physics that stands: the same file
+without `_ThroughGround`, when the pack has it (`add: [{ ref: "PhysicsRef", file:
+"Component/Physics/Npc_Kokiri_WC_001.engine__component__PhysicsParam.bgyml" }]` for `Npc_Kokiri_009_Child`), or
+another actor's (`add: [{ ref: "PhysicsRef", from: "Npc_Kokiri_011_Child_NoThroughGround" }]`). Both copies of
+`Npc_Kokiri_009_Child` stood in the run. Changing only `DefaultMoveState` to `"OnGround"` does not help (tried on
+`Npc_Kokiri_009_Child`'s copy).
+
 ### A talk of its own
 
 A copy of one of the game's characters talks as that character does: its schedule (its `AISchedule` component) starts
@@ -322,8 +339,14 @@ actor({
   component's file and their values. The copy gets its own copy of the file, changed. **A path may go through a file the
   component names**: a component's value `"Work/Life/LifeParameters/X.game__life__LifeParameters.gyml"` is another
   file of the pack, and `"LifeParameters/MaxLife"` goes on inside it; that file is copied under your actor's name too,
-  and the copy names it (four files down at most: the drop above is three). A path the file lacks but its parent file
-  has is added to the copy.
+  and the copy names it (four files down at most: the drop above is three). Each file gets its own copy, under the
+  first of these names that is free: `<actor>`, `<actor>_<file>` (the file's own name added), `<actor>_<8 hex digits>`
+  (its path's hash). So when paths go through several files of one folder and type (an AttentionSender's `ClientList/0`
+  and `ClientList/1`), each takes the first of those names still free: usually `<actor>` for the first and
+  `<actor>_<file>` for the others. A name is taken by another copy, by a
+  file your actor's other changes and adds put in, or by a file your actor already has; one too long for the pack (255
+  bytes with its folder and type) or not ASCII is passed over too. With none free the pack is refused
+  (`pack.made_twice`), never merged. A path the file lacks but its parent file has is added to the copy.
 - **Relative values**: `{ $add: x }` or `{ $mul: x }` in place of a value changes the number the game's file has (an
   integer stays one, rounded): your change follows the player's game and the other mods' changes of it.
 - **`add`**: components it gets, at most 32: `{ ref, file }`, a component file the pack has
@@ -1039,6 +1062,56 @@ from Link; `world.travel(<map>, { start })` then takes Link where you want). A s
 always. In the fake game (no game
 files) nothing is changed. **Preview**: the light of a map of yours is
 being worked out (docs/dev/reference/content.md#maps).
+
+## A game file at another path (alias)
+
+```ts
+import { alias } from "longshot/content";
+
+alias({
+  from: "Model/Player_Adult_Demo_Animation.Skeleton.bfres.zs",   // the game's file
+  to: "Model/Player_Adult_02_H_Animation.Skeleton.bfres.zs",     // where the game finds it too
+});
+```
+
+`alias` serves one of the game's own files at a second path of its RomFS: where the game asks for `to`, it reads a copy
+of `from`. The copy is made by the content stage on the player's PC from **their own game**, once (each start reads
+`from` to see whether it changed; a game update that changes it makes the copy again), so your mod ships nothing of the
+game. It needs `content.add`, and returns `to`.
+
+It is for a file the game expects beside another and lacks. The case it was made for: an actor that plays another
+actor's animation file **retargeted** (`IsRetarget: true` in its Animation component's `AnimationResources`, as the
+game's young Epona plays the adult horse's) needs the skeleton that file was made for, `<file>.Skeleton.bfres.zs`
+beside it in `Model/`. Only some of the game's animation files have one. Name a file without one and the game waits for it
+when it loads the actor, and the load never ends. A skeleton of the same model served under the file's name is enough
+(the mod needs `content.patch` for the patch and `content.add` for the alias):
+
+```ts
+import { alias, patch } from "longshot/content";
+
+// child Link plays adult Link's riding clips, fitted to his own skeleton
+patch({
+  target: "Component/AnimationParam/Player_Child.engine__component__AnimationParam.bgyml",
+  ops: [{ op: "add", path: "AnimationResources/-",
+          value: { IsRetarget: true, RetargetModel: "Skeleton", ModelProjectName: "Player_Adult_02_H_Animation" } }],
+});
+alias({
+  from: "Model/Player_Adult_Demo_Animation.Skeleton.bfres.zs",
+  to: "Model/Player_Adult_02_H_Animation.Skeleton.bfres.zs",
+});
+```
+
+| Field | What |
+|---|---|
+| `from` | the game's file: its RomFS path, at most 255 bytes, `/` between its parts, no leading `/`, no `.` or `..` part, no `\` or `:` |
+| `to` | the path it is served at too, the same rules, and a path every system can write: at most 24 parts, each a name Windows holds too (no device name such as `CON`, no `.` or space at its end, none of `<>:"\|?*`), no folder ending in `.zs` (the layers read such a folder as an archive's members), and no part ending in `.new`; it ends in `.zs` when `from` does, and not when it does not (in any case) |
+
+A `from` the game does not have, or cannot read (over 256 MiB, or not decoded), is not served: the log says which
+(`mods: <id>: content: romfs/<to> is not made: ...`), and the copy is tried again at the next start, as it is after a
+write that failed (a full disk). A `to` the game has already is served the copy in its place, as a file of your mod's
+`romfs/` would be, and two mods' files at one path follow the list's order ([files](files.md)). A `to` one of your
+mod's own declarations makes already (a `sound`'s stream, an item's icon) is that declaration's: the alias is left
+out. One alias a path in a mod.
 
 ## Flags
 

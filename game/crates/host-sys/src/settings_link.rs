@@ -119,6 +119,11 @@ pub const ROW_DLSS_SMALL_VRAM: u32 = 1 << 5;
 pub const ROW_HANDHELD: u32 = 1 << 6;
 /// Frame generation holds NVIDIA Reflex at On over the row's Off.
 pub const ROW_REFLEX_FG: u32 = 1 << 7;
+/// MFG Unlocker (a community mod, NVIDIA GPU only) is loaded beside the game's program while DLSS FG can run on an RTX 20
+/// or 30: the Frame gen. multiplier's 2x and up are tagged experimental.
+pub const ROW_MFG_UNLOCKER_FROM_2X: u32 = 1 << 8;
+/// The same on an RTX 40, whose own DLSS FG makes 2x: its 3x and up are tagged experimental.
+pub const ROW_MFG_UNLOCKER_FROM_3X: u32 = 1 << 9;
 
 /// `LsCapabilities` (`game/settings_caps.h`): what this PC can run.
 #[repr(C)]
@@ -776,7 +781,7 @@ pub struct LsFrameStats {
     pub vram_over: u32,
     pub shaders_built: i32,
     pub draws_left_out: i32,
-    pub reserved: u32,
+    pub framegen_with: u32,
     pub fps: f64,
     pub game_fps: f64,
     pub target_ms: f64,
@@ -812,7 +817,7 @@ impl Default for LsFrameStats {
             vram_over: 0,
             shaders_built: 0,
             draws_left_out: 0,
-            reserved: 0,
+            framegen_with: 0,
             fps: 0.0,
             game_fps: 0.0,
             target_ms: 0.0,
@@ -1403,7 +1408,7 @@ mod tests {
                 "vram_over",
                 "shaders_built",
                 "draws_left_out",
-                "reserved",
+                "framegen_with",
                 "fps",
                 "game_fps",
                 "target_ms",
@@ -1446,6 +1451,8 @@ mod tests {
             ("LS_ROW_DLSS_SMALL_VRAM", ROW_DLSS_SMALL_VRAM),
             ("LS_ROW_HANDHELD", ROW_HANDHELD),
             ("LS_ROW_REFLEX_FG", ROW_REFLEX_FG),
+            ("LS_ROW_MFG_UNLOCKER_FROM_2X", ROW_MFG_UNLOCKER_FROM_2X),
+            ("LS_ROW_MFG_UNLOCKER_FROM_3X", ROW_MFG_UNLOCKER_FROM_3X),
         ] {
             assert!(CAPS_H.contains(&format!("{name} = 1u << {}", bit.trailing_zeros())), "{name}: the header's bit");
         }
@@ -1491,7 +1498,7 @@ mod tests {
                 "vram_over",
                 "shaders_built",
                 "draws_left_out",
-                "reserved",
+                "framegen_with",
                 "fps",
                 "game_fps",
                 "target_ms",
