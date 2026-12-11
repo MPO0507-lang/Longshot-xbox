@@ -106,7 +106,7 @@
   #tourcard { position:fixed; width:min(360px, calc(100vw - 24px)); max-height:calc(100vh - 24px); overflow:auto; background:var(--surf); border-radius:8px; padding:14px 16px 12px;
               box-shadow:0 8px 28px rgba(0,0,0,.25); }
   #tourcard h2 { margin:0 0 4px; font-size:16px; font-weight:600; } #tourcard p { margin:0 0 10px; }
-  #tourcard .tnav { display:flex; gap:8px; align-items:center; } #tourcard .tnav span { flex:1; color:var(--ink2); font-size:12px; }
+  #tourcard .tnav { position:sticky; bottom:-12px; background:var(--surf); padding:6px 0 12px; display:flex; gap:8px; align-items:center; } #tourcard .tnav span { flex:1; color:var(--ink2); font-size:12px; }
   #tourcard button { border:1px solid var(--line); background:var(--surf); border-radius:6px; padding:4px 12px; cursor:pointer; }
   #tourcard button.primary { background:var(--ink); color:#fff; border-color:var(--ink); }
   #showing { color:var(--ink2); margin-left:10px; }
@@ -354,10 +354,10 @@ function start(M) {
   const cv = $("cv"), ctx = cv.getContext("2d");
   let budget;
   function draw() {
+    crumbs();   // (first: a breadcrumb that wraps changes the canvas's size)
     const r = cv.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
     cv.width = r.width * dpr; cv.height = r.height * dpr; ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, r.width, r.height); rects = []; budget = 40000;
-    crumbs();
     if (!view.items.length) { ctx.fillStyle = "#5a6672"; ctx.font = "14px Bahnschrift, system-ui";
       ctx.fillText(metric() === "time" && thr >= 0 && !Object.keys(S.threads[thr].fns).length ? `${S.threads[thr].name} runs no game code: open the Overhead tab to see its time.`
         : "No function matches these filters. Turn a filter off or clear the search.", 20, 32); return; }
@@ -543,7 +543,7 @@ function start(M) {
       return `<span class="tbar" role="img" aria-label="running ${occ(t).toFixed(1)} %">` + LAYER_ORDER.filter(l => t.lay[l]).map(l => { const v = occ(t) * t.lay[l] / tot;
         return `<i style="width:${v}%;background:${LCOL[l]}" title="${LNAME[l]}: ${v.toFixed(1)} % of its time"></i>`; }).join("") + `<b class="sat" title="${w}"></b></span>`; };
     const badge = t => !lim(t) ? "" : L.kind === "chain" ? `<span class="badge near">closest to the limit</span>` : `<span class="badge">the limit</span>`;
-    const list = rows => rows.length ? `<ul class="fnl">${rows.map(([k, v]) => `<li><span>${esc(k)}</span><span class="num">${v} %</span></li>`).join("")}</ul>` : `<p class="note">never waits</p>`;
+    const list = rows => rows.length ? `<ul class="fnl">${rows.map(([k, v]) => `<li><span>${esc(k)}</span><span class="num">${v} %</span></li>`).join("")}</ul>` : `<p class="note">no wait sampled</p>`;
     const row = t => { const j = S.threads.indexOf(t);
       return `<details class="trow${lim(t) ? (L.kind === "chain" ? " near" : " lim") : ""}"><summary><span class="tname"><b>${esc(t.name)}</b>${badge(t)}` +
         `${t.serial ? `<span class="tag" title="The game's main or presentation thread: every frame passes through it">frame path</span>` : ""}` +
@@ -563,7 +563,7 @@ function start(M) {
       `<p class="note">${srcNote()}${frame ? ` A frame takes ${frame.toFixed(1)} ms.` : ""} A bar is one thread's time: coloured while it runs, light grey while it waits. ` +
       `Past the dashed line (90 %) a thread has no time left, so it caps the frame rate.</p>` +
       `<div class="tlegend">${LAYER_ORDER.filter(l => S.threads.some(t => t.lay[l])).map(l => `<span><i class="key" style="background:${LCOL[l]}"></i>${LNAME[l]}</span>`).join("")}` +
-      `<span><i class="key" style="background:#eef1f3;outline:1px solid var(--line)"></i>Waiting</span></div>` +
+      `<span><i class="key" style="background:#eef1f3;outline:1px solid var(--line)"></i>Waiting, or not running yet or any more</span></div>` +
       `<div class="thead"><span>thread</span><span>its time: running, then waiting</span><span>running</span><span>CPU a frame</span></div>` +
       gpu + keep.map(row).join("") +
       (quiet.length ? `<details class="trow"><summary><span class="tname muted">${quiet.length} quiet threads, running under 1 % of the time</span></summary><div>${quiet.map(row).join("")}</div></details>` : "") +
@@ -702,7 +702,7 @@ function start(M) {
       `<p class="note">None yet. Select frames, say what happens there, and mark them: marks go into the exported report.</p>`;
     for (const li of el.querySelectorAll("li")) li.onclick = ev => { const m = marks[+li.dataset.j];
       if (ev.target.dataset.x !== undefined) { marks.splice(+ev.target.dataset.x, 1); marksShow(); return; }
-      let j = S.frames.findIndex((f, i) => (f.ri ?? i) === m.ri && f.run === m.run); if (j < 0) j = S.frames.findIndex(f => f.run === m.run); if (j < 0) return;
+      let j = S.frames.findIndex((f, i) => (f.ri ?? i) === m.ri && f.run === m.run); if (j < 0 && S.frames.filter(f => f.run === m.run).length === 1) j = S.frames.findIndex(f => f.run === m.run); if (j < 0) return;
       if (j !== fr) { fr = j; fsel = m.from < 0 ? "slow" : [m.from, m.to]; frameView(); } else { fsel = m.from < 0 ? "slow" : [m.from, m.to]; fselShow(); } };
   }
 
@@ -751,7 +751,7 @@ function start(M) {
     X.frames = X.frames.filter(F => { const k = F.ms.length;   // (a run whose arrays don't all have a value a frame is left out)
       return k && [F.end, F.inst, F.fns, ...F.threads.map(t => t[2]), ...Object.values(F.lay)].every(a => a.length === k) &&
         F.fns.every(f => f.every(([j]) => j >= 0 && j < F.keys.length && Number.isInteger(j))) &&
-        F.end.every((e, j) => e >= 0 && e < 864e5 && (!j || e >= F.end[j - 1])) && F.ms.every((x, j) => x > 0 && x <= 6e4 && x <= F.end[j] + 0.01 && (!j || F.end[j] - x >= F.end[j - 1] - 0.05)); });   // (end and ms are each rounded to 0.01 ms)
+        F.end.every((e, j) => e >= 0 && e < 864e5 && (!j || e >= F.end[j - 1])) && F.ms.every((x, j) => x > 0 && x <= 6e4 && x <= F.end[j] + 0.01 && (!j || F.end[j] - x >= F.end[j - 1] - 0.02)); });   // (end and ms are each rounded to 0.01 ms)
     const m2 = arr(R.marks).filter(m => m && typeof m === "object").map(m => ({run: str(m.run), ri: Math.trunc(n(m.ri)), from: Math.trunc(n(m.from)), to: Math.trunc(n(m.to)), note: str(m.note)}));
     if (S === OWN) ownMarks = marks;
     S = X; marks = m2;
