@@ -261,15 +261,19 @@ game's and the placements that play its parts, as a dungeon's locked door and it
 
 ```json
 { "op": "add", "hash": "0x5a7e00c3d1f2a4b6", "group": true,
-  "value": { "InstanceName": "DungeonDoorSingleWithChainLockSet_de9c_a4b6",
-             "Logic": "Logic/Module/DungeonDoorSingleWithChainLockSet/DungeonDoorSingleWithChainLockSet_de9c.logic.module.ain",
+  "value": { "Logic": "Logic/Module/DungeonDoorSingleWithChainLockSet/DungeonDoorSingleWithChainLockSet_de9c.logic.module.ain",
              "References": [ { "Id": "DoorLocator_Dungeon_2733", "Path": "DoorLocator_Dungeon_2733",
                                "Reference": "0x1234567890abcdef" } ] } }
 ```
 
 Its `Hash` is the op's (a hash the file has a group of already does not add) and each reference's `Reference` names a
-placement by its hash. A placement's `Links` (`Dst`, `Src`: hashes) are written with it, in its `add`'s value. A content
-module's [`place`](content.md#placements) writes these, with its `logic` and `links`.
+placement by its hash; the rest is written as given. This is the shape of the game's own groups of one module: `Logic`
+and `References`, each reference's `Id` and `Path` the part's name in the module; most carry no `InstanceName` (the
+locked door's set does not). A placement's `Links` (`Dst`, `Src`: hashes) are written with it, in its `add`'s value. A
+content module's [`place`](content.md#placements) writes these, with its `logic` and `links`.
+
+In every placements `add`, a `Links` entry's `Dst` and `Src` written as hash text (`"0x"` and up to 16 hex digits) are
+made the uint64 the game's files have, as a group's `Reference` is; a number stays as it is.
 
 **Rails of a map** (`"rails"`): a map's static file also lists its rails, the lines its actors move along (a walker's
 path, a moving platform's), each named by its 64-bit `Hash`.

@@ -763,6 +763,9 @@ fn place_ok(c: &Content, d: &Json) -> R<String> {
         if g.as_object().is_none() {
             bail!("{what} is {{ module, as, parts }}");
         }
+        if layer != Some("static") {
+            bail!("{what} goes with \"layer\": \"static\": a map's AI groups are in its static file");
+        }
         only(g, &["module", "as", "parts"], what)?;
         if str_field(g, "module").and_then(module_base).is_none() {
             bail!("{what}: \"module\" is a game logic module's name, ending in _ and 4 hex digits (SomeDoorSet_de9c)");

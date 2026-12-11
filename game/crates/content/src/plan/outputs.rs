@@ -684,14 +684,16 @@ impl Content {
                     b.s("]");
                 }
                 b.s("}}");
-                // (its logic module: an AI group of the file, the placement and its parts the group's references)
+                // (its logic module: an AI group of the file, the placement and its parts the group's references, in
+                // the shape of the game's own groups of one module: its Hash, its Logic and its References, each
+                // reference's Id and Path the part's name and its Reference the placement's hash; most of them carry no
+                // InstanceName, and the door-and-locks set's does not)
                 if let Some(g) = e.json.get("logic") {
                     let module = str_field(g, "module").unwrap_or_default();
                     let base = module_base(module).unwrap_or_default();
                     let hash = place_hash(&self.mod_id, file, &format!("{}.Logic", e.id));
                     b.s(&format!(
-                        ",\n  {{\"op\": \"add\", \"hash\": \"0x{hash:016x}\", \"group\": true, \"value\": {{\"InstanceName\": \"{module}_{:04x}\", \"Logic\": \"Logic/Module/{base}/{module}.logic.module.ain\", \"References\": [",
-                        hash & 0xffff
+                        ",\n  {{\"op\": \"add\", \"hash\": \"0x{hash:016x}\", \"group\": true, \"value\": {{\"Logic\": \"Logic/Module/{base}/{module}.logic.module.ain\", \"References\": ["
                     ));
                     let mut refs = vec![(str_field(g, "as").unwrap_or_default(), own)];
                     for (k, v) in g.get("parts").and_then(Json::as_object).into_iter().flatten() {
@@ -2037,7 +2039,18 @@ mod tests {
             assert_eq!(groups[0].get("Hash"), Some(&h("Door.Logic")));
             let logic = "Logic/Module/DoorSet/DoorSet_de9c.logic.module.ain";
             assert_eq!(groups[0].get("Logic"), Some(&Node::String(logic.into())));
+            let keys = |n: &Node| n.as_dict().unwrap().iter().map(|(k, _)| k.to_vec()).collect::<Vec<_>>();
+            let names = |l: &[&str]| l.iter().map(|k| k.as_bytes().to_vec()).collect::<Vec<_>>();
+            assert_eq!(
+                keys(&groups[0]),
+                names(&["Hash", "Logic", "References"]),
+                "no InstanceName: the game's own shape"
+            );
             let refs = groups[0].get("References").unwrap().as_array().unwrap();
+            for r in refs {
+                assert_eq!(keys(r), names(&["Id", "Path", "Reference"]), "each names a placement");
+                assert_eq!(r.get("Id"), r.get("Path"));
+            }
             let ids: Vec<_> = refs.iter().map(|r| (r.get("Id").cloned(), r.get("Reference").cloned())).collect();
             let s = |v: &str| Some(Node::String(v.into()));
             assert_eq!(

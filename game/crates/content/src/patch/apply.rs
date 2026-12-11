@@ -723,7 +723,8 @@ fn apply_place(doc: &mut Document, op: &PatchOp) -> Result<(), Why> {
 }
 
 /// An AI group added to the file's `AiGroups` (a static layout's): its `Hash` the op's, each reference's `Reference`
-/// (a placement's hash, or the logic instance's own) written as `"0x"` text and made a uint64.
+/// (a placement's hash) written as `"0x"` text and made a uint64; the group's other keys (`Logic`, an `InstanceName`) and
+/// a reference's (`Id`, `Path`) as given.
 fn add_group(root: &mut Dict, op: &PatchOp) -> Result<(), Why> {
     if root.get("AiGroups").is_none() {
         root.insert("AiGroups", Node::Array(Vec::new()));
@@ -1546,11 +1547,10 @@ mod tests {
               {"op": "add", "hash": "0x2", "value": {"Gyaml": "Obj_Lock", "Translate": [0, 0, 0]}},
               {"op": "add", "hash": "0x1", "value": {"Gyaml": "Obj_Door", "Translate": [0, 0, 0],
                 "Links": [{"Dst": "0x2", "Gyaml": "Reference", "Name": "Reference", "Src": "0x1"}]}},
-              {"op": "add", "hash": "0xa1", "group": true, "value": {"References": [
+              {"op": "add", "hash": "0xa1", "group": true, "value": {"Logic": "Logic/Module/Set/Set_00a1.logic.module.ain",
+                "References": [
                 {"Id": "Lock_1", "Path": "Lock_1", "Reference": "0x2"},
-                {"Id": "Door_1", "Path": "Door_1", "Reference": "0x1"},
-                {"Id": "AiGroup", "InstanceName": "Set_1", "Logic": "Logic/Module/Set/Set.logic.module.ain", "Path": "AiGroup",
-                 "Reference": "0xfedcba9876543210"}]}},
+                {"Id": "Door_1", "Path": "Door_1", "Reference": "0xfedcba9876543210"}]}},
               {"op": "add", "hash": "0xa1", "group": true, "value": {"References": []}},
               {"op": "add", "hash": "0xa2", "group": true, "value": {"References": [{"Id": "X", "Reference": 5}]}}]}"#,
         );
@@ -1570,10 +1570,11 @@ mod tests {
         let groups = r.get("AiGroups").unwrap().as_array().unwrap();
         assert_eq!(groups.len(), 1, "the group refused leaves nothing");
         assert_eq!(groups[0].get("Hash"), Some(&Node::UInt64(0xa1)));
+        assert_eq!(groups[0].get("Logic"), Some(&Node::string("Logic/Module/Set/Set_00a1.logic.module.ain")));
         let refs = groups[0].get("References").unwrap().as_array().unwrap();
         assert_eq!(refs[0].get("Reference"), Some(&Node::UInt64(0x2)));
-        assert_eq!(refs[2].get("Reference"), Some(&Node::UInt64(0xfedc_ba98_7654_3210)));
-        assert_eq!(refs[2].get("Logic"), Some(&Node::string("Logic/Module/Set/Set.logic.module.ain")));
+        assert_eq!(refs[1].get("Reference"), Some(&Node::UInt64(0xfedc_ba98_7654_3210)));
+        assert_eq!(refs[1].get("Path"), Some(&Node::string("Door_1")));
     }
 
     fn flag_list() -> Document {

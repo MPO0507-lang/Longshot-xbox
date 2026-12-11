@@ -391,7 +391,7 @@ names it as `<map>/<its id without 0x>` when the game saves it as a check.
   (`DungeonDoorSingleWithChainLockSet_de9c`), this placement's part in it (`as`) and the others' (`parts`). It is the map
   file's AI group, as the game's are, so place them with `layer: "static"`. The parts' names, where each part stands and
   what the door's `params` and `name` are come from a dungeon of the game's that has the same set: copy them from its
-  static file.
+  static file. `logic` is refused outside the static layer.
 
 ```ts
 const at = { map: temple, age: "none", layer: "static" } as const;

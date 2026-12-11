@@ -159,7 +159,7 @@ export type ContentPlace = {
   readonly links?: readonly string[];
   /** The game's logic module it plays a part in, which ties it to the others (a door, its locks): the module's name
    *  (`DungeonDoorSingleWithChainLockSet_de9c`), this placement's part in it (`as`) and the others', each a placement as
-   *  in `links`. The map file's AI group, in a static layer as the game's are. */
+   *  in `links`. The map file's AI group: `layer: "static"`, as the game's are (refused in the other). */
   readonly logic?: {
     readonly module: string;
     readonly as: string;
