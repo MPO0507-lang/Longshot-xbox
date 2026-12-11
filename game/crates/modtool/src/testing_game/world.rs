@@ -393,16 +393,19 @@ fn read_u64(at: u64) -> u64 {
 
 /// A spawn's actor file name, from its text.
 fn spawn_text(at: u64) -> String {
-    let b = host_sys::fake::read(at, 64);
+    text_upto(at, 64)
+}
+
+/// A NUL-ended text in the fake game's memory, read at most `max` bytes.
+fn text_upto(at: u64, max: usize) -> String {
+    let b = host_sys::fake::read(at, max);
     let n = b.iter().position(|&c| c == 0).unwrap_or(b.len());
     String::from_utf8_lossy(&b[..n]).into_owned()
 }
 
 /// A NUL-ended text in the fake game's memory.
 fn mem_text(at: u64) -> String {
-    let b = host_sys::fake::read(at, game_core::layout::items::POUCH_NAME_MAX);
-    let n = b.iter().position(|&c| c == 0).unwrap_or(b.len());
-    String::from_utf8_lossy(&b[..n]).into_owned()
+    text_upto(at, game_core::layout::items::POUCH_NAME_MAX)
 }
 
 /// The pouch's add (`delta` > 0, its sites hit: x1 the cell holding the name's pointer, w3 the count, w4 the game's
@@ -1036,8 +1039,7 @@ impl World {
                 &host_sys::fake::read(link + lt::LINK_ID.offset(), 4),
             );
             // (the bone's room only: the last slot's block ends with it)
-            let b = host_sys::fake::read(read_u64(req + lt::REQ_BONE as u64), game_core::attach::BONE_MAX);
-            let bone = String::from_utf8_lossy(&b[..b.iter().position(|&c| c == 0).unwrap_or(b.len())]).into_owned();
+            let bone = text_upto(read_u64(req + lt::REQ_BONE as u64), game_core::attach::BONE_MAX);
             let ty =
                 u32::from_le_bytes(host_sys::fake::read(req + lt::REQ_TYPE as u64, 4).try_into().unwrap_or_default());
             let f = |i: u64| {

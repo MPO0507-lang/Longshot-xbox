@@ -270,6 +270,8 @@ const past = async (game, assert, gone) => {{
       if (game.attached.ended.length !== cleared + 1) refused.push([i, "not cleared"]);
       if (gone) game.removeActor("rock" + i);
       await game.frames(1);
+      // (no attach since: only the frame's sweep can have given the slot back)
+      if (game.attachSlotsBusy !== 0) refused.push([i, "slot kept: " + game.attachSlotsBusy]);
     }}
     assert.deepEqual(refused, [], "every attach took a slot: " + JSON.stringify(refused.slice(0, 2)));
     assert.equal(game.attached.live.length, 0, "none left bound");

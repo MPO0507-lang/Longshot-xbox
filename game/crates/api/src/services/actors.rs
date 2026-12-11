@@ -1544,6 +1544,8 @@ impl ActorsApi for Services {
 
     fn detach(&self, cx: &mut CallCx<'_>, child: Handle) -> ApiResult<bool> {
         let main = cx.main()?;
+        // (an attachment the game ended is gone here, as `attached` says: false whenever the row would go)
+        self.attach_sweep(main);
         match self.attach_drop(main, cx.mod_id, child) {
             Some(k) => {
                 self.live_end(k);
