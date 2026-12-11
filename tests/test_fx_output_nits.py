@@ -11,7 +11,7 @@ crash or a lost device.
 The check compiles the real code, cut out of vk_effects.cpp with stand-ins for Vulkan: make_output's loop that makes a
 pass's pipelines, runs, in_stage, nits_format, and fx_output_run's two lines that choose the format a last pass is bound
 in. For two effects of each kind (SDR only, hdr, hdr in full floats), each way the game presents, both stages and a small
-GPU or not, and the driver refusing one effect's full-float pipeline or not: the stage is drawn in the format it should
+GPU or not, the driver refusing one effect's full-float pipeline or not, and either effect switched off: the stage is drawn in the format it should
 be (RGBA8 for the SDR picture; in nits, full floats only while an effect asks for them on a GPU that is not small and no
 effect of the stage lost that pipeline), every effect the stage runs has a pipeline in that format, an effect whose
 full-float pipeline was refused is still made, and an effect makes no full-float pipeline it can never draw with (none on
@@ -116,6 +116,7 @@ int main() {
             for (int b = 0; b < 3; b++) {
                 State s;
                 small_now = small;
+                s.player_off.clear();
                 for (int hdr : {a, b}) {
                     refuse32 = refused == (int)s.fx.size() + 1;
                     Effect ef;
@@ -135,8 +136,13 @@ int main() {
                     }
                     s.fx.push_back(ef);
                 }
+                // (off: a mask of the effects the player switched off: the format follows the ones still running)
+                for (int off = 0; off < 4; off++)
                 for (int present = MKWVK_FX_PRESENT_SDR; present <= MKWVK_FX_PRESENT_NATIVE; present++)
                     for (int stage = MKWVK_FX_STAGE_SDR; stage <= MKWVK_FX_STAGE_NITS; stage++) {
+                        s.player_off.clear();
+                        for (int k = 0; k < 2; k++)
+                            if (off >> k & 1) s.player_off.insert(k + 1);
                         const int fi = bound_format(s, stage, present);
                         // (the format it should be: RGBA8 for the SDR picture; in nits, full floats while an effect of the
                         // stage asks for them on a GPU that is not small and none of its effects lost that pipeline)
