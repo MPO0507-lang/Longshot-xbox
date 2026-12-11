@@ -51,7 +51,8 @@ if (turbo.held()) { /* ... */ }
   is open, a text field is typed into, a Keybind listens, or a popped-out window or another program's window has the
   focus. Only the keyboard's key: the action's controller chord, a mouse button and Longshot's own keys (F1, Insert,
   Esc, a mod's debug page's key) stay the window's or Longshot's, as without it. Without it, a window with the input
-  takes the key.
+  takes the key. The UI sees a text field or Keybind take the input as the frame it took it ends: a press of the key in
+  that frame, or the next, does not reach the field (in the first it can still fire the action). Only a key typed within a frame of the field's focus is lost.
 - The game's log names each action's key and chord as the action is made (`mods: you/turbo: action turbo on key T and
   pad zl+zr`) and its first press (`action turbo pressed, its first time (by key T)`): when a key seems to do nothing,
   the log says whether it reached your mod.

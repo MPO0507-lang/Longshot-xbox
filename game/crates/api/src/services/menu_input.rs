@@ -705,7 +705,9 @@ impl Menu {
         // (an `inWindows` action's key, a mod's window having the input with nothing typed: the action's, not the UI's
         //  (an editor's arrows nudge, the window's focus stays where it is). The action reads the host's own latch: the
         //  key's presses in the window's queue are dropped, now and at the present after it was last kept, so none is
-        //  left for a page or a Keybind once it is the UI's again)
+        //  left for a page or a Keybind once it is the UI's again. Read from the last present's flags: a field or Keybind
+        //  that takes the input in this present is seen at the next, so the key's presses in this one and the next do
+        //  not reach it (accepted: docs/modding/input.md))
         let kept = self.window_keys_now();
         for key in kept.iter().chain(&self.window_kept) {
             take(*key);
