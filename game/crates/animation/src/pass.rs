@@ -304,9 +304,17 @@ const SKIP: u8 = 7;
 /// the model.
 const TRANSIENT: [c_int; 3] = [8, 4, 6];
 
+struct Declined {
+    /// A bit for each slot with skips remaining. An empty table needs no hash or key lookup.
+    active: Cell<u64>,
+    entries: [Cell<(Key, u8)>; MEMO],
+}
+
 thread_local! {
-    /// The models whose last pass declined on this thread, by model, with the calls left before the kernel tries again.
-    static DECLINED: RefCell<[(Key, u8); MEMO]> = const { RefCell::new([((0, 0, 0), 0); MEMO]) };
+    static DECLINED: Declined = const { Declined {
+        active: Cell::new(0),
+        entries: [const { Cell::new(((0, 0, 0), 0)) }; MEMO],
+    } };
 }
 
 fn memo_slot(k: Key) -> usize {
@@ -316,33 +324,47 @@ fn memo_slot(k: Key) -> usize {
 /// Whether this call of a model whose last pass declined runs lifted at once (its kernel not run): every call but each
 /// 8th, which tries the kernel again.
 fn again(k: Key) -> bool {
-    DECLINED.with_borrow_mut(|m| {
-        let e = &mut m[memo_slot(k)];
-        if e.0 == k && e.1 > 0 {
-            e.1 -= 1;
-            return true;
+    DECLINED.with(|m| {
+        let active = m.active.get();
+        if active == 0 {
+            return false;
         }
-        false
+        let slot = memo_slot(k);
+        let bit = 1 << slot;
+        if active & bit == 0 {
+            return false;
+        }
+        let entry = &m.entries[slot];
+        let (saved, left) = entry.get();
+        if saved != k {
+            return false;
+        }
+        if left == 1 {
+            m.active.set(active & !bit);
+        } else {
+            entry.set((saved, left - 1));
+        }
+        true
     })
 }
 
 /// The kernel's outcome on a model: declined (not for a passing reason), it is skipped for its next calls; answered,
 /// forgotten.
 fn remember(k: Key, declined: bool) {
-    DECLINED.with_borrow_mut(|m| {
-        let e = &mut m[memo_slot(k)];
-        if declined {
-            *e = (k, SKIP);
-        } else if e.0 == k {
-            *e = ((0, 0, 0), 0);
-        }
-    });
+    // A matching active entry would have skipped the call. Only a persistent decline changes the table here.
+    if declined {
+        DECLINED.with(|m| {
+            let slot = memo_slot(k);
+            m.entries[slot].set((k, SKIP));
+            m.active.set(m.active.get() | 1 << slot);
+        });
+    }
 }
 
 /// (the offline proof's and the tests') The models remembered as declined, forgotten.
 #[cfg(any(test, feature = "fake"))]
 pub(crate) fn forget_declined() {
-    DECLINED.with_borrow_mut(|m| *m = [((0, 0, 0), 0); MEMO]);
+    DECLINED.with(|m| m.active.set(0));
 }
 
 thread_local! {

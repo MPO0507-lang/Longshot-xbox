@@ -137,7 +137,8 @@ returns zero and the translated primary part executes on the original memory. Th
 targets and material records execute in the game on both paths. The kernel runs inside
 `native_hook::fp::at_default`, which may leave a sticky flag the kernel raised.
 
-The decline memory keys on the model, binding source and primary mask bit. A persistent decline skips seven
+The decline memory keys on the model, binding source and primary mask bit. An empty table skips the hash and
+key lookup. A persistent decline skips seven
 matching calls before retry. A transient decline retries on the next call. In plain mode `HOS_AB` may flip
 the switch. Pass counters are collected in check mode. Setting `HOS_NATIVE_ANIMATION_PASS=0` installs neither
 pass callback.
