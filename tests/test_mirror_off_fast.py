@@ -93,6 +93,7 @@ FIXTURE = r"""
 #include <cstring>
 #include <deque>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -906,7 +907,8 @@ static void test_startup_line() {
             size_t lines = 0;   // (the switch's lines: this one alone)
             for (size_t at = g_log.find("RX_VK_MIRROR_OFF_FAST"); at != std::string::npos; at = g_log.find("RX_VK_MIRROR_OFF_FAST", at + 1))
                 lines++;
-            CHECK(lines == 1 && g_log.find(want) != std::string::npos);
+            const std::string line = std::string("\n") + want;   // (a whole line, from its start)
+            CHECK(lines == 1 && ("\n" + g_log).find(line) != std::string::npos);
             CHECK(g_mirror_off_fast_active.load() == (!m && f));
         }
     }
@@ -981,7 +983,7 @@ MUST_FAIL = (
     ("f11_mirrors_on_line_says_active", "mem",
      'return mirrors ? "not in effect (VRAM mirrors on)" : on ?',
      "return on ?",
-     "g_log.find(want)"),
+     "lines == 1"),
     ("f11_state_published_through_mirror_on", "mem",
      "g_mirror_off_fast_active.store(!v && mirror_off_fast_on(), std::memory_order_release);",
      "g_mirror_off_fast_active.store(!v && mirror_off_fast_active(), std::memory_order_release);",
@@ -990,10 +992,14 @@ MUST_FAIL = (
      "mirror_off_fast_state(v, mirror_off_fast_on()));",
      'mirror_off_fast_state(v, mirror_off_fast_on()));\n        if (v) logf("vk: RX_VK_MIRROR_OFF_FAST=1: active (no VRAM mirrors)");',
      "lines == 1"),
+    ("f11_line_malformed", "mem",
+     'logf("vk: RX_VK_MIRROR_OFF_FAST=%d: %s",',
+     'logf("vk: vk: RX_VK_MIRROR_OFF_FAST=%d: %s",',
+     "lines == 1"),
     ("f11_line_logged_with_mirrors_off_only", "mem",
      '        logf("vk: RX_VK_MIRROR_OFF_FAST=%d: %s",',
      '        if (!v)\n        logf("vk: RX_VK_MIRROR_OFF_FAST=%d: %s",',
-     "g_log.find(want)"),
+     "lines == 1"),
     ("skip_cap_arena_gate", "mem",
      "if (!(env && *env) && !mirrors && mirror_off_fast) mb = 0;",
      "if (false) mb = 0;"),
