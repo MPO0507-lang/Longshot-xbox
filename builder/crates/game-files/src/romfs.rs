@@ -714,6 +714,8 @@ mod tests {
                 with(&|e| (e[raw].offset, e[raw].size, e[raw].stored) = (0, len + 1, len + 1)),
                 "nup_damaged",
             ),
+            // (the host's 1024-byte lookup buffer must also hold the terminating zero)
+            ("member_too_long", with(&|e| e.last_mut().unwrap().name = "é".repeat(512)), "nup_damaged"),
             // (the names out of order: a lookup is a binary search)
             ("unsorted", with(&|e| e.swap(0, 1)), "nup_damaged"),
             // (two zstd-stored entries at one offset, of other sizes: a read of the smaller's copy as the larger's
@@ -791,7 +793,7 @@ mod tests {
     /// `sources` (from the repository) built into `exe` with `-Werror`, with the vendored zstd decoder as it is (no
     /// assembly): whether it built.
     #[cfg(unix)]
-    fn build_c(cc: &str, repo: &Path, d: &Path, exe: &Path, sources: &[&str], defines: &[&str]) -> bool {
+    pub(super) fn build_c(cc: &str, repo: &Path, d: &Path, exe: &Path, sources: &[&str], defines: &[&str]) -> bool {
         let zstd = repo.join("third_party/zstd/lib");
         let mut objects = Vec::new();
         for (k, src) in [
@@ -981,3 +983,7 @@ mod tests {
         std::fs::remove_dir_all(&d).unwrap();
     }
 }
+
+#[cfg(test)]
+#[path = "nx_tests.rs"]
+mod nx_tests;
