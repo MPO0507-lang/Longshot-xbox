@@ -766,10 +766,12 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
         std::fs::create_dir_all(&dir).at(&dir)?;
     }
     // (a dump's romfs/ moves once the files are staged, just before they are swapped in, and back when that fails)
-    let (n, tree) = folder::install_with(&p.out, &files, &fetched.pins, &remove, base, || {
-        folder::RomfsSwap::begin(&p.out, romfs.romfs_dir)
+    let (n, (record_game, tree)) = folder::install_with(&p.out, &files, &fetched.pins, &remove, base, || {
+        let record = folder::RecordGame::set(&p.out, &o.game)?;
+        Ok((record, folder::RomfsSwap::begin(&p.out, romfs.romfs_dir)?))
     })?;
     tree.commit();
+    record_game.keep();
     // (the swap went in: what the game folder has of the builder's that this build is not, out now, never before)
     let gone = folder::after_swap(&p.out, &romfs.remove, romfs.romfs_dir);
     if !gone.is_empty() {
@@ -1128,14 +1130,6 @@ pub fn index_only(game: &GameSource, out: &Path, st: &Stages, r: &Reporter) -> R
         r.log(format!("the game folder: {} removed (the index has none of them)", gone.join(", ")));
     }
     r.log(format!("romfs: {} files, {:.1} GB", placed.files, placed.bytes as f64 / GB as f64));
-    // (the record names what the folder now reads: the sandbox grants a dump's romfs by it)
-    if let Ok(mut rec) = Record::read(out)
-        && &rec.game != game
-    {
-        rec.game = game.clone();
-        rec.write(out)?;
-        r.log(format!("the game folder's record now names {}", game_name(game)));
-    }
     Ok(())
 }
 
@@ -1158,9 +1152,15 @@ fn swap_index_in(
         .map(|rel| data.join(rel))
         .filter(|dst| !files.iter().any(|f| &f.1 == dst))
         .collect();
-    let (_, tree) =
-        folder::install_with(out, &files, &[], &remove, None, || folder::RomfsSwap::begin(out, placed.romfs_dir))?;
+    // (the record, which names what the folder reads, is part of the swap too: written first, put back if it fails)
+    let (_, (record, tree)) = folder::install_with(out, &files, &[], &remove, None, || {
+        let record = folder::RecordGame::set(out, game)?;
+        Ok((record, folder::RomfsSwap::begin(out, placed.romfs_dir)?))
+    })?;
     tree.commit();
+    if record.keep() {
+        r.log(format!("the game folder's record now names {}", game_name(game)));
+    }
     Ok(placed)
 }
 

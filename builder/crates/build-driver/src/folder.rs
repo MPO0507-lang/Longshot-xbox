@@ -240,50 +240,94 @@ pub const ROMFS_NEW: &str = "romfs.longshot-new";
 /// The installed `romfs/` moved aside by a swap, removed once the swap is in.
 pub const ROMFS_OLD: &str = "romfs.longshot-old";
 
-/// Whether the installed note says the folder `name` of the game folder is one a build made for a swap.
+/// Whether the folder `name` of the game folder is the very one a build made for a swap: the installed note has its
+/// file id. A note left by a swap that did not happen names a folder that is not there, so one the player puts there
+/// later is not taken for it.
 pub fn owns_swap_folder(out: &Path, name: &str) -> bool {
-    read_note(out).contains_key(&format!("{name}/"))
-}
-
-/// The name `name` taken for a swap's folder: an earlier build's there is removed, and the note says the next one is
-/// the builder's. Anything else there is the player's: left as it is, and the build stops.
-pub fn claim_swap_folder(out: &Path, name: &str) -> Result<()> {
     let path = out.join(name);
-    if path.symlink_metadata().is_ok() {
-        if !owns_swap_folder(out, name) {
-            return Err(Error::player(
-                "romfs_folder_theirs",
-                format!(
-                    "The game folder has {}, which the builder did not make, and it needs that name to replace the \
-                     romfs folder. Move it out of the game folder, then build again.",
-                    path.display()
-                ),
-            ));
-        }
-        fsx::remove_tree(&path)?;
-    }
-    std::fs::create_dir_all(out).map_err(|e| Error::io(out, e))?;
-    note_swap_folder(out, name).map_err(|e| Error::format("the build record", e))
+    let Some(noted) = read_note(out).get(&format!("{name}/")).map(|i| i.stat.2) else { return false };
+    path.symlink_metadata().is_ok_and(|m| m.is_dir()) && stat_of(&path).is_some_and(|s| noted != 0 && s.2 == noted)
 }
 
-fn note_swap_folder(out: &Path, name: &str) -> std::result::Result<(), String> {
+/// The name `name` cleared for a swap's folder: an earlier build's there is removed. Anything else there is the
+/// player's: left as it is, and the build stops.
+pub fn clear_swap_name(out: &Path, name: &str) -> Result<()> {
+    let path = out.join(name);
+    let Ok(there) = path.symlink_metadata() else { return Ok(()) };
+    if owns_swap_folder(out, name) {
+        return fsx::remove_tree(&path);
+    }
+    // (an empty folder holds nothing to lose: a build stopped between making it and noting it leaves one)
+    if there.is_dir() && std::fs::remove_dir(&path).is_ok() {
+        return Ok(());
+    }
+    Err(Error::player(
+        "romfs_folder_theirs",
+        format!(
+            "The game folder has {}, which the builder did not make, and it needs that name to replace the romfs \
+             folder. Move it out of the game folder, then build again.",
+            path.display()
+        ),
+    ))
+}
+
+/// The note told that the folder at `at`, which is or is about to be named `name`, is a swap's of the builder's.
+pub fn note_swap_folder(out: &Path, name: &str, at: &Path) -> Result<()> {
+    let id = stat_of(at).map_or(0, |s| s.2);
     let mut note = read_note(out);
-    note.insert(format!("{name}/"), Installed { sha256: TREE.into(), stat: (0, 0, 0) });
-    write_note(out, &note)
+    note.insert(format!("{name}/"), Installed { sha256: TREE.into(), stat: (0, 0, id) });
+    write_note(out, &note).map_err(|e| Error::format("the build record", e))
 }
 
 /// A swap's folder of the builder's removed, and its name given up (best effort: one that can't be removed stays noted,
 /// for the next build to remove).
 pub fn drop_swap_folder(out: &Path, name: &str) {
-    if !owns_swap_folder(out, name) {
+    if owns_swap_folder(out, name) && fsx::remove_tree(&out.join(name)).is_err() {
         return;
     }
-    if fsx::remove_tree(&out.join(name)).is_ok() {
+    if out.join(name).symlink_metadata().is_err() {
         let mut note = read_note(out);
-        note.remove(&format!("{name}/"));
-        let _ = write_note(out, &note);
-    } else {
-        let _ = note_swap_folder(out, name);
+        if note.remove(&format!("{name}/")).is_some() {
+            let _ = write_note(out, &note);
+        }
+    }
+}
+
+/// The build record made to name the game files a swap puts in, as part of that swap: dropped without
+/// [`RecordGame::keep`] (the swap failed), it names the old ones again. The game's sandbox lets it read a dump's romfs
+/// only when the record names that dump.
+#[must_use]
+pub struct RecordGame {
+    out: PathBuf,
+    was: Option<Record>,
+}
+
+impl RecordGame {
+    /// The record of `out`, if it has one that names other game files, written to name `game`.
+    pub fn set(out: &Path, game: &GameSource) -> Result<RecordGame> {
+        let mut was = None;
+        if let Ok(mut record) = Record::read(out)
+            && &record.game != game
+        {
+            let old = record.clone();
+            record.game = game.clone();
+            record.write(out)?;
+            was = Some(old);
+        }
+        Ok(RecordGame { out: out.to_owned(), was })
+    }
+
+    /// The swap is in: the record stays. Whether it was changed.
+    pub fn keep(mut self) -> bool {
+        self.was.take().is_some()
+    }
+}
+
+impl Drop for RecordGame {
+    fn drop(&mut self) {
+        if let Some(was) = self.was.take() {
+            let _ = was.write(&self.out);
+        }
     }
 }
 
@@ -318,7 +362,8 @@ impl RomfsSwap {
             )
         };
         if live.symlink_metadata().is_ok() {
-            claim_swap_folder(out, ROMFS_OLD)?;
+            clear_swap_name(out, ROMFS_OLD)?;
+            note_swap_folder(out, ROMFS_OLD, &live)?;
             std::fs::rename(&live, &old).map_err(stuck)?;
             swap.moved_old = true;
         }
@@ -346,7 +391,7 @@ impl RomfsSwap {
         }
         if self.moved_old {
             // (noted again: the files' swap wrote the note as it was before this one began)
-            let _ = note_swap_folder(&self.out, ROMFS_OLD);
+            let _ = note_swap_folder(&self.out, ROMFS_OLD, &self.out.join(ROMFS_OLD));
             drop_swap_folder(&self.out, ROMFS_OLD);
         }
     }

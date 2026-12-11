@@ -247,8 +247,9 @@ fn place_dump(
         return Ok(RomfsPlaced { files: files.len(), remove, ..RomfsPlaced::default() });
     }
     let files = files.len();
-    crate::folder::claim_swap_folder(out, crate::folder::ROMFS_NEW)?;
+    crate::folder::clear_swap_name(out, crate::folder::ROMFS_NEW)?;
     std::fs::create_dir_all(&new).at(&new)?;
+    crate::folder::note_swap_folder(out, crate::folder::ROMFS_NEW, &new)?;
     let replaced = RomfsPlaced { files, romfs_dir: RomfsDir::Replace, remove: remove.clone(), ..Default::default() };
     let Some(refused) = fsx::link_tree_with(from, &new, link)? else { return Ok(replaced) };
     // (its whole path, links and `..` resolved, in the spelling the game and its sandbox take: a launcher's
@@ -484,6 +485,8 @@ mod tests {
         assert!(out.join(crate::folder::ROMFS_NEW).join("theirs").is_file());
         std::fs::remove_dir_all(out.join(crate::folder::ROMFS_NEW)).unwrap();
         swapped(&out, place(&old));
+        // (noted for a move that then failed: the note is of that folder, not of whatever takes the name later)
+        crate::folder::note_swap_folder(&out, crate::folder::ROMFS_OLD, &out.join("romfs")).unwrap();
         theirs(crate::folder::ROMFS_OLD);
         let placed = place(&new);
         assert!(crate::folder::RomfsSwap::begin(&out, placed.romfs_dir).is_err());
