@@ -55,6 +55,7 @@ pub fn install(wiring: Wiring) {
         }
     }
     crate::narration::install();
+    crate::title_menu::install();
 }
 
 /// The core's engine callbacks: the host's features first, then the game's features by module.
@@ -64,6 +65,10 @@ pub fn callbacks() -> Vec<EngineCallback> {
         // ---- the host's features on sites (this module) ----
         rust("items.shortcutConfirm", crate::equipment::shortcut_confirm),
         rust("items.nativeSelected", crate::equipment::native_selected),
+        rust("items.quickSelectFilter", crate::quick_select::filter_entry),
+        rust("items.quickSelectGroupedFilter", crate::quick_select::filter_entry),
+        rust("items.quickSelectKeepHiddenAssignment", crate::quick_select::keep_hidden_assignment),
+        rust("magic.fullHighlight", crate::magic::full_highlight),
         rust("items.usableVisual", crate::equipment::usable_visual),
         rust("items.usableCount", crate::equipment::usable_count),
         rust("items.usableStock", crate::equipment::usable_stock),
@@ -173,6 +178,7 @@ fn features() -> Vec<EngineCallback> {
         EngineCallback { site: "present.eventPoll", handler: Handler::C(host_sys::sites::present_event_poll()) },
         EngineCallback { site: "present.eventPollLoop", handler: Handler::C(host_sys::sites::present_event_poll()) },
         EngineCallback { site: "frame.limiterWait", handler: Handler::C(host_sys::sites::frame_limiter_wait()) },
+        EngineCallback { site: "shadow.characterSide", handler: Handler::C(host_sys::sites::shadow_character_side()) },
         EngineCallback { site: "present.pollSleep", handler: Handler::C(host_sys::sites::present_poll_sleep()) },
         EngineCallback { site: "present.queueWait", handler: Handler::C(host_sys::sites::present_queue_wait()) },
         EngineCallback { site: "present.preAcquire", handler: Handler::C(host_sys::sites::present_pre_acquire()) },
@@ -191,6 +197,7 @@ fn features() -> Vec<EngineCallback> {
         crate::fixes::tex_compact::ENGINE_CALLBACKS,
         crate::fixes::ocb_hold::ENGINE_CALLBACKS,
         crate::fixes::box_light::ENGINE_CALLBACKS,
+        crate::fixes::owned_horse::ENGINE_CALLBACKS,
         crate::menus::ENGINE_CALLBACKS,
         crate::layouts::ENGINE_CALLBACKS,
         crate::action_prompt::ENGINE_CALLBACKS,
@@ -461,6 +468,12 @@ fn on_pool_event_flags(cx: &mut SiteCx<'_, '_>) -> i32 {
 }
 
 #[cfg(test)]
+pub(crate) fn run_site(name: &str, regs: &mut guest::Ctx) -> i32 {
+    let callback = callbacks().into_iter().find(|cb| cb.site == name);
+    callback.as_ref().zip(SiteId::by_name(name)).map_or(0, |(cb, site)| cb.handler.run_for_test(site, regs))
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -471,11 +484,6 @@ mod tests {
             assert!(SiteId::by_name(cb.site).is_some(), "{} is not in the site tables", cb.site);
             assert!(seen.insert(cb.site), "{} is installed twice", cb.site);
         }
-    }
-
-    fn run_site(name: &str, regs: &mut guest::Ctx) -> i32 {
-        let callback = callbacks().into_iter().find(|cb| cb.site == name);
-        callback.as_ref().zip(SiteId::by_name(name)).map_or(0, |(cb, site)| cb.handler.run_for_test(site, regs))
     }
 
     #[test]

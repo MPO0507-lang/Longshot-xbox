@@ -59,8 +59,9 @@ Longshot has it, with its documentation: read it before guessing a name, and pre
    the game with `mod status` and `mod log` ([below](#watching-the-running-game)).
 5. To share it: the id's owner changed from `local` to the person's name, the folder pushed to a git repository and
    each release tagged with its version (`v0.1.0`). Players add that repository as a source and install from it; no
-   package is needed. `mod publish` adds a release to a repo's index, and `mod pack` makes an `.lsmod` only for a
-   file handed out or hosted ([Your first mod](getting-started.md#9-check-and-share-it)).
+   package is needed. A release goes into the Longshot mods index by a submission, or into an index of the person's own
+   built with LongshotMods' tools ([running your own mod index](publishing.md)), and `mod pack` makes an `.lsmod` only
+   for a file handed out or hosted ([Your first mod](getting-started.md#9-check-and-share-it)).
 
 Keep the mod's folder under version control (`git init` in it).
 
@@ -97,7 +98,7 @@ Some things only you do, in the game, with your own keys, mouse or controller:
 
 No command and no agent can answer those questions for you: your profile's `trust.json` gains an acceptance or a grant
 only from your Accept, in the game or in the builder's own window (`mod allow`). An agent tells you before a question will come, asks before it adds a permission, and never adds an unsafe one
-(`native`, `memory.read`, `memory.write`, `hooks.unsafe`, `exefs`) unless you ask for it by name
+(`native`, `memory.read`, `memory.write`, `hooks.unsafe`, `hooks.call`, `exefs`) unless you ask for it by name
 ([permissions](permissions.md), [unsafe mods](unsafe.md)).
 
 **`mod test` runs the mod's code on your PC**, outside the game's sandbox, and `check --types` runs tsgo: run them only
