@@ -208,26 +208,46 @@ impl Mod {
 
     /// `paths` removed, all or none: each moved aside first (a name the loader takes for no patch), moved back when
     /// one cannot be, and the moved ones then deleted. A file moved aside that cannot be deleted is left under its
-    /// aside name, which serves nothing.
+    /// aside name, which serves nothing. When one cannot be moved back, the error names it and its aside name.
     fn remove_all(&self, paths: &[PathBuf]) -> Result<()> {
-        let mut aside: Vec<(PathBuf, PathBuf)> = Vec::new();
+        self.remove_all_with(paths, move_aside, move_back)
+    }
+
+    /// [`Mod::remove_all`], its moves made by `aside` and `back`.
+    fn remove_all_with(
+        &self,
+        paths: &[PathBuf],
+        aside: impl Fn(&Path, &str) -> std::io::Result<PathBuf>,
+        back: impl Fn(&Path, &Path) -> std::io::Result<()>,
+    ) -> Result<()> {
+        let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
         for p in paths {
             let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            let to = match move_aside(p, &name) {
-                Ok(to) => to,
+            match aside(p, &name) {
+                Ok(to) => moved.push((p.clone(), to)),
                 Err(e) => {
-                    for (from, at) in aside.iter().rev() {
-                        move_back(at, from);
-                    }
-                    return Err(Error::Failed(format!(
-                        "{}: cannot be removed ({e}): no patch of it was removed",
-                        shown(&self.dir, p)
-                    )));
+                    let stuck: Vec<String> = moved
+                        .iter()
+                        .rev()
+                        .filter_map(|(from, at)| {
+                            back(at, from).err().map(|why| {
+                                format!("{} is left as {} ({why})", shown(&self.dir, from), shown(&self.dir, at))
+                            })
+                        })
+                        .collect();
+                    let what = if stuck.is_empty() {
+                        "no patch of it was removed".to_owned()
+                    } else {
+                        format!(
+                            "and some could not be put back, so they are not applied: {}; rename each back by hand",
+                            stuck.join(", ")
+                        )
+                    };
+                    return Err(Error::Failed(format!("{}: cannot be removed ({e}): {what}", shown(&self.dir, p))));
                 }
-            };
-            aside.push((p.clone(), to));
+            }
         }
-        for (_, at) in &aside {
+        for (_, at) in &moved {
             let _ = std::fs::remove_file(at);
         }
         Ok(())
@@ -547,20 +567,21 @@ fn write(path: &Path, data: &[u8]) -> Result<()> {
 }
 
 /// `p` moved to a new name beside it (`.<name>.<pid>.<n>.removed`, the first `n` free) that the loader takes for no
-/// patch: linked there first, which fails where the name is taken (never written over, however a file came to be
-/// there), then its own name removed. Where the file system makes no hard links (FAT and exFAT, a game drive or an SD
-/// card), a free name is looked for and the file renamed to it: a file made there between the two could be replaced.
+/// patch, never over a file, however it came to be there: linked there, which fails where the name is taken, then its
+/// own name removed; where the file system makes no hard links (FAT, exFAT), renamed by a move that refuses a name
+/// taken ([`rename_noreplace`]). Where neither can be made, the error, `p` left as it was.
 fn move_aside(p: &Path, name: &str) -> std::io::Result<PathBuf> {
-    move_aside_with(p, name, |a, b| std::fs::hard_link(a, b))
+    move_aside_with(p, name, |a, b| std::fs::hard_link(a, b), rename_noreplace)
 }
 
-/// [`move_aside`], its link made by `link`.
+/// [`move_aside`], its link made by `link` and its move by `rename`.
 fn move_aside_with(
     p: &Path,
     name: &str,
     link: impl Fn(&Path, &Path) -> std::io::Result<()>,
+    rename: impl Fn(&Path, &Path) -> std::io::Result<()>,
 ) -> std::io::Result<PathBuf> {
-    for n in 0u32.. {
+    for n in 0u32..10_000 {
         let to = p.with_file_name(format!(".{name}.{}.{n}.removed", std::process::id()));
         match link(p, &to) {
             Ok(()) => {
@@ -571,31 +592,72 @@ fn move_aside_with(
                 return Ok(to);
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(_) => {
-                if std::fs::symlink_metadata(&to).is_ok() {
-                    continue;
-                }
-                std::fs::rename(p, &to)?;
-                return Ok(to);
-            }
+            Err(_) => match rename(p, &to) {
+                Ok(()) => return Ok(to),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e),
+            },
         }
     }
-    Err(std::io::Error::other("no free name"))
+    Err(std::io::Error::other("no free name to move it aside to"))
 }
 
-/// A file moved aside put back under its name, only where nothing has that name: linked back, or renamed where the
-/// file system makes no hard links.
-fn move_back(at: &Path, from: &Path) {
+/// A file moved aside put back under its name, never over a file that has the name now: linked back, else moved by
+/// [`rename_noreplace`]. The error where it could not be.
+fn move_back(at: &Path, from: &Path) -> std::io::Result<()> {
     match std::fs::hard_link(at, from) {
         Ok(()) => {
             let _ = std::fs::remove_file(at);
+            Ok(())
         }
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-        Err(_) => {
-            if std::fs::symlink_metadata(from).is_err() {
-                let _ = std::fs::rename(at, from);
-            }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(e),
+        Err(_) => rename_noreplace(at, from),
+    }
+}
+
+/// `from` renamed `to` only where nothing has the name `to`, in one step (AlreadyExists where it does): Linux's
+/// `renameat2(RENAME_NOREPLACE)`, macOS's `renamex_np(RENAME_EXCL)`, Windows's `MoveFileExW` without
+/// `MOVEFILE_REPLACE_EXISTING`. Elsewhere, or where the file system refuses the flag (some FUSE drivers), an error
+/// and `from` left as it was.
+#[allow(unsafe_code)]
+fn rename_noreplace(from: &Path, to: &Path) -> std::io::Result<()> {
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "ios"))]
+    {
+        use std::os::unix::ffi::OsStrExt as _;
+        let c = |p: &Path| {
+            std::ffi::CString::new(p.as_os_str().as_bytes())
+                .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "a NUL in the path"))
+        };
+        let (f, t) = (c(from)?, c(to)?);
+        // SAFETY: two NUL-terminated paths that live through the call.
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        let r =
+            unsafe { libc::renameat2(libc::AT_FDCWD, f.as_ptr(), libc::AT_FDCWD, t.as_ptr(), libc::RENAME_NOREPLACE) };
+        // SAFETY: as above.
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        let r = unsafe { libc::renamex_np(f.as_ptr(), t.as_ptr(), libc::RENAME_EXCL) };
+        if r == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt as _;
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn MoveFileExW(existing: *const u16, new: *const u16, flags: u32) -> i32;
         }
+        let w = |p: &Path| p.as_os_str().encode_wide().chain(Some(0)).collect::<Vec<u16>>();
+        let (f, t) = (w(from), w(to));
+        // SAFETY: two NUL-terminated wide paths that live through the call; flags 0: never replace, same volume only.
+        if unsafe { MoveFileExW(f.as_ptr(), t.as_ptr(), 0) } != 0 {
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error())
+        }
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "android", target_os = "macos", target_os = "ios")))]
+    {
+        let _ = (from, to);
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "no rename that refuses a name taken here"))
     }
 }
 
@@ -1023,12 +1085,72 @@ mod tests {
         let no_links = |_: &std::path::Path, _: &std::path::Path| {
             Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "no hard links (FAT)"))
         };
-        let to = super::move_aside_with(&p, "a.lspatch", no_links).unwrap();
+        let to = super::move_aside_with(&p, "a.lspatch", no_links, super::rename_noreplace).unwrap();
         assert_eq!(to, v.path().join(format!("d/.a.lspatch.{pid}.1.removed")));
         assert!(!p.exists());
         assert_eq!(std::fs::read(&to).unwrap(), b"patch");
         assert_eq!(std::fs::read(&taken).unwrap(), b"the author's");
-        super::move_back(&to, &p);
+        super::move_back(&to, &p).unwrap();
         assert_eq!(std::fs::read(&p).unwrap(), b"patch");
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    #[test]
+    fn the_no_replace_rename_never_replaces_a_file() {
+        let v = Scratch::new("asset-noreplace");
+        let a = v.write("d/a", "a");
+        let b = v.write("d/b", "the author's");
+        match super::rename_noreplace(&a, &b) {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) if e.raw_os_error() == Some(libc_einval()) => return, // (a file system without the flag)
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(std::fs::read(&b).unwrap(), b"the author's");
+        assert_eq!(std::fs::read(&a).unwrap(), b"a");
+        super::rename_noreplace(&a, &v.path().join("d/c")).unwrap();
+        assert!(!a.exists());
+    }
+
+    #[cfg(unix)]
+    fn libc_einval() -> i32 {
+        libc::EINVAL
+    }
+    #[cfg(not(unix))]
+    fn libc_einval() -> i32 {
+        -1
+    }
+
+    #[test]
+    fn without_hard_links_or_a_no_replace_rename_the_file_is_left() {
+        let v = Scratch::new("asset-move-aside-none");
+        let p = v.write("d/a.lspatch", "patch");
+        let unsupported = |_: &std::path::Path, _: &std::path::Path| {
+            Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "not here"))
+        };
+        assert!(super::move_aside_with(&p, "a.lspatch", unsupported, unsupported).is_err());
+        assert_eq!(std::fs::read(&p).unwrap(), b"patch");
+        let names: Vec<_> = std::fs::read_dir(v.path().join("d")).unwrap().flatten().collect();
+        assert_eq!(names.len(), 1, "no aside name made");
+    }
+
+    #[test]
+    fn a_failed_revert_names_each_patch_it_could_not_put_back() {
+        let (v, _, m) = setup("asset-revert-report");
+        let one = v.write("mod/romfs/a.lspatch", "1");
+        let two = v.write("mod/romfslite/a.lspatch", "2");
+        let md = super::Mod { dir: m.clone() };
+        let aside = |p: &std::path::Path, name: &str| {
+            if p == two { Err(std::io::Error::other("busy")) } else { super::move_aside(p, name) }
+        };
+        let stuck = |_: &std::path::Path, _: &std::path::Path| Err(std::io::Error::other("taken"));
+        let e = md.remove_all_with(&[one.clone(), two.clone()], aside, stuck).unwrap_err().to_string();
+        assert!(e.contains("romfs/a.lspatch is left as romfs/.a.lspatch.") && e.contains("not applied"), "{e}");
+        assert!(!e.contains("no patch of it was removed"), "{e}");
+        // (put back: the report says none was removed, and it is so)
+        std::fs::remove_dir_all(m.join("romfs")).unwrap();
+        let one = v.write("mod/romfs/a.lspatch", "1");
+        let e = md.remove_all(&[one.clone(), v.path().join("mod/romfslite/missing.lspatch")]).unwrap_err().to_string();
+        assert!(e.contains("no patch of it was removed"), "{e}");
+        assert_eq!(std::fs::read(&one).unwrap(), b"1");
     }
 }
