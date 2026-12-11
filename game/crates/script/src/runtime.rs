@@ -1498,6 +1498,27 @@ mod tests {
     }
 
     #[test]
+    fn concat_resolves_the_species_in_the_engines_order() {
+        // (a constructor that is a Proxy over a revoked Proxy is refused by the engine before the outer Proxy's species is read)
+        entry_passes(
+            "const { proxy, revoke } = Proxy.revocable(function () {}, {}); revoke();\n\
+             let asked = 0;\n\
+             const outer = new Proxy(proxy, { get(t, k) { asked++; return undefined; } });\n\
+             const a = []; Object.defineProperty(a, 'constructor', { value: outer });\n\
+             let e = null; try { a.concat([1]); } catch (x) { e = x; }\n\
+             if (!(e instanceof TypeError) || asked !== 0) throw new Error('the order: ' + e + ', ' + asked);\n",
+        );
+    }
+
+    #[test]
+    fn a_proxys_to_string_does_not_read_its_length() {
+        entry_passes(
+            "const p = new Proxy({ length: 2, join() { return 'joined'; } }, { get(o, k) { if (k === 'length') throw new Error('length read'); return o[k]; } });\n\
+             if (Array.prototype.toString.call(p) !== 'joined') throw new Error('toString');\n",
+        );
+    }
+
+    #[test]
     fn a_proxys_length_is_checked_at_each_read() {
         // (a trap that answers 0 to the first read, the real length after: join's C, which never asks the interrupt,
         // walked 2^23)
@@ -1513,7 +1534,7 @@ mod tests {
                get(o, k) { return k === 'length' ? (gets++, 2 ** 23) : undefined; },\n\
              });\n\
              for (const m of Object.getOwnPropertyNames(Array.prototype)) {\n\
-               if (typeof Array.prototype[m] !== 'function' || ['constructor', 'values', 'keys', 'entries', 'flat', 'flatMap', 'concat'].includes(m)) continue;\n\
+               if (typeof Array.prototype[m] !== 'function' || ['constructor', 'values', 'keys', 'entries', 'flat', 'flatMap', 'concat', 'toString'].includes(m)) continue;\n\
                let e = null; try { Array.prototype[m].call(q, () => false, 0); } catch (x) { e = x; }\n\
                if (!(e instanceof RangeError)) throw new Error(m + ' walked: ' + e + ', ' + gets + ' reads');\n\
              }\n\
@@ -1532,25 +1553,25 @@ mod tests {
     #[test]
     fn a_polled_method_over_a_proxy_is_cut_by_the_interrupt() {
         // (the methods that get a Proxy unwrapped rest on the engine's walk asking the interrupt: a length that answers 1
-        // to the guard and 2^40 to the C is walked until the CPU budget cuts it, not for ever)
+        // to the guard and 2^32 - 1 to the C is walked until the CPU budget cuts it, not for ever)
         for m in [
             "every", "some", "forEach", "map", "filter", "reduce", "reduceRight", "find", "findIndex", "findLast",
             "findLastIndex", "includes", "indexOf", "lastIndexOf",
         ] {
             let (md, r) = with_entry("");
             assert_eq!(r, Ok(()));
-            let f = clock_fn(&md, || host_sys::fake::spend_user(10_000_000));
+            let f = clock_fn(&md, || host_sys::fake::spend_user(100_000_000));
             let every = m == "every";
-            let from = if m == "lastIndexOf" { "2 ** 40" } else { "0" };
+            let from = if m == "lastIndexOf" { "2 ** 33" } else { "0" };
+            // (no trap of JavaScript runs in the walk: the length is a getter on the target, read by the guard, then by the
+            // engine, which finds the clock past the budget at its first poll; only the engine's own loop can cut it)
             let src = format!(
-                "(function (f) {{ let n = 0; const p = new Proxy({{}}, {{ get(o, k) {{ if (k === 'length') return n++ ? 2 ** 40 : 1; f(); }}, has() {{ f(); return true; }} }});\
+                "(function (f) {{ let n = 0; const p = new Proxy({{ get length() {{ if (n++ === 1) f(); return n > 1 ? 2 ** 32 - 1 : 1; }} }}, {{}});\
                  Array.prototype.{m}.call(p, () => {every}, {from}); }})"
             );
             assert!(!call_with(&md, &src, f), "{m} was not cut");
             let e = md.last_error.borrow().clone();
-            // (map makes its result of the length first: the engine refuses 2^40 before it walks anything)
-            let refused = m == "map" && e.contains("invalid array length");
-            assert!(refused || e.contains("past the 50 ms of CPU it may"), "{m}: {e}");
+            assert!(e.contains("past the 50 ms of CPU it may"), "{m}: {e}");
             md.destroy();
         }
     }

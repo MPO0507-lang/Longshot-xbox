@@ -194,12 +194,13 @@
     apply = Reflect.apply, RangeErrorC = RangeError, ProxyC = Proxy, floor = Math.floor, reflectSet = Reflect.set,
     reflectDelete = Reflect.deleteProperty;
   const mutating = ['copyWithin', 'fill', 'pop', 'push', 'reverse', 'shift', 'sort', 'splice', 'unshift'];
-  // (the methods whose C asks the interrupt at each element it walks when the receiver is no plain array, and toString,
-  // which walks nothing but calls join: a Proxy goes to them as it is, its length checked once. quickjs-ng 0.18.0's
+  // (the methods whose C asks the interrupt at each element it walks when the receiver is no plain array: a Proxy goes
+  // to them as it is, its length checked once. toString is left as the engine has it: it walks nothing, and the join it
+  // calls is guarded below. quickjs-ng 0.18.0's
   // js_array_every, js_array_reduce, js_array_find, js_array_includes, js_array_indexOf and js_array_lastIndexOf call
   // js_poll_interrupts in that loop: check it again at each update of the engine)
   const polled = ['every', 'some', 'forEach', 'map', 'filter', 'reduce', 'reduceRight', 'find', 'findIndex', 'findLast',
-    'findLastIndex', 'includes', 'indexOf', 'lastIndexOf', 'toString'];
+    'findLastIndex', 'includes', 'indexOf', 'lastIndexOf'];
   function tooLong(name, n) {
     return new RangeErrorC('Array.prototype.' + name + ': a length of ' + n + ' is over the ' + ARRAY_CAP +
       ' a mod\'s array methods take (Longshot\'s sandbox)');
@@ -220,10 +221,8 @@
     return new ProxyC(isArray(o) ? [] : {}, {
       get(t, key) { return key === 'length' ? capped(o, name) : o[key]; },
       set(t, key, v) { return reflectSet(o, key, v); },
-      // (an array target's own `length` is non-configurable: the language refuses a Proxy that says it is absent or
-      // deleted, which the mod's own Proxy may say, and the array methods' C never asks for either: say present, kept)
-      has(t, key) { return key === 'length' || key in o; },
-      deleteProperty(t, key) { return key === 'length' ? false : reflectDelete(o, key); },
+      has(t, key) { return key in o; },
+      deleteProperty(t, key) { return reflectDelete(o, key); },
     });
   }
   // The receiver the C gets; `wrap` when the method does not ask the interrupt itself.
@@ -281,22 +280,23 @@
   // guard (a getter, a Proxy's trap, the species' constructor or an element's getter can change them in between), then
   // walks that length. Here each is read once, just before it is walked, and the result capped.
   const ArrayC = Array, symSpreadable = Symbol.isConcatSpreadable, symSpecies = Symbol.species;
+  const origConcat = ArrayProto.concat, origSlice = ArrayProto.slice, CHUNK = 4096;
   const concat = { concat(...items) {
     if (this === null || this === undefined) throw new TypeErrorF('Array.prototype.concat called on ' + this);
     const o = ObjectC(this);
     let a = null;
     if (isArray(o)) {
-      // (ArraySpeciesCreate: a mod has one realm; `new` throws the spec's TypeError on what is no constructor)
-      let c = o.constructor;
-      if (c !== null && (typeof c === 'object' || typeof c === 'function')) {
-        c = c[symSpecies];
-        if (c === null) c = undefined;
+      // (ArraySpeciesCreate, left to the engine for its order: it is asked on an empty array with the one constructor
+      // read here, and a plain Array needs no asking. A mod has one realm)
+      const c = o.constructor;
+      if (c !== undefined && c !== ArrayC) {
+        const probe = new ProxyC([], { get(t, key) { return key === 'constructor' ? c : t[key]; } });
+        a = apply(origConcat, probe, []);
       }
-      if (c !== undefined && c !== ArrayC) a = new c(0);
     }
-    // (a new plain array takes its elements by assignment: the frozen prototypes have no index to catch it)
-    const plain = a === null;
-    if (plain) a = [];
+    // (a plain result is made of pieces and joined by the engine's own concat, once: each piece is a native copy of at
+    // most CHUNK elements, so the interrupt is asked between them. A species' result takes its elements by define)
+    const plain = a === null, pieces = [];
     let n = 0;
     for (let i = -1; i < items.length; i++) {
       const e = i < 0 ? o : items[i];
@@ -307,18 +307,28 @@
       }
       if (!spread) {
         if (n >= ARRAY_CAP) throw tooLong('concat', n + 1);
-        if (plain) a[n] = e; else define(a, n, { value: e, writable: true, enumerable: true, configurable: true });
+        if (plain) pieces[pieces.length] = [e]; else define(a, n, { value: e, writable: true, enumerable: true, configurable: true });
         n++;
         continue;
       }
       let len = +e.length;
       len = len > 0 ? floor(len) : 0;
       if (n + len > ARRAY_CAP) throw tooLong('concat', n + len);
-      for (let k = 0; k < len; k++, n++) {
-        if (!(k in e)) continue;
-        if (plain) a[n] = e[k]; else define(a, n, { value: e[k], writable: true, enumerable: true, configurable: true });
+      if (plain && arrayKind(e) === 1 && getProto(e) === ArrayProto && !describeOwn(e, 'constructor')) {
+        // (a genuine Array of the standard prototype: slice makes no species call on it)
+        for (let k = 0; k < len; k += CHUNK) pieces[pieces.length] = apply(origSlice, e, [k, k + CHUNK < len ? k + CHUNK : len]);
+        n += len;
+        continue;
       }
+      const p = plain ? [] : a;
+      for (let k = 0; k < len; k++) {
+        if (!(k in e)) continue;
+        if (plain) p[k] = e[k]; else define(a, n + k, { value: e[k], writable: true, enumerable: true, configurable: true });
+      }
+      if (plain) { p.length = len; pieces[pieces.length] = p; }
+      n += len;
     }
+    if (plain) return apply(origConcat, [], pieces);
     a.length = n;
     return a;
   } }.concat;
@@ -349,7 +359,7 @@
   for (const k of ownKeys(ArrayProto)) {
     const d = describeOwn(ArrayProto, k);
     if (typeof k !== 'string' || k === 'constructor' || k === 'values' || k === 'keys' || k === 'entries' ||
-        !d || typeof d.value !== 'function') continue;
+        k === 'toString' || !d || typeof d.value !== 'function') continue;
     const original = d.value, mutates = mutating.includes(k), wrap = !polled.includes(k);
     // (a method that gives back its receiver gives back this, never the lengthCheck around a Proxy)
     const guarded = k === 'flat' ? flat : k === 'flatMap' ? flatMap : k === 'concat' ? concat :
