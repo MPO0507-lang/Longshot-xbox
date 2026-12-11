@@ -22,6 +22,7 @@ const FROZEN: &[(&str, &str)] = &[
     ("amd_anti-lag_2", "&opts.antilag"),
     ("anisotropic_filtering", "&opts.anisotropy"),
     ("area_name_banner", "game:AREA_NAMES"), // (new with the area names system mod's banner)
+    ("ask_at_title", "game:CAMPAIGNS"),      // (new with the campaigns system mod's Story entry at the title screen)
     ("astc_as_rgba8", "&opts.astc_rgba8"),
     ("audio_output", "&opts.audio_output"),
     ("autosave:", "&opts.transition_autosave"),
