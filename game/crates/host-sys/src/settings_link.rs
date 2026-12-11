@@ -1453,6 +1453,7 @@ mod tests {
             ("LS_ROW_REFLEX_FG", ROW_REFLEX_FG),
             ("LS_ROW_MFG_UNLOCKER_FROM_2X", ROW_MFG_UNLOCKER_FROM_2X),
             ("LS_ROW_MFG_UNLOCKER_FROM_3X", ROW_MFG_UNLOCKER_FROM_3X),
+            ("LS_ROW_GAME_UPSCALE_FALLBACK", 1 << 10),
         ] {
             assert!(CAPS_H.contains(&format!("{name} = 1u << {}", bit.trailing_zeros())), "{name}: the header's bit");
         }
