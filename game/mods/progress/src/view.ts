@@ -1,6 +1,6 @@
-// The Progress window's rules, apart from its drawing (main.tsx): the catalogue (data/catalogue.tsv, the one the
-// modtool ops read too, game/crates/progress), the lines' state from the game's values, and the list the window shows.
-// Pure, so the tests run it alone.
+// The Progress window's rules, apart from its drawing (main.tsx): the list the window shows, from the catalogue and the
+// lines' states that longshot/progress gives (the game works the states out, once for every mod), and each line's
+// texts. Pure, so the tests run it alone.
 //
 // The list is the launcher's Progress page's: the story's next steps first, then area by area (the area Link is in
 // first, then those with something feasible, then the story's order), each area's lines by kind, what is done or
@@ -9,225 +9,53 @@
 // about it, by what it is (cell()).
 
 import type { IconName } from "longshot/ui";
+import type { lists } from "longshot/progress";
 
-/** A test of the save: how the catalogue tells a line is done, or what it needs */
-export type Test =
-  | { k: "bool"; flag: string; dflt: number }
-  | { k: "enum"; flag: string; dflt: number; end: number }
-  | { k: "min"; flag: string; dflt: number; n: number }
-  | { k: "oneof"; flag: string; dflt: number; values: number[] }
-  | { k: "key"; ids: string[] }
-  | { k: "not"; test: Test }
-  | { k: "any"; tests: Test[] }
-  | { k: "never" };
-
-/** A line of the catalogue */
+/** A line of the catalogue (longshot/progress's catalogue(), what the window uses of it) */
 export interface Line {
-  chapter: number;
-  place: string;
-  /** French, English (empty: the French) */
-  name: [string, string];
-  /** "reward║needs║detail", French and English */
-  note: [string, string];
-  area: string;
+  /** Its named id, `<kind>.<area>.<name>`: its texts' key */
+  id: string;
   kind: string;
-  /** What it gives: a key of REWARDS (column 12; "other" when left empty or unknown) */
+  /** The game's map key it happens in */
+  area: string;
+  /** Where the catalogue lists it: an area key, STORY or SideQuests */
+  place: string;
+  chapter: number;
+  /** What it gives (a key of the catalogue's rewards) */
   reward: string;
-  test: Test;
-  /** Paths (one is enough), each a list of requirements (all needed), each a choice of tests */
-  needs: Test[][][];
+  /** The placement ids (16 hex digits) where a map has the thing: a chest, a Piece of Heart, a Gold Skulltula */
+  placements: string[];
 }
 
+/** The catalogue and its lists, as longshot/progress's catalogue() and lists() give them */
 export interface Catalogue {
-  chapters: [string, string][];
-  places: Map<string, [string, string]>;
   lines: Line[];
-  /** Every flag a test reads, once: what flags.getMany is asked */
-  flags: string[];
-  /** Every placement id a test reads, once (16 hex digits): what flags.placements is asked */
-  ids: string[];
+  /** How many chapters the story has */
+  chapters: number;
+  /** Every key a line's place or area can be */
+  places: string[];
+  /** The game's areas in the order the story reaches them (one unknown goes last) */
+  areas: string[];
+  /** The kinds of lines, in the order an area shows them */
+  kinds: string[];
+  /** The kinds whose lines say what they give by their kind or name (a Piece of Heart, a token) */
+  rewardInName: ReadonlySet<string>;
+  /** The kinds of reward the window filters by; the last takes what no other fits */
+  rewards: string[];
 }
 
-/** A name's MurmurHash3 (x86, 32 bits, seed 0): how the game keys its enum values */
-export function hash(name: string): number {
-  const b = utf8(name);
-  const mix = (k: number): number => Math.imul(rotl(Math.imul(k, 0xcc9e2d51), 15), 0x1b873593);
-  let h = 0;
-  const whole = b.length - (b.length % 4);
-  for (let i = 0; i < whole; i += 4) {
-    h ^= mix(b[i] | (b[i + 1] << 8) | (b[i + 2] << 16) | (b[i + 3] << 24));
-    h = (Math.imul(rotl(h, 13), 5) + 0xe6546b64) | 0;
-  }
-  let k = 0;
-  for (let j = b.length - 1; j >= whole; j--)
-    k = (k << 8) | b[j];
-  if (b.length > whole)
-    h ^= mix(k);
-  h ^= b.length;
-  h ^= h >>> 16;
-  h = Math.imul(h, 0x85ebca6b);
-  h ^= h >>> 13;
-  h = Math.imul(h, 0xc2b2ae35);
-  return (h ^ (h >>> 16)) >>> 0;
-}
-
-/** A string's UTF-8 bytes (the mods' runtime has no TextEncoder) */
-function utf8(s: string): number[] {
-  const out: number[] = [];
-  for (const ch of s) {
-    const c = ch.codePointAt(0) ?? 0;
-    if (c < 0x80)
-      out.push(c);
-    else if (c < 0x800)
-      out.push(0xc0 | (c >> 6), 0x80 | (c & 63));
-    else if (c < 0x10000)
-      out.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
-    else
-      out.push(0xf0 | (c >> 18), 0x80 | ((c >> 12) & 63), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
-  }
-  return out;
-}
-
-function rotl(x: number, r: number): number {
-  return (x << r) | (x >>> (32 - r));
-}
-
-/** A value of the catalogue: a number, or a name read as its hash */
-/** The names' hashes already worked out: the catalogue names the same enum values many times */
-const hashes = new Map<string, number>();
-
-function value(token: string | undefined): number {
-  if (!token)
-    throw new Error("a name or a number was expected");
-  if (/^\d+$/.test(token))
-    return Number(token);
-  let h = hashes.get(token);
-  if (h === undefined) {
-    h = hash(token);
-    hashes.set(token, h);
-  }
-  return h;
-}
-
-/** A placement key as flags.placements takes it */
-function hex(key: bigint): string {
-  return key.toString(16).padStart(16, "0");
-}
-
-/** "bool F D", "enum F D END", "min F D N", "oneof F D V…", "gs ID" (its key or the key + 2), "key ID", "not TEST",
- *  "TEST/TEST" (either); anything else is never done */
-function readTest(text: string): Test {
-  if (text.startsWith("not "))
-    return { k: "not", test: readTest(text.slice(4)) };
-  if (text.includes("/"))
-    return { k: "any", tests: text.split("/").map(readTest) };
-  const t = text.split(" ");
-  switch (t[0]) {
-    case "bool": return { k: "bool", flag: t[1], dflt: value(t[2]) };
-    case "enum": return { k: "enum", flag: t[1], dflt: value(t[2]), end: value(t[3]) };
-    case "min": return { k: "min", flag: t[1], dflt: value(t[2]), n: value(t[3]) };
-    case "oneof": return { k: "oneof", flag: t[1], dflt: value(t[2]), values: t.slice(3).map(value) };
-    case "gs": return { k: "key", ids: [hex(BigInt(t[1])), hex(BigInt(t[1]) + 2n)] };
-    case "key": return { k: "key", ids: [hex(BigInt(t[1]))] };
-    default: return { k: "never" };
-  }
-}
-
-/** Reads the catalogue whole (catalogueSteps run to its end) */
-export function readCatalogue(text: string): Catalogue {
-  const steps = catalogueSteps(text);
-  for (;;) {
-    const r = steps.next();
-    if (r.done)
-      return r.value;
-  }
-}
-
-/** Reads the catalogue a part at a time: it yields after every `every` lines, so a caller spreads it over frames (the
- *  whole of it takes more than a callback's 5 ms of CPU in the game). "#chapter" and "#place" lines, then one line per
- *  thing to do (chapter, place, name, note, test, needs, English name, English note, area, kind, ...) */
-export function* catalogueSteps(text: string, every = 40): Generator<void, Catalogue> {
-  const c: Catalogue = { chapters: [], places: new Map(), lines: [], flags: [], ids: [] };
-  const flags = new Set<string>(), ids = new Set<string>();
-  const seen = (t: Test): void => {
-    if (t.k === "not")
-      seen(t.test);
-    else if (t.k === "any")
-      t.tests.forEach(seen);
-    else if (t.k === "key")
-      t.ids.forEach((i) => ids.add(i));
-    else if (t.k !== "never")
-      flags.add(t.flag);
+/** The catalogue as the window keeps it, from longshot/progress's catalogue() (its lines) and lists() */
+export function catalogueOf(lines: readonly Line[], ls: ReturnType<typeof lists>): Catalogue {
+  return {
+    lines: lines.map(({ id, kind, area, place, chapter, reward, placements }) =>
+      ({ id, kind, area, place, chapter, reward, placements })),
+    chapters: ls.chapters.length,
+    places: ls.places.map((p) => p.key),
+    areas: ls.areas.map((a) => a.key),
+    kinds: ls.kinds.map((k) => k.key),
+    rewardInName: new Set(ls.kinds.filter((k) => k.rewardInName).map((k) => k.key)),
+    rewards: ls.rewards.map((r) => r.key),
   };
-  for (const [n, row] of text.split("\n").entries()) {
-    if (n > 0 && n % every === 0)
-      yield;
-    const col = row.split("\t");
-    try {
-      if (col[0] === "")
-        continue;
-      if (col[0] === "#chapter")
-        c.chapters.push([col[2] ?? "", col[3] ?? ""]);
-      else if (col[0] === "#place")
-        c.places.set(col[1], [col[2] ?? "", col[3] ?? ""]);
-      else if (!col[0].startsWith("#")) {
-        const needs = (col[5] ?? "").split("|").filter((p) => p !== "")
-          .map((path) => path.split(";").map((need) => need.split("/").map(readTest)));
-        const line: Line = {
-          chapter: Number(col[0]),
-          place: col[1],
-          name: [col[2] ?? "", col[6] ?? ""],
-          note: [col[3] ?? "", col[7] ?? ""],
-          area: col[8] || col[1],
-          kind: col[9] || "chest",
-          reward: REWARDS.includes(col[11]) ? col[11] : "other",
-          test: readTest(col[4] ?? ""),
-          needs,
-        };
-        seen(line.test);
-        needs.flat(2).forEach(seen);
-        c.lines.push(line);
-      }
-    } catch (e) {
-      throw new Error(`catalogue line ${n + 1}: ${(e as Error).message}`);
-    }
-  }
-  if (c.lines.length === 0 || c.chapters.length === 0)
-    throw new Error("empty catalogue");
-  c.flags = [...flags];
-  c.ids = [...ids];
-  return c;
-}
-
-/** What the game says now: each flag's value (null: the game has none, so the test's default) and each placement's
- *  done flag (null: not known, so not done), in the catalogue's order */
-export interface Values {
-  flags: Map<string, number | null>;
-  ids: Map<string, boolean | null>;
-}
-
-// (check and stateOf run for every line at each change of the game's values: plain loops, no closures, which the
-// interpreter runs about twice as fast)
-export function check(t: Test, v: Values): boolean {
-  switch (t.k) {
-    case "bool": return (v.flags.get(t.flag) ?? t.dflt) !== 0;
-    // (an enum's value is the hash of its name, a whole number the game gives as such)
-    case "enum": return (v.flags.get(t.flag) ?? t.dflt) >>> 0 === t.end;
-    case "min": return (v.flags.get(t.flag) ?? t.dflt) >= t.n;
-    case "oneof": return t.values.includes((v.flags.get(t.flag) ?? t.dflt) >>> 0);
-    case "key":
-      for (const i of t.ids)
-        if (v.ids.get(i) === true)
-          return true;
-      return false;
-    case "not": return !check(t.test, v);
-    case "any":
-      for (const x of t.tests)
-        if (check(x, v))
-          return true;
-      return false;
-    default: return false;
-  }
 }
 
 /** A line's state now */
@@ -237,70 +65,20 @@ export interface State {
   feasible: boolean;
 }
 
-export function stateOf(l: Line, v: Values): State {
-  return { done: check(l.test, v), feasible: l.needs.length === 0 || l.needs.some((path) => pathMet(path, v)) };
-}
+const DONE: State = { done: true, feasible: true };
+const AVAILABLE: State = { done: false, feasible: true };
+const LOCKED: State = { done: false, feasible: false };
 
-/** Every need of a path met: one of its tests passes */
-function pathMet(path: Test[][], v: Values): boolean {
-  for (const need of path) {
-    let met = false;
-    for (const t of need)
-      if (check(t, v)) {
-        met = true;
-        break;
-      }
-    if (!met)
-      return false;
-  }
-  return true;
+/** A state of longshot/progress's states() as the window reads it */
+export function stateOf(s: string): State {
+  return s === "done" ? DONE : s === "available" ? AVAILABLE : LOCKED;
 }
-
-/** The kinds of lines, in the order an area shows them (the catalogue's keys) */
-export const KINDS = ["story", "quest", "minigame", "trade", "chest", "heart", "fairy", "bean", "poe", "skulltula"];
-/** The kinds of reward the window filters by (the catalogue's keys); the last takes what no other fits */
-export const REWARDS = ["item", "heart", "skulltula", "fairy", "rupees", "dungeon", "upgrade", "other"];
-/** Their names, in English (the window's strings translate them) */
-export const REWARD_NAMES: Record<string, string> = {
-  item: "One-off items", heart: "Pieces of Heart and containers", skulltula: "Gold Skulltulas", fairy: "Great Fairy gifts",
-  rupees: "Rupees", dungeon: "Keys and dungeon items", upgrade: "Ammo and upgrades", other: "Everything else",
-};
-/** The kinds' names, in English, as an area's groups head them */
-export const KIND_NAMES: Record<string, string> = {
-  story: "Story", quest: "Side quests", minigame: "Minigames", trade: "Trades", chest: "Chests",
-  heart: "Pieces of Heart and containers", fairy: "Great Fairies", bean: "Magic beans", poe: "Big Poes", skulltula: "Gold Skulltulas",
-};
 
 /** Each kind's built-in icon (longshot/ui's Icon names) */
 export const KIND_ICONS: Record<string, IconName> = {
   story: "flag", quest: "flag", minigame: "clock", trade: "rupee", chest: "key", heart: "heart", fairy: "plus",
   bean: "dot", poe: "eye", skulltula: "star",
 };
-
-/** The placement ids (16 hex digits) of the things a line's test reads, where the world has them: a placement's done
- *  key, a Gold Skulltula's, a chest's IsTreasureBoxOpen flag (named by its placement's id) */
-const placementCache = new WeakMap<Line, string[]>();
-
-export function placementIds(l: Line): string[] {
-  const kept = placementCache.get(l);
-  if (kept)
-    return kept;
-  const out: string[] = [];
-  const walk = (t: Test): void => {
-    if (t.k === "key")
-      out.push(...t.ids); // a Gold Skulltula's placement is its second id (+2), not the first
-    else if (t.k === "any")
-      t.tests.forEach(walk);
-    else if (t.k === "bool") {
-      const chest = /^IsTreasureBoxOpen\.(\d+)$/.exec(t.flag);
-      if (chest)
-        out.push(hex(BigInt(chest[1])));
-    }
-  };
-  walk(l.test);
-  placementCache.set(l, out);
-  return out;
-}
 
 /** The lines worth a mark in the world now: feasible, not done, with a placement in `positions` (by its id); at most
  *  `max`, the nearest to `from` first when it is known, and none farther than `reach` metres from it */
@@ -312,7 +90,8 @@ export function marks(c: Catalogue, states: State[], positions: ReadonlyMap<stri
   for (let i = 0; i < c.lines.length; i++) {
     if (states[i].done || !states[i].feasible)
       continue;
-    for (const id of placementIds(c.lines[i])) {
+    // (a Gold Skulltula's placement is its second id (+2), not the first: both are listed)
+    for (const id of c.lines[i].placements) {
       const at = positions.get(id);
       if (at) {
         const d = from ? (at[0] - from[0]) ** 2 + (at[1] - from[1]) ** 2 + (at[2] - from[2]) ** 2 : 0;
@@ -327,17 +106,7 @@ export function marks(c: Catalogue, states: State[], positions: ReadonlyMap<stri
   return out.slice(0, max).map(({ line, at }) => ({ line, at }));
 }
 
-/** The game's areas in the order the story reaches them (one unknown goes last) */
-export const AREA_ORDER = [
-  "KokiriForest", "InsideTheDekuTree", "LostWood", "SacredForestMeadow", "HyruleField", "LonLonRanch", "Market",
-  "HyruleCastle", "KakarikoVillage", "Graveyard", "DeathMountainTrail", "GoronCity", "DodongoCavern",
-  "DeathMountainCrater", "ZoraRiver", "ZoraDomain", "ZoraFountain", "InsideJabuJabuBelly", "LakeHylia", "TimeTemple",
-  "ForestTemple", "BossRush", "FireTemple", "IceCavern", "WaterTemple", "BottomOfTheWell", "ShadowTemple",
-  "GerudoValley", "GerudoFortress", "GerudoTrainingGround", "HountedWasteland", "DesertColossus", "SpiritTemple",
-  "GanonCastle", "InsideGanonCastle",
-];
-
-const rank = (list: string[], key: string): number => {
+const rank = (list: readonly string[], key: string): number => {
   const i = list.indexOf(key);
   return i < 0 ? list.length : i;
 };
@@ -372,7 +141,7 @@ export class PlacementReads {
     if (map && map !== this.map && (map !== this.failedMap || this.clock() >= this.retryAt)) {
       this.map = map;
       this.positions = new Map();
-      const got = this.positions, wanted = new Set(c.lines.flatMap((l) => placementIds(l)));
+      const got = this.positions, wanted = new Set(c.lines.flatMap((l) => l.placements));
       let asked: Promise<readonly { id: string; position: [number, number, number] }[] | null>;
       try {
         asked = this.ask(map);
@@ -423,7 +192,7 @@ export function nearestArea(c: Catalogue, positions: ReadonlyMap<string, [number
   for (const l of c.lines) {
     if (!IN_FIELD.has(l.place))
       continue;
-    for (const id of placementIds(l)) {
+    for (const id of l.placements) {
       const p = positions.get(id);
       if (!p)
         continue;
@@ -454,10 +223,10 @@ export type Show = (typeof SHOWS)[number];
 
 /** The current chapter: the first whose story is not done (the last when all is) */
 export function current(c: Catalogue, states: State[]): number {
-  for (let ch = 0; ch < c.chapters.length; ch++)
-    if (c.lines.some((l, i) => l.chapter === ch && l.place === "Story" && !states[i].done))
+  for (let ch = 0; ch < c.chapters; ch++)
+    if (c.lines.some((l, i) => l.chapter === ch && l.place === STORY && !states[i].done))
       return ch;
-  return Math.max(0, c.chapters.length - 1);
+  return Math.max(0, c.chapters - 1);
 }
 
 /** The story, as the atlas's first entry is keyed */
@@ -487,7 +256,7 @@ export function zones(c: Catalogue, states: State[]): Zone[] {
       z.feasible++;
   });
   return [...by.values()].sort((a, b) => Number(b.key === STORY) - Number(a.key === STORY)
-    || rank(AREA_ORDER, a.key) - rank(AREA_ORDER, b.key));
+    || rank(c.areas, a.key) - rank(c.areas, b.key));
 }
 
 /** One kind's lines in an area, as shown */
@@ -521,7 +290,7 @@ export function groups(c: Catalogue, states: State[], zone: string, show: Show, 
   const order = (i: number): number => (states[i].done ? 2 : states[i].feasible ? 0 : 1);
   for (const g of by.values())
     g.lines.sort((a, b) => order(a) - order(b) || c.lines[a].chapter - c.lines[b].chapter);
-  return [...by.values()].filter((g) => g.lines.length).sort((a, b) => rank(KINDS, a.kind) - rank(KINDS, b.kind));
+  return [...by.values()].filter((g) => g.lines.length).sort((a, b) => rank(c.kinds, a.kind) - rank(c.kinds, b.kind));
 }
 
 /** The story's next step: its first line not done, what is feasible first (-1 when all is done) */
@@ -549,73 +318,104 @@ export function kindCount(c: Catalogue, states: State[], kind: string): { done: 
   return { done, total };
 }
 
-/** Done and all of each kind of line (KINDS' keys: "chest", "heart" for Pieces of Heart and Heart Containers, "skulltula", "story"...) */
-export type Counts = Record<string, { done: number; total: number }>;
+// ---- the texts ----
 
-/** What other mods read (the export `totals`, the event `changed`): each kind's counts in the whole game and in each
- *  area as the atlas lists it (STORY: the story's steps), and the story's current chapter (0 the first) */
-export interface Totals {
-  chapter: number;
-  all: Counts;
-  areas: Record<string, Counts>;
+/** The words the needs texts use in one language (longshot/progress's needsWords): what only one age uses, what an
+ *  adult has had since the way to the Master Sword, the words for an age at a needs text's end, and "or" */
+export interface Words {
+  /** " · <adult>" at the end of a needs text, " · <child>" */
+  adult: RegExp;
+  child: RegExp;
+  adultOnly: RegExp;
+  childOnly: RegExp;
+  adultHas: RegExp;
+  /** The words between two ways ("or") */
+  or: string[];
 }
 
-export function tally(c: Catalogue, states: State[]): Totals {
-  const all: Counts = {}, areas: Record<string, Counts> = {};
-  const add = (to: Counts, kind: string, done: boolean): void => {
-    const k = to[kind] ?? { done: 0, total: 0 };
-    to[kind] = k;
-    k.total++;
-    k.done += done ? 1 : 0;
-  };
-  c.lines.forEach((l, i) => {
-    const key = l.place === STORY ? STORY : l.area;
-    areas[key] = areas[key] ?? {};
-    add(all, l.kind, states[i].done);
-    add(areas[key], l.kind, states[i].done);
-  });
-  return { chapter: current(c, states), all, areas };
+const escape = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+/** A needs word's text ("a|b|c", lower case): its alternatives, each as written */
+const choices = (t: string): string[] => t.split("|").map((x) => x.trim()).filter((x) => x);
+const anyOf = (t: string): string => choices(t).map(escape).join("|") || "(?!)";
+
+/** The catalogue's texts in one language, each read once: `of` is longshot/progress's text (a test's table in the
+ *  tests), its keys a line's id for its name, `<id>.reward`, `.needs`, `.detail`, `chapter.<n>`, `place.<key>`,
+ *  `kind.<kind>`, `reward.<reward>` and `needs.<word>` */
+export class Texts {
+  private readonly kept = new Map<string, string>();
+  private readonly partsOf = new Map<string, [string, string, string]>();
+  private w: Words | null = null;
+
+  constructor(private readonly of: (key: string) => string | null) {}
+
+  /** The text of `key` ("" when the catalogue has none) */
+  get(key: string): string {
+    let t = this.kept.get(key);
+    if (t === undefined) {
+      t = this.of(key) ?? "";
+      this.kept.set(key, t);
+    }
+    return t;
+  }
+
+  name(l: Line): string {
+    return this.get(l.id) || l.id;
+  }
+
+  chapter(n: number): string {
+    return this.get(`chapter.${n}`);
+  }
+
+  place(key: string): string {
+    return this.get(`place.${key}`) || key;
+  }
+
+  kind(key: string): string {
+    return this.get(`kind.${key}`) || key;
+  }
+
+  reward(key: string): string {
+    return this.get(`reward.${key}`) || key;
+  }
+
+  get words(): Words {
+    if (!this.w) {
+      const n = (k: string): string => this.get(`needs.${k}`);
+      this.w = {
+        adult: new RegExp(`^ · (${anyOf(n("adult"))})$`),
+        child: new RegExp(`^ · (${anyOf(n("child"))})$`),
+        adultOnly: new RegExp(`^(${anyOf(n("adult_only"))})$`),
+        childOnly: new RegExp(`^(${anyOf(n("child_only"))})$`),
+        adultHas: new RegExp(`^(${anyOf(n("adult_has"))})$`),
+        or: choices(n("or")),
+      };
+    }
+    return this.w;
+  }
+
+  /** Reward, needs, detail: each with a capital, the needs without an age an item already says */
+  parts(l: Line): [string, string, string] {
+    let p = this.partsOf.get(l.id);
+    if (!p) {
+      // (each part shows on its own: it starts with a capital, "arc des fées" or not)
+      p = [capital(this.get(`${l.id}.reward`)), capital(ageless(this.get(`${l.id}.needs`), this.words)),
+        capital(this.get(`${l.id}.detail`))];
+      this.partsOf.set(l.id, p);
+    }
+    return p;
+  }
 }
-
-/** A line's texts in the language shown: 0 French, 1 English (the French when the English is empty) */
-export function text(pair: [string, string], lang: 0 | 1): string {
-  return lang === 1 && pair[1] ? pair[1] : pair[0];
-}
-
-/** Each line's parts by language, worked out once (each row the window draws asks for them, twice) */
-const partsCache: [WeakMap<Line, [string, string, string]>, WeakMap<Line, [string, string, string]>] = [new WeakMap(), new WeakMap()];
-
-/** Reward, needs, detail (a note without ║ is all detail) */
-export function parts(l: Line, lang: 0 | 1): [string, string, string] {
-  const kept = partsCache[lang].get(l);
-  if (kept)
-    return kept;
-  const p = text(l.note, lang).split("║");
-  // (each part shows on its own: it starts with a capital, "arc des fées" or not)
-  const got: [string, string, string] = p.length >= 3 ? [capital(p[0]), capital(ageless(p[1])), capital(p.slice(2).join("║"))]
-    : ["", "", capital(p[0] ?? "")];
-  partsCache[lang].set(l, got);
-  return got;
-}
-
-/** The items only one age uses, by that age's word at the end of a line's needs (French, English) */
-const ONE_AGE: [RegExp, RegExp][] = [
-  [/^ · (adulte|adult|as an adult)$/, new RegExp("^(arc|arc des fées|fairy bow|grappin|super grappin|grappin long|hookshot|longshot|" +
-    "masse des titans|marteau|megaton hammer|bottes de plomb|iron boots|bottes des airs|hover boots|gantelets d'argent|" +
-    "silver gauntlets|gantelets d'or|golden gauntlets|tunique goron|goron tunic|tunique zora|zora tunic|bouclier miroir|" +
-    "mirror shield|flèches de feu|fire arrows|flèches de lumière|light arrows|épona|epona)$")],
-  [/^ · (enfant|child|as a child)$/, /^(boomerang|lance-pierre|lance-pierre des fées|slingshot|fairy slingshot)$/],
-];
 
 /** A line's needs without its age when an item it needs is that age's alone ("Fairy Bow · as an adult": "Fairy Bow");
  *  an item that is one way of several (in "or" or in brackets) does not tell the age */
-export function ageless(needs: string): string {
+export function ageless(needs: string, w: Words): string {
   const at = needs.lastIndexOf(" · ");
   if (at < 0)
     return needs;
   const items = needs.slice(0, at), age = needs.slice(at);
-  for (const [word, only] of ONE_AGE)
-    if (word.test(age) && items.split(", ").some((x) => only.test(x.trim().toLowerCase())))
+  const ages: [RegExp, RegExp][] = [[w.adult, w.adultOnly], [w.child, w.childOnly]];
+  for (const [word, only] of ages)
+    if (word.test(age.toLowerCase()) && items.split(", ").some((x) => only.test(x.trim().toLowerCase())))
       return items;
   return needs;
 }
@@ -626,27 +426,27 @@ export interface Cell {
   text: string;
 }
 
-const SELF_NAMED = ["heart", "skulltula", "fairy", "bean", "poe"];
-
 /** The reward when the line's name does not say it already */
-export function reward(l: Line, lang: 0 | 1): string {
-  const r = parts(l, lang)[0];
-  if (SELF_NAMED.includes(l.kind))
+export function reward(c: Catalogue, tx: Texts, l: Line): string {
+  const r = tx.parts(l)[0];
+  if (c.rewardInName.has(l.kind))
     return "";
-  return !r || text(l.name, lang).toLowerCase().includes(r.toLowerCase()) ? "" : r;
+  return !r || tx.name(l).toLowerCase().includes(r.toLowerCase()) ? "" : r;
 }
 
 const capital = (s: string): string => s ? s[0].toUpperCase() + s.slice(1) : s;
 /** Needs as they show: each condition with a capital ("Grappin, Bombes · Adulte"), the first and each after ", " or
- *  " · ", its word after an "ou" / "or" that starts it ("Bombes · ou Adulte"); what is in brackets as it is written */
-export function conditions(needs: string): string {
+ *  " · ", its word after an "or" that starts it ("Bombes · ou Adulte"); what is in brackets as it is written */
+export function conditions(needs: string, w: Words): string {
+  const or = w.or.length ? `(?:(?:${w.or.map(escape).join("|")}) )?` : "";
+  const first = new RegExp(`(^|, | · )(${or})(\\p{Ll})`, "gu"), next = new RegExp(`(, | · )(${or})(\\p{Ll})`, "gu");
   return needs.split(/(\([^)]*\))/).map((p, i) => i % 2 ? p
-    : p.replace(i === 0 ? /(^|, | · )((?:ou |or )?)(\p{Ll})/gu : /(, | · )((?:ou |or )?)(\p{Ll})/gu,
-      (_, at: string, or: string, c: string) => at + or + c.toUpperCase())).join("");
+    : p.replace(i === 0 ? first : next, (_, at: string, o: string, c: string) => at + o + c.toUpperCase())).join("");
 }
 const join = (p: string[]): string => p.filter((x) => x).join(" · ");
 /** The first of two ways ("A · ou B", "A or B") */
-const firstWay = (s: string): string => s.split(/ · ou | ou | · or | or /)[0];
+const firstWay = (s: string, w: Words): string => w.or.length
+  ? s.split(new RegExp(w.or.map((o) => ` · ${escape(o)} | ${escape(o)} `).join("|")))[0] : s;
 /** Night, when the detail asks for it (what is there by day is there at night too) */
 const moment = (d: string): string => ["la nuit", "de nuit", "at night"].find((n) => d.toLowerCase().includes(n)) ?? "";
 /** The first price in the detail */
@@ -654,22 +454,15 @@ const cost = (d: string): string => /(\d+ (?:rubis|rupees))/.exec(d)?.[1] ?? "";
 /** The detail to its first ':', ';' or '(' */
 const firstClause = (d: string): string => d.split(/[:;(]/)[0].trimEnd();
 
-/** What an adult has already, the story's way to the Master Sword (the three stones, the second ocarina and its song):
- *  what a line's needs need not say beside its age */
-const ADULT_HAS = new RegExp("^(ocarina|fairy ocarina|ocarina of time|ocarina des fées|ocarina du temps|song of time|" +
-  "chant du temps|zelda's lullaby|berceuse de zelda|saria's song|chant de saria|kokiri sword|épée kokiri|deku shield|" +
-  "bouclier mojo|goron bracelet|bracelet goron|kokiri emerald|émeraude kokiri|goron's ruby|rubis goron|" +
-  "zora's sapphire|saphir zora)$");
-
 /** A line's needs as the value cell says them: the first way, without what is in brackets (the detail below says it
  *  in full) and, when it asks for an adult, without what an adult has already ("Ocarina · as an adult": "As an adult") */
-export function brief(needs: string): string {
-  const way = firstWay(needs.replace(/\s*\([^)]*\)/g, "")).trim();
+export function brief(needs: string, w: Words): string {
+  const way = firstWay(needs.replace(/\s*\([^)]*\)/g, ""), w).trim();
   const at = way.lastIndexOf(" · "), age = at < 0 ? "" : way.slice(at);
-  if (!/^ · (adulte|adult|as an adult)$/.test(age))
-    return conditions(fit(way));
-  const items = way.slice(0, at).split(", ").filter((x) => !ADULT_HAS.test(x.trim().toLowerCase()));
-  return conditions(fit(items.length ? ageless(items.join(", ") + age) : age.slice(3)));
+  if (!w.adult.test(age.toLowerCase()))
+    return conditions(fit(way), w);
+  const items = way.slice(0, at).split(", ").filter((x) => !w.adultHas.test(x.trim().toLowerCase()));
+  return conditions(fit(items.length ? ageless(items.join(", ") + age, w) : age.slice(3)), w);
 }
 
 /** What the value cell holds on one line (560 px at 17 px): past it, the first items and how many more */
@@ -689,16 +482,18 @@ function fit(needs: string): string {
 
 /** The value cell's one thing to know, by what the line is: done; not feasible yet, what it needs (its first way) or
  *  that it comes later in the story; a chest's, a side quest's, a minigame's or the story's reward; for the rest, what
- *  it takes (what to bring, the night, the price), else the start of how to do it */
-export function cell(l: Line, s: State, lang: 0 | 1, words: { done: string; later: string }): Cell {
+ *  it takes (what to bring, the night unless the needs say it, the price), else the start of how to do it */
+export function cell(c: Catalogue, tx: Texts, l: Line, s: State, words: { done: string; later: string }): Cell {
   if (s.done)
     return { tone: "done", text: words.done };
-  const [, needs, detail] = parts(l, lang);
+  const [, needs, detail] = tx.parts(l);
+  const w = tx.words;
   if (!s.feasible)
-    return { tone: "missing", text: needs ? brief(needs) : words.later };
-  const when = moment(detail), price = cost(detail), r = reward(l, lang);
-  if (r && (rank(KINDS, l.kind) <= rank(KINDS, "minigame") || l.kind === "chest"))
+    return { tone: "missing", text: needs ? brief(needs, w) : words.later };
+  const r = reward(c, tx, l), said = needs ? brief(needs, w) : "", price = cost(detail);
+  const night = moment(detail), when = night && !said.toLowerCase().includes(night) ? night : "";
+  if (r && (rank(c.kinds, l.kind) <= rank(c.kinds, "minigame") || l.kind === "chest"))
     return { tone: "plain", text: capital(join([r, when])) };
-  const how = join([needs ? brief(needs) : "", when, price]);
+  const how = join([said, when, price]);
   return { tone: "plain", text: capital(how || firstClause(detail)) };
 }

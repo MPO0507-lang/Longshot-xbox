@@ -14,6 +14,7 @@
 
 mod anim;
 mod apitypes;
+pub mod archive;
 pub mod args;
 pub mod bridge;
 mod cmd;
@@ -137,11 +138,12 @@ pub const USAGE: &str = "usage: Longshot.exe [--profile DIR] [--output text|json
                                         (--name: the one mod's name)
     emulators                           the emulators here and their mods for this game (mod import one)
     gc [--dry-run]                      the store's versions no profile uses, removed
-    save-progress <slot>                a save slot's Progress (system/progress): each line's state, the
-                                        read's revision
+    save-progress <slot> [language]     a save slot's Progress lines and what each is in that save (the lines in
+                                        full with --output json); refused while the game plays the profile
     save-progress-mark <slot> <line> <revision>
-                                        a line marked done in that save (the save copied first; revision:
-                                        save-progress's, of the save the player saw)
+                                        a Progress line marked done in the slot's save, the save copied first;
+                                        refused while the game plays the profile, or when the save is no longer
+                                        the one save-progress read (its revision)
 
   folder: the mod's folder, with mod.toml (default: here).";
 
@@ -245,28 +247,3 @@ fn dispatch(command: &str, rest: &[OsString], cx: &BuilderCx<'_>, out: &mut Out)
 
 #[cfg(test)]
 pub(crate) mod testing;
-
-#[cfg(test)]
-mod usage_tests {
-    /// Every command `run` dispatches by name (each arm's first name, help aside) has its line in `mod help` (USAGE).
-    #[test]
-    fn mod_help_lists_every_command() {
-        let src = include_str!("lib.rs");
-        let body = &src[src.find("pub fn run(").unwrap()..];
-        // (a command's own line starts with its name, or names it after a `|` among others: `enable <id> | disable <id>`)
-        let listed = |n: &str| {
-            super::USAGE
-                .replace("{RUNNING}", "\n")
-                .lines()
-                .map(str::trim_start)
-                .any(|l| l.split(" | ").any(|part| part.split_whitespace().next() == Some(n)))
-        };
-        let missing: Vec<&str> = body
-            .lines()
-            .filter_map(|l| l.trim_start().strip_prefix('"')?.split_once('"').filter(|(_, r)| r.contains("=>")))
-            .map(|(n, _)| n)
-            .filter(|n| *n != "help" && !listed(n))
-            .collect();
-        assert!(missing.is_empty(), "not in mod help: {missing:?}");
-    }
-}

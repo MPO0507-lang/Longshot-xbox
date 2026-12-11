@@ -5,23 +5,23 @@
 // or its close box closes it. Show (feasible now, what is left, all) and the rewards shown are kept between openings. Sizes are the game's own px on its 1920x1080
 // screen: text 21 px (the theme's body is 27), areas 44 px and lines 40 px (its rows are 60), so the atlas fits.
 //
-// The rules are view.ts's; the catalogue and the read of the game, shared with the corner panel and the marks in the
-// world (companions.tsx), are shared.ts's. Nothing of the window runs while it is closed: it is mounted when it opens.
-// Open, the game is read every READ_EVERY seconds and the lists are worked out again only when a value changed.
+// The rules are view.ts's; the catalogue, its texts and the lines' states (longshot/progress's), shared with the corner
+// panel and the marks in the world (companions.tsx), are shared.ts's. Nothing of the window runs while it is closed: it
+// is mounted when it opens. Open, it follows the lines' changes (the game reads the save's values once a second), looks
+// at Link's area every READ_EVERY seconds, and works the lists out again only when one of them changed.
 
 import { Box, ButtonPrompt, Icon, List, Pressable, Text, Window, mount, styles, useEffect, useMemo, useState } from "longshot/ui";
 import type { IconName, Mounted, UiNode } from "longshot/ui";
-import { lang, t } from "longshot/i18n";
+import { t } from "longshot/i18n";
 import { action } from "longshot/input";
 import { every } from "longshot/time";
 import { global as store } from "longshot/storage";
-import { brokenWhy, catalogueNow, gameName, hereNow, loaded, namesSeen, onChange, statesNow } from "./shared";
-import { KIND_ICONS, KIND_NAMES, REWARDS, REWARD_NAMES, SHOWS, STORY, cell, conditions, current, groups, kindCount, nextStep,
-  parts, text, zones } from "./view";
+import { brokenWhy, catalogueNow, follow, gameName, hereNow, load, namesSeen, onChange, statesNow, textsNow } from "./shared";
+import { KIND_ICONS, SHOWS, STORY, cell, conditions, current, groups, kindCount, nextStep, zones } from "./view";
 import type { Catalogue, Show, State } from "./view";
 import { cornerUnderWindow } from "./companions";
 
-/** Seconds between two reads of the game while the window is open */
+/** Seconds between two looks at Link's area (and the lines' states) while the window is open */
 const READ_EVERY = 0.25;
 const ZONE_ROW = 44;
 const ROW = 40;
@@ -133,20 +133,22 @@ const s = styles({
   heart: { color: "#ef8e80" },
 });
 
-/** The game read every READ_EVERY seconds: a new object only when something changed (the states are the same array
- *  while no value changed), an area's name the game gave since included */
+/** The lines' states as the game read them last, and Link's area: a new object only when something changed (the
+ *  states are the same array while no line's state changed), an area's name the game gave since included. While the
+ *  window is open, the lines' changes are followed */
 function useGame(c: Catalogue): { states: State[] | null; here: string; names: number } {
-  const [now, setNow] = useState(() => ({ states: statesNow(c), here: hereNow(c), names: namesSeen() }));
+  const [now, setNow] = useState(() => ({ states: statesNow(), here: hereNow(c), names: namesSeen() }));
   useEffect(() => {
-    // (`start` false: a change found shown, no read started)
-    const read = (start: boolean): void => {
-      const states = statesNow(c, start), here = hereNow(c), names = namesSeen();
+    const read = (): void => {
+      const states = statesNow(), here = hereNow(c), names = namesSeen();
       setNow((was) => (was.states === states && was.here === here && was.names === names ? was : { states, here, names }));
     };
-    const sub = every(READ_EVERY, () => read(true)), change = onChange(() => read(false));
+    follow("window", true);
+    const sub = every(READ_EVERY, read), change = onChange(read);
     return () => {
       sub.off();
       change.off();
+      follow("window", false);
     };
   }, []);
   return now;
@@ -154,11 +156,11 @@ function useGame(c: Catalogue): { states: State[] | null; here: string; names: n
 
 /** What the window keeps between openings (storage.global "view"): what is shown and the rewards switched off */
 interface Kept { show: Show; off: string[] }
-function loadKept(): Kept {
+function loadKept(c: Catalogue): Kept {
   try {
     const v = store.get("view") as Partial<Kept> | null;
     const show = SHOWS.includes(v?.show as Show) ? (v?.show as Show) : "feasible";
-    const off = Array.isArray(v?.off) ? v.off.filter((r) => REWARDS.includes(r)) : [];
+    const off = Array.isArray(v?.off) ? v.off.filter((r) => c.rewards.includes(r)) : [];
     return { show, off };
   } catch {
     return { show: "feasible", off: [] };
@@ -211,7 +213,7 @@ function Progress({ onClose }: { onClose: () => void }): UiNode {
   // (the read over: a failure leaves c null, as it was, so the window draws again on this, the error with it)
   const [, setSettled] = useState(false);
   useEffect(() => {
-    void loaded.then((x) => {
+    void load().then((x) => {
       setC(x);
       setSettled(true);
     });
@@ -232,7 +234,7 @@ const rowKey = (r: Row): string => ("line" in r ? `l${r.line}` : `g${r.group}`);
 
 function Atlas({ c }: { c: Catalogue }): UiNode {
   const { states, here: link } = useGame(c);
-  const [kept, setKept] = useState(loadKept);
+  const [kept, setKept] = useState(() => loadKept(c));
   const keep = (k: Kept): void => {
     setKept(k);
     try {
@@ -245,7 +247,7 @@ function Atlas({ c }: { c: Catalogue }): UiNode {
   // (the line chosen: its row's key, kept while a filter or a read moves the list; its place when the key is gone)
   const [at, setAt] = useState({ i: 0, key: "" });
   const [rewardsOpen, setRewardsOpen] = useState(false);
-  const l: 0 | 1 = lang().startsWith("fr") ? 0 : 1;
+  const tx = textsNow();
   const off = useMemo(() => new Set(kept.off), [kept]);
   // (the story, then Link's area, then the others in the story's order)
   const list = useMemo(() => {
@@ -269,9 +271,8 @@ function Atlas({ c }: { c: Catalogue }): UiNode {
     { done: 0, feasible: 0, total: 0 });
   const gs = kindCount(c, states, "skulltula"), hearts = kindCount(c, states, "heart");
   const next = nextStep(c, states);
-  const chapter = text(c.chapters[current(c, states)] ?? ["", ""], l);
-  const placeName = (key: string): string => key === STORY ? t("Story")
-    : gameName(c, key) ?? text(c.places.get(key) ?? [key, key], l);
+  const chapter = tx.chapter(current(c, states));
+  const placeName = (key: string): string => (key === STORY ? null : gameName(c, key)) ?? tx.place(key);
   // (the row chosen, the same for the List and the line shown in full: the one chosen, or on a kind's heading the
   //  first line under it)
   const atRow = rows.findIndex((r) => rowKey(r) === at.key);
@@ -297,16 +298,16 @@ function Atlas({ c }: { c: Catalogue }): UiNode {
           ))}
         </Box>
         <Pressable style={[s.segItem, rewardsOpen ? s.segOn : null]} onPress={() => setRewardsOpen(!rewardsOpen)} label={t("Rewards filter")}>
-          <Text style={off.size ? s.segTextOn : s.segText} maxLines={1}>{t("Rewards filter {n}/{total}", { n: REWARDS.length - off.size, total: REWARDS.length })}</Text>
+          <Text style={off.size ? s.segTextOn : s.segText} maxLines={1}>{t("Rewards filter {n}/{total}", { n: c.rewards.length - off.size, total: c.rewards.length })}</Text>
         </Pressable>
       </Box>
       {rewardsOpen ? (
         <Box style={s.rewards}>
-          {REWARDS.map((r) => (
-            <Pressable key={r} style={[s.segItem, off.has(r) ? null : s.segOn]} label={t(REWARD_NAMES[r])}
+          {c.rewards.map((r) => (
+            <Pressable key={r} style={[s.segItem, off.has(r) ? null : s.segOn]} label={tx.reward(r)}
               onPress={() => keep({ ...kept, off: off.has(r) ? kept.off.filter((x) => x !== r) : [...kept.off, r] })}>
               {off.has(r) ? null : <Icon name="check" style={s.segCheck} />}
-              <Text style={off.has(r) ? s.segText : s.segTextOn}>{t(REWARD_NAMES[r])}</Text>
+              <Text style={off.has(r) ? s.segText : s.segTextOn}>{tx.reward(r)}</Text>
             </Pressable>
           ))}
         </Box>
@@ -322,7 +323,7 @@ function Atlas({ c }: { c: Catalogue }): UiNode {
             <Box style={s.storyLine}>
               {next < 0 ? null : <Box style={s.state}><Text style={[s.stateGlyph, states[next].feasible ? s.warn : s.muted]}>
                 {states[next].feasible ? "◆" : "·"}</Text></Box>}
-              <Text maxLines={1}>{next < 0 ? t("All done") : text(c.lines[next].name, l)}</Text>
+              <Text maxLines={1}>{next < 0 ? t("All done") : tx.name(c.lines[next])}</Text>
             </Box>
           </Box>
           <List items={list} itemSize={ZONE_ROW} style={s.list} focusKey="zones"
@@ -361,21 +362,21 @@ function Atlas({ c }: { c: Catalogue }): UiNode {
                   return (
                     <Box style={s.group}>
                       <Box style={s.groupTop}>
-                        <Text style={s.groupText}>{t(KIND_NAMES[r.group] ?? r.group)}</Text>
+                        <Text style={s.groupText}>{tx.kind(r.group)}</Text>
                         <Text style={s.zoneCount}>{`${r.done}/${r.total}`}</Text>
                       </Box>
                       <Box style={s.rule} />
                     </Box>
                   );
                 const line = c.lines[r.line], st = states[r.line];
-                const v = cell(line, st, l, { done: t("Done"), later: t("Later in the story") });
+                const v = cell(c, tx, line, st, { done: t("Done"), later: t("Later in the story") });
                 return (
                   <Box style={[s.line, r.alt ? s.lineAlt : null, i === pickRow ? s.lineOn : null]}>
                     {st.done ? <Box style={s.state}><Icon name="check" style={s.good} /></Box>
                       : st.feasible ? <Box style={s.state}><Text style={[s.stateGlyph, s.warn]}>{"◆"}</Text></Box>
                         : <Box style={s.state}><Icon name="lock" style={s.muted} /></Box>}
                     <Box style={s.obj}><Icon name={KIND_ICONS[line.kind] ?? "dot"} style={s.objIcon} /></Box>
-                    <Text style={[s.lineName, st.done ? s.muted : null]} maxLines={1}>{text(line.name, l)}</Text>
+                    <Text style={[s.lineName, st.done ? s.muted : null]} maxLines={1}>{tx.name(line)}</Text>
                     <Text style={[s.chip, v.tone === "done" ? s.good : v.tone === "missing" ? s.danger : s.muted]}
                       maxLines={1}>{v.text}</Text>
                   </Box>
@@ -384,15 +385,15 @@ function Atlas({ c }: { c: Catalogue }): UiNode {
           ) : <Box style={s.list}><Text style={s.muted}>{t("Nothing to show here with this choice.")}</Text></Box>}
           {pick < 0 ? null : (() => {
             const line = c.lines[pick];
-            const [gives, needs, how] = parts(line, l);
+            const [gives, needs, how] = tx.parts(line);
             return (
               <>
                 <Box style={[s.rule, s.detailRule]} />
                 <Box style={s.detail}>
                   <Box style={s.detailIcon}><Icon name={KIND_ICONS[line.kind] ?? "dot"} style={s.detailGlyph} /></Box>
                   <Box style={s.detailText}>
-                    <Text style={s.detailName} maxLines={1}>{text(line.name, l)}</Text>
-                    {gives || needs ? <Text style={[s.helpText, s.accent]} maxLines={1}>{[gives, needs && conditions(needs)].filter((x) => x).join(" · ")}</Text> : null}
+                    <Text style={s.detailName} maxLines={1}>{tx.name(line)}</Text>
+                    {gives || needs ? <Text style={[s.helpText, s.accent]} maxLines={1}>{[gives, needs && conditions(needs, tx.words)].filter((x) => x).join(" · ")}</Text> : null}
                     {how ? <Text style={s.detailHow} maxLines={3}>{how}</Text> : null}
                   </Box>
                 </Box>

@@ -135,6 +135,7 @@
  "Can make characters, enemies and things appear in your game, and take away the ones it made": "Может создавать в вашей игре персонажей, врагов и предметы и убирать созданные им",
  "Can move the camera, pause the game and hide its HUD": "Может двигать камеру, ставить игру на паузу и скрывать её HUD",
  "Can add a button to the game's pause menu": "Может добавить кнопку в меню паузы игры",
+ "Can replace the title screen's Continue and choose which of your saves it loads": "Может заменить «Продолжить» на титульном экране и выбрать, какое из ваших сохранений загрузить",
  "Can open its own windows": "Может открывать свои окна",
  "Can play its own sounds": "Может проигрывать свои звуки",
  "Can press buttons for you, and change what your controller does": "Может нажимать кнопки за вас и менять то, что делает ваш контроллер",
@@ -169,5 +170,10 @@
  "Loads last": "Загружается последним",
  "Your mods load top to bottom, after the built-in ones. A lower mod wins a file two mods have.": "Ваши моды загружаются сверху вниз, после встроенных. Если файл есть у двух модов, побеждает нижний.",
  "Mods marked Loads last stay at the bottom.": "Моды с пометкой «Загружается последним» остаются внизу.",
- "Can restart the game into Longshot's benchmark and end the benchmark's run": "Может перезапустить игру в бенчмарк Longshot и завершить его прогон"
+ "Can restart the game into Longshot's benchmark and end the benchmark's run": "Может перезапустить игру в бенчмарк Longshot и завершить его прогон",
+ "Previous page": "Предыдущая страница",
+ "Next page": "Следующая страница",
+ "Page {n} of {all}": "Страница {n} из {all}",
+ "1 mod did not load. See why in the Mods tab.": "Не загрузился 1 мод. Причина на вкладке «Моды».",
+ "{n} mods did not load. See why in the Mods tab.": "Не загрузились моды: {n}. Причина на вкладке «Моды»."
 }

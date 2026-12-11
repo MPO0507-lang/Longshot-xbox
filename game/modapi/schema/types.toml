@@ -321,6 +321,44 @@ fields = [
 ]
 
 [[enum]]
+name = "ProgressState"
+since = "0.1"
+doc = "A line of the Progress catalogue in the save being played (`longshot/progress`)."
+values = [
+  { name = "done", doc = "Done." },
+  { name = "available", doc = "Not done, and every need of one of its paths met: it can be got now." },
+  { name = "locked", doc = "Not done, and none of its paths has every need met yet." },
+]
+
+[[record]]
+name = "ProgressLineChange"
+since = "0.1"
+doc = "A line of the Progress catalogue whose state changed."
+fields = [
+  { name = "id", type = "string", doc = "The line's id (`catalogue()`'s)." },
+  { name = "state", type = "ProgressState", doc = "Its state now." },
+  { name = "previous", type = "ProgressState?", doc = "Its state before; null at the first read after a save was loaded." },
+]
+
+[[record]]
+name = "ProgressChange"
+since = "0.1"
+doc = "What `progress.changed` carries: the lines whose state changed since the read before."
+fields = [
+  { name = "frame", type = "int", doc = "The game frame the read ended in (`Frame.frame`)." },
+  { name = "lines", type = "list<ProgressLineChange>", doc = "Each line whose state changed, in the catalogue's order." },
+]
+
+[[record]]
+name = "ProgressTextOptions"
+since = "0.1"
+options = true
+doc = "The options of `progress.text`. Never null: leave a field out instead."
+fields = [
+  { name = "language", type = "string", doc = "A language of the menu (`en`, `fr`, `pt-BR`, `zh-Hant`); left out, the menu's." },
+]
+
+[[enum]]
 name = "Song"
 since = "0.1"
 doc = "An ocarina song, in the game's own order (game/crates/game-core/src/ocarina.rs)."
@@ -392,6 +430,7 @@ since = "0.1"
 doc = "What `storage.save.loaded` carries: which slot's data is current now."
 fields = [
   { name = "slot", type = "int?", doc = "The slot's number, from 0, or null: a new game not saved yet, or the title screen." },
+  { name = "playthroughId", type = "string", doc = "The current playthrough's identity for this session. A load or revert creates a new identity even in the same slot." },
 ]
 
 [[record]]
@@ -591,6 +630,14 @@ fields = [
 ]
 
 [[record]]
+name = "ItemChecksReset"
+since = "0.1"
+doc = "What `items.checksReset` carries: the placement watcher took a new baseline."
+fields = [
+  { name = "frame", type = "int", doc = "The game frame the new baseline was taken in (`Frame.frame`)." },
+]
+
+[[record]]
 name = "ItemGrantedEvent"
 since = "0.1"
 doc = "What `items.granted` carries: an item reached Link's inventory."
@@ -600,6 +647,8 @@ fields = [
   { name = "reason", type = "ItemReason", doc = "Why, as the game gave it." },
   { name = "mod", type = "string?", doc = "The mod whose `items.grant` this was; nothing when the game gave it." },
   { name = "key", type = "string?", doc = "The key that mod gave the grant, when it gave one." },
+  { name = "currentSave", type = "bool", doc = "The item belongs to the currently loaded playthrough." },
+  { name = "pendingPlaythroughId", type = "string?", doc = "When the item was observed after a load that has not been applied to storage yet, the identity to match in storage.save.loaded. Otherwise null. It may never be announced (two loads in one frame, or a load in the frame of a return to the title): an identity no storage.save.loaded matched is an older playthrough's." },
 ]
 
 # ---- handles (docs/modding/api-schema.md#handles): what a script holds by reference (an id, a generation and a type in
@@ -2120,7 +2169,8 @@ since = "0.1"
 permission = "state.write"
 contexts = ["mod"]
 doc = """Adds a rule on this side. It applies from the next frame (the rules are handed to the game at the frame's serial \
-point, after `update`) until it is removed or the mod stops. A mod has at most 64 rules at once."""
+point, after `update`) until it is removed or the mod stops. Damage taken, damage dealt and actor life rules share \
+one pool: a mod has at most 512 of them at once, the mods together 1,024."""
 params = [{ name = "rule", type = "DamageRule", doc = "The rule: what it does to a hit, and which hits." }]
 returns = { type = "Rule", doc = "The rule, to remove later (`remove()`, or `using`)." }
 throws = ["LimitError"]
@@ -2746,6 +2796,63 @@ fields = [
   { name = "renderSize", type = "string", doc = "The first render line, when asked: the size the 3D is drawn at, as the last frame drew it; \"\" otherwise." },
   { name = "renderUpscale", type = "string", doc = "The second: what upscales it, with its anti-aliasing; \"\" otherwise." },
 ]
+
+# ---- the title screen's buttons (game.titleMenu) ----
+
+[[enum]]
+name = "TitleButton"
+since = "0.1"
+doc = "A button of the title screen a mod can take over."
+values = [
+  { name = "continueGame", doc = "Continue, shown when there is a save." },
+]
+
+[[record]]
+name = "TitleMenuPress"
+since = "0.1"
+doc = "What a title screen button's `pressed` carries."
+fields = [
+  { name = "frame", type = "int", doc = "The game frame it was heard in (`Frame.frame`)." },
+]
+
+[[record]]
+name = "SaveSlot"
+since = "0.1"
+doc = "A save slot of the Normal Quest that holds a save (`storage.saves.slots`). Frozen."
+fields = [
+  { name = "slot", type = "int", doc = "The slot's number as the game counts them, 0 to 49. Not always its folder's: past the first six, slot 6 is the folder `slot_12`, slot 7 `slot_14`, and so on." },
+  { name = "savedAt", type = "int", doc = "When it was saved: seconds since 1 January 1970, UTC." },
+]
+
+[[handle]]
+name = "TitleMenuButton"
+since = "0.1"
+release = "release"
+doc = "A button of the title screen the mod has taken over. Released (`release()`, a `using` block's end, the mod's stop), it is the game's again."
+
+[[handle.function]]
+name = "load"
+since = "0.1"
+permission = "none"
+contexts = ["mod"]
+doc = "Loads the save in a slot, from the title screen, as the game's own list does. Call it after `pressed`, while the title is still up: from the menu the press opened. The game loads it over the next frames. A slot with no save the game can load is left, with a line in the log, and the title stays. A ContextError off the title or before the player has chosen the button (choosing another button ends it), a StaleHandleError once the button is released, a PermissionError once the permission is taken back."
+params = [{ name = "slot", type = "int", doc = "The slot's number, 0 to 49 (`SaveSlot.slot`)." }]
+
+[[handle.function]]
+name = "release"
+since = "0.1"
+permission = "none"
+contexts = ["mod"]
+doc = "Gives the button back to the game. A second release does nothing."
+
+[[handle.event]]
+name = "pressed"
+since = "0.1"
+permission = "none"
+phase = "acquire"
+order = 36
+payload = "TitleMenuPress"
+doc = "The player chose the button (A, or a click)."
 
 # ---- the pause menu's buttons (game.pauseMenu) ----
 

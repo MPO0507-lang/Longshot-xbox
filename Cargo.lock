@@ -130,6 +130,7 @@ dependencies = [
  "mods-stamp",
  "named-enum",
  "profile-mods",
+ "progress",
  "schema",
  "serde",
  "serde_json",
@@ -2361,6 +2362,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5286b48a73829e3541cd9f533359c01150f7879e2716796eda0631ad5fe7e668"
 
 [[package]]
+name = "hos-audio-dsp"
+version = "0.1.0"
+
+[[package]]
+name = "hos-sync"
+version = "0.1.0"
+dependencies = [
+ "host-sys",
+]
+
+[[package]]
 name = "host-sys"
 version = "0.1.0"
 dependencies = [
@@ -3351,6 +3363,8 @@ name = "longshot-rs"
 version = "0.1.0"
 dependencies = [
  "game-core",
+ "hos-audio-dsp",
+ "hos-sync",
  "longshot-game",
  "renhdrum",
 ]
@@ -3561,6 +3575,7 @@ dependencies = [
  "content",
  "ed25519-dalek",
  "effect-compiler",
+ "flate2",
  "game-core",
  "game-files",
  "game-sites",
@@ -3590,6 +3605,7 @@ dependencies = [
  "serde_json",
  "site-table",
  "sites",
+ "tar",
  "thiserror 2.0.21",
  "toml 1.2.2+spec-1.1.0",
 ]
@@ -5162,6 +5178,7 @@ checksum = "3d595e54a326bc53c1c197b32d295e14b169e3cfeaa8dc82b529f947fba6bcf5"
 name = "progress"
 version = "0.1.0"
 dependencies = [
+ "serde_json",
  "thiserror 2.0.21",
 ]
 

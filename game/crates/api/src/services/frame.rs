@@ -76,8 +76,13 @@ impl Services {
         // (the system modules' events: the Insert menu's settings, the Mods tab; orders 25 to 28)
         game_sites::cost_step!("services.settings_host", self.settings_host_step(main, scripts));
         game_sites::cost_step!("services.mods_host", self.mods_host_step(main, scripts));
-        // (actors.guarded, order 32: the last of the frame's events)
+        // (actors.guarded at order 32; placement baseline resets at 34)
         game_sites::cost_step!("services.guarded", self.guarded_step(main, scripts));
+        game_sites::cost_step!("services.item_checks_reset", self.items_checks_reset(main, scripts));
+        // (the Progress catalogue's states read, a part a frame, and progress.changed at 35)
+        game_sites::cost_step!("services.progress", self.progress_step(main, scripts));
+        // (titleMenuButton.pressed at 36)
+        game_sites::cost_step!("services.title_menu", self.title_menu_step(main, scripts));
         // (the calls between mods, their answers, events and registries, the network's and the workers' deliveries)
         game_sites::cost_step!("services.together", self.together_step(main, scripts));
         // (each mod's requestFlush once, in load order, after the together step)
@@ -89,7 +94,11 @@ impl Services {
         game_sites::cost_step!("services.memory", self.memory_step(main));
         game_sites::cost_step!("services.actor_writes", self.actor_writes_step(main));
         let t = game_sites::cost::begin();
-        for r in self.journal.get_mut().frame(main, frame, &mut GameUndo { main }) {
+        for r in self.journal.get_mut().frame(
+            main,
+            frame,
+            &mut GameUndo { main, counters: &mut self.writes.get_mut().counters },
+        ) {
             if r.left > 0 || r.waiting > 0 {
                 host_sys::log::info(&format!(
                     "mod runtime: {}: undo: {} undone, {} left, {} waiting",
@@ -110,6 +119,7 @@ impl Services {
         game_sites::cost_step!("services.notices", self.notices_frame());
         game_sites::cost_step!("services.ui_frame_end", self.ui_frame_end(main));
         game_sites::cost_step!("services.frame_end", scripts.frame_end(main));
+        game_sites::cost_step!("services.items_sync_watch", self.items_sync_watch(main, scripts));
     }
 }
 
@@ -162,6 +172,9 @@ impl ApiServices for Services {
         self
     }
     fn stats(&self) -> &dyn bindings::StatsApi {
+        self
+    }
+    fn progress(&self) -> &dyn bindings::ProgressApi {
         self
     }
     fn benchmark(&self) -> &dyn bindings::BenchmarkApi {
@@ -266,6 +279,14 @@ impl ApiServices for Services {
     fn game_pause(&self) -> &dyn bindings::GamePauseApi {
         self
     }
+    fn title_menu_button(&self) -> &dyn bindings::TitleMenuButtonApi {
+        self
+    }
+
+    fn game_title_menu(&self) -> &dyn bindings::GameTitleMenuApi {
+        self
+    }
+
     fn pause_menu_button(&self) -> &dyn bindings::PauseMenuButtonApi {
         self
     }

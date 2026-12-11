@@ -91,6 +91,9 @@ pub enum Op {
 pub struct SaveProgressArgs {
     /// The save slot, 0 to 99 (`slot_NN`).
     pub slot: u8,
+    /// The texts' language (`fr`, `pt-BR`); English when left out, and where that language has none.
+    #[serde(default)]
+    pub language: Option<String>,
 }
 
 /// `save_progress_mark`'s arguments.
@@ -99,8 +102,8 @@ pub struct SaveProgressArgs {
 pub struct SaveProgressMarkArgs {
     /// The save slot, 0 to 99.
     pub slot: u8,
-    /// The line: its index in `save_progress`' `lines`.
-    pub line: usize,
+    /// The line, by its id (`heart.gerudo_valley.cliff_chest`).
+    pub line: String,
     /// `save_progress`' `revision` of the save the player saw: a mark on another (another uid's slot made the newest
     /// since, or the save written meanwhile) is refused.
     pub revision: String,

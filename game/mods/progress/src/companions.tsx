@@ -5,7 +5,8 @@
 //   the nearest MARKS_MAX to the camera within the progress_marks_distance setting of it, dimmed behind walls (not hidden: a Gold Skulltula
 //   is in a wall, a tree or a pipe, so its own place is behind the scene's depth). Their places are the map's
 //   placements (content.read), read once a map.
-// Both read the game every COMPANION_EVERY seconds while they show something, nothing otherwise.
+// Both look at the game every COMPANION_EVERY seconds, and follow the lines' changes (longshot/progress's) while they
+// show something: nothing is read otherwise.
 
 import { Box, Icon, Text, World, mount, styles } from "longshot/ui";
 import type { Mounted, UiNode } from "longshot/ui";
@@ -15,8 +16,8 @@ import { state as cameraState } from "longshot/camera";
 import settings from "longshot/settings";
 import { after, every, now } from "longshot/time";
 import { lang, t } from "longshot/i18n";
-import { gameName, hereNow, loaded, namesSeen, onChange, positionsNow, statesNow } from "./shared";
-import { KIND_ICONS, STORY, conditions, marks, nextStep, parts, text } from "./view";
+import { catalogueNow, follow, gameName, hereNow, load, namesSeen, onChange, positionsNow, statesNow, textsNow } from "./shared";
+import { KIND_ICONS, STORY, conditions, marks, nextStep } from "./view";
 import type { Catalogue, State } from "./view";
 
 const CORNER_SECONDS = 8;
@@ -50,14 +51,12 @@ const s = styles({
   pinName: { fontSize: 16, color: "#ffffff", maxSize: { width: 280 } },
 });
 
-const lng = (): 0 | 1 => (lang().startsWith("fr") ? 0 : 1);
-const place = (c: Catalogue, key: string): string => key === STORY ? t("Story")
-  : gameName(c, key) ?? text(c.places.get(key) ?? [key, key], lng());
+const place = (c: Catalogue, key: string): string => (key === STORY ? null : gameName(c, key)) ?? textsNow().place(key);
 
 // ---- the corner panel ----
 
 function Corner({ c, states, area }: { c: Catalogue; states: State[]; area: string }): UiNode {
-  const l = lng();
+  const tx = textsNow();
   const here = c.lines.map((x, i) => i).filter((i) => c.lines[i].area === area && c.lines[i].place !== STORY
     && states[i].feasible && !states[i].done);
   const next = nextStep(c, states);
@@ -70,15 +69,15 @@ function Corner({ c, states, area }: { c: Catalogue; states: State[]; area: stri
       {here.slice(0, CORNER_LINES).map((i) => (
         <Box key={i} style={s.line}>
           <Box style={s.mark}><Icon name={KIND_ICONS[c.lines[i].kind] ?? "dot"} style={s.markIcon} /></Box>
-          <Text style={s.name} maxLines={1}>{text(c.lines[i].name, l)}</Text>
-          <Text style={s.need} maxLines={1}>{conditions(parts(c.lines[i], l)[1])}</Text>
+          <Text style={s.name} maxLines={1}>{tx.name(c.lines[i])}</Text>
+          <Text style={s.need} maxLines={1}>{conditions(tx.parts(c.lines[i])[1], tx.words)}</Text>
         </Box>
       ))}
       {next >= 0 ? <Box style={s.rule} /> : null}
       {next >= 0 ? (
         <Box style={s.line}>
           <Box style={s.mark}><Icon name={KIND_ICONS.story} style={s.storyIcon} /></Box>
-          <Text style={s.next} maxLines={1}>{t("Story: {step}", { step: text(c.lines[next].name, l) })}</Text>
+          <Text style={s.next} maxLines={1}>{t("Story: {step}", { step: tx.name(c.lines[next]) })}</Text>
         </Box>
       ) : null}
     </Box>
@@ -130,7 +129,7 @@ function Pin({ c, line }: { c: Catalogue; line: number }): UiNode {
   return (
     <Box style={s.pin}>
       <Box style={s.pinDot}><Icon name={KIND_ICONS[l.kind] ?? "map-pin"} style={s.pinIcon} /></Box>
-      <Text style={s.pinName} maxLines={1}>{text(l.name, lng())}</Text>
+      <Text style={s.pinName} maxLines={1}>{textsNow().name(l)}</Text>
     </Box>
   );
 }
@@ -159,7 +158,7 @@ function showMarks(c: Catalogue, states: State[], reach: number): void {
 
 /** Where the labels are seen from: the camera's eye, or Link where the game build has no camera to read */
 function viewFrom(): [number, number, number] | null {
-  let p: { x: number; y: number; z: number } | undefined;
+  let p: { x: number; y: number; z: number } | null | undefined;
   try {
     p = cameraState()?.position;
   } catch {
@@ -188,9 +187,8 @@ let cornerNames = 0;
 /** The language the panel and the marks are in */
 let shownLang = "";
 
-/** `changed`: a read of the game found a value changed (onChange): shown now, with no read started and no tick counted
- *  in play */
-function tick(c: Catalogue, changed = false): void {
+/** `changed`: a read of the game moved a line's state (onChange): shown now, with no tick counted in play */
+function tick(changed = false): void {
   // (the language changed in the menu: the panel shown again and the marks mounted again, in it)
   if (lang() !== shownLang) {
     shownLang = lang();
@@ -218,8 +216,16 @@ function tick(c: Catalogue, changed = false): void {
   // (the labels off, or the title: gone before any return below, whatever the panel does)
   if (!marksOn || g.mode === "title")
     clearMarks();
-  if (g.mode !== "play" || (cornerMode === CORNER_OFF && !marksOn))
+  if (g.mode !== "play" || (cornerMode === CORNER_OFF && !marksOn)) {
+    follow("companions", false);
     return;
+  }
+  // (the catalogue asked of the game at the first tick in play that needs it; shown from the tick after it came)
+  const c = catalogueNow();
+  if (!c) {
+    void load();
+    return;
+  }
   const area = hereNow(c);
   const shown = corner?.isMounted === true;
   // (the panel needs the game's values on entering an area, while it shows, or always shown; the labels always. On
@@ -228,9 +234,10 @@ function tick(c: Catalogue, changed = false): void {
     underWindow = false;
   const cornerReads = cornerMode !== CORNER_OFF && inPlay >= CORNER_AFTER && !underWindow
     && (area !== cornerArea || shown || always);
+  follow("companions", cornerReads || marksOn);
   if (!cornerReads && !marksOn)
     return;
-  const now = statesNow(c, !changed);
+  const now = statesNow();
   if (!now)
     return;
   // (shown, it is drawn again only when a line's state changed, its seconds left as they are)
@@ -256,25 +263,20 @@ let loop: { off(): void } | null = null;
 let lastTick = 0;
 const LOOP_LOST_MS = 5000;
 
-function startLoop(c: Catalogue): void {
+function startLoop(): void {
   loop?.off();
   lastTick = now();
   loop = every(COMPANION_EVERY, () => {
     lastTick = now();
-    tick(c);
+    tick();
   });
 }
 
-void loaded.then((c) => {
-  if (!c)
-    return;
-  mapLoaded.on(() => {
-    clearMarks();
-    if (now() - lastTick > LOOP_LOST_MS)
-      startLoop(c);
-  });
-  // (a read of the game found a value changed: the panel and the marks show it on the next frame, with its own time)
-  onChange(() => after(0, () => tick(c, true)));
-  gameName(c, STORY);   // (the areas' names asked for now, so they are there when the panel first shows)
-  startLoop(c);
+mapLoaded.on(() => {
+  clearMarks();
+  if (now() - lastTick > LOOP_LOST_MS)
+    startLoop();
 });
+// (a read of the game moved a line's state: the panel and the marks show it, on the frame after the event's)
+onChange(() => tick(true));
+startLoop();

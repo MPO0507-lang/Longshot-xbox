@@ -135,6 +135,7 @@
  "Can make characters, enemies and things appear in your game, and take away the ones it made": "Può far apparire personaggi, nemici e cose nel tuo gioco, e togliere quelli che ha creato",
  "Can move the camera, pause the game and hide its HUD": "Può muovere la telecamera, mettere in pausa il gioco e nasconderne l'HUD",
  "Can add a button to the game's pause menu": "Può aggiungere un pulsante al menu di pausa del gioco",
+ "Can replace the title screen's Continue and choose which of your saves it loads": "Può sostituire «Continua» nella schermata del titolo e scegliere quale dei tuoi salvataggi caricare",
  "Can open its own windows": "Può aprire finestre proprie",
  "Can play its own sounds": "Può riprodurre suoni propri",
  "Can press buttons for you, and change what your controller does": "Può premere pulsanti al posto tuo e cambiare ciò che fa il tuo controller",
@@ -169,5 +170,10 @@
  "Loads last": "Caricata per ultima",
  "Your mods load top to bottom, after the built-in ones. A lower mod wins a file two mods have.": "Le tue mod si caricano dall'alto verso il basso, dopo quelle integrate. Se due mod hanno lo stesso file, vince quella più in basso.",
  "Mods marked Loads last stay at the bottom.": "Le mod con «Caricata per ultima» restano in fondo.",
- "Can restart the game into Longshot's benchmark and end the benchmark's run": "Può riavviare il gioco nel benchmark di Longshot e terminarne l'esecuzione"
+ "Can restart the game into Longshot's benchmark and end the benchmark's run": "Può riavviare il gioco nel benchmark di Longshot e terminarne l'esecuzione",
+ "Previous page": "Pagina precedente",
+ "Next page": "Pagina successiva",
+ "Page {n} of {all}": "Pagina {n} di {all}",
+ "1 mod did not load. See why in the Mods tab.": "1 mod non è stata caricata. Vedi la scheda Mod.",
+ "{n} mods did not load. See why in the Mods tab.": "{n} mod non sono state caricate. Vedi la scheda Mod."
 }

@@ -543,6 +543,13 @@ fn scripts_subs(scripts: &dyn ScriptHost, ev: EventId) -> Vec<(ModId, Option<Val
 }
 
 impl Services {
+    /// Whether a listener of `ev` would be told it: one the fire delivers to, its mod holding `permission` (or its
+    /// test's setup holding it: [`Services::delivers`]); the fire skips the others, so a watch kept for them reads for
+    /// no one, and loses what it saw.
+    pub(crate) fn heard(&self, scripts: &dyn ScriptHost, ev: EventId, permission: crate::bindings::Permission) -> bool {
+        scripts.listened(ev as u16) && scripts_subs(scripts, ev).iter().any(|(id, _)| self.delivers(id, permission))
+    }
+
     /// `game.state()`'s value now (a native mod's through [`super::ModApi::game_state`]).
     #[must_use]
     pub fn game_state_now(&self) -> GameState {

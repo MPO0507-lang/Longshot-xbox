@@ -22,9 +22,16 @@ fn save(flags: &[(u32, u32)], quests: &[(u32, u32)], keys: &[u64]) -> Vec<u8> {
     d
 }
 
+/// The shipped catalogue, its references resolved against made-up placements (no game data).
+fn shipped() -> Catalogue {
+    let r = resolve(SOURCE, &test_placements(SOURCE));
+    assert!(r.unresolved.is_empty(), "{:?}", r.unresolved);
+    Catalogue::read(&r.text).unwrap()
+}
+
 /// One catalogue line (chapter 0, a place, a test, its needs and its effects), read as Longshot reads it.
 fn line(test: &str, needs: &str, effects: &str) -> Item {
-    let text = format!("#chapter\t0\tOne\tOne\n0\tField\tL\t\t{test}\t{needs}\t\t\t\t\t{effects}\n");
+    let text = format!("#chapter\t0\nchest.field.l\t0\tField\tField\tchest\titem\t{test}\t{needs}\t{effects}\n");
     Catalogue::read(&text).unwrap().items.remove(0)
 }
 
@@ -37,18 +44,169 @@ fn the_hash_is_murmur3_x86_32_with_seed_0() {
 
 #[test]
 fn the_built_in_catalogue_reads() {
-    let c = CATALOGUE.as_ref().unwrap();
-    assert!(c.chapters.len() >= 11 && c.items.len() > 400);
-    assert!(c.items.iter().all(|i| i.chapter < c.chapters.len()));
+    let c = shipped();
+    assert!(c.chapters >= 11 && c.items.len() > 400);
+    assert!(c.items.iter().all(|i| i.chapter < c.chapters));
+    assert!(c.hashes.len() > 300 && c.keys.len() > 200, "{} flags, {} keys", c.hashes.len(), c.keys.len());
+}
+
+/// Every line, chapter, area, kind and reward has its name in English and in French; English has every key French has.
+#[test]
+fn every_text_of_the_built_in_catalogue_is_written() {
+    let c = shipped();
+    let keys = c
+        .items
+        .iter()
+        .map(|i| i.id.clone())
+        .chain((0..c.chapters).map(|n| format!("chapter.{n}")))
+        .chain(c.places.iter().chain(c.items.iter().map(|i| &i.place)).map(|p| format!("place.{p}")))
+        .chain(AREA_ORDER.iter().map(|a| format!("place.{a}")))
+        .chain(KINDS.iter().map(|k| format!("kind.{}", k.0)))
+        .chain(REWARDS.iter().map(|r| format!("reward.{}", r.0)))
+        .chain(NEEDS_WORDS.iter().map(|w| format!("needs.{w}")));
+    for k in keys {
+        for (n, l) in LANGUAGES.iter().enumerate() {
+            assert!(STRINGS[n].get(&k).is_some_and(|t| !t.is_empty()), "{k} in {l}");
+        }
+    }
+    assert!(STRINGS[1].keys().all(|k| STRINGS[0].contains_key(k)), "a French key English lacks");
+    let id = &c.items[0].id;
+    assert_eq!(text("fr-CA", id), text("fr", id), "a language's part before -");
+    assert_eq!(text("ja", id), text("en", id), "a language without its texts: English");
+    assert_eq!(text("en", "no.such.key"), None);
+}
+
+/// The kinds, rewards and areas are API too, in the order the Progress lists show them (the launcher's page takes it
+/// from the game), with the names it showed.
+#[test]
+fn the_kinds_rewards_and_areas_keep_their_order_and_names() {
+    let kinds: Vec<&str> = KINDS.iter().map(|k| k.0).collect();
+    let rewards: Vec<&str> = REWARDS.iter().map(|r| r.0).collect();
+    assert_eq!(kinds, ["story", "quest", "minigame", "trade", "chest", "heart", "fairy", "bean", "poe", "skulltula"]);
+    assert_eq!(rewards, ["item", "heart", "skulltula", "fairy", "rupees", "dungeon", "upgrade", "other"]);
+    assert_eq!(REWARD_IN_NAME, ["heart", "skulltula", "fairy", "bean", "poe"]);
+    assert_eq!(NEEDS_WORDS, ["adult_only", "child_only", "adult_has", "adult", "child", "or"]);
+    assert_eq!(
+        AREA_ORDER.join(" "),
+        "KokiriForest InsideTheDekuTree LostWood SacredForestMeadow HyruleField LonLonRanch Market HyruleCastle \
+         KakarikoVillage Graveyard DeathMountainTrail GoronCity DodongoCavern DeathMountainCrater ZoraRiver ZoraDomain \
+         ZoraFountain InsideJabuJabuBelly LakeHylia TimeTemple ForestTemple BossRush FireTemple IceCavern WaterTemple \
+         BottomOfTheWell ShadowTemple GerudoValley GerudoFortress GerudoTrainingGround HountedWasteland DesertColossus \
+         SpiritTemple GanonCastle InsideGanonCastle"
+    );
+    let names = |prefix: &str, keys: &[&str], language: &str| -> Vec<&'static str> {
+        keys.iter().map(|k| text(language, &format!("{prefix}.{k}")).unwrap_or("")).collect()
+    };
+    // (the English labels the crate keeps beside them are the same texts)
+    assert_eq!(names("kind", &kinds, "en"), KINDS.iter().map(|k| k.1).collect::<Vec<_>>());
+    assert_eq!(names("reward", &rewards, "en"), REWARDS.iter().map(|r| r.1).collect::<Vec<_>>());
+    assert_eq!(
+        names("kind", &kinds, "en"),
+        [
+            "Story",
+            "Side quests",
+            "Minigames",
+            "Trades",
+            "Chests",
+            "Pieces of Heart and containers",
+            "Great Fairies",
+            "Magic beans",
+            "Big Poes",
+            "Gold Skulltulas"
+        ]
+    );
+    assert_eq!(
+        names("reward", &rewards, "en"),
+        [
+            "One-off items",
+            "Pieces of Heart and containers",
+            "Gold Skulltulas",
+            "Great Fairy gifts",
+            "Rupees",
+            "Keys and dungeon items",
+            "Ammo and upgrades",
+            "Everything else"
+        ]
+    );
+    assert_eq!(names("reward", &rewards, "fr")[7], "Tout le reste");
+    assert_eq!(text("fr", "needs.or"), Some("ou"));
+    assert!(text("en", "needs.adult_only").is_some_and(|w| w.split('|').any(|i| i == "hookshot")));
+}
+
+/// A caption's scene gives the area the save was made in.
+#[test]
+fn a_caption_tells_the_area_of_its_save() {
+    let mut d = vec![0u8; 2000];
+    d[..4].copy_from_slice(&[4, 3, 2, 1]);
+    d[684..684 + 25].copy_from_slice(b"Graveyard/Graveyard_Child");
+    d[748..748 + 15].copy_from_slice(b"Graveyard_Child");
+    assert_eq!(caption_area(&d).as_deref(), Some("Graveyard"));
+    assert_eq!(caption_area(&d[..CAPTION_READ]).as_deref(), Some("Graveyard"), "what is read of it");
+    assert_eq!(caption_area(&d[..800]), None, "cut short, its scene whole: the host reads no caption there either");
+    assert_eq!(caption_area(&d[..CAPTION_READ - 1]), None, "a byte short of the host's header");
+    let mut other = d.clone();
+    other[0] = 5;
+    assert_eq!(caption_area(&other), None, "another layout");
+    other = d.clone();
+    other[690] = 0xc3;
+    assert_eq!(caption_area(&other), None, "not text");
+    other = d.clone();
+    other[750] = 0x01;
+    assert_eq!(caption_area(&other), None, "the map's name not text: the host's check too");
+    d[684..748].fill(0);
+    assert_eq!(caption_area(&d), None, "no scene");
+}
+
+/// The ids are API: kind.area.name, each once, and the first lines' as shipped (a renamed id breaks the mods and the
+/// saved achievements that name it).
+#[test]
+fn the_built_in_ids_are_named_and_stable() {
+    let c = shipped();
+    assert_eq!(c.items[0].id, "story.kokiri_forest.link_wakes_up");
+    assert!(c.line("chest.shadow_temple.invisible_floormaster_chest").is_some());
+    assert!(c.line("skulltula.zora_river.behind_the_rocks_at_the_rivers_end").is_some());
+    for i in &c.items {
+        assert!(i.id.starts_with(&format!("{}.", i.kind)), "{}", i.id);
+    }
+}
+
+#[test]
+fn a_catalogue_with_a_bad_id_kind_or_reward_does_not_read() {
+    let read = |l: &str| Catalogue::read(&format!("#chapter\t0\n{l}\n")).map(|_| ()).map_err(|e| e.to_string());
+    assert!(read("chest.field.a\t0\tField\tField\tchest\titem\tbool A 0\t\t").is_ok());
+    assert!(read("Chest.field.a\t0\tField\tField\tchest\titem\tbool A 0\t\t").is_err(), "upper case");
+    assert!(read("chest.a\t0\tField\tField\tchest\titem\tbool A 0\t\t").is_err(), "two parts");
+    assert!(read("heart.field.a\t0\tField\tField\tchest\titem\tbool A 0\t\t").is_err(), "not the id's kind");
+    assert!(read("chest.field.a\t0\tField\tField\tchest\tgold\tbool A 0\t\t").is_err(), "no such reward");
+    assert!(read("chest.field.a\t1\tField\tField\tchest\titem\tbool A 0\t\t").is_err(), "no chapter 1");
+    let twice = "chest.field.a\t0\tField\tField\tchest\titem\tbool A 0\t\t";
+    assert!(read(&format!("{twice}\n{twice}")).is_err(), "an id twice");
+}
+
+#[test]
+fn a_lines_state_and_the_places_and_values_it_reads() {
+    let (sword, chest) = (hash(b"IsGet.Weapon_Sword"), hash(b"IsTreasureBoxOpen.1234"));
+    let l = line("bool IsTreasureBoxOpen.1234 0/gs 100", "bool IsGet.Weapon_Sword 0", "");
+    assert_eq!(l.placements, [1234, 100, 102], "a chest's id, a Gold Skulltula's two");
+    assert_eq!(line("not key 7", "", "").placements, Vec::<u64>::new(), "no place under not");
+    let with = |flags: &[(u32, u32)], keys: &[u64]| Save::read(&save(flags, &[], keys)).unwrap();
+    assert_eq!(l.state(&with(&[(sword, 0), (chest, 0)], &[])), State::Locked);
+    assert_eq!(l.state(&with(&[(sword, 1), (chest, 0)], &[])), State::Available);
+    assert_eq!(l.state(&with(&[(sword, 0), (chest, 0)], &[102])), State::Done, "done, its needs not met: done");
+    let c =
+        Catalogue::read("#chapter\t0\nchest.field.a\t0\tField\tField\tchest\titem\tgs 100/bool B 0\tnot min C 0 3\t\n")
+            .unwrap();
+    assert_eq!((c.hashes.len(), c.keys.as_slice()), (2, &[100u64, 102][..]));
+    assert_eq!(c.items[0].needs_text, [[["not min C 0 3"]]]);
 }
 
 /// The shipped catalogue names its flags: no token in a test is a bare hash (a number past what a value holds).
 #[test]
 fn the_built_in_catalogue_names_its_flags() {
-    let text = include_str!("../../../mods/progress/data/catalogue.tsv");
+    let text = include_str!("../data/catalogue.tsv");
     for (n, l) in text.lines().enumerate().filter(|(_, l)| !l.starts_with('#') && !l.is_empty()) {
         let col: Vec<&str> = l.split('\t').collect();
-        let tests = col[4].split('/').chain(col[5].split(['|', ';', '/']));
+        let tests = col[6].split('/').chain(col[7].split(['|', ';', '/']));
         for test in tests.map(|t| t.trim_start_matches("not ")) {
             if test.starts_with("key ") || test.starts_with("gs ") {
                 continue;
@@ -60,16 +218,89 @@ fn the_built_in_catalogue_names_its_flags() {
     }
 }
 
+/// The shipped catalogue holds no placement id (the game's data): its tests, needs and effects name placements by
+/// reference only, each reference well formed, and the outline reads without the player's game.
+#[test]
+fn the_built_in_catalogue_holds_no_placement_id() {
+    for (n, l) in SOURCE.lines().enumerate().filter(|(_, l)| !l.starts_with('#') && !l.is_empty()) {
+        for c in l.split('\t').skip(6) {
+            // (a whole word may be a 32-bit flag hash whose name is not known, as the bottles held; a placement id is
+            // 64-bit, and never a key's, a Gold Skulltula's or a part of a flag name)
+            let words: Vec<&str> = c.split(' ').collect();
+            for (i, w) in words.iter().enumerate() {
+                let hash = w.bytes().all(|b| b.is_ascii_digit())
+                    && w.parse::<u32>().is_ok()
+                    && !matches!(words.get(i.wrapping_sub(1)), Some(&"key" | &"gs"));
+                let digits = w.split(|ch: char| !ch.is_ascii_digit()).map(str::len).max().unwrap_or(0);
+                assert!(hash || digits < 9, "line {}: a number of {digits} digits in {c:?}", n + 1);
+            }
+            for s in c.split('@').skip(1) {
+                assert!(reference(s).is_some(), "line {}: @{s}", n + 1);
+            }
+        }
+    }
+    assert!(references(SOURCE).len() > 100);
+    let outline = OUTLINE.as_ref().unwrap();
+    assert_eq!(outline.items.len(), shipped().items.len());
+    assert!(outline.items.iter().any(|i| i.placements.is_empty() && i.effects.is_empty()), "nothing resolved");
+}
+
+/// A reference is resolved from the placements given: the only one, or the rank-th by id, plus an offset; one that is
+/// not there (or ambiguous, without a rank) is 0, and its line loses its effects so it is never marked.
+#[test]
+fn a_reference_resolves_from_the_players_placements() {
+    let placements: Placements =
+        [(("Field".into(), "Chest".into()), vec![30, 10, 20, 10]), (("Field".into(), "Heart".into()), vec![7])].into();
+    let text = "#chapter\t0\n\
+                chest.field.a\t0\tField\tField\tchest\titem\tbool IsTreasureBoxOpen.@Field:Chest:2 0\t\tset IsTreasureBoxOpen.@Field:Chest:2 1\n\
+                heart.field.b\t0\tField\tField\theart\theart\tkey @Field:Heart\tkey @Field:Chest:3\tkey @Field:Heart ; key @Field:Heart+2\n\
+                heart.field.c\t0\tField\tField\theart\theart\tgs @Field:Heart-2\t\tkey @Field:Chest\n\
+                heart.field.d\t0\tField\tField\theart\theart\tkey @Cave:Heart\t\tkey @Cave:Heart";
+    assert_eq!(
+        references(text),
+        [("Cave".into(), "Heart".into()), ("Field".into(), "Chest".into()), ("Field".into(), "Heart".into())]
+    );
+    let r = resolve(text, &placements);
+    let lines: Vec<Vec<&str>> = r.text.lines().skip(1).map(|l| l.split('\t').collect()).collect();
+    assert_eq!(lines[0][6..], ["bool IsTreasureBoxOpen.20 0", "", "set IsTreasureBoxOpen.20 1"], "by id, the 2nd");
+    assert_eq!(lines[1][6..], ["key 7", "key 30", "key 7 ; key 9"], "the only one; the 3rd; an offset");
+    assert_eq!(lines[2][6..], ["never", "", ""], "Field:Chest has three: no rank, no id, the line unresolved");
+    assert_eq!(lines[3][6..], ["never", "", ""], "a map the game lacks");
+    assert_eq!(r.unresolved, ["@Cave:Heart", "@Field:Chest"]);
+    let c = Catalogue::read(&r.text).unwrap();
+    assert_eq!((c.items[0].placements.as_slice(), c.items[3].placements.as_slice()), (&[20u64][..], &[][..]));
+    assert!(!c.items[3].can_mark() && c.items[1].can_mark());
+    assert!(Catalogue::read(text).is_err(), "a text not resolved is refused, not read with its references hashed");
+}
+
+/// A line one of whose references is missing is unresolved whole, as the Lost Woods bridge chest's two maps when the
+/// game lacks one: never done through the alternative that resolved (nor through a `not`), never marked.
+#[test]
+fn a_line_with_one_reference_of_two_missing_is_never_done() {
+    let placements: Placements = [(("Field".into(), "Chest".into()), vec![10])].into();
+    let text = "#chapter\t0\n\
+                chest.field.a\t0\tField\tField\tchest\titem\tbool IsTreasureBoxOpen.@Field:Chest 0/bool IsTreasureBoxOpen.@Cave:Chest 0\t\tset IsTreasureBoxOpen.@Field:Chest 1\n\
+                chest.field.b\t0\tField\tField\tchest\titem\tnot bool IsTreasureBoxOpen.@Cave:Chest 0\t\t";
+    let r = resolve(text, &placements);
+    assert_eq!(r.unresolved, ["@Cave:Chest"]);
+    let c = Catalogue::read(&r.text).unwrap();
+    let opened = Save::read(&save(&[(hash(b"IsTreasureBoxOpen.10"), 1)], &[], &[])).unwrap();
+    for i in &c.items {
+        assert!(!i.done(&opened), "{}: {}", i.id, i.test_text);
+        assert!(i.placements.is_empty() && !i.can_mark(), "{}", i.id);
+    }
+}
+
 /// Every Piece of Heart line gives exactly one Piece of Heart when marked, minigame rewards included (Fishing Pond and
 /// the Lab Diving Test are given by the minigame's code, not by a scene).
 #[test]
 fn each_piece_of_heart_line_gives_one_piece() {
-    let c = CATALOGUE.as_ref().unwrap();
-    let pieces: Vec<&Item> = c.items.iter().filter(|i| i.name(true).starts_with("Piece of Heart")).collect();
+    let c = shipped();
+    let pieces: Vec<&Item> = c.items.iter().filter(|i| i.name("en").starts_with("Piece of Heart")).collect();
     assert!(pieces.len() >= 36);
     for i in pieces {
         let n = i.effects.split(';').filter(|o| o.trim().starts_with("piece ")).count();
-        assert_eq!(n, 1, "{}: {}", i.name(true), i.effects);
+        assert_eq!(n, 1, "{}: {}", i.id, i.effects);
     }
 }
 
@@ -174,6 +405,73 @@ fn a_quest_moves_on_only_from_where_it_is_and_never_back() {
     let d = save(&[(flag, 0), (other, 0)], &[(step, c)], &[]);
     let s = Save::read(&complete(&d, &l).unwrap()).unwrap();
     assert_eq!((s.values[&flag], s.values[&other], s.values[&step]), (0, 1, done));
+}
+
+/// A shipped line, its needs dropped, and a save holding every flag its effects name at 0 but `set`: the line's mark
+/// read back as the save's values.
+fn marked(id: &str, set: &[(&str, u32)]) -> Result<HashMap<u32, u32>> {
+    let mut item = shipped().items.into_iter().find(|i| i.id == id).unwrap();
+    item.needs.clear();
+    let mut values: Vec<(u32, u32)> = item
+        .effects
+        .split([' ', ';', ',', ':', '&', '='])
+        .filter(|t| t.contains('.') || t.contains('_') || t.bytes().all(|b| b.is_ascii_digit()) && t.len() > 3)
+        .map(|t| (value(t).unwrap(), 0))
+        .collect();
+    values.sort_unstable();
+    values.dedup();
+    for (name, v) in set {
+        let h = value(name).unwrap();
+        values.iter_mut().find(|(k, _)| *k == h).unwrap().1 = *v;
+    }
+    Ok(Save::read(&complete(&save(&values, &[], &[]), &item)?).unwrap().values)
+}
+
+#[test]
+fn a_bottle_reward_gives_a_bottle_in_the_first_free_slot() {
+    let slot = |x: char, m: &str| value(&format!("PlayerStatus.AssignableItem.BottleInfo.Bottle{x}.{m}")).unwrap();
+    let held = 0x8a5e_eacf;
+    // no bottle yet: slot A takes it, empty, and the HUD's count reads 1
+    let v = marked("minigame.kakariko_village.kakarikos_cucco_lady", &[]).unwrap();
+    assert_eq!((v[&slot('A', "IsValid")], v[&slot('A', "BottleItem")], v[&held]), (1, hash(b"Empty"), 1));
+    assert_eq!(v[&slot('B', "IsValid")], 0);
+    // two held (one with a fairy): the third slot takes Talon's milk, the two others untouched
+    let two = [
+        ("PlayerStatus.AssignableItem.BottleInfo.BottleA.IsValid", 1),
+        ("PlayerStatus.AssignableItem.BottleInfo.BottleA.BottleItem", hash(b"Fairy")),
+        ("PlayerStatus.AssignableItem.BottleInfo.BottleB.IsValid", 1),
+        ("2321476303", 2),
+    ];
+    let v = marked("minigame.lon_lon_ranch.talons_super_cuccos", &two).unwrap();
+    assert_eq!((v[&slot('C', "IsValid")], v[&slot('C', "BottleItem")], v[&held]), (1, hash(b"MaxMilk"), 3));
+    assert_eq!(v[&slot('A', "BottleItem")], hash(b"Fairy"));
+    let v = marked("quest.market.potion_shop_empty_bottle", &two).unwrap();
+    assert_eq!((v[&slot('C', "IsValid")], v[&slot('C', "BottleItem")]), (1, hash(b"Empty")));
+    // every slot held: refused, rather than a bottle that does not show
+    let all: Vec<(String, u32)> =
+        "ABCDE".chars().map(|x| (format!("PlayerStatus.AssignableItem.BottleInfo.Bottle{x}.IsValid"), 1)).collect();
+    let all: Vec<(&str, u32)> = all.iter().map(|(n, v)| (n.as_str(), *v)).collect();
+    assert!(marked("minigame.kakariko_village.kakarikos_cucco_lady", &all).is_err());
+}
+
+#[test]
+fn a_bomb_bag_prize_gives_the_next_bag_and_fills_it() {
+    let (small, medium, large) = ("IsGet.Item_BombBag_Small", "IsGet.Item_BombBag_Medium", "IsGet.Item_BombBag_Large");
+    let (bombs, chus) =
+        (value("PouchData.Item_Bomb.StockNum").unwrap(), value("PouchData.Item_Bombchu.StockNum").unwrap());
+    let bags = |v: &HashMap<u32, u32>| [small, medium, large].map(|b| v[&value(b).unwrap()]);
+    for id in ["minigame.goron_city.the_rolling_goron_bomb_bag", "minigame.market.bombchu_bowling_level_2"] {
+        // the small bag: the medium one, its get event played, bombs filled to 30
+        let v = marked(id, &[(small, 1), ("PouchData.Item_Bomb.StockNum", 5)]).unwrap();
+        assert_eq!(bags(&v), [1, 1, 0], "{id}");
+        assert_eq!(v[&value("HavePlayedGetEvent.Item_BombBag_Medium").unwrap()], 1, "{id}");
+        assert_eq!((v[&bombs], v[&chus]), (30, 30), "{id}");
+        // the medium bag: the large one, 40
+        let v = marked(id, &[(small, 1), (medium, 1)]).unwrap();
+        assert_eq!(bags(&v), [1, 1, 1], "{id}");
+        assert_eq!(v[&value("HavePlayedGetEvent.Item_BombBag_Large").unwrap()], 1, "{id}");
+        assert_eq!(v[&bombs], 40, "{id}");
+    }
 }
 
 #[test]

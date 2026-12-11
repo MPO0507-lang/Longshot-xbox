@@ -73,12 +73,14 @@ pub mod mods_host;
 pub mod native;
 pub mod nav;
 pub mod net;
+mod nfd_fold;
 pub mod notices;
 pub mod ogg;
 pub mod output;
 pub mod pad_routes;
 mod pause_menu;
 pub mod poses;
+mod progress;
 pub mod recordings;
 pub mod renderer_reasons;
 pub mod restart_note;
@@ -90,6 +92,7 @@ mod slots;
 mod stats;
 mod store;
 pub mod time;
+mod title_menu;
 pub mod together;
 pub mod ui;
 pub mod world;
@@ -174,6 +177,8 @@ pub struct Services {
     world: RefCell<world::WorldService>,
     nav: RefCell<nav::NavService>,
     pause_menu: RefCell<pause_menu::PauseMenuService>,
+    title_menu: RefCell<title_menu::TitleMenuService>,
+    progress: RefCell<progress::ProgressService>,
     settings_host: RefCell<settings_host::SettingsHostService>,
     mods_host: RefCell<mods_host::ModsHostService>,
     memory: RefCell<memory::MemoryService>,
@@ -266,6 +271,8 @@ impl Services {
             world: RefCell::default(),
             nav: RefCell::default(),
             pause_menu: RefCell::default(),
+            title_menu: RefCell::default(),
+            progress: RefCell::default(),
             settings_host: RefCell::default(),
             mods_host: RefCell::default(),
             memory: RefCell::default(),
@@ -451,13 +458,16 @@ impl Services {
 
     /// `storage.save.loaded` (order 1, after `frame`, before `update`), when the save's data changed.
     pub fn loaded_events(&mut self, main: &MainThread) -> Vec<Outgoing> {
-        self.storage
-            .get_mut()
+        let storage = self.storage.get_mut();
+        storage
             .take_loaded(main)
             .map(|slot| Outgoing {
                 path: "storage.save.loaded",
                 to: None,
-                payload: Value::Record(vec![("slot".into(), slot.map_or(Value::Null, |s| Value::Int(i64::from(s))))]),
+                payload: Value::Record(vec![
+                    ("slot".into(), slot.map_or(Value::Null, |s| Value::Int(i64::from(s)))),
+                    ("playthroughId".into(), Value::String(storage.playthrough_id().to_string())),
+                ]),
             })
             .into_iter()
             .collect()

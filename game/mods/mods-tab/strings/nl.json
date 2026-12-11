@@ -135,6 +135,7 @@
  "Can make characters, enemies and things appear in your game, and take away the ones it made": "Kan personages, vijanden en dingen in je spel laten verschijnen, en de door hem gemaakte weer weghalen",
  "Can move the camera, pause the game and hide its HUD": "Kan de camera bewegen, het spel pauzeren en de HUD verbergen",
  "Can add a button to the game's pause menu": "Kan een knop aan het pauzemenu van het spel toevoegen",
+ "Can replace the title screen's Continue and choose which of your saves it loads": "Kan ‘Doorgaan’ op het titelscherm vervangen en kiezen welke van je opgeslagen spellen wordt geladen",
  "Can open its own windows": "Kan eigen vensters openen",
  "Can play its own sounds": "Kan eigen geluiden afspelen",
  "Can press buttons for you, and change what your controller does": "Kan voor je op knoppen drukken en wijzigen wat je controller doet",
@@ -169,5 +170,10 @@
  "Loads last": "Laadt als laatste",
  "Your mods load top to bottom, after the built-in ones. A lower mod wins a file two mods have.": "Je mods laden van boven naar beneden, na de ingebouwde. Bij een bestand dat twee mods hebben, wint de onderste.",
  "Mods marked Loads last stay at the bottom.": "Mods met ‘Laadt als laatste’ blijven onderaan.",
- "Can restart the game into Longshot's benchmark and end the benchmark's run": "Kan het spel opnieuw starten in de benchmark van Longshot en de benchmarkrun beëindigen"
+ "Can restart the game into Longshot's benchmark and end the benchmark's run": "Kan het spel opnieuw starten in de benchmark van Longshot en de benchmarkrun beëindigen",
+ "Previous page": "Vorige pagina",
+ "Next page": "Volgende pagina",
+ "Page {n} of {all}": "Pagina {n} van {all}",
+ "1 mod did not load. See why in the Mods tab.": "1 mod is niet geladen. Zie het tabblad Mods.",
+ "{n} mods did not load. See why in the Mods tab.": "{n} mods zijn niet geladen. Zie het tabblad Mods."
 }

@@ -1,52 +1,45 @@
-// What the window, the corner panel and the marks share: the catalogue, read once as the mod starts (the file off the
-// game's frame, then its lines at most READ_MS a frame: the whole of it takes more than a callback's 5 ms of CPU), and a
-// read of the game's values (flags.getMany, flags.placements), spread over a few frames, made when the window or a
-// companion asks.
+// What the window, the corner panel and the marks share: the catalogue, its texts and each line's state, from
+// longshot/progress (the game reads the save's values and works the states out, once for every mod: Progress keeps
+// no catalogue of its own), the map's placements for the marks and Link's area, and the areas' names as the game gives
+// them.
 
 import { ArgumentError } from "longshot";
-import { flags, frame, mapLoaded, state } from "longshot/game";
+import { mapLoaded, state } from "longshot/game";
 import { state as playerState } from "longshot/player";
-import files from "longshot/files";
 import { read } from "longshot/content";
 import { lang } from "longshot/i18n";
 import { after, now } from "longshot/time";
-import { emit } from "longshot/mods";
+import { catalogue as progressCatalogue, changed, lists, states, text } from "longshot/progress";
 import log from "longshot/log";
-import { PlacementReads, areaOf, catalogueSteps, nearestArea, stateOf, tally } from "./view";
-import type { Catalogue, State, Totals, Values } from "./view";
-
-/** The catalogue is read at most this many ms of a frame */
-const READ_MS = 1;
+import { PlacementReads, Texts, areaOf, catalogueOf, nearestArea, stateOf } from "./view";
+import type { Catalogue, State } from "./view";
 
 let catalogue: Catalogue | null = null;
 let broken = "";
+let loading: Promise<Catalogue | null> | null = null;
 
-/** The catalogue once read (null before, or when it cannot be: `brokenWhy` says why) */
-export const loaded: Promise<Catalogue | null> = files.text("data/catalogue.tsv").then((tsv) => new Promise<Catalogue | null>((done) => {
-  const steps = catalogueSteps(tsv, 4);
-  const sub = frame.on(() => {
-    const start = Date.now();
+/** The catalogue, asked of the game at the first call (its placements are resolved from the player's game then, on
+ *  a thread of the game's: not as the mod starts, but when the window or a companion first needs it); null when it
+ *  cannot be read (`brokenWhy` says why) */
+export function load(): Promise<Catalogue | null> {
+  if (!loading) {
+    let asked: Promise<Awaited<ReturnType<typeof progressCatalogue>>>;
     try {
-      for (;;) {
-        const r = steps.next();
-        if (r.done) {
-          catalogue = r.value;
-          break;
-        }
-        // (the wall clock, which moves within a callback; set back meanwhile, it yields too)
-        if (Math.abs(Date.now() - start) >= READ_MS)
-          return;
-      }
+      asked = progressCatalogue();
     } catch (e) {
-      broken = (e as Error).message;
+      asked = Promise.reject(e);
     }
-    sub.off();
-    done(catalogue);
-  });
-})).catch((e: unknown) => {
-  broken = (e as Error).message;
-  return null;
-});
+    loading = asked.then((lines) => {
+      catalogue = catalogueOf(lines, lists());
+      gameName(catalogue, "");   // (the areas' names asked for now, so they are there when the panel first shows)
+      return catalogue;
+    }).catch((e: unknown) => {
+      broken = (e as Error)?.message ?? String(e);
+      return null;
+    });
+  }
+  return loading;
+}
 
 export function catalogueNow(): Catalogue | null {
   return catalogue;
@@ -56,142 +49,67 @@ export function brokenWhy(): string {
   return broken;
 }
 
-/** The game's values as read last and the raw reads they were made from; `version` moves on whenever one of them
- *  changed */
-let values: Values | null = null;
-let lastFlags: readonly (number | null)[] = [];
-let lastIds: readonly (boolean | null)[] = [];
-let version = 0;
-/** When the read under way started (null: none; longshot/time's clock, monotonic), and its number: a map's load, the
- *  title screen or a read taken for lost (a callback of it that ran out of its time ends it, unseen) give it up, its
- *  next step sees another number */
-let readingAt: number | null = null;
-let readNo = 0;
-/** A read under way longer than this is taken for lost (some 7 frames: 470 ms at 15 fps); below the companions'
- *  second, so their next tick starts another */
-const READ_LOST_MS = 500;
-/** Values older than this are read again whole, at once: a window opened after the companions were off for minutes
- *  shows the game of now, not that of then (and below some 7 fps, where a spread read never ends, one in 3 s) */
-const STALE_MS = 3000;
-let valuesAt = 0;
-/** The flags one frame of a read asks for (flags.getMany), the placements coming in a frame of their own */
-const READ_PART = 64;
-
-const same = <T>(a: readonly T[], b: readonly T[]): boolean => a.length === b.length && a.every((x, i) => x === b[i]);
-
-function keep(c: Catalogue, fv: readonly (number | null)[], iv: readonly (boolean | null)[]): boolean {
-  if (values && same(fv, lastFlags) && same(iv, lastIds)) {
-    valuesAt = now();
-    return false;
+/** The catalogue's texts in the menu's language, made again when it changes */
+let texts: Texts | null = null;
+let textsLang = "";
+export function textsNow(): Texts {
+  const language = lang();
+  if (!texts || language !== textsLang) {
+    textsLang = language;
+    texts = new Texts((key) => text(key, { language }));
   }
-  values = { flags: new Map(c.flags.map((f, i) => [f, fv[i]])), ids: new Map(c.ids.map((id, i) => [id, iv[i]])) };
-  lastFlags = fv;
-  lastIds = iv;
-  version++;
-  valuesAt = now();
-  // (the frame after: the read's own frame keeps its cost; the readers worked the states out by then)
-  after(0, () => tell(c));
-  return true;
+  return texts;
 }
 
-/** The game read again, READ_PART flags a frame and then the placements (some 7 frames for 365 flags and 228
- *  placements): read whole in one frame, the two calls took most of a millisecond of the game's main thread at once,
- *  each second, enough to lower a fast PC's 1 % low. A change found is told to `onChange`'s readers. */
-function readSpread(c: Catalogue): void {
-  readingAt = now();
-  const no = ++readNo;
-  const fv: (number | null)[] = [];
-  const step = (): void => {
-    if (no !== readNo)
-      return;
-    if (state().mode === "title") {
-      readingAt = null;
-      return;
-    }
-    if (fv.length < c.flags.length) {
-      fv.push(...flags.getMany(c.flags.slice(fv.length, fv.length + READ_PART)));
-      after(0, step);
-      return;
-    }
-    readingAt = null;
-    if (keep(c, fv, flags.placements(c.ids)))
-      for (const fn of onChangeFns)
-        fn();
-  };
-  step();
-}
+/** states() as read last, and the window's states made of it: the same array while no line's state changed */
+let raw: readonly string[] | null = null;
+let kept: State[] | null = null;
 
-/** What the game says now, or null with no save loaded. Nothing of the game is watched between two reads: a flag of
- *  the game's followed every frame (flagsChanged) and the placements' done keys (items.checked, a copy of the game's
- *  whole list of them compared every frame) cost each frame of the game's main thread, for a window and a panel that
- *  read a few times a second. So the first call reads the game whole, at once; each later one starts a read spread
- *  over the next frames (none while one is under way) and gives the values read last: a change shows once that read
- *  ends (`onChange`). After a map's load or the title screen, or values STALE_MS old, the first call reads whole again
- *  (another save's, maybe). `start` false gives the values read last and starts no read: `onChange`'s readers, so the
- *  game's changes (rupees counted up a frame at a time) do not set how often it is read */
-export function readValues(c: Catalogue, start = true): Values | null {
-  if (state().mode === "title") {
-    values = null;
-    told = "";   // (the next save's counts told, the same as the last one's or not: a reader may have cleared its own)
+/** Every line's state now, or null with no save loaded (or the catalogue's placements still being resolved): the
+ *  game's last read, at most 3 s old (longshot/progress's states(), which starts a read a second at most), the same
+ *  array as long as no line's state changed */
+export function statesNow(): State[] | null {
+  const now = states();
+  if (!now) {
+    raw = kept = null;
     return null;
   }
-  if (!values || (start && now() - valuesAt > STALE_MS)) {
-    readNo++;
-    readingAt = null;
-    keep(c, flags.getMany(c.flags), flags.placements(c.ids));
-  } else if (start && (readingAt === null || now() - readingAt > READ_LOST_MS))
-    readSpread(c);
-  return values;
+  if (!kept || !raw || now.length !== raw.length || now.some((s, i) => s !== raw?.[i])) {
+    raw = now;
+    kept = now.map(stateOf);
+  }
+  return kept;
+}
+
+/** Who wants the lines' changes now (the window open, the corner panel or the labels in play): while one does,
+ *  Progress listens to longshot/progress's `changed`, so the game reads the save's values once a second; with none,
+ *  nothing is read */
+const followers = new Set<string>();
+let listening: { off(): void } | null = null;
+
+export function follow(who: string, on: boolean): void {
+  if (on)
+    followers.add(who);
+  else
+    followers.delete(who);
+  if (followers.size && !listening)
+    // (the frame after: the event's own frame keeps its cost)
+    listening = changed.on(() => after(0, () => {
+      for (const fn of onChangeFns)
+        fn();
+    }));
+  else if (!followers.size && listening) {
+    listening.off();
+    listening = null;
+  }
 }
 
 const onChangeFns = new Set<() => void>();
 
-/** `fn` runs when a read of the game found a value changed: the window and the companions show it then */
+/** `fn` runs when a read of the game moved a line's state: the window and the companions show it then */
 export function onChange(fn: () => void): { off(): void } {
   onChangeFns.add(fn);
   return { off: () => void onChangeFns.delete(fn) };
-}
-
-/** The lines' states and the version of the game's values they were worked out from, shared by the window and the
- *  companions */
-let kept: { version: number; states: State[] } | null = null;
-
-/** Every line's state now, or null with no save loaded: the same array as long as none of the game's values changed
- *  (the states are worked out again only then: about 0.6 ms) */
-export function statesNow(c: Catalogue, start = true): State[] | null {
-  const v = readValues(c, start);
-  if (!v)
-    return null;
-  if (kept?.version !== version)
-    kept = { version, states: c.lines.map((l) => stateOf(l, v)) };
-  return kept.states;
-}
-
-// ---- what other mods read (mod.toml's exports and the event "changed": README) ----
-
-/** The counts other mods read, or null with no save loaded: `start` as statesNow's */
-export function totalsNow(c: Catalogue, start = true): Totals | null {
-  const st = statesNow(c, start);
-  return st ? tally(c, st) : null;
-}
-
-/** The counts told last, as JSON */
-let told = "";
-
-/** Tells other mods that a read moved one of the counts (the event "changed", with no data: the counts are the save's,
- *  which `totals` gives a caller holding state.read, as any mod hears an event): only when Progress reads anyway (its
- *  window, its panel or labels, a call of `totals`), never a read of its own. A listener's call starts a read that finds
- *  the counts as told, so tells nothing again */
-function tell(c: Catalogue): void {
-  // (none since a load or the title screen: the next read tells; statesNow would read whole for them)
-  if (!values)
-    return;
-  const t = totalsNow(c, false);
-  const json = t ? JSON.stringify(t) : "";
-  if (t && json !== told) {
-    told = json;
-    emit("changed", null);
-  }
 }
 
 // ---- the map's placements, and the area Link is in ----
@@ -215,20 +133,8 @@ export function hereNow(c: Catalogue): string {
   return areaOf(g.map ?? null, g.savedPlace ?? null, near);
 }
 
-void loaded.then((c) => {
-  if (!c)
-    return;
-  mapLoaded.on((e) => {
-    placements.reset();   // (a read of the map before that ends after the load is not taken for this one's)
-    values = null;   // (another save's maybe: the next read is a whole one, at once, and the one under way ends)
-    // (a save loaded from the title: its counts told again, the same as the last save's or not, a reader may have
-    // cleared its own; a walk from one map to another tells only counts that moved)
-    if (e.from === null)
-      told = "";
-    readNo++;
-    readingAt = null;
-  });
-});
+// (a read of the map before that ends after the load is not taken for this one's)
+mapLoaded.on(() => placements.reset());
 
 // ---- the areas' names, the game's own ----
 
@@ -262,7 +168,7 @@ export function gameName(c: Catalogue, key: string): string | undefined {
     namesLang = language;
     names = new Map();
     const got = names;
-    for (const k of c.places.keys())
+    for (const k of c.places)
       readName(k, language).then((n) => {
         if (n) {
           got.set(k, n);
