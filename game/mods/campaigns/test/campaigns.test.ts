@@ -50,7 +50,29 @@ async function tap(game: FakeGame, button: string) {
   await game.frames(2);
 }
 
+/** A title of 64 bytes, the most a manifest takes. */
+const LONG = "A Campaign Whose Title Is Sixty-Four Bytes Long, The Most It Can";
+const long = (on: boolean) => ({
+  id: "mooki/long",
+  name: "Long",
+  enabled: on,
+  page: { campaign: { title: LONG } },
+});
+
 export default {
+  "a title of 64 bytes is cut to the entry's 60 characters, arrows and all, and nothing faults": async (game, assert) => {
+    await atTitle(game, [SYSTEM, HUD, long(true)]);
+    assert.deepEqual(game.faults, []);
+    const shown = game.titleMenu.label ?? "";
+    assert.ok(shown.length > 0 && shown.length <= 60, `shown: ${shown}`);
+    assert.ok(shown.endsWith("…"), `cut: ${shown}`);
+    await focus(game);
+    await tap(game, "a");
+    const choosing = game.titleMenu.label ?? "";
+    assert.ok(choosing.startsWith("< ") && choosing.endsWith(" >") && choosing.length <= 60, `choosing: ${choosing}`);
+    assert.deepEqual(game.faults, []);
+  },
+
   "no campaign installed: no entry": async (game, assert) => {
     await atTitle(game, [SYSTEM, HUD]);
     assert.equal(game.titleMenu.label, null, "no entry");
@@ -194,6 +216,18 @@ export default {
     assert.deepEqual(step(stories, 0, { shown: 1, choosing: true }, "b").state, { shown: 0, choosing: false });
     assert.deepEqual(step(stories, 0, { shown: 0, choosing: false }, "right").state, { shown: 0, choosing: false },
       "left and right do nothing outside a choice");
+  },
+
+  "the entry's text fits its 60 characters, and a control character shows as a space": (_game, assert) => {
+    const stories = [{ id: ORIGINAL, title: "Original Story" }, { id: "l", title: LONG }, { id: "t", title: "Tab\there" }];
+    for (const choosing of [false, true]) {
+      const text = labelOf(stories, { shown: 1, choosing });
+      assert.ok([...text].length <= 60, `${text}: ${[...text].length}`);
+    }
+    assert.equal(labelOf(stories, { shown: 1, choosing: false }), `${LONG.slice(0, 59)}…`);
+    assert.equal(labelOf(stories, { shown: 1, choosing: true }), `< ${LONG.slice(0, 55)}… >`);
+    assert.equal(labelOf(stories, { shown: 2, choosing: false }), "Tab here");
+    assert.equal(labelOf(stories, { shown: 0, choosing: true }), "< Original Story >", "a short one as it is");
   },
 
   "the entries list the original story first, then each campaign": (_game, assert) => {
