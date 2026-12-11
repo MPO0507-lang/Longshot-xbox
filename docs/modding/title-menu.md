@@ -3,28 +3,34 @@
 A mod can take over the title screen's **Continue**, to show a save list of its own and load the save the player picks
 there. The button looks like the game's; the player chooses it with a controller or the mouse.
 
-```ts
+```tsx
 import { titleMenu } from "longshot/game";
-import log from "longshot/log";
 import { saves } from "longshot/storage";
+import { Text, Window, mount } from "longshot/ui";
+import { Button } from "longshot/ui/kit";
 
 const button = titleMenu.replaceButton("continueGame");
 
 button.pressed.on(() => {
   // [{ slot: 0, savedAt: 1767225600 }, ...]; past slot 12 the game cannot load yet (below)
   const files = saves.slots().filter((f) => f.slot <= 12);
-  if (files.length === 0) {
-    log.info("no save this menu can load");
-    return;
-  }
-  // Show your own menu here, for example a Window of longshot/ui with a row for each file, and load the one picked
-  const newest = files.reduce((a, b) => (b.savedAt > a.savedAt ? b : a));
-  button.load(newest.slot);
+  const menu = mount(
+    <Window title="Choose a file" width={600}>
+      {files.length === 0 ? <Text>No file this menu can load.</Text> : null}
+      {files.map((f) => (
+        <Button key={f.slot} onPress={() => { menu.unmount(); button.load(f.slot); }}>
+          {`File ${f.slot + 1}`}
+        </Button>
+      ))}
+    </Window>,
+    { open: true, focus: true },
+  );
 });
 ```
 
 It needs the permissions `ui.titlemenu` ("Can replace the title screen's Continue and choose which of your saves it
-loads") and, for `saves.slots()`, `state.read`.
+loads"), for `saves.slots()` `state.read`, and for the window `ui.window`. With `"jsxImportSource": "longshot/ui"`
+in the mod's `tsconfig.json`, as [Mods' UI](ui.md) has it.
 
 - **Released, the button is the game's again**, as it is when the player takes the permission back: Continue opens the
   game's own save list.
@@ -52,4 +58,4 @@ Copying, erasing and starting a new game from a mod's menu are not here yet.
 - On a press, the name is changed to one the selector does not know, so the title waits again.
 - For a load, the slot is picked as the save list's card picks it, the loaded title graph's Continue case is pointed at
   the saved-game load (`content::ainb::title::continue_route`), and the wait is answered with Continue. The case is put
-  back the next time the title waits.
+  back the next time that graph waits.

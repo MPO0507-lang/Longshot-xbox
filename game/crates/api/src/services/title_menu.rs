@@ -34,27 +34,30 @@ fn route(graph: &[u8]) -> Option<(usize, u32)> {
     content::ainb::title::continue_route(graph).ok()
 }
 
-/// Whether the saves the game plays with hold a save.
-fn has_save() -> bool {
-    host_sys::paths::dir(host_sys::paths::Dir::Saves).is_some_and(|d| !crate::save_start::slots(&d).is_empty())
-}
-
 /// The game side's key of a handle (never 0: a handle's generation never is).
 fn key_of(h: Handle) -> u64 {
     u64::from(h.id) << 32 | u64::from(h.generation)
 }
 
 impl Services {
-    /// The presses since the last frame, to the button.
-    pub(crate) fn title_menu_step(&mut self, main: &MainThread, scripts: &mut dyn ScriptHost) {
+    /// The button given back when its mod no longer holds the permission: called each frame, and as soon as the
+    /// player's switches are applied.
+    pub(crate) fn title_menu_check(&mut self) {
         let Some((id, h)) = self.title_menu.get_mut().taken.clone() else { return };
-        if !self.perms.borrow().has(id.as_str(), Permission::UiTitlemenu.name()) {
-            if let Some(live) = self.title_button_give(&id, h) {
-                self.live_end(live);
-            }
-            return;
+        if !self.perms.borrow().has(id.as_str(), Permission::UiTitlemenu.name())
+            && let Some(live) = self.title_button_give(&id, h)
+        {
+            self.live_end(live);
         }
-        if self.game_mode() != GameMode::Title {
+    }
+
+    /// A load asked for goes on, and the presses since the last frame go to the button.
+    pub(crate) fn title_menu_step(&mut self, main: &MainThread, scripts: &mut dyn ScriptHost) {
+        self.title_menu_check();
+        let Some(h) = self.title_menu.get_mut().taken.as_ref().map(|t| t.1) else { return };
+        if self.game_mode() == GameMode::Title {
+            title_menu::step(&mut game_core::call::OwnThread);
+        } else {
             title_menu::forget();
         }
         let frame = self.frame_no();
@@ -82,7 +85,7 @@ impl GameTitleMenuApi for Services {
         let h = {
             let mut t = self.title_menu.borrow_mut();
             let h = t.buttons.insert(&id, LiveKey::default()).ok_or_else(taken)?;
-            if !title_menu::take(title_menu::Owner { key: key_of(h), route, has_save }) {
+            if !title_menu::take(title_menu::Owner { key: key_of(h), route }) {
                 t.buttons.remove(&id, h);
                 return Err(taken());
             }

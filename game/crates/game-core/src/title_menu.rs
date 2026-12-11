@@ -4,12 +4,13 @@
 //! wait request's sites:
 //! - **A press** ([`on_name`], at `save.listName`, the decided name just written): while a mod has taken Continue, its
 //!   name is changed to one the selector does not know, so the title waits again, and the press is counted for the mod.
-//!   Only where a load could follow: on a title with a save (with none, the first button is New Game), whose graph has
-//!   the route ([`Route`]). Anywhere else the button is the game's.
-//! - **A load** ([`answer`], at `save.listBack`, before the request looks for a decided button): with a slot asked for,
-//!   the slot is picked as the save list's card picks it ([`crate::title::pick`]), the loaded graph's Continue case is
-//!   pointed at the saved-game load, and the wait is answered with Continue. The next time the title waits, the case is
-//!   put back, so the game's own Continue opens its save list again.
+//!   Only where a load could follow: on a title the game shows a save on (with none, the first button is New Game),
+//!   whose graph has the route ([`Route`]). Anywhere else the button is the game's.
+//! - **A load** is made in two halves. [`step`], on the main thread (where a release is too, so neither runs inside the
+//!   other), picks the slot as the save list's card picks it ([`crate::title::pick`]). Then [`answer`], at
+//!   `save.listBack`, before the request looks for a decided button, points the loaded graph's Continue case at the
+//!   saved-game load and answers the wait with Continue: memory writes alone, under the lock. The next time that graph
+//!   waits, the case is put back, so the game's own Continue opens its save list again.
 //!
 //! A load needs the Continue button's part to answer with, which a press gives: it works from the mod's own menu, opened
 //! by that press, until the player chooses another button or leaves the title.
@@ -20,6 +21,8 @@ use game_sites::chain::{self, Handler};
 use game_sites::{SiteCx, SiteId};
 use guest::GuestCtx;
 
+use crate::call::Caller;
+use crate::layout::title as layout;
 use crate::locations::Location;
 use crate::mem;
 use crate::title::{self, Pick};
@@ -48,6 +51,11 @@ const AINB_NAME: u64 = 8;
 /// The most of a loaded graph read (the title's is 23 KB), a page at a time.
 const GRAPH_PAGES: u64 = 16;
 const PAGE: usize = 0x1000;
+/// The caption manager's "a save exists", the Normal Quest's and Master Quest's, and the byte that is 1 in Master
+/// Quest mode: what the title shows Continue by.
+const HAS_SAVE: u64 = 142;
+const HAS_SAVE_MQ: u64 = 143;
+const MQ_MODE: u64 = 145;
 
 /// Where in a title graph's bytes to write, and the value, to make Continue load
 /// (`content::ainb::title::continue_route`, which this crate does not hold).
@@ -60,8 +68,31 @@ pub struct Owner {
     pub key: u64,
     /// The graph's change for a load.
     pub route: Route,
-    /// Whether there is a save: whether the title's first button is Continue.
-    pub has_save: fn() -> bool,
+}
+
+/// A press of Continue: the title's wait node, its graph's bytes, and the button's part.
+#[derive(Debug, Clone, Copy)]
+struct Press {
+    node: u64,
+    graph: u64,
+    part: u64,
+}
+
+/// A load asked for.
+#[derive(Debug, Clone, Copy)]
+struct Load {
+    slot: u32,
+    /// The slot is selected: the wait may be answered.
+    picked: bool,
+}
+
+/// The word a load wrote into a loaded graph.
+#[derive(Debug, Clone, Copy)]
+struct Patch {
+    graph: u64,
+    at: u64,
+    old: u32,
+    new: u32,
 }
 
 #[derive(Debug)]
@@ -69,18 +100,12 @@ struct State {
     owner: Option<Owner>,
     /// Presses not yet taken.
     presses: u32,
-    /// The title's wait node and Continue's part, as the last press had them.
-    pressed: Option<(u64, u64)>,
-    /// The load asked for: which ask it is, and the slot.
-    load: Option<(u64, u32)>,
-    /// The asks so far.
-    asks: u64,
-    /// The word written into a loaded graph: its address, what it held, what was written.
-    patched: Option<(u64, u32, u32)>,
+    pressed: Option<Press>,
+    load: Option<Load>,
+    patched: Option<Patch>,
 }
 
-static STATE: Mutex<State> =
-    Mutex::new(State { owner: None, presses: 0, pressed: None, load: None, asks: 0, patched: None });
+static STATE: Mutex<State> = Mutex::new(State { owner: None, presses: 0, pressed: None, load: None, patched: None });
 
 fn state() -> std::sync::MutexGuard<'static, State> {
     STATE.lock().unwrap_or_else(PoisonError::into_inner)
@@ -139,9 +164,30 @@ pub fn load(slot: u32) -> bool {
     if s.pressed.is_none() {
         return false;
     }
-    s.asks += 1;
-    s.load = Some((s.asks, slot));
+    s.load = Some(Load { slot, picked: false });
     true
+}
+
+/// Once a frame on the main thread: the slot asked for selected, the game's code called with the lock let go.
+pub fn step(caller: &mut impl Caller) {
+    let Some(slot) = state().load.filter(|l| !l.picked).map(|l| l.slot) else { return };
+    let picked = title::pick(caller, slot);
+    let mut s = state();
+    match picked {
+        Pick::NotYet => {}
+        Pick::Picked => s.load = Some(Load { slot, picked: true }),
+        Pick::Cannot(why) => {
+            host_sys::log::warn(&format!("title menu: save slot {slot} cannot be loaded: {why}"));
+            s.load = None;
+        }
+    }
+}
+
+/// Whether the title shows a save: whether its first button is Continue.
+fn has_save() -> bool {
+    let Some(captions) = mem::read_ptr(layout::CAPTIONS_HOLDER, 0).filter(|&c| c != 0) else { return false };
+    let at = if mem::read::<u8>(captions, MQ_MODE) == Some(1) { HAS_SAVE_MQ } else { HAS_SAVE };
+    mem::read::<u8>(captions, at).is_some_and(|v| v != 0)
 }
 
 /// A NUL-terminated string of at most `max` bytes.
@@ -187,12 +233,14 @@ fn route_at(base: u64, route: Route) -> Option<(u64, u32)> {
     Some((base + at as u64, value))
 }
 
-/// Puts back the word a load wrote, if it is still there.
-fn restore(s: &mut State) {
-    if let Some((at, old, new)) = s.patched.take()
-        && mem::read::<u32>(at, 0) == Some(new)
+/// Puts back the word a load wrote, now that the graph at `graph` waits again. Only into that same graph: another one
+/// means the patched one is gone, and its memory is no longer this module's to write.
+fn restore(s: &mut State, graph: u64) {
+    if let Some(p) = s.patched.take()
+        && p.graph == graph
+        && mem::read::<u32>(p.at, 0) == Some(p.new)
     {
-        let _ = mem::write::<u32>(at, 0, old);
+        let _ = mem::write::<u32>(p.at, 0, p.old);
     }
 }
 
@@ -220,23 +268,20 @@ fn set_name(req: u64, name: &str) -> bool {
 /// A decided name was written into `req`.
 fn decided(req: u64) {
     let Some(owner) = state().owner else { return };
-    let Some((node, base)) = title_wait(req) else { return };
-    if name_of(req).as_deref() != Some(CONTINUE) {
-        // (another of the title's buttons: the player went on without the mod's menu)
-        forget();
+    let Some((node, graph)) = title_wait(req) else { return };
+    // (any choice ends the last press: another button, or Continue again)
+    forget();
+    if name_of(req).as_deref() != Some(CONTINUE) || !has_save() {
         return;
     }
-    if !(owner.has_save)() {
-        return;
-    }
-    if route_at(base, owner.route).is_none() {
+    if route_at(graph, owner.route).is_none() {
         host_sys::log::warn("title menu: this title graph is not one a load can be made on: Continue stays the game's");
         return;
     }
     let Some(part) = mem::read_ptr(req, REQ_PART).filter(|&p| p != 0) else { return };
     let mut s = state();
     if s.owner.is_some_and(|o| o.key == owner.key) && set_name(req, NOTHING) {
-        s.pressed = Some((node, part));
+        s.pressed = Some(Press { node, graph, part });
         s.presses = s.presses.saturating_add(1);
     }
 }
@@ -251,51 +296,63 @@ fn on_name(cx: &mut SiteCx<'_, '_>) -> i32 {
 pub fn answer(g: &mut GuestCtx<'_>) -> bool {
     {
         let s = state();
-        if s.load.is_none() && s.patched.is_none() {
+        if s.pressed.is_none() && s.patched.is_none() {
             return false;
         }
     }
     let req = g.x(0);
-    let Some((node, base)) = title_wait(req) else { return false };
-    let (ask, slot, part, owner) = {
-        let mut s = state();
-        // (the title waits again: the graph is the game's again)
-        restore(&mut s);
-        match (s.load, s.pressed, s.owner) {
-            (Some((ask, slot)), Some((pressed, part)), Some(owner)) if pressed == node => (ask, slot, part, owner),
-            _ => return false,
-        }
-    };
-    // (not under the lock: the pick calls into the game)
-    let picked = title::pick(g, slot);
-    let route = route_at(base, owner.route);
+    let Some((node, graph)) = title_wait(req) else { return false };
     let mut s = state();
-    // (released, or asked again, while the pick ran: nothing is answered)
-    if s.load.is_none_or(|(now, _)| now != ask) {
+    restore(&mut s, graph);
+    let Some(press) = s.pressed else { return false };
+    if (press.node, press.graph) != (node, graph) {
+        // (the title was made again since the press)
+        (s.pressed, s.load) = (None, None);
         return false;
     }
-    let cannot = match (picked, route) {
-        (Pick::NotYet, _) => return false,
-        (Pick::Cannot(why), _) => why,
-        (Pick::Picked, None) => "the title graph has no route to the load",
-        (Pick::Picked, Some((at, value))) => {
-            let old = mem::read::<u32>(at, 0);
-            if let Some(old) = old
-                && mem::write::<u32>(at, 0, value)
-            {
-                s.patched = Some((at, old, value));
-                if set_name(req, CONTINUE) && mem::write::<u64>(req, REQ_PART, part) {
-                    (s.load, s.pressed) = (None, None);
-                    host_sys::log::info(&format!("title menu: loading save slot {slot}"));
-                    g.set_x(0, 1);
-                    return true;
-                }
-                restore(&mut s);
-            }
-            "the title's wait could not be answered"
+    let (Some(load), Some(owner)) = (s.load.filter(|l| l.picked), s.owner) else { return false };
+    let slot = load.slot;
+    (s.pressed, s.load) = (None, None);
+    if let Some((at, new)) = route_at(graph, owner.route)
+        && let Some(old) = mem::read::<u32>(at, 0)
+        && mem::write::<u32>(at, 0, new)
+    {
+        s.patched = Some(Patch { graph, at, old, new });
+        if set_name(req, CONTINUE) && mem::write::<u64>(req, REQ_PART, press.part) {
+            host_sys::log::info(&format!("title menu: loading save slot {slot}"));
+            g.set_x(0, 1);
+            return true;
         }
-    };
-    host_sys::log::warn(&format!("title menu: save slot {slot} cannot be loaded: {cannot}"));
-    s.load = None;
+        restore(&mut s, graph);
+    }
+    host_sys::log::warn(&format!(
+        "title menu: save slot {slot} cannot be loaded: the title's wait could not be answered"
+    ));
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use host_sys::fake;
+
+    const GRAPH: u64 = 0x8000_0000;
+
+    #[test]
+    fn a_patched_word_is_put_back_only_into_its_own_graph() {
+        fake::reset();
+        fake::map(GRAPH, 0x1000);
+        let at = GRAPH + 0x40;
+        let patch = Patch { graph: GRAPH, at, old: 5, new: 9 };
+        let mut s = State { owner: None, presses: 0, pressed: None, load: None, patched: Some(patch) };
+        fake::write_u32(at, 9);
+        restore(&mut s, GRAPH);
+        assert_eq!(mem::read::<u32>(at, 0), Some(5));
+        // (another graph waits: the patched one's memory may be anything's now, and is left)
+        s.patched = Some(patch);
+        fake::write_u32(at, 9);
+        restore(&mut s, GRAPH + 0x10_0000);
+        assert_eq!(mem::read::<u32>(at, 0), Some(9));
+        assert!(s.patched.is_none());
+    }
 }

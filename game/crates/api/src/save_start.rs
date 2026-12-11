@@ -237,6 +237,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_account_is_the_one_the_host_gives_the_game() {
+        let host = include_str!("../../../../host/nn_applet.c");
+        let words = format!("user_uid[2] = {{0x{}ULL, 0x{}ULL}}", &ACCOUNT[16..], &ACCOUNT[..16]);
+        assert!(host.contains(&words), "host/nn_applet.c's user_uid is not {ACCOUNT}: {words}");
+    }
+
+    #[test]
     fn the_slots_listed_are_the_games_accounts_saves_that_are_not_empty() {
         let root = std::env::temp_dir().join(format!("longshot-slots-{}", std::process::id()));
         let put = |user: &str, slot: &str, bytes: &[u8]| {
