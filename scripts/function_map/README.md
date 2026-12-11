@@ -31,6 +31,32 @@ folder, `--ref` another commit as main. It refuses an output folder inside the c
 (offline, the sign-in run out), it goes on with the pull requests read last time and says so. Run it again whenever
 main, the pull requests or `claims.json` change: the same inputs give the same output.
 
+### Measured time: overhead layers and threads
+
+Add sampled runs of the same build to see where the time really goes, game code and everything around it, and on
+which thread:
+
+```sh
+python -I scripts/function_map/update_map.py --samples RUN... [--maps DIR] [--readobj llvm-readobj]
+```
+
+A run is a Windows profiling-mode folder (`HOS_PROFILE=1`) or any folder or file with `HOS_SAMPLE_ALL`'s `all.txt`
+([profiling](../../docs/dev/reference/profiling.md)). Its frames are named with the build's linker maps (`--maps`,
+default the work folder's `build/`) and sorted with `perf.py cpu`'s categories. Several runs add up. Each sample is
+charged to the function it was in; a thread waiting in the system is off the CPU. The page gets two more tabs:
+
+- **Overhead:** the time by layer: game code, NVN to Vulkan (the host's NVN bridge and the renderer, `gpu/vk`), the
+  Horizon OS (HLE), the lifted-code runtime, the GPU driver, system libraries, the C runtime. Each layer opens into its
+  categories (replay and submit, memory and mirrors, descriptors, sync, virtual cores...) and their busiest functions.
+- **Threads:** each thread's time, how busy it is, its split by layer and its busiest functions. *Size the map by
+  this thread* draws the game functions it runs.
+
+*Size by: Measured time* draws the treemap from the samples instead of the play profile's estimate, and a function's
+details show its measured share. REPORT.md gets the same tables. `--readobj` names system DLLs' frames; without it
+they are one row per DLL. Time in percent is of one core (threads add up past 100 %), ms is of a frame when every run's
+`load.json` gives its frame rate and its samples cover only that window (`sample-window.json` with `cut_ok`, as `run_profile.py --sample-window`
+writes it); otherwise only percentages.
+
 `--demo --out DIR` writes made-up data instead (no build, no forge): every function, name and number is invented.
 The pictures in this feature's pull request come from it.
 
@@ -71,7 +97,8 @@ on the forge, and claim it in `claims.json`.
   prefix, `#3317`, a developer, a library). **Group by** module, library, kind, status, risk, lift unit or 1 MB block.
   Click a group to zoom; Esc or right-click goes up; a click on a function keeps its details in the side panel.
 - **Side panel:** the key, *Next targets* (the busiest open functions up to a chosen risk; click one to find it),
-  *Pull requests* (click to show only that one's functions) and *About the data*.
+  *Pull requests* (click to show only that one's functions), *About the data*, and with `--samples` *Overhead* and
+  *Threads*.
 
 ## Rewrite risk
 
@@ -112,7 +139,8 @@ A pull request the map saw open is credited by itself once its sites reach main.
 
 - **Kinds are mostly guesses:** the game module has no symbols. About a third of the code stays "unknown".
 - **CPU work is not time:** it is executed instructions in the committed play profile's scenes, not sampled CPU time.
-  For time, `perf.py cpu --guest-map` ([profiling](../../docs/dev/reference/profiling.md)).
+  For time, `--samples` above. Samples come from one scene and one machine; a function's measured share counts only
+  the time it was the innermost frame, not the functions it calls.
 - **HLE'd imports that are never lifted** (host code answers them) are not on the map.
 - **A partial rewrite counts as the whole function** (its note gives the range). A function whose code is split in
   pieces is taken as one range from its entry.

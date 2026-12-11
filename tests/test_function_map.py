@@ -3,7 +3,8 @@
 hunk's, entry hooks in .c files, switches naming f_ addresses, description rows; not
 locations, other builds, headers, tests or a reworded switch), the rewrite risk (risk_of), the refusal to write into the
 checkout, and a whole --demo run (made-up data): map.json's arrays line up, map.html and REPORT.md are written, REPORT.md
-says the data is made up, lists the demo's next targets, and its totals per status are the map's.
+says the data is made up, lists the demo's next targets, and its totals per status are the map's; and sampled runs read
+through perf.py's reader (read_samples), with made-up maps and samples: time by layer, category, thread and function.
 
 python -I -B tests/test_function_map.py
 """
@@ -99,6 +100,7 @@ def main():
         assert (Path(t) / "map.html").read_bytes() == (ROOT / "scripts/function_map/map.html").read_bytes()
         rep = (Path(t) / "REPORT.md").read_text(encoding="utf-8")
         assert "Synthetic demo data" in rep and "Local only" not in rep, rep[:300]
+        assert m["samples"]["threads"] and "## Measured time: game code" in rep
         targets = [s for s in m["status"].values() if s["status"] == "target"]
         listed = rep.split("## Next targets")[1].split("## What the map")[0].count("| yes |")
         assert len(targets) == 10 and listed == 10, (len(targets), listed)
@@ -112,6 +114,52 @@ def main():
             want = (len(idx), round(100 * sum(m["cpu"][i] for i in idx) / tot, 2))
             assert (int(got_.group(1)), float(got_.group(2))) == want, (st, got_.groups(), want)
     print("PASS: --demo writes map.json, map.data.js, map.html and REPORT.md: its 10 targets listed, its totals the map's")
+
+    # sampled runs through perf.py's own reader and categories, with made-up maps: per layer, category, thread, function
+    maps = {"longshot-game.map": ("longshot-game", "0000000140000000", [("f_80001000", "code_hot_1.o"),
+            ("nvnQueueSubmit", "host_nvn_native.o"), ("a64_lookup", "a64_rt.o"),
+            ("f_180002000", "code_hot_1.o"), ("f_80001000__s0", "code_hot_1.o")]),
+            "longshot_vk.map": ("longshot_vk", "0000000180000000", [("draw_one", "vk_vk_draw.o")]),
+            "ntdll.dll.map": ("ntdll", "0000000180000000", [("NtWaitForSingleObject", "ntdll.o")])}
+    with tempfile.TemporaryDirectory() as t:
+        for f, (mod, base, rows) in maps.items():
+            (Path(t) / f).write_text(f" {mod}\n\n Preferred load address is {base}\n\n Start Length Name Class\n" + "".join(
+                f" 0001:{k:08x}       {sym:26} {int(base, 16) + 0x1000 * (k + 1):016x}     {obj}\n" for k, (sym, obj) in enumerate(rows)),
+                encoding="utf-8")
+        run = Path(t) / "run"
+        run.mkdir()
+        (run / "all.txt").write_text("\n".join([
+            "# t0_ns 100",
+            "0 sead::MainThread|longshot-game.exe+1010",                     # f_80001000: game
+            "0 Presentation_Thread|longshot_vk.dll+1010",                   # draw_one: render
+            "2 sead::MainThread|longshot-game.exe+2010;longshot-game.exe+1010",   # the NVN bridge: the render layer
+            "2 Presentation_Thread|amdvlk64.dll+500;longshot_vk.dll+1010",  # the driver
+            "4 sead::MainThread|longshot-game.exe+3010",                     # a64_lookup: runtime
+            "4 Presentation_Thread|ntdll.dll+1010;longshot_vk.dll+1010",    # waiting: off the CPU
+            "4 Sleeper|ntdll.dll+1010",                                     # a thread that only waits
+            "# t0_ns 900",                                                  # resumed: its ms start again
+            "0 sead::MainThread|longshot-game.exe+1010",
+            "0 Worker|longshot-game.exe+4010",                               # f_180002000: the wrapped body of f_80002000
+            "2 Worker|longshot-game.exe+5010"]) + "\n", encoding="utf-8")   # f_80001000__s0: a mod's switched-off body
+        gaps = []
+        S = um.read_samples([str(run)], t, None, {0x80001000: 7, 0x80002000: 9}.get, gaps)
+    lay = {}
+    for c, l, v, top in S["cats"]:
+        lay[l] = lay.get(l, 0) + v
+    assert S["instants"] == 5 and lay == {"game": 80.0, "render": 40.0, "runtime": 20.0, "driver": 20.0}, (S["instants"], lay)
+    assert ["os/nvn-bridge", "render", 20.0, [["nvnQueueSubmit", 20.0, -1]]] in S["cats"], S["cats"]
+    assert S["fn"] == {"7": 60.0, "9": 20.0}, S["fn"]
+    th = {x["name"]: x for x in S["threads"]}
+    assert th["Presentation_Thread"]["cpu"] == 40.0 and th["Presentation_Thread"]["busy"] == 66.7, th["Presentation_Thread"]
+    assert th["sead::MainThread"]["lay"] == {"game": 40.0, "render": 20.0, "runtime": 20.0}, th["sead::MainThread"]
+    assert th["sead::MainThread"]["fns"] == {"7": 40.0} and th["Worker"]["fns"] == {"9": 20.0, "7": 20.0}, th
+    assert th["Sleeper"]["cpu"] == 0 and th["Sleeper"]["busy"] == 0, th["Sleeper"]
+    assert ["f_80002000", "game/lifted", 20.0, 9] in th["Worker"]["top"], th["Worker"]["top"]   # (the wrapped body, by its function)
+    assert not gaps, gaps
+    print("PASS: read_samples: layers (the NVN bridge with NVN to Vulkan), categories, threads and their own game functions; "
+          "waits off the CPU, a resume's instants apart, a wrapped body on its function")
+    rep = um.measured(S)
+    assert "## Measured time by thread" in rep and "| render | 40.00 |" in rep and "| layer |" in rep and "| Sleeper | 0.00 |" in rep, rep
 
     bad = ROOT / "scripts" / "function_map" / "out-in-checkout"
     r = subprocess.run([sys.executable, "-I", str(ROOT / "scripts/function_map/update_map.py"), "--demo", "--out", str(bad)],

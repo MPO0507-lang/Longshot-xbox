@@ -64,7 +64,16 @@
   #sel .name { word-break:break-word; margin-bottom:6px; }
   dl.kv { display:grid; grid-template-columns:auto 1fr; gap:2px 12px; margin:0; }
   dl.kv dt { color:var(--ink2); } dl.kv dd { margin:0; font-variant-numeric:tabular-nums; }
-  .tabs { display:flex; gap:2px; }
+  .tabs { display:flex; flex-wrap:wrap; gap:2px; }
+  .panel details { border-top:1px solid var(--line); padding:3px 0; }
+  .panel details details { border:0; margin-left:16px; padding:1px 0; }
+  .panel summary { cursor:pointer; display:flex; gap:8px; align-items:baseline; list-style:none; }
+  .panel summary::before { content:"\25B8"; color:var(--ink2); width:1ch; } .panel details[open] > summary::before { content:"\25BE"; }
+  .panel summary .nm { flex:1; min-width:0; overflow-wrap:anywhere; }
+  .panel summary .v { min-width:7ch; text-align:right; }
+  .lbar { display:flex; gap:2px; height:12px; margin:3px 0 4px 2ch; }
+  .fnl { margin:2px 0 4px 3ch; padding:0; list-style:none; } .fnl li { display:flex; gap:8px; } .fnl li span:first-child { flex:1; overflow-wrap:anywhere; }
+  .fnl li.click { cursor:pointer; color:var(--link); }
   .tabs button { border:1px solid var(--line); border-bottom:0; background:var(--soft); padding:5px 12px; border-radius:6px 6px 0 0; cursor:pointer; }
   .tabs button[aria-selected=true] { background:var(--surf); font-weight:600; }
   .panel { background:var(--surf); border:1px solid var(--line); border-radius:0 6px 6px 6px; padding:8px 12px; overflow:auto; flex:1; min-height:0; }
@@ -105,7 +114,7 @@
       <button data-v="kind" aria-pressed="true">What it does</button><button data-v="risk" aria-pressed="false">Rewrite risk</button><button data-v="status" aria-pressed="false">Who has it</button></div></div>
   <div class="ctl"><span id="ls">Size by</span>
     <div class="seg-btns" role="group" aria-labelledby="ls" id="metric">
-      <button data-v="cpu" aria-pressed="true">CPU work</button><button data-v="size" aria-pressed="false">Code size</button></div></div>
+      <button data-v="cpu" aria-pressed="true">CPU work</button><button data-v="size" aria-pressed="false">Code size</button><button data-v="time" aria-pressed="false" hidden>Measured time</button></div></div>
   <div class="ctl"><label for="group">Group by</label><select id="group"></select></div>
   <div class="ctl"><span id="lst">Show</span>
     <div class="chips" role="group" aria-labelledby="lst" id="status">
@@ -125,7 +134,7 @@
 <aside>
   <div id="sel"><span class="muted">Point at a box to see what it is. Click a function to keep it here, click a group to zoom in. Esc or right-click goes back up.</span></div>
   <div class="tabs" role="tablist">
-    <button role="tab" aria-selected="true" data-t="legend">Key</button><button role="tab" aria-selected="false" data-t="next">Next targets</button><button role="tab" aria-selected="false" data-t="prs">Pull requests</button><button role="tab" aria-selected="false" data-t="data">About the data</button>
+    <button role="tab" aria-selected="true" data-t="legend">Key</button><button role="tab" aria-selected="false" data-t="next">Next targets</button><button role="tab" aria-selected="false" data-t="prs">Pull requests</button><button role="tab" aria-selected="false" data-t="overhead" hidden>Overhead</button><button role="tab" aria-selected="false" data-t="threads" hidden>Threads</button><button role="tab" aria-selected="false" data-t="data">About the data</button>
   </div>
   <div class="panel" id="panel"></div>
 </aside>
@@ -148,6 +157,12 @@ const rbin = r => r >= 75 ? 3 : r >= 50 ? 2 : r >= 25 ? 1 : 0;
 const rlevel = r => r < 25 ? 0 : r < 50 ? 1 : 2;
 const RLEVEL = ["low", "medium", "high"];
 const CPU_STEPS = [[-1,""],[0,""],[1e-5,"0.001 %"],[1e-4,"0.01 %"],[5e-4,"0.05 %"],[1e-3,"0.1 %"],[5e-3,"0.5 %"]];
+// Layers of measured time: fixed hues in a fixed order
+const LAYER_ORDER = ["game", "render", "os", "runtime", "driver", "system", "crt", "tooling", "external", "unclassified"];
+const LCOL = {game:"#257de0", render:"#f47230", os:"#6a4ce2", runtime:"#00b894", driver:"#ec4647", system:"#f2a600",
+  crt:"#ee7fac", tooling:"#8a8a8a", external:"#b8b8b8", unclassified:"#575757"};
+const LNAME = {game:"Game code", render:"NVN \u2192 Vulkan", os:"Horizon OS (HLE)", runtime:"Lifted-code runtime", driver:"GPU driver",
+  system:"System libraries", crt:"C runtime", tooling:"Profilers", external:"Other modules", unclassified:"Unclassified"};
 const $ = id => document.getElementById(id);
 const esc = t => String(t).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"})[c]);
 const pressed = id => $(id).querySelector("[aria-pressed=true]").dataset.v;
@@ -158,13 +173,19 @@ function start(M) {
   const st = new Uint8Array(N), devOf = new Array(N).fill(""), prOf = new Int32Array(N);
   for (const [i, s] of Object.entries(M.status)) { st[i] = SCODE[s.status] || 0; devOf[i] = s.dev || ""; prOf[i] = s.pr || 0; }
   let cpuTot = 0, sizeTot = 0; for (let i = 0; i < N; i++) { cpuTot += cpu[i]; sizeTot += size[i]; }
+  const S = M.samples; let thr = -1;   // thr: the thread "Measured time" sizes by, -1 all threads
+  const tfn = new Float64Array(N);
+  const setThread = t => { thr = t; tfn.fill(0); for (const [i, v] of Object.entries(t < 0 ? S.fn : S.threads[t].fns)) tfn[i] = v; };
+  if (S) { setThread(-1); for (const e of document.querySelectorAll('[data-v="time"], [data-t="overhead"], [data-t="threads"]')) e.hidden = false; }
+  const msF = p => S && S.fps ? (p * 10 / S.fps).toFixed(2) + " ms" : "";
+  const fmtCore = p => p >= 10 ? p.toFixed(1) + " %" : p >= 0.01 ? p.toFixed(2) + " %" : "<0.01 %";
   const nameOf = i => M.name[i] || "", kname = k => M.kinds[k], fname = i => "f_" + M.addr[i];
   function fmtPct(p) { return p === 0 ? "0 %" : p < 0.01 ? "<0.01 %" : p < 10 ? p.toFixed(2) + " %" : p.toFixed(1) + " %"; }
   function fmtB(b) { return b >= 1e6 ? (b / 1e6).toFixed(1) + " MB" : b >= 1e3 ? (b / 1e3).toFixed(1) + " KB" : b + " B"; }
   const pctC = x => fmtPct(100 * x / cpuTot), pctS = x => fmtPct(100 * x / sizeTot);
   const metric = () => pressed("metric"), colour = () => pressed("colour");
-  const weight = i => metric() === "cpu" ? cpu[i] : size[i];
-  const fmtW = w => metric() === "cpu" ? pctC(w) + " of CPU" : fmtB(w);
+  const weight = i => metric() === "cpu" ? cpu[i] : metric() === "time" ? tfn[i] : size[i];
+  const fmtW = w => metric() === "cpu" ? pctC(w) + " of CPU" : metric() === "time" ? fmtCore(w) + " of a core" : fmtB(w);
 
   // ---- hero: share of CPU work and of code, by status ----
   (function hero() {
@@ -234,7 +255,17 @@ function start(M) {
     draw(); panel();
   }
   function locate(i) {  // zoom to the smallest group holding function i and mark it
+    if (metric() === "time" && !tfn[i]) {   // (not measured on the thread the map is sized by: all threads, else CPU work)
+      setThread(-1);
+      if (!tfn[i]) for (const o of $("metric").querySelectorAll("button")) o.setAttribute("aria-pressed", o.dataset.v === "cpu");
+      rebuild(false);
+    }
+    if (weight(i) <= 0) {   // (sized by something this function has none of: code size, which every function has)
+      for (const o of $("metric").querySelectorAll("button")) o.setAttribute("aria-pressed", o.dataset.v === "size");
+      rebuild(false);
+    }
     if (!root.items.includes(i)) { $("q").value = fname(i); rebuild(false); }
+    if (!root.items.includes(i)) { $("cpu").value = 0; cpuLabel(); rebuild(false); }   // (hidden by the CPU filter)
     focus = i; view = root;
     for (;;) { const c = children(view).find(c => c.leaf === undefined && c.items.includes(i)); if (!c) break; view = c; }
     pinned = {leaf: i}; showSel(pinned, true); draw();
@@ -265,7 +296,8 @@ function start(M) {
     ctx.clearRect(0, 0, r.width, r.height); rects = []; budget = 40000;
     crumbs();
     if (!view.items.length) { ctx.fillStyle = "#5a6672"; ctx.font = "14px Bahnschrift, system-ui";
-      ctx.fillText("No function matches these filters. Turn a filter off or clear the search.", 20, 32); return; }
+      ctx.fillText(metric() === "time" && thr >= 0 && !Object.keys(S.threads[thr].fns).length ? `${S.threads[thr].name} runs no game code: its time is in the Threads tab.`
+        : "No function matches these filters. Turn a filter off or clear the search.", 20, 32); return; }
     layout(view, 1, 1, r.width - 2, r.height - 2);
   }
   function layout(n, x, y, w, h) {
@@ -341,7 +373,9 @@ function start(M) {
     });
     const sp = document.createElement("span"); sp.id = "showing"; sp.className = "num";
     let c = 0, s = 0; for (const i of view.items) { c += cpu[i]; s += size[i]; }
-    sp.textContent = `${view.items.length.toLocaleString()} functions, ${pctC(c)} of CPU work, ${fmtB(s)} of code`;
+    let t = 0; if (metric() === "time") for (const i of view.items) t += tfn[i];
+    sp.textContent = `${view.items.length.toLocaleString()} functions, ${pctC(c)} of CPU work, ${fmtB(s)} of code` +
+      (metric() === "time" ? `, measured ${fmtCore(t)} of a core${thr >= 0 ? " on " + S.threads[thr].name : ""}` : "");
     el.append(sp);
   }
 
@@ -372,6 +406,8 @@ function start(M) {
       ["Status", `<b>${ST[st[i]]}</b>${s.status === "target" ? ", listed as a next target" : ""}${s.dev ? " by " + esc(s.dev) : ""}${s.pr ? ` in <a href="${FORGE}${esc(s.pr)}" target="_blank" rel="noopener">#${esc(s.pr)}</a>` : ""}`],
       s.switch && ["Switch", esc(s.switch)], s.note && ["Note", esc(s.note)],
       ["CPU work", pctC(cpu[i]) + ' <span class="muted">(profile estimate)</span>'],
+      S && ["Measured", fmtCore(+(S.fn[i] || 0)) + " of a core, all threads" + (S.fps && S.fn[i] ? ` <span class="muted">(${msF(S.fn[i])} a frame)</span>` : "") +
+        (thr >= 0 ? `<br>${fmtCore(tfn[i])} on ${esc(S.threads[thr].name)}` : "")],
       ["Code", fmtB(size[i])],
       ["Does", `${kname(kind[i])} <span class="muted">(${ks})</span>`],
       ["Rewrite risk", riskBadge(risk[i])], ["Why", why(i)],
@@ -409,7 +445,45 @@ function start(M) {
   let tab = "legend";
   for (const b of document.querySelectorAll(".tabs button")) b.onclick = () => {
     tab = b.dataset.t; for (const o of document.querySelectorAll(".tabs button")) o.setAttribute("aria-selected", o === b); panel(); };
-  function panel() { ({legend, next, prs, data})[tab](); }
+  function panel() { ({legend, next, prs, data, overhead, threads})[tab](); }
+  const fnList = rows => `<ul class="fnl">` + rows.map(([k, v, i]) => `<li${i >= 0 ? ` class="click" data-i="${i}" tabindex="0" role="button"` : ""}><span>${esc(k)}` +
+    `${i >= 0 && nameOf(i) ? ` <span class="muted">${esc(nameOf(i).slice(0, 50))}</span>` : ""}</span><span class="num">${fmtCore(v)}</span></li>`).join("") + `</ul>`;
+  const lbar = lay => `<div class="lbar">` + LAYER_ORDER.filter(l => lay[l]).map(l =>
+    `<div class="seg" style="flex:${lay[l]} 0 0;background:${LCOL[l]}" title="${LNAME[l]}: ${fmtCore(lay[l])} of a core"></div>`).join("") + `</div>`;
+  const wire = () => { for (const li of $("panel").querySelectorAll("li[data-i]")) {
+    li.onclick = () => locate(+li.dataset.i);
+    li.onkeydown = ev => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); locate(+li.dataset.i); } }; } };
+  const srcNote = () => `Measured: ${S.runs.length} sampled run${S.runs.length > 1 ? "s" : ""} (${esc(S.runs.join(", "))})` +
+    `${S.fps ? `, ${S.fps} fps` : ""}. Percentages are of one CPU core${S.fps ? "; ms is that share of a frame" : ""}. Time a thread spends waiting in the system is left out.`;
+  function overhead() {
+    const lay = {}, cats = {};
+    for (const [c, l, v, top] of S.cats) { lay[l] = (lay[l] || 0) + v; (cats[l] || (cats[l] = [])).push([c, v, top]); }
+    const tot = Object.values(lay).reduce((a, b) => a + b, 0), game = lay.game || 0;
+    $("panel").innerHTML = `<h3>Where the CPU time goes, layer by layer</h3><p class="note">${srcNote()}</p>` +
+      `<p>Game code <b class="num">${fmtCore(game)}</b> of a core; everything around it <b class="num">${fmtCore(tot - game)}</b>` +
+      ` (${tot ? Math.round(100 * (tot - game) / tot) : 0} % of all measured time).</p>` + lbar(lay) +
+      LAYER_ORDER.filter(l => lay[l]).map(l => `<details${l === "render" ? " open" : ""}><summary><i class="key" style="background:${LCOL[l]}"></i>` +
+        `<span class="nm"><b>${LNAME[l]}</b></span><span class="v num">${fmtCore(lay[l])}</span><span class="v num muted">${msF(lay[l])}</span></summary>` +
+        `<p class="note" style="margin:0 0 2px 3ch">${esc(S.layers[l] || "")}</p>` +
+        cats[l].map(([c, v, top]) => `<details><summary><span class="nm">${esc(c)}</span><span class="v num">${fmtCore(v)}</span><span class="v num muted">${msF(v)}</span></summary>${fnList(top)}</details>`).join("") +
+        `</details>`).join("") +
+      `<p class="note">Each sample is charged to the function it was in (the leaf). A game function in a list opens on the map; "Size by: Measured time" sizes the map by this.</p>`;
+    wire();
+  }
+  function threads() {
+    $("panel").innerHTML = `<h3>Per thread</h3><p class="note">${srcNote()} "Busy" is the share of a thread's samples on the CPU; a pool's row adds its threads up.</p>` +
+      `<p class="note">Size the map by: <select id="thrsel"><option value="-1">all threads</option>${S.threads.map((t, j) => `<option value="${j}">${esc(t.name)}</option>`).join("")}</select></p>` +
+      S.threads.map((t, j) => `<details><summary><span class="nm"><b>${esc(t.name)}</b> <span class="muted">${t.pool ? "a pool of threads, added up; " : ""}busy ${t.busy} %</span></span>` +
+        `<span class="v num">${fmtCore(t.cpu)}</span><span class="v num muted">${msF(t.cpu)}</span></summary>${lbar(t.lay)}` +
+        `<ul class="fnl">${LAYER_ORDER.filter(l => t.lay[l]).map(l => `<li><span><i class="key" style="background:${LCOL[l]}"></i>${LNAME[l]}</span><span class="num">${fmtCore(t.lay[l])}</span></li>`).join("")}</ul>` +
+        `<p class="note">Busiest functions on it:</p>${fnList(t.top.map(([k, c, v, i]) => [k, v, i]))}` +
+        `<button data-j="${j}">Size the map by this thread</button></details>`).join("");
+    $("thrsel").value = thr;
+    const pick = j => { setThread(j); for (const o of $("metric").querySelectorAll("button")) o.setAttribute("aria-pressed", o.dataset.v === "time"); rebuild(false); $("thrsel").value = j; if (pinned) showSel(pinned, true); };
+    $("thrsel").onchange = () => pick(+$("thrsel").value);
+    for (const b of $("panel").querySelectorAll("button[data-j]")) b.onclick = () => pick(+b.dataset.j);
+    wire();
+  }
   function outlineKey() {
     return `<h3>Outlines</h3><table>` +
       `<tr><td><span class="ol" style="outline:2.5px solid ${OUT[1][0]}"></span>Rewritten on main</td></tr>` +

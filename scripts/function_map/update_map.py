@@ -10,7 +10,7 @@ build of the game; never commit, upload or post it. --demo writes made-up data o
 Sources: the build's work folder (gen/functions.txt, image/), this checkout's --ref (game/sites/sites.toml, host/,
 assets/profiles/guest.profile.xz), the forge's open pull requests (../Tooling/scripts/forge.py), and claims.json in --out.
 """
-import argparse, bisect, collections, json, lzma, re, subprocess, sys, time, tomllib
+import argparse, bisect, collections, json, lzma, re, shutil, subprocess, sys, time, tomllib
 from pathlib import Path
 import numpy as np
 
@@ -125,6 +125,11 @@ def main():
     ap.add_argument("--no-forge", action="store_true", help="skip the forge: reuse cache/prs.json as it is")
     ap.add_argument("--add-targets", type=int, metavar="N", help="add the N busiest open functions of low or medium "
                     "rewrite risk to claims.json as status target")
+    ap.add_argument("--samples", nargs="+", metavar="RUN", help="sampled runs of this build (HOS_SAMPLE_ALL or HOS_PROFILE "
+                    "folders, or their sample files): measured CPU time per function, per thread and per layer of overhead")
+    ap.add_argument("--maps", help="the linker maps of the build that ran (longshot-game.map, longshot_vk.map); default: "
+                    "the work folder's build/")
+    ap.add_argument("--readobj", help="llvm-readobj, to name system DLLs' frames (as perf.py cpu --readobj)")
     ap.add_argument("--demo", action="store_true", help="write made-up data of the same shape (for pictures and tests)")
     a = ap.parse_args()
     t0 = time.time()
@@ -510,6 +515,9 @@ def main():
         claims_file.write_text(json.dumps(claims, indent=2) + "\n", encoding="utf-8")
         nclaims = sum(1 for k in claims if not k.startswith("_"))
 
+    # ---- measured: sampled runs, by function, thread and layer ----
+    smp = read_samples(a.samples, a.maps or W / "build", a.readobj, fn_of, gaps) if a.samples else None
+
     # ---- write ----
     libs = sorted(set(lib))
     li = {x: k for k, x in enumerate(libs)}
@@ -524,6 +532,7 @@ def main():
         "name": {str(i): n for i, n in name.items()},
         "status": {str(i): s for i, s in status.items()},
         "prs": [{k: p[k] for k in ("n", "title", "author", "state", "funcs")} for p in sorted(prs.values(), key=lambda p: p["n"]) if p["open"]],
+        "samples": smp,
     }
     write(out, OUT, time.time() - t0)
 
@@ -533,6 +542,110 @@ def outside(f):
     if (GIT.resolve() / ".git").exists() and GIT.resolve() in [f.resolve(), *f.resolve().parents]:
         sys.exit(f"update_map: {f} is inside the checkout {GIT}: what it writes is made from the game and stays "
                  "out of it; give --out a folder elsewhere")
+
+
+# A layer: the top level of a sampled frame's category (scripts/profiling/cpu_categories.py), with the host's NVN bridge
+# counted in the NVN-to-Vulkan layer it feeds
+LAYERS = {"game": "the game's own code (lifted)", "render": "NVN to Vulkan: the host's NVN bridge and the renderer that "
+          "replays the game's NVN calls (gpu/vk)", "os": "the emulated Horizon OS (host/): sync, threads, memory, services",
+          "runtime": "lifted code's runtime: indirect calls, atomics and marks, float helpers, polls",
+          "driver": "the GPU driver", "system": "the system's libraries (wake, sync, heap, clock)", "crt": "the C runtime "
+          "(memcpy and others)", "tooling": "profilers and diagnostics", "external": "other modules",
+          "unclassified": "our code no category rule matches"}
+
+
+def layer_of(cat):
+    return "render" if cat == "os/nvn-bridge" else cat.split("/")[0]
+
+
+POOLS = ("ModuleSystemWorker", "BaseProcExecutor", "NavMeshCAStepDepWorker")
+
+
+def read_samples(runs, maps, readobj, fn_of, gaps, top=8):
+    """Sampled runs (perf.py's reader and categories): per function, thread, layer and category, % of one core
+    (samples / sampling instants, all runs together); a sample whose leaf waits in a system call is off the CPU"""
+    from profiling import cpu as pcpu, samples as psamples
+    if not (Path(maps) / "longshot-game.map").exists():
+        sys.exit(f"update_map: no longshot-game.map in {maps}: give --maps the maps of the build that ran")
+    names = pcpu.Names(str(maps), readobj or shutil.which("llvm-readobj"), game_detail=True)
+
+    def gaddr(key):   # the guest address (hex) of a lifted function's symbol: f_<address>, its wrapped body f_1<entry>,
+        # a mod's switched-off body f_<entry>__s<n>, a split piece f_<entry>.<part>; None for any other symbol
+        m = re.fullmatch(r"f_([0-9a-f]{8,16})(?:__s\d+|\.\w+)?", key)
+        if not m:
+            return None
+        h = m.group(1)
+        if fn_of(int(h, 16)) is None and len(h) == 9 and h[0] == "1":
+            h = h[1:]
+        return h if fn_of(int(h, 16)) is not None else None
+
+    def gidx(key):   # the function's index on the map, -1 if none
+        h = gaddr(key)
+        return -1 if h is None else fn_of(int(h, 16))
+
+    def canon(key):   # (every body of a function under its name, so the lists count them together)
+        h = gaddr(key)
+        return key if h is None else "f_" + h
+    inst, rates = 0, []
+    cat, catfn, fn = collections.Counter(), collections.defaultdict(collections.Counter), collections.Counter()
+    t_all, t_cpu = collections.Counter(), collections.Counter()
+    t_lay, t_fn, t_game = (collections.defaultdict(collections.Counter) for _ in range(3))
+    for run in runs:
+        path = pcpu.run_files(run) if Path(run).is_dir() else run
+        if not path:
+            sys.exit(f"update_map: {run} has no all.txt (HOS_SAMPLE_ALL)")
+        seen, seg = set(), 0
+        for line in psamples.lines(path):
+            if psamples.origin(line) is not None:   # (each resume starts the sampler's ms again)
+                seg += 1
+                continue
+            r = psamples.parse(line)
+            if not r:
+                continue
+            ms, thread, frames = r
+            seen.add((seg, ms))   # (an instant even when every stack in it is empty)
+            if thread.startswith(POOLS):
+                thread = re.sub(r"\d+$", "N", thread)   # (as perf.py: one row for each pool of workers)
+            named = [names.of(f) for f in frames.split(";") if f]
+            if not named:
+                continue
+            t_all[thread] += 1
+            leaf = named[0]
+            if names.blocked(leaf):
+                continue
+            key, c = canon(leaf[0]), leaf[3]
+            t_cpu[thread] += 1
+            cat[c] += 1
+            catfn[c][key] += 1
+            t_lay[thread][layer_of(c)] += 1
+            t_fn[thread][(key, c)] += 1
+            if (i := gidx(key)) >= 0:
+                fn[i] += 1
+                t_game[thread][i] += 1
+        inst += len(seen)
+        # (the measured window's frame rate fits the samples only when the sampler ran in that window alone)
+        win = Path(run) / "sample-window.json" if Path(run).is_dir() else None
+        fps = pcpu.window_of(run)[0] if win and win.exists() and json.loads(win.read_text(encoding="utf-8")).get("cut_ok") else None
+        rates.append((len(seen), fps))
+    if not inst:
+        sys.exit("update_map: --samples: no samples in " + ", ".join(runs))
+    pc = lambda n: round(100 * n / inst, 4)
+    if cat["unclassified"] + cat["external"] > 0.2 * (sum(cat.values()) or 1):
+        gaps.append("many sampled frames are unnamed: are --maps the maps of the build that ran?")
+    unnamed = sorted(m for m, (a, _) in names.syms.items() if names.system.search(m) and not a)
+    if unnamed:
+        gaps.append(f"frames in {', '.join(unnamed)} were not named (no llvm-readobj: --readobj): a thread waiting in one is "
+                    "counted as on the CPU")
+    # (the frame rate over all runs: frames / time, each run's time its instants; none unless every run has one)
+    fps = round(sum(n * f for n, f in rates) / inst, 2) if all(f for _, f in rates) else None
+    return {"runs": [Path(r).name for r in runs], "fps": fps, "instants": inst, "layers": LAYERS,
+            "cats": [[c, layer_of(c), pc(n), [[k, pc(m), gidx(k)] for k, m in catfn[c].most_common(top)]] for c, n in cat.most_common()],
+            "fn": {str(i): pc(n) for i, n in fn.items()},
+            "threads": [{"name": t, "pool": t.startswith(POOLS), "cpu": pc(t_cpu[t]), "busy": round(100 * t_cpu[t] / n, 1),
+                         "lay": {k: pc(m) for k, m in t_lay[t].most_common()},
+                         "top": [[k, c, pc(m), gidx(k)] for (k, c), m in t_fn[t].most_common(top)],
+                         "fns": {str(i): pc(m) for i, m in t_game[t].items()}}
+                        for t, n in sorted(t_all.items(), key=lambda tn: (-t_cpu[tn[0]], tn[0]))]}
 
 
 def risk_of(ninsn, feat):
@@ -580,6 +693,48 @@ def demo(n=24000, seed=7):
             prs.append({"n": pr, "title": f"perf(native): demo rewrite {k}", "author": dev, "state": "open", "funcs": cnt})
     for i in [i for i in order if i not in status and risk[i] < 50][:10]:
         status[i] = {"status": "target", "note": "next target (demo)", "src": "demo"}
+    # made-up sampled runs: threads, layers and their categories, overhead functions with made-up names
+    threads = [("Main thread", {"game": 55, "runtime": 12, "os": 18, "render": 6, "system": 4}),
+               ("Renderer thread", {"render": 58, "driver": 22, "os": 6, "system": 2}),
+               ("Worker poolN", {"game": 90, "runtime": 20, "os": 25, "crt": 5}),
+               ("Presentation", {"render": 15, "driver": 12, "system": 8}),
+               ("Audio", {"os": 14, "crt": 4}), ("Loader", {"os": 6, "crt": 3})]
+    subs = {"game": ["game/lifted"], "render": ["render/replay-and-submit", "render/draw-translation", "render/memory-and-mirrors",
+            "render/descriptors", "os/nvn-bridge"], "os": ["os/sync", "os/virtual-cores", "os/memory"],
+            "runtime": ["runtime/indirect-calls", "runtime/atomics-and-marks", "runtime/float"], "driver": ["driver"],
+            "system": ["system/sync", "system/wake"], "crt": ["crt"]}
+    hotfn = [i for i in order if cpu[i] > 0][:400]
+    cat, catfn, fnp, th = collections.Counter(), collections.defaultdict(collections.Counter), collections.Counter(), []
+    for tn, lay in threads:
+        tfn, tg = collections.Counter(), collections.Counter()
+        for ly, pct in lay.items():
+            share = rng.dirichlet(np.ones(len(subs[ly])) * 2) * pct
+            for c, v in zip(subs[ly], share):
+                cat[c] += v
+                if ly == "game":
+                    pick = rng.choice(hotfn, 60, replace=False)
+                    for i, x in zip(pick.tolist(), rng.dirichlet(np.ones(60) * 0.4) * v):
+                        tg[i] += x
+                        fnp[i] += x
+                        tfn[(f"f_{addr[i]:08x}", c)] += x
+                        catfn[c][f"f_{addr[i]:08x}"] += x
+                else:
+                    for k, x in enumerate(rng.dirichlet(np.ones(4)) * v):
+                        key = f"demo_{c.split('/')[-1].replace('-', '_')}_{k}"
+                        tfn[(key, c)] += x
+                        catfn[c][key] += x
+        tot = float(sum(lay.values()))   # (sampled at every instant: busy is its share of a core, per thread of a pool)
+        th.append({"name": tn, "pool": tn.endswith("N"), "cpu": tot, "busy": round(tot / (2 if tn.endswith("N") else 1), 1),
+                   "lay": {k: float(v) for k, v in sorted(lay.items(), key=lambda kv: -kv[1])},
+                   "top": [[k, c, round(v, 4), -1] for (k, c), v in tfn.most_common(8)],
+                   "fns": {str(i): round(v, 4) for i, v in tg.items()}})
+    a2i = {f"f_{x:08x}": i for i, x in enumerate(addr.tolist())}
+    for t in th:
+        for r in t["top"]:
+            r[3] = a2i.get(r[0], -1)
+    samples = {"runs": ["demo-run-1", "demo-run-2", "demo-run-3"], "fps": 96.0, "instants": 6000, "layers": LAYERS,
+               "cats": [[c, layer_of(c), round(v, 4), [[k, round(x, 4), a2i.get(k, -1)] for k, x in catfn[c].most_common(8)]] for c, v in cat.most_common()],
+               "fn": {str(i): round(v, 4) for i, v in fnp.items()}, "threads": th}
     return {"meta": {"made": time.strftime("%Y-%m-%d %H:%M"), "demo": True, "base": "demo", "main": "demo", "functions": n,
                      "profile": "made up (demo)", "forge": "not read (demo)", "claims": 0, "work": "none (demo)",
                      "gaps": ["Synthetic demo data: every function, name and number here is made up."]},
@@ -587,7 +742,8 @@ def demo(n=24000, seed=7):
             "addr": [f"{x:08x}" for x in addr.tolist()], "size": (4 * ninsn).tolist(), "module": module.tolist(),
             "kind": kind.tolist(), "ksrc": ksrc.tolist(), "lib": lib.tolist(), "unit": unit.tolist(), "cpu": cpu.tolist(),
             "risk": risk.tolist(), **{f"f_{k}": v.tolist() for k, v in feat.items()},
-            "name": {str(i): v for i, v in name.items()}, "status": {str(i): v for i, v in status.items()}, "prs": prs}
+            "name": {str(i): v for i, v in name.items()}, "status": {str(i): v for i, v in status.items()}, "prs": prs,
+            "samples": samples}
 
 
 def write(o, out, secs):
@@ -679,12 +835,41 @@ def report(o, top=30):
                     [(fn(i), pc(cpu[i]), kb(size[i]), o["risk"][i], why(i), o["kinds"][o["kind"][i]],
                       f"{o['modules'][o['module'][i]]}, {o['libs'][o['lib'][i]]}", (o["name"].get(str(i)) or "")[:70].replace("|", "/"),
                       "yes" if str(i) in st else "") for i in nxt])
+            + measured(o.get("samples"))
             + "\n## What the map can't see\n\n" + "".join(f"- {g}\n" for g in m["gaps"])
             + "\n## Update it, claim work\n\n"
             "- Regenerate: `python -I scripts/function_map/update_map.py` (`--no-forge` reuses the cached pull requests, "
             "`--work DIR` takes another build). Open `map.html` beside this file.\n"
             "- Claim a function, mark one done or list targets: edit `claims.json` beside this file (its `_help` says how; "
             "`--add-targets N` lists the N busiest open ones of low or medium risk), then run the update again.\n")
+
+
+def measured(S):
+    """REPORT.md's sections from sampled runs: time by layer and category, then by thread"""
+    if not S:
+        return ("\n## Measured time\n\nNo sampled runs given: `--samples RUN...` adds the time by layer (game code, NVN to "
+                "Vulkan, the HLE OS, the driver...) and by thread.\n")
+    ms = lambda p: f"{p * 10 / S['fps']:.2f}" if S["fps"] else "-"
+    lay = collections.Counter()
+    for c, l, v, _ in S["cats"]:
+        lay[l] += v
+    tot = sum(lay.values()) or 1
+    md = lambda x: str(x).replace("<", "&lt;").replace(">", "&gt;").replace("|", "/")
+    out = [f"\n## Measured time: game code and the layers around it\n\n{len(S['runs'])} sampled runs ({', '.join(S['runs'])})"
+           f"{', ' + str(S['fps']) + ' fps' if S['fps'] else ''}. % of one CPU core (several threads add up past "
+           "100 %), ms of a frame; a sample is charged to the function it was in, and samples waiting in the system are left out. "
+           + (f"Overhead (all but game code): {100 * (tot - lay['game']) / tot:.0f} % of the measured time." if lay else
+              "No sample was on the CPU.")
+           + "\n\n| layer | % of a core | ms a frame | what it is |\n|---|---:|---:|---|\n"]
+    out += [f"| {l} | {v:.2f} | {ms(v)} | {S['layers'].get(l, '')} |\n" for l, v in lay.most_common()]
+    out.append("\n| category | layer | % of a core | busiest functions (% of a core) |\n|---|---|---:|---|\n")
+    out += [f"| {c} | {l} | {v:.2f} | {md(', '.join(f'{k} {x:.2f}' for k, x, _ in top[:4]))} |\n"
+            for c, l, v, top in S["cats"] if v >= 0.1]
+    out.append("\n## Measured time by thread\n\n| thread | % of a core | busy | by layer | busiest functions |\n|---|---:|---:|---|---|\n")
+    out += [f"| {md(t['name'])}{' (a pool, added up)' if t['pool'] else ''} | {t['cpu']:.2f} | {t['busy']} % | "
+            f"{', '.join(f'{l} {v:.1f}' for l, v in t['lay'].items())} | {md(', '.join(f'{k} {v:.2f}' for k, _, v, _ in t['top'][:4]))} |\n"
+            for t in S["threads"]]
+    return "".join(out)
 
 
 def git_show_grep(pattern):
