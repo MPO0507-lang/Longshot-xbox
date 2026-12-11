@@ -81,9 +81,10 @@ pub const STAGED_MAX: usize = 4;
 /// How long a save request's snapshot waits for its save. The save manager holds back the requests made shortly after
 /// a load or a save, and their save never comes: past this, a request's snapshot is taken as one of those and let go,
 /// so a later save the game makes without a request (the pause menu's Save) keeps the data as it is then, not as it
-/// was at that request (#3718). 10 s, as long as the power menu's Save waits for the save it asked for
-/// (`game_core::save_now::WAIT_NS`): a save that late counts as not made there too.
-pub const REQUEST_WAIT_NS: i64 = 10_000_000_000;
+/// was at that request (#3718). It counts to when the slot's file closed ([`Note::Staged`]), or to the save written
+/// ([`Note::Written`]) when no close was seen, as the game did them, not to when their notes are read. As long as the
+/// power menu's Save waits for the save it asked for: a save that late counts as not made there too.
+pub const REQUEST_WAIT_NS: i64 = game_core::save_now::WAIT_NS;
 /// A data version's highest.
 pub const DATA_VERSION_MAX: i64 = 2_147_483_647;
 /// A value's JSON text, at most (`LSAPI_VALUE_BYTES`).
@@ -187,11 +188,15 @@ pub struct StorageNotes {
     shared: Arc<NotesShared>,
 }
 
+/// A note with its place among the item observations (`game_core::items::observation`) and the host's clock when it
+/// was queued.
+type Queued = (Note, u64, i64);
+
 #[derive(Default)]
 struct NotesShared {
     watching: AtomicBool,
-    /// Each note with its place among the item observations (`game_core::items::observation`).
-    notes: Mutex<(VecDeque<(Note, u64)>, usize)>,
+    /// Each note, and how many were dropped since the last take.
+    notes: Mutex<(VecDeque<Queued>, usize)>,
 }
 
 impl StorageNotes {
@@ -221,10 +226,10 @@ impl StorageNotes {
             g.0.pop_front();
             g.1 += 1;
         }
-        g.0.push_back((n, game_core::items::observation()));
+        g.0.push_back((n, game_core::items::observation(), host_sys::time::now_ns()));
     }
 
-    fn take(&self) -> (Vec<(Note, u64)>, usize) {
+    fn take(&self) -> (Vec<Queued>, usize) {
         let mut g = self.shared.notes.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let lost = std::mem::take(&mut g.1);
         (g.0.drain(..).collect(), lost)
@@ -687,7 +692,7 @@ struct Inner {
     /// The game asked for a save that is not written yet: a slot it makes now is that save's (the playthrough's own,
     /// as the game's autosave makes), not a new game's.
     saving: bool,
-    /// When the latest request's snapshot was taken (the frame's clock), while it waits for its save.
+    /// When the latest request's snapshot was taken (its note's clock), while a snapshot waits for its save.
     asked_ns: Option<i64>,
     title_was: bool,
     title_seen: bool,
@@ -722,7 +727,7 @@ impl FlushHandle {
         }
         {
             let mut inner = self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            inner.act_on_notes(&self.notes, &self.writer, host_sys::time::now_ns(), journal);
+            inner.act_on_notes(&self.notes, &self.writer, journal);
             inner.hand_over(&self.writer, true, 0);
         }
         if !self.writer.wait(timeout_ns) {
@@ -959,11 +964,11 @@ impl Inner {
         self.write_scope(writer, k, Scope::Save, slot, d);
     }
 
-    /// A request whose save has not come within [`REQUEST_WAIT_NS`] lets its snapshot go, so the save that comes later
-    /// keeps the data as it is then. `saving` stays until a save, a load or the title screen: a save that comes late
-    /// and makes its slot is still the playthrough's.
-    fn request_expired(&mut self, now_ns: i64) {
-        if self.asked_ns.is_some_and(|t| now_ns.saturating_sub(t) > REQUEST_WAIT_NS) {
+    /// A request whose save has not come within [`REQUEST_WAIT_NS`] of `at_ns` (a note's clock) lets its snapshot go,
+    /// so the save that comes later keeps the data as it is then. `saving` stays until a save, a load or the title
+    /// screen: a save that comes late and makes its slot is still the playthrough's.
+    fn request_expired(&mut self, at_ns: i64) {
+        if self.asked_ns.is_some_and(|t| at_ns.saturating_sub(t) > REQUEST_WAIT_NS) {
             self.asked_ns = None;
             for s in &mut self.stores {
                 s.pending = None;
@@ -976,13 +981,14 @@ impl Inner {
         writer: &Arc<WriterShared>,
         n: Note,
         observed_at: u64,
-        now_ns: i64,
+        at_ns: i64,
         journal: Option<&mut Journal>,
     ) {
+        self.request_expired(at_ns);
         match n {
             Note::Request => {
                 self.saving = true;
-                self.asked_ns = Some(now_ns);
+                self.asked_ns = Some(at_ns);
                 if let Some(j) = journal {
                     j.save_asked();
                 }
@@ -1016,7 +1022,7 @@ impl Inner {
                 }
                 self.cur_slot = Some(slot);
                 self.saving = false;
-                self.asked_ns = None;
+                self.snapshot_taken();
             }
             Note::Staged(slot) => {
                 for k in 0..self.stores.len() {
@@ -1062,6 +1068,14 @@ impl Inner {
         }
     }
 
+    /// A save written: the request's wait is over, unless a newer request's snapshot is still pending (a request made
+    /// while an earlier staged save waited for its Commit).
+    fn snapshot_taken(&mut self) {
+        if self.stores.iter().all(|s| s.pending.is_none()) {
+            self.asked_ns = None;
+        }
+    }
+
     fn slot_changed(&mut self, c: SlotChange) {
         if self.slot_changes.len() == SLOT_CHANGES {
             self.slot_changes.pop_front();
@@ -1078,22 +1092,15 @@ impl Inner {
         self.loaded_slot = slot;
     }
 
-    fn act_on_notes(
-        &mut self,
-        notes: &StorageNotes,
-        writer: &Arc<WriterShared>,
-        now_ns: i64,
-        mut journal: Option<&mut Journal>,
-    ) {
-        self.request_expired(now_ns);
+    fn act_on_notes(&mut self, notes: &StorageNotes, writer: &Arc<WriterShared>, mut journal: Option<&mut Journal>) {
         let (got, lost) = notes.take();
         if lost > 0 {
             host_sys::log::warn(&format!(
                 "mod storage: {lost} of the game's save notes were lost (more than {NOTES} in a frame)"
             ));
         }
-        for (n, observed_at) in got {
-            self.act(writer, n, observed_at, now_ns, journal.as_deref_mut());
+        for (n, observed_at, at_ns) in got {
+            self.act(writer, n, observed_at, at_ns, journal.as_deref_mut());
         }
     }
 
@@ -1268,7 +1275,7 @@ impl Storage {
                 inner.title_seen = true;
             }
         }
-        inner.act_on_notes(&self.notes, &self.writer, now_ns, Some(journal));
+        inner.act_on_notes(&self.notes, &self.writer, Some(journal));
         inner.hand_over(&self.writer, false, now_ns);
     }
 
@@ -1307,7 +1314,7 @@ impl Storage {
             .0
             .iter()
             .rev()
-            .find_map(|&(note, order)| {
+            .find_map(|&(note, order, _)| {
                 (matches!(note, Note::Read(_)) && observed_at >= order).then_some(ItemSave::PendingLoad(order))
             })
             .unwrap_or(ItemSave::Current)
