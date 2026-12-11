@@ -53,15 +53,15 @@ def main():
     for fn in ("bool vertex_set_same(", "bool index_bind_same("):
         if fn in source or fn not in key:
             raise SystemExit("draw_key.h is not the one place that defines " + fn)
-    fixture = f'''#include <cstdint>
+    fixture = '''#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
-#define CHECK(x) do {{ if (!(x)) {{ std::fprintf(stderr, "FAIL:%d %s\\n", __LINE__, #x); std::exit(1); }} }} while (0)
+#define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL:%d %s\\n", __LINE__, #x); std::exit(1); } } while (0)
 #include "draw_key.h"
 using namespace mkwvk;
-int main() {{
-    uint64_t addr[16]{{}}, size[16]{{}}, caddr[16]{{}}, csize[16]{{}};
-    uint32_t stride[16]{{}}, cstride[16]{{}};
+int main() {
+    uint64_t addr[16]{}, size[16]{}, caddr[16]{}, csize[16]{};
+    uint32_t stride[16]{}, cstride[16]{};
     addr[0] = 0x1000; size[0] = 64; stride[0] = 12;
     caddr[0] = 0x1000; csize[0] = 64; cstride[0] = 12;
     CHECK(vertex_set_same(3, 0, addr, size, stride, 3, 0, caddr, csize, cstride, 1));
@@ -93,7 +93,7 @@ int main() {{
     CHECK(!index_bind_same(0x10, 32, 1, 0x10, 32, 1, 0));
     CHECK(!index_bind_same(0, 0, 1, 0, 0, 1, 1));
     std::printf("PASS: a draw keeps the vertex set and index buffer already bound\\n");
-}}
+}
 '''
     with tempfile.TemporaryDirectory(prefix="draw-binds-") as tmp:
         cpp = Path(tmp) / "fixture.cpp"
