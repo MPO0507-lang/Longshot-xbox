@@ -349,10 +349,12 @@ fn the_log_says_the_stage_the_failures_and_the_gpu() {
     assert!(facts(&["[hos host] mem: Windows is out of memory (RAM and page file): close"]).memory);
     assert!(facts(&["[hos host] mem: commit of 0x10000 bytes at 0x1000 failed (error 1455)"]).memory);
     assert!(facts(&["[hos host] boot: LOW MEMORY: 7000 MB of memory"]).low_memory);
-    for why in ["out of host memory", "out of graphics memory"] {
-        let line = format!("[hos host] [error] vk: FATAL: the graphics driver refused to copy a frame (VkResult -1, {why}): x");
-        assert!(facts(&[line.as_str()]).memory, "{why}");
-    }
+    // (a refusal for want of host memory is the PC's RAM; for graphics memory it is the card's, and RAM advice is wrong)
+    let host = facts(&["[hos host] [error] vk: FATAL: the graphics driver refused to copy a frame (VkResult -1, out of host memory): x"]);
+    assert!(host.memory && !host.gpu_memory);
+    let card = facts(&["[hos host] [error] vk: FATAL: the graphics driver refused to copy a frame (VkResult -2, out of graphics memory): x"]);
+    assert!(card.gpu_memory && !card.memory);
+    assert!(!Cause::GpuMemory.text().contains("RAM") && !Cause::GpuMemory.text().contains("page file"));
     assert!(!facts(&["[hos host] [error] vk: FATAL: the graphics driver refused to copy a frame (VkResult -13): x"]).memory);
     assert!(facts(&["[hos host] [error] vk: FATAL: vkQueueSubmit: VK_ERROR_DEVICE_LOST"]).device_lost);
     assert_eq!(
