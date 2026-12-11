@@ -21,6 +21,7 @@ import {
   readFile,
   text,
 } from "../data/read.ts";
+import { type Kept, placementId } from "../data/presence.ts";
 
 export type Offer = {
   /** A tier of the campaign's items by its id (`ember-blade-1`), or the game's own item by its name (`Item_DekuNut`). */
@@ -79,6 +80,9 @@ export type GameOffer = {
   /** The map's file that holds `placement`: `static` (the game's shops keep their goods there: the default) or
    *  `dynamic`, as `read.placements` gives a placement's `layer`. */
   readonly layer?: Layer;
+  /** Flags that must all be set for the goods at `placement` to be on the shelf (a quest's step done): kept at run
+   *  time (../data/keep-presence.ts), the placement taken away as the map loads while one is clear. None: always. */
+  readonly requires?: readonly string[];
 };
 
 /** A map's two files of placements, as `read.placements` and Longshot's `content.place` name them. */
@@ -168,7 +172,7 @@ export const gameMapFolder = (map: string): string => map.replace(/_(Alternative
 export const giverId = (hash: string): string => hash.slice(2).padStart(16, "0");
 
 function readGameOffer(v: Json, at: At): GameOffer {
-  const o = object(v, at, ["goods", "item", "price", "placement", "layer"]);
+  const o = object(v, at, ["goods", "item", "price", "placement", "layer", "requires"]);
   const item = optional(o, "item", at, (x, a) => text(x, a, { pattern: GAME_NAME }));
   const price = optional(o, "price", at, (x, a) => number(x, a, { min: 0, max: 999, whole: true }));
   const placement = optional(o, "placement", at, (x, a) => text(x, a, { pattern: HASH }));
@@ -178,12 +182,15 @@ function readGameOffer(v: Json, at: At): GameOffer {
     return l as Layer;
   });
   if (layer !== undefined && placement === undefined) at.field("layer").fail("is the file of the offer's placement: it has none");
+  const requires = optional(o, "requires", at, (x, a) => list(x, a, { min: 1, max: 16 }).map((f, i) => text(f, a.index(i), { pattern: FLAG })));
+  if (requires !== undefined && placement === undefined) at.field("requires").fail("wants the goods' placement: it is the placement that is on the shelf only once the flags are set (the game's own goods there: give its own name as goods)");
   return {
     goods: text(o.goods ?? at.field("goods").fail("wants the game's goods it is (Shop_Weapon_Shield_Deku)"), at.field("goods"), { pattern: GAME_ACTOR }),
     ...(item !== undefined ? { item } : {}),
     ...(price !== undefined ? { price } : {}),
     ...(placement !== undefined ? { placement } : {}),
     ...(layer !== undefined ? { layer } : {}),
+    ...(requires !== undefined ? { requires } : {}),
   };
 }
 
@@ -289,6 +296,26 @@ export function goodsPatches(shops: readonly Shop[]): { target: string; descript
     }
   }
   return [...by.values()];
+}
+
+/** The game shops' goods placements on the shelf only under flags (an offer's `requires`), as
+ *  ../data/keep-presence.ts takes them; `on` says whether a flag is set (null: not known yet). */
+export function goodsPresence(shops: readonly Shop[], on: (flag: string) => boolean | null): Kept[] {
+  return shops.flatMap((shop) =>
+    (shop.game?.offers ?? []).flatMap((o) =>
+      o.requires === undefined || o.placement === undefined
+        ? []
+        : [{
+            map: shop.game!.map,
+            placement: placementId(o.placement),
+            what: `${shop.id} ${o.goods}`,
+            there: () => {
+              const all = o.requires!.map(on);
+              return all.includes(null) ? null : all.every((x) => x === true);
+            },
+          }],
+    ),
+  );
 }
 
 /** Version 2 (2026-12-10) adds `way: "game"` (and its `giver`): a version 1 file reads as it is. */
