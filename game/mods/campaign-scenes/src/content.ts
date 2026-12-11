@@ -21,4 +21,7 @@ for (const s of scenes) {
 }
 const flows = endPatches(scenes);
 for (const p of flows) patch(p as Parameters<typeof patch>[0]);
-if (flows.length) log.info(`scenes: ${scenes.reduce((n, s) => n + s.ends.length, 0)} of the game's cutscenes ended early under a flag, in ${flows.length} flows (${flags} flags of the campaign's stood for)`);
+if (flows.length)
+  log.info(
+    `scenes: ${scenes.reduce((n, s) => n + s.ends.length, 0)} of the game's cutscenes ended early under a flag, in ${flows.length} flows (${flags} flags of the campaign's stood for)`,
+  );

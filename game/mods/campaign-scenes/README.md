@@ -23,6 +23,10 @@ campaign's, kept with the playthrough by the flags submod (`@longshot/campaign-l
 declares only the game's flows a scene's `ends` changes, and a content flag for each that a campaign flag holds. Its manifest also names the pickups, shops and start mods, which it does not use (they were needed by its
 tests before the shared code was a vendored package).
 
+**Its code** is in `.src/`, with its comments: edit it there, then run `python3 -I tools/vendor.py` at the campaign's
+root, which writes `src/` (what ships, what the game loads and the tests import) from it without the comments,
+then formatted (`mod format`). Never edit `src/` by hand. A `src/` file named on this page is the same file in `.src/`.
+
 ## Works alone / with
 
 One sibling is required, the **cinematics** mod: a scene is a cinematic played (its format, its player). Every other

@@ -65,9 +65,13 @@ function cinematicOf(s: (typeof scenes)[number]): Cinematic | undefined {
       // (as a shot's `sets`: the scene's own flags are the scenes', never its timeline's)
       // (a prop is a tier of the campaign's items drawn by its mesh, which the items mod makes: with none in the game
       // the cinematic asks, and its scene does not play)
-      if (c.props.length && !there(ITEMS_MOD, "a campaign item shown in a cinematic")) throw new Error(`${s.cinematic.file} at props[0].item: ${missing(ITEMS_MOD, `the tier "${c.props[0].item}" shown`)}`);
+      if (c.props.length && !there(ITEMS_MOD, "a campaign item shown in a cinematic"))
+        throw new Error(
+          `${s.cinematic.file} at props[0].item: ${missing(ITEMS_MOD, `the tier "${c.props[0].item}" shown`)}`,
+        );
       const own = c.events.find((e) => "set" in e && (`:${e.set}` === s.starts || e.set === s.seen));
-      if (own && "set" in own) throw new Error(`${s.cinematic.file}: its timeline sets ${own.set}, the scene's own starts or seen flag`);
+      if (own && "set" in own)
+        throw new Error(`${s.cinematic.file}: its timeline sets ${own.set}, the scene's own starts or seen flag`);
       cinematics.set(s.id, c);
     } catch (e) {
       log.error(`scenes: ${s.id}: its cinematic: ${String(e)}`);
@@ -78,10 +82,11 @@ function cinematicOf(s: (typeof scenes)[number]): Cinematic | undefined {
 }
 const meshes = new Map<string, string>();
 // (each sibling is optional: what is off without it is said once. No items mod: the campaign's items are not read)
-for (const it of there(ITEMS_MOD, "a campaign item shown in a cinematic") ? readItems(read) : []) for (const t of it.tiers) {
-  const m = t.mesh ?? it.mesh;
-  if (m) meshes.set(t.id, m);
-}
+for (const it of there(ITEMS_MOD, "a campaign item shown in a cinematic") ? readItems(read) : [])
+  for (const t of it.tiers) {
+    const m = t.mesh ?? it.mesh;
+    if (m) meshes.set(t.id, m);
+  }
 /** The items submod's export: an item's look on Link staged by a cinematic. */
 type ItemsLib = { stageLook(item: string, want: { hidden?: boolean; effects?: number; over?: number }): Promise<void> };
 // (the maps as the maps submod laid them out: where each lies in the game, which one Link is in)
@@ -97,22 +102,25 @@ const openSkip = skipPromptOf(game, (f) => has(f as Feature));
 
 // (the game's cutscenes a scene's file skips by name, opt-in a file at a time (its `skips`): each said in the log, as
 // rules.skips asks, so a run that hangs on one names it)
-for (const s of scenes) for (const name of s.skips) {
-  if (!has("rules.skips")) {
-    log.warn(`scenes: ${s.id}: this Longshot skips none of the game's events (rules.skips): ${name} plays`);
-    continue;
+for (const s of scenes)
+  for (const name of s.skips) {
+    if (!has("rules.skips")) {
+      log.warn(`scenes: ${s.id}: this Longshot skips none of the game's events (rules.skips): ${name} plays`);
+      continue;
+    }
+    try {
+      gameSkips.add({ event: name });
+      log.info(`scenes: ${s.id} skips the game's event ${name} (its file's skips)`);
+    } catch (e) {
+      log.warn(`scenes: ${s.id}: the game's event ${name} not skipped: ${String(e)}`);
+    }
   }
-  try {
-    gameSkips.add({ event: name });
-    log.info(`scenes: ${s.id} skips the game's event ${name} (its file's skips)`);
-  } catch (e) {
-    log.warn(`scenes: ${s.id}: the game's event ${name} not skipped: ${String(e)}`);
-  }
-}
 
 // (the game's cutscenes a scene ends early under a campaign flag: the flow reads the game's flags alone, so this mod's
 // own content flag stands for the campaign's (the content module's `endFlag`), kept equal to it while in play)
-const ends = scenes.flatMap((s) => s.ends.flatMap((e, k) => (e.while.startsWith(":") ? [{ campaign: e.while, own: `:${endFlag(s, k)}` }] : [])));
+const ends = scenes.flatMap((s) =>
+  s.ends.flatMap((e, k) => (e.while.startsWith(":") ? [{ campaign: e.while, own: `:${endFlag(s, k)}` }] : [])),
+);
 if (ends.length) {
   let look = 0;
   let said = false;
@@ -137,7 +145,9 @@ if (!openSkip) log.info("scenes: this Longshot has no game.skipPrompt: the scene
 
 startScenes(scenes, {
   // (the campaign map Link is in, as the maps mod laid them; else the game's own map he is in, when a scene plays there)
-  here: () => (laid ? whereLaid(laid, gameState().map, player.state()?.position) : undefined) ?? scenes.find((s) => !campaignMap(s.map) && inMap(gameState().map, s.map))?.map,
+  here: () =>
+    (laid ? whereLaid(laid, gameState().map, player.state()?.position) : undefined) ??
+    scenes.find((s) => !campaignMap(s.map) && inMap(gameState().map, s.map))?.map,
   keyOf: (id) => npcKeys[id],
   actorOf: (id) => {
     const key = npcKeys[id];
@@ -145,12 +155,20 @@ startScenes(scenes, {
   },
   link: () => actorList({ type: "Player", limit: 1 })[0]?.actor,
   // (the run's skips: the hidden `skip`, scene ids apart by spaces or +, set by LONGSHOT_SET alone and never kept)
-  skips: (scene) => String(settings.get(SKIP) ?? "").split(/[\s+]+/).includes(scene.id),
+  skips: (scene) =>
+    String(settings.get(SKIP) ?? "")
+      .split(/[\s+]+/)
+      .includes(scene.id),
   // (the player's skip: the game's own prompt and input, Longshot's game.skipPrompt; a build without it plays every
   // scene unskippable)
   ...(openSkip ? { openSkip } : {}),
   // (a scene of one of the game's events: Longshot's game.playEvent, its starter an actor's key)
-  ...(has("game.playEvent") ? { playEvent: (name: string, starter?: string) => game.playEvent(name, starter ? { starter } : undefined) as Promise<{ played: boolean; why?: string }> } : {}),
+  ...(has("game.playEvent")
+    ? {
+        playEvent: (name: string, starter?: string) =>
+          game.playEvent(name, starter ? { starter } : undefined) as Promise<{ played: boolean; why?: string }>,
+      }
+    : {}),
   cinematicOf,
   meshOf: (tier) => meshes.get(tier),
   stageLook: (item, want) => {

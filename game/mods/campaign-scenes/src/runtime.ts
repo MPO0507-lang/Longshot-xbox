@@ -10,7 +10,15 @@
 // game.skipPrompt), unless it says `"skippable": false`; heard, the scene ends at the next frame the same way (a
 // cinematic's timeline events still to come done), the camera and controller given back at once.
 
-import { animSlots, clearAnimationRules, info, play, setAnimationRules, setPosition, setRotation } from "longshot/actors";
+import {
+  animSlots,
+  clearAnimationRules,
+  info,
+  play,
+  setAnimationRules,
+  setPosition,
+  setRotation,
+} from "longshot/actors";
 import camera from "longshot/camera";
 import { mapLoading, state as gameState, update } from "longshot/game";
 import { pad } from "longshot/input";
@@ -19,7 +27,10 @@ import type { Actor, CameraOverride, Subscription, Vec3 } from "longshot";
 
 import type { Cinematic } from "@longshot/campaign-lib/cinematics/cinematic";
 import type { OpenSkipPrompt, SkipPrompt } from "@longshot/campaign-lib/scenes/skip";
-import { type Playing as CinePlaying, playCinematic } from "../vendor/@longshot/campaign-lib@0.1.0/dist/cinematics/player.js";
+import {
+  type Playing as CinePlaying,
+  playCinematic,
+} from "../vendor/@longshot/campaign-lib@0.1.0/dist/cinematics/player.js";
 import { placed } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/places.js";
 import { campaignMap } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/names.js";
 import { flagsKept, flagsReady, getFlag, setFlag } from "../vendor/@longshot/campaign-lib@0.1.0/dist/flags/client.js";
@@ -27,8 +38,8 @@ import { type Point, type Scene, lengthOf } from "../vendor/@longshot/campaign-l
 
 /** A point of a scene's data in the game: in a map of the campaign's, lifted and moved to where the maps mod laid that
  *  map (`placed`); in a map of the game's own, the game's own place as written. */
-const inMapOf = (map: string, p: readonly [number, number, number]): readonly [number, number, number] => (campaignMap(map) ? placed(map, [...p] as [number, number, number]) : p);
-
+const inMapOf = (map: string, p: readonly [number, number, number]): readonly [number, number, number] =>
+  campaignMap(map) ? placed(map, [...p] as [number, number, number]) : p;
 
 /** Seconds between looks for a scene to start. */
 const EVERY = 0.25;
@@ -93,7 +104,11 @@ type Playing = {
 };
 
 const v = (p: readonly [number, number, number]): Vec3 => ({ x: p[0], y: p[1], z: p[2] });
-const mix = (a: Vec3, b: Vec3, k: number): Vec3 => ({ x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k, z: a.z + (b.z - a.z) * k });
+const mix = (a: Vec3, b: Vec3, k: number): Vec3 => ({
+  x: a.x + (b.x - a.x) * k,
+  y: a.y + (b.y - a.y) * k,
+  z: a.z + (b.z - a.z) * k,
+});
 /** Eased at both ends. */
 const ease = (k: number): number => k * k * (3 - 2 * k);
 
@@ -111,14 +126,20 @@ function viewOf(scene: Scene, shot: number): View {
 /** Shot `i`'s NPC going somewhere, begun at `t`. */
 function walkOf(scene: Scene, i: number, t: number): Playing["walk"] {
   const shot = scene.shots[i];
-  return shot.to && shot.npc ? { id: shot.npc.id, from: null, to: v(inMapOf(scene.map, shot.to)), start: t, end: t + shot.for } : null;
+  return shot.to && shot.npc
+    ? { id: shot.npc.id, from: null, to: v(inMapOf(scene.map, shot.to)), start: t, end: t + shot.for }
+    : null;
 }
 
 /** Shot `i`'s Link: where (the game's metres) and how he stands, his pose. */
 function linkOf(scene: Scene, i: number): Playing["link"] {
   const l = scene.shots[i].link;
   if (!l) return null;
-  return { ...(l.play ? { play: l.play } : {}), ...(l.at ? { at: v(inMapOf(scene.map, l.at)) } : {}), ...(l.face !== undefined ? { face: l.face } : {}) };
+  return {
+    ...(l.play ? { play: l.play } : {}),
+    ...(l.at ? { at: v(inMapOf(scene.map, l.at)) } : {}),
+    ...(l.face !== undefined ? { face: l.face } : {}),
+  };
 }
 
 /** Link's body held in the shot's pose and the shot's NPC's in its state (the game's plays of them cancelled), or
@@ -131,7 +152,8 @@ function rule(p: Playing): void {
   const now = JSON.stringify(rules);
   if (now === p.ruled) return;
   try {
-    if (rules.length && !setAnimationRules(rules)) log.warn(`scenes: ${p.scene.id}: the game has no hook for a held pose: it plays for a frame`);
+    if (rules.length && !setAnimationRules(rules))
+      log.warn(`scenes: ${p.scene.id}: the game has no hook for a held pose: it plays for a frame`);
     if (!rules.length) clearAnimationRules();
     p.ruled = now;
   } catch (e) {
@@ -201,20 +223,27 @@ export function startScenes(scenes: readonly Scene[], hooks: SceneHooks): void {
     p.npcHeld = null;
     rule(p);
     if (seen) setFlag(`:${p.scene.seen}`, 1);
-    log.info(`scenes: ${p.scene.id} ${seen ? `${p.skipped ? "skipped" : "played"}, ${p.scene.seen} set` : "stopped before its end: it plays again"}`);
+    log.info(
+      `scenes: ${p.scene.id} ${seen ? `${p.skipped ? "skipped" : "played"}, ${p.scene.seen} set` : "stopped before its end: it plays again"}`,
+    );
   };
 
   /** What a scene of shots leaves after it: each shot's flag, Link where the last that puts him does. */
   const afterShots = (scene: Scene) => {
-    for (const shot of scene.shots) if (shot.sets) {
-      setFlag(`:${shot.sets}`, 1);
-      log.info(`scenes: ${scene.id}: ${shot.sets} set`);
-    }
-    const at = [...scene.shots.keys()].reverse().map((i) => linkOf(scene, i)).find((l) => l?.at || l?.face !== undefined);
+    for (const shot of scene.shots)
+      if (shot.sets) {
+        setFlag(`:${shot.sets}`, 1);
+        log.info(`scenes: ${scene.id}: ${shot.sets} set`);
+      }
+    const at = [...scene.shots.keys()]
+      .reverse()
+      .map((i) => linkOf(scene, i))
+      .find((l) => l?.at || l?.face !== undefined);
     const actor = at ? hooks.link() : undefined;
     if (at && actor) {
       if (at.at && !setPosition(actor, at.at)) log.warn(`scenes: ${scene.id}: Link not put at his place`);
-      if (at.face !== undefined && !setRotation(actor, { yaw: at.face, pitch: 0, roll: 0 })) log.warn(`scenes: ${scene.id}: Link not turned`);
+      if (at.face !== undefined && !setRotation(actor, { yaw: at.face, pitch: 0, roll: 0 }))
+        log.warn(`scenes: ${scene.id}: Link not turned`);
     }
   };
   /** A skipped scene of shots ended as its shots would leave it, then seen. */
@@ -248,7 +277,8 @@ export function startScenes(scenes: readonly Scene[], hooks: SceneHooks): void {
     try {
       start(scene, taken);
     } catch (e) {
-      if (!failed.has(scene.id)) log.error(`scenes: ${scene.id} could not start (tried again while its flag is set): ${String(e)}`);
+      if (!failed.has(scene.id))
+        log.error(`scenes: ${scene.id} could not start (tried again while its flag is set): ${String(e)}`);
       failed.add(scene.id);
       if (playing?.scene === scene) return stop(false);
       try {
@@ -275,10 +305,14 @@ export function startScenes(scenes: readonly Scene[], hooks: SceneHooks): void {
     const once = (why: string) => {
       if (failed.has(scene.id)) return;
       failed.add(scene.id);
-      log.warn(`scenes: ${scene.id}: the game's event ${e.name} not played (${why}): asked again while its flag is set`);
+      log.warn(
+        `scenes: ${scene.id}: the game's event ${e.name} not played (${why}): asked again while its flag is set`,
+      );
     };
     if (!hooks.playEvent) {
-      log.warn(`scenes: ${scene.id}: this Longshot starts none of the game's events (game.playEvent): ${e.name} not played`);
+      log.warn(
+        `scenes: ${scene.id}: this Longshot starts none of the game's events (game.playEvent): ${e.name} not played`,
+      );
       broken.add(scene.id);
       return;
     }
@@ -315,8 +349,23 @@ export function startScenes(scenes: readonly Scene[], hooks: SceneHooks): void {
       const o = scene.cinematic.origin;
       const hold = (taken.hold = pad.intercept((d) => d.cancel()));
       playing = {
-        scene, t: 0, shot: 0, view: null, hold, from: { eye: v([0, 0, 0]), look: v([0, 0, 1]) }, to: { eye: v([0, 0, 0]), look: v([0, 0, 1]) },
-        play: null, walk: null, link: null, ruled: "[]", linkHeld: false, npcHeld: null, skipped: skip, prompt: null, promptHeard: null, wantSkip: false,
+        scene,
+        t: 0,
+        shot: 0,
+        view: null,
+        hold,
+        from: { eye: v([0, 0, 0]), look: v([0, 0, 1]) },
+        to: { eye: v([0, 0, 0]), look: v([0, 0, 1]) },
+        play: null,
+        walk: null,
+        link: null,
+        ruled: "[]",
+        linkHeld: false,
+        npcHeld: null,
+        skipped: skip,
+        prompt: null,
+        promptHeard: null,
+        wantSkip: false,
         cine: playCinematic(cine, {
           skip,
           origin: { at: v(inMapOf(scene.map, o.at)), face: o.face },
@@ -347,9 +396,24 @@ export function startScenes(scenes: readonly Scene[], hooks: SceneHooks): void {
     view.setTarget(to.look);
     const hold = (taken.hold = pad.intercept((d) => d.cancel()));
     playing = {
-      scene, t: 0, shot: 0, view, cine: null, hold, from: to, to,
-      play: first.npc ? { id: first.npc.id, state: first.npc.play } : null, walk: walkOf(scene, 0, 0),
-      link: linkOf(scene, 0), ruled: "[]", linkHeld: false, npcHeld: null, skipped: false, prompt: null, promptHeard: null, wantSkip: false,
+      scene,
+      t: 0,
+      shot: 0,
+      view,
+      cine: null,
+      hold,
+      from: to,
+      to,
+      play: first.npc ? { id: first.npc.id, state: first.npc.play } : null,
+      walk: walkOf(scene, 0, 0),
+      link: linkOf(scene, 0),
+      ruled: "[]",
+      linkHeld: false,
+      npcHeld: null,
+      skipped: false,
+      prompt: null,
+      promptHeard: null,
+      wantSkip: false,
     };
     openPrompt(playing);
     log.info(`scenes: ${scene.id} starts (${scene.shots.length} shots, ${lengthOf(scene).toFixed(1)} s)`);
@@ -382,8 +446,10 @@ export function startScenes(scenes: readonly Scene[], hooks: SceneHooks): void {
     try {
       // (his character controller moved there, as the game's own events move him)
       if (l.at && !setPosition(actor, l.at)) log.warn(`scenes: ${p.scene.id}: Link not put at his place`);
-      if (l.face !== undefined && !setRotation(actor, { yaw: l.face, pitch: 0, roll: 0 })) log.warn(`scenes: ${p.scene.id}: Link not turned`);
-      if (l.play && !play(actor, animSlots.body, l.play)) log.warn(`scenes: ${p.scene.id}: Link has no state ${l.play}`);
+      if (l.face !== undefined && !setRotation(actor, { yaw: l.face, pitch: 0, roll: 0 }))
+        log.warn(`scenes: ${p.scene.id}: Link not turned`);
+      if (l.play && !play(actor, animSlots.body, l.play))
+        log.warn(`scenes: ${p.scene.id}: Link has no state ${l.play}`);
     } catch (e) {
       log.warn(`scenes: ${p.scene.id}: Link's ${l.play ?? "place"}: ${String(e)}`);
     }
@@ -394,7 +460,9 @@ export function startScenes(scenes: readonly Scene[], hooks: SceneHooks): void {
     if (playing) {
       const here = hooks.here();
       if (s.mode !== "play" || s.loading || here !== playing.scene.map) {
-        log.info(`scenes: ${playing.scene.id} let go: ${s.loading ? "a load" : s.mode !== "play" ? `the game in ${s.mode}` : `Link in ${here ?? "no map of ours"}`}`);
+        log.info(
+          `scenes: ${playing.scene.id} let go: ${s.loading ? "a load" : s.mode !== "play" ? `the game in ${s.mode}` : `Link in ${here ?? "no map of ours"}`}`,
+        );
         return stop(false);
       }
       const p = playing;
@@ -438,7 +506,8 @@ export function startScenes(scenes: readonly Scene[], hooks: SceneHooks): void {
         const actor = hooks.actorOf(p.play.id);
         if (actor) {
           try {
-            if (!play(actor, animSlots.body, p.play.state)) log.warn(`scenes: ${p.scene.id}: ${p.play.id} has no state ${p.play.state}`);
+            if (!play(actor, animSlots.body, p.play.state))
+              log.warn(`scenes: ${p.scene.id}: ${p.play.id} has no state ${p.play.state}`);
             p.npcHeld = hooks.keyOf?.(p.play.id) ?? null;
             rule(p);
           } catch (e) {
@@ -496,7 +565,9 @@ export function startScenes(scenes: readonly Scene[], hooks: SceneHooks): void {
     //  look)
     if (!flagsReady() || !flagsKept()) return;
     // (`starts` by its full name: the campaign's `:id` or one of the game's, only read)
-    const scene = scenes.find((x) => x.map === map && !broken.has(x.id) && getFlag(x.starts) !== 0 && getFlag(`:${x.seen}`) === 0);
+    const scene = scenes.find(
+      (x) => x.map === map && !broken.has(x.id) && getFlag(x.starts) !== 0 && getFlag(`:${x.seen}`) === 0,
+    );
     if (scene) due = { scene, in: scene.after };
   };
 
