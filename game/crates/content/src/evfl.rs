@@ -66,6 +66,7 @@
 use std::fmt::Write as _;
 
 use crate::json::Json;
+use crate::npc::AnswerError;
 use crate::patch::value::{Num, Value};
 use crate::patch::{OpFailure, PatchOp, PatchUse};
 
@@ -460,9 +461,14 @@ impl Flow<'_> {
             if i > 0 {
                 o.push(',');
             }
-            // (the DIC's first entry is its root: item i is named by entry i + 1)
+            // (the DIC's first entry is its root: item i is named by entry i + 1; an item with no name is `?` and its
+            // index, so that two of them stay two keys)
             let name = self.ptext(dic + 0x20 + 0x10 * i);
-            o.push_str(if name == "null" { "\"?\"" } else { &name });
+            if name == "null" {
+                let _ = write!(o, "\"?{i}\"");
+            } else {
+                o.push_str(&name);
+            }
             o.push(':');
             self.item(o, r64(b, p + 16 + 8 * i), depth);
         }
@@ -557,16 +563,17 @@ fn ev_index(i: u16) -> String {
 /// `params`, `cases` (`[{"value", "next"}]`); `fork` `forks` and `join`; `join` `next`; `subflow` `flow` (its file's
 /// name, "" this one), `entry`, `params`, `next`; `subflowSwitch` `flow`, `entry`, `params`, `cases`. An index is null
 /// for none. `params` is an object by the params' names (an int, bool, float or string; a list for an array; an actor
-/// `{"name", "sub"}`; null for a wide string), null for none: a line's `MessageId` (`EventFlowMsg/<file>:<label>`), a
-/// flag's `GameDataName`.
+/// `{"name", "sub"}`; null for a wide string; an item with no name is keyed `?` and its index), null for none: a
+/// line's `MessageId` (`EventFlowMsg/<file>:<label>`), a flag's `GameDataName`.
 ///
 /// # Errors
-/// The bytes are no flow this reads, or the answer is over [`FLOW_JSON`].
-pub fn flow_json(b: &[u8], entry: Option<&str>) -> Result<Option<String>, String> {
-    let f = flow_read(b)?;
+/// [`AnswerError::Unreadable`]: the bytes are no flow this reads. [`AnswerError::TooLarge`]: the answer is over
+/// [`FLOW_JSON`].
+pub fn flow_json(b: &[u8], entry: Option<&str>) -> Result<Option<String>, AnswerError> {
+    let f = flow_read(b).map_err(AnswerError::Unreadable)?;
     let dic = r64(b, f.fc + 0x38);
     if f.nentries > 0 && dic != 0 && !f.holds(dic, (0x20 + 0x10 * f.nentries) as u64) {
-        return Err("an event flow whose entry points' names are not inside it".to_owned());
+        return Err(AnswerError::Unreadable("an event flow whose entry points' names are not inside it".to_owned()));
     }
     let mut o = String::from("{\"entries\":[");
     let mut start = None;
@@ -708,7 +715,7 @@ pub fn flow_json(b: &[u8], entry: Option<&str>) -> Result<Option<String>, String
         }
         o.push('}');
         if o.len() > FLOW_JSON {
-            return Err(format!("the flow is over {} KiB as JSON", FLOW_JSON >> 10));
+            return Err(AnswerError::TooLarge(format!("the flow is over {} KiB as JSON", FLOW_JSON >> 10)));
         }
     }
     o.push_str("]}");
@@ -2507,40 +2514,31 @@ pub(crate) mod tests {
         assert_eq!(to, [2, 8], "the check goes on to A, or to the action");
         // (an entry point the flow has not: none)
         assert_eq!(flow_json(&made_up_flow(), Some("NoSuchEntry")).unwrap(), None);
-        assert!(flow_json(b"not a flow", None).is_err());
+        assert!(matches!(flow_json(b"not a flow, over and over", None), Err(AnswerError::Unreadable(_))));
     }
 
-    /// The player's own game's flow, when `LONGSHOT_NPC_DATA` names a folder holding
-    /// `Event/EventFlow/Npc_Kokiri_Saria_Child.bfevfl`: its Talk entry point's lines printed. Nothing of the game is in the
-    /// repository.
+    /// A check run by hand on the player's own game's flow (nothing of the game is in the repository): with
+    /// `LONGSHOT_NPC_DATA` naming a folder holding the decompressed `Event/EventFlow/Npc_Kokiri_Saria_Child.bfevfl`,
+    /// `cargo test -p content --lib -- --ignored the_players`. The flow has entry points; its first reaches some of its
+    /// events, from `start`, and every `next` and case of those is one of them.
     #[test]
+    #[ignore = "the player's own files: LONGSHOT_NPC_DATA=<folder> cargo test -p content --lib -- --ignored the_players"]
     fn the_players_flow() {
-        let Ok(dir) = std::env::var("LONGSHOT_NPC_DATA") else { return };
-        let Ok(b) = std::fs::read(std::path::Path::new(&dir).join("Event/EventFlow/Npc_Kokiri_Saria_Child.bfevfl"))
-        else {
-            return;
-        };
+        let dir = std::env::var("LONGSHOT_NPC_DATA").expect("LONGSHOT_NPC_DATA names the folder of the game's files");
+        let b =
+            std::fs::read(std::path::Path::new(&dir).join("Event/EventFlow/Npc_Kokiri_Saria_Child.bfevfl")).unwrap();
         let all: serde_json::Value = serde_json::from_str(&flow_json(&b, None).unwrap().unwrap()).unwrap();
-        println!("entries {}", all["entries"]);
-        let first = all["entries"][0].as_str().unwrap_or_default();
+        let first = all["entries"][0].as_str().expect("the flow has a named entry point");
         let talk: serde_json::Value = serde_json::from_str(&flow_json(&b, Some(first)).unwrap().unwrap()).unwrap();
-        println!(
-            "from {first}: {} of {} events",
-            talk["events"].as_array().unwrap().len(),
-            all["events"].as_array().unwrap().len()
-        );
-        for e in talk["events"].as_array().unwrap() {
-            println!(
-                "{} {} {} {}",
-                e["i"],
-                e["type"],
-                e["action"].as_str().or(e["query"].as_str()).unwrap_or(""),
-                e["params"]
-                    .get("MessageId")
-                    .or(e["params"].get("GameDataName"))
-                    .map(ToString::to_string)
-                    .unwrap_or_default()
-            );
+        let events = talk["events"].as_array().unwrap();
+        assert!(!events.is_empty() && events.len() <= all["events"].as_array().unwrap().len());
+        let held: std::collections::HashSet<u64> = events.iter().filter_map(|e| e["i"].as_u64()).collect();
+        assert!(held.contains(&talk["start"].as_u64().expect("start is an index")));
+        for e in events {
+            let cases = e["cases"].as_array().into_iter().flatten().map(|c| &c["next"]);
+            for n in std::iter::once(&e["next"]).chain(cases).filter_map(serde_json::Value::as_u64) {
+                assert!(held.contains(&n), "event {} goes to {n}, which is not among those reached", e["i"]);
+            }
         }
     }
 

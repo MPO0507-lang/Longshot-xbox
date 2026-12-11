@@ -293,7 +293,7 @@ contexts = ["mod"]
 doc = """A character's day, as its actor's schedule says (its `AISchedule` component, a file of the RomFS's \
 `Component/AIScheduleParam/`): what it does by the hour in each state of the story, and what happens when Link talks \
 to it or comes near. `states` is its default schedule first (`when` null), then those a flag of the story turns on \
-(`when.flag`), in the file's order. Each state's `actions` are by the hour (`at` `"HH:MM"`, the hour it starts): \
+(`when.flag`; null for one the file gives no flag), in the file's order. Each state's `actions` are by the hour (`at` `"HH:MM"`, the hour it starts): \
 `type` what it does (`Action1`: go to the place its placement links as `AnchorAction1`, see `placements`' `linkInfo`; \
 `Wander1` walk the rail it uses; `Sleep1`...), `division` the part of the day it is for (`Always`, `Free`, \
 `Night`...), `setting` the rest as `row` gives values. A name the game keeps as a hash is given by its name when it \
@@ -301,12 +301,14 @@ is one of the names known, else as its number. Each state's `talk` is `{ on, eve
 `OnPlayerTalk` or `OnNearPlayer`, `event` an event setting's name (a row of `row("EventSetting", ...)`, whose \
 `FlowchartFileName` and `EntryPointName` name what `flow` reads). Null when the actor has no pack or no schedule. A \
 schedule is the actor's, not one placement's: the places it goes are its placements' `linkInfo`. A mod's own actor by its \
-id too (`:id`, `owner/name:id`)."""
+id too (`:id`, `owner/name:id`). At most 1 MiB as JSON (LimitError past it); a schedule's file that cannot be read is \
+HostError."""
 params = [
   { name = "actor", type = "string", doc = "The actor's game name: `Npc_Kokiri_Saria_Child`." },
 ]
 returns = { type = "value", async = true, doc = "The schedule, or null: `{ file, lodDistance?, states }`, `file` its path in the RomFS." }
-ts = "schedule(actor: string): Promise<{ file: string; lodDistance?: number; states: { when: { flag: string; [key: string]: Value } | null; actions: { at: string | null; type: string | number | null; division: string | number | null; setting: Value }[]; talk: { on: string; event: string; distance?: number }[] }[] } | null>"
+throws = ["LimitError"]
+ts = "schedule(actor: string): Promise<{ file: string; lodDistance?: number; states: { when: { flag: string | null; [key: string]: Value } | null; actions: { at: string | null; type: string | number | null; division: string | number | null; setting: Value }[]; talk: { on: string; event: string; distance?: number }[] }[] } | null>"
 
 [[function]]
 name = "rails"

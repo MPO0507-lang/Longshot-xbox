@@ -13,10 +13,14 @@
 
 <!-- generated:version -->
 <<<<<<< HEAD
+<<<<<<< HEAD
 This guide describes API **0.1** (schema sha256 `f3440f1393374765`).
 =======
 This guide describes API **0.1** (schema sha256 `a80d0a7044fd471f`).
 >>>>>>> 4d7735fd9 (feat(api): content.read gives a character's schedule, a map's rails and an event flow)
+=======
+This guide describes API **0.1** (schema sha256 `a1471f5dfe36d2ce`).
+>>>>>>> ac2577903 (fix(content): the review's points: a typed error for the reads' class, the schedule's LimitError, a story state with no flag, unnamed params, negative 64-bit values, the hand-run checks assert)
 <!-- /generated:version -->
 The tables marked *from the schema* below are written by the API's generator, as are the [reference](reference.md)
 and the [permission table](permissions.md), so they always say what the API really has.

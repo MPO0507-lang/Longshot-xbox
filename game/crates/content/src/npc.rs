@@ -15,8 +15,9 @@
 //!   link in its own `Rails` list; each rail says which placements use it.
 //!
 //! The game names many values by the MurmurHash3 of a name ([`crate::patch::flag_hash`]); a 32-bit value one of
-//! [`NAMES`] hashes to is given as that name, any other as its number. The table is the names the game's own files were
-//! seen to use (and the content stage writes); more are added as they are found.
+//! [`NAMES`] hashes to is given as that name, any other as its number (a number that is such a hash by chance is given
+//! as the name too: the hashes are spread over 2^32, far from the small counts and times a schedule holds). The table
+//! is the names the game's own files were seen to use (and the content stage writes); more are added as they are found.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -31,6 +32,17 @@ pub const SCHEDULE_JSON: usize = 1 << 20;
 pub const RAILS_JSON: usize = 8 << 20;
 /// Containers nested deeper than this are written as null.
 const DEPTH: usize = 16;
+
+/// Why a schedule, rails or flow read failed, by the error a mod is given.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum AnswerError {
+    /// The answer would be over its limit as JSON: a `LimitError`.
+    #[error("{0}")]
+    TooLarge(String),
+    /// A file is not one this reads: a `HostError`.
+    #[error("{0}")]
+    Unreadable(String),
+}
 
 /// The names the game's schedules were seen to hash (`ActionType`, `ActionTimeDivision` and the `Setting`s' kinds).
 pub const NAMES: &[&str] = &[
@@ -66,7 +78,7 @@ fn id(o: &mut String, v: u64) {
 }
 
 /// A value as JSON: a 32-bit unsigned one by its name when [`hash_name`] knows it; a 64-bit one past 2^53 as 16 hex
-/// digits; binaries as null.
+/// digits, a negative one as its decimal digits in a string (`"-9007199254740993"`); binaries as null.
 fn value(o: &mut String, n: &Node, depth: usize) {
     match n {
         Node::String(s) => o.push_str(&json_string(s)),
@@ -79,6 +91,9 @@ fn value(o: &mut String, n: &Node, depth: usize) {
         Node::Float(v) => num(o, f64::from(*v)),
         Node::Double(v) => num(o, *v),
         Node::Int64(v) if v.unsigned_abs() <= 1 << 53 => num(o, *v as f64),
+        Node::Int64(v) if *v < 0 => {
+            let _ = write!(o, "\"{v}\"");
+        }
         Node::Int64(v) => id(o, v.cast_unsigned()),
         Node::UInt64(v) if *v <= 1 << 53 => num(o, *v as f64),
         Node::UInt64(v) => id(o, *v),
@@ -136,27 +151,31 @@ pub fn event_name(path: &str) -> &str {
     file.split('.').next().unwrap_or(file)
 }
 
-/// One schedule of the file (the default or one of the story's) as `{"when", "actions", "talk"}`.
-fn state(o: &mut String, s: &Node) {
+/// One schedule of the file (the default or one of the story's) as `{"when", "actions", "talk"}`: `when` null for the
+/// default, else `{"flag"}` (null when the file gives the story's state no `ConditionFlag`).
+fn state(o: &mut String, s: &Node, story: bool) {
     o.push_str("{\"when\":");
-    match s.get("ConditionFlag").and_then(Node::text) {
-        Some(flag) => {
-            o.push_str("{\"flag\":");
-            o.push_str(&json_string(flag.as_bytes()));
-            // (any other key of the condition, as the file has it)
-            if let Some(d) = s.as_dict() {
-                for (k, v) in d.iter() {
-                    if k != b"ConditionFlag" && k != b"ActionSchedule" && k != b"EventEntry" && !v.is_container() {
-                        o.push(',');
-                        o.push_str(&json_string(k));
-                        o.push(':');
-                        value(o, v, 1);
-                    }
+    let flag = s.get("ConditionFlag").and_then(Node::text);
+    if flag.is_some() || story {
+        o.push_str("{\"flag\":");
+        match flag {
+            Some(f) => o.push_str(&json_string(f.as_bytes())),
+            None => o.push_str("null"),
+        }
+        // (any other key of the condition, as the file has it)
+        if let Some(d) = s.as_dict() {
+            for (k, v) in d.iter() {
+                if k != b"ConditionFlag" && k != b"ActionSchedule" && k != b"EventEntry" && !v.is_container() {
+                    o.push(',');
+                    o.push_str(&json_string(k));
+                    o.push(':');
+                    value(o, v, 1);
                 }
             }
-            o.push('}');
         }
-        None => o.push_str("null"),
+        o.push('}');
+    } else {
+        o.push_str("null");
     }
     o.push_str(",\"actions\":[");
     for (i, a) in s.get("ActionSchedule").and_then(Node::as_array).map_or(&[][..], Vec::as_slice).iter().enumerate() {
@@ -214,9 +233,10 @@ fn state(o: &mut String, s: &Node) {
 /// `file` is given as the file's path.
 ///
 /// # Errors
-/// The file is no BYML, or its answer is over [`SCHEDULE_JSON`].
-pub fn schedule_json(file: &str, data: &[u8]) -> Result<String, String> {
-    let doc = Document::read(data).map_err(|e| format!("{file}: {e}"))?;
+/// [`AnswerError::Unreadable`]: the file is no BYML. [`AnswerError::TooLarge`]: its answer is over
+/// [`SCHEDULE_JSON`].
+pub fn schedule_json(file: &str, data: &[u8]) -> Result<String, AnswerError> {
+    let doc = Document::read(data).map_err(|e| AnswerError::Unreadable(format!("{file}: {e}")))?;
     let root = doc.root.as_ref();
     let mut o = String::from("{\"file\":");
     o.push_str(&json_string(file.as_bytes()));
@@ -227,7 +247,7 @@ pub fn schedule_json(file: &str, data: &[u8]) -> Result<String, String> {
     o.push_str(",\"states\":[");
     let mut first = true;
     if let Some(d) = root.and_then(|r| r.get("DefaultSchedule")) {
-        state(&mut o, d);
+        state(&mut o, d, false);
         first = false;
     }
     for s in root.and_then(|r| r.get("ConditionalSchedule")).and_then(Node::as_array).map_or(&[][..], Vec::as_slice) {
@@ -235,11 +255,11 @@ pub fn schedule_json(file: &str, data: &[u8]) -> Result<String, String> {
             o.push(',');
         }
         first = false;
-        state(&mut o, s);
+        state(&mut o, s, true);
     }
     o.push_str("]}");
     if o.len() > SCHEDULE_JSON {
-        return Err(format!("{file}: its schedule is over {} KiB as JSON", SCHEDULE_JSON >> 10));
+        return Err(AnswerError::TooLarge(format!("{file}: its schedule is over {} KiB as JSON", SCHEDULE_JSON >> 10)));
     }
     Ok(o)
 }
@@ -282,11 +302,15 @@ fn position(o: &mut String, n: Option<&Node>) {
 /// is an error; one with no rails gives none.
 ///
 /// # Errors
-/// A file is no BYML, or the answer is over [`RAILS_JSON`].
-pub fn rails_json(files: &[(&str, &[u8])]) -> Result<String, String> {
+/// [`AnswerError::Unreadable`]: a file is no BYML. [`AnswerError::TooLarge`]: the answer is over [`RAILS_JSON`].
+pub fn rails_json(files: &[(&str, &[u8])]) -> Result<String, AnswerError> {
     let docs: Vec<(&str, Document)> = files
         .iter()
-        .map(|(layer, data)| Document::read(data).map(|d| (*layer, d)).map_err(|e| format!("its {layer} file: {e}")))
+        .map(|(layer, data)| {
+            Document::read(data)
+                .map(|d| (*layer, d))
+                .map_err(|e| AnswerError::Unreadable(format!("its {layer} file: {e}")))
+        })
         .collect::<Result<_, _>>()?;
     // (who uses each rail: every placement's own Rails links, in both files)
     let mut users: HashMap<u64, Vec<(u64, String)>> = HashMap::new();
@@ -367,7 +391,7 @@ pub fn rails_json(files: &[(&str, &[u8])]) -> Result<String, String> {
             }
             o.push_str("]}");
             if o.len() > RAILS_JSON {
-                return Err(format!("its rails are over {} KiB as JSON", RAILS_JSON >> 10));
+                return Err(AnswerError::TooLarge(format!("its rails are over {} KiB as JSON", RAILS_JSON >> 10)));
             }
         }
     }
@@ -453,19 +477,29 @@ mod tests {
             ),
             (
                 "ConditionalSchedule",
-                Node::Array(vec![dict(vec![
-                    (
+                Node::Array(vec![
+                    dict(vec![
+                        (
+                            "ActionSchedule",
+                            Node::Array(vec![action(12_345, None, dict(vec![("Emotion", Node::UInt(99))]))]),
+                        ),
+                        ("ConditionFlag", Node::string("HavePlayedEvent.Dm_X")),
+                        ("EventEntry", Node::Array(vec![talk("OnNearPlayer", "Npc_A_C0_N")])),
+                    ]),
+                    dict(vec![(
                         "ActionSchedule",
-                        Node::Array(vec![action(12_345, None, dict(vec![("Emotion", Node::UInt(99))]))]),
-                    ),
-                    ("ConditionFlag", Node::string("HavePlayedEvent.Dm_X")),
-                    ("EventEntry", Node::Array(vec![talk("OnNearPlayer", "Npc_A_C0_N")])),
-                ])]),
+                        Node::Array(vec![action(
+                            4_013_411_249,
+                            Some(7),
+                            dict(vec![("Far", Node::Int64(-(1 << 60))), ("Big", Node::UInt64(1 << 60))]),
+                        )]),
+                    )]),
+                ]),
             ),
         ]);
         let j = json(&schedule_json("Component/AIScheduleParam/Npc_A.bgyml", &bytes(root)).unwrap());
         let states = j["states"].as_array().unwrap();
-        assert_eq!(states.len(), 2);
+        assert_eq!(states.len(), 3);
         assert!(states[0]["when"].is_null());
         assert_eq!(states[0]["actions"][0]["at"], "06:30");
         assert_eq!(states[0]["actions"][0]["type"], "Action1");
@@ -479,11 +513,29 @@ mod tests {
         assert_eq!(states[1]["actions"][0]["type"], 12_345);
         assert_eq!(states[1]["actions"][0]["setting"]["Emotion"], 99);
         assert_eq!(states[1]["talk"][0]["on"], "OnNearPlayer");
+        // (a story's state with no flag is still one: not the default's null)
+        assert_eq!(states[2]["when"], serde_json::json!({ "flag": null }));
+        // (64 bits past 2^53: a negative one in decimal, an unsigned one as 16 hex digits)
+        assert_eq!(states[2]["actions"][0]["setting"]["Far"], "-1152921504606846976");
+        assert_eq!(states[2]["actions"][0]["setting"]["Big"], "1000000000000000");
     }
 
     #[test]
-    fn a_schedule_that_is_no_byml_is_refused() {
-        assert!(schedule_json("x", b"not byml at all").is_err());
+    fn a_schedule_that_is_no_byml_is_refused_as_unreadable_whatever_its_name() {
+        // (the class is the error's kind, not a word of its message: this one's file name holds "over")
+        let e = schedule_json("Component/AIScheduleParam/Npc_Overworld.bgyml", b"not byml at all").unwrap_err();
+        assert!(matches!(e, AnswerError::Unreadable(_)), "{e:?}");
+        let e = rails_json(&[("dynamic", b"not byml, a file that is over")]).unwrap_err();
+        assert!(matches!(e, AnswerError::Unreadable(_)), "{e:?}");
+    }
+
+    #[test]
+    fn a_schedule_over_its_limit_is_too_large() {
+        let text = Node::string(&"x".repeat(64 << 10));
+        let actions = (0..20).map(|_| dict(vec![("Setting", dict(vec![("Text", text.clone())]))])).collect();
+        let root = dict(vec![("DefaultSchedule", dict(vec![("ActionSchedule", Node::Array(actions))]))]);
+        let e = schedule_json("Npc_A.bgyml", &bytes(root)).unwrap_err();
+        assert!(matches!(e, AnswerError::TooLarge(_)), "{e:?}");
     }
 
     #[test]
@@ -533,33 +585,37 @@ mod tests {
         assert_eq!(r["users"][0]["actor"], "Npc_Walker");
     }
 
-    /// The player's own game's files, when `LONGSHOT_NPC_DATA` names a folder holding them (`Component/AIScheduleParam/`,
-    /// `Banc/KokiriForest/`): each read whole, what it says printed. Nothing of the game is in the repository.
+    /// A check run by hand on the player's own game's files (nothing of the game is in the repository): with
+    /// `LONGSHOT_NPC_DATA` naming a folder holding the decompressed `Component/AIScheduleParam/` and `Banc/KokiriForest/`
+    /// files, `cargo test -p content --lib -- --ignored the_players`. Each schedule reads with its default state first and
+    /// every action's hour as `HH:MM`; the map's rails each have points, and each user a 16-digit id.
     #[test]
+    #[ignore = "the player's own files: LONGSHOT_NPC_DATA=<folder> cargo test -p content --lib -- --ignored the_players"]
     fn the_players_files() {
-        let Ok(dir) = std::env::var("LONGSHOT_NPC_DATA") else { return };
+        let dir = std::env::var("LONGSHOT_NPC_DATA").expect("LONGSHOT_NPC_DATA names the folder of the game's files");
         let dir = std::path::Path::new(&dir);
         for name in ["Npc_Kokiri_Saria_Child", "Npc_Kokiri_002_Child"] {
             let p = dir.join(format!("Component/AIScheduleParam/{name}.game__component__AIScheduleParam.bgyml"));
-            let Ok(b) = std::fs::read(&p) else { continue };
+            let b = std::fs::read(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
             let j = json(&schedule_json(&p.display().to_string(), &b).unwrap());
-            println!("{name}: {}", serde_json::to_string(&j["states"]).unwrap().chars().take(600).collect::<String>());
+            let states = j["states"].as_array().unwrap();
+            assert!(!states.is_empty() && states[0]["when"].is_null(), "{name}: its default state first");
+            for s in states {
+                for a in s["actions"].as_array().unwrap() {
+                    assert!(a["at"].is_null() || a["at"].as_str().is_some_and(|t| t.len() == 5), "{name}: {a}");
+                }
+            }
         }
-        let (Ok(st), Ok(dy)) = (
-            std::fs::read(dir.join("Banc/KokiriForest/KokiriForest_Child_Static.bcett.byml")),
-            std::fs::read(dir.join("Banc/KokiriForest/KokiriForest_Child_Dynamic.bcett.byml")),
-        ) else {
-            return;
-        };
+        let st = std::fs::read(dir.join("Banc/KokiriForest/KokiriForest_Child_Static.bcett.byml")).unwrap();
+        let dy = std::fs::read(dir.join("Banc/KokiriForest/KokiriForest_Child_Dynamic.bcett.byml")).unwrap();
         let j = json(&rails_json(&[("dynamic", &dy), ("static", &st)]).unwrap());
-        for r in j.as_array().unwrap() {
-            println!(
-                "rail {} {} {} points, users {}",
-                r["id"],
-                r["kind"],
-                r["points"].as_array().unwrap().len(),
-                r["users"]
-            );
+        let rails = j.as_array().unwrap();
+        assert!(!rails.is_empty(), "the map has rails");
+        for r in rails {
+            assert!(!r["points"].as_array().unwrap().is_empty(), "{}", r["id"]);
+            for u in r["users"].as_array().unwrap() {
+                assert_eq!(u["id"].as_str().map(str::len), Some(16), "{u}");
+            }
         }
     }
 }

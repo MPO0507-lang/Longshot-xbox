@@ -926,14 +926,15 @@ const fr = await read.text("ActorMsg/PouchContent.msbt", "Obj_Rupee_Blue_Name", 
   actor? }`: its `links`, each with its name: a character's `AnchorAction1`, its `DestinationAnchor`, its shop's goods) and
   `rails` (`{ to, name }`: the rails it walks, as `rails` gives them).
 - **`schedule(actor)`**: a character's day, from its actor's `AISchedule` (a file of `Component/AIScheduleParam/`):
-  `{ file, states }`, its default state first (`when` null), then each the story turns on by a flag (`when.flag`).
+  `{ file, states }`, its default state first (`when` null), then each the story turns on by a flag (`when.flag`, null
+  for one the file gives no flag).
   Each state's `actions` are what it does from an hour (`at` `"HH:MM"`, `type` `Action1`, `Wander1`, `Sleep1`...,
   `division` `Always`, `Free`, `Night`..., `setting` the rest), and its `talk` what happens when Link talks to it or
   comes near (`{ on, event, distance? }`, `event` a row of `row("EventSetting", event)`: its `FlowchartFileName` and
   `EntryPointName` name the flow and the entry point `flow` reads). `ActionN` takes the character to the placement its
   own placement links as `AnchorActionN` (`placements`' `linkInfo`); `WanderN` walks the rail it uses. A schedule is the
   actor's, so every placement of that actor shares it. Names the game keeps as hashes are given as names when they are
-  ones known, else as numbers. `null` when the actor has no schedule.
+  ones known, else as numbers. `null` when the actor has no schedule; at most 1 MiB as JSON.
 - **`rails(map)`**: the rails of a map (its files' `Rails`): each `{ id, layer, kind, name, closed, points, users }`,
   `kind` `Guide` for a path characters walk, `points` `[{ id, position, params }]` in order, `users` the placements
   that use it. `null` when there is no such map; at most 8 MiB as JSON.

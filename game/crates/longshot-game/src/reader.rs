@@ -440,7 +440,7 @@ impl RomfsReader {
         };
         content::npc::schedule_json(&file, &data)
             .map(Some)
-            .map_err(|e| (ErrorClass::Host, format!("{actor}'s schedule: {e}")))
+            .map_err(|e| answer_failure(&e, &format!("{actor}'s schedule")))
     }
 
     /// A map's rails, from its Dynamic and Static files. Null when the game has no map of that name.
@@ -459,10 +459,7 @@ impl RomfsReader {
             return Ok(None);
         }
         let parts: Vec<(&str, &[u8])> = files.iter().map(|(l, d)| (*l, d.as_slice())).collect();
-        content::npc::rails_json(&parts).map(Some).map_err(|e| {
-            let class = if e.contains("over") { ErrorClass::Limit } else { ErrorClass::Host };
-            (class, format!("map {map}'s rails: {e}"))
-        })
+        content::npc::rails_json(&parts).map(Some).map_err(|e| answer_failure(&e, &format!("map {map}'s rails")))
     }
 
     /// An event flow as JSON, whole or from one entry point. Null when the game has no such flow, or it no such entry
@@ -474,11 +471,18 @@ impl RomfsReader {
         }
         let data =
             read_served(&rel).ok_or_else(|| (ErrorClass::Host, format!("{rel}: it cannot be read or decompressed")))?;
-        content::evfl::flow_json(&data, entry).map_err(|e| {
-            let class = if e.contains("over") { ErrorClass::Limit } else { ErrorClass::Host };
-            (class, format!("{rel}: {e}"))
-        })
+        content::evfl::flow_json(&data, entry).map_err(|e| answer_failure(&e, &rel))
     }
+}
+
+/// A schedule, rails or flow read's error as the mod is given it: over its size limit a `LimitError`, a file it cannot
+/// read a `HostError`.
+fn answer_failure(e: &content::npc::AnswerError, what: &str) -> Failure {
+    let class = match e {
+        content::npc::AnswerError::TooLarge(_) => ErrorClass::Limit,
+        content::npc::AnswerError::Unreadable(_) => ErrorClass::Host,
+    };
+    (class, format!("{what}: {e}"))
 }
 
 /// One part sent: `members` (comma-separated) as an array. `false`: its promise is gone, the read stops.
