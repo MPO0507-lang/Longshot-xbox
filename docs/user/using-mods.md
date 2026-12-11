@@ -46,8 +46,12 @@ is merged); an older one shows a frozen list: update and build again.
 
 1. Click **Add mods**. The first time, the launcher asks which sources to use: Longshot Mods is always on, and
    **GameBanana** is your choice (change it later in **Manage repositories**).
-2. Find a mod under **Discover mods** (or **Search mods**) and click **Install**. A mod released as a git commit needs
-   [Git](https://git-scm.com) on your PC to install; one released as a package (`.lsmod`) doesn't.
+2. Find a mod under **Discover mods** (or **Search mods**) and click **Install**. Most mods need nothing else on your
+   PC: the builder downloads the release's package (`.lsmod`), or, for a release made from a git commit on GitHub,
+   GitLab, Codeberg or git.magicbean.dev, the host's archive of that commit, and checks it before installing. Only a
+   git release with no package needs [Git](https://git-scm.com) on your PC, and only when the builder can't use the
+   archive: the mod's host is another, its archive can't be downloaded, or the archive's files aren't the release's
+   (files kept with Git LFS, say). The install then says Git is missing.
 
 Mods from a repository stay up to date: when a new version is out, the mod offers **Update to** that version.
 
@@ -58,7 +62,8 @@ Some authors share their mods in a **repository** of their own instead. Add one 
 1. Click **Add mods**, then **Manage repositories**.
 2. Paste the repository's address. A signed repository (a list of mods) shows what it holds and its signing key: check
    the key with the repository's owner, then add it. A single mod's git address has no key: you trust its author and
-   that address.
+   that address. Adding a git address (one ending in `.git`, or a repository's page) needs
+   [Git](https://git-scm.com) on your PC, to read its tags; a repository's `https://.../longshot-repo.json` doesn't.
 3. Its mods appear under **Discover mods** beside Longshot Mods'.
 
 ### Switch, order and remove
@@ -69,6 +74,17 @@ in the list wins. Mods marked **Loads last** stay at the bottom.
 
 Each profile has its own mods. You can also switch mods and their permissions in the game, in Longshot's menu
 (<kbd>F1</kbd>) on the **Mods** tab.
+
+### When a mod doesn't load
+
+If a [Longshot mod](#longshot-mods) you have on didn't load or didn't start when the game started, the game says so
+once, in a short message at the top of the screen as you start playing: **1 mod did not load. See why in the Mods tab.**
+Open Longshot's menu (<kbd>F1</kbd>): on the **Mods** tab, that mod's line says **Not loaded**, **Failed** or
+**Cannot run**; open it to read why.
+
+The message doesn't cover [mods made for emulators](#mods-made-for-emulators), a mod whose `mod.toml` can't be read,
+a mod that waits for your approval, or one that stops later while you play. If a mod seems to do nothing and there was
+no message, look at the **Mods** tab.
 
 ## Kinds of mods
 

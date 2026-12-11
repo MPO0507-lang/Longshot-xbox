@@ -11,6 +11,7 @@
 
 use serde_json::{Value as J, json};
 
+use super::listing;
 use super::permission::{IPC_ENDPOINT_MAX, NATIVE_GONE};
 use super::setting::{
     HELP_MAX, ID_MAX, KEY_MAX, LABEL_MAX, OPTIONS_MAX, SETTINGS_MAX, TEXT_DEFAULT, TEXT_MAX, UNIT_MAX, key_names,
@@ -211,7 +212,7 @@ fn setting() -> J {
             "options",
             json!({"type": "array", "minItems": 1, "maxItems": OPTIONS_MAX, "uniqueItems": true,
                    "items": bounded(LABEL_MAX, "An option's label"),
-                   "description": "(choice) 1 to 64 labels, none twice; the value is an option's index"}),
+                   "description": format!("(choice) 1 to {OPTIONS_MAX} labels, none twice; the value is an option's index")}),
         ),
         ("min", number("(slider, number) Its lowest; a slider's is required, and less than max")),
         ("max", number("(slider, number) Its highest; a slider's is required")),
@@ -621,6 +622,28 @@ fn properties() -> J {
                  repository): the launcher links to it, and a repo's index carries it"}),
         ),
         (
+            "icon",
+            json!({"type": "string", "pattern": path.clone(), "maxLength": 1024, "description": format!(
+                "The mod's icon, a PNG or JPEG inside the mod (\"media/icon.png\"): square, 512x512 best, 256x256 at \
+                 least; each side {} to {} pixels, at most 4 MiB. The launcher and the mod index show it",
+                listing::IMAGE_SIDE_MIN, listing::IMAGE_SIDE_MAX)}),
+        ),
+        (
+            "images",
+            json!({"type": "array", "uniqueItems": true, "maxItems": listing::IMAGES_MAX,
+                   "items": {"type": "string", "pattern": path.clone(), "maxLength": 1024},
+                   "description": format!(
+                "Pictures of the mod, at most {}, each a PNG or JPEG inside the mod: the first one is its cover. 16:9, \
+                 1920x1080 best; each side {} to {} pixels, at most 4 MiB",
+                listing::IMAGES_MAX, listing::IMAGE_SIDE_MIN, listing::IMAGE_SIDE_MAX)}),
+        ),
+        (
+            "longDescription",
+            json!({"type": "string", "pattern": path.clone(), "maxLength": 1024, "description":
+                "A UTF-8 Markdown file inside the mod (\"DESCRIPTION.md\"), at most 64 KiB: the mod's page shows it in \
+                 place of description, which cards still show. README.md is not chosen for it on its own: name it to use it"}),
+        ),
+        (
             "runtime",
             json!({"enum": ["js"],
                    "description": "\"js\" is the only runtime. Leave it out for a mod that runs no code"}),
@@ -683,9 +706,9 @@ fn properties() -> J {
             json!({"type": "array", "uniqueItems": true, "maxItems": EXPORTS_MAX,
                    "items": {"type": "string", "maxLength": 64, "pattern": "^[A-Za-z_$][A-Za-z0-9_$]*$",
                              "not": {"const": "default"}},
-                   "description": "The names of the entry module's functions other mods may call: JavaScript names \
-                                   (letters, digits, _, $, not starting with a digit), not default, at most 256. \
-                                   Only with runtime"}),
+                   "description": format!("The names of the entry module's functions other mods may call: JavaScript \
+                                   names (letters, digits, _, $, not starting with a digit), not default, at most \
+                                   {EXPORTS_MAX}. Only with runtime")}),
         ),
         (
             "net",
@@ -742,7 +765,8 @@ fn properties() -> J {
         (
             "settings",
             json!({"type": "array", "items": setting(), "description":
-                "Declared settings, at most 64, each checked as the settings guide says"}),
+                format!("Declared settings, at most {SETTINGS_MAX} (a system mod's not counted), each checked as the settings \
+                        guide says")}),
         ),
         (
             "saveFlags",
