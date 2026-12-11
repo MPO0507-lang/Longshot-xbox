@@ -10,9 +10,9 @@ No window of its own: the game's screens show it. It is anchored at the campaign
 another campaign carries it over its own file; with no campaign played, or a campaign with no such file, nothing is
 renamed and the game's quest log keeps its name.
 
-**Its code** is in `.src/`, with its comments: edit it there, then run `python3 -I tools/vendor.py` at the campaign's
-root, which writes `src/` (what ships, what the game loads and the tests import) from it without the comments,
-then formatted (`mod format`). Never edit `src/` by hand. A `src/` file named on this page is the same file in `.src/`.
+**Its code** is `src/`, with its comments: edit it there. `vendor/` holds the shared code it imports
+(`@longshot/campaign-lib`), written by `python3 -I game/campaign-lib/vendor.py` at Longshot's root, which also makes
+the `game/mods/node_modules` link an editor resolves it through: never edit `vendor/` by hand.
 
 ## Works alone / with
 
@@ -59,4 +59,4 @@ nothing in the game.
 | `src/content.ts` | The content module: the campaign's file read, each label's text set (`content.text`) |
 | `src/labels.ts` | The file's reader and its checks (`readLabels`) |
 | `schemas/quest-log.schema.json` | The format for an editor |
-| `test/content.test.ts` | No campaign: nothing renamed; a campaign of the test's own (`test/fixture`): its labels set; beside Mapmaking toolbox: its four labels (skipped where the mod is alone); a file that is not as it should be refused; the format's prefix (none, the toolbox's, a campaign's own in `test/fixture-prefix`, another's refused) |
+| `test/content.test.ts` | No campaign: nothing renamed; a campaign of the test's own (`test/fixture`): its labels set; beside Flame of Hope: its four labels (skipped where the mod is alone); a file that is not as it should be refused; the format's prefix (none, the toolbox's, a campaign's own in `test/fixture-prefix`, another's refused) |
