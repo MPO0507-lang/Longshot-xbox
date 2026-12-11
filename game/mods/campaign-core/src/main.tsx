@@ -13,9 +13,9 @@ import { inGame } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/sibling
 import { dataDir } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/read.js";
 import { ITEMS, readItems } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/catalog.js";
 import { useMapsLaid } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/laid.js";
-import type { Item } from "@longshot/campaign-lib/items/item";
+import type { Item } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/item.js";
 import { SHOPS, readShops } from "../vendor/@longshot/campaign-lib@0.1.0/dist/shops/catalog.js";
-import type { Shop } from "@longshot/campaign-lib/shops/shop";
+import type { Shop } from "../vendor/@longshot/campaign-lib@0.1.0/dist/shops/shop.js";
 import { FlagsPage } from "./state/debug.tsx";
 import {
   MINIGAMES,
