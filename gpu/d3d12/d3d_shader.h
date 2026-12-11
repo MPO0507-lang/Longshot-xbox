@@ -125,6 +125,8 @@ uint32_t stage_handle(const State& s, const Stage& st, uint32_t program, uint32_
 Shader::TextureType texture_type_of(int nvn_target);
 Shader::AttributeType attribute_type_of(uint32_t vattr);   // a vertex attribute's type as the vertex stage reads it
 void shader_stats(int64_t* translated, int64_t* failed);
+/// Initializes Eden's translator globals from the device capabilities and environment once
+void translator_init();
 /// What the program cache is good for: the translator's sources (LONGSHOT_D3D12_SHADER_STAMP, gpu/d3d12/build.py), what it is
 /// told of the GPU and the environment, Mesa's DLL, the layouts the records keep as they lie. 0: no cache (no Mesa, or a switch
 /// that patches the translation or dumps it as it is made)

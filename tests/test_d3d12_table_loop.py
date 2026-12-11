@@ -55,10 +55,14 @@ inline bool global_table_loop = false;
 inline bool storage_search_loop = false;
 inline int graphics_table_loads = 7;   // (a value translator_init never sets)
 inline uint32_t frag_z_nudge = 0;
+inline bool mesh_fallback_shared_warp = false;
 }  // namespace Shader::Backend::SPIRV
 namespace d3d {
 struct Device {
     uint32_t vendor = 0;
+    struct {
+        uint32_t wave_min = 0, wave_max = 0;
+    } caps;
 } dev;
 void logf(const char* f, ...) {   // (the log: stderr)
     va_list a;
@@ -70,6 +74,7 @@ void logf(const char* f, ...) {   // (the log: stderr)
 @@ENV_ON@@
 @@ENV_INT@@
 @@NUDGE@@
+@@SHARED_WARP@@
 @@MODE@@
 @@INIT@@
 }  // namespace d3d
@@ -91,6 +96,7 @@ def harness():
     return (HARNESS.replace("@@ENV_ON@@", block(dev, "bool env_on(const char* name) {", str(DEVICE)))
             .replace("@@ENV_INT@@", block(dev, "int env_int(const char* name, int otherwise) {", str(DEVICE)))
             .replace("@@NUDGE@@", block(src, "uint32_t frag_z_nudge_for(uint32_t vendor) {", str(SHADER)))
+            .replace("@@SHARED_WARP@@", block(src, "bool mesh_shared_warp_wanted(", str(SHADER)))
             .replace("@@MODE@@", block(src, "int gp_table_mode() {", str(SHADER)))
             .replace("@@INIT@@", block(src, "void translator_init() {", str(SHADER))))
 

@@ -428,50 +428,16 @@ uint32_t frag_z_nudge_for(uint32_t vendor) {
     return vendor == 0x8086 ? 1u : 0u;
 }
 
-void translator_init() {
-    static std::once_flag once;
-    std::call_once(once, [] {
-        // (as gpu/vk/vk_coopmat.cpp coopmat_init: colour outputs NaN-guarded on every card, positions invariant off NVIDIA's.
-        // Out-of-bounds texel fetches are zero in D3D12 itself)
-        const char* e = getenv("RX_VK_NAN_GUARD");
-        Shader::Backend::SPIRV::frag_nan_guard = !e || atoi(e) != 0;
-        Shader::Backend::SPIRV::position_invariant = dev.vendor != 0x10DE;
-        Shader::Backend::SPIRV::fetch_bounds = false;
-        Shader::Backend::SPIRV::fetch_bounds_buffers = false;
-        Shader::Backend::SPIRV::nan_bits = false;
-        // (mma_layout.h global_table_loop: each storage buffer table searched in a loop, not written out entry by entry. Mesa
-        // inlines every function, so the written-out search came at each global access: the game's culling stages up to 934 KB of
-        // DXIL, one of 841 KB 16.6 s in Intel's driver, the save's first load one frame of 22.9 s. RX_D3D12_GM_LOOP=0: written
-        // out, as before)
-        Shader::Backend::SPIRV::global_table_loop = env_int("RX_D3D12_GM_LOOP", 1) != 0;
-        // (mma_layout.h storage_search_loop: a stage's single storage buffers one descriptor array, so that the search over them
-        // at each global access is a loop, as the tables' is, not each buffer's test written out: the largest compute stages
-        // carried 13 of them at each of 49 accesses. Registers as before (registers_of). Off until its GPU A/B in the game:
-        // RX_D3D12_SSBO_LOOP=1 turns it on)
-        Shader::Backend::SPIRV::storage_search_loop = env_int("RX_D3D12_SSBO_LOOP", 0) != 0;
-        // (mma_layout.h graphics_table_loads: a global load reads the guest page table alone, as the Vulkan back end's do on
-        // this GPU, not after a search of the program's storage buffers and their tables. RX_D3D12_GP_TABLE=4:
-        // two programs, the table alone (T) and the search (S), each draw's pipeline choosing, a mesh program's fallback
-        // too, each emission's mode set for it (emit_spirv). =3, the default: each load both ways, the
-        // draw's pushed word choosing (d3d_draw.cpp push_block, RX_D3D12_GP_TABLE_DRAWS), so only a draw whose bindings the
-        // table does not give searches. =1: the table alone, a timing bound: a pointer into a range a stage binds while its
-        // copy is live in VRAM (a home, §5.1) reads the pool, which is behind the copy; the search found the copy. =0, or
-        // another value: the search in every draw, as before)
-        const int gp_table = gp_table_mode();
-        Shader::Backend::SPIRV::graphics_table_loads = gp_table == 4 ? 3 : gp_table;
-        if (gp_table == 1)
-            logf("d3d12: global loads read the guest page table alone (RX_D3D12_GP_TABLE=1, a timing bound: a pointer into "
-                 "a range whose copy is live reads the pool behind it)");
-        else if (gp_table == 3)
-            logf("d3d12: global loads read the guest page table alone or search the storage buffers first, as each draw's "
-                 "pushed word says (RX_D3D12_GP_TABLE=3)");
-        else if (gp_table == 4)
-            logf("d3d12: global loads read the guest page table alone or search the storage buffers first, each program "
-                 "translated both ways and each draw's pipeline choosing (RX_D3D12_GP_TABLE=4)");
-        else
-            logf("d3d12: global loads search the storage buffers first in every draw (RX_D3D12_GP_TABLE=%d)", gp_table);
-        Shader::Backend::SPIRV::frag_z_nudge = frag_z_nudge_for(dev.vendor);
-    });
+/// Whether mesh and task stages move subgroup ballots, votes and shuffles into workgroup memory across all 32 guest
+/// lanes (Shader::Backend::SPIRV::mesh_fallback_shared_warp, emit_spirv_warp.cpp): on by default when the GPU may run
+/// waves other than 32 lanes (Intel Arc A750: 8..32, B580: 16..32), because Mesa's spirv_to_dxil cannot pin compute
+/// wave size to 32 and Intel's driver compiles heavy mesh fallback stages at 8 or 16 lanes, splitting each 32-lane
+/// guest warp and shaking foliage every frame. RX_D3D12_MESH_SHARED_WARP=0 / off disables, =1 / on forces on
+bool mesh_shared_warp_wanted(uint32_t wave_min, uint32_t wave_max, const char* env) {
+    if (env && *env) {
+        return strcmp(env, "0") != 0 && strcmp(env, "off") != 0 && strcmp(env, "false") != 0 && strcmp(env, "no") != 0;
+    }
+    return wave_min != 32 || wave_max != 32;
 }
 
 // ---------------------------------------------------------------- translation (Eden)
@@ -2369,6 +2335,58 @@ int gp_table_mode() {
     return mode;
 }
 
+void translator_init() {
+    static std::once_flag once;
+    std::call_once(once, [] {
+        // (as gpu/vk/vk_coopmat.cpp coopmat_init: colour outputs NaN-guarded on every card, positions invariant off NVIDIA's.
+        // Out-of-bounds texel fetches are zero in D3D12 itself)
+        const char* e = getenv("RX_VK_NAN_GUARD");
+        Shader::Backend::SPIRV::frag_nan_guard = !e || atoi(e) != 0;
+        Shader::Backend::SPIRV::position_invariant = dev.vendor != 0x10DE;
+        Shader::Backend::SPIRV::fetch_bounds = false;
+        Shader::Backend::SPIRV::fetch_bounds_buffers = false;
+        Shader::Backend::SPIRV::nan_bits = false;
+        // (mma_layout.h global_table_loop: each storage buffer table searched in a loop, not written out entry by entry. Mesa
+        // inlines every function, so the written-out search came at each global access: the game's culling stages up to 934 KB of
+        // DXIL, one of 841 KB 16.6 s in Intel's driver, the save's first load one frame of 22.9 s. RX_D3D12_GM_LOOP=0: written
+        // out, as before)
+        Shader::Backend::SPIRV::global_table_loop = env_int("RX_D3D12_GM_LOOP", 1) != 0;
+        // (mma_layout.h storage_search_loop: a stage's single storage buffers one descriptor array, so that the search over them
+        // at each global access is a loop, as the tables' is, not each buffer's test written out: the largest compute stages
+        // carried 13 of them at each of 49 accesses. Registers as before (registers_of). Off until its GPU A/B in the game:
+        // RX_D3D12_SSBO_LOOP=1 turns it on)
+        Shader::Backend::SPIRV::storage_search_loop = env_int("RX_D3D12_SSBO_LOOP", 0) != 0;
+        // (mma_layout.h graphics_table_loads: a global load reads the guest page table alone, as the Vulkan back end's do on
+        // this GPU, not after a search of the program's storage buffers and their tables. RX_D3D12_GP_TABLE=4:
+        // two programs, the table alone (T) and the search (S), each draw's pipeline choosing, a mesh program's fallback
+        // too, each emission's mode set for it (emit_spirv). =3, the default: each load both ways, the
+        // draw's pushed word choosing (d3d_draw.cpp push_block, RX_D3D12_GP_TABLE_DRAWS), so only a draw whose bindings the
+        // table does not give searches. =1: the table alone, a timing bound: a pointer into a range a stage binds while its
+        // copy is live in VRAM (a home, §5.1) reads the pool, which is behind the copy; the search found the copy. =0, or
+        // another value: the search in every draw, as before)
+        const int gp_table = gp_table_mode();
+        Shader::Backend::SPIRV::graphics_table_loads = gp_table == 4 ? 3 : gp_table;
+        if (gp_table == 1)
+            logf("d3d12: global loads read the guest page table alone (RX_D3D12_GP_TABLE=1, a timing bound: a pointer into "
+                 "a range whose copy is live reads the pool behind it)");
+        else if (gp_table == 3)
+            logf("d3d12: global loads read the guest page table alone or search the storage buffers first, as each draw's "
+                 "pushed word says (RX_D3D12_GP_TABLE=3)");
+        else if (gp_table == 4)
+            logf("d3d12: global loads read the guest page table alone or search the storage buffers first, each program "
+                 "translated both ways and each draw's pipeline choosing (RX_D3D12_GP_TABLE=4)");
+        else
+            logf("d3d12: global loads search the storage buffers first in every draw (RX_D3D12_GP_TABLE=%d)", gp_table);
+        Shader::Backend::SPIRV::frag_z_nudge = frag_z_nudge_for(dev.vendor);
+        const char* sw_env = getenv("RX_D3D12_MESH_SHARED_WARP");
+        Shader::Backend::SPIRV::mesh_fallback_shared_warp =
+            mesh_shared_warp_wanted(dev.caps.wave_min, dev.caps.wave_max, sw_env);
+        logf("d3d12: mesh fallback %s (waves %u..%u, RX_D3D12_MESH_SHARED_WARP=%s)",
+             Shader::Backend::SPIRV::mesh_fallback_shared_warp ? "uses workgroup shared warps" : "uses native wave ops",
+             dev.caps.wave_min, dev.caps.wave_max, (sw_env && *sw_env) ? sw_env : "auto");
+    });
+}
+
 Shader::TextureType texture_type_of(int target) {
     switch (target) {
     case NVN_TEXTURE_TARGET_1D: return Shader::TextureType::Color1D;
@@ -2474,8 +2492,9 @@ uint64_t translator_stamp() {
     using namespace Shader::Backend::SPIRV;
     const uint64_t words[] = {
         LONGSHOT_D3D12_SHADER_STAMP, m.version, m.file,
-        // (what the translator is told of the GPU: profile, host_info, the shader model to_dxil lets Mesa use)
+        // (what the translator is told of the GPU: profile, host_info, the shader model to_dxil lets Mesa use, wave limits)
         dev.vendor, (uint64_t)dev.caps.shader_model_minor,
+        (uint64_t)dev.caps.wave_min, (uint64_t)dev.caps.wave_max,
         (uint64_t)dev.caps.vp_rt_index_any | (uint64_t)dev.caps.int64_atomics << 1 | (uint64_t)dev.caps.fp64 << 2 |
             (uint64_t)dev.caps.fp16 << 3 | (uint64_t)dev.caps.int64 << 4,
         // (and of the environment: the depth mode, translator_init's settings)
@@ -2483,7 +2502,8 @@ uint64_t translator_stamp() {
         (uint64_t)frag_nan_guard | (uint64_t)position_invariant << 1 | (uint64_t)fetch_bounds << 2 |
             (uint64_t)fetch_bounds_buffers << 3 | (uint64_t)nan_bits << 4 | (uint64_t)global_table_loop << 5 |
             (uint64_t)gp_table_mode() << 6 |   // (RX_D3D12_GP_TABLE, which sets graphics_table_loads: =4 for each emission)
-            (uint64_t)storage_search_loop << 9,
+            (uint64_t)storage_search_loop << 9 |
+            (uint64_t)mesh_fallback_shared_warp << 10,
         (uint64_t)frag_z_nudge,
         // (and the profile's own switches: RX_D3D12_NO_WAVE_FADD, RX_D3D12_NO_GROUP_FADD)
         (uint64_t)wave_fadd() | (uint64_t)group_fadd() << 1,

@@ -104,6 +104,8 @@ using u32 = uint32_t;
 using u64 = uint64_t;
 using f32 = float;
 @spirv@
+constexpr u32 WARP_COUNTER_BYTES = 16;
+inline bool MeshFallbackCounters() { return false; }
 }  // namespace Shader::Backend::SPIRV
 
 // (spirv_to_dxil.h's runtime data)
@@ -440,6 +442,7 @@ struct State {
 
 @ring@
 
+inline void translator_init() {}
 @fallback@
 @template@;
 @immediates@
@@ -1959,7 +1962,8 @@ def cuts_of():
         ]),
         "list_copied": block(draw, "void list_copied() {"),
         "ring": between(draw, "constexpr uint32_t kIndirectSlots", "bool indirect_ready() {"),
-        "fallback": block(draw, "struct Fallback {") + " fb;\n" + between(draw, "constexpr uint64_t kOnesAt", "\n"),
+        "fallback": block(draw, "struct Fallback {") + " fb;\n" + between(draw, "constexpr uint64_t kOnesAt", "\n") +
+                    "\n" + block(draw, "uint64_t fallback_records_bytes() {"),
         "template": between(draw, "constexpr uint32_t kHeaderTemplate[10] = ", ";"),
         "immediates": block(draw, "struct Immediates {") + ";",
         "compute_runtime": block(draw, "void compute_runtime(ID3D12GraphicsCommandList* l, uint32_t x, uint32_t y, uint32_t z) {"),

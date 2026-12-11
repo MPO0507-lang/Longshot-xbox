@@ -6098,6 +6098,13 @@ void whole_view(ID3D12Resource* r, uint64_t bytes, uint64_t slot) {
     view_uav(r, nullptr, &u, {view_cpu.ptr + (SIZE_T)slot * view_step});
 }
 
+/// Records buffer size in bytes for one fallback slot or batch member, including the shared-warp counters tail when enabled
+uint64_t fallback_records_bytes() {
+    using namespace Shader::Backend::SPIRV;
+    return (uint64_t)(MESH_FALLBACK_HEADER_WORDS + MESH_FALLBACK_RECORD_WORDS) * 4 +
+           (MeshFallbackCounters() ? WARP_COUNTER_BYTES : 0);
+}
+
 /// The records buffer, and a payload buffer of `payload` bytes at least: made again larger when it is not, once the GPU is idle
 /// (the draws in flight read the old one through the same view)
 bool fallback_ready(uint64_t payload) {
@@ -6105,9 +6112,10 @@ bool fallback_ready(uint64_t payload) {
     static_assert(MESH_FALLBACK_DRAW_WORD == 0 && MESH_FALLBACK_ALLOC_WORD == 4 && MESH_FALLBACK_DISPATCH_WORD == 5 &&
                       MESH_FALLBACK_HEADER_WORDS == 8 && kOnesAt == MESH_FALLBACK_HEADER_WORDS * 4,
                   "the records' header as the template has it");
+    translator_init();
     if (!fb.tried) {
         fb.tried = true;
-        const uint64_t bytes = (uint64_t)(MESH_FALLBACK_HEADER_WORDS + MESH_FALLBACK_RECORD_WORDS) * 4;
+        const uint64_t bytes = fallback_records_bytes();
         if (!make_buffer(fb.records, bytes, D3D12_HEAP_TYPE_DEFAULT, "CreateCommittedResource (the mesh draws' records)") ||
             !make_buffer(fb.consts, 256, D3D12_HEAP_TYPE_UPLOAD, "CreateCommittedResource (the mesh draws' header)"))
             return fb.records.reset(), fb.consts.reset(), false;
@@ -6236,8 +6244,9 @@ uint64_t member_payload(const Program& p, bool indirect, uint32_t task_groups) {
 ID3D12Resource* batch_slot(uint32_t k) {
     using namespace Shader::Backend::SPIRV;
     if (k >= kBatchSlots) return nullptr;
+    translator_init();
     while (batch_slots_made <= k) {
-        const uint64_t bytes = (uint64_t)(MESH_FALLBACK_HEADER_WORDS + MESH_FALLBACK_RECORD_WORDS) * 4;
+        const uint64_t bytes = fallback_records_bytes();
         Ref<ID3D12Resource>& r = batch_records[batch_slots_made];
         if (!make_buffer(r, bytes, D3D12_HEAP_TYPE_DEFAULT, "CreateCommittedResource (a mesh batch's records)")) return nullptr;
         whole_view(r.get(), bytes, kBatchViews + batch_slots_made);
@@ -7084,9 +7093,7 @@ size_t pipelines_prepare(const Program& p) {
 std::string vram_more_line() {
     char b[200];
     snprintf(b, sizeof b, "mesh batches: %u slots of records, %llu MB, a payload of %llu MB; VRAM mirrors: %llu MB held",
-             batch_slots_made,
-             (unsigned long long)(((uint64_t)batch_slots_made * (Shader::Backend::SPIRV::MESH_FALLBACK_HEADER_WORDS +
-                                                                 Shader::Backend::SPIRV::MESH_FALLBACK_RECORD_WORDS) * 4) >> 20),
+             batch_slots_made, (unsigned long long)(((uint64_t)batch_slots_made * fallback_records_bytes()) >> 20),
              (unsigned long long)(batch_payload_bytes >> 20), (unsigned long long)(mirrors_bytes >> 20));
     return b;
 }
