@@ -166,9 +166,14 @@ def main():
             "7 Worker|longshot-game.exe+4010",              # f_180002000: f_80002000's wrapped body
             "7 sead::MainThread|ntdll.dll+1010",
             "12 sead::MainThread|longshot-game.exe+1010",   # frame 3 (8.5 to 13 ms)
-            "14 sead::MainThread|ntdll.dll+1010"]) + "\n", encoding="utf-8")   # after the last whole frame
+            "14 sead::MainThread|ntdll.dll+1010",           # after frame 3: the sampler pauses until 30 ms
+            "# t0_ns 1030000000",
+            "0 sead::MainThread|ntdll.dll+1010",            # in the frame from 20 to 31 ms, which began in the pause: left out
+            "3 sead::MainThread|longshot-game.exe+1010",    # frame 31 to 35 ms
+            "9 sead::MainThread|ntdll.dll+1010"]) + "\n", encoding="utf-8")   # frame 35 to 39 ms
         (fr / "presents.csv").write_text("frame,return_ns,interval_ns\n" + "".join(
-            f"{k},{e},0\n" for k, e in enumerate((1000500000, 1004500000, 1008500000, 1013000000))), encoding="utf-8")
+            f"{k},{e},0\n" for k, e in enumerate((1000500000, 1004500000, 1008500000, 1013000000, 1020000000, 1031000000, 1035000000,
+                                                    1039000000))), encoding="utf-8")
         (fr / "game.log").write_text("[hos host] boot: 16384 MB of memory, 0 MB of swap\n"
                                      "[hos host] vk: device 0: Test GPU, Vulkan 1.3, driver 0x1, type 2, id 1:2\n", encoding="utf-8")
         P = um.read_samples([str(fr)], t, None, {0x80001000: 7, 0x80002000: 9}.get, [])
@@ -193,15 +198,15 @@ def main():
     print("PASS: read_samples: layers (the NVN bridge with NVN to Vulkan), categories, threads and their own game functions; "
           "waits off the CPU, a resume's instants apart, a wrapped body on its function")
     F = P["frames"][0]
-    assert (F["end"], F["ms"], F["inst"]) == ([4.0, 8.0, 12.5], [4.0, 4.0, 4.5], [3, 2, 1]), F
-    assert F["threads"] == [["sead::MainThread", 1, [2, 1, 1]], ["Worker", 1, [0, 1, 0]]], F["threads"]
-    assert F["lay"] == {"game": [2, 2, 1]} and F["keys"] == [["f_80001000", 7], ["f_80002000", 9]], (F["lay"], F["keys"])
-    assert F["fns"] == [[[0, 2]], [[0, 1], [1, 1]], [[0, 1]]], F["fns"]
+    assert (F["end"], F["ms"], F["inst"]) == ([4.0, 8.0, 12.5, 34.5, 38.5], [4.0, 4.0, 4.5, 4.0, 4.0], [3, 2, 1, 1, 1]), F
+    assert F["threads"] == [["sead::MainThread", 1, [2, 1, 1, 1, 0]], ["Worker", 1, [0, 1, 0, 0, 0]]], F["threads"]
+    assert F["lay"] == {"game": [2, 2, 1, 1, 0]} and F["keys"] == [["f_80001000", 7], ["f_80002000", 9]], (F["lay"], F["keys"])
+    assert F["fns"] == [[[0, 2]], [[0, 1], [1, 1]], [[0, 1]], [[0, 1]], []], F["fns"]
     sp = P["specs"]
     assert sp["gpu"] == "Test GPU" and sp["ram_mb"] == "16384" and sp.get("os"), sp
     assert not any(t in str(v) for v in sp.values()), sp   # (no paths of this PC)
     print("PASS: read_samples: each sample in its frame (presents and samples on one clock), the frames sampled whole, "
-          "by thread, layer and function; the run's PC specs without paths")
+          "by thread, layer and function; frames in a pause of the sampler left out; the run's PC specs without paths")
     rep = um.measured(S)
     assert "## Measured time by thread" in rep and "| render | 40.00 |" in rep and "| layer |" in rep and "| Sleeper | 0.00 |" in rep, rep
 

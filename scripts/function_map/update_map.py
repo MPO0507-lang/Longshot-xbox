@@ -595,7 +595,7 @@ def read_samples(runs, maps, readobj, fn_of, gaps, top=8):
         path = pcpu.run_files(run) if Path(run).is_dir() else run
         if not path:
             sys.exit(f"update_map: {run} has no all.txt (HOS_SAMPLE_ALL)")
-        seen, seg, t0s, ev = set(), 0, [], []
+        seen, seg, t0s, ev, mine = set(), 0, [], [], collections.defaultdict(set)
         for line in psamples.lines(path):
             if (o := psamples.origin(line)) is not None:   # (each resume starts the sampler's ms again)
                 seg += 1
@@ -614,6 +614,7 @@ def read_samples(runs, maps, readobj, fn_of, gaps, top=8):
                 continue
             t_all[thread] += 1
             members[thread].add(raw)
+            mine[thread].add(raw)
             leaf = named[0]
             if names.blocked(leaf):   # (where it waits: the SDK entry or our function, and the game function that called it)
                 t_wait[thread][pcpu.wait_key(named)] += 1
@@ -633,9 +634,9 @@ def read_samples(runs, maps, readobj, fn_of, gaps, top=8):
         win = Path(run) / "sample-window.json" if Path(run).is_dir() else None
         fps = pcpu.window_of(run)[0] if win and win.exists() and json.loads(win.read_text(encoding="utf-8")).get("cut_ok") else None
         rates.append((len(seen), fps))
-        if win and (g := pcpu.log_stats(run).get("gpu_ms")):   # (the renderer's own GPU time a frame, from the run's log)
-            gpus.append(g)
-        if Path(run).is_dir() and (f := per_frame(run, t0s, seen, ev, members)):
+        if fps and (g := pcpu.log_stats(run).get("gpu_ms")):   # (the renderer's own GPU time a frame, from the run's log,
+            gpus.append((g, g * fps / 1000))                     # and its share of that run's own frame)
+        if Path(run).is_dir() and (f := per_frame(run, t0s, seen, ev, mine)):
             per_run.append(f)
     if not inst:
         sys.exit("update_map: --samples: no samples in " + ", ".join(runs))
@@ -683,11 +684,12 @@ def read_samples(runs, maps, readobj, fn_of, gaps, top=8):
                 "waits": [[wlab(w), round(100 * m / n, 1)] for w, m in t_wait[t].most_common(4)],
                 "fns": {str(i): pc(m) for i, m in t_game[t].items()}}
                for t, n in sorted(t_all.items(), key=lambda tn: (-t_cpu[tn[0]], tn[0]))]
-    gpu_ms = round(statistics.median(gpus), 2) if gpus else None
+    gpu_ms = round(statistics.median(g for g, _ in gpus), 2) if gpus else None
+    gpu_share = round(statistics.median(s for _, s in gpus), 4) if gpus else None
     for f in per_run:
         f["keys"] = [[lab(k), gidx(k)] for k in f["keys"]]
     return {"runs": [Path(r).name for r in runs], "fps": fps, "instants": inst, "layers": LAYERS, "gpu_ms": gpu_ms,
-            "limit": limit_of(fps, gpu_ms, threads),
+            "gpu_share": gpu_share, "limit": limit_of(fps, gpu_ms, threads, gpu_share),
             "cats": [[c, layer_of(c), pc(n), [[lab(k), pc(m), gidx(k)] for k, m in catfn[c].most_common(top)]] for c, n in cat.most_common()],
             "fn": {str(i): pc(n) for i, n in fn.items()}, "threads": threads, "frames": per_run,
             "specs": specs(runs[0]) if Path(runs[0]).is_dir() else {}}
@@ -732,12 +734,17 @@ def per_frame(run, t0s, seen, ev, members, top=16):
     if not ts:
         return None
     ends = [int(r["return_ns"]) for r in rows]
-    first = bisect.bisect_left(ends, ts[0]) + 1   # (the first frame that began after sampling did: its whole span is sampled)
-    last = bisect.bisect_right(ends, ts[-1]) - 1   # (the last one that ended before sampling did)
-    if last - first < 1:
+    by_seg = collections.defaultdict(list)   # (each stretch the sampler ran: a resume starts a new one, and a frame in a
+    for sg, ms in seen:                       # pause has no samples)
+        if sg >= 1:
+            by_seg[sg].append(at(sg, ms))
+    spans = [(min(v), max(v)) for v in by_seg.values()]
+    kept = [k for k in range(1, len(ends)) if any(lo <= ends[k - 1] and ends[k] <= hi for lo, hi in spans)]
+    if not kept:
         return None
-    n = last - first + 1
-    fidx = lambda t: (k - first) if first <= (k := bisect.bisect_left(ends, t)) <= last else -1
+    n, first = len(kept), kept[0]
+    pos = {k: j for j, k in enumerate(kept)}
+    fidx = lambda t: pos.get(bisect.bisect_left(ends, t), -1)
     inst = [0] * n
     for t in ts:
         if (k := fidx(t)) >= 0:
@@ -753,8 +760,8 @@ def per_frame(run, t0s, seen, ev, members, top=16):
     keys = sorted({k for c in fns for k, _ in c.most_common(top)})
     ki = {k: j for j, k in enumerate(keys)}
     base = ends[first - 1]
-    return {"run": Path(run).name, "end": [round((ends[first + k] - base) / 1e6, 2) for k in range(n)],
-            "ms": [round((ends[first + k] - ends[first + k - 1]) / 1e6, 2) for k in range(n)], "inst": inst,
+    return {"run": Path(run).name, "end": [round((ends[k] - base) / 1e6, 2) for k in kept],
+            "ms": [round((ends[k] - ends[k - 1]) / 1e6, 2) for k in kept], "inst": inst,
             "threads": [[t, len(members[t]) or 1, thr[t]] for t in keep], "lay": dict(lay), "keys": keys,
             "fns": [[[ki[k], c] for k, c in f.most_common(top)] for f in fns]}
 
@@ -788,13 +795,15 @@ def specs(run):
 SATURATED = 90   # (busy % at which a thread is taken to be the limit: it has no time left to do more each frame)
 
 
-def limit_of(fps, gpu_ms, threads):
+def limit_of(fps, gpu_ms, threads, gpu_share=None):
     """What most likely limits the frame, from the numbers: the GPU, a saturated thread or pool, or else the hand-offs
     between threads (perf.py cpu's reading, with every single thread rather than the two serial ones). Busy is
-    occupancy: it shows which thread has no time left, not which awaited job finishes last in each frame."""
+    occupancy: it shows which thread has no time left, not which awaited job finishes last in each frame. gpu_share:
+    the GPU's time over the frame of the run that measured it (runs at different frame rates are not mixed)."""
     frame = 1000 / fps if fps else None
-    gpu = f"The GPU takes {gpu_ms:.1f} of the {frame:.1f} ms a frame. " if frame and gpu_ms else ""
-    if frame and gpu_ms and gpu_ms > 0.8 * frame:
+    share = gpu_share if gpu_share is not None else gpu_ms / frame if frame and gpu_ms else None
+    gpu = f"The GPU takes {gpu_ms:.1f} ms, {100 * share:.0f} % of a frame. " if share is not None else ""
+    if share is not None and share > 0.8:
         return {"kind": "gpu", "thread": None, "text": gpu + "That is close to all of it: the GPU is the likely limit, and CPU "
                 "savings would mostly free CPU rather than raise the frame rate."}
     one = [t for t in threads if not t["pool"]]
@@ -903,7 +912,7 @@ def demo(n=24000, seed=7):
         for r in t["top"]:
             r[3] = a2i.get(r[0], -1)
     samples = {"runs": ["demo-run-1", "demo-run-2", "demo-run-3"], "fps": 96.0, "instants": 6000, "layers": LAYERS,
-               "gpu_ms": 4.6, "limit": limit_of(96.0, 4.6, th),
+               "gpu_ms": 4.6, "gpu_share": round(4.6 * 96 / 1000, 4), "limit": limit_of(96.0, 4.6, th),
                "cats": [[c, layer_of(c), round(v, 4), [[k, round(x, 4), a2i.get(k, -1)] for k, x in catfn[c].most_common(8)]] for c, v in cat.most_common()],
                "fn": {str(i): round(v, 4) for i, v in fnp.items()}, "threads": th,
                "frames": [demo_frames(rng, r, th, [f"f_{addr[i]:08x}" for i in hotfn[:30]], a2i) for r in ("demo-run-1", "demo-run-2")],
@@ -1053,7 +1062,8 @@ def measured(S):
                    "| run | frames | median ms | p99 ms | worst ms | slow | grew in the slow frames |\n|---|---:|---:|---:|---:|---:|---|\n")
         for F in S["frames"]:
             v = sorted(F["ms"])
-            med, slow = v[len(v) // 2], [k for k, x in enumerate(F["ms"]) if x > 1.5 * v[len(v) // 2]]
+            med = statistics.median(v)
+            slow = [k for k, x in enumerate(F["ms"]) if x > 1.5 * med]
             share = lambda ks, c, n: 100 * sum(c[k] for k in ks) / (sum(F["inst"][k] for k in ks) * n or 1)
             every = range(len(v))
             grew = max(((share(slow, c, n) - share(every, c, n), t) for t, n, c in F["threads"]), default=None) if slow else None

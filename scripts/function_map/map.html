@@ -326,6 +326,7 @@ function start(M) {
       for (const o of $("metric").querySelectorAll("button")) o.setAttribute("aria-pressed", o.dataset.v === "size");
       rebuild(false);
     }
+    $("thrpick").value = thr; $("thrpick").hidden = metric() !== "time";
     if (!root.items.includes(i)) { $("q").value = fname(i); rebuild(false); }
     if (!root.items.includes(i)) { $("cpu").value = 0; cpuLabel(); rebuild(false); }   // (hidden by the CPU filter)
     focus = i; view = root;
@@ -533,7 +534,7 @@ function start(M) {
       `<p class="note">Each sample is charged to the function it was in (the leaf). A game function in a list opens on the map; "Box size: CPU (measured)" on All functions sizes the map by this.</p>`;
   }
   const pickThread = j => { setThread(j); for (const o of $("metric").querySelectorAll("button")) o.setAttribute("aria-pressed", o.dataset.v === "time");
-    $("thrpick").value = j; if (mode !== "map") setMode("map"); else rebuild(false); if (pinned) showSel(pinned, true); };
+    $("thrpick").value = j; $("thrpick").hidden = false; if (mode !== "map") setMode("map"); else rebuild(false); if (pinned) showSel(pinned, true); };
   function threadView() {   // which thread limits the frame: each thread's time, running (by layer) or waiting
     const L = S.limit || {}, frame = S.fps ? 1000 / S.fps : null, lim = t => t.name === L.thread;
     const keep = S.threads.filter(t => t.busy >= 1 || lim(t)), quiet = S.threads.filter(t => !keep.includes(t));
@@ -551,9 +552,10 @@ function start(M) {
         `<div><h4>Busiest functions</h4>${fnList(t.top.map(([k, c, v, i]) => [k, v, i]))}</div>` +
         `<div><h4>Waits most in <span class="muted">(share of its time)</span></h4>${list(t.waits || [])}` +
         `${Object.keys(t.fns).length ? `<button data-j="${j}">Show its game functions on the map</button>` : ""}</div></div></details>`; };
-    const gpu = S.gpu_ms && frame ? `<div class="trow gpu"><div><span class="tname"><b>GPU</b> <span class="muted">its time a frame</span>` +
-      `${L.kind === "gpu" ? `<span class="badge">the limit</span>` : ""}</span><span class="tbar"><i style="width:${Math.min(100, 100 * S.gpu_ms / frame)}%;background:#33414e"></i><b class="sat"></b></span>` +
-      `<span class="tbusy">${Math.round(100 * S.gpu_ms / frame)} %</span><span class="tms">${S.gpu_ms.toFixed(2)} ms</span></div></div>` : "";
+    const gshare = S.gpu_share ?? (S.gpu_ms && frame ? S.gpu_ms / frame : 0);
+    const gpu = S.gpu_ms && gshare ? `<div class="trow gpu"><div><span class="tname"><b>GPU</b> <span class="muted">its time a frame</span>` +
+      `${L.kind === "gpu" ? `<span class="badge">the limit</span>` : ""}</span><span class="tbar"><i style="width:${Math.min(100, 100 * gshare)}%;background:#33414e"></i><b class="sat"></b></span>` +
+      `<span class="tbusy">${Math.round(100 * gshare)} %</span><span class="tms">${S.gpu_ms.toFixed(2)} ms</span></div></div>` : "";
     const title = {gpu: "The GPU limits the frame", thread: `${esc(L.thread)} limits the frame`, pool: `${esc(L.thread)} limits the frame`,
       chain: "No single thread limits the frame"}[L.kind] || "What limits the frame";
     $("mainview").innerHTML = specsHtml() + `<div class="verdict ${L.kind || ""}"><h2>${title}</h2><p>${esc(L.text || "")}</p></div>` +
@@ -578,9 +580,10 @@ function start(M) {
 
   // ---- Frames: each run's frame times; a selection of frames and what ran in it ----
   let fr = 0, fsel = null, typ = null, drag = null;   // the run shown, the selection [from, to] or "slow", the run's totals
-  let marks = [];   // regions marked with a note: {run, from, to, note}
+  let marks = [], ownMarks = [];   // regions marked with a note: {run, ri (its index), from, to, note}; this PC's, kept over an import
   const SLOW = 1.5;   // a frame this many times the median is slow
-  const fstat = F => { const v = [...F.ms].sort((a, b) => a - b); return {med: v[v.length >> 1], p99: v[Math.min(v.length - 1, Math.floor(0.99 * v.length))], worst: v[v.length - 1]}; };
+  const fstat = F => { const v = [...F.ms].sort((a, b) => a - b), h = v.length >> 1;
+    return {med: v.length % 2 ? v[h] : (v[h - 1] + v[h]) / 2, p99: v[Math.min(v.length - 1, Math.floor(0.99 * v.length))], worst: v[v.length - 1]}; };
   const selKs = F => { if (!fsel) return []; if (fsel === "slow") { const m = fstat(F).med; return F.ms.map((x, k) => x > SLOW * m ? k : -1).filter(k => k >= 0); }
     const out = []; for (let k = Math.max(0, fsel[0]); k <= Math.min(F.ms.length - 1, fsel[1]); k++) out.push(k); return out; };
   function sumOver(F, ks) {   // the frames' sampling instants, time, and samples on the CPU by thread, layer and function
@@ -610,8 +613,8 @@ function start(M) {
     }
     g.fillStyle = "#5a6672"; g.textAlign = "right"; g.fillText(`${top.toFixed(0)} ms`, L - 4, 8); g.fillText("0", L - 4, H);
     g.textAlign = "center"; g.textBaseline = "top";
-    const step = T > 40000 ? 10000 : T > 8000 ? 5000 : 1000;
-    for (let t = 0; t <= T; t += step) g.fillText(`${t / 1000} s`, X(t), H + 4);
+    const mag = 10 ** Math.floor(Math.log10(T / 5)), step = Math.max(1000, [1, 2, 5, 10].map(x => x * mag).find(x => T / x <= 8));
+    for (let t = 0, j = 0; t <= T && j < 30; t += step, j++) g.fillText(`${t / 1000} s`, X(t), H + 4);
     if (drag && drag[0] !== drag[1]) { const a = Math.min(...drag), b = Math.max(...drag); g.fillStyle = "rgba(37,125,224,.18)";
       g.fillRect(X(F.end[a] - F.ms[a]), 6, X(F.end[b]) - X(F.end[a] - F.ms[a]), H - 6); }
   }
@@ -655,11 +658,13 @@ function start(M) {
       fsel = a === b ? [Math.max(0, a - 2), a] : [a, b]; fselShow(); };
     fselShow();
   }
+  addEventListener("mouseup", ev => { if (drag && ev.target !== $("fchart")) { drag = null; if (mode === "frames") fchart(); } });
   function fselShow() {
     const F = S.frames[fr]; fchart(); marksShow();
     const ks = selKs(F);
     if (!ks.length) { $("fsel").innerHTML = `<h3>Nothing selected</h3><p>Pick a slow moment on the right, drag across the chart, or pool all the slow frames to see what ran in them, thread by thread, against a typical frame.</p>`; return; }
     const sel = sumOver(F, ks), st = fstat(F), few = sel.inst < 50;
+    if (!sel.inst) { $("fsel").innerHTML = `<h3>No samples here</h3><p>The sampler saw no instant in ${ks.length === 1 ? "this frame" : "these frames"}: they are shorter than its interval. Select a longer stretch, or pool all the slow frames.</p>`; return; }
     const d = (a, b) => { const x = a - b; return Math.abs(x) < 0.05 ? `<td class="muted">0</td>` : `<td class="${x > 0 ? "up" : "down"}">${x > 0 ? "+" : ""}${x.toFixed(2)}</td>`; };
     const what = fsel === "slow" ? `all ${ks.length} slow frames, pooled` : ks.length === 1 ? `frame ${ks[0] + 1}` : `frames ${ks[0] + 1}–${ks[ks.length - 1] + 1}, ${(F.end[ks[0]] / 1000 - F.ms[ks[0]] / 1000).toFixed(2)}–${(F.end[ks[ks.length - 1]] / 1000).toFixed(2)} s`;
     const share = (x, j) => x.inst ? 100 * x.thr[j] / (x.inst * F.threads[j][1]) : 0;   // (running: share of the time, per thread of a pool)
@@ -682,7 +687,7 @@ function start(M) {
       `<p><input id="fnote" type="text" placeholder="What happens here (it goes into the export: no game text)" style="width:70%" maxlength="300"> <button id="fmark">Mark this region</button></p>`;
     for (const tr of $("fsel").querySelectorAll("tr[data-i]")) tr.onclick = () => locate(+tr.dataset.i);
     $("fmark").onclick = () => { const a = ks[0], b = ks[ks.length - 1];
-      marks.push({run: F.run, from: fsel === "slow" ? -1 : a, to: fsel === "slow" ? -1 : b, note: $("fnote").value.trim()}); marksShow(); };
+      marks.push({run: F.run, ri: fr, from: fsel === "slow" ? -1 : a, to: fsel === "slow" ? -1 : b, note: $("fnote").value.trim()}); marksShow(); };
   }
   function marksShow() {
     const el = $("fmarks"); if (!el) return;
@@ -691,7 +696,7 @@ function start(M) {
       `<p class="note">None yet. Select frames, say what happens there, and mark them: marks go into the exported report.</p>`;
     for (const li of el.querySelectorAll("li")) li.onclick = ev => { const m = marks[+li.dataset.j];
       if (ev.target.dataset.x !== undefined) { marks.splice(+ev.target.dataset.x, 1); marksShow(); return; }
-      const j = S.frames.findIndex(f => f.run === m.run); if (j < 0) return;
+      const j = S.frames[m.ri] && S.frames[m.ri].run === m.run ? m.ri : S.frames.findIndex(f => f.run === m.run); if (j < 0) return;
       if (j !== fr) { fr = j; fsel = m.from < 0 ? "slow" : [m.from, m.to]; frameView(); } else { fsel = m.from < 0 ? "slow" : [m.from, m.to]; fselShow(); } };
   }
 
@@ -701,7 +706,7 @@ function start(M) {
     const byAddr = o => Object.fromEntries(Object.entries(o || {}).map(([i, v]) => [M.addr[i], v]));
     const R = {format: "longshot-perf-report", version: 1, made: new Date().toISOString(),
       map: {base: M.meta.base, main: M.meta.main, functions: N}, specs: S.specs || {}, marks,
-      samples: {runs: S.runs, fps: S.fps, instants: S.instants, gpu_ms: S.gpu_ms, layers: S.layers,
+      samples: {runs: S.runs, fps: S.fps, instants: S.instants, gpu_ms: S.gpu_ms, gpu_share: S.gpu_share, layers: S.layers,
         limit: S.limit && {kind: S.limit.kind, thread: S.limit.thread, text: S.limit.text},
         cats: S.cats.map(([c, l, v, top]) => [c, l, v, top.map(([k, x, i]) => [lab(k, i), x, A(i)])]), fn: byAddr(S.fn),
         threads: S.threads.map(t => ({name: t.name, pool: t.pool, n: t.n, serial: t.serial, cpu: t.cpu, busy: t.busy, lay: t.lay,
@@ -721,6 +726,7 @@ function start(M) {
     const lay = o => Object.fromEntries(Object.entries(o || {}).filter(([l]) => LAYER_ORDER.includes(l)).map(([l, v]) => [l, Array.isArray(v) ? v.map(n) : n(v)]));
     const kinds = ["gpu", "thread", "pool", "chain"];
     const X = {imported: true, runs: arr(D.runs).map(str), fps: n(D.fps) || null, instants: n(D.instants), gpu_ms: n(D.gpu_ms) || null,
+      gpu_share: D.gpu_share == null ? null : n(D.gpu_share),
       layers: Object.fromEntries(Object.entries(D.layers || {}).map(([k, v]) => [k, str(v)])),
       limit: D.limit && kinds.includes(D.limit.kind) ? {kind: D.limit.kind, thread: D.limit.thread == null ? null : str(D.limit.thread), text: str(D.limit.text)} : null,
       cats: arr(D.cats).map(([c, l, v, top]) => [str(c), LAYER_ORDER.includes(l) ? l : "unclassified", n(v), arr(top).map(([k, x, a]) => [str(k), n(x), I(a)])]),
@@ -731,15 +737,20 @@ function start(M) {
         threads: arr(F.threads).map(([t, m, c]) => [str(t), n(m) || 1, arr(c).map(n)]), lay: lay(F.lay),
         keys: arr(F.keys).map(([k, a]) => [str(k), I(a)]), fns: arr(F.fns).map(f => arr(f).map(([k, c]) => [n(k), n(c)]))})),
       specs: Object.fromEntries(Object.entries(R.specs || {}).map(([k, v]) => [k, str(v)]))};
-    X.frames = X.frames.filter(F => F.ms.length && F.ms.length === F.end.length && F.ms.length === F.inst.length);
-    S = X; marks = arr(R.marks).map(m => ({run: str(m.run), from: n(m.from), to: n(m.to), note: str(m.note)}));
+    X.frames = X.frames.filter(F => { const k = F.ms.length;   // (a run whose arrays don't all have a value a frame is left out)
+      return k && [F.end, F.inst, F.fns, ...F.threads.map(t => t[2]), ...Object.values(F.lay)].every(a => a.length === k) &&
+        F.fns.every(f => f.every(([j]) => j >= 0 && j < F.keys.length && Number.isInteger(j))) &&
+        F.end.every((e, j) => e >= 0 && e < 864e5 && (!j || e >= F.end[j - 1])); });
+    const m2 = arr(R.marks).filter(m => m && typeof m === "object").map(m => ({run: str(m.run), ri: n(m.ri), from: n(m.from), to: n(m.to), note: str(m.note)}));
+    if (S === OWN) ownMarks = marks;
+    S = X; marks = m2;
     fr = 0; fsel = null; samplesReady();
     const sp = X.specs, other = R.map && R.map.base && R.map.base !== M.meta.base;
     $("rbanner").innerHTML = `Their report: ${esc([sp.cpu, sp.gpu, sp.os].filter(x => x).join(", ") || "no specs")}, made ${esc(str(R.made).slice(0, 10))}.` +
       (miss.size ? ` <b>${miss.size} of its functions aren't on this map</b>${other ? " (made from another build)" : ""}.` : other ? " Made from another build." : "") +
       (OWN ? `<button id="ownbtn">Back to this PC's runs</button>` : "");
     $("rbanner").hidden = false;
-    if ($("ownbtn")) $("ownbtn").onclick = () => { S = OWN; marks = []; fr = 0; fsel = null; samplesReady(); $("rbanner").hidden = true; setMode(mode); };
+    if ($("ownbtn")) $("ownbtn").onclick = () => { S = OWN; marks = ownMarks; fr = 0; fsel = null; samplesReady(); $("rbanner").hidden = true; setMode(mode); };
     setMode(mode === "map" ? "overhead" : mode);
   }
   $("exportbtn").onclick = exportReport;
@@ -856,13 +867,14 @@ function start(M) {
   function tourShow() {
     const steps = TOUR.filter(t => S || !t[4]), [sel, h, text, m] = steps[tourAt];
     if (m && m !== mode) setMode(m);
+    document.querySelector(sel).scrollIntoView({block: "nearest"});
     const r = document.querySelector(sel).getBoundingClientRect(), hole = $("tourhole"), card = $("tourcard");
     Object.assign(hole.style, {left: r.left - 4 + "px", top: r.top - 4 + "px", width: r.width + 8 + "px", height: r.height + 8 + "px"});
     card.innerHTML = `<h2 id="tourh">${h}</h2><p>${text}</p><div class="tnav"><span>${tourAt + 1} of ${steps.length}</span>` +
       `${tourAt ? `<button type="button" id="tback">Back</button>` : ""}<button type="button" class="primary" id="tnext">${tourAt + 1 < steps.length ? "Next" : "Done"}</button></div>`;
     const cw = card.offsetWidth, ch = card.offsetHeight, below = r.bottom + 12 + ch < innerHeight;
     card.style.left = Math.max(12, Math.min(r.left, innerWidth - cw - 12)) + "px";
-    card.style.top = (below ? r.bottom + 12 : r.height > innerHeight / 2 ? r.top + 16 : Math.max(12, r.top - ch - 12)) + "px";
+    card.style.top = Math.max(12, Math.min(innerHeight - ch - 12, below ? r.bottom + 12 : r.height > innerHeight / 2 ? r.top + 16 : r.top - ch - 12)) + "px";
     $("tnext").onclick = () => tourAt + 1 < steps.length ? (tourAt++, tourShow()) : tourEnd();
     if ($("tback")) $("tback").onclick = () => { tourAt--; tourShow(); };
     $("tnext").focus();
