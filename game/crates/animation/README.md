@@ -120,7 +120,9 @@ predate the reads taken before the kernel and the copy of the result.
 `animation.pass` is a worker jump inside the model routine. The binding-source observer runs first. At the site
 the hook reads the model, binding source and primary mask bit. Its kernel samples clips, blends layers and builds
 or scatters bone matrices for models up to 512 bones. It handles the angle-only rotation-row method and the uncached
-sampler. It accepts either stock pose conversion method when the method skips every record it visits.
+sampler. A model can supply its own bindings. The primary part keeps its initial state pointer and resolves each
+active group through the current binding table. It accepts either stock pose conversion method when the method skips
+every record it visits.
 For a pose observer it compares only the method the current path would call with that entry's default identity.
 A nondefault method leaves the primary part to the game. When the pass answers, it does the curves and bone
 matrices itself. When it declines, the lifted primary part runs with the leaf hooks as `HOS_NATIVE_ANIMATION` says.
@@ -131,8 +133,9 @@ in place and stages its writes in that store.
 The host checks each span against the guest window and excludes the running routine's stack frames.
 Before publishing anything, the hook checks every run's source and size. It resolves the destinations as one
 enclosing range outside the image and the stack frames when possible, or validates each destination separately.
-Resolving a range touches no guest pages. The hook copies the runs in their original order, marks the written
-pages and returns a nonzero answer. The jump then reaches the secondary part. A decline
+Resolving a range touches no guest pages. The hook copies the runs in their original order, including any object
+status bytes that land in either argument header, marks the written pages and returns a nonzero answer.
+The jump then reaches the secondary part. A decline
 returns zero and the translated primary part executes on the original memory. The pending list, secondary
 targets and material records execute in the game on both paths. The kernel runs inside
 `native_hook::fp::at_default`, which may leave a sticky flag the kernel raised.
@@ -162,13 +165,15 @@ turning it on or off lifts again. Run `HOS_NATIVE_ANIMATION_PASS=check`
 on a build without the setting and the pass falls back to the translated code, with a log line saying the build
 lacks `LONGSHOT_CHECK_SITES=1`. Measure CPU time on a plain build, never on a check build.
 It checks the selection and pose fields, clips, layers, caches, accumulators, object status and output bones,
-including scatter indices named by the bindings. It also checks the continuation's live registers, saved frame
-arguments and floating-point controls and status. An incomplete snapshot or an entry that never reaches its
+including scatter indices named by the bindings. The independent walk follows the changed binding table when
+a status store reaches its pointer and includes status bytes in the model or binding-source header. It also checks
+the continuation's live registers, saved frame arguments and floating-point controls and status.
+An incomplete snapshot or an entry that never reaches its
 comparison counts as unchecked. The game continues with its own result.
 
 On an answered call each view lies on pages the routine reads or writes or inside the loaded image. The
 Unicorn proof checks the pages viewed and the bytes published, including stores of unchanged values.
-A fresh Codex Sol (`gpt-6.2-sol`) session wrote the round-two kernel from the public files of the round-two kit.
+Fresh Codex Sol (`gpt-6.2-sol`) sessions wrote, sped up and fixed the kernel using the round-three kit's public files.
 See the [provenance and proof](../../../docs/dev/reference/native-animation/README.md#the-model-pass).
 
 ## Main parts
