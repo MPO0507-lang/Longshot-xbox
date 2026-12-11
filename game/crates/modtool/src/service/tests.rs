@@ -1928,3 +1928,30 @@ fn a_folder_the_profile_reads_otherwise_is_refused_and_the_old_mod_stays() {
     super::write_files(ok, &to, &hash(&files[..1])).unwrap();
     assert_eq!(std::fs::read_to_string(to.join("mod.toml")).unwrap(), "id = \"me/own\"\n");
 }
+
+/// F16: a package the profile's reader would read as other files than the mod (its files in a top folder, or with
+/// files a mod never ships) is added as the mod's folder, never kept as a package whose hash would not be the mod's.
+#[test]
+fn a_package_the_profile_reads_otherwise_is_added_as_a_folder() {
+    let w = World::new("add-otherwise");
+    let dir = w.b.profile_dir.clone().unwrap();
+    let src = Scratch::new("add-otherwise-src");
+    // (a top folder)
+    let files = mod_files("me/wrapped", "1.0.0", "");
+    let inner: Vec<(String, Vec<u8>)> = files.iter().map(|(p, b)| (format!("MyMod/{p}"), b.clone())).collect();
+    let f = src.write("wrapped.lsmod", lsmod(&borrowed(&inner)));
+    let r = w.cli(Op::AddFile(PathArgs { path: arg(&f), ..PathArgs::default() }));
+    assert_eq!(r["sha256"], hash(&files));
+    assert_eq!(w.pin("me/wrapped"), Some(Pin::Manual { path: "mods/me~wrapped".into() }));
+    assert!(dir.join("mods/me~wrapped/mod.toml").is_file() && !dir.join("mods/me~wrapped.lsmod").exists());
+    // (files a mod never ships beside its own)
+    let files = mod_files("me/extra", "1.0.0", "");
+    let mut with: Vec<(String, Vec<u8>)> = files.clone();
+    with.push(("test/a.test.ts".into(), b"test".to_vec()));
+    with.push((".gitignore".into(), b"x".to_vec()));
+    let f = src.write("extra.lsmod", lsmod(&borrowed(&with)));
+    let r = w.cli(Op::AddFile(PathArgs { path: arg(&f), ..PathArgs::default() }));
+    assert_eq!(r["sha256"], hash(&files));
+    assert_eq!(w.pin("me/extra"), Some(Pin::Manual { path: "mods/me~extra".into() }));
+    assert!(!dir.join("mods/me~extra/test").exists(), "what never ships is not written");
+}

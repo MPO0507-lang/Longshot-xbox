@@ -1634,10 +1634,19 @@ fn add_file(a: &PathArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
     } else {
         let staged = scratch.path().join("package");
         copy_package(path, &staged)?;
-        // (kept as a package only when the profile's own reader of a package takes it, as the game's does)
-        let as_package = !zip && mod_store::PackageFiles::open(&staged, None).is_ok();
-        let limits = if as_package { content::archive::Limits::default() } else { own_package_limits() };
-        let m = sources::read_package_file(&staged, &scratch.path().join("files"), &limits, None, env.cancelled)?;
+        let m = sources::read_package_file(
+            &staged,
+            &scratch.path().join("files"),
+            &own_package_limits(),
+            None,
+            env.cancelled,
+        )?;
+        // (kept as a package only when the profile's own reader of a package reads it as this mod: its content hash
+        // the same. A package in a top folder, or with files a mod never ships (tests, dot files), reads otherwise
+        // there, and one past the game's limits not at all: those are added as the folder, checked as it is written)
+        let as_package = !zip
+            && mod_store::PackageFiles::open(&staged, None)
+                .is_ok_and(|p| mod_store::ModFiles::hash(&p) == m.sha256.as_str());
         (m, as_package.then_some(staged))
     };
     // (one only written down is not in the profile to the player: added with no --replace)
