@@ -84,7 +84,8 @@ export type Shop = {
     /** `way: "game"`: the game's shop changed in place. */
     readonly game?: GameShop;
 };
-/** A game map's folder under `Banc/` and the name the game plays it by: its name without its age and variant. */
+/** A game map's folder under `Banc/`: its name without its age and variant. (The game plays it by its full name, with
+ *  its age: `state().map`, which rules.prices matches.) */
 export declare const gameMapFolder: (map: string) => string;
 /** A placement id as `rules.prices` takes a giver: 16 hex digits, no `0x`. */
 export declare const giverId: (hash: string) => string;
