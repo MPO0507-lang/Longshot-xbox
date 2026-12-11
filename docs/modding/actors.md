@@ -490,12 +490,18 @@ if (link && bones?.some((b) => b.name === "Head")) {
   on the actor, and the game takes it in one frame: no frame shows half of it. A bone named twice takes its last
   entry; an empty list clears the pose.
 - **Planting a bone**: `plant: true` on a bone keeps it where the game's own transforms put it that frame (a foot on
-  the ground, a hand on a ledge), whatever the pose does above it: after the pose, the engine turns the bone's parent
-  and grandparent (the shin and the thigh, for a foot) so it reaches there, the parent bent on the side the pose bends
-  it, every frame and in the engine (no `pose` read). Its `rotation` (for `add`) turns it from the game's in its own
-  axes; left out, it keeps the game's turn. A crouch lowers the hips and plants both feet:
+  the ground, a hand on a ledge) while the pose moves what is above it: after the pose, the engine turns the bone's
+  parent and grandparent (the shin and the thigh, for a foot) so it reaches there, every frame and in the engine (no
+  `pose` read). The parent bends on the side the pose bends it; a chain straight as posed bends the way the game bends
+  it, and one straight there too bends toward the model's front (a knee forward). Its `rotation` (for `add`) turns it
+  from the game's in its own axes; left out, or for `set`, it keeps the game's turn. A crouch lowers the hips and
+  plants both feet:
   `setPose(link.actor, [{ bone: "hips", translation: { y: -0.3 } }, { bone: "footL", plant: true }, { bone: "footR", plant: true }])`.
-  Scales along the chain are taken as one.
+  The limits: the bone needs a parent and a grandparent, and their lengths reach only so far: a pose that moves the
+  hips farther from the foot than the leg is long leaves the foot as near as the straight leg gets, toward where the
+  game put it. A segment of no length is not planted (the bone is posed as without `plant`). When two planted bones
+  would turn the same bones (a hand and its finger), the one nearer the root is planted and the other is posed as
+  without `plant`. Scales along the chain are taken as one.
 - **What `pose` reads** is each bone's transform as the game's skeleton holds it when called (the game writes it on its
   own threads): an animated bone reads as its animation left it, since a pose is written only for the frame's
   matrices; a bone no animation moves reads as posed. The first call for an
