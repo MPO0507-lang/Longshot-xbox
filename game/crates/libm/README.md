@@ -4,7 +4,7 @@ The Rust builder resolves the wired SDK maths exports listed in `host/sdk_maths.
 
 `HOS_NATIVE_LIBM` defaults to on. Use `0` to leave the shared enable byte clear and run the lifted functions without a host call or `check` to compare each eligible native answer with the lifted result. The comparison runs on the original context, suppresses nested native maths on that guest context, and keeps the lifted result. The native candidate uses local outputs, so check mode never has to restore guest buffers. Check mode or `HOS_NATIVE_LIBM_LOG=1` enables per-export periodic and shutdown counters for answers, decline reasons, comparisons and mismatches. The first mismatch per export logs the input, FPCR and both results when it happens. Each thread adds its counts to the totals every 256 calls, and the final line adds only the shutting-down thread's, so it leaves out each other thread's last calls (fewer than 256). Check mode takes one process-wide lock twice per compared call to note the guest contexts being compared, which changes thread timing a little in that mode.
 
-The builder emits each selected entry hook when it lifts the SDK. The switch is read later at startup. The wired entries still load the enable byte and branch with `HOS_NATIVE_LIBM=0`. The paired kit measured 0.014 to 0.029 ns per call for the disabled branch over the empty loop with clean host FP flags. Unwired SDK functions run their lifted bodies without an enable-byte check. `fmodf` and `round` operate on the argument bits and leave MXCSR untouched.
+The builder emits each selected entry hook when it lifts the SDK. The switch is read later at startup. The wired entries still load the enable byte and branch with `HOS_NATIVE_LIBM=0`. `fmodf` and `round` operate on the argument bits and leave MXCSR untouched.
 
 The direct entries for `exp2f`, `cosf`, `log10f` and `asinf` pass their gates, then tail-call a result writer compiled in the same translation unit as the vendored kernel. The writer returns to the lift after storing V0.
 
@@ -14,27 +14,29 @@ The C entries require x86-64-v3 and accept FPCR zero or FZ alone. A game thread'
 
 ## Entry selection
 
-The paired kit measured the kernel through the direct C entry against main's lift at `0ffba5481`. The table gives main / ours in nanoseconds per answered call on ordinary finite inputs with clean host FP flags. The numbers are medians of five runs on one pinned core, each with 51 rounds and 128 repeats. A run's arms share an offset of up to 0.4 ns that changes from run to run, so compare main and ours within a table, not across tables.
+The paired kit measured the kernels through the direct C entries against main's lift at `0ffba5481`. The table gives main / ours in nanoseconds per answered call on ordinary finite inputs with clean host FP flags. The numbers are medians of five runs pinned to core 6 of a Ryzen 9 5900X, each with 51 rounds and 128 repeats. Compare main and ours within each row. The disabled branch measured under 0.1 ns per call over the empty loop in the ordinary runs.
 
 | SDK export | FZ off | FZ on | Entry decision |
 |---|---:|---:|---|
-| `powf` | 26.48 / 7.80 | 26.48 / 7.80 | wired |
-| `expf` | 24.47 / 3.49 | 24.45 / 3.49 | wired |
-| `exp2f` | 6.99 / 3.01 | 6.96 / 3.01 | wired |
-| `sinf` | 22.47 / 3.87 | 22.47 / 3.87 | wired with stack residue |
-| `cosf` | 11.81 / 3.88 | 11.81 / 3.88 | wired |
-| `sincosf` | 17.16 / 9.34 | 17.14 / 9.35 | wired with stack residue |
-| `acos` | 12.16 / 4.87 | 12.16 / 4.87 | wired |
-| `acosf` | 4.99 / 3.47 | 4.99 / 3.47 | wired |
-| `atan2f` | 31.81 / 12.87 | 31.81 / 12.88 | wired with stack residue |
-| `logf` | 16.95 / 3.48 | 16.95 / 3.48 | wired |
-| `log2f` | 25.94 / 3.01 | 25.94 / 3.01 | wired |
-| `log10f` | 24.76 / 5.72 | 24.76 / 5.72 | wired |
-| `atanf` | 20.54 / 3.88 | 20.54 / 3.88 | wired |
-| `tanf` | 6.42 / 3.49 | 6.41 / 3.49 | wired |
-| `asinf` | 16.96 / 2.87 | 16.97 / 2.90 | wired |
-| `fmodf` | 20.54 / 5.17 | 17.74 / 5.17 | wired |
-| `round` | 7.29 / 2.23 | 7.29 / 2.17 | wired |
+| `powf` | 31.20 / 13.04 | 30.21 / 12.91 | wired |
+| `expf` | 31.14 / 5.83 | 30.91 / 5.88 | wired |
+| `exp2f` | 13.45 / 4.87 | 13.44 / 5.08 | wired |
+| `sinf` | 23.41 / 9.40 | 23.21 / 9.39 | wired with stack residue |
+| `cosf` | 21.23 / 7.62 | 21.24 / 7.59 | wired |
+| `sincosf` | 28.40 / 14.94 | 28.16 / 14.95 | wired with stack residue |
+| `acos` | 17.66 / 8.81 | 17.54 / 8.79 | wired |
+| `acosf` | 8.83 / 6.22 | 8.80 / 6.23 | wired |
+| `atan2f` | 33.28 / 22.33 | 33.07 / 22.09 | wired with stack residue |
+| `logf` | 17.35 / 5.42 | 17.26 / 5.46 | wired |
+| `log2f` | 28.18 / 5.73 | 28.06 / 5.63 | wired |
+| `log10f` | 25.10 / 8.40 | 25.02 / 8.40 | wired |
+| `atanf` | 20.76 / 8.55 | 20.78 / 8.44 | wired |
+| `tanf` | 11.12 / 5.99 | 11.06 / 6.07 | wired |
+| `asinf` | 19.81 / 5.68 | 19.64 / 5.80 | wired |
+| `fmodf` | 33.61 / 8.78 | 33.45 / 9.14 | wired |
+| `round` | 6.27 / 3.75 | 6.15 / 3.77 | wired |
+
+Inlining the write-watch widened `sincosf`'s advantage against the lift by 2.84 ns with FZ off and 3.29 ns with FZ on in the paired comparison. The retained tail calls had their largest effect on `log10f`, whose advantage widened by 1.05 and 1.22 ns in the final comparison. A direct `stmxcsr` control read cost 0.77 to 2.00 ns more across six unary exports and both modes. A `ptest` comparison gave mixed results, so the entries use the packed compare and movemask.
 
 Before #2235, an in-game A/B at a 60 fps cap measured 0.53 % less process CPU time with the six hooks wired at the time (`powf`, `expf`, `acos`, `log2f`, `log10f`, `tanf`). The test ran three times per side, with A/A noise of about ±1 %. The December 6, 2026 in-game check found zero mismatches after a few minutes each in child Market and child Kakariko with every native switch at `check`. The earlier timed path wrote MXCSR twice per answer. No Intel CPU has been measured yet.
 
