@@ -186,8 +186,15 @@ impl Claims {
     pub fn gone(&mut self, id: &str) {
         self.held.retain(|c, h| {
             if h.holds(id) {
-                host_sys::log::info(&format!("script runtime: {id} stopped: the claim {c} is free"));
                 h.holders.retain(|(m, _)| m != id);
+                if h.holders.is_empty() {
+                    host_sys::log::info(&format!("script runtime: {id} stopped: the claim {c} is free"));
+                } else {
+                    let others = h.holders.iter().map(|(m, _)| m.as_str()).collect::<Vec<_>>().join(", ");
+                    host_sys::log::info(&format!(
+                        "script runtime: {id} stopped: it no longer holds the shared claim {c} ({others} still do)"
+                    ));
+                }
             }
             !h.holders.is_empty()
         });
