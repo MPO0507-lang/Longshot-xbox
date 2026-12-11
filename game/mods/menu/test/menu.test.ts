@@ -580,7 +580,6 @@ const FOUND = {
  *  `hidden = true`, is none: the menu is never handed it, and its manifest refuses it a place.) */
 const NOT_ROWS: Record<string, string> = {
   time_speed: "a campaign system's own setting (system/campaign-maps), on its mod's page: its campaign's day, not the game's",
-  gameLook: "a campaign system's own setting (system/campaign-maps), on its mod's page: its campaign's maps' look",
 };
 /** The kinds the menu has no input for when they have no place: a mod's keybind is rebound on the Mods tab's Keybinds
  *  page, every mod's together (a placed one, the Compact menu key, is a row of its own). */
