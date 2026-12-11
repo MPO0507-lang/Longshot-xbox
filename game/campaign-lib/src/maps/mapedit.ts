@@ -1,7 +1,8 @@
 // A campaign's edit of one of the game's maps (data/mapedits/<id>/mapedit.json, `flame.mapedit/2`: the maps submod's
 // docs/mapedit.md): its placements removed, moved, turned, sized or made another actor, a parameter of theirs changed
 // (`Dynamic/<key>`: a chest's drop, a door's flag), and new ones added, with their parameters or not, each named
-// by its `Hash`, as Longshot's placement patches name them (its docs/modding/files.md, "Placements in a map"). Written
+// by its `Hash`, as Longshot's placement patches name them (its docs/modding/files.md, "Placements in a map"), and
+// placements there only under a flag (`presence`, kept at run time: ../data/keep-presence.ts). Written
 // by the catalog submod's Blender tool (game/campaign-tools/catalog/tools/game_map.py) from a working copy of the game map; the game's
 // terrain, collision and baked light stay the game's. The maps submod's content part gives each layer's ops to
 // longshot/content's `patch` (`patchesOf`).
@@ -9,6 +10,7 @@
 import files from "../data/files.ts";
 
 import { At, GAME_NAME, ID, type Json, type Versions, assetFiles, dataDir, list, number, object, readFile, text, parsed } from "../data/read.ts";
+import { type Kept, type Presence, placementId, readPresence } from "../data/presence.ts";
 
 /** The folder of the campaign's edits of game maps, in its data folder. */
 export const MAPEDITS = "mapedits";
@@ -38,7 +40,13 @@ export type MapEdit = {
    *  applied to it; the game's map stays as it is. Left out, the edit is the game map's own. */
   readonly as?: string;
   readonly ops: { readonly [layer in Layer]: readonly PlacementOp[] };
+  /** Placements of the game map there only under a flag (`presence`): kept at run time by the maps submod (a game
+   *  placement cannot be given a Presence by a patch yet: ../data/keep-presence.ts). */
+  readonly presence?: readonly PlacementPresence[];
 };
+
+/** A placement of the game map there only while a flag says so: its `Hash`, the flag, `not` for while it is clear. */
+export type PlacementPresence = Presence & { readonly hash: string };
 
 /** A game map's name: its folder, then its age and variant (`KakarikoVillage_Adult_Alternative`). */
 const MAP_NAME = /^[A-Z][A-Za-z0-9]*(_[A-Za-z0-9]+)*$/;
@@ -115,7 +123,7 @@ export const MAPEDIT: Versions<MapEdit> = {
   current: 2,
   migrate: { 1: (v) => v },
   read(o, at) {
-    object(o, at, ["format", "id", "map", "as", "static", "dynamic"]);
+    object(o, at, ["format", "id", "map", "as", "static", "dynamic", "presence"]);
     const id = text(o.id, at.field("id"), { pattern: ID });
     const map = text(o.map, at.field("map"), { pattern: MAP_NAME });
     const as = o.as === undefined ? undefined : text(o.as, at.field("as"), { pattern: OWN });
@@ -130,7 +138,28 @@ export const MAPEDIT: Versions<MapEdit> = {
         seen.add(key);
       }
     }
-    return as === undefined ? { id, map, ops } : { id, map, as, ops };
+    const pa = at.field("presence");
+    const presence = o.presence === undefined ? undefined : list(o.presence, pa, { max: 64 }).map((v, i) => {
+      const a = pa.index(i);
+      const w = object(v, a, ["hash", "flag", "not"]);
+      const hash = text(w.hash ?? a.field("hash").fail("wants the placement's Hash (0x and hex digits)"), a.field("hash"), { pattern: HASH });
+      const { hash: _, ...rest } = w;
+      return { hash, ...readPresence(rest, a) };
+    });
+    if (presence !== undefined) {
+      // (a copy's placements are given hashes of their own: its run-time names are not the game map's)
+      if (as !== undefined) pa.fail(`is for the game's ${map} itself: a copy made with "as" has placements of its own ids (not yet)`);
+      const seen = new Map<string, number>();
+      presence.forEach((p, i) => {
+        const other = seen.get(placementId(p.hash));
+        if (other !== undefined) pa.index(i).field("hash").fail(`is presence[${other}]'s too: one flag a placement`);
+        seen.set(placementId(p.hash), i);
+        const removed = LAYERS.some((l) => ops[l].some((op) => op.op === "remove" && placementId(op.hash) === placementId(p.hash)));
+        if (removed) pa.index(i).field("hash").fail(`is removed by this edit: a placement removed is never there`);
+      });
+    }
+    const out = as === undefined ? { id, map, ops } : { id, map, as, ops };
+    return presence === undefined ? out : { ...out, presence };
   },
 };
 
@@ -141,8 +170,17 @@ export function readMapEditFile(file: string, value: Json): MapEdit {
   return e;
 }
 
-/** Every edit of a game map the campaign has (a broken one throws, naming the file). */
-export function readMapEdits(): MapEdit[] {
+/** The placements the edits keep there only under a flag (`presence`), as ../data/keep-presence.ts takes them; `on`
+ *  says whether one is there now (null: not known yet). */
+export function presenceOf(edits: readonly MapEdit[], on: (p: Presence) => boolean | null): Kept[] {
+  return edits.flatMap((e) =>
+    (e.presence ?? []).map((p) => ({ map: e.map, placement: placementId(p.hash), what: `${e.id} ${p.hash}`, there: () => on(p) })),
+  );
+}
+
+/** Every edit of a game map the campaign has (a broken one throws, naming the file). `read`: a file's text (the
+ *  runtime's, from loadData; the content stage reads at once). */
+export function readMapEdits(read: (file: string) => string = files.textSync): MapEdit[] {
   // (a campaign with no edit has no folder of them: files.list throws NotFoundError; files.exists is for files)
   let listed: readonly string[];
   try {
@@ -151,7 +189,7 @@ export function readMapEdits(): MapEdit[] {
     if (e instanceof Error && e.name === "NotFoundError") return [];
     throw e;
   }
-  return assetFiles(() => listed, dataDir(MAPEDITS), "mapedit").map((file) => readMapEditFile(file, parsed(file, files.textSync(file))));
+  return assetFiles(() => listed, dataDir(MAPEDITS), "mapedit").map((file) => readMapEditFile(file, parsed(file, read(file))));
 }
 
 /** A game map's folder under `Banc/`: its name without its age and variant (`KakarikoVillage_Adult_Alternative` is in
