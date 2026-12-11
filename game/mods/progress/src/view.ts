@@ -29,7 +29,7 @@ export interface Line {
 
 /** The catalogue and its lists, as longshot/progress's catalogue() and lists() give them */
 export interface Catalogue {
-  lines: Line[];
+  lines: readonly Line[];
   /** How many chapters the story has */
   chapters: number;
   /** Every key a line's place or area can be */
@@ -44,11 +44,10 @@ export interface Catalogue {
   rewards: string[];
 }
 
-/** The catalogue as the window keeps it, from longshot/progress's catalogue() (its lines) and lists() */
+/** The catalogue as the window keeps it, from longshot/progress's catalogue() (its lines, as they are) and lists() */
 export function catalogueOf(lines: readonly Line[], ls: ReturnType<typeof lists>): Catalogue {
   return {
-    lines: lines.map(({ id, kind, area, place, chapter, reward, placements }) =>
-      ({ id, kind, area, place, chapter, reward, placements })),
+    lines,
     chapters: ls.chapters.length,
     places: ls.places.map((p) => p.key),
     areas: ls.areas.map((a) => a.key),
@@ -58,21 +57,9 @@ export function catalogueOf(lines: readonly Line[], ls: ReturnType<typeof lists>
   };
 }
 
-/** A line's state now */
-export interface State {
-  done: boolean;
-  /** Feasible now (done or not): one of its paths has every requirement met */
-  feasible: boolean;
-}
-
-const DONE: State = { done: true, feasible: true };
-const AVAILABLE: State = { done: false, feasible: true };
-const LOCKED: State = { done: false, feasible: false };
-
-/** A state of longshot/progress's states() as the window reads it */
-export function stateOf(s: string): State {
-  return s === "done" ? DONE : s === "available" ? AVAILABLE : LOCKED;
-}
+/** A line's state now, as longshot/progress's states() says it: "available", not done and feasible now (one of its
+ *  paths has every requirement met) */
+export type State = "done" | "available" | "locked";
 
 /** Each kind's built-in icon (longshot/ui's Icon names) */
 export const KIND_ICONS: Record<string, IconName> = {
@@ -88,7 +75,7 @@ export function marks(c: Catalogue, states: State[], positions: ReadonlyMap<stri
   const out: { line: number; at: [number, number, number]; d: number }[] = [];
   const far = from ? reach * reach : Infinity;
   for (let i = 0; i < c.lines.length; i++) {
-    if (states[i].done || !states[i].feasible)
+    if (states[i] !== "available")
       continue;
     // (a Gold Skulltula's placement is its second id (+2), not the first: both are listed)
     for (const id of c.lines[i].placements) {
@@ -224,7 +211,7 @@ export type Show = (typeof SHOWS)[number];
 /** The current chapter: the first whose story is not done (the last when all is) */
 export function current(c: Catalogue, states: State[]): number {
   for (let ch = 0; ch < c.chapters; ch++)
-    if (c.lines.some((l, i) => l.chapter === ch && l.place === STORY && !states[i].done))
+    if (c.lines.some((l, i) => l.chapter === ch && l.place === STORY && states[i] !== "done"))
       return ch;
   return Math.max(0, c.chapters - 1);
 }
@@ -250,14 +237,17 @@ export function zones(c: Catalogue, states: State[]): Zone[] {
     const z = by.get(key) ?? { key, done: 0, feasible: 0, total: 0 };
     by.set(key, z);
     z.total++;
-    if (states[i].done)
+    if (states[i] === "done")
       z.done++;
-    else if (states[i].feasible)
+    else if (states[i] === "available")
       z.feasible++;
   });
   return [...by.values()].sort((a, b) => Number(b.key === STORY) - Number(a.key === STORY)
     || rank(c.areas, a.key) - rank(c.areas, b.key));
 }
+
+/** An area's lines in the order they show: what is feasible, then what is not yet, then what is done */
+const ORDER: Record<State, number> = { available: 0, locked: 1, done: 2 };
 
 /** One kind's lines in an area, as shown */
 export interface Group {
@@ -278,18 +268,17 @@ export function groups(c: Catalogue, states: State[], zone: string, show: Show, 
       return;
     const g = by.get(l.kind) ?? { kind: l.kind, done: 0, total: 0, lines: [] };
     by.set(l.kind, g);
-    g.total++;
-    g.done += states[i].done ? 1 : 0;
     const s = states[i];
+    g.total++;
+    g.done += s === "done" ? 1 : 0;
     // (what is feasible now is, whatever its chapter, so the area's count and its list agree; what is left stops at the
     // current chapter)
-    const shown = show === "all" || (show === "left" ? !s.done && l.chapter <= cur : s.feasible && !s.done);
+    const shown = show === "all" || (show === "left" ? s !== "done" && l.chapter <= cur : s === "available");
     if (shown && !rewardsOff.has(l.reward))
       g.lines.push(i);
   });
-  const order = (i: number): number => (states[i].done ? 2 : states[i].feasible ? 0 : 1);
   for (const g of by.values())
-    g.lines.sort((a, b) => order(a) - order(b) || c.lines[a].chapter - c.lines[b].chapter);
+    g.lines.sort((a, b) => ORDER[states[a]] - ORDER[states[b]] || c.lines[a].chapter - c.lines[b].chapter);
   return [...by.values()].filter((g) => g.lines.length).sort((a, b) => rank(c.kinds, a.kind) - rank(c.kinds, b.kind));
 }
 
@@ -297,10 +286,10 @@ export function groups(c: Catalogue, states: State[], zone: string, show: Show, 
 export function nextStep(c: Catalogue, states: State[]): number {
   let best = -1;
   c.lines.forEach((l, i) => {
-    if (l.place !== STORY || states[i].done)
+    if (l.place !== STORY || states[i] === "done")
       return;
-    if (best < 0 || (states[i].feasible && !states[best].feasible)
-      || (states[i].feasible === states[best].feasible && l.chapter < c.lines[best].chapter))
+    if (best < 0 || (states[i] === "available" && states[best] !== "available")
+      || (states[i] === states[best] && l.chapter < c.lines[best].chapter))
       best = i;
   });
   return best;
@@ -312,7 +301,7 @@ export function kindCount(c: Catalogue, states: State[], kind: string): { done: 
   c.lines.forEach((l, i) => {
     if (l.kind === kind) {
       total++;
-      done += states[i].done ? 1 : 0;
+      done += states[i] === "done" ? 1 : 0;
     }
   });
   return { done, total };
@@ -484,11 +473,11 @@ function fit(needs: string): string {
  *  that it comes later in the story; a chest's, a side quest's, a minigame's or the story's reward; for the rest, what
  *  it takes (what to bring, the night unless the needs say it, the price), else the start of how to do it */
 export function cell(c: Catalogue, tx: Texts, l: Line, s: State, words: { done: string; later: string }): Cell {
-  if (s.done)
+  if (s === "done")
     return { tone: "done", text: words.done };
   const [, needs, detail] = tx.parts(l);
   const w = tx.words;
-  if (!s.feasible)
+  if (s === "locked")
     return { tone: "missing", text: needs ? brief(needs, w) : words.later };
   const r = reward(c, tx, l), said = needs ? brief(needs, w) : "", price = cost(detail);
   const night = moment(detail), when = night && !said.toLowerCase().includes(night) ? night : "";

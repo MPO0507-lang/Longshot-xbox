@@ -321,8 +321,8 @@ function Atlas({ c }: { c: Catalogue }): UiNode {
           <Box style={s.story}>
             <Text style={s.eyebrow} maxLines={1}>{t("Story · chapter: {chapter}", { chapter })}</Text>
             <Box style={s.storyLine}>
-              {next < 0 ? null : <Box style={s.state}><Text style={[s.stateGlyph, states[next].feasible ? s.warn : s.muted]}>
-                {states[next].feasible ? "◆" : "·"}</Text></Box>}
+              {next < 0 ? null : <Box style={s.state}><Text style={[s.stateGlyph, states[next] === "available" ? s.warn : s.muted]}>
+                {states[next] === "available" ? "◆" : "·"}</Text></Box>}
               <Text maxLines={1}>{next < 0 ? t("All done") : tx.name(c.lines[next])}</Text>
             </Box>
           </Box>
@@ -372,11 +372,11 @@ function Atlas({ c }: { c: Catalogue }): UiNode {
                 const v = cell(c, tx, line, st, { done: t("Done"), later: t("Later in the story") });
                 return (
                   <Box style={[s.line, r.alt ? s.lineAlt : null, i === pickRow ? s.lineOn : null]}>
-                    {st.done ? <Box style={s.state}><Icon name="check" style={s.good} /></Box>
-                      : st.feasible ? <Box style={s.state}><Text style={[s.stateGlyph, s.warn]}>{"◆"}</Text></Box>
+                    {st === "done" ? <Box style={s.state}><Icon name="check" style={s.good} /></Box>
+                      : st === "available" ? <Box style={s.state}><Text style={[s.stateGlyph, s.warn]}>{"◆"}</Text></Box>
                         : <Box style={s.state}><Icon name="lock" style={s.muted} /></Box>}
                     <Box style={s.obj}><Icon name={KIND_ICONS[line.kind] ?? "dot"} style={s.objIcon} /></Box>
-                    <Text style={[s.lineName, st.done ? s.muted : null]} maxLines={1}>{tx.name(line)}</Text>
+                    <Text style={[s.lineName, st === "done" ? s.muted : null]} maxLines={1}>{tx.name(line)}</Text>
                     <Text style={[s.chip, v.tone === "done" ? s.good : v.tone === "missing" ? s.danger : s.muted]}
                       maxLines={1}>{v.text}</Text>
                   </Box>

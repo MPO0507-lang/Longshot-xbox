@@ -58,7 +58,7 @@ const place = (c: Catalogue, key: string): string => (key === STORY ? null : gam
 function Corner({ c, states, area }: { c: Catalogue; states: State[]; area: string }): UiNode {
   const tx = textsNow();
   const here = c.lines.map((x, i) => i).filter((i) => c.lines[i].area === area && c.lines[i].place !== STORY
-    && states[i].feasible && !states[i].done);
+    && states[i] === "available");
   const next = nextStep(c, states);
   return (
     <Box style={s.corner}>

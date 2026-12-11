@@ -11,7 +11,7 @@ import { lang } from "longshot/i18n";
 import { after, now } from "longshot/time";
 import { catalogue as progressCatalogue, changed, lists, states, text } from "longshot/progress";
 import log from "longshot/log";
-import { PlacementReads, Texts, areaOf, catalogueOf, nearestArea, stateOf } from "./view";
+import { PlacementReads, Texts, areaOf, catalogueOf, nearestArea } from "./view";
 import type { Catalogue, State } from "./view";
 
 let catalogue: Catalogue | null = null;
@@ -61,8 +61,7 @@ export function textsNow(): Texts {
   return texts;
 }
 
-/** states() as read last, and the window's states made of it: the same array while no line's state changed */
-let raw: readonly string[] | null = null;
+/** states() as read last: the same array while no line's state changed */
 let kept: State[] | null = null;
 
 /** Every line's state now, or null with no save loaded (or the catalogue's placements still being resolved): the
@@ -70,14 +69,8 @@ let kept: State[] | null = null;
  *  array as long as no line's state changed */
 export function statesNow(): State[] | null {
   const now = states();
-  if (!now) {
-    raw = kept = null;
-    return null;
-  }
-  if (!kept || !raw || now.length !== raw.length || now.some((s, i) => s !== raw?.[i])) {
-    raw = now;
-    kept = now.map(stateOf);
-  }
+  if (!now || !kept || now.length !== kept.length || now.some((s, i) => s !== kept?.[i]))
+    kept = now;
   return kept;
 }
 

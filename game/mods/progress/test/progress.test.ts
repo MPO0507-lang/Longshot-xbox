@@ -8,8 +8,8 @@ import log from "longshot/log";
 import { LimitError } from "longshot";
 import { lists, text } from "longshot/progress";
 import { PlacementReads, Texts, ageless, areaOf, brief, catalogueOf, cell, conditions, groups, kindCount, marks, nearestArea,
-  stateOf, zones } from "../src/view";
-import type { Line, Show } from "../src/view";
+  zones } from "../src/view";
+import type { Line, Show, State } from "../src/view";
 
 const TITLE = "Done and left";
 
@@ -87,11 +87,11 @@ export default {
   "a line's cell says what it needs while locked, and done once done": async (_game, assert) => {
     const c = cat([{ id: "chest.a.x" }]);
     const tx = texts("en", { "chest.a.x": "Chest", "chest.a.x.needs": "iron boots", "chest.a.x.detail": "In the lake" });
-    assert.equal(cell(c, tx, c.lines[0], stateOf("locked"), WORDS).text, "Iron boots");
-    assert.equal(cell(c, tx, c.lines[0], stateOf("locked"), WORDS).tone, "missing");
-    assert.equal(cell(c, tx, c.lines[0], stateOf("done"), WORDS).tone, "done");
+    assert.equal(cell(c, tx, c.lines[0], "locked", WORDS).text, "Iron boots");
+    assert.equal(cell(c, tx, c.lines[0], "locked", WORDS).tone, "missing");
+    assert.equal(cell(c, tx, c.lines[0], "done", WORDS).tone, "done");
     const later = texts("en", { "chest.a.x": "Chest" });
-    assert.equal(cell(c, later, c.lines[0], stateOf("locked"), WORDS).text, "Later", "no needs: later in the story");
+    assert.equal(cell(c, later, c.lines[0], "locked", WORDS).text, "Later", "no needs: later in the story");
   },
 
   "the river's Gold Skulltula says at night, once": async (_game, assert) => {
@@ -99,10 +99,10 @@ export default {
     assert.ok(text(`${id}.detail`, { language: "en" })?.includes("at night"), "English");
     assert.ok(text(`${id}.detail`, { language: "fr" })?.includes("la nuit"), "French");
     const c = cat([{ id, kind: "skulltula", reward: "skulltula" }]);
-    assert.equal(cell(c, EN, c.lines[0], stateOf("available"), WORDS).text, "At night", "its needs say it: not twice");
-    assert.equal(cell(c, FR, c.lines[0], stateOf("available"), WORDS).text, "La nuit");
+    assert.equal(cell(c, EN, c.lines[0], "available", WORDS).text, "At night", "its needs say it: not twice");
+    assert.equal(cell(c, FR, c.lines[0], "available", WORDS).text, "La nuit");
     const bridge = cat([{ id: "skulltula.gerudo_valley.small_bridge", kind: "skulltula", reward: "skulltula" }]);
-    assert.equal(cell(bridge, EN, bridge.lines[0], stateOf("available"), WORDS).text, "Boomerang · at night",
+    assert.equal(cell(bridge, EN, bridge.lines[0], "available", WORDS).text, "Boomerang · at night",
       "the night its detail alone says");
   },
 
@@ -169,14 +169,14 @@ export default {
   "the atlas lists the story, then the areas in the story's order, each with its counts": async (_game, assert) => {
     const c = cat([{ place: "Story", area: "Story" }, { area: "GerudoValley", place: "GerudoValley" },
       { area: "KokiriForest", place: "KokiriForest" }, { area: "KokiriForest", place: "KokiriForest" }]);
-    const z = zones(c, ["available", "available", "done", "locked"].map(stateOf));
+    const z = zones(c, ["available", "available", "done", "locked"]);
     assert.deepEqual(z.map((x) => x.key), ["Story", "KokiriForest", "GerudoValley"]);
     assert.deepEqual(z[1], { key: "KokiriForest", done: 1, feasible: 0, total: 2 });
   },
 
   "an area's lines come kind by kind, feasible first, then not yet, then done; a reward switched off is left out": async (_game, assert) => {
     const c = cat([{ id: "done" }, { id: "locked" }, { id: "feasible", reward: "rupees" }, { id: "heart", kind: "heart", reward: "heart" }]);
-    const states = ["done", "locked", "available", "available"].map(stateOf);
+    const states: State[] = ["done", "locked", "available", "available"];
     const names = (show: Show, off: string[] = []): string[][] =>
       groups(c, states, "A", show, new Set(off)).map((g) => g.lines.map((i) => c.lines[i].id));
     assert.deepEqual(names("all"), [["feasible", "locked", "done"], ["heart"]]);
@@ -189,7 +189,7 @@ export default {
   "the marks are the feasible lines with a placement in the map, nearest first": async (_game, assert) => {
     const c = cat([{ placements: ["00000000000000ff"] }, { placements: ["0000000000000010"] }, { placements: ["0000000000000011"] },
       {}, { kind: "skulltula", placements: ["0000000000000020", "0000000000000022"] }]);
-    const states = ["available", "available", "locked", "available", "available"].map(stateOf);
+    const states: State[] = ["available", "available", "locked", "available", "available"];
     // a Gold Skulltula's placement in the map is its id + 2 (Lake Hylia's pipe), the second of its line's
     const at = new Map<string, [number, number, number]>([["00000000000000ff", [10, 0, 0]], ["0000000000000010", [2, 0, 0]],
       ["0000000000000011", [1, 0, 0]], ["0000000000000022", [5, 0, 0]]]);
