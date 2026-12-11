@@ -5,8 +5,9 @@ CPU time, the texture uploads and destroys...) and adds their difference since t
 first frame has no frame before: its differences are the whole start-up, and `primed` is there to leave them out. It was set
 before the block that adds the phases and per-cause detail tested it, so only the waits were left out: the first map of
 every session ("Preparing shaders" or "Title and intro") got the start-up's phases, game thread time and uploads.
-The first frame's totals skipped are every counter perf_frame reads: the profiler's phases, the five waits, the game thread's
-three times, the late wait, the texture time, upload bytes and count, pipeline waits and textures destroyed.
+Totals the first frame must skip, each one a counter perf_frame reads: the profiler's phases, the five waits, the game
+thread's times, the late wait, the texture time, upload bytes and count, and textures destroyed. The check asserts the map
+holds none of them after the first frame, and that the waits, phases and uploads count again from the second.
 
 perf_frame is cut out of perf_report.cpp and compiled with perf_report.h over stand-ins for the counters, which hold a large
 start-up total at the first frame and grow by a known amount each frame after. After the first frame the map must hold
