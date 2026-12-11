@@ -84,8 +84,12 @@ What each does:
 - The change is that placement's, in the campaign's playthroughs only (the submod runs only while the campaign is
   played). The rewards are set as the submod starts: a chest already set up keeps its item until its map is loaded
   again.
-- The game's rewards are **one mod's at a time** (the claim `items.rewards`): with another mod holding them (a
-  randomizer), the game's own is given there and the log says so (`pickups: <id> keeps the game's own at ...`).
+- The game's rewards are **shared by several mods, a place one mod's** (Longshot's claim `items.rewards`): your
+  campaign's minigame prizes or another mod's chests may be rewards beside these. A place another mod already has,
+  or every place while a randomizer holds the rewards alone (`items.rewards` in its manifest's `claims`), keeps the
+  game's own there, and the log says so (`pickups: <id> keeps the game's own at ...`, with Longshot's reason naming
+  the other mod). On a Longshot from before the shared claim, rewards were one mod's at a time: a second rewarding
+  mod's are all refused that way.
 - Its opened state is the game's own (the chest's flag in the save), as for any chest of the game's.
 - Only a place the save keeps by its id is matched: a chest, a piece of heart, a small key, a collectible. One the game
   sets back by itself (a pot, grass, a rupee that comes back) is never matched: its `gives` changes nothing.

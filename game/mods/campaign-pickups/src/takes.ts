@@ -44,7 +44,7 @@ export function setRewards(taken: readonly TakenPickup[], campaign: readonly Ite
       rewards.add({ where: { location: takenLocation(t) }, give: { item } });
       set.push(t.id);
     } catch (e) {
-      // (another mod holds the game's rewards, items.rewards: a randomizer; the game's own is given there)
+      // (another mod's reward at this place, or a randomizer's rewards: the game's own is given there)
       log.warn(`pickups: ${t.id} keeps the game's own at ${takenLocation(t)}: ${String(e)}`);
     }
   }
