@@ -368,6 +368,8 @@ pub struct Input<'a> {
     pub bound: (i32, i32),
     /// A Nintendo pad's prompts.
     pub nintendo: bool,
+    /// A popped-out window has the system's focus (the UI's input's `focus_in`): the keys are its own.
+    pub popout: bool,
 }
 
 /// The menu's state.
@@ -400,9 +402,13 @@ pub struct Menu {
     hosted: bool,
     /// The last frame's [`out`] flags.
     flags: u32,
-    /// The keys of the mods' `inWindows` actions (virtual-key codes): the game's, not the UI's, while a mod's window has
-    /// the input and nothing types into it.
+    /// The keys of the mods' `inWindows` actions (virtual-key codes): the actions', not the UI's, while a mod's window
+    /// in the game's own window has the input and nothing types into it ([`Menu::window_keys_now`]).
     window_keys: Vec<u16>,
+    /// Those the last present left to the actions: their presses dropped from the window's queue once more.
+    window_kept: Vec<u16>,
+    /// The last present's input: a popped-out window had the system's focus.
+    popout: bool,
     /// The hosted page's mod and the focused control, for the control bridge.
     shown: String,
     focus: String,
@@ -489,11 +495,34 @@ impl Menu {
         }
     }
 
-    /// Whether the input is a mod window's and nothing types into it: the Insert menu shut, no text field or Keybind
-    /// listening (an action made `inWindows` works then).
+    /// Whether the input is a mod window's in the game's own window and nothing types into it: the game in front, no
+    /// popped-out window focused, the Insert menu shut, no text field or Keybind listening (an action made `inWindows`
+    /// works then).
     #[must_use]
     pub fn window_keys_free(&self) -> bool {
-        !self.open && self.window_has_input() && self.flags & (out::TEXT | out::LISTENS) == 0
+        self.front
+            && !self.popout
+            && !self.open
+            && self.window_has_input()
+            && self.flags & (out::TEXT | out::LISTENS) == 0
+    }
+
+    /// Whether `key` stays Longshot's whoever asks for it: the Insert menu's F1, Insert and Esc (a window's Back), a
+    /// mod's debug page's key, and anything not a keyboard's key (the mouse's buttons).
+    fn longshot_key(&self, key: u16) -> bool {
+        !(0x08..=0xFE).contains(&key)
+            || matches!(key, vk::F1 | vk::INSERT | vk::ESCAPE)
+            || self.debug_keys.iter().any(|(_, k)| *k == key)
+    }
+
+    /// The `inWindows` actions' keys that are theirs now, not the UI's: none unless [`Menu::window_keys_free`], and
+    /// never one of Longshot's own ([`Menu::longshot_key`]).
+    #[must_use]
+    pub fn window_keys_now(&self) -> Vec<u16> {
+        if !self.window_keys_free() {
+            return Vec::new();
+        }
+        self.window_keys.iter().copied().filter(|k| !self.longshot_key(*k)).collect()
     }
 
     /// Each mod's debug page by its key, the menu closed: the key opens the page, and closes it again. The keys are read
@@ -674,12 +703,17 @@ impl Menu {
             }
         }
         // (an `inWindows` action's key, a mod's window having the input with nothing typed: the action's, not the UI's
-        //  (an editor's arrows nudge, the window's focus stays where it is))
-        if self.window_keys_free() {
-            for key in &self.window_keys {
-                shell.reserve(*key);
-            }
+        //  (an editor's arrows nudge, the window's focus stays where it is). The action reads the host's own latch: the
+        //  key's presses in the window's queue are dropped, now and at the present after it was last kept, so none is
+        //  left for a page or a Keybind once it is the UI's again)
+        let kept = self.window_keys_now();
+        for key in kept.iter().chain(&self.window_kept) {
+            take(*key);
         }
+        for key in &kept {
+            shell.reserve(*key);
+        }
+        self.window_kept = kept;
         shell
     }
 
@@ -696,6 +730,7 @@ impl Menu {
     /// A present's input, as the menu changes it. `down`: whether a key is held; `counts`: whether the keyboard row lets
     /// a key count.
     pub fn present(&mut self, i: &Input<'_>, down: &dyn Fn(i32) -> bool, counts: &dyn Fn(i32) -> bool) -> Present {
+        self.popout = i.popout;
         let host = self.hosted_page();
         let hosting = host.is_some() && self.hosted;
         let mut p = Present { menu_open: self.open || (hosting && !self.offscreen), hosting, ..Present::default() };
@@ -785,11 +820,29 @@ impl Menu {
     }
 }
 
+#[cfg(not(test))]
 static MENU: Mutex<Option<Menu>> = Mutex::new(None);
 
+#[cfg(test)]
+thread_local! {
+    // (a test's own: the tests run side by side, each on its thread, as host_sys's stand-in host does)
+    static MENU: Mutex<Option<Menu>> = const { Mutex::new(None) };
+}
+
 /// The game's one menu.
+#[cfg(not(test))]
 pub fn with<R>(f: impl FnOnce(&mut Menu) -> R) -> R {
-    let mut held = MENU.lock().unwrap_or_else(PoisonError::into_inner);
+    held(&MENU, f)
+}
+
+/// The test's one menu.
+#[cfg(test)]
+pub fn with<R>(f: impl FnOnce(&mut Menu) -> R) -> R {
+    MENU.with(|menu| held(menu, f))
+}
+
+fn held<R>(menu: &Mutex<Option<Menu>>, f: impl FnOnce(&mut Menu) -> R) -> R {
+    let mut held = menu.lock().unwrap_or_else(PoisonError::into_inner);
     f(held.get_or_insert_with(|| Menu::new(Script::env().as_deref())))
 }
 

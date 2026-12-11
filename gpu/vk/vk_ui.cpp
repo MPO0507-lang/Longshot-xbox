@@ -613,12 +613,20 @@ static uint32_t nav_of(int vk) {
     }
 }
 
+/// Whether key vk is the game's this present (ui_begin)
+static bool reserved(int vk) { return (reserved_keys[(vk >> 5) & 7] >> (vk & 31)) & 1u; }
+
 /// A held list key's repeats, as presses of it: after take_keys, whose presses they follow. Not while a Keybind listens
-/// (a repeat is no key chosen).
+/// (a repeat is no key chosen), nor for a key that is the game's this present (a mod's inWindows action's, taken over
+/// while held): it repeats again only after a fresh press of it
 static void repeat_keys(MkwUiInput& in, std::vector<uint16_t>& keys, bool front, int64_t now) {
     const bool listens = (asked.load(std::memory_order_relaxed) & MKW_UI_OUT_LISTENS) != 0;
     for (size_t i = 0; i < std::size(kRepeatKeys); i++) {
         const int vk = kRepeatKeys[i];
+        if (reserved(vk)) {
+            key_repeats[i] = {};
+            continue;
+        }
         const bool pressed = std::find(keys.begin(), keys.end(), (uint16_t)vk) != keys.end();
         const bool down = !listens && front && (GetAsyncKeyState(vk) & 0x8000) != 0;
         if (!key_repeats[i].tick(pressed, down, now)) continue;
@@ -628,9 +636,6 @@ static void repeat_keys(MkwUiInput& in, std::vector<uint16_t>& keys, bool front,
 }
 
 static bool keys_taken = false;   // (whether this present's take_keys ran: ui_drop_untaken_keys)
-
-/// Whether key vk is the game's this present (ui_begin)
-static bool reserved(int vk) { return (reserved_keys[(vk >> 5) & 7] >> (vk & 31)) & 1u; }
 
 /// Key vk one UI hears (not one of the game's own; a modifier only while a Keybind listens)
 static bool ui_hears(int vk, bool listens) {

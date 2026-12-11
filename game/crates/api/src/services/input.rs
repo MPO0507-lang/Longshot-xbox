@@ -54,6 +54,14 @@ struct Action {
     live: LiveKey,
 }
 
+/// A keybind's key as its virtual-key code (`None`: no key, or a name with no code).
+fn key_code(key: &str) -> Option<u16> {
+    if key.is_empty() {
+        return None;
+    }
+    host_sys::input::key_vk(key).and_then(|v| u16::try_from(v).ok()).filter(|v| *v < 256)
+}
+
 struct Press {
     owner: ModId,
     button: game_core::pad::Button,
@@ -92,6 +100,8 @@ pub(crate) struct InputService {
     pad_frame: i64,
     pad_now: Option<ApiPad>,
     rumble: Option<(ModId, i64)>,
+    /// The menu was told keys of `inWindows` actions (none told since: it is not asked each frame).
+    window_keys_told: bool,
     /// The mods with a window of their own open (the UI's), which a pointer capture needs.
     pub(crate) windows: BTreeSet<ModId>,
 }
@@ -110,6 +120,7 @@ impl Default for InputService {
             pad_frame: -1,
             pad_now: None,
             rumble: None,
+            window_keys_told: false,
             windows: BTreeSet::new(),
         }
     }
@@ -359,49 +370,62 @@ impl Services {
         // (the map's cursor shown on the pause map: the right stick and A are its, kept from the game, whose right
         //  stick would change the floor under it; the floor goes by the wheel and `map.setFloor`)
         let map = self.map_cursor_shown();
-        // (the `inWindows` actions' keys: the UI leaves them to the actions while a mod's window has the input)
+        // (the `inWindows` actions' keys: the UI leaves them to the actions while a mod's window has the input; the
+        // menu says which are theirs now (none of Longshot's own, no mouse button). With no such action, not asked)
         let window_keys: Vec<u16> = self
             .input
             .get_mut()
             .actions
             .iter()
-            .filter(|(_, _, a)| a.in_windows && !a.key.is_empty())
-            .filter_map(|(_, _, a)| host_sys::input::key_vk(&a.key))
-            .filter_map(|v| u16::try_from(v).ok().filter(|v| *v < 256))
+            .filter(|(_, _, a)| a.in_windows)
+            .filter_map(|(_, _, a)| key_code(&a.key))
             .collect();
-        super::menu_input::with(|m| m.set_window_keys(&window_keys));
+        let told = std::mem::replace(&mut self.input.get_mut().window_keys_told, !window_keys.is_empty());
+        let kept = if window_keys.is_empty() && !told {
+            Vec::new()
+        } else {
+            super::menu_input::with(|m| {
+                m.set_window_keys(&window_keys);
+                m.window_keys_now()
+            })
+        };
         if live == 0 && filters == 0 {
             self.input.get_mut().map_take(pad, map);
             return;
         }
         let buttons = pad.map_or(0, |p| p.buttons);
-        let taken_all = host_sys::input::input_taken();
-        // (taken only by a mod's window, the game's own window in front, nothing typed: an `inWindows` action's keys
-        // are still its)
-        let window_only =
-            taken_all && host_sys::devices::window_focused() && super::menu_input::with(|m| m.window_keys_free());
-        // (Shift+F8 reloads every folder mod: an action on F8 is not held while Shift is)
-        let shift = host_sys::input::key_down("Shift") == Some(true);
+        let taken = host_sys::input::input_taken();
+        // (taken only by a mod's window, the game's own window in front, nothing typed: the keys kept are the
+        // `inWindows` actions'. Their controller chords are the window's still)
+        let kept = if taken && host_sys::devices::window_focused() { kept } else { Vec::new() };
+        // (Shift+F8 reloads every folder mod: an action on F8 is not held while Shift is. key_down reads every key up
+        // while the input is taken: with keys kept, Shift is read as it is)
+        let shift = host_sys::input::key_down("Shift") == Some(true)
+            || (!kept.is_empty() && host_sys::input::key_held("Shift") == Some(true));
         let mut fired: Vec<(EventId, Handle)> = Vec::new();
         let mut close_on: Vec<(ModId, String)> = Vec::new();
         for (h, owner, a) in self.input.get_mut().actions.iter_mut() {
             // (taken: a press of its key or chord goes to the UI thread, which closes the mod's focused Window if
             // that Window's closeOn names this action; the action itself waits until it is let go. The key read as
             // it is (key_held: key_down reads every key up while the input is taken), and a press latched by the host
-            // (a tap between two frames, the control bridge's) counts as one)
-            let taken = taken_all && !(a.in_windows && window_only);
+            // (a tap between two frames, the control bridge's) counts as one. A key kept for the `inWindows` actions
+            // is theirs: it asks no window's closeOn, for no action on it)
+            let kept_key = !kept.is_empty() && key_code(&a.key).is_some_and(|k| kept.contains(&k));
+            let key_taken = taken && !(a.in_windows && kept_key);
             let f8_shifted = a.key == "F8" && shift;
             let tapped = !a.key.is_empty() && presses.has(&a.key) && !f8_shifted;
             let held_key = !a.key.is_empty() && host_sys::input::key_held(&a.key) == Some(true) && !f8_shifted;
-            let down = held_key || (a.chord != 0 && buttons & a.chord == a.chord);
+            let pad_down = a.chord != 0 && buttons & a.chord == a.chord;
+            let down = held_key || pad_down;
             if (tapped || held_key) && !a.down {
                 host_sys::log::info(&format!(
-                    "mods: {owner}: action {}'s key {} seen (a tap {tapped}, held {held_key}, the input taken {taken}; \
-                     the action held {}, waiting for a let-go {})",
+                    "mods: {owner}: action {}'s key {} seen (a tap {tapped}, held {held_key}, the input taken \
+                     {key_taken}; the action held {}, waiting for a let-go {})",
                     a.setting, a.key, a.held, a.wait_up
                 ));
             }
-            if taken && ((down && !a.down) || (tapped && !a.down)) {
+            let asks = (taken && pad_down) || (taken && !kept_key && (held_key || tapped));
+            if asks && !a.down {
                 host_sys::log::info(&format!(
                     "mods: {owner}: action {} pressed while the input is taken: its window's closeOn asked",
                     a.setting
@@ -409,19 +433,19 @@ impl Services {
                 close_on.push((owner.clone(), a.setting.clone()));
             }
             a.down = down;
-            let by_key = !taken && held_key;
-            let by_pad = !taken && a.chord != 0 && buttons & a.chord == a.chord;
+            let by_key = !key_taken && held_key;
+            let by_pad = !taken && pad_down;
             // (only a key or chord held while taken waits for its let-go: a scripted run's unfocused window reads
             // taken at every frame no bridge key is held, and an action whose key was up all that while fires at once)
-            if taken && down {
+            if (key_taken && held_key) || (taken && pad_down) {
                 a.wait_up = true;
-            } else if !taken && a.wait_up && !by_key && !by_pad {
+            } else if !key_taken && a.wait_up && !by_key && !by_pad {
                 a.wait_up = false;
             }
             a.by_pad = by_pad && !a.wait_up;
             let held = (by_key && !a.wait_up) || a.by_pad;
             // (a tap no frame saw held: pressed and released at once, both this frame)
-            if !taken && tapped && !held && !a.held && !a.wait_up {
+            if !key_taken && tapped && !held && !a.held && !a.wait_up {
                 log_first(a, owner, true);
                 fired.push((EventId::ActionPressed, h));
                 fired.push((EventId::ActionReleased, h));
@@ -1012,6 +1036,95 @@ mod tests {
         s.input_step(&main, &mut e);
         let pressed = EventId::ActionPressed as u16;
         assert!(e.0.contains(&(pressed, a)) && e.0.contains(&(pressed, b)), "both pressed: {:?}", e.0);
+    }
+
+    #[test]
+    fn an_in_windows_action_fires_by_its_key_while_a_mod_s_window_in_the_game_s_window_has_the_input() {
+        use crate::manifest::Reader;
+        use crate::services::menu_input::{self, Begin, Input as MenuInput, out};
+        use crate::services::together::tests::{Host, manifest};
+        use host_sys::fake;
+        use host_sys::ffi::HosPad;
+        let main = MainThread::for_tests();
+        let mut s = services();
+        // (two actions on Up: the editor's nudge made inWindows, with the chord L+R, and one without)
+        let m = manifest(
+            r#"{"id":"a/editor","name":"Editor","version":"1.0.0","permissions":["input.read"],"settings":[
+                {"id":"nudge","type":"keybind","label":"Nudge","default":{"key":"Up","pad":"L+R"}},
+                {"id":"other","type":"keybind","label":"Other","default":"Up"}]}"#,
+            Reader::Player,
+        );
+        let id = ModId::new("a/editor");
+        s.mod_starting(&main, &id, &m, &m.permissions.iter().cloned().collect(), false);
+        let mut host = Host::new();
+        let (nudge, other) = {
+            let mut cx = CallCx::on_main(&main, &id, &mut host);
+            let in_windows = ActionOptions { in_windows: Some(true), ..ActionOptions::default() };
+            (
+                InputApi::action(&s, &mut cx, "nudge", &in_windows).expect("nudge"),
+                InputApi::action(&s, &mut cx, "other", &ActionOptions::default()).expect("other"),
+            )
+        };
+        let (pressed, released) = (EventId::ActionPressed as u16, EventId::ActionReleased as u16);
+        let mut e = Fired::default();
+        let step = |s: &mut Services, e: &mut Fired| {
+            s.frame_no.set(s.frame_no.get() + 1);
+            s.input_step(&main, e);
+        };
+        // (the UI's answer to a present (`popout`: a popped-out window has the focus), then the next present's start:
+        // whether it keeps Up from the UI)
+        let present = |popout: bool, flags: u32| {
+            let shell = menu_input::with(|m| {
+                m.present(&MenuInput { popout, ..MenuInput::default() }, &|_| false, &|_| true);
+                m.presented(false, flags, false, "");
+                m.begin(&Begin { front: true, ..Begin::default() }, &mut |_| 0, &String::new)
+            });
+            shell.reserved[0x26 >> 5] & 1 << (0x26 & 31) != 0
+        };
+        let asked = |setting: &str| {
+            let line = format!("action {setting} pressed while the input is taken");
+            fake::log_lines().iter().filter(|(_, l)| l.contains(&line)).count()
+        };
+        let press_up = |s: &mut Services, e: &mut Fired, down: bool| {
+            fake::set_key("Up", down);
+            if down {
+                fake::tap_key("Up");
+            }
+            step(s, e);
+        };
+        // (a mod's window has the input, the game's own window in front)
+        fake::set_ui_focus(true);
+        host_sys::devices::fake::with(|d| d.focused = true);
+        fake::set_pad(Some(HosPad { connected: 1, buttons: 0, stick: [0; 4] }));
+        step(&mut s, &mut e);
+        assert!(present(false, out::FOCUS), "Up is the action's, not the UI's");
+        press_up(&mut s, &mut e, true);
+        assert_eq!(e.0, [(pressed, nudge)], "the inWindows action fires; the other on Up does not");
+        assert_eq!((asked("nudge"), asked("other")), (0, 0), "the kept key asks no window's closeOn");
+        press_up(&mut s, &mut e, false);
+        assert_eq!(e.0[1..], [(released, nudge)]);
+        // (its chord, L and R (the HID's bits 6 and 7): the window's, as without the option)
+        fake::set_pad(Some(HosPad { connected: 1, buttons: 1 << 6 | 1 << 7, stick: [0; 4] }));
+        step(&mut s, &mut e);
+        assert_eq!((e.0.len(), asked("nudge")), (2, 1), "the chord does not fire it: it asks the window's closeOn");
+        fake::set_pad(Some(HosPad { connected: 1, buttons: 0, stick: [0; 4] }));
+        step(&mut s, &mut e);
+        // (a popped-out window takes the focus: Up is the window's again)
+        assert!(!present(true, out::FOCUS), "a pop-out's keys are its own");
+        press_up(&mut s, &mut e, true);
+        assert_eq!((e.0.len(), asked("nudge"), asked("other")), (2, 2, 1), "no press: the closeOn of both asked");
+        press_up(&mut s, &mut e, false);
+        // (the game's window has the focus again)
+        assert!(present(false, out::FOCUS));
+        step(&mut s, &mut e);
+        press_up(&mut s, &mut e, true);
+        assert_eq!(e.0[2..], [(pressed, nudge)], "the action's again");
+        press_up(&mut s, &mut e, false);
+        // (a text field typed into: the field's)
+        assert!(!present(false, out::FOCUS | out::TEXT));
+        press_up(&mut s, &mut e, true);
+        assert_eq!(e.0.len(), 4, "typed into: no press");
+        assert!(!e.0.iter().any(|(_, h)| *h == other), "the other action never fired");
     }
 
     #[test]

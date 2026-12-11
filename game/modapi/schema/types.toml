@@ -1460,9 +1460,12 @@ doc = "The options of `input.action`: each may be left out. A field this version
 fields = [
   { name = "consume", type = "bool", doc = """While the action's controller buttons are held, the game does not see them \
 (needs `input.write`); left out, false: the game sees them too. Its key is never the game's either way.""" },
-  { name = "inWindows", type = "bool", doc = """It works while a mod's window has the input too (an editor's camera keys \
-beside its panels): not while the Insert menu is open, a text field is typed into, a Keybind listens, or another \
-program's window is in front. Left out, false: a window with the input takes its key, which only its `closeOn` reads.""" },
+  { name = "inWindows", type = "bool", doc = """Its keyboard key works while a mod's window in the game's own window \
+has the input too (an editor's camera keys beside its panels): the key is the action's then, so the window does not \
+move on it and no window's `closeOn` reads it. Not while the Insert menu is open, a text field is typed into, a \
+Keybind listens, or a popped-out window or another program's window has the focus. Only the keyboard's key: its \
+controller chord, a mouse button and Longshot's own keys (F1, Insert, Esc, a mod's debug page's key) stay the window's \
+or Longshot's. Left out, false: a window with the input takes its key, which only its `closeOn` reads.""" },
 ]
 
 [[record]]

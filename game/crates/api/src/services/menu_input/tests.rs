@@ -290,6 +290,13 @@ fn an_in_windows_action_s_key_is_its_own_while_a_mod_s_window_has_the_input() {
     r.frame(out::FOCUS, false);
     assert!(r.m.window_keys_free());
     assert!(kept(&r.begin()), "a mod's window has the input: the key is the action's");
+    r.m.present(&Input { popout: true, ..Input::default() }, &|_| false, &|_| true);
+    assert!(!kept(&r.begin()), "a popped-out window has the focus: its keys are its own");
+    r.m.present(&Input::default(), &|_| false, &|_| true);
+    assert!(kept(&r.begin()), "the game's own window again");
+    r.at.front = false;
+    assert!(!kept(&r.begin()) && r.m.window_keys_now().is_empty(), "another program in front");
+    r.at.front = true;
     r.frame(out::FOCUS | out::TEXT, false);
     assert!(!r.m.window_keys_free() && !kept(&r.begin()), "a text field typed into has it");
     r.frame(out::FOCUS | out::LISTENS, false);
@@ -305,6 +312,34 @@ fn an_in_windows_action_s_key_is_its_own_while_a_mod_s_window_has_the_input() {
     r.begin();
     r.frame(out::FOCUS, false);
     assert!(!kept(&r.begin()), "no action made inWindows: the window's");
+}
+
+#[test]
+fn a_kept_key_s_presses_leave_the_window_s_queue_and_longshot_s_own_keys_are_never_kept() {
+    let mut r = Rig::new();
+    let up: u16 = 0x26;
+    let kept = |s: &Shell| s.reserved[usize::from(up >> 5)] & 1u32 << (up & 31) != 0;
+    // (F8, 0x77, a mod's debug page's key; 0x01 the mouse's left button)
+    r.mods = "c/mod\t119\n".into();
+    r.m.set_window_keys(&[up, vk::F1, vk::INSERT, vk::ESCAPE, 0x77, 0x01]);
+    r.begin();
+    r.frame(out::FOCUS, false);
+    assert_eq!(r.m.window_keys_now(), [up], "the menu's keys, a debug page's and the mouse's buttons stay Longshot's");
+    // (the action reads the host's own latch: the window's queue drops the press, no page or Keybind gets it later)
+    r.press(up);
+    assert!(kept(&r.begin()));
+    assert!(r.keys.is_empty(), "the kept key's press dropped from the window's queue");
+    r.frame(out::FOCUS, false);
+    // (pressed after a present kept it, and the menu opened before the next: dropped all the same)
+    r.press(up);
+    r.press(vk::F1);
+    let s = r.begin();
+    assert!(r.m.is_open() && !kept(&s));
+    assert!(r.keys.is_empty(), "no old press of the key left for the menu");
+    r.frame(out::FOCUS, false);
+    r.press(up);
+    r.begin();
+    assert_eq!(r.keys, [(up, 1)], "the UI's again: its new press left for the page");
 }
 
 #[test]
