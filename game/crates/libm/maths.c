@@ -277,13 +277,26 @@ int eval_at(unsigned id, const Ctx *c, LibmOutput *o, int checked_trivial, int c
         const int why = resolve_pair(c, o);
         if (why != LM_ANSWER) return why;
     }
-    if (!controls_set && __builtin_expect(!controls_match(fpcr), 0)) return LM_CONTROLS;
+    /* For these small arguments the kernels return the input bits (and 1
+       for cosine). Nothing in the result depends on the host float state. */
+    const int small = (id == LM_SINF || id == LM_SINCOSF || id == LM_TANF || id == LM_ATANF) &&
+                      ((uint32_t)a & INT32_MAX) < 0x39800000u;
+    if (!small && !controls_set && __builtin_expect(!controls_match(fpcr), 0)) return LM_CONTROLS;
     if (id == LM_SINF || id == LM_SINCOSF) {
         const int why = resolve_residue(id, c, o);
         if (why != LM_ANSWER) return why;
     }
     uint64_t result = 0, second = 0;
-    if (id == LM_ACOS) {
+    if (small) {
+        const uint32_t arg = (uint32_t)a;
+        const uint32_t one = 0x3f800000u;
+        if (writes) {
+            memcpy(o->words[0], &arg, sizeof arg);
+            memcpy(o->words[1], &one, sizeof one);
+        }
+        result = arg;
+        if (id == LM_SINCOSF) second = one;
+    } else if (id == LM_ACOS) {
         double arg, value;
         memcpy(&arg, &a, sizeof arg);
         value = libm_mu_acos(arg);
