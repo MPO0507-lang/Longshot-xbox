@@ -233,6 +233,7 @@ int main(int argc, char** argv) {
     const bool env_vram = atoi(argv[4]) != 0, heap = atoi(argv[5]) != 0, wanted = atoi(argv[6]) != 0;
     const bool env_mirrors = atoi(argv[7]) != 0;
     const bool recorder = atoi(argv[8]) != 0;   // (RX_D3D12_RECORDER as the environment has it: on unless 0)
+    (void)recorder;
     const auto sw = [](bool whole, int every, bool vram, bool mirrors) {
         const ListSwitches& w = list_switches();
         return w.whole_cbufs == whole && w.send_every == every && w.upload_vram == vram && w.mirrors == mirrors;
@@ -253,7 +254,7 @@ int main(int argc, char** argv) {
                   asked[5].name == "RX_D3D12_STORE_MARKS" && asked[5].normal == 1 &&
                   asked[6].name == "RX_D3D12_BACK_MARKS" && asked[6].normal == 1 &&
                   asked[7].name == "RX_D3D12_KEEP_LIVE" && asked[7].normal == 0 &&
-                  asked[8].name == "RX_D3D12_SEND_IDLE" && asked[8].normal == (recorder ? 12 : 0) &&
+                  asked[8].name == "RX_D3D12_SEND_IDLE" && asked[8].normal == 0 &&
                   asked[9].name == "RX_D3D12_GP_TABLE_DRAWS" && asked[9].normal == 0 &&
                   asked[10].name == "RX_D3D12_MEMOS" && asked[10].normal == 63,
               "the host asked %%zu times, not for each switch with the environment's value as the normal one", asked.size());
@@ -361,8 +362,8 @@ BROKEN = [
     ("the ring in VRAM taken where none was made", "upload_take", TAKE_VRAM, "const bool vram = list_switches().upload_vram;"),
     ("a draw's address in the other ring", "upload_take", "*va = (vram ? upload_vram_va : upload_va) + at;",
      "*va = upload_va + at;"),
-    ("RX_D3D12_SEND_IDLE off with the recorder on", "list_switches", 'env_int("RX_D3D12_SEND_IDLE", recorder ? 12 : 0)',
-     'env_int("RX_D3D12_SEND_IDLE", recorder ? 0 : 12)'),
+    ("RX_D3D12_SEND_IDLE on unless set", "list_switches", 'env_int("RX_D3D12_SEND_IDLE", 0)',
+     'env_int("RX_D3D12_SEND_IDLE", 12)'),
     ("RX_D3D12_KEEP_LIVE on unless set, with the recorder on", "list_switches", 'env_int("RX_D3D12_KEEP_LIVE", 0)',
      'env_int("RX_D3D12_KEEP_LIVE", recorder ? 1 : 0)'),
     ("a texture's copy in the list's ring", "ring_upload", "const uint64_t at = upload.alloc(n, align);",

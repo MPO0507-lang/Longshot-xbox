@@ -384,6 +384,7 @@ struct NoLiveCopies {
 } live;
 
 @gp@
+struct { uint32_t vendor = 0x8086, device_id = 0xE201; } dev;
 @split@
 
 @set_tables@

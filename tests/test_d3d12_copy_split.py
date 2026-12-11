@@ -92,6 +92,7 @@ struct {
 } homes;
 struct {
     uint64_t signaled = 0;
+    uint32_t vendor = 0x8086, device_id = 0xE201;
 } dev;
 uint32_t memory_generation() { return 0; }
 
@@ -171,7 +172,9 @@ bool draw_after_copy() {
 }
 
 int main(int argc, char** argv) {
-    const bool off = argc > 1 && !strcmp(argv[1], "off");   // (RX_D3D12_NO_COPY_SPLIT=1 is set: the draws stay on the copy's list)
+    const std::string mode = argc > 1 ? argv[1] : "b580";
+    if (mode == "alchemist" || mode == "force") dev.vendor = 0x8086, dev.device_id = 0x56A0;
+    const bool want_split = mode == "b580" || mode == "force";
     // the bounce's copies back, then a draw
     copy_back();
     draw(false, 2);
@@ -187,17 +190,17 @@ int main(int argc, char** argv) {
     const size_t before_dispatch = lists.size();
     dispatch();
     check(lists.size() == before_dispatch, "a dispatch after a copy stays on the copy's list");
-    if (off) {
-        check(after_back == 1 && after_upload == 1, "RX_D3D12_NO_COPY_SPLIT=1: no list is sent for a copy");
-        check(draw_after_copy(), "RX_D3D12_NO_COPY_SPLIT=1: a draw after a copy is on the copy's list");
+    if (!want_split) {
+        check(after_back == 1 && after_upload == 1, (mode + ": no list is sent for a copy").c_str());
+        check(draw_after_copy(), (mode + ": a draw after a copy is on the copy's list").c_str());
     } else {
         check(after_back == 2, "the bounce's copies back go with their list, and the draw after them begins one");
         check(after_upload == 3, "a draw whose take uploads a texture begins the list after the upload's");
         check(took == (int)after_upload - 1, "the draw's tables are taken again on its own list");
         check(!draw_after_copy(), "no list holds a draw after a copy");
     }
-    if (!fails) std::printf("ok: %%s\n", off ? "RX_D3D12_NO_COPY_SPLIT=1: the draws on the copies' lists"
-                                            : "each draw after a copy on a list of its own");
+    if (!fails) std::printf("ok: %%s\n", !want_split ? (mode + ": the draws on the copies' lists").c_str()
+                                                    : (mode + ": each draw after a copy on a list of its own").c_str());
     return fails ? 1 : 0;
 }
 """
@@ -244,10 +247,14 @@ def main():
             fails.append("the take and the copies back do not build")
         else:
             env = {k: v for k, v in os.environ.items() if k != "RX_D3D12_NO_COPY_SPLIT"}
-            if run([str(exe)], env=env):
-                fails.append("a draw is recorded after a copy on the same command list")
+            if run([str(exe), "b580"], env=env):
+                fails.append("Battlemage: a draw is recorded after a copy on the same command list")
             if run([str(exe), "off"], env=dict(env, RX_D3D12_NO_COPY_SPLIT="1")):
                 fails.append("RX_D3D12_NO_COPY_SPLIT=1 does not keep a draw on its copy's list")
+            if run([str(exe), "alchemist"], env=env):
+                fails.append("Alchemist: non-Battlemage GPU still splits on copies by default")
+            if run([str(exe), "force"], env=dict(env, RX_D3D12_NO_COPY_SPLIT="0")):
+                fails.append("RX_D3D12_NO_COPY_SPLIT=0 does not force copy splits on Alchemist")
     for f in fails:
         print("FAIL: " + f)
     return 1 if fails else 0

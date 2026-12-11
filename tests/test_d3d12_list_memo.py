@@ -269,7 +269,7 @@ using namespace d3d;
 ID3D12RootSignature sig_g{1}, sig_m{2}, sig_x{3}, sig_c{4};
 ID3D12DescriptorHeap heap_a{1}, samp_a{2}, heap_b{3}, samp_b{4};
 ID3D12CommandAllocator alloc{1};
-ID3D12CommandSignature draw_sig{1};
+ID3D12CommandSignature draw_sig{1}, keep_draw_sig{2}, keep_disp_sig{3};
 ID3D12Resource args{1};
 ID3D12GraphicsCommandList bundle_list;
 
@@ -599,15 +599,17 @@ void script(const char* mode, bool on) {
     r.open();
     r.root_signature(lay_g);
     r.descriptor_heaps(false);
-    const struct { const char* what; int on; } stage[7] = {
+    const struct { const char* what; int on; } stage[9] = {
         {"a list's first draw", 13},
         {"the same draw again", 0},
         {"the same again after SetDescriptorHeaps (the tables made again)", 8},
         {"the same again after SetGraphicsRootSignature (the root arguments made again)", 10},
-        {"the same again after ExecuteIndirect", 13},
+        {"the same again after ExecuteIndirect (unknown signature)", 13},
+        {"the same again after ExecuteIndirect (registered draw signature)", 0},
+        {"the same again after ExecuteIndirect (registered dispatch signature)", 0},
         {"the same again in the next list", 13},
         {"the same again after cmd_direct", 13}};
-    int got[7];
+    int got[9];
     got[0] = same_draw(r);
     got[1] = same_draw(r);
     r.descriptor_heaps(false);
@@ -616,15 +618,20 @@ void script(const char* mode, bool on) {
     got[3] = same_draw(r);
     r.indirect(false, true);
     got[4] = same_draw(r);
+    recorder_memo_keep_indirect(&keep_draw_sig, &keep_disp_sig);
+    r.proxy.ExecuteIndirect(&keep_draw_sig, 1, &args, 0, nullptr, 0);
+    got[5] = same_draw(r);
+    r.proxy.ExecuteIndirect(&keep_disp_sig, 1, &args, 0, nullptr, 0);
+    got[6] = same_draw(r);
     r.open();
     r.root_signature(lay_g);
     r.descriptor_heaps(false);
-    got[5] = same_draw(r);
+    got[7] = same_draw(r);
     r.direct();
     r.root_signature(lay_g);
     r.descriptor_heaps(false);
-    got[6] = same_draw(r);
-    for (int i = 0; i < 7; i++) {
+    got[8] = same_draw(r);
+    for (int i = 0; i < 9; i++) {
         const int want = on ? stage[i].on : 13;
         if (got[i] != want)
             std::printf("FAIL %s: %s: %d of its 13 calls the memo is asked about reached the list, not %d\n", mode, stage[i].what,
@@ -691,7 +698,7 @@ MODES = ["on", "off", "flip"]
 BROKEN = [
     ("SetDescriptorHeaps keeps the tables", [("m:SetDescriptorHeaps", "memo.forget_tables();", "")]),
     ("SetGraphicsRootSignature keeps the root arguments", [("m:SetGraphicsRootSignature", "memo.forget_roots();", "")]),
-    ("ExecuteIndirect keeps what the list held", [("m:ExecuteIndirect", "memo.forget();", "")]),
+    ("ExecuteIndirect keeps what the list held", [("m:ExecuteIndirect", "memo.execute_indirect(pCommandSignature);", "")]),
     ("ExecuteBundle keeps what the list held", [("m:ExecuteBundle", "memo.forget();", "")]),
     ("ClearState keeps what the list held", [("m:ClearState", "memo.forget();", "")]),
     ("the calls made at once keep what the list held",
@@ -727,11 +734,19 @@ def pieces(source):
     """The harness's cuts: the memo, the proxy's members and methods, recorder_memo_forget (a stand-in that forgets nothing
     while the source has none)"""
     made = between(source, BEGIN, END, where=SOURCE)
-    parts = {"memo": "", "forget": "void recorder_memo_forget(ID3D12GraphicsCommandList*) {}   // (no memo in the source)"}
+    parts = {
+        "memo": "",
+        "forget": "void recorder_memo_forget(ID3D12GraphicsCommandList*) {}   // (no memo in the source)\n"
+                  "void recorder_memo_keep_indirect(ID3D12CommandSignature*, ID3D12CommandSignature*) {}",
+    }
     if "struct ListMemo {" in source:
         parts["memo"] = block(source, "struct ListMemo {", where=SOURCE) + ";"
     if "void recorder_memo_forget(ID3D12GraphicsCommandList* proxy) {" in source:
         parts["forget"] = block(source, "void recorder_memo_forget(ID3D12GraphicsCommandList* proxy) {", where=SOURCE)
+        if "void recorder_memo_keep_indirect(" in source:
+            parts["forget"] += "\n" + block(source, "void recorder_memo_keep_indirect(", where=SOURCE)
+        else:
+            parts["forget"] += "\nvoid recorder_memo_keep_indirect(ID3D12CommandSignature*, ID3D12CommandSignature*) {}"
     release = "    ULONG STDMETHODCALLTYPE Release() override { return 1; }\n"
     parts["members"] = between(source, release, BEGIN, where=SOURCE)[len(release):]
     parts["private"] = between(source, END, "\n};\n}  // namespace\n", where=SOURCE)
