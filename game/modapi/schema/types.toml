@@ -2835,7 +2835,7 @@ name = "load"
 since = "0.1"
 permission = "none"
 contexts = ["mod"]
-doc = "Loads the save in a slot, from the title screen, as the game's own list does. Call it after `pressed`, while the title is still up: from the menu the press opened. The game loads it over the next frames. A slot with no save the game can load is left, with a line in the log, and the title stays. A ContextError before the player has chosen the button."
+doc = "Loads the save in a slot, from the title screen, as the game's own list does. Call it after `pressed`, while the title is still up: from the menu the press opened. The game loads it over the next frames. A slot with no save the game can load is left, with a line in the log, and the title stays. A ContextError off the title or before the player has chosen the button (choosing another button ends it), a StaleHandleError once the button is released, a PermissionError once the permission is taken back."
 params = [{ name = "slot", type = "int", doc = "The slot's number, 0 to 49 (`SaveSlot.slot`)." }]
 
 [[handle.function]]

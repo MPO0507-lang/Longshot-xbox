@@ -201,16 +201,6 @@ fn benchmark_profile_mod(loader: &Loader) -> profiles::ProfileMod {
     }
 }
 
-/// The title graph for a mod that replaces Continue (`api::title_graph`), armed at `game_init` before the game reads
-/// its title: when a mod that loads asks for `ui.titlemenu` and the player has granted it.
-pub fn arm_title_menu(loader: &Loader) {
-    let on = loader.rows().iter().filter(|r| loader.loads(&r.id)).any(|r| {
-        loader.manifest(&r.id).is_some_and(|m| m.asks(api::bindings::Permission::UiTitlemenu))
-            && loader.start_granted(&r.id, "ui.titlemenu")
-    });
-    api::title_graph::arm(on);
-}
-
 /// The title skip (`api::title_skip`), armed at `game_init` before the game reads its title: when a loading system
 /// mod's `system.titleSkip` toggle is on for this start (the run's own value, else its options line, else its
 /// default). The launcher's slot alone arms nothing.

@@ -61,9 +61,7 @@ unsafe fn put(path: &Path, out: *mut c_char, cap: usize) -> bool {
 pub unsafe extern "C" fn hos_mods_romfs(rel: *const c_char, out: *mut c_char, cap: usize) -> c_int {
     // SAFETY: the caller's contract.
     let Some(rel) = (unsafe { arg(rel) }) else { return 0 };
-    let served = api::title_skip::served(rel, || LAYERS.resolve(rel))
-        .or_else(|| api::title_graph::served(rel, || LAYERS.resolve(rel)))
-        .or_else(|| LAYERS.resolve(rel));
+    let served = api::title_skip::served(rel, || LAYERS.resolve(rel)).or_else(|| LAYERS.resolve(rel));
     match served {
         // SAFETY: the caller's contract.
         Some(p) => c_int::from(unsafe { put(&p, out, cap) }),

@@ -84,8 +84,6 @@ pub mod textures;
 #[cfg(feature = "runtime")]
 pub mod themes;
 #[cfg(feature = "runtime")]
-pub mod title_graph;
-#[cfg(feature = "runtime")]
 pub mod title_skip;
 #[cfg(feature = "runtime")]
 pub mod value;

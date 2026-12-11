@@ -1,11 +1,13 @@
 //! `game.titleMenu` (permission `ui.titlemenu`): the title screen's Continue taken over by a mod, over
 //! [`game_core::title_menu`], whose sites note its presses and answer it for a load; the services' frame hands each
-//! press to its button's `pressed`.
+//! press to its button's `pressed`, and gives the button back when the player takes the permission away.
 
 use game_core::title_menu;
 use game_sites::MainThread;
 
-use crate::bindings::{EventId, GameTitleMenuApi, HandleType, TitleButton, TitleMenuButtonApi, TitleMenuPress};
+use crate::bindings::{
+    EventId, GameMode, GameTitleMenuApi, HandleType, Permission, TitleButton, TitleMenuButtonApi, TitleMenuPress,
+};
 use crate::call::{CallCx, ModId};
 use crate::error::{ApiError, ApiResult};
 use crate::journal::LiveKey;
@@ -27,6 +29,16 @@ impl Default for TitleMenuService {
     }
 }
 
+/// [`game_core::title_menu::Route`].
+fn route(graph: &[u8]) -> Option<(usize, u32)> {
+    content::ainb::title::continue_route(graph).ok()
+}
+
+/// Whether the saves the game plays with hold a save.
+fn has_save() -> bool {
+    host_sys::paths::dir(host_sys::paths::Dir::Saves).is_some_and(|d| !crate::save_start::slots(&d).is_empty())
+}
+
 /// The game side's key of a handle (never 0: a handle's generation never is).
 fn key_of(h: Handle) -> u64 {
     u64::from(h.id) << 32 | u64::from(h.generation)
@@ -35,7 +47,16 @@ fn key_of(h: Handle) -> u64 {
 impl Services {
     /// The presses since the last frame, to the button.
     pub(crate) fn title_menu_step(&mut self, main: &MainThread, scripts: &mut dyn ScriptHost) {
-        let Some(h) = self.title_menu.get_mut().taken.as_ref().map(|t| t.1) else { return };
+        let Some((id, h)) = self.title_menu.get_mut().taken.clone() else { return };
+        if !self.perms.borrow().has(id.as_str(), Permission::UiTitlemenu.name()) {
+            if let Some(live) = self.title_button_give(&id, h) {
+                self.live_end(live);
+            }
+            return;
+        }
+        if self.game_mode() != GameMode::Title {
+            title_menu::forget();
+        }
         let frame = self.frame_no();
         for _ in 0..title_menu::presses(key_of(h)) {
             let payload = TitleMenuPress { frame }.to_value();
@@ -61,7 +82,7 @@ impl GameTitleMenuApi for Services {
         let h = {
             let mut t = self.title_menu.borrow_mut();
             let h = t.buttons.insert(&id, LiveKey::default()).ok_or_else(taken)?;
-            if !title_menu::take(key_of(h)) {
+            if !title_menu::take(title_menu::Owner { key: key_of(h), route, has_save }) {
                 t.buttons.remove(&id, h);
                 return Err(taken());
             }
@@ -87,7 +108,13 @@ impl TitleMenuButtonApi for Services {
             .filter(|&s| s < crate::save_start::QUEST_SLOTS)
             .ok_or_else(|| ApiError::argument("a save slot is 0 to 49"))?;
         if self.title_menu.borrow().buttons.get(cx.mod_id, button).is_none() {
-            return Err(ApiError::context("the button was released"));
+            return Err(ApiError::stale("title menu button"));
+        }
+        if !self.perms.borrow().has(cx.mod_id.as_str(), Permission::UiTitlemenu.name()) {
+            return Err(ApiError::permission(Permission::UiTitlemenu.name()));
+        }
+        if self.game_mode() != GameMode::Title {
+            return Err(ApiError::context("a save is loaded from the title screen"));
         }
         if !title_menu::load(slot) {
             return Err(ApiError::context("a save is loaded after the player has chosen the button on the title"));

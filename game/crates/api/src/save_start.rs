@@ -111,22 +111,20 @@ pub fn normal_slot(folder: u32) -> Option<u32> {
     }
 }
 
+/// The account whose saves the game plays: the same in every build (`user_uid` in `host/nn_applet.c`).
+pub const ACCOUNT: &str = "5a3c9e1f0b7d24680000000000000001";
+
 /// The Normal Quest's slots that hold a save in `saves` (the saves' folder, as [`newest_save`] takes it), each with the
-/// time of its `progress.sav`, by slot number. With several users' folders, a slot's newest.
+/// time of its `progress.sav`, by slot number: the game's account's alone.
 #[must_use]
 pub fn slots(saves: &Path) -> Vec<(u32, u64)> {
+    let user = saves.join("save").join(ACCOUNT);
     let mut found = std::collections::BTreeMap::new();
-    let users = saves.join("save");
-    for user in folders(&users).unwrap_or_default().into_iter().filter(|u| !u.starts_with('.')) {
-        let user = users.join(user);
-        for name in folders(&user).unwrap_or_default() {
-            let folder = name.strip_prefix("slot_").and_then(|n| n.parse::<u32>().ok());
-            let Some(slot) = folder.and_then(normal_slot) else { continue };
-            let time = file_time(&user.join(&name).join("progress.sav"));
-            if time > 0 {
-                let best = found.entry(slot).or_insert(time);
-                *best = time.max(*best);
-            }
+    for name in folders(&user).unwrap_or_default() {
+        let Some(slot) = slot_number(&name).and_then(normal_slot) else { continue };
+        let folder = user.join(&name);
+        if saved(&folder) {
+            found.insert(slot, file_time(&folder.join("progress.sav")));
         }
     }
     found.into_iter().collect()
@@ -237,6 +235,24 @@ pub fn to_record(newest: Option<String>, start: Start) -> SaveStart {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_slots_listed_are_the_games_accounts_saves_that_are_not_empty() {
+        let root = std::env::temp_dir().join(format!("longshot-slots-{}", std::process::id()));
+        let put = |user: &str, slot: &str, bytes: &[u8]| {
+            let dir = root.join("save").join(user).join(slot);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("progress.sav"), bytes).unwrap();
+        };
+        put(ACCOUNT, "slot_01", b"save");
+        put(ACCOUNT, "slot_12", b"save");
+        put(ACCOUNT, "slot_02", b"");
+        put(ACCOUNT, "slot_+3", b"save");
+        put("another", "slot_04", b"save");
+        let found: Vec<u32> = slots(&root).into_iter().map(|(s, _)| s).collect();
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(found, [1, 6]);
+    }
 
     #[test]
     fn a_folder_is_the_normal_quests_slot_as_the_game_numbers_it() {

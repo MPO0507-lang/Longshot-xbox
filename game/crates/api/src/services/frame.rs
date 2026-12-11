@@ -72,7 +72,6 @@ impl Services {
         game_sites::cost::end("services.changed_events", t);
         game_sites::cost_step!("services.input", self.input_step(main, scripts));
         game_sites::cost_step!("services.pause_menu", self.pause_menu_step(main, scripts));
-        game_sites::cost_step!("services.title_menu", self.title_menu_step(main, scripts));
         game_sites::cost_step!("services.game_events", self.game_events_step(main, scripts));
         // (the system modules' events: the Insert menu's settings, the Mods tab; orders 25 to 28)
         game_sites::cost_step!("services.settings_host", self.settings_host_step(main, scripts));
@@ -82,6 +81,8 @@ impl Services {
         game_sites::cost_step!("services.item_checks_reset", self.items_checks_reset(main, scripts));
         // (the Progress catalogue's states read, a part a frame, and progress.changed at 35)
         game_sites::cost_step!("services.progress", self.progress_step(main, scripts));
+        // (titleMenuButton.pressed at 36)
+        game_sites::cost_step!("services.title_menu", self.title_menu_step(main, scripts));
         // (the calls between mods, their answers, events and registries, the network's and the workers' deliveries)
         game_sites::cost_step!("services.together", self.together_step(main, scripts));
         // (each mod's requestFlush once, in load order, after the together step)
