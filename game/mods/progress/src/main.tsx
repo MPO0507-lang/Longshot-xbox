@@ -12,13 +12,14 @@
 
 import { Box, ButtonPrompt, Icon, List, Pressable, Text, Window, styles, useEffect, useMemo, useState } from "longshot/ui";
 import type { IconName, UiNode } from "longshot/ui";
+import { Divider } from "longshot/ui/kit";
 import { t } from "longshot/i18n";
 import { action } from "longshot/input";
 import { global as store } from "longshot/storage";
 import { brokenWhy, catalogueNow, closeWindow, follow, hereNow, load, onChange, openWindow, placeName, statesNow, textsNow,
   windowOpen } from "./shared";
 import { KIND_ICONS, SHOWS, STORY, cell, current, groups, kindCount, nextStep, zones } from "./view";
-import type { Catalogue, Show, State } from "./view";
+import type { Catalogue, Show, State, Zone } from "./view";
 import { hideCorner } from "./companions";
 
 const ZONE_ROW = 44;
@@ -69,7 +70,6 @@ const s = styles({
   //  the divider as far from it, BAR (the left list's scroll bar) and the right column's padding)
   left: { flexDirection: "column", size: { width: 470 }, flexShrink: 0, padding: { left: EDGE, right: 4, top: 10, bottom: 10 },
     gap: 4 },
-  divider: { size: { width: 1 }, flexShrink: 0, alignSelf: "stretch", background: "$border" },
   story: { flexDirection: "column", gap: 2, padding: { left: 14, right: 14, top: 10, bottom: 10 }, background: "$surfaceSunken", border: 2, borderColor: "$border",
     borderRadius: "$radius", flexShrink: 0, margin: { bottom: 6, right: BAR } },
   eyebrow: { fontSize: 16, color: "$accent", fontWeight: "bold", letterSpacing: 1.5 },
@@ -93,7 +93,6 @@ const s = styles({
   group: { flexDirection: "column", justifyContent: "flexEnd", gap: 4, size: { height: ROW }, margin: { right: BAR },
     padding: { left: 10, right: 10, bottom: 4 } },
   groupTop: { flexDirection: "row", alignItems: "flexEnd" },
-  rule: { size: { height: 1 }, flexShrink: 0, alignSelf: "stretch", background: "$border" },
   // (as the menu's section titles: small, bold, in the accent colour)
   groupText: { fontSize: 17, color: "$accent", fontWeight: "bold", letterSpacing: 1.5, flexGrow: 1 },
   line: { flexDirection: "row", alignItems: "center", gap: 10, size: { height: ROW }, margin: { right: BAR }, padding: { left: 8, right: 8 },
@@ -238,8 +237,6 @@ function Atlas({ c }: { c: Catalogue }): UiNode {
   const [zone, setZone] = useState<string | null>(null);
   // (the line chosen: its row's key, kept while a filter or a read moves the list; its place when the key is gone)
   const [at, setAt] = useState({ i: 0, key: "" });
-  const [rewardsOpen, setRewardsOpen] = useState(false);
-  const tx = textsNow();
   const off = useMemo(() => new Set(kept.off), [kept]);
   // (the story, then Link's area, then the others in the story's order)
   const list = useMemo(() => {
@@ -259,19 +256,44 @@ function Atlas({ c }: { c: Catalogue }): UiNode {
   }, [grouped]);
   if (!states)
     return <Text style={s.muted}>{t("Load a save: this window shows what it has done and what is left.")}</Text>;
-  const all = list.reduce((k, z) => ({ done: k.done + z.done, feasible: k.feasible + z.feasible, total: k.total + z.total }),
-    { done: 0, feasible: 0, total: 0 });
-  const gs = kindCount(c, states, "skulltula"), hearts = kindCount(c, states, "heart");
-  const next = nextStep(c, states);
-  const chapter = tx.chapter(current(c, states));
   // (the row chosen, the same for the List and the line shown in full: the one chosen, or on a kind's heading the
   //  first line under it)
   const atRow = rows.findIndex((r) => rowKey(r) === at.key);
   const sel = atRow >= 0 ? atRow : Math.max(0, Math.min(at.i, rows.length - 1));
   const pickRow = rows.findIndex((r, i) => i >= sel && "line" in r);
-  const pick = pickRow < 0 ? -1 : (rows[pickRow] as { line: number }).line;
+  return (
+    <>
+      <Head c={c} states={states} list={list} kept={kept} off={off} keep={keep} />
+      <Box style={s.body}>
+        <Zones c={c} states={states} list={list} chosen={chosen} link={link} onChoose={(key) => {
+          setZone(key);
+          setAt({ i: 0, key: "" });
+        }} />
+        <Divider vertical />
+        <Box style={s.right}>
+          <Lines c={c} states={states} zone={list.find((x) => x.key === chosen)} chosen={chosen} rows={rows} sel={sel}
+            pickRow={pickRow} onPick={(i, r) => setAt({ i, key: rowKey(r) })} />
+          {pickRow < 0 ? null : <Detail c={c} line={(rows[pickRow] as { line: number }).line} />}
+        </Box>
+      </Box>
+      <Box style={s.help}>
+        <Box style={s.helpItem}><ButtonPrompt action="updown" /><Text style={s.helpText}>{t("Line")}</Text></Box>
+        <Box style={s.helpItem}><ButtonPrompt action="leftright" /><Text style={s.helpText}>{t("Areas and lines")}</Text></Box>
+        <Box style={s.helpItem}><ButtonPrompt action="back" /><Text style={s.helpText}>{t("Close")}</Text></Box>
+      </Box>
+    </>
+  );
+}
+
+/** The header: the totals, Show and the rewards shown (kept between openings), and the whole game's bar */
+function Head({ c, states, list, kept, off, keep }: { c: Catalogue; states: State[]; list: Zone[]; kept: Kept;
+  off: ReadonlySet<string>; keep: (k: Kept) => void }): UiNode {
+  const [rewardsOpen, setRewardsOpen] = useState(false);
+  const tx = textsNow();
+  const all = list.reduce((k, z) => ({ done: k.done + z.done, feasible: k.feasible + z.feasible, total: k.total + z.total }),
+    { done: 0, feasible: 0, total: 0 });
+  const gs = kindCount(c, states, "skulltula"), hearts = kindCount(c, states, "heart");
   const showNames: Record<Show, string> = { feasible: t("Feasible"), left: t("Left"), all: t("All") };
-  const z = list.find((x) => x.key === chosen);
   return (
     <>
       <Box style={s.head}>
@@ -307,96 +329,103 @@ function Atlas({ c }: { c: Catalogue }): UiNode {
         <Bar done={all.done} feasible={all.feasible} total={all.total} />
         <Counts done={all.done} feasible={all.feasible} total={all.total} style={s.bigText} words />
       </Box>
-      <Box style={s.body}>
-        <Box style={s.left}>
-          <Box style={s.story}>
-            <Text style={s.eyebrow} maxLines={1}>{t("Story · chapter: {chapter}", { chapter })}</Text>
-            <Box style={s.storyLine}>
-              {next < 0 ? null : <Box style={s.state}><Text style={[s.stateGlyph, states[next] === "available" ? s.warn : s.muted]}>
-                {states[next] === "available" ? "◆" : "·"}</Text></Box>}
-              <Text maxLines={1}>{next < 0 ? t("All done") : tx.name(c.lines[next])}</Text>
-            </Box>
-          </Box>
-          <List items={list} itemSize={ZONE_ROW} style={s.list} focusKey="zones"
-            selected={Math.max(0, list.findIndex((x) => x.key === chosen))}
-            keyOf={(x) => x.key}
-            onChange={(_i, x) => {
-              setZone(x.key);
-              setAt({ i: 0, key: "" });
-            }}
-            render={(x, i) => (
-              <Box style={[s.zone, i % 2 ? s.lineAlt : null, x.key === chosen ? s.zoneOn : null]}>
-                <Box style={s.zoneTop}>
-                  {x.key === link ? <Box style={s.zoneMark}><Icon name="person" style={s.accent} /></Box>
-                    : x.done === x.total ? <Box style={s.zoneMark}><Icon name="check" style={s.good} /></Box>
-                      : <Box style={s.zoneMark} />}
-                  <Text style={s.zoneName} maxLines={1}>{placeName(x.key)}</Text>
-                  <Counts done={x.done} feasible={x.feasible} total={x.total} style={s.zoneCount} />
-                </Box>
-                <Bar done={x.done} feasible={x.feasible} total={x.total} thin />
-              </Box>
-            )} />
-        </Box>
-        <Box style={s.divider} />
-        <Box style={s.right}>
-          <Box style={s.title}>
-            <Text style={s.titleText} maxLines={1}>{placeName(chosen)}</Text>
-            {z ? <Text style={s.titleNote} maxLines={1}>{t("{done} done · {feasible} feasible · {later} not yet",
-              { done: z.done, feasible: z.feasible, later: z.total - z.done - z.feasible })}</Text> : null}
-          </Box>
-          {rows.length ? (
-            <List items={rows} itemSize={ROW} style={s.list} focusKey="lines" selected={sel}
-              keyOf={rowKey}
-              onChange={(i, r) => setAt({ i, key: rowKey(r) })}
-              render={(r, i) => {
-                if (!("line" in r))
-                  return (
-                    <Box style={s.group}>
-                      <Box style={s.groupTop}>
-                        <Text style={s.groupText}>{tx.kind(r.group)}</Text>
-                        <Text style={s.zoneCount}>{`${r.done}/${r.total}`}</Text>
-                      </Box>
-                      <Box style={s.rule} />
-                    </Box>
-                  );
-                const line = c.lines[r.line], st = states[r.line];
-                const v = cell(c, tx, line, st, { done: t("Done"), later: t("Later in the story") });
-                return (
-                  <Box style={[s.line, r.alt ? s.lineAlt : null, i === pickRow ? s.lineOn : null]}>
-                    {st === "done" ? <Box style={s.state}><Icon name="check" style={s.good} /></Box>
-                      : st === "available" ? <Box style={s.state}><Text style={[s.stateGlyph, s.warn]}>{"◆"}</Text></Box>
-                        : <Box style={s.state}><Icon name="lock" style={s.muted} /></Box>}
-                    <Box style={s.obj}><Icon name={KIND_ICONS[line.kind] ?? "dot"} style={s.objIcon} /></Box>
-                    <Text style={[s.lineName, st === "done" ? s.muted : null]} maxLines={1}>{tx.name(line)}</Text>
-                    <Text style={[s.chip, v.tone === "done" ? s.good : v.tone === "missing" ? s.danger : s.muted]}
-                      maxLines={1}>{v.text}</Text>
-                  </Box>
-                );
-              }} />
-          ) : <Box style={s.list}><Text style={s.muted}>{t("Nothing to show here with this choice.")}</Text></Box>}
-          {pick < 0 ? null : (() => {
-            const line = c.lines[pick];
-            const [gives, needs, how] = tx.parts(line);
-            return (
-              <>
-                <Box style={[s.rule, s.detailRule]} />
-                <Box style={s.detail}>
-                  <Box style={s.detailIcon}><Icon name={KIND_ICONS[line.kind] ?? "dot"} style={s.detailGlyph} /></Box>
-                  <Box style={s.detailText}>
-                    <Text style={s.detailName} maxLines={1}>{tx.name(line)}</Text>
-                    {gives || needs ? <Text style={[s.helpText, s.accent]} maxLines={1}>{[gives, needs].filter((x) => x).join(" · ")}</Text> : null}
-                    {how ? <Text style={s.detailHow} maxLines={3}>{how}</Text> : null}
-                  </Box>
-                </Box>
-              </>
-            );
-          })()}
+    </>
+  );
+}
+
+/** The left column: the story's next step, then the areas, each with its counts and bar (Link's marked) */
+function Zones({ c, states, list, chosen, link, onChoose }: { c: Catalogue; states: State[]; list: Zone[]; chosen: string;
+  link: string; onChoose: (key: string) => void }): UiNode {
+  const tx = textsNow(), next = nextStep(c, states);
+  return (
+    <Box style={s.left}>
+      <Box style={s.story}>
+        <Text style={s.eyebrow} maxLines={1}>{t("Story · chapter: {chapter}", { chapter: tx.chapter(current(c, states)) })}</Text>
+        <Box style={s.storyLine}>
+          {next < 0 ? null : <Box style={s.state}><Text style={[s.stateGlyph, states[next] === "available" ? s.warn : s.muted]}>
+            {states[next] === "available" ? "◆" : "·"}</Text></Box>}
+          <Text maxLines={1}>{next < 0 ? t("All done") : tx.name(c.lines[next])}</Text>
         </Box>
       </Box>
-      <Box style={s.help}>
-        <Box style={s.helpItem}><ButtonPrompt action="updown" /><Text style={s.helpText}>{t("Line")}</Text></Box>
-        <Box style={s.helpItem}><ButtonPrompt action="leftright" /><Text style={s.helpText}>{t("Areas and lines")}</Text></Box>
-        <Box style={s.helpItem}><ButtonPrompt action="back" /><Text style={s.helpText}>{t("Close")}</Text></Box>
+      <List items={list} itemSize={ZONE_ROW} style={s.list} focusKey="zones"
+        selected={Math.max(0, list.findIndex((x) => x.key === chosen))}
+        keyOf={(x) => x.key}
+        onChange={(_i, x) => onChoose(x.key)}
+        render={(x, i) => (
+          <Box style={[s.zone, i % 2 ? s.lineAlt : null, x.key === chosen ? s.zoneOn : null]}>
+            <Box style={s.zoneTop}>
+              {x.key === link ? <Box style={s.zoneMark}><Icon name="person" style={s.accent} /></Box>
+                : x.done === x.total ? <Box style={s.zoneMark}><Icon name="check" style={s.good} /></Box>
+                  : <Box style={s.zoneMark} />}
+              <Text style={s.zoneName} maxLines={1}>{placeName(x.key)}</Text>
+              <Counts done={x.done} feasible={x.feasible} total={x.total} style={s.zoneCount} />
+            </Box>
+            <Bar done={x.done} feasible={x.feasible} total={x.total} thin />
+          </Box>
+        )} />
+    </Box>
+  );
+}
+
+/** The area chosen: its name and counts, then its lines kind by kind, each with its state, icon, name and value cell */
+function Lines({ c, states, zone, chosen, rows, sel, pickRow, onPick }: { c: Catalogue; states: State[];
+  zone: Zone | undefined; chosen: string; rows: Row[]; sel: number; pickRow: number; onPick: (i: number, r: Row) => void }): UiNode {
+  const tx = textsNow();
+  return (
+    <>
+      <Box style={s.title}>
+        <Text style={s.titleText} maxLines={1}>{placeName(chosen)}</Text>
+        {zone ? <Text style={s.titleNote} maxLines={1}>{t("{done} done · {feasible} feasible · {later} not yet",
+          { done: zone.done, feasible: zone.feasible, later: zone.total - zone.done - zone.feasible })}</Text> : null}
+      </Box>
+      {rows.length ? (
+        <List items={rows} itemSize={ROW} style={s.list} focusKey="lines" selected={sel}
+          keyOf={rowKey}
+          onChange={onPick}
+          render={(r, i) => {
+            if (!("line" in r))
+              return (
+                <Box style={s.group}>
+                  <Box style={s.groupTop}>
+                    <Text style={s.groupText}>{tx.kind(r.group)}</Text>
+                    <Text style={s.zoneCount}>{`${r.done}/${r.total}`}</Text>
+                  </Box>
+                  <Divider />
+                </Box>
+              );
+            const line = c.lines[r.line], st = states[r.line];
+            const v = cell(c, tx, line, st, { done: t("Done"), later: t("Later in the story") });
+            return (
+              <Box style={[s.line, r.alt ? s.lineAlt : null, i === pickRow ? s.lineOn : null]}>
+                {st === "done" ? <Box style={s.state}><Icon name="check" style={s.good} /></Box>
+                  : st === "available" ? <Box style={s.state}><Text style={[s.stateGlyph, s.warn]}>{"◆"}</Text></Box>
+                    : <Box style={s.state}><Icon name="lock" style={s.muted} /></Box>}
+                <Box style={s.obj}><Icon name={KIND_ICONS[line.kind] ?? "dot"} style={s.objIcon} /></Box>
+                <Text style={[s.lineName, st === "done" ? s.muted : null]} maxLines={1}>{tx.name(line)}</Text>
+                <Text style={[s.chip, v.tone === "done" ? s.good : v.tone === "missing" ? s.danger : s.muted]}
+                  maxLines={1}>{v.text}</Text>
+              </Box>
+            );
+          }} />
+      ) : <Box style={s.list}><Text style={s.muted}>{t("Nothing to show here with this choice.")}</Text></Box>}
+    </>
+  );
+}
+
+/** The line chosen, in full, under a rule across the column: its name, what it gives and needs, how to do it */
+function Detail({ c, line }: { c: Catalogue; line: number }): UiNode {
+  const l = c.lines[line], tx = textsNow();
+  const [gives, needs, how] = tx.parts(l);
+  return (
+    <>
+      <Divider style={s.detailRule} />
+      <Box style={s.detail}>
+        <Box style={s.detailIcon}><Icon name={KIND_ICONS[l.kind] ?? "dot"} style={s.detailGlyph} /></Box>
+        <Box style={s.detailText}>
+          <Text style={s.detailName} maxLines={1}>{tx.name(l)}</Text>
+          {gives || needs ? <Text style={[s.helpText, s.accent]} maxLines={1}>{[gives, needs].filter((x) => x).join(" · ")}</Text> : null}
+          {how ? <Text style={s.detailHow} maxLines={3}>{how}</Text> : null}
+        </Box>
       </Box>
     </>
   );
