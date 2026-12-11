@@ -420,8 +420,9 @@ uint64_t recomp_cntpct(GuestContext *c) { (void)c; return a64_cntpct_host(); }
 /* ---- LONGSHOT_FP_NATIVE: context-syncing wrapper around the host's 1-arg a64_fpn_mxcsr ------------------------ */
 /* Lifted FPCR writers call a64_fpn_mxcsr_ctx(c, fpcr) so live guest registers spill to Ctx before the hook and reload
    afterward. Keeping this wrapper in the game module's a64_rt.c (separate TU + call-site noinline) preserves the
-   barrier while keeping a64_fpn_mxcsr as the module's sole FP-hook import (bidirectionally compatible with existing
-   same-ABI split runtimes). */
+   barrier and leaves the module's FP-hook import as it was: a64_fpn_mxcsr, with no new runtime export. The split
+   linker exports only what the runtime's own game module asked for, so a LONGSHOT_FP_NATIVE=1 module still needs a
+   runtime that exports a64_fpn_mxcsr (one linked with a LONGSHOT_FP_NATIVE=1 module), even at the same ABI version. */
 #if A64_HAS_DEFAULTS
 A64_WEAK void a64_fpn_mxcsr(uint64_t fpcr) {
 #if (defined(__x86_64__) || defined(_M_X64)) && !defined(__EMSCRIPTEN__)
