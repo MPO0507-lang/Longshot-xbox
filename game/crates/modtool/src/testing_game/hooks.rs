@@ -792,6 +792,11 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
             Ok(J::Null)
         }
         "paused" => Ok(json!(game_core::pause::held())),
+        // (what the game reads each frame for the running mods: their cost to its frame while they only wait)
+        "watched" => Ok(json!({
+            "flags": game_core::watch::flags_count(main.ok_or("watched: off the main thread")?),
+            "items": game_core::items::watching(),
+        })),
         "hudHidden" => Ok(json!(!g.world.hud_shown())),
         "actionPrompt" => Ok(game_core::action_prompt::shown()
             .map_or(J::Null, |(button, command)| json!({ "button": button, "command": command }))),
@@ -819,6 +824,11 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
         //  the least of several samples' most) and compares that with its ceiling times cpuScale, read once after the
         //  samples. cpuScale is cpu_ref's: the reference work's least thread CPU time now over QUIET_NS, at least 1, so
         //  it only ever loosens a ceiling, by as much as this PC is slower now than the dev PC was quiet)
+        //  (refused where the tests run beside others, tests.rs's shards: there a CPU time says nothing of the mod)
+        "cpuScale" if super::cpu_ref::refused() => Err(
+            "game.cpuScale: this test times its CPU beside other tests: name it in tests.rs's TIMED, which runs alone"
+                .into(),
+        ),
         "cpuScale" => Ok(json!(super::cpu_ref::scale())),
         // (an unoptimised build's script engine: its times are not the mod's cost, a ceiling set for the release's
         //  engine means nothing there)
@@ -848,6 +858,14 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
             Ok(J::Null)
         }
         "menuSetLang" => super::menu::set_lang(a),
+        "menuSetGameLang" => {
+            let code = str_of(a, "setGameLang(code): the code")?;
+            // (one game language: content.read's own and longshot/i18n's)
+            g.reader.set(&json!({ "language": code }));
+            host_sys::fake::set_game_language(code, code);
+            Ok(J::Null)
+        }
+        "menuPauseButtons" => Ok(J::from(game_core::pause_buttons::labels())),
         "menuPreview" => super::menu::preview(a),
         "menuCaps" => super::menu::caps(a),
         "frameStats" => super::menu::stats(a),
@@ -985,6 +1003,10 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
         "content" => Ok(g.content.clone().unwrap_or(J::Null)),
         "sitesReach" => g.sites.reach(str_of(&a["name"], "sites.reach(name): the site")?, &a["args"]),
         "sitesValue" => Ok(json!(g.sites.value(str_of(&a["name"], "sites.value(name): the site")?))),
+        "sitesAnswer" => {
+            g.sites.answer(str_of(&a["name"], "sites.answer(name): the function")?, &a["results"]).map(|()| J::Null)
+        }
+        "sitesCalls" => g.sites.calls(str_of(&a["name"], "sites.calls(name): the function")?),
         "sitesNotBuilt" => {
             let name = str_of(&a["name"], "sites.notBuilt(name): the site")?;
             let why = a["why"].as_str().unwrap_or("not found in this game's code");
@@ -1019,6 +1041,9 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
                 return Err("contentData(data): an object".into());
             }
             g.reader.set(a);
+            if let Some(code) = a.get("language").and_then(J::as_str) {
+                host_sys::fake::set_game_language(code, code);
+            }
             Ok(J::Null)
         }
         "romfsActors" => {
