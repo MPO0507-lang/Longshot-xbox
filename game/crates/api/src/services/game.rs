@@ -695,7 +695,8 @@ impl GameFlagsApi for Services {
             Some(i) => p.cursors.remove(i).1,
             None => game_core::flags::Bool64Cursor::default(),
         };
-        let done = data.bool64(key, &mut cursor);
+        // (a chest by its own Bool, IsTreasureBoxOpen.<id>; another placement by its Bool64bitKey flag)
+        let done = data.placement(key, &mut cursor);
         if p.cursors.len() >= PLACEMENT_CURSORS {
             p.cursors.remove(0);
         }
@@ -729,7 +730,7 @@ impl GameFlagsApi for Services {
             keys.push(key);
         }
         let done = game_core::flags::GameData::current()
-            .and_then(|d| d.bool64_many(&keys))
+            .and_then(|d| d.placements(&keys))
             .unwrap_or_else(|| vec![None; keys.len()]);
         let values = done.into_iter().map(|d| d.map_or(serde_json::Value::Null, serde_json::Value::Bool)).collect();
         Json::tree(serde_json::Value::Array(values))

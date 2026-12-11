@@ -29,7 +29,8 @@ another player arrives without a check. Keep them apart. What a chest itself hol
 Both need `items.read`, and fire after `update` at the frame's serial point, once for each check and each item, in the
 order the game made them. The game adds items on its own threads; they are told at the next frame.
 While a mod listens to `checked`, `checksReset` or `granted`, or a running mod holds `items.grant`, the game compares
-the save's whole list of places every frame: listen only while the mod needs the events.
+the save's whole list of places, and each chest's own switch, every frame: listen only while the mod needs the
+events.
 
 When the game takes the save's places anew (a save loaded, the list replaced, the watch on again after no mod kept it on), no `checked` is told for them:
 `checksReset` (`{ frame }`) says so, and a tracker reads its places again (`flags.placements`). Each `granted` says
@@ -53,6 +54,9 @@ chest is which) are not in the API yet; a tracker keeps its own table from id to
 - **Checks**: anything whose done state the save keeps by its placement: chests, heart containers, pieces of heart and
   other collectibles. Places the game sets back by itself (pots, grass, some enemies) come with `resets: true`: they are
   no lasting check, and most mods skip them. A save loaded does not report the places that save already had done.
+  A chest is told by its own switch, which its opening sets (`IsTreasureBoxOpen.<its id, in decimal>`:
+  [flag names](flag-names.md#chests-and-gold-skulltulas)); nothing is told for a chest a save loaded, or a map's
+  load, sets.
 - **Items**: everything that goes into Link's pouch (items, ammunition, masks, pieces of heart, Gold Skulltula tokens)
   and songs (`reason: "learned"`).
 - **Not items here**: rupees, hearts and heart containers (`player.state()` has them).
