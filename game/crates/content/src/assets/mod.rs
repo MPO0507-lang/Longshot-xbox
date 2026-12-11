@@ -423,6 +423,11 @@ pub fn join_listed(names: &[String], cap: usize) -> String {
 /// Textures the game makes as it starts, with no file of their own, that its models name: a model of a mod's may name
 /// them as the game's do. `CmnTex_BakeLightDefault`: the light map a baked `Land_` model's `bake1` sampler names until the
 /// map's bake gives it one.
+///
+/// A name goes here only when the engine is known to make it: the game's own models name it, no texture file of the
+/// game holds it (not `Tex/`, not any pack), and the game's code makes a texture of that name as it starts. A name only
+/// missing from `Tex/` is a real missing texture, and an entry here would hide that error. Names are compared exactly,
+/// case and all.
 pub const ENGINE_TEXTURES: &[&str] = &["CmnTex_BakeLightDefault"];
 
 /// A mod's model for an actor whose new pack is `pack`: a BFRES 10 of one model named `fmdb` (the file's `<fmdb>`,
