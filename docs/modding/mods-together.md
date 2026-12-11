@@ -105,7 +105,8 @@ const pins = hasMod("ana/minimap");          // false: missing, off, held or ref
 if (!pins) log.info("no minimap: the pins are left out");
 ```
 
-A content module's kept plan follows it: the plan made while a mod it names loaded is not taken once that mod does not.
+A content module's kept plan follows it: the plan made while one set of mods loaded is not taken once another set
+does (`hasMod` may ask any id, one the manifest names or not).
 
 ### System mods as libraries
 
