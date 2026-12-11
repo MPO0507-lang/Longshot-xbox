@@ -186,6 +186,9 @@ function OutputResRow({ d, s, style, focus, custom, customFocus }: RowProps) {
   );
 }
 
+/** A field under its row, set in a little (non-breaking spaces: the kit's label is plain text). */
+const INDENT = "\u00a0\u00a0\u00a0\u00a0";
+
 /** A slider with named values (`presets`: Stick dead zone's Default (24%), 5%, 10%...): a Choice of them and Custom,
  *  the slider itself under it while the value is none of them, or Custom was just picked (it keeps the value until a
  *  number is set). One setting: a preset sets its number, the slider any other. */
@@ -218,7 +221,7 @@ function PresetRow({ d, s, style, focus }: RowProps) {
           }} />
       </Field>
       {custom ? (
-        <Field label={t("Custom")}>
+        <Field label={`${INDENT}${t("Custom")}`}>
           <Slider label={d.label} focusKey={`${d.key}:custom`} autoFocus={asked ? true : undefined} help={helpOf(d, s)}
             disabled={disabled} value={s.value} min={d.lo} max={d.hi} step={step} unit={d.unit || undefined}
             displayScale={d.displayScale ?? undefined}
