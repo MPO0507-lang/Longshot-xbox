@@ -112,15 +112,11 @@ clips repeating UVs at tile boundaries, and pads every atlas tile. Missing mappi
 `alpha_cutoff: 0.5` approximates texture transparency by subdividing and discarding triangles. Thin features can
 lose detail: this does not add transparent runtime materials. The helper does not translate shader graphs or
 guess packed texture channels. Save the prepared object and pass it to `blender_static_mesh.py`.
-Uniform maps are written as 4x4 textures. For large lineups, start with 2K atlases: many independent 4K material
+The atlas is at most 4096 pixels a side, the largest image a skin reads. Materials are read from each object's slots,
+so an object-linked material counts, and from the evaluated faces, so a modifier's faces (a Solidify shell's
+material offset) need a mapping too. Uniform maps are written as 4x4 textures. For large lineups, start with 2K atlases: many independent 4K material
 sets can exhaust the game's actor resource pools even when the PC has free memory. PNG file size does not reflect
 the textures' resident memory cost.
-
-For subsequent rigged export, `prepare(..., preserve_rig=True)` keeps bind geometry, skin weights and relative
-shape keys through UV clipping and material joins. It creates a new armature and leaves the input poses unchanged.
-Parts sharing bone names must agree on their bind frames and parents. Apply non-armature modifiers and resolve
-non-uniform/mirrored rig transforms first. This mode refuses automatic decimation, absolute shape keys and chained
-or masked shape keys. Save the resulting rig as Blender or glTF/GLB; the `.lsmesh` format remains static.
 
 The `.lsmesh` contains only the author's geometry, never game data. Limits: 200,000 vertices, 200,000 triangles,
 finite attributes and a resulting model under 256 MiB. Unsupported template attributes, non-identity roots, missing

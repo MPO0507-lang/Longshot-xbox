@@ -378,8 +378,8 @@ The model and the pack are made on the player's PC from their game, as a skin's 
 made from one fixed recipe of the game's: the pack of a plain fixed object (the Lon Lon Ranch hurdle: simple-actor logic,
 spawned as a live actor near and far, the game's fixed-object physics), with your mesh drawn in place of its model in a
 plain opaque material and its boxes refitted. Nothing of the hurdle's behaviour comes with it, and a horse does not jump
-it. A placement's `scale` scales the box with the model (tested with the same scale on every axis), so one prop can
-be placed at several sizes.
+it. A placement's uniform `scale` scales the box with the model, so one prop can be placed at several sizes. A scale
+that differs by axis is not tested.
 
 Tested in the game: in Kakariko, Link came to rest on a table's and a crate's tops (0.75 m and 0.55 m, their meshes'
 heights) and fell through a third with `collision: "none"` to the ground. The same crate placed at `scale: [2, 2, 2]`

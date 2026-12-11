@@ -56,7 +56,40 @@ def main():
         specs['Blue']['alpha_cutoff'] = .5
         cutout, counts = prepare([obj], specs, root/'cutout', size=64)
         assert 'Blue' not in counts and abs(sum(p.area for p in cutout.data.polygons)-2) < 1e-5
-    print('PASS: material isolation, repeat UV clipping, area preservation, normal convention, missing maps and cutouts')
+        Image.new('RGBA',(4,4),(0,0,255,255)).save(root/'Blue.png')
+        del specs['Blue']['alpha_cutoff']
+        # The runtime's skins read at most 4096 pixels a side.
+        try:
+            prepare([obj], specs, root/'huge', size=8192)
+        except ValueError as e:
+            assert '64..4096' in str(e)
+        else:
+            raise AssertionError('an atlas larger than the runtime reads was accepted')
+        # An object-linked material overrides the mesh's: a second object sharing the mesh draws Blue everywhere.
+        shared = bpy.data.objects.new('Override', mesh)
+        bpy.context.collection.objects.link(shared)
+        for slot in shared.material_slots:
+            slot.link = 'OBJECT'
+            slot.material = bpy.data.materials['Blue']
+        _, counts = prepare([shared], specs, root/'override', size=64)
+        assert set(counts) == {'Blue'}, counts
+        # A modifier's faces can use a material the source faces do not (Solidify's material offset): its tile is made.
+        single = bpy.data.meshes.new('One material')
+        single.from_pydata([(0,0,0),(1,0,0),(0,1,0)], [], [(0,1,2)])
+        layer = single.uv_layers.new()
+        for loop, coord in zip(layer.data, [(.1,.1),(.9,.1),(.1,.9)]):
+            loop.uv = coord
+        single.materials.append(bpy.data.materials['Red'])
+        single.materials.append(bpy.data.materials['Blue'])
+        solid = bpy.data.objects.new('Solid', single)
+        bpy.context.collection.objects.link(solid)
+        modifier = solid.modifiers.new('Shell', 'SOLIDIFY')
+        modifier.thickness = .1
+        modifier.material_offset = 1
+        _, counts = prepare([solid], specs, root/'solid', size=64)
+        assert counts.get('Red') and counts.get('Blue'), counts
+    print('PASS: material isolation, repeat UV clipping, area preservation, normal convention, missing maps, cutouts, '
+          'the size limit, object-linked materials and modifier materials')
 
 
 if __name__ == '__main__':

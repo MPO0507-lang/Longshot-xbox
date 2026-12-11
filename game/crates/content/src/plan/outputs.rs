@@ -1292,9 +1292,14 @@ impl Content {
         o.emit(format!("packs/{}/ModelInfoRef.json", e.name), p);
     }
 
-    /// The params' changes of the ModelInfo component, after its model's names, and the patch's end.
+    /// The params' changes of the ModelInfo component, after its model's names, and the patch's end. The model's names
+    /// win: a change of ModelProjectName or FmdbName is left out, as the pack serves the model under the names the
+    /// model, skin or mesh gave it (a skin's and a mesh's model is made under the copied actor's FmdbName).
     fn model_info_ops(&self, p: &mut Buf, e: &Decl, mi: Option<&Json>) {
         for (k, v) in mi.and_then(Json::as_object).unwrap_or_default() {
+            if k == "ModelProjectName" || k == "FmdbName" {
+                continue;
+            }
             p.s(",\n  {\"op\": \"set\", \"path\": ");
             p.js(k);
             p.s(", \"value\": ");

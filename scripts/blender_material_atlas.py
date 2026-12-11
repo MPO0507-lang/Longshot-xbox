@@ -17,7 +17,9 @@ def bake_basecolor(objects, uv_layer, output, size=4096, margin=6):
         if obj.type != 'MESH' or uv_layer not in obj.data.uv_layers:
             raise ValueError(f'{obj.name}: missing mesh or atlas UV layer {uv_layer}')
         for face in obj.data.polygons:
-            mat = obj.data.materials[face.material_index] if face.material_index < len(obj.data.materials) else None
+            # (the object's slot: an object-linked material overrides the mesh's own)
+            slots = obj.material_slots
+            mat = slots[face.material_index].material if face.material_index < len(slots) else None
             if mat is None or not mat.use_nodes:
                 raise ValueError(f'{obj.name}: face {face.index} has no node material')
             materials[mat.name] = mat

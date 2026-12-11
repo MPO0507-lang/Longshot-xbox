@@ -48,6 +48,16 @@ def main():
         linear=v/12.92 if v <= .04045 else ((v+.055)/1.055)**2.4
         assert .45 < linear < .55, ('Source UVs changed to atlas UVs',linear)
         assert source.active_render
+        # An object-linked material overrides the mesh's: an object sharing obj's mesh bakes its own colour.
+        mat.node_tree.links.new(mix.outputs[0],mat.node_tree.nodes.get('Principled BSDF').inputs['Base Color'])
+        third=obj.copy(); bpy.context.collection.objects.link(third)
+        override=mat.copy(); override.name='Object override'
+        override.node_tree.nodes[mix.name].inputs[1].default_value=(.8,.4,.2,1)
+        third.material_slots[0].link='OBJECT'; third.material_slots[0].material=override
+        image=bake_basecolor([third],'Atlas',Path(tmp)/'override.png',64,1)
+        got=image.pixels[(32*64+16)*4:(32*64+16)*4+3]
+        linear=[v/12.92 if v <= .04045 else ((v+.055)/1.055)**2.4 for v in got]
+        assert max(abs(a-b) for a,b in zip(linear,(.4,.1,.025)))<.02,('the mesh material was baked, not the override',linear)
         other.data.materials.clear()
         try:bake_basecolor([other],'Atlas',Path(tmp)/'bad.png',64)
         except ValueError:pass

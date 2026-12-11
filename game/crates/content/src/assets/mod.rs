@@ -284,7 +284,7 @@ fn skin_format(how: SkinFormat, orig: Option<&bntx::Info>) -> u32 {
     }
 }
 
-/// Map stored channels to their first logical occurrence in the exported RGBA image.
+/// Map stored channels to their first logical occurrence in the exported RGBA image (a mesh's textures only).
 fn png_channels(original: [u8; 4]) -> [u8; 4] {
     original.map(|channel| match channel {
         2..=5 => 2 + original.iter().position(|&c| c == channel).unwrap() as u8,
@@ -352,7 +352,10 @@ pub(crate) fn skin_mesh(
         let oi = orig.as_deref().and_then(bntx::info);
         let png = png.ok_or_else(|| AssetsError::ImageUnreadable { texture: t.texture.clone() })?;
         let img = png::decode_rgba(&png, SIDE).map_err(|why| AssetsError::Image { texture: t.texture.clone(), why })?;
-        let comp = oi.as_ref().map_or([2, 3, 4, 5], |o| png_channels(o.comp));
+        // (a mesh's textures are plain RGBA images, each channel where the PNG has it: the game texture's packing is
+        // read in the export's order; a skin on the game's own model keeps the game texture's channels as they are, as
+        // skins have always been made)
+        let comp = oi.as_ref().map_or([2, 3, 4, 5], |o| if mesh.is_some() { png_channels(o.comp) } else { o.comp });
         let data = bntx::from_rgba(name, skin_format(t.format, oi.as_ref()), comp, &img.rgba, img.width, img.height)
             .map_err(|why| AssetsError::Texture { texture: t.texture.clone(), why })?;
         made.push(Made { path: format!("Tex/{}.bntx", cut(name, 150)), data });

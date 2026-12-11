@@ -61,7 +61,9 @@ pub(super) fn check(c: &Content, src: Src<'_>, id: &str) -> Result<(String, Stri
     let d = src.json;
     only(d, &["id", "mesh", "textures", "collision", "material", "scripts"], "a prop")?;
     let Some(mesh) = str_field(d, "mesh").filter(|m| file_ok(m) && m.ends_with(".lsmesh")) else {
-        return Err("a prop's \"mesh\" is a .lsmesh file in the mod's folder (docs/modding/assets.md#static-meshes)".into());
+        return Err(
+            "a prop's \"mesh\" is a .lsmesh file in the mod's folder (docs/modding/assets.md#static-meshes)".into()
+        );
     };
     let textures = d.get("textures").and_then(Json::as_object);
     let Some(textures) = textures.filter(|t| t.iter().any(|(k, _)| k == "basecolor")) else {
@@ -183,10 +185,9 @@ pub fn box_patch(material: &str, mesh: &[u8]) -> Option<Vec<u8>> {
     let volume = 8.0 * half[0] * half[1] * half[2];
     let mut ops: Vec<String> = Vec::new();
     // (the hurdle's controller set: shape 0 its NavMeshCut, shape 1 its Physical)
-    for (shape, presets) in [
-        (0, format!("[\"Material_{material}\", \"IgnoredByNavMesh\"]")),
-        (1, format!("[\"Material_{material}\"]")),
-    ] {
+    for (shape, presets) in
+        [(0, format!("[\"Material_{material}\", \"IgnoredByNavMesh\"]")), (1, format!("[\"Material_{material}\"]"))]
+    {
         let at = format!("ControllerSetPath/ShapeNamePathAry/{shape}/FilePath");
         let mut set = |path: &str, value: String| {
             ops.push(format!("{{\"op\": \"set\", \"path\": \"{at}/{path}\", \"value\": {value}}}"));
@@ -240,7 +241,8 @@ mod tests {
         let ops = j.get("ops").and_then(Json::as_array).unwrap();
         assert_eq!(ops.len(), 40);
         let find = |path: &str| ops.iter().find(|o| str_field(o, "path") == Some(path)).and_then(|o| o.get("value"));
-        let half = |axis: &str| find(&format!("ControllerSetPath/ShapeNamePathAry/1/FilePath/Box/0/HalfExtents/{axis}"));
+        let half =
+            |axis: &str| find(&format!("ControllerSetPath/ShapeNamePathAry/1/FilePath/Box/0/HalfExtents/{axis}"));
         assert_eq!(half("X").and_then(Json::as_f64), Some(1.0));
         assert_eq!(half("Y").and_then(Json::as_f64), Some(0.4));
         let presets = find("ControllerSetPath/ShapeNamePathAry/0/FilePath/Box/0/MaterialPresets").unwrap();
@@ -286,9 +288,12 @@ mod tests {
             "roughness": {"file": "t/rough.png", "format": "bc7"}}, "material": "Stone"}"#;
         let name = c.declare("prop", def).unwrap();
         assert_eq!(name, "Obj_M37444242_Table");
-        c.declare("prop", br#"{"id": "Rug", "mesh": "models/rug.lsmesh", "textures": {"basecolor": "rug.png"},
-            "collision": "none"}"#)
-            .unwrap();
+        c.declare(
+            "prop",
+            br#"{"id": "Rug", "mesh": "models/rug.lsmesh", "textures": {"basecolor": "rug.png"},
+            "collision": "none"}"#,
+        )
+        .unwrap();
         // (props share the actors' ids, and are actors to everything after)
         let e = c.declare("actor", br#"{"id": "Table", "from": "Obj_A"}"#).unwrap_err();
         assert_eq!(e.to_string(), "the id \"Table\" is this mod's actor already");
@@ -312,7 +317,10 @@ mod tests {
         assert!(rug.contains("remove PhysicsRef\nremove NavMeshObjectRef\n") && !rug.contains("box:"), "{rug}");
         // (the plan keeps the props as given, and reads back the same)
         let plan = c.plan();
-        assert!(plan.contains("{\"kind\": \"prop\", \"def\": {\"id\": \"Table\", \"mesh\": \"models/table.lsmesh\""), "{plan}");
+        assert!(
+            plan.contains("{\"kind\": \"prop\", \"def\": {\"id\": \"Table\", \"mesh\": \"models/table.lsmesh\""),
+            "{plan}"
+        );
         let back = Content::from_plan("local/seven-rupee", "USen", plan.as_bytes()).unwrap();
         assert_eq!(back.plan(), plan);
         assert_eq!(outputs(&back), outs);
@@ -322,22 +330,34 @@ mod tests {
     fn a_prop_refuses_what_is_no_props() {
         let mut c = Content::new("a/b", "");
         let mut no = |def: &str| c.declare("prop", def.as_bytes()).unwrap_err().to_string();
-        assert!(no(r#"{"id": "P", "mesh": "m.lsmesh", "textures": {"basecolor": "a.png"}, "from": "Obj_A"}"#)
-            .contains("\"from\""));
+        assert!(
+            no(r#"{"id": "P", "mesh": "m.lsmesh", "textures": {"basecolor": "a.png"}, "from": "Obj_A"}"#)
+                .contains("\"from\"")
+        );
         assert!(no(r#"{"id": "P", "mesh": "m.glb", "textures": {"basecolor": "a.png"}}"#).contains(".lsmesh"));
         assert!(no(r#"{"id": "P", "mesh": "m.lsmesh", "textures": {"normal": "a.png"}}"#).contains("basecolor"));
-        assert!(no(r#"{"id": "P", "mesh": "m.lsmesh", "textures": {"basecolor": "a.png", "emissive": "e.png"}}"#)
-            .contains("emissive"));
+        assert!(
+            no(r#"{"id": "P", "mesh": "m.lsmesh", "textures": {"basecolor": "a.png", "emissive": "e.png"}}"#)
+                .contains("emissive")
+        );
         assert!(no(r#"{"id": "P", "mesh": "m.lsmesh", "textures": {"basecolor": "a.jpg"}}"#).contains(".png"));
-        assert!(no(r#"{"id": "P", "mesh": "m.lsmesh", "textures": {"basecolor": "a.png"}, "material": "Lava"}"#)
-            .contains("Wood, Wood_Thin"));
-        assert!(no(r#"{"id": "P", "mesh": "m.lsmesh", "textures": {"basecolor": "a.png"}, "collision": "mesh"}"#)
-            .contains("\"none\""));
-        assert!(no(r#"{"id": "P", "mesh": "m.lsmesh", "textures": {"basecolor": "a.png"}, "collision": "none",
+        assert!(
+            no(r#"{"id": "P", "mesh": "m.lsmesh", "textures": {"basecolor": "a.png"}, "material": "Lava"}"#)
+                .contains("Wood, Wood_Thin")
+        );
+        assert!(
+            no(r#"{"id": "P", "mesh": "m.lsmesh", "textures": {"basecolor": "a.png"}, "collision": "mesh"}"#)
+                .contains("\"none\"")
+        );
+        assert!(
+            no(r#"{"id": "P", "mesh": "m.lsmesh", "textures": {"basecolor": "a.png"}, "collision": "none",
             "material": "Wood"}"#)
-            .contains("collision"));
-        assert!(no(r#"{"id": "P", "mesh": "m.lsmesh", "textures": {"basecolor": "a.png"}, "scripts": ["bad"]}"#)
-            .contains("scripts"));
+            .contains("collision")
+        );
+        assert!(
+            no(r#"{"id": "P", "mesh": "m.lsmesh", "textures": {"basecolor": "a.png"}, "scripts": ["bad"]}"#)
+                .contains("scripts")
+        );
         assert!(no(r#"{"mesh": "m.lsmesh", "textures": {"basecolor": "a.png"}}"#).contains("id"));
     }
 

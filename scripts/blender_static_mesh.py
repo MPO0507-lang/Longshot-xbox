@@ -1,8 +1,8 @@
 """Export an author's static mesh to Longshot's game-independent LSMESH1 format.
 
 Run with Blender's Python (or a Python with bpy installed). No game files are read.
-Example: blender --background --python scripts/blender_static_mesh.py -- woman.blend
-    --object Woman_01 --out models/woman.lsmesh --height 1.7 --triangles 20000 --yaw 90
+Example: blender --background --python scripts/blender_static_mesh.py -- table.blend
+    --object Table --out models/table.lsmesh --height 0.8 --triangles 20000 --yaw 90
 
 Output: metres, Y up, +Z forward; position, normal, tangent xyzw, UV, triangle indices.
 The source is never saved. A rig must be posed before export; only its evaluated static geometry is exported.
@@ -72,6 +72,12 @@ def main():
             parser.error('the mesh has no height')
         origin = Vector(((low.x + high.x) / 2, low.y, (low.z + high.z) / 2))
         scale = a.height / (high.y - low.y)
+        # The runtime refuses a position past 10000 m on any axis: a wide, flat mesh scaled to --height can reach it.
+        for axis, c in (('X', 0), ('Z', 2)):
+            half = (high[c] - low[c]) / 2 * scale
+            if half > 10000:
+                parser.error(f'the mesh reaches {half:.0f} m along {axis} at --height {a.height:g}; the runtime '
+                             'limit is 10000 m: lower --height or check the source scale')
         vertices, indices, seen = [], [], {}
         uv = mesh.uv_layers.active.data
         for tri in mesh.loop_triangles:

@@ -51,7 +51,7 @@ impl<'a> Geometry<'a> {
         let (vertices, indices) = bytes[16..].split_at(48 * nv);
         let mut lo = [f32::INFINITY; 3];
         let mut hi = [f32::NEG_INFINITY; 3];
-        for vertex in vertices.chunks_exact(48) {
+        for vertex in vertices.as_chunks::<48>().0 {
             for c in 0..12 {
                 let v = Data(vertex).float(4 * c);
                 if !v.is_finite() || v.abs() > if c < 3 { 10000. } else { 65504. } {
@@ -63,7 +63,7 @@ impl<'a> Geometry<'a> {
                 }
             }
         }
-        if indices.chunks_exact(4).any(|i| Data(i).word(0) >= nv) {
+        if indices.as_chunks::<4>().0.iter().any(|i| Data(i).word(0) >= nv) {
             return Err("triangle index exceeds vertex count");
         }
         Ok(Self {
@@ -307,12 +307,15 @@ pub fn static_mesh(template: &[u8], source: &[u8], name: &str) -> Result<Vec<u8>
     if d.short(root + 0x22) != 0xffff {
         return Err("first bone is not a root");
     }
-    for (field, expected) in [(0x30, 1.), (0x3c, 0.), (0x4c, 0.)] {
-        for c in 0..3 {
-            if !((d.float(root + field + 4 * c) - expected).abs() <= 1e-6) {
-                return Err("root transform must be identity");
-            }
-        }
+    // (scale 1, no turn, no move: the rotation is Euler angles when bit 12 of the flags at +0x2C is set, x y z all 0,
+    // else a quaternion, x y z 0 and w 1 or -1; a NaN fails each test)
+    let euler = (d.word(root + 0x2c) >> 12) & 1 == 1;
+    let near = |at: usize, v: f32| (d.float(at) - v).abs() <= 1e-6;
+    let identity = (0..3)
+        .all(|c| near(root + 0x30 + 4 * c, 1.) && near(root + 0x3c + 4 * c, 0.) && near(root + 0x4c + 4 * c, 0.))
+        && (euler || near(root + 0x48, 1.) || near(root + 0x48, -1.));
+    if !identity {
+        return Err("root transform must be identity");
     }
     let n = d.short(f.fmdl as usize + 0x6a);
     if n == 0 || n > 4096 {
@@ -406,7 +409,7 @@ pub fn static_mesh(template: &[u8], source: &[u8], name: &str) -> Result<Vec<u8>
         if offset >= stride {
             return Err(INVALID);
         }
-        for (i, vertex) in g.vertices.chunks_exact(48).enumerate() {
+        for (i, vertex) in g.vertices.as_chunks::<48>().0.iter().enumerate() {
             let mut vals = [0.; 4];
             let src = Data(vertex);
             let (first, count) = match key {
@@ -449,6 +452,12 @@ pub fn static_mesh(template: &[u8], source: &[u8], name: &str) -> Result<Vec<u8>
     out[v + 0x54] = d.0[sh + 0x5a];
     update_draws(&meta, &mut out, shapes, sh, &g, insert - base)?;
     relocate(&d, &mut out, sec, insert, add)?;
+    // (the header's 32-bit offset of the file's name, at 0x10, is in no relocation table: moved by hand when the name
+    // is after the insert, as it is when a skin's rename had no room in the string pool and put it past the table)
+    let file_name = d.word(0x10);
+    if file_name >= insert {
+        put_u32(&mut out, 0x10, (file_name + add).try_into().map_err(|_| INVALID)?);
+    }
     let rlt = f.rlt as usize + add;
     for (at, val) in [
         (bi + 4, d.word(bi + 4) + add),

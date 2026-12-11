@@ -1896,7 +1896,8 @@ mod tests {
         let spec = b"longshot content pack 1\nname Obj_M1a2b3c4d_P\nfrom Obj_P\ncomponent PhysicsRef box\n";
         let made = make(&base, spec, &mut reader(files)).unwrap();
         let physics = read_member(&made, "Component/Physics/Obj_M1a2b3c4d_P.engine__component__PhysicsParam.bgyml");
-        let set = read_member(&made, &work_member(physics.get("ControllerSetPath").and_then(Node::text).unwrap()).unwrap());
+        let set =
+            read_member(&made, &work_member(physics.get("ControllerSetPath").and_then(Node::text).unwrap()).unwrap());
         let Some(Node::Array(shapes)) = set.get("ShapeNamePathAry") else { panic!("no shapes") };
         let copies: Vec<Node> = shapes
             .iter()

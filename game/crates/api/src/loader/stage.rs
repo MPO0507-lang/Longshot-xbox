@@ -553,8 +553,9 @@ impl Loader {
             return Some((dir, None));
         }
         let mut written = 0;
-        // (an alias not made: its folder is left without its plan, made again at the next start, as a full disk or a
-        // locked file may have stopped it)
+        // (an alias, a mesh or a skin's image not made: its folder is left without its plan, made again at the next
+        // start, as a full disk or a locked file may have stopped it; the plan's key is the files' size and last write,
+        // which a file unlocked does not change)
         let mut again = false;
         for o in &outputs {
             if !out_ok(&o.path) {
@@ -562,7 +563,8 @@ impl Loader {
             }
             if again && o.path == "plan.json" {
                 warn(&format!(
-                    "mods: {id}: content: an alias was not made: its outputs are made again at the next start"
+                    "mods: {id}: content: an alias, a mesh or a skin's image was not made: its outputs are made again \
+                     at the next start"
                 ));
                 continue;
             }
@@ -574,7 +576,9 @@ impl Loader {
                     Err(why) => {
                         // (the rest is still made: a missing model leaves the actor with its own)
                         warn(&format!("mods: {id}: content: {} is not made: {why}", o.path));
-                        again |= from.starts_with(GAME_COPY);
+                        again |= from.starts_with(GAME_COPY)
+                            || o.path.starts_with("meshes/")
+                            || o.path.starts_with("skins/");
                         continue;
                     }
                 },

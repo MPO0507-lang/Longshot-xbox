@@ -17,10 +17,13 @@ def u32_of(data, at):
     return struct.unpack_from('<I', data, at)[0]
 
 
-def fixture(rigid_lods=False):
+def fixture(rigid_lods=False, name_after=False):
     """rigid_lods: Body is rigid with two LODs, laid out as the game's rigid multi-LOD shapes are: one bounding sphere,
-    then the LODs' sub-mesh tables right after it (the sphere at 0x760, the tables at 0x770 and 0x778)."""
-    b = bytearray(0x3120)
+    then the LODs' sub-mesh tables right after it (the sphere at 0x760, the tables at 0x770 and 0x778).
+    name_after: the file's name is past the data, before the relocation table, as a skin's rename puts it when the string
+    pool has no room: the header's 64-bit pointer (0x20) and its 32-bit offset (0x10, in no relocation table) name it."""
+    end = 0x3140 if name_after else 0x3120
+    b = bytearray(end)
     ptrs = [[] for _ in range(6)]
     def w(fmt, at, *v): struct.pack_into('<' + fmt, b, at, *v)
     def ptr(at, value, section=0):
@@ -90,6 +93,12 @@ def fixture(rigid_lods=False):
         at = (at + len(raw) + 1) & ~1
     for loc, s in ((0x20, 'Template'), (0x108, 'Template'), (0x200, 'Root'), (0x288, 'Mat'),
                    (0x408, 'Body'), (0x468, 'Hidden')):
+        if name_after and loc == 0x20:
+            raw = struct.pack('<H', 7) + b'Renamed\0'
+            b[0x3120:0x3120+len(raw)] = raw
+            ptr(0x20, 0x3120)
+            w('I', 0x10, 0x3122)
+            continue
         ptr(loc, strings[s])
     for i, (name, fmt, offset) in enumerate((('_p0', 0x1805, 0), ('_n0', 0xe02, 12), ('_t0', 0xe02, 16),
                                            ('_u0', 0x1201, 20), ('_i0', 0xb03, 24), ('_w0', 0xb01, 28))):
@@ -98,12 +107,12 @@ def fixture(rigid_lods=False):
     ptr(0xd0, pool + 0x14)
     w('I', 0xd8, at - pool)
     w('H', 0xdc, 1)
-    w('I', pool + 8, 0x3120 - pool)
+    w('I', pool + 8, end - pool)
     w('I', pool + 16, len(strings))
-    w('I', 0x18, 0x3120)
-    b += struct.pack('<4sIII', b'_RLT', 0x3120, 6, 0)
+    w('I', 0x18, end)
+    b += struct.pack('<4sIII', b'_RLT', end, 6, 0)
     first = 0
-    for i, (pos, size) in enumerate(((0, at), (0x1000, 0x1000), (0x2000, 0x1000), (0x3000, 0), (0x3000, 0x120), (0x3120, 0))):
+    for i, (pos, size) in enumerate(((0, at), (0x1000, 0x1000), (0x2000, 0x1000), (0x3000, 0), (0x3000, 0x120), (end, 0))):
         b += struct.pack('<QIIii', 0, pos, size, first, len(ptrs[i]))
         first += len(ptrs[i])
     for locs in ptrs:
@@ -188,6 +197,30 @@ def main():
         assert struct.unpack_from('<3f', lodded, 0x760) == (1, 1.5, 0)
         assert abs(struct.unpack_from('<f', lodded, 0x76c)[0] - math.sqrt(3.25)) < 1e-6
         assert struct.unpack_from('<6f', lodded, 0xc80 + 48) == (1, 1.5, 0, 1, 1.5, 0), 'the second LOD has its boxes'
+        # A mesh with another index count than the template's 3 (two triangles, six indices): every draw of the chosen
+        # shape takes the new count, in its mesh record, its sub-mesh table and its index buffer's size.
+        quad = bytearray(struct.pack('<8sII', b'LSMESH1\0', 4, 6))
+        for i, pos in enumerate(((0, 0, 0), (2, 0, 0), (0, 3, 0), (2, 3, 0))):
+            quad += struct.pack('<12f', *pos, 0, 0, 1, 1, 0, 0, -1, i % 2, i // 2)
+        quad += struct.pack('<6I', 0, 1, 2, 2, 1, 3)
+        assert run(original, quad) == 'ok'
+        six = (tmp / 'out').read_bytes()
+        assert u32_of(six, 0x660 + 0x2c) == 6 and u32_of(six, 0x790) == 24, 'the record and the buffer size take six'
+        assert struct.unpack_from('<6I', six, 0x3000) == (0, 1, 2, 2, 1, 3)
+        assert struct.unpack_from('<2I', six, 0x700) == (0, 6), 'the sub-mesh table draws six indices'
+        assert u32_of(six, 0x698 + 0x2c) == 0 and struct.unpack_from('<2I', six, 0x708) == (0, 0), 'Hidden draws none'
+        assert run(fixture(rigid_lods=True), quad) == 'ok'
+        six = (tmp / 'out').read_bytes()
+        assert struct.unpack_from('<4I', six, 0x770) == (0, 6, 0, 6), 'each LOD draws the six indices'
+        assert u32_of(six, 0xc00 + 0x2c) == 6 and u32_of(six, 0xc38 + 0x2c) == 6
+        # The file's name past the data (a skin's rename with no room in the pool): both of the header's references to
+        # it move with it, the 32-bit one too.
+        named = fixture(name_after=True)
+        assert run(named, mesh) == 'ok'
+        moved = (tmp / 'out').read_bytes()
+        name_at = struct.unpack_from('<Q', moved, 0x20)[0]
+        assert name_at == 0x3120 + 4096 and moved[name_at + 2:name_at + 9] == b'Renamed'
+        assert u32_of(moved, 0x10) == name_at + 2, 'the header\'s 32-bit name offset follows the name'
         bad_sources = [mesh[:8], mesh[:-1], mesh + b'x']
         for off, fmt, value in ((8, 'I', 200001), (12, 'I', 2), (16, 'f', math.nan), (16, 'f', math.inf), (len(mesh) - 4, 'I', 3)):
             bad = bytearray(mesh)
@@ -195,11 +228,18 @@ def main():
             bad_sources.append(bad)
         for bad in bad_sources:
             assert run(original, bad).startswith('refused:')
-        for off, fmt, value in ((0x588, 'H', 0xffff), (0x230, 'f', 2), (0x678, 'Q', len(original) + 1), (0x198, 'Q', len(original) + 1)):
+        # (a root rotation that is no turn: a quaternion's w must be 1 or -1, a NaN fails; Euler angles have no w)
+        for off, fmt, value in ((0x588, 'H', 0xffff), (0x230, 'f', 2), (0x678, 'Q', len(original) + 1),
+                                (0x198, 'Q', len(original) + 1), (0x248, 'f', 0), (0x248, 'f', math.nan)):
             bad = bytearray(original)
             struct.pack_into('<' + fmt, bad, off, value)
             assert run(bad, mesh).startswith('refused:'), off
-    print('PASS: static mesh geometry, bounds, disabled draws, material/skeleton preservation, relocations and invalid inputs')
+        euler = bytearray(original)
+        struct.pack_into('<I', euler, 0x22c, 1 << 12)
+        struct.pack_into('<f', euler, 0x248, 0)
+        assert run(euler, mesh) == 'ok', 'Euler angles have no w'
+    print('PASS: static mesh geometry, bounds, disabled draws, index counts, material/skeleton preservation, relocations, '
+          'the header\'s name offset, root rotations and invalid inputs')
 
 
 if __name__ == '__main__':

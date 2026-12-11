@@ -1549,6 +1549,15 @@ impl Step<'_, '_, '_> {
                     (self.names)(np.layer)
                 ));
             }
+            // (the skin before the pack: a mesh actor's pack names the model its skin makes)
+            let has_mesh = crate::pack::skin(&spec).is_ok_and(|sk| sk.mesh.is_some());
+            if !self.skin(np, &spec, &name, &from, &base) && has_mesh {
+                self.count(np.layer).packs_failed += 1;
+                let line =
+                    format!("{}: content: {name} is not added: its mesh's model is not made", (self.names)(np.layer));
+                self.say(&line);
+                continue;
+            }
             if !self.serve(&rel, key, &pack) {
                 self.count(np.layer).packs_failed += 1;
                 continue;
@@ -1557,7 +1566,6 @@ impl Step<'_, '_, '_> {
                 self.out.used.insert(record);
             }
             self.count(np.layer).packs += 1;
-            self.skin(np, &spec, &name, &from, &base);
         }
     }
 
@@ -1717,16 +1725,18 @@ impl Step<'_, '_, '_> {
 
     /// A new actor's skin, once its pack is served (the C's `content_skin`): the copied actor's model made again
     /// with the skin's textures and served under the skin's project, with each texture its image made a BNTX
-    /// (`crate::assets::skin`). Said when it cannot be made: the actor then shows the copied model's textures.
-    fn skin(&mut self, np: &NewPack, spec: &[u8], name: &str, from: &str, base: &[u8]) {
+    /// (`crate::assets::skin`). Said when it cannot be made: the actor then shows the copied model's textures. False
+    /// when it is not made; it is made before the pack is served, so an actor with a mesh whose model cannot be made is
+    /// not added (its pack would name a model that is not there).
+    fn skin(&mut self, np: &NewPack, spec: &[u8], name: &str, from: &str, base: &[u8]) -> bool {
         let who = (self.names)(np.layer);
         let sk = match crate::pack::skin(spec) {
-            Ok(sk) if sk.textures.is_empty() && sk.mesh.is_none() => return,
+            Ok(sk) if sk.textures.is_empty() && sk.mesh.is_none() => return true,
             Ok(sk) => sk,
             Err(_) => {
                 let line = format!("{who}: content: {name}'s skin is not a pack spec's");
                 self.say(&line);
-                return;
+                return false;
             }
         };
         let Some(model_rel) = self.model_rel_of(base, from) else {
@@ -1734,23 +1744,24 @@ impl Step<'_, '_, '_> {
                 "{who}: content: {name}'s skin: {from} has no model to skin (no ModelProjectName and FmdbName)"
             );
             self.say(&line);
-            return;
+            return false;
         };
         let fmdb =
             leaf(&model_rel).split_once('.').map_or("", |(_, f)| f.strip_suffix(".bfres.zs").unwrap_or(f)).to_owned();
         if !self.is_file(&model_rel) {
             let line = format!("{who}: content: {name}'s skin: the model {model_rel} is not a file of the game's");
             self.say(&line);
-            return;
+            return false;
         }
         // (the key: the spec, the model as served, each image's bytes and each game texture as served; the seed's number
-        // goes up when the same inputs make a different model: 3, a rigid multi-LOD shape's mesh keeps its near LODs)
-        let mut key = mix(mix_str(mix(SEED, b"longshot content skin 3"), &fmdb), spec);
+        // goes up when the same inputs make a different model: 3, a rigid multi-LOD shape's mesh keeps its near LODs; 4,
+        // a skin on the game's own model keeps its textures' channels again)
+        let mut key = mix(mix_str(mix(SEED, b"longshot content skin 4"), &fmdb), spec);
         key = mix(key, &self.identity(&model_rel).to_le_bytes());
         let mesh = if let Some((shape, file)) = &sk.mesh {
             let Some(bytes) = self.rom.host(&np.dir.join(file), false) else {
                 self.say(&format!("{who}: content: {name}'s mesh {file} cannot be read"));
-                return;
+                return false;
             };
             key = mix(key, &bytes);
             Some((shape.as_str(), bytes))
@@ -1769,13 +1780,13 @@ impl Step<'_, '_, '_> {
                 let path = self.made_path(r, key);
                 self.serve_made(r, &path);
             }
-            return;
+            return true;
         }
         let t0 = host_sys::time::now_ns();
         let Some((model, _)) = self.served(&model_rel) else {
             let line = format!("{who}: content: {name}'s skin is not made: {model_rel} cannot be decompressed");
             self.say(&line);
-            return;
+            return false;
         };
         let made = {
             let step = &*self;
@@ -1802,7 +1813,7 @@ impl Step<'_, '_, '_> {
             Err(e) => {
                 let line = format!("{who}: content: {name}'s skin is not made: {e}");
                 self.say(&line);
-                return;
+                return false;
             }
         };
         // (all written, then all served: a skin half made is not served)
@@ -1813,7 +1824,7 @@ impl Step<'_, '_, '_> {
             if !self.rom.exists(&path) {
                 if !self.rom.write(&path, &m.data, true) {
                     host_sys::log::warn(&format!("mods: cannot write {}: {name}'s skin is not served", path.display()));
-                    return;
+                    return false;
                 }
                 self.out.written += 1;
             }
@@ -1829,6 +1840,7 @@ impl Step<'_, '_, '_> {
             (host_sys::time::now_ns() - t0) / 1_000_000
         );
         self.say(&line);
+        true
     }
 }
 

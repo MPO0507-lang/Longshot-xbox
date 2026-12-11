@@ -5,40 +5,71 @@ names basecolor and optional normal/roughness PNGs. normal_y is '+' (default) or
 '-'; alpha_cutoff enables approximate geometry cutouts for the opaque template.
 An omitted surface must have an explicit 'omit' reason. This is a texture atlas,
 not a shader translator: bake procedural colours with blender_material_atlas.
-
-preserve_rig=True reads bind geometry and keeps skin weights and relative shape
-keys in a new armature. It refuses implicit decimation/non-armature modifiers.
-Export the result as glTF for animation preparation; LSMESH1 remains static.
+The atlas is at most 4096 pixels a side, the largest image the game's skins read.
 """
 import math
 from pathlib import Path
 
 
-def prepare(objects, materials, output, size=4096, padding=8, triangles=80000, preserve_rig=False):
+def slot_material(obj, index):
+    """The material a face of obj uses: its object's slot, so an object-linked override counts."""
+    slots = obj.material_slots
+    return slots[index].material if index < len(slots) else None
+
+
+def prepare(objects, materials, output, size=4096, padding=8, triangles=80000):
     import bpy
     from mathutils import Vector
     from PIL import Image, ImageOps
 
     output = Path(output)
-    if not objects or not 64 <= size <= 8192 or not 0 < triangles <= 200000:
-        raise ValueError('objects, atlas size 64..8192 and triangles 1..200000 are required')
-    # The animated path reads bind geometry, not the currently evaluated pose. Keep
-    # provenance through UV clipping so newly created vertices inherit skin/morph data.
-    # Topology-changing modifiers require a separate, explicit rig-aware bake.
-    rig = None
-    if preserve_rig:
-        from blender_atlas_rig import AtlasRig
-        rig = AtlasRig(objects)
-    used = []
+    if not objects or not 64 <= size <= 4096 or not 0 < triangles <= 200000:
+        raise ValueError('objects, atlas size 64..4096 and triangles 1..200000 are required')
     for obj in objects:
         if obj.type != 'MESH' or not obj.data.uv_layers:
             raise ValueError(f'{obj.name}: expected a mesh with UVs')
-        for polygon in obj.data.polygons:
-            mat = obj.data.materials[polygon.material_index]
-            if mat is None or mat.name not in materials:
-                raise ValueError(f'{obj.name}: unmapped material {mat}')
-            if not materials[mat.name].get('omit') and mat.name not in used:
-                used.append(mat.name)
+    # The evaluated triangles first (modifiers applied, decimated to the budget): the atlas's tiles are allocated
+    # from the materials they use, as a modifier can add faces of a material the source faces lack.
+    sources = []
+    total = sum(sum(len(p.vertices)-2 for p in o.data.polygons) for o in objects)
+    temporary = []
+    try:
+        for obj in objects:
+            if total > triangles:
+                modifier = obj.modifiers.new('Atlas detail', 'DECIMATE')
+                modifier.ratio = triangles / total
+                temporary.append((obj, modifier))
+        bpy.context.view_layer.update()
+        deps = bpy.context.evaluated_depsgraph_get()
+        for obj in objects:
+            ev = obj.evaluated_get(deps)
+            mesh = ev.to_mesh()
+            try:
+                if ev.matrix_world.to_3x3().determinant() <= 0:
+                    raise ValueError(f'{obj.name}: apply mirrored transforms before combining')
+                matrix = ev.matrix_world.to_3x3().inverted().transposed()
+                uv = mesh.uv_layers.active.data
+                mesh.calc_loop_triangles()
+                for tri in mesh.loop_triangles:
+                    mat = slot_material(ev, tri.material_index)
+                    if mat is None or mat.name not in materials:
+                        raise ValueError(f'{obj.name}: unmapped material {mat}')
+                    if materials[mat.name].get('omit'):
+                        continue
+                    v = [(ev.matrix_world @ mesh.vertices[mesh.loops[i].vertex_index].co,
+                          (matrix @ mesh.corner_normals[i].vector).normalized(), uv[i].uv.copy()) for i in tri.loops]
+                    if not all(math.isfinite(f) for vertex in v for vector in vertex for f in vector):
+                        raise ValueError(f'{obj.name}: non-finite geometry or UVs')
+                    sources.append((v, mat.name))
+            finally:
+                ev.to_mesh_clear()
+    finally:
+        for obj, modifier in temporary:
+            obj.modifiers.remove(modifier)
+    used = []
+    for _, name in sources:
+        if name not in used:
+            used.append(name)
     if not used:
         raise ValueError('no exportable materials')
     grid = math.ceil(math.sqrt(len(used)))
@@ -86,16 +117,9 @@ def prepare(objects, materials, output, size=4096, padding=8, triangles=80000, p
             atlases[kind].paste(tile, (x, y))
 
     points, normals, coords, faces, seen, counts = [], [], [], [], {}, {}
-    sources = []
 
     def mix(a, b, t):
-        result = (a[0].lerp(b[0], t), a[1].lerp(b[1], t).normalized(), a[2].lerp(b[2], t))
-        if rig:
-            src = {k: w*(1-t) for k, w in a[3].items()}
-            for k, w in b[3].items():
-                src[k] = src.get(k, 0) + w*t
-            result += ({k: w for k, w in src.items() if w > 1e-10},)
-        return result
+        return (a[0].lerp(b[0], t), a[1].lerp(b[1], t).normalized(), a[2].lerp(b[2], t))
 
     def emit(v, name, depth=0):
         if name in alphas:
@@ -118,16 +142,12 @@ def prepare(objects, materials, output, size=4096, padding=8, triangles=80000, p
         x, y = tiles[name]
         face = []
         for vertex in v:
-            pos, norm, uv = vertex[:3]
+            pos, norm, uv = vertex
             mapped = ((x + uv.x*inner)/size, 1-(y+(1-uv.y)*inner)/size)
             key = tuple(round(f, 7) for f in (*pos, *norm, *mapped))
-            if rig:
-                key += tuple(sorted((k, round(w, 10)) for k, w in vertex[3].items()))
             if key not in seen:
                 seen[key] = len(points)
                 points.append(pos); normals.append(norm); coords.append(mapped)
-                if rig:
-                    sources.append(vertex[3])
             face.append(seen[key])
         if len(set(face)) == 3:
             faces.append(face)
@@ -155,50 +175,12 @@ def prepare(objects, materials, output, size=4096, padding=8, triangles=80000, p
                         if (da < 0) != (db < 0):
                             clipped.append(mix(a, b, da/(da-db)))
                     poly = clipped
-                poly = [(p[0], p[1], p[2]-Vector((u, w)), *p[3:]) for p in poly]
+                poly = [(p[0], p[1], p[2]-Vector((u, w))) for p in poly]
                 for i in range(1, len(poly)-1):
                     emit([poly[0], poly[i], poly[i+1]], name)
 
-    total = sum(sum(len(p.vertices)-2 for p in o.data.polygons) for o in objects)
-    if rig and total > triangles:
-        raise ValueError('rig-preserving atlas cannot decimate; simplify the source rig explicitly or raise triangles')
-    temporary = []
-    try:
-        for obj in objects:
-            if total > triangles:
-                modifier = obj.modifiers.new('Atlas detail', 'DECIMATE')
-                modifier.ratio = triangles / total
-                temporary.append((obj, modifier))
-        bpy.context.view_layer.update()
-        deps = bpy.context.evaluated_depsgraph_get()
-        for oi, obj in enumerate(objects):
-            ev = obj if rig else obj.evaluated_get(deps)
-            mesh = obj.data if rig else ev.to_mesh()
-            try:
-                if ev.matrix_world.to_3x3().determinant() <= 0:
-                    raise ValueError(f'{obj.name}: apply mirrored transforms before combining')
-                matrix = ev.matrix_world.to_3x3().inverted().transposed()
-                uv = mesh.uv_layers.active.data
-                mesh.calc_loop_triangles()
-                for tri in mesh.loop_triangles:
-                    mat = mesh.materials[tri.material_index]
-                    if mat is None or mat.name not in materials:
-                        raise ValueError(f'{obj.name}: unmapped evaluated material')
-                    if materials[mat.name].get('omit'):
-                        continue
-                    v = [(ev.matrix_world @ mesh.vertices[mesh.loops[i].vertex_index].co,
-                          (matrix @ mesh.corner_normals[i].vector).normalized(), uv[i].uv.copy()) for i in tri.loops]
-                    if not all(math.isfinite(f) for vertex in v for vector in vertex for f in vector):
-                        raise ValueError(f'{obj.name}: non-finite geometry or UVs')
-                    if rig:
-                        v = [p + ({(oi, mesh.loops[i].vertex_index): 1.0},) for p, i in zip(v, tri.loops)]
-                    wrapped(v, mat.name)
-            finally:
-                if not rig:
-                    ev.to_mesh_clear()
-    finally:
-        for obj, modifier in temporary:
-            obj.modifiers.remove(modifier)
+    for v, name in sources:
+        wrapped(v, name)
     if not faces:
         raise ValueError('no triangles remain after material cutouts')
     mesh = bpy.data.meshes.new('LongshotAtlas')
@@ -212,8 +194,6 @@ def prepare(objects, materials, output, size=4096, padding=8, triangles=80000, p
         polygon.use_smooth = True
     obj = bpy.data.objects.new('LongshotAtlas', mesh)
     bpy.context.collection.objects.link(obj)
-    if rig:
-        rig.apply(obj, sources)
     output.mkdir(parents=True, exist_ok=True)
     for kind, im in atlases.items():
         # A uniform map has no spatial detail. Avoid charging every actor for a full atlas.
