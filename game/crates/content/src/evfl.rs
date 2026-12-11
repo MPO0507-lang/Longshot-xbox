@@ -28,7 +28,7 @@
 //! query `EventQueryIsGameDataBool`, as the game's own flows check a flag. That query answers 0 for a flag that is set
 //! and 1 for one that is clear (the game's own checks: `IsGet.Item_Melody_*` sends case 0 to the lines for a song Link
 //! has), so the check's case 0 goes to `then` and its case 1 to `before`. A check whose `then`, followed by `next` and
-//! by the cases of switches (this patch's checks, an earlier patch's, the flow's own switches), reaches `before` would
+//! by the cases of switches and a fork's branches (this patch's checks, an earlier patch's, the flow's own switches), reaches `before` would
 //! route to itself (that link is the check's now) and loop forever: it is refused. A check of a flag already read
 //! since the last action takes only the case that flag's value takes.
 //!
@@ -89,6 +89,9 @@ const EV_C: usize = 0x0e; // u16: the action or the query
 const EV_PARAMS: usize = 0x10; // u64: params (action, switch, subflow, subflow switch), the forks' array (fork)
 const EV_CASES: usize = 0x18; // u64: the cases (switch, subflow switch)
 const NONE: u16 = 0xffff;
+/// The most states (an event and the flags known there) the loop guard looks at for one check: a chain of checks of
+/// many flags whose cases meet again has a state for every combination of them.
+const ROUTES_MAX: usize = 1 << 16;
 // a container item's types (ContainerDataType)
 const CT_CONTAINER: u8 = 1;
 const CT_INT: u8 = 2;
@@ -648,7 +651,7 @@ impl Work<'_> {
     /// The events a route goes on to from `i` with no action between, each with the flags known there (`known`: the
     /// flags this patch's checks have read since the last action, set or clear): its `next` (an action or a subflow
     /// forgets them: it may change a flag), every case of a switch of the flow (a query changes no flag; an earlier
-    /// patch's checks among them), and a new check's cases, only the one its flag takes when the flag is known.
+    /// patch's checks among them), a fork's branches and its join, and a new check's cases, only the one its flag takes when the flag is known.
     fn goes_on(&self, i: usize, known: &[(String, bool)]) -> Vec<(usize, Vec<(String, bool)>)> {
         let mut to = Vec::new();
         if let Some(n) = self.next_of(i) {
@@ -657,6 +660,22 @@ impl Work<'_> {
         }
         if i < self.f.nevents {
             let e = i * self.f.es;
+            if self.ev[e + EV_TYPE] == EV_FORK {
+                // (each branch starts with nothing run, the flags still known; the join after them may follow actions)
+                let (forks, n) = (r64(&self.ev, e + EV_PARAMS), u64::from(r16(&self.ev, e + EV_A)));
+                if forks + n * 2 <= self.f.relt as u64 {
+                    for k in 0..n as usize {
+                        let c = r16(&self.file, forks as usize + k * 2);
+                        if c != NONE {
+                            to.push((usize::from(c), known.to_vec()));
+                        }
+                    }
+                }
+                let join = r16(&self.ev, e + EV_B);
+                if join != NONE {
+                    to.push((usize::from(join), Vec::new()));
+                }
+            }
             if self.ev[e + EV_TYPE] == EV_SWITCH {
                 let (cases, n) = (r64(&self.ev, e + EV_CASES), u64::from(r16(&self.ev, e + EV_A)));
                 if cases + n * 8 <= self.f.relt as u64 {
@@ -686,10 +705,11 @@ impl Work<'_> {
     /// `then`, with the flag known set, by `next` and by switches' cases, `before` is reached (the check takes over
     /// its links). A later check of the same flag with no action between takes only the case the flag's value takes.
     /// The event whose link is `before`, when it is.
-    fn reaches(&self, then: usize, before: usize, flag: &str) -> Option<usize> {
+    /// `Err` when the search passes [`ROUTES_MAX`] states (flags known in every combination): the check is refused.
+    fn reaches(&self, then: usize, before: usize, flag: &str) -> Result<Option<usize>, ()> {
         // (`then` the same event as `before`: the check's case 0 keeps its own link to it, no loop)
         if then == before {
-            return None;
+            return Ok(None);
         }
         let start = (then, vec![(flag.to_owned(), true)]);
         let mut seen = std::collections::BTreeSet::from([start.clone()]);
@@ -697,14 +717,17 @@ impl Work<'_> {
         while let Some((at, known)) = todo.pop() {
             for (n, k) in self.goes_on(at, &known) {
                 if n == before {
-                    return Some(at);
+                    return Ok(Some(at));
                 }
                 if seen.insert((n, k.clone())) {
+                    if seen.len() > ROUTES_MAX {
+                        return Err(());
+                    }
                     todo.push((n, k));
                 }
             }
         }
-        None
+        Ok(None)
     }
     /// An event's name in the flow, or a new one's id.
     fn event_name(&self, i: usize) -> String {
@@ -772,7 +795,14 @@ impl Work<'_> {
         let flag = flag_name(self.prefix, flag).filter(|n| n.len() < 256).ok_or_else(|| {
             format!("\"{}\" names no content flag (\":id\", the mod's own; \"<mod>:id\", another's)", cut(flag, 80))
         })?;
-        if let Some(at) = self.reaches(t, b, &flag) {
+        let reached = self.reaches(t, b, &flag).map_err(|()| {
+            format!(
+                "the check's routes from \"{}\" (then) are too many to tell whether it routes to itself (over \
+                 {ROUTES_MAX} ways through the flow's checks): put it before another event",
+                cut(then, 80)
+            )
+        })?;
+        if let Some(at) = reached {
             return Err(format!(
                 "the check would route to itself: \"{}\" (then) goes on to \"{}\", whose next or a check's \
                  case is \"{}\" (before), the event the check is put before: the event would loop forever",
@@ -1738,6 +1768,33 @@ pub(crate) mod tests {
             "any switch, not only flag checks: {:?}",
             out.failures
         );
+    }
+
+    #[test]
+    fn a_chain_of_checks_whose_cases_meet_is_refused_at_the_bound_not_searched_forever() {
+        // (each check's then and before the same event: inserted, every check's two cases go to the next one, so 2^n
+        // combinations of known flags reach the end of the chain)
+        let mut ops: Vec<String> = (0..30)
+            .map(|i| {
+                format!(r#"{{"op": "branch", "id": "C{i}", "before": "End1", "flag": "Test.F{i}", "then": "End1"}}"#)
+            })
+            .collect();
+        ops.push(r#"{"op": "branch", "id": "Last", "before": "B", "flag": "Test.G", "then": "C0"}"#.to_owned());
+        let p = patch(&ops.join(","));
+        let t = std::time::Instant::now();
+        let out = apply(&made_up_flow(), &[PatchUse { patch: &p, layer: 1 }], &names);
+        assert!(t.elapsed().as_secs() < 10, "bounded");
+        assert_eq!(out.applied, 30, "{:?}", out.failures);
+        assert_eq!(out.failures.iter().map(|f| f.op).collect::<Vec<_>>(), vec![30]);
+        assert!(out.failures[0].why.contains("too many"), "{:?}", out.failures);
+    }
+
+    #[test]
+    fn a_route_back_through_a_forks_branch_is_refused() {
+        // (a check before A whose then is Fork: the fork's branch to A is the check's now, which starts the fork again)
+        let p = patch(r#"{"op": "branch", "id": "C", "before": "A", "flag": "Test.F", "then": "Fork"}"#);
+        let out = apply(&made_up_flow(), &[PatchUse { patch: &p, layer: 1 }], &names);
+        assert!(out.failures[0].why.contains("would route to itself"), "{:?}", out.failures);
     }
 
     /// The made-up flow with the text `from` (in its string pool) changed to `to`, of the same length.
