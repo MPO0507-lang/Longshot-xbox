@@ -16,6 +16,15 @@ pub const ITEM_CAP: usize = 64;
 /// Rules in one reward table.
 pub const REWARDS_MAX: usize = 4096;
 
+// ---- what a placement's actor makes (rewards.content) ----
+// An AI's actor holder making an actor by its file name (OneShotActorHolderTryRequestCreateActorWithActorFileName's
+// execute) keeps the name's pointer in its frame, just before it asks the holder: a game chest makes the item it holds
+// so, once its map is loaded, from its own AI. The node's owner ([[[node + 8] + 8] + 0x1f0], as an event's) is the
+// actor whose AI it is: the chest.
+
+/// Above the frame (x29, the stack pointer there): the file name's pointer the holder is asked with.
+pub const CONTENT_NAME: u64 = 0x18;
+
 // ---- what an event gives (rewards.gift, rewards.giftCount) ----
 // The action's frame keeps the name in a buffer of its own: the text pointer at [x29 - 0x98], its capacity at
 // [x29 - 0x90]. Its owner actor is [[[node + 8] + 8] + 0x1f0]: an NPC's own tree, as a shopkeeper's.

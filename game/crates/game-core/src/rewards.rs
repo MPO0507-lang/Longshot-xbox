@@ -266,6 +266,12 @@ pub fn drop(table: &RewardTable, drop: u64, info: u64) {
     }
 }
 
+// ---- what a placement's actor makes (rewards.content) ----
+
+/// (the site's inline C, before an AI's actor holder makes an actor by its file name, while "rewards.drop" is
+/// published: `hos_rewards_content`; `node` the AI's node, `frame` the frame holding the name's pointer)
+pub fn content(_table: &RewardTable, _node: u64, _frame: u64) {}
+
 /// Writes a name and its NUL at `at`, and marks the bytes written.
 fn write_name(at: u64, name: &[u8]) -> bool {
     let mut b = Vec::with_capacity(name.len() + 1);
@@ -834,6 +840,49 @@ mod tests {
         fake::write_u64(events + ls::EVENTMGR_EVENT.offset(), 0);
         gift(&t, frame, node);
         assert_eq!(fake::read(text, 7), b"Item_A\0", "no event, no giver");
+    }
+
+    #[test]
+    fn a_reward_by_place_is_the_item_a_chest_makes() {
+        // (Willow Woods' report, part 2: a game chest makes the item it holds from its own AI, an actor holder asked to
+        // make an actor by its file name once the map is loaded, not from its drop; its placement record has bit 3,
+        // the saved-by-id bit, clear. A reward by the chest's place names the item it makes, so the game shows and
+        // gives that item.)
+        use crate::layout::flags as lf;
+        fake::reset();
+        crate::locations::fake::reset();
+        fake::map(BASE, 0x2000);
+        let (node, n1, n2, chest, record) = (BASE, BASE + 0x40, BASE + 0x80, BASE + 0x400, BASE + 0x800);
+        let (frame, text) = (BASE + 0xc00, BASE + 0xd00);
+        fake::write_u64(node + layout::NODE_LINK.offset(), n1);
+        fake::write_u64(n1 + layout::NODE_LINK.offset(), n2);
+        fake::write_u64(n2 + layout::NODE_OWNER.offset(), chest);
+        fake::write_u64(chest + lf::ACTOR_PLACEMENT.offset(), record);
+        // (made-up flags with bit 3 clear, and a made-up id)
+        fake::write_u32(record + lf::PLACEMENT_FLAGS.offset(), 0x0000_0071);
+        fake::write_u64(record + lf::PLACEMENT_ID.offset(), 0x1234_5678_9abc_def0);
+        fake::write(text, b"Item_A\0");
+        fake::write_u64(frame + layout::CONTENT_NAME, text);
+        let named = || u64::from_le_bytes(fake::read(frame + layout::CONTENT_NAME, 8).try_into().expect("8 bytes"));
+        let t =
+            RewardTable::new(&[Reward { id: 0x1234_5678_9abc_def0, item: ItemName::new("Item_B") }]).expect("a reward");
+        content(&t, node, frame);
+        assert_eq!(fake::read(named(), 7), b"Item_B\0", "the chest makes the reward's item");
+        assert_eq!(fake::read(text, 7), b"Item_A\0", "the game's own text is left as it is");
+        // (the same item again: the same text, kept for the run)
+        let first = named();
+        fake::write_u64(frame + layout::CONTENT_NAME, text);
+        content(&t, node, frame);
+        assert_eq!(named(), first);
+        // (another chest's place: what it makes is its own)
+        fake::write_u64(frame + layout::CONTENT_NAME, text);
+        fake::write_u64(record + lf::PLACEMENT_ID.offset(), 0x0fed_cba9_8765_4321);
+        content(&t, node, frame);
+        assert_eq!(named(), text, "another place's");
+        // (an owner of no place, its record's id all ones: nothing)
+        fake::write_u64(record + lf::PLACEMENT_ID.offset(), u64::MAX);
+        content(&t, node, frame);
+        assert_eq!(named(), text, "no place");
     }
 
     #[test]
