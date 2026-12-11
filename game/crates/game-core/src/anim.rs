@@ -460,6 +460,8 @@ pub struct RateRow {
     pub rate: f32,
     /// The hold's state in this controller, shared by its held-speed row and its put-back row.
     pub hold: Hold,
+    /// A held speed's: the hold period the row was made in; a later period (a re-hold) retires it.
+    pub period: u32,
     /// A put-back's: the actor the hold was made for, which must still be the one there. `None`: a held speed.
     pub owner: Option<Owner>,
 }
@@ -500,6 +502,8 @@ enum Phase {
 struct HoldState {
     phase: Phase,
     found: f32,
+    /// The hold period: a re-hold starts a new one, and a held-speed row of an earlier one no longer writes.
+    period: u32,
 }
 
 /// One hold in one controller's slot. The hooks (any thread) and the main thread change it only under its lock, and a
@@ -510,7 +514,7 @@ pub struct Hold(Arc<Mutex<HoldState>>);
 
 impl Hold {
     fn new() -> Self {
-        Self(Arc::new(Mutex::new(HoldState { phase: Phase::Fresh, found: 1.0 })))
+        Self(Arc::new(Mutex::new(HoldState { phase: Phase::Fresh, found: 1.0, period: 0 })))
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HoldState> {
@@ -536,14 +540,31 @@ impl Hold {
         let mut s = self.lock();
         if s.phase == Phase::Pending {
             s.phase = Phase::Written;
+            s.period = s.period.wrapping_add(1);
             return true;
         }
         false
     }
 
+    fn period(&self) -> u32 {
+        self.lock().period
+    }
+
+    /// Let go with nothing written back.
     /// Let go with nothing written back.
     fn drop_it(&self) {
         self.lock().phase = Phase::Over;
+    }
+
+    /// Fresh and unwritten: let go with nothing written back, checked and done under one lock (`false` when a worker
+    /// wrote it first, so it stays to be put back).
+    fn drop_if_fresh(&self) -> bool {
+        let mut s = self.lock();
+        if s.phase == Phase::Fresh {
+            s.phase = Phase::Over;
+            return true;
+        }
+        false
     }
 }
 
@@ -568,6 +589,7 @@ pub fn site_advance(table: &RateTable, controller: u64) {
         let Some(object) = slot_object(controller, r.slot) else { continue };
         let mut s = r.hold.lock();
         match &r.owner {
+            None if s.period != r.period => {}
             None => match s.phase {
                 // (the first write: what the slot holds now is what is put back)
                 Phase::Fresh => {
@@ -847,7 +869,7 @@ impl Animator {
                 // (each controller its own speed from before, while it is to be written)
                 let owner = Owner { actor: r.actor, components: r.components, serial: r.serial };
                 for t in r.targets.iter().filter(|t| t.hold.phase() == Phase::Pending) {
-                    let row = RateRow { slot: r.slot, rate: 0.0, hold: t.hold.clone(), owner: Some(owner.clone()) };
+                    let row = RateRow { slot: r.slot, rate: 0.0, period: 0, hold: t.hold.clone(), owner: Some(owner.clone()) };
                     writes.push((t.controller, row));
                 }
                 continue;
@@ -855,11 +877,7 @@ impl Animator {
             let Some(c) = controller(r.actor) else { continue };
             // (a controller the actor left where nothing was written is let go: the room is for those it can write)
             r.targets.retain(|t| {
-                let keep = t.controller == c || t.hold.phase() != Phase::Fresh;
-                if !keep {
-                    t.hold.drop_it();
-                }
-                keep
+                t.controller == c || !t.hold.drop_if_fresh()
             });
             let t = match r.targets.iter().position(|t| t.controller == c) {
                 Some(i) => &r.targets[i],
@@ -870,7 +888,8 @@ impl Animator {
                 }
                 None => continue,
             };
-            writes.push((c, RateRow { slot: r.slot, rate: r.rate, hold: t.hold.clone(), owner: None }));
+            let period = t.hold.period();
+            writes.push((c, RateRow { slot: r.slot, rate: r.rate, period, hold: t.hold.clone(), owner: None }));
         }
         writes.sort_by_key(|w| (w.0, w.1.slot));
         let mut table = RateTable::default();
@@ -1938,6 +1957,24 @@ mod tests {
         assert_eq!(rate_of(w, 5), 1.0);
         site_advance(&old, w);
         assert_eq!(rate_of(w, 5), 1.0, "a live row of the old table does not hold the slot again");
+    }
+
+    #[test]
+    fn an_old_live_row_does_not_write_after_a_re_hold_published_its_own() {
+        let w = anim_world();
+        let mut a = Animator::new();
+        let mut table = None;
+        assert!(a.set_rate(actor(0), 5, 0.0));
+        rate_frame(&mut a, &mut table);
+        let old = table.clone().unwrap();
+        site_advance(&old, w);
+        a.clear_rate(actor(0), Some(5));
+        assert!(a.set_rate(actor(0), 5, 2.0));
+        rate_frame(&mut a, &mut table);
+        site_advance(table.as_ref().unwrap(), w);
+        assert_eq!(rate_of(w, 5), 2.0);
+        site_advance(&old, w);
+        assert_eq!(rate_of(w, 5), 2.0, "a row of the period before the re-hold writes nothing");
     }
 
     #[test]
