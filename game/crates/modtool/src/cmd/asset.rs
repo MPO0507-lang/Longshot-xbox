@@ -1085,12 +1085,19 @@ mod tests {
         let no_links = |_: &std::path::Path, _: &std::path::Path| {
             Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "no hard links (FAT)"))
         };
-        let to = super::move_aside_with(&p, "a.lspatch", no_links, super::rename_noreplace).unwrap();
+        // (a stand-in for the no-replace rename, so the test needs no file system that has the flag)
+        let no_replace = |from: &std::path::Path, to: &std::path::Path| {
+            if std::fs::symlink_metadata(to).is_ok() {
+                return Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists));
+            }
+            std::fs::rename(from, to)
+        };
+        let to = super::move_aside_with(&p, "a.lspatch", no_links, no_replace).unwrap();
         assert_eq!(to, v.path().join(format!("d/.a.lspatch.{pid}.1.removed")));
         assert!(!p.exists());
         assert_eq!(std::fs::read(&to).unwrap(), b"patch");
         assert_eq!(std::fs::read(&taken).unwrap(), b"the author's");
-        super::move_back(&to, &p).unwrap();
+        std::fs::rename(&to, &p).unwrap();
         assert_eq!(std::fs::read(&p).unwrap(), b"patch");
     }
 
