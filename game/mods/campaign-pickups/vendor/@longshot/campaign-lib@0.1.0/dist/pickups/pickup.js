@@ -41,8 +41,6 @@ function readTakenObject(o, at) {
     object(o, at, ["format", "id", "takes", "gives", "appears", "name", "getMessage", "description", "flag", "at"]);
     if (o.at !== undefined)
         at.field("at").fail("a pickup that takes one of the game's stays where the game placed it: `at` is for a new one");
-    if (o.appears !== undefined)
-        at.field("appears").fail("is not yet for one of the game's (it is there as the game has it)");
     const gives = optional(o, "gives", at, (x, a) => GIVES(text(x, a), a));
     const name = optional(o, "name", at, localized);
     const getMessage = optional(o, "getMessage", at, (x, a) => boxed(localized(x, a), a));
@@ -55,6 +53,9 @@ function readTakenObject(o, at) {
     if (texts && getMessage === undefined)
         at.field("getMessage").fail("wants the get box's words too (or no words of ours at all: the given item's own)");
     const flag = optional(o, "flag", at, (x, a) => text(x, a, { pattern: FLAG_ID }));
+    const appears = optional(o, "appears", at, (x, a) => text(x, a, { pattern: FLAG_ID }));
+    if (appears !== undefined && appears === flag)
+        at.field("appears").fail(`"${appears}" is its own flag, set once it is opened: the flag it waits for is another`);
     return {
         id: text(o.id, at.field("id"), { pattern: ID, max: 24 }),
         takes: readTakes(o.takes, at.field("takes")),
@@ -63,6 +64,7 @@ function readTakenObject(o, at) {
         ...(getMessage !== undefined ? { getMessage } : {}),
         ...(description !== undefined ? { description } : {}),
         ...(flag !== undefined ? { flag } : {}),
+        ...(appears !== undefined ? { appears } : {}),
     };
 }
 function readPickupObject(o, at) {

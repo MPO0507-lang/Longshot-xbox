@@ -1,0 +1,17 @@
+# A campaign of this mod's tests (test/presence.test.ts): a chest the game placed (a made-up map and placement id),
+# taken where it is and there only once the campaign's flag ChestShown is set (`appears`).
+id = "test/fixture-appears"
+name = "Fixture: a game chest there by a flag"
+version = "0.1.0"
+api = "0.1"
+runtime = "js"
+entry = "src/main.js"
+saves = "separate"
+multiplayer = "all"
+dependencies = ["system/campaign-pickups >= 0.1.0"]
+
+[campaign]
+title = "Fixture: a game chest there by a flag"
+
+[game]
+builds = ["*"]

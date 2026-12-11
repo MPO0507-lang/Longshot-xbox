@@ -71,7 +71,8 @@ names the chest, and the chest stays the game's).
 | `gives` | none: the game's own | What it gives in place of the game's item: an item of the game's (`Item_Bomb`) or a tier of the campaign's (`rare-metal`, which needs the items mod, as above) |
 | `name`, `getMessage`, `description` | none: the given item's own | The get box's title, words and caption, the campaign's: with `gives` only, and `name` with `getMessage` |
 | `flag` | none | A campaign flag set once the place is checked (the chest opened, the item taken): a quest's step may need it. A chest's is set as the game's own switch for it goes from 0 to 1 ([below](#when-a-taken-chests-flag-is-set)) |
-| `at`, `appears` | refused | It is where the game placed it, there as the game has it (see Not yet) |
+| `appears` | none: there as the game has it | A campaign flag's id (`ChestShown`, not its own `flag`): the chest or item is there only once that flag is set ([below](#there-only-once-a-flag-is-set-appears)) |
+| `at` | refused | It is where the game placed it |
 
 What each does:
 
@@ -122,6 +123,30 @@ say `opened` twice. The rule is the game's, the same for every chest it placed, 
 `placement` in `takes` is all it needs. Seen in the game: one of Mido's house's chests' switch went from 0 to 1 as it
 was opened (2026-12-10), and another team checked the rule on 105 chests.
 
+### There only once a flag is set (`appears`)
+
+```json
+{ "format": "flame.pickup/2", "id": "grove-chest", "takes": { "map": "KokiriForest", "placement": "0x00a1b2c3d4e5f607" },
+  "appears": "GroveCleared" }
+```
+
+The chest is in its map only once the campaign's flag `GroveCleared` is set (a quest's step, a battle won). Longshot
+cannot yet give one of the game's placements a flag's Presence (a placements patch sets only what a placement has:
+the toolbox's Phase C item LA-6), so the pickups mod keeps it at run time, with the shared keeper
+(`game/campaign-lib/src/data/keep-presence.ts`):
+
+- as a map with such a placement loads, the loading screen is held; the map's placements are read
+  (`read.placements`: the placement's actor and place), and while the flag is clear the actor of that file nearest
+  that place (within 1 m) is taken away (`actors.despawn`, nothing written in the save). The log says
+  `pickups: <id> not there in <map> (by its flag): <actor> <placement> taken away`;
+- the flag read is the playthrough's: until the flags mod has given it (just after a load) the screen stays held, so
+  nothing is taken away on an unread flag;
+- **the flag set while Link is in that map**: the chest is there from the next load of the map (as the game reads
+  its own Presence as a map loads), said once in the log. It does not pop in under his eyes;
+- with `flag` too, the chest is opened as any chest once it is there;
+- without the flags mod, a campaign flag reads unset: the chest never appears;
+- a placement the map does not have, or whose actor is not found at its place, stays the game's, said once.
+
 ### Change a game chest's contents, step by step
 
 1. **Find the chest's placement id.** Run `Longshot.exe mod catalog --maps <GameMap>`: its `game/maps/<map>.json`, on
@@ -145,6 +170,7 @@ parameter, per map), the maps submod's `mapedit` sets `Dynamic/Drop__DropActor` 
 | Read and checked at the start (ids and flags each once; a lies flag no other's; what it gives a tier there is or a game item; a map's `pickup` one of them) | Done: `game/campaign-lib/src/pickups/pickup.ts` (`checkPickups`), `game/mods/campaign-maps/src/content.ts`; tested (`game/mods/campaign-pickups/test/review.test.ts`). A mistake is said as the game starts, in its log (`mod check` does not read a campaign's data) |
 | Made an item of the game's (`content.item`): a copy of the piece of heart (`Obj_Heart_Piece`: it lies on the ground, the game's Take and item-get event) with the given item's pouch entry, model and get animations (`add` of its `PouchContentRef`, `ModelInfoRef`, `ASInfoRef`, `ASRef`, `AnimationRef`: the piece of heart's own animations hold another model away from Link's hands), and the texts under the copy's name (the get box reads them by it). A pickup that gives a tier is made of the game's item that tier is, takes over or is built on | Done: `game/mods/campaign-pickups/src/declare.ts` (the content module, `src/content.ts`); in the game (2026-12-03), the bracelet rises over Link with the game's flash and the box says its words |
 | In a game map (`at`): the game's maps cannot be given a flag's Presence (`content.place` has none), so the runtime sets it there itself: spawned (`actors.spawn`) while Link is in that map at that age, it is not taken (its flag not set, and its copy not in Link's pouch: the game's get event leaves the copy there until it is over, and none is set in its place meanwhile) and its `appears` flag (if any) is set; taken away (`remove`) when one of them no longer holds; the game removes it with its map, and it is spawned again at the next visit while it should lie there. Only the campaign's playthrough has it: the submod runs only while the campaign is played | Done: `game/mods/campaign-pickups/src/runtime.ts` (`keepPlaced`); tested in the fake game (`game/mods/campaign-pickups/test/pickups.test.ts`); **not yet played** |
+| One of the game's taken that `appears`: taken away as its map loads (behind the held loading screen) while its flag is clear, there from the next load once it is set | Done: `game/mods/campaign-pickups/src/presence.ts` with `game/campaign-lib/src/data/keep-presence.ts`; tested in the fake game (`game/mods/campaign-pickups/test/presence.test.ts`) |
 | One of the game's taken (`takes`): its `gives` the game's reward for its place (`rules.rewards`, needs `state.write`), through a copy when it has our words; its `flag` set on the place's check (`items.checked`), and for a chest as its own switch goes from 0 to 1 in a map (`watchOpened`, `lookOpened`; not for a save loaded with it open); nothing for a file with `takes` alone | Done: `game/mods/campaign-pickups/src/takes.ts`, the copy in `src/declare.ts`; tested in the fake game (`game/mods/campaign-pickups/test/takes.test.ts`: the outputs and the reward table hold only what the files state; the switch 0 to 1 sets the flag, set at the start or while a map loads it does not) |
 | Taken: the get event leaves the copy in the pouch; in play, out of the event, the copy is taken back (`items.remove`), the game's item given (`items.grant`, keyed `pickup:<id>`: once) and the flag set | Done: `game/mods/campaign-pickups/src/runtime.ts`; tested in the fake game (the campaign's `test/quests.test.ts`); in the game, the bracelet held, `BraceletTaken` set, the quest moved on |
 
@@ -156,8 +182,10 @@ parameter, per map), the maps submod's `mapedit` sets `Dynamic/Drop__DropActor` 
 
 **Not yet:**
 
-- **`appears` on one of the game's** (`takes`): a game chest or item there only once a flag is set waits for Longshot
-  to give a game placement a flag's Presence (a placements patch that adds `Presence`); until then it is refused.
+- **`appears` on one of the game's** (`takes`) is kept at run time (above): it appears at the next load of its map,
+  not the moment its flag is set, and the game's actor is there for the load's own frames before it is taken away
+  (behind the loading screen). A real Presence (Longshot's placements patch adding `Presence`, Phase C LA-6) would be
+  the game's own; the file stays the same.
 - A chest's own words (the game's get box for its item) are the given item's or ours; the chest's own opening (its
   camera, its fanfare) is the game's.
 
@@ -170,7 +198,8 @@ parameter, per map), the maps submod's `mapedit` sets `Dynamic/Drop__DropActor` 
 ## Versions
 
 - **2** (2026-12-10): `takes`, one of the game's chests or items changed where it is (only what the file states).
-  A version-1 file reads as it did; a file with `takes` says `pickup/2`.
+  A version-1 file reads as it did; a file with `takes` says `pickup/2`. 2026-12-11: `appears` with `takes` (it was
+  refused; optional: a file without it reads as before).
 
 - **1** (2026-12-03): the first. `at` (2026-12-04): a place of a game map, a field added (files without it read as
   before). 2026-12-09 (the code review; no field changed): refused at the start, in words: a `gives` in lower case

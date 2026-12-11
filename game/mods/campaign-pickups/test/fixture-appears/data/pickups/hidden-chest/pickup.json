@@ -1,0 +1,7 @@
+{
+  "format": "pickup/2",
+  "x-fixture": "Made up for the tests: a chest of the game's in FakeForest, there only once ChestShown is set.",
+  "id": "hidden-chest",
+  "takes": { "map": "FakeForest", "placement": "0x00A1B2C3D4E5F607" },
+  "appears": "ChestShown"
+}

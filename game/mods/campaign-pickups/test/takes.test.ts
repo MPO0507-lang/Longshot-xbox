@@ -77,7 +77,7 @@ export default {
   "takes: what a taken chest cannot have is refused by name": (_game: FakeGame, assert) => {
     for (const [more, why] of [
       [{ at: { map: "FakeForest", position: [0, 0, 0] } }, /at at: a pickup that takes one of the game's stays where the game placed it/],
-      [{ appears: "GuardianDown" }, /at appears: is not yet for one of the game's/],
+      [{ appears: "ForestChestOpened", flag: "ForestChestOpened" }, /at appears: "ForestChestOpened" is its own flag/],
       [{ name: "Old Bottle", getMessage: "You got it!" }, /at gives: wants what it gives/],
       [{ gives: "Item_Bottle", name: "Old Bottle" }, /at getMessage: wants the get box's words too/],
       [{ gives: "Item_Bottle", description: "Old." }, /at name: wants the get box's title too/],

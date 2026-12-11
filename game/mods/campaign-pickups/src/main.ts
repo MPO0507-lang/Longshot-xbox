@@ -1,5 +1,6 @@
 // The pickups' runtime: a taken copy swapped for the item it gives, and a pickup that `appears` kept there by its
-// flags (runtime.ts); the game's chests and items taken given their gifts (takes.ts).
+// flags (runtime.ts); the game's chests and items taken given their gifts (takes.ts), and there only once their flag
+// is set when they `appears` (presence.ts).
 
 import * as log from "longshot/log";
 
@@ -12,6 +13,7 @@ import { PICKUPS, readAllPickups } from "../vendor/@longshot/campaign-lib@0.1.0/
 import { TIERS } from "./declare.ts";
 import { lyingAs, startPickups } from "./runtime.ts";
 import { startTakes } from "./takes.ts";
+import { startPresence } from "./presence.ts";
 
 anchoredAtData();
 
@@ -25,6 +27,8 @@ const { placed: pickups, taken } = readAllPickups(read, new Set(items.flatMap((i
 startPickups(pickups, items);
 // (the game's chests and items taken: their gifts set as the game's rewards, before Link enters a map)
 startTakes(taken, items);
+// (the game's chests and items taken that `appears`: taken away as their map loads while their flag is clear)
+startPresence(taken);
 // (a pickup that gives a tier drawn by a mesh lies there in that mesh: the items mod draws it over the copy, told here
 // which copies stand for which tier (its export `lieAs`: each call replaces what was told before, so one mod tells it,
 // this one). None in a campaign whose pickups give the game's items or tiers drawn as models. The items mod stopped,

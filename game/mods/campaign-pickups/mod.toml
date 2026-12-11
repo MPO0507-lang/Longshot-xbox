@@ -6,7 +6,8 @@
 # a taken copy for the item it gives, keeps a pickup that `appears` there by its flags, sets one with `at` at its place
 # of a game map (spawned while Link is there, until it is taken), and tells the items submod which copies lie in a
 # tier's mesh; and gives a chest or an item the game placed that a pickup `takes` its gift (rules.rewards, which needs
-# state.write; REVISIT.md). Its reader (game/campaign-lib/src/pickups/pickup.ts) is shared source: the maps import it to place
+# state.write; REVISIT.md), and keeps one that `appears` away until its flag is set (read.placements: content.read;
+# actors.despawn: actors.remove; the held loading screen: state.write). Its reader (game/campaign-lib/src/pickups/pickup.ts) is shared source: the maps import it to place
 # the pickups.
 id = "system/campaign-pickups"
 name = "Mapmaking toolbox: Pickups"
@@ -19,7 +20,7 @@ runtime = "js"
 anchor = "data"
 content = "src/content.ts"
 entry = "src/main.ts"
-permissions = ["actors.read", "actors.spawn", "content.add", "items.grant", "items.read", "state.read", "state.write", "storage"]
+permissions = ["actors.read", "actors.remove", "actors.spawn", "content.add", "content.read", "items.grant", "items.read", "state.read", "state.write", "storage"]
 # Both optional: without the flags a pickup taken is not kept as taken past a load; without the items it gives the
 # game's own items only (README.md, "Works alone / with").
 dependencies = ["? system/campaign-flags >= 0.1.0", "? system/campaign-items >= 0.1.0"]

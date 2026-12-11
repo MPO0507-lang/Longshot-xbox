@@ -7,7 +7,7 @@
   "required": ["format", "id"],
   "if": { "required": ["takes"] },
   "then": {
-    "not": { "anyOf": [ { "required": ["at"] }, { "required": ["appears"] } ] },
+    "not": { "anyOf": [ { "required": ["at"] } ] },
     "dependentRequired": { "name": ["gives", "getMessage"], "getMessage": ["gives", "name"], "description": ["gives", "name", "getMessage"] }
   },
   "else": { "required": ["gives", "name", "getMessage", "flag"] },
@@ -31,12 +31,12 @@
     "format": { "type": "string", "pattern": "^([a-z][a-z0-9]*(-[a-z0-9]+)*\\.)?pickup/[12]$", "description": "The structure and its version, a prefix before it or not: \"pickup/2\", the toolbox's \"flame.pickup/1\", or the campaign's own prefix (its data/campaign/campaign.json)" },
     "id": { "type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$", "maxLength": 24 },
     "gives": { "description": "What Link gets: the game's item (Item_Gauntlet_Goron, a capital first) or a tier of the campaign's by its id (rare-metal); a lower-case name that is no tier is refused at the start", "anyOf": [{ "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]{0,62}$" }, { "type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$" }] },
-    "appears": { "description": "The campaign flag it lies there only once set; else from the start", "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$" },
+    "appears": { "description": "The campaign flag it lies there only once set; else from the start. With takes: the game's chest or item is there only once it is set (taken away as its map loads until then)", "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$" },
     "name": { "$ref": "#/$defs/text" },
     "getMessage": { "$ref": "#/$defs/text" },
     "description": { "$ref": "#/$defs/text" },
     "takes": {
-      "description": "A chest or an item the game placed, changed where it is (version 2): only what the file states (gives, the get box's words, flag); with takes alone nothing of it changes. Not with at or appears",
+      "description": "A chest or an item the game placed, changed where it is (version 2): only what the file states (gives, the get box's words, flag, appears); with takes alone nothing of it changes. Not with at",
       "type": "object", "required": ["map", "placement"], "patternProperties": { "^x-": {} }, "additionalProperties": false,
       "properties": {
         "map": { "description": "The game map it is in (KokiriForest), a capital first", "type": "string", "pattern": "^[A-Z][A-Za-z0-9_]{0,62}$" },
