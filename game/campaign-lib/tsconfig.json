@@ -1,5 +1,5 @@
 {
-  // The package's build (tools/vendor.py): its TypeScript sources (src/) compiled to JavaScript and declarations in
+  // The package's build (game/campaign-lib/vendor.py): its TypeScript sources (src/) compiled to JavaScript and declarations in
   // dist/, which `mod vendor` copies into the submods (the game loads only .js from a package). Its relative imports
   // name the source file (./read.ts) and come out naming the built one (./read.js).
   "compilerOptions": {
