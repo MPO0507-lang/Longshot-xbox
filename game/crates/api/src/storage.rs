@@ -1746,6 +1746,12 @@ mod tests {
         assert_eq!(s.take_loaded(&main), Some(None));
     }
 
+    /// The host's clock and the frame's both at `t` (a note is stamped with the host's clock as it is queued).
+    fn at(s: &mut Storage, main: &MainThread, j: &mut Journal, t: i64) {
+        host_sys::fake::set_now(t);
+        s.frame(main, t, None, j);
+    }
+
     #[test]
     fn a_request_the_game_never_saves_is_not_a_later_saves_snapshot() {
         // (#3718: the save manager holds back the requests made shortly after a load, so their save never comes; the
@@ -1759,35 +1765,113 @@ mod tests {
         s.attach(&main, "a/b", Version::new(1, 0, 0));
         let notes = s.notes();
         notes.note(Note::Read(4));
-        s.frame(&main, 0, None, &mut j);
+        at(&mut s, &main, &mut j, 0);
         s.set(&main, "a/b", Scope::Save, "k", "1").unwrap();
+        host_sys::fake::set_now(SECOND);
         notes.note(Note::Request); // (as the map loads: held back, never written)
-        s.frame(&main, SECOND, None, &mut j);
+        at(&mut s, &main, &mut j, SECOND);
         s.set(&main, "a/b", Scope::Save, "k", "2").unwrap(); // (in play)
-        s.frame(&main, 60 * SECOND, None, &mut j);
+        at(&mut s, &main, &mut j, 60 * SECOND);
         notes.note(Note::Staged(5)); // (the pause menu's Save, a minute later)
         notes.note(Note::Written(5));
-        s.frame(&main, 61 * SECOND, None, &mut j);
+        at(&mut s, &main, &mut j, 61 * SECOND);
         let saved = disk.text("/u/modstore/save/0001/slot_05/a~b.json").unwrap();
         assert!(saved.contains("\"k\":2"), "the data as it was at the save: {saved}");
         notes.note(Note::Read(5));
-        s.frame(&main, 62 * SECOND, None, &mut j);
+        at(&mut s, &main, &mut j, 62 * SECOND);
         assert_eq!(s.get(&main, "a/b", Scope::Save, "k").unwrap().as_deref(), Some("2"), "and loaded back");
         assert_eq!(s.take_loaded(&main), Some(Some(5)));
         // (a held-back request, then a save into a slot it makes a minute later: the data as it is then, kept as the
         // playthrough's, as the request said a save was under way)
+        host_sys::fake::set_now(63 * SECOND);
         notes.note(Note::Request);
-        s.frame(&main, 63 * SECOND, None, &mut j);
+        at(&mut s, &main, &mut j, 63 * SECOND);
         s.set(&main, "a/b", Scope::Save, "k", "3").unwrap();
-        s.frame(&main, 120 * SECOND, None, &mut j);
+        host_sys::fake::set_now(120 * SECOND);
         notes.note(Note::Created(8));
         notes.note(Note::Staged(8));
         notes.note(Note::Written(8));
-        s.frame(&main, 121 * SECOND, None, &mut j);
+        at(&mut s, &main, &mut j, 121 * SECOND);
         let saved = disk.text("/u/modstore/save/0001/slot_08/a~b.json").unwrap();
         assert!(saved.contains("\"k\":3"), "the data as it was at the save: {saved}");
         assert_eq!(s.get(&main, "a/b", Scope::Save, "k").unwrap().as_deref(), Some("3"), "the data kept");
         assert_eq!(s.take_loaded(&main), None, "no new playthrough told");
+    }
+
+    #[test]
+    fn a_save_that_closes_in_time_keeps_its_requests_snapshot_however_late_its_notes_are_read() {
+        // (the wait counts to the slot's file closing (Staged), or to the save written when no close was seen, as the
+        // game did them: not to the frame that reads their notes, which can come later, or the game's close's flush)
+        host_sys::fake::reset();
+        let main = MainThread::for_tests();
+        let disk = Arc::new(MemDisk::new());
+        let mut s = storage(&disk);
+        Arc::get_mut(&mut s.writer).unwrap().synchronous = true;
+        let mut j = Journal::new();
+        s.attach(&main, "a/b", Version::new(1, 0, 0));
+        let notes = s.notes();
+        notes.note(Note::Read(4));
+        at(&mut s, &main, &mut j, 0);
+        s.set(&main, "a/b", Scope::Save, "k", "1").unwrap();
+        notes.note(Note::Request);
+        at(&mut s, &main, &mut j, 0);
+        s.set(&main, "a/b", Scope::Save, "k", "2").unwrap(); // (after the request: not in that save)
+        host_sys::fake::set_now(9 * SECOND);
+        notes.note(Note::Staged(5)); // (the file closed within the wait)
+        host_sys::fake::set_now(11 * SECOND);
+        notes.note(Note::Written(5)); // (its Commit, past it)
+        at(&mut s, &main, &mut j, 11 * SECOND); // (both read past it)
+        let saved = disk.text("/u/modstore/save/0001/slot_05/a~b.json").unwrap();
+        assert!(saved.contains("\"k\":1"), "the data as it was at the request: {saved}");
+        // (a save with no close seen: its Written counts, and its notes read at the game's close)
+        s.set(&main, "a/b", Scope::Save, "k", "3").unwrap();
+        host_sys::fake::set_now(20 * SECOND);
+        notes.note(Note::Request);
+        at(&mut s, &main, &mut j, 20 * SECOND);
+        s.set(&main, "a/b", Scope::Save, "k", "4").unwrap();
+        host_sys::fake::set_now(29 * SECOND);
+        notes.note(Note::Written(6));
+        host_sys::fake::set_now(31 * SECOND);
+        s.flush_handle().flush(SECOND, Some(&mut j));
+        let saved = disk.text("/u/modstore/save/0001/slot_06/a~b.json").unwrap();
+        assert!(saved.contains("\"k\":3"), "the data as it was at the request: {saved}");
+    }
+
+    #[test]
+    fn an_older_saves_commit_keeps_a_newer_requests_wait() {
+        // (a request while an earlier staged save waits for its Commit: that Commit is the earlier save's, and the
+        // newer request's snapshot still waits for its own save for as long as any other)
+        host_sys::fake::reset();
+        let main = MainThread::for_tests();
+        let disk = Arc::new(MemDisk::new());
+        let mut s = storage(&disk);
+        Arc::get_mut(&mut s.writer).unwrap().synchronous = true;
+        let mut j = Journal::new();
+        s.attach(&main, "a/b", Version::new(1, 0, 0));
+        let notes = s.notes();
+        notes.note(Note::Read(4));
+        at(&mut s, &main, &mut j, 0);
+        s.set(&main, "a/b", Scope::Save, "k", "1").unwrap();
+        notes.note(Note::Request); // (A)
+        notes.note(Note::Staged(5)); // (A's file closed)
+        at(&mut s, &main, &mut j, 0);
+        s.set(&main, "a/b", Scope::Save, "k", "2").unwrap();
+        host_sys::fake::set_now(SECOND);
+        notes.note(Note::Request); // (B: held back, never written)
+        at(&mut s, &main, &mut j, SECOND);
+        s.set(&main, "a/b", Scope::Save, "k", "3").unwrap();
+        host_sys::fake::set_now(2 * SECOND);
+        notes.note(Note::Written(5)); // (A's Commit)
+        at(&mut s, &main, &mut j, 2 * SECOND);
+        let saved = disk.text("/u/modstore/save/0001/slot_05/a~b.json").unwrap();
+        assert!(saved.contains("\"k\":1"), "A's data: {saved}");
+        s.set(&main, "a/b", Scope::Save, "k", "4").unwrap(); // (in play)
+        host_sys::fake::set_now(60 * SECOND);
+        notes.note(Note::Staged(5)); // (the pause menu's Save, a minute later)
+        notes.note(Note::Written(5));
+        at(&mut s, &main, &mut j, 60 * SECOND);
+        let saved = disk.text("/u/modstore/save/0001/slot_05/a~b.json").unwrap();
+        assert!(saved.contains("\"k\":4"), "the data as it was at the save, not B's: {saved}");
     }
 
     #[test]
