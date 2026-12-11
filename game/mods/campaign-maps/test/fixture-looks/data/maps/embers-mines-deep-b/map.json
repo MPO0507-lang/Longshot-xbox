@@ -1,0 +1,10 @@
+{
+  "format": "flame.map/1",
+  "id": "embers-mines-deep-b",
+  "name": {
+    "en": "Embers Mines Deep B"
+  },
+  "scene": "map.glb",
+  "base": "SageRoom",
+  "gameLook": true
+}

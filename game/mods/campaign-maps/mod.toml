@@ -17,8 +17,11 @@ api = "0.1"
 runtime = "js"
 anchor = "data"
 content = "src/content.ts"
-entry = "src/main.tsx"
-permissions = ["actors.read", "actors.remove", "actors.spawn", "actors.write", "audio", "content.add", "content.patch", "content.read", "gfx.world", "input.write", "items.read", "save.flags", "state.read", "state.write", "storage", "ui.settings", "ui.window"]
+entry = "src/main.ts"
+# (what its content cannot do without: each campaign map is a map of the game made at the start; the API guide,
+# "requires")
+requires = ["content.map"]
+permissions = ["actors.read", "actors.remove", "actors.spawn", "actors.write", "audio", "content.add", "content.patch", "content.read", "gfx.world", "input.write", "items.read", "save.flags", "state.read", "state.write", "storage", "ui.settings"]
 exports = ["goTo", "laid", "music", "room", "rooms"]
 dependencies = ["? system/campaign-flags >= 0.1.0", "? system/campaign-items >= 0.1.0", "? system/campaign-pickups >= 0.1.0", "? system/campaign-shops >= 0.1.0"]
 multiplayer = "all"
@@ -34,11 +37,3 @@ label = "Time speed"
 options = ["0.5x", "1x", "2x", "4x"]
 default = 1
 help = "How fast the campaign's day goes by, against the game's own (1x: a 12-minute day where the clock runs). The people's days, the sky and the lamps follow the hour as it goes; where the game's clock stands still, it stands still at any speed."
-
-[[settings]]
-id = "gameLook"
-type = "toggle"
-label = "All maps drawn by the game"
-help = "Every map's look made the game's own models (its light, shadows, fog and upscaler), not only those already checked (Emberfall). Off: the maps not yet checked are drawn by Longshot's world layer."
-default = false
-restart = true

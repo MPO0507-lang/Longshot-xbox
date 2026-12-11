@@ -143,7 +143,12 @@ export type Maps = {
   music(file: string | null): boolean;
 };
 
-export function startMaps(maps: readonly CampaignMap[], first?: string): Maps {
+/** `travel`: the game's (world.travel); a test's stand-in in its place. */
+export function startMaps(
+  maps: readonly CampaignMap[],
+  first?: string,
+  travel: typeof world.travel = world.travel,
+): Maps {
   if (!maps.length)
     return {
       goTo: () => Promise.resolve(false),
@@ -172,10 +177,7 @@ export function startMaps(maps: readonly CampaignMap[], first?: string): Maps {
   let place: { id: string; start: Start; after: number; at?: Vec3; put?: (ok: boolean) => void } | null = null;
   // (the look drawn: one model a map, read once, drawn while Link is in that map)
   const models = new Map<string, Promise<Model | null>>();
-  // (the looks the game draws as its own models, as the content stage made them: the setting as the game started)
-  // (read for every map now, once: the content stage made the game's looks by the setting as the game started, and
-  // a setting marked restart still reads its new value at once; read at a map's first visit instead, a map visited
-  // after the player changed it had no look at all, or two)
+  // (the looks the game draws as its own models, as the content stage made them: read for every map now, once)
   const byGame = new Map<string, boolean>(maps.map((m) => [m.data.id, drawnByGame(m)] as const));
   const gameDraws = (m: CampaignMap) => byGame.get(m.data.id) === true;
   let shown: WorldShape[] = [];
@@ -219,7 +221,13 @@ export function startMaps(maps: readonly CampaignMap[], first?: string): Maps {
         drawn.push(
           load(file).then((model) => {
             if (!model || ticket !== showing) return;
-            shown.push(gfx.world.model(model, { x, y, z }, { maxDistance: LOOK_DISTANCE, yaw: turnOf(m.data.id) }));
+            // (a look that cannot be drawn (a LimitError, a build without world models) is said; the others are drawn
+            // and the loading screen let go all the same)
+            try {
+              shown.push(gfx.world.model(model, { x, y, z }, { maxDistance: LOOK_DISTANCE, yaw: turnOf(m.data.id) }));
+            } catch (e: unknown) {
+              log.warn(`maps: ${m.data.id}: its look not drawn: ${String(e)}`);
+            }
           }),
         );
       }
@@ -236,10 +244,16 @@ export function startMaps(maps: readonly CampaignMap[], first?: string): Maps {
         drawn.push(
           load(pf).then((model) => {
             if (!model || ticket !== showing) return;
-            const shape = gfx.world.model(model, { x, y, z }, { maxDistance: LOOK_DISTANCE, yaw: turnOf(m.data.id) });
-            const visible = present(presence, flag);
-            shape.setVisible(visible);
-            pieces.push({ shape, presence, visible });
+            try {
+              const shape = gfx.world.model(model, { x, y, z }, { maxDistance: LOOK_DISTANCE, yaw: turnOf(m.data.id) });
+              const visible = present(presence, flag);
+              shape.setVisible(visible);
+              pieces.push({ shape, presence, visible });
+            } catch (e: unknown) {
+              log.warn(
+                `maps: ${m.data.id}: its pieces by ${presence.not ? "!" : ""}${presence.flag} not drawn: ${String(e)}`,
+              );
+            }
           }),
         );
       }
@@ -293,7 +307,17 @@ export function startMaps(maps: readonly CampaignMap[], first?: string): Maps {
   });
   // (the music and ambient: each file loaded once, streamed; a voice a file playing, fading to its volume)
   const sounds = new Map<string, ReturnType<typeof audio.load>>();
-  let voices: { file: string; voice: Voice; at: number; to: number; age: number; fadeIn: number }[] = [];
+  // (`from`: the level a fade out started at, its rate from that level, constant: recomputed from the level each frame,
+  // the fade was exponential, 5 to 6 s, and the old track played over the next map's or a round's music)
+  let voices: {
+    file: string;
+    voice: Voice;
+    at: number;
+    to: number;
+    age: number;
+    fadeIn: number;
+    from: number | null;
+  }[] = [];
   // (a music in the map's music's place: a minigame's round; null for the map's own)
   let inPlace: string | null = null;
   const hear = (m: CampaignMap | undefined) => {
@@ -317,6 +341,7 @@ export function startMaps(maps: readonly CampaignMap[], first?: string): Maps {
           to: volume,
           age: 0,
           fadeIn,
+          from: null,
         });
         log.info(
           `maps: ${m?.data.id ?? "no campaign map"}: ${file} plays${file === inPlace ? " (in the map's music's place)" : ""}`,
@@ -329,7 +354,9 @@ export function startMaps(maps: readonly CampaignMap[], first?: string): Maps {
   update.on((e) => {
     if (!voices.length) return;
     voices = voices.filter((v) => {
-      const rate = v.to > v.at ? v.to / v.fadeIn : Math.max(v.at, 0.01) / FADE_OUT;
+      if (v.to < v.at) v.from ??= v.at;
+      else v.from = null;
+      const rate = v.to > v.at ? v.to / v.fadeIn : Math.max(v.from ?? v.at, 0.01) / FADE_OUT;
       v.at = v.to > v.at ? Math.min(v.to, v.at + rate * e.dt) : Math.max(v.to, v.at - rate * e.dt);
       if (v.to === 0 && v.at <= 0) {
         v.voice.stop();
@@ -386,8 +413,13 @@ export function startMaps(maps: readonly CampaignMap[], first?: string): Maps {
   let leaf = { want: 0, done: true };
   // (only a campaign with such a grotto has the flag: the content stage declares it then, declareLeafOut)
   const leafy = maps.some(leafLeaves);
-  // (a way the game refused while an event played: taken again each frame until the event is over)
-  let again: (() => void) | null = null;
+  // (a way the game refused while an event played: taken again each frame until the event is over; its asker's answer
+  // is the retry's, settled false when a load or another way takes its place)
+  let again: { run: () => void; settle: (ok: boolean) => void } | null = null;
+  const dropAgain = () => {
+    again?.settle(false);
+    again = null;
+  };
   // (which of the group's maps Link is in, by where he stands: its music, its exits)
   const enter = (m: CampaignMap | undefined) => {
     if (m === here) return;
@@ -396,7 +428,7 @@ export function startMaps(maps: readonly CampaignMap[], first?: string): Maps {
   };
   mapLoaded.on((e) => {
     group = byName.get(e.map);
-    again = null;
+    dropAgain();
     // (a grotto whose leaf rises into an exit: the game's way out ends at the shaft's top, the exit's load follows;
     // anywhere else the game's own (leaf.ts). The game's flag alone, never the playthrough's: set once in play after
     // each load, the game taking no write before)
@@ -404,11 +436,14 @@ export function startMaps(maps: readonly CampaignMap[], first?: string): Maps {
     const h = held ?? (group ? hold() : null);
     held = null;
     const t = Date.now();
-    void show(group).then(() => {
-      if (h && group)
-        log.info(`maps: ${e.map}: look and pieces drawn ${Date.now() - t} ms after the load: its screen let go`);
-      h?.release();
-    });
+    // (let go whatever the drawing did: a hold kept is 10 s of black at each load)
+    void show(group)
+      .catch((err: unknown) => log.warn(`maps: ${e.map}: its looks not drawn: ${String(err)}`))
+      .finally(() => {
+        if (h && group)
+          log.info(`maps: ${e.map}: look and pieces drawn ${Date.now() - t} ms after the load: its screen let go`);
+        h?.release();
+      });
     rooms.setGroup(group);
     const was = going;
     // (the map arrived in; else the group's first, the one it is laid out from: Link's place corrects it next frame)
@@ -437,7 +472,7 @@ export function startMaps(maps: readonly CampaignMap[], first?: string): Maps {
     // (the game's own arrival at the start named: Link there, facing its way, with the player's camera)
     let r: { done: boolean; why?: string | null };
     try {
-      r = await world.travel(gameName(id), { start: mine.start.name });
+      r = await travel(gameName(id), { start: mine.start.name });
     } catch (e) {
       // (a map the game does not list as a destination: its content not made, a failed load)
       r = { done: false, why: String(e) };
@@ -448,9 +483,15 @@ export function startMaps(maps: readonly CampaignMap[], first?: string): Maps {
     else if (!retrying) log.info(`maps: ${from ?? "the beginning"} -> ${id}: taken once the event playing ends`);
     if (going === mine) going = null;
     // (an event still playing (a grotto's way out ended black up its shaft): asked again every frame until it ends, so
-    // the travel's own fade out follows the event's end at once and the shaft is not seen in between)
-    if (waits) again = () => void goTo(id, arrival, from, at, true);
-    else settle = SETTLE;
+    // the travel's own fade out follows the event's end at once and the shaft is not seen in between. The answer waits
+    // for the retry's: false now, then a travel after it, was a caller's "not taken" with Link taken all the same)
+    if (waits) {
+      dropAgain();
+      return new Promise<boolean>((done) => {
+        again = { run: () => void goTo(id, arrival, from, at, true).then(done), settle: done };
+      });
+    }
+    settle = SETTLE;
     return false;
   };
   update.on((e) => {
@@ -500,7 +541,7 @@ export function startMaps(maps: readonly CampaignMap[], first?: string): Maps {
     if (again) {
       const a = again;
       again = null;
-      return a();
+      return a.run();
     }
     const p = player.state()?.position;
     if (!p) return;
@@ -540,7 +581,7 @@ export function startMaps(maps: readonly CampaignMap[], first?: string): Maps {
   const now = state().map;
   if (now && byName.has(now)) {
     group = byName.get(now);
-    void show(group);
+    void show(group).catch((err: unknown) => log.warn(`maps: ${now}: its looks not drawn: ${String(err)}`));
     // (its rooms and its grotto's leaf too, as its load would have set them)
     rooms.setGroup(group);
     leaf = { want: group?.some(leafLeaves) ? 1 : 0, done: !leafy };

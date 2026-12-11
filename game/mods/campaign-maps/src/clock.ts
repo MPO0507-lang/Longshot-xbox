@@ -6,6 +6,7 @@
 // taken as it is, never multiplied. Midnight is the game's own: a set never crosses it (stopped just short going on,
 // at it going back), so the game turns its day itself.
 
+import { has } from "longshot";
 import { setTime, state as gameState, update } from "longshot/game";
 import settings from "longshot/settings";
 import * as log from "longshot/log";
@@ -88,8 +89,13 @@ export function speedOf(choice: unknown): number {
   return typeof choice === "number" ? (SPEEDS[choice] ?? 1) : 1;
 }
 
-/** The clock driven at the player's speed from now on. */
+/** The clock driven at the player's speed from now on. On a Longshot without the game's set of the hour
+ *  (`game.setTime`), the day goes at the game's own pace: said once, the setting does nothing. */
 export function startClock(): void {
+  if (!has("game.setTime")) {
+    log.info("maps: this Longshot has no game.setTime: the day goes at the game's own pace (Time speed does nothing)");
+    return;
+  }
   const d = newDrive();
   let said = 1;
   update.on((e) => {

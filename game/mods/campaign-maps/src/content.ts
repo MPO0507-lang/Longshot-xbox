@@ -148,7 +148,7 @@ export function declareMaps(
     // (the group's settings are its first map's: the one it is laid out from)
     const first = group.find((g) => gameId(g.data.id) === place.game)!;
     // (the looks the game draws: each map's pieces, after its own actors, placed and turned with it)
-    // (a map's look is the game's when its map.json says so, or every map's with the setting on)
+    // (a map's look is the game's unless its map.json opts out, "gameLook": false: look.ts)
     const byGame = group.filter((m) => lookByGame(m));
     const looks = byGame.length
       ? byGame.flatMap(({ data }) =>

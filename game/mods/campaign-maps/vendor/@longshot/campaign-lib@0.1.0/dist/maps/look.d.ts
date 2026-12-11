@@ -10,13 +10,11 @@ export type LookPiece = {
     readonly look?: string;
     readonly position: Vec3;
 };
-/** Whether every map's look is the game's models (the setting; read once, at the content stage). */
-export declare const gameLook: () => boolean;
-/** Whether a map's look is the game's models: its map.json says so (a map whose game look is right), or the setting
- *  does for every map. */
+/** Whether a map's look is the game's models: unless its map.json opts out (`"gameLook": false`), on a Longshot that
+ *  makes models (the content stage and the entry ask the same, so they agree). */
 export declare const lookByGame: (m: CampaignMap) => boolean;
 /** A map's look pieces (none when its look was not cut: the world layer draws it). */
 export declare function lookPieces(m: CampaignMap): LookPiece[];
-/** Whether the game draws a map's look (the setting on, its look cut): the world layer then leaves it. Only whether
+/** Whether the game draws a map's look (not opted out, its look cut): the world layer then leaves it. Only whether
  *  the pieces are there, not read: the entry asks it in a game listener, where a file may not be read. */
 export declare const drawnByGame: (m: CampaignMap) => boolean;

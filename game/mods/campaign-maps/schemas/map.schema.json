@@ -54,7 +54,7 @@
     },
     "gameLook": {
       "type": "boolean",
-      "description": "true: the map's look drawn by the game as its own models (its look cut into look/pieces.json), whatever the maps' setting gameLook says; left out: by Longshot's world layer unless that setting is on"
+      "description": "The map's look drawn by the game as its own models (its look cut into look/pieces.json): left out or true, the default; false: by Longshot's world layer instead (its look.glb), for a map the game's models do not draw right yet"
     },
     "light": {
       "type": "array",
@@ -151,7 +151,14 @@
         "struck": {
           "type": "string",
           "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
-          "description": "That flag set when the actor is struck"
+          "description": "That flag set when the actor is struck: when one of what it drops appears at it (drops)"
+        },
+        "drops": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "items": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]{0,62}$" },
+          "description": "With struck: the game's actors it drops, by name (a tree's Obj_DekuStick), the only ones whose appearing at it is its strike. Left out: its own params.Drop__DropActor, else any actor (said as a warning)"
         },
         "gone": {
           "type": "string",

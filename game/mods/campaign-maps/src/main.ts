@@ -6,15 +6,16 @@
 // music in the map's music's place (a minigame's round).
 
 import * as log from "longshot/log";
-import { Scroll, Window, mount, useState } from "longshot/ui";
+import { guard } from "longshot/mods";
 
 import { nextFrame } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/frames.js";
 import { loadData } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/load.js";
 import { anchoredAtData, dataDir } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/read.js";
+import { noCampaign } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/files.js";
 import { PICKUPS } from "../vendor/@longshot/campaign-lib@0.1.0/dist/pickups/pickup.js";
 import { type Laid, laidOf } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/laid.js";
 import { readBegin } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/begin.js";
-import { MapsPage } from "./debug.tsx";
+import { mountDebug } from "./debug.tsx";
 import { startEyes } from "./eyes.ts";
 import { GRIP, startHeave } from "./heave.ts";
 import { type Maps, startMaps } from "./runtime.ts";
@@ -86,7 +87,8 @@ const started = loadMaps(nextFrame, pickups, shops)
     part("the gimmicks", () => startGimmicks(maps, gimmicks));
     part("the eyes", () => startEyes(maps));
     part("the chests", () => startChests(maps));
-    part("the clock", startClock);
+    // (the campaign's day: with no campaign played the game's own is left alone, Time speed with it)
+    part("the clock", () => void (noCampaign() || startClock()));
     return run;
   })
   .catch((e: unknown) => {
@@ -102,53 +104,138 @@ part("the game placements kept by a flag", () => {
   if (n) log.info(`maps: ${n} placements of the game's maps kept by a flag`);
 });
 
+// (each export's types written out, not named: `mod types --lib` writes its signatures into mod.d.ts, where a type of
+// this mod's own files would be named and not carried (mods-together.md, "The published types"). They are RoomAsk,
+// RoomNow (rooms.ts) and Laid (shared/laid.ts) as they are)
+// (the exports that act are guarded (mods-together.md, "Who is calling, and guarded exports"): an export runs with this
+// mod's permissions, so each asks its caller for the one it uses; the reads, `rooms` and `laid`, answer any mod)
+
+// (guard takes its function's arguments as values: an optional one is said as a value or null to it)
 /** Link taken to a campaign map's arrival (`arrival`, else the map's first): true once he is there (shared/names.ts
- *  says which map he is in). Another mod's call: the start's beginning. */
-export async function goTo(map: string, arrival?: string | null): Promise<boolean> {
+ *  says which map he is in). Another mod's call: it needs `state.write` (the game's travel), else PermissionError. */
+export const goTo = guard("state.write", async (map: string, arrival: string | null): Promise<boolean> => {
   const run = await ready;
   return run ? run.goTo(map, arrival ?? undefined) : false;
-}
+}) as (map: string, arrival?: string | null) => Promise<boolean>;
 
 /** A room of a campaign map (game/mods/campaign-maps/docs/map.md, Rooms) asked from another mod: shown or hidden, posed (its pivot
  *  moved, turned about it), one of its animations played, stopped or scrubbed; what it is now. Throws, in words, for a
- *  map or room or animation there is not. */
-export async function room(map: string, name: string, ask: RoomAsk): Promise<RoomNow> {
+ *  map or room or animation there is not. It needs `gfx.world` of its caller (the room is drawn), else PermissionError. */
+export const room = guard("gfx.world", async (map: string, name: string, ask: RoomAsk): Promise<RoomNow> => {
   const run = await ready;
   if (!run?.rooms) throw new Error("maps: no map was read");
   return run.rooms.ask(map, name, ask);
-}
+}) as (
+  map: string,
+  name: string,
+  ask: {
+    readonly shown?: boolean;
+    readonly pose?: {
+      readonly move?: readonly [number, number, number];
+      readonly yaw?: number;
+      readonly pitch?: number;
+      readonly roll?: number;
+    };
+    readonly play?: {
+      readonly anim: string;
+      readonly at?: number;
+      readonly rate?: number;
+      readonly loop?: boolean;
+    } | null;
+    readonly scrub?: { readonly anim: string; readonly at: number };
+  },
+) => Promise<{
+  readonly map: string;
+  readonly room: string;
+  readonly shown: boolean;
+  readonly loaded: boolean;
+  readonly pose: {
+    readonly move: readonly [number, number, number];
+    readonly yaw: number;
+    readonly pitch: number;
+    readonly roll: number;
+  };
+  readonly playing: { readonly anim: string; readonly t: number; readonly rate: number; readonly loop: boolean } | null;
+  readonly anims: readonly string[];
+}>;
 
 /** A music in the place of the map's music, wherever Link is (a file of the campaign's data folder: a minigame's round's,
  *  `minigames/<id>/round.ogg`), the map's ambient going on under it; null brings the map's music back. Another mod's
- *  call: the minigames' rounds. False when the file is not there or no map was read. */
-export async function music(file: string | null): Promise<boolean> {
+ *  call: the minigames' rounds; it needs `audio` of its caller, else PermissionError. False when the file is not there
+ *  or no map was read. */
+export const music = guard("audio", async (file: string | null): Promise<boolean> => {
   const run = await ready;
   return run ? run.music(file) : false;
-}
+}) as (file: string | null) => Promise<boolean>;
 
 /** Every room of the campaign's maps as it is now. */
-export async function rooms(): Promise<RoomNow[]> {
+export async function rooms(): Promise<
+  {
+    readonly map: string;
+    readonly room: string;
+    readonly shown: boolean;
+    readonly loaded: boolean;
+    readonly pose: {
+      readonly move: readonly [number, number, number];
+      readonly yaw: number;
+      readonly pitch: number;
+      readonly roll: number;
+    };
+    readonly playing: {
+      readonly anim: string;
+      readonly t: number;
+      readonly rate: number;
+      readonly loop: boolean;
+    } | null;
+    readonly anims: readonly string[];
+  }[]
+> {
   const run = await ready;
   return run?.rooms?.all() ?? [];
 }
 
 /** The maps as laid out (shared/laid.ts), for the mods placing things in them: null when none was read. */
-export async function laid(): Promise<Laid | null> {
+export async function laid(): Promise<{
+  readonly places: readonly (readonly [
+    string,
+    {
+      readonly game: string;
+      readonly offset: readonly [number, number, number];
+      readonly turn: number;
+      readonly members: readonly string[];
+    },
+  ])[];
+  readonly grounds: readonly {
+    readonly id: string;
+    readonly x0: number;
+    readonly x1: number;
+    readonly z0: number;
+    readonly z1: number;
+  }[];
+  readonly walks?: readonly (readonly [
+    string,
+    readonly {
+      readonly name: string;
+      readonly points: readonly (readonly [number, number, number])[];
+      readonly closed: boolean;
+    }[],
+  ])[];
+  readonly ways?: readonly (readonly [
+    string,
+    {
+      readonly exits: readonly {
+        readonly to: string;
+        readonly start: string;
+        readonly at: readonly [number, number, number];
+      }[];
+      readonly arrivals: readonly { readonly name: string; readonly at: readonly [number, number, number] }[];
+      readonly seams: readonly { readonly to: string; readonly at: readonly [number, number, number] }[];
+    },
+  ])[];
+} | null> {
   await ready;
   return laidNow;
 }
 
-function Debug() {
-  const [open, setOpen] = useState(false);
-  return (
-    <Window title="Maps" onOpen={() => setOpen(true)} onClose={() => setOpen(false)}>
-      {open ? (
-        <Scroll>
-          <MapsPage ready={() => mapsRun} />
-        </Scroll>
-      ) : null}
-    </Window>
-  );
-}
-mount(<Debug />, { surface: "debug" });
+mountDebug(() => mapsRun);
 void started.finally(() => log.info("maps: started"));

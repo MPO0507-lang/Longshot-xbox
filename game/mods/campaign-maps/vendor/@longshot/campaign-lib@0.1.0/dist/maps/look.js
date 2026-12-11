@@ -1,8 +1,7 @@
+import { has } from "longshot";
 import files from "longshot/files";
-import settings from "longshot/settings";
 import { formatRefused } from "../data/format.js";
-export const gameLook = () => settings.get("gameLook") === true;
-export const lookByGame = (m) => m.data.gameLook === true || gameLook();
+export const lookByGame = (m) => m.data.gameLook !== false && has("content.model");
 export function lookPieces(m) {
     const dir = m.data.scene.replace(/[^/]*$/, "");
     const path = piecesFile(m);

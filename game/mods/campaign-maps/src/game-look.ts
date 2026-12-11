@@ -27,19 +27,25 @@ const OWN_DONORS: Readonly<Record<string, string>> = {
   CmnTex_Lava_Goron_Cool_A: "Land_FireTemple_Floor_A.Land_FireTemple_26_LavaFloor_A_01",
 };
 
+/** FNV-1a 32 of a text, 8 hex digits. */
+function fnv(s: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i += 1) h = Math.imul(h ^ s.charCodeAt(i), 0x01000193) >>> 0;
+  return h.toString(16).padStart(8, "0");
+}
+
+/** The id a map's look piece `k` is declared by (a model and an actor): letters and digits, at most 24: `Look`, 8 hex
+ *  digits of the map's id, the piece's number. One map's never another's (its id's words cut short were: two maps
+ *  whose ids share 15 letters declared the same ids, and the content stage made no map). */
+export const lookId = (map: string, k: number): string => `Look${fnv(map)}${k}`;
+
 /** A map's pieces declared (a model and an actor each): where each stands in the map's own space (the caller places
  *  and turns it). */
 export function lookActors(m: CampaignMap): { actor: string; position: Vec3 }[] {
-  // (an id: letters and digits, at most 24: Look, the map's id in words, the piece's number)
-  const word = m.data.id
-    .split(/[^A-Za-z0-9]+/)
-    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
-    .join("")
-    .slice(0, 15);
   return lookPieces(m).map((p, k) => {
     // (the set it wears where the game draws it: its material's look set, else its own)
     const set = (p.look ?? p.texture).replace(/_Alb$/, "");
-    const id = `Look${word}${k}`;
+    const id = lookId(m.data.id, k);
     const own = OWN_DONORS[set];
     const look = own
       ? model({ id, gltf: p.file, from: own })

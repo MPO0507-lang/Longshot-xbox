@@ -1,0 +1,20 @@
+# A campaign of maps whose looks the game draws as its own models, for this mod's tests of the looks' content
+# (test/xhigh.test.ts): two maps whose ids' words share their first 15 letters (embers-mines-deep-a and -b), each
+# with a look cut into one piece (look/pieces.json, an empty glTF); embers-mines-deep-a says nothing of its look (the
+# game draws it: the default), -b says "gameLook": true, the hall "gameLook": false (Longshot's world layer draws its
+# look.glb).
+id = "test/fixture-looks"
+name = "Fixture: maps drawn by the game"
+version = "0.1.0"
+api = "0.1"
+runtime = "js"
+entry = "src/main.js"
+saves = "separate"
+multiplayer = "all"
+dependencies = ["system/campaign-maps >= 0.1.0"]
+
+[campaign]
+title = "Fixture: maps drawn by the game"
+
+[game]
+builds = ["*"]

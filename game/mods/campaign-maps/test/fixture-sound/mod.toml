@@ -1,0 +1,18 @@
+# A campaign of one map with a music and a look drawn by the world layer, for this mod's tests of what is played and
+# drawn as Link comes and goes (test/xhigh.test.ts): a map's music faded out when he leaves, its look and the loading
+# screen let go when a look cannot be drawn.
+id = "test/fixture-sound"
+name = "Fixture: a map's music and look"
+version = "0.1.0"
+api = "0.1"
+runtime = "js"
+entry = "src/main.js"
+saves = "separate"
+multiplayer = "all"
+dependencies = ["system/campaign-maps >= 0.1.0"]
+
+[campaign]
+title = "Fixture: a map's music and look"
+
+[game]
+builds = ["*"]

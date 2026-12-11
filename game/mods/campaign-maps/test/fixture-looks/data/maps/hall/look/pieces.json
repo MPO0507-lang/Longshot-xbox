@@ -1,0 +1,12 @@
+{
+  "format": "flame.look-pieces/1",
+  "cell": 16.0,
+  "pieces": [
+    {
+      "file": "look/rock-1.glb",
+      "material": "rock",
+      "texture": "CmnTex_Rock_A_Alb",
+      "position": [0.0, 0.0, 0.0]
+    }
+  ]
+}

@@ -1,0 +1,13 @@
+# Another mod calling the maps mod's exports (test/xhigh.test.ts): it holds no permission, so an export that does
+# something with one (goTo moves Link, music plays, room draws) refuses it; the reads (laid, rooms) answer.
+id = "test/fixture-caller"
+name = "Fixture: a mod calling the maps"
+version = "0.1.0"
+api = "0.1"
+runtime = "js"
+entry = "src/main.js"
+multiplayer = "all"
+dependencies = ["? system/campaign-maps >= 0.1.0"]
+
+[game]
+builds = ["*"]

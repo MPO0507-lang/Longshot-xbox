@@ -31,25 +31,43 @@ export const GONE_AFTER = 0.5;
 /** Seconds between two passes keeping the game's flags as the playthrough has them. */
 const EVERY = 0.25;
 
-/** A placement that sets a flag when struck: its map's game name, where it stands in the game, its own file. */
+/** A placement that sets a flag when struck: its map's game name, where it stands in the game, its own file, and the
+ *  files it drops (null: any actor appearing at it). */
 export type Strikable = {
   readonly map: string;
   readonly at: readonly [number, number, number];
   readonly actor: string;
   readonly flag: string;
+  readonly drops?: readonly string[] | null;
 };
+
+/** What a placement drops: its `drops`, else its own drop parameter (Drop__DropActor, as the game's trees and pots name
+ *  theirs), else null. */
+function dropsOf(a: CampaignMap["layout"]["actors"][number]): readonly string[] | null {
+  if (a.drops) return a.drops;
+  const p = a.params?.Drop__DropActor;
+  const v = typeof p === "object" && p !== null ? p.value : p;
+  return typeof v === "string" && v && v !== "None" ? [v] : null;
+}
 
 /** The maps' placements with `struck`, where they are in the game. */
 export function strikables(maps: readonly CampaignMap[]): Strikable[] {
   return maps.flatMap((m) =>
     m.layout.actors
       .filter((a) => a.struck)
-      .map((a) => ({ map: gameName(m.data.id), at: placed(m.data.id, a.position), actor: a.actor, flag: a.struck! })),
+      .map((a) => ({
+        map: gameName(m.data.id),
+        at: placed(m.data.id, a.position),
+        actor: a.actor,
+        flag: a.struck!,
+        drops: dropsOf(a),
+      })),
   );
 }
 
 /** The placement an actor appearing at `p` in map `map` (a game name) was dropped by: within STRUCK_WITHIN of it along
- *  the ground, and not one of its own kind (the placement itself, made again). */
+ *  the ground, one of what it drops (any actor for a placement that names none), and not one of its own kind (the
+ *  placement itself, made again). */
 export function struckBy(
   list: readonly Strikable[],
   map: string,
@@ -57,7 +75,7 @@ export function struckBy(
   p: { x: number; z: number },
 ): Strikable | null {
   for (const s of list) {
-    if (s.map !== map || file === s.actor) continue;
+    if (s.map !== map || file === s.actor || (s.drops && !s.drops.includes(file))) continue;
     if (Math.hypot(p.x - s.at[0], p.z - s.at[2]) <= STRUCK_WITHIN) return s;
   }
   return null;
@@ -101,10 +119,15 @@ export function startStruck(maps: readonly CampaignMap[], own: ReadonlySet<strin
       // (a flag the game does not have: no map names it then)
     }
   };
-  for (const s of list)
+  for (const s of list) {
     log.info(
       `maps: ${s.actor} watched in ${s.map} at ${s.at.map((v) => v.toFixed(2)).join(",")}: ${s.flag} set once it is struck`,
     );
+    if (!s.drops)
+      log.warn(
+        `maps: ${s.actor} in ${s.map} names no drops: any actor appearing at it sets ${s.flag} (drops = [...] in its scene object)`,
+      );
+  }
   // (seconds since the map loaded, or changed: its own placements appear as it loads, and are no drop)
   let since = STRUCK_SETTLE;
   let shown: string | null = state().map;

@@ -14,11 +14,15 @@ its scene `map.glb`, as Blender exports it, format `flame.map/1`: game/mods/camp
 | `src/presence.ts` | an edit's `presence`: a game map's placement there only under a flag, taken away as its map loads (the loading screen held; `read.placements`, `actors.despawn`) while its flag says not there, or in play once it does (docs/mapedit.md, "A placement there by a flag") |
 | `src/rooms.ts`, `src/pieces.ts` | a map's rooms (drawn while Link is near, moved and shown from code or by a flag) and its pieces by a flag |
 | `src/clock.ts` | the day at the player's speed (the setting *Time speed*) |
-| debug page | "Maps": each map's teleports and objects, each with Go |
-| export `goTo(map, arrival?)` | Link taken to a map's arrival (true once there): the start's beginning |
-| exports `room(map, name, ask)`, `rooms()` | a room shown, posed or played from another mod; every room as it is now ([docs/map.md](docs/map.md), Rooms) |
-| export `music(file \| null)` | a music in the map's music's place (a minigame's round), `null` the map's own back |
-| export `laid()` | the maps as laid out (each map's place, ground, walks and ways), for the mods placing things in them |
+| debug page | "Maps": each map's teleports and objects, each with Go, and its rooms (shown, hidden, played, at rest); its texts in `strings/` (English, French) |
+| export `goTo(map, arrival?)` | Link taken to a map's arrival (true once there); its caller needs `state.write` (a guarded export) |
+| exports `room(map, name, ask)`, `rooms()` | a room shown, posed or played from another mod (its caller needs `gfx.world`); every room as it is now (open to any mod: a read) ([docs/map.md](docs/map.md), Rooms) |
+| export `music(file \| null)` | a music in the map's music's place (a minigame's round), `null` the map's own back; its caller needs `audio` |
+| export `laid()` | the maps as laid out (each map's place, ground, walks and ways), for the mods placing things in them (open to any mod: a read) |
+
+**Guarded exports.** An export runs with this mod's permissions, not its caller's (Longshot's mods-together.md, "Who
+is calling, and guarded exports"): the three that act ask their caller for the permission they use (`guard`), and a
+mod without it gets PermissionError; the two reads (`rooms`, `laid`) use no permission and answer any mod.
 
 **Names.** The maps are this submod's content, so their game names are its own: `M<word>_<GameId>`, the word the
 FNV-1a of `system/campaign-maps` (`mapGameName` in `game/campaign-lib/src/maps/names.ts`; a joined group is named by its first
@@ -56,9 +60,9 @@ folder out of the campaign), those are skipped and its own run: with no campaign
 campaigns of its own (`test/fixture*`: one asset of each structure it reads; maps and nothing else; a mistake said in
 words).
 
-**The settings** (the Mods tab): *Time speed* (the day at 0.5x to 4x the game's pace) and *All maps drawn by the game*
-(every map's look made the game's own models, not only the maps whose `map.json` says `gameLook`; read as the game
-starts).
+**The setting** (the Mods tab): *Time speed* (the day at 0.5x to 4x the game's pace). A map's look is the game's
+own models by default; a map opts out in its data (`"gameLook": false` in its `map.json`: Longshot's world layer
+draws its `look.glb`): [docs/map.md](docs/map.md), "The look as the game's models".
 
 ## For mapmakers
 

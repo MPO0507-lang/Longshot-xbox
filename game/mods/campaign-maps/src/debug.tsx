@@ -1,9 +1,10 @@
 // The debug page's Maps: each campaign map, its teleports (Teleport takes Link to one of its starts, the game's own map
 // change, as an exit does) and its objects (each actor its layout places, from map.glb; Go puts Link beside it, taking
 // him to its map first), so a map's new object can be reached without walking there; and its rooms (shown or hidden,
-// their animations played or looped, put back at rest).
+// their animations played or looped, put back at rest). Its texts are the mod's strings (strings/<lang>.json, i18n.md).
 
-import { Text, useGame, useState } from "longshot/ui";
+import { lang, t } from "longshot/i18n";
+import { Scroll, Text, Window, mount, useGame, useState } from "longshot/ui";
 import { Button, Column, Grid, Row, Section } from "longshot/ui/kit";
 
 import type { CampaignMap } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/read.js";
@@ -11,9 +12,9 @@ import type { Placed, Vec3 } from "../vendor/@longshot/campaign-lib@0.1.0/dist/m
 import type { Maps } from "./runtime.ts";
 import type { RoomAsk } from "./rooms.ts";
 
-/** A text in the player's language, English for now (the page is the author's). */
-const en = (t: string | { readonly [l: string]: string }): string =>
-  typeof t === "string" ? t : (t.en ?? Object.values(t)[0] ?? "");
+/** A map's name in the menu's language (its own language, then English, then its first). */
+const named = (n: string | { readonly [l: string]: string }): string =>
+  typeof n === "string" ? n : (n[lang()] ?? n[lang().split("-")[0]] ?? n.en ?? Object.values(n)[0] ?? "");
 
 /** Where Go puts Link: a step in front of the object (+z, its map's own coordinates) and a little above the ground. */
 export const beside = (p: Vec3): Vec3 => [p[0], p[1] + 0.5, p[2] + 1.5];
@@ -27,30 +28,30 @@ function MapSection({ m, maps, say }: { m: CampaignMap; maps: Maps; say: (s: str
   const id = m.data.id;
   const here = useGame(() => maps.here() === id);
   const go = (what: string, p: Promise<boolean>) => {
-    say(`${what}...`);
-    void p.then((ok) => say(`${what}: ${ok ? "done" : "not taken (an event, a load, another map change?)"}`));
+    say(t("pending", { what }));
+    void p.then((ok) => say(t(ok ? "done" : "notTaken", { what })));
   };
-  const cells = ["Object", "Where", ""].map((h, k) => <Text key={`h${k}`}>{h}</Text>);
+  const cells = [t("object"), t("where"), ""].map((h, k) => <Text key={`h${k}`}>{h}</Text>);
   m.layout.actors.forEach((a, k) => {
     cells.push(<Text key={`n${k}`}>{objectName(a)}</Text>);
     cells.push(<Text key={`p${k}`}>{where(a.position)}</Text>);
     cells.push(
       <Button
         key={`g${k}`}
-        label={`Go ${id} ${k + 1}`}
-        onPress={() => go(`Go to ${objectName(a)} in ${id}`, maps.visit(id, beside(a.position)))}
+        label={t("go", { id, n: k + 1 })}
+        onPress={() => go(t("goTo", { object: objectName(a), id }), maps.visit(id, beside(a.position)))}
       />,
     );
   });
   return (
-    <Section title={`${id}: ${en(m.data.name)}${here ? " (Link is here)" : ""}`}>
+    <Section title={t(here ? "sectionHere" : "section", { id, name: named(m.data.name) })}>
       <Column gap={8}>
         <Row gap={8}>
           {m.layout.starts.map((s) => (
             <Button
               key={s.name}
-              label={`Teleport: ${s.name}`}
-              onPress={() => go(`Teleport to ${id}, ${s.name}`, maps.goTo(id, s.name))}
+              label={t("teleport", { start: s.name })}
+              onPress={() => go(t("teleportTo", { id, start: s.name }), maps.goTo(id, s.name))}
             />
           ))}
         </Row>
@@ -59,7 +60,7 @@ function MapSection({ m, maps, say }: { m: CampaignMap; maps: Maps; say: (s: str
             {cells}
           </Grid>
         ) : (
-          <Text>No objects placed.</Text>
+          <Text>{t("noObjects")}</Text>
         )}
         {(m.layout.rooms ?? []).map((room) => (
           <RoomRow key={room.name} map={id} name={room.name} anims={Object.keys(room.anims)} maps={maps} say={say} />
@@ -87,34 +88,42 @@ function RoomRow({
   const ask = (what: string, a: RoomAsk) => {
     try {
       maps.rooms?.ask(map, name, a);
-      say(`${name}: ${what}`);
+      say(t("asked", { name, what }));
     } catch (e) {
       say(String(e));
     }
   };
   const state = now
-    ? `${now.shown ? "shown" : "hidden"}, ${now.loaded ? "drawn" : "not loaded (Link not near)"}${now.playing ? `, playing ${now.playing.anim}` : ""}`
+    ? [
+        t(now.shown ? "shown" : "hidden"),
+        t(now.loaded ? "drawn" : "notLoaded"),
+        ...(now.playing ? [t("playing", { anim: now.playing.anim })] : []),
+      ].join(", ")
     : "";
   return (
     <Row gap={8}>
-      <Text>{`Room ${name}: ${state}`}</Text>
+      <Text>{t("room", { name, state })}</Text>
       <Button
-        label={now?.shown === false ? `Show ${name}` : `Hide ${name}`}
-        onPress={() => ask(now?.shown === false ? "shown" : "hidden", { shown: now?.shown === false })}
+        label={t(now?.shown === false ? "show" : "hide", { name })}
+        onPress={() => ask(t(now?.shown === false ? "shown" : "hidden"), { shown: now?.shown === false })}
       />
       {anims.map((a) => (
-        <Button key={a} label={`Play ${name}.${a}`} onPress={() => ask(`plays ${a}`, { play: { anim: a } })} />
+        <Button
+          key={a}
+          label={t("play", { name, anim: a })}
+          onPress={() => ask(t("plays", { anim: a }), { play: { anim: a } })}
+        />
       ))}
       {anims.map((a) => (
         <Button
           key={`l${a}`}
-          label={`Loop ${name}.${a}`}
-          onPress={() => ask(`loops ${a}`, { play: { anim: a, loop: true } })}
+          label={t("loop", { name, anim: a })}
+          onPress={() => ask(t("loops", { anim: a }), { play: { anim: a, loop: true } })}
         />
       ))}
       <Button
-        label={`Rest ${name}`}
-        onPress={() => ask("at rest", { pose: { move: [0, 0, 0], yaw: 0, pitch: 0, roll: 0 } })}
+        label={t("rest", { name })}
+        onPress={() => ask(t("atRest"), { pose: { move: [0, 0, 0], yaw: 0, pitch: 0, roll: 0 } })}
       />
     </Row>
   );
@@ -124,7 +133,7 @@ function RoomRow({
 export function MapsPage({ ready }: { ready: () => { maps: readonly CampaignMap[]; run: Maps } | null }) {
   const [said, setSaid] = useState("");
   const r = useGame(() => ready());
-  if (!r) return <Text>The maps are not read yet (or could not be: see the log).</Text>;
+  if (!r) return <Text>{t("notRead")}</Text>;
   return (
     <Column gap={12}>
       {said ? <Text>{said}</Text> : null}
@@ -133,4 +142,21 @@ export function MapsPage({ ready }: { ready: () => { maps: readonly CampaignMap[
       ))}
     </Column>
   );
+}
+
+/** The debug page "Maps", mounted on the debug surface (its content made only while it is open). */
+export function mountDebug(ready: () => { maps: readonly CampaignMap[]; run: Maps } | null): void {
+  function Debug() {
+    const [open, setOpen] = useState(false);
+    return (
+      <Window title={t("title")} onOpen={() => setOpen(true)} onClose={() => setOpen(false)}>
+        {open ? (
+          <Scroll>
+            <MapsPage ready={ready} />
+          </Scroll>
+        ) : null}
+      </Window>
+    );
+  }
+  mount(<Debug />, { surface: "debug" });
 }

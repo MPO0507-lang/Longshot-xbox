@@ -288,6 +288,11 @@ export function layoutOf(file, nodes) {
                 ...("flag" in x ? { flag: flagOf(x.flag, here.field("flag")) } : {}),
                 ...("presence" in x ? { presence: presenceOf(x.presence, here.field("presence")) } : {}),
                 ...("struck" in x ? { struck: text(x.struck, here.field("struck"), { pattern: FLAG_ID }) } : {}),
+                ...("drops" in x
+                    ? "struck" in x
+                        ? { drops: list(x.drops, here.field("drops"), { min: 1, max: 8 }).map((v, i) => text(v, here.field("drops").index(i), { pattern: GAME_NAME })) }
+                        : here.field("drops").fail("is what a placement with struck drops: it goes with struck")
+                    : {}),
                 ...("gone" in x ? { gone: text(x.gone, here.field("gone"), { pattern: FLAG_ID }) } : {}),
                 ...("on" in x ? { on: text(x.on, here.field("on"), { pattern: ON_ID }) } : {}),
                 ...("own" in x ? ("on" in x ? { own: text(x.own, here.field("own"), { pattern: ON_ID }) } : here.field("own").fail("is the own flag of a placement with on: it goes with on")) : {}),
