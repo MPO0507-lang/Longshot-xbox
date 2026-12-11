@@ -211,9 +211,11 @@ An offer of a game shop:
 
 What to know:
 
-- **Prices** are `rules.prices`, one mod's at a time (the claim `items.prices`): a randomizer's shop prices beside
-  your campaign keep the game's prices for yours, said in the shops mod's log. **Preview** in Longshot: the price shown
-  being the one paid is for a run to confirm.
+- **Prices** are `rules.prices`, shared by several mods, an offer one mod's (Longshot's claim `items.prices`): a price
+  another mod already has for the same offers, or every price while a mod holds the game's prices alone (a
+  randomizer's shop: `items.prices` in its manifest's `claims`), keeps the game's price there, said in the shops mod's
+  log; the shop's other prices are handed to the game. **Preview** in Longshot: the price shown being the one paid is
+  for a run to confirm.
 - **Goods swapped** take the place of the game's goods at that placement in every playthrough of your campaign. A hash
   the map does not have is left out by Longshot and logged; nothing else of the map changes. The swapped goods ask
   their own price unless the offer states one.

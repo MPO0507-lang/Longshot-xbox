@@ -113,8 +113,8 @@ export function priceShelf(shop: Shop, map: string): number {
 
 /** A game shop's prices (`way: "game"`) handed to the game: each priced goods by its name, and by its item where no
  *  other priced offer of the shop names it, in the shop's map (and at its keeper's placement, `giver`). Goods it only
- *  names keep the game's price. Answers how many were added: none in a build without rules.prices, or when another
- *  mod holds the game's prices (`items.prices`: said in the log). */
+ *  names keep the game's price. Answers how many were added: none in a build without rules.prices, nor one another
+ *  mod has (said in the log). */
 export function priceGameShop(shop: Shop, given?: (rule: { where: { item: string; map: string; giver?: string }; price: number }) => unknown): number {
   const g = shop.game;
   if (!g) return 0;
@@ -128,18 +128,18 @@ export function priceGameShop(shop: Shop, given?: (rule: { where: { item: string
   const add = given ?? ((r: Parameters<typeof prices.add>[0]) => prices.add(r));
   const where = { map: gameMapFolder(g.map), ...(g.giver !== undefined ? { giver: giverId(g.giver) } : {}) };
   let n = 0;
-  try {
-    for (const o of priced) {
-      add({ where: { item: o.goods, ...where }, price: o.price! });
+  const one = (item: string, price: number) => {
+    try {
+      add({ where: { item, ...where }, price });
       n++;
-      if (o.item !== undefined && priced.filter((x) => x.item === o.item).length === 1) {
-        add({ where: { item: o.item, ...where }, price: o.price! });
-        n++;
-      }
+    } catch (e) {
+      // (another mod's price for it, or a randomizer's prices: the game's price stays)
+      log.warn(`${shop.id}: the price of ${item} is not handed to the game: ${String(e)}`);
     }
-  } catch (e) {
-    // (another mod holds the game's prices, items.prices: a randomizer's shop; the game's prices stay)
-    log.warn(`${shop.id}: its prices are not handed to the game: ${String(e)}`);
+  };
+  for (const o of priced) {
+    one(o.goods, o.price!);
+    if (o.item !== undefined && priced.filter((x) => x.item === o.item).length === 1) one(o.item, o.price!);
   }
   return n;
 }

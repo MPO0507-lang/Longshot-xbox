@@ -60,6 +60,17 @@ export default {
     assert.deepEqual(made, [], "only named: no price");
   },
 
+  "a game shop's price another mod has (prices are shared, an offer one mod's) stays the game's; the shop's others are handed": (_game: FakeGame, assert) => {
+    const shop = readShopFile("s.json", { format: "flame.shop/2", id: "s", name: "S", way: "game", map: "TestMarket_Child", offers: [{ goods: "Shop_TestShield", price: 5 }, { goods: "Shop_TestBombs", price: 12 }] } as unknown as Json);
+    const made: string[] = [];
+    const add = (r: { where: { item: string } }) => {
+      if (r.where.item === "Shop_TestShield") throw new Error("ClaimError: test/shops's price at the offers of Shop_TestShield in TestMarket is refused: other/prices has one there");
+      made.push(r.where.item);
+    };
+    assert.equal(priceGameShop(shop, add as never), 1);
+    assert.deepEqual(made, ["Shop_TestBombs"], "the refused one alone stays the game's");
+  },
+
   "a game shop's file: its map with its age, its keeper's placement, one goods a placement; a talk's fields refused": (_game: FakeGame, assert) => {
     const shop = (o: object) => readShopFile("s.json", { format: "flame.shop/2", id: "s", name: "S", way: "game", map: "TestMarket_Child", ...o } as unknown as Json);
     assert.deepEqual(shop({ giver: "0x00a1b2c3d4e5f607" }).game, { map: "TestMarket_Child", giver: "0x00a1b2c3d4e5f607", offers: [] });
