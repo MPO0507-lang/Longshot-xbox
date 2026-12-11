@@ -97,6 +97,7 @@ HARNESS = r"""
 #include <vector>
 
 #include "vk_api.h"
+#include "vram_compact.h"
 
 // ---------------------------------------------------------------- the push block and the fallback's buffers (emit_spirv.h)
 namespace Shader::Backend::SPIRV {
@@ -273,6 +274,7 @@ int64_t st_barriers[kBarrierKinds];
 void count_barriers(BarrierKind kind, int64_t n) { st_barriers[kind] += n; }
 std::string* dlog = nullptr;
 int markers = 0;
+uint64_t vram_allowed_at_start() { return 0; }   // (not known: mesh_batch_default's 4, as before)
 bool diag_aside(const char*) { return false; }
 void diag_aside_end() {}
 void diag_mesh_step(ID3D12GraphicsCommandList*, uint64_t, const char*) {}

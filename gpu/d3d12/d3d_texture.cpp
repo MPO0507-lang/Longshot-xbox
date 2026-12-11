@@ -1248,6 +1248,24 @@ bool astc_bc_wanted(uint32_t w, uint32_t h, uint32_t levels, uint32_t layers, in
     return px * layers * 4 >= min_bytes;
 }
 
+}  // namespace
+
+/// The VRAM the driver allows the process at its first ask (DXGI's local budget), kept for the run: what a choice made once
+/// by the card's size reads (mesh_batch_most's default). 0: not known (no adapter, or the driver says none)
+uint64_t vram_allowed_at_start() {
+    static const uint64_t allowed = [] {
+        Ref<IDXGIAdapter3> a3;
+        DXGI_QUERY_VIDEO_MEMORY_INFO local{};
+        if (dev.adapter && SUCCEEDED(dev.adapter->QueryInterface(IID_PPV_ARGS(a3.put()))) &&
+            SUCCEEDED(a3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &local)))
+            return (uint64_t)local.Budget;
+        return (uint64_t)0;
+    }();
+    return allowed;
+}
+
+namespace {
+
 /// astc_bc_wanted's `all`, asked once: RX_D3D12_ASTC_BC=1 yes; unset, astc_bc_policy.h's rule by what the driver allows the
 /// process and whether the GPU is integrated (UMA)
 bool astc_bc_all() {

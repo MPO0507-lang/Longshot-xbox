@@ -413,6 +413,8 @@ std::string pipelines_line();   // (replay_mu) the graphics and compute pipeline
 /// (replay_mu) Whether VRAM was over 85% of what the driver allows when textures_frame last asked (every 10 presents):
 /// pipes_let_go lets go sooner then, before the textures' budget has to
 bool vram_pressed();
+/// The VRAM the driver allows the process at the first ask, kept for the run; 0 not known (d3d_texture.cpp)
+uint64_t vram_allowed_at_start();
 std::string vram_more_line();   // (replay_mu) the mesh batches' records and the VRAM mirrors, for the video memory line
 /// (any thread: the game finalized t) its storage's address kept for targets_pressure
 void target_released_note(const nvn_tex* t);

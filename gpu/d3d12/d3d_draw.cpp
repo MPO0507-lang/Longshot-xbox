@@ -37,6 +37,7 @@
 #include "../vk/host_shaders/bc3_texels_pitched_comp_spv.h"   // (astc_decode_bc's: the Vulkan back end's BC3 encoder, rows pitched)
 #include "shaders/back_diff_comp_spv.h"                 // (back_diffs')
 #include "../vk/page_table_census.h"   // (the page table's windows, as the shaders read it)
+#include "../vk/vram_compact.h"        // (GLOBAL_MIN_GRAPHICS_REQ: mesh_batch_default's line)
 
 #include <algorithm>
 #include <array>
@@ -6245,11 +6246,23 @@ uint32_t batch_slots_made = 0;
 Ref<ID3D12Resource> batch_payload;
 uint64_t batch_payload_bytes = 0;
 
-/// RX_D3D12_MESH_BATCH=<n>: the mesh draws a batch holds at most (2 to kBatchSlots, 4 unset; 0 or 1: none batched), read once
-/// a list, so HOS_AB may flip it. None while a diagnosis wants each draw on its own: the draw log, RX_D3D12_MARKERS=2,
-/// RX_D3D12_SERIAL
+// doc: docs/d3d12.md#72-mesh-batches
+/// RX_D3D12_MESH_BATCH's default by what the driver allows the process (vram_allowed_at_start): 4, or 0 (none batched) under
+/// 8 GB, the line under which the Vulkan back end takes its textures' squeeze a quarter at a time (policy_rule::squeeze_damped).
+/// Each member of a batch writes records of its own, 128 MB made the first time a batch has that many and kept for the run:
+/// 512 MB at 4, beside the unbatched draws' 128. On an A750 (7.0 GB allowed, 2026-12-12) that was VRAM the textures' budget
+/// then took from the textures. Kokiri walks of 5 minutes, 5 without the batches against 4 with them (mean, spread): textures
+/// made again 941 (170) against 2,164 (1,250), a queue held past 50 ms for the GPU 113 (17) against 203 (93), frames over
+/// 100 ms 122 (7) against 133 (36), the frame rate the same within its spread (36.2 against 35.6 fps). 0 (not known): 4, as
+/// before; the B580's 12 GB keeps the batches' gain (section 7.2)
+int mesh_batch_default(uint64_t allowed) { return allowed && allowed < vram_compact::GLOBAL_MIN_GRAPHICS_REQ ? 0 : 4; }
+
+/// RX_D3D12_MESH_BATCH=<n>: the mesh draws a batch holds at most (2 to kBatchSlots; 0 or 1: none batched; unset,
+/// mesh_batch_default's), read once a list, so HOS_AB may flip it. None while a diagnosis wants each draw on its own: the draw
+/// log, RX_D3D12_MARKERS=2, RX_D3D12_SERIAL
 uint32_t mesh_batch_most() {
-    static const int env = env_int("RX_D3D12_MESH_BATCH", 4);   // (8 drew no faster, with twice the records: docs/d3d12.md)
+    // (8 drew no faster than 4, with twice the records: docs/d3d12.md)
+    static const int env = env_int("RX_D3D12_MESH_BATCH", mesh_batch_default(vram_allowed_at_start()));
     static const bool serial = env_on("RX_D3D12_SERIAL");
     static uint64_t at = ~0ull;
     static uint32_t n = 0;
