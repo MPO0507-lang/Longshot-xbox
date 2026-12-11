@@ -2,7 +2,7 @@
 // PC's RAM and CPU count, the OS. DeviceFacts is what create_device (vk_main.cpp) learns of the PC, once, before the device
 // is made. device_policy() turns the facts into the defaults, with no switch read: what each rule gives this PC unset.
 // device_policy_log() prints both at the start ("vk: policy:" lines), so one log shows everything a PC got for being what
-// it is. Plain code with no Vulkan calls (the headers for the enums only), so tests/test_device_policy.py runs it on
+// it is. Plain code with no Vulkan calls (the headers for the enums only), so gpu/vk/tests/device/device_policy.cpp runs it on
 // made-up PCs and pins every field on each.
 //
 // The rules are moving here in steps. A field marked "read" is what its site uses: the default by the facts, then its
@@ -13,7 +13,7 @@
 // draws; 5, device creation; 7, the mirrors' family and what is known only after the device is made. (Step 6, the shader
 // translation's, is done: vk_shader.cpp reads its fields here. That file is in the translator's stamp and this one is
 // not, so a rule changed here reaches the program cache only through the values translator_stamp folds: a field the
-// translation reads must be folded there, and tests/test_device_policy.py checks that each one is.)
+// translation reads must be folded there, and gpu/vk/tests/device/device_policy.cpp checks that each one is.)
 // The sizes that go by the driver's allowance are worked out from the allowance at the start (allowed_at_start); their
 // sites ask the same rule (policy_rule) with the allowance at their own first call, after the renderer has allocated, so
 // a site's number can be lower than the log's.
@@ -66,7 +66,7 @@ struct DeviceFacts {
     // then: VK_EXT_memory_budget's budgets, or without the extension VMA's own estimate, 80% of the heaps; 0: not known)
     uint64_t allowed_at_start = 0;
     uint64_t ram = 0;               // (physical RAM; 0: not known)
-    bool rebar = false;             // (a discrete card with a DEVICE_LOCAL | HOST_VISIBLE memory type on its VRAM heap; no rule reads it yet)
+    bool rebar = false;             // (a discrete card with a DEVICE_LOCAL | HOST_VISIBLE memory type on its largest VRAM heap)
     // CPU
     unsigned cpus_all = 0, cpus_usable = 0;   // (hardware_concurrency; usable_cpus, the affinity mask's count)
     unsigned cores_usable = 0;   // (longshot: usable_cores, the physical cores among those, SMT siblings counted once; 0 unknown)
@@ -484,6 +484,11 @@ struct DevicePolicy {
     // faulted one (that driver's hang). By the driver, not the vendor: RADV's and AMDVLK's builds are not held.
     // RX_VK_DRIVER_FAULTS=2 on any GPU, read at the site. Read (vk_draw.cpp)
     bool fault_gate_serial = false;
+    // AMD's proprietary driver: its compute compiles start only as the available memory holds them (compute_gate.h
+    // weight_amd), as 12 to 24 at once, about 1.6 GB each, froze 16 GB PCs paging (#3621, #3692, #3657, #3396). On any PC:
+    // where the memory is there, as many run as before. The compute_compiles_at_once setting (RX_VK_COMPUTE_AT_ONCE) over
+    // it, read at the site. Read (vk_draw.cpp compute_compiles)
+    bool compute_gate_amd = false;
     // AMD's Windows driver on Navi 21 to 23 (mesh_mode.h's list): task + mesh draws through the compute fallback, as the
     // native path timed out (Hookshot 996; seen on driver 0x800161, and no later driver is known to end it). Where the
     // card has mesh shaders and buffer device addresses. RX_VK_TASK_MESH_FALLBACK. Site (vk_main.cpp create_device), step 5
@@ -600,6 +605,7 @@ struct DevicePolicy {
     // lanes (sg32_stages: not GCN's, nor Vega's) and are full and a test shader on the device gives the shuffles' words. RX_VK_MMA_STAGE_B. Site (vk_coopmat.cpp
     // software_stage_b_wanted, choose_staged_b), step 7
     bool mma_stage_b_try = false;
+    bool cached_page_table = false;   // RADV 26.3.1, RX 6600 XT: virtual binding checks read hundreds of consecutive entries a frame
     // Mesa's Intel driver, with dynamic indexing of storage buffer arrays: the tables searched in loops, as Mesa inlines
     // the written-out form (Windows not tried). RX_VK_GM_LOOP. Site (vk_coopmat.cpp table_loop_wanted), step 7
     bool global_table_loop = false;
@@ -812,6 +818,7 @@ inline DevicePolicy device_policy(const DeviceFacts& f) {
     // (corrected: AMD's Windows driver, whose hang this is, and not the vendor, which also held RADV's and AMDVLK's
     // builds to one at a time. To go back: f.amd())
     p.fault_gate_serial = f.driver_id == VK_DRIVER_ID_AMD_PROPRIETARY;
+    p.compute_gate_amd = f.driver_id == VK_DRIVER_ID_AMD_PROPRIETARY;
     // (Mesa's Intel driver has its own limit: its compiler did not finish the 29,000- and 80,000-phi stages, fallback_size_policy.h)
     p.fallback_phi_limit = f.radv_gcn() ? fallback_size::kRadvGcnPhiLimit
                            : f.driver_id == VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA ? fallback_size::kIntelPhiLimit : 0;
@@ -848,6 +855,10 @@ inline DevicePolicy device_policy(const DeviceFacts& f) {
     p.batch_submits = f.radv() && !f.radv_gcn() && !(f.rdna4() && f.discrete());
     p.mma_unroll_try = f.radv() || (f.rdna4() && f.driver_id == VK_DRIVER_ID_AMD_PROPRIETARY);
     p.mma_stage_b_try = f.radv() && (f.sg32_stages & VK_SHADER_STAGE_COMPUTE_BIT);
+    // 0x73ff is also used by mobile parts. Keep other models, drivers and large-BAR placements on the normal allocator.
+    p.cached_page_table = f.radv() && f.device_id == 0x73ff && f.discrete() && !f.rebar &&
+                          f.driver_version == VK_MAKE_API_VERSION(0, 26, 3, 1) &&
+                          std::strcmp(f.device_name, "AMD Radeon RX 6600 XT (RADV NAVI23)") == 0;
     p.global_table_loop = f.driver_id == VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA && f.storage_buffer_array_dynamic_indexing;
     p.occ_copy = f.driver_id == VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS && f.discrete();
     const bool amd_prop_compiler = f.amd_win() && f.driver_info && std::strstr(f.driver_info, "proprietary shader compiler");
@@ -1081,6 +1092,7 @@ template <class Line> void device_policy_log(const DevicePolicy& p, const Device
         l.flag("amd_retry_no_optimizer", p.amd_retry_no_optimizer);
         l.flag("amd_cloth_no_optimizer", p.amd_cloth_no_optimizer);
         l.flag("fault_gate_serial", p.fault_gate_serial);
+        l.flag("compute_gate_amd", p.compute_gate_amd);
         l.flag("task_mesh_fallback", p.task_mesh_fallback, false, "0x800161");
         l.add(" mesh_mode=%s fallback_phi_limit=%u", p.mesh_mode == 2 ? "compute" : "automatic", (unsigned)p.fallback_phi_limit);
         l.flag("intel_compile_gate", p.intel_compile_gate);
@@ -1111,6 +1123,7 @@ template <class Line> void device_policy_log(const DevicePolicy& p, const Device
         l.flag("batch_submits", p.batch_submits, p.set(Sw::batch_submits));
         l.flag("mma_unroll_try", p.mma_unroll_try);
         l.flag("mma_stage_b_try", p.mma_stage_b_try);
+        l.flag("cached_page_table", p.cached_page_table);
         l.flag("global_table_loop", p.global_table_loop);
         l.flag("occ_copy", p.occ_copy, p.set(Sw::occ_copy), "101.9154");
         l.flag("intel_side_by_side_auto", p.intel_side_by_side_auto, false, "101.9154");
