@@ -312,8 +312,18 @@ TEST_CASE("the renderer reports Auto's facts and makes no rule of its own") {
     const std::string menu = menu_sources();
     for (const char* n : {"::auto_settings::choose(hw)", "auto_fp = ::auto_settings::fingerprint(hw, props.vendorID, props.deviceID);",
                           "out->auto_fingerprint = auto_fp;", "::auto_settings::measure(auto_tuning,",
-                          "out->auto_load = auto_load.load(std::memory_order_relaxed);"})
+                          "const uint64_t verdict = auto_verdict.load(std::memory_order_acquire);",
+                          "out->auto_load = (uint8_t)(verdict & 0xff);", "out->auto_load_serial = (uint32_t)(verdict >> 8);",
+                          // (a rung the game's tuning lowered, Sharpness or the DLSS model, starts the measuring again, as a Render
+                          // resolution step does: each rung waits a whole measurement of the new picture before the next)
+                          "s.sharpness != at_sharpness", "s.dlss_model != at_model",
+                          // (and the windows that cross a change, the one ending then and the next, while DLSS settles the new model
+                          // or mode, are not counted: neither picture's alone)
+                          "crossing = 2;", "if (crossing > 0) {"})
         CHECK_MESSAGE(src_has(menu, n), "the renderer's settings no longer have: ", n);
+    CHECK_MESSAGE((src_at(menu, "crossing = 2;") < src_at(menu, "if (crossing > 0) {") &&
+                   src_at(menu, "if (crossing > 0) {") < src_at(menu, "::auto_settings::measure(auto_tuning,")),
+                  "a window crossing a change is measured before it is skipped");
     for (const char* gone : {"hand_line(", "auto_chosen", "apply_auto", "apply_preset", "game_options_load", "constexpr int kAutoPreset",
                              "auto_output"})
         CHECK_MESSAGE(!src_has(menu, gone), gone, " is back: the game makes Auto (this PC)'s rules and keeps its lines");
@@ -338,17 +348,18 @@ TEST_CASE("the renderer reports Auto's facts and makes no rule of its own") {
     for (const char* n : {"s.quality_preset != kAutoPreset || framegen_running()", "auto_tuning = {}", "env_on_or(\"RX_VK_AUTO_TUNE\", 1)",
                           "const bool publish = ::auto_settings::publish_load(auto_choice.deck, load);",
                           "if (last_said != (int)load) last_said = (int)load, logf(", "if (!publish) return;",
-                          "auto_load.store((uint8_t)load", "auto_load_serial.fetch_add(1"})
+                          "const uint64_t serial = (auto_verdict.load(std::memory_order_relaxed) >> 8) + 1;",
+                          "auto_verdict.store(serial << 8 | (uint8_t)load"})
         CHECK_MESSAGE(src_has(tune, n), "auto_tune_measure no longer has: ", n);
     CHECK_MESSAGE(!src_has(tune, "env_int(\"RX_VK_AUTO_TUNE\""), "RX_VK_AUTO_TUNE is read as a number again: env_int ignores off, false and no");
     const size_t said = tune.find("last_said = (int)load"), gate = tune.find("publish_load(auto_choice.deck, load)"),
-                 ret = tune.find("if (!publish) return;"), store = tune.find("auto_load.store((uint8_t)load"),
-                 serial = tune.find("auto_load_serial.fetch_add(1");
-    CHECK_MESSAGE((gate < said && said < ret && ret < store && store < serial), "the order through the Deck's gate is gone");
-    CHECK_MESSAGE((src_count(tune, "auto_load.store(") == 1 && src_count(tune, "auto_load_serial.fetch_add(") == 1),
+                 ret = tune.find("if (!publish) return;"), serial = tune.find("const uint64_t serial = (auto_verdict.load("),
+                 store = tune.find("auto_verdict.store(serial");
+    CHECK_MESSAGE((gate < said && said < ret && ret < serial && serial < store), "the order through the Deck's gate is gone");
+    CHECK_MESSAGE((src_count(tune, "auto_verdict.store(") == 1),
                   "the verdict is published more than once: a Deck's ladder could be stepped around the gate");
-    CHECK_MESSAGE(std::regex_search(tune, std::regex(R"(if \(!publish\) return;\s*auto_load\.store\(\(uint8_t\)load[^;]*;\s*)"
-                                                     R"(auto_load_serial\.fetch_add\(1[^;]*;)")),
+    CHECK_MESSAGE(std::regex_search(tune, std::regex(R"(if \(!publish\) return;\s*const uint64_t serial = \(auto_verdict\.load\([^;]*;\s*)"
+                                                     R"(auto_verdict\.store\(serial << 8 \| \(uint8_t\)load[^;]*;)")),
                   "the guard's return and the publish are no longer one run of statements");
     CHECK_MESSAGE(!src_has(src_block(tune, "if (auto_choice.deck != ::gpu_clock::kNotDeck) {"), "return"),
                   "the Deck's block returns instead of going on to measure and say the verdict");
