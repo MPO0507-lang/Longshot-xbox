@@ -88,6 +88,8 @@ void prune() {
 constexpr uint64_t kPageShift = 12, kChunkPages = 1u << 16, kRegionPages = 512, kPages = 1ull << 27;   // (512 GB of guest space)
 std::vector<std::unique_ptr<uint32_t[]>> gen_chunks;   // (kPages / kChunkPages, each made when a page in it is first stamped)
 std::vector<uint32_t> region_gen;
+std::vector<uint32_t> collected_pages;   // (sorted unique pages stamped with collected_gen; fast path for single-collect queries)
+uint32_t collected_gen = 0;
 uint32_t gen_now = 1;
 bool watch_absent = false;   // (the host has no write watch: what the CPU writes after a texture's first upload is not seen)
 
@@ -115,7 +117,16 @@ void memory_collect_written() {
     }
     if (n > 0) {
         const uint32_t g = ++gen_now;
-        for (int64_t i = 0; i < n; i++) stamp_page(pages[i], g);
+        collected_pages.clear();
+        collected_pages.reserve((size_t)n);
+        for (int64_t i = 0; i < n; i++) {
+            const uint32_t p = pages[i];
+            stamp_page(p, g);
+            if (p < kPages) collected_pages.push_back(p);
+        }
+        std::sort(collected_pages.begin(), collected_pages.end());
+        collected_pages.erase(std::unique(collected_pages.begin(), collected_pages.end()), collected_pages.end());
+        collected_gen = g;
         homes_collected(g - 1);   // (the VRAM mirrors take what was written)
     }
     if (pages) host->free_pages(pages);
@@ -150,6 +161,17 @@ bool memory_written_since(uint64_t guest, uint64_t size, uint32_t gen) {
 void memory_written_runs(uint64_t guest, uint64_t size, uint32_t gen, std::vector<std::pair<uint64_t, uint64_t>>* runs) {
     if (!size || gen_chunks.empty()) return;
     const uint64_t end = guest + size, p0 = guest >> kPageShift, p1 = std::min((end - 1) >> kPageShift, kPages - 1);
+    if (p0 > p1) return;
+    if (gen + 1 == gen_now && collected_gen == gen_now) {
+        auto it = std::lower_bound(collected_pages.begin(), collected_pages.end(), (uint32_t)p0);
+        while (it != collected_pages.end() && *it <= p1) {
+            const uint64_t from = *it;
+            uint64_t last = from;
+            while (++it != collected_pages.end() && *it <= p1 && *it == last + 1) last = *it;
+            runs->push_back({std::max(from << kPageShift, guest), std::min((last + 1) << kPageShift, end)});
+        }
+        return;
+    }
     bool open = false;
     uint64_t from = 0;
     const auto close = [&](uint64_t p) {   // (a run that ends before page p)

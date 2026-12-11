@@ -44,6 +44,8 @@ HARNESS = r"""
 
 #define FAILED(hr) ((hr) < 0)
 #define SUCCEEDED(hr) ((hr) >= 0)
+#define TRUE 1
+#define IID_PPV_ARGS(x) 0, (void**)(x)
 using HRESULT = long;
 using UINT = unsigned int;
 constexpr HRESULT S_OK = 0;
@@ -63,7 +65,8 @@ struct ID3D12GraphicsCommandList {
 };
 struct D3D12_TEXTURE_COPY_LOCATION { ID3D12Resource* pResource; int Type; };
 enum { D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX = 1 };
-struct D3D12_BOX { int a, b, c, d, e, f; };
+struct D3D12_BOX { UINT a, b, c, d, e, f; };
+inline void WaitForSingleObjectEx(void*, UINT, int) {}
 using HWND = void*;
 struct nvn_tex { struct { uint32_t width = 64, height = 64, format = 0; int samples = 1; } d; uint64_t gpu = 1; };
 
@@ -84,8 +87,10 @@ bool release_present = false;
 bool lock_while_presenting_failed = false;
 
 void check_try_lock() {
-    std::unique_lock<std::mutex> g(gate_mu);
-    gate_cv.wait(g, [] { return in_present; });
+    {
+        std::unique_lock<std::mutex> g(gate_mu);
+        gate_cv.wait(g, [] { return in_present; });
+    }
     std::thread probe([] {
         if (!replay_mu.try_lock()) {
             lock_while_presenting_failed = true;
@@ -112,7 +117,7 @@ struct Swap {
         gate_cv.wait(g, [] { return release_present; });
         return S_OK;
     }
-    void SetMaximumFrameLatency(UINT) {}
+    HRESULT SetMaximumFrameLatency(UINT) { return S_OK; }
     UINT GetCurrentBackBufferIndex() { return 0; }
 };
 
@@ -139,7 +144,11 @@ Swap swap_obj;
 Swap* swap = &swap_obj;
 void* waitable = nullptr;
 UINT latency_set = 0;
-struct { std::atomic<bool> lost{false}; bool tearing = true; struct { int dummy = 0; }* adapter = nullptr; } dev;
+struct {
+    std::atomic<bool> lost{false};
+    bool tearing = true;
+    struct Adapter { HRESULT QueryInterface(int, void**) { return -1; } } *adapter = nullptr;
+} dev;
 std::atomic<int64_t> presents{0};
 std::atomic<int> shown_w{0}, shown_h{0};
 UINT sw_w = 64, sw_h = 64;
@@ -258,7 +267,7 @@ int main() {
     if (out.size() != 3 || out[0] != std::pair<uint64_t, uint64_t>{10ull << 12, 13ull << 12} ||
         out[1] != std::pair<uint64_t, uint64_t>{25ull << 12, 26ull << 12} ||
         out[2] != std::pair<uint64_t, uint64_t>{100ull << 12, 102ull << 12}) {
-        std::printf("FAIL: collected dirty-page run mismatch (%zu runs)\n", out.size());
+        std::printf("FAIL: collected dirty-page run mismatch (%%zu runs)\n", out.size());
         return 1;
     }
     std::printf("ok\n");

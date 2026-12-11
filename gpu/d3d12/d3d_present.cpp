@@ -575,12 +575,15 @@ void present(const nvn_tex* t, const int crop[4]) {
         if (swap && !dev.lost) {
             // (XeSS-FG: on for a frame whose gameplay upscale gave its depth and motion, its present id XeLL's frame. It
             // takes no half-float picture)
-            xefg_present(xell_frame(), picture && sw_format != DXGI_FORMAT_R16G16B16A16_FLOAT);
-            xell_present_starts();
+            const uint64_t xf = xell_frame();
+            const bool fg_on = picture && sw_format != DXGI_FORMAT_R16G16B16A16_FLOAT;
             // (the V-Sync row, read at each present: Auto as before, On a refresh's wait, Off tearing where it can)
             unsigned sync = 0;
             bool tear = false;
             options_vsync_now(dev.tearing && !xefg_proxy(), &sync, &tear);
+            lk.unlock();   // (let replay submits and wait watcher progress on replay_mu while Present/VSync blocks)
+            xefg_present(xf, fg_on);
+            xell_present_starts();
             HRESULT hr;
             {
                 mkwvk::FpsWait fw(mkwvk::fps_stats::kPace);   // (the FPS counter's Breakdown: the present itself)
@@ -588,6 +591,7 @@ void present(const nvn_tex* t, const int crop[4]) {
             }
             xell_present_ends();
             xefg_presented();
+            lk.lock();
             if (hr != DXGI_STATUS_OCCLUDED) device_ok(hr, "IDXGISwapChain::Present");
             frame_log_present();   // (RX_VK_FRAME_LOG)
         }

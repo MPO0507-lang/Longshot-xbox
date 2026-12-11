@@ -1257,8 +1257,9 @@ bool target_bound(const Target* t) {
 void submit(const uint64_t* handles, int n, uint64_t queue) {
     std::lock_guard<std::mutex> lk(replay_mu);
     catch_up();                 // (a CPU signal's replay left to the watcher: before this submit's, as the game made them)
-    memory_collect_written();   // (what the CPU wrote before this submit: the textures its draws sample are uploaded again)
     Queue& q = queues[queue];
+    // (a queue stopped at a wait leaves this submit behind it; the resume path collects once the wait clears)
+    if (q.pending.empty()) memory_collect_written();
     auto r = std::make_unique<Retire>();
     r->value = push_value();
     Pending p;
