@@ -13,13 +13,44 @@ const RAD = Math.PI / 180;
 
 function mul(a: M, b: M): number[] {
   const out: number[] = [];
-  for (let r = 0; r < 3; r++) for (let c = 0; c < 3; c++) out.push(a[r * 3] * b[c] + a[r * 3 + 1] * b[3 + c] + a[r * 3 + 2] * b[6 + c]);
+  for (let r = 0; r < 3; r++)
+    for (let c = 0; c < 3; c++) out.push(a[r * 3] * b[c] + a[r * 3 + 1] * b[3 + c] + a[r * 3 + 2] * b[6 + c]);
   return out;
 }
 
-const ry = (d: number): M => [Math.cos(d * RAD), 0, Math.sin(d * RAD), 0, 1, 0, -Math.sin(d * RAD), 0, Math.cos(d * RAD)];
-const rx = (d: number): M => [1, 0, 0, 0, Math.cos(d * RAD), -Math.sin(d * RAD), 0, Math.sin(d * RAD), Math.cos(d * RAD)];
-const rz = (d: number): M => [Math.cos(d * RAD), -Math.sin(d * RAD), 0, Math.sin(d * RAD), Math.cos(d * RAD), 0, 0, 0, 1];
+const ry = (d: number): M => [
+  Math.cos(d * RAD),
+  0,
+  Math.sin(d * RAD),
+  0,
+  1,
+  0,
+  -Math.sin(d * RAD),
+  0,
+  Math.cos(d * RAD),
+];
+const rx = (d: number): M => [
+  1,
+  0,
+  0,
+  0,
+  Math.cos(d * RAD),
+  -Math.sin(d * RAD),
+  0,
+  Math.sin(d * RAD),
+  Math.cos(d * RAD),
+];
+const rz = (d: number): M => [
+  Math.cos(d * RAD),
+  -Math.sin(d * RAD),
+  0,
+  Math.sin(d * RAD),
+  Math.cos(d * RAD),
+  0,
+  0,
+  0,
+  1,
+];
 
 /** The matrix of the game's yaw, pitch and roll. */
 export const matrixOf = (r: Rotation): M => mul(mul(ry(r.yaw), rx(-r.pitch)), rz(r.roll));
@@ -32,12 +63,21 @@ export function anglesOf(m: M): Rotation {
 }
 
 /** A bone as `actors.pose` gives it: its parent's index, its turn and place in its parent's space. */
-export type Bone = { readonly alias: string | null; readonly parent: number; readonly rotation: Rotation; readonly translation: Vec3 };
+export type Bone = {
+  readonly alias: string | null;
+  readonly parent: number;
+  readonly rotation: Rotation;
+  readonly translation: Vec3;
+};
 
 /** The mesh's place and turn on a bone of a skeleton (by its alias: Link's `head`), in the skeleton's actor's own
  *  space (its origin at his feet): the bone's chain composed from the root down, then the mount on the bone. Undefined
  *  when the skeleton has no such bone. (Scale is left out: Link's bones have none.) */
-export function onBone(bones: readonly Bone[], alias: string, mount: Mount): { at: Vec3; rotation: Rotation } | undefined {
+export function onBone(
+  bones: readonly Bone[],
+  alias: string,
+  mount: Mount,
+): { at: Vec3; rotation: Rotation } | undefined {
   let i = bones.findIndex((b) => b.alias === alias);
   if (i < 0) return undefined;
   const chain: Bone[] = [];
@@ -46,7 +86,11 @@ export function onBone(bones: readonly Bone[], alias: string, mount: Mount): { a
   let t = { x: 0, y: 0, z: 0 };
   for (const b of chain) {
     const { x, y, z } = b.translation;
-    t = { x: t.x + m[0] * x + m[1] * y + m[2] * z, y: t.y + m[3] * x + m[4] * y + m[5] * z, z: t.z + m[6] * x + m[7] * y + m[8] * z };
+    t = {
+      x: t.x + m[0] * x + m[1] * y + m[2] * z,
+      y: t.y + m[3] * x + m[4] * y + m[5] * z,
+      z: t.z + m[6] * x + m[7] * y + m[8] * z,
+    };
     m = mul(m, matrixOf(b.rotation));
   }
   return mounted(t, anglesOf(m), mount);
@@ -57,7 +101,11 @@ export function mounted(at: Vec3, rotation: Rotation, mount: Mount): { at: Vec3;
   const r = matrixOf(rotation);
   const [ox, oy, oz] = mount.offset;
   return {
-    at: { x: at.x + r[0] * ox + r[1] * oy + r[2] * oz, y: at.y + r[3] * ox + r[4] * oy + r[5] * oz, z: at.z + r[6] * ox + r[7] * oy + r[8] * oz },
+    at: {
+      x: at.x + r[0] * ox + r[1] * oy + r[2] * oz,
+      y: at.y + r[3] * ox + r[4] * oy + r[5] * oz,
+      z: at.z + r[6] * ox + r[7] * oy + r[8] * oz,
+    },
     rotation: anglesOf(mul(r, matrixOf(mount))),
   };
 }
@@ -84,4 +132,5 @@ export function placeOf(it: Item, item: Body, link: Body, bones: readonly Bone[]
 }
 
 /** The item's mount in a place: its sheathed place's there, else its own. */
-export const mountFor = (it: Item, place: Place): Mount => (place === "sheathed" && it.sheathed ? it.sheathed.mount : it.mount);
+export const mountFor = (it: Item, place: Place): Mount =>
+  place === "sheathed" && it.sheathed ? it.sheathed.mount : it.mount;

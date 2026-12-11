@@ -34,7 +34,8 @@ export function stageFrame(dt: number): void {
   for (const [id, s] of states) {
     if (s.effects !== s.target) {
       const step = s.rate * dt;
-      s.effects = Math.abs(s.target - s.effects) <= step ? s.target : s.effects + Math.sign(s.target - s.effects) * step;
+      s.effects =
+        Math.abs(s.target - s.effects) <= step ? s.target : s.effects + Math.sign(s.target - s.effects) * step;
     }
     if (!s.hidden && s.effects === 1 && s.target === 1) states.delete(id);
   }

@@ -26,7 +26,9 @@ function ItemSection({ it, all }: { it: Item; all: readonly Item[] }) {
     cells.push(<Text key={`s${k}`}>{statsLine(t.stats)}</Text>);
     cells.push(<HeldCell key={`c${k}`} tier={t} />);
     cells.push(<Button key={`g${k}`} label={`Give ${t.id}`} onPress={() => void items.grant(own(t))} />);
-    cells.push(<Button key={`t${k}`} label={`Take ${t.id}`} onPress={() => setSaid(items.remove(own(t)) ? "" : "not now")} />);
+    cells.push(
+      <Button key={`t${k}`} label={`Take ${t.id}`} onPress={() => setSaid(items.remove(own(t)) ? "" : "not now")} />,
+    );
     const spin = t.effects.spin;
     cells.push(
       spin ? (
@@ -39,7 +41,9 @@ function ItemSection({ it, all }: { it: Item; all: readonly Item[] }) {
   return (
     <Section title={`${it.id} (${it.kind}, on ${it.from})`}>
       <Column gap={8}>
-        <Grid columns={6} gap={8}>{cells}</Grid>
+        <Grid columns={6} gap={8}>
+          {cells}
+        </Grid>
         {it.tiers.some((t) => t.effects.spin) ? <HaloLine /> : null}
         <Row gap={12}>
           <Button
@@ -47,7 +51,9 @@ function ItemSection({ it, all }: { it: Item; all: readonly Item[] }) {
             disabled={why !== null}
             onPress={() => void upgrade(it, all).then((w) => setSaid(w ?? "upgraded"))}
           />
-          <Text>{at === null ? "No save is loaded." : why === null ? `Next: ${it.tiers[next!].id}` : `Next: ${why}`}</Text>
+          <Text>
+            {at === null ? "No save is loaded." : why === null ? `Next: ${it.tiers[next!].id}` : `Next: ${why}`}
+          </Text>
           {said ? <Text>{said}</Text> : null}
         </Row>
       </Column>
@@ -73,7 +79,11 @@ function HeldCell({ tier }: { tier: Tier }) {
 export function ItemsPage({ items: list }: { items: readonly Item[] }) {
   return (
     <Column gap={16}>
-      {list.length ? list.map((it) => <ItemSection key={it.id} it={it} all={list} />) : <Text>No items in data/items.</Text>}
+      {list.length ? (
+        list.map((it) => <ItemSection key={it.id} it={it} all={list} />)
+      ) : (
+        <Text>No items in data/items.</Text>
+      )}
     </Column>
   );
 }

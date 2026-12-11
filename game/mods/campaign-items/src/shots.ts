@@ -26,7 +26,13 @@ import * as log from "longshot/log";
 
 import { nextFrame } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/frames.js";
 import { parsed } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/read.js";
-import { type Rigged, playClip, releaseRig, rigOn, stepRig } from "../vendor/@longshot/campaign-lib@0.1.0/dist/rigs/animate.js";
+import {
+  type Rigged,
+  playClip,
+  releaseRig,
+  rigOn,
+  stepRig,
+} from "../vendor/@longshot/campaign-lib@0.1.0/dist/rigs/animate.js";
 import { type Rig, readRigFile } from "../vendor/@longshot/campaign-lib@0.1.0/dist/rigs/rig.js";
 import { own } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/catalog.js";
 import type { Item, Shot, Tier } from "@longshot/campaign-lib/items/item";
@@ -51,13 +57,20 @@ export function rangedTiers(all: readonly Item[]): { readonly tier: Tier; readon
 }
 
 /** The shot of the ranged tier Link holds now, or null. */
-export function shotHeld(ranged: readonly { tier: Tier; shot: Shot }[], held: (item: string) => number | null): Shot | null {
+export function shotHeld(
+  ranged: readonly { tier: Tier; shot: Shot }[],
+  held: (item: string) => number | null,
+): Shot | null {
   return ranged.find((r) => (held(own(r.tier)) ?? 0) > 0)?.shot ?? null;
 }
 
 /** The body the line from `eye` through `look` touches first: each body a segment from its feet up BODY_HIGH times its
  *  scale, touched within RAY_NEAR, ahead of the eye and within RAY_FAR; null for none. */
-export function touched<T extends { position: At | null; scale?: At | null }>(eye: At, look: At, bodies: readonly T[]): T | null {
+export function touched<T extends { position: At | null; scale?: At | null }>(
+  eye: At,
+  look: At,
+  bodies: readonly T[],
+): T | null {
   const d = { x: look.x - eye.x, y: look.y - eye.y, z: look.z - eye.z };
   const n = Math.hypot(d.x, d.y, d.z);
   if (n < 1e-6) return null;
@@ -75,7 +88,7 @@ export function touched<T extends { position: At | null; scale?: At | null }>(ey
     const den = 1 - uy * uy;
     let s = den > 1e-6 ? (w.y - uy * a) / den : 0; // (along the body, up from its feet)
     s = Math.max(0, Math.min(h, s));
-    const t = Math.max(0, -(u.x * (w.x) + u.y * (w.y - s) + u.z * w.z)); // (along the line, from the eye)
+    const t = Math.max(0, -(u.x * w.x + u.y * (w.y - s) + u.z * w.z)); // (along the line, from the eye)
     const c = { x: eye.x + u.x * t - p.x, y: eye.y + u.y * t - p.y - s, z: eye.z + u.z * t - p.z };
     if (t > RAY_FAR || Math.hypot(c.x, c.y, c.z) > RAY_NEAR || t >= bestT) continue;
     best = b;
@@ -141,7 +154,11 @@ export async function startShots(all: readonly Item[]): Promise<void> {
   };
 
   /** What the shot touched: its damage dealt, and held in its ice. */
-  const strike = (shot: Shot, target: { actor: Actor; key: string; type: string; life: number | null; scale: At | null }, link: Actor): void => {
+  const strike = (
+    shot: Shot,
+    target: { actor: Actor; key: string; type: string; life: number | null; scale: At | null },
+    link: Actor,
+  ): void => {
     if (shot.damage > 0) damage(target.actor, shot.damage, link);
     // (felled by the shot's damage: left to the game)
     if (shot.freeze <= 0 || (target.life !== null && target.life <= shot.damage)) return;
@@ -174,7 +191,9 @@ export async function startShots(all: readonly Item[]): Promise<void> {
       const fired = s.fired || (n !== null && ammo !== null && n < ammo);
       if (fired && shot && cam && link?.position) {
         const near = { position: link.position, within: RAY_FAR };
-        const bodies = shot.strikes.flatMap((typePrefix) => list({ typePrefix, near, nearest: true, limit: 32 })).filter((a) => a.key !== link.key);
+        const bodies = shot.strikes
+          .flatMap((typePrefix) => list({ typePrefix, near, nearest: true, limit: 32 }))
+          .filter((a) => a.key !== link.key);
         const t = touched(cam.position, cam.target, bodies);
         if (t) strike(shot, t, link.actor);
       }

@@ -96,7 +96,11 @@ function step(dt: number): void {
 /** The tiers of the items with a place of their own made usable (the game's selector chooses them), and shown when used
  *  with ZL or ZR while chosen, in play. */
 export function startShows(items: readonly Item[]): void {
-  const usable = items.filter((it) => it.slot === "own" && it.use === "own").flatMap((it) => it.tiers.filter((t) => t.game === undefined).map((t) => ({ it, tier: t, ref: `:${gameId(t.id)}` })));
+  const usable = items
+    .filter((it) => it.slot === "own" && it.use === "own")
+    .flatMap((it) =>
+      it.tiers.filter((t) => t.game === undefined).map((t) => ({ it, tier: t, ref: `:${gameId(t.id)}` })),
+    );
   if (!usable.length) return;
   if (!has("items.registerUsable") || !has("items.isSelected")) {
     log.warn("items: this game has no usable items of a mod: shown items are not");

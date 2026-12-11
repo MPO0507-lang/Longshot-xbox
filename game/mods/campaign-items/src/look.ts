@@ -43,7 +43,16 @@ const POSE_AGE = 3;
 
 /** A look drawn over one of the game's actors. `borrowed`: the actor is another item's than the tier's own (the
  *  tier's `actor`: the game's slingshot under the Frost Slingshot), hidden for the look and shown again after it. */
-type Shown = { item: string; tier: number; key: string; up: boolean; place: Place; mount: Mount; shape: Shape; borrowed: boolean };
+type Shown = {
+  item: string;
+  tier: number;
+  key: string;
+  up: boolean;
+  place: Place;
+  mount: Mount;
+  shape: Shape;
+  borrowed: boolean;
+};
 
 /** How many of the actors near Link are looked at, the nearest first: what he holds is on him. */
 export const NEAR_MOST = 64;
@@ -81,7 +90,10 @@ export function asTuned(it: Item): Item {
 /** Whether an item's actor is held up over Link's head, as the game's item-get scene holds what he got: upright (no
  *  pitch, no roll), 1.1 to 2 m over his feet, right above him. A sheathed or swung item is never so (measured in the
  *  game: the Ember Blade's get at 1.48 m, pitch and roll 0; sheathed, pitch -56). */
-export function heldUp(a: { position: { x: number; y: number; z: number } | null; rotation?: { pitch: number; roll: number } | null }, link: { x: number; y: number; z: number }): boolean {
+export function heldUp(
+  a: { position: { x: number; y: number; z: number } | null; rotation?: { pitch: number; roll: number } | null },
+  link: { x: number; y: number; z: number },
+): boolean {
   const r = a.rotation;
   if (!a.position || !r || Math.abs(r.pitch) > 3 || Math.abs(r.roll) > 3) return false;
   const dy = a.position.y - link.y;
@@ -91,7 +103,10 @@ export function heldUp(a: { position: { x: number; y: number; z: number } | null
 /** The looks' runtime: every tier's mesh read once, then drawn each frame over the game's item it stands for. `lying()`:
  *  the pickups that give a tier (the pickups system tells them: `lieAs`), by the game's item lying in a map
  *  (`Obj_<word>_StarIron`), the tier's id: its mesh drawn over them too, wherever they lie. */
-export async function startLooks(items: readonly Item[], lying: () => { readonly [file: string]: string } = () => ({})): Promise<void> {
+export async function startLooks(
+  items: readonly Item[],
+  lying: () => { readonly [file: string]: string } = () => ({}),
+): Promise<void> {
   const worn = items.filter((it) => it.tiers.some((t) => meshOf(it, t)));
   if (!worn.length) return;
   const models = new Map<string, Model>();
@@ -166,7 +181,12 @@ export async function startLooks(items: readonly Item[], lying: () => { readonly
         // (in Link's hand or sheathed on his back: each place its mount, told by the grip's distance to his hand)
         const place: Place =
           !up && it.sheathed && a.position && a.rotation && link?.position && link.rotation
-            ? placeOf(it, { position: a.position, rotation: a.rotation }, { position: link.position, rotation: link.rotation }, linkBones(false))
+            ? placeOf(
+                it,
+                { position: a.position, rotation: a.rotation },
+                { position: link.position, rotation: link.rotation },
+                linkBones(false),
+              )
             : "drawn";
         const mount = mountFor(it, place);
         const was = shown.get(a.key);
@@ -175,9 +195,14 @@ export async function startLooks(items: readonly Item[], lying: () => { readonly
           was?.shape.release();
           // (held up in the item-get: as it is modelled, upright; else on the game's item by its place's mount)
           const [x, y, z] = up ? [0, 0, 0] : mount.offset;
-          const shape = gfx.world.model(model, { x, y, z }, { ...(up ? {} : anglesOf(matrixOf(mount))), occlude: "hide" });
+          const shape = gfx.world.model(
+            model,
+            { x, y, z },
+            { ...(up ? {} : anglesOf(matrixOf(mount))), occlude: "hide" },
+          );
           shape.follow(a.actor);
-          const borrowed = lies < 0 && it.tiers[k].actor === String(a.file) && !isTierOf(it, String(a.file), it.tiers[k]);
+          const borrowed =
+            lies < 0 && it.tiers[k].actor === String(a.file) && !isTierOf(it, String(a.file), it.tiers[k]);
           shown.set(a.key, { item: each.id, tier: k, key: a.key, up, place, mount, shape, borrowed });
           mounts.set(a.key, mount);
         }

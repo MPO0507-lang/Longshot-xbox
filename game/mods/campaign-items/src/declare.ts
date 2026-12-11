@@ -65,7 +65,8 @@ const GUIDE = "LayoutMsg/ActionGuide_00.msbt";
  *  slot, use and get demo stay the game's. */
 function takeOver(actor: string, tier: Tier): string {
   const look = tier.model ? gameModel(tier.id, tier.model) : undefined;
-  if (look || tier.icon) changeActor({ actor, ...(look ? { model: look } : {}), ...(tier.icon ? { icon: tier.icon } : {}) });
+  if (look || tier.icon)
+    changeActor({ actor, ...(look ? { model: look } : {}), ...(tier.icon ? { icon: tier.icon } : {}) });
   if (!tier.unnamed) text({ file: POUCH, label: `${actor}_Name`, text: tier.name });
   if (tier.description) {
     text({ file: POUCH, label: `${actor}_Caption`, text: tier.description });

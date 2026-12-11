@@ -54,11 +54,21 @@ let held = 0;
 
 /** `#rrggbb` with an alpha of 0 to 1. */
 const withAlpha = (color: string, a: number): string =>
-  color.slice(0, 7) + Math.round(Math.max(0, Math.min(1, a)) * 255).toString(16).padStart(2, "0");
+  color.slice(0, 7) +
+  Math.round(Math.max(0, Math.min(1, a)) * 255)
+    .toString(16)
+    .padStart(2, "0");
 
 /** A colour halfway to white (`#rrggbb`). */
 export const lightened = (color: string): string =>
-  "#" + [1, 3, 5].map((i) => Math.round((parseInt(color.slice(i, i + 2), 16) + 255) / 2).toString(16).padStart(2, "0")).join("");
+  "#" +
+  [1, 3, 5]
+    .map((i) =>
+      Math.round((parseInt(color.slice(i, i + 2), 16) + 255) / 2)
+        .toString(16)
+        .padStart(2, "0"),
+    )
+    .join("");
 
 function clear(): void {
   if (!halo) return;
@@ -73,7 +83,16 @@ function flames(effect: Effect, n: number, size: number): Flame[] {
     const angle = (360 * k) / n;
     const model = effect.mesh ? models.get(effect.mesh) : undefined;
     if (model) {
-      return { shape: gfx.world.model(model, p, { yaw: angle, scale: size, color: withAlpha(effect.color, 0), occlude: "fade" }), angle, size };
+      return {
+        shape: gfx.world.model(model, p, {
+          yaw: angle,
+          scale: size,
+          color: withAlpha(effect.color, 0),
+          occlude: "fade",
+        }),
+        angle,
+        size,
+      };
     }
     const shape = effect.image
       ? gfx.world.billboard(p, { image: effect.image, size, color: withAlpha(effect.color, 0), occlude: "fade" })
@@ -91,7 +110,9 @@ function place(h: Halo, radius: number, turn: number, alpha: number): void {
     const flicker = 0.85 + 0.15 * Math.sin(h.t * 31 + k * 2.3);
     f.shape.moveTo({ x: p.x + Math.cos(a) * radius, y: p.y + 0.05, z: p.z + Math.sin(a) * radius });
     // (a tongue of fire has its colours: the tier's tint only warms it, lightened toward white)
-    f.shape.setStyle({ color: withAlpha(f.size !== null ? lightened(h.effect.color) : h.effect.color, alpha * flicker) });
+    f.shape.setStyle({
+      color: withAlpha(f.size !== null ? lightened(h.effect.color) : h.effect.color, alpha * flicker),
+    });
     // (a tongue of fire: its height wavers, and it turns to face along the ring)
     if (f.size !== null && "setScale" in f.shape) {
       f.shape.setScale(f.size * (0.8 + 0.35 * flicker));
@@ -107,7 +128,11 @@ export function burst(effect: Effect): void {
   const p = player.state()?.position;
   if (!p) return;
   halo = { effect, phase: "burst", t: 0, flames: flames(effect, RING, effect.mesh ? 1.4 : 0.9), ring: null };
-  halo.ring = gfx.world.circle({ x: p.x, y: p.y + 0.05, z: p.z }, NEAR, { color: withAlpha(effect.color, 0.9), width: 6, occlude: "fade" });
+  halo.ring = gfx.world.circle({ x: p.x, y: p.y + 0.05, z: p.z }, NEAR, {
+    color: withAlpha(effect.color, 0.9),
+    width: 6,
+    occlude: "fade",
+  });
 }
 
 /** The halo's state, for the debug page and the tests: none, its phase, and how far its flames are. */
@@ -142,7 +167,11 @@ function step(dt: number): void {
     const p = player.state()?.position;
     if (p) {
       h.ring.release();
-      h.ring = gfx.world.circle({ x: p.x, y: p.y + 0.05, z: p.z }, r, { color: withAlpha(h.effect.color, alpha * 0.8), width: 6, occlude: "fade" });
+      h.ring = gfx.world.circle({ x: p.x, y: p.y + 0.05, z: p.z }, r, {
+        color: withAlpha(h.effect.color, alpha * 0.8),
+        width: 6,
+        occlude: "fade",
+      });
     }
   }
 }
@@ -166,7 +195,11 @@ export function startHalo(items: readonly Item[]): void {
   for (const it of items) {
     for (const t of it.tiers) {
       const m = t.effects.spin?.mesh;
-      if (m && !models.has(m)) modelOf(m).then((x) => models.set(m, x), () => undefined);
+      if (m && !models.has(m))
+        modelOf(m).then(
+          (x) => models.set(m, x),
+          () => undefined,
+        );
     }
   }
   let down = false;
@@ -184,7 +217,14 @@ export function startHalo(items: readonly Item[]): void {
     }
     if (now && effect) {
       held += dt;
-      if (held >= GATHER && !halo) halo = { effect, phase: "gathering", t: 0, flames: flames(effect, GATHERED, effect.mesh ? 0.8 : 0.5), ring: null };
+      if (held >= GATHER && !halo)
+        halo = {
+          effect,
+          phase: "gathering",
+          t: 0,
+          flames: flames(effect, GATHERED, effect.mesh ? 0.8 : 0.5),
+          ring: null,
+        };
     }
     if (!now && down && effect) {
       // (let go in play: the charged spin's burst; play left with the button down: no spin, the flames go out)

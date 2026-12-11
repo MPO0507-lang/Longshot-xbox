@@ -55,7 +55,8 @@ export const AURA_TONGUES = 2 * AURA_EACH + 1;
 /** The 3x3 matrices' product and transpose (row by row). */
 function mul(a: M, b: M): number[] {
   const out: number[] = [];
-  for (let r = 0; r < 3; r++) for (let c = 0; c < 3; c++) out.push(a[r * 3] * b[c] + a[r * 3 + 1] * b[3 + c] + a[r * 3 + 2] * b[6 + c]);
+  for (let r = 0; r < 3; r++)
+    for (let c = 0; c < 3; c++) out.push(a[r * 3] * b[c] + a[r * 3 + 1] * b[3 + c] + a[r * 3 + 2] * b[6 + c]);
   return out;
 }
 const transposed = (a: M): number[] => [a[0], a[3], a[6], a[1], a[4], a[7], a[2], a[5], a[8]];
@@ -64,23 +65,37 @@ type Sheet = { shape: Shape; t: number; color: string };
 
 /** `#rrggbb` with an alpha of 0 to 1. */
 const withAlpha = (color: string, a: number): string =>
-  color.slice(0, 7) + Math.round(Math.max(0, Math.min(1, a)) * 255).toString(16).padStart(2, "0");
+  color.slice(0, 7) +
+  Math.round(Math.max(0, Math.min(1, a)) * 255)
+    .toString(16)
+    .padStart(2, "0");
 
 /** Where a point of the blade (`s` metres up its length) is in the world, on the sword at `at` turned `rotation`, with
  *  the item's mount. */
-export function bladePoint(at: Vec3, rotation: { yaw: number; pitch: number; roll: number }, mount: Item["mount"], s: number): Vec3 {
+export function bladePoint(
+  at: Vec3,
+  rotation: { yaw: number; pitch: number; roll: number },
+  mount: Item["mount"],
+  s: number,
+): Vec3 {
   const r = matrixOf(rotation);
   const m = matrixOf(mount);
   // (the mesh's +y up the blade, turned by the mount, then by the sword; the mount's offset in the sword's axes)
   const d = [m[1] * s, m[4] * s, m[7] * s];
   const [ox, oy, oz] = mount.offset;
   const l = [d[0] + ox, d[1] + oy, d[2] + oz];
-  return { x: at.x + r[0] * l[0] + r[1] * l[1] + r[2] * l[2], y: at.y + r[3] * l[0] + r[4] * l[1] + r[5] * l[2], z: at.z + r[6] * l[0] + r[7] * l[1] + r[8] * l[2] };
+  return {
+    x: at.x + r[0] * l[0] + r[1] * l[1] + r[2] * l[2],
+    y: at.y + r[3] * l[0] + r[4] * l[1] + r[5] * l[2],
+    z: at.z + r[6] * l[0] + r[7] * l[1] + r[8] * l[2],
+  };
 }
 
 /** The flames' runtime. */
 export async function startFlames(items: readonly Item[]): Promise<void> {
-  const fiery = items.filter((it) => it.tiers.some((t) => t.effects.idle?.kind === "aura" || (t.effects.use?.kind === "trail" && t.effects.use.mesh)));
+  const fiery = items.filter((it) =>
+    it.tiers.some((t) => t.effects.idle?.kind === "aura" || (t.effects.use?.kind === "trail" && t.effects.use.mesh)),
+  );
   if (!fiery.length) return;
   const models = new Map<string, Model>();
   for (const it of fiery) {
@@ -95,7 +110,12 @@ export async function startFlames(items: readonly Item[]): Promise<void> {
       }
     }
   }
-  type Aura = { key: string; tier: number; mount: Mount; tongues: { shape: Shape; side: number; size: number; yaw: number; phase: number }[] };
+  type Aura = {
+    key: string;
+    tier: number;
+    mount: Mount;
+    tongues: { shape: Shape; side: number; size: number; yaw: number; phase: number }[];
+  };
   const auras = new Map<string, Aura>();
   const sheets: Sheet[] = [];
   const last = new Map<string, { root: Vec3; dir: Vec3 }>();
@@ -129,7 +149,10 @@ export async function startFlames(items: readonly Item[]): Promise<void> {
       const tier = k !== null && k >= 0 ? it.tiers[k] : undefined;
       const found = tier ? list.find((a) => isTierOf(it, String(a.file), tier)) : undefined;
       // (a sword whose place or turn the game could not read this frame: none to burn on)
-      const sword = found?.position && found.rotation ? { key: found.key, actor: found.actor, position: found.position, rotation: found.rotation } : undefined;
+      const sword =
+        found?.position && found.rotation
+          ? { key: found.key, actor: found.actor, position: found.position, rotation: found.rotation }
+          : undefined;
       // (where the blade is on the sword: the mount its look is drawn by now, in his hand or sheathed, as fitted)
       const mount = (sword && mountShown(sword.key)) ?? asTuned(it).mount;
       // (the aura: its tongues made once the sword is there, each following it; let go with it)
@@ -148,9 +171,19 @@ export async function startFlames(items: readonly Item[]): Promise<void> {
             const side = i % 2 ? 1 : -1;
             // (each edge's tongues spread over the climb: one starting every AURA_CLIMB / AURA_EACH)
             const phase = tip ? 0 : (Math.floor(i / 2) + (side > 0 ? 0.5 : 0)) / AURA_EACH;
-            const shape = gfx.world.model(model, auraPoint(mount, tip ? 0 : side * AURA_EDGE, tip ? AURA_TO : AURA_FROM), { scale: 0.001, color: aura.color, occlude: "hide" });
+            const shape = gfx.world.model(
+              model,
+              auraPoint(mount, tip ? 0 : side * AURA_EDGE, tip ? AURA_TO : AURA_FROM),
+              { scale: 0.001, color: aura.color, occlude: "hide" },
+            );
             shape.follow(sword.actor);
-            made.tongues.push({ shape, side: tip ? 0 : side, size: aura.size * (tip ? 0.8 : 0.6 + 0.15 * ((i * 7) % 3)), yaw: (i * 137) % 360, phase });
+            made.tongues.push({
+              shape,
+              side: tip ? 0 : side,
+              size: aura.size * (tip ? 0.8 : 0.6 + 0.15 * ((i * 7) % 3)),
+              yaw: (i * 137) % 360,
+              phase,
+            });
           }
           auras.set(it.id, made);
         }
@@ -168,7 +201,9 @@ export async function startFlames(items: readonly Item[]): Promise<void> {
             g.shape.setScale(Math.max(0.001, g.size * st.effects * Math.sin(Math.PI * c) ** 0.8 * flick));
             g.shape.setStyle({ color: withAlpha(aura.color, Math.min(1, 3 * (1 - c)) * 0.9) });
           }
-          g.shape.setRotation(anglesOf(mul(undo, matrixOf({ yaw: g.yaw + 40 * Math.sin(ti * 7 + g.phase * 6), pitch: 0, roll: 0 }))));
+          g.shape.setRotation(
+            anglesOf(mul(undo, matrixOf({ yaw: g.yaw + 40 * Math.sin(ti * 7 + g.phase * 6), pitch: 0, roll: 0 }))),
+          );
         }
       }
       // (the trail: sheets of fire laid along the blade's path while it swings, each spanning the blade, its face
@@ -192,7 +227,16 @@ export async function startFlames(items: readonly Item[]): Promise<void> {
             // (the sheet's own axes: its length (x) up the blade, its width (z) along the swing, its face (y) across)
             const n = cross(x, y);
             const turn = anglesOf([y.x, n.x, x.x, y.y, n.y, x.y, y.z, n.z, x.z]);
-            sheets.push({ shape: gfx.world.model(tm, root, { ...turn, scale: trail.size * grow, color: trail.color, occlude: "hide" }), t: -(1 - f) / 60, color: trail.color });
+            sheets.push({
+              shape: gfx.world.model(tm, root, {
+                ...turn,
+                scale: trail.size * grow,
+                color: trail.color,
+                occlude: "hide",
+              }),
+              t: -(1 - f) / 60,
+              color: trail.color,
+            });
           }
         }
       }
@@ -219,7 +263,12 @@ export const sheetsPerFrame = (e: Effect | undefined): number => (e?.kind === "t
 
 /** The blade on the sword at `at` turned `rotation`, with the item's mount: the world point `s` metres up it, and its
  *  direction (the mesh's +y) in the world. */
-function bladeLine(at: Vec3, rotation: { yaw: number; pitch: number; roll: number }, mount: Item["mount"], s: number): { root: Vec3; dir: Vec3 } {
+function bladeLine(
+  at: Vec3,
+  rotation: { yaw: number; pitch: number; roll: number },
+  mount: Item["mount"],
+  s: number,
+): { root: Vec3; dir: Vec3 } {
   const root = bladePoint(at, rotation, mount, s);
   const dir = unit(sub(bladePoint(at, rotation, mount, s + 1), root)) ?? { x: 0, y: 1, z: 0 };
   return { root, dir };
@@ -231,7 +280,11 @@ const scale = (a: Vec3, k: number): Vec3 => ({ x: a.x * k, y: a.y * k, z: a.z * 
 const dot = (a: Vec3, b: Vec3): number => a.x * b.x + a.y * b.y + a.z * b.z;
 const len = (a: Vec3): number => Math.sqrt(dot(a, a));
 const lerp = (a: Vec3, b: Vec3, f: number): Vec3 => add(a, scale(sub(b, a), f));
-const cross = (a: Vec3, b: Vec3): Vec3 => ({ x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x });
+const cross = (a: Vec3, b: Vec3): Vec3 => ({
+  x: a.y * b.z - a.z * b.y,
+  y: a.z * b.x - a.x * b.z,
+  z: a.x * b.y - a.y * b.x,
+});
 /** `a` made a metre long, or undefined when it is (nearly) nothing. */
 function unit(a: Vec3): Vec3 | undefined {
   const l = len(a);

@@ -46,7 +46,8 @@ export function blocked(it: Item, to: number, all: readonly Item[] = [it]): stri
   const missing = requires.filter((f) => !flagSet(f));
   // (a campaign flag with no flags mod in the game: it reads unset and nothing can set it. Said, so the page does not
   // read as a step still to play; the game's own flags are read as always)
-  if (missing.length) return `needs ${missing.join(", ")}${!flagsKept() && missing.some((f) => f.startsWith(":")) ? " (no flags mod is in this game to keep a campaign flag)" : ""}`;
+  if (missing.length)
+    return `needs ${missing.join(", ")}${!flagsKept() && missing.some((f) => f.startsWith(":")) ? " (no flags mod is in this game to keep a campaign flag)" : ""}`;
   const rupees = player.state()?.rupees ?? null;
   if (rupees === null) return "Link is not in play";
   if (rupees < cost.rupees) return `needs ${cost.rupees} rupees (has ${rupees})`;
@@ -97,6 +98,8 @@ export async function upgrade(it: Item, all: readonly Item[] = [it]): Promise<st
 
 /** A tier's stats as a line: `damage x1.75, range x1.2`, or the game's own. */
 export function statsLine(stats: { readonly [k: string]: number | undefined }): string {
-  const parts = Object.entries(stats).filter(([, v]) => v !== undefined).map(([k, v]) => `${k} x${v}`);
+  const parts = Object.entries(stats)
+    .filter(([, v]) => v !== undefined)
+    .map(([k, v]) => `${k} x${v}`);
   return parts.length ? parts.join(", ") : "the game's own";
 }

@@ -58,6 +58,10 @@ icons, models and textures, effects' pictures, the show's sound, a shot's mesh a
 one name in the game (`x-1` and `x1`), a figure two items list, an upgrade's cost that names no tier and no game item,
 a file that is not JSON.
 
+**Its code** is in `.src/`, with its comments: edit it there, then run `python3 -I tools/vendor.py` at the campaign's
+root, which writes `src/` (what ships, what the game loads and the tests import) from it without the comments,
+then formatted (`mod format`). Never edit `src/` by hand. A `src/` file named on this page is the same file in `.src/`.
+
 ## Works alone / with
 
 The mod reaches one other mod, the flags, and names it optional (`"? system/campaign-flags >= 0.1.0"`): it
