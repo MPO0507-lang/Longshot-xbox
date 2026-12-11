@@ -1028,59 +1028,89 @@ update.on(() => log.info(`mask "${flags.text("PlayerStatus.EquipHeadArmor")}" ${
     assert_eq!(status_of(&r, "text").status, Status::Passed, "{r:#?}");
 }
 
+/// A mod's camera shakes in play: its id, an eased stop that leaves the shake active, the arguments refused; another
+/// mod can neither stop it nor rumble without `input.write`; and a mod that stops while its shake eases out ends it at
+/// once (the fake's slots: generation × 10 + slot, as the game's).
 #[test]
 fn the_camera_shakes_in_play_and_a_shake_stops() {
     let s = Scratch::new("shake");
+    let manifest = |id: &str, permissions: &str| {
+        crate::testing::toml_of(&format!(
+            r#"{{ "id": "{id}", "name": "Shake", "version": "0.1.0", "api": "0.1", "runtime": "js",
+  "entry": "src/main.js", "permissions": [{permissions}] }}"#
+        ))
+    };
+    s.write("t/mod.toml", manifest("local/t", r#""state.read", "camera.write", "input.write""#));
     s.write(
-        "mod.toml",
-        crate::testing::toml_of(
-            r#"{ "id": "local/t", "name": "T", "version": "0.1.0", "api": "0.1", "runtime": "js",
-  "entry": "src/main.js", "permissions": ["state.read", "camera.write"] }"#,
-        ),
-    );
-    s.write(
-        "src/main.js",
+        "t/src/main.js",
         r#"import camera from "longshot/camera";
 import { state, update } from "longshot/game";
 import log from "longshot/log";
 let n = 0;
 let id = null;
 update.on(() => {
-  if (state().mode !== "play") {
-    if (n > 0) log.info(`title ${camera.shake()}`);
-    return;
-  }
+  if (state().mode !== "play") return;
   n += 1;
   if (n === 1) {
-    id = camera.shake({ pattern: "sin01", power: 0.5, endless: true, rumble: true });
-    log.info(`shake ${typeof id} ${camera.shakeRunning(id)}`);
+    id = camera.shake({ pattern: 4, power: 0.5, endless: true, rumble: true });
+    log.info(`shake ${id} ${camera.shakeRunning(id)}`);
   }
-  if (n === 2) {
-    log.info(`stop ${camera.stopShake(id, { frames: 30 })} ${camera.shakeRunning(id)} ${camera.stopShake(id)}`);
-    for (const bad of [{ power: 0 }, { loops: 0 }]) {
-      try { camera.shake(bad); } catch (e) { log.info(`bad ${e.name}`); }
+  if (n === 3) {
+    log.info(`stop ${camera.stopShake(id, { frames: 30 })} ${camera.shakeRunning(id)}`);
+    for (const bad of [{ power: 0 }, { power: 1e-50 }, { loops: 0 }, { pattern: 17 }, { pattern: -1 }]) {
+      try { log.info(`bad none ${camera.shake(bad)}`); } catch (e) { log.info(`bad ${e.name}`); }
     }
-    log.info(`left ${camera.shake({ pattern: "pattern08" })}`);
+    log.info(`left ${camera.shake({ pattern: 8 })}`);
   }
 });"#,
     );
+    // (the other mod: no input.write; it tries to stop t's first shake, id 10, and watches it)
+    s.write("b/mod.toml", manifest("local/b", r#""state.read", "camera.write""#));
     s.write(
-        "test/t.test.js",
+        "b/src/main.js",
+        r#"import camera from "longshot/camera";
+import { state, update } from "longshot/game";
+import log from "longshot/log";
+let n = 0;
+update.on(() => {
+  if (state().mode !== "play") return;
+  n += 1;
+  if (n === 2) {
+    log.info(`b stop ${camera.stopShake(10)} ${camera.shakeRunning(10)}`);
+    try { log.info(`b rumble ${camera.shake({ rumble: true })}`); } catch (e) { log.info(`b rumble ${e.name}`); }
+    log.info(`b plain ${camera.shake({ pattern: 2 })}`);
+  }
+  if (n >= 3 && n <= 12) log.info(`b sees ${n} ${camera.shakeRunning(10)}`);
+});"#,
+    );
+    s.write(
+        "t/test/t.test.js",
         r#"export default {
   "shake": async (game, assert) => {
+    const b = game.addMod("../b");
     game.enterMap("test-field");
-    await game.frames(3);
-    game.toTitle();
-    await game.frames(1);
-    const said = game.logs.map((l) => l.text).filter((t) => /^(title|shake|stop|bad|left) /.test(t));
-    assert.deepEqual(said.slice(0, 6), ["shake number true", "stop true false false", "bad ArgumentError", "bad ArgumentError", "left 20", "title null"]);
+    await game.frames(4);
+    assert.deepEqual(game.logs.map((l) => l.text), [
+      "shake 10 true", "stop true true",
+      "bad ArgumentError", "bad ArgumentError", "bad ArgumentError", "bad ArgumentError", "bad ArgumentError",
+      "left 12",
+    ]);
+    // (t stops while its shake eases out (30 frames): ended at once)
+    game.stop();
+    await game.frames(8);
+    const seen = b.logs.map((l) => l.text);
+    assert.deepEqual(seen.slice(0, 3), ["b stop false true", "b rumble PermissionError", "b plain 11"]);
+    const sees = seen.filter((t) => t.startsWith("b sees "));
+    assert.equal(sees[0], "b sees 3 true", "easing out: still active");
+    assert.equal(sees.at(-1), `b sees ${sees.length + 2} false`, "its mod stopped: ended at once");
   },
 };"#,
     );
-    let r = run_dir(&s, None);
-    assert_eq!(status_of(&r, "shake").status, Status::Passed, "{r:#?}");
-    // The shake it left running (not endless; the fake's second id, 20) was stopped when the mod stopped.
-    assert!(!game_core::call::shake::running(20), "the shake it left still runs");
+    passes(&s, "t");
+    // The shake t left running (pattern 8, id 12) was stopped with it; b's (11) with b at the test's end.
+    for id in [10, 11, 12] {
+        assert!(!game_core::call::shake::running(id), "the shake {id} still runs");
+    }
 }
 
 #[test]

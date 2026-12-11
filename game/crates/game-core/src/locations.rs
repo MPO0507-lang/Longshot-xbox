@@ -335,6 +335,14 @@ locations! {
     /// The slot of the game's framework object (its graphics at +0xd8), whose flag the preview's window swap sets.
     present_framework = "present.framework",
 
+    // ---- the camera shake (crate::call::shake) ----
+    /// The slot of the camera shake manager.
+    shake_manager = "shake.manager",
+    /// The manager's start: `(manager, &request, _)`, the shake's id or -1.
+    shake_start = "shake.start",
+    /// The stop node's main: `(node)`, the manager's stop with the node's id and ease-out frames.
+    shake_stopNode = "shake.stopNode",
+
     // ---- the simulated turf (the grass system mod, game/mods/grass) ----
     /// The slot of the scene manager, whose native scene's turf holder has the area's turf resource.
     turf_sceneManager = "turf.sceneManager",

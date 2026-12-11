@@ -10,7 +10,7 @@ use game_sites::MainThread;
 
 use crate::bindings::{
     CameraAngles, CameraApi, CameraAttach, CameraLens, CameraLook, CameraOverrideApi, CameraRig, CameraShakeOptions,
-    CameraShakePattern, CameraState, CameraStopShakeOptions, Feature, GameMode, GamePauseApi, HandleType, Vec3,
+    CameraState, CameraStopShakeOptions, Feature, GameMode, GamePauseApi, HandleType, Permission, Vec3,
 };
 use crate::call::{CallCx, ModId};
 use crate::error::{ApiError, ApiResult, ErrorClass};
@@ -842,70 +842,17 @@ impl Services {
     }
 }
 
-/// The strongest shake a mod may ask for (the game's flows use up to 3), its most loops, and the longest stop.
+/// The strongest shake a mod may ask for (the game's flows use up to 3) and the weakest (they use 0.05; below this a
+/// shake is not seen), its most loops, and the longest stop.
 const SHAKE_POWER_MAX: f64 = 10.0;
+const SHAKE_POWER_MIN: f64 = 0.001;
 const SHAKE_LOOPS_MAX: i64 = 100;
 const SHAKE_STOP_FRAMES_MAX: f64 = 600.0;
 
-/// The game's number for a shake pattern (its order: `game_core::call::shake::PATTERNS`).
-fn shake_pattern(p: CameraShakePattern) -> u32 {
-    use CameraShakePattern as P;
-    match p {
-        P::OneTime => 0,
-        P::Converge00 => 1,
-        P::Converge01 => 2,
-        P::Sin00 => 3,
-        P::Sin01 => 4,
-        P::Stairs00 => 5,
-        P::CeilingClipper => 6,
-        P::Converge02 => 7,
-        P::Pattern08 => 8,
-        P::RollingRock => 9,
-        P::Converge03 => 10,
-        P::FastLoop00 => 11,
-        P::BoxLandSmall => 12,
-        P::Blocked => 13,
-        P::BoxLandCompact => 14,
-        P::Converge04 => 15,
-        P::Sin02Jabujabu => 16,
-    }
-}
-
-impl CameraApi for Services {
-    fn follow(&self, cx: &mut CallCx<'_>, view: Handle, actor: Handle) -> ApiResult<bool> {
-        let main = cx.main()?;
-        let a = game_core::actors::find(main, game_core::actors::Handle { id: actor.id, generation: actor.generation });
-        self.follow_actor(cx.mod_id, view, a.as_ref())
-    }
-
-    fn shake(&self, cx: &mut CallCx<'_>, options: &CameraShakeOptions) -> ApiResult<Option<i64>> {
-        let main = cx.main()?;
-        let power = options.power.unwrap_or(1.0);
-        if !(power > 0.0 && power <= SHAKE_POWER_MAX) {
-            return Err(ApiError::argument(format!(
-                "a shake's power is above 0 up to {SHAKE_POWER_MAX}, given {power}"
-            )));
-        }
-        let loops = options.loops.unwrap_or(1);
-        if !(1..=SHAKE_LOOPS_MAX).contains(&loops) {
-            return Err(ApiError::argument(format!("a shake's loops are 1 to {SHAKE_LOOPS_MAX}, given {loops}")));
-        }
-        if self.game_mode() != GameMode::Play {
-            return Ok(None);
-        }
-        let endless = options.endless.unwrap_or(false);
-        let s = game_core::call::shake::Shake {
-            pattern: shake_pattern(options.pattern.unwrap_or(CameraShakePattern::Converge00)),
-            power: power as f32,
-            loops: loops as u32,
-            enduring: endless,
-            rumble: options.rumble.unwrap_or(false),
-        };
-        let Some(shake) = game_core::call::shake::start(&mut game_core::call::OwnThread, s).ok().flatten() else {
-            return Ok(None);
-        };
-        // Every shake is the mod's until it ends: a pattern may loop on past its loops (pattern08 does), so any shake
-        // still running when the mod stops is stopped. Entries of shakes that ended by themselves are dropped first.
+impl Services {
+    /// Drops the mods' shake entries whose shake has ended (its ease-out done too), ending their live effects: on each
+    /// shake call, so no frame's work is spent while none is made; a mod's stop undoes the rest.
+    fn shakes_prune(&self) {
         let ended: Vec<LiveKey> = {
             let mut c = self.camera.borrow_mut();
             let mut ended = Vec::new();
@@ -921,15 +868,67 @@ impl CameraApi for Services {
         for key in ended {
             self.live_end(key);
         }
+    }
+}
+
+impl CameraApi for Services {
+    fn follow(&self, cx: &mut CallCx<'_>, view: Handle, actor: Handle) -> ApiResult<bool> {
+        let main = cx.main()?;
+        let a = game_core::actors::find(main, game_core::actors::Handle { id: actor.id, generation: actor.generation });
+        self.follow_actor(cx.mod_id, view, a.as_ref())
+    }
+
+    fn shake(&self, cx: &mut CallCx<'_>, options: &CameraShakeOptions) -> ApiResult<Option<i64>> {
+        let main = cx.main()?;
+        let power = options.power.unwrap_or(1.0);
+        // (the game reads an f32: from the least, none narrows to 0 or below it)
+        if !(SHAKE_POWER_MIN..=SHAKE_POWER_MAX).contains(&power) {
+            return Err(ApiError::argument(format!(
+                "a shake's power is {SHAKE_POWER_MIN} to {SHAKE_POWER_MAX}, given {power}"
+            )));
+        }
+        let loops = options.loops.unwrap_or(1);
+        if !(1..=SHAKE_LOOPS_MAX).contains(&loops) {
+            return Err(ApiError::argument(format!("a shake's loops are 1 to {SHAKE_LOOPS_MAX}, given {loops}")));
+        }
+        let pattern = options.pattern.unwrap_or(1);
+        let patterns = i64::from(game_core::layout::shake::PATTERN_COUNT);
+        if !(0..patterns).contains(&pattern) {
+            return Err(ApiError::argument(format!("a shake's pattern is 0 to {}, given {pattern}", patterns - 1)));
+        }
+        let rumble = options.rumble.unwrap_or(false);
+        if rumble && !self.holds_p(cx.mod_id, Permission::InputWrite) {
+            return Err(ApiError::permission("input.write").with_field(0, "input.write"));
+        }
+        if self.game_mode() != GameMode::Play {
+            return Ok(None);
+        }
+        let endless = options.endless.unwrap_or(false);
+        let s = game_core::call::shake::Shake {
+            pattern: pattern as u32,
+            power: power as f32,
+            loops: loops as u32,
+            enduring: endless,
+            rumble,
+        };
+        let Some(shake) = game_core::call::shake::start(&mut game_core::call::OwnThread, s).ok().flatten() else {
+            return Ok(None);
+        };
+        // Every shake is the mod's until it ends, its ease-out included: a pattern may loop on past its loops (pattern
+        // 8 does), so any shake still active when the mod stops is stopped. Entries of shakes that ended are dropped
+        // first.
+        self.shakes_prune();
         let owner = cx.mod_id.clone();
         let what = if endless { "an endless camera shake" } else { "a camera shake" };
         let by = owner.clone();
         let key = self.live_add(main, &owner, format!("{what} (camera.shake, id {shake})"), move |s, _| {
             s.camera.borrow_mut().shakes.retain(|(_, id, _)| *id != shake);
-            // (said when it was still running: a mod's stop that ended a shake, in the game's log)
+            // (at once, an ease-out a stop began included; said when it was still active, in the game's log)
             if game_core::call::shake::stop(&mut game_core::call::OwnThread, shake, 0.0).unwrap_or(false) {
                 let after = game_core::call::shake::running(shake);
-                host_sys::log::info(&format!("mods: {by}: its camera shake {shake} stopped with it (running after: {after})"));
+                host_sys::log::info(&format!(
+                    "mods: {by}: its camera shake {shake} stopped with it (running after: {after})"
+                ));
             }
         });
         self.camera.borrow_mut().shakes.push((owner, shake, key));
@@ -945,15 +944,15 @@ impl CameraApi for Services {
             )));
         }
         let Ok(id) = i32::try_from(shake) else { return Ok(false) };
-        let key = {
-            let mut c = self.camera.borrow_mut();
-            let at = c.shakes.iter().position(|(m, s, _)| *s == id && m == cx.mod_id);
-            at.map(|i| c.shakes.remove(i).2)
-        };
-        if let Some(key) = key {
-            self.live_end(key);
+        // (only a shake this mod started and still holds: another mod's, or one that ended, is not stopped)
+        if !self.camera.borrow().shakes.iter().any(|(m, s, _)| *s == id && m == cx.mod_id) {
+            return Ok(false);
         }
-        Ok(game_core::call::shake::stop(&mut game_core::call::OwnThread, id, frames as f32).unwrap_or(false))
+        // (its entry and live effect stay until the shake has ended, an ease-out included: a mod stopping before
+        // then ends it at once)
+        let stopped = game_core::call::shake::stop(&mut game_core::call::OwnThread, id, frames as f32).unwrap_or(false);
+        self.shakes_prune();
+        Ok(stopped)
     }
 
     fn shake_running(&self, cx: &mut CallCx<'_>, shake: i64) -> ApiResult<bool> {

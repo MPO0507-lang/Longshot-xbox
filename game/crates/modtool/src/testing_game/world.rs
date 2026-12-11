@@ -2219,6 +2219,8 @@ impl World {
         let ns = (dt.clamp(0.0, 3600.0) * 1e9).round();
         self.ns = self.ns.saturating_add(ns as i64);
         host_sys::fake::advance(ns as i64);
+        // (a camera shake easing out counts its frames down)
+        game_core::call::shake::fake_frame();
         if self.link_here && self.mode != Mode::Paused {
             game_core::player::seen(self.link);
         }

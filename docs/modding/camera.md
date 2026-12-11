@@ -7,8 +7,9 @@ member; [`photo-mode`](examples/photo-mode) is a worked example. How it works in
 
 | Permission | Allows |
 |---|---|
-| `state.read` | `camera.state()` |
-| `camera.write` | `camera.override()` and its handle's setters, `camera.setFovScale()`, `game.pause()`, `longshot/ui`'s `hideGameHud()` |
+| `state.read` | `camera.state()`, `camera.shakeRunning()` |
+| `camera.write` | `camera.override()` and its handle's setters, `camera.setFovScale()`, `camera.shake()`, `camera.stopShake()`, `game.pause()`, `longshot/ui`'s `hideGameHud()` |
+| `input.write` (with `camera.write`) | `camera.shake({ rumble: true })`: the controller rumbling with the shake |
 
 ## Reading the camera
 
@@ -236,18 +237,31 @@ works there too, flying over a world that goes on.
 
 ```js
 import camera from "longshot/camera";
-camera.shake({ pattern: "converge00", power: 0.5 });          // a jolt, as a rock landing
-const quake = camera.shake({ pattern: "sin01", power: 0.2, endless: true, rumble: true });
-// ...
-camera.stopShake(quake, { frames: 30 });                       // eased out over half a second
+import { state, update } from "longshot/game";
+let quake = null;
+let frames = 0;
+update.on(() => {
+  if (state().mode !== "play") return;                         // shakes start in play only
+  frames += 1;
+  if (frames === 1) {
+    camera.shake({ pattern: 1, power: 0.5 });                   // a jolt, as a rock landing
+    quake = camera.shake({ pattern: 4, power: 0.2, endless: true });
+  }
+  if (frames === 300 && quake !== null) {                      // null when the game refused it
+    camera.stopShake(quake, { frames: 30 });                    // eased out over half a second
+  }
+});
 ```
 
-- It is the game's own shake, the one its cutscenes and falling rocks play (their flows' `EventTriggerRequestCameraShake`
-  steps), with its patterns (`CameraShakePattern`; the flows use `converge00`, `converge01`, `sin01`, `converge02` and
-  `fastLoop00`), a `power` (the flows use 0.05 to 3), `loops`, and the controller's rumble if `rumble`.
-- It answers the shake's id, for `stopShake` and `shakeRunning`; null when the game is not in play or refuses it. The
-  game holds eight shakes at once, its own included. An `endless` shake runs until `stopShake`. Any shake still running
-  when the mod stops is stopped: a pattern may run past its `loops` (`pattern08` does).
+- It is the game's own shake, the one its cutscenes and falling rocks play, with one of its 17 motions (`pattern`, 0 to
+  16; its cutscenes use 1, 2, 4, 7 and 11), a `power` (0.001 to 10; its cutscenes use 0.05 to 3), `loops`, and the
+  controller's rumble if `rumble` (which also needs `input.write`).
+- It answers the shake's id, for `stopShake` and `shakeRunning`; null when the game is not in play or refuses it, so
+  check before you stop it. The game holds eight shakes at once, its own included. An `endless` shake runs until
+  `stopShake`. A stop eased over `frames` leaves the shake active (`shakeRunning` true) until it has settled.
+- A mod stops only its own shakes: `stopShake` with another mod's id is false and stops nothing. Every shake the mod
+  started that is still active, one easing out included, is stopped at once when the mod stops: a pattern may run on
+  past its `loops` (in a game run, pattern 8 did).
 - It shakes the game's camera: a mod's `override` view does not shake. No claim: shakes add up.
 - `has("camera.shake")` says whether this build has it.
 

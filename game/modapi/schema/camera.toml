@@ -48,22 +48,22 @@ name = "shake"
 since = "0.1"
 permission = "camera.write"
 contexts = ["mod"]
-doc = """Shakes the camera with the game's own shake, the one its cutscenes and falling rocks play (`EventTriggerRequestCameraShake`), optionally with the controller rumbling: its id, for `stopShake` and `shakeRunning`. The game holds eight shakes at once, the game's own included. In play only: null elsewhere, and null when the game refuses it (all eight running, or a moment it takes none). It shakes the game's camera, so a mod's `override` view does not shake. An ArgumentError for a power or a loop count out of range."""
+doc = """Shakes the camera with the game's own shake, the one its cutscenes and falling rocks play, optionally with the controller rumbling: its id, for `stopShake` and `shakeRunning`. The game holds eight shakes at once, the game's own included. In play only: null elsewhere, and null when the game refuses it (all eight active, or a moment it takes none). It shakes the game's camera, so a mod's `override` view does not shake. The shake is the mod's until it ends: every one still active when the mod stops (turned off, reloaded, stopped for faults) is stopped at once. An ArgumentError for a pattern, a power or a loop count out of range; a PermissionError for `rumble` without `input.write`."""
 params = [{ name = "options", type = "CameraShakeOptions", optional = true, doc = "Its pattern, power, loops, rumble." }]
 returns = { type = "int?", doc = "The shake's id, or null when none was started." }
-throws = ["ArgumentError"]
+throws = ["ArgumentError", "PermissionError"]
 
 [[function]]
 name = "stopShake"
 since = "0.1"
 permission = "camera.write"
 contexts = ["mod"]
-doc = """Stops a shake the mod started, at once or eased out over `frames`. False when it had already ended (an id the game has moved on from is left alone). A mod's `endless` shakes are stopped when the mod stops."""
+doc = """Stops a shake this mod started, at once or eased out over `frames`; while it eases out it is still active (`shakeRunning` true). False, with nothing stopped, for a shake that has ended or that another mod started. Every shake a mod started that is still active, one easing out included, is stopped at once when the mod stops."""
 params = [
   { name = "shake", type = "int", doc = "The id `shake` gave." },
   { name = "options", type = "CameraStopShakeOptions", optional = true, doc = "How fast it stops." },
 ]
-returns = { type = "bool", doc = "True when it was running." }
+returns = { type = "bool", doc = "True when it was this mod's and active." }
 throws = ["ArgumentError"]
 
 [[function]]
@@ -71,9 +71,9 @@ name = "shakeRunning"
 since = "0.1"
 permission = "state.read"
 contexts = ["mod"]
-doc = "Whether the shake `id` still runs: false once its loops are done or it was stopped."
+doc = "Whether the shake `id` is still active: true while it plays and while a stop eases it out, false once it has ended (its loops done and its motion settled, or stopped at once). Any shake's id, this mod's or another's."
 params = [{ name = "shake", type = "int", doc = "The id `shake` gave." }]
-returns = { type = "bool", doc = "True while it shakes." }
+returns = { type = "bool", doc = "True while it is active." }
 
 [[function]]
 name = "follow"
