@@ -480,8 +480,9 @@ impl<const MEMOIZE: bool> Whole for Pass<MEMOIZE> {
     }
 }
 
-/// Follow the possible destinations independently of the answer. Bound both the walk and its snapshots:
-/// an incomplete graph has no comparison. A clip may scatter to a binding index past the skeleton's count.
+/// Follow the possible destinations independently of the answer. Track the live binding table as status stores
+/// change it, while keeping the captured animation state. Bound both the walk and its snapshots: an incomplete
+/// graph has no comparison. A clip may scatter to a binding index past the skeleton's count.
 fn destinations(model: u64, bind: u64, passes: u32) -> Option<Vec<Region>> {
     let u64_at = |a| peek(a).map(u64::from_le_bytes);
     let u32_at = |a| peek(a).map(u32::from_le_bytes);
@@ -554,11 +555,21 @@ fn destinations(model: u64, bind: u64, passes: u32) -> Option<Vec<Region>> {
             add(cache, curves * CACHE_BYTES, "a clip's curve cache records")?;
         }
     }
-    let cells = u64_at(bind.checked_add(BIND_CELLS)?)?;
+    let cells_at = bind.checked_add(BIND_CELLS)?;
+    let mut cells = None;
     let groups = u32_at(state.checked_add(STATE_GROUPS)?)?;
+    let group_array = if groups == 0 { 0 } else { u64_at(state.checked_add(STATE_GROUP_ARRAY)?)? };
     let mut bones = 0;
     for g in follow(u64::from(groups))? {
-        let cell = u64_at(cells.checked_add(8 * g)?)?;
+        let group = group_array.checked_add(GROUP * g)?;
+        if u16_at(group.checked_add(GROUP_ACTIVE)?)? == 0 {
+            continue;
+        }
+        let table = match cells {
+            Some(table) => table,
+            None => u64_at(cells_at)?,
+        };
+        let cell = u64_at(table.checked_add(8 * g)?)?;
         if cell == 0 {
             continue;
         }
@@ -566,7 +577,11 @@ fn destinations(model: u64, bind: u64, passes: u32) -> Option<Vec<Region>> {
         if obj == 0 {
             continue;
         }
-        add(obj.checked_add(OBJ_STATUS)?, 2, "an object's status")?;
+        let status = obj.checked_add(OBJ_STATUS)?;
+        // Snapshot the status even when it lands in either argument header. Only the table is reloaded by the
+        // primary part; its next group sees bit 8 of this status word set.
+        add(status, 2, "an object's status")?;
+        cells = Some(if status == cells_at { table | OBJ_STATUS_SELECTED } else { table });
         let skel = u64_at(obj.checked_add(OBJ_SKELETON)?)?;
         if skel == 0 {
             continue;

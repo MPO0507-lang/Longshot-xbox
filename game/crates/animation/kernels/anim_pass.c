@@ -42,7 +42,7 @@ typedef struct {
 
 enum {
     MODEL_STATE, BINDING_TABLE, STATE, GROUPS, OBJECT_CELLS, OBJECT_CELL,
-    OBJECT, SKELETON, GROUP_IDS, LAYERS, DESCRIPTORS, REVISION, CLOCK,
+    OBJECT_METHOD, OBJECT_STATUS, OBJECT_SKELETON, SKELETON, GROUP_IDS, LAYERS, DESCRIPTORS, REVISION, CLOCK,
     CLIP_BINDINGS, CLIP_HEADERS, CLIP_RESULTS, CLIP_CACHE, POSE_RECORDS,
     OUTPUT, OBSERVER, METHOD_SLOT, COEFFICIENTS, ALLOCATION_ROLES
 };
@@ -59,10 +59,10 @@ typedef struct {
     int *reason;
     Page *pages;
     uint16_t slots[PAGE_SLOTS];
-    Page *clock_page;
+    Page *clock_page, *scalar_page;
     unsigned page_count;
     uint16_t dirty, acquire;
-    bool single_group;
+    bool single_group, shared_table;
     uint64_t output_low, output_high;
     uint64_t pose_base;
     uint8_t *pose_data;
@@ -112,6 +112,14 @@ static bool image_overlap(const AnimPassCall *c, uint64_t at, uint64_t n)
                                                    : c->image_base - at < n);
 }
 
+/* The shared model/source fields are the only exception to the
+   disjoint inventory. A resolved object's fields can reach them. */
+static bool shared_object_field(unsigned role, uint64_t at, uint64_t header)
+{
+    return role == OBJECT_METHOD || role == OBJECT_SKELETON ||
+           (role == OBJECT_STATUS && at == header);
+}
+
 /* The inventory is disjoint and ordered by guest address. The order
    indexes the entries so that a recently found type stays at its slot. */
 static unsigned lower_allocation(const Pass *p, uint64_t at)
@@ -141,6 +149,28 @@ static bool allocation(Pass *p, uint64_t at, uint64_t n, unsigned role)
         decline(p, ANIM_PASS_RANGE);
 
     uint64_t end = at + n;
+    if (p->call->model == p->call->bindings) {
+        uint64_t model = p->call->model;
+        if (role == MODEL_STATE)
+            return false;
+        if (role == BINDING_TABLE) {
+            if (!p->shared_table) {
+                for (unsigned i = 0; i < p->alloc_count; ++i) {
+                    const Allocation *a = &p->alloc[i];
+                    if (overlaps(at, end, a->base, a->end) &&
+                        !shared_object_field(a->role, a->base, at))
+                        decline(p, ANIM_PASS_ALIAS);
+                }
+                p->shared_table = true;
+            }
+            return false;
+        }
+        if ((overlaps(at, end, model + 64, model + 72) &&
+             !shared_object_field(role, at, model + 64)) ||
+            (p->shared_table && overlaps(at, end, model + 40, model + 48) &&
+             !shared_object_field(role, at, model + 40)))
+            decline(p, ANIM_PASS_ALIAS);
+    }
     if (role == OUTPUT) {
         if (at < p->output_low)
             p->output_low = at;
@@ -189,7 +219,7 @@ static bool allocation(Pass *p, uint64_t at, uint64_t n, unsigned role)
    active allocation whose bytes this transaction is free to change. */
 static bool overlaps_writable_type(const Pass *p, uint64_t at, uint64_t end)
 {
-    const unsigned roles = (1u << STATE) | (1u << OBJECT) | (1u << LAYERS) |
+    const unsigned roles = (1u << STATE) | (1u << OBJECT_STATUS) | (1u << LAYERS) |
                            (1u << CLIP_RESULTS) | (1u << CLIP_CACHE) |
                            (1u << POSE_RECORDS) | (1u << OUTPUT);
     for (unsigned i = lower_allocation(p, end); i; ) {
@@ -202,11 +232,8 @@ static bool overlaps_writable_type(const Pass *p, uint64_t at, uint64_t end)
     return false;
 }
 
-static Page *page(Pass *p, uint64_t at)
+static __attribute__((noinline)) Page *find_page(Pass *p, uint64_t base, unsigned slot)
 {
-    uint64_t base = at & ~(uint64_t)(PAGE_SIZE - 1);
-    uint64_t number = at >> 12;
-    unsigned slot = (number ^ (number >> 9) ^ (number >> 18)) & (PAGE_SLOTS - 1);
     unsigned id;
     while ((id = p->slots[slot]) != 0) {
         Page *v = &p->pages[id - 1];
@@ -222,6 +249,17 @@ static Page *page(Pass *p, uint64_t at)
     if (valid_span(base, PAGE_SIZE))
         v->original = p->call->view(base, PAGE_SIZE);
     return v;
+}
+
+static inline Page *page(Pass *p, uint64_t at)
+{
+    uint64_t base = at & ~(uint64_t)(PAGE_SIZE - 1);
+    uint64_t number = at >> 12;
+    unsigned slot = (number ^ (number >> 9) ^ (number >> 18)) & (PAGE_SLOTS - 1);
+    unsigned id = p->slots[slot];
+    if (id && p->pages[id - 1].base == base)
+        return &p->pages[id - 1];
+    return find_page(p, base, slot);
 }
 
 static uint8_t *temporary(Pass *p, uint64_t n)
@@ -270,6 +308,27 @@ static void mark(Page *v, unsigned offset, unsigned n)
     v->written[last] |= low_bits((offset + n - 1) % 64 + 1);
 }
 
+static void overlay_page(const Page *v, unsigned off, unsigned n,
+                         uint64_t words, uint8_t *memory)
+{
+    while (words) {
+        unsigned word = first_bit(words);
+        unsigned begin = off > word * 64 ? off - word * 64 : 0;
+        unsigned stop = off + n - word * 64;
+        if (stop > 64)
+            stop = 64;
+        uint64_t written = v->written[word] & byte_mask(begin, stop - begin);
+        while (written) {
+            unsigned byte = first_bit(written);
+            unsigned length = ones(written >> byte);
+            unsigned pos = 64 * word + byte;
+            memcpy(memory + (pos - off), v->copy + pos, length);
+            written ^= byte_mask(byte, length);
+        }
+        words &= words - 1;
+    }
+}
+
 /* Only the current ready-byte acquire can cover a bulk snapshot. Older
    pages supply our written bytes, with the rest coming from the live view. */
 static const uint8_t *page_read(Pass *p, Page *v, unsigned off, unsigned n)
@@ -298,22 +357,7 @@ static const uint8_t *page_read(Pass *p, Page *v, unsigned off, unsigned n)
     if (!memory)
         return NULL;
     memcpy(memory, source, n);
-    while (words) {
-        unsigned word = first_bit(words);
-        unsigned begin = off > word * 64 ? off - word * 64 : 0;
-        unsigned stop = off + n - word * 64;
-        if (stop > 64)
-            stop = 64;
-        uint64_t written = v->written[word] & byte_mask(begin, stop - begin);
-        while (written) {
-            unsigned byte = first_bit(written);
-            unsigned length = ones(written >> byte);
-            unsigned pos = 64 * word + byte;
-            memcpy(memory + (pos - off), v->copy + pos, length);
-            written ^= byte_mask(byte, length);
-        }
-        words &= words - 1;
-    }
+    overlay_page(v, off, n, words, memory);
     return memory;
 }
 
@@ -361,16 +405,28 @@ static const uint8_t *resolve(Pass *p, uint64_t at, uint64_t n)
         unsigned length = PAGE_SIZE - part_off;
         if (n - done < length)
             length = (unsigned)(n - done);
+        uint8_t *dest = memory + done;
         const uint8_t *source = in_image(p->call, part_at, length);
-        if (!source) {
+        if (source) {
+            memcpy(dest, source, length);
+        } else {
             Page *part = page(p, part_at);
             if (!part)
                 return NULL;
-            source = page_read(p, part, part_off, length);
+            if (part->original && part->copy && part->snapshot == p->acquire) {
+                memcpy(dest, part->copy + part_off, length);
+            } else {
+                source = part->original ? part->original + part_off : p->call->view(part_at, length);
+                if (!source)
+                    return NULL;
+                memcpy(dest, source, length);
+                if (part->copy && part->nonempty) {
+                    unsigned first = part_off / 64, last = (part_off + length - 1) / 64;
+                    uint64_t words = part->nonempty & byte_mask(first, last - first + 1);
+                    overlay_page(part, part_off, length, words, dest);
+                }
+            }
         }
-        if (!source)
-            return NULL;
-        memcpy(memory + done, source, length);
         done += length;
     }
     return memory;
@@ -454,6 +510,45 @@ static void write_span(Pass *p, uint64_t at, const void *data, uint64_t n)
     }
 }
 
+static __attribute__((noinline)) uint64_t scalar_slow(Pass *p, uint64_t at,
+                                                          unsigned size)
+{
+    size_t saved = p->temporary;
+    const uint8_t *data = read_span(p, at, size);
+    uint64_t value = 0;
+    __builtin_memcpy(&value, data, size);
+    p->temporary = saved;
+    return value;
+}
+
+static inline const uint8_t *scalar_data(Pass *p, uint64_t at, unsigned size)
+{
+    const uint8_t *image = in_image(p->call, at, size);
+    if (image)
+        return image;
+    unsigned offset = at & (PAGE_SIZE - 1);
+    if (offset > PAGE_SIZE - size || !valid_span(at, size) ||
+        (at < p->output_high && at + size > p->output_low) ||
+        (p->pose_written && overlaps(at, at + size, p->pose_base, p->pose_base + p->pose_written)))
+        return NULL;
+    Page *v = near_page(p, &p->scalar_page, at);
+    if (!v || !v->original)
+        return NULL;
+    if (!v->copy)
+        return v->original + offset;
+    if (v->snapshot == p->acquire)
+        return v->copy + offset;
+    if (offset % 64 <= 64 - size) {
+        uint64_t mask = byte_mask(offset % 64, size);
+        uint64_t written = v->written[offset / 64] & mask;
+        if (!written)
+            return v->original + offset;
+        if (written == mask)
+            return v->copy + offset;
+    }
+    return NULL;
+}
+
 #define SCALAR(name, type)                                                      \
     static inline type name(const void *data)                                   \
     {                                                                           \
@@ -463,10 +558,12 @@ static void write_span(Pass *p, uint64_t at, const void *data, uint64_t n)
     }                                                                           \
     static inline type read_##name(Pass *p, uint64_t at, uint64_t off)             \
     {                                                                           \
-        size_t saved = p->temporary;                                            \
-        type value = name(read_span(p, address(p, at, off), sizeof(type)));       \
-        p->temporary = saved;                                                   \
-        return value;                                                           \
+        at = address(p, at, off);                                              \
+        const uint8_t *data = scalar_data(p, at, sizeof(type));                \
+        if (data)                                                              \
+            return name(data);                                                 \
+        uint64_t value = scalar_slow(p, at, sizeof(type));                     \
+        return name(&value);                                                   \
     }
 
 SCALAR(u8, uint8_t)
@@ -484,7 +581,9 @@ void store_word(Pass *p, uint64_t at, uint64_t off, uint64_t word, unsigned size
     if (!valid_span(at, size) || image_overlap(p->call, at, size))
         decline(p, ANIM_PASS_RANGE);
     if ((at & (PAGE_SIZE - 1)) <= PAGE_SIZE - size) {
-        uint8_t *dest = edit_page(p, at, size);
+        Page *v = near_page(p, &p->scalar_page, at);
+        uint8_t *dest = writable(p, v, at, size);
+        mark(v, at & (PAGE_SIZE - 1), size);
         __builtin_memcpy(dest, &word, size);
     } else {
         write_span(p, at, &word, size);
@@ -528,6 +627,27 @@ static unsigned list_runs(Pass *p)
         unsigned previous = MAX_ITEMS;
         for (unsigned word = 0; word < BONE_WORDS; ++word) {
             uint64_t bits = out->touched[word];
+            if (bits && !(bits & (bits + 1)) && (bits & out->rows[word]) == bits) {
+                unsigned first = 64 * word;
+                unsigned length = (unsigned)__builtin_popcountll(bits);
+                bool adjacent = first == previous + 1;
+                if (count > ANIM_PASS_MAX_RUNS - length - !adjacent)
+                    decline(p, ANIM_PASS_ROOM);
+                uint64_t at = out->base + 96 * first;
+                const uint8_t *bytes = out->data + BONE_STORE_BYTES * first;
+                if (adjacent)
+                    runs[count - 1].n += 4;
+                else
+                    runs[count++] = (AnimPassRun){at, bytes, 4};
+                for (unsigned i = 1; i < length; ++i) {
+                    runs[count++] = (AnimPassRun){at + 16, bytes + 4, 84};
+                    at += 96;
+                    bytes += BONE_STORE_BYTES;
+                }
+                runs[count++] = (AnimPassRun){at + 16, bytes + 4, 80};
+                previous = first + length - 1;
+                continue;
+            }
             while (bits) {
                 unsigned bit = first_bit(bits);
                 unsigned index = 64 * word + bit;
@@ -725,7 +845,13 @@ typedef struct {
 } Evaluator;
 
 typedef struct {
+    uint64_t low, high;
+} InputGap;
+
+typedef struct {
     Page *header, *curves, *frames, *keys, *cache, *result;
+    InputGap input_gaps[4];
+    unsigned next_gap;
     Evaluator evaluators[3][4];
     uint8_t search_widths[7];
     bool cache_in_data, result_in_data, direct_runs;
@@ -749,16 +875,65 @@ static void check_curve_range(Pass *p, const CurveRanges *r, uint64_t at, uint64
         decline(p, ANIM_PASS_ALIAS);
 }
 
+/* The sampler's writable allocations are fixed before it starts. A gap
+   between them can serve as many curve, frame and key reads as fit. */
+static __attribute__((noinline)) void remember_input_gap(Pass *p, Sampler *s,
+                                                           uint64_t at, uint64_t end)
+{
+    const unsigned roles = (1u << STATE) | (1u << OBJECT_STATUS) | (1u << LAYERS) |
+                           (1u << CLIP_RESULTS) | (1u << CLIP_CACHE) |
+                           (1u << POSE_RECORDS) | (1u << OUTPUT);
+    unsigned next = lower_allocation(p, end);
+    uint64_t low = 0, high = UINT64_MAX;
+    for (unsigned i = next; i; ) {
+        const Allocation *a = &p->alloc[p->order[--i]];
+        if (roles & (1u << a->role)) {
+            if (a->end > at)
+                decline(p, ANIM_PASS_ALIAS);
+            low = a->end;
+            break;
+        }
+    }
+    for (unsigned i = next; i < p->alloc_count; ++i) {
+        const Allocation *a = &p->alloc[p->order[i]];
+        if (roles & (1u << a->role)) {
+            high = a->base;
+            break;
+        }
+    }
+    s->input_gaps[s->next_gap++ & 3] = (InputGap){low, high};
+}
+
+static inline void curve_input(Pass *p, Sampler *s, uint64_t at, uint64_t n)
+{
+    if (!valid_span(at, n))
+        decline(p, ANIM_PASS_RANGE);
+    for (unsigned i = 0; i < 4; ++i)
+        if (at >= s->input_gaps[i].low && at + n <= s->input_gaps[i].high)
+            return;
+    remember_input_gap(p, s, at, at + n);
+}
+
 static const uint8_t *curve_read(Pass *p, const CurveRanges *r, Page **hint,
                                  uint64_t at, uint64_t n)
 {
     Sampler *s = r->sampler;
     if (at >= s->window_base && at < s->window_end && n <= s->window_end - at)
         return s->window + (at - s->window_base);
-    check_curve_range(p, r, at, n);
-    if (overlaps_writable_type(p, at, at + n))
-        decline(p, ANIM_PASS_ALIAS);
-    return near_read(p, hint, at, n);
+    curve_input(p, s, at, n);
+    const uint8_t *data = in_image(p->call, at, n);
+    if (data)
+        return data;
+    unsigned offset = at & (PAGE_SIZE - 1);
+    if (n <= PAGE_SIZE - offset) {
+        Page *v = near_page(p, hint, at);
+        if (v && v->original)
+            return v->original + offset;
+    }
+    data = p->call->view(at, n);
+    if (!data)
+        decline(p, ANIM_PASS_RANGE);
+    return data;
 }
 
 static uint64_t curve_dispatch(Pass *p, const CurveRanges *r, uint64_t cell,
@@ -827,9 +1002,33 @@ static float wrapped_frame(Pass *p, const uint8_t *curve, unsigned flags, float 
     return checked(p, after ? start + remainder : end - remainder);
 }
 
-static int32_t int_frame(const uint8_t *frames, unsigned width, unsigned index)
+/* A contiguous frame array is safe to view inside one page. Across
+   pages, the search fetches only the elements it actually examines. */
+typedef struct {
+    const CurveRanges *ranges;
+    const uint8_t *span;
+    uint64_t base;
+} FrameArray;
+
+static inline const uint8_t *frame_at(Pass *p, const FrameArray *frames,
+                                       unsigned width, unsigned index)
 {
-    return width == 2 ? i16(frames + 2 * index) : frames[index];
+    unsigned offset = width * index;
+    return frames->span ? frames->span + offset
+                        : curve_read(p, frames->ranges, &frames->ranges->sampler->frames,
+                                     frames->base + offset, width);
+}
+
+static inline int32_t int_frame(Pass *p, const FrameArray *frames,
+                                 unsigned width, unsigned index)
+{
+    const uint8_t *element = frame_at(p, frames, width, index);
+    return width == 2 ? i16(element) : *element;
+}
+
+static inline float float_frame(Pass *p, const FrameArray *frames, unsigned index)
+{
+    return checked(p, f32(frame_at(p, frames, 4, index)));
 }
 
 static bool key_le(int32_t key, int32_t frame, unsigned width)
@@ -844,14 +1043,14 @@ static void segment_at(Pass *p, Segment *seg, int32_t index, float first)
     seg->f1 = checked(p, first + 1.0f);
 }
 
-static void search_integer(Pass *p, Segment *seg, const uint8_t *frames, unsigned width,
+static void search_integer(Pass *p, Segment *seg, const FrameArray *frames, unsigned width,
                            int32_t nk, float frame, float end, const uint8_t *record)
 {
     float unit = width == 2 ? 0x1p-5f : 1.0f;
     float x = width == 2 ? product(p, frame, 32.0f) : frame;
     int32_t w = truncate_frame(p, _mm_cvtss_f32(_mm_floor_ss(_mm_setzero_ps(), _mm_set_ss(x))));
     int32_t last = nk - 1;
-    int32_t final = int_frame(frames, width, last);
+    int32_t final = int_frame(p, frames, width, last);
     if (key_le(final, w, width)) {
         segment_at(p, seg, last, (float)final * unit);
         return;
@@ -861,10 +1060,10 @@ static void search_integer(Pass *p, Segment *seg, const uint8_t *frames, unsigne
         int32_t i = seg->index;
         if ((uint32_t)i > (uint32_t)nk)
             decline(p, ANIM_PASS_VALUE);
-        int32_t key = int_frame(frames, width, i);
+        int32_t key = int_frame(p, frames, width, i);
         if (key == w || !key_le(key, w, width)) {
             if (i > 0) {
-                int32_t previous = int_frame(frames, width, i - 1);
+                int32_t previous = int_frame(p, frames, width, i - 1);
                 if (key_le(previous, w, width)) {
                     seg->index = i - 1;
                     seg->f1 = f32(record);
@@ -873,7 +1072,7 @@ static void search_integer(Pass *p, Segment *seg, const uint8_t *frames, unsigne
                 }
             }
         } else if (i < last) {
-            int32_t next = int_frame(frames, width, i + 2);
+            int32_t next = int_frame(p, frames, width, i + 2);
             if (!key_le(next, w, width)) {
                 seg->index = i + 1;
                 seg->f0 = seg->f1;
@@ -883,7 +1082,7 @@ static void search_integer(Pass *p, Segment *seg, const uint8_t *frames, unsigne
         }
     }
 
-    int32_t first = int_frame(frames, width, 0);
+    int32_t first = int_frame(p, frames, width, 0);
     int32_t numerator = (int32_t)(((uint32_t)w - (uint32_t)first) * (uint32_t)nk);
     int32_t divisor = final - first;
     int32_t i = divisor ? (int32_t)((int64_t)numerator / divisor) : 0;
@@ -893,31 +1092,31 @@ static void search_integer(Pass *p, Segment *seg, const uint8_t *frames, unsigne
     }
     if (i < 0)
         decline(p, ANIM_PASS_VALUE);
-    if (key_le(int_frame(frames, width, i), w, width)) {
-        while (i < last && key_le(int_frame(frames, width, i + 1), w, width))
+    if (key_le(int_frame(p, frames, width, i), w, width)) {
+        while (i < last && key_le(int_frame(p, frames, width, i + 1), w, width))
             ++i;
     } else {
         do {
             if (i == 0)
                 decline(p, ANIM_PASS_VALUE);
             --i;
-        } while (!key_le(int_frame(frames, width, i), w, width));
+        } while (!key_le(int_frame(p, frames, width, i), w, width));
     }
     seg->index = i;
-    seg->f0 = (float)int_frame(frames, width, i) * unit;
-    seg->f1 = (float)int_frame(frames, width, i + 1) * unit;
+    seg->f0 = (float)int_frame(p, frames, width, i) * unit;
+    seg->f1 = (float)int_frame(p, frames, width, i + 1) * unit;
 }
 
-static void search_float(Pass *p, Segment *seg, const uint8_t *frames, int32_t nk,
+static void search_float(Pass *p, Segment *seg, const FrameArray *frames, int32_t nk,
                          float frame, float end, const uint8_t *record)
 {
     int32_t last = nk - 1;
-    float final = checked(p, f32(frames + 4 * last));
+    float final = float_frame(p, frames, last);
     if (frame >= final) {
         segment_at(p, seg, last, final);
         return;
     }
-    float first = checked(p, f32(frames));
+    float first = float_frame(p, frames, 0);
     if (nk == 2 && seg->valid != 1 && frame >= first) {
         float length = final - first;
         float distance = frame - first;
@@ -941,9 +1140,9 @@ static void search_float(Pass *p, Segment *seg, const uint8_t *frames, int32_t n
         int32_t i = seg->index;
         if ((uint32_t)i > (uint32_t)nk)
             decline(p, ANIM_PASS_VALUE);
-        if (checked(p, f32(frames + 4 * i)) >= frame) {
+        if (float_frame(p, frames, i) >= frame) {
             if (i > 0) {
-                float previous = checked(p, f32(frames + 4 * (i - 1)));
+                float previous = float_frame(p, frames, i - 1);
                 if (frame >= previous) {
                     seg->index = i - 1;
                     seg->f1 = f32(record);
@@ -952,7 +1151,7 @@ static void search_float(Pass *p, Segment *seg, const uint8_t *frames, int32_t n
                 }
             }
         } else if (i < last) {
-            float next = checked(p, f32(frames + 4 * (i + 2)));
+            float next = float_frame(p, frames, i + 2);
             if (next > frame) {
                 seg->index = i + 1;
                 seg->f0 = seg->f1;
@@ -971,11 +1170,11 @@ static void search_float(Pass *p, Segment *seg, const uint8_t *frames, int32_t n
     }
     if (i < 0)
         decline(p, ANIM_PASS_VALUE);
-    if (frame >= checked(p, f32(frames + 4 * i))) {
+    if (frame >= float_frame(p, frames, i)) {
         do {
             if (i == last)
                 decline(p, ANIM_PASS_VALUE);
-            if (checked(p, f32(frames + 4 * (i + 1))) > frame)
+            if (float_frame(p, frames, i + 1) > frame)
                 break;
             ++i;
         } while (true);
@@ -984,11 +1183,11 @@ static void search_float(Pass *p, Segment *seg, const uint8_t *frames, int32_t n
             if (i == 0)
                 decline(p, ANIM_PASS_VALUE);
             --i;
-        } while (frame < checked(p, f32(frames + 4 * i)));
+        } while (frame < float_frame(p, frames, i));
     }
     seg->index = i;
-    seg->f0 = checked(p, f32(frames + 4 * i));
-    seg->f1 = checked(p, f32(frames + 4 * (i + 1)));
+    seg->f0 = float_frame(p, frames, i);
+    seg->f1 = float_frame(p, frames, i + 1);
 }
 
 static float key_value(Pass *p, const uint8_t *at, unsigned width, float scale, float offset)
@@ -1053,22 +1252,41 @@ static float curve_value(Pass *p, const CurveRanges *ranges, const uint8_t *curv
             decline(p, ANIM_PASS_VALUE);
         unsigned head = op.form == CUBIC && op.width != 4 ? 8 : 0;
         unsigned stride = op.form == CUBIC ? 2 * op.width : op.width;
-        const uint8_t *keys = curve_read(p, ranges, &ranges->sampler->keys, u64(curve + 8), head + stride * nk);
+        uint64_t keys = u64(curve + 8);
+        unsigned key_bytes = head + stride * nk;
+        bool last = i == nk - 1;
+        unsigned used = op.form == STEP || last ? op.width : 2 * stride;
+        Sampler *sampler = ranges->sampler;
+        const uint8_t *key;
+        const uint8_t *slope = NULL;
+        if ((keys & (PAGE_SIZE - 1)) + key_bytes <= PAGE_SIZE ||
+            (keys >= sampler->window_base && keys < sampler->window_end &&
+             key_bytes <= sampler->window_end - keys)) {
+            const uint8_t *span = curve_read(p, ranges, &sampler->keys, keys, key_bytes);
+            key = span + head + stride * i;
+            slope = span;
+        } else {
+            /* Check typed overlap for the declared array without viewing
+               it. Only a nonterminal cubic fill reads the slope header. */
+            curve_input(p, sampler, keys, key_bytes);
+            key = curve_read(p, ranges, &sampler->keys, keys + head + stride * i, used);
+        }
         float scale = 0, offset = 0;
         if (op.width != 4) {
             scale = checked(p, f32(curve + 36));
             offset = checked(p, f32(curve + 40));
         }
-        const uint8_t *key = keys + head + stride * i;
         a[0] = key_value(p, key, op.width, scale, offset);
         if (op.form != STEP) {
-            if (i == nk - 1)
+            if (last)
                 return a[0];
             if (op.form == LINEAR) {
                 a[1] = checked(p, key_value(p, key + stride, op.width, scale, offset) - a[0]);
             } else {
-                float slope_scale = head ? checked(p, f32(keys)) : 0;
-                float slope_offset = head ? checked(p, f32(keys + 4)) : 0;
+                if (head && !slope)
+                    slope = curve_read(p, ranges, &sampler->keys, keys, head);
+                float slope_scale = head ? checked(p, f32(slope)) : 0;
+                float slope_offset = head ? checked(p, f32(slope + 4)) : 0;
                 float sl0 = key_value(p, key + op.width, op.width, slope_scale, slope_offset);
                 float val1 = key_value(p, key + stride, op.width, scale, offset);
                 float sl1 = key_value(p, key + stride + op.width, op.width, slope_scale, slope_offset);
@@ -1105,7 +1323,8 @@ static void save_segment(Pass *p, const CurveRanges *ranges, uint64_t at,
 
     const uint32_t fields[3] = {float_bits(seg->f0), float_bits(seg->f1), (uint32_t)seg->index};
     if (ranges->sampler->cache_copy) {
-        if (p->sample_runs > ANIM_PASS_MAX_RUNS - 2)
+        bool joined = filled == 16;
+        if (p->sample_runs > ANIM_PASS_MAX_RUNS - (joined ? 1 : 2))
             decline(p, ANIM_PASS_ROOM);
         uint8_t *dest = ranges->sampler->cache_copy + (at - ranges->cache);
         unsigned first = current ? 12 : 0;
@@ -1114,8 +1333,10 @@ static void save_segment(Pass *p, const CurveRanges *ranges, uint64_t at,
         if (filled)
             memcpy(dest + 12, seg->coefficient, filled);
         dest[28] = (uint8_t)seg->valid;
-        p->call->runs[p->sample_runs++] = (AnimPassRun){at + first, dest + first, 12 - first + filled};
-        p->call->runs[p->sample_runs++] = (AnimPassRun){at + 28, dest + 28, 1};
+        p->call->runs[p->sample_runs++] =
+            (AnimPassRun){at + first, dest + first, 12 - first + filled + joined};
+        if (!joined)
+            p->call->runs[p->sample_runs++] = (AnimPassRun){at + 28, dest + 28, 1};
         return;
     }
     unsigned off = at & (PAGE_SIZE - 1);
@@ -1165,13 +1386,25 @@ static const uint8_t *cached_record(Pass *p, const CurveRanges *ranges, uint64_t
     return read_span(p, at, 29);
 }
 
+/* The scatter or blend will read these results after sampling. Keep
+   their live page and overlay together for this acquire generation. */
+static inline uint8_t *sample_result_page(Pass *p, Page *v, uint64_t at, unsigned n)
+{
+    if (!v || !v->original || v->copy || p->single_group)
+        return writable(p, v, at, n);
+    shadow_page(p, v, false);
+    memcpy(v->copy, v->original, PAGE_SIZE);
+    v->snapshot = p->acquire;
+    return v->copy + (at & (PAGE_SIZE - 1));
+}
+
 static void save_curve_value(Pass *p, const CurveRanges *ranges, unsigned offset, float value)
 {
     uint64_t at = ranges->result + offset;
     unsigned off = at & (PAGE_SIZE - 1);
     if (off <= PAGE_SIZE - 4 && ranges->sampler->result_in_data) {
         Page *v = near_page(p, &ranges->sampler->result, at);
-        uint8_t *dest = writable(p, v, at, 4);
+        uint8_t *dest = sample_result_page(p, v, at, 4);
         __builtin_memcpy(dest, &value, 4);
         mark(v, off, 4);
     } else {
@@ -1219,13 +1452,23 @@ static void evaluate_curve(Pass *p, const CurveRanges *ranges, const uint8_t *cu
             unsigned width = ranges->sampler->search_widths[slot];
             if (!width)
                 width = load_search_width(p, ranges, slot);
-            const uint8_t *frames = curve_read(p, ranges, &ranges->sampler->frames, u64(curve - 16), width * (nk + 1));
             if (!nk)
                 decline(p, ANIM_PASS_VALUE);
+            Sampler *sampler = ranges->sampler;
+            uint64_t base = u64(curve - 16);
+            unsigned span = width * (nk + 1);
+            FrameArray frames = {.ranges = ranges, .base = base};
+            if ((base & (PAGE_SIZE - 1)) + span <= PAGE_SIZE ||
+                (base >= sampler->window_base && base < sampler->window_end &&
+                 span <= sampler->window_end - base)) {
+                frames.span = curve_read(p, ranges, &sampler->frames, base, span);
+            } else {
+                curve_input(p, sampler, base, span);
+            }
             if (width == 4)
-                search_float(p, &seg, frames, nk, wrapped, end, bytes);
+                search_float(p, &seg, &frames, nk, wrapped, end, bytes);
             else
-                search_integer(p, &seg, frames, width, nk, wrapped, end, bytes);
+                search_integer(p, &seg, &frames, width, nk, wrapped, end, bytes);
         }
         seg.valid = 0;
     }
@@ -1271,12 +1514,10 @@ static void sample_bone(Pass *p, uint64_t curves, unsigned n, uint64_t result,
 {
     if (!valid_span(curves, 48 * n))
         decline(p, ANIM_PASS_RANGE);
-    const uint8_t *array = sampler->window ? sampler->window + (curves - sampler->window_base)
-                                          : near_read(p, &sampler->curves, curves, 48 * n);
+    CurveRanges read = {.sampler = sampler};
+    const uint8_t *array = curve_read(p, &read, &sampler->curves, curves, 48 * n);
     if (u16(array + 16) & 128)
         decline(p, ANIM_PASS_VALUE);
-    if (overlaps_writable_type(p, curves, curves + 48 * n))
-        decline(p, ANIM_PASS_ALIAS);
     CurveRanges ranges = {sampler->cache_base, sampler->cache_limit, result,
                           sampler->results_base, sampler->results_limit, sampler};
     size_t saved = p->temporary;
@@ -1288,15 +1529,8 @@ static void sample_bone(Pass *p, uint64_t curves, unsigned n, uint64_t result,
     }
 }
 
-static void curve_window(Pass *p, Sampler *s, const uint64_t *curves, unsigned count)
+static void curve_window(Pass *p, Sampler *s, uint64_t first, uint64_t last)
 {
-    uint64_t first = curves[0], last = first;
-    for (unsigned i = 1; i < count; ++i) {
-        uint64_t next = curves[i];
-        if (next < last || next - last > PAGE_SIZE)
-            return;
-        last = next;
-    }
     if (!valid_span(last, 48) || last - first >= 64 * 1024)
         return;
     uint64_t end = last + 48;
@@ -1378,7 +1612,7 @@ static bool save_linear_batch(Pass *p, const CurveRanges *range, uint64_t cache,
         return false;
     uint8_t *records = compact ? sampler->cache_copy + (cache - sampler->cache_base)
                                : batch_cache(p, cp, rp, cache, sampler->direct_runs);
-    uint8_t *values = writable(p, rp, results, 48 * LINEAR_LANES);
+    uint8_t *values = sample_result_page(p, rp, results, 48 * LINEAR_LANES);
     bool direct = sampler->direct_runs && rp->snapshot == p->acquire;
     if (compact && !direct)
         return false;
@@ -1458,7 +1692,7 @@ static bool save_linear_edge(Pass *p, const CurveRanges *range, uint64_t cache,
         return false;
     uint8_t *record = compact ? sampler->cache_copy + (cache - sampler->cache_base)
                               : batch_cache(p, cp, rp, cache, true);
-    uint8_t *dest = writable(p, rp, result, 4);
+    uint8_t *dest = sample_result_page(p, rp, result, 4);
     if (rp->snapshot != p->acquire)
         return false;
     unsigned n = p->sample_runs;
@@ -1497,12 +1731,12 @@ static unsigned linear_batch(Pass *p, CurveRanges *range, const uint64_t *curves
         unsigned offset = u32(curve + 20);
         if (flags != common_flags || u16(curve + 18) != 2 || offset > 44)
             return i + 1;
-        const uint8_t *rec = records + 32 * i;
-        if (rec[28] == 1)
+        const uint8_t *rec = records ? records + 32 * i : NULL;
+        if (rec && rec[28] == 1)
             return i + 1;
         starts[i] = f32(curve + 24);
         ends[i] = f32(curve + 28);
-        old_ends[i] = f32(rec + 4);
+        old_ends[i] = rec ? f32(rec + 4) : frame;
         const uint8_t *frames = window_bytes(sampler, u64(curve), 12);
         const uint8_t *keys = window_bytes(sampler, u64(curve + 8), 8);
         if (!frames || !keys)
@@ -1567,6 +1801,36 @@ static unsigned linear_batch(Pass *p, CurveRanges *range, const uint64_t *curves
     _Alignas(32) float steps[LINEAR_LANES], samples[LINEAR_LANES];
     _mm256_store_ps(steps, h);
     _mm256_store_ps(samples, _mm256_add_ps(values, _mm256_setzero_ps()));
+    if (!records) {
+        unsigned roff = results & (PAGE_SIZE - 1);
+        if (sampler->result_in_data && roff <= PAGE_SIZE - 48 * LINEAR_LANES) {
+            Page *page = near_page(p, &sampler->result, results);
+            uint8_t *values = sample_result_page(p, page, results, 48 * LINEAR_LANES);
+            if (sampler->direct_runs && page->snapshot == p->acquire) {
+                unsigned run = p->sample_runs;
+                if (run > ANIM_PASS_MAX_RUNS - LINEAR_LANES)
+                    decline(p, ANIM_PASS_ROOM);
+                for (unsigned i = 0; i < LINEAR_LANES; ++i) {
+                    unsigned offset = 48 * i + offsets[i];
+                    __builtin_memcpy(values + offset, &samples[i], 4);
+                    p->call->runs[run + i] = (AnimPassRun){results + offset, values + offset, 4};
+                }
+                p->sample_runs = run + LINEAR_LANES;
+            } else {
+                for (unsigned i = 0; i < LINEAR_LANES; ++i) {
+                    unsigned offset = 48 * i + offsets[i];
+                    __builtin_memcpy(values + offset, &samples[i], 4);
+                    mark(page, roff + offset, 4);
+                }
+            }
+        } else {
+            for (unsigned i = 0; i < LINEAR_LANES; ++i) {
+                range->result = results + 48 * i;
+                save_curve_value(p, range, offsets[i], samples[i]);
+            }
+        }
+        return 0;
+    }
     if (save_linear_batch(p, range, cache, results, first, last, base, steps, samples, offsets))
         return 0;
 
@@ -1612,8 +1876,17 @@ static __attribute__((noinline)) void sample_changed(Pass *p, uint64_t clip,
         unsigned last = 0, total = 0;
         Page *header_hint = NULL;
         uint32_t inhibited = 0;
-        for (unsigned i = 0; i < count; ++i)
-            inhibited |= u32(mapping + 4 * i) & UINT32_C(0x40000000);
+        unsigned mapped = 0;
+#if defined(__AVX2__)
+        __m256i bits = _mm256_setzero_si256();
+        for (; mapped + 8 <= count; mapped += 8) {
+            __m256i words = _mm256_loadu_si256((const __m256i *)(const void *)(mapping + 4 * mapped));
+            bits = _mm256_or_si256(bits, words);
+        }
+        inhibited = !_mm256_testz_si256(bits, _mm256_set1_epi32(0x40000000));
+#endif
+        for (; mapped < count; ++mapped)
+            inhibited |= u32(mapping + 4 * mapped) & UINT32_C(0x40000000);
 
         /* Every page between these count bytes is needed by a dense clip. */
         const uint8_t *dense_headers = NULL;
@@ -1644,10 +1917,13 @@ static __attribute__((noinline)) void sample_changed(Pass *p, uint64_t clip,
                 counts[i] = (uint8_t)n;
                 differing_counts |= n ^ 1;
                 total += n;
-                if (n)
-                    last = i + 1;
             }
             ones_only = differing_counts == 0;
+            if (total) {
+                last = count;
+                while (!counts[last - 1])
+                    --last;
+            }
         } else {
             for (unsigned i = 0; i < count; ++i) {
                 unsigned n = 0;
@@ -1682,7 +1958,7 @@ static __attribute__((noinline)) void sample_changed(Pass *p, uint64_t clip,
             .header = header_hint,
             .cache_in_data = cached && !image_overlap(p->call, cache, 32 * total),
             .result_in_data = !image_overlap(p->call, results, 48 * count),
-            .direct_runs = p->single_group && new_results && new_cache,
+            .direct_runs = p->single_group && new_results && (!cached || new_cache),
             .cache_base = cached ? cache : 0,
             .cache_limit = cached ? cache + 32 * total : 0,
             .results_base = results,
@@ -1696,27 +1972,33 @@ static __attribute__((noinline)) void sample_changed(Pass *p, uint64_t clip,
             dense_cache = read_span(p, cache, 32 * (count - 1) + 29);
 
         unsigned prefix = 0;
-        uint64_t *curves = dense_headers && dense_cache
+        uint64_t *curves = dense_headers && ones_only && (!cached || dense_cache)
                            ? (uint64_t *)(void *)temporary(p, count * sizeof(uint64_t)) : NULL;
         size_t saved = p->temporary;
         if (curves) {
             curves[0] = header_start == 8 ? u64(dense_headers)
                                              : u64(near_read(p, &sampler.header, headers + 8, 8));
-            for (unsigned i = 1; i < count; ++i)
-                curves[i] = u64(dense_headers + 56 * i + 8 - header_start);
-            curve_window(p, &sampler, curves, count);
+            uint64_t previous = curves[0];
+            bool consecutive_pages = true;
+            for (unsigned i = 1; i < count; ++i) {
+                uint64_t next = u64(dense_headers + 56 * i + 8 - header_start);
+                consecutive_pages &= next - previous <= PAGE_SIZE;
+                curves[i] = previous = next;
+            }
+            if (consecutive_pages)
+                curve_window(p, &sampler, curves[0], previous);
             saved = p->temporary;
             if (sampler.window) {
                 /* These dense records are read once from dense_cache.
                    A later clip that shares this allocation materializes
                    the eager runs into pages before it reads the cache. */
                 size_t cache_room = (32 * count + 511) & ~511u;
-                if (sampler.direct_runs && sampler.cache_in_data &&
+                if (cached && sampler.direct_runs && sampler.cache_in_data &&
                     cache_room <= p->temporary - p->bottom) {
                     sampler.cache_copy = p->call->store + p->bottom;
                     p->bottom += cache_room;
                 }
-                CurveRanges range = {cache, cache + 32 * count, results, results,
+                CurveRanges range = {cache, cached ? cache + 32 * count : 0, results, results,
                                      results + 48 * count, &sampler};
 #if defined(__AVX2__)
                 bool batch = regular_number(frame);
@@ -1728,7 +2010,7 @@ static __attribute__((noinline)) void sample_changed(Pass *p, uint64_t clip,
                         if (count - i > LINEAR_LANES)
                             __builtin_prefetch(sampler.window + (curves[i + LINEAR_LANES] - sampler.window_base), 0, 1);
                         unsigned scalar = linear_batch(p, &range, curves + i, cache + 32 * i,
-                                                       dense_cache + 32 * i, results + 48 * i, frame);
+                                                       cached ? dense_cache + 32 * i : NULL, results + 48 * i, frame);
                         p->temporary = saved;
                         if (!scalar) {
                             misses = 0;
@@ -1744,14 +2026,14 @@ static __attribute__((noinline)) void sample_changed(Pass *p, uint64_t clip,
                         decline(p, ANIM_PASS_VALUE);
                     range.result = results + 48 * i;
                     evaluate_curve(p, &range, definition + 16, cache + 32 * i,
-                                   dense_cache + 32 * i, frame);
+                                   cached ? dense_cache + 32 * i : NULL, frame);
                     p->temporary = saved;
                     ++i;
                 }
             } else {
                 for (unsigned i = 0; i < count; ++i) {
                     sample_bone(p, curves[i], 1, results + 48 * i,
-                                cache + 32 * i, dense_cache + 32 * i, frame, &sampler);
+                                cache + 32 * i, cached ? dense_cache + 32 * i : NULL, frame, &sampler);
                     p->temporary = saved;
                 }
             }
@@ -2054,12 +2336,13 @@ static bool two_row_matrix(Pass *p, const uint8_t *record, uint8_t *out)
     if (sc == 0)
         return false;
 
-    __m128 la = _mm_sqrt_ss(_mm_set_ss(sa)), lc = _mm_sqrt_ss(_mm_set_ss(sc));
-    __m128 ia = _mm_div_ss(_mm_set_ss(1.0f), la);
-    __m128 ic = _mm_div_ss(_mm_set_ss(1.0f), lc);
+    __m128 sums = _mm_setr_ps(sa, sc, 1.0f, 1.0f);
+    __m128 inverse = _mm_div_ps(_mm_set1_ps(1.0f), _mm_sqrt_ps(sums));
+    __m128 ia = _mm_shuffle_ps(inverse, inverse, _MM_SHUFFLE(0, 0, 0, 0));
+    __m128 ic = _mm_shuffle_ps(inverse, inverse, _MM_SHUFFLE(1, 1, 1, 1));
     const __m128 lanes = _mm_castsi128_ps(_mm_set_epi32(0, -1, -1, -1));
-    __m128 n = _mm_mul_ps(_mm_and_ps(a, lanes), _mm_shuffle_ps(ia, ia, _MM_SHUFFLE(0, 0, 0, 0)));
-    __m128 m = _mm_mul_ps(_mm_and_ps(c, lanes), _mm_shuffle_ps(ic, ic, _MM_SHUFFLE(0, 0, 0, 0)));
+    __m128 n = _mm_mul_ps(_mm_and_ps(a, lanes), ia);
+    __m128 m = _mm_mul_ps(_mm_and_ps(c, lanes), ic);
     /* The fourth lanes of the normalized vectors are unused. */
     n = _mm_and_ps(n, lanes);
     m = _mm_and_ps(m, lanes);
@@ -2081,6 +2364,103 @@ static bool two_row_matrix(Pass *p, const uint8_t *record, uint8_t *out)
     decline(p, ANIM_PASS_BUILD);
 #endif
 }
+
+#if defined(__AVX2__) && defined(__FMA__)
+static inline __m256 matrix_square_sum(__m256 x, bool fz)
+{
+    __m256 squares = _mm256_mul_ps(x, x);
+    if (fz) {
+        __m256i normal = _mm256_cmpgt_epi32(_mm256_castps_si256(squares),
+                                           _mm256_set1_epi32(0x007fffff));
+        squares = _mm256_and_ps(squares, _mm256_castsi256_ps(normal));
+    }
+    __m256 pairs = _mm256_add_ps(squares, _mm256_permute_ps(squares, _MM_SHUFFLE(1, 0, 3, 2)));
+    return _mm256_add_ps(pairs, _mm256_permute_ps(pairs, _MM_SHUFFLE(2, 3, 0, 1)));
+}
+
+static inline __m256 matrix_pair_cross(__m256 left, __m256 right, __m256 *product)
+{
+    __m256 ly = _mm256_permute_ps(left, _MM_SHUFFLE(3, 0, 2, 1));
+    __m256 lz = _mm256_permute_ps(left, _MM_SHUFFLE(3, 1, 0, 2));
+    __m256 ry = _mm256_permute_ps(right, _MM_SHUFFLE(3, 0, 2, 1));
+    __m256 rz = _mm256_permute_ps(right, _MM_SHUFFLE(3, 1, 0, 2));
+    *product = _mm256_mul_ps(ly, rz);
+    return _mm256_fnmadd_ps(ry, lz, *product);
+}
+
+static inline __m256 matrix_pair_bad(__m256 value)
+{
+    __m256 abs = _mm256_and_ps(value, _mm256_castsi256_ps(_mm256_set1_epi32(INT32_MAX)));
+    return _mm256_and_ps(_mm256_cmp_ps(abs, _mm256_setzero_ps(), _CMP_NEQ_UQ),
+                         _mm256_cmp_ps(abs, _mm256_set1_ps(0x1p-125f), _CMP_NGE_UQ));
+}
+
+static inline bool matrix_pair_stops(__m256 sum, bool fz)
+{
+    if (fz && _mm256_movemask_ps(matrix_pair_bad(sum)))
+        return true;
+    return _mm256_movemask_ps(_mm256_cmp_ps(sum, _mm256_setzero_ps(), _CMP_EQ_UQ)) != 0;
+}
+
+/* Compute two disjoint records, falling back to the scalar traversal
+   before any row is stored when either record stops or goes out of range. */
+static bool two_row_pair(const uint8_t *record0, const uint8_t *record1,
+                          uint8_t *out0, uint8_t *out1, bool fz)
+{
+    __m256 a = _mm256_set_m128(lanes_at(record1 + 48), lanes_at(record0 + 48));
+    __m256 sa = matrix_square_sum(a, fz);
+    if (matrix_pair_stops(sa, fz))
+        return false;
+    __m256 u = _mm256_set_m128(lanes_at(record1 + 32), lanes_at(record0 + 32));
+    __m256 g;
+    __m256 c = matrix_pair_cross(u, a, &g);
+    __m256 sc = matrix_square_sum(c, fz);
+    if (matrix_pair_stops(sc, fz))
+        return false;
+
+    __m256 inverse = _mm256_div_ps(_mm256_set1_ps(1.0f),
+                                   _mm256_sqrt_ps(_mm256_blend_ps(sa, sc, 0xcc)));
+    __m256 ia = _mm256_permute_ps(inverse, _MM_SHUFFLE(0, 0, 0, 0));
+    __m256 ic = _mm256_permute_ps(inverse, _MM_SHUFFLE(2, 2, 2, 2));
+    __m256 xyz = _mm256_castsi256_ps(_mm256_setr_epi32(-1, -1, -1, 0, -1, -1, -1, 0));
+    __m256 n = _mm256_and_ps(_mm256_mul_ps(a, ia), xyz);
+    __m256 m = _mm256_and_ps(_mm256_mul_ps(c, ic), xyz);
+    __m256 h;
+    __m256 e = matrix_pair_cross(n, m, &h);
+    if (fz) {
+        __m256 bad = _mm256_or_ps(matrix_pair_bad(g), matrix_pair_bad(c));
+        bad = _mm256_or_ps(bad, _mm256_or_ps(matrix_pair_bad(n), matrix_pair_bad(m)));
+        bad = _mm256_or_ps(bad, _mm256_or_ps(matrix_pair_bad(h), matrix_pair_bad(e)));
+        if (_mm256_movemask_ps(bad))
+            return false;
+    } else if (_mm256_movemask_ps(_mm256_cmp_ps(e, e, _CMP_UNORD_Q))) {
+        return false;
+    }
+
+    __m256 en_lo = _mm256_unpacklo_ps(e, n);
+    __m256 en_hi = _mm256_unpackhi_ps(e, n);
+    __m256 m0_lo = _mm256_unpacklo_ps(m, _mm256_setzero_ps());
+    __m256 m0_hi = _mm256_unpackhi_ps(m, _mm256_setzero_ps());
+    __m256 rows[3] = {_mm256_shuffle_ps(en_lo, m0_lo, _MM_SHUFFLE(1, 0, 1, 0)),
+                     _mm256_shuffle_ps(en_lo, m0_lo, _MM_SHUFFLE(3, 2, 3, 2)),
+                     _mm256_shuffle_ps(en_hi, m0_hi, _MM_SHUFFLE(1, 0, 1, 0))};
+    for (unsigned i = 0; i < 3; ++i) {
+        _mm_storeu_ps((float *)(void *)(out0 + 16 * i), _mm256_castps256_ps128(rows[i]));
+        _mm_storeu_ps((float *)(void *)(out1 + 16 * i), _mm256_extractf128_ps(rows[i], 1));
+    }
+    return true;
+}
+
+static inline void fresh_two_row_fields(const uint8_t *record, const uint8_t *original,
+                                         uint8_t *dest)
+{
+    uint32_t flags = (u32(original) & ~TRANSFORM_FLAGS) | (~u32(record + 64) & TRANSFORM_FLAGS);
+    __builtin_memcpy(dest, &flags, 4);
+    _mm_storeu_ps((float *)(void *)(dest + 4), lanes_at(record));
+    __m128 xyz = _mm_castsi128_ps(_mm_set_epi32(0, -1, -1, -1));
+    _mm_storeu_ps((float *)(void *)(dest + 68), _mm_and_ps(lanes_at(record + 16), xyz));
+}
+#endif
 
 static BoneBuffer *bone_buffer(Pass *p, uint64_t base, unsigned extent)
 {
@@ -2224,6 +2604,22 @@ static void build_matrices(Pass *p, uint64_t pose, uint64_t output, unsigned cou
             unsigned i = 64 * word + first_bit(bits);
             bits &= bits - 1;
             const uint8_t *record = p->pose_data + i * 80;
+#if defined(__AVX2__) && defined(__FMA__)
+            if (fresh_view && !quaternion && bits) {
+                unsigned next_bit = first_bit(bits);
+                unsigned j = 64 * word + next_bit;
+                const uint8_t *next_record = p->pose_data + j * 80;
+                uint8_t *out = buffer->data + BONE_STORE_BYTES * i;
+                uint8_t *next_out = buffer->data + BONE_STORE_BYTES * j;
+                if (two_row_pair(record, next_record, out + 20, next_out + 20, p->call->fz)) {
+                    fresh_two_row_fields(record, fresh_view + 96 * (i - coverage->first), out);
+                    fresh_two_row_fields(next_record, fresh_view + 96 * (j - coverage->first), next_out);
+                    row_bits |= (UINT64_C(1) << (i % 64)) | (UINT64_C(1) << next_bit);
+                    bits &= bits - 1;
+                    continue;
+                }
+            }
+#endif
             size_t saved = p->temporary;
             BoneWrite bone;
             if (fresh_view) {
@@ -2360,6 +2756,26 @@ static const uint8_t *clip_result(Pass *p, uint64_t at, bool can_quat, uint8_t b
 static unsigned binding_index(uint32_t binding)
 {
     return (binding & UINT32_C(0x80000000)) ? 32767 : binding & 32767;
+}
+
+static bool identity_mapping(const uint8_t *mapping, unsigned count)
+{
+    unsigned i = 0;
+#if defined(__AVX2__)
+    const __m256i mask = _mm256_set1_epi32((int32_t)UINT32_C(0x80007fff));
+    __m256i indices = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
+    for (; i + 8 <= count; i += 8) {
+        __m256i entries = _mm256_loadu_si256((const __m256i *)(const void *)(mapping + 4 * i));
+        __m256i matches = _mm256_cmpeq_epi32(_mm256_and_si256(entries, mask), indices);
+        if (_mm256_movemask_epi8(matches) != -1)
+            return false;
+        indices = _mm256_add_epi32(indices, _mm256_set1_epi32(8));
+    }
+#endif
+    for (; i < count; ++i)
+        if (binding_index(u32(mapping + 4 * i)) != i)
+            return false;
+    return true;
 }
 
 typedef struct {
@@ -2579,24 +2995,73 @@ static void add_weighted(Pass *p, uint64_t pose, uint64_t layer, unsigned count)
     blend_results(p, count, clip, weight, method == lib->blend_quaternions);
 }
 
+#if defined(__AVX2__) && defined(__FMA__) && defined(__SSE4_1__)
+static inline void scatter_pair_rows(__m256 q, uint8_t *first, uint8_t *second)
+{
+    __m256 xyz = _mm256_permute_ps(q, _MM_SHUFFLE(0, 2, 1, 0));
+    __m256 w = _mm256_permute_ps(q, _MM_SHUFFLE(3, 3, 3, 3));
+    __m256 a = _mm256_mul_ps(_mm256_permute_ps(xyz, _MM_SHUFFLE(3, 0, 2, 1)), xyz);
+    __m256 b = _mm256_mul_ps(xyz, xyz);
+    __m256 weighted = _mm256_mul_ps(_mm256_permute_ps(xyz, _MM_SHUFFLE(3, 1, 0, 2)), w);
+    a = _mm256_add_ps(a, a);
+    b = _mm256_add_ps(b, b);
+    weighted = _mm256_add_ps(weighted, weighted);
+    __m256 sum = _mm256_add_ps(_mm256_permute_ps(b, _MM_SHUFFLE(1, 1, 2, 2)),
+                               _mm256_permute_ps(b, _MM_SHUFFLE(0, 0, 0, 1)));
+    __m256 diag = _mm256_sub_ps(_mm256_set1_ps(1.0f), sum);
+    __m256 plus = _mm256_add_ps(a, weighted);
+    __m256 minus = _mm256_sub_ps(a, weighted);
+    __m256 left_plus = _mm256_permute_ps(plus, _MM_SHUFFLE(3, 1, 0, 2));
+    __m256 xyz_lanes = _mm256_castsi256_ps(_mm256_setr_epi32(-1, -1, -1, 0, -1, -1, -1, 0));
+    __m256 rows[3] = {
+        _mm256_blend_ps(_mm256_blend_ps(diag, left_plus, 0x22), minus, 0x44),
+        _mm256_blend_ps(_mm256_blend_ps(diag, minus, 0x11), left_plus, 0x44),
+        _mm256_blend_ps(_mm256_blend_ps(diag, left_plus, 0x11), minus, 0x22)
+    };
+    for (unsigned i = 0; i < 3; ++i) {
+        __m256 row = _mm256_and_ps(rows[i], xyz_lanes);
+        _mm_storeu_ps((float *)(void *)(first + 16 * i), _mm256_castps256_ps128(row));
+        _mm_storeu_ps((float *)(void *)(second + 16 * i), _mm256_extractf128_ps(row, 1));
+    }
+}
+#endif
+
+static inline void scatter_identity_fields(const uint8_t *source, uint8_t *dest,
+                                            const uint8_t *prior)
+{
+    const __m128 xyz = _mm_castsi128_ps(_mm_set_epi32(0, -1, -1, -1));
+    uint32_t flags = (u32(prior) & ~TRANSFORM_FLAGS) | (u32(source) & TRANSFORM_FLAGS);
+    __builtin_memcpy(dest, &flags, 4);
+    _mm_storeu_ps((float *)(void *)(dest + 4), _mm_and_ps(lanes_at(source + 4), xyz));
+    _mm_storeu_ps((float *)(void *)(dest + 68), _mm_and_ps(lanes_at(source + 16), xyz));
+}
+
 /* A dense identity mapping leaves the guest and private strides
    independent. A different result form resumes the general traversal. */
 static unsigned scatter_identity_quats(const uint8_t *source, uint8_t *dest,
                                         const uint8_t *prior, unsigned count)
 {
-    const __m128 xyz = _mm_castsi128_ps(_mm_set_epi32(0, -1, -1, -1));
     unsigned i = 0;
+#if defined(__AVX2__) && defined(__FMA__) && defined(__SSE4_1__)
+    for (; i + 1 < count; i += 2, source += 96, dest += 2 * BONE_STORE_BYTES, prior += 192) {
+        if (!(source[2] & 0x30) || !(source[50] & 0x30))
+            break;
+        __m256 pair = _mm256_set_m128(lanes_at(source + 80), lanes_at(source + 32));
+        if (_mm256_movemask_ps(_mm256_castsi256_ps(irregular_lanes(pair))))
+            break;
+        scatter_identity_fields(source, dest, prior);
+        scatter_identity_fields(source + 48, dest + BONE_STORE_BYTES, prior + 96);
+        scatter_pair_rows(pair, dest + 20, dest + BONE_STORE_BYTES + 20);
+    }
+#endif
     for (; i < count; ++i, source += 48, dest += BONE_STORE_BYTES, prior += 96) {
         if (!(source[2] & 0x30))
             break;
         __m128 q = lanes_at(source + 32);
         if (!usual_inputs(q))
             break;
-        uint32_t flags = (u32(prior) & ~TRANSFORM_FLAGS) | (u32(source) & TRANSFORM_FLAGS);
-        __builtin_memcpy(dest, &flags, 4);
-        _mm_storeu_ps((float *)(void *)(dest + 4), _mm_and_ps(lanes_at(source + 4), xyz));
+        scatter_identity_fields(source, dest, prior);
         quaternion_matrix(NULL, q, dest + 20);
-        _mm_storeu_ps((float *)(void *)(dest + 68), _mm_and_ps(lanes_at(source + 16), xyz));
     }
     return i;
 }
@@ -2617,30 +3082,40 @@ static void scatter(Pass *p, uint64_t clip, uint64_t output)
     uint64_t results = read_u64(p, clip, 72);
     allocation(p, results, count * 48, CLIP_RESULTS);
 
-    unsigned mapped = 0;
-    unsigned nonidentity = 0;
+    unsigned mapped, nonidentity, extent, first, unique;
     uint64_t destinations[BONE_WORDS] = {0};
-    for (unsigned i = 0; i < count; ++i) {
-        unsigned index = binding_index(u32(mapping + 4 * i));
-        if (index == 32767)
-            continue;
-        if (index >= MAX_ITEMS)
-            decline(p, ANIM_PASS_ROOM);
-        ++mapped;
-        nonidentity |= index ^ i;
-        destinations[index / 64] |= UINT64_C(1) << (index % 64);
-    }
-    if (!mapped)
-        return;
-    unsigned extent = 0, first = MAX_ITEMS, unique = 0;
-    for (unsigned word = 0; word < BONE_WORDS; ++word) {
-        uint64_t bits = destinations[word];
-        if (!bits)
-            continue;
-        if (!unique)
-            first = 64 * word + first_bit(bits);
-        extent = 64 * (word + 1) - (unsigned)__builtin_clzll(bits);
-        unique += (unsigned)__builtin_popcountll(bits);
+    if (identity_mapping(mapping, count)) {
+        mapped = extent = unique = count;
+        nonidentity = first = 0;
+        for (unsigned i = 0; 64 * i < count; ++i) {
+            unsigned left = count - 64 * i;
+            destinations[i] = low_bits(left < 64 ? left : 64);
+        }
+    } else {
+        mapped = nonidentity = 0;
+        for (unsigned i = 0; i < count; ++i) {
+            unsigned index = binding_index(u32(mapping + 4 * i));
+            if (index == 32767)
+                continue;
+            if (index >= MAX_ITEMS)
+                decline(p, ANIM_PASS_ROOM);
+            ++mapped;
+            nonidentity |= index ^ i;
+            destinations[index / 64] |= UINT64_C(1) << (index % 64);
+        }
+        if (!mapped)
+            return;
+        extent = unique = 0;
+        first = MAX_ITEMS;
+        for (unsigned word = 0; word < BONE_WORDS; ++word) {
+            uint64_t bits = destinations[word];
+            if (!bits)
+                continue;
+            if (!unique)
+                first = 64 * word + first_bit(bits);
+            extent = 64 * (word + 1) - (unsigned)__builtin_clzll(bits);
+            unique += (unsigned)__builtin_popcountll(bits);
+        }
     }
     if (method != lib->rotation_rows && method != lib->rotation_angle_rows)
         decline(p, ANIM_PASS_CALLBACK);
@@ -2653,7 +3128,8 @@ static void scatter(Pass *p, uint64_t clip, uint64_t output)
     view_bones(p, buffer, first, extent, unique);
     const uint8_t *fresh_view = previous_buffers != p->output_count && unique == mapped
                                ? buffer->view : NULL;
-    ClipResults view = view_results(p, results, mapping, count);
+    ClipResults view = mapped == count ? open_results(p, results, 0, count - 1)
+                                       : view_results(p, results, mapping, count);
     unsigned consumed = 0;
     if (!angle_only && nonidentity == 0 && mapped == count && fresh_view &&
         view.data && view.last_full)
@@ -2736,15 +3212,28 @@ static unsigned bounded(unsigned index, unsigned count)
     return index < count ? index : 0;
 }
 
-static uint64_t layer_address(Pass *p, uint64_t state, unsigned index)
+typedef struct {
+    uint64_t state, layers, descriptors;
+    unsigned layer_count, descriptor_count;
+    bool has_layers, has_descriptors;
+} LayerSelection;
+
+static uint64_t layer_address(Pass *p, LayerSelection *selection, unsigned index)
 {
-    unsigned count = read_u32(p, state, 56);
-    uint64_t layers = read_u64(p, state, 64);
-    allocation(p, layers, 176 * (uint64_t)(count ? count : 1), LAYERS);
-    return layers + 176 * (uint64_t)bounded(index, count);
+    if (!selection->has_layers) {
+        uint64_t state = selection->state;
+        selection->layer_count = read_u32(p, state, 56);
+        selection->layers = read_u64(p, state, 64);
+        unsigned count = selection->layer_count ? selection->layer_count : 1;
+        allocation(p, selection->layers, 176 * (uint64_t)count, LAYERS);
+        selection->has_layers = true;
+    }
+    return selection->layers + 176 * (uint64_t)bounded(index, selection->layer_count);
 }
 
-static bool update_eligibility(Pass *p, uint64_t state, uint64_t layer)
+/* The typed state allocation protects the array bounds and pointers
+   from earlier staged stores. Reuse them for the rest of this group. */
+static int update_eligibility(Pass *p, LayerSelection *selection, uint64_t layer)
 {
     unsigned flags = read_u16(p, layer, 172) & ~0x7c0u;
     store_word(p, layer, 172, flags, 2);
@@ -2757,18 +3246,14 @@ static bool update_eligibility(Pass *p, uint64_t state, uint64_t layer)
             decline(p, ANIM_PASS_BINDING);
     }
 
-    unsigned count = (unsigned)read_i32(p, state, 144);
-    uint64_t descriptors = read_u64(p, state, 152);
-    allocation(p, descriptors, 40 * (uint64_t)count, DESCRIPTORS);
+    unsigned count = selection->descriptor_count;
+    if (!selection->has_descriptors) {
+        selection->descriptors = read_u64(p, selection->state, 152);
+        allocation(p, selection->descriptors, 40 * (uint64_t)count, DESCRIPTORS);
+        selection->has_descriptors = true;
+    }
     unsigned index = bounded((unsigned)(int32_t)read_i16(p, layer, 2), count);
-    return (read_u8(p, descriptors, 40 * (uint64_t)index + 32) & 4) != 0;
-}
-
-static uint64_t skeleton_address(Pass *p, uint64_t object)
-{
-    uint64_t skeleton = read_u64(p, object, 248);
-    allocation(p, skeleton, 74, SKELETON);
-    return skeleton;
+    return (read_u8(p, selection->descriptors, 40 * (uint64_t)index + 32) & 4) ? (int)flags : -1;
 }
 
 static void select_mode(Pass *p, uint64_t state, uint64_t pose)
@@ -2792,11 +3277,11 @@ static void select_mode(Pass *p, uint64_t state, uint64_t pose)
     store_word(p, pose, 12, 16 + 2 * desired, 4);
 }
 
-static void several_layers(Pass *p, uint64_t state, uint64_t group, uint64_t object,
-                           unsigned active)
+static void several_layers(Pass *p, LayerSelection *selection, uint64_t group,
+                           uint64_t skeleton, unsigned active)
 {
+    uint64_t state = selection->state;
     uint64_t pose = state + 24;
-    uint64_t skeleton = skeleton_address(p, object);
     unsigned count = read_u16(p, skeleton, 72);
     if (count > MAX_ITEMS)
         decline(p, ANIM_PASS_ROOM);
@@ -2813,17 +3298,17 @@ static void several_layers(Pass *p, uint64_t state, uint64_t group, uint64_t obj
     unsigned ordinary_count = 0, direct_count = 0;
     if (visit) {
         uint64_t ids = read_u64(p, group, 8);
-        allocation(p, ids, 2 * (uint64_t)index_count, GROUP_IDS);
+        allocation(p, ids, 2 * visit, GROUP_IDS);
         const uint8_t *indices = read_span(p, ids, 2 * visit);
         for (unsigned pos = 0; pos < visit; ++pos) {
             unsigned id = u16(indices + 2 * pos);
             if (id >= MAX_ITEMS)
                 decline(p, ANIM_PASS_ROOM);
             store_word(p, state, 252, id, 2);
-            uint64_t layer = layer_address(p, state, id);
-            if (!update_eligibility(p, state, layer))
+            uint64_t layer = layer_address(p, selection, id);
+            int flags = update_eligibility(p, selection, layer);
+            if (flags < 0)
                 continue;
-            unsigned flags = read_u16(p, layer, 172);
             if (flags & 8)
                 decline(p, ANIM_PASS_MODE);
             ordinary[ordinary_count++] = id;
@@ -2838,7 +3323,7 @@ static void several_layers(Pass *p, uint64_t state, uint64_t group, uint64_t obj
         for (unsigned i = 0; i < ordinary_count; ++i) {
             unsigned id = ordinary[i];
             store_word(p, state, 252, id, 2);
-            add_weighted(p, pose, layer_address(p, state, id), count);
+            add_weighted(p, pose, layer_address(p, selection, id), count);
         }
         normalize_pose(p, pose, count, &coverage);
     }
@@ -2847,27 +3332,37 @@ static void several_layers(Pass *p, uint64_t state, uint64_t group, uint64_t obj
     build_matrices(p, pose, output, count, &coverage);
 
     for (unsigned i = 0; i < direct_count; ++i) {
-        uint64_t clip = layer_address(p, state, direct[i]) + 24;
+        uint64_t clip = layer_address(p, selection, direct[i]) + 24;
         sample_clip(p, clip);
         scatter(p, clip, output);
     }
 }
 
-static void one_layer(Pass *p, uint64_t state, uint64_t group, uint64_t object)
+static void one_layer(Pass *p, LayerSelection *selection, uint64_t group, uint64_t skeleton)
 {
     uint64_t ids = read_u64(p, group, 8);
     allocation(p, ids, 2, GROUP_IDS);
-    uint64_t layer = layer_address(p, state, read_u16(p, ids, 0));
-    if (!update_eligibility(p, state, layer))
+    uint64_t layer = layer_address(p, selection, read_u16(p, ids, 0));
+    if (update_eligibility(p, selection, layer) < 0)
         return;
     uint64_t clip = layer + 24;
     sample_clip(p, clip);
-    observe(p, state, 0);
-    uint64_t skeleton = skeleton_address(p, object);
+    observe(p, selection->state, 0);
     scatter(p, clip, read_u64(p, skeleton, 24));
 }
 
-static void primary_groups(Pass *p, uint64_t state)
+static void require_ready(Pass *p)
+{
+    uint64_t at = read_cell(p, p->call->library->ready_cell);
+    const uint8_t *ready = in_image(p->call, at, 1);
+    if (!ready)
+        decline(p, ANIM_PASS_RANGE);
+    if (!(__atomic_load_n(ready, __ATOMIC_ACQUIRE) & 1))
+        decline(p, ANIM_PASS_INITIALIZATION);
+    ++p->acquire;
+}
+
+static void primary_groups(Pass *p, uint64_t state, unsigned descriptor_count)
 {
     const AnimPassCall *call = p->call;
     const AnimPassLibrary *lib = call->library;
@@ -2893,28 +3388,34 @@ static void primary_groups(Pass *p, uint64_t state)
         uint64_t cell = read_u64(p, cells, g * 8);
         allocation(p, cell, 8, OBJECT_CELL);
         uint64_t object = read_u64(p, cell, 0);
-        uint64_t ready_address = read_cell(p, lib->ready_cell);
-        const uint8_t *ready = in_image(call, ready_address, 1);
-        if (!ready)
-            decline(p, ANIM_PASS_RANGE);
-        if (!(__atomic_load_n(ready, __ATOMIC_ACQUIRE) & 1))
-            decline(p, ANIM_PASS_INITIALIZATION);
-        ++p->acquire;
+        require_ready(p);
         if (!object)
             continue;
 
-        allocation(p, object, 256, OBJECT);
+        address(p, object, 256);
+        allocation(p, object, 8, OBJECT_METHOD);
         uint64_t methods = read_u64(p, object, 0);
-        uint64_t first = read_method(p, methods, 0);
-        if (first != read_cell(p, lib->primary_class_cell))
+        if (read_method(p, methods, 0) != read_cell(p, lib->primary_class_cell))
             decline(p, ANIM_PASS_CALLBACK);
-        store_word(p, object, 18, read_u16(p, object, 18) | 0x100, 2);
+        require_ready(p);
+        allocation(p, object + 18, 2, OBJECT_STATUS);
+        allocation(p, object + 248, 8, OBJECT_SKELETON);
+        uint16_t status = read_u16(p, object, 18);
+        uint64_t skeleton = read_u64(p, object, 248);
+        allocation(p, skeleton, 74, SKELETON);
+        store_word(p, object, 18, status | 0x100, 2);
         store_word(p, state, 232, object, 8);
         store_word(p, state, 244, g, 2);
+
+        unsigned current_count = read_u32(p, state, 8);
+        uint64_t current_groups = read_u64(p, state, 16);
+        group = current_groups + 24 * bounded(g, current_count);
+        active = read_u16(p, group, 16);
+        LayerSelection selection = {.state = state, .descriptor_count = descriptor_count};
         if (active == 1)
-            one_layer(p, state, group, object);
+            one_layer(p, &selection, group, skeleton);
         else
-            several_layers(p, state, group, object, active);
+            several_layers(p, &selection, group, skeleton, active);
         p->temporary = saved;
     }
 }
@@ -2937,10 +3438,10 @@ int anim_model_pass(const AnimPassCall *call, uint32_t *run_count, int *reason)
     p.alloc = records->alloc;
     p.outputs = records->outputs;
     p.page_count = 0;
-    p.clock_page = NULL;
+    p.clock_page = p.scalar_page = NULL;
     p.dirty = 0;
     p.acquire = 0;
-    p.single_group = false;
+    p.single_group = p.shared_table = false;
     p.sample_runs = 0;
     p.output_low = UINT64_MAX;
     p.output_high = 0;
@@ -2955,13 +3456,18 @@ int anim_model_pass(const AnimPassCall *call, uint32_t *run_count, int *reason)
     if (setjmp(p.abort))
         return 0;
 
-    allocation(&p, address(&p, call->model, 64), 8, MODEL_STATE);
+    uint64_t model_end = address(&p, call->model, 72);
+    if (call->model != call->bindings &&
+        overlaps(call->model, model_end, call->bindings, address(&p, call->bindings, 80)))
+        decline(&p, ANIM_PASS_ALIAS);
+    allocation(&p, call->model + 64, 8, MODEL_STATE);
     uint64_t state = read_u64(&p, call->model, 64);
     if (!state)
         decline(&p, ANIM_PASS_RANGE);
     allocation(&p, state, 255, STATE);
-    if (read_i32(&p, state, 144) > 0)
-        primary_groups(&p, state);
+    int descriptor_count = read_i32(&p, state, 144);
+    if (descriptor_count > 0)
+        primary_groups(&p, state, (unsigned)descriptor_count);
     *run_count = list_runs(&p);
     return 1;
 }

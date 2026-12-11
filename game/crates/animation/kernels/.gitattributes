@@ -1,0 +1,2 @@
+# Keep the gated model-pass kernel byte for byte.
+anim_pass.c -text !eol whitespace=cr-at-eol

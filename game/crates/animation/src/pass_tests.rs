@@ -669,6 +669,48 @@ fn check_follows_a_late_layer_and_counts_an_over_budget_graph_as_unchecked() {
     assert_eq!(stats::total(Piece::Pass, S::Unchecked), 1);
 }
 
+#[test]
+fn check_compares_header_status_and_destinations_from_the_changed_table() {
+    use crate::layout::{BIND_CELLS, GROUP_ACTIVE, MODEL_STATE, OBJ_STATUS, OBJ_STATUS_SELECTED, STATE_GROUPS};
+
+    let _g = test_start_pass(Mode::Check);
+    pass::KERNEL.set(dropped_all);
+    let table = HEAP + 0x2000;
+    let changed_table = table | OBJ_STATUS_SELECTED;
+    let first_cell = table + 0x18;
+    let second_cell = table + 0x20;
+    let first_object = MODEL + BIND_CELLS - OBJ_STATUS;
+    let setup = || {
+        let c = call(1);
+        fake::write_u32(STATE + STATE_GROUPS, 2);
+        fake::write(GROUP + crate::layout::GROUP + GROUP_ACTIVE, &1u16.to_le_bytes());
+        fake::write_u64(MODEL + BIND_CELLS, table);
+        fake::write_u64(table, first_cell);
+        fake::write_u64(table + 8, 0);
+        fake::write_u64(first_cell, first_object);
+        fake::write_u64(first_object + crate::layout::OBJ_SKELETON, 0);
+        fake::write_u64(changed_table + 8, second_cell);
+        fake::write_u64(second_cell, OBJ);
+        c
+    };
+
+    let mut c = setup();
+    // A difference only at the second object must be visible even when the staged answer omits the header store.
+    reference(&mut c, &[(OBJ + OBJ_STATUS, vec![1, 1])]);
+    assert_eq!(stats::total(Piece::Pass, S::Mismatch), 1, "the new table's second object");
+
+    let mut c = setup();
+    reference(&mut c, &[(MODEL + BIND_CELLS, changed_table.to_le_bytes()[..2].to_vec())]);
+    assert_eq!(stats::total(Piece::Pass, S::Mismatch), 2, "the binding table field");
+
+    let mut c = call(1);
+    fake::write_u64(CELL, MODEL + MODEL_STATE - OBJ_STATUS);
+    let changed_state = STATE | OBJ_STATUS_SELECTED;
+    reference(&mut c, &[(MODEL + MODEL_STATE, changed_state.to_le_bytes()[..2].to_vec())]);
+    assert_eq!(stats::total(Piece::Pass, S::Mismatch), 3, "the state field");
+    assert_eq!(stats::total(Piece::Pass, S::Checked), 3);
+}
+
 thread_local! {
     /// Which list [`broken_list`] hands back.
     static LIST_FAULT: core::cell::Cell<u8> = const { core::cell::Cell::new(0) };

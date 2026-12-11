@@ -351,9 +351,13 @@ pub(crate) const BIND_CELLS: u64 = 40;
 pub(crate) const STATE_DESCRIPTORS: u64 = 144;
 pub(crate) const CLIP_BINDINGS: u64 = 88;
 pub(crate) const STATE_GROUPS: u64 = 8;
+pub(crate) const STATE_GROUP_ARRAY: u64 = 16;
 pub(crate) const STATE_POSE: u64 = 24;
 pub(crate) const STATE_LAYERS: u64 = 56;
 pub(crate) const STATE_LAYER_ARRAY: u64 = 64;
+/// A group's stride and active count (u16).
+pub(crate) const GROUP: u64 = 24;
+pub(crate) const GROUP_ACTIVE: u64 = 16;
 /// The selected object, group and layer written by the primary part.
 pub(crate) const STATE_SELECTED_OBJECT: u64 = 232;
 pub(crate) const STATE_SELECTED_GROUP: u64 = 244;
@@ -385,6 +389,7 @@ pub(crate) const CACHE_BYTES: u64 = 32;
 /// An object's status (u16), its skeleton; the skeleton's output records and bone count (u16); one output record's
 /// bytes, its header word and its body (+16 to its end), the only bytes of it the pass writes.
 pub(crate) const OBJ_STATUS: u64 = 18;
+pub(crate) const OBJ_STATUS_SELECTED: u64 = 1 << 8;
 pub(crate) const OBJ_SKELETON: u64 = 248;
 pub(crate) const SKEL_OUTPUT: u64 = 24;
 pub(crate) const SKEL_BONES: u64 = 72;
