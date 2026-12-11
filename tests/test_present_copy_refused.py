@@ -53,6 +53,7 @@ FIXTURE_HEAD = r'''
 #include <cstdio>
 #include <cstring>
 #include <mutex>
+#include <string>
 #include <utility>
 #include <vector>
 using VkResult = int;
@@ -100,7 +101,8 @@ void problem(const char* what) { if (++problems <= 12) std::printf("FAIL (%s): %
 struct Lost {};
 struct Frozen {};
 [[noreturn]] void device_lost(const char* = nullptr) { throw Lost{}; }   // (the report, then the process ends)
-[[noreturn]] void replay_fatal(const char*) { throw Lost{}; }
+std::string fatal_why;
+[[noreturn]] void replay_fatal(const char* why) { fatal_why = why ? why : ""; throw Lost{}; }
 void present_thread_drain() {}
 bool invalidate_lost_surface(VkResult) { return true; }
 bool swapchain_made_ready() { return true; }
@@ -255,6 +257,15 @@ void expect_ended(VkResult refused, const char* what) {
     if (!lost) problem(what);
     if (shown_frames != was) problem("a refused copy's image presented");
     if (lost && refused_lines == lines) problem("the game ended over a refused copy without a log line saying so");
+    if (lost) {
+        char code[32];
+        std::snprintf(code, sizeof code, "VkResult %d", (int)refused);
+        if (fatal_why.find(code) == std::string::npos) problem("the fatal's reason does not name the VkResult");
+        const bool host = fatal_why.find("out of host memory") != std::string::npos;
+        const bool device = fatal_why.find("out of graphics memory") != std::string::npos;
+        if (host != (refused == VK_ERROR_OUT_OF_HOST_MEMORY) || device != (refused == VK_ERROR_OUT_OF_DEVICE_MEMORY))
+            problem("the fatal's reason names out of memory wrongly for this refusal");
+    }
 }
 
 int main(int argc, char** argv) {

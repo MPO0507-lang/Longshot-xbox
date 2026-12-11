@@ -3,7 +3,7 @@
 // and the semaphores as they were (the Vulkan spec's rule for a failed submit), so the same submit may be made again. Before
 // this, the replay logged it and went on without it: the frame's work never ran, its timeline value came with the next
 // submit's, and on a Legion Go (Radeon 780M, 8 GB UMA) every submit after a save load or the Deku Tree's entrance was refused
-// that way, a black screen with the sound going on. RX_VK_SUBMIT_RETRY=0: dropped, as before.
+// that way, a black screen with the sound going on. RX_VK_SUBMIT_RETRY=0: not tried again.
 // Standard library only: tests/test_submit_oom.py
 #pragma once
 

@@ -251,6 +251,10 @@ impl LogFacts {
         {
             self.memory = true;
         }
+        // (vk_replay.cpp: a present's copy refused for want of host or graphics memory ends the game with this fatal)
+        if has("] vk: FATAL: ") && (has(", out of host memory)") || has(", out of graphics memory)")) {
+            self.memory = true;
+        }
         if has("] boot: LOW MEMORY") {
             self.low_memory = true;
         }
