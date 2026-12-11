@@ -498,6 +498,8 @@ bool memory_rb_refresh(VkCommandBuffer up);
 void memory_rb_recording_begun();   // (longshot) at a recording's start, on its thread: the submission it joins (memory_rb_refresh)
 /// (longshot) a range a program may write in the mirror that is not bound as written (not copied back): memory_rb_refresh
 void memory_note_gpu_write(uint64_t gpu, uint64_t size);
+/// A program with a store through the guest page table (stores_global_memory) has been recorded: no mirror syncs by blocks from now on (msync_diff.h)
+void memory_note_global_stores();
 /// (longshot, ub_snapshot's guard, vk_memory.cpp) the GPU writes this thread's recordings have noted that guest memory
 /// may not have yet: the submission being recorded's, in all its parts, and earlier submissions' until the GPU has done them.
 /// Begun at a submission's start (not at a part's); asked by uniform_range for a uniform range (0 none, 1 in the submission

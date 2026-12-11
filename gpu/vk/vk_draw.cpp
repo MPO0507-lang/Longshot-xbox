@@ -5778,6 +5778,11 @@ void build_descriptors(const NvnState& s, const Program& p) {
     // (longshot) the thread's writer asked for once: each dw() is a thread-local lookup, a call in a shared library, and a
     // build made dozens of them
     const UbReadsScope ub_reads;   // (the uniform copies' reads made together when the build is over: ub_read_batch_mode)
+    for (const Stage& st : p.stages)   // (a store through the guest page table: any mirror may be written, bound nowhere: msync_diff.h)
+        if (st.info.stores_global_memory) {
+            memory_note_global_stores();
+            break;
+        }
     DescWriter& out = dw();
     out.reset();
     out.prog = &p;

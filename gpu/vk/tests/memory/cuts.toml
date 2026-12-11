@@ -698,3 +698,18 @@ replace = [["if (kept) kept += std::min(sst.blockBytes, sst.allocationBytes);", 
 [[textures_pool_usage.mutant]]
 name = "the small pool's blocks taken as reserved: kept_only on before the large pool is down to its kept blocks"
 replace = [["*reserved_bytes = texture_pool_kept;", "*reserved_bytes = kept;"]]
+
+[msd_pool]
+source = "gpu/vk/vk_memory.cpp"
+parts = [
+  { between = ["std::atomic<int64_t> msd_diffable_ms", "\n"] },
+  { between = ["std::atomic<bool> msd_untracked_stores", "\n"] },
+  { block = "int64_t msd_now_ms() {" },
+  { block = "bool msd_hash_wanted(bool hash_source) {" },
+  { block = "bool msync_diff_pool(Pool& p) {" },
+  { block = "void memory_note_global_stores() {" },
+]
+
+[[msd_pool.mutant]]
+name = "a pool diffed though a shader stores through the guest page table"
+replace = [["&&\n              !msd_untracked_stores.load(std::memory_order_relaxed);", ";"]]

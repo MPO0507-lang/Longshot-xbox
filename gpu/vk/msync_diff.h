@@ -16,7 +16,7 @@
 // guessed range) or with a write-back shadow is never diffed: there a CPU write of a block's old value must still reach the
 // mirror over the GPU's words (mem_check.h: a sync that copied only changed words lost the game's counter resets).
 // The state's memory is optional: refused at the commit limit (NewNothrow, vk_new.h), the pool or the page syncs whole.
-// Plain code with no Vulkan calls: tests/test_msync_diff.py runs it.
+// Plain code with no Vulkan calls: gpu/vk/tests/memory/msync_diff.cpp runs it.
 #pragma once
 
 #include <cstdint>
@@ -121,12 +121,13 @@ inline void drop_late(std::vector<uint8_t>& ok, const std::vector<uint32_t>& lat
         if (i < ok.size()) ok[i] = 0;
 }
 
-/// One page's sync by its blocks: now, the kBlocks hashes of what this sync copies into it. A page not known is sent whole,
-/// emit(0, kPage); a known one, each run of neighbouring blocks whose hash differs from the kept one, emit(offset in the page,
-/// bytes); nothing when none differs. Either way the page is known from now on, with now's hashes. Returns the bytes emitted.
-/// A page out of the state's range, or whose chunk's memory was refused, is sent whole and stays unknown (a chunk not made
-/// holds no known page)
-template <class Emit> uint32_t sync_page(State& s, uint64_t page, const uint64_t* now, Emit&& emit) {
+/// One page's sync by its blocks, planned: now, the kBlocks hashes of what this sync copies into it. A page not known is sent
+/// whole, emit(0, kPage); a known one, each run of neighbouring blocks whose hash differs from the kept one, emit(offset in
+/// the page, bytes); nothing when none differs. Returns the bytes emitted. The state is not changed (publish_page does that,
+/// once the copies are recorded: a caller that cannot record them, its memory refused, forgets the page instead). A page out
+/// of the state's range, or whose chunk's memory was refused, is sent whole and stays unknown (a chunk not made holds no
+/// known page)
+template <class Emit> uint32_t plan_page(State& s, uint64_t page, const uint64_t* now, Emit&& emit) {
     const uint64_t i = page - s.first;
     uint64_t* kept = page >= s.first && i < s.pages() ? s.kept_of(i) : nullptr;
     if (!kept) {
@@ -151,8 +152,21 @@ template <class Emit> uint32_t sync_page(State& s, uint64_t page, const uint64_t
             b = e;
         }
     }
+    return sent;
+}
+/// The page known from now on, with now's hashes: after plan_page's regions are recorded. Nothing for a page out of the
+/// state's range or whose chunk was refused (it stays unknown)
+inline void publish_page(State& s, uint64_t page, const uint64_t* now) {
+    const uint64_t i = page - s.first;
+    uint64_t* kept = page >= s.first && i < s.pages() ? s.kept_of(i) : nullptr;
+    if (!kept) return;
     std::memcpy(kept, now, kBlocks * sizeof(uint64_t));
     s.known[i >> 6] |= 1ull << (i & 63);
+}
+/// plan_page, then publish_page: for a caller whose emit cannot fail
+template <class Emit> uint32_t sync_page(State& s, uint64_t page, const uint64_t* now, Emit&& emit) {
+    const uint32_t sent = plan_page(s, page, now, emit);
+    publish_page(s, page, now);
     return sent;
 }
 

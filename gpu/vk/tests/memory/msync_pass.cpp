@@ -121,6 +121,8 @@ struct Mark { VkCommandBuffer cmd; uint64_t key; char kind; size_t dispatches_be
 std::vector<Mark> marks;   // (the checkpoints, each with the number of dispatches recorded before it)
 void checkpoint_mark(VkCommandBuffer cmd, uint64_t key, char kind) { marks.push_back({cmd, key, kind, dispatches.size()}); }
 
+#include "gpu/vk/vk_new.h"
+using mkwvk::NewNothrow;   // (msync_pass_add's lists: optional work at the commit limit)
 #include "cut/msync_switch.inc"
 #include "cut/msync_wbd_split.inc"
 #include "cut/msync_chunk.inc"
