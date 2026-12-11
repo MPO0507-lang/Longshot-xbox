@@ -3,7 +3,7 @@
 // item-get pose, the get box with the campaign's words): the Goron's Bracelet before the trapped Goron; the Star Iron
 // where the Cinder Hall's guardian fell, once it has; a bottle by Zora's Domain's pool. Or (`takes`, version 2) a chest
 // or an item the game placed, changed where it is: only what the file states (what it gives, the get box's words, a
-// flag set once it is opened); a file that only names it changes nothing.
+// flag set once it is opened; there only once a flag is set, `appears`); a file that only names it changes nothing.
 
 import files from "../data/files.ts";
 
@@ -56,6 +56,9 @@ export type TakenPickup = {
   readonly description?: Localized;
   /** The campaign's flag set once it is opened or taken; none: no flag of the campaign's. */
   readonly flag?: string;
+  /** The campaign's flag it is there only once set (its map's loading takes it away until then: ../data/presence.ts);
+   *  none: there as the game has it. */
+  readonly appears?: string;
 };
 
 const PLACEMENT = /^(0x)?[0-9a-fA-F]{16}$/;
@@ -96,7 +99,6 @@ const GIVES = (gives: string, at: At): string => {
 function readTakenObject(o: { readonly [key: string]: Json }, at: At): TakenPickup {
   object(o, at, ["format", "id", "takes", "gives", "appears", "name", "getMessage", "description", "flag", "at"]);
   if (o.at !== undefined) at.field("at").fail("a pickup that takes one of the game's stays where the game placed it: `at` is for a new one");
-  if (o.appears !== undefined) at.field("appears").fail("is not yet for one of the game's (it is there as the game has it)");
   const gives = optional(o, "gives", at, (x, a) => GIVES(text(x, a), a));
   const name = optional(o, "name", at, localized);
   const getMessage = optional(o, "getMessage", at, (x, a) => boxed(localized(x, a), a));
@@ -107,6 +109,8 @@ function readTakenObject(o: { readonly [key: string]: Json }, at: At): TakenPick
   if (texts && name === undefined) at.field("name").fail("wants the get box's title too (or no words of ours at all: the given item's own)");
   if (texts && getMessage === undefined) at.field("getMessage").fail("wants the get box's words too (or no words of ours at all: the given item's own)");
   const flag = optional(o, "flag", at, (x, a) => text(x, a, { pattern: FLAG_ID }));
+  const appears = optional(o, "appears", at, (x, a) => text(x, a, { pattern: FLAG_ID }));
+  if (appears !== undefined && appears === flag) at.field("appears").fail(`"${appears}" is its own flag, set once it is opened: the flag it waits for is another`);
   return {
     id: text(o.id, at.field("id"), { pattern: ID, max: 24 }),
     takes: readTakes(o.takes, at.field("takes")),
@@ -115,6 +119,7 @@ function readTakenObject(o: { readonly [key: string]: Json }, at: At): TakenPick
     ...(getMessage !== undefined ? { getMessage } : {}),
     ...(description !== undefined ? { description } : {}),
     ...(flag !== undefined ? { flag } : {}),
+    ...(appears !== undefined ? { appears } : {}),
   };
 }
 
@@ -254,3 +259,4 @@ export function atHere(at: GameAt, map: string | null | undefined, age: string |
   if (!map || !(map === at.map || map.startsWith(`${at.map}_`))) return false;
   return at.age === "both" || !age || age === at.age;
 }
+
