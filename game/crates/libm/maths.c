@@ -1,6 +1,7 @@
 /* The dispatcher is built for baseline x86-64. The vendored functions live in
    separate x86-64-v3 objects. Guest cumulative flags are never synthesized. */
 #include "maths.h"
+#define A64_RUNTIME
 #include "a64.h"
 #include <cpuid.h>
 #include <immintrin.h>
@@ -360,6 +361,32 @@ static int prepare_at_controls(unsigned id, const Ctx *c, LibmOutput *out) {
 /* From host/game_host.h. Match the write watch used by the lifted stores. */
 void hos_guest_mark(uint64_t a, unsigned size);
 
+static inline void mark_page(uint64_t a) {
+    if (A64_GPU_PAGE(a)) __atomic_store_n(&A64_DIRTY[A64_DIRTY_AT(a)], 1, __ATOMIC_RELEASE);
+}
+
+__attribute__((cold, noinline))
+static void mark_multiple_pages(uint64_t a, uint64_t b) {
+    const uint64_t first = a < b ? a : b, second = a < b ? b : a;
+    mark_page(first);
+    if ((first ^ (first + 3)) >> 12) mark_page(first + 3);
+    if (((first + 3) ^ second) >> 12) mark_page(second);
+    if ((second ^ (second + 3)) >> 12) mark_page(second + 3);
+}
+
+static inline void mark_pair(uint64_t a, uint64_t b) {
+    const int multiple = (((a ^ (b + 3)) | (b ^ (a + 3))) >> 12) != 0;
+    if (__builtin_expect(!A64_GPU_PAGES, 0)) {
+        /* The host stand-in records ranges instead of publishing page tables. */
+        hos_guest_mark(a, 4);
+        if (multiple) hos_guest_mark(b, 4);
+    } else if (__builtin_expect(multiple, 0)) {
+        mark_multiple_pages(a, b);
+    } else {
+        mark_page(a);
+    }
+}
+
 static inline __attribute__((always_inline))
 void store(unsigned id, Ctx *c, const LibmOutput *out, int written) {
     const unsigned size = residue_size(id);
@@ -372,8 +399,7 @@ void store(unsigned id, Ctx *c, const LibmOutput *out, int written) {
             memcpy(out->words[1], &cosine, sizeof cosine);
         }
         /* Both stores come before their marks. Two words on one page share its mark. */
-        hos_guest_mark(a, sizeof sine);
-        if (((a ^ (b + 3)) | (b ^ (a + 3))) >> 12) hos_guest_mark(b, sizeof cosine);
+        mark_pair(a, b);
     } else {
         _mm_storeu_si128((__m128i *)c->vreg[0], _mm_cvtsi64_si128((long long)out->values[0]));
     }

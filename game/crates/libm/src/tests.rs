@@ -181,6 +181,36 @@ fn sincos_marks_every_page_it_wrote() {
 }
 
 #[test]
+fn sincos_uses_the_hosts_gpu_page_bitmap() {
+    if !cpu_can_answer() {
+        return;
+    }
+    unsafe extern "C" {
+        static mut a64_dirty_at: *mut u8;
+        static mut a64_gpu_pages_at: *mut u8;
+    }
+    const PAGE: u64 = 4096;
+    let _memory = pair_memory(PAGE - 16, PAGE as usize + 32, (0, 0));
+    let mut c = Ctx::zeroed();
+    c.x[31] = PAGE - 16;
+    c.x[0] = PAGE - 2;
+    c.x[1] = 2 * PAGE + 4;
+    let mut dirty = [0; 3];
+    let mut gpu_pages = 0b101u8;
+    let answered = unsafe {
+        a64_dirty_at = dirty.as_mut_ptr();
+        a64_gpu_pages_at = &raw mut gpu_pages;
+        let answered = entry_sym_sincosf(&raw mut c, 0);
+        a64_gpu_pages_at = std::ptr::null_mut();
+        a64_dirty_at = std::ptr::null_mut();
+        answered
+    };
+    assert_eq!(answered, 1);
+    assert_eq!(dirty, [1, 0, 1]);
+    assert!(host_sys::fake::marks().is_empty());
+}
+
+#[test]
 fn declines_preserve_registers_and_guest_memory() {
     if !cpu_can_answer() {
         return;

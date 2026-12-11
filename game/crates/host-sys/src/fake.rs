@@ -239,6 +239,12 @@ pub(crate) fn mark(addr: u64, len: u64) {
 }
 
 // The game's C kernels also call the host's write watch directly.
+// With no bitmap, libm uses the range recorder below.
+#[unsafe(no_mangle)]
+static mut a64_dirty_at: *mut u8 = std::ptr::null_mut();
+#[unsafe(no_mangle)]
+static mut a64_gpu_pages_at: *mut u8 = std::ptr::null_mut();
+
 #[unsafe(no_mangle)]
 extern "C" fn hos_guest_mark(addr: u64, size: core::ffi::c_uint) {
     mark(addr, u64::from(size));
