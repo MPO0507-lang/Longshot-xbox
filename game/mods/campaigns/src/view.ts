@@ -65,10 +65,20 @@ export interface EntryState {
   readonly choosing: boolean;
 }
 
-/** The entry's text: the story's title, between arrows while a choice is being made. */
+/** The most characters the title list's entry shows (game.titleMenu's setEntry). */
+export const LABEL_MAX = 60;
+
+/** `title` in at most `max` characters: a control character a space, a longer title cut with `…`. */
+function fit(title: string, max: number): string {
+  const chars = [...title.replace(/[\u0000-\u001f\u007f-\u009f]/g, " ")];
+  return chars.length <= max ? chars.join("") : `${chars.slice(0, max - 1).join("")}…`;
+}
+
+/** The entry's text: the story's title, between arrows while a choice is being made, in the entry's 60 characters (a
+ *  campaign's title is up to 64 bytes). */
 export function labelOf(stories: readonly Story[], s: EntryState): string {
   const title = stories[s.shown]?.title ?? "";
-  return s.choosing ? `< ${title} >` : title;
+  return s.choosing ? `< ${fit(title, LABEL_MAX - 4)} >` : fit(title, LABEL_MAX);
 }
 
 /** What a press on the entry makes of it, and the story to switch to when one is chosen (`apply`). */
