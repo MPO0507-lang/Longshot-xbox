@@ -18,6 +18,10 @@ A prop is an item of your campaign (a tier's id), a `set` names a flag of yours,
 names a state of Link's body, the game's own. A fault in the file is said, with its place, by the mod that plays it
 as the scene begins (its log: the scene does not play).
 
+**Its code** is in `.src/`, with its comments: edit it there, then run `python3 -I tools/vendor.py` at the campaign's
+root, which writes `src/` (what ships, what the game loads and the tests import) from it without the comments,
+then formatted (`mod format`). Never edit `src/` by hand. A `src/` file named on this page is the same file in `.src/`.
+
 ## Works alone / with
 
 The mod is a library with an entry that does nothing: it reaches no other mod, reads no flag and no data by itself,
