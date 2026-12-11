@@ -17,7 +17,9 @@ anchoredAtData();
 const read = await loadData([dataDir(FINALES)]);
 const finale = readFinale(read);
 if (finale) startCredits(finale);
-log.info(finale ? `finale: ${finale.id} read, ${finale.credits.pages.length} credits pages; started` : "finale: none; started");
+log.info(
+  finale ? `finale: ${finale.id} read, ${finale.credits.pages.length} credits pages; started` : "finale: none; started",
+);
 
 function Debug() {
   const [open, setOpen] = useState(false);
@@ -26,8 +28,18 @@ function Debug() {
     <Window title="Finale" onOpen={() => setOpen(true)} onClose={() => setOpen(false)}>
       {open ? (
         <Section title="Credits">
-          <Text>{finale ? `${finale.id}: ${finale.credits.pages.length} pages, ${finale.credits.page} s each` : "No finale in data/finale."}</Text>
-          <Button label="Roll the credits" disabled={!finale} onPress={() => setSaid(rollCredits() ? "Rolling: close this page." : "Not now: in play only, and not while they roll.")} />
+          <Text>
+            {finale
+              ? `${finale.id}: ${finale.credits.pages.length} pages, ${finale.credits.page} s each`
+              : "No finale in data/finale."}
+          </Text>
+          <Button
+            label="Roll the credits"
+            disabled={!finale}
+            onPress={() =>
+              setSaid(rollCredits() ? "Rolling: close this page." : "Not now: in play only, and not while they roll.")
+            }
+          />
           <Text>{said}</Text>
         </Section>
       ) : null}

@@ -20,7 +20,11 @@ import { type Finale, pageAt, said } from "../vendor/@longshot/campaign-lib@0.1.
 /** A page's styles, in the finale's colours (`credits.style`): made once, as the credits are started. */
 const stylesOf = (finale: Finale) =>
   styles({
-    page: { background: finale.credits.style.box, padding: { left: 48, right: 48, top: 28, bottom: 32 }, borderRadius: 12 },
+    page: {
+      background: finale.credits.style.box,
+      padding: { left: 48, right: 48, top: 28, bottom: 32 },
+      borderRadius: 12,
+    },
     title: { color: finale.credits.style.title, fontSize: "$text.title", textWrapMode: "noWrap" },
     line: { color: finale.credits.style.line, fontSize: "$text.large", textWrapMode: "noWrap" },
   });
@@ -35,7 +39,9 @@ function Page(props: { finale: Finale; index: number; s: Styles }) {
       <Column gap={10} align="center">
         <Text style={s.title}>{said(page.title, l)}</Text>
         {page.lines.map((line, i) => (
-          <Text key={String(i)} style={s.line}>{said(line, l)}</Text>
+          <Text key={String(i)} style={s.line}>
+            {said(line, l)}
+          </Text>
         ))}
       </Column>
     </Box>
@@ -79,8 +85,13 @@ export function startCredits(finale: Finale): void {
     r.hold.off();
     if (!done) return log.info("finale: the credits stopped before their end: they roll again");
     // (seen once the playthrough's ending is reached: a roll from the debug page before it leaves the flag)
-    if (!flagsReady() || getFlag(when) === 0) return log.info(`finale: the credits rolled (${named(when)} not set: ${named(seen)} left)`);
-    log.info(setFlag(seen, 1) ? `finale: the credits rolled, ${named(seen)} set` : `finale: the credits rolled, ${named(seen)} not kept: they roll again`);
+    if (!flagsReady() || getFlag(when) === 0)
+      return log.info(`finale: the credits rolled (${named(when)} not set: ${named(seen)} left)`);
+    log.info(
+      setFlag(seen, 1)
+        ? `finale: the credits rolled, ${named(seen)} set`
+        : `finale: the credits rolled, ${named(seen)} not kept: they roll again`,
+    );
   };
 
   const begin = () => {
@@ -90,7 +101,13 @@ export function startCredits(finale: Finale): void {
     } catch (e) {
       log.warn(`finale: the game's HUD not hidden: ${String(e)}`);
     }
-    const shown = mount(<Page finale={finale} index={0} s={s} />, { surface: "hud", region: "center", id: "credits", title: "Credits", hideWithGame: false });
+    const shown = mount(<Page finale={finale} index={0} s={s} />, {
+      surface: "hud",
+      region: "center",
+      id: "credits",
+      title: "Credits",
+      hideWithGame: false,
+    });
     rolling = { t: 0, page: 0, shown, hud, hold: pad.intercept((d) => d.cancel()) };
     log.info(`finale: the credits roll (${finale.credits.pages.length} pages)`);
   };
