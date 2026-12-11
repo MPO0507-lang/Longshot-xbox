@@ -1555,7 +1555,7 @@ impl Core {
             self.reveal(f);
         }
         let (pages, dropped_pages) = self.take_pages();
-        self.events_after_paint();
+        self.events_after_paint(&order, &fillers, hosted);
         let f = self.build_frame(w, h, &order, &fillers, hud_end, hosted, pages, dropped_pages);
         self.work.frames += 1;
         self.finish_output(input);
@@ -3205,14 +3205,14 @@ impl Core {
     }
 
     /// Window `k`, as laid out, keeps its bottom-right on the screen: its top-left moves in when it is drawn past it.
-    fn keep_grip_on_screen(&mut self, k: Key) {
-        let Some(r) = self.roots.get(&k) else { return };
+    fn keep_grip_on_screen(&mut self, k: Key) -> bool {
+        let Some(r) = self.roots.get(&k) else { return false };
         let d = r.density;
         let at = r.at;
         let size = [r.layout.size[0] * d, r.layout.size[1] * d];
         let to = [0, 1].map(|i| at[i].min(self.screen[i] - size[i]).max(0.0));
         if (0..2).all(|i| (to[i] - at[i]).abs() < 0.01) {
-            return;
+            return false;
         }
         if let Some(pl) = self.widgets.places.get_mut(&k) {
             pl.x = to[0];
@@ -3222,9 +3222,12 @@ impl Core {
             r.at = to;
             r.dirty = true;
         }
+        true
     }
 
-    fn events_after_paint(&mut self) {
+    fn events_after_paint(&mut self, order: &[Key], fillers: &[(Key, Key)], hosted: Option<Key>) {
+        // (a window moved in here is painted again at once, so that this frame draws its grip on the screen)
+        let mut moved = false;
         // (a window let go by its grip: onResize says its size as laid out, as its `width` and `height` props say it,
         //  kept as the player's so that the mod writing it back keeps this frame)
         if let Some((k, before, drawn)) = self.resize_settle.take()
@@ -3253,7 +3256,7 @@ impl Core {
                     self.post_if(k, want::RESIZE, Ev::Resize, Payload::Size(size[0], size[1]));
                 }
                 // (let go with the last sample the release: the style's limits applied here, its grip kept on the screen)
-                self.keep_grip_on_screen(k);
+                moved |= self.keep_grip_on_screen(k);
             }
         }
         // (a window being resized, or let go, drawn past the screen's edge by its style's limits: its top-left moved in
@@ -3263,7 +3266,10 @@ impl Core {
             _ => None,
         };
         if let Some(k) = resizing {
-            self.keep_grip_on_screen(k);
+            moved |= self.keep_grip_on_screen(k);
+        }
+        if moved {
+            self.place_and_paint(order, fillers, hosted);
         }
         let mut posts = Vec::new();
         for (k, r) in &self.roots {
