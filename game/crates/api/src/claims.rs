@@ -283,4 +283,19 @@ mod tests {
         c.release(&main, "a/x", "items.rewards");
         assert_eq!(c.holder("items.rewards"), None, "given back with its last release");
     }
+
+    /// A stopped mod's shared claim that other mods still hold is not said to be free.
+    #[test]
+    fn a_stopped_mod_s_shared_claim_still_held_is_not_said_free() {
+        let main = MainThread::for_tests();
+        let mut c = Claims::new();
+        c.take_shared(&main, "a/x", "items.prices").unwrap();
+        c.take_shared(&main, "b/y", "items.prices").unwrap();
+        c.take(&main, "a/x", "camera").unwrap();
+        c.gone("a/x");
+        assert_eq!(c.holders("items.prices"), ["b/y"]);
+        let lines: Vec<String> = host_sys::fake::log_lines().into_iter().map(|(_, t)| t).collect();
+        assert!(lines.iter().any(|t| t == "script runtime: a/x stopped: the claim camera is free"), "{lines:?}");
+        assert!(!lines.iter().any(|t| t.contains("the claim items.prices is free")), "b/y holds it still: {lines:?}");
+    }
 }
