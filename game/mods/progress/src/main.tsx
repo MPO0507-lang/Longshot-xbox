@@ -17,7 +17,7 @@ import { action } from "longshot/input";
 import { global as store } from "longshot/storage";
 import { brokenWhy, catalogueNow, closeWindow, follow, hereNow, load, onChange, openWindow, placeName, statesNow, textsNow,
   windowOpen } from "./shared";
-import { KIND_ICONS, SHOWS, STORY, cell, conditions, current, groups, kindCount, nextStep, zones } from "./view";
+import { KIND_ICONS, SHOWS, STORY, cell, current, groups, kindCount, nextStep, zones } from "./view";
 import type { Catalogue, Show, State } from "./view";
 import { hideCorner } from "./companions";
 
@@ -384,7 +384,7 @@ function Atlas({ c }: { c: Catalogue }): UiNode {
                   <Box style={s.detailIcon}><Icon name={KIND_ICONS[line.kind] ?? "dot"} style={s.detailGlyph} /></Box>
                   <Box style={s.detailText}>
                     <Text style={s.detailName} maxLines={1}>{tx.name(line)}</Text>
-                    {gives || needs ? <Text style={[s.helpText, s.accent]} maxLines={1}>{[gives, needs && conditions(needs, tx.words)].filter((x) => x).join(" · ")}</Text> : null}
+                    {gives || needs ? <Text style={[s.helpText, s.accent]} maxLines={1}>{[gives, needs].filter((x) => x).join(" · ")}</Text> : null}
                     {how ? <Text style={s.detailHow} maxLines={3}>{how}</Text> : null}
                   </Box>
                 </Box>

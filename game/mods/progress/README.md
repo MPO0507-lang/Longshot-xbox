@@ -14,7 +14,7 @@ focus): a focused window gets no other action than the one that closes it, so th
   own; it asks for it the first time the window opens or a companion needs it in play (the game then resolves its
   placements from the player's own game files).
 - `src/view.ts`: the rules (pure): the atlas's areas and groups, each line's value cell, its texts in the menu's
-  language (`text`, the needs shortened with the words `lists().needsWords` gives), the marks, Link's area.
+  language (`text`, each as the catalogue writes it, with a capital), the marks, Link's area.
   `src/shared.ts`: the catalogue, the texts and the states, shared. `src/main.tsx`: the window. `src/companions.tsx`:
   the corner panel and the marks in the world. While the window is open, or the corner panel or the marks need them
   in play, Progress listens to `progress.changed`, so the game reads the save's values once a second; with none of

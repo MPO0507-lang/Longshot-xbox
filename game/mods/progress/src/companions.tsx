@@ -18,7 +18,7 @@ import { after, every, now } from "longshot/time";
 import { lang, t } from "longshot/i18n";
 import { catalogueNow, follow, hereNow, load, onChange, placeName, positionsNow, statesNow, textsNow, windowOpen }
   from "./shared";
-import { KIND_ICONS, STORY, conditions, marks, nextStep } from "./view";
+import { KIND_ICONS, STORY, marks, nextStep } from "./view";
 import type { Catalogue, State } from "./view";
 
 const CORNER_SECONDS = 8;
@@ -69,7 +69,7 @@ function Corner({ c, states, area }: { c: Catalogue; states: State[]; area: stri
         <Box key={i} style={s.line}>
           <Box style={s.mark}><Icon name={KIND_ICONS[c.lines[i].kind] ?? "dot"} style={s.markIcon} /></Box>
           <Text style={s.name} maxLines={1}>{tx.name(c.lines[i])}</Text>
-          <Text style={s.need} maxLines={1}>{conditions(tx.parts(c.lines[i])[1], tx.words)}</Text>
+          <Text style={s.need} maxLines={1}>{tx.parts(c.lines[i])[1]}</Text>
         </Box>
       ))}
       {next >= 0 ? <Box style={s.rule} /> : null}

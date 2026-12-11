@@ -7,8 +7,7 @@ import type { FakeGame, Tests, UiTreeNode } from "longshot/testing";
 import log from "longshot/log";
 import { LimitError } from "longshot";
 import { lists, text } from "longshot/progress";
-import { PlacementReads, Texts, ageless, areaOf, brief, catalogueOf, cell, conditions, groups, kindCount, marks, nearestArea,
-  zones } from "../src/view";
+import { PlacementReads, Texts, areaOf, catalogueOf, cell, groups, kindCount, marks, nearestArea, zones } from "../src/view";
 import type { Line, Show, State } from "../src/view";
 
 const TITLE = "Done and left";
@@ -94,59 +93,15 @@ export default {
     assert.equal(cell(c, later, c.lines[0], "locked", WORDS).text, "Later", "no needs: later in the story");
   },
 
-  "the river's Gold Skulltula says at night, once": async (_game, assert) => {
-    const id = "skulltula.zora_river.behind_the_rocks_at_the_rivers_end";
-    assert.ok(text(`${id}.detail`, { language: "en" })?.includes("at night"), "English");
-    assert.ok(text(`${id}.detail`, { language: "fr" })?.includes("la nuit"), "French");
-    const c = cat([{ id, kind: "skulltula", reward: "skulltula" }]);
-    assert.equal(cell(c, EN, c.lines[0], "available", WORDS).text, "At night", "its needs say it: not twice");
-    assert.equal(cell(c, FR, c.lines[0], "available", WORDS).text, "La nuit");
-    const bridge = cat([{ id: "skulltula.gerudo_valley.small_bridge", kind: "skulltula", reward: "skulltula" }]);
-    assert.equal(cell(bridge, EN, bridge.lines[0], "available", WORDS).text, "Boomerang · at night",
-      "the night its detail alone says");
-  },
-
-  "a value cell says a line's needs short: its first way, nothing in brackets, nothing an adult has already": async (_game, assert) => {
-    const en = EN.words, fr = FR.words;
-    assert.equal(brief("Ocarina · as an adult (to learn the Song of Storms)", en), "As an adult");
-    assert.equal(brief("ocarina · adulte (pour apprendre le chant des tempêtes)", fr), "Adulte");
-    assert.equal(brief("Song of Time, Iron Boots, Zora Tunic, Gerudo Pass · adult", en), "Iron Boots, Zora Tunic, Gerudo Pass",
-      "the boots tell the age");
-    assert.equal(brief("Zelda's Lullaby (on the boat), bombs, Lenses of Truth · as an adult", en), "Bombs, Lenses of Truth · As an adult");
-    assert.equal(brief("Goron Bracelet (or Gauntlets) · as an adult", en), "As an adult");
-    assert.equal(brief("bombs (or Bombchus, or Megaton Hammer), Zelda's Lullaby", en), "Bombs, Zelda's Lullaby",
-      "a child needs the lullaby said");
-    assert.equal(brief("Boomerang (as a child) or Hookshot (as an adult)", en), "Boomerang");
-    assert.equal(brief("Zelda's Lullaby, Saria's Song, Epona's Song, Sun's Song, Song of Time, Song of Storms", en),
-      "Zelda's Lullaby, Saria's Song, Epona's Song, Sun's Song +2", "one line, and how many more");
-  },
-
-  "each condition of a line's needs starts with a capital, what is in brackets as written": async (_game, assert) => {
-    const en = EN.words, fr = FR.words;
-    assert.equal(conditions("nocturne de l'ombre, lunettes de vérité, feu de Din, grappin", fr),
-      "Nocturne de l'ombre, Lunettes de vérité, Feu de Din, Grappin");
-    assert.equal(conditions("chant d'Épona · adulte", fr), "Chant d'Épona · Adulte");
-    assert.equal(conditions("bombes (ou masse des Titans, ou missiles teigneux), chant du soleil · ou adulte", fr),
-      "Bombes (ou masse des Titans, ou missiles teigneux), Chant du soleil · ou Adulte");
-    assert.equal(conditions("Hookshot (or bombs) · as an adult", en), "Hookshot (or bombs) · As an adult");
-    assert.equal(conditions("", en), "");
-  },
-
-  "a line's needs leave out the age an item it needs already says": async (_game, assert) => {
-    const en = EN.words, fr = FR.words;
-    assert.equal(ageless("arc des fées · adulte", fr), "arc des fées");
-    assert.equal(ageless("Iron Boots, Zora Tunic · as an adult", en), "Iron Boots, Zora Tunic");
-    assert.equal(ageless("Gerudo Pass, Hookshot · as an adult", en), "Gerudo Pass, Hookshot");
-    assert.equal(ageless("boomerang · enfant", fr), "boomerang");
-    assert.equal(ageless("lunettes de vérité · adulte", fr), "lunettes de vérité · adulte", "no item of one age");
-    assert.equal(ageless("bombes (ou masse des titans) · adulte", fr), "bombes (ou masse des titans) · adulte", "one way of two");
-    assert.equal(ageless("Fairy Bow or Din's Fire · as an adult", en), "Fairy Bow or Din's Fire · as an adult", "one way of two");
-    assert.equal(ageless("grappin · enfant", fr), "grappin · enfant", "the other age's item");
-    assert.equal(ageless("adulte", fr), "adulte");
+  "a line's texts show as the catalogue writes them, a capital at their start": async (_game, assert) => {
     const c = cat([{ id: "chest.a.x" }]);
     assert.deepEqual(texts("fr", { "chest.a.x.reward": "rubis rouge", "chest.a.x.needs": "arc des fées · adulte",
       "chest.a.x.detail": "au lever du soleil" }).parts(c.lines[0]),
-    ["Rubis rouge", "Arc des fées", "Au lever du soleil"], "each part starts with a capital");
+    ["Rubis rouge", "Arc des fées · adulte", "Au lever du soleil"], "each part on its own, its age kept");
+    // (the night its detail says stays there, under the list: the cell says its needs alone)
+    const bridge = cat([{ id: "skulltula.gerudo_valley.small_bridge", kind: "skulltula", reward: "skulltula" }]);
+    assert.equal(cell(bridge, EN, bridge.lines[0], "available", WORDS).text, "Boomerang");
+    assert.equal(cell(bridge, FR, bridge.lines[0], "available", WORDS).text, "Boomerang", "the French one's capital");
   },
 
   "inside Hyrule Field, Link's area is the one of the line nearest him, else the lake or the ranch the save last named": async (_game, assert) => {

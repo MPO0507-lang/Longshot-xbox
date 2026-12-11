@@ -304,31 +304,13 @@ export function kindCount(c: Catalogue, states: State[], kind: string): { done: 
 
 // ---- the texts ----
 
-/** The words the needs texts use in one language (longshot/progress's needsWords): what only one age uses, what an
- *  adult has had since the way to the Master Sword, the words for an age at a needs text's end, and "or" */
-export interface Words {
-  /** " · <adult>" at the end of a needs text, " · <child>" */
-  adult: RegExp;
-  child: RegExp;
-  adultOnly: RegExp;
-  childOnly: RegExp;
-  adultHas: RegExp;
-  /** The words between two ways ("or") */
-  or: string[];
-}
-
-const escape = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-/** A needs word's text ("a|b|c", lower case): its alternatives, each as written */
-const choices = (t: string): string[] => t.split("|").map((x) => x.trim()).filter((x) => x);
-const anyOf = (t: string): string => choices(t).map(escape).join("|") || "(?!)";
+const capital = (s: string): string => s ? s[0].toUpperCase() + s.slice(1) : s;
 
 /** The catalogue's texts in one language, each read once: `of` is longshot/progress's text (a test's table in the
  *  tests), its keys a line's id for its name, `<id>.reward`, `.needs`, `.detail`, `chapter.<n>`, `place.<key>`,
- *  `kind.<kind>`, `reward.<reward>` and `needs.<word>` */
+ *  `kind.<kind>` and `reward.<reward>` */
 export class Texts {
   private readonly kept = new Map<string, string>();
-  private readonly partsOf = new Map<string, [string, string, string]>();
-  private w: Words | null = null;
 
   constructor(private readonly of: (key: string) => string | null) {}
 
@@ -362,46 +344,10 @@ export class Texts {
     return this.get(`reward.${key}`) || key;
   }
 
-  get words(): Words {
-    if (!this.w) {
-      const n = (k: string): string => this.get(`needs.${k}`);
-      this.w = {
-        adult: new RegExp(`^ · (${anyOf(n("adult"))})$`),
-        child: new RegExp(`^ · (${anyOf(n("child"))})$`),
-        adultOnly: new RegExp(`^(${anyOf(n("adult_only"))})$`),
-        childOnly: new RegExp(`^(${anyOf(n("child_only"))})$`),
-        adultHas: new RegExp(`^(${anyOf(n("adult_has"))})$`),
-        or: choices(n("or")),
-      };
-    }
-    return this.w;
-  }
-
-  /** Reward, needs, detail: each with a capital, the needs without an age an item already says */
+  /** Reward, needs, detail, as the catalogue writes them: each shows on its own, so each starts with a capital */
   parts(l: Line): [string, string, string] {
-    let p = this.partsOf.get(l.id);
-    if (!p) {
-      // (each part shows on its own: it starts with a capital, "arc des fées" or not)
-      p = [capital(this.get(`${l.id}.reward`)), capital(ageless(this.get(`${l.id}.needs`), this.words)),
-        capital(this.get(`${l.id}.detail`))];
-      this.partsOf.set(l.id, p);
-    }
-    return p;
+    return [capital(this.get(`${l.id}.reward`)), capital(this.get(`${l.id}.needs`)), capital(this.get(`${l.id}.detail`))];
   }
-}
-
-/** A line's needs without its age when an item it needs is that age's alone ("Fairy Bow · as an adult": "Fairy Bow");
- *  an item that is one way of several (in "or" or in brackets) does not tell the age */
-export function ageless(needs: string, w: Words): string {
-  const at = needs.lastIndexOf(" · ");
-  if (at < 0)
-    return needs;
-  const items = needs.slice(0, at), age = needs.slice(at);
-  const ages: [RegExp, RegExp][] = [[w.adult, w.adultOnly], [w.child, w.childOnly]];
-  for (const [word, only] of ages)
-    if (word.test(age.toLowerCase()) && items.split(", ").some((x) => only.test(x.trim().toLowerCase())))
-      return items;
-  return needs;
 }
 
 /** What a value cell says, and how it reads */
@@ -418,66 +364,18 @@ export function reward(c: Catalogue, tx: Texts, l: Line): string {
   return !r || tx.name(l).toLowerCase().includes(r.toLowerCase()) ? "" : r;
 }
 
-const capital = (s: string): string => s ? s[0].toUpperCase() + s.slice(1) : s;
-/** Needs as they show: each condition with a capital ("Grappin, Bombes · Adulte"), the first and each after ", " or
- *  " · ", its word after an "or" that starts it ("Bombes · ou Adulte"); what is in brackets as it is written */
-export function conditions(needs: string, w: Words): string {
-  const or = w.or.length ? `(?:(?:${w.or.map(escape).join("|")}) )?` : "";
-  const first = new RegExp(`(^|, | · )(${or})(\\p{Ll})`, "gu"), next = new RegExp(`(, | · )(${or})(\\p{Ll})`, "gu");
-  return needs.split(/(\([^)]*\))/).map((p, i) => i % 2 ? p
-    : p.replace(i === 0 ? first : next, (_, at: string, o: string, c: string) => at + o + c.toUpperCase())).join("");
-}
-const join = (p: string[]): string => p.filter((x) => x).join(" · ");
-/** The first of two ways ("A · ou B", "A or B") */
-const firstWay = (s: string, w: Words): string => w.or.length
-  ? s.split(new RegExp(w.or.map((o) => ` · ${escape(o)} | ${escape(o)} `).join("|")))[0] : s;
-/** Night, when the detail asks for it (what is there by day is there at night too) */
-const moment = (d: string): string => ["la nuit", "de nuit", "at night"].find((n) => d.toLowerCase().includes(n)) ?? "";
-/** The first price in the detail */
-const cost = (d: string): string => /(\d+ (?:rubis|rupees))/.exec(d)?.[1] ?? "";
-/** The detail to its first ':', ';' or '(' */
-const firstClause = (d: string): string => d.split(/[:;(]/)[0].trimEnd();
-
-/** A line's needs as the value cell says them: the first way, without what is in brackets (the detail below says it
- *  in full) and, when it asks for an adult, without what an adult has already ("Ocarina · as an adult": "As an adult") */
-export function brief(needs: string, w: Words): string {
-  const way = firstWay(needs.replace(/\s*\([^)]*\)/g, ""), w).trim();
-  const at = way.lastIndexOf(" · "), age = at < 0 ? "" : way.slice(at);
-  if (!w.adult.test(age.toLowerCase()))
-    return conditions(fit(way), w);
-  const items = way.slice(0, at).split(", ").filter((x) => !w.adultHas.test(x.trim().toLowerCase()));
-  return conditions(fit(items.length ? ageless(items.join(", ") + age, w) : age.slice(3)), w);
-}
-
-/** What the value cell holds on one line (560 px at 17 px): past it, the first items and how many more */
-const BRIEF_MAX = 60;
-function fit(needs: string): string {
-  if (needs.length <= BRIEF_MAX)
-    return needs;
-  const at = needs.lastIndexOf(" · "), age = at < 0 ? "" : needs.slice(at);
-  const items = (at < 0 ? needs : needs.slice(0, at)).split(", ");
-  for (let n = items.length - 1; n > 0; n--) {
-    const short = `${items.slice(0, n).join(", ")} +${items.length - n}${age}`;
-    if (short.length <= BRIEF_MAX)
-      return short;
-  }
-  return needs;
-}
-
-/** The value cell's one thing to know, by what the line is: done; not feasible yet, what it needs (its first way) or
- *  that it comes later in the story; a chest's, a side quest's, a minigame's or the story's reward; for the rest, what
- *  it takes (what to bring, the night unless the needs say it, the price), else the start of how to do it */
+/** The value cell's one thing to know, by what the line is: done; not feasible yet, what it needs or that it comes
+ *  later in the story; a chest's, a side quest's, a minigame's or the story's reward; for the rest, what it needs, else
+ *  how to do it. As the catalogue writes it (Texts.parts): the cell cuts it with "…" where it has no more room, and the
+ *  line chosen shows it in full below the list */
 export function cell(c: Catalogue, tx: Texts, l: Line, s: State, words: { done: string; later: string }): Cell {
   if (s === "done")
     return { tone: "done", text: words.done };
   const [, needs, detail] = tx.parts(l);
-  const w = tx.words;
   if (s === "locked")
-    return { tone: "missing", text: needs ? brief(needs, w) : words.later };
-  const r = reward(c, tx, l), said = needs ? brief(needs, w) : "", price = cost(detail);
-  const night = moment(detail), when = night && !said.toLowerCase().includes(night) ? night : "";
+    return { tone: "missing", text: needs || words.later };
+  const r = reward(c, tx, l);
   if (r && (rank(c.kinds, l.kind) <= rank(c.kinds, "minigame") || l.kind === "chest"))
-    return { tone: "plain", text: capital(join([r, when])) };
-  const how = join([said, when, price]);
-  return { tone: "plain", text: capital(how || firstClause(detail)) };
+    return { tone: "plain", text: r };
+  return { tone: "plain", text: needs || detail };
 }
