@@ -28,8 +28,9 @@
 //! query `EventQueryIsGameDataBool`, as the game's own flows check a flag. That query answers 0 for a flag that is set
 //! and 1 for one that is clear (the game's own checks: `IsGet.Item_Melody_*` sends case 0 to the lines for a song Link
 //! has), so the check's case 0 goes to `then` and its case 1 to `before`. A check whose `then`, followed by `next` and
-//! by the cases of flag checks (this patch's, an earlier patch's, the flow's own), reaches `before` would route to
-//! itself (that link is the check's now) and loop forever: it is refused.
+//! by the cases of switches (this patch's checks, an earlier patch's, the flow's own switches), reaches `before` would
+//! route to itself (that link is the check's now) and loop forever: it is refused. A check of a flag already read
+//! since the last action takes only the case that flag's value takes.
 //!
 //! An event is named by its name in the flow (`"Event19"`) or by an id an op of the same patch gave (`"Tune"`); an id is
 //! looked for first. An op that does not apply (an event the flow does not have, an id used twice, a flag's `:id` that
@@ -644,54 +645,62 @@ impl Work<'_> {
         };
         (n != NONE).then_some(usize::from(n))
     }
-    /// The events a route goes on to from `i` with no action between: its `next`, and every case of a flag check (a
-    /// new check's, or the flow's own `GameDataActor` `EventQueryIsGameDataBool` switch, an earlier patch's checks
-    /// among them), whose links a check put before an event may have taken over.
-    fn goes_on(&self, i: usize) -> Vec<usize> {
-        let mut to: Vec<usize> = self.next_of(i).into_iter().collect();
+    /// The events a route goes on to from `i` with no action between, each with the flags known there (`known`: the
+    /// flags this patch's checks have read since the last action, set or clear): its `next` (an action or a subflow
+    /// forgets them: it may change a flag), every case of a switch of the flow (a query changes no flag; an earlier
+    /// patch's checks among them), and a new check's cases, only the one its flag takes when the flag is known.
+    fn goes_on(&self, i: usize, known: &[(String, bool)]) -> Vec<(usize, Vec<(String, bool)>)> {
+        let mut to = Vec::new();
+        if let Some(n) = self.next_of(i) {
+            let keep = i < self.f.nevents && self.ev[i * self.f.es + EV_TYPE] == EV_JOIN;
+            to.push((n, if keep { known.to_vec() } else { Vec::new() }));
+        }
         if i < self.f.nevents {
             let e = i * self.f.es;
-            if self.ev[e + EV_TYPE] == EV_SWITCH && self.is_flag_check(e) {
+            if self.ev[e + EV_TYPE] == EV_SWITCH {
                 let (cases, n) = (r64(&self.ev, e + EV_CASES), u64::from(r16(&self.ev, e + EV_A)));
                 if cases + n * 8 <= self.f.relt as u64 {
                     for k in 0..n as usize {
                         let c = r16(&self.file, cases as usize + k * 8 + 4);
                         if c != NONE {
-                            to.push(usize::from(c));
+                            to.push((usize::from(c), known.to_vec()));
                         }
                     }
                 }
             }
-        } else if let Some(Kind::Branch { then, before, .. }) = self.nw.get(i - self.f.nevents).map(|x| &x.kind) {
-            to.extend([usize::from(*then), usize::from(*before)]);
+        } else if let Some(Kind::Branch { then, before, flag }) = self.nw.get(i - self.f.nevents).map(|x| &x.kind) {
+            let was = known.iter().find(|(f, _)| f == flag).map(|&(_, v)| v);
+            for (set, c) in [(true, *then), (false, *before)] {
+                if was.is_none_or(|v| v == set) {
+                    let mut k = known.to_vec();
+                    if was.is_none() {
+                        k.push((flag.clone(), set));
+                    }
+                    to.push((usize::from(c), k));
+                }
+            }
         }
         to
     }
-    /// Whether the game's switch at `e` (in the events' copy) is a flag check: `GameDataActor`'s
-    /// `EventQueryIsGameDataBool`.
-    fn is_flag_check(&self, e: usize) -> bool {
-        let (actor, query) = (usize::from(r16(&self.ev, e + EV_B)), usize::from(r16(&self.ev, e + EV_C)));
-        actor < self.f.nactors
-            && self.actor_find("GameDataActor") == Some(actor)
-            && self.verb_find(actor, true, "EventQueryIsGameDataBool") == Some(query)
-    }
-    /// Whether a check put before `before`, its case 0 to `then`, would route to itself: from `then`, by `next` and
-    /// by the cases of flag checks (whose clear or set case may lead to `before`, which the check takes over),
-    /// `before` is reached. The event whose link is `before`, when it is.
-    fn reaches(&self, then: usize, before: usize) -> Option<usize> {
+    /// Whether a check of `flag` put before `before`, its case 0 (the flag set) to `then`, would route to itself: from
+    /// `then`, with the flag known set, by `next` and by switches' cases, `before` is reached (the check takes over
+    /// its links). A later check of the same flag with no action between takes only the case the flag's value takes.
+    /// The event whose link is `before`, when it is.
+    fn reaches(&self, then: usize, before: usize, flag: &str) -> Option<usize> {
         // (`then` the same event as `before`: the check's case 0 keeps its own link to it, no loop)
         if then == before {
             return None;
         }
-        let mut seen = std::collections::BTreeSet::from([then]);
-        let mut todo = vec![then];
-        while let Some(at) = todo.pop() {
-            for n in self.goes_on(at) {
+        let start = (then, vec![(flag.to_owned(), true)]);
+        let mut seen = std::collections::BTreeSet::from([start.clone()]);
+        let mut todo = vec![start];
+        while let Some((at, known)) = todo.pop() {
+            for (n, k) in self.goes_on(at, &known) {
                 if n == before {
                     return Some(at);
                 }
-                if seen.insert(n) {
-                    todo.push(n);
+                if seen.insert((n, k.clone())) {
+                    todo.push((n, k));
                 }
             }
         }
@@ -763,7 +772,7 @@ impl Work<'_> {
         let flag = flag_name(self.prefix, flag).filter(|n| n.len() < 256).ok_or_else(|| {
             format!("\"{}\" names no content flag (\":id\", the mod's own; \"<mod>:id\", another's)", cut(flag, 80))
         })?;
-        if let Some(at) = self.reaches(t, b) {
+        if let Some(at) = self.reaches(t, b, &flag) {
             return Err(format!(
                 "the check would route to itself: \"{}\" (then) goes on to \"{}\", whose next or a check's \
                  case is \"{}\" (before), the event the check is put before: the event would loop forever",
@@ -1693,6 +1702,42 @@ pub(crate) mod tests {
         assert_eq!(out.applied, 1, "{:?}", out.failures);
         assert_eq!((out.failures[0].patch, out.failures[0].op), (1, 0), "{:?}", out.failures);
         assert!(out.failures[0].why.contains("would route to itself"), "{:?}", out.failures);
+    }
+
+    #[test]
+    fn chained_checks_of_the_same_flag_do_not_loop_and_are_applied() {
+        // (C2's set case goes to C1, which reads the same flag with nothing between: C1 sends it on to End1, never by
+        // its clear case back to End0)
+        let p = patch(
+            r#"{"op": "branch", "id": "C1", "before": "End0", "flag": "Test.F", "then": "End1"},
+               {"op": "branch", "id": "C2", "before": "End0", "flag": "Test.F", "then": "C1"}"#,
+        );
+        let out = apply(&made_up_flow(), &[PatchUse { patch: &p, layer: 1 }], &names);
+        assert!(out.failures.is_empty(), "{:?}", out.failures);
+        assert_eq!(out.applied, 2);
+        // (an action between the two: it may clear the flag, so C1's clear case is followed and the loop refused)
+        let p = patch(
+            r#"{"op": "branch", "id": "C1", "before": "End0", "flag": "Test.F", "then": "End1"},
+               {"op": "action", "id": "Set", "actor": "EventSystemActor", "action": "EventWait", "next": "C1"},
+               {"op": "branch", "id": "C2", "before": "End0", "flag": "Test.F", "then": "Set"}"#,
+        );
+        let out = apply(&made_up_flow(), &[PatchUse { patch: &p, layer: 1 }], &names);
+        assert_eq!(out.failures.iter().map(|f| f.op).collect::<Vec<_>>(), vec![2], "{:?}", out.failures);
+    }
+
+    #[test]
+    fn a_route_back_through_one_of_the_flows_own_switches_is_refused() {
+        // (Choice, the flow's switch, sends case 0 to End0: a check before End0 whose then is Choice comes back)
+        let p = patch(r#"{"op": "branch", "id": "C", "before": "End0", "flag": "Test.F", "then": "Choice"}"#);
+        let out = apply(&made_up_flow(), &[PatchUse { patch: &p, layer: 1 }], &names);
+        assert!(out.failures[0].why.contains("would route to itself"), "{:?}", out.failures);
+        let q = renamed("EventQueryIsGameDataBool", "EventQueryIsGameDataBoox");
+        let out = apply(&q, &[PatchUse { patch: &p, layer: 1 }], &names);
+        assert!(
+            out.failures[0].why.contains("would route to itself"),
+            "any switch, not only flag checks: {:?}",
+            out.failures
+        );
     }
 
     /// The made-up flow with the text `from` (in its string pool) changed to `to`, of the same length.

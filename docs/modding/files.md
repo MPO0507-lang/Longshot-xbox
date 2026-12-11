@@ -361,10 +361,11 @@ so the mod ships no part of the game's file:
 - An event is named by its name in the flow (`"Event171"`) or by an `id` an op before it in the same patch gave. Each op's
   `id` is the mod's own (a letter, then letters and digits, at most 24); its event's name in the flow is the mod's name,
   a `.` and the id, so two mods' ids never meet.
-- A `branch` may not route to itself: when `then`, followed by each event's `next` and by the cases of flag checks (this
-  patch's, an earlier patch's, the flow's own), comes to `before`, that link now goes to the check, and the event would loop forever (the game aborts). Such a check is refused, and the log names the event
+- A `branch` may not route to itself: when `then`, followed by each event's `next` and by the cases of switches (this
+  patch's checks, an earlier patch's, the flow's own switches), comes to `before`, that link now goes to the check, and the event would loop forever (the game aborts). Such a check is refused, and the log names the event
   that goes back to `before`. The usual slip is an `action` whose `next` is the `before` of the branch that leads to it:
-  give the action the event after `before` as its `next`, or put the check before another event.
+  give the action the event after `before` as its `next`, or put the check before another event. A check of a flag
+  that one of the patch's checks read just before (no action between) takes only the case that flag's value takes.
 - An op that does not apply (an event the flow does not have, an id used twice, a text param over 65535 bytes, the
   longest a flow holds, a check that would route to itself) is left out, the rest applied, and the log says why.
 - A flow patch applies to an event flow alone, by the file's own header: one aimed at another file fails by itself, and
