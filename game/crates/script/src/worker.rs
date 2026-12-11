@@ -32,8 +32,8 @@ use crate::runtime::{ModState, ServiceHooks, Shared};
 use crate::watchdog::InterruptHandle;
 
 /// What a worker's runtime calls the API with (`longshot/log`, `longshot/files`): made on its pool thread for each
-/// worker.
-pub type WorkerServices = Arc<dyn Fn() -> Box<dyn ApiServices> + Send + Sync>;
+/// worker, for the worker's mod and its folder (which `longshot/files` reads: the services' `set_mod_root`).
+pub type WorkerServices = Arc<dyn Fn(&ModId, &std::path::Path) -> Box<dyn ApiServices> + Send + Sync>;
 
 /// What a message costs its mod's heap while it waits, beyond its bytes.
 const MSG_COST: usize = 48;
@@ -222,7 +222,7 @@ impl Pool {
                 system: spec.system,
                 heap: Some(Arc::clone(&spec.heap)),
             };
-            let services = (self.services)();
+            let services = (self.services)(&spec.mod_id, &spec.root);
             let made = shared.services.lend(&*services, || {
                 let m = crate::runtime::make(host, &Limits::default(), &shared).map_err(|e| e.to_string())?;
                 // (its runtime is the worker's before its entry runs: its mod may stop it meanwhile)
@@ -622,6 +622,57 @@ pub(crate) fn define(m: &ModState, native: &Val) -> JsResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_worker_reads_its_mods_files_at_its_start() {
+        use api::disk::{Disk, OsDisk};
+        use api::script::{ScriptHost, ScriptMod};
+        use api::services::Services;
+        use game_sites::MainThread;
+
+        host_sys::fake::reset();
+        let main = MainThread::for_tests();
+        let dir = std::env::temp_dir().join(format!("longshot-worker-files-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for (rel, text) in [
+            ("main.js", "import { start } from 'longshot/worker';\n\
+                         import { info } from 'longshot/log';\n\
+                         start('w.js').message.on((t) => info('got ' + t));\n"),
+            ("w.js", "import files from 'longshot/files';\n\
+                      import { parent } from 'longshot/worker';\n\
+                      parent.post(files.textSync('data/a.txt'));\n"),
+            ("data/a.txt", "from the folder"),
+        ] {
+            let p = dir.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        }
+        let disk: Arc<dyn Disk> = Arc::new(OsDisk);
+        let mut s = Services::for_tests(Arc::clone(&disk));
+        let id = ModId::new("app/worker");
+        // (the factory is told the worker's mod and folder, as the game's and the fake game's are)
+        let workers: WorkerServices = Arc::new(move |id, root| {
+            let s = Services::for_tests(Arc::clone(&disk));
+            s.set_mod_root(id, Some(root.to_path_buf()));
+            Box::new(s) as Box<dyn ApiServices>
+        });
+        let mut host = crate::QuickJsHost::new(crate::NATIVES, Box::new(ServiceHooks), workers);
+        let m = ScriptMod { id: id.clone(), root: dir.clone(), entry: "main.js".into(), system: false };
+        host.start(&main, &mut s, &m).expect("started");
+        let mut lines = Vec::new();
+        for frame in 1..200 {
+            host.frame_begin(&main, frame);
+            assert!(host.workers_settle(std::time::Duration::from_secs(5)));
+            host.workers(&main, &mut s);
+            host.frame_end(&main);
+            lines = s.log_lines(&id).into_iter().map(|(_, l)| l).collect::<Vec<_>>();
+            if lines.iter().any(|l| l.starts_with("got ")) {
+                break;
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(lines.iter().any(|l| l == "got from the folder"), "{lines:?}");
+    }
 
     #[test]
     fn a_message_too_big_is_a_limit_and_any_other_refusal_the_values() {

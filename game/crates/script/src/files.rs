@@ -73,18 +73,21 @@ pub fn embedded(root: &Path) -> Option<&'static [(&'static str, &'static [u8])]>
 /// The game's disk (the loader's and the services'), for the folders it lays over the system's: a mod of the mod store
 /// is read at its pin's folder under the store (`api::store_disk`), which is in no disk. `None` (most tests, the
 /// tools'): none.
-static DISK: RwLock<Option<Arc<dyn Disk>>> = RwLock::new(None);
+static DISK: RwLock<Option<(Arc<dyn Disk>, PathBuf)>> = RwLock::new(None);
 
-/// The runtime reads a store mod's files through `disk`: the game's, as the loader read the mod's manifest through it.
-pub fn use_disk(disk: Arc<dyn Disk>) {
-    *DISK.write().unwrap_or_else(PoisonError::into_inner) = Some(disk);
+/// The runtime reads a store mod's files through `disk`: the game's, the one the loader read the mod's manifest
+/// through, with the mod store at `store` (`<cache>/mods`, `api::store_disk::SWITCH`) laid over it.
+pub fn use_disk(disk: Arc<dyn Disk>, store: &Path) {
+    *DISK.write().unwrap_or_else(PoisonError::into_inner) = Some((disk, store.to_path_buf()));
 }
 
-/// The game's disk when `root` is a store mod's folder (a pin's, [`Disk::pin_source`]): its files are read there, not
-/// from the system's folders. A folder mod's are read below with no disk, as ever.
+/// The game's disk when `root` is under the store's pins' folder ([`api::store_disk::is_pin`]): every read there goes
+/// to the store, so a pin the store no longer holds is an error, never a file found at that path on the system's disk.
+/// A folder mod's files are read below with no disk, as ever.
 fn store_disk(root: &Path) -> Option<Arc<dyn Disk>> {
-    let disk = DISK.read().unwrap_or_else(PoisonError::into_inner).clone()?;
-    disk.pin_source(root).is_some().then_some(disk)
+    let g = DISK.read().unwrap_or_else(PoisonError::into_inner);
+    let (disk, store) = g.as_ref()?;
+    api::store_disk::is_pin(store, root).then(|| Arc::clone(disk))
 }
 
 /// `rel`'s parts, each a name a mod's file may have; why not.
@@ -500,7 +503,7 @@ mod tests {
         let root = api::store_disk::pin_dir(&store, "test/pinned", "1.0.0", &hash);
         assert!(!root.exists(), "a pin's folder is in no disk");
         let os: Arc<dyn Disk> = Arc::new(api::disk::OsDisk);
-        use_disk(Arc::new(api::store_disk::StoreDisk::new(os, &store)));
+        use_disk(Arc::new(api::store_disk::StoreDisk::new(os, &store)), &store);
 
         assert!(file_is(&root, "src/main.ts"), "the entry is found");
         assert!(file_is(&root, "src/lib/x.ts"), "an import is found");
@@ -512,6 +515,12 @@ mod tests {
         assert!(read_file(&root, "src", 1 << 20).is_err_and(|e| e.contains("not a file")));
         assert!(read_file(&root, "src/none.ts", 1 << 20).is_err_and(|e| e.contains("no such file")));
         assert!(read_file(&root, "../x", 1 << 20).is_err());
+        // (a pin the store does not hold is no folder, even with a real file at its path on the disk)
+        let gone = api::store_disk::pin_dir(&store, "test/gone", "1.0.0", &"0".repeat(64));
+        std::fs::create_dir_all(gone.join("src")).unwrap();
+        std::fs::write(gone.join("src/main.ts"), "planted").unwrap();
+        assert!(!file_is(&gone, "src/main.ts"), "a planted file at a pin's path is not the mod's");
+        assert!(read_file(&gone, "src/main.ts", 1 << 20).is_err());
         // (a folder mod beside it is still read from its folder, its links refused)
         let folder = dir.join("folder-mod");
         std::fs::create_dir_all(folder.join("src")).unwrap();

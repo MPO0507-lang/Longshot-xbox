@@ -334,6 +334,18 @@ mod tests {
     }
 
     #[test]
+    fn a_files_size_is_the_disks_not_only_a_folder_on_the_system() {
+        // (a disk whose files are nowhere on the system's, as a store mod's are: its size is still known, and charged
+        // against the reads waiting)
+        let mem = crate::disk::MemDisk::new();
+        mem.put("/m/a/data/t.bin", vec![7u8; 1234]);
+        let root = Path::new("/m/a");
+        assert_eq!(look(&mem, root, "data/t.bin"), Some((EntryKind::File, 1234)));
+        assert_eq!(look(&mem, root, "data").map(|(k, _)| k), Some(EntryKind::Dir));
+        assert_eq!(look(&mem, root, "data/none.bin"), None);
+    }
+
+    #[test]
     fn paths_stay_inside_the_mods_folder() {
         assert_eq!(path_ok("data/table.json", false).as_deref(), Ok("data/table.json"));
         assert_eq!(path_ok("", true).as_deref(), Ok(""));
