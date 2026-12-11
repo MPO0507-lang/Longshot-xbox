@@ -73,7 +73,8 @@ const FROZEN: &[(&str, &str)] = &[
     ("draws_line", "&opts.fps_dev_show[2]"),
     ("draws_skipped_line", "&opts.fps_dev_show[5]"),
     ("drs_min_scale", "&opts.drs_min_scale"),
-    ("drs_target", "&opts.drs_target"),
+    ("drs_target", "&opts.drs_target"), // (a choice until it became a slider with presets: RETIRED, read once as drs_target_fps)
+    ("drs_target_fps", "&opts.drs_target_fps"), // (Dynamic res. target in FPS: any rate)
     ("dualsense_hd_haptics", "&opts.ds_hd_haptics"),
     ("dualsense_hd_triggers", "&opts.ds_hd_triggers"),
     ("dualsense_light_bar", "&opts.dualsense_light_bar"),
@@ -492,6 +493,8 @@ const RETIRED: &[(&str, &str)] = &[
     ("target_pool_hold", "&env:RX_VK_TARGET_POOL_HOLD"),
     // a choice of six until it became a slider with presets (stick_dead_zone_percent, whose legacyChoice reads the old line once)
     ("stick_dead_zone", "&opts.stick_dead_zone"),
+    // likewise Dynamic res. target (drs_target_fps)
+    ("drs_target", "&opts.drs_target"),
 ];
 // (the system mods' rows that save no line: the cheats mod's rows, which hold for the run only (game/mods/cheats
 // settings.rs PER_RUN), and the HUD's Reset button; the Debug tools' actions, the cheats mod's rows for the run:

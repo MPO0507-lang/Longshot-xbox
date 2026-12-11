@@ -719,10 +719,49 @@ abi = ["renderer"]
 place = { tab = "graphics", section = "resolution", order = 37 }
 
 [[settings]]
-id = "drs_target"
-type = "choice"
-options = ["Auto", "30", "40", "45", "48", "50", "60", "72", "80", "90", "100", "120", "144", "165", "180", "240"]
+id = "drs_target_fps"
+type = "slider"
+min = 0
+max = 240
+step = 1
 default = 0
+unit = " FPS"
+presets = [
+  { label = "Auto", value = 0 },
+  { label = "30", value = 30 },
+  { label = "40", value = 40 },
+  { label = "45", value = 45 },
+  { label = "48", value = 48 },
+  { label = "50", value = 50 },
+  { label = "60", value = 60 },
+  { label = "72", value = 72 },
+  { label = "80", value = 80 },
+  { label = "90", value = 90 },
+  { label = "100", value = 100 },
+  { label = "120", value = 120 },
+  { label = "144", value = 144 },
+  { label = "165", value = 165 },
+  { label = "180", value = 180 },
+  { label = "240", value = 240 },
+]
+legacyChoice = { id = "drs_target", options = [
+  { label = "Auto", value = 0 },
+  { label = "30", value = 30 },
+  { label = "40", value = 40 },
+  { label = "45", value = 45 },
+  { label = "48", value = 48 },
+  { label = "50", value = 50 },
+  { label = "60", value = 60 },
+  { label = "72", value = 72 },
+  { label = "80", value = 80 },
+  { label = "90", value = 90 },
+  { label = "100", value = 100 },
+  { label = "120", value = 120 },
+  { label = "144", value = 144 },
+  { label = "165", value = 165 },
+  { label = "180", value = 180 },
+  { label = "240", value = 240 },
+] }
 label = "Dynamic res. target"
 help = "The frame rate Dynamic resolution holds, frame generation's frames not counted, never above the Game frame rate cap. Auto: the cap (with V-Sync, no higher than the display's refresh), or the display's refresh when Uncapped."
 store = "options"
