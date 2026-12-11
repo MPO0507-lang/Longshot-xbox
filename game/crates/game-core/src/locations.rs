@@ -64,6 +64,52 @@ locations! {
     items_pickUpWindow = "items.pickUpWindow",
     /// The manager's look-up of one of its screens by its key (the manager, the key).
     items_uiScreen = "items.uiScreen",
+    /// Gets the native array of usable-item or equipment candidate groups.
+    items_shortcutGroups = "items.shortcutGroups",
+    /// Resolves a candidate group in the native list for the current player.
+    items_shortcutEntry = "items.shortcutEntry",
+    /// Gets a candidate's resolved actor name.
+    items_shortcutName = "items.shortcutName",
+    /// The game's list predicate on a resolved candidate.
+    items_shortcutAllowed = "items.shortcutAllowed",
+    /// Resolves an actor name to a native usable-item ID.
+    items_shortcutId = "items.shortcutId",
+    /// Reads the current native item selection.
+    items_shortcutCurrent = "items.shortcutCurrent",
+    /// The native usable-item assignment routine.
+    items_shortcutSelect = "items.shortcutSelect",
+    /// The wheel's caller of the shared list builder.
+    items_shortcutWheelQuery = "items.shortcutWheelQuery",
+    /// The HUD's initial Quick Select rebuild.
+    items_shortcutWheelOpen = "items.shortcutWheelOpen",
+    /// Quick Select's rebuild when its active screen updates.
+    items_shortcutWheelRefresh = "items.shortcutWheelRefresh",
+    /// The Quick Select sort toggle rebuilds the list in the new order.
+    items_shortcutWheelSort = "items.shortcutWheelSort",
+    /// Reads the authoritative equipment name in the pouch's player context.
+    items_readEquipment = "items.readEquipment",
+    /// Reads the live wear state of an assigned accessory.
+    items_accessoryWorn = "items.accessoryWorn",
+    /// Assigns an equipment actor by name.
+    items_equipByName = "items.equipByName",
+    /// Clears the slot of the named equipped actor.
+    items_clearEquipment = "items.clearEquipment",
+    /// Detaches the live actor in a player equipment slot.
+    items_clearLiveEquipment = "items.clearLiveEquipment",
+    /// Notifies listeners of a native equipment change.
+    items_equipmentChanged = "items.equipmentChanged",
+    /// Sets whether Link wears the assigned accessory, without clearing the slot.
+    items_setAccessoryWorn = "items.setAccessoryWorn",
+    /// Reads a magic value in the pouch's player context.
+    magic_readValue = "magic.readValue",
+    /// Writes a magic value in the pouch's player context.
+    magic_writeValue = "magic.writeValue",
+    /// Gets the live magic component from Link's actor.
+    magic_component = "magic.component",
+    /// The component's native type identifier.
+    magic_componentVtable = "magic.componentVtable",
+    /// Begins the native meter refill animation.
+    magic_refill = "magic.refill",
 
     // ---- the actors (crate::actors) and Link (crate::player) ----
     /// The GameActor method the game calls once per actor each frame (the actors.update site's function).
@@ -86,6 +132,12 @@ locations! {
     actors_vtable = "actors.vtable",
     /// The character controller's position change.
     actors_cctChangePosition = "actors.cctChangePosition",
+    /// The actor's own position set (SeqOneShotSetPlayerPos's), direct with flag 0.
+    actors_setPositionDirect = "actors.setPositionDirect",
+    /// An actor handle's slot released: (slot, 1), the slot cleared when the handle is freed; 1 when it was.
+    actors_handleRelease = "actors.handleRelease",
+    /// The owned horse manager's (OwnedHorseMgr's) vtable: owned.horseWait acts on that manager only.
+    actors_ownedHorseVtable = "actors.ownedHorseVtable",
     /// The character controller's rotation change.
     actors_cctChangeRotation = "actors.cctChangeRotation",
     /// The character controller's velocity set.
@@ -302,6 +354,8 @@ locations! {
     saves_noticeOwner = "saves.noticeOwner",
     /// The save and load list screen's vtable.
     saves_listScreenVtable = "saves.listScreenVtable",
+    /// The title's button wait node's vtable.
+    title_waitNodeVtable = "title.waitNodeVtable",
     /// The list's button wait node's vtable.
     saves_waitNodeVtable = "saves.waitNodeVtable",
     /// The app menu overlay's vtable.

@@ -1,5 +1,5 @@
 // The Quality preset "Auto (this PC)": the settings a PC starts with, from what it reports about itself (vk_auto.cpp,
-// auto_for_gpu). tests/test_auto_settings.py
+// auto_for_gpu). gpu/vk/tests/settings/auto_settings.cpp
 //
 // One rule table, no list of GPU models: the facts a card reports reliably (its video memory, integrated or not, mesh shaders,
 // NVIDIA RTX or AMD RDNA 4 for the upscalers) and the screen's size. How fast the card is, which a model list would only guess,
@@ -62,7 +62,7 @@ enum { GAME = 0, DLSS = 1, FSR4 = 4 };
 // (RES_FULL is the Render resolution's 100%: the picture at the Output resolution's own size)
 enum { RES_FULL = 1, RES_QUALITY = 3, RES_PERFORMANCE = 4, RES_BALANCED = 5, RES_ULTRA_PERFORMANCE = 6 };
 
-// The Render resolution each preset sets (longshot-game engine_rules PRESETS; tests/test_auto_settings.py checks they agree):
+// The Render resolution each preset sets (longshot-game engine_rules PRESETS; gpu/vk/tests/settings/auto_settings.cpp checks they agree):
 // the tier's own, with the game's own upscaler
 constexpr int kTierResolution[] = {0, 4, 2, 1, 1, 1};
 
@@ -156,7 +156,7 @@ inline Choice choose(const Hardware& h) {
 //   re-choice is not free on any PC: it re-applies the preset's rows and clears the tuning's history (settings_now.rs
 //   start_facts and its auto_steps/auto_tuned clearing), so a Deck that had stepped its row by the old rule gets the row
 //   this rule picks. What this change makes harmless is the outcome, not the cost: the row is the menu's 100% whatever the
-//   screen is (choose below, and the docked arms in tests/test_auto_settings.cpp).
+//   screen is (choose below, and the docked arms in gpu/vk/tests/settings/auto_settings.cpp).
 // - not which Deck it is, not even being a Deck: a Deck that already has settings for its hardware is not made to choose
 //   again by this change. So a Deck that picked Auto before it existed keeps the row it was given until its hardware
 //   changes or its player sets the Quality preset row to another preset and back to Auto, which chooses again. A player who
@@ -175,11 +175,15 @@ inline uint64_t fingerprint(const Hardware& h, uint32_t vendor_id, uint32_t devi
 // window is the replay's 120 presents (vk_replay.cpp): the GPU's time a frame, the draws a frame and the frame rate. Only
 // windows of play count (150 draws a frame or more, as the control bridge's "play"; menus and loading screens draw fewer).
 // After kWindows of them, their middle values say (LsRendererStatus.auto_load, game/settings_caps.h LS_LOAD_*):
-// - frames missed (under 95% of the cap) and the GPU over 90% of the cap's frame time: OVER, a smaller picture would help
-// - frames missed with the GPU under 90% of the cap's frame time and idle for a quarter of the frame shown or more: CPU, the
-//   game's threads or the replay hold it, and a smaller picture would not help
+// - frames missed (under 95% of the cap) and the GPU over 90% of the cap's frame time: OVER, a smaller picture would help,
+//   where it would reach the cap: the frame shown less the GPU's time, plus that time at the smallest picture two steps down
+//   (lightest_share: its pixels' share of now's, as engine_rules auto_tune steps), within the cap's frame time again. A
+//   165 Hz screen with no cap (an RTX 3060 laptop at 75 fps, the GPU at 9.4 ms of 13.3) went 75% -> 67% -> 50% for 88 fps,
+//   far from 165
+// - else, frames missed with the GPU idle for a quarter of the frame shown or more: CPU, the game's threads or the replay
+//   hold it, and a smaller picture would not help (that laptop)
 // - the cap held and the GPU under 50% of its frame time: ROOM
-// - else: HELD
+// - else: HELD (the GPU busy the whole frame where no smaller picture reaches the cap among them)
 constexpr int kWindows = 8;
 enum Load : int { LOAD_NONE = 0, LOAD_OVER = 1, LOAD_CPU = 2, LOAD_ROOM = 3, LOAD_HELD = 4 };
 struct Tuning {
@@ -194,15 +198,16 @@ inline float middle(float* v, int n) {   // (the median; sorts v)
 }
 // One window: LOAD_NONE while gathering, else what the windows say. cap_fps: the cap the game runs to (the display's refresh
 // when uncapped)
-inline Load measure(Tuning& t, float gpu_ms, float draws, float fps, float cap_fps) {
+inline Load measure(Tuning& t, float gpu_ms, float draws, float fps, float cap_fps, float lightest_share) {
     if (draws < 150 || !(gpu_ms > 0) || !(fps > 0) || !(cap_fps > 0)) return LOAD_NONE;
     t.gpu_ms[t.n] = gpu_ms, t.fps[t.n] = fps;
     if (++t.n < kWindows) return LOAD_NONE;
     const float g = middle(t.gpu_ms, t.n), f = middle(t.fps, t.n), budget = 1000.0f / cap_fps;
     t.n = 0, t.gpu_mid = g, t.fps_mid = f;
     const bool missed = f < cap_fps * 0.95f;
-    if (missed && g > 0.9f * budget) return LOAD_OVER;
-    if (missed && g < 0.9f * budget && g < 0.75f * (1000.0f / f)) return LOAD_CPU;
+    const float frame = 1000.0f / f, rest = frame > g ? frame - g : 0.0f;
+    if (missed && g > 0.9f * budget && rest + g * lightest_share <= budget / 0.95f) return LOAD_OVER;
+    if (missed && g < 0.75f * frame) return LOAD_CPU;
     if (!missed && g < 0.5f * budget) return LOAD_ROOM;
     return LOAD_HELD;
 }
@@ -212,7 +217,7 @@ inline Load measure(Tuning& t, float gpu_ms, float draws, float fps, float cap_f
 // it means the windows are still gathering. A Steam Deck's picture is its own panel's, and from there the ladder has one
 // way to go, back to Minimum's blur (auto_settings.h choose's Deck rule, pull request #1377), so on a Deck the verdict is
 // measured and logged for the bug report and never published. A player who wants the smaller picture sets the row
-// themselves, which leaves Auto for Custom, and the step is theirs (tests/test_auto_settings.cpp runs these arms)
+// themselves, which leaves Auto for Custom, and the step is theirs (gpu/vk/tests/settings/auto_settings.cpp runs these arms)
 inline bool publish_load(gpu_clock::DeckVariant deck, Load load) {
     return load != LOAD_NONE && deck == gpu_clock::kNotDeck;
 }
