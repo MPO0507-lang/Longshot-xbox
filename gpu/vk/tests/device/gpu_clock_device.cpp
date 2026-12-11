@@ -156,6 +156,8 @@ struct System {
     uint32_t cus = 12, bus_bits = 128;
     std::map<std::string, std::string> files;               // (a file's one line)
     std::map<std::string, std::vector<std::string>> dirs;   // (a folder's entries, in readdir's order)
+    std::map<std::string, int> dir_errors, list_errors;   // (a folder whose opendir fails, or whose readdir fails after its
+                                                         // entries, with this errno)
 };
 System sys;
 std::mutex mu;
@@ -503,18 +505,28 @@ struct FakeDir {
     std::vector<std::string> names;
     size_t at = 0;
     dirent entry{};
+    int fail = 0;   // (readdir's errno after the entries: System::list_errors)
 };
 DIR* __wrap_opendir(const char* path) {
     std::lock_guard lk(mu);
     const auto it = sys.dirs.find(path);
+    const auto refused = sys.dir_errors.find(path);
+    if (refused != sys.dir_errors.end()) {
+        calls.push_back(fmt("opendir %s (refused)", path));
+        return errno = refused->second, nullptr;
+    }
     calls.push_back(fmt("opendir %s%s", path, it == sys.dirs.end() ? " (none)" : ""));
     if (it == sys.dirs.end()) return errno = ENOENT, nullptr;
     sys.dirs_open++;
-    return (DIR*)(void*)new FakeDir{path, it->second};
+    const auto cut = sys.list_errors.find(path);
+    return (DIR*)(void*)new FakeDir{path, it->second, 0, dirent{}, cut == sys.list_errors.end() ? 0 : cut->second};
 }
 dirent* __wrap_readdir(DIR* dir) {
     FakeDir* d = (FakeDir*)(void*)dir;
-    if (d->at >= d->names.size()) return nullptr;
+    if (d->at >= d->names.size()) {
+        if (d->fail) errno = d->fail;   // (the real readdir leaves errno as it was at its end, and sets it on a failure)
+        return nullptr;
+    }
     d->entry = dirent{};
     snprintf(d->entry.d_name, sizeof d->entry.d_name, "%s", d->names[d->at++].c_str());
     return &d->entry;
@@ -1078,6 +1090,18 @@ void handheld_cases() {
     reset(power_unread);
     mkwvk::gpu_clock_device_created(true);
     check(logged("the power limit: unavailable)") && sys.dirs_open == 0, "a power file that cannot be read: unavailable");
+    // (the hwmon folder refused at its open, or its listing failing before a power file: unavailable, not none)
+    System hwmon_refused = with_power;
+    hwmon_refused.dir_errors[kHwmon] = EACCES;
+    reset(hwmon_refused);
+    mkwvk::gpu_clock_device_created(true);
+    check(logged("the power limit: unavailable)") && sys.dirs_open == 0, "a hwmon folder that cannot be opened: unavailable");
+    System hwmon_cut = with_power;
+    hwmon_cut.dirs[kHwmon] = {".", ".."};   // (the listing fails after the dots, before hwmon7)
+    hwmon_cut.list_errors[kHwmon] = EIO;
+    reset(hwmon_cut);
+    mkwvk::gpu_clock_device_created(true);
+    check(logged("the power limit: unavailable)") && sys.dirs_open == 0, "a hwmon folder whose listing fails: unavailable");
     with_power.files.erase(std::string(kHwmon) + "/hwmon7/power1_cap_default");
     reset(with_power);
     mkwvk::gpu_clock_device_created(true);

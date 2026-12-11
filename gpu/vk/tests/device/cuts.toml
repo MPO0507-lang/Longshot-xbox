@@ -376,3 +376,21 @@ replace = [
   ['#include "vk_gpu_clock.h"',
    "#include \"vk_gpu_clock.h\"\n#define GPU_CLOCK_MUTANT_CATCH \"a second render node (226:129): its own power file read\""],
 ]
+
+[[gpu_clock_device.mutant]]
+name = "a hwmon folder refused said as none"
+replace = [
+  ["if (!d) return errno == ENOENT ? -1 : -2;",
+   "if (!d) return -1;"],
+  ['#include "vk_gpu_clock.h"',
+   "#include \"vk_gpu_clock.h\"\n#define GPU_CLOCK_MUTANT_CATCH \"a hwmon folder that cannot be opened: unavailable\""],
+]
+
+[[gpu_clock_device.mutant]]
+name = "a hwmon listing that fails said as none"
+replace = [
+  ["        if (uw < 0 && errno) there = true;",
+   "        if (false) there = true;"],
+  ['#include "vk_gpu_clock.h"',
+   "#include \"vk_gpu_clock.h\"\n#define GPU_CLOCK_MUTANT_CATCH \"a hwmon folder whose listing fails: unavailable\""],
+]

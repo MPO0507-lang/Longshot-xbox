@@ -370,15 +370,16 @@ struct DrmStart {
         return found;
     }
     // (the card's hwmon power1_cap_default, the firmware's limit rather than one a tool set; -1: none, as on every APU
-    // but Van Gogh; -2: one there that could not be opened or read, or that is not a number, and none other read)
+    // but Van Gogh; -2: one there that could not be opened or read, or that is not a number, and none other read, or the
+    // hwmon folder there but not listed to its end)
     int64_t power_cap() const {
         char dir[96];
         snprintf(dir, sizeof dir, "/sys/dev/char/%lld:%lld/device/hwmon", (long long)props.renderMajor, (long long)props.renderMinor);
         DIR* d = opendir(dir);
-        if (!d) return -1;
+        if (!d) return errno == ENOENT ? -1 : -2;   // (a folder there but not listed, as when refused: unavailable)
         int64_t uw = -1;
-        bool there = false;   // (a power file seen but not read as a number: unavailable rather than none)
-        for (const dirent* e; uw < 0 && (e = readdir(d));) {
+        bool there = false;   // (a power file seen but not read as a number, or a listing cut short: unavailable)
+        for (const dirent* e; uw < 0 && (errno = 0, e = readdir(d));) {
             if (strncmp(e->d_name, "hwmon", 5)) continue;
             char p[384], text[32] = "";
             snprintf(p, sizeof p, "%s/%s/power1_cap_default", dir, e->d_name);
@@ -392,6 +393,7 @@ struct DrmStart {
                 there = true;
             }
         }
+        if (uw < 0 && errno) there = true;   // (readdir's end with errno set: the listing failed before a power file)
         closedir(d);
         return uw >= 0 ? uw : there ? -2 : -1;
     }
