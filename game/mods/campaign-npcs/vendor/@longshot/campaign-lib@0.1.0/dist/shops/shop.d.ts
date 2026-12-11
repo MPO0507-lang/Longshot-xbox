@@ -1,4 +1,5 @@
 import { type Json, type Localized, type Versions } from "../data/read.js";
+import { type Kept } from "../data/presence.js";
 export type Offer = {
     /** A tier of the campaign's items by its id (`ember-blade-1`), or the game's own item by its name (`Item_DekuNut`). */
     readonly item: string;
@@ -51,6 +52,9 @@ export type GameOffer = {
     /** The map's file that holds `placement`: `static` (the game's shops keep their goods there: the default) or
      *  `dynamic`, as `read.placements` gives a placement's `layer`. */
     readonly layer?: Layer;
+    /** Flags that must all be set for the goods at `placement` to be on the shelf (a quest's step done): kept at run
+     *  time (../data/keep-presence.ts), the placement taken away as the map loads while one is clear. None: always. */
+    readonly requires?: readonly string[];
 };
 /** A map's two files of placements, as `read.placements` and Longshot's `content.place` name them. */
 export type Layer = "static" | "dynamic";
@@ -104,6 +108,9 @@ export declare function goodsPatches(shops: readonly Shop[]): {
         value: string;
     }[];
 }[];
+/** The game shops' goods placements on the shelf only under flags (an offer's `requires`), as
+ *  ../data/keep-presence.ts takes them; `on` says whether a flag is set (null: not known yet). */
+export declare function goodsPresence(shops: readonly Shop[], on: (flag: string) => boolean | null): Kept[];
 /** Version 2 (2026-12-10) adds `way: "game"` (and its `giver`): a version 1 file reads as it is. */
 export declare const SHOP: Versions<Shop>;
 /** One shop file read: its value as JSON, its path for the messages. */

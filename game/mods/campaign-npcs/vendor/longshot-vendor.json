@@ -5,7 +5,7 @@
       "name": "@longshot/campaign-lib",
       "version": "0.1.0",
       "license": "GPL-3.0-or-later",
-      "sha256": "c0ee98470f6ba5b06aa56989dfb2db79f72b42425b36c19728bbbaf7d11abdc6",
+      "sha256": "a1c6b8232df8d7b3374b128ba81921e651930efa4ef67c94e7d67c642ac0e582",
       "files": [
         "dist/data/files.d.ts",
         "dist/data/files.js",
@@ -21,6 +21,8 @@
         "dist/data/mods.js",
         "dist/data/names.d.ts",
         "dist/data/names.js",
+        "dist/data/presence.d.ts",
+        "dist/data/presence.js",
         "dist/data/reach.d.ts",
         "dist/data/reach.js",
         "dist/data/read.d.ts",
