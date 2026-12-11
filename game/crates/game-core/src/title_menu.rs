@@ -144,9 +144,14 @@ pub fn release(key: u64) {
     }
 }
 
-/// The player left the title: the last press is no longer one to load after.
+/// The player left the title: the last press is no longer one to load after, nor one to tell the mod of if it has not
+/// heard it yet.
 pub fn forget() {
-    let mut s = state();
+    expire(&mut state());
+}
+
+fn expire(s: &mut State) {
+    s.presses = 0;
     s.pressed = None;
     s.load = None;
 }
@@ -355,6 +360,16 @@ mod tests {
         assert!(s.load.is_some_and(|l| l.slot == 4 && !l.picked));
         settle(&mut s, 4, Pick::Picked);
         assert!(s.load.is_some_and(|l| l.picked));
+    }
+
+    #[test]
+    fn a_press_not_yet_heard_expires_with_the_title() {
+        let press = Press { node: GRAPH, graph: GRAPH, part: GRAPH };
+        let load = Load { slot: 1, picked: true };
+        let mut s = State { owner: None, presses: 1, pressed: Some(press), load: Some(load), patched: None };
+        expire(&mut s);
+        assert_eq!(s.presses, 0);
+        assert!(s.pressed.is_none() && s.load.is_none());
     }
 
     #[test]
