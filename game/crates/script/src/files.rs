@@ -445,7 +445,7 @@ impl Scan<'_> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -482,28 +482,47 @@ mod tests {
         assert!(embedded(Path::new("/l87-no-such-game/mods/skip-title")).is_none());
     }
 
+    /// The files of `test/pinned` 1.0.0 in [`test_store`].
+    pub(crate) const TEST_PIN: [(&str, &[u8]); 6] = [
+        ("mod.toml", b"id = \"test/pinned\"\n"),
+        ("src/main.ts", b"import { x } from './lib/x.ts';\n"),
+        ("src/lib/x.ts", b"export const x = 1;\n"),
+        ("data/t.json", b"{\"k\": 1}"),
+        ("main.js", b"import { start } from 'longshot/worker';\nimport { info } from 'longshot/log';\nstart('w.js').message.on((t) => info('got ' + t));\n"),
+        ("w.js", b"import files from 'longshot/files';\nimport { parent } from 'longshot/worker';\nparent.post(files.textSync('data/t.json'));\n"),
+    ];
+
+    /// A real mod store, as the builder installs one, holding `test/pinned` 1.0.0 ([`TEST_PIN`]): the store's folder,
+    /// the pin's folder (in no disk) and the game's disk over it. One for the test process, so every test that sets
+    /// the runtime's disk ([`use_disk`]) sets the same.
+    pub(crate) fn test_store() -> (PathBuf, PathBuf, Arc<dyn Disk>) {
+        use mod_store::{Data, Input, Meta, Source, Store};
+        static MADE: std::sync::OnceLock<(PathBuf, PathBuf, Arc<dyn Disk>)> = std::sync::OnceLock::new();
+        let (s, r, d) = MADE.get_or_init(|| {
+            let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../../target/tmp")
+                .join(format!("script-store-files-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let store = dir.join("mods");
+            let meta =
+                Meta { id: "test/pinned".into(), version: "1.0.0".into(), source: Source::default(), expected: None };
+            let inputs =
+                TEST_PIN.iter().map(|(p, d)| Input { path: (*p).into(), data: Data::Bytes(d.to_vec()) }).collect();
+            let hash = Store::at(&store).put(&meta, inputs, std::time::SystemTime::now()).expect("put").hash;
+            let root = api::store_disk::pin_dir(&store, "test/pinned", "1.0.0", &hash);
+            let os: Arc<dyn Disk> = Arc::new(api::disk::OsDisk);
+            (store.clone(), root, Arc::new(api::store_disk::StoreDisk::new(os, &store)) as Arc<dyn Disk>)
+        });
+        (s.clone(), r.clone(), Arc::clone(d))
+    }
+
     #[test]
     fn a_store_mods_files_are_read_through_the_games_disk() {
-        use mod_store::{Data, Input, Meta, Source, Store};
-        // (a real store, as the builder installs it: a mod from a source, at its pin's folder, which is in no disk)
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../target/tmp")
-            .join(format!("script-store-files-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let store = dir.join("mods");
-        let files: [(&str, &[u8]); 4] = [
-            ("mod.toml", b"id = \"test/pinned\"\n"),
-            ("src/main.ts", b"import { x } from './lib/x.ts';\n"),
-            ("src/lib/x.ts", b"export const x = 1;\n"),
-            ("data/t.json", b"{\"k\": 1}"),
-        ];
-        let meta = Meta { id: "test/pinned".into(), version: "1.0.0".into(), source: Source::default(), expected: None };
-        let inputs = files.iter().map(|(p, d)| Input { path: (*p).into(), data: Data::Bytes(d.to_vec()) }).collect();
-        let hash = Store::at(&store).put(&meta, inputs, std::time::SystemTime::now()).expect("put").hash;
-        let root = api::store_disk::pin_dir(&store, "test/pinned", "1.0.0", &hash);
+        let (store, root, disk) = test_store();
+        let dir = store.parent().unwrap().to_path_buf();
+        let files = TEST_PIN;
         assert!(!root.exists(), "a pin's folder is in no disk");
-        let os: Arc<dyn Disk> = Arc::new(api::disk::OsDisk);
-        use_disk(Arc::new(api::store_disk::StoreDisk::new(os, &store)), &store);
+        use_disk(disk, &store);
 
         assert!(file_is(&root, "src/main.ts"), "the entry is found");
         assert!(file_is(&root, "src/lib/x.ts"), "an import is found");
@@ -531,7 +550,9 @@ mod tests {
             std::os::unix::fs::symlink(folder.join("src"), folder.join("lib")).unwrap();
             assert!(read_file(&folder, "lib/main.ts", 16).is_err(), "a link is not followed");
         }
-        let _ = std::fs::remove_dir_all(&dir);
+        // (the store stays: the other tests read it)
+        let _ = std::fs::remove_dir_all(&folder);
+        let _ = std::fs::remove_dir_all(gone.parent().and_then(Path::parent).unwrap());
     }
 
     #[test]

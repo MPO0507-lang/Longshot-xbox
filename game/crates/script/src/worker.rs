@@ -624,30 +624,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_worker_reads_its_mods_files_at_its_start() {
-        use api::disk::{Disk, OsDisk};
+    fn a_store_mods_worker_reads_its_mods_files_at_its_start() {
         use api::script::{ScriptHost, ScriptMod};
         use api::services::Services;
         use game_sites::MainThread;
 
         host_sys::fake::reset();
         let main = MainThread::for_tests();
-        let dir = std::env::temp_dir().join(format!("longshot-worker-files-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        for (rel, text) in [
-            ("main.js", "import { start } from 'longshot/worker';\n\
-                         import { info } from 'longshot/log';\n\
-                         start('w.js').message.on((t) => info('got ' + t));\n"),
-            ("w.js", "import files from 'longshot/files';\n\
-                      import { parent } from 'longshot/worker';\n\
-                      parent.post(files.textSync('data/a.txt'));\n"),
-            ("data/a.txt", "from the folder"),
-        ] {
-            let p = dir.join(rel);
-            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-            std::fs::write(p, text).unwrap();
-        }
-        let disk: Arc<dyn Disk> = Arc::new(OsDisk);
+        // (a mod from the mod store, at its pin's folder, which is in no disk: its worker's entry and the file it
+        // reads come through the game's disk)
+        let (store, dir, disk) = crate::files::tests::test_store();
+        crate::files::use_disk(Arc::clone(&disk), &store);
         let mut s = Services::for_tests(Arc::clone(&disk));
         let id = ModId::new("app/worker");
         // (the factory is told the worker's mod and folder, as the game's and the fake game's are)
@@ -670,8 +657,7 @@ mod tests {
                 break;
             }
         }
-        let _ = std::fs::remove_dir_all(&dir);
-        assert!(lines.iter().any(|l| l == "got from the folder"), "{lines:?}");
+        assert!(lines.iter().any(|l| l == "got {\"k\": 1}"), "{lines:?}");
     }
 
     #[test]
