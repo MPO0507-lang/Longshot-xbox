@@ -24,7 +24,9 @@ pub const STATE_IN_MAP: u32 = 4;
 /// goes on from 4 to the states after it as it runs (5, 6), so "made or in the map" alone lost it.
 pub const STATE_TEARDOWN_FIRST: u32 = 7;
 
-/// Whether an actor in this state is alive: made, in the map, or running on (not yet torn down).
+/// Whether an actor in this state is alive: made, in the map, or running on (not yet torn down). The lower-bounded
+/// variant of the engine's test (`attach.rs` and `rules.rs` take any state outside 7 to 11): a state below made is not
+/// yet made, and one past the teardown (12 up) is taken as gone, the safer side for a delete.
 #[must_use]
 pub const fn live_state(st: u32) -> bool {
     st >= STATE_MADE && st < STATE_TEARDOWN_FIRST

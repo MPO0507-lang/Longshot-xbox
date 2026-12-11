@@ -14,7 +14,7 @@
 //!   actor deleted;
 //! - a taken actor is placed once, with the engine's transform setter and its own copies of the place, and removed
 //!   with the generic delete, only while it is still the one made (its number and file name as at the take, its state
-//!   3 or 4: the engine's own stale-handle test, made on the actor itself).
+//!   3 up to 6: the engine's own stale-handle test with a lower bound, made on the actor itself).
 //!
 //! **Where it runs.** Every call into the game is made from Link's own update ([`link_update`], on the guest worker
 //! that updates him), as #68 makes its bodies and as the game's own actors ask for actors from their updates. The main
@@ -576,7 +576,9 @@ impl Spawner {
     /// the take (a removed actor's memory may hold another), its state a live one: made (3) up to the teardown's
     /// first (7), so in the map (4) and running on (5, 6) too. Checked before every later access and before the delete:
     /// the address alone is never trusted. It is the engine's own stale-handle test (an id that must still match, and a
-    /// state not 7 to 11, being torn down), made on the actor itself, as the take hands over the actor and no link.
+    /// state not 7 to 11, being torn down) with a lower bound, made on the actor itself, as the take hands over the
+    /// actor and no link: `attach.rs` and `rules.rs` count any state outside 7 to 11 as live, here a state below 3 is
+    /// not yet made and one from 12 up counts as gone ([`layout::live_state`]).
     fn actor_alive(s: &SpawnSlot, ask: &Ask) -> bool {
         let a = s.actor.load(Ordering::Relaxed);
         if a == 0 || !mapped(a, layout::ACTOR_SIZE) {
@@ -1484,6 +1486,24 @@ mod tests {
         assert_eq!((sp.counts().despawned, sp.counts().despawns_dropped), (1, 1));
         assert_eq!(sp.busy(), 0);
         assert!(sp.respawn_writes(&main).is_empty(), "no respawn asked");
+    }
+
+    #[test]
+    fn a_despawn_deletes_a_character_running_on() {
+        // (states 5 and 6: a character running on, still alive; 7: being torn down, not deleted again)
+        let calls = spawn_world();
+        let sp: &'static Spawner = Box::leak(Box::new(Spawner::new()));
+        let main = MainThread::for_tests();
+        for (k, st, serial) in [(0, 5, 9), (1, 6, 10), (2, 7, 11)] {
+            put_actor(k, serial);
+            fake::write_u32(actor(k) + layout::ACTOR_STATE.offset(), st);
+            assert!(sp.despawn(&main, actor(k), serial, false, Respawn::Game));
+        }
+        let mut link = LinkSide::new();
+        update(sp, &mut link, Gate::Active);
+        let deleted: Vec<u64> = calls.borrow().iter().filter(|(n, _)| *n == "delete").map(|(_, a)| a[0]).collect();
+        assert_eq!(deleted, [actor(0), actor(1)], "the two running on are deleted, the one torn down is not");
+        assert_eq!((sp.counts().despawned, sp.counts().despawns_dropped), (2, 1));
     }
 
     #[test]

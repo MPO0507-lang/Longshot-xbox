@@ -471,7 +471,8 @@ routines in the same order with the same arguments.
 - A request whose actor is not taken yet is cancelled: found in the queue of pending creates and freed, else its actor
   deleted. A request not made in 20 s is cancelled.
 - A taken actor is placed once, with the engine's transform setter, and removed with the generic delete only while it
-  is still the one made (its number and file name as at the take, its state 3 or 4).
+  is still the one made (its number and file name as at the take, its state 3 up to 6: made, in the map, or a
+  character running on; 7 to 11 is its teardown, and a state below 3 or from 12 up counts as gone).
 
 Every call into the game is made from Link's own update, on the worker that updates him; the main thread only fills a
 slot (64, every user's together) and flips its state, with release and acquire on each side. The gate, read there:
