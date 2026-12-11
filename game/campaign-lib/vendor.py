@@ -9,7 +9,9 @@ structures, names and helpers, in TypeScript (src/). A system mod ships its own 
 2. vendor: `longshot-builder mod vendor <mod>` in each game/mods/campaign-* whose src/ or test/ imports the package:
    only the files that mod reaches are copied into its vendor/, its imports rewritten to them, the copy recorded with
    its hash in vendor/longshot-vendor.json. The package is found through game/mods/node_modules/@longshot/campaign-lib
-   (a link this script makes; node_modules/ is never committed).
+   (a link this script makes; node_modules/ is never committed). An import `mod vendor` leaves as written, one used
+   for its types alone, is then pointed at the declarations vendored beside the copy, so nothing a mod commits needs
+   that link; `--check` fails on one left bare.
 
 Each mod ships its own copy and runs it as its own code, with its own permissions: nothing is loaded from another mod.
 
@@ -110,6 +112,62 @@ def stale(mod):
     return out
 
 
+# (an import of the package, bare or vendored: `from "x"`, `import "x"`, `import("x")`)
+SPEC = re.compile(r'''(\b(?:from|import)\s*\(?\s*)(["'])(?:@longshot/campaign-lib/|(?:\.{1,2}/)+vendor/@longshot/campaign-lib@[^/"']+/dist/)([^"']+?)(?:\.js)?\2''')
+
+
+def own_files(mod):
+    """The mod's scripts in src/ and test/, without those of a mod a test holds (a folder with its own mod.toml)."""
+    for d in SOURCE_DIRS:
+        for p in sorted(glob.glob(os.path.join(mod, d, "**", "*.ts*"), recursive=True)):
+            q = os.path.dirname(p)
+            while q != mod and not os.path.isfile(os.path.join(q, "mod.toml")):
+                q = os.path.dirname(q)
+            if q == mod:
+                yield p
+
+
+def copy_of(mod):
+    """The mod's vendored copy of the package (vendor/@longshot/campaign-lib@<version>), or None."""
+    rec = os.path.join(mod, "vendor", "longshot-vendor.json")
+    if os.path.isfile(rec):
+        for p in json.load(open(rec, encoding="utf-8"))["packages"]:
+            if p["name"] == NAME:
+                return os.path.join(mod, "vendor", f"{NAME}@{p['version']}")
+    return None
+
+
+def unbare(mod, write):
+    """Every import of the package in the mod's files pointed at its vendored copy, from the file's own folder.
+
+    `mod vendor` rewrites the imports a mod runs, but leaves as written one TypeScript drops (used for its types
+    alone): that one would resolve only through game/mods/node_modules (made here, never committed), so a clean
+    checkout's type check fails on it. Its declarations were vendored with the copy (each module's `.d.ts` and those
+    they import): the import is pointed there. Returns the problems: one whose declarations are not in the copy, and,
+    when not writing, one not yet pointed there."""
+    here, out = copy_of(mod), []
+    for p in own_files(mod):
+        s = open(p, encoding="utf-8").read()
+        if NAME not in s:
+            continue
+
+        def one(m):
+            sub = m.group(3)
+            if here is None or not os.path.isfile(os.path.join(here, "dist", sub + ".d.ts")):
+                out.append(f"{os.path.relpath(p, ROOT)}: {NAME}/{sub}: not in the mod's vendored copy")
+                return m.group(0)
+            to = os.path.relpath(os.path.join(here, "dist", sub + ".js"), os.path.dirname(p)).replace(os.sep, "/")
+            return f"{m.group(1)}{m.group(2)}{to if to.startswith('.') else './' + to}{m.group(2)}"
+
+        n = SPEC.sub(one, s)
+        if n != s:
+            if write:
+                open(p, "w", encoding="utf-8").write(n)
+            else:
+                out.append(f"{os.path.relpath(p, ROOT)}: an import of {NAME} not pointed at the mod's vendored copy")
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--check", action="store_true", help="fail if a mod's copy differs from the build")
@@ -130,15 +188,24 @@ def main():
         bad = {os.path.relpath(m, ROOT): s for m in users if (s := stale(m))}
         for m, files in bad.items():
             print(f"{m}: vendored copy out of date: {', '.join(files)}")
-        if bad:
+        left = [x for m in users for x in unbare(m, False)]
+        for x in left:
+            print(x)
+        if bad or left:
             sys.exit("run python3 -I game/campaign-lib/vendor.py")
         print(f"{len(users)} mods: their copies of {NAME} are the build's")
         return
+    left = []
     for m in users:
         run = subprocess.run([b, "mod", "vendor", m], capture_output=True, text=True)
         if run.returncode != 0:
             sys.exit(f"{os.path.relpath(m, ROOT)}: mod vendor failed:\n{run.stdout}{run.stderr}")
         print(f"{os.path.relpath(m, ROOT)}: {run.stdout.strip().splitlines()[-1] if run.stdout.strip() else 'done'}")
+        left += unbare(m, True)
+    if left:
+        sys.exit("\n".join(left) + "\nan import of the package whose declarations mod vendor did not copy (one TypeScript "
+                 "drops, used for its types alone or not at all): import its types from a module that is vendored, or "
+                 "drop it")
 
 
 if __name__ == "__main__":
