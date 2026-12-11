@@ -281,7 +281,9 @@ mod tests {
         assert!(child.is_null(), "the fortress has no child map");
         // SAFETY: as above.
         assert_eq!(unsafe { core::ffi::CStr::from_ptr(adult) }.to_str().unwrap(), "GerudoFortress_Adult");
+        // (past the last destination: the list grows with the game's own, e.g. the Market side)
+        let past = c_int::try_from(destinations().len()).unwrap();
         // SAFETY: as above.
-        assert_eq!(unsafe { game_destination(31, &raw mut child, &raw mut adult) }, 0);
+        assert_eq!(unsafe { game_destination(past, &raw mut child, &raw mut adult) }, 0);
     }
 }
