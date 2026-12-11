@@ -3,10 +3,16 @@
 //! publishes, which the game applies on its own threads. No script runs where a rule applies.
 //!
 //! Kinds: the damage taken and dealt and the actors' life (one table), what placements and events give
-//! (`rules.rewards`, under the claim `items.rewards`), skipped events, what shops ask (`rules.prices`, under the claim
-//! `items.prices`), the heal, fall and rupee scales, and what bottles are filled with. A table is the running mods'
-//! rules in load order, then the order each mod added them. While no rule of a kind was ever set nothing of it is
-//! published (its sites cost one load); when its last rule goes its table is taken back.
+//! (`rules.rewards`, under the shared claim `items.rewards`), skipped events, what shops ask (`rules.prices`, under the
+//! shared claim `items.prices`), the heal, fall and rupee scales, and what bottles are filled with. A table is the
+//! running mods' rules in load order, then the order each mod added them. While no rule of a kind was ever set nothing
+//! of it is published (its sites cost one load); when its last rule goes its table is taken back.
+//!
+//! Rewards and prices: several mods may add them at once (a campaign's chests, its minigames' prizes, its shops), each
+//! place one mod's. A reward or a price at a place another running mod's rule already has (the same placement, the
+//! same event's give, the same offers) is refused with `ClaimError` naming both; a mod's own later rule for a place
+//! wins as before. So no two mods' rules ever tie, and the table does not hang on the load order. A mod that declares
+//! the claim in its manifest (a randomizer) holds it alone.
 //!
 //! Every rule is a live effect in the journal: a stopped mod's are removed and the tables made again.
 
@@ -20,7 +26,7 @@ use crate::bindings::{
     RulesRewardsApi, RulesRupeesApi, RulesSkipsApi, RupeeRule, ScaleRule, SkipRule,
 };
 use crate::call::{CallCx, ModId};
-use crate::error::{ApiError, ApiResult};
+use crate::error::{ApiError, ApiResult, ErrorClass};
 use crate::journal::LiveKey;
 use crate::value::Handle;
 
@@ -81,6 +87,19 @@ impl Rule {
             Rule::Price { .. } => Kind::Price,
             Rule::Scale(k, _) => Kind::Scale(*k),
             Rule::Bottle(_) => Kind::Bottle,
+        }
+    }
+
+    /// Whether `other` is a rule for the same place: the same placement, the same event's give (its item, map and
+    /// giver), the same offers (their item, map and shopkeeper). Two mods' rules never share one.
+    fn same_place(&self, other: &Rule) -> bool {
+        match (self, other) {
+            (Rule::Reward(a), Rule::Reward(b)) => a.id == b.id,
+            (Rule::Gift(a), Rule::Gift(b)) => a.gives == b.gives && a.map == b.map && a.giver == b.giver,
+            (Rule::Price { price: a, .. }, Rule::Price { price: b, .. }) => {
+                a.item == b.item && a.map == b.map && a.giver == b.giver
+            }
+            _ => false,
         }
     }
 
@@ -226,14 +245,15 @@ fn hash(s: &str) -> u32 {
 
 impl Services {
     /// A rule kept for the calling mod: its handle. `per_mod`: the most of this kind a mod holds (`None`: no limit
-    /// of its own), `all`: the most of every mod's.
+    /// of its own), `all`: the most of every mod's. `claim`: the shared claim of its kind, and its place in words for
+    /// a refusal; another running mod's rule at that place refuses it.
     fn rule_add(
         &self,
         cx: &CallCx<'_>,
         rule: Rule,
         per_mod: Option<(usize, &str)>,
         all: (usize, &str),
-        claim: Option<&str>,
+        claim: Option<(&str, &str)>,
     ) -> ApiResult<Handle> {
         let main = cx.main()?;
         let id = cx.mod_id.clone();
@@ -251,9 +271,30 @@ impl Services {
             }
             mine == 0
         };
+        if let Some((c, place)) = claim {
+            let other = {
+                let r = self.rules.borrow();
+                r.rules.iter().find(|(_, o, e)| **o != id && e.rule.same_place(&rule)).map(|(_, o, _)| o.clone())
+            };
+            if let Some(who) = other {
+                let what = if kind == Kind::Price { "price" } else { "reward" };
+                self.claims
+                    .borrow_mut()
+                    .refuse(id.as_str(), format!("Refused a {what} at {place}: {who} has one there."));
+                host_sys::log::warn(&format!(
+                    "script runtime: {id} asked for a {what} at {place}, where {who} has one: refused (one mod a place)"
+                ));
+                return Err(ApiError::new(
+                    ErrorClass::Claim,
+                    format!("{id}'s {what} at {place} is refused: {who} has one there (one mod a place)"),
+                )
+                .with_field(0, c)
+                .with_field(1, who.as_str()));
+            }
+        }
         // (the mod's first of a claimed kind: the claim, once)
-        if first && let Some(c) = claim {
-            self.claims.borrow_mut().take(main, id.as_str(), c)?;
+        if first && let Some((c, _)) = claim {
+            self.claims.borrow_mut().take_shared(main, id.as_str(), c)?;
         }
         let h = {
             let mut r = self.rules.borrow_mut();
@@ -266,7 +307,7 @@ impl Services {
             h
         };
         let Some(h) = h else {
-            if first && let Some(c) = claim {
+            if first && let Some((c, _)) = claim {
                 self.claims.borrow_mut().release(main, id.as_str(), c);
             }
             return Err(ApiError::limit("no room for another rule now"));
@@ -634,9 +675,23 @@ impl RulesRewardsApi for Services {
             })?;
             Rule::Reward(Reward { id, item: ItemName::new(item) })
         };
+        let place = match &r {
+            Rule::Gift(g) => {
+                let mut p = format!("the give of {}", g.gives.as_str());
+                if !g.map.is_empty() {
+                    p += &format!(" in {}", g.map.as_str());
+                }
+                if g.giver != 0 {
+                    p += &format!(" by {:016x}", g.giver);
+                }
+                p
+            }
+            Rule::Reward(d) => format!("the place {:016x}", d.id),
+            _ => String::new(),
+        };
         let max = game_core::layout::rewards::REWARDS_MAX;
         let per = format!("a mod may have {max} rewards at once (remove one first)");
-        self.rule_add(cx, r, Some((max, &per)), (max, "no room for another reward now"), Some(REWARD_CLAIM))
+        self.rule_add(cx, r, Some((max, &per)), (max, "no room for another reward now"), Some((REWARD_CLAIM, &place)))
     }
 }
 
@@ -694,6 +749,13 @@ impl RulesPricesApi for Services {
             p.giver = placement_id(g)
                 .ok_or_else(|| arg("a price's where.giver is a placement's id (16 hex digits, not all 0)"))?;
         }
+        let mut place = format!("the offers of {}", w.item.as_deref().unwrap_or("any item"));
+        if let Some(m) = &w.map {
+            place += &format!(" in {m}");
+        }
+        if p.giver != 0 {
+            place += &format!(" by {:016x}", p.giver);
+        }
         let n = game_core::layout::rewards::PRICES_MAX;
         let per = format!("a mod may have {n} prices at once (remove one first)");
         self.rule_add(
@@ -701,7 +763,7 @@ impl RulesPricesApi for Services {
             Rule::Price { price: p, has_map: w.map.is_some() },
             Some((n, &per)),
             (n, "no room for another price now"),
-            Some(PRICE_CLAIM),
+            Some((PRICE_CLAIM, &place)),
         )
     }
 }
@@ -784,7 +846,6 @@ mod tests {
     use crate::bindings::{PriceWhere, RewardGive, RewardWhere};
     use crate::call::{CallHost, HeapCharge, HeapCounter, Promise, Settlements};
     use crate::disk::MemDisk;
-    use crate::error::ErrorClass;
     use crate::manifest::{Reader, parse};
     use crate::perms::Grants;
     use crate::value::{CallbackId, Value};

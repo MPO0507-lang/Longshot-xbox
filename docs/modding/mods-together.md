@@ -249,6 +249,13 @@ claim it did not declare only while no running mod holds or declares it; it is g
 the mod stops, and the Mods tab says what each mod holds or was refused. `claimant(claim)` says which running mod holds a
 claim, or else declares it (or `null`), and `claims()` lists the claims this mod's manifest declares.
 
+Two claims are shared: `items.rewards` and `items.prices` ([rules.md](rules.md#rewards)). Every mod that adds a reward
+or a price holds them at once, and Longshot refuses only a clash inside them: a reward at a place, or a price for
+offers, another running mod's rule already has (`ClaimError` naming both mods and the place). So a campaign's chests,
+its minigames' prizes and its shops can be separate mods, alone or together. A mod that declares one of them holds it
+alone, as any declared claim: a randomizer keeps every place for itself, and a mod that shares is refused while it runs.
+`claimant` names a shared claim's first holder.
+
 ## Game data stays on the PC
 
 Raw game data (`romfs.read`, `memory.read`) and a way off the PC (any `net` permission, `net.lan`, `ipc`,
@@ -288,7 +295,7 @@ is the game's, in Rust.
 | `game/crates/api/src/services/together.rs` (`api::services::together`) | Exports and their calls, `load()`, events, registries, their limits; the together step |
 | `game/crates/script/src/natives.rs`, `natives/together.rs` | The native object's members, over the services |
 | `game/crates/script/src/export.rs` | One mod's call of another's export, in the callee's runtime |
-| `game/crates/api/src/claims.rs` (`api::claims`) | The claims at run time: `take`, `release`, `holder`, `declarer`, `gone`, `note` |
+| `game/crates/api/src/claims.rs` (`api::claims`) | The claims at run time: `take`, `take_shared`, `release`, `holder`, `holders`, `declarer`, `gone`, `note` |
 | `game/crates/script/src/worker.rs` (`script::worker`) | Workers ([workers.md](workers.md)) |
 | `game/crates/api/src/services/net.rs` (`api::services::net`) | The network, the game's side ([net.md](net.md); the engine is `host/net_engine.c`, [net-engine.md](../dev/reference/net-engine.md)) |
 | `game/crates/api/src/manifest/` (`api::manifest`) | `exports` and `net` in mod.toml ([manifest.md](manifest.md)) |

@@ -12,7 +12,7 @@
 > Mods that replace the game's files work today: see [Using mods](../user/using-mods.md).
 
 <!-- generated:version -->
-This guide describes API **0.1** (schema sha256 `0e9865b5fe04fc8b`).
+This guide describes API **0.1** (schema sha256 `14f39f31c5659e1d`).
 <!-- /generated:version -->
 The tables marked *from the schema* below are written by the API's generator, as are the [reference](reference.md)
 and the [permission table](permissions.md), so they always say what the API really has.
@@ -849,7 +849,7 @@ The API's errors are classes of the module `longshot`, so a mod tells them apart
 | `PermissionError` | The mod does not hold the permission the call needs. The message names the permission. | `permission` |
 | `NotAvailableError` | The feature does not exist in this game build (`has()` says false). The message names the feature. | `feature` |
 | `UnknownNameError` | A name (a flag, a map, an item) is not in this game build's name list. | `list`, `value` |
-| `ClaimError` | Another mod holds the exclusive claim this call needs (spec 9.8: `camera`, `input.pad`, `items.rewards`, `items.prices`, `audio.groups`), or names it in its manifest's `claims`. Nothing was taken. A claim is held from the call that takes it until its handle is released or the mod stops. | `claim`, `holder` |
+| `ClaimError` | Another mod holds the exclusive claim this call needs (spec 9.8: `camera`, `input.pad`, `items.rewards`, `items.prices`, `audio.groups`), or names it in its manifest's `claims`. Of a shared claim (`items.rewards`, `items.prices`: several mods hold it at once), also another running mod's rule at the place this one names; the message names both mods and the place. Nothing was taken. A claim is held from the call that takes it until its handle is released or the mod stops. | `claim`, `holder` |
 | `StaleHandleError` | The handle is no longer live: it was released (its `release()`, or the end of its `using` block), or the mod stopped (spec 9.2). Releasing it again is no error; anything else it is asked is. |  |
 | `ModCallError` | A call to another mod's export failed (spec 9.8): the mod is not running or stopped during the call, the export is not one it has, a value could not cross, or the export threw (the message says what it threw). | `mod`, `reason` |
 | `NetError` | A connection or a request failed or was refused by the network's rules (spec 9.4): an address on your own network without `net.lan`, a redirect to an origin not granted, a failed handshake, an unreachable server. | `url`, `reason` |
