@@ -324,8 +324,9 @@ impl Session {
         let worker_rings: WorkerRings = Arc::default();
         let made = Arc::clone(&worker_rings);
         let beside = rings.clone();
-        let workers: script::worker::WorkerServices = Arc::new(move || {
+        let workers: script::worker::WorkerServices = Arc::new(move |id, root| {
             let mut s = Services::new(config(&worker_disk, Arc::new(api::settings::options::MemOptions::default())));
+            s.set_mod_root(id, Some(root.to_path_buf()));
             let r = beside.beside();
             made.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(r.clone());
             s.set_log_rings(r);
@@ -549,7 +550,7 @@ impl Session {
         api::textures::set_title_logo(None);
         api::title_media::set_video(None);
         api::title_media::set_music(None);
-        game_core::title_menu::set_entry(None);
+        game_core::title_menu::entry::set_entry(None);
         // (the system mods it depends on start first, as the game starts its own before the player's; one switched off
         // is linked still, as the build's are: its exports are known, its calls refused while it does not run)
         // (and the mods beside it the resolver chose: the stand-ins, the added mods not switched off)

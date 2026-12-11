@@ -96,7 +96,7 @@ impl Services {
             self.input.get_mut().title_take = 0;
             return;
         };
-        let focused = game_core::title_menu::focused();
+        let focused = game_core::title_menu::entry::focused();
         let focus_moved = focused != t.focused;
         if focus_moved {
             t.focused = focused;
@@ -140,7 +140,7 @@ impl Services {
                 crate::title_media::set_music(None);
             }
             *t = TitleScreenService::default();
-            game_core::title_menu::set_entry(None);
+            game_core::title_menu::entry::set_entry(None);
         }
     }
 }
@@ -172,7 +172,7 @@ impl TitleScreenApi for Services {
         t.holder = Some(cx.mod_id.clone());
         if t.entry.as_ref().is_none_or(|(_, l)| l != label) {
             t.entry = Some((cx.mod_id.clone(), label.to_owned()));
-            game_core::title_menu::set_entry(Some(label));
+            game_core::title_menu::entry::set_entry(Some(label));
         }
         Ok(true)
     }
@@ -184,7 +184,7 @@ impl TitleScreenApi for Services {
             t.capture = false;
             t.focused = false;
             t.held = 0;
-            game_core::title_menu::set_entry(None);
+            game_core::title_menu::entry::set_entry(None);
             t.settle();
         }
         Ok(())
@@ -312,7 +312,7 @@ impl TitleScreenApi for Services {
         let t = self.title_screen.borrow();
         Ok(t.entry.as_ref().filter(|(o, _)| o == cx.mod_id).map(|(_, label)| TitleScreenEntry {
             label: label.clone(),
-            shown: game_core::title_menu::shown(),
+            shown: game_core::title_menu::entry::shown(),
             focused: t.focused,
             capture: t.capture,
         }))

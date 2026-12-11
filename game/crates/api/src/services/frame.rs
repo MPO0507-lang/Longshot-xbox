@@ -88,6 +88,8 @@ impl Services {
         game_sites::cost_step!("services.item_checks_reset", self.items_checks_reset(main, scripts));
         // (the Progress catalogue's states read, a part a frame, and progress.changed at 35)
         game_sites::cost_step!("services.progress", self.progress_step(main, scripts));
+        // (titleMenuButton.pressed at 36)
+        game_sites::cost_step!("services.title_menu", self.title_menu_step(main, scripts));
         // (the calls between mods, their answers, events and registries, the network's and the workers' deliveries)
         game_sites::cost_step!("services.together", self.together_step(main, scripts));
         // (each mod's requestFlush once, in load order, after the together step)
@@ -293,6 +295,14 @@ impl ApiServices for Services {
     fn skip_prompt(&self) -> &dyn bindings::SkipPromptApi {
         self
     }
+    fn title_menu_button(&self) -> &dyn bindings::TitleMenuButtonApi {
+        self
+    }
+
+    fn game_title_menu(&self) -> &dyn bindings::GameTitleMenuApi {
+        self
+    }
+
     fn pause_menu_button(&self) -> &dyn bindings::PauseMenuButtonApi {
         self
     }

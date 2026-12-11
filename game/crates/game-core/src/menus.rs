@@ -1784,7 +1784,7 @@ pub fn tick(c: &mut impl Caller, screen: u64) {
         return;
     }
     // (the title list's entry of a mod's own: every platform, mouse menus or not)
-    crate::title_menu::tick(c, screen);
+    crate::title_menu::entry::tick(c, screen);
     sprint_menu_tick(screen);
     title_tick(screen);
     // (before the mouse menus' gate: the mouse's motion turns the item carousel on every platform, host/nn_hid.c)
