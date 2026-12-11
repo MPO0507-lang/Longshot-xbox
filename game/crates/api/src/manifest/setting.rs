@@ -324,7 +324,11 @@ pub fn value_ok(s: &SettingSpec, v: &J) -> Result<(), String> {
             }
         }
         // (a slider's preset is a value though it lies off the slider's own range: Dynamic res. target's Auto, 0)
-        SettingType::Slider { .. } if v.as_i64().is_some_and(|n| s.native.presets.iter().any(|p| p.value == n)) => Ok(()),
+        SettingType::Slider { .. }
+            if v.as_f64().filter(|n| n.fract() == 0.0).is_some_and(|n| s.native.presets.iter().any(|p| p.value as f64 == n)) =>
+        {
+            Ok(())
+        }
         SettingType::Slider { min, max, step, .. } => {
             let Some(n) = v.as_f64().filter(|n| n >= min && n <= max) else {
                 return Err(format!("a number from {} to {}", g(*min), g(*max)));
@@ -887,7 +891,7 @@ fn kind_of(
             let d = J::from(def.and_then(J::as_f64).unwrap_or_else(|| min.unwrap_or(0.0)));
             spec.kind = kind.clone();
             // (a default that is one of its presets is one of its values though it lies off the slider's range)
-            let preset_default = d.as_i64().is_some_and(|n| {
+            let preset_default = d.as_f64().filter(|n| n.fract() == 0.0).map(|n| n as i64).is_some_and(|n| {
                 f.get("presets")
                     .and_then(J::as_array)
                     .is_some_and(|l| l.iter().any(|p| p.get("value").and_then(J::as_i64) == Some(n)))
