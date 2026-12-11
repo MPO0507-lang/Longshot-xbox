@@ -63,7 +63,7 @@ static int64_t hos_now_ns(void) {
     return ((int64_t)t.tv_sec * 1000000000LL + t.tv_nsec) * 10;
 }
 int setting_value(const char *field, int otherwise) {
-    return !strcmp(field, "stick_dead_zone_percent") ? 24
+    return !strcmp(field, "stick_dead_zone_percent") ? 20
          : !strcmp(field, "invert_camera_x") || !strcmp(field, "invert_camera_y") ? 0
          : otherwise;
 }

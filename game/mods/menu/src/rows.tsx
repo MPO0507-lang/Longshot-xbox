@@ -189,7 +189,7 @@ function OutputResRow({ d, s, style, focus, custom, customFocus }: RowProps) {
 /** A field under its row, set in a little (non-breaking spaces: the kit's label is plain text). */
 const INDENT = "\u00a0\u00a0\u00a0\u00a0";
 
-/** A slider with named values (`presets`: Stick dead zone's Default (24%), 5%, 10%...): a Choice of them and Custom,
+/** A slider with named values (`presets`: Dynamic res. target's Auto, 30, 40...): a Choice of them and Custom,
  *  the slider itself under it while the value is none of them, or Custom was just picked (it keeps the value until a
  *  number is set). One setting: a preset sets its number, the slider any other. */
 function PresetRow({ d, s, style, focus }: RowProps) {

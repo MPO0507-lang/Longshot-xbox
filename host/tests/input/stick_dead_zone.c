@@ -1,6 +1,6 @@
 /* The sticks' dead zone is the player's (issue 752): host/stick_filter.h hos_filter_stick, a circular cut-off that keeps a
    diagonal's direction (#1480) at each of the six presets' thresholds, an axis as before; any percent from 0 to 50 cuts at
-   that percent of a full tilt (24 is XInput's own 7849); out-of-range percents are the default. */
+   that percent of a full tilt (24, the old default, is XInput's own 7849); out-of-range percents are the default, 20. */
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -12,7 +12,7 @@
 #undef hos_filter_stick
 static void hos_filter_stick(int16_t x, int16_t y, int zone, int32_t out[2]) {
     const int32_t a = x < -32767 ? -32767 : x, b = y < -32767 ? -32767 : y;
-    const int percent = (unsigned)zone <= 50 ? zone : 24;
+    const int percent = (unsigned)zone <= 50 ? zone : 20;
     const int32_t t = percent == 24 ? 7849 : (int32_t)(((int64_t)percent * 32767 + 50) / 100);
     const int active = a > t || a < -t || b > t || b < -t;
     out[0] = active ? a : 0;
@@ -54,10 +54,10 @@ int main(void) {
     expect(12000, 4000, 24, 12000, 4000);   /* (the smaller component used to be zeroed) */
     expect(2949, 3932, 15, 0, 0);           /* (3-4-5 triangle exactly on the radius 4915) */
     expect(2949, 3933, 15, 2949, 3933);
-    const int bad[] = {-1, 51, 99, -2147483647 - 1};   /* (out of 0 to 50: the default's) */
+    const int bad[] = {-1, 51, 99, -2147483647 - 1};   /* (out of 0 to 50: the default's, 20%: 6553) */
     for (int k = 0; k < 4; k++) {
-        expect(7849, 0, bad[k], 0, 0);
-        expect(7849, 1, bad[k], 7849, 1);
+        expect(6553, 0, bad[k], 0, 0);
+        expect(6554, 0, bad[k], 6554, 0);
     }
     /* Custom: any whole percent from 0 to 50 cuts at that percent of a full tilt (24 is XInput's own 7849). */
     for (int pc = 0; pc <= 50; pc++) {

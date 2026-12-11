@@ -2052,52 +2052,51 @@ export default {
 
   "a slider with presets is a Choice of them and Custom, its slider under it while the value is none of them": async (
     game: Game, assert: Assert) => {
-    const d = menuDecls(game).find((x) => x.key === "stick_dead_zone_percent")!;
+    const d = menuDecls(game).find((x) => x.key === "drs_target_fps")!;
     await started(game, [
-      { page: "", kind: "tab", key: "controls", label: "Controls", opens: "" },
-      { ...d, page: "controls", section: "", after: null },
+      { page: "", kind: "tab", key: "graphics", label: "Graphics", opens: "" },
+      { ...d, shownIf: undefined, page: "graphics", section: "", after: null },
     ]);
-    game.menu.setRow("stick_dead_zone_percent", { value: 24 });
+    game.menu.setRow("drs_target_fps", { value: 0 });
     await drawn(game);
     await game.frames(6);
-    await showTabOf(game, "controls");
-    const names = ["Default (24%)", "5%", "10%", "15%", "20%", "30%", "Custom"];
-    assert.deepEqual(input(game, "stick_dead_zone_percent").props.options, names);
-    assert.ok(!game.ui.query({ focusKey: "stick_dead_zone_percent:custom" }), "no field while a preset");
+    await showTabOf(game, "graphics");
+    const names = ["Auto", "30", "40", "45", "48", "50", "60", "72", "80", "90", "100", "120", "144", "165", "180", "240", "Custom"];
+    assert.deepEqual(input(game, "drs_target_fps").props.options, names);
+    assert.ok(!game.ui.query({ focusKey: "drs_target_fps:custom" }), "no field while a preset");
     // (a preset sets its number)
-    game.ui.change(input(game, "stick_dead_zone_percent"), 2);
+    game.ui.change(input(game, "drs_target_fps"), 3);
     await game.frames(2);
-    assert.equal((game.menu.asked as string[]).filter((x) => x.startsWith("set stick_dead_zone_percent ")).at(-1),
-      "set stick_dead_zone_percent 10");
-    // (Custom shows the slider and sets nothing yet; a value of the player's own keeps Custom)
-    game.ui.change(input(game, "stick_dead_zone_percent"), 6);
+    assert.equal((game.menu.asked as string[]).filter((x) => x.startsWith("set drs_target_fps ")).at(-1), "set drs_target_fps 45");
+    // (Custom shows the slider; a value of the player's own keeps it)
+    game.ui.change(input(game, "drs_target_fps"), 16);
     await game.frames(2);
-    assert.ok(game.ui.query({ focusKey: "stick_dead_zone_percent:custom" }), "Custom: its slider");
-    game.menu.setRow("stick_dead_zone_percent", { value: 37 });
+    assert.ok(game.ui.query({ focusKey: "drs_target_fps:custom" }), "Custom: its slider");
+    game.menu.setRow("drs_target_fps", { value: 97 });
     await drawn(game);
     await game.frames(6);
-    assert.ok(game.ui.query({ focusKey: "stick_dead_zone_percent:custom" }));
-    // (a step of the slider that lands on a preset's number keeps the slider up: Custom 23, then 24, is still being adjusted)
-    game.menu.setRow("stick_dead_zone_percent", { value: 23 });
+    assert.ok(game.ui.query({ focusKey: "drs_target_fps:custom" }));
+    // (a step of the slider that lands on a preset's number keeps the slider up: Custom 99, then 100, is still being adjusted)
+    game.menu.setRow("drs_target_fps", { value: 99 });
     await drawn(game);
     await game.frames(6);
-    game.ui.change(game.ui.find({ focusKey: "stick_dead_zone_percent:custom" }), 24);
+    game.ui.change(game.ui.find({ focusKey: "drs_target_fps:custom" }), 100);
     await game.frames(2);
-    assert.equal((game.menu.asked as string[]).filter((x) => x.startsWith("set stick_dead_zone_percent ")).at(-1),
-      "set stick_dead_zone_percent 24", "the slider's own change handler");
-    game.menu.setRow("stick_dead_zone_percent", { value: 24 });
+    assert.equal((game.menu.asked as string[]).filter((x) => x.startsWith("set drs_target_fps ")).at(-1),
+      "set drs_target_fps 100", "the slider's own change handler");
+    game.menu.setRow("drs_target_fps", { value: 100 });
     await drawn(game);
     await game.frames(6);
-    assert.ok(game.ui.query({ focusKey: "stick_dead_zone_percent:custom" }), "24 is a preset's number: the slider stays up");
+    assert.ok(game.ui.query({ focusKey: "drs_target_fps:custom" }), "100 is a preset's number: the slider stays up");
     // (a preset picked from the dropdown ends it)
-    game.ui.change(input(game, "stick_dead_zone_percent"), 1);
+    game.ui.change(input(game, "drs_target_fps"), 1);
     await game.frames(2);
-    game.menu.setRow("stick_dead_zone_percent", { value: 5 });
+    game.menu.setRow("drs_target_fps", { value: 30 });
     await drawn(game);
     await game.frames(6);
-    assert.ok(!game.ui.query({ focusKey: "stick_dead_zone_percent:custom" }), "the field goes");
+    assert.ok(!game.ui.query({ focusKey: "drs_target_fps:custom" }), "the field goes");
     // (a search reads the presets' names and hints as a choice's options)
-    assert.ok(optionTexts(d as never, null).names.includes("Default (24%)"), "a preset's name is searchable");
+    assert.ok(optionTexts(d as never, null).names.includes("Auto"), "a preset's name is searchable");
   },
 
   "Render resolution lists Auto, then lowest to highest; its values stay the game's, Left and Right step in the shown order":

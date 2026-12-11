@@ -53,7 +53,7 @@ static int menu_open;
 #include "host_settings.h"
 int setting_value(const char *field, int otherwise) {
     return !strcmp(field, "input_held") ? menu_open
-         : !strcmp(field, "stick_dead_zone_percent") ? 24
+         : !strcmp(field, "stick_dead_zone_percent") ? 20
          : !strcmp(field, "invert_camera_x") || !strcmp(field, "invert_camera_y") ? 0
          : otherwise;
 }

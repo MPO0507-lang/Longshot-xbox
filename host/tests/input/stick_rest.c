@@ -19,7 +19,7 @@ static volatile long pad_left_raw[2];   /* (the filter keeps the left stick's ra
 #include "host/stick_filter.h"
 #include "cut/stick_rest_filter.inc"
 static void step(int i, int32_t v[4]) {   /* (the rest loop alone, at the Default dead zone) */
-    const int z = 24;
+    const int z = 20;
 #include "cut/stick_rest_loop.inc"
 }
 static void poll(int i, int16_t raw[4], int32_t output[4]) {   /* (the whole axis pipeline) */
