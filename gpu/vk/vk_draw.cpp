@@ -8591,6 +8591,8 @@ void clear_depth_stencil(VkCommandBuffer cmd, NvnState& s, float depth, bool dep
     if (!same_open && full_rect) {
         if (clear_load_op_on()) {
             PendingClears& pend = pending_clears(cmd, at);   // (at.depth_layout is ATTACHMENT_OPTIMAL: the match compares it from now on)
+            // (the write-mask rule is colour's: a stencil clear with a partial mask clears the whole aspect, as it does
+            // off this path too (logged above), so it waits here like an unmasked one)
             pend.ds_aspect |= aspect;
             if (aspect & VK_IMAGE_ASPECT_DEPTH_BIT) pend.ds_val.depth = val.depth;
             if (aspect & VK_IMAGE_ASPECT_STENCIL_BIT) pend.ds_val.stencil = val.stencil;
@@ -9102,6 +9104,9 @@ void end_pass(VkCommandBuffer cmd) {
         }
     dump_sampled().clear();
     ps.prog = 0;
+}
+void flush_pending_clears(VkCommandBuffer cmd) {
+    if (pass().pending.active) end_pass(cmd);   // (no pass is open while clears wait: end_pass begins theirs and ends it)
 }
 
 // Keep the game's stock record window compatible for a producer or reader variant the IR pass cannot patch, then sample
@@ -12541,6 +12546,9 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         }
     }
     if (depth_fb || prev_depth_fb) descriptors_disturbed();
+    // (a mesh draw on the compute fallback draws in no pass of its own: fallback_record ends the pass, which would send
+    // clears left waiting out then, after t's layout below, and its dispatch would sample t in ATTACHMENT_OPTIMAL)
+    const bool fallback_mesh = p.fallback && d.mesh;
     for (Texture* t : gfx_depth_sampled()) {
         if (!is_depth_texture(t)) continue;
         const VkImageLayout want = (depth_fb && t == at.depth) ? VK_IMAGE_LAYOUT_GENERAL
@@ -12548,8 +12556,9 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         if (ps.pending.active && ps.pending.at.depth == t) {
             // (the clears waiting go out first: their pass attaches t in ATTACHMENT_OPTIMAL and leaves it so, a depth clear
             // or not, which the check below must see. But colour clears alone, waiting for this draw's own targets, go
-            // into its pass, which attaches t as `want`: no pass is open, so t changes layout here and they wait on)
-            if (!ps.pending.ds_aspect && t == at.depth && pending_targets_match(ps.pending, at))
+            // into its pass, which attaches t as `want`: no pass is open, so t changes layout here and they wait on. Not
+            // for a fallback mesh draw, which has no pass for them to go into)
+            if (!ps.pending.ds_aspect && t == at.depth && !fallback_mesh && pending_targets_match(ps.pending, at))
                 texture_transition_layout(cmd, t, want);
             else
                 end_pass(cmd);

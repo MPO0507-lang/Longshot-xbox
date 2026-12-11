@@ -3944,7 +3944,8 @@ bool run_submit(const uint64_t* handles, int n, uint64_t value, uint64_t queue, 
         rec_open_values.push_back(value);
     }
     if (!burst_open) rb_span_close(), finish_recording(value);   // (a burst's: at its end)
-    else if (rec_cur) end_pass(rec_cur->cmd);   // (materialize open passes / deferred clears before releasing replay_mu so texture finalizers cannot race them)
+    else if (rec_cur) flush_pending_clears(rec_cur->cmd);   // (a burst's waiting clears out before replay_mu is let go, so a
+                                                            // texture's finalizer cannot race them; an open pass ends as on main)
     if (stop) return false;
     if (pushed.load() < value) pushed = value;
     st_submits++;
@@ -5995,7 +5996,7 @@ void log_frame_stats() {
                  waits[gpu_wait_stats::kIdle] * scale, waits[gpu_wait_stats::kQuery] * scale);
         }
         static int64_t l_clears, l_masked, l_load_op;
-        logf("vk: a frame: %.1f clears (%.1f via LOAD_OP_CLEAR, %.1f masked)",
+        logf("vk: a frame: %.1f clears (%.1f logical clears folded into LOAD_OP_CLEAR, %.1f masked)",
              (st_clears - l_clears) / 120.0, (load_op_clears - l_load_op) / 120.0, (masked - l_masked) / 120.0);
         l_clears = st_clears, l_masked = masked, l_load_op = load_op_clears;
         draw_skip_report(120.0);

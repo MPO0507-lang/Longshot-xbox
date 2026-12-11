@@ -290,13 +290,13 @@ static void vkCmdDraw(VkCommandBuffer, uint32_t, uint32_t, uint32_t, uint32_t) {
 
 void end_pass(VkCommandBuffer cmd);
 
-''' + parts["draw_pass_open"] + "\n" + parts["pending_targets_match"] + "\n" + parts["begin_pass"] + "\n" + parts["pending_clears"] + "\n" + parts["clear_after_draws"] + "\n" + parts["draw_hazards"] + "\n" + parts["clear_color_target"] + "\n" + parts["clear_depth_stencil"] + "\n" + parts["end_pass"] + r'''
+''' + parts["draw_pass_open"] + "\n" + parts["pending_targets_match"] + "\n" + parts["begin_pass"] + "\n" + parts["pending_clears"] + "\n" + parts["clear_after_draws"] + "\n" + parts["draw_hazards"] + "\n" + parts["clear_color_target"] + "\n" + parts["clear_depth_stencil"] + "\n" + parts["end_pass"] + "\n" + parts["flush_pending_clears"] + r'''
 
 static bool is_depth_texture(const Texture* t) {
     return t && (t->aspect & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT));
 }
 // draw()'s own loop over the depths it samples, as it stands there: after draw_hazards, before the draw's begin_pass
-static void sampled_depth_layouts(VkCommandBuffer cmd, const Targets& at, bool depth_fb) {
+static void sampled_depth_layouts(VkCommandBuffer cmd, const Targets& at, bool depth_fb, [[maybe_unused]] bool fallback_mesh = false) {
     Pass& ps = pass();
     ''' + parts["sampled_depth_layouts"] + r'''
 }
@@ -773,6 +773,69 @@ int main() {
         g_gfx_depth_sampled.clear();
     }
 
+    // 6g2. Colour clears alone, waiting for this draw's own targets, and a mesh draw on the compute fallback that samples
+    // their depth (review 131629 F1). The draw has no pass for the clears to go into: fallback_record ends the pass before
+    // its dispatch, so clears left waiting would go out then, attach the depth in ATTACHMENT_OPTIMAL and leave it so for
+    // the dispatch. They go out first, and the depth is READ_ONLY when the dispatch samples it.
+    {
+        g_clear_load_op = true;
+        g_pass = Pass{};
+        g_targets = make_mrt(&c0, nullptr, &d32, 1280, 720, 26);
+        d32.layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+        reset_log();
+        NvnState s{};
+        const float rgba[4] = {0, 0, 0, 1};
+        clear_color_target(cmd, s, 0, rgba, 0xF);
+        g_gfx_sampled.clear();
+        g_gfx_depth_sampled = {&d32};
+        g_draw_color_writes = 0x1;
+        g_draw_depth_writes = false;
+        Program p{};
+        uint16_t samples = 0;
+        (void)draw_hazards(cmd, p, s, g_targets, samples);
+        Targets ro = g_targets;
+        ro.depth_layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+        sampled_depth_layouts(cmd, ro, false, true);
+        EXPECT(g_begins.size() == 1 && g_ends.size() == 1 && !g_pass.pending.active,
+               "6y: a fallback mesh draw's own targets' waiting colour clears go out before its depth's layout");
+        end_pass(cmd);   // (fallback_record's, before its dispatch)
+        EXPECT(d32.layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL && g_begins.size() == 1,
+               "6z: the depth is READ_ONLY when the fallback's dispatch samples it");
+        g_gfx_depth_sampled.clear();
+    }
+
+    // 9. A burst's flush before run_submit lets replay_mu go (review 131629 F2): clears waiting go out in a pass of their
+    // own; an open pass with none waiting stays open, as main leaves it until the burst's next piece or its end.
+    {
+        g_clear_load_op = true;
+        g_pass = Pass{};
+        g_targets = make_mrt(&c0, nullptr, nullptr, 1280, 720, 27);
+        reset_log();
+        NvnState s{};
+        const float rgba[4] = {0, 0, 0, 1};
+        clear_color_target(cmd, s, 0, rgba, 0xF);
+        flush_pending_clears(cmd);
+        EXPECT(g_begins.size() == 1 && g_ends.size() == 1 && !g_pass.pending.active && !g_pass.open &&
+                   g_begins[0].color_load[0] == VK_ATTACHMENT_LOAD_OP_CLEAR,
+               "9a: a burst's waiting clears go out in a pass of their own");
+        begin_pass(cmd, g_targets);
+        g_pass.draws = 1;
+        flush_pending_clears(cmd);
+        EXPECT(g_pass.open && g_ends.size() == 1 && g_begins.size() == 2,
+               "9b: an open pass with no clear waiting stays open");
+        end_pass(cmd);
+        g_clear_load_op = false;
+        g_pass = Pass{};
+        reset_log();
+        clear_color_target(cmd, s, 0, rgba, 0xF);
+        const size_t begins = g_begins.size(), ends = g_ends.size();
+        flush_pending_clears(cmd);
+        EXPECT(g_begins.size() == begins && g_ends.size() == ends && !g_pass.pending.active,
+               "9c: with the switch off nothing waits, and the flush does nothing");
+        end_pass(cmd);
+        g_clear_load_op = true;
+    }
+
     // 7a. Full-rect clear followed by partial-rect clear on SAME targets -> full-rect uses LOAD_OP_CLEAR, partial uses vkCmdClearAttachments in same pass.
     {
         g_clear_load_op = true;
@@ -812,6 +875,7 @@ int main() {
                        g_begins[0].color_load[1] == VK_ATTACHMENT_LOAD_OP_LOAD,
                    "7e: c0 LOAD_OP_CLEAR, c1 LOAD_OP_LOAD for masked draw");
         }
+        EXPECT(g_desc_disturbed == 1, "7k: the masked clear's draw invalidates the descriptors once");
         end_pass(cmd);
     }
 
@@ -951,8 +1015,14 @@ def check_wiring(draw_src: str) -> None:
         raise SystemExit("FAIL: draw_begin_recording does not call clear_load_op_begin_recording()")
     replay_src = (VK / "vk_replay.cpp").read_text(encoding="utf-8")
     run_sub = block(replay_src, "bool run_submit(")
-    if "else if (rec_cur) end_pass(rec_cur->cmd);" not in run_sub:
-        raise SystemExit("FAIL: run_submit must flush pending clears via end_pass before releasing replay_mu during a burst")
+    # (run_submit holds replay_mu from its first statement to its return: the flush must be after that and before the
+    # stop's return. tests/test_occ_report_list.py runs the burst piece, stopped and not, and counts the flush)
+    body = run_sub[run_sub.index("{") + 1:].lstrip()
+    if not body.startswith("std::lock_guard lk(replay_mu);"):
+        raise SystemExit("FAIL: run_submit no longer takes replay_mu first: its burst flush may run outside the lock")
+    flush = "else if (rec_cur) flush_pending_clears(rec_cur->cmd);"
+    if flush not in run_sub or run_sub.index(flush) > run_sub.index("if (stop) return false;"):
+        raise SystemExit("FAIL: run_submit must flush a burst's waiting clears before it returns, a stop too")
 
 
 def main() -> None:
@@ -975,6 +1045,7 @@ def main() -> None:
         "clear_color_target": block(draw_src, "void clear_color_target("),
         "clear_depth_stencil": block(draw_src, "void clear_depth_stencil("),
         "end_pass": block(draw_src, "void end_pass("),
+        "flush_pending_clears": block(draw_src, "void flush_pending_clears("),
         # (draw()'s loop over the depths it samples: compiled as it stands, 6a and 6e run it)
         "sampled_depth_layouts": block(block(draw_src, "void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d)"),
                                        "for (Texture* t : gfx_depth_sampled()) {"),
@@ -1039,7 +1110,7 @@ def main() -> None:
             (
                 "sampled_depth_flushes_colour_clears",
                 "sampled_depth_layouts",
-                "if (!ps.pending.ds_aspect && t == at.depth && pending_targets_match(ps.pending, at))",
+                "if (!ps.pending.ds_aspect && t == at.depth && !fallback_mesh && pending_targets_match(ps.pending, at))",
                 "if (false)   // broken: the waiting colour clears always go out for the sampled depth",
                 "6l: a colour clear alone waits through the sampled depth's layout change",
             ),
@@ -1053,9 +1124,30 @@ def main() -> None:
             (
                 "sampled_depth_colour_clears_of_other_targets_wait",
                 "sampled_depth_layouts",
-                "if (!ps.pending.ds_aspect && t == at.depth && pending_targets_match(ps.pending, at))",
+                "if (!ps.pending.ds_aspect && t == at.depth && !fallback_mesh && pending_targets_match(ps.pending, at))",
                 "if (!ps.pending.ds_aspect)   // broken: colour clears wait whatever targets the draw has",
                 "6x: the depth other targets' waiting colour clears attach is READ_ONLY when the sampling draw's pass begins",
+            ),
+            (
+                "fallback_mesh_clears_wait",
+                "sampled_depth_layouts",
+                "t == at.depth && !fallback_mesh && pending_targets_match",
+                "t == at.depth && pending_targets_match",
+                "6z: the depth is READ_ONLY when the fallback's dispatch samples it",
+            ),
+            (
+                "burst_flush_ends_open_pass",
+                "flush_pending_clears",
+                "if (pass().pending.active) end_pass(cmd);",
+                "end_pass(cmd);   // broken: an open pass ends too, unlike main",
+                "9b: an open pass with no clear waiting stays open",
+            ),
+            (
+                "burst_flush_does_nothing",
+                "flush_pending_clears",
+                "if (pass().pending.active) end_pass(cmd);",
+                "(void)cmd;   // broken: the waiting clears stay waiting",
+                "9a: a burst's waiting clears go out in a pass of their own",
             ),
             (
                 "self_sampling_flushes",
