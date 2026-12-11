@@ -1,0 +1,25 @@
+{
+  "v": 1,
+  "packages": [
+    {
+      "name": "@longshot/campaign-lib",
+      "version": "0.1.0",
+      "license": "GPL-3.0-or-later",
+      "sha256": "e1e864a926ba993a9f33285f9241b3d43355f6b2958005013678e9ddd6e755e3",
+      "files": [
+        "dist/data/mods.d.ts",
+        "dist/data/mods.js",
+        "dist/data/reach.d.ts",
+        "dist/data/reach.js",
+        "dist/data/read.d.ts",
+        "dist/data/siblings.d.ts",
+        "dist/data/siblings.js",
+        "dist/hud/client.d.ts",
+        "dist/hud/client.js"
+      ]
+    }
+  ],
+  "imports": {
+    "@longshot/campaign-lib/hud/client": "vendor/@longshot/campaign-lib@0.1.0/dist/hud/client.js"
+  }
+}
