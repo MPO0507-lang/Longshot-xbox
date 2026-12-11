@@ -451,7 +451,8 @@ it solid. `materials` says what its parts are by the names of the model's materi
 A material the model does not have is said in the log, and the collision is not made. The model may be the one you draw, or
 a plainer one of fewer triangles (at most 500,000). Triangles are solid from the side they face (counter-clockwise, as glTF
 has them): give a thin wall both. A triangle over 120 m wide is cut, and corners are kept to a millimetre, within 20 km of
-the map's middle.
+the map's middle; cut, the model still has at most 500,000 triangles (a ground plane kilometres across is cut into
+thousands: make it of smaller ones).
 
 `water` is what Link swims in: boxes, `top` the middle of the surface, `size` across, deep and across. The surface you see is
 an actor of the game's placed over it (a water plane of 10 m at scale 1: a scale of `[size / 10, 1, size / 10]`).
@@ -459,7 +460,8 @@ an actor of the game's placed over it (a water plane of 10 m at scale 1: a scale
 It is a compound of the game's own with its ground changed, so it needs nothing but your model. A `.bphsc` of your own making
 may be given in its place. **No navigation mesh and no baked light** are made: characters in such a map walk paths
 ([Paths](#paths-and-patrols)), and the light is that of the map it is `like`. **Preview**: grounds made this way by hand have
-been walked, climbed and swum in; one made by `map()` is yet to be seen.
+been walked, climbed and swum in; one made by `map()` of a model has been stood on (a floor and a platform) in a game run.
+Climbing, water and the materials' steps and sounds made by `map()` are yet to be seen.
 
 ## Changing the game's placements
 

@@ -23,6 +23,9 @@ const COUNTS: usize = 0xC000;
 const PLACEMENTS: usize = 0xC020;
 const NAME: usize = 0xCA20;
 const NAME_SIZE: usize = 0x80;
+// (a map's name is the mod's word, 9 bytes, `_` and its id, at most `plan::ID`: it always fits, and is refused here only
+// were that to change)
+const _: () = assert!(9 + 1 + crate::plan::ID < NAME_SIZE);
 const EXTRA: usize = 0xCAA0;
 const BODIES: usize = 4;
 const BODY: usize = 20;
