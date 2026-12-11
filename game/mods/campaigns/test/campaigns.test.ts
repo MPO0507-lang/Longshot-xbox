@@ -268,6 +268,7 @@ export default {
     assert.equal(labelOf(stories, s), "< Zerim's Campaign >", "left from the first goes round to the last");
     const r = step(stories, 0, s, "a");
     assert.equal(r.apply, 1, "A on another story switches to it");
+    assert.equal(step(stories, 0, { shown: 0, choosing: true }, "a").apply, 0, "A on the story played chooses it too");
     assert.deepEqual(step(stories, 0, { shown: 1, choosing: true }, "b").state, { shown: 0, choosing: false });
     assert.deepEqual(step(stories, 0, { shown: 0, choosing: false }, "right").state, { shown: 0, choosing: false },
       "left and right do nothing outside a choice");

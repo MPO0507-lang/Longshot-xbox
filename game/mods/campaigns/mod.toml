@@ -10,7 +10,7 @@ runtime = "js"
 entry = "src/main.ts"
 permissions = ["mods.host", "ui.titlemenu", "state.read"]
 multiplayer = "all"
-system = { enabled = "always" }
+system = { enabled = "with-mods" }
 
 [game]
 builds = ["*"]

@@ -91,8 +91,9 @@ export function press(
   const n = stories.length;
   if (button === "a") {
     if (!s.choosing) return { state: { shown: s.shown, choosing: true } };
-    // (the story already played: the choice ends, nothing to switch)
-    return s.shown === played ? { state: { shown: played, choosing: false } } : { state: { shown: s.shown, choosing: false }, apply: s.shown };
+    // (the story played chosen too: its switches are made as the list is now, which undoes a switch made in the Mods
+    // tab since the start; choose() asks no restart for it and changes nothing when nothing is to change)
+    return { state: { shown: s.shown, choosing: false }, apply: s.shown };
   }
   if (!s.choosing) return { state: s };
   if (button === "b") return { state: { shown: played, choosing: false } };
