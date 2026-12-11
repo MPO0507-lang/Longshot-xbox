@@ -244,17 +244,19 @@ A mod lists what it takes for itself alone in its manifest's `claims` (the rewar
 profile). Two enabled mods with the same claim are a conflict shown before the game starts
 ([manifest.md](manifest.md#how-the-resolver-decides)). While the game runs, a declared claim is kept for its mod: a call
 of the API that needs a claim (the camera's override, an exclusive input filter) takes it for the mod that makes it, and
-another mod's call is refused with `ClaimError` (`claim`, `holder`) while one holds it or declares it. A mod may take a
-claim it did not declare only while no running mod holds or declares it; it is given back when its handle is released or
-the mod stops, and the Mods tab says what each mod holds or was refused. `claimant(claim)` says which running mod holds a
-claim, or else declares it (or `null`), and `claims()` lists the claims this mod's manifest declares.
+another mod's call is refused with `ClaimError` (`claim`, `holder`) while one holds it or declares it. A mod may take an
+exclusive claim (`camera`, `input.pad`) it did not declare only while no running mod holds or declares it; it is given
+back when its handle is released or the mod stops, and the Mods tab says what each mod holds or was refused.
+`claimant(claim)` says which running mod holds a claim, or else declares it (or `null`), and `claims()` lists the claims
+this mod's manifest declares.
 
 Two claims are shared: `items.rewards` and `items.prices` ([rules.md](rules.md#rewards)). Every mod that adds a reward
 or a price holds them at once, and Longshot refuses only a clash inside them: a reward at a place, or a price for
 offers, another running mod's rule already has (`ClaimError` naming both mods and the place). So a campaign's chests,
 its minigames' prizes and its shops can be separate mods, alone or together. A mod that declares one of them holds it
 alone, as any declared claim: a randomizer keeps every place for itself, and a mod that shares is refused while it runs.
-`claimant` names a shared claim's first holder.
+A declarer enabled while other mods share the claim is refused its own rewards until they stop, and they add no more
+places meanwhile. `claimant` names a shared claim's first holder (its other holders are not listed).
 
 ## Game data stays on the PC
 
