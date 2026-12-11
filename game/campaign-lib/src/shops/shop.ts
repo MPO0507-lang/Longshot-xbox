@@ -160,7 +160,8 @@ const GAME_MAP = /^[A-Z][A-Za-z0-9]*(_[A-Za-z0-9]+)*_(Child|Adult)(_(Alternative
 /** A placement's `Hash`, as Longshot's placement patches and the catalog tool write it. */
 const HASH = /^0x[0-9a-f]{1,16}$/;
 
-/** A game map's folder under `Banc/` and the name the game plays it by: its name without its age and variant. */
+/** A game map's folder under `Banc/`: its name without its age and variant. (The game plays it by its full name, with
+ *  its age: `state().map`, which rules.prices matches.) */
 export const gameMapFolder = (map: string): string => map.replace(/_(Alternative|MQ)$/, "").replace(/_(Child|Adult)$/, "");
 
 /** A placement id as `rules.prices` takes a giver: 16 hex digits, no `0x`. */
