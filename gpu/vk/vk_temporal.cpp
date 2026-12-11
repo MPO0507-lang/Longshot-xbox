@@ -980,8 +980,9 @@ uint32_t bones_used(const SkinnedDraw& k) {
     for (int64_t i = 0; i < n; i++) {
         const uint8_t* q = v.data() + (size_t)i * k.stride;
         for (int set = 0; set < k.sets; set++)
-            for (int j = 0; j < ((k.formats & (dlss_actor::kSingle << set)) ? 1 : (k.formats & (dlss_actor::kPair << set)) ? 2 : 4);
-                 j++) {   // (one in a single set, two in a pair; a set without weights weighs 1)
+            // (one in a single set, two in a pair, less the slots past the influences the game takes; a set without
+            // weights weighs 1)
+            for (int j = 0; j < (int)dlss_actor::slots_taken(k.formats, k.sets, set); j++) {
                 if (!(k.formats & (dlss_actor::kNoWeight << set)) && !q[k.weights[set] + j]) continue;
                 uint32_t joint = 0;
                 if (k.formats & (dlss_actor::kByteJoints << set)) joint = q[k.joints[set] + j];
@@ -1471,6 +1472,18 @@ void temporal_note_skinned_draw(const SkinnedDraw& k) {
         waited += (std::chrono::steady_clock::now() - w).count();
     };
     const auto spent = [&] { s.actor_ns += (std::chrono::steady_clock::now() - t0).count() - waited; };
+    // (the draw's object block from 0x30, as this draw sees it (ub_read, below): the influences the game's vertex stage takes of
+    // a vertex, then at 0x40 the origin it adds. The layout can hold a slot more than the game takes, 8 for 7 and 4 for 3, and
+    // that slot is not a weight: dlss_actor.h kTakenShift. Without the count, Link's arms, hands and legs were drawn again in
+    // the wrong place and kept the camera's motion. A block that cannot be read: every slot of the layout, as before)
+    uint8_t block[0x1c];
+    const bool have_block = ub_read(k.object + 0x30, block, sizeof block);
+    SkinnedDraw taken = k;
+    if (have_block) {
+        uint32_t influences = 0;
+        std::memcpy(&influences, block, sizeof influences);
+        taken.formats = dlss_actor::with_taken(k.formats, influences);
+    }
     const uint64_t model = dlss_actor::key(k.vbuf, k.ibuf, k.count, k.base_vertex, k.program, 0);
     uint32_t nbones = 0;
     {
@@ -1480,7 +1493,7 @@ void temporal_note_skinned_draw(const SkinnedDraw& k) {
         auto mb = s.model_bones.find(model);
         if (mb == s.model_bones.end()) {
             if (s.model_bones.size() > 4096) s.model_bones.clear();
-            mb = s.model_bones.emplace(model, bones_used(k)).first;
+            mb = s.model_bones.emplace(model, bones_used(taken)).first;
         }
         nbones = (uint32_t)std::min<uint64_t>(mb->second, std::min<uint64_t>(k.bones_size / 48, 280));
         if (!nbones) return spent();
@@ -1500,14 +1513,15 @@ void temporal_note_skinned_draw(const SkinnedDraw& k) {
     bool read = false;
     if (!live) {
         pose.resize(16 + (size_t)nbones * 48);
-        read = ub_read(k.object + 0x40, pose.data(), 12) && ub_read(k.bones, pose.data() + 16, (uint64_t)nbones * 48);
+        read = have_block && ub_read(k.bones, pose.data() + 16, (uint64_t)nbones * 48);
+        if (read) std::memcpy(pose.data(), block + 0x10, 12);   // (the origin, at the block's 0x40)
     }
     take();
     std::lock_guard lk(s.mu, std::adopt_lock);
     if (s.skins.size() >= 512) s.skins.clear();   // (no upscale for a while: what was kept is stale)
     if (s.skins.empty()) s.pose_bytes.clear();    // (a frame's first: the poses read before are gone with their skins)
     State::Skin d;
-    d.k = k;
+    d.k = taken;
     d.nbones = nbones;
     if (read) {
         d.pose = (uint32_t)s.pose_bytes.size();
