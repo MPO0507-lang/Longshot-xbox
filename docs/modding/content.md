@@ -349,7 +349,7 @@ import { place, prop } from "longshot/content";
 
 const table = prop({
   id: "PicnicTable",
-  mesh: "models/table.lsmesh",                // scripts/blender_static_mesh.py's export (assets.md#static-meshes)
+  mesh: "models/table.lsmesh",                // Longshot.exe mod mesh table.glb (assets.md#static-meshes)
   textures: {
     basecolor: "textures/table_basecolor.png",
     normal: "textures/table_normal.png",      // OpenGL (+Y); optional, as are roughness and metallic

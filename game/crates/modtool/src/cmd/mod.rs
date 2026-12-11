@@ -11,6 +11,7 @@ pub(crate) mod game_test;
 pub(crate) mod init;
 pub(crate) mod install;
 pub(crate) mod live;
+pub(crate) mod mesh;
 pub(crate) mod pack;
 pub(crate) mod permissions;
 pub(crate) mod run;

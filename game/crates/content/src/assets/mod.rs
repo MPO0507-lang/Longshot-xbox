@@ -17,7 +17,7 @@
 //!
 //! The formats: [`bfres`] (models), [`bntx`] (textures) and its [`bc7`] blocks, [`png`] and [`ktx2`] (a mod's
 //! images), [`bwav`] (a mod's sound made one of the game's streams), [`gltf`] (a mod's own model, drawn by the world
-//! layer, not made a game file).
+//! layer, not made a game file; and [`lsmesh`], made a static mesh file for a prop's or actor's `mesh`).
 
 pub mod bc7;
 pub mod bfres;
@@ -25,6 +25,7 @@ pub mod bntx;
 pub mod bwav;
 pub mod gltf;
 pub mod ktx2;
+pub mod lsmesh;
 pub mod png;
 pub mod recipe;
 

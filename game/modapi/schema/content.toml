@@ -56,7 +56,7 @@ export type ContentActor = {
    *  (`{ Mt_Body_Animal_Cucco_Alb: "skins/red_body.png" }`, at most 32): the model and the textures are made on the
    *  player's PC from their game (docs/modding/assets.md#skins). Not with `model`. */
   readonly skin?: { readonly [texture: string]: ContentSkinImage };
-  /** A static mesh of the mod's (`.lsmesh`, as `scripts/blender_static_mesh.py` exports it) drawn by one shape of the
+  /** A static mesh of the mod's (`.lsmesh`, as `Longshot.exe mod mesh` makes it of a glTF) drawn by one shape of the
    *  copied model, with that shape's material (`{ file: "models/table.lsmesh", shape: "pCube6_low__Mt_Cloth_Bed_A1" }`):
    *  the model is made on the player's PC from their game (docs/modding/assets.md#static-meshes). Not with `model`. */
   readonly mesh?: { readonly file: string; readonly shape: string };
@@ -76,7 +76,7 @@ export type ContentPropMaterial =
 export type ContentProp = {
   /** The mod's own name for it: a letter, then letters and digits, at most 24 (shared with its items and actors). */
   readonly id: string;
-  /** Its static mesh: a `.lsmesh` file of the mod's, as `scripts/blender_static_mesh.py` exports it (feet at the origin,
+  /** Its static mesh: a `.lsmesh` file of the mod's, as `Longshot.exe mod mesh` makes it of a glTF (feet at the origin,
    *  metres, one material). */
   readonly mesh: string;
   /** Its material's images, PNG files of the mod's: `basecolor`, and `normal` (OpenGL, +Y), `roughness` and `metallic`

@@ -80,43 +80,31 @@ deformation, no animation retargeting, and no custom collision mesh in this vers
 behaviour remain in effect: the table above is still a bed to the game (it draws where placed, but has
 no collision yet). Test those separately before using a mesh for a moving NPC or equipment.
 
-Export an author-owned Blender mesh with the repository's exporter:
+Make the `.lsmesh` with the mod tool, from a glTF (`.glb`, or `.gltf` with its files beside it) exported from
+Blender, Maya or any other tool:
 
 ```sh
-blender --background --python scripts/blender_static_mesh.py -- table.blend \
-  --object Table --out models/table.lsmesh --height 0.8 --triangles 20000
+Longshot.exe mod mesh table.glb --out models/table.lsmesh --height 0.8
 ```
 
-The same script accepts `.glb`, `.gltf`, `.obj` and `.fbx`. `--yaw` rotates the export about world up. It exports evaluated
-geometry without saving the source, optionally reduces its triangle count, centers the feet at the origin and sets the
-height in metres. It flips Blender's UV vertical axis to match PNG rows and adjusts tangent handedness. Apply mirrored
-transforms first. The mesh needs one material and UVs in 0..1. Export images as PNG
-and bind them with `skin`; the exporter does not copy textures automatically.
+It writes `models/table.lsmesh` and `models/table_basecolor.png` (`--image` names another file): pass both to `prop`
+or to `mesh` and `skin`. No game file is read. The model stands on its base, centred on X and Z, at its own size in
+metres (glTF's unit), `--scale`d, or at `--height` metres; `--yaw` turns it about Y first. glTF's axes are the game's:
+Y up, +Z forward.
 
-For several diffuse materials, prepare a non-overlapping atlas UV layer covering **every** material and bake their
-evaluated colours before combining the meshes. Copying the first image from each material loses node tints, layered
-colours and vertex colours. In Blender Python, `scripts/blender_material_atlas.py` provides
-`bake_basecolor(objects, "Atlas", "basecolor.png")`: it uses Cycles' diffuse colour pass with lighting excluded,
-preserves source render UVs, and refuses faces without a node material. Keep the source render UV layer active for
-sampling; the named atlas layer is the bake destination. Resolve external images and UDIM paths first. This helper
-does not bake metallic/transmission materials, normals, roughness or transparency; those need separate preparation.
-Inspect the atlas and model before exporting, including faces hidden by mask modifiers.
+What it reads of the glTF: every triangle of the default scene with its nodes' transforms, normals, the base colour
+texture's coordinates, and each material's base colour (its PNG texture times its factor). Several materials, or a
+texture that repeats (coordinates outside 0 to 1), make one atlas: each base colour gets a padded tile, and a triangle
+that repeats its texture is cut at each repeat's edge so every piece maps into its tile. `--atlas` sets its side
+(2048 pixels; at most 4096, the largest image a skin reads). For large lineups, keep 2K atlases: many independent 4K
+material sets can exhaust the game's actor resource pools even when the PC has free memory, and a PNG's file size does
+not reflect its resident memory cost. One material whose coordinates stay within 0 to 1 keeps its texture as it is.
 
-For materials already represented by image maps, `scripts/blender_static_atlas.py` provides
-`prepare(objects, materials, output_directory)`, returning a combined Blender mesh and triangle counts by material.
-`materials` maps exact Blender material names to `{ "basecolor": "colour.png", "normal": "normal.png",
-"normal_y": "+", "roughness": "roughness.png" }`. Normal and roughness maps are optional (flat normal and 0.6
-roughness defaults); `normal_y: "-"` converts DirectX maps. It preserves evaluated transforms and split normals,
-clips repeating UVs at tile boundaries, and pads every atlas tile. Missing mappings fail. An explicit
-`{ "omit": "reason" }` excludes a surface; do not use it to hide materials you have not identified. Optional
-`alpha_cutoff: 0.5` approximates texture transparency by subdividing and discarding triangles. Thin features can
-lose detail: this does not add transparent runtime materials. The helper does not translate shader graphs or
-guess packed texture channels. Save the prepared object and pass it to `blender_static_mesh.py`.
-The atlas is at most 4096 pixels a side, the largest image a skin reads. Materials are read from each object's slots,
-so an object-linked material counts, and from the evaluated faces, so a modifier's faces (a Solidify shell's
-material offset) need a mapping too. Uniform maps are written as 4x4 textures. For large lineups, start with 2K atlases: many independent 4K material
-sets can exhaust the game's actor resource pools even when the PC has free memory. PNG file size does not reflect
-the textures' resident memory cost.
+Not read: JPEG textures (export PNG: Blender's glTF exporter's Images option), normal, roughness and other maps of an
+atlas, alpha (`MASK` and `BLEND` draw opaque, and the tool says so), vertex colours, skins, animations and morph
+targets (the rest pose is exported). With one material and coordinates within 0 to 1, that material's own normal and
+roughness images fit the mesh: pass them to `prop`'s `textures`. Bake node-based (procedural) materials to images in
+your tool before exporting. There is no triangle reduction: reduce detail in your tool, within the limits below.
 
 The `.lsmesh` contains only the author's geometry, never game data. Limits: 200,000 vertices, 200,000 triangles,
 finite attributes and a resulting model under 256 MiB. Unsupported template attributes, non-identity roots, missing
