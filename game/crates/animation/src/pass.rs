@@ -243,62 +243,48 @@ impl Answer {
     }
 
     fn publish_runs<'a>(runs: impl Iterator<Item = (&'a PassRun, *mut u8)>, mut wrote: impl FnMut(&PassRun)) {
-        let mut span: Option<(u64, u64)> = None;
+        let mut page = u64::MAX;
+        let (mut at, mut len) = (0, 0);
         for (r, p) in runs {
             let n = r.n as usize;
             // SAFETY: `p` is the host pointer of the run's n guest bytes and `r.bytes` its n bytes in the store
             // (`accept`), apart.
             unsafe { copy(p, r.bytes, n) };
             wrote(r);
-            let (a, e) = (r.at, r.at + u64::from(r.n));
-            span = match span {
-                Some((lo, hi)) if (lo >> 12) == (a >> 12) && (a >> 12) == ((e - 1) >> 12) => {
-                    Some((lo.min(a), hi.max(e)))
-                }
-                old => {
-                    if let Some((lo, hi)) = old {
-                        mark(lo, hi - lo);
-                    }
-                    Some((a, e))
-                }
-            };
+            let first_page = r.at >> 12;
+            if first_page == page && (r.at + u64::from(r.n) - 1) >> 12 == page {
+                // This run falls on a page already covered by the pending mark.
+                continue;
+            }
+            if len != 0 {
+                mark(at, len);
+            }
+            (page, at, len) = (first_page, r.at, u64::from(r.n));
         }
-        if let Some((lo, hi)) = span {
-            mark(lo, hi - lo);
+        if len != 0 {
+            mark(at, len);
         }
     }
 }
 
-/// `n` bytes copied from `s` to `d` (apart), the short runs the pass writes inline rather than through `memcpy`.
+/// Copy `n` bytes from `s` to `d`. Use fixed-size copies for frequent run lengths.
 ///
 /// # Safety
 ///
 /// `s` readable and `d` writable for `n` bytes, apart.
 #[inline(always)]
 unsafe fn copy(d: *mut u8, s: *const u8, n: usize) {
-    // SAFETY (each arm): the caller's: n bytes at s and at d; unaligned reads and writes of the widths inside them.
+    use core::ptr::copy_nonoverlapping;
+    // SAFETY: the caller supplies n bytes at s and at d. Each fixed-size copy is within those bytes.
     unsafe {
-        if n >= 16 {
-            let mut i = 0;
-            while i + 16 <= n {
-                d.add(i).cast::<u128>().write_unaligned(s.add(i).cast::<u128>().read_unaligned());
-                i += 16;
-            }
-            if i < n {
-                d.add(n - 16).cast::<u128>().write_unaligned(s.add(n - 16).cast::<u128>().read_unaligned());
-            }
-        } else if n >= 8 {
-            let (x, y) = (s.cast::<u64>().read_unaligned(), s.add(n - 8).cast::<u64>().read_unaligned());
-            d.cast::<u64>().write_unaligned(x);
-            d.add(n - 8).cast::<u64>().write_unaligned(y);
-        } else if n >= 4 {
-            let (x, y) = (s.cast::<u32>().read_unaligned(), s.add(n - 4).cast::<u32>().read_unaligned());
-            d.cast::<u32>().write_unaligned(x);
-            d.add(n - 4).cast::<u32>().write_unaligned(y);
-        } else {
-            for i in 0..n {
-                d.add(i).write(s.add(i).read());
-            }
+        match n {
+            1 => copy_nonoverlapping(s, d, 1),
+            2 => copy_nonoverlapping(s, d, 2),
+            4 => copy_nonoverlapping(s, d, 4),
+            8 => copy_nonoverlapping(s, d, 8),
+            20 => copy_nonoverlapping(s, d, 20),
+            84 => copy_nonoverlapping(s, d, 84),
+            _ => copy_nonoverlapping(s, d, n),
         }
     }
 }
