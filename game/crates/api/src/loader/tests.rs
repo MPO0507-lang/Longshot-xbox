@@ -5765,6 +5765,32 @@ fn the_services_know_which_mods_load_from_the_content_stage() {
     assert_ne!(without, with, "the plan kept without a/off is not the plan with it");
 }
 
+/// `hasMod` takes any id, not only a mod's dependencies (the campaign systems ask for their siblings by id): the plan
+/// a content module made while a mod it does not name loaded is not the plan without that mod.
+#[test]
+fn a_kept_plan_follows_every_mod_hasmod_can_ask_not_only_dependencies() {
+    let disk = Arc::new(MemDisk::new());
+    let plain = |id: &str| format!("id = \"{id}\"\nname = \"M\"\nversion = \"1.0.0\"\napi = \"0.3\"\n");
+    disk.put("/p/mods/a/on/mod.toml", plain("a/on"));
+    disk.put("/p/mods/a/other/mod.toml", plain("a/other"));
+    let key = |profile: &str| {
+        disk.put("/p/profile.json", profile);
+        let mut l = Loader::new(config(&disk, &[]));
+        l.scan();
+        let services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+        l.tell_loading(&services);
+        let m = l.manifest("a/on").expect("its manifest");
+        (
+            services.loads_mod("a/other"),
+            l.plan_key(&services, &ModId::new("a/on"), Path::new("/p/mods/a/on"), None, &m, &[]),
+        )
+    };
+    let (off, without) = key("{\"mods\":[{\"id\":\"a/on\"},{\"id\":\"a/other\",\"on\":false}]}");
+    let (on, with) = key("{\"mods\":[{\"id\":\"a/on\"},{\"id\":\"a/other\"}]}");
+    assert!(!off && on, "hasMod(\"a/other\") answers false, then true");
+    assert_ne!(without, with, "the plan kept while a/other was off is not the plan with it on");
+}
+
 /// A campaign made of Longshot's own systems: the system mod it names in its dependencies is brought by it (its saves'
 /// profile counts that one: `longshot-game`'s `choose_saves`), and no other system mod is; with no campaign played,
 /// none is.
