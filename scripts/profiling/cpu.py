@@ -154,12 +154,13 @@ def load_guest(rows):
 
 
 def guest_row(sym):
-    """the guest map's row of a lifted function f_<guest address> (or a body or part of it: __s<n>, .p<n>, .cold.<n>): None
-    when not lifted or no map, () when unmapped"""
+    """the guest map's row of a lifted function f_<guest address> (or a body or part of it: its wrapped body f_1<entry>,
+    __s<n>, .p<n>, .cold.<n>): None when not lifted or no map, () when unmapped"""
     m = re.match(r"^f_([0-9a-fA-F]{8,16})(?:__s\d+)?(?:\.\w+)*$", sym)
     if not m or not GUEST["rows"]:
         return None
-    a = int(m.group(1), 16)
+    h = m.group(1)
+    a = int(h[1:] if len(h) == 9 and h[0] == "1" else h, 16)   # (a wrapped body: f_1 before the 8-digit entry)
     i = bisect.bisect_right(GUEST["starts"], a) - 1
     if i >= 0 and a < GUEST["rows"][i][1]:
         return GUEST["rows"][i]

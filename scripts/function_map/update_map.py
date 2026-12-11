@@ -643,7 +643,7 @@ def read_samples(runs, maps, readobj, fn_of, gaps, top=8):
                    | {k for f in t_fn.values() for (k, _), _ in f.most_common(top)})
     mangled = [k for k in shown if k.startswith(("_Z", "_R"))]
     ro = (shutil.which(readobj) or readobj) if readobj else None   # (--readobj llvm-readobj: the one on PATH)
-    side = shutil.which("llvm-cxxfilt", path=str(Path(ro).parent)) if ro else None
+    side = next((str(p) for e in ("", ".exe") if ro and (p := Path(ro).with_name("llvm-cxxfilt" + e)).is_file()), None)
     tool = (side or psym.demangler()) if mangled else None
     nice = {}
     if tool:
@@ -657,6 +657,8 @@ def read_samples(runs, maps, readobj, fn_of, gaps, top=8):
                 short = collections.Counter([psym.bare(d) for d in out] + [k for k in shown if k not in full])
                 # (an overload keeps its parameters when another shown name has the same short form)
                 nice = {m: psym.bare(d) if short[psym.bare(d)] == 1 else d for m, d in full.items()}
+                same = collections.Counter(nice.values())   # (still one label for two symbols, e.g. D0/D1 destructors: mangled)
+                nice = {m: n if same[n] == 1 else m for m, n in nice.items()}
         except (OSError, subprocess.SubprocessError):
             pass
     lab = lambda k: nice.get(k, k)
