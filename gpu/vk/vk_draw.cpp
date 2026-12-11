@@ -2236,12 +2236,15 @@ VkResult cached_graphics(const VkGraphicsPipelineCreateInfo* ci, VkPipeline* pl)
 /// (longshot) The driver's compute compiles, as many at once as the memory holds (compute_gate.h): on Mesa's Intel driver each
 /// of the game's large compute programs holds gigabytes while it compiles, and one per preparation worker does not fit in
 /// 32 GB. On RADV with an integrated GPU too: a first start making the mesh fallback's compute pipelines on every CPU runs a
-/// 12 GB PC out of memory. RX_VK_COMPUTE_AT_ONCE=<n>: at most n on any GPU, 0: no limit
+/// 12 GB PC out of memory. On AMD's proprietary driver too: 12 to 24 of its compiles at once froze 16 GB Windows PCs paging,
+/// in the preparation and at the start (#3621, #3692). RX_VK_COMPUTE_AT_ONCE=<n>: at most n on any GPU, 0: no limit
 uint64_t memory_available_mb() {
 #ifdef _WIN32
     MEMORYSTATUSEX m{};
     m.dwLength = sizeof m;
-    return GlobalMemoryStatusEx(&m) ? (uint64_t)(m.ullAvailPhys >> 20) : compute_gate::kUnknownMB;
+    // (the commit left too: it runs out first where the page file is small, #3692)
+    return GlobalMemoryStatusEx(&m) ? compute_gate::windows_available_mb(m.ullAvailPhys >> 20, m.ullAvailPageFile >> 20)
+                                    : compute_gate::kUnknownMB;
 #else
     FILE* f = fopen("/proc/meminfo", "r");
     if (!f) return compute_gate::kUnknownMB;
@@ -2300,6 +2303,19 @@ compute_gate::Gate& compute_compiles() {
                      (unsigned long long)compute_gate::kReserveMB, (unsigned long long)compute_gate::kRadvBigMB,
                      compute_gate::kRadvBigPhis, (unsigned long long)compute_gate::kRadvMidMB, compute_gate::kRadvMidPhis,
                      (unsigned long long)compute_gate::kRadvMB, compute_gate::kMost, (unsigned long long)(dev.facts.ram >> 20));
+        } else if (dev.driver_id == VK_DRIVER_ID_AMD_PROPRIETARY) {
+            // (#3621, #3692, #3657, #3396: 12 to 24 of its compiles at once, 1.6 GB or so each, froze 16 GB PCs paging. On any
+            // PC: where the memory is there, as many run as before, up to kMost)
+            const uint64_t avail = memory_available_mb();
+            const uint64_t budget = compute_gate::budget_for(avail);
+            gate.set(0, true, budget);
+            logf("vk: compute pipelines: as many compiled at once as %llu MB hold (%llu MB available now, the least of the free "
+                 "memory and the commit left; %llu left to the PC), %llu MB for a mesh fallback stage or one held to 32 lanes, "
+                 "%llu MB for another, at most %u; one at a time without the memory (AMD's driver; RX_VK_COMPUTE_AT_ONCE=<n> or 0 "
+                 "says otherwise)",
+                 (unsigned long long)budget, (unsigned long long)(avail == compute_gate::kUnknownMB ? 0 : avail),
+                 (unsigned long long)compute_gate::kReserveMB, (unsigned long long)compute_gate::kAmdHeavyMB,
+                 (unsigned long long)compute_gate::kAmdMB, compute_gate::kMost);
         }
     });
     return gate;
@@ -2406,6 +2422,7 @@ bool compute_refused(const ComputeDescribed& d, bool pinned) {
 /// Intel compiler was measured to take (weight: held to 32 lanes or not, its phis, a mesh fallback stage or not)
 uint64_t compute_weight(const VkComputePipelineCreateInfo& ci) {
     if (dev.facts.radv()) return compute_gate::weight_radv(compute_described.phis);
+    if (dev.driver_id == VK_DRIVER_ID_AMD_PROPRIETARY) return compute_gate::weight_amd(compute_pinned(ci), compute_described.fallback);
     return compute_gate::weight(compute_pinned(ci), compute_described.phis, compute_described.fallback);
 }
 /// A compile's turn at the gate, for as long as it lives. A create call that only asks the caches compiles nothing and takes

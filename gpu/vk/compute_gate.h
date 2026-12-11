@@ -38,8 +38,11 @@
 // fallback_size_policy.h measured, as the Intel weights are twice theirs: about 2.9 GB for the two stages of 80,000 phis on
 // GFX9 and later, under 700 MB for those up to 29,400 phis (both on discrete cards); the rest, far smaller, at twice what
 // Mesa's Intel compiler took for most of them, under 200 MB (weight_radv: kRadvBigMB, kRadvMidMB, kRadvMB). None of the three
-// was measured on an APU (RDNA 2 or 3). Where the memory is there, as many run as before (up to kMost); where it is short,
-// the large ones run alone and the others wait for it. What is available is the system's (MemAvailable on Linux), or less
+// was measured on an APU (RDNA 2 or 3). And on AMD's proprietary driver, on any PC: on a 16 GB PC the start's pass over the
+// mesh fallback (precompile_at_create, a worker on every CPU) and the preparation ran 12 to 24 of its compiles at once, each
+// 1.6 GB or so, and the PC froze paging (#3621, #3692, #3657, #3396); weight_amd (kAmdHeavyMB, kAmdMB). Where the memory is there, as many run as before (up to kMost); where it is short,
+// the large ones run alone and the others wait for it. What is available is the system's (MemAvailable on Linux; on Windows the least of the free memory and the commit left,
+// windows_available_mb), or less
 // where the process's cgroup sets a limit (memory.max: a systemd slice with MemoryMax, a container), whose OOM killer ends
 // the game whatever the system has (cgroup_room_mb). RX_VK_COMPUTE_AT_ONCE=<n>: at most n at once on any GPU, whatever the
 // memory; 0: no limit, as before. gpu/vk/tests/compute/compute_gate.cpp.
@@ -74,6 +77,13 @@ constexpr uint32_t kRadvMidPhis = 10000;
 constexpr uint64_t kRadvMidMB = 1536;
 constexpr uint64_t kRadvMB = 512;   // (twice the under 200 MB Mesa's Intel compiler took for most: not RADV's own figure)
 constexpr uint64_t kRadvSmallRamMB = 13312;   // (a 12 GB PC is under it; a 16 GB PC or a Steam Deck, about 14.5 GB, is not)
+// (AMD's proprietary driver, amdvlk64 on Windows: its compiler held 38.5 GB of private memory over 24 compiles at once of the
+// mesh fallback's compute stages, about 1.6 GB each, on a 16 GB RX 580 PC that froze paging (Longshot #3621); the whole PC
+// froze the same way loading pipelines at the start on an RX 6600M, 6700 XT and 5700 XT with 16 GB (#3692, #3657, #3396).
+// A mesh fallback stage or a compile held to 32 lanes, those 18-80 s compiles, weighs twice that; another twice the
+// preparation's measured 400-520 MB a worker (prepare_workers.h)
+constexpr uint64_t kAmdHeavyMB = 3072;
+constexpr uint64_t kAmdMB = 1024;
 
 /// A compile's weight: held to 32 lanes or not, how many phis its SPIR-V has, and whether it is a mesh fallback stage
 inline uint64_t weight(bool pinned, uint32_t phis, bool mesh_fallback = false) {
@@ -83,6 +93,16 @@ inline uint64_t weight(bool pinned, uint32_t phis, bool mesh_fallback = false) {
 /// A compile's weight on RADV: by its SPIR-V's phis alone (its compiler's memory grows with them, whatever the lanes)
 inline uint64_t weight_radv(uint32_t phis) {
     return phis >= kRadvBigPhis ? kRadvBigMB : phis >= kRadvMidPhis ? kRadvMidMB : kRadvMB;
+}
+
+/// A compile's weight on AMD's proprietary driver: a mesh fallback stage or one held to 32 lanes, kAmdHeavyMB; another, kAmdMB
+inline uint64_t weight_amd(bool pinned, bool mesh_fallback) { return pinned || mesh_fallback ? kAmdHeavyMB : kAmdMB; }
+
+/// What is available on Windows, in MB: the least of the free physical memory and the commit left (the commit limit, RAM and
+/// page file, less the commit charge). Past the commit limit an allocation fails, and near it Windows pages everything out:
+/// with 16 GB and 2.4 GB of page file the commit runs out long before the free memory says so (#3692)
+inline uint64_t windows_available_mb(uint64_t avail_phys_mb, uint64_t avail_commit_mb) {
+    return std::min(avail_phys_mb, avail_commit_mb);
 }
 
 /// Whether RADV's compiles are gated by the memory by default: an integrated GPU (its memory is the system's) on a PC with
