@@ -135,6 +135,35 @@ start events that cast the copied character. Variants of a character name one sc
 is the file, whichever of them was named, and two different talks of one mod on one file are `plan.talk` (one patch
 of the same layer would silently win).
 
+**A game character's talk under a flag.** `changeActor({ actor, talk, when })` (`Content::flag_talks`,
+`flag_talk_patches`, the user's decision of 2026-12-10: a keeper, a host or a task giver keeps its game talk while the
+flag is clear) leaves the schedule file unpatched and patches the talk's flow instead. Two ways were weighed. A story
+schedule of the mod's own (`ConditionalSchedule` entry, `ConditionFlag` the flag) would keep the flow as it is, but the
+first entry whose condition holds wins (the game's keeper file has one already, `KokiriForest_Shop_Talking`, set by his
+own talk's camera subflow), so one entry of ours would replace the day of every story state while the flag is set, and
+a keys patch cannot copy each state's actions; and indices of the list shift under the routines' ops. The check in the
+flow keeps every schedule byte-identical and every game event of the flow as it was (the evfl writer keeps each byte of
+the file up to its relocation table; the entry point's start is the one index moved). Each `OnPlayerTalk` row
+(`GameSchedule::talk_rows`) is read in the events' table as for the copy below; each flow file and entry point must be
+the game's (`evfl::action_switches` reads the entry point). The patch (`patches/talk-when-<n>.json`) is an `actor` op
+(the flow's `GameDataActor` given `EventQueryIsGameDataBool`: the branch's check needs it, and not every talk flow
+has it), one `subflow` to the mod's flowchart and entry point with no next (the talk ends there), and a `branch`
+before `@<entry>` for each entry point. A subflow into another flowchart takes no actor param: the game's own talks
+call others so (`Npc_Kokiri_001_Shop_Child`'s `Talk` calls `Npc_Kokiri_010_Child:DekuShield_TutorialTalk`, `InitTalk`,
+`DisplayShop` with none), the starter being one binding for the event. The mod's row is found in its own `patch` of a
+table whose path starts `RSDB/EventSetting.` (an `add` of that key: `FlowchartFileName`, `EntryPointName` from its
+`value` or `set`, else the game row it copies `from`), else in the game's table. The game loads a talk's subflows from
+`RSDB/GameAnalyzedEventInfo.Product.<n>` (its row's `SubFlowList`, a list of flowchart names in the order of their
+names, case aside), the table of the events' table's product number (`event_info_of`; the game ships both as 111):
+every row of the events' table that starts at a checked entry point gets the mod's flowchart and its own row's list
+(its patch's, else the copied row's, else the game's row's) inserted at their places, as a rows `set` of
+`SubFlowList` (`patches/talk-when-loads.json`). Rows of the events' table that start there but are not the character's
+are named in the flow patch's description: the game's flows serve several talks in 33 of 2217 (flow, entry point)
+pairs, most of them one character's rows in two schedules (`MiniGame_Diving`'s `Ready_Npc_Zora_001_Talk`), a few a
+story's cast (`SageOfSpirit`'s `Step02_Npc_Gerudo_001_Talk`). `Content::talks` leaves a talk under a flag out, so the
+game's talk is still copied to a day of the mod's. The fake game (no files) takes the actor's talk for its own flow's
+entry point `Talk`, and patches no loads.
+
 **The places' numbers, and the character's own talk.** A game run of `content.schedule` on Npc_Hylia_012_Child (the
 child's Kakariko; its game day is `Action5` three times and `Action2`) showed its own talk answering only at the
 stage's `Action2` and `Action5` of a five-place day, and ending as it started at `Action1`, `3`, `4` and on a

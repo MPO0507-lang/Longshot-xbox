@@ -537,6 +537,7 @@ mod tests {
             "content.schedule.keepTalk",
             "content.patrol.keepTalk",
             "content.changeActor.talk",
+            "content.changeActor.when",
             "content.schedule.copyTalk",
             "content.patrol.copyTalk",
         ] {
