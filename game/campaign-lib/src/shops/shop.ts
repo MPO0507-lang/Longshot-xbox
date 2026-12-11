@@ -74,15 +74,21 @@ export type GameOffer = {
   readonly item?: string;
   /** Its price in rupees, in place of the game's; left out, the game's. */
   readonly price?: number;
-  /** The goods placement (its `Hash`, `0x...`, in the map's dynamic placements) where `goods` is set out in place of
-   *  the game's goods. */
+  /** The goods placement (its `Hash`, `0x...`) where `goods` is set out in place of the game's goods. */
   readonly placement?: string;
+  /** The map's file that holds `placement`: `static` (the game's shops keep their goods there: the default) or
+   *  `dynamic`, as `read.placements` gives a placement's `layer`. */
+  readonly layer?: Layer;
 };
+
+/** A map's two files of placements, as `read.placements` and Longshot's `content.place` name them. */
+export type Layer = "static" | "dynamic";
+const LAYERS: readonly Layer[] = ["static", "dynamic"];
 
 /** A game shop changed in place: the game map it is in, its keeper's placement, the goods changed. */
 export type GameShop = {
-  /** The game map, as the game's files name it with its age (`KokiriForest_Child`): its prices are that map's (by
-   *  its name without the age, as the game names the map it plays), its placements its dynamic file's. */
+  /** The game map, as the game's files name it with its age (`KokiriForest_Child`): its placements are that map's
+   *  files', its prices that map's. */
   readonly map: string;
   /** The keeper's placement id (`0x...`): its prices are that keeper's alone (a map with two shops). */
   readonly giver?: string;
@@ -161,15 +167,22 @@ export const gameMapFolder = (map: string): string => map.replace(/_(Alternative
 export const giverId = (hash: string): string => hash.slice(2).padStart(16, "0");
 
 function readGameOffer(v: Json, at: At): GameOffer {
-  const o = object(v, at, ["goods", "item", "price", "placement"]);
+  const o = object(v, at, ["goods", "item", "price", "placement", "layer"]);
   const item = optional(o, "item", at, (x, a) => text(x, a, { pattern: GAME_NAME }));
   const price = optional(o, "price", at, (x, a) => number(x, a, { min: 0, max: 999, whole: true }));
   const placement = optional(o, "placement", at, (x, a) => text(x, a, { pattern: HASH }));
+  const layer = optional(o, "layer", at, (x, a) => {
+    const l = text(x, a);
+    if (!(LAYERS as readonly string[]).includes(l)) a.fail(`"${l}" is not a map's file of placements (${LAYERS.join(" or ")})`);
+    return l as Layer;
+  });
+  if (layer !== undefined && placement === undefined) at.field("layer").fail("is the file of the offer's placement: it has none");
   return {
     goods: text(o.goods ?? at.field("goods").fail("wants the game's goods it is (Shop_Weapon_Shield_Deku)"), at.field("goods"), { pattern: GAME_ACTOR }),
     ...(item !== undefined ? { item } : {}),
     ...(price !== undefined ? { price } : {}),
     ...(placement !== undefined ? { placement } : {}),
+    ...(layer !== undefined ? { layer } : {}),
   };
 }
 
@@ -256,8 +269,10 @@ function readLines(v: Json, at: At): { readonly [line in SaleLine]?: Localized }
 }
 
 /** The game shops' goods set out in place of the game's (each offer's `placement`), as Longshot's placement patches: one
- *  patch a map's dynamic file, each op a `set` of the placement's `Gyaml`. Offers with no placement add nothing; a
- *  shop with none, no patch. */
+ *  patch a map's file, each op a `set` of the placement's `Gyaml`. The file is the offer's `layer`: the static one when
+ *  it names none, where the game's shops keep their goods (a patch of a file without the placement is refused whole,
+ *  so the content module cannot try both: it cannot read the map, `read.placements` is a running mod's). Offers with
+ *  no placement add nothing; a shop with none, no patch. */
 export function goodsPatches(shops: readonly Shop[]): { target: string; description: string; placements: { op: "set"; hash: string; path: "Gyaml"; value: string }[] }[] {
   const by = new Map<string, { target: string; description: string; placements: { op: "set"; hash: string; path: "Gyaml"; value: string }[] }>();
   for (const shop of shops) {
@@ -265,8 +280,9 @@ export function goodsPatches(shops: readonly Shop[]): { target: string; descript
     if (!g) continue;
     for (const o of g.offers) {
       if (o.placement === undefined) continue;
-      const target = `Banc/${gameMapFolder(g.map)}/${g.map}_Dynamic.bcett.byml.zs`;
-      const p = by.get(target) ?? { target, description: `the campaign's shops: goods set out in ${g.map}'s shops`, placements: [] };
+      const layer = o.layer ?? "static";
+      const target = `Banc/${gameMapFolder(g.map)}/${g.map}_${layer === "static" ? "Static" : "Dynamic"}.bcett.byml.zs`;
+      const p = by.get(target) ?? { target, description: `the campaign's shops: goods set out in ${g.map}'s shops (its ${layer} placements)`, placements: [] };
       p.placements.push({ op: "set", hash: o.placement, path: "Gyaml", value: o.goods });
       by.set(target, p);
     }
