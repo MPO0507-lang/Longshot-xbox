@@ -1052,8 +1052,8 @@ mod tests {
         assert_eq!(drops(&s), [(0xa1, "Item_Bomb".to_owned())]);
     }
 
-    /// A mod that declares a shared claim, started while other mods share it (enabled in the Mods tab while they
-    /// run): its own rewards are refused while they hold places, and from then on the claim is kept for it, as a
+    /// A mod that declares a shared claim, running while other mods share it (the loader keeps one turned on then off
+    /// until they give it back: this is the defence behind that check): its own rewards are refused while they hold places, and from then on the claim is kept for it, as a
     /// declared claim is: no other mod joins the sharers, and the sharers add no more places. Once they stop, the
     /// declarer takes it alone. The same for prices.
     #[test]

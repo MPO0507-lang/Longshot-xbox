@@ -3080,6 +3080,37 @@ impl Loader {
         true
     }
 
+    /// Why mod `id` (its manifest `m`) may not start now: a claim its manifest declares (`items.rewards`,
+    /// `items.prices`: a randomizer's) that other running mods share. A declarer holds its claim alone, so it waits
+    /// until they give it back (they stop, or remove their last rule), rather than run with its own rules refused and
+    /// the sharers' frozen. Never at the start: every mod declares its claims before any runs.
+    fn sharers_why(services: &Services, id: &str, m: &ModManifest) -> Option<String> {
+        let claims = services.claims.borrow();
+        m.claims.iter().find_map(|claim| {
+            let sharers = claims.sharers(claim, id);
+            match sharers.as_slice() {
+                [] => None,
+                [one] => Some(format!(
+                    "it claims {claim} alone, and {one}, which runs, shares it now: it starts once that mod gives it back (claim: {claim})"
+                )),
+                many => Some(format!(
+                    "it claims {claim} alone, and {}, which run, share it now: it starts once they give it back (claim: {claim})",
+                    many.join(", ")
+                )),
+            }
+        })
+    }
+
+    /// Row `i` kept off by [`Loader::sharers_why`]: not loaded, saying why (it starts at a switch's pass once the
+    /// claim is given back, [`Loader::frame`]).
+    fn kept_by_sharers(&mut self, services: &Services, i: usize) -> bool {
+        let Some(why) = Self::sharers_why(services, &self.rows[i].id, &self.manifest_of(i)) else { return false };
+        warn(&format!("mods: {}: not started: {why}", self.rows[i].id));
+        self.rows[i].reason = Some(OffReason::Claim);
+        self.rows[i].set(State::NotLoaded, why);
+        true
+    }
+
     fn manifest_of(&self, i: usize) -> Arc<ModManifest> {
         let c = self.rows[i].chosen.expect("a chosen row");
         Arc::clone(self.found[c].manifest.as_ref().expect("a chosen copy has its manifest"))
@@ -3090,6 +3121,9 @@ impl Loader {
     /// ask.
     fn prepare(&mut self, _main: &MainThread, services: &mut Services, i: usize) -> bool {
         let m = self.manifest_of(i);
+        if self.kept_by_sharers(services, i) {
+            return false;
+        }
         if !self.can_start(services, i) {
             let r = &self.rows[i];
             warn(&format!("mods: {} {}: not started: {}", r.id, m.version, r.why));
@@ -3244,6 +3278,12 @@ impl Loader {
         // (dev.reloading, order 18, and the reloads, before stopping, 19: stopped here, started next frame)
         game_sites::cost_step!("loader.watch", self.watch_frame(main, services, scripts));
         self.auto_restart_frame();
+        // (a claim given back: a mod turned on and kept off by the mods that shared it may start now)
+        if services.claims.get_mut().take_freed()
+            && self.rows.iter().any(|r| r.live && r.switch_on && r.state == State::NotLoaded)
+        {
+            self.switch_dirty = true;
+        }
         if std::mem::take(&mut self.switch_dirty) {
             self.switch_frame(main, services, scripts);
             self.tab_dirty = true;
@@ -3518,12 +3558,18 @@ impl Loader {
 
     // ---- switched while the game runs ----
 
-    fn rows_restart(&mut self, i: usize) -> bool {
-        let r = &mut self.rows[i];
+    fn rows_restart(&mut self, services: &mut Services, i: usize) -> bool {
+        let r = &self.rows[i];
         if r.chosen.is_none() || r.running || !matches!(r.state, State::Failed | State::Stopped) {
             return false;
         }
-        r.set(State::Pending, "");
+        // (its stop undeclared its claims: declared again for its start, as at a turn-on; kept off while others share
+        // one of them)
+        if self.kept_by_sharers(services, i) {
+            return false;
+        }
+        services.claims.get_mut().declare(&self.rows[i].id, &self.manifest_of(i).claims);
+        self.rows[i].set(State::Pending, "");
         self.want_start = true;
         true
     }
@@ -3782,7 +3828,7 @@ impl Loader {
         let Some(i) = self.row(id) else { return false };
         if !self.rows[i].running {
             // (no instance runs: its entry failed, or it stopped or faulted out; it starts again)
-            let again = self.rows_restart(i);
+            let again = self.rows_restart(services, i);
             if again {
                 log(&format!("script runtime: {id}: starting again ({why})"));
                 self.tab_dirty = true;

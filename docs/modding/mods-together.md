@@ -255,8 +255,10 @@ or a price holds them at once, and Longshot refuses only a clash inside them: a 
 offers, another running mod's rule already has (`ClaimError` naming both mods and the place). So a campaign's chests,
 its minigames' prizes and its shops can be separate mods, alone or together. A mod that declares one of them holds it
 alone, as any declared claim: a randomizer keeps every place for itself, and a mod that shares is refused while it runs.
-A declarer enabled while other mods share the claim is refused its own rewards until they stop, and they add no more
-places meanwhile. `claimant` names a shared claim's first holder (its other holders are not listed).
+A declarer turned on in the Mods tab (or started again) while other running mods share the claim is not loaded: its page
+says which claim and which mods, and it starts by itself once they give the claim back (they stop, or remove their last
+rule). At a start every mod's claims are declared before any runs, so there a declarer holds the claim and the others'
+adds are refused. `claimant` names a shared claim's first holder (its other holders are not listed).
 
 ## Game data stays on the PC
 

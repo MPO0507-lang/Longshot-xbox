@@ -151,7 +151,7 @@ rewards.add({ where: { location: "KokiriForest/00a1b2c3d4e5f607" }, give: { item
 |---|---|
 | What changes | the placement's drop: the item actor the game makes for it (its model, and what reaches the pouch), as if the map had named that item. One of it: the count is the item's own (a bundle item gives several; `give.count` is for an event's give, below) |
 | When | where the game sets up the drop, as the placement's actor is created: a reward reaches the game at the frame's serial point, and applies to the drops set up after that. A chest already there keeps its item until its map is loaded again, so a mod adds its rewards at its start, before Link enters the map |
-| Who | several mods at once, each place one mod's: the first reward takes the shared claim `items.rewards` for the mod, beside the other mods that hold it, and the last one removed gives it back. A reward at a place another running mod's reward has (the same `location`; for an event's give, the same `gives`, `map` and `giver`) is refused with ClaimError naming both mods and the place. A mod that lists `items.rewards` in its manifest's `claims` (a randomizer) holds it alone: another mod's reward is refused while it runs (one already sharing it adds no more), and it is kept from loading beside another that lists it; enabled while other mods hold places, its own rewards are refused until they stop |
+| Who | several mods at once, each place one mod's: the first reward takes the shared claim `items.rewards` for the mod, beside the other mods that hold it, and the last one removed gives it back. A reward at a place another running mod's reward has (the same `location`; for an event's give, the same `gives`, `map` and `giver`) is refused with ClaimError naming both mods and the place. A mod that lists `items.rewards` in its manifest's `claims` (a randomizer) holds it alone: another mod's reward is refused while it runs (one already sharing it adds no more), and it is kept from loading beside another that lists it; turned on while other running mods share the claim, it is not loaded until they give it back (they stop, or remove their last reward), then starts by itself |
 | Limits | `state.write`; at most 4,096 rewards a mod, the mods together 4,096, of them at most 1,024 events' gives (`where.gives`; LimitError past them); a later reward of the mod's own for the same place wins; a place the save does not keep by id (a drop nothing remembers) is never matched |
 
 **What an event gives** (an NPC's gift, a minigame's prize, a song taught, a shop's or a business scrub's sale) is a
@@ -182,8 +182,8 @@ another mod's `add` for it is refused (ClaimError naming both), never merged or 
 place as they start are a conflict to fix, not to rely on: which `add` comes first follows the load order. Places of
 different reach are not a clash: one mod's give of an item in a map and another's of that item in any map both hold,
 the map's winning there (as below), whatever the order. A randomizer, which needs every place, lists `items.rewards` in
-its `claims` to hold them alone; started while other mods hold places (enabled in the Mods tab), its rewards are
-refused until they stop, and meanwhile no other mod adds one.
+its `claims` to hold them alone. Turned on in the Mods tab while other running mods hold places, it is not loaded (its
+page names the claim and those mods) and starts by itself once they give the claim back.
 
 Each `add` returns a `Rule`, removed as the damage rules are. In the fake game, `game.dropFor(location, item)` is what
 a placement whose own drop is `item` gives now (the rewards of the last frame's table), `game.giftFor(item, { map,

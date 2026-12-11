@@ -11,7 +11,11 @@
 //!
 //! A shared claim ([`Claims::take_shared`]: `items.rewards`, `items.prices`) is held by every mod that takes it at
 //! once: the service that takes it refuses only a clash inside it (two mods' rewards at one place). A mod that
-//! declares it in its manifest holds it alone, as an exclusive claim: a randomizer keeps every place for itself.
+//! declares it in its manifest holds it alone, as an exclusive claim: a randomizer keeps every place for itself. The
+//! loader keeps such a mod off while others share the claim ([`Claims::sharers`]), and tries again once a claim is
+//! given back ([`Claims::take_freed`]). The declarer's refusals in [`Claims::take_as`] and the rules service stay as
+//! the defence behind it: for a claim the loader does not wait on (taken alone by a mod that does not declare it, a
+//! native mod's `ModClaims::take`), and for any start that would skip the loader's check.
 
 use std::collections::BTreeMap;
 
@@ -54,6 +58,8 @@ pub struct Claims {
     declared: BTreeMap<String, Vec<String>>,
     /// The last claim each mod was refused, for its note (kept for the session, at most [`NOTES`] mods).
     refused: Vec<(String, String)>,
+    /// A claim was given back since the loader last asked ([`Claims::take_freed`]).
+    freed: bool,
 }
 
 impl Claims {
@@ -98,6 +104,22 @@ impl Claims {
         self.held.get(claim).map(|h| h.holders.iter().map(|(h, _)| h.as_str()).collect()).unwrap_or_default()
     }
 
+    /// The mods other than `id` that share `claim` now (it is held shared), in the order they took it: what keeps a
+    /// mod that declares it from starting (the loader's, at a turn-on or a Start again).
+    #[must_use]
+    pub fn sharers(&self, claim: &str, id: &str) -> Vec<&str> {
+        self.held
+            .get(claim)
+            .filter(|h| h.shared)
+            .map(|h| h.holders.iter().map(|(m, _)| m.as_str()).filter(|m| *m != id).collect())
+            .unwrap_or_default()
+    }
+
+    /// Whether a claim was given back since the last call: a mod kept off by its sharers may start now.
+    pub fn take_freed(&mut self) -> bool {
+        std::mem::take(&mut self.freed)
+    }
+
     /// Whether mod `id` declares `claim` in its manifest.
     #[must_use]
     pub fn declares(&self, id: &str, claim: &str) -> bool {
@@ -121,8 +143,8 @@ impl Claims {
         if claim.len() > CLAIM_MAX {
             return Err(ApiError::argument(format!("a claim's name is at most {CLAIM_MAX} bytes")));
         }
-        // (a claim another mod declares is kept for it, shared or not: a declarer started while others share it
-        // takes it once they are gone)
+        // (a claim another mod declares is kept for it, shared or not: a declarer running while others share it (the
+        // loader's check missed) takes it once they are gone)
         let declarer = self.declarer(claim, id).map(str::to_owned);
         let who = match self.held.get_mut(claim) {
             Some(h) if h.shared && shared && declarer.is_some() => declarer,
@@ -188,11 +210,13 @@ impl Claims {
         }
         if h.holders.is_empty() {
             self.held.remove(claim);
+            self.freed = true;
         }
     }
 
     /// A mod stopped: every claim it holds is free (a shared one stays the others').
     pub fn gone(&mut self, id: &str) {
+        let before = self.held.len();
         self.held.retain(|c, h| {
             if h.holds(id) {
                 h.holders.retain(|(m, _)| m != id);
@@ -207,6 +231,7 @@ impl Claims {
             }
             !h.holders.is_empty()
         });
+        self.freed |= self.held.len() < before;
         self.declared.remove(id);
     }
 
