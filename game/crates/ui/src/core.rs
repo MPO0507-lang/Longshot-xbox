@@ -3252,6 +3252,8 @@ impl Core {
                     self.widgets.places.insert(k, pl);
                     self.post_if(k, want::RESIZE, Ev::Resize, Payload::Size(size[0], size[1]));
                 }
+                // (let go with the last sample the release: the style's limits applied here, its grip kept on the screen)
+                self.keep_grip_on_screen(k);
             }
         }
         // (a window being resized, or let go, drawn past the screen's edge by its style's limits: its top-left moved in
