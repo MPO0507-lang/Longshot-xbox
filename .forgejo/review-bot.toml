@@ -30,3 +30,32 @@ exclude = ["third_party/*", "gpu/third_party/*", "gpu/vk/sirit/*"]
 config = "rustfmt.toml"
 edition = "auto"   # (each file's nearest Cargo.toml)
 format = true
+
+# What a change to these files always needs tested before merge, whatever the pull request's Affects line says: the
+# review bot waits on these and on the author's own "Still to test", and on nothing else it thinks of. A change
+# outside them that runs the same everywhere needs one run on any Tier 1 PC (docs/dev/standards.md, "Hardware tiers").
+[[testing]]
+paths = ["*_windows.*", "*_windows/*", "*/windows.rs", "*/windows.h", "*win32*", "*mingw*", "*msvc*",
+         "builder/tools/windows-x64/*"]
+exclude = ["third_party/*", "gpu/third_party/*", "*/tests/*"]
+needs = "a run on Windows: the code changed builds or runs only there"
+
+[[testing]]
+paths = ["*_linux.*", "scripts/linux/*"]
+exclude = ["third_party/*", "*/tests/*"]
+needs = "a run on Linux: the code changed builds or runs only there"
+
+[[testing]]
+paths = ["host/deck_identity.h", "*steamdeck*", "*steam_deck*"]
+exclude = ["third_party/*"]
+needs = "a run on the Steam Deck"
+
+[[testing]]
+paths = ["gpu/*"]
+exclude = ["gpu/third_party/*", "gpu/vk/sirit/*", "gpu/vk/tests/*", "gpu/LICENSES/*", "*.md"]
+needs = "a run on NVIDIA and on AMD (RADV) at Tier 1, in the scene the change is for: the renderer can differ by vendor"
+
+[[testing]]
+paths = ["gpu/vk/*dlss*", "gpu/vk/*ngx*", "gpu/vk/*xess*", "gpu/vk/*fsr*", "*upscal*"]
+exclude = ["gpu/third_party/*", "gpu/vk/tests/*", "*.md"]
+needs = "a run with the upscaler it changes, on hardware that runs it (DLSS on NVIDIA RTX; FSR and XeSS anywhere)"

@@ -14,6 +14,12 @@ A change must not break a higher tier to help a lower one.
 | 2 | AMD APUs and handhelds (ROG Ally, Legion Go, 780M/890M/8060S), Intel Arc | Fixed when reported, tested when someone with the hardware can |
 | 3 | Cards without mesh shaders (GTX 10/16, RX 5000 and older) | Best effort through the fallback, never at a Tier 1 cost |
 
+"Tier 1 hardware it can affect" is where the change can behave differently. A change that runs the same on every
+platform (game logic, data, a mod, the tools) is covered by one run on any Tier 1 PC. A change with a path of its own
+for an OS, a GPU vendor or driver, an upscaler or a build is tested on each it changes. The pull request says which in
+its Testing section's **Affects** line; `.forgejo/review-bot.toml`'s `[[testing]]` rules name the files that always
+need a particular run, whatever the line says.
+
 ## Switches
 
 A switch is an environment variable the game reads ([how switches work](reference/switches.md)).
