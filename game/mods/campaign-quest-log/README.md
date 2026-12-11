@@ -10,6 +10,10 @@ No window of its own: the game's screens show it. It is anchored at the campaign
 another campaign carries it over its own file; with no campaign played, or a campaign with no such file, nothing is
 renamed and the game's quest log keeps its name.
 
+**Its code** is in `.src/`, with its comments: edit it there, then run `python3 -I tools/vendor.py` at the campaign's
+root, which writes `src/` (what ships, what the game loads and the tests import) from it without the comments,
+then formatted (`mod format`). Never edit `src/` by hand. A `src/` file named on this page is the same file in `.src/`.
+
 ## Works alone / with
 
 It reaches no other mod and reads no flag, and nothing reaches it: there is no sibling to be without.
