@@ -2512,6 +2512,107 @@ for (const k of ["seed", "warn_at", "pick", "mode"]) {
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
+/// `content.read` answers with the content stage's layers over the test's `contentData`, as the game reads the files
+/// the mods' layers serve (docs/modding/content.md, "Testing in the fake game"): a placement `change()`d, a new actor's
+/// rows and components (its copied actor's, changed), a changed game actor's own rows and components.
+#[test]
+fn content_reads_see_the_content_stage_s_changes_rows_and_components() {
+    let s = a_mod(
+        "content-layers",
+        r#"import { update } from "longshot/game";
+import { read } from "longshot/content";
+import log from "longshot/log";
+let n = 0;
+update.on(async () => {
+  if (++n !== 2) return;
+  const places = await read.placements("Map_A", { param: "Drop__DropActor" });
+  log.info(`read places ${places.map((p) => [p.id.slice(-2), p.actor, p.params.Drop__DropActor].join(" ")).join(", ")}`);
+  const reads = {
+    redLife: read.component(":Red", "Life"),
+    redInfo: read.row("ActorInfo", ":Red"),
+    redGame: read.row("GameActorInfo", ":Red"),
+    keeseLife: read.component("Enemy_Keese", "LifeRef"),
+    keeseInfo: read.row("ActorInfo", "Enemy_Keese"),
+    octorokLife: read.component("Enemy_Octorok", "Life"),
+    octorokInfo: read.row("ActorInfo", "Enemy_Octorok"),
+    halfLife: read.component(":Half", "Life"),
+    badLife: read.component(":Bad", "Life"),
+    goneLife: read.component(":Gone", "Life"),
+    blueInfo: read.row("ActorInfo", ":Blue"),
+  };
+  for (const [k, p] of Object.entries(reads)) log.info(`read ${k} ${JSON.stringify(await p)}`);
+  log.info("read done");
+});"#,
+        r#"const FILE = "Banc/TestMap/Map_A_Dynamic.bcett.byml.zs";
+export default {
+  "layered reads": async (game, assert) => {
+    game.contentData({
+      tables: {
+        ActorInfo: [
+          { __RowId: "Enemy_Octorok", ActorName: "Enemy_Octorok", Speed: 1, Weight: 3 },
+          { __RowId: "Enemy_Keese", Speed: 2 },
+        ],
+        GameActorInfo: [{ __RowId: "Enemy_Octorok", Anims: [{ Frame: 1 }, { Frame: 9 }] }],
+      },
+      components: {
+        Enemy_Octorok: { LifeRef: { LifeParameters: { MaxLife: 4, Regen: 0, Kind: "strong" } } },
+        Enemy_Keese: { LifeRef: { LifeParameters: { MaxLife: 1 } } },
+      },
+      placements: { Map_A: [
+        { id: "00000000000000a1", actor: "Obj_Chest", file: FILE, params: { Drop__DropActor: "Item_One" } },
+        { id: "00000000000000b1", actor: "Obj_Chest", file: FILE, params: { Drop__DropActor: "Item_Two" } },
+      ] },
+    });
+    game.enterMap("test-field");
+    await game.waitFor(() => game.logs.some((l) => l.text === "read done"), 60);
+    assert.equal(game.content.error, null);
+    const red = game.content.names.Red;
+    const line = (k) => game.logs.find((l) => l.text.startsWith(`read ${k} `)).text.slice(`read ${k} `.length);
+    const said = (k) => JSON.parse(line(k));
+    assert.equal(line("places"), "a1 Obj_Pot Item_Two, b1 Obj_Chest Item_Two", "change(): its actor and parameter");
+    assert.deepEqual(said("redLife"), { LifeParameters: { MaxLife: 12, Regen: 0, Kind: "strong" } },
+      "a new actor's component: its copy's, changed");
+    assert.deepEqual(said("redInfo"), { __RowId: red, ActorName: red, Speed: 7, Weight: { $mul: 2 } },
+      "a new actor's row: its copy's, its ActorName its own, set (a relative value is put in a row as it is)");
+    assert.deepEqual(said("redGame"), { __RowId: red, Anims: [{ Frame: 1 }, { Frame: 3 }] }, "a path into the row");
+    assert.deepEqual(said("keeseLife"), { LifeParameters: { MaxLife: 2 } }, "a changed game actor's component, $mul");
+    assert.deepEqual(said("keeseInfo"), { __RowId: "Enemy_Keese", Speed: 5 }, "a changed game actor's row");
+    assert.deepEqual(said("octorokLife"), { LifeParameters: { MaxLife: 4, Regen: 0, Kind: "strong" } }, "the copied actor: as it was");
+    assert.deepEqual(said("octorokInfo"), { __RowId: "Enemy_Octorok", ActorName: "Enemy_Octorok", Speed: 1, Weight: 3 });
+    assert.equal(line("halfLife"), '{"LifeParameters":{"MaxLife":6,"Regen":0,"Kind":"strong"}}',
+      "$mul on a whole number: 5.5 rounded away from zero, a whole number still");
+    assert.equal(said("badLife"), null, "$mul on a text refuses the op, and the actor's pack is not made");
+    assert.equal(said("goneLife"), null, "$add where there is nothing refuses the pack too");
+    assert.equal(said("blueInfo"), null, "a row copied from a row the table lacks is not added");
+  },
+};"#,
+    );
+    s.write(
+        "mod.toml",
+        crate::testing::toml_of(
+            &MANIFEST
+                .replace("\"ui.hud\"", "\"content.add\", \"content.read\"")
+                .replace("\"settings\":", "\"content\": \"src/content.js\", \"multiplayer\": \"all\", \"settings\":"),
+        ),
+    );
+    s.write(
+        "src/content.js",
+        r#"import { actor, change, changeActor } from "longshot/content";
+const FILE = "Banc/TestMap/Map_A_Dynamic.bcett.byml.zs";
+actor({ id: "Red", from: "Enemy_Octorok", components: { Life: { "LifeParameters/MaxLife": 12 } },
+  rows: { ActorInfo: { Speed: 7, Weight: { $mul: 2 } }, GameActorInfo: { "Anims/1/Frame": 3 } } });
+actor({ id: "Half", from: "Enemy_Octorok", components: { Life: { "LifeParameters/MaxLife": { $mul: 1.375 } } } });
+actor({ id: "Bad", from: "Enemy_Octorok", components: { Life: { "LifeParameters/Kind": { $mul: 2 } } } });
+actor({ id: "Gone", from: "Enemy_Octorok", components: { Life: { "LifeParameters/Gone": { $add: 1 } } } });
+actor({ id: "Blue", from: "Enemy_Missing", rows: { ActorInfo: { Speed: 1 } } });
+changeActor({ actor: "Enemy_Keese", components: { Life: { "LifeParameters/MaxLife": { $mul: 2 } } }, rows: { ActorInfo: { Speed: 5 } } });
+change({ file: FILE, placement: "00000000000000a1", actor: "Obj_Pot", params: { Drop__DropActor: "Item_Two" } });"#,
+    );
+    let r = run_dir(&s, None);
+    let t = status_of(&r, "layered reads");
+    assert_eq!(t.status, Status::Passed, "{t:?}");
+}
+
 /// The two mods of the lib-and-dependent example (each in a folder of its own, beside the other) pass their tests.
 #[test]
 fn the_library_and_its_dependent_pass_their_tests() {
