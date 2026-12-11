@@ -2,7 +2,7 @@
 // game's yaw, pitch and roll (R = Ry(yaw) Rx(-pitch) Rz(roll), as Longshot's rotation_to_angles reads them back), so
 // the mesh's turn is the item's times the mount's, and its place the item's plus the mount's offset in the item's axes.
 
-import type { Item, Mount } from "@longshot/campaign-lib/items/item";
+import type { Item, Mount } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/item.js";
 
 type Vec3 = { readonly x: number; readonly y: number; readonly z: number };
 type Rotation = { readonly yaw: number; readonly pitch: number; readonly roll: number };

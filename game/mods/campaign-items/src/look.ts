@@ -17,7 +17,7 @@ import player from "longshot/player";
 import { isTierOf, own } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/catalog.js";
 
 export { isTierOf };
-import type { Item, Mount, Tier } from "@longshot/campaign-lib/items/item";
+import type { Item, Mount, Tier } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/item.js";
 import { modelOf } from "./models.ts";
 import { type Place, anglesOf, matrixOf, mountFor, onBone, placeOf } from "./mount.ts";
 import { staged } from "./stage.ts";

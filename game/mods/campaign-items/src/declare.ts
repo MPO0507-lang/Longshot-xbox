@@ -5,7 +5,7 @@ import { has } from "longshot";
 import { changeActor, item, model, text } from "longshot/content";
 
 import { HIDDEN, gameId } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/catalog.js";
-import type { Item, Tier } from "@longshot/campaign-lib/items/item";
+import type { Item, Tier } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/item.js";
 
 export { readItems } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/catalog.js";
 

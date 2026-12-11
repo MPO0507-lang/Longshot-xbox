@@ -21,7 +21,7 @@ import log from "longshot/log";
 import player from "longshot/player";
 
 import { SWORD } from "./halo.ts";
-import type { Effect, Item, Mount } from "@longshot/campaign-lib/items/item";
+import type { Effect, Item, Mount } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/item.js";
 import { NEAR_MOST, asTuned, isTierOf, mountShown } from "./look.ts";
 import { type Model, modelOf } from "./models.ts";
 import { anglesOf, matrixOf } from "./mount.ts";

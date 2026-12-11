@@ -7,7 +7,6 @@ import { drawn, inCampaign, itemsPage, started } from "./campaign.ts";
 import { CHARGE, GATHERED, RING, lightened } from "../src/halo.ts";
 
 import { DataError } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/read.js";
-import { word } from "@longshot/campaign-lib/data/names";
 import { byml } from "./byml.ts";
 import type { Json } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/read.js";
 import { type Item, checkCatalog, readItemFile } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/item.js";

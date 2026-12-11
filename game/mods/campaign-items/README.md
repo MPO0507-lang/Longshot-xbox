@@ -58,9 +58,9 @@ icons, models and textures, effects' pictures, the show's sound, a shot's mesh a
 one name in the game (`x-1` and `x1`), a figure two items list, an upgrade's cost that names no tier and no game item,
 a file that is not JSON.
 
-**Its code** is in `.src/`, with its comments: edit it there, then run `python3 -I tools/vendor.py` at the campaign's
-root, which writes `src/` (what ships, what the game loads and the tests import) from it without the comments,
-then formatted (`mod format`). Never edit `src/` by hand. A `src/` file named on this page is the same file in `.src/`.
+**Its code** is `src/`, with its comments: edit it there. `vendor/` holds the shared code it imports
+(`@longshot/campaign-lib`), written by `python3 -I game/campaign-lib/vendor.py` at Longshot's root, which also makes
+the `game/mods/node_modules` link an editor resolves it through: never edit `vendor/` by hand.
 
 ## Works alone / with
 

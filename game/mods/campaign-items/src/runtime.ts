@@ -8,7 +8,7 @@ import player from "longshot/player";
 
 import { flagsKept, getFlag } from "../vendor/@longshot/campaign-lib@0.1.0/dist/flags/client.js";
 import { offerItem, own } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/catalog.js";
-import type { Item, Tier } from "@longshot/campaign-lib/items/item";
+import type { Item, Tier } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/item.js";
 
 /** A cost's item as the runtime's calls name it: a tier of the campaign's (`all`) by its id (`rare-metal`: the item
  *  made of it, or the game's own item a tier is or takes over), else the game's item by its name. */

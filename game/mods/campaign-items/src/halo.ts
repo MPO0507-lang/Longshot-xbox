@@ -12,7 +12,7 @@ import { pad } from "longshot/input";
 import player from "longshot/player";
 import { state as gameState, update } from "longshot/game";
 
-import type { Effect, Item } from "@longshot/campaign-lib/items/item";
+import type { Effect, Item } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/item.js";
 import { type Model, modelOf } from "./models.ts";
 import { tierOf } from "./runtime.ts";
 

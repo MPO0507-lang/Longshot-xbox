@@ -35,7 +35,7 @@ import {
 } from "../vendor/@longshot/campaign-lib@0.1.0/dist/rigs/animate.js";
 import { type Rig, readRigFile } from "../vendor/@longshot/campaign-lib@0.1.0/dist/rigs/rig.js";
 import { own } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/catalog.js";
-import type { Item, Shot, Tier } from "@longshot/campaign-lib/items/item";
+import type { Item, Shot, Tier } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/item.js";
 import { type Model, modelOf } from "./models.ts";
 
 type Shape = ReturnType<typeof gfx.world.model>;

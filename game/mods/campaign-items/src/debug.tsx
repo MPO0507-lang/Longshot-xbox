@@ -8,7 +8,7 @@ import { Text, useGame, useState } from "longshot/ui";
 import { Button, Column, Grid, Row, Section } from "longshot/ui/kit";
 
 import { own } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/catalog.js";
-import type { Item, Tier } from "@longshot/campaign-lib/items/item";
+import type { Item, Tier } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/item.js";
 import { CHARGE, burst, haloNow } from "./halo.ts";
 import { blocked, heldOf, statsLine, tierOf, upgrade } from "./runtime.ts";
 

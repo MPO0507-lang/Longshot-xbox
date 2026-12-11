@@ -6,7 +6,7 @@ import type { FakeGame, Tests } from "longshot/testing";
 import biggoronSword from "./model/item/biggoron-sword.json" with { type: "json" };
 import fairyKidMask from "./model/item/fairy-kid-mask.json" with { type: "json" };
 import princessMask from "./model/item/princess-mask.json" with { type: "json" };
-import type { Json } from "@longshot/campaign-lib/data/read";
+import type { Json } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/read.js";
 import { readItemFile } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/item.js";
 import { blocked, tierOf } from "../src/runtime.ts";
 import { checkCatalog } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/item.js";

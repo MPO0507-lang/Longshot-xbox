@@ -7,7 +7,7 @@ import items, { amiibo } from "longshot/items";
 import * as log from "longshot/log";
 
 import { own } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/catalog.js";
-import type { Figure, Item } from "@longshot/campaign-lib/items/item";
+import type { Figure, Item } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/item.js";
 
 /** The item a figure gives, by its head (the tag's first 8 hex digits: its character is the first 4). */
 export function givenBy(all: readonly Item[], head: string): { item: Item; figure: Figure } | undefined {
