@@ -10,7 +10,9 @@ import type { TakenPickup } from "@longshot/campaign-lib/pickups/pickup";
 /** The taken pickups that wait for a flag, as the keeper takes them: there once `:<appears>` is set. */
 export function takenPresence(taken: readonly TakenPickup[]): Kept[] {
   return taken.flatMap((t) =>
-    t.appears === undefined ? [] : [{ map: t.takes.map, placement: t.takes.placement, what: t.id, there: () => flagSet(`:${t.appears}`) }],
+    t.appears === undefined
+      ? []
+      : [{ map: t.takes.map, placement: t.takes.placement, what: t.id, there: () => flagSet(`:${t.appears}`) }],
   );
 }
 

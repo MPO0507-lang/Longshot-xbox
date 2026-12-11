@@ -18,7 +18,12 @@ import { save } from "longshot/storage";
 import { flagsKept, getFlag, setFlag } from "../vendor/@longshot/campaign-lib@0.1.0/dist/flags/client.js";
 import type { Item } from "@longshot/campaign-lib/items/item";
 import { offerItem } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/catalog.js";
-import { type Pickup, atHere, liesFlag, pickupItem } from "../vendor/@longshot/campaign-lib@0.1.0/dist/pickups/pickup.js";
+import {
+  type Pickup,
+  atHere,
+  liesFlag,
+  pickupItem,
+} from "../vendor/@longshot/campaign-lib@0.1.0/dist/pickups/pickup.js";
 
 /** With no flags mod in the game nothing keeps a pickup as taken: the pickups taken since the game was last loaded,
  *  remembered here alone, so one taken does not lie there again at once. A load forgets them: it lies there again
@@ -51,7 +56,8 @@ export function swapTaken(pickups: readonly Pickup[], campaign: readonly Item[] 
       takenUnkept.add(p.id);
       log.info(`pickups: ${p.id} taken: ${p.gives} given (${p.flag} is not kept: it lies there again after a load)`);
     } else {
-      if (getFlag(`:${p.flag}`) === 0 && !setFlag(`:${p.flag}`, 1)) log.warn(`pickups: ${p.id} taken with no playthrough to keep ${p.flag} in`);
+      if (getFlag(`:${p.flag}`) === 0 && !setFlag(`:${p.flag}`, 1))
+        log.warn(`pickups: ${p.id} taken with no playthrough to keep ${p.flag} in`);
       log.info(`pickups: ${p.id} taken: ${p.gives} given, ${p.flag} set`);
     }
     out.push(p.id);
@@ -83,7 +89,9 @@ export function liesNow(p: Pickup, map: string | null | undefined, age: string |
 /** The pickups that lie in a tier's mesh, for the items submod's `lieAs`: each copy's file and the tier it gives, for
  *  the tiers drawn by a mesh of the campaign's (a tier drawn by the game as a model of its own lies as that model). */
 export function lyingAs(pickups: readonly Pickup[], campaign: readonly Item[]): { [file: string]: string } {
-  const meshed = new Set(campaign.flatMap((it) => it.tiers.filter((t) => !t.model && (t.mesh ?? it.mesh)).map((t) => t.id)));
+  const meshed = new Set(
+    campaign.flatMap((it) => it.tiers.filter((t) => !t.model && (t.mesh ?? it.mesh)).map((t) => t.id)),
+  );
   return Object.fromEntries(pickups.filter((p) => meshed.has(p.gives)).map((p) => [pickupItem(p), p.gives]));
 }
 
@@ -91,7 +99,11 @@ export function lyingAs(pickups: readonly Pickup[], campaign: readonly Item[]): 
 const placed = new Map<string, { key: string | null; map: string; asked: boolean }>();
 
 /** One look: each pickup with `at` spawned where it should lie now and is not, taken away where it should not. */
-export function keepPlaced(pickups: readonly Pickup[], map: string | null | undefined, age: string | null | undefined): void {
+export function keepPlaced(
+  pickups: readonly Pickup[],
+  map: string | null | undefined,
+  age: string | null | undefined,
+): void {
   for (const p of pickups) {
     if (!p.at) continue;
     const want = liesNow(p, map, age);
@@ -108,18 +120,20 @@ export function keepPlaced(pickups: readonly Pickup[], map: string | null | unde
       const entry = { key: null as string | null, map: map ?? "", asked: true };
       placed.set(p.id, entry);
       // (on the navmesh near the data's spot: a height read in a run is a little above or under the ground)
-      void onGround({ x, y, z }).then((at) => spawn({ type: pickupItem(p), position: at })).then(
-        (key) => {
-          entry.key = key;
-          entry.asked = false;
-          if (key) log.info(`pickups: ${p.id} lies in ${p.at!.map} at ${p.at!.position.join(", ")}`);
-          else placed.delete(p.id);
-        },
-        (e) => {
-          placed.delete(p.id);
-          log.warn(`pickups: ${p.id} not set in ${p.at!.map}: ${String(e)}`);
-        },
-      );
+      void onGround({ x, y, z })
+        .then((at) => spawn({ type: pickupItem(p), position: at }))
+        .then(
+          (key) => {
+            entry.key = key;
+            entry.asked = false;
+            if (key) log.info(`pickups: ${p.id} lies in ${p.at!.map} at ${p.at!.position.join(", ")}`);
+            else placed.delete(p.id);
+          },
+          (e) => {
+            placed.delete(p.id);
+            log.warn(`pickups: ${p.id} not set in ${p.at!.map}: ${String(e)}`);
+          },
+        );
     } else if (!want && now && !now.asked && now.key) {
       remove(now.key);
       placed.delete(p.id);
@@ -132,7 +146,9 @@ export function startPickups(pickups: readonly Pickup[], campaign: readonly Item
   // (said once, with what it means here; the flags' client says the rest)
   if (!flagsKept()) {
     const waiting = pickups.filter((p) => p.appears).map((p) => p.id);
-    log.info(`pickups: no flags mod: a pickup taken lies there again after a load${waiting.length ? `; ${waiting.join(", ")} appear${waiting.length === 1 ? "s" : ""} on a campaign flag, which nothing sets` : ""}`);
+    log.info(
+      `pickups: no flags mod: a pickup taken lies there again after a load${waiting.length ? `; ${waiting.join(", ")} appear${waiting.length === 1 ? "s" : ""} on a campaign flag, which nothing sets` : ""}`,
+    );
   }
   let wait = 0;
   update.on((e) => {

@@ -24,4 +24,7 @@ const pickups = [...placed, ...taken.flatMap((t) => copyOfTaken(t) ?? [])];
 const of = tiersOf(items);
 const made = declarePickups(pickups, of.tiers, of.meshed, of.models);
 log.info(`Mapmaking toolbox: Pickups: ${Object.keys(made).length} pickups made`);
-if (taken.length) log.info(`pickups: ${taken.length} of the game's taken (${taken.filter((t) => t.gives !== undefined).length} give another thing)`);
+if (taken.length)
+  log.info(
+    `pickups: ${taken.length} of the game's taken (${taken.filter((t) => t.gives !== undefined).length} give another thing)`,
+  );

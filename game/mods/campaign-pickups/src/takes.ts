@@ -18,7 +18,13 @@ import { save } from "longshot/storage";
 import { flagsKept, getFlag, setFlag } from "../vendor/@longshot/campaign-lib@0.1.0/dist/flags/client.js";
 import type { Item } from "@longshot/campaign-lib/items/item";
 import { offerItem, tierGameName } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/catalog.js";
-import { type TakenPickup, gameOpenedFlag, pickupItem, takenCopied, takenLocation } from "../vendor/@longshot/campaign-lib@0.1.0/dist/pickups/pickup.js";
+import {
+  type TakenPickup,
+  gameOpenedFlag,
+  pickupItem,
+  takenCopied,
+  takenLocation,
+} from "../vendor/@longshot/campaign-lib@0.1.0/dist/pickups/pickup.js";
 
 /** What the game gives at a taken pickup's place now, by its actor's name (as `rules.rewards` takes it): its copy (the
  *  campaign's words), the item itself (a tier of the campaign's: the actor the items mod made of it), or null (the
@@ -38,7 +44,9 @@ export function setRewards(taken: readonly TakenPickup[], campaign: readonly Ite
   const giving = taken.filter((t) => t.gives !== undefined);
   if (!giving.length) return [];
   if (!has("rules.rewards.add")) {
-    log.warn(`pickups: this game sets no rewards (rules.rewards): ${giving.map((t) => t.id).join(", ")} keep the game's own`);
+    log.warn(
+      `pickups: this game sets no rewards (rules.rewards): ${giving.map((t) => t.id).join(", ")} keep the game's own`,
+    );
     return [];
   }
   const set: string[] = [];
@@ -52,7 +60,13 @@ export function setRewards(taken: readonly TakenPickup[], campaign: readonly Ite
       log.warn(`pickups: ${t.id} keeps the game's own at ${takenLocation(t)}: ${String(e)}`);
     }
   }
-  if (set.length) log.info(`pickups: ${set.length} of the game's give another thing: ${giving.filter((t) => set.includes(t.id)).map((t) => `${takenLocation(t)} ${t.gives}`).join(", ")}`);
+  if (set.length)
+    log.info(
+      `pickups: ${set.length} of the game's give another thing: ${giving
+        .filter((t) => set.includes(t.id))
+        .map((t) => `${takenLocation(t)} ${t.gives}`)
+        .join(", ")}`,
+    );
   return set;
 }
 
@@ -66,7 +80,8 @@ export function onChecked(taken: readonly TakenPickup[], location: string): stri
     log.info(`pickups: ${t.id} opened (${t.flag} is not kept: no flags mod)`);
     return t.id;
   }
-  if (getFlag(`:${t.flag}`) === 0 && !setFlag(`:${t.flag}`, 1)) log.warn(`pickups: ${t.id} opened with no playthrough to keep ${t.flag} in`);
+  if (getFlag(`:${t.flag}`) === 0 && !setFlag(`:${t.flag}`, 1))
+    log.warn(`pickups: ${t.id} opened with no playthrough to keep ${t.flag} in`);
   else log.info(`pickups: ${t.id} opened: ${t.flag} set`);
   return t.id;
 }
@@ -88,7 +103,11 @@ export function swapTakenCopies(taken: readonly TakenPickup[], campaign: readonl
 
 /** The game's chests taken with a flag of the campaign's, and their own open switches (`gameOpenedFlag`) as last read:
  *  `was` null until read in a map (and again after the title, a load or a save loaded). */
-export type OpenedWatch = { readonly taken: readonly TakenPickup[]; readonly names: readonly string[]; was: (number | null)[] | null };
+export type OpenedWatch = {
+  readonly taken: readonly TakenPickup[];
+  readonly names: readonly string[];
+  was: (number | null)[] | null;
+};
 
 /** The watch of the taken pickups that have a flag; null when none has. The switch of a place that is no chest reads
  *  null (the game has none of that name), and is never counted: `items.checked` sets its flag. */
