@@ -93,6 +93,10 @@ export type Shop = {
 export declare const gameMapFolder: (map: string) => string;
 /** A placement id as `rules.prices` takes a giver: 16 hex digits, no `0x`. */
 export declare const giverId: (hash: string) => string;
+/** A shop's id as a flag's part: `goron-stall` is `GoronStall` (a shelf's flags, ./shelf.ts). */
+export declare const flagPart: (id: string) => string;
+/** A campaign flag's name, at most (Longshot's content stage: a declaration's id). */
+export declare const FLAG_MAX = 24;
 /** The game shops' goods set out in place of the game's (each offer's `placement`), as Longshot's placement patches: one
  *  patch a map's file, each op a `set` of the placement's `Gyaml`. The file is the offer's `layer`: the static one when
  *  it names none, where the game's shops keep their goods (a patch of a file without the placement is refused whole,
