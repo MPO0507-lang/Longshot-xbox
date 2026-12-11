@@ -316,6 +316,44 @@ fn declines_cover_both_operands_and_preserve_the_outputs() {
 }
 
 #[test]
+fn answers_tiny_results_with_flush_to_zero() {
+    if !cpu_can_answer() {
+        return;
+    }
+    const SP: u64 = 1 << 36;
+    let _memory = pair_memory(SP, 16, (0, 0));
+    let mut c = Ctx::zeroed();
+    c.fpcr = 1 << 24;
+    c.x[31] = SP;
+    c.x[0] = SP;
+    c.x[1] = SP + 4;
+    let tiny = f32::MIN_POSITIVE;
+    for (id, a, b, expected) in [
+        (0, 2.0f32, -126.0f32, tiny),
+        (1, -100.0, 0.0, 0.0),
+        (2, -126.0, 0.0, tiny),
+        (3, -tiny, 0.0, -tiny),
+        (8, tiny, 1.0, tiny),
+        (12, -tiny, 0.0, -tiny),
+        (13, -tiny, 0.0, -tiny),
+        (14, -tiny, 0.0, -tiny),
+        (15, -1.0, 1.0, -0.0),
+    ] {
+        c.vreg[0] = [u64::from(a.to_bits()), u64::MAX];
+        c.vreg[1][0] = u64::from(b.to_bits());
+        assert_eq!(unsafe { ENTRIES[id](&raw mut c, 0) }, 1, "{}", EXPORTS[id]);
+        assert_eq!(c.vreg[0], [u64::from(expected.to_bits()), 0], "{}", EXPORTS[id]);
+    }
+    c.vreg[0] = [u64::from((-0.0f32).to_bits()), u64::MAX];
+    assert_eq!(unsafe { entry_sym_sincosf(&raw mut c, 0) }, 1);
+    assert_eq!(host_sys::fake::read(SP, 4), (-0.0f32).to_le_bytes());
+    assert_eq!(host_sys::fake::read(SP + 4, 4), 1.0f32.to_le_bytes());
+    c.vreg[0] = [(-0.25f64).to_bits(), u64::MAX];
+    assert_eq!(unsafe { entry_sym_round(&raw mut c, 0) }, 1);
+    assert_eq!(c.vreg[0], [(-0.0f64).to_bits(), 0]);
+}
+
+#[test]
 fn scalar_results_and_binary_argument_order() {
     if !cpu_can_answer() {
         return;
