@@ -1,7 +1,7 @@
 // The quest structure, "flame.quest/6" (game/mods/campaign-quests/docs/quest.md): steps in order, each done by talking to its NPC once what
 // it needs is there; a step takes what it asks for, sets flags and gives a reward. Its progress is kept with the
 // playthrough. What the NPC says is its dialog's (data/npcs/<id>/dialog.json: a trigger on the step), not the quest's. What the
-// game's quest log says of it (the Mapmaking toolbox: the game's Threads of Time) is each step's `log`.
+// game's quest log says of it (the Flame of Hope: the game's Threads of Time) is each step's `log`.
 
 import {
   FLAG,
