@@ -19,6 +19,8 @@ use game_core::layout::{actors as la, flags as lf, player as lp, state as ls};
 use game_core::locations::{Location, fake as locations};
 use serde_json::{Value as J, json};
 
+mod native_hud;
+
 /// The first address the fake game maps (above the guest's null page).
 const BASE: u64 = 0x10_0000_0000;
 /// Flags of one kind a fake game holds.
@@ -116,6 +118,9 @@ thread_local! {
     /// The game's Bool setter's calls (`flags.setBool`, which queues the value for the game's next update): each flag's
     /// hash and value, made at the end of the frame.
     static BOOL_SETS: std::cell::RefCell<Vec<(u32, bool)>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// The game's Int adder's calls (`flags.addInt`, `(GameDataMgr, delta, hash)`: a counter's write, queued as the
+    /// Bool setter's): each flag's hash and the difference added, made at the end of the frame in their order.
+    static INT_ADDS: std::cell::RefCell<Vec<(u32, i32)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// One of GameDataMgr's containers, as the fake game made it.
@@ -443,6 +448,7 @@ impl World {
         host_sys::fake::reset();
         locations::reset();
         BOOL_SETS.with_borrow_mut(Vec::clear);
+        INT_ADDS.with_borrow_mut(Vec::clear);
         SPAWN_ASKS.with_borrow_mut(Vec::clear);
         SPAWN_DELETES.with_borrow_mut(Vec::clear);
         SPAWN_REFUSE.with_borrow_mut(Vec::clear);
@@ -633,6 +639,17 @@ impl World {
             host_sys::call::CallResult::default()
         });
         locations::set(Location::flags_setBool, set_bool);
+        // (the game's Int adder, `(GameDataMgr, delta, hash)`, through which every counter is written: queued as the
+        //  Bool setter's, the delta's low 32 bits as the game takes them)
+        let add_int = self.alloc(8);
+        host_sys::fake::add_function(add_int, |a| {
+            if let Ok(hash) = u32::try_from(a[2]) {
+                #[allow(clippy::cast_possible_truncation, reason = "the adder takes the delta's low 32 bits")]
+                INT_ADDS.with_borrow_mut(|q| q.push((hash, a[1] as u32 as i32)));
+            }
+            host_sys::call::CallResult::default()
+        });
+        locations::set(Location::flags_addInt, add_int);
         let link = self.alloc(0x1000);
         let components = self.alloc(0x400);
         let movement = self.alloc(0x100);
@@ -930,15 +947,19 @@ impl World {
         POUCH.with_borrow_mut(HashMap::clear);
         // (a test that ended before its rupees reached the wallet leaves none for the next world)
         WALLET_ADDS.set(0);
-        for loc in [Location::items_pouch, Location::items_pouchState] {
-            let inner = self.alloc(8);
+        let pouch = self.alloc(0x4000);
+        let state = self.alloc(0x1000);
+        for (loc, inner) in [(Location::items_pouch, pouch), (Location::items_pouchState, state)] {
             host_sys::fake::write_u64(inner, inner);
             self.global(loc, inner);
         }
-        for loc in [Location::items_actorDb, Location::items_actorInfo, Location::items_pouchManager] {
+        for loc in [Location::items_actorDb, Location::items_actorInfo] {
             let thing = self.alloc(8);
             self.global(loc, thing);
         }
+        let manager = self.alloc(0x4000);
+        self.global(Location::items_pouchManager, manager);
+        self.make_native_hud(pouch, state, manager);
         let script = self.alloc(8);
         host_sys::fake::write(script, b"Script\0");
         locations::set(Location::items_reasonScript, script);
@@ -964,20 +985,27 @@ impl World {
         locations::set(Location::items_addOrRemove, change);
         // the pickup window: the UI's screens (a holder of their manager), the manager's look-up of the window's
         // screen by its key, and the event action that asks the window to show an item
+        // (in a region of their own, as the animations' are: allocated with the world's, they moved every later fake
+        // address, and the expressions and statues examples' animation and pose tests failed on main from #3615)
         PICKUP.with_borrow_mut(|p| *p = PickUp::default());
-        let screen = self.alloc(0x400);
-        let manager = self.alloc(8);
-        let holder = self.alloc(8);
+        host_sys::fake::map(PICKUP_BASE, 0x2000);
+        let (screen, manager, holder, global, look, window) = (
+            PICKUP_BASE,
+            PICKUP_BASE + 0x1000,
+            PICKUP_BASE + 0x1010,
+            PICKUP_BASE + 0x1020,
+            PICKUP_BASE + 0x1030,
+            PICKUP_BASE + 0x1040,
+        );
         host_sys::fake::write_u64(holder, manager);
-        self.global(Location::saves_screenMgrRef, holder);
-        let look = self.alloc(8);
+        host_sys::fake::write_u64(global, holder);
+        locations::set(Location::saves_screenMgrRef, global);
         host_sys::fake::add_function(look, move |a| {
             use game_core::layout::items as li;
             let found = a[0] == manager && a[1] == li::PICKUP_SCREEN_KEY;
             host_sys::call::CallResult { x0: if found { screen } else { 0 }, ..Default::default() }
         });
         locations::set(Location::items_uiScreen, look);
-        let window = self.alloc(8);
         host_sys::fake::add_function(window, move |a| {
             use game_core::layout::items as li;
             let event = a[0];
@@ -1632,6 +1660,8 @@ impl World {
     /// Link's age: the child (`true`) or the adult.
     pub fn set_child(&mut self, child: bool) {
         self.set_flag_hash(ls::FLAG_CHILDHOOD, &FlagValue::Bool(child));
+        let state = read_u64(Location::items_pouchState.addr());
+        host_sys::fake::write(state + game_core::layout::items::SHORTCUT_AGE.offset(), &[u8::from(child)]);
     }
 
     /// The time of day, 0 up to 24.
@@ -2127,6 +2157,11 @@ impl World {
         for (hash, v) in BOOL_SETS.with_borrow_mut(std::mem::take) {
             self.set_flag_hash(hash, &FlagValue::Bool(v));
         }
+        for (hash, d) in INT_ADDS.with_borrow_mut(std::mem::take) {
+            if let Some(FlagValue::Int(now)) = self.flag_hash(hash) {
+                self.set_flag_hash(hash, &FlagValue::Int(now.wrapping_add(d)));
+            }
+        }
         if matches!(self.mode, Mode::Play | Mode::Movie) {
             // (each actor's update makes the writes published for it: the site actors.write, played here)
             if self.link_here {
@@ -2228,6 +2263,8 @@ const BASE_STATES: [&str; 3] = ["Idle", "Walk", "Roll"];
 
 /// Where the animation controllers and their texts live: a region of their own, so that no other fake address moves.
 const ANIM_BASE: u64 = 0x20_0000_0000;
+/// Where the pickup window's screen, its manager and the two functions live (make_items): a region of their own too.
+const PICKUP_BASE: u64 = 0x30_0000_0000;
 
 thread_local! {
     static ANIM_MEM: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };

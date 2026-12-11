@@ -40,6 +40,8 @@ impl Region {
     }
 }
 
+type FakeRegsFn = Rc<dyn Fn(u64, &crate::call::Registers) -> crate::call::Returned>;
+
 #[derive(Default)]
 struct Host {
     /// Guest memory: each mapped range (never moved once made, so pointers into it stay valid until the next reset).
@@ -52,6 +54,7 @@ struct Host {
     sys: i64,
     present: i64,
     functions: HashMap<u64, FakeFn>,
+    regs_functions: HashMap<u64, FakeRegsFn>,
     callee: u64,
     own_sp: Option<u64>,
     own_ctx: Option<Box<Ctx>>,
@@ -90,6 +93,8 @@ struct Host {
     files: HashMap<PathBuf, Vec<u8>>,
     version: String,
     build_id: String,
+    /// The game's language and the one chosen ([`set_game_language`]).
+    game_language: Option<(String, String)>,
     /// Each read of the clock moves it on by this (0: it stands until moved): code that waits on a clock it reads
     /// itself, a script's deadline, ends.
     tick: i64,
@@ -222,8 +227,21 @@ pub fn add_function(addr: u64, f: impl Fn(&[u64]) -> CallResult + 'static) {
     });
 }
 
+/// A function of the game at `addr` that reads every argument register, for `game_call_regs`: it is given the stack
+/// pointer the call runs on and the registers.
+pub fn add_regs_function(addr: u64, f: impl Fn(u64, &crate::call::Registers) -> crate::call::Returned + 'static) {
+    with(|h| {
+        h.regs_functions.insert(addr, Rc::new(f));
+    });
+}
+
+pub(crate) fn call_regs(addr: u64, sp: u64, regs: &crate::call::Registers) -> Option<crate::call::Returned> {
+    let f = with(|h| h.regs_functions.get(&addr).cloned())?;
+    Some(f(sp, regs))
+}
+
 pub(crate) fn has_function(addr: u64) -> bool {
-    with(|h| h.functions.contains_key(&addr))
+    with(|h| h.functions.contains_key(&addr) || h.regs_functions.contains_key(&addr))
 }
 
 pub(crate) fn call(_ctx: *mut Ctx, addr: u64, args: &[u64]) -> Option<CallResult> {
@@ -603,6 +621,20 @@ pub(crate) fn version() -> String {
 
 pub(crate) fn build_id() -> String {
     with(|h| h.build_id.clone())
+}
+
+/// Sets the language the game runs in: `code`, one of the game's, and `id`, the one chosen (a mod's game language's id,
+/// else `code` again).
+pub fn set_game_language(code: &str, id: &str) {
+    with(|h| h.game_language = Some((code.to_owned(), id.to_owned())));
+}
+
+pub(crate) fn game_language() -> Option<String> {
+    with(|h| h.game_language.as_ref().map(|(code, _)| code.clone()))
+}
+
+pub(crate) fn game_language_id() -> Option<String> {
+    with(|h| h.game_language.as_ref().map(|(_, id)| id.clone()))
 }
 
 /// Gives a folder of the game's.

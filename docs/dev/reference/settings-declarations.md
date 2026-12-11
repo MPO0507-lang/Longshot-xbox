@@ -64,7 +64,7 @@ recording page's buttons (`api::services::recordings`).
 
 | Field | |
 |---|---|
-| `key` | the setting's key in `settings.toml`, under its mod's table; it never changes (`tests/test_menu_ini_keys.py`'s FROZEN) |
+| `key` | the setting's key in `settings.toml`, under its mod's table; it never changes (`game/crates/api/tests/settings_keys.rs`'s FROZEN) |
 | `page`, `section` | its tab or page, and its heading (`""` the page's top) |
 | `after`, `before`, `order` | its place there ([rows in the Insert menu](../../modding/settings.md#rows-in-the-insert-menu)) |
 | `kind` | `toggle`, `choice`, `slider` (a number too), `button`, `text` (a colour and a keybind too) or `binding` (the TypeScript type has more kinds, which the service never sends) |
@@ -102,7 +102,7 @@ caption. The power menu's Save and Quit presses `quit` only then, and its Save a
 `{ "key": "%d of %d", "vars": [3, 9] }`, each value a number, a string or a text of its own. `settings-host` gives each
 in the menu's language from the calling mod's strings, as its `t(key, vars)` would (`Services::text_for`). The menu's
 `test/text-keys.test.ts` checks every label the area mods and the layout give has a translation in every file, and
-`tests/test_i18n_complete.py` every text a shown row declares (label, help, choices, hints, the `*When` sentences,
+`game/crates/api/tests/i18n_complete.rs` every text a shown row declares (label, help, choices, hints, the `*When` sentences,
 confirm), the menu's and Mods tab's `t()` texts, the permissions' words and the engine's texts (a name, a developer
 tool's row and the cheats' place and item names stay English). What the
 engine draws itself (the menu frame's prompts, the start-up screen, the fallback menu) comes from
@@ -221,6 +221,16 @@ other values of a picker are not listed.
 
 A change heard (`profileChanged`, `stateChanged`) is read once at the next frame; what did not change keeps its objects,
 so only a changed line is drawn again.
+
+**The notice at the start.** The loader counts the player's mods with a readable manifest that are on and did not load
+or start: those the start rules out at once, then each other one whose own start fails, as it has it. When none is left
+to start, those the player has not switched off meanwhile are counted, and the count is the session's (`longshot/mods-host`'s `startupFailed()`; null before). A switch is not a failure,
+whether it stops a mod that had started or one still to start, and a mod added or stopped later does not change the
+count. At the first frame of play (`game.state().mode` is `play`) with a count, the mod posts one
+[notice](../../modding/ui.md#notices) for 10 seconds when it is above zero, and keeps that it has looked (`dev.keep`, so a
+hot reload does not say it again). Not counted: a mod that is off, one the player has something to do for first
+(permissions, which the game asks for by itself; its code's warning; a build), Longshot's own mods, a `mod.toml` that
+cannot be read and a mod of the emulators' layout. It needs `state.read` and `ui.hud`. It is not a setting.
 
 ## The menu's search
 
