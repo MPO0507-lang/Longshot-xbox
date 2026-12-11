@@ -300,11 +300,37 @@
       if (t.names.includes(name))
         for (const info of A.list({ type }))
           todo.push(() => owns(type, name) && spawnOne(info, c));
+    // (the update subscription taken before any callback runs, so a callback that takes the last slot cannot make its own
+    //  throw give way to a LimitError, nor leave the component without updates; refused, nothing is defined)
+    let wantsUpdate = false;
+    if (def.onUpdate)
+      for (const pair of native.attached())
+        if (pair[1] === name)
+          wantsUpdate = true;
+    for (const t of types.values())
+      if (t.names.includes(name))
+        wantsUpdate = true;
+    if (wantsUpdate && !updateSub) {
+      try {
+        updateSub = G.update.on(update);
+      } catch (e) {
+        defs.delete(name);
+        throw e;
+      }
+    }
+    let first = null;
     try {
       run(todo);
-    } finally {
-      watchUpdate();
+    } catch (e) {
+      first = { e };
     }
+    try {
+      watchUpdate();
+    } catch (e) {
+      first ??= { e };
+    }
+    if (first !== null)
+      throw first.e;
     return freeze({ name });
   }
 
@@ -350,32 +376,86 @@
 
   // A call's flag set back to 0. Out of play the game writes nothing (set is false), and a frame's writes already full
   // throw a LimitError: either way the reset waits in `unset`, by the call's registration, and is tried again at each
-  // game.update in play (else the flag stays at 1, and a tree's next set changes nothing: no call heard again). One
-  // update listener serves every call, taken with the first call, so a reset never waits for want of one.
+  // game.update in play (else the flag stays at 1, and a tree's next set changes nothing: no call heard again). A call
+  // registered before the game's flags exist waits in `inits` until its flag can be read, then is set back if it is
+  // nonzero. One update listener (`tickSub`) serves all of it, taken only while there is such work: a first call needs
+  // one subscription, as before, and if none is left to take the work waits for the next chance.
+  // A reset the tick made is in `sent` till the next tick, the frame's writes being made after every event of its frame:
+  // the call's flag listener of that frame does not queue it twice, and off() of that frame writes the flag's value back
+  // (a queued write cannot be taken back).
   const unset = new MapC();     // flag -> the registration whose reset waits
-  let unsetSub = null;
-  function retry() {
-    if (!unset.size || G.state()?.mode !== "play")   // (out of play every set is refused: none tried)
-      return;
+  const inits = new MapC();     // flag -> the registration whose flag was not readable at call()
+  const sent = new MapC();      // flag -> { reg, prev }: a reset the last tick queued, not yet made
+  let tickSub = null;
+  function wantTick() {
+    const want = unset.size > 0 || inits.size > 0 || sent.size > 0;
+    if (want && !tickSub) {
+      try {
+        tickSub = G.update.on(tick);
+      } catch (e) {
+        if (!(e instanceof L.LimitError))
+          throw e;   // (no subscription left: the work waits for the next chance to take one)
+      }
+    } else if (!want && tickSub) {
+      tickSub.off();
+      tickSub = null;
+    }
+  }
+  function tick() {
+    sent.clear();
     let first = null;
-    for (const [name, reg] of [...unset]) {
-      const e = backToZero(name, reg, false);
+    const note = (e) => {
       if (e !== null && first === null)
         first = { e };
+    };
+    try {
+      if (G.state()?.mode !== "play")   // (out of play every set is refused: none tried)
+        return;
+      for (const [name, reg] of [...inits]) {
+        if (calls.get(name) !== reg) {
+          inits.delete(name);
+          continue;
+        }
+        let ready = false;
+        try {
+          ready = G.flags.has(name);
+          if (ready) {
+            inits.delete(name);
+            if (G.flags.get(name))
+              note(backToZero(name, reg, false, true));
+          }
+        } catch (e) {
+          if (ready)
+            unset.delete(name);
+          note(e);
+        }
+      }
+      for (const [name, reg] of [...unset])
+        note(backToZero(name, reg, false, true));
+    } finally {
+      wantTick();
     }
     if (first !== null)
       throw first.e;
   }
   // the flag set back for `reg` while it is still the flag's call: null, or an error waiting will not cure (thrown once,
-  // the reset dropped). `ended`: its call ended in its own fn, the flag tried once now and never later (the mod's again)
-  function backToZero(name, reg, ended) {
+  // the reset dropped). `ended`: its call ended in its own fn, the flag tried once now and never later (the mod's again).
+  // `inTick`: made by the update listener, recorded in `sent`
+  function backToZero(name, reg, ended, inTick) {
     if (!ended && calls.get(name) !== reg) {   // (its call ended while the reset waited)
       unset.delete(name);
       return null;
     }
+    if (!ended && !inTick && sent.get(name)?.reg === reg)   // (this frame's tick queued it already)
+      return null;
     try {
+      const prev = inTick ? G.flags.get(name) : 0;
       if (G.flags.set(name, 0) !== false) {
         unset.delete(name);
+        if (inTick) {
+          sent.set(name, { reg, prev });
+          wantTick();
+        }
         return null;
       }
     } catch (e) {
@@ -384,17 +464,11 @@
         return e;
       }
     }
-    if (!ended)
+    if (!ended) {
       unset.set(name, reg);
-    return null;
-  }
-
-  // (the update listener let go with the last call)
-  function letGo() {
-    if (!calls.size && unsetSub) {
-      unsetSub.off();
-      unsetSub = null;
+      wantTick();
     }
+    return null;
   }
 
   function call(name, fn) {
@@ -408,30 +482,25 @@
     // (a tree's write of anything but 0 is a call: fn(value), then the flag back to 0, so the next write is heard too;
     // writes of one frame are one call, the last value)
     const reg = { fn, sub: null };
-    unsetSub ??= G.update.on(retry);
-    try {
-      reg.sub = G.flagChanged.on((e) => {
-        if (!e.value || calls.get(name) !== reg)
-          return;
-        called++;
-        let threw = null;
-        try {
-          fn(e.value);
-        } catch (x) {
-          threw = { x };
-        }
-        // (fn may have ended its call: then the flag tried once, unless a new call on it, from fn too, sets it back itself)
-        const now = calls.get(name);
-        const lost = now === reg || now === undefined ? backToZero(name, reg, now !== reg) : null;
-        if (threw !== null)
-          throw threw.x;   // (the mod's own throw first)
-        if (lost !== null)
-          throw lost;
-      }, { flag: name });
-    } catch (e) {
-      letGo();
-      throw e;
-    }
+    reg.sub = G.flagChanged.on((e) => {
+      if (!e.value || calls.get(name) !== reg)
+        return;
+      inits.delete(name);   // (its flag exists now)
+      called++;
+      let threw = null;
+      try {
+        fn(e.value);
+      } catch (x) {
+        threw = { x };
+      }
+      // (fn may have ended its call: then the flag tried once, unless a new call on it, from fn too, sets it back itself)
+      const now = calls.get(name);
+      const lost = now === reg || now === undefined ? backToZero(name, reg, now !== reg, false) : null;
+      if (threw !== null)
+        throw threw.x;   // (the mod's own throw first)
+      if (lost !== null)
+        throw lost;
+    }, { flag: name });
     calls.set(name, reg);
     let done = false;
     const off = () => {
@@ -441,16 +510,30 @@
       reg.sub.off();
       calls.delete(name);
       unset.delete(name);   // (the flag is the mod's again: no late write of 0)
-      letGo();
+      inits.delete(name);
+      const s = sent.get(name);
+      if (s !== undefined && s.reg === reg) {   // (a reset queued this frame: the value it found is written after it)
+        sent.delete(name);
+        try {
+          G.flags.set(name, s.prev);
+        } catch (e) {
+          if (!(e instanceof L.LimitError))
+            throw e;
+        }
+      }
+      wantTick();
     };
     // (a flag an ended call left at a tree's value is set back for this one, else its first set would change nothing;
     //  before the game's flags are made, at the mod's start, there is none to read)
     try {
-      if (G.flags.has(name) && G.flags.get(name)) {
-        const e = backToZero(name, reg, false);
+      if (!G.flags.has(name))
+        inits.set(name, reg);   // (set back at the first tick that can read it, if nonzero then)
+      else if (G.flags.get(name)) {
+        const e = backToZero(name, reg, false, false);
         if (e !== null)
           throw e;
       }
+      wantTick();
     } catch (e) {
       off();
       throw e;

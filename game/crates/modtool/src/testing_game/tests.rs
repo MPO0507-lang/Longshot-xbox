@@ -2448,13 +2448,22 @@ fn behaviour_callbacks_run_past_a_throw_and_a_call_survives_an_event() {
         "mod.toml",
         crate::testing::toml_of(
             r#"{ "id": "local/b", "name": "B", "version": "0.1.0", "api": "0.1", "runtime": "js",
-  "entry": "src/main.js", "permissions": ["actors.read", "state.read", "state.write"], "multiplayer": "all",
-  "settings": [{ "id": "go", "type": "slider", "label": "Go", "min": 1, "max": 10, "step": 1, "default": 1 },
+  "entry": "src/main.js", "content": "src/content.js", "multiplayer": "all", "requires": ["content.actor"],
+  "permissions": ["actors.read", "state.read", "state.write", "content.add"],
+  "settings": [{ "id": "multi", "type": "slider", "label": "Multi", "min": 1, "max": 10, "step": 1, "default": 1 },
+    { "id": "go", "type": "slider", "label": "Go", "min": 1, "max": 10, "step": 1, "default": 1 },
     { "id": "stop", "type": "slider", "label": "Stop", "min": 1, "max": 10, "step": 1, "default": 1 },
     { "id": "fill", "type": "slider", "label": "Fill", "min": 1, "max": 10, "step": 1, "default": 1 },
     { "id": "two", "type": "slider", "label": "Two", "min": 1, "max": 10, "step": 1, "default": 1 },
     { "id": "rearm", "type": "slider", "label": "Rearm", "min": 1, "max": 10, "step": 1, "default": 1 }] }"#,
         ),
+    );
+    s.write(
+        "src/content.js",
+        r#"import { actor } from "longshot/content";
+actor({ id: "Ma", from: "Enemy_Octorok", scripts: ["b.Multi"] });
+actor({ id: "Mb", from: "Enemy_Octorok", scripts: ["b.Multi"] });
+"#,
     );
     s.write(
         "src/main.js",
@@ -2487,6 +2496,9 @@ const once = (what) => { let n = 0; return (a) => { if (n++ === 0) throw new Err
 const Count = component("b.Count", { onSpawn: once("count") });
 attach("Enemy_Wolfos", component("b.Gone", { onRemoved: (a) => log.info(`removed ${a.key}`) }));
 attach("Enemy_Octorok", "b.Late");
+changed.on("multi", () => {
+  try { component("b.Multi", { onSpawn: once("multi") }); } catch (e) { log.info(`multi threw: ${e.message}`); }
+});
 changed.on("go", () => {
   try { attach("Enemy_Octorok", Count); } catch (e) { log.info(`attach threw: ${e.message}`); }
   try { component("b.Late", { onSpawn: once("late") }); } catch (e) { log.info(`component threw: ${e.message}`); }
@@ -2500,6 +2512,7 @@ changed.on("go", () => {
 for (const c of "local/b") h = Math.imul(h ^ c.charCodeAt(0), 0x01000193) >>> 0;
 const word = "M" + h.toString(16).padStart(8, "0");
 const PING = word + ".Ping", ONCE = word + ".Once", FILL = word + ".Fill", ASK = word + ".Ask";
+const MA = `Enemy_${word}_Ma`, MB = `Enemy_${word}_Mb`;
 const start = (game) => game.enterMap("test-field").setFlag(PING, 0, { kind: "int" }).setFlag(ONCE, 0, { kind: "int" })
   .setFlag(FILL, 0, { kind: "int" }).setFlag(ASK, 0, { kind: "int" });
 const said = (game, p) => game.logs.map((l) => l.text).filter((t) => t.startsWith(p));
@@ -2595,6 +2608,28 @@ export default {
     await game.frames(2);
     assert.deepEqual(said(game, "called "), ["called 1", "called 1"], "the next call heard: the mod was not stopped");
   },
+  "types the content declared each get their spawns past a throw": async (game, assert) => {
+    start(game);
+    game.setActor("a1", { type: MA, life: 8, maxLife: 8 });
+    game.setActor("b1", { type: MB, life: 8, maxLife: 8 });
+    game.setActor("b2", { type: MB, life: 8, maxLife: 8 });
+    await game.frames(2);
+    game.setSetting("multi", 2);
+    await game.frames(2);
+    assert.deepEqual(said(game, "multi threw"), ["multi threw: multi: the first"], JSON.stringify(game.logs));
+    assert.equal(said(game, "multi ").length - 1, 2, "the other two actors, of the second type too: " + JSON.stringify(game.logs));
+  },
+  "a call stopped in the frame the game returns to play leaves its flag": async (game, assert) => {
+    start(game);
+    await game.frames(2);
+    game.setFlag(PING, 1);
+    game.setState({ mode: "movie" });
+    await game.frames(2);
+    game.setState({ mode: "play" });
+    game.setSetting("stop", 2);   // (off() after the update that would set it back)
+    await game.frames(3);
+    assert.equal(game.flag(PING), 1, "no write of 0 after off()");
+  },
   "a spawn waiting its turn is dropped when its type was detached": async (game, assert) => {
     start(game);
     game.setActor("w", { type: "Enemy_Wolfos", life: 20, maxLife: 20 });
@@ -2615,6 +2650,8 @@ export default {
         "a call that ends itself in an event leaves its flag alone",
         "a call that ends itself in play sets its flag back, as before",
         "a call heard while the frame's writes are full is set back later, and the mod runs on",
+        "types the content declared each get their spawns past a throw",
+        "a call stopped in the frame the game returns to play leaves its flag",
         "a spawn waiting its turn is dropped when its type was detached",
     ] {
         assert_eq!(status_of(&r, name).status, Status::Passed, "{name}: {r:#?}");

@@ -66,7 +66,7 @@ declare module "longshot/behaviour" {
    * Answers a tree's question with this mod's script: once a frame, at the serial point, `fn()` gives true, false or a
    * whole number, which is written to one of this mod's flags (`content.flag`, by its game name) when the flag holds
    * another; a tree's `QueryGetNonStructGameDataBool` (or `...Int`) node pointed at the flag (`content.tree`'s `patch`)
-   * reads it, a frame late. One answer for every actor: an answer for each actor is not yet. Needs `state.write`. At
+   * reads it, a frame late, and later for as long as the frame's writes are full: the old value stays visible for as many frames as that lasts, and `fn()` is asked again, a fresh answer, at each attempt. One answer for every actor: an answer for each actor is not yet. Needs `state.write`. At
    * most 32 queries a mod. **Preview**: a query answered so is not shown by a game run yet.
    */
   export function query(flag: string, fn: () => boolean | number): { off(): void };
