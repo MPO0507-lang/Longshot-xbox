@@ -45,12 +45,20 @@ const shows = Object.fromEntries(
     })
     .map((id) => [id, showRow(id)] as const),
 );
+// (a taken character whose dialog is said under a flag (its `while`): its own game talk answers while the flag is
+// clear, on a day of ours too (Longshot copies it there), so it is not bound for good; only looked into, as above)
+const under = new Set(
+  Object.keys(talks).filter((id) => {
+    const d = JSON.parse(files.textSync(`${dataDir(NPCS)}/${id}/dialog.json`)) as { while?: unknown } | null;
+    return typeof d?.while === "string";
+  }),
+);
 const copies = declareNpcs(npcs, talks, shows);
 // (the characters the game placed, taken where they stand: what each file states. A taken character's talk is bound by
 // the dialogs mod (Longshot's changeActor talk): with both in this game its own talk is not what answers on its day)
 // (asked without a word: the dialogs mod says what is off without Longshot's feature; it is no dependency of this mod)
 const binds = inGame(MODS.dialogs) && has("content.changeActor.talk");
-const taken = declareTaken(npcs, (id) => binds && id in talks);
+const taken = declareTaken(npcs, (id) => binds && id in talks && !under.has(id));
 const tookDay = Object.values(taken).filter((t) => t.day).length;
 const movedIn = Object.values(taken).filter((t) => t.placements).length;
 log.info(

@@ -162,7 +162,9 @@ write a file that **takes** it, and only what the file states changes ([npc.md](
 3. Add a `name` (its name in the talk box), or a `day` (its whole day: every action in its map, no `map` needed),
    or a `dialog.json` beside it (its words, with the dialogs mod). Each changes that part only. A dialog trigger with
    `"when": { "shown": "<item>" }` answers that item shown to it, in place of the game's own show for that character
-   ([dialog.md](../../campaign-dialogs/docs/dialog.md), `shown`); a dialog without one leaves its show the game's. A `place`
+   ([dialog.md](../../campaign-dialogs/docs/dialog.md), `shown`); a dialog without one leaves its show the game's. A dialog
+   with `"while": ":some-flag"` is its talk only while that flag is set, the game's own talk (a keeper's shop) while it
+   is clear ([dialog.md](../../campaign-dialogs/docs/dialog.md#a-taken-characters-talk-under-a-flag-while)). A `place`
    (`{ "go": [x, y, z], "face": 90 }`) moves where the game places it, keeping its day; `changes` moves one place of
    its game day (`anchor`, the place's placement id) or gives it a new path to walk (`rail`)
    ([npc.md](npc.md#its-placement-its-places-its-path)).
