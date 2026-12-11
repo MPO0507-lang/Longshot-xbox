@@ -167,7 +167,8 @@ export declare const holdsNow: (a: {
     };
 }) => boolean;
 /** What its day has it do at this hour: of the actions holding now (their `while`), the last started by then (the
- *  last of the day before the first); all of them when none holds. */
-export declare function actionAt(npc: Npc, hour: number): Action;
+ *  last of the day before the first); null when none holds (a day wholly under flags, none set as it wants): the NPC
+ *  is nowhere then, until one holds. */
+export declare function actionAt(npc: Npc, hour: number): Action | null;
 /** The maps of its day, in the order first gone to. */
 export declare const mapsOf: (npc: Npc) => string[];

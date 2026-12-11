@@ -112,7 +112,7 @@ function momentOf(npc: Npc): Moment {
     flag: (f) => getFlag(f) !== 0,
     count: getFlag,
     hour,
-    at: actionAt(npc, hour).id ?? null,
+    at: actionAt(npc, hour)?.id ?? null,
     going: goingNow(npc),
     held: (item) => holdsOrBetter(items, item),
     wears: (item) => wornNow().some((file) => wornAs(file, item)),

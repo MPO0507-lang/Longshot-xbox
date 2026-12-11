@@ -4,6 +4,7 @@
   "talk": "Parler à {npc}",
   "show": "Montrer {item} à {npc}",
   "where": "{map}, {doing}",
+  "nowhere": "nulle part",
   "noClock": "pas d'horloge",
   "nothingSaid": "...",
   "noNpcs": "Aucun PNJ dans data/npcs."

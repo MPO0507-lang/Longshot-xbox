@@ -4,6 +4,7 @@
   "talk": "Talk to {npc}",
   "show": "Show {item} to {npc}",
   "where": "{map}, {doing}",
+  "nowhere": "nowhere",
   "noClock": "no clock",
   "nothingSaid": "...",
   "noNpcs": "No NPCs in data/npcs."

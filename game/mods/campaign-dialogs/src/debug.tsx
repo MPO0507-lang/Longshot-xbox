@@ -25,7 +25,7 @@ function TalkRow({ npc, talk, show, shown }: { npc: Npc } & Talks) {
   return (
     <>
       <Text>{en(npc.name)}</Text>
-      <Text>{where ? t("where", { map: where.map, doing: where.doing }) : t("noClock")}</Text>
+      <Text>{where ? t("where", { map: where.map ?? t("nowhere"), doing: where.doing }) : t("noClock")}</Text>
       <Button label={t("talk", { npc: npc.id })} onPress={() => setSaid(talk(npc))} />
       <Text>{said}</Text>
       {shown(npc).flatMap((item) => [
