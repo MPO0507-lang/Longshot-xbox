@@ -46,14 +46,18 @@ export type GameOffer = {
     readonly item?: string;
     /** Its price in rupees, in place of the game's; left out, the game's. */
     readonly price?: number;
-    /** The goods placement (its `Hash`, `0x...`, in the map's dynamic placements) where `goods` is set out in place of
-     *  the game's goods. */
+    /** The goods placement (its `Hash`, `0x...`) where `goods` is set out in place of the game's goods. */
     readonly placement?: string;
+    /** The map's file that holds `placement`: `static` (the game's shops keep their goods there: the default) or
+     *  `dynamic`, as `read.placements` gives a placement's `layer`. */
+    readonly layer?: Layer;
 };
+/** A map's two files of placements, as `read.placements` and Longshot's `content.place` name them. */
+export type Layer = "static" | "dynamic";
 /** A game shop changed in place: the game map it is in, its keeper's placement, the goods changed. */
 export type GameShop = {
-    /** The game map, as the game's files name it with its age (`KokiriForest_Child`): its prices are that map's (by
-     *  its name without the age, as the game names the map it plays), its placements its dynamic file's. */
+    /** The game map, as the game's files name it with its age (`KokiriForest_Child`): its placements are that map's
+     *  files', its prices that map's. */
     readonly map: string;
     /** The keeper's placement id (`0x...`): its prices are that keeper's alone (a map with two shops). */
     readonly giver?: string;
@@ -85,8 +89,10 @@ export declare const gameMapFolder: (map: string) => string;
 /** A placement id as `rules.prices` takes a giver: 16 hex digits, no `0x`. */
 export declare const giverId: (hash: string) => string;
 /** The game shops' goods set out in place of the game's (each offer's `placement`), as Longshot's placement patches: one
- *  patch a map's dynamic file, each op a `set` of the placement's `Gyaml`. Offers with no placement add nothing; a
- *  shop with none, no patch. */
+ *  patch a map's file, each op a `set` of the placement's `Gyaml`. The file is the offer's `layer`: the static one when
+ *  it names none, where the game's shops keep their goods (a patch of a file without the placement is refused whole,
+ *  so the content module cannot try both: it cannot read the map, `read.placements` is a running mod's). Offers with
+ *  no placement add nothing; a shop with none, no patch. */
 export declare function goodsPatches(shops: readonly Shop[]): {
     target: string;
     description: string;
