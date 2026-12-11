@@ -1905,8 +1905,8 @@ pub(crate) mod tests {
     #[test]
     fn a_flow_whose_switches_share_one_long_case_list_is_refused_quickly() {
         // (4000 switches on one list of 65535 valid cases, 512 KiB, inside the data: 2 GiB of cases declared in all,
-        // far over the file's 700 KiB. Without the limit, each branch op's `redirect` and the loop guard would read
-        // the list once per switch, 262 million entries)
+        // far over the file's 700 KiB. Without the limit, the branch op's `redirect` would read the list once per
+        // switch, 262 million entries; the loop guard returns at once, its then and before the same event)
         let p = patch(
             r#"{"op": "action", "id": "Tune", "actor": "EventSystemActor", "action": "EventWait"},
                {"op": "branch", "id": "C", "before": "Tune", "flag": "Test.F", "then": "Tune"}"#,
