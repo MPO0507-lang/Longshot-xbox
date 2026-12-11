@@ -27,6 +27,9 @@ WIRED = {
     # the groups those left set once, for nothing: the marks summary's own check)
     "HOS_COLLECT_SUMMARY": "host/rx_backend.c",
     "HOS_COLLECT_WIDE": "host/rx_backend.c",
+    # (read at each summary walk; the plan is kept with the list of ranges it was made for, not with the marks, so a walk
+    # after walks without it finds the pages collect_sum finds: host/tests/marks/collect_plan.c)
+    "RX_VK_COLLECT_PLAN": "host/rx_backend.c",
     "HOS_GAME_BARRIER_WAIT": "game/crates/game-core/src/fixes/barrier.rs",
     # (read once at the start of each audio frame; each Rust kernel gives its C loop's bits, and the voices', filters'
     # and limiter's state is the same fields either way: host/tests/audio/native_dsp.c flips it every frame)

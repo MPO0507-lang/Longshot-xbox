@@ -186,3 +186,107 @@ replace = [["4096);\n    return collect_summary_wanted() ? collect_sum(ranges, n
             "4096);\n    return collect_summary_wanted() ? collect_in(ranges, n, pages) : collect_sum(ranges, n, pages);"],
            ["pages) {\n    return collect_summary_wanted() ? collect_sum(ranges, n, pages) : collect_in(ranges, n, pages);",
             "pages) {\n    return collect_summary_wanted() ? collect_in(ranges, n, pages) : collect_sum(ranges, n, pages);"]]
+
+# The scan plan for collect_plan.c (RX_VK_COLLECT_PLAN): rt/a64.h over the summary's scaled config, the summary walk with
+# the plan, and collect_sum. The build as built takes plan_summary, with the mutants its checks must catch; the word
+# walk's build the same text as plan_summary_word, without them (a mutant of the vector reads has nothing to change there).
+
+[plan_a64]
+source = "builder/rt/a64.h"
+whole = true
+replace = [['#include "a64_config.h"', '#include "cut/summary_a64_config.inc"']]
+
+[plan_summary_word]
+source = "host/rx_backend.c"
+between = ["/* The summary walk (HOS_COLLECT_SUMMARY", "static int64_t collect_sum("]
+
+[plan_collect_sum]
+source = "host/rx_backend.c"
+block = "static int64_t collect_sum("
+
+[plan_summary]
+source = "host/rx_backend.c"
+between = ["/* The summary walk (HOS_COLLECT_SUMMARY", "static int64_t collect_sum("]
+
+[[plan_summary.mutant]]
+name = "a plan used for another list of as many ranges"
+replace = [["(!nranges || !memcmp(plans[i].key, ranges, (size_t)nranges * sizeof *plans[i].key))",
+            "1"]]
+
+[[plan_summary.mutant]]
+name = "a list compared by its first range alone"
+replace = [["!memcmp(plans[i].key, ranges, (size_t)nranges * sizeof *plans[i].key)",
+            "!memcmp(plans[i].key, ranges, sizeof *plans[i].key)"]]
+
+[[plan_summary.mutant]]
+name = "the guest's size not compared"
+replace = [["plans[i].size == size &&",
+            ""]]
+
+[[plan_summary.mutant]]
+name = "the key not kept"
+replace = [["if (nranges) memcpy(pl->key, ranges, (size_t)nranges * sizeof *pl->key);",
+            ""]]
+
+[[plan_summary.mutant]]
+name = "the page two windows share taken in both"
+replace = [["if (!k && c && prev == c - 1) want &= ~1ull;",
+            ""]]
+
+[[plan_summary.mutant]]
+name = "the group before the last planned again (a plan out of order)"
+replace = [['''            else if (at > 1 && pl->groups[at - 2] == c) at -= 2;
+            else if (at && pl->groups[at - 1] > c) {   /* (a group out of order: not with sorted ranges; collect_sum's walk) */
+                pl->whole = 1;
+                return;
+            } else {''',
+            "            else {"]]
+
+[[plan_summary.mutant]]
+name = "the group before the last not found again (a sorted list left to collect_sum's walk)"
+replace = [['''            else if (at > 1 && pl->groups[at - 2] == c) at -= 2;
+''',
+            ""]]
+
+[[plan_summary.mutant]]
+name = "the next group's first page left out"
+replace = [["for (int k = 0; k < 5; k++) {",
+            "for (int k = 0; k < 4; k++) {"]]
+
+[[plan_summary.mutant]]
+name = "a window without the next group's first page"
+replace = [["((uint64_t)1 << A64_DIRTY_SUM_SHIFT) + 1;",
+            "((uint64_t)1 << A64_DIRTY_SUM_SHIFT);"]]
+
+[[plan_summary.mutant]]
+name = "no byte set back for a mark left"
+replace = [["if (marks_any(w0, plan_window_end(w0))) __atomic_store_n(&A64_DIRTY[A64_DIRTY_PAGES + taken[i]], 1, __ATOMIC_RELEASE);",
+            "(void)w0;"]]
+
+[[plan_summary.mutant]]
+name = "the ranges' pages not masked"
+replace = [["uint64_t want = pl->lines[i][k];",
+            "uint64_t want = k < 4 ? ~0ull : 1;"]]
+
+[[plan_summary.mutant]]
+name = "ranges out of order planned"
+replace = [['''    if (pl->whole) return -1;
+''',
+            ""]]
+
+[[plan_summary.mutant]]
+name = "a group's byte taken relaxed"
+replace = [["!__atomic_fetch_and(sum, 0, __ATOMIC_ACQUIRE)",
+            "!__atomic_fetch_and(sum, 0, __ATOMIC_RELAXED)"]]
+
+[[plan_summary.mutant]]
+name = "the switch on unset"
+replace = [["on = e && !env_value_off(e);",
+            "on = !e || !env_value_off(e);"]]
+
+[[plan_summary.mutant]]
+name = "the plan's reads past HOS_COLLECT_VECTOR=0"
+replace = [['''vector = !(e && env_value_off(e));
+        hos_log(''',
+            '''vector = 1;
+        hos_log(''']]

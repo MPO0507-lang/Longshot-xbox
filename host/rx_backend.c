@@ -352,9 +352,186 @@ static int marks_any(uint64_t p, uint64_t p1) {
 #endif
     return 0;
 }
+/* The scan plan (RX_VK_COLLECT_PLAN=1; off by default): the summary walk's groups and pages for one list of ranges, made
+   once and used while the same list comes back. The walk itself is the summary walk's: each planned group's byte taken
+   (an acquire exchange to 0) before any of its marks is read, the window's pages in the ranges taken in address order, a
+   page two taken windows share taken in the first, and each taken group's byte set back where a mark is left in its
+   window. So it finds the pages collect_sum finds, in the same order, and leaves the same marks and bytes
+   (host/tests/marks/collect_plan.c walks both on the same marks). Where a writer marks pages while it walks, the two may
+   differ as the summary walk may from collect_in, within the same promise (a mark set during a walk is taken by it or
+   left, with its group's byte set, to the next): the plan takes each group's byte as it comes to the group, where
+   collect_sum takes a range's bytes before it reads the range's marks, so a mark published in between on a page two
+   windows share, read in the first before the second's byte was taken, is left to the next walk; and a page two ranges
+   share is read once, where collect_sum reads it for each range and takes a mark set between the two. What it saves is
+   the planning: collect_sum works out the
+   groups of every range and the parts to walk at every walk (a capture's ~700 ranges a submit on a PC, ~2,100 on a Steam
+   Deck), where the list changes only when a pool is mirrored or let go. A plan is kept for each of the two lists the
+   walks get (host_collect's GPU ranges and the capture's), found again by comparing the whole list: any change, in a
+   range or in the guest's size, makes a new plan. Ranges out of order or overlapping take collect_sum's own way (its
+   whole walk). Called under collect_sum's busy flag, which guards the plans too */
+typedef struct {
+    uint64_t (*key)[2];   /* (the ranges it was made for, as given, and the guest's size then) */
+    int nkey, keycap;
+    uint64_t size;
+    int whole;            /* (the ranges out of order or overlapping: collect_sum's own walk) */
+    uint32_t *groups;     /* (the groups whose window meets the ranges, in order) */
+    uint64_t (*lines)[5]; /* (each group's pages in the ranges: page w0 + 64k + i is bit i of lines[k]; lines[4] bit 0 is
+                             w0 + 256, the next group's first page) */
+    size_t ngroups, cap;
+    uint64_t used;        /* (the walk that last used it, 0 before any: a new plan replaces the one used longer ago) */
+} collect_plan;
+static collect_plan plans[2];
+static uint64_t plan_walks, plans_made;
+static int collect_plan_wanted(void) {
+    static int plan_on = -1;
+    int on = __atomic_load_n(&plan_on, __ATOMIC_RELAXED);
+    if (on < 0) {
+        const char *e = getenv("RX_VK_COLLECT_PLAN");
+        int unread = -1;
+        on = e && !env_value_off(e);   /* (off unless set, and then by the switches' one rule) */
+        if (__atomic_compare_exchange_n(&plan_on, &unread, on, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
+            hos_log("mem: the write marks' scan plan: %s",
+                    on ? "on, the summary walk's groups kept for each list of ranges (RX_VK_COLLECT_PLAN)"
+                       : "off, the summary walk plans every walk (RX_VK_COLLECT_PLAN=1: a plan kept)");
+    }
+    /* (exact either way, so HOS_AB may flip it between walks: host/hos_ab.c) */
+    return hos_ab_value("RX_VK_COLLECT_PLAN", on);
+}
+/* (the end of group c's window, which starts at w0: its 256 pages and the next group's first, inside the table) */
+static inline uint64_t plan_window_end(uint64_t w0) {
+    const uint64_t e = w0 + ((uint64_t)1 << A64_DIRTY_SUM_SHIFT) + 1;
+    return e < A64_DIRTY_PAGES ? e : A64_DIRTY_PAGES;
+}
+/* (pages a to b - 1 of a window, counted from its first page, set in its lines) */
+static void plan_bits(uint64_t *l, uint64_t a, uint64_t b) {
+    while (a < b) {
+        const uint64_t k = a >> 6, e = b < (k + 1) << 6 ? b : (k + 1) << 6, n = e - a;
+        l[k] |= (n == 64 ? ~0ull : (1ull << n) - 1) << (a & 63);
+        a = e;
+    }
+}
+static void plan_make(collect_plan *pl, const uint64_t (*ranges)[2], int nranges) {
+    if (pl->keycap < nranges)
+        pl->key = hos_xrealloc(pl->key, (size_t)(pl->keycap = nranges + 64) * sizeof *pl->key, "mem: the scan plan");
+    if (nranges) memcpy(pl->key, ranges, (size_t)nranges * sizeof *pl->key);
+    pl->nkey = nranges, pl->size = hos_guest_size(), pl->whole = 0, pl->ngroups = 0;
+    plans_made++;
+    uint64_t prev_hi = 0;
+    for (int r = 0; r < nranges; r++) {
+        if (ranges[r][0] < prev_hi || ranges[r][1] < ranges[r][0]) {   /* (as collect_sum: its whole walk) */
+            pl->whole = 1;
+            return;
+        }
+        prev_hi = ranges[r][1];
+        const uint64_t hi = ranges[r][1] < pl->size ? ranges[r][1] : pl->size;
+        uint64_t p0 = ranges[r][0] >> 12, p1 = (hi + 4095) >> 12;
+        if (p1 > A64_DIRTY_PAGES) p1 = A64_DIRTY_PAGES;
+        /* (the groups collect_sum looks at for the range, from the one whose window ends on its first page, each planned
+           once, in order: a group the range before met is one of the last two planned, and this range's pages are added
+           to it. The last two: a range that starts on the first page of the last group planned, a page the range before
+           also held, starts in the window of the group before it too) */
+        for (uint64_t c = p0 ? (p0 - 1) >> A64_DIRTY_SUM_SHIFT : 0; p0 < p1 && c << A64_DIRTY_SUM_SHIFT < p1; c++) {
+            const uint64_t w0 = c << A64_DIRTY_SUM_SHIFT, w1 = plan_window_end(w0);
+            const uint64_t a = w0 > p0 ? w0 : p0, b = w1 < p1 ? w1 : p1;
+            if (a >= b) continue;
+            size_t at = pl->ngroups;   /* (c's entry) */
+            if (at && pl->groups[at - 1] == c) at--;
+            else if (at > 1 && pl->groups[at - 2] == c) at -= 2;
+            else if (at && pl->groups[at - 1] > c) {   /* (a group out of order: not with sorted ranges; collect_sum's walk) */
+                pl->whole = 1;
+                return;
+            } else {
+                if (pl->ngroups == pl->cap) {
+                    pl->cap = pl->cap ? 2 * pl->cap : 1024;
+                    pl->groups = hos_xrealloc(pl->groups, pl->cap * sizeof *pl->groups, "mem: the scan plan");
+                    pl->lines = hos_xrealloc(pl->lines, pl->cap * sizeof *pl->lines, "mem: the scan plan");
+                }
+                pl->groups[at] = (uint32_t)c;
+                memset(pl->lines[at], 0, sizeof *pl->lines);
+                pl->ngroups++;
+            }
+            plan_bits(pl->lines[at], a - w0, b - w0);
+        }
+    }
+}
+/* (the marks read set of the pages in want, bit i for page p + i: 64 marks from p, all inside the table) */
+static inline uint64_t plan_marks(uint64_t p, uint64_t want) {
+#if HOS_MARKS_VECTOR
+    static int vector = -1;   /* (HOS_COLLECT_VECTOR=0: word loads here too, read once as collect_in reads it) */
+    if (vector < 0) {
+        const char *e = getenv("HOS_COLLECT_VECTOR");
+        vector = !(e && env_value_off(e));
+        hos_log("mem: the plan's line reads: %s", vector ? MARKS_LOADS ", 64 marks a load (HOS_COLLECT_VECTOR=0: a load for each page)"
+                                                         : "a load for each page (HOS_COLLECT_VECTOR=0)");
+    }
+    if (vector) return marks_set64(&A64_DIRTY[p]) & want;
+#endif
+    uint64_t set = 0;
+    for (; want; want &= want - 1)
+        if (__atomic_load_n(&A64_DIRTY[p + (uint64_t)__builtin_ctzll(want)], __ATOMIC_RELAXED)) set |= want & -want;
+    return set;
+}
+/* (the walk by the plan kept for these ranges, made first if none is; -1 where collect_sum's own walk must take them) */
+static int64_t collect_planned(const uint64_t (*ranges)[2], int nranges, uint32_t **pages) {
+    static uint64_t *taken;
+    static size_t taken_cap;
+    const uint64_t size = hos_guest_size();
+    collect_plan *pl = 0;
+    for (int i = 0; i < 2 && !pl; i++)
+        if (plans[i].used && plans[i].nkey == nranges && plans[i].size == size &&
+            (!nranges || !memcmp(plans[i].key, ranges, (size_t)nranges * sizeof *plans[i].key)))
+            pl = &plans[i];
+    if (!pl) plan_make(pl = plans[0].used <= plans[1].used ? &plans[0] : &plans[1], ranges, nranges);
+    pl->used = ++plan_walks;
+    if (!(plan_walks & 0xFFF))   /* (how often the lists change: every 4,096 walks, a few seconds of play) */
+        hos_log("mem: the write marks' scan plan: %llu plans made in %llu walks", (unsigned long long)plans_made,
+                (unsigned long long)plan_walks);
+    if (pl->whole) return -1;
+    if (taken_cap < pl->ngroups)
+        taken = hos_xrealloc(taken, (taken_cap = pl->ngroups + 1024) * sizeof *taken, "mem: the scan plan");
+    size_t n = 0, cap = 4096, ntaken = 0;
+    uint32_t *out = hos_xrealloc(NULL, cap * sizeof *out, "mem: the scan plan's pages");
+    uint64_t prev = ~0ull;   /* (the group last taken; none yet: no group's c - 1) */
+    for (size_t i = 0; i < pl->ngroups; i++) {
+        const uint64_t c = pl->groups[i];
+        uint8_t *sum = &A64_DIRTY[A64_DIRTY_PAGES + c];
+        if (!__atomic_load_n(sum, __ATOMIC_RELAXED) || !__atomic_fetch_and(sum, 0, __ATOMIC_ACQUIRE)) continue;
+        taken[ntaken++] = c;
+        const uint64_t w0 = c << A64_DIRTY_SUM_SHIFT;
+        for (int k = 0; k < 5; k++) {
+            uint64_t want = pl->lines[i][k];
+            if (!k && c && prev == c - 1) want &= ~1ull;   /* (the window's first page: the window before's last, taken there) */
+            if (!want) continue;
+            const uint64_t p = w0 + 64 * (uint64_t)k;
+            uint64_t set = k < 4 ? plan_marks(p, want) : __atomic_load_n(&A64_DIRTY[p], __ATOMIC_RELAXED) ? 1 : 0;
+            for (; set; set &= set - 1) {
+                const uint64_t q = p + (uint64_t)__builtin_ctzll(set);
+                if (__atomic_exchange_n(&A64_DIRTY[q], 0, __ATOMIC_ACQUIRE)) {
+                    if (n == cap) out = hos_xrealloc(out, (cap *= 2) * sizeof *out, "mem: the scan plan's pages");
+                    out[n++] = (uint32_t)q;
+                }
+            }
+        }
+        prev = c;
+    }
+    /* (a mark left in a window it took: the byte back, after the read that saw it, as collect_sum does) */
+    for (size_t i = 0; i < ntaken; i++) {
+        const uint64_t w0 = taken[i] << A64_DIRTY_SUM_SHIFT;
+        if (marks_any(w0, plan_window_end(w0))) __atomic_store_n(&A64_DIRTY[A64_DIRTY_PAGES + taken[i]], 1, __ATOMIC_RELEASE);
+    }
+    *pages = out;
+    return (int64_t)n;
+}
 static int64_t collect_sum(const uint64_t (*ranges)[2], int nranges, uint32_t **pages) {
     static char busy;
     while (__atomic_test_and_set(&busy, __ATOMIC_ACQUIRE)) {
+    }
+    if (collect_plan_wanted()) {   /* (RX_VK_COLLECT_PLAN: the walk by a kept plan) */
+        const int64_t planned = collect_planned(ranges, nranges, pages);
+        if (planned >= 0) {
+            __atomic_clear(&busy, __ATOMIC_RELEASE);
+            return planned;
+        }
     }
     /* (under busy: the parts to walk and the groups taken, kept between walks) */
     static uint64_t (*part)[2];

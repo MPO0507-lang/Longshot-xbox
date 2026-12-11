@@ -631,7 +631,7 @@ int main(int argc, char **argv) {
         /* (the switch unset: on, as the checks expect; no fixture switch from outside, nor the walks' own switches, which
            choose the reader the checks exercise) */
         static const char *const clear[] = {"HOS_COLLECT_SUMMARY", "HOS_COLLECT_VECTOR", "HOS_COLLECT_WIDE", "HOS_AB",
-                                            "FIXTURE_AB_FLIP", "FIXTURE_AB_NAMES"};
+                                            "RX_VK_COLLECT_PLAN", "FIXTURE_AB_FLIP", "FIXTURE_AB_NAMES"};
         for (size_t i = 0; i < sizeof clear / sizeof *clear; i++) put(clear[i], NULL);
         const int failed = checks();
         return failed ? failed : self_run(argv[0]);

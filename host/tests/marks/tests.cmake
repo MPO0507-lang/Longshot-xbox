@@ -24,3 +24,11 @@ ls_test(collect_summary_no_bitmap SOURCES collect_summary.c NO_DOCTEST CUTS summ
 ls_test(collect_summary_word_walk SOURCES collect_summary.c NO_DOCTEST CUTS summary_a64 ${summary_cuts}
         DEFINES FIXTURE_BITMAP=1 HOS_MARKS_VECTOR=0 FLAGS ${summary_flags} TIMEOUT 300)
 ls_test(lift_runtime_order SOURCES lift_runtime_order.cpp)
+
+# The scan plan (collect_plan.c, RX_VK_COLLECT_PLAN): as built, with its mutants, and the word walk alone. Each runs
+# itself again for the switches' values.
+set(plan_cuts plan_a64 summary_a64_config marks_clear_256 marks_vector marks_collect_in plan_collect_sum)
+ls_test(collect_plan SOURCES collect_plan.c NO_DOCTEST CUTS ${plan_cuts} plan_summary
+        DEFINES FIXTURE_BITMAP=1 FLAGS ${summary_flags} TIMEOUT 300)
+ls_test(collect_plan_word_walk SOURCES collect_plan.c NO_DOCTEST CUTS ${plan_cuts} plan_summary_word
+        DEFINES FIXTURE_BITMAP=1 FIXTURE_WORD=1 HOS_MARKS_VECTOR=0 FLAGS ${summary_flags} TIMEOUT 300)
