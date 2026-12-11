@@ -25,13 +25,38 @@ function readOnlyNow(): string | null {
   return s.channel ? null : (s.why ?? "the game cannot change its mods now");
 }
 
-/** Switches to `to` and restarts; false when nothing is to change. */
+/** The frames a restart asked for has to come in before the story played is shown again (10 s at 60 fps). */
+const RESTART_WAIT = 600;
+
+/** Switches to `to` and restarts: true once the restart is asked for, false when nothing is to change. Each step's
+ *  answer is checked: one that is not true is an error, with what it was. */
 function choose(campaigns: readonly Campaign[], to: string): Promise<boolean> {
   const switches = switchesFor(campaigns, to);
   if (switches.length === 0)
     return Promise.resolve(false);
   log.info(`campaigns: ${to === ORIGINAL ? "the original story" : to} chosen: the game starts again`);
-  return host.setMods(switches).then(() => host.restartToApply()).then(() => true);
+  return host.setMods(switches)
+    .then((ok) => {
+      if (ok !== true)
+        throw new Error("the loader did not take the switches");
+      return host.restartToApply();
+    })
+    .then((asked) => {
+      if (asked !== true)
+        throw new Error("the restart was not asked for");
+      return true;
+    });
+}
+
+/** `then` once `frames` frames have gone by. */
+function after(frames: number, then: () => void): void {
+  let left = frames;
+  const sub = update.on(() => {
+    if (--left > 0)
+      return;
+    sub.off();
+    then();
+  });
 }
 
 /** The title list's entry for `campaigns` (at least one). */
@@ -70,7 +95,18 @@ function entry(campaigns: readonly Campaign[]): void {
     }
     switching = true;
     choose(campaigns, stories[r.apply].id)
-      .then((changed) => { if (!changed) switching = false; })
+      .then((restarting) => {
+        if (!restarting) {
+          switching = false;
+          return;
+        }
+        // (a restart that does not come: the entry back on the story played, so it is not stuck)
+        after(RESTART_WAIT, () => {
+          log.warn(`campaigns: the restart did not come in ${RESTART_WAIT} frames: the story played is shown again`);
+          switching = false;
+          set({ shown: played, choosing: false });
+        });
+      })
       .catch((err: unknown) => {
         log.warn(`campaigns: the switch failed: ${why(err)}`);
         switching = false;
