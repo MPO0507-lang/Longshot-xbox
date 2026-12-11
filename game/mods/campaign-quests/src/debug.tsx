@@ -3,8 +3,8 @@
 import { Text, useGame } from "longshot/ui";
 import { Button, Grid, Section } from "longshot/ui/kit";
 
-import type { Item } from "@longshot/campaign-lib/items/item";
-import type { Quest } from "@longshot/campaign-lib/quests/quest";
+import type { Item } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/item.js";
+import type { Quest } from "../vendor/@longshot/campaign-lib@0.1.0/dist/quests/quest.js";
 import {
   nextStep,
   resetQuest,

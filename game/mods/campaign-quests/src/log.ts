@@ -17,7 +17,7 @@ import {
   logged,
   wanted,
 } from "../vendor/@longshot/campaign-lib@0.1.0/dist/quests/challenge.js";
-import type { Quest } from "@longshot/campaign-lib/quests/quest";
+import type { Quest } from "../vendor/@longshot/campaign-lib@0.1.0/dist/quests/quest.js";
 import { stepsDone } from "../vendor/@longshot/campaign-lib@0.1.0/dist/quests/runtime.js";
 
 /** The game's flags that open its quest log's tab: the story's opening of it done, and the tab seen once (its

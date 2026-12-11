@@ -4,8 +4,8 @@
 
 import { state, update } from "longshot/game";
 
-import type { Item } from "@longshot/campaign-lib/items/item";
-import type { Quest } from "@longshot/campaign-lib/quests/quest";
+import type { Item } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/item.js";
+import type { Quest } from "../vendor/@longshot/campaign-lib@0.1.0/dist/quests/quest.js";
 import { stepsByThemselves } from "../vendor/@longshot/campaign-lib@0.1.0/dist/quests/runtime.js";
 
 /** How often, in seconds of play. */

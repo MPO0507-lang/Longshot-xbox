@@ -6,7 +6,7 @@
 
 import type { FakeGame, Tests } from "longshot/testing";
 
-import type { Json } from "@longshot/campaign-lib/data/read";
+import type { Json } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/read.js";
 import { AT_FEET, type Flags, bringable, feetOf, isOut, routes } from "../src/carry.ts";
 import { broughtFlag, readCarriableFile } from "../vendor/@longshot/campaign-lib@0.1.0/dist/quests/carriable.js";
 import { readQuestFile } from "../vendor/@longshot/campaign-lib@0.1.0/dist/quests/quest.js";

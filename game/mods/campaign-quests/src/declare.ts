@@ -7,7 +7,7 @@
 import { patch } from "longshot/content";
 import * as log from "longshot/log";
 
-import type { Localized } from "@longshot/campaign-lib/data/read";
+import type { Localized } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/read.js";
 import { hash } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/names.js";
 import {
   COMPLETE,
@@ -19,7 +19,7 @@ import {
   logged,
   stepValue,
 } from "../vendor/@longshot/campaign-lib@0.1.0/dist/quests/challenge.js";
-import type { Quest } from "@longshot/campaign-lib/quests/quest";
+import type { Quest } from "../vendor/@longshot/campaign-lib@0.1.0/dist/quests/quest.js";
 
 const CHALLENGES = "RSDB/Challenge.Product.111.rstbl.byml.zs";
 const FLAGS = "GameData/GameDataList.Product.110.byml.zs";

@@ -21,10 +21,10 @@ import player from "longshot/player";
 import { flagsReady, getFlag, setFlag } from "../vendor/@longshot/campaign-lib@0.1.0/dist/flags/client.js";
 import { mapGameName } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/names.js";
 import { placed } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/places.js";
-import type { Npc } from "@longshot/campaign-lib/npcs/npc";
+import type { Npc } from "../vendor/@longshot/campaign-lib@0.1.0/dist/npcs/npc.js";
 import { copyHere } from "../vendor/@longshot/campaign-lib@0.1.0/dist/npcs/present.js";
 import { type Carriable, broughtFlag } from "../vendor/@longshot/campaign-lib@0.1.0/dist/quests/carriable.js";
-import type { Quest, Step } from "@longshot/campaign-lib/quests/quest";
+import type { Quest, Step } from "../vendor/@longshot/campaign-lib@0.1.0/dist/quests/quest.js";
 import { progressFlag } from "../vendor/@longshot/campaign-lib@0.1.0/dist/quests/catalog.js";
 
 type Vec = { x: number; y: number; z: number };
