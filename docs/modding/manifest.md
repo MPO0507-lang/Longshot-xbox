@@ -347,7 +347,8 @@ depends on the order the resolver happens to look at mods in, and the launcher's
    - **A campaign is played whole.** When a mod with `campaign` still loads, the first one in the list is played.
      Every other enabled mod of the player's goes off (`campaign`, naming the campaign played), unless it is one of the
      campaign's own: one of its dependencies (required, `~`, `?` or `(?)`; not `!`), or theirs, followed to the end.
-     Longshot's own system mods are not touched. A second campaign that is on goes off the same way. The mods that went
+     Longshot's own system mods are not touched, nor the development mods (`LONGSHOT_DEV_MODS`, `Longshot.exe mod
+     run`). A second campaign that is on goes off the same way. The mods that went
      off stay switched on in the list, and load again once no campaign is on.
    - **A campaign that goes off in steps 3 to 5 is not played**: it keeps the reason it went off for, the mods it held
      off are back, and steps 2b to 5 run again from there, for the next campaign on in the list (or none: the player's

@@ -31,6 +31,8 @@ pub struct Input<'a> {
     pub game_build: Option<&'a str>,
     /// The API features this game has, or `None`: `requires` not checked.
     pub features: Option<&'a [&'a str]>,
+    /// The development mods' ids (`LONGSHOT_DEV_MODS`, `mod run`): a campaign played does not hold them off.
+    pub dev: &'a [&'a str],
 }
 
 /// Why an enabled mod does not load: the codes the vectors and the launcher use.
@@ -261,8 +263,8 @@ impl<'a> R<'a, '_> {
 
     /// Step 2b: a campaign is played whole. The first campaign still loading, in the list's order, is the one played;
     /// every other enabled mod of the player's that is not among its dependencies (followed through theirs, `!` and
-    /// `longshot` left out) is off, the other campaigns too. Longshot's own system mods load beside it. The campaign
-    /// chosen, if any.
+    /// `longshot` left out) is off, the other campaigns too. Longshot's own system mods and the development mods load
+    /// beside it. The campaign chosen, if any.
     fn campaign(&mut self) -> Option<usize> {
         let k = (0..self.c.len()).find(|&i| self.c[i].alive && self.man(i).campaign.is_some())?;
         let played = self.man(k).id.clone();
@@ -285,7 +287,8 @@ impl<'a> R<'a, '_> {
         for i in 0..self.c.len() {
             // (Longshot's own: the owner `system/` no player's mod may take)
             let own_of_longshot = self.man(i).id.starts_with("system/");
-            if self.c[i].alive && !own_of_longshot && !own.contains(&self.man(i).id.as_str()) {
+            let dev = self.input.dev.contains(&self.man(i).id.as_str());
+            if self.c[i].alive && !own_of_longshot && !dev && !own.contains(&self.man(i).id.as_str()) {
                 self.off(i, OffReason::Campaign, Some(played.clone()));
             }
         }
@@ -627,6 +630,8 @@ mod tests {
             let api = case["api"].as_str().unwrap().split_once('.').unwrap();
             let features: Option<Vec<&str>> =
                 case["features"].as_array().map(|a| a.iter().map(|f| f.as_str().unwrap()).collect());
+            let dev: Vec<&str> =
+                case.get("dev").and_then(J::as_array).into_iter().flatten().map(|d| d.as_str().unwrap()).collect();
             let input = Input {
                 installed: &installed,
                 list: &list,
@@ -634,6 +639,7 @@ mod tests {
                 api: (api.0.parse().unwrap(), api.1.parse().unwrap()),
                 game_build: case["game_build"].as_str(),
                 features: features.as_deref(),
+                dev: &dev,
             };
             let got = resolve(&input);
             let order: Vec<String> =
@@ -682,6 +688,7 @@ mod tests {
             api: (0, 3),
             game_build: None,
             features: None,
+            dev: &[],
         };
         let r = resolve(&input);
         assert_eq!(r.order.len(), 5000);
@@ -711,6 +718,7 @@ mod tests {
             api: (0, 1),
             game_build: None,
             features: None,
+            dev: &[],
         };
         let r = resolve(&input);
         let got: Vec<(String, &str, Option<String>)> =

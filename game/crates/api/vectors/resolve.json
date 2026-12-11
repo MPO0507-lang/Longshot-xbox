@@ -1,5 +1,5 @@
 {
- "about": "Shared test vectors for mod.json and the dependency resolver (docs/modding/manifest.md). host/mod_manifest.c and host/mod_resolve.c pass them (tests/test_mod_manifest.py); the launcher's C# resolver must pass the same file. A manifest case is valid, or refused naming the top-level field at fault (\"\" for the file itself). A resolve case lists the mods that load, in load order, as id@version, and every enabled mod that does not, in the list's order, with its reason code and the mod, feature, build or claim it names (null for none). longshot and api are this Longshot's release and API version; game_build null and features null are not checked. A case's \"system\" lists the build's system mods (system/<name>, docs/modding/system-mods.md): installed as the rest are, from the game folder's system_mods/ (the game) or the build's table (the launcher), never fetched; the list gives each its switch (mods.json's entry, else its manifest's default).",
+ "about": "Shared test vectors for mod.json and the dependency resolver (docs/modding/manifest.md). host/mod_manifest.c and host/mod_resolve.c pass them (tests/test_mod_manifest.py); the launcher's C# resolver must pass the same file. A manifest case is valid, or refused naming the top-level field at fault (\"\" for the file itself). A resolve case lists the mods that load, in load order, as id@version, and every enabled mod that does not, in the list's order, with its reason code and the mod, feature, build or claim it names (null for none). longshot and api are this Longshot's release and API version; game_build null and features null are not checked. A case's \"dev\" lists the development mods' ids (the game's LONGSHOT_DEV_MODS; none when left out), which a campaign played does not hold off. A case's \"system\" lists the build's system mods (system/<name>, docs/modding/system-mods.md): installed as the rest are, from the game folder's system_mods/ (the game) or the build's table (the launcher), never fetched; the list gives each its switch (mods.json's entry, else its manifest's default).",
  "cases": [
   {
    "name": "dependencies first, then the list's order",
@@ -3233,6 +3233,62 @@
      "reason": "dependency-missing",
      "other": "a/kit"
     },
+    {
+     "id": "a/hud",
+     "reason": "campaign",
+     "other": "a/journey"
+    }
+   ]
+  },
+  {
+   "name": "campaign: a development mod loads beside it",
+   "longshot": "0.9.0",
+   "api": "0.3",
+   "game_build": null,
+   "features": null,
+   "dev": [
+    "me/lantern"
+   ],
+   "installed": [
+    {
+     "id": "a/journey",
+     "name": "journey",
+     "version": "1.0.0",
+     "saves": "separate",
+     "campaign": {
+      "title": "Journey"
+     }
+    },
+    {
+     "id": "me/lantern",
+     "name": "lantern",
+     "version": "0.1.0"
+    },
+    {
+     "id": "a/hud",
+     "name": "hud",
+     "version": "1.0.0"
+    }
+   ],
+   "list": [
+    {
+     "id": "a/journey",
+     "enabled": true
+    },
+    {
+     "id": "me/lantern",
+     "enabled": true
+    },
+    {
+     "id": "a/hud",
+     "enabled": true
+    }
+   ],
+   "order": [
+    "a/journey@1.0.0",
+    "me/lantern@0.1.0"
+   ],
+   "off": [
     {
      "id": "a/hud",
      "reason": "campaign",

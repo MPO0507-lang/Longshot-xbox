@@ -3115,6 +3115,7 @@ impl Loader {
         let installed: Vec<&ModManifest> =
             idx.iter().map(|&i| self.found[i].manifest.as_deref().expect("ok")).collect();
         let features: Vec<&str> = self.cfg.features.iter().map(String::as_str).collect();
+        let dev: Vec<&str> = self.rows.iter().filter(|r| r.dev).map(|r| r.id.as_str()).collect();
         let input = resolve::Input {
             installed: &installed,
             list,
@@ -3122,6 +3123,7 @@ impl Loader {
             api: self.cfg.api,
             game_build: self.cfg.game_build.as_deref(),
             features: if self.offline { None } else { Some(&features) },
+            dev: &dev,
         };
         let r = resolve::resolve(&input);
         (idx, r)
