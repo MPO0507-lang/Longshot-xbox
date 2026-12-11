@@ -28,7 +28,7 @@
 //! query `EventQueryIsGameDataBool`, as the game's own flows check a flag. That query answers 0 for a flag that is set
 //! and 1 for one that is clear (the game's own checks: `IsGet.Item_Melody_*` sends case 0 to the lines for a song Link
 //! has), so the check's case 0 goes to `then` and its case 1 to `before`. A check whose `then`, followed by `next` and
-//! by the cases of switches and a fork's branches (this patch's checks, an earlier patch's, the flow's own switches), reaches `before` would
+//! by every case of a switch or subflow switch and a fork's branches (this patch's checks, an earlier patch's, the flow's own), reaches `before` would
 //! route to itself (that link is the check's now) and loop forever: it is refused. A check of a flag already read
 //! since the last action takes only the case that flag's value takes.
 //!
@@ -92,6 +92,15 @@ const NONE: u16 = 0xffff;
 /// The most states (an event and the flags known there) the loop guard looks at for one check: a chain of checks of
 /// many flags whose cases meet again has a state for every combination of them.
 const ROUTES_MAX: usize = 1 << 16;
+/// The most known flags the loop guard keeps in all its states (each 4 bytes): a few MB at most.
+const KNOWN_MAX: usize = 1 << 20;
+
+/// Where an event names another: in the events' copy, or in the file's copy (cases, forks' branches).
+#[derive(Clone, Copy)]
+enum Slot {
+    Ev(usize),
+    File(usize),
+}
 // a container item's types (ContainerDataType)
 const CT_CONTAINER: u8 = 1;
 const CT_INT: u8 = 2;
@@ -576,37 +585,55 @@ impl Work<'_> {
         (0..self.f.nevents).find(|&i| self.f.pstr(r64(&self.ev, i * self.f.es)) == Some(name.as_bytes()))
     }
 
-    /// Every reference to event `from` now names `to`: the events' nexts, the switches' cases, the forks' branches
-    /// (never a fork's join) and the entry points' first events; `skip`: the event that must keep its own (the new
-    /// check).
-    fn redirect(&mut self, from: u16, to: u16, skip: usize) {
-        let swap = |b: &mut [u8], at: usize| {
-            if at + 2 <= b.len() && r16(b, at) == from {
-                w16(b, at, to);
-            }
+    /// Where a game event `i` names the events it goes on to, each a link `redirect` rewrites, and whether the flags
+    /// known before it are still known after it: an action's, a subflow's (it runs another flow) and a join's `next`
+    /// (a join only waits); a switch's cases (a query changes no flag) and a subflow switch's (it runs another flow); a
+    /// fork's branches (each starts with nothing run). A fork's join is no link (the fork waits on its own join, never
+    /// redirected): [`Work::fork_join`]. A list outside the bytes before the relocation table has none.
+    fn links(&self, i: usize) -> Vec<(Slot, bool)> {
+        let e = i * self.f.es;
+        let list = |at: usize, count: usize, size: usize| -> Option<usize> {
+            let at = usize::try_from(r64(&self.ev, at)).ok()?;
+            (at.checked_add(count.checked_mul(size)?)? <= self.f.relt).then_some(at)
         };
-        let (es, relt) = (self.f.es, self.f.relt);
+        let n = usize::from(r16(&self.ev, e + EV_A));
+        match self.ev[e + EV_TYPE] {
+            EV_ACTION | EV_SUBFLOW => vec![(Slot::Ev(e + EV_A), false)],
+            EV_JOIN => vec![(Slot::Ev(e + EV_A), true)],
+            t @ (EV_SWITCH | EV_SUBFLOW_SWITCH) => list(e + EV_CASES, n, 8)
+                .map(|c| (0..n).map(|k| (Slot::File(c + k * 8 + 4), t == EV_SWITCH)).collect())
+                .unwrap_or_default(),
+            EV_FORK => list(e + EV_PARAMS, n, 2)
+                .map(|f| (0..n).map(|k| (Slot::File(f + k * 2), true)).collect())
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        }
+    }
+    /// A game fork's join, when `i` is a fork.
+    fn fork_join(&self, i: usize) -> Option<usize> {
+        let e = i * self.f.es;
+        let j = r16(&self.ev, e + EV_B);
+        (self.ev[e + EV_TYPE] == EV_FORK && j != NONE).then_some(usize::from(j))
+    }
+    fn slot(&self, s: Slot) -> u16 {
+        match s {
+            Slot::Ev(at) => r16(&self.ev, at),
+            Slot::File(at) => r16(&self.file, at),
+        }
+    }
+
+    /// Every reference to event `from` now names `to`: every link of [`Work::links`] (the events' nexts, the switches'
+    /// and subflow switches' cases, the forks' branches, never a fork's join), the new events' and the entry points'
+    /// first events; `skip`: the event that must keep its own (the new check).
+    fn redirect(&mut self, from: u16, to: u16, skip: usize) {
         for i in 0..self.f.nevents {
-            let e = i * es;
-            match self.ev[e + EV_TYPE] {
-                EV_ACTION | EV_JOIN | EV_SUBFLOW => swap(&mut self.ev, e + EV_A),
-                EV_SWITCH | EV_SUBFLOW_SWITCH => {
-                    let (cases, n) = (r64(&self.ev, e + EV_CASES), u64::from(r16(&self.ev, e + EV_A)));
-                    if cases + n * 8 <= relt as u64 {
-                        for k in 0..n as usize {
-                            swap(&mut self.file, cases as usize + k * 8 + 4);
-                        }
+            for (s, _) in self.links(i) {
+                if self.slot(s) == from {
+                    match s {
+                        Slot::Ev(at) => w16(&mut self.ev, at, to),
+                        Slot::File(at) => w16(&mut self.file, at, to),
                     }
                 }
-                EV_FORK => {
-                    let (forks, n) = (r64(&self.ev, e + EV_PARAMS), u64::from(r16(&self.ev, e + EV_A)));
-                    if forks + n * 2 <= relt as u64 {
-                        for k in 0..n as usize {
-                            swap(&mut self.file, forks as usize + k * 2);
-                        }
-                    }
-                }
-                _ => {}
             }
         }
         let first = self.f.nevents;
@@ -627,100 +654,83 @@ impl Work<'_> {
             }
         }
         for i in 0..self.f.nentries {
-            swap(&mut self.file, self.f.entries + i * ENTRY_SIZE + ENTRY_MAIN);
+            let at = self.f.entries + i * ENTRY_SIZE + ENTRY_MAIN;
+            if r16(&self.file, at) == from {
+                w16(&mut self.file, at, to);
+            }
         }
     }
 
-    /// The event after `i` when nothing decides it (an action's, a join's or a subflow's `next`), the game's or a new
-    /// action's; none for the end, a switch, a fork or a new check.
-    fn next_of(&self, i: usize) -> Option<usize> {
-        let n = if i < self.f.nevents {
-            let e = i * self.f.es;
-            match self.ev[e + EV_TYPE] {
-                EV_ACTION | EV_JOIN | EV_SUBFLOW => r16(&self.ev, e + EV_A),
-                _ => return None,
-            }
-        } else {
-            match &self.nw.get(i - self.f.nevents)?.kind {
-                Kind::Action { next, .. } => *next,
-                Kind::Branch { .. } => return None,
-            }
-        };
-        (n != NONE).then_some(usize::from(n))
-    }
-    /// The events a route goes on to from `i` with no action between, each with the flags known there (`known`: the
-    /// flags this patch's checks have read since the last action, set or clear): its `next` (an action or a subflow
-    /// forgets them: it may change a flag), every case of a switch of the flow (a query changes no flag; an earlier
-    /// patch's checks among them), a fork's branches and its join, and a new check's cases, only the one its flag takes when the flag is known.
-    fn goes_on(&self, i: usize, known: &[(String, bool)]) -> Vec<(usize, Vec<(String, bool)>)> {
-        let mut to = Vec::new();
-        if let Some(n) = self.next_of(i) {
-            let keep = i < self.f.nevents && self.ev[i * self.f.es + EV_TYPE] == EV_JOIN;
-            to.push((n, if keep { known.to_vec() } else { Vec::new() }));
-        }
-        if i < self.f.nevents {
-            let e = i * self.f.es;
-            if self.ev[e + EV_TYPE] == EV_FORK {
-                // (each branch starts with nothing run, the flags still known; the join after them may follow actions)
-                let (forks, n) = (r64(&self.ev, e + EV_PARAMS), u64::from(r16(&self.ev, e + EV_A)));
-                if forks + n * 2 <= self.f.relt as u64 {
-                    for k in 0..n as usize {
-                        let c = r16(&self.file, forks as usize + k * 2);
-                        if c != NONE {
-                            to.push((usize::from(c), known.to_vec()));
-                        }
-                    }
-                }
-                let join = r16(&self.ev, e + EV_B);
-                if join != NONE {
-                    to.push((usize::from(join), Vec::new()));
-                }
-            }
-            if self.ev[e + EV_TYPE] == EV_SWITCH {
-                let (cases, n) = (r64(&self.ev, e + EV_CASES), u64::from(r16(&self.ev, e + EV_A)));
-                if cases + n * 8 <= self.f.relt as u64 {
-                    for k in 0..n as usize {
-                        let c = r16(&self.file, cases as usize + k * 8 + 4);
-                        if c != NONE {
-                            to.push((usize::from(c), known.to_vec()));
-                        }
-                    }
-                }
-            }
-        } else if let Some(Kind::Branch { then, before, flag }) = self.nw.get(i - self.f.nevents).map(|x| &x.kind) {
-            let was = known.iter().find(|(f, _)| f == flag).map(|&(_, v)| v);
-            for (set, c) in [(true, *then), (false, *before)] {
-                if was.is_none_or(|v| v == set) {
-                    let mut k = known.to_vec();
-                    if was.is_none() {
-                        k.push((flag.clone(), set));
-                    }
-                    to.push((usize::from(c), k));
-                }
-            }
-        }
-        to
-    }
-    /// Whether a check of `flag` put before `before`, its case 0 (the flag set) to `then`, would route to itself: from
-    /// `then`, with the flag known set, by `next` and by switches' cases, `before` is reached (the check takes over
-    /// its links). A later check of the same flag with no action between takes only the case the flag's value takes.
-    /// The event whose link is `before`, when it is.
-    /// `Err` when the search passes [`ROUTES_MAX`] states (flags known in every combination): the check is refused.
+    /// Whether a check of `flag` put before `before`, its case 0 (the flag set) to `then`, would route to itself:
+    /// from `then`, by every link (as [`Work::links`] and the new events have them), `before` is reached, whose links
+    /// the check takes over. The flags this patch's checks read are known along a route until something that may
+    /// change one (an action, a subflow): a check of a known flag takes only the case its value takes. A fork's join
+    /// is followed but is no link to `before`. The event whose link is `before`, when it is; `Err` when the search
+    /// would keep more than [`ROUTES_MAX`] states or [`KNOWN_MAX`] known flags in all (the check is refused).
     fn reaches(&self, then: usize, before: usize, flag: &str) -> Result<Option<usize>, ()> {
         // (`then` the same event as `before`: the check's case 0 keeps its own link to it, no loop)
         if then == before {
             return Ok(None);
         }
-        let start = (then, vec![(flag.to_owned(), true)]);
+        // (the flags by a small id: the new check's 0, each new check's its own name's)
+        let mut ids: std::collections::BTreeMap<&str, u16> = std::collections::BTreeMap::from([(flag, 0)]);
+        let branch_flag: Vec<Option<u16>> = self
+            .nw
+            .iter()
+            .map(|x| match &x.kind {
+                Kind::Branch { flag, .. } => {
+                    let n = u16_of(ids.len());
+                    Some(*ids.entry(flag.as_str()).or_insert(n))
+                }
+                Kind::Action { .. } => None,
+            })
+            .collect();
+        // (a state: an event and the flags known there, sorted by id)
+        type Known = Vec<(u16, bool)>;
+        let start: (usize, Known) = (then, vec![(0, true)]);
+        let mut kept = start.1.len();
         let mut seen = std::collections::BTreeSet::from([start.clone()]);
         let mut todo = vec![start];
         while let Some((at, known)) = todo.pop() {
-            for (n, k) in self.goes_on(at, &known) {
-                if n == before {
+            // (each event it goes on to, whether by a link, the flags known there)
+            let mut to: Vec<(usize, bool, Known)> = Vec::new();
+            if at < self.f.nevents {
+                for (s, keep) in self.links(at) {
+                    let n = self.slot(s);
+                    if n != NONE {
+                        to.push((usize::from(n), true, if keep { known.clone() } else { Vec::new() }));
+                    }
+                }
+                to.extend(self.fork_join(at).map(|j| (j, false, Vec::new())));
+            } else {
+                let k = at - self.f.nevents;
+                match &self.nw[k].kind {
+                    Kind::Action { next, .. } if *next != NONE => to.push((usize::from(*next), true, Vec::new())),
+                    Kind::Action { .. } => {}
+                    Kind::Branch { then, before, .. } => {
+                        let id = branch_flag[k].unwrap_or(0);
+                        let was = known.iter().find(|(f, _)| *f == id).map(|&(_, v)| v);
+                        for (set, c) in [(true, *then), (false, *before)] {
+                            if was.is_none_or(|v| v == set) {
+                                let mut k = known.clone();
+                                if was.is_none() {
+                                    let p = k.partition_point(|(f, _)| *f < id);
+                                    k.insert(p, (id, set));
+                                }
+                                to.push((usize::from(c), true, k));
+                            }
+                        }
+                    }
+                }
+            }
+            for (n, link, k) in to {
+                if link && n == before {
                     return Ok(Some(at));
                 }
+                let len = k.len();
                 if seen.insert((n, k.clone())) {
-                    if seen.len() > ROUTES_MAX {
+                    kept += len;
+                    if seen.len() > ROUTES_MAX || kept > KNOWN_MAX {
                         return Err(());
                     }
                     todo.push((n, k));
@@ -798,7 +808,7 @@ impl Work<'_> {
         let reached = self.reaches(t, b, &flag).map_err(|()| {
             format!(
                 "the check's routes from \"{}\" (then) are too many to tell whether it routes to itself (over \
-                 {ROUTES_MAX} ways through the flow's checks): put it before another event",
+                 {ROUTES_MAX} ways through the flow's checks, or {KNOWN_MAX} flags known along them): put it before another event",
                 cut(then, 80)
             )
         })?;
@@ -1795,6 +1805,48 @@ pub(crate) mod tests {
         let p = patch(r#"{"op": "branch", "id": "C", "before": "A", "flag": "Test.F", "then": "Fork"}"#);
         let out = apply(&made_up_flow(), &[PatchUse { patch: &p, layer: 1 }], &names);
         assert!(out.failures[0].why.contains("would route to itself"), "{:?}", out.failures);
+    }
+
+    /// The made-up flow's event `i`'s offset in it.
+    fn event_at(f: &[u8], i: usize) -> usize {
+        let fc = r64(f, r64(f, 0x28) as usize) as usize;
+        r64(f, fc + FC_EVENTS) as usize + i * ES
+    }
+
+    #[test]
+    fn a_route_back_through_a_subflow_switchs_case_is_refused() {
+        // (Choice made a subflow switch: its case 0 to End0 is redirected to a check before End0 like a switch's)
+        let mut f = made_up_flow();
+        let e = event_at(&f, 5);
+        f[e + EV_TYPE] = EV_SUBFLOW_SWITCH;
+        let p = patch(r#"{"op": "branch", "id": "C", "before": "End0", "flag": "Test.F", "then": "Choice"}"#);
+        let out = apply(&f, &[PatchUse { patch: &p, layer: 1 }], &names);
+        assert!(out.failures[0].why.contains("would route to itself"), "{:?}", out.failures);
+        // (a subflow switch whose cases lead on without coming back: applied)
+        let p = patch(
+            r#"{"op": "branch", "id": "C1", "before": "End0", "flag": "Test.F", "then": "End1"},
+               {"op": "branch", "id": "C2", "before": "Start", "flag": "Test.F", "then": "Choice"}"#,
+        );
+        let out = apply(&f, &[PatchUse { patch: &p, layer: 1 }], &names);
+        assert_eq!(out.failures.iter().map(|f| f.op).collect::<Vec<_>>(), Vec::<usize>::new(), "{:?}", out.failures);
+    }
+
+    #[test]
+    fn a_route_to_a_forks_own_join_is_no_loop() {
+        // (a check before Join whose then is Fork: the fork waits on its own join, never redirected, so it is applied)
+        let p = patch(r#"{"op": "branch", "id": "C", "before": "Join", "flag": "Test.F", "then": "Fork"}"#);
+        let out = apply(&made_up_flow(), &[PatchUse { patch: &p, layer: 1 }], &names);
+        assert!(out.failures.is_empty(), "{:?}", out.failures);
+    }
+
+    #[test]
+    fn a_forks_branches_past_the_data_are_no_panic() {
+        let mut f = made_up_flow();
+        let e = event_at(&f, 1);
+        w64(&mut f, e + EV_PARAMS, u64::MAX - 1);
+        let p = patch(r#"{"op": "branch", "id": "C", "before": "A", "flag": "Test.F", "then": "Fork"}"#);
+        let out = apply(&f, &[PatchUse { patch: &p, layer: 1 }], &names);
+        assert!(out.failures.is_empty(), "the fork's branches are not read: {:?}", out.failures);
     }
 
     /// The made-up flow with the text `from` (in its string pool) changed to `to`, of the same length.
