@@ -237,6 +237,15 @@ It changes the talk and nothing else of the character:
   gives, a game it runs) does those inside that event: with your talk in its place they are not started. What the
   game starts another way (its near reaction, a meeting's talk, a scene that casts the character by name) is untouched.
   To keep them, say your talk only while a flag is set ([below](#a-talk-under-a-flag)).
+- **Its turn to Link is your flow's.** The game's talks start with its shared `InitTalk` subflow: the talk's camera
+  and the character turned to Link. A talk of yours whose entry point starts at your own events skips it: the
+  character keeps facing its way and the view stays the game's. To turn its whole body to Link, start with
+  `Npc_EventStarter`'s `EventNPCTurnToTarget`, `Target` 2, `IsConfront` true and its two vectors
+  ([files.md](files.md#event-flows): `content.patch.vector`).
+- **Its name over the box** is the game's, as in its own talk: `ActorMsg/Npc.msbt`'s `<actor>_Name`, which a `text`
+  of yours replaces. A character the game names nowhere (a Kakariko villager, `Npc_Hylia_051_Child`: no such label)
+  shows none, in its own talk and in yours; a label of that name added by a `text` does not give it one (seen in a
+  game run).
 - **Characters that share a schedule.** The game gives some variants of a character the same schedule file (a shop
   keeper and the keeper of a later point of the story): a talk set on one is the talk of all that name that file. The
   patch's `target` in the stage's outputs is the file. Two different talks of one mod on characters of one file are
