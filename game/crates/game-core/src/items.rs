@@ -1212,6 +1212,10 @@ mod tests {
     use host_sys::call::CallResult;
     use host_sys::fake;
 
+    /// Held by each test that turns the watch on or reads its epoch: the watch's epoch, the loads seen, the grants
+    /// recorded and the poll's copy are the process's, so two such tests side by side would see each other's.
+    static WATCHING: Mutex<()> = Mutex::new(());
+
     /// What a poll told: the checks' ids and the resets.
     #[derive(Default)]
     struct Told {
@@ -1232,6 +1236,7 @@ mod tests {
     /// pass's baseline is told, for the tracker to read its places again.
     #[test]
     fn a_watch_turned_on_again_tells_its_new_baseline() {
+        let _one = WATCHING.lock().unwrap_or_else(PoisonError::into_inner);
         const HOLDER: u64 = 0x8e00_0000;
         const MGR: u64 = 0x8e10_0000;
         const ENTRIES: u64 = 0x8e20_0000;
@@ -1264,6 +1269,96 @@ mod tests {
         watch(&main, true);
         assert_eq!(polled(), (1, vec![]), "checked while the watch was off: a reset, the tracker reads its places");
         assert_eq!(polled(), (0, vec![]), "told once");
+        watch(&main, false);
+    }
+
+    /// A game chest keeps its opened state in a Bool flag of its own, `IsTreasureBoxOpen.<its placement id, in
+    /// decimal>`, not in its Bool64bitKey entry (which the save has for it, and which stays 0): a chest opened in play
+    /// is a check, one a save loaded has open is not, nor one the game's flags take while a map loads. The ids are
+    /// made up.
+    #[test]
+    fn a_chest_opened_is_a_check_and_one_a_load_gives_is_not() {
+        let _one = WATCHING.lock().unwrap_or_else(PoisonError::into_inner);
+        const HOLDER: u64 = 0x8e00_0000;
+        const MGR: u64 = 0x8e10_0000;
+        const ENTRIES: u64 = 0x8e20_0000;
+        const BOOLS: u64 = 0x8e30_0000;
+        const TABLE: u64 = 0x8e40_0000;
+        const CHEST_A: u64 = 0x0a1b_2c3d_4e5f_6071;
+        const CHEST_B: u64 = 0xf7e6_d5c4_b3a2_9180;
+        const CHEST_C: u64 = 0x1357_9bdf_0246_8ace;
+        const HEART: u64 = 0x2468_ace0_1357_9bdf;
+        fake::reset();
+        locations::reset();
+        for at in [HOLDER, MGR, ENTRIES, BOOLS, TABLE] {
+            fake::map(at, 0x1000);
+        }
+        fake::write_u64(HOLDER, HOLDER + 0x100);
+        fake::write_u64(HOLDER + 0x100, MGR);
+        locations::set(Location::flags_manager, HOLDER);
+        // (the save's Bool64bitKey entries: the three chests' and a heart's)
+        let ids = [CHEST_A, CHEST_B, CHEST_C, HEART];
+        fake::write_u32(MGR + flag_layout::BOOL64_AT, ids.len() as u32);
+        fake::write_u64(MGR + flag_layout::BOOL64_AT + 8, ENTRIES);
+        for (i, id) in (0u64..).zip(ids) {
+            fake::write_u64(ENTRIES + i * flag_layout::BOOL64_STRIDE, id);
+        }
+        // (the Bool container: each chest's IsTreasureBoxOpen, and the map's loading flag)
+        let chest = |id: u64| flags::hash(format!("IsTreasureBoxOpen.{id}").as_bytes());
+        let bools = [chest(CHEST_A), chest(CHEST_B), chest(CHEST_C), crate::layout::state::FLAG_LOADING_BANC];
+        let c = flag_layout::BOOL;
+        let size = 16u32;
+        fake::write_u32(MGR + c.at + 8, bools.len() as u32);
+        fake::write_u64(MGR + c.at + 16, BOOLS);
+        fake::write_u64(MGR + c.at + 24, TABLE);
+        fake::write_u32(MGR + c.at + 36, size);
+        for (i, &h) in (0u32..).zip(&bools) {
+            let mut s = h % size;
+            while fake::read(TABLE + u64::from(s) * 8, 4) != [0; 4] {
+                s = (s + 1) % size;
+            }
+            fake::write_u32(TABLE + u64::from(s) * 8, h);
+            fake::write_u32(TABLE + u64::from(s) * 8 + 4, i);
+        }
+        let bool_set = |i: u64, v: u8| fake::write(BOOLS + i * c.stride + c.value, &[v]);
+        let main = MainThread::for_tests();
+        let polled = || {
+            let mut t = Told::default();
+            poll(&main, &mut t);
+            (t.resets, t.checks)
+        };
+        // (Link in play: his update just ran)
+        fake::set_now(1_000_000_000);
+        crate::player::seen(1);
+        watch(&main, true);
+        assert_eq!(polled(), (1, vec![]), "the places taken as the watch went on");
+        bool_set(0, 1);
+        assert_eq!(polled(), (0, vec![CHEST_A]), "chest A opened in play: its Bool 0 to 1 is a check");
+        assert_eq!(polled(), (0, vec![]), "told once");
+
+        // a save loaded (the game's save.load reached) that has chest B open: no check. The game writes the save's
+        // Bools in the frames after save.load, before Link's update runs again (from the title, or the pause menu)
+        LOADS.fetch_add(1, Ordering::Release);
+        assert_eq!(polled(), (1, vec![]), "a save's load: the places taken anew, nothing told");
+        fake::advance(1_000_000_000);
+        bool_set(1, 1);
+        assert_eq!(polled(), (0, vec![]), "a save's chest written before Link plays again: not an opening");
+        crate::player::seen(1);
+        assert_eq!(polled(), (0, vec![]), "Link in play again: still nothing");
+
+        // the game's flags taken while a map loads (its loading flag set): no check either
+        bool_set(3, 1);
+        bool_set(0, 0);
+        assert_eq!(polled(), (0, vec![]));
+        bool_set(0, 1);
+        assert_eq!(polled(), (0, vec![]), "set while the map loads: a save's, not an opening");
+        bool_set(3, 0);
+        assert_eq!(polled(), (0, vec![]), "the load over: still nothing");
+
+        // chest C's Bool and its Bool64bitKey entry both set in one frame: one check
+        bool_set(2, 1);
+        fake::write(ENTRIES + 2 * flag_layout::BOOL64_STRIDE + flag_layout::BOOL64_VALUE, &[1]);
+        assert_eq!(polled(), (0, vec![CHEST_C]), "told once");
         watch(&main, false);
     }
 
@@ -1356,6 +1451,7 @@ mod tests {
 
     #[test]
     fn a_give_or_take_inside_the_pouchs_own_add_is_not_now() {
+        let _one = WATCHING.lock().unwrap_or_else(PoisonError::into_inner);
         // (Q5: a mod's listener of items.pouchAdd calling items.remove or items.give: the game's add would run inside
         // itself and the outer add's tag be lost; it is refused before the game is called)
         let main = MainThread::for_tests();
@@ -1373,6 +1469,7 @@ mod tests {
 
     #[test]
     fn an_add_is_matched_to_its_return_on_its_thread() {
+        let _one = WATCHING.lock().unwrap_or_else(PoisonError::into_inner);
         let mut raw = guest::Ctx::zeroed();
         let mut g = GuestCtx::new(&mut raw);
         ADDS.with_borrow_mut(|a| a.tag = 7);

@@ -1027,4 +1027,69 @@ mod tests {
         services.map_event(&main, &mut Deaf, loaded, 2);
         assert!(layers.opened(&content::layers::key("Tex/Kept_Across_Maps.bntx.zs")));
     }
+
+    /// A game chest opened is a placement done: the game keeps it in the Bool `IsTreasureBoxOpen.<its id, in decimal>`,
+    /// and its Bool64bitKey entry stays 0. `flags.placement` and `flags.placements` read that Bool for it; a placement
+    /// with no such Bool (a heart) still reads its Bool64bitKey flag. The ids are made up.
+    #[test]
+    fn a_chest_opened_reads_as_its_placement_done() {
+        use game_core::layout::flags as layout;
+        use game_core::locations::{Location, fake as places};
+        use host_sys::fake;
+        const HOLDER: u64 = 0x8000_0000;
+        const MGR: u64 = 0x8001_0000;
+        const ENTRIES: u64 = 0x8002_0000;
+        const BOOLS: u64 = 0x8003_0000;
+        const TABLE: u64 = 0x8004_0000;
+        const CHEST: u64 = 0x0a1b_2c3d_4e5f_6071;
+        const SHUT: u64 = 0xf7e6_d5c4_b3a2_9180;
+        const HEART: u64 = 0x2468_ace0_1357_9bdf;
+        fake::reset();
+        places::reset();
+        for at in [HOLDER, MGR, ENTRIES, BOOLS, TABLE] {
+            fake::map(at, 0x1000);
+        }
+        fake::write_u64(HOLDER, HOLDER + 0x100);
+        fake::write_u64(HOLDER + 0x100, MGR);
+        places::set(Location::flags_manager, HOLDER);
+        // (the Bool64bitKey entries: two chests' at 0, and a heart's taken)
+        for (i, (id, v)) in (0u64..).zip([(CHEST, 0u8), (SHUT, 0), (HEART, 1)]) {
+            fake::write_u64(ENTRIES + i * layout::BOOL64_STRIDE, id);
+            fake::write(ENTRIES + i * layout::BOOL64_STRIDE + layout::BOOL64_VALUE, &[v]);
+        }
+        fake::write_u32(MGR + layout::BOOL64_AT, 3);
+        fake::write_u64(MGR + layout::BOOL64_AT + 8, ENTRIES);
+        // (the Bool container: the chests' IsTreasureBoxOpen, the first set)
+        let c = layout::BOOL;
+        let hash = |id: u64| flag_hash(&format!("IsTreasureBoxOpen.{id}"));
+        fake::write_u32(MGR + c.at + 8, 2);
+        fake::write_u64(MGR + c.at + 16, BOOLS);
+        fake::write_u64(MGR + c.at + 24, TABLE);
+        fake::write_u32(MGR + c.at + 36, 64);
+        for (i, id) in (0u32..).zip([CHEST, SHUT]) {
+            let mut s = hash(id) % 64;
+            while fake::read(TABLE + u64::from(s) * 8, 4) != [0; 4] {
+                s = (s + 1) % 64;
+            }
+            fake::write_u32(TABLE + u64::from(s) * 8, hash(id));
+            fake::write_u32(TABLE + u64::from(s) * 8 + 4, i);
+        }
+        fake::write(BOOLS + c.value, &[1]);
+
+        let main = MainThread::for_tests();
+        let disk = std::sync::Arc::new(crate::disk::MemDisk::new());
+        let services = Services::for_tests(disk as std::sync::Arc<dyn crate::disk::Disk>);
+        let me = ModId::new("features/flags");
+        let mut host = Unasked;
+        let mut cx = CallCx::on_main(&main, &me, &mut host);
+        let one = |cx: &mut CallCx<'_>, id: u64| GameFlagsApi::placement(&services, cx, &format!("{id:016x}")).ok();
+        assert_eq!(one(&mut cx, CHEST), Some(Some(true)), "the chest opened: done");
+        assert_eq!(one(&mut cx, SHUT), Some(Some(false)), "the chest still shut: not done");
+        assert_eq!(one(&mut cx, HEART), Some(Some(true)), "the heart: its Bool64bitKey flag");
+        let ids =
+            Json::tree(serde_json::json!([format!("{CHEST:016x}"), format!("{SHUT:016x}"), format!("{HEART:016x}")]))
+                .expect("a list");
+        let many = GameFlagsApi::placements(&services, &mut cx, &ids).and_then(|j| j.to_value()).ok();
+        assert_eq!(many, Some(serde_json::json!([true, false, true])), "in one pass, the same");
+    }
 }
