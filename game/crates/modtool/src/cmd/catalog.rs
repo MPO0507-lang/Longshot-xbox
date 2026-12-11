@@ -402,8 +402,12 @@ fn schedule_name(hash: u32) -> String {
         .unwrap_or_else(|| format!("0x{hash:08x}"))
 }
 
-/// A hashed value of a schedule's (`ActionTimeDivision`, `ActionType`, `TargetAction`) by its name, or null.
+/// A hashed value of a schedule's (`ActionTimeDivision`, `ActionType`) by its name, or null; a list of them
+/// (`TargetAction`, the actions a meeting is at) each by its name.
 fn named(v: &Value) -> Value {
+    if let Some(list) = v.as_array() {
+        return Value::Array(list.iter().map(named).collect());
+    }
     v.as_u64()
         .or_else(|| v.as_i64().map(|i| u64::from(i as u32)))
         .map_or(Value::Null, |h| json!(schedule_name(h as u32)))
@@ -1045,5 +1049,23 @@ mod tests {
         );
         assert_eq!(hash_of(&json!("12165388530348294305")), Some(12_165_388_530_348_294_305));
         assert_eq!(hash_of(&json!("0x00a1")), Some(0xa1));
+    }
+
+    /// A meeting's `TargetAction` is a list of action hashes in the game's schedules (an `OnActorGathering` entry:
+    /// `[Action5]`), each read by its name.
+    #[test]
+    fn a_meeting_s_target_actions_are_read_by_their_names() {
+        let h = |n: &str| u64::from(content::patch::flag_hash(n.as_bytes()));
+        let schedule = json!({"EventEntry": [{
+            "$type": "game__aischedule__OnActorGathering",
+            "TalkEventName": "Work/Event/EventSetting/Npc_A_GT.engine__event__EventSettingParam.gyml",
+            "NearEventName": "Work/Event/EventSetting/Npc_A_GN.engine__event__EventSettingParam.gyml",
+            "TargetAction": [h("Action5"), h("Wander1")],
+            "TargetActor": "Npc_B",
+        }]});
+        let ev = &schedule_json(&schedule, json!("default"))["events"][0];
+        assert_eq!(ev["type"], "OnActorGathering");
+        assert_eq!(ev["targetAction"], json!(["Action5", "Wander1"]), "each of the list's, by its name");
+        assert_eq!(ev["targetActor"], "Npc_B");
     }
 }
