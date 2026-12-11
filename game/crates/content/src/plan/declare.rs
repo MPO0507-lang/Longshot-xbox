@@ -743,8 +743,20 @@ fn modelof_ok(d: &Json) -> R<String> {
 /// game's own actor's pack, under its own name); `own_id`: the stage's own for it, "C" and the FNV-1a 32 of the actor's
 /// name.
 fn change_actor_ok(c: &Content, d: &Json, own_id: &mut String) -> R<String> {
-    const KNOWN: &[&str] =
-        &["actor", "model", "skin", "components", "add", "remove", "gameParams", "rows", "animations", "icon", "talk"];
+    const KNOWN: &[&str] = &[
+        "actor",
+        "model",
+        "skin",
+        "components",
+        "add",
+        "remove",
+        "gameParams",
+        "rows",
+        "animations",
+        "icon",
+        "talk",
+        "when",
+    ];
     let what = "a changed actor";
     only(d, KNOWN, what)?;
     let Some(actor) = str_field(d, "actor").filter(|a| game_name_ok(a)) else {
@@ -768,6 +780,18 @@ fn change_actor_ok(c: &Content, d: &Json, own_id: &mut String) -> R<String> {
     if d.get("talk").is_some_and(|t| !t.as_str().is_some_and(game_name_ok)) {
         bail!("{what}'s \"talk\" names the EventSetting row its talk is (letters, digits and _)");
     }
+    // (its talk only while a bool flag is set: the game's own flag by its name, a content flag by its id)
+    if let Some(when) = d.get("when") {
+        if d.get("talk").is_none() {
+            bail!("{what}'s \"when\" goes with its \"talk\": the flag its talk is said under");
+        }
+        if !when.as_str().is_some_and(flag_ref_ok) {
+            bail!(
+                "{what}'s \"when\" names a bool flag: the game's by its name, a content flag by its id (\":Id\", the \
+                 mod's own; \"owner/name:Id\", another's)"
+            );
+        }
+    }
     model_named_ok(c, d, what)?;
     let id = format!("C{:08x}", super::fnv32(actor.as_bytes()));
     kit_ok(d, what)?;
@@ -778,6 +802,23 @@ fn change_actor_ok(c: &Content, d: &Json, own_id: &mut String) -> R<String> {
     icon_ok(d.get("icon"))?;
     *own_id = id;
     Ok(actor.to_owned())
+}
+
+/// A bool flag as a flow's check names it: a content flag by its id (`":Id"` the mod's own, `"owner/name:Id"`
+/// another's), or the game's flag by its name (letters, digits, `_` and `.`, under 256 bytes).
+fn flag_ref_ok(s: &str) -> bool {
+    match s.split_once(':') {
+        Some((owner, id)) => {
+            super::id_ok(id)
+                && (owner.is_empty()
+                    || (owner.len() < 128
+                        && owner.contains('/')
+                        && owner.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'/' | b'-' | b'_' | b'.'))))
+        }
+        None => {
+            !s.is_empty() && s.len() < 256 && s.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.'))
+        }
+    }
 }
 
 fn number_list(v: Option<&Json>, n: usize) -> bool {

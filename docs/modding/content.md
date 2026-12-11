@@ -236,6 +236,7 @@ It changes the talk and nothing else of the character:
 - **What it replaces is the whole talk event.** A character whose talk is more than words (a shop's sale, a task it
   gives, a game it runs) does those inside that event: with your talk in its place they are not started. What the
   game starts another way (its near reaction, a meeting's talk, a scene that casts the character by name) is untouched.
+  To keep them, say your talk only while a flag is set ([below](#a-talk-under-a-flag)).
 - **Characters that share a schedule.** The game gives some variants of a character the same schedule file (a shop
   keeper and the keeper of a later point of the story): a talk set on one is the talk of all that name that file. The
   patch's `target` in the stage's outputs is the file. Two different talks of one mod on characters of one file are
@@ -245,6 +246,45 @@ Two mods that give one character a talk are a conflict as two patches of one key
 used, and the log names both. Turned off, the character's own talk is back at the next start. `has("content.changeActor.talk")`
 says whether this Longshot has it. **Seen in a game run**: a villager of the game's said a mod's lines at every place of
 its day and while it walked, its name in the talk box its own.
+
+### A talk under a flag
+
+```ts
+const ours = flag({ id: "KeeperOurs", kind: "bool" });
+changeActor({ actor: "Npc_SomeKeeper", talk: "Mb_Talk_Keeper", when: ":KeeperOurs" });
+```
+
+**`when`** (with `talk`) has the character say your talk only while a bool flag is set, and its whole own talk while
+it is clear: a shop keeper still opens his shop, a host still runs his game, a giver still gives his task, until your
+script sets the flag (`game.flags.set(":KeeperOurs", 1)`), and again once it clears it. The flag is the game's, by its
+name, or a content flag by its id (`":Id"` your own, declared `kind: "bool"`; `"owner/name:Id"` another mod's). It is
+read as Link starts the talk, so a change takes effect at the next talk, in the same map.
+
+- **The character's schedule is the game's.** Its file is not patched at all: every talk entry, every state of the
+  story's, its day and its near reaction stay as the game has them.
+- **The check is in its talk's flow.** At the start the stage reads its talks (each talk row of its schedule, their
+  flow and entry point in the events' table `RSDB/EventSetting`) and patches each flow: a check of the flag before the
+  entry point ([a `branch` op](files.md#event-flows), the flow's `GameDataActor` given the query where it lacks it).
+  Clear, the talk goes on where it always started, through the game's own events, none of them changed. Set, it calls
+  your flow at your row's entry point ([a `subflow`](files.md#event-flows)) and ends there. Your row is found in your
+  own patch of the events' table (a row copied `from` a game talk, as [a talk of its own](#a-talk-of-its-own) makes
+  one), or is a row of the game's.
+- **What the talk loads.** The game loads the flows a talk calls from its row in `RSDB/GameAnalyzedEventInfo`
+  (`SubFlowList`): the stage adds your flow, and what your row loads, to the row of each talk that starts at that entry
+  point, the game's list kept.
+- **Another character's talk through the same entry point.** A few of the game's flows serve the talks of several
+  characters (a story's flow shared by its cast). Each of them is checked the same way, so under the flag they say your
+  talk too: the flow patch's `description` names their rows. Try the character you choose.
+- **With a day of yours** ([a schedule](#a-schedule)): the game's talk still answers while the flag is clear, so it is
+  [copied to your day](#the-characters-own-talk-on-a-day-of-yours) as it is with no talk of yours; yours answers
+  everywhere.
+- **Refused at the start** (`plan.talk`): a `:Id` that is not a bool flag your mod declares; a talk the stage cannot read
+  (its row not in the events' table, its flow not a file of the game's, its entry point not in it); your row neither
+  yours nor the game's. `when` without `talk` is refused as declared.
+- **Characters that share a schedule** share the check: one talk and one flag a file, as for `talk` alone.
+
+`has("content.changeActor.when")` says whether this Longshot has it. Without it, give no `when` (the talk is then the
+whole talk, in every state) or no talk at all.
 
 ## Components
 
