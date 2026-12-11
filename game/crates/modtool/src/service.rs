@@ -14,6 +14,7 @@ use mod_store::ModFiles as _;
 use serde_json::{Value, json};
 
 use crate::cx::BuilderCx;
+use crate::download::{DOWNLOAD_MAX, ScratchDir};
 use crate::net::{Net, Watch};
 use crate::ops::{
     Caller, DetailsArgs, Event, GcArgs, IdArgs, InstalledArgs, Op, OpError, OrderArgs, PathArgs, Pick, PinArgs,
@@ -62,9 +63,14 @@ impl Env<'_, '_> {
 
     /// A fetch's tools, its progress reported as `text`.
     fn with_fetcher<T>(&self, text: &str, f: impl FnOnce(&Fetcher<'_>) -> T) -> T {
+        self.with_fetcher_in(text, self.place().scratch(), f)
+    }
+
+    /// [`Self::with_fetcher`] with the scratch folder given.
+    fn with_fetcher_in<T>(&self, text: &str, scratch: PathBuf, f: impl FnOnce(&Fetcher<'_>) -> T) -> T {
         let progress = |done, total| self.progress(text, done, total);
         let watch = Watch { cancelled: self.cancelled, progress: &progress };
-        let fetcher = Fetcher { net: &*self.net, scratch: self.place().scratch(), watch: &watch };
+        let fetcher = Fetcher { net: &*self.net, scratch, watch: &watch };
         f(&fetcher)
     }
 }
@@ -909,8 +915,10 @@ fn check_updates(a: &SourcesArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
 
 /// A release's files fetched from wherever it has them (a git release from its host's archive of the commit, else with
 /// git; then each package URL in turn), their content hash checked against the release's before anything is kept.
-/// `hash_mismatch` when files were found but none had the release's hash.
-fn fetch_release(env: &Env<'_, '_>, id: &str, r: &Release) -> Result<ModBundle, OpError> {
+/// `hash_mismatch` when files were found but none had the release's hash. Each try downloads (at most
+/// [`DOWNLOAD_MAX`]) and unpacks into a folder of `scratch`, removed when it fails; the bundle's files are in the one
+/// that did, which `scratch`'s owner removes once they are put.
+fn fetch_release(env: &Env<'_, '_>, id: &str, r: &Release, scratch: &Path) -> Result<ModBundle, OpError> {
     let mut last: Option<OpError> = None;
     let mut mismatch = None;
     let text = format!("downloading {id} {}", r.version);
@@ -921,10 +929,18 @@ fn fetch_release(env: &Env<'_, '_>, id: &str, r: &Release) -> Result<ModBundle, 
     {
         // (the host's archive of the commit first: no git needed; one that is not the commit's files, or none, and git
         // fetches it below)
-        let got = env.with_fetcher(&text, |f| -> Result<ModBundle, OpError> {
-            let bytes = f.net.get(&url, sources::MOD_MAX, f.watch).map_err(sources::net_error)?;
-            ModBundle::of(crate::archive::read(&bytes, g.path.as_deref(), f.watch.cancelled)?)
+        let dir = scratch.join("archive");
+        let got = env.with_fetcher_in(&text, dir.clone(), |f| -> Result<ModBundle, OpError> {
+            let into = f.scratch.join("mod");
+            let file = f.net.download(&url, DOWNLOAD_MAX, &f.scratch, f.watch).map_err(sources::net_error)?;
+            let src = std::fs::File::open(&file.path)
+                .map_err(|e| OpError::new("failed", format!("{}: {e}", file.path.display())))?;
+            crate::archive::read(std::io::BufReader::new(src), g.path.as_deref(), &into, f.watch.cancelled)?;
+            sources::read_folder(&into, Some(DOWNLOAD_MAX))
         });
+        if got.as_ref().is_err() {
+            let _ = build_core::fsx::remove_tree(&dir);
+        }
         match got {
             Ok(m) if m.sha256 == r.sha256 => return Ok(m),
             Ok(m) => archive_mismatch = Some(format!("{url} has the content hash {}", m.sha256)),
@@ -933,15 +949,20 @@ fn fetch_release(env: &Env<'_, '_>, id: &str, r: &Release) -> Result<ModBundle, 
         }
     }
     if let Some(g) = &r.git {
-        let got = env.with_fetcher(&text, |f| -> Result<ModBundle, OpError> {
-            let dir = f.scratch.join("git");
-            let res =
-                f.net.git_fetch(&g.url, &g.commit, &dir, f.watch).map_err(sources::net_error).and_then(|_| {
-                    sources::read_folder(&g.path.as_deref().map_or_else(|| dir.clone(), |p| dir.join(p)))
-                });
-            let _ = std::fs::remove_dir_all(&f.scratch);
-            res
+        let dir = scratch.join("git");
+        let got = env.with_fetcher_in(&text, dir.clone(), |f| -> Result<ModBundle, OpError> {
+            let dir = &f.scratch;
+            f.net.git_fetch(&g.url, &g.commit, dir, f.watch).map_err(sources::net_error).and_then(|_| {
+                sources::read_folder(
+                    &g.path.as_deref().map_or_else(|| dir.clone(), |p| dir.join(p)),
+                    Some(DOWNLOAD_MAX),
+                )
+            })
         });
+        if got.as_ref().is_err() {
+            writable(&dir);
+            let _ = build_core::fsx::remove_tree(&dir);
+        }
         match got {
             Ok(m) if m.sha256 == r.sha256 => return Ok(m),
             Ok(m) => mismatch = Some(format!("{} at {} has the content hash {}", g.url, g.commit, m.sha256)),
@@ -949,10 +970,17 @@ fn fetch_release(env: &Env<'_, '_>, id: &str, r: &Release) -> Result<ModBundle, 
             Err(e) => last = Some(e),
         }
     }
-    for file in &r.files {
+    for (n, file) in r.files.iter().enumerate() {
         env.check()?;
-        let got = env.with_fetcher(&text, |f| f.net.get(&file.url, sources::MOD_MAX, f.watch));
-        match got.map_err(sources::net_error).and_then(|b| sources::read_package(&b)) {
+        let dir = scratch.join(format!("file{n}"));
+        let got = env.with_fetcher_in(&text, dir.clone(), |f| -> Result<ModBundle, OpError> {
+            let got = f.net.download(&file.url, DOWNLOAD_MAX, &f.scratch, f.watch).map_err(sources::net_error)?;
+            sources::read_package_file(&got.path, &f.scratch, &sources::download_limits(), Some(DOWNLOAD_MAX))
+        });
+        if got.as_ref().is_err() {
+            let _ = build_core::fsx::remove_tree(&dir);
+        }
+        match got {
             Ok(m) if m.sha256 == r.sha256 => return Ok(m),
             Ok(m) => mismatch = Some(format!("{} has the content hash {}", file.url, m.sha256)),
             Err(e) if e.code == "cancelled" => return Err(e),
@@ -994,7 +1022,8 @@ fn into_store(env: &Env<'_, '_>, id: &str, source: &Source, r: &Release) -> Resu
         let _ = store.touch(id, &r.version, SystemTime::now());
         return Ok(manifest.is_some_and(|m| m.sites > 0) || exefs);
     }
-    let m = fetch_release(env, id, r)?;
+    let scratch = ScratchDir::new(env.place().scratch())?;
+    let m = fetch_release(env, id, r, scratch.path())?;
     if m.id != id {
         return Err(OpError::new("failed", format!("{id}: its files are the mod {}", m.id)));
     }
@@ -1019,8 +1048,10 @@ fn into_store(env: &Env<'_, '_>, id: &str, source: &Source, r: &Release) -> Resu
         },
         expected: Some(r.sha256.clone()),
     };
-    let inputs = m.files.into_iter().map(|(path, b)| mod_store::Input { path, data: mod_store::Data::Bytes(b) });
+    let inputs = m.files.into_iter().map(|(path, data)| mod_store::Input { path, data });
     store.put(&meta, inputs.collect(), SystemTime::now()).map_err(|e| store_error(&e))?;
+    // (the downloads and what was unpacked from them go now, the store holding the files)
+    drop(scratch);
     Ok(m.code)
 }
 
@@ -1451,19 +1482,37 @@ fn folder_name(id: &str) -> String {
     id.replace('/', "~")
 }
 
-fn write_files(files: &[(String, Vec<u8>)], to: &Path) -> Result<(), OpError> {
+/// A mod's files written as the folder `to` (what was there removed first), each copied in parts from its file.
+fn write_files(files: &[(String, mod_store::Data)], to: &Path) -> Result<(), OpError> {
     let fail = |p: &Path, e: &dyn std::fmt::Display| OpError::new("failed", format!("{}: {e}", p.display()));
     if to.exists() {
         build_core::fsx::remove_tree(to).map_err(|e| fail(to, &e))?;
     }
-    for (rel, bytes) in files {
+    for (rel, data) in files {
         let p = to.join(rel);
         if let Some(parent) = p.parent() {
             std::fs::create_dir_all(parent).map_err(|e| fail(parent, &e))?;
         }
-        std::fs::write(&p, bytes).map_err(|e| fail(&p, &e))?;
+        match data {
+            mod_store::Data::Bytes(b) => std::fs::write(&p, b).map_err(|e| fail(&p, &e))?,
+            mod_store::Data::File(from) => {
+                let mut src = std::fs::File::open(from).map_err(|e| fail(from, &e))?;
+                let mut out = std::fs::File::create(&p).map_err(|e| fail(&p, &e))?;
+                std::io::copy(&mut src, &mut out).map_err(|e| fail(&p, &e))?;
+            }
+        }
     }
     Ok(())
+}
+
+/// Refused (`no_space`) when `dir`'s disk has not room for `size` more bytes.
+fn room_for(dir: &Path, size: u64) -> Result<(), OpError> {
+    match game_files::disk::free_bytes(dir).filter(|&f| f < size) {
+        Some(free) => {
+            Err(OpError::new("no_space", format!("{}: {size} bytes to write, {free} free on its disk", dir.display())))
+        }
+        None => Ok(()),
+    }
 }
 
 /// A manual mod into the profile: added, or its path changed when the profile has it. Added (no entry of that id),
@@ -1501,20 +1550,14 @@ fn add_file(a: &PathArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
     let path = Path::new(&a.path);
     let dir = env.profile_dir()?;
     let mods = dir.join("mods");
-    let package = if path.is_dir() {
-        None
-    } else {
-        let len =
-            std::fs::metadata(path).map_err(|e| OpError::new("failed", format!("{}: {e}", path.display())))?.len();
-        if len > sources::MOD_MAX {
-            return Err(OpError::new("failed", format!("{}: larger than {} bytes", path.display(), sources::MOD_MAX)));
-        }
-        Some(std::fs::read(path).map_err(|e| OpError::new("failed", format!("{}: {e}", path.display())))?)
+    // (the player's own disk: no limit of bytes but its room; a package unpacked into a scratch folder of the cache,
+    // never read into memory, removed when the add is done)
+    let scratch = if path.is_dir() { None } else { Some(ScratchDir::new(env.place().scratch())?) };
+    let m = match &scratch {
+        None => sources::read_folder(path, None)?,
+        Some(s) => sources::read_package_file(path, s.path(), &own_package_limits(), None)?,
     };
-    let m = match &package {
-        None => sources::read_folder(path)?,
-        Some(bytes) => sources::read_package(bytes)?,
-    };
+    let package = scratch.as_ref().map(|_| path);
     // (one only written down is not in the profile to the player: added with no --replace)
     let copied = Profile::read(&dir)?.entry(&m.id).is_some_and(profile::Entry::copied);
     let present = present_hash(env, &dir, &m.id).filter(|_| !copied);
@@ -1532,24 +1575,20 @@ fn add_file(a: &PathArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
     }
     // (a .zip is unpacked into a folder of the profile's: its files may sit in a top folder, which a package may not)
     let zip = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip"));
-    let rel = match &package {
-        _ if zip => {
-            let name = folder_name(&m.id);
-            write_files(&m.files, &mods.join(&name))?;
-            format!("mods/{name}")
-        }
-        None => {
-            let name = folder_name(&m.id);
-            write_files(&m.files, &mods.join(&name))?;
-            format!("mods/{name}")
-        }
-        Some(bytes) => {
+    let rel = match package {
+        Some(file) if !zip => {
             let name = format!("{}.lsmod", folder_name(&m.id));
-            build_core::fsx::write_atomic(&mods.join(&name), bytes)
-                .map_err(|e| OpError::new("failed", e.to_string()))?;
+            copy_package(file, &mods.join(&name))?;
+            format!("mods/{name}")
+        }
+        _ => {
+            let name = folder_name(&m.id);
+            room_for(&mods, m.size)?;
+            write_files(&m.files, &mods.join(&name))?;
             format!("mods/{name}")
         }
     };
+    drop(scratch);
     add_manual(&dir, &m.id, &rel)?;
     // (a replace with other files: what the player granted the old mod is not the new one's)
     let forgot = replaces && !same;
@@ -1559,6 +1598,36 @@ fn add_file(a: &PathArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
     (env.events)(Event::ProfileChanged { code_changed: m.code });
     Ok(json!({"id": m.id, "version": m.version, "sha256": m.sha256, "replaced": replaces, "grants_dropped": forgot,
               "code": m.code, "restart": m.code}))
+}
+
+/// What the player's own package given to `mod add` may hold: as [`import_zip_limits`] (any number of bytes its disk
+/// has room for, each file at most `mod_store::FILE_MAX`, the ratio and the names checked).
+fn own_package_limits() -> content::archive::Limits {
+    import_zip_limits()
+}
+
+/// The package `from` copied to `to` in parts: to a file beside it, then renamed over it (refused first when its disk
+/// has no room; the copy removed when it fails).
+fn copy_package(from: &Path, to: &Path) -> Result<(), OpError> {
+    let fail = |p: &Path, e: &dyn std::fmt::Display| OpError::new("failed", format!("{}: {e}", p.display()));
+    let dir = to.parent().ok_or_else(|| fail(to, &"no folder above it"))?;
+    std::fs::create_dir_all(dir).map_err(|e| fail(dir, &e))?;
+    let len = std::fs::metadata(from).map_err(|e| fail(from, &e))?.len();
+    room_for(dir, len)?;
+    let tmp = build_core::fsx::temporary(to);
+    let copied = (|| -> std::io::Result<()> {
+        let mut src = std::fs::File::open(from)?;
+        let mut out = std::fs::File::create_new(&tmp)?;
+        std::io::copy(&mut src, &mut out)?;
+        out.sync_all()
+    })();
+    match copied.and_then(|()| build_core::fsx::rename(&tmp, to)) {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp);
+            Err(fail(to, &e))
+        }
+    }
 }
 
 /// The trust file's acceptance, unsafe grants and confirmed origins of `id` dropped (its profile entry is gone or new).

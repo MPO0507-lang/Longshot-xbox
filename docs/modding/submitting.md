@@ -108,7 +108,7 @@ Longshot.exe mod pack
 GitHub or GitLab release's file is a good place ([the CI below](#example-ci-a-release-from-a-tag) does it). The content
 hash is the same for the folder, the package and the commit ([the content hash](publishing.md#the-content-hash)).
 **Never change a file once it is submitted**: the index and every player's builder refuse one whose files differ
-from the hash. A package is at most 512 MiB.
+from the hash. A package is at most 8 GiB, and so are the mod's files unpacked from it (each file at most 4 GiB).
 
 Every mod your mod requires (a dependency with no prefix, or `~`) must already be in the index: publish a library
 first, then the mod that needs it.

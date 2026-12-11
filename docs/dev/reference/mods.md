@@ -23,8 +23,14 @@ game plays). A mod made for emulators keeps **their layout** (bare `romfs/`, `ex
   so a large mod of the player's own disk (a randomizer of whole game files) imports as it does by hand: no byte
   limit, at most `files::FILES_MAX` (500,000) files with its `mod.toml`, each at most `mod_store::FILE_MAX` (4 GiB),
   refused when the disk has not room for it; a zip keeps the archive reader's checks (each entry's ratio and declared
-  size, its paths, no links). `mod add` and downloads, still read into memory, keep `sources::MOD_MAX` (512 MiB). The
-  launcher keeps the same limits (its `src/mods/pick.rs`).
+  size, its paths, no links). `mod add` (a package or a folder of the player's own disk) has no byte limit either: a
+  package is unpacked from its file into a scratch folder of the cache and its files copied from there, after the
+  disk is found to have room. A download (a release's file, an `.lsmod` source, a git host's archive of a commit) is
+  at most `download::DOWNLOAD_MAX` (8 GiB): streamed to a file of the cache as it arrives and hashed on the way
+  (never held in memory), refused before a byte is written when the server says more or the cache's disk has no room
+  for it, stopped where the body runs past either, and its file removed on any error; it is then unpacked from the
+  file as above, the mod's files (a package's, a git checkout's) at most 8 GiB together. The launcher keeps its own
+  limits (its `src/mods/pick.rs`).
 - **A patch set** (a console pack's `atmosphere/exefs_patches/<name>/`, its `.ips` and `.pchtxt` in the folder itself,
   no `exefs/`) is the exception: it brings no code until it is imported. `Longshot.exe mod import <folder>` copies its
   files into a manifest mod's `exefs/`, with the permission `exefs`; until then the game's loader takes it as a mod of

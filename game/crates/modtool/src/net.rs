@@ -18,6 +18,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use crate::cx::BuilderCx;
+use crate::download::Downloaded;
 
 /// Why a fetch failed.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -28,6 +29,9 @@ pub enum NetError {
     /// More bytes than the caller takes.
     #[error("{0}: larger than {1} bytes")]
     TooBig(String, u64),
+    /// More bytes than the disk it is written to has room for: the URL, the bytes, the room.
+    #[error("{0}: {1} bytes to download, {2} free on the cache's disk")]
+    NoSpace(String, u64, u64),
     /// The caller cancelled it.
     #[error("cancelled")]
     Cancelled,
@@ -65,8 +69,13 @@ impl Watch<'_> {
 
 /// The network, as the sources and installs use it.
 pub trait Net {
-    /// `url`'s bytes (HTTPS), refused past `cap` bytes.
+    /// `url`'s bytes (HTTPS), refused past `cap` bytes: a small file (a repo's index, its signature, an image). A
+    /// mod's package goes through [`Net::download`].
     fn get(&self, url: &str, cap: u64, watch: &Watch<'_>) -> Result<Vec<u8>, NetError>;
+    /// `url`'s bytes (HTTPS) written to a new file in `dir` as they arrive, never held in memory
+    /// ([`crate::download::to_file`]): refused past `cap` bytes (by the size the server says, before anything is
+    /// written, and where the body runs past it) or past the room on `dir`'s disk; the file removed on any error.
+    fn download(&self, url: &str, cap: u64, dir: &Path, watch: &Watch<'_>) -> Result<Downloaded, NetError>;
     /// The git remote's refs.
     fn git_remote(&self, url: &str) -> Result<Remote, NetError>;
     /// The commit `rev` names (a full commit id, a tag's or a branch's name) fetched shallow from the git remote
@@ -285,6 +294,83 @@ impl Net for SystemNet {
         Ok(bytes)
     }
 
+    /// curl writes the body to its standard output, read here a chunk at a time into the file
+    /// ([`crate::download::to_file`]), and the responses' headers to a file of their own (`-D`, flushed as they come,
+    /// before the body): the last one's `Content-Length` is the size checked against the disk's room before the first
+    /// byte is written (curl's `--max-filesize` refuses one past `cap` itself).
+    fn download(&self, url: &str, cap: u64, dir: &Path, watch: &Watch<'_>) -> Result<Downloaded, NetError> {
+        if !https_ok(url) {
+            return Err(NetError::Refused(url.into()));
+        }
+        std::fs::create_dir_all(dir).map_err(|e| NetError::Failed(format!("{}: {e}", dir.display())))?;
+        let heads = build_core::fsx::temporary(&dir.join("headers"));
+        let mut cmd = build_core::child::command(Self::curl()?);
+        cmd.args(build_core::curl::CURL)
+            .args(build_core::curl::proxy_args(url))
+            .args(["-A", "longshot-mod", "--max-filesize", &cap.to_string(), "-D"])
+            .arg(&heads)
+            .args(["-o", "-", "--"])
+            .arg(url)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child =
+            build_core::child::spawn(&mut cmd).map_err(|e| NetError::Failed(format!("curl did not start: {e}")))?;
+        let stdout = child.stdout.take().expect("piped");
+        // (the body read on a thread of its own, a few chunks ahead at most: this one watches the cancel flag)
+        let (tx, rx) = std::sync::mpsc::sync_channel::<std::io::Result<Vec<u8>>>(4);
+        let reader = std::thread::spawn(move || {
+            let mut stdout = stdout;
+            loop {
+                let mut buf = vec![0u8; 1 << 16];
+                let sent = match std::io::Read::read(&mut stdout, &mut buf) {
+                    Ok(0) => return,
+                    Ok(n) => {
+                        buf.truncate(n);
+                        tx.send(Ok(buf))
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(e) => tx.send(Err(e)),
+                };
+                if sent.is_err() {
+                    return;
+                }
+            }
+        });
+        let mut body = Piped { rx, pending: Vec::new(), at: 0, cancelled: watch.cancelled };
+        // (the first chunk waited for: the headers are in their file by then)
+        let started = body.fill();
+        let declared = std::fs::read_to_string(&heads).ok().and_then(|h| crate::download::declared_length(&h));
+        let got =
+            started
+                .map_err(|e| {
+                    if (watch.cancelled)() { NetError::Cancelled } else { NetError::Failed(format!("{url}: {e}")) }
+                })
+                .and_then(|()| crate::download::to_file(&mut body, declared, cap, dir, url, watch));
+        drop(body);
+        if got.is_err() {
+            let _ = child.kill();
+        }
+        let status = child.wait();
+        let _ = reader.join();
+        let _ = std::fs::remove_file(&heads);
+        let status = status.map_err(|e| NetError::Failed(format!("curl: {e}")))?;
+        // (curl's 63: past --max-filesize, by the size the server said or by the body)
+        if status.code() == Some(63) {
+            return Err(NetError::TooBig(url.into(), cap));
+        }
+        let got = got?;
+        if !status.success() {
+            let mut err = String::new();
+            if let Some(mut e) = child.stderr.take() {
+                let _ = std::io::Read::read_to_string(&mut e, &mut err);
+            }
+            // (`got` dropped: its file removed)
+            return Err(NetError::Failed(format!("{url}: the download failed ({status}): {}", err.trim())));
+        }
+        Ok(got)
+    }
+
     fn git_remote(&self, url: &str) -> Result<Remote, NetError> {
         if !git_url_ok(url) {
             return Err(NetError::Refused(url.into()));
@@ -326,6 +412,43 @@ impl Net for SystemNet {
         Self::run_git(&mut Self::checkout_command(into), url)?;
         let head = Self::run_git(Self::git().arg("-C").arg(into).args(["rev-parse", "HEAD"]), url)?;
         Ok(String::from_utf8_lossy(&head).trim().to_owned())
+    }
+}
+
+/// curl's body as the reading thread passes it on: each read waits [`POLL`] at a time for the next chunk, and gives
+/// up when the caller cancels (a stalled download is curl's own to give up).
+struct Piped<'a> {
+    rx: std::sync::mpsc::Receiver<std::io::Result<Vec<u8>>>,
+    pending: Vec<u8>,
+    at: usize,
+    cancelled: &'a dyn Fn() -> bool,
+}
+
+impl Piped<'_> {
+    /// The next chunk waited for, unless one is pending (none at the end of the body).
+    fn fill(&mut self) -> std::io::Result<()> {
+        while self.at >= self.pending.len() {
+            if (self.cancelled)() {
+                return Err(std::io::Error::other("cancelled"));
+            }
+            match self.rx.recv_timeout(POLL) {
+                Ok(Ok(chunk)) => (self.pending, self.at) = (chunk, 0),
+                Ok(Err(e)) => return Err(e),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+            }
+        }
+        Ok(())
+    }
+}
+
+impl std::io::Read for Piped<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.fill()?;
+        let n = buf.len().min(self.pending.len() - self.at);
+        buf[..n].copy_from_slice(&self.pending[self.at..self.at + n]);
+        self.at += n;
+        Ok(n)
     }
 }
 
@@ -402,9 +525,17 @@ pub struct FakeNet {
     pub repos: Mutex<BTreeMap<String, FakeRepo>>,
     /// Every URL fetched (downloads, then git as `git <url> <rev>`), in order.
     pub log: Mutex<Vec<String>>,
+    /// HTTPS URLs whose bodies are made as they are read: their length and the size the server says.
+    pub sized: Mutex<BTreeMap<String, (u64, Option<u64>)>>,
 }
 
 impl FakeNet {
+    /// A body of `len` bytes served at `url` (made as it is read: never in memory), `declared` the size the server
+    /// says of it.
+    pub fn serve_sized(&self, url: &str, len: u64, declared: Option<u64>) {
+        self.sized.lock().expect("lock").insert(url.into(), (len, declared));
+    }
+
     /// A file served at `url`.
     pub fn serve(&self, url: &str, bytes: impl Into<Vec<u8>>) {
         self.files.lock().expect("lock").insert(url.into(), bytes.into());
@@ -441,6 +572,24 @@ impl Net for FakeNet {
         }
         (watch.progress)(bytes.len() as u64, bytes.len() as u64);
         Ok(bytes)
+    }
+
+    fn download(&self, url: &str, cap: u64, dir: &Path, watch: &Watch<'_>) -> Result<Downloaded, NetError> {
+        if !https_ok(url) {
+            return Err(NetError::Refused(url.into()));
+        }
+        if (watch.cancelled)() {
+            return Err(NetError::Cancelled);
+        }
+        self.logged(url.to_owned());
+        let sized = self.sized.lock().expect("lock").get(url).copied();
+        if let Some((len, declared)) = sized {
+            let mut body = std::io::Read::take(std::io::repeat(b'm'), len);
+            return crate::download::to_file(&mut body, declared, cap, dir, url, watch);
+        }
+        let bytes = self.files.lock().expect("lock").get(url).cloned();
+        let bytes = bytes.ok_or_else(|| NetError::Failed(format!("{url}: 404")))?;
+        crate::download::to_file(&mut bytes.as_slice(), Some(bytes.len() as u64), cap, dir, url, watch)
     }
 
     fn git_remote(&self, url: &str) -> Result<Remote, NetError> {

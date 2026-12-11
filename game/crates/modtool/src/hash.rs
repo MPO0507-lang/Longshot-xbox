@@ -24,26 +24,30 @@ pub fn of_dir(dir: &Path) -> Result<String> {
     // (one buffer for every file: a mod may have 500,000)
     let mut buf = vec![0u8; 1 << 16];
     for f in &shipped {
-        digests.push(of_file(&f.path, &mut buf)?);
+        digests.push(of_file(&f.path, &mut buf)?.0);
     }
     Ok(mods_stamp::tree_hash_of_digests(shipped.iter().map(|f| f.rel.as_str()).zip(digests.iter().map(String::as_str))))
 }
 
-/// A file's SHA-256 (lower-case hex), read in parts.
-fn of_file(path: &Path, buf: &mut [u8]) -> Result<String> {
+/// A file's SHA-256 (lower-case hex) and its bytes, read in parts (`buf` the reads').
+pub(crate) fn of_file(path: &Path, buf: &mut [u8]) -> Result<(String, u64)> {
     use content::archive::Digest as _;
     use std::io::Read as _;
     let mut file = std::fs::File::open(path).map_err(|e| Error::io(path, e))?;
     let mut h = content::archive::Sha256::new();
+    let mut size = 0u64;
     loop {
         match file.read(buf) {
             Ok(0) => break,
-            Ok(n) => h.update(&buf[..n]),
+            Ok(n) => {
+                h.update(&buf[..n]);
+                size += n as u64;
+            }
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
             Err(e) => return Err(Error::io(path, e)),
         }
     }
-    Ok(format!("{:x}", h.finalize()))
+    Ok((format!("{:x}", h.finalize()), size))
 }
 
 #[cfg(test)]
