@@ -260,6 +260,9 @@ struct Found {
     native: Option<usize>,
     /// Why its `mod.toml` was refused, as the reader said it (`None`: taken, or refused for another reason).
     problem: Option<manifest::ManifestError>,
+    /// An inline submod's copy: the campaign whose folder holds it. It loads only while that campaign is played, and
+    /// then in place of any other copy of its id.
+    inline_of: Option<String>,
 }
 
 impl Found {
@@ -373,8 +376,12 @@ pub struct Row {
     /// Stopped for a reload: starts again at the next frame (a reap of the old instance is not its stop).
     reloading: bool,
     /// An inline submod (docs: `campaigns.md`): found in this campaign's folder, under `mods/<name>/`. It loads only
-    /// while that campaign is played; otherwise it is a mod like any other (its switch, permissions, prompts).
+    /// while that campaign is played; otherwise it is a mod like any other (its switch, permissions, prompts). The
+    /// campaign whose copy the row is in this start: the one played when it holds the id, else none when the player has
+    /// a copy of the id installed, else the first campaign that holds it.
     pub inline_of: Option<String>,
+    /// Every campaign that holds a copy of this id inline, in the order found.
+    inline_in: Vec<String>,
 }
 
 impl Row {
@@ -432,6 +439,7 @@ impl Row {
             sig: 0,
             reloading: false,
             inline_of: None,
+            inline_in: Vec::new(),
         }
     }
 
@@ -1254,7 +1262,7 @@ impl Loader {
                     manifest: f.manifest.as_deref(),
                     why: &f.why,
                     problem: f.problem.as_ref(),
-                    left_out: f.ok() && self.copy_left_out(i),
+                    left_out: f.ok() && self.copy_left_out(i, self.campaign.as_deref()),
                 }
             })
             .collect()
@@ -2289,8 +2297,12 @@ impl Loader {
                 continue;
             }
             log(&format!("mods: {id}: an inline submod of the campaign {campaign} ({sub_rel})"));
+            if let Some(f) = self.found.iter_mut().rev().find(|f| f.path == sub) {
+                f.inline_of = Some(campaign.to_owned());
+            }
             let mut row = Row::new(id, sub, RowKind::Manifest { package: false }, true);
             row.inline_of = Some(campaign.to_owned());
+            row.inline_in = vec![campaign.to_owned()];
             self.rows.push(row);
         }
     }
@@ -2362,6 +2374,7 @@ impl Loader {
             system: false,
             native: None,
             problem: None,
+            inline_of: None,
         };
         let zip = rel.to_ascii_lowercase().ends_with(".zip");
         const NAME: &str = manifest::file::NAME;
@@ -2447,17 +2460,19 @@ impl Loader {
             let dup = if r.is_manifest() { out.iter().position(|o| o.is_manifest() && o.id == r.id) } else { None };
             match dup {
                 None => out.push(r),
-                // (a campaign's inline submod is the one its campaign plays: an installed copy of that id is left out)
+                // (an id a campaign holds inline and the player has installed, or two campaigns hold: one row, the
+                // player's copy's when there is one; which copy loads is the resolve's, by the campaign played)
                 Some(d) if r.inline_of.is_some() || out[d].inline_of.is_some() => {
-                    let (keep, gone) =
-                        if r.inline_of.is_some() { (r, out[d].path.clone()) } else { (out[d].clone(), r.path.clone()) };
-                    log(&format!(
-                        "mods: {}: {} is left out: the campaign {} holds it inline",
-                        keep.id,
-                        gone.display(),
-                        keep.inline_of.as_deref().unwrap_or("")
-                    ));
-                    out[d] = keep;
+                    let mut held = std::mem::take(&mut out[d].inline_in);
+                    for c in &r.inline_in {
+                        if !held.contains(c) {
+                            held.push(c.clone());
+                        }
+                    }
+                    if out[d].inline_of.is_some() && r.inline_of.is_none() {
+                        out[d] = r;
+                    }
+                    out[d].inline_in = held;
                 }
                 Some(d) => {
                     // (one rule with the builder's: a folder replaces a package, else the first stays)
@@ -2466,7 +2481,9 @@ impl Loader {
                         _ => code_mods::Place::Folder,
                     };
                     if code_mods::replaces(place(&out[d].kind), place(&r.kind)) {
+                        let held = std::mem::take(&mut out[d].inline_in);
                         out[d] = r;
+                        out[d].inline_in = held;
                     }
                 }
             }
@@ -2665,7 +2682,10 @@ impl Loader {
         let copies = (0..self.found.len())
             .filter(|&i| {
                 let f = &self.found[i];
-                f.id == id && !f.system && f.ok() && !self.copy_left_out(i)
+                f.id == id
+                    && !f.system
+                    && f.ok()
+                    && !self.copy_left_out(i, self.campaign.as_deref().or(f.inline_of.as_deref()))
             })
             .filter_map(|i| self.found[i].manifest.as_deref());
         let pin = pin.and_then(|v| Version::parse(v, false));
@@ -2989,7 +3009,8 @@ impl Loader {
         let mut homes = 0;
         let mut a: Option<&Found> = None;
         let mut b: Option<&Found> = None;
-        for f in self.found.iter().filter(|f| f.ok() && !f.system && f.id == id) {
+        // (an inline copy is its campaign's alone, never in a clash: copy_left_out)
+        for f in self.found.iter().filter(|f| f.ok() && !f.system && f.inline_of.is_none() && f.id == id) {
             if at_home(f) {
                 homes += 1;
             }
@@ -3011,14 +3032,29 @@ impl Loader {
         ))
     }
 
-    /// Whether copy `i` of its id is left out for another.
-    fn copy_left_out(&self, i: usize) -> bool {
+    /// Whether copy `i` of its id is left out for another, while `playing` is the campaign played (`None`: none). An
+    /// inline copy loads only while its campaign is played (the first of its id there), and then every other copy of
+    /// its id is left out.
+    fn copy_left_out(&self, i: usize, playing: Option<&str>) -> bool {
         let f = &self.found[i];
+        let inline_in = |g: &Found, c: &str| g.ok() && g.id == f.id && g.inline_of.as_deref() == Some(c);
+        if let Some(c) = f.inline_of.as_deref() {
+            return playing != Some(c) || self.found[..i].iter().any(|g| inline_in(g, c));
+        }
+        if playing.is_some_and(|c| self.found.iter().any(|g| inline_in(g, c))) {
+            return true;
+        }
         if self.copies_clash(&f.id).is_some() {
             return true;
         }
-        let at_home =
-            |g: &Found| g.ok() && !g.package && !g.system && g.rel.contains('/') && folder_matches(&g.rel, &g.id);
+        let at_home = |g: &Found| {
+            g.ok()
+                && g.inline_of.is_none()
+                && !g.package
+                && !g.system
+                && g.rel.contains('/')
+                && folder_matches(&g.rel, &g.id)
+        };
         if self.found.iter().enumerate().any(|(j, g)| j != i && g.id == f.id && at_home(g)) {
             return !at_home(f);
         }
@@ -3028,20 +3064,44 @@ impl Loader {
             .any(|g| g.ok() && g.id == f.id && f.package && g.package && g.manifest.as_ref().map(|m| m.version) == v)
     }
 
-    fn resolve_with(&self, list: &[ListEntry<'_>], say: bool) -> (Vec<usize>, Resolution) {
+    /// Whether every copy of `id` found is a campaign's inline copy (the player has none installed).
+    fn inline_only(&self, id: &str) -> bool {
+        !self.found.iter().any(|f| f.ok() && f.id == id && f.inline_of.is_none())
+    }
+
+    /// The resolver's list of the rows at `list`, `playing` the campaign played: an id only campaigns hold inline is
+    /// left out unless `playing` holds it.
+    fn entries_for(&self, list: &[usize], playing: Option<&str>) -> Vec<ListEntry<'_>> {
+        list.iter()
+            .map(|&i| &self.rows[i])
+            .filter(|r| {
+                r.inline_in.is_empty()
+                    || !self.inline_only(&r.id)
+                    || playing.is_some_and(|c| r.inline_in.iter().any(|h| h == c))
+            })
+            .map(|r| ListEntry { id: &r.id, enabled: true, version: r.version.as_deref() })
+            .collect()
+    }
+
+    /// The list resolved over the copies found, `playing` the campaign played ([`Loader::copy_left_out`]).
+    fn resolve_with(&self, list: &[ListEntry<'_>], say: bool, playing: Option<&str>) -> (Vec<usize>, Resolution) {
         let mut idx = Vec::new();
         for i in 0..self.found.len() {
             let f = &self.found[i];
             if !f.ok() {
                 continue;
             }
-            let shadowed = self.copy_left_out(i);
-            if shadowed && say && self.copies_clash(&f.id).is_none() {
+            let shadowed = self.copy_left_out(i, playing);
+            if shadowed && say && f.inline_of.is_none() && self.copies_clash(&f.id).is_none() {
                 log(&format!(
                     "mods: {}: {} is left out ({})",
                     f.id,
                     f.rel,
-                    if f.package {
+                    if playing
+                        .is_some_and(|c| self.found.iter().any(|g| g.id == f.id && g.inline_of.as_deref() == Some(c)))
+                    {
+                        "the campaign played holds its own copy"
+                    } else if f.package {
                         "a package of the same id and version was found first"
                     } else {
                         "the copy at its id's place, mods/<owner>/<name>/, counts"
@@ -3110,53 +3170,58 @@ impl Loader {
             }
             list.push(i);
         }
-        // (a campaign's inline submods load only while it is played: the campaign the list plays is found first, with
-        // every inline submod in, then the others' are left out and the list resolved again. A campaign that does not
-        // load there keeps the first resolve's reason: the second, without its submods, would name one of them)
-        let (played, first_off) = {
-            let entries: Vec<ListEntry<'_>> = list
-                .iter()
-                .map(|&i| ListEntry { id: &self.rows[i].id, enabled: true, version: self.rows[i].version.as_deref() })
-                .collect();
-            let (idx, out) = self.resolve_with(&entries, false);
-            let played = out
-                .order
-                .iter()
-                .map(|&oi| &self.found[idx[oi]])
-                .find_map(|f| f.manifest.as_ref().filter(|m| m.campaign.is_some()).map(|m| m.id.clone()));
-            (played, out.off)
-        };
+        // (a campaign's inline submods load only while it is played, from its folder. Each campaign on is tried in the
+        // list's order, its own inline copies in and every other campaign's left out, until one loads: that one is
+        // played. Then the list is resolved for it. A campaign that did not load in its try keeps that try's reason:
+        // the last resolve, without its submods, would name one of them)
+        let campaigns: Vec<String> = list
+            .iter()
+            .map(|&i| self.rows[i].id.clone())
+            .filter(|id| self.manifest(id).is_some_and(|m| m.campaign.is_some()))
+            .collect();
+        let mut played: Option<String> = None;
+        let mut tried_off: Vec<resolve::Off> = Vec::new();
+        for c in &campaigns {
+            let entries = self.entries_for(&list, Some(c));
+            let (idx, out) = self.resolve_with(&entries, false, Some(c));
+            if out.order.iter().any(|&oi| self.found[idx[oi]].id == *c) {
+                played = Some(c.clone());
+                break;
+            }
+            tried_off.extend(out.off_of(c).cloned());
+        }
         list.retain(|&i| {
-            let Some(c) = self.rows[i].inline_of.clone() else { return true };
-            if played.as_deref() == Some(c.as_str()) {
+            let r = &self.rows[i];
+            if r.inline_in.is_empty()
+                || !self.inline_only(&r.id)
+                || played.as_ref().is_some_and(|c| r.inline_in.contains(c))
+            {
                 return true;
             }
-            let why = format!("a submod of the campaign {c}: it loads only while that campaign is played");
-            log(&format!("mods: {}: not loaded: {why}", self.rows[i].id));
+            let why = match r.inline_in.as_slice() {
+                [c] => format!("a submod of the campaign {c}: it loads only while that campaign is played"),
+                cs => format!("a submod of the campaigns {}: it loads only while one of them is played", cs.join(", ")),
+            };
+            log(&format!("mods: {}: not loaded: {why}", r.id));
             self.rows[i].set(State::NotLoaded, why);
             false
         });
-        let entries: Vec<ListEntry<'_>> = list
-            .iter()
-            .map(|&i| ListEntry { id: &self.rows[i].id, enabled: true, version: self.rows[i].version.as_deref() })
-            .collect();
-        let (idx, mut out) = self.resolve_with(&entries, true);
+        let entries = self.entries_for(&list, played.as_deref());
+        let (idx, mut out) = self.resolve_with(&entries, true, played.as_deref());
         for o in &mut out.off {
-            let on_own_submod = o
-                .other
-                .as_deref()
-                .and_then(|d| self.row(d))
-                .is_some_and(|d| self.rows[d].inline_of.as_deref() == Some(o.id.as_str()));
-            if on_own_submod && let Some(first) = first_off.iter().find(|f| f.id == o.id) {
-                o.clone_from(first);
+            let on_own_submod =
+                o.other.as_deref().and_then(|d| self.row(d)).is_some_and(|d| self.rows[d].inline_in.contains(&o.id));
+            if on_own_submod && let Some(tried) = tried_off.iter().find(|f| f.id == o.id) {
+                o.clone_from(tried);
             }
         }
+        let listed = entries.iter().map(|e| (e.id.to_owned(), e.version.map(str::to_owned))).collect();
+        drop(entries);
         self.resolved = Resolved {
             installed: idx.iter().filter_map(|&i| self.found[i].manifest.clone()).collect(),
-            list: entries.iter().map(|e| (e.id.to_owned(), e.version.map(str::to_owned))).collect(),
+            list: listed,
             result: out.clone(),
         };
-        drop(entries);
         for o in &out.off {
             if let Some(i) = self.row(&o.id) {
                 let why = off_why(o.reason, o.other.as_deref());
@@ -3180,6 +3245,11 @@ impl Loader {
             let Some(i) = self.row(&id) else { continue };
             self.rows[i].chosen = Some(fi);
             self.rows[i].load_order = k;
+            // (an id held inline: the row is the copy chosen, the campaign's or the player's own)
+            if self.found[fi].inline_of.is_some() || self.rows[i].inline_of.is_some() {
+                self.rows[i].path = self.found[fi].path.clone();
+                self.rows[i].inline_of = self.found[fi].inline_of.clone();
+            }
             let m = Arc::clone(self.found[fi].manifest.as_ref().expect("chosen"));
             if m.runtime.is_none() && self.found[fi].native.is_none() {
                 log(&format!("mods: {id} {}: loads (no script)", m.version));
