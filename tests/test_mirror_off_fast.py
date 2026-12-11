@@ -37,7 +37,8 @@ includes real gpu/vk/ubo_ssbo_fast.h, compiles against minimal stubs, and verifi
   - note_in_place_read monotonic maximum for outside=false/true under both switch states,
     including bind_memo and tl_pools hits and memory_note_in_place_read_fast();
   - cap_arena_bytes_for default gating when !mirror_on() vs mirror_on() vs explicit RX_VK_CAP_ARENA_MB;
-  - mirror_on()'s startup line gives the switch's value and whether it is in effect, mirrors on and off;
+  - mirror_on()'s own body, run in each of the four modes, logs the switch's value and whether it is in effect
+    (mirrors on and off), and publishes g_mirror_off_fast_active;
   - source wiring across switches.def, ubo_ssbo_fast.h, vk_memory.cpp, and vk_draw.cpp;
   - broken-variant negative controls (MUST_FAIL) proving regressions are caught.
 
@@ -88,10 +89,12 @@ FIXTURE = r"""
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstdarg>
 #include <cstring>
 #include <deque>
 #include <map>
 #include <mutex>
+#include <string>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -156,7 +159,16 @@ static Pool* span_memo_live_pool(uint64_t lo, const Pool* p) {
 static bool mirror_make(Pool&) { return false; }
 static void mirror_sync(Pool& p) { p.synced_epoch = mirror_epoch; }
 static void publish_cap_ranges() {}
-static void logf(const char*, ...) {}
+static std::string g_log;   // (logf's lines, for mirror_on()'s startup line)
+static void logf(const char* f, ...) {
+    char b[512];
+    va_list a;
+    va_start(a, f);
+    std::vsnprintf(b, sizeof b, f, a);
+    va_end(a);
+    if (g_log.size() < (1u << 16)) g_log += b, g_log += '\n';
+}
+static struct { struct { int mirrors = 0; } policy; } dev;   // (mirror_on()'s device policy)
 // (RX_VK_ASYNC_IMPORT: an import under way, and the recording's stream the copy goes into)
 static bool g_async_pending = false;
 static VkBuffer g_stream_buf = VK_NULL_HANDLE;
@@ -878,11 +890,21 @@ static void test_cap_arena_gating() {
 }
 
 static void test_startup_line() {
-    // mirror_on()'s line, logged with mirrors on and off: RX_VK_MIRROR_OFF_FAST=<0|1>: <this>
-    CHECK(!std::strcmp(mirror_off_fast_state(false, true), "active (no VRAM mirrors)"));
-    CHECK(!std::strcmp(mirror_off_fast_state(false, false), "disabled (no VRAM mirrors)"));
-    CHECK(!std::strcmp(mirror_off_fast_state(true, true), "not in effect (VRAM mirrors on)"));
-    CHECK(!std::strcmp(mirror_off_fast_state(true, false), "not in effect (VRAM mirrors on)"));
+    // mirror_on()'s own body (mirror_on_once: its once-a-run static dropped) in each mode: one line with the switch's value
+    // and whether it is in effect, mirrors on or off, and the fast copy of the switch in effect published
+    const bool active_was = g_mirror_off_fast_active.load();
+    for (int m = 0; m < 2; m++) {
+        for (int f = 0; f < 2; f++) {
+            dev.policy.mirrors = m, g_mirror_off_fast = f, g_log.clear();
+            CHECK(mirror_on_once() == (m != 0));
+            char want[96];
+            std::snprintf(want, sizeof want, "vk: RX_VK_MIRROR_OFF_FAST=%d: %s\n", f,
+                          m ? "not in effect (VRAM mirrors on)" : f ? "active (no VRAM mirrors)" : "disabled (no VRAM mirrors)");
+            CHECK(g_log.find(want) != std::string::npos);
+            CHECK(g_mirror_off_fast_active.load() == (!m && f));
+        }
+    }
+    g_mirror_off_fast_active.store(active_was), g_mirror_off_fast = true, dev.policy.mirrors = 0, g_log.clear();
 }
 
 } // namespace mkwvk
@@ -953,7 +975,11 @@ MUST_FAIL = (
     ("f11_mirrors_on_line_says_active", "mem",
      'return mirrors ? "not in effect (VRAM mirrors on)" : on ?',
      "return on ?",
-     "mirror_off_fast_state(true, true)"),
+     "g_log.find(want)"),
+    ("f11_line_logged_with_mirrors_off_only", "mem",
+     '        logf("vk: RX_VK_MIRROR_OFF_FAST=%d: %s",',
+     '        if (!v)\n        logf("vk: RX_VK_MIRROR_OFF_FAST=%d: %s",',
+     "g_log.find(want)"),
     ("skip_cap_arena_gate", "mem",
      "if (!(env && *env) && !mirrors && mirror_off_fast) mb = 0;",
      "if (false) mb = 0;"),
@@ -1028,10 +1054,6 @@ MUST_FAIL = (
 )
 
 
-STARTUP_LINE = re.compile(r'^\s*logf\("vk: RX_VK_MIRROR_OFF_FAST=%d: %s", mirror_off_fast_on\(\) \? 1 : 0, '
-                          r'mirror_off_fast_state\(v, mirror_off_fast_on\(\)\)\);', re.M)
-
-
 def check_source_wiring():
     sw = (ROOT / "gpu" / "vk" / "switches.def").read_text(encoding="utf-8")
     mem = (ROOT / "gpu" / "vk" / "vk_memory.cpp").read_text(encoding="utf-8")
@@ -1050,13 +1072,7 @@ def check_source_wiring():
         raise SystemExit("FAIL: cap_arena_bytes_wanted() does not delegate to cap_arena_bytes_for()")
     if "if (mirror_off_fast_active()) return;" not in block(mem, "void cap_prewarm_class("):
         raise SystemExit("FAIL: cap_prewarm_class() does not skip speculative prewarm when !mirror_on()")
-    # (one line a run, mirrors on or off, with the switch's value, and one where the arena's default went: a report's log
-    # says which mode it ran; the line behind `if (!v)`, mirrors off only, must not pass)
-    if not STARTUP_LINE.search(block(mem, "bool mirror_on() {")):
-        raise SystemExit("FAIL: mirror_on() does not log RX_VK_MIRROR_OFF_FAST's value and state with mirrors on and off")
-    if STARTUP_LINE.search('        if (!v) logf("vk: RX_VK_MIRROR_OFF_FAST=%d: %s", mirror_off_fast_on() ? 1 : 0, '
-                           'mirror_off_fast_state(v, mirror_off_fast_on()));'):
-        raise SystemExit("FAIL: the startup line's check passes a line logged with mirrors off only")
+    # (mirror_on()'s line, mirrors on or off: test_startup_line runs its body; and one line where the arena's default went)
     if "its default of %llu MB skipped with no VRAM mirrors (RX_VK_MIRROR_OFF_FAST)" not in block(
             mem, "uint64_t cap_arena_bytes_wanted() {"):
         raise SystemExit("FAIL: cap_arena_bytes_wanted() does not log the capture arena's default skipped")
@@ -1106,6 +1122,14 @@ def check_source_wiring():
         raise SystemExit("FAIL: build_descriptors() missing note_mirror_off_cached_read()")
     if "note_mirror_off_cached_read();" not in block(draw, "void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {"):
         raise SystemExit("FAIL: draw() missing note_mirror_off_cached_read()")
+
+
+def mirror_on_once(mem_src):
+    """mirror_on()'s body as mirror_on_once(), its once-a-run static dropped, so the fixture runs it in each mode"""
+    src, anchor = block(mem_src, "bool mirror_on() {"), "static const int on = [] {"
+    if src.count(anchor) != 1:
+        raise SystemExit(f"FAIL: mirror_on() no longer has the anchor {anchor!r} test_startup_line runs it by")
+    return src.replace("bool mirror_on() {", "bool mirror_on_once() {", 1).replace(anchor, "const int on = [] {")
 
 
 def extract_mem_actual(mem_src):
@@ -1171,6 +1195,7 @@ def extract_mem_actual(mem_src):
         block(mem_src, "BufferRef gpu_buffer_bind_with_span("),
         block(mem_src, "void memory_note_in_place_read_fast() {"),
         block(mem_src, "bool memory_last_bind_guest_covered() {"),
+        mirror_on_once(mem_src),
     ])
     retired_pass = between(mem_src, "    for (size_t i = gone; i < retired_pools.size(); i++) {",
                            "    // (the budget line's copy, every 64th part")
