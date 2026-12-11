@@ -177,24 +177,25 @@ struct Mod {
 impl Mod {
     /// The mod's patch of `rel` the game applies: `romfs/`'s, else `romfslite/`'s (a layer's `romfs/` over its
     /// `romfslite/`, as the loader takes them), its suffix in any case; else where a new one goes, `romfs/`.
-    fn patch_path(&self, rel: &str) -> PathBuf {
+    fn patch_path(&self, rel: &str) -> Result<PathBuf> {
         let name = format!("{rel}{}", binpatch::EXTENSION);
-        self.patch_paths(rel).into_iter().next().unwrap_or_else(|| self.dir.join("romfs").join(&name))
+        Ok(self.patch_paths(rel)?.into_iter().next().unwrap_or_else(|| self.dir.join("romfs").join(&name)))
     }
 
     /// Every patch the mod has of `rel`, the one the game applies first, found as the loader finds them: each file of
     /// `romfs/`, then of `romfslite/`, whose path [`binpatch::target_of`] names a path of the same key as `rel` (any
     /// case, the loader's [`content::layers::key`]); in each root, the last by path first (the loader's walk goes by
-    /// name order and keeps a path's last).
-    fn patch_paths(&self, rel: &str) -> Vec<PathBuf> {
+    /// name order and keeps a path's last). A folder that cannot be read is an error, never taken as holding none.
+    fn patch_paths(&self, rel: &str) -> Result<Vec<PathBuf>> {
         let want = content::layers::key(rel);
         let mut out = Vec::new();
         for top in ["romfs", "romfslite"] {
             let root = self.dir.join(top);
             let mut files = Vec::new();
-            if !root.is_dir() || walk(&root, "", &mut files).is_err() {
+            if !root.is_dir() {
                 continue;
             }
+            walk(&root, "", &mut files)?;
             let mut found: Vec<String> = files
                 .into_iter()
                 .filter(|f| binpatch::target_of(f).is_some_and(|t| content::layers::key(t) == want))
@@ -202,7 +203,7 @@ impl Mod {
             found.sort_by(|a, b| b.as_bytes().cmp(a.as_bytes()));
             out.extend(found.into_iter().map(|f| root.join(f)));
         }
-        out
+        Ok(out)
     }
 
     /// `paths` removed, all or none: each moved aside first (a name the loader takes for no patch), moved back when
@@ -212,7 +213,12 @@ impl Mod {
         let mut aside: Vec<(PathBuf, PathBuf)> = Vec::new();
         for p in paths {
             let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            let to = p.with_file_name(format!(".{name}.{}.removed", std::process::id()));
+            // (a name nothing has yet: a file already there, another run's left behind or the author's, is never
+            // written over)
+            let to = (0u32..)
+                .map(|n| p.with_file_name(format!(".{name}.{}.{n}.removed", std::process::id())))
+                .find(|t| std::fs::symlink_metadata(t).is_err())
+                .expect("a free name");
             if let Err(e) = std::fs::rename(p, &to) {
                 for (from, at) in aside.iter().rev() {
                     let _ = std::fs::rename(at, from);
@@ -265,6 +271,14 @@ impl Mod {
         let o = match git(&["rev-parse", "--is-inside-work-tree"]) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => return Err(Error::Failed(format!("git cannot run ({e}): {EXTRACTED}/ is not written"))),
+            // (git failing where a repository is, one it rejects for its owner say, is refused: only a folder with no
+            // `.git` in it or above it is taken as no work tree)
+            Ok(o) if !o.status.success() && in_repository(&self.dir) => {
+                return Err(Error::Failed(format!(
+                    "git cannot read the repository this mod is in, so whether git tracks {EXTRACTED}/ is not known: {}",
+                    String::from_utf8_lossy(&o.stderr).trim()
+                )));
+            }
             Ok(o) if !o.status.success() || o.stdout.trim_ascii() != b"true" => None,
             Ok(_) => match git(&["ls-files", "-z", "--", EXTRACTED]) {
                 Ok(o) if o.status.success() => Some(o),
@@ -324,7 +338,7 @@ impl Mod {
             let raw = std::fs::read(&whole).map_err(|e| Error::io(&whole, e))?;
             return game.unpack(&raw, rel).map(|d| Ok(Some(d)));
         }
-        let patch = self.patch_path(rel);
+        let patch = self.patch_path(rel)?;
         if patch.is_file() {
             let bytes = std::fs::read(&patch).map_err(|e| Error::io(&patch, e))?;
             let what = |e: binpatch::Error| format!("{}: {e}", shown(&self.dir, &patch));
@@ -394,7 +408,7 @@ impl Mod {
         let target = self.extracted_path(&rel);
         let edited = std::fs::read(&target).map_err(|e| Error::io(&target, e))?;
         let original = game.plain(&rel)?;
-        let patch_path = self.patch_path(&rel);
+        let patch_path = self.patch_path(&rel)?;
         let shown_patch = shown(&self.dir, &patch_path);
         let whole = self.whole_path(&rel).is_file().then(|| {
             format!("romfs/{rel} ships the whole file too, and it is served: remove it, or `mod asset to-patch`")
@@ -402,7 +416,7 @@ impl Mod {
         if edited == original {
             // (every patch of it, not the one applied alone: another, romfslite/'s or another spelling's, would be
             // applied in its place)
-            let all = self.patch_paths(&rel);
+            let all = self.patch_paths(&rel)?;
             if !all.is_empty() {
                 self.remove_all(&all)?;
                 let names: Vec<String> = all.iter().map(|p| shown(&self.dir, p)).collect();
@@ -430,7 +444,7 @@ impl Mod {
         let raw = std::fs::read(&whole).map_err(|e| Error::io(&whole, e))?;
         let edited = game.unpack(&raw, &rel)?;
         let original = game.plain(&rel)?;
-        let patch_path = self.patch_path(&rel);
+        let patch_path = self.patch_path(&rel)?;
         if edited == original {
             std::fs::remove_file(&whole).map_err(|e| Error::io(&whole, e))?;
             return Ok(json!({"path": shown(&self.dir, &whole), "action": "removed",
@@ -457,6 +471,7 @@ impl Mod {
                 let shown_f = format!("{top}/{f}");
                 if let Some(rel) = binpatch::target_of(f) {
                     let bytes = std::fs::read(root.join(f)).map_err(|e| Error::io(root.join(f), e))?;
+                    let applied = self.patch_path(rel)?;
                     let state = match binpatch::head(&bytes) {
                         Err(e) => json!({"path": shown_f, "state": "damaged", "note": e.to_string()}),
                         Ok(_) if !game.romfs.has(rel) => {
@@ -466,9 +481,9 @@ impl Mod {
                             json!({"path": shown_f, "state": "patch: not served",
                             "note": format!("the mod ships {rel} whole too, which the game serves")})
                         }
-                        Ok(_) if self.patch_path(rel) != root.join(f) => json!({"path": shown_f,
+                        Ok(_) if applied != root.join(f) => json!({"path": shown_f,
                             "state": "patch: not served",
-                            "note": format!("{} is applied instead", shown(&self.dir, &self.patch_path(rel)))}),
+                            "note": format!("{} is applied instead", shown(&self.dir, &applied))}),
                         Ok(h) if h.fits(&game.plain(rel)?) => {
                             json!({"path": shown_f, "state": "patch: matches your game"})
                         }
@@ -533,6 +548,16 @@ fn write(path: &Path, data: &[u8]) -> Result<()> {
 }
 
 /// The files under `dir` (`rel` its path), links left out.
+/// Whether `dir` is in a git repository by what is on disk, not git's word: `GIT_DIR` set, or a `.git` (a folder, or
+/// a worktree's file) in it or any folder above it.
+fn in_repository(dir: &Path) -> bool {
+    if std::env::var_os("GIT_DIR").is_some() {
+        return true;
+    }
+    let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    dir.ancestors().any(|d| std::fs::symlink_metadata(d.join(".git")).is_ok())
+}
+
 fn walk(dir: &Path, rel: &str, out: &mut Vec<String>) -> Result<()> {
     for e in std::fs::read_dir(dir).map_err(|e| Error::io(dir, e))? {
         let e = e.map_err(|e| Error::io(dir, e))?;
@@ -800,6 +825,73 @@ mod tests {
             std::fs::write(m.join(".git/index"), b"not an index").unwrap();
             let (r, _) = b.run(&["asset", "extract", "UI/Plain.txt", "--mod", &md]);
             assert!(r.is_err_and(|e| e.to_string().contains("git ls-files failed")));
+        }
+    }
+
+    #[test]
+    fn a_repository_git_rejects_is_refused_not_taken_as_none() {
+        let (v, b, m) = setup("asset-git-rejects");
+        let md = m.to_string_lossy().into_owned();
+        let git = |args: &[&str]| std::process::Command::new("git").args(args).current_dir(&m).output();
+        if !git(&["init", "-q"]).is_ok_and(|o| o.status.success()) {
+            return; // (no git here)
+        }
+        v.write("mod/extracted-assets/UI/Plain.txt", "committed by mistake");
+        assert!(git(&["add", "-f", "extracted-assets/UI/Plain.txt"]).unwrap().status.success());
+        // (a repository git refuses to read, as it does one of another owner: rev-parse fails in it)
+        assert!(git(&["config", "core.repositoryformatversion", "99"]).unwrap().status.success());
+        assert!(!git(&["rev-parse", "--is-inside-work-tree"]).unwrap().status.success());
+        let (r, _) = b.run(&["asset", "extract", "UI/Plain.txt", "--force", "--mod", &md]);
+        assert!(r.is_err_and(|e| e.to_string().contains("git cannot read the repository")));
+        assert_eq!(std::fs::read(m.join("extracted-assets/UI/Plain.txt")).unwrap(), b"committed by mistake");
+    }
+
+    #[test]
+    fn reverting_never_writes_over_a_file_at_the_aside_name() {
+        let (v, b, m) = setup("asset-revert-aside");
+        let md = m.to_string_lossy().into_owned();
+        let mut e = table();
+        e[0] = b'Q';
+        v.write("mod/romfs/Data/Table.bin.zs.lspatch", content::binpatch::make(&table(), &e).unwrap());
+        v.write("mod/extracted-assets/Data/Table.bin", table());
+        // (the names an aside takes, this one's and the one before it: the test runs in this process)
+        let pid = std::process::id();
+        let backups = [
+            format!("romfs/Data/.Table.bin.zs.lspatch.{pid}.0.removed"),
+            format!("romfs/Data/.Table.bin.zs.lspatch.{pid}.removed"),
+        ]
+        .map(|n| m.join(n));
+        for backup in &backups {
+            std::fs::write(backup, b"the author's").unwrap();
+        }
+        let (r, text) = b.run(&["asset", "diff", "--mod", &md]);
+        assert!(r.is_ok(), "{text}");
+        assert!(!m.join("romfs/Data/Table.bin.zs.lspatch").exists());
+        for backup in &backups {
+            assert_eq!(std::fs::read(backup).unwrap(), b"the author's");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_patch_folder_that_cannot_be_read_is_an_error_not_no_patch() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let (v, b, m) = setup("asset-revert-unreadable");
+        let md = m.to_string_lossy().into_owned();
+        let mut e = table();
+        e[0] = b'Q';
+        let p = content::binpatch::make(&table(), &e).unwrap();
+        v.write("mod/romfs/Data/Table.bin.zs.lspatch", &p);
+        v.write("mod/romfslite/data/sub/x.txt", "x");
+        v.write("mod/extracted-assets/Data/Table.bin", table());
+        let sub = m.join("romfslite/data/sub");
+        std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let readable = std::fs::read_dir(&sub).is_ok(); // (root reads it anyway)
+        let (r, _) = b.run(&["asset", "diff", "--mod", &md]);
+        std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        if !readable {
+            assert!(r.is_err());
+            assert!(m.join("romfs/Data/Table.bin.zs.lspatch").exists(), "nothing removed");
         }
     }
 }
