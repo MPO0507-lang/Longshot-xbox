@@ -48,7 +48,7 @@ TEST_CASE("a fixed multiplier runs as its own snapshot's rows allow") {
     };
     LsSettings now;
     now.frame_generation = 2, now.frame_generation_multiplier = 4;
-    opts.framegen_by = 1, opts.framegen = 4, published = 4;   // (the snapshot before: Built-in FG at 4x, the Upscaler on)
+    opts.framegen_by = 1, opts.framegen = 2, published = 2;   // (the snapshot before: Built-in FG at Fixed 2x; the first step must publish 4x afresh)
     for (const Step& s : steps) {
         now.frame_generation_by = s.by, now.dlss = s.upscaler;
         applier_framegen(now), applier_rows(now), applier_upscaler(now);   // (settings.cpp: every applier, in order)
