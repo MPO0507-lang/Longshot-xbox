@@ -5801,6 +5801,21 @@ fn an_installed_copy_of_an_inline_submod_is_left_out_for_the_campaign_s() {
     assert!(l.loads("mooki/story.look"));
 }
 
+#[test]
+fn a_development_mod_loads_beside_the_campaign_played() {
+    let disk = Arc::new(MemDisk::new());
+    campaign_with_inline(&disk, "{\"mods\":[{\"id\":\"mooki/story\"},{\"id\":\"a/plain\"}]}");
+    disk.put("/dev/lantern/mod.toml", "id = \"me/lantern\"\nname = \"Lantern\"\nversion = \"0.1.0\"\napi = \"0.3\"\n");
+    let mut cfg = config(&disk, &[]);
+    cfg.dev_mods = vec![PathBuf::from("/dev/lantern")];
+    let mut l = Loader::new(cfg);
+    l.scan();
+    assert_eq!(l.campaign(), Some("mooki/story"));
+    let lantern = &l.rows()[l.row("me/lantern").unwrap()];
+    assert!(l.loads("me/lantern"), "not in the campaign's dependencies, and loads: {}", lantern.why);
+    assert!(!l.loads("a/plain"), "the player's other mods are still held off");
+}
+
 /// `campaign_with_inline`, and the player's own copy of `mooki/story.look` installed at its place
 /// (`mods/mooki/story.look/`), at another version than the campaign's.
 fn inline_and_installed(disk: &MemDisk, list: &str) {
