@@ -575,24 +575,30 @@ impl GameData {
 
     /// Whether a placement is done, as the save keeps it (`flags.placement`): a game chest by its own Bool
     /// ([`chest_flag`]), set once it is opened (its Bool64bitKey entry stays 0), anything else by its Bool64bitKey
-    /// flag ([`bool64`](Self::bool64)). `None` when neither is known.
+    /// flag ([`bool64`](Self::bool64)). A chest's Bool, when read, is the answer whatever its Bool64bitKey entry says
+    /// (the game opens and shows a chest by that Bool alone). `None` when neither is known.
     pub fn placement(self, id: u64, cursor: &mut Bool64Cursor) -> Option<bool> {
-        let chest = self.bool(chest_flag(id));
-        if chest == Some(true) {
-            return chest;
+        match self.bool(chest_flag(id)) {
+            Some(open) => Some(open),
+            None => self.bool64(id, cursor),
         }
-        self.bool64(id, cursor).or(chest)
     }
 
-    /// [`placement`](Self::placement) of many: their Bool64bitKey flags read in one pass
-    /// ([`bool64_many`](Self::bool64_many)), each one's chest Bool looked up.
-    pub fn placements(self, ids: &[u64]) -> Option<Vec<Option<bool>>> {
-        let mut done = self.bool64_many(ids)?;
-        for (d, &id) in done.iter_mut().zip(ids) {
-            let chest = self.bool(chest_flag(id));
-            *d = if chest == Some(true) { chest } else { d.or(chest) };
+    /// [`placement`](Self::placement) of many: each one's chest Bool looked up, the others' Bool64bitKey flags read
+    /// in one pass ([`bool64_many`](Self::bool64_many)). The chests are answered when the Bool64bitKey list is not
+    /// there, as [`placement`](Self::placement) answers them.
+    #[must_use]
+    pub fn placements(self, ids: &[u64]) -> Vec<Option<bool>> {
+        let mut done: Vec<Option<bool>> = ids.iter().map(|&id| self.bool(chest_flag(id))).collect();
+        if done.iter().any(Option::is_none) {
+            let listed = self.bool64_many(ids).unwrap_or_default();
+            for (d, l) in done.iter_mut().zip(listed) {
+                if d.is_none() {
+                    *d = l;
+                }
+            }
         }
-        Some(done)
+        done
     }
 
     /// A container's header, read whole and checked (its table and entries mapped, its size at most 1 << 22, its

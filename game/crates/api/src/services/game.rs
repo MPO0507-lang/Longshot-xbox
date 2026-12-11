@@ -730,7 +730,7 @@ impl GameFlagsApi for Services {
             keys.push(key);
         }
         let done = game_core::flags::GameData::current()
-            .and_then(|d| d.placements(&keys))
+            .map(|d| d.placements(&keys))
             .unwrap_or_else(|| vec![None; keys.len()]);
         let values = done.into_iter().map(|d| d.map_or(serde_json::Value::Null, serde_json::Value::Bool)).collect();
         Json::tree(serde_json::Value::Array(values))
