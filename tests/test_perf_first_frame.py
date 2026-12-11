@@ -6,8 +6,10 @@ first frame has no frame before: its differences are the whole start-up, and `pr
 before the block that adds the phases and per-cause detail tested it, so only the waits were left out: the first map of
 every session ("Preparing shaders" or "Title and intro") got the start-up's phases, game thread time and uploads.
 Totals the first frame must skip, each one a counter perf_frame reads: the profiler's phases, the five waits, the game
-thread's times, the late wait, the texture time, upload bytes and count, and textures destroyed. The check asserts the map
-holds none of them after the first frame, and that the waits, phases and uploads count again from the second.
+thread's times, the late wait, the texture time, upload bytes and count, and textures destroyed. The
+first frame's own timing still counts: its 16 ms is in the map's frame time, only the start-up's cumulative counters are
+left out. The check asserts the map holds none of the totals after the first frame and that frame's timing, and that the
+waits, phases and uploads count again from the second.
 
 perf_frame is cut out of perf_report.cpp and compiled with perf_report.h over stand-ins for the counters, which hold a large
 start-up total at the first frame and grow by a known amount each frame after. After the first frame the map must hold
@@ -88,6 +90,10 @@ int main() {
         std::fprintf(stderr, "FAIL: the first frame added the start-up: phases %.0f ms, game thread %.0f ms, %.0f MB in %lld "
                      "uploads, %lld textures gone\n", phases, totals.main_cpu_ms, totals.upload_mb, (long long)totals.uploads,
                      (long long)totals.textures_gone);
+        fail = 1;
+    }
+    if (totals.frame_sum != 16) {
+        std::fprintf(stderr, "FAIL: the first frame's own timing was left out: %.1f ms of frame time; want 16\n", totals.frame_sum);
         fail = 1;
     }
     start += frame;
