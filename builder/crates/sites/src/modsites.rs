@@ -53,7 +53,7 @@ use crate::table::{self, Arg, Form, Kind, RegClass, Rule, Shape, Site, TableErro
 use cfg::plan::Plan;
 use image::Image;
 use site_table::host::{HostList, HostValue};
-use site_table::{Row, check_row, for_build, found_alone, parse_rows};
+use site_table::{LISTED_ARG_MAX, LISTED_NAME_MAX, Row, check_row, for_build, found_alone, parse_rows};
 use std::collections::{BTreeMap, BTreeSet};
 use toml::{Table, Value};
 
@@ -67,6 +67,8 @@ pub const SITES_A_MOD: usize = 32;
 pub const MOD_ARGS: usize = 8;
 /// Slots in the game side's pool (`game_sites::modsite::SLOTS`).
 pub const SLOTS: usize = 256;
+/// The most arguments a function to call takes: `x0` to `x8` and `s0` to `s7`, a register each.
+const CALL_ARGS: usize = 17;
 /// The keys of a `[[function]]` row.
 const FUNCTION_KEYS: [&str; 8] =
     ["name", "doc", "signature", "signature_offset", "guards", "args", "returns", "builds"];
@@ -136,10 +138,13 @@ impl ModSite {
         };
         let (merged, located) =
             for_build(row, build_id)?.ok_or("no builds entry for this game build, and no signature to find it by")?;
-        let site = mod_site(merged)?;
-        if matches!(self, ModSite::Function { .. }) {
+        let site = if matches!(self, ModSite::Function { .. }) {
+            let site = mod_site(merged, CALL_ARGS)?;
             call_registers(&site.args)?;
-        }
+            site
+        } else {
+            mod_site(merged, MOD_ARGS)?
+        };
         Ok((site, located))
     }
 
@@ -207,8 +212,8 @@ fn engine_row(raw: &Table) -> Result<ModSite, String> {
 const MOD_ENTRY_KEYS: [&str; 6] = ["fn", "offset", "signature", "signature_offset", "guards", "args"];
 
 /// One site as a build has it (its row merged with its entry, [`for_build`]), checked with the format's rules and the
-/// mods'.
-fn mod_site(merged: Table) -> Result<Site, String> {
+/// mods', with at most `most` arguments.
+fn mod_site(merged: Table, most: usize) -> Result<Site, String> {
     let mut plain = merged;
     // (a rule's value is its slot's)
     if plain.contains_key("rule") {
@@ -239,8 +244,8 @@ fn mod_site(merged: Table) -> Result<Site, String> {
             if c.can_return { "can_return".to_string() } else { format!("at = \"{}\"", c.form.name()) }
         ));
     }
-    if site.args.len() > MOD_ARGS {
-        return Err(format!("at most {MOD_ARGS} arguments"));
+    if site.args.len() > most {
+        return Err(format!("at most {most} arguments"));
     }
     if site.args.iter().any(|a| a.name.is_none()) {
         return Err("each argument is named (<register>:<type>:<name>): the names are its listener's fields".into());
@@ -256,6 +261,11 @@ pub fn check_mod_site(raw: &Value) -> Result<ModSite, String> {
     if raw.contains_key("site") {
         return engine_row(raw);
     }
+    own_row(raw, MOD_ARGS)
+}
+
+/// A row of the mod's own checked, its sites with at most `most` arguments.
+fn own_row(raw: &Table, most: usize) -> Result<ModSite, String> {
     check_row(raw)?;
     let not_mods = [
         ("value", "a mod's data rule reads its own slot's value (hooks.setValue), never a host value"),
@@ -285,10 +295,10 @@ pub fn check_mod_site(raw: &Value) -> Result<ModSite, String> {
     let mut first: Option<Site> = None;
     for (k, _) in &builds {
         let (merged, _) = for_build(raw, k)?.ok_or_else(|| format!("builds.{k}: not read"))?;
-        let s = mod_site(merged).map_err(|e| format!("in build {k}: {e}"))?;
+        let s = mod_site(merged, most).map_err(|e| format!("in build {k}: {e}"))?;
         first.get_or_insert(s);
     }
-    let alone = found_alone(raw).map(mod_site).transpose()?;
+    let alone = found_alone(raw).map(|m| mod_site(m, most)).transpose()?;
     let site = alone.or(first).ok_or(
         "a mod's site is found by its signature (with its offset when its form is at one), or where its entry for a \
          build says (builds.<build> = { fn = \"f_...\" })",
@@ -342,6 +352,14 @@ fn call_returns(raw: Option<&Value>, args: &[Arg]) -> Result<Vec<Arg>, String> {
     Ok(out)
 }
 
+/// Whether the names of a function's arguments and results are ones the game reads from the list.
+fn call_names(args: &[Arg], returns: &[Arg]) -> Result<(), String> {
+    match args.iter().chain(returns).filter_map(|a| a.name.as_deref()).find(|n| n.len() > LISTED_ARG_MAX) {
+        Some(n) => Err(format!("{n}: an argument's or a result's name is at most {LISTED_ARG_MAX} characters")),
+        None => Ok(()),
+    }
+}
+
 /// One `[[function]]` of a mod's table checked: found as an entry site of the mod's own is, with the same rules.
 pub fn check_mod_function(raw: &Value) -> Result<ModSite, String> {
     let raw = raw.as_table().ok_or("a function is a table")?;
@@ -353,16 +371,24 @@ pub fn check_mod_function(raw: &Value) -> Result<ModSite, String> {
     for (k, v) in [("at", "entry"), ("shape", "event"), ("thread", "serial")] {
         row.insert(k.into(), Value::String(v.into()));
     }
-    let ModSite::Own { site, row } = check_mod_site(&Value::Table(row))? else {
+    let ModSite::Own { site, row } = own_row(&row, CALL_ARGS)? else {
         return Err("a function is the mod's own".into());
     };
+    if site.name.len() > LISTED_NAME_MAX {
+        return Err(format!("name: at most {LISTED_NAME_MAX} characters"));
+    }
     call_registers(&site.args)?;
-    // (each build's registers too: an entry may move them)
+    let returns = call_returns(raw.get("returns"), &site.args)?;
+    call_names(&site.args, &returns)?;
+    // (each build's too: an entry may move the registers, or name the arguments anew)
     for (k, _) in row.get("builds").and_then(Value::as_table).into_iter().flatten() {
         let (merged, _) = for_build(&row, k)?.ok_or_else(|| format!("builds.{k}: not read"))?;
-        call_registers(&mod_site(merged)?.args).map_err(|e| format!("in build {k}: {e}"))?;
+        let args = mod_site(merged, CALL_ARGS)?.args;
+        call_registers(&args)
+            .and_then(|()| call_returns(raw.get("returns"), &args))
+            .and_then(|returns| call_names(&args, &returns))
+            .map_err(|e| format!("in build {k}: {e}"))?;
     }
-    let returns = call_returns(raw.get("returns"), &site.args)?;
     Ok(ModSite::Function { site, row, returns })
 }
 
@@ -1109,6 +1135,45 @@ mod tests {
             "a/b\th\tcount\tcall\tf_80012340\tx0:ptr:it,s0:f32:scale\tw0:i32:n,s0:f32:x\t"
         );
         assert!(line(Some(0x8001_2340), "left out").contains("\tcall\t-\t"), "no address for a mod left out");
+    }
+
+    #[test]
+    fn a_function_takes_a_register_each_and_names_the_game_reads() {
+        let function = |name: &str, args: &[String], more: &str| {
+            let args: Vec<String> = args.iter().map(|a| format!("\"{a}\"")).collect();
+            parse_mod_table(
+                &format!(
+                    "format = 1\n[[function]]\nname = \"{name}\"\ndoc = \"d\"\nsignature = \"d503201f\"\n\
+                     args = [{}]\n{more}",
+                    args.join(", ")
+                ),
+                "t",
+            )
+            .map_err(|e| e.to_string())
+        };
+        // (every register a call sets: more than a hook reads)
+        let mut all: Vec<String> = (0..9).map(|n| format!("x{n}:ptr:i{n}")).collect();
+        all.extend((0..8).map(|n| format!("s{n}:f32:f{n}")));
+        let rows = function("all", &all, "").unwrap();
+        assert_eq!(rows[0].in_build(&"a".repeat(40)).unwrap().0.args.len(), 17);
+        let nine: Vec<String> = (0..9).map(|n| format!("x{n}:ptr:i{n}")).collect();
+        let hook =
+            OWN.replace("\"x0:ptr:anim\"", &nine.iter().map(|a| format!("\"{a}\"")).collect::<Vec<_>>().join(", "));
+        assert!(row(&hook).unwrap_err().contains("at most 8 arguments"), "a hook's cap stays");
+        // (a result's name against every build's arguments, whichever is read first: with no args of the row's, each
+        // build names its own)
+        let clash = "format = 1\n[[function]]\nname = \"f\"\ndoc = \"d\"\nreturns = [\"w0:i32:out\"]\n\
+                     builds.aaaaaaaa = { fn = \"f_80001000\", signature = \"d503201f\", args = [\"x0:ptr:it\"] }\n\
+                     builds.bbbbbbbb = { fn = \"f_80002000\", signature = \"d503201f\", args = [\"x0:ptr:out\"] }\n";
+        let e = parse_mod_table(clash, "t").unwrap_err().to_string();
+        assert!(e.contains("in build bbbbbbbb") && e.contains("has that name"), "{e}");
+        // (as long as the game reads, and no longer)
+        let long = |n: usize| "a".repeat(n);
+        assert!(function(&long(63), &[format!("x0:ptr:{}", long(31))], "").is_ok());
+        assert!(function(&long(64), &[], "").unwrap_err().contains("at most 63"));
+        assert!(function("f", &[format!("x0:ptr:{}", long(32))], "").unwrap_err().contains("at most 31"));
+        let returns = format!("returns = [\"w0:i32:{}\"]\n", long(32));
+        assert!(function("f", &[], &returns).unwrap_err().contains("at most 31"));
     }
 
     #[test]

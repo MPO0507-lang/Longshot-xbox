@@ -20,8 +20,12 @@
 //!   entry's own signature;
 //! - else for a person: not there, or there several times.
 //!
+//! A function the mod calls (`[[function]]`) is looked for the same way, and what is found must also be the entry of a
+//! function of the `--to` build, as the lift works them out from the image (and not an import's stub): the build takes
+//! no other. From an image that does not give its functions, a match is said to be unverified.
+//!
 //! The result (`--output json`, and `--json`'s text): `{"build", "sites": [{"name", "ok", "function", "why",
-//! "suggest": {"signature", "function"} | null}]}`. The command fails when a site is not found.
+//! "unverified", "suggest": {"signature", "function"} | null}]}`. The command fails when a site is not found.
 
 use std::ffi::OsString;
 use std::path::Path;
@@ -82,13 +86,17 @@ pub(crate) fn run(args: &[OsString], _cx: &BuilderCx<'_>, out: &mut Out) -> Resu
         })
         .collect();
     // (the functions the mod calls are found as its sites are)
+    let sites_only = rows.len();
     rows.extend(sites::modsites::function_rows(&text, &place).map_err(|e| Error::Failed(e.to_string()))?);
     let new = Build::load(Path::new(to))?;
     let old = a.value("--from").map(|f| Build::load(Path::new(f))).transpose()?;
     let new_space = new.space()?;
     let old_space = old.as_ref().map(Build::space).transpose()?;
-    let results =
+    let mut results =
         port(&rows, (&new_space, new.id.as_str()), old_space.as_ref().zip(old.as_ref().map(|o| o.id.as_str())));
+    if let Some(functions) = results.get_mut(sites_only..).filter(|f| !f.is_empty()) {
+        check_entries(functions, new.plan().as_ref());
+    }
     let doc = json!({"build": new.id, "sites": results.iter().map(Ported::json).collect::<Vec<_>>()});
     if a.has("--json") && out.mode() == OutputMode::Text {
         out.line(serde_json::to_string_pretty(&doc).unwrap_or_default());
@@ -100,9 +108,16 @@ pub(crate) fn run(args: &[OsString], _cx: &BuilderCx<'_>, out: &mut Out) -> Resu
             if new.id.is_empty() { "(no build id)" } else { &new.id }
         ));
         for r in &results {
+            let unverified = if r.unverified {
+                " (unverified: the image does not give its functions, so that this is one's entry is not checked)"
+            } else {
+                ""
+            };
             match &r.found {
-                Ok(f) if r.entry.is_none() => out.line(format!("  there  {}: {f} (its entry for the build)", r.name)),
-                Ok(f) => out.line(format!("  found  {}: {f}", r.name)),
+                Ok(f) if r.entry.is_none() => {
+                    out.line(format!("  there  {}: {f} (its entry for the build){unverified}", r.name));
+                }
+                Ok(f) => out.line(format!("  found  {}: {f}{unverified}", r.name)),
                 Err(why) => out.line(format!("  needs a person  {}: {why}", r.name)),
             }
             if let Some((sig, f)) = &r.suggest {
@@ -149,6 +164,31 @@ impl Build {
     fn space(&self) -> Result<Space<'_>> {
         Space::of(&self.image, "main").ok_or_else(|| Error::Failed("the image has no main module with code".into()))
     }
+
+    /// The build's functions and import stubs, as the lift works them out; `None` when the image does not give them.
+    fn plan(&self) -> Option<cfg::plan::Plan> {
+        let plan = cfg::discover(&self.image, cfg::entries::inputs(&self.image).ok()?);
+        (!plan.functions.is_empty()).then_some(plan)
+    }
+}
+
+/// Each function found held to the build's rule (`sites::modsites`, the lift's placement): the entry of a function,
+/// not an import's stub. With no `plan` each is marked unverified.
+fn check_entries(results: &mut [Ported], plan: Option<&cfg::plan::Plan>) {
+    for r in results {
+        let Ok(found) = &r.found else { continue };
+        let Some(plan) = plan else {
+            r.unverified = true;
+            continue;
+        };
+        let is_entry = sites::function_address(found)
+            .is_some_and(|a| plan.functions.contains_key(&a) && !plan.plt.contains_key(&a));
+        if !is_entry {
+            r.found = Err(format!("{found} is not the entry of a function of the game's"));
+            r.entry = None;
+            r.suggest = None;
+        }
+    }
 }
 
 /// What became of one site.
@@ -162,6 +202,8 @@ struct Ported {
     entry: Option<String>,
     /// A longer signature that finds it once, and the function it finds (written into its entry).
     suggest: Option<(String, String)>,
+    /// A function to call that could not be checked to be a function's entry.
+    unverified: bool,
 }
 
 impl Ported {
@@ -171,6 +213,7 @@ impl Ported {
             "ok": self.found.is_ok(),
             "function": self.found.as_ref().ok(),
             "why": self.found.as_ref().err().map_or("", String::as_str),
+            "unverified": self.unverified,
             "suggest": self.suggest.as_ref().map(|(s, f)| json!({"signature": s, "function": f})),
         })
     }
@@ -246,7 +289,7 @@ fn port(rows: &[Table], new: (&Space<'_>, &str), old: Option<(&Space<'_>, &str)>
     let mut out = Vec::new();
     for row in rows {
         let name = row.get("name").and_then(toml::Value::as_str).unwrap_or_default().to_owned();
-        let mut r = Ported { name, found: Err(String::new()), entry: None, suggest: None };
+        let mut r = Ported { name, found: Err(String::new()), entry: None, suggest: None, unverified: false };
         if let Some(e) = build_entry(row, new.1) {
             r.found = match e.get("fn").and_then(toml::Value::as_str) {
                 Some(f) => Ok(f.to_owned()),
@@ -332,6 +375,11 @@ fn write(table: &Path, text: &str, results: &[Ported], build: &str, out: &mut Ou
         return Err(Error::Failed("the --to image has no build id a table takes: nothing written".into()));
     }
     let new = add_entries(text, results, build);
+    if let Some(name) = not_added(&new, results, build) {
+        return Err(Error::Failed(format!(
+            "no place for {name}'s entry (write its row as a [[site]] or [[function]] table): nothing written"
+        )));
+    }
     if new != text {
         if let Err(e) = sites::parse_rows(&new, &table.display().to_string(), true) {
             return Err(Error::Failed(format!("the entries would not read, nothing written: {e}")));
@@ -342,22 +390,43 @@ fn write(table: &Path, text: &str, results: &[Ported], build: &str, out: &mut Ou
     Ok(())
 }
 
+/// The table a line opens as an item of an array of tables (`[[site]]`, however it is spaced or quoted).
+fn array_header(line: &str) -> Option<&str> {
+    let inner = line.trim_start().strip_prefix("[[")?.split_once("]]")?.0;
+    Some(inner.trim().trim_matches(['"', '\'']))
+}
+
+/// The first of `results` with an entry to write whose row in `text` has none for `build`.
+fn not_added<'a>(text: &str, results: &'a [Ported], build: &str) -> Option<&'a str> {
+    let doc = text.parse::<Table>().ok();
+    let has = |name: &str| {
+        ["site", "function"]
+            .iter()
+            .filter_map(|k| doc.as_ref()?.get(*k)?.as_array())
+            .flatten()
+            .filter_map(toml::Value::as_table)
+            .any(|row| row.get("name").and_then(toml::Value::as_str) == Some(name) && build_entry(row, build).is_some())
+    };
+    results.iter().find(|r| r.entry.is_some() && !has(&r.name)).map(|r| r.name.as_str())
+}
+
 /// The table's text with each found site's entry for `build` added to its row: a `builds.<key> = { ... }` line after
 /// the row's last key before any subtable of it (`[site.builds.<id>]`), so the line is the row's own.
 fn add_entries(text: &str, results: &[Ported], build: &str) -> String {
     let mut blocks: Vec<String> = Vec::new();
     for line in text.split_inclusive('\n') {
         match blocks.last_mut() {
-            Some(b) if !line.starts_with("[[") => b.push_str(line),
+            Some(b) if array_header(line).is_none() => b.push_str(line),
             _ => blocks.push(line.to_owned()),
         }
     }
     for b in &mut blocks {
-        let Some(key) = ["site", "function"].into_iter().find(|k| b.starts_with(&format!("[[{k}]]"))) else {
+        let Some(key) = b.lines().next().and_then(array_header).filter(|k| ["site", "function"].contains(k)) else {
             continue;
         };
+        let key = key.to_owned();
         let Ok(doc) = b.parse::<Table>() else { continue };
-        let row = doc.get(key).and_then(toml::Value::as_array).and_then(|a| a.first()).and_then(toml::Value::as_table);
+        let row = doc.get(&key).and_then(toml::Value::as_array).and_then(|a| a.first()).and_then(toml::Value::as_table);
         let Some(row) = row else { continue };
         let name = row.get("name").and_then(toml::Value::as_str).unwrap_or_default();
         let Some(entry) = results.iter().find(|r| r.name == name).and_then(|r| r.entry.as_ref()) else { continue };
@@ -365,7 +434,10 @@ fn add_entries(text: &str, results: &[Ported], build: &str) -> String {
             row.get("builds").and_then(toml::Value::as_table).map(|t| t.keys().cloned().collect()).unwrap_or_default();
         let line = format!("builds.{} = {{ {entry} }}\n", key_for(build, &taken));
         let lines: Vec<&str> = b.split_inclusive('\n').collect();
-        let end = lines.iter().position(|l| l.starts_with('[') && !l.starts_with("[[")).unwrap_or(lines.len());
+        let end = lines
+            .iter()
+            .position(|l| l.trim_start().starts_with('[') && array_header(l).is_none() && l.contains(']'))
+            .unwrap_or(lines.len());
         let last = (0..end).rev().find(|&i| !lines[i].trim().is_empty() && !lines[i].trim_start().starts_with('#'));
         let at = last.map_or(end, |i| i + 1);
         let mut new: String = lines[..at].concat();
@@ -472,6 +544,7 @@ mod tests {
             found: Ok("f_80000010".into()),
             entry: Some("fn = \"f_80000010\"".into()),
             suggest: None,
+            unverified: false,
         }];
         let text = format!(
             "format = 1\n{}[site.builds.01234567aa]\nfn = \"f_80000400\"\n",
@@ -486,18 +559,48 @@ mod tests {
         assert_eq!(key_for(BUILD, &[]), &BUILD[..8]);
     }
 
-    #[test]
-    fn a_functions_entry_is_written_in_its_own_row() {
-        let text = "format = 1\n[[function]]\nname = \"count\"\ndoc = \"d\"\nsignature = \"d503201f\"\n";
-        let found = [Ported {
-            name: "count".into(),
-            found: Ok("f_80000010".into()),
-            entry: Some("fn = \"f_80000010\"".into()),
+    fn found(name: &str, at: &str) -> Ported {
+        Ported {
+            name: name.into(),
+            found: Ok(at.into()),
+            entry: Some(format!("fn = \"{at}\"")),
             suggest: None,
-        }];
-        let out = add_entries(text, &found, BUILD);
-        assert!(out.ends_with("builds.01234567 = { fn = \"f_80000010\" }\n"), "{out}");
-        assert!(sites::modsites::parse_mod_table(&out, "t").is_ok(), "the build still reads it");
+            unverified: false,
+        }
+    }
+
+    #[test]
+    fn a_functions_entry_is_written_in_its_own_row_however_its_header_is_written() {
+        for header in ["[[function]]", "[[ function ]]", "  [[\"function\"]]  # one to call"] {
+            let text = format!("format = 1\n{header}\nname = \"count\"\ndoc = \"d\"\nsignature = \"d503201f\"\n");
+            let results = [found("count", "f_80000010")];
+            let out = add_entries(&text, &results, BUILD);
+            assert!(out.ends_with("builds.01234567 = { fn = \"f_80000010\" }\n"), "{header}: {out}");
+            assert!(sites::modsites::parse_mod_table(&out, "t").is_ok(), "the build still reads it");
+            assert_eq!(not_added(&out, &results, BUILD), None);
+        }
+        // (a table written as no [[ ]] block is said to have no place for the entry, never left as it was in silence)
+        let inline = "format = 1\nfunction = [{ name = \"count\", doc = \"d\", signature = \"d503201f\" }]\n";
+        let results = [found("count", "f_80000010")];
+        assert_eq!(not_added(&add_entries(inline, &results, BUILD), &results, BUILD), Some("count"));
+    }
+
+    #[test]
+    fn a_function_found_is_a_functions_entry_and_no_import_stub() {
+        let mut plan = cfg::plan::Plan::default();
+        for e in [0x8000_0000u64, 0x8000_0010] {
+            plan.functions.insert(e, cfg::plan::Function::from_pcs([e, e + 4], Default::default()));
+        }
+        plan.plt.insert(0x8000_0010, cfg::plan::Plt { target: 0x8000_0000, slot: 0x8000_1000 });
+        let mut results = [found("good", "f_80000000"), found("stub", "f_80000010"), found("inside", "f_80000004")];
+        check_entries(&mut results, Some(&plan));
+        assert!(results[0].found.is_ok() && results[0].entry.is_some() && !results[0].unverified);
+        for r in &results[1..] {
+            assert!(r.found.as_ref().is_err_and(|e| e.contains("not the entry")) && r.entry.is_none(), "{r:?}");
+        }
+        let mut results = [found("inside", "f_80000004")];
+        check_entries(&mut results, None);
+        assert!(results[0].unverified && results[0].entry.is_some());
     }
 
     #[test]

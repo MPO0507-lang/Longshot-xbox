@@ -70,8 +70,8 @@ fn value_of(d: &Arg, bits: u64) -> J {
 
 impl Function {
     /// One call: the arguments recorded; the answer's results in their registers, and an array it gives for a pointer
-    /// argument written where that points.
-    fn call(&mut self, r: &Registers) -> Returned {
+    /// argument written into the array the call gave there (`buffers`, each its address and length), nowhere else.
+    fn call(&mut self, r: &Registers, buffers: &[(u64, usize)]) -> Returned {
         let mut seen = serde_json::Map::new();
         for d in &self.args {
             let Some(name) = &d.name else { continue };
@@ -83,9 +83,15 @@ impl Function {
             };
             if let Some(J::Array(bytes)) = self.answer.get(name) {
                 let bytes: Vec<u8> = bytes.iter().map(|b| b.as_u64().unwrap_or(0) as u8).collect();
-                // (only where the call put an array: a test's answer for an address it did not give is not written)
-                if host_sys::mem::range(bits, bytes.len() as u64).is_some() {
-                    host_sys::fake::write(bits, &bytes);
+                match buffers.iter().find(|(at, _)| *at == bits) {
+                    Some(&(_, len)) if bytes.len() <= len => host_sys::fake::write(bits, &bytes),
+                    Some(&(_, len)) => host_sys::log::warn(&format!(
+                        "sites.answer: {name} is {} bytes, the call gave an array of {len}: not written",
+                        bytes.len()
+                    )),
+                    None => host_sys::log::warn(&format!(
+                        "sites.answer: the call gave no array for {name}: its bytes are not written"
+                    )),
                 }
             }
             seen.insert(name.clone(), value_of(d, bits));
@@ -130,7 +136,9 @@ pub fn build(root: &Path, id: &str, not_built: Option<&(String, String)>) -> Opt
                 }));
                 if let Some(at) = address {
                     let f = Rc::clone(&f);
-                    host_sys::fake::add_regs_function(at, move |_, r| f.borrow_mut().call(r));
+                    host_sys::fake::add_regs_function(at, move |_, r| {
+                        f.borrow_mut().call(r, &api::services::calls::call_buffers())
+                    });
                 }
                 out.functions.push((site.name.clone(), f));
                 SiteRow {
@@ -257,5 +265,54 @@ impl Sites {
             .find(|(n, _, _)| n == name)
             .and_then(|(_, s, _)| s.and_then(|s| u32::try_from(s).ok()))
             .map_or(0.0, |s| f64::from(game_sites::modsite::fake_value(s)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use crate::testing::FakeBuilder;
+
+    const TABLE: &str = "format = 1\n[[function]]\nname = \"poke\"\ndoc = \"d\"\nsignature = \"d503201f\"\n\
+                         args = [\"s0:f32:k\", \"x0:ptr:out\", \"x1:ptr:at\"]\n";
+
+    const MAIN: &str = r#"
+import { call } from "longshot/hooks";
+import { after } from "longshot/time";
+import log from "longshot/log";
+
+after(1, async () => {
+  const { out } = await call("poke", { k: -0, out: [1, 2], at: 4096 });
+  log.info(`out ${out.join(" ")}`);
+});
+"#;
+
+    const TESTS: &str = r#"
+const run = async (game, assert, bytes, left) => {
+  await game.frames(1);
+  game.sites.answer("poke", { out: bytes, at: [7] });
+  await game.frames(90);
+  const [call] = game.sites.calls("poke");
+  assert.ok(Object.is(call.k, -0), "the zero kept its sign");
+  assert.equal(call.at, 4096);
+  assert.deepEqual(game.logs.map((l) => l.text).filter((t) => t.startsWith("out ")), [left]);
+};
+
+export default {
+  "an answer that fits the array is written": (game, assert) => run(game, assert, [9, 8], "out 9 8"),
+  "a longer one is not": (game, assert) => run(game, assert, [9, 8, 7], "out 1 2"),
+};
+"#;
+
+    #[test]
+    fn a_call_keeps_a_zeros_sign_and_an_answer_stays_inside_its_array() {
+        let s = crate::lint::test_mod(
+            "own-sites-call",
+            json!({"permissions": ["hooks.call"]}),
+            &[("sites.toml", TABLE), ("main.js", MAIN), ("test/main.test.js", TESTS)],
+        );
+        let (r, text) = FakeBuilder::new("own-sites-call").run(&["test", &s.path().to_string_lossy()]);
+        assert!(r.is_ok() && text.contains("2 passed, 0 failed"), "{text}");
     }
 }

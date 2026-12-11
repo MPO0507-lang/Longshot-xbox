@@ -104,8 +104,8 @@ resolves at a later frame. `args` holds each argument of the row's `args` by nam
 64-bit integer its decimal digits in a string. A pointer is a guest address, or an array of bytes (0 to 255, at most \
 1,024 bytes in a call): they are put on the game's stack for the call and the function gets their address. The \
 answer holds each of the row's `returns` by name, and each array's bytes as the function left them. At most 16 calls \
-a frame for a mod. A function that does not expect what it is given can crash the game: nothing checks that, and a \
-call cannot be stopped or undone."""
+a frame for a mod. A serial site the function runs into is not told, to any mod. A function that does not expect what \
+it is given can crash the game: nothing checks that, and a call cannot be stopped or undone."""
 params = [
   { name = "name", type = "string", doc = "The function's name, as the mod's `sites.toml` gives it." },
   { name = "args", type = "value", doc = "Its arguments by name (`{}` for a function with none)." },

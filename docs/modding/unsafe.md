@@ -263,7 +263,7 @@ A mod can call one of the game's own functions, under the permission `hooks.call
 in a `[[function]]` row, found in the player's game the way a site is: where a `builds` entry says, else by its
 signature, exactly once. A function that is not found leaves the whole mod out ("not available for your game version"),
 so a mod never calls an address it guessed. `Longshot.exe mod sites port` finds your functions in a new game version as
-it does your sites.
+it does your sites, and takes a match only where a function of the game's begins.
 
 ```toml
 format = 1
@@ -285,7 +285,7 @@ const { length } = await call("textLength", { text: [72, 105, 0], max: 64 });
 
 | Key | What it is |
 |---|---|
-| `name`, `doc` | Its name in `call()`, and a line saying what it does |
+| `name`, `doc` | Its name in `call()` (at most 63 characters; an argument's or a result's at most 31), and a line saying what it does |
 | `signature`, `signature_offset`, `guards` | What finds it, as for a site ([signatures](../dev/reference/hooks.md#signatures)): `signature_offset` is where the signature is from the function's entry (0 when left out). As a site, it needs a signature: in the row, or in every `builds` entry |
 | `builds.<build>` | Where it is in a build you know: `fn`, and when they differ there `signature`, `signature_offset`, `guards`, `args` |
 | `args` | At most one a register: `x0` to `x8` (a `ptr`, `u64` or `i64`), `w0` to `w8` (an integer of 32 bits or fewer, or a `bool`), `s0` to `s7` (`f32`), `d0` to `d7` (`f64`). No arguments on the stack |
@@ -304,11 +304,18 @@ after the `update` listeners, on the game's main thread, in the order of your ca
 what you wrote before it). The Promise resolves at a later frame, even for a call made in a serial site's listener.
 Every register of the game's is as it was when the call returns. At most 16 calls a frame (`LimitError` past them).
 
+**Your call doesn't reach serial listeners.** The call is made while Longshot is running mods, so a [serial
+site](#your-own-hook-sites-sitestoml-and-longshothooks) that the function runs into is not told, to your mod or any other: the listener doesn't
+run, a filter changes nothing, and the function behaves as if nobody listened there. The log counts these ("the mods'
+serial sites were reached N times while a script ran"). A worker site is still told at the next frame, and data rules
+still apply. If your mod's filter must act on what you call, put its effect in your arguments instead.
+
 **What can go wrong.** Longshot checks that the function is one of the game's and that your arguments fit the row. It
 cannot check what the function does with them:
 
-- A wrong pointer, a wrong type or a function whose arguments you guessed **crashes the game**. The log names each
-  function before its first call, so `longshot_log.txt` ends with the one that did it.
+- A wrong pointer, a wrong type or a function whose arguments you guessed **crashes the game**. `longshot_log.txt`
+  records each function the first time a mod calls it, which helps narrow a crash down (a later call of a function is
+  not logged again, so the last one named is not always the one that did it).
 - A call cannot be stopped: one that loops or waits for something that never comes **hangs the game**. It counts
   against no callback budget.
 - The game's other threads keep running. A function the game only calls from its actors' update, on a job thread, or
@@ -378,6 +385,7 @@ game.sites.define("items.pouchAdd", { thread: "worker", shape: "event", args: ["
 await game.frames(1);
 game.sites.answer("textLength", { length: 2 });          // what a function of yours gives back (after the first frame)
 game.sites.calls("textLength");                           // the arguments of each call made so far
+// (an array in answer() fills the array the call gave for that argument, no further)
 ```
 
 The examples: [memory-viewer](examples/memory-viewer) (a window that shows memory as hex),

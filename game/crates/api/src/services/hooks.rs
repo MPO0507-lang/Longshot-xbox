@@ -622,7 +622,7 @@ pub(super) fn parse_arg(s: &str) -> Option<(Arg, String)> {
     if !allowed.contains(&ty) || n > if matches!(r, b'x' | b'w') { 30 } else { 31 } {
         return None;
     }
-    if name.len() >= 32
+    if name.len() > site_table::LISTED_ARG_MAX
         || !name.starts_with(|c: char| c.is_ascii_lowercase())
         || !name.chars().all(|c| c.is_ascii_alphanumeric())
     {
@@ -919,10 +919,12 @@ impl Services {
             return 0;
         };
         let mut bad = bad;
+        // (every function of the list, which its size bounds: one left out would fail its mod's calls after the
+        // loader had started it)
         for line in text.lines().skip(1).filter(|l| calls::is_function_line(l)) {
             match calls::parse_function_line(line) {
-                Some(f) if h.functions.len() < HOOKS_ROWS => h.functions.push(f),
-                _ => bad += 1,
+                Some(f) => h.functions.push(f),
+                None => bad += 1,
             }
         }
         if bad > 0 {
@@ -1793,6 +1795,70 @@ mod tests {
         assert_eq!(bad, 0);
         let tiers: Vec<&str> = rows.iter().map(Row::tier).collect();
         assert_eq!(tiers, ["hooks.observe", "hooks.change", "hooks.unsafe"]);
+    }
+
+    /// The game's `InPlace` as a call meets it: the runtime is in use by the step making the call, so no visit is told.
+    struct RuntimeInUse(AtomicU32);
+
+    impl InPlace for RuntimeInUse {
+        fn visit(&self, _row: usize, _visit: &mut HookVisit) -> Option<Answer> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            None
+        }
+    }
+
+    #[test]
+    fn a_serial_site_a_call_reaches_is_missed_and_changes_nothing() {
+        let main = MainThread::for_tests();
+        let (mut s, id) = started(&main, "\"hooks.unsafe\", \"hooks.call\"", "");
+        let in_place = Arc::new(RuntimeInUse(AtomicU32::new(0)));
+        s.set_hosts(crate::services::host::Hosts { in_place: Some(in_place.clone()), ..Default::default() });
+        let (rows, bad) =
+            read_list("# mod_sites.txt 2: test\na/x\th\tgate\t3\tserial\tfilter\tbranch\t0\t-\tw0:u32:n\t-\t\n")
+                .unwrap();
+        assert_eq!(bad, 0);
+        {
+            let mut h = s.hooks.borrow_mut();
+            h.install(rows);
+            h.functions.push(calls::parse_function_line("a/x\th\tpoke\tcall\tf_80010000\t-\t-\t").unwrap());
+        }
+        let mut host = Host(Arc::default());
+        let mut cx = CallCx::on_main(&main, &id, &mut host);
+        HooksApi::listen(&s, &mut cx, "gate", CallbackId(1)).unwrap();
+        // (a guest thread for the call to be made on)
+        host_sys::fake::map(0x7000_0000, 0x2000);
+        host_sys::fake::set_own_sp(Some(0x7000_2000));
+        // (the function the mod calls runs into the site it listens to)
+        let answered = Arc::new(Mutex::new(None));
+        let seen = Arc::clone(&answered);
+        host_sys::fake::add_regs_function(0x8001_0000, move |_, _| {
+            let mut c = host_sys::Ctx::zeroed();
+            c.x[0] = 7;
+            let answer = modsite::fake_call(&mut c, 3);
+            *seen.lock().unwrap() = Some((answer, c.x[0]));
+            host_sys::call::Returned::default()
+        });
+        // (the acquire phase's thread, as the call's is)
+        let added = phase::add(Phase::Acquire, 0, Arc::new(|_: &MainThread, _| {}));
+        phase::run(Phase::Acquire, 1);
+        phase::remove(added);
+        let promise = crate::call::CallHost::promise(&mut host);
+        HooksApi::call(&s, &mut CallCx::on_main(&main, &id, &mut host), "poke", &Json::parse("{}").unwrap(), promise)
+            .unwrap();
+        s.memory_step(&main);
+        assert_eq!(*answered.lock().unwrap(), Some((0, 7)), "the site answers 0, its argument as it was");
+        assert_eq!(in_place.0.load(Ordering::Relaxed), 1);
+        assert_eq!(s.hooks.borrow().shared.missed.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn every_function_of_the_list_is_kept() {
+        let (s, _) = started(&MainThread::for_tests(), "", "");
+        let list: String =
+            (0..HOOKS_ROWS + 10).map(|i| format!("a/m{}\th\tf{i}\tcall\tf_80010000\t-\t-\t\n", i / 30)).collect();
+        let path = std::path::Path::new("mod_sites.txt");
+        assert!(s.disk.write_atomic(path, format!("# mod_sites.txt 2: test\n{list}").as_bytes()));
+        assert_eq!(s.sites_read(path), HOOKS_ROWS + 10);
     }
 
     #[test]

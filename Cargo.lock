@@ -3558,6 +3558,7 @@ dependencies = [
  "base64 0.23.1",
  "build-assets",
  "build-core",
+ "cfg",
  "code-mods",
  "content",
  "ed25519-dalek",

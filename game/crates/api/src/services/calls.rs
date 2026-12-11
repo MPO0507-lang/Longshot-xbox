@@ -8,13 +8,18 @@
 //! What a pointer argument given as bytes points at lives on the guest stack, below the thread's own stack pointer, for
 //! the length of the call. Nothing can stop a call once made, or undo it: a function given what it does not expect
 //! crashes the game, so each function's first call is logged before it is made.
+//!
+//! The call is made inside a step that holds the runtime, so a serial site the function runs into cannot be told in
+//! place: the visit is missed, as for any host call of a script's that reaches the game's code (`hooks.rs`).
 
+use std::cell::RefCell;
 use std::sync::Arc;
 
 use game_sites::modsite::{Arg, ArgType};
 use guest::GameFn;
 use host_sys::call::Registers;
 use serde_json::Value as J;
+use site_table::LISTED_NAME_MAX;
 
 use crate::bindings::resolve;
 use crate::call::{CallCx, ModId, Promise};
@@ -30,6 +35,17 @@ pub const CALLS: usize = 16;
 pub const CALL_BYTES: usize = 1024;
 /// Left between the thread's stack pointer and the arrays put below it.
 const STACK_GAP: u64 = 256;
+
+thread_local! {
+    static BUFFERS: RefCell<Vec<(u64, usize)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The arrays of the call being made on this thread, each its address and length; empty outside one. For a stand-in
+/// for the game's function (the fake game's), which writes nowhere else.
+#[must_use]
+pub fn call_buffers() -> Vec<(u64, usize)> {
+    BUFFERS.with_borrow(Clone::clone)
+}
 
 /// One function of the list.
 #[derive(Debug, Clone)]
@@ -79,7 +95,7 @@ pub(super) fn is_function_line(line: &str) -> bool {
 pub(super) fn parse_function_line(line: &str) -> Option<Function> {
     let f: Vec<&str> = line.split('\t').collect();
     let [owner, hash, name, "call", at, args, returns, note] = f[..] else { return None };
-    if owner.is_empty() || owner.len() >= 160 || hash.len() >= 80 || name.is_empty() || name.len() >= 64 {
+    if owner.is_empty() || owner.len() >= 160 || hash.len() >= 80 || name.is_empty() || name.len() > LISTED_NAME_MAX {
         return None;
     }
     let address = match at {
@@ -133,6 +149,14 @@ fn answer_value(ty: ArgType, bits: u64) -> J {
     }
 }
 
+/// An array's item as a byte (`-0`, which a call's arguments keep the sign of, is 0).
+fn byte(v: &J) -> Option<u8> {
+    match v.as_u64() {
+        Some(b) => b.try_into().ok(),
+        None => (v.as_f64() == Some(0.0)).then_some(0),
+    }
+}
+
 /// The registers and arrays `given` makes of the function's arguments: every one named, nothing else.
 fn arguments(f: &Function, given: &J) -> Result<(Registers, Vec<Array>), String> {
     let J::Object(given) = given else { return Err("the arguments: an object, by name ({} for none)".into()) };
@@ -146,7 +170,7 @@ fn arguments(f: &Function, given: &J) -> Result<(Registers, Vec<Array>), String>
         let v = given.get(name).ok_or_else(|| format!("its argument {name} is missing"))?;
         let bits = match v {
             J::Array(list) if a.ty == ArgType::Ptr => {
-                let bytes: Option<Vec<u8>> = list.iter().map(|b| b.as_u64().and_then(|b| b.try_into().ok())).collect();
+                let bytes: Option<Vec<u8>> = list.iter().map(byte).collect();
                 let bytes = bytes
                     .filter(|b| !b.is_empty())
                     .ok_or_else(|| format!("{name}: an array of bytes, whole numbers 0 to 255, at least one"))?;
@@ -156,6 +180,9 @@ fn arguments(f: &Function, given: &J) -> Result<(Registers, Vec<Array>), String>
                 }
                 arrays.push(Array { name: name.clone(), register: a.n, bytes });
                 0
+            }
+            v if a.ty == ArgType::F32 && v.as_f64().is_some_and(|n| !(n as f32).is_finite()) => {
+                return Err(format!("{name} is past what an f32 holds"));
             }
             v => a.ty.write(arg_bits(a.ty, &scalar(v)).ok_or_else(|| format!("{name} is not a {}", type_name(a.ty)))?),
         };
@@ -192,7 +219,10 @@ fn make(c: &Call) -> ApiResult<J> {
             at += a.bytes.len().next_multiple_of(16) as u64;
         }
     }
-    let got = guest::call_own_thread_regs(GameFn(c.address), frame, &registers).map_err(|_| gone())?;
+    BUFFERS.set(placed.iter().map(|(a, at)| (*at, a.bytes.len())).collect());
+    let got = guest::call_own_thread_regs(GameFn(c.address), frame, &registers);
+    BUFFERS.set(Vec::new());
+    let got = got.map_err(|_| gone())?;
     let mut out = serde_json::Map::new();
     for (a, name) in c.returns.iter() {
         let bits = if matches!(a.reg, b'x' | b'w') { got.x0 } else { got.v[usize::from(a.n)] };
@@ -313,6 +343,21 @@ mod tests {
         assert_eq!(out["from"].as_array().map(Vec::len), Some(20));
         // (no such function, and no guest thread: refused, never run)
         assert!(make(&Call { address: 0x8001_0004, ..call }).is_err());
+    }
+
+    #[test]
+    fn a_zero_keeps_its_sign_and_an_f32_never_turns_infinite() {
+        let f = function("s0:f32:a,d1:f64:b,w0:i32:n,x1:ptr:bytes", "-");
+        let given: J = serde_json::from_str(r#"{"a": -0.0, "b": -0.0, "n": -0.0, "bytes": [-0.0, 1]}"#).unwrap();
+        let (r, arrays) = arguments(&f, &given).unwrap();
+        assert_eq!(r.v[..2], [u64::from((-0.0f32).to_bits()), (-0.0f64).to_bits()]);
+        assert_eq!((r.x[0], &arrays[0].bytes[..]), (0, &[0u8, 1][..]));
+        let f = function("s0:f32:a,d1:f64:b", "-");
+        for past in [1e40, -1e40] {
+            let e = arguments(&f, &serde_json::json!({"a": past, "b": 0})).unwrap_err();
+            assert!(e.contains("past what an f32 holds"), "{e}");
+        }
+        assert!(arguments(&f, &serde_json::json!({"a": f32::MAX, "b": 1e40})).is_ok(), "an f64 holds it");
     }
 
     #[test]
