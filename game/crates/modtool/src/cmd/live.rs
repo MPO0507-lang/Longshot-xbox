@@ -1265,7 +1265,7 @@ mod tests {
                     "nfc" if req["tap"] == "nope" => refused(req, "not_found", "no NFC tag nope in the folder"),
                     "nfc" => ok(
                         req,
-                        json!({"tags": ["A Figure", "Other"], "held": req["tap"].as_str().or(Some("Other").filter(|_| req.get("off").is_none()))}),
+                        json!({"tags": ["A Figure", "Other"], "held": req["tap"].as_str().or(req.get("off").is_none().then_some("Other"))}),
                     ),
                     "mem_read" => ok(req, json!({"format": "hex", "data": "01000000"})),
                     "mem_write" => ok(req, json!({"wrote": 4, "addr": 16})),
