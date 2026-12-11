@@ -114,6 +114,21 @@ export default {
     assert.deepEqual(game.modsTab.edits(), ["switch mooki/journey on", "switch mooki/other off", "restartToApply"]);
   },
 
+  "a restart asked for that does not come gives the entry back, on the story played": async (game, assert) => {
+    await atTitle(game, [SYSTEM, HUD, journey(false)]);
+    await focus(game);
+    await tap(game, "a");
+    await tap(game, "dpadRight");
+    await tap(game, "a");
+    assert.deepEqual(game.modsTab.edits(), ["switch mooki/journey on", "restartToApply"]);
+    // (the fake game never restarts: the game's restart can be refused too, and the entry must not stay stuck)
+    await game.frames(620);
+    assert.equal(game.titleMenu.label, "Original Story", "the story this start plays");
+    await focus(game);   // (the fake list, up again: the game's is each frame)
+    await tap(game, "a");
+    assert.equal(game.titleMenu.label, "< Original Story >", "and it answers presses again");
+  },
+
   "right goes round to the original story, which turns every campaign off": async (game, assert) => {
     await atTitle(game, [SYSTEM, HUD, journey(true)]);
     await focus(game);
