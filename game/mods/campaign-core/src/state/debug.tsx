@@ -22,7 +22,15 @@ function FlagRow({ name }: { name: string }) {
 export function FlagsPage({ names }: { names: readonly string[] }) {
   return (
     <Section title="Flags">
-      {names.length ? <Grid columns={3} gap={8}>{names.map((n) => <FlagRow key={n} name={n} />)}</Grid> : <Text>No flags named.</Text>}
+      {names.length ? (
+        <Grid columns={3} gap={8}>
+          {names.map((n) => (
+            <FlagRow key={n} name={n} />
+          ))}
+        </Grid>
+      ) : (
+        <Text>No flags named.</Text>
+      )}
     </Section>
   );
 }

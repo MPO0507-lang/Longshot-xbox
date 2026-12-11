@@ -44,5 +44,12 @@ const quests = has(MODS.quests, "the quests") ? readQuests({ items, npcs }) : []
 // by the scenes submod, game/mods/campaign-scenes: read here for the scenes' checks, their NPCs and maps the campaign's)
 const { pickups, shops: shelves } = laidIn();
 const maps = has(MODS.maps, "the maps") ? readMaps(pickups, shelves) : [];
-const scenes = has(MODS.scenes, "the scenes") ? readScenes(undefined, { ...(inGame(MODS.npcs) ? { npcs: npcs.map((n) => n.id) } : {}), ...(inGame(MODS.maps) ? { maps: maps.map((m) => m.data.id) } : {}) }) : [];
-log.info(`campaign: ${items.length} items read; ${shops.length} shops, ${minigames.length} minigames checked; ${npcs.length} NPCs checked (${npcs.filter((n) => n.takes).length} of the game's taken); ${quests.length} quests checked, ${quests.filter(logged).length} in the quest log; ${maps.length} maps, ${pickups.length} pickups read; ${scenes.length} scenes checked`);
+const scenes = has(MODS.scenes, "the scenes")
+  ? readScenes(undefined, {
+      ...(inGame(MODS.npcs) ? { npcs: npcs.map((n) => n.id) } : {}),
+      ...(inGame(MODS.maps) ? { maps: maps.map((m) => m.data.id) } : {}),
+    })
+  : [];
+log.info(
+  `campaign: ${items.length} items read; ${shops.length} shops, ${minigames.length} minigames checked; ${npcs.length} NPCs checked (${npcs.filter((n) => n.takes).length} of the game's taken); ${quests.length} quests checked, ${quests.filter(logged).length} in the quest log; ${maps.length} maps, ${pickups.length} pickups read; ${scenes.length} scenes checked`,
+);

@@ -17,11 +17,21 @@ import type { Item } from "@longshot/campaign-lib/items/item";
 import { SHOPS, readShops } from "../vendor/@longshot/campaign-lib@0.1.0/dist/shops/catalog.js";
 import type { Shop } from "@longshot/campaign-lib/shops/shop";
 import { FlagsPage } from "./state/debug.tsx";
-import { MINIGAMES, prizeFlag, readMinigames, winsFlag } from "../vendor/@longshot/campaign-lib@0.1.0/dist/minigames/catalog.js";
+import {
+  MINIGAMES,
+  prizeFlag,
+  readMinigames,
+  winsFlag,
+} from "../vendor/@longshot/campaign-lib@0.1.0/dist/minigames/catalog.js";
 import { NPCS, checkSeeks, readNpcsSpread } from "../vendor/@longshot/campaign-lib@0.1.0/dist/npcs/catalog.js";
 import { SEEKS, doneFlag, readSeeks } from "../vendor/@longshot/campaign-lib@0.1.0/dist/minigames/seek.js";
 import { QUESTS, progressFlag, readQuests } from "../vendor/@longshot/campaign-lib@0.1.0/dist/quests/catalog.js";
-import { ENCOUNTERS, ENEMIES, readBattlesSpread, wonFlag } from "../vendor/@longshot/campaign-lib@0.1.0/dist/battles/catalog.js";
+import {
+  ENCOUNTERS,
+  ENEMIES,
+  readBattlesSpread,
+  wonFlag,
+} from "../vendor/@longshot/campaign-lib@0.1.0/dist/battles/catalog.js";
 import { type Npc, readFlagsWith } from "../vendor/@longshot/campaign-lib@0.1.0/dist/npcs/npc.js";
 import { readDialogsSpread } from "../vendor/@longshot/campaign-lib@0.1.0/dist/dialogs/catalog.js";
 import { saidFlag } from "../vendor/@longshot/campaign-lib@0.1.0/dist/dialogs/dialog.js";
@@ -33,7 +43,17 @@ anchoredAtData();
 
 // (the start spread over frames, a system a frame: all at once it ran past the 5 ms of CPU a callback may, and a mod
 // that faults can be stopped)
-const read = await loadData([dataDir(ITEMS), dataDir(SHOPS), dataDir(MINIGAMES), dataDir(NPCS), dataDir(QUESTS), dataDir(ENEMIES), dataDir(ENCOUNTERS), dataDir(PICKUPS), dataDir(SEEKS)]);
+const read = await loadData([
+  dataDir(ITEMS),
+  dataDir(SHOPS),
+  dataDir(MINIGAMES),
+  dataDir(NPCS),
+  dataDir(QUESTS),
+  dataDir(ENEMIES),
+  dataDir(ENCOUNTERS),
+  dataDir(PICKUPS),
+  dataDir(SEEKS),
+]);
 await nextFrame();
 // (each system is an optional mod: its data is read for the debug page's flags only when it is in the game; the content
 // module said what is not checked without it)
@@ -60,7 +80,13 @@ const seeks = inGame(MODS.minigames) ? readSeeks(read) : [];
 await nextFrame();
 // (the NPCs are the NPCs submod's, game/mods/campaign-npcs: it makes their copies, spawns them in the campaign's maps and keeps them
 // by the hour, and tells the scenes where they stand; the campaign reads them for its cross-checks and debug page)
-const npcs: Npc[] = inGame(MODS.npcs) ? await readNpcsSpread({ ...(inGame(MODS.shops) ? { shops } : {}), ...(inGame(MODS.minigames) ? { minigames } : {}), seeks }, read, nextFrame) : [];
+const npcs: Npc[] = inGame(MODS.npcs)
+  ? await readNpcsSpread(
+      { ...(inGame(MODS.shops) ? { shops } : {}), ...(inGame(MODS.minigames) ? { minigames } : {}), seeks },
+      read,
+      nextFrame,
+    )
+  : [];
 if (inGame(MODS.npcs)) checkSeeks(seeks, npcs);
 await nextFrame();
 readFlagsWith((id) => getFlag(`:${id}`) !== 0);
@@ -84,8 +110,25 @@ await nextFrame();
 
 /** The campaign's own flags its data names, for the debug page. */
 const ownFlags = [
-  ...new Set([...items.flatMap((it) => it.tiers.flatMap((t) => t.upgrade?.requires ?? [])), ...shops.flatMap((s) => s.offers.flatMap((o) => o.requires)), ...minigames.flatMap((g) => [...g.requires, winsFlag(g), prizeFlag(g.id)]), ...quests.flatMap((q) => [...q.requires, progressFlag(q), ...q.steps.flatMap((s) => [...s.needs.flags, ...s.sets])]), ...encounters.flatMap((e) => [...e.requires, ...e.sets, wonFlag(e)]), ...dialogs.flatMap((d) => d.triggers.flatMap((t) => [...(t.uses > 0 ? [saidFlag(d, t)] : []), ...t.does.set, ...t.does.clear])), ...seeks.flatMap((s) => [...s.requires, ...s.hiders.map((h) => h.found), ...s.sets, doneFlag(s.id)]), ...pickups.flatMap((p) => [`:${p.flag}`, ...(p.appears !== undefined ? [`:${p.appears}`] : [])])]),
-].filter((f) => f.startsWith(":")).sort();
+  ...new Set([
+    ...items.flatMap((it) => it.tiers.flatMap((t) => t.upgrade?.requires ?? [])),
+    ...shops.flatMap((s) => s.offers.flatMap((o) => o.requires)),
+    ...minigames.flatMap((g) => [...g.requires, winsFlag(g), prizeFlag(g.id)]),
+    ...quests.flatMap((q) => [
+      ...q.requires,
+      progressFlag(q),
+      ...q.steps.flatMap((s) => [...s.needs.flags, ...s.sets]),
+    ]),
+    ...encounters.flatMap((e) => [...e.requires, ...e.sets, wonFlag(e)]),
+    ...dialogs.flatMap((d) =>
+      d.triggers.flatMap((t) => [...(t.uses > 0 ? [saidFlag(d, t)] : []), ...t.does.set, ...t.does.clear]),
+    ),
+    ...seeks.flatMap((s) => [...s.requires, ...s.hiders.map((h) => h.found), ...s.sets, doneFlag(s.id)]),
+    ...pickups.flatMap((p) => [`:${p.flag}`, ...(p.appears !== undefined ? [`:${p.appears}`] : [])]),
+  ]),
+]
+  .filter((f) => f.startsWith(":"))
+  .sort();
 
 function Debug() {
   const [open, setOpen] = useState(false);
@@ -93,7 +136,9 @@ function Debug() {
     <Window title="Campaign" onOpen={() => setOpen(true)} onClose={() => setOpen(false)}>
       {open ? (
         <Tabs titles={["Flags"]}>
-          <Scroll><FlagsPage names={ownFlags} /></Scroll>
+          <Scroll>
+            <FlagsPage names={ownFlags} />
+          </Scroll>
         </Tabs>
       ) : null}
     </Window>
