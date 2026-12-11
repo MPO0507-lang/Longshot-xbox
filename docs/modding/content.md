@@ -937,6 +937,26 @@ export default {
 };
 ```
 
+Its `settings.get` reads your settings: one the test sets before the start is the player's stored value. `game.fresh()`
+keeps what it made, as the game keeps it, unless a setting marked `restart` changed: then the next start runs it again
+with the new values. So a test can play the whole round, a restart setting changed (by the player, or by your entry's
+`settings.set`) and the content module declaring the change at the next start:
+
+```js
+// src/content.js: item({ id: `Prize${settings.get("prize")}`, from: "Obj_Rupee_Blue" }), "prize" marked restart
+export default {
+  "a new prize at the next start": async (game, assert) => {
+    game.setSetting("prize", 2);       // stored before the start: the content module reads it
+    await game.start();
+    assert.ok(game.content.names.Prize2);
+    game.setSetting("prize", 3);
+    game.fresh();                      // the game started again: the content module runs again, the setting changed
+    await game.start();
+    assert.ok(game.content.names.Prize3);
+  },
+};
+```
+
 `game.content` has `names` (your items' and actors' ids and their game names), `results` (each declaration's), `plan` (the declarations),
 `outputs` (the files the game would make: `patches/*.json`, `packs/<name>.txt` and the component changes, your model files
 as `{ from }`, a sound's stream as `{ from: "bwav:<loop>:<file>" }`, what the game makes the BWAV of), `problems` (what

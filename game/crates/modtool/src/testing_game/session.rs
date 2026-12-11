@@ -88,6 +88,9 @@ pub struct Game {
     pub ui: Arc<super::ui::FakeUi>,
     /// The content stage's result (`game.content`), `None` before it ran or with no content module.
     pub content: Option<serde_json::Value>,
+    /// What the content stage's result was made with: the mod's grants and the values of its settings marked
+    /// `restart`. A start with others runs the module again, as the game's kept plan is made again.
+    pub content_key: Option<String>,
     /// The game's data `content.read` reads (`game.contentData`), the content stage's texts over it.
     pub reader: Arc<super::reader::FakeReader>,
     /// The actors with a pack in the fake RomFS (`game.romfs.actors`), `None`: every one.
@@ -367,6 +370,7 @@ impl Session {
             worker_rings: Arc::clone(&worker_rings),
             ui,
             content: None,
+            content_key: None,
             reader,
             romfs_actors: None,
             sites: super::own_sites::Sites::default(),
@@ -500,6 +504,22 @@ impl Session {
         self.scripts.tests_step(&self.main, &mut self.services, kind, info, STEP_NS);
     }
 
+    /// What the content stage's result is kept by, besides the mod's files (which a test does not change): its grants
+    /// and its settings marked `restart`, each id with its value now (the game's plan key, `api::loader::stage`).
+    fn content_key(&self, id: &ModId, manifest: &ModManifest, grants: &Grants) -> String {
+        use api::bindings::Permission;
+        let s = &self.services;
+        // (the grants the declarations need, as the game's key holds them: content.add, content.patch and save.flags;
+        // the game's also asks that the run plays in the mod's flags profile, which the fake game's stage does not)
+        let held = [Permission::ContentAdd, Permission::ContentPatch, Permission::SaveFlags].map(|p| grants.holds(p));
+        let mut key = format!("{held:?}");
+        for r in manifest.settings.iter().filter(|r| r.restart) {
+            let v = s.settings.borrow().value(&s.storage.borrow(), id.as_str(), manifest, &r.id);
+            key.push_str(&format!("\n{}={}", r.id, v.as_deref().unwrap_or("(none)")));
+        }
+        key
+    }
+
     /// The mod's start, as the loader makes it: its grants, its services' state, its entry run.
     fn start_mod(&mut self) -> Result<(), String> {
         let (id, root, manifest, grants, entry, settings, system) = {
@@ -557,10 +577,21 @@ impl Session {
         }
         self.services.perms.get_mut().listed(id.as_str(), Some(list.as_str()), system);
         self.services.set_mod_root(&id, Some(root.clone()));
-        // (the content stage: once, before the entry, as the loader runs it at the game's start; its module runs with
-        // the mod's grants, every permission it requires among them)
+        // (the content stage: before the entry, as the loader runs it at the game's start; its module runs with the
+        // mod's grants, every permission it requires among them, and its manifest known, so its settings.get reads the
+        // mod's settings as in the game. Once a game: a later start (game.fresh()) keeps what it made while the grants
+        // and the settings marked restart are the same, as the game keeps its plan, and runs it again when one changed)
+        self.services.set_manifest(&id, Some(Arc::clone(&manifest)));
+        // (the settings the test gave before this start are the player's, stored before the game starts: the content
+        // stage and its key read them, as the game's do; one not to be set yet (a save's, with no save open) is set
+        // once the mod has started)
+        let settings: Vec<(String, String)> = settings
+            .into_iter()
+            .filter(|(key, json)| !self.services.menu_setting(&self.main, id.as_str(), key, Some(json.as_str())))
+            .collect();
+        let key = manifest.content.as_ref().map(|_| self.content_key(&id, &manifest, &grants));
         if let Some(module) = manifest.content.clone()
-            && self.game.borrow().content.is_none()
+            && (self.game.borrow().content.is_none() || self.game.borrow().content_key != key)
         {
             let missing: Vec<String> = manifest
                 .all_permissions()
@@ -580,7 +611,9 @@ impl Session {
                     "error": format!("it waits for the player to grant: {}", missing.join(", ")) })
             };
             self.game.borrow().reader.staged(&report["outputs"]);
-            self.game.borrow_mut().content = Some(report);
+            let mut g = self.game.borrow_mut();
+            g.content = Some(report);
+            g.content_key = key;
         }
         // (the build's list of the mod's own sites, read as the game reads it at start: once a game)
         let not_built = self.game.borrow().sites_not_built.clone();
