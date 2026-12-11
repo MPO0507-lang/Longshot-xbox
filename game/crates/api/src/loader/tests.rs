@@ -5702,3 +5702,115 @@ fn a_package_of_romfslite_alone_is_served() {
     assert!(a.is_some_and(|p| p.ends_with("romfslite/UI/a.bin")));
     std::fs::remove_dir_all(&d).unwrap();
 }
+
+/// Two mods sharing `items.rewards` (their rewards took it shared) and `r/rando`, which declares it in its manifest,
+/// listed off: the disk and the running loader, after the start's frames.
+fn sharers_and_a_declarer(rando_on: bool) -> (Arc<MemDisk>, Services, Loader, Scripts) {
+    let disk = Arc::new(MemDisk::new());
+    for id in ["a/chests", "b/prizes"] {
+        disk.put(format!("/p/mods/{id}/mod.toml"), script_mod(id, ""));
+        disk.put(format!("/p/mods/{id}/main.js"), "");
+    }
+    disk.put("/p/mods/r/rando/mod.toml", format!("{}claims = [\"items.rewards\"]\n", script_mod("r/rando", "")));
+    disk.put("/p/mods/r/rando/main.js", "");
+    disk.put(
+        "/p/profile.json",
+        format!(
+            r#"{{"v":1,"mods":[{{"id":"a/chests","on":true}},{{"id":"b/prizes","on":true}},{{"id":"r/rando","on":{rando_on}}}]}}"#
+        ),
+    );
+    let main = MainThread::for_tests();
+    let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    let mut l = Loader::new(config(&disk, &[]));
+    l.start(&main, &mut services);
+    let mut s = Scripts { fail: rando_on.then(|| "r/rando".to_owned()), ..Scripts::default() };
+    for _ in 0..4 {
+        l.frame(&main, &mut services, &mut s);
+    }
+    for id in ["a/chests", "b/prizes"] {
+        let i = l.row(id).expect("its row");
+        assert_eq!(l.rows()[i].state, State::Running, "{id}: {}", l.rows()[i].why);
+    }
+    (disk, services, l, s)
+}
+
+/// F1 of #3783: a mod that declares a shared claim (`items.rewards`, a randomizer) turned on in the Mods tab while
+/// other running mods share that claim is kept off: not loaded, never started, its reason naming the claim and the
+/// mods that share it, and the claim not declared for it (the sharers go on adding places). Once they stop it starts
+/// by itself, the claim declared for it again (another mod's take refused naming it).
+#[test]
+fn a_declarer_turned_on_while_others_share_its_claim_is_kept_off_until_they_stop() {
+    let main = MainThread::for_tests();
+    let (_disk, mut services, mut l, mut s) = sharers_and_a_declarer(false);
+    for id in ["a/chests", "b/prizes"] {
+        services.claims.get_mut().take_shared(&main, id, "items.rewards").unwrap();
+    }
+    let r = l.row("r/rando").expect("its row");
+    l.tab().edit(Edit::Switch { id: "r/rando".into(), on: true });
+    for _ in 0..3 {
+        l.frame(&main, &mut services, &mut s);
+    }
+    assert_eq!(l.rows()[r].state, State::NotLoaded, "{}", l.rows()[r].why);
+    let why = &l.rows()[r].why;
+    assert!(why.contains("items.rewards") && why.contains("a/chests") && why.contains("b/prizes"), "{why}");
+    assert!(!s.calls.iter().any(|c| c == "start r/rando"), "never started: {:?}", s.calls);
+    assert_eq!(services.claims.borrow().declarer("items.rewards", "c/other"), None, "not declared for it");
+    services.claims.get_mut().take_shared(&main, "a/chests", "items.rewards").expect("the sharers go on");
+    // (the sharers stop: it starts, the claim its alone)
+    for id in ["a/chests", "b/prizes"] {
+        l.tab().edit(Edit::Switch { id: id.into(), on: false });
+    }
+    for _ in 0..4 {
+        l.frame(&main, &mut services, &mut s);
+    }
+    assert_eq!(services.claims.borrow().holders("items.rewards"), Vec::<&str>::new(), "given back as they stopped");
+    assert_eq!(l.rows()[r].state, State::Running, "{}", l.rows()[r].why);
+    let e = services.claims.get_mut().take_shared(&main, "c/other", "items.rewards").unwrap_err();
+    assert_eq!(e.fields[1].as_deref(), Some("r/rando"), "declared for it again");
+}
+
+/// The same at a declarer's Start again (its start failed): kept off while other mods share the claim, and started
+/// once they stop with its claim declared again (a stop undeclares it; before, a restarted declarer ran undeclared
+/// and shared the claim it declares).
+#[test]
+fn a_declarer_started_again_while_others_share_its_claim_is_kept_off_and_declared_once_it_starts() {
+    let main = MainThread::for_tests();
+    let (_disk, mut services, mut l, mut s) = sharers_and_a_declarer(true);
+    let r = l.row("r/rando").expect("its row");
+    assert_eq!(l.rows()[r].state, State::Failed, "{}", l.rows()[r].why);
+    services.claims.get_mut().take_shared(&main, "a/chests", "items.rewards").unwrap();
+    s.fail = None;
+    assert!(l.restart("r/rando"));
+    for _ in 0..3 {
+        l.frame(&main, &mut services, &mut s);
+    }
+    assert_eq!(l.rows()[r].state, State::NotLoaded, "{}", l.rows()[r].why);
+    assert!(l.rows()[r].why.contains("a/chests"), "{}", l.rows()[r].why);
+    assert!(!s.calls.iter().any(|c| c == "start r/rando"), "never started: {:?}", s.calls);
+    l.tab().edit(Edit::Switch { id: "a/chests".into(), on: false });
+    for _ in 0..4 {
+        l.frame(&main, &mut services, &mut s);
+    }
+    assert_eq!(l.rows()[r].state, State::Running, "{}", l.rows()[r].why);
+    let e = services.claims.get_mut().take_shared(&main, "b/prizes", "items.rewards").unwrap_err();
+    assert_eq!(e.fields[1].as_deref(), Some("r/rando"), "declared for it again");
+}
+
+/// A declarer's Start again (its start failed) with no other mod holding its claim: it starts with the claim declared
+/// for it again, so another mod's take is refused naming it (a stop undeclares its claims; before, it ran undeclared
+/// and shared the claim it declares).
+#[test]
+fn a_declarer_started_again_declares_its_claim_again() {
+    let main = MainThread::for_tests();
+    let (_disk, mut services, mut l, mut s) = sharers_and_a_declarer(true);
+    let r = l.row("r/rando").expect("its row");
+    assert_eq!(l.rows()[r].state, State::Failed, "{}", l.rows()[r].why);
+    s.fail = None;
+    assert!(l.restart("r/rando"));
+    for _ in 0..3 {
+        l.frame(&main, &mut services, &mut s);
+    }
+    assert_eq!(l.rows()[r].state, State::Running, "{}", l.rows()[r].why);
+    let e = services.claims.get_mut().take_shared(&main, "a/chests", "items.rewards").unwrap_err();
+    assert_eq!(e.fields[1].as_deref(), Some("r/rando"), "declared for it again");
+}
