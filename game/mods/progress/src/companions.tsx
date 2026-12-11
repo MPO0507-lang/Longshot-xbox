@@ -16,7 +16,8 @@ import { state as cameraState } from "longshot/camera";
 import settings from "longshot/settings";
 import { after, every, now } from "longshot/time";
 import { lang, t } from "longshot/i18n";
-import { catalogueNow, follow, gameName, hereNow, load, namesSeen, onChange, positionsNow, statesNow, textsNow } from "./shared";
+import { catalogueNow, follow, gameName, hereNow, load, namesSeen, onChange, positionsNow, statesNow, textsNow,
+  windowOpen } from "./shared";
 import { KIND_ICONS, STORY, conditions, marks, nextStep } from "./view";
 import type { Catalogue, State } from "./view";
 
@@ -86,23 +87,13 @@ function Corner({ c, states, area }: { c: Catalogue; states: State[]; area: stri
 
 let corner: Mounted | null = null;
 let cornerArea = "";
-/** The Progress window is open: HUD roots are drawn under the windows and its card is the menu's, 90% opaque, so the
- *  panel would show through it; it says the same as the window, so it stays off until the window closes */
-let underWindow = false;
-/** Whether the window is still mounted (main.tsx's): one the game let go of by itself, or whose mount threw, closes
- *  through no onClose, and the panel would stay off for good */
-let windowUp: () => boolean = () => false;
 
-/** The window opened or closed (main.tsx): open, the panel goes at once; closed, the next tick shows it again if it
- *  is always shown (on entering an area, the next area's). `up` says whether it is still there. */
-export function cornerUnderWindow(open: boolean, up?: () => boolean): void {
-  underWindow = open;
-  if (up)
-    windowUp = up;
-  if (open && corner?.isMounted) {
-    corner.unmount();
-    corner = null;
-  }
+/** The Progress window opens (main.tsx): the panel goes at once. HUD roots are drawn under the windows and the window's
+ *  card is 90% opaque, so the panel would show through it; the ticks leave it off while the window is open
+ *  (windowOpen), and show it again once it closes if it is always shown (on entering an area, the next area's) */
+export function hideCorner(): void {
+  corner?.unmount();
+  corner = null;
 }
 
 /** `inPlace`: the panel shown is drawn again with `states`, its seconds left as they are (always shown, or on entering an
@@ -230,9 +221,7 @@ function tick(changed = false): void {
   const shown = corner?.isMounted === true;
   // (the panel needs the game's values on entering an area, while it shows, or always shown; the labels always. On
   //  entering an area, once its seconds are over and the labels off, nothing is read until the next area)
-  if (underWindow && !windowUp())
-    underWindow = false;
-  const cornerReads = cornerMode !== CORNER_OFF && inPlay >= CORNER_AFTER && !underWindow
+  const cornerReads = cornerMode !== CORNER_OFF && inPlay >= CORNER_AFTER && !windowOpen()
     && (area !== cornerArea || shown || always);
   follow("companions", cornerReads || marksOn);
   if (!cornerReads && !marksOn)

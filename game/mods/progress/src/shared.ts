@@ -8,6 +8,8 @@ import { mapLoaded, state } from "longshot/game";
 import { state as playerState } from "longshot/player";
 import { read } from "longshot/content";
 import { lang } from "longshot/i18n";
+import { mount } from "longshot/ui";
+import type { Mounted, UiElement } from "longshot/ui";
 import { after, now } from "longshot/time";
 import { catalogue as progressCatalogue, changed, lists, states, text } from "longshot/progress";
 import log from "longshot/log";
@@ -103,6 +105,25 @@ const onChangeFns = new Set<() => void>();
 export function onChange(fn: () => void): { off(): void } {
   onChangeFns.add(fn);
   return { off: () => void onChangeFns.delete(fn) };
+}
+
+// ---- the window (main.tsx draws it) ----
+
+/** The Progress window: mounted with the focus when it opens (the game gets no input until it closes), unmounted when
+ *  it closes */
+let win: Mounted | null = null;
+
+/** Whether the Progress window is open (the corner panel stays off under it): a root the game let go of by itself, or
+ *  whose mount threw, is not, and its key opens it again */
+export const windowOpen = (): boolean => win?.isMounted === true;
+
+export function openWindow(el: UiElement): void {
+  win = mount(el, { open: true, focus: true });
+}
+
+export function closeWindow(): void {
+  win?.unmount();
+  win = null;
 }
 
 // ---- the map's placements, and the area Link is in ----

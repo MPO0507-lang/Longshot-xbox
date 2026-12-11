@@ -10,16 +10,17 @@
 // is mounted when it opens. Open, it follows the lines' changes (the game reads the save's values once a second), looks
 // at Link's area every READ_EVERY seconds, and works the lists out again only when one of them changed.
 
-import { Box, ButtonPrompt, Icon, List, Pressable, Text, Window, mount, styles, useEffect, useMemo, useState } from "longshot/ui";
-import type { IconName, Mounted, UiNode } from "longshot/ui";
+import { Box, ButtonPrompt, Icon, List, Pressable, Text, Window, styles, useEffect, useMemo, useState } from "longshot/ui";
+import type { IconName, UiNode } from "longshot/ui";
 import { t } from "longshot/i18n";
 import { action } from "longshot/input";
 import { every } from "longshot/time";
 import { global as store } from "longshot/storage";
-import { brokenWhy, catalogueNow, follow, gameName, hereNow, load, namesSeen, onChange, statesNow, textsNow } from "./shared";
+import { brokenWhy, catalogueNow, closeWindow, follow, gameName, hereNow, load, namesSeen, onChange, openWindow, statesNow,
+  textsNow, windowOpen } from "./shared";
 import { KIND_ICONS, SHOWS, STORY, cell, conditions, current, groups, kindCount, nextStep, zones } from "./view";
 import type { Catalogue, Show, State } from "./view";
-import { cornerUnderWindow } from "./companions";
+import { hideCorner } from "./companions";
 
 /** Seconds between two looks at Link's area (and the lines' states) while the window is open */
 const READ_EVERY = 0.25;
@@ -411,21 +412,12 @@ function Atlas({ c }: { c: Catalogue }): UiNode {
   );
 }
 
-// The window: mounted with the focus when it opens (the game gets no input until it closes), unmounted when it closes
-let win: Mounted | null = null;
-function closeWindow(): void {
-  win?.unmount();
-  win = null;
-  cornerUnderWindow(false);
-}
-export function toggleWindow(): void {
-  // (a root the game let go of by itself leaves a dead handle: the key opens the window again then)
-  if (win?.isMounted)
+// The window's key opens and closes it; the corner panel goes first, at once (it would show through the window's card)
+action("progress_open").pressed.on(() => {
+  if (windowOpen())
     closeWindow();
   else {
-    // (the corner panel off first: it would show through the window's card)
-    cornerUnderWindow(true, () => win?.isMounted === true);
-    win = mount(<Progress onClose={closeWindow} />, { open: true, focus: true });
+    hideCorner();
+    openWindow(<Progress onClose={closeWindow} />);
   }
-}
-action("progress_open").pressed.on(toggleWindow);
+});
