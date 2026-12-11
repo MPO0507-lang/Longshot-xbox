@@ -103,7 +103,8 @@ counts), `name` and `status` keyed by index, `prs` and `meta`. Before rewriting 
 on the forge, and claim it in `claims.json`.
 
 To see what limits the frame now, make a few sampled runs of the build you are looking at
-([profiling](../../docs/dev/reference/profiling.md)) and build the map with `--samples` (above): `REPORT.md` gets what
+([profiling](../../docs/dev/reference/profiling.md)) and build the map with `--samples <run folder>...` (above; *Frames*
+needs each run folder's `presents.csv`, a bare `all.txt` gives the rest): `REPORT.md` gets what
 limits the frame, each thread's time and waits, and per run the slow frames and the thread that grew in them;
 `map.html` shows the same in *Overhead* and *Frames*. Both stay on your PC.
 
@@ -118,9 +119,10 @@ limits the frame, each thread's time and waits, and per run the slow frames and 
   prefix, `#3317`, a developer, a library). **Group by** module, library, kind, status, risk, lift unit or 1 MB block.
   Click a group to zoom; Esc or right-click goes up; a click on a function keeps its details in the side panel.
 - **Side panel:** the key, *Next targets* (the busiest open functions up to a chosen risk; click one to find it),
-  *Pull requests* (click to show only that one's functions), *About the data*. With `--samples`, the *Overhead* and
-  *Frames* views sit beside *All functions*. **Tour** walks through the page in a few steps;
-  **Dark** (or **Light**) switches the theme, which starts as the system's and is remembered.
+  *Pull requests* (click to show only that one's functions), *About* (where the data comes from). With `--samples`,
+  the *Overhead* and *Frames* views sit beside *All functions*; in *Overhead* every part of a row explains itself when
+  pointed at. **Tour** walks through the page in a few steps; **Dark** (or **Light**) switches the theme, which starts
+  as the system's and is remembered where the browser allows it.
 
 ## Rewrite risk
 

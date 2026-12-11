@@ -341,6 +341,9 @@ def main():
     prs_file = CACHE / "prs.json"
     prs = json.loads(prs_file.read_text()) if prs_file.exists() else {}
     forge_read = not a.no_forge
+    if a.no_forge and not prs_file.exists():
+        print("update_map: --no-forge and no pull requests read before into this output folder: the map has none", file=sys.stderr)
+        gaps.append("no pull requests: built with --no-forge, and none were read before into this output folder's cache")
     if forge_read:
         try:
             nums, stale = set(), []   # (older diffs go once the whole read has worked: the fallback still reads them)

@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Longshot native rewrites (local only: game-derived data)</title>
-<script>try { document.documentElement.dataset.theme = localStorage.getItem("fmap-theme") ||
-  (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"); } catch (e) {}</script>
+<script>{ let t = null; try { t = localStorage.getItem("fmap-theme"); } catch (e) {}   /* (storage blocked: the system's theme) */
+  document.documentElement.dataset.theme = t || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"); }</script>
 <style>
   :root {
     --page:#e8ecef; --surf:#ffffff; --ink:#18222c; --ink2:#5a6672; --line:#d5dbe0; --soft:#f3f5f7; --link:#1b64be;
@@ -17,7 +17,7 @@
   :root[data-theme=dark] {
     color-scheme:dark;
     --page:#0e1419; --surf:#172029; --ink:#e2e8ee; --ink2:#98a6b3; --line:#2c3843; --soft:#1e2832; --link:#70b2ff;
-    --free:#34404b; --unknown:#47525d; --onink:#0e1419; --track:#25303a; --chart:#121a21; --bar:#5b6875; --grpline:#3a4753;
+    --free:#34404b; --unknown:#262f38; --onink:#0e1419; --track:#25303a; --chart:#121a21; --bar:#5b6875; --grpline:#3a4753;
     --gpu:#a3b4c4; --up:#ff8073; --down:#62d27e; --warnbg:#3a3014; --warnline:#8f7120; --lim:#3b201d; --near:#342b16;
     --tipbg:#2a3641; --tipink:#eef1f4; --tipink2:#a9b4bf; --o1:#4bd46b; --o2:#f6b93e; --o3:#a899ff; --halo:#0e1419;
   }
@@ -27,6 +27,10 @@
          display:grid; grid-template-columns:minmax(0,1fr) 380px; grid-template-rows:auto auto auto minmax(0,1fr);
          height:100vh; overflow:hidden; }
   button, select, input { font:inherit; color:inherit; }
+  /* (a plain button: the page's own look, not the browser's; tabs, chips and tools set theirs) */
+  button { border:1px solid var(--line); background:var(--surf); border-radius:6px; padding:3px 12px; cursor:pointer; }
+  button:hover { border-color:var(--ink2); }
+  .marks button { padding:0 7px; margin-left:6px; color:var(--ink2); }
   :focus-visible { outline:2px solid var(--link); outline-offset:2px; }
   a { color:var(--link); }
   .muted { color:var(--ink2); }
@@ -55,7 +59,7 @@
   .seg-btns button { border:0; background:none; padding:4px 10px; cursor:pointer; }
   .seg-btns button + button { border-left:1px solid var(--line); }
   .seg-btns button[aria-pressed=true] { background:var(--ink); color:var(--onink); }
-  select, input[type=search] { padding:4px 6px; border:1px solid var(--line); border-radius:6px; background:var(--surf); }
+  select, input[type=search], input[type=text] { padding:4px 6px; border:1px solid var(--line); border-radius:6px; background:var(--surf); }
   input[type=search] { width:230px; }
   .chips { display:flex; gap:4px; }
   .chip { border:1px solid var(--line); border-radius:6px; background:var(--surf); padding:3px 8px; cursor:pointer; }
@@ -105,9 +109,10 @@
   .tbusy, .tms { text-align:right; font-variant-numeric:tabular-nums; }
   .tbar { position:relative; display:flex; height:16px; background:var(--track); border-radius:3px; overflow:hidden; }
   .tbar i { height:100%; } .tbar i + i { box-shadow:inset 1px 0 0 var(--surf); }
-  .tbar .sat { position:absolute; left:90%; top:-2px; bottom:-2px; border-left:2px dashed var(--ink); }
+  .tbar .sat { position:absolute; left:90%; top:-2px; bottom:-2px; width:7px; border-left:2px dashed var(--ink); }
+  [data-tip] { cursor:help; } summary[data-tip], .trow summary [data-tip] { cursor:pointer; }
   .badge { display:inline-block; margin-left:6px; padding:0 6px; border-radius:3px; background:#c0392b; color:#fff; font-size:11.5px; }
-  .badge.near { background:#e9a21d; color:var(--ink); }
+  .badge.near { background:#e9a21d; color:#18222c; }
   .tag { display:inline-block; margin-left:6px; padding:0 5px; border:1px solid var(--line); border-radius:3px; color:var(--ink2); font-size:11.5px; }
   .tdet { display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:4px 20px; padding:4px 0 10px 2ch; }
   .tdet h4 { margin:4px 0 2px; font-size:12.5px; font-weight:600; color:var(--ink2); }
@@ -140,18 +145,18 @@
   .lbar { display:flex; gap:2px; height:12px; margin:3px 0 4px 2ch; }
   .fnl { margin:2px 0 4px 3ch; padding:0; list-style:none; } .fnl li { display:flex; gap:8px; } .fnl li span:first-child { flex:1; overflow-wrap:anywhere; }
   .fnl li.click { cursor:pointer; color:var(--link); }
-  .tabs button { border:1px solid var(--line); border-bottom:0; background:var(--soft); padding:5px 12px; border-radius:6px 6px 0 0; cursor:pointer; }
+  .tabs button { border:1px solid var(--line); border-bottom:0; background:var(--soft); padding:5px 9px; white-space:nowrap; border-radius:6px 6px 0 0; cursor:pointer; }
   .tabs button[aria-selected=true] { background:var(--surf); font-weight:600; }
   .panel { background:var(--surf); border:1px solid var(--line); border-radius:0 6px 6px 6px; padding:8px 12px; overflow:auto; flex:1; min-height:0; }
   .panel h3 { font-size:13.5px; margin:12px 0 4px; font-weight:600; } .panel h3:first-child { margin-top:2px; }
   table { border-collapse:collapse; width:100%; font-variant-numeric:tabular-nums; }
   td, th { padding:3px 4px; text-align:right; border-bottom:1px solid var(--line); white-space:nowrap; vertical-align:top; }
-  td:first-child, th:first-child { text-align:left; white-space:normal; }
+  td:first-child, th:first-child { text-align:left; white-space:normal; overflow-wrap:anywhere; }
   th { color:var(--ink2); font-weight:normal; font-size:12px; }
   tr.click { cursor:pointer; } tr.click:hover { background:var(--soft); } tr.off { opacity:.35; }
   .ol { display:inline-block; width:22px; height:12px; margin-right:6px; vertical-align:-2px; background:var(--free); border-radius:2px; }
   .risk { display:inline-block; min-width:30px; padding:0 5px; border-radius:3px; text-align:center; color:#fff; }
-  .risk.l0 { background:#fbd9c1; color:var(--ink); } .risk.l1 { background:#f4a06e; color:var(--ink); }
+  .risk.l0 { background:#fbd9c1; color:#18222c; } .risk.l1 { background:#f4a06e; color:#18222c; }
   .risk.l2 { background:#d9602e; } .risk.l3 { background:#9e3210; }
   #tip { position:fixed; pointer-events:none; background:var(--tipbg); color:var(--tipink); padding:8px 10px; border-radius:6px;
          max-width:420px; font-size:12.5px; display:none; z-index:5; }
@@ -202,7 +207,7 @@
 <aside>
   <div id="sel"><span class="muted">Point at a box to see what it is. Click a function to keep it here; click a group to zoom in; right-click or Esc goes back up.</span></div>
   <div class="tabs" role="tablist">
-    <button role="tab" aria-selected="true" data-t="legend">Key</button><button role="tab" aria-selected="false" data-t="next">Next targets</button><button role="tab" aria-selected="false" data-t="prs">Pull requests</button><button role="tab" aria-selected="false" data-t="data">About the data</button>
+    <button role="tab" aria-selected="true" data-t="legend">Key</button><button role="tab" aria-selected="false" data-t="next">Next targets</button><button role="tab" aria-selected="false" data-t="prs">Pull requests</button><button role="tab" aria-selected="false" data-t="data" title="Where the data comes from and what the map can't see">About</button>
   </div>
   <div class="panel" id="panel"></div>
 </aside>
@@ -423,7 +428,7 @@ function start(M) {
       if (w > 3 && h > 3) { ctx.strokeStyle = cssv("var(--surf)"); ctx.lineWidth = 0.6; ctx.strokeRect(x, y, w, h); }
       if (st[i]) outline(st[i], x, y, Math.max(w, 3), Math.max(h, 3), w > 10 && h > 10 ? 3.5 : 2);
       if (i === focus) { ctx.strokeStyle = cssv("var(--ink)"); ctx.lineWidth = 4; ctx.strokeRect(x + 2, y + 2, Math.max(w - 4, 4), Math.max(h - 4, 4)); }
-      label(nameOf(i) || fname(i), x, y, w, h, textOn(col));
+      label(nameOf(i) || fname(i), x, y, w, h, textOn(dim && !st[i] ? "var(--ink)" : col));
       rects.push([x, y, w, h, c]); return;
     }
     if (!c.agg && w >= 70 && h >= 40 && budget > 0) {
@@ -435,11 +440,11 @@ function start(M) {
     } else {
       const col = fillOf(c);
       ctx.globalAlpha = dim && !c.best ? 0.28 : 0.8; ctx.fillStyle = cssv(col); ctx.fillRect(x, y, w, h); ctx.globalAlpha = 1;
-      if (c.agg && w > 6 && h > 6) { ctx.save(); ctx.beginPath(); ctx.rect(x, y, w, h); ctx.clip(); ctx.strokeStyle = "rgba(255,255,255,.55)"; ctx.lineWidth = 1;
+      if (c.agg && w > 6 && h > 6) { ctx.save(); ctx.beginPath(); ctx.rect(x, y, w, h); ctx.clip(); ctx.strokeStyle = cssv("var(--surf)"); ctx.globalAlpha = 0.55; ctx.lineWidth = 1;
         for (let d = -h; d < w; d += 6) { ctx.beginPath(); ctx.moveTo(x + d, y + h); ctx.lineTo(x + d + h, y); ctx.stroke(); } ctx.restore(); }
       ctx.strokeStyle = cssv("var(--surf)"); ctx.lineWidth = 1; ctx.strokeRect(x, y, w, h);
       if (c.best === 1 || c.best === 2) outline(c.best, x, y, w, h, 1.75);
-      label(c.label, x, y, w, h, textOn(col));
+      label(c.label, x, y, w, h, textOn(dim && !c.best ? "var(--ink)" : col));
       rects.push([x, y, w, h, c]);
     }
   }
@@ -511,6 +516,14 @@ function start(M) {
     if (!pinned) showSel(c, false);
   };
   cv.onmouseleave = () => tip.style.display = "none";
+  $("mainview").addEventListener("mousemove", ev => {
+    if (ev.target.id === "fchart") return;   // (the frame chart's own tooltip)
+    const h = ev.target.closest("[data-tip]"); if (!h) { tip.style.display = "none"; return; }
+    tip.innerHTML = h.dataset.tip; tip.style.display = "block";
+    tip.style.left = Math.min(ev.clientX + 14, innerWidth - tip.offsetWidth - 8) + "px";
+    tip.style.top = Math.min(ev.clientY + 16, innerHeight - tip.offsetHeight - 8) + "px";
+  });
+  $("mainview").addEventListener("mouseleave", () => { tip.style.display = "none"; });
   cv.onclick = ev => {
     const c = hit(ev); if (!c) return;
     if (c.leaf !== undefined) { pinned = c; showSel(c, true); return; }
@@ -551,36 +564,55 @@ function start(M) {
   }
   const pickThread = j => { setThread(j); for (const o of $("metric").querySelectorAll("button")) o.setAttribute("aria-pressed", o.dataset.v === "time");
     $("thrpick").value = j; $("thrpick").hidden = false; if (mode !== "map") setMode("map"); else rebuild(false); if (pinned) showSel(pinned, true); };
+  const LHINT = {game: "The lifted game code itself: what native rewrites replace.",
+    render: "The host's NVN bridge and the renderer that replays the game's NVN calls on Vulkan.",
+    os: "The emulated Horizon OS: threads, locks, events, memory and services.",
+    runtime: "Helpers lifted code calls: memory access, float and atomic helpers.",
+    driver: "The GPU vendor's Vulkan driver, on the CPU.", system: "The operating system's own libraries.",
+    crt: "The C runtime: memcpy, malloc and the like.", tooling: "The profiler's own cost.",
+    external: "Other modules loaded in the process.", unclassified: "Our code that the categories don't place yet."};
+  const dt = h => ` data-tip="${h.replace(/&/g, "&amp;").replace(/"/g, "&quot;")}"`;   // (a hint: HTML, shown by the page's tooltip)
   function threadView() {   // which thread limits the frame: each thread's time, running (by layer) or waiting
     const L = S.limit || {}, frame = S.fps ? 1000 / S.fps : null, lim = t => t.name === L.thread;
     const occ = t => Math.min(100, t.cpu / (t.n || 1));   // (on the CPU over the whole window; a pool's per thread)
     const keep = S.threads.filter(t => occ(t) >= 1 || lim(t)), quiet = S.threads.filter(t => !keep.includes(t));
-    const bar = (t, w) => { const tot = Object.values(t.lay).reduce((a, b) => a + b, 0) || 1;
-      return `<span class="tbar" role="img" aria-label="running ${occ(t).toFixed(1)} %">` + LAYER_ORDER.filter(l => t.lay[l]).map(l => { const v = occ(t) * t.lay[l] / tot;
-        return `<i style="width:${v}%;background:${LCOL[l]}" title="${LNAME[l]}: ${v.toFixed(1)} % of its time"></i>`; }).join("") + `<b class="sat" title="${w}"></b></span>`; };
-    const badge = t => !lim(t) ? "" : L.kind === "chain" ? `<span class="badge near">closest to the limit</span>` : `<span class="badge">the limit</span>`;
+    const SAT = dt("<b>90 %</b><br>A thread past this line has no time left: its own work sets the frame time, so making it cheaper raises the frame rate.");
+    const bar = (t, w) => { const tot = Object.values(t.lay).reduce((a, b) => a + b, 0) || 1, wt = (t.waits || [])[0];
+      return `<span class="tbar" role="img" aria-label="running ${occ(t).toFixed(1)} %"` + dt(`<b>${esc(t.name)}</b><br>Running ${occ(t).toFixed(1)} % of the window` +
+          `${t.pool ? " (per thread, on average)" : ""}. The grey rest it waits or sleeps, or it wasn't running yet or any more.` +
+          (wt ? `<br>Waits most in ${esc(wt[0])} (${wt[1]} % of its time).` : "")) + ">" +
+        LAYER_ORDER.filter(l => t.lay[l]).map(l => { const v = occ(t) * t.lay[l] / tot, ms = msF(t.cpu * t.lay[l] / tot);
+          return `<i style="width:${v}%;background:${LCOL[l]}"` + dt(`<b>${LNAME[l]}</b> in ${esc(t.name)}<br>${v.toFixed(1)} % of its time${ms ? `, ${ms} a frame` : ""}.<br><span class="muted">${LHINT[l] || ""}</span>`) + `></i>`; }).join("") +
+        `<b class="sat"${SAT}></b></span>`; };
+    const badge = t => !lim(t) ? "" : L.kind === "chain"
+      ? `<span class="badge near"${dt("No thread is saturated, and this one is the busiest. The frame time is most likely set by the hand-offs between the frame-path threads: see where they wait.")}>closest to the limit</span>`
+      : `<span class="badge"${dt("Its own work sets the frame time: it is on the CPU 90 % of the time or more. Making it cheaper raises the frame rate.")}>the limit</span>`;
     const list = rows => rows.length ? `<ul class="fnl">${rows.map(([k, v]) => `<li><span>${esc(k)}</span><span class="num">${v} %</span></li>`).join("")}</ul>` : `<p class="note">no wait sampled</p>`;
     const row = t => { const j = S.threads.indexOf(t);
-      return `<details class="trow${lim(t) ? (L.kind === "chain" ? " near" : " lim") : ""}"><summary><span class="tname"><b>${esc(t.name)}</b>${badge(t)}` +
-        `${t.serial ? `<span class="tag" title="The game's main or presentation thread: every frame passes through it">frame path</span>` : ""}` +
-        `${t.pool ? `<span class="tag" title="Its threads added up; busy is their average">pool of ${t.n}</span>` : ""}</span>` +
-        bar(t, "90 %: no time left") + `<span class="tbusy">${occ(t).toFixed(1)} %</span><span class="tms" title="CPU time a frame">${msF(t.cpu) || fmtCore(t.cpu)}</span></summary>` +
+      return `<details class="trow${lim(t) ? (L.kind === "chain" ? " near" : " lim") : ""}"><summary><span class="tname"><b${dt("Click the row: what it runs, its busiest functions and where it waits.")}>${esc(t.name)}</b>${badge(t)}` +
+        `${t.serial ? `<span class="tag"${dt("The game's main or presentation thread: every frame passes through it, so its time adds to the frame's.")}>frame path</span>` : ""}` +
+        `${t.pool ? `<span class="tag"${dt(`${t.n} threads of one pool, added up. Its running share is their average, its CPU a frame their sum.`)}>pool of ${t.n}</span>` : ""}</span>` +
+        bar(t) + `<span class="tbusy"${dt("The share of the measured window it was on the CPU" + (t.pool ? ", per thread on average." : "."))}>${occ(t).toFixed(1)} %</span>` +
+        `<span class="tms"${dt("Its CPU time in one frame" + (t.pool ? ", its threads added up." : "."))}>${msF(t.cpu) || fmtCore(t.cpu)}</span></summary>` +
         `<div class="tdet"><div><h4>What it runs</h4><ul class="fnl">${LAYER_ORDER.filter(l => t.lay[l]).map(l => `<li><span><i class="key" style="background:${LCOL[l]}"></i>${LNAME[l]}</span><span class="num">${fmtCore(t.lay[l])}</span></li>`).join("")}</ul></div>` +
         `<div><h4>Busiest functions</h4>${fnList(t.top.map(([k, c, v, i]) => [k, v, i]))}</div>` +
-        `<div><h4>Waits most in <span class="muted">(share of its time)</span></h4>${list(t.waits || [])}` +
+        `<div><h4${dt("Where it was blocked, off the CPU, from the samples' blocking calls: the share of its time in each, with the function that waited.")}>Waits most in <span class="muted">(share of its time)</span></h4>${list(t.waits || [])}` +
         `${Object.keys(t.fns).length ? `<button data-j="${j}">Show its game functions on the map</button>` : ""}</div></div></details>`; };
     const gshare = S.gpu_share ?? (S.gpu_ms && frame ? S.gpu_ms / frame : 0);
+    const gtip = dt(`<b>GPU</b><br>${S.gpu_ms.toFixed(2)} ms of GPU work a frame, from the runs' logs: ${Math.round(100 * gshare)} % of a${frame ? ` ${frame.toFixed(1)} ms` : ""} frame. Over 80 %, the GPU limits the frame and the CPU waits on it.`);
     const gpu = S.gpu_ms && gshare ? `<div class="trow gpu"><div><span class="tname"><b>GPU</b> <span class="muted">its time a frame</span>` +
-      `${L.kind === "gpu" ? `<span class="badge">the limit</span>` : ""}</span><span class="tbar"><i style="width:${Math.min(100, 100 * gshare)}%;background:var(--gpu)"></i><b class="sat"></b></span>` +
-      `<span class="tbusy">${Math.round(100 * gshare)} %</span><span class="tms">${S.gpu_ms.toFixed(2)} ms</span></div></div>` : "";
+      `${L.kind === "gpu" ? `<span class="badge"${dt("The GPU is busy over 80 % of a frame: the CPU waits on it.")}>the limit</span>` : ""}</span><span class="tbar"${gtip}><i style="width:${Math.min(100, 100 * gshare)}%;background:var(--gpu)"></i><b class="sat"${SAT}></b></span>` +
+      `<span class="tbusy"${gtip}>${Math.round(100 * gshare)} %</span><span class="tms"${gtip}>${S.gpu_ms.toFixed(2)} ms</span></div></div>` : "";
     const title = {gpu: "The GPU limits the frame", thread: `${esc(L.thread)} limits the frame`, pool: `${esc(L.thread)} limits the frame`,
       chain: "No single thread limits the frame"}[L.kind] || "What limits the frame";
     $("mainview").innerHTML = specsHtml() + `<div class="verdict ${L.kind || ""}"><h2>${title}</h2><p>${esc(L.text || "")}</p></div>` +
       `<p class="note">${srcNote()}${frame ? ` A frame takes ${frame.toFixed(1)} ms.` : ""} A bar is one thread's time: coloured while it runs, light grey while it waits. ` +
       `Past the dashed line (90 %) a thread has no time left, so it caps the frame rate.</p>` +
-      `<div class="tlegend">${LAYER_ORDER.filter(l => S.threads.some(t => t.lay[l])).map(l => `<span><i class="key" style="background:${LCOL[l]}"></i>${LNAME[l]}</span>`).join("")}` +
-      `<span><i class="key" style="background:var(--track);outline:1px solid var(--line)"></i>Waiting, or not running yet or any more</span></div>` +
-      `<div class="thead"><span>thread</span><span>its time: running, then waiting</span><span>running</span><span>CPU a frame</span></div>` +
+      `<div class="tlegend">${LAYER_ORDER.filter(l => S.threads.some(t => t.lay[l])).map(l => `<span${dt(`<b>${LNAME[l]}</b><br>${LHINT[l] || ""}`)}><i class="key" style="background:${LCOL[l]}"></i>${LNAME[l]}</span>`).join("")}` +
+      `<span${dt("Time off the CPU: blocked on a lock, an event or the GPU, asleep, or before the thread started or after it ended.")}><i class="key" style="background:var(--track);outline:1px solid var(--line)"></i>Waiting, or not running yet or any more</span></div>` +
+      `<div class="thead"><span${dt("Each thread seen in the samples. Threads running under 1 % are folded at the bottom.")}>thread</span>` +
+      `<span${dt("One bar a thread over the measured window: coloured while it runs, by layer; grey while it doesn't. Point at a part for its share.")}>its time: running, then waiting</span>` +
+      `<span${dt("The share of the window it was on the CPU.")}>running</span><span${dt("Its CPU time in one frame.")}>CPU a frame</span></div>` +
       gpu + keep.map(row).join("") +
       (quiet.length ? `<details class="trow"><summary><span class="tname muted">${quiet.length} quiet threads, running under 1 % of the time</span></summary><div>${quiet.map(row).join("")}</div></details>` : "") +
       `<div class="panel" style="border:0;padding:0;overflow:visible">${layersHtml()}</div>`;
@@ -626,7 +658,9 @@ function start(M) {
     g.font = "11px Bahnschrift, system-ui"; g.textBaseline = "middle";
     for (const [v, lab, dash, al] of [[st.med, `median ${st.med.toFixed(1)} ms`, [], "left"], [st.p99, `p99 ${st.p99.toFixed(1)} ms`, [4, 3], "right"]]) {
       g.setLineDash(dash); g.strokeStyle = cssv("var(--ink)"); g.lineWidth = 1; g.beginPath(); g.moveTo(L, Y(v)); g.lineTo(L + W, Y(v)); g.stroke(); g.setLineDash([]);
-      g.fillStyle = cssv("var(--ink)"); g.textAlign = al; g.fillText(lab, al === "left" ? L + 4 : L + W - 4, Y(v) - 7);
+      const tx = al === "left" ? L + 4 : L + W - 4, tw = g.measureText(lab).width;
+      g.fillStyle = cssv("var(--chart)"); g.fillRect(al === "left" ? tx - 2 : tx - tw - 2, Y(v) - 18, tw + 4, 13);
+      g.fillStyle = cssv("var(--ink)"); g.textAlign = al; g.fillText(lab, tx, Y(v) - 7);
     }
     g.fillStyle = cssv("var(--ink2)"); g.textAlign = "right"; g.fillText(`${top.toFixed(0)} ms`, L - 4, 8); g.fillText("0", L - 4, H);
     g.textAlign = "center"; g.textBaseline = "top";
@@ -842,6 +876,9 @@ function start(M) {
   function prs() {
     const cnt = {}; for (let i = 0; i < N; i++) if (st[i] === 2) { const c = cnt[prOf[i]] || (cnt[prOf[i]] = [0, 0, 0]); c[0]++; c[1] += size[i]; c[2] += cpu[i]; }
     const z = [0, 0, 0];
+    if (!M.prs.length) { $("panel").innerHTML = `<h3>Open pull requests with native rewrites</h3><p>None in this map: ` +
+      (M.meta.forge.startsWith("not read") ? "it was built with <code>--no-forge</code> and no pull requests were read before. Run <code>update_map.py</code> without it to read them." :
+       "no open pull request with native rewrites was found.") + `</p>`; return; }
     $("panel").innerHTML = `<h3>Open pull requests with native rewrites</h3><p class="note">Click a row to show only its functions; the number opens the PR.</p>
       <table><tr><th>pull request</th><th>functions</th><th>CPU</th></tr>` +
       [...M.prs].sort((a, b) => (cnt[b.n] || z)[2] - (cnt[a.n] || z)[2]).map(p => { const c = cnt[p.n] || z;
