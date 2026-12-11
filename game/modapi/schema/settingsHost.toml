@@ -91,11 +91,13 @@ export interface SettingsHostStatus {
   readonly previewSeconds: number;
   /** The latest save request, numbered from 1. The state is empty before the first request.
    *  "saved" means the host committed the save. On failure, `why` identifies the title screen, loading,
-   *  a conversation or cutscene ("cutscene"), or the game's pause menu ("paused"). Otherwise it is empty. */
+   *  a conversation or cutscene ("cutscene"), or the game's pause menu ("paused").
+   *  The menu checks once per frame. If it still sees no new write after two seconds, it reports "busy"
+   *  and cancels any pending quit or restart. The game may still save later. Otherwise `why` is empty. */
   readonly save: {
     readonly run: number;
     readonly state: "" | "saving" | "saved" | "failed";
-    readonly why: "" | "cutscene" | "loading" | "title" | "paused";
+    readonly why: "" | "cutscene" | "loading" | "title" | "paused" | "busy";
   };
   /** While the question is `"restart"`: the labels of the settings a restart applies, in the menu's order ("the mods"
    *  for the mods' order or switches); else empty. */

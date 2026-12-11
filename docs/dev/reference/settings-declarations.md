@@ -97,7 +97,9 @@ them in its own words and `answer(yes)` replies.
 
 **Save.** The `save` button requests an autosave through `game_core::save_now`. The power menu tracks the request by `status().save.run`. Save and Quit and Save and Restart proceed only after the host commits both the new `progress.sav` and its caption.
 
-The menu rejects a request before it reaches the game on the title screen (`title`), during loading (`loading`), during a conversation or cutscene (`cutscene`), or while the game's pause menu is open (`paused`). Closing the pause menu won't trigger a save. The menu reports the reason in `status().save.why`, which is empty for other failures and for requests that haven't failed.
+The menu rejects a request before it reaches the game on the title screen (`title`), during loading (`loading`), during a conversation or cutscene (`cutscene`), or while the game's pause menu is open (`paused`). Closing the pause menu won't trigger a save. The reason appears in `status().save.why`.
+
+The menu checks once per frame. If at least two seconds have passed and the host still hasn't seen a new write, the menu reports `failed` with reason `busy` and cancels any pending quit or restart. A later commit cannot change that result. If the host has seen a write, the menu keeps waiting for the commit until ten seconds after the request. In all other cases `why` is empty.
 
 **Texts.** A text is a key and its values, never finished words: a literal is its English (`"Off"`), a formatted one
 `{ "key": "%d of %d", "vars": [3, 9] }`, each value a number, a string or a text of its own. `settings-host` gives each

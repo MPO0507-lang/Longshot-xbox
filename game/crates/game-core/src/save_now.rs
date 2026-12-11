@@ -15,6 +15,9 @@ use crate::pause::PauseType;
 
 /// How long a save may take to be committed before it counts as not made.
 pub const WAIT_NS: i64 = 10_000_000_000;
+/// Normal saves started in 254–424 ms in tests on one CPU core, including a run with writes capped at 1 MB/s.
+/// Allow two seconds before reporting a delay. The host sees file opens, so the cause is an estimate.
+pub const HOLD_NS: i64 = 2_000_000_000;
 
 /// The request's reason. The save manager holds every other one back while its timer runs (shortly after a load or a
 /// save); this one is the player's own, so it is not.
@@ -24,19 +27,21 @@ const MANAGER: u64 = 12;
 /// The pause types the game's pause menu holds while it is up.
 const PAUSE_MENU: u32 = PauseType::PreGame.bit() | PauseType::Game.bit() | PauseType::PostGame.bit();
 
-/// The reason the menu gives when a save fails.
+/// The reason the menu gives when a save fails. Each value indexes [`WHYS`] in the published status.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 enum Why {
     /// None of the others (a timeout, a build or a moment with no save manager).
     #[default]
-    Other,
+    Other = 0,
     /// The title screen or the file select is up.
-    Title,
-    Loading,
+    Title = 1,
+    Loading = 2,
     /// A conversation, cutscene or movie is playing.
-    Cutscene,
+    Cutscene = 3,
     /// The game's pause menu is up: it holds its autosaves.
-    Paused,
+    Paused = 4,
+    /// No new save started before the menu stopped waiting. The game may still save later.
+    Busy = 5,
 }
 
 /// Where the save under way is.
@@ -47,11 +52,12 @@ enum At {
     Idle,
     /// Asked for, the game not yet told.
     Asked,
-    /// The game told; `before` the latest save it had begun until then.
-    Waiting { before: u32, until: i64 },
+    /// `before` is the last save number at request time. Check for a missing write from `hold` onward.
+    /// The host must commit by `until`.
+    Waiting { before: u32, until: i64, hold: i64 },
     /// Committed.
     Saved,
-    /// Not made.
+    /// The menu stopped waiting without confirming a save.
     Failed(Why),
 }
 
@@ -79,8 +85,7 @@ impl Save {
         }
     }
 
-    /// A frame: `refusal` why the game is not one to save now (`None`: it is), `saves` the host's saves so far,
-    /// `request` the game's own (false: not made).
+    /// Check for a refusal before calling the save manager. On later frames, check the host's write progress.
     fn step(
         &mut self,
         now: i64,
@@ -93,13 +98,20 @@ impl Save {
                 if let Some(why) = refusal() {
                     At::Failed(why)
                 } else if request() {
-                    self.at = At::Waiting { before: saves.begun, until: now.saturating_add(WAIT_NS) };
+                    self.at = At::Waiting {
+                        before: saves.begun,
+                        until: now.saturating_add(WAIT_NS),
+                        hold: now.saturating_add(HOLD_NS),
+                    };
                     return;
                 } else {
                     At::Failed(Why::Other)
                 }
             }
-            At::Waiting { before, until } if saves.done > before && saves.done_ns <= until => At::Saved,
+            At::Waiting { before, until, .. } if saves.done > before && saves.done_ns <= until => At::Saved,
+            // Leave the request with the game. Clearing it can stall the save manager and block every
+            // subsequent save until the game restarts.
+            At::Waiting { before, hold, .. } if now >= hold && saves.begun == before => At::Failed(Why::Busy),
             At::Waiting { until, .. } if now >= until => At::Failed(Why::Other),
             _ => return,
         };
@@ -127,7 +139,7 @@ impl Save {
 /// The state's names, by [`Save::state`].
 const STATES: [&str; 4] = ["", "saving", "saved", "failed"];
 /// The failures' reasons, by [`Save::why`]: `""` for any other.
-const WHYS: [&str; 5] = ["", "title", "loading", "cutscene", "paused"];
+const WHYS: [&str; 6] = ["", "title", "loading", "cutscene", "paused", "busy"];
 
 static SAVE: Mutex<Save> = Mutex::new(Save { run: 0, at: At::Idle, again: false });
 /// [`status`] without the lock, read every frame: the run, then the reason in the second byte and the state in the low
@@ -153,7 +165,7 @@ pub fn ask() {
 #[cfg(feature = "fake")]
 static SAID: Mutex<Option<(u32, String, String)>> = Mutex::new(None);
 
-/// A test's: [`status`] says this, `state` and `why` one of their names.
+/// Override the request number, state and reason returned by [`status`] in menu tests.
 #[cfg(feature = "fake")]
 pub fn set_for_tests(said: Option<(u32, &str, &str)>) {
     *SAID.lock().unwrap_or_else(PoisonError::into_inner) =
@@ -161,7 +173,7 @@ pub fn set_for_tests(said: Option<(u32, &str, &str)>) {
 }
 
 /// The latest request: which, its state (`""` none yet, `"saving"`, `"saved"` or `"failed"`), and when it failed, why
-/// (`"title"`, `"loading"`, `"cutscene"`, `"paused"`, else `""`).
+/// (`"title"`, `"loading"`, `"cutscene"`, `"paused"`, `"busy"`, else `""`).
 #[must_use]
 pub fn status() -> (u32, &'static str, &'static str) {
     #[cfg(feature = "fake")]
@@ -359,6 +371,59 @@ mod tests {
             s.step(0, saves(0, 0, 0), || Some(why), || unreachable!());
             assert_eq!((s.state(), WHYS[usize::from(s.why())]), (3, name));
         }
+    }
+
+    #[test]
+    fn a_late_commit_does_not_revive_a_busy_request() {
+        let mut s = Save::default();
+        s.ask();
+        told(&mut s, 0);
+        look(&mut s, HOLD_NS - 1, saves(0, 0, 0));
+        assert_eq!(s.state(), 1, "before the hold");
+        look(&mut s, HOLD_NS, saves(0, 0, 0));
+        assert_eq!((s.state(), WHYS[usize::from(s.why())]), (3, "busy"), "no save begun by then");
+        look(&mut s, HOLD_NS + 1, saves(1, 1, HOLD_NS + 1));
+        assert_eq!(s.at, At::Failed(Why::Busy), "a late commit must not trigger Quit or Restart");
+        s.ask();
+        s.step(HOLD_NS + 2, saves(1, 1, HOLD_NS + 1), || None, || true);
+        look(&mut s, HOLD_NS + 3, saves(2, 2, HOLD_NS + 3));
+        assert_eq!((s.run, s.at), (2, At::Saved));
+    }
+
+    #[test]
+    fn a_retry_during_the_hold_gets_its_own_deadline() {
+        let mut s = Save::default();
+        s.ask();
+        told(&mut s, 0);
+        s.ask();
+        look(&mut s, HOLD_NS, saves(0, 0, 0));
+        assert_eq!((s.run, s.at), (2, At::Asked));
+        s.step(HOLD_NS + 1, saves(0, 0, 0), || None, || true);
+        look(&mut s, 2 * HOLD_NS, saves(0, 0, 0));
+        assert_eq!(s.state(), 1);
+        look(&mut s, 2 * HOLD_NS + 1, saves(0, 0, 0));
+        assert_eq!(s.at, At::Failed(Why::Busy));
+    }
+
+    #[test]
+    fn a_write_seen_after_a_frame_stall_still_counts() {
+        let mut s = Save::default();
+        s.ask();
+        told(&mut s, 0);
+        look(&mut s, HOLD_NS - 1, saves(0, 0, 0));
+        look(&mut s, HOLD_NS + 2, saves(1, 1, HOLD_NS + 1));
+        assert_eq!(s.at, At::Saved);
+    }
+
+    #[test]
+    fn a_save_in_progress_has_until_the_commit_deadline() {
+        let mut s = Save::default();
+        s.ask();
+        told(&mut s, 0);
+        look(&mut s, HOLD_NS, saves(1, 0, 0));
+        assert_eq!(s.state(), 1);
+        look(&mut s, WAIT_NS - 1, saves(1, 1, WAIT_NS - 1));
+        assert_eq!(s.state(), 2);
     }
 
     #[test]

@@ -87,6 +87,7 @@ function failure(why: SettingsHostStatus["save"]["why"]): string {
     case "loading": return t("You can't save while the game is loading.");
     case "title": return t("You can't save on the title screen.");
     case "paused": return t("Close the game's pause menu and try again.");
+    case "busy": return t("Saving is delayed. The game may save once Link reaches a safe position.");
     default: return t("The game couldn't be saved now.");
   }
 }

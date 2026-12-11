@@ -1041,6 +1041,7 @@
  "You can't save while the game is loading.": "Impossibile salvare la partita durante il caricamento.",
  "You can't save on the title screen.": "Impossibile salvare la partita nella schermata del titolo.",
  "Close the game's pause menu and try again.": "Chiudi il menu di pausa del gioco, poi salva di nuovo.",
+ "Saving is delayed. The game may save once Link reaches a safe position.": "Il salvataggio richiede più tempo del previsto. Il gioco potrebbe salvare la partita quando Link raggiunge un luogo sicuro.",
  "OK": "OK",
  "Saves your progress now, as an autosave.": "Salva subito i tuoi progressi, come salvataggio automatico.",
  "Display": "Visualizzazione",
