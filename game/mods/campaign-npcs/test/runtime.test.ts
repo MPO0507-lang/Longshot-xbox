@@ -8,7 +8,7 @@ import { list } from "longshot/actors";
 import type { FakeGame, FakeModStandIn, Tests } from "longshot/testing";
 import { fakeOnly } from "./fake.ts";
 
-import type { Json } from "@longshot/campaign-lib/data/read";
+import type { Json } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/read.js";
 import { MODS } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/mods.js";
 import { LIFT } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/map.js";
 import { mapGameName as gameName } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/names.js";

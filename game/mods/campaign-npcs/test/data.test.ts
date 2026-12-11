@@ -4,7 +4,7 @@
 
 import type { FakeGame, Tests } from "longshot/testing";
 
-import type { Json } from "@longshot/campaign-lib/data/read";
+import type { Json } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/read.js";
 import { readNpcFile } from "../vendor/@longshot/campaign-lib@0.1.0/dist/npcs/npc.js";
 
 const npc = (more: { [key: string]: unknown } = {}, action: { [key: string]: unknown } = {}): Json =>

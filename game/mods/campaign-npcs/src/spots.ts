@@ -7,7 +7,7 @@
 import { LIFT } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/map.js";
 import { campaignMap } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/names.js";
 import { placeOf, placed, turned } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/places.js";
-import type { Point } from "@longshot/campaign-lib/npcs/npc";
+import type { Point } from "../vendor/@longshot/campaign-lib@0.1.0/dist/npcs/npc.js";
 
 /** A spot of the data's (`map`'s own) where the game has it. */
 export const toGame = (map: string, p: Point): Point => (campaignMap(map) ? placed(map, p) : p);

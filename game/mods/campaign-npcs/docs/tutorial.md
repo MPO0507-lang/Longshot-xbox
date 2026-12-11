@@ -4,7 +4,7 @@ You add a character to the campaign, stand it in Emberfall's square where a new 
 with the NPCs' debug page, give it a word to say, and walk it to a second place later in the day. It takes about
 twenty minutes. Every command runs from the campaign's root (the folder with `mod.toml`).
 
-**In a campaign of your own.** The tutorial is written in Mapmaking toolbox: `emberfall` is its town's map, the forge and
+**In a campaign of your own.** The tutorial is written in Flame of Hope: `emberfall` is its town's map, the forge and
 the square are places of it, and "Mapmaking toolbox: NPCs" is this mod's name there. In your campaign, write your own
 map's id for `emberfall` (a folder of your `data/maps`, or one of the game's maps by its name), and take every spot
 from the game with the debug page (step 5) instead of the numbers below. Where the mods are not in your campaign's

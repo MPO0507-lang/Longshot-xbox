@@ -9,7 +9,7 @@ import * as log from "longshot/log";
 
 import { campaignMap, inMap } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/names.js";
 import { copies, scheduledIn } from "../vendor/@longshot/campaign-lib@0.1.0/dist/npcs/catalog.js";
-import type { Npc } from "@longshot/campaign-lib/npcs/npc";
+import type { Npc } from "../vendor/@longshot/campaign-lib@0.1.0/dist/npcs/npc.js";
 import { whereNow } from "../vendor/@longshot/campaign-lib@0.1.0/dist/npcs/present.js";
 
 /** Each NPC's copy in the current map taken away while its day has it elsewhere: false while one is still to be found. */

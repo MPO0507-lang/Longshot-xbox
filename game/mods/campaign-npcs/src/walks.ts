@@ -11,7 +11,7 @@ import { animSlots, animation, list, play, setPosition, setRotation } from "long
 import nav from "longshot/nav";
 import * as log from "longshot/log";
 
-import type { Move } from "@longshot/campaign-lib/npcs/npc";
+import type { Move } from "../vendor/@longshot/campaign-lib@0.1.0/dist/npcs/npc.js";
 import { type V, along, lengthOf, nextWaypoint } from "../vendor/@longshot/campaign-lib@0.1.0/dist/npcs/walk.js";
 
 /** What a walker does once at the end of its way. */
