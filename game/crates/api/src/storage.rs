@@ -304,7 +304,8 @@ struct Store {
     pending: Option<Data>,
     staged: Vec<Staged>,
     base: Option<(i32, Data)>,
-    base_refused: Option<(i32, (String, String))>,
+    /// Each slot whose file is a newer version's, kept as it is (per slot: loading another slot leaves it).
+    base_refused: Vec<(i32, (String, String))>,
 }
 
 fn idx(s: Scope) -> usize {
@@ -773,7 +774,7 @@ impl Inner {
             pending: None,
             staged: Vec::new(),
             base: None,
-            base_refused: None,
+            base_refused: Vec::new(),
         };
         for sc in [Scope::Global, Scope::Profile] {
             let path = self.cfg.scope_path(&s.file, sc, 0);
@@ -870,20 +871,20 @@ impl Inner {
         let path = self.cfg.scope_path(&self.stores[k].file, Scope::Save, slot);
         // (a refusal holds while its file is there, or while a job for it waits: once the writer removed it (a save of
         // nothing, the slot deleted), the slot has no data. A removal that failed leaves the file, still refused)
-        if self.stores[k].base_refused.as_ref().is_some_and(|b| b.0 == slot)
+        if self.stores[k].base_refused.iter().any(|b| b.0 == slot)
             && (writer.peek(&path).is_some() || self.cfg.disk.kind(&path).is_some())
         {
             return;
         }
         self.stores[k].base = None;
-        self.stores[k].base_refused = None;
+        self.stores[k].base_refused.retain(|b| b.0 != slot);
         match writer.peek(&path) {
             Some(Some(d)) => self.stores[k].base = Some((slot, d)),
             Some(None) => self.stores[k].base = Some((slot, Data::default())),
             None => {
                 let (d, refused) = self.load_file(&self.stores[k], Scope::Save, &path);
                 match refused {
-                    Some(r) => self.stores[k].base_refused = Some((slot, r)),
+                    Some(r) => self.stores[k].base_refused.push((slot, r)),
                     None => self.stores[k].base = Some((slot, d)),
                 }
             }
@@ -896,7 +897,7 @@ impl Inner {
         self.load_base(writer, k, slot);
         let s = &mut self.stores[k];
         let w = &mut s.sc[2];
-        w.refused = s.base_refused.as_ref().filter(|b| b.0 == slot).map(|b| b.1.clone());
+        w.refused = s.base_refused.iter().find(|b| b.0 == slot).map(|b| b.1.clone());
         w.d = if w.refused.is_some() {
             Data::default()
         } else {
@@ -956,8 +957,8 @@ impl Inner {
         };
         if refused {
             // (a newer version's data: kept on the disk as it is, in the slot it was read from)
-            if !s.base_refused.as_ref().is_some_and(|b| b.0 == slot) {
-                let from = s.base_refused.as_ref().map_or(-1, |b| b.0);
+            if !s.base_refused.iter().any(|b| b.0 == slot) {
+                let from = s.base_refused.last().map_or(-1, |b| b.0);
                 host_sys::log::warn(&format!(
                     "mod storage: {}: storage.save is a newer version's, read from slot {from}: it stays there, and slot {slot} keeps none of this mod's data",
                     s.id
@@ -972,7 +973,7 @@ impl Inner {
             return;
         }
         s.base = Some((slot, d.clone()));
-        s.base_refused = None;
+        s.base_refused.retain(|b| b.0 != slot);
         self.write_scope(writer, k, Scope::Save, slot, d);
     }
 
@@ -1983,6 +1984,51 @@ mod tests {
         notes.note(Note::Written(2));
         s.frame(&main, 0, None, &mut j);
         assert_eq!(disk.text(path).as_deref(), Some(newer), "kept as it is");
+    }
+
+    #[test]
+    fn a_refusal_outlives_another_slots_load_and_a_queued_removal() {
+        host_sys::fake::reset();
+        let main = MainThread::for_tests();
+        let disk = Arc::new(MemDisk::new());
+        let newer = "{\"format\":1,\"mod\":\"a/b\",\"modVersion\":\"2.0.0\",\"scope\":\"save\",\"dataVersion\":0,\"data\":{}}\n";
+        let path = "/u/modstore/save/0001/slot_02/a~b.json";
+        let mut s = storage(&disk);
+        Arc::get_mut(&mut s.writer).unwrap().synchronous = true;
+        let mut j = Journal::new();
+        s.attach(&main, "a/b", Version::new(1, 0, 0));
+        let notes = s.notes();
+        disk.put(path, newer);
+        notes.note(Note::Read(2));
+        s.frame(&main, 0, None, &mut j);
+        assert_eq!(s.get(&main, "a/b", Scope::Save, "k").unwrap_err().class, ErrorClass::NewerData);
+        // (its deletion queued, slot 3 loaded, slot 2 again before the writer is done: still refused, the file kept)
+        s.writer.lock().jobs.push_back(Job::DeleteFile(path.into()));
+        notes.note(Note::Read(3));
+        s.frame(&main, 0, None, &mut j);
+        notes.note(Note::Read(2));
+        s.frame(&main, 0, None, &mut j);
+        assert_eq!(s.get(&main, "a/b", Scope::Save, "k").unwrap_err().class, ErrorClass::NewerData, "after slot 3");
+        // (the deletion failed: nothing waits, the file is there, and no write goes over it)
+        s.writer.lock().jobs.clear();
+        notes.note(Note::Read(3));
+        s.frame(&main, 0, None, &mut j);
+        notes.note(Note::Read(2));
+        s.frame(&main, 0, None, &mut j);
+        assert_eq!(s.get(&main, "a/b", Scope::Save, "k").unwrap_err().class, ErrorClass::NewerData, "failed removal");
+        notes.note(Note::Written(2));
+        s.frame(&main, 0, None, &mut j);
+        assert_eq!(disk.text(path).as_deref(), Some(newer), "kept as it is");
+        // (the file gone while its removal still waits: refused until the job is done, then no more)
+        crate::disk::Disk::remove_file(&*disk, Path::new(path));
+        s.writer.lock().jobs.push_back(Job::DeleteFile(path.into()));
+        notes.note(Note::Read(2));
+        s.frame(&main, 0, None, &mut j);
+        assert_eq!(s.get(&main, "a/b", Scope::Save, "k").unwrap_err().class, ErrorClass::NewerData, "job waiting");
+        s.writer.lock().jobs.clear();
+        notes.note(Note::Read(2));
+        s.frame(&main, 0, None, &mut j);
+        assert_eq!(s.get(&main, "a/b", Scope::Save, "k").unwrap(), None, "job done: no refusal");
     }
 
     #[test]
