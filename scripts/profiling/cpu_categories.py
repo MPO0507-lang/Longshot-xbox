@@ -32,16 +32,18 @@ RULES = [
     (GAME_MODULES, None, r"^(a64_|recomp_)", "runtime/other"),
 
     # ---- lifted game code (split further only by a local --guest-map) ----
-    (GAME_MODULES, r"^code_", None, "game/lifted"),
-    (GAME_MODULES, None, r"^f_[0-9a-fA-F]{8,16}$", "game/lifted"),
+    # (the Rust builder's units are lifted_*, lifted_hot_*, lifted_cold_*; the old builder's code_*. A function split in pieces
+    # is f_<entry>.p<n>, a mod's switched-off body f_<entry>__s<n>)
+    (GAME_MODULES, r"^(code_|lifted_)", None, "game/lifted"),
+    (GAME_MODULES, None, r"^f_[0-9a-fA-F]{8,16}(\.\w+|__s\d+)?$", "game/lifted"),
 
-    # ---- the runtime that lifted code needs (builder/rt/, gen/rt/ of a build) ----
-    (GAME_MODULES, r"^a64_hooks", None, "runtime/hooks"),
-    (GAME_MODULES, r"^a64_", r"lookup|site_call|dispatch|resolve", "runtime/indirect-calls"),
-    (GAME_MODULES, r"^a64_", r"fpx|fpe|fma|recp|rsqrt|fp_", "runtime/float"),
-    (GAME_MODULES, r"^a64_", r"mark|excl|monitor|ldxr|stxr|cas|atomic", "runtime/atomics-and-marks"),
-    (GAME_MODULES, r"^a64_", r"poll|yield|ckpt", "runtime/polls"),
-    (GAME_MODULES, r"^a64_", None, "runtime/other"),
+    # ---- the runtime that lifted code needs (builder/rt/, gen/rt/ of a build; the Rust builder's lift_a64_rt) ----
+    (GAME_MODULES, r"^(lift_)?a64_hooks", None, "runtime/hooks"),
+    (GAME_MODULES, r"^(lift_)?a64_", r"lookup|site_call|dispatch|resolve", "runtime/indirect-calls"),
+    (GAME_MODULES, r"^(lift_)?a64_", r"fpx|fpe|fma|recp|rsqrt|fp_", "runtime/float"),
+    (GAME_MODULES, r"^(lift_)?a64_", r"mark|excl|monitor|ldxr|stxr|cas|atomic", "runtime/atomics-and-marks"),
+    (GAME_MODULES, r"^(lift_)?a64_", r"poll|yield|ckpt", "runtime/polls"),
+    (GAME_MODULES, r"^(lift_)?a64_", None, "runtime/other"),
 
     # ---- the HLE OS layer (host/) ----
     # (HOS_NATIVE_SYNC_FAST: the same calls on game/crates/hos-sync, whose code is in the game's Rust library)

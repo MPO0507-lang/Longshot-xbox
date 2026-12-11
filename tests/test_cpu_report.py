@@ -8,7 +8,7 @@ game/crates/hos-sync's functions in it are os/sync; with a broken variant: the o
 
     python -I -B tests/test_cpu_report.py
 """
-import importlib, json, os, re, shutil, subprocess, sys, tempfile
+import importlib, json, re, shutil, subprocess, sys, tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -38,7 +38,11 @@ GAME_MAP = """ longshot-game
  0001:00000000       hos_sync_mutex_lock        0000000140001000     longshot_game_rs.o
  0001:00001000       _ZN8hos_sync4prim10mutex_lock17h0123456789abcdefE 0000000140002000     longshot_game_rs.o
  0001:00002000       f_80001000                 0000000140003000     code_hot_1.o
+ 0001:00003000       f_80002000.p2              0000000140004000     lifted_hot_80002000.o
+ 0001:00004000       site_call                  0000000140005000     lift_a64_rt.o
 """
+# (the Rust builder's objects: a hot function's piece, the indirect-call helper of its runtime)
+PIECE_SAMPLES = ["0 sead::MainThread|longshot-game.exe+4010", "2 sead::MainThread|longshot-game.exe+5010"]
 GAME_SAMPLES = ["0 sead::MainThread|longshot-game.exe+1010", "2 sead::MainThread|longshot-game.exe+2010",
                 "4 sead::MainThread|longshot-game.exe+3010", "6 sead::MainThread|longshot-game.exe+3010"]
 VK_MAP = """ longshot_vk
@@ -193,6 +197,16 @@ def main():
         named = 'GAME_MODULES = r"^longshot(-game)?(\\.exe)?$"'
         if cats.count(named) != 1 or game_named(run(Path(t), cats.replace(named, 'GAME_MODULES = r"^(longshot\\.exe|longshot)$"'), samples=GAME_SAMPLES)):
             failures.append("CONTROL: with the game's module matched under its older name alone, longshot-game.exe's frames must be unclassified")
+        # (the Rust builder's objects: lifted_hot_*'s piece f_<entry>.p2 is game code, lift_a64_rt's site_call an indirect call;
+        # broken variant: the old builder's object names alone leave both unclassified)
+        def pieces(text):
+            view = text.split("## By category: who executes it")[0]
+            return all(" 50.0 " in (row(view, cat) or "") for cat in ("game/lifted", "runtime/indirect-calls")) and not row(view, "**unclassified**")
+        if not pieces(run(Path(t), guest=False, samples=PIECE_SAMPLES)):
+            failures.append("a lifted_hot_ piece and lift_a64_rt's site_call should be game/lifted and runtime/indirect-calls, half a core each")
+        old = cats.replace('r"^(code_|lifted_)"', 'r"^code_"').replace(r'(\.\w+|__s\d+)?$', '$').replace('r"^(lift_)?a64_', 'r"^a64_')
+        if old == cats or pieces(run(Path(t), old, guest=False, samples=PIECE_SAMPLES)):
+            failures.append("CONTROL: with the old builder's object names alone, the pieces and site_call must be unclassified")
         # (what may be published: no guest map, so no guest address and no game subsystem; lifted code is one row)
         pub = run(Path(t), guest=False, samples=SAMPLES + ["6 Thread_8000abcd|longshot.exe+1010"])   # (an unnamed thread)
         if re.search(r"Thread_[0-9a-fA-F]{8}", pub) or "unnamed thread" not in pub:
