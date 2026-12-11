@@ -118,7 +118,7 @@ def main():
     # sampled runs through perf.py's own reader and categories, with made-up maps: per layer, category, thread, function
     maps = {"longshot-game.map": ("longshot-game", "0000000140000000", [("f_80001000", "code_hot_1.o"),
             ("nvnQueueSubmit", "host_nvn_native.o"), ("a64_lookup", "a64_rt.o"),
-            ("f_180002000", "code_hot_1.o"), ("f_80001000__s0", "code_hot_1.o"), ("f_80001000.cold.1", "lifted_80001000.o")]),
+            ("f_180002000", "code_hot_1.o"), ("f_80001000__s0", "code_hot_1.o"), ("f_80001000__s0.cold.1", "lifted_80001000.o")]),
             "longshot_vk.map": ("longshot_vk", "0000000180000000", [("_ZN5mkwvk4drawEi", "vk_vk_draw.o")]),
             "ntdll.dll.map": ("ntdll", "0000000180000000", [("NtWaitForSingleObject", "ntdll.o")])}
     with tempfile.TemporaryDirectory() as t:
@@ -138,7 +138,7 @@ def main():
             "4 Presentation_Thread|ntdll.dll+1010;longshot_vk.dll+1010",    # waiting: off the CPU
             "4 Sleeper|ntdll.dll+1010",                                     # a thread that only waits
             "# t0_ns 900",                                                  # resumed: its ms start again
-            "0 sead::MainThread|longshot-game.exe+6010",                     # f_80001000.cold.1: LLVM's cold part of it
+            "0 sead::MainThread|longshot-game.exe+6010",                     # f_80001000__s0.cold.1: LLVM's cold part of a mod body
             "0 Worker|longshot-game.exe+4010",                               # f_180002000: the wrapped body of f_80002000
             "2 Worker|longshot-game.exe+5010"]) + "\n", encoding="utf-8")   # f_80001000__s0: a mod's switched-off body
         gaps = []

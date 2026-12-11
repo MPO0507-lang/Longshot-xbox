@@ -154,8 +154,9 @@ def load_guest(rows):
 
 
 def guest_row(sym):
-    """the guest map's row of a lifted function f_<guest address>: None when not lifted or no map, () when unmapped"""
-    m = re.match(r"^f_([0-9a-fA-F]{8,16})$", sym)
+    """the guest map's row of a lifted function f_<guest address> (or a body or part of it: __s<n>, .p<n>, .cold.<n>): None
+    when not lifted or no map, () when unmapped"""
+    m = re.match(r"^f_([0-9a-fA-F]{8,16})(?:__s\d+)?(?:\.\w+)*$", sym)
     if not m or not GUEST["rows"]:
         return None
     a = int(m.group(1), 16)

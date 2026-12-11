@@ -28,7 +28,7 @@ RULES = [
     # ---- runtime helpers compiled into the lifted code's own objects: by name first, so they are not counted as game ----
     (GAME_MODULES, None, r"^(a64_v?fpx|recomp_fpe|recomp_fp_estimate|recomp_fp)", "runtime/float"),
     (GAME_MODULES, None, r"^a64_.*(lookup|site_call|dispatch|resolve)", "runtime/indirect-calls"),
-    (GAME_MODULES, None, r"^a64_.*(mark|excl|monitor|atomic)", "runtime/atomics-and-marks"),
+    (GAME_MODULES, None, r"^(a64_.*(mark|excl|monitor|atomic)|recomp_(ldx|stx|clrex))", "runtime/atomics-and-marks"),
     (GAME_MODULES, None, r"^(a64_|recomp_)", "runtime/other"),
 
     # (the Rust builder's helpers emitted into each lifted unit: lifter.fp.add.f32.f32.i64 and the like)
@@ -39,7 +39,7 @@ RULES = [
     # (the Rust builder's units are lifted_*, lifted_hot_*, lifted_cold_*; the old builder's code_*. A function split in pieces
     # is f_<entry>.p<n> (and LLVM's cold parts f_<entry>.cold.<n>), a mod's switched-off body f_<entry>__s<n>)
     (GAME_MODULES, r"^(code_|lifted_)", None, "game/lifted"),
-    (GAME_MODULES, None, r"^f_[0-9a-fA-F]{8,16}((\.\w+)+|__s\d+)?$", "game/lifted"),
+    (GAME_MODULES, None, r"^f_[0-9a-fA-F]{8,16}(__s\d+)?(\.\w+)*$", "game/lifted"),
 
     # ---- the runtime that lifted code needs (builder/rt/, gen/rt/ of a build; the Rust builder's lift_a64_rt) ----
     (GAME_MODULES, r"^(lift_)?a64_hooks", None, "runtime/hooks"),

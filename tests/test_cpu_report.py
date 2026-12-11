@@ -40,11 +40,11 @@ GAME_MAP = """ longshot-game
  0001:00002000       f_80001000                 0000000140003000     code_hot_1.o
  0001:00003000       f_80002000.p2              0000000140004000     lifted_hot_80002000.o
  0001:00004000       site_call                  0000000140005000     lift_a64_rt.o
- 0001:00005000       f_80003000.cold.1          0000000140006000     zz_moved.o
+ 0001:00005000       f_80003000__s1.cold.1      0000000140006000     zz_moved.o
  0001:00006000       blk_entry                  0000000140007000     lifted_cold_80004000.o
  0001:00007000       lifter.fp.add.f32.f32.i64  0000000140008000     lifted_hot_80002000.o
 """
-# (the Rust builder's objects: a hot function's piece, the indirect-call helper of its runtime, a cold part by its name alone,
+# (the Rust builder's objects: a hot function's piece, the indirect-call helper of its runtime, a mod body's cold part by its name alone,
 # a lifted unit's symbol by its object alone, a float helper emitted into a lifted unit)
 PIECE_SAMPLES = ["0 sead::MainThread|longshot-game.exe+4010", "2 sead::MainThread|longshot-game.exe+5010",
                  "4 sead::MainThread|longshot-game.exe+6010", "6 sead::MainThread|longshot-game.exe+7010",
@@ -212,11 +212,16 @@ def main():
         if not pieces(run(Path(t), guest=False, samples=PIECE_SAMPLES)):
             failures.append("the Rust builder's piece, cold part and unit symbol should be game/lifted (60 %), site_call and lifter.fp "
                             "runtime (20 % each), none unclassified")
-        for what, a, b in (("objects", 'r"^(code_|lifted_)"', 'r"^code_"'), ("suffixes", r'((\.\w+)+|__s\d+)?$"', '$"'),
+        for what, a, b in (("objects", 'r"^(code_|lifted_)"', 'r"^code_"'), ("suffixes", r'(__s\d+)?(\.\w+)*$"', '$"'),
                            ("runtime object", 'r"^(lift_)?a64_', 'r"^a64_'), ("lifter helpers", 'r"^lifter\\.fp\\."', 'r"^nothing"')):
             old = cats.replace(a, b)
             if old == cats or pieces(run(Path(t), old, guest=False, samples=PIECE_SAMPLES)):
                 failures.append(f"CONTROL: with the {what} rule taken back, the Rust builder's frames must not all be named")
+        # (with a guest map, a piece and a mod body's cold part go to their function's subsystem, as the function itself)
+        sub = run(Path(t), samples=PIECE_SAMPLES).split("## By category: who executes it")[0]
+        if " 40.0 " not in (row(sub, "game/main/core") or "") or " 20.0 " not in (row(sub, "game/lifted") or ""):
+            failures.append("with --guest-map, f_<entry>.p2 and f_<entry>__s1.cold.1 should be game/main/core (40 %), the unit's "
+                            "own symbol game/lifted (20 %)")
         # (what may be published: no guest map, so no guest address and no game subsystem; lifted code is one row)
         pub = run(Path(t), guest=False, samples=SAMPLES + ["6 Thread_8000abcd|longshot.exe+1010"])   # (an unnamed thread)
         if re.search(r"Thread_[0-9a-fA-F]{8}", pub) or "unnamed thread" not in pub:

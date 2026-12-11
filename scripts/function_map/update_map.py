@@ -571,7 +571,7 @@ def read_samples(runs, maps, readobj, fn_of, gaps, top=8):
 
     def gaddr(key):   # the guest address (hex) of a lifted function's symbol: f_<address>, its wrapped body f_1<entry>,
         # a mod's switched-off body f_<entry>__s<n>, a split piece f_<entry>.<part> (.cold.<n>); None for any other symbol
-        m = re.fullmatch(r"f_([0-9a-f]{8,16})(?:__s\d+|(?:\.\w+)+)?", key)
+        m = re.fullmatch(r"f_([0-9a-f]{8,16})(?:__s\d+)?(?:\.\w+)*", key)
         if not m:
             return None
         h = m.group(1)
@@ -639,9 +639,11 @@ def read_samples(runs, maps, readobj, fn_of, gaps, top=8):
     # (the frame rate over all runs: frames / time, each run's time its instants; none unless every run has one)
     fps = round(sum(n * f for n, f in rates) / inst, 2) if all(f for _, f in rates) else None
     # (C++ and Rust names shown demangled, without their parameters: llvm-cxxfilt beside --readobj, else symbols.demangler())
-    shown = sorted({k for c in catfn.values() for k in c} | {k for f in t_fn.values() for k, _ in f})
+    shown = sorted({k for c in catfn.values() for k, _ in c.most_common(top)}
+                   | {k for f in t_fn.values() for (k, _), _ in f.most_common(top)})
     mangled = [k for k in shown if k.startswith(("_Z", "_R"))]
-    side = shutil.which("llvm-cxxfilt", path=str(Path(readobj).parent)) if readobj else None
+    ro = (shutil.which(readobj) or readobj) if readobj else None   # (--readobj llvm-readobj: the one on PATH)
+    side = shutil.which("llvm-cxxfilt", path=str(Path(ro).parent)) if ro else None
     tool = (side or psym.demangler()) if mangled else None
     nice = {}
     if tool:
@@ -652,7 +654,7 @@ def read_samples(runs, maps, readobj, fn_of, gaps, top=8):
                 out = subprocess.run([tool], stdin=f, capture_output=True, timeout=120).stdout.decode("utf-8", "replace").splitlines()
             if len(out) == len(mangled):
                 full = dict(zip(mangled, out))
-                short = collections.Counter(psym.bare(d) for d in out)
+                short = collections.Counter([psym.bare(d) for d in out] + [k for k in shown if k not in full])
                 # (an overload keeps its parameters when another shown name has the same short form)
                 nice = {m: psym.bare(d) if short[psym.bare(d)] == 1 else d for m, d in full.items()}
         except (OSError, subprocess.SubprocessError):
