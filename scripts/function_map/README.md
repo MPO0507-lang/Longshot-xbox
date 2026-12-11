@@ -53,7 +53,8 @@ charged to the function it was in; a thread waiting in the system is off the CPU
 
 *Size by: Measured time* draws the treemap from the samples instead of the play profile's estimate, and a function's
 details show its measured share. REPORT.md gets the same tables. `--readobj` names system DLLs' frames; without it
-they are one row per DLL. Time in percent is of one core (threads add up past 100 %), ms is of a frame when every run's
+they are one row per DLL. C++ and Rust names are shown demangled, without their parameters, when `llvm-cxxfilt` is
+beside `--readobj` or found as `perf.py` finds it. Time in percent is of one core (threads add up past 100 %), ms is of a frame when every run's
 `load.json` gives its frame rate and its samples cover only that window (`sample-window.json` with `cut_ok`, as `run_profile.py --sample-window`
 writes it); otherwise only percentages.
 

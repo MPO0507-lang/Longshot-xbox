@@ -119,7 +119,7 @@ def main():
     maps = {"longshot-game.map": ("longshot-game", "0000000140000000", [("f_80001000", "code_hot_1.o"),
             ("nvnQueueSubmit", "host_nvn_native.o"), ("a64_lookup", "a64_rt.o"),
             ("f_180002000", "code_hot_1.o"), ("f_80001000__s0", "code_hot_1.o")]),
-            "longshot_vk.map": ("longshot_vk", "0000000180000000", [("draw_one", "vk_vk_draw.o")]),
+            "longshot_vk.map": ("longshot_vk", "0000000180000000", [("_ZN5mkwvk4drawEi", "vk_vk_draw.o")]),
             "ntdll.dll.map": ("ntdll", "0000000180000000", [("NtWaitForSingleObject", "ntdll.o")])}
     with tempfile.TemporaryDirectory() as t:
         for f, (mod, base, rows) in maps.items():
@@ -156,6 +156,9 @@ def main():
     assert th["Sleeper"]["cpu"] == 0 and th["Sleeper"]["busy"] == 0, th["Sleeper"]
     assert ["f_80002000", "game/lifted", 20.0, 9] in th["Worker"]["top"], th["Worker"]["top"]   # (the wrapped body, by its function)
     assert not gaps, gaps
+    # (a C++ name shown demangled, without its parameters, when a demangler is on this PC; as it is without one)
+    shown = "mkwvk::draw" if sys.modules["profiling.symbols"].demangler() else "_ZN5mkwvk4drawEi"
+    assert ["render/draw-translation", "render", 20.0, [[shown, 20.0, -1]]] in S["cats"], S["cats"]
     print("PASS: read_samples: layers (the NVN bridge with NVN to Vulkan), categories, threads and their own game functions; "
           "waits off the CPU, a resume's instants apart, a wrapped body on its function")
     rep = um.measured(S)

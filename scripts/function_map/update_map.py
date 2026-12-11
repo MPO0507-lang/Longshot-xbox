@@ -564,7 +564,7 @@ POOLS = ("ModuleSystemWorker", "BaseProcExecutor", "NavMeshCAStepDepWorker")
 def read_samples(runs, maps, readobj, fn_of, gaps, top=8):
     """Sampled runs (perf.py's reader and categories): per function, thread, layer and category, % of one core
     (samples / sampling instants, all runs together); a sample whose leaf waits in a system call is off the CPU"""
-    from profiling import cpu as pcpu, samples as psamples
+    from profiling import cpu as pcpu, samples as psamples, symbols as psym
     if not (Path(maps) / "longshot-game.map").exists():
         sys.exit(f"update_map: no longshot-game.map in {maps}: give --maps the maps of the build that ran")
     names = pcpu.Names(str(maps), readobj or shutil.which("llvm-readobj"), game_detail=True)
@@ -638,12 +638,27 @@ def read_samples(runs, maps, readobj, fn_of, gaps, top=8):
                     "counted as on the CPU")
     # (the frame rate over all runs: frames / time, each run's time its instants; none unless every run has one)
     fps = round(sum(n * f for n, f in rates) / inst, 2) if all(f for _, f in rates) else None
+    # (C++ and Rust names shown demangled, without their parameters: llvm-cxxfilt beside --readobj, else symbols.demangler())
+    shown = sorted({k for c in catfn.values() for k in c} | {k for f in t_fn.values() for k, _ in f})
+    mangled = [k for k in shown if k.startswith(("_Z", "_R"))]
+    side = Path(readobj).with_name("llvm-cxxfilt" + Path(readobj).suffix) if readobj else None
+    tool = str(side) if side and side.is_file() else psym.demangler() if mangled else None
+    nice = {}
+    if tool:
+        try:
+            out = subprocess.run([tool], input="\n".join(mangled) + "\n", capture_output=True, text=True, encoding="utf-8",
+                                 errors="replace", timeout=120).stdout.splitlines()
+            if len(out) == len(mangled):
+                nice = {m: psym.bare(d) for m, d in zip(mangled, out)}
+        except (OSError, subprocess.SubprocessError):
+            pass
+    lab = lambda k: nice.get(k, k)
     return {"runs": [Path(r).name for r in runs], "fps": fps, "instants": inst, "layers": LAYERS,
-            "cats": [[c, layer_of(c), pc(n), [[k, pc(m), gidx(k)] for k, m in catfn[c].most_common(top)]] for c, n in cat.most_common()],
+            "cats": [[c, layer_of(c), pc(n), [[lab(k), pc(m), gidx(k)] for k, m in catfn[c].most_common(top)]] for c, n in cat.most_common()],
             "fn": {str(i): pc(n) for i, n in fn.items()},
             "threads": [{"name": t, "pool": t.startswith(POOLS), "cpu": pc(t_cpu[t]), "busy": round(100 * t_cpu[t] / n, 1),
                          "lay": {k: pc(m) for k, m in t_lay[t].most_common()},
-                         "top": [[k, c, pc(m), gidx(k)] for (k, c), m in t_fn[t].most_common(top)],
+                         "top": [[lab(k), c, pc(m), gidx(k)] for (k, c), m in t_fn[t].most_common(top)],
                          "fns": {str(i): pc(m) for i, m in t_game[t].items()}}
                         for t, n in sorted(t_all.items(), key=lambda tn: (-t_cpu[tn[0]], tn[0]))]}
 
