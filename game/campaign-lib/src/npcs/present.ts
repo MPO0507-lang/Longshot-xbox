@@ -11,7 +11,7 @@ import player from "longshot/player";
 import { placed, turnOf, walkPathOf } from "../maps/places.ts";
 import { campaignMap, inMap } from "../maps/names.ts";
 import { copies } from "./catalog.ts";
-import { copyRef } from "./names.ts";
+import { copyRef, sharingSchedule } from "./names.ts";
 import { type Action, type Npc, actionAt } from "./npc.ts";
 
 type V = { x: number; y: number; z: number };
@@ -119,13 +119,14 @@ export function presentNow(npcs: readonly Npc[]): Present[] {
 export const takenIn = (npc: Npc, game: string | null): boolean =>
   !!npc.takes && game !== null && (game === npc.takes.map || game === `${npc.takes.map}_${npc.age === "child" ? "Child" : "Adult"}`);
 
-/** A taken character as the game lists it in the map Link is in: the actor of its file there (the nearest to Link when
- *  the map places it twice: the list names no placement), or null (another map, the other age, asleep far from Link,
- *  or gone by the game's own story). */
+/** A taken character as the game lists it in the map Link is in: the actor of its file there, or of a variant that
+ *  shares its schedule file (`sharingSchedule`: its day and talk are theirs too, the Kokiri keeper's `_ShortStock`);
+ *  the nearest to Link when the map places more than one (the list names no placement), or null (another map, the
+ *  other age, asleep far from Link, or gone by the game's own story). */
 export function takenHere(npc: Npc) {
   const s = gameState();
   if (!takenIn(npc, s.map)) return null;
-  const all = list({ file: npc.takes!.actor, limit: 8 });
+  const all = sharingSchedule(npc.takes!.actor).flatMap((file) => list({ file, limit: 8 }));
   const p = all.length > 1 ? player.state()?.position : undefined;
   if (!p) return all[0] ?? null;
   const far = (a: (typeof all)[number]): number => (a.position ? Math.hypot(a.position.x - p.x, a.position.z - p.z) : Infinity);

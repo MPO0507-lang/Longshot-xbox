@@ -10,13 +10,12 @@ import { type Gift, itemName, readGift } from "../items/gift.ts";
 import { prizeFlag } from "../minigames/catalog.ts";
 
 /** One line the NPC says: its text in the game's message box (read wrapped into the box's lines: `boxed`), with a sound of the dialog's folder (its path in the
- *  campaign, as read) played on the NPC as the line shows (none: the NPC's voice), the game's animation of its look
- *  (`ASName`: one its look's own talk plays, `TalkMonolog`) as it speaks, and a face (`actors.expression`). */
+ *  campaign, as read) played on the NPC as the line shows (none: the NPC's voice), and the game's animation of its look
+ *  (`ASName`: one its look's own talk plays, `TalkMonolog`) as it speaks. No face: refused (`expression`, Not yet). */
 export type Inquiry = {
   readonly text: Localized;
   readonly sound?: string;
   readonly animation?: string;
-  readonly expression?: string;
 };
 
 /** When a trigger speaks: every condition it names holds (none: always). `step` and `waiting` name a quest's step as
@@ -119,12 +118,15 @@ function readInquiry(v: Json, at: At): Inquiry {
   const o = object(v, at, ["text", "sound", "animation", "expression"]);
   const sound = optional(o, "sound", at, (x, a) => path(x, a, SOUND));
   const animation = optional(o, "animation", at, (x, a) => text(x, a, { pattern: CLIP }));
-  const expression = optional(o, "expression", at, (x, a) => text(x, a, { pattern: CLIP }));
+  // (a line shows in the game's talk, an event: a mod's face (`actors.expression`) plays in play only, so it would never
+  // show. Refused, saying why, until a face the talk's flow plays itself is found: Not yet in the docs)
+  if (o.expression !== undefined) {
+    at.field("expression").fail("a line's face is not shown yet: the line shows in the game's talk, an event, and a mod's face (actors.expression) plays in play only; the line's animation (\"animation\", the talk's own ASName) plays");
+  }
   return {
     text: boxed(localized(o.text ?? at.field("text").fail("wants what the NPC says"), at.field("text")), at.field("text")),
     ...(sound !== undefined ? { sound } : {}),
     ...(animation !== undefined ? { animation } : {}),
-    ...(expression !== undefined ? { expression } : {}),
   };
 }
 
