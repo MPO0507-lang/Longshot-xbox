@@ -50,6 +50,9 @@ pub(super) fn plants_ok(c: &Content, d: &Json) -> R<String> {
             "plants' \"age\" is \"child\" or \"adult\", or \"none\" (a map of no age): the two maps' plants are two files"
         );
     }
+    if own_map(c, d).is_some() && age != Some("none") {
+        bail!("plants in a map of the mod's have \"age\": \"none\" (a map of the mod's has one version)");
+    }
     if !str_field(d, "map").is_some_and(|m| map_name_ok(m, age)) {
         bail!("plants' \"map\" is a map's name");
     }
@@ -169,10 +172,17 @@ pub(super) fn files(c: &Content, g: &Game<'_>) -> Result<Vec<(String, OutputFile
             .ok_or_else(|| fail(format!("the game's {} cannot be read", scene_file(&scene))))?;
         let grid = grid_of(&settings);
         let source_path = format!("Foliage/Placement/Scene/{folder}/{}.{scene}.{game_kind}.flnt.zs", s.like);
-        let source = f
+        let bytes = f
             .file(&source_path)
-            .and_then(|b| Foliage::read(&b))
             .ok_or_else(|| fail(format!("the game's map {} has no {kind} ({source_path})", s.like)))?;
+        // (a game map's file is served whole with the plants added: one this would not write back as it was is left
+        // alone; a map of the mod's only takes plants of it)
+        let read = if s.own { Foliage::read(&bytes) } else { Foliage::read_exact(&bytes) };
+        let source = read.ok_or_else(|| {
+            fail(format!(
+                "the game's {source_path} cannot be read (a layout of the file this does not write back the same)"
+            ))
+        })?;
         let mut made = if s.own { Foliage { ranges: source.ranges, ..Foliage::default() } } else { source.clone() };
         for e in list {
             let fail = |why: String| OutputError::Plants { plants: e.name.clone(), why };
@@ -214,6 +224,13 @@ pub(super) fn files(c: &Content, g: &Game<'_>) -> Result<Vec<(String, OutputFile
             Some(Node::Dict(d)) => d,
             _ => Dict::new(),
         };
+        // (every kind off but those placed: the game's scenes switch the grid kinds, Forest and Frost; any other a
+        // scene has is off too, as its files are the map it is like's)
+        let switches: Vec<Vec<u8>> =
+            root.iter().map(|(k, _)| k).filter(|k| k.starts_with(b"IsEnable")).map(<[u8]>::to_vec).collect();
+        for k in switches {
+            root.set(k, Node::Bool(false));
+        }
         for (_, kind, _) in KINDS {
             root.set(format!("IsEnable{kind}"), Node::Bool(kinds.contains(&kind)));
         }
@@ -256,5 +273,187 @@ mod tests {
             r#"{"id": "Lawn", "map": "Village", "age": "child", "kind": "turf", "plant": 0, "points": [[0, 1, 2]]}"#;
         c.declare("plants", fine.as_bytes()).unwrap();
         assert!(files(&c, &Game::default()).unwrap().is_empty(), "no game to read: nothing made");
+        let glade = c.declare("map", br#"{"id": "Glade", "like": "Village_Child"}"#).unwrap();
+        let def = format!(
+            r#"{{"id": "G", "map": "{glade}", "age": "child", "kind": "turf", "plant": 0, "points": [[0, 0, 0]]}}"#
+        );
+        let said = c.declare("plants", def.as_bytes()).unwrap_err().to_string();
+        assert!(said.contains("\"age\": \"none\""), "{said}");
+    }
+
+    /// A game of hand-made files: a map `Village_Child` whose parameters name its foliage through a parent, its scene, and
+    /// its turf (plants 0 and 2, two cells) and moss files.
+    struct Files(Vec<(String, Vec<u8>)>);
+
+    impl GameFiles for Files {
+        fn model_of(&self, _: &str) -> Result<super::super::GameModel, String> {
+            Err(String::new())
+        }
+        fn file(&self, path: &str) -> Option<Vec<u8>> {
+            self.0.iter().find(|(p, _)| p == path).map(|(_, b)| b.clone())
+        }
+        fn schedule_of(&self, actor: &str) -> Result<super::super::GameSchedule, String> {
+            Ok(super::super::GameSchedule::named(actor))
+        }
+        fn runs(&self, _: &str) -> Result<bool, String> {
+            Ok(true)
+        }
+    }
+
+    const TURF: &str = "Foliage/Placement/Scene/Village/Village_Child.VillageScene.Turf.flnt.zs";
+    const MOSS: &str = "Foliage/Placement/Scene/Village/Village_Child.VillageScene.Moss.flnt.zs";
+
+    fn doc(entries: Vec<(&str, Node)>) -> Vec<u8> {
+        let mut d = Dict::new();
+        for (k, v) in entries {
+            d.set(k, v);
+        }
+        Document { big_endian: false, version: 7, root: Some(Node::Dict(d)) }.write().unwrap()
+    }
+
+    fn turf() -> Foliage {
+        let mut f = Foliage { ranges: [0.5, 0.25, 0.0, 0.0, 0.0, 0.0], ..Foliage::default() };
+        let rec = |plant: u8, k: u8| [k, k, k, 1, 2, plant, 0, 255, 51, 0, 0, 4];
+        f.cells.insert([127, 140, 127, 0], vec![rec(0, 1), rec(2, 2), rec(0, 3)]);
+        f.cells.insert([128, 140, 127, 0], vec![rec(0, 4)]);
+        f
+    }
+
+    fn game(turf_bytes: Vec<u8>) -> Files {
+        let mut banc = Dict::new();
+        banc.set("Main", Node::string("Work/Banc/Scene/Village/Village_Child.bcett.json"));
+        Files(vec![
+            (
+                "Banc/GameBancParam/Village_Child.game__banc__GameBancParam.bgyml".to_owned(),
+                doc(vec![
+                    ("$parent", Node::string("Work/Banc/GameBancParam/VillageBase.game__banc__GameBancParam.gyml")),
+                    ("Banc", Node::Dict(banc)),
+                ]),
+            ),
+            (
+                "Banc/GameBancParam/VillageBase.game__banc__GameBancParam.bgyml".to_owned(),
+                doc(vec![(
+                    "FoliageScene",
+                    Node::string("Work/Foliage/ResFoliageScene/VillageScene.game__foliage__ResFoliageScene.gyml"),
+                )]),
+            ),
+            (
+                scene_file("VillageScene"),
+                doc(vec![
+                    ("GridSize", Node::Float(4.0)),
+                    ("IsEnableTurf", Node::Bool(true)),
+                    ("IsEnableMoss", Node::Bool(true)),
+                    ("IsEnableForest", Node::Bool(true)),
+                    ("IsEnableTallGrass", Node::Bool(true)),
+                ]),
+            ),
+            (TURF.to_owned(), turf_bytes),
+            (MOSS.to_owned(), [5u8, 0, 0, 0].to_vec()),
+        ])
+    }
+
+    fn lawn(c: &mut Content, id: &str, plant: u8, points: &str) {
+        let def = format!(
+            r#"{{"id": "{id}", "map": "Village", "age": "child", "kind": "turf", "plant": {plant}, "points": {points}}}"#
+        );
+        c.declare("plants", def.as_bytes()).unwrap();
+    }
+
+    fn made(c: &Content, f: &Files) -> Result<Vec<(String, OutputFile)>, OutputError> {
+        files(c, &Game { files: Some(f), ..Game::default() })
+    }
+
+    fn bytes(out: &[(String, OutputFile)], path: &str) -> Vec<u8> {
+        match out.iter().find(|(p, _)| p == path) {
+            Some((_, OutputFile::Bytes(b))) => b.clone(),
+            _ => panic!("no {path}: {:?}", out.iter().map(|(p, _)| p).collect::<Vec<_>>()),
+        }
+    }
+
+    #[test]
+    fn plants_go_into_the_game_maps_own_file_found_through_its_parameters() {
+        let f = game(turf().write());
+        let mut c = Content::new("a/b", "");
+        // (cells of 4 m, 127 at the middle: [1, 53, 1] is the cell [z 127, y 140, x 127] the file has, [-1, 53, 1] a new one)
+        lawn(&mut c, "A", 0, "[[1, 53, 1], [1.5, 53, 1]]");
+        lawn(&mut c, "B", 2, "[[-1, 53, 1]]");
+        let out = made(&c, &f).unwrap();
+        assert_eq!(out.len(), 1, "two declarations of one kind of one map: one file");
+        let back = Foliage::read(&bytes(&out, &format!("romfs/{TURF}"))).unwrap();
+        assert_eq!(back.records_of(0).len(), 3 + 2);
+        assert_eq!(back.records_of(2).len(), 1 + 1);
+        assert_eq!(back.cells.len(), 3, "a point in a cell it has, and one in a new cell");
+        assert_eq!(back.cells[&[127, 140, 127, 0]].len(), 3 + 2);
+        assert_eq!(back.ranges, turf().ranges, "the game's file's own");
+        // (what is not added is as it was)
+        let mut without = back.clone();
+        without.cells.get_mut(&[127, 140, 127, 0]).unwrap().truncate(3);
+        without.cells.remove(&[127, 140, 126, 0]);
+        assert_eq!(without.write(), turf().write());
+        // (the same at every start)
+        assert_eq!(made(&c, &f).unwrap(), out);
+    }
+
+    #[test]
+    fn plants_say_what_is_wrong() {
+        let f = game(turf().write());
+        let mut c = Content::new("a/b", "");
+        lawn(&mut c, "A", 7, "[[0, 50, 0]]");
+        let e = made(&c, &f).unwrap_err().to_string();
+        assert!(e.contains("has no turf of plant 7: it has [0, 2]"), "{e}");
+        let mut c = Content::new("a/b", "");
+        lawn(&mut c, "A", 0, "[[5000, 50, 0]]");
+        let e = made(&c, &f).unwrap_err().to_string();
+        assert!(e.contains("the point 1 is farther out"), "{e}");
+        let mut c = Content::new("a/b", "");
+        let def = r#"{"id": "M", "map": "Village", "age": "child", "kind": "moss", "plant": 0, "points": [[0, 0, 0]]}"#;
+        c.declare("plants", def.as_bytes()).unwrap();
+        let e = made(&c, &f).unwrap_err().to_string();
+        assert!(e.contains("cannot be read"), "{e}");
+        let mut c = Content::new("a/b", "");
+        let def =
+            r#"{"id": "S", "map": "Village", "age": "child", "kind": "stone", "plant": 0, "points": [[0, 0, 0]]}"#;
+        c.declare("plants", def.as_bytes()).unwrap();
+        let e = made(&c, &f).unwrap_err().to_string();
+        assert!(e.contains("has no stone"), "{e}");
+        // (a game file this would not write back as it was: left alone, the plants refused)
+        let mut odd = turf().write();
+        let first: [u8; 4] = odd[0x20..0x24].try_into().unwrap();
+        odd.copy_within(0x24..0x28, 0x20);
+        odd[0x24..0x28].copy_from_slice(&first);
+        let mut c = Content::new("a/b", "");
+        lawn(&mut c, "A", 0, "[[0, 50, 0]]");
+        let e = made(&c, &game(odd)).unwrap_err().to_string();
+        assert!(e.contains("does not write back the same"), "{e}");
+    }
+
+    #[test]
+    fn a_map_of_the_mods_gets_files_and_a_scene_of_its_own() {
+        let f = game(turf().write());
+        let mut c = Content::new("a/b", "");
+        let glade = c.declare("map", br#"{"id": "Glade", "like": "Village_Child"}"#).unwrap();
+        let def = format!(
+            r#"{{"id": "G", "map": "{glade}", "age": "none", "kind": "turf", "plant": 2, "points": [[0, 3, 0]]}}"#
+        );
+        c.declare("plants", def.as_bytes()).unwrap();
+        let out = made(&c, &f).unwrap();
+        let own =
+            Foliage::read(&bytes(&out, &format!("romfs/Foliage/Placement/Scene/{glade}/{glade}.{glade}.Turf.flnt.zs")))
+                .unwrap();
+        assert_eq!(own.records_of(2).len(), 1, "its own plants alone");
+        assert_eq!(own.cells.values().flatten().count(), 1);
+        assert_eq!(own.ranges, turf().ranges);
+        let scene = Document::read(&bytes(&out, &format!("romfs/{}", scene_file(&glade)))).unwrap().root.unwrap();
+        let on = |k: &str| scene.get(k).cloned();
+        assert_eq!(on("IsEnableTurf"), Some(Node::Bool(true)));
+        for k in ["IsEnableMoss", "IsEnableForest", "IsEnableFrost", "IsEnableTallGrass", "IsEnableStone"] {
+            assert_eq!(on(k), Some(Node::Bool(false)), "{k}");
+        }
+        assert_eq!(on("GridSize"), Some(Node::Float(4.0)));
+        assert_eq!(on("DisableLieError"), Some(Node::Bool(true)));
+        assert_eq!(
+            scene_param(&c, &glade),
+            Some(format!("Work/Foliage/ResFoliageScene/{glade}.game__foliage__ResFoliageScene.gyml"))
+        );
     }
 }

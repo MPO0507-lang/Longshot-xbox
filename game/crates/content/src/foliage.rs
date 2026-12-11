@@ -4,7 +4,13 @@
 //! then each entry's cell (x, y, z and a byte more), each entry's first record and one past the last, and the records, 12
 //! bytes each. A cell is `GridSize` metres, its key 127 at the world's middle; a record's first three bytes are its place
 //! in the cell in 256ths, its sixth the plant (an index into the kind's list). What the other bytes say of one plant (its
-//! tilt, its size) is not all known: a new record takes them of one of the game's.
+//! tilt, its size) is not all known: a new record takes them of one of the game's. A cell's key has one last byte in the
+//! game's files (every entry of a cell the same); what it says is not known, so a plant put in a cell the file has takes
+//! that cell's. The six floats do not follow where the plants are (they are no bounds of them): a file made for another
+//! map keeps them.
+//!
+//! Every one of these files of the game's this reads writes back byte for byte (looked at over the player's game); one
+//! that does not is not changed ([`Foliage::read_exact`]).
 
 use std::collections::BTreeMap;
 
@@ -61,6 +67,14 @@ impl Foliage {
         Some(Foliage { ranges, cells })
     }
 
+    /// A file read that [`Foliage::write`] gives back byte for byte, so that adding to it changes nothing else of it;
+    /// `None` when it is not one of these kinds or is laid out otherwise (entries not in the cells' order, overlapping, a
+    /// cell's records split other than in runs of 256).
+    #[must_use]
+    pub fn read_exact(b: &[u8]) -> Option<Foliage> {
+        Foliage::read(b).filter(|f| f.write() == b)
+    }
+
     /// The file.
     #[must_use]
     pub fn write(&self) -> Vec<u8> {
@@ -95,8 +109,8 @@ impl Foliage {
         self.cells.values().flatten().filter(|r| r[5] == plant).copied().collect()
     }
 
-    /// A plant put at a point, as `like` is (its place apart); `last` the cell key's last byte. Whether the point is inside
-    /// what the cells reach.
+    /// A plant put at a point, as `like` is (its place apart): in the file's cell there with that cell's last byte, or a
+    /// new cell's with `last`. Whether the point is inside what the cells reach.
     pub fn put(&mut self, at: [f64; 3], grid: f64, like: &Record, last: u8) -> bool {
         let (mut key, mut r) = ([0u8; 3], *like);
         for k in 0..3 {
@@ -107,7 +121,10 @@ impl Foliage {
             key[k] = q.floor() as u8;
             r[k] = ((q - q.floor()) * 256.0).min(255.0) as u8;
         }
-        self.cells.entry([key[2], key[1], key[0], last]).or_default().push(r);
+        let cell = [key[2], key[1], key[0]];
+        let had = self.cells.range([cell[0], cell[1], cell[2], 0]..=[cell[0], cell[1], cell[2], 255]).next();
+        let last = had.map_or(last, |(k, _)| k[3]);
+        self.cells.entry([cell[0], cell[1], cell[2], last]).or_default().push(r);
         true
     }
 }
@@ -137,5 +154,44 @@ mod tests {
         assert_eq!(list[0][3..], like[3..], "the rest is the game's record's");
         assert_eq!(Foliage::read(&b[..b.len() - 1]), None);
         assert_eq!(Foliage::read(b"nope"), None);
+        // (a plant in a cell the file has takes the cell's last byte, not the kind's)
+        let mut g = Foliage::default();
+        g.cells.insert([126, 152, 127, 9], vec![like]);
+        assert!(g.put([1.5, 102.0, -3.5], 4.0, &like, 255));
+        assert_eq!(g.cells.keys().copied().collect::<Vec<_>>(), [[126, 152, 127, 9]]);
+        assert!(g.put([9.0, 102.0, -3.5], 4.0, &like, 255), "a new cell");
+        assert_eq!(g.cells.len(), 2);
+        assert!(g.cells.contains_key(&[126, 152, 129, 255]));
+    }
+
+    #[test]
+    fn a_file_in_the_games_order_writes_back_the_same_and_another_is_not_taken() {
+        // (by hand: two cells, the first of 3 records and the second of 2, keys x y z last, in z y x order)
+        let mut b = Vec::new();
+        b.extend_from_slice(&4u32.to_le_bytes());
+        b.extend_from_slice(&2u32.to_le_bytes());
+        for r in [0.5f32, 0.25, 0.0, 0.0, 0.0, 0.0] {
+            b.extend_from_slice(&r.to_le_bytes());
+        }
+        b.extend_from_slice(&[10, 20, 30, 0, 11, 20, 30, 0]);
+        for first in [0u32, 3, 5] {
+            b.extend_from_slice(&first.to_le_bytes());
+        }
+        for k in 0..5u8 {
+            b.extend_from_slice(&[k, k, k, 1, 2, 0, 0, 255, 51, 0, 0, 4]);
+        }
+        let f = Foliage::read_exact(&b).expect("the game's order");
+        assert_eq!(f.write(), b);
+        assert_eq!(f.cells[&[30, 20, 10, 0]].len(), 3);
+        // (the same cells, the entries the other way round: read, but not as the file was)
+        let mut swapped = b.clone();
+        swapped[0x20..0x28].copy_from_slice(&[11, 20, 30, 0, 10, 20, 30, 0]);
+        assert!(Foliage::read(&swapped).is_some());
+        assert_eq!(Foliage::read_exact(&swapped), None);
+        // (an entry of no records)
+        let mut empty = b.clone();
+        empty[0x2c..0x30].copy_from_slice(&5u32.to_le_bytes());
+        assert!(Foliage::read(&empty).is_some());
+        assert_eq!(Foliage::read_exact(&empty), None);
     }
 }

@@ -748,7 +748,8 @@ they do not fall to it), and gives a [map of yours](#maps) lists of its own. `pl
 of the game's, spread over them. A map without foliage has nothing to go by, and is refused.
 
 A file of the game's with your plants in it is served whole: two mods with plants of one kind in one map, the one lower in the list
-wins. **Preview**: files made by these rules by hand have been seen in the game; made by `plants`, a game run has yet to
+wins. A file of the game's that Longshot would not write back byte for byte, your plants apart, is left as it is and the
+plants refused (the error says it cannot be read). In a map of yours, plants have `age: "none"`. **Preview**: files made by these rules by hand have been seen in the game; made by `plants`, a game run has yet to
 confirm it.
 
 ## Typed patches
