@@ -62,6 +62,9 @@ static const ListSwitches& list_switches() { static const ListSwitches w; return
 static struct {
     uint64_t resets = 0;
 } samplers;
+static struct {
+    uint32_t vendor = 0x8086, device_id = 0xE201;
+} dev;
 static uint64_t cmd_flush();
 """
 

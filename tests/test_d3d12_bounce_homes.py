@@ -52,6 +52,8 @@ HARNESS = r"""
 constexpr uint64_t kPageShift = 12, kChunkPages = 1u << 16, kRegionPages = 512, kPages = 1ull << 27;
 std::vector<std::unique_ptr<uint32_t[]>> gen_chunks;
 std::vector<uint32_t> region_gen;
+std::vector<uint32_t> collected_pages;
+uint32_t collected_gen = 0;
 uint32_t gen_now = 1;
 void stamp_page(uint64_t p, uint32_t g) {
     if (gen_chunks.empty()) gen_chunks.resize(kPages / kChunkPages), region_gen.assign(kPages / kRegionPages, 0);
