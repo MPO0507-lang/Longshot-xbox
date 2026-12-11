@@ -10,7 +10,10 @@
 //! and the unregister do; the wait then sees the slot empty, and the load goes on. A handle the release declines (a
 //! teardown still going) is left for the next poll. Adult Epona in normal play has no copy, and is not touched.
 
-use game_sites::SiteFn;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use game_sites::{SiteCx, SiteFn};
+use guest::GuestCtx;
 
 use crate::call;
 use crate::layout::fixes::owned_horse as layout;
@@ -21,19 +24,57 @@ pub fn torn_down(state: u32) -> bool {
     (layout::STATE_TEARDOWN_FIRST..=layout::STATE_TEARDOWN_LAST).contains(&(state & layout::STATE_MASK))
 }
 
-/// The slots of `manager` whose handle is torn down, released: how many were. (Before the fix: nothing releases a
-/// torn-down copy, as on main.)
-pub fn release_torn_down(_c: &mut impl call::Caller, _manager: u64) -> u32 {
+/// The slots of `manager` whose handle is torn down, released: how many were. `manager` not the owned horse
+/// manager releases nothing.
+pub fn release_torn_down(c: &mut impl call::Caller, manager: u64) -> u32 {
+    if manager == 0 || layout::VTABLE_FIELD.read(manager) != Some(layout::VTABLE) {
+        return 0;
+    }
+    let mut released = 0;
+    for off in [layout::HANDLE_FIRST, layout::HANDLE_SECOND] {
+        let handle = crate::mem::read_ptr(manager, off).unwrap_or(0);
+        let Some(state) = (handle != 0).then(|| layout::HANDLE_STATE.read(handle)).flatten() else { continue };
+        if !torn_down(state) {
+            continue;
+        }
+        if !matches!(call::fixes::handle_release(c, manager + off, layout::RELEASE_ARG), Ok(true)) {
+            continue;
+        }
+        if off == layout::HANDLE_FIRST {
+            let _ = layout::HELD.write(manager, layout::HELD_FREE);
+        }
+        released += 1;
+        tell(state & layout::STATE_MASK);
+    }
+    released
+}
+
+/// The log line of a release, the first 8.
+fn tell(state: u32) {
+    static TOLD: AtomicU32 = AtomicU32::new(0);
+    if TOLD.fetch_add(1, Ordering::Relaxed) < 8 {
+        host_sys::log::info(&format!(
+            "game: owned horse: the held copy was torn down (state {state}): released, the load goes on"
+        ));
+    }
+}
+
+fn wait_site(g: &mut GuestCtx<'_>) -> i32 {
+    let manager = g.x(layout::MANAGER_REG);
+    release_torn_down(g, manager);
     0
 }
 
+pub(crate) fn on_owned_horse_wait(cx: &mut SiteCx<'_, '_>) -> i32 {
+    wait_site(cx.guest())
+}
+
 /// This module's engine callbacks, by site (for `engine::install`).
-pub(crate) const ENGINE_CALLBACKS: &[(&str, SiteFn)] = &[];
+pub(crate) const ENGINE_CALLBACKS: &[(&str, SiteFn)] = &[("owned.horseWait", on_owned_horse_wait)];
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use guest::GuestCtx;
     use host_sys::call::CallResult;
     use host_sys::fake;
 
