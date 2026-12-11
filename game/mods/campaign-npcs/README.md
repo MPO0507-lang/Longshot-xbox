@@ -32,6 +32,10 @@ them, `copyHere`, `whereNow`) and an NPC's voice (`voice.ts`: `speak`). The camp
 minigames import them as `@longshot/campaign-lib/npcs/<file>` and run them as their own; a mod that
 does names this submod as an optional dependency.
 
+**Its code** is in `.src/`, with its comments: edit it there, then run `python3 -I tools/vendor.py` at the campaign's
+root, which writes `src/` (what ships, what the game loads and the tests import) from it without the comments,
+then formatted (`mod format`). Never edit `src/` by hand. A `src/` file named on this page is the same file in `.src/`.
+
 ## Works alone / with
 
 Every sibling is optional (`"? <id> >= 0.1.0"` in `mod.toml`): the mod makes and keeps its NPCs without any of them,
