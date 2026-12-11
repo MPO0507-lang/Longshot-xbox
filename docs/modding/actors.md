@@ -601,19 +601,25 @@ setMaterialVisible(link.actor, "Mt_Hairs", false);   // his hair, from his next 
 An actor's animations play in the **slots** of its animation controller, one layer each: the body's, its face's, its
 voice's, its mask's. Each slot holds one **state**, an animation the game's data names (the names are the game's own, so
 these docs list none: `animation(actor)` prints them). `animation(actor)` (the permission `actors.read`) lists each slot
-with the state playing in it; `faceNames(actor)` lists the face animations the actor's animation set has, read from the
-game's data when it is called (they are the states whose names begin `Face`); the `animated` event tells each play the
-game asks. The permission **`actors.animate`** (medium: a game behaviour waits for its animations, so changing them
-changes what an actor does, not only its picture) plays, speeds, stops and changes animations.
+with the state playing in it; `animationNames(actor)` lists every state the actor's animation set has, the names `play`
+takes (sorted, read from the game's data when it is called; it may miss a state no record of the data names, and an
+actor's list differs from another kind's); `faceNames(actor)` lists the face animations among them (the states whose
+names begin `Face`); the `animated` event tells each play the game asks. The permission **`actors.animate`** (medium:
+a game behaviour waits for its animations, so changing them changes what an actor does, not only its picture) plays,
+speeds, stops and changes animations.
 
 ```ts
-import { animSlots, animation, clearAnimRate, expression, faceNames, list, setAnimRate } from "longshot/actors";
+import { animSlots, animation, animationNames, clearAnimRate, expression, faceNames, list, play, setAnimRate } from "longshot/actors";
 
 const [link] = list({ type: "Player", limit: 1 });
 const faces = faceNames(link.actor) ?? [];     // the face states his animation set has
 if (faces.length > 0)
   expression(link.actor, faces[0]);            // an unknown name is an ArgumentError naming the ones he has
 setAnimRate(link.actor, animSlots.body, 0.5);  // his body at half speed until clearAnimRate
+const names = animationNames(link.actor) ?? []; // every state his set has: the names play takes
+const body = names.find((n) => !faces.includes(n));
+if (body)
+  play(link.actor, animSlots.body, body);      // until his behaviour plays its own again (below)
 // ... later
 clearAnimRate(link.actor);
 ```
@@ -624,8 +630,9 @@ clearAnimRate(link.actor);
 - **`play(actor, slot, name, { blend?, rate? })`** asks the actor's controller to play a state in a slot, at the actor's
   next update, by the game's own request (the one its animation nodes use): it cross-fades from what played, and its
   animation events fire. `name` is checked against the states the actor's set has (ArgumentError past that); the engine
-  keeps each name for the session (at most 1,024 different ones, LimitError past that), so a name outlives the
-  animation in the slot. **The game's behaviour plays its own state again at the next update** (a waiting Link plays
+  keeps each name for the session (at most 128 different ones for one mod and 1,024 in all, LimitError past either: a
+  mod that plays every name of `animationNames` stops at its 128th), so a name outlives the animation in the slot.
+  **The game's behaviour plays its own state again at the next update** (a waiting Link plays
   his waiting state, his face his default face, at each update they are not playing it): a played animation lasts that
   one frame unless the game's own plays of the slot are cancelled meanwhile with a rule (below); a mod's own `play`,
   `expression` and `stopAnimation` are never ruled. `blend` is in **game frames**, the game's own

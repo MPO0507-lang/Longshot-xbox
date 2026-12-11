@@ -6,7 +6,9 @@ each, while his body moves at half speed; the mod then counts the animations the
 What it shows:
 
 - **reading what an actor's animation set has** ([Actors](../../actors.md#animations)): `faceNames(actor)` lists the
-  face animations as the game's data names them, read when it is called;
+  face animations as the game's data names them, read when it is called; `animationNames(actor)` (or
+  `actor.animationNames()`) lists every state of the set, the faces among them: the names `play` takes. Its tests
+  ([test/api.test.ts](test/api.test.ts)) read both forms for Link and a pot and play a listed name;
 - **playing a face** (`expression(actor, name)`, under `actors.animate`): the name is checked against that list, an
   unknown one is an `ArgumentError` naming the ones the actor has;
 - **keeping a face** (`setAnimationRules([{ slot: animSlots.face, cancel: true }])`): the game's own face code plays its

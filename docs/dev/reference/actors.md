@@ -395,9 +395,9 @@ eyes, and adult Link's tunic, hidden and given back; each held for 120 frames wi
 
 ## Animations
 
-`actors.animation`, `faceNames`, `play`, `expression`, `stopAnimation`, `setAnimRate`, `clearAnimRate`, `setAnimVar`,
-`setAnimationRules` and the `animated` event work on an actor's **animation controller**. What was read (`layout/anim.rs`),
-with the code index, a write-watch and a function-hit trace, then run:
+`actors.animation`, `animationNames`, `faceNames`, `play`, `expression`, `stopAnimation`, `setAnimRate`, `clearAnimRate`,
+`setAnimVar`, `setAnimationRules` and the `animated` event work on an actor's **animation controller**. What was read
+(`layout/anim.rs`), with the code index, a write-watch and a function-hit trace, then run:
 
 - **The controller** is reached from the actor's components: the animation sequence component (+0x40), its info object
   (+0x18), and that one's current controller (+0x18). The info object is a registry of controllers (a count and an array);
@@ -411,8 +411,11 @@ with the code index, a write-watch and a function-hit trace, then run:
   its states' records in a blob; a composite graph (another class) holds several simple ones. Any state of a slot's graph
   plays on that slot: no state says which layer it is for, so `faceNames` is the states whose names begin `Face`, the
   game's data's own convention, and `expression` plays one on the face slot. The registry's controllers' graphs together
-  are the actor's set. A name the lookup does not find does nothing through the registry; on the direct path it empties the
-  slot's state and name before the play fails, so the API checks a name against the list first.
+  are the actor's set: `animationNames` lists it (sorted, without repeats or a root's `.root` name; null when no graph
+  can be read, another class of graph among them), and `faceNames` is that list's `Face` names. A state no record of a
+  graph names is missed, so the list may be incomplete. A name the lookup does not find does nothing through the
+  registry; on the direct path it empties the slot's state and name before the play fails, so the API checks a name
+  against the list first.
 - **The play.** One function every animation node and the NPC face code reaches (37 callers) takes the controller, a
   pointer to a pointer to the name, the slot, an interpolation type, a start offset, a cross-fade and three flags, and
   answers whether it played. The site `actors.animPlay` is an engine site at its entry (`can_return`: a non-zero answer
