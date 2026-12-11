@@ -40,7 +40,8 @@ bool framegen_by_dlss_offered() { return dlss_fg_unavailable() == FG_SKIP_NONE; 
 /// Frame generation by with nothing to choose: RX_VK_DLSS_FG=1 chooses DLSS FG for the run (vk_dlss.cpp dlss_fg_forced)
 bool framegen_by_fixed() { return dlss_fg_forced(); }
 
-/// Why frame_generation_multiplier cannot change here now (a reason code), nullptr when it can
+/// Why frame_generation_multiplier cannot change here now (a reason code), nullptr when it can. A lock only: the cap on the
+/// multiplier that runs is framegen_capped (vk_framegen.cpp), taken in framegen_now where it runs, not here
 static const char* lock_frame_generation_multiplier() {
     if (fgr::fixed_top(dlss_fg_most()) > 2) return nullptr;
     return "framegen_2x";   // (reason code)
