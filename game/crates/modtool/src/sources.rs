@@ -301,23 +301,27 @@ impl Fetcher<'_> {
                 let sig = self.net.get(&format!("{url}.sig"), repo::SIG_MAX, self.watch).map_err(net_error)?;
                 repo_found(&bytes, &sig, key)
             }
-            Origin::Package(url) => {
-                let dir = self.sub("package")?;
-                let got = self.net.download(url, DOWNLOAD_MAX, &dir, self.watch).map_err(net_error)?;
-                let m = read_package_file(&got.path, &dir, &download_limits(), Some(DOWNLOAD_MAX))?;
-                let release = Release { files: vec![FileRef { url: url.clone() }], ..m.release(got.size) };
-                let listing = Listing { content: Some(release.sha256.clone()), ..Listing::default() };
-                Ok(Found {
-                    kind: Kind::Mod,
-                    name: m.name.clone(),
-                    key: None,
-                    listing: Listing { mods: vec![m.offer(vec![release])], ..listing },
-                })
-            }
+            Origin::Package(url) => self.fetch_package(url),
             Origin::Git { url, path } => self.fetch_git(url, path.as_deref(), key, follow_branch, before),
         };
         let _ = std::fs::remove_dir_all(&self.scratch);
         found
+    }
+
+    /// An `.lsmod` source fetched: its package downloaded into the scratch folder and read there. (A function of its
+    /// own, so a failure on the way returns to [`Self::fetch`], which empties the scratch folder whatever happened.)
+    fn fetch_package(&self, url: &str) -> Result<Found, OpError> {
+        let dir = self.sub("package")?;
+        let got = self.net.download(url, DOWNLOAD_MAX, &dir, self.watch).map_err(net_error)?;
+        let m = read_package_file(&got.path, &dir, &download_limits(), Some(DOWNLOAD_MAX))?;
+        let release = Release { files: vec![FileRef { url: url.to_owned() }], ..m.release(got.size) };
+        let listing = Listing { content: Some(release.sha256.clone()), ..Listing::default() };
+        Ok(Found {
+            kind: Kind::Mod,
+            name: m.name.clone(),
+            key: None,
+            listing: Listing { mods: vec![m.offer(vec![release])], ..listing },
+        })
     }
 
     fn fetch_git(
@@ -936,6 +940,20 @@ mod tests {
         assert_eq!(e.text, api::manifest::file::OLD_FORMAT);
         let e = ModBundle::of(files(&["src/main.ts"])).expect_err("refused");
         assert!(e.text.contains("no mod.toml at the mod's root"), "{}", e.text);
+    }
+
+    #[test]
+    fn a_refused_package_leaves_no_scratch_folder() {
+        let tmp = crate::testing::Scratch::new("package-refused");
+        let net = crate::net::FakeNet::default();
+        let url = "https://h/huge-1.0.0.lsmod";
+        net.serve_sized(url, 0, Some(DOWNLOAD_MAX + 1));
+        let watch = Watch::none();
+        let scratch = tmp.path().join("fetch");
+        let fetcher = Fetcher { net: &net, scratch: scratch.clone(), watch: &watch };
+        let e = fetcher.fetch(&Origin::Package(url.into()), None, false, None).expect_err("refused");
+        assert_eq!(e.code, "network", "{}", e.text);
+        assert!(!scratch.exists(), "the scratch folder is left: {}", scratch.display());
     }
 
     #[test]
