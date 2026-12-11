@@ -16,7 +16,7 @@ import * as log from "longshot/log";
 import { save } from "longshot/storage";
 
 import { flagsKept, getFlag, setFlag } from "../vendor/@longshot/campaign-lib@0.1.0/dist/flags/client.js";
-import type { Item } from "@longshot/campaign-lib/items/item";
+import type { Item } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/item.js";
 import { offerItem } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/catalog.js";
 import {
   type Pickup,

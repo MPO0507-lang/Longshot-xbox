@@ -3,7 +3,7 @@
 
 import type { FakeGame, Tests } from "longshot/testing";
 
-import type { Json } from "@longshot/campaign-lib/data/read";
+import type { Json } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/read.js";
 import { atHere, pickupItem, readPickupFile } from "../vendor/@longshot/campaign-lib@0.1.0/dist/pickups/pickup.js";
 import { inCampaign, started, storedFlags } from "./campaign.ts";
 

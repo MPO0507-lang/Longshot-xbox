@@ -4,8 +4,8 @@
 // yet (the toolbox's Phase C, LA-6): when it can, this becomes a placements patch of the content module.
 
 import { flagSet, keepPresence } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/keep-presence.js";
-import type { Kept } from "@longshot/campaign-lib/data/presence";
-import type { TakenPickup } from "@longshot/campaign-lib/pickups/pickup";
+import type { Kept } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/presence.js";
+import type { TakenPickup } from "../vendor/@longshot/campaign-lib@0.1.0/dist/pickups/pickup.js";
 
 /** The taken pickups that wait for a flag, as the keeper takes them: there once `:<appears>` is set. */
 export function takenPresence(taken: readonly TakenPickup[]): Kept[] {

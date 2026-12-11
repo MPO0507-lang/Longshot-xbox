@@ -5,7 +5,7 @@
 
 import type { AddedFakeMod, FakeGame, Tests } from "longshot/testing";
 
-import type { Json } from "@longshot/campaign-lib/data/read";
+import type { Json } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/read.js";
 import { readTakenPickupFile } from "../vendor/@longshot/campaign-lib@0.1.0/dist/pickups/pickup.js";
 
 import { takenPresence } from "../src/presence.ts";
