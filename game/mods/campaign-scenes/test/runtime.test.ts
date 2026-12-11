@@ -189,6 +189,29 @@ export default {
     assert.equal(said(game).filter((l) => /cinematics: .* is not here/.test(l)).length, 0, said(game).join(" | "));
   },
 
+  "a character a cinematic held is given back its own state: what its body played before, asked for again as it is let go": async (game: FakeGame, assert) => {
+    const t = await begin(game);
+    game.setActor("smith", { type: "NpcCommon", file: "Npc_Test_Smith", position: { x: 3, y: LIFT, z: 1 } });
+    game.setActor("runner", { type: "NpcCommon", file: "Npc_Runner", position: { x: -2, y: LIFT, z: 0 } });
+    for (const k of ["smith", "runner"]) game.setFaces(k, ["Act_Hammer", "Cheer", "Act_Saw", "Act_Stretch"]);
+    await game.frames(2);
+    const keyOf = (file: string) => list({ file })[0]?.key;
+    const runner = keyOf("Npc_Runner");
+    assert.ok(keyOf("Npc_Test_Smith") && runner, "listed");
+    t.npcs({ runner: runner! });
+    // (what each body plays before the cinematic, as the game's own behaviour asked: the smith saws, the runner stretches)
+    assert.ok(game.playAnimation("smith", animSlots.body, "Act_Saw") && game.playAnimation("runner", animSlots.body, "Act_Stretch"));
+    await game.frames(2);
+    const body = (k: string) => game.animation(k).slots.find((x) => x.slot === animSlots.body)?.name ?? null;
+    t.flag(":ForgeLit", 1);
+    assert.ok(await until(game, () => body("smith") === "Act_Hammer", 3 * 60), `held: the smith hammers (${body("smith")})`);
+    assert.ok(await until(game, () => t.flags[":ForgeSeen"] === 1, 3 * 60), "to its end");
+    await game.frames(2);
+    // (the game's behaviour not asked meanwhile: the state is the cinematic's own asking)
+    assert.deepEqual([body("smith"), body("runner")], ["Act_Saw", "Act_Stretch"], "each given back what it played before");
+    assert.deepEqual(game.faults, []);
+  },
+
   "a scene that cannot start while another mod holds the camera starts once it is let go, and gives the controller back": async (game: FakeGame, assert) => {
     const t = await begin(game);
     game.input.setPad({ buttons: { a: true } });

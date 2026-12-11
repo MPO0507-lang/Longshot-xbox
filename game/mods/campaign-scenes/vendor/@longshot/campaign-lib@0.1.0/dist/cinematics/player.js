@@ -1,4 +1,4 @@
-import { animSlots, clearAnimationRules, list as actorList, play, pose, setAnimationRules, setPosition, setRotation } from "longshot/actors";
+import { animSlots, animation, clearAnimationRules, list as actorList, play, pose, setAnimationRules, setPosition, setRotation } from "longshot/actors";
 import audio from "longshot/audio";
 import camera from "longshot/camera";
 import gfx from "longshot/gfx";
@@ -101,6 +101,7 @@ function playOn(c, hooks, view) {
     let next = 0;
     let linkHeld = false;
     const npcsHeld = new Map();
+    const npcsBefore = new Map();
     let ruled = "[]";
     let over = false;
     const looks = new Set();
@@ -206,6 +207,27 @@ function playOn(c, hooks, view) {
             hooks.log(`cinematics: the bodies ${rules.length ? "not held" : "not given back"}: ${String(e)}`);
         }
     };
+    const bodyState = (actor) => {
+        try {
+            return animation(actor)?.find((x) => x.slot === animSlots.body)?.name ?? null;
+        }
+        catch {
+            return null;
+        }
+    };
+    const giveBack = (npc) => {
+        const was = npcsBefore.get(npc);
+        npcsBefore.delete(npc);
+        if (!was?.state)
+            return;
+        try {
+            if (!play(was.actor, animSlots.body, was.state))
+                hooks.log(`cinematics: ${npc}'s own ${was.state} not played again now`);
+        }
+        catch (err) {
+            hooks.log(`cinematics: ${npc}'s own ${was.state}: ${String(err)}`);
+        }
+    };
     const npcOf = (who) => {
         if (!/^[A-Z]/.test(who))
             return hooks.npc?.(who);
@@ -231,11 +253,14 @@ function playOn(c, hooks, view) {
         else if ("play" in e && e.npc !== undefined) {
             if (!e.play) {
                 npcsHeld.delete(e.npc);
-                return rule();
+                rule();
+                return giveBack(e.npc);
             }
             const n = npcOf(e.npc);
             if (!n)
                 return hooks.log(`cinematics: ${e.npc} is not here: its ${e.play} not played`);
+            if (!npcsBefore.has(e.npc))
+                npcsBefore.set(e.npc, { actor: n.actor, state: bodyState(n.actor) });
             npcsHeld.set(e.npc, n.key);
             rule();
             try {
@@ -292,6 +317,8 @@ function playOn(c, hooks, view) {
         linkHeld = false;
         npcsHeld.clear();
         rule();
+        for (const npc of [...npcsBefore.keys()])
+            giveBack(npc);
         for (const item of looks)
             hooks.stageLook?.(item, { hidden: false, effects: 1, over: 0.5 });
     };
