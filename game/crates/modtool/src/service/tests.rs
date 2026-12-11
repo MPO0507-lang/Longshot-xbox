@@ -1879,3 +1879,52 @@ fn an_lsmod_source_and_its_install_download_up_to_8_gib() {
     assert!(downloads.iter().all(|(u, cap)| u == url && *cap == crate::download::DOWNLOAD_MAX), "{downloads:?}");
     assert_eq!(fetched, downloads.len(), "every fetch of it a download");
 }
+
+/// F1 (round 2): when the new folder can't be put in place, the mod that was there is put back: it is moved aside,
+/// never removed, until the new one is in.
+#[test]
+fn a_failed_swap_puts_the_old_mod_back() {
+    let tmp = Scratch::new("swap-fails");
+    let to = tmp.write("mods/me~own/mod.toml", "old");
+    let to = to.parent().unwrap().to_path_buf();
+    let new = tmp.write("new/mod.toml", "new");
+    let new = new.parent().unwrap().to_path_buf();
+    let calls = std::cell::Cell::new(0);
+    let e = super::swap_in(&new, &to, &|a, b| {
+        calls.set(calls.get() + 1);
+        if calls.get() == 2 { Err(std::io::Error::other("injected")) } else { std::fs::rename(a, b) }
+    })
+    .unwrap_err();
+    assert!(e.text.contains("injected"), "{}", e.text);
+    assert_eq!(std::fs::read_to_string(to.join("mod.toml")).unwrap(), "old", "the old mod is back");
+    let left: Vec<_> = std::fs::read_dir(tmp.path().join("mods")).unwrap().flatten().map(|e| e.file_name()).collect();
+    assert_eq!(left.len(), 1, "nothing left aside: {left:?}");
+    // (and when it goes through, the old one goes)
+    super::swap_in(&new, &to, &|a, b| std::fs::rename(a, b)).unwrap();
+    assert_eq!(std::fs::read_to_string(to.join("mod.toml")).unwrap(), "new");
+    let left: Vec<_> = std::fs::read_dir(tmp.path().join("mods")).unwrap().flatten().map(|e| e.file_name()).collect();
+    assert_eq!(left.len(), 1, "{left:?}");
+}
+
+/// F3 (round 2): a folder `mod add` writes is read back as the profile reads it before it takes the mod's place: one
+/// the profile would read as other files (here a test file, which a mod never ships) is refused, and the mod that was
+/// there stays.
+#[test]
+fn a_folder_the_profile_reads_otherwise_is_refused_and_the_old_mod_stays() {
+    let tmp = Scratch::new("folder-reread");
+    let to = tmp.write("mods/me~own/mod.toml", "old");
+    let to = to.parent().unwrap().to_path_buf();
+    let files: Vec<(String, Vec<u8>)> =
+        vec![("mod.toml".into(), b"id = \"me/own\"\n".to_vec()), ("test/a.test.ts".into(), b"x".to_vec())];
+    let data: Vec<(String, mod_store::Data)> =
+        files.iter().map(|(p, b)| (p.clone(), mod_store::Data::Bytes(b.clone()))).collect();
+    let e = super::write_files(&data, &to, &hash(&files)).unwrap_err();
+    assert!(e.text.contains("reads as other files"), "{}", e.text);
+    assert_eq!(std::fs::read_to_string(to.join("mod.toml")).unwrap(), "old");
+    let left: Vec<_> = std::fs::read_dir(tmp.path().join("mods")).unwrap().flatten().map(|e| e.file_name()).collect();
+    assert_eq!(left.len(), 1, "{left:?}");
+    // (the same files without it: written, and the profile's reader gives the hash)
+    let ok = &data[..1];
+    super::write_files(ok, &to, &hash(&files[..1])).unwrap();
+    assert_eq!(std::fs::read_to_string(to.join("mod.toml")).unwrap(), "id = \"me/own\"\n");
+}

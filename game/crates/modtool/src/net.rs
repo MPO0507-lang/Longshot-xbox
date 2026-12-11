@@ -167,7 +167,7 @@ impl SystemNet {
         cap: u64,
         dir: &Path,
         watch: &Watch<'_>,
-    ) -> Result<Downloaded, (NetError, Option<i32>)> {
+    ) -> Result<Downloaded, (NetError, Option<Duration>)> {
         let failed = |why: String| (NetError::Failed(why), None);
         std::fs::create_dir_all(dir).map_err(|e| failed(format!("{}: {e}", dir.display())))?;
         let heads = build_core::fsx::temporary(&dir.join("headers"));
@@ -211,11 +211,12 @@ impl SystemNet {
         }
         let status = child.wait();
         let _ = reader.join();
+        let head_text = std::fs::read(&heads).map(|h| String::from_utf8_lossy(&h).into_owned()).unwrap_or_default();
         let _ = std::fs::remove_file(&heads);
         let status = status.map_err(|e| failed(format!("curl: {e}")))?;
         // (curl's 63: past --max-filesize, by the size the server said or by the body)
         if status.code() == Some(63) {
-            return Err((NetError::TooBig(url.into(), cap), Some(63)));
+            return Err((NetError::TooBig(url.into(), cap), None));
         }
         if !status.success() {
             let mut err = String::new();
@@ -225,9 +226,10 @@ impl SystemNet {
             // (`got` dropped: its file removed; a cancel or the disk's room said as such, not as curl's failure)
             return Err(match got {
                 Err(e @ (NetError::Cancelled | NetError::NoSpace(..) | NetError::TooBig(..))) => (e, None),
-                _ => {
-                    (NetError::Failed(format!("{url}: the download failed ({status}): {}", err.trim())), status.code())
-                }
+                _ => (
+                    NetError::Failed(format!("{url}: the download failed ({status}): {}", err.trim())),
+                    status.code().and_then(|c| retry_wait(c, &head_text)),
+                ),
             });
         }
         got.map_err(|e| (e, None))
@@ -382,9 +384,9 @@ impl Net for SystemNet {
         let mut tries = 0;
         loop {
             match Self::download_once(url, cap, dir, watch) {
-                Err((NetError::Failed(_), Some(code))) if tries < TRIES_MAX && try_again(code) => {
+                Err((NetError::Failed(_), Some(least))) if tries < TRIES_MAX => {
                     tries += 1;
-                    let until = std::time::Instant::now() + wait;
+                    let until = std::time::Instant::now() + wait.max(least);
                     while std::time::Instant::now() < until {
                         if (watch.cancelled)() {
                             return Err(NetError::Cancelled);
@@ -450,6 +452,24 @@ const TRIES_MAX: u32 = 3;
 /// a transfer cut short or stalled (18, 28, 52, 55, 56), as curl's own `--retry` takes them.
 fn try_again(code: i32) -> bool {
     matches!(code, 6 | 7 | 18 | 28 | 52 | 55 | 56)
+}
+
+/// The longest a server's `Retry-After` is waited for before a download is tried again.
+const RETRY_AFTER_MAX: Duration = Duration::from_secs(60);
+
+/// Whether a try that ended with curl's exit `code` (the responses' `headers` beside it, curl's `-D`) is tried again,
+/// and the least wait first: a failure that may pass ([`try_again`]), or an HTTP answer that says so (curl's 22 under
+/// `-f`: 408, 429 or a 5xx, the server's `Retry-After` in seconds waited for, at most [`RETRY_AFTER_MAX`]). `None`: it
+/// is final (a 404, a 403, a bad certificate...).
+fn retry_wait(code: i32, headers: &str) -> Option<Duration> {
+    if try_again(code) {
+        return Some(Duration::ZERO);
+    }
+    let status = (code == 22).then(|| crate::download::final_status(headers)).flatten()?;
+    if !(status == 408 || status == 429 || (500..=599).contains(&status)) {
+        return None;
+    }
+    Some(crate::download::retry_after(headers).unwrap_or(Duration::ZERO).min(RETRY_AFTER_MAX))
 }
 
 /// curl's arguments for one try of a download: the builder's options but `--retry` ([`SystemNet::download`] tries
@@ -713,10 +733,29 @@ mod tests {
         for code in [6, 7, 18, 28, 52, 55, 56] {
             assert!(super::try_again(code), "{code}");
         }
-        // (an HTTP error, past --max-filesize, a bad option: never)
+        // (an HTTP error, past --max-filesize, a bad option: never by curl's code alone)
         for code in [22, 63, 2, 60] {
             assert!(!super::try_again(code), "{code}");
         }
+    }
+
+    /// F15: an HTTP answer that says to come back (408, 429, a 5xx) is tried again, after the server's `Retry-After`
+    /// (at most a minute); a 404 or a 403 is final, as is any answer past a redirect that ended well.
+    #[test]
+    fn a_busy_or_failing_server_is_tried_again_and_a_missing_file_is_not() {
+        use std::time::Duration;
+        let h = |status: &str, more: &str| {
+            format!("HTTP/1.1 302 Found\r\nLocation: x\r\n\r\nHTTP/2 {status}\r\n{more}\r\n")
+        };
+        assert_eq!(super::retry_wait(22, &h("429", "retry-after: 5\r\n")), Some(Duration::from_secs(5)));
+        assert_eq!(super::retry_wait(22, &h("503", "Retry-After: 3600\r\n")), Some(Duration::from_secs(60)));
+        assert_eq!(super::retry_wait(22, &h("502", "")), Some(Duration::ZERO));
+        assert_eq!(super::retry_wait(22, &h("408", "")), Some(Duration::ZERO));
+        assert_eq!(super::retry_wait(22, &h("404", "")), None);
+        assert_eq!(super::retry_wait(22, &h("403", "")), None);
+        assert_eq!(super::retry_wait(22, ""), None, "no answer read: final");
+        assert_eq!(super::retry_wait(28, ""), Some(Duration::ZERO));
+        assert_eq!(super::retry_wait(60, &h("503", "")), None, "a certificate refused: final whatever was said");
     }
 
     /// A commit's files are checked out as committed, whatever the player's git config says of line ends: with

@@ -1497,11 +1497,12 @@ fn folder_name(id: &str) -> String {
     id.replace('/', "~")
 }
 
-/// A mod's files written as the folder `to`, each copied in parts from its file: into a folder beside it first, which
-/// takes `to`'s place only once every file is there (what was there removed then, never before: a mod added again from
-/// its own folder in the profile is read whole before that folder goes). Nothing is left of the new folder on an
-/// error, and what was at `to` stays.
-fn write_files(files: &[(String, mod_store::Data)], to: &Path) -> Result<(), OpError> {
+/// A mod's files written as the folder `to`, each copied in parts from its file: into a folder beside it first, read
+/// back there as the profile reads a manual mod's folder (its content hash must be `sha256`: a folder the profile can't
+/// open, or reads as other files, is refused, `to` left as it was), which then takes `to`'s place ([`swap_in`]: what
+/// was there kept until the new folder is in, and put back if it fails). A mod added again from its own folder in the
+/// profile is read whole before that folder moves. Nothing is left of the new folder on an error.
+fn write_files(files: &[(String, mod_store::Data)], to: &Path, sha256: &str) -> Result<(), OpError> {
     let fail = |p: &Path, e: &dyn std::fmt::Display| OpError::new("failed", format!("{}: {e}", p.display()));
     let tmp = build_core::fsx::temporary(to);
     let filled = (|| -> Result<(), OpError> {
@@ -1526,17 +1527,53 @@ fn write_files(files: &[(String, mod_store::Data)], to: &Path) -> Result<(), OpE
             }
         }
         std::fs::create_dir_all(&tmp).map_err(|e| fail(&tmp, &e))?;
-        if std::fs::symlink_metadata(to).is_ok() {
-            writable(to);
-            build_core::fsx::remove_tree(to).map_err(|e| fail(to, &e))?;
+        // (the folder as the profile will open it: the same reader, the same files, the same hash)
+        let back = mod_store::FolderFiles::open_with(&tmp, crate::files::ships).map_err(|e| {
+            OpError::new("failed", format!("{}: the profile can't read the mod's folder: {e}", to.display()))
+        })?;
+        if mod_store::ModFiles::hash(&back) != sha256 {
+            return Err(OpError::new(
+                "failed",
+                format!(
+                    "{}: the folder written reads as other files ({}, not {sha256})",
+                    to.display(),
+                    mod_store::ModFiles::hash(&back)
+                ),
+            ));
         }
-        build_core::fsx::rename(&tmp, to).map_err(|e| fail(to, &e))
+        drop(back);
+        swap_in(&tmp, to, &|a, b| build_core::fsx::rename(a, b))
     })();
     if filled.is_err() {
         writable(&tmp);
         let _ = build_core::fsx::remove_tree(&tmp);
     }
     filled
+}
+
+/// The folder `new` put at `to`: what was at `to` moved aside first (never removed before the new one is in), `new`
+/// renamed into its place, then the old one removed. When the second rename fails the old one is moved back, and the
+/// error said: the profile keeps the mod it had. `rename` is the renaming (a test's, to fail it).
+fn swap_in(new: &Path, to: &Path, rename: &dyn Fn(&Path, &Path) -> std::io::Result<()>) -> Result<(), OpError> {
+    let fail = |p: &Path, e: &dyn std::fmt::Display| OpError::new("failed", format!("{}: {e}", p.display()));
+    let aside = std::fs::symlink_metadata(to).is_ok().then(|| build_core::fsx::temporary(to));
+    if let Some(old) = &aside {
+        rename(to, old).map_err(|e| fail(to, &e))?;
+    }
+    if let Err(e) = rename(new, to) {
+        if let Some(old) = &aside
+            && let Err(back) = rename(old, to)
+        {
+            return Err(fail(to, &format!("{e}; the mod that was there is at {} ({back})", old.display())));
+        }
+        return Err(fail(to, &e));
+    }
+    if let Some(old) = &aside {
+        writable(old);
+        let _ = build_core::fsx::remove_tree(old);
+        let _ = std::fs::remove_file(old);
+    }
+    Ok(())
 }
 
 /// Refused (`no_space`) when `dir`'s disk has not room for `size` more bytes.
@@ -1597,7 +1634,8 @@ fn add_file(a: &PathArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
     } else {
         let staged = scratch.path().join("package");
         copy_package(path, &staged)?;
-        let as_package = !zip && content::archive::Archive::open(&staged, None).is_ok();
+        // (kept as a package only when the profile's own reader of a package takes it, as the game's does)
+        let as_package = !zip && mod_store::PackageFiles::open(&staged, None).is_ok();
         let limits = if as_package { content::archive::Limits::default() } else { own_package_limits() };
         let m = sources::read_package_file(&staged, &scratch.path().join("files"), &limits, None, env.cancelled)?;
         (m, as_package.then_some(staged))
@@ -1627,7 +1665,7 @@ fn add_file(a: &PathArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
         None => {
             let name = folder_name(&m.id);
             room_for(&mods, m.size)?;
-            write_files(&m.files, &mods.join(&name))?;
+            write_files(&m.files, &mods.join(&name), &m.sha256)?;
             format!("mods/{name}")
         }
     };

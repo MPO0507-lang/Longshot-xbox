@@ -176,6 +176,25 @@ pub fn declared_length(headers: &str) -> Option<u64> {
     })
 }
 
+/// The status of the last response in `headers` (curl's `-D`, redirects first): `None` when there is none.
+#[must_use]
+pub fn final_status(headers: &str) -> Option<u16> {
+    let last = headers.rsplit_once("\nHTTP/").map_or(headers.strip_prefix("HTTP/")?, |(_, l)| l);
+    last.split_whitespace().nth(1)?.parse().ok()
+}
+
+/// The last response's `Retry-After` in seconds (an HTTP date is not read: `None`).
+#[must_use]
+pub fn retry_after(headers: &str) -> Option<std::time::Duration> {
+    let last = headers.rsplit_once("\nHTTP/").map_or(headers, |(_, l)| l);
+    last.lines().find_map(|l| {
+        let (k, v) = l.split_once(':')?;
+        k.trim()
+            .eq_ignore_ascii_case("retry-after")
+            .then(|| v.trim().parse().ok().map(std::time::Duration::from_secs))?
+    })
+}
+
 /// [`declared_length`] of curl's headers file at `path`, read as bytes: a header of other bytes than UTF-8 (a file's
 /// name in `Content-Disposition`) leaves the others readable. `None` when the file can't be read.
 #[must_use]
