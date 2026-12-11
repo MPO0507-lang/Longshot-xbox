@@ -172,5 +172,7 @@
  "Can restart the game into Longshot's benchmark and end the benchmark's run": "Может перезапустить игру в бенчмарк Longshot и завершить его прогон",
  "Previous page": "Предыдущая страница",
  "Next page": "Следующая страница",
- "Page {n} of {all}": "Страница {n} из {all}"
+ "Page {n} of {all}": "Страница {n} из {all}",
+ "1 mod did not load. See why in the Mods tab.": "Не загрузился 1 мод. Причина на вкладке «Моды».",
+ "{n} mods did not load. See why in the Mods tab.": "Не загрузились моды: {n}. Причина на вкладке «Моды»."
 }

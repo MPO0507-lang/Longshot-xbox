@@ -172,5 +172,7 @@
  "Can restart the game into Longshot's benchmark and end the benchmark's run": "Może ponownie uruchomić grę w benchmarku Longshot i zakończyć jego przebieg",
  "Previous page": "Poprzednia strona",
  "Next page": "Następna strona",
- "Page {n} of {all}": "Strona {n} z {all}"
+ "Page {n} of {all}": "Strona {n} z {all}",
+ "1 mod did not load. See why in the Mods tab.": "Nie wczytano 1 moda. Powód: karta Mody.",
+ "{n} mods did not load. See why in the Mods tab.": "Nie wczytano modów: {n}. Powód: karta Mody."
 }

@@ -172,5 +172,7 @@
  "Can restart the game into Longshot's benchmark and end the benchmark's run": "Kan het spel opnieuw starten in de benchmark van Longshot en de benchmarkrun beëindigen",
  "Previous page": "Vorige pagina",
  "Next page": "Volgende pagina",
- "Page {n} of {all}": "Pagina {n} van {all}"
+ "Page {n} of {all}": "Pagina {n} van {all}",
+ "1 mod did not load. See why in the Mods tab.": "1 mod is niet geladen. Zie het tabblad Mods.",
+ "{n} mods did not load. See why in the Mods tab.": "{n} mods zijn niet geladen. Zie het tabblad Mods."
 }
