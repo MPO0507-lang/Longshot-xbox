@@ -15,9 +15,9 @@
 //  3. gamma, on the luminance with one scale for the three channels, so a colour keeps its hue and, in HDR, the
 //     highlights above white are left as they are;
 //  4. saturation, moved away from grey as far as the gamut allows, so it never brightens a colour;
-//  5. when brightness or contrast can push light past the most the screen shows: a roll-off of the luminance above 80% of
-//     that most, in log light, that puts the brightest light the grade can make exactly on it, so white stays white and
-//     bright tones stay apart instead of clipping together.
+//  5. when brightness or contrast can push light past the most the screen shows: a roll-off of the brightest channel
+//     above 80% of that most, in log light, that puts the brightest light the grade can make exactly on it, so white
+//     stays white, no channel clips on its own and bright tones stay apart instead of clipping together.
 layout(set = 0, binding = 0) uniform sampler2D picture;
 layout(location = 0) out vec4 colour;
 layout(push_constant) uniform Params {
@@ -81,18 +81,21 @@ void main() {
     }
     c = max(y + k * chroma, vec3(0.0));
 
-    // 5: the roll-off of the highest lights, only where brightness or contrast can raise the light past the limit.
-    // `top` is the most the grade can make of the brightest light there is (the limit itself): from 80% of the limit up,
-    // a power of the luminance takes [knee, top] to [knee, limit]. So the brightest light lands on the limit exactly (a
-    // white stays white, however little Brightness there is), the tones between stay apart in log light, and as
-    // Brightness or Contrast go back to their defaults, top falls to the limit and the curve to the identity.
+    // 5: the roll-off of the highest lights, only where brightness or contrast can raise the light past the limit. It goes
+    // by the brightest channel, so a saturated colour rolls off too instead of one channel clipping on its own, and
+    // the three are scaled together (the colour keeps its hue). `top` is the most the grade can make of the brightest
+    // light there is (the limit itself): from 80% of the limit up, a power of the level takes [knee, top] to
+    // [knee, limit]. So the brightest light lands on the limit exactly (a white stays white, however little
+    // Brightness there is), the tones between stay apart in log light, and as Brightness or Contrast go back to their
+    // defaults top falls to the limit and the curve to the identity. Light above the top (an HDR input past the peak)
+    // goes on rising, slowly and in order: nothing is cut off at the limit.
     if (pc.brightness > 0.0 || pc.contrast > 1.0) {
         const float top = grey * pow(exp2(pc.brightness) * limit / grey, pc.contrast);
         const float knee = 0.8 * limit;
-        y = dot(c, weights);
-        if (top > limit && y > knee) {
+        const float level = max(c.r, max(c.g, c.b));
+        if (top > limit && level > knee) {
             const float lift = log(limit / knee) / log(top / knee);
-            c *= min(knee * pow(y / knee, lift), limit) / y;   // (light above the top, an HDR input past the peak, stops at the limit)
+            c *= knee * pow(level / knee, lift) / level;
         }
     }
     colour = hdr ? vec4(c * pc.paperWhite, 1.0) : vec4(srgb_encode(c), pixel.a);
