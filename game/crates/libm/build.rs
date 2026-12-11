@@ -4,7 +4,10 @@
 //! `native-build` say it in full). The levels are the crate's own, not the game's: the Arm and musl units are built
 //! for `x86-64-v3` under names of their own (`libm_or_*`, `libm_mu_*`), and the dispatch (`maths.c`) for baseline
 //! `x86-64`; the dispatch checks the CPU (`has_v3`) before it calls any of them, and declines the call otherwise.
-use std::{env, fs, path::Path};
+use std::{env, fs, io::Write, path::Path};
+
+const ARM_STORES: &[&str] = &["cosf", "exp2f"];
+const MUSL_STORES: &[&str] = &["asinf", "log10f"];
 
 fn build(march: &str) -> cc::Build {
     let mut b = cc::Build::new();
@@ -15,7 +18,7 @@ fn build(march: &str) -> cc::Build {
 
 // Upstream uses quoted includes next to its sources. Assemble the translation units with the local
 // overrides in one directory so even an unchanged sinf.c includes the adapted sincosf.h.
-fn library(mut b: cc::Build, group: &str, upstream: &str, name: &str) {
+fn library(mut b: cc::Build, group: &str, upstream: &str, name: &str, prefix: &str, stores: &[&str], rt: &str) {
     let upstream = Path::new("../../../third_party").join(upstream);
     println!("cargo:rerun-if-changed={}", upstream.display());
     let local = Path::new("vendor").join(group);
@@ -31,16 +34,23 @@ fn library(mut b: cc::Build, group: &str, upstream: &str, name: &str) {
         let dest = out.join(file.file_name());
         fs::copy(source, &dest).unwrap();
         if dest.extension().is_some_and(|ext| ext == "c") {
+            let stem = dest.file_stem().and_then(|name| name.to_str()).unwrap();
+            if stores.contains(&stem) {
+                let mut unit = fs::OpenOptions::new().append(true).open(&dest).unwrap();
+                writeln!(unit, "\n#include \"entry_store.h\"\nLIBM_FLOAT_STORE(libm_store_{stem}, {prefix}{stem})")
+                    .unwrap();
+            }
             units.push(dest);
         }
     }
     units.sort();
-    b.files(units).include(local).warnings(false).flag("-fno-builtin").compile(name);
+    b.files(units).include(local).include(".").include(rt).warnings(false).flag("-fno-builtin").compile(name);
 }
 
 fn main() {
     println!("cargo:rerun-if-changed=maths.h");
     println!("cargo:rerun-if-changed=maths.c");
+    println!("cargo:rerun-if-changed=entry_store.h");
     println!("cargo:rerun-if-changed=vendor");
     let rt = "../../../builder/rt";
     println!("cargo:rerun-if-changed={rt}/a64.h");
@@ -52,7 +62,7 @@ fn main() {
         .define("HAVE_FAST_ROUND", "1")
         .define("HAVE_FAST_LROUND", "1")
         .define("USE_GLIBC_ABI", "0");
-    library(arm, "or", "arm-optimized-routines/math", "longshot_libm_arm");
+    library(arm, "or", "arm-optimized-routines/math", "longshot_libm_arm", "libm_or_", ARM_STORES, rt);
     let mut musl = build("x86-64-v3");
     musl.flag("-include")
         .flag("vendor/prefix_musl.h")
@@ -60,5 +70,5 @@ fn main() {
         .flag("-fno-strict-aliasing")
         .flag("-frounding-math")
         .flag("-fexcess-precision=standard");
-    library(musl, "musl", "musl/src/math", "longshot_libm_musl");
+    library(musl, "musl", "musl/src/math", "longshot_libm_musl", "libm_mu_", MUSL_STORES, rt);
 }

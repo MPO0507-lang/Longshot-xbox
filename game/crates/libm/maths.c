@@ -218,9 +218,8 @@ enum { LM_CONTROLS = -1 };
    gates test the rare argument range first and the mode after it. */
 _Static_assert((UINT64_C(1) << 24) == 2 * 0x00800000u, "FZ is the float tiny bound");
 static inline __attribute__((always_inline))
-int eval_at(unsigned id, const Ctx *c, LibmOutput *o, int checked_trivial, int controls_set, uint64_t fpcr, int direct) {
+int eligible(unsigned id, const Ctx *c, int checked_trivial, uint64_t fpcr) {
     const int flush = fpcr != 0;
-    uint64_t *const out = o->values;
     const int inverse_cosine = id == LM_ACOS || id == LM_ACOSF;
     const int wide = id == LM_ACOS || id == LM_ROUND;
     const int pair = id == LM_ATAN2F || id == LM_POWF || id == LM_FMODF;
@@ -264,6 +263,16 @@ int eval_at(unsigned id, const Ctx *c, LibmOutput *o, int checked_trivial, int c
                          (id == LM_EXP2F && (uint32_t)a >= 0xc2fa0001u), 0) && /* below -125 */
         flush)
         return LM_TINY_OUTPUT;
+    return LM_ANSWER;
+}
+
+static inline __attribute__((always_inline))
+int eval_at(unsigned id, const Ctx *c, LibmOutput *o, int checked_trivial, int controls_set, uint64_t fpcr, int direct) {
+    const int why = eligible(id, c, checked_trivial, fpcr);
+    if (why != LM_ANSWER) return why;
+    uint64_t *const out = o->values;
+    const int pair = id == LM_ATAN2F || id == LM_POWF || id == LM_FMODF;
+    const uint64_t a = c->vreg[0][0], b = pair ? c->vreg[1][0] : 0;
 
     if (id == LM_ROUND) {
         const uint64_t rounded = round_bits(a);
@@ -276,7 +285,7 @@ int eval_at(unsigned id, const Ctx *c, LibmOutput *o, int checked_trivial, int c
     if (id == LM_FMODF) {
         const uint32_t remainder = libm_mu_fmodf_bits((uint32_t)a, (uint32_t)b);
         const uint32_t magnitude = remainder & INT32_MAX;
-        if (magnitude > inf) return LM_NAN_OUTPUT;
+        if (magnitude > 0x7f800000u) return LM_NAN_OUTPUT;
         if (magnitude < c->fpcr) return LM_TINY_OUTPUT;
         out[0] = remainder;
         out[1] = 0;
@@ -297,7 +306,7 @@ int eval_at(unsigned id, const Ctx *c, LibmOutput *o, int checked_trivial, int c
         if (why != LM_ANSWER) return why;
     }
     uint64_t result = 0, second = 0;
-    if (wide) {
+    if (id == LM_ACOS) {
         double arg, value;
         memcpy(&arg, &a, sizeof arg);
         value = libm_mu_acos(arg);
@@ -315,8 +324,8 @@ int eval_at(unsigned id, const Ctx *c, LibmOutput *o, int checked_trivial, int c
     }
     /* The two-argument results are tested themselves. */
     if (pair) {
-        const uint64_t magnitude = result & mask;
-        if (magnitude > inf) return LM_NAN_OUTPUT;
+        const uint64_t magnitude = result & INT32_MAX;
+        if (magnitude > 0x7f800000u) return LM_NAN_OUTPUT;
         if (magnitude < c->fpcr) return LM_TINY_OUTPUT;
     }
     if (id == LM_ATAN2F) {
@@ -451,11 +460,24 @@ int kernel_entry(Ctx *c, uint64_t entry, unsigned id, int checked_trivial) {
         return kernel_entry(c, entry, id, 0); \
     }
 
+/* The vendored unit computes and stores the scalar. No host frame is needed
+   before the jump, and the kernel returns directly to the lift. */
+#define LIBM_TAIL(name, id, checked_trivial) \
+    extern int libm_store_##name(Ctx *, uint64_t); \
+    if (atomic_load_explicit(&path, memory_order_relaxed) != LM_DIRECT) return diagnostic_entry(c, entry, id); \
+    const uint64_t fpcr = c->fpcr; \
+    if (fpcr & ~(UINT64_C(1) << 24) || eligible(id, c, checked_trivial, fpcr) != LM_ANSWER) return 0; \
+    if (__builtin_expect(!controls_match(fpcr), 0)) return entry_at_controls(c, id); \
+    __attribute__((musttail)) return libm_store_##name(c, entry);
+
+#define LIBM_TAIL_ENTRY(name, id) \
+    int entry_sym_##name(Ctx *c, uint64_t entry) { LIBM_TAIL(name, id, 0) }
+
 /* Keep the frame for the kernel off the shortcut path. Diagnostics still
    runs the usual gates and records the original decline reason. */
-#define LIBM_SHORTCUT_ENTRY(name, id) \
+#define LIBM_SHORTCUT_ENTRY(name, id, run) \
     __attribute__((noinline)) static int entry_##name(Ctx *c, uint64_t entry) { \
-        return kernel_entry(c, entry, id, 1); \
+        run(name, id, 1) \
     } \
     int entry_sym_##name(Ctx *c, uint64_t entry) { \
         if (!trivial(id, c->vreg[0][0], (uint32_t)c->vreg[1][0])) return entry_##name(c, entry); \
@@ -463,20 +485,22 @@ int kernel_entry(Ctx *c, uint64_t entry, unsigned id, int checked_trivial) {
         return 0; \
     }
 
-LIBM_SHORTCUT_ENTRY(powf, LM_POWF)
+#define LIBM_CALL(name, id, checked_trivial) return kernel_entry(c, entry, id, checked_trivial);
+
+LIBM_SHORTCUT_ENTRY(powf, LM_POWF, LIBM_CALL)
 LIBM_ENTRY(expf, LM_EXPF)
-LIBM_ENTRY(exp2f, LM_EXP2F)
+LIBM_TAIL_ENTRY(exp2f, LM_EXP2F)
 LIBM_ENTRY(sinf, LM_SINF)
-LIBM_ENTRY(cosf, LM_COSF)
+LIBM_TAIL_ENTRY(cosf, LM_COSF)
 LIBM_ENTRY(sincosf, LM_SINCOSF)
-LIBM_SHORTCUT_ENTRY(acos, LM_ACOS)
+LIBM_SHORTCUT_ENTRY(acos, LM_ACOS, LIBM_CALL)
 LIBM_ENTRY(acosf, LM_ACOSF)
-LIBM_SHORTCUT_ENTRY(atan2f, LM_ATAN2F)
-LIBM_SHORTCUT_ENTRY(logf, LM_LOGF)
-LIBM_SHORTCUT_ENTRY(log2f, LM_LOG2F)
-LIBM_SHORTCUT_ENTRY(log10f, LM_LOG10F)
+LIBM_SHORTCUT_ENTRY(atan2f, LM_ATAN2F, LIBM_CALL)
+LIBM_SHORTCUT_ENTRY(logf, LM_LOGF, LIBM_CALL)
+LIBM_SHORTCUT_ENTRY(log2f, LM_LOG2F, LIBM_CALL)
+LIBM_SHORTCUT_ENTRY(log10f, LM_LOG10F, LIBM_TAIL)
 LIBM_ENTRY(atanf, LM_ATANF)
 LIBM_ENTRY(tanf, LM_TANF)
-LIBM_ENTRY(asinf, LM_ASINF)
+LIBM_TAIL_ENTRY(asinf, LM_ASINF)
 LIBM_ENTRY(fmodf, LM_FMODF)
 LIBM_ENTRY(round, LM_ROUND)
