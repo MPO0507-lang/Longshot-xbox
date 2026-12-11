@@ -201,6 +201,78 @@ fn a_mods_turn_moves_the_aim_while_the_game_aims_with_the_mouse_on_or_off() {
     assert!(!t.look.mod_turn(&mut t.h, f32::NAN, 0.0));
 }
 
+/// A turn waiting when an aim begins is made after the aim's first update put its pitch at the view's: on top of it, not
+/// lost to it, and the aim's end (where the follow camera starts from) is the turned aim.
+#[test]
+fn a_mods_turn_at_the_aims_first_update_is_made_on_top_of_it() {
+    const N: u64 = 0x9107_0040;
+    const S: u64 = 0x9108_0000;
+    let mut t = T::new();
+    page(N);
+    page(S);
+    aim_node(N, S);
+    t.h.clock_ns += 1_000_000_000;
+    putf(N + 0x194, 4.0);
+    putf(N + 0x18c, 4.0);
+    putf(N + 0x190, 40.0);
+    putf(S + 0x52c, 40.0);
+    t.aim(N); // (an aim with no blend: it took back its last pitch)
+    // (a new aim: the game began it at 4, the view at 10, the blend's 6; a turn of 2 up and 1 right made before it)
+    putf(N + 0x194, 4.0);
+    putf(N + 0x18c, 4.0);
+    putf(N + 0x198, 6.0);
+    t.h.clock_ns += FRAME_NS;
+    assert!(t.look.mod_turn(&mut t.h, 2.0, 1.0));
+    t.aim(N);
+    assert!(near(getf(N + 0x194), 8.0) && near(getf(N + 0x18c), 8.0), "the view's 10, then 2 up: {}", getf(N + 0x194));
+    assert!(near(getf(N + 0x198), 0.0), "begun at the view's pitch");
+    assert!(near(getf(S + 0x52c), 39.0), "and 1 right");
+    let end = t.look.nodes.aim_end.expect("the aim's end");
+    assert!(near(end.pitch, 8.0) && near(end.yaw, 39.0), "the aim's end is the turned aim");
+}
+
+/// While the aim is locked on (Z-targeting), the aiming node's update does not run, only the locked-on aim's: a turn is
+/// not taken once the aim's last update is older than [`MOD_TURN_LIVE_NS`], and one made just before the lock-on does
+/// not wait for the aim after it.
+#[test]
+fn a_mods_turn_is_not_taken_while_the_aim_is_locked_on() {
+    const N: u64 = 0x9109_0040;
+    const S: u64 = 0x910a_0000;
+    const L: u64 = 0x910b_0040;
+    let mut t = T::new();
+    page(N);
+    page(S);
+    page(L);
+    aim_node(N, S);
+    putf(N + 0x194, 10.0);
+    putf(N + 0x18c, 10.0);
+    putf(N + 0x190, 30.0);
+    putf(S + 0x52c, 30.0);
+    putf(L + 0x1d0, 5.0);
+    putf(L + 0x1d4, 20.0);
+    let locked = |t: &mut T| {
+        // (locked on: the locked-on aim's node updates, the aiming node's does not, for a fifth of a second)
+        for _ in 0..12 {
+            t.h.clock_ns += FRAME_NS;
+            t.lock_aim(L);
+        }
+    };
+    t.h.clock_ns += 1_000_000_000;
+    t.aim(N);
+    t.h.clock_ns += FRAME_NS;
+    assert!(t.look.mod_turn(&mut t.h, 3.0, 2.0), "the aim updated a frame ago: queued");
+    locked(&mut t);
+    // (the lock-on let go: the aim again, the turn made before it not made now)
+    t.h.clock_ns += FRAME_NS;
+    t.aim(N);
+    assert!(near(getf(N + 0x194), 10.0) && near(getf(S + 0x52c), 30.0), "nothing waited across the lock-on");
+    locked(&mut t);
+    assert!(!t.look.mod_turn(&mut t.h, 1.0, 0.0), "locked on: not taken");
+    t.h.clock_ns += FRAME_NS;
+    t.aim(N);
+    assert!(near(getf(N + 0x194), 10.0), "and nothing made after it");
+}
+
 #[test]
 fn the_aim_begins_at_the_views_pitch_and_the_follow_camera_keeps_its_view() {
     const N2: u64 = 0x9103_0040;

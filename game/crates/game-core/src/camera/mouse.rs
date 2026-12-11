@@ -551,7 +551,8 @@ pub fn aim(node: u64) {
 }
 
 /// A mod's turn of the aim (`longshot/camera`'s `turnAim`): `up` and `right` degrees added at the aim's next update,
-/// as the mouse turns it. False when the game does not aim now (the turn is dropped).
+/// as the mouse turns it. True when queued (that update still drops it at a moment the game takes no turn); false when
+/// the game does not aim now (the turn is dropped).
 #[must_use]
 pub fn turn_aim(up: f32, right: f32) -> bool {
     look().mod_turn(&mut Live, up, right)
