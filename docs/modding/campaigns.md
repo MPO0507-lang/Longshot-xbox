@@ -262,8 +262,8 @@ the campaign's without being replaced. The first use is a story told in time:
   campaign's save.
 
 None of this is for campaigns alone: a mod over the original story extends the game's actors with the same tables.
-What it needs of the engine is setting the game's time of day from a script, schedules that depend on the day or a
-flag, and an actor event that names its placement.
+What it needs of the engine is schedules that depend on the day or a flag, and an actor event that names its placement
+(the time of day is set from a script now: `game.setTime`).
 
 ## Testing
 

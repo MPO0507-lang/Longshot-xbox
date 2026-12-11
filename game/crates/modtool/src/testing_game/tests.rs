@@ -1600,7 +1600,7 @@ fn the_fps_counter_passes_its_tests() {
     system_mod_passes_its_tests("fps-counter");
 }
 
-/// Campaigns (`game/mods/campaigns`): its window at the title screen and the switches a choice asks.
+/// Campaigns (`game/mods/campaigns`): its story entry in the title screen's list and the switches a choice asks.
 #[test]
 fn campaigns_passes_its_tests() {
     system_mod_passes_its_tests("campaigns");
