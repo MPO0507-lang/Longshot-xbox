@@ -28,6 +28,8 @@ static std::string logged;
 // (the threads the sample was asked on, and each program's: the stand-ins below are called from every one of them)
 static std::mutex mu;
 static std::map<uint64_t, std::set<std::thread::id>> prog_threads;
+static std::map<uint64_t, int> borrow_calls;   // (program -> times borrowed)
+static int note_reads, reads_at_first_probe = -1;   // (reads of the sample so far; how many were done when the first ask began)
 static std::set<std::thread::id> ask_threads;
 // (fork_join's participants (the stand-in below), and the threads that read a note from the file: this one alone)
 static unsigned participants, fork_joins;
@@ -86,6 +88,7 @@ static bool pipe_note_at(FILE* f, int64_t at, PipeNote* n) {
     {
         std::lock_guard lk(mu);
         note_threads.insert(std::this_thread::get_id());
+        note_reads++;
     }
     n->key = at == stale_at ? 5 : 1000 + (uint64_t)at, n->prog = at == stale_prog_at ? 99 : (uint64_t)at * kProgs / 300;
     n->variant = 7;
@@ -97,6 +100,7 @@ template <class F> static void program_cache_borrow(uint64_t key, F fn) {
         // threads is then the check's, not the scheduler's. 5 s at most: a participant that never comes fails the counts below)
         std::unique_lock lk(mu);
         prog_threads[key].insert(std::this_thread::get_id());
+        borrow_calls[key]++;
         if (arrived.insert(std::this_thread::get_id()).second) arrive_cv.notify_all();
         arrive_cv.wait_for(lk, std::chrono::seconds(5), [] { return arrived.size() >= participants; });
     }
@@ -128,6 +132,10 @@ static VkPipeline build_graphics(Program&, const NvnState&, Targets, VkPrimitive
             if (cold) *cold = true;
             return VK_NULL_HANDLE;
         }
+    }
+    {
+        std::lock_guard lk(mu);
+        if (reads_at_first_probe < 0) reads_at_first_probe = note_reads;
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(2));   // (an ask's time in the driver: the other threads take the rest)
     std::lock_guard lk(mu);
@@ -167,6 +175,7 @@ using namespace stub;
 static bool ask(bool driver, bool ours_holds) {
     driver_has = driver, ours_answers = ours_holds;
     asked_with.clear(), logged.clear(), prog_threads.clear(), ask_threads.clear();
+    borrow_calls.clear(), note_reads = 0, reads_at_first_probe = -1;
     scratch_made = scratch_let_go = made = let_go = asked_compiling = 0;
     note_threads.clear(), fork_joins = 0;
     const bool lost = notes_lost_by_driver();
@@ -178,8 +187,13 @@ static bool ask(bool driver, bool ours_holds) {
     CHECK((fork_joins == 1 && participants == want));
     CHECK((ask_threads.size() == want));
     for (const auto& [prog, threads] : prog_threads) CHECK((threads.size() == 1));
+    // (one borrow per sampled program, however many of its notes: a worker reopening the program per note fails here)
+    CHECK((borrow_calls.size() == prog_threads.size()));
+    for (const auto& [prog, calls] : borrow_calls) CHECK((calls == 1));
     // (the notes read from the file on this thread alone, before any ask: a helper never opens it again)
     CHECK((note_threads.size() == 1 && *note_threads.begin() == std::this_thread::get_id()));
+    // (and every read of the sample done when the first ask began: the caller does not read on while workers probe)
+    CHECK((note_reads == 48 && reads_at_first_probe == 48));
     CHECK((asked_compiling == 0));                                       // (the cold flag on every ask: nothing compiled)
     CHECK((unflagged == 0));                                             // (each thread asks as the check, not as a build)
     CHECK((!driver_cache_only && driver_ask_cache == VK_NULL_HANDLE));   // (the thread's asking put back)
