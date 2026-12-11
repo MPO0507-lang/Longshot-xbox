@@ -691,8 +691,8 @@ since = "0.1"
 permission = "content.add"
 contexts = ["content"]
 doc = """A map of the mod's own: the sky, the light and the rules of one of the game's, empty layouts `place()` fills, and \
-the mod's collision (docs/modding/content.md#maps). **Preview**: a map made this way by hand has loaded; made by this call, \
-a game run has yet to confirm it."""
+the mod's collision (docs/modding/content.md#maps). **Preview**: a game run has travelled to a map made by this call, \
+stood Link in it and taken him out by its exit; its `params` and other `like` maps are yet to be seen."""
 params = [{ name = "def", type = "value", doc = "The map: `{ id, like, collision?, params?, bake? }`" }]
 ts = "map(def: ContentMap): string"
 returns = { type = "string", doc = "The map's game name, for `place` and the others (`age: \"none\"`)." }
@@ -703,8 +703,9 @@ since = "0.1"
 permission = "content.add"
 contexts = ["content"]
 doc = """A place Link may arrive at, in a map of the game's or of the mod's: `world.travelTo(":Id")` takes him there, as does \
-an `exit` (docs/modding/content.md#entrances-and-exits). **Preview**: read from the game's entrances; a game run has yet to \
-confirm it."""
+an `exit` (docs/modding/content.md#entrances-and-exits). **Preview**: made from reading the game's own entrances; a game \
+run has taken Link to entrances of a map made by `map()`, by `travelTo` and by an exit; one in a map of the game's is yet \
+to be seen."""
 params = [{ name = "def", type = "value", doc = "The entrance: `{ id, map, age?, position, face?, boot?, always? }`" }]
 ts = "entrance(def: ContentEntrance): string"
 returns = { type = "string", doc = "The entrance's name, the start position's." }
@@ -714,7 +715,9 @@ name = "exit"
 since = "0.1"
 permission = "content.add"
 contexts = ["content"]
-doc = """A box in a map that takes Link to an entrance as he walks into it (docs/modding/content.md#entrances-and-exits)."""
+doc = """A box in a map that takes Link to an entrance as he walks into it: asked once each time he steps in, and again \
+2 s later while he stays in it when the travel was not taken (another in progress, a map loading) \
+(docs/modding/content.md#entrances-and-exits)."""
 params = [{ name = "def", type = "value", doc = "The exit: `{ id, map, age?, center, size, face?, to }`" }]
 ts = "exit(def: ContentExit): string"
 returns = { type = "string", doc = "The exit's name." }

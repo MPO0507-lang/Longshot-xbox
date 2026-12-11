@@ -248,7 +248,8 @@ permission = "state.write"
 contexts = ["mod"]
 doc = """Takes Link to a mod's entrance (`content.entrance`): a place of any map, the game's or a mod's own, facing the way \
 it says. Asked and taken as `travel` is (one at a time, one every 8 s, at Link's next update in play). The entrance is \
-put there for it by its own flag, and the map's other entrances are put away."""
+put there for it by its own flag, and the map's other entrances are put away (in the map Link is in, but the one he \
+stands at); a travel not taken puts the flags back."""
 params = [{ name = "entrance", type = "string", doc = "The entrance, by its id: `\":Gate\"` this mod's, `\"owner/name:Gate\"` another's." }]
 returns = { type = "value", async = true, doc = "`{ done, map, why }`, as `travel`'s." }
 ts = "travelTo(entrance: string): Promise<{ done: boolean; map: string | null; why: string | null }>"

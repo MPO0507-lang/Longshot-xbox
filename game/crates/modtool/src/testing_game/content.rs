@@ -18,6 +18,7 @@ struct Romfs {
     actor_info: &'static str,
     game_actor_info: &'static str,
     pouch_actor_info: &'static str,
+    maps: &'static str,
     flags: &'static str,
 }
 
@@ -26,6 +27,7 @@ const ROMFS: Romfs = Romfs {
     actor_info: "RSDB/ActorInfo.Product.100.rstbl.byml.zs",
     game_actor_info: "RSDB/GameActorInfo.Product.100.rstbl.byml.zs",
     pouch_actor_info: "RSDB/PouchActorInfo.Product.100.rstbl.byml.zs",
+    maps: "RSDB/GameBancInfo.Product.100.rstbl.byml.zs",
     flags: "GameData/GameDataList.Product.100.byml.zs",
 };
 
@@ -103,7 +105,7 @@ fn report(c: &Content, id: &ModId, root: &Path, actors: Option<&[String]>) -> J 
         actor_info: Some(ROMFS.actor_info),
         game_actor_info: Some(ROMFS.game_actor_info),
         pouch_actor_info: Some(ROMFS.pouch_actor_info),
-        banc_info: None,
+        banc_info: Some(ROMFS.maps),
         game_data_list: Some(ROMFS.flags),
         pouch_table: Some(POUCH_TABLE),
         files: Some(&FakeFiles),

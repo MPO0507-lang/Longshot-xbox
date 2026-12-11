@@ -88,8 +88,105 @@ struct Travel {
 pub(crate) struct WorldService {
     rays: Vec<Ray>,
     travels: Vec<Travel>,
-    /// The exit Link stands in, whose travel was asked for: not asked again until he is out of every exit.
-    in_exit: bool,
+    /// Link and the mods' exits.
+    exit: ExitLatch,
+    /// The travels to mods' entrances asked for and not yet taken (or not).
+    arrivals: Vec<ArrivalAsk>,
+    /// The entrance of a mod's Link was last taken to.
+    arrived: Option<Arrived>,
+}
+
+/// Frames before an exit whose travel was not taken is asked for again, Link still in it (2 s at 60).
+const EXIT_AGAIN: i64 = 120;
+
+/// Link and the mods' exits: an exit's travel is asked for once each time he steps into one, and again (after
+/// [`EXIT_AGAIN`]) while he stays in it when that travel was not taken.
+#[derive(Debug, Default)]
+struct ExitLatch {
+    /// He is in an exit whose travel was asked for, or he arrived inside one: none is asked for until he is out of every
+    /// exit.
+    held: bool,
+    /// The frame before which no exit is asked for (the last one's travel was not taken).
+    again_at: i64,
+}
+
+impl ExitLatch {
+    /// A frame in play, Link in an exit or not: whether its travel is asked for now.
+    fn frame(&mut self, inside: bool, frame: i64) -> bool {
+        if !inside {
+            self.held = false;
+            return false;
+        }
+        if self.held || frame < self.again_at {
+            return false;
+        }
+        self.held = true;
+        true
+    }
+
+    /// A map loads: wherever Link arrives, inside an exit too (an entrance placed in one), it is not taken until he has
+    /// stepped out of it.
+    fn loading(&mut self) {
+        self.held = true;
+    }
+
+    /// The exit's travel was not taken (refused, or Link was not in play long enough): asked for again in a while.
+    fn not_taken(&mut self, frame: i64) {
+        self.held = false;
+        self.again_at = frame + EXIT_AGAIN;
+    }
+}
+
+/// Where a travel to a mod's entrance goes: its map, and the entrance's flag.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Arrived {
+    map: String,
+    flag: Option<String>,
+}
+
+/// A travel to a mod's entrance asked for, until it is taken or not.
+struct ArrivalAsk {
+    ticket: game_core::travel::Ticket,
+    /// The flags it changed: each one's hash, the value it had and the value it was given (put back when not taken).
+    undo: Vec<(u32, bool, bool)>,
+    to: Arrived,
+    /// An exit's.
+    exit: bool,
+    frames: i64,
+}
+
+/// What came of a travel's ticket: `None` while it waits; taken; or not, with why (`None`: a later ask replaced it).
+fn taken(state: &game_core::travel::TicketState) -> Option<Result<(), Option<String>>> {
+    use game_core::travel::{Outcome, TicketState};
+    match state {
+        TicketState::Waiting => None,
+        TicketState::Done(Outcome::Sent { accepted: true, .. } | Outcome::AlreadyThatAge) => Some(Ok(())),
+        TicketState::Done(Outcome::Sent { accepted: false, .. }) => {
+            Some(Err(Some("the game's event manager did not take the request".to_owned())))
+        }
+        TicketState::Done(Outcome::Refused(why)) => Some(Err(Some(why.to_string()))),
+        TicketState::Gone => Some(Err(None)),
+    }
+}
+
+/// The flags of a map's entrances (`flags`, the target's left out) that a travel into it clears: every one, in a map Link
+/// is not in. In his own (`here`), the entrance he stands at keeps its flag, or the travel is refused: the one he was last
+/// taken to (`arrived`); when that is not known (he came by the game's own way, or a save loaded), every flag set now
+/// (`set`) stays, and from that travel on it is known.
+fn flags_cleared(
+    flags: Vec<String>,
+    map: &str,
+    here: Option<&str>,
+    arrived: Option<&Arrived>,
+    set: impl Fn(&str) -> bool,
+) -> Vec<String> {
+    if here != Some(map) {
+        return flags;
+    }
+    match arrived.filter(|a| a.map == map) {
+        Some(a) => flags.into_iter().filter(|f| a.flag.as_deref() != Some(f.as_str())).collect(),
+        None => flags.into_iter().filter(|f| !set(f)).collect(),
+    }
 }
 
 fn find_state(name: &str) -> ApiResult<&'static WorldState> {
@@ -223,50 +320,117 @@ impl Services {
         Ok(())
     }
 
-    /// A travel to a mod's entrance asked for: its flag set, and the flags of the map's other entrances cleared (but not
-    /// in the map Link is in: the entrance he leaves by is one of them, and a travel without it is refused). Why not, when
-    /// it cannot be.
-    fn arrival_ask(&self, a: &content::plan::Arrival) -> Result<game_core::travel::Ticket, &'static str> {
+    /// A travel to a mod's entrance asked for: its flag set, and the flags of the map's other entrances cleared
+    /// ([`flags_cleared`]: in the map Link is in, the entrance he stands at keeps its own). What it changed is put back
+    /// when the travel is not taken ([`Services::arrivals_settle`]). Why not, when it cannot be asked for.
+    fn arrival_ask(&self, a: &content::plan::Arrival, exit: bool) -> Result<game_core::travel::Ticket, &'static str> {
         let mgr = game_core::flags::GameData::current().ok_or("no save is loaded")?;
         let child = game_core::travel::situation().is_none_or(|s| s.child);
         let map = a.maps[usize::from(!child)].as_deref().ok_or("the entrance has no map for Link's age")?;
         let to = game_core::travel::place(map, &a.start, &a.boot).ok_or("the entrance's names are too long")?;
-        let set = |flag: &str, v: bool| {
+        let had = |flag: &str| {
             let h = super::game::flag_hash(flag);
-            mgr.bool(h).is_some() && mgr.set_bool(h, v).is_ok()
+            mgr.bool(h).map(|v| (h, v))
         };
-        if game_core::travel::current_map().as_deref() != Some(map) {
-            for f in self.content_arrival_flags(map, a.flag.as_deref()) {
-                set(&f, false);
+        let mut undo = Vec::new();
+        let mut set = |(h, was): (u32, bool), v: bool| {
+            let done = mgr.set_bool(h, v).is_ok();
+            if done && was != v {
+                undo.push((h, was, v));
             }
-        }
+            done
+        };
+        // (the target's first: without it there is nothing to ask, and nothing is changed)
         if let Some(f) = &a.flag
-            && !set(f, true)
+            && !had(f).is_some_and(|h| set(h, true))
         {
             return Err("the game has no flag of the entrance's (its content was not added)");
         }
-        Ok(game_core::travel::ask_place(to))
+        let here = game_core::travel::current_map();
+        let arrived = self.world.borrow().arrived.clone();
+        let all = self.content_arrival_flags(map, a.flag.as_deref());
+        let is_set = |f: &str| had(f).is_some_and(|(_, v)| v);
+        for f in flags_cleared(all, map, here.as_deref(), arrived.as_ref(), is_set) {
+            if let Some(h) = had(&f) {
+                set(h, false);
+            }
+        }
+        let ticket = game_core::travel::ask_place(to);
+        let mut w = self.world.borrow_mut();
+        if w.arrivals.len() >= TRAVELS {
+            w.arrivals.remove(0);
+        }
+        let to = Arrived { map: map.to_owned(), flag: a.flag.clone() };
+        w.arrivals.push(ArrivalAsk { ticket, undo, to, exit, frames: 0 });
+        Ok(ticket)
+    }
+
+    /// The travels to entrances asked for, as they are taken or not: one taken is where Link arrives; one not taken has
+    /// the flags it changed put back (each still as it left it), and an exit's is asked for again while he stays in it.
+    fn arrivals_settle(&self) {
+        if self.world.borrow().arrivals.is_empty() {
+            return;
+        }
+        let asks = std::mem::take(&mut self.world.borrow_mut().arrivals);
+        let frame = self.frame_no();
+        for mut a in asks {
+            let why = match taken(&game_core::travel::ticket_state(a.ticket)) {
+                None if a.frames < TRAVEL_WAIT_FRAMES => {
+                    a.frames += 1;
+                    self.world.borrow_mut().arrivals.push(a);
+                    continue;
+                }
+                None => {
+                    game_core::travel::cancel(a.ticket);
+                    "not taken: Link was not in play (a menu, an event, a load) for 30 s".to_owned()
+                }
+                Some(Ok(())) => {
+                    self.world.borrow_mut().arrived = Some(a.to);
+                    continue;
+                }
+                // (a later ask replaced it: the flags are that one's now)
+                Some(Err(None)) => continue,
+                Some(Err(Some(why))) => why,
+            };
+            if let Some(mgr) = game_core::flags::GameData::current() {
+                for (h, was, given) in a.undo {
+                    if mgr.bool(h) == Some(given) {
+                        let _ = mgr.set_bool(h, was);
+                    }
+                }
+            }
+            if a.exit {
+                self.world.borrow_mut().exit.not_taken(frame);
+                let to = a.to.map;
+                host_sys::log::warn(&format!("travel: an exit's travel to {to} was not taken: {why}; asked again"));
+            }
+        }
     }
 
     /// The mods' exits: Link in one of them is taken to its entrance.
     fn exits_step(&self) {
+        let mode = self.game_mode();
+        if mode == GameMode::Loading {
+            self.world.borrow_mut().exit.loading();
+        }
+        if mode != GameMode::Play {
+            return;
+        }
         let exits = self.content_exits();
-        if exits.is_empty() || self.game_mode() != GameMode::Play {
+        if exits.is_empty() {
             return;
         }
         let (Some(map), p) = (game_core::travel::current_map(), game_core::player::read()) else { return };
         let Some(at) = p.pos.filter(|_| p.present) else { return };
         let at = at.map(f64::from);
         let inside = exits.into_iter().find(|(_, e)| e.maps.iter().flatten().any(|m| *m == map) && e.holds(at));
-        let Some((id, exit)) = inside else {
-            self.world.borrow_mut().in_exit = false;
-            return;
-        };
-        if std::mem::replace(&mut self.world.borrow_mut().in_exit, true) {
+        let frame = self.frame_no();
+        if !self.world.borrow_mut().exit.frame(inside.is_some(), frame) {
             return;
         }
+        let Some((id, exit)) = inside else { return };
         let asked = match self.content_arrival(&id, &exit.to) {
-            Some(a) => self.arrival_ask(&a).map(|_| ()),
+            Some(a) => self.arrival_ask(&a, true).map(|_| ()),
             None => Err("no such entrance (its mod is off, or has none of that id)"),
         };
         match asked {
@@ -278,6 +442,7 @@ impl Services {
     /// The world's frame (after `update`, before the Promises settle): the rays answered or given up, and the travels
     /// taken settled.
     pub(crate) fn world_step(&mut self, main: &MainThread) {
+        self.arrivals_settle();
         self.exits_step();
         let running = !self.running.get_mut().is_empty();
         let frame = self.frame_no();
@@ -681,7 +846,7 @@ impl WorldApi for Services {
                 "{shown:?} is no entrance of a mod's (content.entrance): \":Id\" of this one's, \"owner/name:Id\" another's"
             )));
         };
-        match self.arrival_ask(&a) {
+        match self.arrival_ask(&a, false) {
             Ok(ticket) => self.travel_queue(cx, Some(ticket), false, resolve::world_travel_to, promise),
             Err(why) => resolve::world_travel_to(promise, travel_json(false, None, Some(why))),
         }
@@ -741,6 +906,77 @@ impl WorldApi for Services {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_exit_is_asked_once_as_he_steps_in_and_again_when_not_taken() {
+        let mut l = ExitLatch::default();
+        assert!(!l.frame(false, 1), "outside");
+        assert!(l.frame(true, 2), "stepped in: asked");
+        assert!(!l.frame(true, 3), "still in: not again");
+        l.not_taken(3);
+        assert!(!l.frame(true, 3 + EXIT_AGAIN - 1), "refused: not at once");
+        assert!(l.frame(true, 3 + EXIT_AGAIN), "refused, still in: asked again");
+        assert!(!l.frame(false, 200));
+        assert!(l.frame(true, 201), "out and in again: asked");
+        l.loading();
+        assert!(!l.frame(true, 300), "arrived inside one: not taken");
+        assert!(!l.frame(false, 301));
+        assert!(l.frame(true, 302), "stepped out and in");
+    }
+
+    #[test]
+    fn a_tickets_outcome_says_taken_or_why_not() {
+        use game_core::travel::{Outcome, Refusal, TicketState};
+        assert_eq!(taken(&TicketState::Waiting), None);
+        let sent = |accepted| TicketState::Done(Outcome::Sent { map: "M".to_owned(), accepted });
+        assert_eq!(taken(&sent(true)), Some(Ok(())));
+        assert!(matches!(taken(&sent(false)), Some(Err(Some(_)))));
+        assert_eq!(
+            taken(&TicketState::Done(Outcome::Refused(Refusal::Loading))),
+            Some(Err(Some(Refusal::Loading.to_string())))
+        );
+        assert_eq!(taken(&TicketState::Gone), Some(Err(None)), "replaced: nothing to put back");
+    }
+
+    #[test]
+    fn a_travel_clears_the_maps_other_entrances_but_the_one_he_stands_at() {
+        let flags = || vec!["m.ArriveA".to_owned(), "m.ArriveB".to_owned(), "m.ArriveC".to_owned()];
+        let none = |_: &str| false;
+        assert_eq!(flags_cleared(flags(), "Cave", Some("Field"), None, none), flags(), "another map: all");
+        let at_b = Arrived { map: "Cave".to_owned(), flag: Some("m.ArriveB".to_owned()) };
+        assert_eq!(
+            flags_cleared(flags(), "Cave", Some("Cave"), Some(&at_b), none),
+            ["m.ArriveA", "m.ArriveC"],
+            "his map: all but the one he came by"
+        );
+        let always = Arrived { map: "Cave".to_owned(), flag: None };
+        assert_eq!(
+            flags_cleared(flags(), "Cave", Some("Cave"), Some(&always), none),
+            flags(),
+            "came by one of no flag"
+        );
+        let elsewhere = Arrived { map: "Field".to_owned(), flag: Some("m.ArriveB".to_owned()) };
+        let set = |f: &str| f == "m.ArriveC";
+        assert_eq!(
+            flags_cleared(flags(), "Cave", Some("Cave"), Some(&elsewhere), set),
+            ["m.ArriveA", "m.ArriveB"],
+            "not known: those set stay"
+        );
+        // (travels within the map one after another: at most the target's and the one he stands at stay set)
+        let mut on: Vec<String> = Vec::new();
+        let mut arrived: Option<Arrived> = None;
+        for to in ["m.ArriveA", "m.ArriveB", "m.ArriveC", "m.ArriveA", "m.ArriveB"] {
+            let others: Vec<String> = flags().into_iter().filter(|f| f != to).collect();
+            let set = |f: &str| on.iter().any(|o| o == f);
+            let cleared = flags_cleared(others, "Cave", Some("Cave"), arrived.as_ref(), set);
+            on.retain(|f| !cleared.contains(f));
+            if !on.iter().any(|f| f == to) {
+                on.push(to.to_owned());
+            }
+            arrived = Some(Arrived { map: "Cave".to_owned(), flag: Some(to.to_owned()) });
+            assert!(on.len() <= 2, "{on:?}");
+        }
+    }
 
     #[test]
     fn the_states_are_named_once_and_travel_answers_are_records() {
