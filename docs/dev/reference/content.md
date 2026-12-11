@@ -176,7 +176,8 @@ of Kokiri Forest and that village start so (the villagers with days; 8 with that
 `ActionType` answers as `Action1`. This explains the two walkers that did not answer in the adult village. So the stage
 numbers a game character's places by its game day's own numbers (`game_numbers`: the default schedule's in their
 order, then the story schedules', each only where the schedule has a talk (`talking_actions`: a state with no
-`OnPlayerTalk` never starts the talk), then the unused from 1; `Routine::places`), the anchors and links with them
+`OnPlayerTalk` never starts the talk), then the unused from 1, or numbers of its own where its talk is another
+character's too (below); `shared_numbers`, `Routine::places`), the anchors and links with them
 (the game's link of that number is dropped: the applier's `link` sets the placement's first link to an anchor of
 that number to the stage's and drops any other, so the character has one place of each number; the made village files
 of four runs had one link a number, the stage's where it used that number, and the carpenter's other game links, a
@@ -205,6 +206,23 @@ game's talks call directly does), or when a switch has no answering case to copy
 asks nothing and answers everywhere: nothing copied, said or refused. Leaving out an action of its own day is no
 longer silent either (Npc_Hylia_014_Child's flow has no case for its `Action1` and `Action5`, its home and its
 meeting): a day of the mod's that goes there gets the copy.
+
+**Two characters, one talk.** The switch asks the speaker's own action, but its cases are one for every character whose
+talk reaches it, so a number is a line of whoever stands at it. Characters whose talks reach one switch therefore take
+numbers of their own (`shared_numbers`, the user's decision of 2026-12-11, "disjoint numbers"): each one's game-day
+numbers first, as before, then numbers no other of their places takes (one with the same game numbers, a copy of the
+same character, may share them: its copies go to the same lines), those the switch has no line for first (a number
+with a line is another character's of the game's, as far as the stage can tell). Each answer a copy sends is then one
+character's, to a line of its own. Before, a character's places past its game day took the next numbers, which could
+be another character's lines (it said that one's words), and two characters' copies of one answer kept the first's
+(the second said the first's line, review finding 8 of the base). Refused, `plan.patrol` naming the characters and the
+flow: when the nine numbers run out on such a switch, and when two copies would still send one answer to two lines
+(both walk, `WALK_ANSWER` being one answer; or both go to a number of their game days the flow has no line for). A
+character whose talk asks nothing, or is not read, numbers its places as before. In the game itself no switch is
+shared so: a game-free scan of the player's game (2026-12-11, every actor's schedule and the flows its talk rows start,
+read with a scratch reader) found 380 actors with a schedule, 286 with a talk, 375 talk entry points, none started by
+two schedule files, and one flow file reached by two (two graveyard tombstones' `MelodyGet_Sun_SubEvent`, no switch on
+the action). So this guards the mods' days (and another game's data), not a case the game's characters have now.
 
 **A day of several actions.** The game's schedules of one action are `Always`; its days of two are a `Noon` and a
 `Night` action with a start hour each; its days of more (up to twelve) are `Free` actions, each with `StartTime` and
