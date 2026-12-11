@@ -262,19 +262,19 @@ function readNpc(o, at) {
     const hide = hides.length
         ? text(object(all[hides[0]], at.field("day").index(hides[0]), ["hide"]).hide, at.field("day").index(hides[0]).field("hide"), { pattern: ID, max: 24 })
         : undefined;
-    const raw = all.filter((_, i) => !hides.includes(i));
-    if (!raw.length)
+    const places = all.map((_, i) => i).filter((i) => !hides.includes(i));
+    if (!places.length)
         at.field("day").fail("only hides: wants its own place too, where it is when not hiding");
-    const day = raw.map((x, i) => readAction(x, at.field("day").index(all.indexOf(x)), raw.length === 1));
+    const day = places.map((i) => readAction(all[i], at.field("day").index(i), places.length === 1));
     const apart = (x, y) => !!x.while && !!y.while && x.while.flag === y.while.flag && !x.while.not !== !y.while.not;
     for (let i = 1; i < day.length; i++) {
         if (day[i].at < day[i - 1].at || (day[i].at === day[i - 1].at && !apart(day[i], day[i - 1]))) {
-            at.field("day").index(i).field("at").fail("comes before the action above it: the day is in the order of the hours");
+            at.field("day").index(places[i]).field("at").fail("comes before the action above it: the day is in the order of the hours");
         }
     }
     day.forEach((a, i) => {
         if (a.id !== undefined && day.findIndex((b) => b.id === a.id) < i)
-            at.field("day").index(i).field("id").fail(`"${a.id}" names an action above already`);
+            at.field("day").index(places[i]).field("id").fail(`"${a.id}" names an action above already`);
     });
     const maps = new Map();
     for (const a of day)

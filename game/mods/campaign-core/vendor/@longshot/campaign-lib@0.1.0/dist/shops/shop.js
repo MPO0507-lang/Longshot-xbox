@@ -87,6 +87,15 @@ function readGameShop(o, at, base) {
     });
     return { ...base, way: "game", offers: [], game: { map, ...(giver !== undefined ? { giver } : {}), offers } };
 }
+export const flagPart = (id) => id.split("-").map((w) => w[0].toUpperCase() + w.slice(1)).join("");
+export const FLAG_MAX = 24;
+function shelfIdFits(id, offers, at) {
+    const longest = `OnShelf${flagPart(id)}${offers - 1}`;
+    if (longest.length <= FLAG_MAX)
+        return;
+    const room = FLAG_MAX - "OnShelf".length - String(offers - 1).length;
+    at.field("id").fail(`"${id}" is too long for a shelf shop: its flags' names (${longest}, ${longest.length} characters) are ${FLAG_MAX} at most, so ${room} letters and digits besides the dashes`);
+}
 function readShop(o, at) {
     object(o, at, ["format", "id", "name", "way", "keeper", "map", "giver", "greeting", "lines", "offers"]);
     const way = (optional(o, "way", at, (x, a) => {
@@ -128,8 +137,11 @@ function readShop(o, at) {
             slots.set(x.slot, i);
         });
     }
+    const id = text(o.id, at.field("id"), { pattern: ID, max: 40 });
+    if (way === "shelf")
+        shelfIdFits(id, offers.length, at);
     return {
-        id: text(o.id, at.field("id"), { pattern: ID, max: 40 }),
+        id,
         name: localized(o.name ?? at.field("name").fail("wants its name"), at.field("name")),
         way,
         ...(keeper !== undefined ? { keeper } : {}),
