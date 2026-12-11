@@ -280,9 +280,17 @@ fn set_name(req: u64, name: &str) -> bool {
 fn decided(req: u64) {
     let Some(owner) = state().owner else { return };
     let Some((node, graph)) = title_wait(req) else { return };
-    // (any choice ends the last press: another button, or Continue again)
-    forget();
-    if name_of(req).as_deref() != Some(CONTINUE) || !has_save() {
+    if name_of(req).as_deref() != Some(CONTINUE) {
+        // (another of the title's buttons: the player went on without the mod's menu)
+        forget();
+        return;
+    }
+    {
+        // (Continue again: this press takes the last one's place for a load; the mod still hears both)
+        let mut s = state();
+        (s.pressed, s.load) = (None, None);
+    }
+    if !has_save() {
         return;
     }
     if route_at(graph, owner.route).is_none() {
