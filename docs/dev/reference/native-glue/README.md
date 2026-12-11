@@ -36,15 +36,10 @@ A separate Opus session wrote the [damping kit](damping/SPEC.md). Grok session
 The fresh clean-room kernel replaces the amendment-pass source through the same
 [interface](damping/INTERFACE.md). An independent exactness gate passed all 16 configurations.
 
-The [loops kit](loops/SPEC.md) (the item walk and the pair loop of `f_806b0e80`) was written by a Claude Opus 5.5
-session (a Claude Code subagent of the run's main session) from the game's routine; a separate clean Claude Opus 5.5
-session reviewed the spec, and its findings were answered in the spec before the kernel was written. The kernel
-(`game/crates/glue/kernels/glue_loops.c`) was written by Claude Opus 5.5 headless session
-`694cf399-bc95-4ece-9d24-3ad3ccccdf5b`, which saw only `SPEC.md`, `INTERFACE.md`, the check's own description and the
-header, and the check's pass / fail output, under the [implementer's brief](loops/BRIEF.md); it goes in as that
-session wrote it. Its exact gate (the game's routine in an Arm emulator on the developer's dump, both loops, four
-seeds of 20,000 cases, FPCR 0 and flush to zero, the data at 64 GB and just below 2^39, x86-64-v3 and plain x86-64,
-only the pages the routine touches present) passed with 0 mismatches, and three deliberately broken kernels failed it.
+A Claude Opus 5.5 session wrote the [loops kit](loops/SPEC.md) for the item walk and pair loop of `f_806b0e80`.
+Its session ID is not recorded. A separate, clean Claude Opus 5.5 session reviewed the spec. Claude Opus 5.5
+session `694cf399-bc95-4ece-9d24-3ad3ccccdf5b` wrote the first kernel under the [original brief](loops/BRIEF.md).
+The [pair loop speed round](#pair-loop-speed-round) records the current kernel's provenance.
 The check and its cases stay outside this repository.
 
 ## The pair loop
@@ -56,8 +51,16 @@ give them; each is a `jump` site at the head (`glue.pairs`, `glue.pairsOther`), 
 the loop from the element the loop is at. What the hooks hand back, check mode and the counts:
 `game/crates/glue/README.md`, "The pair loop".
 
-**Left unwired** (production-hook timing, 2026-12-07): `glue.pairs` slower (3,240.62 against 1,254.73 ns a pass),
-`glue.pairsOther` slower (3,510.66 against 1,177.49 ns a pass); no site rows, nothing installed, the hooks kept.
+Medians in ns per pass over 400 answered FZ cases. Each trial interleaved main, the branch with the site disabled,
+and the branch through its production callback for 28 rounds on one pinned core. Total system CPU stayed below
+10% before and through each retained trial. The three arms agreed on each case before timing.
+
+| Piece | Main @ `da57646a1` | Off | On | Trials | CPU range | Decision |
+|---|---:|---:|---:|---:|---|---|
+| `glue.pairs` | 1,251.36 | 1,650.20 | 2,230.08 | 3 | 0.58–9.99% | slower (2,230.08 against 1,251.36), left unwired |
+| `glue.pairsOther` | 1,178.56 | 1,544.49 | 2,241.01 | 3 | 0.59–9.81% | slower (2,241.01 against 1,178.56), left unwired |
+
+The production site table has no pair-loop rows. The crate keeps the callbacks for offline testing.
 
 **The hooks against the game's routine** (2026-12-07). The crate's own callbacks on the stand-in host against the
 routine in an Arm emulator on the developer's dump, on the kit's cases: seeds 11 and 31, 20,000 cases each at 64 GB
@@ -71,8 +74,8 @@ mismatches, and reported all 5,001 differences planted in what the routine left 
 or SP, an FPSR flag). Game-free, the crate's tests plant broken kernels (a dropped store, a stray store) that check
 mode reports, and a refused second list that puts back the first.
 
-The item walk's kernel is exact but slower than main's lift (535 against 510 ns a pass), so it is left unwired: its
-adapter stays buildable and tested, with no site row.
+The item walk is left unwired. The original implementation measured slower (535 against 510 ns a pass).
+The current kernel and adapter stay buildable and tested, with no site row. The timing above covers both pair-loop heads.
 
 ## What the hooks preserve
 

@@ -13,7 +13,8 @@ production-hook timing (`main`'s object against the release callback with the fl
 game thread's MXCSR for the case's FZ; three interleaved trials of 28 rounds, the same sign in every trial; median ns
 per answered call) finds three more pieces slower, the rotation rows and the world matrices among them though their
 kernels alone are faster. The curves, on a kernel of 2026-12-09 written from their kit revised for speed and widened to
-a game thread's prior exception flags, then sped up from that kit, and the bone matrices are wired:
+a game thread's prior exception flags, then sped up from that kit, and the bone matrices are wired.
+Pose sums A, B and C are wired ([pose timing](#pose-production-hook-timing)).
 
 | Piece | Verdict |
 |---|---|
@@ -59,17 +60,6 @@ table above's.
 | palette | 300.3 | 298.2 | 285.3 | wired (unwired since #2235, above) |
 | bones | 8,523.0 | 8,554.2 | 1,652.6 | wired |
 | world | 565.4 | 570.0 | 469.3 | wired (unwired since #2235, above) |
-| poseSumA (a pass) | 415.40 | 415.35 | 376.20 | wired |
-| poseSumB (a pass) | 442.30 | 478.15 | 389.11 | wired |
-| poseSumC (a pass) | 412.68 | 425.45 | 395.23 | wired |
-| poseSumD (a pass) | 392.63 | 391.61 | 394.06 | left unwired: slower than main's lift (394.06 against 392.63 ns) |
-| poseScanE (a pass) | 149.43 | 156.82 | 225.68 | left unwired: slower than main's lift (225.68 against 149.43 ns) |
-| poseScanF (a pass) | 165.33 | 211.44 | 235.06 | left unwired: slower than main's lift (235.06 against 165.33 ns) |
-
-The 2026-12-10 pose timing uses interleaved main, off and on arms on one pinned CPU. The bench
-enters each cut at its loop head and leaves at its way out. The lift at `da57646a1` supplies
-the main arm. Each new row uses a median of at least three trials below 10% total system CPU.
-The wired rows have a jump at the head and a check-mode observer at the way out.
 
 TSC brackets on the original callbacks put counter publication at 89 ns for blend, 78 for blendQuat,
 81 for rotRows, 86 for curves and 93 for palette. A plain call now publishes only its changed counters under
@@ -122,6 +112,24 @@ which every computed record stores as `+0`. When the weights were first batched,
 audit counted one pose-pointer read and one weight-span read per call, down from one pointer and an average of 88.75
 individual weights; batching reduced hook-on time from 2,397.3 ns to 1,652.6 ns. The bones and rotRows timings above
 predate the reads taken before the kernel and the copy of the result.
+
+## Pose production-hook timing
+
+Medians in ns per pass over 400 answered FZ cases. Each trial interleaved main, the branch with the site disabled,
+and the branch through its production callback for 28 rounds on one pinned core. Total system CPU stayed below
+10% before and through each retained trial. The three arms agreed on each case before timing.
+
+| Piece | Main @ `da57646a1` | Off | On | Trials | CPU range | Decision |
+|---|---:|---:|---:|---:|---|---|
+| `poseSumA` | 415.40 | 415.35 | 376.20 | 3 | 0.70–9.73% | wired |
+| `poseSumB` | 442.30 | 478.15 | 389.11 | 3 | 0.23–8.79% | wired |
+| `poseSumC` | 412.68 | 425.45 | 395.23 | 3 | 0.35–9.37% | wired |
+| `poseSumD` | 392.63 | 391.61 | 394.06 | 7 | 0.23–9.68% | slower (394.06 against 392.63), left unwired |
+| `poseScanE` | 149.43 | 156.82 | 225.68 | 3 | 0.35–9.15% | slower (225.68 against 149.43), left unwired |
+| `poseScanF` | 165.33 | 211.44 | 235.06 | 3 | 0.47–9.94% | slower (235.06 against 165.33), left unwired |
+
+The wired rows have a jump at the head and a check-mode observer at the way out. The current kernel and its
+clean-room provenance are in the [animation reference](../../../docs/dev/reference/native-animation/README.md#pose-speed-round).
 
 ## Main parts
 

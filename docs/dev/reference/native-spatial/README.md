@@ -10,10 +10,21 @@ views, gates the float mode, and writes the walk's boolean return value on succe
 The kernel has no guest writes. Its caller-visible state is the return value, the preserved registers and FPSR,
 which the lift keeps unchanged.
 
-`HOS_NATIVE_SPATIAL=0` selects the lift, and unset or `1` selects the native adapter. `check` compares native answers
-with the lifted body and keeps that body's state. Its count line reports calls, answers, answers from the stepwise
-walk, declines by reason and mismatches. The two successful path codes come from the kernel's existing returns,
-and the plain adapter only tests for success. `HOS_AB` binds the same byte the wrapper reads.
+The walk is left unwired. The production site table has no spatial row and the game runs the lift.
+The offline harness supplies a trial native row and tests all three switch values. With the row present,
+`HOS_NATIVE_SPATIAL=0` runs the lift, unset or `1` tries the adapter, and `check` compares native answers with the
+lifted body and keeps that body's state. `HOS_AB` binds the same switch byte. Check mode counts calls, straight and
+stepwise answers, declines by reason and mismatches.
+
+## Timing
+
+Medians in ns per pass, interleaving main, byte off and byte on on one pinned core across 2,000 FZ cases.
+The adapter answered every case in the agreement audit. Total system CPU stayed below 10% before and through each
+retained trial. The branch arm was `7bf884c05` with the trial row present.
+
+| Piece | Main @ `0ffba5481` | Off | On | Trials | CPU range | Decision |
+|---|---:|---:|---:|---:|---|---|
+| Actor distance walk | 150.71 | 152.01 | 153.12 | 3 | 0.00–5.41% | slower (153.12 against 150.71), left unwired |
 
 ## Clean-room provenance
 
@@ -29,3 +40,6 @@ run. Its session ID is not recorded.
 The [specification](SPEC.md), [interface](INTERFACE.md), [implementer's brief](BRIEF.md), and
 [speed brief](BRIEF-speed.md) record the material used for the implementation. The offline harness and its
 inputs stay on the developer's PC.
+
+The Fable kernel passed the independent speed gate in all 16 configurations. The adapter proof covers the port's
+separate straight and stepwise success codes.

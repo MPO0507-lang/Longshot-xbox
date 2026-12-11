@@ -3,9 +3,9 @@
 The `BRIEF*` and `*-as-given*` files stay as given to record what each kernel writer received, and each kit's `SPEC.md` and `INTERFACE.md` are the current reference.
 
 The game's skeletal animation (NintendoWare g3d's, under every animated model: the player, the townspeople, the
-enemies) runs two pieces on host kernels behind `HOS_NATIVE_ANIMATION`, a bone's curves and the bone matrices. The two
-additive blends, the rotation rows, the palette and the world matrices have kernels and hooks but are unwired: each is
-slower than `main`'s lift (below, "Unwired").
+enemies) runs a bone's curves, the bone matrices and pose driver-list sums A, B and C on host kernels behind
+`HOS_NATIVE_ANIMATION`. Pose sum D, the two descendant scans, the two additive blends, the rotation rows, the
+palette and the world matrices are slower than main's lift and left unwired.
 The kernels were written from behavioural specs, and each hook hands back only what is read after it.
 This page says how the kernels were made, how they are hooked, what was proven, and how to test a change. The kernels
 are `game/crates/animation/kernels/anim_*.c`, C compiled into the game's Rust by the crate's `build.rs`; the hooks are
@@ -22,11 +22,11 @@ the Rust of `game/crates/animation/src/` (`lib.rs`'s top comment is the short ve
 | A model's skinning matrix palette (`palette`) | the two loops of f_81500200 | unwired | the palette, x10 |
 | The bones' world matrices (`world`) | f_81501180, whole | unwired | the world matrices of the bones given |
 | The bones' records to local matrices (`bones`) | f_814f9460, whole | `animation.bones` (entry, can return) | the output records |
-| A pass over a list of curve drivers: their sum, and the bone angle inputs it fills (`pose`) | the four driver-list sums of f_801d99a0 | `animation.poseSumA`, `animation.poseSumB`, `animation.poseSumC` | the fills' bytes; the sum's register and the set-up's constants the routine reads after the loop |
+| A pass over a list of curve drivers: their sum, and the bone angle inputs it fills (`pose`) | the four driver-list sums of f_801d99a0 | `animation.poseSumA`, `animation.poseSumB`, `animation.poseSumC` (A, B and C only) | the fills' bytes; the sum's register and the set-up's constants the routine reads after the loop |
 | The bones below a changed bone marked "model transform stale" (`pose`) | the two descendant scans of f_801d99a0 | unwired | the flag bytes and the skeleton's "all current" byte |
 
-These routines run on the game's worker threads (the animation stage and the NPC jobs). The unwired pieces and any
-call the curves' or the bone matrices' kernel declines run lifted.
+These routines run on the game's worker threads (the animation stage and the NPC jobs). Unwired pieces and declined
+calls run lifted.
 
 ## The curves: faster on their new kernel
 
@@ -153,14 +153,14 @@ and `animation.bones`, say what each is and where it is in the supported build.
   rotation rows an `entry` site (signature and guards at its reads of the two coefficient cells and its first store of
   the rows), `animation.palette` a `jump` just after the call that returns the palette's buffer, to the loops' way out,
   and `animation.paletteEnd`, a `before` site at the way out, check mode's compare of the palette.
-- The pose stretches are six `jump` sites in f_801d99a0, from each loop's set-up block to its single way out (the
-  jump's edge crosses the lifter's pieces of the routine as any edge does: the split comes after the edits).
+- Sums A, B and C have `jump` sites in f_801d99a0, from each loop's set-up block to its single way out. The split
+  comes after the edits. Sum D and scans E and F have callbacks for offline tests.
   `animation.poseSumA`'s signature finds the routine (its set-up: the constants it loads, the count kept, the list's
   flag read; six words); the others are placed `within` it at their offsets. Each site's guards are the words that
   keep or read what its callback binds (the state's `mov` at the entry, the list's first read, the count's store or
   compare; a scan's compare of its first bone with its count, the first bone kept, the skeleton read) and the way
   out's first word: five to eight words a site.
-- The pose stretches' `animation.pose*End` callbacks are installed only in check mode.
+- Check mode installs the `animation.poseSumAEnd`, `animation.poseSumBEnd` and `animation.poseSumCEnd` callbacks.
 
 A code mod and these sites: the crate's README.
 
@@ -271,17 +271,16 @@ repository: they need the game).
 | `palette` | `anim_palette.c` | `2026-12-05_084726_codex_anim-c-sol-1e39916f` (Codex, gpt-6.2-sol) | `01a246ac-99c6-7352-aa22-3ab29ec457c1` |
 | `world` | `anim_world.c` | `2026-12-09_053239_codex_speed-impl-world` (Codex, gpt-6.2-astra), sped up by `2026-12-09_200424_codex_sol-world` (Codex, gpt-6.2-sol; retired: `2026-12-05_162955_codex_world-fresh-astra-ced550ef`, gpt-6.2-astra) | `01a25a93-b4c2-7013-80d7-bf6c5e092ba7`, `01a25db1-d2d6-7af3-acf5-5a6f3d1ed331` |
 | `bones` | `anim_bones.c` | `2026-12-05_093205_codex_bones-sol-9a6a2dda` (Codex, gpt-6.2-sol) | `01a246d5-7ba9-7a62-a066-232f8fa5d77f` |
-| `pose` | `anim_pose.c` | `2026-12-07_050616_claude_pose-fresh-opus-675124a2` (Claude Code headless, Claude Opus 5.5) | `ce30d70a-cf25-44f1-a9b0-3cc906042f80` |
+| `pose` | `anim_pose.c` | `2026-12-09_201835_codex_sol-pose` (Codex gpt-6.2-sol) | `01a25dbe-d087-71c1-af34-e53b40606d47` |
 
 Each of the 2026-12-05 runs took 8 to 21 minutes and passed its check (four seeds of 20,000 cases a routine,
 flush-to-zero off and on, every build the interface names, data at 64 GB and just below 2^39). The kernels are in the
 crate as they were written (line endings aside).
 - The pose kit (`pose`) was written on 2026-12-07 by a Claude Fable 5.2 session (a Claude Code subagent of the
   project's main session), which read the routine; its spec was reviewed by a separate, clean Claude Opus 5.5 session.
-  The kernel was then written by a fresh headless Claude Opus 5.5 session that saw only `SPEC.md`, `INTERFACE.md`,
-  `HARNESS.md` (the check's description) and the headers, in its own folder, and the check's output; `pose/BRIEF.md` is
-  its prompt. The kit's files in its folder were the ones in `pose/` here. The kit's `pose_libm.h`, which the kernel
-  calls for the arc cosine and the arc tangent, is musl 1.2.5's (FreeBSD msun's) `acosf`, `atanf` and `atan2f` with
+  Fresh headless Claude Opus 5.5 session `ce30d70a-cf25-44f1-a9b0-3cc906042f80` wrote the first kernel under
+  [the original brief](pose/BRIEF.md). [Pose speed round](#pose-speed-round) records the current kernel and its proof.
+  The kit's `pose_libm.h` supplies the arc cosine and the arc tangent. It uses musl 1.2.5's (FreeBSD msun's) `acosf`, `atanf` and `atan2f` with
   the SDK build's fused steps written as fused operations, under its own notice (Sun Microsystems' permission and
   musl's MIT licence), nothing taken from the game.
 
@@ -329,7 +328,7 @@ crate as they were written (line endings aside).
    entered at the game's word for its FZ with one of the 64 flag combinations: 0 mismatches, 16,154 to 16,260
    answered a seed (x86-64-v3), no plain case declined, every call of the flush boundary class declined. The hooks' run against Unicorn (2) and the in-game check (3) are
    owed on these kernels.
-5. **The pose stretches' hooks against the game's loops**: the crate's own pose callbacks (on the stand-in host, through
+7. **The pose stretches' hooks against the game's loops**: the crate's own pose callbacks (on the stand-in host, through
    `game_sites::Handler`), each case of the pose kit's generator run at every place the routine holds its loop (four
    sums, two scans) in Unicorn on the user's dump, the registers taken at the site's own instruction: seeds 11 and 31,
    20,000 cases a routine, the data at 64 GB and just below 2^39, the sums' FPCR 0 and FZ in turn: 0 mismatches in each
@@ -341,7 +340,9 @@ crate as they were written (line endings aside).
    as given but what it hands back, which equals Unicorn's at the way out (the whole register); the low 32 bits of the
    registers that live through the loop and the integer registers the routine reads after it equal between the site and
    Unicorn's way out; NZCV and FPSR as given. A declined case: nothing written, every register as given; a case the kit
-   says must be declined, declined. Not run in the game yet.
+   says must be declined, declined.
+   On 2026-12-11 the wired pose sums ran 825,406 times at `check` in child Kakariko and Hyrule Field.
+   Check mode compared 807,049 answers with 0 mismatches. The other 18,357 calls ran lifted.
 
 The checks are not in this repository: they need a dump of the game.
 
@@ -361,8 +362,7 @@ The checks are not in this repository: they need a dump of the game.
 
 - A code mod that changes these routines away from the words the sites check is not seen at run time: the kernels
   would still answer for them.
-- The pose stretches have not been timed against main's lift (the run's baseline tool refuses a stretch in a routine the
-  lifter splits); their in-game check run and CPU A/B are owed.
+- The in-game CPU A/B is owed for pose sums A, B and C.
 - On by default, as the cloth. The in-game check (0 mismatches) and the CPU A/B (−0.95 %) above were run before the
   fix round's bone and rotation-row reads and before the curves' new kernel; both are owed again on the current head.
 - The Rust not yet built on a Linux system (its C compiled for Linux, the crate's build checked with Linux's target on
@@ -374,4 +374,19 @@ The Sol kit pass, Codex session `01a25db2-4da0-74a1-b3e3-e3f0c01830e5`, revised 
 [spec](pose/SPEC.md) and [interface](pose/INTERFACE.md) for the game's FZ entry and every
 incoming sticky flag mask. It exposed a required FZ boundary decline the earlier sum kernel
 answered. Codex Sol session `01a25dbe-d087-71c1-af34-e53b40606d47` wrote the replacement
-from the kit and [speed brief](pose/BRIEF-speed.md). The exact gate passed 16/16 for the replacement.
+from the kit and [speed brief](pose/BRIEF-speed.md). Exact gate `pose-speed` passed 16/16 for the replacement.
+
+### Pose production-hook timing
+
+Medians in ns per pass over 400 answered FZ cases. Each trial interleaved main, the branch with the site disabled,
+and the branch through its production callback for 28 rounds on one pinned core. Total system CPU stayed below
+10% before and through each retained trial. The three arms agreed on each case before timing.
+
+| Piece | Main @ `da57646a1` | Off | On | Trials | CPU range | Decision |
+|---|---:|---:|---:|---:|---|---|
+| `poseSumA` | 415.40 | 415.35 | 376.20 | 3 | 0.70–9.73% | wired |
+| `poseSumB` | 442.30 | 478.15 | 389.11 | 3 | 0.23–8.79% | wired |
+| `poseSumC` | 412.68 | 425.45 | 395.23 | 3 | 0.35–9.37% | wired |
+| `poseSumD` | 392.63 | 391.61 | 394.06 | 7 | 0.23–9.68% | slower (394.06 against 392.63), left unwired |
+| `poseScanE` | 149.43 | 156.82 | 225.68 | 3 | 0.35–9.15% | slower (225.68 against 149.43), left unwired |
+| `poseScanF` | 165.33 | 211.44 | 235.06 | 3 | 0.47–9.94% | slower (235.06 against 165.33), left unwired |

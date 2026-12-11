@@ -22,10 +22,6 @@ Median nanoseconds per ordinary call on one core, with total CPU below 10% in ev
 | Bounding sphere | 825.40 | 820.48 | 486.13 | Enabled then; unwired after #2235, wired again on a new kernel ([below](#unwired-since-2235)) |
 | Rotation through return | 404.16 | 418.17 | 398.90 | Enabled then; unwired since #2235 |
 | Sphere merge | 19.61 | 19.85 | 67.92 | slower (67.92 against 19.61), left unwired |
-| Object sphere (a pass) | 67.43 | 71.01 | 100.63 | slower (100.63 against 67.43 ns a pass), left unwired |
-
-The object sphere's row is the production-hook timing of 2026-12-07 (three interleaved trials, a quiet PC); its
-section below describes the hook as written.
 
 All three enabled hooks beat main in every run. Main here is the pinned main before #2235. The table gives medians only. The runs' spreads are not recorded here. Rotation's margin is 5.26 ns (1.3%). The earlier direct-read timings were 403.62 ns for model box, 346.31 ns for bounding sphere, 395.64 ns for rotation and 48.52 ns for sphere merge. Guarded reads still cost time on each piece.
 
@@ -49,10 +45,18 @@ The four unwired sites (`bounds.rotation` with its zero-angle resume and two che
 
 ## The object's bounding sphere
 
-**Left unwired**: slower (100.63 against 67.43 ns a pass) than main's lift. The kernel, the hook, its tests and its
-proof stay; `bounds.objectSphere` and `bounds.objectSphereEnd` have no rows in `game/sites/sites.toml` (an off site
-still costs the lift a flag check) and `callbacks` installs neither. The tests install them on the stand-in host
-(`unwired_callbacks`). A later, wider rewrite can call the kernel directly or put the rows back.
+Medians in ns per pass over 400 answered FZ cases. Each trial interleaved main, the branch with the site disabled,
+and the branch through its production callback for 28 rounds on one pinned core. Total system CPU stayed below
+10% before and through each retained trial. The three arms agreed on each case before timing.
+
+| Piece | Main @ `da57646a1` | Off | On | Trials | CPU range | Decision |
+|---|---:|---:|---:|---:|---|---|
+| Object sphere | 68.10 | 69.81 | 99.42 | 3 | 0.47–9.55% | slower (99.42 against 68.10), left unwired |
+
+The kernel, hooks and offline tests stay available. `bounds.objectSphere` and `bounds.objectSphereEnd` have no rows
+in `game/sites/sites.toml`, so the engine installs neither callback. The
+[object-sphere speed round](../../../docs/dev/reference/native-bounds/README.md#object-sphere-speed-round) records
+the current kernel's provenance and exact gate.
 
 `bounds.objectSphere` is a `jump` site in the bounds update's object pass (kit `rotloops`): from the store of the
 object's new state word to the first step of the viewer walk. It does not overlap rotation's stretch, which lies later
