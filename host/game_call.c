@@ -35,9 +35,8 @@ int game_call_more(Ctx *c, uint64_t fn, uint64_t sp, int nargs, const uint64_t *
     }
     const int take = !hos_vcore_held();
     if (take) hos_vcore_back();
-    /* (every register saved and put back afterwards but poll, which another thread may set at any time to ask this one
-       for its core (hos_thread.c vc_acquire, vc_wake_holder): neither read nor written whole here, only atomically, and
-       set again when a request is still pending) */
+    /* (every register put back afterwards but poll, which another thread may set at any time to ask this one for its core
+       (hos_thread.c vc_acquire): never written whole here, and set again when a request is still pending) */
     const uint32_t poll = __atomic_load_n(&c->poll, __ATOMIC_RELAXED);
     const size_t at = offsetof(Ctx, poll), past = at + sizeof c->poll;
     Ctx saved;
