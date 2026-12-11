@@ -592,10 +592,14 @@ fn stored_file(store: &mod_store::Store, id: &str, version: &str, rel: &str, max
     files.read(rel, max).ok()
 }
 
-/// A stored version's files, its record opened once, when the store holds `version` of `id` with the content hash
-/// `hash` (a pin's, or the release's the index gives): never another copy of the same version.
+/// A stored version's files, as the loader opens a pin (`Store::check_pin`): when the store holds `version` of `id`
+/// whole, with the content hash `hash` (a pin's, or the release's the index gives), never another copy of the same
+/// version. Its record is read once, and every file of the answer is read through it.
 pub(crate) fn stored_copy(store: &mod_store::Store, id: &str, version: &str, hash: &str) -> Option<RecordFiles> {
-    store.open(id, version).ok().filter(|f| f.hash() == hash)
+    match store.check_pin(id, version, hash).ok()? {
+        mod_store::PinState::Ready(record) => RecordFiles::new(record, store.blobs().clone()).ok(),
+        _ => None,
+    }
 }
 
 /// A file of a stored copy, of at most 1 MiB (the manifest, the readme, the vendor file).
