@@ -3,7 +3,7 @@
 # (test_audio_mono: the Speaker layout row is system/audio's, Mono its fourth choice, live on stereo; #2434)
 [[rule]]
 file = "game/mods/audio/mod.toml"
-has = ['id = "audio_output"', 'options = ["Auto", "Stereo", "5.1", "Mono"]', 'label = "Speaker layout"']
+has = ['id = "audio_output"', '{ label = "Auto", hint = "5.1 when', '{ label = "Mono", hint = "The stereo average in both ears.', 'label = "Speaker layout"']
 why = "system/audio declares the Speaker layout row the host's mix reads (Mono, the fourth, is audio_output 3)"
 
 [[rule]]

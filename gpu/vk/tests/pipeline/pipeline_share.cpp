@@ -34,15 +34,15 @@ TEST_CASE("the game's share and the builder's agree, with the menu's names") {
     const size_t kp = src_at(rows, "constexpr int kPercent[] = {");
     CHECK(numbers(rows.substr(kp, rows.find('}', kp) - kp)) == percent);
     const std::string graphics = read_repo_file("game/mods/graphics/mod.toml"), hdr = read_repo_file("game/mods/hdr/mod.toml");
-    CHECK(toml_strings(toml_array(mod_setting(graphics, "dlss"), "options")) == toml_strings(rust_const(theirs, "UPSCALERS")));
-    std::vector<std::string> fg = toml_strings(toml_line(mod_setting(graphics, "frame_generation"), "options"));
+    CHECK(toml_options(mod_setting(graphics, "dlss")) == toml_strings(rust_const(theirs, "UPSCALERS")));
+    std::vector<std::string> fg = toml_options(mod_setting(graphics, "frame_generation"));
     const std::string mult = mod_setting(graphics, "frame_generation_multiplier");
     REQUIRE(fg.size() == 3);
     CHECK((fg[2] == "Fixed" && toml_line(mult, "unit") == "\"x\""));
     fg.pop_back();
     for (int n = std::stoi(toml_line(mult, "min")); n <= std::stoi(toml_line(mult, "max")); n++) fg.push_back(std::to_string(n) + "x");
     CHECK(fg == toml_strings(rust_const(theirs, "FRAMEGEN")));
-    CHECK(toml_strings(toml_line(mod_setting(hdr, "hdr"), "options")) == toml_strings(rust_const(theirs, "HDR")));
+    CHECK(toml_options(mod_setting(hdr, "hdr")) == toml_strings(rust_const(theirs, "HDR")));
     const std::string output = read_repo_file("game/crates/api/src/services/output.rs");
     auto outputs = numbers(rust_const(output, "GAME"));   // (the game's size, then the ones offered before)
     for (const auto& n : numbers(rust_const(output, "BEFORE"))) outputs.push_back(n);
