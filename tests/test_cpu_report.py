@@ -40,9 +40,15 @@ GAME_MAP = """ longshot-game
  0001:00002000       f_80001000                 0000000140003000     code_hot_1.o
  0001:00003000       f_80002000.p2              0000000140004000     lifted_hot_80002000.o
  0001:00004000       site_call                  0000000140005000     lift_a64_rt.o
+ 0001:00005000       f_80003000.cold.1          0000000140006000     zz_moved.o
+ 0001:00006000       blk_entry                  0000000140007000     lifted_cold_80004000.o
+ 0001:00007000       lifter.fp.add.f32.f32.i64  0000000140008000     lifted_hot_80002000.o
 """
-# (the Rust builder's objects: a hot function's piece, the indirect-call helper of its runtime)
-PIECE_SAMPLES = ["0 sead::MainThread|longshot-game.exe+4010", "2 sead::MainThread|longshot-game.exe+5010"]
+# (the Rust builder's objects: a hot function's piece, the indirect-call helper of its runtime, a cold part by its name alone,
+# a lifted unit's symbol by its object alone, a float helper emitted into a lifted unit)
+PIECE_SAMPLES = ["0 sead::MainThread|longshot-game.exe+4010", "2 sead::MainThread|longshot-game.exe+5010",
+                 "4 sead::MainThread|longshot-game.exe+6010", "6 sead::MainThread|longshot-game.exe+7010",
+                 "8 sead::MainThread|longshot-game.exe+8010"]
 GAME_SAMPLES = ["0 sead::MainThread|longshot-game.exe+1010", "2 sead::MainThread|longshot-game.exe+2010",
                 "4 sead::MainThread|longshot-game.exe+3010", "6 sead::MainThread|longshot-game.exe+3010"]
 VK_MAP = """ longshot_vk
@@ -197,16 +203,20 @@ def main():
         named = 'GAME_MODULES = r"^longshot(-game)?(\\.exe)?$"'
         if cats.count(named) != 1 or game_named(run(Path(t), cats.replace(named, 'GAME_MODULES = r"^(longshot\\.exe|longshot)$"'), samples=GAME_SAMPLES)):
             failures.append("CONTROL: with the game's module matched under its older name alone, longshot-game.exe's frames must be unclassified")
-        # (the Rust builder's objects: lifted_hot_*'s piece f_<entry>.p2 is game code, lift_a64_rt's site_call an indirect call;
-        # broken variant: the old builder's object names alone leave both unclassified)
+        # (the Rust builder's objects: a piece, a cold part and a lifted unit's own symbol are game code, lift_a64_rt's site_call
+        # an indirect call, a lifter.fp helper in a lifted unit float runtime; broken variants: each rule taken back alone)
         def pieces(text):
             view = text.split("## By category: who executes it")[0]
-            return all(" 50.0 " in (row(view, cat) or "") for cat in ("game/lifted", "runtime/indirect-calls")) and not row(view, "**unclassified**")
+            return (" 60.0 " in (row(view, "game/lifted") or "") and not row(view, "**unclassified**")
+                    and all(" 20.0 " in (row(view, cat) or "") for cat in ("runtime/indirect-calls", "runtime/float")))
         if not pieces(run(Path(t), guest=False, samples=PIECE_SAMPLES)):
-            failures.append("a lifted_hot_ piece and lift_a64_rt's site_call should be game/lifted and runtime/indirect-calls, half a core each")
-        old = cats.replace('r"^(code_|lifted_)"', 'r"^code_"').replace(r'(\.\w+|__s\d+)?$', '$').replace('r"^(lift_)?a64_', 'r"^a64_')
-        if old == cats or pieces(run(Path(t), old, guest=False, samples=PIECE_SAMPLES)):
-            failures.append("CONTROL: with the old builder's object names alone, the pieces and site_call must be unclassified")
+            failures.append("the Rust builder's piece, cold part and unit symbol should be game/lifted (60 %), site_call and lifter.fp "
+                            "runtime (20 % each), none unclassified")
+        for what, a, b in (("objects", 'r"^(code_|lifted_)"', 'r"^code_"'), ("suffixes", r'((\.\w+)+|__s\d+)?$"', '$"'),
+                           ("runtime object", 'r"^(lift_)?a64_', 'r"^a64_'), ("lifter helpers", 'r"^lifter\\.fp\\."', 'r"^nothing"')):
+            old = cats.replace(a, b)
+            if old == cats or pieces(run(Path(t), old, guest=False, samples=PIECE_SAMPLES)):
+                failures.append(f"CONTROL: with the {what} rule taken back, the Rust builder's frames must not all be named")
         # (what may be published: no guest map, so no guest address and no game subsystem; lifted code is one row)
         pub = run(Path(t), guest=False, samples=SAMPLES + ["6 Thread_8000abcd|longshot.exe+1010"])   # (an unnamed thread)
         if re.search(r"Thread_[0-9a-fA-F]{8}", pub) or "unnamed thread" not in pub:

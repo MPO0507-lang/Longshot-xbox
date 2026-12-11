@@ -118,7 +118,7 @@ def main():
     # sampled runs through perf.py's own reader and categories, with made-up maps: per layer, category, thread, function
     maps = {"longshot-game.map": ("longshot-game", "0000000140000000", [("f_80001000", "code_hot_1.o"),
             ("nvnQueueSubmit", "host_nvn_native.o"), ("a64_lookup", "a64_rt.o"),
-            ("f_180002000", "code_hot_1.o"), ("f_80001000__s0", "code_hot_1.o")]),
+            ("f_180002000", "code_hot_1.o"), ("f_80001000__s0", "code_hot_1.o"), ("f_80001000.cold.1", "lifted_80001000.o")]),
             "longshot_vk.map": ("longshot_vk", "0000000180000000", [("_ZN5mkwvk4drawEi", "vk_vk_draw.o")]),
             "ntdll.dll.map": ("ntdll", "0000000180000000", [("NtWaitForSingleObject", "ntdll.o")])}
     with tempfile.TemporaryDirectory() as t:
@@ -138,11 +138,21 @@ def main():
             "4 Presentation_Thread|ntdll.dll+1010;longshot_vk.dll+1010",    # waiting: off the CPU
             "4 Sleeper|ntdll.dll+1010",                                     # a thread that only waits
             "# t0_ns 900",                                                  # resumed: its ms start again
-            "0 sead::MainThread|longshot-game.exe+1010",
+            "0 sead::MainThread|longshot-game.exe+6010",                     # f_80001000.cold.1: LLVM's cold part of it
             "0 Worker|longshot-game.exe+4010",                               # f_180002000: the wrapped body of f_80002000
             "2 Worker|longshot-game.exe+5010"]) + "\n", encoding="utf-8")   # f_80001000__s0: a mod's switched-off body
         gaps = []
         S = um.read_samples([str(run)], t, None, {0x80001000: 7, 0x80002000: 9}.get, gaps)
+        # (two overloads shown: each keeps its parameters, so their rows stay apart; one name alone loses them, as above)
+        ov = Path(t) / "ov"
+        (ov / "run").mkdir(parents=True)
+        for f in ("longshot-game.map", "ntdll.dll.map"):
+            (ov / f).write_bytes((Path(t) / f).read_bytes())
+        (ov / "longshot_vk.map").write_text((Path(t) / "longshot_vk.map").read_text(encoding="utf-8")
+                                            + " 0001:00000001       _ZN5mkwvk4drawEf           0000000180002000     vk_vk_draw.o\n",
+                                            encoding="utf-8")
+        (ov / "run" / "all.txt").write_text("0 A|longshot_vk.dll+1010\n0 B|longshot_vk.dll+2010\n", encoding="utf-8")
+        O = um.read_samples([str(ov / "run")], ov, None, {}.get, [])
     lay = {}
     for c, l, v, top in S["cats"]:
         lay[l] = lay.get(l, 0) + v
@@ -159,6 +169,8 @@ def main():
     # (a C++ name shown demangled, without its parameters, when a demangler is on this PC; as it is without one)
     shown = "mkwvk::draw" if sys.modules["profiling.symbols"].demangler() else "_ZN5mkwvk4drawEi"
     assert ["render/draw-translation", "render", 20.0, [[shown, 20.0, -1]]] in S["cats"], S["cats"]
+    both = sorted(k for c in O["cats"] for k, _, _ in c[3])
+    assert both == (["mkwvk::draw(float)", "mkwvk::draw(int)"] if shown != "_ZN5mkwvk4drawEi" else ["_ZN5mkwvk4drawEf", "_ZN5mkwvk4drawEi"]), both
     print("PASS: read_samples: layers (the NVN bridge with NVN to Vulkan), categories, threads and their own game functions; "
           "waits off the CPU, a resume's instants apart, a wrapped body on its function")
     rep = um.measured(S)

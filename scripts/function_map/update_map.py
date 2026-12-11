@@ -10,7 +10,7 @@ build of the game; never commit, upload or post it. --demo writes made-up data o
 Sources: the build's work folder (gen/functions.txt, image/), this checkout's --ref (game/sites/sites.toml, host/,
 assets/profiles/guest.profile.xz), the forge's open pull requests (../Tooling/scripts/forge.py), and claims.json in --out.
 """
-import argparse, bisect, collections, json, lzma, re, shutil, subprocess, sys, time, tomllib
+import argparse, bisect, collections, json, lzma, re, shutil, subprocess, sys, tempfile, time, tomllib
 from pathlib import Path
 import numpy as np
 
@@ -570,8 +570,8 @@ def read_samples(runs, maps, readobj, fn_of, gaps, top=8):
     names = pcpu.Names(str(maps), readobj or shutil.which("llvm-readobj"), game_detail=True)
 
     def gaddr(key):   # the guest address (hex) of a lifted function's symbol: f_<address>, its wrapped body f_1<entry>,
-        # a mod's switched-off body f_<entry>__s<n>, a split piece f_<entry>.<part>; None for any other symbol
-        m = re.fullmatch(r"f_([0-9a-f]{8,16})(?:__s\d+|\.\w+)?", key)
+        # a mod's switched-off body f_<entry>__s<n>, a split piece f_<entry>.<part> (.cold.<n>); None for any other symbol
+        m = re.fullmatch(r"f_([0-9a-f]{8,16})(?:__s\d+|(?:\.\w+)+)?", key)
         if not m:
             return None
         h = m.group(1)
@@ -641,15 +641,20 @@ def read_samples(runs, maps, readobj, fn_of, gaps, top=8):
     # (C++ and Rust names shown demangled, without their parameters: llvm-cxxfilt beside --readobj, else symbols.demangler())
     shown = sorted({k for c in catfn.values() for k in c} | {k for f in t_fn.values() for k, _ in f})
     mangled = [k for k in shown if k.startswith(("_Z", "_R"))]
-    side = Path(readobj).with_name("llvm-cxxfilt" + Path(readobj).suffix) if readobj else None
-    tool = str(side) if side and side.is_file() else psym.demangler() if mangled else None
+    side = shutil.which("llvm-cxxfilt", path=str(Path(readobj).parent)) if readobj else None
+    tool = (side or psym.demangler()) if mangled else None
     nice = {}
     if tool:
-        try:
-            out = subprocess.run([tool], input="\n".join(mangled) + "\n", capture_output=True, text=True, encoding="utf-8",
-                                 errors="replace", timeout=120).stdout.splitlines()
+        try:   # (the names from a file, so a demangler that stops reading can't block the write past the timeout)
+            with tempfile.TemporaryFile() as f:
+                f.write(("\n".join(mangled) + "\n").encode("utf-8"))
+                f.seek(0)
+                out = subprocess.run([tool], stdin=f, capture_output=True, timeout=120).stdout.decode("utf-8", "replace").splitlines()
             if len(out) == len(mangled):
-                nice = {m: psym.bare(d) for m, d in zip(mangled, out)}
+                full = dict(zip(mangled, out))
+                short = collections.Counter(psym.bare(d) for d in out)
+                # (an overload keeps its parameters when another shown name has the same short form)
+                nice = {m: psym.bare(d) if short[psym.bare(d)] == 1 else d for m, d in full.items()}
         except (OSError, subprocess.SubprocessError):
             pass
     lab = lambda k: nice.get(k, k)
