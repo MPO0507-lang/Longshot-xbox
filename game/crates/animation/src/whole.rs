@@ -188,9 +188,18 @@ impl Expected {
     /// lifted routine runs, then the answer's bytes laid over them. For the pass, an incomplete graph or any
     /// unreadable destination gives `None` (unchecked). Other pieces may omit unreadable, unwritten regions.
     pub(crate) fn new<W: Whole>(entry: &Regs, s: &W::Staged) -> Option<Self> {
+        Self::from_regions::<W>(s, W::destinations(entry)?, Vec::new())
+    }
+
+    /// Include observations in the comparison without treating their bytes as allowed destinations.
+    pub(crate) fn from_regions<W: Whole>(
+        s: &W::Staged,
+        destinations: Vec<Region>,
+        observations: Vec<Region>,
+    ) -> Option<Self> {
         let mut writes: Vec<(u64, Vec<u8>)> = Vec::new();
         W::writes(s, &mut |at, b| writes.push((at, b.to_vec())));
-        let mut all: Vec<(Region, bool)> = W::destinations(entry)?.into_iter().map(|d| (d, false)).collect();
+        let mut all: Vec<(Region, bool)> = destinations.into_iter().map(|d| (d, false)).collect();
         // (the destinations' union, merged, to test each write against: a write may run across two that touch)
         let mut union: Vec<(u64, u64)> = all.iter().map(|(d, _)| (d.at, d.at.wrapping_add(d.n as u64))).collect();
         union.sort_unstable();
@@ -216,6 +225,7 @@ impl Expected {
                 )),
             }
         }
+        all.extend(observations.into_iter().map(|d| (d, false)));
         let mut regions = Vec::with_capacity(all.len());
         for (d, written) in all {
             let mut b = vec![0u8; d.n];

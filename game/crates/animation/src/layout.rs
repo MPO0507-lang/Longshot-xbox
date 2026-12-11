@@ -371,9 +371,10 @@ pub(crate) const ACCUMULATOR: u64 = 80;
 pub(crate) const LAYER: u64 = 176;
 pub(crate) const LAYER_FLAGS: u64 = 172;
 pub(crate) const LAYER_CLIP: u64 = 24;
-/// A clip's curve cache records and its capacity and used counts (signed 32-bit), its last sampled clock (a float),
-/// its results (48 bytes a bone), its result count (u16), and its per-bone headers (56 bytes a bone; the curve count
-/// a u8 at +46 of each).
+/// A clip's current clock pointer, curve cache records and capacity and used counts (signed 32-bit), last sampled
+/// clock (a float), results (48 bytes a bone), result count (u16), and per-bone headers (56 bytes a bone; the curve
+/// count a u8 at +46 of each).
+pub(crate) const CLIP_CLOCK_PTR: u64 = 8;
 pub(crate) const CLIP_CACHE: u64 = 48;
 pub(crate) const CLIP_CACHE_CAPACITY: u64 = 56;
 pub(crate) const CLIP_CACHE_USED: u64 = 60;

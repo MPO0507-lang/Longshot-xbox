@@ -476,24 +476,25 @@ impl<const MEMOIZE: bool> Whole for Pass<MEMOIZE> {
         s.publish();
     }
     fn destinations(entry: &Regs) -> Option<Vec<Region>> {
-        destinations(entry.x[MODEL_X], entry.x[BINDINGS_X], entry.x[PASSES_X] as u32)
+        comparison_regions(entry).map(|(destinations, _)| destinations)
     }
 }
 
 /// Follow the possible destinations independently of the answer. Track the live binding table as status stores
 /// change it, while keeping the captured animation state. Bound both the walk and its snapshots: an incomplete
 /// graph has no comparison. A clip may scatter to a binding index past the skeleton's count.
-fn destinations(model: u64, bind: u64, passes: u32) -> Option<Vec<Region>> {
+fn comparison_regions(entry: &Regs) -> Option<(Vec<Region>, Vec<Region>)> {
     let u64_at = |a| peek(a).map(u64::from_le_bytes);
     let u32_at = |a| peek(a).map(u32::from_le_bytes);
     let u16_at = |a| peek(a).map(u16::from_le_bytes);
     let mut regions = Vec::new();
-    if passes & 1 == 0 {
-        return Some(regions);
+    if entry.x[PASSES_X] & 1 == 0 {
+        return Some((regions, Vec::new()));
     }
+    let (model, bind) = (entry.x[MODEL_X], entry.x[BINDINGS_X]);
     let state = u64_at(model.checked_add(MODEL_STATE)?)?;
     if (u32_at(state.checked_add(STATE_DESCRIPTORS)?)? as i32) <= 0 {
-        return Some(regions);
+        return Some((regions, Vec::new()));
     }
     let mut room = PASS_MAX_RUNS as u64;
     let mut follow = |count: u64| {
@@ -521,15 +522,23 @@ fn destinations(model: u64, bind: u64, passes: u32) -> Option<Vec<Region>> {
     add(pose.checked_add(POSE_FLAGS)?, 4, "the pose's flags")?;
 
     let mut indices = std::collections::BTreeSet::new();
+    let mut clocks = std::collections::BTreeSet::new();
     let layers = u64_at(state.checked_add(STATE_LAYER_ARRAY)?)?;
     if layers != 0 {
         // Out-of-range layer IDs select element zero, including when the declared count is zero.
-        let count = u32_at(state.checked_add(STATE_LAYERS)?)?.max(1);
-        for i in follow(u64::from(count))? {
+        let count = u64::from(u32_at(state.checked_add(STATE_LAYERS)?)?.max(1));
+        let layer_end = layers.checked_add(LAYER * count)?;
+        for i in follow(count)? {
             let layer = layers.checked_add(LAYER * i)?;
             let clip = layer.checked_add(LAYER_CLIP)?;
             add(layer.checked_add(LAYER_FLAGS)?, 2, "a layer's flags")?;
             add(clip.checked_add(CLIP_CLOCK)?, 4, "a clip's last sampled clock")?;
+            // The current clock may live in any layer, and several clips can point at it. Snapshot its bytes
+            // independently of clip +64, even when unchanged. Follow pointers wholly inside the array.
+            let clock = u64_at(clip.checked_add(CLIP_CLOCK_PTR)?)?;
+            if (layers..=layer_end - 4).contains(&clock) {
+                clocks.insert(clock);
+            }
             let n = u64::from(u16_at(clip.checked_add(CLIP_RESULT_COUNT)?)?);
             if n == 0 {
                 continue;
@@ -599,7 +608,11 @@ fn destinations(model: u64, bind: u64, passes: u32) -> Option<Vec<Region>> {
     if recs != 0 {
         add(recs, ACCUMULATOR * bones, "the pose's accumulators")?;
     }
-    Some(regions)
+    if clocks.len() + regions.len() > PASS_MAX_RUNS || clocks.len() as u64 * 4 > bytes_left {
+        return None;
+    }
+    let observations = clocks.into_iter().map(|at| Region { at, n: 4, what: "a clip's current clock", unit: 0 });
+    Some((regions, observations.collect()))
 }
 
 /// The guest ranges the last call on this thread viewed (the tests' and the offline proof's look at the pages the hook
@@ -707,7 +720,9 @@ pub(crate) fn on_pass_check(cx: &mut SiteCx<'_, '_>) -> i32 {
     let c = unsafe { &*crate::ctx(cx) };
     let answer = ANSWER.with_borrow_mut(|s| {
         whole::answer::<Pass<false>>(c, s)?;
-        Ok(whole::Expected::new::<Pass<false>>(&regs, s))
+        Ok(comparison_regions(&regs).and_then(|(destinations, observations)| {
+            whole::Expected::from_regions::<Pass<false>>(s, destinations, observations)
+        }))
     });
     match answer {
         Ok(expected) => {

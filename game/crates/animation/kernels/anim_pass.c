@@ -13,7 +13,10 @@ enum {
     PAGE_SLOTS = 512,
     PAGE_WORDS = PAGE_SIZE / 64,
     BONE_STORE_BYTES = 84,
-    BONE_WORDS = MAX_ITEMS / 64
+    BONE_WORDS = MAX_ITEMS / 64,
+    LAYER_BYTES = 176,
+    LAST_FRAME_OFFSET = 88,
+    LAYER_FLAGS_OFFSET = 172
 };
 
 typedef struct {
@@ -51,6 +54,8 @@ typedef struct {
     Page pages[PAGE_SLOTS];
     Allocation alloc[MAX_TYPES];
     BoneBuffer outputs[MAX_TYPES];
+    /* The multilayer IDs and single-layer groups each contribute at most MAX_ITEMS. */
+    uint64_t layer_clocks[2 * MAX_ITEMS];
 } PassRecords;
 
 typedef struct {
@@ -73,6 +78,9 @@ typedef struct {
     uint8_t order[MAX_TYPES], recent[ALLOCATION_ROLES];
     BoneBuffer *outputs;
     unsigned output_count, sample_runs;
+    uint64_t layer_base, layer_bytes;
+    uint64_t *layer_clocks;
+    unsigned layer_clock_count;
 } Pass;
 
 static _Noreturn __attribute__((cold, noinline)) void decline(Pass *p, int why)
@@ -112,8 +120,7 @@ static bool image_overlap(const AnimPassCall *c, uint64_t at, uint64_t n)
                                                    : c->image_base - at < n);
 }
 
-/* The shared model/source fields are the only exception to the
-   disjoint inventory. A resolved object's fields can reach them. */
+/* A resolved object's fields can reach the shared model/source header. */
 static bool shared_object_field(unsigned role, uint64_t at, uint64_t header)
 {
     return role == OBJECT_METHOD || role == OBJECT_SKELETON ||
@@ -747,8 +754,7 @@ static inline const uint8_t *near_read(Pass *p, Page **hint, uint64_t at, uint64
     return read_span(p, at, n);
 }
 
-/* Used for clock fields, which the typed ranges keep disjoint from
-   the proposal. Even a page with a private copy can be read live here. */
+/* Read bytes proved disjoint from the proposal, even on a staged page. */
 static const uint8_t *live_span(Pass *p, uint64_t at, unsigned n)
 {
     if (!valid_span(at, n))
@@ -766,6 +772,53 @@ static const uint8_t *live_span(Pass *p, uint64_t at, unsigned n)
     if (!data)
         decline(p, ANIM_PASS_RANGE);
     return data;
+}
+
+static uint32_t clip_clock(Pass *p, uint64_t clip)
+{
+    uint64_t clock = read_u64(p, clip, 8);
+    uint64_t offset = clock - p->layer_base;
+    if (p->layer_bytes < 4 || offset > p->layer_bytes - 4) {
+        allocation(p, clock, 4, CLOCK);
+        return u32(live_span(p, clock, 4));
+    }
+
+    /* All other writable allocations are disjoint from LAYERS. Within
+       a layer only the last sampled time and flags can be written.
+       The first three bytes of the following layer contain neither field. */
+    unsigned byte = offset % LAYER_BYTES;
+    if ((byte + 4 > LAST_FRAME_OFFSET && byte < LAST_FRAME_OFFSET + 4) ||
+        (byte + 4 > LAYER_FLAGS_OFFSET && byte < LAYER_FLAGS_OFFSET + 2)) {
+        unsigned i = 0;
+        while (i < p->layer_clock_count && p->layer_clocks[i] != clock)
+            ++i;
+        if (i == p->layer_clock_count) {
+            if (i == 2 * MAX_ITEMS)
+                decline(p, ANIM_PASS_ROOM);
+            p->layer_clocks[p->layer_clock_count++] = clock;
+        }
+        return read_u32(p, clock, 0);
+    }
+    return u32(live_span(p, clock, 4));
+}
+
+/* Both layer stores use store_word, so the dirty pages have the complete
+   layer write set, including same-value stores and split fields. */
+static void check_layer_clocks(Pass *p)
+{
+    for (unsigned i = 0; i < p->layer_clock_count; ++i) {
+        uint64_t clock = p->layer_clocks[i];
+        for (unsigned id = p->dirty; id; id = p->pages[id - 1].next_dirty) {
+            const Page *v = &p->pages[id - 1];
+            if (clock + 4 <= v->base || (clock >= v->base && clock - v->base >= PAGE_SIZE))
+                continue;
+            for (unsigned byte = 0; byte < 4; ++byte) {
+                uint64_t off = clock + byte - v->base;
+                if (off < PAGE_SIZE && (v->written[off / 64] >> (off % 64) & 1))
+                    decline(p, ANIM_PASS_ALIAS);
+            }
+        }
+    }
 }
 
 static uint64_t read_cell(Pass *p, uint64_t at)
@@ -1849,14 +1902,15 @@ static unsigned linear_batch(Pass *p, CurveRanges *range, const uint64_t *curves
 #endif
 #endif
 
-static __attribute__((noinline)) void sample_changed(Pass *p, uint64_t clip,
-                                                       float frame, uint64_t clock)
+static __attribute__((noinline)) void sample_changed(Pass *p, uint64_t clip)
 {
     const AnimPassLibrary *lib = p->call->library;
     size_t clip_scratch = p->temporary;
     unsigned selector = read_u32(p, clip, 124) & 3;
     if (table_entry(p, lib->sample_table_cell, 16 * selector) != lib->sample_cached)
         decline(p, ANIM_PASS_CALLBACK);
+    uint32_t frame_bits = clip_clock(p, clip);
+    float frame = f32(&frame_bits);
     unsigned count = read_u16(p, clip, 100);
     if (count > MAX_ITEMS)
         decline(p, ANIM_PASS_ROOM);
@@ -2051,6 +2105,7 @@ static __attribute__((noinline)) void sample_changed(Pass *p, uint64_t clip,
             }
         }
 #else
+        (void)frame;
         (void)counts;
         (void)cache;
         (void)total;
@@ -2061,17 +2116,13 @@ static __attribute__((noinline)) void sample_changed(Pass *p, uint64_t clip,
 #endif
     }
     p->temporary = clip_scratch;
-    uint64_t finishing_clock = u64(live_span(p, clip + 8, 8));
-    if (finishing_clock != clock)
-        allocation(p, finishing_clock, 4, CLOCK);
-    store_word(p, clip, 64, u32(live_span(p, finishing_clock, 4)), 4);
+    store_word(p, clip, 64, clip_clock(p, clip), 4);
 }
 
 static void sample_clip(Pass *p, uint64_t clip)
 {
-    uint64_t clock = u64(live_span(p, clip + 8, 8));
-    allocation(p, clock, 4, CLOCK);
-    float frame = f32(live_span(p, clock, 4));
+    uint32_t frame_bits = clip_clock(p, clip);
+    float frame = f32(&frame_bits);
     float previous = read_f32(p, clip, 64);
     uint32_t a = magnitude(frame), b = magnitude(previous);
     if (a > UINT32_C(0x7f800000) || b > UINT32_C(0x7f800000) ||
@@ -2079,7 +2130,7 @@ static void sample_clip(Pass *p, uint64_t clip)
         decline(p, ANIM_PASS_VALUE);
     if (frame == previous)
         return;
-    sample_changed(p, clip, frame, clock);
+    sample_changed(p, clip);
 }
 
 #define TRANSFORM_FLAGS UINT32_C(0x0f800000)
@@ -3039,22 +3090,22 @@ static inline void scatter_identity_fields(const uint8_t *source, uint8_t *dest,
 /* A dense identity mapping leaves the guest and private strides
    independent. A different result form resumes the general traversal. */
 static unsigned scatter_identity_quats(const uint8_t *source, uint8_t *dest,
-                                        const uint8_t *prior, unsigned count)
+                                        const uint8_t *prior, unsigned prior_stride, unsigned count)
 {
     unsigned i = 0;
 #if defined(__AVX2__) && defined(__FMA__) && defined(__SSE4_1__)
-    for (; i + 1 < count; i += 2, source += 96, dest += 2 * BONE_STORE_BYTES, prior += 192) {
+    for (; i + 1 < count; i += 2, source += 96, dest += 2 * BONE_STORE_BYTES, prior += 2 * prior_stride) {
         if (!(source[2] & 0x30) || !(source[50] & 0x30))
             break;
         __m256 pair = _mm256_set_m128(lanes_at(source + 80), lanes_at(source + 32));
         if (_mm256_movemask_ps(_mm256_castsi256_ps(irregular_lanes(pair))))
             break;
         scatter_identity_fields(source, dest, prior);
-        scatter_identity_fields(source + 48, dest + BONE_STORE_BYTES, prior + 96);
+        scatter_identity_fields(source + 48, dest + BONE_STORE_BYTES, prior + prior_stride);
         scatter_pair_rows(pair, dest + 20, dest + BONE_STORE_BYTES + 20);
     }
 #endif
-    for (; i < count; ++i, source += 48, dest += BONE_STORE_BYTES, prior += 96) {
+    for (; i < count; ++i, source += 48, dest += BONE_STORE_BYTES, prior += prior_stride) {
         if (!(source[2] & 0x30))
             break;
         __m128 q = lanes_at(source + 32);
@@ -3131,9 +3182,17 @@ static void scatter(Pass *p, uint64_t clip, uint64_t output)
     ClipResults view = mapped == count ? open_results(p, results, 0, count - 1)
                                        : view_results(p, results, mapping, count);
     unsigned consumed = 0;
-    if (!angle_only && nonidentity == 0 && mapped == count && fresh_view &&
-        view.data && view.last_full)
-        consumed = scatter_identity_quats(view.data, buffer->data, fresh_view, count);
+    if (!angle_only && nonidentity == 0 && mapped == count && view.data && view.last_full) {
+        if (fresh_view) {
+            consumed = scatter_identity_quats(view.data, buffer->data, fresh_view, 96, count);
+        } else {
+            unsigned word = 0;
+            while (word * 64 < count && (buffer->rows[word] & destinations[word]) == destinations[word])
+                ++word;
+            if (word * 64 >= count)
+                consumed = scatter_identity_quats(view.data, buffer->data, buffer->data, BONE_STORE_BYTES, count);
+        }
+    }
     size_t saved = p->temporary;
     for (unsigned i = consumed; i < count; ++i) {
         unsigned index = binding_index(u32(mapping + 4 * i));
@@ -3225,18 +3284,20 @@ static uint64_t layer_address(Pass *p, LayerSelection *selection, unsigned index
         selection->layer_count = read_u32(p, state, 56);
         selection->layers = read_u64(p, state, 64);
         unsigned count = selection->layer_count ? selection->layer_count : 1;
-        allocation(p, selection->layers, 176 * (uint64_t)count, LAYERS);
+        allocation(p, selection->layers, LAYER_BYTES * (uint64_t)count, LAYERS);
+        p->layer_base = selection->layers;
+        p->layer_bytes = LAYER_BYTES * (uint64_t)selection->layer_count;
         selection->has_layers = true;
     }
-    return selection->layers + 176 * (uint64_t)bounded(index, selection->layer_count);
+    return selection->layers + LAYER_BYTES * (uint64_t)bounded(index, selection->layer_count);
 }
 
 /* The typed state allocation protects the array bounds and pointers
    from earlier staged stores. Reuse them for the rest of this group. */
 static int update_eligibility(Pass *p, LayerSelection *selection, uint64_t layer)
 {
-    unsigned flags = read_u16(p, layer, 172) & ~0x7c0u;
-    store_word(p, layer, 172, flags, 2);
+    unsigned flags = read_u16(p, layer, LAYER_FLAGS_OFFSET) & ~0x7c0u;
+    store_word(p, layer, LAYER_FLAGS_OFFSET, flags, 2);
     if ((flags & 2) || (((flags >> 2) ^ (flags >> 5)) & 1))
         decline(p, ANIM_PASS_BINDING);
     uint64_t binding = read_u64(p, layer, 8);
@@ -3448,6 +3509,9 @@ int anim_model_pass(const AnimPassCall *call, uint32_t *run_count, int *reason)
     p.pose_written = 0;
     p.pose_capacity = 0;
     p.output_count = 0;
+    p.layer_base = p.layer_bytes = 0;
+    p.layer_clocks = records->layer_clocks;
+    p.layer_clock_count = 0;
     p.bottom = 0;
     p.temporary = records_at;
     p.alloc_count = 0;
@@ -3468,6 +3532,7 @@ int anim_model_pass(const AnimPassCall *call, uint32_t *run_count, int *reason)
     int descriptor_count = read_i32(&p, state, 144);
     if (descriptor_count > 0)
         primary_groups(&p, state, (unsigned)descriptor_count);
+    check_layer_clocks(&p);
     *run_count = list_runs(&p);
     return 1;
 }

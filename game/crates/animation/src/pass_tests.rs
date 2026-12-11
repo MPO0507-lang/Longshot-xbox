@@ -644,6 +644,36 @@ fn check_mode_compares_every_write_and_catches_planted_faults() {
     assert!(!all.contains("animation (HOS_NATIVE_ANIMATION"), "{all}");
 }
 
+#[test]
+fn check_compares_the_contained_clock_and_the_last_sampled_clock() {
+    let _g = test_start_pass(Mode::On);
+    let clock = CLIP + 20;
+    let setup = || {
+        let c = call(1);
+        fake::write_u64(CLIP + 8, clock);
+        fake::write(clock, &f32s(&[0.5]));
+        c
+    };
+
+    assert_eq!(run(&mut setup()), 1);
+    let after = [(HEAP, fake::read(HEAP, 0x2000)), (TOP, fake::read(TOP, 0x1000))];
+    crate::PASS_MODE.store(Mode::Check as u8, Relaxed);
+    reference(&mut setup(), &after);
+    assert_eq!(stats::total(Piece::Pass, S::Mismatch), 0);
+
+    for (i, at) in [clock, CLIP + 64].into_iter().enumerate() {
+        let mut c = setup();
+        assert_eq!(run(&mut c), 0);
+        for (at, bytes) in &after {
+            fake::write(*at, bytes);
+        }
+        fake::write(at, &f32s(&[1.0]));
+        end_reference(&mut c);
+        assert_eq!(stats::total(Piece::Pass, S::Mismatch), i as i64 + 1);
+    }
+    assert_eq!(stats::total(Piece::Pass, S::Checked), 3);
+}
+
 /// A kernel that drops every write. The reference alone modifies the final layer.
 fn dropped_all(_: &PassCall, runs: &mut u32, _: &mut c_int) -> c_int {
     *runs = 0;
