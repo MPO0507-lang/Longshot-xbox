@@ -57,7 +57,8 @@ chest is which) are not in the API yet; a tracker keeps its own table from id to
   A chest is told by its own switch, which its opening sets (`IsTreasureBoxOpen.<its id, in decimal>`:
   [flag names](flag-names.md#chests-and-gold-skulltulas)); nothing is told for a chest a save loaded, or a map's
   load, sets: the game writes those a little after the load's `checksReset`, and another `checksReset` is told then,
-  for a tracker to read its places again.
+  for a tracker to read its places again. A save loaded from the pause menu is told by a `checksReset` when it shuts a
+  chest the session had open; one that only has more places done than the session (a later save) is told as checks.
 - **Items**: everything that goes into Link's pouch (items, ammunition, masks, pieces of heart, Gold Skulltula tokens)
   and songs (`reason: "learned"`).
 - **Not items here**: rupees, hearts and heart containers (`player.state()` has them).

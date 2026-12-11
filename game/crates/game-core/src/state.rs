@@ -158,8 +158,8 @@ pub fn event_running() -> bool {
 }
 
 /// Whether Link is playing or in an event now ([`Mode::Play`] or [`Mode::Movie`], the map not read): what changes in the
-/// save then is the player's doing, not a load's. A save's load writes its flags before Link's update runs again
-/// (from the title, where it never ran; from the pause menu, where it stopped), and while a map loads.
+/// save then is mostly the player's doing: a save loaded from the title writes its flags before Link's update first
+/// runs, and a map's load while it loads (one loaded from the pause menu writes them in play, after its map's load).
 #[must_use]
 pub fn in_play(mgr: GameData) -> bool {
     let since = crate::player::seen_ns().map(|seen| host_sys::time::now_ns() - seen);

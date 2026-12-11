@@ -677,19 +677,22 @@ impl Chests {
         changed
     }
 
-    /// Each chest whose Bool went from 0 to 1 since the last pass to `checked`, with `map`; a chest that went back
-    /// to 0 (a chest the game resets) is only noted. More than [`layout::SCAN_MAX`] at once is a save's, not the
-    /// player's: none reported, and `false`.
+    /// Each chest whose Bool went from 0 to 1 since the last pass to `checked`, with `map`; a chest the game resets
+    /// that went back to 0 is only noted. A save's, not the player's (none reported, and `false`): more than
+    /// [`layout::SCAN_MAX`] at once, or a lasting chest back to 0 (only a load does that, as the scan takes a lasting
+    /// flag back to 0: a save loaded from the pause menu reaches neither save.load nor the container).
     fn compare(&mut self, map: &str, checked: &mut dyn FnMut(Check)) -> bool {
         let mut ups = Vec::new();
+        let mut load = false;
         for (i, c) in self.list.iter_mut().enumerate() {
             let Some(is) = Self::read(c.at) else { continue };
             if is && !c.was {
                 ups.push(i);
             }
+            load |= c.was && !is && !c.resets;
             c.was = is;
         }
-        if ups.len() > layout::SCAN_MAX as usize {
+        if load || ups.len() > layout::SCAN_MAX as usize {
             return false;
         }
         for i in ups {
@@ -734,7 +737,7 @@ enum Passed {
     Quiet,
     /// A load's values taken, one changed: a reset, for a tracker to read them.
     Taken,
-    /// Past the bulk limit: a reset, no check told.
+    /// A save's (past the bulk limit, or a lasting chest back to 0): a reset, no check told.
     Bulk,
 }
 
@@ -949,7 +952,7 @@ fn poll_report(main: &MainThread, songs: &Songs) -> Report {
                     }
                 });
                 out.checks_reset |= passed != Passed::Quiet;
-                // (the bulk limit holds for the poll's checks together: past it, or the chests past it, none told)
+                // (the bulk limit holds for the poll's checks together: past it, or the chests a save's, none told)
                 if passed == Passed::Bulk || out.checks.len() > layout::SCAN_MAX as usize {
                     out.checks.clear();
                     out.checks_reset = true;

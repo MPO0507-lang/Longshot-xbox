@@ -48,12 +48,16 @@ is made at each load of the container (a save's load, the container replaced or 
 Bool table grows (each chest keeping its last value then), and each poll reads one byte for each chest; one gone from 0
 to 1 is a check, with the map and the entry's `resets`. A chest whose Bool and `Bool64bitKey` entry both went up is
 told once, and the bulk limit (64) holds for the container's checks and the chests' together. Chests are compared only
-while Link plays or is in an event (`state::in_play`). A save's load writes its Bools after `save.load`, before Link's
-update runs again (from the title, where it never ran, or the pause menu), and a map's load may write them: from a load
+while Link plays or is in an event (`state::in_play`). A save loaded from the title writes its Bools after `save.load`,
+before Link's update first runs, and a map's load may write them: from a load
 until Link plays again, and while a map loads, their values are taken as they are, so a save loaded with a chest open
 reports no check, and a value that changed then is told with `items.checksReset` (a tracker that read its places at the
 load's reset reads them again). While Link reads as stopped otherwise (the pause menu, his update not seen for 250 ms),
-nothing is read: a chest opened then is told once he plays. A chest gone back to 0 in play is only noted.
+nothing is read: a chest opened then is told once he plays. A chest the game resets gone back to 0 is only noted; a
+lasting one back to 0 is a load's, as a lasting `Bool64bitKey` flag back to 0 is (a save loaded from the pause menu
+reaches neither `save.load` nor the container, and its chest Bools change after its map's load, while Link plays):
+that poll tells `items.checksReset` and no check. A save loaded from the pause menu that only opens chests the session
+had shut (a later save) cannot be told from openings: each is told as a check, as its `Bool64bitKey` flags are.
 `flags.placement` and `flags.placements` read a chest by that Bool too (`GameData::placement`): when it is read, it is
 the answer whatever the chest's `Bool64bitKey` entry says. The watch runs when a mod subscribes to
 `items.checked`, `items.checksReset`, or `items.granted`, or a running mod can grant items. A mod that only calls
@@ -191,8 +195,9 @@ nearest whole one (halves up), at least 0. An amount of 0 or less (spending) is 
 These cases still need in-game verification:
 
 - A chest's item fires one `granted` with the right reason; a pot fires a check with `resets: true`. (A chest opened
-  firing one check with its map and id, and a save loaded from the title reporting no old chest, were seen in a game
-  run; a save loaded from the pause menu and a game over's continue were not.)
+  firing one check with its map and id, a save loaded from the title reporting no old chest, one loaded from the pause
+  menu with fewer chests open telling a reset and no check, and a game over's Try Again (which saves and reloads the
+  map, the flags kept) telling nothing, were seen in game runs.)
 - Loading a pre-grant save within the same session gives the grant again, and loading a save made after the grant
   leaves it saved. Slot deletion, starting a new game in a used slot, and copying a save also need a game run.
 - Grant queues stay separate on Linux and Steam Deck, with and without confinement, and when the Longshot Launcher
