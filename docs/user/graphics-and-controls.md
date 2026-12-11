@@ -79,7 +79,7 @@ preset.
 | | NVIDIA Reflex | Off, On, On + Boost (shown only on NVIDIA GPUs with `VK_NV_low_latency2`). While frame generation runs (Built-in, FSR 3.1 or DLSS FG through NGX), Reflex runs at least at On (Off is On then; the row keeps its value), as NVIDIA's frame generation guidelines ask. While NVIDIA Streamline runs, whether or not it makes DLSS FG's frames, Reflex runs at least at On (Off is On then), at On + Boost with the GPU's clocks kept up, with its frame limit under V-Sync On or Auto while frames are made (at Off too), and with the menu closed: the menu turns DLSS FG's frames off while it is open; the row's line says so | Off |
 | | AMD Anti-Lag 2 | Off, On (shown only on AMD GPUs with `VK_AMD_anti_lag`) | Off |
 | | Frame generation | Off, Auto (it shows who makes its frames: DLSS FG, FSR 3.1 FG or Built-in FG), Fixed. At DLSS FG (Frame generation by), Auto runs NVIDIA DLSS Frame Generation at a fixed multiplier, the highest the display shows at the game's frame rate cap (frames × cap at most the refresh rate, or the Visual FPS target where that is lower: 2x at 60 fps from 120 Hz, 3x from 180 Hz and 4x from 240 Hz on an RTX 50; Uncapped, 2x from 120 Hz), chosen again once a change of refresh or cap has held for 2 seconds; where 2x does not fit, Auto makes a frame for each refresh as with the other makers, and Frame generation by says why (not with a Visual FPS target set). Changes at once; with Game queue priority (Debug tab) at Low and NVIDIA's driver on Windows, turning it on or off (from Off or Auto to Fixed, or back) waits for the next start, except while NVIDIA Streamline makes DLSS FG's frames (Frame generation by): Fixed to Off then changes at once | Off |
-| | Frame gen. multiplier | Stepped slider from 2x to 8x (shown while Frame generation is Fixed); with DLSS FG up to what NVIDIA's runtime makes on the GPU (6x on an RTX 50, 2x on an RTX 40). One multiplier to another changes at once | 2x |
+| | Frame gen. multiplier | Stepped slider from 2x to 8x (shown while Frame generation is Fixed); with DLSS FG up to what NVIDIA's runtime makes on the GPU (6x on an RTX 50, 2x on an RTX 40 without mods; with MFG Unlocker, its help box first names the multipliers only the mod makes, as experimental). One multiplier to another changes at once | 2x |
 | | Visual FPS target | Display Hz, 60, 72, 90, 120 (shown while Frame generation is Auto; caps the frame rate Auto aims for, never above the display's refresh; changes at once) | Display Hz |
 | | Frame generation by | Shown while Frame generation is on. DLSS FG (NVIDIA DLSS Frame Generation: RTX 40 and newer, with a temporal Upscaler), FSR 3.1 FG (AMD FSR 3.1's frame interpolation, from the scene's depth and motion: any GPU), Built-in FG. DLSS FG is offered only where it runs; elsewhere the row has FSR 3.1 FG and Built-in FG, and its line at FSR 3.1 FG says why not DLSS FG (the log has NVIDIA's answer). At DLSS FG, FSR 3.1 makes the frames DLSS FG does not (Frame generation's Auto where DLSS FG's 2x does not fit the display at the game's frame rate cap). At DLSS FG, the game's own menus, movies and loading screens show only the game's own frames (they have no Upscaler picture to make frames from): the row's line and the FPS counter say DLSS FG paused. With an Upscaler that is not temporal, the built-in one makes the frames and the line says why. Changes at once; in a game built with NVIDIA Streamline (Windows, [advanced](advanced.md#optional-upscalers)), a change that starts or stops DLSS FG's frames (this row, Frame generation from Fixed to Auto or from Off or Auto to Fixed, the Upscaler between NVIDIA DLSS or DLAA and the others; Fixed to Off takes none) applies when the game next starts, named Frame generation (Streamline), which the menu asks for when it closes. While Streamline makes the frames, the choice reads DLSS FG (Streamline) and the row's line says so; the FPS counter reads DLSS FG, short enough to leave the help's title clear at Large. With another Upscaler (FSR 3.1, FSR 4, XeSS), the frames are made as in a game without Streamline: by NVIDIA's NGX where that Upscaler runs, else by the built-in one, and without Streamline's even pacing; the row's line then says that NVIDIA DLSS or DLAA brings Streamline in | DLSS FG where it runs, else FSR 3.1 FG (an options file's Auto from before is this default) |
 | | DLSS FG through | Streamline, NGX: who runs NVIDIA DLSS Frame Generation's frames. Shown only with both NVIDIA Streamline's files (beside `longshot-game.exe`, with NVIDIA's signature) and NGX's DLSS FG runtime (`nvngx_dlssg.dll` in the game folder's `ngx` folder or your own, [advanced](advanced.md#optional-upscalers)), on an NVIDIA GPU that runs DLSS FG, and shown while Frame generation is on by DLSS FG with a temporal Upscaler. Streamline shows the frames at even times, with its own NVIDIA Reflex; NGX makes them as in a game without Streamline. A change applies when the game next starts (named DLSS FG through), which the menu asks for when it closes; until then, the one the game started with makes them, and the row's line says so. Locked, its line saying why, at Frame generation's Auto (Streamline makes a Fixed multiplier's frames only), and with an Upscaler other than NVIDIA DLSS or DLAA (NGX makes the frames then) | Streamline |
@@ -104,7 +104,7 @@ preset.
 | | Dynamic resolution | Off, On: lets the renderer adjust the 3D resolution dynamically between Dynamic res. min. (50% by default) and 100% to hold Dynamic res. target (92% with DLSS, FSR 4 and XeSS: their 100% is their Native AA, a choice of its own) (works with frame generation; shown unless the Upscaler fixes the render size; hides the fixed Render resolution slider while On) | On; a quality preset sets it |
 | | Dynamic res. target | Auto, or 30, 40, 45, 48, 50, 60, 72, 80, 90, 100, 120, 144, 165, 180 or 240 FPS (the Game frame rate cap's rates): the frame rate Dynamic resolution holds, frame generation's frames not counted, and no higher than the Game frame rate cap. Auto: the Game frame rate cap; with V-Sync on, the display's refresh when that is lower; Uncapped, the display's refresh (shown while Dynamic resolution is On) | Auto |
 | | Dynamic res. min. | 33%, 42%, 50% (default), 58%, 67%, 75%, each with the size the 3D is drawn at for the Output resolution now (58% (2240x1260) at 3840x2160): lowest 3D render scale Dynamic resolution may step down to in heavy scenes; it moves through every share from there to 100% (92% with DLSS, FSR 4 and XeSS) (shown while Dynamic resolution is On; Game's own goes no lower than 50%; 42% is skipped on NVIDIA DLSS) | 50% (default) |
-| | Render resolution | Stepped slider of fixed render scales (shown while Dynamic resolution is Off), listed Auto first, then lowest to highest, each share with the size the 3D is drawn at for the Output resolution now (50% (1920x1080) at a 3840x2160 output; the size follows the Output resolution, the Aspect ratio, handheld and the Upscaler). Game's own: 50%, 67%, 75%, 100% (each with its size). With DLSS or FSR 4: Ultra Performance (33%), Performance (50%), Balanced (58%), Quality (67%), 75%, 83%, 92%, 100% (DLAA or FSR 4 Native AA: the 3D at full size). With Intel XeSS the same stops, named by the XeSS mode each runs under: Ultra Performance (33%), Balanced (50%, 58%), Ultra Quality (67%, 75%), Ultra Quality Plus (83%, 92%), 100% (XeSS Native AA). With FSR 3.1: 33% to 92%, 100% (its native AA). With Snapdragon GSR 2 and MAKO Scaler: the same stops as FSR 3.1. With Off: 33%, 50%, 67%, 75%, 100% | Quality (67%) when Dynamic resolution is turned Off; a quality preset sets it |
+| | Render resolution | Stepped slider of fixed render scales (shown while Dynamic resolution is Off), ordered from lowest to highest (use Dynamic resolution above for automatic scaling), each share with the size the 3D is drawn at for the Output resolution now (50% (1920x1080) at a 3840x2160 output; the size follows the Output resolution, the Aspect ratio, handheld and the Upscaler). Game's own: 50%, 67%, 75%, 100% (each with its size). With DLSS or FSR 4: Ultra Performance (33%), Performance (50%), Balanced (58%), Quality (67%), 75%, 83%, 92%, 100% (DLAA or FSR 4 Native AA: the 3D at full size). With Intel XeSS the same stops, named by the XeSS mode each runs under: Ultra Performance (33%), Balanced (50%, 58%), Ultra Quality (67%, 75%), Ultra Quality Plus (83%, 92%), 100% (XeSS Native AA). With FSR 3.1: 33% to 92%, 100% (its native AA). With Snapdragon GSR 2, MAKO Scaler and Off: the same stops as FSR 3.1. | Quality (67%) when Dynamic resolution is turned Off; a quality preset sets it |
 | | Sharpness | 0 to 100%, in steps of 10 | 0%; a quality preset sets it |
 | | DLSS 5 | Off, On: NVIDIA's DLSS 5 model adds detail to faces, skin and surfaces after the upscaler, before the HUD (it costs a lot of GPU time). Shown only with NVIDIA's `nvngx_dlssnr.dll` in the game's `ngx` folder (or `%LOCALAPPDATA%\Longshot\ngx`; on Windows also the community FP16 one in that folder's `fp16` folder, which RTX 20, 30 and 40 cards run), on an NVIDIA GPU, with NVIDIA DLSS, DLAA or AMD FSR as the Upscaler; Longshot does not include or download either file ([DLSS 5](dlss5.md)). The DLSS 5 settings row shows while it is On | Off |
 | | DLSS 5 settings | Opens the DLSS 5 page (shown while DLSS 5 is On; [DLSS 5](dlss5.md) has every row): DLSS 5 preset (Default: our values for the rows below, tuned in the game; Custom: the values you last set there, kept while you try Default), Model resolution (25% to 100% of the picture), Detail strength and Colour strength (0 to 2), Style (Standard, Natural, Cinematic), Model strengths (As in OptiScaler, Model defaults, Applied: whether the next four reach the model), Intensity, Local structure, Local tone (0 to 2), Skin structure (Follows local structure, 0 to 2), Automatic skin mask (Off, On), Highlight guard (1.0x to 8.0x), and DLSS 5 model (Auto, NVIDIA, FP16: which file runs DLSS 5; only on an RTX 50 card with both DLSS 5 files, Windows; a change to it waits for the game to start again) | Default: Default, 65%, 1.64, 1.26, Cinematic, Applied, 1.62, 1.22, 1.14, 0.74, On, 1.7x, Auto |
@@ -123,6 +123,9 @@ preset.
 | | Post-processing | Opens the Post-processing page; the link shows the ReShade preset | — |
 | | GPU device | Auto, or each graphics card by name (after a restart) | Auto |
 | | VR Headset | Off, On: the game on a screen in an OpenXR headset (after a restart; [what it needs](advanced.md#headset)) | Off |
+| | Benchmark settings | Your settings, 720p, 1080p, 1440p, 4K: what Run benchmark measures with. A preset is that output resolution with no upscaler and no frame generation, for the benchmark alone; every benchmark runs with V-Sync off and no frame rate cap ([the benchmark](#the-benchmark)) | 1080p |
+| | Run benchmark | Starts the game again into the benchmark, then back into your game with its results ([the benchmark](#the-benchmark)) | — |
+| | Last results | Shows the last benchmark's results (only once a benchmark has run) | — |
 | | ReShade preset | Applies a built-in or imported preset to the gameplay scene before the HUD. Includes twenty Clarity looks for the game, depth effects and an HDR preset. See [ReShade FX presets](reshade-presets.md). | Off |
 | | User preset file | A ReShade INI from the profile's `reshade/presets` folder (with User selected). | No preset |
 | | Rescan ReShade presets | Refreshes the user preset list and reloads the selected file (with User selected). | — |
@@ -148,6 +151,10 @@ preset.
 | | Skip opening | Off, On (skips the new-game opening: the story movie and the fairy waking your character; later cutscenes and the title screen stay) | Off |
 | | Discord status | Opens the Discord status page ([Discord status](#discord-status)): Status text, Picture, Picture's text, Discord application id, Let mods set my Discord status (Off, On) | |
 | | Bug report | Saves a report into a new folder in `diagnostics/bug-reports` (`bug-reports` before 4.0) | |
+| | Open the Progress window | Any key: select it, press the key (Delete there clears it: no key; Delete on the row puts F2 back). Opens what the save being played has done and what is left, area by area; Esc, B or its close box closes it. A controller's chord (both stick presses, LS+RS) is rebound on the mod's page of the Mods tab | F2 |
+| | Side panel | Off, On entering an area, Always (at the right of the screen while you play: what you can get now in the area you are in, and the story's next step) | Off |
+| | Labels over chests and Skulltulas | Off, On (a label floating over each chest, Piece of Heart and Gold Skulltula you can get now, near you; paler behind a wall) | Off |
+| | Label distance | 10 to 100 m (how far from the camera those labels show; shown while they are on) | 40 m |
 | | Hearts and magic X | From −15% to +15% of the picture's width (used with HUD layout set to Custom; listed from Middle 16:9 on) | 0% |
 | | Hearts and magic Y | From −15% to +15% of the picture's height (used with HUD layout set to Custom; listed from Middle 16:9 on) | 0% |
 | | Hearts and magic size | From 75% to 125% (used with HUD layout set to Custom; listed from Middle 16:9 on) | 100% |
@@ -254,6 +261,44 @@ also turns **Autosave** off. Cheats that mods bring are on their pages of the Mo
 holds workarounds to try when a helper asks you to. The **FPS counter** is on the **Graphics** tab, under
 **Global**.
 
+## The benchmark
+
+**Graphics → Benchmark → Run benchmark** measures how fast the game runs on your PC, the same way every time, so you
+can compare settings, drivers or PCs. The game starts again into a new game of its own (your saves are not opened and
+nothing is kept), skips the opening, and goes to two demanding places in turn: the **Market** with its crowd, then
+**Hyrule Field** as Link comes out of the Market. In each, at noon, Link stands still for 10 seconds, runs forward for
+5, stands for 10, runs for 5 and stands for 10 while every frame is timed. Then a recorded route plays: Link is taken to
+**Zora's Domain** and walks through it while it is timed. It plays at real speed, Link and the camera held to the recording, so every PC sees the same walk. Link takes no damage. It takes about three minutes, with **Benchmark v0.1** in the top left corner and the FPS counter on **Dev**; the controller, the mouse, the
+keyboard and the menu do nothing until it ends (closing the window stops it). Keep the game's window in front: a timed
+place whose frames stop for over a second (the window behind another, with **Pause in background** on) is timed again
+from its start, and a run that cannot time it whole stops. Then the game starts again into your game and shows the
+results, or, when the run stopped, why:
+
+- **Avg FPS**: the average frame rate.
+- **1% low** and **0.1% low**: the frame rates of the slowest 1% and 0.1% of frames. Lower lows than the average mean
+  stutter.
+- **p99 ms** and **Max ms**: the frame time 99% of frames beat, and the slowest frame.
+- **Hitches**: frames over 50 ms and over three times the usual frame, the stutters you see (a shader built for the
+  first time is one).
+- **Still FPS** and **Moving FPS**: the average frame rate while Link stands, and while he runs (on the **All** row,
+  over every place).
+
+Above them it says what it ran on: the benchmark's version, Longshot's, the GPU and driver, the CPU, the size drawn and
+the upscaler, and the settings. **Copy** puts all of it on the clipboard as text, **Open logs** opens the folder of the
+game's logs (each run's log keeps its result).
+
+**Benchmark settings** chooses what it measures with: **Your settings** as they are, or a preset (**720p**, **1080p**,
+**1440p**, **4K**) that sets that output resolution with no upscaler and no frame generation, and every other row of
+the Graphics and Display tabs (filtering, grass, shadows, post-processing, HDR, the CRT filter and the rest) at its default, for the benchmark alone: use
+a preset to compare PCs. Your screen's rows (fullscreen, monitor) and the HUD's placement stay yours. Every benchmark
+runs with V-Sync off, no frame rate cap, no fast-forward, Autosave off and Skip cinematics on, so it measures the PC,
+not the cap; a setting you give it on the command line does not change these. A launch option that caps the frame rate
+or scales the picture (`HOS_FPS_MAX`, `HOS_RES_SCALE`) is named in the results' **Settings** line as a change. **Last results**, there once a benchmark has run, shows the last results again.
+
+From a terminal, `longshot-builder play --benchmark` runs it and prints the results instead (the program in your
+Longshot version's folder; `--preset 1080p` for a preset, `--passes 3` to go round three times, `--benchmark-out
+results.json` to keep them as JSON). It exits with 0 when the run finished.
+
 ## About some settings
 
 - **Colour vision:** in **Display → Accessibility**, choose **Off**, **Protan (red-green)**,
@@ -334,7 +379,7 @@ holds workarounds to try when a helper asks you to. The **FPS counter** is on th
   automatically if the GPU or display pacing becomes overloaded and skips interpolation across sudden single-frame
   hitches.
 - **Frame generation by** chooses who makes the extra frames: **DLSS FG** (NVIDIA DLSS Frame Generation, RTX 40 and
-  newer, the default where it runs: up to 6x on an RTX 50, 2x on an RTX 40), **FSR 3.1 FG** (AMD's, on any GPU, the
+  newer, the default where it runs: up to 6x on an RTX 50, 2x on an RTX 40 without mods), **FSR 3.1 FG** (AMD's, on any GPU, the
   default elsewhere) or **Built-in FG**. In a Windows game built with NVIDIA Streamline, DLSS FG's frames at a fixed
   multiplier with NVIDIA DLSS or DLAA as the Upscaler are made and shown through it, at a more even interval; NVIDIA's loader has to be there before the game
   opens its window, so turning them on or off asks for a restart (named **Frame generation (Streamline)**). The choice
@@ -630,7 +675,9 @@ adapter first: only one program can have it.
 own (`.bin`, or a Flipper Zero's `.nfc`) in `%LOCALAPPDATA%\Longshot\nfc` on Windows or `~/.local/share/longshot/nfc` on
 Linux; the Longshot Launcher's NFC page adds and removes them. Choose one in **NFC tag** and press **Tap tag**. A real
 tag held on that Pro Controller over USB is read too, and **Scan tag on controller** saves one. No tag is ever
-written.
+written. **Tap tag** holds the tag **NFC tag** shows, also when you have just changed it. If you imported your settings from
+an old options file before this was fixed and **NFC tag** now shows the wrong tag, choose your tag in the row again: a
+saved choice is kept as it is, since it may be one you made on purpose.
 
 <details>
 <summary>Writing the controls in your settings file yourself</summary>

@@ -84,6 +84,8 @@ export const TABS: readonly Panel[] = [
     { heading: "more", label: "More graphics settings" },
     { link: "graphics_post", opens: "graphics_post", label: "Post-processing", value: "reshade_preset",
       help: "Post-processing: the ReShade presets." },
+    // (the Benchmark mod's rows: its settings, Run benchmark, Last results)
+    { heading: "benchmark", label: "Benchmark" },
   ] },
   { key: "gameplay", label: "Gameplay", entries: [
     // (where the HUD sits; its groups' own places and sizes on a page, its link shown from Middle 16:9 on)
@@ -96,6 +98,8 @@ export const TABS: readonly Panel[] = [
     { heading: "general", label: "General" },
     { link: "discord_settings", opens: "discord_settings", label: "Discord status", before: "bug_report", order: 650,
       help: "Opens the Discord status page: the status's text, its picture and the picture's text, the Discord application it shows as, and whether other mods may set it. The Discord status mod's switch is its line on the Mods tab." },
+    // (the Progress window's settings, under their own heading at the tab's end, as Controls groups its own)
+    { heading: "progress", label: "Progress" },
   ] },
   { key: "audio", label: "Audio", entries: [
     { link: "controller_speaker", opens: "controller_speaker", label: "Controller speaker", after: "audio_output",

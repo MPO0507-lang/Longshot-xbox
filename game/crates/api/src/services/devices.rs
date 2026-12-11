@@ -222,6 +222,15 @@ impl Devices {
     }
 
     /// A button of the devices': `true` when `key` is one.
+    /// The tag the NFC tag row's `value` shows held: the row lists None, then the first CAPS_LIST tags, and a value past
+    /// them is no tag it shows.
+    fn tap_tag(&self, value: i32) {
+        let listed = self.nfc.len().min(link::CAPS_LIST);
+        if let Some(at) = usize::try_from(value.saturating_sub(1)).ok().filter(|&i| i < listed) {
+            host::nfc_tap(Some(at));
+        }
+    }
+
     fn press(&mut self, key: &str) -> bool {
         match key {
             "test_microphone" => {
@@ -229,13 +238,7 @@ impl Devices {
                     self.mic_testing = !self.mic_testing;
                 }
             }
-            "tap_tag" => {
-                // (the row lists None, then the first CAPS_LIST tags: a value past them is no tag it shows)
-                let listed = self.nfc.len().min(link::CAPS_LIST);
-                if let Some(at) = usize::try_from(self.nfc_tag.saturating_sub(1)).ok().filter(|&i| i < listed) {
-                    host::nfc_tap(Some(at));
-                }
-            }
+            "tap_tag" => self.tap_tag(self.nfc_tag),
             "remove_tag" => host::nfc_tap(None),
             "scan_tag" => {
                 host::nfc_scan(true);
@@ -440,6 +443,17 @@ pub fn frame(s: &LsSettings) {
     if let Some(monitor) = listed {
         follow_screen(monitor);
     }
+}
+
+/// Tap tag held on the NFC tag row's `value` as it stands now (a queued edit applied, not the frame's cached copy).
+pub fn tap_tag_at(value: i32) {
+    with(|d| d.tap_tag(value));
+}
+
+/// The NFC folder listed now, as the menu's opening does.
+#[cfg(test)]
+pub(crate) fn list_nfc_for_tests() {
+    with(Devices::refresh_nfc);
 }
 
 fn capabilities_part(c: &mut LsCapabilities) {
