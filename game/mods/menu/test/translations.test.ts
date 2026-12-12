@@ -165,6 +165,18 @@ export default {
     }
   },
 
+  "Sprint's help names the row and its Toggle as the table does": async (_game: Game, assert: Assert) => {
+    for (const [lang, t] of Object.entries(TABLES)) {
+      const help = Object.keys(t).find((k) => k.startsWith("With Sprint On, "));
+      assert.ok(help, `${lang}: no translation of Sprint's help`);
+      // (the label the Button mapping page's checkbox has: rows.tsx)
+      const toggle = `${t["Sprint"]}: ${t["Toggle"]}`;
+      assert.ok(t[help!].includes(toggle), `${lang}: ${JSON.stringify(toggle)}`);
+      if (t["Sprint"] !== "Sprint")
+        assert.ok(!/Sprint(?![a-z])/.test(t[help!]), `${lang}: the row's English name is left`);
+    }
+  },
+
   "the colour vision modes are translated": async (_game: Game, assert: Assert) => {
     translated(assert, COLOUR_VISION, false);
   },
