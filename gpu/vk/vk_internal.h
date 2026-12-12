@@ -508,7 +508,6 @@ bool memory_gpu_writes_any();
 /// asked by vk_draw.cpp's u8_gpu_written before 8-bit indices or indirect records are widened from guest memory
 void memory_u8_writes_note(uint64_t guest, uint64_t size);
 bool memory_u8_written(uint64_t guest, uint64_t size);
-bool memory_u8_writes_any();
 /// (vk_draw.cpp) whether uniform buffers are copied into the stream as submitted (ub_snapshot; every Intel GPU)
 bool uniform_snapshot_on();
 /// (vk_replay.cpp) The GPU's progress on the recordings' timeline, and a wait for it to reach v

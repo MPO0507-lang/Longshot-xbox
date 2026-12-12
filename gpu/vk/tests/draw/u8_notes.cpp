@@ -13,6 +13,7 @@ static int fails;
 static struct { bool index_uint8 = false; } dev;
 static uint64_t mem_rec_value = 0, mem_completed = 0;   // (the recording being made, and the GPU's progress)
 
+static bool memory_u8_hidden(uint64_t, uint64_t) { return false; }
 #include "cut/u8_notes.inc"
 
 // (the notes kept apart and in order, as the lookups need them)
@@ -26,14 +27,14 @@ int main() {
     // (a card with 8-bit index buffers widens nothing: nothing noted)
     dev.index_uint8 = true;
     memory_u8_writes_note(0x1000, 0x100);
-    CHECK(!memory_u8_writes_any() && !memory_u8_written(0x1000, 0x100));
+    CHECK(!(u8_writes_n.load() != 0) && !memory_u8_written(0x1000, 0x100));
     dev.index_uint8 = false;
 
     // (noted while one thread records, seen while another does: with Threaded rendering off each submitting thread records
     // its own submissions, and a copy recorded on one writes what a draw recorded on another reads. BeanBot's L1 on #3614)
     mem_rec_value = 5;
     std::thread([] { memory_u8_writes_note(0x1000, 0x100); }).join();
-    CHECK(memory_u8_writes_any());
+    CHECK((u8_writes_n.load() != 0));
     CHECK(memory_u8_written(0x10ff, 1) && memory_u8_written(0xf00, 0x101));
     CHECK(!memory_u8_written(0x1100, 0x10) && !memory_u8_written(0xf00, 0x100));
     bool seen = false;

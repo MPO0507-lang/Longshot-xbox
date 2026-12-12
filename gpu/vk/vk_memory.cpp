@@ -122,6 +122,43 @@ struct Pool {
     // (longshot) the GPU wrote it past what is copied back (memory_note_gpu_write: a bare entry's guessed range, the pointer
     // table's, a wide binding's): that is in its mirror alone, so the mirror is never given back (mirrors_give_back)
     bool gpu_only = false;
+    // Only on a device without uint8 indices. A completed write through a pointer need not be
+    // copied back. Keep its possible byte range with the mirror, including across merges and trims.
+    std::vector<std::pair<uint64_t, uint64_t>> u8_hidden;
+    void u8_hide(uint64_t begin, uint64_t end) {
+        begin = std::max(begin, lo);
+        end = std::min(end, hi);
+        if (begin >= end) return;
+        auto it = std::lower_bound(u8_hidden.begin(), u8_hidden.end(), begin,
+                                   [](const auto& r, uint64_t at) { return r.second < at; });
+        auto last = it;
+        while (last != u8_hidden.end() && last->first <= end) {
+            begin = std::min(begin, last->first);
+            end = std::max(end, last->second);
+            ++last;
+        }
+        if (it == last) u8_hidden.emplace(it, begin, end);
+        else {
+            *it = {begin, end};
+            u8_hidden.erase(it + 1, last);
+        }
+    }
+    void u8_omitted(uint64_t begin, uint64_t end, const std::vector<std::pair<uint64_t, uint64_t>>& keep) {
+        // wb_learn gives the copied ranges in address order. Only gaps stay in the mirror.
+        for (const auto& [a, b] : keep) {
+            u8_hide(begin, a);
+            begin = std::max(begin, b);
+        }
+        u8_hide(begin, end);
+    }
+    void u8_inherit(const Pool& old) {
+        for (const auto& [begin, end] : old.u8_hidden) u8_hide(begin, end);
+    }
+    bool u8_overlap(uint64_t begin, uint64_t end) const {
+        auto it = std::upper_bound(u8_hidden.begin(), u8_hidden.end(), begin,
+                                   [](uint64_t at, const auto& r) { return at < r.second; });
+        return it != u8_hidden.end() && it->first < end;
+    }
     // (and the GPU wrote it through a binding of its mirror, copied back or not: after a save reload, the mirrors of such pools
     // given back and made again left cyan in play and over the Start menu (RX 5500M, gone with every mirror kept); kept too)
     bool gpu_written = false;
@@ -1230,9 +1267,16 @@ bool memory_gpu_writes_any() { return !gpu_writes.empty(); }
 // replays its own submissions in turn, so a draw recorded on one reads what a copy recorded on another writes (BeanBot's L1
 // on #3614: ub_snapshot's guard keeps a thread's own). Each keeps the timeline value of the recording that noted it
 // (mem_rec_value) and goes once the GPU has done it (mem_completed): its bytes are in guest memory by then, copied back from
-// the mirrors at each part's end or written there in place. Not covered, as for ub_snapshot's guard: bytes the GPU writes past
-// what is copied back (gpu_only), once done; widened from guest memory those are stale, never read past what was widened,
-// as a widened indirect draw runs the records' copies it was sized from (u8_indices_widened)
+// the mirrors at each part's end or written there in place. Mirror-only writes are tracked separately by Pool::u8_hide.
+bool memory_u8_hidden(uint64_t guest, uint64_t size) {
+    std::lock_guard lk(pools_mu);
+    for (auto it = imported.upper_bound(guest + size - 1); it != imported.begin();) {
+        const Pool& p = (--it)->second;
+        if (p.u8_overlap(guest, guest + size)) return true;
+        if (import_reach::beyond(live_reach, p.lo, guest)) break;
+    }
+    return false;
+}
 struct U8Write { uint64_t lo, hi, value; };   // ([lo, hi) in guest memory, the timeline value of the recording that noted it)
 std::mutex u8_writes_mu;
 std::vector<U8Write> u8_writes;   // (by lo, apart: merged where they meet, under the later value)
@@ -1264,7 +1308,9 @@ void memory_u8_writes_note(uint64_t guest, uint64_t size) {
 }
 /// Whether the GPU writes any of [guest, guest + size) in work it has not done (memory_u8_writes_note), on any recording thread
 bool memory_u8_written(uint64_t guest, uint64_t size) {
-    if (!size || !u8_writes_n.load(std::memory_order_acquire)) return false;
+    if (!size) return false;
+    if (size > UINT64_MAX - guest || memory_u8_hidden(guest, size)) return true;
+    if (!u8_writes_n.load(std::memory_order_acquire)) return false;
     std::lock_guard lk(u8_writes_mu);
     const uint64_t done = mem_completed;
     for (auto it = std::upper_bound(u8_writes.begin(), u8_writes.end(), guest, [](uint64_t at, const U8Write& w) { return at < w.hi; });
@@ -1272,7 +1318,6 @@ bool memory_u8_written(uint64_t guest, uint64_t size) {
         if (it->value > done) return true;
     return false;
 }
-bool memory_u8_writes_any() { return u8_writes_n.load(std::memory_order_acquire) != 0; }
 void memory_stamp_gpu(uint64_t guest, uint64_t size) {
     if (!size) return;
     memory_gpu_writes_note(guest, size);
@@ -5037,9 +5082,11 @@ Pool* pool_lookup(uint64_t guest, uint64_t size) {
         if (!ok) return nullptr;   // (each attempt counted and logged above)
         for (uint64_t k : overlapped) {   // (the pools it took in)
             auto o = imported.find(k);
-            if (o != imported.end())   // (their mirrors' contents come with them; and how often the range was trimmed: mirror_trim.h)
+            if (o != imported.end()) {   // (their mirrors' contents come with them; and how often the range was trimmed: mirror_trim.h)
+                p.u8_inherit(o->second);
                 p.gpu_only |= o->second.gpu_only, p.gpu_written |= o->second.gpu_written, p.trims = std::max(p.trims, o->second.trims),
                     p.trim_epoch = std::max(p.trim_epoch, o->second.trim_epoch), retire_pool(o);
+            }
         }
         imp = imported_add(p);
         guest_pages_set(p.lo, p.hi, p.address);
@@ -6185,7 +6232,11 @@ void memory_note_gpu_write(uint64_t gpu, uint64_t size) {
     // (and the pools it reaches keep their mirrors: down the table until none further down can reach guest, import_reach.h)
     for (auto it = imported.upper_bound(guest + size - 1); it != imported.begin();) {
         --it;
-        if (it->second.hi > guest) it->second.gpu_only = true;
+        if (it->second.hi > guest) {
+            it->second.gpu_only = true;
+            if (!dev.index_uint8 && it->second.mstate == Pool::MIRROR_ON)
+                it->second.u8_hide(guest, guest + size);
+        }
         else if (import_reach::beyond(live_reach, it->second.lo, guest)) break;
     }
 }
@@ -6856,6 +6907,7 @@ BufferRef gpu_buffer_bind(uint64_t gpu, uint64_t size, bool written) {
         if (!wb_leave_out(wlo, whi, keep)) writebacks.push_back({p, off, whi - p->lo});
         else {
             for (const auto& [klo, khi] : keep) writebacks.push_back({p, klo - p->lo, khi - p->lo});
+            if (!dev.index_uint8) p->u8_omitted(wlo, whi, keep);
             if (wb_skips_log()) wb_skip_note(wlo, whi);
         }
     }
@@ -7528,6 +7580,7 @@ bool mirrors_trim() {   // (pools_mu held; true when one was trimmed: its parts 
     retired_pools.back().mapped().trimmed = true;
     trims_waiting++;
     for (Pool& m : made) {
+        m.u8_inherit(retired_pools.back().mapped());
         m.gpu_only = gpu_only, m.gpu_written = gpu_written, m.trims = trims, m.trim_epoch = mirror_epoch;
         auto it = imported_add(m);
         guest_pages_set(it->second.lo, it->second.hi, it->second.address);

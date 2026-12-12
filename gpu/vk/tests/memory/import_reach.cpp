@@ -174,6 +174,9 @@ static int run_case(const char* only) {
         need(!a->u8_overlap(at - 4, at) && !a->u8_overlap(at + 4096, at + 4100), "unrelated indices remain readable");
         Pool part;
         part.lo = at + 128, part.hi = at + 256;
+        part.u8_omitted(at + 128, at + 256, {{at + 160, at + 192}});
+        need(part.u8_overlap(at + 128, at + 160) && !part.u8_overlap(at + 160, at + 192) &&
+             part.u8_overlap(at + 192, at + 256), "only omitted bytes stay hidden");
         part.u8_inherit(*a);
         need(part.u8_overlap(at + 128, at + 129) && !part.u8_overlap(at + 256, at + 257), "trim clips inherited writes");
         need(a->gpu_only, "memory_note_gpu_write missed a live import above 1 GiB");

@@ -11436,7 +11436,7 @@ void bind_index(VkCommandBuffer cmd, VkBuffer buffer, VkDeviceSize offset, VkInd
 /// asked a page at a time, as the guest pages they map to (pages apart, as mapped_submitted_read_locked reads them); one past
 /// the end of the address space counts as written
 bool u8_gpu_written(uint64_t gpu, uint64_t n) {
-    if (!n || !memory_u8_writes_any()) return false;
+    if (!n) return false;
     if (gpu > UINT64_MAX - n) return true;
     if (gpu < (1ull << 40)) return memory_u8_written(gpu, n);
     for (uint64_t at = 0; at < n;) {

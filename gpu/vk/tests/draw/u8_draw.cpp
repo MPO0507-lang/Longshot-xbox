@@ -91,7 +91,6 @@ static int memory_gpu_written(uint64_t guest, uint64_t size) {
         if (guest < w.hi && w.lo < guest + size) return w.when;
     return 0;
 }
-static bool memory_u8_writes_any() { return !gpu_writes.empty(); }
 static bool memory_u8_written(uint64_t guest, uint64_t size) { return memory_gpu_written(guest, size) != 0; }
 
 // (the recording's stream)
