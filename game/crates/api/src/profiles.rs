@@ -409,7 +409,8 @@ mod tests {
         assert!(with.owners.contains_key("system/maps"), "its saved flags are taken");
         // (the player's own mods name the folder as before, each with its name)
         let names = BTreeMap::from([("mooki/story".to_owned(), "seed-1".to_owned())]);
-        let both = choose(&[m("a/sep", true, false), m("mooki/story", true, false), m("system/maps", false, true)], &names);
+        let both =
+            choose(&[m("a/sep", true, false), m("mooki/story", true, false), m("system/maps", false, true)], &names);
         assert_eq!(both.folder.as_deref(), Some("a~sep+mooki~story@seed-1"));
         // (no player's mod among the owners: the system mods' own names, as there is no other)
         assert_eq!(choose(&[m("system/maps", false, true)], &none).folder.as_deref(), Some("system~maps"));

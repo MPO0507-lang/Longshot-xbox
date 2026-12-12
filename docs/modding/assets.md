@@ -125,7 +125,7 @@ const wall = model({
 - **`wears`** picks the shape of a `from` with several: the one whose material names that texture. Its other shapes
   are drawn as nothing. Without it, `from` is a model of one shape.
 - Any shape, its vertices one buffer: rigid in its bone's space (the maps' pieces), each vertex on one bone (most
-  items), or weighted to bones (Zelda's Letter). The mesh's vertices take the shape's most common bones and weights, so
+  items), or weighted to bones (the letter item). The mesh's vertices take the shape's most common bones and weights, so
   the whole mesh moves as most of the shape does: a shape whose bones the game animates bends nothing of the mesh, it
   moves it whole. Positions and UVs past 8 (metres, tiles)
   make the mesh's positions and UVs 32-bit floats (the game's half floats are 4 mm steps there): a large piece costs
