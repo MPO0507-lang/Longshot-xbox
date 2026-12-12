@@ -302,7 +302,7 @@ pub fn given() -> u32 {
 /// thread; the table replaced is freed once no site can still hold it.
 pub fn set(rewards: &[Reward]) -> Result<(), RewardsError> {
     let id = table_id("rewards.drop")?;
-    tables::publish(id, reward_table(rewards).map(|t| Box::new(t.with_texts())));
+    tables::publish(id, reward_table(rewards, &DUNGEON_PLACES).map(|t| Box::new(t.with_texts())));
     Ok(())
 }
 
@@ -312,13 +312,13 @@ pub fn set(rewards: &[Reward]) -> Result<(), RewardsError> {
 /// before the table with the reward is published, and never cleared.
 static DUNGEON_PLACES: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
-/// The rewards' table [`set`] publishes for `rewards` ([`DUNGEON_PLACES`]).
-fn reward_table(rewards: &[Reward]) -> Option<RewardTable> {
+/// The rewards' table [`set`] publishes for `rewards`, by the latch `ever` ([`DUNGEON_PLACES`]).
+fn reward_table(rewards: &[Reward], ever: &core::sync::atomic::AtomicBool) -> Option<RewardTable> {
     let t = RewardTable::new(rewards);
     if t.as_ref().is_some_and(has_dungeon_place) {
-        DUNGEON_PLACES.store(true, Ordering::SeqCst);
+        ever.store(true, Ordering::SeqCst);
     }
-    t.or_else(|| DUNGEON_PLACES.load(Ordering::SeqCst).then(RewardTable::empty))
+    t.or_else(|| ever.load(Ordering::SeqCst).then(RewardTable::empty))
 }
 
 /// Whether a reward the table keeps (a place's last) is a dungeon's item by Longshot's name: one a later reward for its
@@ -656,17 +656,17 @@ thread_local! {
 /// unless such a reward was ever published, [`DUNGEON_PLACES`]) (`game_gifts_set`). Any thread.
 pub fn gifts_set(gifts: &[Gift], places: &[Reward]) -> Result<(), RewardsError> {
     let id = table_id("rewards.gift")?;
-    tables::publish(id, gift_table(gifts, places).map(Box::new));
+    tables::publish(id, gift_table(gifts, places, &DUNGEON_PLACES).map(Box::new));
     Ok(())
 }
 
-/// The gifts' table [`gifts_set`] publishes for `gifts` and `places` ([`DUNGEON_PLACES`]).
-fn gift_table(gifts: &[Gift], places: &[Reward]) -> Option<GiftTable> {
+/// The gifts' table [`gifts_set`] publishes for `gifts` and `places`, by the latch `ever` ([`DUNGEON_PLACES`]).
+fn gift_table(gifts: &[Gift], places: &[Reward], ever: &core::sync::atomic::AtomicBool) -> Option<GiftTable> {
     let t = GiftTable::new(gifts, places);
     if t.as_ref().is_some_and(|t| !t.places.is_empty()) {
-        DUNGEON_PLACES.store(true, Ordering::SeqCst);
+        ever.store(true, Ordering::SeqCst);
     }
-    t.or_else(|| DUNGEON_PLACES.load(Ordering::SeqCst).then(GiftTable::empty))
+    t.or_else(|| ever.load(Ordering::SeqCst).then(GiftTable::empty))
 }
 
 /// Gives changed since the start (`game_gifts_given`: the tests', and the log's).
@@ -1769,17 +1769,28 @@ mod tests {
     fn the_tables_stay_up_once_a_dungeons_item_was_a_reward_by_place() {
         // (a chest made with a dungeon's item while its rule was being removed, on another thread, is recorded after
         // the rules were last looked at: the sites must still be up for it, with no rule left at all)
+        use core::sync::atomic::AtomicBool;
         let forest = [place(ID, "Item_Dungeon_SmallKey_ForestTemple")];
-        assert!(gift_table(&[], &dungeon_places(&forest)).is_some());
-        assert!(reward_table(&forest).is_some());
-        let gifts = gift_table(&[], &[]).expect("the gifts' table, empty");
-        assert!(gifts.gifts().is_empty() && gifts.places.is_empty());
-        let rewards = reward_table(&[]).expect("the rewards' table, empty");
+        let bomb = place(ID, "Item_Bomb");
+        // (before any: no rule, no table)
+        let ever = AtomicBool::new(false);
+        assert!(reward_table(&[], &ever).is_none() && gift_table(&[], &[], &ever).is_none());
+        // (a dungeon's item a later reward for its place replaced reaches no chest: the latch stays clear)
+        assert!(reward_table(&[forest[0], bomb], &ever).is_some());
+        assert!(gift_table(&[], &dungeon_places(&[forest[0], bomb]), &ever).is_none());
+        assert!(!ever.load(Ordering::SeqCst), "a replaced dungeon's item");
+        assert!(reward_table(&[], &ever).is_none(), "and the table may go");
+        // (one that wins: set, by the rewards' table alone, and then both tables stay up with no rule)
+        assert!(reward_table(&[bomb, forest[0]], &ever).is_some());
+        assert!(ever.load(Ordering::SeqCst), "a winning dungeon's item");
+        let rewards = reward_table(&[], &ever).expect("the rewards' table, empty");
         assert!(rewards.rewards().is_empty());
-        // (only a reward the table keeps counts: one a later reward for its place replaced reaches no chest)
-        let replaced = RewardTable::new(&[forest[0], place(ID, "Item_Bomb")]).expect("a reward");
-        assert!(!has_dungeon_place(&replaced));
-        assert!(has_dungeon_place(&RewardTable::new(&[place(ID, "Item_Bomb"), forest[0]]).expect("a reward")));
+        let gifts = gift_table(&[], &[], &ever).expect("the gifts' table, empty");
+        assert!(gifts.gifts().is_empty() && gifts.places.is_empty());
+        // (the gifts' table sets it too, from its places)
+        let ever = AtomicBool::new(false);
+        assert!(gift_table(&[], &dungeon_places(&forest), &ever).is_some());
+        assert!(ever.load(Ordering::SeqCst));
     }
 
     #[test]
