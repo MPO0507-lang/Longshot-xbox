@@ -163,6 +163,17 @@ extern "C" __declspec(dllimport) const wchar_t* __stdcall GetCommandLineW(void);
 extern "C" __declspec(dllimport) wchar_t** __stdcall CommandLineToArgvW(const wchar_t*, int*);
 extern "C" __declspec(dllimport) void* __stdcall LocalFree(void*);
 extern "C" __declspec(dllimport) unsigned long __stdcall GetModuleFileNameW(void*, wchar_t*, unsigned long);
+// (this program's own path, whole: the buffer grown while the name fills it, as a cut name would; empty when it cannot
+// be read)
+static std::wstring self_path() {
+  for (unsigned long size = 260; size <= 32768; size *= 2) {
+    std::wstring w(size, L'\0');
+    const unsigned long n = GetModuleFileNameW(nullptr, w.data(), size);
+    if (!n) return L"";
+    if (n < size) return w.substr(0, n);
+  }
+  return L"";
+}
 #endif
 // (argument i as UTF-8, as the game is given its folder: on Windows from the wide command line, which holds any name;
 // a narrow argv is the system's code page there)
@@ -240,18 +251,30 @@ static int run(const std::string& mode, const std::string& romfs) {
 
 int main(int argc, char** argv) {
   if (argc == 3) return run(argv[1], utf8_arg(argv, 2));
+  // (the build folder from the environment, ls_paths.h's LS_BUILD; on Windows read wide, as the environment holds it: a
+  // narrow getenv is the system's code page there)
+  (void)LS_BUILD;   // (it stops the check when the variable is not set)
+#ifdef _WIN32
+  const fs::path tmp = fs::path(_wgetenv(L"LS_BUILD")) / "tmp" / "audio_source_load";
+#else
   const fs::path tmp = fs::path(LS_BUILD) / "tmp" / "audio_source_load";
+#endif
   fs::remove_all(tmp);
   fs::create_directories(tmp / "empty");
   const fs::path romfs = romfs_made(tmp);
   int bad = 0;
+#ifdef _WIN32
+  const std::wstring self = self_path();
+  if (self.empty()) {
+    fprintf(stderr, "FAIL: this program's own path cannot be read (GetModuleFileNameW)\n");
+    return 1;
+  }
+#endif
   for (auto& [mode, dir] : {std::pair<std::string, fs::path>{"none", tmp / "empty"}, {"full", romfs}}) {
 #ifdef _WIN32
     // (a wide line, the folder's whole path in it: cmd /c drops the first and the last quote of a line holding more
     // than two, so the line has a pair more)
-    wchar_t self[1024];
-    GetModuleFileNameW(nullptr, self, 1024);
-    const std::wstring line = L"\"\"" + std::wstring(self) + L"\" " + fs::path(mode).wstring() + L" \"" + dir.wstring() + L"\"\"";
+    const std::wstring line = L"\"\"" + self + L"\" " + fs::path(mode).wstring() + L" \"" + dir.wstring() + L"\"\"";
     bad |= _wsystem(line.c_str()) != 0;
 #else
     bad |= std::system(("\"" + std::string(argv[0]) + "\" " + mode + " \"" + dir.string() + "\"").c_str()) != 0;
