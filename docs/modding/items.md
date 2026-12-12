@@ -45,8 +45,11 @@ only the last, so an id no `loaded` matched belongs to an older playthrough).
 | A place (a check) | `map/id`: the map Link was in (as `state().map` of `longshot/game`) and the placement's 64-bit id, 16 hex digits | `InsideTheDekuTree/00a1b2c3d4e5f607` |
 | A reason | why an item reached the pouch, in the API's own words, plus `learned` for a song | `pickedUp`, `bought`, `borrowed`, `event`, `script`... |
 
-The ids are stable: the same chest has the same id in every save and every session. Readable names for places (which
-chest is which) are not in the API yet; a tracker keeps its own table from id to name.
+The ids are stable: the same chest has the same id in every save and every session. For which chest is which, a tracker
+reads [`longshot/progress`](progress.md): `catalogue()` gives each line (a chest, a Piece of Heart, a Gold Skulltula...)
+its `placements`, these same ids, and `text(line.id)` its name. For a place no line has,
+[`content.read`](content.md#reading-the-games-data) names the map (`read.mapName`) and the actor (`read.actorName`), and
+`read.placements` gives a placement's `Name` in the map's file where it has one.
 
 ### What counts
 
