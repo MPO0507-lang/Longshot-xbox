@@ -4,7 +4,9 @@
 # locations, other builds, headers, tests or a reworded switch), the rewrite risk (risk_of), the refusal to write into the
 # checkout, and a whole --demo run (made-up data): map.json's arrays line up, map.html and REPORT.md are written, REPORT.md
 # says the data is made up, lists the demo's next targets, and its totals per status are the map's; and sampled runs read
-# through perf.py's reader (read_samples), with made-up maps and samples: time by layer, category, thread and function.
+# through perf.py's reader (read_samples), with made-up maps and samples: time by layer, category, thread and function; what
+# Export report saves of it (shareable: no game function in it); the verdict (limit_of); whose each block and instruction is
+# (cpu_work, owners); and which of main's sites are rewrites (engine_sites, MAIN_SITES).
 import json
 import re
 import subprocess
@@ -178,13 +180,20 @@ class FunctionMap(unittest.TestCase):
                 "9 sead::MainThread|ntdll.dll+1010"]) + "\n", encoding="utf-8")   # frame 35 to 39 ms
             (fr / "presents.csv").write_text("frame,return_ns,interval_ns\n" + "".join(
                 f"{k},{e},0\n" for k, e in enumerate((1000500000, 1004500000, 1008500000, 1013000000, 1020000000, 1031000000, 1035000000,
-                                                        1039000000))), encoding="utf-8")
+                                                        1039000000))) + "8,10390", encoding="utf-8")   # (a killed run: its last row cut short)
             (fr / "game.log").write_text("[hos host] longshot 983d4e30d-dirty (source a05a96ee)\n[hos host] boot: 16384 MB of memory, 0 MB of swap\n"
                                          "[hos host] vk: device 0: Test GPU, Vulkan 1.3, driver 0x1, type 2, id 1:2\n"
                                          "[hos host] vk: device 1: Chosen GPU, Vulkan 1.3, driver 0x2, type 1, id 3:4\n"
                                          "[hos host] vk: Chosen GPU, Vulkan 1.3, driver 0x2; mesh shaders 0\n"
                                          "[hos host] report: cpu Test CPU (4 threads), 8 GB\n[hos host] report: os Test OS 1\n", encoding="utf-8")
+            (fr / "load.json").write_text('{"window_present_s": [0.001, 0.0130]}', encoding="utf-8")
+            fps, _, times = sys.modules["profiling.cpu"].window_of(str(fr))   # (the cut row left out here too)
+            assert abs(fps - 3 / 0.012) < 1e-6 and len(times) == 3, (fps, times)
             P = um.read_samples([str(fr)], t, None, {0x80001000: 7, 0x80002000: 9}.get, [])
+            pl = Path(t) / "pool"
+            pl.mkdir()
+            (pl / "all.txt").write_text("".join(f"{ms} WorkerN|longshot-game.exe+1010\n" for ms in (0, 2, 4, 4)), encoding="utf-8")
+            W = um.read_samples([str(pl)], t, None, {0x80001000: 7}.get, [])["threads"][0]
         lay = {}
         for c, l, v, top in S["cats"]:
             lay[l] = lay.get(l, 0) + v
@@ -218,9 +227,70 @@ class FunctionMap(unittest.TestCase):
         assert not any(t in str(v) for v in sp.values()), sp   # (no paths of this PC)
         # (a pool of 1 in one run and 2 in another, as long, every worker always busy: saturated, not 75 %)
         th = [{"name": "WorkerN", "pool": True, "n": 2, "w": 1.5, "serial": False, "cpu": 150.0, "busy": 100.0, "waits": []}]
-        assert um.limit_of(None, None, th)["kind"] == "pool", um.limit_of(None, None, th)
+        assert um.limit_of(None, None, th)["kind"] == "full", um.limit_of(None, None, th)
+        # (a pool at its full width only in the run's last instant: three instants of 1, 1 and 2 workers, 2 the run's width)
+        assert W["w"] == 2 and W["n"] == 2 and W["pool"], W
+        # (what Export report saves: the same time, all game code one row, and nothing that names a game function)
+        for samples in (S, P, um.demo()["samples"]):
+            R = um.shareable(samples)
+            assert not re.search(r"f_[0-9a-f]{8}|8000[12]000", json.dumps(R)), json.dumps(R)[:2000]
+            assert "f_" in json.dumps(samples)   # (the control: the local data does name them)
+            assert R["fn"] == {} and all(t["fns"] == {} for t in R["threads"])
+            assert [c[:3] for c in R["cats"]] == [c[:3] for c in samples["cats"]]
+            for a, b in zip(samples["threads"], R["threads"]):
+                assert (a["name"], a["cpu"], a["lay"], a.get("w"), a["n"]) == (b["name"], b["cpu"], b["lay"], b.get("w"), b["n"])
+                game = [r for r in b["top"] if r[0] == "game code"]
+                assert [r[2] for r in game] == ([a["lay"]["game"]] if a["lay"].get("game") else []), (a["lay"], game)
+            for a, b in zip(samples["frames"], R["frames"]):
+                assert [sum(n for _, n in f) for f in a["fns"]] == [sum(n for _, n in f) for f in b["fns"]]
+                assert all(i == -1 for _, i in b["keys"]) and len({k for k, _ in b["keys"]}) == len(b["keys"])
+        assert um.shareable({**S, "threads": [dict(th[0], lay={}, top=[], n=1, waits=[["nn::os::Wait from f_80001000", 30.0],
+                             ["nn::os::Wait from f_80002000.cold.1", 12.5]])]})["threads"][0]["waits"] == [["nn::os::Wait from game code", 42.5]]
         rep = um.measured(S)
         assert "## Measured time by thread" in rep and "| render | 40.00 |" in rep and "| layer |" in rep and "| Sleeper | 0.00 |" in rep, rep
+
+    def test_limit_of(self):
+        # (only a thread every frame passes through is said to set the frame time; else what was seen, and that it isn't known)
+        def thread(name, cpu, serial=False, pool=False):
+            return {"name": name, "pool": pool, "n": 1, "serial": serial, "cpu": cpu, "busy": cpu, "waits": [["demo_wait", 5.0]]}
+        main = thread("sead::MainThread", 40.0, serial=True)
+        busy = um.limit_of(100, 2.0, [main, thread("Background", 99.0)])
+        assert busy["kind"] == "full" and busy["thread"] == "Background" and "don't show whether" in busy["text"], busy
+        both = um.limit_of(100, 2.0, [dict(main, cpu=95.0), thread("Background", 99.0)])
+        assert both["kind"] == "thread" and both["thread"] == "sead::MainThread" and "sets the frame time" in both["text"], both
+        # (a run at its frame rate cap: the GPU and every thread with time left)
+        capped = um.limit_of(60, 3.0, [main, thread("Background", 20.0)])
+        assert capped["kind"] == "none" and "cap" in capped["text"] and "most likely" not in capped["text"], capped
+        assert um.limit_of(100, 9.0, [main])["kind"] == "gpu"
+
+    def test_cpu_work_goes_to_the_profile_s_function(self):
+        # (three functions at 0x1000, 0x1020 and 0x1040; the first's last block lies past the third's entry, in its range)
+        fa = um.np.array([0x1000, 0x1020, 0x1040], dtype=um.np.int64)
+        term = um.np.array([0x1008, 0x104c, 0x1064], dtype=um.np.int64)
+        blocks = {0x1000: [(0x1000, 10), (0x1060, 5)], 0x1020: [(0x1020, 2)], 0x1040: [(0x1040, 1)], 0x9000: [(0x9000, 7)]}
+        # 0x1000: 3 instructions to its branch; 0x1060: 2; 0x1020: no branch before the next entry, 8; 0x1040: 4
+        assert um.cpu_work(fa, blocks, term).tolist() == [10 * 3 + 5 * 2, 2 * 8, 4], um.cpu_work(fa, blocks, term).tolist()
+
+    def test_owners(self):
+        # (functions.txt's counts: the first function has 5 instructions, 3 before the next entry and 2 in a piece after the
+        # second, which its branch goes to; the second's own 2 and the filler stay theirs)
+        NOP, RET, B = 0xD503201F, 0xD65F03C0, lambda d: 0x14000000 | d & 0x3FFFFFF
+        CBZ = lambda d: 0x34000000 | (d & 0x7FFFF) << 5
+        w = um.np.array([NOP, CBZ(5), RET, NOP, RET, NOP, NOP, B(-6)], dtype=um.np.int64)
+        fa = um.np.array([0x1000, 0x100c], dtype=um.np.int64)
+        assert um.owners(fa, [5, 2], 0x1000, w).tolist() == [0, 0, 0, 1, 1, -1, 0, 0], um.owners(fa, [5, 2], 0x1000, w).tolist()
+        assert [um.branch_to(x) for x in (B(-6), CBZ(5), 0x54000000 | (3 << 5) | 1, 0x36000000 | (0x3FFF << 5), RET, NOP)] == [-6, 5, 3, -1, None, None]
+
+    def test_native_sites_are_the_kernels_own(self):
+        # (the ENGINE table's sites, not its check mode's ends nor the crate's other names; main's own table has the kernels
+        # and leaves out the sites the high frame rate owns)
+        rs = 'const ENGINE: &[(&str, SiteFn)] = &[\n    ("demo.a", x::on_a),\n    ("demo.b", x::on_b),\n];\n' \
+             'const ENDS: &[(&str, SiteFn)] = &[\n    ("demo.aEnd", x::on_a_end),\n];\n'
+        assert um.engine_sites(rs) == ["demo.a", "demo.b"] and um.engine_sites("") == []
+        cloth = um.engine_sites((ROOT / um.CLOTH_RS).read_text(encoding="utf-8"))
+        assert "cloth.bend" in cloth and not {"cloth.time", "cloth.solve"} & set(cloth), cloth
+        names = set(re.findall(r'^name = "([^"]+)"', (ROOT / "game/sites/sites.toml").read_text(encoding="utf-8"), re.M))
+        assert {*cloth, *um.MAIN_SITES} <= names, {*cloth, *um.MAIN_SITES} - names
 
     def test_out_inside_the_checkout_is_refused(self):
         # (an --out inside the checkout is refused before anything is written)

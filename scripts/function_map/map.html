@@ -92,7 +92,7 @@
   .warn { background:var(--warnbg); border-left:3px solid #e9a21d; padding:4px 8px; margin:4px 0 8px; }
   #mainview { position:absolute; inset:0; overflow:auto; background:var(--surf); border:1px solid var(--line); border-radius:4px; padding:14px 18px; }
   .verdict { border-left:4px solid var(--ink); background:var(--soft); padding:8px 12px; margin-bottom:12px; max-width:110ch; }
-  .verdict.gpu { border-color:var(--gpu); } .verdict.thread, .verdict.pool { border-color:#c0392b; } .verdict.chain { border-color:#e9a21d; }
+  .verdict.gpu { border-color:var(--gpu); } .verdict.thread, .verdict.pool { border-color:#c0392b; } .verdict.full { border-color:#e9a21d; }
   .verdict h2 { font-size:16px; margin:0 0 3px; font-weight:600; } .verdict p { margin:0; }
   .tlegend { display:flex; flex-wrap:wrap; gap:4px 14px; margin:0 0 6px; color:var(--ink2); font-size:12px; }
   .thead, .trow > summary, .trow.gpu > div { display:grid; grid-template-columns:minmax(150px,24%) minmax(160px,1fr) 7ch 9ch; gap:12px; align-items:center; }
@@ -202,7 +202,7 @@
 </section>
 
 <div id="crumbs"><div class="seg-btns" role="group" aria-label="View" id="viewsw" hidden>
-  <button data-v="map" aria-pressed="true" title="Every game function as a box">All functions</button><button data-v="overhead" aria-pressed="false" title="Where the measured time goes and which thread limits the frame">Overhead</button><button data-v="frames" aria-pressed="false" title="Each frame's time, and what ran in the slow ones">Frames</button></div><div id="crumbtxt"></div><div id="rbanner" hidden></div><div id="tools"><button id="exportbtn" type="button" hidden title="Save the measured data, this PC's specs and your marked regions as one file to send">Export report</button><button id="importbtn" type="button" title="Open a report someone exported on their PC">Import report</button><input type="file" id="importfile" accept=".json,application/json" hidden><button id="themebtn" type="button" title="Switch between a light and a dark page">Dark</button><button id="tourbtn" type="button" title="A short guided tour of this page"><b>?</b>Tour</button></div></div>
+  <button data-v="map" aria-pressed="true" title="Every game function as a box">All functions</button><button data-v="overhead" aria-pressed="false" title="Where the measured time goes, and which threads have no time left">Overhead</button><button data-v="frames" aria-pressed="false" title="Each frame's time, and what ran in the slow ones">Frames</button></div><div id="crumbtxt"></div><div id="rbanner" hidden></div><div id="tools"><button id="exportbtn" type="button" hidden title="Save the measured time by thread and layer, this PC's specs and your marked regions as one file to send: game code as one row, no game functions">Export report</button><button id="importbtn" type="button" title="Open a report someone exported on their PC">Import report</button><input type="file" id="importfile" accept=".json,application/json" hidden><button id="themebtn" type="button" title="Switch between a light and a dark page">Dark</button><button id="tourbtn" type="button" title="A short guided tour of this page"><b>?</b>Tour</button></div></div>
 <div id="wrap"><canvas id="cv" aria-label="Treemap of the game's functions"></canvas><div id="mainview" hidden></div></div>
 
 <aside>
@@ -254,7 +254,10 @@ function start(M) {
   let S = M.samples, OWN = M.samples, thr = -1;   // thr: the thread "Measured time" sizes by, -1 all threads
   const tfn = new Float64Array(N);
   const setThread = t => { thr = t; tfn.fill(0); for (const [i, v] of Object.entries(t < 0 ? S.fn : S.threads[t].fns)) tfn[i] = v; };
-  const samplesReady = () => { setThread(-1); for (const e of document.querySelectorAll('[data-v="time"], #viewsw, #exportbtn')) e.hidden = false;
+  const samplesReady = () => { setThread(-1);
+    if (S.imported && metric() === "time") for (const o of $("metric").querySelectorAll("button")) o.setAttribute("aria-pressed", o.dataset.v === "cpu");
+    for (const e of document.querySelectorAll('[data-v="time"], #viewsw, #exportbtn')) e.hidden = false;
+    if (S.imported) document.querySelector('[data-v="time"]').hidden = $("thrpick").hidden = true;   // (a report has no game functions to size the map by)
     $("thrpick").innerHTML = `<option value="-1">on all threads</option>` + S.threads.map((t, j) => `<option value="${j}">on ${esc(t.name)}</option>`).join(""); };
   if (S) samplesReady();
   let mode = "map";   // the main area: all functions (the map), overhead, or frames
@@ -349,6 +352,10 @@ function start(M) {
     $("thrpick").value = thr; $("thrpick").hidden = metric() !== "time";
     if (!root.items.includes(i)) { $("q").value = fname(i); rebuild(false); }
     if (!root.items.includes(i)) { $("cpu").value = 0; cpuLabel(); rebuild(false); }   // (hidden by the CPU filter)
+    if (!root.items.includes(i)) {   // (hidden by who has it, its kind, its developer or its risk: those filters off)
+      for (const b of $("status").querySelectorAll("button")) b.setAttribute("aria-pressed", "true");
+      hiddenKinds.clear(); $("dev").value = ""; $("riskf").value = "3"; rebuild(false);
+    }
     focus = i; view = root;
     for (;;) { const c = children(view).find(c => c.leaf === undefined && c.items.includes(i)); if (!c) break; view = c; }
     pinned = {leaf: i}; showSel(pinned, true); draw();
@@ -500,7 +507,7 @@ function start(M) {
       ["Status", `<b>${ST[st[i]]}</b>${s.status === "target" ? ", listed as a next target" : ""}${s.dev ? " by " + esc(s.dev) : ""}${s.pr ? ` in <a href="${FORGE}${esc(s.pr)}" target="_blank" rel="noopener">#${esc(s.pr)}</a>` : ""}`],
       s.switch && ["Switch", esc(s.switch)], s.note && ["Note", esc(s.note)],
       ["CPU work", pctC(cpu[i]) + ' <span class="muted">(profile estimate)</span>'],
-      S && ["Measured", fmtCore(+(S.fn[i] || 0)) + " of a core, all threads" + (S.fps && S.fn[i] ? ` <span class="muted">(${msF(S.fn[i])} a frame)</span>` : "") +
+      S && !S.imported && ["Measured", fmtCore(+(S.fn[i] || 0)) + " of a core, all threads" + (S.fps && S.fn[i] ? ` <span class="muted">(${msF(S.fn[i])} a frame)</span>` : "") +
         (thr >= 0 ? `<br>${fmtCore(tfn[i])} on ${esc(S.threads[thr].name)}` : "")],
       ["Code", fmtB(size[i])],
       ["Does", `${kname(kind[i])} <span class="muted">(${ks})</span>`],
@@ -569,7 +576,8 @@ function start(M) {
         `<p class="note" style="margin:0 0 2px 3ch">${esc(S.layers[l] || "")}</p>` +
         cats[l].map(([c, v, top]) => `<details><summary><span class="nm">${esc(c)}</span><span class="v num">${fmtCore(v)}</span><span class="v num muted">${msF(v)}</span></summary>${fnList(top)}</details>`).join("") +
         `</details>`).join("") +
-      `<p class="note">Each sample is charged to the function it was in (the leaf). A game function in a list opens on the map; "Box size: CPU (measured)" on All functions sizes the map by this.</p>`;
+      `<p class="note">Each sample is charged to the function it was in (the leaf). ` +
+      (S.imported ? `Game code is one row in a report: its functions stay on the PC that made it.</p>` : `A game function in a list opens on the map; "Box size: CPU (measured)" on All functions sizes the map by this.</p>`);
   }
   const pickThread = j => { setThread(j); for (const o of $("metric").querySelectorAll("button")) o.setAttribute("aria-pressed", o.dataset.v === "time");
     $("thrpick").value = j; $("thrpick").hidden = false; if (mode !== "map") setMode("map"); else rebuild(false); if (pinned) showSel(pinned, true); };
@@ -583,9 +591,9 @@ function start(M) {
   const dt = h => ` data-tip="${h.replace(/&/g, "&amp;").replace(/"/g, "&quot;")}"`;   // (a hint: HTML, shown by the page's tooltip)
   function threadView() {   // which thread limits the frame: each thread's time, running (by layer) or waiting
     const L = S.limit || {}, frame = S.fps ? 1000 / S.fps : null, lim = t => t.name === L.thread;
-    const occ = t => Math.min(100, t.cpu / (t.n || 1));   // (on the CPU over the whole window; a pool's per thread)
+    const occ = t => Math.min(100, t.cpu / (t.w || t.n || 1));   // (on the CPU over the whole window; a pool's per thread)
     const keep = S.threads.filter(t => occ(t) >= 1 || lim(t)), quiet = S.threads.filter(t => !keep.includes(t));
-    const SAT = dt("<b>90 %</b><br>A thread past this line has no time left: its own work sets the frame time, so making it cheaper raises the frame rate.");
+    const SAT = dt("<b>90 %</b><br>A thread past this line has no time left. If the frame waits for it, as it does for a frame-path thread, its own work sets the frame time.");
     const bar = (t, w) => { const tot = Object.values(t.lay).reduce((a, b) => a + b, 0) || 1, wt = (t.waits || [])[0];
       return `<span class="tbar" role="img" aria-label="running ${occ(t).toFixed(1)} %"` + dt(`<b>${esc(t.name)}</b><br>Running ${occ(t).toFixed(1)} % of the window` +
           `${t.pool ? " (per thread, on average)" : ""}. The grey rest it waits or sleeps, or it wasn't running yet or any more.` +
@@ -593,12 +601,13 @@ function start(M) {
         LAYER_ORDER.filter(l => t.lay[l]).map(l => { const v = occ(t) * t.lay[l] / tot, ms = msF(t.cpu * t.lay[l] / tot);
           return `<i style="width:${v}%;background:${LCOL[l]}"` + dt(`<b>${LNAME[l]}</b> in ${esc(t.name)}<br>${v.toFixed(1)} % of its time${ms ? `, ${ms} a frame` : ""}.<br><span class="muted">${LHINT[l] || ""}</span>`) + `></i>`; }).join("") +
         `<b class="sat"${SAT}></b></span>`; };
-    const badge = t => !lim(t) ? "" : L.kind === "chain"
-      ? `<span class="badge near"${dt("No thread is saturated, and this one is the busiest. The frame time is most likely set by the hand-offs between the frame-path threads: see where they wait.")}>closest to the limit</span>`
-      : `<span class="badge"${dt("Its own work sets the frame time: it is on the CPU 90 % of the time or more. Making it cheaper raises the frame rate.")}>the limit</span>`;
+    const badge = t => !lim(t) ? "" : L.kind === "none"
+      ? `<span class="badge near"${dt("No thread is saturated, and this one is on the CPU the most. The samples don't show what paces the frame: see where the frame-path threads wait.")}>busiest</span>` : L.kind === "full"
+      ? `<span class="badge near"${dt("It is on the CPU 90 % of the time or more. It limits the frame only if the frame waits for its work, which the samples don't show.")}>no time left</span>`
+      : `<span class="badge"${dt("Every frame passes through it and it is on the CPU 90 % of the time or more: its own work sets the frame time. Making it cheaper raises the frame rate.")}>the limit</span>`;
     const list = rows => rows.length ? `<ul class="fnl">${rows.map(([k, v]) => `<li><span>${esc(k)}</span><span class="num">${v} %</span></li>`).join("")}</ul>` : `<p class="note">no wait sampled</p>`;
     const row = t => { const j = S.threads.indexOf(t);
-      return `<details class="trow${lim(t) ? (L.kind === "chain" ? " near" : " lim") : ""}"><summary><span class="tname"><b${dt("Click the row: what it runs, its busiest functions and where it waits.")}>${esc(t.name)}</b>${badge(t)}` +
+      return `<details class="trow${lim(t) ? (L.kind === "thread" ? " lim" : " near") : ""}"><summary><span class="tname"><b${dt("Click the row: what it runs, its busiest functions and where it waits.")}>${esc(t.name)}</b>${badge(t)}` +
         `${t.serial ? `<span class="tag"${dt("The game's main or presentation thread: every frame passes through it, so its time adds to the frame's.")}>frame path</span>` : ""}` +
         `${t.pool ? `<span class="tag"${dt(`${t.n} threads of one pool, added up. Its running share is their average, its CPU a frame their sum.`)}>pool of ${t.n}</span>` : ""}</span>` +
         bar(t) + `<span class="tbusy"${dt("The share of the measured window it was on the CPU" + (t.pool ? ", per thread on average." : "."))}>${occ(t).toFixed(1)} %</span>` +
@@ -612,11 +621,11 @@ function start(M) {
     const gpu = S.gpu_ms && gshare ? `<div class="trow gpu"><div><span class="tname"><b>GPU</b> <span class="muted">its time a frame</span>` +
       `${L.kind === "gpu" ? `<span class="badge"${dt("The GPU is busy over 80 % of a frame: the CPU waits on it.")}>the limit</span>` : ""}</span><span class="tbar"${gtip}><i style="width:${Math.min(100, 100 * gshare)}%;background:var(--gpu)"></i><b class="sat" style="left:80%"${dt("<b>80 %</b><br>Past this the GPU limits the frame: the CPU waits on it.")}></b></span>` +
       `<span class="tbusy"${gtip}>${Math.round(100 * gshare)} %</span><span class="tms"${gtip}>${S.gpu_ms.toFixed(2)} ms</span></div></div>` : "";
-    const title = {gpu: "The GPU limits the frame", thread: `${esc(L.thread)} limits the frame`, pool: `${esc(L.thread)} limits the frame`,
-      chain: "No single thread limits the frame"}[L.kind] || "What limits the frame";
+    const title = {gpu: "The GPU likely limits the frame", thread: `${esc(L.thread)} limits the frame`, full: `${esc(L.thread)} has no time left`,
+      none: "No limit found in these samples"}[L.kind] || "What limits the frame";
     $("mainview").innerHTML = specsHtml() + `<div class="verdict ${L.kind || ""}"><h2>${title}</h2><p>${esc(L.text || "")}</p></div>` +
       `<p class="note">${srcNote()}${frame ? ` A frame takes ${frame.toFixed(1)} ms.` : ""} A bar is one thread's time: coloured while it runs, light grey while it waits. ` +
-      `Past the dashed line (90 %) a thread has no time left, so it caps the frame rate.</p>` +
+      `Past the dashed line (90 %) a thread has no time left; it caps the frame rate if the frame waits for it.</p>` +
       `<div class="tlegend">${LAYER_ORDER.filter(l => S.threads.some(t => t.lay[l])).map(l => `<span${dt(`<b>${LNAME[l]}</b><br>${LHINT[l] || ""}`)}><i class="key" style="background:${LCOL[l]}"></i>${LNAME[l]}</span>`).join("")}` +
       `<span${dt("Time off the CPU: blocked on a lock, an event or the GPU, asleep, or before the thread started or after it ended.")}><i class="key" style="background:var(--track);outline:1px solid var(--line)"></i>Waiting, or not running yet or any more</span></div>` +
       `<div class="thead"><span${dt("Each thread seen in the samples. Threads running under 1 % are folded at the bottom.")}>thread</span>` +
@@ -691,7 +700,7 @@ function start(M) {
     return out.sort((a, b) => b.worst - a.worst);
   }
   function frameView() {
-    if (!S.frames || !S.frames.length) { $("mainview").innerHTML = specsHtml() + `<p>These runs have no per-frame data. Sampled runs with presents.csv and sample-window.json (std_test.py --sample) have it: run update_map.py --samples on them.</p>`; return; }
+    if (!S.frames || !S.frames.length) { $("mainview").innerHTML = specsHtml() + `<p>These runs have no per-frame data. They need the run's presents.csv (the present trace, HOS_PRESENT_TRACE) and the sampler's clock in its sample file (a "# t0_ns" line) over the same stretch of play: a profiling-mode run folder has both. Run update_map.py --samples on one.</p>`; return; }
     fr = Math.min(fr, S.frames.length - 1);
     const F = S.frames[fr], st = fstat(F), mo = moments(F), nslow = F.ms.filter(x => x > SLOW * st.med).length;
     typ = sumOver(F, F.ms.map((_, k) => k));
@@ -765,48 +774,38 @@ function start(M) {
       if (j !== fr) { fr = j; fsel = m.from < 0 ? "slow" : [m.from, m.to]; frameView(); } else { fsel = m.from < 0 ? "slow" : [m.from, m.to]; fselShow(); } };
   }
 
-  // ---- export and import: one file, with the PC's specs; guest addresses and timings only, never the game's names ----
+  // ---- export and import: one file to send, with the PC's specs; all game code as one row (update_map.py, shareable) ----
   function exportReport() {
-    const A = i => i >= 0 ? M.addr[i] : null, lab = (k, i) => i >= 0 ? "f_" + M.addr[i] : String(k);
-    const byAddr = o => Object.fromEntries(Object.entries(o || {}).map(([i, v]) => [M.addr[i], v]));
-    const R = {format: "longshot-perf-report", version: 1, made: new Date().toISOString(),
-      map: {base: M.meta.base, main: M.meta.main, functions: N}, specs: S.specs || {},
+    const R = {format: "longshot-perf-report", version: 2, made: new Date().toISOString(),
       marks: marks.map(m => ({...m, ri: S.frames ? S.frames.findIndex((f, i) => (f.ri ?? i) === m.ri && f.run === m.run) : -1})),
-      samples: {runs: S.runs, fps: S.fps, instants: S.instants, gpu_ms: S.gpu_ms, gpu_share: S.gpu_share, layers: S.layers,
-        limit: S.limit && {kind: S.limit.kind, thread: S.limit.thread, text: S.limit.text},
-        cats: S.cats.map(([c, l, v, top]) => [c, l, v, top.map(([k, x, i]) => [lab(k, i), x, A(i)])]), fn: byAddr(S.fn),
-        threads: S.threads.map(t => ({name: t.name, pool: t.pool, n: t.n, serial: t.serial, cpu: t.cpu, busy: t.busy, lay: t.lay,
-          top: t.top.map(([k, c, v, i]) => [lab(k, i), c, v, A(i)]), waits: t.waits || [], fns: byAddr(t.fns)})),
-        frames: (S.frames || []).map(F => ({run: F.run, end: F.end, ms: F.ms, inst: F.inst, threads: F.threads, lay: F.lay,
-          keys: F.keys.map(([k, i]) => [lab(k, i), A(i)]), fns: F.fns}))}};
+      samples: S === OWN ? M.report : S};
     const a = document.createElement("a");
     a.href = URL.createObjectURL(new Blob([JSON.stringify(R)], {type: "application/json"}));
     a.download = `longshot-report-${R.made.slice(0, 10)}.json`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   }
   function importReport(R) {   // a file from someone else: every number made a number, every text escaped where shown
-    if (!R || R.format !== "longshot-perf-report" || R.version !== 1 || !R.samples) throw new Error("this is not a Longshot report (version 1)");
-    const idx = new Map(M.addr.map((a, i) => [a, i])), miss = new Set(), D = R.samples;
+    if (!R || R.format !== "longshot-perf-report" || !R.samples) throw new Error("this is not a Longshot report");
+    if (R.version !== 2) throw new Error("another version of the map made this report: export it again with this one");
+    const D = R.samples;
     const n = v => typeof v === "number" && Number.isFinite(v) ? v : typeof v === "string" && Number.isFinite(+v) ? +v : 0;
     const str = v => typeof v === "string" ? v : typeof v === "number" || typeof v === "boolean" ? String(v) : "";
     const arr = v => Array.isArray(v) ? v.filter(x => x != null) : [];   // (a null entry dropped: a run with one has arrays too short, and is left out)
-    const I = a => { if (a == null) return -1; const i = idx.get(str(a)); if (i === undefined) { miss.add(str(a)); return -1; } return i; };
-    const byIdx = o => { const r = {}; for (const [a, v] of Object.entries(o || {})) { const i = I(a); if (i >= 0) r[i] = n(v); } return r; };
     const lay = o => Object.fromEntries(Object.entries(o || {}).filter(([l]) => LAYER_ORDER.includes(l)).map(([l, v]) => [l, n(v)]));
     const layA = o => Object.fromEntries(Object.entries(o || {}).filter(([l]) => LAYER_ORDER.includes(l)).map(([l, v]) => [l, Array.isArray(v) ? v.map(n) : []]));
-    const kinds = ["gpu", "thread", "pool", "chain"];
+    const kinds = ["gpu", "thread", "full", "none"];
     const X = {imported: true, runs: arr(D.runs).map(str), fps: n(D.fps) || null, instants: n(D.instants), gpu_ms: n(D.gpu_ms) || null,
       gpu_share: D.gpu_share == null ? null : n(D.gpu_share),
       layers: Object.fromEntries(Object.entries(D.layers || {}).map(([k, v]) => [k, str(v)])),
       limit: D.limit && kinds.includes(D.limit.kind) ? {kind: D.limit.kind, thread: D.limit.thread == null ? null : str(D.limit.thread), text: str(D.limit.text)} : null,
-      cats: arr(D.cats).map(([c, l, v, top]) => [str(c), LAYER_ORDER.includes(l) ? l : "unclassified", n(v), arr(top).map(([k, x, a]) => [str(k), n(x), I(a)])]),
-      fn: byIdx(D.fn),
-      threads: arr(D.threads).map(t => ({name: str(t.name), pool: !!t.pool, n: n(t.n) || 1, serial: !!t.serial, cpu: n(t.cpu), busy: n(t.busy), lay: lay(t.lay),
-        top: arr(t.top).map(([k, c, v, a]) => [str(k), str(c), n(v), I(a)]), waits: arr(t.waits).map(([w, v]) => [str(w), n(v)]), fns: byIdx(t.fns)})),
+      cats: arr(D.cats).map(([c, l, v, top]) => [str(c), LAYER_ORDER.includes(l) ? l : "unclassified", n(v), arr(top).map(([k, x]) => [str(k), n(x), -1])]),
+      fn: {},   // (no game functions in a report)
+      threads: arr(D.threads).map(t => ({name: str(t.name), pool: !!t.pool, n: n(t.n) || 1, w: n(t.w) || n(t.n) || 1, serial: !!t.serial, cpu: n(t.cpu), busy: n(t.busy), lay: lay(t.lay),
+        top: arr(t.top).map(([k, c, v]) => [str(k), str(c), n(v), -1]), waits: arr(t.waits).map(([w, v]) => [str(w), n(v)]), fns: {}})),
       frames: (Array.isArray(D.frames) ? D.frames : []).map((F, ri) => F && typeof F === "object" && ({ri, run: str(F.run), end: arr(F.end).map(n), ms: arr(F.ms).map(n), inst: arr(F.inst).map(n),
         threads: arr(F.threads).map(([t, m, c]) => [str(t), n(m) || 1, arr(c).map(n)]), lay: layA(F.lay),
-        keys: (Array.isArray(F.keys) ? F.keys : []).map(x => Array.isArray(x) ? [str(x[0]), I(x[1])] : ["", -1]),   // (by position: never shifted)
+        keys: (Array.isArray(F.keys) ? F.keys : []).map(x => [Array.isArray(x) ? str(x[0]) : "", -1]),   // (by position: never shifted)
         fns: arr(F.fns).map(f => arr(f).map(([k, c]) => [n(k), n(c)]))})).filter(F => F),
-      specs: Object.fromEntries(Object.entries(R.specs || {}).map(([k, v]) => [k, str(v)]))};
+      specs: Object.fromEntries(Object.entries(D.specs || {}).map(([k, v]) => [k, str(v)]))};
     X.frames = X.frames.filter(F => { const k = F.ms.length;   // (a run whose arrays don't all have a value a frame is left out)
       return k && [F.end, F.inst, F.fns, ...F.threads.map(t => t[2]), ...Object.values(F.lay)].every(a => a.length === k) &&
         F.fns.every(f => f.every(([j]) => j >= 0 && j < F.keys.length && Number.isInteger(j))) &&
@@ -815,10 +814,9 @@ function start(M) {
     if (S === OWN) ownMarks = marks;
     S = X; marks = m2;
     fr = 0; fsel = null; samplesReady();
-    const sp = X.specs, other = R.map && R.map.base && R.map.base !== M.meta.base;
+    const sp = X.specs;
     $("rbanner").innerHTML = (OWN ? `<button id="ownbtn">Back to this PC's runs</button> ` : "") +
-      `Their report: ${esc([sp.cpu, sp.gpu, sp.os].filter(x => x).join(", ") || "no specs")}, made ${esc(str(R.made).slice(0, 10))}.` +
-      (miss.size ? ` <b>${miss.size} of its functions aren't on this map</b>${other ? " (made from another build)" : ""}.` : other ? " Made from another build." : "");
+      `Their report: ${esc([sp.cpu, sp.gpu, sp.os].filter(x => x).join(", ") || "no specs")}, made ${esc(str(R.made).slice(0, 10))}.`;
     if (pinned) showSel(pinned, true);
     $("rbanner").hidden = false;
     if ($("ownbtn")) $("ownbtn").onclick = () => { S = OWN; marks = ownMarks; fr = 0; fsel = null; samplesReady(); $("rbanner").hidden = true;
@@ -935,9 +933,9 @@ function start(M) {
     ["#sel", "Details", "Point at a box and its details show here: status, CPU, rewrite risk and why. Click a function to keep it."],
     [".tabs", "Lists", "Next targets: the busiest functions nobody has yet. Pull requests: open native work, by PR. Key: what the colours and outlines mean."],
     ["#viewsw", "Three views", "All functions is this map. Overhead and Frames come from sampled runs of the game.", "map", 1],
-    ["#wrap", "Overhead: what limits the frame", "Each bar is one thread's time: coloured while it runs, grey while it waits. A thread past the dashed line has no time left and caps the frame rate; the box at the top says which one, if any. Below: the time by layer, from the game's code to the GPU driver.", "overhead", 1],
+    ["#wrap", "Overhead: where the time goes", "Each bar is one thread's time: coloured while it runs, grey while it waits. A thread past the dashed line has no time left; the box at the top says what the samples show about the limit. Below: the time by layer, from the game's code to the GPU driver.", "overhead", 1],
     ["#wrap", "Frames: why a frame was slow", "One bar a frame. Click a slow (orange) frame, drag across a stretch, or pool all the slow frames: the tables say which thread, layer and function took longer than in a typical frame. Mark a region and say what happens there.", "frames", 1],
-    ["#tools", "Share a report", "Export report saves the measured data, the PC's specs and your marks as one file: guest addresses and timings, none of the game's names. Ask someone on other hardware for theirs and open it with Import report.", null, 1],
+    ["#tools", "Share a report", "Export report saves the measured time by thread and layer, the PC's specs and your marks as one file. All game code is one row in it: the game's functions stay on this PC. Ask someone on other hardware for theirs and open it with Import report.", null, 1],
     ["#tourbtn", "That's it", "Take the tour again any time from this button."]];
   let tourAt = -1, tourFrom = "map";
   function tourShow() {

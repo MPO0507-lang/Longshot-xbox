@@ -48,10 +48,12 @@ exports beside them: `nm -D --defined-only /usr/lib/libc.so.6 > libc.so.6.nm` on
 sample is charged to the function it was in; a thread waiting in the system is off the CPU. The page gets two more views beside
 *All functions*:
 
-- **Overhead:** what limits the frame, then each thread and the time by layer. The verdict: the GPU when its time (the
-  run's `vk: GPU time` lines) is over 0.8 of a frame; else a thread on the CPU 90 % of the time or more (a pool: on
-  average), which has no time left; else the hand-offs between threads, with the busiest one named as closest to the
-  limit. Each thread's bar is its time running, by layer, and waiting; a row opens into its layers, busiest functions
+- **Overhead:** what the samples say limits the frame, then each thread and the time by layer. The verdict: the GPU when
+  its time (the run's `vk: GPU time` lines) is over 0.8 of a frame; else a thread on the CPU 90 % of the time or more (a
+  pool: on average), which has no time left. Only the game's main and presentation threads, which every frame passes
+  through, are said to set the frame time then; another full thread limits the frame only if the frame waits for it,
+  which samples don't show. With none, the page says no limit was found (a frame rate cap, hand-offs between threads or
+  a wait outside them can pace the frame) and names the busiest thread and where the frame path waits. Each thread's bar is its time running, by layer, and waiting; a row opens into its layers, busiest functions
   and where it waits most. Below, the time by layer: game code, NVN to Vulkan (the host's NVN bridge and the renderer,
   `gpu/vk`), the Horizon OS (HLE), the lifted-code runtime, the GPU driver, system libraries, the C runtime, each
   opening into its categories and their busiest functions.
@@ -62,11 +64,13 @@ sample is charged to the function it was in; a thread waiting in the system is o
   the CPU ms a frame. Sampling every 5 ms leaves about two samples in a 10 ms frame: one frame alone is rough, which the
   page says; pool the slow frames for numbers. A region can be marked with a note.
 
-**Export report** saves one JSON file: the measured data, the PC's specs (CPU, GPU, driver, RAM, OS, Longshot version,
-switches and settings as the run logged them) and the marked regions. Game functions are in it by guest address only,
-as in the committed play profiles: no names from the game, no sizes, no code. **Import report** opens someone else's on
-this map (their addresses joined to yours; the page says how many aren't on it), so a player on other hardware can
-send the regions where their game stutters. A note is free text: it goes into the file as written.
+**Export report** saves one JSON file that can be sent: the measured time by thread, layer and category, the frames, the
+PC's specs (CPU, GPU, driver, RAM, OS, Longshot version, switches and settings as the run logged them) and the marked
+regions. All lifted game code is one row in it, *game code*, as in `perf.py cpu`'s publishable report
+([CPU profile](../../docs/dev/reference/profiling.md#cpu-profile)): no game function's address, name, size or own time
+(`shareable` in the script). **Import report** opens someone else's, so a player on other hardware can send the regions
+where their game stutters; which game functions ran there only their own map shows. A note is free text: it goes into
+the file as written, so put nothing from the game in it. Only this file leaves the PC, never the map.
 
 *Box size: CPU (measured)* draws the treemap from the samples instead of the play profile's estimate, and a function's
 details show its measured share. REPORT.md gets the same tables. `--readobj` names system DLLs' frames; without it
@@ -153,13 +157,13 @@ raster 60.
 | Names | `__PRETTY_FUNCTION__` strings a function uses (when at most two functions use the string), SDK exports, site and location names in `game/sites/sites.toml` |
 | Kind | the strings each function references (ADRP+ADD pairs in `image/image.bin`, keywords per kind, source paths weigh more), SDK namespaces, site names, a library's kind; then guessed from neighbours of the same kind (one source file's functions sit together) |
 | Library | the `.c`/`.cpp` paths a function references, spread to neighbours of the same library |
-| Rewrite risk, "called from" | each function's instructions in `image/image.bin` |
-| CPU work | `assets/profiles/guest.profile.xz`: block counts × block lengths, executed guest instructions; a block ends at its first branch, the next block the profile lists or its function's end. The map says so when the profile was recorded on another game build than the work folder's |
-| Rewritten on main | `sites.toml` rows for this build's game build id (the main module's, in `image/image.json`) of the native switches (`MAIN_SITES` in the script), `ENTRY_HOOK_SYM` lines in `host/*.c`, the HLE'd imports (`HOS_NATIVE_SYNC_FAST` for nn::os sync) |
+| Rewrite risk, "called from" | each function's instructions in `image/image.bin`: from its entry up to its count in `functions.txt`, and where the next function comes first, the pieces its direct branches reach |
+| CPU work | `assets/profiles/guest.profile.xz`: block counts × block lengths, executed guest instructions, charged to the function the profile lists the block under; a block ends at its first branch, the next block the profile lists or the next function's entry. The map says so when the profile was recorded on another game build than the work folder's |
+| Rewritten on main | `sites.toml` rows for this build's game build id (the main module's, in `image/image.json`) of the native switches (`MAIN_SITES` in the script; for the cloth the sites its crate's `ENGINE` table registers, so a hook that only adjusts the game doesn't count), `ENTRY_HOOK_SYM` lines in `host/*.c`, the HLE'd imports (`HOS_NATIVE_SYNC_FAST` for nn::os sync) |
 | Open pull requests | forge searches (`PR_QUERIES`) whose titles say native, then each one's diff (`[[site]]` rows it adds or moves for this game build, `ENTRY_HOOK_SYM` lines added to `.c` files outside `tests/`, `SW(` lines naming `f_` addresses that are new to the switch) and description rows naming `f_` addresses; a function several stacked pull requests name goes to the lowest number. Diffs are cached by head commit in `cache/`. |
 
 A pull request the map saw open is credited by itself once its sites reach main. Work merged before that needs a
-`MAIN_SITES` row or a `claims.json` entry.
+`MAIN_SITES` row (a site's whole name) or a `claims.json` entry.
 
 ## What it can't see
 
@@ -168,8 +172,8 @@ A pull request the map saw open is credited by itself once its sites reach main.
   For time, `--samples` above. Samples come from one scene and one machine; a function's measured share counts only
   the time it was the innermost frame, not the functions it calls.
 - **HLE'd imports that are never lifted** (host code answers them) are not on the map.
-- **A partial rewrite counts as the whole function** (its note gives the range). A function whose code is split in
-  pieces is taken as one range from its entry.
+- **A partial rewrite counts as the whole function** (its note gives the range). A function whose code is
+  split in pieces: a piece only an indirect branch reaches is not found, so its instructions are missing from the risk.
 - **A pull request is seen through what its diff and description name:** one that hooks functions some other way
   shows fewer, one whose title doesn't say native is not read, and a description row naming a function it leaves
   alone counts it. A pull request that changed after the map last read it and merged before the next read

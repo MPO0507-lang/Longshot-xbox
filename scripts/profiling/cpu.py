@@ -29,7 +29,7 @@ run folder (Sampled, measured, machine, log_stats; the HLE counters, hle_*), and
 import bisect, collections, csv, glob, json, math, os, re, statistics, subprocess, sys
 
 from profiling import cpu_categories as cats, samples, symbols
-from profiling.folder import build_of, read_csv, read_json, read_text
+from profiling.folder import build_of, num, read_csv, read_json, read_text
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BASES = {".exe": 0x140000000, ".dll": 0x180000000}
@@ -141,8 +141,10 @@ class Names:
         r = self.cache.get(frame)
         if r is None:
             mod, _, off = frame.rpartition("+")
-            if mod in ("longshot-game", "longshot", "longshot_vk.so") and mod not in self.syms:   # (not mislabelled as a module)
-                raise SystemExit("a Linux capture (%s): give --maps the Linux build's own maps (longshot-game.map, longshot_vk.so.map)" % mod)
+            if mod in ("longshot-game", "longshot", "longshot_vk.so", "game.so") and mod not in self.syms:   # (not mislabelled as a module)
+                need = {"longshot_vk.so": "longshot_vk.so.map", "game.so": "game.so.map"}.get(mod, "longshot-game.map")
+                raise SystemExit("a Linux capture has frames in %s, and --maps has no %s of a Linux build: give it that build's own "
+                                 "maps (longshot-game.map, longshot_vk.so.map, and game.so.map when the game is linked apart)" % (mod, need))
             if mod not in self.syms and self.system.search(mod):
                 local, nm = (os.path.join(self.maps_dir, mod + x) for x in (".map", ".nm"))
                 self.syms[mod] = (load_map(local) if os.path.exists(local) else load_nm(nm) if os.path.exists(nm)
@@ -345,10 +347,12 @@ def window_of(folder):
     w, rows = load.get("window_present_s"), read_csv(os.path.join(folder, "presents.csv"))
     fps, times = None, []
     if w and rows:
-        t0 = int(rows[0]["return_ns"]) - int(rows[0]["interval_ns"])
-        inside = [r for r in rows if w[0] <= (int(r["return_ns"]) - t0) / 1e9 <= w[1]]
-        fps = len(inside) / (w[1] - w[0]) if w[1] > w[0] else None
-        times = sorted(int(r["interval_ns"]) / 1e6 for r in inside)
+        # (a killed run's trace can end mid-row: a row without both its numbers is left out)
+        rows = [(int(e), int(i)) for e, i in ((num(r, "return_ns", -1), num(r, "interval_ns", -1)) for r in rows) if e > 0 and i >= 0]
+        t0 = rows[0][0] - rows[0][1] if rows else 0
+        inside = [i for e, i in rows if w[0] <= (e - t0) / 1e9 <= w[1]]
+        fps = len(inside) / (w[1] - w[0]) if w[1] > w[0] and rows else None
+        times = sorted(i / 1e6 for i in inside)
     return fps, load.get("window_cores"), times
 
 

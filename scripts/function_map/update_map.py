@@ -29,11 +29,13 @@ CLAIMS_HELP = ("Hand-edited claims; they override update_map.py's automatic data
                "(target: a next target nobody has yet, still counted as open; --add-targets N adds the busiest). "
                "Optional: dev, pr (number), switch, note. Run update_map.py again after editing. Keys starting with _ are ignored.")
 
-# Merged native work found on main, by site-name prefix (sites.toml) -> switch, dev, PR. A PR the map once saw open is
+# Merged native work found on main, by site name (sites.toml) -> switch, dev, PR. A PR the map once saw open is
 # credited by itself when its sites reach main (cache/prs.json); add a row here only for work merged before that.
+# Whole site names only: a module's other sites (cloth.time, cloth.solve: the high frame rate's) replace nothing.
+CLOTH = ("HOS_NATIVE_CLOTH", "snaildev99", 2036)   # every site of CLOTH_RS's ENGINE table, the kernels' own callbacks
+CLOTH_RS = "game/crates/cloth/src/lib.rs"
 MAIN_SITES = {
-    "cloth.": ("HOS_NATIVE_CLOTH", "snaildev99", 2036),
-    "occ.": ("HOS_NATIVE_OCC_RASTER", "siantm", 2903),
+    "occ.raster": ("HOS_NATIVE_OCC_RASTER", "siantm", 2903),
     "zstd.stream": ("HOS_NATIVE_ZSTD", "GummiNaomi", 1402),
     "zstd.frames": ("HOS_NATIVE_ZSTD_FRAMES", "klimovich008", 155),
 }
@@ -42,6 +44,7 @@ SYNC_RE = re.compile(r"Mutex|ConditionVariable|Event|Semaphore|ReaderWriterLock|
 PR_QUERIES = ["perf(native)", "HOS_NATIVE", "natively", "native kernel"]
 
 FEATS = ["fp", "sync", "icall", "calls", "svc", "fpctl", "callers"]
+INF = 1 << 62
 KINDS = ["rendering", "animation", "physics/collision", "AI/actors", "gameplay", "effects/particles", "audio",
          "UI/text", "maths", "OS/system", "network/online", "video/movie", "input", "unknown"]
 # Keyword per kind over the strings a function uses (lower case); order breaks ties (specific first).
@@ -95,6 +98,12 @@ def git_show(path, binary=False):
 
 def forge(*args):
     return run([PY, "-I", str(FORGE), "--repo", REPO, *args], cwd=GIT)
+
+
+def engine_sites(rs):
+    """The sites whose callbacks a native kernel crate registers to replace the game's code: its ENGINE table's names"""
+    m = re.search(r"^const ENGINE\b.*?^\];", rs, re.M | re.S)
+    return re.findall(r'^\s*\("([\w.]+)",', m.group(), re.M) if m else []
 
 
 def lib_of(path):
@@ -219,6 +228,7 @@ def main():
         t = next(s for s in m["segments"] if s["name"] == ".text")
         w = np.frombuffer(b, dtype="<u4", count=t["size"] // 4, offset=t["addr"] - B).astype(np.int64)
         pc = t["addr"] + 4 * np.arange(len(w), dtype=np.int64)
+        own = owners(fa, ninsn, t["addr"], w)
         ia = np.nonzero((w & 0x9F000000) == 0x90000000)[0]
         rd = w[ia] & 31
         imm = (((w[ia] >> 5) & 0x7FFFF) << 2) | ((w[ia] >> 29) & 3)
@@ -229,13 +239,12 @@ def main():
             sel = np.nonzero(((wj & 0xFFC00000) == 0x91000000) & (((wj >> 5) & 31) == rd))[0]
             tg = page[sel] + ((wj[sel] >> 10) & 0xFFF)
             si = np.clip(np.searchsorted(starts, tg), 0, len(starts) - 1)
-            good = starts[si] == tg
-            fi = np.searchsorted(fa, pc[ia[sel]], side="right") - 1
+            fi = own[ia[sel]]
+            good = (starts[si] == tg) & (fi >= 0)
             for f, s in zip(fi[good].tolist(), si[good].tolist()):
                 uses[f].add(s)
         # what makes a native rewrite harder, counted per function from its instructions
-        fi = np.searchsorted(fa, pc, side="right") - 1
-        ok = fi >= 0
+        ok = own >= 0
         masks = {
             "fp": (w & 0x0E000000) == 0x0E000000,                      # FP / SIMD data processing
             "sync": ((w & 0x3F000000) == 0x08000000) | ((w & 0x3B200C00) == 0x38200000)
@@ -248,13 +257,13 @@ def main():
         term.append(pc[((w & 0xFC000000) == 0x14000000) | ((w & 0xFF000010) == 0x54000000)
                        | ((w & 0x7C000000) == 0x34000000) | ((w & 0xFFBFFC1F) == 0xD61F0000)])   # (BR and RET; BLR returns)
         for k, mk_ in masks.items():
-            feat[k] += np.bincount(fi[ok & mk_], minlength=N)[:N]
+            feat[k] += np.bincount(own[ok & mk_], minlength=N)[:N]
         bl = np.nonzero(masks["calls"])[0]
         imm = w[bl] & 0x3FFFFFF
         tg = pc[bl] + 4 * np.where(imm & (1 << 25), imm - (1 << 26), imm)
         ti = np.clip(np.searchsorted(fa, tg), 0, N - 1)
         feat["callers"] += np.bincount(ti[fa[ti] == tg], minlength=N)[:N]
-        del w, pc, fi, ok, masks
+        del w, pc, own, ok, masks
     del b
     nuse = collections.Counter(s for ss in uses.values() for s in ss)
     for f, ss in uses.items():
@@ -316,10 +325,18 @@ def main():
     def part(bd):
         return f"+0x{bd['offset']:x}..+0x{bd['to']:x}" if "to" in bd else ("whole" if "offset" not in bd else f"at +0x{bd['offset']:x}")
 
+    native = dict(MAIN_SITES)
+    try:
+        cloth = engine_sites(git_show(CLOTH_RS))
+    except RuntimeError:   # (a --ref without the crate)
+        cloth = []
+    if not cloth:
+        gaps.append(f"no cloth kernels read from {CLOTH_RS}: the cloth's rewrites on main are not marked")
+    native.update(dict.fromkeys(cloth, CLOTH))
     for sn, (i, bd) in main_sites.items():
-        for pre, (sw, dev, pr) in MAIN_SITES.items():
-            if sn.startswith(pre) and "within" not in bd:
-                mark(i, {"status": "done", "dev": dev, "pr": pr, "switch": sw, "note": f"site {sn} ({part(bd)})", "src": "main sites.toml"})
+        if sn in native and "within" not in bd:
+            sw, dev, pr = native[sn]
+            mark(i, {"status": "done", "dev": dev, "pr": pr, "switch": sw, "note": f"site {sn} ({part(bd)})", "src": "main sites.toml"})
     for h in img.get("hooks", []):
         i = fn_of(h["addr"])
         if i is None:
@@ -474,7 +491,6 @@ def main():
             lib[i] = mods[modi[i]][0] if mods[modi[i]][0] != "main" else "game (unattributed)"
 
     # ---- CPU layer: the guest profile's block counts x block lengths (dynamic instructions, estimated) ----
-    cpu = np.zeros(N, dtype=np.int64)
     blocks = collections.defaultdict(list)
     cur = None
     for line in prof.splitlines():
@@ -484,19 +500,7 @@ def main():
         elif line.startswith("f "):
             cur = int(line.split()[1], 16)
     term = np.sort(np.concatenate(term))
-    for e, bl in blocks.items():
-        bl.sort()
-        for k, (x, c) in enumerate(bl):  # a block ends at its first branch, the next listed block or its function's end
-            i = fn_of(x)
-            if i is None:
-                continue
-            end = addr[i] + 4 * ninsn[i]
-            t = int(np.searchsorted(term, x))
-            if t < len(term):
-                end = min(end, int(term[t]) + 4)
-            if k + 1 < len(bl) and bl[k + 1][0] > x:
-                end = min(end, bl[k + 1][0])
-            cpu[i] += c * (end - x) // 4
+    cpu = cpu_work(fa, blocks, term)
     prof_head = prof.split("\n", 1)[0]
     del prof, blocks
 
@@ -637,6 +641,7 @@ def read_samples(runs, maps, readobj, fn_of, gaps, top=8):
             if (i := gidx(key)) >= 0:
                 fn[i] += 1
                 t_game[thread][i] += 1
+        rw |= at   # (the run's last instant)
         inst += len(seen)
         for t, w in rw.items():   # (a pool's threads over the instants: runs with more workers or fewer weigh by their length)
             wsum[t] += w * len(seen)
@@ -646,7 +651,6 @@ def read_samples(runs, maps, readobj, fn_of, gaps, top=8):
         rates.append((len(seen), fps))
         if fps and (g := pcpu.log_stats(run).get("gpu_ms")):   # (the renderer's own GPU time a frame, from the run's log,
             gpus.append((g, g * fps / 1000))                     # and its share of that run's own frame)
-        rw |= at
         width |= rw
         if Path(run).is_dir() and (f := per_frame(run, t0s, seen, ev, rw)):
             per_run.append(f)
@@ -739,6 +743,7 @@ def per_frame(run, t0s, seen, ev, width):
     samples on the CPU in it by thread, layer and function. A sample is in the frame whose present
     returned next after it: the sampler's "# t0_ns" and presents.csv are the same clock (QPC ns)."""
     from profiling import cpu as pcpu
+    from profiling.folder import num
     rows = pcpu.read_csv(str(Path(run) / "presents.csv")) if (Path(run) / "presents.csv").exists() else []
     if not rows or not t0s:
         return None
@@ -746,7 +751,10 @@ def per_frame(run, t0s, seen, ev, width):
     ts = sorted(t for t in (at(sg, ms) for sg, ms in seen) if t is not None)
     if not ts:
         return None
-    ends = [int(r["return_ns"]) for r in rows]
+    ends = []
+    for r in rows:   # (a killed run's trace can end mid-row: no time, or its first digits alone, which is no later one)
+        if (e := int(num(r, "return_ns"))) > (ends[-1] if ends else 0):
+            ends.append(e)
     by_seg = collections.defaultdict(list)   # (each stretch the sampler ran: a resume starts a new one, and a frame in a
     for sg, ms in seen:                       # pause has no samples)
         if sg >= 1:
@@ -816,10 +824,10 @@ SATURATED = 90   # (busy % at which a thread is taken to be the limit: it has no
 
 
 def limit_of(fps, gpu_ms, threads, gpu_share=None):
-    """What most likely limits the frame, from the numbers: the GPU, a saturated thread or pool, or else the hand-offs
-    between threads (perf.py cpu's reading, with every single thread rather than the two serial ones). Busy is
-    occupancy: it shows which thread has no time left, not which awaited job finishes last in each frame. gpu_share:
-    the GPU's time over the frame of the run that measured it (runs at different frame rates are not mixed)."""
+    """What the numbers say of the frame's limit: the GPU near all of a frame, else a thread or pool with no time left,
+    else none. Busy is occupancy: it shows who has no time left, not which job the frame waits for, so only a thread
+    every frame passes through (serial) is said to set the frame time. gpu_share: the GPU's time over the frame of the
+    run that measured it (runs at different frame rates are not mixed)."""
     frame = 1000 / fps if fps else None
     share = gpu_share if gpu_share is not None else gpu_ms / frame if frame and gpu_ms else None
     gpu = f"The GPU takes {gpu_ms:.1f} ms, {100 * share:.0f} % of a frame. " if share is not None else ""
@@ -829,22 +837,91 @@ def limit_of(fps, gpu_ms, threads, gpu_share=None):
     # (on the CPU over the whole window, not over the samples a thread was seen in: one seen twice, running both times,
     # is not the limit)
     occ = lambda t: round(t["cpu"] / (t.get("w") or t.get("n") or 1), 1)
+    maybe = ("If the frame waits for its work, that is what limits it; the samples don't show whether it does. A thread "
+             "that works in the background can be full without holding up a frame.")
     one = [t for t in threads if not t["pool"]]
-    top = max(one, key=lambda t: (occ(t), t["name"]), default=None)
-    if top and occ(top) >= SATURATED:
-        return {"kind": "thread", "thread": top["name"], "text": gpu + f"{top['name']} is on the CPU {occ(top)} % of the "
-                "time: it has no time left, so its own work sets the frame time. Making it cheaper raises the frame rate."}
+    full = [t for t in one if occ(t) >= SATURATED]   # (one on every frame's path first)
+    if full:
+        top = max(full, key=lambda t: (t["serial"], occ(t), t["name"]))
+        return {"kind": "thread" if top["serial"] else "full", "thread": top["name"], "text": gpu + f"{top['name']} is on the CPU "
+                f"{occ(top)} % of the time: it has no time left. " + ("Every frame passes through it, so its own work sets the "
+                "frame time, and making it cheaper raises the frame rate." if top["serial"] else maybe)}
     pool = max((t for t in threads if t["pool"]), key=lambda t: (occ(t), t["name"]), default=None)
     if pool and occ(pool) >= SATURATED:
-        return {"kind": "pool", "thread": pool["name"], "text": gpu + f"The {pool['n']} threads of {pool['name']} are on "
-                f"the CPU {occ(pool)} % of the time on average: the pool is full, so its jobs set the frame time."}
+        return {"kind": "full", "thread": pool["name"], "text": gpu + f"The {pool['n']} threads of {pool['name']} are on "
+                f"the CPU {occ(pool)} % of the time on average: the pool has no time left. " + maybe}
+    top = max(one, key=lambda t: (occ(t), t["name"]), default=None)
     waits = "; ".join(f"{t['name']} runs {t['busy']} % of the time and waits most in {t['waits'][0][0]} ({t['waits'][0][1]} %)"
                       for t in threads if t["serial"] and t["waits"])
-    return {"kind": "chain", "thread": top["name"] if top else None, "text": gpu + "No thread is saturated" +
-            (f": the closest is {top['name']}, on the CPU {occ(top)} % of the time ({100 - occ(top):.0f} % left)" if top else "") +
-            ". The frame is most likely paced by hand-offs between threads, each waiting for another" +
-            (f" ({waits})" if waits else "") + ". A saving on the threads the frame waits for can raise the frame rate; "
-            "sampling can't say which wait ends last in each frame."}
+    return {"kind": "none", "thread": top["name"] if top else None, "text": gpu + "No thread is saturated" +
+            (f": the busiest is {top['name']}, on the CPU {occ(top)} % of the time" if top else "") +
+            (f". {waits}" if waits else "") + ". These samples don't show what paces the frame: it can be a frame rate cap, "
+            "the hand-offs between threads, or a wait for something outside them. Where the frame path's threads wait, and "
+            "the settings the run logged, are the places to look."}
+
+
+def owners(fa, ninsn, base, w):
+    """The function each instruction of a .text (at base, its words w) belongs to, -1 for none. functions.txt gives an
+    entry and a count, not the ranges: a function runs from its entry to the next one's, up to its count; one with more
+    instructions than that has the rest in pieces elsewhere, found through its direct branches."""
+    own = np.full(len(w), -1, dtype=np.int64)
+    end = base + 4 * len(w)
+    lo, hi = np.searchsorted(fa, [base, end])
+    left = {}
+    for i in range(lo, hi):
+        a, b = (int(fa[i]) - base) // 4, ((int(fa[i + 1]) if i + 1 < hi else end) - base) // 4
+        n = min(ninsn[i], b - a)
+        own[a:a + n] = i
+        if ninsn[i] > n:
+            left[i] = ninsn[i] - n
+    entry = set(fa[lo:hi].tolist())
+    for i, n in left.items():
+        a = (int(fa[i]) - base) // 4
+        todo = list(range(a, a + ninsn[i] - n))   # (its instructions still to follow)
+        while todo and n > 0:
+            k = todo.pop()
+            j = branch_to(int(w[k]))
+            j = -1 if j is None else k + j
+            while 0 <= j < len(w) and own[j] < 0 and base + 4 * j not in entry and n > 0:   # (a piece, to the branch that ends it)
+                own[j] = i
+                n -= 1
+                todo.append(j)
+                if ends_run(int(w[j])):
+                    break
+                j += 1
+    return own
+
+
+def branch_to(w):
+    """A direct branch's target, in instructions from it (B, B.cond, CBZ/CBNZ, TBZ/TBNZ); None for any other word"""
+    for mask, want, shift, bits in ((0xFC000000, 0x14000000, 0, 26), (0xFF000010, 0x54000000, 5, 19),
+                                    (0x7E000000, 0x34000000, 5, 19), (0x7E000000, 0x36000000, 5, 14)):
+        if w & mask == want:
+            v = w >> shift & (1 << bits) - 1
+            return v - (1 << bits) if v >> bits - 1 else v
+    return None
+
+
+def ends_run(w):
+    """Whether control never falls through this word: B, BR or RET"""
+    return w & 0xFC000000 == 0x14000000 or w & 0xFFBFFC1F == 0xD61F0000
+
+
+def cpu_work(fa, blocks, term):
+    """Each function's executed instructions: the profile's blocks (by their function's entry: [(address, runs)]) times
+    their lengths. The profile says whose a block is, wherever it lies; it ends at its first branch (term: every
+    branch's address, sorted), the next block listed or the next function's entry."""
+    cpu = np.zeros(len(fa), dtype=np.int64)
+    stops = np.unique(np.concatenate([fa, np.array([x for bl in blocks.values() for x, _ in bl], dtype=np.int64)]))
+    for e, bl in blocks.items():
+        i = int(np.searchsorted(fa, e))
+        if i == len(fa) or fa[i] != e:
+            continue
+        x, c = np.array(bl, dtype=np.int64).T
+        t, s = np.searchsorted(term, x), np.searchsorted(stops, x, side="right")
+        end = np.minimum(np.append(term + 4, INF)[t], np.append(stops, INF)[s])
+        cpu[i] = (c * (end - x) // 4)[end < INF].sum()
+    return cpu
 
 
 def risk_of(ninsn, feat):
@@ -951,8 +1028,48 @@ def demo(n=24000, seed=7):
             "samples": samples}
 
 
+GAME_FN = re.compile(r"f_[0-9a-fA-F]{8,16}\w*(?:\.\w+)*")   # (a lifted function's symbol, in any of its bodies)
+GAME_ROW = "game code"
+
+
+def shareable(S):
+    """What *Export report* saves of the measured data, to send: like perf.py cpu's publishable report, with all lifted
+    code as one row. No game function's address, name or own time is in it: only the local map has those."""
+    pub = lambda s: GAME_FN.sub(GAME_ROW, s)
+
+    def merged(rows):   # (labels that are one after pub: their values added up)
+        c = collections.Counter()
+        for k, v in rows:
+            c[pub(k)] += v
+        return [[k, round(v, 4)] for k, v in c.most_common()]
+
+    def thread(t):
+        top = [[pub(k), c, v, -1] for k, c, v, i in t["top"] if i < 0 and not GAME_FN.search(k) and not c.startswith("game")]
+        if t["lay"].get("game"):
+            top.append([GAME_ROW, "game/lifted", t["lay"]["game"], -1])
+        return {**t, "top": sorted(top, key=lambda r: -r[2]), "waits": merged(t.get("waits", [])), "fns": {}}
+
+    def frames(F):
+        labs = [GAME_ROW if i >= 0 else pub(k) for k, i in F["keys"]]
+        keys = list(dict.fromkeys(labs))
+        to = [keys.index(x) for x in labs]
+        fns = []
+        for f in F["fns"]:
+            c = collections.Counter()
+            for k, n in f:
+                c[to[k]] += n
+            fns.append([[k, n] for k, n in c.most_common()])
+        return {**F, "keys": [[k, -1] for k in keys], "fns": fns}
+    cats = [[c, l, v, [[GAME_ROW, v, -1]] if l == "game" else [[k, x, -1] for k, x in merged(r[:2] for r in top)]]
+            for c, l, v, top in S["cats"]]
+    return {**S, "cats": cats, "fn": {}, "threads": [thread(t) for t in S["threads"]], "frames": [frames(F) for F in S["frames"]],
+            "limit": {**S["limit"], "text": pub(S["limit"]["text"])}}
+
+
 def write(o, out, secs):
     """map.json, map.data.js (the same, for map.html opened from disk), map.html and REPORT.md into out"""
+    if o.get("samples"):
+        o["report"] = shareable(o["samples"])
     txt = json.dumps(o, separators=(",", ":"))
     (out / "map.json").write_text(txt, encoding="utf-8")
     (out / "map.data.js").write_text("window.MAP=" + txt + ";\n", encoding="utf-8")

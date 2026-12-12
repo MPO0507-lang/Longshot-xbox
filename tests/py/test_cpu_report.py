@@ -282,6 +282,9 @@ class Helpers(unittest.TestCase):
         (lm / "game.so.map").write_text(ELF_GAME_MAP, encoding="utf-8")
         if rep.Names(str(lm)).of("game.so+1010")[3] != "game/lifted":
             self.fail("Linux capture: game.so's lifted code is not the game's: %r" % (rep.Names(str(lm)).of("game.so+1010"),))
+        (lm / "game.so.map").unlink()   # (without it: said, with the map's name, not counted as an unclassified module)
+        with self.assertRaisesRegex(SystemExit, r"no game\.so\.map"):
+            rep.Names(str(lm)).of("game.so+1010")
         # (an executable's map, not position-independent: its base is its first row's page, lld's 0x200000 or another)
         (lm / "exe.map").write_text(ELF_GAME_MAP.replace("              2e0              2e0", "           2032e0           2032e0")
                                     .replace("             1000             1000     3000", "           204000           204000     3000")
