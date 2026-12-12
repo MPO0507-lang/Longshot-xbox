@@ -314,10 +314,17 @@ static DUNGEON_PLACES: core::sync::atomic::AtomicBool = core::sync::atomic::Atom
 
 /// The rewards' table [`set`] publishes for `rewards` ([`DUNGEON_PLACES`]).
 fn reward_table(rewards: &[Reward]) -> Option<RewardTable> {
-    if rewards.iter().any(|r| crate::items::dungeon_kind(r.item.as_str()).is_some()) {
+    let t = RewardTable::new(rewards);
+    if t.as_ref().is_some_and(has_dungeon_place) {
         DUNGEON_PLACES.store(true, Ordering::SeqCst);
     }
-    RewardTable::new(rewards).or_else(|| DUNGEON_PLACES.load(Ordering::SeqCst).then(RewardTable::empty))
+    t.or_else(|| DUNGEON_PLACES.load(Ordering::SeqCst).then(RewardTable::empty))
+}
+
+/// Whether a reward the table keeps (a place's last) is a dungeon's item by Longshot's name: one a later reward for its
+/// place replaced reaches no chest.
+fn has_dungeon_place(t: &RewardTable) -> bool {
+    t.rewards.iter().any(|r| crate::items::dungeon_kind(r.item.as_str()).is_some())
 }
 
 /// (the sites' inline C, just after the drop's name was read, while "rewards.drop" is published: `hos_rewards_drop`)
@@ -1297,6 +1304,8 @@ mod tests {
         // the saved-by-id bit, clear. A reward by the chest's place names the item it makes, so the game shows and
         // gives that item.)
         use crate::layout::flags as lf;
+        // (content keeps a chest of the fixture's id, as the dungeon tests do: one at a time)
+        let _one = ONE_DUNGEON_GAME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         fake::reset();
         crate::locations::fake::reset();
         fake::map(BASE, 0x2000);
@@ -1342,6 +1351,8 @@ mod tests {
     #[test]
     fn a_reward_by_place_changes_only_a_chests_request() {
         use crate::layout::flags as lf;
+        // (content keeps a chest of the fixture's id, as the dungeon tests do: one at a time)
+        let _one = ONE_DUNGEON_GAME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         fake::reset();
         crate::locations::fake::reset();
         fake::map(BASE, 0x2000);
@@ -1396,7 +1407,7 @@ mod tests {
         held: u32,
         total: u32,
         adds: std::rc::Rc<std::cell::RefCell<Vec<(u32, i32)>>>,
-        // (the hold is the process's: one such test at a time)
+        // (the hold and the chests content keeps are the process's: one such test at a time)
         _one: std::sync::MutexGuard<'static, ()>,
     }
 
@@ -1765,6 +1776,10 @@ mod tests {
         assert!(gifts.gifts().is_empty() && gifts.places.is_empty());
         let rewards = reward_table(&[]).expect("the rewards' table, empty");
         assert!(rewards.rewards().is_empty());
+        // (only a reward the table keeps counts: one a later reward for its place replaced reaches no chest)
+        let replaced = RewardTable::new(&[forest[0], place(ID, "Item_Bomb")]).expect("a reward");
+        assert!(!has_dungeon_place(&replaced));
+        assert!(has_dungeon_place(&RewardTable::new(&[place(ID, "Item_Bomb"), forest[0]]).expect("a reward")));
     }
 
     #[test]
