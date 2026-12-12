@@ -87,6 +87,17 @@ void FarTrees(uint32_t payload_words) {
     const uint64_t room{out->payload_bytes > map ? (out->payload_bytes - map) / (uint64_t{payload_words} * 4) : 0};
     Require(room >= kSummitTaskGroups, "the payload buffer holds " + std::to_string(room) + " task workgroups' payloads past the "
                                        "map; the far trees from the summit ask for " + std::to_string(kSummitTaskGroups));
+    // (and every task workgroup the task stage keeps, MeshFallbackTaskGroups (TaskEpilogue's test), has its whole payload in
+    // the buffer, past the map and the count of meshlets left out: the last one kept writes no further than the buffer's end)
+    const uint32_t kept{SPV::MeshFallbackTaskGroups(32, payload_words)};
+    Require(kept >= kSummitTaskGroups, "the task stage keeps " + std::to_string(kept) + " task workgroups of 32 threads; the far "
+                                       "trees from the summit ask for " + std::to_string(kSummitTaskGroups));
+    const uint64_t last_end{(uint64_t{SPV::MESH_FALLBACK_PAYLOAD_BASE} + uint64_t{kept} * payload_words) * 4};
+    Require(out->payload_bytes >= last_end, "the payload buffer is " + std::to_string(out->payload_bytes) + " bytes; the last task "
+                                            "workgroup the task stage keeps writes up to " + std::to_string(last_end));
+    Require(uint64_t{SPV::MESH_FALLBACK_PAYLOAD_BASE} > SPV::MESH_FALLBACK_DROPPED_WORD &&
+                SPV::MESH_FALLBACK_DROPPED_WORD >= SPV::MESH_FALLBACK_CAPACITY,
+            "the count of meshlets left out overlaps the map or the payloads");
     // (a recording thread's payload stays a few tens of MB at most, as the records area does: not sized for every workgroup
     // a dispatch could reach)
     Require(out->payload_bytes <= (40ull << 20), "the payload buffer is " + std::to_string(out->payload_bytes >> 20) + " MB");

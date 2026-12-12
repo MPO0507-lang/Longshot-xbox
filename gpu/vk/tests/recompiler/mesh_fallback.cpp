@@ -55,7 +55,12 @@ TEST_CASE("the back end's entry point, epilogue, loops and vertex body") {
     CHECK_MESSAGE(src_has(task, "ctx.OpULessThan(ctx.U1, LocalInvocation(ctx), count)"),
                   "a task starts a mesh workgroup for every thread, not only the meshlets it kept");
     // (a started meshlet's map entry is its slot, a u32 word: a bool stored there is invalid SPIR-V, which RADV rejects)
-    CHECK(src_has(task, "ctx.mesh_fallback_payload_member_index), index), slot);"));
+    CHECK(src_has(task, "StoreWord(ctx, BufferWordAt(ctx, payload_base, index), slot);"));
+    // (a slot may pass 65535 now: the map holds the first 65535 meshlets started, and the mesh dispatch asks for no more)
+    CHECK_MESSAGE(src_has(task, "const Id mapped{ctx.OpULessThan(ctx.U1, index, ctx.Const(MESH_FALLBACK_CAPACITY))};"),
+                  "a meshlet started past the map writes past it");
+    CHECK_MESSAGE(src_has(task, "ctx.OpAtomicUMin(ctx.U32[1], dispatch,"), "the mesh dispatch may ask for more than the map holds");
+    CHECK_MESSAGE(src_has(task, "MESH_FALLBACK_DROPPED_WORD"), "the meshlets left out are not counted");
     CHECK_MESSAGE(src_has(task, "MESH_FALLBACK_DISPATCH_WORD"), "a task's started threads do not count the mesh dispatch");
     // (#3920: an indirect draw's task workgroups past 65535 slots were left out, the far trees from Death Mountain's summit
     // blinking: a task workgroup is kept by the draw's task workgroup room, the payload the host makes for it
@@ -145,6 +150,34 @@ TEST_CASE("the draw dispatches, shares and aligns the records") {
     CHECK(src_has(fb, "(f.records_address & 15)"));
     CHECK_MESSAGE(src_has(must_block(draw, "bool fallback_buffers_of(const Program& p, FallbackBuffers*& out) {"),
                           "VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT"), "the records buffer cannot be read as indirect arguments");
+    // (#3920: the count of meshlets left out, copied out of the thread's newest payload once in 600 frames: the copy reaches
+    // the host through a barrier, is read only once the timeline has passed its recording, and is zero until then; the
+    // payload buffers are readable by a copy, and the count is set when a payload is first used)
+    const std::string dropped = flat(must_block(draw, "void fallback_dropped("));
+    for (const char* need : {"vk_timeline_completed() < ready_at", "ready_at = at", "const uint64_t at = vk_retirement_value();",
+                             "mb.dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT, mb.dstAccessMask = VK_ACCESS_2_HOST_READ_BIT;",
+                             "vkCmdPipelineBarrier2(cmd, &di);", "invalidate_mapped(copy_mem,", "*word = 0;",
+                             "if (f.payload && f.dropped_cleared) newest = &f;", "vkCmdCopyBuffer(cmd, newest->payload, copy,",
+                             "frame == copy_frame", "frame == asked_frame"})
+        CHECK_MESSAGE(src_has(dropped, need), "fallback_dropped: no ", need);
+    CHECK_MESSAGE(src_has(fb, "usage | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, false, f.payload"), "the payload's count cannot be copied out");
+    const std::string record_flat = flat(must_block(draw, "bool fallback_record(VkCommandBuffer cmd, Program& p, const DrawArgs& d) {"));
+    // (a payload a thread grew to carries the count of the one it outgrew: the newest holds the thread's whole count)
+    CHECK_MESSAGE(src_has(record_flat, "if (&g != f && g.payload && g.dropped_cleared) outgrown = &g;"),
+                  "a grown payload does not look for the one it outgrew");
+    CHECK_MESSAGE(src_has(record_flat, "vkCmdCopyBuffer(cmd, outgrown->payload, f->payload, 1, &carry);"),
+                  "the count of meshlets left out starts again at 0 in a grown payload");
+    CHECK_MESSAGE(src_has(record_flat, "vkCmdFillBuffer(cmd, f->payload, at, 4, 0);"),
+                  "the count of meshlets left out is not zeroed when a thread's first payload is first used");
+    // (the carry between the draw's two full barriers, beside the header's fills: after the last draw that wrote the one
+    // outgrown, and before this draw's task stage adds to it)
+    const size_t first_barrier = record_flat.find("full_barrier(cmd);");
+    const size_t carry = record_flat.find("vkCmdCopyBuffer(cmd, outgrown->payload");
+    const size_t second_barrier = first_barrier == std::string::npos ? std::string::npos
+                                                                      : record_flat.find("full_barrier(cmd);", first_barrier + 1);
+    CHECK_MESSAGE((second_barrier != std::string::npos && first_barrier < carry && carry < second_barrier),
+                  "the count's carry is not between the draw's two full barriers");
+    CHECK_MESSAGE(src_has(record_flat, "if (p.fallback_task) fallback_dropped(cmd);"), "the count of meshlets left out is never read");
     // (VMA 3.3.0's per-buffer API; VmaAllocationCreateInfo has no alignment member)
     const std::string vma = flat(read_repo_file("gpu/vk/vk_vma.cpp"));
     CHECK(src_has(vma, "vmaCreateBufferWithAlignment(vma, &bi, &ai, min_align, &buffer, &allocation, &info)"));
