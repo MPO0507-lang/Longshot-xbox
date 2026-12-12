@@ -78,35 +78,40 @@ pub fn json_of(n: &Node) -> J {
 /// A placement as a change left it (`a`: its `Gyaml` and `Dynamic` after the patches), when the change changed it: the
 /// test's row with only the fields that changed put in, every other field (and a parameter no op touched) as given.
 fn changed(row: &J, a: &Node) -> Option<J> {
-    let mut out = row.clone();
-    let mut any = false;
-    if let Some(actor) = a.get("Gyaml")
-        && node_of(row.get("actor").unwrap_or(&J::Null)) != *actor
-    {
-        out["actor"] = json_of(actor);
-        any = true;
-    }
+    // (what changed, found first: a row nothing changed is not copied)
+    let actor = a.get("Gyaml").filter(|g| node_of(row.get("actor").unwrap_or(&J::Null)) != **g);
     let before = row.get("params").and_then(J::as_object);
     let after = a.get("Dynamic").and_then(Node::as_dict);
-    for (k, v) in after.into_iter().flat_map(Dict::iter) {
-        let k = String::from_utf8_lossy(k).into_owned();
-        if before.and_then(|b| b.get(&k)).map(node_of).as_ref() != Some(v) {
-            if !out.get("params").is_some_and(J::is_object) {
-                out["params"] = J::Object(serde_json::Map::new());
-            }
-            out["params"][&k] = json_of(v);
-            any = true;
+    let set: Vec<(String, &Node)> = after
+        .into_iter()
+        .flat_map(Dict::iter)
+        .map(|(k, v)| (String::from_utf8_lossy(k).into_owned(), v))
+        .filter(|(k, v)| before.and_then(|b| b.get(k)).map(node_of).as_ref() != Some(*v))
+        .collect();
+    let gone: Vec<&String> = before
+        .into_iter()
+        .flat_map(|b| b.keys())
+        .filter(|k| after.is_none_or(|d| d.get(k.as_bytes()).is_none()))
+        .collect();
+    if actor.is_none() && set.is_empty() && gone.is_empty() {
+        return None;
+    }
+    let mut out = row.clone();
+    if let Some(actor) = actor {
+        out["actor"] = json_of(actor);
+    }
+    if !set.is_empty() && !out.get("params").is_some_and(J::is_object) {
+        out["params"] = J::Object(serde_json::Map::new());
+    }
+    for (k, v) in set {
+        out["params"][&k] = json_of(v);
+    }
+    if let Some(p) = out.get_mut("params").and_then(J::as_object_mut) {
+        for k in gone {
+            p.remove(k);
         }
     }
-    for k in before.into_iter().flat_map(|b| b.keys()) {
-        if after.is_none_or(|d| d.get(k.as_bytes()).is_none()) {
-            if let Some(p) = out.get_mut("params").and_then(J::as_object_mut) {
-                p.remove(k);
-            }
-            any = true;
-        }
-    }
-    any.then_some(out)
+    Some(out)
 }
 
 fn file(root: Node) -> Option<Vec<u8>> {
@@ -261,7 +266,10 @@ impl Layered {
     pub fn component(&self, components: &BTreeMap<String, BTreeMap<String, J>>, actor: &str, name: &str) -> Option<J> {
         let Some(pack) = self.packs.get(actor) else {
             let given = components.get(actor)?;
-            return given.iter().find(|(k, _)| ref_stem(k) == ref_stem(name)).map(|(_, c)| c.clone());
+            // (its exact key first, as main read it; then one of the same stem, with or without `Ref`)
+            let found =
+                given.get(name).or_else(|| given.iter().find(|(k, _)| ref_stem(k) == ref_stem(name)).map(|(_, c)| c));
+            return found.cloned();
         };
         let (doc, _) = content::pack::component(pack, actor, name).ok()?;
         doc.root.as_ref().map(json_of)
