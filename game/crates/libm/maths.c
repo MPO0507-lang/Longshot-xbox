@@ -153,8 +153,11 @@ static inline unsigned residue_size(unsigned id) {
     return id == LM_SINF ? 24 : id == LM_SINCOSF ? 8 : id == LM_ATAN2F ? 4 : 0;
 }
 
-/* Preserve the callee saves that a later frame can read. The bytes come from the
-   incoming ABI registers, independently of the libm result or the FZ mode. */
+/* Keep the bytes below the caller's SP that the later reads in the README can see.
+   sinf leaves three eight-byte values starting at SP - 40: the low 64 bits of
+   the caller's V8, its frame pointer and the return address. sincosf leaves
+   the low 64 bits of the caller's V9 at SP - 64. atan2f leaves the upper four
+   bytes of the return address at SP - 20. The values come from the call context. */
 static inline int resolve_residue(unsigned id, const Ctx *c, LibmOutput *out) {
     const unsigned frame = id == LM_ATAN2F ? 80 : 64;
     const uint64_t sp = c->x[31];

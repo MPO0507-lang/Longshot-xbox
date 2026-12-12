@@ -1,6 +1,8 @@
+/* Longshot's bitwise fmodf, based on musl's integer significand reduction.
+   SPDX-License-Identifier: GPL-3.0-or-later */
 #include <stdint.h>
 
-/* musl fmodf: normalize both significands, reduce at the divisor's exponent,
+/* Normalize both significands, reduce at the divisor's exponent,
    then rescale. This version works on the bits so it never changes MXCSR. */
 static int normalize(uint32_t *magnitude) {
     const int exp = *magnitude >> 23;

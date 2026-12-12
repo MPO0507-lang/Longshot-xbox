@@ -42,7 +42,27 @@ Inlining the write-watch widened `sincosf`'s advantage against the lift by 2.84 
 
 Before #2235, an in-game A/B at a 60 fps cap measured 0.53 % less process CPU time with the six hooks wired at the time (`powf`, `expf`, `acos`, `log2f`, `log10f`, `tanf`). The test ran three times per side, with A/A noise of about ±1 %. The December 6, 2026 in-game check found zero mismatches after a few minutes each in child Market and child Kakariko with every native switch at `check`. The earlier timed path wrote MXCSR twice per answer. No Intel CPU has been measured yet.
 
-Correcting the caller's frame placement cleared the earlier data-path reads for `tanf`, `sincosf`, `sinf` and `asinf`. The corrected probe found no reader for `tanf`, `acos`, `expf`, `powf` or `asinf`. Three exports preserve callee-save bytes on the sampled read paths. `sinf` stores the incoming D8, FP and LR. `sincosf` stores the incoming D9, whose low byte reached a stack-string read. `atan2f` stores the upper half of the incoming LR, which a later routine can load from padding in an eight-byte slot. The entries derive the spills from the guest ABI registers, and check mode compares those bytes after the lift. The probes replay the continuations with only those spills present and compare the later writes, control flow and return state.
+Correcting the caller's frame placement cleared the earlier data-path reads for `tanf`, `sincosf`, `sinf` and `asinf`. The corrected probe found no reader for `tanf`, `acos`, `expf`, `powf` or `asinf`. Three hooks reproduce bytes left below the caller's stack pointer (`SP`). Offsets below are inclusive and values are written in little-endian byte order.
+
+| Export | Bytes relative to `SP` | Value at the call |
+|---|---|---|
+| `sinf` | −40 through −33 | Low 64 bits of the caller's `V8` |
+| `sinf` | −32 through −25 | Caller's frame pointer (`X29`) |
+| `sinf` | −24 through −17 | Return address (`X30` at entry) |
+| `sincosf` | −64 through −57 | Low 64 bits of the caller's `V9` |
+| `atan2f` | −20 through −17 | Upper 32 bits of the return address |
+
+Two `sinf` random walks flagged possible later reads after stubbed calls. One reached an indexed read from a stack
+array. A `sincosf` walk reached a stack-string read of the first byte in its range after stubbed calls. A follow-up
+hand check for `atan2f` confirmed that a later routine can load the four bytes from padding in an eight-byte stack
+slot and return them in the upper half of a register. The probe then replayed the continuations with just the listed
+bytes restored and compared subsequent writes, control flow and return state. Check mode also compares the listed
+bytes after running the lift. [Probe record in `69ce4d255`](https://git.magicbean.dev/MagicBeanDev/Longshot/commit/69ce4d2559c4acac5e3bdbdc61e9d40c461fbc00)
+
+The SDK hooks retain these ranges because the probes found later readers or paths that can reach them. Exact
+replacement on those paths requires the same bytes to be available to later readers alongside the same numerical
+result. The cloth rule omits stack residue that a later unrelated function could read as an uninitialised local.
+[Cloth's write rules](../../../docs/dev/reference/native-cloth/README.md#what-a-hook-hands-back)
 
 The probe surveyed 150 cases for each export where it found residue. For `tanf`, 38 of those cases left stack bytes. `exp2f`, `logf`, `log2f` and `log10f` left no stack bytes in 100 to 120 cases each. The follow-up compared 100 cases with unknown memory zeroed and 300 random-walk runs, sampling at most 40 caller sites. Each continuation stopped within three returns above the routine's caller or one million instructions, whichever came first. A rare reader outside the sampled paths or beyond that horizon could go undetected.
 

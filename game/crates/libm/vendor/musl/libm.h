@@ -1,5 +1,7 @@
-/* The macros musl's acos, acosf, atan2f and atanf take from src/internal/libm.h.
-   The prefix header selects compiler builtins and the private scalbn. */
+/* Longshot's integration shim for the vendored musl maths sources.
+   Word operations and macros adapted from musl's src/internal/libm.h.
+   Copyright (c) 2005-2020 Rich Felker, et al. See third_party/musl/COPYRIGHT.
+   SPDX-License-Identifier: MIT */
 #ifndef LIBM_SHIM_H
 #define LIBM_SHIM_H
 #include <math.h>

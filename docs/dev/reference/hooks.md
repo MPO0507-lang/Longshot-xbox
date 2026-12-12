@@ -900,9 +900,12 @@ ABI, but not as a site of the table:
 
 ## SDK maths entry selection
 
-`host/sdk_maths.c` selects `powf`, `expf`, `exp2f`, `acos`, `logf`, `log2f`, `log10f` and `asinf`. Each selected
-export calls its direct C entry in the libm crate. The scalar entries write S0 or D0 and zero the rest of V0. Scratch
-registers and the stack below SP keep their earlier values. Check mode compares the scalar result alone.
+`host/sdk_maths.c` selects seventeen exports. They are `powf`, `expf`, `exp2f`, `sinf`, `cosf`, `sincosf`, `acos`,
+`acosf`, `atan2f`, `logf`, `log2f`, `log10f`, `atanf`, `tanf`, `asinf`, `fmodf` and `round`. Each export has its own
+enable byte and direct C entry in the libm crate. Disabled entries and calls that the C entry declines use the lift.
 
-The libm crate builds all seventeen implementations. See its timings, stack-residue probes and the reasons for the
-remaining unwired exports in the [entry selection table](../../../game/crates/libm/README.md#entry-selection).
+The scalar entries write S0 or D0 and zero the rest of V0. `sincosf` writes two four-byte results through its pointer
+arguments and marks the watched output pages. `sinf`, `sincosf` and `atan2f` also reproduce selected bytes below the
+caller’s stack pointer that later code can read. Check mode compares the scalar result or both pointed-to results,
+as well as those stack bytes where applicable, and keeps the lifted state. See the
+[libm timings and probe results](../../../game/crates/libm/README.md#entry-selection).
