@@ -34,7 +34,7 @@ use game_sites::MainThread;
 use crate::bindings::{GameMode, PlayerChanges};
 use crate::call::{CallCx, ModId};
 use crate::error::{ApiError, ApiResult, ErrorClass};
-use crate::journal::{FlagKind, NativeChange, NativeWrite, UndoGame, Undone, Write};
+use crate::journal::{Ask, FlagKind, NativeChange, NativeWrite, UndoGame, Undone, Write};
 
 use super::Services;
 use super::game::flag_hash;
@@ -638,11 +638,13 @@ impl UndoGame for GameUndo<'_> {
     fn items_held(&mut self, item: &str) -> u32 {
         game_core::items::held(item).and_then(|n| u32::try_from(n).ok()).unwrap_or(0)
     }
-    fn items_take(&mut self, item: &str, count: u32) -> bool {
-        i32::try_from(count).is_ok_and(|c| game_core::items::take(self.main, item, c).is_ok())
+    fn items_take(&mut self, item: &str, count: u32) -> Ask {
+        let ok = i32::try_from(count).is_ok_and(|c| game_core::items::take(self.main, item, c).is_ok());
+        if ok { Ask::Asked } else { Ask::No }
     }
-    fn items_give(&mut self, item: &str, count: u32) -> bool {
-        i32::try_from(count).is_ok_and(|c| game_core::items::give(self.main, item, c, 0).is_ok())
+    fn items_give(&mut self, item: &str, count: u32) -> Ask {
+        let ok = i32::try_from(count).is_ok_and(|c| game_core::items::give(self.main, item, c, 0).is_ok());
+        if ok { Ask::Asked } else { Ask::No }
     }
     fn placement_value(&mut self, id: u64) -> Option<bool> {
         let mgr = game_core::flags::GameData::current()?;
