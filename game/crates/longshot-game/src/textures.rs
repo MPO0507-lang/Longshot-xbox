@@ -125,7 +125,11 @@ const ICON_DECODER_WAIT: Duration = Duration::from_secs(30);
 
 /// A texture's level 0 (`data` its bytes) made RGBA8 by the renderer's decoder, waited for up to
 /// [`ICON_DECODER_WAIT`]; `what` names it in an error ("its icon").
-fn decode_waiting(t: &content::textures::Brti, data: &[u8], what: &str) -> Result<(u32, u32, Vec<u8>), String> {
+pub(crate) fn decode_waiting(
+    t: &content::textures::Brti,
+    data: &[u8],
+    what: &str,
+) -> Result<(u32, u32, Vec<u8>), String> {
     let since = Instant::now();
     loop {
         match host_sys::textures::decode(t.format, t.width, t.height, t.gobs, data) {

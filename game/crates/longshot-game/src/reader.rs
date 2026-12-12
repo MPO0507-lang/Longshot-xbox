@@ -358,8 +358,9 @@ impl RomfsReader {
     }
 
     /// What a map's picture on the map screen shows of the world: the map screen's two files (served as they are,
-    /// not compressed, read at each call: a few KiB) and the picture's size from its BNTX; a dungeon's floors from the
-    /// pictures the game serves (`content::read::dungeon_floors`), its size from the first of them. Null when no place
+    /// not compressed, read at each call: a few KiB), the picture's size from its BNTX and the part the map is drawn on
+    /// from its pixels (`content::read::drawn_part`); a dungeon's floors from the pictures the game serves
+    /// (`content::read::dungeon_floors`), its size and drawn part from its whole's, else its first floor's. Null when no place
     /// names the map, it has no picture of its own, or the game serves no file of that picture.
     fn map_frame(map: &str) -> Result<Option<String>, Failure> {
         let host = |m: String| (ErrorClass::Host, m);
@@ -382,14 +383,18 @@ impl RomfsReader {
         };
         let Some(rel) = sized.and_then(file) else { return Ok(None) };
         let b = read_served(&rel).ok_or_else(|| host(format!("{rel}: it cannot be read or decompressed")))?;
-        let (w, h) = content::textures::brtis(&b, b.len() as u64)
+        let t = content::textures::brtis(&b, b.len() as u64)
             .unwrap_or_default()
             .into_iter()
             .find(|t| t.kind == content::textures::Kind::Plain2d)
-            .map(|t| (t.width, t.height))
             .ok_or_else(|| host(format!("{rel}: it holds no picture Longshot reads")))?;
+        // (where the map is drawn on it: all of it when the renderer's decoder does not take it)
+        let drawn = t
+            .bytes(&b)
+            .and_then(|data| crate::textures::decode_waiting(&t, data, "its picture").ok())
+            .and_then(|(w, h, px)| content::read::drawn_part(w, h, &px));
         frame
-            .json(w, h, all.as_deref(), &floors)
+            .json(t.width, t.height, drawn, all.as_deref(), &floors)
             .map(Some)
             .ok_or_else(|| host(format!("{rel}: its picture has no pixels")))
     }

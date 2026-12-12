@@ -98,13 +98,16 @@ stands for), the top-down capture that picture was made by. A dungeon's map is d
 them top to bottom, each `{ name, back, main }` (`name` as the map screen shows it, `3F`, `B1`; `back` its ground and \
 `main` its rooms, pictures `<Image map>` shows, null when the game has none), the floors the game has pictures of, \
 and `picture` is the whole dungeon's (null when it has none), all over the same edges; an area's `floors` is empty. \
-Which floor a point is on is not given: the game's files do not say where a floor lies in height. Null when no place \
+Which floor a point is on is not given: the game's files do not say where a floor lies in height. `drawn` is the part \
+of the picture the map is drawn on, its opaque pixels' box (a small area's map fills only its middle), `{ left, top, \
+right, bottom }` as fractions of the picture's width and height (a dungeon's: its whole's picture's, else its first \
+floor's; all of it, 0 to 1, when the picture cannot be decoded): to scale that part up to a box. Null when no place \
 names the map or it has no picture of its own. A map screen's file that cannot be read is HostError."""
 params = [
   { name = "map", type = "string", doc = "The map's name, as `state().map` names it: `KokiriForest_Child`." },
 ]
-returns = { type = "value", async = true, doc = "The frame, or null: `{ location, picture, left, right, top, bottom, floors }`." }
-ts = "mapFrame(map: string): Promise<{ location: string; picture: string | null; left: number; right: number; top: number; bottom: number; floors: { name: string; back: string | null; main: string | null }[] } | null>"
+returns = { type = "value", async = true, doc = "The frame, or null: `{ location, picture, left, right, top, bottom, drawn, floors }`." }
+ts = "mapFrame(map: string): Promise<{ location: string; picture: string | null; left: number; right: number; top: number; bottom: number; drawn: { left: number; top: number; right: number; bottom: number }; floors: { name: string; back: string | null; main: string | null }[] } | null>"
 
 [[function]]
 name = "component"

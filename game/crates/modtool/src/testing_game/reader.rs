@@ -245,10 +245,12 @@ impl ContentReader for FakeReader {
                 }))
             }
             ReadJob::MapFrame { map } => Ok(self.lock().map_frames.get(map).map(|f| {
-                // (as the game answers: an area's floors are none)
+                // (as the game answers: an area's floors are none, its picture drawn on whole unless said)
                 let mut f = f.clone();
                 if let Some(o) = f.as_object_mut() {
                     o.entry("floors").or_insert_with(|| J::Array(Vec::new()));
+                    o.entry("drawn")
+                        .or_insert_with(|| serde_json::json!({ "left": 0, "top": 0, "right": 1, "bottom": 1 }));
                 }
                 f.to_string()
             })),

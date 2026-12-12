@@ -873,6 +873,31 @@ pub fn dungeon_floors(dungeon: &str, has: impl Fn(&str) -> bool) -> (Option<Stri
 /// its left). [`MapFrame::json`]'s edges follow it, so a mod places a point the same way either way.
 pub const MAP_Z_DOWN: bool = true;
 
+/// How opaque a map picture's pixel is at least to be part of the map drawn on it ([`drawn_part`]): the soft glow
+/// round an area's map, more see-through, is left out.
+const DRAWN_ALPHA: u8 = 128;
+
+/// The part of an RGBA8 picture `w` x `h` (`rgba`, rows top to bottom) a map is drawn on, its pixels at least
+/// [`DRAWN_ALPHA`] opaque: `[left, top, right, bottom]` as fractions of its width and height. A small area's map
+/// fills only the middle of its picture; a mod scales that part up. `None` when no pixel is, or `rgba` is not the
+/// picture's size.
+#[must_use]
+pub fn drawn_part(w: u32, h: u32, rgba: &[u8]) -> Option<[f64; 4]> {
+    let (wu, hu) = (w as usize, h as usize);
+    if wu == 0 || rgba.len() != wu * hu * 4 {
+        return None;
+    }
+    let (mut l, mut t, mut r, mut b) = (wu, hu, 0, 0);
+    let opaque = |p: &[u8; 4]| p[3] >= DRAWN_ALPHA;
+    for (y, row) in rgba.chunks_exact(wu * 4).enumerate() {
+        let px = row.as_chunks::<4>().0;
+        if let (Some(first), Some(last)) = (px.iter().position(opaque), px.iter().rposition(opaque)) {
+            (l, r, t, b) = (l.min(first), r.max(last + 1), t.min(y), y + 1);
+        }
+    }
+    (l < r).then(|| [l as f64 / wu as f64, t as f64 / hu as f64, r as f64 / wu as f64, b as f64 / hu as f64])
+}
+
 /// What one of the game's map pictures shows of the world ([`map_frame`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct MapFrame {
@@ -897,9 +922,17 @@ impl MapFrame {
     /// picture's top and bottom edges (metres; the width shown is `depth * w / h`, the picture's pixels square), as
     /// [`MAP_Z_DOWN`] lays it. An area's `picture` is its own and its `floors` empty; a dungeon's `picture` is `all`,
     /// the whole dungeon's (null when it has none), and `floors` each `{"name", "back", "main"}` (a picture missing:
-    /// null). `None` for a picture of no pixels.
+    /// null). `drawn` is the part of the picture the map is drawn on ([`drawn_part`], `None`: all of it), `{"left",
+    /// "top", "right", "bottom"}` as fractions of its width and height. `None` for a picture of no pixels.
     #[must_use]
-    pub fn json(&self, w: u32, h: u32, all: Option<&str>, floors: &[MapFloor]) -> Option<String> {
+    pub fn json(
+        &self,
+        w: u32,
+        h: u32,
+        drawn: Option<[f64; 4]>,
+        all: Option<&str>,
+        floors: &[MapFloor],
+    ) -> Option<String> {
         if w == 0 || h == 0 {
             return None;
         }
@@ -919,7 +952,13 @@ impl MapFrame {
             o.put(&format!(",\"{k}\":"));
             put_double(&mut o, v, 9);
         }
-        o.put(",\"floors\":[");
+        let [l, t, r, b] = drawn.unwrap_or([0.0, 0.0, 1.0, 1.0]);
+        o.put(",\"drawn\":{");
+        for (i, (k, v)) in [("left", l), ("top", t), ("right", r), ("bottom", b)].into_iter().enumerate() {
+            o.put(&format!("{}\"{k}\":", if i == 0 { "" } else { "," }));
+            put_double(&mut o, v, 6);
+        }
+        o.put("},\"floors\":[");
         for (i, f) in floors.iter().enumerate() {
             o.put(if i == 0 { "{\"name\":" } else { ",{\"name\":" });
             o.str(f.name.as_bytes());
@@ -1515,11 +1554,17 @@ mod tests {
         // (a picture twice as wide as high: it shows 200 m across, 100 m along Z)
         let (l, r, t, b) = if MAP_Z_DOWN { (-89.5, 110.5, -70, 30) } else { (110.5, -89.5, 30, -70) };
         let edges = format!(r#""left":{l},"right":{r},"top":{t},"bottom":{b}"#);
+        let whole = r#""drawn":{"left":0,"top":0,"right":1,"bottom":1}"#;
         assert_eq!(
-            f.json(200, 100, None, &[]).unwrap(),
-            format!(r#"{{"location":"M","picture":"M_00",{edges},"floors":[]}}"#)
+            f.json(200, 100, None, None, &[]).unwrap(),
+            format!(r#"{{"location":"M","picture":"M_00",{edges},{whole},"floors":[]}}"#)
         );
-        assert_eq!(f.json(0, 100, None, &[]), None);
+        assert!(
+            f.json(200, 100, Some([0.25, 0.1, 0.75, 0.9]), None, &[])
+                .unwrap()
+                .contains(r#""drawn":{"left":0.25,"top":0.1,"right":0.75,"bottom":0.9}"#)
+        );
+        assert_eq!(f.json(0, 100, None, None, &[]), None);
         // (a dungeon's: its whole's picture, and its floors)
         f.dungeon = true;
         let floors = [
@@ -1528,10 +1573,25 @@ mod tests {
         ];
         let listed = r#"[{"name":"1F","back":"M_1F_Back","main":null},{"name":"B1","back":null,"main":"M_B1_Main"}]"#;
         assert_eq!(
-            f.json(200, 100, Some("M_All"), &floors).unwrap(),
-            format!(r#"{{"location":"M","picture":"M_All",{edges},"floors":{listed}}}"#)
+            f.json(200, 100, None, Some("M_All"), &floors).unwrap(),
+            format!(r#"{{"location":"M","picture":"M_All",{edges},{whole},"floors":{listed}}}"#)
         );
-        assert!(f.json(200, 100, None, &[]).unwrap().contains(r#""picture":null"#), "a dungeon with no whole picture");
+        let none = f.json(200, 100, None, None, &[]).unwrap();
+        assert!(none.contains(r#""picture":null"#), "a dungeon with no whole picture");
+    }
+
+    #[test]
+    fn a_maps_drawn_part_is_its_opaque_pixels_box() {
+        // (4 x 3: a glow too see-through at (0, 0), the map's pixels at (1, 1) and (2, 2))
+        let mut px = vec![0u8; 4 * 3 * 4];
+        let mut set = |x: usize, y: usize, a: u8| px[(y * 4 + x) * 4 + 3] = a;
+        set(0, 0, DRAWN_ALPHA - 1);
+        set(1, 1, DRAWN_ALPHA);
+        set(2, 2, 255);
+        assert_eq!(drawn_part(4, 3, &px), Some([0.25, 1.0 / 3.0, 0.75, 1.0]));
+        assert_eq!(drawn_part(4, 3, &[0; 48]), None, "nothing drawn");
+        assert_eq!(drawn_part(4, 3, &px[4..]), None, "not the picture's size");
+        assert_eq!(drawn_part(0, 0, &[]), None);
     }
 
     #[test]
