@@ -30,13 +30,13 @@ function Row({ campaign, enc, enemies }: { campaign: readonly Item[]; enc: Encou
       <Text>{enc.id}</Text>
       <Text>{`${n} wins; ${enc.waves.length} waves in ${enc.arena.map}`}</Text>
       {on ? (
-        <Button label={`Stop ${enc.id}`} onPress={() => stopEncounter(campaign)} />
+        <Button label={`Stop ${enc.id}`} onPress={() => stopEncounter(campaign)}>{`Stop ${enc.id}`}</Button>
       ) : (
         <Button
           label={`Start ${enc.id}`}
           disabled={why !== null}
           onPress={() => void startEncounter(campaign, enc, enemies)}
-        />
+        >{`Start ${enc.id}`}</Button>
       )}
     </>
   );
@@ -61,7 +61,9 @@ function GroundCheck() {
           ? "Navmesh: the game answers; foes spawn and the Stalfos lands on its ground."
           : "Navmesh: not in this game build; foes spawn at the data's spots."}
       </Text>
-      <Button label="Ground under Link" onPress={() => void check().then(setSaid)} />
+      <Button label="Ground under Link" onPress={() => void check().then(setSaid)}>
+        Ground under Link
+      </Button>
       {said ? <Text>{said}</Text> : null}
     </Column>
   );

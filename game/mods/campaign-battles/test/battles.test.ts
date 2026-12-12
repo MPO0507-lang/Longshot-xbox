@@ -34,6 +34,14 @@ const SPAWNED = 2 * 60 + 5;
 const HALL = mapGameName("cinder-hall");
 const near = (a: number, b: number, d = 0.01) => Math.abs(a - b) <= d;
 
+/** The buttons of a mod's debug page that show no words: the kit's Button draws its children, and its `label` is
+ *  only its name for the help box, so a Button given a label alone is an empty box. */
+const emptyButtons = (game: FakeGame, mod: string): string[] =>
+  game.ui
+    .findAll({ kind: "Pressable" })
+    .filter((b) => b.mod === game.ui.debugPage(mod)!.mod && b.props?.label && !game.ui.text(b).trim())
+    .map((b) => String(b.props?.label));
+
 /** A foe killed as the game kills one: its life to 0 (the game's `died`), then taken away. */
 async function kill(game: FakeGame, key: string): Promise<void> {
   game.setActor(key, { life: 0 });
@@ -426,5 +434,15 @@ export default inCampaign({
     assert.deepEqual(e.stats, { life: 12, attack: 2, guard: 1 });
     const r = readEncounterFile("test/model/encounter/stalfos-room.json", room as Json);
     assert.deepEqual(r.waves.map((w) => w.foes.map((f) => f.enemy)), [["Enemy_Stalfos"], ["Enemy_Stalfos"]]);
+  },
+
+  "every button of the debug page shows its words, not an empty box": async (game: FakeGame, assert) => {
+    await game.start();
+    await started(game);
+    game.loadSlot(0);
+    game.enterMap(HALL, { timeOfDay: 9 });
+    await ownPage(game);
+    assert.ok(game.ui.findAll({ kind: "Pressable" }).some((b) => b.mod === game.ui.debugPage(game.manifest.id)!.mod), "its buttons");
+    assert.deepEqual(emptyButtons(game, game.manifest.id), [], "every button shows its words");
   },
 }) satisfies Tests;
