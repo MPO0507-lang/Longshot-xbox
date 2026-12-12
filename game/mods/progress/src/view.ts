@@ -239,6 +239,63 @@ export function nearestArea(c: Catalogue, positions: ReadonlyMap<string, [number
   return area;
 }
 
+// ---- the map tab ----
+
+/** The area whose maps hold an area's places: Hyrule Field's for the lake and the ranch, which lie in it */
+export const mapAreaOf = (area: string): string => (IN_FIELD.has(area) ? "HyruleField" : area);
+
+/** What the map tab uses of a map screen's frame (content.read's mapFrame): the world's X at its picture's left and
+ *  right edges, its Z at the top and bottom ones */
+export interface Frame {
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+}
+
+/** A point of the map: a line, and where on the picture its first placement found lies (0 to 1 across and down) */
+export interface MapPoint {
+  line: number;
+  x: number;
+  y: number;
+}
+
+/** Where a point of the world lies on a frame's picture: 0 to 1 across and down (outside: off the picture) */
+export function onFrame(f: Frame, at: readonly [number, number, number]): [number, number] {
+  return [(at[0] - f.left) / (f.right - f.left), (at[2] - f.top) / (f.bottom - f.top)];
+}
+
+/** The points of `lines` with a placement `at` knows on the frame's picture, each at its first such placement (a Gold
+ *  Skulltula has two ids, one in the map); top to bottom, then left to right */
+export function mapPoints(c: Catalogue, lines: readonly number[],
+  at: (id: string) => readonly [number, number, number] | undefined, f: Frame): MapPoint[] {
+  const out: MapPoint[] = [];
+  for (const line of lines) {
+    const p = c.lines[line].placements.map(at).find((x) => x);
+    if (!p)
+      continue;
+    const [x, y] = onFrame(f, p);
+    if (x >= 0 && x <= 1 && y >= 0 && y <= 1)
+      out.push({ line, x, y });
+  }
+  return out.sort((a, b) => a.y - b.y || a.x - b.x);
+}
+
+/** A direction of the world (`dx`, `dz`) on the frame's picture drawn `w` x `h`: its angle, radians from the picture's
+ *  right towards its bottom (the picture may lie either way over the world) */
+export function headingOn(f: Frame, w: number, h: number, dx: number, dz: number): number {
+  return Math.atan2((dz * h) / (f.bottom - f.top), (dx * w) / (f.right - f.left));
+}
+
+/** The box a picture of `aspect` (width / height) fills when drawn whole in a box w x h, centred: an Image's "contain" */
+export function fitted(w: number, h: number, aspect: number): { x: number; y: number; w: number; h: number } {
+  const fw = Math.min(w, h * aspect), fh = fw / aspect;
+  return { x: (w - fw) / 2, y: (h - fh) / 2, w: fw, h: fh };
+}
+
+/** The floor a dungeon's map opens on: 1F (its entrance, most often), else the top one */
+export const firstFloor = (floors: readonly { name: string }[]): number => Math.max(0, floors.findIndex((f) => f.name === "1F"));
+
 /** The area Link is in: the map's name to its first "_"; inside Hyrule Field, the area of the nearest line (`near`,
  *  nearestArea's), else Lake Hylia or Lon Lon Ranch when the game's last saved place says so (the map holds both) */
 export function areaOf(map: string | null, savedPlace: string | null, near: string | null = null): string {

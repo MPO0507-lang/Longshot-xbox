@@ -15,14 +15,27 @@ between openings. Its key (F2, or both stick presses on a controller; the player
 Esc, B or its close box closes it. Show and the rewards row are controls of the header (the mouse, or the controller's
 focus): a focused window gets no other action than the one that closes it, so they have no key of their own.
 
+The right column shows the list or the map (List and Map at its top, or the controller's X; kept between openings).
+The map is the game's own picture of the area on its map screen (`content.read.mapFrame`, `<Image map>`), always
+drawn whole, fitted to its box with its proportions kept: no zoom, no panning. Each line the list shows that has a
+place in the area's maps (`content.read.placements`, both ages') is at that place, with the same icon as in the list;
+Link is a white arrow, turned the way the camera looks (the game gives no facing of his to read). The D-pad and stick
+move from point to point (the engine's focus), the line chosen ringed and named beside its point, in full below; the
+mouse picks one too. Y (or the card's button) marks the line chosen on the spot: an entry in Longshot's registry
+`markers`, which the game draws in the world, kept until the line is done or the mark taken away. A dungeon's map
+shows one floor at a time over the whole dungeon at 22 %, the floors in a column at its left (L and R, or a click):
+the game's files do not say which floor a place is on, so every place of the dungeon shows on each floor, and Link's
+floor is not marked. X, Y, L and R are read from the controller itself (`input.pad.state`) while the window is open:
+the engine's navigation gives a focused window none of them, and the game gets no input then.
+
 - The catalogue, its texts and each line's state are `longshot/progress`'s ([progress.md](../../../docs/modding/progress.md)):
   the game reads the save's values and works the states out, once for every mod. Progress keeps no catalogue of its
   own; it asks for it the first time the window opens or a companion needs it in play (the game then resolves its
   placements from the player's own game files).
 - `src/view.ts`: the rules (pure): the atlas's areas and groups, each line's value cell, its texts in the menu's
-  language (`text`, each as the catalogue writes it, with a capital), the marks, Link's area.
-  `src/shared.ts`: the catalogue, the texts and the states, shared. `src/main.tsx`: the window. `src/companions.tsx`:
-  the corner panel and the marks in the world. While the window is open, or the corner panel or the marks need them
+  language (`text`, each as the catalogue writes it, with a capital), the marks, Link's area, the map's points.
+  `src/shared.ts`: the catalogue, the texts and the states, shared, and the map tab's reads and marks on the spot.
+  `src/main.tsx`: the window. `src/companions.tsx`: the corner panel and the marks in the world. While the window is open, or the corner panel or the marks need them
   in play, Progress listens to `progress.changed`, so the game reads the save's values once a second; with none of
   them, nothing is read. The window and the companions also ask `states()` themselves: with no read under 3 s old
   (the first time in a save, or the window opened again with the corner panel and the marks off), the game reads the

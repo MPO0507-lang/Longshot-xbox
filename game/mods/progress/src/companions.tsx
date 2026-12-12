@@ -53,7 +53,7 @@ const s = styles({
 });
 
 /** A short name with its kind's word, where no icon of the game's nor group says it (fullName) */
-const named = (kind: string, name: string): string => t("{kind}: {name}", { kind, name });
+export const named = (kind: string, name: string): string => t("{kind}: {name}", { kind, name });
 
 // ---- the corner panel ----
 

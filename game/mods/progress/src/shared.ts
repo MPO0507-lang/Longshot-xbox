@@ -13,7 +13,8 @@ import type { Mounted, UiElement } from "longshot/ui";
 import { after, now } from "longshot/time";
 import { catalogue as progressCatalogue, changed, lists, states, text } from "longshot/progress";
 import log from "longshot/log";
-import { PlacementReads, STORY, Texts, areaOf, catalogueOf, nearestArea } from "./view";
+import { registry } from "longshot/mods";
+import { PlacementReads, STORY, Texts, areaOf, catalogueOf, mapAreaOf, nearestArea } from "./view";
 import type { Catalogue, State } from "./view";
 
 let catalogue: Catalogue | null = null;
@@ -194,6 +195,102 @@ function readName(key: string, language: string): Promise<string | null> {
   const label = (): Promise<string | null> => safely(() => read.text("LocationMsg/Location.msbt", key, { language }));
   return safely(() => read.mapName(key, { language })).then((n) => n ?? label(), () => label());
 }
+
+// ---- the map tab: an area's map and its lines' places; the marks set on the spot ----
+
+/** An area's map on the map screen: the map's name and its frame (content.read.mapFrame) */
+export interface AreaMap {
+  map: string;
+  frame: NonNullable<Awaited<ReturnType<typeof read.mapFrame>>>;
+}
+
+/** Each area's map by Link's age, read once a run (a read refused or failed is asked again at the next ask) */
+const maps = new Map<string, Promise<AreaMap | null>>();
+
+/** The map screen's map of an area (a catalogue's area key; the lake's and the ranch's are Hyrule Field's): Link's
+ *  age's (`<area>_Child`, `<area>_Adult`), else the area's own name's (a dungeon's), else the other age's; null when
+ *  the game has none */
+export function areaMap(area: string): Promise<AreaMap | null> {
+  const adult = state().age === "adult", of = mapAreaOf(area), key = `${of}/${adult}`;
+  let got = maps.get(key);
+  if (!got) {
+    const names = adult ? [`${of}_Adult`, of, `${of}_Child`] : [`${of}_Child`, of, `${of}_Adult`];
+    got = (async (): Promise<AreaMap | null> => {
+      for (const map of names) {
+        const frame = await read.mapFrame(map);
+        if (frame)
+          return { map, frame };
+      }
+      return null;
+    })();
+    got.catch(() => maps.delete(key));
+    maps.set(key, got);
+  }
+  return got;
+}
+
+/** Where a placement lies, and the map it is in */
+export interface Place {
+  at: [number, number, number];
+  map: string;
+}
+
+/** Each area's places of the catalogue's lines, by placement id, read once a run */
+const places = new Map<string, Promise<ReadonlyMap<string, Place>>>();
+
+/** The catalogue's placements in an area's maps (both ages' and its own name's: a line placed in either shows), by id;
+ *  a read refused (the content queue full) rejects, and is asked again at the next ask */
+export function areaPlaces(c: Catalogue, area: string): Promise<ReadonlyMap<string, Place>> {
+  const of = mapAreaOf(area);
+  let got = places.get(of);
+  if (!got) {
+    const wanted = new Set(c.lines.flatMap((l) => l.placements));
+    // (a name the game has no map of reads null; a read refused at once, as one refused later)
+    got = Promise.all([`${of}_Child`, `${of}_Adult`, of].map((map) =>
+      Promise.resolve().then(() => read.placements(map)).then((list) => ({ map, list: list ?? [] })))).then((all) => {
+      const got = new Map<string, Place>();
+      for (const { map, list } of all)
+        for (const p of list)
+          if (wanted.has(p.id) && !got.has(p.id))
+            got.set(p.id, { at: p.position, map });
+      return got;
+    });
+    got.catch(() => places.delete(of));
+    places.set(of, got);
+  }
+  return got;
+}
+
+/** The lines marked on the spot (in Longshot's registry `markers`, which the game draws in the world), by id: each
+ *  until it is done. While one is, Progress follows the lines' states (a read a second), so a mark goes once done */
+const marked = new Map<string, { remove(): void }>();
+
+export const isMarked = (id: string): boolean => marked.has(id);
+
+/** A line marked on the spot at `p`, labelled `label`, or its mark taken away when it has one */
+export function toggleMark(id: string, p: Place | null, label: string): void {
+  const had = marked.get(id);
+  if (had) {
+    had.remove();
+    marked.delete(id);
+  } else if (p)
+    marked.set(id, registry("markers").add({ x: p.at[0], y: p.at[1], z: p.at[2], map: p.map, label, color: MARK_COLOR }));
+  follow("markers", marked.size > 0);
+}
+
+/** A mark's colour: the window's accent */
+const MARK_COLOR = "#e9b949";
+
+// (a line marked and since done: its mark goes, at the read that tells it)
+onChange(() => {
+  const c = catalogue, now = statesNow();
+  if (!c || !now || !marked.size)
+    return;
+  c.lines.forEach((l, i) => {
+    if (now[i] === "done" && marked.has(l.id))
+      toggleMark(l.id, null, "");
+  });
+});
 
 /** An area's name: the game's own, else the catalogue's (the story's, always) */
 export const placeName = (key: string): string => (key === STORY ? undefined : names.get(key)) ?? textsNow().place(key);
