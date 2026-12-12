@@ -1048,13 +1048,17 @@ static int pads_in_background(const char *env, int menu) {
    half the presses since the last one. A press is F3's first key-down in the game window (WM_KEYDOWN, SDL's key-down:
    never a held key's repeats) or, for ZL, ZR and ZL + ZR, the poll of the pads where the trigger goes down (both, for
    ZL + ZR: ff_pad_poll, from pads_read), so a key or trigger held through a clear or across a focus regained is no
-   press. One counts only while it is gameplay's: the toggle on with that trigger chosen, neither the menu nor a mod
-   holding input, and the trigger the game's (the Keyboard row for F3; for a pad, the hold's own masks and the pads
-   read at all, so behind another window only with Controller in background). host/tests/input/fast_forward_toggle.c */
+   press. One counts only while it is gameplay's: the toggle on with that trigger chosen, Enable cheats on, neither the
+   menu nor a mod holding input, and the trigger the game's (the Keyboard row for F3; for a pad, the hold's own masks
+   and the pads read at all, so behind another window only with Controller in background).
+   host/tests/input/fast_forward_toggle.c */
 static uint64_t ff_events;
-static int ff_toggle_trigger(void) {   /* (the trigger the toggle is on for, 0 none: Off, or the row off) */
+/* (Fast-forward is one of the cheats (its rows are on Debug's Cheats page, after Movement speed): it works only while
+   Enable cheats is on, as Damage taken; the cheats system mod's setting, game/game.h by key) */
+static int ff_cheats_on(void) { return game_setting_get("debug_tools") != 0; }
+static int ff_toggle_trigger(void) {   /* (the trigger the toggle is on for, 0 none: Off, the row off, or cheats off) */
     const int mode = HOS_SETTING(fast_forward_trigger, 0);
-    return mode >= 1 && mode <= 4 && HOS_SETTING(fast_forward_toggle, 0) ? mode : 0;
+    return mode >= 1 && mode <= 4 && HOS_SETTING(fast_forward_toggle, 0) && ff_cheats_on() ? mode : 0;
 }
 void hos_fast_forward_key_down(void) {   /* (F3's first key-down in the game window, the window's thread) */
     if (ff_toggle_trigger() != 4 || hos_input_held()) return;
@@ -1115,10 +1119,10 @@ int hos_fast_forward_held(void) {
     /* (the toggle: the latch, stepped by the trigger's presses as they came; F3's only while the Keyboard row gives the
        game the keyboard) */
     if (toggled) return ff_toggle(toggled, hos_input_held() || (toggled == 4 && !keyboard_counts(0x72)));
-    ff_toggle(0, 1);   /* (no toggle: off, its presses dropped) */
+    ff_toggle(0, 1);   /* (no toggle, or cheats off: off, its presses dropped) */
     /* Suppress fast-forward while the menu or a mod owns input (replaces the
-       pre-mod-api rx_option(1, 0) check). */
-    if (mode <= 0 || hos_input_held()) return 0;
+       pre-mod-api rx_option(1, 0) check), and while Enable cheats is off. */
+    if (mode <= 0 || hos_input_held() || !ff_cheats_on()) return 0;
     const int front = game_in_front();
     /* F3 is a keyboard shortcut, so it only counts while the game window is in
        front (avoid triggering fast-forward from another application). */

@@ -431,8 +431,7 @@ const PLACED: Record<string, readonly string[]> = {
   gameplay: [
     "# hud", "hud_layout", "> hud_custom", "ultrawide_menus", "fill_title_screen", "# interface",
     "menu_size", "compact_menu", "menu_theme", "game_language", "menu_language", "# general", "game_speed",
-    "fast_forward_trigger", "fast_forward_toggle", "fast_forward_speed", "pause_in_background", "field_of_view",
-    "text_speed", "text_size", "skip_title_screen", "save_autosaves", "area_name_banner", "skip_opening", "> discord_settings", "bug_report", "save",
+    "pause_in_background", "field_of_view", "text_speed", "text_size", "skip_title_screen", "save_autosaves", "area_name_banner", "skip_opening", "> discord_settings", "bug_report", "save",
     "restart", "quit", "# progress", "progress_open", "progress_corner", "progress_marks", "progress_marks_distance",
   ],
   hud_custom: [
@@ -464,7 +463,8 @@ const PLACED: Record<string, readonly string[]> = {
   ],
   // (the cheats, on Debug's Cheats page, grouped; the inventory's pages after it)
   cheats: [
-    "debug_tools", "> inventory", "# link", "heart_protection", "damage_taken", "invincible", "movement_speed", "switch_age",
+    "debug_tools", "> inventory", "# link", "heart_protection", "damage_taken", "invincible", "movement_speed",
+    "fast_forward_trigger", "fast_forward_toggle", "fast_forward_speed", "switch_age",
     "# movement", "no-clip_flight", "double-tap_to_fly", "free_camera", "mark_position", "return_to_mark", "# world", "set_time",
     "clock_hour", "teleport", "teleport_to",
   ],

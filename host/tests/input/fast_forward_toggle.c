@@ -10,6 +10,7 @@
      the Keyboard row drops the keyboard;
    - turning the toggle on, or choosing a trigger, with the trigger already held is no press; another trigger chosen,
      or the toggle turned off, clears it;
+   - Enable cheats off: no fast-forward, held or toggled; a toggled one clears and presses never count;
    - without the toggle every trigger holds as it did. What it cannot see: the game's speed itself (game-core) or how
      Windows and SDL deliver the events (a run in the game; host/tests/input/key_press_queue.c reads SDL's key-down). */
 #include <stdarg.h>
@@ -47,6 +48,8 @@ static int pads_in_background(const char *env, int menu) { (void)env; return men
 static volatile LONG pad_raw_now;
 static uint64_t pad_after_menu;
 static uint64_t hud_pad_mask(void) { return 0; }
+static int cheats_on = 1;   /* (the cheats system mod's Enable cheats: fast-forward is one of the cheats) */
+static int game_setting_get(const char *key) { return strcmp(key, "debug_tools") == 0 ? cheats_on : 0; }
 
 #include "cut/ff_latch.inc"
 #include "cut/ff_held.inc"
@@ -171,6 +174,37 @@ int main(void) {
     tap();
     CHECK(present() == 100);
 
+    /* Enable cheats off: a toggled fast-forward clears, presses (F3's, a pad's) never count, and the holds do nothing;
+       turned on again it waits for a new press */
+    setting_toggle = 1, setting_trigger = 4;
+    CHECK(present() == 100);
+    tap();
+    CHECK(present() == 200);
+    cheats_on = 0;
+    CHECK(present() == 100);
+    CHECK(logged("fast-forward off (toggle, F3, cleared)"));
+    tap();
+    CHECK(present() == 100);
+    cheats_on = 1;
+    CHECK(present() == 100);                      /* (F3 pressed with cheats off: no press) */
+    setting_trigger = 1;
+    CHECK(present() == 100);
+    cheats_on = 0;
+    press(1);
+    cheats_on = 1;
+    CHECK(present() == 100);                      /* (ZL pressed with cheats off: no press) */
+    press(1);
+    CHECK(present() == 200);                      /* (and one with them on: on) */
+    setting_toggle = 0;
+    CHECK(present() == 100);
+    cheats_on = 0, setting_trigger = 4, f3_down = 1;
+    CHECK(present() == 100);                      /* the hold, F3 */
+    f3_down = 0, setting_trigger = 3;
+    pads(ZL | ZR);
+    CHECK(present() == 100);                      /* the hold, ZL + ZR */
+    pads(0);
+    cheats_on = 1;
+
     /* without the toggle every trigger holds, as it did, and leaves the latch and the log alone */
     setting_toggle = 0, setting_trigger = 4;
     const int logs_before = logs;
@@ -190,6 +224,6 @@ int main(void) {
     CHECK(present() == 100);
     CHECK(logs == logs_before);
     printf("PASS: Fast-forward toggle: with each trigger a press on, the next off, a tap within a frame counted; cleared "
-           "by a focus loss, the menu, the Keyboard row, another trigger and the row; the holds as they were\n");
+           "by a focus loss, the menu, the Keyboard row, another trigger, the row and Enable cheats; the holds as they were, and off with cheats off\n");
     return 0;
 }

@@ -377,6 +377,10 @@ source = "host/nn_hid.c"
 between = ["static uint64_t ff_events;", "/* Fast-forward trigger/key state (#2800)."]
 
 [[ff_latch.mutant]]
+name = "the toggle works with Enable cheats off"
+replace = [["HOS_SETTING(fast_forward_toggle, 0) && ff_cheats_on() ? mode : 0", "HOS_SETTING(fast_forward_toggle, 0) ? mode : 0"]]
+
+[[ff_latch.mutant]]
 name = "a focus lost between two presents leaves it on"
 replace = [["if (clear || lost) ff_toggle_on = 0;", "if (clear) ff_toggle_on = 0;"]]
 
@@ -398,4 +402,8 @@ parts = [{block = "int hos_fast_forward_held(void) {"}, {block = "int hos_fast_f
 
 [[ff_held.mutant]]
 name = "the toggle stays on with the toggle row turned off"
-replace = [["    ff_toggle(0, 1);   /* (no toggle: off, its presses dropped) */\n", ""]]
+replace = [["    ff_toggle(0, 1);   /* (no toggle, or cheats off: off, its presses dropped) */\n", ""]]
+
+[[ff_held.mutant]]
+name = "the hold works with Enable cheats off"
+replace = [["if (mode <= 0 || hos_input_held() || !ff_cheats_on()) return 0;", "if (mode <= 0 || hos_input_held()) return 0;"]]

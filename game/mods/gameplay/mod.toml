@@ -41,7 +41,8 @@ help = "Hold this trigger or key to speed up gameplay while held, or press it on
 store = "options"
 presetExempt = true
 abi = ["host"]
-place = { tab = "gameplay", after = "game_speed", order = 301 }
+shownIf = "system/cheats:debug_tools"
+place = { tab = "cheats", after = "movement_speed", order = 31 }
 
 [[settings]]
 id = "fast_forward_toggle"
@@ -51,8 +52,8 @@ help = "A press of the trigger turns fast-forward on and the next press turns it
 store = "options"
 presetExempt = true
 abi = ["host"]
-shownIf = "fast_forward_trigger"
-place = { tab = "gameplay", after = "fast_forward_trigger", order = 301 }
+shownIf = "system/cheats:debug_tools"
+place = { tab = "cheats", after = "fast_forward_trigger", order = 32 }
 
 [[settings]]
 id = "fast_forward_speed"
@@ -68,7 +69,8 @@ store = "options"
 presetExempt = true
 stopsAtEnds = true
 abi = ["host"]
-place = { tab = "gameplay", after = "fast_forward_trigger", order = 302 }
+shownIf = "system/cheats:debug_tools"
+place = { tab = "cheats", after = "fast_forward_toggle", order = 33 }
 
 [[settings]]
 id = "pause_in_background"
