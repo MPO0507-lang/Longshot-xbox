@@ -95,6 +95,11 @@ source = "gpu/vk/host_shaders/turf_population.comp"
 parts = [{block = "float density_at("}, {block = "uint blade_count("}, {block = "uint footprint_bin("}, {block = "float footprint_density("},
          {block = "void assign_ring_offsets("}]
 
+# (the population's record loop: a tile's atlas records, and the one of a patch's two layouts the game keeps)
+[turf_record_loop]
+source = "gpu/vk/host_shaders/turf_population.comp"
+block = "    for (uint index = gl_LocalInvocationIndex;"
+
 [turf_actor_struct]
 source = "gpu/vk/vk_draw.h"
 block = "struct TurfActorSnapshot {"
