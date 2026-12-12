@@ -24,6 +24,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -37,8 +38,12 @@ CTEST_LISTED = r"^\s*\d+ - (\S+) \(([^)]*)\)"
 TOOL_TEXT = {"encoding": "utf-8", "errors": "replace"}
 
 
+SAY_LOCK = threading.Lock()   # (the parts run side by side: one's block of lines at a time)
+
+
 def say(*a):
-    print(*a, flush=True)
+    with SAY_LOCK:
+        print(*a, flush=True)
 
 
 def which(*names):
@@ -594,11 +599,13 @@ def run_rust(a, results):
     if docs:
         cmds.append([cargo, "test", "--doc", "--locked", "--no-fail-fast"] + docs + (["--", a.R] if a.R else []))
     bad, ran = [], 0
-    for c in cmds:
-        code, n = cargo_run(c)
-        ran += n
-        if code:
-            bad.append(" ".join(c[1:]))
+    # (side by side: the workspace's tests, modtool's and the doc tests each leave cores idle at their ends, and a warm
+    # build takes cargo's lock for moments only)
+    with concurrent.futures.ThreadPoolExecutor(len(cmds) or 1) as pool:
+        for c, (code, n) in zip(cmds, pool.map(lambda c: cargo_run(c, together=len(cmds) > 1), cmds)):
+            ran += n
+            if code:
+                bad.append(" ".join(c[1:]))
     # (longshot-game's build script uses `content` with default-features = false: the formats alone, no host-sys. A
     # module always built may not name one behind `runtime` (layers, merge, restbl, texts): #3762 did, and every build
     # from source stopped in that build script (#3769). The tests above build it with `runtime`; this builds it without.)
@@ -616,20 +623,28 @@ def run_rust(a, results):
         result("Rust", "ok", "%d tests in %d cargo runs" % (ran, len(cmds)))
 
 
-def cargo_run(cmd):
-    """Run a cargo test or nextest command, its output shown as it comes: (exit status, the tests it ran)"""
+def cargo_run(cmd, together=False):
+    """Run a cargo test or nextest command: (exit status, the tests it ran). Its output is shown as it comes, or, run
+    together with others (together), whole once it ends, so two runs' lines don't mix"""
     p = subprocess.Popen(cmd, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **TOOL_TEXT)
-    ran = 0
+    ran, kept = 0, []
     for line in p.stdout:
-        sys.stdout.write(line)
+        if together:
+            kept.append(line)
+        else:
+            sys.stdout.write(line)
         m = re.search(r"Summary \[.*?\]\s+(\d+) tests? run", line)   # (nextest's)
         if m:
             ran += int(m.group(1))
         m = re.search(r"test result: \w+\. (\d+) passed; (\d+) failed", line)   # (cargo test's, per binary)
         if m:
             ran += int(m.group(1)) + int(m.group(2))
+    code = p.wait()
+    if together:
+        with SAY_LOCK:
+            sys.stdout.write("---- %s ----\n%s" % (" ".join(cmd[1:]), "".join(kept)))
     sys.stdout.flush()
-    return p.wait(), ran
+    return code, ran
 
 
 RUST_FENCE_WORDS = {"rust", "ignore", "should_panic", "no_run", "compile_fail", "test_harness", "standalone_crate",
