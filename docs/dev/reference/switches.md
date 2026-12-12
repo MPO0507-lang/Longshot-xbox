@@ -218,7 +218,7 @@ run: the game reads the switch from the game's environment (the builder resolves
 `run_set.rs` `switches`) and sets the setting as `LONGSHOT_SET=<mod id>:<key>=<value>` would, `LONGSHOT_SET` and `--set`
 over it. The renderer and the host read the setting, never the switch. The value goes over by the setting's type
 (`api::settings::decl::switch_value`): a toggle takes `0`, `off`, `false`, `no` as off and any other value as on; a choice of
-Auto, Off and On the same as Off and On; another choice its `switchValues` (the switch's value per option) or its
+Auto, Off and On the same as Off and On; another choice its `switchValues` (the switch's value per option, `a|b` for several spellings of one) or its
 index; a slider the number, plus its `switchAdd` (1 where the setting's `0` is Auto and the switch's `0` a value). The
 log says each (`RX_VK_MIRROR=0: system/memory-settings's buffer_mirrors is 1 for this run`), a value the setting does
 not take too, and the renderer's `vk: switches set` line names the setting a switch set. The rows are the `SETTING` rows

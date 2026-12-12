@@ -352,7 +352,7 @@ mod tests {
         for d in crate::registry::NATIVE_MODS.iter().flat_map(|m| m.manifest().settings.iter()) {
             let Some(name) = d.native.switch.clone() else { continue };
             let tries =
-                ["1", "0", "2", "on"].into_iter().map(str::to_owned).chain(d.native.switch_values.iter().cloned());
+                ["1", "0", "2", "on"].into_iter().map(str::to_owned).chain(d.native.switch_values.iter().flat_map(|v| v.split('|').map(str::to_owned)));
             let Some(text) = tries.into_iter().find(|t| api::settings::decl::switch_value(d, t).is_ok()) else {
                 panic!("{name}: no value of 1, 0, 2, on or its switchValues sets {}", d.key);
             };
@@ -437,6 +437,12 @@ mod tests {
         let run = |text: &'static str| switches(|n| (n == "RX_VK_NO_INTEL_SERIAL").then(|| text.to_owned()));
         assert_eq!(run("1").get(&key), Some(&d.native.saved(1).to_string()), "=1: Side by side");
         assert_eq!(run("0").get(&key), Some(&d.native.saved(2).to_string()), "=0: One at a time");
+        for on in ["on", "ON", "true", "yes"] {
+            assert_eq!(run(on).get(&key), Some(&d.native.saved(1).to_string()), "={on}: Side by side");
+        }
+        for off in ["off", "false", "no"] {
+            assert_eq!(run(off).get(&key), Some(&d.native.saved(2).to_string()), "={off}: One at a time");
+        }
     }
 
     #[test]
