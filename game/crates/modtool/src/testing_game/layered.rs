@@ -126,11 +126,7 @@ fn pack_of(actor: &str, components: &BTreeMap<String, J>) -> Option<Vec<u8>> {
     }
     let mut root = Dict::new();
     root.insert("Components", Node::Dict(refs));
-    // (the game's files are not byte for byte as its writer writes them, so a pack changed in place puts its ActorParam
-    // anew; this one, written by that writer, is made unlike its rewrite by bytes past its end, which no reader reads)
-    let mut param = file(Node::Dict(root))?;
-    param.extend_from_slice(&[0; 16]);
-    members.push((format!("Actor/{actor}.engine__actor__ActorParam.bgyml"), param));
+    members.push((format!("Actor/{actor}.engine__actor__ActorParam.bgyml"), file(Node::Dict(root))?));
     let list: Vec<(&str, &[u8])> = members.iter().map(|(n, b)| (n.as_str(), b.as_slice())).collect();
     content::sarc::build(&list)
 }
