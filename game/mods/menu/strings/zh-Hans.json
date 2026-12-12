@@ -1,4 +1,5 @@
 {
+ "Longshot and Off are unavailable on this setup. Original grass is shown. Your saved choice is kept.": "当前配置不支持 Longshot 和关闭选项。将显示原始草地，并保留已保存的选择。",
  " (Default fallback)": " (使用默认麦克风代替)",
  " (not connected)": " (未连接)",
  "! %d -> %d FPS: uneven pacing, so motion can look less smooth. For %d FPS, try a %s FPS game cap, or change Visual FPS target.": "! %d -> %d FPS：帧步调不均匀，画面动态可能不够顺滑。针对 %d FPS，请尝试 %s FPS 游戏上限，或更改目标显示帧率。",

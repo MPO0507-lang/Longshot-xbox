@@ -1439,7 +1439,10 @@ impl Services {
         }
         let value = int_of(&j["value"]).map_or(0, i64::from);
         self.with_facts_in(rows, index, value, j["hint"].clone(), missing, status, caps, gyro, |ctx| {
-            if let Some(v) = n.value_from.as_deref().and_then(|f| ctx.get(f)) {
+            // The row already carries its run-only value. Auto still applies to the other grass sliders.
+            let forced_turf = crate::settings::sim_turf::ROWS.contains(&r.key.as_str())
+                && r.locked == crate::settings::options::SET_BY_RUN;
+            if !forced_turf && let Some(v) = n.value_from.as_deref().and_then(|f| ctx.get(f)) {
                 let v = match v {
                     Val::Int(i) => i,
                     Val::Str(_) => 0,

@@ -445,6 +445,8 @@ results.json` to keep them as JSON). It exits with 0 when the run finished.
   On Windows, if the game stays SDR, the HDR row's help says why ([HDR stays SDR](common-issues.md#windows-hdr-is-on-but-the-game-stays-sdr)).
 - **CRT filter** adds scanlines and a phosphor mask to the finished SDR picture, HUD included; **CRT lines** is its
   virtual line count. Native HDR leaves it out.
+- If the renderer cannot provide simulated grass pools or push descriptors, the Grass renderer row is locked.
+  The game displays Original grass and keeps your saved choice, including Off, for the next supported run.
 - **Bloom resolution** scales the image used for glow around bright lights. At 50% or 75% the glow stays on.
   **Fog resolution limit** on the Volumetric Fog page caps each dimension of the fog volume at 50% or 75%.
   Areas already below the limit keep their own resolution. Both settings start at Original and stay independent

@@ -1,4 +1,5 @@
 {
+ "Longshot and Off are unavailable on this setup. Original grass is shown. Your saved choice is kept.": "Longshot e Disattivato non sono disponibili su questo sistema. Viene mostrata l’erba originale e la scelta salvata resta invariata.",
  " (Default fallback)": " (uso del microfono predefinito)",
  " (not connected)": " (non connesso)",
  "! %d -> %d FPS: uneven pacing, so motion can look less smooth. For %d FPS, try a %s FPS game cap, or change Visual FPS target.": "! %d -> %d FPS: ritmo irregolare, il movimento può sembrare meno fluido. Per %d FPS, prova un limite del gioco di %s FPS o cambia FPS visivi obiettivo.",

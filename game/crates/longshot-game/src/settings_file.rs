@@ -379,11 +379,17 @@ pub(crate) fn write_preserving(
     inactive: &Table,
 ) -> String {
     let fill = preset_fill(doc);
+    // Auto has no preset line. Do not leave a shadowed manual slider for legacy migration to infer on restart.
+    let auto_turf = doc.value_text(api::settings::sim_turf::PRESET) == Some("8");
     let mut tables: BTreeMap<String, Table> = BTreeMap::new();
     for key in doc.keys() {
         let Some(text) = doc.value_text(key) else { continue };
         // (a line at what the preset sets, a setting's or an undeclared one's like `memory_budget`: the preset's)
-        if NOT_KEPT.contains(&key) || text.contains(['\n', '\r']) || fill.get(key).is_some_and(|f| f == text) {
+        if (auto_turf && api::settings::sim_turf::ROWS.contains(&key))
+            || NOT_KEPT.contains(&key)
+            || text.contains(['\n', '\r'])
+            || fill.get(key).is_some_and(|f| f == text)
+        {
             continue;
         }
         let (table, value) = match schema.owner(key) {

@@ -267,15 +267,13 @@ function ChoiceRow({ d, s, style, focus }: RowProps) {
   }
   const shown = shownOrder(d, values);   // (its declaration's order; a limit's "no limit" first)
   const index = Math.max(shown.indexOf(s.value), 0);
-  // The page's selected value reports the resolved Auto tier or Custom. Keep all other choices pickable by name.
-  const texts = textsOf(d, values).map((text, i) => {
-    const selected = d.page === "sim_turf_settings" && values[i] === s.value && s.text;
-    return withNote(d, s, values[i]!, selected || text);
-  });
+  // Auto and Custom describe the closed control. The dropdown always names the preset it selects.
+  const valueText = d.page === "sim_turf_settings" && s.text ? s.text : undefined;
+  const texts = textsOf(d, values).map((text, i) => withNote(d, s, values[i]!, text));
   return (
     <Field label={d.label} style={style}>
       <Choice label={d.label} focusKey={d.key} autoFocus={focus} help={help} disabled={disabled}
-        options={shownOrder(d, values, texts)} value={index} onReset={() => resetRow(d)}
+        options={shownOrder(d, values, texts)} value={index} valueText={valueText} onReset={() => resetRow(d)}
         onChange={(i) => { const v = shown[i]; if (v !== undefined) set(d, v); }} />
     </Field>
   );

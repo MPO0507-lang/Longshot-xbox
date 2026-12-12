@@ -1173,7 +1173,9 @@ type = "choice"
 options = ["Original", "Longshot", "Off", "Auto"]
 shownOrder = [3, 0, 1, 2]
 default = 3
+lockedWhen = [{ when = "caps && !caps.simTurf", text = "Longshot and Off are unavailable on this setup. Original grass is shown. Your saved choice is kept." }]
 textWhen = [
+  { when = "caps && !caps.simTurf", text = "Original" },
   { when = "value == 0", text = "Original" },
   { when = "value == 3", text = "Auto (Original)" },
 ]
@@ -1181,7 +1183,6 @@ label = "Grass renderer"
 help = "Original uses the game's simulated grass. Longshot adds adjustable density, reach and fade. Changes apply live. The first switch may need to prepare shaders."
 store = "options"
 presetExempt = true
-needs = "simTurf"
 abi = ["renderer"]
 place = { tab = "sim_turf_settings", section = "simulated", order = 10 }
 

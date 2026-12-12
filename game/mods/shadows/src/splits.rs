@@ -166,16 +166,22 @@ impl SplitFit {
                 }
             }
         }
-        let sl = slices(&want, &o, n);
-        let ok = sl.iter().enumerate().all(|(k, &(lo, hi))| {
-            lo < hi
-                && (k == 0 || {
-                    let (plo, phi) = sl[k - 1];
-                    lo > plo && hi > phi && lo < phi + 1e-3
-                })
-        });
+        let valid = |candidate: &[f32]| {
+            let sl = slices(candidate, &o, n);
+            sl.iter().enumerate().all(|(k, &(lo, hi))| {
+                lo < hi
+                    && (k == 0 || {
+                        let (plo, phi) = sl[k - 1];
+                        lo > plo && hi > phi && lo < phi + 1e-3
+                    })
+            })
+        };
+        // Prefer valid explicit inner ends when a shorter last cascade would cross them.
+        if !valid(&want) && scale < 1.0 {
+            want[n] = self.game[n];
+        }
         let mut note = None;
-        if !ok {
+        if !valid(&want) {
             if !self.refused {
                 self.refused = true;
                 note = Some(format!(
@@ -304,6 +310,17 @@ mod tests {
             }
             assert!(((sl[0].1 - sl[1].0) - 2.0).abs() < 1e-4, "the game's overlap");
         }
+    }
+
+    #[test]
+    fn short_reach_keeps_valid_explicit_inner_ends() {
+        let n = scene(VIEW, &GAME3);
+        game_writes(&GAME3);
+        let mut fit = SplitFit::new([100., 140.]);
+        fit.distance = 1;
+        assert_eq!(fit.fit(VIEW), None);
+        let sl = now(n);
+        assert_eq!([sl[0].1, sl[1].1, sl[2].1], [100., 140., 160.]);
     }
 
     #[test]

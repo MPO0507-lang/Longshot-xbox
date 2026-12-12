@@ -394,12 +394,12 @@ impl DocOptions {
             fog_profiles::discard_previous(&mut doc, "", k);
             doc.set(k, t);
         }
-        if doc.value_text(sim_turf::PRESET).is_none_or(|v| v == "8")
-            && !sim_turf::ROWS.iter().any(|k| overrides.contains_key(*k))
-        {
+        if doc.value_text(sim_turf::PRESET).is_none_or(|v| v == "8") {
             let tier = api::settings::view_distance::tier(|k| doc.value_text(k).map(options_store::atoi));
             for (k, v) in sim_turf::ROWS.into_iter().zip(sim_turf::recommended(tier)) {
-                doc.set(k, &v.to_string());
+                if !overrides.contains_key(k) {
+                    doc.set(k, &v.to_string());
+                }
             }
         }
         // Off reuses the zero-density path, leaving the saved Longshot sliders intact.
@@ -2533,6 +2533,20 @@ fog_sky_scattering_percent = 150
             let text = toml::Value::String(settings_file::name_of(label));
             assert_eq!(settings_file::decode(decl, &text).unwrap(), index);
         }
+    }
+
+    #[test]
+    fn auto_grass_resolves_around_overrides_and_survives_restart() {
+        let d = doc(
+            "view_distance_preset=5\nsim_turf_actor_renderer=1\nsim_turf_actor_blades=73\n",
+            &[(sim_turf::ROWS[0].to_owned(), "80".to_owned())],
+        );
+        d.set_line(sim_turf::PRESET, "8");
+        let now = d.snapshot();
+        assert_eq!([now.sim_turf_actor_blades, now.sim_turf_actor_reach, now.sim_turf_actor_fade_start], [80, 50, 15]);
+        let restarted = next_start(&d);
+        let now = restarted.snapshot();
+        assert_eq!([now.sim_turf_actor_blades, now.sim_turf_actor_reach, now.sim_turf_actor_fade_start], [90, 50, 15]);
     }
 
     #[test]

@@ -100,7 +100,6 @@ builds.e0f3ccfa = { fn = "f_8026a9e0", offset = 0x138 }
 # Volumetric fog (mods/detail): this frame's resolution scale, after the renderer stored it.
 [[site]]
 name = "volumeFog.resScale"
-engine = "hos_site_volume_fog_res_scale"
 doc = "The volume fog has stored this frame's resolution scale (Console or Handheld vec3) at +0x1168..+0x1170; x19 the fog renderer"
 at = "after"
 shape = "data"

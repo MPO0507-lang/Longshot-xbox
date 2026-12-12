@@ -718,9 +718,10 @@ export default {
         // (Neural Rendering: DLSS 5 and its page's link alone, on purpose: the whole section, title too, only where
         //  DLSS 5 runs (pageLines draws a heading only over a row shown))
         if (p.key === "sim_turf_settings" && e.heading === "simulated") {
-          assert.ok(rows.length > 0 && rows.every(k => decls.get(k)?.needs === "simTurf"),
-            "the renderer and its controls depend on the same turf capability");
-          return;
+          assert.equal(rows[0], "sim_turf_actor_renderer");
+          assert.ok(always(rows[0]!), "the renderer explains the fallback even without turf pools");
+          assert.ok(rows.length > 1 && rows.slice(1).every(k => decls.get(k)?.needs === "simTurf"),
+            "only the renderer-specific controls require turf pools");
         }
         if (p.key === "graphics" && e.heading === "neural") {
           assert.deepEqual(rows, ["dlss5"], "Neural Rendering: DLSS 5 alone");
@@ -1320,7 +1321,7 @@ export default {
     game.menu.setRow("grass_distance", { value: 1 });
     await reread(game);
     const choices = input(game, "view_distance_preset").props.options as string[];
-    assert.equal(choices[0], "Custom", "show a manual override on the selected preset");
+    assert.equal(choices[0], "Auto", "the dropdown still names the preset under Custom");
     assert.equal(choices[2], "Original");
     await press(game, "@back");
     assert.ok(drawnKeys(game).includes("anisotropic_filtering"), "Back: the Graphics tab");

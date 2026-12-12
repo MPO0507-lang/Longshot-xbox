@@ -1,4 +1,5 @@
 {
+ "Longshot and Off are unavailable on this setup. Original grass is shown. Your saved choice is kept.": "この環境では Longshot とオフは使用できません。元の草を表示します。保存した設定は保持されます。",
  " (Default fallback)": " (既定のマイクで代用)",
  " (not connected)": " (未接続)",
  "! %d -> %d FPS: uneven pacing, so motion can look less smooth. For %d FPS, try a %s FPS game cap, or change Visual FPS target.": "! %d -> %d FPS：ペースが不均等になり、動きが滑らかに見えにくくなります。%d FPSには%s FPSのゲーム上限を試すか、目標表示FPSを変更してください。",

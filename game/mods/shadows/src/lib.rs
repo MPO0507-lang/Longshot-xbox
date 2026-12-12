@@ -420,11 +420,11 @@ impl Mod for Shadows {
 
     fn frame(&mut self, cx: &mut ModCx<'_>) {
         let revision = api::settings::view_distance::revision();
-        if self.revision != revision {
-            if let Ok(SettingValue::Int(choice)) = cx.settings().get("shadow_distance") {
-                lock(&self.shared.splits).distance = choice;
-                self.revision = revision;
-            }
+        if self.revision != revision
+            && let Ok(SettingValue::Int(choice)) = cx.settings().get("shadow_distance")
+        {
+            lock(&self.shared.splits).distance = choice;
+            self.revision = revision;
         }
         for line in self.shared.take_notes() {
             cx.api.log(api::services::LogLevel::Info, &line);
