@@ -16,7 +16,7 @@ export default {
       absent(game, "flags");
       let user;
       try {
-        user = game.addMod("../flags/test/user");
+        user = game.addMod("../campaign-flags/test/user");
       } catch (e) {
         if (/No such file|no mod\.toml/.test(String(e)))
           game.skip("needs the flags mod's folder beside this one (its test/user)");
