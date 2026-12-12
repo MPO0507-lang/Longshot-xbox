@@ -3,7 +3,7 @@
 use repo_checks::{Failures, read};
 
 fn toml_of(rel: &str) -> toml::Value {
-    read(rel).parse().unwrap_or_else(|e| panic!("{rel}: {e}"))
+    toml::from_str(&read(rel)).unwrap_or_else(|e| panic!("{rel}: {e}"))
 }
 
 #[test]
