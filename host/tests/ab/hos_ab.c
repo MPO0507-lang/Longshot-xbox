@@ -2,6 +2,7 @@
    on a fake clock, hos_ab_frame's sides and transitions, the cheap path, the wired HOS_COLLECT_WIDE flipping with the side,
    and the host's sums. hos_ab.cpp runs it a process a mode; the cut's mutants break each rule. */
 #define _CRT_SECURE_NO_WARNINGS
+#include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -182,6 +183,40 @@ static void wired(const char *mode) {
     }
 }
 
+static int registrations_start;
+struct Registration { volatile unsigned char byte; int bound; };
+
+static void *bind_switch(void *arg) {
+    struct Registration *r = arg;
+    while (!__atomic_load_n(&registrations_start, __ATOMIC_ACQUIRE)) {}
+    r->bound = hos_ab_bind("HOS_NATIVE_T", &r->byte);
+    return NULL;
+}
+
+static void concurrent_bind(void) {
+    step = "concurrent registrations";
+    static struct Registration r[16];
+    pthread_t threads[16];
+    ab_reset();
+    CHECK(hos_ab_setup("HOS_NATIVE_T=0,3,20", T0));
+    at(24);
+    for (int i = 0; i < 16; i++) {
+        r[i].byte = 1;
+        CHECK(!pthread_create(&threads[i], NULL, bind_switch, &r[i]));
+    }
+    __atomic_store_n(&registrations_start, 1, __ATOMIC_RELEASE);
+    int bound = 0;
+    for (int i = 0; i < 16; i++) {
+        CHECK(!pthread_join(threads[i], NULL));
+        bound += r[i].bound;
+        CHECK(r[i].byte == !r[i].bound);
+    }
+    CHECK(bound == 8);
+    at(27);
+    for (int i = 0; i < 16; i++) CHECK(r[i].byte == 1);
+    ab_reset();
+}
+
 static void bound(void) {
     step = "a bound byte";
     ab_reset();
@@ -193,7 +228,10 @@ static void bound(void) {
         const int side = expected_side(ms / 1000.0, 20, 3);
         CHECK(on == (side == 1 ? 0 : 1) && other == 1);
     }
-    CHECK(ab_read);
+    CHECK(!ab_read);
+    char line[768];
+    hos_ab_summary(line, sizeof line);
+    CHECK(strstr(line, "switch byte bound") && strstr(line, "reads of the byte are not tracked"));
     ab_reset();   /* (an A/B value other than 0 turns a byte bound at 0 on, on side 1) */
     on = 0;
     CHECK(hos_ab_bind("HOS_NATIVE_T", &on) && hos_ab_setup("HOS_NATIVE_T=1,3,20", T0));
@@ -207,8 +245,13 @@ static void bound(void) {
     on = 1;
     CHECK(hos_ab_setup("HOS_NATIVE_T=0,3,20", T0));
     at(24);
-    CHECK(hos_ab_bind("HOS_NATIVE_T", &on) && on == 0 && ab_read);
-    for (int i = 0; i < 7; i++) CHECK(hos_ab_bind("HOS_FULL", &other));
+    CHECK(hos_ab_bind("HOS_NATIVE_T", &on) && on == 0 && !ab_read);
+    CHECK(hos_ab_bind("HOS_NATIVE_T", &on));  /* a second registration cannot save the flipped value as normal */
+    CHECK(!hos_ab_bind("HOS_OTHER", &on));
+    at(27);
+    CHECK(on == 1);
+    static volatile unsigned char extra[7];
+    for (int i = 0; i < 7; i++) CHECK(hos_ab_bind("HOS_FULL", &extra[i]));
     CHECK(!hos_ab_bind("HOS_FULL", &other));   /* (room for 8) */
     ab_reset();
 }
@@ -249,6 +292,7 @@ int hos_ab_case(const char *mode) {
         schedule();
         frames();
         values();
+        concurrent_bind();
         bound();
         sums();
     }
