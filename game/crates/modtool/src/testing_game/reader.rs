@@ -183,8 +183,10 @@ impl ContentReader for FakeReader {
                 if !d.tables.contains_key(table) {
                     return Err((ErrorClass::UnknownName, format!("no table \"{table}\" in this game (RSDB/)")));
                 }
-                let changed = d.layered().tables.get(table).cloned();
-                let rows = changed.as_ref().or_else(|| d.tables.get(table)).into_iter().flatten();
+                d.layered();
+                let d = &*d;
+                let changed = d.layered.as_ref().and_then(|l| l.tables.get(table));
+                let rows = changed.or_else(|| d.tables.get(table)).into_iter().flatten();
                 Ok(rows.into_iter().find(|r| r.get("__RowId").and_then(J::as_str) == Some(key)).map(J::to_string))
             }
             ReadJob::Text { language, file, label, tags } => {
@@ -205,16 +207,22 @@ impl ContentReader for FakeReader {
                 ))
             }
             ReadJob::Component { actor, name } => {
-                Ok(self.lock().layered().component(actor, name).map(|c| c.to_string()))
+                let mut d = self.lock();
+                d.layered();
+                let d = &*d;
+                Ok(d.layered.as_ref().and_then(|l| l.component(&d.components, actor, name)).map(|c| c.to_string()))
             }
             ReadJob::Placements { map, param, actor, .. } => {
                 let mut d = self.lock();
                 d.layered();
                 let d = &*d;
+                // (the test's rows, each a change changed in its place)
                 let changed = d.layered.as_ref().and_then(|l| l.placements.get(map));
-                Ok(changed.or_else(|| d.placements.get(map)).map(|rows| {
+                Ok(d.placements.get(map).map(|rows| {
                     let matched: Vec<&J> = rows
                         .iter()
+                        .enumerate()
+                        .map(|(i, row)| changed.and_then(|c| c.get(&i)).unwrap_or(row))
                         .filter(|row| {
                             actor.as_deref().is_none_or(|name| row.get("actor").and_then(J::as_str) == Some(name))
                                 && param

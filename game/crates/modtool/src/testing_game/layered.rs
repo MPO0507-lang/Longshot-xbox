@@ -75,6 +75,40 @@ pub fn json_of(n: &Node) -> J {
     }
 }
 
+/// A placement as a change left it (`a`: its `Gyaml` and `Dynamic` after the patches), when the change changed it: the
+/// test's row with only the fields that changed put in, every other field (and a parameter no op touched) as given.
+fn changed(row: &J, a: &Node) -> Option<J> {
+    let mut out = row.clone();
+    let mut any = false;
+    if let Some(actor) = a.get("Gyaml")
+        && node_of(row.get("actor").unwrap_or(&J::Null)) != *actor
+    {
+        out["actor"] = json_of(actor);
+        any = true;
+    }
+    let before = row.get("params").and_then(J::as_object);
+    let after = a.get("Dynamic").and_then(Node::as_dict);
+    for (k, v) in after.into_iter().flat_map(Dict::iter) {
+        let k = String::from_utf8_lossy(k).into_owned();
+        if before.and_then(|b| b.get(&k)).map(node_of).as_ref() != Some(v) {
+            if !out.get("params").is_some_and(J::is_object) {
+                out["params"] = J::Object(serde_json::Map::new());
+            }
+            out["params"][&k] = json_of(v);
+            any = true;
+        }
+    }
+    for k in before.into_iter().flat_map(|b| b.keys()) {
+        if after.is_none_or(|d| d.get(k.as_bytes()).is_none()) {
+            if let Some(p) = out.get_mut("params").and_then(J::as_object_mut) {
+                p.remove(k);
+            }
+            any = true;
+        }
+    }
+    any.then_some(out)
+}
+
 fn file(root: Node) -> Option<Vec<u8>> {
     Document { big_endian: false, version: 7, root: Some(root) }.write().ok()
 }
@@ -83,7 +117,8 @@ fn file(root: Node) -> Option<Vec<u8>> {
 fn pack_of(actor: &str, components: &BTreeMap<String, J>) -> Option<Vec<u8>> {
     let mut refs = Dict::new();
     let mut members: Vec<(String, Vec<u8>)> = Vec::new();
-    for (name, c) in components {
+    // (a component no file can be, a number or a text, is left out: the test's reads see it as given, `component`)
+    for (name, c) in components.iter().filter(|(_, c)| c.is_object() || c.is_array()) {
         let stem = ref_stem(name);
         let member = format!("Component/{stem}/{actor}.game__component__{stem}.bgyml");
         refs.insert(format!("{stem}Ref").into_bytes(), Node::string(&format!("?{member}")));
@@ -109,14 +144,15 @@ fn bytes_of(v: &J) -> Vec<u8> {
 }
 
 /// The game's data with the layers over it: the tables and placements the content stage changed (the others are the
-/// test's as they are), and each actor's pack as the game serves it.
+/// test's as they are), and the packs it made.
 #[derive(Default)]
 pub struct Layered {
     /// The tables a rows patch changed, whole.
     pub tables: BTreeMap<String, Vec<J>>,
-    /// The maps a placement of which was changed, whole.
-    pub placements: BTreeMap<String, Vec<J>>,
-    /// Each actor's pack: the test's components', or the content stage's made one over it.
+    /// The placements a change changed, by map and index among its rows: each the test's with only the fields the
+    /// change changed (its actor, a parameter) put in.
+    pub placements: BTreeMap<String, BTreeMap<usize, J>>,
+    /// The packs the content stage made (a game actor's changed in place among them), by actor.
     packs: BTreeMap<String, Vec<u8>>,
 }
 
@@ -129,10 +165,7 @@ impl Layered {
         placements: &BTreeMap<String, Vec<J>>,
         components: &BTreeMap<String, BTreeMap<String, J>>,
     ) -> Self {
-        let mut l = Layered {
-            packs: components.iter().filter_map(|(a, c)| Some((a.clone(), pack_of(a, c)?))).collect(),
-            ..Layered::default()
-        };
+        let mut l = Layered::default();
         let Some(files) = outputs.as_object() else { return l };
         // (in the file order, as the loader lists them)
         let mut paths: Vec<&String> = files.keys().collect();
@@ -188,10 +221,8 @@ impl Layered {
             content::patch::apply(&mut doc, &uses);
             let Some(made) = doc.root.as_ref().and_then(|r| r.get("Actors")).and_then(Node::as_array) else { continue };
             for ((map, i), a) in at.iter().zip(made) {
-                let rows = l.placements.entry((*map).clone()).or_insert_with(|| placements[*map].clone());
-                if let (Some(row), Some(actor)) = (rows.get_mut(*i), a.get("Gyaml")) {
-                    row["actor"] = json_of(actor);
-                    row["params"] = a.get("Dynamic").map_or(J::Null, json_of);
+                if let Some(row) = changed(&placements[*map][*i], a) {
+                    l.placements.entry((*map).clone()).or_default().insert(*i, row);
                 }
             }
         }
@@ -202,17 +233,19 @@ impl Layered {
             let Some((name, from)) = content::pack::names(&spec) else { continue };
             let made = {
                 let packs = &l.packs;
-                let Some(base) = packs.get(&from) else { continue };
+                // (the pack served for an actor: the one made before, else the test's components')
+                let served = |a: &str| packs.get(a).cloned().or_else(|| components.get(a).and_then(|c| pack_of(a, c)));
+                let Some(base) = served(&from) else { continue };
                 let mut read = |rel: &str| -> Option<Vec<u8>> {
                     if let Some(actor) = rel.strip_prefix("pack:") {
-                        return packs.get(actor).cloned();
+                        return served(actor);
                     }
                     if rel.contains(':') {
                         return None;
                     }
                     files.get(rel).map(bytes_of)
                 };
-                content::pack::make(base, &spec, &mut read)
+                content::pack::make(&base, &spec, &mut read)
             };
             match made {
                 Ok(pack) => {
@@ -226,10 +259,14 @@ impl Layered {
         l
     }
 
-    /// An actor's component as the game reads it from the actor's pack (`None`: no such actor or component, or one
-    /// taken away).
-    pub fn component(&self, actor: &str, name: &str) -> Option<J> {
-        let pack = self.packs.get(actor)?;
+    /// An actor's component: as the game reads it from the pack the content stage made of the actor, else as the
+    /// test gave it (`components`, by its reference with or without `Ref`, as a pack is read). `None`: no such actor
+    /// or component, or one taken away.
+    pub fn component(&self, components: &BTreeMap<String, BTreeMap<String, J>>, actor: &str, name: &str) -> Option<J> {
+        let Some(pack) = self.packs.get(actor) else {
+            let given = components.get(actor)?;
+            return given.iter().find(|(k, _)| ref_stem(k) == ref_stem(name)).map(|(_, c)| c.clone());
+        };
         let (doc, _) = content::pack::component(pack, actor, name).ok()?;
         doc.root.as_ref().map(json_of)
     }
