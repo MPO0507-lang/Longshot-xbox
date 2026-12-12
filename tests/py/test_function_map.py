@@ -7,6 +7,7 @@
 # through perf.py's reader (read_samples), with made-up maps and samples: time by layer, category, thread and function; what
 # Export report saves of it (shareable: no game function in it); the verdict (limit_of); whose each block and instruction is
 # (cpu_work, owners); and which of main's sites are rewrites (engine_sites, MAIN_SITES).
+import importlib.util
 import json
 import re
 import subprocess
@@ -18,7 +19,8 @@ from pathlib import Path
 
 from tests.py.support import ROOT, load
 
-um = load("scripts/function_map/update_map.py", "update_map")
+NUMPY = importlib.util.find_spec("numpy")
+um = load("scripts/function_map/update_map.py", "update_map") if NUMPY else None
 
 DIFF = """\
 diff --git a/game/sites/sites.toml b/game/sites/sites.toml
@@ -67,6 +69,7 @@ Prose naming f_80006000 is not a row.
 """
 
 
+@unittest.skipUnless(NUMPY, "update_map.py needs numpy (requirements.txt)")
 class FunctionMap(unittest.TestCase):
     def test_pr_targets(self):
         # (pr_targets reads sites, entry hooks, switches and description rows, and only this build's sites)
