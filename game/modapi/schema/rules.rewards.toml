@@ -28,4 +28,4 @@ ArgumentError, as is a dungeon's item by Longshot's name (`Item_Dungeon_SmallKey
 give it with `items.grant`), since a chest given an item the game cannot make stays shut."""
 params = [{ name = "rule", type = "RewardRule", doc = "The reward: which place, and what it gives." }]
 returns = { type = "Rule", doc = "The reward, to remove later (`remove()` of `longshot/rules`, or `using`)." }
-throws = ["LimitError", "ClaimError"]
+throws = ["ArgumentError", "LimitError", "ClaimError"]
