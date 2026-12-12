@@ -384,7 +384,7 @@ impl Services {
                 let fade = released.as_ref().map_or(0.0, |r| r.1);
                 // (the manager the stop was made on is gone: nothing to take back)
                 if now == Some(m) && !game_core::call::music::start(&mut own, fade).unwrap_or(false) {
-                    host_sys::log::warn("mods: the game's music could not be let play again (no sound manager)");
+                    host_sys::log::warn("mods: the game's music could not be let play again (its start call failed)");
                 } else if now == Some(m) {
                     let after = game_core::call::music::suspended();
                     let who = released.map_or_else(|| "a mod".to_string(), |r| r.0.to_string());
