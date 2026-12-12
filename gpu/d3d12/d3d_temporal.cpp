@@ -11,8 +11,7 @@
 //  - at the upscale (temporal_upscale), XeSS's inputs at the render size, in one pass (dlss_prep.comp): the colour, the
 //    network's input as it samples it (the square root of the tonemapped scene: LDR); the depth, as a float image; and the
 //    camera's motion, the scene depth taken back through the frame before's camera (dlss_math.h reprojection, this frame's
-//    jitter off). What moves by itself (the skinned draws) has the motion of what is behind it: the Vulkan back end's actor
-//    motion is not here yet
+//    jitter off); then the characters' own motion drawn over it (d3d_actor.cpp)
 //  - XeSS's picture at the output's size (d3d_xess.cpp), squared back into the network's output (dlss_out.comp)
 //  - the jitter: while XeSS draws, the host shears the game's projection by a sub-pixel offset each frame
 //    (temporal_jitter_sample, host/rx_backend.c hos_dlss_jitter_clip), read back from the camera's block. It is made for the
@@ -34,6 +33,7 @@
 #include <utility>
 #include <vector>
 
+#include "d3d_actor.h"
 #include "d3d_options.h"
 #include "d3d_xefg.h"
 #include "d3d_xess.h"
@@ -43,6 +43,8 @@
 #include "../vk/temporal_jitter.h"
 #include "../vk/shaders/dlss_out_comp_spv.h"
 #include "../vk/shaders/dlss_prep_comp_spv.h"
+#include "../vk/shaders/sharpen_comp_spv.h"
+#include "../vk/world_depth.h"   // (model_of: a depth as a distance)
 
 namespace d3d {
 
@@ -95,6 +97,7 @@ struct Chain {
     Scene scene;
     uint32_t out_w = 0, out_h = 0;   // the gameplay upscale's output, as last seen (the scene's draws are 1 to 3 times smaller)
     Image color, depth, motion, output;
+    Image unsharp;                   // (the picture in linear light before the Sharpness row's pass; made while it is above 0)
     std::vector<std::pair<uint64_t, ID3D12Resource*>> retired;   // (images made again: let go once the GPU is past the value)
     int64_t last_frame = 0;          // the presents counted when XeSS last drew (0: none, a new history)
     uint64_t last_out = 0;           // (the picture it drew into then)
@@ -147,7 +150,7 @@ void let_go(Chain& s, Image& im) {
 bool stop(Chain& s, const char* why) {
     s.failed = true;
     logf("d3d12: Intel XeSS: %s: the upscale stand-in from now on", why);
-    for (Image* im : {&s.color, &s.depth, &s.motion, &s.output}) let_go(s, *im);
+    for (Image* im : {&s.color, &s.depth, &s.motion, &s.output, &s.unsharp}) let_go(s, *im);
     xess_tidy(true);
     return false;
 }
@@ -164,6 +167,7 @@ bool make(Chain& s, Image& im, DXGI_FORMAT format, uint32_t w, uint32_t h, const
     rd.Format = format;
     rd.SampleDesc.Count = 1;
     rd.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+    if (format == DXGI_FORMAT_R16G16_FLOAT) rd.Flags |= D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;   // (the motion: d3d_actor.cpp)
     if (!device_ok(dev.dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr,
                                                     IID_PPV_ARGS(im.res.put())),
                    what)) {
@@ -283,8 +287,9 @@ void temporal_follow() {
     } else if (!want && temporal_on) {
         temporal_on = false;
         s.last_frame = 0, s.scene.valid = false;
+        actor_forget();
         if (!failed) {   // (a failure let them go: stop)
-            for (Image* im : {&s.color, &s.depth, &s.motion, &s.output}) let_go(s, *im);
+            for (Image* im : {&s.color, &s.depth, &s.motion, &s.output, &s.unsharp}) let_go(s, *im);
             xess_tidy(true);
             logf("d3d12: Intel XeSS: off (the Upscaler row): %s from now on",
                  temporal_stretch() ? "a plain linear stretch" : "the upscale stand-in");
@@ -298,6 +303,11 @@ void temporal_follow() {
 bool temporal_stretch() { return options_upscaler_off() && !temporal_on; }
 
 bool temporal_full_scale() { return temporal_on && native && !st().failed.load(std::memory_order_relaxed); }
+
+bool temporal_scene_size(DXGI_FORMAT format, uint32_t width, uint32_t height) {
+    const Chain& s = st();
+    return format == DXGI_FORMAT_R11G11B10_FLOAT && mkwvk::dlss_checks::scene_size_fits(width, height, s.out_w, s.out_h);
+}
 
 void temporal_note_scene(const Target* color0, DXGI_FORMAT format, uint32_t width, uint32_t height, Target* depth,
                          uint32_t depth_level, uint64_t camera, uint64_t camera_size) {
@@ -400,16 +410,38 @@ bool temporal_upscale(uint64_t program, const nvn_tex& in, const nvn_view* in_vi
     flush_barriers(l, b);
     const D3D12_SAMPLER_DESC samplers[2] = {point_sampler(), point_sampler()};
     // (its views: the scene as the network samples it and its depth, then the colour, depth and motion it writes)
-    const bool prepped = builtin_dispatch(
-        prep,
-        [&](const D3D12_CPU_DESCRIPTOR_HANDLE* at) {
-            if (!texture_srv(&in, in_view, D3D12_SRV_DIMENSION_TEXTURE2D, at[0]) || !depth_srv(k.depth, at[1])) return false;
-            uav(s.color, at[2]), uav(s.depth, at[3]), uav(s.motion, at[4]);
-            return true;
-        },
-        samplers, &pc, sizeof pc, (rw + 7) / 8, (rh + 7) / 8);
+    const auto prepare = [&] {
+        return builtin_dispatch(
+            prep,
+            [&](const D3D12_CPU_DESCRIPTOR_HANDLE* at) {
+                if (!texture_srv(&in, in_view, D3D12_SRV_DIMENSION_TEXTURE2D, at[0]) || !depth_srv(k.depth, at[1])) return false;
+                uav(s.color, at[2]), uav(s.depth, at[3]), uav(s.motion, at[4]);
+                return true;
+            },
+            samplers, &pc, sizeof pc, (rw + 7) / 8, (rh + 7) / 8);
+    };
+    const bool prepped = prepare();
     if (!prepped) return fail(s, "its inputs were not made: the scene or its depth was refused");
     if (!(l = cmd())) return false;   // (the dispatch may have sent the list on and opened another)
+    // (the characters' own motion over the camera's: d3d_actor.cpp)
+    to(s.depth, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, b), to(s.motion, D3D12_RESOURCE_STATE_RENDER_TARGET, b);
+    flush_barriers(l, b);
+    ActorPass actors;
+    actors.scene_depth = k.depth, actors.depth = s.depth.res.get(), actors.motion = s.motion.res.get();
+    actors.width = rw, actors.height = rh, actors.current = k.cam.current, actors.before = previous;
+    actors.jitter[0] = k.cam.jitter[0], actors.jitter[1] = k.cam.jitter[1];
+    actors.history = motion, actors.last = s.last_frame;
+    actor_draw(actors);
+    list_state_lost();
+    if (!(l = cmd())) return false;
+    // (RX_D3D12_MOTION_VIEW=1: the motion shown as the picture, red across and green down, 16 pixels at the brightest)
+    static const bool motion_view = env_on("RX_D3D12_MOTION_VIEW");
+    if (motion_view) {
+        to(s.depth, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, b), to(s.motion, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, b);
+        flush_barriers(l, b);
+        pc.flags = 4;
+        if (!prepare() || !(l = cmd())) return fail(s, "its motion was not shown");
+    }
     for (Image* im : {&s.color, &s.depth, &s.motion}) to(*im, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, b);
     flush_barriers(l, b);
 
@@ -447,18 +479,64 @@ bool temporal_upscale(uint64_t program, const nvn_tex& in, const nvn_view* in_vi
              k.cam.far_z, k.cam.fov_y * 57.29578f);
     }
     // (XeSS's picture, square-root encoded as its input was, squared back into the network's output: its R11G11B10F image)
+    // With the Sharpness row above 0 into an image of the chain's own, which AMD's RCAS then reads (sharpen.comp, the Vulkan back
+    // end's vk_sharpen.cpp): before the HUD and before XeSS-FG's frames
+    const int sharpness = std::clamp(settings_now().sharpness, 0, 100);
+    static BuiltinPass* sharpen = nullptr;
+    if (sharpness && !sharpen)
+        sharpen = builtin_pass("the Sharpness row (sharpen.comp)", SHARPEN_COMP_SPV, sizeof SHARPEN_COMP_SPV / 4, 2, 1);
+    const bool sharp = sharpness && sharpen &&
+                       make(s, s.unsharp, DXGI_FORMAT_R11G11B10_FLOAT, ow, oh, "CreateCommittedResource (the picture to sharpen)");
     const int32_t opc[2] = {(int32_t)ow, (int32_t)oh};
     const D3D12_SAMPLER_DESC osamp = point_sampler();
-    const bool written = builtin_dispatch(
+    bool written = builtin_dispatch(
         outp,
         [&](const D3D12_CPU_DESCRIPTOR_HANDLE* at) {
             srv(s.output, at[0]);
+            if (sharp) return uav(s.unsharp, at[1]), true;
             ImageUse u;
             u.as = DXGI_FORMAT_R11G11B10_FLOAT;
             u.written = true;
             return texture_uav(&out, out_view, u, at[1]);
         },
         &osamp, opc, sizeof opc, (ow + 7) / 8, (oh + 7) / 8);
+    if (written && sharp) {
+        struct {
+            float model[4], jitter[2];
+            int32_t size[2];
+            float amount, sky;
+            int32_t deep;
+        } sc{};
+        static_assert(sizeof sc == 11 * 4, "sharpen.comp's push constants");
+        sc.size[0] = (int32_t)ow, sc.size[1] = (int32_t)oh, sc.amount = (float)sharpness / 100.0f;
+        const world_depth::Model m = world_depth::model_of(k.cam.projection);
+        if (m.ok) {   // (by depth: the sky left alone, what is far and outlines less; vk_sharpen.cpp scene_depth)
+            sc.sky = (float)std::min(1e9, std::max(world_depth::view_distance(m, 0.0), world_depth::view_distance(m, 1.0)));
+            sc.model[0] = (float)m.a, sc.model[1] = (float)m.b, sc.model[2] = (float)rw, sc.model[3] = (float)rh;
+            sc.jitter[0] = k.cam.jitter[0] * 0.5f, sc.jitter[1] = k.cam.jitter[1] * -0.5f;
+            sc.deep = 1;
+        }
+        if (!(l = cmd())) return false;
+        for (Image* im : {&s.unsharp, &s.depth}) to(*im, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, b);
+        flush_barriers(l, b);
+        written = builtin_dispatch(
+            sharpen,
+            [&](const D3D12_CPU_DESCRIPTOR_HANDLE* at) {
+                srv(s.unsharp, at[0]), srv(s.depth, at[1]);
+                ImageUse u;
+                u.as = DXGI_FORMAT_R11G11B10_FLOAT;
+                u.written = true;
+                return texture_uav(&out, out_view, u, at[2]);
+            },
+            samplers, &sc, sizeof sc, (ow + 7) / 8, (oh + 7) / 8);
+        static int told = -1;
+        if (written && told != sharpness) {
+            told = sharpness;
+            logf("d3d12: sharpness: %d%% on the 3D scene before the HUD, %ux%u, %s", sharpness, ow, oh,
+                 m.ok ? "by the scene's depth" : "no scene depth");
+        }
+        if ((l = cmd())) to(s.unsharp, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, b), to(s.depth, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, b);
+    }
     if ((l = cmd())) {
         to(s.output, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, b);
         flush_barriers(l, b);

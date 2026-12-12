@@ -54,6 +54,9 @@ bool temporal_full_scale();
 void temporal_note_scene(const Target* color0, DXGI_FORMAT format, uint32_t width, uint32_t height, Target* depth,
                          uint32_t depth_level, uint64_t camera, uint64_t camera_size);
 
+/// (replay_mu) Whether a target of that view format and size can be the scene the gameplay upscale takes
+bool temporal_scene_size(DXGI_FORMAT format, uint32_t width, uint32_t height);
+
 /// (replay_mu, d3d_draw.cpp upscale_stub) the game's gameplay upscale, a network that does not run here, drawn by XeSS instead:
 /// from in (the network's input, the scene as it samples it) into out (its picture). false: not this time (the reason is
 /// logged), the stand-in draws it

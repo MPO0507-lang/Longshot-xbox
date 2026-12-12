@@ -26,6 +26,7 @@
 #include "d3d_draw.h"
 #include "d3d_recorder.h"
 #include "d3d_pipeline.h"
+#include "d3d_actor.h"      // (the characters' motion)
 #include "d3d_temporal.h"
 
 #include "spirv_to_dxil.h"   // (the runtime data's layout)
@@ -4857,6 +4858,9 @@ static bool draw_one(const State& s, const Attachment color[8], const Attachment
     }
     ID3D12PipelineState* pso = pipe->pso.get();
     if (!pso) return left(st_no_pipeline, "no pipeline");
+    // (a character's draw into the scene, for its motion: d3d_actor.cpp. Only a draw that is made: one left out shows nothing)
+    if (temporal_on && tg.nrt && tg.ct[0] && tg.ds && !tg.ds_level && temporal_scene_size(tg.rtv[0], tg.width, tg.height))
+        actor_note(s, p->key, a, tg.ds);
 
     // what it takes from the rings: descriptors, and its indices and vertices unless the pools opened in place hold them as the
     // copies would have them (geometry_in_place): read where they are then
@@ -7142,6 +7146,42 @@ void draw_spans(std::vector<VaSpan>& out) {
             const uint64_t at = gpu_start(h.get()).ptr;
             out.push_back({at, at + (uint64_t)kSamplers * samp_step, "the shaders' samplers (a heap of them)"});
         }
+}
+
+bool own_take(const std::function<bool()>& take) { return setup() && take_all(take); }
+
+bool own_view(D3D12_CPU_DESCRIPTOR_HANDLE* cpu, D3D12_GPU_DESCRIPTOR_HANDLE* gpu) {
+    const uint64_t at = views.alloc(1, 1);
+    if (at == kNone) return false;
+    *cpu = view_at(at), *gpu = view_gpu_at(at);
+    return true;
+}
+
+bool ranges_in_place(const GuestRange* r, size_t n, D3D12_GPU_VIRTUAL_ADDRESS* va) {
+    constexpr D3D12_RESOURCE_STATES kRead = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_INDEX_BUFFER;
+    ID3D12GraphicsCommandList* l = cmd();
+    if (!l) return false;
+    BarrierBatch bb;
+    int64_t mirrored = 0;
+    for (size_t i = 0; i < n; i++) {
+        va[i] = 0;
+        uint64_t at = 0, avail = 0;
+        ID3D12Resource* b = inplace_buffer(r[i].addr, &at, &avail);
+        if (!b || !r[i].bytes || avail < r[i].bytes || live_over(r[i].addr, r[i].addr + r[i].bytes)) continue;
+        if (mirrors_wanted()) b = mirror_read(b, r[i].addr - at, r[i].addr + avail, r[i].addr, r[i].addr + r[i].bytes, &mirrored);
+        va[i] = b->GetGPUVirtualAddress() + at;
+        bb.add(l, b, kRead);
+    }
+    bb.send(l);
+    return true;
+}
+
+ID3D12GraphicsCommandList* own_list() {
+    ID3D12GraphicsCommandList* l = cmd_direct();
+    if (!l) return nullptr;
+    ID3D12DescriptorHeap* heaps[2] = {view_heap.get(), samp_heap};
+    l->SetDescriptorHeaps(2, heaps);
+    return l;
 }
 
 void list_state_lost() {

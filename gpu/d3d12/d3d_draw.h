@@ -2,6 +2,8 @@
 // them. Everything here runs under replay_mu, on the open command list.
 #pragma once
 
+#include <functional>
+
 #include "d3d_internal.h"
 
 namespace d3d {
@@ -15,6 +17,20 @@ struct DrawArgs {
     int base_vertex = 0, base_instance = 0, instances = 1;
     uint64_t ibuf = 0;     // the index buffer's GPU address
 };
+
+/// For a graphics pass of the back end's own (d3d_actor.cpp), under replay_mu:
+/// what it takes from the rings, taken again when the open list went to the GPU on the way (d3d_draw.cpp take_all)
+bool own_take(const std::function<bool()>& take);
+/// (in own_take) a slot of the view ring: where the CPU writes its view and where a root table points at it; false: no room
+bool own_view(D3D12_CPU_DESCRIPTOR_HANDLE* cpu, D3D12_GPU_DESCRIPTOR_HANDLE* gpu);
+struct GuestRange {
+    uint64_t addr = 0, bytes = 0;
+};
+/// (in own_take) where the GPU reads each range of the game's memory as a root SRV or an index buffer: the pool opened in place or
+/// its mirror, put in that state on the open list; 0 for a range that cannot be (no such pool, or a live copy over it). false: no list
+bool ranges_in_place(const GuestRange* r, size_t n, D3D12_GPU_VIRTUAL_ADDRESS* va);
+/// The open list itself with the back end's descriptor heaps set; list_state_lost() once the pass is recorded. null: none
+ID3D12GraphicsCommandList* own_list();
 
 /// A mesh draw as the op stream gives it (NOP_DRAW_MESH, nvn_p_draw_mesh). kind 0: direct, x the first task workgroup and y the
 /// count; 1: indirect, {count, first} at `indirect`, which a GPU pass may write; 2: the same with a draw count at count_addr

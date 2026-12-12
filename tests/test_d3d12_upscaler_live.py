@@ -108,6 +108,7 @@ void temporal_start();
 void temporal_follow();
 bool temporal_stretch();
 bool temporal_full_scale();
+void actor_forget() {}   // (the characters' motion let go: d3d_actor.cpp)
 bool xefg_making();
 void xefg_present(uint32_t id, bool picture_ok);
 void xefg_presented();
