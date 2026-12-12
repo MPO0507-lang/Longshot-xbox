@@ -347,6 +347,15 @@ replace = [["(pull[t] > 8000) << (40 + t)", "(pull[t] > 32767) << (40 + t)"]]
 name = "a worn stick's drift marks its controller used"
 replace = [["v[k] > 16384 ? 1 : v[k] < -16384 ? 2 : 0", "v[k] > 0 ? 1 : v[k] < 0 ? 2 : 0"]]
 
+# (the poll's order: use judged by the stick's own travel, then Stick range)
+[pad_used_poll]
+source = "host/pad_sdl.c"
+between = ["            pad_used(i, sig, v, pull, now);   /* (by the stick", "            /* Camera inversion changes output"]
+
+[[pad_used_poll.mutant]]
+name = "a stick's use judged after Stick range"
+replace = [["            pad_used(i, sig, v, pull, now);   /*", "            hos_stick_range(HOS_SETTING(stick_range, 100), v);\n            pad_used(i, sig, v, pull, now);   /*"]]
+
 [pad_used_switch2]
 source = "host/pad_sdl.c"
 between = ["        state_switch2_pro = status_pad >= 0", "        for (int i = 0; i < MAX_PADS; i++)"]

@@ -71,6 +71,8 @@ pub(crate) struct SettingsHostService {
     pending_kept: Option<(PendingKey, Vec<String>)>,
     /// `prompt_face`'s answer kept for its frame.
     face_kept: Option<(u64, i32)>,
+    /// `switch2_pro`'s answer kept for its frame.
+    switch2_pro_kept: Option<(u64, bool)>,
     /// `decls()` answers cached for the current `generation` (cleared whenever `generation` moves on), keyed by
     /// `(mod_id, keys, pages)`. Since `Json::tree` wraps an `Arc<serde_json::Value>`, cache hits are an `Arc::clone`.
     decls_gen: u64,
@@ -1178,6 +1180,20 @@ impl Services {
         face
     }
 
+    /// Whether the controller used last is a Switch 2 Pro Controller, one answer a frame: the controllers are polled on
+    /// a thread of their own, and a step's fact and the rows it builds must name the same one.
+    fn switch2_pro(&self) -> bool {
+        let frame = self.frame_no.get();
+        if let Some((f, yes)) = self.settings_host.borrow().switch2_pro_kept
+            && f == frame
+        {
+            return yes;
+        }
+        let yes = hb::switch2_pro_used();
+        self.settings_host.borrow_mut().switch2_pro_kept = Some((frame, yes));
+        yes
+    }
+
     /// [`Self::prompt_face`] worked out.
     fn prompt_face_now(&self) -> i32 {
         // (Button prompts applies at the next start: the face this run shows is the start's choice)
@@ -1428,7 +1444,7 @@ impl Services {
         if matches!(r.kind, SettingKind::Binding { .. })
             && let Some(button) = hb::button_of(&r.key)
         {
-            j["text"] = text_json(&binding_text(button, self.prompt_face(), hb::switch2_pro_used()));
+            j["text"] = text_json(&binding_text(button, self.prompt_face(), self.switch2_pro()));
             return;
         }
         let missing = self.missing_now(r, j, status, caps);
@@ -1561,7 +1577,7 @@ impl Services {
         f[Fact::FogAreaLoaded as usize] = i64::from(at.as_ref().is_some_and(|a| a.fog_area_loaded()));
         f[Fact::DynamicResolution as usize] = at.and_then(|a| a.dynamic_resolution()).map_or(-1, i64::from);
         f[Fact::PromptFace as usize] = i64::from(self.prompt_face());
-        f[Fact::Switch2Pro as usize] = i64::from(hb::switch2_pro_used());
+        f[Fact::Switch2Pro as usize] = i64::from(self.switch2_pro());
         f[Fact::Gyro as usize] = i64::from(host_sys::input::gyro_status());
         f[Fact::CapsState as usize] = caps_hashes().1;
         use std::hash::{Hash, Hasher};
@@ -2058,7 +2074,7 @@ impl SettingsHostApi for Services {
 
     fn binding(&self, cx: &mut CallCx<'_>, key: &str) -> ApiResult<Json> {
         let Some(button) = hb::button_of(key) else { return Ok(Json::null()) };
-        let mut b = binding_json(self.service_row(key).as_ref(), button, self.prompt_face(), hb::switch2_pro_used());
+        let mut b = binding_json(self.service_row(key).as_ref(), button, self.prompt_face(), self.switch2_pro());
         b = self.said(cx.mod_id, b, &["pad", "keys", "toggle"]);
         if let Some(inputs) = b["inputs"].as_array_mut() {
             for i in inputs {
@@ -2071,7 +2087,7 @@ impl SettingsHostApi for Services {
     fn bind_question(&self, cx: &mut CallCx<'_>, key: &str, slot: i64, input: &Json) -> ApiResult<String> {
         let (slot, code) = input_code(slot, input)?;
         let Some(button) = hb::button_of(key) else { return Ok(String::new()) };
-        Ok(self.say(cx.mod_id, &binding_question(button, slot, code, self.prompt_face(), hb::switch2_pro_used())))
+        Ok(self.say(cx.mod_id, &binding_question(button, slot, code, self.prompt_face(), self.switch2_pro())))
     }
 
     fn bind(
@@ -3152,6 +3168,7 @@ mod tests {
         }
         let mut pushed = |yes: bool| {
             hb::fake::use_switch2_pro(yes);
+            services.frame_no.set(services.frame_no.get() + 1);
             told.0.clear();
             services.settings_host_step(&main, &mut told);
             told.0.iter().any(|(e, p)| *e == rows_changed && p["rows"].get("bind_a").is_some())
@@ -3160,6 +3177,18 @@ mod tests {
         assert!(pushed(true), "a Switch 2 Pro Controller");
         assert!(!pushed(true), "still that one");
         assert!(pushed(false), "another again");
+        // (used while a step builds its rows, by the controllers' thread: the rows name the one the step's fact says, and
+        //  the next frame's the new one)
+        let named = |services: &Services| {
+            let rows = services.menu_rows();
+            services.rows_raw(&rows, &RowIndex::of(&rows), &["bind_a"])[0]["text"]["key"].to_string().contains("GR")
+        };
+        services.frame_no.set(services.frame_no.get() + 1);
+        let _ = services.row_facts();
+        hb::fake::use_switch2_pro(true);
+        assert!(!named(&services), "the same frame");
+        services.frame_no.set(services.frame_no.get() + 1);
+        assert!(named(&services), "the next");
         hb::fake::reset();
     }
 

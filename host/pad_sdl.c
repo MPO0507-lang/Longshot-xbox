@@ -1088,6 +1088,7 @@ static void pads_poll(void) {
                the dead zone. Values are already clamped and the circle keeps them, so this changes nothing otherwise. */
             hos_filter_stick((int16_t)v[0], (int16_t)v[1], z, v);
             hos_filter_stick((int16_t)v[2], (int16_t)v[3], z, v + 2);
+            pad_used(i, sig, v, pull, now);   /* (by the stick's own travel: not Stick range's, nor an inverted camera's) */
             hos_stick_range(HOS_SETTING(stick_range, 100), v);   /* (the menu's Stick range: once, after the dead zone) */
             /* Camera inversion changes output, not whether the physical stick crossed its rest position. Otherwise
                toggling the setting admits a held phantom axis, which stays admitted after the setting is restored. */
@@ -1095,7 +1096,6 @@ static void pads_poll(void) {
             if (inv_y) v[3] = -v[3];
             for (int k = 0; k < 4; k++)
                 if ((v[k] < 0 ? -v[k] : v[k]) > (s[k] < 0 ? -s[k] : s[k])) s[k] = v[k];
-            pad_used(i, sig, v, pull, now);
             /* (longshot) what plays its vibration: chosen again each poll (host/vibration.h), then played */
             if (pull[1] * 1000 / 32767 > pulled) pulled = pull[1] * 1000 / 32767;
             lights_poll(i, lights, have_rgb ? rgb : NULL, now);

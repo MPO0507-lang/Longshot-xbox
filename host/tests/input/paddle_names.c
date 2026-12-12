@@ -11,6 +11,17 @@ typedef struct { uint16_t vendor, product; int64_t used_ns; uint64_t input_sig; 
 static const Pad ELITE = {0x045e, 0x0b00, 0, 0}, SWITCH2_PRO = {0x057e, 0x2069, 0, 0};
 static Pad pads[MAX_PADS];
 #include "cut/pad_used.inc"
+/* one pad's sticks as the poll takes them, Stick range at 70% */
+#define HOS_SETTING(field, otherwise) 70
+typedef long LONG;
+static LONG InterlockedExchange(volatile LONG *to, LONG v) { const LONG was = *to; *to = v; return was; }
+static volatile LONG pad_left_raw[2];
+#include "cut/stick_range.inc"
+static void poll_sticks(int i, int32_t v[4], int64_t now) {
+    const uint64_t sig = 0;
+    static const int pull[2];
+#include "cut/pad_used_poll.inc"
+}
 static int names_switch2(int count) {
     int64_t status_used = -1;
     int status_pad = -1, state_switch2_pro = 0;
@@ -59,6 +70,16 @@ int main(void) {
     pad_used(0, 0, rest, none, 10);
     CHECK(names_switch2(2));
     pad_used(0, 0, push, none, 11);
+    CHECK(!names_switch2(2));
+    /* the Elite's stick at 37% of its way: no use, though Stick range makes it 52% for the game; at 55% it is */
+    CHECK(poll(12, 0, 0, 2, 0));
+    poll_sticks(0, (int32_t[4]){0}, 13);
+    poll_sticks(1, (int32_t[4]){0}, 14);
+    CHECK(names_switch2(2));
+    int32_t tilt[4] = {12000};
+    poll_sticks(0, tilt, 15);
+    CHECK(tilt[0] == 17142 && names_switch2(2));
+    poll_sticks(0, (int32_t[4]){18000}, 16);
     CHECK(!names_switch2(2));
     return LS_DONE();
 }
