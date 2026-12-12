@@ -29,6 +29,7 @@
  "Floors": "Étages",
  "Link": "Link",
  "The map cannot be read now.": "La carte ne se lit pas pour l'instant.",
+ "The game has no picture of the whole dungeon: its floors have.": "Le jeu n'a pas d'image du donjon entier, seulement de ses étages.",
  "The game's map screen has no map for this list.": "L'écran de carte du jeu n'a pas de carte pour cette liste.",
  "No line shown here has a place on this map.": "Aucune ligne montrée ici n'a de place sur cette carte.",
  "Close": "Fermer",

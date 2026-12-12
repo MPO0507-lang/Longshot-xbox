@@ -401,6 +401,16 @@ export function floorAt(floors: readonly Level[], y: number): number {
   return at;
 }
 
+/** The view a map opens on (0: the whole of it; i: its floor i - 1): the whole when the game has its picture or the
+ *  map has no floors, else the floor Link is on (`linkFloor`; -1: not in it, or not known), else the first floor the
+ *  game has a picture of; the whole stays one choice away, for the points whose floor is not known */
+export function firstView(picture: string | null, floors: readonly { back: string | null; main: string | null }[],
+  linkFloor: number): number {
+  if (picture || !floors.length)
+    return 0;
+  return (linkFloor >= 0 ? linkFloor : floors.findIndex((f) => f.main || f.back)) + 1;
+}
+
 /** Where points at `at` (pixels) are drawn in a box `w` x `h`: each kept half its `size` inside the box (a point in the
  *  picture's see-through edge lies past it), and those at one spot fanned out inside it (spread) */
 export function pointsIn(at: readonly (readonly [number, number])[], w: number, h: number, size: number): [number, number][] {

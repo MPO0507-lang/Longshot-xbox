@@ -8,9 +8,9 @@ import log from "longshot/log";
 import { LimitError } from "longshot";
 import { catalogue, lists, text } from "longshot/progress";
 import { registry } from "longshot/mods";
-import { DOORS, MARK_LABEL_BYTES, PlacementReads, Texts, areaMaps, areaOf, catalogueOf, cell, doorKey, fitted, floorAt,
-  floorOf, fullName, groups, headingOn, kindCount, kindOf, mapAreaOf, mapIconOf, mapPoints, markLabel, marks, nearestArea,
-  onFrame, placeId, placeIn, placesOf, pointsIn, spread, zones } from "../src/view";
+import { DOORS, MARK_LABEL_BYTES, PlacementReads, Texts, areaMaps, areaOf, catalogueOf, cell, doorKey, firstView,
+  fitted, floorAt, floorOf, fullName, groups, headingOn, kindCount, kindOf, mapAreaOf, mapIconOf, mapPoints, markLabel,
+  marks, nearestArea, onFrame, placeId, placeIn, placesOf, pointsIn, spread, zones } from "../src/view";
 import type { Line, Show, State } from "../src/view";
 
 const TITLE = "Done and left";
@@ -304,6 +304,16 @@ export default {
     assert.equal(floorAt([{ y: null, places: [], rooms: [] }], 5), -1, "no height known");
   },
 
+  // (a dungeon the game has floor pictures of and no whole one opened on its whole view: points over nothing)
+  "a map opens on its whole picture, else on Link's floor, else on its first floor pictured": async (_game, assert) => {
+    const lv = (back: string | null, main: string | null) => ({ back, main });
+    const floors = [lv(null, null), lv("D_1F_back", "D_1F"), lv(null, "D_B1")];
+    assert.equal(firstView("D_00", floors, 2), 0, "the whole dungeon's picture: the whole");
+    assert.equal(firstView(null, [], -1), 0, "an area: its picture");
+    assert.equal(firstView(null, floors, 2), 3, "no whole picture: Link's floor (B1)");
+    assert.equal(firstView(null, floors, -1), 2, "nor Link in it: the first floor pictured (1F)");
+  },
+
   // (a 69-byte label of the catalogue's: the registry took it, the marker layer drew no mark)
   "a mark's label fits the marker layer's bytes, cut at a character's end": async (_game, assert) => {
     // (UTF-8's length, as encodeURIComponent writes it: a lone half of a pair would throw)
@@ -379,6 +389,8 @@ export default {
     // (its button: a mark in Longshot's markers, which the game draws in the world, until the chest is opened)
     await markIt(game);
     assert.deepEqual(markers(), [{ x: 5, y: 0, z: 0, map: VALLEY, label: "Piece of Heart: Cliff Chest", color: "#e9b949" }]);
+    assert.deepEqual(game.markers, [{ x: 5, y: 0, z: 0, map: VALLEY, label: "Piece of Heart: Cliff Chest" }],
+      "drawn by the game's marker reader");
     assert.ok(game.ui.text().includes("Remove the mark"), "the card says it is marked");
     const point = game.ui.find({ kind: "Pressable", label: "Cliff Chest" });
     assert.equal(point.children?.length, 2, "its point marked too (its icon, the mark's dot)");

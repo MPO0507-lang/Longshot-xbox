@@ -29,6 +29,7 @@
  "Floors": "층",
  "Link": "링크",
  "The map cannot be read now.": "지금은 지도를 읽을 수 없습니다.",
+ "The game has no picture of the whole dungeon: its floors have.": "던전 전체 이미지는 없고 각 층의 이미지만 있습니다.",
  "The game's map screen has no map for this list.": "게임의 지도 화면에 이 목록의 지도가 없습니다.",
  "No line shown here has a place on this map.": "여기 표시된 항목 중 이 지도에 위치가 있는 것이 없습니다.",
  "Close": "닫기",

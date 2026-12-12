@@ -26,7 +26,7 @@ import { global as store } from "longshot/storage";
 import { areaMap, areaPlaces, brokenWhy, catalogueNow, closeWindow, follow, hereNow, isMarked, load, onChange, openWindow,
   placeName, statesNow, textsNow, toggleMark, windowOpen } from "./shared";
 import type { AreaMap, Place } from "./shared";
-import { KIND_ICONS, SHOWS, STORY, areaMaps, cell, current, fitted, floorAt, floorOf, fullName, groups, headingOn,
+import { KIND_ICONS, SHOWS, STORY, areaMaps, cell, current, firstView, fitted, floorAt, floorOf, fullName, groups, headingOn,
   kindCount, kindOf, mapAreaOf, mapIconOf, mapPoints, nextStep, onFrame, placeIn, pointsIn, zones } from "./view";
 import type { Catalogue, MapPoint, Show, State, Zone } from "./view";
 import { hideCorner, named } from "./companions";
@@ -544,7 +544,9 @@ function MapTab({ c, states, chosen, rows, pickRow, arrive, arrived, onPick }: {
   const pickedLine = (rows[pickRow] as { line?: number } | undefined)?.line;
   const picked = points.find((p) => p.line === pickedLine) ?? points[0];
   const floors = frame?.floors ?? [];
-  const floor = shownFloor.key === chosen ? shownFloor.i : 0;
+  const me = playerState()?.position;
+  const floor = shownFloor.key === chosen ? shownFloor.i : firstView(frame?.picture ?? null, floors,
+    me && (g.map ?? "").split("_")[0] === mapAreaOf(chosen) ? floorAt(floors, me.y) : -1);
   const setFloor = (i: number): void => setShownFloor({ key: chosen, i });
   // (a floor shown: its own points)
   const shown = floor && here ? points.filter((p) => {
@@ -578,6 +580,9 @@ function MapTab({ c, states, chosen, rows, pickRow, arrive, arrived, onPick }: {
           {box ? <MapPicture c={c} states={states} chosen={chosen} frame={frame} floor={floor - 1}
             box={box} points={shown} picked={picked} arrive={arrive} arrived={arrived} onPick={onPick}
             marked={shown.filter((p) => isMarked(c.lines[p.line].id)).map((p) => p.line)} /> : null}
+          {!floor && floors.length > 0 && !frame.picture
+            ? <Text style={[s.muted, s.note]}>{t("The game has no picture of the whole dungeon: its floors have.")}</Text>
+            : null}
         </Box>
       </Box>
       {picked ? <Detail c={c} states={states} line={picked.line}

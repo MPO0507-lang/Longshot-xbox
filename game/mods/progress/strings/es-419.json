@@ -29,6 +29,7 @@
  "Floors": "Pisos",
  "Link": "Link",
  "The map cannot be read now.": "Ahora no se puede leer el mapa.",
+ "The game has no picture of the whole dungeon: its floors have.": "El juego no tiene imagen de la mazmorra entera, solo de sus pisos.",
  "The game's map screen has no map for this list.": "La pantalla de mapa del juego no tiene un mapa para esta lista.",
  "No line shown here has a place on this map.": "Ninguna línea que se muestra aquí tiene un lugar en este mapa.",
  "Close": "Cerrar",

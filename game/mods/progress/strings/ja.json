@@ -29,6 +29,7 @@
  "Floors": "フロア",
  "Link": "リンク",
  "The map cannot be read now.": "今はマップを読み込めません。",
+ "The game has no picture of the whole dungeon: its floors have.": "ダンジョン全体の画像はありません。各フロアの画像のみです。",
  "The game's map screen has no map for this list.": "ゲームのマップ画面には、このリストのマップがありません。",
  "No line shown here has a place on this map.": "ここに表示された項目には、このマップ上の場所がありません。",
  "Close": "閉じる",
