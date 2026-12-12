@@ -890,7 +890,7 @@ namespace {
 /// layout and format family; a cube map and a 2D array of its layers are one, as are sRGB and UNORM), and what its upload does
 /// to the texels (the Vulkan back end's format_class). Without the upload, one texture held for another at its storage and
 /// shape answered for it: at the save's spot an ASTC 5x5 texture answered an ASTC 8x6 sRGB one's draws, its texels decoded
-/// for 5x5 blocks (tests/test_d3d12_texture_upload_key.py)
+/// for 5x5 blocks (gpu/d3d12/tests/test_d3d12_texture_upload_key.py)
 struct Key {
     uint64_t gpu;
     uint32_t target, width, height, depth, levels, layout;
@@ -926,7 +926,7 @@ struct KeyHash {
 // (64 KB else); one let go gives its range back once the GPU passed the timeline's next value, and a heap left empty goes, but
 // for one. What the textures let go leave free inside the heaps the driver still counts: tex_compact gives it back, moving the
 // textures of the emptiest heap into the others. RX_D3D12_TEX_HEAPS=0: a committed resource each, as before
-// (tests/test_d3d12_tex_heaps.py)
+// (gpu/d3d12/tests/test_d3d12_tex_heaps.py)
 constexpr uint64_t kTexHeapBytes = 64ull << 20, kTexPlacedMax = 8ull << 20;
 struct TexRanges {                       // (a heap's books)
     std::map<uint64_t, uint64_t> free;   // (offset: bytes; none touches another)
@@ -1184,7 +1184,7 @@ std::unordered_map<Key, std::unique_ptr<Tex>, KeyHash> sampled;
 // with one render target there, of its shape, that target. Draws take the same textures over and over, and finding them
 // again, sampled's lookup and target_sampled's, took 4.9 % of the replay threads' time on the CPU standing still in Castle
 // Town's market, most of it waiting for memory: a lookup in either follows three pointers or more, one here reads a slot.
-// Kept while found_gen stands (tests/test_d3d12_texture_found.py)
+// Kept while found_gen stands (gpu/d3d12/tests/test_d3d12_texture_found.py)
 struct TexFound {
     Key key;
     Tex* tex;       // (no render target at its address: its texture in sampled)
@@ -1307,7 +1307,7 @@ DXGI_FORMAT bc3_view(DXGI_FORMAT rgba8) {
 // what the driver allows), the heap that holds the fewest bytes is emptied: its textures moved, largest first, a few each
 // present, into the free ranges of the fullest heaps (a copy on the GPU each, their views made again), and once empty it goes
 // (tex_heaps_trim). Only a heap whose textures all fit there, tried on copies of the heaps' books first (the Vulkan back end
-// compacts its textures' blocks the same way: VMA's defragmentation, vram_compact.h) (tests/test_d3d12_tex_heaps.py)
+// compacts its textures' blocks the same way: VMA's defragmentation, vram_compact.h) (gpu/d3d12/tests/test_d3d12_tex_heaps.py)
 constexpr uint64_t kCompactFrom = 256ull << 20, kCompactPressedFrom = 128ull << 20, kMoveBytesAPresent = 16ull << 20;
 constexpr size_t kMovesAPresent = 16, kCompactTried = 4;
 constexpr uint64_t kStuckPresents = 100;   // (a look that found no heap to empty: the next one that many presents later)

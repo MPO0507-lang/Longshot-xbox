@@ -189,6 +189,95 @@ fn rows_follow_the_list_and_scripts_start_one_a_frame() {
     assert_eq!(snap.rows[0].note, "Running.");
 }
 
+/// The start's count ([`TabSnapshot::startup_failed`]): the mods on that did not load or start, given once every mod
+/// has had its start. A switch is not a failure, made while others are still starting or later.
+#[test]
+fn the_starts_failures_are_counted_once_every_mod_has_had_its_start() {
+    let disk = Arc::new(MemDisk::new());
+    for id in ["a/lib", "a/user", "a/base", "a/after", "a/bad", "a/off"] {
+        disk.put(format!("/p/mods/{id}/main.js"), "");
+    }
+    for id in ["a/lib", "a/base", "a/bad", "a/off"] {
+        disk.put(format!("/p/mods/{id}/mod.toml"), script_mod(id, ""));
+    }
+    disk.put("/p/mods/a/user/mod.toml", script_mod("a/user", "") + "dependencies = [\"a/lib\"]\n");
+    disk.put("/p/mods/a/after/mod.toml", script_mod("a/after", "") + "dependencies = [\"a/base\"]\n");
+    disk.put("/p/mods/a/needs/mod.toml", script_mod("a/needs", "") + "dependencies = [\"a/missing\"]\n");
+    disk.put("/p/mods/a/needs/main.js", "");
+    disk.put("/p/mods/a/waits/mod.toml", script_mod("a/waits", "\"storage\""));
+    disk.put("/p/mods/a/waits/main.js", "");
+    disk.put(
+        "/p/profile.json",
+        "{\"mods\":[{\"id\":\"a/lib\",\"on\":true},{\"id\":\"a/user\",\"on\":true},{\"id\":\"a/base\",\"on\":true},\
+         {\"id\":\"a/after\",\"on\":true},{\"id\":\"a/bad\",\"on\":true},{\"id\":\"a/needs\",\"on\":true},\
+         {\"id\":\"a/waits\",\"on\":true},{\"id\":\"a/off\",\"on\":false}]}",
+    );
+    let main = MainThread::for_tests();
+    let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    prompting(&services);
+    let mut l = Loader::new(config(&disk, &[]));
+    l.start(&main, &mut services);
+    assert_eq!(l.tab().snapshot(false).startup_failed, None, "none has had its start");
+    let mut s = Scripts { fail: Some("a/bad".into()), ..Scripts::default() };
+    l.frame(&main, &mut services, &mut s);
+    l.frame(&main, &mut services, &mut s);
+    assert_eq!(s.started, ["a/lib", "a/user"]);
+    // (while others still start: a/lib off stops a/user, which had started, and a/base off before a/after's turn)
+    l.tab().edit(Edit::Switch { id: "a/lib".into(), on: false });
+    l.tab().edit(Edit::Switch { id: "a/base".into(), on: false });
+    assert_eq!(l.tab().snapshot(false).startup_failed, None, "others still to start");
+    for _ in 0..6 {
+        l.frame(&main, &mut services, &mut s);
+    }
+    let state = |l: &Loader, id: &str| l.rows()[l.row(id).unwrap()].state;
+    assert_eq!(state(&l, "a/user"), State::NotLoaded);
+    assert_eq!(state(&l, "a/after"), State::NotLoaded);
+    // (a/bad's entry threw and a/needs lacks a mod; a/waits waits for the player and a/off is off)
+    assert_eq!(l.tab().snapshot(false).startup_failed, Some(2));
+    // (nor does a switch afterwards move it)
+    l.tab().edit(Edit::Switch { id: "a/bad".into(), on: false });
+    for _ in 0..3 {
+        l.frame(&main, &mut services, &mut s);
+    }
+    assert_eq!(l.tab().snapshot(false).startup_failed, Some(2));
+}
+
+/// A mod that failed and is switched off while others still start is off, not a failure to tell of: one the start ruled
+/// out, and one whose own start failed.
+#[test]
+fn a_failed_mod_switched_off_before_the_count_is_given_is_left_out() {
+    let disk = Arc::new(MemDisk::new());
+    for id in ["a/bad", "a/one", "a/two", "a/needs", "a/kept"] {
+        disk.put(format!("/p/mods/{id}/main.js"), "");
+    }
+    for id in ["a/bad", "a/one", "a/two"] {
+        disk.put(format!("/p/mods/{id}/mod.toml"), script_mod(id, ""));
+    }
+    for id in ["a/needs", "a/kept"] {
+        disk.put(format!("/p/mods/{id}/mod.toml"), script_mod(id, "") + "dependencies = [\"a/missing\"]\n");
+    }
+    disk.put(
+        "/p/profile.json",
+        "{\"mods\":[{\"id\":\"a/bad\",\"on\":true},{\"id\":\"a/one\",\"on\":true},{\"id\":\"a/two\",\"on\":true},\
+         {\"id\":\"a/needs\",\"on\":true},{\"id\":\"a/kept\",\"on\":true}]}",
+    );
+    let main = MainThread::for_tests();
+    let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    let mut l = Loader::new(config(&disk, &[]));
+    l.start(&main, &mut services);
+    let mut s = Scripts { fail: Some("a/bad".into()), ..Scripts::default() };
+    l.frame(&main, &mut services, &mut s);
+    assert_eq!(l.rows()[l.row("a/bad").unwrap()].state, State::Failed);
+    l.tab().edit(Edit::Switch { id: "a/bad".into(), on: false });
+    l.tab().edit(Edit::Switch { id: "a/needs".into(), on: false });
+    assert_eq!(l.tab().snapshot(false).startup_failed, None, "others still to start");
+    for _ in 0..4 {
+        l.frame(&main, &mut services, &mut s);
+    }
+    assert_eq!(s.started, ["a/one", "a/two"]);
+    assert_eq!(l.tab().snapshot(false).startup_failed, Some(1), "a/kept alone");
+}
+
 #[test]
 fn a_mod_without_its_grant_waits_and_the_prompt_asks() {
     let disk = Arc::new(MemDisk::new());
@@ -5525,4 +5614,91 @@ fn a_rebuild_off_the_thread_with_no_room_leaves_the_mod_waiting() {
     assert!(served(&LAYERS, &disk, "UI/x.bin").is_none());
     assert!(note(&l, "local/grass").contains("larger than what the running game made room for"));
     assert_ne!(l.changed(), 0, "the restart that applies it is offered");
+}
+
+#[test]
+fn an_emulator_mods_asset_patch_is_not_served_as_a_file() {
+    // (a bare `romfs/` folder, the emulators' layout: its `.lspatch` is an asset patch, as in a manifest mod)
+    let disk = MemDisk::new();
+    disk.put("/p/mods/grass/romfs/Data/x.bin.LSPATCH", "patch");
+    disk.put("/p/mods/grass/romfs/Data/y.bin", "y");
+    // (romfslite/ under romfs/, as on the emulators; romfs_ext/'s files are no RomFS files)
+    disk.put("/p/mods/grass/romfslite/Data/y.bin", "lite");
+    disk.put("/p/mods/grass/romfslite/Data/z.bin", "z");
+    disk.put("/p/mods/grass/romfs_ext/Data/w.bin.ips", "PATCHEOF");
+    disk.put("/p/mods/grass/romfs_ext/Data/v.bin.stub", "");
+    disk.put("/p/mods/grass/romfslite/Data/x.bin.lspatch", "lite patch");
+    let sources = [LayerSource {
+        id: "local/grass".into(),
+        switched: false,
+        content: None,
+        base: Some(PathBuf::from("/p/mods/grass")),
+        language: None,
+    }];
+    let layers = content::layers::Layers::new();
+    let mut b = layers.builder();
+    let (files, n, _, _) = build_layers(&disk, Path::new("/p/modcache"), &sources, None, &mut b, None);
+    assert_eq!((files, n), (5, 1));
+    assert!(b.find(&content::layers::key("Data/x.bin.lspatch")).is_none(), "never served as a file");
+    assert!(b.find(&content::layers::key("Data/x.bin")).is_none(), "no game files read: not applied");
+    let y = b.find(&content::layers::key("Data/y.bin")).unwrap();
+    assert!(y.copies().len() == 1 && y.top().unwrap().host.ends_with("romfs/Data/y.bin"), "romfs/ over romfslite/");
+    assert!(b.find(&content::layers::key("Data/z.bin")).is_some());
+    assert!(
+        b.find(&content::layers::key("Data/w.bin.ips")).is_none()
+            && b.find(&content::layers::key("Data/w.bin")).is_none()
+    );
+}
+
+#[test]
+fn a_package_of_the_new_romfs_folders_alone_is_unpacked_for_its_files() {
+    for n in ["romfs/a.bin", "romfslite/a.bin", "romfs_ext/a.bin.ips", "romfs_ext/a.bin.stub", "patches/a.json"] {
+        assert!(package_file_served(n), "{n}");
+    }
+    for n in ["mod.toml", "src/main.ts", "romfsx/a.bin", "romfs_extra/a"] {
+        assert!(!package_file_served(n), "{n}");
+    }
+}
+
+#[test]
+fn a_layers_romfs_patch_takes_the_place_of_its_romfslite_one() {
+    let disk = MemDisk::new();
+    disk.put("/m/romfslite/Data/x.bin.lspatch", "lite");
+    disk.put("/m/romfs/Data/X.bin.LSPATCH", "romfs");
+    let layers = content::layers::Layers::new();
+    let mut b = layers.builder();
+    let mut parts = content::merge::Parts::default();
+    add_tree(&disk, &mut b, Path::new("/m/romfslite"), "", 1, 0, &mut parts);
+    add_tree(&disk, &mut b, Path::new("/m/romfs"), "", 1, 0, &mut parts);
+    assert_eq!(parts.assets.len(), 1);
+    assert!(parts.assets[0].host.ends_with("romfs/Data/X.bin.LSPATCH"));
+}
+
+/// F1 (#3774): a package whose only files are the emulators' other RomFS folders is unpacked and served.
+#[test]
+fn a_package_of_romfslite_alone_is_served() {
+    let d = scratch("package-romfslite");
+    std::fs::create_dir_all(d.join("mods")).unwrap();
+    let manifest = "id = \"a/lite\"\nname = \"a/lite\"\nversion = \"1.0.0\"\napi = \"0.3\"\n";
+    let zip = code_mods::testkit::zip_stored(&[
+        ("mod.toml", manifest.as_bytes()),
+        ("romfslite/UI/a.bin", b"lite"),
+        ("romfs_ext/UI/gone.bin.stub", b""),
+    ]);
+    std::fs::write(d.join("mods/lite.lsmod"), zip).unwrap();
+    std::fs::write(d.join("profile.json"), br#"{"v":1,"mods":[{"id":"a/lite","on":true}]}"#).unwrap();
+    let mut l = Loader::new(LoaderConfig {
+        disk: Arc::new(crate::disk::OsDisk),
+        packages: Arc::new(crate::loader::ArchivePackages),
+        game_dir: d.clone(),
+        profile: Some(d.clone()),
+        cache_dir: d.join("modcache"),
+        ..config(&Arc::new(MemDisk::new()), &[])
+    });
+    l.scan();
+    let layers = content::layers::Layers::new();
+    assert_eq!(l.publish_layers(&layers, None, None), 1, "its romfslite/ file");
+    let a = layers.live().find(&content::layers::key("UI/a.bin")).and_then(|e| e.served().map(Path::to_owned));
+    assert!(a.is_some_and(|p| p.ends_with("romfslite/UI/a.bin")));
+    std::fs::remove_dir_all(&d).unwrap();
 }

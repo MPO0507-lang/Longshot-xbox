@@ -528,6 +528,14 @@ declare module "longshot/testing" {
       answer: boolean; args: { [arg: string]: number | bigint | boolean } | null; off?: true };
     /** What hooks.setValue set for a data rule site (0: off). */
     value(name: string): number;
+    /** What the calls of a function of the mod's (`[[function]]`) give back from now on: each of its `returns` by name
+     *  (0 or false when left out), and for a pointer argument given as an array, the bytes the function leaves there
+     *  (no more than the array holds: a longer answer, or one for a pointer given as an address, is not written, and
+     *  the log says so). After the first frame. */
+    answer(name: string, results: { [name: string]: number | string | boolean | number[] }): FakeSites;
+    /** The arguments of each call of the function made so far, by name (a pointer's address). A call is made at the
+     *  serial point of the frame hooks.call was called in. After the first frame. */
+    calls(name: string): { [arg: string]: number | string | boolean }[];
     /** Worker visits past the 256 a frame told: dropped. */
     readonly dropped: number;
   }
@@ -782,6 +790,8 @@ declare module "longshot/testing" {
     readonly stopped: boolean;
     /** longshot/ui as the game runs it: UI's trees, layout and picture, and the player's side. */
     readonly ui: FakeUi;
+    /** The menus' languages and the pause menu's buttons. */
+    readonly menu: FakeMenu;
     /** The controller and the camera. */
     readonly input: FakeInput;
     readonly camera: FakeCamera;
@@ -801,6 +811,12 @@ declare module "longshot/testing" {
     /** The mod holds the game still (game.pause), or hides its HUD (hideGameHud). */
     readonly paused: boolean;
     readonly hudHidden: boolean;
+    /** The marks the game's marker reader takes now (longshot/mods' registry `markers`): the running mods' entries on
+     *  the map Link is in or on every map. An entry the reader refuses (a key it does not know, a label past 64 UTF-8
+     *  bytes) is not there, though the registry holds it. The world layer then draws the first 256 of them, each only
+     *  within 150 m of the camera: one here may still not be on screen. */
+    readonly markers: readonly { readonly x: number; readonly y: number; readonly z: number;
+      readonly map: string | null; readonly label: string | null }[];
     /** What the game reads every frame for the running mods now: `flags`, how many flags (flagChanged's and
      *  flagsChanged's, all mods together); `items`, whether it compares the save's places (the items' watch, on while a
      *  running mod listens to items.checked, checksReset or granted, or holds items.grant). What a mod costs the game's
@@ -957,6 +973,18 @@ declare module "longshot/testing" {
         readonly position?: readonly [number, number, number]; readonly links?: readonly string[]; readonly params?: { readonly [key: string]: unknown } }[] };
       /** the Banc/ folder each map's files are in, for read.mapName (a map not given: its placements' folder) */
       maps?: { readonly [map: string]: string };
+      /** what read.mapFrame(map) answers (a map not given answers null); each frame's picture is one `<Image map>`
+       *  shows, made up: one grey, 72 pixels high, as wide as its edges make it */
+      mapFrames?: { readonly [map: string]: { readonly location: string; readonly picture: string | null; readonly left: number;
+        readonly right: number; readonly top: number; readonly bottom: number;
+        /** a dungeon's floors, top to bottom (left out: none, as an area's); their pictures are shown as `picture` is;
+         *  a floor's height, places and rooms left out: null, none, none */
+        readonly floors?: readonly { readonly name: string; readonly back: string | null; readonly main: string | null;
+          readonly y?: number | null; readonly places?: readonly string[]; readonly rooms?: readonly number[] }[];
+        /** the part of its picture the map is drawn on, in fractions of it (left out: all of it) */
+        readonly drawn?: { readonly left: number; readonly top: number; readonly right: number; readonly bottom: number } } };
+      /** the map icons `<Icon mapIcon>` shows (made up: one grey, 16 x 16); another name fails */
+      mapIcons?: readonly string[];
     }): this;
     /** What the game cannot do yet, done as a later game would: game.textShown's filters (showText). */
     allowTextShown(): this;
@@ -1228,6 +1256,17 @@ declare module "longshot/testing" {
     give(item: string, count?: number): Promise<GrantResult>;
     /** Ends the test as skipped, saying why (a feature this build lacks: `if (!game.hasFeature("world.ray"))`). */
     skip(reason: string): never;
+  }
+
+  /** The fake game's menus (`game.menu`), the languages a test needs: the fake game's alone. */
+  export interface FakeMenu {
+    /** The menu's language as a code ("pt-BR"): what longshot/i18n's t looks texts up in ("en" until set). */
+    setLang(code: string): this;
+    /** The language the game runs in, one of its codes ("fr"): longshot/i18n's tGame and gameLang, and content.read's
+     *  own ("en-US" until set). A mod reads it at its start, so set it before the first frame. */
+    setGameLang(code: string): this;
+    /** The texts of the buttons the mods put on the pause menu, in the page's order. */
+    readonly pauseButtons: readonly string[];
   }
 
   /** A test with options: where it runs (`fake: true` the fake game only, `game: true` the real game only), its timeout in

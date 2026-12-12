@@ -20,7 +20,7 @@ namespace d3d {
 namespace {
 
 /// The menu's languages, in the Menu language row's order after its Auto (gpu/vk/vk_lang.cpp kLangs: the same codes in the
-/// same order, tests/test_d3d12_startup_view.py)
+/// same order, gpu/d3d12/tests/test_d3d12_startup_view.py)
 constexpr const char* kMenuLangs[] = {"en", "pt-BR", "es-419", "es", "fr", "de", "it", "nl", "pl", "ru", "ja", "ko",
                                       "zh-Hans", "zh-Hant"};
 constexpr int kMenuLangCount = sizeof kMenuLangs / sizeof kMenuLangs[0];

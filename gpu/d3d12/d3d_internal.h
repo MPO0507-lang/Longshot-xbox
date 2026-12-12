@@ -71,7 +71,7 @@ std::wstring widen(const char* text);     // UTF-8 to UTF-16
 
 // (d3d_device.cpp DllMain: set in the DLL's DLL_PROCESS_DETACH when the process ends, before the static destructors run.
 // Longshot leaves through ExitProcess, and a global's release in DXGI then raised exception 0x87a: a crash at each quit.
-// Windows' rule for that detach: no clean-up, the process's end frees it all. tests/test_d3d12_exit_release.py)
+// Windows' rule for that detach: no clean-up, the process's end frees it all. gpu/d3d12/tests/test_d3d12_exit_release.py)
 inline bool process_ending = false;
 
 // A COM reference: released when it goes (not once the process ends: process_ending)

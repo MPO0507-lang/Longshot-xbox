@@ -96,7 +96,7 @@ constexpr uint64_t kBlocksMax = 65536;   // (RX_D3D12_BLOCKS: the blocks counted
 
 // (8 bytes at a time, each mixed in with MurmurHash3's two multiplies: the keys of the pipelines and the sampler tables, which
 // live in memory only. A byte at a time, with a multiply after each, they took 8.9 % of the replay threads' time on the CPU
-// standing still in Castle Town's market: a table of 27 samplers 1071 ns, where this takes 188; tests/test_d3d12_draw_hash.py)
+// standing still in Castle Town's market: a table of 27 samplers 1071 ns, where this takes 188; gpu/d3d12/tests/test_d3d12_draw_hash.py)
 uint64_t hash_bytes(const void* p, size_t n, uint64_t h = 0xcbf29ce484222325ull) {
     const uint8_t* b = (const uint8_t*)p;
     const auto mix = [&h](uint64_t k) {
@@ -1452,7 +1452,7 @@ bool constant_buffer(const State& s, const Stage& st, uint32_t index, D3D12_GPU_
 // ms of the GPU's 45. The copy back writes the range whole: a word the CPU wrote in it meanwhile is lost (the game writes what
 // the GPU uses once its fence passed). RX_D3D12_LIVE_BOUNCE=0: back after each dispatch
 
-/// A range of guest memory whose live copy is in the bounce ring (no D3D12 here: tests/test_d3d12_live_bounce.py runs it)
+/// A range of guest memory whose live copy is in the bounce ring (no D3D12 here: gpu/d3d12/tests/test_d3d12_live_bounce.py runs it)
 struct LiveRange {
     uint64_t lo, hi;     // (the range in guest memory)
     void* pool;          // (its pool's buffer)
@@ -1522,7 +1522,7 @@ struct LiveSet {
 // home gives the home up (the pool changes under it). RX_D3D12_BOUNCE_HOMES=<MB> (256; 0: none, the bounce ring alone)
 
 /// VRAM for the homes: blocks taken first fit, each given back once the GPU passed the last list that used it (no D3D12 here:
-/// tests/test_d3d12_bounce_homes.py runs it)
+/// gpu/d3d12/tests/test_d3d12_bounce_homes.py runs it)
 struct HomeHeap {
     static constexpr uint64_t kNo = ~0ull, kAlign = 256;
     uint64_t size = 0;
@@ -1582,7 +1582,7 @@ struct Home {
     bool live = false;    // (a live copy of the open list's)
 };
 
-/// The homes: no two over the same byte (no D3D12 here: tests/test_d3d12_bounce_homes.py runs it)
+/// The homes: no two over the same byte (no D3D12 here: gpu/d3d12/tests/test_d3d12_bounce_homes.py runs it)
 struct HomeSet {
     std::map<uint64_t, Home> m;   // (by lo)
     HomeHeap heap;
@@ -3273,7 +3273,7 @@ uint64_t fixed_key(const Fixed& f, uint64_t h) {
 /// A pipeline's key in the pipeline store: what made it, the same in every run. Each field of its description as a word of its
 /// own, not the bytes between them (padding); what a pointer points to (shaders, input elements, stream output entries, their
 /// names), not where it lies. Not the root signature (in the store's stamp: roots_hash) nor CachedPSO (what the store gives).
-/// Two hashes of all of it, from two seeds (tests/test_d3d12_pipeline_store.py)
+/// Two hashes of all of it, from two seeds (gpu/d3d12/tests/test_d3d12_pipeline_store.py)
 struct PipeKeyer {
     PipeKey k{0x6a09e667f3bcc908ull, 0xbb67ae8584caa73bull};
     explicit PipeKeyer(char kind) { val(kind); }
@@ -3960,7 +3960,7 @@ struct DrawTargets {
 // (replay_mu) What bind_targets set on the open list: a draw into the same views as the one before it, with the same viewports,
 // scissors, blend factor and stencil reference, sets none of them again. Set for each draw, they took 5.6 % of the replay
 // threads' time on the CPU in the driver and the runtime standing still in Castle Town's market, though most draws follow one
-// into the same targets with the same state (tests/test_d3d12_bind_targets.py)
+// into the same targets with the same state (gpu/d3d12/tests/test_d3d12_bind_targets.py)
 struct BoundTargets {
     uint64_t list = ~0ull;   // (flushes when set: the list sent, the next one holds none of it)
     uint64_t views = 0;      // (rtv_heap's and dsv_heap's changes then: a slot given back and taken again holds another view)

@@ -176,8 +176,20 @@ pack, changed in place: its own ActorParam with the references you change, its c
 Two mods may change one actor: their changes are made one over the other, in the list's order. Two that change **one
 place** (one component's path, one row's field, or a component one takes away and the other changes) are a conflict,
 named in the log and on both mods' Mods tab lines: the one lower in the list is used. Turned off, the game's own actor is
-back at the next start. **Preview**: a game run has shown one changed actor, adult Link (`Player_Adult`) given Dark
-Link's model; no other change of a game actor has been run yet.
+back at the next start. **Preview**: game runs have shown adult Link (`Player_Adult`) given Dark Link's model and two
+songs given ocarinas' models (below); no other change of a game actor has been run yet.
+
+**A song's model.** The game's songs (`Item_Melody_SariaSong` and the other `Item_Melody_*`) are actors whose model is
+a green rupee's (`Obj_Rupee`: their ModelInfo and their `ActorInfo` row name it), so where the game shows a song as an
+item, held up as Link gets it from a chest, it shows a rupee. Give the song another with `changeActor`, and it is still
+the song: learned when given, with its own text.
+
+```ts
+changeActor({ actor: "Item_Melody_SariaSong", model: modelOf("Item_Ocarina_Fairy") });
+```
+
+A new item copied from a song (an `item()` whose `from` is `Item_Melody_ZeldaLullaby`) is not that song: in a game run,
+a chest that gave one showed the copy's model, then its get event hung, and no song was learned.
 
 ## Components
 
@@ -259,8 +271,10 @@ const rupee = item({
 
 An item is an actor (all of the above) with its row in the pouch's table (`pouch`: paths in its `PouchActorInfo` row,
 a copy of the copied item's) and its texts: `name` (its `_Name`), `description` (its `_Caption` and `_GetCaption`: the
-pause menu's and the get box's description) and `getMessage` (its `_GetMessage`; the name when left out), in the
-`ActorMsg/PouchContent.msbt` of every language.
+pause menu's and the get box's description; the name when left out, else the get message, since a chest's get box
+shows it after the get message) and `getMessage` (its `_GetMessage`; the name when left out), in the
+`ActorMsg/PouchContent.msbt` of every language. An item with none of the three has no texts at all, and a chest that
+gives it may wait for them for ever (not tried in a game run): give it a name.
 
 ### A slot and an icon in the pause menu
 
@@ -336,7 +350,8 @@ is not added, and the log says which name.
 The copy keeps its own animations and components, and those name bones: the model is checked against them before the
 actor is added ([Assets](assets.md#models)). `modelOf` names the game's own models only, never a mod's (a mod's model is
 `content.model`'s). It is **Preview** with the rest of this page: a game run has drawn a changed game actor with
-another actor's model (adult Link with Dark Link's, `changeActor`) and a copied one (the pot above, with the Octorok's).
+another actor's model (adult Link with Dark Link's and two songs with ocarinas', `changeActor`) and a copied one (the pot
+above, with the Octorok's).
 
 ## Placements
 
@@ -887,6 +902,33 @@ const fr = await read.text("ActorMsg/PouchContent.msbt", "Obj_Rupee_Blue_Name", 
   `_Alternative`, then `_Child` or `_Adult` taken off its end. Failing that, it is the label of the `Banc/` folder the
   map's files are in, so a boss's room is named by the place it is in. `null` when neither has a label: show the map's
   own name then.
+- **`mapFrame(map)`**: what the game's own picture of a map on its map screen shows of the world, to draw points of
+  the world on it (a tracker's checks, from `placements`): `{ location, picture, left, right, top, bottom, drawn,
+  floors }`.
+  `picture` is the picture's name, which `<Image map={picture}>` shows ([pictures and icons](ui.md#pictures-and-icons));
+  `left` and `right` are the world's X at the picture's left and right edges, `top` and `bottom` its Z at its top and
+  bottom edges, in the units of the placements' positions. A point `[x, y, z]` is at `(x - left) / (right - left)`
+  across the picture and `(z - top) / (bottom - top)` down it, whichever way the picture lies. `location` is the place
+  as the map screen names it (`KokiriForest`). The child's map has the child's picture and the adult's the adult's; an
+  `_Alternative` map the place lists has the picture of the map it stands for. A dungeon's map is drawn floor by floor:
+  `floors` lists them top to bottom, each `{ name, back, main, y, places, rooms }` (`name` as the map screen shows it,
+  `3F`, `B1`; `back` the floor's ground and `main` its rooms over it, pictures `<Image map>` shows, `null` when the game
+  has none), and `picture` is the whole dungeon's (`null` when it has none), every picture over the same edges; an
+  area's `floors` is empty. Which floor a point is on, from the game's dungeon maps file: `places` are the ids of the
+  placements the map screen shows on that floor (its chests, its Gold Skulltulas, its doors), `rooms` the dungeon's
+  rooms on it (a placement's room is its `params.DefaultDungeonRoomIndex`; a room on several floors is on each), and
+  `y` the height the floor starts at, `null` (and no places or rooms) when the file says nothing of it. Some places lie
+  above the height of the floor over the one the map screen shows them on: by its `places` first. `drawn` is
+  the part of the picture the map is drawn on, its opaque pixels' box (a small area's map fills only its middle),
+  `{ left, top, right, bottom }` as fractions of the picture's width and height (all of it, 0 to 1, when its pixels
+  cannot be read): to scale that part up to a box. `null` when the map screen shows no picture of that map of its own.
+
+  ```tsx
+  const frame = await read.mapFrame("KokiriForest_Child");
+  const at = (p: [number, number, number]) =>
+    frame && [(p[0] - frame.left) / (frame.right - frame.left), (p[2] - frame.top) / (frame.bottom - frame.top)];
+  // <Image map={frame.picture} />, and each point at that fraction of its box (its box sized as the picture is)
+  ```
 - **The language**: the game's own (the Insert menu's Game language) unless you give one: an archive's
   code (`USen`, `EUen`, `EUfr`, `USfr`, `JPja`...) or a language (`en`, `en-GB`, `fr`, `fr-CA`, `es-419`, `pt-BR`,
   `zh-Hans`...). One the game has no archive of is `ArgumentError`.
@@ -897,11 +939,21 @@ const fr = await read.text("ActorMsg/PouchContent.msbt", "Obj_Rupee_Blue_Name", 
 In the fake game, `game.contentData({ tables: { ActorInfo: [{ __RowId: "Enemy_Octorok", ... }] }, texts: { USen: {
 "ActorMsg/Enemy.msbt": { Enemy_Octorok_Name: "Octorok" } } }, language: "en-US", components: { Enemy_Octorok: {
 LifeRef: { LifeParameters: { MaxLife: 4 } } } }, placements: { KokiriForest_Child: [{ id: "00a1b2c3d4e5f607", actor:
-"Obj_TreasureBox", params: { Drop__DropActor: "Item_Bomb" } }] }, maps: { GohmaStage: "DreamWorld" } })` gives the game's
-data (`maps`: the `Banc/` folder of a map `read.mapName` asks for, else its placements' folder; a text is written as `text()`
-takes one, its tags as `{tag:...}`); your content module's rows, texts (`patch`'s too),
-component changes, placements (`place`) and changed placements (`change`) are applied over it, as the game's layers do (a new actor's `read.component` is its copied actor's,
-changed).
+"Obj_TreasureBox", file: "Banc/KokiriForest/KokiriForest_Child_Dynamic.bcett.byml.zs", params: { Drop__DropActor:
+"Item_Bomb" } }] }, maps: { GohmaStage: "DreamWorld" } })` gives the game's data (`maps`: the `Banc/` folder of a map
+`read.mapName` asks for, else its placements' folder; a text is written as `text()` takes one, its tags as
+`{tag:...}`). `mapFrames: { Meadow_Child: { location: "Meadow", picture: "Meadow_Child_00", left: -100, right: 100,
+top: -50, bottom: 50, floors: [] } }` is what `read.mapFrame` answers (a floor's `y`, `places` and `rooms` left out:
+`null`, none, none), and its `picture` (and its floors' `back` and `main`) one `<Image map>` shows (made up: one grey, 72 pixels high and as wide as the frame's edges make it); `mapIcons: ["MapIconChest_00"]` the map icons `<Icon
+mapIcon>` shows (made up: one grey, 16 x 16). A picture or an icon not given fails, as one the game has not. Your content module's texts (`patch`'s too), rows, component changes and changed placements are applied
+over it by the game's own code, as its layers apply them: a `change()` to a placement whose `file` is the change's
+`file` and whose `id` is its placement; a new actor's `read.component` its copied actor's pack, changed, the packs made
+in the game's order. What the game refuses is refused here too: an op on a text, a fraction set into a whole number,
+a row it cannot copy, and a pack any of whose lines fails (a new actor then has no component, a changed game actor its
+own). The game's values have types JSON has not: a whole number is read as an int (past 2^31 an int64), a fraction as
+a 32-bit float, as the game reads a patch's value, so `$mul` clamps to an int's range. Not yet: new placements
+(`place`), a component added from a file of the pack (`add: [{ ref, file }]`: the test's packs have no such file, so
+such a pack is refused), a path through another file a component names, trees and models.
 
 ## Conflicts
 
@@ -920,6 +972,29 @@ export default {
     await game.start();
     assert.equal(game.content.names.Rupee7, "Obj_M37444242_Rupee7");
     assert.deepEqual(game.content.outputs["patches/rows-PouchActorInfo.json"].rows[0].set, { BundleActorNum: 7 });
+  },
+};
+```
+
+Its `settings.get` reads your settings: one the test sets before the start is the player's stored value; at a game's
+start a save's setting and a run's (`store = "run"`) have their defaults, as no save is open yet. `game.fresh()` keeps
+what it made, as the game keeps it, unless a setting marked `restart` changed: then the next game's start runs it again
+with the new values (a setting it reads that is not marked restart does not run it again; nor does `turnOff()` and
+`turnOn()`, the same game). A module that threw, or a start without a permission it requires, keeps nothing: the next
+game's start runs it again. So a test can play the whole round, a restart setting changed (by the player, or by your entry's
+`settings.set`) and the content module declaring the change at the next start:
+
+```js
+// src/content.js: item({ id: `Prize${settings.get("prize")}`, from: "Obj_Rupee_Blue" }), "prize" marked restart
+export default {
+  "a new prize at the next start": async (game, assert) => {
+    game.setSetting("prize", 2);       // stored before the start: the content module reads it
+    await game.start();
+    assert.ok(game.content.names.Prize2);
+    game.setSetting("prize", 3);
+    game.fresh();                      // the game starts again at the next frame
+    await game.frames(1);              // its content module ran again: the setting changed
+    assert.ok(game.content.names.Prize3);
   },
 };
 ```

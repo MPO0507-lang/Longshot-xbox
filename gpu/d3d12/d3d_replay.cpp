@@ -740,7 +740,7 @@ bool replay(Queue& q, Pending& p, bool force) {
                 force = false;
                 // The queue stopped here goes on: what the CPU wrote while it was stopped (the data the event's signal says
                 // is written) is collected before the work after the wait is recorded, as a submit's is: the bounce's homes
-                // and the textures take what was written since (tests/test_d3d12_resume_collects.py)
+                // and the textures take what was written since (gpu/d3d12/tests/test_d3d12_resume_collects.py)
                 if (q.parked) memory_collect_written();
                 if (q.parked) {   // (RX_D3D12_GPU_TIMES' idle line: the stop's span)
                     diag_stopped(q.stopped_at, diag_clock());

@@ -1,4 +1,4 @@
-// back_diff.comp sha256 ffc058bb2a715ebfd36c7cb86c18e15962438a574f5c91e9a8798509d2e97b92 (tests/test_d3d12_back_diff.py --write: glslangValidator -V --target-env vulkan1.2 --vn BACK_DIFF_COMP_SPV)
+// back_diff.comp sha256 ffc058bb2a715ebfd36c7cb86c18e15962438a574f5c91e9a8798509d2e97b92 (gpu/d3d12/tests/test_d3d12_back_diff.py --write: glslangValidator -V --target-env vulkan1.2 --vn BACK_DIFF_COMP_SPV)
 	// 1116.6.0
 	 #pragma once
 const uint32_t BACK_DIFF_COMP_SPV[] = {

@@ -2328,7 +2328,7 @@ void translate_mesh_into(Program& p, const State& s, const Code* task, const Cod
 int gp_table_mode() {
     static const int mode = [] {
         // (3, not 4, since 2026-11-28: the game's market windows drew white with 4's table-alone program and right with 3's
-        // table branch, both reading the same memory; tests/test_d3d12_gp_table_default.py)
+        // table branch, both reading the same memory; gpu/d3d12/tests/test_d3d12_gp_table_default.py)
         const int m = env_int("RX_D3D12_GP_TABLE", 3);
         return m == 1 || m == 3 || m == 4 ? m : 0;
     }();
@@ -2517,7 +2517,7 @@ uint64_t translator_stamp() {
     };
     add(words, sizeof words);
     // (and the value of every switch of gpu/vk's the translation reads: the RX_VK_ and EDEN_ ones the translator's sources and the
-    // stamped files read, named one by one as the Vulkan back end's stamp names them; tests/test_d3d12_program_cache.py checks the
+    // stamped files read, named one by one as the Vulkan back end's stamp names them; gpu/d3d12/tests/test_d3d12_program_cache.py checks the
     // list against the sources. Not every RX_VK_ one set: the DLL builds the menu, the FPS counter and the performance summary
     // from gpu/vk, which read 30 more, and a run with one of them (the frame trace, XeSS, RX_VK_PERF_INTERVAL) made the cache
     // again, then the next one without it again)

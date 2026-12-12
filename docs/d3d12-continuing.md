@@ -60,7 +60,7 @@ Arc A750 (an outside tester), an RTX 3070 and an RX 9070 XT (the Test Farm, 2026
 2. **`RX_D3D12_GP_TABLE=4` draws the market's windows white.** It is the faster form (about 1 ms a frame), and it was
    the default until 2026-11-28. Its table-alone program for one of the game's programs gives a wrong picture, though
    `=3`'s table branch, the same SPIR-V without the outer branch, gives the right one from the same memory
-   ([d3d12.md §3.8](d3d12.md#38-the-storage-buffer-tables-in-a-loop), `tests/test_d3d12_gp_table_default.py`). Ruled
+   ([d3d12.md §3.8](d3d12.md#38-the-storage-buffer-tables-in-a-loop), `gpu/d3d12/tests/test_d3d12_gp_table_default.py`). Ruled
    out: the memory either form reads (compared on the CPU), a stale program cache, the rule that sends a draw to the
    search. Not yet looked at: the DXIL Mesa makes of the two forms, and which stage (vertex or fragment) differs. Start
    there: translate that one program both ways and compare the DXIL (`dxc -dumpbin` disassembles it).
@@ -119,7 +119,7 @@ Arc A750 (an outside tester), an RTX 3070 and an RX 9070 XT (the Test Farm, 2026
 | The frame on the display | PresentMon | d3d12-tools.md §7 |
 
 - **Every switch** is a row in `gpu/vk/switches.def` with its default and what the other values do;
-  `tests/test_d3d12_switch_docs.py` holds each to a mention in the two documents.
+  `gpu/d3d12/tests/test_d3d12_switch_docs.py` holds each to a mention in the two documents.
 - **What the tools make stays on the PC**: captures, dumps, logs and screenshots are made from the game
   ([CONTRIBUTING.md](../CONTRIBUTING.md#the-rule-with-no-exceptions)). Logs carry guest addresses and program keys: mask
   them in a line you quote.

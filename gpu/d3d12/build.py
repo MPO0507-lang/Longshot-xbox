@@ -101,7 +101,7 @@ def shader_stamp():
     nx2/translator_files.py has them) and what drives it here (STAMPED). The program cache (d3d_progcache.cpp) is dropped whole
     when one changes, and translator_stamp (d3d_shader.cpp) adds what the translator is told of the GPU and the environment.
     A C or C++ file by its tokens, as the Vulkan back end's stamp reads it (translator_files.normal): a comment, a blank line
-    or indentation leaves the stamp, as it leaves the compiled translator (tests/test_d3d12_shader_stamp.py)"""
+    or indentation leaves the stamp, as it leaves the compiled translator (gpu/d3d12/tests/test_d3d12_shader_stamp.py)"""
     sys.path.insert(0, NX2)
     try:
         import translator_files
@@ -277,7 +277,7 @@ def directx_headers(cpm=""):
 
 
 # (Microsoft's D3D12 headers, before llvm-mingw's, which stop at ID3D12Device9; DXGI is llvm-mingw's. main() takes --cpm's;
-# without any, a folder that is not there: the flags can still be read, tests/test_d3d12_build_paths.py)
+# without any, a folder that is not there: the flags can still be read, gpu/d3d12/tests/test_d3d12_build_paths.py)
 DX_HEADERS = directx_headers() or os.path.join(ROOT, "tools", "cpm", "directx-headers", "include")
 
 

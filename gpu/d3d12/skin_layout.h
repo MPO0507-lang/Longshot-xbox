@@ -1,6 +1,6 @@
 // (longshot) Which of the game's draws are skinned ones, by their vertex layout, and where the layout keeps what skinning them
 // takes: the Direct3D 12 back end's half of gpu/vk/vk_draw.cpp skin_check, for the characters' motion (d3d_actor.cpp). Plain
-// C++ over NVN's formats, no renderer's types: tests/test_d3d12_actor_motion.py compiles it as it is.
+// C++ over NVN's formats, no renderer's types: gpu/d3d12/tests/test_d3d12_actor_motion.py compiles it as it is.
 #pragma once
 
 #include <cstdint>

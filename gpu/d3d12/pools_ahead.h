@@ -2,7 +2,7 @@
 // thread that opens them and the replay tell each other. A loading area makes hundreds of small pools, each opened in 0.2 to 3 ms,
 // and the replay opened them all before its next draw: frames of up to 500 ms. The thread opens each as the game makes it, and the
 // replay takes it. No pool is opened by both: the replay waits for the one the thread is opening, and the thread leaves the one the
-// replay is. T: an opened pool, with its end in hi. Nothing here knows Direct3D (tests/test_d3d12_pools_ahead.py runs it)
+// replay is. T: an opened pool, with its end in hi. Nothing here knows Direct3D (gpu/d3d12/tests/test_d3d12_pools_ahead.py runs it)
 #pragma once
 
 #include <condition_variable>

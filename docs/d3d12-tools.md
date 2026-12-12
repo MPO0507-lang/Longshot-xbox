@@ -428,7 +428,7 @@ to +5.0 %).
   stage the DLL translates: read the back end's own dumps instead.
 - **SPIRV-Cross** (`vulkan-sdk-1.4.363.0`): `spirv-cross <file.spv> --vulkan-semantics` gives GLSL to read; it fails on
   stages with variable pointers.
-- **SPIRV-Tools** (`spirv-dis`, `spirv-val`): `tests/test_d3d12_snorm_attributes.py` validates with `spirv-val` when it is
+- **SPIRV-Tools** (`spirv-dis`, `spirv-val`): `gpu/d3d12/tests/test_d3d12_snorm_attributes.py` validates with `spirv-val` when it is
   on PATH.
 - **PresentMon 2.6.0** comes with Intel's graphics software
   (`%ProgramFiles%\Intel\PresentMon\PresentMonConsoleApplication\PresentMon-2.6.0-x64.exe`), for each frame's time on

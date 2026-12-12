@@ -14,7 +14,7 @@
 //
 // In the translator's stamp (gpu/d3d12/build.py STAMPED), as d3d_shader.h's Program and Stage and Eden's Shader::Info are: a
 // build with another version of this file starts the file again. Shader::Info is written as it lies but for its containers
-// (INFO_CONTAINERS; tests/test_d3d12_program_cache.py checks that its other members are plain data).
+// (INFO_CONTAINERS; gpu/d3d12/tests/test_d3d12_program_cache.py checks that its other members are plain data).
 #include <io.h>
 #include <array>
 #include <atomic>
@@ -256,7 +256,7 @@ std::unique_ptr<Program> program_of(uint64_t key, const uint8_t* d, size_t n) {
 }
 
 /// The file: its records listed by key at the start, each read once when its key is wanted, and the new ones added after the
-/// last whole one (no D3D12 here: tests/test_d3d12_program_cache.py runs it)
+/// last whole one (no D3D12 here: gpu/d3d12/tests/test_d3d12_program_cache.py runs it)
 struct ProgramFile {
     struct Place {
         int64_t at;       // (the payload's first byte)

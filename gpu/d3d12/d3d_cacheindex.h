@@ -7,7 +7,7 @@
 // where it says it ends, and heads spread over the file read there and compared: an index that fails any of it is not used, and
 // the file is walked as before. Records added after it was written are walked from where it ends; it is written again at a start
 // that walked more than kWalkMost of them, and at the preparation's end. Not in the translator's stamp (build.py STAMPED): it
-// reads no record. No D3D12 here (tests/test_d3d12_cache_index.py runs it)
+// reads no record. No D3D12 here (gpu/d3d12/tests/test_d3d12_cache_index.py runs it)
 #pragma once
 
 #include <algorithm>

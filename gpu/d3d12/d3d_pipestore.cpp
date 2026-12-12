@@ -49,7 +49,7 @@ struct KeyHash {
 
 /// The file: its records listed by key at the start (the last of a key wins), a record read each time its key is wanted, and
 /// the new ones added after the last whole one, while the file stays within its size (no D3D12 here:
-/// tests/test_d3d12_pipeline_store.py runs it)
+/// gpu/d3d12/tests/test_d3d12_pipeline_store.py runs it)
 struct PipeFile {
     struct Place {
         int64_t at;      // (the blob's first byte)

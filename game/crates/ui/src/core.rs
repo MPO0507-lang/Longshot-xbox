@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::anim::{Group, Look, Motion, NodeAnim, prop};
-use crate::atlas::Atlas;
+use crate::atlas::{Atlas, Miss};
 use crate::doc::{ImageRef, ModDoc};
 use crate::draw::{DrawList, Frame, ImageInfo, RootGroup, Texture, Transform, root};
 use crate::events::{Event, Kind as Ev, Payload};
@@ -232,6 +232,9 @@ struct Root {
     dirty: bool,
     /// Painted again this tick, not laid out (an animation steps).
     repaint: bool,
+    /// The glyphs that found no room in its last paint, each once: its lists lack them until it is painted again with
+    /// room ([`Atlas::finish_frame`]'s `short`).
+    short: Vec<Miss>,
     shown: bool,
     /// A window laid out with its title bar, and with room for its pop-out box (`titleBar` not false, `popOut` true), as
     /// it was last painted: what a click is tested against until its new props are laid out and painted.
@@ -250,6 +253,7 @@ impl Default for Root {
             density: 1.0,
             dirty: false,
             repaint: false,
+            short: Vec::new(),
             shown: false,
             titled: true,
             poppable: true,
@@ -314,6 +318,7 @@ pub struct Core {
     hover: Option<Key>,
     /// The tab title under the pointer, when `hover` is a Tabs.
     hover_tab: Option<usize>,
+    hover_part: Option<paint::FieldPart>,
     /// Where the pointer is this tick (target px).
     pointer_at: [f32; 2],
     /// This present's seconds (a touchpad's speed is its delta over them).
@@ -529,6 +534,22 @@ fn look_of(l: &crate::layout::Laid) -> Look {
     k
 }
 
+/// The atlas pages a painted root draws from: its list's, and its titles' drawn in the host's banner (`bar`).
+fn pages_of(p: &Painted) -> impl Iterator<Item = u32> + '_ {
+    p.list.textures.iter().chain(&p.bar.textures).filter_map(|t| match t {
+        Texture::Page(id) => Some(*id),
+        _ => None,
+    })
+}
+
+/// The atlas pages held by exits, whose lists cannot be painted again.
+fn exit_pages(ghosts: &[Ghost]) -> impl Iterator<Item = u32> + Clone + '_ {
+    ghosts.iter().flat_map(|g| &g.list.textures).filter_map(|t| match t {
+        Texture::Page(id) => Some(*id),
+        _ => None,
+    })
+}
+
 fn inside(r: [f32; 4], p: [f32; 2]) -> bool {
     p[0] >= r[0] && p[0] < r[2] && p[1] >= r[1] && p[1] < r[3]
 }
@@ -551,6 +572,7 @@ impl Core {
             ring: true,
             hover: None,
             hover_tab: None,
+            hover_part: None,
             pointer_at: [0.0; 2],
             last_dt: 0.0,
             tab_focus: None,
@@ -1133,6 +1155,7 @@ impl Core {
     fn mod_gone(&mut self, s: u32) {
         self.mods.remove(&s);
         let gone: Vec<Ghost> = self.ghosts.extract_if(.., |g| g.key.0 == s).collect();
+        self.roots_gone |= !gone.is_empty();
         for g in gone {
             self.release_images(&g.images);
         }
@@ -1355,7 +1378,7 @@ impl Core {
         (y > r[1] && y < r[3]).then_some([(r[0] + r[2]) * 0.5, y])
     }
 
-    /// The last input was the pointer's (a Choice a dropdown, no focus ring), not the keys' or the controller's.
+    /// Whether the pointer was the last input (no focus ring).
     #[must_use]
     pub fn pointer_mode(&self) -> bool {
         !self.ring
@@ -1370,6 +1393,7 @@ impl Core {
     /// One present: the input acted on, what changed laid out and painted; a new frame, or `None` when the last one
     /// stands.
     pub fn tick(&mut self, input: &Input, w: u32, h: u32) -> Option<Frame> {
+        self.atlas.advance_tick();
         if [w, h] != self.size {
             self.size = [w, h];
             PICTURE.store(u64::from(w) << 32 | u64::from(h), std::sync::atomic::Ordering::Relaxed);
@@ -1486,7 +1510,8 @@ impl Core {
         // (a held item moved on: its list painted again)
         self.reorder_step(input, &order);
         let hidden = self.mark_dirty(&order);
-        let any_dirty = self.roots.values().any(|r| r.dirty || r.repaint);
+        // (a repack due: its frame comes, or a glyph that found no room stays missing)
+        let any_dirty = self.roots.values().any(|r| r.dirty || r.repaint) || self.atlas.repack_due();
         // (the density easing: the same lists, moved and scaled again, and once more as it ends)
         let dense = self.dense.is_some();
         if dense && self.dense_now().is_none() {
@@ -1524,6 +1549,7 @@ impl Core {
         let (pages, dropped_pages) = self.take_pages();
         self.events_after_paint();
         let f = self.build_frame(w, h, &order, &fillers, hud_end, hosted, pages, dropped_pages);
+        self.atlas.finish_frame(&f.list, exit_pages(&self.ghosts), self.roots.values().map(|r| r.short.as_slice()));
         self.work.frames += 1;
         self.finish_output(input);
         self.last = input.clone();
@@ -2087,23 +2113,25 @@ impl Core {
         hidden
     }
 
-    /// The atlas pages every kept list (and every exit's) draws from: this frame's too.
+    /// The atlas pages every exit's list and every kept list (its banner titles' too) draws from: this frame's too. A
+    /// repack due lets go of the pages no exit draws from (an exit's list is not painted again) first; then every kept
+    /// root is painted again in this frame, those whose glyphs all found no room too.
     fn touch_kept_pages(&mut self) {
         self.atlas.begin_frame();
-        for r in self.roots.values() {
-            if !r.dirty {
-                for t in &r.painted.list.textures {
-                    if let Texture::Page(p) = t {
-                        self.atlas.touch(*p);
-                    }
-                }
-            }
+        for p in exit_pages(&self.ghosts) {
+            self.atlas.touch(p);
         }
-        for g in &self.ghosts {
-            for t in &g.list.textures {
-                if let Texture::Page(p) = t {
-                    self.atlas.touch(*p);
-                }
+        let repacked = !self.atlas.repack().is_empty();
+        for r in self.roots.values_mut() {
+            if r.dirty {
+                continue;
+            }
+            if repacked {
+                r.repaint = true;
+                continue;
+            }
+            for p in pages_of(&r.painted) {
+                self.atlas.touch(p);
             }
         }
     }
@@ -2286,41 +2314,24 @@ impl Core {
         }
     }
 
-    /// The atlas's new and evicted pages; an evicted page a kept list still draws from: those roots painted again
-    /// (and the pages that takes added).
+    /// The atlas's pages, with what changed of them, and those let go. A page let go that a kept list still draws from:
+    /// that root painted again first (until no more go), so the one take has every page this frame made or changed.
     fn take_pages(&mut self) -> (Vec<crate::draw::PageInfo>, Vec<u32>) {
-        let (pages, dropped_pages) = self.atlas.take();
-        if !dropped_pages.is_empty() {
+        let mut seen = 0;
+        while self.atlas.dropped().len() > seen {
+            let gone = self.atlas.dropped()[seen..].to_vec();
+            seen += gone.len();
             let again: Vec<Key> = self
                 .roots
                 .iter()
-                .filter(|(_, r)| {
-                    r.painted.list.textures.iter().any(|t| matches!(t, Texture::Page(p) if dropped_pages.contains(p)))
-                })
+                .filter(|(_, r)| pages_of(&r.painted).any(|p| gone.contains(&p)))
                 .map(|(k, _)| *k)
                 .collect();
             for k in again {
                 self.repaint(k);
             }
         }
-        let (mut pages, dropped_pages) = if dropped_pages.is_empty() {
-            (pages, dropped_pages)
-        } else {
-            let (more, also) = self.atlas.take();
-            let mut p = pages;
-            for m in more {
-                if let Some(x) = p.iter_mut().find(|x| x.id == m.id) {
-                    *x = m;
-                } else {
-                    p.push(m);
-                }
-            }
-            let mut d = dropped_pages;
-            d.extend(also);
-            (p, d)
-        };
-        pages.retain(|p| !dropped_pages.contains(&p.id));
-        (pages, dropped_pages)
+        self.atlas.take()
     }
 
     /// The frame: each shown root's lists and group (the exits of HUD roots after the HUD roots, the windows' last),
@@ -2756,6 +2767,23 @@ impl Core {
         self.relayout_avail(k, surface, cascade, [None, None]);
     }
 
+    // Suppress the automatic pointer ring in a field. Its controls can still use their own hover styles.
+    fn visual_hover(doc: &ModDoc, hover: Option<Key>) -> Option<Key> {
+        let key = hover.filter(|k| k.0 == doc.serial)?;
+        let mut id = key.1;
+        for _ in 0..crate::caps::DEPTH {
+            let n = doc.nodes.get(&id)?;
+            if n.props.focus_row {
+                return None;
+            }
+            if n.parent == 0 {
+                break;
+            }
+            id = n.parent;
+        }
+        Some(key)
+    }
+
     fn relayout_avail(&mut self, k: Key, surface: Option<Surface>, cascade: &mut u32, avail: [Option<f32>; 2]) {
         let bar_tabs = self.bar_of(k).map(|b| b.0);
         let density = self.roots.get(&k).map_or(1.0, |r| r.density);
@@ -2868,7 +2896,17 @@ impl Core {
         }
     }
 
+    /// Paints root `k` again ([`Self::paint_lists`]), and keeps the glyphs it found no atlas room for.
     fn repaint(&mut self, k: Key) {
+        let mark = self.atlas.miss_mark();
+        self.paint_lists(k);
+        let short = self.atlas.misses_since(mark);
+        if let Some(r) = self.roots.get_mut(&k) {
+            r.short = short;
+        }
+    }
+
+    fn paint_lists(&mut self, k: Key) {
         let bar = self.bar_of(k);
         let popout = match self.pop_box(k) {
             None => 0,
@@ -2908,7 +2946,7 @@ impl Core {
         if focus.is_some() {
             self.lit_row = focus_row.map(|r| (k.0, r));
         }
-        // (a row of more than one control (a binding's two keys): the row lit faintly, the focused control's ring too)
+        // (a row of more than one control (a binding's two keys): the row lit, the focused control's ring too)
         let row_multi = focus_row.is_some_and(|row| {
             let mut n = 0;
             let mut at = vec![row];
@@ -2961,8 +2999,9 @@ impl Core {
             popout,
             bar,
             looks: &self.anims,
-            hover: self.hover.filter(|h| h.0 == k.0).map(|h| (h.1, self.hover_tab)),
+            hover: Self::visual_hover(doc, self.hover).map(|h| (h.1, self.hover_tab)),
             pointer: !self.ring,
+            field_hover: self.hover.filter(|h| h.0 == k.0).map(|h| (h.1, self.hover_part)),
             popup: self.widgets.popup.filter(|pp| pp.key.0 == k.0).map(|pp| paint::PopupPaint {
                 id: pp.key.1,
                 scroll: pp.scroll,
@@ -3639,8 +3678,7 @@ impl Core {
     /// for the window with the focus.
     fn input(&mut self, inp: &Input) {
         let p = inp.pointer;
-        // (the last input the player used: the pointer (its look: a Choice a dropdown, no focus ring), or the keys and
-        //  the controller (a Choice's arrows, the ring))
+        // (the pointer hides the focus ring, the keys and controller show it)
         //  A key in the same tick wins; a pointer moved less than a few px (a mouse on the desk jittering) is no switch.
         let back = self.theme_way_back(inp);
         let inp = back.as_ref().unwrap_or(inp);
@@ -3648,7 +3686,10 @@ impl Core {
         let compact = if self.reorder_takes_compact(inp) { None } else { self.toggle_compact(inp) };
         let inp = compact.as_ref().unwrap_or(inp);
         //  The tick a page is hosted, the pointer's place is no move (the host may move or show it as the menu opens).
+        // A controller can open the page before the host reports the cursor's initial position.
+        let first_cursor = inp.has(flag::PAD) && self.hosted.is_some() && !self.last.has(flag::POINTER_IN);
         let moved = !std::mem::take(&mut self.hosted_now)
+            && !first_cursor
             && (inp.pointer[0] - self.last.pointer[0]).abs() + (inp.pointer[1] - self.last.pointer[1]).abs() > 3.0;
         let ring = if inp.nav != 0 || !inp.keys.is_empty() {
             true
@@ -3680,6 +3721,25 @@ impl Core {
             .and_then(|w| self.top_hit(w, p, &|h| h.kind.focusable() && !h.props.disabled));
         let hover = top.as_ref().map(|h| (h.serial, h.id));
         let hover_tab = top.as_ref().filter(|h| h.kind == Kind::Tabs).and_then(|h| self.tab_at(h, p));
+        let part = top.as_ref().and_then(|h| {
+            if h.kind != Kind::Slider {
+                return h.choice_part(p[0]);
+            }
+            if h.thumb.is_some_and(|r| inside(r, p)) {
+                return Some(paint::FieldPart::Thumb);
+            }
+            h.span.filter(|[l, r]| (*l..=*r).contains(&p[0])).map(|_| paint::FieldPart::Track)
+        });
+        if part != self.hover_part {
+            self.hover_part = part;
+            // Crossing between parts of one control changes paint alone.
+            if let Some((serial, id)) = hover
+                && let Some(doc) = self.mods.get(&serial)
+                && let Some(root) = self.roots.get_mut(&(serial, doc.root_of(id)))
+            {
+                root.repaint = true;
+            }
+        }
         if hover_tab != self.hover_tab {
             self.hover_tab = hover_tab;
             if let Some(k) = hover {
@@ -4100,7 +4160,7 @@ impl Core {
                     //  as the paint's, the value's text and the thumb's room left out; held while the pointer is off it)
                     let value = self.widgets.pending.get(&k).copied().unwrap_or(n.value);
                     let t = h
-                        .track
+                        .span
                         .unwrap_or_else(|| paint::slider_track(h.rect, paint::slider_text(&n, value).is_some(), false));
                     let share = paint::slider_share(t, p[0] - self.slider_grab, false);
                     let v = slider_value(&n, n.value, 0, Some(share));
@@ -4226,7 +4286,7 @@ impl Core {
         match h.kind {
             Kind::Slider => {
                 // (a press on the thumb keeps where on it it was grabbed; elsewhere the thumb jumps under the pointer)
-                let t = h.track.unwrap_or_else(|| {
+                let t = h.span.unwrap_or_else(|| {
                     paint::slider_track(h.rect, paint::slider_text(&h.props, h.props.value).is_some(), false)
                 });
                 let span = if h.props.max > h.props.min { h.props.max - h.props.min } else { 1.0 };
@@ -4264,8 +4324,17 @@ impl Core {
             }
             Kind::Keybind => self.set_listening(Some(k)),
             Kind::Choice => {
-                // (the pointer's Choice is a dropdown: its options listed under it, the one it has in view)
-                self.open_popup(k, h);
+                let step = match h.choice_part(p[0]) {
+                    Some(paint::FieldPart::Left) => -1,
+                    Some(paint::FieldPart::Right) => 1,
+                    _ => return self.open_popup(k, h),
+                };
+                self.post_if(
+                    k,
+                    want::CHANGE,
+                    Ev::Change,
+                    Payload::Number(choice_value(&h.props, if h.rtl { -step } else { step })),
+                );
             }
             Kind::Tabs => {
                 if let Some(t) = self.tab_at(h, p).and_then(|t| u32::try_from(t).ok()) {
@@ -4439,14 +4508,8 @@ impl Core {
         if self.page_keys(&hits, cur.as_ref(), inp) {
             return;
         }
-        let rtl = cur.as_ref().and_then(|h| {
-            self.roots
-                .get(&w)
-                .and_then(|r| r.layout.index.get(&h.id).and_then(|i| r.layout.nodes.get(*i)))
-                .map(|l| l.inh.direction == Direction::Rtl)
-        }) == Some(true);
         if let Some(h) = &cur
-            && self.nav_control(w, inp, h, rtl)
+            && self.nav_control(w, inp, h, h.rtl)
         {
             return;
         }
