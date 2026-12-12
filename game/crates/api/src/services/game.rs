@@ -596,7 +596,13 @@ impl GameApi for Services {
         self.skip_prompt_open(cx)
     }
 
-    fn play_event(&self, cx: &mut CallCx<'_>, name: &str, options: &PlayEventOptions, promise: Promise) -> ApiResult<()> {
+    fn play_event(
+        &self,
+        cx: &mut CallCx<'_>,
+        name: &str,
+        options: &PlayEventOptions,
+        promise: Promise,
+    ) -> ApiResult<()> {
         self.play_event(cx, name, options.starter.as_deref(), promise)
     }
 
@@ -614,7 +620,12 @@ impl GameApi for Services {
         let set = game_core::debug::set_clock(&mut game_core::call::OwnThread, seconds);
         // (debug: a mod driving the clock (a campaign's day speed) sets it every half second)
         if set {
-            host_sys::log::debug(&format!("game: {} set the time to {:02}:{:02}", cx.mod_id, seconds / 3600, seconds / 60 % 60));
+            host_sys::log::debug(&format!(
+                "game: {} set the time to {:02}:{:02}",
+                cx.mod_id,
+                seconds / 3600,
+                seconds / 60 % 60
+            ));
         }
         Ok(set)
     }

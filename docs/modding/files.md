@@ -28,6 +28,7 @@ A mod's files are the ones under its `romfs` folder, at the path they have there
 mods/
   01-brighter-ui/romfs/UI/Some/File.bntx.zs      replaces the game's UI/Some/File.bntx.zs
   02-other/romfs/UI/Some/File.bntx.zs            lower in the list: this one is served
+  03-patch/romfs/UI/Other.bntx.zs.lspatch         an asset patch of the game's UI/Other.bntx.zs (below)
 ```
 
 The layers are built at each start, before the game opens its first file, and again while the game runs when a folder
@@ -73,6 +74,62 @@ mods/
 Longshot writes each changed pack on your PC, in `modcache/files/`, and serves it in the game's pack's place. The first
 start after a change looks into the game's packs once to find which carry the members (a few seconds), and keeps what it
 found in `modcache/members.txt`. A start with the same files makes nothing again.
+
+## Asset patches
+
+To change a game file that no typed patch covers (a texture, a model, a sound archive, a table of a format of its
+own), **ship an asset patch, not the whole file**: `romfs/<game path>.lspatch`, a binary patch against the game's file:
+the parts it finds in the game's file are copied from the player's copy, and the rest is stored (your changes, and
+sometimes unchanged bytes around them, [the format](lspatch.md)). It is the recommended way to ship any changed game file:
+
+- your mod carries your changes, not the game's file: what is unchanged is copied from the player's game (a few
+  unchanged bytes beside an edit may be stored with it, [the format](lspatch.md));
+- it is a diff of the **decompressed** file (a `.zs` file's content), so a small edit is a small patch;
+- it names the game file it was made from by its SHA-256: after a game update that changed the file, it is not applied
+  (the log names it, and [`mod asset status`](tools.md#asset) says so) rather than making a damaged file.
+
+```
+mods/
+  04-red-tunic/romfs/Model/Link.bfres.zs.lspatch      patches the game's Model/Link.bfres.zs
+```
+
+Make one with [`Longshot.exe mod asset`](tools.md#asset): `mod asset extract Model/Link.bfres` writes the game's file,
+decompressed, to `extracted-assets/Model/Link.bfres` in your mod's folder; edit it; `mod asset diff` writes the patch.
+`extracted-assets/` is your game's data: a `.gitignore` of its own keeps it out of git whatever your mod's says, and it
+is never packed or shipped. A mod that
+already ships whole game files turns each into a patch with `mod asset to-patch <path>`.
+
+How it is served:
+
+- A patch applies onto **the game's own file**, never onto what a mod above it serves (the patch names the game file's
+  hash, and another mod's copy is not it). The result is your mod's copy of the path, as if you shipped that file whole,
+  written in `modcache/files/` once: last layer wins, an archive several mods change is made one of their copies (so an
+  asset patch of a pack and another mod's whole pack merge member by member), and member files and typed patches go into
+  it as into any file.
+- A mod that ships both a file and its patch: the whole file is served (the log says so).
+- Two mods that patch or replace one path: the mod lower in the list is served, and the log says which.
+- The format is open: [the `.lspatch` format](lspatch.md), with test vectors, for other tools and loaders.
+
+## Emulator mods: `romfslite` and `romfs_ext`
+
+A mod in the emulators' layout (a folder with no `mod.toml`, or one [imported](tools.md#sources-and-the-store)) may
+have the RomFS folders the emulators of yuzu's lineage read besides `romfs/`, and Longshot serves them as they do:
+
+- **`romfslite/`** (Atmosphere 1.9.5's): a second folder of files, under the mod's `romfs/` (a path both have is
+  served from `romfs/`).
+- **`romfs_ext/<path>.ips`**: an IPS or IPS32 patch of the RomFS file at `<path>`, applied to **the file's bytes as
+  stored**, so for a `.zs` file to its compressed frame. It patches the file the layers serve (a mod's copy, or the
+  game's own). Of several mods' `.ips` for one path only the one of the mod lowest in the list applies, as an emulator
+  applies one. As on the emulators, a record past the file's end refuses the whole patch, one that runs past it is cut
+  there (a patch never grows a file), and a patch with no end marker is refused: the file is served as it was, and the
+  log says so. The patched file is served whole, so several mods' copies of that path are not merged. Unlike on the emulators, a
+  file larger than 256 MiB is not patched (the log says so).
+- **`romfs_ext/<path>.stub`**: the file or folder at `<path>` is taken out of the RomFS (any mod's stub): the game's
+  open of it finds nothing. A folder listing still names a removed game file.
+
+An `.lspatch` in such a mod's `romfs/` or `romfslite/` is an asset patch, as in any mod. Prefer it to IPS for anything
+new: an IPS patch works on compressed bytes and does not know which version of the file it was made for, so a game
+update can turn it into a damaged file.
 
 ## Typed patches: changing keys, not whole files
 
@@ -319,34 +376,38 @@ so the mod ships no part of the game's file:
     { "op": "branch", "id": "TuneIfSung", "before": "Event171", "flag": ":Sung", "then": "Tune" } ] }
 ```
 
-- **`action`** adds an action event: an `actor` and its `action` the flow already has (the game's own actions, by their
-  names in it), its `params` (a bool, a whole number, another number, text, or a vector `[x, y, z]` each; none: no
-  params), then `next` (an event; none: its branch ends there). A vector is the game's float array of 3, as its
-  `WorldPos` and `PosOffset` are (`has("content.patch.vector")`; an older Longshot refuses the patch). A character's
+- **`action`** adds an action event: an `actor` and its `action`, by their names (the game's own, as its flows name
+  them), its `params` (a bool, a whole number, another number, text, or a vector `[x, y, z]` each; none: no params),
+  then `next` (an event; none: its branch ends there). An actor the flow does not have is added to it, bound as the game binds the actors of a
+  scene it finds by name (`"actor": "Animal_Epona_Adult"` in a flow that never named her); an action an actor of the flow
+  does not have is added to that actor's list, after the game's own. Nothing is added for an op that does not apply. The
+  name must be one the game knows for that actor: an action the game has no code for does nothing, or stops the event.
+  A vector is the game's float array of 3, as its `WorldPos` and `PosOffset` are (`has("content.patch.vector")`; an older Longshot refuses the patch). A character's
   whole body turned to Link is `Npc_EventStarter`'s `EventNPCTurnToTarget` with `"Target": 2`, `"IsConfront": true`
   and both vectors `[0, 0, 0]` (its other params as the game's talks give them: `IsWaitEnd` true, `FaceControlType` 1,
   `ActorName`, `InstanceName`, `LookingControllerName` and `LookIKParameterVariationName` `""`, `Direction` 0,
   `OffsetBase` 0, `IsReleaseThreaten` false, `EnableAutomaticallyPlayWaitASAfterTurn` true). Seen in a game run: with
   `IsConfront` true the character ends facing Link, from behind too; false (most of the game's own uses) turns it
   until Link is some 60° off its front and stops. `EventTriggerLookAtObject` (`"Target": 2`) turns the head and
-  shoulders only, and the game's greeting turn (`EventNPCTurnToObjectGreeting`) does nothing outside its talks' start. A `GameDataName` param (the flag `EventTriggerSetGameDataBool` sets), and the
-  `ChoiceExcludeGameData1` to `5` params (the flags `EventTriggerExcludeNextTalkChoice` hides the next question's
-  answers by), may name a mod's content flag by its id, as a `branch` does (`":Said"`); without a `:` it is a game
-  flag's name.
+  shoulders only, and the game's greeting turn (`EventNPCTurnToObjectGreeting`) does nothing outside its talks' start.
+  A `GameDataName` param (the flag `EventTriggerSetGameDataBool` sets), and the `ChoiceExcludeGameData1` to `5` params
+  (the flags `EventTriggerExcludeNextTalkChoice` hides the next question's answers by), may name a mod's content flag by
+  its id, as a `branch` does (`":Said"`); without a `:` it is a game flag's name.
 - **`branch`** checks a bool game flag before an event: whatever went to `before` goes to the check instead (the events
   before it, a switch's cases, a fork's branches, an entry point that started there), which goes on to `before` while the
   flag is clear and to `then` while it is set. (It is the game's own check, `EventQueryIsGameDataBool`, which answers 0
   for a set flag and 1 for a clear one: in a flow you read, a check's case 0 is the flag set.) A fork's join is never
   moved: the fork still waits on its own. Two checks before one event chain, the later one on the earlier one's clear
-  side. The flag may be the game's own, by its name,
+  side. A flow that never checks a flag gets the game's `GameDataActor` and its query added. The flag may be the game's
+  own, by its name,
   or a mod's [content flag](content.md#flags) by its id, as the runtime takes your content: `":Sung"` is your mod's
   own, `"owner/name:Sung"` another mod's. The mod's script sets it, and the flow reads it as it gets there.
 - **`switch`** is a new event where a query's answer picks the next event: `"actor"` and `"query"` as the flow names
   them, `"params"` the query's (as an action's), and `"cases"` the events the answers go to, answer 0 first (2 to 8).
   The game's two-way question is an `EventTalk` with `"ChoiceNumber": 2` and its answers `"ChoiceLabel1"` and
   `"ChoiceLabel2"` (the number N names the label `000N`, four digits, of the same message file), then a switch on
-  `GameSystemActor`'s `EventQueryTalkChoice2` (`"cases"`: the first answer's event, then the second's; give the flow
-  the actor with an `actor` op). The game's bool queries answer 0 for yes: `PouchSystemActor`'s `EventQueryHasRuppe`
+  `GameSystemActor`'s `EventQueryTalkChoice2` (`"cases"`: the first answer's event, then the second's). An actor or a
+  query the flow does not have is added, as an `action`'s are. The game's bool queries answer 0 for yes: `PouchSystemActor`'s `EventQueryHasRuppe`
   (`"params": { "Value": 10 }`) goes to case 0 when Link has 10 rupees, as the game's dive minigame asks.
 - **`subflow`** is a new event that calls an entry point of a flow and, once it ends, goes on to `next` (none: its
   branch ends there): `"flowchart"` the flow's name (its own, or another's, as the game's subflows name them),
@@ -368,16 +429,23 @@ so the mod ships no part of the game's file:
   "Event27", "answer": 4, "like": 8 }` has the carpenter's talk say at `Action3` what it says at `Action5`.
 - **`actor`** gives the flow an actor its events can name, for the ops after it: `"actor"` its name (the game's, as its
   flows name it: `"ChallengeSystemActor"`, the quest log's), `"actions"` and `"queries"` the verbs its events call (at
-  most 16 of each). The flow's own actor of that name gets the verbs it lacks; else a new actor is added (with the
-  params every system actor of the game's flows has). No event is made. An actor that is a character is cast as the
+  most 16 of each). The flow's own actor of that name gets the verbs it lacks; else a new actor is added, as an
+  `action` adds one (an `action` or a `switch` adds what it names by itself: this op names them ahead). No event is
+  made. An actor that is a character is cast as the
   flow starts: the game makes one where it finds none, so add a system actor, not a character.
 - An event is named by its name in the flow (`"Event171"`), by an `id` an op before it in the same patch gave, or by
   `"@<entry point>"`: where that entry point starts (`"@Talk"`, an NPC's talk, whatever its first event's name; after
   a check put before it, the check). Each op's
   `id` is the mod's own (a letter, then letters and digits, at most 24); its event's name in the flow is the mod's name,
   a `.` and the id, so two mods' ids never meet.
-- An op that does not apply (an event, an actor or an action the flow does not have, an id used twice, a text param over
-  65535 bytes, the longest a flow holds) is left out, the rest applied, and the log says why.
+- A `branch` may not route to itself: when `then`, followed by each event's `next` and by every case of a switch or subflow switch and a fork's
+  branches (this patch's checks, an earlier patch's, the flow's own), comes to `before`, that link now goes to the check, and the event would loop forever (the game aborts). Such a check is refused, and the log names the event
+  that goes back to `before`. The usual slip is an `action` whose `next` is the `before` of the branch that leads to it:
+  give the action the event after `before` as its `next`, or put the check before another event. A check of a flag
+  that one of the patch's checks read just before (no action between) takes only the case that flag's value takes. A check with too many routes to follow (over 65536 combinations of the
+  flags its route reads) is refused too.
+- An op that does not apply (an event the flow does not have, an id used twice, a text param over 65535 bytes, the
+  longest a flow holds, a check that would route to itself) is left out, the rest applied, and the log says why.
 - A flow patch applies to an event flow alone, by the file's own header: one aimed at another file fails by itself, and
   that file's other patches still apply. A flow whose flowchart or events are not before its relocation table (a
   damaged file, or one in its place) takes no flow patch. The patches of one flow are applied in the order of the mods in the list, each on
