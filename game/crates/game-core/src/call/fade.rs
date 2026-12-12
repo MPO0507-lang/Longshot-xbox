@@ -169,6 +169,16 @@ pub fn fake_update() {
     }
 }
 
+/// The fake game's own fade (an event's, a door's), not a mod's: out (covering) or clear, taken at once, any request
+/// held superseded.
+#[cfg(feature = "fake")]
+pub fn fake_game_fade(out: bool) {
+    if FAKE_STATE.get().is_some() {
+        FAKE_PENDING.set(None);
+        FAKE_STATE.set(Some(if out { 2 } else { 0 }));
+    }
+}
+
 /// The fade's state now, `None` when the UI has no fade layout (before the title's UI is made).
 pub fn state(caller: &mut impl Caller) -> Result<Option<State>, GameCallError> {
     #[cfg(feature = "fake")]
@@ -187,6 +197,8 @@ pub fn fade(caller: &mut impl Caller, f: Fade) -> Result<bool, GameCallError> {
         if FAKE_DEFER.get() {
             FAKE_PENDING.set(Some(f.out)); // (the last request asked is the one taken, as the game's setters do here)
         } else {
+            // (taken at once: an older request still held is superseded)
+            FAKE_PENDING.set(None);
             FAKE_STATE.set(Some(if f.out { 2 } else { 0 }));
         }
         if let Some((Some(color), _)) = f.look {

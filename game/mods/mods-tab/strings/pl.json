@@ -133,7 +133,7 @@
  "Can give you items, and keeps a list of what it gave": "Może dawać ci przedmioty i prowadzi listę tego, co dał",
  "Can keep its own data on this PC": "Może przechowywać własne dane na tym PC",
  "Can make characters, enemies and things appear in your game, and take away the ones it made": "Może sprawiać, że w grze pojawiają się postacie, wrogowie i rzeczy, oraz usuwać te, które stworzył",
- "Can move the camera, pause the game and hide its HUD": "Może poruszać kamerą, pauzować grę i ukrywać jej HUD",
+ "Can move the camera, pause the game, hide its HUD and cover the whole screen in black or white": "Może poruszać kamerą, pauzować grę, ukrywać jej HUD i zakrywać cały ekran czernią lub bielą",
  "Can add a button to the game's pause menu": "Może dodać przycisk do menu pauzy gry",
  "Can replace the title screen's Continue and choose which of your saves it loads": "Może zastąpić „Kontynuuj” na ekranie tytułowym i wybrać, który z twoich zapisów zostanie wczytany",
  "Can open its own windows": "Może otwierać własne okna",

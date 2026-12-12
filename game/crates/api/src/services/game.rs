@@ -61,8 +61,12 @@ pub(crate) struct Provided {
     /// Where each placement's flag was found (`game.flags.placement`), the latest read last.
     cursors: Vec<(u64, game_core::flags::Bool64Cursor)>,
     /// The mod whose `fadeOut` covers the screen now, and its live effect: a mod that stops before its `fadeIn` has
-    /// the screen brought back. A later fade of any mod's ends it.
+    /// the screen brought back. A later fade of any mod's ends it, and so does the game's own fade taking the screen
+    /// back ([`Services::fade_step`]).
     fade: Option<(ModId, LiveKey)>,
+    /// A mod that stopped while its `fadeOut` covered the screen, outside play: its screen is brought back once play
+    /// resumes, unless a fade comes after (a mod's, or the game's clearing it).
+    fade_return: Option<ModId>,
 }
 
 impl Provided {
@@ -601,6 +605,7 @@ impl GameApi for Services {
 
     fn fade_state(&self, cx: &mut CallCx<'_>) -> ApiResult<Option<FadeState>> {
         cx.main()?;
+        fade_outside_hooks("fadeState")?;
         use game_core::call::fade::State as S;
         let state = game_core::call::fade::state(&mut game_core::call::OwnThread).ok().flatten();
         Ok(state.map(|s| match s {
@@ -612,13 +617,33 @@ impl GameApi for Services {
     }
 }
 
+/// `ContextError` inside a mod's serial hook listener: the fade's lookup and its setters call the game's UI code,
+/// which a hook's visit must not, the game's own code being stopped part-way there.
+fn fade_outside_hooks(what: &str) -> ApiResult<()> {
+    if game_sites::phase::in_place_now() {
+        return Err(ApiError::context(format!(
+            "game.{what} is not made from a hook's listener (the game's code is stopped part-way there): \
+             call it from a frame's callback, such as update"
+        )));
+    }
+    Ok(())
+}
+
 impl Services {
+    /// Whether a mod's fade may be played now: in play, with the game's pauses read and none the pause menu's (the
+    /// menu holds them before the mode says so).
+    fn fade_allowed(&self) -> bool {
+        self.game_mode() == GameMode::Play
+            && game_core::pause::types().is_some_and(|held| held & game_core::pause::MENU_TYPES == 0)
+    }
+
     /// `fadeOut` / `fadeIn`: in play only, the game's own fade played as its flows' fade steps play it. A `fadeOut`
     /// is the mod's live effect until a `fadeIn` (any mod's) or another mod's `fadeOut`: a mod that stops while its
     /// fade covers the screen has it brought back ([`Services::fade_release`]).
     fn game_fade(&self, cx: &CallCx<'_>, out: bool, o: &FadeOptions) -> ApiResult<bool> {
         let main = cx.main()?;
-        if self.game_mode() != GameMode::Play {
+        fade_outside_hooks(if out { "fadeOut" } else { "fadeIn" })?;
+        if !self.fade_allowed() {
             return Ok(false);
         }
         let speeds = i64::from(game_core::call::fade::SPEEDS);
@@ -642,6 +667,8 @@ impl Services {
             return Ok(false);
         }
         let id = cx.mod_id.clone();
+        // (a fade after a stopped mod's: its screen is not brought back over this one)
+        self.provided.borrow_mut().fade_return = None;
         let held = self.provided.borrow_mut().fade.take();
         if let Some((owner, key)) = held {
             if out && owner == id {
@@ -659,9 +686,8 @@ impl Services {
         Ok(true)
     }
 
-    /// A mod stopped while its `fadeOut` was the last fade a mod asked for: in play, a fade still covering the screen
-    /// comes back (played, in its colour). Not in an event, a load or a menu: the game's own fades own the screen
-    /// there, and a game fade since has already taken the mod's back or is the game's own.
+    /// A mod stopped while its `fadeOut` was the last fade a mod asked for: its screen is brought back (played, in
+    /// its colour) when a mod's fade may be played, now or once play resumes ([`Services::fade_step`]).
     pub(crate) fn fade_release(&self, _main: &MainThread, owner: &ModId) {
         {
             let mut p = self.provided.borrow_mut();
@@ -669,18 +695,45 @@ impl Services {
                 return;
             }
             p.fade = None;
+            p.fade_return = Some(owner.clone());
         }
+        self.fade_return_now();
+    }
+
+    /// The stopped mod's screen brought back, when a mod's fade may be played and a fade still covers the screen (an
+    /// open asked for and not yet taken counts: the close replaces it before the layout's next update).
+    fn fade_return_now(&self) {
         use game_core::call::fade;
-        if game_core::state::read().is_none_or(|s| s.mode != game_core::state::Mode::Play) {
+        if !self.fade_allowed() {
             return;
         }
-        // (an open asked for and not yet taken counts: the close replaces it before the layout's next update)
+        let Some(owner) = self.provided.borrow_mut().fade_return.take() else { return };
         let mut c = game_core::call::OwnThread;
         if fade::covering(&mut c) == Ok(true)
             && fade::fade(&mut c, fade::Fade { out: false, look: None, instant: false }) == Ok(true)
         {
             host_sys::log::info(&format!("mods: {owner}: stopped with its screen fade out: the screen comes back"));
         }
+    }
+
+    /// At the frame step, only while a mod's fade covers the screen or a stopped mod's waits to come back: when no
+    /// fade covers the screen any more, the game has taken it back (an event's, a door's fade), so the mod's fade is
+    /// over and nothing is brought back later (a later fade of the game's is its own); else a stopped mod's screen
+    /// comes back once a mod's fade may be played.
+    pub(crate) fn fade_step(&mut self) {
+        let p = self.provided.get_mut();
+        if p.fade.is_none() && p.fade_return.is_none() {
+            return;
+        }
+        if game_core::call::fade::covering(&mut game_core::call::OwnThread) != Ok(true) {
+            let p = self.provided.get_mut();
+            p.fade_return = None;
+            if let Some((_, key)) = p.fade.take() {
+                self.live_end(key);
+            }
+            return;
+        }
+        self.fade_return_now();
     }
 }
 
@@ -975,6 +1028,55 @@ impl PlayerApi for Services {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct Host(std::sync::Arc<crate::call::Settlements>);
+
+    impl crate::call::CallHost for Host {
+        fn promise(&mut self) -> Promise {
+            self.0.promise(1)
+        }
+        fn call_now(&mut self, _cb: CallbackId) -> ApiResult<Value> {
+            Err(ApiError::host("none"))
+        }
+        fn keep(&mut self, _cb: CallbackId) {}
+        fn release(&mut self, _cb: CallbackId) {}
+        fn charge(&mut self, bytes: usize) -> Option<crate::call::HeapCharge> {
+            crate::call::HeapCharge::take(&crate::call::HeapCounter::new(1 << 20), bytes)
+        }
+        fn fault(&mut self, _at: &str, _what: &str) {}
+    }
+
+    /// A mod's serial hook listener (a visit in place, on the acquire phase's thread) neither plays nor reads the
+    /// fade: all three are a ContextError, and the mod holds no fade.
+    #[test]
+    fn a_hook_listener_cannot_fade_or_read_the_fade() {
+        use game_sites::phase::{self, Phase};
+        let s = Services::for_tests(std::sync::Arc::new(crate::disk::MemDisk::new()));
+        let me = ModId::new("me/a");
+        let mut h = Host(std::sync::Arc::default());
+        // (another test's run on its own thread moves the phase's thread there: made this one's again until lent)
+        let added = phase::add(Phase::Acquire, 0, std::sync::Arc::new(|_: &MainThread, _| {}));
+        let mut answers = None;
+        for _ in 0..100 {
+            phase::run(Phase::Acquire, 1);
+            answers = phase::in_place(|lent| {
+                let mut cx = CallCx::on_main(lent, &me, &mut h);
+                let out = GameApi::fade_out(&s, &mut cx, &FadeOptions::default());
+                let back = GameApi::fade_in(&s, &mut cx, &FadeOptions::default());
+                let state = GameApi::fade_state(&s, &mut cx);
+                (out, back, state)
+            });
+            if answers.is_some() {
+                break;
+            }
+        }
+        phase::remove(added);
+        let (out, back, state) = answers.expect("a visit on the acquire phase's thread");
+        assert_eq!(out.expect_err("refused in a listener").class, ErrorClass::Context);
+        assert_eq!(back.expect_err("refused in a listener").class, ErrorClass::Context);
+        assert_eq!(state.expect_err("refused in a listener").class, ErrorClass::Context);
+        assert!(s.provided.borrow().fade.is_none());
+    }
 
     /// Two names of one hash (`Test.S84711` and `Test.S107732`, a murmur3 collision) take one place in the game's
     /// watch, as `on()` counts them: a list of 1,024 names over 1,023 hashes and one single flag more are all watched.

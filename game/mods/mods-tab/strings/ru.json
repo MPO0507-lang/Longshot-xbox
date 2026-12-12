@@ -133,7 +133,7 @@
  "Can give you items, and keeps a list of what it gave": "Может выдавать вам предметы и ведёт список выданного",
  "Can keep its own data on this PC": "Может хранить свои данные на этом ПК",
  "Can make characters, enemies and things appear in your game, and take away the ones it made": "Может создавать в вашей игре персонажей, врагов и предметы и убирать созданные им",
- "Can move the camera, pause the game and hide its HUD": "Может двигать камеру, ставить игру на паузу и скрывать её HUD",
+ "Can move the camera, pause the game, hide its HUD and cover the whole screen in black or white": "Может двигать камеру, ставить игру на паузу, скрывать её HUD и закрывать весь экран чёрным или белым",
  "Can add a button to the game's pause menu": "Может добавить кнопку в меню паузы игры",
  "Can replace the title screen's Continue and choose which of your saves it loads": "Может заменить «Продолжить» на титульном экране и выбрать, какое из ваших сохранений загрузить",
  "Can open its own windows": "Может открывать свои окна",

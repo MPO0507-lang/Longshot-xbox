@@ -12,7 +12,7 @@
 > Mods that replace the game's files work today: see [Using mods](../user/using-mods.md).
 
 <!-- generated:version -->
-This guide describes API **0.1** (schema sha256 `26885262bfd36979`).
+This guide describes API **0.1** (schema sha256 `e7dfd71179a2f3cb`).
 <!-- /generated:version -->
 The tables marked *from the schema* below are written by the API's generator, as are the [reference](reference.md)
 and the [permission table](permissions.md), so they always say what the API really has.
@@ -620,7 +620,7 @@ Your manifest lists the permissions the mod needs (`permissions`) and those it m
 | `items.read` | Can see the items you find and the places you take them from | low |
 | `input.read` | Can see the buttons you press on your controller | low |
 | `input.write` | Can press buttons for you, and change what your controller does | medium |
-| `camera.write` | Can move the camera, pause the game and hide its HUD | low |
+| `camera.write` | Can move the camera, pause the game, hide its HUD and cover the whole screen in black or white | low |
 | `content.add` | Can add new items, characters and places to your game | medium |
 | `content.read` | Can read the names and data of the game's actors and texts | low |
 | `items.grant` | Can give you items, and keeps a list of what it gave | medium |

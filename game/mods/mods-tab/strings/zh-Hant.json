@@ -133,7 +133,7 @@
  "Can give you items, and keeps a list of what it gave": "可以給你道具，並記錄給過的東西",
  "Can keep its own data on this PC": "可以在本機儲存自己的資料",
  "Can make characters, enemies and things appear in your game, and take away the ones it made": "可以讓角色、敵人和物體出現在你的遊戲中，並移除它自己生成的那些",
- "Can move the camera, pause the game and hide its HUD": "可以移動鏡頭、暫停遊戲並隱藏其 HUD",
+ "Can move the camera, pause the game, hide its HUD and cover the whole screen in black or white": "可以移動鏡頭、暫停遊戲、隱藏其 HUD，並用黑色或白色遮住整個畫面",
  "Can add a button to the game's pause menu": "可以在遊戲的暫停選單中新增按鈕",
  "Can replace the title screen's Continue and choose which of your saves it loads": "可以取代標題畫面的「繼續」，並選擇載入你的哪個存檔",
  "Can open its own windows": "可以開啟自己的視窗",

@@ -133,7 +133,7 @@
  "Can give you items, and keeps a list of what it gave": "アイテムを渡すことができ、渡したものの一覧を保持します",
  "Can keep its own data on this PC": "このPCに独自のデータを保存できます",
  "Can make characters, enemies and things appear in your game, and take away the ones it made": "キャラクター、敵、物をゲームに出現させ、自分で出したものを消せます",
- "Can move the camera, pause the game and hide its HUD": "カメラを動かし、ゲームを一時停止し、HUDを隠せます",
+ "Can move the camera, pause the game, hide its HUD and cover the whole screen in black or white": "カメラを動かし、ゲームを一時停止し、HUDを隠し、画面全体を黒または白で覆えます",
  "Can add a button to the game's pause menu": "ゲームのポーズメニューにボタンを追加できます",
  "Can replace the title screen's Continue and choose which of your saves it loads": "タイトル画面の「つづきから」を置き換え、どのセーブデータをロードするか選べます",
  "Can open its own windows": "独自のウィンドウを開けます",

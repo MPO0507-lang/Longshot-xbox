@@ -238,23 +238,38 @@ The game fades the screen to black (or white) and back with one fade of its own:
 (their flows' `EventEventFadeOut` and `EventEventFadeIn` steps). A mod plays the same fade:
 
 ```js
-import game from "longshot/game";
+import game, { update } from "longshot/game";
 
-if (game.fadeOut({ color: "black" })) {
-  // ... the screen goes black over about a second: fadeState() reads "fadingOut", then "out"
-  game.fadeIn();   // and comes back: "fadingIn", then "clear"
-}
+let faded = false;
+update.on(() => {
+  if (!faded) {
+    faded = game.fadeOut({ color: "black" });   // asked: the screen goes black over about a second
+    return;
+  }
+  // (a later frame: fadeState() reads "fadingOut", then "out". A fadeIn asked before the fade is out replaces it,
+  // and the screen never goes black)
+  if (game.fadeState() === "out") {
+    game.fadeIn();                              // and comes back: "fadingIn", then "clear"
+    faded = false;
+  }
+});
 ```
 
 - **Options**: `color` `"black"` (the default) or `"white"`; `speed` the game's preset, 0 (fastest) to 4, 1 (the
   default) about a second, 3 slower (the game's flows use 0, 1 and 3); `instant: true` at once, with no fade. A
   `fadeIn` with no `color` comes back from the colour the fade has (white stays white); with neither `color` nor
   `speed`, at the fade's own speed too.
+- **`true` says the fade was asked for**, not that it shows yet: the game takes it at the fade's next update, and the
+  last asked before then is the one taken. While a fade is under way (`fadingOut` or `fadingIn`) the game keeps the
+  colour it is fading in: asking for black while a white fade is still fading out answers `true` and the fade stays
+  white. Ask for a new colour once `fadeState()` reads `"out"` or `"clear"`.
 - **A mod that stops** (turned off, reloaded, stopped for faults) while its `fadeOut` covers the screen has the screen
-  brought back, in play. Not when another mod's `fadeOut` or any `fadeIn` came after it, nor in an event, a load or a
-  menu, where the game's own fades have the screen.
-- **In play only**: elsewhere (the title screen, a map's load, an event, the pause menu) both answer false and nothing
-  fades. They need `camera.write`; `fadeState()` needs `state.read`.
+  brought back in play: at once, or, when it stops outside play (paused, in an event, a load or a menu), once play
+  resumes. Not when another mod's `fadeOut` or any `fadeIn` came after it, nor once the game's own fade has taken the
+  screen back (an event's fade clearing it): a later fade of the game's is its own and stays.
+- **In play only**: elsewhere (the title screen, a map's load, an event, the pause menu from the moment it opens) both
+  answer false and nothing fades. Call them from a frame's callback (`update`, a timer, an event), not from a
+  `longshot/hooks` listener: there they and `fadeState()` throw `ContextError`. They need `camera.write`; `fadeState()` needs `state.read`.
 - **One fade for everyone**: the game's own events use the same fade, so an event that fades in brings the screen back
   from a mod's fade too, and two mods' fades replace each other. `game.fadeState()` says where it is now: `"clear"`,
   `"fadingOut"`, `"out"` or `"fadingIn"`, null before the game's UI is made.

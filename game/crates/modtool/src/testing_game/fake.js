@@ -1122,6 +1122,10 @@
         call("deferFade", on);
         return self();
       },
+      gameFade(out) {
+        call("gameFade", out);
+        return self();
+      },
       get rulesPublished() { return call("rulesPublished"); },
       get speedRate() { return call("speedRate"); },
       selectUsable(item, { cancel = false } = {}) {

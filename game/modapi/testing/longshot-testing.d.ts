@@ -900,8 +900,13 @@ declare module "longshot/testing" {
     /** The game makes no actor of this type (no such actor file): a spawn of it settles with null. */
     refuseSpawn(type: string): this;
     /** The screen fade takes a `fadeOut` or `fadeIn` at the next frame's start, as the game's fade layout does at its
-     *  next update, instead of at once: what `fade()` says in between is the fade before it. */
+     *  next update, instead of at once: what `fade()` says in between is the fade's state before it. Only the state
+     *  waits: a colour the request gives is set at once, so a white `fadeOut` from `clear black` reads `clear white`
+     *  until the update. */
     deferFade(on: boolean): this;
+    /** The game's own fade (an event's, a door's), not a mod's: out (`true`, covering the screen) or clear, at once,
+     *  any request `deferFade` holds superseded. */
+    gameFade(out: boolean): this;
     /** The mod's attachments (actors.attach) as the game has them, by the test's actor keys: those asked for or made
      *  (made at the frame after the call), and those that ended, with why: `detached` (detach, or attached again),
      *  `gone` (the child left the list), `died` (the child died), `parent` (the parent died or went), `busy` (the game

@@ -1138,6 +1138,72 @@ update.on(() => {
     passes(&s, "t");
 }
 
+/// A mod stopped outside play while its `fadeOut` covers the screen (it held a pause, the mode reads paused) has its
+/// screen brought back once play resumes; a mod whose fade the game took back (an event's fade clearing it, then the
+/// game's own covering) leaves the game's fade alone when it stops.
+#[test]
+fn a_stopped_mods_fade_comes_back_in_play_and_never_closes_the_games() {
+    let s = Scratch::new("fade-return");
+    let manifest = |id: &str| {
+        crate::testing::toml_of(&format!(
+            r#"{{ "id": "{id}", "name": "T", "version": "0.1.0", "api": "0.1", "runtime": "js",
+  "entry": "src/main.js", "permissions": ["state.read", "camera.write"] }}"#
+        ))
+    };
+    let main = r#"import { fadeOut, pause, state, update } from "longshot/game";
+let n = 0;
+update.on(() => {
+  if (state().mode !== "play") return;
+  n += 1;
+  if (n === 1) fadeOut();
+  if (n === 2 && HOLD) pause();
+});"#;
+    s.write("t/mod.toml", manifest("local/t"));
+    s.write("t/src/main.js", &main.replace("HOLD", "true"));
+    s.write("g/mod.toml", manifest("local/g"));
+    s.write("g/src/main.js", &main.replace("HOLD", "false"));
+    s.write(
+        "t/test/t.test.js",
+        r#"export default {
+  "fade": async (game, assert) => {
+    const look = () => { const f = game.fade(); return `${f.state} ${f.color}`; };
+    game.enterMap("test-field");
+    await game.frames(3);
+    assert.equal(look(), "out black", "t's fade, and t holds a pause");
+    // (the mode reads paused: t stops with its fade and its pause)
+    game.setState({ mode: "paused" });
+    game.stop();
+    await game.frames(2);
+    assert.equal(look(), "out black", "not in play: kept until play resumes");
+    game.setState({ mode: "play" });
+    await game.frames(1);
+    assert.equal(look(), "clear black", "play resumed: the screen comes back");
+  },
+};"#,
+    );
+    passes(&s, "t");
+    s.write(
+        "g/test/g.test.js",
+        r#"export default {
+  "fade": async (game, assert) => {
+    const look = () => { const f = game.fade(); return `${f.state} ${f.color}`; };
+    game.enterMap("test-field");
+    await game.frames(2);
+    assert.equal(look(), "out black", "g's fade");
+    // (an event's fade clears it; later the game covers the screen with its own)
+    game.gameFade(false);
+    await game.frames(1);
+    game.gameFade(true);
+    await game.frames(1);
+    game.stop();
+    await game.frames(2);
+    assert.equal(look(), "out black", "g stopped: the game's own fade stands");
+  },
+};"#,
+    );
+    passes(&s, "g");
+}
+
 /// The game's fade layout takes a fade at its next update: a mod stopped after it asked for a `fadeOut` and before the
 /// layout took it has its open replaced by a close, so the screen never covers.
 #[test]

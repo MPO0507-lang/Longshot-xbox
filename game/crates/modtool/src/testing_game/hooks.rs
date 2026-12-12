@@ -927,6 +927,10 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
             game_core::call::fade::fake_defer(a.as_bool().ok_or("deferFade(on): true or false")?);
             Ok(J::Null)
         }
+        "gameFade" => {
+            game_core::call::fade::fake_game_fade(a.as_bool().ok_or("gameFade(out): true or false")?);
+            Ok(J::Null)
+        }
         "refuseSpawn" => {
             World::refuse_spawn(str_of(a, "refuseSpawn(name): the actor file's name")?);
             Ok(J::Null)
