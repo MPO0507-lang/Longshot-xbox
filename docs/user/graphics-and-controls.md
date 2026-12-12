@@ -143,7 +143,8 @@ preset.
 | | Game language | The game's 16 languages, each by its own name (after a restart) | The language your version was built in, else English (US) |
 | | Menu language | Auto (the game's language), or English, Português (Brasil), Español (Latinoamérica), Español (España), Français, Deutsch, Italiano, Nederlands, Polski, Русский, 日本語, 한국어, 简体中文, 繁體中文 | Auto |
 | | Game speed | Per frame, Real time | Real time |
-| | Fast-forward trigger | Off, ZL, ZR, ZL + ZR, F2 | Off |
+| | Fast-forward trigger | Off, ZL, ZR, ZL + ZR, F2: fast-forward while held (ZL and ZR also Z-target and use items) | Off |
+| | Fast-forward toggle | On: a press of the trigger turns fast-forward on and the next one off, instead of holding it; opening the menu, a mod taking input, switching to another window or changing the trigger turns it off. Shown once a trigger is chosen | Off |
 | | Fast-forward speed | 150% to 400%, in steps of 50% | 200% |
 | | Pause in background | Off, On: the game stops while another window has the focus or its window is minimised (no picture, no sound, the processor and graphics card nearly idle) and goes on where it was when you come back. Turns Mute in background on and Controller in background off, and keeps them so while on | Off |
 | | Field of view | 50% to 150%, in steps of 5; applies immediately during gameplay | 100% (original) |
