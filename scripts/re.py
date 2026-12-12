@@ -15,6 +15,7 @@ from the game and stays on this PC: the index and the runs' files go under ~/.ca
 never into the repository.
 """
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -666,7 +667,9 @@ def run(a):
             done = subprocess.run([find_builder(a.builder), "dev", "facts", "--image", a.image, "--out", str(facts)])
             if done.returncode:
                 raise Failed("longshot-builder dev facts failed")
-        meta = {"image": str(Path(a.image).resolve()), "build": bid}
+        with open(Path(a.image) / "image.bin", "rb") as f:   # (what the facts are of: function_map/update_map.py checks it)
+            digest = hashlib.file_digest(f, "sha256").hexdigest()
+        meta = {"image": str(Path(a.image).resolve()), "build": bid, "image_sha256": digest}
         if a.work:
             meta["work"] = str(Path(a.work).resolve())
         db = load(facts, dest / "index.sqlite", meta)

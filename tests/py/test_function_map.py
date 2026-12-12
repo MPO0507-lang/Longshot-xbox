@@ -309,18 +309,20 @@ class FunctionMap(unittest.TestCase):
         with tempfile.TemporaryDirectory() as t:
             db = sqlite3.connect(Path(t) / "index 1.sqlite")
             db.executescript("CREATE TABLE meta(key TEXT, value TEXT); CREATE TABLE functions(entry INTEGER, insns INTEGER, labels INTEGER, module TEXT, runs TEXT);"
-                             "INSERT INTO meta VALUES ('build', '0badf00d');")
+                             "INSERT INTO meta VALUES ('image_sha256', '0badf00d');")
             db.executemany("INSERT INTO functions VALUES (?, ?, 0, 'main', ?)", [(0x1000, 5, "1000-100c,1024-102c"), (0x100c, 3, "100c-1018"),
                            (0x1020, 2, "1014-1018,1020-1024"), (0x9000, 1, "9000-9004")])
             db.commit()
             db.close()
             f, addr, n = Path(t) / "index 1.sqlite", [0x1000, 0x100c, 0x1020], [5, 3, 2]
-            runs, odd = um.read_runs(f, "0badf00d", addr, n)
-            with self.assertRaises(ValueError):   # (another game build's)
-                um.read_runs(f, "12345678", addr, n)
-            other = um.read_runs(f, "0badf00d", [*addr, 0x2000], [5, 4, 2, 1])   # (a function with another count, one it doesn't have)
+            texts = [(0x1000, 0x102c), (0x2000, 0x2008)]
+            runs, odd = um.read_runs(f, "0badf00d", addr, n, texts)
+            with self.assertRaises(ValueError):   # (made from another image)
+                um.read_runs(f, "12345678", addr, n, texts)
+            # (a function with another count, up to the next one; one it doesn't have, up to the end of its .text)
+            other = um.read_runs(f, "0badf00d", [*addr, 0x2000], [5, 9, 2, 3], texts)
         assert odd == 0 and other[1] == 2 and [r.tolist() for r in other[0]] == [
-            [0, 0, 1, 2, 2, 3], [0x1000, 0x1024, 0x100c, 0x1014, 0x1020, 0x2000], [0x100c, 0x102c, 0x101c, 0x1018, 0x1024, 0x2004]], other
+            [0, 0, 1, 2, 2, 3], [0x1000, 0x1024, 0x100c, 0x1014, 0x1020, 0x2000], [0x100c, 0x102c, 0x1020, 0x1018, 0x1024, 0x2008]], other
         assert [r.tolist() for r in runs] == [[0, 0, 1, 2, 2], [0x1000, 0x1024, 0x100c, 0x1014, 0x1020], [0x100c, 0x102c, 0x1018, 0x1018, 0x1024]], runs
         own, at = um.code_of(runs, 0x1000, 0x2c)
         assert own.tolist() == [0] * 5 + [1] * 3 + [2] * 2 and at.tolist() == [0, 1, 2, 9, 10, 3, 4, 5, 5, 8], (own, at)

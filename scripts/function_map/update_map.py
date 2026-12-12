@@ -10,7 +10,7 @@ build of the game; never commit, upload or post it. --demo writes made-up data o
 Sources: the build's work folder (gen/functions.txt, image/), the game's code index (scripts/re.py index), this
 checkout's --ref (game/sites/sites.toml, host/, assets/profiles/guest.profile.xz), the forge's open pull requests (../Tooling/scripts/forge.py), and claims.json in --out.
 """
-import argparse, bisect, collections, itertools, json, lzma, os, platform, re, shutil, sqlite3, statistics, subprocess, sys, tempfile, time, tomllib
+import argparse, bisect, collections, hashlib, itertools, json, lzma, os, platform, re, shutil, sqlite3, statistics, subprocess, sys, tempfile, time, tomllib
 from pathlib import Path
 import numpy as np
 
@@ -193,13 +193,15 @@ def main():
     again = f": make it with python -I scripts/re.py --builder <longshot-builder> index --image \"{W / 'image'}\" --work \"{W}\""
     if not index.is_file():
         sys.exit(f"update_map: no code index of this game build at {index}{again}")
+    texts = [(s["addr"], s["addr"] + s["size"]) for m in img["modules"] for s in m["segments"] if s["name"] == ".text"]
     try:
-        runs, odd = read_runs(index, build, addr, ninsn)
+        with open(W / "image/image.bin", "rb") as f:
+            runs, odd = read_runs(index, hashlib.file_digest(f, "sha256").hexdigest(), addr, ninsn, texts)
     except (ValueError, sqlite3.Error) as e:
         sys.exit(f"update_map: {e}{again}")
     if odd:
-        gaps.append(f"{odd} functions are not in the code index as in this build (an ExeFS mod's, or an index made by another Longshot: "
-                    "index again): each is taken for one range from its entry")
+        gaps.append(f"{odd} functions are not in the code index as in this build (code a mod's switch can bring back, or an index made by "
+                    "another Longshot: index again): each is taken for one range from its entry, up to the next function")
     entry = {x: i for i, x in enumerate(addr)}
 
     def fn_of(x):   # (an entry's own function, else the first whose code x is in)
@@ -879,20 +881,21 @@ def limit_of(fps, gpu_ms, threads, gpu_share=None):
             "the settings the run logged, are the places to look."}
 
 
-def read_runs(index, build, addr, ninsn):
+def read_runs(index, image, addr, ninsn, texts):
     """Each function's instructions as the lift found them, in runs of consecutive addresses: the arrays (function, first
     address, end), by function, then address; and how many functions the index has otherwise or not at all, each taken for
-    one run from its entry. functions.txt has an entry and a count only; the runs are in the game's code index
-    (scripts/re.py index), which must be of this game build."""
+    one run from its entry, up to the next function or its .text's end (texts). functions.txt has an entry and a count only;
+    the runs are in the game's code index (scripts/re.py index), which must be made from this image (its SHA-256)."""
     db = sqlite3.connect(Path(index).resolve().as_uri() + "?mode=ro", uri=True)
     try:
         meta = dict(db.execute("SELECT key, value FROM meta"))
         known = {e: (n, runs) for e, n, runs in db.execute("SELECT entry, insns, runs FROM functions")}
     finally:
         db.close()
-    if meta.get("build", "").lower() != build:
-        raise ValueError(f"{index} is another game build's code index")
-    odd = {e: f"{e:x}-{e + 4 * n:x}" for e, n in zip(addr, ninsn) if known.get(e, (None,))[0] != n}
+    if meta.get("image_sha256") != image:
+        raise ValueError(f"{index} was made from another image (another game build, other ExeFS mods) or by an older re.py")
+    odd = {e: f"{e:x}-{min([e + 4 * n, *addr[i + 1:i + 2], *(hi for lo, hi in texts if lo <= e < hi)]):x}"
+           for i, (e, n) in enumerate(zip(addr, ninsn)) if known.get(e, (None,))[0] != n}
     rows = [(i, *(int(x, 16) for x in r.split("-"))) for i, e in enumerate(addr) for r in (odd.get(e) or known[e][1]).split(",") if r]
     return tuple(np.array(rows, dtype=np.int64).reshape(-1, 3).T), len(odd)
 

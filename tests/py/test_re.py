@@ -92,6 +92,16 @@ class Index(unittest.TestCase):
         d = json.loads(out.text)
         self.assertEqual((d["function"], d["calls"][0]["target"]), ("nnMain", "f_80002000"))
 
+    def test_an_index_names_the_image_it_is_of(self):
+        with tempfile.TemporaryDirectory(prefix="re-image-") as t, mock.patch.dict(os.environ, {"XDG_CACHE_HOME": t}):
+            (Path(t) / "image.json").write_text('{"modules": [{"name": "main", "build_id": "0badf00d"}]}', encoding="utf-8")
+            (Path(t) / "image.bin").write_bytes(b"abc")
+            with mock.patch.object(sys, "stdout", new=Capture()) as out:
+                self.assertEqual(re_tools.main(["index", "--image", t, "--facts", self.tmp.name, "--json"]), 0)
+            ix = re_tools.Index(json.loads(out.text)["index"])
+            ix.db.close()
+        self.assertEqual((ix.meta["build"], ix.meta["image_sha256"]), ("0badf00d", "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"))
+
 class Capture:
     def __init__(self):
         self.text = ""
