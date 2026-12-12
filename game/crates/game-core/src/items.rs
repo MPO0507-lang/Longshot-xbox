@@ -1785,6 +1785,42 @@ mod tests {
         watch(&main, false);
     }
 
+    /// The Bool container's header not read for a poll (here its table's size at 0) while the Bool64bitKey container
+    /// still compares: the chests keep their last values and are not read from their old addresses, so a chest opened
+    /// meanwhile is told once the table is read again. A save's load in such a gap knows no chest at its reset: the
+    /// chests it has open are told by another reset once they are read. The ids are made up.
+    #[test]
+    fn a_chest_opened_while_the_bool_table_is_not_read_is_told_once_it_is() {
+        let _one = WATCHING.lock().unwrap_or_else(PoisonError::into_inner);
+        const CHEST_A: u64 = 0x0a1b_2c3d_4e5f_6071;
+        const CHEST_B: u64 = 0xf7e6_d5c4_b3a2_9180;
+        let save = FakeSave::new(&[CHEST_A, CHEST_B], &[chest(CHEST_A), chest(CHEST_B)], 16);
+        let size = |n: u32| fake::write_u32(FakeSave::MGR + flag_layout::BOOL.at + 36, n);
+        let main = MainThread::for_tests();
+        watch(&main, true);
+        assert_eq!(polled(&main), (1, vec![]), "the places taken as the watch went on");
+
+        size(0);
+        assert_eq!(polled(&main), (0, vec![]), "the Bool table not read: nothing told");
+        save.set_bool(chest(CHEST_A), 1);
+        assert_eq!(polled(&main), (0, vec![]), "nor read from the old addresses");
+        size(16);
+        assert_eq!(polled(&main), (0, vec![CHEST_A]), "the table read again: chest A's opening told");
+        assert_eq!(polled(&main), (0, vec![]), "told once");
+
+        // (a save's load while the table is not read: chest A shut in it, chest B open)
+        size(0);
+        LOADS.fetch_add(1, Ordering::Release);
+        assert_eq!(polled(&main), (1, vec![]), "a save's load: its reset, no chest read");
+        save.set_bool(chest(CHEST_A), 0);
+        save.set_bool(chest(CHEST_B), 1);
+        size(16);
+        assert_eq!(polled(&main), (1, vec![]), "the table read again, chest B open: a reset, no check");
+        assert_eq!((done(CHEST_A), done(CHEST_B)), (Some(false), Some(true)), "what a tracker reads at that reset");
+        assert_eq!(polled(&main), (0, vec![]), "told once");
+        watch(&main, false);
+    }
+
     /// The bulk limit ([`layout::SCAN_MAX`]) holds for a poll's checks all together, the chests' and the container's:
     /// past it, no check is told, only the reset (as `checksReset` says). The ids are made up.
     #[test]
