@@ -182,8 +182,17 @@ struct Pool {
     void u8_inherit(const Pool& old) {
         for (const auto& r : old.u8_hidden) u8_hide(r.first, r.second, r.owner);
     }
-    void u8_captured(uint64_t at, uint64_t gen, bool protected_page) {
-        if (!protected_page && gen > synced_gen) u8_reveal(at, at + 4096);
+    void u8_captured(uint64_t at, uint64_t gen, bool protected_page,
+                     const uint8_t* before = nullptr, const uint8_t* after = nullptr) {
+        // A dirty bit says nothing about neighbouring indices. Equal bytes,
+        // including a store of the same value, still need a real mirror sync.
+        if (protected_page || gen <= synced_gen || !before || !after) return;
+        for (size_t i = 0; i < 4096;) {
+            if (before[i] == after[i]) { ++i; continue; }
+            const size_t start = i++;
+            while (i < 4096 && before[i] != after[i]) ++i;
+            u8_reveal(at + start, at + i);
+        }
     }
     void u8_written_back(const Pool& old, uint64_t begin, uint64_t end) {
         for (const auto& r : old.u8_hidden) {
@@ -4530,6 +4539,27 @@ bool take_capture(std::unique_ptr<Capture> c, uint64_t value, uint64_t completed
     uint64_t g = 0;
     if (!c->pages.empty()) {
         g = ++gen_now;
+        // Compare while the previous generation is still identifiable. Never
+        // treat a missing, replay-patched or late snapshot as a byte baseline.
+        if (!dev.index_uint8 && c->map && !c->copied.empty()) {
+            for (auto& [lo, p] : imported) {
+                if (p.u8_hidden.empty()) continue;
+                auto it = std::lower_bound(c->copied.begin(), c->copied.end(), lo >> 12);
+                for (; it != c->copied.end() && (uint64_t(*it) << 12) < p.hi; ++it) {
+                    const uint64_t at = uint64_t(*it) << 12;
+                    if (!p.u8_overlap(at, at + 4096)) continue;
+                    const auto slot = c->slots[it - c->copied.begin()];
+                    const auto e = cap_entry(*it);
+                    if (!e.gen || e.gen != page_gen(*it) || late_pages.count(*it) || late_defer.count(*it) ||
+                        std::binary_search(c->late.begin(), c->late.end(), slot)) continue;
+                    const auto prev = cap_bufs.find(e.gen);
+                    if (prev == cap_bufs.end() || !prev->second.map || prev->second.replay.patched(*it)) continue;
+                    p.u8_captured(at, g, protect_bare_on() && prot_page_since(*it, p.synced_gen),
+                                  static_cast<const uint8_t*>(prev->second.map) + uint64_t(e.slot) * 4096,
+                                  static_cast<const uint8_t*>(c->map) + uint64_t(slot) * 4096);
+                }
+            }
+        }
         for (uint32_t p : c->pages) stamp_page(p, g);
         pages_collected += c->pages.size();
         if (fixed && late_read_same_on())   // (the pages its build fixed: their generation from here on, late_read_same)
@@ -4635,14 +4665,6 @@ bool take_capture(std::unique_ptr<Capture> c, uint64_t value, uint64_t completed
         if (!late_defer.empty())   // (a page this capture took again is no longer late in an older one)
             for (uint32_t p : c->copied) late_defer.erase(p);
         for (size_t i = 0; i < c->copied.size(); i++) cap_entry_set(c->copied[i], CapEntry{g, c->slots[i]});
-        if (!dev.index_uint8) {
-            for (auto& [lo, p] : imported) {
-                if (p.u8_hidden.empty()) continue;
-                auto it = std::lower_bound(c->copied.begin(), c->copied.end(), lo >> 12);
-                for (; it != c->copied.end() && (uint64_t(*it) << 12) < p.hi; ++it)
-                    p.u8_captured(uint64_t(*it) << 12, g, protect_bare_on() && prot_page_since(*it, p.synced_gen));
-            }
-        }
         for (size_t k = 0; k < deferred.size(); k++) {   // (its late pages left to their reads: late_defer_cpu_read)
             const uint32_t p = c->pages[deferred[k]];
             const CapEntry e = cap_entry(p);

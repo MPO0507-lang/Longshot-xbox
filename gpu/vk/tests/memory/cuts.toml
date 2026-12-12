@@ -698,3 +698,7 @@ replace = [["if (kept) kept += std::min(sst.blockBytes, sst.allocationBytes);", 
 [[textures_pool_usage.mutant]]
 name = "the small pool's blocks taken as reserved: kept_only on before the large pool is down to its kept blocks"
 replace = [["*reserved_bytes = texture_pool_kept;", "*reserved_bytes = kept;"]]
+
+[[import_pool_struct.mutant]]
+name = "dirty page releases adjacent mirror-only indices"
+replace = [["u8_reveal(at + start, at + i);", "u8_reveal(at, at + 4096);"]]

@@ -1,6 +1,6 @@
 #pragma once
 #include <algorithm>
-#include <iterator>
+#include <set>
 #include <vector>
 #include <array>
 #include <bitset>
@@ -18,6 +18,7 @@ class U8Replay {
     std::unordered_map<uint64_t, Page> pages;
 public:
 
+    bool patched(uint64_t page) const { return pages.count(page) != 0; }
     void write(uint64_t guest, const uint8_t* src, uint64_t n) {
         Page& p = pages[guest >> 12];
         for (uint64_t i = 0; i < n; ++i) {
@@ -37,18 +38,25 @@ public:
 };
 
 // Dirty pages omitted by a failed or oversized capture must not be widened
-// from the live window during this submission. Both inputs are address sorted.
+// from the live window until a later capture actually copies them.
 class U8Missing {
-    std::vector<uint32_t> missing;
+    std::set<uint32_t> missing;
 public:
     void update(const std::vector<uint32_t>& dirty, const std::vector<uint32_t>& copied) {
-        missing.clear();
-        if (dirty.size() != copied.size())
-            std::set_difference(dirty.begin(), dirty.end(), copied.begin(), copied.end(), std::back_inserter(missing));
+        if (missing.empty() && dirty.size() == copied.size()) return;
+        // The copied list is an ordered subset. Unrelated submits say nothing
+        // about pages missed earlier, including a submit with no dirty pages.
+        size_t i = 0;
+        for (uint32_t page : dirty) {
+            if (i < copied.size() && copied[i] == page) {
+                missing.erase(page);
+                ++i;
+            } else missing.insert(page);
+        }
     }
     bool empty() const { return missing.empty(); }
     bool contains(uint64_t guest, uint64_t n) const {
-        const auto it = std::lower_bound(missing.begin(), missing.end(), guest >> 12);
+        const auto it = missing.lower_bound(static_cast<uint32_t>(guest >> 12));
         return it != missing.end() && *it <= ((guest + n - 1) >> 12);
     }
 };

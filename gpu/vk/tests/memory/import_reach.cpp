@@ -192,11 +192,20 @@ static int run_case(const char* only) {
         need(!replacement.u8_overlap(at, at + 12) && replacement.u8_overlap(at + 12, at + 16) &&
              !replacement.u8_overlap(at + 16, at + 32) && replacement.u8_overlap(at + 32, at + 33),
              "retired write-back releases only inherited bytes");
-        replacement.u8_captured(at, 2, true);
+        uint8_t before[4096]{}, after[4096]{};
+        after[12] = 1;
+        after[13] = 2;
+        after[4095] = 3;
+        replacement.u8_captured(at, 2, true, before, after);
         need(replacement.u8_overlap(at, at + 4096), "protected mirror survives a capture");
         replacement.u8_captured(at, 2, false);
         need(replacement.u8_overlap(at + 32, at + 36), "a dirty page alone cannot release untouched indices");
 
+        replacement.u8_captured(at, 2, false, before, after);
+        need(!replacement.u8_overlap(at + 12, at + 14) && !replacement.u8_overlap(at + 4095, at + 4096),
+             "changed bytes need no mirror bind");
+        need(replacement.u8_overlap(at + 14, at + 16) && replacement.u8_overlap(at + 32, at + 36),
+             "indices next to a CPU write remain hidden");
         need(a->gpu_only, "memory_note_gpu_write missed a live import above 1 GiB");
     } else if (c == "drain") {
         large_over_small();
