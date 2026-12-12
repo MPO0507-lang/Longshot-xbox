@@ -440,6 +440,10 @@ mod tests {
         for on in ["on", "ON", "true", "yes"] {
             assert_eq!(run(on).get(&key), Some(&d.native.saved(1).to_string()), "={on}: Side by side");
         }
+        for other in ["2", "maybe", "serial"] {
+            assert_eq!(run(other).get(&key), Some(&d.native.saved(1).to_string()), "={other}: any other value is Side by side, as before");
+        }
+        assert_eq!(run("").get(&key), Some(&d.native.saved(2).to_string()), "empty: One at a time, as before");
         for off in ["off", "false", "no"] {
             assert_eq!(run(off).get(&key), Some(&d.native.saved(2).to_string()), "={off}: One at a time");
         }

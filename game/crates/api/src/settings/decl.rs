@@ -327,7 +327,7 @@ pub struct NativeUse {
     /// The environment switch that sets it for a run (`"switch"`: `RX_VK_...`, `HOS_...`, in the game's process
     /// environment, which the builder makes with `longshot_env.txt` resolved), as `LONGSHOT_SET` would ([`switch_value`]); `gpu/vk/switches.def`'s `SETTING` row names it.
     pub switch: Option<String>,
-    /// A choice's switch value per option (`"switchValues"`, `""` for an option no value gives, `a|b` for several spellings): with none, a choice
+    /// A choice's switch value per option (`"switchValues"`, `""` for an option no value gives, `a|b` for several spellings, `<empty>` for an empty value, `*` for any value no option names): with none, a choice
     /// of Auto, Off, On takes a switch's off (`0`, `off`, `false`, `no`) as Off and any other value as On, and any
     /// other choice its option's index.
     pub switch_values: Vec<String>,
@@ -370,7 +370,11 @@ pub fn switch_value(d: &SettingDecl, text: &str) -> Result<String, String> {
         SettingKind::Toggle => Ok(if switch_off(t) { "0" } else { "1" }.to_owned()),
         SettingKind::Choice { choices, .. } => {
             let index = if !n.switch_values.is_empty() {
-                n.switch_values.iter().position(|v| v.split('|').any(|w| !w.is_empty() && w.eq_ignore_ascii_case(t)))
+                let spelled = |v: &String, f: &dyn Fn(&str) -> bool| v.split('|').any(f);
+                n.switch_values
+                    .iter()
+                    .position(|v| spelled(v, &|w| if t.is_empty() { w == "<empty>" } else { w.eq_ignore_ascii_case(t) }))
+                    .or_else(|| n.switch_values.iter().position(|v| spelled(v, &|w| w == "*")))
             } else if choices.len() == 3 && choices[0] == "Auto" && choices[1] == "Off" && choices[2] == "On" {
                 Some(if switch_off(t) { 1 } else { 2 })
             } else {

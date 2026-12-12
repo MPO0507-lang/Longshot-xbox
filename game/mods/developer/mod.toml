@@ -107,7 +107,7 @@ store = "options"
 restart = true
 presetExempt = true
 switch = "RX_VK_NO_INTEL_SERIAL"
-switchValues = ["", "1|on|true|yes", "0|off|false|no"]
+switchValues = ["", "*", "0|off|false|no|<empty>"]
 abi = ["renderer"]
 place = { tab = "debug", after = "save_pipeline_list", order = 80 }
 
