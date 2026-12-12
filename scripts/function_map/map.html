@@ -90,6 +90,9 @@
   .moments li, .marks li { cursor:pointer; padding:3px 4px; border-bottom:1px solid var(--line); list-style:none; }
   .moments, .marks { padding:0; margin:0 0 10px; } .moments li:hover, .marks li:hover { background:var(--soft); }
   .warn { background:var(--warnbg); border-left:3px solid #e9a21d; padding:4px 8px; margin:4px 0 8px; }
+  .hot { max-width:1100px; margin-bottom:18px; } .hot th button { border:0; background:none; padding:0; font:inherit; color:inherit; cursor:pointer; text-decoration:underline dotted; }
+  .hot th[aria-sort] button { color:var(--ink); font-weight:600; text-decoration:none; } .hot tr.on { background:var(--near); }
+  .hot td:first-child button { border:0; background:none; padding:0; font:inherit; color:var(--link); cursor:pointer; text-align:left; }
   #mainview { position:absolute; inset:0; overflow:auto; background:var(--surf); border:1px solid var(--line); border-radius:4px; padding:14px 18px; }
   .verdict { border-left:4px solid var(--ink); background:var(--soft); padding:8px 12px; margin-bottom:12px; max-width:110ch; }
   .verdict.gpu { border-color:var(--gpu); } .verdict.thread, .verdict.pool { border-color:#c0392b; } .verdict.full { border-color:#e9a21d; }
@@ -202,7 +205,7 @@
 </section>
 
 <div id="crumbs"><div class="seg-btns" role="group" aria-label="View" id="viewsw" hidden>
-  <button data-v="map" aria-pressed="true" title="Every game function as a box">All functions</button><button data-v="overhead" aria-pressed="false" title="Where the measured time goes, and which threads have no time left">Overhead</button><button data-v="frames" aria-pressed="false" title="Each frame's time, and what ran in the slow ones">Frames</button></div><div id="crumbtxt"></div><div id="rbanner" hidden></div><div id="tools"><button id="exportbtn" type="button" hidden title="Save the measured time by thread and layer, this PC's specs and your marked regions as one file to send: game code as one row, no game functions">Export report</button><button id="importbtn" type="button" title="Open a report someone exported on their PC">Import report</button><input type="file" id="importfile" accept=".json,application/json" hidden><button id="themebtn" type="button" title="Switch between a light and a dark page">Dark</button><button id="tourbtn" type="button" title="A short guided tour of this page"><b>?</b>Tour</button></div></div>
+  <button data-v="map" aria-pressed="true" title="Every game function as a box">All functions</button><button data-v="overhead" aria-pressed="false" title="Where the measured time goes, and which threads have no time left">Overhead</button><button data-v="frames" aria-pressed="false" title="Each frame's time, and what ran in the slow ones">Frames</button><button data-v="hot" aria-pressed="false" title="How much code runs, by thread and function">Hot code</button></div><div id="crumbtxt"></div><div id="rbanner" hidden></div><div id="tools"><button id="exportbtn" type="button" hidden title="Save the measured time by thread and layer, this PC's specs and your marked regions as one file to send: game code as one row, no game functions">Export report</button><button id="importbtn" type="button" title="Open a report someone exported on their PC">Import report</button><input type="file" id="importfile" accept=".json,application/json" hidden><button id="themebtn" type="button" title="Switch between a light and a dark page">Dark</button><button id="tourbtn" type="button" title="A short guided tour of this page"><b>?</b>Tour</button></div></div>
 <div id="wrap"><canvas id="cv" aria-label="Treemap of the game's functions"></canvas><div id="mainview" hidden></div></div>
 
 <aside>
@@ -257,11 +260,12 @@ function start(M) {
   const samplesReady = () => { setThread(-1);
     if (S.imported && metric() === "time") for (const o of $("metric").querySelectorAll("button")) o.setAttribute("aria-pressed", o.dataset.v === "cpu");
     for (const e of document.querySelectorAll('[data-v="time"], #viewsw, #exportbtn')) e.hidden = false;
+    document.querySelector('[data-v="hot"]').hidden = !S.hot;   // (a report made before it)
     $("exportbtn").hidden = !!S.imported;   // (someone else's report: its file is there to send on)
     if (S.imported) document.querySelector('[data-v="time"]').hidden = $("thrpick").hidden = true;   // (a report has no game functions to size the map by)
     $("thrpick").innerHTML = `<option value="-1">on all threads</option>` + S.threads.map((t, j) => `<option value="${j}">on ${esc(t.name)}</option>`).join(""); };
   if (S) samplesReady();
-  let mode = "map";   // the main area: all functions (the map), overhead, or frames
+  let mode = "map";   // the main area: all functions (the map), overhead, frames or hot code
   const msF = p => S && S.fps ? (p * 10 / S.fps).toFixed(2) + " ms" : "";
   const fmtCore = p => p >= 10 ? p.toFixed(1) + " %" : p >= 0.01 ? p.toFixed(2) + " %" : "<0.01 %";
   const nameOf = i => M.name[i] || "", kname = k => M.kinds[k], fname = i => "f_" + M.addr[i];
@@ -638,6 +642,44 @@ function start(M) {
     for (const b of $("mainview").querySelectorAll("button[data-j]")) b.onclick = () => pickThread(+b.dataset.j);
     wire($("mainview"));
   }
+  // ---- Hot code: how much code runs, by thread and function (update_map.py, hot_code) ----
+  let hthr = 0, hsort = "ran", hall = false;   // the thread shown (0: all together), the column sorted by, every row or the first 100
+  const kB = b => b >= 1048576 ? (b / 1048576).toFixed(1) + " MB" : (b / 1024).toFixed(1) + " KB";
+  function hotView() {
+    const H = S.hot; if (!H) return setMode("overhead");
+    const T = H.threads, sel = T[hthr] || T[hthr = 0], [tn, , , , , rows, ran, comp] = sel, name = t => t === null ? "All threads together" : esc(t);
+    const cpuOf = Object.fromEntries(S.threads.map(t => [t.name, t.cpu])), pool = Object.fromEntries(S.threads.filter(t => t.pool).map(t => [t.name, t.n]));
+    const F = r => H.fns[r[0]], part = r => F(r)[3] ? F(r)[4] / F(r)[3] : 0;
+    const col = {ran: r => F(r)[4], size: r => F(r)[3] || 0, part, lines: r => r[1], cpu: r => r[2]};
+    const sorted = [...rows].sort((a, b) => col[hsort](b) - col[hsort](a) || F(b)[4] - F(a)[4] || b[2] - a[2]), shown = hall ? sorted : sorted.slice(0, 100);
+    const th = (k, t, h) => `<th${hsort === k ? ` aria-sort="descending"` : ""}><button type="button" data-s="${k}"${dt(h)}>${t}${hsort === k ? " \u25BE" : ""}</button></th>`;
+    const RAN = "The code that runs. A game function: estimated, its compiled code times the share of its instructions that ran in the play profile. Any other function: only the cache lines samples landed in, so too low.";
+    const SAMPLED = "The 64-byte cache lines a sample landed in. Far below what really ran: more samples find more.";
+    const trow = (t, j) => { const [n, l, p, , , fs, r, c] = t;
+      return j && (cpuOf[n] || 0) < 1 && j !== hthr ? "" : `<tr class="click${j === hthr ? " on" : ""}" data-t="${j}"><td><button type="button" aria-pressed="${j === hthr}">${name(n)}</button>${pool[n] ? `<span class="tag"${dt(`${pool[n]} threads of one pool, together.`)}>pool of ${pool[n]}</span>` : ""}</td>` +
+        `<td>${kB(r)}</td><td>${kB(c)}</td><td>${S.imported ? "" : fs.length.toLocaleString()}</td><td>${kB(64 * l)}</td><td>${p.toLocaleString()}</td><td>${j ? fmtCore(cpuOf[n] || 0) : ""}</td></tr>`; };
+    const [, , , , , , allRan, allComp] = T[0];
+    $("mainview").innerHTML = `<div class="verdict"><h2>About ${kB(allRan)} of code runs, in functions of ${kB(allComp)}</h2>` +
+      `<p>The Steam Deck has 4 MB of L3 cache for all its cores, code and data together, and 512 KB of L2 a core. What doesn't fit is read from memory again. ` +
+      `This shows how much code competes for the caches. It doesn't count misses: only the CPU's own counters do.</p></div>` +
+      `<p class="note">${srcNote()} Only functions a sample landed in are here; more ran. What runs is estimated from all recorded play, so one scene runs less of each function.</p>` +
+      `<h3>By thread</h3><table class="hot"><tr><th>thread</th><th${dt(RAN + " Threads share code, so they add up to more than all together.")}>runs (est.)</th><th${dt("The whole compiled code of its functions.")}>compiled</th><th>functions</th>` +
+      `<th${dt(SAMPLED)}>sampled</th><th${dt("The 4 KB memory pages the sampled lines are in. The CPU keeps the addresses of a limited number of pages at hand.")}>sampled pages</th><th>CPU</th></tr>` +
+      T.map(trow).join("") + `</table>` +
+      `<h3>Functions${tn === null ? "" : " on " + esc(tn)} <span class="muted" style="font-weight:normal">(${rows.length.toLocaleString()}: ${kB(ran)} runs, ${kB(comp)} compiled)</span></h3><table class="hot"><tr><th>function</th>` +
+      th("ran", "runs (est.)", RAN) + th("size", "compiled", "Its whole compiled code in this build. Unknown for other modules' functions.") +
+      th("part", "part that runs", "The code that runs of its compiled code.") + th("lines", "sampled", SAMPLED) + th("cpu", "CPU", "Its measured time, of one core.") + `</tr>` +
+      shown.map(r => { const [k, c, i, size, run] = F(r), floor = LAYER_ORDER.find(l => S.cats.some(x => x[0] === c && x[1] === l)) !== "game";
+        return `<tr><td><i class="key" style="background:${LCOL[LAYER_ORDER.find(l => S.cats.some(x => x[0] === c && x[1] === l))] || LCOL.unclassified}"${dt(esc(c))}></i>` +
+          (i >= 0 ? `<button type="button" data-i="${i}" title="Show it on the map">${esc(k)}</button>` : esc(k)) + `${i >= 0 && nameOf(i) ? ` <span class="muted">${esc(nameOf(i).slice(0, 50))}</span>` : ""}</td>` +
+          `<td>${floor ? "over " : ""}${kB(run)}</td><td>${size ? kB(size) : ""}</td><td>${size ? (floor ? "over " : "") + Math.min(100, 100 * run / size).toFixed(0) + " %" : ""}</td><td>${kB(64 * r[1])}</td><td>${fmtCore(r[2])}</td></tr>`; }).join("") + `</table>` +
+      (shown.length < rows.length ? `<button type="button" id="hmore">Show all ${rows.length.toLocaleString()}</button>` : "");
+    const again = sel => { const y = $("mainview").scrollTop; tip.style.display = "none"; hotView(); $("mainview").scrollTop = y; const e = $("mainview").querySelector(sel); if (e) e.focus({preventScroll: true}); };
+    for (const b of $("mainview").querySelectorAll("button[data-s]")) b.onclick = () => { hsort = b.dataset.s; again(`button[data-s="${hsort}"]`); };
+    for (const r of $("mainview").querySelectorAll("tr[data-t]")) r.onclick = () => { hthr = +r.dataset.t; hall = false; again(`tr[data-t="${hthr}"] button`); };
+    for (const b of $("mainview").querySelectorAll("button[data-i]")) b.onclick = () => locate(+b.dataset.i);
+    if ($("hmore")) $("hmore").onclick = () => { hall = true; again("#hmore"); };
+  }
   function specsHtml() {   // the PC and settings the runs were on
     const sp = S.specs || {}, row = (k, v) => v ? `<dt>${k}</dt><dd>${esc(v)}</dd>` : "";
     const head = [sp.cpu, sp.gpu, sp.ram_mb && Math.round(sp.ram_mb / 1024) + " GB RAM", sp.os].filter(x => x).map(esc).join(", ");
@@ -816,15 +858,22 @@ function start(M) {
         F.fns.every(f => f.every(([j]) => j >= 0 && j < F.keys.length && Number.isInteger(j))) &&
         F.end.every((e, j) => e >= 0 && e < 864e5 && (!j || e >= F.end[j - 1])) && F.ms.every((x, j) => x > 0 && x <= F.end[j] + 0.01 && (!j || F.end[j] - x >= F.end[j - 1] - 0.025)); });   // (end and ms are each rounded to 0.01 ms: up to 0.02 ms, and float error)
     const m2 = arr(R.marks).filter(m => m && typeof m === "object").map(m => ({run: str(m.run), ri: Math.trunc(n(m.ri)), from: Math.trunc(n(m.from)), to: Math.trunc(n(m.to)), note: str(m.note)}));
+    const H = D.hot;   // (a function's layer by its category; a row naming no function is left out)
+    if (H && Array.isArray(H.fns) && Array.isArray(H.threads)) {
+      const fns = H.fns.map(f => Array.isArray(f) ? [str(f[0]), str(f[1]), -1, n(f[3]) || null, n(f[4])] : ["", "", -1, null, 0]);
+      const threads = arr(H.threads).filter(Array.isArray).map((t, j) => [j ? str(t[0]) : null, n(t[1]), n(t[2]), n(t[3]), n(t[4]),
+        arr(t[5]).filter(r => Array.isArray(r) && Number.isInteger(r[0]) && fns[r[0]]).map(r => [r[0], n(r[1]), n(r[2])]), n(t[6]), n(t[7])]);
+      if (threads.length) X.hot = {fns, threads};
+    }
     if (S === OWN) ownMarks = marks;
-    S = X; marks = m2;
+    S = X; marks = m2; hthr = 0; hall = false;
     fr = 0; fsel = null; samplesReady();
     const sp = X.specs;
     $("rbanner").innerHTML = (OWN ? `<button id="ownbtn">Back to this PC's runs</button> ` : "") +
       `Their report: ${esc([sp.cpu, sp.gpu, sp.os].filter(x => x).join(", ") || "no specs")}, made ${esc(str(R.made).slice(0, 10))}.`;
     if (pinned) showSel(pinned, true);
     $("rbanner").hidden = false;
-    if ($("ownbtn")) $("ownbtn").onclick = () => { S = OWN; marks = ownMarks; fr = 0; fsel = null; samplesReady(); $("rbanner").hidden = true;
+    if ($("ownbtn")) $("ownbtn").onclick = () => { S = OWN; marks = ownMarks; hthr = 0; hall = false; fr = 0; fsel = null; samplesReady(); $("rbanner").hidden = true;
       if (pinned) showSel(pinned, true); setMode(mode); };
     setMode(mode === "map" ? "overhead" : mode);
   }
@@ -919,14 +968,14 @@ function start(M) {
   segGroup("colour", () => { draw(); if (tab === "legend") panel(); });
   segGroup("metric", () => { $("thrpick").hidden = metric() !== "time"; rebuild(true); });
   $("thrpick").onchange = () => pickThread(+$("thrpick").value);
-  function setMode(m) {   // the main area: all functions (the map), overhead or frames; the map's controls only on the map
+  function setMode(m) {   // the main area: all functions (the map), overhead, frames or hot code; the map's controls only on the map
     if (m !== "map" && !S) m = "map";
     mode = m; document.body.classList.toggle("wide", m !== "map");
     for (const o of $("viewsw").querySelectorAll("button")) o.setAttribute("aria-pressed", o.dataset.v === m);
     for (const e of document.querySelectorAll(".mapctl")) e.hidden = m !== "map";
     cv.hidden = m !== "map"; $("mainview").hidden = m === "map"; $("crumbtxt").hidden = m !== "map";
     tip.style.display = "none";
-    if (m === "map") rebuild(true); else if (m === "overhead") threadView(); else frameView();
+    if (m === "map") rebuild(true); else if (m === "overhead") threadView(); else if (m === "hot") hotView(); else frameView();
   }
   for (const b of $("viewsw").querySelectorAll("button")) b.onclick = () => setMode(b.dataset.v);
 
@@ -937,9 +986,10 @@ function start(M) {
     ["#controls", "Change what you see", "Pick what colour and size mean, how boxes are grouped, and filter by status, size, risk or developer. Point at a control for a hint. Find takes an address, a name, a pull request (#3317) or a developer."],
     ["#sel", "Details", "Point at a box and its details show here: status, CPU, rewrite risk and why. Click a function to keep it."],
     [".tabs", "Lists", "Next targets: the busiest functions nobody has yet. Pull requests: open native work, by PR. Key: what the colours and outlines mean."],
-    ["#viewsw", "Three views", "All functions is this map. Overhead and Frames come from sampled runs of the game.", "map", 1],
+    ["#viewsw", "Four views", "All functions is this map. Overhead, Frames and Hot code come from sampled runs of the game.", "map", 1],
     ["#wrap", "Overhead: where the time goes", "Each bar is one thread's time: coloured while it runs, grey while it waits. A thread past the dashed line has no time left; the box at the top says what the samples show about the limit. Below: the time by layer, from the game's code to the GPU driver.", "overhead", 1],
     ["#wrap", "Frames: why a frame was slow", "One bar a frame. Click a slow (orange) frame, drag across a stretch, or pool all the slow frames: the tables say which thread, layer and function took longer than in a typical frame. Mark a region and say what happens there.", "frames", 1],
+    ["#wrap", "Hot code: what has to fit in the caches", "How much code each thread runs: all of it competes for the CPU's caches with the game's data. Click a thread for its functions; click a column's heading to sort by it.", "hot", 1],
     ["#tools", "Share a report", "Export report saves the measured time by thread and layer, the PC's specs and your marks as one file. All game code is one row in it: the game's functions stay on this PC. Ask someone on other hardware for theirs and open it with Import report.", null, 1],
     ["#tourbtn", "That's it", "Take the tour again any time from this button."]];
   let tourAt = -1, tourFrom = "map";

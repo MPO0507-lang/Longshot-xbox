@@ -521,6 +521,9 @@ def main():
         elif line.startswith("f "):
             cur = int(line.split()[1], 16)
     cpu, lost = cpu_work(fa, blocks, np.unique(np.concatenate(term)), runs)
+    # (each block that ran counted once: the part of a function's code that runs)
+    ran = cpu_work(fa, {e: [(x, int(c > 0)) for x, c in bl] for e, bl in blocks.items()}, np.unique(np.concatenate(term)), runs)[0]
+    part = np.minimum(ran / np.maximum(ninsn, 1), 1)
     if lost:
         gaps.append(f"{lost} of the play profile's {sum(map(len, blocks.values()))} blocks are in no code of their function here "
                     "(an ExeFS mod's change, or another game build): their CPU work is left out")
@@ -547,7 +550,7 @@ def main():
         nclaims = sum(1 for k in claims if not k.startswith("_"))
 
     # ---- measured: sampled runs, by function, thread and layer ----
-    smp = read_samples(a.samples, a.maps or W / "build", a.readobj, fn_of, gaps) if a.samples else None
+    smp = read_samples(a.samples, a.maps or W / "build", a.readobj, fn_of, gaps, part=part) if a.samples else None
 
     # ---- write ----
     libs = sorted(set(lib))
@@ -578,6 +581,7 @@ def outside(f):
 
 # A layer: the top level of a sampled frame's category (scripts/profiling/cpu_categories.py), with the host's NVN bridge
 # counted in the NVN-to-Vulkan layer it feeds
+LINE, PAGE = 64, 4096   # bytes: a cache line, a memory page
 LAYERS = {"game": "the game's own code (lifted)", "render": "NVN to Vulkan: the host's NVN bridge and the renderer that "
           "replays the game's NVN calls (gpu/vk)", "os": "the emulated Horizon OS (host/): sync, threads, memory, services",
           "runtime": "lifted code's runtime: indirect calls, atomics and marks, float helpers, polls",
@@ -593,9 +597,10 @@ def layer_of(cat):
 POOLS = ("ModuleSystemWorker", "BaseProcExecutor", "NavMeshCAStepDepWorker")
 
 
-def read_samples(runs, maps, readobj, fn_of, gaps, top=8):
+def read_samples(runs, maps, readobj, fn_of, gaps, top=8, part=None):
     """Sampled runs (perf.py's reader and categories): per function, thread, layer and category, % of one core
-    (samples / sampling instants, all runs together); a sample whose leaf waits in a system call is off the CPU"""
+    (samples / sampling instants, all runs together); a sample whose leaf waits in a system call is off the CPU. part: of
+    each function on the map, how much of its code ran in the play profile"""
     from profiling import cpu as pcpu, samples as psamples, symbols as psym
     if not (Path(maps) / "longshot-game.map").exists():
         sys.exit(f"update_map: no longshot-game.map in {maps}: give --maps the maps of the build that ran")
@@ -615,6 +620,23 @@ def read_samples(runs, maps, readobj, fn_of, gaps, top=8):
         h = gaddr(key)
         return -1 if h is None else fn_of(int(h, 16))
 
+    places = {}
+
+    def place(frame):   # a frame's module, code address, and the compiled body it is in (start, size; None outside our modules)
+        if (p := places.get(frame)) is None:
+            mod, _, off = frame.rpartition("+")
+            try:
+                a = int(off, 16)
+            except ValueError:
+                a = None
+            body = None
+            if a is not None and mod in pcpu.OUR_MODULES and mod in names.syms:
+                starts = names.syms[mod][0]
+                i = bisect.bisect_right(starts, a)
+                body = (starts[i - 1], starts[i] - starts[i - 1]) if 0 < i < len(starts) else None
+            p = places[frame] = (mod, a, body)
+        return p
+
     def canon(key):   # (every body of a function under its name, so the lists count them together)
         h = gaddr(key)
         return key if h is None else "f_" + h
@@ -623,6 +645,7 @@ def read_samples(runs, maps, readobj, fn_of, gaps, top=8):
     t_all, t_cpu = collections.Counter(), collections.Counter()
     t_lay, t_fn, t_game, t_wait = (collections.defaultdict(collections.Counter) for _ in range(4))
     gpus, per_run, width, wsum = [], [], collections.Counter(), collections.Counter()
+    t_code, bodies = collections.defaultdict(lambda: collections.defaultdict(set)), collections.defaultdict(dict)
     for run in runs:
         path = pcpu.run_files(run) if Path(run).is_dir() else run
         if not path:
@@ -661,6 +684,11 @@ def read_samples(runs, maps, readobj, fn_of, gaps, top=8):
             catfn[c][key] += 1
             t_lay[thread][layer_of(c)] += 1
             t_fn[thread][(key, c)] += 1
+            mod, a, body = place(next(f for f in frames.split(";") if f))
+            if a is not None:
+                t_code[thread][(key, c)].add((mod, a // LINE))
+                if body:
+                    bodies[(key, c)][(mod, body[0])] = body[1]
             if (i := gidx(key)) >= 0:
                 fn[i] += 1
                 t_game[thread][i] += 1
@@ -693,28 +721,35 @@ def read_samples(runs, maps, readobj, fn_of, gaps, top=8):
                    | {k for f in t_fn.values() for (k, _), _ in f.most_common(top)}
                    | {w.split(" from ")[0] for f in t_wait.values() for w, _ in f.most_common(4) if w.startswith(("_Z", "_R"))}
                    | {k for f in per_run for k in f["keys"]})
-    mangled = [k for k in shown if k.startswith(("_Z", "_R"))]
     ro = shutil.which(readobj) if readobj else None   # (--readobj llvm-readobj: the one on PATH; none if it isn't found)
     side = next((str(p) for e in ("", ".exe") if ro and (p := Path(ro).absolute().parent / ("llvm-cxxfilt" + e)).is_file()
                  and os.access(p, os.X_OK)), None)
-    tool = (side or psym.demangler()) if mangled else None
-    nice = {}
-    if tool:
+
+    def demangled(shown, taken=()):   # {mangled name: its label, none of them one in taken}
+        mangled = [k for k in shown if k.startswith(("_Z", "_R"))]
+        tool = (side or psym.demangler()) if mangled else None
+        if not tool:
+            return {}
         try:   # (the names from a file, so a demangler that stops reading can't block the write past the timeout)
             with tempfile.TemporaryFile() as f:
                 f.write(("\n".join(mangled) + "\n").encode("utf-8"))
                 f.seek(0)
                 out = subprocess.run([tool], stdin=f, capture_output=True, timeout=120).stdout.decode("utf-8", "replace").splitlines()
-            if len(out) == len(mangled):
-                full = dict(zip(mangled, out))
-                short = collections.Counter([psym.bare(d) for d in out] + [k for k in shown if k not in full])
-                # (an overload keeps its parameters when another shown name has the same short form)
-                nice = {m: psym.bare(d) if short[psym.bare(d)] == 1 else d for m, d in full.items()}
-                # (still one label for two symbols, e.g. D0/D1 destructors, or one already shown under it: mangled)
-                same = collections.Counter(list(nice.values()) + [k for k in shown if k not in full])
-                nice = {m: n if same[n] == 1 else m for m, n in nice.items()}
         except (OSError, subprocess.SubprocessError):
-            pass
+            return {}
+        if len(out) != len(mangled):
+            return {}
+        full = dict(zip(mangled, out))
+        plain = [k for k in shown if k not in full] + list(taken)
+        short = collections.Counter([psym.bare(d) for d in out] + plain)
+        # (an overload keeps its parameters when another shown name has the same short form)
+        nice = {m: psym.bare(d) if short[psym.bare(d)] == 1 else d for m, d in full.items()}
+        # (still one label for two symbols, e.g. D0/D1 destructors, or one already shown under it: mangled)
+        same = collections.Counter(list(nice.values()) + plain)
+        return {m: n if same[n] == 1 else m for m, n in nice.items()}
+    nice = demangled(shown)
+    # (the hot code's many more functions after them: a function in another list keeps the label it has there)
+    nice.update(demangled(sorted({k for f in t_code.values() for k, _ in f} - set(shown)), [nice.get(k, k) for k in shown]))
     lab = lambda k: nice.get(k, k)
     wlab = lambda w: " from ".join([lab(w.split(" from ")[0])] + w.split(" from ")[1:])
     nof = {t: width[t] or 1 for t in t_all}
@@ -732,7 +767,49 @@ def read_samples(runs, maps, readobj, fn_of, gaps, top=8):
             "gpu_share": gpu_share, "limit": limit_of(fps, gpu_ms, threads, gpu_share),
             "cats": [[c, layer_of(c), pc(n), [[lab(k), pc(m), gidx(k)] for k, m in catfn[c].most_common(top)]] for c, n in cat.most_common()],
             "fn": {str(i): pc(n) for i, n in fn.items()}, "threads": threads, "frames": per_run,
+            "hot": hot_code(t_code, t_fn, bodies, pc, lab, gidx, part),
             "specs": specs(runs[0]) if Path(runs[0]).is_dir() else {}}
+
+
+def hot_code(t_code, t_fn, bodies, pc, lab, gidx, part=None):
+    """How much code runs, per thread (and all of them together, under None) and function. Of each function sampled: its
+    compiled code, and the bytes of that which run. For a game function that is an estimate, the share of its
+    instructions that ran in the play profile (part); for any other, whose blocks nothing counts, only the cache lines
+    the samples landed in, a small part of it. A thread has the sums, its sampled lines and the memory pages those are in
+    (the game's alone too)"""
+    every, time_ = collections.defaultdict(set), collections.Counter()
+    for t, fns in t_code.items():
+        for k, at in fns.items():
+            every[k] |= at
+        time_.update(t_fn[t])
+    keys = sorted(every, key=lambda k: (-len(every[k]), k))
+    num = {k: j for j, k in enumerate(keys)}
+    size = {k: sum(bodies[k].values()) for k in keys}
+    ran = {k: max(LINE * len(every[k]), round(size[k] * float(part[gidx(k[0])])) if part is not None and gidx(k[0]) >= 0 else 0) for k in keys}
+
+    def row(t, fns, time_):
+        at = set().union(*fns.values())
+        game = set().union(*(v for (_, c), v in fns.items() if layer_of(c) == "game"))
+        pages = lambda x: len({(m, a * LINE // PAGE) for m, a in x})
+        return [t, len(at), pages(at), len(game), pages(game),
+                [[num[k], len(v), pc(time_[k])] for k, v in sorted(fns.items(), key=lambda kv: (-len(kv[1]), num[kv[0]]))],
+                sum(ran[k] for k in fns), sum(size[k] for k in fns)]
+    return {"fns": [[lab(k), c, gidx(k), size[(k, c)] or None, ran[(k, c)]] for k, c in keys],
+            "threads": [row(None, every, time_)] + [row(t, t_code[t], t_fn[t]) for t in sorted(t_code, key=lambda t: (-sum(t_fn[t].values()), t))]}
+
+
+def demo_hot(rng, th, addr):
+    """Made-up hot code for a demo run's threads"""
+    layers = {}
+    rows = {t["name"]: {**{(f"f_{addr[int(i)]:08x}", "game/lifted"): v for i, v in t["fns"].items()},
+                        **{(k, c): v for k, c, v, i in t["top"] if i < 0}} for t in th}
+    a2i = {f"f_{x:08x}": i for i, x in enumerate(addr.tolist())}
+    for k in sorted({k for r in rows.values() for k in r}):
+        at = int(rng.integers(0, 1 << 20))
+        layers[k] = [("demo", at + int(x)) for x in rng.choice(900, int(rng.integers(2, 160)), replace=False)]
+    code = {t: {k: set(layers[k]) for k in r} for t, r in rows.items()}
+    return hot_code(code, {t: collections.Counter(r) for t, r in rows.items()}, {k: {0: 900 * LINE} for k in layers},
+                    lambda v: round(float(v), 4), lambda k: k, lambda k: a2i.get(k, -1), rng.uniform(0.1, 0.9, len(addr)))
 
 
 def demo_frames(rng, run, th, game, a2i, n=1200):
@@ -1030,6 +1107,7 @@ def demo(n=24000, seed=7):
                "cats": [[c, layer_of(c), round(v, 4), [[k, round(x, 4), a2i.get(k, -1)] for k, x in catfn[c].most_common(8)]] for c, v in cat.most_common()],
                "fn": {str(i): round(v, 4) for i, v in fnp.items()}, "threads": th,
                "frames": [demo_frames(rng, r, th, [f"f_{addr[i]:08x}" for i in hotfn[:30]], a2i) for r in ("demo-run-1", "demo-run-2")],
+               "hot": demo_hot(np.random.default_rng(seed), th, addr),
                "specs": {"cpu": "Demo CPU (made up)", "cores": "8 cores, 16 logical", "gpu": "Demo GPU (made up)", "ram_mb": "32768", "os": "Demo OS"}}
     return {"meta": {"made": time.strftime("%Y-%m-%d %H:%M"), "demo": True, "base": "demo", "main": "demo", "functions": n,
                      "profile": "made up (demo)", "forge": "not read (demo)", "claims": 0, "work": "none (demo)",
@@ -1082,7 +1160,21 @@ def shareable(S):
     cats = [[c, l, v, [[GAME_ROW, v, -1]] if l == "game" else [[k, x, -1] for k, x in merged(r[:2] for r in top)]]
             for c, l, v, top in S["cats"]]
     threads = [thread(t) for t in S["threads"]]
-    return {**S, "runs": [pub(r) for r in S["runs"]], "cats": cats, "fn": {}, "threads": threads, "frames": [frames(F) for F in S["frames"]],
+
+    def hot(H):   # (the game's functions as one row, its lines counted once; a name only the local map can tell is in it too)
+        mine = [g >= 0 or bool(GAME_FN.search(k)) or layer_of(c) == "game" for k, c, g, *_ in H["fns"]]
+        to, fns = {}, [[GAME_ROW, "game/lifted", -1] + [sum(f[x] or 0 for f, m in zip(H["fns"], mine) if m) for x in (3, 4)]]
+        for j, (k, c, _, size, ran) in enumerate(H["fns"]):
+            if not mine[j]:
+                to[j] = len(fns)
+                fns.append([pub(k), c, -1, size, ran])
+        rows = []
+        for t, n, p, gn, gp, fs, *sums in H["threads"]:
+            cpu = round(sum(v for j, _, v in fs if mine[j]), 4)
+            lines = gn + sum(m for j, m, _ in fs if mine[j] and layer_of(H["fns"][j][1]) != "game")
+            rows.append([t and pub(t), n, p, gn, gp, ([[0, lines, cpu]] if lines else []) + [[to[j], m, v] for j, m, v in fs if not mine[j]], *sums])
+        return {"fns": fns, "threads": rows}
+    return {**S, "hot": hot(S["hot"]), "runs": [pub(r) for r in S["runs"]], "cats": cats, "fn": {}, "threads": threads, "frames": [frames(F) for F in S["frames"]],
             "limit": limit_of(S["fps"], S["gpu_ms"], threads, S["gpu_share"]),   # (its text names waits: from the merged ones)
             "specs": {k: pub(str(v)) for k, v in S["specs"].items()}}
 
@@ -1217,6 +1309,21 @@ def measured(S):
             f"{', '.join(f'{l} {v:.1f}' for l, v in t['lay'].items())} | {md(', '.join(f'{k} {v:.2f}' for k, _, v, _ in t['top'][:4]))} | "
             f"{md(', '.join(f'{w} {v:.1f}' for w, v in t.get('waits', [])[:2]))} |\n"
             for t in S["threads"]]
+    H = S["hot"]
+    pools = {t["name"]: t["n"] for t in S["threads"] if t["pool"]}
+    kb = lambda n: f"{n / 1024:,.1f}"
+    out.append("\n## Hot code\n\nOf the functions the samples landed in: their whole compiled code, and what of it runs. For a game function that "
+               "is an estimate, the share of its instructions that ran in the play profile; for any other only the cache lines "
+               "(64 bytes) the samples landed in, a floor. A function that ran but was never sampled is missing. The Steam Deck has 512 KB of L2 "
+               "cache a core and 4 MB of L3 for all of them, for code and data together. This is not a count of cache misses: "
+               "only the CPU's own counters tell those.\n\n"
+               "| thread | runs KB | compiled KB | functions | sampled KB | in pages of 4 KB |\n|---|---:|---:|---:|---:|---:|\n")
+    out += [f"| {md(t or 'all threads')}{f' (a pool of {pools[t]}, together)' if t in pools else ''} | {kb(ran)} | {kb(size)} | {len(fs)} | {kb(n * LINE)} | {p} |\n"
+            for t, n, p, _, _, fs, ran, size in H["threads"][:16]]
+    out.append("\n| function | runs KB | compiled KB | sampled KB | category | % of a core |\n|---|---:|---:|---:|---|---:|\n")
+    for j, n, v in sorted(H["threads"][0][5], key=lambda r: -H["fns"][r[0]][4])[:40]:
+        k, c, _, size, ran = H["fns"][j]
+        out.append(f"| {md(k)} | {kb(ran)} | {kb(size) if size else '-'} | {kb(n * LINE)} | {c} | {v:.2f} |\n")
     if S.get("frames"):
         out.append("\n## Frames\n\nEach presented frame of a run, its samples on the CPU by thread. Slow: over 1.5 times the median. "
                    "Grew: the thread whose share of the time on the CPU grew most in the slow frames, pooled.\n\n"

@@ -154,6 +154,29 @@ class FunctionMap(unittest.TestCase):
                 "2 Worker|longshot-game.exe+5010"]) + "\n", encoding="utf-8")   # f_80001000__s0: a mod's switched-off body
             gaps = []
             S = um.read_samples([str(run)], t, None, {0x80001000: 7, 0x80002000: 9}.get, gaps)
+            # (hot code: the cache lines the samples on the CPU landed in, once each however many samples, and the 4 KB pages they
+            # are in; a sample's callers and a waiting one add none; a function's bodies together)
+            hc = Path(t) / "hc"
+            hc.mkdir()
+            (hc / "all.txt").write_text("\n".join([
+                "0 A|longshot-game.exe+1000", "1 A|longshot-game.exe+103f", "2 A|longshot-game.exe+1040;longshot-game.exe+3000",
+                "3 A|longshot-game.exe+5010", "4 A|longshot_vk.dll+1010", "5 A|ntdll.dll+1010;longshot-game.exe+4010",
+                "6 B|longshot-game.exe+1000", "7 B|amdvlk64.dll+2fc0", "8 B|amdvlk64.dll+3000"]) + "\n", encoding="utf-8")
+            part = um.np.array([0.0] * 7 + [0.25, 0.0, 0.5])
+            H = um.read_samples([str(hc)], t, None, {0x80001000: 7, 0x80002000: 9}.get, [], part=part)["hot"]
+            label = ["draw" if "draw" in f[0] else f[0] for f in H["fns"]]   # (demangled only where llvm-cxxfilt is)
+            named = {r[0]: {label[j]: (n, v) for j, n, v in r[5]} for r in H["threads"]}
+            assert [r[:5] for r in H["threads"]] == [[None, 6, 5, 3, 2], ["A", 4, 3, 3, 2], ["B", 3, 3, 1, 1]], H["threads"]
+            assert named["A"] == {"f_80001000": (3, 44.4444), "draw": (1, 11.1111)}, named
+            assert named["B"] == {"f_80001000": (1, 11.1111), "amdvlk64.dll": (2, 22.2222)}, named
+            assert named[None]["f_80001000"] == (3, 55.5556), named   # (a line two threads ran counts once)
+            # (compiled: the bodies that ran, each up to the next symbol; none for a module without names)
+            # (what runs: a quarter of it in the profile; only the sampled lines of a function no profile counts, or that ran less in it)
+            assert {k: f[2:] for k, f in zip(label, H["fns"])} == {"f_80001000": [7, 0x2000, 0x800], "draw": [-1, None, 64], "amdvlk64.dll": [-1, None, 128]}, H["fns"]
+            assert [r[6:] for r in H["threads"]] == [[0x800 + 192, 0x2000], [0x800 + 64, 0x2000], [0x800 + 128, 0x2000]], H["threads"]
+            part[7] = 0.001
+            low = um.read_samples([str(hc)], t, None, {0x80001000: 7, 0x80002000: 9}.get, [], part=part)["hot"]
+            assert max(f[4] for f in low["fns"]) == 192 and low["threads"][0][6] == 6 * 64, low
             # (two overloads shown: each keeps its parameters, so their rows stay apart; one name alone loses them, as above)
             ov = Path(t) / "ov"
             (ov / "run").mkdir(parents=True)
@@ -255,6 +278,13 @@ class FunctionMap(unittest.TestCase):
                 assert (a["name"], a["cpu"], a["lay"], a.get("w"), a["n"]) == (b["name"], b["cpu"], b["lay"], b.get("w"), b["n"])
                 game = [r for r in b["top"] if r[0] == "game code"]
                 assert [r[2] for r in game] == ([a["lay"]["game"]] if a["lay"].get("game") else []), (a["lay"], game)
+            for a, b in zip(samples["hot"]["threads"], R["hot"]["threads"], strict=True):
+                assert a[:5] == b[:5] and a[6:] == b[6:] and abs(sum(r[2] for r in a[5]) - sum(r[2] for r in b[5])) < 0.01, (a, b)
+                assert [r[1] for r in b[5] if not r[0]] == ([a[3]] if a[3] else []), (a[3], b[5])
+            game = [f for f in samples["hot"]["fns"] if f[1].startswith("game")]
+            assert R["hot"]["fns"][0] == ["game code", "game/lifted", -1, sum(f[3] or 0 for f in game), sum(f[4] for f in game)], R["hot"]["fns"][0]
+            assert all(f[2] == -1 for f in R["hot"]["fns"])
+            assert not any(f[1].startswith("game") for f in R["hot"]["fns"][1:]), R["hot"]["fns"]
             for a, b in zip(samples["frames"], R["frames"]):
                 assert [sum(n for _, n in f) for f in a["fns"]] == [sum(n for _, n in f) for f in b["fns"]]
                 assert all(i == -1 for _, i in b["keys"]) and len({k for k, _ in b["keys"]}) == len(b["keys"])
@@ -282,6 +312,7 @@ class FunctionMap(unittest.TestCase):
         assert [um.pub(x) for x in ("profile-80001000", "profile-0000000080001000", "X=0x1000", "a f_00001000.cold b", "X=0X1000 m.80001000 f_80001000é", "run-20261212 4096 4.1.0")] == \
             ["profile-game code", "profile-game code", "X=game code", "a game code b", "X=game code m.game code game codeé", "run-20261212 4096 4.1.0"]
         rep = um.measured(S)
+        assert "## Hot code" in rep and "| f_80001000 | " in rep.split("## Hot code")[1], rep
         assert "## Measured time by thread" in rep and "| render | 40.00 |" in rep and "| layer |" in rep and "| Sleeper | 0.00 |" in rep, rep
 
     def test_limit_of(self):
