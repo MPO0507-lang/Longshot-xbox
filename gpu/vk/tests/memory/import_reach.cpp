@@ -178,6 +178,11 @@ static int run_case(const char* only) {
         need(part.u8_overlap(at + 128, at + 160) && !part.u8_overlap(at + 160, at + 192) &&
              part.u8_overlap(at + 192, at + 256), "only omitted bytes stay hidden");
         part.u8_inherit(*a);
+        need(part.u8_reveal(at + 160, at + 192), "a CPU overwrite releases its bytes");
+        need(!part.u8_overlap(at + 160, at + 192) && part.u8_overlap(at + 159, at + 160) &&
+             part.u8_overlap(at + 192, at + 193), "a partial sync preserves both neighboring hazards");
+        need(!part.u8_reveal(at + 160, at + 192), "no second release");
+        need(part.u8_reveal(at + 159, at + 193), "one write-back can span two hazards");
         need(part.u8_overlap(at + 128, at + 129) && !part.u8_overlap(at + 256, at + 257), "trim clips inherited writes");
         need(a->gpu_only, "memory_note_gpu_write missed a live import above 1 GiB");
     } else if (c == "drain") {
