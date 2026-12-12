@@ -483,38 +483,51 @@ impl DocOptions {
     /// A line set: `true` when the document or the environment's layer changed. A line the environment holds at the
     /// same value is left as it is; at another, the layer comes off it and the line is set.
     fn put(&self, key: &str, text: &str) -> bool {
+        let Some(changed) = self.put_overrides(key, text) else { return false };
+        let mut doc = self.doc();
+        self.put_in(&mut doc, key, text, changed)
+    }
+
+    /// The run's own values a put of `key` drops (`--set` and the like): `None` when the run's value is already
+    /// `text` (nothing to put), else whether one was dropped.
+    fn put_overrides(&self, key: &str, text: &str) -> Option<bool> {
         let fog_field = fog_profiles::get(key);
         let normalized = fog_field.and_then(|field| text.trim().parse().ok().map(|value| field.normalized(value)));
         let text = normalized.as_deref().unwrap_or(text);
         let mut changed = false;
-        {
-            let mut o = lock(&self.overrides);
-            if let Some(forced) = o.get(key) {
-                if same_text(key, forced, text) {
-                    return false;
-                }
-                o.remove(key);
-                changed = true;
+        let mut o = lock(&self.overrides);
+        if let Some(forced) = o.get(key) {
+            if same_text(key, forced, text) {
+                return None;
             }
-            if let Some(previous) = fog_profiles::previous_key(key) {
-                changed |= o.remove(previous).is_some();
-            }
+            o.remove(key);
+            changed = true;
         }
-        let mut doc = self.doc();
+        if let Some(previous) = fog_profiles::previous_key(key) {
+            changed |= o.remove(previous).is_some();
+        }
+        Some(changed)
+    }
+
+    /// [`Self::put`]'s write into the document the caller holds; `changed` as the overrides left it.
+    fn put_in(&self, doc: &mut OptionsDoc, key: &str, text: &str, mut changed: bool) -> bool {
+        let fog_field = fog_profiles::get(key);
+        let normalized = fog_field.and_then(|field| text.trim().parse().ok().map(|value| field.normalized(value)));
+        let text = normalized.as_deref().unwrap_or(text);
         if let Some(field) = fog_field {
-            if Self::fog_local(&doc, &lock(&self.overrides)) {
+            if Self::fog_local(doc, &lock(&self.overrides)) {
                 let prefix = fog_profiles::area_prefix(&lock(&self.fog_area));
                 if prefix.is_empty() {
                     return changed;
                 }
-                changed |= fog_profiles::discard_previous(&mut doc, &prefix, key);
+                changed |= fog_profiles::discard_previous(doc, &prefix, key);
                 if fog_profiles::area_value(&doc, &prefix, field) != text {
                     doc.set(&format!("{prefix}{key}"), text);
                     changed = true;
                 }
                 return changed;
             }
-            changed |= fog_profiles::discard_previous(&mut doc, "", key);
+            changed |= fog_profiles::discard_previous(doc, "", key);
             if doc.value_text(key).is_none() && field.default == text {
                 return changed;
             }
@@ -752,20 +765,35 @@ impl DocOptions {
     /// the bindings: `key_layout`, and only the lines the next start would read otherwise (one the file has, a default
     /// left empty or given back). The default keys stay unwritten. True when a line changed.
     fn write_keyboard(&self, held: &binds::Table) -> bool {
-        // (what the next start reads from the file with this key_layout and no line more, as load_binds reads it)
+        // (one hold of the document from what the file has to the lines put: a flush between could write the marker
+        // without the keys it moved, or the keys without the marker)
+        let mut doc = self.doc();
         let layout = held.keyboard().to_string();
-        let (mut next, _) =
-            binds::Table::from_lines(|k| if k == "key_layout" { Some(layout.clone()) } else { self.file_line(k) });
-        if self.layout_is_auto() {
+        // (what the next start reads from the file with this key_layout and no line more, as load_binds reads it)
+        let (mut next, _) = binds::Table::from_lines(|k| {
+            if k == "key_layout" { Some(layout.clone()) } else { doc.value_text(k).map(str::to_owned) }
+        });
+        let auto = self
+            .run_line_in(&doc, "layout_preset")
+            .map_or(AUTO_LAYOUT, |t| options_store::atoi(&t))
+            == AUTO_LAYOUT;
+        if auto {
             next.apply_preset(controller_preset());
         }
         let mut changed = false;
         for ((k, v), (_, read)) in held.lines().into_iter().zip(next.lines()) {
-            if (k == "key_layout" || v != read) && (!v.is_empty() || self.file_line(&k).is_some()) {
-                changed |= self.put(&k, &v);
+            if (k == "key_layout" || v != read) && (!v.is_empty() || doc.value_text(&k).is_some()) {
+                if let Some(c) = self.put_overrides(&k, &v) {
+                    changed |= self.put_in(&mut doc, &k, &v, c);
+                }
             }
         }
         changed
+    }
+
+    /// A key's text as [`Self::line`] reads it, from the document the caller holds.
+    fn run_line_in(&self, doc: &OptionsDoc, key: &str) -> Option<String> {
+        lock(&self.overrides).get(key).cloned().or_else(|| doc.value_text(key).map(str::to_owned))
     }
 
     /// Windows' Auto owed since the start or a change ([`Self::keyboard_layout`]), laid out once a window of the
