@@ -80,6 +80,7 @@ pub struct RouteEntrance {
 /// not here is written as entrance 0, which the route check and a playback refuse. `scripts/devtools/routes.py` reads
 /// the ids between the two marker lines.
 // route-entrances: begin
+#[rustfmt::skip] // (one row a line: the route checker reads them so)
 pub const ROUTE_ENTRANCES: &[RouteEntrance] = &[
     // (game-tests travel-check, 2026-12-11: Link arrives by the cucco pen)
     RouteEntrance { id: 1, map: "HyruleField_Child", start: "FindCuccoStartPos" },

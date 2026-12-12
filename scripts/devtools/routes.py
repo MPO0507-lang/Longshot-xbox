@@ -67,7 +67,7 @@ def route_entrances(path=TRAVEL_RS):
     ids = []
     for row in text.split(begin, 1)[1].split(end, 1)[0].splitlines():
         row = row.strip()
-        if not row or row.startswith("//") or row.startswith("pub const ROUTE_ENTRANCES") or row == "];":
+        if not row or row.startswith(("//", "#[rustfmt::skip]", "pub const ROUTE_ENTRANCES")) or row == "];":
             continue
         m = ENTRANCE_ROW.match(row)
         if not m:
