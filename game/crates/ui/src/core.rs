@@ -1554,8 +1554,11 @@ impl Core {
         {
             self.reveal(f);
         }
+        // (the resize correction and its repaint end before the atlas updates are taken: a glyph drawn by that repaint
+        //  has its upload in this frame)
+        self.settle_resize(&order, &fillers, hosted);
         let (pages, dropped_pages) = self.take_pages();
-        self.events_after_paint(&order, &fillers, hosted);
+        self.events_after_paint();
         let f = self.build_frame(w, h, &order, &fillers, hud_end, hosted, pages, dropped_pages);
         self.work.frames += 1;
         self.finish_output(input);
@@ -3225,7 +3228,7 @@ impl Core {
         true
     }
 
-    fn events_after_paint(&mut self, order: &[Key], fillers: &[(Key, Key)], hosted: Option<Key>) {
+    fn settle_resize(&mut self, order: &[Key], fillers: &[(Key, Key)], hosted: Option<Key>) {
         // (a window moved in here is painted again at once, so that this frame draws its grip on the screen)
         let mut moved = false;
         // (a window let go by its grip: onResize says its size as laid out, as its `width` and `height` props say it,
@@ -3271,6 +3274,10 @@ impl Core {
         if moved {
             self.place_and_paint(order, fillers, hosted);
         }
+    }
+
+    /// The layout and range events, from the final painted lists.
+    fn events_after_paint(&mut self) {
         let mut posts = Vec::new();
         for (k, r) in &self.roots {
             for (id, size) in &r.painted.sizes {
