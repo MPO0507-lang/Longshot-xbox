@@ -420,6 +420,8 @@ pub struct NodeProps {
     pub hints: Option<Arc<[Hint]>>,
     pub max_lines: Option<u32>,
     pub src: Option<Arc<str>>,
+    /// The prop that gave `src` (`src`, `item`, `map` or `mapIcon`): a null takes `src` off only when it is that one's.
+    pub src_from: Option<&'static str>,
     /// An Icon's `mapIconFrame`: the map icon whose drawn box its `mapIcon` is cut to as well (in its `src`).
     pub map_icon_frame: Option<Arc<str>>,
     /// An Icon's `grey`: its `mapIcon` shown in grey (in its `src`).
@@ -595,11 +597,6 @@ fn map_icon_src(icon: &str, frame: Option<&str>, grey: bool) -> Arc<str> {
     })
 }
 
-/// Whether a `src` is one the game's reader gives (an item's, a map picture's or a map icon's), not an image's path.
-fn prefixed(src: &str) -> bool {
-    [ITEM_PREFIX, MAP_PREFIX, MAP_ICON_PREFIX].iter().any(|p| src.starts_with(p))
-}
-
 /// The map icon's name a `src` shows (none: not a map icon's).
 fn map_icon_of(src: Option<&str>) -> Option<&str> {
     let s = src?.strip_prefix(MAP_ICON_PREFIX)?;
@@ -707,6 +704,20 @@ fn handler(k: &str) -> Option<(u32, Option<&'static [Kind]>)> {
 }
 
 impl NodeProps {
+    /// `src` as the prop `from` gives it: `None` (`from` taken off) takes `src` off only when it is `from`'s, since the
+    /// new prop of a switch (`src` to `map`, `item` to `mapIcon`, and back) may come before the old one's null.
+    fn set_src(&mut self, from: &'static str, s: Option<Arc<str>>) {
+        if s.is_some() || self.src_from == Some(from) {
+            self.src_from = s.is_some().then_some(from);
+            self.src = s;
+        }
+    }
+
+    /// The map icon's name `src` shows when its `mapIcon` gave it.
+    fn map_icon(&self) -> Option<&str> {
+        if self.src_from == Some("mapIcon") { map_icon_of(self.src.as_deref()) } else { None }
+    }
+
     /// `obj`'s props over these, for a node of `kind`: a prop set to null is taken off. `src` checks an Image's path
     /// (the caller's rule: a path of the mod's folder).
     #[allow(clippy::too_many_lines)]
@@ -834,14 +845,14 @@ impl NodeProps {
                 }
                 "src" => {
                     only(&[K::Image])?;
-                    // (a null takes off only a path: a map's came in the same update, as the new prop of the switch)
-                    if !off {
+                    let s = if off {
+                        None
+                    } else {
                         let s = text(v, k, 256)?;
                         src(&s).map_err(|e| format!("src: {e}"))?;
-                        self.src = Some(s);
-                    } else if self.src.as_deref().is_some_and(|s| !prefixed(s)) {
-                        self.src = None;
-                    }
+                        Some(s)
+                    };
+                    self.set_src("src", s);
                 }
                 "fit" => {
                     only(&[K::Image])?;
@@ -928,43 +939,45 @@ impl NodeProps {
                 "item" => {
                     // (the game's own icon of an item, an image the main thread reads: its src is "item:" and the name)
                     only(&[K::Icon])?;
-                    // (a null takes off only an item's own src: a mapIcon's came in the same update)
-                    if !off {
+                    let s = if off {
+                        None
+                    } else {
                         let s: Arc<str> = Arc::from(format!("{ITEM_PREFIX}{}", text(v, k, 63)?));
                         src(&s).map_err(|e| format!("item: {e}"))?;
-                        self.src = Some(s);
-                    } else if self.src.as_deref().is_some_and(|s| s.starts_with(ITEM_PREFIX)) {
-                        self.src = None;
-                    }
+                        Some(s)
+                    };
+                    self.set_src("item", s);
                 }
                 "map" => {
                     // (the game's map picture of an area, read as an item's icon is: its src is "map:" and the name)
                     only(&[K::Image])?;
-                    if !off {
+                    let s = if off {
+                        None
+                    } else {
                         let s: Arc<str> = Arc::from(format!("{MAP_PREFIX}{}", text(v, k, 63)?));
                         src(&s).map_err(|e| format!("map: {e}"))?;
-                        self.src = Some(s);
-                    } else if self.src.as_deref().is_some_and(|s| s.starts_with(MAP_PREFIX)) {
-                        self.src = None;
-                    }
+                        Some(s)
+                    };
+                    self.set_src("map", s);
                 }
                 "mapIcon" => {
                     // (one of the game's map icons, read as an item's icon is: its src is "mapIcon:" and the name,
                     // then "/" and its mapIconFrame's when it has one)
                     only(&[K::Icon])?;
-                    if !off {
+                    let s = if off {
+                        None
+                    } else {
                         let s = map_icon_src(&text(v, k, 63)?, self.map_icon_frame.as_deref(), self.map_icon_grey);
                         src(&s).map_err(|e| format!("mapIcon: {e}"))?;
-                        self.src = Some(s);
-                    } else if map_icon_of(self.src.as_deref()).is_some() {
-                        self.src = None;
-                    }
+                        Some(s)
+                    };
+                    self.set_src("mapIcon", s);
                 }
                 "mapIconFrame" => {
                     // (kept, and put in the src of the mapIcon given before or after it, in this batch or a later one)
                     only(&[K::Icon])?;
                     let frame = if off { None } else { Some(text(v, k, 63)?) };
-                    if let Some(icon) = map_icon_of(self.src.as_deref()) {
+                    if let Some(icon) = self.map_icon() {
                         let s = map_icon_src(icon, frame.as_deref(), self.map_icon_grey);
                         src(&s).map_err(|e| format!("mapIconFrame: {e}"))?;
                         self.src = Some(s);
@@ -975,7 +988,7 @@ impl NodeProps {
                     // (kept as mapIconFrame is: the mapIcon's src then ends "?grey", an image of its own)
                     only(&[K::Icon])?;
                     let grey = !off && boolean(v, k)?;
-                    if let Some(icon) = map_icon_of(self.src.as_deref()) {
+                    if let Some(icon) = self.map_icon() {
                         let s = map_icon_src(icon, self.map_icon_frame.as_deref(), grey);
                         src(&s).map_err(|e| format!("grey: {e}"))?;
                         self.src = Some(s);
@@ -1652,23 +1665,34 @@ mod tests {
         let ok = |_: &str| -> R { Ok(()) };
         let up =
             |p: &mut NodeProps, kind: Kind, o: serde_json::Value| p.apply(kind, o.as_object().unwrap(), &ok).unwrap();
-        // (one update holds the new prop and a null for the old; a Map's keys are in no order a test can lean on)
+        // (one update holds the new prop and a null for the old, in either order: a Map's keys are in no order a test
+        // can lean on; a src may itself start as a map's does, which says nothing of the prop that gave it)
         for (kind, from, to) in [
             (Kind::Image, ("src", "a.png"), ("map", "Meadow")),
             (Kind::Image, ("map", "Meadow"), ("src", "a.png")),
+            (Kind::Image, ("src", "map:Meadow"), ("map", "Other")),
+            (Kind::Image, ("map", "Meadow"), ("src", "map:Other")),
             (Kind::Icon, ("item", "Sword"), ("mapIcon", "MapIconChest_00")),
             (Kind::Icon, ("mapIcon", "MapIconChest_00"), ("item", "Sword")),
         ] {
-            let mut p = NodeProps::default();
-            up(&mut p, kind, json!({ from.0: from.1 }));
-            let before = p.src.clone();
-            up(&mut p, kind, json!({ from.0: null, to.0: to.1 }));
-            let mut want = NodeProps::default();
-            up(&mut want, kind, json!({ to.0: to.1 }));
-            assert_eq!(p.src, want.src, "{} to {}", from.0, to.0);
-            assert_ne!(p.src, before);
-            up(&mut p, kind, json!({ to.0: null }));
-            assert_eq!(p.src, None, "{} taken off", to.0);
+            for new_first in [false, true] {
+                let mut p = NodeProps::default();
+                up(&mut p, kind, json!({ from.0: from.1 }));
+                let before = p.src.clone();
+                if new_first {
+                    up(&mut p, kind, json!({ to.0: to.1 }));
+                    up(&mut p, kind, json!({ from.0: null }));
+                } else {
+                    up(&mut p, kind, json!({ from.0: null }));
+                    up(&mut p, kind, json!({ to.0: to.1 }));
+                }
+                let mut want = NodeProps::default();
+                up(&mut want, kind, json!({ to.0: to.1 }));
+                assert_eq!(p.src, want.src, "{} to {}, the new one first: {new_first}", from.0, to.0);
+                assert_ne!(p.src, before);
+                up(&mut p, kind, json!({ to.0: null }));
+                assert_eq!(p.src, None, "{} taken off", to.0);
+            }
         }
     }
 
