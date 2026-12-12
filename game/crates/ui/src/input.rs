@@ -50,6 +50,8 @@ pub mod flag {
     pub const POPOUTS: u32 = 256;
     /// (version 16) [`super::InputC::wheel_at`] is where the wheel turned (else at the pointer).
     pub const WHEEL_AT: u32 = 512;
+    /// The mouse did not move: a new [`super::Input::pointer`] is the window's doing (moved, resized, made fullscreen).
+    pub const POINTER_STILL: u32 = 1024;
 }
 
 /// A window the host shows popped out, in a window of the system's own, this present.
