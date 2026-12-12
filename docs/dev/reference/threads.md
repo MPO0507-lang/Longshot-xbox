@@ -132,7 +132,9 @@ The barrier bookkeeping is the recording thread's own (`vk_work.h`: `work_epoch`
     `RX_VK_RECORDER_RETIRED=0`, the destroys wait;
   - a wait on the recordings' timeline (a readback's part, a fence of one queue) waits for that recording's submit
     within its own time (`wait_rec_seq`: `wait_seq_submitted`; not submitted in time, it is a wait that timed out), so
-    that a held batch's flush has it;
+    that a held batch's flush has it. That wait settles only the recording's own submit; once it is made, the wait
+    runs inside a `rec::Settled` scope, where `settle_parts` returns at once (render thread on or off), and its flush
+    keeps the queue-lock behaviour described next;
   - a flush before a wait (`queue_flush_for`) waits for every part handed over first, within the wait's time (a poll: not at all, but
     `wait_rec_seq`'s with the render thread on), and only then looks at what is held: a part still in the ring would be held after the flush, and with
     `batch_submits` the wait would never come back. The driver's wait then gets what is left of the time, not all of it

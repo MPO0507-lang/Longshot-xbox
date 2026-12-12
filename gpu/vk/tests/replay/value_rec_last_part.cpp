@@ -9,7 +9,8 @@ struct Recording { uint64_t value = 0, part = 0; };
 std::mutex rec_map_mu;
 std::condition_variable rec_map_cv;
 std::map<uint64_t, uint64_t> value_rec, part_rec;
-std::vector<uint64_t> rec_open_values;
+std::vector<uint64_t> rec_open_values, rec_open_whole;
+std::map<uint64_t, uint64_t> value_whole;
 static void note(const Recording& r, uint64_t seq) {
 #include "cut/value_rec_map.inc"
     ;
@@ -32,4 +33,10 @@ TEST_CASE("a submission in parts maps to its last part; a stopped one to the rec
     CHECK(rec_of(12) == 5);
     note({12}, 2);   // (an older recording never lowers it)
     CHECK(rec_of(12) == 5);
+    // (a queue's submission replayed whole is published for a poll's look only once it is finished, not by a part)
+    note({20}, 6);
+    CHECK(value_whole.count(20) == 0);
+    rec_open_whole = {20};
+    note({20}, 7);
+    CHECK((value_whole.count(20) && value_whole[20] == 7 && rec_open_whole.empty()));
 }

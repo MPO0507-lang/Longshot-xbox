@@ -22,9 +22,9 @@ struct Dev { VkDevice device = (VkDevice)&objs[0]; } dev;
 VkSemaphore rec_timeline = (VkSemaphore)&objs[1], timeline = (VkSemaphore)&objs[2];
 struct Recording { uint64_t value = 0, part = 0; };
 std::mutex rec_map_mu;
-std::map<uint64_t, uint64_t> value_rec, part_rec;
+std::map<uint64_t, uint64_t> value_rec, part_rec, value_whole;
 std::condition_variable rec_map_cv;
-std::vector<uint64_t> rec_open_values;
+std::vector<uint64_t> rec_open_values, rec_open_whole;
 static void note(Recording& r, uint64_t seq) {
 #include "cut/rb_map_recording.inc"
     ;
@@ -44,6 +44,7 @@ static thread_local VkResult wait_rec_result;
 static void wait_lost(const char*, uint64_t) {}
 static bool wait_seq_submitted(uint64_t, uint64_t) { return true; }
 static bool per_queue_fences_off() { return false; }
+static bool async_on() { return false; }   // (wait_rec_seq's poll flush asks it; the render thread is off here)
 static void logf(const char* f, ...) { va_list a; va_start(a, f); std::vsnprintf(logged, sizeof logged, f, a); va_end(a); }
 }
 VkResult vkGetSemaphoreCounterValue(VkDevice, VkSemaphore, uint64_t* v) { *v = 0; return VK_SUCCESS; }

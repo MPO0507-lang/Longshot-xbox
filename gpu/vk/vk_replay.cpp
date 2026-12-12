@@ -3858,6 +3858,8 @@ void finish_recording(uint64_t value) {
 // (Only preferring the core, as the thread's ideal processor with every processor allowed, gained
 // nothing there: the pin is what helps)
 bool async_on();
+bool sync_waits_on();
+bool per_queue_fences_off();
 // (On Linux pthread_create inherits the calling thread's affinity, so win32_posix.c's thread_self and thread_entry
 // apply process_affinity when a new thread registers via CreateThread or GetCurrentThread in SetThreadDescription,
 // keeping helper threads made on first use inside a replay off the reserved core, as Windows does)
@@ -3955,7 +3957,8 @@ bool run_submit(const uint64_t* handles, int n, uint64_t value, uint64_t queue, 
     } else {
         done_max = std::max(done_max, value);
         rec_open_values.push_back(value);
-        if (queue) rec_open_whole.push_back(value);   // (a fence of one queue: value_whole)
+        if (queue && !async_on() && sync_waits_on() && !per_queue_fences_off())   // (value_whole: read only by a poll with the
+            rec_open_whole.push_back(value);                                      // render thread off, wait_inner)
     }
     if (!burst_open) rb_span_close(), finish_recording(value);   // (a burst's: at its end)
     else if (rec_cur) flush_pending_clears(rec_cur->cmd);   // (a burst's waiting clears out before replay_mu is let go, so a

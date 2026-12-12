@@ -162,7 +162,7 @@ static void run_polls() {
     in_time = prompt({&dev.present_mu}, [] { return wait_inner(9, 0); }, &r);
     check(in_time && r == 0 && flushes == 0, "a poll with a batch held and a present under way: not done, at once");
     in_time = prompt({&dev.present_mu}, [] { return wait_inner(8, 0); }, &r);
-    check(in_time && r == 0 && flushes == 0, "the same for a fence whose recording waits in the batch (wait_rec_seq's flush)");
+    check(in_time && r == 0 && flushes == 0, "the same for a fence whose recording waits in the batch (wait_rec_seq: its own submit is made, its flush does not wait for the present; settle_parts is a stub that says settled)");
     in_time = prompt({&dev.present_mu, &sync_order_mu}, [] { return wait_inner(7, 0); }, &r);
     check(in_time && r == 1, "a poll for a queue's passed fence with both locks held: signalled, at once");
     in_time = prompt({}, [] { return (int)queue_flush_for(FR_WAIT, 0); }, &r);
@@ -213,9 +213,9 @@ TEST_CASE("a fence poll answers at once and rightly while the order lock or a pr
 TEST_CASE("the publishing side: value_whole is filled from the submissions run_submit replayed whole, and a poll reads it") {
     const std::string source = read_repo_file("gpu/vk/vk_replay.cpp");
     const std::string run = src_block(source, "bool run_submit(");
-    const std::string whole = "if (queue) rec_open_whole.push_back(value);";
+    const std::string whole = "if (queue && !async_on() && sync_waits_on() && !per_queue_fences_off())";
     CHECK_MESSAGE((src_count(source, "rec_open_whole.push_back(") == 1 && src_has(run, whole)),
-                  "a submission is published as replayed whole somewhere else than run_submit");
+                  "a submission is published as replayed whole somewhere else than run_submit, or not gated on the render thread off and per-queue fences");
     CHECK_MESSAGE(src_has(run, "    } else {\n        done_max = std::max(done_max, value);\n        rec_open_values.push_back(value);\n        " + whole),
                   "run_submit publishes a submission as whole outside the branch where it finished (not stopped)");
     const std::string submit = src_block(source, "void submit_recording(");
