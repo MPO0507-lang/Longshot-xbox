@@ -42,53 +42,110 @@ function forest(game: FakeGame): void {
 }
 
 export default {
-  "appears on a takes: read, kept by the keeper as a flag of the campaign's; its own flag refused": (_game: FakeGame, assert) => {
-    const t = readTakenPickupFile(FILE, { format: "pickup/2", id: "chest", takes: TAKES, appears: "ChestShown" } as unknown as Json);
+  "appears on a takes: read, kept by the keeper as a flag of the campaign's; its own flag refused": (
+    _game: FakeGame,
+    assert,
+  ) => {
+    const t = readTakenPickupFile(FILE, {
+      format: "pickup/2",
+      id: "chest",
+      takes: TAKES,
+      appears: "ChestShown",
+    } as unknown as Json);
     assert.deepEqual(t, { id: "chest", takes: { map: "FakeForest", placement: ID }, appears: "ChestShown" });
     const kept = takenPresence([t]);
-    assert.deepEqual(kept.map((k) => [k.map, k.placement, k.what]), [["FakeForest", ID, "chest"]]);
-    assert.equal(takenPresence([readTakenPickupFile(FILE, { format: "pickup/2", id: "chest", takes: TAKES } as unknown as Json)]).length, 0, "no appears: nothing kept");
+    assert.deepEqual(
+      kept.map((k) => [k.map, k.placement, k.what]),
+      [["FakeForest", ID, "chest"]],
+    );
+    assert.equal(
+      takenPresence([readTakenPickupFile(FILE, { format: "pickup/2", id: "chest", takes: TAKES } as unknown as Json)])
+        .length,
+      0,
+      "no appears: nothing kept",
+    );
     assert.throws(
-      () => readTakenPickupFile(FILE, { format: "pickup/2", id: "chest", takes: TAKES, flag: "ChestShown", appears: "ChestShown" } as unknown as Json),
+      () =>
+        readTakenPickupFile(FILE, {
+          format: "pickup/2",
+          id: "chest",
+          takes: TAKES,
+          flag: "ChestShown",
+          appears: "ChestShown",
+        } as unknown as Json),
       /at appears: "ChestShown" is its own flag/,
     );
-    assert.throws(() => readTakenPickupFile(FILE, { format: "pickup/2", id: "chest", takes: TAKES, appears: ":ChestShown" } as unknown as Json), /at appears/, "a campaign flag's id, as a pickup's own appears");
+    assert.throws(
+      () =>
+        readTakenPickupFile(FILE, {
+          format: "pickup/2",
+          id: "chest",
+          takes: TAKES,
+          appears: ":ChestShown",
+        } as unknown as Json),
+      /at appears/,
+      "a campaign flag's id, as a pickup's own appears",
+    );
   },
 
-  "a game chest that appears: taken away as its map loads while its flag is clear; there at the next load once it is set": async (game: FakeGame, assert) => {
-    absent(game, "items");
-    beside(game, "flags");
-    game.addMod("test/fixture-appears");
-    forest(game);
-    game.enterMap("FakeForest_Child", { age: "child" });
-    await game.start();
-    assert.ok(await until(game, () => texts(game).includes("pickups: started") || !!game.content?.error), String(game.content?.error));
-    assert.ok(await until(game, () => !chestThere(game)), `the chest taken away: ${texts(game).filter((l) => /pickups/.test(l)).join(" | ")}`);
-    assert.ok(texts(game).includes(`pickups: hidden-chest not there in FakeForest_Child (by its flag): ${CHEST} ${ID} taken away`), texts(game).join(" | "));
-    assert.equal(game.actors({ file: "Obj_Pot_Test_01" }).length, 1, "the pot beside it stays");
-    // (the flag set: the chest is the game's again from the next load of its map, as the game reads its own Presence)
-    // (a playthrough where the flag is set, loaded: as a quest's step would have set it)
-    (game.mod("system/campaign-flags") as AddedFakeMod).seedStorage("save", { flags: { ChestShown: 1 } }, { slot: 0 });
-    game.loadSlot(0);
-    await game.frames(10);
-    game.enterMap("FakeLake_Child", { age: "child" });
-    await game.frames(5);
-    forest(game);
-    await game.frames(2);
-    game.enterMap("FakeForest_Child", { age: "child" });
-    await game.frames(30);
-    assert.ok(chestThere(game), "there once its flag is set");
-    assert.deepEqual(game.faults, []);
-  },
+  "a game chest that appears: taken away as its map loads while its flag is clear; there at the next load once it is set":
+    async (game: FakeGame, assert) => {
+      absent(game, "items");
+      beside(game, "flags");
+      game.addMod("test/fixture-appears");
+      forest(game);
+      game.enterMap("FakeForest_Child", { age: "child" });
+      await game.start();
+      assert.ok(
+        await until(game, () => texts(game).includes("pickups: started") || !!game.content?.error),
+        String(game.content?.error),
+      );
+      assert.ok(
+        await until(game, () => !chestThere(game)),
+        `the chest taken away: ${texts(game)
+          .filter((l) => /pickups/.test(l))
+          .join(" | ")}`,
+      );
+      assert.ok(
+        texts(game).includes(
+          `pickups: hidden-chest not there in FakeForest_Child (by its flag): ${CHEST} ${ID} taken away`,
+        ),
+        texts(game).join(" | "),
+      );
+      assert.equal(game.actors({ file: "Obj_Pot_Test_01" }).length, 1, "the pot beside it stays");
+      // (the flag set: the chest is the game's again from the next load of its map, as the game reads its own Presence)
+      // (a playthrough where the flag is set, loaded: as a quest's step would have set it)
+      (game.mod("system/campaign-flags") as AddedFakeMod).seedStorage(
+        "save",
+        { flags: { ChestShown: 1 } },
+        { slot: 0 },
+      );
+      game.loadSlot(0);
+      await game.frames(10);
+      game.enterMap("FakeLake_Child", { age: "child" });
+      await game.frames(5);
+      forest(game);
+      await game.frames(2);
+      game.enterMap("FakeForest_Child", { age: "child" });
+      await game.frames(30);
+      assert.ok(chestThere(game), "there once its flag is set");
+      assert.deepEqual(game.faults, []);
+    },
 
-  "without the flags mod the chest never appears (its flag reads unset), and a map without it is left alone": async (game: FakeGame, assert) => {
+  "without the flags mod the chest never appears (its flag reads unset), and a map without it is left alone": async (
+    game: FakeGame,
+    assert,
+  ) => {
     absent(game, "items", "flags");
     game.addMod("test/fixture-appears");
     game.setActor("other", { file: CHEST, position: AT });
     game.contentData({ placements: { FakeLake_Child: [{ id: ID, actor: CHEST, position: [AT.x, AT.y, AT.z] }] } });
     game.enterMap("FakeLake_Child", { age: "child" });
     await game.start();
-    assert.ok(await until(game, () => texts(game).includes("pickups: started") || !!game.content?.error), String(game.content?.error));
+    assert.ok(
+      await until(game, () => texts(game).includes("pickups: started") || !!game.content?.error),
+      String(game.content?.error),
+    );
     await game.frames(30);
     assert.ok(chestThere(game), "another map's chest of the same file and id: not this pickup's map, left alone");
     // (the fake game keeps its actors across maps: the lake's goes with its map, as the game's would)
