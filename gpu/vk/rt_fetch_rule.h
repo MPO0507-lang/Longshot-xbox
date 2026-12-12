@@ -10,15 +10,19 @@
 namespace rt_fetch_rule {
 
 /// driver_id: VkPhysicalDeviceDriverProperties::driverID (VK_DRIVER_ID_AMD_PROPRIETARY is 1); driver_info: its driverInfo
+/// (device_policy.h rt_fetch_default_off is this rule's answer, from the device's facts)
 inline bool default_on(bool windows, uint32_t driver_id, const char* driver_info) {
     const bool amd_proprietary = driver_id == 1;
     if (windows && amd_proprietary && driver_info && std::strstr(driver_info, "proprietary shader compiler")) return false;
     return true;
 }
 
-/// env: RX_VK_RT_FETCH's value as a number, -1 when unset. 0 off, any other set value on, unset the default.
-inline bool wanted(int env, bool windows, uint32_t driver_id, const char* driver_info) {
-    return env < 0 ? default_on(windows, driver_id, driver_info) : env != 0;
+/// Whether the shaders and the bottom levels use position fetch. feature: the device has rayTracingPositionFetch and the
+/// extension was asked for; env_set: RX_VK_RT_FETCH is set (to a number; the switch's other readers take every nonzero
+/// value, a negative one included, as on); env: its value; default_off: the device policy's rt_fetch_default_off.
+inline bool wanted(bool feature, bool env_set, int env, bool default_off) {
+    if (!feature) return false;
+    return env_set ? env != 0 : !default_off;
 }
 
 }  // namespace rt_fetch_rule

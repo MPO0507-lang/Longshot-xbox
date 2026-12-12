@@ -2865,20 +2865,15 @@ void scene_device_made() {
         RT_LOAD(mm_sizes, vkGetMicromapBuildSizesEXT);
         omm_ok = mm_create && mm_destroy && mm_build && mm_sizes;
     }
-    fetch_ok = fetch_asked && f_fetch.rayTracingPositionFetch;
-    if (fetch_ok) {
-        // (#3625: AMD's Windows driver with the proprietary shader compiler loses the device in the fetch shaders; RX_VK_RT_FETCH=1 forces it)
-        VkPhysicalDeviceDriverProperties drv{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
-        VkPhysicalDeviceProperties2 dp2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
-        dp2.pNext = &drv;
-        vkGetPhysicalDeviceProperties2(dev.physical, &dp2);
-#ifdef _WIN32
-        const bool win = true;
-#else
-        const bool win = false;
-#endif
-        fetch_ok = rt_fetch_rule::wanted(env_int("RX_VK_RT_FETCH", -1), win, (uint32_t)drv.driverID, drv.driverInfo);
-        if (!fetch_ok) fprintf(stderr, "rt: position fetch off by default on this driver (%s); RX_VK_RT_FETCH=1 forces it\n", drv.driverInfo);
+    {
+        // (#3625: AMD's Windows driver with the proprietary shader compiler loses the device in the fetch shaders: off by
+        // default there, in the device policy; RX_VK_RT_FETCH=1 forces it)
+        const char* e = getenv("RX_VK_RT_FETCH");
+        const bool env_set = e && *e;
+        fetch_ok = rt_fetch_rule::wanted(fetch_asked && f_fetch.rayTracingPositionFetch, env_set, env_set ? atoi(e) : 0,
+                                         dev.policy.rt_fetch_default_off);
+        if (fetch_asked && f_fetch.rayTracingPositionFetch && !env_set && !fetch_ok)
+            logf("vk: rt: position fetch off by default on this driver (%s). RX_VK_RT_FETCH=1 forces it", dev.facts.driver_info);
     }
     if (xfb_asked && f_xfb.transformFeedback) {
         RT_LOAD(xfb_bind, vkCmdBindTransformFeedbackBuffersEXT);
