@@ -16,6 +16,14 @@ const said = (game: FakeGame) => game.logs.map((l) => l.text);
 const SPAWNED = 2 * 60 + 5;
 const HERE = { x: 100, y: 0, z: 100 };
 
+/** The buttons of a mod's debug page that show no words: the kit's Button draws its children, and its `label` is
+ *  only its name for the help box, so a Button given a label alone is an empty box. */
+const emptyButtons = (game: FakeGame, mod: string): string[] =>
+  game.ui
+    .findAll({ kind: "Pressable" })
+    .filter((b) => b.mod === game.ui.debugPage(mod)!.mod && b.props?.label && !game.ui.text(b).trim())
+    .map((b) => String(b.props?.label));
+
 /** The mod started over the fixture campaign, the other mods stood in. `flags` the playthrough's as the flags mod
  *  keeps them, `flag` one set as the flags mod tells it, `hud` the dive's line as the HUD mod was last told it,
  *  `start` a round started as a talk starts one, `teller` a host's talk that tells a prize (the dialogs mod's entry). */
@@ -202,5 +210,14 @@ export default {
     await game.frames(5);
     const texts = game.ui.findAll({ kind: "Text" }).map((n) => String((n as { text?: string }).text ?? ""));
     assert.ok(texts.some((x) => /cannot start: 10 rupees \(has 4\)/.test(x)), texts.join(" | "));
+  },
+
+  "every button of the debug page shows its words, not an empty box": async (game: FakeGame, assert) => {
+    await begin(game);
+    game.ui.openDebug(game.manifest.id);
+    for (let n = 0; n < 120 && !game.ui.findAll({ kind: "Pressable", label: "Start plain" }).length; n++) await game.frames(1);
+    await game.frames(5);
+    assert.ok(game.ui.findAll({ kind: "Pressable", label: "Start plain" }).length, "its Start buttons");
+    assert.deepEqual(emptyButtons(game, game.manifest.id), [], "every button shows its words");
   },
 } satisfies Tests;

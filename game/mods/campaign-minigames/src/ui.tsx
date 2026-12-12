@@ -39,7 +39,7 @@ function GameRow({ campaign, game, start }: { campaign: readonly Item[]; game: M
       <Text>{game.id}</Text>
       <Text>{`${n} wins, next: ${prizeText(prize)}${why && !on ? `; cannot start: ${why}` : ""}`}</Text>
       {on ? (
-        <Button label={`Stop ${game.id}`} onPress={() => stopDive(campaign)} />
+        <Button label={`Stop ${game.id}`} onPress={() => stopDive(campaign)}>{`Stop ${game.id}`}</Button>
       ) : (
         <Button
           label={`Start ${game.id}`}
@@ -50,7 +50,7 @@ function GameRow({ campaign, game, start }: { campaign: readonly Item[]; game: M
               (e: unknown) => log.warn(`${game.id}: ${String(e)}`),
             )
           }
-        />
+        >{`Start ${game.id}`}</Button>
       )}
     </>
   );
