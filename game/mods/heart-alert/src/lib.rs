@@ -7,7 +7,7 @@ use api::journal::Live;
 use api::mods::{Mod, ModCx, ModError};
 use hooks::DISABLED;
 
-const KEY: &str = "disable_low_health_audio";
+const KEY: &str = "disable_low_health_warning";
 
 #[derive(Debug)]
 struct HeartAlert;
@@ -54,6 +54,7 @@ mod tests {
         let main = MainThread::for_tests();
         let mut services = Services::for_tests(Arc::new(MemDisk::new()));
         let m = manifest();
+        assert_eq!(m.settings[0].renamed_from, ["disable_low_health_audio"]);
         let id = ModId::new("system/heart-alert");
         let version = api::manifest::Version::parse(&m.version, false).unwrap();
         services.settings.get_mut().declare_native(id.as_str(), version, &m.settings);

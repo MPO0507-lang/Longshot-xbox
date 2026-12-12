@@ -10,7 +10,8 @@ permissions = []
 system = { enabled = "always" }
 
 [[settings]]
-id = "disable_low_health_audio"
+id = "disable_low_health_warning"
+renamedFrom = "disable_low_health_audio"
 type = "toggle"
 label = "Disable low health warning"
 help = "Stops the beep and Link's red flash at low health. The hearts still glow."
