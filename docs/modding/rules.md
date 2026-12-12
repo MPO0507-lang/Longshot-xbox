@@ -194,7 +194,8 @@ any gift naming the chest. An event's gift of one (`where.gives`) must replace t
 (`gives: "Item_Dungeon_SmallKey"`), and gives its `count` of small keys (none: the event's own count) when the event
 gives; an event that takes the game's item is left alone. A name of a dungeon the game has no flags of (a typo, as
 `Item_Dungeon_SmallKey_ForestTempl`) is an ArgumentError; added before the game has loaded its data, the chest keeps
-its own item instead.
+its own item instead. A chest gives what it was made with when its map loaded: a reward removed, replaced or added
+while the chest is there changes it the next time the map loads.
 
 A placement always gives one of its item, so a `count` on a placement's reward is an ArgumentError: give a bundle item
 (one the game counts as several) for more. `map` narrows it to one map, `giver` to one

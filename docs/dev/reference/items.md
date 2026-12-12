@@ -235,7 +235,11 @@ its own item. A dungeon's item by Longshot's name of a dungeon the player's game
 as `Item_Dungeon_SmallKey_ForestTempl`) is refused when it is added (`items::dungeon_known`), once the game's data is
 there to ask; one added before that is checked again when the chest asks for its item (`rewards::content`), and the
 chest keeps its own item. A reward by place of a dungeon's item is a game chest's alone (`Obj_TBox_...`, as the
-chest's request): another placement rewarded so starts its events as the game's.
+chest's request): another placement rewarded so starts its events as the game's. A chest gives the dungeon's item it
+was made with, when its map loaded (`rewards::content` keeps it by the chest's placement, `LOADED`), whatever the rules
+are by the time it is opened: a reward removed or replaced in between changes the chest once it is made again (the map
+loaded again), and a reward added in between leaves it its own item until then. While such a chest is kept, the
+rewards' and the gifts' tables stay published, empty if they must, so the sites still see it.
 
 ### What a shop asks
 
