@@ -120,6 +120,17 @@ static int run_case(const char* c) {
         REQ(!vram_compact::room_in_blocks(used, allowed, reusable_block_free(block_free), false));
         texture_pool = nullptr;
         REQ(reusable_block_free(block_free) == 600ull << 20);
+        // (the eviction line, an 8th of the allowance, 768 MB: 1000 MB free in all, the sparse pool's 200 off is 800, room; the
+        // utility pool's 200 off as well, once the textures have a pool of their own, is 600, none: the squeeze goes on)
+        const uint64_t wide = 1000ull << 20;
+        utility_pool = nullptr;
+        REQ(vram_compact::room_in_blocks(used, allowed, reusable_block_free(wide), false));
+        utility_pool = &utility;
+        REQ(vram_compact::room_in_blocks(used, allowed, reusable_block_free(wide), false));   // (no texture pool: still room)
+        texture_pool = &textures;
+        REQ(reusable_block_free(wide) == 600ull << 20);
+        REQ(!vram_compact::room_in_blocks(used, allowed, reusable_block_free(wide), false));
+        texture_pool = nullptr;
         return 0;
     }
     // (the pool made, the driver refusing it a new block: the page asked again of VMA's default blocks, which may still hold room)
