@@ -811,6 +811,11 @@ declare module "longshot/testing" {
     /** The mod holds the game still (game.pause), or hides its HUD (hideGameHud). */
     readonly paused: boolean;
     readonly hudHidden: boolean;
+    /** The marks the game draws in the world now (longshot/mods' registry `markers`, read by the game's own reader):
+     *  the running mods' entries on the map Link is in or on every map. An entry the reader refuses (a key it does not
+     *  know, a label past 64 UTF-8 bytes) is not there, though the registry holds it. */
+    readonly markers: readonly { readonly x: number; readonly y: number; readonly z: number;
+      readonly map: string | null; readonly label: string | null }[];
     /** What the game reads every frame for the running mods now: `flags`, how many flags (flagChanged's and
      *  flagsChanged's, all mods together); `items`, whether it compares the save's places (the items' watch, on while a
      *  running mod listens to items.checked, checksReset or granted, or holds items.grant). What a mod costs the game's
