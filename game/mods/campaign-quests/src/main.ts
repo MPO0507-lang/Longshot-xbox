@@ -4,7 +4,6 @@
 // step, Reset). A step done in a talk is the campaign's talk's, through the shared runtime (game/campaign-lib/src/quests/runtime.ts).
 
 import * as log from "longshot/log";
-import { Scroll, Window, mount, useState } from "longshot/ui";
 
 import { nextFrame } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/frames.js";
 import { loadData } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/load.js";
@@ -25,7 +24,7 @@ import { startCarry } from "./carry.ts";
 import { useMapsLaid } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/laid.js";
 import { logged } from "../vendor/@longshot/campaign-lib@0.1.0/dist/quests/challenge.js";
 import { startStepsByThemselves } from "./by-itself.ts";
-import { QuestsPage } from "./debug.tsx";
+import { mountDebug } from "./debug.tsx";
 import { startQuestLog } from "./log.ts";
 
 anchoredAtData();
@@ -64,17 +63,5 @@ if (inGame(MODS.maps))
     (e: unknown) => log.warn(`quests: the maps not read: ${String(e)}`),
   );
 
-function Debug() {
-  const [open, setOpen] = useState(false);
-  return (
-    <Window title="Quests" onOpen={() => setOpen(true)} onClose={() => setOpen(false)}>
-      {open ? (
-        <Scroll>
-          <QuestsPage campaign={items} quests={quests} />
-        </Scroll>
-      ) : null}
-    </Window>
-  );
-}
-mount(<Debug />, { surface: "debug" });
+mountDebug(items, quests);
 log.info(`quests: ${quests.length} quests, ${quests.filter(logged).length} in the quest log; started`);

@@ -17,6 +17,7 @@ import {
   readCarriables,
 } from "../vendor/@longshot/campaign-lib@0.1.0/dist/quests/carriable.js";
 import { absent, notHere } from "./absent.ts";
+import { fakeOnly } from "./fake.ts";
 
 const said = (game: FakeGame) => game.logs.map((l) => l.text);
 const fake = (game: FakeGame, name: keyof typeof MODS, exports: object = {}) =>
@@ -75,7 +76,7 @@ const ok = (game: FakeGame, assert: Assert) => {
 
 const BY_ITSELF = { id: "paid", needs: { rupees: 5 }, gives: [{ item: "Item_Heart" }, { rupees: 20 }] };
 
-export default {
+export default fakeOnly({
   "with no NPCs mod: a step done by itself reads; a step done with a new NPC of the campaign's is refused by name":
     async (game: FakeGame, assert) => {
       await toll(game, "npcs");
@@ -183,4 +184,4 @@ export default {
           `${sibling}: ${notHere(game).join(" | ")}`,
         );
     },
-} satisfies Tests;
+}) satisfies Tests;

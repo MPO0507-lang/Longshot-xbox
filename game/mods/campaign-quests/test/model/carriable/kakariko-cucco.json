@@ -1,0 +1,10 @@
+{
+  "format": "flame.carriable/1",
+  "id": "kakariko-cucco",
+  "name": { "en": "Runaway Cucco" },
+  "x-what": "The game's own event: one of the cucco keeper's cuccos in Kakariko, loose in the village, carried back to her (the game counts it once put in her pen's fence: MiniGame_CatchCucco_PutsInFence). The game's own cucco carried as itself (by); its home the pen's yard; brought when set down within 3 m of her. Made-up map name and places, the game's actor name only.",
+  "mesh": "cucco.glb",
+  "by": "Animal_Cucco",
+  "home": { "map": "test-village", "at": [12, 0, -4] },
+  "within": 3
+}

@@ -1,0 +1,37 @@
+{
+  "format": "flame.quest/3",
+  "x-model": "The game's own: two trades of the chain that ends with the Biggoron's Sword. The carpenters' boss takes the poacher's saw and gives the broken sword; King Zora takes the prescription and gives the eyeball frog. Each is a character of the game's, named by the id of an npc.json that takes it (carpenters-boss: \"takes\": { \"actor\": \"Npc_Hylia_012_Adult\", ... }; king-zora: Npc_Zora_KingZora_adult): a step is done in the talk of an NPC of data/npcs, and taking a character changes nothing of it by itself.",
+  "x-not-yet": "The trades between them (Biggoron's own) are left out: their characters' names are not in this list yet. The game's chain also runs against the clock between some trades (a frog that must reach the lab in time): a step with a time limit is not said by this structure.",
+  "id": "biggoron-trades",
+  "name": "Biggoron's Sword trades (two of them)",
+  "steps": [
+    {
+      "id": "the-saw",
+      "npc": "carpenters-boss",
+      "needs": {
+        "items": {
+          "Item_PoacherSaw": 1
+        }
+      },
+      "gives": [
+        {
+          "item": "Item_BrokenSword"
+        }
+      ]
+    },
+    {
+      "id": "the-prescription",
+      "npc": "king-zora",
+      "needs": {
+        "items": {
+          "Item_Prescription": 1
+        }
+      },
+      "gives": [
+        {
+          "item": "Item_EyeballFrog"
+        }
+      ]
+    }
+  ]
+}

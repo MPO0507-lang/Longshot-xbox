@@ -14,6 +14,7 @@ import {
   NOT_READY,
   behind,
   challengeFlag,
+  challengeValues,
   logged,
   wanted,
 } from "../vendor/@longshot/campaign-lib@0.1.0/dist/quests/challenge.js";
@@ -32,8 +33,9 @@ export function startQuestLog(quests: readonly Quest[]): void {
   if (!logs.length) return;
   let since = 0;
   const said = new Map<string, string>();
-  /** Each quest's progress at the last look: gone back (the debug page's reset, a load of an older save), its flag is
-   *  put back too, though ahead. */
+  /** Each quest's wanted value at the last look (its index in the flag's values): gone back (the debug page's reset, a
+   *  load of an older save, its `requires` cleared again while none of its steps is done), its flag is put back too,
+   *  though ahead. */
   const seen = new Map<string, number>();
   update.on((e) => {
     const s = state();
@@ -57,11 +59,14 @@ export function startQuestLog(quests: readonly Quest[]): void {
       const flag = challengeFlag(q);
       if (!flags.has(flag)) continue;
       const done = stepsDone(q);
-      const back = done < (seen.get(q.id) ?? done);
-      seen.set(q.id, done);
       // (a quest whose `requires` are not all set yet stays out of the log: a side quest shows from its start)
       const open = done > 0 || q.requires.every((f) => getFlag(f) !== 0);
       const w = open ? wanted(q, done) : { value: NOT_READY, hash: hash(NOT_READY) };
+      // (gone back: the value wanted now is before the last one, not only fewer steps done (a quest at 0 steps whose
+      // `requires` were cleared goes from Ready back to NotReady))
+      const at = challengeValues(q).indexOf(w.value);
+      const back = at < (seen.get(q.id) ?? at);
+      seen.set(q.id, at);
       // (only ever forward, but when the quest went back: a step's talk moves the flag itself, through the game's
       // challenge action (its banner shown), a moment before the quest counts the step done)
       if (!back && !behind(q, flags.get(flag), w.value)) continue;

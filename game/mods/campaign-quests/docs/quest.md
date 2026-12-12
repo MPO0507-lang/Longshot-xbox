@@ -81,7 +81,7 @@ campaign's: the game's menu shows it (Minus, its middle tab). The step's talk mo
 | Talking to an NPC does the next step of each quest that is its own, when all is there (its dialog's trigger on the step says it; its `waiting` trigger while it still needs something) | Done: `game/campaign-lib/src/quests/runtime.ts`; "The Last Fire" played through in the fake game |
 | The quests submod's debug page, "Quests": progress, the next step and what it still needs, Reset | Done |
 | Talking in the game itself | The game's own talk ([dialog.md](../../campaign-dialogs/docs/dialog.md)) |
-| In the game's quest log: each quest a challenge of the game's (a row of its Challenge table copied from a listed side event, `SubEvent_GetMelodySun`, with the quest's kind and steps; its entry in the log's own list, `Game/UI/ChallengeMenu/ChallengeMenuTable`, without which it is never shown; its texts `ChallengeMsg/Info_<name>.msbt` in every language; its progress the Enum flag `Step_<name>`: `NotReady`, `Ready`, the steps, `Complete`). A step's talk moves it with the game's challenge action (`ChallengeSystemActor.EventExecuteProgressChallengeStep`, as the game's opening does); the game does not save a mod's flag, so in play the flag is set when it is behind the quest's progress (never ahead of a talk's own move; put back only when the quest itself went back: the debug page's Reset, an older save loaded). The log's tab opened (`UI_IsFinishChallengeMenuOpenEvent`, `UI_IsOpenChallengeMenuOnce`: the game's story sets them, which a new campaign game skips; without, the tab is "???", "Unavailable right now.") | Done: `game/campaign-lib/src/quests/challenge.ts` (the names and values), `game/mods/campaign-quests/src/declare.ts` (the content), `src/log.ts` (the flag kept up), the talk's action in `game/mods/campaign-dialogs/src/declare.ts`; the flag's values in the fake game (`test/quests.test.ts`); in the game: the list shows "The Last Fire" at its first step after the smith's talk (2026-12-02) |
+| In the game's quest log: each quest a challenge of the game's (a row of its Challenge table copied from a listed side event, `SubEvent_GetMelodySun`, with the quest's kind and steps; its entry in the log's own list, `Game/UI/ChallengeMenu/ChallengeMenuTable`, without which it is never shown; its texts `ChallengeMsg/Info_<name>.msbt` in every language; its progress the Enum flag `Step_<name>`: `NotReady`, `Ready`, the steps, `Complete`). A step's talk moves it with the game's challenge action (`ChallengeSystemActor.EventExecuteProgressChallengeStep`, as the game's opening does); the game does not save a mod's flag, so in play the flag is set when it is behind the quest's progress (never ahead of a talk's own move; put back whenever the value it should have goes back: the debug page's Reset, an older save loaded, a quest none of whose steps is done whose `requires` are no longer all set, which leaves the log again). The log's tab opened (`UI_IsFinishChallengeMenuOpenEvent`, `UI_IsOpenChallengeMenuOnce`: the game's story sets them, which a new campaign game skips; without, the tab is "???", "Unavailable right now.") | Done: `game/campaign-lib/src/quests/challenge.ts` (the names and values), `game/mods/campaign-quests/src/declare.ts` (the content), `src/log.ts` (the flag kept up), the talk's action in `game/mods/campaign-dialogs/src/declare.ts`; the flag's values in the fake game (`game/mods/campaign-quests/test/runtime.test.ts`, "a quest whose requires are no longer all set leaves the game's quest log again"; a campaign's own quests: `game/mods/campaign-quests/test/quests.test.ts`, run beside that campaign); in the game: the list shows "The Last Fire" at its first step after the smith's talk (2026-12-02); the page does not follow the flag set by this mod alone (2026-12-12: [Not yet](#not-yet)) |
 
 ## Writing the game's own flags
 
@@ -116,13 +116,16 @@ Read this before you write one:
 
 | Model | What it says |
 |---|---|
-| `test/model/quest/biggoron-trades.json` | Two trades of the chain that ends with the Biggoron's Sword: the carpenters' boss (the saw for the broken sword), King Zora (the prescription for the frog), each named by the id of an npc.json that takes the game's character |
+| `game/mods/campaign-quests/test/model/quest/biggoron-trades.json` (read by `game/mods/campaign-quests/test/model.test.ts`) | Two trades of the chain that ends with the Biggoron's Sword: the carpenters' boss (the saw for the broken sword), King Zora (the prescription for the frog), each named by the id of an npc.json that takes the game's character |
 
 ## Not yet
 
-- A quest that `requires` flags not set yet is meant to stay out of the game's quest log until they are. The flag is
-  only ever moved forward here, and whether the game itself puts a challenge at `Ready` as a save loads has not been
-  checked in the game: such a quest may show in the log early.
+- **The game's quest log follows only a step done in a talk** (seen in the game, 2026-12-12). A talk moves the log with
+  the game's own challenge action: the quest is listed, at its step, with its text and hint. The flag this mod sets
+  itself (a step done by itself, the progress put back after a save is loaded, a Reset) is set and reads back right,
+  but the log's page does not follow it: a step done by itself leaves the page at the last talk's step, and after a
+  load the page is empty until a talk moves a quest again. What the game's page reads beside the flag is not known
+  yet. A quest's progress itself is right and kept with the playthrough (the debug page shows it).
 - A step against the clock (the game's frog that must reach the lab in time).
 - A step done by something other than talking or a map reached: a place within a map, a minigame won (a step done by itself reads what the
   win left: The Last Fire's `the-pearl` needs the pearl, the Ember Pool's first prize, which Nessa's talk gives as the
@@ -131,10 +134,12 @@ Read this before you write one:
 
 ## In a campaign of your own
 
-- **What it needs beside it**: the flags mod (a quest's progress `:quest.<id>`, a step's flags), the items mod (what
-  a step needs, takes and gives), the NPCs mod (who a step is done with; its reader reads the maps, pickups and
-  minigames mods' data), as its `mod.toml` names them. A step's words are the dialogs mod's: a quest with no dialog on
-  its steps is never done in a talk (the dialogs mod checks that every step is said).
+- **What it needs beside it**: nothing it cannot start without. Its `mod.toml` names four mods, each optional (`"?
+  <id>"`): the flags mod (a quest's progress `:quest.<id>`, a step's flags: without it no step is ever done), the items
+  mod (a campaign's own items that a step needs, takes or gives), the NPCs mod (a new NPC of the campaign's a step is
+  done with) and the maps mod (a carriable's home). What each adds, what is off without it and what is refused by name:
+  the README's "Works alone / with". A step's words are the dialogs mod's, which this mod does not name: a quest with
+  no dialog on its steps is never done in a talk (the dialogs mod checks that every step is said).
 - **The quest log** holds the game's 20 entries: each logged quest takes the place of one of the game's own, from the
   last. Its texts are read in each of the game's languages: `{ "en": ..., "fr": ..., "pt-BR": ... }`, a region's own
   text before the language's, English where there is none.

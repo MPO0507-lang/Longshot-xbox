@@ -7,20 +7,20 @@ import type { AddedFakeMod, FakeGame, Tests } from "longshot/testing";
 
 /** The campaign's submods: id, folder (from a submod's own). */
 const SUBMODS: readonly (readonly [string, string])[] = [
-  ["system/campaign-battles", "../battles"],
-  ["system/campaign-finale", "../finale"],
-  ["system/campaign-flags", "../flags"],
-  ["system/campaign-hud", "../hud"],
-  ["system/campaign-items", "../items"],
-  ["system/campaign-quests", "../quests"],
-  ["system/campaign-maps", "../maps"],
-  ["system/campaign-minigames", "../minigames"],
-  ["system/campaign-npcs", "../npcs"],
-  ["system/campaign-pickups", "../pickups"],
-  ["system/campaign-quest-log", "../quest-log"],
-  ["system/campaign-scenes", "../scenes"],
-  ["system/campaign-shops", "../shops"],
-  ["system/campaign-start", "../start"],
+  ["system/campaign-battles", "../campaign-battles"],
+  ["system/campaign-finale", "../campaign-finale"],
+  ["system/campaign-flags", "../campaign-flags"],
+  ["system/campaign-hud", "../campaign-hud"],
+  ["system/campaign-items", "../campaign-items"],
+  ["system/campaign-quests", "../campaign-quests"],
+  ["system/campaign-maps", "../campaign-maps"],
+  ["system/campaign-minigames", "../campaign-minigames"],
+  ["system/campaign-npcs", "../campaign-npcs"],
+  ["system/campaign-pickups", "../campaign-pickups"],
+  ["system/campaign-quest-log", "../campaign-quest-log"],
+  ["system/campaign-scenes", "../campaign-scenes"],
+  ["system/campaign-shops", "../campaign-shops"],
+  ["system/campaign-start", "../campaign-start"],
 ];
 
 export const FLAGS = "system/campaign-flags";

@@ -10,6 +10,7 @@ import { readNpcFile } from "../vendor/@longshot/campaign-lib@0.1.0/dist/npcs/np
 import { readCarriableFile } from "../vendor/@longshot/campaign-lib@0.1.0/dist/quests/carriable.js";
 import { readQuests } from "../vendor/@longshot/campaign-lib@0.1.0/dist/quests/catalog.js";
 import { readQuestFile } from "../vendor/@longshot/campaign-lib@0.1.0/dist/quests/quest.js";
+import { stillNeeds } from "../vendor/@longshot/campaign-lib@0.1.0/dist/quests/runtime.js";
 
 const keeper = readNpcFile("npcs/keeper/npc.json", {
   format: "flame.npc/2",
@@ -52,23 +53,28 @@ export default {
     (_game: FakeGame, assert) => {
       // (the quests read with no game started: the mods their steps ask for are taken as there)
       assumeSiblings("all");
-      assert.equal(read({ cuccos: [HANDS, BRINGS] }).length, 1);
-      assert.throws(
-        () => read({ cuccos: [HANDS, { ...BRINGS, npc: "Npc_Hylia_Cucco_Lady" }] }),
-        /steps\[1\]\.npc: "Npc_Hylia_Cucco_Lady" is a character of the game's: .*Take it with an npc\.json of its own/,
-      );
-      assert.throws(
-        () => read({ cuccos: [HANDS, BRINGS], others: [{ ...HANDS, id: "again" }] }),
-        /hands.*"lost-cucco" is handed by cuccos\/asked already/,
-      );
-      assert.throws(
-        () => read({ cuccos: [HANDS, BRINGS, { ...BRINGS, id: "once-more" }] }),
-        /"lost-cucco" is brought to cuccos\/home-again already/,
-      );
-      assert.throws(
-        () => read({ cuccos: [{ ...HANDS, hands: ["lost-goat"] }, BRINGS] }),
-        /"lost-goat" is no carriable/,
-      );
+      try {
+        assert.equal(read({ cuccos: [HANDS, BRINGS] }).length, 1);
+        assert.throws(
+          () => read({ cuccos: [HANDS, { ...BRINGS, npc: "Npc_Hylia_Cucco_Lady" }] }),
+          /steps\[1\]\.npc: "Npc_Hylia_Cucco_Lady" is a character of the game's: .*Take it with an npc\.json of its own/,
+        );
+        assert.throws(
+          () => read({ cuccos: [HANDS, BRINGS], others: [{ ...HANDS, id: "again" }] }),
+          /hands.*"lost-cucco" is handed by cuccos\/asked already/,
+        );
+        assert.throws(
+          () => read({ cuccos: [HANDS, BRINGS, { ...BRINGS, id: "once-more" }] }),
+          /"lost-cucco" is brought to cuccos\/home-again already/,
+        );
+        assert.throws(
+          () => read({ cuccos: [{ ...HANDS, hands: ["lost-goat"] }, BRINGS] }),
+          /"lost-goat" is no carriable/,
+        );
+      } finally {
+        // (the game is asked again by the tests after this one)
+        assumeSiblings(null);
+      }
     },
   "a step's needs that are not as they should be are said with the file and the field": (_game: FakeGame, assert) => {
     const quest = (needs: unknown) =>
@@ -124,4 +130,17 @@ export default {
         /is one of the game's own flags/,
       );
     },
+  "what a step still needs names a flag once, though the quest requires it and the step needs it": (
+    _game: FakeGame,
+    assert,
+  ) => {
+    const q = readQuestFile("quests/q/quest.json", {
+      format: "flame.quest/6",
+      id: "q",
+      name: "Q",
+      requires: [":RockLifted"],
+      steps: [{ id: "the-hole", needs: { flags: [":RockLifted", ":Other"] } }],
+    } as unknown as Json);
+    assert.equal(stillNeeds([], q, q.steps[0]), "needs :RockLifted, :Other");
+  },
 } satisfies Tests;

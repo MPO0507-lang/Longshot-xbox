@@ -42,14 +42,15 @@ script, its `.blend`).
 | `scale` | 0.05 to 20 | 1 | The look's size on the actor |
 | `offset` | `[x, y, z]`, metres | `[0, 0, 0]` | Where the look sits on the actor's origin (its axes) |
 | `by` | a game actor's name | `Animal_Cucco` | The game's liftable actor it is carried as |
-| `home` | `{ map, at }` | required | Where it lies until Link carries it: a campaign map's id and a point in its own metres. It lies there again after a load, or once it is lost |
+| `home` | `{ map, at }` | required | Where it lies until Link carries it: a campaign map's id (lower case, words joined by one `-`: `test-village`; another is refused as the file is read) and a point in its own metres. It lies there again after a load, or once it is lost |
 | `within` | 0.5 to 20 metres | 2.5 | How near the NPC it is put down to be brought (along the ground) |
 | `lost` | 1 to 1000 metres | 15 | How far below where it left his hands it may fall (a pit, a pool's depths) before it is lost: home again. Carried down, in his hands, it is not falling |
 | `wakes` | 0.5 to 20 metres | 3 | How near Link its actor is let go while it lies: held still farther (a cucco would wander off), let go nearer, as a held actor's liftable does not answer the game's Pick Up |
 
 ## What the system does
 
-`game/mods/campaign-quests/src/carry.ts`, the quests submod's (the quests submod's permissions, REVISIT.md):
+`game/mods/campaign-quests/src/carry.ts`, the quests mod's (its permissions for it, `actors.read`, `actors.spawn`, `actors.write` and
+`gfx.world`: the README's "Permissions"):
 
 - It is **out** once the step that `hands` it is done (no such step: from the start) and until it is brought.
 - Out, while Link is in its home's map (a group of joined maps is one map of the game, placed as the maps submod laid
@@ -68,6 +69,10 @@ script, its `.blend`).
   debug page clears it), the event `system/campaign-quests:brought` tells where (`{ item, tier, at }`, as the
   items submod's `shown`: the NPCs near react as to an item shown, [npc.md](../../campaign-npcs/docs/npc.md) `reacts`), and its
   cucco and look are taken away: Link has it no more. The step itself is done in the NPC's talk, as any step.
+  A flag that is not kept (no flags mod in the game) leaves it lying where it is, not yet brought: nothing is told and
+  its actor stays, until the flag is kept.
+- **Gone past**: when the step that needs it brought is done without it (the step's `past` flags: the story went past
+  it), it is taken as brought: its flag is set with the step, and it is out no more.
 
 ## Seen in the game (2026-12-05, the dev game, a carriable then made for the Sun Pearl)
 
@@ -82,12 +87,10 @@ script, its `.blend`).
 
 | Model | What it says |
 |---|---|
-| `test/model/carriable/kakariko-cucco.json` | One of the cucco keeper's cuccos in Kakariko, carried back to her pen: the game's own cucco carried (`by`), its home the pen's yard, brought when set down by her (the game counts it put in the fence: `MiniGame_CatchCucco_PutsInFence`) |
+| `game/mods/campaign-quests/test/model/carriable/kakariko-cucco.json` | One of the cucco keeper's cuccos in Kakariko, carried back to her pen: the game's own cucco carried (`by`), its home the pen's yard, brought when set down by her (the game counts it put in the fence: `MiniGame_CatchCucco_PutsInFence`) |
 
 Tests: `game/mods/campaign-quests/test/carry.test.ts` (the reader, a carriable's route through its quest's steps: out, bringable, at
-Link's feet), the model above (`test/model.test.ts`). The runtime over the fake game was played with the Sun Pearl when
-it was a carriable (branch `pearl-carry-wip`: handed, at home, hidden, drawn, lifted, lost and home again, another map,
-brought, gone).
+Link's feet, brought only once its flag is kept), the model above (`game/mods/campaign-quests/test/model.test.ts`).
 
 Its runtime over the fake game is the mod's own, over its fixture campaign's carriable (`test/runtime.test.ts`: at
 its home, carried down, lost and home again, asked for again, after a load). Brought to its NPC is tested as its rule

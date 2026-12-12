@@ -62,9 +62,12 @@ export function routes(carriables: readonly Carriable[], quests: readonly Quest[
   });
 }
 
-/** Whether it is out now: handed (or handed by no step) and not brought yet. */
+/** Whether it is out now: handed (or handed by no step), not brought yet, and its quest not past the step it is
+ *  brought to (done without it: gone past, or its progress set by hand). */
 export const isOut = (r: Route, f: Flags = CAMPAIGN_FLAGS): boolean =>
-  f.get(broughtFlag(r.c.id)) === 0 && (!r.hands || f.get(progressFlag(r.hands.q)) > r.hands.k);
+  f.get(broughtFlag(r.c.id)) === 0 &&
+  (!r.hands || f.get(progressFlag(r.hands.q)) > r.hands.k) &&
+  (!r.brings || f.get(progressFlag(r.brings.q)) <= r.brings.q.steps.indexOf(r.brings.step));
 
 /** Whether the step it is brought to is next now. */
 export const bringable = (r: Route, f: Flags = CAMPAIGN_FLAGS): boolean =>
@@ -85,6 +88,22 @@ export const broughtTo = (lifted: boolean, at: Vec, by: Vec | null | undefined, 
  *  never lifted). In his hands (`held`) it is not falling, wherever he carries it. */
 export const lostBelow = (held: boolean, y: number, from: number | null, lost: number): boolean =>
   !held && from !== null && y < from - lost;
+
+/** A carriable brought, lying at `at` by its NPC: its flag set, the event told (`emit`), its actor taken away
+ *  (`letGo`). Gives whether it was: a write the flags refuse (no flags mod, no playthrough) brings nothing, and it lies
+ *  there, tried again at the next look. */
+export function bringIt(
+  r: Route,
+  at: Vec,
+  flags: Flags,
+  then: { emit(b: Brought): void; letGo(why: string): void },
+): boolean {
+  if (!flags.set(broughtFlag(r.c.id), 1)) return false;
+  log.info(`quests: ${r.c.id} brought to ${r.brings!.step.npc}`);
+  then.emit({ item: r.c.id, tier: r.c.id, at });
+  then.letGo("brought");
+  return true;
+}
 
 type Live = {
   key: string | null;
@@ -225,12 +244,8 @@ export function startCarry(
       (e: unknown) => failed(`quests: ${r.c.by} for ${r.c.id} not made: ${String(e)}`),
     );
   };
-  const bring = (r: Route, at: Vec) => {
-    flags.set(broughtFlag(r.c.id), 1);
-    log.info(`quests: ${r.c.id} brought to ${r.brings!.step.npc}`);
-    brought.emit({ item: r.c.id, tier: r.c.id, at });
-    letGo(r, "brought");
-  };
+  const bring = (r: Route, at: Vec) =>
+    bringIt(r, at, flags, { emit: (b) => brought.emit(b), letGo: (why) => letGo(r, why) });
 
   const mine = (key: string) => rs.find((r) => live.get(r.c.id)!.key === key);
   actors.lifted.on((e) => {

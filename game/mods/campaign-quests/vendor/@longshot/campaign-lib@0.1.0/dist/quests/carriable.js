@@ -2,7 +2,6 @@ import files from "../data/files.js";
 import { At, ID, assetFiles, dataDir, list, localized, number, object, optional, readFile, text, parsed } from "../data/read.js";
 import { MODS } from "../data/mods.js";
 import { wants } from "../data/siblings.js";
-const MAP = /^[a-z][a-z0-9-]{0,63}$/;
 const ACTOR = /^[A-Z][A-Za-z0-9_]{0,63}$/;
 function point(v, at, min = -10000, max = 10000) {
     const p = list(v, at, { min: 3, max: 3 }).map((n, i) => number(n, at.index(i), { min, max }));
@@ -19,7 +18,7 @@ function readCarriable(o, at) {
         scale: optional(o, "scale", at, (x, a) => number(x, a, { min: 0.05, max: 20 })) ?? 1,
         offset: optional(o, "offset", at, (x, a) => point(x, a, -5, 5)) ?? [0, 0, 0],
         by: optional(o, "by", at, (x, a) => text(x, a, { pattern: ACTOR })) ?? "Animal_Cucco",
-        home: { map: text(h.map, ha.field("map"), { pattern: MAP }), at: point(h.at, ha.field("at")) },
+        home: { map: text(h.map, ha.field("map"), { pattern: ID, max: 64 }), at: point(h.at, ha.field("at")) },
         within: optional(o, "within", at, (x, a) => number(x, a, { min: 0.5, max: 20 })) ?? 2.5,
         lost: optional(o, "lost", at, (x, a) => number(x, a, { min: 1, max: 1000 })) ?? 15,
         wakes: optional(o, "wakes", at, (x, a) => number(x, a, { min: 0.5, max: 20 })) ?? 3,

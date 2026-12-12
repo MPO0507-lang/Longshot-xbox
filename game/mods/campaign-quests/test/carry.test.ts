@@ -7,7 +7,7 @@
 import type { FakeGame, Tests } from "longshot/testing";
 
 import type { Json } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/read.js";
-import { AT_FEET, type Flags, bringable, feetOf, isOut, routes } from "../src/carry.ts";
+import { AT_FEET, type Flags, bringIt, bringable, feetOf, isOut, routes } from "../src/carry.ts";
 import { broughtFlag, readCarriableFile } from "../vendor/@longshot/campaign-lib@0.1.0/dist/quests/carriable.js";
 import { readQuestFile } from "../vendor/@longshot/campaign-lib@0.1.0/dist/quests/quest.js";
 
@@ -44,6 +44,23 @@ export default {
     assert.equal(broughtFlag("lost-cucco"), ":brought.lost-cucco");
   },
 
+  "a carriable's home map is a campaign map's id: one the maps mod could never name is refused as it is read": (
+    _game: FakeGame,
+    assert,
+  ) => {
+    const at = (map: string) =>
+      readCarriableFile("data/carriables/lost-cucco/carriable.json", {
+        format: "flame.carriable/1",
+        id: "lost-cucco",
+        name: { en: "Lost Cucco" },
+        mesh: "cucco.glb",
+        home: { map, at: [4, 0, 6] },
+      } as Json);
+    assert.equal(at("test-village").home.map, "test-village");
+    // (a trailing or doubled "-" has no game name: asked for each frame, it would stop the mod by its faults)
+    for (const bad of ["meadow-", "a--b", "Meadow"]) assert.throws(() => at(bad), /home\.map/, `"${bad}" refused`);
+  },
+
   "its route: handed by her first step, brought to her next; out between, brought only while that step is next": (
     _game: FakeGame,
     assert,
@@ -60,7 +77,23 @@ export default {
     assert.equal(isOut(r, flagsOf(f)), false, "brought: gone for good");
     f[":quest.cuccos"] = 2;
     assert.equal(bringable(r, flagsOf(f)), false, "her step done: nothing more to bring");
+    // (her step done with no carriable brought: the story went past it, or a flag set by hand)
+    const g: { [name: string]: number } = { ":quest.cuccos": 2 };
+    assert.equal(isOut(r, flagsOf(g)), false, "past the step it is brought to: no longer out");
   },
+
+  "brought only once its flag is kept: a write refused (no flags mod, no playthrough) tells nothing and takes nothing away":
+    (_game: FakeGame, assert) => {
+      const [r] = routes([cucco()], [quest()]);
+      const said: string[] = [];
+      const then = { emit: () => said.push("brought"), letGo: (why: string) => said.push(`let go: ${why}`) };
+      const refused: Flags = { ready: () => true, get: () => 0, set: () => false };
+      assert.equal(bringIt(r, { x: 0, y: 0, z: 0 }, refused, then), false, "not brought");
+      assert.deepEqual(said, [], "no event, its actor kept: it is brought once the flag is kept");
+      const f: { [name: string]: number } = {};
+      assert.equal(bringIt(r, { x: 0, y: 0, z: 0 }, flagsOf(f), then), true);
+      assert.deepEqual([f[":brought.lost-cucco"], said], [1, ["brought", "let go: brought"]]);
+    },
 
   "handed before Link: at his feet, the way he faces": (_game: FakeGame, assert) => {
     const p = feetOf({ x: 1, y: 2, z: 3 }, 90);

@@ -1,0 +1,11 @@
+{
+  "title": "Quêtes",
+  "progress": "{n} sur {of}",
+  "next": "suivante : {step} avec {who}",
+  "byItself": "(d'elle-même)",
+  "waiting": "{next}, {why}",
+  "ready": "{next}, prête",
+  "done": "terminée",
+  "reset": "Réinitialiser {quest}",
+  "noQuests": "Aucune quête dans data/quests."
+}

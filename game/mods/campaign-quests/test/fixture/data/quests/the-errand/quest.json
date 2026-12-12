@@ -19,7 +19,10 @@
         "brought": [
           "lost-cucco"
         ]
-      }
+      },
+      "past": [
+        ":ErrandPast"
+      ]
     }
   ]
 }
