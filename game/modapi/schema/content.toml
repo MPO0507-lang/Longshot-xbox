@@ -309,7 +309,7 @@ export type ContentSchedule = {
 /** Where a talk's node goes on: another node's id; left out, the talk ends there. */
 type ContentTalkNext = string;
 /** What a talk asks, one thing: a bool flag (`flag`), an item in the pouch (`has`, at least `count`), rupees (at least
- *  `rupees`), the hours of the game's clock (`hours: [20, 6]`), Link a child (`child: true`), or the toss of a coin
+ *  `rupees`), the hours of the game's clock (`hours: [20, 6]`, whole hours 0 to 23), Link a child (`child: true`), or the toss of a coin
  *  (`chance: true`). */
 export type ContentTalkIf =
   | { readonly flag: string } | { readonly has: string; readonly count?: number } | { readonly rupees: number }
@@ -330,10 +330,12 @@ export type ContentTalkNode =
       readonly give: string; readonly next?: ContentTalkNext }
   | { /** An item taken out of the pouch. */ readonly take: string; readonly count?: number; readonly next?: ContentTalkNext }
   | { /** Rupees given (above 0) or taken (below 0). */ readonly rupees: number; readonly next?: ContentTalkNext }
-  | { /** An animation of the character's (`finish`: the talk waits for its end). */
+  | { /** An animation of the character's (`finish`: the talk waits for its end). One its animations lack is said in
+       *  the log's `content:` lines. */
       readonly play: string; readonly finish?: boolean; readonly next?: ContentTalkNext }
   | { /** Seconds waited. */ readonly wait: number; readonly next?: ContentTalkNext }
-  | { /** One of the game's own event flows run from an entry point, with its params. */
+  | { /** One of the game's own event flows run from an entry point, with its params: at most 16, a whole number in 32
+       *  bits, a text up to 255 bytes. */
       readonly call: { readonly flow: string; readonly entry: string;
         readonly params?: { readonly [name: string]: boolean | number | string } };
       readonly next?: ContentTalkNext };

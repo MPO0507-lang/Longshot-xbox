@@ -51,6 +51,19 @@ fn choices(node: &Json) -> &[Json] {
     node.get("choices").and_then(Json::as_array).unwrap_or_default()
 }
 
+/// The animations a talk names, its texts' (`animation`) and its `play` nodes', each once, in the nodes' order.
+pub(super) fn clips(d: &Json) -> Vec<&str> {
+    let mut out: Vec<&str> = Vec::new();
+    for (_, node) in nodes(d) {
+        for key in ["animation", "play"] {
+            if let Some(name) = str_field(node, key).filter(|n| !out.contains(n)) {
+                out.push(name);
+            }
+        }
+    }
+    out
+}
+
 /// Whether a node says a near text (`near: { say }`).
 fn near(d: &Json) -> Option<&Json> {
     d.get("near")
@@ -76,6 +89,10 @@ fn goes(d: &Json, from: &Json, key: &str, what: &str) -> R {
     }
     Ok(())
 }
+
+/// The most params a call has, and the longest text one holds (in bytes).
+const PARAMS: usize = 16;
+const PARAM_TEXT: usize = 255;
 
 /// A whole number of `lo` to `hi`.
 fn whole(v: Option<&Json>, lo: f64, hi: f64) -> Option<f64> {
@@ -122,8 +139,8 @@ fn condition_ok(c: &Content, v: &Json, what: &str) -> R {
         }
         "hours" => {
             let h = v.get("hours").and_then(Json::as_array).unwrap_or_default();
-            if h.len() != 2 || h.iter().any(|x| whole(Some(x), 0.0, 24.0).is_none()) {
-                bail!("{what}: \"hours\" is [from, to], whole hours of the game's clock: [8, 20]");
+            if h.len() != 2 || h.iter().any(|x| whole(Some(x), 0.0, 23.0).is_none()) {
+                bail!("{what}: \"hours\" is [from, to], whole hours of the game's clock, 0 to 23: [8, 20]");
             }
         }
         key => {
@@ -242,10 +259,22 @@ fn node_ok(c: &Content, d: &Json, id: &str, node: &Json, localized: &dyn Fn(Opti
                     bail!("{what}: \"call\" is {{ flow, entry, params }}: a flow of the game's and its entry point");
                 }
             }
-            for (k, v) in call.get("params").and_then(Json::as_object).unwrap_or_default() {
-                if k.len() > 64 || !matches!(v, Json::Bool(_) | Json::Number(_) | Json::String(_)) {
-                    bail!("{what}: \"params\" holds bools, numbers and texts by name");
-                }
+            let params = call.get("params").and_then(Json::as_object).unwrap_or_default();
+            // (as the flow writes them: a whole number an int of 32 bits, another a float, a text as it is)
+            let fits = |v: &Json| match v {
+                Json::Bool(_) => true,
+                Json::Number(n) if n.fract() == 0.0 => (f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(n),
+                Json::Number(n) => n.is_finite() && n.abs() <= f64::from(f32::MAX),
+                Json::String(t) => t.len() <= PARAM_TEXT,
+                _ => false,
+            };
+            if params.len() > PARAMS || params.iter().any(|(k, v)| k.is_empty() || k.len() > 64 || !fits(v)) {
+                bail!(
+                    "{what}: \"params\" holds at most {PARAMS} bools, numbers and texts by name: names of 1 to 64 bytes, \
+                     whole numbers in 32 bits ({} to {}), texts up to {PARAM_TEXT} bytes",
+                    i32::MIN,
+                    i32::MAX
+                );
             }
         }
     }
@@ -808,7 +837,43 @@ mod tests {
                 "comes back to itself",
             ),
             (r#""start": "a", "nodes": {"a_b": {"say": "x"}}"#, "a letter, then letters and digits"),
+            (
+                r#""start": "a", "nodes": {"a": {"if": {"hours": [20, 24]}}}"#,
+                "whole hours of the game's clock, 0 to 23",
+            ),
+            (
+                r#""start": "a", "nodes": {"a": {"call": {"flow": "F", "entry": "E", "params": {"A": 2147483648}}}}"#,
+                "whole numbers in 32 bits",
+            ),
+            (
+                r#""start": "a", "nodes": {"a": {"call": {"flow": "F", "entry": "E", "params": {"A": -2147483649}}}}"#,
+                "whole numbers in 32 bits",
+            ),
+            (
+                r#""start": "a", "nodes": {"a": {"call": {"flow": "F", "entry": "E", "params": {"": 1}}}}"#,
+                "names of 1 to 64 bytes",
+            ),
         ];
+        let many: Vec<String> = (0..=PARAMS).map(|k| format!(r#""P{k}": {k}"#)).collect();
+        let long = "x".repeat(PARAM_TEXT + 1);
+        for params in [many.join(", "), format!(r#""T": "{long}""#)] {
+            let def = format!(
+                r#"{{"id": "Chat", "actor": "{name}", "start": "a", "nodes": {{"a": {{"call": {{"flow": "F", "entry": "E", "params": {{{params}}}}}}}}}}}"#
+            );
+            let said = c.declare("talk", def.as_bytes()).unwrap_err().to_string();
+            assert!(said.contains("holds at most 16 bools, numbers and texts"), "{def}: {said}");
+        }
+        let edge: Vec<String> = (0..PARAMS)
+            .map(|k| format!(r#""P{k}": {}"#, if k == 0 { i64::from(i32::MIN) } else { i64::from(i32::MAX) }))
+            .collect();
+        let (mut edges, name2) = talker();
+        let def = format!(
+            r#"{{"id": "Edge", "actor": "{name2}", "start": "a", "nodes": {{"a": {{"if": {{"hours": [23, 0]}}, "then": "b"}},
+                "b": {{"call": {{"flow": "F", "entry": "E", "params": {{{}, "T": "{}"}}}}}}}}}}"#,
+            edge[..PARAMS - 1].join(", "),
+            "x".repeat(PARAM_TEXT)
+        );
+        edges.declare("talk", def.as_bytes()).expect("16 params at the edges, and hours 23 to 0");
         for (def, why) in cases {
             let def = format!(r#"{{"id": "Chat", "actor": "{name}", {def}}}"#);
             let said = c.declare("talk", def.as_bytes()).unwrap_err().to_string();

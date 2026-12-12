@@ -755,6 +755,23 @@ impl Content {
                 ));
             }
         }
+        // (a talk's animations its character's files lack: the game plays nothing there, and says nothing of it)
+        for e in self.decls.iter().filter(|e| e.kind == Kind::Talk) {
+            let actor = str_field(&e.json, "actor").unwrap_or_default();
+            let Ok(mut projects) = files.animations_of(self.base_of(actor)) else { continue };
+            let (given, brings) = self.given(&anims, actor);
+            // (a mod's animation files are not read here: they may hold the clip)
+            if brings {
+                continue;
+            }
+            projects.extend(given);
+            for clip in talk::clips(&e.json).into_iter().filter(|c| !files.plays(&projects, &[c])) {
+                out.push(format!(
+                    "content.talk {}: {actor}'s animations have no {clip} clip: it does nothing where the talk plays it",
+                    e.id
+                ));
+            }
+        }
         out
     }
 
@@ -3135,6 +3152,35 @@ mod tests {
         pot.declare("actor", br#"{"id": "Pot", "from": "Obj_Pot"}"#).unwrap();
         assert_eq!(pot.notes(&tables(&game)), [""; 0]);
         assert_eq!(walker("").notes(&Game::default()), [""; 0]);
+    }
+
+    #[test]
+    fn a_talks_animations_its_character_lacks_are_said() {
+        let talker = |anims: &str| {
+            let mut c = Content::new("a/b", "");
+            let guard =
+                c.declare("actor", format!(r#"{{"id": "Guard", "from": "Npc_Villager"{anims}}}"#).as_bytes()).unwrap();
+            let def = format!(
+                r#"{{"id": "Chat", "actor": "{guard}", "start": "a", "nodes": {{
+                    "a": {{"say": "Hello", "animation": "Def_Talk", "next": "b"}},
+                    "b": {{"play": "Act_Wave", "next": "c"}},
+                    "c": {{"say": "Bye", "animation": "Act_Wave"}}}}}}"#
+            );
+            c.declare("talk", def.as_bytes()).unwrap();
+            (c, guard)
+        };
+        let game = village();
+        let (c, guard) = talker("");
+        // (the villager's file has its Def_ clips, not Act_Wave: said once, for the play and the text both)
+        assert_eq!(
+            c.notes(&tables(&game)),
+            [format!(
+                "content.talk Chat: {guard}'s animations have no Act_Wave clip: it does nothing where the talk plays it"
+            )]
+        );
+        // (another actor's files have it; the mod's own may)
+        assert_eq!(talker(r#", "animations": [{"from": "Npc_Elder"}]"#).0.notes(&tables(&game)), [""; 0]);
+        assert_eq!(talker(r#", "animations": ["a.anim.bfres"]"#).0.notes(&tables(&game)), [""; 0]);
     }
 
     #[test]
