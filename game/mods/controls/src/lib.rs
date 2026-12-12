@@ -186,4 +186,14 @@ mod tests {
         assert_eq!(p.sample(true, true, 1_400_000_000, 1), (false, false));
         assert_eq!(p.sample(true, true, 1_750_000_000, 1), (true, false));
     }
+
+    #[test]
+    fn a_down_passed_to_the_map_stays_down_across_focus_changes() {
+        let mut p = Press::default();
+        assert_eq!(p.sample(true, false, 0, 1), (false, true));
+        assert_eq!(p.sample(true, false, 100_000_000, 2), (false, true));
+        assert_eq!(p.sample(true, true, 500_000_000, 1), (false, true));
+        assert_eq!(p.sample(true, true, 900_000_000, 1), (false, true));
+        assert_eq!(p.sample(false, true, 910_000_000, 1), (false, false));
+    }
 }
