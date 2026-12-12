@@ -1771,6 +1771,44 @@ mod tests {
         watch(&main, false);
     }
 
+    /// A chest the game shuts again by itself (its Bool64bitKey entry resets: a minigame's) is a check at each
+    /// opening, with `resets` as its entry says; a lasting chest's check says `resets: false`. The ids are made up.
+    #[test]
+    fn a_chest_the_game_resets_is_told_at_each_opening_with_its_entrys_resets() {
+        /// The checks a poll told: each id and its `resets`.
+        #[derive(Default)]
+        struct Kinds(Vec<(u64, bool)>);
+        impl Sink for Kinds {
+            fn checked(&mut self, check: &Check) {
+                self.0.push((check.id, check.resets));
+            }
+        }
+        let _one = WATCHING.lock().unwrap_or_else(PoisonError::into_inner);
+        const CHEST_A: u64 = 0x0a1b_2c3d_4e5f_6071;
+        const SHOP: u64 = 0x1357_9bdf_0246_8ace;
+        let save = FakeSave::new(&[CHEST_A, SHOP], &[chest(CHEST_A), chest(SHOP)], 16);
+        fake::write(FakeSave::ENTRIES + flag_layout::BOOL64_STRIDE + layout::BOOL64_RESETS as u64, &[1]);
+        let main = MainThread::for_tests();
+        let told = || {
+            let mut k = Kinds::default();
+            poll(&main, &mut k);
+            k.0
+        };
+        watch(&main, true);
+        assert_eq!(told(), vec![], "the places taken as the watch went on");
+        save.set_bool(chest(CHEST_A), 1);
+        save.set_bool(chest(SHOP), 1);
+        assert_eq!(told(), vec![(CHEST_A, false), (SHOP, true)], "each with its entry's resets");
+        for _ in 0..3 {
+            save.set_bool(chest(SHOP), 0);
+            assert_eq!(told(), vec![], "shut again by the game: nothing told");
+            save.set_bool(chest(SHOP), 1);
+            assert_eq!(told(), vec![(SHOP, true)], "opened again: one check");
+            assert_eq!(told(), vec![], "told once");
+        }
+        watch(&main, false);
+    }
+
     /// The chests' list follows the save's places: a container rewritten in place (same address, same count, other
     /// ids: the scan's reload) makes the list anew, so a chest of the new places is watched; and a Bool table grown in
     /// play keeps each chest's last value, so a chest opened in that frame is still told. The ids are made up.
