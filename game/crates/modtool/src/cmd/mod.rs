@@ -2,7 +2,9 @@
 
 pub(crate) mod allow;
 pub(crate) mod anim;
+pub(crate) mod asset;
 pub(crate) mod bodies;
+pub(crate) mod catalog;
 pub(crate) mod check;
 pub(crate) mod data;
 pub(crate) mod doctor;
@@ -20,7 +22,6 @@ pub(crate) mod shaders;
 pub(crate) mod show;
 pub(crate) mod sites;
 pub(crate) mod skeleton;
-pub(crate) mod catalog;
 pub(crate) mod source;
 pub(crate) mod state;
 pub(crate) mod test;

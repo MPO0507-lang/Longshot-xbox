@@ -1056,10 +1056,10 @@ fn write_damage(g: &mut GuestCtx<'_>, e: &WriteEntry) -> bool {
     }
     // (an ice hit: the frozen damage bit an ice arrow's hit ORs into the external calculator, which the foe's freeze
     // reads; the internal registrar above never sets it)
-    if e.what & WriteKinds::DAMAGE_ICE.bits() != 0 {
-        if let Some(now) = layout::FROZEN_DAMAGE.read(lc) {
-            let _ = layout::FROZEN_DAMAGE.write(lc, now | layout::FROZEN_DAMAGE_ICE);
-        }
+    if e.what & WriteKinds::DAMAGE_ICE.bits() != 0
+        && let Some(now) = layout::FROZEN_DAMAGE.read(lc)
+    {
+        let _ = layout::FROZEN_DAMAGE.write(lc, now | layout::FROZEN_DAMAGE_ICE);
     }
     true
 }

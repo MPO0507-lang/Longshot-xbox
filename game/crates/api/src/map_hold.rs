@@ -100,7 +100,12 @@ fn made_arrival_patch(layer: usize, cache_dir: &Path) -> Option<content::merge::
 
 /// The changed graph made and served in the table being built (after the merged files: it is made of what they
 /// serve). `again`: a rebuild (logged only when it changes).
-pub(crate) fn layer(b: &mut content::layers::Builder<'_>, rom: &dyn content::merge::Rom, cache_dir: &Path, again: bool) {
+pub(crate) fn layer(
+    b: &mut content::layers::Builder<'_>,
+    rom: &dyn content::merge::Rom,
+    cache_dir: &Path,
+    again: bool,
+) {
     if off() {
         return;
     }

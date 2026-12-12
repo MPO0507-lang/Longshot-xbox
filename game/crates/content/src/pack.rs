@@ -1778,11 +1778,9 @@ pub fn make(base: &[u8], spec: &[u8], read: &mut Read<'_>) -> Result<Vec<u8>, Pa
         Err(_) => return Err(PackError::PackUnreadable),
     };
     let archive = out.archive.ok_or(PackError::NothingPut)?;
-    // (a member with the same bytes already is put too: a game actor changed in place whose ActorParam's references
-    // name its own files, changed under their own names)
-    if let Some(i) =
-        out.status.iter().position(|s| !matches!(s, PutStatus::Added | PutStatus::Replaced | PutStatus::Same))
-    {
+    // (a member the pack has with these bytes already is put: a changed game actor's ActorParam whose references all
+    // stay the same, its own file changed in place under its own name)
+    if let Some(i) = out.status.iter().position(|s| *s == PutStatus::Not) {
         return Err(PackError::NotPut { name: b.puts[i].0.clone() });
     }
     Ok(archive)
@@ -2312,6 +2310,30 @@ mod tests {
         let comps = param.get("Components").unwrap();
         assert_eq!(comps.get("Extra").and_then(Node::text), Some(&*format!("?{LIFE_A}")));
         assert!(comps.get("LifeRef").is_some());
+    }
+
+    /// A game actor whose component file already has the actor's name (a song's ModelInfo,
+    /// `Component/ModelInfo/Item_Melody_SariaSong...`), changed in place and nothing else: the copy is that file, its
+    /// reference stays the same, and the ActorParam is written back as it was. `changeActor({ model: modelOf(...) })`
+    /// on `Item_Melody_SariaSong` was refused so (`pack.not_put`, the ActorParam named).
+    #[test]
+    fn changes_a_game_actors_own_file_with_its_actor_param_as_it_was() {
+        const MI_A: &str = "Component/ModelInfo/Obj_A.game__component__ModelInfo.bgyml";
+        let param = file(dict(&[("Components", dict(&[("ModelInfoRef", Node::string(&format!("?{MI_A}")))]))]));
+        let model = file(dict(&[("ModelProjectName", Node::string("Obj_Rupee"))]));
+        let base = sarc::build(&[(PARAM_A, &param), (MI_A, &model)]).unwrap();
+        let mut files = HashMap::new();
+        files.insert(
+            "mi.json".to_owned(),
+            br#"{"target": "component", "ops": [{"op": "set", "path": "ModelProjectName", "value": "Ocarina"}]}"#
+                .to_vec(),
+        );
+        let spec = b"longshot content pack 1\nname Obj_A\nfrom Obj_A\ncomponent ModelInfoRef mi.json\n";
+        let made = make(&base, spec, &mut reader(files)).unwrap();
+        assert_eq!(read_member(&made, MI_A).get("ModelProjectName").and_then(Node::text), Some("Ocarina"));
+        let comps = read_member(&made, PARAM_A);
+        let comps = comps.get("Components").unwrap();
+        assert_eq!(comps.get("ModelInfoRef").and_then(Node::text), Some(format!("?{MI_A}").as_str()));
     }
 
     #[test]

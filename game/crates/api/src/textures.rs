@@ -21,7 +21,7 @@
 //! `game_texture_replacement*`). With no pack nothing is read: not the index, not a file of the game. Everything made
 //! here is made from the player's game and stays in `modcache/`, on the player's PC.
 //!
-//! The title screen's logo (`longshot/title-screen`'s `setLogo`) is a replacement too, a live one: when the start is
+//! The title screen's logo (`game.titleMenu`'s `setLogo`) is a replacement too, a live one: when the start is
 //! asked for it ([`start`]'s `title_logo`), the logo's textures are named from the index like a pack's, but their image
 //! is the one a mod sets while the game runs ([`set_title_logo`]). They are on only while a logo is set (none: the game's
 //! own is drawn), and each change is a new stamp ([`title_logo_stamp`]), so a new logo is another replacement, as an
@@ -170,7 +170,7 @@ pub fn title_logo_swappable() -> bool {
     STAND_IN_SWAPPABLE.load(Ordering::Relaxed) || LOGO_FOUND.load(Ordering::Relaxed)
 }
 
-/// The fake game's (mod test's) start: the logo swappable, as a game run with a mod listing `ui.title`.
+/// The fake game's (mod test's) start: the logo swappable, as a game run with a mod listing `ui.titlemenu`.
 pub fn stand_in_logo_swappable(on: bool) {
     STAND_IN_SWAPPABLE.store(on, Ordering::Relaxed);
 }
