@@ -428,7 +428,8 @@ fn the_rupee_write_range_is_the_wallets_size() {
         crate::testing::toml_of(
             r#"{ "id": "local/wallet", "name": "Wallet", "version": "0.1.0", "api": "0.1", "runtime": "js",
   "entry": "src/main.js", "multiplayer": "all", "permissions": ["state.read", "state.write"],
-  "settings": [{ "id": "n", "type": "slider", "label": "N", "min": 0, "max": 1100, "step": 1, "default": 0 }] }"#,
+  "settings": [{ "id": "n", "type": "slider", "label": "N", "min": 0, "max": 1100, "step": 1, "default": 0 },
+    { "id": "via", "type": "slider", "label": "Via", "min": 0, "max": 2, "step": 1, "default": 2 }] }"#,
         ),
     );
     s.write(
@@ -439,7 +440,11 @@ import settings, { changed } from "longshot/settings";
 import log from "longshot/log";
 changed.on(() => {
   const n = settings.get("n");
-  for (const [via, f] of [["player", () => player.set({ rupees: n })], ["flags", () => flags.set("PlayerStatus.CurrentRupee", n)]]) {
+  const v = settings.get("via");
+  if (n === 0) return;
+  // (via 0: the player setter alone, 1: the flags setter alone, 2: both)
+  for (const [i, via, f] of [[0, "player", () => player.set({ rupees: n })], [1, "flags", () => flags.set("PlayerStatus.CurrentRupee", n)]]) {
+    if (v !== 2 && v !== i) continue;
     try { log.info(`${via} ${n}: ${f()}`); } catch (e) { log.info(`${via} ${n}: ${e.name}`); }
   }
 });"#,
@@ -448,13 +453,29 @@ changed.on(() => {
         "w/test/t.test.js",
         r#"const said = (game) => game.logs.map((l) => l.text);
 export default {
-  "the Giant's Wallet takes 1000": async (game, assert) => {
+  "the Giant's Wallet takes 1000 from the player setter": async (game, assert) => {
     game.enterMap("test-field").setPlayer({ rupees: 3, maxRupees: 1000 });
     await game.frames(1);
+    game.setSetting("n", 0);
+    game.setSetting("via", 0);
+    await game.frames(1);
+    game.logs.length = 0;
     game.setSetting("n", 1000);
     await game.frames(2);
     assert.equal(game.flag("PlayerStatus.CurrentRupee"), 1000);
-    assert.deepEqual(said(game), ["player 1000: true", "flags 1000: true"]);
+    assert.deepEqual(said(game), ["player 1000: true"]);
+  },
+  "the Giant's Wallet takes 1000 from the flags setter": async (game, assert) => {
+    game.enterMap("test-field").setPlayer({ rupees: 7, maxRupees: 1000 });
+    await game.frames(1);
+    game.setSetting("n", 0);
+    game.setSetting("via", 1);
+    await game.frames(1);
+    game.logs.length = 0;
+    game.setSetting("n", 1000);
+    await game.frames(2);
+    assert.equal(game.flag("PlayerStatus.CurrentRupee"), 1000);
+    assert.deepEqual(said(game), ["flags 1000: true"]);
   },
   "the Adult's Wallet refuses 501 and keeps the balance": async (game, assert) => {
     game.enterMap("test-field").setPlayer({ rupees: 3, maxRupees: 500 });

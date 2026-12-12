@@ -285,14 +285,19 @@ fn range_of(flag: &str) -> Option<&'static Range> {
 
 /// A range's bound now: the lesser of its max and its bounding flag's value; `None` when that cannot be read now.
 fn bound_now(r: &Range) -> Option<i64> {
+    // (only the wallet's size must read positive; a life maximum of 0 keeps the range check it had)
+    let mut positive = false;
     let hash = match (r.max_flag, r.max_field) {
         (Some(f), _) => flag_hash(f),
         // (the wallet's size is the flag `player.state().maxRupees` reads, which has no name)
-        (None, Some("maxRupees")) => game_core::layout::player::FLAG_MAX_RUPEES,
+        (None, Some("maxRupees")) => {
+            positive = true;
+            game_core::layout::player::FLAG_MAX_RUPEES
+        }
         (None, _) => return Some(r.max),
     };
     match find(hash) {
-        Ok(Some((k, v))) if kind_bounds(k).is_some() && v > 0 => Some(v.min(r.max)),
+        Ok(Some((k, v))) if kind_bounds(k).is_some() && (!positive || v > 0) => Some(v.min(r.max)),
         _ => None,
     }
 }
