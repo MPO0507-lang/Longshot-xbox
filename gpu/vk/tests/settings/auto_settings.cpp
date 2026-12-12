@@ -75,12 +75,12 @@ TEST_CASE("Auto (this PC) chooses by the card") {
     lcd.vendor = AMD, lcd.integrated = true, lcd.handheld = true, lcd.deck = gpu_clock::kDeckLcd, lcd.vram_mb = 6144, lcd.ram_mb = 14798,
     lcd.threads = 8, lcd.mesh_as_compute = true, lcd.screen_w = 1280, lcd.screen_h = 800, lcd.refresh_hz = 60;
     c = choose(lcd);
-    expect(c.tier == 1 && c.upscaler == GAME && c.resolution == 1 && c.deck == gpu_clock::kDeckLcd && std::strstr(c.why, "Steam Deck LCD"),
+    expect(c.tier == 1 && c.upscaler == GAME && c.resolution == RES_FULL && c.deck == gpu_clock::kDeckLcd && std::strstr(c.why, "Steam Deck LCD"),
            "Steam Deck LCD (Custom GPU 0405) at its panel: the game's own at 100%, not Minimum's 50%, and held there");
     Hardware oled = lcd;
     oled.deck = gpu_clock::kDeckOled;
     c = choose(oled);
-    expect(c.resolution == 1 && c.deck == gpu_clock::kDeckOled && std::strstr(c.why, "Steam Deck OLED"), "Steam Deck OLED (Custom GPU 0932): the same picture");
+    expect(c.resolution == RES_FULL && c.deck == gpu_clock::kDeckOled && std::strstr(c.why, "Steam Deck OLED"), "Steam Deck OLED (Custom GPU 0932): the same picture");
     // (a handheld that is not a Deck keeps Minimum's own: the rule was measured on the Deck, not on every handheld PC)
     Hardware claw = lcd;
     claw.deck = gpu_clock::kNotDeck;
@@ -111,19 +111,19 @@ TEST_CASE("Auto (this PC) chooses by the card") {
     // own picture is the panel because its Output resolution is its screen (output.rs default_size), not because this row
     // shrinks with a monitor; these arms keep that honest if anyone tries to size the row to the display)
     c = choose(docked);
-    expect(c.resolution == 1 && std::strstr(c.why, "Steam Deck LCD"), "a Deck docked at 1440p: still the menu's 100%");
+    expect(c.resolution == RES_FULL && std::strstr(c.why, "Steam Deck LCD"), "a Deck docked at 1440p: still the menu's 100%");
     docked.screen_w = 1920, docked.screen_h = 1080;
-    expect(choose(docked).resolution == 1, "a Deck on a 1080p monitor: still the menu's 100%");
+    expect(choose(docked).resolution == RES_FULL, "a Deck on a 1080p monitor: still the menu's 100%");
     docked.screen_w = 3840, docked.screen_h = 2160;
     // (the longest why of any arm: the Deck's rule is the last one added, so its words still being there says the buffer
     // was not cut - a strlen test cannot tell a cut string from a short one)
     c = choose(docked);
-    expect(c.resolution == 1 && std::strstr(c.why, "Steam Deck LCD: 100% of its Output resolution"),
+    expect(c.resolution == RES_FULL && std::strstr(c.why, "Steam Deck LCD: 100% of its Output resolution"),
            "a Deck on a 4K TV: still the menu's 100%, and its why is whole");
     docked.screen_w = 1280, docked.screen_h = 800;
-    expect(choose(docked).resolution == 1, "a Deck at its own panel: 100%, which there is 1280x800");
+    expect(choose(docked).resolution == RES_FULL, "a Deck at its own panel: 100%, which there is 1280x800");
     docked.screen_w = 0, docked.screen_h = 0;
-    expect(choose(docked).resolution == 1, "a Deck whose screen was not read: its own panel's 100%");
+    expect(choose(docked).resolution == RES_FULL, "a Deck whose screen was not read: its own panel's 100%");
 
     // (what a measured verdict is allowed to do: every PC's verdict that finished gathering is a fact the game's ladder can
     // step on, and a Deck's is not - its picture is the panel's own, and the ladder's only way from there is back to the
@@ -192,7 +192,7 @@ TEST_CASE("Auto (this PC) chooses by the card") {
     moved.vram_mb += 3;   // (the heap's size wobbles by a few MB between drivers)
     expect(fingerprint(h, 0x10de, 0x2782) == fingerprint(moved, 0x10de, 0x2782), "a few MB more memory: the same fingerprint");
 
-    expect(kTierResolution[1] == 4 && kTierResolution[2] == 2 && kTierResolution[3] == 1 && ur::percent(kTierResolution[2]) == 75,
+    expect(kTierResolution[1] == 6 && kTierResolution[2] == 9 && kTierResolution[3] == 12 && ur::percent(kTierResolution[2]) == 75,
            "the tiers' own Render resolution: 50%, 75%, then 100%");
 
     // (measured in play: facts for the game's tuning, longshot-game engine_rules auto_tune, whose tests hold the steps, the

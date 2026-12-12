@@ -43,7 +43,7 @@ struct Hardware {
 };
 
 // What the profile sets. Indices are the menu's own: the Upscaler (upscaler_rows.h, ur::GAME...) and the Render resolution
-// (ur::kPercent's index). Not the Output resolution: it stays a new install's (hos_output_default) or the player's own. host/hos_main.c reads it
+// (canonical twelfth 0 or 4..=12). Not the Output resolution: it stays a new install's (hos_output_default) or the player's own. host/hos_main.c reads it
 // at boot, before the card is known, so a size chosen here only applied at the next start, and a new install's first close of
 // the menu asked to restart for it
 struct Choice {
@@ -59,12 +59,12 @@ struct Choice {
 
 // (upscaler_rows.h's, kept here so the rules compile on their own; the test checks they agree)
 enum { GAME = 0, DLSS = 1, FSR4 = 4 };
-// (RES_FULL is the Render resolution's 100%: the picture at the Output resolution's own size)
-enum { RES_FULL = 1, RES_QUALITY = 3, RES_PERFORMANCE = 4, RES_BALANCED = 5, RES_ULTRA_PERFORMANCE = 6 };
+// (RES_FULL is the Render resolution's 100%: canonical twelfths 4..=12)
+enum { RES_FULL = 12, RES_QUALITY = 8, RES_BALANCED = 7, RES_PERFORMANCE = 6, RES_ULTRA_PERFORMANCE = 4 };
 
 // The Render resolution each preset sets (longshot-game engine_rules PRESETS; gpu/vk/tests/settings/auto_settings.cpp checks they agree):
-// the tier's own, with the game's own upscaler
-constexpr int kTierResolution[] = {0, 4, 2, 1, 1, 1};
+// the tier's own, with the game's own upscaler (in twelfths)
+constexpr int kTierResolution[] = {0, 6, 9, 12, 12, 12};
 
 // The memory tier: the presets' own steps (Minimum 4 GB, Low 6, Balanced 8, High 12, Ultra 16+). High from 11.5 GB: chosen when
 // High's 7.5 GB of textures and 2 GB of mirrors left a 10 or 11 GB card (RTX 3080, RX 6700, RTX 2080 Ti) too little for its

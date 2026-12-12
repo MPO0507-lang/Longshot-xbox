@@ -386,6 +386,13 @@ fn options_value(options: &dyn OptionsFile, s: &SettingSpec) -> Option<J> {
             let text = crate::reshade::canonical(&options.line(&s.id)?);
             J::from(crate::reshade::installed().value_of(&text)?)
         }
+        Codec::Resolution if choice => {
+            let twelfth = leading_int(&options.line(&s.id)?)?;
+            if twelfth == 0 {
+                return None;
+            }
+            J::from(twelfth.checked_sub(n.first)?)
+        }
         Codec::Int | Codec::Aspect | Codec::Mic | Codec::Gpu if choice => {
             J::from(leading_int(&options.line(&s.id)?)?.checked_sub(n.first)?)
         }
@@ -501,6 +508,9 @@ fn options_lines(
         Codec::Preset => {
             let text = crate::reshade::installed().text_of(index()).ok_or("not one of the presets installed")?;
             vec![(s.id.clone(), text)]
+        }
+        Codec::Resolution if choice => {
+            vec![(s.id.clone(), index().saturating_add(n.first).to_string())]
         }
         Codec::Int | Codec::Aspect | Codec::Mic | Codec::Gpu if choice => {
             let mut out = vec![(s.id.clone(), index().saturating_add(n.first).to_string())];

@@ -35,20 +35,17 @@ pub mod up {
     pub const COUNT: i64 = 11;
 }
 
-/// The Render resolution's values' shares of the output in percent (`kPercent`): 0 Auto, then 100, 75, 67, 50, 58, 33,
-/// 42, 83 and 92.
-pub const PERCENT: [i64; 10] = [0, 100, 75, 67, 50, 58, 33, 42, 83, 92];
-/// The game's own network's Render resolution steps (`kGameSteps`).
-pub(crate) const GAME_STEPS: [i64; 5] = [0, 1, 2, 3, 4];
-/// DLSS's, FSR 4's and XeSS's modes (`kDlssSteps`).
-pub const DLSS_STEPS: [i64; 5] = [0, 3, 5, 4, 6];
-/// FSR 3.1's, Snapdragon GSR 2's, MAKO Scaler's and Off's (`kFsr3Steps`).
-pub const FSR3_STEPS: [i64; 9] = [0, 1, 9, 8, 2, 3, 5, 4, 6];
-/// The slider of the engines with a Native (`kSlider`): 92 % down to 33 %.
-pub const SLIDER: [i64; 7] = [9, 8, 2, 3, 5, 4, 6];
+/// The game's own network's Render resolution steps in twelfths (`kGameSteps`).
+pub(crate) const GAME_STEPS: [i64; 5] = [0, 12, 9, 8, 6];
+/// DLSS's, FSR 4's and XeSS's modes in twelfths (`kDlssSteps`).
+pub const DLSS_STEPS: [i64; 5] = [0, 8, 7, 6, 4];
+/// FSR 3.1's, Snapdragon GSR 2's, MAKO Scaler's and Off's in twelfths (`kFsr3Steps`).
+pub const FSR3_STEPS: [i64; 9] = [0, 12, 11, 10, 9, 8, 7, 6, 4];
+/// The slider of the engines with a Native in twelfths (`kSlider`): 92 % down to 33 %.
+pub const SLIDER: [i64; 7] = [11, 10, 9, 8, 7, 6, 4];
 
-fn percent(v: i64) -> i64 {
-    usize::try_from(v).ok().and_then(|i| PERCENT.get(i).copied()).unwrap_or(0)
+fn percent(twelfth: i64) -> i64 {
+    host_sys::scale_twelfth::percent_of_twelfth(twelfth)
 }
 
 fn full_scale(u: i64) -> bool {
@@ -82,37 +79,37 @@ fn steps(u: i64) -> &'static [i64] {
     }
 }
 
-/// `snap`: `v` as one of the upscaler's steps, itself when it is one, else the nearest in size (the larger on a tie);
-/// Auto stays Auto, and a full-size upscaler leaves `v` as it is.
-fn snap(u: i64, v: i64) -> i64 {
-    if full_scale(u) || percent(v) == 0 {
-        return if percent(v) == 0 { 0 } else { v };
+/// `snap`: `twelfth` as one of the upscaler's steps, itself when it is one, else the nearest twelfth (the larger on a tie);
+/// Auto stays Auto, and a full-size upscaler leaves `twelfth` as it is.
+fn snap(u: i64, twelfth: i64) -> i64 {
+    if full_scale(u) || !host_sys::scale_twelfth::is_fixed_twelfth(twelfth) {
+        return if host_sys::scale_twelfth::is_fixed_twelfth(twelfth) { twelfth } else { 0 };
     }
-    let (mut best, mut best_d) = (v, i64::MAX);
+    let (mut best, mut best_d) = (twelfth, i64::MAX);
     for &s in steps(u) {
-        if s == v {
-            return v;
+        if s == twelfth {
+            return twelfth;
         }
-        if percent(s) == 0 {
+        if !host_sys::scale_twelfth::is_fixed_twelfth(s) {
             continue;
         }
-        let d = (percent(s) - percent(v)).abs();
-        if d < best_d || (d == best_d && percent(s) > percent(best)) {
+        let d = (s - twelfth).abs();
+        if d < best_d || (d == best_d && s > best) {
             (best, best_d) = (s, d);
         }
     }
     best
 }
 
-/// `slider_snap`: `v` as one of [`SLIDER`]'s stops, the nearest by size (the first on a tie); Auto stays.
-fn slider_snap(v: i64) -> i64 {
-    if percent(v) == 0 {
+/// `slider_snap`: `twelfth` as one of [`SLIDER`]'s stops, the nearest twelfth (the larger on a tie); Auto stays.
+fn slider_snap(twelfth: i64) -> i64 {
+    if !host_sys::scale_twelfth::is_fixed_twelfth(twelfth) {
         return 0;
     }
     let (mut best, mut best_d) = (SLIDER[0], i64::MAX);
     for &s in &SLIDER {
-        let d = (percent(s) - percent(v)).abs();
-        if d < best_d {
+        let d = (s - twelfth).abs();
+        if d < best_d || (d == best_d && s > best) {
             (best, best_d) = (s, d);
         }
     }
@@ -127,8 +124,8 @@ pub fn snap_render(u: i64, v: i64) -> i64 {
 
 /// A Render resolution stop that is the engine's Native (full scale), not a percentage (`kNativeStop`).
 pub const NATIVE_STOP: i64 = -1;
-/// The Render resolution Dynamic resolution's Off falls back to with none remembered: Quality, 67 %.
-pub const QUALITY: i64 = 3;
+/// The Render resolution Dynamic resolution's Off falls back to with none remembered: 8/12 (67 %).
+pub const DEFAULT_FIXED_TWELFTH: i64 = host_sys::scale_twelfth::DEFAULT_FIXED_TWELFTH as i64;
 
 /// The engine's full-scale Native (`native_of`): DLAA, FSR 4's AA, XeSS's AA; `None` for one with none.
 fn native_of(engine: i64) -> Option<i64> {
@@ -172,9 +169,9 @@ pub fn toggle_dynamic_resolution(u: i64, res: i64, enable: bool, last_fixed: &mu
     {
         return (res, native);
     }
-    let pick = if percent(*last_fixed) != 0 { *last_fixed } else { QUALITY };
+    let pick = if percent(*last_fixed) != 0 { *last_fixed } else { DEFAULT_FIXED_TWELFTH };
     let snapped = snap_render(e, pick);
-    (if percent(snapped) != 0 { snapped } else { QUALITY }, e)
+    (if percent(snapped) != 0 { snapped } else { DEFAULT_FIXED_TWELFTH }, e)
 }
 
 /// The capability that lets an Upscaler value run (`LsCapabilities.has`), `None` for those that always run.
@@ -208,11 +205,11 @@ pub fn running_upscaler(u: i64, has: impl Fn(&str) -> bool) -> i64 {
 /// The Quality preset's tiers' rows, Minimum to Ultra: Render resolution, Window scaling
 /// filter, Sharpness, Frame pacing, Game speed and Profile.
 pub const PRESETS: [[i64; 6]; 5] = [
-    [4, 2, 30, 1, 1, 1], // Minimum (4GB VRAM / iGPU)
-    [2, 2, 30, 1, 1, 0], // Low (6GB VRAM)
-    [1, 1, 30, 1, 1, 0], // Balanced (8GB VRAM)
-    [1, 2, 40, 1, 1, 0], // High (12GB VRAM)
-    [1, 2, 50, 1, 1, 0], // Ultra (16GB+ VRAM)
+    [6, 2, 30, 1, 1, 1],  // Minimum (4GB VRAM / iGPU: 50%)
+    [9, 2, 30, 1, 1, 0],  // Low (6GB VRAM: 75%)
+    [12, 1, 30, 1, 1, 0], // Balanced (8GB VRAM: 100%)
+    [12, 2, 40, 1, 1, 0], // High (12GB VRAM: 100%)
+    [12, 2, 50, 1, 1, 0], // Ultra (16GB+ VRAM: 100%)
 ];
 /// The keys of [`PRESETS`]' columns.
 pub const PRESET_KEYS: [&str; 6] =
@@ -280,7 +277,7 @@ pub const SHADOW_RESOLUTION: (&str, i32) = ("shadow_resolution", 0);
 #[must_use]
 pub fn low_spec_lines(dlss: i64, has: impl Fn(&str) -> bool) -> Vec<(&'static str, i64)> {
     vec![
-        ("resolution", snap_render(running_upscaler(dlss, has), 4)),
+        ("resolution", snap_render(running_upscaler(dlss, has), 6)),
         ("frame_pacing", 1),
         ("game_speed", 1),
         ("handheld_profile", 1),
@@ -400,7 +397,11 @@ pub enum Tuned {
 /// for the game's own and Off; never a full-scale Native, whose larger images 8 GB cards ran out of memory with.
 #[must_use]
 pub fn best_step(u: i64) -> i64 {
-    if matches!(u, up::DLSS | up::FSR3 | up::FSR4 | up::SGSR2) { QUALITY } else { 1 }
+    if matches!(u, up::DLSS | up::FSR3 | up::FSR4 | up::SGSR2) {
+        DEFAULT_FIXED_TWELFTH
+    } else {
+        i64::from(host_sys::scale_twelfth::MAX_TWELFTH)
+    }
 }
 
 /// `step`: the upscaler `u`'s Render resolution step after `v` (`dir` > 0: the next, smaller one) or before it.
@@ -454,20 +455,20 @@ pub fn auto_tune(load: Load, u: i64, res: i64, t: &mut Tuning) -> Option<Tuned> 
 mod tests {
     #[test]
     fn dynamic_resolution_toggles_as_the_renderers_row_did() {
-        let mut last = QUALITY;
+        let mut last = DEFAULT_FIXED_TWELFTH;
         // (on from a fixed stop: Auto, the stop kept; off again: the stop back)
-        assert_eq!(toggle_dynamic_resolution(up::DLSS, 5, true, &mut last), (0, up::DLSS));
-        assert_eq!(last, 5);
-        assert!(dynamic_resolution_on(up::DLSS, 0) && !dynamic_resolution_on(up::DLSS, 5));
-        assert_eq!(toggle_dynamic_resolution(up::DLSS, 0, false, &mut last), (5, up::DLSS));
+        assert_eq!(toggle_dynamic_resolution(up::DLSS, 7, true, &mut last), (0, up::DLSS));
+        assert_eq!(last, 7);
+        assert!(dynamic_resolution_on(up::DLSS, 0) && !dynamic_resolution_on(up::DLSS, 7));
+        assert_eq!(toggle_dynamic_resolution(up::DLSS, 0, false, &mut last), (7, up::DLSS));
         // (on from DLAA: its engine, Native kept; off: DLAA again)
         assert_eq!(toggle_dynamic_resolution(up::DLAA, 0, true, &mut last), (0, up::DLSS));
         assert_eq!(last, NATIVE_STOP);
         assert_eq!(toggle_dynamic_resolution(up::DLSS, 0, false, &mut last), (0, up::DLAA));
         assert!(!dynamic_resolution_on(up::DLAA, 0), "a full-scale upscaler is never dynamic");
-        // (none remembered: Quality)
+        // (none remembered: 8/12 = 67%)
         let mut none = 0;
-        assert_eq!(toggle_dynamic_resolution(up::DLSS, 0, false, &mut none), (QUALITY, up::DLSS));
+        assert_eq!(toggle_dynamic_resolution(up::DLSS, 0, false, &mut none), (DEFAULT_FIXED_TWELFTH, up::DLSS));
     }
 
     use super::*;
@@ -489,7 +490,6 @@ mod tests {
     #[test]
     fn the_render_resolution_tables_are_the_renderers() {
         let src = repo_file("gpu/vk/upscaler_rows.h");
-        assert_eq!(c_array(&src, "kPercent"), PERCENT);
         assert_eq!(c_array(&src, "kGameSteps"), GAME_STEPS);
         assert_eq!(c_array(&src, "kDlssSteps"), DLSS_STEPS);
         assert_eq!(c_array(&src, "kFsr3Steps"), FSR3_STEPS);
@@ -502,10 +502,10 @@ mod tests {
     #[test]
     fn off_uses_fsr3_steps() {
         assert_eq!(steps(up::OFF), &FSR3_STEPS);
-        assert_eq!(snap_render(up::OFF, 9), 9);
-        assert_eq!(snap_render(up::OFF, 8), 8);
-        assert_eq!(snap_render(up::OFF, 5), 5);
-        assert_eq!(step(up::OFF, 1, 1), 9);
+        assert_eq!(snap_render(up::OFF, 11), 11);
+        assert_eq!(snap_render(up::OFF, 10), 10);
+        assert_eq!(snap_render(up::OFF, 7), 7);
+        assert_eq!(step(up::OFF, 12, 1), 11);
     }
 
     #[test]
@@ -529,48 +529,48 @@ mod tests {
 
     #[test]
     fn autos_render_resolution_follows_the_upscaler_that_runs() {
-        // (High with DLSS Quality 67 % chosen: the game's own runs instead (an old driver), back to the tier's own 100 %;
+        // (High with DLSS Quality 67 % (8/12) chosen: the game's own runs instead (an old driver), back to the tier's own 100 % (12/12);
         // DLSS again, back to the choice; a step the tuning made is left alone)
-        let high = AutoChoice { tier: 4, upscaler: up::DLSS, resolution: 3 };
-        let chosen = snap_render(up::DLSS, 3);
-        assert_eq!(auto_resolution_for(high, up::GAME, chosen), Some(1));
+        let high = AutoChoice { tier: 4, upscaler: up::DLSS, resolution: 8 };
+        let chosen = snap_render(up::DLSS, 8);
+        assert_eq!(auto_resolution_for(high, up::GAME, chosen), Some(12));
         assert_eq!(auto_resolution_for(high, up::DLSS, chosen), None, "DLSS chosen and running: as it is");
-        assert_eq!(auto_resolution_for(high, up::DLSS, 1), Some(chosen), "DLSS running again at the tier's own");
-        assert_eq!(auto_resolution_for(high, up::GAME, step(up::GAME, 1, 1)), None, "a step the tuning made");
-        // (Low with FSR 4 Performance 50 %, the game's own runs: Low's own 75 %)
-        let low = AutoChoice { tier: 2, upscaler: up::FSR4, resolution: 4 };
-        assert_eq!(auto_resolution_for(low, up::GAME, snap_render(up::FSR4, 4)), Some(2));
+        assert_eq!(auto_resolution_for(high, up::DLSS, 12), Some(chosen), "DLSS running again at the tier's own");
+        assert_eq!(auto_resolution_for(high, up::GAME, step(up::GAME, 12, 1)), None, "a step the tuning made");
+        // (Low with FSR 4 Performance 50 % (6/12), the game's own runs: Low's own 75 % (9/12))
+        let low = AutoChoice { tier: 2, upscaler: up::FSR4, resolution: 6 };
+        assert_eq!(auto_resolution_for(low, up::GAME, snap_render(up::FSR4, 6)), Some(9));
         let own = AutoChoice { tier: 3, upscaler: up::GAME, resolution: 0 };
-        assert_eq!(auto_resolution_for(own, up::GAME, 1), None, "the game's own chosen: as it is");
+        assert_eq!(auto_resolution_for(own, up::GAME, 12), None, "the game's own chosen: as it is");
     }
 
     #[test]
     fn autos_tuning_steps_at_most_twice_and_never_back_up() {
         let mut t = Tuning::default();
-        // (the game's own at 100 %: frames missed with the GPU the cause, one step lighter, 75 %)
-        assert_eq!(auto_tune(Load::Over, up::GAME, 1, &mut t), Some(Tuned::Step(2)));
+        // (the game's own at 100 % (12/12): frames missed with the GPU the cause, one step lighter, 75 % (9/12))
+        assert_eq!(auto_tune(Load::Over, up::GAME, 12, &mut t), Some(Tuned::Step(9)));
         assert_eq!((t.steps, t.went_down), (1, true));
-        assert_eq!(auto_tune(Load::Room, up::GAME, 2, &mut t), Some(Tuned::Settled), "after a step down, never up");
+        assert_eq!(auto_tune(Load::Room, up::GAME, 9, &mut t), Some(Tuned::Settled), "after a step down, never up");
         let mut t = Tuning::default();
-        assert_eq!(auto_tune(Load::Room, up::GAME, 2, &mut t), Some(Tuned::Step(1)), "room: one step heavier");
-        assert_eq!(auto_tune(Load::Room, up::GAME, 1, &mut t), Some(Tuned::Settled), "at the best step: no further");
+        assert_eq!(auto_tune(Load::Room, up::GAME, 9, &mut t), Some(Tuned::Step(12)), "room: one step heavier");
+        assert_eq!(auto_tune(Load::Room, up::GAME, 12, &mut t), Some(Tuned::Settled), "at the best step: no further");
         let mut t = Tuning::default();
         assert_eq!(
-            auto_tune(Load::Room, up::DLSS, 3, &mut t),
+            auto_tune(Load::Room, up::DLSS, 8, &mut t),
             Some(Tuned::Settled),
             "DLSS's best is Quality, never Native"
         );
         let mut t = Tuning { steps: AUTO_MAX_STEPS, went_down: true };
-        assert_eq!(auto_tune(Load::Over, up::GAME, 3, &mut t), Some(Tuned::Settled), "two steps: no third");
+        assert_eq!(auto_tune(Load::Over, up::GAME, 8, &mut t), Some(Tuned::Settled), "two steps: no third");
         let mut t = Tuning::default();
         assert_eq!(
-            auto_tune(Load::CpuBound, up::GAME, 1, &mut t),
+            auto_tune(Load::CpuBound, up::GAME, 12, &mut t),
             Some(Tuned::CpuBound),
             "the CPU holds it: nothing changed"
         );
         assert_eq!(t.steps, 0);
-        assert_eq!(auto_tune(Load::Over, up::GAME, 4, &mut t), Some(Tuned::Settled), "no lighter step left: kept");
-        assert_eq!(auto_tune(Load::Over, up::DLAA, 1, &mut t), None, "Native: no steps");
+        assert_eq!(auto_tune(Load::Over, up::GAME, 6, &mut t), Some(Tuned::Settled), "no lighter step left: kept");
+        assert_eq!(auto_tune(Load::Over, up::DLAA, 12, &mut t), None, "Native: no steps");
         assert_eq!(auto_tune(Load::Over, up::DLSS, 0, &mut t), None, "Auto's dynamic share: no steps");
         assert_eq!(Tuning::parse("2,1"), Tuning { steps: 2, went_down: true });
         assert_eq!(Tuning::parse(""), Tuning::default());
@@ -581,7 +581,7 @@ mod tests {
     fn a_low_spec_start_leaves_the_preset() {
         let low = low_spec_lines(up::GAME, |_| true);
         assert!(
-            low.contains(&("resolution", 4)) && low.contains(&("memory_budget", 1)) && low.contains(&("upscaling", 0))
+            low.contains(&("resolution", 6)) && low.contains(&("memory_budget", 1)) && low.contains(&("upscaling", 0))
         );
         assert!(low.iter().all(|l| l.0 != "quality_preset"), "a low-spec start leaves the preset");
     }
@@ -598,17 +598,17 @@ mod tests {
     fn a_preset_snaps_its_resolution_to_the_upscaler() {
         let all = |_: &str| true;
         let none = |_: &str| false;
-        // (Minimum's 50 % is on DLSS's slider; Balanced's 100 % is not: its nearest stop, 92 %)
-        assert_eq!(preset_lines(1, up::DLSS, all, AutoChoice::default())[0], ("resolution", 4));
-        assert_eq!(preset_lines(3, up::DLSS, all, AutoChoice::default())[0], ("resolution", 9));
-        assert_eq!(preset_lines(3, up::GAME, all, AutoChoice::default())[0], ("resolution", 1));
-        assert_eq!(preset_lines(3, up::DLSS, none, AutoChoice::default())[0], ("resolution", 1), "DLSS not here");
+        // (Minimum's 50 % (6/12) is on DLSS's slider; Balanced's 100 % (12/12) is not: its nearest stop, 92 % (11/12))
+        assert_eq!(preset_lines(1, up::DLSS, all, AutoChoice::default())[0], ("resolution", 6));
+        assert_eq!(preset_lines(3, up::DLSS, all, AutoChoice::default())[0], ("resolution", 11));
+        assert_eq!(preset_lines(3, up::GAME, all, AutoChoice::default())[0], ("resolution", 12));
+        assert_eq!(preset_lines(3, up::DLSS, none, AutoChoice::default())[0], ("resolution", 12), "DLSS not here");
         assert_eq!(preset_lines(0, 0, all, AutoChoice::default()), [("memory_budget", 0)]);
-        let a = preset_lines(AUTO_PRESET, 0, all, AutoChoice { tier: 1, upscaler: up::DLSS, resolution: 6 });
+        let a = preset_lines(AUTO_PRESET, 0, all, AutoChoice { tier: 1, upscaler: up::DLSS, resolution: 4 });
         assert!(
             a.contains(&("dlss", up::DLSS)) && a.contains(&("upscaling", 0)) && a.contains(&("handheld_profile", 0))
         );
-        assert!(a.contains(&("resolution", 6)) && a.contains(&("memory_budget", 1)));
+        assert!(a.contains(&("resolution", 4)) && a.contains(&("memory_budget", 1)));
         assert!(preset_lines(AUTO_PRESET, 0, all, AutoChoice::default()).is_empty(), "no choice yet");
         assert_eq!(a[0], ("dlss", up::DLSS), "Auto's Upscaler first: the tier's Render resolution is snapped to it");
         for p in 0..=AUTO_PRESET {

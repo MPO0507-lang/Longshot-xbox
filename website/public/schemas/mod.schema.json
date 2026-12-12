@@ -1960,7 +1960,8 @@
               "language",
               "outputText",
               "preset",
-              "theme"
+              "theme",
+              "resolution"
             ]
           },
           "commitOnRelease": {

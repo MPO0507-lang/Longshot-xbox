@@ -197,6 +197,11 @@ pub fn encode(d: &SettingDecl, text: &str) -> Value {
         let (w, h) = options_store::parse_size(text);
         return Value::String(format!("{w}x{h}"));
     }
+    if d.native.codec == Codec::Resolution {
+        return Value::Integer(host_sys::upscaler_legacy_codec::legacy_resolution_from_twelfth(options_store::atoi(
+            text,
+        )));
+    }
     if d.native.codec == Codec::Preset {
         return Value::String(api::reshade::canonical(text));
     }
@@ -228,6 +233,15 @@ pub fn decode(d: &SettingDecl, v: &Value) -> Result<String, String> {
         };
     }
     let toggle = matches!(d.kind, SettingKind::Toggle) || d.native.codec == Codec::Binding;
+    if d.native.codec == Codec::Resolution {
+        return match v {
+            Value::Integer(n) => {
+                host_sys::upscaler_legacy_codec::parse_resolution_override(&n.to_string()).map(|t| t.to_string())
+            }
+            Value::String(s) => host_sys::upscaler_legacy_codec::parse_resolution_override(s).map(|t| t.to_string()),
+            _ => Err("not a resolution (auto, 33%..100%, or legacy 0..9)".to_owned()),
+        };
+    }
     if d.native.codec == Codec::Preset {
         // (an id or a name; a number or a name from before presets were files)
         return match v {
@@ -634,8 +648,9 @@ fn one_value(schema: &Schema, id: &str, key: &str, value: &str, bad: &mut Vec<St
     let v = match (&v, &d.kind) {
         // (a number for a toggle: 1 on, 0 off)
         (Value::Integer(n), SettingKind::Toggle) => Value::Boolean(*n != 0),
-        // (a choice's index, as LONGSHOT_SET has always taken it: its line is the setting's first plus it)
-        (Value::Integer(n), SettingKind::Choice { .. }) => {
+        // (a choice's index, as LONGSHOT_SET has always taken it: its line is the setting's first plus it;
+        // Codec::Resolution bypasses first so legacy integers 0..=9 and "67%" both decode via decode())
+        (Value::Integer(n), SettingKind::Choice { .. }) if d.native.codec != Codec::Resolution => {
             return match in_range(d, d.native.first.saturating_add(*n)) {
                 Ok(t) => Some((line.to_owned(), t)),
                 Err(why) => {
@@ -669,6 +684,7 @@ pub fn list(schema: &Schema) -> String {
             _ => String::from("-"),
         };
         let kinds = match (&d.kind, choice_names(d)) {
+            _ if d.native.codec == Codec::Resolution => "auto | 33%..100% | legacy 0..9".to_owned(),
             _ if d.native.codec == Codec::Preset => "off, user or <mod id>:<preset>".to_owned(),
             _ if d.native.codec == Codec::Theme => "modern-dark | classic | modern-blue | <mod>:<theme>".to_owned(),
             (_, Some(names)) => names.join(" | "),

@@ -66,10 +66,10 @@ inline const char* engine_name(int u) {
 /// The Render resolution stop a width share is (within a point), as the engine names it; null when none
 inline const char* stop_name(int engine, int share) {
     namespace ur = upscaler_rows;
-    for (int v = 1; v < ur::kValues; v++) {
-        const int p = ur::percent(v);
-        if (p <= 0 || p >= 100 || share < p - 1 || share > p + 1) continue;
-        return ur::is_xess(engine) ? ur::xess_mode_name(v) : ur::dlss_mode_name(v);
+    for (int twelfth = scale_twelfth::kMinTwelfth; twelfth < scale_twelfth::kMaxTwelfth; twelfth++) {
+        const int p = scale_twelfth::percent_of_twelfth(twelfth);
+        if (share < p - 1 || share > p + 1) continue;
+        return ur::is_xess(engine) ? ur::xess_mode_name(twelfth) : ur::dlss_mode_name(twelfth);
     }
     return nullptr;
 }

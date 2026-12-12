@@ -478,7 +478,7 @@ pub static SETTINGS: [(&str, &str, &[&str], bool); 315] = [
     ("skip_upscaler_wait", "int", &["renderer"], false),
     ("drs_min_scale", "int", &["renderer"], false),
     ("drs_target_fps", "int", &["renderer"], false),
-    ("resolution", "int", &["renderer"], false),
+    ("resolution", "resolution", &["renderer"], false),
     ("sharpness", "int", &["renderer"], false),
     ("dlss5", "int", &["renderer"], false),
     ("dlss5_resolution", "int", &["renderer"], false),

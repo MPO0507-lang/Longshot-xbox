@@ -307,17 +307,17 @@ impl Ctx<'_> {
             }
             "rayTracing.preset" => Val::Int(ray_tracing::preset_of(&ray_tracing::values(get))),
             "render.w" | "render.h" => {
-                let axis = usize::from(name == "render.h");
-                // (slot 0 is the picture's whole size, not Auto's: Auto has none)
-                let size = usize::try_from(self.value)
-                    .ok()
-                    .filter(|&v| v > 0)
-                    .and_then(|v| self.status.and_then(|s| s.render_size.get(v)));
-                Val::Int(size.map_or(0, |z| i64::from(z[axis])))
+                // (slot 0 is the picture's whole size; compute fixed twelfth render sizes directly)
+                let full = self
+                    .status
+                    .and_then(|s| s.render_size.first())
+                    .map_or([0, 0], |z| [u32::from(z[0]), u32::from(z[1])]);
+                let (w, h) = host_sys::scale_twelfth::size_of_twelfth(full[0], full[1], self.value);
+                Val::Int(i64::from(if name == "render.h" { h } else { w }))
             }
             "drsMin.w" | "drsMin.h" => {
-                // (Dynamic resolution's stops are not the fixed ladder's: the floor's own share of the picture's whole
-                // size (render_size's slot 0, not 100%'s, which DLSS, FSR 4 and XeSS snap to 92%), as gpu/vk/upscaler_rows.h share_size cuts it; Game's own goes no lower than 50%, DLSS skips 42%)
+                // (Dynamic resolution's floor share of the picture's whole size (render_size[0]), rounded up on both
+                // axes matching C++ share_size; Game's own goes no lower than 50%, DLSS skips 42%)
                 let Some(&k) = usize::try_from(self.value).ok().and_then(|v| DRS_MIN_TWELFTHS.get(v)) else {
                     return Some(Val::Int(0));
                 };
@@ -330,7 +330,8 @@ impl Ctx<'_> {
                     .status
                     .and_then(|s| s.render_size.first())
                     .map_or([0, 0], |z| [u32::from(z[0]), u32::from(z[1])]);
-                Val::Int(i64::from(if name == "drsMin.h" { full[1] * k / 12 } else { (full[0] * k).div_ceil(12) }))
+                let (w, h) = host_sys::scale_twelfth::size_of_twelfth(full[0], full[1], i64::from(k));
+                Val::Int(i64::from(if name == "drsMin.h" { h } else { w }))
             }
             _ => return None,
         })

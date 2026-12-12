@@ -789,7 +789,7 @@ mod tests {
                 "frame_rate_cap" => Some("6"), // (its line: index 8 Uncapped, first -2)
                 "vsync" => Some("2"),
                 "output_res" => Some("1920x1080"),
-                "resolution" => Some("1"),
+                "resolution" => Some("12"),
                 "dlss" => Some("6"),
                 "upscaling" => Some("0"),
                 "frame_generation" => Some("0"),

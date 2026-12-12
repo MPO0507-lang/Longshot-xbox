@@ -454,13 +454,13 @@ fn the_rows_lines_by_value_are_the_old_renderers() {
     assert_eq!(mult2["vars"][1], json!("[Real]  +  [Real]"));
     a.settings.insert("dlss", 3);
     assert_eq!(
-        a.hint(&d, "resolution", 3),
+        a.hint(&d, "resolution", 8),
         Some(t("FSR's Quality mode, 1.5x: the sharpest of AMD's upscaling modes."))
     );
-    assert_eq!(a.hint(&d, "resolution", 7), None, "42% is no FSR step");
+    assert_eq!(a.hint(&d, "resolution", 5), None, "42% is no FSR step");
     a.settings.insert("dlss", 6);
     assert_eq!(
-        a.hint(&d, "resolution", 2),
+        a.hint(&d, "resolution", 9),
         Some(t("A steady size, stretched to the output: lower is faster, and blurrier."))
     );
     a.settings.insert("microphone", 1);
@@ -609,21 +609,16 @@ fn every_sentence_still_has_its_translation() {
     assert!(gone.is_empty(), "off UNTRANSLATED (said no more, or translated now): {gone:?}");
 }
 
-/// The Render resolution row's notes: each share's 3D size as the renderer gives it (`LsRendererStatus.render_size`,
-/// `gpu/vk/upscaler_rows.h` render_size, checked by `gpu/vk/tests/upscale/upscaler_rows.cpp`), none at Auto.
+/// The Render resolution row's notes: each twelfth's 3D size computed from `LsRendererStatus.render_size[0]`, none at Auto.
 #[test]
 fn render_resolution_says_each_shares_size() {
     let d = declared();
     let mut a = At::new();
-    // (a 3840x2160 16:9 output under the game's own network, as gpu/vk/settings/ fill_renderer_status fills it)
-    for (v, p) in [(1, 12), (2, 9), (3, 8), (4, 6), (5, 7), (6, 4), (7, 5), (8, 10), (9, 11)] {
-        a.s.render_size[v] = [u16::try_from((3840 * p + 11) / 12).unwrap(), u16::try_from(2160 * p / 12).unwrap()];
-    }
-    assert_eq!(a.note(&d, "resolution", 4), Some(with("%dx%d", vec![json!(1920), json!(1080)])), "4K 16:9 at 50%");
-    assert_eq!(a.note(&d, "resolution", 1), Some(with("%dx%d", vec![json!(3840), json!(2160)])), "100%");
-    a.s.render_size[0] = [3840, 2160]; // (the picture's whole size: not Auto's)
+    a.s.render_size[0] = [3840, 2160];
+    assert_eq!(a.note(&d, "resolution", 6), Some(with("%dx%d", vec![json!(1920), json!(1080)])), "4K 16:9 at 50%");
+    assert_eq!(a.note(&d, "resolution", 12), Some(with("%dx%d", vec![json!(3840), json!(2160)])), "100%");
     assert_eq!(a.note(&d, "resolution", 0), None, "Auto: its size moves as it runs");
-    assert_eq!(a.note(&d, "resolution", 10), None, "past the row");
+    assert_eq!(a.note(&d, "resolution", 13), None, "past the row");
 }
 
 /// Dynamic res. min.'s notes: each floor's 3D size, the Render resolution value of its share (33% to 75%).

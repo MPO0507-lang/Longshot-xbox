@@ -581,10 +581,11 @@ pub fn status() -> Option<LsRendererStatus> {
         if let Some(s) = kept {
             return s;
         }
-        let mut out = LsRendererStatus::default();
+        let expected_size = u32::try_from(std::mem::size_of::<LsRendererStatus>()).unwrap_or(0);
+        let mut out = LsRendererStatus { size: expected_size, ..LsRendererStatus::default() };
         // SAFETY: out is a whole LsRendererStatus the renderer fills.
         let ok = unsafe { crate::ffi::rx_renderer_status(&raw mut out) } == 1;
-        let s = (ok && out.layout == CAPS_LAYOUT).then(|| {
+        let s = (ok && out.layout == CAPS_LAYOUT && out.size == expected_size).then(|| {
             if let Some(part) = GAME_PART.get() {
                 (part.status)(&mut out);
             }

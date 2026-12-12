@@ -48,8 +48,6 @@ const UPSCALERS: [&str; 11] = [
     "Snapdragon GSR 2",
     "MAKO Scaler",
 ];
-/// The Render resolution value's share of the output, in percent (`gpu/vk/upscaler_rows.h` `kPercent`).
-const PERCENT: [u32; 10] = [0, 100, 75, 67, 50, 58, 33, 42, 83, 92];
 
 /// The row's state (`LsRendererStatus.pipeline_list`): none this run, saving, saved, not saved.
 const NONE: u8 = 0;
@@ -192,7 +190,7 @@ fn upscaler_text(upscaler: i32, resolution: i32, render: (u32, u32)) -> String {
     if w == 0 || h == 0 {
         return format!("{name}, Auto (dynamic)");
     }
-    let percent = usize::try_from(v).ok().and_then(|v| PERCENT.get(v)).copied().unwrap_or(0);
+    let percent = u32::try_from(host_sys::scale_twelfth::percent_of_twelfth(v)).unwrap_or(0);
     // (the vendors' mode names: Intel XeSS's, and DLSS's for the upscalers that scale by mode)
     let mode = match (up, percent) {
         (7, 92 | 83) => Some("Ultra Quality Plus"),

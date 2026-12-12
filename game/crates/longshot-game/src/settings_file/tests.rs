@@ -300,4 +300,20 @@ fn resolution_reads_percent_strings_and_round_trips_legacy_ids() {
     let o_legacy = overrides(&s, &cli_legacy, &[], &BTreeMap::new(), &mut bad);
     assert!(bad.is_empty(), "{bad:?}");
     assert_eq!(o_legacy, vec![("resolution".to_owned(), "8".to_owned())]);
+
+    // Exhaustive 0..=9 legacy TOML round-trip -> canonical twelfth -> legacy TOML.
+    for legacy in 1..host_sys::upscaler_legacy_codec::LEGACY_RES_COUNT as i64 {
+        let twelfth = host_sys::upscaler_legacy_codec::twelfth_from_legacy_resolution(legacy);
+        let toml_in = format!("[\"system/graphics\"]\nresolution = {legacy}\n");
+        let parsed = read(&toml_in, &s).expect("TOML");
+        assert!(parsed.dropped.is_empty(), "{legacy}: {:?}", parsed.dropped);
+        assert_eq!(parsed.doc.value_text("resolution"), Some(twelfth.to_string().as_str()));
+        let toml_out = write(&parsed.doc, &s, &BTreeMap::new());
+        let tbl: Table = toml_out.parse().expect("TOML");
+        assert_eq!(tbl["system/graphics"]["resolution"].as_integer(), Some(legacy), "round-trip {legacy}");
+    }
+    // Auto (0) is default and omitted when written back.
+    let auto = read("[\"system/graphics\"]\nresolution = \"auto\"\n", &s).expect("TOML");
+    assert_eq!(auto.doc.value_text("resolution"), Some("0"));
+    assert!(!write(&auto.doc, &s, &BTreeMap::new()).contains("resolution"));
 }

@@ -6,8 +6,7 @@
 namespace mkwvk {
 
 int resolution_scale() {
-    const float s = upscaler_rows::percent(ur::snap_render(upscaler(), opts.resolution)) / 100.0f;
-    return s > 0 ? (int)(twelfths(s) * 10000.0f / 12.0f + 0.5f) : 0;   // (the twelfth game_size labels)
+    return scale_twelfth::scale_ten_thousandths(ur::snap_render(upscaler(), opts.resolution));
 }
 namespace {
 bool drs_enabled() {
@@ -64,7 +63,7 @@ void upscale_input_largest(uint32_t ow, uint32_t oh, bool full, uint32_t& w, uin
     const uint32_t snap = drs_load_snapshot();
     int scale = 0;
     if (snap & kDrsSnapActive) {
-        scale = upscaler_rows::percent(drs::initial_stop((int)((snap >> 8) & 0xffu))) * 100;   // (its first stop is its top)
+        scale = scale_twelfth::scale_ten_thousandths(drs::initial_stop((int)((snap >> 8) & 0xffu)));   // (its first stop is its top)
     } else if ((scale = effective_resolution_scale()) > 0) {
         // (host/nn_vi.c: HOS_RES_SCALE is the fixed path's scale over the row's)
         if (const char* e = getenv("HOS_RES_SCALE"); e && *e) {
@@ -79,9 +78,8 @@ int effective_resolution_scale() {
     const uint32_t snap = drs_load_snapshot();
     const int u = (int)((snap >> 8) & 0xffu);
     const int res = (int)(snap & 0xffu);
-    const int pct = (snap & kDrsSnapActive) ? upscaler_rows::percent(res) : upscaler_rows::percent(ur::snap_render(u, res));
-    const float s = pct / 100.0f;
-    return s > 0 ? (int)(twelfths(s) * 10000.0f / 12.0f + 0.5f) : 0;
+    const int twelfth = (snap & kDrsSnapActive) ? res : ur::snap_render(u, res);
+    return scale_twelfth::scale_ten_thousandths(twelfth);
 }
 
 /// The usable GPUs counted (vk_main.cpp pick_device, gpu_device_cards filled): the row offers them, and a card the options file
@@ -106,8 +104,8 @@ void drs_tick(double gpu_ms, double draws, double native_fps) {
     const int fg_m = framegen_now();
     s.fg_fixed_mult = fg_m >= 2 ? fg_m : 0;
     s.upscaler = u;
-    s.saved_resolution = opts.resolution;
-    s.min_percent = drs::min_percent_for_option(opts.drs_min_scale);
+    s.saved_twelfth = opts.resolution;
+    s.min_twelfth = scale_twelfth::drs_min_twelfth_from_option(opts.drs_min_scale);
     s.target_fps = drs::target_fps_for_option(opts.drs_target_fps);
     s.integrated_gpu = drs_integrated_gpu();
     s.enabled = true;
@@ -123,7 +121,7 @@ void drs_tick(double gpu_ms, double draws, double native_fps) {
                       ur::full_scale(u) ? ": it draws at full size" : opts.resolution != 0 ? ": a fixed size" : "");
     } else {
         int stops[drs::kMaxStops];
-        const int n = drs::stops_for(u, stops, s.min_percent);
+        const int n = drs::stops_for(u, stops, s.min_twelfth);
         std::snprintf(line, sizeof line, "on, %d%% to %d%% for %.1f fps (%s; cap %d, display %d Hz, V-Sync %s)",
                       n > 0 ? ur::percent(stops[0]) : 0, n > 0 ? ur::percent(stops[n - 1]) : 0, 1000.0f / r.budget_ms,
                       s.target_fps > 0 ? "its own target" : "Auto", s.cap_fps, s.display_hz, s.fifo_vsync ? "on" : "off");

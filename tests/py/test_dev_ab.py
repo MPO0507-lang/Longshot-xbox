@@ -161,9 +161,9 @@ class Scenes(unittest.TestCase):
             self.assertEqual(rows[key][0], label)
             self.assertEqual(rows[key][1].get("store"), "options")
             self.assertEqual(rows[key][1]["options"][value], choice)
-        with open(os.path.join(ROOT, "gpu", "vk", "upscaler_rows.h"), encoding="utf-8") as f:
-            self.assertIn("kPercent[] = {0, 100, 75, 67,", f.read())   # (FIXED_RESOLUTION's 3: 67 %, Auto 0)
-        self.assertEqual(rows["resolution"][1]["options"][3], "67%")
+        with open(os.path.join(ROOT, "game", "crates", "host-sys", "src", "upscaler_legacy_codec.rs"), encoding="utf-8") as f:
+            self.assertIn("LEGACY_RESOLUTION_TO_TWELFTH: [u8; LEGACY_RES_COUNT] = [0, 12, 9, 8,", f.read())   # (FIXED_RESOLUTION's 3: 8/12 = 67 %, Auto 0)
+        self.assertEqual(rows["resolution"][1]["options"][8 - rows["resolution"][1]["first"]], "67%")
 
     def test_title_skipped_straight_into_the_newest_save(self):
         self.assertEqual(ab.SKIP_TITLE, ("skip_title_screen", 1))

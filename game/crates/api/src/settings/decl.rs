@@ -147,6 +147,9 @@ pub enum Codec {
     /// The ReShade preset: `key=<id>` (`off`, `user` or `<mod id>:<preset>`, [`crate::reshade`]), the value its place
     /// in the list of presets installed.
     Preset,
+    /// Render resolution: canonical twelfth (`0` Dynamic or `4..=12` = `33%..=100%`) in memory and snapshot, serialized
+    /// as legacy disk integer `1..=9` in `settings.toml` while accepting both `0..=9` and `"auto"` / `"33%"`..`"100%"`.
+    Resolution,
 }
 
 named_enum::named_enum!(Codec {
@@ -163,6 +166,7 @@ named_enum::named_enum!(Codec {
     Theme => "theme",
     Binding => "binding",
     Preset => "preset",
+    Resolution => "resolution",
 });
 
 impl Codec {

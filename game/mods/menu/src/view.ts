@@ -636,14 +636,16 @@ export const UPSCALER = {
   MAKO: 10,
 } as const;
 
-/** Fixed Render resolution stop percents by INI value 0..9 (`gpu/vk/upscaler_rows.h kPercent`). */
-export const RESOLUTION_PERCENT: readonly number[] = [0, 100, 75, 67, 50, 58, 33, 42, 83, 92];
+/** Exact rounded display percent for a canonical twelfth (`4..=12` -> `33..=100`; `0` otherwise). */
+export function percentOfTwelfth(twelfth: number): number {
+  return twelfth >= 4 && twelfth <= 12 ? Math.floor((twelfth * 100 + 6) / 12) : 0;
+}
 
-/** Ascending fixed Render resolution stops per upscaler, matching `upscaler_rows.h` `snap_render`. */
-const GAME_STOPS: readonly number[] = [4, 3, 2, 1];                  // 50%, 67%, 75%, 100%
-const FSR3_STOPS: readonly number[] = [6, 4, 5, 3, 2, 8, 9, 1];      // 33%, 50%, 58%, 67%, 75%, 83%, 92%, 100%
-const SLIDER_STOPS: readonly number[] = [6, 4, 5, 3, 2, 8, 9];       // 33%, 50%, 58%, 67%, 75%, 83%, 92%
-const SLIDER_DESC: readonly number[] = [9, 8, 2, 3, 5, 4, 6];        // descending kSlider tie-break order
+/** Ascending fixed Render resolution stops (canonical twelfths `4..=12`), matching `upscaler_rows.h` `snap_render`. */
+const GAME_STOPS: readonly number[] = [6, 8, 9, 12];                  // 50%, 67%, 75%, 100%
+const FSR3_STOPS: readonly number[] = [4, 6, 7, 8, 9, 10, 11, 12];    // 33%, 50%, 58%, 67%, 75%, 83%, 92%, 100%
+const SLIDER_STOPS: readonly number[] = [4, 6, 7, 8, 9, 10, 11];      // 33%, 50%, 58%, 67%, 75%, 83%, 92%
+const SLIDER_DESC: readonly number[] = [11, 10, 9, 8, 7, 6, 4];       // descending kSlider order
 
 /** Base upscaler engine for `u` (DLAA -> DLSS, FSR 4 Native AA -> FSR 4, XeSS Native AA -> XeSS). */
 export function upscalerEngine(u: number): number {
@@ -707,17 +709,16 @@ export function resolutionStops(upscaler: number): readonly number[] {
   return GAME_STOPS;
 }
 
-/** Nearest supported fixed `resolution` stop for `upscaler`, matching `upscaler_rows.h` `snap_render`. */
-export function snapRenderResolution(upscaler: number, v: number): number {
-  const pct = RESOLUTION_PERCENT[v] ?? 0;
-  if (pct === 0)
+/** Nearest supported fixed `resolution` twelfth for `upscaler`, matching `upscaler_rows.h` `snap_render`. */
+export function snapRenderResolution(upscaler: number, twelfth: number): number {
+  if (twelfth < 4 || twelfth > 12)
     return 0;
   if (nativeUpscalerOf(upscaler) !== null) {
     let best = SLIDER_DESC[0]!;
     let bestD = 1000;
     for (const s of SLIDER_DESC) {
-      const d = Math.abs((RESOLUTION_PERCENT[s] ?? 0) - pct);
-      if (d < bestD) {
+      const d = Math.abs(s - twelfth);
+      if (d < bestD || (d === bestD && s > best)) {
         best = s;
         bestD = d;
       }
@@ -725,14 +726,13 @@ export function snapRenderResolution(upscaler: number, v: number): number {
     return best;
   }
   const stops = resolutionStops(upscaler);
-  if (stops.includes(v))
-    return v;
-  let best = v;
+  if (stops.includes(twelfth))
+    return twelfth;
+  let best = twelfth;
   let bestD = 1000;
   for (const s of stops) {
-    const sp = RESOLUTION_PERCENT[s] ?? 0;
-    const d = Math.abs(sp - pct);
-    if (d < bestD || (d === bestD && sp > (RESOLUTION_PERCENT[best] ?? 0))) {
+    const d = Math.abs(s - twelfth);
+    if (d < bestD || (d === bestD && s > best)) {
       best = s;
       bestD = d;
     }
@@ -740,10 +740,7 @@ export function snapRenderResolution(upscaler: number, v: number): number {
   return best;
 }
 
-/** Fixed Render resolution default when Dynamic resolution is Off (`engine_rules.rs::QUALITY`: 67%). */
-export const FIXED_RESOLUTION_DEFAULT = 3;
-
-/** Pickable fixed `resolution` INI stop values for `upscaler` in ascending order, respecting `d.notPickable`. */
+/** Pickable fixed `resolution` stop twelfths for `upscaler` in ascending order, respecting `d.notPickable`. */
 export function resolutionStopValues(d: SettingsHostDecl, upscaler: number, now?: number): number[] {
   const fullScale = isFullScaleUpscaler(upscaler);
   const snappedNow = now !== undefined && !fullScale ? snapRenderResolution(upscaler, now) : undefined;
@@ -787,7 +784,7 @@ export function resolutionChoices(
     const stops = resolutionStopValues(d, upscaler, now);
     for (let i = 0; i < stops.length; i++) {
       const v = stops[i]!;
-      const pct = RESOLUTION_PERCENT[v] ?? 0;
+      const pct = percentOfTwelfth(v);
       choices.push({
         label: stopLabels?.[i] ?? d.choices[v - d.lo] ?? `${pct}%`,
         resolution: v,
@@ -802,7 +799,7 @@ export function resolutionChoices(
       : "XeSS Native AA";
     choices.push({
       // (the 100% stop, as the row names it: the engine's Native, the 3D at full size)
-      label: `${d.choices[1 - d.lo] ?? tr("100%")} (${suffix})`,
+      label: `${d.choices[12 - d.lo] ?? tr("100%")} (${suffix})`,
       resolution: null,
       upscaler: native,
       percent: 100,
@@ -820,7 +817,7 @@ export function resolutionChoices(
 
 /** A row's values from lo to hi in its steps, at most `most` (null past that). */
 export function valuesOf(d: SettingsHostDecl, most: number, now?: number, upscaler?: number): number[] | null {
-  if (d.key === "resolution" && d.lo === 0 && d.hi === 9 && upscaler !== undefined) {
+  if (d.key === "resolution" && d.lo === 4 && d.hi === 12 && upscaler !== undefined) {
     const out: number[] = [];
     for (const v of resolutionStops(upscaler)) {
       if (out.length === most)
