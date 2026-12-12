@@ -877,6 +877,30 @@ mod tests {
         assert!(r.is_ok(), "no actor table to read: nothing refused");
     }
 
+    /// A mod's own items reach the game as patches made while it loads, not in its RomFS's actor table (PR 3645's run:
+    /// a mod's copy of the blue rupee and of the Boomerang were refused). A reward of an item or actor a mod's content
+    /// declared, by its game name, is accepted; one no mod declared still is not.
+    #[test]
+    fn a_mods_own_item_is_a_reward_by_place() {
+        host_sys::fake::reset();
+        host_sys::fake::put_romfs(
+            "RSDB/ActorInfo.Product.100.rstbl.byml.zs",
+            &game_core::songs::fake::table(&["Item_Boomerang", "Obj_Rupee_Blue"]),
+        );
+        let main = MainThread::for_tests();
+        let s = Services::for_tests(Arc::new(MemDisk::new()));
+        let mut c = content::plan::Content::new("me/items", "en");
+        let rupee = c.declare("item", br#"{"id":"Rupee7","from":"Obj_Rupee_Blue"}"#).expect("an item");
+        s.content_added(&ModId::new("me/items"), c);
+        let id = ModId::new("a/rando");
+        let mut h = Host(Arc::default());
+        let mut cx = CallCx::on_main(&main, &id, &mut h);
+        let r = RulesRewardsApi::add(&s, &mut cx, &reward("00a1b2c3d4e5f607", &rupee));
+        assert!(r.is_ok(), "{rupee}, another mod's item: {r:?}");
+        let other = rupee.replace("Rupee7", "Rupee8");
+        assert!(RulesRewardsApi::add(&s, &mut cx, &reward("00a1b2c3d4e5f607", &other)).is_err(), "{other}: no mod's");
+    }
+
     #[test]
     fn locations_and_placements_read_as_the_game_names_them() {
         assert_eq!(location_id("Field_Hyrule/00000000000000ff"), Some(0xff));
