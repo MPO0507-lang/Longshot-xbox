@@ -29,7 +29,9 @@ const emptyButtons = (game: FakeGame, mod: string): string[] =>
  *  `start` a round started as a talk starts one, `teller` a host's talk that tells a prize (the dialogs mod's entry). */
 async function begin(game: FakeGame, startFlags: { [name: string]: number } = {}) {
   const flags: { [name: string]: number } = { ...startFlags };
-  const flagsMod = game.fakeMod(FLAGS, { exports: { all: () => ({ ...flags }), set: (name: string, value: number) => ((flags[name] = value), true) } });
+  const flagsMod = game.fakeMod(FLAGS, {
+    exports: { all: () => ({ ...flags }), set: (name: string, value: number) => ((flags[name] = value), true) },
+  });
   game.fakeMod(MAPS, { exports: { laid: () => ({ places: [], grounds: [] }), music: () => false } });
   const lines: { [id: string]: string | null } = {};
   game.fakeMod(HUD, { exports: { show: (id: string, text: string | null) => void (lines[id] = text) } });
@@ -67,7 +69,10 @@ async function until(game: FakeGame, done: () => boolean, frames: number): Promi
   }
   return done();
 }
-const lastRound = (game: FakeGame) => said(game).filter((l) => /^(toss|plain): (won|lost) /.test(l)).at(-1) ?? "";
+const lastRound = (game: FakeGame) =>
+  said(game)
+    .filter((l) => /^(toss|plain): (won|lost) /.test(l))
+    .at(-1) ?? "";
 
 /** The toss's host placed behind Link: its actor's key, as the game lists it (what a talk names). */
 async function thrower(game: FakeGame): Promise<string> {
@@ -81,7 +86,8 @@ async function thrower(game: FakeGame): Promise<string> {
 /** The plain round on: its three rupees set out, its clock running. */
 async function plain(game: FakeGame, t: Awaited<ReturnType<typeof begin>>) {
   t.start("plain");
-  if (!(await until(game, () => made(game).length === 3, SPAWNED))) throw new Error(`no round of three: ${said(game).join(" | ")}`);
+  if (!(await until(game, () => made(game).length === 3, SPAWNED)))
+    throw new Error(`no round of three: ${said(game).join(" | ")}`);
   await game.frames(3);
 }
 
@@ -92,20 +98,24 @@ async function pickAll(game: FakeGame) {
 }
 
 export default {
-  "a thrown target the game takes away before the last is down is counted: the round is still won by picking up the rest": async (game: FakeGame, assert) => {
-    const t = await begin(game);
-    t.start("toss", await thrower(game));
-    // (the first rupee out, the others still to be thrown: the game takes it away, picked up as it lands on Link)
-    assert.ok(await until(game, () => made(game).length >= 1, 4 * 60), `the first thrown: ${said(game).join(" | ")}`);
-    assert.ok(rupees(game).length < 3 || made(game).length < 3, "the others still on their way");
-    game.removeActor(made(game)[0].testKey);
-    // (the rest thrown and down: the camera given back, the clock on)
-    assert.ok(await until(game, () => made(game).length === 2 && game.camera.view?.overridden !== true, 10 * 60), `two left, the throw over: ${JSON.stringify(game.spawned.live)}`);
-    await game.frames(10);
-    assert.equal(t.hud(), "1 / 3   30 s", "the one gone counted as picked up");
-    await pickAll(game);
-    assert.match(lastRound(game), /^toss: won /, `won with the two left picked up: ${said(game).join(" | ")}`);
-  },
+  "a thrown target the game takes away before the last is down is counted: the round is still won by picking up the rest":
+    async (game: FakeGame, assert) => {
+      const t = await begin(game);
+      t.start("toss", await thrower(game));
+      // (the first rupee out, the others still to be thrown: the game takes it away, picked up as it lands on Link)
+      assert.ok(await until(game, () => made(game).length >= 1, 4 * 60), `the first thrown: ${said(game).join(" | ")}`);
+      assert.ok(rupees(game).length < 3 || made(game).length < 3, "the others still on their way");
+      game.removeActor(made(game)[0].testKey);
+      // (the rest thrown and down: the camera given back, the clock on)
+      assert.ok(
+        await until(game, () => made(game).length === 2 && game.camera.view?.overridden !== true, 10 * 60),
+        `two left, the throw over: ${JSON.stringify(game.spawned.live)}`,
+      );
+      await game.frames(10);
+      assert.equal(t.hud(), "1 / 3   30 s", "the one gone counted as picked up");
+      await pickAll(game);
+      assert.match(lastRound(game), /^toss: won /, `won with the two left picked up: ${said(game).join(" | ")}`);
+    },
 
   "while the targets are thrown out the HUD's line counts none picked up": async (game: FakeGame, assert) => {
     const t = await begin(game);
@@ -136,12 +146,18 @@ export default {
     const t = await begin(game);
     game.refuseSpawn("Obj_Rupee_Blue");
     t.start("plain");
-    assert.ok(await until(game, () => /made none of its targets/.test(lastRound(game)), 25 * 60), `the round over: ${said(game).join(" | ")}`);
+    assert.ok(
+      await until(game, () => /made none of its targets/.test(lastRound(game)), 25 * 60),
+      `the round over: ${said(game).join(" | ")}`,
+    );
     await game.frames(3);
     assert.equal(game.player()?.rupees, 50, "the 10 rupees back");
   },
 
-  "a prize still owed to its host's talk is given at once when the next win's takes its place": async (game: FakeGame, assert) => {
+  "a prize still owed to its host's talk is given at once when the next win's takes its place": async (
+    game: FakeGame,
+    assert,
+  ) => {
     const t = await begin(game);
     t.teller("plain", 1);
     t.teller("plain", 2);
@@ -154,11 +170,18 @@ export default {
     await plain(game, t);
     await pickAll(game);
     assert.equal(t.flags[":prize.plain"], 2, "the second owed now");
-    assert.deepEqual(game.grants.map((g) => g.item), ["Item_Heart"], `the heart given at once, not lost: ${said(game).join(" | ")}`);
+    assert.deepEqual(
+      game.grants.map((g) => g.item),
+      ["Item_Heart"],
+      `the heart given at once, not lost: ${said(game).join(" | ")}`,
+    );
     assert.equal(game.player()?.rupees, 30, "the two fees paid, the second prize's rupees its talk's to give");
   },
 
-  "a seek gives its gifts once: nothing is given while the playthrough's flags cannot be written": async (game: FakeGame, assert) => {
+  "a seek gives its gifts once: nothing is given while the playthrough's flags cannot be written": async (
+    game: FakeGame,
+    assert,
+  ) => {
     const t = await begin(game);
     t.flag(":found-a", 1);
     await game.frames(40);
@@ -168,7 +191,11 @@ export default {
     game.loadSlot(0);
     t.flag(":found-b", 1);
     await game.frames(3 * 60);
-    assert.equal(game.player()?.rupees, 50, `nothing given while its done flag cannot be kept: ${said(game).join(" | ")}`);
+    assert.equal(
+      game.player()?.rupees,
+      50,
+      `nothing given while its done flag cannot be kept: ${said(game).join(" | ")}`,
+    );
     t.reset();
     await game.frames(2 * 60);
     assert.equal(game.player()?.rupees, 55, "its five rupees, once the flags are read");
@@ -178,14 +205,20 @@ export default {
     assert.equal(game.player()?.rupees, 55, "once");
   },
 
-  "a host of the game's (its actor's name) is found in the map by its file: it throws the targets out": async (game: FakeGame, assert) => {
+  "a host of the game's (its actor's name) is found in the map by its file: it throws the targets out": async (
+    game: FakeGame,
+    assert,
+  ) => {
     const t = await begin(game);
     // (a second one far off: the nearest to Link throws)
     game.setActor("far-thrower", { type: "NpcCommon", file: "Npc_Test_Thrower", position: { x: 160, y: 0, z: 160 } });
     game.setActor("game-thrower", { type: "NpcCommon", file: "Npc_Test_Thrower", position: { x: 100, y: 0, z: 97 } });
     await game.frames(2);
     t.start("game-toss");
-    assert.ok(await until(game, () => game.camera.view?.overridden === true, 60), `the throw on, no key given: ${t.asked().join(" | ")} | ${said(game).join(" | ")}`);
+    assert.ok(
+      await until(game, () => game.camera.view?.overridden === true, 60),
+      `the throw on, no key given: ${t.asked().join(" | ")} | ${said(game).join(" | ")}`,
+    );
     assert.deepEqual(t.asked(), ["fixture: startRound game-toss: on"]);
     assert.ok(await until(game, () => rupees(game).length >= 1, 4 * 60), "the first thrown");
     // (it leaves the thrower's hands: the near one's, not the far one's)
@@ -193,11 +226,16 @@ export default {
     assert.ok(Math.hypot(from.x - 100, from.z - 97) < 3, `thrown from the thrower near Link: ${JSON.stringify(from)}`);
   },
 
-  "a host of the game's not in the map: the round is refused, said, and nothing is thrown": async (game: FakeGame, assert) => {
+  "a host of the game's not in the map: the round is refused, said, and nothing is thrown": async (
+    game: FakeGame,
+    assert,
+  ) => {
     const t = await begin(game);
     t.start("game-toss");
     await game.frames(30);
-    assert.deepEqual(t.asked(), ["fixture: startRound game-toss: its host Npc_Test_Thrower (an actor of the game's) is not in this map near Link: nobody throws its targets out"]);
+    assert.deepEqual(t.asked(), [
+      "fixture: startRound game-toss: its host Npc_Test_Thrower (an actor of the game's) is not in this map near Link: nobody throws its targets out",
+    ]);
     assert.equal(rupees(game).length, 0, "no target set out");
     assert.notEqual(game.camera.view?.overridden, true, "no throw");
   },
@@ -206,16 +244,21 @@ export default {
     await begin(game);
     game.setPlayer({ rupees: 4 });
     game.ui.openDebug(game.manifest.id);
-    for (let n = 0; n < 120 && !game.ui.findAll({ kind: "Pressable", label: "Start plain" }).length; n++) await game.frames(1);
+    for (let n = 0; n < 120 && !game.ui.findAll({ kind: "Pressable", label: "Start plain" }).length; n++)
+      await game.frames(1);
     await game.frames(5);
     const texts = game.ui.findAll({ kind: "Text" }).map((n) => String((n as { text?: string }).text ?? ""));
-    assert.ok(texts.some((x) => /cannot start: 10 rupees \(has 4\)/.test(x)), texts.join(" | "));
+    assert.ok(
+      texts.some((x) => /cannot start: 10 rupees \(has 4\)/.test(x)),
+      texts.join(" | "),
+    );
   },
 
   "every button of the debug page shows its words, not an empty box": async (game: FakeGame, assert) => {
     await begin(game);
     game.ui.openDebug(game.manifest.id);
-    for (let n = 0; n < 120 && !game.ui.findAll({ kind: "Pressable", label: "Start plain" }).length; n++) await game.frames(1);
+    for (let n = 0; n < 120 && !game.ui.findAll({ kind: "Pressable", label: "Start plain" }).length; n++)
+      await game.frames(1);
     await game.frames(5);
     assert.ok(game.ui.findAll({ kind: "Pressable", label: "Start plain" }).length, "its Start buttons");
     assert.deepEqual(emptyButtons(game, game.manifest.id), [], "every button shows its words");

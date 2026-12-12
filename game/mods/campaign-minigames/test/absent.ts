@@ -12,7 +12,8 @@ import type { FakeGame } from "longshot/testing";
 /** The siblings named (`"flags"`, `"items"`) are not in this test's game. On a Longshot from before `hasMod` a mod
  *  cannot tell (every sibling is taken as there): the test is skipped, saying so. */
 export function absent(game: FakeGame, ...names: string[]): void {
-  if (typeof (longshot as { hasMod?: unknown }).hasMod !== "function") game.skip("this Longshot has no hasMod: a mod cannot tell a sibling is absent");
+  if (typeof (longshot as { hasMod?: unknown }).hasMod !== "function")
+    game.skip("this Longshot has no hasMod: a mod cannot tell a sibling is absent");
   if (!game.manifest.id.startsWith("system/")) return;
   for (const name of names) game.systemMod(`campaign-${name}`, { absent: true });
 }
@@ -30,4 +31,5 @@ export function beside(game: FakeGame, name: string): void {
 }
 
 /** The lines the tested mod said of its absent siblings ("flags is not here: ... is off"). */
-export const notHere = (game: FakeGame): string[] => game.logs.map((l) => l.text).filter((t) => / is not here: /.test(t));
+export const notHere = (game: FakeGame): string[] =>
+  game.logs.map((l) => l.text).filter((t) => / is not here: /.test(t));
