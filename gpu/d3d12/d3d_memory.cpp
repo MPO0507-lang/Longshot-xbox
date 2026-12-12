@@ -111,6 +111,8 @@ void memory_collect_written() {
     const auto t0 = std::chrono::steady_clock::now();
     uint32_t* pages = nullptr;
     const int64_t n = host->collect_written(&pages);
+    const auto t1 = std::chrono::steady_clock::now();
+    auto t2 = t1;
     if (n < 0 && !watch_absent) {
         watch_absent = true;
         logf("d3d12: the host has no write watch: textures are uploaded once, and what the CPU writes into them later is not seen");
@@ -127,18 +129,24 @@ void memory_collect_written() {
         std::sort(collected_pages.begin(), collected_pages.end());
         collected_pages.erase(std::unique(collected_pages.begin(), collected_pages.end()), collected_pages.end());
         collected_gen = g;
+        t2 = std::chrono::steady_clock::now();
         homes_collected(g - 1);   // (the VRAM mirrors take what was written)
     }
     if (pages) host->free_pages(pages);
-    static double ms;
+    static double ms, walk_ms, copy_ms;   // (copy_ms: the mirrors' part, homes_collected)
     static int64_t calls, found;
-    const int64_t took = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
+    const auto t3 = std::chrono::steady_clock::now();
+    const int64_t took = std::chrono::duration_cast<std::chrono::nanoseconds>(t3 - t0).count();
     ms += (double)took / 1e6;
+    walk_ms += std::chrono::duration<double, std::milli>(t1 - t0).count();
+    if (n > 0) copy_ms += std::chrono::duration<double, std::milli>(t3 - t2).count();
     work_add(kWorkCollect, took, std::max<int64_t>(n, 0) << kPageShift);   // (the frame trace's collect_ms)
     found += std::max<int64_t>(n, 0);
     if (++calls % 600 == 0) {   // (what the collection costs a submit)
-        logf("d3d12: the CPU's writes collected: %.2f ms a submit, %.1f pages", ms / 600, found / 600.0);
-        ms = 0, found = 0;
+        logf("d3d12: the CPU's writes collected: %.3f ms a submit (the host's walk of its marks %.3f, the VRAM mirrors' copies %.3f), "
+             "%.1f pages",
+             ms / 600, walk_ms / 600, copy_ms / 600, found / 600.0);
+        ms = walk_ms = copy_ms = 0, found = 0;
     }
 }
 
