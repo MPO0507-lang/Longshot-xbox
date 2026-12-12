@@ -583,6 +583,9 @@ mod tests {
             "NVIDIA DLSS, Quality 67% (2560x1440)"
         );
         assert_eq!(upscaler_text(&ini(&[("dlss", "2")])), "NVIDIA DLAA, Native");
+        assert_eq!(upscaler_text(&ini(&[("dlss", "8")])), "Intel XeSS Native AA, Native");
+        let xess_toml = toml_lines("[\"system/graphics\"]\ndlss = \"intel-xess-native-aa\"\n").expect("TOML");
+        assert_eq!(upscaler_text(&xess_toml), "Intel XeSS Native AA, Native");
         assert_eq!(upscaler_text(&ini(&[])), "Game's own, Auto (dynamic)");
         assert_eq!(framegen_hdr_text(&ini(&[("frame_generation", "2"), ("hdr", "9")])), "2x / Off");
     }
