@@ -945,7 +945,8 @@ VkFormat supported_vertex_format(VkFormat f) {
 
 // ---- pipeline layouts and pipelines ----
 // (+ the guest page table's address, a task draw's first, and the fallback's two buffer addresses)
-constexpr uint32_t kPushSize = Shader::Backend::SPIRV::MESH_FALLBACK_PUSH_END;
+constexpr uint32_t kBasePushSize = Shader::Backend::SPIRV::MESH_FALLBACK_PUSH_END;
+constexpr uint32_t kPushSize = Shader::Backend::SPIRV::SCENE_GRADE_PUSH_END;
 
 struct DescTemplate {
     VkPipelineLayout layout = VK_NULL_HANDLE;
@@ -1104,7 +1105,8 @@ void ensure_layout(Program& p) {
     }
     p.push_stages = stages;
     for (const Stage& st : p.stages) p.uses_render_area |= st.info.uses_render_area;
-    p.uses_push = p.uses_render_area;
+    for (const Stage& st : p.stages) p.uses_scene_grade |= st.info.uses_scene_grade;
+    p.uses_push = p.uses_render_area || p.uses_scene_grade;
     for (const Stage& st : p.stages) p.uses_push |= st.info.uses_rescaling_uniform;
     // (the page table: compute, and (EvilOOT) the graphics stages, which follow global memory as the fallback)
     for (const Stage& st : p.stages) p.uses_push |= st.info.uses_global_memory;
@@ -7728,6 +7730,7 @@ struct CmdBound {
     DescBound desc;
     VkPipelineLayout push_layout = VK_NULL_HANDLE;
     VkShaderStageFlags push_stages = 0;
+    uint32_t push_size = 0;
     uint8_t push_data[kPushSize]{};
     bool push_valid = false;
     /// Commands recorded by something else bound a pipeline and set state of their own, but no index buffer (a masked
@@ -7751,6 +7754,23 @@ thread_local uint64_t fallback_payload_address = 0, fallback_records_address = 0
 thread_local uint32_t fallback_fit_shift = 0;
 thread_local uint64_t fallback_indirect_input = 0;
 
+// One settings snapshot for the whole draw. All eight raw values fit in the two shader words.
+std::array<uint32_t, 2> scene_grade_words(const LsSettings& s) {
+    constexpr std::array<int, GAME_CURVE_SCENE_PARAMS> defaults{0, 50, 50, 100, 50, 50, 50, 50};
+    constexpr std::array<int, GAME_CURVE_SCENE_PARAMS> minimum{0, 1, 0, 0, 0, 0, 1, 0};
+    constexpr std::array<int, GAME_CURVE_SCENE_PARAMS> maximum{1, 100, 100, 200, 100, 100, 100, 100};
+    const auto values = s.size ? std::array<int, GAME_CURVE_SCENE_PARAMS>{
+        s.hdr_scene_neutral_slope, s.hdr_scene_slope, s.hdr_scene_hue_clip, s.hdr_scene_exposure,
+        s.hdr_scene_highlights, s.hdr_scene_shadows, s.hdr_scene_contrast, s.hdr_scene_saturation
+    } : defaults;
+    std::array<uint32_t, 2> words{};
+    for (size_t slot = 0; slot < values.size(); ++slot) {
+        const auto value = static_cast<uint32_t>(std::clamp(values[slot], minimum[slot], maximum[slot]));
+        words[slot / 4] |= value << ((slot % 4) * 8);
+    }
+    return words;
+}
+
 void push_constants(VkCommandBuffer cmd, const Program& p, const Targets* at, uint32_t fallback_first = 0) {
     checkpoint(cmd, p, at ? 'd' : 'c');
     {   // (frame overlap, vk_replay.cpp: each draw and dispatch counted here, where every one comes by whatever it pushes.
@@ -7762,7 +7782,10 @@ void push_constants(VkCommandBuffer cmd, const Program& p, const Targets* at, ui
         frame_overlap_op(follows);
     }
     if (!p.uses_push) return;   // (most programs read none: a push a draw was ~5% of the replay's commands)
-    uint8_t data[kPushSize]{};
+    // Keep layouts compatible, but upload the grading words only for a shader that reads them.
+    const uint32_t size = p.uses_scene_grade ? kPushSize : kBasePushSize;
+    uint8_t data[kPushSize];
+    std::memset(data, 0, size);
     const float one = 1.0f;
     std::memcpy(data + Shader::Backend::SPIRV::RESCALING_LAYOUT_DOWN_FACTOR_OFFSET, &one, 4);
     {   // (guest memory's page table, for the pointers compute, task and mesh stages follow)
@@ -7789,16 +7812,21 @@ void push_constants(VkCommandBuffer cmd, const Program& p, const Targets* at, ui
         const float ra[4] = {(float)at->width, (float)at->height, 0.0f, 0.0f};
         std::memcpy(data + Shader::Backend::SPIRV::RENDERAREA_LAYOUT_OFFSET, ra, sizeof ra);
     }
+    if (p.uses_scene_grade) {
+        const auto grade = scene_grade_words(settings_now());
+        std::memcpy(data + Shader::Backend::SPIRV::SCENE_GRADE_PUSH_OFFSET, grade.data(), sizeof grade);
+    }
     CmdBound& cb = bound();
     if (cmd_fast_on() && cb.push_valid && cb.push_layout == p.layout && cb.push_stages == p.push_stages &&
-        std::memcmp(cb.push_data, data, kPushSize) == 0)
+        cb.push_size == size && std::memcmp(cb.push_data, data, size) == 0)
         return;
     FINE_N(FC_PUSHC, 1);
-    vkCmdPushConstants(cmd, p.layout, p.push_stages, 0, kPushSize, data);
+    vkCmdPushConstants(cmd, p.layout, p.push_stages, 0, size, data);
     if (cmd_fast_on()) {
         cb.push_layout = p.layout;
         cb.push_stages = p.push_stages;
-        std::memcpy(cb.push_data, data, kPushSize);
+        cb.push_size = size;
+        std::memcpy(cb.push_data, data, size);
         cb.push_valid = true;
     } else {
         cb.push_valid = false;
@@ -11213,7 +11241,7 @@ struct FallbackCompute {
     VkBuffer records = VK_NULL_HANDLE;
     VkDeviceSize offset = 0;   // (its slice)
     VkPipeline task = VK_NULL_HANDLE, mesh = VK_NULL_HANDLE;
-    uint8_t push[kPushSize]{};
+    uint8_t push[kBasePushSize]{};
     std::vector<VkWriteDescriptorSet> writes;
     std::vector<VkDescriptorBufferInfo> bufs;
     std::vector<VkDescriptorImageInfo> imgs;
@@ -11322,7 +11350,7 @@ VkDescriptorSet fallback_pool_set(const Program& p) {
 
 /// The push constants a fallback compute stage is given (push_constants' with no targets), kept for the batch's end
 void fallback_push_data(const Program& p, uint32_t first, uint8_t* data) {
-    std::memset(data, 0, kPushSize);
+    std::memset(data, 0, kBasePushSize);
     if (!p.uses_push) return;
     const float one = 1.0f;
     std::memcpy(data + Shader::Backend::SPIRV::RESCALING_LAYOUT_DOWN_FACTOR_OFFSET, &one, 4);
@@ -17374,7 +17402,7 @@ void fallback_batch_flush(VkCommandBuffer cmd) {
             if (c.set) vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, c.p->layout, 0, 1, &c.set, 0, nullptr);
             else if (!c.writes.empty())
                 vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, c.p->layout, 0, (uint32_t)c.writes.size(), c.writes.data());
-            if (c.p->uses_push) vkCmdPushConstants(cmd, c.p->layout, c.p->push_stages, 0, kPushSize, c.push);
+            if (c.p->uses_push) vkCmdPushConstants(cmd, c.p->layout, c.p->push_stages, 0, kBasePushSize, c.push);
             if (mesh && c.task)   // (the mesh workgroups its task stage counted into the slice's header)
                 vkCmdDispatchIndirect(cmd, c.records, c.offset + (VkDeviceSize)Shader::Backend::SPIRV::MESH_FALLBACK_DISPATCH_WORD * 4);
             else if (const uint32_t n = mesh ? c.mesh_n : c.task_n)

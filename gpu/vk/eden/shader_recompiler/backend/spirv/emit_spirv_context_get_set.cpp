@@ -636,6 +636,18 @@ Id EmitResolutionDownFactor(EmitContext& ctx) {
     }
 }
 
+Id EmitSceneGradeParameter(EmitContext& ctx, u32 slot) {
+    if (!ctx.profile.unified_descriptor_binding) {
+        throw NotImplementedException("Scene grading requires Vulkan push constants");
+    }
+    const Id pointer_type{ctx.TypePointer(spv::StorageClass::PushConstant, ctx.U32[1])};
+    const Id pointer{ctx.OpAccessChain(pointer_type, ctx.scene_grade_push_constants,
+                                      ctx.Const(ctx.scene_grade_member_index), ctx.Const(slot / 4u))};
+    const Id word{ctx.OpLoad(ctx.U32[1], pointer)};
+    const Id value{ctx.OpBitFieldUExtract(ctx.U32[1], word, ctx.Const(slot % 4u * 8u), ctx.Const(8u))};
+    return ctx.OpConvertUToF(ctx.F32[1], value);
+}
+
 Id EmitRenderArea(EmitContext& ctx) {
     if (ctx.profile.unified_descriptor_binding) {
         const Id pointer_type{ctx.TypePointer(spv::StorageClass::PushConstant, ctx.F32[4])};

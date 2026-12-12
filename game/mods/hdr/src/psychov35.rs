@@ -154,8 +154,35 @@ impl Ops for CurveBuilder {
     }
 }
 
-/// PsychoV35 of `scene` (before the exposure), the game's exposure `gain` and its `peak`, over `o`.
-pub fn scene_tone_map<O: Ops>(o: &mut O, scene: [O::F; 3], gain: O::F, peak: O::F) -> [O::F; 3] {
+/// Grading options in the draw parameter order. The manifest supplies their persisted defaults.
+pub(crate) const DEFAULT_GRADE: [(&str, u8); curve::SCENE_PARAMS as usize] = [
+    ("hdr_scene_neutral_slope", 0),
+    ("hdr_scene_slope", 50),
+    ("hdr_scene_hue_clip", 50),
+    ("hdr_scene_exposure", 100),
+    ("hdr_scene_highlights", 50),
+    ("hdr_scene_shadows", 50),
+    ("hdr_scene_contrast", 50),
+    ("hdr_scene_saturation", 50),
+];
+
+fn scene_tone_map<O: Ops>(
+    o: &mut O,
+    scene: [O::F; 3],
+    gain: O::F,
+    peak: O::F,
+    grade: [O::F; curve::SCENE_PARAMS as usize],
+) -> [O::F; 3] {
+    let [neutral_slope, slope, clip, exposure, highlights, shadows, contrast, saturation] = grade;
+    let percent = o.imm(0.01);
+    let centered = o.imm(0.02);
+    let clip = o.mul(clip, percent);
+    let exposure = o.mul(exposure, percent);
+    let slope = o.mul(slope, centered);
+    let highlights = o.mul(highlights, centered);
+    let shadows = o.mul(shadows, centered);
+    let contrast = o.mul(contrast, centered);
+    let saturation = o.mul(saturation, centered);
     let zero = o.imm(0.0);
     let one = o.imm(1.0);
     let min3 = |o: &mut O, v: [O::F; 3]| {
@@ -224,7 +251,6 @@ pub fn scene_tone_map<O: Ops>(o: &mut O, scene: [O::F; 3], gain: O::F, peak: O::
         moved = o.select(negative, flipped, moved);
         moved = o.select(neutral, u[i], moved);
         let delta = o.sub(moved, u[i]);
-        let clip = o.imm(HUE_CLIP);
         bent[i] = o.fma(delta, clip, u[i]);
     }
     let weights = LUMINANCE.map(|w| o.imm(w));
@@ -233,6 +259,8 @@ pub fn scene_tone_map<O: Ops>(o: &mut O, scene: [O::F; 3], gain: O::F, peak: O::
     let y_pos = o.gt(y, zero);
     let bent_pos = o.gt(bent_y, zero);
     let keeps = o.and(y_pos, bent_pos);
+    let clip_on = o.gt(clip, zero);
+    let keeps = o.and(keeps, clip_on);
     let to_y = o.div(y, bent_y);
     for i in 0..3 {
         let scaled = o.mul(bent[i], to_y);
@@ -242,17 +270,54 @@ pub fn scene_tone_map<O: Ops>(o: &mut O, scene: [O::F; 3], gain: O::F, peak: O::
     // The cones' response around the anchors: in at 0.18, out at the game's exposure of 0.18 (midgray as the game has it)
     let mid = o.imm(0.18 * REFERENCE_EXPOSURE);
     let anchor = o.mul(gain, mid);
+    let anchor = o.mul(anchor, exposure);
     let anchor = o.div(anchor, peak);
     let hi = o.imm(MAX_ANCHOR);
     let anchor = o.min(hi, anchor);
     let lo = o.imm(MIN_ANCHOR);
     let anchor = o.max(lo, anchor);
     let rest = o.sub(one, anchor);
-    let cone = o.imm(CONE_EXPONENT);
+    let native_slope = o.eq(neutral_slope, zero);
+    let game_cone = o.imm(CONE_EXPONENT);
+    let cone = o.select(native_slope, game_cone, one);
+    let cone = o.mul(cone, slope);
+    let cone = o.mul(cone, contrast);
     let exponent = o.div(cone, rest);
     let ratio_anchor = o.div(anchor, rest);
     let offset = o.log2(ratio_anchor);
     let mut ratio = mat(o, &TO_RATIO, u);
+    let grade_y = dot3(o, weights, u);
+    let level = o.imm(0.18);
+    let floor = o.imm(1e-8);
+    let grade_y_safe = o.max(grade_y, floor);
+    let light_ratio = o.div(grade_y_safe, level);
+    let stops = o.log2(light_ratio);
+    let strength = tonal_grade(o, stops, highlights, shadows);
+    let keep_light = o.eq(strength, one);
+    let amount = o.div(saturation, contrast);
+    let keep_colour = o.eq(amount, one);
+    let no_saturation = o.eq(saturation, zero);
+    let valid_grade_y = o.gt(grade_y, zero);
+    let level_ratio = o.div(grade_y, level);
+    let mut bounded = amount;
+    for x in ratio {
+        let room = o.sub(level_ratio, x);
+        let room_pos = o.gt(room, zero);
+        let safe_room = o.select(room_pos, room, one);
+        let limit = o.div(level_ratio, safe_room);
+        let capped = o.min(bounded, limit);
+        bounded = o.select(room_pos, capped, bounded);
+    }
+    for x in &mut ratio {
+        let delta = o.sub(*x, level_ratio);
+        let moved = o.fma(delta, bounded, level_ratio);
+        let moved = o.select(keep_colour, *x, moved);
+        let graded = o.mul(moved, strength);
+        let graded = o.select(keep_light, moved, graded);
+        // Remove chroma at zero saturation even when signed RGB has no positive luminance.
+        let ungraded = o.select(no_saturation, zero, *x);
+        *x = o.select(valid_grade_y, graded, ungraded);
+    }
     let mut response = ratio;
     let mut deficit = ratio;
     for i in 0..3 {
@@ -338,7 +403,37 @@ pub fn scene_tone_map<O: Ops>(o: &mut O, scene: [O::F; 3], gain: O::F, peak: O::
         let v = o.add(level, out709[i]);
         out[i] = o.max(v, zero); // (the scene buffer's later passes take no negative)
     }
-    out
+    let visible = o.gt(exposure, zero);
+    out.map(|x| o.select(visible, x, zero))
+}
+
+// Highlights and shadows adjust opposite sides of the existing 18% anchor. A smooth,
+// bounded stop adjustment keeps highlights and shadows independently neutral at 50%.
+fn tonal_grade<O: Ops>(o: &mut O, stops: O::F, highlights: O::F, shadows: O::F) -> O::F {
+    let zero = o.imm(0.0);
+    let one = o.imm(1.0);
+    let lift = o.imm(0.25);
+    let high = o.mul(stops, lift);
+    let high = o.max(zero, high);
+    let high = o.min(one, high);
+    let low = o.neg(stops);
+    let low = o.mul(low, lift);
+    let low = o.max(zero, low);
+    let low = o.min(one, low);
+    let three = o.imm(3.0);
+    let minus_two = o.imm(-2.0);
+    let smooth = |o: &mut O, weight| {
+        let squared = o.mul(weight, weight);
+        let ease = o.fma(minus_two, weight, three);
+        o.mul(squared, ease)
+    };
+    let high = smooth(o, high);
+    let low = smooth(o, low);
+    let high_change = o.sub(highlights, one);
+    let low_change = o.sub(shadows, one);
+    let low = o.mul(low, low_change);
+    let scale = o.fma(high, high_change, low);
+    o.exp2(scale)
 }
 
 /// PsychoV35 as a curve patch's operations.
@@ -346,7 +441,8 @@ pub fn scene_tone_map<O: Ops>(o: &mut O, scene: [O::F; 3], gain: O::F, peak: O::
 pub fn curve() -> Vec<CurveOp> {
     let mut b = CurveBuilder::new();
     let (scene, gain, peak) = b.inputs();
-    let out = scene_tone_map(&mut b, scene, gain, peak);
+    let grade = std::array::from_fn(|slot| b.scene_param(slot as u32, DEFAULT_GRADE[slot].1));
+    let out = scene_tone_map(&mut b, scene, gain, peak, grade);
     b.finish(out)
 }
 

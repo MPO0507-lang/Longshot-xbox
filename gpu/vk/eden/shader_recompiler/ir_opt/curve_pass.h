@@ -34,7 +34,7 @@ struct CurveSpec {
 /// GAME_CURVE_* (vk_shader.cpp asserts they are game.h's)
 enum CurveOp : uint32_t {
     kCurveImm = 1, kCurveAdd, kCurveSub, kCurveMul, kCurveFma, kCurveDiv, kCurveNeg, kCurveAbs, kCurveMin, kCurveMax,
-    kCurveSqrt, kCurveLog2, kCurveExp2, kCurveSelect, kCurveGt, kCurveLt, kCurveEq, kCurveAnd
+    kCurveSqrt, kCurveLog2, kCurveExp2, kCurveSelect, kCurveGt, kCurveLt, kCurveEq, kCurveAnd, kCurveSceneParam
 };
 constexpr uint32_t kCurveInputs = 5;
 
@@ -83,7 +83,7 @@ inline bool MadeOf(const IR::Value& value, const IR::Inst* to) {
 }
 
 /// The curve's operations emitted at ir over inputs (the scene's three channels, the exposure, the peak): the colour
-inline std::array<IR::F32, 3> EmitCurve(IR::IREmitter& ir, const CurveSpec& c, const std::array<IR::F32, 5>& in) {
+inline std::array<IR::F32, 3> EmitCurve(IR::IREmitter& ir, const CurveSpec& c, const std::array<IR::F32, 5>& in, bool& uses_scene_params) {
     std::vector<IR::Value> v(in.begin(), in.end());
     v.reserve(kCurveInputs + c.count);
     const auto f = [&](uint32_t i) { return IR::F32{v[i]}; };
@@ -110,6 +110,10 @@ inline std::array<IR::F32, 3> EmitCurve(IR::IREmitter& ir, const CurveSpec& c, c
         case kCurveLt: r = ir.FPLessThan(f(o[1]), f(o[2])); break;
         case kCurveEq: r = ir.FPEqual(f(o[1]), f(o[2])); break;
         case kCurveAnd: r = ir.LogicalAnd(b(o[1]), b(o[2])); break;
+        case kCurveSceneParam:
+            r = ir.SceneGradeParameter(o[1]);
+            uses_scene_params = true;
+            break;
         default: r = ir.Imm32(0.0f); break;   // (refused before: never)
         }
         v.push_back(r);
@@ -243,7 +247,7 @@ inline const char* CurvePass(IR::Program& program, const CurveSpec& spec) {
     if (adapted) gain = ir.FPMul(gain, IR::F32{adaptation});
     // (a peak under the paper white, or none: the SDR range)
     const IR::F32 safe_peak{ir.FPMax(peak, ir.Imm32(1.0f))};
-    const auto out = EmitCurve(ir, spec, {scene[0], scene[1], scene[2], gain, safe_peak});
+    const auto out = EmitCurve(ir, spec, {scene[0], scene[1], scene[2], gain, safe_peak}, program.info.uses_scene_grade);
     for (int c = 0; c < 3; c++) {
         if (writes[c] != last) {
             list.erase(list.iterator_to(*writes[c]));

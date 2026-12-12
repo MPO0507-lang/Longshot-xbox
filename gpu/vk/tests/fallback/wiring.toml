@@ -97,6 +97,8 @@ has = [
   "c.offset + (VkDeviceSize)Shader::Backend::SPIRV::MESH_FALLBACK_DISPATCH_WORD * 4",
   "fallback_records_address = f->records_address + c.offset;",
   "const uint64_t records_alloc = records + 4096;",
+  "kBasePushSize = Shader::Backend::SPIRV::MESH_FALLBACK_PUSH_END;",
+  "vkCmdPushConstants(cmd, c.p->layout, c.p->push_stages, 0, kBasePushSize, c.push);\n            if (mesh && c.task)",
   "capture_guard.cmd = rt_guard.cmd = history_guard.cmd = after_guard.cmd = each_guard.cmd = VK_NULL_HANDLE;",
 ]
 why = "a batch's draws and stages look in its slice; a draw the batch took has its after-draw guards disarmed"

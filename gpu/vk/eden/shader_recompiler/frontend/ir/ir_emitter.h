@@ -116,6 +116,7 @@ public:
     [[nodiscard]] F32 YDirection();
 
     [[nodiscard]] F32 ResolutionDownFactor();
+    [[nodiscard]] F32 SceneGradeParameter(u32 slot);
 
     [[nodiscard]] F32 RenderAreaWidth();
     [[nodiscard]] F32 RenderAreaHeight();

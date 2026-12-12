@@ -10,6 +10,8 @@ use crate::error::{ApiError, ApiResult};
 
 /// The curve's inputs (`GAME_CURVE_INPUTS`).
 pub const INPUTS: u32 = 5;
+/// Slots in the draw-time scene grading parameters. Values are the raw setting numbers.
+pub const SCENE_PARAMS: u32 = 8;
 /// A curve's operations, at most (`program_hooks.h`'s `kCurveOpsMax`).
 pub const OPS_MAX: usize = 4096;
 /// The constants a patch finds, at least and at most (`kCurveFindMax`).
@@ -56,6 +58,9 @@ pub enum CurveOp {
     Eq(u32, u32),
     /// Both bools.
     And(u32, u32),
+    /// A built-in scene grading parameter and its default used for CPU evaluation.
+    #[doc(hidden)]
+    SceneParam(u32, u8),
 }
 
 /// The operations' names, in `GAME_CURVE_*` order from 1 (a script's `["fma", a, b, c]`).
@@ -87,6 +92,7 @@ impl CurveOp {
             Lt(a, b) => (16, [a, b, 0]),
             Eq(a, b) => (17, [a, b, 0]),
             And(a, b) => (18, [a, b, 0]),
+            SceneParam(slot, default) => (19, [slot, u32::from(default), 0]),
         }
     }
 
@@ -100,7 +106,7 @@ impl CurveOp {
     fn operands(self) -> Vec<(u32, bool)> {
         use CurveOp::*;
         match self {
-            Imm(_) => vec![],
+            Imm(_) | SceneParam(..) => vec![],
             Neg(a) | Abs(a) | Sqrt(a) | Log2(a) | Exp2(a) => vec![(a, false)],
             Add(a, b) | Sub(a, b) | Mul(a, b) | Div(a, b) | Min(a, b) | Max(a, b) | Gt(a, b) | Lt(a, b) | Eq(a, b) => {
                 vec![(a, false), (b, false)]
@@ -127,6 +133,11 @@ pub fn check(ops: &[CurveOp]) -> Result<(), String> {
             && !f.is_finite()
         {
             return Err(format!("operation {i}: a constant is a finite number"));
+        }
+        if let CurveOp::SceneParam(slot, _) = op
+            && *slot >= SCENE_PARAMS
+        {
+            return Err(format!("operation {i}: scene grading slot {slot} is out of range"));
         }
         for (v, want_bool) in op.operands() {
             let Some(&b) = is_bool.get(v as usize) else {
@@ -161,6 +172,17 @@ pub fn encode(ops: &[CurveOp]) -> Vec<u32> {
 /// The curve run on floats, as the renderer emits it (`a / b` as `a * (1 / b)`): the colour from the inputs.
 #[must_use]
 pub fn evaluate(ops: &[CurveOp], inputs: [f32; 5]) -> [f32; 3] {
+    evaluate_scene_params(ops, inputs, None)
+}
+
+/// Runs the curve with the raw grading settings supplied to a scene draw.
+#[doc(hidden)]
+#[must_use]
+pub fn evaluate_scene_params(
+    ops: &[CurveOp],
+    inputs: [f32; 5],
+    params: Option<&[u8; SCENE_PARAMS as usize]>,
+) -> [f32; 3] {
     #[derive(Clone, Copy)]
     enum V {
         F(f32),
@@ -193,6 +215,9 @@ pub fn evaluate(ops: &[CurveOp], inputs: [f32; 5]) -> [f32; 3] {
             Lt(x, y) => V::B(f(&v, x) < f(&v, y)),
             Eq(x, y) => V::B(f(&v, x) == f(&v, y)),
             And(x, y) => V::B(b(&v, x) && b(&v, y)),
+            SceneParam(slot, default) => {
+                V::F(f32::from(params.and_then(|p| p.get(slot as usize)).copied().unwrap_or(default)))
+            }
         };
         v.push(r);
     }
@@ -232,6 +257,11 @@ impl CurveBuilder {
     /// A constant.
     pub fn imm(&mut self, x: f32) -> F {
         F(self.push(CurveOp::Imm(x)))
+    }
+    /// A built-in scene grading parameter. Script curves keep the five original inputs.
+    #[doc(hidden)]
+    pub fn scene_param(&mut self, slot: u32, default: u8) -> F {
+        F(self.push(CurveOp::SceneParam(slot, default)))
     }
     /// a + b.
     pub fn add(&mut self, a: F, b: F) -> F {

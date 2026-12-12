@@ -3,7 +3,7 @@
 #pragma once
 #include <stdint.h>
 
-#define LS_SETTINGS_LAYOUT 0x5e61a249c95068e3ull   /* the fields' hash: a snapshot of another is refused */
+#define LS_SETTINGS_LAYOUT 0xdb9fb78f6c955c30ull   /* the fields' hash: a snapshot of another is refused */
 #define LS_SETTINGS_ID_BYTES 512
 
 /* The game's settings a native side reads, as the game holds them now: the renderer gets one at its start and at
@@ -201,6 +201,14 @@ typedef struct LsSettings {
     int32_t hdr_peak_brightness;             /* hdr_peak_brightness (hdr: renderer) */
     int32_t hdr_contrast;                    /* hdr_contrast (hdr: renderer) */
     int32_t hdr_tone_mapper;                 /* hdr_tone_mapper (hdr: renderer) */
+    int32_t hdr_scene_neutral_slope;         /* hdr_scene_neutral_slope (hdr: renderer) */
+    int32_t hdr_scene_slope;                 /* hdr_scene_slope (hdr: renderer) */
+    int32_t hdr_scene_hue_clip;              /* hdr_scene_hue_clip (hdr: renderer) */
+    int32_t hdr_scene_exposure;              /* hdr_scene_exposure (hdr: renderer) */
+    int32_t hdr_scene_highlights;            /* hdr_scene_highlights (hdr: renderer) */
+    int32_t hdr_scene_shadows;               /* hdr_scene_shadows (hdr: renderer) */
+    int32_t hdr_scene_contrast;              /* hdr_scene_contrast (hdr: renderer) */
+    int32_t hdr_scene_saturation;            /* hdr_scene_saturation (hdr: renderer) */
     int32_t nvn_rec_shift;                   /* nvn_rec_shift (host-settings: host, at the next start) */
     int32_t shadow_bucket;                   /* shadow_bucket (host-settings: host, at the next start) */
     int32_t pad_speaker_buffer_ms;           /* pad_speaker_buffer_ms (host-settings: host) */
@@ -499,6 +507,14 @@ typedef struct LsSettings {
     X(hdr_peak_brightness, "hdr_peak_brightness") \
     X(hdr_contrast, "hdr_contrast") \
     X(hdr_tone_mapper, "hdr_tone_mapper") \
+    X(hdr_scene_neutral_slope, "hdr_scene_neutral_slope") \
+    X(hdr_scene_slope, "hdr_scene_slope") \
+    X(hdr_scene_hue_clip, "hdr_scene_hue_clip") \
+    X(hdr_scene_exposure, "hdr_scene_exposure") \
+    X(hdr_scene_highlights, "hdr_scene_highlights") \
+    X(hdr_scene_shadows, "hdr_scene_shadows") \
+    X(hdr_scene_contrast, "hdr_scene_contrast") \
+    X(hdr_scene_saturation, "hdr_scene_saturation") \
     X(nvn_rec_shift, "nvn_rec_shift") \
     X(shadow_bucket, "shadow_bucket") \
     X(pad_speaker_buffer_ms, "pad_speaker_buffer_ms") \

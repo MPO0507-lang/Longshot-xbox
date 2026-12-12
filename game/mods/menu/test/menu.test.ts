@@ -381,7 +381,7 @@ const STEADY_FRAMES = 60;
 
 // (the settings page's table, docs/user/graphics-and-controls.md: a line for each row of these tabs and the Controls
 //  page, in the layout's order; the Debug tab's lines end it, unchecked here but for Damage taken)
-const TABLE_PAGES = ["display", "hdr_custom", "graphics", "gameplay", "hud_custom", "audio", "controls",
+const TABLE_PAGES = ["display", "hdr_custom", "hdr_scene_grading", "graphics", "gameplay", "hud_custom", "audio", "controls",
   "controls_page", "nfc"];
 // (Save, Restart and Quit are actions with no choice to list; the menu's own lines by their labels)
 const ACTIONS = new Set(["Save", "Restart", "Quit"]);
@@ -430,7 +430,11 @@ const PLACED: Record<string, readonly string[]> = {
     "# accessibility", "colour_vision",
   ],
   hdr_custom: [
-    "hdr_paper_white", "hdr_peak_brightness", "hdr_contrast", "hdr_tone_mapper",
+    "hdr_paper_white", "hdr_peak_brightness", "hdr_contrast", "hdr_tone_mapper", "> hdr_scene_grading",
+  ],
+  hdr_scene_grading: [
+    "hdr_scene_neutral_slope", "hdr_scene_slope", "hdr_scene_hue_clip", "hdr_scene_exposure", "hdr_scene_highlights",
+    "hdr_scene_shadows", "hdr_scene_contrast", "hdr_scene_saturation", "hdr_scene_reset",
   ],
   // (Graphics: Global (the preset, the profile, the frame rate cap, the FPS counter), Upscaling, Neural Rendering, then
   //  Detail as a section, Ray tracing first, and More graphics settings)
@@ -1309,8 +1313,24 @@ export default {
     assert.ok(inOrder(drawnKeys(game), ["hdr", "hdr_custom"]), `HDR on: its link after it: ${drawnKeys(game)}`);
     await press(game, "hdr_custom");
     assert.ok(shows(game, "Customize HDR"), "the page's title");
-    assert.deepEqual(drawnKeys(game), ["@back", "hdr_paper_white", "hdr_peak_brightness", "hdr_contrast",
-      "hdr_tone_mapper"], "the HDR tuning's rows");
+    assert.deepEqual(drawnKeys(game), ["@back", "hdr_paper_white", "hdr_peak_brightness", "hdr_contrast"],
+      "Expanded exposes the output controls");
+    game.menu.setRow("hdr_tone_mapper", { value: 1 });
+    await reread(game);
+    assert.ok(!drawnKeys(game).includes("hdr_scene_grading"), "Expanded hides a stored PsychoV35 choice");
+    game.menu.setRow("hdr", { value: 2 });
+    game.menu.setRow("hdr_tone_mapper", { value: 1 });
+    await reread(game);
+    await press(game, "hdr_scene_grading");
+    assert.ok(shows(game, "Scene grading"), "the grading page");
+    assert.deepEqual(drawnKeys(game), ["@back", ...PLACED.hdr_scene_grading]);
+    await press(game, "hdr_scene_reset");
+    assert.equal((game.menu.asked as string[]).at(-1), "press hdr_scene_reset");
+    await press(game, "@back");
+    assert.ok(shows(game, "Customize HDR"), "Back returns to the HDR page");
+    game.menu.setRow("hdr_tone_mapper", { value: 0 });
+    await reread(game);
+    assert.ok(!drawnKeys(game).includes("hdr_scene_grading"), "Vanilla hides the grading page again");
   },
 
   "Gameplay: the HUD's groups on a page its link shows from Middle 16:9 on": async (game: Game, assert: Assert) => {
@@ -1346,6 +1366,30 @@ export default {
     assert.equal(choices[2], "Original");
     await press(game, "@back");
     assert.ok(drawnKeys(game).includes("anisotropic_filtering"), "Back: the Graphics tab");
+  },
+
+  "search: open HDR grading results follow the active tone mapper": async (game: Game, assert: Assert) => {
+    await started(game, menuDecls(game));
+    const found = () => drawnKeys(game).includes("@result:hdr_scene_exposure");
+    const settle = async () => {
+      await game.frames(300);
+      await drawn(game);
+    };
+    game.menu.setRow("hdr", { value: 2 });
+    game.menu.setRow("hdr_tone_mapper", { value: 1 });
+    await reread(game);
+    game.ui.change(input(game, "@search"), "scene exposure");
+    await settle();
+    assert.ok(found(), "Native PsychoV35 includes Scene exposure");
+    game.menu.setRow("hdr_tone_mapper", { value: 0 });
+    await settle();
+    assert.ok(!found(), "An open search drops Scene exposure when Vanilla is selected");
+    game.menu.setRow("hdr_tone_mapper", { value: 1 });
+    await settle();
+    assert.ok(found(), "An open search restores Scene exposure when PsychoV35 is selected");
+    game.menu.setRow("hdr", { value: 1 });
+    await settle();
+    assert.ok(!found(), "Expanded hides grading when the profile still selects PsychoV35");
   },
 
   "search: finds a setting on any page by its name, and takes you to it": async (game: Game, assert: Assert) => {
@@ -1483,6 +1527,23 @@ export default {
     assert.equal(input(game, "@search").value, "vs");
     await drawn(game);
     assert.ok(drawnKeys(game).includes("@result:vsync"), `V-Sync found: ${drawnKeys(game)}`);
+  },
+
+  "search: keeps a focused result while declarations reload": async (game: Game, assert: Assert) => {
+    const decls = menuDecls(game);
+    await started(game, decls);
+    game.ui.change(input(game, "@search"), "vsync");
+    const result = "@result:vsync";
+    for (let i = 0; i < 120 && (!drawnKeys(game).includes(result) || shows(game, "Searching…")); i++)
+      await game.frames(1);
+    await focusOn(game, result);
+
+    game.menu.declare([{ ...decls[0]!, label: "Updated declaration" }, ...decls.slice(1)]);
+    for (let i = 0; i < 30; i++) {
+      await game.frames(1);
+      assert.ok(drawnKeys(game).includes(result), `V-Sync remains a result on frame ${i}`);
+      assert.equal(focusedKey(game), result, `V-Sync remains focused on frame ${i}`);
+    }
   },
 
   "search: finds mods and what they hold, and takes the Mods tab to each, its control focused": async (game: Game,

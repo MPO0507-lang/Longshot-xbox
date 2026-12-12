@@ -80,7 +80,8 @@ struct Program {
     bool push = false;             // its set is pushed (VK_KHR_push_descriptor)
     VkShaderStageFlags push_stages = 0;
     bool uses_render_area = false;
-    bool uses_push = true;   // (a stage reads the push constants: render area or rescaling)
+    bool uses_scene_grade = false;
+    bool uses_push = true;   // a stage reads the push constants
     bool mesh = false;              // task / mesh stages (VK_EXT_mesh_shader)
     std::shared_ptr<const program_hooks::Curve> curve;   // (longshot) a mod's CURVE hook it takes (vk_shader.cpp curve_for; in its key)
     // its fragment module has global illumination's term (vk_rt.h gi_patch_fragment): its layout has a set 1

@@ -425,6 +425,10 @@ F32 IREmitter::ResolutionDownFactor() {
     return Inst<F32>(Opcode::ResolutionDownFactor);
 }
 
+F32 IREmitter::SceneGradeParameter(u32 slot) {
+    return Inst<F32>(Opcode::SceneGradeParameter, Imm32(slot));
+}
+
 F32 IREmitter::RenderAreaWidth() {
     return F32(CompositeExtract(Inst<Value>(Opcode::RenderArea), 0));
 }

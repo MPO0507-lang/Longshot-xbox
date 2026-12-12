@@ -94,6 +94,7 @@ Id EmitSR_WScaleFactorXY(EmitContext& ctx);
 Id EmitSR_WScaleFactorZ(EmitContext& ctx);
 Id EmitYDirection(EmitContext& ctx);
 Id EmitResolutionDownFactor(EmitContext& ctx);
+Id EmitSceneGradeParameter(EmitContext& ctx, u32 slot);
 Id EmitRenderArea(EmitContext& ctx);
 Id EmitLoadLocal(EmitContext& ctx, Id word_offset);
 void EmitWriteLocal(EmitContext& ctx, Id word_offset, Id value);

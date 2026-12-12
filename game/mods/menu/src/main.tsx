@@ -19,11 +19,11 @@ import type { UiNode } from "longshot/ui";
 import { Link, Page, PageBody, Pages, SubPage, Tabs } from "longshot/ui/kit";
 import * as host from "longshot/settings-host";
 import { event } from "longshot/mods";
-import type { SettingsHostDecl, SettingsHostRow } from "longshot/settings-host";
+import type { SettingsHostDecl } from "longshot/settings-host";
 import { showing, useDecls, warm, useMenu, useRows, useStatus, useStatusOf } from "longshot/settings-host/store";
 import { t } from "longshot/i18n";
 import log from "longshot/log";
-import { BIND_PAGES, MODS_SLOT, MODS_TAB, SHOWN_WITH_ROWS, START, isChecklist, pageKeys, pickOf, sourceOf, tabShown } from "./view.ts";
+import { BIND_PAGES, MODS_SLOT, MODS_TAB, START, isChecklist, layoutOf, pageKeys, pickOf, sourceOf, tabShown } from "./view.ts";
 import type { View } from "./view.ts";
 import type { ModsPlace } from "./mods.ts";
 import { TABS } from "./layout.ts";
@@ -54,19 +54,6 @@ const modsGoto = event<ModsPlace>("goto");
 
 /** The page whose declarations a page shows (the Keyboard and Controller pages: the Controls page's). */
 const readOf = (page: string) => (BIND_PAGES[page] ? "controls_page" : sourceOf(pickOf(page)?.page ?? page));
-
-/** What of the rows the page's layout depends on, one character a key: whether it is read and shown, and for a row a
- *  link shows with, whether it is on. A row's value changing elsewhere leaves it the same, so the page is not laid out
- *  again; only that row's line is drawn. */
-function layoutOf(keys: readonly string[]) {
-  return (rows: readonly (SettingsHostRow | null)[]): string => {
-    let out = "";
-    rows.forEach((r, i) => {
-      out += !r ? "-" : !r.shown ? "0" : SHOWN_WITH_ROWS.has(keys[i] ?? "") && r.value === 0 ? "1" : "2";
-    });
-    return out;
-  };
-}
 
 const own = styles({
   gone: { display: "none" },

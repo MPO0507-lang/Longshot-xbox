@@ -88,7 +88,11 @@ parts = [
 
 [cmdfast_push]
 source = "gpu/vk/vk_draw.cpp"
-block = "void push_constants("
+parts = [
+  { block = "std::array<uint32_t, 2> scene_grade_words(" },
+  { block = "void push_constants(" },
+  { block = "void fallback_push_data(" },
+]
 
 [cmdfast_pending]
 source = "gpu/vk/vk_draw.cpp"

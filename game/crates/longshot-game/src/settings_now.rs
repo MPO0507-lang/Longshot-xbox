@@ -2014,6 +2014,27 @@ fog_sky_scattering_percent = 150
     }
 
     #[test]
+    fn scene_grading_defaults_for_old_profiles_and_tracks_live_edits() {
+        let d = doc("hdr=2\nhdr_tone_mapper=1\nhdr_paper_white=300\n", &[]);
+        let neutral = d.snapshot();
+        assert_eq!(neutral.hdr_scene_neutral_slope, 0);
+        assert_eq!(neutral.hdr_scene_slope, 50);
+        assert_eq!(neutral.hdr_scene_hue_clip, 50);
+        assert_eq!(neutral.hdr_scene_exposure, 100);
+        assert_eq!(neutral.hdr_scene_highlights, 50);
+        assert_eq!(neutral.hdr_scene_shadows, 50);
+        assert_eq!(neutral.hdr_scene_contrast, 50);
+        assert_eq!(neutral.hdr_scene_saturation, 50);
+        d.set_line("hdr_scene_exposure", "83");
+        d.set_line("hdr_scene_saturation", "0");
+        let live = d.snapshot();
+        assert_eq!((live.hdr_scene_exposure, live.hdr_scene_saturation), (83, 0));
+        let restart = next_start(&d).snapshot();
+        assert_eq!((restart.hdr_scene_exposure, restart.hdr_scene_saturation), (83, 0));
+        assert_eq!(restart.hdr_paper_white, 300);
+    }
+
+    #[test]
     fn a_file_with_no_change_is_not_written_and_keeps_its_bytes() {
         let d = doc("", &[]);
         assert!(!d.flush());

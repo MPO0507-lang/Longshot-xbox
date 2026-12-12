@@ -141,7 +141,7 @@ inline bool curve_op_bool(uint32_t op) { return op == GAME_CURVE_GT || op == GAM
 inline int curve_op_args(uint32_t op) {
     switch (op) {
     case GAME_CURVE_IMM: case GAME_CURVE_NEG: case GAME_CURVE_ABS: case GAME_CURVE_SQRT: case GAME_CURVE_LOG2:
-    case GAME_CURVE_EXP2: return 1;
+    case GAME_CURVE_EXP2: case GAME_CURVE_SCENE_PARAM: return 1;
     case GAME_CURVE_ADD: case GAME_CURVE_SUB: case GAME_CURVE_MUL: case GAME_CURVE_DIV: case GAME_CURVE_MIN:
     case GAME_CURVE_MAX: case GAME_CURVE_GT: case GAME_CURVE_LT: case GAME_CURVE_EQ: case GAME_CURVE_AND: return 2;
     case GAME_CURVE_FMA: case GAME_CURVE_SELECT: return 3;
@@ -162,6 +162,9 @@ inline const char* curve_ops_refuse(const uint32_t* ops, uint32_t n) {
             float f;
             std::memcpy(&f, &o[1], 4);
             if (!std::isfinite(f)) return "its curve has a constant that is not a number";
+        } else if (o[0] == GAME_CURVE_SCENE_PARAM) {
+            if (o[1] >= GAME_CURVE_SCENE_PARAMS || o[2] > 255 || o[3])
+                return "its curve has an invalid scene grading parameter";
         } else {
             for (int a = 0; a < args; a++) {
                 if (o[1 + a] >= GAME_CURVE_INPUTS + i) return "its curve uses a value before it is made";

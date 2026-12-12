@@ -570,6 +570,8 @@ EmitContext::EmitContext(const Profile& profile_, const RuntimeInfo& runtime_inf
     u32& texture_binding{is_unified ? bindings.unified : bindings.texture};
     u32& image_binding{is_unified ? bindings.unified : bindings.image};
     AddCapability(spv::Capability::Shader);
+    wants_scene_grade = program.info.uses_scene_grade;
+    wants_scene_grade_in_render_area = program.info.uses_render_area;
     if (runtime_info.mesh_fallback || runtime_info.mesh_fallback_vertex) {
         wants_mesh_fallback = true;   // (before any DefineRescalingInputPushConstant, which is made once)
     }
@@ -645,6 +647,9 @@ EmitContext::EmitContext(const Profile& profile_, const RuntimeInfo& runtime_inf
     DefineAttributeMemAccess(program.info);
     DefineWriteStorageCasLoopFunction(program.info);
     DefineGlobalMemoryFunctions(program.info);
+    if (wants_scene_grade && !program.info.uses_render_area && profile.unified_descriptor_binding) {
+        DefineRescalingInputPushConstant();
+    }
     DefineRescalingInput(program.info);
     DefineRenderArea(program.info);
 }
@@ -1857,6 +1862,12 @@ void EmitContext::DefineRescalingInputPushConstant() {
         members.push_back(U32[1]);
         mesh_fallback_fit_shift_member_index = member_index++;
     }
+    // RenderArea has its own block. If it is present, its block provides the grading values.
+    const bool grade_here = wants_scene_grade && !wants_scene_grade_in_render_area;
+    if (grade_here) {
+        members.push_back(U32[2]);
+        scene_grade_member_index = member_index++;
+    }
     const Id push_constant_struct{TypeStruct(std::span(members.data(), members.size()))};
     Decorate(push_constant_struct, spv::Decoration::Block);
     Name(push_constant_struct, "ResolutionInfo");
@@ -1901,6 +1912,11 @@ void EmitContext::DefineRescalingInputPushConstant() {
     const Id pointer_type{TypePointer(spv::StorageClass::PushConstant, push_constant_struct)};
     rescaling_push_constants = AddGlobalVariable(pointer_type, spv::StorageClass::PushConstant);
     Name(rescaling_push_constants, "rescaling_push_constants");
+    if (grade_here) {
+        MemberDecorate(push_constant_struct, scene_grade_member_index, spv::Decoration::Offset, SCENE_GRADE_PUSH_OFFSET);
+        MemberName(push_constant_struct, scene_grade_member_index, "scene_grade");
+        scene_grade_push_constants = rescaling_push_constants;
+    }
 
     if (profile.supported_spirv >= 0x00010400) {
         interfaces.push_back(rescaling_push_constants);
@@ -1947,11 +1963,15 @@ void EmitContext::DefineRenderArea(const Info& info) {
     }
 
     if (profile.unified_descriptor_binding) {
-        boost::container::static_vector<Id, 1> members{};
+        boost::container::static_vector<Id, 2> members{};
         u32 member_index{0};
 
         members.push_back(F32[4]);
         render_are_member_index = member_index++;
+        if (wants_scene_grade) {
+            members.push_back(U32[2]);
+            scene_grade_member_index = member_index++;
+        }
 
         const Id push_constant_struct{TypeStruct(std::span(members.data(), members.size()))};
         Decorate(push_constant_struct, spv::Decoration::Block);
@@ -1964,6 +1984,12 @@ void EmitContext::DefineRenderArea(const Info& info) {
         render_area_push_constant =
             AddGlobalVariable(pointer_type, spv::StorageClass::PushConstant);
         Name(render_area_push_constant, "render_area_push_constants");
+        if (wants_scene_grade) {
+            MemberDecorate(push_constant_struct, scene_grade_member_index, spv::Decoration::Offset,
+                           SCENE_GRADE_PUSH_OFFSET);
+            MemberName(push_constant_struct, scene_grade_member_index, "scene_grade");
+            scene_grade_push_constants = render_area_push_constant;
+        }
 
         if (profile.supported_spirv >= 0x00010400) {
             interfaces.push_back(render_area_push_constant);

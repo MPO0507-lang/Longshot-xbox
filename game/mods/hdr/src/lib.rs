@@ -27,6 +27,7 @@ pub const ID: &str = "system/hdr";
 pub const HDR: &str = "hdr";
 /// The tone mapper's key: 0 Vanilla, 1 PsychoV35.
 pub const TONE_MAPPER: &str = "hdr_tone_mapper";
+const RESET_GRADE: &str = "hdr_scene_reset";
 /// HDR's Native.
 pub const NATIVE: i64 = 2;
 /// The tone mapper's PsychoV35.
@@ -118,6 +119,12 @@ impl Mod for Hdr {
         if key == HDR || key == TONE_MAPPER {
             self.read(cx);
             self.follow(cx);
+        } else if key == RESET_GRADE {
+            for (key, value) in psychov35::DEFAULT_GRADE {
+                if let Err(error) = cx.settings().set(key, &SettingValue::Int(i64::from(value))) {
+                    cx.api.log(api::services::LogLevel::Warn, &format!("hdr: resetting {key}: {error}"));
+                }
+            }
         }
     }
 
@@ -128,7 +135,7 @@ impl Mod for Hdr {
     }
 }
 
-api::native_mod!(Hdr::default(), keys: [HDR, TONE_MAPPER]);
+api::native_mod!(Hdr::default(), keys: [HDR, TONE_MAPPER, RESET_GRADE]);
 
 #[cfg(test)]
 mod reference;
@@ -143,10 +150,41 @@ mod tests {
         assert_eq!(m.id, ID);
         assert_eq!(m.permissions.as_ref(), ["gfx.curve"]);
         let keys: Vec<&str> = m.settings.iter().map(|s| s.key.as_ref()).collect();
-        assert_eq!(keys, ["hdr", "hdr_paper_white", "hdr_peak_brightness", "hdr_contrast", "hdr_tone_mapper"]);
-        for s in m.settings.iter() {
+        assert_eq!(&keys[..5], ["hdr", "hdr_paper_white", "hdr_peak_brightness", "hdr_contrast", "hdr_tone_mapper"]);
+        assert_eq!(&keys[5..13], psychov35::DEFAULT_GRADE.map(|(key, _)| key));
+        assert_eq!(keys.last(), Some(&RESET_GRADE));
+        for (setting, (_, value)) in m.settings[5..13].iter().zip(psychov35::DEFAULT_GRADE) {
+            assert_eq!(i64::of_value(&setting.default), i64::from(value), "{}", setting.key);
+        }
+        for s in &m.settings[..13] {
             assert!(matches!(s.store, api::settings::Store::Options), "{}", s.key);
         }
+    }
+
+    #[test]
+    fn reset_restores_only_the_grading_settings() {
+        let main = game_sites::MainThread::for_tests();
+        let id = api::ModId::new(ID);
+        let manifest = crate::manifest();
+        let mut services = api::services::Services::for_tests(std::sync::Arc::new(api::disk::MemDisk::new()));
+        let version = api::manifest::Version::parse(&manifest.version, false).unwrap();
+        services.settings.get_mut().declare_native(ID, version, &manifest.settings);
+        let mut cx = services.cx(&main, &id, api::perms::Grants::default());
+        let changed = [1, 65, 30, 125, 65, 35, 60, 25];
+        let mut settings = cx.settings();
+        for ((key, _), value) in psychov35::DEFAULT_GRADE.into_iter().zip(changed) {
+            settings.set(key, &SettingValue::Int(value)).unwrap();
+            assert_eq!(i64::of_value(&settings.get(key).unwrap()), value, "{key} before Reset");
+        }
+        settings.set("hdr_paper_white", &SettingValue::Int(300)).unwrap();
+
+        Hdr::default().setting_changed(&mut cx, RESET_GRADE);
+
+        let settings = cx.settings();
+        for (key, value) in psychov35::DEFAULT_GRADE {
+            assert_eq!(i64::of_value(&settings.get(key).unwrap()), i64::from(value), "{key} after Reset");
+        }
+        assert_eq!(settings.get("hdr_paper_white").unwrap(), SettingValue::Int(300));
     }
 
     #[test]

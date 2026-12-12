@@ -144,7 +144,12 @@ export const PAGES: readonly Panel[] = [
     { heading: "simulated", label: "Simulated grass" },
     { heading: "sun", label: "Shadows" },
   ] },
-  { key: "hdr_custom", label: "Customize HDR", entries: [] },
+  { key: "hdr_custom", label: "Customize HDR", entries: [
+    { link: "hdr_scene_grading", opens: "hdr_scene_grading", label: "Scene grading",
+      after: "hdr_tone_mapper", shownWith: "hdr_tone_mapper",
+      help: "Adjust the 3D scene with Native HDR and PsychoV35." },
+  ] },
+  { key: "hdr_scene_grading", label: "Scene grading", entries: [] },
   { key: "hud_custom", label: "Customize HUD Placement", entries: [] },
   { key: "developer", label: "Developer", from: { tab: "debug", section: "developer" }, entries: [] },
   { key: "fog_settings", label: "Volumetric Fog", entries: [

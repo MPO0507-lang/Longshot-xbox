@@ -249,6 +249,24 @@ const THROUGH_UPSCALER: u8 = 3;
 const THROUGH_CHOICE: u8 = 4;
 
 #[test]
+fn scene_grading_rows_are_only_visible_for_native_psychov35() {
+    let decls = declared();
+    let rows: Vec<_> = decls.iter().filter(|(key, _)| key.starts_with("hdr_scene_")).collect();
+    assert_eq!(rows.len(), 9);
+    let mut at = At::new();
+    for hdr in [0, 1, 2] {
+        for tone in [0, 1] {
+            at.settings.insert("hdr", hdr);
+            at.settings.insert("hdr_tone_mapper", tone);
+            for (key, row) in &rows {
+                let hidden = at.ctx(0, |ctx| row.hide_when.as_ref().is_some_and(|expr| expr.eval(ctx).truth()));
+                assert_eq!(hidden, hdr != 2 || tone != 1, "{key}, HDR {hdr}, tone mapper {tone}");
+            }
+        }
+    }
+}
+
+#[test]
 fn dlss_fg_through_follows_the_renderers_row_state() {
     let d = declared();
     let mut a = At::new();

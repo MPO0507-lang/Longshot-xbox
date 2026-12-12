@@ -307,6 +307,10 @@ public:
     u32 rescaling_textures_member_index{};
     u32 rescaling_images_member_index{};
     u32 rescaling_downfactor_member_index{};
+    bool wants_scene_grade{};
+    bool wants_scene_grade_in_render_area{};
+    Id scene_grade_push_constants{};
+    u32 scene_grade_member_index{};
     u32 guest_pages_member_index{};   // (longshot: GUEST_PAGES_PUSH_OFFSET's member, compute only)
     bool wants_guest_pages{};
     Id probe_log{};   // (EvilOOT, RX_VK_BLOCK_PROBE: the miss log's U32 storage buffer, per-block entry counters at word 128+)

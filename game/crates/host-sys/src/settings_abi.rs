@@ -5,7 +5,7 @@
 //! hands to the renderer and the host.
 
 /// The fields' hash (`LS_SETTINGS_LAYOUT`): a snapshot of another layout is refused.
-pub const LAYOUT: u64 = 0x5e61a249c95068e3;
+pub const LAYOUT: u64 = 0xdb9fb78f6c955c30;
 /// The bytes of a device's id field, its NUL included.
 pub const ID_BYTES: usize = 512;
 
@@ -205,6 +205,14 @@ pub struct LsSettings {
     pub hdr_peak_brightness: i32,
     pub hdr_contrast: i32,
     pub hdr_tone_mapper: i32,
+    pub hdr_scene_neutral_slope: i32,
+    pub hdr_scene_slope: i32,
+    pub hdr_scene_hue_clip: i32,
+    pub hdr_scene_exposure: i32,
+    pub hdr_scene_highlights: i32,
+    pub hdr_scene_shadows: i32,
+    pub hdr_scene_contrast: i32,
+    pub hdr_scene_saturation: i32,
     pub nvn_rec_shift: i32,
     pub shadow_bucket: i32,
     pub pad_speaker_buffer_ms: i32,
@@ -341,7 +349,7 @@ pub struct LsSettings {
 }
 
 /// Each setting the snapshot holds: (its key, its codec, its readers, restart).
-pub static SETTINGS: [(&str, &str, &[&str], bool); 315] = [
+pub static SETTINGS: [(&str, &str, &[&str], bool); 323] = [
     ("output_device", "device", &["host"], false),
     ("audio_output", "int", &["host"], true),
     ("microphone", "mic", &["host"], false),
@@ -524,6 +532,14 @@ pub static SETTINGS: [(&str, &str, &[&str], bool); 315] = [
     ("hdr_peak_brightness", "int", &["renderer"], false),
     ("hdr_contrast", "int", &["renderer"], false),
     ("hdr_tone_mapper", "int", &["renderer"], false),
+    ("hdr_scene_neutral_slope", "int", &["renderer"], false),
+    ("hdr_scene_slope", "int", &["renderer"], false),
+    ("hdr_scene_hue_clip", "int", &["renderer"], false),
+    ("hdr_scene_exposure", "int", &["renderer"], false),
+    ("hdr_scene_highlights", "int", &["renderer"], false),
+    ("hdr_scene_shadows", "int", &["renderer"], false),
+    ("hdr_scene_contrast", "int", &["renderer"], false),
+    ("hdr_scene_saturation", "int", &["renderer"], false),
     ("nvn_rec_shift", "int", &["host"], true),
     ("shadow_bucket", "int", &["host"], true),
     ("pad_speaker_buffer_ms", "int", &["host"], false),
@@ -855,6 +871,14 @@ impl LsSettings {
             hdr_peak_brightness: 0,
             hdr_contrast: 0,
             hdr_tone_mapper: 0,
+            hdr_scene_neutral_slope: 0,
+            hdr_scene_slope: 0,
+            hdr_scene_hue_clip: 0,
+            hdr_scene_exposure: 0,
+            hdr_scene_highlights: 0,
+            hdr_scene_shadows: 0,
+            hdr_scene_contrast: 0,
+            hdr_scene_saturation: 0,
             nvn_rec_shift: 0,
             shadow_bucket: 0,
             pad_speaker_buffer_ms: 0,
@@ -1176,6 +1200,14 @@ impl LsSettings {
             "hdr_peak_brightness" => self.hdr_peak_brightness = v,
             "hdr_contrast" => self.hdr_contrast = v,
             "hdr_tone_mapper" => self.hdr_tone_mapper = v,
+            "hdr_scene_neutral_slope" => self.hdr_scene_neutral_slope = v,
+            "hdr_scene_slope" => self.hdr_scene_slope = v,
+            "hdr_scene_hue_clip" => self.hdr_scene_hue_clip = v,
+            "hdr_scene_exposure" => self.hdr_scene_exposure = v,
+            "hdr_scene_highlights" => self.hdr_scene_highlights = v,
+            "hdr_scene_shadows" => self.hdr_scene_shadows = v,
+            "hdr_scene_contrast" => self.hdr_scene_contrast = v,
+            "hdr_scene_saturation" => self.hdr_scene_saturation = v,
             "nvn_rec_shift" => self.nvn_rec_shift = v,
             "shadow_bucket" => self.shadow_bucket = v,
             "pad_speaker_buffer_ms" => self.pad_speaker_buffer_ms = v,
@@ -1499,6 +1531,14 @@ impl LsSettings {
             "hdr_peak_brightness" => self.hdr_peak_brightness,
             "hdr_contrast" => self.hdr_contrast,
             "hdr_tone_mapper" => self.hdr_tone_mapper,
+            "hdr_scene_neutral_slope" => self.hdr_scene_neutral_slope,
+            "hdr_scene_slope" => self.hdr_scene_slope,
+            "hdr_scene_hue_clip" => self.hdr_scene_hue_clip,
+            "hdr_scene_exposure" => self.hdr_scene_exposure,
+            "hdr_scene_highlights" => self.hdr_scene_highlights,
+            "hdr_scene_shadows" => self.hdr_scene_shadows,
+            "hdr_scene_contrast" => self.hdr_scene_contrast,
+            "hdr_scene_saturation" => self.hdr_scene_saturation,
             "nvn_rec_shift" => self.nvn_rec_shift,
             "shadow_bucket" => self.shadow_bucket,
             "pad_speaker_buffer_ms" => self.pad_speaker_buffer_ms,

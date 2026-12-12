@@ -10,14 +10,14 @@
 
 import { memo, styles, useEvent, useFrame, useMemo, useRef, useState, useSyncExternalStore } from "longshot/ui";
 import { Link, Note, SearchField, SubPage, searchItems } from "longshot/ui/kit";
-import { keptRow, useDecls } from "longshot/settings-host/store";
+import { keptRow, useDecls, useRows } from "longshot/settings-host/store";
 import type { SettingsHostDecl } from "longshot/settings-host";
 import { t } from "longshot/i18n";
 import * as mods from "longshot/mods-host";
 import type { ModsHostTab } from "longshot/mods-host";
 import { modEntries, settingEntries } from "./mods.ts";
 import type { ModsEntry } from "./mods.ts";
-import { SEARCHED, fitHelp, modsPart, pageKeys, searchIndex, searchPart } from "./view.ts";
+import { SEARCHED, fitHelp, layoutOf, modsPart, pageKeys, searchIndex, searchPart } from "./view.ts";
 import type { Found, Place, SearchPart } from "./view.ts";
 import { lay } from "./shared.ts";
 import { POWER_KEYS } from "./rows.tsx";
@@ -83,6 +83,7 @@ const Result = memo(function Result({ r, path, first, placeOf, go }: { r: Found;
 /** A page's part of the index, of those declarations. */
 interface Made {
   readonly of: SettingsHostDecl[];
+  readonly layout: string;
   readonly part: SearchPart;
 }
 
@@ -110,6 +111,12 @@ function FinderOf({ onShow }: { onShow: (shown: Shown) => void }) {
   // (SEARCHED never changes: a hook for each, in the same order every time; null: not asked for yet)
   const read: (SettingsHostDecl[] | undefined)[] =
     SEARCHED.map((page, i) => useDecls(i < asked ? page : null, lay, pageKeys, false));
+  const layouts = SEARCHED.map((page, i) => {
+    const decls = read[i];
+    const keys = useMemo(() => decls ? pageKeys(decls, page) : [], [decls, page]);
+    const select = useMemo(() => layoutOf(keys), [keys]);
+    return useRows(keys, select);
+  });
   const state = useRef({ made: [] as Made[], next: null as Made | null, query: "", still: 0,
     /** The Mods tab's parts in the index; those being made from a later read; its entries not made yet; whether it is
      *  to be read (again); whether it has been made whole. */
@@ -137,8 +144,8 @@ function FinderOf({ onShow }: { onShow: (shown: Shown) => void }) {
       return;
     }
     at.still++;
-    // (a page read again, at a new generation: made again from there)
-    const stale = at.made.findIndex((m, i) => read[i] !== undefined && read[i] !== m.of);
+    // Keep indexed results while a new generation's declarations are still being read.
+    const stale = at.made.findIndex((m, i) => read[i] !== undefined && (read[i] !== m.of || layouts[i] !== m.layout));
     if (stale >= 0) {
       at.made.length = stale;
       at.next = null;
@@ -215,7 +222,7 @@ function FinderOf({ onShow }: { onShow: (shown: Shown) => void }) {
       const i = at.made.length;
       const decls = read[i];
       if (decls)
-        at.next = { of: decls, part: searchPart(SEARCHED[i]!, decls, keptRow, POWER_KEYS) };
+        at.next = { of: decls, layout: layouts[i]!, part: searchPart(SEARCHED[i]!, decls, keptRow, POWER_KEYS) };
       else if (i < SEARCHED.length && asked <= i)
         setAsked(i + 1);
     }

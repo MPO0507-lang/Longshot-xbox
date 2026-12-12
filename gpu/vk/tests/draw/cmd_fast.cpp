@@ -1,6 +1,7 @@
 // RX_VK_CMD_FAST (vk_draw.cpp, cut): descriptor update templates, push-constant dedup, the pass's rt_serial shortcut and
 // draw_hazards' empty-sample exit, each with the switch off as before; and where the recorder and loader carry them.
 #include "check.h"
+#include "game/settings_abi.h"
 #include "std_all.h"
 #include <iterator>
 #include <array>
@@ -8,16 +9,22 @@
 #define EXPECT(x) CHECK_MESSAGE((x), #x)
 namespace Shader::Backend::SPIRV {
 constexpr uint32_t RENDERAREA_LAYOUT_OFFSET = 0;
-constexpr uint32_t RESCALING_LAYOUT_DOWN_FACTOR_OFFSET = 16;
-constexpr uint32_t GUEST_PAGES_PUSH_OFFSET = 24;
-constexpr uint32_t MESH_FIRST_PUSH_OFFSET = 32;
-constexpr uint32_t MESH_FALLBACK_PAYLOAD_PUSH_OFFSET = 40;
-constexpr uint32_t MESH_FALLBACK_RECORDS_PUSH_OFFSET = 48;
-constexpr uint32_t MESH_FALLBACK_INDIRECT_INPUT_PUSH_OFFSET = 56;
-constexpr uint32_t MESH_FALLBACK_FIT_SHIFT_PUSH_OFFSET = 64;
-constexpr uint32_t MESH_FALLBACK_PUSH_END = 72;
+constexpr uint32_t RESCALING_LAYOUT_DOWN_FACTOR_OFFSET = 32;
+constexpr uint32_t GUEST_PAGES_PUSH_OFFSET = 48;
+constexpr uint32_t MESH_FIRST_PUSH_OFFSET = 56;
+constexpr uint32_t MESH_FALLBACK_PAYLOAD_PUSH_OFFSET = 64;
+constexpr uint32_t MESH_FALLBACK_RECORDS_PUSH_OFFSET = 72;
+constexpr uint32_t MESH_FALLBACK_INDIRECT_INPUT_PUSH_OFFSET = 80;
+constexpr uint32_t MESH_FALLBACK_FIT_SHIFT_PUSH_OFFSET = 88;
+constexpr uint32_t MESH_FALLBACK_PUSH_END = 96;
+constexpr uint32_t SCENE_GRADE_PUSH_OFFSET = MESH_FALLBACK_PUSH_END;
+constexpr uint32_t SCENE_GRADE_PUSH_END = SCENE_GRADE_PUSH_OFFSET + 8;
 }
-constexpr uint32_t kPushSize = Shader::Backend::SPIRV::MESH_FALLBACK_PUSH_END;
+constexpr uint32_t kBasePushSize = Shader::Backend::SPIRV::MESH_FALLBACK_PUSH_END;
+constexpr uint32_t kPushSize = Shader::Backend::SPIRV::SCENE_GRADE_PUSH_END;
+constexpr size_t GAME_CURVE_SCENE_PARAMS = 8;
+static LsSettings g_scene_settings{};
+static const LsSettings& settings_now() { return g_scene_settings; }
 static bool g_cmd_fast = true;
 bool cmd_fast_on() { return g_cmd_fast; }
 struct Texture { uint32_t id = 0; VkImage image = VK_NULL_HANDLE; VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -28,7 +35,8 @@ struct Program {
     uint64_t key = 0x1234;
     VkPipelineLayout layout = VK_NULL_HANDLE;
     VkShaderStageFlags push_stages = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
-    bool uses_push = true, uses_render_area = false, fallback = false, fallback_task = false, compute = false;
+    bool uses_push = true, uses_render_area = false, uses_scene_grade = false;
+    bool fallback = false, fallback_task = false, compute = false;
     std::vector<Stage> stages;
 };
 struct NvnState { uint64_t rt_serial = 1; };
@@ -85,6 +93,7 @@ struct DescWriter {
 struct CmdBound {
     VkPipelineLayout push_layout = VK_NULL_HANDLE;
     VkShaderStageFlags push_stages = 0;
+    uint32_t push_size = 0;
     uint8_t push_data[kPushSize]{};
     bool push_valid = false;
     void reset_keeping_index() {
@@ -104,14 +113,17 @@ static std::vector<Texture*>& gfx_depth_sampled() { return g_gfx_depth_sampled; 
 static int g_push_calls = 0;
 static VkPipelineLayout g_last_push_layout = VK_NULL_HANDLE;
 static VkShaderStageFlags g_last_push_stages = 0;
+static uint32_t g_last_push_size = 0;
 static std::array<uint8_t, kPushSize> g_last_push_data{};
 static void vkCmdPushConstants(VkCommandBuffer, VkPipelineLayout layout, VkShaderStageFlags stages,
                                uint32_t offset, uint32_t size, const void* values) {
-    EXPECT(offset == 0 && size == kPushSize);
+    REQUIRE(offset == 0);
+    REQUIRE((size == kBasePushSize || size == kPushSize));
+    g_last_push_size = size;
     g_push_calls++;
     g_last_push_layout = layout;
     g_last_push_stages = stages;
-    std::memcpy(g_last_push_data.data(), values, kPushSize);
+    std::memcpy(g_last_push_data.data(), values, size);
 }
 #define FINE_N(c, n) ((void)0)
 static void checkpoint(VkCommandBuffer, const Program&, char) {}
@@ -258,6 +270,54 @@ TEST_CASE("push constants pushed again only when layout, stages or data change; 
     EXPECT(g_push_calls == 8);
     push_constants(cmd, p2, &at1);
     EXPECT(g_push_calls == 9);
+}
+
+TEST_CASE("scene grading sends eight live bytes and leaves ordinary and deferred push widths alone") {
+    g_cmd_fast = true;
+    g_cb.reset();
+    g_push_calls = 0;
+    g_scene_settings = {};
+    g_last_push_data.fill(0xff);
+    const auto cmd = H<VkCommandBuffer>(0x1);
+    Program program;
+    push_constants(cmd, program, nullptr);
+    EXPECT(g_push_calls == 1 && g_last_push_size == kBasePushSize);
+    EXPECT(g_last_push_data[kBasePushSize] == 0xff);
+    push_constants(cmd, program, nullptr);
+    EXPECT(g_push_calls == 1);
+
+    const auto expect_grade = [](const std::array<uint8_t, GAME_CURVE_SCENE_PARAMS>& bytes, int uploads) {
+        EXPECT(g_last_push_size == kPushSize && g_push_calls == uploads);
+        EXPECT(std::equal(bytes.begin(), bytes.end(), g_last_push_data.begin() + kBasePushSize));
+    };
+    program.uses_scene_grade = true;
+    push_constants(cmd, program, nullptr);
+    expect_grade({0, 50, 50, 100, 50, 50, 50, 50}, 2);
+    g_scene_settings.size = sizeof(LsSettings);
+    g_scene_settings.hdr_scene_neutral_slope = 1;
+    g_scene_settings.hdr_scene_slope = 11;
+    g_scene_settings.hdr_scene_hue_clip = 22;
+    g_scene_settings.hdr_scene_exposure = 133;
+    g_scene_settings.hdr_scene_highlights = 44;
+    g_scene_settings.hdr_scene_shadows = 55;
+    g_scene_settings.hdr_scene_contrast = 66;
+    g_scene_settings.hdr_scene_saturation = 77;
+    push_constants(cmd, program, nullptr);
+    expect_grade({1, 11, 22, 133, 44, 55, 66, 77}, 3);
+    g_scene_settings.hdr_scene_shadows = 88;
+    push_constants(cmd, program, nullptr);
+    expect_grade({1, 11, 22, 133, 44, 88, 66, 77}, 4);
+    push_constants(cmd, program, nullptr);
+    expect_grade({1, 11, 22, 133, 44, 88, 66, 77}, 4);
+    program.uses_scene_grade = false;
+    push_constants(cmd, program, nullptr);
+    EXPECT(g_push_calls == 5 && g_last_push_size == kBasePushSize);
+
+    std::array<uint8_t, kPushSize> deferred{};
+    deferred.fill(0xff);
+    fallback_push_data(program, 0, deferred.data());
+    EXPECT(deferred[kBasePushSize - 1] == 0);
+    EXPECT(deferred[kBasePushSize] == 0xff);
 }
 
 TEST_CASE("a pass kept by its targets' serial; draw_hazards' empty-sample exit still ends a pass an earlier draw sampled") {

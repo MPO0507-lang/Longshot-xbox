@@ -68,6 +68,10 @@ pub const GAME_CURVE_LT: u32 = 16;
 pub const GAME_CURVE_EQ: u32 = 17;
 /// Both bools.
 pub const GAME_CURVE_AND: u32 = 18;
+/// Read a raw scene grading parameter. The first word is the slot and the second is the CPU evaluator's fallback.
+pub const GAME_CURVE_SCENE_PARAM: u32 = 19;
+/// The two pushed words hold eight scene grading bytes.
+pub const GAME_CURVE_SCENE_PARAMS: u32 = 8;
 
 /// `GameTargetShape` of `game.h`.
 #[repr(C)]
@@ -322,6 +326,9 @@ mod tests {
             assert_eq!(NAMES[code as usize - 1], name);
         }
         assert_eq!(GAME_CURVE_INPUTS, INPUTS);
+        use api::services::curve::{CurveOp, SCENE_PARAMS, encode};
+        assert_eq!(GAME_CURVE_SCENE_PARAMS, SCENE_PARAMS);
+        assert_eq!(encode(&[CurveOp::SceneParam(7, 50)]), [GAME_CURVE_SCENE_PARAM, 7, 50, 0]);
     }
 
     #[test]

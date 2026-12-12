@@ -253,3 +253,58 @@ fn the_curve_is_renodx_psychov35() {
     }
     assert!(worst <= 2e-4);
 }
+
+#[test]
+fn live_scene_grade_uses_each_parameter_and_recovers_the_default() {
+    let ops = psychov35::curve();
+    let stock = psychov35::DEFAULT_GRADE.map(|(_, value)| value);
+    let evaluate =
+        |scene, grade: &[u8; curve::SCENE_PARAMS as usize]| curve::evaluate_scene_params(&ops, scene, Some(grade));
+    let scenes = [
+        [0.018, 0.018, 0.018, 1.0, 5.0],
+        [0.18, 0.18, 0.18, 1.0, 5.0],
+        [1.0, 1.0, 1.0, 1.0, 5.0],
+        [4.0, 0.9, 0.15, 1.0, 5.0],
+    ];
+    let alternatives = [1, 1, 0, 200, 100, 100, 1, 0];
+    for (slot, value) in alternatives.into_iter().enumerate() {
+        let mut graded = stock;
+        graded[slot] = value;
+        assert!(scenes.iter().any(|&scene| evaluate(scene, &graded) != evaluate(scene, &stock)), "slot {slot}");
+        assert!(scenes.iter().all(|&scene| evaluate(scene, &graded).into_iter().all(f32::is_finite)));
+    }
+    let mut shadows = stock;
+    shadows[5] = 100;
+    assert!(evaluate(scenes[0], &shadows)[0] > evaluate(scenes[0], &stock)[0]);
+    let mut highlights = stock;
+    highlights[4] = 100;
+    assert!(evaluate(scenes[2], &highlights)[0] > evaluate(scenes[2], &stock)[0]);
+    assert_eq!(evaluate(scenes[1], &shadows), evaluate(scenes[1], &stock));
+    assert_eq!(evaluate(scenes[1], &highlights), evaluate(scenes[1], &stock));
+
+    let mut zero = stock;
+    zero[3] = 0;
+    assert_eq!(evaluate(scenes[3], &zero), [0.0; 3]);
+    for scene in scenes {
+        assert_eq!(evaluate(scene, &stock).map(f32::to_bits), curve::evaluate(&ops, scene).map(f32::to_bits));
+    }
+}
+
+#[test]
+fn zero_saturation_removes_chroma_from_signed_scene_values() {
+    let ops = psychov35::curve();
+    let stock = psychov35::DEFAULT_GRADE.map(|(_, value)| value);
+    let mut gray = stock;
+    gray[7] = 0;
+    for scene in [[1.0, -0.4, 0.0, 1.0, 5.0], [1.0, -0.1, 0.0, 1.0, 5.0]] {
+        let original = curve::evaluate_scene_params(&ops, scene, Some(&stock));
+        assert!(original.iter().all(|v| v.is_finite()));
+        assert!((original[0] - original[1]).abs() > 1e-4, "{scene:?} is chromatic at default: {original:?}");
+        let result = curve::evaluate_scene_params(&ops, scene, Some(&gray));
+        assert!(result.iter().all(|v| v.is_finite()));
+        assert!(
+            (result[0] - result[1]).abs() < 1e-5 && (result[1] - result[2]).abs() < 1e-5,
+            "{scene:?} at zero saturation gives {result:?}"
+        );
+    }
+}

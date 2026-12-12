@@ -49,6 +49,10 @@ constexpr u32 MESH_FALLBACK_INDIRECT_INPUT_PUSH_OFFSET = MESH_FALLBACK_PUSH_OFFS
 // fallback_overlap_on: 2^shift draws share the records area, each a slice of its own, its header at the slice's start)
 constexpr u32 MESH_FALLBACK_FIT_SHIFT_PUSH_OFFSET = MESH_FALLBACK_PUSH_OFFSET + 24;
 constexpr u32 MESH_FALLBACK_PUSH_END = MESH_FALLBACK_PUSH_OFFSET + 32;
+// Eight scene grading values, each an unsigned byte, in two words.
+constexpr u32 SCENE_GRADE_PUSH_OFFSET = MESH_FALLBACK_PUSH_END;
+constexpr u32 SCENE_GRADE_PUSH_END = SCENE_GRADE_PUSH_OFFSET + 2 * sizeof(u32);
+static_assert(SCENE_GRADE_PUSH_END <= 128);  // Vulkan's guaranteed minimum.
 // (longshot) the fallback's mesh workgroups a draw can run: each a slot, a word of the payload buffer saying whether its task
 // started it; then each task workgroup's payload. It was 1024, a record block each, and Ocarina's floor grass (433 tasks of
 // 32 slots) lost 13 of 14 meshlets. At 16384, Hyrule Field's far trees (3cb76827/4f0c0b40: 721 tasks of 32) lost the tasks

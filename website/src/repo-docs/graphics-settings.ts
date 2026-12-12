@@ -59,6 +59,7 @@ export const BADGES = [
   { test: /\bshown while Labels over chests and Skulltulas is On\b/i, label: 'While chest and Skulltula labels are on', shown: true },
   { test: /\bshown while the FPS counter is on\b/i, label: 'While the FPS counter is on', shown: true },
   { test: /while HDR is on/i, label: 'While HDR is on', shown: true },
+  { test: /\bshown while HDR is Native and the tone mapper is PsychoV35\b/i, label: 'With Native HDR and PsychoV35', shown: true },
   { test: /\bwith HDR set to Native\b/i, label: 'With HDR on Native', shown: true },
   { test: /\bwith User selected\b/i, label: 'With User selected', shown: true },
   { test: /only in builds with/i, label: 'Depends on GPU and build', shown: true },
@@ -75,10 +76,11 @@ export function readManifests(texts) {
 // (the pages the table lists with a tab's rows, each page a section of its own: those that hold a section of a tab
 // (layout.ts `from`), and the Customize pages of HDR and the HUD, which a link of their tab opens
 // (game/mods/menu/test/menu.test.ts TABLE_PAGES); the FPS counter's and DLSS 5's pages ride on their links' lines)
-const CUSTOMIZE_PAGES = ['hdr_custom', 'hud_custom'];
+const CUSTOMIZE_ROOT = { hdr_custom: 'hdr_custom', hdr_scene_grading: 'hdr_custom', hud_custom: 'hud_custom' };
 const linkTab = key => TABS.find(tab => tab.entries.some(entry => typeof entry === 'object' && 'link' in entry && entry.link === key));
 const TABLE_PAGES = PAGES.flatMap(panel => {
-  const tab = TAB_NAMES[panel.from?.tab ?? (CUSTOMIZE_PAGES.includes(panel.key) ? linkTab(panel.key)?.key : '')];
+  const root = CUSTOMIZE_ROOT[panel.key];
+  const tab = TAB_NAMES[panel.from?.tab ?? (root ? linkTab(root)?.key : '')];
   return tab ? [{ panel, tab }] : [];
 });
 

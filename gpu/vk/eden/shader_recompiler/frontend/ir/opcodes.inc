@@ -75,6 +75,7 @@ OPCODE(SR_WScaleFactorXY,                                   U32,                
 OPCODE(SR_WScaleFactorZ,                                    U32,                                                                                            )
 OPCODE(YDirection,                                          F32,                                                                                            )
 OPCODE(ResolutionDownFactor,                                F32,                                                                                            )
+OPCODE(SceneGradeParameter,                                 F32,            U32                                                                             )
 OPCODE(RenderArea,                                          F32x4,                                                                                          )
 
 // Undefined

@@ -83,6 +83,138 @@ help = "With Native, how the game's scene meets the peak brightness. Vanilla: th
 store = "options"
 presetExempt = true
 abi = ["renderer"]
-shownIf = "hdr"
-shownIn = [2]
+hideWhen = "hdr != 2"
 place = { tab = "hdr_custom", order = 50 }
+
+[[settings]]
+id = "hdr_scene_neutral_slope"
+type = "choice"
+options = ["On", "Off"]
+label = "Match game tone slope"
+help = "Use the game's measured tone slope as PsychoV35's starting point."
+store = "options"
+presetExempt = true
+abi = ["renderer"]
+hideWhen = "hdr != 2 || hdr_tone_mapper != 1"
+place = { tab = "hdr_scene_grading", order = 10 }
+
+[[settings]]
+id = "hdr_scene_slope"
+type = "slider"
+min = 1
+max = 100
+step = 1
+default = 50
+unit = "%"
+label = "Tone slope"
+help = "Changes how steeply the tone curve rises around mid grey."
+store = "options"
+presetExempt = true
+abi = ["renderer"]
+hideWhen = "hdr != 2 || hdr_tone_mapper != 1"
+place = { tab = "hdr_scene_grading", order = 20 }
+
+[[settings]]
+id = "hdr_scene_hue_clip"
+type = "slider"
+min = 0
+max = 100
+step = 1
+default = 50
+unit = "%"
+label = "Hue clip emulation"
+help = "How much of the game's hue shift in bright colours to keep."
+store = "options"
+presetExempt = true
+abi = ["renderer"]
+hideWhen = "hdr != 2 || hdr_tone_mapper != 1"
+place = { tab = "hdr_scene_grading", order = 30 }
+
+[[settings]]
+id = "hdr_scene_exposure"
+type = "slider"
+min = 0
+max = 200
+step = 1
+default = 100
+unit = "%"
+label = "Scene exposure"
+help = "Changes the brightness of the 3D scene. 100% keeps the game's mid-grey level."
+store = "options"
+presetExempt = true
+abi = ["renderer"]
+hideWhen = "hdr != 2 || hdr_tone_mapper != 1"
+place = { tab = "hdr_scene_grading", order = 40 }
+
+[[settings]]
+id = "hdr_scene_highlights"
+type = "slider"
+min = 0
+max = 100
+step = 1
+default = 50
+unit = "%"
+label = "Highlights"
+help = "Raises or lowers bright areas around the unchanged mid-grey anchor."
+store = "options"
+presetExempt = true
+abi = ["renderer"]
+hideWhen = "hdr != 2 || hdr_tone_mapper != 1"
+place = { tab = "hdr_scene_grading", order = 50 }
+
+[[settings]]
+id = "hdr_scene_shadows"
+type = "slider"
+min = 0
+max = 100
+step = 1
+default = 50
+unit = "%"
+label = "Shadows"
+help = "Raises or lowers dark areas around the unchanged mid-grey anchor."
+store = "options"
+presetExempt = true
+abi = ["renderer"]
+hideWhen = "hdr != 2 || hdr_tone_mapper != 1"
+place = { tab = "hdr_scene_grading", order = 60 }
+
+[[settings]]
+id = "hdr_scene_contrast"
+type = "slider"
+min = 1
+max = 100
+step = 1
+default = 50
+unit = "%"
+label = "Scene contrast"
+help = "Changes contrast inside PsychoV35. The separate HDR contrast row grades the displayed picture."
+store = "options"
+presetExempt = true
+abi = ["renderer"]
+hideWhen = "hdr != 2 || hdr_tone_mapper != 1"
+place = { tab = "hdr_scene_grading", order = 70 }
+
+[[settings]]
+id = "hdr_scene_saturation"
+type = "slider"
+min = 0
+max = 100
+step = 1
+default = 50
+unit = "%"
+label = "Saturation"
+help = "Changes scene colour strength. At 0%, the scene is grey."
+store = "options"
+presetExempt = true
+abi = ["renderer"]
+hideWhen = "hdr != 2 || hdr_tone_mapper != 1"
+place = { tab = "hdr_scene_grading", order = 80 }
+
+[[settings]]
+id = "hdr_scene_reset"
+type = "button"
+label = "Reset scene grading"
+help = "Restores the scene grading controls to their defaults."
+verb = "Reset"
+hideWhen = "hdr != 2 || hdr_tone_mapper != 1"
+place = { tab = "hdr_scene_grading", order = 90 }

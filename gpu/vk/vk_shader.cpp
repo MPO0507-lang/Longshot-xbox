@@ -1372,7 +1372,9 @@ void written_types(const Code* fs, const uint8_t color_types[8], uint8_t out[8])
 /// its code holds the hook's constants. In its key, so a hook's change translates only the programs it may take, and
 /// every other program keeps its key and its cache
 static_assert(Shader::Optimization::kCurveImm == GAME_CURVE_IMM && Shader::Optimization::kCurveSelect == GAME_CURVE_SELECT &&
-                  Shader::Optimization::kCurveAnd == GAME_CURVE_AND && Shader::Optimization::kCurveInputs == GAME_CURVE_INPUTS,
+                  Shader::Optimization::kCurveAnd == GAME_CURVE_AND &&
+                  Shader::Optimization::kCurveSceneParam == GAME_CURVE_SCENE_PARAM &&
+                  Shader::Optimization::kCurveInputs == GAME_CURVE_INPUTS,
               "ir_opt/curve_pass.h's operations are game/game.h's");
 std::shared_ptr<const program_hooks::Curve> curve_for(const Code* fs) {
     if (!fs || !fs->has_words) return nullptr;
