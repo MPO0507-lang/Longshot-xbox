@@ -23,6 +23,11 @@ bool options_xess_native();
 bool options_fsr3();
 bool options_upscaler_off();
 int options_framegen();
+/// The share of the output the game draws its 3D at, in 1/10000: the Render resolution row under the Upscaler row's engine, in
+/// the twelfths the game takes (gpu/vk/vk_drs.cpp effective_resolution_scale). Auto is the full size: no dynamic resolution here
+int options_render_scale();
+/// The texture LOD bias added to the samplers the game biases below 0, for that share (gpu/vk/vk_draw.cpp upscale_lod_bias)
+float options_texture_bias();
 void options_vsync_present(int row, bool tearing, unsigned* sync, bool* tear);
 int fg_note_for(int v, int fg, bool xess);
 void options_vsync_now(bool tearing, unsigned* sync, bool* tear);

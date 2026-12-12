@@ -28,6 +28,7 @@
 #include "d3d_pipeline.h"
 #include "d3d_actor.h"      // (the characters' motion)
 #include "d3d_temporal.h"
+#include "d3d_options.h"    // (options_texture_bias)
 
 #include "spirv_to_dxil.h"   // (the runtime data's layout)
 
@@ -2875,6 +2876,7 @@ int64_t st_samps_memo = 0, st_samps_asked = 0;   // (replay_mu, RX_D3D12_MEMOS &
 struct SampAsked {
     uint64_t gen = 0, round = 0;
     int border = 0;
+    float bias = 0;   // (options_texture_bias)
     uint32_t first = 0;
     std::vector<uint32_t> keys;
 };
@@ -2884,7 +2886,8 @@ SampAsked samps_asked[kSampsAsked];
 /// (0: a default sampler)
 uint32_t sampler_key(uint32_t h, bool depth) { return (h ? (h >> 20) << 2 | 2u : 0u) | (depth ? 1u : 0u); }
 /// The sampler descriptions of the keys (sampler_key's)
-void samplers_of(const std::vector<uint32_t>& keys, std::vector<D3D12_SAMPLER_DESC>& samps) {
+/// bias: added to the LOD bias of those the game biases below 0, its world's materials (options_texture_bias)
+void samplers_of(const std::vector<uint32_t>& keys, std::vector<D3D12_SAMPLER_DESC>& samps, float bias) {
     samps.assign(keys.size(), default_sampler());
     for (size_t r = 0; r < keys.size(); r++) {
         const uint32_t k = keys[r];
@@ -2893,6 +2896,8 @@ void samplers_of(const std::vector<uint32_t>& keys, std::vector<D3D12_SAMPLER_DE
         // (a shadow texture's sampler compares: D3D12 takes the comparison from the sampler, the default's too)
         if (k & 2 && sampler_of((int)(k >> 2), &sp)) {
             sampler_desc(sp, depth, 0, &samps[r]);
+            float& lod = samps[r].MipLODBias;
+            if (lod < 0.0f) lod = std::max(lod + bias, (float)D3D12_MIP_LOD_BIAS_MIN);
         } else if (depth) {
             samps[r].Filter = D3D12_FILTER_COMPARISON_MIN_MAG_MIP_LINEAR;
             samps[r].ComparisonFunc = D3D12_COMPARISON_FUNC_LESS_EQUAL;
@@ -2908,13 +2913,15 @@ uint32_t stage_samplers(const Stage& st, const std::vector<uint32_t>& keys, std:
     static_assert(kSampsAsked == 1u << (64 - 54), "the hash's bits are the memo's slots");
     const uint64_t gen = sampler_generation();
     const int border = border_mode();
+    const float bias = options_texture_bias();
     if (a) st_samps_asked++;
-    if (a && !a->keys.empty() && a->gen == gen && a->round == samplers.resets && a->border == border && a->keys == keys)
+    if (a && !a->keys.empty() && a->gen == gen && a->round == samplers.resets && a->border == border && a->bias == bias &&
+        a->keys == keys)
         return st_samps_memo++, a->first;
-    samplers_of(keys, samps);
+    samplers_of(keys, samps, bias);
     const uint32_t first = sampler_table(samps.data(), (uint32_t)samps.size());
     // (the heap's round after the table: a full heap moved it, and the table is the next heap's)
-    if (a) a->gen = gen, a->round = samplers.resets, a->border = border, a->first = first, a->keys = keys;
+    if (a) a->gen = gen, a->round = samplers.resets, a->border = border, a->bias = bias, a->first = first, a->keys = keys;
     return first;
 }
 
@@ -2986,7 +2993,7 @@ bool stage_tables(const State& s, const Stage& st, Tables* t) {
             if (reg + k >= skeys.size()) continue;
             skeys[reg + k] = sampler_key(h, d.is_depth);
             if (dlog) {   // (its sampler: address modes, border colour)
-                samplers_of(skeys, samps);
+                samplers_of(skeys, samps, options_texture_bias());
                 const D3D12_SAMPLER_DESC& sd = samps[reg + k];
                 char b[128];
                 snprintf(b, sizeof b, " s%u filter %#x address %d/%d/%d border (%g %g %g %g);", (unsigned)(reg + k), (unsigned)sd.Filter,

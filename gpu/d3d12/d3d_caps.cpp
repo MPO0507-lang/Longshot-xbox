@@ -126,7 +126,8 @@ int status_fill(LsRendererStatus* out) {
     out->upscaler = !temporal_draws() ? LS_RUNNING_NONE : options_fsr3() ? LS_RUNNING_FSR : LS_RUNNING_XESS;
     out->menu_open = ui_modal() ? 1 : 0;
     out->input_held = ui_modal() ? 1 : 0;
-    out->dynres_scale = 10000;
+    // (the Render resolution row, which the host gives the game: host/nn_vi.c. Native AA that failed draws at the row's size)
+    out->dynres_scale = temporal_full_scale() ? 10000 : options_render_scale();
     out->fg_running = (uint8_t)std::clamp(xefg_making() ? options_framegen() + 1 : 0, 0, 8);
     // (game/settings_caps.h: 5 Intel XeSS-FG making frames; 6 started and paused (the Insert menu open, no gameplay picture),
     //  as the Vulkan back end's 4, DLSS paused: XeLL's row reads On through both, as XeSS-FG keeps it on)

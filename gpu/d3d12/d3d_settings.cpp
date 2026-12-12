@@ -24,8 +24,11 @@ const LsSettings kNone{};   // (before the first snapshot: every field 0)
 std::atomic<const LsSettings*> latest{nullptr};
 std::atomic<const LsSettings*> first{nullptr};
 std::atomic<int64_t> upscale_rows{-1};   // (the Upscaler and Render resolution rows of the last snapshot taken: settings_take)
+std::atomic<float> texture_bias{0.0f};   // (options_texture_bias, worked out once a snapshot: every draw's samplers ask)
 
 }  // namespace
+
+float texture_bias_of_rows();
 
 int settings_take(const LsSettings* now, const LsSettings* at_start) {
     if (!now || now->size != sizeof(LsSettings)) return 0;   // (another layout: refused, as gpu/vk/settings refuses it)
@@ -40,6 +43,7 @@ int settings_take(const LsSettings* now, const LsSettings* at_start) {
     // failed temporal upscaler there, gpu/vk/settings/upscaler.cpp temporal_reset_failure)
     const int64_t rows = ((int64_t)(uint32_t)now->dlss << 32) | (uint32_t)now->resolution;
     if (upscale_rows.exchange(rows) != rows) temporal_retry();
+    texture_bias.store(texture_bias_of_rows(), std::memory_order_relaxed);
     return 1;
 }
 
@@ -76,6 +80,26 @@ bool options_fsr3() {
     const int env = mkwvk::xess_rules::env_mode(getenv("RX_VK_FSR"));
     if (env == 0 || mkwvk::xess_rules::env_mode(getenv("RX_VK_XESS")) > 0) return false;
     return env > 0 || settings_now().dlss == ur::FSR3;
+}
+
+int options_render_scale() {
+    const LsSettings& s = settings_now();
+    const int up = options_fsr3() ? (int)ur::FSR3 : options_xess() && !ur::is_xess(s.dlss) ? (int)ur::XESS : (int)s.dlss;
+    const int pct = ur::full_scale(up) ? 100 : ur::percent(ur::snap_render(up, s.resolution));
+    return pct > 0 ? (int)((float)ur::twelfths((float)pct / 100.0f) * 10000.0f / 12.0f + 0.5f) : 10000;
+}
+
+float options_texture_bias() { return texture_bias.load(std::memory_order_relaxed); }
+
+float texture_bias_of_rows() {
+    static const char* const e = getenv("RX_VK_UPSCALE_LOD_BIAS");
+    static const bool off = e && atoi(e) == 0;
+    const bool fsr = options_fsr3();
+    if (off || (!fsr && (!options_xess() || options_xess_native()))) return 0.0f;
+    // (the dlss_lod_offset_centi setting: 0 Auto, -1; else n - 1 hundredths of a step below 0)
+    const int set = settings_at_start().dlss_lod_offset_centi;
+    const float offset = set > 0 ? std::clamp(-(float)(set - 1) / 100.0f, -3.0f, 0.0f) : -1.0f;
+    return ur::upscale_lod_bias_for(fsr ? (int)ur::FSR3 : (int)ur::XESS, options_render_scale(), offset);
 }
 
 bool options_upscaler_off() { return settings_now().dlss == ur::OFF; }

@@ -35,10 +35,12 @@ BROKEN = [
     ("the registrations' generation unchecked", " && a->gen == gen", ""),
     ("the heap's round unchecked", " && a->round == samplers.resets", ""),
     ("the border mode unchecked", " && a->border == border", ""),
-    ("the registers' keys unchecked", " && a->keys == keys)", ")"),
+    ("the texture bias unchecked", " && a->bias == bias", ""),
+    ("the registers' keys unchecked", " &&\n        a->keys == keys)", ")"),
 ]
 
 HARNESS = r"""
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
@@ -70,6 +72,7 @@ struct Stage {
 // (the samplers' registrations: by id, each one's parameters, and their generation, which each change moves)
 struct nvn_samp_par {
     int address = 0, aniso = 0;
+    float lod_bias = 0.0f;
 };
 std::map<int, nvn_samp_par> regs;
 uint64_t gen_now = 1;
@@ -81,12 +84,15 @@ bool sampler_of(int id, nvn_samp_par* p) {
     return true;
 }
 void sampler_desc(const nvn_samp_par& p, bool compare, uint32_t, D3D12_SAMPLER_DESC* out) {
-    *out = {compare ? D3D12_FILTER_COMPARISON_MIN_MAG_MIP_LINEAR : D3D12_FILTER_MIN_MAG_MIP_LINEAR, p.address, 0.0f,
+    *out = {compare ? D3D12_FILTER_COMPARISON_MIN_MAG_MIP_LINEAR : D3D12_FILTER_MIN_MAG_MIP_LINEAR, p.address, p.lod_bias,
             (UINT)p.aniso, compare ? D3D12_COMPARISON_FUNC_LESS_EQUAL : D3D12_COMPARISON_FUNC_NEVER, {0, 0, 0, 0}};
 }
 D3D12_SAMPLER_DESC default_sampler() {
     return {D3D12_FILTER_MIN_MAG_MIP_LINEAR, 1, 0.0f, 1, D3D12_COMPARISON_FUNC_NEVER, {0, 0, 0, 0}};
 }
+#define D3D12_MIP_LOD_BIAS_MIN (-16.0f)
+float bias_now = 0.0f;   // (the upscaler's share's: d3d_settings.cpp options_texture_bias)
+float options_texture_bias() { return bias_now; }
 int border_now = 0;
 int border_mode() { return border_now; }
 // (the heap: a table of each distinct list of descriptions in the heap's round, the border mode applied as sampler_table
@@ -115,7 +121,13 @@ uint32_t sampler_table(const D3D12_SAMPLER_DESC* d, uint32_t n) {
 // ---- the check
 int run() {
     std::mt19937 rng(1357);
-    for (int id = 0; id < 40; id++) regs[id] = {id % 5, id % 3};
+    for (int id = 0; id < 40; id++) regs[id] = {id % 5, id % 3, id % 4 == 0 ? -0.5f : id % 4 == 1 ? 0.25f : 0.0f};
+    for (int id = 0; id < 4; id++) {   // (the bias goes to the samplers the game biases below 0, and to no other)
+        std::vector<D3D12_SAMPLER_DESC> one;
+        samplers_of({sampler_key((uint32_t)id << 20 | 1, false), 0}, one, -1.0f);
+        CHECK(one[0].MipLODBias == (id == 0 ? -1.5f : id == 1 ? 0.25f : 0.0f), "sampler %d: LOD bias %g", id, one[0].MipLODBias);
+        CHECK(one[1].MipLODBias == 0.0f, "the default sampler: LOD bias %g", one[1].MipLODBias);
+    }
     std::vector<Stage> stages(12);
     for (size_t i = 0; i < stages.size(); i++) stages[i].id = (int)i;
     // (each stage's usual textures: a key a register, some shadows', some with no texture)
@@ -134,6 +146,7 @@ int run() {
         if (rng() % 4 == 0) keys[rng() % keys.size()] = sampler_key((uint32_t)(rng() % 44) << 20 | 5, rng() % 2);   // (another)
         if (rng() % 500 == 0) regs[(int)(rng() % 40)].address = (int)(rng() % 5), gen_now++;   // (a registration changed)
         if (rng() % 3000 == 0) border_now = (int)(rng() % 3);
+        if (rng() % 3000 == 0) bias_now = -0.25f * (float)(rng() % 4);   // (the Render resolution row)
         if (rng() % 2000 == 0) tables.clear(), next = 0, samplers.resets++;   // (the heap went round)
         const bool memo_first = rng() % 2;
         memos_now = memo_first ? 31 : 15;
@@ -141,7 +154,7 @@ int run() {
         memos_now = memo_first ? 15 : 31;
         const uint32_t b = stage_samplers(stages[k], keys, samps);
         // (what the table must be: the keys described and asked of the heap)
-        samplers_of(keys, own);
+        samplers_of(keys, own, bias_now);
         const uint32_t truth = sampler_table(own.data(), (uint32_t)own.size());
         const uint32_t with = memo_first ? a : b, without = memo_first ? b : a;
         CHECK(with == truth && without == truth, "ask %ld (stage %zu): the memo gave table %u, asking anew %u, the heap holds it at %u", i,

@@ -53,7 +53,7 @@ FPS = D3D12 / "d3d_fps.cpp"
 CAPS = D3D12 / "d3d_caps.cpp"
 
 # (each run: its name, what it sets; the checks' own environment has neither switch)
-RUNS = [("row", {}), ("retry", {}), ("start", {}), ("absent", {}), ("env-off", {"RX_VK_XESS": "0"}), ("fg", {}),
+RUNS = [("row", {}), ("retry", {}), ("start", {}), ("absent", {}), ("env-off", {"RX_VK_XESS": "0"}), ("fg", {}), ("scale", {}),
         ("fg-env2", {"RX_D3D12_XEFG": "2"}), ("fg-env0", {"RX_D3D12_XEFG": "0"})]
 
 HARNESS = r"""
@@ -101,6 +101,9 @@ bool options_upscaler_off();
 bool options_menu_open();
 bool options_framegen_env();
 int options_framegen();
+int options_render_scale();
+float options_texture_bias();
+float texture_bias_of_rows();
 void options_note_made_frames(int n);
 void temporal_probe();
 int temporal_xess_here();
@@ -127,6 +130,7 @@ namespace {
 @settings_state@
 }  // namespace
 @settings_fns@
+@bias_fn@
 @note_made@
 
 // ---- the frame chain's state and its following of the row (d3d_temporal.cpp, cut)
@@ -365,6 +369,23 @@ void present(bool tagged = true, bool picture_ok = true, bool hudless = false) {
     d3d::xefg_present(id, picture_ok);
 }
 
+// The Render resolution row reaches the game (d3d_caps.cpp status_fill: dynres_scale), and the textures' LOD bias follows it
+void scale_run() {
+    const struct { int up, res, share; float bias; } want[] = {
+        {ur::XESS, 3, 6667, -0.17f}, {ur::XESS, 4, 5000, -0.585f}, {ur::XESS, 6, 3333, -1.17f}, {ur::XESS, 1, 9167, 0.0f},
+        {ur::XESS, 0, 10000, 0.0f}, {ur::XESS_AA, 3, 10000, 0.0f}, {ur::FSR3, 3, 6667, -1.17f}, {ur::FSR3, 4, 5000, -1.585f},
+        {ur::FSR3, 0, 10000, -0.585f}, {ur::OFF, 4, 5000, 0.0f}};
+    for (const auto& w : want) {
+        upscaler(w.up), resolution(w.res);
+        const int share = d3d::options_render_scale();
+        const float bias = d3d::options_texture_bias();
+        char b[160];
+        snprintf(b, sizeof b, "Upscaler %d at Render resolution %d: share %d (not %d), texture bias %.3f (not %.3f)", w.up, w.res,
+                 share, w.share, bias, w.bias);
+        expect(share == w.share && std::abs(bias - w.bias) < 0.01f, b);
+    }
+}
+
 void fg_run() {
     d3d::Fg& g = proxy(true, 3);
     expect(!d3d::options_framegen_env(), "no RX_D3D12_XEFG: it chooses");
@@ -463,6 +484,7 @@ int main(int argc, char** argv) {
     else if (run == "absent") absent_run();
     else if (run == "env-off") env_off_run();
     else if (run == "fg") fg_run();
+    else if (run == "scale") scale_run();
     else if (run == "fg-env2") fg_env_run(2);
     else if (run == "fg-env0") fg_env_run(0);
     else return printf("FAIL: no such run %s\n", run.c_str()), 2;
@@ -601,11 +623,13 @@ def harness():
     settings_fns = ["int settings_take(const LsSettings* now, const LsSettings* at_start) {",
                     "const LsSettings& settings_at_start() {", "const LsSettings& settings_now() {",
                     "bool options_xess() {", "bool options_xess_native() {", "bool options_fsr3() {", "bool options_upscaler_off() {",
-                    "bool options_menu_open() {", "bool options_framegen_env() {", "int options_framegen() {"]
+                    "bool options_menu_open() {", "bool options_framegen_env() {", "int options_framegen() {",
+                    "int options_render_scale() {", "float texture_bias_of_rows() {"]
     cuts = {
         "log_and_devices": LOG_AND_DEVICES,
         "settings_state": between(settings, "namespace ur = mkwvk::upscaler_rows;", "\n}  // namespace\n"),
         "settings_fns": "\n".join(block(settings, f) for f in settings_fns),
+        "bias_fn": between(settings, "float options_texture_bias() {", "\n"),
         "note_made": between(fps, "void options_note_made_frames(int n) {", "\n") + "\n",
         "temporal_on": between(temporal, "std::atomic<bool> temporal_on", "\n"),
         "native": between(temporal, "std::atomic<bool> native", "\n"),
@@ -653,7 +677,11 @@ def capabilities_probe():
     """The settings pages' capabilities ask XeSS after once (d3d_caps.cpp caps_fill: temporal_probe), as the Insert menu's open
     did in 3.x. Problems, [] when none"""
     body = block(CAPS.read_text(encoding="utf-8"), "int caps_fill(LsCapabilities* out) {")
-    return [] if re.search(r"\btemporal_probe\(\);", body) else ["caps_fill does not ask XeSS (temporal_probe)"]
+    status = block(CAPS.read_text(encoding="utf-8"), "int status_fill(LsRendererStatus* out) {")
+    problems = [] if re.search(r"\btemporal_probe\(\);", body) else ["caps_fill does not ask XeSS (temporal_probe)"]
+    if not re.search(r"out->dynres_scale = .*options_render_scale\(\);", status):
+        problems.append("status_fill does not give the game the Render resolution row (options_render_scale)")
+    return problems
 
 
 def main():
