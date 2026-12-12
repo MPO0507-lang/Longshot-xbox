@@ -44,9 +44,8 @@ pub mod animations;
 pub mod audio;
 pub mod audio_mix;
 mod benchmark;
+pub mod calls;
 pub mod camera;
-pub mod map_hold;
-pub mod skip_prompt;
 pub mod content;
 pub mod curve;
 mod dev;
@@ -67,6 +66,7 @@ pub mod input;
 pub mod inspect;
 pub mod items;
 pub mod longshot;
+pub mod map_hold;
 pub mod memory;
 pub mod menu_flow;
 pub mod menu_input;
@@ -90,11 +90,12 @@ pub mod rules;
 pub mod settings_host;
 mod settings_push;
 pub mod shared;
+pub mod skip_prompt;
 mod slots;
 mod stats;
 mod store;
 pub mod time;
-mod title_screen;
+mod title_menu;
 pub mod together;
 pub mod ui;
 pub mod world;
@@ -181,9 +182,10 @@ pub struct Services {
     world: RefCell<world::WorldService>,
     nav: RefCell<nav::NavService>,
     pause_menu: RefCell<pause_menu::PauseMenuService>,
+    title_menu: RefCell<title_menu::TitleMenuService>,
     progress: RefCell<progress::ProgressService>,
     settings_host: RefCell<settings_host::SettingsHostService>,
-    title_screen: RefCell<title_screen::TitleScreenService>,
+    title_screen: RefCell<title_menu::entry::TitleScreenService>,
     mods_host: RefCell<mods_host::ModsHostService>,
     memory: RefCell<memory::MemoryService>,
     hooks: RefCell<hooks::HooksService>,
@@ -242,7 +244,11 @@ impl Services {
             cfg.save_profile.as_deref(),
             cfg.launcher_profile,
         );
-        let shots_dir = cfg.storage_root.parent().map(|user| user.join("screenshots"));
+        // Screenshots belong to the player even when a pack supplies its own mod store.
+        let shots_dir = host_sys::paths::dir(host_sys::paths::Dir::User)
+            .as_deref()
+            .or_else(|| cfg.storage_root.parent())
+            .map(|user| user.join("screenshots"));
         let storage = Storage::new(StorageConfig {
             disk: Arc::clone(&cfg.disk),
             root: cfg.storage_root,
@@ -279,6 +285,7 @@ impl Services {
             world: RefCell::default(),
             nav: RefCell::default(),
             pause_menu: RefCell::default(),
+            title_menu: RefCell::default(),
             progress: RefCell::default(),
             settings_host: RefCell::default(),
             title_screen: RefCell::default(),
