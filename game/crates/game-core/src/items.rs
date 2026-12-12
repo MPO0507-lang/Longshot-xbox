@@ -659,8 +659,9 @@ type ChestsFrom = (u64, usize, Option<flags::FlagTable>);
 struct Chests {
     from: Option<ChestsFrom>,
     list: Vec<Chest>,
-    /// A load was seen (a save's, the container replaced, the watch turned on, a bulk change) and Link has not played
-    /// since: the chests' Bools the game writes meanwhile are the load's, taken as they are ([`Chests::take`]).
+    /// A load was seen (a save's, the container replaced, a bulk change, the watch turned on while Link does not
+    /// play) and Link has not played since: the chests' Bools the game writes meanwhile are the load's, taken as they
+    /// are ([`Chests::take`]).
     settling: bool,
 }
 
@@ -712,6 +713,15 @@ impl Chests {
             now.len() / stride,
             (host_sys::time::now_ns() - t0) as f64 / 1e6
         ));
+    }
+
+    /// The list for a watch turned on now: each value read as it is. Turned on while Link plays, no load's values are
+    /// on their way, so the first poll, a game update later, compares against these: a chest opened in that update is
+    /// told. Turned on while he does not play (a save loading), the values that come are the load's
+    /// ([`settling`](Self::settling)).
+    fn begin(&mut self, mgr: GameData, entries: u64, now: &[u8]) {
+        self.follow(mgr, entries, now, true);
+        self.settling = !crate::state::in_play(mgr);
     }
 
     /// Each value read as it is now, nothing reported: whether one changed (a tracker reads its places again then).
@@ -874,7 +884,7 @@ pub fn watch(main: &MainThread, on: bool) {
             let p = &mut *p;
             if let Some(entries) = bool64_now(mgr, &mut p.buf) {
                 p.scan.pass(entries, &p.buf, "", &mut |_| {});
-                p.chests.follow(mgr, entries, &p.buf, true);
+                p.chests.begin(mgr, entries, &p.buf);
                 p.armed = true;
             }
             for (known, &hash) in p.song_was.iter_mut().zip(&songs().flags) {

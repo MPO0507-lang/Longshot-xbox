@@ -52,7 +52,9 @@ while Link plays or is in an event (`state::in_play`). A save loaded from the ti
 before Link's update first runs, and a map's load may write them: from a load
 until Link plays again, and while a map loads, their values are taken as they are, so a save loaded with a chest open
 reports no check, and a value that changed then is told with `items.checksReset` (a tracker that read its places at the
-load's reset reads them again). While Link reads as stopped otherwise (the pause menu, his update not seen for 250 ms),
+load's reset reads them again). The watch turned on while Link plays is no load: its first poll, a game update later,
+compares against the values taken then, so a chest opened in that update is told (turned on while he does not play, the
+values that come are a load's). While Link reads as stopped otherwise (the pause menu, his update not seen for 250 ms),
 nothing is read: a chest opened then is told once he plays. A chest the game resets gone back to 0 is only noted; a
 lasting one back to 0 is a load's, as a lasting `Bool64bitKey` flag back to 0 is (a save loaded from the pause menu
 reaches neither `save.load` nor the container, and its chest Bools change after its map's load, while Link plays):
