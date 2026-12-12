@@ -757,6 +757,78 @@ impl RulesBottlesApi for Services {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::call::{CallHost, HeapCharge, HeapCounter, Settlements};
+    use crate::disk::MemDisk;
+    use crate::error::ErrorClass;
+    use crate::value::{CallbackId, Value};
+    use std::sync::Arc;
+
+    struct Host(Arc<Settlements>);
+
+    impl CallHost for Host {
+        fn promise(&mut self) -> crate::call::Promise {
+            self.0.promise(1)
+        }
+        fn call_now(&mut self, _cb: CallbackId) -> ApiResult<Value> {
+            Err(ApiError::host("none"))
+        }
+        fn keep(&mut self, _cb: CallbackId) {}
+        fn release(&mut self, _cb: CallbackId) {}
+        fn charge(&mut self, bytes: usize) -> Option<HeapCharge> {
+            HeapCharge::take(&HeapCounter::new(1 << 20), bytes)
+        }
+        fn fault(&mut self, _at: &str, _what: &str) {}
+    }
+
+    /// A reward of `item` for the place `id`.
+    fn reward(id: &str, item: &str) -> RewardRule {
+        RewardRule {
+            r#where: Some(crate::bindings::RewardWhere { location: Some(id.into()), ..Default::default() }),
+            give: Some(crate::bindings::RewardGive { item: Some(item.into()), count: None }),
+        }
+    }
+
+    /// A chest rewarded with an item the game cannot make has nothing to make, and stays shut (PR 3645's run: a
+    /// made-up name, and a dungeon's item by Longshot's own name, in Kokiri Forest's chests). A placement's reward is
+    /// an item of the game's actor table (the player's RomFS, a mod's own items in it): the game's own dungeon key
+    /// is one; a made-up name, and Longshot's dungeon-item names, are not, and are refused; with no actor table to
+    /// read, nothing is refused.
+    #[test]
+    fn a_reward_by_place_is_an_actor_of_the_game() {
+        host_sys::fake::reset();
+        host_sys::fake::put_romfs(
+            "RSDB/ActorInfo.Product.100.rstbl.byml.zs",
+            &game_core::songs::fake::table(&["Item_Boomerang", "Item_Dungeon_SmallKey"]),
+        );
+        let main = MainThread::for_tests();
+        let s = Services::for_tests(Arc::new(MemDisk::new()));
+        let id = ModId::new("a/rando");
+        let mut h = Host(Arc::default());
+        let mut cx = CallCx::on_main(&main, &id, &mut h);
+        let add = |cx: &mut CallCx<'_>, item: &str| RulesRewardsApi::add(&s, cx, &reward("00a1b2c3d4e5f607", item));
+        assert!(add(&mut cx, "Item_Boomerang").is_ok());
+        assert!(add(&mut cx, "Item_Dungeon_SmallKey").is_ok(), "the game's own dungeon key");
+        let e = add(&mut cx, "Item_NoSuchThing").expect_err("a made-up item");
+        assert_eq!(e.class, ErrorClass::Argument);
+        assert!(e.message.contains("Item_NoSuchThing"), "{}", e.message);
+        let e = add(&mut cx, "Item_Dungeon_SmallKey_ForestTemple").expect_err("Longshot's name of a dungeon's key");
+        assert_eq!(e.class, ErrorClass::Argument);
+        assert!(e.message.contains("items.grant"), "{}", e.message);
+        // (an event's gift is not a chest's: unchanged)
+        let gift = RewardRule {
+            r#where: Some(crate::bindings::RewardWhere { gives: Some("Item_Bomb".into()), ..Default::default() }),
+            give: Some(crate::bindings::RewardGive { item: Some("Item_Boomerang".into()), count: None }),
+        };
+        assert!(RulesRewardsApi::add(&s, &mut cx, &gift).is_ok());
+
+        host_sys::fake::reset();
+        let s = Services::for_tests(Arc::new(MemDisk::new()));
+        let id = ModId::new("a/other");
+        let mut h = Host(Arc::default());
+        let mut cx = CallCx::on_main(&main, &id, &mut h);
+        let r = RulesRewardsApi::add(&s, &mut cx, &reward("00a1b2c3d4e5f607", "Item_NoSuchThing"));
+        assert!(r.is_ok(), "no actor table to read: nothing refused");
+    }
 
     #[test]
     fn locations_and_placements_read_as_the_game_names_them() {

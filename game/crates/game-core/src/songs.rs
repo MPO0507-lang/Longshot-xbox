@@ -172,9 +172,10 @@ fn row_keys(d: &[u8]) -> Result<Vec<Vec<u8>>, &'static str> {
     Ok(keys)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// An actor table of made-up rows, for game-free tests (here and in the crates above game-core).
+#[cfg(any(test, feature = "fake"))]
+pub mod fake {
+    use crate::layout::songs as layout;
 
     /// A string table's bytes (little-endian), at its offset in the document.
     fn string_table(strings: &[&str]) -> Vec<u8> {
@@ -197,7 +198,7 @@ mod tests {
     }
 
     /// A table whose rows' `__RowId` are `rows`.
-    fn table(rows: &[&str]) -> Vec<u8> {
+    pub fn table(rows: &[&str]) -> Vec<u8> {
         let keys = string_table(&["__RowId"]);
         let strs = string_table(rows);
         let (koff, soff) = (16, 16 + keys.len());
@@ -225,6 +226,12 @@ mod tests {
         }
         d
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fake::table;
+    use super::*;
 
     #[test]
     fn the_rows_keys_are_read_sorted() {
