@@ -1294,22 +1294,17 @@ mod tests {
         let m = Arc::new(parse(json.as_bytes(), Reader::Player).unwrap());
         s.mod_starting(&main, &a, &m, &Grants::from_names(["camera.write"]), true);
         let mut h = Host(Arc::default());
-        // (the acquire phase's thread, as a serial site's listener is: then a visit in place. Another test's run on
-        // its own thread moves the phase's thread there: made this one's again until the visit is lent)
+        // (the acquire phase's thread, as a serial site's listener is: then a visit in place; no other test sets the
+        // phase's thread between)
+        let _turn = super::super::ACQUIRE_THREAD_TESTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let added = phase::add(Phase::Acquire, 0, Arc::new(|_: &MainThread, _| {}));
-        let mut answers = None;
-        for _ in 0..100 {
-            phase::run(Phase::Acquire, 1);
-            answers = phase::in_place(|lent| {
-                let mut cx = CallCx::on_main(lent, &a, &mut h);
-                let started = CameraApi::shake(&s, &mut cx, &CameraShakeOptions::default());
-                let stopped = CameraApi::stop_shake(&s, &mut cx, 10, &CameraStopShakeOptions::default());
-                (started, stopped)
-            });
-            if answers.is_some() {
-                break;
-            }
-        }
+        phase::run(Phase::Acquire, 1);
+        let answers = phase::in_place(|lent| {
+            let mut cx = CallCx::on_main(lent, &a, &mut h);
+            let started = CameraApi::shake(&s, &mut cx, &CameraShakeOptions::default());
+            let stopped = CameraApi::stop_shake(&s, &mut cx, 10, &CameraStopShakeOptions::default());
+            (started, stopped)
+        });
         phase::remove(added);
         let (started, stopped) = answers.expect("a visit on the acquire phase's thread");
         assert_eq!(started.expect_err("refused in a listener").class, ErrorClass::Context);

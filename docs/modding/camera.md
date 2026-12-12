@@ -267,8 +267,8 @@ update.on(() => {
 - It shakes the game's camera: a mod's `override` view does not shake. No claim: shakes add up.
 - `has("camera.shake")` says whether this build has it; on one without it, `shake` and `stopShake` throw
   `NotAvailableError`, so guard them as the example does.
-- Call them from a frame's callback (`update`, a timer, an event), not from a `longshot/hooks` listener: there the
-  game's code is stopped part-way, and both throw `ContextError`.
+- Call them from a frame's callback (`update`, a timer, an event), not from a `longshot/hooks` listener running in place
+  at a serial hook site: there the game's code is stopped part-way, and both throw `ContextError`.
 
 ## Testing a camera mod in the fake game
 

@@ -48,7 +48,7 @@ name = "shake"
 since = "0.1"
 permission = "camera.write"
 contexts = ["mod"]
-doc = """Shakes the camera with the game's own shake, the one its cutscenes and falling rocks play, optionally with the controller rumbling: its id, for `stopShake` and `shakeRunning`. The game holds eight shakes at once, the game's own included. In play only: null elsewhere, and null when the game refuses it (all eight active, or a moment it takes none). It shakes the game's camera, so a mod's `override` view does not shake. The shake is the mod's until it ends: every one still active when the mod stops (turned off, reloaded, stopped for faults) is stopped at once. An ArgumentError for a pattern, a power or a loop count out of range; a PermissionError for `rumble` without `input.write`; a ContextError from a `longshot/hooks` listener (the game's code is stopped part-way there: call it from a frame's callback)."""
+doc = """Shakes the camera with the game's own shake, the one its cutscenes and falling rocks play, optionally with the controller rumbling: its id, for `stopShake` and `shakeRunning`. The game holds eight shakes at once, the game's own included. In play only: null elsewhere, and null when the game refuses it (all eight active, or a moment it takes none). It shakes the game's camera, so a mod's `override` view does not shake. The shake is the mod's until it ends: every one still active when the mod stops (turned off, reloaded, stopped for faults) is stopped at once. An ArgumentError for a pattern, a power or a loop count out of range; a PermissionError for `rumble` without `input.write`; a ContextError from a `longshot/hooks` listener running in place at a serial hook site (the game's code is stopped part-way there: call it from a frame's callback)."""
 params = [{ name = "options", type = "CameraShakeOptions", optional = true, doc = "Its pattern, power, loops, rumble." }]
 returns = { type = "int?", doc = "The shake's id, or null when none was started." }
 throws = ["ArgumentError", "PermissionError", "ContextError"]
@@ -58,7 +58,7 @@ name = "stopShake"
 since = "0.1"
 permission = "camera.write"
 contexts = ["mod"]
-doc = """Stops a shake this mod started, at once or eased out over `frames`; while it eases out it is still active (`shakeRunning` true). False, with nothing stopped, for a shake that has ended or that another mod started. Every shake a mod started that is still active, one easing out included, is stopped at once when the mod stops. A ContextError from a `longshot/hooks` listener, as `shake`."""
+doc = """Stops a shake this mod started, at once or eased out over `frames`; while it eases out it is still active (`shakeRunning` true). False, with nothing stopped, for a shake that has ended or that another mod started. Every shake a mod started that is still active, one easing out included, is stopped at once when the mod stops. A ContextError from a `longshot/hooks` listener running in place at a serial hook site, as `shake`."""
 params = [
   { name = "shake", type = "int", doc = "The id `shake` gave." },
   { name = "options", type = "CameraStopShakeOptions", optional = true, doc = "How fast it stops." },
