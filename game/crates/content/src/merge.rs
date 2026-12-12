@@ -1489,8 +1489,9 @@ impl Step<'_, '_, '_> {
     }
 
     /// Takes out of the patches the ops that use a new actor [`Step::new_packs`] did not add: its rows, the placements
-    /// of it and those that give it, its pause-menu slots. A game placement whose actor a patch changes to it stays the
-    /// game's: the patch's other changes of that placement, made for the new actor, go too.
+    /// of it and those that give it, its pause-menu slots. A placement whose actor a patch changes to it keeps the actor
+    /// it had, and what the patch sets in it after that, made for the new actor, goes too, up to the patch's next change
+    /// of that placement's actor (a later declaration's), which applies as it is.
     fn withhold(&self, reads: &mut [Read]) {
         if self.unmade.is_empty() {
             return;
@@ -1498,18 +1499,23 @@ impl Step<'_, '_, '_> {
         for r in reads {
             let kind = r.patch.kind;
             let mut out = Vec::new();
-            let mut kept = BTreeSet::new();
+            // (the placements whose last change of actor was taken out)
+            let mut left: BTreeSet<u64> = BTreeSet::new();
             r.patch.ops.retain(|op| {
-                let Some(name) = actor_used(kind, op, &self.unmade) else { return true };
-                out.push(name.to_owned());
-                if op.op == OpKind::Set && op.parts.last().is_some_and(|p| p == "Gyaml") {
-                    kept.insert(op.hash);
+                let set = kind == PatchKind::Placements && op.op == OpKind::Set;
+                let swap = set && op.parts.len() == 2 && op.parts[1] == "Gyaml";
+                if let Some(name) = actor_used(kind, op, &self.unmade) {
+                    out.push(name.to_owned());
+                    if swap {
+                        left.insert(op.hash);
+                    }
+                    return false;
                 }
-                false
+                if swap {
+                    left.remove(&op.hash);
+                }
+                !(set && left.contains(&op.hash))
             });
-            if kind == PatchKind::Placements {
-                r.patch.ops.retain(|op| op.op != OpKind::Set || !kept.contains(&op.hash));
-            }
             // (the made file's key: what was taken out, as the same text makes another file)
             for name in out {
                 r.text.extend_from_slice(format!("\nwithheld {name}").as_bytes());
@@ -3487,10 +3493,15 @@ mod tests {
             d.insert("Hash", Node::UInt64(hash));
             let mut dynamic = Dict::new();
             dynamic.insert("Gives", Node::string("Rupee"));
+            dynamic.insert("Early", Node::Int(0));
+            dynamic.insert("Late", Node::Int(0));
             d.insert("Dynamic", Node::Dict(dynamic));
             Node::Dict(d)
         };
-        rom.game.insert(map.into(), byml(&[("Actors", Node::Array(vec![own("Obj_Old", 8), own("Obj_Chest", 9)]))]));
+        rom.game.insert(
+            map.into(),
+            byml(&[("Actors", Node::Array(vec![own("Obj_Old", 8), own("Obj_Chest", 9), own("Obj_Twice", 10)]))]),
+        );
         let pouch = "UI/Pouch.byml";
         rom.game.insert(pouch.into(), byml(&[("ItemArray", Node::Array(vec![]))]));
         rom.game.insert("Model/Game.Body.bfres.zs".into(), mesh_template("Body"));
@@ -3525,7 +3536,12 @@ mod tests {
         );
         let changes = r#"{"op": "set", "hash": "0x8", "path": "Gyaml", "value": "Obj_N"},
             {"op": "set", "hash": "0x8", "path": "Dynamic/Gives", "value": "Table"},
-            {"op": "set", "hash": "0x9", "path": "Dynamic/Gives", "value": "Obj_O"}"#;
+            {"op": "set", "hash": "0x9", "path": "Dynamic/Gives", "value": "Obj_O"},
+            {"op": "set", "hash": "0xa", "path": "Dynamic/Early", "value": 1},
+            {"op": "set", "hash": "0xa", "path": "Gyaml", "value": "Obj_N"},
+            {"op": "set", "hash": "0xa", "path": "Dynamic/Late", "value": 1},
+            {"op": "set", "hash": "0xa", "path": "Gyaml", "value": "Obj_A"},
+            {"op": "set", "hash": "0xa", "path": "Dynamic/Gives", "value": "Bow"}"#;
         let changes = format!(r#"{{"target": "{map}", "placements": [{changes}]}}"#);
         patch(&rom, &mut parts, 1, "patches/change-0.json", &changes);
         let slots = r#"{"op": "add", "path": "ItemArray/-", "value": {"Actor": [{"ActorShort": "Obj_N"}]}},
@@ -3545,17 +3561,33 @@ mod tests {
             field(served[3].as_ref().expect("the slots are patched"), "ItemArray").as_array().unwrap().len()
         };
         let served = run(&rom, &parts, &[], &ask);
-        assert_eq!(placed(&served), ["Obj_N Table", "Obj_Chest Obj_O", "Obj_N", "Obj_O", "Obj_A"], "its model is made");
+        assert_eq!(
+            placed(&served),
+            ["Obj_N Table", "Obj_Chest Obj_O", "Obj_A Bow", "Obj_N", "Obj_O", "Obj_A"],
+            "its model is made"
+        );
         assert_eq!(slots(&served), 2);
+        // (the placement changed to it, then to another: which of the first changes' parameters are set)
+        let twice = |served: &[Option<Vec<u8>>]| {
+            let actors = field(served[0].as_ref().unwrap(), "Actors");
+            let dynamic = actors.as_array().unwrap()[2].get("Dynamic").unwrap().clone();
+            ["Early", "Late"].map(|k| dynamic.get(k) == Some(&Node::Int(1)))
+        };
+        assert_eq!(twice(&served), [true, true]);
         assert!(served[1].is_some() && served[2].is_some());
         // (another mod gives the copied actor a model without the shape)
         let member = "Component/ModelInfo/Obj_A.game__component__ModelInfo.bgyml";
         let ops = r#"[{"op": "set", "path": "FmdbName", "value": "Other"}]"#;
         patch(&rom, &mut parts, 2, "patches/model.json", &format!(r#"{{"target": "{member}", "ops": {ops}}}"#));
         let served = run(&rom, &parts, &[], &ask);
-        let left = ["Obj_Old Rupee", "Obj_Chest Rupee", "Obj_A"];
+        let left = ["Obj_Old Rupee", "Obj_Chest Rupee", "Obj_A Bow", "Obj_A"];
         assert_eq!(placed(&served), left, "none of it or of the actor that copies it, and the game's own as they were");
         assert_eq!(slots(&served), 1, "nor a slot of it");
+        assert_eq!(
+            twice(&served),
+            [true, false],
+            "only what was set for it goes: the change before and the one after stay"
+        );
         assert_eq!((&served[1], &served[2]), (&None, &None), "nor their packs");
     }
 
