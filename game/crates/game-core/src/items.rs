@@ -330,6 +330,12 @@ impl DungeonKind {
             DungeonKind::SmallKey => "Item_Dungeon_SmallKey",
         }
     }
+
+    /// The kind whose game's own actor ([`actor`](Self::actor)) is `name`, `None` for any other name.
+    #[must_use]
+    pub fn of_actor(name: &[u8]) -> Option<Self> {
+        DUNGEON_KINDS.iter().map(|(k, ..)| *k).find(|k| k.actor().as_bytes() == name)
+    }
 }
 
 /// A dungeon item: its kind, its member's flag, and (small keys) the count ever got's flag.
@@ -370,12 +376,27 @@ pub fn dungeon_kind(name: &str) -> Option<DungeonKind> {
     dungeon(name).map(|d| d.kind)
 }
 
-/// Gives Link a dungeon item by Longshot's name, on a hook's guest thread (`caller` its context): the item an event
-/// gave as the game's own item of its kind, counted for the dungeon the name says. Reported to the next poll as an
-/// event's give. `Ok` with how many changed (0: held already).
-pub fn give_dungeon(caller: &mut impl Caller, name: &str) -> Result<i32, GiveError> {
+/// Whether the player's game has the flag of a dungeon item by Longshot's name (a name of no dungeon of its, as
+/// `Item_Dungeon_SmallKey_ForestTempl`, has none): `None` for a name that is no dungeon item, or while the game has no
+/// game data to ask.
+#[must_use]
+pub fn dungeon_known(name: &str) -> Option<bool> {
+    let d = dungeon(name)?;
+    let mgr = GameData::current()?;
+    let kind = if d.kind == DungeonKind::SmallKey { FlagKind::Int } else { FlagKind::Bool };
+    Some(mgr.number(kind, d.flag).is_some())
+}
+
+/// Gives Link `count` of a dungeon item by Longshot's name (small keys; a map, compass or Boss Key is one), on a
+/// hook's guest thread (`caller` its context): the item an event gave as the game's own item of its kind, counted for
+/// the dungeon the name says. Reported to the next poll as an event's give. `Ok` with how many changed (0: held
+/// already).
+pub fn give_dungeon(caller: &mut impl Caller, name: &str, count: i32) -> Result<i32, GiveError> {
     let d = dungeon(name).ok_or(GiveError::Refused)?;
-    dungeon_change(caller, d, name, 1, 0, Reason::Event)
+    if !(1..=layout::COUNT_MAX).contains(&count) {
+        return Err(GiveError::Refused);
+    }
+    dungeon_change(caller, d, name, count, 0, Reason::Event)
 }
 
 // ---- what the sites record (on the game's threads) ----
@@ -1097,13 +1118,19 @@ fn dungeon_change(
         let n = mgr.number(FlagKind::Int, d.flag).ok_or(GiveError::NotNow)?;
         let now;
         (now, given) = small_keys_moved(n, delta);
-        let ok = mgr.set_int(d.flag, now as i32).is_ok();
+        // (through the game's own Int adder, which queues the live value and the save's copy: a write of the live
+        // value alone is gone after the next save is loaded, #3766)
+        let moved = (now - n) as i32;
+        let ok = moved == 0 || mgr.add_int_queued(caller, d.flag, moved).is_ok();
         // (what the clamp let in: the count ever got, and the grant reported, count only that)
         if ok
-            && given > 0
+            && moved > 0
             && let Some(t) = mgr.number(FlagKind::Int, d.total)
         {
-            let _ = mgr.set_int(d.total, t.saturating_add(i64::from(given)).min(i64::from(i32::MAX)) as i32);
+            let room = (i64::from(i32::MAX) - t).clamp(0, i64::from(given)) as i32;
+            if room > 0 {
+                let _ = mgr.add_int_queued(caller, d.total, room);
+            }
         }
         ok
     } else {
