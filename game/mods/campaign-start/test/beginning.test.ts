@@ -14,7 +14,10 @@ const AFTER = Math.ceil(BEGIN_AFTER * 60) + 60;
 /** The start mod over the fixture campaign, the flags mod stood in by `flags` (what it keeps; null: it answers
  *  nothing, as a flags mod that stopped). `enter`: a playthrough in play in a map (a new game, or a load), the flags
  *  mod telling its flags again as it does at each change of playthrough. */
-async function withStart(game: FakeGame, flags: { [name: string]: number } | null): Promise<(map: string, timeOfDay: number) => void> {
+async function withStart(
+  game: FakeGame,
+  flags: { [name: string]: number } | null,
+): Promise<(map: string, timeOfDay: number) => void> {
   game.addMod("test/fixture-arrive");
   // (the maps mod stood in: an arrival asks for it; it makes no map here)
   game.fakeMod(MAPS, { exports: {} });
@@ -35,20 +38,23 @@ async function withStart(game: FakeGame, flags: { [name: string]: number } | nul
   };
 }
 
-const begins = (game: FakeGame) => game.logs.filter((l) => l.text.startsWith("start: a new playthrough begins")).map((l) => l.text);
-const clockSet = (game: FakeGame) => game.logs.filter((l) => l.text.startsWith("start: a new playthrough's clock")).length;
+const begins = (game: FakeGame) =>
+  game.logs.filter((l) => l.text.startsWith("start: a new playthrough begins")).map((l) => l.text);
+const clockSet = (game: FakeGame) =>
+  game.logs.filter((l) => l.text.startsWith("start: a new playthrough's clock")).length;
 
 export default {
-  "a new game opened in the start's map begins there: the flag kept by the flags mod, said once, the clock at the start's hour": async (game: FakeGame, assert) => {
-    const kept: { [name: string]: number } = {};
-    const enter = await withStart(game, kept);
-    enter(mapName("field"), 3);
-    await game.frames(AFTER);
-    assert.deepEqual(begins(game), ["start: a new playthrough begins in field at Gate (opened there)"]);
-    assert.deepEqual(kept, { [BEGUN]: 1 });
-    assert.ok(Math.abs((game.state().timeOfDay ?? -1) - 9) < 0.5, `the clock reads 9: ${game.state().timeOfDay}`);
-    assert.deepEqual(game.faults, []);
-  },
+  "a new game opened in the start's map begins there: the flag kept by the flags mod, said once, the clock at the start's hour":
+    async (game: FakeGame, assert) => {
+      const kept: { [name: string]: number } = {};
+      const enter = await withStart(game, kept);
+      enter(mapName("field"), 3);
+      await game.frames(AFTER);
+      assert.deepEqual(begins(game), ["start: a new playthrough begins in field at Gate (opened there)"]);
+      assert.deepEqual(kept, { [BEGUN]: 1 });
+      assert.ok(Math.abs((game.state().timeOfDay ?? -1) - 9) < 0.5, `the clock reads 9: ${game.state().timeOfDay}`);
+      assert.deepEqual(game.faults, []);
+    },
 
   "a playthrough already begun is left as it is: nothing said, its clock kept": async (game: FakeGame, assert) => {
     const enter = await withStart(game, { [BEGUN]: 1 });
@@ -59,7 +65,10 @@ export default {
     assert.ok(Math.abs((game.state().timeOfDay ?? -1) - 21) < 0.5, `the evening stays: ${game.state().timeOfDay}`);
   },
 
-  "with the flags mod not answering, the beginning waits: nothing is said each frame, and the clock is left": async (game: FakeGame, assert) => {
+  "with the flags mod not answering, the beginning waits: nothing is said each frame, and the clock is left": async (
+    game: FakeGame,
+    assert,
+  ) => {
     const enter = await withStart(game, null);
     enter(mapName("field"), 3);
     await game.frames(AFTER + 240);
@@ -69,7 +78,10 @@ export default {
     assert.deepEqual(game.faults, []);
   },
 
-  "a beginning given up in one playthrough is tried again in the next (the title screen between)": async (game: FakeGame, assert) => {
+  "a beginning given up in one playthrough is tried again in the next (the title screen between)": async (
+    game: FakeGame,
+    assert,
+  ) => {
     const kept: { [name: string]: number } = {};
     const enter = await withStart(game, kept);
     // (opened in another map: the travel to the start's map is refused, the fixture has no map made; given up)

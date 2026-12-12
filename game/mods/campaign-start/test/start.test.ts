@@ -18,37 +18,62 @@ export default inCampaign({
     assert.equal(game.requestEvent("Opening_Introduction"), "skipped");
     assert.equal(game.requestEvent("Opening_LoadingKokiriForest"), "skipped");
     assert.equal(game.requestEvent("Demo_NotTheOpening"), "played", "the campaign's own events still play");
-    assert.ok(game.logs.some((l) => /start: a new game skips Opening_Introduction, Opening_LoadingKokiriForest/.test(l.text)));
+    assert.ok(
+      game.logs.some((l) => /start: a new game skips Opening_Introduction, Opening_LoadingKokiriForest/.test(l.text)),
+    );
   },
 
-  "a new game opened in the start's map begins there: the beginning's flag set, once": async (game: FakeGame, assert) => {
+  "a new game opened in the start's map begins there: the beginning's flag set, once": async (
+    game: FakeGame,
+    assert,
+  ) => {
     await game.start();
     await started(game);
     game.enterMap(mapName("emberfall"), { timeOfDay: 3 });
     await game.frames(Math.ceil(BEGIN_AFTER * 60) + 30);
     const said = game.logs.filter((l) => l.text.startsWith("start: a new playthrough begins"));
-    assert.deepEqual(said.map((l) => l.text), ["start: a new playthrough begins in emberfall at Gate (opened there)"]);
+    assert.deepEqual(
+      said.map((l) => l.text),
+      ["start: a new playthrough begins in emberfall at Gate (opened there)"],
+    );
     // (its hour, 9 in the campaign's start, set once through the game's own clock (game.setTime), under the first
     // load's screen: not again as it begins)
-    const hour = game.logs.filter((l) => l.text.startsWith("start: the playthrough's hour") || l.text.startsWith("start: a new playthrough's clock"));
-    assert.deepEqual(hour.map((l) => l.text), ["start: a new playthrough's clock set to 9 (under its first load)"]);
+    const hour = game.logs.filter(
+      (l) =>
+        l.text.startsWith("start: the playthrough's hour") || l.text.startsWith("start: a new playthrough's clock"),
+    );
+    assert.deepEqual(
+      hour.map((l) => l.text),
+      ["start: a new playthrough's clock set to 9 (under its first load)"],
+    );
     assert.ok(Math.abs((game.state().timeOfDay ?? -1) - 9) < 0.5, `the clock reads 9: ${game.state().timeOfDay}`);
   },
 
-  "a new playthrough's first load is held until the clock is at the start's hour: it fades in at 9, not at night": async (game: FakeGame, assert) => {
-    await game.start();
-    await started(game);
-    game.setState({ mode: "loading" });
-    await game.frames(2);
-    game.enterMap(mapName("emberfall"), { timeOfDay: 0.7 });
-    await game.frames(3);
-    // (well before the beginning, BEGIN_AFTER seconds of play later)
-    assert.ok(Math.abs((game.state().timeOfDay ?? -1) - 9) < 0.5, `the clock reads 9 at once: ${game.state().timeOfDay}`);
-    assert.ok(game.logs.some((l) => l.text === "start: a new playthrough's clock set to 9 (under its first load)"));
-    assert.equal(game.logs.filter((l) => l.text.startsWith("start: a new playthrough begins")).length, 0, "not begun yet");
-  },
+  "a new playthrough's first load is held until the clock is at the start's hour: it fades in at 9, not at night":
+    async (game: FakeGame, assert) => {
+      await game.start();
+      await started(game);
+      game.setState({ mode: "loading" });
+      await game.frames(2);
+      game.enterMap(mapName("emberfall"), { timeOfDay: 0.7 });
+      await game.frames(3);
+      // (well before the beginning, BEGIN_AFTER seconds of play later)
+      assert.ok(
+        Math.abs((game.state().timeOfDay ?? -1) - 9) < 0.5,
+        `the clock reads 9 at once: ${game.state().timeOfDay}`,
+      );
+      assert.ok(game.logs.some((l) => l.text === "start: a new playthrough's clock set to 9 (under its first load)"));
+      assert.equal(
+        game.logs.filter((l) => l.text.startsWith("start: a new playthrough begins")).length,
+        0,
+        "not begun yet",
+      );
+    },
 
-  "a load in a playthrough already begun is not held for the hour, and the clock is left as it is": async (game: FakeGame, assert) => {
+  "a load in a playthrough already begun is not held for the hour, and the clock is left as it is": async (
+    game: FakeGame,
+    assert,
+  ) => {
     await game.start();
     await started(game);
     game.enterMap(mapName("emberfall"), { timeOfDay: 3 });
@@ -58,17 +83,27 @@ export default inCampaign({
     game.enterMap(mapName("emberfall"), { timeOfDay: 21 });
     await game.frames(Math.ceil(BEGIN_AFTER * 60) + 30);
     assert.ok(Math.abs((game.state().timeOfDay ?? -1) - 21) < 0.5, `the evening stays: ${game.state().timeOfDay}`);
-    assert.equal(game.logs.filter((l) => l.text.startsWith("start: a new playthrough's clock")).length, 1, "set once, for the first load");
+    assert.equal(
+      game.logs.filter((l) => l.text.startsWith("start: a new playthrough's clock")).length,
+      1,
+      "set once, for the first load",
+    );
   },
 
-  "a saved playthrough loaded keeps its clock: its first load is not set to the start's hour": async (game: FakeGame, assert) => {
+  "a saved playthrough loaded keeps its clock: its first load is not set to the start's hour": async (
+    game: FakeGame,
+    assert,
+  ) => {
     await game.start();
     await started(game);
     (game.mod(FLAGS) as AddedFakeMod).seedStorage("save", { flags: { "start.begun": 1 } }, { slot: 0 });
     game.loadSlot(0);
     game.enterMap(mapName("emberfall"), { timeOfDay: 21 });
     await game.frames(Math.ceil(BEGIN_AFTER * 60) + 30);
-    assert.ok(Math.abs((game.state().timeOfDay ?? -1) - 21) < 0.5, `the saved evening stays: ${game.state().timeOfDay}`);
+    assert.ok(
+      Math.abs((game.state().timeOfDay ?? -1) - 21) < 0.5,
+      `the saved evening stays: ${game.state().timeOfDay}`,
+    );
     assert.equal(game.logs.filter((l) => l.text.startsWith("start: a new playthrough's clock")).length, 0, "not set");
   },
 
@@ -92,7 +127,10 @@ export default inCampaign({
   },
 
   "start (model): Longshot's Skip opening reads": (_game: FakeGame, assert) => {
-    assert.deepEqual(readStartFile("test/model/start/skip-opening.json", opening as Json).skip, ["Opening_Introduction", "Opening_LoadingKokiriForest"]);
+    assert.deepEqual(readStartFile("test/model/start/skip-opening.json", opening as Json).skip, [
+      "Opening_Introduction",
+      "Opening_LoadingKokiriForest",
+    ]);
   },
 
   "start: an event's name is the game's, each once": (_game: FakeGame, assert) => {
@@ -108,11 +146,19 @@ export default inCampaign({
     const f = (arrive: Json) => readStartFile("x.json", { format: "flame.start/1", arrive });
     assert.deepEqual(f("cinder-hall:Door").arrive, { map: "cinder-hall", start: "Door" });
     assert.throws(() => f("emberfall"), /arrive/, "a map without its arrival");
-    assert.equal(readStartFile("x.json", { format: "flame.start/1" }).arrive, undefined, "none: where the game puts him");
+    assert.equal(
+      readStartFile("x.json", { format: "flame.start/1" }).arrive,
+      undefined,
+      "none: where the game puts him",
+    );
   },
 
-  "start: the beginning's waits are the file's, each optional, the mod's own where it names none": (_game: FakeGame, assert) => {
-    const f = (waits?: Json) => readStartFile("x.json", { format: "start/1", ...(waits === undefined ? {} : { waits }) });
+  "start: the beginning's waits are the file's, each optional, the mod's own where it names none": (
+    _game: FakeGame,
+    assert,
+  ) => {
+    const f = (waits?: Json) =>
+      readStartFile("x.json", { format: "start/1", ...(waits === undefined ? {} : { waits }) });
     assert.equal(f().waits, undefined);
     assert.deepEqual(waitsOf(f()), { begin: 2, tries: 5, hour: 4, arrive: 30 }, "today's waits");
     assert.deepEqual(waitsOf(f({ begin: 0.5, tries: 2 })), { begin: 0.5, tries: 2, hour: 4, arrive: 30 });

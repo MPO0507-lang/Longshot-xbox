@@ -22,27 +22,44 @@ async function started(game: FakeGame): Promise<void> {
 }
 
 export default {
-  "with no flags mod the beginning is kept nowhere: it begins once a playthrough, the clock set, and again at each load; said once": async (game: FakeGame, assert) => {
-    absent(game, "flags");
-    game.addMod("test/fixture-arrive");
-    game.fakeMod(MAPS, { exports: {} });
-    await started(game);
-    game.enterMap(mapName("field"), { timeOfDay: 3 });
-    await game.frames(AFTER * 2);
-    assert.deepEqual(begins(game), ["start: a new playthrough begins in field at Gate (opened there)"], "once, not each frame");
-    assert.ok(Math.abs((game.state().timeOfDay ?? -1) - 9) < 0.5, `the clock reads 9: ${game.state().timeOfDay}`);
-    game.saveGame(0);
-    game.reload();
-    await game.frames(AFTER);
-    assert.equal(begins(game).length, 2, "after a load: nothing kept that it began");
-    const lines = texts(game);
-    assert.deepEqual(lines.filter((l) => /is not here/.test(l)), ["flags is not here: keeping the campaign's flags (each reads unset, none is set) is off"]);
-    assert.deepEqual(lines.filter((l) => /no flags mod keeps/.test(l)), ["start: no flags mod keeps the beginning: it plays again at each load"]);
-    assert.deepEqual(lines.filter((l) => /does not answer/.test(l)), []);
-    assert.deepEqual(game.faults, []);
-  },
+  "with no flags mod the beginning is kept nowhere: it begins once a playthrough, the clock set, and again at each load; said once":
+    async (game: FakeGame, assert) => {
+      absent(game, "flags");
+      game.addMod("test/fixture-arrive");
+      game.fakeMod(MAPS, { exports: {} });
+      await started(game);
+      game.enterMap(mapName("field"), { timeOfDay: 3 });
+      await game.frames(AFTER * 2);
+      assert.deepEqual(
+        begins(game),
+        ["start: a new playthrough begins in field at Gate (opened there)"],
+        "once, not each frame",
+      );
+      assert.ok(Math.abs((game.state().timeOfDay ?? -1) - 9) < 0.5, `the clock reads 9: ${game.state().timeOfDay}`);
+      game.saveGame(0);
+      game.reload();
+      await game.frames(AFTER);
+      assert.equal(begins(game).length, 2, "after a load: nothing kept that it began");
+      const lines = texts(game);
+      assert.deepEqual(
+        lines.filter((l) => /is not here/.test(l)),
+        ["flags is not here: keeping the campaign's flags (each reads unset, none is set) is off"],
+      );
+      assert.deepEqual(
+        lines.filter((l) => /no flags mod keeps/.test(l)),
+        ["start: no flags mod keeps the beginning: it plays again at each load"],
+      );
+      assert.deepEqual(
+        lines.filter((l) => /does not answer/.test(l)),
+        [],
+      );
+      assert.deepEqual(game.faults, []);
+    },
 
-  "with no maps mod a start that names an arrival is refused, naming the field and the mod to add": async (game: FakeGame, assert) => {
+  "with no maps mod a start that names an arrival is refused, naming the field and the mod to add": async (
+    game: FakeGame,
+    assert,
+  ) => {
     absent(game, "maps");
     game.addMod("test/fixture-arrive");
     let said = "";
@@ -53,10 +70,16 @@ export default {
       said = String(e);
     }
     said += game.faults.map((f) => String((f as { message?: string }).message ?? f)).join(" | ");
-    assert.match(said, /start\/start\.json at arrive: asks for an arrival in the campaign map "field": the maps mod \(system\/campaign-maps\) is not in this game/);
+    assert.match(
+      said,
+      /start\/start\.json at arrive: asks for an arrival in the campaign map "field": the maps mod \(system\/campaign-maps\) is not in this game/,
+    );
   },
 
-  "with no maps mod a start that names no arrival plays: its skips handed to the game": async (game: FakeGame, assert) => {
+  "with no maps mod a start that names no arrival plays: its skips handed to the game": async (
+    game: FakeGame,
+    assert,
+  ) => {
     absent(game, "maps");
     game.addMod("test/fixture");
     game.fakeMod("system/campaign-flags", { exports: { all: () => ({}), set: () => true } });
@@ -66,7 +89,10 @@ export default {
     assert.deepEqual(game.faults, []);
   },
 
-  "truly alone (no flags mod, no maps mod): it starts with no fault and skips what its campaign's start names": async (game: FakeGame, assert) => {
+  "truly alone (no flags mod, no maps mod): it starts with no fault and skips what its campaign's start names": async (
+    game: FakeGame,
+    assert,
+  ) => {
     absent(game, "flags", "maps");
     game.addMod("test/fixture");
     await started(game);
@@ -75,7 +101,10 @@ export default {
     assert.ok([...game.skips].length > 0, "the fixture's skips");
     assert.ok(texts(game).includes("start: started"), texts(game).join(" | "));
     assert.deepEqual(begins(game), [], "no arrival: nothing begins");
-    assert.deepEqual(texts(game).filter((l) => /fault|rror/.test(l)), []);
+    assert.deepEqual(
+      texts(game).filter((l) => /fault|rror/.test(l)),
+      [],
+    );
     assert.deepEqual(game.faults, []);
   },
 } satisfies Tests;
