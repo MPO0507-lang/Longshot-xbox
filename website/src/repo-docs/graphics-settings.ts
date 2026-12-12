@@ -9,9 +9,9 @@ const slug = value => value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^
 // The settings table of docs/user/graphics-and-controls.md: one line a menu row, its tab named on the tab's first line.
 const TABLE = /^\| Tab \| Option \| Choices \| Default \|\r?\n\|[-| :]+\|\r?\n((?:\|[^\n]+\r?\n?)+)/m;
 
-// The tabs a player sees, by the menu's keys (game/mods/menu/src/layout.ts), as the table names them; the Controls page's
-// rows (controls_page) are listed with the Controls tab's, and another page's (Motion, DLSS 5 settings) on its link's
-// line. The Debug tab is for testing, not here.
+// The tabs a player sees, by the menu's keys (game/mods/menu/src/layout.ts), as the table names them; the Button
+// mapping page's rows (controls_page) are listed with the Controls tab's, and another page's (Motion, DLSS 5 settings)
+// on its link's line. The Debug tab is for testing, not here.
 const TAB_NAMES = { display: 'Display', graphics: 'Graphics', gameplay: 'Gameplay', audio: 'Audio', controls: 'Controls',
   controls_page: 'Controls', nfc: 'NFC' };
 // (the tabs whose cards are grouped under the menu's section titles; the others' are one group a tab)
@@ -62,7 +62,7 @@ export const BADGES = [
   { test: /only in builds with/i, label: 'Depends on GPU and build', shown: true },
   { test: /\bonly once a benchmark has run\b/i, label: 'After a benchmark has run', shown: true },
   { test: /(?:quality )?preset (?:sets|turns) it/i, label: 'Set by quality presets', both: true },
-  { test: /on the Controls page/i, label: 'On the Controls page' },
+  { test: /on the Button mapping page/i, label: 'On the Button mapping page' },
 ];
 
 /// The system mods' manifests (each game/mods/*/mod.toml's text, read as TOML), in their folders' order: the menu's rows.
