@@ -705,6 +705,32 @@ mod tests {
     }
 
     #[test]
+    fn put_allows_for_the_data_start_moving_to_the_largest_alignment() {
+        // (the data starts at 0x88; m2.bin lies at 0x2000 from it, so it is read as 0x2000-aligned, and the archive
+        // written again starts its data at 0x2000: more than the members' own padding gives room for)
+        let a = build(&[
+            ("m0.bin", &[0u8; 8184]),
+            ("m1.bin", b"11111111"),
+            ("m2.bin", b"22222222"),
+            ("m3.bin", b"33333333"),
+        ])
+        .unwrap();
+        assert_eq!((a.len(), u32_at(&a, 12).unwrap()), (8344, 0x88));
+        assert_eq!(member_at(&a, b"m2.bin").0, ALIGN_MAX);
+        // (the same size, another 8 bytes)
+        let puts = [Put { name: "m1.bin", data: b"one one!", only_replace: true }];
+        let out = put(&a, &puts, 256 << 20).unwrap();
+        assert_eq!(out.status, [PutStatus::Replaced]);
+        let made = out.archive.unwrap();
+        assert_eq!(find(&made, b"m1.bin").unwrap(), [&b"one one!"[..]]);
+        assert_eq!(find(&made, b"m2.bin").unwrap(), [&b"22222222"[..]]);
+        assert_eq!(member_at(&made, b"m2.bin").1 % ALIGN_MAX, 0, "m2.bin keeps its alignment");
+        // (the limit still holds to the byte)
+        assert_eq!(put(&a, &puts, made.len()).unwrap().archive, Some(made.clone()));
+        assert_eq!(put(&a, &puts, made.len() - 1), Err(SarcError::TooLarge));
+    }
+
+    #[test]
     fn merge_takes_each_change_and_the_last_wins() {
         let game = build(&[("a", b"A"), ("b", b"B"), ("c", b"C")]).unwrap();
         let one = build(&[("a", b"A1"), ("b", b"B"), ("c", b"C"), ("n", b"N1")]).unwrap();
