@@ -13,6 +13,7 @@
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include "ls_paths.h"   /* (LS_BUILD: this run's folder is made under the build folder, as TempDir's) */
 #else
 #include <errno.h>
 #include <poll.h>
@@ -745,6 +746,15 @@ int main(int argc, char **argv) {
 #ifndef _WIN32
     static char made[] = "/tmp/lsctl-XXXXXX";
     if (!strcmp(argv[1], "-")) CHECK(argv[1] = mkdtemp(made));
+#else
+    static char made[MAX_PATH];
+    if (!strcmp(argv[1], "-")) {   /* (a folder of this run's own, under the build folder's tmp/ as TempDir's) */
+        snprintf(made, sizeof made, "%s/tmp", LS_BUILD);
+        CreateDirectoryA(made, NULL);
+        snprintf(made, sizeof made, "%s/tmp/lsctl-%lu", LS_BUILD, (unsigned long)GetCurrentProcessId());
+        CHECK(CreateDirectoryA(made, NULL) || GetLastError() == ERROR_ALREADY_EXISTS);
+        argv[1] = made;
+    }
 #endif
 #ifdef _WIN32
     if (argc > 3 && !strcmp(argv[2], "quitserve")) {   /* (quit_case's child) */
