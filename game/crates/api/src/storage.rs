@@ -701,6 +701,11 @@ struct Inner {
     /// When the latest request's note was queued (the host's clock; its snapshot is taken as the note is acted on):
     /// the start of its snapshot's wait. Read only while a snapshot is pending.
     asked_ns: Option<i64>,
+    /// The latest request's save in the undo journal ([`Journal::save_asked`]'s number), while its snapshot waits.
+    asked_save: Option<u32>,
+    /// Each slot closed and not yet committed: its save in the undo journal, whose snapshot its commit saves (a request
+    /// newer than its close marks writes it does not hold).
+    closed_saves: Vec<(i32, u32)>,
     title_was: bool,
     title_seen: bool,
     loaded_pending: bool,
@@ -977,6 +982,7 @@ impl Inner {
     fn request_expired(&mut self, at_ns: i64) {
         if self.asked_ns.is_some_and(|t| at_ns.saturating_sub(t) > REQUEST_WAIT_NS) {
             self.asked_ns = None;
+            self.asked_save = None;
             for s in &mut self.stores {
                 s.pending = None;
             }
@@ -996,14 +1002,15 @@ impl Inner {
             Note::Request => {
                 self.saving = true;
                 self.asked_ns = Some(at_ns);
-                if let Some(j) = journal {
-                    j.save_asked();
-                }
+                let closed: Vec<u32> = self.closed_saves.iter().map(|&(_, n)| n).collect();
+                self.asked_save = journal.map(|j| j.save_asked_keeping(&closed));
                 for s in &mut self.stores {
                     s.pending = Some(s.sc[2].d.clone());
                 }
             }
             Note::Read(slot) => {
+                self.asked_save = None;
+                self.closed_saves.clear();
                 if let Some(j) = journal {
                     j.loaded(slot);
                 }
@@ -1016,8 +1023,14 @@ impl Inner {
                 self.loaded(Some(slot), observed_at);
             }
             Note::Written(slot) => {
+                let closed =
+                    self.closed_saves.iter().position(|&(s, _)| s == slot).map(|i| self.closed_saves.remove(i).1);
                 if let Some(j) = journal {
-                    j.saved(slot);
+                    // (its close's save, else its request's, else (no request waiting, no close seen) the game as it
+                    // is now)
+                    let others: Vec<u32> = self.closed_saves.iter().map(|&(_, n)| n).collect();
+                    let n = closed.or(self.asked_save).unwrap_or_else(|| j.save_asked_keeping(&others));
+                    j.saved_at(slot, n);
                 }
                 for k in 0..self.stores.len() {
                     self.commit(writer, k, slot);
@@ -1033,6 +1046,14 @@ impl Inner {
                 // snapshot still waits for its own save)
             }
             Note::Staged(slot) => {
+                // (the save's snapshot in the undo journal: its request's; with no request waiting (the pause menu's
+                // Save) the game as it is at its file's close, every write made so far marked as a request now would)
+                if let Some(j) = journal {
+                    let closed: Vec<u32> = self.closed_saves.iter().map(|&(_, n)| n).collect();
+                    let n = self.asked_save.unwrap_or_else(|| j.save_asked_keeping(&closed));
+                    self.closed_saves.retain(|&(s, _)| s != slot);
+                    self.closed_saves.push((slot, n));
+                }
                 for k in 0..self.stores.len() {
                     self.stage(k, slot);
                 }
@@ -1200,6 +1221,8 @@ impl Storage {
             cur_slot: None,
             saving: false,
             asked_ns: None,
+            asked_save: None,
+            closed_saves: Vec::new(),
             title_was: false,
             title_seen: false,
             loaded_pending: false,
@@ -1268,6 +1291,8 @@ impl Storage {
                 inner.cur_slot = None;
                 inner.saving = false;
                 inner.asked_ns = None;
+                inner.asked_save = None;
+                inner.closed_saves.clear();
                 inner.loaded(None, game_core::items::observation());
             }
             inner.title_was = title;

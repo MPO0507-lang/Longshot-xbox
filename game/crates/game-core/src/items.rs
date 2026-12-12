@@ -419,7 +419,7 @@ pub fn give_dungeon(caller: &mut impl Caller, name: &str, count: i32) -> Result<
     if !(1..=layout::COUNT_MAX).contains(&count) {
         return Err(GiveError::Refused);
     }
-    dungeon_change(caller, d, name, count, 0, Reason::Event)
+    dungeon_change(caller, d, name, count, 0, Reason::Event, false)
 }
 
 // ---- what the sites record (on the game's threads) ----
@@ -459,18 +459,23 @@ fn record(g: Grant, epoch: u32) {
 }
 
 /// Each thread's adds under way (the add calls itself for a wallet's or a quiver's growth): the entry pushes, the
-/// return pops.
+/// return pops. Each add open is kept with whether [`give`] made it (its action called on this thread).
 #[derive(Default)]
 struct Adds {
     epoch: u32,
-    open: Vec<Grant>,
+    open: Vec<(Grant, bool)>,
     depth: usize,
     /// [`give`]'s tag while it calls the game on this thread.
     tag: u32,
-    /// [`give`] calls the game on this thread.
+    /// [`give`] calls the game on this thread (with a tag or without: the journal's undo gives with none).
     giving: bool,
-    /// An add of that tag happened (the pouch took it; a full one takes nothing).
+    /// An add of the give's happened (the pouch took it; a full one takes nothing).
     added: bool,
+    /// The give's outermost add that added: its item (a gift's, when rewards.gift changed the name) and its count (the
+    /// add site's: what it was asked to add), read where the game adds, since the pouch's count shows the add only
+    /// from its next update.
+    added_item: Option<String>,
+    added_count: i32,
 }
 
 thread_local! {
@@ -494,7 +499,7 @@ fn site_add(g: &mut GuestCtx<'_>, epoch: u32) {
         // (deeper than the game goes: counted, not recorded)
         if d < layout::ADD_DEPTH {
             a.open.truncate(d);
-            a.open.push(Grant { item, count, reason, tag: a.tag, observed_at: observation() });
+            a.open.push((Grant { item, count, reason, tag: a.tag, observed_at: observation() }, a.giving));
         }
     });
 }
@@ -508,9 +513,14 @@ fn site_added(g: &mut GuestCtx<'_>, epoch: u32) {
             return None;
         }
         a.depth -= 1;
-        let open = a.open.get(a.depth)?.clone();
-        if added && a.tag != 0 && open.tag == a.tag {
+        let (open, ours) = a.open.get(a.depth)?.clone();
+        if added && ours && a.giving {
             a.added = true;
+            // (a wallet's or a quiver's growth adds inside the add: counted once, by the outermost)
+            if a.depth == 0 {
+                a.added_count = a.added_count.saturating_add(open.count.max(0));
+                a.added_item.get_or_insert_with(|| open.item.clone());
+            }
         }
         Some(open)
     });
@@ -917,6 +927,15 @@ pub fn ready_in(s: &crate::state::State) -> bool {
     s.mode == crate::state::Mode::Play && s.event != Some(true) && s.loading != Some(true)
 }
 
+/// Whether the pouch's count can be read now (`game_items_readable`): in play or in an event (a cutscene, a map
+/// change's), not loading. Its changes wait for [`ready`].
+#[must_use]
+pub fn readable() -> bool {
+    crate::state::read().is_some_and(|s| {
+        matches!(s.mode, crate::state::Mode::Play | crate::state::Mode::Movie) && s.loading != Some(true)
+    })
+}
+
 /// Native mutations require affirmative play, load, event and pause state.
 pub(crate) fn native_play() -> bool {
     crate::state::read()
@@ -1116,9 +1135,14 @@ fn small_keys_moved(n: i64, delta: i32) -> (i64, i32) {
     (now, (now - n).unsigned_abs().min(i32::MAX as u64) as i32)
 }
 
-/// A small key change as the count ever got lets it (the test of a give near its top).
-fn small_keys_room(_total: Option<i64>, delta: i32, _undo: bool) -> i32 {
-    delta
+/// A small key change `delta` as far as the count ever got (`total`, `None` not read) lets it: a give (not an
+/// undo's) moves no more keys than that count can still add, so what it adds there is what it gave, and its undo
+/// takes off just that ([`small_keys_total`]).
+fn small_keys_room(total: Option<i64>, delta: i32, undo: bool) -> i32 {
+    match total {
+        Some(t) if delta > 0 && !undo => delta.min((i64::from(i32::MAX) - t).clamp(0, i64::from(i32::MAX)) as i32),
+        _ => delta,
+    }
 }
 
 /// What a change of `moved` small keys held (`given` of them, the count ever got `total`) adds to the count ever got:
@@ -1126,22 +1150,27 @@ fn small_keys_room(_total: Option<i64>, delta: i32, _undo: bool) -> i32 {
 /// adds none (a key used is still one got). `undo`: the change is the undo journal's, which puts back what a give or a
 /// take did: a give's undo takes from the count ever got what it takes (never below none), a take's undo adds none.
 fn small_keys_total(total: i64, moved: i64, given: i32, undo: bool) -> i32 {
-    let _ = undo;
-    if moved > 0 { (i64::from(i32::MAX) - total).clamp(0, i64::from(given)) as i32 } else { 0 }
+    match (moved > 0, undo) {
+        (true, false) => (i64::from(i32::MAX) - total).clamp(0, i64::from(given)) as i32,
+        (false, true) => -(total.clamp(0, -moved) as i32),
+        _ => 0,
+    }
 }
 
-/// How many a pouch change moved, from the counts held before and after (`None`: not known). Unknown, a give counts
-/// what it asked for when the game reported an add (`asked`), and a take counts none: an undo then gives nothing back
-/// rather than items the player never had.
-fn pouch_moved(before: Option<i32>, after: Option<i32>, asked: i32) -> i32 {
+/// How many a pouch change moved, from the counts held before and after (`None`: not known). The game's count shows
+/// a change only from the pouch's next update, so a count read straight after the action is often the old one: when
+/// it did not move (or is not known), the change counts `unseen`, what the action is known to have moved at most (a
+/// give: the add site's count, or what was asked while the add is not watched; a take: what was held, at most what
+/// was asked). The undo journal settles it from the count that update shows (`api::journal`).
+fn pouch_moved(before: Option<i32>, after: Option<i32>, unseen: i32) -> i32 {
     match (before, after) {
-        (Some(b), Some(a)) => (a - b).abs(),
-        _ => asked,
+        (Some(b), Some(a)) if a != b => (a - b).abs(),
+        _ => unseen,
     }
 }
 
 /// A dungeon item given (by the game's flag setters, called with `caller`) or taken: how many changed. A give is
-/// reported with `reason`.
+/// reported with `reason`. `undo`: the undo journal's, putting back a give or a take ([`small_keys_total`]).
 fn dungeon_change(
     caller: &mut impl Caller,
     d: Dungeon,
@@ -1149,6 +1178,7 @@ fn dungeon_change(
     delta: i32,
     tag: u32,
     reason: Reason,
+    undo: bool,
 ) -> Result<i32, GiveError> {
     let mgr = GameData::current().ok_or(GiveError::NotNow)?;
     let given;
@@ -1156,7 +1186,7 @@ fn dungeon_change(
         // (the count held, never below 0; a give adds to the count ever got too, as OneShotDungeonGetSmallKey)
         let n = mgr.number(FlagKind::Int, d.flag).ok_or(GiveError::NotNow)?;
         let now;
-        (now, given) = small_keys_moved(n, delta);
+        (now, given) = small_keys_moved(n, small_keys_room(mgr.number(FlagKind::Int, d.total), delta, undo));
         // (through the game's own Int adder, which queues the live value and the save's copy: a write of the live
         // value alone is gone after the next save is loaded, #3766)
         let moved = (now - n) as i32;
@@ -1166,7 +1196,7 @@ fn dungeon_change(
             && moved != 0
             && let Some(t) = mgr.number(FlagKind::Int, d.total)
         {
-            let by = small_keys_total(t, i64::from(moved), given, false);
+            let by = small_keys_total(t, i64::from(moved), given, undo);
             if by != 0 {
                 let _ = mgr.add_int_queued(caller, d.total, by);
             }
@@ -1205,7 +1235,13 @@ fn adding_here() -> bool {
 /// always added one), a song by its `IsGet` flag, a dungeon item by its flags. The add is reported to the next poll's
 /// sink with `tag` (0 for none).
 pub fn give(main: &MainThread, name: &str, count: i32, tag: u32) -> Result<Given, GiveError> {
-    give_of(main, songs(), name, count, tag, watching())
+    give_of(main, songs(), name, count, tag, watching(), false)
+}
+
+/// [`give`] for the undo journal, which gives back what a take took: the item named, at its count (no gift,
+/// [`crate::rewards::without_gifts`]); a dungeon's small keys given back add none to the count ever got.
+pub fn give_back(main: &MainThread, name: &str, count: i32) -> Result<Given, GiveError> {
+    give_of(main, songs(), name, count, 0, watching(), true)
 }
 
 /// [`give`], `watched` whether the add sites are on ([`watching`]).
@@ -1216,13 +1252,14 @@ fn give_of(
     count: i32,
     tag: u32,
     watched: bool,
+    undo: bool,
 ) -> Result<Given, GiveError> {
     if !name_ok(name) || !(1..=layout::COUNT_MAX).contains(&count) {
         return Err(GiveError::Refused);
     }
     if let Some(d) = dungeon(name) {
         let shown = held_of(songs, name);
-        return dungeon_change(&mut OwnThread, d, name, count, tag, Reason::Script)
+        return dungeon_change(&mut OwnThread, d, name, count, tag, Reason::Script, undo)
             .map(|n| Given::Taken(Moved::of(name, n, shown)));
     }
     if let Some(i) = songs.of(name) {
@@ -1251,23 +1288,40 @@ fn give_of(
         return Err(GiveError::NotNow);
     }
     let before = pouch_count(&mut own, name);
-    // (the add the action makes on this thread is reported with the tag)
+    // (the adds the action makes on this thread are the give's, reported with the tag)
     ADDS.with_borrow_mut(|a| {
         a.tag = tag;
+        a.giving = true;
         a.added = false;
+        a.added_item = None;
+        a.added_count = 0;
     });
-    let status = pouch_change(&mut own, name, count);
-    let added = ADDS.with_borrow_mut(|a| {
+    let status = if undo {
+        crate::rewards::without_gifts(|| pouch_change(&mut own, name, count))
+    } else {
+        pouch_change(&mut own, name, count)
+    };
+    let (added, added_item, added_count) = ADDS.with_borrow_mut(|a| {
         a.tag = 0;
-        core::mem::take(&mut a.added)
+        a.giving = false;
+        (core::mem::take(&mut a.added), a.added_item.take(), core::mem::take(&mut a.added_count))
     });
     // status 2: the action finished, whether or not the pouch had room (a full pouch takes nothing, as for the game's
     // own events: only the add that happened is reported); 3: it refused (the name is no pouch content); none: not
-    // ready. With the add site on (the service watched) a finish with no add of its tag is a full pouch
+    // ready. With the add site on (the service watched) a finish with no add of the give's is a full pouch
     match status {
         None => Err(GiveError::NotNow),
         Some(layout::STATUS_DONE) if added || !watched => {
-            Ok(Given::Taken(Moved::of(name, pouch_moved(before, pouch_count(&mut own, name), count), before)))
+            // (another item added in its place: a gift's. Its count shown is read now, which the action's add does
+            // not show yet)
+            if let Some(item) = added_item.filter(|i| i != name) {
+                let shown = pouch_count(&mut own, &item);
+                return Ok(Given::Taken(Moved { item, count: added_count, shown }));
+            }
+            let after = pouch_count(&mut own, name);
+            // (seen added: the add site's count; not watched: what was asked, at most)
+            let unseen = if added { added_count } else { count };
+            Ok(Given::Taken(Moved::of(name, pouch_moved(before, after, unseen), before)))
         }
         Some(layout::STATUS_DONE) => Ok(Given::Full),
         Some(_) => Err(GiveError::Refused),
@@ -1276,18 +1330,26 @@ fn give_of(
 
 /// Takes `count` of the item from Link (`game_items_take`; the acquire phase, [`ready`]): a pouch content through the
 /// same action with a negative count (it takes what he has, down to none), a song by clearing its `IsGet` flag
-/// (marked, so the poll does not read it as a load). `Ok` with how many were taken: 0 when there was nothing to take.
+/// (marked, so the poll does not read it as a load). `Ok` with what it took: a count of 0 when there was nothing to
+/// take.
 pub fn take(main: &MainThread, name: &str, count: i32) -> Result<Moved, GiveError> {
-    take_of(main, songs(), name, count)
+    take_of(main, songs(), name, count, false)
 }
 
-fn take_of(main: &MainThread, songs: &Songs, name: &str, count: i32) -> Result<Moved, GiveError> {
+/// [`take`] for the undo journal, which takes back what a give gave: a dungeon's small keys taken back are taken from
+/// the count ever got too, which their give added to.
+pub fn take_back(main: &MainThread, name: &str, count: i32) -> Result<Moved, GiveError> {
+    take_of(main, songs(), name, count, true)
+}
+
+fn take_of(main: &MainThread, songs: &Songs, name: &str, count: i32, undo: bool) -> Result<Moved, GiveError> {
     if !name_ok(name) || !(1..=layout::COUNT_MAX).contains(&count) {
         return Err(GiveError::Refused);
     }
     if let Some(d) = dungeon(name) {
         let shown = held_of(songs, name);
-        return dungeon_change(&mut OwnThread, d, name, -count, 0, Reason::Script).map(|n| Moved::of(name, n, shown));
+        return dungeon_change(&mut OwnThread, d, name, -count, 0, Reason::Script, undo)
+            .map(|n| Moved::of(name, n, shown));
     }
     if let Some(i) = songs.of(name) {
         let mgr = GameData::current().ok_or(GiveError::NotNow)?;
@@ -1311,20 +1373,26 @@ fn take_of(main: &MainThread, songs: &Songs, name: &str, count: i32) -> Result<M
         return Err(GiveError::Refused);
     }
     let before = pouch_count(&mut OwnThread, name);
-    match pouch_change(&mut OwnThread, name, -count) {
+    // (a take takes the item named: no gift's in its place)
+    match crate::rewards::without_gifts(|| pouch_change(&mut OwnThread, name, -count)) {
         None => Err(GiveError::NotNow),
         Some(layout::STATUS_DONE) => {
-            Ok(Moved::of(name, pouch_moved(before, pouch_count(&mut OwnThread, name), 0), before))
+            let after = pouch_count(&mut OwnThread, name);
+            // (the action takes what he has, down to none: what was held, at most what was asked. A second take of
+            // the item before the pouch's update reads the same count again: the journal settles what both took from
+            // that update's count)
+            let unseen = before.map_or(0, |h| h.min(count).max(0));
+            Ok(Moved::of(name, pouch_moved(before, after, unseen), before))
         }
         Some(_) => Err(GiveError::Refused),
     }
 }
 
-/// Whether the undo journal can take back a give of the item through [`take`] (`game_items_undoable`).
+/// Whether the undo journal can take back a give of the item through [`take`] (`game_items_undoable`): a pouch content
+/// or a flag, not a bottle (the bottles' slots, which the pouch's remove does not empty).
 #[must_use]
 pub fn undoable(name: &str) -> bool {
-    let _ = name;
-    true
+    name != crate::travel::BOTTLE_ITEM
 }
 
 #[cfg(test)]
@@ -1507,8 +1575,8 @@ mod tests {
         let mut raw = guest::Ctx::zeroed();
         let mut g = GuestCtx::new(&mut raw);
         site_add(&mut g, WATCH_EPOCH.load(Ordering::Acquire));
-        assert_eq!(take_of(&main, &none, "Item_Bomb", 1), Err(GiveError::NotNow));
-        assert!(matches!(give_of(&main, &none, "Item_Bomb", 1, 3, true), Err(GiveError::NotNow)));
+        assert_eq!(take_of(&main, &none, "Item_Bomb", 1, false), Err(GiveError::NotNow));
+        assert!(matches!(give_of(&main, &none, "Item_Bomb", 1, 3, true, false), Err(GiveError::NotNow)));
         assert_eq!(ADDS.with_borrow(|a| (a.depth, a.tag)), (1, 0), "the add under way untouched");
         site_added(&mut g, WATCH_EPOCH.load(Ordering::Acquire));
         assert!(!adding_here(), "its return seen: gives and takes go to the game again");
@@ -1723,11 +1791,15 @@ mod tests {
         locations::reset();
         let main = MainThread::for_tests();
         let none = Songs::default();
-        assert_eq!(give_of(&main, &none, "Item Bomb", 1, 0, false), Err(GiveError::Refused));
-        assert_eq!(give_of(&main, &none, "Item_Bomb", 0, 0, false), Err(GiveError::Refused));
-        assert_eq!(give_of(&main, &none, "Item_Bomb", 1000, 0, false), Err(GiveError::Refused));
-        assert_eq!(give_of(&main, &none, "Item_Bomb", 1, 0, false), Err(GiveError::Refused), "this build cannot");
-        assert_eq!(take_of(&main, &none, "Item_Bomb", 1), Err(GiveError::Refused));
+        assert_eq!(give_of(&main, &none, "Item Bomb", 1, 0, false, false), Err(GiveError::Refused));
+        assert_eq!(give_of(&main, &none, "Item_Bomb", 0, 0, false, false), Err(GiveError::Refused));
+        assert_eq!(give_of(&main, &none, "Item_Bomb", 1000, 0, false, false), Err(GiveError::Refused));
+        assert_eq!(
+            give_of(&main, &none, "Item_Bomb", 1, 0, false, false),
+            Err(GiveError::Refused),
+            "this build cannot"
+        );
+        assert_eq!(take_of(&main, &none, "Item_Bomb", 1, false), Err(GiveError::Refused));
         assert_eq!(held_of(&none, "Item Bomb"), None);
     }
 
@@ -1803,7 +1875,7 @@ mod tests {
         let none = Songs::default();
         let held = std::rc::Rc::new(core::cell::Cell::new(1));
         fake_pouch(held.clone(), |_| ());
-        let took = |name: &str, count| take_of(&main, &none, name, count).map(|m| (m.count, m.shown));
+        let took = |name: &str, count| take_of(&main, &none, name, count, false).map(|m| (m.count, m.shown));
         assert_eq!(took("Item_Boomerang", 1), Ok((1, Some(1))), "the Boomerang held, taken");
         assert_eq!(
             took("Item_Boomerang", 1),
@@ -1832,11 +1904,11 @@ mod tests {
         // (the game's add, inside the action: the add site's entry with its count, then its return with "added")
         fake_pouch(held.clone(), |_| game_add("Item_Boomerang", 1, true));
         let given = Given::Taken(Moved::of("Item_Boomerang", 1, Some(0)));
-        assert_eq!(give_of(&main, &none, "Item_Boomerang", 1, 5, true), Ok(given.clone()));
+        assert_eq!(give_of(&main, &none, "Item_Boomerang", 1, 5, true, false), Ok(given.clone()));
         // (L4: the journal's undo gives with no tag: its add is the give's all the same, so a full pouch is told apart)
-        assert_eq!(give_of(&main, &none, "Item_Boomerang", 1, 0, true), Ok(given), "an add with no tag");
+        assert_eq!(give_of(&main, &none, "Item_Boomerang", 1, 0, true, false), Ok(given), "an add with no tag");
         fake_pouch(held.clone(), |_| game_add("Item_Boomerang", 1, false));
-        assert_eq!(give_of(&main, &none, "Item_Boomerang", 1, 0, true), Ok(Given::Full), "no room");
+        assert_eq!(give_of(&main, &none, "Item_Boomerang", 1, 0, true, false), Ok(Given::Full), "no room");
         fake::reset();
         locations::reset();
         ADDS.with_borrow_mut(|a| *a = Adds::default());
@@ -1867,7 +1939,7 @@ mod tests {
         let none = Songs::default();
         fake_pouch_of(|name| if name == "Item_Bomb" { 3 } else { 1 }, |_| game_add("Item_Bomb", 5, true));
         assert_eq!(
-            give_of(&main, &none, "Item_Boomerang", 1, 5, true),
+            give_of(&main, &none, "Item_Boomerang", 1, 5, true, false),
             Ok(Given::Taken(Moved::of("Item_Bomb", 5, Some(3))))
         );
         fake::reset();
@@ -1883,7 +1955,7 @@ mod tests {
         let none = Songs::default();
         let held = std::rc::Rc::new(core::cell::Cell::new(1));
         fake_pouch(held.clone(), |_| ());
-        let took = |count| take_of(&main, &none, "Item_Boomerang", count).map(|m| (m.count, m.shown));
+        let took = |count| take_of(&main, &none, "Item_Boomerang", count, false).map(|m| (m.count, m.shown));
         assert_eq!(took(1), Ok((1, Some(1))));
         held.set(0);
         assert_eq!(took(1), Ok((0, Some(0))), "none held: none taken");

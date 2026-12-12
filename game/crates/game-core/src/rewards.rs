@@ -649,6 +649,8 @@ thread_local! {
     // (the dungeon's item by Longshot's name rewards.gift found for the game's item of its kind on this thread, given
     // by rewards.giftCount once the action's count says it gives: its frame, the item, its count (0: the action's))
     static DUNGEON_GIFT: Cell<Option<(u64, ItemName, i32)>> = const { Cell::new(None) };
+    // (gifts held off on this thread, [`without_gifts`])
+    static NO_GIFTS: Cell<bool> = const { Cell::new(false) };
 }
 
 /// The gifts from now on, with the rewards by place of a dungeon's item by Longshot's name (`places`,
@@ -678,6 +680,14 @@ pub fn gifts_given() -> u32 {
 /// Runs `f` with gifts held off on this thread: an action it calls gives the item it names, at its count (the undo
 /// journal's give back of what a take took, and every take: a gift is never what is taken).
 pub fn without_gifts<R>(f: impl FnOnce() -> R) -> R {
+    // (put back however `f` ends, a panic too)
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            NO_GIFTS.set(self.0);
+        }
+    }
+    let _restore = Restore(NO_GIFTS.replace(true));
     f()
 }
 
@@ -703,7 +713,10 @@ pub fn gift(table: &GiftTable, frame: u64, node: u64) {
     GIFT_COUNT.set(None);
     DUNGEON_GIFT.set(None);
     dungeon_hold_set(None);
-    if (table.gifts.is_empty() && table.places.is_empty() && !loaded_any()) || frame < layout::GIFT_NAME_BELOW {
+    if NO_GIFTS.get()
+        || (table.gifts.is_empty() && table.places.is_empty() && !loaded_any())
+        || frame < layout::GIFT_NAME_BELOW
+    {
         return;
     }
     let Some(text) = mem::read_ptr(frame - layout::GIFT_NAME_BELOW, 0) else { return };
