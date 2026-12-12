@@ -713,26 +713,16 @@ mod tests {
             let raw = &set[&(id.to_string(), key.to_string())];
             let got = match s.native.codec {
                 api::settings::Codec::Upscaler => {
-                    options.iter().find(|o| api::settings::choice_name(o) == *raw).map(String::as_str)
+                    let (u, _) = host_sys::upscaler_legacy_codec::parse_upscaler_override(raw)
+                        .unwrap_or_else(|e| panic!("{id}:{key}={raw}: {e}"));
+                    options.get(usize::from(u as u8)).map(String::as_str)
                 }
                 api::settings::Codec::Resolution => {
-                    // Legacy resolution IDs (1 = 100% = 12/12) or percent labels decode via Codec::Resolution.
-                    let twelfth: Option<i64> = match raw.as_str() {
-                        "1" => Some(12),
-                        "2" => Some(9),
-                        "3" => Some(8),
-                        "4" => Some(6),
-                        "5" => Some(4),
-                        "6" => Some(7),
-                        "7" => Some(10),
-                        "8" => Some(11),
-                        "9" => Some(5),
-                        _ => None,
-                    };
-                    twelfth
-                        .and_then(|t| usize::try_from(t - s.native.first).ok())
+                    let twelfth = host_sys::upscaler_legacy_codec::parse_resolution_override(raw)
+                        .unwrap_or_else(|e| panic!("{id}:{key}={raw}: {e}"));
+                    usize::try_from(i64::from(twelfth) - s.native.first)
+                        .ok()
                         .and_then(|n| options.get(n).map(String::as_str))
-                        .or_else(|| options.iter().find(|o| o.as_str() == raw.as_str()).map(String::as_str))
                 }
                 _ => {
                     let n: usize = raw.parse().unwrap();
@@ -741,6 +731,8 @@ mod tests {
             };
             assert_eq!(got, Some(label), "{id}:{key}={raw}");
         }
+        // F17: sanity-check production resolution codec on legacy ID 5 (58% = 7/12, not 33%).
+        assert_eq!(host_sys::upscaler_legacy_codec::parse_resolution_override("5"), Ok(7));
         // (the toggles: on or off as meant)
         for (id, key, on) in [
             ("system/skip-title", "skip_opening", "1"),

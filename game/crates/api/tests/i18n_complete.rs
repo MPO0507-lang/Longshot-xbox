@@ -20,7 +20,7 @@ const DEVELOPER_MODS: [&str; 3] = ["developer", "fps-counter", "mod-inspector"];
 const DEVELOPER_TABS: [&str; 2] = ["debug", "recordings"];
 
 /// Names: the same in every language.
-const NAMES: [&str; 58] = [
+const NAMES: [&str; 55] = [
     "A",
     "B",
     "X",
@@ -42,7 +42,6 @@ const NAMES: [&str; 58] = [
     "V-Sync",
     "NVIDIA",
     "NVIDIA DLSS",
-    "NVIDIA DLAA",
     "NVIDIA Reflex",
     "NGX",
     "Streamline",
@@ -50,9 +49,7 @@ const NAMES: [&str; 58] = [
     "AMD FSR 3.1",
     "MAKO Scaler",
     "AMD FSR 4",
-    "AMD FSR 4 Native AA",
     "Intel XeSS",
-    "Intel XeSS Native AA",
     "Snapdragon GSR 2",
     "DLSS 5",
     "DLSS FG",

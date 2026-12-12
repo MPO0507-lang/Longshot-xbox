@@ -220,22 +220,27 @@ fn scale_twelfth_header_and_rust_share_constants_and_formulas() {
 fn the_renderer_enum_and_the_graphics_row_use_the_same_ids() {
     let rows = read("gpu/vk/upscaler_rows.h");
     let enums = [
-        ("GAME", 0),
-        ("DLSS", 1),
-        ("DLAA", 2),
-        ("FSR3", 3),
-        ("FSR4", 4),
-        ("FSR4_AA", 5),
-        ("OFF", 6),
-        ("XESS", 7),
-        ("XESS_AA", 8),
-        ("SGSR2", 9),
-        ("MAKO", 10),
+        ("GAME", "Game"),
+        ("DLSS", "Dlss"),
+        ("FSR3", "Fsr3"),
+        ("FSR4", "Fsr4"),
+        ("XESS", "Xess"),
+        ("SGSR2", "Sgsr2"),
+        ("MAKO", "Mako"),
+        ("OFF", "Off"),
     ];
-    for (name, id) in enums {
-        let re = regex::Regex::new(&format!(r"\b{name}\s*=\s*{id}\b")).unwrap();
-        assert!(re.is_match(&rows), "gpu/vk/upscaler_rows.h: {name} is no longer {id}");
+    for (name, variant) in enums {
+        let re = regex::Regex::new(&format!(r"\b{name}\s*=\s*static_cast<int>\(upscaler_spec::Upscaler::{variant}\)"))
+            .unwrap();
+        assert!(
+            re.is_match(&rows),
+            "gpu/vk/upscaler_rows.h: {name} must derive from upscaler_spec::Upscaler::{variant}"
+        );
     }
+    assert!(
+        rows.contains("kUpscalers = static_cast<int>(upscaler_spec::kUpscalerCount)"),
+        "gpu/vk/upscaler_rows.h must derive kUpscalers from upscaler_spec::kUpscalerCount",
+    );
     let graphics = toml_of("game/mods/graphics/mod.toml");
     let dlss = graphics["settings"].as_array().unwrap().iter().find(|s| s["id"].as_str() == Some("dlss")).unwrap();
     let labels: Vec<&str> = dlss["options"]
@@ -244,21 +249,17 @@ fn the_renderer_enum_and_the_graphics_row_use_the_same_ids() {
         .iter()
         .map(|o| o.as_str().or_else(|| o["label"].as_str()).unwrap())
         .collect();
-    // (each option's whole label: an engine and its Native AA twin share their words, so a swap of the pair must not pass)
     let want = [
         "Game's own",
         "NVIDIA DLSS",
-        "NVIDIA DLAA",
         "AMD FSR 3.1",
         "AMD FSR 4",
-        "AMD FSR 4 Native AA",
-        "Off (no upscaling)",
         "Intel XeSS",
-        "Intel XeSS Native AA",
         "Snapdragon GSR 2",
         "MAKO Scaler",
+        "Off (no upscaling)",
     ];
-    assert_eq!(labels, want, "game/mods/graphics/mod.toml: the Upscaler row's options, by legacy id 0..=10");
+    assert_eq!(labels, want, "game/mods/graphics/mod.toml: the Upscaler row's options, by dense engine id 0..=7");
 }
 
 #[test]

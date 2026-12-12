@@ -612,11 +612,8 @@ fn decode_name(d: &api::settings::SettingDecl, v: &toml::Value) -> Option<String
     if d.native.codec == api::settings::Codec::Upscaler {
         return match v {
             toml::Value::String(s) => {
-                host_sys::upscaler_legacy_codec::parse_upscaler_override(s).ok().map(|(u, _)| (u as u8).to_string())
+                host_sys::upscaler_legacy_codec::parse_upscaler_name(s).ok().map(|(u, _)| (u as u8).to_string())
             }
-            toml::Value::Integer(n) => host_sys::upscaler_legacy_codec::parse_upscaler_override(&n.to_string())
-                .ok()
-                .map(|(u, _)| (u as u8).to_string()),
             _ => None,
         };
     }
@@ -632,23 +629,22 @@ fn decode_name(d: &api::settings::SettingDecl, v: &toml::Value) -> Option<String
 impl TomlFile {
     fn raw_upscaler(&self, tables: &toml::Table) -> Option<(host_sys::upscaler_spec::Upscaler, bool)> {
         tables
-            .values()
-            .filter_map(toml::Value::as_table)
+            .iter()
+            .filter(|(id, _)| self.pack.is_none() || api::settings::pack::shared(id))
+            .filter_map(|(_, t)| t.as_table())
             .filter_map(|t| t.get("dlss"))
             .filter_map(|v| match v {
-                toml::Value::String(s) => host_sys::upscaler_legacy_codec::parse_upscaler_override(s).ok(),
-                toml::Value::Integer(n) => {
-                    host_sys::upscaler_legacy_codec::parse_upscaler_override(&n.to_string()).ok()
-                }
+                toml::Value::String(s) => host_sys::upscaler_legacy_codec::parse_upscaler_name(s).ok(),
                 _ => None,
             })
             .next_back()
     }
 
-    fn raw_resolution_twelfth(&self, tables: &toml::Table) -> i64 {
+    fn raw_resolution_twelfth(&self, tables: &toml::Table) -> Option<i64> {
         tables
-            .values()
-            .filter_map(toml::Value::as_table)
+            .iter()
+            .filter(|(id, _)| self.pack.is_none() || api::settings::pack::shared(id))
+            .filter_map(|(_, t)| t.as_table())
             .filter_map(|t| t.get("resolution"))
             .filter_map(|v| match v {
                 toml::Value::Integer(n) => {
@@ -660,7 +656,6 @@ impl TomlFile {
                 _ => None,
             })
             .next_back()
-            .unwrap_or(0)
     }
 
     fn table_for(&self, tables: &toml::Table, key: &str) -> String {
@@ -689,11 +684,15 @@ impl OptionsFile for TomlFile {
 
     fn line(&self, key: &str) -> Option<String> {
         let tables = self.tables.lock().unwrap_or_else(PoisonError::into_inner);
-        if key == "resolution"
-            && self.native.get("resolution").is_some_and(|(_, d)| d.native.codec == api::settings::Codec::Resolution)
-            && self.raw_upscaler(&tables).is_some_and(|(_, is_aa)| is_aa)
-        {
-            return Some(host_sys::scale_twelfth::MAX_TWELFTH.to_string());
+        let codec = self.native.get(key).map(|(_, d)| d.native.codec);
+        if key == "resolution" && codec == Some(api::settings::Codec::Resolution) {
+            if self.raw_upscaler(&tables).is_some_and(|(_, is_aa)| is_aa) {
+                return Some(host_sys::scale_twelfth::MAX_TWELFTH.to_string());
+            }
+            return self.raw_resolution_twelfth(&tables).map(|t| t.to_string());
+        }
+        if key == "dlss" && codec == Some(api::settings::Codec::Upscaler) {
+            return self.raw_upscaler(&tables).map(|(u, _)| (u as u8).to_string());
         }
         let v = tables
             .iter()
@@ -717,7 +716,7 @@ impl OptionsFile for TomlFile {
             let cur_res = if cur_aa {
                 i64::from(host_sys::scale_twelfth::MAX_TWELFTH)
             } else {
-                self.raw_resolution_twelfth(&tables)
+                self.raw_resolution_twelfth(&tables).unwrap_or(0)
             };
             let (new_u, new_res) = if codec == Some(api::settings::Codec::Upscaler) {
                 (host_sys::upscaler_legacy_codec::upscaler_from_runtime(atoi(text)), cur_res)
@@ -998,5 +997,33 @@ mod tests {
         let fso = TomlFile::open(&p_shadow_off, None);
         assert_eq!(fso.line("dlss").as_deref(), Some("1"));
         assert_eq!(fso.line("resolution").as_deref(), Some("8"), "later nvidia-dlss overrides earlier nvidia-dlaa");
+
+        // F16: Skip invalid later entries (matching the game's last-valid-occurrence rule) for both reads and
+        // read-before-write: resolution = "bogus" and TOML integer dlss = 2 are ignored in favor of earlier valid entries.
+        let p_invalid_later = s.write(
+            "settings_invalid_later.toml",
+            "[lines]\ndlss = \"nvidia-dlss\"\nresolution = 3\n\n[\"system/graphics\"]\ndlss = 2\nresolution = \"bogus\"\n",
+        );
+        let fil = TomlFile::open(&p_invalid_later, None);
+        assert_eq!(
+            fil.line("dlss").as_deref(),
+            Some("1"),
+            "TOML integer dlss = 2 is rejected by game profile reader; earlier nvidia-dlss wins",
+        );
+        assert_eq!(
+            fil.line("resolution").as_deref(),
+            Some("8"),
+            "invalid later resolution = \"bogus\" is skipped; earlier resolution = 3 (67% = 8/12) wins",
+        );
+        // Changing upscaler preserves the earlier valid 67% resolution (not 0 / bogus).
+        fil.set_line("dlss", "3");
+        assert!(fil.save().unwrap());
+        let til: toml::Table = std::fs::read_to_string(&p_invalid_later).unwrap().parse().unwrap();
+        assert_eq!(til["system/graphics"]["dlss"].as_str(), Some("amd-fsr-4"));
+        assert_eq!(
+            TomlFile::open(&p_invalid_later, None).line("resolution").as_deref(),
+            Some("8"),
+            "read-before-write preserved the earlier valid 67% resolution",
+        );
     }
 }

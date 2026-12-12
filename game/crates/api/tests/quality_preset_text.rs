@@ -101,8 +101,11 @@ fn the_help_says_auto_picks_the_upscaler() {
 
 #[test]
 fn the_help_says_native_aa_stays_at_full_size() {
-    // (no preset changes a chosen DLAA or native AA, and those draw at the full size whatever Render resolution holds)
-    assert!(common::read("gpu/vk/upscaler_rows.h").contains("full_scale(upscaler) ? (int)scale_twelfth::kMaxTwelfth"));
+    // (Native AA is {engine, 12} and Balanced/High/Ultra ask for 12, which snaps to 12 on DLSS, FSR 4 and XeSS)
+    assert!(
+        common::read("gpu/vk/upscaler_rows.h")
+            .contains("upscaler_spec::snap_twelfth(spec_for(upscaler).manual_twelfths, twelfth)")
+    );
     let row = row();
     let help = s(&row["help"]);
     assert!(help.contains("DLAA"));
