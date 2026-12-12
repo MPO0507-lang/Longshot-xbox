@@ -7,13 +7,20 @@ import type { FakeGame, Tests } from "longshot/testing";
 import { type HudLib, TRIES, lineSender } from "../vendor/@longshot/campaign-lib@0.1.0/dist/hud/client.js";
 
 export default {
-  "a change said while the HUD takes another is sent too, after the HUD was absent and came back": async (_game: FakeGame, assert) => {
+  "a change said while the HUD takes another is sent too, after the HUD was absent and came back": async (
+    _game: FakeGame,
+    assert,
+  ) => {
     let hud: HudLib | null = null;
     let frames = 0;
     const next = async (): Promise<void> => {
       frames++;
     };
-    const s = lineSender(async () => hud, next, () => true);
+    const s = lineSender(
+      async () => hud,
+      next,
+      () => true,
+    );
     s.line("clock", "1 s");
     await s.settled();
     assert.equal(frames, TRIES, "tried each frame through a whole run");
@@ -29,15 +36,26 @@ export default {
     s.line("clock", "2 s");
     await s.settled();
     await s.settled();
-    assert.deepEqual(shown, [["clock", "2 s"], ["wave", "Wave 1 / 2"]], "the line said meanwhile is sent too");
+    assert.deepEqual(
+      shown,
+      [
+        ["clock", "2 s"],
+        ["wave", "Wave 1 / 2"],
+      ],
+      "the line said meanwhile is sent too",
+    );
     assert.ok(!s.absent, "the HUD answers");
   },
 
   "with no HUD answering, a change is tried once, not every frame": async (_game: FakeGame, assert) => {
     let frames = 0;
-    const s = lineSender(async () => null, async () => {
-      frames++;
-    }, () => true);
+    const s = lineSender(
+      async () => null,
+      async () => {
+        frames++;
+      },
+      () => true,
+    );
     s.line("clock", "1 s");
     await s.settled();
     assert.ok(s.absent);
