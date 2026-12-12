@@ -1,9 +1,10 @@
 // The Progress window: what the save being played has done and what is left, as an atlas: the story and the areas on
 // the left (Link's first), each with its bar and one mark (done, or "here"), the area chosen on the right, its lines kind
 // by kind with each one's icon telling its state (the game's map icon in colour: feasible; grey: not yet; ticked: done),
-// and the line chosen in full below; or, the map tab (X), the game's own map of the area whole with the same icons at
-// their places, Link's arrow, and the line chosen marked on the spot by Y. Its key (F2, or both stick presses on a
-// controller; the player's own: the key on the Gameplay tab, the chord in the Mods tab) opens and closes it; Esc, B
+// and the line chosen in full below; or, the map tab (the window's Tabs: L and R), the game's own map of the area whole
+// with the same icons at their places, Link's arrow, and the line chosen marked on the spot. Its key (F2, or both
+// stick presses on a controller; the player's own: the key on the Gameplay tab, the chord in the Mods tab) opens and
+// closes it; Esc, B
 // or its close box closes it. Show (feasible now, what is left, all) and the rewards shown are kept between openings. Sizes are the game's own px on its 1920x1080
 // screen: text 21 px (the theme's body is 27), areas 44 px and lines 40 px (its rows are 60), so the atlas fits.
 //
@@ -12,12 +13,12 @@
 // is mounted when it opens. Open, it follows the lines' changes (the game reads the save's values once a second) and
 // works the lists out again only when one of them changed.
 
-import { Box, ButtonPrompt, Canvas, Icon, Image, List, Pressable, Text, Window, styles, useEffect, useFrame, useMemo, useRef,
-  useState } from "longshot/ui";
+import { Box, ButtonPrompt, Canvas, Icon, Image, List, Pressable, Text, Window, styles, useEffect, useMemo, useState }
+  from "longshot/ui";
 import type { Draw, UiNode } from "longshot/ui";
-import { Divider } from "longshot/ui/kit";
+import { Divider, Tabs } from "longshot/ui/kit";
 import { t } from "longshot/i18n";
-import { action, pad } from "longshot/input";
+import { action } from "longshot/input";
 import { state as gameState } from "longshot/game";
 import { state as playerState } from "longshot/player";
 import { state as cameraState } from "longshot/camera";
@@ -25,8 +26,8 @@ import { global as store } from "longshot/storage";
 import { areaMap, areaPlaces, brokenWhy, catalogueNow, closeWindow, follow, hereNow, isMarked, load, onChange, openWindow,
   placeName, statesNow, textsNow, toggleMark, windowOpen } from "./shared";
 import type { AreaMap, Place } from "./shared";
-import { KIND_ICONS, SHOWS, STORY, cell, current, firstFloor, fitted, fullName, groups, headingOn, kindCount, kindOf,
-  mapAreaOf, mapIconOf, mapPoints, nextStep, onFrame, placesOf, pointsIn, zones } from "./view";
+import { KIND_ICONS, SHOWS, STORY, areaMaps, cell, current, fitted, fullName, groups, headingOn, kindCount, kindOf,
+  mapAreaOf, mapIconOf, mapPoints, nextStep, onFrame, placeIn, pointsIn, zones } from "./view";
 import type { Catalogue, MapPoint, Show, State, Zone } from "./view";
 import { hideCorner, named } from "./companions";
 
@@ -103,6 +104,9 @@ const s = styles({
   zoneCount: { fontSize: SMALL, color: "$muted" },
   zoneTrack: { margin: { left: 40 } },
   right: { flexDirection: "column", flexGrow: 1, flexShrink: 1, minSize: { width: 0 }, padding: { left: 18, right: EDGE - BAR, top: 10, bottom: 12 }, gap: 6 },
+  // (the list and the map: the window's Tabs, each panel the column's rest)
+  tabs: { flexDirection: "column", flexGrow: 1, flexShrink: 1, flexBasis: 0, minSize: { height: 0 } },
+  panel: { flexDirection: "column", flexGrow: 1, flexShrink: 1, flexBasis: 0, minSize: { height: 0 }, gap: 6 },
   title: { flexDirection: "row", alignItems: "flexEnd", gap: 14, flexShrink: 0 },
   titleText: { fontSize: 30, fontWeight: "bold", color: "$inkBright" },
   titleNote: { fontSize: 18, color: "$muted" },
@@ -153,7 +157,6 @@ const s = styles({
   floors: { flexDirection: "column", gap: 6, flexShrink: 0, size: { width: 96 }, padding: 8, background: "$surfaceSunken",
     borderRadius: "$radius" },
   floorsHead: { flexDirection: "column", alignItems: "center", gap: 6, margin: { bottom: 4 } },
-  floorsKeys: { flexDirection: "row", gap: 4 },
   floorsTitle: { fontSize: SMALL, color: "$muted" },
   floor: { flexDirection: "row", alignItems: "center", size: { height: 44 }, padding: { left: 12, right: 8 }, borderRadius: "$radius", border: 2,
     borderColor: "$border", hover: { background: "$tabHover" }, focus: { borderColor: "$focus" } },
@@ -205,34 +208,6 @@ function loadKept(c: Catalogue): Kept {
   } catch {
     return { show: "feasible", off: [], map: false };
   }
-}
-
-/** The controller's buttons the window reads itself: X (the list or the map), Y (a mark on the spot), L and R (a
- *  dungeon's floor). The window has the input, so the game gets none of them, and the engine's own navigation (the
- *  D-pad and stick, A, B) uses none of them */
-type PadKey = "x" | "y" | "l" | "r";
-const PAD_KEYS: readonly PadKey[] = ["x", "y", "l", "r"];
-
-/** `on(button)` once at each press of X, Y, L or R while the component is shown: a button held as it shows is no
- *  press. Nothing on a game build that cannot read the controller (the controls on screen do the same) */
-function usePad(on: (b: PadKey) => void): void {
-  const last = useRef<Record<PadKey, boolean> | null | false>(null);
-  useFrame(() => {
-    if (last.current === false)
-      return;
-    let now;
-    try {
-      now = pad.state().buttons;
-    } catch {
-      last.current = false;
-      return;
-    }
-    const was = last.current;
-    last.current = { x: now.x, y: now.y, l: now.l, r: now.r };
-    for (const b of PAD_KEYS)
-      if (was && now[b] && !was[b])
-        on(b);
-  });
 }
 
 /** A total of the header: its icon (the check, or the game's map icon `mapIcon` in a 26 px square), done and all */
@@ -336,10 +311,6 @@ function Atlas({ c }: { c: Catalogue }): UiNode {
     keep({ ...kept, map });
     setArrive(true);
   };
-  usePad((b) => {
-    if (b === "x" && states)
-      setMap(!kept.map);
-  });
   if (!states)
     return <Text style={s.muted}>{t("Load a save: this window shows what it has done and what is left.")}</Text>;
   // (the row chosen, the same for the List and the line shown in full: the one chosen, or on a kind's heading the
@@ -364,31 +335,31 @@ function Atlas({ c }: { c: Catalogue }): UiNode {
             {area ? <Text style={[s.titleNote, s.grow]} maxLines={1}>{t("{done} done · {feasible} feasible · {later} not yet",
               { done: area.done, feasible: area.feasible, later: area.total - area.done - area.feasible })}</Text>
               : <Box style={s.grow} />}
-            <Box style={s.seg}>
-              {[false, true].map((m) => (
-                <Pressable key={String(m)} style={[s.segItem, kept.map === m ? s.segOn : null]} onPress={() => setMap(m)}
-                  focusKey={m ? "tab:map" : "tab:list"}>
-                  <Text style={kept.map === m ? s.segTextOn : s.segText}>{m ? t("Map") : t("List")}</Text>
-                </Pressable>
-              ))}
-            </Box>
           </Box>
-          {kept.map
-            ? <MapTab c={c} states={states} chosen={chosen} rows={rows} pickRow={pickRow} arrive={arrive} arrived={arrived}
-              onPick={(line) => setAt({ i: rows.findIndex((r) => "line" in r && r.line === line), key: `l${line}` })} />
-            : <>
-              <Lines c={c} states={states} rows={rows} sel={sel} pickRow={pickRow} arrive={arrive} arrived={arrived}
-                onPick={(i, r) => setAt({ i, key: rowKey(r) })} />
-              {pickRow < 0 ? null : <Detail c={c} states={states} line={(rows[pickRow] as { line: number }).line} />}
-            </>}
+          {/* (the list or the map: the window's Tabs, which the controller's shoulders, L and R, switch: of its buttons
+              a focused window gets the D-pad, A, B and those alone) */}
+          <Tabs titles={[t("List"), t("Map")]} selected={kept.map ? 1 : 0} style={s.tabs}
+            onChange={(i) => setMap(i === 1)}>
+            <Box style={s.panel}>
+              {kept.map ? null : <>
+                <Lines c={c} states={states} rows={rows} sel={sel} pickRow={pickRow} arrive={arrive} arrived={arrived}
+                  onPick={(i, r) => setAt({ i, key: rowKey(r) })} />
+                {pickRow < 0 ? null : <Detail c={c} states={states} line={(rows[pickRow] as { line: number }).line} />}
+              </>}
+            </Box>
+            <Box style={s.panel}>
+              {kept.map ? <MapTab c={c} states={states} chosen={chosen} rows={rows} pickRow={pickRow} arrive={arrive}
+                arrived={arrived} onPick={(line) => setAt({ i: rows.findIndex((r) => "line" in r && r.line === line),
+                  key: `l${line}` })} /> : null}
+            </Box>
+          </Tabs>
         </Box>
       </Box>
       <Box style={s.help}>
-        <Box style={s.helpItem}><ButtonPrompt action="key" keyName="X" /><Text style={s.helpText}>{t("List / Map")}</Text></Box>
+        <Box style={s.helpItem}><ButtonPrompt action="tabs" /><Text style={s.helpText}>{t("List / Map")}</Text></Box>
         {kept.map ? <>
           <Box style={s.helpItem}><ButtonPrompt action="updown" /><ButtonPrompt action="leftright" />
             <Text style={s.helpText}>{t("Points")}</Text></Box>
-          <Box style={s.helpItem}><ButtonPrompt action="key" keyName="Y" /><Text style={s.helpText}>{t("Mark on the spot")}</Text></Box>
         </> : <>
           <Box style={s.helpItem}><ButtonPrompt action="updown" /><Text style={s.helpText}>{t("Line")}</Text></Box>
           <Box style={s.helpItem}><ButtonPrompt action="leftright" /><Text style={s.helpText}>{t("Areas and lines")}</Text></Box>
@@ -535,19 +506,22 @@ function LineIcon({ c, line, st, size }: { c: Catalogue; line: number; st: State
 }
 
 /** What the map tab read of the area `key`: its map (null: the game has none, or the read failed) and its lines'
- *  places */
-interface MapRead { key: string; map: AreaMap | null; places: ReadonlyMap<string, Place>; failed?: boolean }
+ *  places, each map's */
+interface MapRead { key: string; map: AreaMap | null; places: ReadonlyMap<string, readonly Place[]>; failed?: boolean }
 
 /** The map tab: the area's map drawn whole in its box (no zoom, no panning: the part of the picture the map is drawn on
- *  fills the box, its proportions kept), a dungeon's floor over the outline of the whole dungeon; each line the list shows that has a
- *  place in the area at that place, its icon telling its state as in the list; Link's arrow where he is, turned the
- *  way the camera looks; the line chosen ringed and named, in full below with its mark on the spot. The D-pad and stick
- *  move from point to point (the engine's focus, onFocus choosing it), Y marks the line chosen, L and R change floor */
+ *  fills the box, its proportions kept); each line the list shows that has a place in the area at that place (the one
+ *  of the map Link is in, else of his age's: placeIn), its icon telling its state as in the list; Link's arrow where he
+ *  is, turned the way the camera looks; the line chosen ringed and named, in full below with its mark on the spot. A
+ *  dungeon's map shows the whole dungeon, its places and Link on it, or one floor over its outline, the floor's rooms
+ *  alone: the game's files do not say which floor a place or Link is on. The D-pad and stick move from point to point
+ *  (the engine's focus, onFocus choosing it); the card's button (A on it, or a click) marks the line chosen */
 function MapTab({ c, states, chosen, rows, pickRow, arrive, arrived, onPick }: { c: Catalogue; states: State[];
   chosen: string; rows: Row[]; pickRow: number; arrive: boolean; arrived: () => void; onPick: (line: number) => void }): UiNode {
   const tx = textsNow();
   const [read, setRead] = useState<MapRead | null>(null);
   const [box, setBox] = useState<{ width: number; height: number } | null>(null);
+  // (0: the whole dungeon; i: its floor i - 1)
   const [floorAt, setFloorAt] = useState({ key: "", i: 0 });
   const [, setMarks] = useState(0);
   useEffect(() => {
@@ -562,27 +536,24 @@ function MapTab({ c, states, chosen, rows, pickRow, arrive, arrived, onPick }: {
   const here = read?.key === chosen ? read : null;
   const frame = here?.map?.frame ?? null;
   const lines = useMemo(() => rows.flatMap((r) => ("line" in r ? [r.line] : [])), [rows]);
-  const points = useMemo(() => (here && frame ? mapPoints(c, lines, (id) => here.places.get(id)?.at, frame) : []), [here, lines]);
+  // (Link does not move while the window has the input: his map and age as it opened)
+  const g = gameState(), maps = areaMaps(mapAreaOf(chosen), g.age === "adult", g.map ?? null);
+  const points = useMemo(() => (here && frame ? mapPoints(c, lines, (l) => placeIn(l, here.places, maps)?.at, frame)
+    : []), [here, lines]);
   const pickedLine = (rows[pickRow] as { line?: number } | undefined)?.line;
   const picked = points.find((p) => p.line === pickedLine) ?? points[0];
   const floors = frame?.floors ?? [];
-  const floor = floorAt.key === chosen ? floorAt.i : firstFloor(floors);
-  const setFloor = (i: number): void => setFloorAt({ key: chosen, i: Math.max(0, Math.min(floors.length - 1, i)) });
+  const floor = floorAt.key === chosen ? floorAt.i : 0;
+  const setFloor = (i: number): void => setFloorAt({ key: chosen, i });
   const markable = picked && states[picked.line] !== "done" ? picked.line : -1;
   const mark = (): void => {
     if (markable < 0)
       return;
     const l = c.lines[markable];
-    const p = placesOf(l).map((id) => here?.places.get(id)).find((x) => x) ?? null;
-    toggleMark(l.id, p, fullName(c, tx, l, named));
+    // (the place its point shows)
+    toggleMark(l.id, (here && placeIn(l, here.places, maps)) ?? null, fullName(c, tx, l, named));
     setMarks((n) => n + 1);
   };
-  usePad((b) => {
-    if (b === "y")
-      mark();
-    else if (b !== "x" && floors.length > 1)
-      setFloor(floor + (b === "l" ? -1 : 1));
-  });
   if (!here || !frame)
     return (
       <Box style={s.mapBox}>
@@ -595,10 +566,11 @@ function MapTab({ c, states, chosen, rows, pickRow, arrive, arrived, onPick }: {
   return (
     <>
       <Box style={s.mapBox}>
-        {floors.length ? <Floors floors={floors} at={floor} onFloor={setFloor} /> : null}
+        {floors.length ? <Floors names={[t("All"), ...floors.map((f) => f.name)]} at={floor} onFloor={setFloor} />
+          : null}
         <Box style={s.map} onLayout={(z) => setBox({ width: z.width, height: z.height })}>
-          {box ? <MapPicture c={c} states={states} chosen={chosen} frame={frame} floor={floors[floor] ?? null} box={box}
-            points={points} picked={picked} arrive={arrive} arrived={arrived} onPick={onPick}
+          {box ? <MapPicture c={c} states={states} chosen={chosen} frame={frame} floor={floors[floor - 1] ?? null}
+            box={box} points={points} picked={picked} arrive={arrive} arrived={arrived} onPick={onPick}
             marked={points.filter((p) => isMarked(c.lines[p.line].id)).map((p) => p.line)} /> : null}
         </Box>
       </Box>
@@ -609,27 +581,29 @@ function MapTab({ c, states, chosen, rows, pickRow, arrive, arrived, onPick }: {
   );
 }
 
-/** A dungeon's floors, top to bottom, the one shown lit: a click or A shows another, as L and R do */
-function Floors({ floors, at, onFloor }: { floors: readonly { name: string }[]; at: number; onFloor: (i: number) => void }): UiNode {
+/** A dungeon's views, the one shown lit: the whole dungeon (`names[0]`), then its floors top to bottom; a click or A
+ *  shows another */
+function Floors({ names, at, onFloor }: { names: readonly string[]; at: number; onFloor: (i: number) => void }):
+  UiNode {
   return (
     <Box style={s.floors}>
       <Box style={s.floorsHead}>
         <Text style={s.floorsTitle} maxLines={1}>{t("Floors")}</Text>
-        <Box style={s.floorsKeys}><ButtonPrompt action="key" keyName="L" /><ButtonPrompt action="key" keyName="R" /></Box>
       </Box>
-      {floors.map((f, i) => (
-        <Pressable key={f.name} focusKey={`floor:${f.name}`} label={f.name} selected={i === at} onPress={() => onFloor(i)}
-          style={[s.floor, i === at ? s.floorOn : null]}>
-          <Text style={i === at ? s.segTextOn : s.segText}>{f.name}</Text>
+      {names.map((name, i) => (
+        <Pressable key={name} focusKey={i ? `floor:${name}` : "floor:all"} label={name} selected={i === at}
+          onPress={() => onFloor(i)} style={[s.floor, i === at ? s.floorOn : null]}>
+          <Text style={i === at ? s.segTextOn : s.segText}>{name}</Text>
         </Pressable>
       ))}
     </Box>
   );
 }
 
-/** The map's picture in the box laid out `box`, its drawn part filling it (for a dungeon, the whole dungeon faint, then the floor's
- *  ground and rooms), the points over it at their places, the one chosen named, and Link */
-function MapPicture({ c, states, chosen, frame, floor, box, points, picked, arrive, arrived, onPick, marked }: {
+/** The map's picture in the box laid out `box`, its drawn part filling it, the points over it at their places, the one
+ *  chosen named, and Link; for a dungeon's `floor`, the whole dungeon faint, then the floor's ground and rooms, alone
+ *  (which floor a place or Link is on is not known: they show on the whole dungeon) */
+function MapPicture({ c, states, chosen, frame, floor, box, points: all, picked, arrive, arrived, onPick, marked }: {
   c: Catalogue; states: State[]; chosen: string; frame: AreaMap["frame"]; floor: { back: string | null; main: string | null } | null;
   box: { width: number; height: number }; points: MapPoint[]; picked: MapPoint | undefined; arrive: boolean;
   arrived: () => void; onPick: (line: number) => void; marked: readonly number[] }): UiNode {
@@ -637,8 +611,9 @@ function MapPicture({ c, states, chosen, frame, floor, box, points, picked, arri
   const r = fitted(box.width, box.height, Math.abs((frame.right - frame.left) / (frame.bottom - frame.top)), frame.drawn);
   const place = { left: r.x, top: r.y };
   const pictures = floor ? [frame.picture, floor.back, floor.main] : [frame.picture];
+  const points = floor ? [] : all;
   const at = pointsIn(points.map((p): [number, number] => [r.x + p.x * r.w, r.y + p.y * r.h]), box.width, box.height, POINT);
-  const link = linkOn(frame, chosen, r);
+  const link = floor ? null : linkOn(frame, chosen, r);
   return (
     <>
       {pictures.map((name, i) => name ? (
@@ -659,9 +634,14 @@ function MapPicture({ c, states, chosen, frame, floor, box, points, picked, arri
           </Pressable>
         );
       })}
-      {link ? <Canvas style={[s.abs, { inset: { left: link.x - LINK.x, top: link.y - LINK.y }, size: { width: LINK.w, height: LINK.h } }]}
-        onDraw={(d) => drawLink(d, link.angle)} /> : null}
-      {picked ? (() => {
+      {/* (inert: drawn over the points, its box takes no click from the one under it) */}
+      {link ? (
+        <Box inert style={[s.abs, { inset: { left: link.x - LINK.x, top: link.y - LINK.y },
+          size: { width: LINK.w, height: LINK.h } }]}>
+          <Canvas style={{ size: { width: LINK.w, height: LINK.h } }} onDraw={(d) => drawLink(d, link.angle)} />
+        </Box>
+      ) : null}
+      {picked && points.includes(picked) ? (() => {
         // (the name beside its point, on the side with the more room)
         const [x, y] = at[points.indexOf(picked)], right = x < box.width / 2, gap = POINT / 2 + 6;
         return (
@@ -711,7 +691,7 @@ function drawLink(d: Draw, angle: number | null): void {
 }
 
 /** The line chosen, in full, under a rule across the column: its icon, name, what it gives and needs, how to do it;
- *  on the map, its mark on the spot (Y, or a click) */
+ *  on the map, its mark on the spot (A on its button, or a click) */
 function Detail({ c, states, line, mark }: { c: Catalogue; states: State[]; line: number;
   mark?: { on: boolean; press: () => void } | null }): UiNode {
   const l = c.lines[line], tx = textsNow();
@@ -728,7 +708,6 @@ function Detail({ c, states, line, mark }: { c: Catalogue; states: State[]; line
         </Box>
         {mark ? (
           <Pressable style={s.markButton} focusKey="mark" onPress={mark.press}>
-            <ButtonPrompt action="key" keyName="Y" />
             <Text style={s.markText} maxLines={1}>{mark.on ? t("Remove the mark") : t("Mark on the spot")}</Text>
           </Pressable>
         ) : null}

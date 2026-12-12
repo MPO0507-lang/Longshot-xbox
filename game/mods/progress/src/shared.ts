@@ -14,7 +14,9 @@ import { after, now } from "longshot/time";
 import { catalogue as progressCatalogue, changed, lists, states, text } from "longshot/progress";
 import log from "longshot/log";
 import { registry } from "longshot/mods";
-import { PlacementReads, STORY, Texts, areaOf, catalogueOf, mapAreaOf, nearestArea, placeId } from "./view";
+import { save } from "longshot/storage";
+import { PlacementReads, STORY, Texts, areaMaps, areaOf, catalogueOf, mapAreaOf, markLabel, nearestArea, placeId }
+  from "./view";
 import type { Catalogue, State } from "./view";
 
 let catalogue: Catalogue | null = null;
@@ -235,12 +237,14 @@ export interface Place {
   map: string;
 }
 
-/** Each area's places of the catalogue's lines, by placement id, read once a run */
-const places = new Map<string, Promise<ReadonlyMap<string, Place>>>();
+/** Each area's places of the catalogue's lines, by placement id, each map's, read once a run */
+const places = new Map<string, Promise<ReadonlyMap<string, readonly Place[]>>>();
 
-/** The catalogue's placements in an area's maps (both ages' and its own name's: a line placed in either shows), by id,
- *  and its facilities' doors, by doorKey (view.ts's DOORS); a read refused (the content queue full) rejects, and is asked again at the next ask */
-export function areaPlaces(c: Catalogue, area: string): Promise<ReadonlyMap<string, Place>> {
+/** The catalogue's placements in an area's maps (view.ts's areaMaps: both ages', their `_Alternative`s and its own
+ *  name's: a line placed in any shows), and its facilities' doors, by doorKey (view.ts's DOORS): by id, each map's
+ *  place of it (placeIn takes the one of the map Link is in, else of his age's); a read refused (the content queue
+ *  full) rejects, and is asked again at the next ask */
+export function areaPlaces(c: Catalogue, area: string): Promise<ReadonlyMap<string, readonly Place[]>> {
   const of = mapAreaOf(area);
   let got = places.get(of);
   if (!got) {
@@ -248,12 +252,12 @@ export function areaPlaces(c: Catalogue, area: string): Promise<ReadonlyMap<stri
     // (one map after the other, each list let go once sifted: a field's are long; a name the game has no map of reads
     //  null, a read refused at once rejects as one refused later)
     got = (async () => {
-      const found = new Map<string, Place>();
-      for (const map of [`${of}_Child`, `${of}_Adult`, of])
+      const found = new Map<string, Place[]>();
+      for (const map of areaMaps(of, false))
         for (const p of (await read.placements(map)) ?? []) {
           const id = placeId(p, wanted);
-          if (id && !found.has(id))
-            found.set(id, { at: p.position, map });
+          if (id)
+            found.set(id, [...(found.get(id) ?? []), { at: p.position, map }]);
         }
       return found;
     })();
@@ -264,24 +268,35 @@ export function areaPlaces(c: Catalogue, area: string): Promise<ReadonlyMap<stri
 }
 
 /** The lines marked on the spot (in Longshot's registry `markers`, which the game draws in the world), by id: each
- *  until it is done. While one is, Progress follows the lines' states (a read a second), so a mark goes once done */
+ *  until it is done or a save is loaded. While one is, Progress follows the lines' states (a read a second), so a mark
+ *  goes once done */
 const marked = new Map<string, { remove(): void }>();
 
 export const isMarked = (id: string): boolean => marked.has(id);
 
-/** A line marked on the spot at `p`, labelled `label`, or its mark taken away when it has one */
+/** A line marked on the spot at `p`, labelled `label` (cut to what the marker layer takes: markLabel), or its mark
+ *  taken away when it has one */
 export function toggleMark(id: string, p: Place | null, label: string): void {
   const had = marked.get(id);
   if (had) {
     had.remove();
     marked.delete(id);
   } else if (p)
-    marked.set(id, registry("markers").add({ x: p.at[0], y: p.at[1], z: p.at[2], map: p.map, label, color: MARK_COLOR }));
+    marked.set(id, registry("markers").add({ x: p.at[0], y: p.at[1], z: p.at[2], map: p.map, label: markLabel(label),
+      color: MARK_COLOR }));
   follow("markers", marked.size > 0);
 }
 
 /** A mark's colour: the window's accent */
 const MARK_COLOR = "#e9b949";
+
+// (a save loaded, or the title screen: the marks were the last save's, its lines' states not this one's)
+save.loaded.on(() => {
+  for (const m of marked.values())
+    m.remove();
+  marked.clear();
+  follow("markers", false);
+});
 
 // (a line marked and since done: its mark goes, at the read that tells it)
 onChange(() => {

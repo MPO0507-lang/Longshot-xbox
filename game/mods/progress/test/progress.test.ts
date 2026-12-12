@@ -8,8 +8,9 @@ import log from "longshot/log";
 import { LimitError } from "longshot";
 import { catalogue, lists, text } from "longshot/progress";
 import { registry } from "longshot/mods";
-import { DOORS, PlacementReads, Texts, areaOf, catalogueOf, cell, doorKey, firstFloor, fitted, fullName, groups, headingOn, kindCount, kindOf,
-  mapAreaOf, mapIconOf, mapPoints, marks, nearestArea, onFrame, placeId, placesOf, pointsIn, spread, zones } from "../src/view";
+import { DOORS, MARK_LABEL_BYTES, PlacementReads, Texts, areaMaps, areaOf, catalogueOf, cell, doorKey, fitted, fullName,
+  groups, headingOn, kindCount, kindOf, mapAreaOf, mapIconOf, mapPoints, markLabel, marks, nearestArea, onFrame, placeId,
+  placeIn, placesOf, pointsIn, spread, zones } from "../src/view";
 import type { Line, Show, State } from "../src/view";
 
 const TITLE = "Done and left";
@@ -34,13 +35,21 @@ async function drawn(game: FakeGame): Promise<void> {
   }
 }
 
-/** The player presses a button of the controller (one the window reads itself: X, Y, L, R) */
-async function padPress(game: FakeGame, button: "x" | "y" | "l" | "r"): Promise<void> {
-  game.input.setPad({ buttons: { [button]: true } });
-  await game.frames(2);
-  game.input.setPad({ buttons: { [button]: false } });
-  await game.frames(2);
+/** The player presses a shoulder of the controller (or Q, E) in the focused window: its Tabs' tab before or after, as
+ *  the engine's navigation gives them (a focused window gets no other button of the controller than the D-pad, A, B) */
+async function tab(game: FakeGame, to: "tabPrev" | "tabNext"): Promise<void> {
+  game.ui.nav(to);
+  await drawn(game);
 }
+
+/** The mark on the spot's button of the line chosen pressed */
+async function markIt(game: FakeGame): Promise<void> {
+  game.ui.activate(game.ui.find({ focusKey: "mark" }));
+  await drawn(game);
+}
+
+/** The entries of Longshot's registry `markers` (the marks on the spot the game draws in the world) */
+const markers = (): unknown[] => registry("markers").list().map((e) => e.entry);
 
 /** Frames until the text on screen has `part`. Fails after 3000 */
 async function untilText(game: FakeGame, part: string): Promise<void> {
@@ -66,12 +75,15 @@ const VALLEY = "GerudoValley_Adult";
 const MAP_ICONS = ["Treasure_00", "Treasure_01", "CollectHeartPiece_00", "CollectHeartPieceCheck_00", "CollectSkullSign_00",
   "CollectSkullSignCheck_00", "Boss_01", "MagicBean_00", "GreatFairy_00", "GhostShop_00"].map((n) => `MapIcon${n}`);
 
-/** Link in Gerudo Valley, its Cliff Chest closed; `texts`, the game's texts (content.read's) */
-function valley(game: FakeGame, texts?: Parameters<FakeGame["contentData"]>[0]["texts"]): FakeGame {
+/** Link in Gerudo Valley, its Cliff Chest closed; `texts`, the game's texts (content.read's); `floors`, its map's (made
+ *  up: a dungeon's map has them) */
+function valley(game: FakeGame, texts?: Parameters<FakeGame["contentData"]>[0]["texts"],
+  floors?: { name: string; back: string | null; main: string | null }[]): FakeGame {
   game.contentData({ ...(texts ? { texts } : {}), mapIcons: MAP_ICONS, placements: { [VALLEY]: [
     { id: FALL, actor: "Obj_GerudoValley_Heart_Piece", position: [0, 0, 10] },
     { id: CHEST, actor: "Obj_TBox_A_02", position: [5, 0, 0] },
-  ] }, mapFrames: { [VALLEY]: { location: "GerudoValley", picture: `${VALLEY}_00`, left: -20, right: 20, top: -10, bottom: 30 } } });
+  ] }, mapFrames: { [VALLEY]: { location: "GerudoValley", picture: `${VALLEY}_00`, left: -20, right: 20, top: -10, bottom: 30,
+    ...(floors ? { floors } : {}) } } });
   // (the corner panel on entering an area and the labels on: off by default, a player turns them on)
   game.setSetting("progress_corner", 1);
   game.setSetting("progress_marks", true);
@@ -213,31 +225,83 @@ export default {
       { placements: ["0000000000000004"] }, {}]);
     // (a frame whose Z grows up the picture, as a map lying the other way over the world would have it)
     const f = { left: -100, right: 100, top: 50, bottom: -50 };
-    const at = new Map<string, [number, number, number]>([["0000000000000001", [0, 0, 0]], ["0000000000000003", [50, 9, 25]],
-      ["0000000000000004", [150, 0, 0]]]);
+    // (one map's places, by id)
+    const inMap = (at: Record<string, [number, number, number]>): Map<string, { at: [number, number, number]; map: string }[]> =>
+      new Map(Object.entries(at).map(([id, p]) => [id, [{ at: p, map: "M" }]]));
+    const at = inMap({ "0000000000000001": [0, 0, 0], "0000000000000003": [50, 9, 25], "0000000000000004": [150, 0, 0] });
     assert.deepEqual(onFrame(f, [-50, 0, 25]), [0.25, 0.25], "a quarter across and down");
-    assert.deepEqual(mapPoints(c, [0, 1, 2, 3], (id) => at.get(id), f), [{ line: 1, x: 0.75, y: 0.25 }, { line: 0, x: 0.5, y: 0.5 }],
+    assert.deepEqual(mapPoints(c, [0, 1, 2, 3], (l) => placeIn(l, at, ["M"])?.at, f),
+      [{ line: 1, x: 0.75, y: 0.25 }, { line: 0, x: 0.5, y: 0.5 }],
       "the first placement the map has, top first; off the picture or with none, no point");
     const inside = cat([{ id: "heart.market.treasure_chest_game" }]), door = doorKey("Market_MiniGame_ChoiceTreasure_FirstTalk");
     assert.deepEqual(placesOf(inside.lines[0]), [door], "a line done inside a game: its door");
-    assert.deepEqual(mapPoints(inside, [0], (id) => (id === door ? [0, 0, 0] : undefined), f), [{ line: 0, x: 0.5, y: 0.5 }],
-      "its point at the door");
+    assert.deepEqual(mapPoints(inside, [0], (l) => placeIn(l, inMap({ [door]: [0, 0, 0] }), ["M"])?.at, f),
+      [{ line: 0, x: 0.5, y: 0.5 }], "its point at the door");
     assert.deepEqual(spread([[100, 100], [100, 100], [300, 50]], 40), [[85, 100], [115, 100], [300, 50]],
       "a game and its reward at one door side by side, 30 px apart; a point alone stays");
     const ring = spread([[50, 50], [51, 50], [50, 51]], 40);
     const apart = [0, 1, 2].map((k) => Math.hypot(ring[k][0] - ring[(k + 1) % 3][0], ring[k][1] - ring[(k + 1) % 3][1]));
     assert.ok(apart.every((d) => Math.abs(d - 30) < 1e-9), `three round their middle, each 30 px from the next: ${apart}`);
     assert.deepEqual(pointsIn([[-50, 100], [-25, 100], [500, 500], [200, 150]], 400, 300, 40),
-      [[20, 100], [35, 100], [380, 280], [200, 150]], "past the box's edge: kept inside it, two at one spot then fanned out");
+      [[20, 100], [50, 100], [380, 280], [200, 150]],
+      "past the box's edge: kept inside it; two at one spot fanned out, the pair moved whole inside it, 30 px apart");
     assert.deepEqual(fitted(1000, 400, 2), { x: 124, y: 12, w: 752, h: 376 }, "contained, its proportions kept, a margin round");
     assert.deepEqual(fitted(400, 1000, 2), { x: 12, y: 406, w: 376, h: 188 });
     assert.deepEqual(fitted(1000, 400, 1, { left: 0.25, top: 0.25, right: 0.75, bottom: 0.75 }), { x: 124, y: -176, w: 752, h: 752 },
       "a small map's drawn middle fills the box, the picture's empty edges past it");
     assert.ok(Math.abs(headingOn(f, 800, 400, 0, 1) + Math.PI / 2) < 1e-9, "+Z is up this picture");
     assert.ok(Math.abs(headingOn({ ...f, top: -50, bottom: 50 }, 800, 400, 0, 1) - Math.PI / 2) < 1e-9, "and down this one");
-    assert.equal(firstFloor([{ name: "2F" }, { name: "1F" }, { name: "B1" }]), 1, "a dungeon opens on its 1F");
-    assert.equal(firstFloor([{ name: "B1" }, { name: "B2" }]), 0, "else on its top floor");
     assert.deepEqual(["LakeHylia", "LonLonRanch", "Graveyard"].map(mapAreaOf), ["HyruleField", "HyruleField", "Graveyard"]);
+  },
+
+  // (each point clamped into the box, then fanned round their middle: two of four fell back on one spot at the corner)
+  "points at one corner of the map fan out inside it, each apart from the others": async (_game, assert) => {
+    const size = 40, w = 400, h = 300;
+    for (const corner of [[-5, -5], [410, -8], [395, 290], [-30, 320]] as const) {
+      const at = pointsIn([0, 1, 2, 3, 4].map((k): [number, number] => [corner[0] + k, corner[1] - k]), w, h, size);
+      for (const [x, y] of at)
+        assert.ok(x >= size / 2 && x <= w - size / 2 && y >= size / 2 && y <= h - size / 2,
+          `${corner}: each half its size inside the box: ${JSON.stringify(at)}`);
+      const near = Math.min(...at.flatMap((p, i) => at.slice(i + 1).map((q) => Math.hypot(p[0] - q[0], p[1] - q[1]))));
+      assert.ok(near > 30 - 1e-9, `${corner}: each 30 px from the next at least: ${JSON.stringify(at)}`);
+    }
+  },
+
+  // (a door's anchor in both ages' maps, the windmill's chest in the adult's and its _Alternative: the child's first
+  //  took the mark to a map Link was not in, where the game does not draw it)
+  "a line's place is the one of the map Link is in, else of his age's, an _Alternative's too": async (_game, assert) => {
+    assert.deepEqual(areaMaps("Town", true), ["Town_Adult", "Town_Adult_Alternative", "Town", "Town_Child",
+      "Town_Child_Alternative"], "his age's first, the area's own name's, then the other age's");
+    assert.deepEqual(areaMaps("Town", false, "Town_Adult_Alternative").slice(0, 3),
+      ["Town_Adult_Alternative", "Town_Child", "Town_Child_Alternative"], "the map he is in before all");
+    assert.equal(areaMaps("Town", false, "Elsewhere_Child")[0], "Town_Child", "one of another area's: his age's");
+    const c = cat([{ placements: ["0000000000000001", "0000000000000002"] }, { id: "heart.market.treasure_chest_game" }]);
+    const door = doorKey("Market_MiniGame_ChoiceTreasure_FirstTalk");
+    const places = new Map([["0000000000000001", [{ at: [1, 0, 1], map: "Town_Adult" }]],
+      ["0000000000000002", [{ at: [2, 0, 2], map: "Town_Adult_Alternative" }]],
+      [door, [{ at: [3, 0, 3], map: "Town_Child" }, { at: [4, 0, 4], map: "Town_Adult" }]]]);
+    const where = (line: number, here: string | null): unknown => placeIn(c.lines[line], places, areaMaps("Town", true, here));
+    assert.deepEqual(where(0, "Town_Adult_Alternative"), { at: [2, 0, 2], map: "Town_Adult_Alternative" });
+    assert.deepEqual(where(0, null), { at: [1, 0, 1], map: "Town_Adult" }, "elsewhere: his age's");
+    assert.deepEqual(where(1, null), { at: [4, 0, 4], map: "Town_Adult" }, "a door: his age's, not the child's read first");
+    assert.equal(placeIn(c.lines[0], new Map(), areaMaps("Town", true)), undefined, "none read");
+  },
+
+  // (a 69-byte label of the catalogue's: the registry took it, the marker layer drew no mark)
+  "a mark's label fits the marker layer's bytes, cut at a character's end": async (_game, assert) => {
+    // (UTF-8's length, as encodeURIComponent writes it: a lone half of a pair would throw)
+    const bytes = (s: string): number => encodeURIComponent(s).replace(/%[0-9A-F]{2}/g, "_").length;
+    assert.equal(MARK_LABEL_BYTES, 64);
+    assert.equal(markLabel("Piece of Heart: Cliff Chest"), "Piece of Heart: Cliff Chest", "short: as it is");
+    const exact = "x".repeat(64);
+    assert.equal(markLabel(exact), exact, "64 bytes: as it is");
+    for (const long of ["Chest: Red Rupee Chest Away From the Pillar on the Far Side of the Room",
+      "Coffre : " + "é".repeat(40), "€".repeat(30), "Box: " + "\u{1F600}".repeat(20)]) {
+      const cut = markLabel(long);
+      assert.ok(bytes(cut) <= MARK_LABEL_BYTES, `${bytes(cut)} bytes: ${cut}`);
+      assert.ok(cut.endsWith("…") && long.startsWith(cut.slice(0, -1)), `cut, "…" after: ${cut}`);
+      assert.ok(bytes(cut) >= MARK_LABEL_BYTES - 4, `as much kept as fits: ${bytes(cut)} bytes`);
+    }
   },
 
   "a map's placement is kept by its line's id, a facility's door by the name its map icon's anchor gives": async (_game, assert) => {
@@ -253,7 +317,9 @@ export default {
     assert.deepEqual(Object.keys(DOORS).filter((id) => !ids.has(id)), [], "every line read at a door is in the catalogue");
   },
 
-  "X shows the map: the area's picture whole, its lines at their places, Link; the D-pad moves the line chosen, Y marks it on the spot until it is done": async (game, assert) => {
+  // (X, Y, L and R were read from pad.state, which a focused window's held input leaves without the controller's
+  //  buttons: they worked through the control bridge alone. The shoulders reach the window's Tabs)
+  "the shoulders show the map: the area's picture whole, its lines at their places, Link; the D-pad moves the line chosen, its button marks it on the spot until it is done": async (game, assert) => {
     valley(game);
     game.setPlayer({ position: { x: 0, y: 0, z: 25 } });
     game.camera.set({ position: { x: 0, y: 3, z: 30 }, target: { x: 0, y: 1, z: 25 } });
@@ -261,7 +327,7 @@ export default {
     game.setSetting("progress_corner", 0);
     await game.frames(90);
     await pressKey(game);
-    await padPress(game, "x");
+    await tab(game, "tabNext");
     await untilText(game, "Mark on the spot");
     await drawn(game);
     assert.equal(game.ui.image(`map:${VALLEY}_00`).state, "ready", "the area's picture");
@@ -293,26 +359,23 @@ export default {
     await drawn(game);
     assert.equal(game.ui.focused().control, chest.id, "Up: the point above");
     assert.equal(game.ui.findAll("Cliff Chest").length, 2, game.ui.text().slice(0, 900));
-    // (Y: a mark in Longshot's markers, which the game draws in the world, until the chest is opened)
-    const marks = (): unknown[] => registry("markers").list().map((e) => e.entry);
-    await padPress(game, "y");
-    await drawn(game);
-    assert.deepEqual(marks(), [{ x: 5, y: 0, z: 0, map: VALLEY, label: "Piece of Heart: Cliff Chest", color: "#e9b949" }]);
+    // (its button: a mark in Longshot's markers, which the game draws in the world, until the chest is opened)
+    await markIt(game);
+    assert.deepEqual(markers(), [{ x: 5, y: 0, z: 0, map: VALLEY, label: "Piece of Heart: Cliff Chest", color: "#e9b949" }]);
     assert.ok(game.ui.text().includes("Remove the mark"), "the card says it is marked");
     const point = game.ui.find({ kind: "Pressable", label: "Cliff Chest" });
     assert.equal(point.children?.length, 2, "its point marked too (its icon, the mark's dot)");
     game.setFlag(CLIFF_CHEST, 1, { kind: "bool" });
     await game.frames(READ);
-    assert.deepEqual(marks(), [], "done: its mark goes");
-    // (the map kept between openings; X back to the list)
+    assert.deepEqual(markers(), [], "done: its mark goes");
+    // (the map kept between openings; the shoulder back to the list)
     await pressKey(game);
     await pressKey(game);
     assert.equal(game.ui.findAll({ kind: "Image" }).length, 1, "the map again");
-    await padPress(game, "x");
-    await drawn(game);
+    await tab(game, "tabPrev");
     assert.equal(game.ui.findAll({ kind: "Image" }).length, 0, "the list");
     assert.ok(game.ui.text().includes("Waterfall"), game.ui.text().slice(0, 600));
-    // (X gives the lines the focus; walking the areas list keeps it there, whatever the areas show, on either tab)
+    // (a shoulder gives the lines the focus; walking the areas list keeps it there, whatever the areas show, on either tab)
     const focusOn = (key: string): boolean => game.ui.focused().control === game.ui.find({ focusKey: key }).id;
     const toAreas = async (): Promise<void> => {
       for (let i = 0; i < 6 && !focusOn("zones"); i++) {
@@ -321,23 +384,49 @@ export default {
       }
       assert.ok(focusOn("zones"), "Left: the areas");
     };
-    assert.ok(focusOn("lines"), "X: the lines");
-    for (const [tab, steps] of [["list", ["down", "down", "down", "up", "up", "up"]], ["map", ["down", "up"]]] as const) {
-      if (tab === "map") {
-        await padPress(game, "x");
-        await drawn(game);
-        assert.ok(!focusOn("zones"), "X: the map's point");
+    assert.ok(focusOn("lines"), "the shoulder: the lines");
+    for (const [which, steps] of [["list", ["down", "down", "down", "up", "up", "up"]], ["map", ["down", "up"]]] as const) {
+      if (which === "map") {
+        await tab(game, "tabNext");
+        assert.ok(!focusOn("zones"), "the shoulder: the map's point");
       }
       await toAreas();
       for (const step of steps) {
         game.ui.nav(step);
         await drawn(game);
-        assert.ok(focusOn("zones"), `${tab}: ${step}, the focus kept on the areas`);
+        assert.ok(focusOn("zones"), `${which}: ${step}, the focus kept on the areas`);
       }
     }
   },
 
-  "a dungeon's map shows a floor whole over the whole dungeon faint, the floors at its left; L and R change floor": async (game, assert) => {
+  // (the arrow's Canvas, drawn after the points, took the pointer over its whole box: a Canvas is hit with no onPointer)
+  "a point under Link's arrow is chosen by a click": async (game, assert) => {
+    valley(game);
+    // (Link on the Cliff Chest)
+    game.setPlayer({ position: { x: 5, y: 0, z: 0 } });
+    game.camera.set({ position: { x: 5, y: 3, z: 5 }, target: { x: 5, y: 1, z: 0 } });
+    await catalogueRead(game);
+    game.setSetting("progress_corner", 0);
+    await game.frames(90);
+    await pressKey(game);
+    await tab(game, "tabNext");
+    await untilText(game, "Mark on the spot");
+    await drawn(game);
+    const point = (name: string): UiTreeNode => game.ui.find({ kind: "Pressable", label: name });
+    const arrow = game.ui.layout(game.ui.findAll({ kind: "Canvas" }).find((n) => game.ui.canvas(n).some((d) => d.op === "path"))!);
+    const chest = game.ui.layout(point("Cliff Chest"));
+    assert.ok(arrow.x < chest.x + chest.width / 2 && chest.x + chest.width / 2 < arrow.x + arrow.width
+      && arrow.y < chest.y + chest.height / 2 && chest.y + chest.height / 2 < arrow.y + arrow.height,
+    `the arrow over the chest's point: ${JSON.stringify({ arrow, chest })}`);
+    game.ui.click(point("Waterfall"));
+    await drawn(game);
+    assert.equal(game.ui.findAll("Waterfall").length, 2, "the waterfall chosen: named by its point and in full below");
+    game.ui.click(point("Cliff Chest"));
+    await drawn(game);
+    assert.equal(game.ui.findAll("Cliff Chest").length, 2, "the chest under the arrow chosen: " + game.ui.text().slice(0, 600));
+  },
+
+  "a dungeon's map shows the whole dungeon, or a floor whole over the whole dungeon faint, the views at its left": async (game, assert) => {
     const D = "InsideTheDekuTree";
     const floor = (name: string, main: boolean): { name: string; back: string; main: string | null } =>
       ({ name, back: `${D}_${name}_Back`, main: main ? `${D}_${name}_State00_Main` : null });
@@ -347,11 +436,19 @@ export default {
     await game.frames(2);
     await pressKey(game);
     await untilText(game, "feasible");
-    await padPress(game, "x");
+    await tab(game, "tabNext");
     await untilText(game, "Floors");
     await drawn(game);
-    const lit = (): string[] => ["2F", "1F", "B1"].filter((f) => game.ui.find({ focusKey: `floor:${f}` }).props?.selected === true);
-    assert.deepEqual(lit(), ["1F"], "it opens on its 1F");
+    const lit = (): string[] => ["all", "2F", "1F", "B1"].filter((f) => game.ui.find({ focusKey: `floor:${f}` }).props?.selected === true);
+    const show = async (f: string): Promise<void> => {
+      game.ui.click(game.ui.find({ focusKey: `floor:${f}` }));
+      await drawn(game);
+    };
+    assert.deepEqual(lit(), ["all"], "it opens on the whole dungeon");
+    assert.equal(game.ui.findAll({ kind: "Image" }).length, 1, "its picture alone");
+    assert.ok(Math.abs(game.ui.look(game.ui.find({ kind: "Image" })).opacity - 1) < 0.01, "as it is");
+    await show("1F");
+    assert.deepEqual(lit(), ["1F"]);
     const images = game.ui.findAll({ kind: "Image" });
     assert.equal(images.length, 3, "the whole dungeon, then the floor's ground and rooms: " + game.ui.text().slice(0, 900));
     assert.ok(Math.abs(game.ui.look(images[0]).opacity - 0.22) < 0.01, "the other floors faint");
@@ -360,19 +457,99 @@ export default {
     const [a, b] = images.map((n) => game.ui.layout(n));
     assert.deepEqual([a.x, a.y, a.width, a.height], [b.x, b.y, b.width, b.height], "over the same edges");
     assert.ok(Math.abs(a.width / a.height - 1.5) < 0.01, "whole, its proportions kept");
-    await padPress(game, "r");
-    await drawn(game);
-    assert.deepEqual(lit(), ["B1"], "R: the floor below");
+    await show("B1");
+    assert.deepEqual(lit(), ["B1"]);
     assert.equal(game.ui.findAll({ kind: "Image" }).length, 2, "B1 has no rooms' picture");
-    await padPress(game, "r");
-    await padPress(game, "l");
-    await padPress(game, "l");
+    game.ui.activate(game.ui.find({ focusKey: "floor:2F" }));
     await drawn(game);
-    assert.deepEqual(lit(), ["2F"], "no floor past the last; L: up");
+    assert.deepEqual(lit(), ["2F"], "A on one too");
+    assert.ok(game.ui.text().includes("No line shown here has a place on this map."), game.ui.text().slice(0, 600));
+  },
+
+  // (the game's files do not say which floor a place is on: every place showed on each floor, as if it were there)
+  "a dungeon's places and Link show on the whole dungeon, a floor its rooms alone": async (game, assert) => {
+    valley(game, undefined, [{ name: "1F", back: `${VALLEY}_1F_Back`, main: null }]);
+    game.setPlayer({ position: { x: 0, y: 0, z: 25 } });
+    await catalogueRead(game);
+    game.setSetting("progress_corner", 0);
+    await game.frames(90);
+    await pressKey(game);
+    await tab(game, "tabNext");
+    await untilText(game, "Mark on the spot");
+    await drawn(game);
+    const points = (): string[] => game.ui.findAll({ kind: "Pressable" }).map((n) => String(n.props?.label ?? ""))
+      .filter((l) => l === "Cliff Chest" || l === "Waterfall");
+    const arrow = (): boolean => game.ui.findAll({ kind: "Canvas" }).some((n) => game.ui.canvas(n).some((d) => d.op === "path"
+      || d.op === "circle"));
+    assert.deepEqual(points().sort(), ["Cliff Chest", "Waterfall"], "the whole dungeon: its places");
+    assert.ok(arrow(), "and Link");
     game.ui.click(game.ui.find({ focusKey: "floor:1F" }));
     await drawn(game);
-    assert.deepEqual(lit(), ["1F"], "a click too");
-    assert.ok(game.ui.text().includes("No line shown here has a place on this map."), game.ui.text().slice(0, 600));
+    assert.deepEqual(points(), [], "a floor: none of them");
+    assert.ok(!arrow(), "nor Link");
+    assert.ok(game.ui.text().includes("Mark on the spot"), "the line chosen still in full below, its mark at hand");
+    await markIt(game);
+    assert.equal(markers().length, 1, "marked from the floor's view too");
+  },
+
+  // (a mark stayed in the registry from the title screen into another save, where its line's state is that save's)
+  "a save loaded takes the marks on the spot away": async (game, assert) => {
+    valley(game);
+    await catalogueRead(game);
+    game.setSetting("progress_corner", 0);
+    await game.frames(90);
+    await pressKey(game);
+    await tab(game, "tabNext");
+    await untilText(game, "Mark on the spot");
+    await drawn(game);
+    await markIt(game);
+    assert.equal(markers().length, 1, "marked");
+    await pressKey(game);
+    game.toTitle();
+    await game.frames(5);
+    assert.deepEqual(markers(), [], "the title screen: no mark of the save left");
+    valley(game);
+    await game.frames(5);
+    await pressKey(game);
+    await untilText(game, "Mark on the spot");
+    await drawn(game);
+    await markIt(game);
+    assert.equal(markers().length, 1, "marked in the next save");
+    await pressKey(game);
+    game.loadSlot(1);
+    await game.frames(5);
+    assert.deepEqual(markers(), [], "another save loaded: none");
+  },
+
+  // (a door's anchor is in both ages' maps: the child's, read first, took the adult's mark to the child's map)
+  "a door's mark is the one in the map Link is in, of his age or its _Alternative": async (game, assert) => {
+    const DOOR = "MiniGame_DiggingHole_MinigameIconOn", AREA = "Graveyard", ID = "heart.graveyard.dampes_grave_visit";
+    const anchor = (x: number): { id: string; actor: string; position: [number, number, number]; params: object } =>
+      ({ id: `00000000000d000${x}`, actor: "MapIconFacilityAnchor", position: [x, 0, x], params: { MapIconFacilityIsOpen: DOOR } });
+    game.contentData({ mapIcons: MAP_ICONS, placements: { [`${AREA}_Child`]: [anchor(1)], [`${AREA}_Adult`]: [anchor(2)],
+      [`${AREA}_Adult_Alternative`]: [anchor(3)] }, mapFrames: { [`${AREA}_Adult`]: { location: AREA, picture: `${AREA}_00`,
+      left: -10, right: 10, top: -10, bottom: 10 } } });
+    game.setFlag("GraveYard_DiggingHoleTour_Drop_HeartPiece", 0, { kind: "bool" });
+    const name = text(ID, { language: "en" }) ?? ID;
+    for (const [map, x] of [[`${AREA}_Adult`, 2], [`${AREA}_Adult_Alternative`, 3]] as const) {
+      game.enterMap(map, { age: "adult" });
+      await game.frames(5);
+      await pressKey(game);
+      await untilText(game, "feasible");
+      game.ui.activate("All");
+      await drawn(game);
+      // (the map, kept between openings once shown)
+      if (game.ui.find({ kind: "Tabs" }).props?.selected !== 1)
+        await tab(game, "tabNext");
+      await untilText(game, name);
+      game.ui.click(game.ui.find({ kind: "Pressable", label: name }));
+      await drawn(game);
+      await markIt(game);
+      const got = markers() as { x: number; map: string }[];
+      assert.deepEqual(got.map((m) => [m.map, m.x]), [[map, x]], `${map}: its own anchor's`);
+      await markIt(game);
+      await pressKey(game);
+    }
   },
 
   "F2 opens the window, which asks for a save on the title screen": async (game, assert) => {

@@ -324,13 +324,39 @@ export function placeId(p: { id: string; actor: string; params?: unknown }, want
 /** The ids a line's place on the map is read by: its placements, then its facility's door (DOORS) */
 export const placesOf = (l: Line): readonly string[] => (DOORS[l.id] ? [...l.placements, doorKey(DOORS[l.id])] : l.placements);
 
-/** The points of `lines` with a placement `at` knows on the frame's picture, each at its first such placement (a Gold
- *  Skulltula has two ids, one in the map), else at its facility's door; top to bottom, then left to right */
+/** The maps of an area (`of`, mapAreaOf's) its places are read from, in the order a line's place is taken from them:
+ *  `here`, the map Link is in, when it is one of them; then his age's (`adult`) and its `_Alternative` (a state of it
+ *  the game changed), the area's own name (a dungeon's), the other age's and its `_Alternative` */
+export function areaMaps(of: string, adult: boolean, here: string | null = null): string[] {
+  const age = (a: string): string[] => [`${of}_${a}`, `${of}_${a}_Alternative`];
+  const all = adult ? [...age("Adult"), of, ...age("Child")] : [...age("Child"), of, ...age("Adult")];
+  return here && all.includes(here) ? [here, ...all.filter((m) => m !== here)] : all;
+}
+
+/** Where a line is in an area's maps (`places`: by id, each map's place of it): of its places (placesOf), the one in
+ *  the first of `maps` (areaMaps') that has one, its first id's on a tie (a Gold Skulltula has two, one in the map);
+ *  undefined when none is read. The same place shows its point and takes its mark, so the game draws the mark in the
+ *  map Link is in */
+export function placeIn<P extends { map: string }>(l: Line, places: ReadonlyMap<string, readonly P[]>,
+  maps: readonly string[]): P | undefined {
+  let best: P | undefined, at = Infinity;
+  for (const id of placesOf(l))
+    for (const p of places.get(id) ?? []) {
+      const r = rank(maps, p.map);
+      if (r < at) {
+        best = p;
+        at = r;
+      }
+    }
+  return best;
+}
+
+/** The points of `lines` with a place (`at`, placeIn's) on the frame's picture; top to bottom, then left to right */
 export function mapPoints(c: Catalogue, lines: readonly number[],
-  at: (id: string) => readonly [number, number, number] | undefined, f: Frame): MapPoint[] {
+  at: (l: Line) => readonly [number, number, number] | undefined, f: Frame): MapPoint[] {
   const out: MapPoint[] = [];
   for (const line of lines) {
-    const p = placesOf(c.lines[line]).map(at).find((x) => x);
+    const p = at(c.lines[line]);
     if (!p)
       continue;
     const [x, y] = onFrame(f, p);
@@ -341,17 +367,19 @@ export function mapPoints(c: Catalogue, lines: readonly number[],
 }
 
 /** Where points at `at` (pixels) are drawn in a box `w` x `h`: each kept half its `size` inside the box (a point in the
- *  picture's see-through edge lies past it), and those at one spot fanned out (spread) */
+ *  picture's see-through edge lies past it), and those at one spot fanned out inside it (spread) */
 export function pointsIn(at: readonly (readonly [number, number])[], w: number, h: number, size: number): [number, number][] {
   const inside = ([x, y]: readonly [number, number]): [number, number] =>
     [Math.max(size / 2, Math.min(w - size / 2, x)), Math.max(size / 2, Math.min(h - size / 2, y))];
-  return spread(at.map(inside), size).map(inside);
+  return spread(at.map(inside), size, [w, h]);
 }
 
 /** Where points are drawn (`at`, pixels), points nearer each other than half their `size` (a game and its reward at
  *  one door) set round their middle, `size` * 0.75 apart: two side by side, more on a circle from its top, so each
- *  shows and can be chosen */
-export function spread(at: readonly (readonly [number, number])[], size: number): [number, number][] {
+ *  shows and can be chosen. With `box` (its width and height), each fan is moved whole to lie half its `size` inside it
+ *  (its middle moved, not its points one by one: at a corner, those would fall on each other again) */
+export function spread(at: readonly (readonly [number, number])[], size: number,
+  box?: readonly [number, number]): [number, number][] {
   const out = at.map(([x, y]): [number, number] => [x, y]), placed = new Set<number>();
   for (let i = 0; i < at.length; i++) {
     if (placed.has(i))
@@ -363,11 +391,22 @@ export function spread(at: readonly (readonly [number, number])[], size: number)
     if (group.length < 2)
       continue;
     const n = group.length, gap = size * 0.75, radius = gap / (2 * Math.sin(Math.PI / n));
-    const cx = group.reduce((t, k) => t + at[k][0], 0) / n, cy = group.reduce((t, k) => t + at[k][1], 0) / n;
     const first = n === 2 ? Math.PI : -Math.PI / 2;
+    const fan = group.map((_k, m): [number, number] =>
+      [radius * Math.cos(first + (2 * Math.PI * m) / n), radius * Math.sin(first + (2 * Math.PI * m) / n)]);
+    // (its middle on one axis, nearest where it is with the fan half its size inside the box; centred in one too small)
+    const fit = (c: number, axis: 0 | 1): number => {
+      if (!box)
+        return c;
+      const d = fan.map((f) => f[axis]);
+      const lo = size / 2 - Math.min(...d), hi = box[axis] - size / 2 - Math.max(...d);
+      return lo > hi ? (lo + hi) / 2 : Math.max(lo, Math.min(hi, c));
+    };
+    const cx = fit(group.reduce((t, k) => t + at[k][0], 0) / n, 0);
+    const cy = fit(group.reduce((t, k) => t + at[k][1], 0) / n, 1);
     group.forEach((k, m) => {
       placed.add(k);
-      out[k] = [cx + radius * Math.cos(first + (2 * Math.PI * m) / n), cy + radius * Math.sin(first + (2 * Math.PI * m) / n)];
+      out[k] = [cx + fan[m][0], cy + fan[m][1]];
     });
   }
   return out;
@@ -394,9 +433,6 @@ export function fitted(w: number, h: number, aspect: number, drawn: Drawn = { le
   const pw = fw / dw, ph = fh / dh;
   return { x: (w - fw) / 2 - drawn.left * pw, y: (h - fh) / 2 - drawn.top * ph, w: pw, h: ph };
 }
-
-/** The floor a dungeon's map opens on: 1F (its entrance, most often), else the top one */
-export const firstFloor = (floors: readonly { name: string }[]): number => Math.max(0, floors.findIndex((f) => f.name === "1F"));
 
 /** The area Link is in: the map's name to its first "_"; inside Hyrule Field, the area of the nearest line (`near`,
  *  nearestArea's), else Lake Hylia or Lon Lon Ranch when the game's last saved place says so (the map holds both) */
@@ -570,6 +606,29 @@ export function fullName(c: Catalogue, tx: Texts, l: Line, form: (kind: string, 
   const name = tx.name(l), house = l.kind === "quest" && (l.id.split(".")[2] ?? "").startsWith("skulltula_house");
   const word = tx.get(`named.${house ? "skulltula_house" : kindOf(c, l)}`);
   return word ? form(word, name) : name;
+}
+
+/** The most bytes (UTF-8) of a mark's label the game's marker layer takes: a mark with a longer one is not drawn */
+export const MARK_LABEL_BYTES = 64;
+
+/** A mark's label (its line's fullName) as the marker layer takes it: as it is when it fits MARK_LABEL_BYTES, else cut
+ *  at the end of a character, "…" after it, the whole within them */
+export function markLabel(label: string): string {
+  const bytes = (ch: string): number => {
+    const cp = ch.codePointAt(0) ?? 0;
+    return cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4;
+  };
+  const chars = [...label];
+  if (chars.reduce((n, ch) => n + bytes(ch), 0) <= MARK_LABEL_BYTES)
+    return label;
+  let kept = "", n = 0;
+  for (const ch of chars) {
+    // ("…" is 3 bytes)
+    if ((n += bytes(ch)) > MARK_LABEL_BYTES - 3)
+      break;
+    kept += ch;
+  }
+  return kept.trimEnd() + "…";
 }
 
 /** What a value cell says, and how it reads */

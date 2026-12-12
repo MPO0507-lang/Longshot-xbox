@@ -15,18 +15,21 @@ between openings. Its key (F2, or both stick presses on a controller; the player
 Esc, B or its close box closes it. Show and the rewards row are controls of the header (the mouse, or the controller's
 focus): a focused window gets no other action than the one that closes it, so they have no key of their own.
 
-The right column shows the list or the map (List and Map at its top, or the controller's X; kept between openings).
-The map is the game's own picture of the area on its map screen (`content.read.mapFrame`, `<Image map>`), always
-drawn whole, fitted to its box with its proportions kept: no zoom, no panning. Each line the list shows that has a
-place in the area's maps (`content.read.placements`, both ages') is at that place, with the same icon as in the list;
-Link is a white arrow, turned the way the camera looks (the game gives no facing of his to read). The D-pad and stick
-move from point to point (the engine's focus), the line chosen ringed and named beside its point, in full below; the
-mouse picks one too. Y (or the card's button) marks the line chosen on the spot: an entry in Longshot's registry
-`markers`, which the game draws in the world, kept until the line is done or the mark taken away. A dungeon's map
-shows one floor at a time over the whole dungeon at 22 %, the floors in a column at its left (L and R, or a click):
-the game's files do not say which floor a place is on, so every place of the dungeon shows on each floor, and Link's
-floor is not marked. X, Y, L and R are read from the controller itself (`input.pad.state`) while the window is open:
-the engine's navigation gives a focused window none of them, and the game gets no input then.
+The right column shows the list or the map: the window's tabs, List and Map (a click, or the controller's L and R,
+the keyboard's Home and End, which the engine gives a focused window's Tabs; kept between openings). The map is the
+game's own picture of the area on its map screen (`content.read.mapFrame`, `<Image map>`), always drawn whole, fitted
+to its box with its proportions kept: no zoom, no panning. Each line the list shows that has a place in the area's
+maps (`content.read.placements`: both ages' and their `_Alternative`s) is at that place, with the same icon as in the
+list: the place in the map Link is in, else in his age's. Link is a white arrow, turned the way the camera looks (the
+game gives no facing of his to read); it takes no click from the point under it. The D-pad and stick move from point
+to point (the engine's focus), the line chosen ringed and named beside its point, in full below; the mouse picks one
+too. The card's button (A on it, or a click) marks the line chosen on the spot, where its point is: an entry in
+Longshot's registry `markers`, which the game draws in the world, its label cut to the 64 bytes the game takes, kept
+until the line is done, the mark taken away or a save loaded. A dungeon's map opens on the whole dungeon (All, first in
+the column of floors at its left), its places and Link on it; a floor (A or a click) shows its rooms over the whole
+dungeon at 22 %, without them: the game's files do not say which floor a place or Link is on. The controller's X and
+Y reach no window: the engine gives a focused window the D-pad, A, B and the shoulders, and the game gets no input
+then.
 
 - The catalogue, its texts and each line's state are `longshot/progress`'s ([progress.md](../../../docs/modding/progress.md)):
   the game reads the save's values and works the states out, once for every mod. Progress keeps no catalogue of its
