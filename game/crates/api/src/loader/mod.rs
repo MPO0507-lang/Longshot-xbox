@@ -463,6 +463,10 @@ pub type ListSink = Box<dyn Fn(&[(String, bool, Option<String>)]) -> bool + Send
 /// The loader.
 pub struct Loader {
     cfg: LoaderConfig,
+    /// What each mod's entry had kept for its content module (`content.remember`) when its stage first ran this
+    /// session: the one input its plan key, its module's `remembered` and its hot reloads read, so a value written
+    /// during the session waits for the next start.
+    remembered_at_start: std::collections::BTreeMap<String, crate::services::content::Remembered>,
     /// The profile's writer when not the loader (the builder's `set_mods`, over its channel).
     list_sink: Option<ListSink>,
     /// The pins the builder's `profile_changed` added, moved or took out since the start: they load at the next.
@@ -1163,6 +1167,7 @@ impl Loader {
         let list = ModsList::default();
         Loader {
             cfg,
+            remembered_at_start: std::collections::BTreeMap::new(),
             list_sink: None,
             profile_moved: Vec::new(),
             found: Vec::new(),

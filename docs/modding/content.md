@@ -90,7 +90,7 @@ A mod whose entry [remembered](#building-from-the-players-game) values for it ha
 as an input of its content:
 
 ```
-mods: local/raised-pots: content: its input includes what its entry remembered: 1 key (pots), 213 bytes
+mods: local/raised-pots: content: its input includes what its entry remembered: 1 key, 213 bytes
 ```
 
 ## Names: ids and game names
@@ -720,10 +720,11 @@ with **`remembered(key)`** and declares from it.
 import { read, remember } from "longshot/content";
 
 type Pot = { file: string; id: string; position: [number, number, number] };
-const kept = new Map(((remember.get("pots") ?? []) as Pot[]).map((p) => [p.id, p]));   // (see "Your change reads back")
+const at = (p: { file: string; id: string }) => `${p.file} ${p.id}`;   // (a placement: its file and its id)
+const kept = new Map(((remember.get("pots") ?? []) as Pot[]).map((p) => [at(p), p]));   // ("Your change reads back")
 const placed = await read.placements("KokiriForest_Child");
 remember.set("pots", (placed ?? []).filter((p) => p.actor.startsWith("Obj_Pot"))   // every kind of pot
-  .map((p) => kept.get(p.id) ?? { file: p.file, id: p.id, position: p.position }));
+  .map((p) => kept.get(at(p)) ?? { file: p.file, id: p.id, position: p.position }));
 ```
 
 ```ts
@@ -742,7 +743,8 @@ reads the map's data, remembers the places, and its content module patches the m
 
 - **Next start, not now.** The content module runs once, before the game's first file: a value remembered now is read
   at the next start. The first start, before the entry ever ran, reads `null`: declare nothing then, or what does not
-  need it.
+  need it. The values are read once a start: a hot reload of the mod's folder runs its content module with the values
+  the start read, not one set since.
 - **Kept by its value.** The remembered values are part of what the content module's result is kept by, as the
   settings marked `restart` are: a changed value runs the content module again at the next start, the same value set
   again does not, and the log names them as its input. Remember what the content module needs, and no more: the
@@ -759,7 +761,7 @@ reads the map's data, remembers the places, and its content module patches the m
 - **At most 4 MB** (4194304 bytes, each key's bytes and its value's JSON text, as `storage.profile`'s quota) and 64
   keys a mod and a list, each value at most 256 KiB as JSON (as everywhere in the API): past them `remember.set` is
   `LimitError` (a value past 256 KiB, `ArgumentError`), and nothing changes. Keep ids and positions, not whole files.
-- **Who may.** `remember` needs `content.patch` or `content.add`, and a `"content"` module in mod.toml to read it
+- **Who may.** `remember` needs `content.patch`, and a `"content"` module in mod.toml to read it
   (`PermissionError`, `ContextError` otherwise); `remembered` is the content module's alone. A fake game's test sets one
   with [`game.remember(key, value)`](#testing-in-the-fake-game).
 

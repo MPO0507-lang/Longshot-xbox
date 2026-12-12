@@ -46,7 +46,7 @@ use crate::services::host::AudioDecode;
 
 /// What a mod's entry kept for its content module (`content.remember`): each key and its value's JSON text, or why
 /// none is read.
-type Remembered = Result<Vec<(String, Arc<str>)>, String>;
+use crate::services::content::Remembered;
 
 /// The stage's folder in `modcache/`.
 pub const CONTENT_DIR: &str = "content";
@@ -427,18 +427,22 @@ impl Loader {
         let allow_saved = grants.holds(Permission::SaveFlags) && services.plays_in_flags_profile(id.as_str());
         let lang = m.default_language.as_deref().unwrap_or("").to_owned();
         let base = self.cfg.cache_dir.join(CONTENT_DIR);
-        // (what its entry kept for it in an earlier session, `content.remember`: an input as its restart settings are)
-        let remembered = services.content_remembered(&id);
+        // (what its entry kept for it in an earlier session, `content.remember`: an input as its restart settings are.
+        // Read once a session, at its first stage: the key, the module's `remembered` and a hot reload's all read the
+        // same, and a value written now waits for the next start)
+        let remembered =
+            self.remembered_at_start.entry(id.to_string()).or_insert_with(|| services.content_remembered(&id)).clone();
+        services.content_remembered_input(&id, remembered.clone());
         match &remembered {
             Ok(all) if all.is_empty() => {}
+            // (the count and the bytes, never the keys: a key may be made of what the entry read of the player's game)
             Ok(all) => log(&format!(
-                "mods: {id}: content: its input includes what its entry remembered: {} key{} ({}), {} bytes",
+                "mods: {id}: content: its input includes what its entry remembered: {} key{}, {} bytes",
                 all.len(),
                 if all.len() == 1 { "" } else { "s" },
-                all.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>().join(", "),
                 all.iter().map(|(k, v)| k.len() + v.len()).sum::<usize>()
             )),
-            Err(why) => warn(&format!("mods: {id}: content: what its entry remembered is not read: {why}")),
+            Err(why) => warn(&format!("mods: {id}: content: what its entry remembered is not read: {}", why.message)),
         }
         let plan_path = base.join("plans").join(format!(
             "{:016x}.json",

@@ -2949,7 +2949,7 @@ fn a_remembered_value_is_read_by_the_content_module_and_keys_its_plan() {
     assert!(
         lines
             .iter()
-            .any(|t| t.contains("mooki/map: content: its input includes what its entry remembered: 1 key (life)")),
+            .any(|t| t.contains("mooki/map: content: its input includes what its entry remembered: 1 key, 8 bytes")),
         "{lines:?}"
     );
     start(&mut run);
@@ -2965,6 +2965,23 @@ fn a_remembered_value_is_read_by_the_content_module_and_keys_its_plan() {
     remember_for_next_start(&disk, "other/mod", "life", "1");
     start(&mut run);
     assert_eq!(run.ran.len(), 3, "another mod's value is no input of this one");
+    // (a value written during the session waits for the next start: a hot reload's stage, on services of its own,
+    // keys its plan by and reads what the start took, even when its module runs again)
+    let mut stage = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    let mut l = Loader::new(config(&disk, &[]));
+    assert_eq!(l.content_stage(&mut stage, &mut run, &rom), 1);
+    remember_for_next_start(&disk, "mooki/map", "life", "1111");
+    let mut hot = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    assert!(l.content_stage_one(&mut hot, &mut run, &rom, "mooki/map"));
+    assert_eq!(run.ran.len(), 3, "the start's value: the kept plan");
+    let module = format!("remembered {{\"key\": \"life\", \"target\": \"{TARGET}\"}}\n");
+    disk.put("/p/mods/mooki/map/content.js", module);
+    let mut hot = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    assert!(l.content_stage_one(&mut hot, &mut run, &rom, "mooki/map"));
+    assert_eq!(run.ran.len(), 4, "a changed module runs again");
+    let out = l.rows()[l.row("mooki/map").unwrap()].content_out.clone().unwrap();
+    let plan = disk.text(out.join("plan.json")).expect("the plan");
+    assert!(plan.contains("8765") && !plan.contains("1111"), "what the start took, not the session's write: {plan}");
 }
 
 #[test]

@@ -124,6 +124,11 @@ pub fn file_max(s: Scope) -> usize {
     quota(s) + KEYS * (6 * KEY_BYTES + 8) + 4096
 }
 
+/// [`file_max`] for `content.remember`'s store: its bytes and keys.
+fn remember_file_max() -> usize {
+    REMEMBER_BYTES + REMEMBER_KEYS * (6 * KEY_BYTES + 8) + 4096
+}
+
 /// What the game did to a save slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Note {
@@ -315,6 +320,9 @@ struct Store {
     staged: Vec<Staged>,
     base: Option<(i32, Data)>,
     base_refused: Option<(i32, (String, String))>,
+    /// Its profile scope alone (`content.remember`'s `+content` store): no global file read, no part in the save's
+    /// moments (no snapshot, no slot file written or deleted), still written by the profile writer as the others are.
+    profile_only: bool,
 }
 
 fn idx(s: Scope) -> usize {
@@ -764,7 +772,7 @@ fn newer_data(sc: Scope, why: &str, ver: &str) -> ApiError {
     ApiError::new(ErrorClass::NewerData, why).with_field(0, sc.name()).with_field(1, ver)
 }
 
-fn check_key(key: &str) -> ApiResult<()> {
+pub(crate) fn check_key(key: &str) -> ApiResult<()> {
     if (1..=KEY_BYTES).contains(&key.len()) {
         Ok(())
     } else {
@@ -775,6 +783,22 @@ fn check_key(key: &str) -> ApiResult<()> {
 impl Inner {
     fn find(&self, id: &str) -> Option<usize> {
         self.stores.iter().position(|s| s.id == id)
+    }
+
+    /// A `+content` store with nothing read yet ([`Store::profile_only`]).
+    fn remember_shell(name: String, ver: Version) -> Store {
+        Store {
+            file: file_name(&name),
+            id: name,
+            ver,
+            attached: false,
+            sc: Default::default(),
+            pending: None,
+            staged: Vec::new(),
+            base: None,
+            base_refused: None,
+            profile_only: true,
+        }
     }
 
     /// A store for the mod, its global and profile data read (judged against `ver` when `attached`).
@@ -789,6 +813,7 @@ impl Inner {
             staged: Vec::new(),
             base: None,
             base_refused: None,
+            profile_only: false,
         };
         for sc in [Scope::Global, Scope::Profile] {
             let path = self.cfg.scope_path(&s.file, sc, 0);
@@ -808,7 +833,8 @@ impl Inner {
     /// written); one that is not ours is put aside as `<file>.bad`. Logged.
     fn load_file(&self, s: &Store, sc: Scope, path: &Path) -> (Data, Option<(String, String)>) {
         let disk = &self.cfg.disk;
-        let text = match disk.read(path, file_max(sc)) {
+        let max = if s.profile_only { remember_file_max() } else { file_max(sc) };
+        let text = match disk.read(path, max) {
             Ok(t) => t,
             Err(crate::disk::DiskError::Missing) => return (Data::default(), None),
             Err(e) => {
@@ -863,7 +889,14 @@ impl Inner {
         };
         let have = p.d.ver.to_string();
         let ver = if p.has_ver { have.clone() } else { "unknown".into() };
-        let why = if p.format > FORMAT {
+        let why = if s.profile_only && (p.d.map.len() > REMEMBER_KEYS || p.d.bytes > REMEMBER_BYTES) {
+            format!(
+                "it holds {} keys and {} bytes, more than content.remember's {REMEMBER_KEYS} keys and {REMEMBER_BYTES} \
+                 bytes: it is kept as it is and not read",
+                p.d.map.len(),
+                p.d.bytes
+            )
+        } else if p.format > FORMAT {
             newer(p.format)
         } else if s.attached && p.has_ver && p.d.ver > s.ver {
             format!(
@@ -902,6 +935,9 @@ impl Inner {
 
     /// `storage.save` becomes `slot`'s committed data (the game loaded it).
     fn work_from_slot(&mut self, writer: &WriterShared, k: usize, slot: i32) {
+        if self.stores[k].profile_only {
+            return;
+        }
         self.stores[k].pending = None;
         self.load_base(writer, k, slot);
         let s = &mut self.stores[k];
@@ -917,6 +953,9 @@ impl Inner {
 
     fn work_empty(&mut self, k: usize) {
         let s = &mut self.stores[k];
+        if s.profile_only {
+            return;
+        }
         s.pending = None;
         s.sc[2] = ScopeData::default();
     }
@@ -941,6 +980,9 @@ impl Inner {
 
     fn stage(&mut self, k: usize, slot: i32) {
         let s = &mut self.stores[k];
+        if s.profile_only {
+            return;
+        }
         s.staged.retain(|x| x.slot != slot);
         if s.staged.len() >= STAGED_MAX {
             host_sys::log::warn(&format!(
@@ -957,6 +999,9 @@ impl Inner {
     /// save request (or the data now, when no request was seen).
     fn commit(&mut self, writer: &Arc<WriterShared>, k: usize, slot: i32) {
         let s = &mut self.stores[k];
+        if s.profile_only {
+            return;
+        }
         let (d, refused, touched) = match s.staged.iter().position(|x| x.slot == slot) {
             Some(i) => {
                 let x = s.staged.remove(i);
@@ -1014,7 +1059,7 @@ impl Inner {
                 self.asked_ns = Some(at_ns);
                 let closed: Vec<u32> = self.closed_saves.iter().map(|&(_, n)| n).collect();
                 self.asked_save = journal.map(|j| j.save_asked_keeping(&closed));
-                for s in &mut self.stores {
+                for s in self.stores.iter_mut().filter(|s| !s.profile_only) {
                     s.pending = Some(s.sc[2].d.clone());
                 }
             }
@@ -1575,12 +1620,20 @@ impl Storage {
 
     // ---- content.remember: a mod's values for its content module's next run, a store of their own ----
 
-    fn remember_store(inner: &mut Inner, writer: &WriterShared, id: &str, ver: Version) -> usize {
+    /// The mod's `+content` store, made now (its profile file read) when it has none: profile-only, out of the save's
+    /// moments.
+    fn remember_store(inner: &mut Inner, id: &str, ver: Version) -> usize {
         let name = format!("{id}+content");
-        match inner.find(&name) {
-            Some(k) => k,
-            None => inner.make(writer, &name, ver, false),
+        if let Some(k) = inner.find(&name) {
+            return k;
         }
+        let mut s = Inner::remember_shell(name, ver);
+        let path = inner.cfg.scope_path(&s.file, Scope::Profile, 0);
+        let (d, refused) = inner.load_file(&s, Scope::Profile, &path);
+        s.sc[idx(Scope::Profile)].d = d;
+        s.sc[idx(Scope::Profile)].refused = refused;
+        inner.stores.push(s);
+        inner.stores.len() - 1
     }
 
     /// The values a mod's entry kept for its content module (`content.remember`): every key and its value's JSON text,
@@ -1610,17 +1663,7 @@ impl Storage {
                 (&c.d, &c.refused)
             }
             None => {
-                let s = Store {
-                    file: file_name(&name),
-                    id: name,
-                    ver,
-                    attached: false,
-                    sc: Default::default(),
-                    pending: None,
-                    staged: Vec::new(),
-                    base: None,
-                    base_refused: None,
-                };
+                let s = Inner::remember_shell(name, ver);
                 let path = inner.cfg.scope_path(&s.file, Scope::Profile, 0);
                 read = inner.load_file(&s, Scope::Profile, &path);
                 (&read.0, &read.1)
@@ -1643,9 +1686,18 @@ impl Storage {
     /// the disk as the profile scope's data is (about a second after the last change, and when the game closes).
     pub fn remember(&mut self, id: &str, ver: Version, key: &str, json: &str) -> ApiResult<()> {
         check_key(key)?;
+        // (U+0000 in a key or a string: the file's reader refuses its escape, so the whole store would be put aside at
+        // the next start. Refused here, nothing changed)
+        let rules = strict_json::Rules { depth: VALUE_DEPTH, ..strict_json::Rules::VALUE };
+        if key.contains('\0') || strict_json::parse(json, rules).is_err() {
+            return Err(ApiError::argument(
+                "content.remember keeps no U+0000 or lone surrogate in a key or a text (the store could not read it \
+                 back); nothing was changed",
+            ));
+        }
         let now = host_sys::time::now_ns();
         let mut inner = self.lock();
-        let k = Self::remember_store(&mut inner, &self.writer, id, ver);
+        let k = Self::remember_store(&mut inner, id, ver);
         let c = &mut inner.stores[k].sc[idx(Scope::Profile)];
         if let Some((why, v)) = &c.refused {
             return Err(newer_data(Scope::Profile, why, v));
@@ -2146,6 +2198,45 @@ mod tests {
         let big = format!("\"{}\"", "x".repeat(SAVE_QUOTA));
         assert_eq!(s.set(&main, "a/b", Scope::Save, "k", &big).unwrap_err().class, ErrorClass::Quota);
         assert_eq!(s.used_bytes(&main, "a/b", Scope::Save).unwrap(), 0, "nothing was changed");
+    }
+
+    /// `content.remember`'s store: a key or a text its file could not read back (U+0000) is refused with nothing
+    /// changed, so the next start reads every value kept; a file past its limits is kept and not read; and the save's
+    /// moments never touch it (no slot file, no snapshot).
+    #[test]
+    fn the_remembered_store_reads_back_what_it_kept_and_stays_out_of_the_saves() {
+        host_sys::fake::reset();
+        let main = MainThread::for_tests();
+        let disk = Arc::new(MemDisk::new());
+        let mut s = storage(&disk);
+        Arc::get_mut(&mut s.writer).unwrap().synchronous = true;
+        let mut j = Journal::new();
+        let v = Version::new(1, 0, 0);
+        s.watch(&main);
+        s.remember("a/b", v, "kept", "[1,2]").unwrap();
+        assert_eq!(s.remember("a/b", v, "nul", r#""x\u0000y""#).unwrap_err().class, ErrorClass::Argument);
+        assert_eq!(s.remember("a/b", v, "k\0", "1").unwrap_err().class, ErrorClass::Argument);
+        let notes = s.notes();
+        notes.note(Note::Read(4));
+        at(&mut s, &main, &mut j, 0);
+        notes.note(Note::Request);
+        notes.note(Note::Staged(4));
+        notes.note(Note::Written(4));
+        at(&mut s, &main, &mut j, 2 * SECOND);
+        assert!(s.wait_written(SECOND));
+        assert!(disk.get("/u/modstore/save/0001/slot_04/a~b+content.json").is_none(), "no slot file");
+        let file = "/u/modstore/profile/default/a~b+content.json";
+        assert!(disk.text(file).is_some_and(|t| t.contains("\"kept\":[1,2]")), "{:?}", disk.text(file));
+        // (the next start: read back whole)
+        let again = storage(&disk);
+        assert_eq!(again.remembered_all("a/b", v).unwrap().len(), 1);
+        // (a file past content.remember's keys: kept as it is, not read)
+        let many: Vec<String> = (0..=REMEMBER_KEYS).map(|i| format!("\"k{i}\":1")).collect();
+        let text = format!("{{\"format\":1,\"data\":{{{}}}}}", many.join(","));
+        disk.put("/u/modstore/profile/default/c~d+content.json", text.as_str());
+        let e = again.remembered_all("c/d", v).unwrap_err();
+        assert_eq!(e.class, ErrorClass::NewerData, "{}", e.message);
+        assert_eq!(disk.text("/u/modstore/profile/default/c~d+content.json").as_deref(), Some(text.as_str()));
     }
 
     #[test]

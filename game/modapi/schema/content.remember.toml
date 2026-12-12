@@ -16,41 +16,42 @@ content module declares from them at the next start. Kept with the mod list the 
 scope `profile`), only the mod's own. The values are part of what the content module's result is kept by: a changed \
 value runs the content module again at the next start, an unchanged one does not, and a value set now is not seen \
 before the next start. Each value at most 256 KiB as JSON (as everywhere in the API), together at most 4 MB \
-(4194304 bytes, `storage.profile`'s quota) a mod and a list, counted as each key's bytes and its value's JSON text. Needs `content.patch` or `content.add`, and a content module in mod.toml."""
+(4194304 bytes, `storage.profile`'s quota) a mod and a list, counted as each key's bytes and its value's JSON text. \
+Needs `content.patch` and a content module in mod.toml."""
 
 [[function]]
 name = "set"
 since = "0.1"
-permission = "none"
+permission = "content.patch"
 contexts = ["mod"]
 doc = """Keeps a value under a key for the content module's next run (a copy of it). Setting `null` takes the key out. \
 Refused with LimitError, nothing changed, when the mod's remembered values would pass 4 MB (4194304 bytes, each key's \
-bytes and its value's JSON text) or 64 keys; with PermissionError when the mod holds neither `content.patch` nor \
-`content.add`; with ContextError when mod.toml has no `content` module to read it."""
+bytes and its value's JSON text) or 64 keys; with ArgumentError for U+0000 in the key or a text (the store could not \
+read it back); with ContextError when mod.toml has no `content` module to read it."""
 params = [
   { name = "key", type = "string", doc = "The key: 1 to 256 bytes of UTF-8 text." },
   { name = "value", type = "value", doc = "The value the content module reads at the next start; `null` to take it out." },
 ]
-throws = ["LimitError", "NewerDataError"]
+throws = ["ArgumentError", "LimitError", "NewerDataError", "ContextError"]
 ts = "set(key: string, value: Value): void"
 
 [[function]]
 name = "get"
 since = "0.1"
-permission = "none"
+permission = "content.patch"
 contexts = ["mod"]
 doc = """The value kept under a key, which the content module reads at the next start (one set in this session \
 too), as a fresh copy."""
 params = [{ name = "key", type = "string", doc = "The key: 1 to 256 bytes of UTF-8 text." }]
 returns = { type = "value", doc = "Its value, or `null` when the key has none." }
-throws = ["NewerDataError"]
+throws = ["NewerDataError", "ContextError"]
 ts = "get(key: string): Value | null"
 
 [[function]]
 name = "keys"
 since = "0.1"
-permission = "none"
+permission = "content.patch"
 contexts = ["mod"]
 doc = "Every key kept, in byte order of their UTF-8 text."
 returns = { type = "list<string>", doc = "The keys, a fresh list." }
-throws = ["NewerDataError"]
+throws = ["NewerDataError", "ContextError"]

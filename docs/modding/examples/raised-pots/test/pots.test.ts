@@ -69,4 +69,20 @@ export default {
     assert.deepEqual(patches(game), [], "taken out: the module ran again with none");
     assert.ok(game.logs.some((l) => l.text === "content: 0 pots raised"));
   },
+
+  "a pot that reads raised keeps the height it was first read at, and nothing runs again": async (game, assert) => {
+    // (read serves the map after the mods' changes, this mod's own among them: the next start's entry reads its pots
+    // raised. A fake game reads its fixtures, so the raised pot is given as the game would serve it)
+    const raised = { ...POTS[0], position: [10, 62.5, -4] as [number, number, number] };
+    game.contentData({ placements: { KokiriForest_Child: [raised] }, maps: { KokiriForest_Child: "KokiriForest" } });
+    game.remember("pots", [{ file: FILE, id: POTS[0].id, position: POTS[0].position }]);
+    await game.start();
+    await game.frames(2);
+    assert.deepEqual(game.remembered.pots, [{ file: FILE, id: POTS[0].id, position: [10, 2.5, -4] }],
+      "the first height kept, not the raised one");
+    game.fresh();
+    await game.frames(1);
+    assert.ok(!game.logs.some((l) => l.text.startsWith("content: ")), "the same value: the kept result, no run");
+    assert.equal(patches(game)[0]?.placements?.[0]?.value, 62.5, "raised once, from the first height");
+  },
 } satisfies Tests;

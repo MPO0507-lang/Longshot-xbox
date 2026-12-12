@@ -525,15 +525,18 @@ impl Session {
             let v = s.settings.borrow().value(&s.storage.borrow(), id.as_str(), manifest, &r.id);
             key.push_str(&format!("\n{}={}", r.id, v.as_deref().unwrap_or("(none)")));
         }
-        // (what its entry kept for it, content.remember: an input as the restart settings are)
-        match s.content_remembered(id) {
+        // (what its entry kept for it, content.remember: an input as the restart settings are, taken once a start as
+        // the loader takes it. Each key as JSON text, the value's after it: no key can pass for another's line)
+        let remembered = s.content_remembered(id);
+        match &remembered {
             Ok(all) => {
                 for (k, v) in all {
-                    key.push_str(&format!("\nremembered {k}={v}"));
+                    key.push_str(&format!("\nremembered {}={v}", serde_json::Value::from(k.as_str())));
                 }
             }
-            Err(why) => key.push_str(&format!("\nremembered refused: {why}")),
+            Err(why) => key.push_str(&format!("\nremembered refused: {}", why.message)),
         }
+        s.content_remembered_input(id, remembered);
         key
     }
 
