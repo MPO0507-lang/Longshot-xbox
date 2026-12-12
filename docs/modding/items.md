@@ -47,9 +47,11 @@ only the last, so an id no `loaded` matched belongs to an older playthrough).
 
 The ids are stable: the same chest has the same id in every save and every session. For which chest is which, a tracker
 reads [`longshot/progress`](progress.md): `catalogue()` gives each line (a chest, a Piece of Heart, a Gold Skulltula...)
-its `placements`, these same ids, and `text(line.id)` its name. For a place no line has,
-[`content.read`](content.md#reading-the-games-data) names the map (`read.mapName`) and the actor (`read.actorName`), and
-`read.placements` gives a placement's `Name` in the map's file where it has one.
+its `placements`, these same ids: match a check's `id` (not its `location`, which has the map before it) against them,
+and `text(line.id)` is the line's name. For a place no line has, [`content.read`](content.md#reading-the-games-data)
+names the map (`read.mapName`) and the actor (`read.actorName`), each `null` when the game has no name for it (show
+the map's or the actor's own name then), and `read.placements` gives a placement's `name` (its `Name` in the map's file)
+where it has one.
 
 ### What counts
 

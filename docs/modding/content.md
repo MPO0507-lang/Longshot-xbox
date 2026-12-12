@@ -650,7 +650,8 @@ numbered form always works, taken from the player's own game: read the text with
 words changed around its tags) to `text()`, and the same tags are written back.
 
 ```ts
-// (from the entry, while you make the mod: the text with its tags, then written into the mod's own files)
+// (from the entry: the text with its tags, from the player's own game. It is the game's text: it reaches the content
+// module through a setting marked restart, never a file the mod ships)
 const line = await read.text("ActorMsg/Npc.msbt", "MyMod_Greeting", { tags: true });   // "Hi {tag:...}there"
 ```
 
@@ -690,7 +691,9 @@ of ops) is refused here with the same reason, and your mod's content is not adde
 player's file (a key or path it lacks, a text with an unknown tag) is left out and named in the log, as the file's is.
 It returns nothing. Use it for patches made at the start, from your settings marked `restart` or your mod's own files
 (a table imported as JSON); a patch that never changes is simpler as a file. What your entry read in an earlier session
-(`read`) reaches the content module only through a setting marked `restart` that the entry set, as
+(`read`) reaches the content module only through a setting marked `restart` that the entry set, of scope `profile` or
+`global` (one of scope `save` reads its default there, as no save is loaded) and of a type that holds the value (a
+`text` setting holds at most 4096 bytes, its `maxLength`), as
 [`change`](#changing-the-games-placements) does ([settings in the content module](settings.md#in-the-content-module)):
 the content module cannot import `longshot/storage`, and reading data an earlier session stored is not in the API yet.
 
