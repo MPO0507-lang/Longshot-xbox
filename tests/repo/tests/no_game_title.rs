@@ -43,7 +43,9 @@ const NAMED_ENTRIES: (&str, [&str; 3]) = (
     [concat!("Ocar", "ina", " of Time"), concat!("Zel", "da", "'s Letter"), concat!("Zel", "da", "'s Lullaby")],
 );
 
-/// The text with those entries blanked, lines kept so the number a hit reports still holds.
+/// The text with those entries blanked, lines kept so the number a hit reports still holds. The labels and their
+/// values are found by JSON tokens, not by a spelling of the text: a formatter's spacing, or an escaped quote in a
+/// value, cannot leave an entry in the scan.
 fn without_named_entries(rel: &str, text: &str) -> String {
     let (folder, names) = NAMED_ENTRIES;
     if !rel.starts_with(folder) {
@@ -51,12 +53,50 @@ fn without_named_entries(rel: &str, text: &str) -> String {
     }
     let Ok(table) = serde_json::from_str::<serde_json::Value>(text) else { return text.to_owned() };
     let Some(entries) = table.as_object() else { return text.to_owned() };
-    let mut out = text.to_owned();
+    let bytes = text.as_bytes();
+    let mut out = bytes.to_vec();
     for name in names {
-        let Some(value) = entries.get(name).and_then(|v| v.as_str()) else { continue };
-        out = out.replace(&format!("\"{name}\": \"{value}\""), "\"\": \"\"");
+        if !entries.contains_key(name) {
+            continue;
+        }
+        let label = format!("\"{name}\"");
+        let mut from = 0;
+        while let Some(at) = text[from..].find(&label) {
+            let start = from + at;
+            let mut colon = start + label.len();
+            while colon < bytes.len() && bytes[colon].is_ascii_whitespace() {
+                colon += 1;
+            }
+            if bytes.get(colon) == Some(&b':') {
+                let mut quote = colon + 1;
+                while quote < bytes.len() && bytes[quote].is_ascii_whitespace() {
+                    quote += 1;
+                }
+                if bytes.get(quote) == Some(&b'"') {
+                    let mut end = quote + 1;
+                    while end < bytes.len() {
+                        match bytes[end] {
+                            b'\\' => end += 2,
+                            b'"' => {
+                                end += 1;
+                                break;
+                            }
+                            _ => end += 1,
+                        }
+                    }
+                    for b in &mut out[start..end.min(bytes.len())] {
+                        if *b != b'\n' {
+                            *b = b' ';
+                        }
+                    }
+                    from = end;
+                    continue;
+                }
+            }
+            from = start + 1;
+        }
     }
-    out
+    String::from_utf8(out).unwrap_or_else(|_| text.to_owned())
 }
 
 /// Spans allowed anywhere: names that are not ours to change.
@@ -190,6 +230,24 @@ fn named_entries_exist() {
     assert_eq!(tables.len(), 13, "the menu's tables: {tables:?}");
     for name in names {
         let key = format!("\"{name}\":");
-        for table in &tables { assert!(read(table).contains(&key), "{table} has no {name} entry"); }
+        for table in &tables {
+            assert!(read(table).contains(&key), "{table} has no {name} entry");
+        }
     }
+}
+
+/// The exception follows the tokens, not a spelling: another spacing, or an escaped quote in the value, still leaves
+/// the entry out of the scan, and a neighbour that names the title is still found.
+#[test]
+fn the_exception_keeps_its_formatting_out_of_it() {
+    let rel = "game/mods/menu/strings/xx.json";
+    let t = Title::new();
+    let letter = format!("\"{Z}'s Letter\"");
+    let tight = format!("{{{letter}:\"x\",\"Neighbour\":\"{Z}\"}}");
+    let masked = without_named_entries(rel, &tight);
+    assert!(!t.hits(rel, &masked).is_empty(), "{masked}");
+    let escaped = format!("{{{letter} : \"say \\\"{Z}\\\"\", \"Neighbour\": \"the game\"}}");
+    assert!(t.hits(rel, &without_named_entries(rel, &escaped)).is_empty());
+    let elsewhere = format!("{{{letter}: \"{Z}\"}}");
+    assert_eq!(without_named_entries("docs/x.md", &elsewhere), elsewhere);
 }
