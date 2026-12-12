@@ -442,8 +442,8 @@ fn ext_of(name: &[u8]) -> &[u8] {
 
 /// Members put into the archive `base` by their path (a mod's `romfs/<archive>/<member>` files and the members its
 /// typed patches change): each [`Put`]'s [`PutStatus`] says what was done. The archive is at most `limit` bytes, nor
-/// larger than `base` and the puts together (with each member's padding to its alignment, and an added member's table
-/// entry and name).
+/// larger than `base` and the puts together (with each member's padding to its alignment, the data's start rounded up
+/// to the largest of them, and an added member's table entry and name).
 pub fn put(base: &[u8], puts: &[Put<'_>], limit: usize) -> Result<PutOutput, SarcError> {
     put_read(Archive::read(base).ok_or(SarcError::Unreadable)?, puts, limit)
 }
@@ -499,6 +499,9 @@ pub fn put_read(base: Archive<'_>, puts: &[Put<'_>], limit: usize) -> Result<Put
     let mut out: Vec<Node<'_>> = b.v;
     out.extend(added);
     inputs += out.iter().map(|n| u64::from(n.align) - 1).sum::<u64>();
+    // (and the data's start, which arc_write rounds up to the largest alignment: an offset can give a member up to
+    // ALIGN_MAX by chance, which moves the start further than the base's own)
+    inputs += out.iter().map(|n| u64::from(n.align)).max().unwrap_or(1) - 1;
     let archive = arc_write(&mut out, b.key, b.version, (limit as u64).min(inputs))?;
     Ok(PutOutput { archive: Some(archive), status })
 }
