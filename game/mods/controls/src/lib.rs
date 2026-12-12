@@ -40,9 +40,10 @@ impl Press {
         // Losing keyboard focus or switching to exclusive input can drop a button without a release.
         if self.source != source {
             // A controller can report the same physical hold before and after focus changes.
-            // Drop its timer and queued taps, but swallow the remainder until the button comes up.
+            // Cancel pending taps and keep ownership of a hold only if the shortcut had taken it.
             let carried = down && self.held;
-            *self = Self { source, held: carried, consumed: carried, ..Self::default() };
+            let consumed = carried && (self.consumed || self.since.is_some());
+            *self = Self { source, held: carried, consumed, ..Self::default() };
         }
         if source == 0 {
             // No reliable release sample while the host owns input.
