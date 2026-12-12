@@ -649,21 +649,17 @@ export const MARK_LABEL_BYTES = 64;
 /** A mark's label (its line's fullName) as the marker layer takes it: as it is when it fits MARK_LABEL_BYTES, else cut
  *  at the end of a character, "…" after it, the whole within them */
 export function markLabel(label: string): string {
-  const bytes = (ch: string): number => {
+  // (its bytes counted character by character: `kept` the length of those that fit with "…", 3 bytes, after them)
+  let n = 0, kept = 0;
+  for (const ch of label) {
     const cp = ch.codePointAt(0) ?? 0;
-    return cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4;
-  };
-  const chars = [...label];
-  if (chars.reduce((n, ch) => n + bytes(ch), 0) <= MARK_LABEL_BYTES)
-    return label;
-  let kept = "", n = 0;
-  for (const ch of chars) {
-    // ("…" is 3 bytes)
-    if ((n += bytes(ch)) > MARK_LABEL_BYTES - 3)
-      break;
-    kept += ch;
+    n += cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4;
+    if (n <= MARK_LABEL_BYTES - 3)
+      kept += ch.length;
+    else if (n > MARK_LABEL_BYTES)
+      return label.slice(0, kept).trimEnd() + "…";
   }
-  return kept.trimEnd() + "…";
+  return label;
 }
 
 /** What a value cell says, and how it reads */

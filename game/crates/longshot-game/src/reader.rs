@@ -28,6 +28,7 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
+use api::disk::Disk;
 use api::error::ErrorClass;
 use api::services::host::{ContentReader, PART_BYTES, PartSink, PartStop, ReadJob};
 use content::read::{PartEnd, PlacementQuery, Table, Texts};
@@ -96,13 +97,7 @@ fn read_served(rel: &str) -> Option<Vec<u8>> {
 /// A file the RomFS serves as it is, not compressed (the map screen's `.bgyml`), at most [`FILE_MAX`] bytes.
 fn read_served_raw(rel: &str) -> Option<Vec<u8>> {
     match content::layers::LAYERS.file(rel) {
-        Some(path) => {
-            let len = std::fs::metadata(&path).ok()?.len();
-            if len > FILE_MAX as u64 {
-                return None;
-            }
-            std::fs::read(&path).ok()
-        }
+        Some(path) => api::disk::OsDisk.read(&path, FILE_MAX).ok(),
         None => host_sys::romfs::read(rel, FILE_MAX),
     }
 }

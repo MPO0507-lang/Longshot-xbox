@@ -257,10 +257,11 @@ export function areaPlaces(c: Catalogue, area: string): Promise<ReadonlyMap<stri
       for (const map of areaMaps(of, false))
         for (const p of (await read.placements(map)) ?? []) {
           const id = placeId(p, wanted);
+          if (!id)
+            continue;
           const room = (p.params as { DefaultDungeonRoomIndex?: unknown } | null | undefined)?.DefaultDungeonRoomIndex;
           const place: Place = typeof room === "number" ? { at: p.position, map, room } : { at: p.position, map };
-          if (id)
-            found.set(id, [...(found.get(id) ?? []), place]);
+          found.set(id, [...(found.get(id) ?? []), place]);
         }
       return found;
     })();
