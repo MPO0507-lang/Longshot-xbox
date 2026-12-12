@@ -36,6 +36,9 @@ BASES = {".exe": 0x140000000, ".dll": 0x180000000}
 LIFTED = "lifted game code"   # (all lifted functions as one row: per-function game rows are game-derived and stay local)
 OURS = ("game/", "runtime/", "os/", "render/", "tooling/", "unclassified")
 OUR_MODULES = symbols.RUN_MODS
+# (the words in a function's name that say it wakes another thread, or waits: Names.blocked on Linux)
+WAKES = re.compile(r"wake|notify|unpark|signal|broadcast")
+WAITS = re.compile(r"wait|sleep|(?<!un)park|(?:^|[_:])(?:rw|wr|rd)?lock")
 SERIAL = ("sead::MainThread", "Presentation_Thread")
 
 
@@ -110,7 +113,8 @@ class Names:
         # (a Linux build's ELF maps, by their header, name its modules: without .exe, and longshot_vk.so. The game's module is
         # longshot in a Steam Deck's samples (the name it runs under), longshot-game.map its map)
         for win, lin, mp in (("longshot-game.exe", ("longshot-game", "longshot"), "longshot-game.map"), ("longshot.exe", ("longshot",), "longshot.map"),
-                             ("longshot_vk.dll", (), "longshot_vk.map"), (None, ("longshot_vk.so",), "longshot_vk.so.map")):
+                             ("longshot_vk.dll", (), "longshot_vk.map"), (None, ("longshot_vk.so",), "longshot_vk.so.map"),
+                             (None, ("game.so",), "game.so.map")):   # (the lifted game linked apart: RX_GAME_MODULE)
             p = os.path.join(maps_dir, mp)
             if os.path.exists(p):
                 with open(p, encoding="utf-8", errors="replace") as f:
@@ -162,20 +166,23 @@ class Names:
             return False
         if ".so" not in leaf[2]:   # (Windows: by ntdll's exports, unnamed is CPU time)
             return bool(self.block.search(leaf[4]))
-        # (Linux's glibc, by the frame of ours under it: a futex wake is CPU time; without glibc's names, a wait when that frame
-        # is one, as symbols.waiting has it, or when no frame of ours is on the stack at all. An internal glibc function, a
-        # memcpy chosen at load among them, takes the nearest export's name, as ntdll's do: CPU time unless that is a wait)
+        # (Linux's glibc, by the frames of ours under it: the first of them whose name says wakes (CPU time: a futex wake) or
+        # waits (a futex wait, a contended lock), a wake's word first in one name; else by glibc's names, and without them a
+        # wait when our first frame is one, as symbols.waiting has it, or when no frame of ours is on the stack at all. An
+        # internal glibc function, a memcpy chosen at load among them, takes the nearest export's name, as ntdll's do: CPU
+        # time unless that is a wait. ioctl is a wait, as DeviceIoControlFile is: a driver's submit in the kernel with it)
         mine = [n for n in named if n[2] in OUR_MODULES]
-        ours = mine[0] if mine else None
-        if leaf[4] == "syscall":   # (the futex syscall: the first of our frames that says decides, a wait's or a lock's first)
+        says = None
+        if leaf[4] in ("syscall", leaf[2]):   # (the futex syscall, or glibc unnamed)
             for n in mine[:3]:
                 b = symbols.bare(n[4]).lower()
-                if any(w in b for w in ("wait", "lock", "sleep")):
+                says = "wake" if WAKES.search(b) else "wait" if WAITS.search(b) else None
+                if says:
                     break
-                if any(w in b for w in ("wake", "notify", "unpark")):
-                    return False
+        if says:
+            return says == "wait"
         if leaf[4] == leaf[2]:
-            return symbols.bare(ours[4]).endswith(symbols.WAIT_FRAMES) if ours else True
+            return symbols.bare(mine[0][4]).endswith(symbols.WAIT_FRAMES) if mine else True
         return bool(self.block.search(leaf[4]))
 
 

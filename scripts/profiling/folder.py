@@ -6,7 +6,7 @@ import csv, json, os, re, shutil
 from profiling import samples, symbols
 
 GPU_LINE = re.compile(r"vk: ([^;]+?, Vulkan \d+\.\d+, driver \w+); mesh shaders")   # (the device the renderer chose)
-VERSION_LINE = re.compile(r"longshot (v|[0-9a-f]{7,40}(-dirty)? \(source )")   # (the build the log names)
+VERSION_LINE = re.compile(r"longshot (v\S|\S+ \(source )")   # (the build the log names: a tag, a nightly, a commit)
 VCORE_WAIT = re.compile(r"(\d+) vcore_wait ([\d.]+) ms from (\d+): (.*)")   # (events.txt, host/hos_thread.c vc_long_wait)
 
 

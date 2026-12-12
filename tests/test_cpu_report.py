@@ -43,6 +43,7 @@ ELF_GAME_MAP = """             VMA              LMA     Size Align Out     In   
              2000             2000      800     1                 hos_cv_sleep
              2800             2800      400     1                 hos_posix_wake_atomic32
              2c00             2c00      400     1                 futex_wait
+             3000             3000      400     1                 RwLock::wake_writer_or_readers
              4000             4000       40    16 .plt
              9000             9000      100    16 .data
              9000             9000      100     1                 not_code
@@ -225,7 +226,7 @@ def main():
             return all((" 50.0 " in (row(view, cat) or "")) for cat in ("os/sync", "game/main/core")) and not row(view, "**unclassified**")
         if not game_named(run(Path(t), samples=GAME_SAMPLES)):
             failures.append("longshot-game.exe's frames should be os/sync (hos_sync) and the game's, half a core each, none unclassified")
-        named = 'GAME_MODULES = r"^longshot(-game)?(\\.exe)?$"'
+        named = 'GAME_MODULES = r"^(longshot(-game)?(\\.exe)?|game\\.so)$"'
         if cats.count(named) != 1 or game_named(run(Path(t), cats.replace(named, 'GAME_MODULES = r"^(longshot\\.exe|longshot)$"'), samples=GAME_SAMPLES)):
             failures.append("CONTROL: with the game's module matched under its older name alone, longshot-game.exe's frames must be unclassified")
         # (the Rust builder's objects: a piece, a cold part and a lifted unit's own symbol are game code, lift_a64_rt's site_call
@@ -322,15 +323,21 @@ def main():
         for fr, waits in ((("libc.so.6+101b", "longshot+1010"), True), (("libc.so.6+3045", "longshot+1010"), True),
                           (("libc.so.6+2040", "longshot+1010"), False), (("libc.so.6+101b", "longshot-game+2810"), False),
                           (("libc.so.6+4010", "longshot-game+2810"), True),   # (a futex wake; a lock taken in a wake still waits,
-                          (("libc.so.6+101b", "longshot-game+2c10", "longshot-game+2810"), True)):   # through the lock's own wait)
+                          (("libc.so.6+101b", "longshot-game+2c10", "longshot-game+2810"), True),   # through the lock's own wait)
+                          (("libc.so.6+101b", "longshot-game+3010"), False)):   # (a wake's word first in one name)
             if n.blocked(stack(*fr)[0], stack(*fr)) != waits:
                 failures.append("Linux capture: %s %s" % (fr, "should wait" if waits else "is CPU time (memcpy, a futex wake)"))
         # (no exports listed: glibc unnamed, a wait only under a wait of ours; the same leaf under the game's code is CPU time)
         (lm / "libc.so.6.nm").unlink()
         n = rep.Names(str(lm))
-        for fr, waits in ((("libc.so.6+101b", "longshot-game+2010", "longshot+1010"), True), (("libc.so.6+101b", "longshot+1010"), False)):
+        for fr, waits in ((("libc.so.6+101b", "longshot-game+2010", "longshot+1010"), True), (("libc.so.6+101b", "longshot+1010"), False),
+                          (("libc.so.6+101b", "longshot-game+2c10", "longshot-game+2810"), True), (("libc.so.6+101b", "longshot-game+2810"), False)):
             if n.blocked(stack(*fr)[0], stack(*fr)) != waits:
                 failures.append("Linux capture, glibc unnamed: %s should %s" % (fr[1], "wait" if waits else "be CPU time"))
+        # (the lifted game linked apart, game.so (RX_GAME_MODULE): its own map, the game's code)
+        (lm / "game.so.map").write_text(ELF_GAME_MAP, encoding="utf-8")
+        if rep.Names(str(lm)).of("game.so+1010")[3] != "game/lifted":
+            failures.append("Linux capture: game.so's lifted code is not the game's: %r" % (rep.Names(str(lm)).of("game.so+1010"),))
         # (an executable's map, not position-independent: its base is its first row's page, lld's 0x200000 or another)
         (lm / "exe.map").write_text(ELF_GAME_MAP.replace("              2e0              2e0", "           2032e0           2032e0")
                                     .replace("             1000             1000     3000", "           204000           204000     3000")

@@ -17,7 +17,7 @@ SYSTEM_MODULES = r"(?i)^(ntdll|kernelbase|kernel32|win32u|user32|gdi32|ucrtbase|
 # (GPU drivers' user-mode modules)
 DRIVER_MODULES = r"(?i)^(amdvlk64|amdxc64|amdxx64|amdvlk32|nvoglv64|nvwgf2umx|nvgpucomp64|nvlddmkm|igvk64|igxelpicd64|ig\w*icd64|vulkan-1|libvulkan.*|libvulkan_radeon.*|libnvidia.*|radv.*|libdrm.*)(\.dll|\.so.*)?$"
 # (symbols.GAME_MODS: longshot-game is the game's module, longshot an older build's, in its captures)
-GAME_MODULES = r"^longshot(-game)?(\.exe)?$"
+GAME_MODULES = r"^(longshot(-game)?(\.exe)?|game\.so)$"
 VK_MODULES = r"^(longshot_vk\.dll|longshot_vk\.so)$"
 
 # (system calls that wait: a sample whose leaf is one of these is blocked, not on the CPU. GdiDdDDIWaitForSynchronizationObject:

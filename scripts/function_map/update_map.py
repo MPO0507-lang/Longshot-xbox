@@ -595,7 +595,7 @@ def read_samples(runs, maps, readobj, fn_of, gaps, top=8):
     cat, catfn, fn = collections.Counter(), collections.defaultdict(collections.Counter), collections.Counter()
     t_all, t_cpu = collections.Counter(), collections.Counter()
     t_lay, t_fn, t_game, t_wait = (collections.defaultdict(collections.Counter) for _ in range(4))
-    gpus, per_run, width = [], [], collections.Counter()
+    gpus, per_run, width, wsum = [], [], collections.Counter(), collections.Counter()
     for run in runs:
         path = pcpu.run_files(run) if Path(run).is_dir() else run
         if not path:
@@ -638,6 +638,8 @@ def read_samples(runs, maps, readobj, fn_of, gaps, top=8):
                 fn[i] += 1
                 t_game[thread][i] += 1
         inst += len(seen)
+        for t, w in rw.items():   # (a pool's threads over the instants: runs with more workers or fewer weigh by their length)
+            wsum[t] += w * len(seen)
         # (the measured window's frame rate fits the samples only when the sampler ran in that window alone)
         win = Path(run) / "sample-window.json" if Path(run).is_dir() else None
         fps = pcpu.window_of(run)[0] if win and win.exists() and json.loads(win.read_text(encoding="utf-8")).get("cut_ok") else None
@@ -689,7 +691,7 @@ def read_samples(runs, maps, readobj, fn_of, gaps, top=8):
     lab = lambda k: nice.get(k, k)
     wlab = lambda w: " from ".join([lab(w.split(" from ")[0])] + w.split(" from ")[1:])
     nof = {t: width[t] or 1 for t in t_all}
-    threads = [{"name": t, "pool": t.startswith(POOLS) or nof[t] > 1, "n": nof[t], "serial": t in pcpu.SERIAL, "cpu": pc(t_cpu[t]),
+    threads = [{"name": t, "pool": t.startswith(POOLS) or nof[t] > 1, "n": nof[t], "w": round(wsum[t] / inst, 3) or 1, "serial": t in pcpu.SERIAL, "cpu": pc(t_cpu[t]),
                 "busy": round(100 * t_cpu[t] / n, 1), "lay": {k: pc(m) for k, m in t_lay[t].most_common()},
                 "top": [[lab(k), c, pc(m), gidx(k)] for (k, c), m in t_fn[t].most_common(top)],
                 "waits": [[wlab(w), round(100 * m / n, 1)] for w, m in t_wait[t].most_common(4)],
@@ -790,6 +792,8 @@ def specs(run):
             out[k] = m.group(1).strip()
     m = pcpu.machine(str(run))
     out.update({k: m[k] for k in ("version", "switches", "menu", "options") if m.get(k)})
+    if m.get("gpu"):   # (the device the renderer chose, with its driver; the first enumerated is another on a hybrid PC)
+        out["gpu"] = m["gpu"].split(", Vulkan")[0]
     if out.get("cpu") and out.get("os"):
         return {k: v for k, v in out.items() if v}
     cpu = platform.processor()
@@ -824,7 +828,7 @@ def limit_of(fps, gpu_ms, threads, gpu_share=None):
                 "savings would mostly free CPU rather than raise the frame rate."}
     # (on the CPU over the whole window, not over the samples a thread was seen in: one seen twice, running both times,
     # is not the limit)
-    occ = lambda t: round(t["cpu"] / (t.get("n") or 1), 1)
+    occ = lambda t: round(t["cpu"] / (t.get("w") or t.get("n") or 1), 1)
     one = [t for t in threads if not t["pool"]]
     top = max(one, key=lambda t: (occ(t), t["name"]), default=None)
     if top and occ(top) >= SATURATED:

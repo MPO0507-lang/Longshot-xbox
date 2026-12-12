@@ -177,6 +177,8 @@ def main():
                                                     1039000000))), encoding="utf-8")
         (fr / "game.log").write_text("[hos host] longshot 983d4e30d-dirty (source a05a96ee)\n[hos host] boot: 16384 MB of memory, 0 MB of swap\n"
                                      "[hos host] vk: device 0: Test GPU, Vulkan 1.3, driver 0x1, type 2, id 1:2\n"
+                                     "[hos host] vk: device 1: Chosen GPU, Vulkan 1.3, driver 0x2, type 1, id 3:4\n"
+                                     "[hos host] vk: Chosen GPU, Vulkan 1.3, driver 0x2; mesh shaders 0\n"
                                      "[hos host] report: cpu Test CPU (4 threads), 8 GB\n[hos host] report: os Test OS 1\n", encoding="utf-8")
         P = um.read_samples([str(fr)], t, None, {0x80001000: 7, 0x80002000: 9}.get, [])
     lay = {}
@@ -209,11 +211,14 @@ def main():
     assert pw["pool"] and pw["n"] == 2 and abs(pw["cpu"] - 200 / P["instants"]) < 1e-3, pw
     sp = P["specs"]
     # (the run's own CPU and OS, from its log: a map made on another PC from these runs names their machine, not its own)
-    assert sp["gpu"] == "Test GPU" and sp["ram_mb"] == "16384" and sp["cpu"] == "Test CPU (4 threads)" and sp["os"] == "Test OS 1"
+    assert sp["gpu"] == "Chosen GPU" and sp["ram_mb"] == "16384" and sp["cpu"] == "Test CPU (4 threads)" and sp["os"] == "Test OS 1"
     assert sp["version"] == "983d4e30d-dirty (source a05a96ee)", sp   # (an untagged build's commit, with local changes)
     assert not any(t in str(v) for v in sp.values()), sp   # (no paths of this PC)
     print("PASS: read_samples: each sample in its frame (presents and samples on one clock), the frames sampled whole, "
           "by thread, layer and function; frames in a pause of the sampler left out; the run's PC specs without paths")
+    # (a pool of 1 in one run and 2 in another, as long, every worker always busy: saturated, not 75 %)
+    th = [{"name": "WorkerN", "pool": True, "n": 2, "w": 1.5, "serial": False, "cpu": 150.0, "busy": 100.0, "waits": []}]
+    assert um.limit_of(None, None, th)["kind"] == "pool", um.limit_of(None, None, th)
     rep = um.measured(S)
     assert "## Measured time by thread" in rep and "| render | 40.00 |" in rep and "| layer |" in rep and "| Sleeper | 0.00 |" in rep, rep
 

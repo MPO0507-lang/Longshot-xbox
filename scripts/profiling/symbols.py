@@ -13,7 +13,7 @@ BUILD = os.path.join(ROOT, "build-windows" if os.name == "nt" else "build-linux"
 
 # The modules whose frames are Longshot's own code (the game and the runtime, the renderer): Windows, then Linux
 # (longshot-game: build_core::game_layout::program_name; longshot: an older build's, in its captures)
-GAME_MODS = ("longshot-game.exe", "longshot-game", "longshot.exe", "longshot")
+GAME_MODS = ("longshot-game.exe", "longshot-game", "longshot.exe", "longshot", "game.so")
 VK_MODS = ("longshot_vk.dll", "longshot_vk.so")
 RUN_MODS = GAME_MODS + VK_MODS
 # (a frame of ours, named: by a module, or by the renderer's name without its extension, as Linux samples name it)
@@ -43,7 +43,7 @@ def read_map(path):
     base, rows = None, []
     with open(path, encoding="utf-8", errors="replace") as f:
         if f.readline().split()[:2] == ["VMA", "LMA"]:
-            return read_elf_map(f, os.path.basename(str(path)).removesuffix(".map"))
+            return read_elf_map(f, os.path.basename(os.fsdecode(path)).removesuffix(".map"))
         f.seek(0)
         for line in f:
             if base is None and "Preferred load address is" in line:
