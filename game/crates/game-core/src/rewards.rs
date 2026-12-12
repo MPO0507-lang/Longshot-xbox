@@ -300,7 +300,8 @@ pub fn drop(table: &RewardTable, drop: u64, info: u64) {
 /// published: `hos_rewards_content`; `node` the AI's node, `frame` the frame holding the name's pointer)
 ///
 /// A reward whose placement id is the AI's owner's (read whether or not the save keeps the placement by it: a game
-/// chest's record has the saved-by-id bit clear) makes the reward's item instead: the holder is asked with the
+/// chest's record has the saved-by-id bit clear) makes the reward's item instead, when the owner is a game chest
+/// ([`is_chest`]: the node is every AI's, and a pot's or an enemy's drop is [`drop`]'s): the holder is asked with the
 /// item's name, a text of the run's pool made when the table was ([`RewardTable::with_texts`]). So a chest holds the
 /// reward, its model, its get animation and text, and what its item-get event gives. The game's own text is never
 /// written, and nothing is allocated here.
@@ -312,7 +313,8 @@ pub fn content(table: &RewardTable, node: u64, frame: u64) {
         .read_ptr(node)
         .and_then(|n1| layout::NODE_LINK.read_ptr(n1))
         .and_then(|n2| layout::NODE_OWNER.read(n2));
-    let Some(id) = owner.and_then(flags::actor_placement_key) else { return };
+    let Some(owner) = owner.filter(|&o| is_chest(o)) else { return };
+    let Some(id) = flags::actor_placement_key(owner) else { return };
     let Ok(i) = table.rewards.binary_search_by_key(&id, |r| r.id) else { return };
     let Some(text) = table.texts.get(i).copied().filter(|&t| t != 0) else { return };
     let Some(cell) = frame.checked_add(layout::CONTENT_NAME) else { return };
@@ -321,6 +323,17 @@ pub fn content(table: &RewardTable, node: u64, frame: u64) {
         return;
     }
     let _ = mem::write::<u64>(cell, 0, text); // (a cell that cannot be written: the game asks with its own name)
+}
+
+/// The first bytes of a game chest's actor file's name: `Obj_TBox_A_01` to `_A_06`, their `_NoBake` kinds and
+/// `Obj_TBox_GlassTruth_A_01`, in every map read (a chest's pedestal, `Obj_TBoxPedestal_A_01`, is not one).
+const CHEST_ACTOR: &[u8] = b"Obj_TBox_";
+
+/// Whether an actor is one of the game's chests, by its actor file's name ([`CHEST_ACTOR`]). Bounded reads.
+fn is_chest(actor: u64) -> bool {
+    let mut name = [0u8; CHEST_ACTOR.len()];
+    crate::layout::rules::ACTOR_FILE.read_ptr(actor).is_some_and(|f| mem::read_bytes(f, 0, &mut name))
+        && name == CHEST_ACTOR
 }
 
 /// Item names the run keeps as texts (one an item: a mod's rewards name a few hundred items at most), each in a slot

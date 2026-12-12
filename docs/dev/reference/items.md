@@ -150,9 +150,13 @@ matched.
 A game chest's item is not its drop: writing the chest's drop record changes nothing. The chest makes the item it holds
 from its own AI as its map is loaded: `OneShotActorHolderTryRequestCreateActorWithActorFileName` asks the chest's actor
 holder to make an actor by the file name the node reads. The site `rewards.content` sits in that node's execute, just
-after it stores the name's pointer in its frame (`CONTENT_NAME`) and before it asks the holder. A reward whose placement
-id is the node's owner's (the chest; read whether or not the save keeps the placement by its id, as a chest's record has
-the saved-by-id bit, bit 3 of its flags, clear) points that cell at a text of the reward's item in the host's guest
+after it stores the name's pointer in its frame (`CONTENT_NAME`) and before it asks the holder. The node is every
+AI's, so only an owner that is a game chest counts: its actor file's name starts `Obj_TBox_` (`A_01` to `A_06`, their
+`NoBake` kinds and the Lens of Truth's `GlassTruth`, in every dungeon and field map read; `Obj_TBoxPedestal_A_01` is a
+pedestal, and a mod's copy of a chest has its own name, so neither is). A pot's or an enemy's request through the node
+stays its own (their drops are `rewards.drop`'s). A reward whose placement id is that chest's (read whether or not the
+save keeps the placement by its id, as a chest's record has the saved-by-id bit, bit 3 of its flags, clear) points
+that cell at a text of the reward's item in the host's guest
 memory, made when the rewards' table is, from one pool for the run (each name once, at most 1,024 names). The game then makes that item as the chest's own: its model in the chest, the get animation and
 text, and what the item-get event gives. The node was found with a function-hit trace around a map's load: it ran once
 for each chest, and never while idle. Seen in a run on build e0f3ccfa (2026-12-11, Windows): Kokiri Forest's small
