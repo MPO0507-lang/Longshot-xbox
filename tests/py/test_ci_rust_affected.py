@@ -25,6 +25,9 @@ PACKAGES = {
     "cloth": ("game/crates/cloth", [], True), "longshot-game": ("game/crates/longshot-game", ["api", "cloth"], True),
     "renhdrum": ("game/crates/renhdrum", [], False),   # (a path dependency, not a member)
     "nested": ("game/crates/api/nested", [], True),    # (a package inside another's folder)
+    "build-core": ("builder/crates/build-core", [], True), "build-compile": ("builder/crates/build-compile", ["build-core"], True),
+    "build-driver": ("builder/crates/build-driver", ["build-compile"], True), "game-sites": ("game/crates/game-sites", [], True),
+    "build-assets": ("builder/crates/build-assets", [], True),
 }
 MEMBERS = {n for n, (_, _, m) in PACKAGES.items() if m}
 
@@ -57,6 +60,9 @@ class Affected(unittest.TestCase):
         self.write("builder/crates/a64/src/client.rs", '#[path = "../../../../game/crates/cloth/src/simd.rs"]\nmod simd;\n')
         self.write("builder/crates/release/src/gen.rs",
                    'include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../game/crates/guest/src/table.rs"));\n')
+        # (build-core's build script reads the switch table, as the real one does)
+        self.write("builder/crates/build-core/build.rs",
+                   'let path = manifest.join("../../../gpu/vk/switches.def");\nprintln!("cargo:rerun-if-changed={}", path.display());\n')
         self.ws = ra.Workspace(metadata(self.root), self.root)
 
     def write(self, rel, text):
@@ -90,9 +96,29 @@ class Affected(unittest.TestCase):
                   ".forgejo/workflows/ci.yml", "scripts/ci_rust_affected.py", "scripts/linux/ci_setup.sh",
                   ".config/nextest.toml"):
             self.assertEqual(self.pick("game/crates/cloth/src/lib.rs", f), (True, MEMBERS), f)
-        for f in ("gpu/vk/vk_main.c", "host/posix/main.c", "assets/longshot.png", "third_party/zstd/lib.c", "game/game.h"):
-            self.assertTrue(self.pick(f)[0], f)   # (in no package, outside the soft places)
+        for f in ("assets/longshot.png", "third_party/zstd/lib.c", "game/game.h", "builder/rt/a64_rt.c", "longshot.txt"):
+            self.assertEqual(self.pick(f), (True, MEMBERS), f)   # (in no package, outside the soft places: unknown)
         self.assertTrue(self.pick()[0])   # (no files known)
+
+    def test_the_checks_and_the_docs_select_none(self):
+        # (C/C++ checks, their cuts and CMake, the Python tests, docs: no package reads them)
+        for f in ("gpu/vk/tests/prepare/prepare_stall_watchdog.cpp", "host/tests/fs/cuts.toml", "host/tests/fs/tests.cmake",
+                  "host/tests/crash/record.cpp", "tests/CMakeLists.txt", "tests/support/check.h", "tests/py/test_x.py",
+                  "docs/dev/reference/ci.md", "docs/modding/api.md", "CONTRIBUTING.md", "gpu/PROVENANCE.md"):
+            self.assertEqual(self.pick(f), (False, set()), f)
+
+    def test_the_switch_table_selects_its_readers(self):
+        # (named by build-core's build script, and in gpu/vk, which build-compile, build-driver and game-sites walk)
+        self.assertEqual(self.pick("gpu/vk/switches.def"), (False, {"build-core", "build-compile", "build-driver"}))
+
+    def test_the_walked_folders_select_their_walkers(self):
+        for f, want in [
+            ("gpu/vk/vk_draw.cpp", {"build-compile", "build-driver", "game-sites"}),
+            ("gpu/vk/settings/upscaler.h", {"build-compile", "build-driver"}),
+            ("host/hos_main.c", {"build-compile", "build-driver", "game-sites"}),   # (build-driver: build-compile's user)
+            ("tests/support/oracles/prompts_base.h", {"build-assets"}),
+        ]:
+            self.assertEqual(self.pick(f), (False, want), f)
 
     def test_the_outputs(self):
         self.assertEqual(ra.outputs(False, {"modtool", "api", "cloth"}),
@@ -134,9 +160,11 @@ class Workflow(unittest.TestCase):
         for st in writes:
             # (main's, or a pull request's own on a runner that had none of main's: success() either way)
             if "github.event_name == 'pull_request'" in st:
-                self.assertIn("if: ${{ success() && github.event_name == 'pull_request' && steps.cargo-cache.outputs.cache-matched-key == '' }}", st, st[:200])
+                self.assertIn("if: ${{ success() && github.event_name == 'pull_request' && matrix.part == 1 && steps.cargo-cache.outputs.cache-matched-key == '' }}", st, st[:200])
             else:
                 self.assertIn("if: ${{ success() && needs.plan.outputs.save == 'true'", st, st[:200])
+            if "matrix" in job("rust") and st in job("rust"):   # (the rust job's two parts: part 1 alone writes)
+                self.assertIn("matrix.part == 1 && ", st, st[:200])
 
     def test_the_rust_job(self):
         rust, quick = job("rust"), job("quick")
@@ -148,6 +176,14 @@ class Workflow(unittest.TestCase):
             self.assertIn(n, rust)
         self.assertNotIn("cargo nextest run --profile ci -p ", rust.replace("cargo nextest run --profile ci -p modtool", ""))
         self.assertNotIn("cargo clippy", rust)   # (the workspace is checked once a push, by quick)
+        # (two parts: the workspace's tests and the single checks in part 1, modtool's in part 2)
+        self.assertIn("      matrix:\n        part: [1, 2]\n", rust)
+        self.assertIn('if [ "$PART" = 2 ]; then', rust)
+        for step in ("The generated files", "Doc tests", "The content library without its runtime",
+                     "The cloth kernels at x86-64-v2 and x86-64", "The synthetic game, end to end"):
+            st = re.search(r"- name: %s\n        if: (.*)" % re.escape(step), rust).group(1)
+            self.assertIn("matrix.part == 1", st, step)
+        self.assertIn("name: rust-${{ matrix.part }}-logs-", rust)
         self.assertNotIn("cargo check", quick)
         self.assertIn("cargo clippy --workspace --exclude modtool --all-targets --locked -- -D warnings", quick)
         self.assertIn("cargo clippy -p modtool --all-targets --locked -- -D warnings", quick)

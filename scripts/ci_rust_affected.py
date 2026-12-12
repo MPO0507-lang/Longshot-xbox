@@ -8,13 +8,17 @@ from `cargo metadata` and the changed files.
   - a file that is not Rust (not .rs, not a Cargo.toml) is also every package's whose own Rust or manifest names it: its
     file name (with a dot, longer than four characters), or a folder it is in, as a string's end (`"docs/modding/examples"`):
     a package's tests that read another's data, or the repository's;
+  - a file under a folder some package's tests walk whole (READS: the renderer's and the host's C, which build-compile
+    plans, build-driver and game-sites scan; the oracles build-assets compiles) is also those packages';
   - every package that depends on one of those, directly or not, by any kind of dependency (normal, build, dev), is too.
 
 The whole workspace, when the change touches what every crate builds with or what is not mapped: Cargo.lock, the
 workspace's Cargo.toml, .cargo/, a rust-toolchain file, mise.toml and mise.lock (the Rust), tools.lock, the CI image's
-and the workflow's files (WHOLE), or a file in no package's folder outside the places Rust reads by name alone (SOFT:
-docs/, website/, tests/, scripts/, the other workflows, the top-level documents, which affect only the packages that name
-them). Anything unsure runs everything; main always runs everything.
+and the workflow's files (WHOLE), or a file in no package's folder outside the places Rust reads by name alone or by READS
+(SOFT: docs/, website/, tests/, scripts/, the other workflows, the top-level documents, and the renderer's and the
+host's C/C++ (gpu/, host/: their checks, tests.cmake and cuts.toml among them), which affect only the packages that
+name them or walk them). Anything unsure (game/, third_party/, assets/, builder/rt/, ...) runs everything; main always
+runs everything.
 
   python3 -I scripts/ci_rust_affected.py [--metadata FILE] [--root DIR] [--files-from FILE | FILE ...]
 
@@ -70,7 +74,39 @@ SOFT = (
     ".gitignore",
     ".gitattributes",
     ".pre-commit-config.yaml",
+    "gpu/*",
+    "host/*",
 )
+# (the folders some package's tests or build read whole, not by a file's name: (a regular expression a path matches, the
+# file name endings it covers or None for every file, the packages). Found by reading every include_str!, include_bytes!,
+# build.rs rerun-if-changed and test that opens the checkout's files (docs/dev/reference/ci.md, What a pull request
+# runs): a new walker of gpu/ or host/ goes here. A file under gpu/ or host/ that no entry and no package's text names
+# selects no package)
+C = (".c", ".cc", ".cpp")
+VERSION_EXTS = (".c", ".cc", ".cpp", ".h", ".hpp", ".inc", ".inl", ".def", ".py", ".glsl", ".comp", ".vert", ".frag",
+                ".spv", ".rs", ".toml")
+READS = (
+    # (build-compile's generated/version.rs fingerprints every such file below host/ and gpu/ (a hash no test compares
+    # with a fixed value, so the checks' folders are left out); its plan tests list the real tree's renderer and host
+    # sources (plan.rs vk_sources, host_sources) and stamp gpu/vk's translator)
+    (r"(gpu|host)/(?!(.*/)?tests/)", VERSION_EXTS, ("build-compile",)),
+    # (build-driver's dev_runtime test reads every .c/.cpp/.h below gpu/vk but tests/ for the renderer's cache files;
+    # its tools stamp gpu/vk's translator (shader_stamp: eden/, sirit/, compat/ and three files))
+    (r"gpu/vk/(?!tests/)", None, ("build-driver",)),
+    # (game-sites' wrappers_defined test reads every .c/.cpp below host/ and gpu/vk/ but a tests/ folder for a wrap
+    # site's wrapper)
+    (r"(gpu/vk|host)/(?!(.*/)?tests/)", C, ("game-sites",)),
+    # (sysmod-widescreen's sides test reads gpu/vk's own .cpp and .h, not its subfolders')
+    (r"gpu/vk/[^/]+$", (".cpp", ".h"), ("sysmod-widescreen",)),
+    # (game-files' romfs and nx tests compile host's romfs C (named) with -I host/posix: the headers they include)
+    (r"host/(?!(.*/)?tests/)", (".h",), ("game-files",)),
+    # (build-assets' prompts test compiles tests/support/oracles/prompts_base*.c, with their header)
+    (r"tests/support/oracles/", None, ("build-assets",)),
+)
+# (repo-checks' rules also walk gpu/ and host/ (switch_table, game_boundary, doc_anchors), and the whole checkout: the
+# tests jobs run it on every pull request, whatever it changed, so it is not listed here)
+# (folders READS lists every walker of: a path's folder string naming one of these is not taken as a walk of the path)
+WALKED = ("gpu", "gpu/vk", "host", "host/posix")
 MODTOOL = "modtool"
 CLOTH = "cloth"
 SOURCE_SUFFIXES = (".rs",)
@@ -139,13 +175,15 @@ class Workspace:
 
     def naming(self, path: str) -> set[str]:
         """The packages whose own Rust or manifest names path: its file name (distinctive: a dot, longer than four
-        characters), or one of its folders (two levels or more) where a string ends"""
+        characters), or one of its folders (two levels or more, not one of WALKED) where a string ends"""
         base = path.rsplit("/", 1)[-1]
         alts = []
         if len(base) > 4 and "." in base:
             alts.append(r"(?<![\w.-])" + re.escape(base) + r"(?![\w-])")
         parts = path.split("/")[:-1]
         for i in range(2, len(parts) + 1):
+            if "/".join(parts[:i]) in WALKED:
+                continue
             alts.append(re.escape("/".join(parts[:i])) + r'/?"')
         if not alts:
             return set()
@@ -182,6 +220,8 @@ def affected(ws: Workspace, files: list[str]) -> tuple[bool, set[str], list[str]
         owner = ws.owner(f)
         rust = f.endswith(SOURCE_SUFFIXES) or f.rsplit("/", 1)[-1] in SOURCE_NAMES
         named = ws.including(f) - {owner} if rust else ws.naming(f)
+        if not owner:
+            named |= readers(f) & set(ws.name.values())
         if owner:
             picked.add(owner)
             why.append(f"{f}: {owner}" + (f", named by {', '.join(sorted(named))}" if named else ""))
@@ -192,6 +232,15 @@ def affected(ws: Workspace, files: list[str]) -> tuple[bool, set[str], list[str]
             return True, set(ws.members), [f"{f}: in no package's folder: the whole workspace"]
         picked |= named
     return False, ws.with_users(picked) & ws.members, why
+
+
+def readers(path: str) -> set[str]:
+    """The packages READS says walk path's folder"""
+    out: set[str] = set()
+    for pattern, exts, names in READS:
+        if re.match(pattern, path) and (exts is None or path.endswith(exts)):
+            out.update(names)
+    return out
 
 
 def outputs(whole: bool, members: set[str]) -> dict[str, str]:
