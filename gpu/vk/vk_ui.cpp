@@ -281,12 +281,23 @@ const Poly* rounded_clip(const MkwUiFrame& f, uint32_t i, const float box[4]) {
 
 Vec2 iv(const Pt& p) { return Vec2(p.x, p.y); }
 
+// Adjacent arcs can meet at the same point, as can edges after clipping. A zero-length edge makes the
+// painter inset its two ends in different directions, folding a triangle over the fill. Keep paired rings intact.
+void fill_points(const Poly& poly, std::vector<Vec2>& pts) {
+    auto same_point = [](Vec2 a, Vec2 b) {
+        return std::fabs(a.x - b.x) < 1.0f / 256 && std::fabs(a.y - b.y) < 1.0f / 256;
+    };
+    pts.clear();
+    for (const Pt& p : poly)
+        if (pts.empty() || !same_point(pts.back(), iv(p))) pts.push_back(iv(p));
+    if (pts.size() > 1 && same_point(pts.front(), pts.back())) pts.pop_back();
+}
+
 /// A convex polygon in one colour, its edges anti-aliased by the painter's fringe
 void fill_poly(paint::List* dl, const Poly& poly, Col col) {
     if (poly.size() < 3 || !col) return;
     static std::vector<Vec2> pts;
-    pts.clear();
-    for (const Pt& p : poly) pts.push_back(iv(p));
+    fill_points(poly, pts);
     dl->AddConvexPolyFilled(pts.data(), (int)pts.size(), col);
 }
 
@@ -422,7 +433,7 @@ void draw_quad(paint::List* dl, const MkwUiFrame& f, const MkwUiQuad& q, paint::
         box_poly(r, nullptr, poly);
         if (rounded) clip_poly(poly, *rounded);
         if (poly.size() < 3) break;
-        for (const Pt& p : poly) pts.push_back(iv(p));
+        fill_points(poly, pts);
         dl->AddShadow(pts.data(), (int)pts.size(), Vec2((q.rect[0] + q.rect[2]) * 0.5f, (q.rect[1] + q.rect[3]) * 0.5f),
                       Vec2(std::max(q.rect[2] - q.rect[0], 0.0f) * 0.5f, std::max(q.rect[3] - q.rect[1], 0.0f) * 0.5f),
                       q.radii, sigma, colour);
@@ -444,8 +455,7 @@ void draw_quad(paint::List* dl, const MkwUiFrame& f, const MkwUiQuad& q, paint::
         if (cut) clip_poly(poly, *cut);
         if (poly.size() < 3) break;
         static std::vector<Vec2> pts;
-        pts.clear();
-        for (const Pt& p : poly) pts.push_back(iv(p));
+        fill_points(poly, pts);
         paint::Gradient g;
         encoded(q.border_color, g.centre);
         encoded(q.color, g.outer);
@@ -678,6 +688,31 @@ static void drop_untaken_keys() {
         if (!reserved(vk)) host->take_key_press(vk);
 }
 
+// The first pointer sample after opening a menu establishes a baseline, even if it arrives several frames late.
+static bool menu_pointer_moved(bool reset, int x, int y) {
+    static int last_x, last_y;
+    static bool sampled = false;
+    const bool moved = !reset && sampled && (last_x != x || last_y != y);
+    sampled = !reset;
+    last_x = x, last_y = y;
+    return moved;
+}
+
+/// Whether the mouse stayed still since the last read (MkwVkPointer.moves): the pointer's place can still be new, as the
+/// window moved, was resized or went fullscreen under it.
+static bool pointer_still(uint32_t moves) {
+    static uint32_t last;
+    const bool still = moves != 0 && moves == last;
+    last = moves;
+    return still;
+}
+
+/// What a present says of the mouse: over the window (`inside`) or not, and still or not. Still outside too: a window that
+/// leaves fullscreen can leave the mouse out of it.
+static uint32_t pointer_flags(bool inside, uint32_t moves) {
+    return (inside ? MKW_UI_IN_POINTER_IN : 0u) | (pointer_still(moves) ? MKW_UI_IN_POINTER_STILL : 0u);
+}
+
 bool ui_modal() { return modal_now.load(std::memory_order_relaxed); }
 
 /// The present's start with the game (MkwVkHost.ui_begin): MKW_UI_SHELL_*, and the keys that are its own
@@ -687,6 +722,7 @@ static uint32_t begin_present(bool front) {
                                           reserved_keys);
     const bool modal = (shell & MKW_UI_SHELL_MODAL) != 0;
     if (modal && !modal_now.load(std::memory_order_relaxed)) {
+        menu_pointer_moved(true, 0, 0);
         // (what a settings page says this PC has, asked once)
         dlss_probe(), dlss_fg_probe(), fsr4_probe(), xess_probe();
         // (opened by a controller's button still held: the controller's look, its glyphs and focus from its first present)
@@ -781,6 +817,7 @@ void ui_tick() {
         // the mouse, read once a present (its read clears its presses)
         MkwVkPointer ptr{};
         const bool in_game = host->pointer && host->pointer(&ptr);   // (read all the same: its presses cleared)
+        if (!pop_ptr) in.flags |= pointer_flags(in_game, ptr.moves);
         if (pop_ptr) {   // (over a popped-out window: its pixels, its buttons; the game picture's pointer is nowhere)
             in.flags |= MKW_UI_IN_POINTER_IN;
             in.pointer_in = pop_ptr->key;
@@ -794,11 +831,7 @@ void ui_tick() {
             to_image(ptr, &mx, &my);
             // (a mouse moved over a page: the mouse's look, not the controller's. Not the first read: a cursor resting
             //  over a page as it opens leaves the look alone)
-            static int last_x = -1, last_y = -1;
-            static bool read_before = false;
-            if (modal && read_before && (mx != last_x || my != last_y)) pad_last = false;
-            last_x = mx, last_y = my, read_before = modal;
-            in.flags |= MKW_UI_IN_POINTER_IN;
+            if (modal && menu_pointer_moved(false, mx, my) && !(in.flags & MKW_UI_IN_POINTER_STILL)) pad_last = false;
             in.pointer[0] = (float)mx, in.pointer[1] = (float)my;
             in.buttons = ptr.held & MKW_UI_BUTTONS;   // (HOS_MOUSE_* are MKW_UI_BUTTON_*)
             in.pressed = ptr.pressed & MKW_UI_BUTTONS;

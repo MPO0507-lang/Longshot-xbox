@@ -9,7 +9,7 @@ Players install mods as [using mods](../user/using-mods.md) says. These pages ar
 
 | Kind | What it is | Start here |
 |---|---|---|
-| **File mod** | A folder whose `romfs` replaces or adds the game's files (textures, models, texts, sounds), as mods for emulators are made; no code, no build | [The file mod contract](../dev/reference/mods.md), [typed patches](files.md) (changing one row or text of a game file instead of replacing it) |
+| **File mod** | A folder whose `romfs` replaces or adds the game's files (textures, models, texts, sounds), as mods for emulators are made; no code, no build | [The file mod contract](../dev/reference/mods.md), [typed patches](files.md) (changing one row or text of a game file instead of replacing it), [asset patches](files.md#asset-patches) (a changed game file as a diff against the player's own copy; [the format](lspatch.md)) |
 | **Texture pack** | PNG images named for the game's textures, swapped in by the renderer at any resolution | [Texture packs](textures.md) |
 | **ReShade presets** | ReShade FX presets, chosen on the Insert menu's ReShade preset row | [ReShade presets](reshade.md) |
 | **Script mod** | TypeScript (or plain JavaScript) that reads the game and reacts to it, through the `longshot` API and with the player's permission: HUDs, trackers, timers, new rules, a photo mode | [Your first mod](getting-started.md), then [using the API](api-guide.md) |
@@ -22,7 +22,7 @@ Most mods are script mods, often with some files of their own.
 
 1. **[Your first mod](getting-started.md)**: a tutorial, from `Longshot.exe mod init` to a mod ready to share:
    `mod.toml`, a script, the game's reload, tests, a HUD, a setting, a check and sharing it. It needs only the
-   launcher's builder and a game it built: the builder's `Longshot.exe mod` commands make, check, test, run and publish
+   launcher's builder and a game it built: the builder's `Longshot.exe mod` commands make, check, test, run and pack
    a mod ([the tools](tools.md)). No Node, no checkout, no build step: the game compiles a mod's TypeScript itself. TypeScript 7 (tsgo), the type
    checker, is optional.
 2. **[Using the Longshot API](api-guide.md)**: the modules, and the ideas they share: events, handles, features,
@@ -34,16 +34,18 @@ Most mods are script mods, often with some files of their own.
 
 ## Share your mod
 
+To share several mods, their order and settings in one file, see [making a mod pack](mod-packs.md).
+
 - **In Longshot Mods** (the usual way): the mods repository every player has from the start. Your mod stays in your own
   git repository; you submit a release on [longshot-mods.magicbean.dev](https://longshot-mods.magicbean.dev) or by a
   pull request, and it is checked and published ([submitting a mod](submitting.md)).
 - **From a repository of your own**: players add its address themselves. A mod's git repository is one already; a
-  signed repo of several mods is made with `Longshot.exe mod publish` ([publishing](publishing.md)).
+  signed index of several mods is made with the official index's tools ([running your own mod index](publishing.md)).
 - **As one file**: for a mod with a `mod.toml`, `Longshot.exe mod pack` makes an `.lsmod` ([the tools](tools.md#pack));
   a file mod with no manifest is shared as a `.zip`. Players add either with **Add mods**.
 
 With a coding agent: [making mods with a coding agent](agents.md). The builder's `Longshot.exe mod` commands make a
-mod, check and type-check it, run its tests over the fake game, play the game with it linked in, and publish it.
+mod, check and type-check it, run its tests over the fake game, play the game with it linked in, and pack it.
 
 ## Guides
 
@@ -57,6 +59,7 @@ How to do one thing, each starting with an example:
 - [Storage](storage.md): a mod's own data in three scopes (with the mod, with the mod list, with the save slot).
 - [Input](input.md): actions the player binds, the controller, a filter on what the game reads, rumble, the mouse.
 - [The pause menu](pause-menu.md): a button of the mod's on the game's pause menu.
+- [The title screen](title-menu.md): Continue taken over, for a save list of the mod's own.
 - [Camera](camera.md): the view each frame, an override, and the pause and HUD a photo mode asks for.
 - [Actors](actors.md): the game's live actors, their handles and events, and changing them.
 - [Behaviour](behaviour.md): scripted components (a behaviour of your own for a type of actor) and behaviour trees.
@@ -89,13 +92,14 @@ How to do one thing, each starting with an example:
 - [Testing your mod](testing.md): one test file for the fake game and the real game, the setup API (saves, teleports,
   presses, replays, waits), and the game's test mode (`--mod-tests`).
 - [The tools](tools.md): every `Longshot.exe mod` command (`init`, `types`, `check`, `format`, `test`, `run`, `vendor`,
-  `pack`, `anim`, `publish`, `data`: your own game's names, and the sources and store commands), and what the builder's
-  tools do not do yet.
-- [Publishing](publishing.md): releasing a mod with `mod publish`, repos and sources, how a player trusts them, and
-  [setting up your own repository](publishing.md#set-up-your-own-repository) step by step.
+  `pack`, `anim`, `data`: your own game's names, and the sources and store commands), and what the builder's tools do
+  not do yet.
 - [Submitting to the mods index](submitting.md): your mod in the index every player has (new mods reach builders that
   read it from the release mirror), from your own repository (a tag, a git or package release, the website or a pull
   request, what a Big Bean approves) and a CI workflow to copy.
+- [Running your own mod index](publishing.md): sharing a mod (its git repository, or [the Longshot mods
+  index](publishing.md#publish-to-the-longshot-mods-index)), sources and how a player trusts them, and [running an
+  index of your own](publishing.md#run-your-own-index) with the official index's tools, step by step.
 - [The manifest](manifest.md): every field of `mod.toml`, versions, dependencies, and why a mod is off.
 - [Packages](packages.md): `.lsmod` files, and every rule the archive reader checks.
 - [System mods](system-mods.md): the mods that ship with Longshot, the mod inspector (F8), the Discord status (wholly a
@@ -112,7 +116,8 @@ How to do one thing, each starting with an example:
 
 - **The mod portal** (milestone M12 of the [plan](https://git.magicbean.dev/MagicBeanDev/Longshot/wiki/Modding-API-Plan)):
   not built yet. Mods are submitted to the Longshot mods index, which every player has, through its website or a pull
-  request ([submitting](submitting.md)); anyone can also run a repo of their own ([publishing](publishing.md)).
+  request ([submitting](submitting.md)); anyone can also run an index of their own ([running your own mod
+  index](publishing.md)).
 - **Published packages**: there are no npm packages. `Longshot.exe mod init` is the project template, and `mod types`
   writes the API's types into the mod.
 - **Co-op** ([#68](https://git.magicbean.dev/MagicBeanDev/Longshot/pulls/68)), and with it the API for game modes in a

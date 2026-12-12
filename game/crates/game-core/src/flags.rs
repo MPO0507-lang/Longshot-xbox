@@ -129,6 +129,33 @@ pub fn hash(name: &[u8]) -> u32 {
     h ^ (h >> 16)
 }
 
+/// The Bool a game chest keeps its opened state in: `IsTreasureBoxOpen.<its placement's 64-bit id, in decimal>`, 0
+/// until it is opened, then 1 (every save has one for each chest; its Bool64bitKey entry stays 0). A placement that is
+/// no chest has no Bool of that name. The name made on the stack, not allocated: the checks' list makes one per
+/// Bool64bitKey entry.
+#[must_use]
+pub fn chest_flag(id: u64) -> u32 {
+    const PREFIX: &[u8] = b"IsTreasureBoxOpen.";
+    // (u64::MAX has 20 digits)
+    let mut name = [0u8; PREFIX.len() + 20];
+    name[..PREFIX.len()].copy_from_slice(PREFIX);
+    let mut digits = [0u8; 20];
+    let mut n = id;
+    let mut len = 0;
+    loop {
+        digits[len] = b'0' + (n % 10) as u8;
+        len += 1;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    for (i, d) in digits[..len].iter().rev().enumerate() {
+        name[PREFIX.len() + i] = *d;
+    }
+    hash(&name[..PREFIX.len() + len])
+}
+
 /// How an entry index at or past its container's count is read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PastCount {
@@ -210,6 +237,24 @@ fn read_pair(table: u64, off: u64) -> Option<[u32; 2]> {
     let mut b = [0u8; 8];
     mem::read_bytes(table, off, &mut b)
         .then(|| [u32::from_le_bytes([b[0], b[1], b[2], b[3]]), u32::from_le_bytes([b[4], b[5], b[6], b[7]])])
+}
+
+/// A Bool64bitKey id's hash for a map of ids: the id itself (the game's ids are hashes already).
+#[derive(Default)]
+struct IdHash(u64);
+
+impl std::hash::Hasher for IdHash {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = self.0.rotate_left(8) ^ u64::from(b);
+        }
+    }
+    fn write_u64(&mut self, v: u64) {
+        self.0 = v;
+    }
 }
 
 /// Where a Bool64bitKey flag was found, so a read after the first is one entry, not a search.
@@ -481,6 +526,81 @@ impl GameData {
         None
     }
 
+    /// Many Bool64bitKey flags in one pass over the list: for each of `ids`, `Some(set)`, or `None` when not in it.
+    /// `None` as a whole when there is no list to read.
+    pub fn bool64_many(self, ids: &[u64]) -> Option<Vec<Option<bool>>> {
+        const PART: u32 = 256;
+        if self.0 == 0 {
+            return None;
+        }
+        let count = mem::read::<u32>(self.0, layout::BOOL64_AT)?;
+        let entries = mem::read::<u64>(self.0, layout::BOOL64_AT + 8)?;
+        if count == 0 || count > layout::BOOL64_MAX || entries < guest::NULL_PAGE_END {
+            return None;
+        }
+        let stride = layout::BOOL64_STRIDE;
+        mem::at(entries, 0, u64::from(count) * stride)?;
+        // (each of the list's entries is looked up: an id is already a hash, so it is its own, not SipHash's)
+        let mut wanted: std::collections::HashMap<u64, Vec<usize>, std::hash::BuildHasherDefault<IdHash>> =
+            std::collections::HashMap::default();
+        for (i, id) in ids.iter().enumerate() {
+            wanted.entry(*id).or_default().push(i);
+        }
+        let mut out = vec![None; ids.len()];
+        let mut left = wanted.len();
+        let mut buf = vec![0u8; PART as usize * stride as usize];
+        let mut i = 0;
+        while i < count && left > 0 {
+            let m = (count - i).min(PART);
+            let part = &mut buf[..m as usize * stride as usize];
+            if !mem::read_bytes(entries, u64::from(i) * stride, part) {
+                return None;
+            }
+            for j in 0..m as usize {
+                let at = j * stride as usize;
+                let mut k = [0u8; 8];
+                k.copy_from_slice(&part[at + layout::BOOL64_ID as usize..at + layout::BOOL64_ID as usize + 8]);
+                if let Some(slots) = wanted.remove(&u64::from_le_bytes(k)) {
+                    let v = part[at + layout::BOOL64_VALUE as usize] != 0;
+                    for s in slots {
+                        out[s] = Some(v);
+                    }
+                    left -= 1;
+                }
+            }
+            i += m;
+        }
+        Some(out)
+    }
+
+    /// Whether a placement is done, as the save keeps it (`flags.placement`): a game chest by its own Bool
+    /// ([`chest_flag`]), set once it is opened (its Bool64bitKey entry stays 0), anything else by its Bool64bitKey
+    /// flag ([`bool64`](Self::bool64)). A chest's Bool, when read, is the answer whatever its Bool64bitKey entry says
+    /// (the game opens and shows a chest by that Bool alone). `None` when neither is known.
+    pub fn placement(self, id: u64, cursor: &mut Bool64Cursor) -> Option<bool> {
+        match self.bool(chest_flag(id)) {
+            Some(open) => Some(open),
+            None => self.bool64(id, cursor),
+        }
+    }
+
+    /// [`placement`](Self::placement) of many: each one's chest Bool looked up, the others' Bool64bitKey flags read
+    /// in one pass ([`bool64_many`](Self::bool64_many)). The chests are answered when the Bool64bitKey list is not
+    /// there, as [`placement`](Self::placement) answers them.
+    #[must_use]
+    pub fn placements(self, ids: &[u64]) -> Vec<Option<bool>> {
+        let mut done: Vec<Option<bool>> = ids.iter().map(|&id| self.bool(chest_flag(id))).collect();
+        if done.iter().any(Option::is_none) {
+            let listed = self.bool64_many(ids).unwrap_or_default();
+            for (d, l) in done.iter_mut().zip(listed) {
+                if d.is_none() {
+                    *d = l;
+                }
+            }
+        }
+        done
+    }
+
     /// A container's header, read whole and checked (its table and entries mapped, its size at most 1 << 22, its
     /// count at most its size): what the changes scan works from. A scan reads it again after a pass, to know the
     /// pass saw one table.
@@ -511,6 +631,19 @@ pub fn actor_placement_id(actor: u64) -> Option<u64> {
         return None;
     }
     layout::PLACEMENT_ID.read(record)
+}
+
+/// An actor's placement id whether or not its record has bit 3 (the saved-by-id bit): the place's id, as a check list
+/// names it (and the chest's opened flag, `IsTreasureBoxOpen.<id>`), which a chest's record carries though its bit 3 is
+/// clear. `None` with no record, or an id that reads 0 or all ones (an actor no placement made: a system actor, an
+/// item made by the game). Bounded reads: any thread.
+#[must_use]
+pub fn actor_placement_key(actor: u64) -> Option<u64> {
+    if actor == 0 {
+        return None;
+    }
+    let record = layout::ACTOR_PLACEMENT.read_ptr(actor)?;
+    layout::PLACEMENT_ID.read(record).filter(|&id| id != 0 && id != u64::MAX)
 }
 
 #[cfg(test)]
@@ -647,6 +780,13 @@ mod tests {
     }
 
     #[test]
+    fn a_chests_flag_is_its_id_in_decimal() {
+        for id in [0, 7, 0x0a1b_2c3d_4e5f_6071, u64::MAX] {
+            assert_eq!(chest_flag(id), hash(format!("IsTreasureBoxOpen.{id}").as_bytes()), "{id}");
+        }
+    }
+
+    #[test]
     fn bool64_finds_then_remembers() {
         fake::reset();
         fake::map(MGR, 0x1000);
@@ -686,7 +826,12 @@ mod tests {
         fake::write_u64(actor + 0x3d8, record);
         fake::write_u64(record + 0x88, 0x55);
         assert_eq!(actor_placement_id(actor), None);
+        assert_eq!(actor_placement_key(actor), Some(0x55), "the place's id, saved by it or not");
         fake::write_u32(record + 0x14, 0x8);
         assert_eq!(actor_placement_id(actor), Some(0x55));
+        fake::write_u64(record + 0x88, 0);
+        assert_eq!(actor_placement_key(actor), None, "an id of 0 names no place");
+        fake::write_u64(record + 0x88, u64::MAX);
+        assert_eq!(actor_placement_key(actor), None, "nor does an id of all ones");
     }
 }

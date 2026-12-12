@@ -128,7 +128,7 @@ fn sites_of(name: &str) -> &'static [&'static str] {
         _ if member("rules.heals") => &["rules.heal"],
         _ if member("rules.falls") => &["rules.fall"],
         _ if member("rules.rupees") => &["rules.rupees"],
-        _ if member("rules.rewards") => &["rewards.drop", "rewards.dropOther", "rewards.gift"],
+        _ if member("rules.rewards") => &["rewards.drop", "rewards.dropOther", "rewards.content", "rewards.gift"],
         _ if member("rules.prices") => &["rules.price", "rules.priceOther"],
         _ if member("rules.bottles") => &["rules.bottle"],
         "actors.setLife"
@@ -197,15 +197,19 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
     match name {
         // (all of its sites, not any of them)
         "game.pauseMenu" | "game.pauseMenu.addButton" => game_core::pause_buttons::available(),
+        "game.titleMenu" | "game.titleMenu.replaceButton" => game_core::title_menu::available(),
         "game.flags"
         | "game.flags.get"
         | "game.flags.has"
         | "game.flags.placement"
+        | "game.flags.getMany"
+        | "game.flags.placements"
         | "game.flags.evaluate"
         | "game.flags.enumValue"
         | "game.flags.enumValues"
         | "game.flags.text"
         | "game.flagChanged"
+        | "game.flagsChanged"
         | "game.paused"
         | "game.songPlayed" => true,
         "game.state" | "game.after" | "game.saveWriting" => state_has(st::MODE),
@@ -259,8 +263,11 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
         | "world.overlapSphere"
         | "world.overlapCapsule"
         | "world.overlapBox" => game_core::rays::features() & game_core::rays::SHAPES != 0,
+        // (the catalogue ships with Longshot; its states read flags every build has)
+        "progress" | "progress.catalogue" | "progress.lists" | "progress.details" | "progress.text"
+        | "progress.states" | "progress.changed" => true,
         "items" => items.checked || items.granted || items.give || items.held,
-        "items.checked" => items.checked,
+        "items.checked" | "items.checksReset" => items.checked,
         "items.granted" => items.granted,
         "items.grant" | "items.pending" | "items.remove" => items.give,
         "items.held" => items.held,

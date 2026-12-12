@@ -16,15 +16,46 @@ pub fn of_files<'a>(files: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> Str
     mods_stamp::tree_hash(files)
 }
 
-/// The content hash of the mod at `dir` (its shipped files).
+/// The content hash of the mod at `dir` (its shipped files), each file read in parts: a large imported mod is never
+/// held in memory.
 pub fn of_dir(dir: &Path) -> Result<String> {
     let shipped = files::shipped(dir)?;
-    let mut read = Vec::with_capacity(shipped.len());
-    for f in shipped {
-        let data = std::fs::read(&f.path).map_err(|e| Error::io(&f.path, e))?;
-        read.push((f.rel, data));
+    let mut digests = Vec::with_capacity(shipped.len());
+    // (one buffer for every file: a mod may have 500,000)
+    let mut buf = vec![0u8; 1 << 16];
+    for f in &shipped {
+        digests.push(of_file(&f.path, &mut buf)?.0);
     }
-    Ok(of_files(read.iter().map(|(r, d)| (r.as_str(), d.as_slice()))))
+    Ok(mods_stamp::tree_hash_of_digests(shipped.iter().map(|f| f.rel.as_str()).zip(digests.iter().map(String::as_str))))
+}
+
+/// A file's SHA-256 (lower-case hex) and its bytes, read in parts (`buf` the reads').
+pub(crate) fn of_file(path: &Path, buf: &mut [u8]) -> Result<(String, u64)> {
+    of_file_watched(path, buf, &|| false)
+}
+
+/// [`of_file`], given up between its parts when `cancelled` (an error: the caller tells the cancel by its flag).
+pub(crate) fn of_file_watched(path: &Path, buf: &mut [u8], cancelled: &dyn Fn() -> bool) -> Result<(String, u64)> {
+    use content::archive::Digest as _;
+    use std::io::Read as _;
+    let mut file = std::fs::File::open(path).map_err(|e| Error::io(path, e))?;
+    let mut h = content::archive::Sha256::new();
+    let mut size = 0u64;
+    loop {
+        if cancelled() {
+            return Err(Error::io(path, std::io::Error::other("cancelled")));
+        }
+        match file.read(buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                h.update(&buf[..n]);
+                size += n as u64;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(Error::io(path, e)),
+        }
+    }
+    Ok((format!("{:x}", h.finalize()), size))
 }
 
 #[cfg(test)]
@@ -76,6 +107,11 @@ mod tests {
             "types/longshot.d.ts",
             "AGENTS.md",
             "data/tsconfig.x.json",
+            // (mod asset's copies of the game's files: never, at the root; an asset patch ships)
+            "extracted-assets/UI/x.bntx",
+            "extracted-assets/.original/UI/x.bntx",
+            "sub/extracted-assets/x.bin",
+            "romfs/UI/x.bntx.zs.lspatch",
             // (tests and declarations: only under src/, at any depth there)
             "src/ui/panel.test.tsx",
             "src/a.test.mjs",

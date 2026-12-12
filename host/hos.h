@@ -74,7 +74,7 @@ int hos_game_module_apart(void);                     /* the module was loaded fr
 const char *hos_game_module_path(void);              /* that file's path (UTF-8), else NULL */
 void hos_game_icall(Ctx *c, uint64_t target);        /* the module's a64_icall: a call through a register */
 /* (these name the module's own types: declared with the lift runtime's a64.h, which has them. A test harness's
-   stand-in a64.h, Ctx and A64_PTR alone (tests/test_fs_save_commit.py), leaves them out) */
+   stand-in a64.h, Ctx and A64_PTR alone (host/tests/fs/save_commit.cpp), leaves them out) */
 #ifdef A64_MODULE_ABI
 const char *hos_game_module_check(const A64Module *m);   /* why a table cannot be used, or NULL */
 const A64Image *hos_game_image(void);                /* the image's boot constants */
@@ -111,8 +111,17 @@ int hos_mem_region(uint64_t addr, uint64_t size);      /* (hos_mem.c) the contro
 static inline void hos_mark_written_here(const void *p, size_t n) {
     const uintptr_t a = (uintptr_t)p - (uintptr_t)A64_MEM;
     if (!n || (uintptr_t)p < (uintptr_t)A64_MEM || a >= HOS_GUEST_SPACE) return;
-    for (uintptr_t q = a >> 12; q <= (a + n - 1) >> 12 && q < A64_DIRTY_PAGES; q++)
-        __atomic_store_n(&A64_DIRTY[q], 1, __ATOMIC_RELEASE);
+    uintptr_t q = a >> 12, last = (a + n - 1) >> 12;
+    if (last >= A64_DIRTY_PAGES) last = A64_DIRTY_PAGES - 1;
+    /* (group by group, each group of the range from its first page's to its last's: the marks of the pages its window
+       holds, up to the next group's first page, then its summary byte, rt/a64.h A64_DIRTY_SUM, before any later page's
+       mark. A walk that takes the byte then sees no mark of this range that the window does not read: host/rx_backend.c
+       collect_sum. A range that ends on a group's first page sets that group's byte too, as A64_MARK does) */
+    for (uintptr_t g = q >> A64_DIRTY_SUM_SHIFT; g <= last >> A64_DIRTY_SUM_SHIFT && g < A64_DIRTY_SUMS; g++) {
+        const uintptr_t next = (g + 1) << A64_DIRTY_SUM_SHIFT, end = next < last ? next : last;
+        for (; q <= end; q++) __atomic_store_n(&A64_DIRTY[q], 1, __ATOMIC_RELEASE);
+        __atomic_store_n(&A64_DIRTY[A64_DIRTY_PAGES + g], 1, __ATOMIC_RELEASE);
+    }
 }
 #define HOS_WRITTEN(p, n) hos_mark_written_here((p), (n))
 #elif defined(A64_WRITE_TRACK) && !defined(__EMSCRIPTEN__)
@@ -142,7 +151,7 @@ static inline void *hos_guest_range(uint64_t a, uint64_t n) {
    the page changed again. Any thread may call them at any time: the mark is a lock-free store, as the lifted code's
    own after each of its stores, and one made while a capture is being taken stays set for the next capture. Why they
    exist: memory the renderer had imported was zeroed at a free with no mark, and the renderer's copies of it (mirror,
-   capture, write-back shadow) kept the old bytes. tests/test_host_guest_writes.py stops a new memset or memcpy into
+   capture, write-back shadow) kept the old bytes. host/tests/memory/guest_writes.cpp stops a new memset or memcpy into
    guest memory that is neither one of these nor followed by a mark, unless it is on its list with the reason.
    The caller has checked the range (hos_guest_range). */
 static inline void hos_guest_fill(uint64_t a, int value, uint64_t n) {
@@ -193,6 +202,7 @@ static inline int hos_ab_value(const char *name, int normal) {
     return side < 0 ? normal : hos_ab_value_at(name, normal, side);
 }
 int hos_ab_frame(int64_t from_ns, int64_t to_ns);
+int hos_ab_names(const char *name, int *value);   /* (this run's A/B, its plan taken, names the switch; *value: its value) */
 void hos_ab_start(void);     /* (hos_main.c, before the game's threads) */
 void hos_ab_present(void);   /* (rx_nvn_present: the host's per-side sums) */
 void hos_ab_end(void);       /* (hos_close_finish: their line in the log) */
@@ -210,7 +220,8 @@ void hos_sample_write(void *file, const char *line);   /* (a FILE *: hos.h reads
 void hos_fatal(Ctx *c, const char *fmt, ...);
 
 /* ---- guest memory (hos_mem.c) */
-uint64_t hos_sys_alloc(uint64_t size, uint64_t align);     /* zeroed, from the system region, never freed */
+uint64_t hos_sys_alloc(uint64_t size, uint64_t align);     /* zeroed, from the system region, never freed; 0 full */
+uint64_t hos_sys_xalloc(uint64_t size, uint64_t align);    /* hos_sys_alloc's, or the run ends (the region full) */
 uint64_t hos_region_alloc(uint64_t size, uint64_t align);  /* address space above the heap */
 void hos_region_free(uint64_t addr);
 void hos_pages_mark_given_back(uint64_t a, uint64_t n, int back);   /* (longshot, hos_mem.c) the game gave the pages back (1), mapped them (0) */
@@ -241,6 +252,7 @@ void hos_thread_pin(void *h, const char *name);   /* HOS_PIN: host CPU affinity 
 int hos_game_cores(void);   /* totk_cores.c: HOS_GAME_CORES, or 0 */
 const char *hos_thread_name(HosThread *t);
 void hos_thread_name_copy(HosThread *t, char *out, size_t cap);
+int hos_thread_name_live(const HosThread *t, char *out, size_t cap);   /* (longshot: t any value; 1 and its name when it is a live thread) */
 int hos_thread_serial(const HosThread *t);   /* one of the frame's serial threads (game thread, Presentation Thread) */
 int64_t hos_spin_ns(void);   /* the calling thread's spin before a wait sleeps, ns (HOS_SPIN_US, HOS_SPIN_OTHER_US) */
 void hos_thread_affinity(HosThread *t, int ideal, uint64_t mask);
