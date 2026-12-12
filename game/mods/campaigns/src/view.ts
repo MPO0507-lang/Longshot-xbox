@@ -1,6 +1,6 @@
 // The story entry's data, apart from the game (and so tested alone): which of the list's mods are campaigns, the one
 // played, the switches a choice asks of the loader, and the entry's own steps (its text, a press's effect). A campaign is a mod whose mod.toml has `[campaign]`
-// (docs/modding/campaigns.md); the loader plays the first one on in the list, and while it is played only its own mods
+// (docs/modding/campaigns.md); the loader plays the first one on in the list that can load, and while it is played only its own mods
 // load (the resolver's reason "campaign"). Longshot's own system mods are never switched here.
 
 import type { ModsHostTab } from "longshot/mods-host";
@@ -16,6 +16,8 @@ export interface Campaign {
   readonly description: string;
   /** Its switch now. */
   readonly on: boolean;
+  /** It loaded in this start (its page's status is not `off`, `notLoaded` or `cannot`): on and loaded, it is played. */
+  readonly loaded: boolean;
   /** It declares a title screen of its own (`[campaign.titleScreen]`: a logo, a video or music). */
   readonly titleScreen: boolean;
 }
@@ -34,14 +36,17 @@ export function campaignsOf(tab: ModsHostTab): Campaign[] {
     if (!c) continue;
     const t = c.titleScreen;
     const own = !!t && (t.logo !== null || t.video !== null || t.music !== null);
-    out.push({ id: m.id, title: c.title, description: c.description, on: m.enabled, titleScreen: own });
+    const status = m.page?.status;
+    const loaded = status !== "off" && status !== "notLoaded" && status !== "cannot";
+    out.push({ id: m.id, title: c.title, description: c.description, on: m.enabled, loaded, titleScreen: own });
   }
   return out;
 }
 
-/** The campaign the list plays (the first on), or ORIGINAL. */
+/** The campaign this start plays, or ORIGINAL: the first on that loaded. One switched on that cannot load (a dependency
+ *  of its missing) is not played: the loader plays the next one on, else the original story. */
 export function playedOf(campaigns: readonly Campaign[]): string {
-  return campaigns.find((c) => c.on)?.id ?? ORIGINAL;
+  return campaigns.find((c) => c.on && c.loaded)?.id ?? ORIGINAL;
 }
 
 /**
@@ -65,10 +70,20 @@ export interface EntryState {
   readonly choosing: boolean;
 }
 
-/** The entry's text: the story's title, between arrows while a choice is being made. */
+/** The most characters the title list's entry shows (game.titleMenu's setEntry). */
+export const LABEL_MAX = 60;
+
+/** `title` in at most `max` characters: a control character a space, a longer title cut with `…`. */
+function fit(title: string, max: number): string {
+  const chars = [...title.replace(/[\u0000-\u001f\u007f-\u009f]/g, " ")];
+  return chars.length <= max ? chars.join("") : `${chars.slice(0, max - 1).join("")}…`;
+}
+
+/** The entry's text: the story's title, between arrows while a choice is being made, in the entry's 60 characters (a
+ *  campaign's title is up to 64 bytes). */
 export function labelOf(stories: readonly Story[], s: EntryState): string {
   const title = stories[s.shown]?.title ?? "";
-  return s.choosing ? `< ${title} >` : title;
+  return s.choosing ? `< ${fit(title, LABEL_MAX - 4)} >` : fit(title, LABEL_MAX);
 }
 
 /** What a press on the entry makes of it, and the story to switch to when one is chosen (`apply`). */
@@ -81,8 +96,9 @@ export function press(
   const n = stories.length;
   if (button === "a") {
     if (!s.choosing) return { state: { shown: s.shown, choosing: true } };
-    // (the story already played: the choice ends, nothing to switch)
-    return s.shown === played ? { state: { shown: played, choosing: false } } : { state: { shown: s.shown, choosing: false }, apply: s.shown };
+    // (the story played chosen too: its switches are made as the list is now, which undoes a switch made in the Mods
+    // tab since the start; choose() asks no restart for it and changes nothing when nothing is to change)
+    return { state: { shown: s.shown, choosing: false }, apply: s.shown };
   }
   if (!s.choosing) return { state: s };
   if (button === "b") return { state: { shown: played, choosing: false } };

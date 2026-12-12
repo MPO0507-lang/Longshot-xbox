@@ -195,8 +195,11 @@ pub(crate) fn player_kill_next(
 /// takes it only for Link, alive), tagged with its defeat's tag.
 fn player_kill_write(link: u64, tag: u32) -> ActorWrite {
     let mut w = ActorWrite::new(WriteTarget::Address(link));
-    w.damage =
-        Some(Hit { amount: game_core::layout::actors::DAMAGE_MAX, source: game_core::actors::Handle::default(), ice: false });
+    w.damage = Some(Hit {
+        amount: game_core::layout::actors::DAMAGE_MAX,
+        source: game_core::actors::Handle::default(),
+        ice: false,
+    });
     w.tag = tag;
     w
 }
