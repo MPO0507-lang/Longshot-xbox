@@ -490,12 +490,14 @@ impl Wrap {
     /// -O1; the body's a `musttail`).
     ///
     /// ```c
-    /// if (hos_native_<area> == 1) native_<ident>(c, f_1<entry>);
+    /// if (hos_native_<area> == 0) f_1<entry>(c);
+    /// else if (hos_native_<area> == 1) native_<ident>(c, f_1<entry>);
     /// else if (hos_native_<area> == 2) native_check_<ident>(c, f_1<entry>);
     /// else f_1<entry>(c);
     /// ```
     ///
-    /// The byte is read again for the check (a value is used only in its own block): only when it is not 1. An answer
+    /// The off path tests the byte once. Every read is relaxed: the byte chooses code and does not publish other data.
+    /// A value is used only in its own block, so the non-off paths reload it. An answer
     /// that returned to the wrapper would need the context kept across the call, a frame on every path (+0.7 ns a call
     /// off, measured: the r1209-direct round).
     fn native_wrapper(entry: u64, area: &str, ident: &str) -> mir::Function {
@@ -505,7 +507,7 @@ impl Wrap {
         let to = |b| Edge::new(Dest::Block(b), false);
         let byte = Global::new(Wrap::native_byte(area));
         let is = |f: &mut mir::Function, b, k: u8| {
-            let m = f.push(b, Op::HostLoad { global: byte.clone(), ty: Type::I8 });
+            let m = f.push(b, Op::HostAtomicLoad { global: byte.clone(), ty: Type::I8, order: mir::Order::Relaxed });
             let k = f.push(b, Op::Const { ty: Type::I8, value: u128::from(k) });
             f.push(b, Op::Cmp(Pred::Eq, m, k))
         };
@@ -515,15 +517,17 @@ impl Wrap {
             f.terminate(b, Term::Return);
         };
         let start = f.start;
-        let [native, other, check, body] = [(); 4].map(|()| f.add_block_of(entry, BlockOrigin::Edit));
-        let on = is(&mut f, start, 1);
-        f.terminate(start, Term::Branch { cond: on, then: to(native), otherwise: to(other) });
+        let [enabled, native, other, check, body] = [(); 5].map(|()| f.add_block_of(entry, BlockOrigin::Edit));
+        let off = is(&mut f, start, 0);
+        f.terminate(start, Term::Branch { cond: off, then: to(body), otherwise: to(enabled) });
+        let on = is(&mut f, enabled, 1);
+        f.terminate(enabled, Term::Branch { cond: on, then: to(native), otherwise: to(other) });
         with_body(&mut f, native, Wrap::native_adapter(ident));
         let checking = is(&mut f, other, 2);
         f.terminate(other, Term::Branch { cond: checking, then: to(check), otherwise: to(body) });
         with_body(&mut f, check, Wrap::native_check(ident));
         f.terminate(body, Term::Jump(Edge::new(Dest::Body(entry), false)));
-        for b in [start, other] {
+        for b in [start, enabled, other] {
             f.set_guest_term(b, false);
         }
         f

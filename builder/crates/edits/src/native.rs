@@ -26,28 +26,44 @@ pub fn reached(image: &Image, plan: &Plan, entry: u64) -> Result<BTreeSet<u64>, 
         let Some(f) = plan.functions.get(&at) else { continue };
         for pc in f.pcs() {
             let Some(insn) = image.insn(pc).and_then(a64::decode) else { continue };
-            let target = match insn.flow() {
-                a64::Flow::Call { offset } | a64::Flow::Jump { offset } | a64::Flow::CondJump { offset } => {
-                    pc.wrapping_add_signed(offset)
+            use a64::Flow;
+            let mut visit = |target, tail| {
+                // (like lift's transfer: a branch is a tail call only at another entry)
+                if tail && (target == at || !plan.entries.contains(&target)) {
+                    return;
                 }
-                a64::Flow::CallReg => {
+                let callee = plan.callee(target);
+                if plan.functions.contains_key(&callee) && seen.insert(callee) {
+                    todo.push(callee);
+                }
+            };
+            match insn.flow() {
+                Flow::Call { offset } => {
+                    visit(pc.wrapping_add_signed(offset), false);
+                    visit(pc + 4, true);
+                }
+                Flow::Jump { offset } => visit(pc.wrapping_add_signed(offset), true),
+                Flow::CondJump { offset } => {
+                    visit(pc.wrapping_add_signed(offset), true);
+                    visit(pc + 4, true);
+                }
+                Flow::CallReg => {
                     return Err(format!(
                         "f_{at:08x} calls through a register at {pc:#x}: what its kernel stands in for is not known"
                     ));
                 }
-                a64::Flow::JumpReg if !plan.jump_tables.contains_key(&pc) => {
-                    return Err(format!(
-                        "f_{at:08x} jumps through a register at {pc:#x}: what its kernel stands in for is not known"
-                    ));
+                Flow::JumpReg => {
+                    let Some(targets) = plan.jump_tables.get(&pc) else {
+                        return Err(format!(
+                            "f_{at:08x} jumps through a register at {pc:#x}: what its kernel stands in for is not known"
+                        ));
+                    };
+                    for &target in targets {
+                        visit(target, true);
+                    }
                 }
-                _ => continue,
-            };
-            if f.contains(target) {
-                continue;
-            }
-            let callee = plan.callee(target);
-            if plan.functions.contains_key(&callee) && seen.insert(callee) {
-                todo.push(callee);
+                Flow::Next | Flow::Svc => visit(pc + 4, true),
+                Flow::Return | Flow::Trap => {}
             }
         }
     }

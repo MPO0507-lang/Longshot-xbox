@@ -323,17 +323,22 @@ no slot and no callback: the function is lifted as `f_1<address>`, exactly as wi
 
 ```c
 void f_81746440(Ctx *c) {                 /* no frame: each way out is a jump */
-    if (hos_native_physics == 1) native_physics_vertexBox(c, f_181746440);             /* on */
-    else if (hos_native_physics == 2) native_check_physics_vertexBox(c, f_181746440);  /* check */
-    else f_181746440(c);                                                              /* off */
+    if (atomic_load_explicit(&hos_native_physics, memory_order_relaxed) == 0)
+        f_181746440(c);
+    else if (atomic_load_explicit(&hos_native_physics, memory_order_relaxed) == 1)
+        native_physics_vertexBox(c, f_181746440);
+    else if (atomic_load_explicit(&hos_native_physics, memory_order_relaxed) == 2)
+        native_check_physics_vertexBox(c, f_181746440);
+    else
+        f_181746440(c);
 }
 ```
 
 - **The area's byte**, `hos_native_<area>` (0 off, 1 on, 2 check), is the area's switch, read once at start into the
   byte (the area's `start`, from `game_core::engine::install`); `HOS_AB` writes it at each change of side
   (`hos_ab_bind`). The wrapper reads it before the body's prologue, whatever the compiler makes of the body, and holds
-  nothing across a call, so it has no frame: on, a load, a compare and a jump to the adapter; off, two of each and a
-  jump to the body.
+  nothing across a call. The off path tests the byte once and jumps to the body. Relaxed atomic reads pair with the A/B
+  thread's atomic writes. The byte only selects a path.
 - **The adapter**, `void native_<area>_<piece>(Ctx *, A64Fn body)`, maps the guest's registers and memory onto the
   kernel's interface and back, over `native-hook`'s `include/native_hook.h` (the float-mode gate, the window check, an
   output outside the game's image, the page marks as the lifted stores make them, MXCSR at a kernel's proven word), and
@@ -344,9 +349,9 @@ void f_81746440(Ctx *c) {                 /* no frame: each way out is a jump */
   `builds.<id>` entry locates (the adapter reads that build's data at fixed addresses; found by its signature alone in
   another build, the function runs translated); only where no ExeFS patch of the build (`image.json`'s `patch_ranges`:
   every patch file taken, switched ones whatever their switch) writes a byte of the function or of any function it
-  reaches by a direct call or a tail call (its kernel does their work too), and where none of them calls or jumps
-  through a register (what the kernel stands in for is then not known) or the image says nothing of its patches; and
-  only where nothing else edits those functions (a mod's site there runs as the mod wrote it). Left out, the function
+  reaches by a direct call or a tail call, including jump-table cases and fallthrough into another entry. The image
+  must report its patches, all register jumps must have a recovered table, and register calls keep the function
+  translated. Another edit on those functions also leaves them translated. Left out, the function
   has no edit of the row at all: its lift and its key are the ones it has without it. The lift's log says which way
   each went (`lift: native: ...`).
 
@@ -875,10 +880,8 @@ rows, the installs, the callbacks' logic, and that no host C names those return 
   no call. `entry` and `return` leave the function's body as lifted (a `return` site adds one call, the wrapper's, which
   the compiler may inline); a site inside a function syncs the guest state with the context at its hook, as any call
   out of the function does.
-- **A native piece** ([above](#native-pieces)): on, its wrapper's byte test and a jump to the adapter; off, the
-  byte's two tests and a jump to the body. Physics' two pieces on the r1207 production harness, against main's lift
-  at four code layouts: the byte test about 0.3 ns a call on (the vertex box; under the noise on the EPA box), the off
-  path 0.7 to 0.9 ns (vertex box) and 0.3 to 0.5 ns (EPA box) over main's lift alone.
+- **A native piece** ([above](#native-pieces)): the wrapper tests the byte once on the off path and jumps to the
+  body. The nonzero path tests it again to choose the adapter or check entry.
 - **At build time**: the resolver reads main's code once and searches it once per signature; an anchor is searched in
   its function alone; a fingerprint's calls, strings or words are one more pass over the code each. It runs right
   after discovery, which takes about two seconds on the game; the sites' own share is not measured apart.
@@ -898,6 +901,8 @@ note), and the other files apply. Each file is checked on its own against the co
 stop a site only together still stop the lift, whose message says to turn the code mods off. The check covers what the
 code alone finds: each signature's words, guards and point, and a site at an offset `within` another's function.
 A point by an anchor, or a function by a fingerprint alone, is found only in the lift, which checks them there.
+Native rows are optional optimizations. A patch that stops a native row from resolving leaves that function translated
+and can still apply if it is compatible with the other sites.
 
 ## Not yet
 

@@ -227,8 +227,12 @@ pub fn apply(tables: &Tables, image: &Image, plan: &Plan) -> Result<Option<(Vec<
     modules.dedup();
     for module in modules {
         let group: Vec<Site> = sites.iter().filter(|s| s.module == module).cloned().collect();
-        let space = Space::of(image, module)
-            .ok_or_else(|| ResolveError::Host(format!("the image has no module {module} with code")))?;
+        let Some(space) = Space::of(image, module) else {
+            if group.iter().all(|s| s.code().is_some_and(|c| c.native.is_some())) {
+                continue;
+            }
+            return Err(ResolveError::Host(format!("the image has no module {module} with code")));
+        };
         found.extend(resolve(&group, &space)?);
         locate(&group, &lift, &mut found, &space)?;
     }

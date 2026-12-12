@@ -105,11 +105,14 @@ pub fn refuse(main: &Nso, tables: &sites::Tables, files: &mut [PatchFile]) -> Re
             let at = (hits[0] / 4) as usize;
             let entry = at as i64 - c.signature_offset / 4;
             entries.insert(s.name.clone(), entry);
-            placed.push((s, c, Some(at), entry, needs(c, Some(at), entry)));
+            if c.native.is_none() {
+                placed.push((s, c, Some(at), entry, needs(c, Some(at), entry)));
+            }
         }
     }
     for &(s, c) in &code {
-        if let Some(inside) = &c.inside
+        if c.native.is_none()
+            && let Some(inside) = &c.inside
             && let Some(&e) = entries.get(inside)
         {
             placed.push((s, c, None, e, needs(c, None, e)));

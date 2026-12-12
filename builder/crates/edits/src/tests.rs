@@ -198,8 +198,18 @@ fn a_native_piece_runs_under_its_wrapper_where_its_code_is_the_game_s_own() {
     ] {
         assert!(text.contains(&want), "{want} not in {w}");
     }
-    // (the adapter is asked before the check entry: the byte at 1 is the first test)
-    assert!(text.find("native_t_piece").unwrap() < text.find("native_check_t_piece").unwrap(), "{w}");
+    let start = w.block(w.start);
+    let [load, zero, compare] = start.insts[..] else { panic!("{w}") };
+    let mir::Op::HostAtomicLoad { ty: mir::Type::I8, order: mir::Order::Relaxed, .. } = w.inst(load).op else {
+        panic!("{w}")
+    };
+    assert!(matches!(w.inst(zero).op, mir::Op::Const { ty: mir::Type::I8, value: 0 }));
+    assert_eq!(w.inst(compare).op, mir::Op::Cmp(mir::Pred::Eq, load, zero));
+    let Some(mir::Term::Branch { cond, then, .. }) = start.term else { panic!("{w}") };
+    assert_eq!(cond, compare);
+    let mir::Dest::Block(off) = then.to else { panic!("{w}") };
+    assert!(w.block(off).insts.is_empty());
+    assert!(matches!(w.block(off).term, Some(mir::Term::Jump(e)) if e.to == mir::Dest::Body(BASE)));
 }
 
 #[test]
@@ -208,11 +218,7 @@ fn a_patched_native_tail_target_keeps_the_piece_translated() {
     let mut p = plan(&[(BASE, 1), (tail, 1)]);
     let br_x8 = 0xd61f_0100;
     p.jump_tables.insert(BASE, vec![tail]);
-    let cases = [
-        ("jump-table case", br_x8),
-        ("fallthrough", ADD_X0_1),
-        ("conditional fallthrough", 0x5400_0000),
-    ];
+    let cases = [("jump-table case", br_x8), ("fallthrough", ADD_X0_1), ("conditional fallthrough", 0x5400_0000)];
     for (edge, word) in cases {
         let out = native_plan(image(&[word, RET], ""), &p, Some(vec![(4, 8)]), Vec::new());
         assert!(!out.edits.contains_key(&BASE), "{edge}: {:?}", out.edits);

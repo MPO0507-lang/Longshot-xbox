@@ -217,6 +217,13 @@ pub fn place(sites: &[Site], lift: &Lift<'_>, found: &Found, host: &HostList) ->
     let (mut branches, mut allows, mut jumps) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
     for s in sites {
         let Some(c) = s.code() else { continue };
+        if c.native.is_some()
+            && found.get(&s.name).is_none_or(|at| at.addr.wrapping_add_signed(-c.signature_offset) != c.function)
+        {
+            out.log
+                .push(format!("hooks: {}: native site does not resolve at its build's entry, runs translated", s.name));
+            continue;
+        }
         let Some(at) = found.get(&s.name) else {
             bad.push(format!("  {}: not found", s.name));
             continue;
