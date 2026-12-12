@@ -92,6 +92,9 @@ pub enum ReadError {
     /// A map screen's file without its list (`MapMenuParamArray`, `MapCaptureParamArray`), or one that lies outside it.
     #[error("it has no list of maps")]
     NoMapList,
+    /// A maps file whose root is not a dictionary of pages.
+    #[error("its root is not a dictionary of map pages")]
+    NoMapPages,
     /// A text archive that is not a SARC.
     #[error("not a SARC archive")]
     NotSarc,
@@ -129,6 +132,7 @@ impl ReadError {
             ReadError::PlacementTooLarge => "read.placement_too_large",
             ReadError::PlacementsTooLarge => "read.placements_too_large",
             ReadError::NoMapList => "read.no_map_list",
+            ReadError::NoMapPages => "read.no_map_pages",
             ReadError::NotSarc => "read.not_sarc",
             ReadError::ArchiveBroken => "read.archive_broken",
             ReadError::Msbt(e) => e.code(),
@@ -900,6 +904,16 @@ pub fn dungeon_floors(dungeon: &str, has: impl Fn(&str) -> bool) -> (Option<Stri
 /// rooms, each one's `Floor` the numbers of the floors it is on.
 pub const MAP_PARAM_FILE: &str = "Banc/BancBasedResource/MapParam.byml.zs";
 
+/// The floor the maps file numbers `n` (its `MinFloor` plus the floor's index), as the map screen names it: 0 is `1F`,
+/// 8 `9F`, -1 `B1`, -9 `B9`; `None` past them.
+fn floor_name(n: i64) -> Option<String> {
+    match n {
+        0..=8 => Some(format!("{}F", n + 1)),
+        -9..=-1 => Some(format!("B{}", -n)),
+        _ => None,
+    }
+}
+
 /// What the dungeons' maps file (`data`, [`MAP_PARAM_FILE`]'s) says of `map`'s floors, put on `floors` (the floor the
 /// file numbers N is the one named `<N + 1>F`, `B<-N>` below 0): each one's height, the placements its map shows and
 /// its rooms. A floor the file does not give, or a map it does not name, is left as it is.
@@ -909,12 +923,7 @@ pub fn floor_params(data: &[u8], map: &str, floors: &mut [MapFloor]) -> Result<(
     let num = |(t, v): (u8, u32)| number(&x, t, v);
     let lowest = x.dict_get(d, b"MinFloor").and_then(num).unwrap_or(0.0) as i64;
     let floor = |floors: &[MapFloor], n: i64| {
-        // (the floors the map screen names, B9 to 9F)
-        let name = match n {
-            0..=8 => format!("{}F", n + 1),
-            -9..=-1 => format!("B{}", -n),
-            _ => return None,
-        };
+        let name = floor_name(n)?;
         floors.iter().position(|f| f.name == name)
     };
     // (an array's items; none when it is no array)
@@ -1145,6 +1154,325 @@ pub fn map_frame(menu: &[u8], capture: &[u8], map: &str) -> Result<Option<MapFra
         depth,
         dungeon,
     }))
+}
+
+// ---- a page of the maps file
+
+/// How a key of a map page is written ([`map_param`]); a value of another type is left out, as a key the page lacks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// A 64-bit id or hash (an int or a uint of any width): 16 lower-case hex digits, as `placements` writes an id.
+    Hex,
+    /// A 32-bit int or uint, as a number.
+    Int,
+    /// A number (an int, a uint, a float or a double), a float's 9 significant digits.
+    Num,
+    Bool,
+    Str,
+    /// An array of three numbers, `[x, y, z]`.
+    Vec3,
+    /// An array of 32-bit ints.
+    Ints,
+}
+
+/// A chest (`TBox`): its placement and where it is.
+const TBOX: &[(&str, Kind)] = &[("InstanceID", Kind::Hex), ("Trans", Kind::Vec3)];
+/// A place the map screen shows an icon of (`Facility`: a shop, a Great Fairy, a Heart Piece...).
+const FACILITY: &[(&str, Kind)] = &[
+    ("InstanceID", Kind::Hex),
+    ("IconType", Kind::Int),
+    ("GameDataHashName", Kind::Str),
+    ("Trans", Kind::Vec3),
+    ("HeartPieceHash0", Kind::Hex),
+    ("HeartPieceHash1", Kind::Hex),
+];
+/// A Gold Skulltula (`CollectSign`).
+const COLLECT_SIGN: &[(&str, Kind)] = &[
+    ("InstanceID", Kind::Hex),
+    ("Trans", Kind::Vec3),
+    ("OriginTrans", Kind::Vec3),
+    ("IsUseOriginTrans", Kind::Bool),
+    ("IsInBox", Kind::Bool),
+];
+/// A Piece of Heart (`CollectHeart`).
+const COLLECT_HEART: &[(&str, Kind)] = &[
+    ("InstanceID", Kind::Hex),
+    ("ActorHash", Kind::Hex),
+    ("GameDataHashName", Kind::Str),
+    ("Trans", Kind::Vec3),
+    ("Type", Kind::Int),
+    ("IsInvisible", Kind::Bool),
+];
+/// A room of a dungeon (`Room`), by its index: the floors it is on, its middle and its minimap's scale.
+const ROOM: &[(&str, Kind)] =
+    &[("Floor", Kind::Ints), ("CenterTrans", Kind::Vec3), ("ZoomScale", Kind::Num), ("IsInvisibleMiniMap", Kind::Bool)];
+/// A page's own values.
+const PAGE_VALUES: &[(&str, Kind)] =
+    &[("MapMode", Kind::Int), ("MinFloor", Kind::Int), ("FloorNum", Kind::Int), ("BossRoomId", Kind::Int)];
+/// A page's lists of its whole (an area's, or a dungeon's over all its floors).
+const PAGE_LISTS: &[(&str, &[(&str, Kind)])] = &[
+    ("Facility", FACILITY),
+    ("CollectSign", COLLECT_SIGN),
+    ("CollectSignAll", COLLECT_SIGN),
+    ("CollectHeart", COLLECT_HEART),
+    ("CollectHeartAll", COLLECT_HEART),
+    ("TBox", TBOX),
+];
+/// A floor's lists.
+const FLOOR_LISTS: &[(&str, &[(&str, Kind)])] =
+    &[("Facility", FACILITY), ("CollectSign", COLLECT_SIGN), ("CollectHeart", COLLECT_HEART), ("TBox", TBOX)];
+
+/// The value of type `t` and word `v` as `kind` writes it, `None` when it is not one.
+fn field(x: &Doc<'_>, (t, v): (u8, u32), kind: Kind) -> Option<String> {
+    let num = |(t, v): (u8, u32)| number(x, t, v).map(|d| fmt_g(d, 9));
+    let int = |(t, v): (u8, u32)| match t {
+        0xD1 => Some((v as i32).to_string()),
+        0xD3 => Some(v.to_string()),
+        _ => None,
+    };
+    let array = |each: &dyn Fn((u8, u32)) -> Option<String>, len: Option<usize>| {
+        let list = items(x, v).filter(|_| t == 0xC0)?;
+        if len.is_some_and(|n| n != list.len()) {
+            return None;
+        }
+        let out: Option<Vec<String>> = list.into_iter().map(each).collect();
+        Some(format!("[{}]", out?.join(",")))
+    };
+    match kind {
+        Kind::Hex => match t {
+            0xD4 | 0xD5 if x.fits(v as usize, 8) => Some(format!("\"{:016x}\"", x.rd64(v as usize))),
+            0xD1 | 0xD3 => Some(format!("\"{:016x}\"", u64::from(v))),
+            _ => None,
+        },
+        Kind::Int => int((t, v)),
+        Kind::Num => num((t, v)),
+        Kind::Bool => (t == 0xD0).then(|| (if v != 0 { "true" } else { "false" }).to_owned()),
+        Kind::Str => (t == 0xA0).then(|| x.string(v)).flatten().map(json_string),
+        Kind::Vec3 => array(&num, Some(3)),
+        Kind::Ints => array(&int, None),
+    }
+}
+
+/// The dictionary at `off` as an object of the keys of `fields` it has, in their order (a key it lacks, or one of
+/// another type, left out).
+fn put_entry(x: &Doc<'_>, o: &mut Out, off: u32, fields: &[(&str, Kind)]) {
+    o.put("{");
+    let mut first = true;
+    for &(k, kind) in fields {
+        if let Some(v) = x.dict_get(off, k.as_bytes()).and_then(|tv| field(x, tv, kind)) {
+            o.put(if first { "\"" } else { ",\"" });
+            o.put(k);
+            o.put("\":");
+            o.put(&v);
+            first = false;
+        }
+    }
+    o.put("}");
+}
+
+/// The lists `lists` of the dictionary at `off`, each `,"<key>":[...]`, an item that is no dictionary `null` (so an
+/// item's index is the file's); a list the dictionary lacks, or one that is no array, left out.
+fn put_lists(x: &Doc<'_>, o: &mut Out, off: u32, lists: &[(&str, &[(&str, Kind)])]) {
+    for &(k, fields) in lists {
+        let Some((0xC0, a)) = x.dict_get(off, k.as_bytes()) else { continue };
+        let Some(list) = items(x, a) else { continue };
+        o.put(&format!(",\"{k}\":["));
+        for (i, (t, item)) in list.into_iter().enumerate() {
+            if o.failed.is_some() {
+                return;
+            }
+            if i > 0 {
+                o.put(",");
+            }
+            if t == 0xC1 { put_entry(x, o, item, fields) } else { o.put("null") }
+        }
+        o.put("]");
+    }
+}
+
+/// Which dungeon a map is of, from its DungeonParam ([`map_dungeon`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MapDungeon {
+    /// The DungeonParam's name (`Scene/Component/DungeonParam/<param>.game__scene__DungeonParam.bgyml`).
+    pub param: String,
+    /// The dungeon its `TargetGameData` names, whose `DungeonInfo.<name>` flags hold its map, compass and boss key:
+    /// the param's name, or that name without `_Child` or `_Adult`, the one whose hash it is. `None` when it names
+    /// none, or another.
+    pub name: Option<String>,
+    /// An area's, not a dungeon's (its `IsFieldData`).
+    pub field: bool,
+}
+
+/// What a page is beside its maps file's entry ([`map_param`]): the map screen's picture of it ([`map_frame`]) and
+/// its dungeon ([`map_dungeon`]).
+#[derive(Debug, Clone, Copy)]
+pub struct MapPage<'a> {
+    /// The map screen's place and capture of it, `None` when it names none.
+    pub frame: Option<&'a MapFrame>,
+    /// The dungeon its map is of, `None` when its map's parameters name no DungeonParam.
+    pub dungeon: Option<&'a MapDungeon>,
+}
+
+/// The maps file `data` and its page `page`'s dictionary (`None`: it has no such page, or that page is no dictionary).
+fn map_page<'a>(data: &'a [u8], page: &str) -> Result<(Doc<'a>, Option<u32>), ReadError> {
+    let (x, root) = Doc::open(data)?;
+    if !x.fits(root as usize, 1) || x.d[root as usize] != 0xC1 {
+        return Err(ReadError::NoMapPages);
+    }
+    let p = match x.dict_get(root, page.as_bytes()) {
+        Some((0xC1, p)) => Some(p),
+        _ => None,
+    };
+    Ok((x, p))
+}
+
+/// Whether the maps file `data` has the page `page` ([`map_param`] gives it); before reading what else it needs.
+pub fn has_map_page(data: &[u8], page: &str) -> Result<bool, ReadError> {
+    map_page(data, page).map(|(_, p)| p.is_some())
+}
+
+/// One page of the maps file (`data`, [`MAP_PARAM_FILE`]'s: its root a dictionary by page, the map's name), as
+/// `content.read.mapParam` gives it: `{"page", "file"}` (`file` the maps file, a typed patch's target), then the page's own values (`MapMode`,
+/// `MinFloor`, `FloorNum`, `BossRoomId`) and lists (`Facility`, `CollectSign`, `CollectSignAll`, `CollectHeart`,
+/// `CollectHeartAll`, `TBox`), its `Floor`s (each with `name`, the floor as the map screen names it, null past `B9` to
+/// `9F`; its `TransY` and its lists `Facility`, `CollectSign`, `CollectHeart`, `TBox`) and its `Room`s, by the file's
+/// own keys so a path here is a typed patch's path; then `menu` (`{"location", "picture"}`), `capture` (`{"x", "z",
+/// "height", "dungeon"}`) and `dungeon` (`{"param", "name", "field"}`), each null when `at` has none. A key the page
+/// lacks, or of another type, is left out; an item of a list that is no dictionary is null. `None` when the file has
+/// no such page; [`ReadError::DocTooLarge`] past [`JSON`] bytes.
+pub fn map_param(data: &[u8], page: &str, at: &MapPage<'_>) -> Result<Option<String>, ReadError> {
+    let (x, p) = match map_page(data, page)? {
+        (x, Some(p)) => (x, p),
+        (_, None) => return Ok(None),
+    };
+    let mut o = Out::new(JSON);
+    o.put("{\"page\":");
+    o.str(page.as_bytes());
+    o.put(",\"file\":");
+    o.str(MAP_PARAM_FILE.as_bytes());
+    for &(k, kind) in PAGE_VALUES {
+        if let Some(v) = x.dict_get(p, k.as_bytes()).and_then(|tv| field(&x, tv, kind)) {
+            o.put(&format!(",\"{k}\":{v}"));
+        }
+    }
+    put_lists(&x, &mut o, p, PAGE_LISTS);
+    if let Some(floors) = x.dict_get(p, b"Floor").filter(|(t, _)| *t == 0xC0).and_then(|(_, a)| items(&x, a)) {
+        let lowest = x.dict_get(p, b"MinFloor").and_then(|(t, v)| number(&x, t, v)).unwrap_or(0.0) as i64;
+        o.put(",\"Floor\":[");
+        for (i, (t, f)) in floors.into_iter().enumerate() {
+            if o.failed.is_some() {
+                break;
+            }
+            o.put(if i > 0 { "," } else { "" });
+            if t != 0xC1 {
+                o.put("null");
+                continue;
+            }
+            o.put("{\"name\":");
+            match floor_name(lowest.saturating_add(i as i64)) {
+                Some(n) => o.str(n.as_bytes()),
+                None => o.put("null"),
+            }
+            if let Some(y) = x.dict_get(f, b"TransY").and_then(|tv| field(&x, tv, Kind::Num)) {
+                o.put(&format!(",\"TransY\":{y}"));
+            }
+            put_lists(&x, &mut o, f, FLOOR_LISTS);
+            o.put("}");
+        }
+        o.put("]");
+    }
+    if let Some(rooms) = x.dict_get(p, b"Room").filter(|(t, _)| *t == 0xC0).and_then(|(_, a)| items(&x, a)) {
+        o.put(",\"Room\":[");
+        for (i, (t, r)) in rooms.into_iter().enumerate() {
+            if o.failed.is_some() {
+                break;
+            }
+            o.put(if i > 0 { "," } else { "" });
+            if t == 0xC1 { put_entry(&x, &mut o, r, ROOM) } else { o.put("null") }
+        }
+        o.put("]");
+    }
+    match at.frame {
+        Some(f) => {
+            o.put(",\"menu\":{\"location\":");
+            o.str(f.location.as_bytes());
+            o.put(",\"picture\":");
+            o.str(f.picture.as_bytes());
+            o.put("},\"capture\":{");
+            for (i, (k, v)) in [("x", f.x), ("z", f.z), ("height", f.depth)].into_iter().enumerate() {
+                o.put(&format!("{}\"{k}\":", if i == 0 { "" } else { "," }));
+                put_double(&mut o, v, 9);
+            }
+            o.put(if f.dungeon { ",\"dungeon\":true}" } else { ",\"dungeon\":false}" });
+        }
+        None => o.put(",\"menu\":null,\"capture\":null"),
+    }
+    match at.dungeon {
+        Some(d) => {
+            o.put(",\"dungeon\":{\"param\":");
+            o.str(d.param.as_bytes());
+            o.put(",\"name\":");
+            match &d.name {
+                Some(n) => o.str(n.as_bytes()),
+                None => o.put("null"),
+            }
+            o.put(if d.field { ",\"field\":true}" } else { ",\"field\":false}" });
+        }
+        None => o.put(",\"dungeon\":null"),
+    }
+    o.put("}");
+    match o.failed {
+        None => Ok(Some(o.b)),
+        Some(Fail::TooLarge) => Err(ReadError::DocTooLarge { limited: false }),
+        Some(Fail::Broken) => Err(ReadError::DocBroken),
+    }
+}
+
+/// A map's game parameters (not compressed): `DungeonParam` the file of its dungeon's, `$parent` the map whose
+/// parameters it inherits (a map's adult's of its child's).
+#[must_use]
+pub fn game_banc_param_file(map: &str) -> String {
+    format!("Banc/GameBancParam/{map}.game__banc__GameBancParam.bgyml")
+}
+
+/// A DungeonParam's file (not compressed): `TargetGameData` the hash of its dungeon's name, `IsFieldData` an area's.
+#[must_use]
+pub fn dungeon_param_file(name: &str) -> String {
+    format!("Scene/Component/DungeonParam/{name}.game__scene__DungeonParam.bgyml")
+}
+
+/// The name in a parameter file's reference (`Work/<dir>/<name>.<kind>.gyml`): `<name>` when `<dir>` is `dir` and
+/// the name is 1 to 63 letters, digits and `_`.
+fn reference_name<'a>(r: &'a [u8], dir: &str) -> Option<&'a str> {
+    let r = std::str::from_utf8(r).ok()?;
+    let rest = r.strip_prefix("Work/")?.strip_prefix(dir)?.strip_prefix('/')?;
+    let (name, _) = rest.split_once('.')?;
+    ((1..=63).contains(&name.len()) && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')).then_some(name)
+}
+
+/// What a map's game parameters (`data`, [`game_banc_param_file`]'s) name: its DungeonParam's name and the map whose
+/// parameters it inherits (`$parent`), each `None` when it names none.
+pub fn game_banc_links(data: &[u8]) -> Result<(Option<String>, Option<String>), ReadError> {
+    let (x, root) = Doc::open(data)?;
+    let named = |key: &[u8], dir: &str| match x.dict_get(root, key) {
+        Some((0xA0, s)) => x.string(s).and_then(|r| reference_name(r, dir)).map(str::to_owned),
+        _ => None,
+    };
+    Ok((named(b"DungeonParam", "Scene/Component/DungeonParam"), named(b"$parent", "Banc/GameBancParam")))
+}
+
+/// Which dungeon the DungeonParam `param` (`data`, [`dungeon_param_file`]'s) is of.
+pub fn map_dungeon(data: &[u8], param: &str) -> Result<MapDungeon, ReadError> {
+    let (x, root) = Doc::open(data)?;
+    let field = matches!(x.dict_get(root, b"IsFieldData"), Some((0xD0, v)) if v != 0);
+    let target = match x.dict_get(root, b"TargetGameData") {
+        Some((0xD1 | 0xD3, v)) => Some(v),
+        _ => None,
+    };
+    let stem = ["_Child", "_Adult"].iter().find_map(|t| param.strip_suffix(t).filter(|s| !s.is_empty()));
+    let name = target
+        .and_then(|h| [Some(param), stem].into_iter().flatten().find(|n| crate::ainb::add::murmur3(n.as_bytes()) == h));
+    Ok(MapDungeon { param: param.to_owned(), name: name.map(str::to_owned), field })
 }
 
 // ---- texts
@@ -1809,6 +2137,185 @@ mod tests {
         floor_params(&file, "Far", &mut floors).unwrap();
         assert_eq!(floors, [pictured("1F")], "a map the file gives no floors of, does not name, or numbers past them");
         assert_eq!(floor_params(b"nope", "Cave", &mut floors), Err(ReadError::NotByml));
+    }
+
+    /// A made-up maps file: `Cave`'s page (floors B1 and 1F, two rooms, an icon and a Gold Skulltula of its whole, keys
+    /// of other types and keys the read does not give among them) and `Field`'s (a bare area's).
+    fn maps_file() -> Vec<u8> {
+        let vec3 = |a: f32, b: f32, c: f32| Node::Array(vec![Node::Float(a), Node::Float(b), Node::Float(c)]);
+        let dict = |pairs: Vec<(&str, Node)>| {
+            let mut d = Dict::new();
+            for (k, v) in pairs {
+                d.insert(k, v);
+            }
+            Node::Dict(d)
+        };
+        let chest = |id: u64, x: f32| dict(vec![("InstanceID", Node::UInt64(id)), ("Trans", vec3(x, 0.5, -2.0))]);
+        let b1 = dict(vec![
+            ("TransY", Node::Float(-12.5)),
+            ("TBox", Node::Array(vec![chest(0xfedc_ba98_7654_3210, 1.0), Node::Int(7), chest(0x11, 2.25)])),
+            ("Door", Node::Array(vec![chest(0x99, 0.0)])),
+            ("CollectHeart", Node::Array(Vec::new())),
+        ]);
+        let page = dict(vec![
+            ("MapMode", Node::Int(2)),
+            ("MinFloor", Node::Int(-1)),
+            ("FloorNum", Node::Int(2)),
+            ("BossRoomId", Node::string("not an int")),
+            (
+                "Facility",
+                Node::Array(vec![dict(vec![
+                    ("InstanceID", Node::UInt64(0x0123_4567_89ab_cdef)),
+                    ("IconType", Node::Int(5)),
+                    ("GameDataHashName", Node::string("IsGet.Fairy")),
+                    ("Trans", vec3(10.0, 20.0, 30.0)),
+                    ("HeartPieceHash0", Node::UInt64(0)),
+                    ("HeartPieceHash1", Node::UInt64(u64::MAX)),
+                ])]),
+            ),
+            (
+                "CollectSign",
+                Node::Array(vec![dict(vec![
+                    ("InstanceID", Node::Int64(0x42)),
+                    ("Trans", vec3(1.0, 2.0, 3.0)),
+                    ("OriginTrans", Node::Array(vec![Node::Float(1.0), Node::Float(2.0)])),
+                    ("IsUseOriginTrans", Node::Bool(true)),
+                    ("IsInBox", Node::Int(1)),
+                ])]),
+            ),
+            ("Floor", Node::Array(vec![b1, Node::Null])),
+            (
+                "Room",
+                Node::Array(vec![
+                    dict(vec![
+                        ("Floor", Node::Array(vec![Node::Int(-1), Node::Int(0)])),
+                        ("CenterTrans", vec3(0.0, -5.0, 4.5)),
+                        ("ZoomScale", Node::Float(1.5)),
+                        ("IsInvisibleMiniMap", Node::Bool(false)),
+                        ("Entrance", Node::Array(Vec::new())),
+                    ]),
+                    dict(vec![("Floor", Node::Array(vec![Node::Float(0.5)])), ("ZoomScale", Node::Int(2))]),
+                ]),
+            ),
+        ]);
+        doc(dict(vec![("Cave", page), ("Field", dict(vec![("MapMode", Node::Int(0))]))]))
+    }
+
+    #[test]
+    fn a_map_page_gives_its_lists_floors_and_rooms_by_the_files_own_keys() {
+        let file = maps_file();
+        let frame =
+            MapFrame { location: "Cave".into(), picture: "Cave".into(), x: 1.5, z: -2.0, depth: 80.0, dungeon: true };
+        let dungeon = MapDungeon { param: "Cave".into(), name: Some("Cave".into()), field: false };
+        let at = MapPage { frame: Some(&frame), dungeon: Some(&dungeon) };
+        let json = map_param(&file, "Cave", &at).unwrap().unwrap();
+        let expected = concat!(
+            r#"{"page":"Cave","file":"Banc/BancBasedResource/MapParam.byml.zs","MapMode":2,"MinFloor":-1,"#,
+            r#""FloorNum":2,"#,
+            r#""Facility":[{"InstanceID":"0123456789abcdef","IconType":5,"GameDataHashName":"IsGet.Fairy","#,
+            r#""Trans":[10,20,30],"HeartPieceHash0":"0000000000000000","HeartPieceHash1":"ffffffffffffffff"}],"#,
+            r#""CollectSign":[{"InstanceID":"0000000000000042","Trans":[1,2,3],"IsUseOriginTrans":true}],"#,
+            r#""Floor":[{"name":"B1","TransY":-12.5,"CollectHeart":[],"#,
+            r#""TBox":[{"InstanceID":"fedcba9876543210","Trans":[1,0.5,-2]},null,"#,
+            r#"{"InstanceID":"0000000000000011","Trans":[2.25,0.5,-2]}]},null],"#,
+            r#""Room":[{"Floor":[-1,0],"CenterTrans":[0,-5,4.5],"ZoomScale":1.5,"IsInvisibleMiniMap":false},"#,
+            r#"{"ZoomScale":2}],"#,
+            r#""menu":{"location":"Cave","picture":"Cave"},"capture":{"x":1.5,"z":-2,"height":80,"dungeon":true},"#,
+            r#""dungeon":{"param":"Cave","name":"Cave","field":false}}"#
+        );
+        assert_eq!(json, expected);
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(v["Floor"][0]["TBox"][2]["InstanceID"], "0000000000000011", "an item's index is the file's");
+        let bare = map_param(&file, "Field", &MapPage { frame: None, dungeon: None });
+        assert_eq!(
+            bare.unwrap().unwrap(),
+            concat!(
+                r#"{"page":"Field","file":"Banc/BancBasedResource/MapParam.byml.zs","MapMode":0,"#,
+                r#""menu":null,"capture":null,"dungeon":null}"#
+            ),
+            "the lists a page lacks left out"
+        );
+    }
+
+    #[test]
+    fn a_map_page_the_file_lacks_is_none_and_a_broken_or_large_one_an_error() {
+        let at = MapPage { frame: None, dungeon: None };
+        assert_eq!(map_param(&maps_file(), "Nowhere", &at), Ok(None));
+        assert_eq!([has_map_page(&maps_file(), "Cave"), has_map_page(&maps_file(), "Nowhere")], [Ok(true), Ok(false)]);
+        assert_eq!(has_map_page(b"nope", "Cave"), Err(ReadError::NotByml));
+        assert_eq!(map_param(b"nope", "Cave", &at), Err(ReadError::NotByml));
+        assert_eq!(map_param(&doc(Node::Array(Vec::new())), "Cave", &at), Err(ReadError::NoMapPages));
+        let mut root = Dict::new();
+        root.insert("Cave", Node::Int(1));
+        assert_eq!(map_param(&doc(Node::Dict(root)), "Cave", &at), Ok(None), "a page that is no dictionary");
+        // (a page past the cap: LimitError, never a part of it)
+        let chest = || {
+            let mut d = Dict::new();
+            d.insert("InstanceID", Node::UInt64(u64::MAX));
+            d.insert("Trans", Node::Array(vec![Node::Float(123_456.79); 3]));
+            Node::Dict(d)
+        };
+        let mut page = Dict::new();
+        page.insert("TBox", Node::Array((0..JSON / 64).map(|_| chest()).collect()));
+        let mut root = Dict::new();
+        root.insert("Cave", Node::Dict(page));
+        assert_eq!(map_param(&doc(Node::Dict(root)), "Cave", &at), Err(ReadError::DocTooLarge { limited: false }));
+    }
+
+    #[test]
+    fn a_maps_dungeon_is_its_parameters_dungeon_param_and_the_name_its_target_hashes() {
+        let refs = |dungeon: Option<&str>, parent: Option<&str>| {
+            let mut d = Dict::new();
+            if let Some(n) = dungeon {
+                d.insert("DungeonParam", Node::string(&format!("Work/{n}")));
+            }
+            if let Some(n) = parent {
+                d.insert(
+                    "$parent",
+                    Node::string(&format!("Work/Banc/GameBancParam/{n}.game__banc__GameBancParam.gyml")),
+                );
+            }
+            d.insert("AreaIndex", Node::Int(3));
+            doc(Node::Dict(d))
+        };
+        let param = "Scene/Component/DungeonParam/Cave_Child.game__scene__DungeonParam.gyml";
+        assert_eq!(game_banc_links(&refs(Some(param), None)), Ok((Some("Cave_Child".into()), None)));
+        assert_eq!(game_banc_links(&refs(None, Some("Cave_Child"))), Ok((None, Some("Cave_Child".into()))));
+        assert_eq!(
+            game_banc_links(&refs(Some("Other/Cave.game__scene__DungeonParam.gyml"), None)),
+            Ok((None, None)),
+            "a reference to another folder names no DungeonParam"
+        );
+        assert_eq!(
+            game_banc_links(&refs(Some("Scene/Component/DungeonParam/../x.gyml"), None)),
+            Ok((None, None)),
+            "nor one that is no name"
+        );
+        assert_eq!(game_banc_links(b"nope"), Err(ReadError::NotByml));
+        let dungeon = |target: Option<Node>, field: bool| {
+            let mut d = Dict::new();
+            if let Some(t) = target {
+                d.insert("TargetGameData", t);
+            }
+            if field {
+                d.insert("IsFieldData", Node::Bool(true));
+            }
+            doc(Node::Dict(d))
+        };
+        let hash = |s: &str| Node::UInt(crate::ainb::add::murmur3(s.as_bytes()));
+        let named =
+            |n: Option<&str>, field: bool| MapDungeon { param: "Cave_Child".into(), name: n.map(Into::into), field };
+        assert_eq!(
+            map_dungeon(&dungeon(Some(hash("Cave_Child")), false), "Cave_Child"),
+            Ok(named(Some("Cave_Child"), false))
+        );
+        assert_eq!(
+            map_dungeon(&dungeon(Some(hash("Cave")), true), "Cave_Child"),
+            Ok(named(Some("Cave"), true)),
+            "its name without _Child"
+        );
+        assert_eq!(map_dungeon(&dungeon(Some(hash("Other")), false), "Cave_Child"), Ok(named(None, false)));
+        assert_eq!(map_dungeon(&dungeon(None, true), "Cave_Child"), Ok(named(None, true)));
     }
 
     #[test]

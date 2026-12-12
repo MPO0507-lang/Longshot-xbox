@@ -145,7 +145,7 @@ impl AddError {
 }
 
 /// MurmurHash3 x86 32, seed 0: what a node's +0x0C holds of its name.
-fn murmur3(s: &[u8]) -> u32 {
+pub(crate) fn murmur3(s: &[u8]) -> u32 {
     let mix = |k: u32| k.wrapping_mul(0xcc9e_2d51).rotate_left(15).wrapping_mul(0x1b87_3593);
     let mut h = 0u32;
     let (chunks, tail) = s.as_chunks::<4>();
