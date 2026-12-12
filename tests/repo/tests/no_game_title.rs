@@ -1,8 +1,8 @@
 //! No file of the tree names the game's title: docs, comments, identifiers, log lines, tests and strings say "the
 //! game", and no path carries it. The title's words are spelled in pieces here so this file does not name them. The
-//! exceptions are the few places that must name it, each with its reason (ALLOWED_FILES, allowed_spans).
+//! exceptions are the few places that must name it, each with its reason (ALLOWED_FILES, NAMED_ENTRIES, allowed_spans).
 use regex::Regex;
-use repo_checks::{root, tracked};
+use repo_checks::{read, root, tracked};
 
 const O: &str = concat!("Ocar", "ina");
 const Z: &str = concat!("Zel", "da");
@@ -34,6 +34,30 @@ const ALLOWED_FILES: [(&str, &str); 12] = [
 
 const SKIP_DIRS: [&str; 9] =
     [".git", ".jj", "third_party", "node_modules", "target", "work", ".venv", "dist", "__pycache__"];
+
+/// The menu's table keys its texts by the English the mods declare, and three of those labels name the title as the
+/// cheats mod names its items. Each such entry — its label and its text — is blanked before the table is scanned;
+/// everything else in the table is still checked.
+const NAMED_ENTRIES: (&str, [&str; 3]) = (
+    "game/mods/menu/strings/",
+    [concat!("Ocar", "ina", " of Time"), concat!("Zel", "da", "'s Letter"), concat!("Zel", "da", "'s Lullaby")],
+);
+
+/// The text with those entries blanked, lines kept so the number a hit reports still holds.
+fn without_named_entries(rel: &str, text: &str) -> String {
+    let (folder, names) = NAMED_ENTRIES;
+    if !rel.starts_with(folder) {
+        return text.to_owned();
+    }
+    let Ok(table) = serde_json::from_str::<serde_json::Value>(text) else { return text.to_owned() };
+    let Some(entries) = table.as_object() else { return text.to_owned() };
+    let mut out = text.to_owned();
+    for name in names {
+        let Some(value) = entries.get(name).and_then(|v| v.as_str()) else { continue };
+        out = out.replace(&format!("\"{name}\": \"{value}\""), "\"\": \"\"");
+    }
+    out
+}
 
 /// Spans allowed anywhere: names that are not ours to change.
 fn allowed_spans() -> Regex {
@@ -144,7 +168,7 @@ fn no_file_names_the_title() {
             continue;
         }
         let Ok(text) = std::fs::read_to_string(root().join(rel)) else { continue };
-        found.extend(t.hits(rel, &text));
+        found.extend(t.hits(rel, &without_named_entries(rel, &text)));
     }
     assert!(
         found.is_empty(),
@@ -157,4 +181,15 @@ fn no_file_names_the_title() {
 fn allowed_files_exist() {
     let missing: Vec<&str> = ALLOWED_FILES.iter().map(|(f, _)| *f).filter(|f| !root().join(f).is_file()).collect();
     assert!(missing.is_empty(), "{missing:?}");
+}
+
+#[test]
+fn named_entries_exist() {
+    let (folder, names) = NAMED_ENTRIES;
+    let tables: Vec<String> = tracked().into_iter().filter(|f| f.starts_with(folder)).collect();
+    assert_eq!(tables.len(), 13, "the menu's tables: {tables:?}");
+    for name in names {
+        let key = format!("\"{name}\":");
+        for table in &tables { assert!(read(table).contains(&key), "{table} has no {name} entry"); }
+    }
 }
