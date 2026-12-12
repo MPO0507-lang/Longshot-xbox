@@ -508,6 +508,16 @@ static void motion_poll(int64_t now, int count) {
     ReleaseSRWLockExclusive(&state_lock);
 }
 
+/* (longshot) a pad's input at this poll: its buttons (bits 0 to 31), which way its sticks are pushed once halfway (a worn
+   one drifts in and out of the dead zone by itself) and which of its triggers press. One that changed marks it the pad
+   used last, which gives the motion and names the Controller page's back buttons */
+static void pad_used(int i, uint64_t buttons, const int32_t v[4], const int pull[2], int64_t now) {
+    uint64_t sig = buttons;
+    for (int k = 0; k < 4; k++) sig |= (uint64_t)(v[k] > 16384 ? 1 : v[k] < -16384 ? 2 : 0) << (32 + 2 * k);
+    for (int t = 0; t < 2; t++) sig |= (uint64_t)(pull[t] > 8000) << (40 + t);
+    if (sig != pads[i].input_sig) pads[i].input_sig = sig, pads[i].used_ns = now;
+}
+
 /* (longshot) a motion-only pad's own presses (host/steam_pads.h): they are not the game's input, but they still mark it
    the pad used last, which motion_poll reads motion from */
 static void motion_only_used(int i, int64_t now) {
@@ -518,8 +528,8 @@ static void motion_only_used(int i, int64_t now) {
     int32_t v[4];
     hos_filter_stick(hos_sdl_pad_axis(pads[i].gc, AX_LX), hos_sdl_pad_axis(pads[i].gc, AX_LY), z, v);
     hos_filter_stick(hos_sdl_pad_axis(pads[i].gc, AX_RX), hos_sdl_pad_axis(pads[i].gc, AX_RY), z, v + 2);
-    for (int k = 0; k < 4; k++) sig |= (uint64_t)(v[k] > 0 ? 1 : v[k] < 0 ? 2 : 0) << (32 + 2 * k);
-    if (sig != pads[i].input_sig) pads[i].input_sig = sig, pads[i].used_ns = now;
+    const int pull[2] = {hos_sdl_pad_axis(pads[i].gc, AX_LT), hos_sdl_pad_axis(pads[i].gc, AX_RT)};
+    pad_used(i, sig, v, pull, now);
 }
 
 /* ---- (longshot) what plays each pad's vibration (host/vibration.h); RenHDrum's backends are host/rumble_renhdrum.c ---- */
@@ -1085,10 +1095,7 @@ static void pads_poll(void) {
             if (inv_y) v[3] = -v[3];
             for (int k = 0; k < 4; k++)
                 if ((v[k] < 0 ? -v[k] : v[k]) > (s[k] < 0 ? -s[k] : s[k])) s[k] = v[k];
-            {   /* (motion: the pad last used; a stick counts by which way it is pushed, not by how far) */
-                for (int k = 0; k < 4; k++) sig |= (uint64_t)(v[k] > 0 ? 1 : v[k] < 0 ? 2 : 0) << (32 + 2 * k);
-                if (sig != pads[i].input_sig) pads[i].input_sig = sig, pads[i].used_ns = now;
-            }
+            pad_used(i, sig, v, pull, now);
             /* (longshot) what plays its vibration: chosen again each poll (host/vibration.h), then played */
             if (pull[1] * 1000 / 32767 > pulled) pulled = pull[1] * 1000 / 32767;
             lights_poll(i, lights, have_rgb ? rgb : NULL, now);

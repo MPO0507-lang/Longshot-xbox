@@ -61,7 +61,7 @@ pub const SPRINT: i32 = 31;
 /// The gamepad's inputs a control can take (`HOS_PAD_N`): 0 to `PAD_N - 1`.
 pub const PAD_N: i32 = 21;
 /// The first paddle (`HOS_PAD_RPADDLE1`).
-const PADDLE: i32 = 17;
+pub const PADDLE: i32 = 17;
 /// The keyboard's prompts (`HOS_PROMPT_KEYBOARD`): no controller of its own.
 const PROMPT_KEYBOARD: i32 = 5;
 
@@ -309,7 +309,7 @@ pub fn switch2_pro_used() -> bool {
     }
     #[cfg(feature = "fake")]
     {
-        false
+        fake::with(|f| f.switch2_pro)
     }
 }
 
@@ -488,6 +488,7 @@ pub mod fake {
         pub(super) binds: BTreeMap<(i32, i32, i32), i32>,
         pub(super) changed: BTreeSet<i32>,
         pub(super) generation: u32,
+        pub(super) switch2_pro: bool,
     }
 
     thread_local! {
@@ -496,6 +497,11 @@ pub mod fake {
 
     pub(super) fn with<R>(f: impl FnOnce(&mut Binds) -> R) -> R {
         BINDS.with(|b| f(&mut b.borrow_mut()))
+    }
+
+    /// The controller used last is a Switch 2 Pro Controller, or another.
+    pub fn use_switch2_pro(yes: bool) {
+        with(|b| b.switch2_pro = yes);
     }
 
     /// No control has inputs, every one at its defaults.

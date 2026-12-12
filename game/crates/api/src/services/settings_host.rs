@@ -953,7 +953,8 @@ fn binding_json(r: Option<&MenuRow>, button: i32, face: i32, switch2_pro: bool) 
 
 /// A binding's row's text: its inputs' names (its gamepad's two, then its keys), tab-separated, each a text key of
 /// its own (the menu mod looks each up), so the row's state moves on when the host's inputs do and its line is drawn
-/// again.
+/// again. Last, with a gamepad's, the names its choices give the first button and the first paddle: a controller that
+/// names them otherwise changes the choices of a row bound to neither too.
 fn binding_text(button: i32, face: i32, switch2_pro: bool) -> String {
     let pads = hb::has_pad(button)
         .then(|| [0, 1].map(|slot| hb::pad_name(hb::binding(hb::Set::Pad, button, slot), face, switch2_pro)));
@@ -961,7 +962,9 @@ fn binding_text(button: i32, face: i32, switch2_pro: bool) -> String {
         vk if vk <= 0 => "None".to_owned(),
         vk => hb::key_name(vk).unwrap_or_else(|| format!("Key {vk}")),
     });
-    pads.into_iter().flatten().map(str::to_owned).chain(keys).collect::<Vec<_>>().join("\t")
+    let offered = hb::has_pad(button).then(|| [0, hb::PADDLE].map(|code| hb::pad_name(code, face, switch2_pro)));
+    let pads = pads.into_iter().flatten().map(str::to_owned);
+    pads.chain(keys).chain(offered.into_iter().flatten().map(str::to_owned)).collect::<Vec<_>>().join("\t")
 }
 
 /// A binding's question before `code` goes to its slot (`"F7 is used by Jump."`: the input, then the controls that use
@@ -1558,6 +1561,7 @@ impl Services {
         f[Fact::FogAreaLoaded as usize] = i64::from(at.as_ref().is_some_and(|a| a.fog_area_loaded()));
         f[Fact::DynamicResolution as usize] = at.and_then(|a| a.dynamic_resolution()).map_or(-1, i64::from);
         f[Fact::PromptFace as usize] = i64::from(self.prompt_face());
+        f[Fact::Switch2Pro as usize] = i64::from(hb::switch2_pro_used());
         f[Fact::Gyro as usize] = i64::from(host_sys::input::gyro_status());
         f[Fact::CapsState as usize] = caps_hashes().1;
         use std::hash::{Hash, Hasher};
@@ -2835,7 +2839,8 @@ mod tests {
             { "key": "%s", "vars": [{ "key": "B", "vars": [] }] }] })
         );
         assert_eq!(binding_question(a, bind::KEY[1], Some(0x41), 0, false)["key"], "", "no other control uses it");
-        assert_eq!(binding_text(a, 0, false), "A\tNone\tF7\tNone", "the row's text: its inputs, tab-separated");
+        assert_eq!(binding_text(a, 0, false), "A\tNone\tF7\tNone\tB\tR4", "its inputs, then names of its choices");
+        assert_eq!(binding_text(a, 0, true), "A\tNone\tF7\tNone\tB\tGR", "no paddle bound: the choices' name moves it");
         assert_eq!(
             binding_json(None, hb::SPRINT, 0, false)["toggle"],
             json!({ "key": "On", "vars": [] }),
@@ -3115,6 +3120,47 @@ mod tests {
             Vec::new()
         }
         fn fire_handle(&mut self, _: &MainThread, _: &mut Services, _: u16, _: crate::Handle, _: &Value) {}
+    }
+
+    /// The controller used last changes the back buttons' names: the Controller page's rows on screen are pushed, a row
+    /// with no back button bound too (its choices name them), and nothing is while the same controller is used.
+    #[test]
+    fn the_controller_used_last_pushes_the_bindings_rows() {
+        use crate::manifest::{Reader, Version, parse_toml};
+        use crate::settings::decl::{SettingDecl, decl_of};
+        let _one = FAKE_RENDERER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        host_sys::fake::reset();
+        hb::fake::reset();
+        let main = MainThread::for_tests();
+        let path = format!("{}/../../mods/controls/mod.toml", env!("CARGO_MANIFEST_DIR"));
+        let man = parse_toml(&std::fs::read(path).expect("controls mod.toml"), Reader::System).expect("parse");
+        let decls: Vec<SettingDecl> = man.settings.iter().map(decl_of).collect();
+        let mut services = Services::for_tests(Arc::new(crate::disk::MemDisk::new()));
+        services.settings.borrow_mut().declare_native("system/controls", Version::new(1, 0, 0), &decls);
+        services.settings.borrow_mut().fire(&main, &mut services.storage.borrow_mut(), &[]);
+        let menu = ModId::new("system/menu");
+        services.perms.get_mut().started(menu.as_str(), crate::perms::Grants::from_names(["settings.host"]));
+        services.running.get_mut().insert(menu.clone(), true);
+        let rows_changed = super::super::event_number("settingsHost.rowsChanged").expect("the event");
+        let mut told = Told::default();
+        services.settings_host_step(&main, &mut told);
+        {
+            let rows = services.menu_rows();
+            let now = services.rows_raw(&rows, &RowIndex::of(&rows), &["bind_a"]);
+            assert!(!now[0].is_null(), "the row is the menu's");
+            services.settings_host.borrow_mut().push.watch(&menu, generation_of(&rows), &["bind_a"], &now);
+        }
+        let mut pushed = |yes: bool| {
+            hb::fake::use_switch2_pro(yes);
+            told.0.clear();
+            services.settings_host_step(&main, &mut told);
+            told.0.iter().any(|(e, p)| *e == rows_changed && p["rows"].get("bind_a").is_some())
+        };
+        assert!(!pushed(false), "the same controller");
+        assert!(pushed(true), "a Switch 2 Pro Controller");
+        assert!(!pushed(true), "still that one");
+        assert!(pushed(false), "another again");
+        hb::fake::reset();
     }
 
     /// #3277: a row read between two of the game's samples of the renderer (a quarter of a second apart) must not keep a
