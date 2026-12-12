@@ -702,12 +702,41 @@ fn starter_key() -> u64 {
 
 /// The game's add of a dungeon item of `kind` to the dungeon the player is in (x0 that dungeon's part of the scene,
 /// w1 how many keys, or the flag's value): held (non-zero) when it is a give (a key or more, a flag set) right after
-/// [`gift_with`] gave a dungeon's item by Longshot's name of that kind, in the same event, for its own dungeon. Every
-/// other add (a key used at a door, another event's, a give whose named dungeon was not given) is the game's.
+/// [`gift_with`] gave a dungeon's item by Longshot's name of that kind, in the same event, for its own dungeon.
+///
+/// Some chests' item-get events give the game's dungeon item without naming it (the Deku Tree's big chests): the
+/// gifts' site never sees them. A give of the kind from a chest (the event's starter) rewarded by place with a
+/// dungeon's item by Longshot's name of the kind, with no mark, is that item's give: given here, for its own dungeon,
+/// and the game's add held. Every other add (a key used at a door, another event's, a give whose named dungeon was not
+/// given) is the game's.
 fn on_dungeon_add(cx: &mut SiteCx<'_, '_>, kind: DungeonKind) -> i32 {
     let v = cx.guest().w(1).cast_signed();
+    let Ok(id) = table_id("rewards.gift") else { return 0 };
+    i32::from(tables::with_live::<GiftTable, _>(id, |t| dungeon_add(cx.guest(), t, kind, v)))
+}
+
+/// [`on_dungeon_add`] with the live gifts' table (`table`) and the add's value `v`: whether the add is held.
+fn dungeon_add(caller: &mut impl Caller, table: Option<&GiftTable>, kind: DungeonKind, v: i32) -> bool {
     let gives = if kind == DungeonKind::SmallKey { v > 0 } else { v & 1 == 1 };
-    i32::from(gives && dungeon_hold_take(kind, starter_key))
+    if !gives {
+        return false;
+    }
+    if dungeon_hold_take(kind, starter_key) {
+        return true;
+    }
+    let Some(item) = table.filter(|t| !t.places.is_empty()).and_then(|t| t.place(kind, starter_key()).copied()) else {
+        return false;
+    };
+    match crate::items::give_dungeon(caller, item.as_str(), 1) {
+        Ok(_) => {
+            GIFTS_GIVEN.fetch_add(1, Ordering::Relaxed);
+            true
+        }
+        Err(e) => {
+            host_sys::log::info(&format!("rewards: {} not given: {e}", item.as_str()));
+            false
+        }
+    }
 }
 
 /// Whether the hold [`gift_with`] set is for this add (`kind`, and the event's starter): taken when it is.
@@ -1013,8 +1042,8 @@ mod tests {
             item: ItemName::new(item),
             count: 0,
         };
-        let t =
-            GiftTable::new(&[g(0, "", "any"), g(0, "M", "map"), g(7, "", "giver"), g(0, "", "any2")], &[]).expect("gifts");
+        let t = GiftTable::new(&[g(0, "", "any"), g(0, "M", "map"), g(7, "", "giver"), g(0, "", "any2")], &[])
+            .expect("gifts");
         let pick = |giver: u64, map: &str| t.best(b"Item_A", || giver, || map.as_bytes().to_vec()).map(|g| g.item);
         assert_eq!(pick(7, "M").map(|i| i.as_str().to_owned()), Some("giver".into()));
         assert_eq!(pick(0, "M").map(|i| i.as_str().to_owned()), Some("map".into()));
@@ -1056,12 +1085,10 @@ mod tests {
         fake::write_u64(frame - layout::GIFT_NAME_BELOW, text);
         fake::write_u32(frame - layout::GIFT_CAP_BELOW, 32);
         fake::write(text, b"Item_A\0");
-        let t = GiftTable::new(&[Gift {
-            gives: ItemName::new("Item_A"),
-            item: ItemName::new("Item_B"),
-            count: 3,
-            ..Gift::default()
-        }], &[])
+        let t = GiftTable::new(
+            &[Gift { gives: ItemName::new("Item_A"), item: ItemName::new("Item_B"), count: 3, ..Gift::default() }],
+            &[],
+        )
         .expect("a gift");
         gift(&t, frame, 0);
         assert_eq!(fake::read(text, 7), b"Item_B\0");
@@ -1115,12 +1142,15 @@ mod tests {
         // (made-up flags with bit 3 clear, and a made-up id)
         fake::write_u32(chest_record + lf::PLACEMENT_FLAGS.offset(), 0x0000_0071);
         fake::write_u64(chest_record + lf::PLACEMENT_ID.offset(), 0x1234_5678_9abc_def0);
-        let t = GiftTable::new(&[Gift {
-            gives: ItemName::new("Item_A"),
-            giver: 0x1234_5678_9abc_def0,
-            item: ItemName::new("Item_B"),
-            ..Gift::default()
-        }], &[])
+        let t = GiftTable::new(
+            &[Gift {
+                gives: ItemName::new("Item_A"),
+                giver: 0x1234_5678_9abc_def0,
+                item: ItemName::new("Item_B"),
+                ..Gift::default()
+            }],
+            &[],
+        )
         .expect("a gift");
         gift(&t, frame, node);
         assert_eq!(fake::read(text, 7), b"Item_B\0", "the chest's item is the gift's");
@@ -1242,13 +1272,18 @@ mod tests {
         held: u32,
         total: u32,
         adds: std::rc::Rc<std::cell::RefCell<Vec<(u32, i32)>>>,
+        // (the hold is the process's: one such test at a time)
+        _one: std::sync::MutexGuard<'static, ()>,
     }
+
+    static ONE_DUNGEON_GAME: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     const ID: u64 = 0x1234_5678_9abc_def0;
 
     impl DungeonGame {
         fn new() -> Self {
             use crate::layout::{actors as la, flags as lf, state as ls};
+            let one = ONE_DUNGEON_GAME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             fake::reset();
             crate::locations::fake::reset();
             dungeon_hold_set(None);
@@ -1336,7 +1371,7 @@ mod tests {
                 host_sys::call::CallResult::default()
             });
             crate::locations::fake::set(Location::flags_addInt, adder);
-            DungeonGame { chest, gnode, gframe, gtext, held, total, adds }
+            DungeonGame { chest, gnode, gframe, gtext, held, total, adds, _one: one }
         }
 
         /// The action's give of `name`, with these gifts and rewards by place.
@@ -1443,6 +1478,32 @@ mod tests {
         g.give(key, &[gift_of(0, key, "Item_Dungeon_SmallKey_ForestTemple", 3)], &[]);
         assert_eq!(g.given(), [(g.held, 3), (g.total, 3)]);
         assert_eq!(crate::items::held("Item_Dungeon_SmallKey_ForestTemple"), Some(3));
+    }
+
+    #[test]
+    fn a_dungeons_own_chest_gives_its_reward_by_place_at_the_games_add() {
+        // (some chests (the Deku Tree's big ones) give the game's dungeon item without naming it: no gift is made, and
+        // the game's add of the kind, from the chest, gives the named dungeon's instead)
+        let g = DungeonGame::new();
+        let mut raw = guest::Ctx::zeroed();
+        raw.x[31] = 0x8400_8000;
+        let mut caller = guest::GuestCtx::new(&mut raw);
+        let places = dungeon_places(&[place(ID, "Item_Dungeon_SmallKey_ForestTemple")]);
+        let t = GiftTable::new(&[], &places).expect("a place");
+        assert!(dungeon_add(&mut caller, Some(&t), DungeonKind::SmallKey, 1), "the game's add held");
+        assert_eq!(g.given(), [(g.held, 1), (g.total, 1)], "the Forest Temple's key given");
+        assert!(!dungeon_add(&mut caller, Some(&t), DungeonKind::SmallKey, -1), "a key used at a door");
+        assert!(!dungeon_add(&mut caller, Some(&t), DungeonKind::Map, 1), "another kind");
+        assert!(!dungeon_add(&mut caller, None, DungeonKind::SmallKey, 1), "no table");
+        let other = GiftTable::new(&[], &dungeon_places(&[place(ID + 1, "Item_Dungeon_SmallKey_ForestTemple")]))
+            .expect("a place");
+        assert!(!dungeon_add(&mut caller, Some(&other), DungeonKind::SmallKey, 1), "another chest's");
+        assert_eq!(g.given(), []);
+        // (a chest that gave by name: the gift's site gave, and its add is held without a second give)
+        g.give("Item_Dungeon_SmallKey", &[], &places);
+        assert_eq!(g.given(), [(g.held, 1), (g.total, 1)]);
+        assert!(dungeon_add(&mut caller, Some(&t), DungeonKind::SmallKey, 1));
+        assert_eq!(g.given(), [], "given once");
     }
 
     #[test]

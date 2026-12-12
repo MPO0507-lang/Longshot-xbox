@@ -213,12 +213,20 @@ Kokiri Forest's chests rewarded with the game's small key, map and compass showe
   event (its starter the same): the rule marks it, and the hold takes the mark. A key used at a door (-1), a give the
   rule made no give before (a gift of the game's key in place of another item, a dungeon the game has no flags of),
   and every other event, are the game's.
+- Some chests' item-get events give the game's dungeon item without naming it (seen: the Deku Tree's big chests,
+  `Obj_TBox_A_02`, its map's and its slingshot's: no pouch give was reported, the dungeon's own flag moved), so
+  `rewards.gift` never sees them. The same sites, given a give of their kind (no mark) by an event whose starter is
+  rewarded by place with a dungeon's item by Longshot's name of that kind, give that item themselves and hold the
+  game's add.
 
 Seen on Windows 11 (2026-12-11): Mido's house's four chests rewarded with the Forest Temple's small key, map, compass
 and Boss Key showed the game's item and its text, and each of the Forest Temple's flags went from 0 to 1, no other
-dungeon's moving. Inside the Deku Tree, its map's chest rewarded with the Forest Temple's map left the Deku Tree's map
-unowned (the pause screen's map stayed blank), and a chest rewarded with the Forest Temple's small key took its keys
-from 1 to 2, the Deku Tree's staying at 0. The compass and the Boss Key inside another dungeon were not run.
+dungeon's moving; after a save, the game's Restart and the save's load, all four were still 1. Inside the Deku Tree, a
+small chest rewarded with the Forest Temple's small key gave it by name (the pouch's give reported) and took its keys
+from 1 to 2, the Deku Tree's staying at 0. Its big chests gave without a name: before the sites gave by place, its
+map's chest set the Deku Tree's map and its slingshot's chest added a key to the Deku Tree, the Forest Temple getting
+nothing; since, they gave the Forest Temple's map and small key (0 to 1 each), the Deku Tree's staying at 0. The
+compass and the Boss Key inside another dungeon were not run.
 
 A gift of a dungeon's item by Longshot's name a mod adds itself must replace the game's item of its kind; a drop keeps
 its own item. A dungeon's item by Longshot's name of a dungeon the player's game has no `DungeonInfo` flag of (a typo,
