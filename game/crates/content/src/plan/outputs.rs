@@ -400,6 +400,7 @@ impl Content {
         self.pack_specs(&mut o, &routines, &schedules);
         self.tree_specs(&mut o);
         self.assets(&mut o);
+        self.aliases(&mut o);
         if let Some(p) = pouch {
             o.emit("patches/pouch.json", p);
         }
@@ -566,8 +567,11 @@ impl Content {
                 };
                 for e in &self.decls {
                     if e.kind == Kind::Item && *file == POUCH {
-                        let (name, desc) = (e.json.get("name"), e.json.get("description"));
+                        // (the get box shows the description after the get message: an item without one
+                        // would leave it waiting for a text no file has, so its name, else its get message, stands in)
+                        let name = e.json.get("name");
                         let get = e.json.get("getMessage").or(name);
+                        let desc = e.json.get("description").or(name).or(get);
                         op(&mut b, &format!("{}_Name", e.name), name);
                         op(&mut b, &format!("{}_Caption", e.name), desc);
                         op(&mut b, &format!("{}_GetCaption", e.name), desc);
@@ -1313,6 +1317,19 @@ impl Content {
         }
     }
 
+    /// Each alias, the player's own game file the stage copies (`game:<from>`) to `romfs/<to>`. Made after the mod's
+    /// other files: a path one of them makes already (a sound's stream, an item's icon, an animation) is that file's,
+    /// and the alias is left out.
+    fn aliases(&self, o: &mut Out<'_>) {
+        for e in self.decls.iter().filter(|e| e.kind == Kind::Alias) {
+            let path = format!("romfs/{}", e.name);
+            if o.files.iter().any(|f| f.path.eq_ignore_ascii_case(&path)) {
+                continue;
+            }
+            o.copy(path, format!("game:{}", str_field(&e.json, "from").unwrap_or_default()));
+        }
+    }
+
     /// The mod's own files the outputs copy (or make by a recipe).
     fn assets(&self, o: &mut Out<'_>) {
         for e in &self.decls {
@@ -1685,6 +1702,22 @@ mod tests {
         assert!(text.contains(&format!("\"hash\": \"{id}\"")), "the child's file's hash is the declaration's: {text}");
         assert!(text.contains("\"Translate\": [1, 2, 3]"), "{text}");
         assert_eq!(out.last().unwrap().path, "plan.json");
+    }
+
+    /// The get box shows an item's description (`_GetCaption`) after its get message, and waits for it: an item with a
+    /// get message and neither a name nor a description still gets one, its get message (review F12 on PR 3645).
+    #[test]
+    fn an_item_with_only_a_get_message_has_a_get_caption() {
+        let mut c = Content::new("local/seven-rupee", "USen");
+        let name = c.declare("item", br#"{"id": "Gem", "from": "Obj_Rupee_Blue", "getMessage": "You got a gem!"}"#);
+        let name = name.unwrap();
+        let mals = ["Mals/USen.Product.1.sarc.zs"];
+        let out = c.outputs(&Game { mals: &mals, ..Game::default() }).unwrap();
+        let text = String::from_utf8(output(&out, "patches/texts-USen-0.json").to_vec()).unwrap();
+        for label in ["_Caption", "_GetCaption", "_GetMessage"] {
+            let set = format!("\"label\": \"{name}{label}\", \"text\": \"You got a gem!\"");
+            assert!(text.contains(&set), "{name}{label}: {text}");
+        }
     }
 
     /// A game of one map file with a villager placed in it, and the villager's schedule file.

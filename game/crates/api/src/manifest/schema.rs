@@ -11,6 +11,7 @@
 
 use serde_json::{Value as J, json};
 
+use super::listing;
 use super::permission::{IPC_ENDPOINT_MAX, NATIVE_GONE};
 use super::setting::{
     HELP_MAX, ID_MAX, KEY_MAX, LABEL_MAX, OPTIONS_MAX, SETTINGS_MAX, TEXT_DEFAULT, TEXT_MAX, UNIT_MAX, key_names,
@@ -131,7 +132,7 @@ fn setting() -> J {
     let of = |ty: &str, then: J| json!({"if": {"properties": {"type": {"const": ty}}}, "then": then});
     all.extend([
         of("toggle", json!({"properties": {"default": {"type": "boolean"}}})),
-        of("choice", json!({"required": ["options"], "properties": {"default": {"type": "integer", "minimum": 0}}})),
+        of("choice", json!({"required": ["options"], "properties": {"default": {"type": "integer"}}})),
         of("slider", json!({"required": ["min", "max"], "properties": {"default": {"type": "number"}}})),
         of("number", json!({"properties": {"default": {"type": "number"}}})),
         of(
@@ -210,8 +211,15 @@ fn setting() -> J {
         (
             "options",
             json!({"type": "array", "minItems": 1, "maxItems": OPTIONS_MAX, "uniqueItems": true,
-                   "items": bounded(LABEL_MAX, "An option's label"),
-                   "description": "(choice) 1 to 64 labels, none twice; the value is an option's index"}),
+                   "items": {"oneOf": [bounded(LABEL_MAX, "An option's label"), {"type": "object", "required": ["label"],
+                       "properties": {"label": bounded(LABEL_MAX, "An option's label"),
+                           "hint": bounded(HELP_MAX, "(Its line of help)"), "value": {"type": "integer"},
+                           "needs": {"type": "string"}, "hidden": {"type": "boolean"}},
+                       "additionalProperties": false, "description":
+                       "(Longshot's own area mods only: value, needs, hidden) An option as a table: its label, hint, \
+                        the value it stands for, the capability it needs and whether it is shown but never picked"}]},
+                   "description": format!("(choice) 1 to {OPTIONS_MAX} options, none twice, each a label or a table with \
+                       a label; the value is an option's index, or its `value` when every option gives one")}),
         ),
         ("min", number("(slider, number) Its lowest; a slider's is required, and less than max")),
         ("max", number("(slider, number) Its highest; a slider's is required")),
@@ -360,6 +368,10 @@ fn setting() -> J {
             ),
         ),
         (
+            "closesMenu",
+            json!({"type": "boolean", "description": "(Longshot's own area mods only; button) its press closes the Insert menu first"}),
+        ),
+        (
             "stopsAtEnds",
             json!({"type": "boolean", "description": "(Longshot's own area mods only) a choice held at its ends"}),
         ),
@@ -386,6 +398,23 @@ fn setting() -> J {
             "choiceTop",
             json!({"enum": crate::settings::decl::CHOICE_TOPS, "description":
                 "(Longshot's own area mods only; choice or slider) the capability whose number its values stop at"}),
+        ),
+        (
+            "presets",
+            json!({"type": "array", "minItems": 1, "maxItems": OPTIONS_MAX - 1, "items": {"type": "object", "required": ["label", "value"],
+                "properties": {"label": {"type": "string"}, "value": {"type": "integer"}, "hint": {"type": "string"}},
+                "additionalProperties": false}, "description":
+                "(Longshot's own area mods only; slider) named values of its scale: the menu lists them with a Custom \
+                 after them, and shows the slider's field while the value is none of them"}),
+        ),
+        (
+            "legacyChoice",
+            json!({"type": "object", "required": ["id", "options"], "properties": {"id": {"type": "string"},
+                "options": {"type": "array", "items": {"type": "object", "required": ["label", "value"],
+                    "properties": {"label": {"type": "string"}, "value": {"type": "integer"}},
+                    "additionalProperties": false}}}, "additionalProperties": false,
+                "description": "(Longshot's own area mods only; slider) the choice it was: its id before, and each of \
+                 its options as { label, value }: a saved option becomes its value"}),
         ),
         (
             "hidden",
@@ -617,6 +646,28 @@ fn properties() -> J {
                  repository): the launcher links to it, and a repo's index carries it"}),
         ),
         (
+            "icon",
+            json!({"type": "string", "pattern": path.clone(), "maxLength": 1024, "description": format!(
+                "The mod's icon, a PNG or JPEG inside the mod (\"media/icon.png\"): square, 512x512 best, 256x256 at \
+                 least; each side {} to {} pixels, at most 4 MiB. The launcher and the mod index show it",
+                listing::IMAGE_SIDE_MIN, listing::IMAGE_SIDE_MAX)}),
+        ),
+        (
+            "images",
+            json!({"type": "array", "uniqueItems": true, "maxItems": listing::IMAGES_MAX,
+                   "items": {"type": "string", "pattern": path.clone(), "maxLength": 1024},
+                   "description": format!(
+                "Pictures of the mod, at most {}, each a PNG or JPEG inside the mod: the first one is its cover. 16:9, \
+                 1920x1080 best; each side {} to {} pixels, at most 4 MiB",
+                listing::IMAGES_MAX, listing::IMAGE_SIDE_MIN, listing::IMAGE_SIDE_MAX)}),
+        ),
+        (
+            "longDescription",
+            json!({"type": "string", "pattern": path.clone(), "maxLength": 1024, "description":
+                "A UTF-8 Markdown file inside the mod (\"DESCRIPTION.md\"), at most 64 KiB: the mod's page shows it in \
+                 place of description, which cards still show. README.md is not chosen for it on its own: name it to use it"}),
+        ),
+        (
             "runtime",
             json!({"enum": ["js"],
                    "description": "\"js\" is the only runtime. Leave it out for a mod that runs no code"}),
@@ -679,9 +730,9 @@ fn properties() -> J {
             json!({"type": "array", "uniqueItems": true, "maxItems": EXPORTS_MAX,
                    "items": {"type": "string", "maxLength": 64, "pattern": "^[A-Za-z_$][A-Za-z0-9_$]*$",
                              "not": {"const": "default"}},
-                   "description": "The names of the entry module's functions other mods may call: JavaScript names \
-                                   (letters, digits, _, $, not starting with a digit), not default, at most 256. \
-                                   Only with runtime"}),
+                   "description": format!("The names of the entry module's functions other mods may call: JavaScript \
+                                   names (letters, digits, _, $, not starting with a digit), not default, at most \
+                                   {EXPORTS_MAX}. Only with runtime")}),
         ),
         (
             "net",
@@ -738,7 +789,8 @@ fn properties() -> J {
         (
             "settings",
             json!({"type": "array", "items": setting(), "description":
-                "Declared settings, at most 64, each checked as the settings guide says"}),
+                format!("Declared settings, at most {SETTINGS_MAX} (a system mod's not counted), each checked as the settings \
+                        guide says")}),
         ),
         (
             "saveFlags",

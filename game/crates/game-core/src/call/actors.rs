@@ -15,6 +15,14 @@ pub fn cct_change_position(caller: &mut impl Caller, controller: u64, arg: u64) 
     Ok(())
 }
 
+/// An actor's position set by its own set, directly (`SeqOneShotSetPlayerPos`'s, f_80964e70 with 0): its world matrix,
+/// body and controller at once, no sweep; shown from its second update on. `arg` holds three floats.
+pub fn set_position_direct(caller: &mut impl Caller, actor: u64, arg: u64) -> Result<(), GameCallError> {
+    let f = func(Location::actors_setPositionDirect)?;
+    caller.call_at(f, arg, &[actor, arg, 0])?;
+    Ok(())
+}
+
 /// The character controller turned by its own method (OneShotCctChangeRotation's): `arg` holds a 3x3 by rows.
 pub fn cct_change_rotation(caller: &mut impl Caller, controller: u64, arg: u64) -> Result<(), GameCallError> {
     let f = func(Location::actors_cctChangeRotation)?;
@@ -42,6 +50,14 @@ pub fn body_set_velocity(caller: &mut impl Caller, body: u64, arg: u64) -> Resul
 pub fn body_set_transform(caller: &mut impl Caller, body: u64, arg: u64) -> Result<(), GameCallError> {
     let f = func(Location::actors_bodySetTransform)?;
     caller.call_at(f, arg, &[body, arg])?;
+    Ok(())
+}
+
+/// A model unit's material shown or hidden by the unit's own method (its virtual +0x1c8): the material's bit set, and
+/// the unit's change callback told when it changed (crate::materials, from the actor's own update).
+pub fn material_set_visible(caller: &mut impl Caller, unit: u64, index: u16, shown: bool) -> Result<(), GameCallError> {
+    let f = func(Location::actors_materialSetVisible)?;
+    caller.call(f, &[unit, u64::from(index), u64::from(shown)])?;
     Ok(())
 }
 
