@@ -212,7 +212,8 @@ its kind too.)"""
 
 # ---- ranges: flags whose values are bounded more than their kind ----
 # field: the PlayerState field the same value is (player.state() reads it, player.set's record of changes writes it).
-# maxFlag, maxField: a flag (and its PlayerState field) that bounds the value from above, read at the call.
+# maxFlag, maxField: a flag (and its PlayerState field) that bounds the value from above, read at the call; maxField alone when
+# the bound is a flag with no name (the wallet's size).
 
 [[range]]
 flag = "PlayerStatus.Life"
@@ -231,7 +232,6 @@ field = "rupees"
 since = "0.1"
 min = 0
 max = 1000
-maxFlag = "PlayerStatus.MaxRupee"
 maxField = "maxRupees"
 doc = """The rupees Link carries, from 0 to his wallet's size (`maxRupees`: 200, 500 or 1000 rupees). More would show \
 rupees he cannot hold and be saved."""

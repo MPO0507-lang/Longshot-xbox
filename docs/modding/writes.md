@@ -130,7 +130,7 @@ saved", and why a mod that changes progression should say so in its description.
 | Flag | Values | Why |
 |---|---|---|
 | `PlayerStatus.Life` | 0 to `PlayerStatus.MaxLife` now | quarter hearts, never more than the hearts Link has |
-| `PlayerStatus.CurrentRupee` | 0 to `PlayerStatus.MaxRupee` now | the wallet's size (200, 500 or 1000 rupees), the same `player.state().maxRupees` reads |
+| `PlayerStatus.CurrentRupee` | 0 to `maxRupees` now | the wallet's size (200, 500 or 1000 rupees), the same `player.state().maxRupees` reads |
 
 Every switch is 0 or 1, and every counter fits 32 bits (−2,147,483,648 to 2,147,483,647), as the game keeps them.
 

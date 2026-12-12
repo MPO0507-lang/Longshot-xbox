@@ -79,12 +79,14 @@ pub struct Range {
     pub max: i64,
     /// A flag bounding it from above, read at the call.
     pub max_flag: Option<&'static str>,
+    /// A `PlayerState` field bounding it from above (the wallet's size, a flag with no name), read at the call.
+    pub max_field: Option<&'static str>,
 }
 
 /// The ranges.
 pub const RANGES: [Range; 2] = [
-    Range { flag: LIFE_FLAG, field: "life", min: 0, max: 2_147_483_647, max_flag: Some("PlayerStatus.MaxLife") },
-    Range { flag: "PlayerStatus.CurrentRupee", field: "rupees", min: 0, max: 1000, max_flag: Some("PlayerStatus.MaxRupee") },
+    Range { flag: LIFE_FLAG, field: "life", min: 0, max: 2_147_483_647, max_flag: Some("PlayerStatus.MaxLife"), max_field: Some("maxLife") },
+    Range { flag: "PlayerStatus.CurrentRupee", field: "rupees", min: 0, max: 1000, max_flag: None, max_field: Some("maxRupees") },
 ];
 
 /// What became of one write.
@@ -283,12 +285,15 @@ fn range_of(flag: &str) -> Option<&'static Range> {
 
 /// A range's bound now: the lesser of its max and its bounding flag's value; `None` when that cannot be read now.
 fn bound_now(r: &Range) -> Option<i64> {
-    match r.max_flag {
-        None => Some(r.max),
-        Some(f) => match find(flag_hash(f)) {
-            Ok(Some((k, v))) if kind_bounds(k).is_some() => Some(v.min(r.max)),
-            _ => None,
-        },
+    let hash = match (r.max_flag, r.max_field) {
+        (Some(f), _) => flag_hash(f),
+        // (the wallet's size is the flag `player.state().maxRupees` reads, which has no name)
+        (None, Some("maxRupees")) => game_core::layout::player::FLAG_MAX_RUPEES,
+        (None, _) => return Some(r.max),
+    };
+    match find(hash) {
+        Ok(Some((k, v))) if kind_bounds(k).is_some() && v > 0 => Some(v.min(r.max)),
+        _ => None,
     }
 }
 
@@ -385,7 +390,7 @@ impl Services {
                     "{value} is outside {:?}'s range, {} to {max}{}",
                     r.flag,
                     r.min,
-                    r.max_flag.map_or(String::new(), |f| format!(" ({f} now)"))
+                    r.max_flag.or(r.max_field).map_or(String::new(), |f| format!(" ({f} now)"))
                 );
                 return fail(a, ApiError::argument(m));
             }
@@ -914,7 +919,7 @@ mod tests {
         assert_eq!(RANGES.len(), crate::bindings::FLAG_RANGES.len());
         for g in &crate::bindings::FLAG_RANGES {
             let r = range_of(g.flag).unwrap_or_else(|| panic!("{} has no range here", g.flag));
-            assert_eq!((r.min, r.max, r.max_flag), (g.min, g.max, g.max_flag), "{}", g.flag);
+            assert_eq!((r.min, r.max, r.max_flag, r.max_field), (g.min, g.max, g.max_flag, g.max_field), "{}", g.flag);
             assert_eq!(Some(r.field), g.field, "{}", g.flag);
         }
     }
@@ -926,7 +931,7 @@ mod tests {
         // the Giant's Wallet holds 1000, and the wallet's own flag bounds the count (#3516)
         let rupees = range_of("PlayerStatus.CurrentRupee").expect("the rupees have a range");
         assert!(rupees.max >= 1000, "the rupee range stops at {}", rupees.max);
-        assert_eq!(rupees.max_flag, Some("PlayerStatus.MaxRupee"));
+        assert_eq!((rupees.max_flag, rupees.max_field), (None, Some("maxRupees")));
         assert_eq!(kind_bounds("bool"), Some((FlagKind::Bool, 0, 1)));
         assert!(kind_bounds("float").is_none());
     }
