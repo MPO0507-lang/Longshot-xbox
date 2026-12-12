@@ -165,9 +165,10 @@ class Names:
         # (Linux's glibc, by the frame of ours under it: a futex wake is CPU time; without glibc's names, a wait when that frame
         # is one, as symbols.waiting has it, or when no frame of ours is on the stack at all. An internal glibc function, a
         # memcpy chosen at load among them, takes the nearest export's name, as ntdll's do: CPU time unless that is a wait)
-        ours = next((n for n in named if n[2] in OUR_MODULES), None)
-        if ours and "wake" in symbols.bare(ours[4]).lower():
-            return False
+        mine = [n for n in named if n[2] in OUR_MODULES]
+        ours = mine[0] if mine else None
+        if leaf[4] == "syscall" and any(w in symbols.bare(n[4]).lower() for n in mine[:3] for w in ("wake", "notify")):
+            return False   # (the futex syscall made to wake: a lock taken in a wake function still waits)
         if leaf[4] == leaf[2]:
             return symbols.bare(ours[4]).endswith(symbols.WAIT_FRAMES) if ours else True
         return bool(self.block.search(leaf[4]))

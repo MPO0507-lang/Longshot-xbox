@@ -65,12 +65,12 @@ def read_elf_map(f):
         if not m:
             continue
         a, depth, text = int(m.group(1), 16), len(m.group(2)), m.group(3)
-        if base is None:   # (the image's base, 64 KiB aligned: 0 for a PIE, whose first section can be a page past a
-            base = a & ~0xffff   # segment of headers only; lld's 0x200000 for an executable)
+        if base is None:   # (the image's base: 0 for a PIE, whose first section can be a page past a segment of headers
+            base = 0 if a < 0x10000 else a & ~0xfff   # alone; an executable's first row's page, its first segment's)
         if depth == 0:
             out = text
-            if not text.startswith(".text"):
-                rows.append((a, "[" + text + "]", "", ".text"))
+            if not text.startswith(".text"):   # (by module: two modules' .plt are two places)
+                rows.append((a, "[%s %s]" % (os.path.basename(getattr(f, "name", "")).removesuffix(".map"), text), "", ".text"))
         elif depth == 8:
             obj = re.sub(r"^.*\.lto\.", "", re.sub(r"^.*[\\/]", "", text.rsplit(":(", 1)[0]))
         elif out.startswith(".text"):

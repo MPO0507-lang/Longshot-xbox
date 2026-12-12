@@ -304,13 +304,14 @@ def main():
         (lm / "longshot-game.map").write_text(ELF_GAME_MAP, encoding="utf-8")
         (lm / "longshot_vk.so.map").write_text(ELF_VK_MAP, encoding="utf-8")
         (lm / "libc.so.6.nm").write_text("0000000000001000 T syscall@@GLIBC_2.2.5\n0000000000002000 i memcpy@@GLIBC_2.14\n"
-                                         "0000000000003000 T __nptl_death_event@@GLIBC_PRIVATE\n", encoding="utf-8")
+                                         "0000000000003000 T __nptl_death_event@@GLIBC_PRIVATE\n"
+                                         "0000000000004000 T __lll_lock_wait_private@@GLIBC_PRIVATE\n", encoding="utf-8")
         n = rep.Names(str(lm))
         got = {f: n.of(f)[4] for f in ("longshot+1010", "longshot-game+2010", "longshot_vk.so+1010", "libc.so.6+101b",
                                        "libc.so.6+2040", "libc.so.6+3045", "longshot+4010")}
         want = {"longshot+1010": "f_80001000", "longshot-game+2010": "hos_cv_sleep", "longshot_vk.so+1010": "_ZN5mkwvk4drawEv",
                 "libc.so.6+101b": "syscall", "libc.so.6+2040": "memcpy", "libc.so.6+3045": "__nptl_death_event",
-                "longshot+4010": "[.plt]"}
+                "longshot+4010": "[longshot-game .plt]"}
         if got != want:
             failures.append("Linux capture: names %r, want %r" % (got, want))
         if n.of("longshot+1010")[3] != "game/lifted" or n.of("longshot_vk.so+1010")[1] != "vk_vk_draw.o":
@@ -318,7 +319,8 @@ def main():
                             % (n.of("longshot+1010"), n.of("longshot_vk.so+1010")))
         stack = lambda *fr: [n.of(f) for f in fr]
         for fr, waits in ((("libc.so.6+101b", "longshot+1010"), True), (("libc.so.6+3045", "longshot+1010"), True),
-                          (("libc.so.6+2040", "longshot+1010"), False), (("libc.so.6+101b", "longshot-game+2810"), False)):
+                          (("libc.so.6+2040", "longshot+1010"), False), (("libc.so.6+101b", "longshot-game+2810"), False),
+                          (("libc.so.6+4010", "longshot-game+2810"), True)):   # (a futex wake; a lock taken in a wake still waits)
             if n.blocked(stack(*fr)[0], stack(*fr)) != waits:
                 failures.append("Linux capture: %s %s" % (fr, "should wait" if waits else "is CPU time (memcpy, a futex wake)"))
         # (no exports listed: glibc unnamed, a wait only under a wait of ours; the same leaf under the game's code is CPU time)
@@ -327,6 +329,13 @@ def main():
         for fr, waits in ((("libc.so.6+101b", "longshot-game+2010", "longshot+1010"), True), (("libc.so.6+101b", "longshot+1010"), False)):
             if n.blocked(stack(*fr)[0], stack(*fr)) != waits:
                 failures.append("Linux capture, glibc unnamed: %s should %s" % (fr[1], "wait" if waits else "be CPU time"))
+        # (an executable's map, not position-independent: its base is its first row's page, lld's 0x200000 or another)
+        (lm / "exe.map").write_text(ELF_GAME_MAP.replace("              2e0              2e0", "           2032e0           2032e0")
+                                    .replace("             1000             1000     3000", "           204000           204000     3000")
+                                    .replace("             1000             1000      800", "           204000           204000      800"), encoding="utf-8")
+        eb, er = importlib.import_module("profiling.symbols").read_map(str(lm / "exe.map"))
+        if eb != 0x203000 or (0x204000, "f_80001000") not in [r[:2] for r in er]:
+            failures.append("Linux capture: an executable's map based at %#x, first function %r" % (eb, er[:1]))
         # (Windows as before: ntdll without names is CPU time, whatever is under it)
         if n.blocked(n.of("ntdll.dll+10"), [n.of("ntdll.dll+10")]):
             failures.append("Windows: an unnamed ntdll sample with no frame of ours counted as a wait")
