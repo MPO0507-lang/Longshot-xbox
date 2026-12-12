@@ -383,7 +383,7 @@ TEST_CASE("the renderer reports Auto's facts and makes no rule of its own") {
                   "the publish is guarded by something besides the Deck's own answer");
     // (the row the game is handed is the row Auto chose: caps.cpp is the one place it crosses into the game)
     const std::string caps = read_repo_file("gpu/vk/settings/caps.cpp");
-    CHECK(src_has(caps, "out->auto_resolution = (uint8_t)std::clamp(auto_choice.resolution, 0, ur::kValues - 1);"));
+    CHECK(src_has(caps, "out->auto_resolution = scale_twelfth::is_valid_twelfth(auto_choice.resolution) ? (uint8_t)auto_choice.resolution : 0u;"));
     CHECK_MESSAGE((!src_has(caps, "auto_resolution = 0") && !std::regex_search(caps, std::regex(R"(auto_resolution = [^;(]*deck)"))),
                   "the Render resolution the game is given is no longer the row Auto chose");
     // (the card's mesh shaders from its feature query, before the Mesh shaders mode turns them off for this run)
