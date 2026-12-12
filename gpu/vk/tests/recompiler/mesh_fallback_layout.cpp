@@ -249,8 +249,7 @@ TEST_CASE("every layout's modules validate; aos is the unset layout's, soa and p
         const std::string name = e.path().filename().string();
         CAPTURE(name);
         CHECK(run_command(std::string("\"") + LS_SPIRV_VAL + "\" --target-env spv1.6 \"" + e.path().string() + "\"") == 0);
-        if (name.size() > 11 && name.compare(name.size() - 11, 11, "-vertex.spv") == 0)
-            CHECK(spirv_valid(e.path().string()));
+        CHECK(spirv_valid(e.path().string()));
     }
     CHECK(count > 0);
     for (const char* shape : {"tri-pos-first", "tri-pos-later-prim", "tri-wide", "tri-task", "lines", "points"})
