@@ -7,8 +7,9 @@ use std::collections::BTreeMap;
 pub(super) fn lock(profile: &Path) -> Result<ProfileLock> {
     ProfileLock::take(profile).map_err(failed)?.ok_or_else(|| failed("profile in use"))
 }
+/// A pack's saves held; a pack removed since it was found is refused, its folder not made again.
 pub(super) fn saves_lock(dir: &Path) -> Result<SaveLock> {
-    SaveLock::take(dir).map_err(failed)?.ok_or_else(|| failed("saves in use"))
+    SaveLock::take_existing(dir).map_err(failed)?.ok_or_else(|| failed("saves in use"))
 }
 pub(super) fn metadata(dir: &Path) -> Result<Value> {
     let data: Value = serde_json::from_slice(&read(&dir.join("modpack.json"))?).map_err(failed)?;

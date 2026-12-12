@@ -155,8 +155,14 @@ fn locked_save(
     slot: u8,
     held_ok: bool,
 ) -> Result<(Option<build_core::lock::SaveLock>, PathBuf), OpError> {
-    // (the lock first: the newest save is picked while nothing can write a newer one)
-    let saves = build_core::lock::SaveLock::take(profile).map_err(|e| failed(e.to_string()))?;
+    // (the lock first: the newest save is picked while nothing can write a newer one. A folder that is not there has
+    // no save: a pack removed since it was found is not made again)
+    let saves = build_core::lock::SaveLock::take_existing(profile).map_err(|e| match e.code() {
+        build_core::lock::SAVE_FOLDER_GONE => {
+            OpError::new("not_found", format!("no save in slot {slot} of {}", profile.display()))
+        }
+        _ => failed(e.to_string()),
+    })?;
     if saves.is_none() && !held_ok {
         return Err(OpError::refused(
             "Close the game first: it is playing this profile, or the launcher is changing its saves.",
