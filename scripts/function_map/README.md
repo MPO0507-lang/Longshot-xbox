@@ -68,8 +68,8 @@ sample is charged to the function it was in; a thread waiting in the system is o
   page says; pool the slow frames for numbers. A region can be marked with a note.
 
 **Export report** saves one JSON file that can be sent: the measured time by thread, layer and category, the frames, the
-PC's specs (CPU, GPU, driver, RAM, OS, Longshot version, switches and settings as the run logged them) and the marked
-regions. All lifted game code is one row in it, *game code*, as in `perf.py cpu`'s publishable report
+PC's specs (CPU, GPU, driver, RAM, OS, Longshot version, switches and settings as the run logged them, without those that
+name a file or folder) and the marked regions. All lifted game code is one row in it, *game code*, as in `perf.py cpu`'s publishable report
 ([CPU profile](../../docs/dev/reference/profiling.md#cpu-profile)): no game function's address, name, size or own time
 (`shareable` in the script), and an address in a label, a run's name or a note is taken out. **Import report** opens someone else's, so a player on other hardware can send the regions
 where their game stutters; which game functions ran there only their own map shows. Someone else's

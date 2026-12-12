@@ -424,22 +424,23 @@ def measured(folder):
     return out
 
 
-PATH = re.compile(r"(?<![a-z])[a-z]:[\\/]|\\\\|(?<![^\s(=:;,\"'])~?/\S", re.I)   # (a full path, of Windows or Linux)
+RENDERING = ("RX_VK_FRAMEGEN", "RX_VK_DLSS", "RX_VK_FSR", "LONGSHOT_SET", "HOS_HANDHELD")   # (the switches a report names)
+PATH_SWITCH = re.compile(r"_(DIR|CSV|FILE|PATH)$")   # (one that takes a file or a folder)
+PATH = re.compile(r"\S[\\/]|[\\/]\S|\.(dll|so|csv)\b", re.I)   # (a slash in a word: a path, full or relative; or a library or table by name; a status line that names one is lost too)
 
 
 def machine(folder):
-    """version, GPU and the run's switches, from game.log and process.json; a setting with a path of the PC in it is left out"""
+    """version, GPU and the run's switches, from game.log and process.json; a setting that names a file or folder is left out"""
     info = {}
     log = read_text(os.path.join(folder, "game.log")).splitlines()
     ver, gpu = build_of(log)
     info.update({k: v for k, v in (("version", ver), ("gpu", gpu)) if v})
     process = read_json(os.path.join(folder, "process.json"))
+    env = (process or {}).get("env", {})
     if process is not None:
-        env = process.get("env", {})
         keep = ("HOS_FPS_MAX", "HOS_FPS_LOG", "HOS_WINDOW_SIZE", "HOS_ASPECT", "RX_VK_ASYNC", "RX_VK_PIPE_SKIP", "HOS_INPUT_FRAME_CLOCK")
         info["switches"] = " ".join("%s=%s" % (k, env[k]) for k in keep if k in env)
-        rendering = {k: env[k] for k in env if k.startswith(("RX_VK_FRAMEGEN", "RX_VK_DLSS", "RX_VK_FSR", "LONGSHOT_SET",
-                                                              "HOS_HANDHELD")) and not PATH.search(env[k])}
+        rendering = {k: env[k] for k in env if k.startswith(RENDERING) and not PATH_SWITCH.search(k) and not PATH.search(env[k])}
         if rendering:
             info["switches"] += " " + " ".join("%s=%s" % kv for kv in sorted(rendering.items()))
     ini = read_text(os.path.join(folder, "longshot_options.ini"))   # (a runner may copy the game folder's options into the run)
@@ -448,8 +449,9 @@ def machine(folder):
         info["menu"] = " ".join("%s=%s" % (k, opts[k]) for k in ("quality_preset", "frame_generation", "vsync", "dlss",
                                                                      "resolution", "upscaling", "output_res") if k in opts)
     found = []   # (the effective settings, as the run itself logged them)
+    given = [env[k] for k in env if PATH_SWITCH.search(k) and len(env[k]) > 1]
     for line in log:
-        if PATH.search(line):   # (MFG Unlocker's line names its file)
+        if PATH.search(line) or any(v in line for v in given):   # (MFG Unlocker's line names its file, NGX's its folder)
             continue
         for pat in (r"oe: output resolution .*", r"vk: swapchain .*", r"(vk|menu): .*(upscaler|frame generation|DLSS|FSR [34]).*(on|off|chosen|used|runs).*",
                     r"vk: dynamic resolution .*"):

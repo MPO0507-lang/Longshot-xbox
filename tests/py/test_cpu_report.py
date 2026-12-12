@@ -318,17 +318,28 @@ class Helpers(unittest.TestCase):
 
     def test_machine_has_no_paths(self):
         # (its settings go into reports to send: a switch or a line of the log that names a file here is left out)
-        for path in (r"C:\Users\some one\Games (x)\a.dll", r"\\nas\some one\a.dll", "D:/some one/a.dll", "/home/some one/a.so", "/./opt/a.so", "~/some one/a"):
+        for path in (r"C:\Users\some one\Games (x)\a.dll", r"\\nas\some one\a.dll", "D:/some one/a.dll", "/home/some one/a.so", "/./opt/a.so", "~/some one/a",
+                     "captures/presents.csv", r"captures\a.dll", "some one"):
             with self.subTest(path):
                 t = tmpdir(self)
                 (t / "game.log").write_text(
                     f"[hos host] vk: MFG Unlocker is loaded beside the game ({path}): the FPS counter says DLSS FG runs with it\n"
                     "[hos host] vk: swapchain 1280x800, 3 images, FIFO (V-Sync on)\n", encoding="utf-8")
                 (t / "process.json").write_text(json.dumps({"env": {
-                    "HOS_FPS_MAX": "240", "RX_VK_DLSS_DIR": path, "RX_VK_DLSS": "1", "LONGSHOT_SET": "dlss:quality=2"}}), encoding="utf-8")
+                    "HOS_FPS_MAX": "240", "RX_VK_DLSS_DIR": path, "RX_VK_FSR_DIR": path, "RX_VK_DLSSG_LAYER_CSV": path, "RX_VK_DLSS": "1", "LONGSHOT_SET": "dlss:quality=2"}}), encoding="utf-8")
                 m = rep.machine(str(t))
                 self.assertEqual(m["options"], "vk: swapchain 1280x800, 3 images, FIFO (V-Sync on)")
                 self.assertEqual(m["switches"], "HOS_FPS_MAX=240 LONGSHOT_SET=dlss:quality=2 RX_VK_DLSS=1")
+        # (without the run's switches: a line about a library says its folder)
+        t = tmpdir(self)
+        (t / "game.log").write_text("[hos host] vk: NVIDIA DLSS: NGX started (DLSS's runtime: the newest nvngx_dlss.dll in some one)\n"
+                                    "[hos host] vk: Streamline DLSS Frame Generation: its presents go to some on.csv\n"
+                                    "[hos host] vk: NVIDIA DLSS: on\n", encoding="utf-8")
+        self.assertEqual(rep.machine(str(t))["options"], "vk: NVIDIA DLSS: on")
+        # (a new text switch there: one that takes a file or folder has a name that says so, as PATH_SWITCH wants, or is none)
+        text = re.findall(r"^SW\((\w+), \w+, string,", (ROOT / "gpu/vk/switches.def").read_text(encoding="utf-8"), re.M)
+        self.assertEqual({k for k in text if k.startswith(rep.RENDERING) and not rep.PATH_SWITCH.search(k)},
+                         {"LONGSHOT_SET", "RX_VK_DLSS_FAIL_CREATE", "RX_VK_DLSS_PRESET"})
 
     def test_names_and_rules(self):
         self.assertEqual(rep.calls_key("imp__ZN2nn2os9LockMutexEPNS0_9MutexTypeE"), "_ZN2nn2os9LockMutexEPNS0_9MutexTypeE")
