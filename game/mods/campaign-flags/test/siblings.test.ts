@@ -26,7 +26,7 @@ function refused(read: () => unknown): string {
  *  folder is alone. */
 function teller(game: FakeGame) {
   try {
-    return game.addMod("../hud/test/teller");
+    return game.addMod("../campaign-hud/test/teller");
   } catch (e) {
     if (/No such file|no mod\.toml/.test(String(e)))
       game.skip("needs the HUD mod's folder beside this one (its test/teller)");
