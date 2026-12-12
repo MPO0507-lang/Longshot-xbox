@@ -19,6 +19,15 @@ class U8Replay {
 public:
 
     bool patched(uint64_t page) const { return pages.count(page) != 0; }
+    void forget(uint64_t page) { pages.erase(page); }
+    // Whether every byte of [guest, guest + n), on one page, was written here.
+    bool covers(uint64_t guest, uint64_t n) const {
+        const auto it = pages.find(guest >> 12);
+        if (it == pages.end()) return false;
+        for (uint64_t i = 0; i < n; ++i)
+            if (!it->second.valid[(guest & 4095) + i]) return false;
+        return true;
+    }
     void write(uint64_t guest, const uint8_t* src, uint64_t n) {
         Page& p = pages[guest >> 12];
         for (uint64_t i = 0; i < n; ++i) {

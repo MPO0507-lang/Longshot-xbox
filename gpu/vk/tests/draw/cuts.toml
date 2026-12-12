@@ -672,8 +672,16 @@ name = "a capture being taken not waited out"
 replace = [["if (captures_taking) return u8_changed_left_out();", ""]]
 
 [[u8_live.mutant]]
+name = "a replay write vouches for the whole page"
+replace = [["if (replay_wrote(page) && u8_live_writes.covers(spans[i].first, spans[i].second - spans[i].first)) continue;", "if (replay_wrote(page)) continue;"]]
+
+[[u8_live.mutant]]
+name = "the replay's bytes not read as it wrote them"
+replace = [["else if (replay_wrote(guest >> 12)) u8_live_writes.apply(", "else if (false) u8_live_writes.apply("]]
+
+[[u8_live.mutant]]
 name = "the replay's own write refused"
-replace = [["r != u8_replay_pages.end() && r->second == gen) continue;", "false) continue;"]]
+replace = [["return r != u8_replay_pages.end() && r->second == page_gen(page);", "return false;"]]
 
 [u8_gpu_write]
 source = "gpu/vk/vk_replay.cpp"

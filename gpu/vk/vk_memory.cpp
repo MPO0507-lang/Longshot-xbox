@@ -342,9 +342,12 @@ U8Missing u8_missing;
 // (longshot, BeanBot's F2 on #3614; pools_mu) The pages the replay itself wrote on the CPU (guest_cpu_write: a copy or a report
 // with no import), at the generation each had then, on a card without 8-bit index buffers: the replay's write marks a page as
 // the game's do (nvn_gpu_write), and a capture made since takes it, while guest memory holds what a later draw of the
-// submission reads (memory_u8_read). Let go all at once past kU8ReplayPages: those pages' next reads are refused until copied
+// submission reads (memory_u8_read). The bytes themselves in u8_live_writes, for that generation: they vouch for those bytes
+// alone, not the rest of the page (BeanBot's F10 on #3614). Let go all at once past kU8ReplayPages (~19 MB of them): those
+// pages' next reads are refused until copied
 std::unordered_map<uint32_t, uint64_t> u8_replay_pages;
-constexpr size_t kU8ReplayPages = 1u << 16;
+U8Replay u8_live_writes;
+constexpr size_t kU8ReplayPages = 1u << 12;
 uint32_t generation = ~0u;
 uint64_t align = 4096;
 uint64_t max_import_size = UINT64_MAX;
@@ -8811,8 +8814,15 @@ void memory_u8_patch(uint64_t gpu, const void* src, uint64_t n) {
         if (guest) {
             if (auto* replay = u8_overlay(guest >> 12))
                 replay->write(guest, static_cast<const uint8_t*>(src) + off, k);
-            if (u8_replay_pages.size() >= kU8ReplayPages) u8_replay_pages.clear();
-            u8_replay_pages[(uint32_t)(guest >> 12)] = page_gen(guest >> 12);
+            const uint64_t gen = page_gen(guest >> 12);
+            auto r = u8_replay_pages.find((uint32_t)(guest >> 12));
+            if (r == u8_replay_pages.end()) {
+                if (u8_replay_pages.size() >= kU8ReplayPages) u8_replay_pages.clear(), u8_live_writes = {};
+                r = u8_replay_pages.emplace((uint32_t)(guest >> 12), gen).first;
+            } else if (r->second != gen) {   // (stamped since: the bytes written before are the game's page's no longer)
+                r->second = gen, u8_live_writes.forget(guest >> 12);
+            }
+            u8_live_writes.write(guest, static_cast<const uint8_t*>(src) + off, k);
         }
         off += k;
     }
@@ -8854,11 +8864,13 @@ static bool u8_changed_left_out() {
 /// only when nothing says it changed since: its generation the same across the read, the soft write watch's mark clear (read
 /// after the bytes, as late_read_same does), no capture scanned and not yet taken holding it. Else the read is
 /// refused for this submission, and the next capture copies the page. Marks and captures of the replay's own writes do not
-/// count (u8_replay_pages): a write of the game's to such a page before the next stamp is not told apart from them
+/// count for the bytes they wrote (u8_replay_pages, u8_live_writes): those are read as the replay wrote them, and a page whose
+/// read they cover whole needs no check; any other byte of the page is checked as above
 bool memory_u8_read(uint64_t gpu, void* dst, uint64_t n) {
     const bool watched = capture_on() && captures_seen.load(std::memory_order_relaxed);
     static thread_local std::vector<std::pair<uint64_t, uint64_t>> pages;   // (a page, and its generation before the read)
-    pages.clear();
+    static thread_local std::vector<std::pair<uint64_t, uint64_t>> spans;    // (and the guest bytes read on it, [lo, hi))
+    pages.clear(), spans.clear();
     const auto each_piece = [&](auto&& f) {
         for (uint64_t off = 0; off < n;) {
             const uint64_t guest = host->gpu_guest(gpu + off);
@@ -8869,24 +8881,34 @@ bool memory_u8_read(uint64_t gpu, void* dst, uint64_t n) {
     };
     if (watched) {
         std::lock_guard lk(pools_mu);
-        each_piece([&](uint64_t guest, uint64_t, uint64_t) {
-            if (guest && (guest >> 12) < kPages && (pages.empty() || pages.back().first != guest >> 12))
-                pages.push_back({guest >> 12, page_gen(guest >> 12)});
+        each_piece([&](uint64_t guest, uint64_t, uint64_t k) {
+            if (!guest || (guest >> 12) >= kPages) return;
+            if (!pages.empty() && pages.back().first == guest >> 12) {
+                spans.back() = {std::min(spans.back().first, guest), std::max(spans.back().second, guest + k)};
+                return;
+            }
+            pages.push_back({guest >> 12, page_gen(guest >> 12)});
+            spans.push_back({guest, guest + k});
         });
     }
     if (!memory_read_as_submitted(gpu, dst, n)) return false;
     {
         std::lock_guard lk(pools_mu);
+        const auto replay_wrote = [](uint64_t page) {   // (the replay's bytes on it are this generation's)
+            const auto r = u8_replay_pages.find((uint32_t)page);
+            return r != u8_replay_pages.end() && r->second == page_gen(page);
+        };
         each_piece([&](uint64_t guest, uint64_t off, uint64_t k) {
-            if (guest)
-                if (auto* replay = u8_overlay(guest >> 12))
-                    replay->apply(guest, static_cast<uint8_t*>(dst) + off, k);
+            if (!guest) return;
+            if (auto* replay = u8_overlay(guest >> 12)) replay->apply(guest, static_cast<uint8_t*>(dst) + off, k);
+            else if (replay_wrote(guest >> 12)) u8_live_writes.apply(guest, static_cast<uint8_t*>(dst) + off, k);
         });
         size_t live = 0;
-        for (const auto& [page, gen] : pages) {
+        for (size_t i = 0; i < pages.size(); i++) {
+            const auto [page, gen] = pages[i];
             if (page_gen(page) != gen) return u8_changed_left_out();   // (stamped across the read: a take, a collection)
             if (!u8_read_live(page)) continue;
-            if (const auto r = u8_replay_pages.find((uint32_t)page); r != u8_replay_pages.end() && r->second == gen) continue;
+            if (replay_wrote(page) && u8_live_writes.covers(spans[i].first, spans[i].second - spans[i].first)) continue;
             const std::pair<uint64_t, uint64_t> keep{page, gen};
             pages[live++] = keep;
         }

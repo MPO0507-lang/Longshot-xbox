@@ -47,7 +47,7 @@ static bool u8_read_live(uint64_t page) { return idx(page) >= kPagesHere || !kep
 static U8Replay* u8_overlay(uint64_t page) { return u8_read_live(page) ? nullptr : &kept[idx(page)].replay; }
 static std::unordered_map<uint32_t, uint64_t> u8_replay_pages;
 static U8Replay u8_live_writes;   // (the replay's own bytes on pages no kept capture holds)
-constexpr size_t kU8ReplayPages = 1u << 16;
+constexpr size_t kU8ReplayPages = 1u << 12;
 static int left_out;
 static bool u8_changed_left_out() { left_out++; return false; }
 static int during_read;   // (a page stamped while the bytes are read: a take or a collection on another thread)
