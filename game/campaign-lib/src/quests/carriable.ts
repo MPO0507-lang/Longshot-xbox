@@ -38,7 +38,6 @@ export type Carriable = {
   readonly wakes: number;
 };
 
-const MAP = /^[a-z][a-z0-9-]{0,63}$/;
 /** A game actor's name. */
 const ACTOR = /^[A-Z][A-Za-z0-9_]{0,63}$/;
 
@@ -58,7 +57,8 @@ function readCarriable(o: { readonly [key: string]: Json }, at: At): Carriable {
     scale: optional(o, "scale", at, (x, a) => number(x, a, { min: 0.05, max: 20 })) ?? 1,
     offset: optional(o, "offset", at, (x, a) => point(x, a, -5, 5)) ?? [0, 0, 0],
     by: optional(o, "by", at, (x, a) => text(x, a, { pattern: ACTOR })) ?? "Animal_Cucco",
-    home: { map: text(h.map, ha.field("map"), { pattern: MAP }), at: point(h.at, ha.field("at")) },
+    // (a campaign map's id, as data/maps names it: its game name is made of its words, so "meadow-" or "a--b" has none)
+    home: { map: text(h.map, ha.field("map"), { pattern: ID, max: 64 }), at: point(h.at, ha.field("at")) },
     within: optional(o, "within", at, (x, a) => number(x, a, { min: 0.5, max: 20 })) ?? 2.5,
     lost: optional(o, "lost", at, (x, a) => number(x, a, { min: 1, max: 1000 })) ?? 15,
     wakes: optional(o, "wakes", at, (x, a) => number(x, a, { min: 0.5, max: 20 })) ?? 3,

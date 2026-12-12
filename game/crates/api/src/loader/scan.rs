@@ -37,6 +37,7 @@ impl Loader {
                         system: true,
                         native: Some(k),
                         problem: None,
+                        inline_of: None,
                     });
                 }
                 Err(why) => {
@@ -53,6 +54,7 @@ impl Loader {
                         system: true,
                         native: Some(k),
                         problem: None,
+                        inline_of: None,
                     });
                 }
             }
@@ -98,6 +100,7 @@ impl Loader {
                 system: false,
                 native: None,
                 problem: None,
+                inline_of: None,
             };
             {
                 const NAME: &str = manifest::file::NAME;
