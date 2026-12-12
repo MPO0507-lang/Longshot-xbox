@@ -556,41 +556,15 @@ hintWhen = [
 ]
 type = "choice"
 options = [
-<<<<<<< HEAD
   { label = "Game's own", hint = "The game's own network." },
   { label = "NVIDIA DLSS", hint = "NVIDIA's, from a smaller 3D. Softer than the game's own: set Sharpness to around 50–80%. Things that move by themselves can trail for now.", needs = "dlss" },
-  { label = "NVIDIA DLAA", hint = "NVIDIA's, the 3D at full size with its edges smoothed; the slowest. Softer than the game's own: set Sharpness to around 50–80%. Things that move by themselves can trail for now.", needs = "dlaa" },
   { label = "AMD FSR 3.1", hint = "AMD's, from a smaller 3D, on any GPU: built from AMD's own shaders. Things that move by themselves can trail for now.", needs = "fsr3" },
   { label = "AMD FSR 4", hint = "AMD's machine-learned upscaler, from a smaller 3D, with AMD's files beside the game. Things that move by themselves can trail for now.", needs = "fsr4" },
-  { label = "AMD FSR 4 Native AA", hint = "AMD's machine-learned upscaler, the 3D at full size with its edges smoothed; the slowest.", needs = "fsr4Aa" },
-  { label = "Off (no upscaling)", hint = "No upscaler, not even the game's network: the 3D is stretched to the output with a plain linear filter. The fastest choice and the roughest picture, softer below 100%: edges are smoothed only as the Anti-aliasing row says." },
   { label = "Intel XeSS", hint = "Intel's machine-learned upscaler, from a smaller 3D, with Intel's libxess.dll beside the game. Things that move by themselves can trail for now.", needs = "xess" },
-  { label = "Intel XeSS Native AA", hint = "Intel's machine-learned upscaler, the 3D at full size with its edges smoothed; the slowest.", needs = "xessAa" },
   { label = "Snapdragon GSR 2", hint = "Qualcomm's lightweight upscaler, from a smaller 3D, on any GPU. Things that move by themselves can trail for now.", needs = "sgsr2" },
   { label = "MAKO Scaler", hint = "MAKO's lightweight spatial upscaler, from a smaller 3D, on any GPU. Each frame on its own: edges are smoothed only as the Anti-aliasing row says. Sharpness sets how crisp it is." },
+  { label = "Off (no upscaling)", hint = "No upscaler, not even the game's network: the 3D is stretched to the output with a plain linear filter. The fastest choice and the roughest picture, softer below 100%: edges are smoothed only as the Anti-aliasing row says." },
 ]
-=======
-  "Game's own",
-  "NVIDIA DLSS",
-  "AMD FSR 3.1",
-  "AMD FSR 4",
-  "Intel XeSS",
-  "Snapdragon GSR 2",
-  "MAKO Scaler",
-  "Off (no upscaling)",
-]
-hints = [
-  "The game's own network.",
-  "NVIDIA's, from a smaller 3D. Softer than the game's own: set Sharpness to around 50–80%. Things that move by themselves can trail for now.",
-  "AMD's, from a smaller 3D, on any GPU: built from AMD's own shaders. Things that move by themselves can trail for now.",
-  "AMD's machine-learned upscaler, from a smaller 3D, with AMD's files beside the game. Things that move by themselves can trail for now.",
-  "Intel's machine-learned upscaler, from a smaller 3D, with Intel's libxess.dll beside the game. Things that move by themselves can trail for now.",
-  "Qualcomm's lightweight upscaler, from a smaller 3D, on any GPU. Things that move by themselves can trail for now.",
-  "MAKO's lightweight spatial upscaler, from a smaller 3D, on any GPU. Each frame on its own: edges are smoothed only as the Anti-aliasing row says. Sharpness sets how crisp it is.",
-  "No upscaler, not even the game's network: the 3D is stretched to the output with a plain linear filter. The fastest choice and the roughest picture, softer below 100%: edges are smoothed only as the Anti-aliasing row says.",
-]
-choiceNeeds = ["", "dlss", "fsr3", "fsr4", "xess", "sgsr2", "", ""]
->>>>>>> 797f2faea (refactor(upscaler): unify 100% Native AA, start DRS at 100%, and shrink status ABI)
 label = "Upscaler"
 help = "What scales the 3D up to the Output resolution. DLSS, FSR, XeSS and GSR 2 also do anti-aliasing: for it at full size (DLAA, native AA), turn Dynamic resolution off and set Render resolution to 100%."
 store = "options"
@@ -714,8 +688,7 @@ place = { tab = "graphics", section = "resolution", order = 35 }
 [[settings]]
 id = "drs_min_scale"
 hintWhen = [
-  { when = "dlss == 1 && value == 1", text = "NVIDIA DLSS does not support 42%, so Dynamic resolution stops at 50% here. Choose 33% for a lower floor on DLSS." },
-  { when = "dlss == 0 && value <= 1", text = "Game's own goes no lower than 50%, so Dynamic resolution stops at 50% here. 33% works with the other upscalers, 42% with all but NVIDIA DLSS." },
+  { when = "drsMin.clamped != 0", from = "drsMin.clampedHint" },
 ]
 type = "choice"
 options = [

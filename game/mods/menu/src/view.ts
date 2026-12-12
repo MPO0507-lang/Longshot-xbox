@@ -7,7 +7,7 @@ import type { SettingsHostDecl, SettingsHostRow } from "longshot/settings-host";
 import { OWN, PAGES, PICK_VALUES, TABS } from "./layout.ts";
 import type { Panel } from "./layout.ts";
 import type { ModsEntry, ModsPlace } from "./mods.ts";
-import { UPSCALER, snapTwelfth, twelfthsOf, upscalerSpec } from "./upscaler_spec.ts";
+import { UPSCALER, effectiveDrsMinTwelfth, hasTwelfth, snapTwelfth, twelfthsOf, upscalerSpec } from "./upscaler_spec.ts";
 
 export { UPSCALER };
 
@@ -714,6 +714,39 @@ export function resolutionChoices(
     index = found >= 0 ? found : 0;
   }
   return { choices, index };
+}
+
+/** Pickable `drs_min_scale` option indices (`0..=5`, mapping to twelfths `4..=9`) supported by `upscaler`. */
+export function drsMinStops(upscaler: number): readonly number[] {
+  const mask = upscalerSpec(upscaler).supportedTwelfths;
+  const out: number[] = [];
+  for (let opt = 0; opt <= 5; opt++) {
+    if (hasTwelfth(mask, opt + 4))
+      out.push(opt);
+  }
+  return out;
+}
+
+/** Effective `drs_min_scale` option index (`0..=5`) for `savedOpt` under `upscaler`, matching C++/Rust `effective_drs_min_twelfth`. */
+export function effectiveDrsMin(upscaler: number, savedOpt: number): number {
+  const savedTwelfth = savedOpt >= 0 && savedOpt <= 5 ? savedOpt + 4 : 6;
+  return effectiveDrsMinTwelfth(upscalerSpec(upscaler), savedTwelfth) - 4;
+}
+
+/** Filtered `Dynamic res. min.` choices and active index for `upscaler`, highlighting the effective floor when `savedOpt`
+ *  is unsupported on the active engine without mutating the saved disk preference. */
+export function drsMinChoices(
+  d: SettingsHostDecl,
+  upscaler: number,
+  savedOpt: number,
+  _s?: SettingsHostRow,
+  stopLabels?: readonly string[],
+): { readonly values: readonly number[]; readonly options: readonly string[]; readonly index: number } {
+  const values = drsMinStops(upscaler);
+  const options = values.map((v, i) => stopLabels?.[i] ?? d.choices[v - d.lo] ?? `${percentOfTwelfth(v + 4)}%`);
+  const eff = effectiveDrsMin(upscaler, savedOpt);
+  const found = values.indexOf(eff);
+  return { values, options, index: found >= 0 ? found : 0 };
 }
 
 /** A row's values from lo to hi in its steps, at most `most` (null past that). */

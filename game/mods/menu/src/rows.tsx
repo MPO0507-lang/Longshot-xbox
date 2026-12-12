@@ -12,8 +12,8 @@ import { keptRow, useDecls, useRow, useRows, useStatus, useStatusOf } from "long
 import { t } from "longshot/i18n";
 import { BIND, CHOICES, CHOICE_OPTIONS, choiceMost, CUSTOM_OUTPUT_SIZE, FIXED_RESOLUTION_DEFAULT, OUTPUT_RES, RECORDING_ROWS, UPSCALER, askingOf,
   bindValue,
-  countPageOf, fitHelp, helpOf, micTexts, ownedOf, pageKeys, pageLines, pickPage,
-  resolutionChoices, resolutionStopValues, rowState, shownOrder, snapRenderResolution, swapOf,
+  countPageOf, drsMinChoices, drsMinStops, effectiveDrsMin, fitHelp, helpOf, micTexts, ownedOf, pageKeys, pageLines,
+  pickPage, resolutionChoices, resolutionStopValues, rowState, shownOrder, snapRenderResolution, swapOf,
   upscalerEngines, upscalerLabels, valueKeyOf, valuesOf } from "./view.ts";
 import { lay, set, settle, st, textsOf, withNote } from "./shared.ts";
 import type { Go } from "./shared.ts";
@@ -82,6 +82,31 @@ function ResolutionRow({ d, s, style, focus }: RowProps) {
           const picked = choices[i];
           if (picked)
             set(d, picked.resolution);
+        }} />
+    </Field>
+  );
+}
+
+function DrsMinRow({ d, s, style, focus }: RowProps) {
+  const dlssRow = useRow("dlss");
+  if (!dlssRow)
+    return <ChoiceRow d={d} s={s} style={style} focus={focus} go={() => {}} />;
+  const upscaler = dlssRow.value;
+  const stops = drsMinStops(upscaler);
+  const labels = textsOf(d, stops).map((text, i) => withNote(d, s, stops[i]!, text));
+  const { values, options, index } = drsMinChoices(d, upscaler, s.value, s, labels);
+  const help = helpOf(d, s);
+  const disabled = s.fixed || s.locked !== "";
+  const resetOpt = effectiveDrsMin(upscaler, d.default);
+  return (
+    <Field label={d.label} style={style}>
+      <Choice label={d.label} focusKey={d.key} autoFocus={focus} help={help} disabled={disabled}
+        options={options} value={index}
+        onReset={() => set(d, resetOpt)}
+        onChange={(i) => {
+          const picked = values[i];
+          if (picked !== undefined)
+            set(d, picked);
         }} />
     </Field>
   );
@@ -373,6 +398,7 @@ function SettingLineOf(props: RowProps): UiNode {
         }} />;
     case "choice": {
       const RowComp = props.hasDlss && d.key === "resolution" && d.lo === 4 && d.hi === 12 ? ResolutionRow
+        : props.hasDlss && d.key === "drs_min_scale" ? DrsMinRow
         : d.key === "dlss" && d.lo === 0 ? UpscalerRow : d.key === OUTPUT_RES ? OutputResRow : ChoiceRow;
       if (d.verb) {
         // (a choice a press acts on: its verb a row of its own under it)

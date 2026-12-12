@@ -744,8 +744,6 @@ fn drs_min_rounds_height_up_and_resolution_options_are_ascending() {
 /// unsupported by the active upscaler, and stays clear when supported.
 #[test]
 fn drs_min_clamped_hint_explains_saved_to_effective_floor() {
-    const HINT: &str =
-        "Saved %d%% -> %d%% on %s. Your saved %d%% returns when you switch back to an upscaler that supports it.";
     let d = declared();
     let mut a = At::new();
 
@@ -754,7 +752,7 @@ fn drs_min_clamped_hint_explains_saved_to_effective_floor() {
     assert_eq!(a.hint(&d, "drs_min_scale", 0), None, "DLSS supports 33%");
     assert_eq!(
         a.hint(&d, "drs_min_scale", 1),
-        Some(with(HINT, vec![json!(42), json!(50), t("NVIDIA DLSS"), json!(42)])),
+        Some(with(super::facts::DRS_MIN_CLAMPED_HINT, vec![json!(42), json!(50), t("NVIDIA DLSS"), json!(42)])),
         "DLSS clamps saved 42% to 50%"
     );
     assert_eq!(a.hint(&d, "drs_min_scale", 2), None, "DLSS supports 50%");
@@ -763,12 +761,12 @@ fn drs_min_clamped_hint_explains_saved_to_effective_floor() {
     a.settings.insert("dlss", 0);
     assert_eq!(
         a.hint(&d, "drs_min_scale", 0),
-        Some(with(HINT, vec![json!(33), json!(50), t("Game's own"), json!(33)])),
+        Some(with(super::facts::DRS_MIN_CLAMPED_HINT, vec![json!(33), json!(50), t("Game's own"), json!(33)])),
         "Game's own clamps saved 33% to 50%"
     );
     assert_eq!(
         a.hint(&d, "drs_min_scale", 1),
-        Some(with(HINT, vec![json!(42), json!(50), t("Game's own"), json!(42)])),
+        Some(with(super::facts::DRS_MIN_CLAMPED_HINT, vec![json!(42), json!(50), t("Game's own"), json!(42)])),
         "Game's own clamps saved 42% to 50%"
     );
     assert_eq!(a.hint(&d, "drs_min_scale", 2), None, "Game's own supports 50%");
@@ -777,5 +775,34 @@ fn drs_min_clamped_hint_explains_saved_to_effective_floor() {
     a.settings.insert("dlss", 3);
     for opt in 0..=5 {
         assert_eq!(a.hint(&d, "drs_min_scale", opt), None, "FSR 4 supports option {opt}");
+    }
+}
+
+/// Every `Names::text()` template key (including `DRS_MIN_CLAMPED_HINT`) has a non-empty translation across all 13
+/// menu locale files.
+#[test]
+fn drs_min_clamped_hint_translated_in_all_13_locales() {
+    let dir = format!("{}/../../mods/menu/strings", env!("CARGO_MANIFEST_DIR"));
+    let mut locales: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)
+        .expect("strings dir")
+        .map(|e| e.expect("entry").path())
+        .filter(|p| p.extension().is_some_and(|e| e == "json"))
+        .collect();
+    locales.sort();
+    assert_eq!(locales.len(), 13, "expected 13 menu locale files");
+    for path in locales {
+        let table: serde_json::Map<String, J> =
+            serde_json::from_slice(&std::fs::read(&path).expect("locale json")).expect("json");
+        let val = table
+            .get(super::facts::DRS_MIN_CLAMPED_HINT)
+            .and_then(J::as_str)
+            .unwrap_or_else(|| panic!("{} missing DRS_MIN_CLAMPED_HINT", path.display()));
+        assert!(!val.is_empty(), "{} has empty DRS_MIN_CLAMPED_HINT", path.display());
+        assert_ne!(
+            val,
+            super::facts::DRS_MIN_CLAMPED_HINT,
+            "{} left DRS_MIN_CLAMPED_HINT untranslated",
+            path.display()
+        );
     }
 }

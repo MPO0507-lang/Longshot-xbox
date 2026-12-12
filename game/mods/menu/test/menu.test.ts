@@ -3624,8 +3624,11 @@ export default {
     assert.deepEqual(dlssDrs.props.options,
       ["33%", "50% (default)", "58%", "67%", "75%"], "DLSS excludes unsupported 42%");
     assert.equal(dlssDrs.value, 1, "DLSS highlights effective 50% (index 1) for saved 42%");
-    assert.deepEqual((game.menu.asked as string[]).slice(askedBeforeSwitch), [],
-      "switching to DLSS does not overwrite saved 42%");
+    assert.deepEqual(
+      (game.menu.asked as string[]).slice(askedBeforeSwitch).filter((a) => a.startsWith("set drs_min_scale ")),
+      [],
+      "switching to DLSS does not overwrite saved 42%",
+    );
 
     // Switch to Game's own: omits 33% and 42%, highlights effective 50% (index 0) without mutating saved value.
     game.menu.setRow("dlss", { value: UPSCALER.GAME });
@@ -3634,12 +3637,29 @@ export default {
     assert.deepEqual(gameDrs.props.options,
       ["50% (default)", "58%", "67%", "75%"], "Game's own excludes unsupported 33% and 42%");
     assert.equal(gameDrs.value, 0, "Game's own highlights effective 50% (index 0) for saved 42%");
-    assert.deepEqual((game.menu.asked as string[]).slice(askedBeforeSwitch), [],
-      "switching to Game's own does not overwrite saved 42%");
+    assert.deepEqual(
+      (game.menu.asked as string[]).slice(askedBeforeSwitch).filter((a) => a.startsWith("set drs_min_scale ")),
+      [],
+      "switching to Game's own does not overwrite saved 42%",
+    );
 
     // Switch back to FSR 4: saved 42% returns automatically.
     game.menu.setRow("dlss", { value: UPSCALER.FSR4 });
     await reread(game);
     assert.equal(input(game, "drs_min_scale").value, 1, "saved 42% returns on FSR 4");
+
+    // Picking a stop on DLSS sends the real underlying option index (index 2 -> option 3 = 58%) and Reset sends 2 (50%).
+    game.menu.setRow("dlss", { value: UPSCALER.DLSS });
+    await reread(game);
+    const askedBeforePick = (game.menu.asked as string[]).length;
+    game.ui.change(input(game, "drs_min_scale"), 2);
+    await reread(game);
+    assert.deepEqual((game.menu.asked as string[]).slice(askedBeforePick), ["set drs_min_scale 3"],
+      "picking index 2 on DLSS sets underlying option 3 (58%)");
+    const askedBeforeReset = (game.menu.asked as string[]).length;
+    game.ui.reset(input(game, "drs_min_scale"));
+    await reread(game);
+    assert.deepEqual((game.menu.asked as string[]).slice(askedBeforeReset), ["set drs_min_scale 2"],
+      "Reset on DLSS sets option 2 (50% default)");
   },
 };

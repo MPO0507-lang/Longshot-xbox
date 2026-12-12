@@ -44,6 +44,10 @@ pub const STATUS: &[&str] = &[
 /// Dynamic res. min.'s choices (33%, 42%, 50%, 58%, 67%, 75%) in twelfths of the output.
 pub const DRS_MIN_TWELFTHS: [u32; 6] = [4, 5, 6, 7, 8, 9];
 
+/// Dynamic res. min. `hintWhen` template when the saved floor is unsupported by the active upscaler.
+pub const DRS_MIN_CLAMPED_HINT: &str =
+    "Saved %d%% -> %d%% on %s. Your saved %d%% returns when you switch back to an upscaler that supports it.";
+
 /// The computed facts: each a value worked out from others, with the names it reads (its row's dependencies).
 /// `"dlss5_*"` stands for every row of DLSS 5's preset, `"sim_turf_*"` for every row of the turf's, `"rt_*"` for every row of
 /// the Ray tracing preset's.
@@ -88,6 +92,9 @@ pub const COMPUTED: &[(&str, &[&str])] = &[
     // resolution draws it under the Upscaler, not snapped to the fixed ladder)
     ("drsMin.w", &["value", "status.pictureSize", "dlss"]),
     ("drsMin.h", &["value", "status.pictureSize", "dlss"]),
+    // (1 when Dynamic res. min.'s saved floor is clamped by the active upscaler, and its structured hint text)
+    ("drsMin.clamped", &["value", "dlss"]),
+    ("drsMin.clampedHint", &["value", "dlss"]),
     // (1 when the active upscaler supports neural rendering, from UpscalerSpec)
     ("upscaler.supportsNr", &["dlss"]),
     // (a text: the row's own line with why DLSS, FSR 4 and XeSS are not offered, each after it)
@@ -254,6 +261,16 @@ pub fn output_compare(z: &host_sys::settings_link::LsSize, native: Option<&host_
 }
 
 impl Ctx<'_> {
+    fn drs_min_pair(&self) -> Option<(&'static host_sys::upscaler_spec::UpscalerSpec, u8, u8)> {
+        let &saved = usize::try_from(self.value).ok().and_then(|v| DRS_MIN_TWELFTHS.get(v))?;
+        let saved = u8::try_from(saved).ok()?;
+        let idx = usize::try_from((self.setting)("dlss").unwrap_or(0)).unwrap_or(0);
+        let spec =
+            host_sys::upscaler_spec::UPSCALER_SPECS.get(idx).unwrap_or(&host_sys::upscaler_spec::UPSCALER_SPECS[0]);
+        let eff = host_sys::upscaler_spec::effective_drs_min_twelfth(spec, i64::from(saved));
+        Some((spec, saved, eff))
+    }
+
     fn computed(&self, name: &str) -> Option<Val> {
         let get = |k: &str| (self.setting)(k);
         Some(match name {
@@ -329,23 +346,15 @@ impl Ctx<'_> {
             }
             "drsMin.w" | "drsMin.h" => {
                 // (Dynamic resolution's floor share of the picture's whole size (picture_size), rounded up on both
-                // axes matching C++ share_size, clamped by the active running upscaler's spec)
-                let Some(&k) = usize::try_from(self.value).ok().and_then(|v| DRS_MIN_TWELFTHS.get(v)) else {
+                // axes matching C++ share_size, clamped by the active upscaler's spec)
+                let Some((_, _, eff)) = self.drs_min_pair() else {
                     return Some(Val::Int(0));
                 };
-                let running = self
-                    .status
-                    .and_then(|s| (s.running_upscaler > 0).then(|| usize::from(s.running_upscaler - 1)))
-                    .or_else(|| usize::try_from(get("dlss").unwrap_or(0)).ok())
-                    .unwrap_or(0);
-                let spec = host_sys::upscaler_spec::UPSCALER_SPECS
-                    .get(running)
-                    .unwrap_or(&host_sys::upscaler_spec::UPSCALER_SPECS[0]);
-                let k = host_sys::upscaler_spec::effective_drs_min_twelfth(spec, i64::from(k));
                 let full = self.status.map_or([0, 0], |s| [u32::from(s.picture_size[0]), u32::from(s.picture_size[1])]);
-                let (w, h) = host_sys::scale_twelfth::size_of_twelfth(full[0], full[1], i64::from(k));
+                let (w, h) = host_sys::scale_twelfth::size_of_twelfth(full[0], full[1], i64::from(eff));
                 Val::Int(i64::from(if name == "drsMin.h" { h } else { w }))
             }
+            "drsMin.clamped" => Val::Int(self.drs_min_pair().map_or(0, |(_, saved, eff)| i64::from(eff != saved))),
             "upscaler.supportsNr" => {
                 let idx = usize::try_from(get("dlss").unwrap_or(0)).unwrap_or(0);
                 let spec = host_sys::upscaler_spec::UPSCALER_SPECS
@@ -396,6 +405,18 @@ impl Names for Ctx<'_> {
 
     fn text(&self, name: &str) -> Option<J> {
         match name {
+            "drsMin.clampedHint" => {
+                let (spec, saved, eff) = self.drs_min_pair()?;
+                if eff == saved {
+                    return None;
+                }
+                let saved_pct = host_sys::scale_twelfth::percent_of_twelfth(i64::from(saved));
+                let eff_pct = host_sys::scale_twelfth::percent_of_twelfth(i64::from(eff));
+                Some(with(
+                    DRS_MIN_CLAMPED_HINT,
+                    vec![json!(saved_pct), json!(eff_pct), text_json(spec.label), json!(saved_pct)],
+                ))
+            }
             // (the game's own network: why DLSS, FSR 4 and XeSS are not offered, each after its own line)
             "upscalers.whyLine" => Some(self.caps.map_or_else(
                 || self.hint.clone(),
