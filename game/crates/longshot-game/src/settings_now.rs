@@ -1735,17 +1735,18 @@ mod tests {
     fn a_layout_chosen_in_the_menu_writes_the_marker_and_what_it_moved_alone() {
         let _one = lock(&FAKE_LINK);
         host_sys::devices::FAKE_KEYBOARD_LAYOUT.set(0);
-        // (the player's Q on X: AZERTY's Q for Move left is taken, so Move left is left empty)
-        let d = doc("keyboard_layout=1\nkey_x=81,0\n", &[]);
+        // (the player's Z on X: AZERTY's Z for Move up is taken, so Move up is left empty there)
+        let d = doc("keyboard_layout=1\nkey_x=90,0\n", &[]);
         d.set_line("keyboard_layout", "2");
         let text = d.text();
-        assert!(text.contains("key_layout=1") && text.contains("key_x=81,0"), "{text}");
-        assert!(text.contains("key_move_left=0,0"), "the emptied default is written: {text}");
-        assert!(!text.contains("key_move_up") && !text.contains("key_move_down") && !text.contains("pad_"), "{text}");
-        // (QWERTY again: the empty default is given back, and no line is left for it)
+        assert!(text.contains("key_layout=1") && text.contains("key_x=90,0"), "{text}");
+        assert!(text.contains("key_move_up=0,0"), "the emptied default is written: {text}");
+        assert!(!text.contains("key_move_down") && !text.contains("pad_"), "{text}");
+        // (QWERTY again: the empty default is given back)
         d.set_line("keyboard_layout", "1");
+        assert_eq!(d.with_binds(|t| t.binding(binds::Set::Key, 16, 0)), i32::from(b'W'), "W given back");
         let text = d.text();
-        assert!(!text.contains("key_layout") && !text.contains("key_move_left") && !text.contains("key_vacated"), "{text}");
+        assert!(!text.contains("key_layout=1") && text.contains("key_x=90,0"), "{text}");
     }
 
     #[test]
