@@ -44,6 +44,19 @@ export default {
     assert.ok(second, "row 2 is shown");
   },
 
+  "the mouse wheel scrolls the list": async (game, assert) => {
+    await game.frames(2);
+    const list = game.ui.find({ kind: "List" });
+    const offset = () => game.ui.scroll(list).offset;
+    game.ui.wheel("Row 1", 3);   // three notches down, over a row of it
+    await game.frames(30);       // (each notch glides)
+    assert.ok(Math.abs(offset() - 300) < 1, `three notches: ${offset()} px`);
+    assert.ok(all(game.ui.tree()).some((n) => n.text === "Row 9"), "the rows further down are rendered");
+    game.ui.wheel(null, -3);     // back up, where the pointer is
+    await game.frames(30);
+    assert.ok(offset() < 1, `back at the top: ${offset()} px`);
+  },
+
   "the screen draws": async (game, assert) => {
     await game.frames(2);
     const png = game.ui.snapshot();

@@ -45,6 +45,9 @@ struct Inner {
     batches: std::collections::HashMap<String, (u64, J)>,
     /// Each World root's place as the main thread last told it (none: not shown), by its mod's serial and its id.
     worlds: std::collections::HashMap<(u32, u32), Option<game_ui::core::WorldPlace>>,
+    /// Where the test last put the pointer on the picture (a hover, a press, a drag, the wheel; none: off it, or never
+    /// put): where `game.ui.wheel(null)` turns the wheel. A frame's own present moves no pointer.
+    pointer: Option<[f32; 2]>,
 }
 
 impl Default for Inner {
@@ -62,6 +65,7 @@ impl Default for Inner {
             theme_resets: 0,
             batches: std::collections::HashMap::new(),
             worlds: std::collections::HashMap::new(),
+            pointer: None,
         }
     }
 }
@@ -134,6 +138,9 @@ impl FakeUi {
             if let Some(h) = &g.host {
                 input.flags |= flag::MENU_OPEN | flag::HOSTED;
                 input.host = Some(h.clone());
+            }
+            if input.flags & flag::POINTER_IN != 0 {
+                g.pointer = Some(input.pointer);
             }
             if let Some(f) = g.core.tick(&input, g.size[0], g.size[1]) {
                 draw(g, f);
@@ -351,13 +358,39 @@ impl FakeUi {
             "hover" => {
                 // (null: the pointer off the picture, over no window)
                 let (p, flags) = match a {
-                    J::Null => ([-100.0, -100.0], 0),
+                    J::Null => {
+                        with(|g| g.pointer = None);
+                        ([-100.0, -100.0], 0)
+                    }
                     t => {
                         let key = self.target(t)?;
                         (with(|g| g.core.middle_of(key)).ok_or("game.ui.hover: it is not drawn")?, flag::POINTER_IN)
                     }
                 };
                 self.tick(&Input { flags, pointer: p, ..Input::default() });
+                Ok(J::Null)
+            }
+            // (the player turns the mouse wheel over a node's middle (the pointer moved there first), or where the pointer
+            //  is (null): { target, notches }, notches down positive)
+            "wheel" => {
+                let notches = a["notches"].as_f64().filter(|n| n.is_finite() && *n != 0.0 && n.abs() <= 100.0).ok_or(
+                    "game.ui.wheel(target, notches): notches down (up: negative), not 0, at most 100 either way",
+                )?;
+                let p = match &a["target"] {
+                    J::Null => with(|g| g.pointer)
+                        .ok_or("game.ui.wheel(null): the pointer is off the picture: give a target, or hover() one")?,
+                    t => {
+                        let key = self.target(t)?;
+                        let p = with(|g| g.core.middle_of(key)).ok_or("game.ui.wheel: it is not drawn")?;
+                        self.tick(&Input { flags: flag::POINTER_IN, pointer: p, ..Input::default() });
+                        p
+                    }
+                };
+                // (the UI's input has the wheel in lines, up positive, as the renderer gives it: a whole one a mouse's
+                //  notch, which flings what scrolls; a fraction a touchpad's, followed 1:1)
+                #[allow(clippy::cast_possible_truncation)]
+                let wheel = [0.0, -notches as f32];
+                self.tick(&Input { flags: flag::POINTER_IN, pointer: p, wheel, ..Input::default() });
                 Ok(J::Null)
             }
             "hovered" => Ok(json!(with(|g| g.core.hovered()).map(|k| k.1))),

@@ -645,6 +645,14 @@
       /** The pointer moved onto a node's middle (null: off every window); hovered() is the control it hovers, or null. */
       hover: (target) => { call("ui.hover", target === null ? null : uiTarget(target)); },
       hovered: () => call("ui.hovered"),
+      /** The player turns the mouse wheel over target's middle (the pointer moved there first), or where the pointer is
+       *  (null or none: where the last hover, press, click or drag left it), by notches (1 by default; down positive, up
+       *  negative). It scrolls the Scroll or List under it, as in the game: a whole number is a mouse's notches, which
+       *  fling it (each glides 100 virtual px over the next frames); a fraction is a touchpad's move, followed at once
+       *  (40 virtual px a unit), then a short glide as the fingers lift. */
+      wheel: (target, notches) => {
+        call("ui.wheel", { target: target == null ? null : uiTarget(target), notches: notches ?? 1 });
+      },
       /** What the help card beside the menu shows now: the focused control's label and help, or the hovered row's. */
       help: () => call("ui.help"),
       /** The row the focus lights now (the keys' and the pad's mode: a labelled row's whole box), by its id, or null. */

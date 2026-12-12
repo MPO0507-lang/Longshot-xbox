@@ -1365,6 +1365,52 @@ mount(jsx(Window, { title: "Dbg", children: jsx(Text, { children: "inside" }) })
     assert_eq!(status_of(&r, "its key toggles the page").status, Status::Passed, "{r:#?}");
 }
 
+/// `game.ui.wheel` turns the mouse wheel as the renderer gives it to the UI: over a node it scrolls the Scroll under
+/// it, a notch's fling gliding about 100 virtual px; a fraction is a touchpad's move, followed at once; with no target it
+/// turns where the pointer was left, and it says why when the pointer is off the picture or the notches are none.
+#[test]
+fn the_wheel_scrolls_the_scroll_under_the_pointer() {
+    let s = a_mod(
+        "wheel",
+        r#"import { Scroll, Text, Window, mount, styles } from "longshot/ui";
+import { jsx } from "longshot/ui/jsx-runtime";
+const st = styles({ box: { size: { height: 200 } } });
+const lines = Array.from({ length: 60 }, (_, i) => jsx(Text, { children: `Line ${i}` }, i));
+mount(jsx(Window, { title: "W", children: jsx(Scroll, { style: st.box, children: lines }) }), { open: true });"#,
+        r#"export default {
+  "the wheel": async (game, assert) => {
+    await game.frames(2);
+    const box = game.ui.find({ kind: "Scroll" });
+    const at = () => game.ui.scroll(box).offset;
+    assert.equal(at(), 0, "at the top");
+    // (two notches over a line of it: a fling, which glides)
+    game.ui.wheel("Line 1", 2);
+    await game.frames(60);
+    assert.ok(Math.abs(at() - 200) < 1, `two notches down: ${at()}`);
+    // (half a unit where the pointer is: a touchpad's move, there at once)
+    game.ui.wheel(null, 0.5);
+    assert.ok(Math.abs(at() - 220) < 1, `a touchpad's half unit, at once: ${at()}`);
+    await game.frames(60);
+    const glided = at();
+    assert.ok(glided >= 220, `then a little glide on: ${glided}`);
+    // (up, the default one notch, over the Scroll itself)
+    game.ui.wheel(box, -1);
+    await game.frames(60);
+    assert.ok(Math.abs(at() - (glided - 100)) < 1, `a notch up: ${at()} from ${glided}`);
+    game.ui.wheel(box, -100);
+    await game.frames(60);
+    assert.equal(at(), 0, "never past the top");
+    assert.throws(() => game.ui.wheel(box, 0), /not 0/);
+    game.ui.hover(null);
+    assert.throws(() => game.ui.wheel(null), /off the picture/);
+  },
+};"#,
+    );
+    s.write("mod.toml", crate::testing::toml_of(&MANIFEST.replace(r#""ui.hud"]"#, r#""ui.hud", "ui.window"]"#)));
+    let r = run_dir(&s, None);
+    assert_eq!(status_of(&r, "the wheel").status, Status::Passed, "{r:#?}");
+}
+
 #[test]
 fn a_test_file_that_does_not_load_is_one_error() {
     let s = a_mod("no-load", "", "export default { oops: () => {} ");
