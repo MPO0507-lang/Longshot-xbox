@@ -366,6 +366,41 @@ export function mapPoints(c: Catalogue, lines: readonly number[],
   return out.sort((a, b) => a.y - b.y || a.x - b.x);
 }
 
+/** What the map tab uses of a dungeon's floor (content.read's mapFrame, from the game's dungeon maps file): the height
+ *  it starts at (null: unknown), the placements the game's map screen shows on it, and its rooms */
+export interface Level {
+  y: number | null;
+  places: readonly string[];
+  rooms: readonly number[];
+}
+
+/** The floor (its rank in `floors`, top to bottom) a line's place is on, as the game's map screen shows it: the floor
+ *  whose map shows one of its placements (`ids`), else the one floor of its place's room (`room`, its placement's
+ *  DefaultDungeonRoomIndex); -1 when neither says (a room on several floors, or none): its point shows on the whole
+ *  dungeon alone. Not by its height: in a few rooms the game's map shows a place on another floor than the one its
+ *  height falls in */
+export function floorOf(floors: readonly Level[], ids: readonly string[], room: number | undefined): number {
+  const shown = floors.findIndex((f) => ids.some((id) => f.places.includes(id)));
+  if (shown >= 0)
+    return shown;
+  const on = room === undefined ? [] : floors.flatMap((f, i) => (f.rooms.includes(room) ? [i] : []));
+  return on.length === 1 ? on[0] : -1;
+}
+
+/** The floor (its rank in `floors`) Link is on at height `y`: the highest that starts at or under him; -1 when none
+ *  does (no floor's height known, or he is under them all). The game keeps no floor of his a mod reads, and the map
+ *  screen's file gives no room of his: near the height a floor starts at, he may show on the one above or below */
+export function floorAt(floors: readonly Level[], y: number): number {
+  let at = -1, top = -Infinity;
+  floors.forEach((f, i) => {
+    if (f.y !== null && f.y <= y && f.y > top) {
+      at = i;
+      top = f.y;
+    }
+  });
+  return at;
+}
+
 /** Where points at `at` (pixels) are drawn in a box `w` x `h`: each kept half its `size` inside the box (a point in the
  *  picture's see-through edge lies past it), and those at one spot fanned out inside it (spread) */
 export function pointsIn(at: readonly (readonly [number, number])[], w: number, h: number, size: number): [number, number][] {

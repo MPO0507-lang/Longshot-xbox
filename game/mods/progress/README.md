@@ -26,10 +26,14 @@ to point (the engine's focus), the line chosen ringed and named beside its point
 too. The card's button (A on it, or a click) marks the line chosen on the spot, where its point is: an entry in
 Longshot's registry `markers`, which the game draws in the world, its label cut to the 64 bytes the game takes, kept
 until the line is done, the mark taken away or a save loaded. A dungeon's map opens on the whole dungeon (All, first in
-the column of floors at its left), its places and Link on it; a floor (A or a click) shows its rooms over the whole
-dungeon at 22 %, without them: the game's files do not say which floor a place or Link is on. The controller's X and
-Y reach no window: the engine gives a focused window the D-pad, A, B and the shoulders, and the game gets no input
-then.
+the column of floors at its left), all its places and Link on it; a floor (A or a click) shows its rooms over the
+whole dungeon at 22 %, with its own places and Link when he is on it. A place is on the floor whose map the game's
+map screen shows it on (`mapFrame`'s floors' `places`: its chests and Gold Skulltulas), else on its room's one floor
+(its placement's `DefaultDungeonRoomIndex` in their `rooms`: a boss's Heart Container); one on no floor, or in a room
+on several, shows on the whole dungeon alone. Link is on the highest floor that starts at or under him (their `y`):
+the game keeps no floor of his to read, so within a few metres of where a floor starts he may show on the one beside.
+The controller's X and Y reach no window: the engine gives a focused window the D-pad, A, B and the shoulders, and the
+game gets no input then.
 
 - The catalogue, its texts and each line's state are `longshot/progress`'s ([progress.md](../../../docs/modding/progress.md)):
   the game reads the save's values and works the states out, once for every mod. Progress keeps no catalogue of its

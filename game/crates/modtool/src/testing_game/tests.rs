@@ -2882,7 +2882,8 @@ actor({ id: "Esc", from: "Enemy_Tilde", components: { Life: { "LifeParameters/A~
     assert_eq!(t.status, Status::Passed, "{t:?}");
 }
 
-/// A map's frame is the test's `mapFrames` (an area's floors none), and the pictures it, a dungeon's floors and
+/// A map's frame is the test's `mapFrames` (an area's floors none; a floor's height null, its places and rooms none,
+/// unless the test gives them), and the pictures it, a dungeon's floors and
 /// `mapIcons` name are shown as the game's would be (made up, the map picture of its frame's proportions); a picture or
 /// an icon the test's data has not fails.
 #[test]
@@ -2900,9 +2901,10 @@ update.on(async () => {
   const f = await read.mapFrame("Meadow_Child");
   log.info(`frame ${JSON.stringify(f)} ${JSON.stringify(await read.mapFrame("Nowhere"))}`);
   const cave = await read.mapFrame("Cave");
-  // (two lines: one would pass a log line's length)
-  const { drawn, ...rest } = cave;
+  // (three lines: one would pass a log line's length)
+  const { drawn, floors, ...rest } = cave;
   log.info(`drawn ${JSON.stringify(drawn)}`);
+  log.info(`floors ${JSON.stringify(floors)}`);
   log.info(`cave ${JSON.stringify(rest)}`);
   mount(jsx(Box, { children: [
     jsx(Image, { map: f.picture, style: { size: { width: 200, height: 100 } } }),
@@ -2917,7 +2919,8 @@ update.on(async () => {
         r#"export default {
   "frames and pictures": async (game, assert) => {
     const frame = { location: "Meadow", picture: "Meadow_Child_00", left: -100, right: 100, top: -50, bottom: 50 };
-    const floors = [{ name: "1F", back: "Cave_1F_Back", main: null }, { name: "B1", back: "Cave_B1_Back", main: "Cave_B1_Main" }];
+    const b1 = { name: "B1", back: "Cave_B1_Back", main: "Cave_B1_Main", y: 80, places: ["0000000000000010"], rooms: [2] };
+    const floors = [{ name: "1F", back: "Cave_1F_Back", main: null }, b1];
     const cave = { location: "Cave", picture: null, left: 0, right: 30, top: 0, bottom: 10, floors,
       drawn: { left: 0.25, top: 0, right: 0.75, bottom: 1 } };
     game.contentData({ mapFrames: { Meadow_Child: frame, Cave: cave }, mapIcons: ["MapIconChest_00", "MapIconChest_01"] });
@@ -2927,9 +2930,12 @@ update.on(async () => {
     const line = game.logs.find((l) => l.text.startsWith("frame ")).text;
     assert.equal(line, `frame ${JSON.stringify({ ...frame, floors: [], drawn: { left: 0, top: 0, right: 1, bottom: 1 } })} null`,
       "an area's floors: none, its picture drawn on whole");
-    const { drawn, ...rest } = cave;
+    const { drawn, floors: _, ...rest } = cave;
     assert.equal(game.logs.find((l) => l.text.startsWith("cave ")).text, `cave ${JSON.stringify(rest)}`);
     assert.equal(game.logs.find((l) => l.text.startsWith("drawn ")).text, `drawn ${JSON.stringify(drawn)}`, "its own drawn part");
+    assert.equal(game.logs.find((l) => l.text.startsWith("floors ")).text,
+      `floors ${JSON.stringify([{ ...floors[0], y: null, places: [], rooms: [] }, b1])}`,
+      "a floor's height, places and rooms: the test's, else none");
     const map = game.ui.image("map:Meadow_Child_00");
     assert.deepEqual([map.state, map.width, map.height], ["ready", 144, 72], "72 high, its frame's proportions");
     const floor = game.ui.image("map:Cave_B1_Back");

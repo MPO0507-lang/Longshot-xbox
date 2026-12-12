@@ -26,8 +26,8 @@ import { global as store } from "longshot/storage";
 import { areaMap, areaPlaces, brokenWhy, catalogueNow, closeWindow, follow, hereNow, isMarked, load, onChange, openWindow,
   placeName, statesNow, textsNow, toggleMark, windowOpen } from "./shared";
 import type { AreaMap, Place } from "./shared";
-import { KIND_ICONS, SHOWS, STORY, areaMaps, cell, current, fitted, fullName, groups, headingOn, kindCount, kindOf,
-  mapAreaOf, mapIconOf, mapPoints, nextStep, onFrame, placeIn, pointsIn, zones } from "./view";
+import { KIND_ICONS, SHOWS, STORY, areaMaps, cell, current, fitted, floorAt, floorOf, fullName, groups, headingOn,
+  kindCount, kindOf, mapAreaOf, mapIconOf, mapPoints, nextStep, onFrame, placeIn, pointsIn, zones } from "./view";
 import type { Catalogue, MapPoint, Show, State, Zone } from "./view";
 import { hideCorner, named } from "./companions";
 
@@ -513,8 +513,9 @@ interface MapRead { key: string; map: AreaMap | null; places: ReadonlyMap<string
  *  fills the box, its proportions kept); each line the list shows that has a place in the area at that place (the one
  *  of the map Link is in, else of his age's: placeIn), its icon telling its state as in the list; Link's arrow where he
  *  is, turned the way the camera looks; the line chosen ringed and named, in full below with its mark on the spot. A
- *  dungeon's map shows the whole dungeon, its places and Link on it, or one floor over its outline, the floor's rooms
- *  alone: the game's files do not say which floor a place or Link is on. The D-pad and stick move from point to point
+ *  dungeon's map shows the whole dungeon, all its places and Link on it, or one floor over its outline, the floor's
+ *  rooms with its own places (floorOf: a place whose floor is not known shows on the whole dungeon alone) and Link when
+ *  he is on it (floorAt, by his height). The D-pad and stick move from point to point
  *  (the engine's focus, onFocus choosing it); the card's button (A on it, or a click) marks the line chosen */
 function MapTab({ c, states, chosen, rows, pickRow, arrive, arrived, onPick }: { c: Catalogue; states: State[];
   chosen: string; rows: Row[]; pickRow: number; arrive: boolean; arrived: () => void; onPick: (line: number) => void }): UiNode {
@@ -522,7 +523,7 @@ function MapTab({ c, states, chosen, rows, pickRow, arrive, arrived, onPick }: {
   const [read, setRead] = useState<MapRead | null>(null);
   const [box, setBox] = useState<{ width: number; height: number } | null>(null);
   // (0: the whole dungeon; i: its floor i - 1)
-  const [floorAt, setFloorAt] = useState({ key: "", i: 0 });
+  const [shownFloor, setShownFloor] = useState({ key: "", i: 0 });
   const [, setMarks] = useState(0);
   useEffect(() => {
     let live = true;
@@ -543,8 +544,13 @@ function MapTab({ c, states, chosen, rows, pickRow, arrive, arrived, onPick }: {
   const pickedLine = (rows[pickRow] as { line?: number } | undefined)?.line;
   const picked = points.find((p) => p.line === pickedLine) ?? points[0];
   const floors = frame?.floors ?? [];
-  const floor = floorAt.key === chosen ? floorAt.i : 0;
-  const setFloor = (i: number): void => setFloorAt({ key: chosen, i });
+  const floor = shownFloor.key === chosen ? shownFloor.i : 0;
+  const setFloor = (i: number): void => setShownFloor({ key: chosen, i });
+  // (a floor shown: its own points)
+  const shown = floor && here ? points.filter((p) => {
+    const l = c.lines[p.line];
+    return floorOf(floors, l.placements, placeIn(l, here.places, maps)?.room) === floor - 1;
+  }) : points;
   const markable = picked && states[picked.line] !== "done" ? picked.line : -1;
   const mark = (): void => {
     if (markable < 0)
@@ -569,9 +575,9 @@ function MapTab({ c, states, chosen, rows, pickRow, arrive, arrived, onPick }: {
         {floors.length ? <Floors names={[t("All"), ...floors.map((f) => f.name)]} at={floor} onFloor={setFloor} />
           : null}
         <Box style={s.map} onLayout={(z) => setBox({ width: z.width, height: z.height })}>
-          {box ? <MapPicture c={c} states={states} chosen={chosen} frame={frame} floor={floors[floor - 1] ?? null}
-            box={box} points={points} picked={picked} arrive={arrive} arrived={arrived} onPick={onPick}
-            marked={points.filter((p) => isMarked(c.lines[p.line].id)).map((p) => p.line)} /> : null}
+          {box ? <MapPicture c={c} states={states} chosen={chosen} frame={frame} floor={floor - 1}
+            box={box} points={shown} picked={picked} arrive={arrive} arrived={arrived} onPick={onPick}
+            marked={shown.filter((p) => isMarked(c.lines[p.line].id)).map((p) => p.line)} /> : null}
         </Box>
       </Box>
       {picked ? <Detail c={c} states={states} line={picked.line}
@@ -601,24 +607,24 @@ function Floors({ names, at, onFloor }: { names: readonly string[]; at: number; 
 }
 
 /** The map's picture in the box laid out `box`, its drawn part filling it, the points over it at their places, the one
- *  chosen named, and Link; for a dungeon's `floor`, the whole dungeon faint, then the floor's ground and rooms, alone
- *  (which floor a place or Link is on is not known: they show on the whole dungeon) */
-function MapPicture({ c, states, chosen, frame, floor, box, points: all, picked, arrive, arrived, onPick, marked }: {
-  c: Catalogue; states: State[]; chosen: string; frame: AreaMap["frame"]; floor: { back: string | null; main: string | null } | null;
+ *  chosen named, and Link; for a dungeon's `floor` (-1: the whole dungeon), the whole dungeon faint, then the floor's
+ *  ground and rooms, Link when he is on it (`points` are the floor's) */
+function MapPicture({ c, states, chosen, frame, floor, box, points, picked, arrive, arrived, onPick, marked }: {
+  c: Catalogue; states: State[]; chosen: string; frame: AreaMap["frame"]; floor: number;
   box: { width: number; height: number }; points: MapPoint[]; picked: MapPoint | undefined; arrive: boolean;
   arrived: () => void; onPick: (line: number) => void; marked: readonly number[] }): UiNode {
   const tx = textsNow();
   const r = fitted(box.width, box.height, Math.abs((frame.right - frame.left) / (frame.bottom - frame.top)), frame.drawn);
   const place = { left: r.x, top: r.y };
-  const pictures = floor ? [frame.picture, floor.back, floor.main] : [frame.picture];
-  const points = floor ? [] : all;
+  const level = frame.floors[floor];
+  const pictures = level ? [frame.picture, level.back, level.main] : [frame.picture];
   const at = pointsIn(points.map((p): [number, number] => [r.x + p.x * r.w, r.y + p.y * r.h]), box.width, box.height, POINT);
-  const link = floor ? null : linkOn(frame, chosen, r);
+  const link = linkOn(frame, chosen, r, floor);
   return (
     <>
       {pictures.map((name, i) => name ? (
         <Image key={`${i}:${name}`} map={name} fit="fill" style={[s.abs, { inset: place, size: { width: r.w, height: r.h } },
-          floor && i === 0 ? { opacity: OTHER_FLOORS } : null]} />
+          level && i === 0 ? { opacity: OTHER_FLOORS } : null]} />
       ) : null)}
       {points.map((p, i) => {
         const [x, y] = at[i], l = c.lines[p.line], on = p === picked;
@@ -655,11 +661,12 @@ function MapPicture({ c, states, chosen, frame, floor, box, points: all, picked,
 }
 
 /** Where Link is on the picture drawn at `r`, and the angle he looks at (the camera's, radians; null: unknown); null
- *  when he is not in the area's maps or off its picture */
-function linkOn(frame: AreaMap["frame"], chosen: string, r: { x: number; y: number; w: number; h: number }):
-  { x: number; y: number; angle: number | null } | null {
+ *  when he is not in the area's maps, off its picture, or not on the dungeon's `floor` shown (-1: the whole dungeon) */
+function linkOn(frame: AreaMap["frame"], chosen: string, r: { x: number; y: number; w: number; h: number },
+  floor: number): { x: number; y: number; angle: number | null } | null {
   const me = playerState()?.position;
-  if (!me || (gameState().map ?? "").split("_")[0] !== mapAreaOf(chosen))
+  if (!me || (gameState().map ?? "").split("_")[0] !== mapAreaOf(chosen)
+    || (floor >= 0 && floorAt(frame.floors, me.y) !== floor))
     return null;
   const [u, v] = onFrame(frame, [me.x, me.y, me.z]);
   if (u < 0 || u > 1 || v < 0 || v > 1)

@@ -911,10 +911,14 @@ const fr = await read.text("ActorMsg/PouchContent.msbt", "Obj_Rupee_Blue_Name", 
   across the picture and `(z - top) / (bottom - top)` down it, whichever way the picture lies. `location` is the place
   as the map screen names it (`KokiriForest`). The child's map has the child's picture and the adult's the adult's; an
   `_Alternative` map the place lists has the picture of the map it stands for. A dungeon's map is drawn floor by floor:
-  `floors` lists them top to bottom, each `{ name, back, main }` (`name` as the map screen shows it, `3F`, `B1`; `back`
-  the floor's ground and `main` its rooms over it, pictures `<Image map>` shows, `null` when the game has none), and
-  `picture` is the whole dungeon's (`null` when it has none), every picture over the same edges; an area's `floors` is
-  empty. Which floor a point is on is not given: the game's files do not say where a floor lies in height. `drawn` is
+  `floors` lists them top to bottom, each `{ name, back, main, y, places, rooms }` (`name` as the map screen shows it,
+  `3F`, `B1`; `back` the floor's ground and `main` its rooms over it, pictures `<Image map>` shows, `null` when the game
+  has none), and `picture` is the whole dungeon's (`null` when it has none), every picture over the same edges; an
+  area's `floors` is empty. Which floor a point is on, from the game's dungeon maps file: `places` are the ids of the
+  placements the map screen shows on that floor (its chests, its Gold Skulltulas, its doors), `rooms` the dungeon's
+  rooms on it (a placement's room is its `params.DefaultDungeonRoomIndex`; a room on several floors is on each), and
+  `y` the height the floor starts at, `null` (and no places or rooms) when the file says nothing of it. Some places lie
+  above the height of the floor over the one the map screen shows them on: by its `places` first. `drawn` is
   the part of the picture the map is drawn on, its opaque pixels' box (a small area's map fills only its middle),
   `{ left, top, right, bottom }` as fractions of the picture's width and height (all of it, 0 to 1, when its pixels
   cannot be read): to scale that part up to a box. `null` when the map screen shows no picture of that map of its own.
@@ -939,8 +943,8 @@ LifeRef: { LifeParameters: { MaxLife: 4 } } } }, placements: { KokiriForest_Chil
 "Item_Bomb" } }] }, maps: { GohmaStage: "DreamWorld" } })` gives the game's data (`maps`: the `Banc/` folder of a map
 `read.mapName` asks for, else its placements' folder; a text is written as `text()` takes one, its tags as
 `{tag:...}`). `mapFrames: { Meadow_Child: { location: "Meadow", picture: "Meadow_Child_00", left: -100, right: 100,
-top: -50, bottom: 50, floors: [] } }` is what `read.mapFrame` answers, and its `picture` (and its floors' `back` and
-`main`) one `<Image map>` shows (made up: one grey, 72 pixels high and as wide as the frame's edges make it); `mapIcons: ["MapIconChest_00"]` the map icons `<Icon
+top: -50, bottom: 50, floors: [] } }` is what `read.mapFrame` answers (a floor's `y`, `places` and `rooms` left out:
+`null`, none, none), and its `picture` (and its floors' `back` and `main`) one `<Image map>` shows (made up: one grey, 72 pixels high and as wide as the frame's edges make it); `mapIcons: ["MapIconChest_00"]` the map icons `<Icon
 mapIcon>` shows (made up: one grey, 16 x 16). A picture or an icon not given fails, as one the game has not. Your content module's texts (`patch`'s too), rows, component changes and changed placements are applied
 over it by the game's own code, as its layers apply them: a `change()` to a placement whose `file` is the change's
 `file` and whose `id` is its placement; a new actor's `read.component` its copied actor's pack, changed, the packs made

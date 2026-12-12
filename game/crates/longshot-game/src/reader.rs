@@ -19,7 +19,8 @@
 //!   go.
 //! - **Map frames**: the map screen's places and captures (`content::read::MAP_MENU_FILE`, `MAP_CAPTURE_FILE`, not
 //!   compressed, read at each call) and the size of the map's picture (`UI/CustomTex/Map/Field/<picture>.bntx.zs`);
-//!   a dungeon's floors are the pictures the game serves (`UI/CustomTex/Map/Dungeon/<dungeon>_<floor>_...`).
+//!   a dungeon's floors are the pictures the game serves (`UI/CustomTex/Map/Dungeon/<dungeon>_<floor>_...`), their
+//!   heights, places and rooms the dungeons' maps file's (`content::read::MAP_PARAM_FILE`, read at each call).
 //!
 //! The cache keeps every file read, [`CACHE_BYTES`] at most (the least recently used let go past it); a file that
 //! cannot be read is told once and read as null for the session, as the C did.
@@ -360,8 +361,10 @@ impl RomfsReader {
     /// What a map's picture on the map screen shows of the world: the map screen's two files (served as they are,
     /// not compressed, read at each call: a few KiB), the picture's size from its BNTX and the part the map is drawn on
     /// from its pixels (`content::read::drawn_part`); a dungeon's floors from the pictures the game serves
-    /// (`content::read::dungeon_floors`), its size and drawn part from its whole's, else its first floor's. Null when no place
-    /// names the map, it has no picture of its own, or the game serves no file of that picture.
+    /// (`content::read::dungeon_floors`), their heights, places and rooms from the dungeons' maps file (decompressed at
+    /// each call, `content::read::floor_params`), its size and drawn part from its whole's picture, else its first
+    /// floor's. Null when no place names the map, it has no picture of its own, or the game serves no file of that
+    /// picture.
     fn map_frame(map: &str) -> Result<Option<String>, Failure> {
         let host = |m: String| (ErrorClass::Host, m);
         let read = |rel: &str| read_served_raw(rel).ok_or_else(|| host(format!("{rel}: it cannot be read")));
@@ -370,11 +373,20 @@ impl RomfsReader {
             content::read::map_frame(&menu, &capture, map).map_err(|e| host(format!("map {map}'s frame: {e}")))?;
         let Some(frame) = frame else { return Ok(None) };
         let file = |name: &str| content::read::map_picture_files(name).into_iter().find(|rel| served_exists(rel));
-        let (all, floors) = if frame.dungeon {
+        let (all, mut floors) = if frame.dungeon {
             content::read::dungeon_floors(&frame.picture, |n| file(n).is_some())
         } else {
             (None, Vec::new())
         };
+        if frame.dungeon {
+            // (without the dungeons' maps file, floors of no height, places or rooms)
+            let rel = content::read::MAP_PARAM_FILE;
+            match read_served(rel).map(|b| content::read::floor_params(&b, map, &mut floors)) {
+                Some(Ok(())) => {}
+                Some(Err(e)) => warn(&format!("{rel}: {e}")),
+                None => warn(&format!("{rel}: it cannot be read or decompressed")),
+            }
+        }
         let sized = if frame.dungeon {
             let first = floors.iter().flat_map(|f| [f.back.as_deref(), f.main.as_deref()]).flatten().next();
             all.as_deref().or(first)

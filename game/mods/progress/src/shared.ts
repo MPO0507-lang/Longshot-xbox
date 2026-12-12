@@ -231,10 +231,11 @@ export function areaMap(area: string): Promise<AreaMap | null> {
   return got;
 }
 
-/** Where a placement lies, and the map it is in */
+/** Where a placement lies, the map it is in, and its room in a dungeon (its DefaultDungeonRoomIndex) */
 export interface Place {
   at: [number, number, number];
   map: string;
+  room?: number;
 }
 
 /** Each area's places of the catalogue's lines, by placement id, each map's, read once a run */
@@ -256,8 +257,10 @@ export function areaPlaces(c: Catalogue, area: string): Promise<ReadonlyMap<stri
       for (const map of areaMaps(of, false))
         for (const p of (await read.placements(map)) ?? []) {
           const id = placeId(p, wanted);
+          const room = (p.params as { DefaultDungeonRoomIndex?: unknown } | null | undefined)?.DefaultDungeonRoomIndex;
+          const place: Place = typeof room === "number" ? { at: p.position, map, room } : { at: p.position, map };
           if (id)
-            found.set(id, [...(found.get(id) ?? []), { at: p.position, map }]);
+            found.set(id, [...(found.get(id) ?? []), place]);
         }
       return found;
     })();

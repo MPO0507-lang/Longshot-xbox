@@ -8,9 +8,9 @@ import log from "longshot/log";
 import { LimitError } from "longshot";
 import { catalogue, lists, text } from "longshot/progress";
 import { registry } from "longshot/mods";
-import { DOORS, MARK_LABEL_BYTES, PlacementReads, Texts, areaMaps, areaOf, catalogueOf, cell, doorKey, fitted, fullName,
-  groups, headingOn, kindCount, kindOf, mapAreaOf, mapIconOf, mapPoints, markLabel, marks, nearestArea, onFrame, placeId,
-  placeIn, placesOf, pointsIn, spread, zones } from "../src/view";
+import { DOORS, MARK_LABEL_BYTES, PlacementReads, Texts, areaMaps, areaOf, catalogueOf, cell, doorKey, fitted, floorAt,
+  floorOf, fullName, groups, headingOn, kindCount, kindOf, mapAreaOf, mapIconOf, mapPoints, markLabel, marks, nearestArea,
+  onFrame, placeId, placeIn, placesOf, pointsIn, spread, zones } from "../src/view";
 import type { Line, Show, State } from "../src/view";
 
 const TITLE = "Done and left";
@@ -76,11 +76,13 @@ const MAP_ICONS = ["Treasure_00", "Treasure_01", "CollectHeartPiece_00", "Collec
   "CollectSkullSignCheck_00", "Boss_01", "MagicBean_00", "GreatFairy_00", "GhostShop_00"].map((n) => `MapIcon${n}`);
 
 /** Link in Gerudo Valley, its Cliff Chest closed; `texts`, the game's texts (content.read's); `floors`, its map's (made
- *  up: a dungeon's map has them) */
+ *  up: a dungeon's map has them), the waterfall's Piece of Heart then in room 2 */
 function valley(game: FakeGame, texts?: Parameters<FakeGame["contentData"]>[0]["texts"],
-  floors?: { name: string; back: string | null; main: string | null }[]): FakeGame {
+  floors?: { name: string; back: string | null; main: string | null; y?: number; places?: string[]; rooms?: number[] }[]):
+  FakeGame {
   game.contentData({ ...(texts ? { texts } : {}), mapIcons: MAP_ICONS, placements: { [VALLEY]: [
-    { id: FALL, actor: "Obj_GerudoValley_Heart_Piece", position: [0, 0, 10] },
+    { id: FALL, actor: "Obj_GerudoValley_Heart_Piece", position: [0, 0, 10],
+      ...(floors ? { params: { DefaultDungeonRoomIndex: 2 } } : {}) },
     { id: CHEST, actor: "Obj_TBox_A_02", position: [5, 0, 0] },
   ] }, mapFrames: { [VALLEY]: { location: "GerudoValley", picture: `${VALLEY}_00`, left: -20, right: 20, top: -10, bottom: 30,
     ...(floors ? { floors } : {}) } } });
@@ -287,6 +289,21 @@ export default {
     assert.equal(placeIn(c.lines[0], new Map(), areaMaps("Town", true)), undefined, "none read");
   },
 
+  // (a dungeon's floor showed none of its places: which floor each was on was not read)
+  "a place's floor is the one whose map shows it, else its room's one floor; Link's, the one his height is on": async (_game, assert) => {
+    // (made-up floors top to bottom: 2F from 20, 1F from 0, B1 from -15; room 4 on 1F and 2F)
+    const floors = [{ y: 20, places: ["000000000000000a"], rooms: [4, 5] }, { y: 0, places: ["000000000000000b"], rooms: [1, 4] },
+      { y: -15, places: [], rooms: [2] }];
+    assert.equal(floorOf(floors, ["0000000000000009", "000000000000000b"], 5), 1, "shown on 1F's map: 1F, not its room's 2F");
+    assert.equal(floorOf(floors, ["0000000000000009"], 2), 2, "shown on no floor's map: its room's one floor");
+    assert.equal(floorOf(floors, ["0000000000000009"], 4), -1, "its room on two floors: not known");
+    assert.equal(floorOf(floors, ["0000000000000009"], undefined), -1, "no room: not known");
+    assert.equal(floorOf(floors, ["0000000000000009"], 7), -1, "a room on no floor: not known");
+    assert.deepEqual([25, 20, 19.9, 0, -15, -15.1].map((y) => floorAt(floors, y)), [0, 0, 1, 1, 2, -1],
+      "Link: the highest floor starting at or under him");
+    assert.equal(floorAt([{ y: null, places: [], rooms: [] }], 5), -1, "no height known");
+  },
+
   // (a 69-byte label of the catalogue's: the registry took it, the marker layer drew no mark)
   "a mark's label fits the marker layer's bytes, cut at a character's end": async (_game, assert) => {
     // (UTF-8's length, as encodeURIComponent writes it: a lone half of a pair would throw)
@@ -466,9 +483,11 @@ export default {
     assert.ok(game.ui.text().includes("No line shown here has a place on this map."), game.ui.text().slice(0, 600));
   },
 
-  // (the game's files do not say which floor a place is on: every place showed on each floor, as if it were there)
-  "a dungeon's places and Link show on the whole dungeon, a floor its rooms alone": async (game, assert) => {
-    valley(game, undefined, [{ name: "1F", back: `${VALLEY}_1F_Back`, main: null }]);
+  // (which floor a place was on was not read: a floor showed none of its places, nor Link)
+  "a dungeon's floor shows its own places, and Link when he is on it; the whole dungeon all of them": async (game, assert) => {
+    // (the chest shown on 1F's map; the waterfall's room 2 on B1 alone; Link at 1F's height)
+    valley(game, undefined, [{ name: "1F", back: `${VALLEY}_1F_Back`, main: null, y: 0, places: [CHEST], rooms: [1] },
+      { name: "B1", back: `${VALLEY}_B1_Back`, main: null, y: -20, places: [], rooms: [2] }]);
     game.setPlayer({ position: { x: 0, y: 0, z: 25 } });
     await catalogueRead(game);
     game.setSetting("progress_corner", 0);
@@ -478,15 +497,21 @@ export default {
     await untilText(game, "Mark on the spot");
     await drawn(game);
     const points = (): string[] => game.ui.findAll({ kind: "Pressable" }).map((n) => String(n.props?.label ?? ""))
-      .filter((l) => l === "Cliff Chest" || l === "Waterfall");
+      .filter((l) => l === "Cliff Chest" || l === "Waterfall").sort();
     const arrow = (): boolean => game.ui.findAll({ kind: "Canvas" }).some((n) => game.ui.canvas(n).some((d) => d.op === "path"
       || d.op === "circle"));
-    assert.deepEqual(points().sort(), ["Cliff Chest", "Waterfall"], "the whole dungeon: its places");
+    const show = async (f: string): Promise<void> => {
+      game.ui.click(game.ui.find({ focusKey: `floor:${f}` }));
+      await drawn(game);
+    };
+    assert.deepEqual(points(), ["Cliff Chest", "Waterfall"], "the whole dungeon: all its places");
     assert.ok(arrow(), "and Link");
-    game.ui.click(game.ui.find({ focusKey: "floor:1F" }));
-    await drawn(game);
-    assert.deepEqual(points(), [], "a floor: none of them");
-    assert.ok(!arrow(), "nor Link");
+    await show("1F");
+    assert.deepEqual(points(), ["Cliff Chest"], "1F: the place its map shows");
+    assert.ok(arrow(), "and Link, at its height");
+    await show("B1");
+    assert.deepEqual(points(), ["Waterfall"], "B1: the place in its room");
+    assert.ok(!arrow(), "not Link, on 1F");
     assert.ok(game.ui.text().includes("Mark on the spot"), "the line chosen still in full below, its mark at hand");
     await markIt(game);
     assert.equal(markers().length, 1, "marked from the floor's view too");

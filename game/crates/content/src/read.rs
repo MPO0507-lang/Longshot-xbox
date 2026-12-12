@@ -235,6 +235,19 @@ impl<'a> Doc<'a> {
         let e = (0..n).map(|i| off + 4 + 8 * i).find(|&e| self.key(self.rd(e, 3)) == Some(key))?;
         Some((self.d[e + 3], self.rd(e + 4, 4)))
     }
+
+    /// The values of the dictionary at `off`, each its type and value word; none when it is no dictionary.
+    fn dict_values(&self, off: u32) -> Vec<(u8, u32)> {
+        let off = off as usize;
+        if !self.fits(off, 4) || self.d[off] != 0xC1 {
+            return Vec::new();
+        }
+        let n = self.rd(off + 1, 3) as usize;
+        if !self.fits(off + 4, n * 8) {
+            return Vec::new();
+        }
+        (0..n).map(|i| off + 4 + 8 * i).map(|e| (self.d[e + 3], self.rd(e + 4, 4))).collect()
+    }
 }
 
 // ---- JSON out
@@ -832,8 +845,8 @@ const FLOOR_NAMES: [&str; 18] =
     ["9F", "8F", "7F", "6F", "5F", "4F", "3F", "2F", "1F", "B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8", "B9"];
 
 /// One floor of a dungeon's map ([`dungeon_floors`]): its name (`3F`, `B1`) and its pictures, each `None` when the
-/// game has none (names as `<Image map>` takes them).
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// game has none (names as `<Image map>` takes them); what the dungeon's map file says of it ([`floor_params`]).
+#[derive(Debug, Clone, PartialEq)]
 pub struct MapFloor {
     /// As the map screen names it: `3F`, `1F`, `B1`.
     pub name: String,
@@ -842,12 +855,18 @@ pub struct MapFloor {
     /// Its rooms and walls over it (`<dungeon>_<floor>_Main`, or its first state's: `_State00_Main`, the first water
     /// level's `_Lv1_Main`, `_Lv1_State00_Main`).
     pub main: Option<String>,
+    /// The height the floor starts at (its `TransY`), `None` when the file gives none.
+    pub y: Option<f64>,
+    /// The placements the map screen shows on it, by id.
+    pub places: Vec<u64>,
+    /// The dungeon's rooms on it (a room on several floors is on each), by index: a placement's room is its
+    /// `DefaultDungeonRoomIndex`.
+    pub rooms: Vec<u32>,
 }
 
 /// A dungeon's map pictures, read from which the game has (`has` the picture of that name, a [`map_picture_files`]
 /// name): the whole dungeon's (`<dungeon>_All`, `None` when it has none) and its floors top to bottom, a floor being
-/// one the game has a ground or a rooms picture of. Where each floor lies in height is no file's: the map screen's
-/// files give none.
+/// one the game has a ground or a rooms picture of (their heights, places and rooms: [`floor_params`]).
 pub fn dungeon_floors(dungeon: &str, has: impl Fn(&str) -> bool) -> (Option<String>, Vec<MapFloor>) {
     let first = |names: &[String]| names.iter().find(|n| has(n)).cloned();
     let all = first(&[format!("{dungeon}_All")]);
@@ -862,10 +881,68 @@ pub fn dungeon_floors(dungeon: &str, has: impl Fn(&str) -> bool) -> (Option<Stri
                 format!("{p}_Lv1_Main"),
                 format!("{p}_Lv1_State00_Main"),
             ]);
-            (back.is_some() || main.is_some()).then(|| MapFloor { name: (*f).to_owned(), back, main })
+            (back.is_some() || main.is_some()).then(|| MapFloor {
+                name: (*f).to_owned(),
+                back,
+                main,
+                y: None,
+                places: Vec::new(),
+                rooms: Vec::new(),
+            })
         })
         .collect();
     (all, floors)
+}
+
+/// The dungeons' maps (a BYML file, compressed): its root a dictionary by map name, a dungeon's `MinFloor` the number
+/// of its lowest floor (0 is `1F`, -1 `B1`), `Floor` its floors from that one up, each with `TransY` and lists of what
+/// its map shows on it (`TBox`, `CollectSign`, `Door`..., each item's `InstanceID` a placement's id), and `Room` its
+/// rooms, each one's `Floor` the numbers of the floors it is on.
+pub const MAP_PARAM_FILE: &str = "Banc/BancBasedResource/MapParam.byml.zs";
+
+/// What the dungeons' maps file (`data`, [`MAP_PARAM_FILE`]'s) says of `map`'s floors, put on `floors` (the floor the
+/// file numbers N is the one named `<N + 1>F`, `B<-N>` below 0): each one's height, the placements its map shows and
+/// its rooms. A floor the file does not give, or a map it does not name, is left as it is.
+pub fn floor_params(data: &[u8], map: &str, floors: &mut [MapFloor]) -> Result<(), ReadError> {
+    let (x, root) = Doc::open(data)?;
+    let Some((0xC1, d)) = x.dict_get(root, map.as_bytes()) else { return Ok(()) };
+    let num = |(t, v): (u8, u32)| number(&x, t, v);
+    let lowest = x.dict_get(d, b"MinFloor").and_then(num).unwrap_or(0.0) as i64;
+    let floor = |floors: &[MapFloor], n: i64| {
+        // (the floors the map screen names, B9 to 9F)
+        let name = match n {
+            0..=8 => format!("{}F", n + 1),
+            -9..=-1 => format!("B{}", -n),
+            _ => return None,
+        };
+        floors.iter().position(|f| f.name == name)
+    };
+    // (an array's items; none when it is no array)
+    let all = |(t, a): (u8, u32)| if t == 0xC0 { items(&x, a).unwrap_or_default() } else { Vec::new() };
+    let list = |key: &[u8]| x.dict_get(d, key).map(all).unwrap_or_default();
+    for (i, (t, f)) in list(b"Floor").into_iter().enumerate() {
+        let Some(k) = floor(floors, lowest.saturating_add(i as i64)).filter(|_| t == 0xC1) else { continue };
+        floors[k].y = x.dict_get(f, b"TransY").and_then(num);
+        for (t, item) in x.dict_values(f).into_iter().flat_map(all) {
+            let id = match x.dict_get(item, b"InstanceID").filter(|_| t == 0xC1) {
+                Some((0xD4 | 0xD5, v)) if x.fits(v as usize, 8) => x.rd64(v as usize),
+                Some((0xD1 | 0xD3, v)) => u64::from(v),
+                _ => 0,
+            };
+            if id != 0 {
+                floors[k].places.push(id);
+            }
+        }
+    }
+    for (r, (t, room)) in list(b"Room").into_iter().enumerate() {
+        let on = x.dict_get(room, b"Floor").filter(|_| t == 0xC1).map(all).unwrap_or_default();
+        for n in on.into_iter().filter_map(num) {
+            if let Some(k) = floor(floors, n as i64) {
+                floors[k].rooms.push(r as u32);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// How opaque a map picture's pixel is at least to be part of the map drawn on it ([`drawn_part`]): the soft glow
@@ -917,8 +994,10 @@ impl MapFrame {
     /// picture's top and bottom edges (metres; the width shown is `depth * w / h`, the picture's pixels square): a
     /// top-down view, the world's -Z at its top and -X at its left, as the game's map screen shows it. An area's
     /// `picture` is its own and its `floors` empty; a dungeon's `picture` is `all`, the whole dungeon's (null when it
-    /// has none), and `floors` each `{"name", "back", "main"}` (a picture missing: null). `drawn` is the part of the picture the map is drawn on ([`drawn_part`], `None`: all of it), `{"left",
-    /// "top", "right", "bottom"}` as fractions of its width and height. `None` for a picture of no pixels.
+    /// has none), and `floors` each `{"name", "back", "main", "y", "places", "rooms"}` (a picture or a height missing:
+    /// null; `places` the ids as `placements` writes them). `drawn` is the part of the picture the map is drawn on
+    /// ([`drawn_part`], `None`: all of it), `{"left", "top", "right", "bottom"}` as fractions of its width and height.
+    /// `None` for a picture of no pixels.
     #[must_use]
     pub fn json(
         &self,
@@ -960,7 +1039,14 @@ impl MapFrame {
             name(&mut o, f.back.as_deref());
             o.put(",\"main\":");
             name(&mut o, f.main.as_deref());
-            o.put("}");
+            o.put(",\"y\":");
+            match f.y {
+                Some(y) => put_double(&mut o, y, 9),
+                None => o.put("null"),
+            }
+            let places: Vec<String> = f.places.iter().map(|id| format!("\"{id:016x}\"")).collect();
+            let rooms: Vec<String> = f.rooms.iter().map(u32::to_string).collect();
+            o.put(&format!(",\"places\":[{}],\"rooms\":[{}]}}", places.join(","), rooms.join(",")));
         }
         o.put("]}");
         o.failed.is_none().then_some(o.b)
@@ -1561,11 +1647,28 @@ mod tests {
         assert_eq!(f.json(0, 100, None, None, &[]), None);
         // (a dungeon's: its whole's picture, and its floors)
         f.dungeon = true;
+        let floor = |name: &str, back: Option<&str>, main: Option<&str>| MapFloor {
+            name: name.into(),
+            back: back.map(Into::into),
+            main: main.map(Into::into),
+            y: None,
+            places: Vec::new(),
+            rooms: Vec::new(),
+        };
         let floors = [
-            MapFloor { name: "1F".into(), back: Some("M_1F_Back".into()), main: None },
-            MapFloor { name: "B1".into(), back: None, main: Some("M_B1_Main".into()) },
+            MapFloor {
+                y: Some(12.5),
+                places: vec![0x11, 0xfedc_ba98_7654_3210],
+                rooms: vec![0, 3],
+                ..floor("1F", Some("M_1F_Back"), None)
+            },
+            floor("B1", None, Some("M_B1_Main")),
         ];
-        let listed = r#"[{"name":"1F","back":"M_1F_Back","main":null},{"name":"B1","back":null,"main":"M_B1_Main"}]"#;
+        let listed = concat!(
+            r#"[{"name":"1F","back":"M_1F_Back","main":null,"y":12.5,"#,
+            r#""places":["0000000000000011","fedcba9876543210"],"rooms":[0,3]},"#,
+            r#"{"name":"B1","back":null,"main":"M_B1_Main","y":null,"places":[],"rooms":[]}]"#
+        );
         assert_eq!(
             f.json(200, 100, None, Some("M_All"), &floors).unwrap(),
             format!(r#"{{"location":"M","picture":"M_All",{edges},{whole},"floors":{listed}}}"#)
@@ -1617,6 +1720,9 @@ mod tests {
             name: name.into(),
             back: back.map(Into::into),
             main: main.map(Into::into),
+            y: None,
+            places: Vec::new(),
+            rooms: Vec::new(),
         };
         assert_eq!(
             floors,
@@ -1628,6 +1734,81 @@ mod tests {
             "the floors it has pictures of, top to bottom; a gradient alone is no floor"
         );
         assert_eq!(dungeon_floors("Nowhere", has(&["Cave_All"])), (None, Vec::new()));
+    }
+
+    #[test]
+    fn a_dungeons_floors_get_their_heights_places_and_rooms_from_its_maps_file() {
+        // (a made-up dungeons' maps file: `Cave`'s floors B1 (-1) to 2F (1), the last with no picture; `Other`'s)
+        let placed = |ids: &[u64]| {
+            let item = |id: u64| {
+                let mut d = Dict::new();
+                d.insert("InstanceID", Node::UInt64(id));
+                d.insert("Trans", Node::Array(vec![Node::Float(0.0); 3]));
+                Node::Dict(d)
+            };
+            Node::Array(ids.iter().map(|&id| item(id)).collect())
+        };
+        let level = |y: f32, chests: &[u64], tokens: &[u64]| {
+            let mut d = Dict::new();
+            d.insert("TransY", Node::Float(y));
+            d.insert("Chest", placed(chests));
+            d.insert("Token", placed(tokens));
+            d.insert("Count", Node::Int(2));
+            Node::Dict(d)
+        };
+        let room = |on: &[i32]| {
+            let mut d = Dict::new();
+            d.insert("Floor", Node::Array(on.iter().map(|&n| Node::Int(n)).collect()));
+            Node::Dict(d)
+        };
+        let mut cave = Dict::new();
+        cave.insert("MinFloor", Node::Int(-1));
+        cave.insert(
+            "Floor",
+            Node::Array(vec![
+                level(80.0, &[0x10], &[0x20, 0x22]),
+                level(95.5, &[0xfedc_ba98_7654_3210], &[]),
+                level(110.0, &[0x30], &[]),
+            ]),
+        );
+        cave.insert(
+            "Room",
+            Node::Array(vec![room(&[0]), room(&[-1, 0]), Node::Dict(Dict::new()), room(&[1]), room(&[-1])]),
+        );
+        let mut root = Dict::new();
+        root.insert("Cave", Node::Dict(cave));
+        root.insert("Other", Node::Dict(Dict::new()));
+        // (floor numbers no floor of the map screen has: none named)
+        let mut far = Dict::new();
+        far.insert("MinFloor", Node::Float(1e30));
+        far.insert("Floor", Node::Array(vec![level(1.0, &[0x40], &[])]));
+        far.insert("Room", Node::Array(vec![room(&[i32::MIN, i32::MAX])]));
+        root.insert("Far", Node::Dict(far));
+        let file = doc(Node::Dict(root));
+        let pictured = |name: &str| MapFloor {
+            name: name.into(),
+            back: Some(format!("Cave_{name}_Back")),
+            main: None,
+            y: None,
+            places: Vec::new(),
+            rooms: Vec::new(),
+        };
+        let mut floors = [pictured("1F"), pictured("B1")];
+        floor_params(&file, "Cave", &mut floors).unwrap();
+        assert_eq!(
+            floors,
+            [
+                MapFloor { y: Some(95.5), places: vec![0xfedc_ba98_7654_3210], rooms: vec![0, 1], ..pictured("1F") },
+                MapFloor { y: Some(80.0), places: vec![0x10, 0x20, 0x22], rooms: vec![1, 4], ..pictured("B1") },
+            ],
+            "the file's floor N the floor named for it, its lists' every placement; a floor with no picture left out"
+        );
+        let mut floors = [pictured("1F")];
+        floor_params(&file, "Other", &mut floors).unwrap();
+        floor_params(&file, "Nowhere", &mut floors).unwrap();
+        floor_params(&file, "Far", &mut floors).unwrap();
+        assert_eq!(floors, [pictured("1F")], "a map the file gives no floors of, does not name, or numbers past them");
+        assert_eq!(floor_params(b"nope", "Cave", &mut floors), Err(ReadError::NotByml));
     }
 
     #[test]
