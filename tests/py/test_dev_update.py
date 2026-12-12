@@ -15,8 +15,9 @@ from devtools import build, common, update
 
 EXE = update.GAME_EXE
 
-def git(cwd, *args):
-    return subprocess.run(["git", "-C", cwd] + list(args), check=True, capture_output=True, text=True).stdout.strip()
+def git(cwd, *args):   # (git's output is UTF-8, paths among it: not the locale's code page, Windows' cp1252 here)
+    return subprocess.run(["git", "-C", cwd] + list(args), check=True, capture_output=True, text=True,
+                          encoding="utf-8").stdout.strip()
 
 def args(**kw):
     a = dict(game=None, remote=None, branch=None, check=False, rollback=False, gui=False, build_here=False, force=False,
