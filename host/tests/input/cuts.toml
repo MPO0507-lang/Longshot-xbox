@@ -423,3 +423,9 @@ replace = [["    ff_toggle(0, 1);   /* (no toggle, or cheats off: off, its press
 [[ff_held.mutant]]
 name = "the hold works with Enable cheats off"
 replace = [["if (mode <= 0 || hos_input_held() || !ff_cheats_on()) return 0;", "if (mode <= 0 || hos_input_held()) return 0;"]]
+
+# (pad_menu_button: the pause menu's cursor on a mod's button and the A the host keeps from the game there)
+[pad_menu_button]
+source = "host/pad_mods.c"
+parts = [{between = ["#define MENU_BUTTONS 4", "static int active_now("]}, {block = "void hos_pad_menu_button("},
+         {block = "uint32_t hos_pad_menu_presses("}, {block = "static void menu_button_read("}]
