@@ -106,6 +106,11 @@ def engine_sites(rs):
     return re.findall(r'^\s*\("([\w.]+)",', m.group(), re.M) if m else []
 
 
+def replaces(doc):
+    """Whether a site's doc in sites.toml says its callback can do the game's code's work in its place"""
+    return bool(re.search(r"non-zero(?: has done|, .*\b(?:did|done|way out)\b)", doc))
+
+
 def lib_of(path):
     """A source path -> a short library name for grouping."""
     u = path.replace("\\", "/")
@@ -254,8 +259,7 @@ def main():
             "svc": (w & 0xFFE0001F) == 0xD4000001,
             "fpctl": (w & 0xFFDFFFC0) == 0xD51B4400,                   # MRS/MSR FPCR, FPSR
         }
-        term.append(pc[((w & 0xFC000000) == 0x14000000) | ((w & 0xFF000010) == 0x54000000)
-                       | ((w & 0x7C000000) == 0x34000000) | ((w & 0xFFBFFC1F) == 0xD61F0000)])   # (BR and RET; BLR returns)
+        term.append(pc[ends_run(w) | ((w & 0xFF000010) == 0x54000000) | ((w & 0x7C000000) == 0x34000000)])
         for k, mk_ in masks.items():
             feat[k] += np.bincount(own[ok & mk_], minlength=N)[:N]
         bl = np.nonzero(masks["calls"])[0]
@@ -315,7 +319,7 @@ def main():
         if i is None:
             gaps.append(f"main site {s['name']}: {bd['fn']} is no lifted function")
             continue
-        main_sites[s["name"]] = (i, bd)
+        main_sites[s["name"]] = (i, bd, s.get("doc", ""))
         name.setdefault(i, s["name"])
         k = SITE_KIND.get(s["name"].split(".")[0])
         if k is not None and ksrc[i] != 1:
@@ -333,7 +337,7 @@ def main():
     if not cloth:
         gaps.append(f"no cloth kernels read from {CLOTH_RS}: the cloth's rewrites on main are not marked")
     native.update(dict.fromkeys(cloth, CLOTH))
-    for sn, (i, bd) in main_sites.items():
+    for sn, (i, bd, _) in main_sites.items():
         if sn in native and "within" not in bd:
             sw, dev, pr = native[sn]
             mark(i, {"status": "done", "dev": dev, "pr": pr, "switch": sw, "note": f"site {sn} ({part(bd)})", "src": "main sites.toml"})
@@ -407,6 +411,8 @@ def main():
             if not p["open"]:
                 # closed since: merged work shows on main as its site
                 if p.get("merged") and t.get("site") and t["site"] in main_sites:
+                    if not replaces(main_sites[t["site"]][2]):   # (a probe or an adjustment the pull request added beside its kernels)
+                        continue
                     mark(main_sites[t["site"]][0], {"status": "done", "dev": p["author"], "pr": p["n"], "note": f"site {t['site']} (merged)", "src": "main sites.toml + PR"})
                 continue
             by_fn[i].append((p, t))
@@ -743,18 +749,13 @@ def per_frame(run, t0s, seen, ev, width):
     samples on the CPU in it by thread, layer and function. A sample is in the frame whose present
     returned next after it: the sampler's "# t0_ns" and presents.csv are the same clock (QPC ns)."""
     from profiling import cpu as pcpu
-    from profiling.folder import num
-    rows = pcpu.read_csv(str(Path(run) / "presents.csv")) if (Path(run) / "presents.csv").exists() else []
-    if not rows or not t0s:
+    ends = [e for e, _ in pcpu.presents(run)]
+    if not ends or not t0s:
         return None
     at = lambda sg, ms: t0s[sg - 1] + int(float(ms) * 1e6) if sg >= 1 else None
     ts = sorted(t for t in (at(sg, ms) for sg, ms in seen) if t is not None)
     if not ts:
         return None
-    ends = []
-    for r in rows:   # (a killed run's trace can end mid-row: no time, or its first digits alone, which is no later one)
-        if (e := int(num(r, "return_ns"))) > (ends[-1] if ends else 0):
-            ends.append(e)
     by_seg = collections.defaultdict(list)   # (each stretch the sampler ran: a resume starts a new one, and a frame in a
     for sg, ms in seen:                       # pause has no samples)
         if sg >= 1:
@@ -823,6 +824,11 @@ def specs(run):
 SATURATED = 90   # (busy % at which a thread is taken to be the limit: it has no time left to do more each frame)
 
 
+def occ(t):
+    """How much of the window a thread was on the CPU, % (a pool's: per thread, on average)"""
+    return round(t["cpu"] / (t.get("w") or t.get("n") or 1), 1)
+
+
 def limit_of(fps, gpu_ms, threads, gpu_share=None):
     """What the numbers say of the frame's limit: the GPU near all of a frame, else a thread or pool with no time left,
     else none. Busy is occupancy: it shows who has no time left, not which job the frame waits for, so only a thread
@@ -831,12 +837,11 @@ def limit_of(fps, gpu_ms, threads, gpu_share=None):
     frame = 1000 / fps if fps else None
     share = gpu_share if gpu_share is not None else gpu_ms / frame if frame and gpu_ms else None
     gpu = f"The GPU takes {gpu_ms:.1f} ms, {100 * share:.0f} % of a frame. " if share is not None else ""
+    cap = "A frame rate cap, if one was set, can pace the frame instead."
     if share is not None and share > 0.8:
-        return {"kind": "gpu", "thread": None, "text": gpu + "That is close to all of it: the GPU is the likely limit, and CPU "
-                "savings would mostly free CPU rather than raise the frame rate."}
+        return {"kind": "gpu", "thread": None, "text": gpu + "That is close to all of it: the GPU is the likely limit. " + cap}
     # (on the CPU over the whole window, not over the samples a thread was seen in: one seen twice, running both times,
     # is not the limit)
-    occ = lambda t: round(t["cpu"] / (t.get("w") or t.get("n") or 1), 1)
     maybe = ("If the frame waits for its work, that is what limits it; the samples don't show whether it does. A thread "
              "that works in the background can be full without holding up a frame.")
     one = [t for t in threads if not t["pool"]]
@@ -844,14 +849,14 @@ def limit_of(fps, gpu_ms, threads, gpu_share=None):
     if full:
         top = max(full, key=lambda t: (t["serial"], occ(t), t["name"]))
         return {"kind": "thread" if top["serial"] else "full", "thread": top["name"], "text": gpu + f"{top['name']} is on the CPU "
-                f"{occ(top)} % of the time: it has no time left. " + ("Every frame passes through it, so its own work sets the "
-                "frame time, and making it cheaper raises the frame rate." if top["serial"] else maybe)}
+                f"{occ(top)} % of the time: it has no time left. " + ("Every frame passes through it, so its own work "
+                "likely sets the frame time. " + cap if top["serial"] else maybe)}
     pool = max((t for t in threads if t["pool"]), key=lambda t: (occ(t), t["name"]), default=None)
     if pool and occ(pool) >= SATURATED:
         return {"kind": "full", "thread": pool["name"], "text": gpu + f"The {pool['n']} threads of {pool['name']} are on "
                 f"the CPU {occ(pool)} % of the time on average: the pool has no time left. " + maybe}
     top = max(one, key=lambda t: (occ(t), t["name"]), default=None)
-    waits = "; ".join(f"{t['name']} runs {t['busy']} % of the time and waits most in {t['waits'][0][0]} ({t['waits'][0][1]} %)"
+    waits = "; ".join(f"{t['name']} runs {occ(t)} % of the time and waits most in {t['waits'][0][0]} ({t['waits'][0][1]} %)"
                       for t in threads if t["serial"] and t["waits"])
     return {"kind": "none", "thread": top["name"] if top else None, "text": gpu + "No thread is saturated" +
             (f": the busiest is {top['name']}, on the CPU {occ(top)} % of the time" if top else "") +
@@ -862,33 +867,39 @@ def limit_of(fps, gpu_ms, threads, gpu_share=None):
 
 def owners(fa, ninsn, base, w):
     """The function each instruction of a .text (at base, its words w) belongs to, -1 for none. functions.txt gives an
-    entry and a count, not the ranges: a function runs from its entry to the next one's, up to its count; one with more
-    instructions than that has the rest in pieces elsewhere, found through its direct branches."""
+    entry and a count, not the ranges. A count that ends on a word where a function can end, before the next entry, is
+    one range; any other function is followed from its entry along its direct branches, to pieces elsewhere too."""
     own = np.full(len(w), -1, dtype=np.int64)
-    end = base + 4 * len(w)
-    lo, hi = np.searchsorted(fa, [base, end])
-    left = {}
-    for i in range(lo, hi):
-        a, b = (int(fa[i]) - base) // 4, ((int(fa[i + 1]) if i + 1 < hi else end) - base) // 4
-        n = min(ninsn[i], b - a)
-        own[a:a + n] = i
-        if ninsn[i] > n:
-            left[i] = ninsn[i] - n
-    entry = set(fa[lo:hi].tolist())
-    for i, n in left.items():
-        a = (int(fa[i]) - base) // 4
-        todo = list(range(a, a + ninsn[i] - n))   # (its instructions still to follow)
+    lo, hi = np.searchsorted(fa, [base, base + 4 * len(w)])
+    if lo == hi:
+        return own
+    start, count = (fa[lo:hi] - base) // 4, np.maximum(np.array(ninsn[lo:hi], dtype=np.int64), 1)
+    stop = np.append(start[1:], len(w))
+    last = w[np.minimum(start + count, len(w)) - 1]
+    whole = (start + count <= stop) & (ends_run(last) | (last & 0xFC000000 == 0x94000000)   # (or a call that never returns)
+                                       | (last & 0xFFFFFC1F == 0xD63F0000) | (last & 0xFFE0001F == 0xD4200000))
+    n = count[whole]
+    own[np.repeat(start[whole], n) + np.arange(n.sum()) - np.repeat(np.cumsum(n) - n, n)] = np.repeat(np.nonzero(whole)[0] + lo, n)
+    entry = set(start.tolist())
+    for k in np.nonzero(~whole)[0].tolist():
+        a, n, todo = int(start[k]), int(count[k]), [int(start[k])]
         while todo and n > 0:
-            k = todo.pop()
-            j = branch_to(int(w[k]))
-            j = -1 if j is None else k + j
-            while 0 <= j < len(w) and own[j] < 0 and base + 4 * j not in entry and n > 0:   # (a piece, to the branch that ends it)
-                own[j] = i
+            j = todo.pop()
+            while 0 <= j < len(w) and own[j] < 0 and (j == a or j not in entry) and n > 0:
+                own[j] = lo + k
                 n -= 1
-                todo.append(j)
-                if ends_run(int(w[j])):
+                x = int(w[j])
+                if (to := branch_to(x)) is not None:
+                    todo.append(j + to)
+                if ends_run(x):
                     break
                 j += 1
+        for j in range(a, int(stop[k])):   # (what only an indirect branch reaches, a switch's cases: the rest of its stretch)
+            if n <= 0:
+                break
+            if own[j] < 0:
+                own[j] = lo + k
+                n -= 1
     return own
 
 
@@ -903,23 +914,23 @@ def branch_to(w):
 
 
 def ends_run(w):
-    """Whether control never falls through this word: B, BR or RET"""
-    return w & 0xFC000000 == 0x14000000 or w & 0xFFBFFC1F == 0xD61F0000
+    """Whether control never falls through a word (or each of an array): B, BR, RET, their authenticated forms, ERET"""
+    return (w & 0xFC000000 == 0x14000000) | (w & 0xFE200000 == 0xD6000000)
 
 
 def cpu_work(fa, blocks, term):
     """Each function's executed instructions: the profile's blocks (by their function's entry: [(address, runs)]) times
     their lengths. The profile says whose a block is, wherever it lies; it ends at its first branch (term: every
-    branch's address, sorted), the next block listed or the next function's entry."""
+    branch's address, sorted), its function's next block listed or the next function's entry."""
     cpu = np.zeros(len(fa), dtype=np.int64)
-    stops = np.unique(np.concatenate([fa, np.array([x for bl in blocks.values() for x, _ in bl], dtype=np.int64)]))
+    entry, term = np.append(fa, INF), np.append(term + 4, INF)   # (term: the address after each branch)
     for e, bl in blocks.items():
         i = int(np.searchsorted(fa, e))
-        if i == len(fa) or fa[i] != e:
+        if entry[i] != e:
             continue
-        x, c = np.array(bl, dtype=np.int64).T
-        t, s = np.searchsorted(term, x), np.searchsorted(stops, x, side="right")
-        end = np.minimum(np.append(term + 4, INF)[t], np.append(stops, INF)[s])
+        x, c = np.array(sorted(bl), dtype=np.int64).T
+        end = np.minimum(np.minimum(term[np.searchsorted(term, x, side="right")], entry[np.searchsorted(entry, x, side="right")]),
+                         np.append(x[1:], INF))
         cpu[i] = (c * (end - x) // 4)[end < INF].sum()
     return cpu
 
@@ -1028,14 +1039,15 @@ def demo(n=24000, seed=7):
             "samples": samples}
 
 
-GAME_FN = re.compile(r"f_[0-9a-fA-F]{8,16}\w*(?:\.\w+)*")   # (a lifted function's symbol, in any of its bodies)
+GAME_FN = re.compile(r"(?:f_|0x)[0-9a-fA-F]{8,16}\w*(?:\.\w+)*")   # (a lifted function's symbol, in any of its bodies, or an address)
+ADDR_TAIL = re.compile(r"_[0-9a-fA-F]{8,16}(?![0-9a-zA-Z])")   # (a host label that ends in one: Thread_<address>, a kernel's <name>_<address>)
 GAME_ROW = "game code"
 
 
 def shareable(S):
     """What *Export report* saves of the measured data, to send: like perf.py cpu's publishable report, with all lifted
     code as one row. No game function's address, name or own time is in it: only the local map has those."""
-    pub = lambda s: GAME_FN.sub(GAME_ROW, s)
+    pub = lambda s: ADDR_TAIL.sub("", GAME_FN.sub(GAME_ROW, s))
 
     def merged(rows):   # (labels that are one after pub: their values added up)
         c = collections.Counter()
@@ -1047,7 +1059,7 @@ def shareable(S):
         top = [[pub(k), c, v, -1] for k, c, v, i in t["top"] if i < 0 and not GAME_FN.search(k) and not c.startswith("game")]
         if t["lay"].get("game"):
             top.append([GAME_ROW, "game/lifted", t["lay"]["game"], -1])
-        return {**t, "top": sorted(top, key=lambda r: -r[2]), "waits": merged(t.get("waits", [])), "fns": {}}
+        return {**t, "name": pub(t["name"]), "top": sorted(top, key=lambda r: -r[2]), "waits": merged(t.get("waits", [])), "fns": {}}
 
     def frames(F):
         labs = [GAME_ROW if i >= 0 else pub(k) for k, i in F["keys"]]
@@ -1059,11 +1071,13 @@ def shareable(S):
             for k, n in f:
                 c[to[k]] += n
             fns.append([[k, n] for k, n in c.most_common()])
-        return {**F, "keys": [[k, -1] for k in keys], "fns": fns}
+        return {**F, "run": pub(F["run"]), "threads": [[pub(t), *r] for t, *r in F["threads"]], "keys": [[k, -1] for k in keys], "fns": fns}
     cats = [[c, l, v, [[GAME_ROW, v, -1]] if l == "game" else [[k, x, -1] for k, x in merged(r[:2] for r in top)]]
             for c, l, v, top in S["cats"]]
-    return {**S, "cats": cats, "fn": {}, "threads": [thread(t) for t in S["threads"]], "frames": [frames(F) for F in S["frames"]],
-            "limit": {**S["limit"], "text": pub(S["limit"]["text"])}}
+    threads = [thread(t) for t in S["threads"]]
+    return {**S, "runs": [pub(r) for r in S["runs"]], "cats": cats, "fn": {}, "threads": threads, "frames": [frames(F) for F in S["frames"]],
+            "limit": limit_of(S["fps"], S["gpu_ms"], threads, S["gpu_share"]),   # (its text names waits: from the merged ones)
+            "specs": {k: pub(str(v)) for k, v in S["specs"].items()}}
 
 
 def write(o, out, secs):
@@ -1188,11 +1202,11 @@ def measured(S):
     out += [f"| {c} | {l} | {v:.2f} | {md(', '.join(f'{k} {x:.2f}' for k, x, _ in top[:4]))} |\n"
             for c, l, v, top in S["cats"] if v >= 0.1]
     lim = S.get("limit") or {}
-    out.append("\n## What limits the frame\n\n" + md(lim.get("text", "")) + "\n\nBusy is the share of a thread's samples on the "
+    out.append("\n## What limits the frame\n\n" + md(lim.get("text", "")) + "\n\nRunning is the share of the window a thread was on the "
                f"CPU (a pool's: per thread, on average); at {SATURATED} % or more a thread is taken to be saturated.\n")
-    out.append("\n## Measured time by thread\n\n| thread | % of a core | busy | by layer | busiest functions | waits most in |\n"
+    out.append("\n## Measured time by thread\n\n| thread | % of a core | running | by layer | busiest functions | waits most in |\n"
                "|---|---:|---:|---|---|---|\n")
-    out += [f"| {md(t['name'])}{' (a pool of ' + str(t['n']) + ', added up)' if t['pool'] else ''} | {t['cpu']:.2f} | {t['busy']} % | "
+    out += [f"| {md(t['name'])}{' (a pool of ' + str(t['n']) + ', added up)' if t['pool'] else ''} | {t['cpu']:.2f} | {occ(t)} % | "
             f"{', '.join(f'{l} {v:.1f}' for l, v in t['lay'].items())} | {md(', '.join(f'{k} {v:.2f}' for k, _, v, _ in t['top'][:4]))} | "
             f"{md(', '.join(f'{w} {v}' for w, v in t.get('waits', [])[:2]))} |\n"
             for t in S["threads"]]

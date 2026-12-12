@@ -12,6 +12,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -180,20 +181,21 @@ class FunctionMap(unittest.TestCase):
                 "9 sead::MainThread|ntdll.dll+1010"]) + "\n", encoding="utf-8")   # frame 35 to 39 ms
             (fr / "presents.csv").write_text("frame,return_ns,interval_ns\n" + "".join(
                 f"{k},{e},0\n" for k, e in enumerate((1000500000, 1004500000, 1008500000, 1013000000, 1020000000, 1031000000, 1035000000,
-                                                        1039000000))) + "8,10390", encoding="utf-8")   # (a killed run: its last row cut short)
+                                                        1039000000))) + "8,1043000000,4", encoding="utf-8")   # (a killed run: its last row cut short in its interval)
             (fr / "game.log").write_text("[hos host] longshot 983d4e30d-dirty (source a05a96ee)\n[hos host] boot: 16384 MB of memory, 0 MB of swap\n"
                                          "[hos host] vk: device 0: Test GPU, Vulkan 1.3, driver 0x1, type 2, id 1:2\n"
                                          "[hos host] vk: device 1: Chosen GPU, Vulkan 1.3, driver 0x2, type 1, id 3:4\n"
                                          "[hos host] vk: Chosen GPU, Vulkan 1.3, driver 0x2; mesh shaders 0\n"
                                          "[hos host] report: cpu Test CPU (4 threads), 8 GB\n[hos host] report: os Test OS 1\n", encoding="utf-8")
-            (fr / "load.json").write_text('{"window_present_s": [0.001, 0.0130]}', encoding="utf-8")
+            (fr / "load.json").write_text('{"window_present_s": [0.001, 0.05]}', encoding="utf-8")
             fps, _, times = sys.modules["profiling.cpu"].window_of(str(fr))   # (the cut row left out here too)
-            assert abs(fps - 3 / 0.012) < 1e-6 and len(times) == 3, (fps, times)
+            assert abs(fps - 7 / 0.049) < 1e-6 and len(times) == 7, (fps, times)
             P = um.read_samples([str(fr)], t, None, {0x80001000: 7, 0x80002000: 9}.get, [])
             pl = Path(t) / "pool"
             pl.mkdir()
             (pl / "all.txt").write_text("".join(f"{ms} WorkerN|longshot-game.exe+1010\n" for ms in (0, 2, 4, 4)), encoding="utf-8")
-            W = um.read_samples([str(pl)], t, None, {0x80001000: 7}.get, [])["threads"][0]
+            W_ = um.read_samples([str(pl)], t, None, {0x80001000: 7}.get, [])
+            W = W_["threads"][0]
         lay = {}
         for c, l, v, top in S["cats"]:
             lay[l] = lay.get(l, 0) + v
@@ -246,6 +248,20 @@ class FunctionMap(unittest.TestCase):
                 assert all(i == -1 for _, i in b["keys"]) and len({k for k, _ in b["keys"]}) == len(b["keys"])
         assert um.shareable({**S, "threads": [dict(th[0], lay={}, top=[], n=1, waits=[["nn::os::Wait from f_80001000", 30.0],
                              ["nn::os::Wait from f_80002000.cold.1", 12.5]])]})["threads"][0]["waits"] == [["nn::os::Wait from game code", 42.5]]
+        # (the verdict's text from the merged waits; a run's name and a switch's value that hold an address)
+        two = dict(th[0], name="sead::MainThread", pool=False, n=1, w=1, cpu=50.0, serial=True, lay={}, top=[],
+                   waits=[["nn::os::Wait from f_80001000", 30.0], ["nn::os::Wait from f_80002000", 20.0]])
+        R = um.shareable({**P, "threads": [two], "limit": um.limit_of(None, None, [two]), "runs": ["run-f_80001000"],
+                          "frames": [{**P["frames"][0], "run": "run-f_80001000"}], "specs": {"switches": "HOS_X=0x80001000 HOS_Y=1"}})
+        assert "nn::os::Wait from game code (50.0 %)" in R["limit"]["text"] and "30.0" not in json.dumps(R["limit"]), R["limit"]
+        # (host labels that end in a guest address: an unnamed thread, a kernel named after the function it replaces)
+        F = {**P["frames"][0], "threads": [["Thread_80001000", 1, [1]]], "keys": [["cloth_bones_80001000", -1]], "fns": []}
+        Q = um.shareable({**P, "threads": [dict(two, name="Thread_80001000", top=[["cloth_bones_80001000", "game", 5.0, -1],
+                                                                               ["tick_80001000", "driver", 5.0, -1]])], "frames": [F]})
+        assert "80001000" not in json.dumps(Q), json.dumps(Q)
+        assert Q["threads"][0]["name"] == Q["frames"][0]["threads"][0][0] == "Thread" and Q["frames"][0]["keys"] == [["cloth_bones", -1]], Q
+        assert R["runs"] == [R["frames"][0]["run"]] == ["run-game code"] and R["specs"] == {"switches": "HOS_X=game code HOS_Y=1"}, R["specs"]
+        assert "| 200.00 | 66.7" not in um.measured(W_) and "| 133.33 | 66.7 % |" in um.measured(W_), um.measured(W_)   # (the bars' share)
         rep = um.measured(S)
         assert "## Measured time by thread" in rep and "| render | 40.00 |" in rep and "| layer |" in rep and "| Sleeper | 0.00 |" in rep, rep
 
@@ -270,6 +286,9 @@ class FunctionMap(unittest.TestCase):
         blocks = {0x1000: [(0x1000, 10), (0x1060, 5)], 0x1020: [(0x1020, 2)], 0x1040: [(0x1040, 1)], 0x9000: [(0x9000, 7)]}
         # 0x1000: 3 instructions to its branch; 0x1060: 2; 0x1020: no branch before the next entry, 8; 0x1040: 4
         assert um.cpu_work(fa, blocks, term).tolist() == [10 * 3 + 5 * 2, 2 * 8, 4], um.cpu_work(fa, blocks, term).tolist()
+        # (two functions that share a tail, the second entering it later: the first's block keeps its whole length)
+        shared = {0x1000: [(0x1050, 10)], 0x1020: [(0x1058, 1)]}
+        assert um.cpu_work(fa, shared, term).tolist() == [60, 4, 0], um.cpu_work(fa, shared, term).tolist()
 
     def test_owners(self):
         # (functions.txt's counts: the first function has 5 instructions, 3 before the next entry and 2 in a piece after the
@@ -279,6 +298,13 @@ class FunctionMap(unittest.TestCase):
         w = um.np.array([NOP, CBZ(5), RET, NOP, RET, NOP, NOP, B(-6)], dtype=um.np.int64)
         fa = um.np.array([0x1000, 0x100c], dtype=um.np.int64)
         assert um.owners(fa, [5, 2], 0x1000, w).tolist() == [0, 0, 0, 1, 1, -1, 0, 0], um.owners(fa, [5, 2], 0x1000, w).tolist()
+        # (a count that would fit before the next entry, but the code jumps over padding: its own instructions, not the padding)
+        w = um.np.array([B(3), NOP, NOP, NOP, RET, NOP, RET], dtype=um.np.int64)
+        assert um.owners(um.np.array([0x1000, 0x1014]), [3, 2], 0x1000, w).tolist() == [0, -1, -1, 0, 0, 1, 1]
+        # (a switch: what only its BR reaches is the rest of the function's stretch)
+        w = um.np.array([NOP, 0xD61F0000, NOP, RET, NOP, NOP, RET], dtype=um.np.int64)
+        assert um.owners(um.np.array([0x1000, 0x1018]), [6, 1], 0x1000, w).tolist() == [0] * 6 + [1]
+        assert [bool(um.ends_run(x)) for x in (B(1), RET, 0xD61F0000, 0xD65F0BFF, 0xD61F081F, 0x94000001, 0xD63F0000, NOP)] == [True] * 5 + [False] * 3
         assert [um.branch_to(x) for x in (B(-6), CBZ(5), 0x54000000 | (3 << 5) | 1, 0x36000000 | (0x3FFF << 5), RET, NOP)] == [-6, 5, 3, -1, None, None]
 
     def test_native_sites_are_the_kernels_own(self):
@@ -287,6 +313,10 @@ class FunctionMap(unittest.TestCase):
         rs = 'const ENGINE: &[(&str, SiteFn)] = &[\n    ("demo.a", x::on_a),\n    ("demo.b", x::on_b),\n];\n' \
              'const ENDS: &[(&str, SiteFn)] = &[\n    ("demo.aEnd", x::on_a_end),\n];\n'
         assert um.engine_sites(rs) == ["demo.a", "demo.b"] and um.engine_sites("") == []
+        # (a site a merged pull request added counts when its doc says the host can do the work)
+        docs = {s["name"]: s.get("doc", "") for s in tomllib.loads((ROOT / "game/sites/sites.toml").read_text(encoding="utf-8"))["site"]}
+        assert all(um.replaces(docs[s]) for s in (*um.engine_sites((ROOT / um.CLOTH_RS).read_text(encoding="utf-8")), *um.MAIN_SITES))
+        assert not any(um.replaces(docs[s]) for s in ("cloth.time", "cloth.solve", "cloth.linksEnd", "movie.frameCount"))
         cloth = um.engine_sites((ROOT / um.CLOTH_RS).read_text(encoding="utf-8"))
         assert "cloth.bend" in cloth and not {"cloth.time", "cloth.solve"} & set(cloth), cloth
         names = set(re.findall(r'^name = "([^"]+)"', (ROOT / "game/sites/sites.toml").read_text(encoding="utf-8"), re.M))

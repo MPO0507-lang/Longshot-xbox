@@ -593,7 +593,7 @@ function start(M) {
     const L = S.limit || {}, frame = S.fps ? 1000 / S.fps : null, lim = t => t.name === L.thread;
     const occ = t => Math.min(100, t.cpu / (t.w || t.n || 1));   // (on the CPU over the whole window; a pool's per thread)
     const keep = S.threads.filter(t => occ(t) >= 1 || lim(t)), quiet = S.threads.filter(t => !keep.includes(t));
-    const SAT = dt("<b>90 %</b><br>A thread past this line has no time left. If the frame waits for it, as it does for a frame-path thread, its own work sets the frame time.");
+    const SAT = dt("<b>90 %</b><br>A thread past this line has no time left. If the frame waits for it, as it does for a frame-path thread, its own work likely sets the frame time.");
     const bar = (t, w) => { const tot = Object.values(t.lay).reduce((a, b) => a + b, 0) || 1, wt = (t.waits || [])[0];
       return `<span class="tbar" role="img" aria-label="running ${occ(t).toFixed(1)} %"` + dt(`<b>${esc(t.name)}</b><br>Running ${occ(t).toFixed(1)} % of the window` +
           `${t.pool ? " (per thread, on average)" : ""}. The grey rest it waits or sleeps, or it wasn't running yet or any more.` +
@@ -604,7 +604,7 @@ function start(M) {
     const badge = t => !lim(t) ? "" : L.kind === "none"
       ? `<span class="badge near"${dt("No thread is saturated, and this one is on the CPU the most. The samples don't show what paces the frame: see where the frame-path threads wait.")}>busiest</span>` : L.kind === "full"
       ? `<span class="badge near"${dt("It is on the CPU 90 % of the time or more. It limits the frame only if the frame waits for its work, which the samples don't show.")}>no time left</span>`
-      : `<span class="badge"${dt("Every frame passes through it and it is on the CPU 90 % of the time or more: its own work sets the frame time. Making it cheaper raises the frame rate.")}>the limit</span>`;
+      : `<span class="badge"${dt("Every frame passes through it and it is on the CPU 90 % of the time or more: its own work likely sets the frame time, unless a frame rate cap does.")}>likely limit</span>`;
     const list = rows => rows.length ? `<ul class="fnl">${rows.map(([k, v]) => `<li><span>${esc(k)}</span><span class="num">${v} %</span></li>`).join("")}</ul>` : `<p class="note">no wait sampled</p>`;
     const row = t => { const j = S.threads.indexOf(t);
       return `<details class="trow${lim(t) ? (L.kind === "thread" ? " lim" : " near") : ""}"><summary><span class="tname"><b${dt("Click the row: what it runs, its busiest functions and where it waits.")}>${esc(t.name)}</b>${badge(t)}` +
@@ -617,11 +617,11 @@ function start(M) {
         `<div><h4${dt("Where it was blocked, off the CPU, from the samples' blocking calls: the share of its time in each, with the function that waited.")}>Waits most in <span class="muted">(share of its time)</span></h4>${list(t.waits || [])}` +
         `${Object.keys(t.fns).length ? `<button data-j="${j}">Show its game functions on the map</button>` : ""}</div></div></details>`; };
     const gshare = S.gpu_share ?? (S.gpu_ms && frame ? S.gpu_ms / frame : 0);
-    const gtip = !(S.gpu_ms && gshare) ? "" : dt(`<b>GPU</b><br>${S.gpu_ms.toFixed(2)} ms of GPU work a frame, from the runs' logs: ${Math.round(100 * gshare)} % of a${frame ? ` ${frame.toFixed(1)} ms` : ""} frame. Over 80 %, the GPU limits the frame and the CPU waits on it.`);
+    const gtip = !(S.gpu_ms && gshare) ? "" : dt(`<b>GPU</b><br>${S.gpu_ms.toFixed(2)} ms of GPU work a frame, from the runs' logs: ${Math.round(100 * gshare)} % of a${frame ? ` ${frame.toFixed(1)} ms` : ""} frame. Over 80 %, the GPU likely limits the frame, unless a frame rate cap does.`);
     const gpu = S.gpu_ms && gshare ? `<div class="trow gpu"><div><span class="tname"><b>GPU</b> <span class="muted">its time a frame</span>` +
-      `${L.kind === "gpu" ? `<span class="badge"${dt("The GPU is busy over 80 % of a frame: the CPU waits on it.")}>the limit</span>` : ""}</span><span class="tbar"${gtip}><i style="width:${Math.min(100, 100 * gshare)}%;background:var(--gpu)"></i><b class="sat" style="left:80%"${dt("<b>80 %</b><br>Past this the GPU limits the frame: the CPU waits on it.")}></b></span>` +
+      `${L.kind === "gpu" ? `<span class="badge"${dt("The GPU is busy over 80 % of a frame: likely the limit, unless a frame rate cap is.")}>likely limit</span>` : ""}</span><span class="tbar"${gtip}><i style="width:${Math.min(100, 100 * gshare)}%;background:var(--gpu)"></i><b class="sat" style="left:80%"${dt("<b>80 %</b><br>Past this the GPU likely limits the frame, unless a frame rate cap does.")}></b></span>` +
       `<span class="tbusy"${gtip}>${Math.round(100 * gshare)} %</span><span class="tms"${gtip}>${S.gpu_ms.toFixed(2)} ms</span></div></div>` : "";
-    const title = {gpu: "The GPU likely limits the frame", thread: `${esc(L.thread)} limits the frame`, full: `${esc(L.thread)} has no time left`,
+    const title = {gpu: "The GPU likely limits the frame", thread: `${esc(L.thread)} likely limits the frame`, full: `${esc(L.thread)} has no time left`,
       none: "No limit found in these samples"}[L.kind] || "What limits the frame";
     $("mainview").innerHTML = specsHtml() + `<div class="verdict ${L.kind || ""}"><h2>${title}</h2><p>${esc(L.text || "")}</p></div>` +
       `<p class="note">${srcNote()}${frame ? ` A frame takes ${frame.toFixed(1)} ms.` : ""} A bar is one thread's time: coloured while it runs, light grey while it waits. ` +
@@ -759,7 +759,7 @@ function start(M) {
       `<table><tr><th>function: CPU ms a frame, most grown first</th><th>here</th><th>whole run</th><th>more here</th></tr>` +
       fns.map(([ki, a, b]) => { const [k, i] = F.keys[ki];
         return `<tr${i >= 0 ? ` class="click" data-i="${i}" title="Open it on the map"` : ""}><td>${esc(k)}${i >= 0 && nameOf(i) ? ` <span class="muted">${esc(nameOf(i).slice(0, 50))}</span>` : ""}${b < 0.005 ? ` <span class="tag">not in a typical frame</span>` : ""}</td><td>${a.toFixed(2)}</td><td>${b.toFixed(2)}</td>${d(a, b)}</tr>`; }).join("") + `</table>` +
-      `<p class="note">CPU time a frame, from the samples on the CPU; waits are left out. Running is the share of the time a thread is on the CPU (a pool's: per thread): a longer frame gives every thread more ms, so a thread whose share grew is the one that held it up. A pool's ms add its threads up.</p>` + markUi;
+      `<p class="note">CPU time a frame, from the samples on the CPU; waits are left out. Running is the share of the time a thread is on the CPU (a pool's: per thread): a longer frame gives every thread more ms, so a thread whose share grew is the first place to look. A pool's ms add its threads up.</p>` + markUi;
     for (const tr of $("fsel").querySelectorAll("tr[data-i]")) tr.onclick = () => locate(+tr.dataset.i);
     wireMark();
   }
@@ -776,9 +776,10 @@ function start(M) {
 
   // ---- export and import: one file to send, with the PC's specs; all game code as one row (update_map.py, shareable) ----
   function exportReport() {
+    const D = S === OWN ? M.report : S;
     const R = {format: "longshot-perf-report", version: 2, made: new Date().toISOString(),
-      marks: marks.map(m => ({...m, ri: S.frames ? S.frames.findIndex((f, i) => (f.ri ?? i) === m.ri && f.run === m.run) : -1})),
-      samples: S === OWN ? M.report : S};
+      marks: marks.map(m => { const ri = S.frames ? S.frames.findIndex((f, i) => (f.ri ?? i) === m.ri && f.run === m.run) : -1;
+        return {...m, ri, run: ri < 0 ? "" : D.frames[ri].run}; }), samples: D};
     const a = document.createElement("a");
     a.href = URL.createObjectURL(new Blob([JSON.stringify(R)], {type: "application/json"}));
     a.download = `longshot-report-${R.made.slice(0, 10)}.json`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
@@ -809,7 +810,7 @@ function start(M) {
     X.frames = X.frames.filter(F => { const k = F.ms.length;   // (a run whose arrays don't all have a value a frame is left out)
       return k && [F.end, F.inst, F.fns, ...F.threads.map(t => t[2]), ...Object.values(F.lay)].every(a => a.length === k) &&
         F.fns.every(f => f.every(([j]) => j >= 0 && j < F.keys.length && Number.isInteger(j))) &&
-        F.end.every((e, j) => e >= 0 && e < 864e5 && (!j || e >= F.end[j - 1])) && F.ms.every((x, j) => x > 0 && x <= 6e4 && x <= F.end[j] + 0.01 && (!j || F.end[j] - x >= F.end[j - 1] - 0.025)); });   // (end and ms are each rounded to 0.01 ms: up to 0.02 ms, and float error)
+        F.end.every((e, j) => e >= 0 && e < 864e5 && (!j || e >= F.end[j - 1])) && F.ms.every((x, j) => x > 0 && x <= F.end[j] + 0.01 && (!j || F.end[j] - x >= F.end[j - 1] - 0.025)); });   // (end and ms are each rounded to 0.01 ms: up to 0.02 ms, and float error)
     const m2 = arr(R.marks).filter(m => m && typeof m === "object").map(m => ({run: str(m.run), ri: Math.trunc(n(m.ri)), from: Math.trunc(n(m.from)), to: Math.trunc(n(m.to)), note: str(m.note)}));
     if (S === OWN) ownMarks = marks;
     S = X; marks = m2;
@@ -826,7 +827,7 @@ function start(M) {
   $("exportbtn").onclick = exportReport;
   $("importbtn").onclick = () => $("importfile").click();
   $("importfile").onchange = () => { const f = $("importfile").files[0]; if (!f) return;
-    f.text().then(t => importReport(JSON.parse(t))).catch(e => alert("Couldn't import " + f.name + ": " + e.message)).finally(() => { $("importfile").value = ""; }); };
+    f.text().then(t => importReport(JSON.parse(t.replace(/(?:f_|0x)[0-9a-f]{8,16}\w*(?:\.\w+)*/gi, "game code").replace(/_[0-9a-f]{8,16}(?![0-9a-z])/gi, "")))).catch(e => alert("Couldn't import " + f.name + ": " + e.message)).finally(() => { $("importfile").value = ""; }); };
   function outlineKey() {
     return `<h3>Outlines</h3><table>` +
       `<tr><td><span class="ol" style="outline:3.5px solid ${OUT[1][0]}"></span>Rewritten on main</td></tr>` +

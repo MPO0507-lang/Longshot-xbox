@@ -29,7 +29,7 @@ run folder (Sampled, measured, machine, log_stats; the HLE counters, hle_*), and
 import bisect, collections, csv, glob, json, math, os, re, statistics, subprocess, sys
 
 from profiling import cpu_categories as cats, samples, symbols
-from profiling.folder import build_of, num, read_csv, read_json, read_text
+from profiling.folder import build_of, read_csv, read_json, read_text
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BASES = {".exe": 0x140000000, ".dll": 0x180000000}
@@ -339,19 +339,31 @@ def run_files(folder):
     return found[0] if found else None
 
 
+def presents(folder):
+    """presents.csv's rows as (return_ns, interval_ns), in order; a killed run's last line, cut short, is left out"""
+    text = read_text(os.path.join(folder, "presents.csv"))
+    rows = []
+    for r in csv.DictReader(text[:text.rfind("\n") + 1].splitlines()):
+        try:
+            e, i = int(r["return_ns"]), int(r["interval_ns"])
+        except (KeyError, TypeError, ValueError):   # (a row without its numbers)
+            continue
+        if not rows or e > rows[-1][0]:
+            rows.append((e, i))
+    return rows
+
+
 def window_of(folder):
     """(fps, cores, the frame times in ms sorted) over load.json's measured window; (None, None, []) without load.json"""
     load = read_json(os.path.join(folder, "load.json"))
     if load is None:
         return None, None, []
-    w, rows = load.get("window_present_s"), read_csv(os.path.join(folder, "presents.csv"))
+    w, rows = load.get("window_present_s"), presents(folder)
     fps, times = None, []
     if w and rows:
-        # (a killed run's trace can end mid-row: a row without both its numbers is left out)
-        rows = [(int(e), int(i)) for e, i in ((num(r, "return_ns", -1), num(r, "interval_ns", -1)) for r in rows) if e > 0 and i >= 0]
-        t0 = rows[0][0] - rows[0][1] if rows else 0
+        t0 = rows[0][0] - rows[0][1]
         inside = [i for e, i in rows if w[0] <= (e - t0) / 1e9 <= w[1]]
-        fps = len(inside) / (w[1] - w[0]) if w[1] > w[0] and rows else None
+        fps = len(inside) / (w[1] - w[0]) if w[1] > w[0] else None
         times = sorted(i / 1e6 for i in inside)
     return fps, load.get("window_cores"), times
 

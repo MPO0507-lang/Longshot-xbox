@@ -51,7 +51,7 @@ sample is charged to the function it was in; a thread waiting in the system is o
 - **Overhead:** what the samples say limits the frame, then each thread and the time by layer. The verdict: the GPU when
   its time (the run's `vk: GPU time` lines) is over 0.8 of a frame; else a thread on the CPU 90 % of the time or more (a
   pool: on average), which has no time left. Only the game's main and presentation threads, which every frame passes
-  through, are said to set the frame time then; another full thread limits the frame only if the frame waits for it,
+  through, are named the likely limit then (unless a frame rate cap is); another full thread limits the frame only if the frame waits for it,
   which samples don't show. With none, the page says no limit was found (a frame rate cap, hand-offs between threads or
   a wait outside them can pace the frame) and names the busiest thread and where the frame path waits. Each thread's bar is its time running, by layer, and waiting; a row opens into its layers, busiest functions
   and where it waits most. Below, the time by layer: game code, NVN to Vulkan (the host's NVN bridge and the renderer,
@@ -60,7 +60,7 @@ sample is charged to the function it was in; a thread waiting in the system is o
 - **Frames:** each run's frame times (`presents.csv`, on the sampler's clock) with the median and p99, its slowest
   moments, and what ran in a selection: a frame with the two before it, a stretch, or all the slow frames (over 1.5
   times the median) pooled. Per thread the share of the time it ran there against the whole run (a longer frame gives
-  every thread more ms, so a share that grew points at the thread that held the frame up), per layer and per function
+  every thread more ms, so a share that grew is the first place to look), per layer and per function
   the CPU ms a frame. Sampling every 5 ms leaves about two samples in a 10 ms frame: one frame alone is rough, which the
   page says; pool the slow frames for numbers. A region can be marked with a note.
 
@@ -162,7 +162,8 @@ raster 60.
 | Rewritten on main | `sites.toml` rows for this build's game build id (the main module's, in `image/image.json`) of the native switches (`MAIN_SITES` in the script; for the cloth the sites its crate's `ENGINE` table registers, so a hook that only adjusts the game doesn't count), `ENTRY_HOOK_SYM` lines in `host/*.c`, the HLE'd imports (`HOS_NATIVE_SYNC_FAST` for nn::os sync) |
 | Open pull requests | forge searches (`PR_QUERIES`) whose titles say native, then each one's diff (`[[site]]` rows it adds or moves for this game build, `ENTRY_HOOK_SYM` lines added to `.c` files outside `tests/`, `SW(` lines naming `f_` addresses that are new to the switch) and description rows naming `f_` addresses; a function several stacked pull requests name goes to the lowest number. Diffs are cached by head commit in `cache/`. |
 
-A pull request the map saw open is credited by itself once its sites reach main. Work merged before that needs a
+A pull request the map saw open is credited by itself once its sites reach main, for the sites whose `doc` there says the
+host can do the work ("non-zero has done it", "non-zero, the host did …"). Work merged before that needs a
 `MAIN_SITES` row (a site's whole name) or a `claims.json` entry.
 
 ## What it can't see
