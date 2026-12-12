@@ -162,12 +162,20 @@ test('Picture and Scene grading each publish their own Saturation setting', () =
   assert.equal(saturation('Scene grading').id, 'setting-saturation-hdr-scene-grading');
   assert.equal(saturation('Scene grading').defaultValue, '50%');
   assert(saturation('Scene grading').badges.includes('With Native HDR and PsychoV35'));
-  const missingCondition = page.replace(/(\| \| Scene exposure \|[^\n]+) \(shown while HDR is Native and the tone mapper is PsychoV35\)/, '$1');
-  assert.notEqual(missingCondition, page);
-  assert.throws(() => readGraphicsSettings(missingCondition, menu), /no condition for Scene exposure/);
   const missingGrade = page.replace(/^\| \| Saturation \| 0% to 100%[^\n]*\n/m, '');
   assert.notEqual(missingGrade, page);
   assert.throws(() => readGraphicsSettings(missingGrade, menu), /coverage mismatch at Saturation/);
+});
+
+test('Scene grading documents the same Native PsychoV35 condition as the menu', () => {
+  const text = /(\| \| Scene exposure \|[^\n]+) \(shown while HDR is Native and the tone mapper is PsychoV35\)/;
+  for (const replacement of ['$1 (while HDR is on)', '$1']) {
+    const documented = page.replace(text, replacement);
+    assert.notEqual(documented, page);
+    assert.throws(() => readGraphicsSettings(documented, menu), /visibility mismatch at Scene exposure/);
+  }
+  const broader = changed('hdr_scene_exposure', setting => ({ ...setting, hideWhen: 'hdr != 2' }));
+  assert.throws(() => readGraphicsSettings(page, broader), /visibility mismatch at Scene exposure/);
 });
 
 test('upstream value, label and section-name edits flow through without another settings list', () => {

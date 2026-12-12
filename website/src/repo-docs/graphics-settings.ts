@@ -27,6 +27,8 @@ const KEPT_IDS = { 'setting-controls-button-mapping': 'setting-controls-controls
 // (rows that do a thing, with no choice to list: the banner's power menu's, as game/mods/menu/test/menu.test.ts's ACTIONS)
 const ACTIONS = new Set(['Save', 'Restart', 'Quit']);
 export const RESTART_BADGE = 'After a restart';
+const PSYCHOV35_BADGE = { test: /\bshown while HDR is Native and the tone mapper is PsychoV35\b/i,
+  label: 'With Native HDR and PsychoV35', shown: true };
 
 // What a row's cells say about when it shows or what sets it, as small badges on its card. A row the menu hides on some
 // PCs (readMenuRows' `shown`) must match a `shown` rule, so a new condition in the menu fails the build until the table
@@ -59,7 +61,7 @@ export const BADGES = [
   { test: /\bshown while Labels over chests and Skulltulas is On\b/i, label: 'While chest and Skulltula labels are on', shown: true },
   { test: /\bshown while the FPS counter is on\b/i, label: 'While the FPS counter is on', shown: true },
   { test: /while HDR is on/i, label: 'While HDR is on', shown: true },
-  { test: /\bshown while HDR is Native and the tone mapper is PsychoV35\b/i, label: 'With Native HDR and PsychoV35', shown: true },
+  PSYCHOV35_BADGE,
   { test: /\bwith HDR set to Native\b/i, label: 'With HDR on Native', shown: true },
   { test: /\bwith User selected\b/i, label: 'With User selected', shown: true },
   { test: /only in builds with/i, label: 'Depends on GPU and build', shown: true },
@@ -103,7 +105,7 @@ function declarations(manifests) {
       decls.push({ key: setting.id, page: place.tab, section: place.section || '', kind: setting.type,
         label: setting.label, help: setting.help || '', mod: manifest.id, after: place.after || null,
         before: place.before || null, order: place.order || 0, restart: setting.restart === true,
-        shown: !setting.needs && !setting.shownIf && !setting.hideWhen && !setting.choiceNeeds });
+        hideWhen: setting.hideWhen, shown: !setting.needs && !setting.shownIf && !setting.hideWhen && !setting.choiceNeeds });
     }
   }
   if (!decls.length) throw new Error('Missing menu rows');
@@ -122,7 +124,7 @@ export function readMenuRows(manifests) {
   const lines = laidOut(declarations(manifests), english => english).filter(line => line.kind !== 'binding');
   const rowOf = (line, tab, section) => ({ tab, key: line.key, name: line.label, help: line.help,
     restart: line.restart === true, link: line.kind === 'link', heading: line.kind === 'heading', section,
-    shown: line.shown !== false && !SHOWN_WITH.has(line.key) });
+    hideWhen: line.hideWhen, shown: line.shown !== false && !SHOWN_WITH.has(line.key) });
   const rows = lines.filter(line => TAB_NAMES[line.page]).map(line => rowOf(line, TAB_NAMES[line.page], line.section));
   // (each such page's rows under a heading of the page's title, with its tab's)
   for (const { panel, tab } of TABLE_PAGES) {
@@ -178,6 +180,12 @@ export function readGraphicsSettings(page, manifests) {
     // (the table says "after a restart" exactly where the menu's row takes one)
     if (/after a restart/i.test(setting.choices) !== row.restart) throw new Error(`table/menu restart mismatch at ${setting.name}`);
     const badges = BADGES.filter(badge => badge.test.test(badge.both ? `${setting.choices} ${setting.defaultValue}` : setting.choices));
+    if (row.section === 'hdr_scene_grading') {
+      const condition = row.hideWhen?.replace(/\s+/g, '').split('||').sort().join('||');
+      if (condition !== 'hdr!=2||hdr_tone_mapper!=1' || !badges.includes(PSYCHOV35_BADGE)) {
+        throw new Error(`table/menu ${tabName} visibility mismatch at ${setting.name}: Scene grading requires Native HDR and PsychoV35`);
+      }
+    }
     if (!row.shown && !badges.some(badge => badge.shown)) {
       throw new Error(`The table names no condition for ${setting.name}, which the menu shows only on some PCs`);
     }
