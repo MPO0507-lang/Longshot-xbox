@@ -460,7 +460,9 @@ fn flow_name(o: &Value, key: &str) -> bool {
 /// A flow op's params, as an `action` op gives them or a `params` op sets them (`what`: "an action op's params", "a
 /// params op's \"set\""): at most 32, each named, a bool, a number (a whole one fits 32 bits) or text; `least` of them
 /// at least.
-fn flow_params(v: &Value, what: &str, least: usize) -> Result<(), Why> {
+/// (`whole32`: a whole number must fit 32 bits, an action op's, whose number's form gives its param's type; a params
+/// op's takes any number, the event's param saying its type as it is applied)
+fn flow_params(v: &Value, what: &str, least: usize, whole32: bool) -> Result<(), Why> {
     let size = || {
         let n = if least == 0 { "at most 32".to_owned() } else { format!("{least} to 32") };
         format!("{what} is an object of {n} values")
@@ -472,14 +474,12 @@ fn flow_params(v: &Value, what: &str, least: usize) -> Result<(), Why> {
     for (k, v) in m {
         let fits = match v {
             Value::Bool(_) | Value::Str(_) => true,
-            Value::Num(n) => n.int.is_none() || (-2_147_483_648.0..=2_147_483_647.0).contains(&n.value),
+            Value::Num(n) => !whole32 || n.int.is_none() || (-2_147_483_648.0..=2_147_483_647.0).contains(&n.value),
             _ => false,
         };
         if !name_ok(k, KEY_MAX) || !fits {
-            return Err(format!(
-                "{what} are named, each a bool, a number (a whole one fits 32 bits) or text: \"{}\" is not",
-                cut(k, 60)
-            ));
+            let number = if whole32 { "a number (a whole one fits 32 bits)" } else { "a number" };
+            return Err(format!("{what} are named, each a bool, {number} or text: \"{}\" is not", cut(k, 60)));
         }
     }
     Ok(())
@@ -531,7 +531,7 @@ fn read_flow_op(o: &Value) -> Result<PatchOp, Why> {
             return Err("an action op's \"next\" is an event's name or an id (text)".to_owned());
         }
         if let Some(params) = o.get("params") {
-            flow_params(params, "an action op's params", 0)?;
+            flow_params(params, "an action op's params", 0, true)?;
         }
     } else if !flow_name(o, "before") || !flow_name(o, "then") || !flow_name(o, "flag") {
         return Err(
@@ -556,7 +556,7 @@ fn read_params_op(o: &Value) -> Result<PatchOp, Why> {
     if !flow_name(o, "event") {
         return Err("a params op names its \"event\", as the flow names it (text)".to_owned());
     }
-    flow_params(o.get("set").unwrap_or(&Value::Null), "a params op's \"set\"", 1)?;
+    flow_params(o.get("set").unwrap_or(&Value::Null), "a params op's \"set\"", 1, false)?;
     let event = o.get("event").and_then(Value::as_str).unwrap_or_default();
     let mut op = new_op(OpKind::Set);
     set_value(&mut op, o);
@@ -925,7 +925,11 @@ mod tests {
             (r#"{"op": "params", "event": "E", "set": [1]}"#, "a params op's \"set\" is an object of 1 to 32 values"),
             (r#"{"op": "params", "event": "E", "set": {"N": [1]}}"#, "\"N\" is not"),
             (r#"{"op": "params", "event": "E", "set": {"N": null}}"#, "\"N\" is not"),
-            (r#"{"op": "params", "event": "E", "set": {"N": 4294967296}}"#, "a whole one fits 32 bits"),
+            (r#"{"op": "params", "event": "E", "set": {"N": [1]}}"#, "each a bool, a number or text"),
+            (
+                r#"{"op": "action", "id": "A", "actor": "X", "action": "Y", "params": {"N": 4294967296}}"#,
+                "a whole one fits 32 bits",
+            ),
             (
                 r#"{"op": "branch", "id": "A", "before": "T", "flag": "X", "then": "B", "event": "E"}"#,
                 "a branch op has no \"event\"",
@@ -933,6 +937,9 @@ mod tests {
         ] {
             assert!(flow(op).contains(why), "{op}: {}", flow(op));
         }
+        // (a params op takes any number: the event's param says its type, as the op is applied)
+        let any = r#"{"target": "a", "flow": [{"op": "params", "event": "E", "set": {"N": 4294967296, "M": 1e40}}]}"#;
+        assert!(parse(any.as_bytes()).is_ok());
         let many: Vec<String> = (0..33).map(|i| format!(r#""P{i}": {i}"#)).collect();
         let op = format!(r#"{{"op": "params", "event": "E", "set": {{{}}}}}"#, many.join(", "));
         assert!(flow(&op).contains("1 to 32 values"), "{}", flow(&op));

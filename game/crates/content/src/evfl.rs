@@ -37,11 +37,14 @@
 //! ```
 //!
 //! New values for params an event of the flow already has (an action's, a switch's query's, a subflow's): each param
-//! by its name in the event, its value of the same type (a bool; an int, a whole number; a float, any number; text).
+//! by its name in the event, its value of the same type (a bool; an int, a whole number of 32 bits; a float, a number an
+//! f32 holds, a whole one only exactly; text).
 //! The event gets a new container written after the data: the game's name dictionary and its other params' items are
 //! the old ones, pointed at again, and only the params set are new items. An event the flow lacks, a fork or a join,
-//! a param the event lacks, a value of another type, or a param of another kind (an argument, wide text, an array, an
-//! actor) is refused. A later op, or a later mod's, sets over an earlier one's (two mods' different values: a conflict, named).
+//! a param the event lacks, a value of another type or one the param cannot hold, a param of another kind (an argument,
+//! wide text, an array, an actor), or the flag (`GameDataName`, `Index`) of a check an earlier patch added (the loop
+//! guard counted on it) is refused. A later op, or a later mod's, sets over an earlier one's (two mods' different
+//! values: a conflict, named).
 //!
 //! An event is named by its name in the flow (`"Event19"`) or by an id an op of the same patch gave (`"Tune"`); an id is
 //! looked for first. An op that does not apply (an event the flow does not have, an id used twice, a flag's `:id` that
@@ -60,7 +63,7 @@
 //! Ported from `host/mod_evfl.c`.
 
 use crate::json::Json;
-use crate::patch::value::Value;
+use crate::patch::value::{Num, Value};
 use crate::patch::{OpFailure, PatchOp, PatchUse};
 
 /// The largest flow read or written.
@@ -526,6 +529,8 @@ struct Work<'a> {
     sets: std::collections::BTreeMap<usize, ParamSet>,
     /// The patching mod's id: its new events' names, and the owner of a flag named `":id"`.
     prefix: &'a str,
+    /// The checks earlier patches added (their names in the flow): the loop guard counted on each one's flag.
+    checks: &'a std::collections::BTreeSet<String>,
 }
 
 /// A flag named as the mod names its content (`":Sung"` the patching mod's own, `"<mod>:Sung"` another's): its game
@@ -982,7 +987,19 @@ impl Work<'_> {
             return Err(format!("the event \"{}\" is a fork or a join: it has no params", cut(event, 80)));
         }
         let at = r64(&self.ev, e + EV_PARAMS);
-        let wanted = params_of(op, "set");
+        let wanted: Vec<(String, Value)> = match op.raw.as_ref().and_then(|r| r.get("set")) {
+            Some(Value::Obj(m)) => m.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+            _ => Vec::new(),
+        };
+        // (a check an earlier patch added was let through by the loop guard for the flag it reads: another one could
+        // make it and another check call each other forever. A flow's own switch the guard follows by both cases)
+        if self.checks.contains(event) && wanted.iter().any(|(k, _)| k == "GameDataName" || k == "Index") {
+            return Err(format!(
+                "\"{}\" is a check an earlier patch added: its flag (GameDataName, Index) is its branch op's, which the \
+                 loop guard counted on",
+                cut(event, 80)
+            ));
+        }
         if at == 0 {
             let first = wanted.first().map(|(k, _)| k.as_str()).unwrap_or_default();
             return Err(format!("the event \"{}\" has no params (\"{}\" is set)", cut(event, 80), cut(first, 60)));
@@ -1004,11 +1021,12 @@ impl Work<'_> {
                 ));
             };
             let t = items[n].1;
+            let head = format!("the event \"{}\"'s param \"{}\"", cut(event, 80), cut(&k, 60));
             let given = match &v {
-                Param::Bool(_) => "a bool",
-                Param::Int(_) => "a whole number",
-                Param::Float(_) => "a number written with a fraction or an exponent",
-                Param::Str(_) => "text",
+                Value::Bool(_) => "a bool",
+                Value::Num(n) if n.int.is_some() => "a whole number",
+                Value::Num(_) => "a number written with a fraction or an exponent",
+                _ => "text",
             };
             let want = match t {
                 CT_BOOL => "a bool (true or false)",
@@ -1021,31 +1039,21 @@ impl Work<'_> {
                 CT_ACTOR => "an actor",
                 _ => "an array",
             };
-            let value = match (t, v) {
-                (CT_BOOL, v @ Param::Bool(_)) | (CT_INT, v @ Param::Int(_)) | (CT_FLOAT, v @ Param::Float(_)) => v,
-                #[allow(clippy::cast_precision_loss)]
-                (CT_FLOAT, Param::Int(x)) => Param::Float(x as f32),
-                (CT_STRING, Param::Str(s)) if s.len() > TEXT_MAX => {
+            let value = match (t, &v) {
+                (CT_BOOL, Value::Bool(b)) => Param::Bool(*b),
+                (CT_INT, Value::Num(n)) => int_param(n).map_err(|why| format!("{head} is an int (32 bits){why}"))?,
+                (CT_FLOAT, Value::Num(n)) => {
+                    float_param(n).map_err(|why| format!("{head} is a float (32 bits): {why}"))?
+                }
+                (CT_STRING, Value::Str(s)) if s.len() > TEXT_MAX => {
                     return Err(format!(
                         "the param \"{}\" is over {TEXT_MAX} bytes, the longest text an event flow holds",
                         cut(&k, 40)
                     ));
                 }
-                (CT_STRING, v @ Param::Str(_)) => v,
-                (CT_BOOL | CT_INT | CT_FLOAT | CT_STRING, _) => {
-                    return Err(format!(
-                        "the event \"{}\"'s param \"{}\" is {want}, not {given}",
-                        cut(event, 80),
-                        cut(&k, 60)
-                    ));
-                }
-                _ => {
-                    return Err(format!(
-                        "the event \"{}\"'s param \"{}\" is {want}: only a bool, an int, a float or text is set",
-                        cut(event, 80),
-                        cut(&k, 60)
-                    ));
-                }
+                (CT_STRING, Value::Str(s)) => Param::Str(s.clone()),
+                (CT_BOOL | CT_INT | CT_FLOAT | CT_STRING, _) => return Err(format!("{head} is {want}, not {given}")),
+                _ => return Err(format!("{head} is {want}: only a bool, an int, a float or text is set")),
             };
             set.insert(n, value);
         }
@@ -1058,6 +1066,39 @@ impl Work<'_> {
         ps.set.extend(set);
         Ok(())
     }
+}
+
+/// A params op's number for an int param: a whole number of 32 bits, or what follows "is an int (32 bits)" in why not.
+fn int_param(n: &Num) -> Result<Param, &'static str> {
+    let range = -2_147_483_648.0..=2_147_483_647.0;
+    if n.value.fract() == 0.0 && !range.contains(&n.value) {
+        return Err(": this whole number is past its range (-2147483648 to 2147483647)");
+    }
+    if n.int.is_none() {
+        return Err(", a whole number: not one written with a fraction or an exponent");
+    }
+    #[allow(clippy::cast_possible_truncation)]
+    Ok(Param::Int(n.value as i32))
+}
+
+/// A params op's number for a float param: the f32 that holds it, or why none does. A whole number is held only
+/// exactly (past 16777216 an f32 skips some); a number with a fraction is held as nearly as an f32 can.
+fn float_param(n: &Num) -> Result<Param, &'static str> {
+    #[allow(clippy::cast_possible_truncation)]
+    let f = n.value as f32;
+    if !f.is_finite() {
+        return Err("this number is past its range");
+    }
+    if f == 0.0 && n.value != 0.0 {
+        return Err("this number is too small for it (it would be 0)");
+    }
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    if let Some((_, mag)) = n.int
+        && f64::from(f).abs() as u128 != u128::from(mag)
+    {
+        return Err("this whole number is past 16777216, and a float does not hold it exactly");
+    }
+    Ok(Param::Float(f))
 }
 
 /// An op's params (an action op's `"params"`, a params op's `"set"`), in their order, each by how the JSON wrote it.
@@ -1390,8 +1431,9 @@ fn apply_one(
     bytes: &[u8],
     ops: &[PatchOp],
     prefix: &str,
+    checks: &std::collections::BTreeSet<String>,
     failed: &mut dyn FnMut(usize, String),
-) -> Result<(Vec<u8>, usize), String> {
+) -> Result<(Vec<u8>, usize, Vec<String>), String> {
     if bytes.len() > MAX {
         return Err(format!("an event flow over {MAX} bytes"));
     }
@@ -1410,6 +1452,7 @@ fn apply_one(
         nw: Vec::new(),
         sets: std::collections::BTreeMap::new(),
         prefix,
+        checks,
     };
     w.check_links()?;
     let mut done = 0;
@@ -1423,7 +1466,8 @@ fn apply_one(
         return Err("no op applies".to_owned());
     }
     let made = write(&w, &old).map_err(|TooLarge| format!("the flow would be over {MAX} bytes"))?;
-    Ok((made, done))
+    let added = w.nw.iter().filter(|x| matches!(x.kind, Kind::Branch { .. })).map(|x| format!("{prefix}.{}", x.id));
+    Ok((made, done, added.collect()))
 }
 
 /// What applying a target's flow patches came to.
@@ -1444,13 +1488,16 @@ pub struct Applied {
 pub fn apply(bytes: &[u8], uses: &[PatchUse<'_>], mod_id: &dyn Fn(i32) -> String) -> Applied {
     let mut out = Applied::default();
     let mut cur: Option<Vec<u8>> = None;
+    let mut checks = std::collections::BTreeSet::new();
     for (u, used) in uses.iter().enumerate() {
         let prefix = mod_id(used.layer);
         let mut failures = Vec::new();
         let base = cur.as_deref().unwrap_or(bytes);
-        match apply_one(base, &used.patch.ops, &prefix, &mut |op, why| failures.push(OpFailure { patch: u, op, why })) {
-            Ok((made, done)) => {
+        let failed = &mut |op, why| failures.push(OpFailure { patch: u, op, why });
+        match apply_one(base, &used.patch.ops, &prefix, &checks, failed) {
+            Ok((made, done, added)) => {
                 cur = Some(made);
+                checks.extend(added);
                 out.applied += done;
                 out.failures.extend(failures);
             }
@@ -2148,7 +2195,8 @@ pub(crate) mod tests {
             (3, "the event \"End0\" has no param \"Frame\" (its params: Frames, IsWaitEnd, Rate, Note)"),
             (
                 4,
-                "the event \"End0\"'s param \"Frames\" is an int (a whole number), not a number written with a fraction or an exponent",
+                "the event \"End0\"'s param \"Frames\" is an int (32 bits), a whole number: not one written with a fraction or \
+                 an exponent",
             ),
             (5, "the event \"End0\"'s param \"IsWaitEnd\" is a bool (true or false), not a whole number"),
             (6, "the event \"Choice\"'s param \"GameDataName\" is text, not a bool"),

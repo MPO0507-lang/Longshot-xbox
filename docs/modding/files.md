@@ -360,11 +360,14 @@ new values for their params, by the flow's own event names, so the mod ships no 
   own, `"owner/name:Sung"` another mod's. The mod's script sets it, and the flow reads it as it gets there.
 - **`params`** gives an `event` of the flow new values for params it has: an action's, a switch's query's, a subflow's
   (the values a call of another flow passes). `set` names 1 to 32 of them, as the event names them, each a value of the
-  param's own type: a bool for a bool, a whole number for an int, any number for a float, text for text. The event's
-  other params stay as they are. An event the flow does not have, a fork or a join (they have no params), a param the
-  event does not have (the log lists the ones it has), a value of another type, or a param that is none of those four
-  (an argument of the flow, wide text, an array, an actor) is refused, the op whole. The event may be another mod's new event, by
-  its name in the flow (`"owner/name.Tune"`), but not one of this patch's own: an `action` op gives its params itself.
+  param's own type: a bool for a bool, a whole number of 32 bits for an int (`3`, not `3.0`), a number a 32-bit float
+  holds for a float (any number in its range; a whole one past 16777216 only when the float holds it exactly), text
+  for text. The event's other params stay as they are. An event the flow does not have, a fork or a join (they have no
+  params), a param the event does not have (the log lists the ones it has), a value of another type or one the param
+  cannot hold, or a param that is none of those four (an argument of the flow, wide text, an array, an actor) is
+  refused, the op whole. The event may be another mod's new event, by its name in the flow (`"owner/name.Tune"`), but
+  not one of this patch's own (an `action` op gives its params itself), and a check an earlier patch's `branch` added
+  keeps its flag: a `GameDataName` or `Index` set on it is refused, since the loop guard below counted on that flag.
   Two `params` ops of one event both apply, a later one's value of a param over an earlier one's. With made-up names:
 
   ```json
@@ -382,8 +385,8 @@ new values for their params, by the flow's own event names, so the mod ships no 
   that one of the patch's checks read just before (no action between) takes only the case that flag's value takes. A check with too many routes to follow (over 65536 combinations of the
   flags its route reads) is refused too.
 - An op that does not apply (an event the flow does not have, an id used twice, a text param over 65535 bytes, the
-  longest a flow holds, a check that would route to itself, a param the event does not have or of another type) is
-  left out, the rest applied, and the log says why.
+  longest a flow holds, a check that would route to itself, a param the event does not have or of another type, a
+  number its param cannot hold, another patch's check's flag) is left out, the rest applied, and the log says why.
 - A flow patch applies to an event flow alone, by the file's own header: one aimed at another file fails by itself, and
   that file's other patches still apply. A flow whose flowchart or events are not before its relocation table (a
   damaged file, or one in its place) takes no flow patch. The patches of one flow are applied in the order of the mods in the list, each on

@@ -473,9 +473,14 @@ fn flow_conflicts(a: &Patch, b: &Patch, i: usize, j: usize, out: &mut Vec<Confli
     };
     let (x, y) = (last(sets(a)), last(sets(b)));
     for ((event, param), v) in &x {
-        // (a number by the f32 it is written as: 2 and 2.0 set a float param alike)
+        // (two whole numbers as they are, an int param's; else a number by the f32 it is written as: 2 and 2.0 set a
+        // float param alike)
         #[allow(clippy::cast_possible_truncation)]
         let same = |a: &Value, b: &Value| match (a, b) {
+            (Value::Num(x), Value::Num(y)) if x.int.is_some() && y.int.is_some() => {
+                let v = |(neg, mag): (bool, u64)| if neg { -i128::from(mag) } else { i128::from(mag) };
+                x.int.map(v) == y.int.map(v)
+            }
             (Value::Num(x), Value::Num(y)) => (x.value as f32).to_bits() == (y.value as f32).to_bits(),
             _ => a == b,
         };
