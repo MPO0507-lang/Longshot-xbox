@@ -2832,6 +2832,7 @@ update.on(async () => {
     jsx(Image, { map: "Other_00" }),
     jsx(Icon, { mapIcon: "MapIconChest_00" }),
     jsx(Icon, { mapIcon: "MapIconChest_01", mapIconFrame: "MapIconChest_00" }),
+    jsx(Icon, { mapIcon: "MapIconChest_00", grey: true }),
     jsx(Icon, { mapIcon: "MapIconNone_00" }),
   ] }), { surface: "hud", region: "top-left" });
 });"#,
@@ -2855,6 +2856,7 @@ update.on(async () => {
     const chest = game.ui.image("mapIcon:MapIconChest_00");
     assert.deepEqual([chest.state, chest.width, chest.height], ["ready", 16, 16]);
     assert.equal(game.ui.image("mapIcon:MapIconChest_01/MapIconChest_00").state, "ready", "framed by another icon");
+    assert.equal(game.ui.image("mapIcon:MapIconChest_00?grey").state, "ready", "in grey, an image of its own");
     const none = game.ui.image("mapIcon:MapIconNone_00");
     assert.equal(none.state, "failed");
     assert.match(none.why, /no map icon of that name/);

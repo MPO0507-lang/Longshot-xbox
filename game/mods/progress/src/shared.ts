@@ -31,10 +31,12 @@ export function load(): Promise<Catalogue | null> {
     } catch (e) {
       asked = Promise.reject(e);
     }
-    loading = asked.then((lines) => catalogueOf(lines, lists())).catch((e: unknown) => {
-      broken = (e as Error)?.message ?? String(e);
-      return null;
-    });
+    // (a Heart Container is the heart line with a reward of its own: a Piece of Heart's name says what it gives)
+    loading = asked.then((lines) => catalogueOf(lines, lists(), (l) => !!text(`${l.id}.reward`, { language: "en" })))
+      .catch((e: unknown) => {
+        broken = (e as Error)?.message ?? String(e);
+        return null;
+      });
   }
   const language = lang();
   return loading.then((c) => c && readNames(c, language).then(() => (catalogue = c)));

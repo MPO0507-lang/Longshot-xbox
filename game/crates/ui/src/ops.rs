@@ -422,6 +422,8 @@ pub struct NodeProps {
     pub src: Option<Arc<str>>,
     /// An Icon's `mapIconFrame`: the map icon whose drawn box its `mapIcon` is cut to as well (in its `src`).
     pub map_icon_frame: Option<Arc<str>>,
+    /// An Icon's `grey`: its `mapIcon` shown in grey (in its `src`).
+    pub map_icon_grey: bool,
     pub fit: Fit,
     pub icon: Option<u16>,
     /// An Image's or an Icon's pixels multiplied by this colour (none: as they are; an Icon's built-in shape: its ink).
@@ -578,15 +580,26 @@ pub const ITEM_PREFIX: &str = "item:";
 pub const MAP_PREFIX: &str = "map:";
 
 /// An Icon's `src` for one of the game's map icons (`<Icon mapIcon>`): this, then the icon's name, then `/` and its
-/// `mapIconFrame`'s when it has one.
+/// `mapIconFrame`'s when it has one, then [`MAP_ICON_GREY`] when it is `grey`.
 pub const MAP_ICON_PREFIX: &str = "mapIcon:";
 
-/// A map icon's `src`: [`MAP_ICON_PREFIX`], `icon`, and `/` and `frame` when given.
-fn map_icon_src(icon: &str, frame: Option<&str>) -> Arc<str> {
+/// The end of a map icon's `src` shown in grey (`<Icon mapIcon grey>`).
+pub const MAP_ICON_GREY: &str = "?grey";
+
+/// A map icon's `src`: [`MAP_ICON_PREFIX`], `icon`, `/` and `frame` when given, [`MAP_ICON_GREY`] when `grey`.
+fn map_icon_src(icon: &str, frame: Option<&str>, grey: bool) -> Arc<str> {
+    let grey = if grey { MAP_ICON_GREY } else { "" };
     Arc::from(match frame {
-        Some(f) => format!("{MAP_ICON_PREFIX}{icon}/{f}"),
-        None => format!("{MAP_ICON_PREFIX}{icon}"),
+        Some(f) => format!("{MAP_ICON_PREFIX}{icon}/{f}{grey}"),
+        None => format!("{MAP_ICON_PREFIX}{icon}{grey}"),
     })
+}
+
+/// The map icon's name a `src` shows (none: not a map icon's).
+fn map_icon_of(src: Option<&str>) -> Option<&str> {
+    let s = src?.strip_prefix(MAP_ICON_PREFIX)?;
+    let s = s.strip_suffix(MAP_ICON_GREY).unwrap_or(s);
+    Some(s.split_once('/').map_or(s, |(i, _)| i))
 }
 
 /// A slot's hash: its owner's mod id and its name (FNV-1a over both, a 0 between), what a slot's filler and the slot
@@ -935,7 +948,7 @@ impl NodeProps {
                     self.src = if off {
                         None
                     } else {
-                        let s = map_icon_src(&text(v, k, 63)?, self.map_icon_frame.as_deref());
+                        let s = map_icon_src(&text(v, k, 63)?, self.map_icon_frame.as_deref(), self.map_icon_grey);
                         src(&s).map_err(|e| format!("mapIcon: {e}"))?;
                         Some(s)
                     };
@@ -944,13 +957,23 @@ impl NodeProps {
                     // (kept, and put in the src of the mapIcon given before or after it, in this batch or a later one)
                     only(&[K::Icon])?;
                     let frame = if off { None } else { Some(text(v, k, 63)?) };
-                    if let Some(icon) = self.src.as_deref().and_then(|s| s.strip_prefix(MAP_ICON_PREFIX)) {
-                        let icon = icon.split_once('/').map_or(icon, |(i, _)| i);
-                        let s = map_icon_src(icon, frame.as_deref());
+                    if let Some(icon) = map_icon_of(self.src.as_deref()) {
+                        let s = map_icon_src(icon, frame.as_deref(), self.map_icon_grey);
                         src(&s).map_err(|e| format!("mapIconFrame: {e}"))?;
                         self.src = Some(s);
                     }
                     self.map_icon_frame = frame;
+                }
+                "grey" => {
+                    // (kept as mapIconFrame is: the mapIcon's src then ends "?grey", an image of its own)
+                    only(&[K::Icon])?;
+                    let grey = !off && boolean(v, k)?;
+                    if let Some(icon) = map_icon_of(self.src.as_deref()) {
+                        let s = map_icon_src(icon, self.map_icon_frame.as_deref(), grey);
+                        src(&s).map_err(|e| format!("grey: {e}"))?;
+                        self.src = Some(s);
+                    }
+                    self.map_icon_grey = grey;
                 }
                 "tint" => {
                     only(&[K::Image, K::Icon])?;
@@ -1596,6 +1619,25 @@ mod tests {
             (Some("mapIcon:MapIconChest_00"), None),
             "refused whole"
         );
+        // (grey: "?grey" at the src's end, given before or after the icon and its frame, kept by a new icon)
+        let mut g = NodeProps::default();
+        g.apply(Kind::Icon, json!({"grey": true}).as_object().unwrap(), &check).unwrap();
+        assert_eq!(g.src, None, "no icon yet");
+        g.apply(Kind::Icon, json!({"mapIcon": "MapIconChest_01"}).as_object().unwrap(), &check).unwrap();
+        assert_eq!(g.src.as_deref(), Some("mapIcon:MapIconChest_01?grey"));
+        g.apply(Kind::Icon, json!({"mapIconFrame": "MapIconChest_00"}).as_object().unwrap(), &check).unwrap();
+        assert_eq!(g.src.as_deref(), Some("mapIcon:MapIconChest_01/MapIconChest_00?grey"));
+        g.apply(Kind::Icon, json!({"mapIcon": "MapIconChest_00"}).as_object().unwrap(), &check).unwrap();
+        assert_eq!(g.src.as_deref(), Some("mapIcon:MapIconChest_00/MapIconChest_00?grey"));
+        g.apply(Kind::Icon, json!({"grey": false}).as_object().unwrap(), &check).unwrap();
+        assert_eq!(g.src.as_deref(), Some("mapIcon:MapIconChest_00/MapIconChest_00"));
+        g.apply(Kind::Icon, json!({"grey": true}).as_object().unwrap(), &check).unwrap();
+        g.apply(Kind::Icon, json!({"grey": null}).as_object().unwrap(), &check).unwrap();
+        assert_eq!(g.src.as_deref(), Some("mapIcon:MapIconChest_00/MapIconChest_00"), "off when taken away");
+        assert!(g.apply(Kind::Icon, json!({"grey": "yes"}).as_object().unwrap(), &check).is_err());
+        let e =
+            NodeProps::default().apply(Kind::Image, json!({"grey": true}).as_object().unwrap(), &check).unwrap_err();
+        assert!(e.contains("takes no \"grey\""), "{e}");
     }
 
     #[test]

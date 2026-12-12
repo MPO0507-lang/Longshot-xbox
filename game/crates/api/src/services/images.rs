@@ -104,8 +104,10 @@ pub fn ui_src_ok(src: &str) -> Result<(), String> {
 }
 
 /// Whether `name` is a map icon as `<Icon mapIcon>` takes it: its name (`MapIcon` then letters, digits and '_', at
-/// most 63 bytes: `MapIconTreasure_00`), then `/` and its `mapIconFrame`'s when it has one; `Err` says why not.
+/// most 63 bytes: `MapIconTreasure_00`), then `/` and its `mapIconFrame`'s when it has one, then `?grey` when it is
+/// `grey`; `Err` says why not.
 pub fn map_icon_ok(name: &str) -> Result<(), String> {
+    let name = name.strip_suffix(game_ui::ops::MAP_ICON_GREY).unwrap_or(name);
     let one = |n: &str| {
         n.len() > "MapIcon".len()
             && n.len() <= 63
@@ -218,8 +220,6 @@ fn halve(w: u32, h: u32, px: &[u8]) -> (u32, u32, Vec<u8>) {
     (w2, h2, out)
 }
 
-/// A map picture made to fit an image's caps ([`IMAGE_SIDE`] a side, [`IMAGE_BYTES`] decoded): halved ([`halve`])
-/// while it is over them; `Err` when it is no picture or cannot be made to fit.
 /// A map icon's least alpha drawn: its pixels above it are its drawn part, the rest its margin.
 const ICON_DRAWN_ALPHA: u8 = 32;
 
@@ -252,6 +252,19 @@ fn trimmed(w: u32, h: u32, px: Vec<u8>, frame: Option<&[u8]>) -> (u32, u32, Vec<
     ((x1 - x0 + 1) as u32, (y1 - y0 + 1) as u32, out)
 }
 
+/// Pixels (RGBA8) in grey: each one's colour its luma (Rec. 601, on the values as they are stored, as [`halve`]
+/// takes them), its alpha kept. A map icon's `grey` (the thing not feasible yet, in a mod's list or map).
+fn greyed(px: &mut [u8]) {
+    for p in px.as_chunks_mut::<4>().0 {
+        let luma = (299 * u32::from(p[0]) + 587 * u32::from(p[1]) + 114 * u32::from(p[2]) + 500) / 1000;
+        #[allow(clippy::cast_possible_truncation)]
+        let l = luma.min(255) as u8;
+        (p[0], p[1], p[2]) = (l, l, l);
+    }
+}
+
+/// A map picture made to fit an image's caps ([`IMAGE_SIDE`] a side, [`IMAGE_BYTES`] decoded): halved ([`halve`])
+/// while it is over them; `Err` when it is no picture or cannot be made to fit.
 fn map_fitted(w: u32, h: u32, px: Vec<u8>) -> Answer {
     let (mut w, mut h, mut px) = (w, h, px);
     if w == 0 || h == 0 || px.len() != (w as usize) * (h as usize) * 4 {
@@ -288,7 +301,9 @@ impl Job {
             }
             Work::MapIcon { name, icons } => {
                 let Some(icons) = icons else { return Err("this game has no reader of its map icons".into()) };
-                let (name, frame) = name.split_once('/').map_or((name.as_str(), None), |(n, f)| (n, Some(f)));
+                let (name, grey) =
+                    name.strip_suffix(game_ui::ops::MAP_ICON_GREY).map_or((name.as_str(), false), |n| (n, true));
+                let (name, frame) = name.split_once('/').map_or((name, None), |(n, f)| (n, Some(f)));
                 let (w, h, px) = icon(icons.map_icon(name)?)?;
                 let frame = match frame {
                     Some(f) => match icons.map_icon(f).map_err(|e| format!("its frame {f}: {e}"))? {
@@ -299,7 +314,11 @@ impl Job {
                     },
                     None => None,
                 };
-                return Ok(trimmed(w, h, px, frame.as_deref()));
+                let (w, h, mut px) = trimmed(w, h, px, frame.as_deref());
+                if grey {
+                    greyed(&mut px);
+                }
+                return Ok((w, h, px));
             }
             Work::Map { name, icons } => {
                 let Some(icons) = icons else { return Err("this game has no reader of its map pictures".into()) };
@@ -721,6 +740,11 @@ mod more_tests {
         let misframed = s.get("mapIcon:MapIconMargin_00/MapIconChest_00").unwrap();
         let unframed = s.get("mapIcon:MapIconMargin_00/MapIconNone_00").unwrap();
         assert!(s.get("mapIcon:MapIconMargin_00/Chest").is_err() && s.get("mapIcon:MapIconMargin_00/").is_err());
+        let grey = s.get("mapIcon:MapIconMargin_00/MapIconMarginCheck_00?grey").unwrap();
+        assert_ne!(grey, framed, "its grey is an image of its own");
+        for bad in ["mapIcon:?grey", "mapIcon:MapIconChest_00?grey?grey", "mapIcon:MapIconChest_00?gray"] {
+            assert!(s.get(bad).is_err(), "{bad}");
+        }
         let from = Sources { root: None, disk: &disk, icons: Some(&icons) };
         s.frame("me/a", &from);
         s.settle();
@@ -733,6 +757,15 @@ mod more_tests {
             let v = s.view(id).unwrap();
             assert_eq!((v.state, v.w, v.h), (image_state::READY, 4, 3), "{what} cut to the box of both");
         }
+        // (in grey: cut alike, each pixel's red, green and blue its luma (red i: 0.299 i rounded), alpha kept)
+        let v = s.view(grey).unwrap();
+        assert_eq!((v.state, v.w, v.h), (image_state::READY, 4, 3));
+        let (coloured, greyed) = (s.view(framed).unwrap().rgba.unwrap(), v.rgba.unwrap());
+        for (c, g) in coloured.chunks(4).zip(greyed.chunks(4)) {
+            let l = ((299 * u32::from(c[0]) + 500) / 1000) as u8;
+            assert_eq!(g, [l, l, l, c[3]], "{c:?}");
+        }
+        assert!(greyed.chunks(4).any(|g| g[0] > 0), "a red pixel is grey, not black");
         assert_eq!(s.view(misframed).map(|v| v.state), Some(image_state::FAILED), "a frame of another size");
         assert_eq!(s.view(unframed).map(|v| v.state), Some(image_state::FAILED), "a frame the game has not");
         assert_eq!(s.view(huge).map(|v| v.state), Some(image_state::FAILED), "an icon is never halved");

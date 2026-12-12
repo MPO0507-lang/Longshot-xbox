@@ -76,6 +76,22 @@ fn every_text_of_the_built_in_catalogue_is_written() {
     assert_eq!(text("en", "no.such.key"), None);
 }
 
+/// A heart line has a reward text of its own exactly when it is a Heart Container (its effects give a container): the
+/// Progress mod's rule for its group of bosses, the Pieces of Heart saying what they give by their kind.
+#[test]
+fn a_heart_line_has_a_reward_text_when_it_is_a_heart_container() {
+    let c = shipped();
+    let mut containers = 0;
+    for i in c.items.iter().filter(|i| i.kind == "heart") {
+        let container = i.effects.split(';').any(|op| op.trim().starts_with("container "));
+        containers += usize::from(container);
+        for (n, l) in LANGUAGES.iter().enumerate() {
+            assert_eq!(STRINGS[n].contains_key(&format!("{}.reward", i.id)), container, "{} in {l}", i.id);
+        }
+    }
+    assert_eq!(containers, 8, "a boss's each");
+}
+
 /// The kinds, rewards and areas are API too, in the order the Progress lists show them (the launcher's page takes it
 /// from the game), with the names it showed.
 #[test]

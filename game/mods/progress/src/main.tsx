@@ -1,6 +1,7 @@
 // The Progress window: what the save being played has done and what is left, as an atlas: the story and the areas on
 // the left (Link's first), each with its bar and one mark (done, or "here"), the area chosen on the right, its lines kind
-// by kind with each one's icon and state, and the line chosen in full below. Its key (F2, or both stick presses on a
+// by kind with each one's icon telling its state (the game's map icon in colour: feasible; grey: not yet; ticked: done),
+// and the line chosen in full below. Its key (F2, or both stick presses on a
 // controller; the player's own: the key on the Gameplay tab, the chord in the Mods tab) opens and closes it; Esc, B
 // or its close box closes it. Show (feasible now, what is left, all) and the rewards shown are kept between openings. Sizes are the game's own px on its 1920x1080
 // screen: text 21 px (the theme's body is 27), areas 44 px and lines 40 px (its rows are 60), so the atlas fits.
@@ -11,14 +12,14 @@
 // works the lists out again only when one of them changed.
 
 import { Box, ButtonPrompt, Icon, List, Pressable, Text, Window, styles, useEffect, useMemo, useState } from "longshot/ui";
-import type { IconName, UiNode } from "longshot/ui";
+import type { UiNode } from "longshot/ui";
 import { Divider } from "longshot/ui/kit";
 import { t } from "longshot/i18n";
 import { action } from "longshot/input";
 import { global as store } from "longshot/storage";
 import { brokenWhy, catalogueNow, closeWindow, follow, hereNow, load, onChange, openWindow, placeName, statesNow, textsNow,
   windowOpen } from "./shared";
-import { KIND_ICONS, SHOWS, STORY, cell, current, groups, kindCount, nextStep, zones } from "./view";
+import { KIND_ICONS, SHOWS, STORY, cell, current, groups, kindCount, kindOf, mapIconOf, nextStep, zones } from "./view";
 import type { Catalogue, Show, State, Zone } from "./view";
 import { hideCorner } from "./companions";
 
@@ -26,6 +27,9 @@ const ZONE_ROW = 44;
 const ROW = 40;
 const TEXT = 21;
 const SMALL = 17;
+/** A line's icon's square: the row's height less its border; the line chosen's, in its 64 px box */
+const LINE_ICON = 36;
+const DETAIL_ICON = 48;
 /** The room at a list's right for its scroll bar (the kit draws it 12 px wide at the box's end) */
 const BAR = 14;
 /** The gutter from the window's edges to its contents */
@@ -41,6 +45,7 @@ const s = styles({
   statIcon: { size: { width: 18, height: 28 }, justifyContent: "center", alignItems: "center" },
   // (18 px in its 18 px box: the icon on whole pixels)
   statIconGlyph: { fontSize: 18 },
+  statMapIcon: { size: { width: 26, height: 26 }, fontSize: 26 },
   statNum: { fontSize: 23, fontWeight: "bold" },
   statOf: { fontSize: 18, color: "$muted" },
   grow: { flexGrow: 1 },
@@ -101,11 +106,16 @@ const s = styles({
   lineAlt: { background: "#1c1611e6" },
   // (the row chosen as the menu lights its rows: the focus's edge and the faint mustard fill)
   lineOn: { background: "$hover", borderColor: "$focus" },
-  // (a line's state, its tick, diamond or padlock, centred in the same width)
+  // (the story's next step's state, its diamond or dot, centred in the same width)
   state: { size: { width: 26 }, flexShrink: 0, flexDirection: "row", justifyContent: "center", alignItems: "center" },
   stateGlyph: { fontSize: 20, fontWeight: "bold" },
-  obj: { size: { width: 34, height: 34 }, flexShrink: 0, borderRadius: 6, background: "$surfaceSunken", justifyContent: "center", alignItems: "center" },
-  objIcon: { fontSize: 20 },
+  // (a line's icon: its square, the game's map icon filling it, or a built-in one at 0.6 of it, centred; our check
+  //  at its top right when it is done and the game's icon has no taken variant)
+  icon: { flexShrink: 0, justifyContent: "center", alignItems: "center" },
+  iconLater: { opacity: 0.7 },
+  badge: { position: "absolute", inset: { right: -3, top: -3 }, size: { width: 16, height: 16 }, borderRadius: 8,
+    background: "#f4efe6", justifyContent: "center", alignItems: "center" },
+  badgeGlyph: { fontSize: 12, color: "#1b140b" },
   lineName: { flexGrow: 1, flexShrink: 1, minSize: { width: 0 }, fontSize: TEXT },
   chip: { flexShrink: 0, maxSize: { width: 560 }, padding: { left: 12, right: 12, top: 2, bottom: 2 }, borderRadius: "$radius.pill",
     background: "$surfaceRaised", fontSize: SMALL },
@@ -114,7 +124,6 @@ const s = styles({
   detail: { flexDirection: "row", gap: 16, flexShrink: 0, margin: { top: 2, right: BAR }, padding: { left: 16, right: 16, top: 12, bottom: 12 }, background: "$surfaceSunken", border: 2, borderColor: "$border",
     borderRadius: "$radius" },
   detailIcon: { size: { width: 64, height: 64 }, flexShrink: 0, borderRadius: 10, background: "$surface", justifyContent: "center", alignItems: "center" },
-  detailGlyph: { fontSize: 34 },
   detailText: { flexDirection: "column", gap: 4, flexGrow: 1, flexShrink: 1, minSize: { width: 0 } },
   detailName: { fontSize: 23, fontWeight: "bold" },
   detailHow: { fontSize: 19, color: "$muted" },
@@ -127,7 +136,6 @@ const s = styles({
   warn: { color: "$warn" },
   danger: { color: "$danger" },
   accent: { color: "$accent" },
-  heart: { color: "#ef8e80" },
 });
 
 /** The lines' states as the game read them last, and Link's area: read again when a line's state changed, which the
@@ -158,14 +166,12 @@ function loadKept(c: Catalogue): Kept {
   }
 }
 
-// (the heart and the star nudged to the circle's middle by eye: the heart's lobes put its weight high, the star's points low)
-const NUDGE: Record<string, number> = { heart: 1, star: -0.5 };
-
-function Stat({ icon, tone, done, total, of }: { icon: IconName; tone: unknown; done: number; total: number; of?: string }): UiNode {
+/** A total of the header: its icon (the check, or the game's map icon `mapIcon` in a 26 px square), done and all */
+function Stat({ mapIcon, done, total, of }: { mapIcon?: string; done: number; total: number; of?: string }): UiNode {
   return (
     <Box style={s.stat}>
-      <Box style={s.statIcon}>
-        <Icon name={icon} style={[s.statIconGlyph, tone as never, { translate: { x: 0, y: NUDGE[icon] ?? 0 } }]} />
+      <Box style={mapIcon ? [s.icon, s.statMapIcon] : s.statIcon}>
+        {mapIcon ? <Icon mapIcon={mapIcon} style={s.statMapIcon} /> : <Icon name="check" style={[s.statIconGlyph, s.good]} />}
       </Box>
       <Text style={s.statNum}>{String(done)}</Text>
       <Text style={s.statOf}>{`/${total}${of ? " " + of : ""}`}</Text>
@@ -273,7 +279,7 @@ function Atlas({ c }: { c: Catalogue }): UiNode {
         <Box style={s.right}>
           <Lines c={c} states={states} zone={list.find((x) => x.key === chosen)} chosen={chosen} rows={rows} sel={sel}
             pickRow={pickRow} onPick={(i, r) => setAt({ i, key: rowKey(r) })} />
-          {pickRow < 0 ? null : <Detail c={c} line={(rows[pickRow] as { line: number }).line} />}
+          {pickRow < 0 ? null : <Detail c={c} states={states} line={(rows[pickRow] as { line: number }).line} />}
         </Box>
       </Box>
       <Box style={s.help}>
@@ -297,9 +303,9 @@ function Head({ c, states, list, kept, off, keep }: { c: Catalogue; states: Stat
   return (
     <>
       <Box style={s.head}>
-        <Stat icon="check" tone={s.good} done={all.done} total={all.total} />
-        <Stat icon="heart" tone={s.heart} done={hearts.done} total={hearts.total} of={t("hearts")} />
-        <Stat icon="star" tone={s.accent} done={gs.done} total={gs.total} of={t("Skulltulas")} />
+        <Stat done={all.done} total={all.total} />
+        <Stat mapIcon="MapIconCollectHeartPiece_00" done={hearts.done} total={hearts.total} of={t("hearts")} />
+        <Stat mapIcon="MapIconCollectSkullSign_00" done={gs.done} total={gs.total} of={t("Skulltulas")} />
         <Box style={s.grow} />
         <Box style={s.seg}>
           {SHOWS.map((sh) => (
@@ -397,10 +403,7 @@ function Lines({ c, states, zone, chosen, rows, sel, pickRow, onPick }: { c: Cat
             const v = cell(c, tx, line, st, { done: t("Done"), later: t("Later in the story") });
             return (
               <Box style={[s.line, r.alt ? s.lineAlt : null, i === pickRow ? s.lineOn : null]}>
-                {st === "done" ? <Box style={s.state}><Icon name="check" style={s.good} /></Box>
-                  : st === "available" ? <Box style={s.state}><Text style={[s.stateGlyph, s.warn]}>{"◆"}</Text></Box>
-                    : <Box style={s.state}><Icon name="lock" style={s.muted} /></Box>}
-                <Box style={s.obj}><Icon name={KIND_ICONS[line.kind] ?? "dot"} style={s.objIcon} /></Box>
+                <LineIcon c={c} line={r.line} st={st} size={LINE_ICON} />
                 <Text style={[s.lineName, st === "done" ? s.muted : null]} maxLines={1}>{tx.name(line)}</Text>
                 <Text style={[s.chip, v.tone === "done" ? s.good : v.tone === "missing" ? s.danger : s.muted]}
                   maxLines={1}>{v.text}</Text>
@@ -412,15 +415,31 @@ function Lines({ c, states, zone, chosen, rows, sel, pickRow, onPick }: { c: Cat
   );
 }
 
-/** The line chosen, in full, under a rule across the column: its name, what it gives and needs, how to do it */
-function Detail({ c, line }: { c: Catalogue; line: number }): UiNode {
+/** A line's icon in a square of `size`: the game's map screen's when it has one (mapIconOf), in colour when it is
+ *  feasible, in grey and faded when not yet, its taken variant (the game's check mark in it) when done; else its kind's
+ *  built-in icon, in the accent's colour or the muted one. Done with no taken variant of the game's: our check over
+ *  its corner. An icon and its taken variant are cut to one box (mapIconFrame), so it stays put when taken */
+function LineIcon({ c, line, st, size }: { c: Catalogue; line: number; st: State; size: number }): UiNode {
+  const l = c.lines[line], m = mapIconOf(c, l), done = st === "done", later = st === "locked";
+  return (
+    <Box style={[s.icon, { size: { width: size, height: size } }]}>
+      {m ? <Icon mapIcon={done && m.taken ? m.taken : m.icon} mapIconFrame={m.taken ? (done ? m.icon : m.taken) : undefined}
+        grey={later} style={[{ fontSize: size }, later ? s.iconLater : null]} />
+        : <Icon name={KIND_ICONS[kindOf(c, l)] ?? "dot"} style={[{ fontSize: Math.round(size * 0.6) }, later ? s.muted : s.accent]} />}
+      {done && !m?.taken ? <Box style={s.badge}><Icon name="check" style={s.badgeGlyph} /></Box> : null}
+    </Box>
+  );
+}
+
+/** The line chosen, in full, under a rule across the column: its icon, name, what it gives and needs, how to do it */
+function Detail({ c, states, line }: { c: Catalogue; states: State[]; line: number }): UiNode {
   const l = c.lines[line], tx = textsNow();
   const [gives, needs, how] = tx.parts(l);
   return (
     <>
       <Divider style={s.detailRule} />
       <Box style={s.detail}>
-        <Box style={s.detailIcon}><Icon name={KIND_ICONS[l.kind] ?? "dot"} style={s.detailGlyph} /></Box>
+        <Box style={s.detailIcon}><LineIcon c={c} line={line} st={states[line]} size={DETAIL_ICON} /></Box>
         <Box style={s.detailText}>
           <Text style={s.detailName} maxLines={1}>{tx.name(l)}</Text>
           {gives || needs ? <Text style={[s.helpText, s.accent]} maxLines={1}>{[gives, needs].filter((x) => x).join(" · ")}</Text> : null}

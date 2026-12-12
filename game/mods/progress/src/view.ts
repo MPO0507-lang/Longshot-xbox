@@ -36,36 +36,83 @@ export interface Catalogue {
   places: string[];
   /** The game's areas in the order the story reaches them (one unknown goes last) */
   areas: string[];
-  /** The kinds of lines, in the order an area shows them */
+  /** The kinds of lines, in the order an area shows them (BOSS after the chests: the view's, not the catalogue's) */
   kinds: string[];
+  /** The Heart Containers' ids: heart lines the view shows apart, as BOSS (kindOf) */
+  bosses: ReadonlySet<string>;
   /** The kinds whose lines say what they give by their kind or name (a Piece of Heart, a token) */
   rewardInName: ReadonlySet<string>;
   /** The kinds of reward the window filters by; the last takes what no other fits */
   rewards: string[];
 }
 
-/** The catalogue as the window keeps it, from longshot/progress's catalogue() (its lines, as they are) and lists() */
-export function catalogueOf(lines: readonly Line[], ls: ReturnType<typeof lists>): Catalogue {
+/** The catalogue as the window keeps it, from longshot/progress's catalogue() (its lines, as they are) and lists();
+ *  `boss` tells a Heart Container among the heart lines (shared.ts: the one with a reward of its own in its texts) */
+export function catalogueOf(lines: readonly Line[], ls: ReturnType<typeof lists>, boss: (l: Line) => boolean = () => false): Catalogue {
+  const kinds = ls.kinds.map((k) => k.key);
+  kinds.splice(kinds.indexOf("chest") + 1, 0, BOSS);
   return {
     lines,
     chapters: ls.chapters.length,
     places: ls.places.map((p) => p.key),
     areas: ls.areas.map((a) => a.key),
-    kinds: ls.kinds.map((k) => k.key),
+    kinds,
+    bosses: new Set(lines.filter((l) => l.kind === "heart" && boss(l)).map((l) => l.id)),
     rewardInName: new Set(ls.kinds.filter((k) => k.rewardInName).map((k) => k.key)),
     rewards: ls.rewards.map((r) => r.key),
   };
 }
 
+/** The view's kind of the Heart Containers (a boss's): their own group, after the chests, and the boss's icon. Their
+ *  ids stay `heart.*` (the catalogue's, an API) */
+export const BOSS = "boss";
+
+/** A line's kind as the view groups it: BOSS for a Heart Container, else the catalogue's */
+export const kindOf = (c: Catalogue, l: Line): string => (c.bosses.has(l.id) ? BOSS : l.kind);
+
 /** A line's state now, as longshot/progress's states() says it: "available", not done and feasible now (one of its
  *  paths has every requirement met) */
 export type State = "done" | "available" | "locked";
 
-/** Each kind's built-in icon (longshot/ui's Icon names) */
+/** Each kind's built-in icon (longshot/ui's Icon names): the lines the game's map screen has no icon of (mapIconOf), and
+ *  the corner panel's and the marks' */
 export const KIND_ICONS: Record<string, IconName> = {
   story: "flag", quest: "flag", minigame: "clock", trade: "rupee", chest: "key", heart: "heart", fairy: "plus",
-  bean: "dot", poe: "eye", skulltula: "star",
+  bean: "dot", poe: "eye", skulltula: "star", [BOSS]: "heart",
 };
+
+/** One of the game's map screen's icons (`<Icon mapIcon>`), and its taken variant (the same picture with the game's
+ *  check mark) when the game has one */
+export interface MapIcon {
+  icon: string;
+  taken: string | null;
+}
+
+const icon = (name: string, taken: string | null = null): MapIcon =>
+  ({ icon: `MapIcon${name}`, taken: taken && `MapIcon${taken}` });
+
+/** The map screen's icon of each kind that has one */
+const KIND_MAP_ICONS: Record<string, MapIcon> = {
+  chest: icon("Treasure_00", "Treasure_01"), skulltula: icon("CollectSkullSign_00", "CollectSkullSignCheck_00"),
+  heart: icon("CollectHeartPiece_00", "CollectHeartPieceCheck_00"), [BOSS]: icon("Boss_01"), fairy: icon("GreatFairy_00"),
+  bean: icon("MagicBean_00"), poe: icon("GhostShop_00"),
+};
+
+/** Lines of the other kinds with an icon on the map screen, by a part of their id's name: [kind ("*": any), part, icon] */
+const NAMED_MAP_ICONS: [string, string, MapIcon][] = [
+  ["quest", "skulltula_house", icon("Sign_00")], ["quest", "poe_collector", icon("GhostShop_00")],
+  ["*", "happy_mask", icon("ShopMask_00")], ["quest", "potion_shop", icon("ShopMedicine_00")],
+  ["quest", "the_race", icon("RunningRace_00")], ["minigame", "bombchu_bowling", icon("MiniGameBowling_00")],
+  ["minigame", "shooting_gallery", icon("MiniGameTarget_00")], ["minigame", "deku_scrubs_target", icon("MiniGameTarget_00")],
+  ["minigame", "horseback_archery", icon("MiniGameArchery_00")], ["minigame", "fishing_pond", icon("MiniGameFishing_00")],
+  ["minigame", "diving_game", icon("MiniGameDiving_00")], ["minigame", "cucco", icon("MiniGameCocco_00")],
+];
+
+/** A line's icon among the game's map screen's, null when it has none (it keeps its kind's built-in one, KIND_ICONS) */
+export function mapIconOf(c: Catalogue, l: Line): MapIcon | null {
+  const kind = kindOf(c, l), name = l.id.split(".")[2] ?? "";
+  return KIND_MAP_ICONS[kind] ?? NAMED_MAP_ICONS.find(([k, part]) => (k === "*" || k === kind) && name.includes(part))?.[2] ?? null;
+}
 
 /** The lines worth a mark in the world now: feasible, not done, with a placement in `positions` (by its id); at most
  *  `max`, the nearest to `from` first when it is known, and none farther than `reach` metres from it */
@@ -265,8 +312,9 @@ export function groups(c: Catalogue, states: State[], zone: string, show: Show, 
   c.lines.forEach((l, i) => {
     if ((zone === STORY) !== (l.place === STORY) || (zone !== STORY && l.area !== zone))
       return;
-    const g = by.get(l.kind) ?? { kind: l.kind, done: 0, total: 0, lines: [] };
-    by.set(l.kind, g);
+    const kind = kindOf(c, l);
+    const g = by.get(kind) ?? { kind, done: 0, total: 0, lines: [] };
+    by.set(kind, g);
     const s = states[i];
     g.total++;
     g.done += s === "done" ? 1 : 0;

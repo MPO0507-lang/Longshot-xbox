@@ -7,7 +7,8 @@ import type { FakeGame, Tests, UiTreeNode } from "longshot/testing";
 import log from "longshot/log";
 import { LimitError } from "longshot";
 import { lists, text } from "longshot/progress";
-import { PlacementReads, Texts, areaOf, catalogueOf, cell, groups, kindCount, marks, nearestArea, zones } from "../src/view";
+import { PlacementReads, Texts, areaOf, catalogueOf, cell, groups, kindCount, kindOf, mapIconOf, marks, nearestArea,
+  zones } from "../src/view";
 import type { Line, Show, State } from "../src/view";
 
 const TITLE = "Done and left";
@@ -52,9 +53,13 @@ const FALL = "00000000000c0001", CHEST = "00000000000c0002";
 const CLIFF_CHEST = `IsTreasureBoxOpen.${0xc0002}`;
 const VALLEY = "GerudoValley_Adult";
 
+/** The game's map icons the fake game has (made-up greys of their names) */
+const MAP_ICONS = ["Treasure_00", "Treasure_01", "CollectHeartPiece_00", "CollectHeartPieceCheck_00", "CollectSkullSign_00",
+  "CollectSkullSignCheck_00", "Boss_01", "MagicBean_00", "GreatFairy_00", "GhostShop_00"].map((n) => `MapIcon${n}`);
+
 /** Link in Gerudo Valley, its Cliff Chest closed; `texts`, the game's texts (content.read's) */
 function valley(game: FakeGame, texts?: Parameters<FakeGame["contentData"]>[0]["texts"]): FakeGame {
-  game.contentData({ ...(texts ? { texts } : {}), placements: { [VALLEY]: [
+  game.contentData({ ...(texts ? { texts } : {}), mapIcons: MAP_ICONS, placements: { [VALLEY]: [
     { id: FALL, actor: "Obj_GerudoValley_Heart_Piece", position: [0, 0, 10] },
     { id: CHEST, actor: "Obj_TBox_A_02", position: [5, 0, 0] },
   ] } });
@@ -70,10 +75,11 @@ function valley(game: FakeGame, texts?: Parameters<FakeGame["contentData"]>[0]["
  *  Progress follows them, over some 7 frames, then the event and the frame after it */
 const READ = 90;
 
-/** Made-up lines (chapter 0 in area A unless said) with the catalogue's own lists */
-function cat(lines: Partial<Line>[]): ReturnType<typeof catalogueOf> {
+/** Made-up lines (chapter 0 in area A unless said) with the catalogue's own lists; `bosses`, the ids of the Heart
+ *  Containers among them */
+function cat(lines: Partial<Line>[], bosses: string[] = []): ReturnType<typeof catalogueOf> {
   return catalogueOf(lines.map((l, i) => ({ id: `chest.a.l${i}`, kind: "chest", area: "A", place: "A", chapter: 0,
-    reward: "item", placements: [], ...l })), lists());
+    reward: "item", placements: [], ...l })), lists(), (l) => bosses.includes(l.id));
 }
 
 /** The catalogue's texts in a language, `own` over them (a made-up line's) */
@@ -141,6 +147,29 @@ export default {
     assert.deepEqual(kindCount(c, states, "chest"), { done: 1, total: 3 });
   },
 
+  "a line's icon is the game's map icon of its kind or its name, a Heart Container a boss's in a group after the chests": async (_game, assert) => {
+    const c = cat([{ id: "heart.a.boss", kind: "heart" }, { id: "heart.a.piece", kind: "heart" }, { id: "chest.a.box" },
+      { id: "quest.a.skulltula_house_10_tokens", kind: "quest" }, { id: "trade.a.happy_mask_shop_pay_for_the_bunny_hood", kind: "trade" },
+      { id: "minigame.a.kakariko_shooting_gallery", kind: "minigame" }, { id: "minigame.a.horseback_archery_quiver", kind: "minigame" },
+      { id: "trade.a.trade_1_of_12_pocket_egg", kind: "trade" }, { id: "story.a.x", kind: "story" }, { id: "heart.b.boss", kind: "heart", area: "B" }],
+    ["heart.a.boss", "heart.b.boss", "chest.a.box"]);
+    const of = (id: string): unknown => mapIconOf(c, c.lines.find((l) => l.id === id)!);
+    assert.deepEqual(of("chest.a.box"), { icon: "MapIconTreasure_00", taken: "MapIconTreasure_01" }, "a chest is never a boss");
+    assert.deepEqual(of("heart.a.piece"), { icon: "MapIconCollectHeartPiece_00", taken: "MapIconCollectHeartPieceCheck_00" });
+    assert.deepEqual(of("heart.a.boss"), { icon: "MapIconBoss_01", taken: null }, "no taken variant: the mod's check");
+    assert.deepEqual(of("quest.a.skulltula_house_10_tokens"), { icon: "MapIconSign_00", taken: null });
+    assert.deepEqual(of("trade.a.happy_mask_shop_pay_for_the_bunny_hood"), { icon: "MapIconShopMask_00", taken: null });
+    assert.deepEqual(of("minigame.a.kakariko_shooting_gallery"), { icon: "MapIconMiniGameTarget_00", taken: null });
+    assert.deepEqual(of("minigame.a.horseback_archery_quiver"), { icon: "MapIconMiniGameArchery_00", taken: null });
+    assert.equal(of("trade.a.trade_1_of_12_pocket_egg"), null, "none: its kind's built-in icon");
+    assert.equal(of("story.a.x"), null);
+    assert.deepEqual([kindOf(c, c.lines[0]), kindOf(c, c.lines[1])], ["boss", "heart"]);
+    const states: State[] = c.lines.map(() => "available");
+    assert.deepEqual(groups(c, states, "A", "all", new Set()).map((g) => g.kind),
+      ["story", "quest", "minigame", "trade", "chest", "boss", "heart"], "the bosses after the chests, their ids still heart.*");
+    assert.deepEqual(kindCount(c, states, "heart"), { done: 0, total: 3 }, "the header's hearts: containers too");
+  },
+
   "the marks are the feasible lines with a placement in the map, nearest first": async (_game, assert) => {
     const c = cat([{ placements: ["00000000000000ff"] }, { placements: ["0000000000000010"] }, { placements: ["0000000000000011"] },
       {}, { kind: "skulltula", placements: ["0000000000000020", "0000000000000022"] }]);
@@ -178,6 +207,11 @@ export default {
     const before = game.ui.text();
     assert.ok(before.includes("Gerudo Valley"), before.slice(0, 1400));
     assert.ok(before.includes("Cliff Chest"), "Link's area chosen, its feasible chest listed");
+    // (each line's icon the game's map icon: a Piece of Heart's in colour while feasible, cut to one box with its taken
+    //  variant; the header's hearts and Skulltulas the game's too)
+    const [piece, taken] = ["MapIconCollectHeartPiece_00", "MapIconCollectHeartPieceCheck_00"];
+    for (const src of [`mapIcon:${piece}/${taken}`, `mapIcon:${piece}`, "mapIcon:MapIconCollectSkullSign_00"])
+      assert.equal(game.ui.image(src).state, "ready", src);
     game.setFlag(CLIFF_CHEST, 1, { kind: "bool" });
     await game.frames(READ);
     await drawn(game);
@@ -185,6 +219,9 @@ export default {
     game.ui.activate("All");
     await drawn(game);
     assert.ok(game.ui.text().includes("Cliff Chest"), "All shows it again, done");
+    assert.equal(game.ui.image(`mapIcon:${taken}/${piece}`).state, "ready", "done: the game's taken variant");
+    assert.equal(game.ui.image("mapIcon:MapIconTreasure_00/MapIconTreasure_01?grey").state, "ready",
+      "a chest not yet in reach (the Song of Storms' grotto): in grey");
   },
 
   "a place checked shows at the window's next read, and an area takes the game's own name when it has one": async (game, assert) => {
