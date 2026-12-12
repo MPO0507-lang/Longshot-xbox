@@ -121,13 +121,13 @@ fn listing(dir: &str, tail: &str) -> Vec<String> {
         .collect()
 }
 
-/// The file of `name` among `list` (`"<dir>/<name>.Product.<n>..."`), the last by its name where there are several (the
+/// The file of `name` among `list` (`"<dir>/<name>.Product.<n>..."`, `<dir>` of any depth), the last by its name where there are several (the
 /// highest version).
 #[must_use]
 pub fn file_of<'a>(list: &'a [String], name: &str) -> Option<&'a str> {
     list.iter()
         .filter(|f| {
-            let base = f.split_once('/').map_or(f.as_str(), |(_, b)| b);
+            let base = f.rsplit_once('/').map_or(f.as_str(), |(_, b)| b);
             base.strip_prefix(name).is_some_and(|rest| rest.starts_with(".Product."))
         })
         .max()
@@ -524,6 +524,9 @@ mod tests {
         ];
         assert_eq!(file_of(&list, "ActorInfo"), Some("RSDB/ActorInfo.Product.110.rstbl.byml.zs"));
         assert_eq!(file_of(&list, "Actor"), None);
+        // (a folder deeper than one: the name is the path's last part)
+        let deep = vec!["UI/Layout2Archive/Common.Product.100.Nin_Ounce_NVN2.bntx.zs".to_owned()];
+        assert_eq!(file_of(&deep, "Common"), Some(deep[0].as_str()));
     }
 
     #[test]
