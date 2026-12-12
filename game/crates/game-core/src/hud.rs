@@ -61,10 +61,15 @@ fn visibility(
     previous: Option<(u64, u8)>,
     screen: u64,
     current: u8,
+    playing: bool,
     desired: Option<u8>,
     write: impl FnOnce(u8) -> bool,
 ) -> Option<(u64, u8)> {
     let owned = previous.filter(|&(s, original)| s == screen && current == u8::from(original == 0));
+    // During a conversation, load or pause, even a restoration would overwrite the game's visibility.
+    if !playing {
+        return owned;
+    }
     let original = owned.map_or(current, |(_, v)| v);
     let target = desired.unwrap_or(original);
     if target == current || !write(target) {
@@ -121,7 +126,7 @@ impl Hud {
         let active = playing && mode.is_some();
         let desired = mode.filter(|_| playing && up).map(u8::from);
         // Remember only a write we made. A change by the game supersedes our override.
-        self.drawn = visibility(self.drawn, s, visible, desired, |v| map::VISIBLE.write(s, v));
+        self.drawn = visibility(self.drawn, s, visible, playing, desired, |v| map::VISIBLE.write(s, v));
         if self.opened != Some(s) || !up {
             self.opened = None;
         } else if !active
@@ -155,13 +160,15 @@ mod tests {
     fn restores_only_successful_overrides_on_the_same_screen() {
         for original in [0, 1] {
             let target = 1 - original;
-            assert_eq!(visibility(None, 1, target, Some(target), |_| panic!()), None);
-            assert_eq!(visibility(None, 1, original, Some(target), |_| false), None);
-            let owned = visibility(None, 1, original, Some(target), |v| v == target);
+            assert_eq!(visibility(None, 1, target, true, Some(target), |_| panic!()), None);
+            assert_eq!(visibility(None, 1, original, true, Some(target), |_| false), None);
+            let owned = visibility(None, 1, original, true, Some(target), |v| v == target);
             assert_eq!(owned, Some((1, original)));
-            assert_eq!(visibility(owned, 2, target, None, |_| panic!()), None);
-            assert_eq!(visibility(owned, 1, original, None, |_| panic!()), None);
-            assert_eq!(visibility(owned, 1, target, None, |v| v == original), None);
+            assert_eq!(visibility(owned, 1, target, false, None, |_| panic!()), owned);
+            assert_eq!(visibility(owned, 1, original, false, Some(target), |_| panic!()), None);
+            assert_eq!(visibility(owned, 2, target, true, None, |_| panic!()), None);
+            assert_eq!(visibility(owned, 1, original, true, None, |_| panic!()), None);
+            assert_eq!(visibility(owned, 1, target, true, None, |v| v == original), None);
         }
     }
 }

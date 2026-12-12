@@ -1592,7 +1592,7 @@ const LsSettings *game_settings(void);
 const LsSettings *game_settings_at_start(void);
 
 // First controller's mapped buttons before Toggle. Save a new choice only on a completed hold.
-uint64_t game_minimap_input(uint64_t buttons, int enabled, int mode, int blocked);
+uint64_t game_minimap_input(uint64_t buttons, int enabled, int mode, int source);
 
 // One read of the controllers (`host/nn_hid.c`'s, on its thread): the buttons the game gets, with Sprint's dash held,
 // toggled or let go. `on` the Sprint row with its bindings laid out; `down` Sprint's key or gamepad input held; `l3`

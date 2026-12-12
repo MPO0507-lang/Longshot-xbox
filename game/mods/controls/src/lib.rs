@@ -32,9 +32,21 @@ struct Press {
     tap_until: i64,
     queued: u8,
     gap_until: i64,
+    source: i32,
 }
 
 impl Press {
+    fn sample(&mut self, down: bool, playing: bool, now: i64, source: i32) -> (bool, bool) {
+        // Losing keyboard focus or switching to exclusive input can drop a button without a release.
+        if self.source != source {
+            *self = Self { source, ..Self::default() };
+        }
+        if source == 0 {
+            return (false, down);
+        }
+        self.step(down, playing, now)
+    }
+
     // (toggle, pass through). Keep a tap visible across several controller reads.
     fn step(&mut self, down: bool, playing: bool, now: i64) -> (bool, bool) {
         if down && !self.held && playing {
@@ -46,6 +58,11 @@ impl Press {
             self.queued = 0;
             self.tap_until = 0;
             self.gap_until = 0;
+        }
+        let fire = self.since.is_some_and(|start| now - start >= 350_000_000);
+        if fire {
+            self.since = None;
+            self.consumed = down;
         }
         if !down {
             self.consumed = false;
@@ -59,17 +76,12 @@ impl Press {
             self.tap_until = now + 100_000_000;
             self.gap_until = self.tap_until + 50_000_000;
         }
-        let fire = self.since.is_some_and(|start| now - start >= 350_000_000);
-        if fire {
-            self.since = None;
-            self.consumed = true;
-        }
         (fire, (down && self.since.is_none() && !self.consumed) || now < self.tap_until)
     }
 }
 
 /// The buttons to deliver and, on a hold, the new profile choice.
-pub fn minimap_input(buttons: u64, enabled: bool, mode: i32, blocked: bool, now: i64) -> (u64, Option<i32>) {
+pub fn minimap_input(buttons: u64, enabled: bool, mode: i32, source: i32, now: i64) -> (u64, Option<i32>) {
     let Ok(mut slot) = PRESS.try_lock() else { return (buttons, None) };
     let Some(press) = slot.as_mut() else { return (buttons, None) };
     let map = Element::Minimap;
@@ -78,12 +90,12 @@ pub fn minimap_input(buttons: u64, enabled: bool, mode: i32, blocked: bool, now:
         HIDDEN => Some(false),
         _ => None,
     };
-    if !enabled || blocked {
+    if !enabled || source == 0 {
         *press = Press::default();
         map.preference(enabled, shown);
         return (buttons, None);
     }
-    let (fire, pass) = press.step(buttons & DOWN != 0, map.playing(), now);
+    let (fire, pass) = press.sample(buttons & DOWN != 0, map.playing(), now, source);
     let choice = fire.then(|| !shown.unwrap_or_else(|| map.visible()));
     map.preference(true, choice.or(shown));
     (if pass { buttons | DOWN } else { buttons & !DOWN }, choice.map(|v| if v { SHOWN } else { HIDDEN }))
@@ -144,5 +156,15 @@ mod tests {
         assert_eq!(p.step(true, true, 349_000_000), (false, false));
         assert_eq!(p.step(false, true, 351_000_000), (true, false));
         assert_eq!(p.step(false, true, 355_000_000), (false, false));
+    }
+
+    #[test]
+    fn changing_input_source_never_manufactures_a_release() {
+        for next in [0, 2, 3] {
+            let mut p = Press::default();
+            p.sample(true, true, 0, 1);
+            assert_eq!(p.sample(false, true, 100_000_000, next), (false, false));
+            assert_eq!(p.sample(false, true, 110_000_000, 1), (false, false));
+        }
     }
 }
