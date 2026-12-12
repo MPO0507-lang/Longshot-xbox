@@ -569,6 +569,15 @@ impl Session {
         };
         resolved.push((id.clone(), Arc::clone(&manifest)));
         self.services.set_resolved(resolved);
+        let new_game = !self.game.borrow().title_told;
+        if new_game {
+            // (a new game's start, as the game's: on the title, no save open (a save's settings at their defaults), a
+            // new run (a run's settings at theirs), before any mod starts: the system and added mods' settings the test
+            // gave are set at their starts below, the mod's own before its content stage)
+            let s = &self.services;
+            s.storage.borrow_mut().frame(&self.main, host_sys::time::now_ns(), Some(true), &mut s.journal.borrow_mut());
+            s.settings.borrow_mut().run_end();
+        }
         self.start_systems();
         super::beside::start_stand_ins(&self.main, &mut self.services, &self.game);
         self.start_added(false, true);
@@ -582,14 +591,6 @@ impl Session {
         // mod's settings as in the game. Once a game: a later game's start (game.fresh()) keeps what it made while the
         // grants and the settings marked restart are the same, as the game keeps its plan, and runs it again when one
         // changed; a start in the same game (turnOn) keeps it, as the game makes its content at its own start only)
-        let new_game = !self.game.borrow().title_told;
-        if new_game {
-            // (a new game's start, as the game's: on the title, no save open (a save's settings at their defaults), a
-            // new run (a run's settings at theirs), before the stage reads them)
-            let s = &self.services;
-            s.storage.borrow_mut().frame(&self.main, host_sys::time::now_ns(), Some(true), &mut s.journal.borrow_mut());
-            s.settings.borrow_mut().run_end();
-        }
         self.services.set_manifest(&id, Some(Arc::clone(&manifest)));
         // (the settings the test gave before this start are the player's, stored before the game starts: the content
         // stage and its key read them, as the game's do; one not to be set yet (a save's, with no save open) is set

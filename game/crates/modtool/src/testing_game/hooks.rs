@@ -520,7 +520,8 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
             let key = str_of(&a["id"], "setSetting(id, value): the id")?.to_owned();
             let value = a["value"].to_string();
             let m = g.systems.iter_mut().find(|m| m.name == name).ok_or("systemMod: no such system mod")?;
-            match (started && !m.off, services) {
+            // (after fresh(), before the next frame: the new game's, set at its start, as the player's before it starts)
+            match (started && !g.restart_wanted && !m.off, services) {
                 (true, Some(s)) => {
                     let man = Arc::clone(&m.manifest);
                     let ok = s.settings.borrow_mut().player_set(
@@ -542,7 +543,8 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
         "setSetting" => {
             let id = str_of(&a["id"], "setSetting(id, value): the id")?;
             let value = a["value"].to_string();
-            match (started, services) {
+            // (after fresh(), before the next frame: the new game's, set at its start, as the player's before it starts)
+            match (started && !g.restart_wanted, services) {
                 (true, Some(s)) => {
                     let m = s.manifest(&g.id).ok_or("setSetting: the mod has no manifest")?;
                     let ok = s.settings.borrow_mut().player_set(
