@@ -1,4 +1,4 @@
-//! RenHDrum built into the game: third_party/renhdrum's sources as upstream has them, compiled by game/crates/renhdrum
+﻿//! RenHDrum built into the game: third_party/renhdrum's sources as upstream has them, compiled by game/crates/renhdrum
 //! into longshot-rs over the game's own libopus, and linked (never loaded) by host/rumble_renhdrum.c.
 use repo_checks::{read, root, tracked};
 
@@ -9,7 +9,7 @@ fn the_source_is_upstream_s_with_no_dependency() {
         assert!(root().join("third_party/renhdrum").join(f).is_file(), "{f}");
     }
     let note = read("third_party/renhdrum/PROVENANCE.md");
-    assert!(note.contains("upstream: https://github.com/trzz1214/RenHDrum/archive/refs/tags/v0.7.1.tar.gz"));
+    assert!(note.contains("upstream: https://github.com/trzz1214/RenHDrum/archive/refs/tags/v0.7.2.tar.gz"));
     assert!(regex::Regex::new(r"\nupstream-sha256: [0-9a-f]{64}\n").unwrap().is_match(&note));
     assert!(
         regex::Regex::new(r"(?m)^\[dependencies\]\n\s*(^\[|\z)")
@@ -46,7 +46,7 @@ fn the_game_builds_it_over_its_own_libopus() {
 #[test]
 fn the_host_calls_what_the_header_declares_and_the_crate_defines() {
     let header = read("third_party/renhdrum/include/renhdrum.h");
-    assert!(header.contains("#define RENHDRUM_VERSION 0x000701"));
+    assert!(header.contains("#define RENHDRUM_VERSION 0x000702"));
     let module = read("host/rumble_renhdrum.c");
     assert!(module.contains("#include \"../third_party/renhdrum/include/renhdrum.h\""));
     let bound: Vec<String> = regex::Regex::new(r"(?m)^\s*X\([^,]+, (\w+), \(")
