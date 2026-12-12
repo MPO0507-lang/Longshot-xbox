@@ -1407,9 +1407,15 @@ mount(jsx(Window, { title: "W", children: jsx(Scroll, { style: st.box, children:
     assert.throws(() => game.ui.wheel(box, 0), /not 0/);
     assert.throws(() => game.ui.wheel(box, null), /a number/);
     assert.throws(() => game.ui.wheel(box, 1.0005), /0\.001/);
+    // (more than 0.001 as given, less once in f32, as the UI gets it)
+    assert.throws(() => game.ui.wheel(box, 64.001001), /0\.001/);
+    // (a turn at another place before the frame is refused and moves nothing: the pointer stays where the first
+    //  one turned, and the wheel there adds to it)
     game.ui.wheel(box, 1);
     assert.throws(() => game.ui.wheel("Line 1", 1), /another place/);
-    await game.frames(1);
+    game.ui.wheel(null, 1);
+    await game.frames(60);
+    assert.ok(Math.abs(at() - 200) < 1, `the two turns over the Scroll, the refused one not: ${at()}`);
     // (the pointer off the picture: moved off it, or a drag that ended there)
     game.ui.hover(null);
     assert.throws(() => game.ui.wheel(null), /off the picture/);

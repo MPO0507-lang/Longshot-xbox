@@ -389,13 +389,6 @@ impl FakeUi {
                     "game.ui.wheel(target, notches): notches a number, down (up: negative), not 0, at most 100 either \
                      way",
                 )?;
-                // (the UI takes a delta whose fraction is at most 0.001 as whole notches: no touchpad move it can tell)
-                let fract = notches.fract().abs();
-                if fract > 0.0 && fract <= 1e-3 {
-                    return Err("game.ui.wheel: a fraction of a notch is a touchpad's move of more than 0.001 of a \
-                                unit (the UI takes less as whole notches)"
-                        .into());
-                }
                 let p = match &a["target"] {
                     J::Null => {
                         // (where the pointer was left, while on the picture: a drag may have ended off it)
@@ -410,32 +403,36 @@ impl FakeUi {
                     }
                     t => {
                         let key = self.target(t)?;
-                        let p = with(|g| g.core.middle_of(key)).ok_or("game.ui.wheel: it is not drawn")?;
-                        self.tick(&Input { flags: flag::POINTER_IN, pointer: p, ..Input::default() });
-                        p
+                        with(|g| g.core.middle_of(key)).ok_or("game.ui.wheel: it is not drawn")?
                     }
                 };
-                // (the UI's input has the wheel in lines, up positive: a whole one a mouse's notch, which flings what
-                //  scrolls; a fraction a touchpad's, followed 1:1. It goes with the next frame's present, as the
+                // (the UI's input has the wheel in lines, up positive, f32: a whole one a mouse's notch, which flings
+                //  what scrolls; a fraction a touchpad's, followed 1:1. It goes with the next frame's present, as the
                 //  renderer's does with its present's dt, which the touchpad's glide is reckoned over; turned again at
                 //  the same place before that, the two add up, as the renderer's do)
                 #[allow(clippy::cast_possible_truncation)]
                 let lines = -notches as f32;
-                with(|g| match g.wheel {
-                    Some((at, _)) if at != p => Err(
-                        "game.ui.wheel: the wheel turned at another place since the last frame: step a frame between \
-                         them (await game.frames(1))"
-                            .to_string(),
-                    ),
-                    Some((_, before)) => {
-                        g.wheel = Some((p, before + lines));
-                        Ok(J::Null)
-                    }
-                    None => {
-                        g.wheel = Some((p, lines));
-                        Ok(J::Null)
-                    }
-                })
+                let queued = with(|g| g.wheel);
+                if queued.is_some_and(|(at, _)| at != p) {
+                    return Err("game.ui.wheel: the wheel turned at another place since the last frame: step a frame \
+                                between them (await game.frames(1))"
+                        .into());
+                }
+                let total = queued.map_or(lines, |(_, before)| before + lines);
+                // (the UI takes a delta whose fraction is at most 0.001 as whole notches: a fraction given, and its sum
+                //  with the turn before, keep more than that in f32, as the UI gets them)
+                let whole = |v: f32| v.fract().abs() <= 1e-3;
+                if (notches.fract() != 0.0 && whole(lines)) || (total.fract() != 0.0 && whole(total)) {
+                    return Err("game.ui.wheel: a fraction of a notch is a touchpad's move of more than 0.001 of a \
+                                unit, as the UI gets it (f32; the UI takes less as whole notches)"
+                        .into());
+                }
+                // (all checked: only now the pointer moves onto the target, then the turn waits for its frame)
+                if !a["target"].is_null() {
+                    self.tick(&Input { flags: flag::POINTER_IN, pointer: p, ..Input::default() });
+                }
+                with(|g| g.wheel = Some((p, total)));
+                Ok(J::Null)
             }
             "hovered" => Ok(json!(with(|g| g.core.hovered()).map(|k| k.1))),
             // (the row the focus lights in the keys' and the pad's mode, by its id; null none)

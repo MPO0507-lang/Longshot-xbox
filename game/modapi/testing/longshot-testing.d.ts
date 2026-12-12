@@ -717,7 +717,7 @@ declare module "longshot/testing" {
      *  List under that place. A whole number is a mouse's notches: each flings it, gliding about 100 virtual px over
      *  the frames after. A fraction is the fake game's alone (the game's renderer gives the UI whole notches): a
      *  touchpad's move, 40 virtual px a unit at once, then a glide reckoned over the frame's dt; its fraction more than
-     *  0.001 (the UI takes less as whole notches). Turned again before that frame: at the same place the two add up, at
+     *  0.001 as the UI gets it, in f32 (the UI takes less as whole notches). Turned again before that frame: at the same place the two add up, at
      *  another it throws. */
     wheel(target?: UiTarget | null, notches?: number): void;
     /** The hints the page gives the host's controller bar now (its nodes' `hints`, the focused control's nearest). */
