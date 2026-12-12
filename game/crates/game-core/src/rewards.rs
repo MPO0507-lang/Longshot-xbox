@@ -970,11 +970,13 @@ mod tests {
         crate::locations::fake::reset();
         fake::map(BASE, 0x2000);
         let (node, n1, n2, chest, record) = (BASE, BASE + 0x40, BASE + 0x80, BASE + 0x400, BASE + 0x800);
-        let (frame, text) = (BASE + 0xc00, BASE + 0xd00);
+        let (frame, text, file) = (BASE + 0xc00, BASE + 0xd00, BASE + 0xe00);
         fake::write_u64(node + layout::NODE_LINK.offset(), n1);
         fake::write_u64(n1 + layout::NODE_LINK.offset(), n2);
         fake::write_u64(n2 + layout::NODE_OWNER.offset(), chest);
         fake::write_u64(chest + lf::ACTOR_PLACEMENT.offset(), record);
+        fake::write_u64(chest + crate::layout::rules::ACTOR_FILE.offset(), file);
+        fake::write(file, b"Obj_TBox_A_01\0");
         // (made-up flags with bit 3 clear, and a made-up id)
         fake::write_u32(record + lf::PLACEMENT_FLAGS.offset(), 0x0000_0071);
         fake::write_u64(record + lf::PLACEMENT_ID.offset(), 0x1234_5678_9abc_def0);
@@ -1001,6 +1003,54 @@ mod tests {
         fake::write_u64(record + lf::PLACEMENT_ID.offset(), u64::MAX);
         content(&t, node, frame);
         assert_eq!(named(), text, "no place");
+    }
+
+    /// Review F2 on PR 3645: the holder node is every AI's, so a reward by place changes only a chest's request (an
+    /// owner whose actor is a game chest, `Obj_TBox_...`): a pot, an enemy or a chest's pedestal rewarded by the same
+    /// place asks for what it always did (their drops are `rewards.drop`'s).
+    #[test]
+    fn a_reward_by_place_changes_only_a_chests_request() {
+        use crate::layout::flags as lf;
+        fake::reset();
+        crate::locations::fake::reset();
+        fake::map(BASE, 0x2000);
+        let (node, n1, n2, owner, record) = (BASE, BASE + 0x40, BASE + 0x80, BASE + 0x400, BASE + 0x800);
+        let (frame, text, file) = (BASE + 0xc00, BASE + 0xd00, BASE + 0xe00);
+        fake::write_u64(node + layout::NODE_LINK.offset(), n1);
+        fake::write_u64(n1 + layout::NODE_LINK.offset(), n2);
+        fake::write_u64(n2 + layout::NODE_OWNER.offset(), owner);
+        fake::write_u64(owner + lf::ACTOR_PLACEMENT.offset(), record);
+        fake::write_u64(owner + crate::layout::rules::ACTOR_FILE.offset(), file);
+        fake::write_u32(record + lf::PLACEMENT_FLAGS.offset(), 0x0000_0071);
+        fake::write_u64(record + lf::PLACEMENT_ID.offset(), 0x1234_5678_9abc_def0);
+        fake::write(text, b"Obj_Fairy\0");
+        let t = RewardTable::new(&[Reward { id: 0x1234_5678_9abc_def0, item: ItemName::new("Item_B") }])
+            .expect("a reward")
+            .with_texts();
+        let named = || u64::from_le_bytes(fake::read(frame + layout::CONTENT_NAME, 8).try_into().expect("8 bytes"));
+        for (actor, chest) in [
+            (&b"Obj_Pot_A_01\0"[..], false),
+            (b"Obj_TBoxPedestal_A_01\0", false),
+            (b"Enemy_Madeup\0", false),
+            (b"Obj_TBox_A_01_NoBake\0", true),
+            (b"Obj_TBox_GlassTruth_A_01\0", true),
+        ] {
+            fake::write(file, &[0u8; 32]);
+            fake::write(file, actor);
+            fake::write_u64(frame + layout::CONTENT_NAME, text);
+            content(&t, node, frame);
+            let what = String::from_utf8_lossy(actor);
+            if chest {
+                assert_eq!(fake::read(named(), 7), b"Item_B\0", "{what}: a chest makes the reward");
+            } else {
+                assert_eq!(named(), text, "{what}: not a chest, its own request");
+            }
+        }
+        // (an owner whose actor file cannot be read: its own request)
+        fake::write_u64(owner + crate::layout::rules::ACTOR_FILE.offset(), 0);
+        fake::write_u64(frame + layout::CONTENT_NAME, text);
+        content(&t, node, frame);
+        assert_eq!(named(), text, "no actor file");
     }
 
     #[test]
