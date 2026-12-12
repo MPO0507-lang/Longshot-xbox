@@ -9,7 +9,7 @@
 //! What is not compared: the system registers this decoder does not name (llvm-mc names thousands), and the SYS
 //! aliases (DC, IC, AT, TLBI).
 //!
-//! Needs llvm-mc: the one `LLVM_MC` names, which must run (tests/test_lifter.py sets it), else the one on PATH; with
+//! Needs llvm-mc: the one `LLVM_MC` names, which must run (CI's rust job sets it), else the one on PATH; with
 //! neither, the check says so and passes. `LIFTER_WORDS=<n>` sets the words per group (default 40000).
 
 use a64::{Insn, decode};
@@ -204,7 +204,14 @@ fn matches_llvm_mc() {
     };
     let per_group = std::env::var("LIFTER_WORDS").ok().and_then(|s| s.parse().ok()).unwrap_or(40_000);
     let words = words(per_group);
-    let theirs = disassemble(&mc, &words);
+    // (llvm-mc over parts of the words at once, a process each: the same words, their texts in the same order)
+    let threads = std::thread::available_parallelism().map_or(4, std::num::NonZero::get);
+    let theirs: Vec<Option<String>> = std::thread::scope(|scope| {
+        let handles: Vec<_> =
+            words.chunks(words.len().div_ceil(threads)).map(|part| scope.spawn(|| disassemble(&mc, part))).collect();
+        handles.into_iter().flat_map(|h| h.join().expect("an llvm-mc part")).collect()
+    });
+    assert_eq!(theirs.len(), words.len());
     let mut failures: BTreeMap<String, (usize, Vec<String>)> = BTreeMap::new();
     let mut compared = 0usize;
     for (&w, theirs) in words.iter().zip(theirs) {

@@ -14,12 +14,14 @@
 
 mod anim;
 mod apitypes;
+pub mod archive;
 pub mod args;
 pub mod bridge;
 mod cmd;
 mod components;
 pub mod cx;
 mod declarations;
+pub mod download;
 pub mod emulators;
 pub mod error;
 pub mod files;
@@ -32,6 +34,8 @@ pub mod media;
 mod moddir;
 pub mod modhook;
 mod mods_state;
+pub mod packs;
+mod progress_ops;
 pub use mods_state::{LoadingMod, loading_mods, trust_from};
 mod native;
 pub mod net;
@@ -86,15 +90,17 @@ pub const USAGE: &str = "usage: Longshot.exe [--profile DIR] [--output text|json
                                         compare)
     anim <file.gltf> [--out FILE] [--fps 30] [--loop] [--name NAME]
                                         a glTF's animations as an animation file the game reads
+    asset <extract|diff|edit|status|to-patch> [path...] [--mod DIR] [--force]
+                                        changed game files as asset patches (romfs/<path>.lspatch), edited in
+                                        extracted-assets/ (your game's files: never shipped)
     skeleton --model <ModelProjectName>.<FmdbName> [--out FILE.skeleton.gltf]
                                         a model's skeleton from your own game, to animate against (never ship it)
+    shapes --model <ModelProjectName>.<FmdbName>
+                                        a model's shapes and materials from your own game: the parts a mod can
+                                        hide (keep the list on this PC)
     sites port [folder] --to IMAGE [--from IMAGE] [--write] [--json]
                                         a mod's own sites (sites.toml) found in another game build, --write
                                         adding each one's builds entry (IMAGE: what a lift made of it)
-    publish [folder] [--git] [--url URL] [--repo DIR --key FILE [--name NAME]]
-                                        the release: check, pack (or pin the commit), the repo entry; with --repo
-                                        added to a static repo's longshot-repo.json and signed
-    publish --new-key FILE              an Ed25519 key pair for your repo (the public key printed)
     data [--out FILE] [--json] [--lists a,b] [--language L]
                                         the game data reference, from your own game (never share it)
 
@@ -140,6 +146,12 @@ pub const USAGE: &str = "usage: Longshot.exe [--profile DIR] [--output text|json
                                         (--name: the one mod's name)
     emulators                           the emulators here and their mods for this game (mod import one)
     gc [--dry-run]                      the store's versions no profile uses, removed
+    save-progress <slot> [language]     a save slot's Progress lines and what each is in that save (the lines in
+                                        full with --output json); refused while the game plays the profile
+    save-progress-mark <slot> <line> <revision>
+                                        a Progress line marked done in the slot's save, the save copied first;
+                                        refused while the game plays the profile, or when the save is no longer
+                                        the one save-progress read (its revision)
 
   folder: the mod's folder, with mod.toml (default: here).";
 
@@ -181,13 +193,15 @@ fn dispatch(command: &str, rest: &[OsString], cx: &BuilderCx<'_>, out: &mut Out)
         "doctor" => cmd::doctor::run_doctor(rest, cx, out),
         "allow" => cmd::allow::run(rest, cx, out),
         "vendor" => cmd::vendor::run(rest, cx, out),
+        "modpack" | "fits" | "version-info" => packs::run(command, rest, cx, out),
         "pack" => cmd::pack::run(rest, cx, out),
         "shaders" => cmd::shaders::run(rest, cx, out),
         "anim" => cmd::anim::run(rest, cx, out),
         "skeleton" => cmd::skeleton::run(rest, cx, out),
+        "shapes" => cmd::shapes::run(rest, cx, out),
         "sites" => cmd::sites::run(rest, cx, out),
-        "publish" => cmd::publish::run(rest, cx, out),
         "data" => cmd::data::run(rest, cx, out),
+        "asset" => cmd::asset::run(rest, cx, out),
         "serve" => cmd::serve::run(rest, cx, out),
         "source" => cmd::source::run(rest, cx, out),
         "show" => cmd::show::run(rest, cx, out),
@@ -233,6 +247,8 @@ fn dispatch(command: &str, rest: &[OsString], cx: &BuilderCx<'_>, out: &mut Out)
             Ok(())
         }
         "gc" => cmd::install::run(Op::Gc, rest, cx, out),
+        "save-progress" => cmd::install::run(Op::SaveProgress, rest, cx, out),
+        "save-progress-mark" => cmd::install::run(Op::SaveProgressMark, rest, cx, out),
         other => match cmd::live::named(other) {
             Some(c) => cmd::live::run(c, rest, cx, out),
             None => Err(Error::Usage(format!("no command {other} (mod help lists them)"))),

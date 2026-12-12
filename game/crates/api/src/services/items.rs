@@ -1,7 +1,7 @@
 //! `longshot/items` (items.c): the item service's events, and the mods' grants with their queue kept on the PC.
 //!
-//! **Events.** While a running mod holds `items.read` or `items.grant`, game-core's item service watches and is polled after
-//! `update`: each check fires `items.checked`, each add `items.granted`, in the order the game made them.
+//! **Events.** The game-core item watch runs for active item event listeners or mods that can grant items. After
+//! `update`, each check fires `items.checked`, each add `items.granted`, in the order the game made them.
 //!
 //! **Grants.** `grant(item, { count, key })` queues (mod, item, count, key) in one of three states: queued (waits; one
 //! grant a frame is given when the game can take one and its mod runs), given (the game took it since its last save: a
@@ -48,13 +48,14 @@ use std::path::PathBuf;
 use game_sites::MainThread;
 
 use crate::bindings::{
-    EventId, GrantOptions, GrantResult, ItemCheckedEvent, ItemGrantedEvent, ItemReason, ItemsApi, Permission,
-    RemoveOptions,
+    EquipmentSlot, EventId, GrantOptions, GrantResult, ItemCheckedEvent, ItemChecksReset, ItemGrantedEvent, ItemReason,
+    ItemsApi, Permission, RemoveOptions,
 };
 use crate::call::{CallCx, ModId, Promise};
 use crate::error::{ApiError, ApiResult, ErrorClass};
 use crate::journal::Write;
 use crate::script::ScriptHost;
+use crate::storage::ItemSave;
 use crate::value::ToValue;
 
 use super::Services;
@@ -304,6 +305,7 @@ pub(crate) struct ItemsService {
     frames: i64,
     /// Storage's save serial at the last step.
     last_serial: u32,
+    checks_reset: bool,
     /// After a reload storage had not yet seen: its serial then and the frame giving waits until.
     hold: Option<(u32, i64)>,
     /// Pickup windows to show, oldest first.
@@ -363,10 +365,16 @@ pub(crate) fn reason_game_value(r: ItemReason) -> Option<u32> {
 /// What a poll saw, gathered so the events fire with no borrow held.
 #[derive(Default)]
 struct Seen {
-    /// Each event, with an add's tag (0: none).
-    out: Vec<(EventId, crate::value::Value, u32)>,
+    /// The events observed by the native poll, in order.
+    out: Vec<ItemEvent>,
     reloaded: Vec<bool>,
+    checks_reset: bool,
     saved: usize,
+}
+
+enum ItemEvent {
+    Check(ItemCheckedEvent),
+    Grant { event: ItemGrantedEvent, tag: u32, observed_at: u64 },
 }
 
 impl game_core::items::Sink for Seen {
@@ -374,7 +382,10 @@ impl game_core::items::Sink for Seen {
         let id = format!("{:016x}", c.id);
         let map = if c.map.is_ascii() { c.map.clone() } else { String::new() };
         let ev = ItemCheckedEvent { location: format!("{map}/{id}"), map, id, resets: c.resets };
-        self.out.push((EventId::ItemsChecked, ev.to_value(), 0));
+        self.out.push(ItemEvent::Check(ev));
+    }
+    fn checks_reset(&mut self) {
+        self.checks_reset = true;
     }
     fn granted(&mut self, g: &game_core::items::Grant) {
         // (the mod and key are filled from the queue by tag, below)
@@ -384,8 +395,10 @@ impl game_core::items::Sink for Seen {
             reason: reason(g.reason),
             r#mod: None,
             key: None,
+            current_save: false,
+            pending_playthrough_id: None,
         };
-        self.out.push((EventId::ItemsGranted, ev.to_value(), g.tag));
+        self.out.push(ItemEvent::Grant { event: ev, tag: g.tag, observed_at: g.observed_at });
     }
     fn reloaded(&mut self, certain: bool) {
         self.reloaded.push(certain);
@@ -625,6 +638,22 @@ impl ItemsService {
         }
     }
 
+    /// The keyed grants whose gives a stopped mod's undo took back (their tags, [`crate::journal::Journal::grants_undone`]):
+    /// queued again, given at the mod's next start. A save after the undo keeps none of them as saved, so a key is never
+    /// known in a save that lacks its item; nor does one written while the undo was in flight (it marked the grant
+    /// saved). A grant with no key is not: its mod grants it again when it wants it.
+    pub(crate) fn undone(&mut self, tags: &[u32]) {
+        for g in self.grants.iter_mut().filter(|g| {
+            matches!(g.state, GrantState::Given | GrantState::Saved)
+                && !g.key.is_empty()
+                && g.tag != 0
+                && tags.contains(&g.tag)
+        }) {
+            (g.state, g.tag, g.reported) = (GrantState::Queued, 0, false);
+            self.dirty = true;
+        }
+    }
+
     /// The window's watch let go: the settled frames counted again from 0, the window's last reading forgotten.
     fn unsettle(&mut self) {
         (self.settled, self.window_seen, self.window_same) = (0, None, 0);
@@ -707,31 +736,60 @@ impl Services {
         item.to_owned()
     }
 
+    fn items_listened(&self, scripts: &dyn ScriptHost) -> bool {
+        // (a listener counts when its mod may be told: one whose items.read was taken back keeps no watch going)
+        self.held_by_any_p(Permission::ItemsRead)
+            && [EventId::ItemsChecked, EventId::ItemsChecksReset, EventId::ItemsGranted]
+                .into_iter()
+                .any(|ev| self.heard(scripts, ev, Permission::ItemsRead))
+    }
+
+    /// Apply changes in subscriptions made later in the frame, before the next game update.
+    pub(crate) fn items_sync_watch(&self, main: &MainThread, scripts: &dyn ScriptHost) {
+        // (and only where this build has the items' sites: else nothing to compare, every frame, for nothing)
+        let f = game_core::items::features();
+        let has = f.checked || f.granted || f.give || f.held;
+        let watch = has
+            && (self.held_by_any_p(Permission::ItemsGrant)
+                || self.items_listened(scripts)
+                || !self.setup_grants().is_empty());
+        game_core::items::watch(main, watch);
+    }
+
+    /// A mod whose tests run: their setup API holds items.grant for its calls alone, and the grants it made
+    /// (`game.give`) are given while the mod runs, though it lacks items.grant; its other grants are not. No runner
+    /// in play.
+    fn setup_grants(&self) -> Vec<(ModId, u64)> {
+        self.perms
+            .borrow()
+            .setup_runs(Permission::ItemsGrant)
+            .filter(|(of, _)| self.runs_id(of))
+            .map(|(of, run)| (ModId::new(of), run))
+            .collect()
+    }
+
+    /// Placement baselines reset at most once per item poll, after its individual events have been delivered.
+    pub(crate) fn items_checks_reset(&mut self, main: &MainThread, scripts: &mut dyn ScriptHost) {
+        if std::mem::take(&mut self.items.get_mut().checks_reset) && scripts.listened(EventId::ItemsChecksReset as u16)
+        {
+            let ev = ItemChecksReset { frame: self.frame_no() };
+            scripts.fire(main, self, EventId::ItemsChecksReset as u16, &ev.to_value(), None);
+        }
+    }
+
     /// The items' frame, after `update`: the service's events, then one grant given; the file written when it
     /// changed.
     pub(crate) fn items_step(&mut self, main: &MainThread, scripts: &mut dyn ScriptHost) {
         // (no list made while no running mod may grant: the frame's usual case)
-        let read = self.held_by_any_p(Permission::ItemsRead);
+        self.items_sync_watch(main, scripts);
         let grant_ids: Vec<ModId> = if self.held_by_any_p(Permission::ItemsGrant) {
             self.running_ids().into_iter().filter(|id| self.holds_p(id, Permission::ItemsGrant)).collect()
         } else {
             Vec::new()
         };
-        // (a mod whose tests run: their setup API holds items.grant for its calls alone, and the grants it made
-        // (`game.give`) are given while the mod runs, though it lacks items.grant; its other grants are not. No runner
-        // in play)
-        let setup: Vec<(ModId, u64)> = self
-            .perms
-            .borrow()
-            .setup_runs(Permission::ItemsGrant)
-            .filter(|(of, _)| self.runs_id(of))
-            .map(|(of, run)| (ModId::new(of), run))
-            .collect();
+        let setup = self.setup_grants();
         let granting = Granting { mods: &grant_ids, setup: &setup };
         let grant = !grant_ids.is_empty() || !setup.is_empty();
-        let f = game_core::items::features();
-        let has = f.checked || f.granted || f.give || f.held;
-        let watch = (read || grant) && has;
         let disk = std::sync::Arc::clone(&self.disk);
         self.items.get_mut().frames += 1;
         // (what became of the slots: followed whether or not a mod grants now, as the file holds their grants)
@@ -746,9 +804,8 @@ impl Services {
         // (a window whose mod no longer grants goes before anything is given or shown this frame, also when no mod
         // watches the items any more: a permission taken back holds from the frame it is)
         self.items.get_mut().shows.retain(|s| grant_ids.iter().any(|m| m.as_str() == s.owner));
-        if watch != game_core::items::watching() {
-            game_core::items::watch(main, watch);
-        }
+        let f = game_core::items::features();
+        let watch = game_core::items::watching();
         if watch {
             if grant {
                 let now = self.storage.get_mut().slot(main);
@@ -763,6 +820,7 @@ impl Services {
             let mut seen = Seen::default();
             game_core::items::poll(main, &mut seen);
             let reloaded = !seen.reloaded.is_empty();
+            self.items.get_mut().checks_reset = seen.checks_reset;
             self.items_apply(seen, main, scripts);
             let serial = self.storage.get_mut().save_serial();
             if self.items.get_mut().may_give(serial, reloaded) && grant && f.give {
@@ -794,44 +852,46 @@ impl Services {
             let frames = it.frames;
             it.unreported.retain(|(_, _, _, at)| frames - at < UNREPORTED_FRAMES);
         }
-        for (ev, mut v, tag) in seen.out {
-            let mut settle = None;
-            if ev == EventId::ItemsGranted
-                && let crate::value::Value::Record(fields) = &mut v
-            {
-                let it = self.items.get_mut();
-                let mine = (tag != 0).then(|| it.grants.iter().position(|g| g.tag == tag)).flatten();
-                let (who, key) = match mine {
-                    Some(i) => (
-                        Some(it.grants[i].owner.clone()),
-                        (!it.grants[i].key.is_empty()).then(|| it.grants[i].key.clone()),
-                    ),
-                    None => match it.unreported.iter().find(|(t, _, _, _)| tag != 0 && *t == tag) {
-                        Some((_, m, k, _)) => {
-                            late.push(tag);
-                            (Some(m.clone()), (!k.is_empty()).then(|| k.clone()))
-                        }
-                        None => (it.recent.iter().find(|(t, _)| tag != 0 && *t == tag).map(|(_, m)| m.clone()), None),
-                    },
-                };
-                if let Some(i) = mine {
-                    it.grants[i].reported = true;
+        for event in seen.out {
+            match event {
+                ItemEvent::Check(check) => {
+                    scripts.fire(main, self, EventId::ItemsChecked as u16, &check.to_value(), None);
                 }
-                for (k, val) in fields.iter_mut() {
-                    if k == "mod" {
-                        *val = who.clone().map_or(crate::value::Value::Null, crate::value::Value::String);
-                    } else if k == "key" {
-                        *val = key.clone().map_or(crate::value::Value::Null, crate::value::Value::String);
+                ItemEvent::Grant { mut event, tag, observed_at } => {
+                    let save = self.storage.get_mut().item_save(observed_at);
+                    match save {
+                        ItemSave::Previous => (),
+                        ItemSave::Current => event.current_save = true,
+                        ItemSave::PendingLoad(id) => event.pending_playthrough_id = Some(id.to_string()),
+                    }
+                    let it = self.items.get_mut();
+                    let mine = (tag != 0).then(|| it.grants.iter().position(|g| g.tag == tag)).flatten();
+                    (event.r#mod, event.key) = match mine {
+                        Some(i) => (
+                            Some(it.grants[i].owner.clone()),
+                            (!it.grants[i].key.is_empty()).then(|| it.grants[i].key.clone()),
+                        ),
+                        None => match it.unreported.iter().find(|(t, _, _, _)| tag != 0 && *t == tag) {
+                            Some((_, m, k, _)) => {
+                                late.push(tag);
+                                (Some(m.clone()), (!k.is_empty()).then(|| k.clone()))
+                            }
+                            None => {
+                                (it.recent.iter().find(|(t, _)| tag != 0 && *t == tag).map(|(_, m)| m.clone()), None)
+                            }
+                        },
+                    };
+                    if let Some(i) = mine {
+                        it.grants[i].reported = true;
+                    }
+                    scripts.fire(main, self, EventId::ItemsGranted as u16, &event.to_value(), None);
+                    // (after granted's listeners: both seen at this frame)
+                    if let Some(i) = mine
+                        && let Some(g) = self.items.get_mut().grants.get_mut(i)
+                    {
+                        g.settle(GrantResult::Given);
                     }
                 }
-                settle = mine;
-            }
-            scripts.fire(main, self, ev as u16, &v, None);
-            // (after granted's listeners: both seen at this frame)
-            if let Some(i) = settle
-                && let Some(g) = self.items.get_mut().grants.get_mut(i)
-            {
-                g.settle(GrantResult::Given);
             }
         }
         let it = self.items.get_mut();
@@ -961,17 +1021,24 @@ impl Services {
                     ));
                 }
             }
-            Ok(game_core::items::Given::Taken(added)) => {
+            Ok(game_core::items::Given::Taken(moved)) => {
                 // (a window for what the game took: none for a song or a dungeon item, flags the window has no
-                // picture for. Not by `added`: a rupee goes to the wallet, so its pouch count never moves, and a
+                // picture for. Not by what moved: a rupee goes to the wallet, so its pouch count never moves, and a
                 // pouch with no room is `Full`, not here)
                 let window = show && game_core::items::shows(&g.item);
-                // (what the game added, not what the grant asked: a song known already adds none, so a stop takes
-                // back none of what the player earned)
-                let (owner, item, count) = (ModId::new(g.owner.as_str()), g.item.clone(), added.unsigned_abs());
+                let owner = ModId::new(g.owner.as_str());
                 it.taken(i, frames, window);
                 it.dirty = true;
-                self.journal.get_mut().write(main, &owner, Write::ItemGiven { item, count });
+                // (the item the game added, a gift's in place of the one asked, and what its next update shows it
+                // added, not what the grant asked: a song known already adds none, a pouch with room for fewer adds
+                // fewer, so a stop takes back only that. One no undo can take back is not kept: a bottle (its slots),
+                // an item whose count is not known)
+                if let Some(shown) = moved.shown.and_then(|n| u32::try_from(n).ok())
+                    && game_core::items::undoable(&moved.item)
+                {
+                    let w = Write::ItemGiven { item: moved.item, count: moved.count.unsigned_abs() };
+                    self.journal.get_mut().write_item(main, &owner, w, shown, tag);
+                }
             }
             Err(game_core::items::GiveError::Refused) => {
                 host_sys::log::warn(&format!(
@@ -1025,6 +1092,29 @@ fn not_an_item(item: &str) -> ApiError {
 }
 
 impl Services {
+    fn change_native_gear(
+        &self,
+        cx: &CallCx<'_>,
+        slot: game_core::gear::Slot,
+        change: impl FnOnce() -> bool,
+    ) -> ApiResult<bool> {
+        use crate::journal::{NativeChange, NativeWrite};
+        let main = cx.main()?;
+        let Some(before) = game_core::gear::assignment(slot) else { return Ok(false) };
+        let accepted = change();
+        let Some(after) = game_core::gear::assignment(slot).filter(|after| after.age == before.age) else {
+            return Ok(false);
+        };
+        if accepted || before != after {
+            self.journal.borrow_mut().write(
+                main,
+                cx.mod_id,
+                Write::Native(NativeWrite::Equipment(NativeChange { before, after })),
+            );
+        }
+        Ok(accepted)
+    }
+
     fn own_usable_name(&self, owner: &ModId, item: &str) -> ApiResult<String> {
         let (prefix, _) = item.split_once(':').ok_or_else(|| not_an_item(item))?;
         if !prefix.is_empty() && prefix != owner.as_str() {
@@ -1036,7 +1126,97 @@ impl Services {
     }
 }
 
+fn native_slot(slot: EquipmentSlot) -> game_core::gear::Slot {
+    use game_core::gear::Slot;
+    match slot {
+        EquipmentSlot::Weapon => Slot::Weapon,
+        EquipmentSlot::Shield => Slot::Shield,
+        EquipmentSlot::Tunic => Slot::Tunic,
+        EquipmentSlot::Accessory => Slot::Accessory,
+    }
+}
+
 impl ItemsApi for Services {
+    fn equipment_eligible(&self, cx: &mut CallCx<'_>, slot: EquipmentSlot, item: &str) -> ApiResult<Option<bool>> {
+        let _ = cx.main()?;
+        let name = self.item_name(cx.mod_id, item);
+        if !game_core::items::name_ok(&name) {
+            return Err(not_an_item(&name));
+        }
+        Ok(game_core::gear::eligible(native_slot(slot), &name))
+    }
+
+    fn set_equipment(&self, cx: &mut CallCx<'_>, slot: EquipmentSlot, item: &str) -> ApiResult<bool> {
+        let _ = cx.main()?;
+        let name = self.item_name(cx.mod_id, item);
+        if !game_core::items::name_ok(&name) {
+            return Err(not_an_item(&name));
+        }
+        let slot = native_slot(slot);
+        self.change_native_gear(cx, slot, || game_core::gear::apply(slot, Some(&name)))
+    }
+
+    fn clear_equipment(&self, cx: &mut CallCx<'_>, slot: EquipmentSlot) -> ApiResult<bool> {
+        let slot = native_slot(slot);
+        self.change_native_gear(cx, slot, || game_core::gear::apply(slot, None))
+    }
+
+    fn set_accessory_worn(&self, cx: &mut CallCx<'_>, worn: bool) -> ApiResult<bool> {
+        self.change_native_gear(cx, game_core::gear::Slot::Accessory, || game_core::gear::set_worn(worn))
+    }
+
+    fn native_item_eligible(&self, cx: &mut CallCx<'_>, item: &str) -> ApiResult<Option<bool>> {
+        let _ = cx.main()?;
+        let name = self.item_name(cx.mod_id, item);
+        if !game_core::items::name_ok(&name) {
+            return Err(not_an_item(&name));
+        }
+        Ok(game_core::quick_select::eligible(&name))
+    }
+
+    fn select_native_item(&self, cx: &mut CallCx<'_>, item: &str) -> ApiResult<bool> {
+        let _ = cx.main()?;
+        let name = self.item_name(cx.mod_id, item);
+        if !game_core::items::name_ok(&name) {
+            return Err(not_an_item(&name));
+        }
+        use crate::journal::{NativeChange, NativeWrite};
+        let main = cx.main()?;
+        let Some(before) = game_core::quick_select::selection() else { return Ok(false) };
+        let accepted = game_core::quick_select::select(&name);
+        let Some(after) = game_core::quick_select::selection().filter(|after| after.age == before.age) else {
+            return Ok(false);
+        };
+        if accepted || before != after {
+            self.journal.borrow_mut().write(
+                main,
+                cx.mod_id,
+                Write::Native(NativeWrite::Shortcut(NativeChange { before, after })),
+            );
+        }
+        Ok(accepted)
+    }
+
+    fn native_item_selected(&self, cx: &mut CallCx<'_>, item: &str) -> ApiResult<Option<bool>> {
+        let _ = cx.main()?;
+        let name = self.item_name(cx.mod_id, item);
+        if !game_core::items::name_ok(&name) {
+            return Err(not_an_item(&name));
+        }
+        Ok(game_core::quick_select::selected(&name))
+    }
+
+    fn set_quick_select_hidden(&self, cx: &mut CallCx<'_>, item: &str, hidden: bool) -> ApiResult<()> {
+        let name = self.item_name(cx.mod_id, item);
+        if !game_core::items::name_ok(&name) {
+            return Err(not_an_item(&name));
+        }
+        if !game_core::quick_select::set_hidden(cx.mod_id.as_str(), &name, hidden) {
+            return Err(ApiError::limit("a mod may hide up to 128 Quick Select entries"));
+        }
+        Ok(())
+    }
+
     fn register_usable(&self, cx: &mut CallCx<'_>, item: &str) -> ApiResult<()> {
         let name = self.own_usable_name(cx.mod_id, item)?;
         if game_core::equipment::register(cx.mod_id.as_str(), &name) {
@@ -1153,14 +1333,18 @@ impl ItemsApi for Services {
         }
         let n = i32::try_from(count).unwrap_or(1);
         match game_core::items::take(main, &name, n) {
-            Ok(taken) => {
-                host_sys::log::info(&format!("items: {} took {taken} {name} (asked {count})", cx.mod_id));
-                // (what was taken, not what was asked: a stop gives back only that; none taken, nothing kept)
-                self.journal.borrow_mut().write(
-                    main,
-                    cx.mod_id,
-                    Write::ItemTaken { item: name, count: taken.unsigned_abs() },
-                );
+            Ok(moved) => {
+                // (asked: what it took shows at the game's next update, the journal's count, logged when it is less)
+                host_sys::log::info(&format!(
+                    "items: {} takes {} {name} (asked {count}; the game's next update shows what it took)",
+                    cx.mod_id, moved.count
+                ));
+                // (what was taken, not what was asked, as the game's next update shows it: a stop gives back only
+                // that; none taken, nothing kept)
+                if let Some(shown) = moved.shown.and_then(|n| u32::try_from(n).ok()) {
+                    let w = Write::ItemTaken { item: moved.item, count: moved.count.unsigned_abs() };
+                    self.journal.borrow_mut().write_item(main, cx.mod_id, w, shown, 0);
+                }
                 Ok(true)
             }
             Err(game_core::items::GiveError::NotNow) => Ok(false),
@@ -1585,9 +1769,7 @@ mod tests {
         (g.state, g.tag) = (GrantState::Given, 7);
         s.mod_stopped(&main, &ModId::new("tests:me/mod"));
         assert!(s.items.get_mut().grants.is_empty(), "the run's grant left the queue");
-        let ev =
-            ItemGrantedEvent { item: "Item_Bomb".into(), count: 1, reason: ItemReason::Script, r#mod: None, key: None };
-        let seen = Seen { out: vec![(EventId::ItemsGranted, ev.to_value(), 7)], ..Seen::default() };
+        let seen = Seen { out: vec![added(7)], ..Seen::default() };
         let mut told = Told::default();
         s.items_apply(seen, &main, &mut told);
         let v = &told.0[0];
@@ -1595,11 +1777,63 @@ mod tests {
         assert_eq!(v.field("key"), Some(&Value::String("k".into())));
     }
 
+    /// L5: a mod turned off before a save, its keyed grant's give taken back by the undo (the journal hands the grant's
+    /// tag on): the grant is queued again, so a save after it keeps no row of it as saved (its key would be known in a
+    /// save without the item, and never given again), and the mod's next start gives it.
+    #[test]
+    fn a_grant_an_undo_took_back_is_queued_again_and_a_save_does_not_keep_it() {
+        let main = MainThread::for_tests();
+        let mut s = Services::for_tests(std::sync::Arc::new(crate::disk::MemDisk::new()));
+        let mut h = Host(std::sync::Arc::default());
+        let id = ModId::new("me/mod");
+        {
+            let mut cx = CallCx::on_main(&main, &id, &mut h);
+            let p = cx.host.promise();
+            let opts = GrantOptions { count: None, key: Some("k".into()), show: None };
+            ItemsApi::grant(&s, &mut cx, "Item_Boomerang", &opts, p).unwrap();
+        }
+        {
+            // (and one with no key: its mod grants it again when it wants it, so it is not queued again)
+            let mut cx = CallCx::on_main(&main, &id, &mut h);
+            let p = cx.host.promise();
+            let opts = GrantOptions { count: None, key: None, show: None };
+            ItemsApi::grant(&s, &mut cx, "Item_Bomb", &opts, p).unwrap();
+        }
+        {
+            // (and one with a key the save marked saved while its undo was in flight)
+            let mut cx = CallCx::on_main(&main, &id, &mut h);
+            let p = cx.host.promise();
+            let opts = GrantOptions { count: None, key: Some("k2".into()), show: None };
+            ItemsApi::grant(&s, &mut cx, "Item_Hookshot", &opts, p).unwrap();
+        }
+        let grants = &mut s.items.get_mut().grants;
+        (grants[0].state, grants[0].tag) = (GrantState::Given, 7);
+        (grants[1].state, grants[1].tag) = (GrantState::Given, 8);
+        (grants[2].state, grants[2].tag) = (GrantState::Saved, 9);
+        s.mod_stopped(&main, &id);
+        s.items.get_mut().undone(&[7, 8, 9]);
+        s.items_apply(Seen { saved: 1, ..Seen::default() }, &main, &mut Told::default());
+        let rows = s.grants_of("me/mod");
+        let keyed: Vec<_> = rows.iter().filter(|r| r.0 == "Item_Boomerang").collect();
+        assert_eq!(keyed.len(), 1);
+        assert_eq!((keyed[0].2.as_str(), keyed[0].3), ("k", 'q'), "queued again");
+        assert!(!rows.iter().any(|r| r.0 == "Item_Bomb" && r.3 == 'q'), "the grant with no key is not queued again");
+        let saved: Vec<_> = rows.iter().filter(|r| r.0 == "Item_Hookshot").collect();
+        assert_eq!((saved.len(), saved[0].3), (1, 'q'), "the saved one queued again");
+    }
+
     /// The game's report of the add a grant of `tag` made, as a poll gives it (the mod and key not yet filled).
-    fn added(tag: u32) -> (EventId, Value, u32) {
-        let ev =
-            ItemGrantedEvent { item: "Item_Bomb".into(), count: 1, reason: ItemReason::Script, r#mod: None, key: None };
-        (EventId::ItemsGranted, ev.to_value(), tag)
+    fn added(tag: u32) -> ItemEvent {
+        let event = ItemGrantedEvent {
+            item: "Item_Bomb".into(),
+            count: 1,
+            reason: ItemReason::Script,
+            r#mod: None,
+            key: None,
+            current_save: false,
+            pending_playthrough_id: None,
+        };
+        ItemEvent::Grant { event, tag, observed_at: 0 }
     }
 
     /// A test's grant given out of the queue's order (it waited on a full pouch while 64 later ones were given and
@@ -1648,6 +1882,7 @@ mod tests {
         s.mod_stopped(&main, &id);
         let mut told = Told::default();
         s.items_apply(Seen { out: vec![added(7), added(7)], ..Seen::default() }, &main, &mut told);
+        assert!(s.items.get_mut().unreported.is_empty(), "let go once its adds are reported");
         for v in &told.0 {
             assert_eq!(v.field("mod"), Some(&Value::String("me/mod".into())));
             assert_eq!(v.field("key"), Some(&Value::String("k".into())));

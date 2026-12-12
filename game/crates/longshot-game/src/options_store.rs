@@ -2,14 +2,14 @@
 //! settings (`game/mods/<area>`, [`api::settings::AREA_MODS`]) in it, each by its declaration's [`Codec`].
 //!
 //! The file reads the same as the renderer's did, so a player's file keeps its meaning and its keys
-//! (`tests/test_menu_ini_keys.py`'s FROZEN):
+//! (`game/crates/api/tests/settings_keys.rs`'s FROZEN):
 //!
 //! - **Lines kept in place.** A document is the file's lines in order; a value set changes its own line in place, a
 //!   new one goes at the end, and every line the game does not know (a mod's not loaded, the controls' `pad_` and
 //!   `key_` lines, a hand-written comment) is kept as it is. A file read and written back unchanged is the same bytes.
 //! - **Values as the renderer read them.** A number is read as C's `atoi` reads it (leading blanks, a sign, the digits
 //!   up to the first other byte; none is 0), then held to the setting's range, as `gpu/vk/settings/` `settings_init` did.
-//! - **The old files' moves** ([`migrate`]): what the renderer's `options_version` 2 to 7 changed in an older file.
+//! - **The old files' moves** ([`migrate`]): what changed in a file of a lower `options_version`.
 //!
 //! The game owns the file : `crate::settings_now` reads it at the start, keeps it as one document and
 //! writes it back; the renderer reads its lines from there and hands its own back.
@@ -255,6 +255,42 @@ pub fn parse_size(text: &str) -> (u32, u32) {
     }
 }
 
+/// A slider that was a choice (`legacyChoice`): its old line's option, as the number it meant, put under the slider's own
+/// line before anything reads the file, and the old line taken out, so the value is the same for the menu, the host's
+/// snapshot and the file written next. A file that has the slider's own line keeps it; an old option the choice had
+/// none of (an index past its list) is left out, the default.
+pub fn migrate_legacy_pairs(pairs: &mut BTreeMap<String, String>, decls: &[SettingDecl]) {
+    for d in decls {
+        let Some((old, was)) = d.native.legacy_choice.as_ref() else { continue };
+        let Some(text) = pairs.remove(old.as_str()) else { continue };
+        if pairs.contains_key(d.key.as_ref()) {
+            continue;
+        }
+        if let Some(&(_, value)) = usize::try_from(atoi(&text)).ok().and_then(|i| was.get(i)) {
+            pairs.insert(d.key.to_string(), value.to_string());
+        }
+    }
+}
+
+/// [`migrate_legacy_pairs`] over a document's lines.
+pub fn migrate_legacy_choices(doc: &mut OptionsDoc, decls: &[SettingDecl]) -> bool {
+    let mut moved = false;
+    for d in decls {
+        let Some((old, was)) = d.native.legacy_choice.as_ref() else { continue };
+        let Some(text) = doc.value_text(old).map(str::to_owned) else { continue };
+        doc.remove(old);
+        moved = true;
+        if doc.value_text(d.key.as_ref()).is_some() {
+            continue;
+        }
+        let at = usize::try_from(atoi(&text)).ok();
+        if let Some(&(_, value)) = at.and_then(|i| was.get(i)) {
+            doc.set(d.key.as_ref(), &value.to_string());
+        }
+    }
+    moved
+}
+
 /// The area mods' settings that the options file keeps, as the file holds them now: each read by its codec, a
 /// missing line its default.
 #[must_use]
@@ -328,6 +364,10 @@ fn line_key(d: &SettingDecl) -> std::borrow::Cow<'_, str> {
 
 /// A number held to the setting's range, as the renderer's reader held it.
 fn held(d: &SettingDecl, n: i64) -> i64 {
+    // (a slider's preset is held whole though it lies off the slider's range: Dynamic res. target's Auto, 0)
+    if d.native.presets.iter().any(|p| p.value == n) {
+        return n;
+    }
     let (lo, hi) = range(d);
     let n = lo.map_or(n, |lo| n.max(lo));
     hi.map_or(n, |hi| n.min(hi))
@@ -427,6 +467,12 @@ pub fn migrate(doc: &OptionsDoc, values: &mut BTreeMap<String, Saved>, aspect: O
     if doc.has_options() && version.is_none_or(|v| v < 7) && doc.value_text("toggle_sprint") != Some("1") {
         values.insert("bind_sprint".to_owned(), Saved::Int(1));
     }
+    // (9: the Compact menu key is a key's name, no longer a choice's number)
+    if version.is_none_or(|v| v < 9)
+        && let Some(vk) = doc.value_text("compact_menu_key").and_then(old_compact_menu_key).and_then(key_names::vk)
+    {
+        values.insert("compact_menu_key".to_owned(), Saved::Key(vk));
+    }
     let Some(version) = version else {
         // (no options_version at all: a file from before version 2, whose Game speed was the old default)
         if doc.has_options() {
@@ -436,6 +482,16 @@ pub fn migrate(doc: &OptionsDoc, values: &mut BTreeMap<String, Saved>, aspect: O
         return;
     };
     move_old(values, version, aspect, &mut set);
+}
+
+/// The key an older file's `compact_menu_key` chose, by its name. Before 4.0 the row was a choice, 0 Right Shift and 1
+/// Right Ctrl; read as a key's name, as the line is now, they are the digit keys (#3747). The number is read as the
+/// choice was: [`atoi`], held to the two. A line that starts with none is no old choice.
+#[must_use]
+pub fn old_compact_menu_key(text: &str) -> Option<&'static str> {
+    let t = text.trim_start();
+    t.starts_with(|c: char| c.is_ascii_digit() || c == '-' || c == '+')
+        .then(|| if atoi(t) <= 0 { "RShift" } else { "RCtrl" })
 }
 
 /// The moves of an older file's controls' lines (`options_version` below 3 and 8), in the

@@ -107,6 +107,8 @@ export type ContentTree = {
 };
 export type ContentItem = ContentActor & {
   readonly name?: ContentLocalized;
+  /** The pause menu's and the get box's description (its `_Caption` and `_GetCaption`): its name when left out, else
+   * its get message. An item with none of the three has no texts, and a chest giving it may wait for them. */
   readonly description?: ContentLocalized;
   /** The get box's line when Link gets it (its `_GetMessage`): its name when left out. */
   readonly getMessage?: ContentLocalized;
@@ -297,6 +299,15 @@ export type ContentSound = {
   readonly loop?: boolean;
   /** Where its loop starts, in seconds from its start, 0 to 1200 (on a 14-sample frame: within 0.3 ms). */
   readonly loopStart?: number;
+};
+/** One of the game's files served at another path of its RomFS, copied from the player's own game on their PC: the mod
+ *  ships nothing of it (docs/modding/content.md#a-game-file-at-another-path-alias). */
+export type ContentAlias = {
+  /** The game's file: its RomFS path, such as `"Model/Player_Adult_Demo_Animation.Skeleton.bfres.zs"`. */
+  readonly from: string;
+  /** Where the game finds it too: a RomFS path of at most 24 parts, each a name every system holds, no folder ending
+   *  in `.zs`, no part ending in `.new`; ending in `.zs` when `from` does (and not when it does not). */
+  readonly to: string;
 };
 /** A typed patch: the JSON of a file of a mod's `patches/` folder (docs/modding/files.md), one kind of ops a patch. */
 export type ContentPatch = { readonly target: string; readonly description?: string } & (
@@ -549,6 +560,24 @@ ts = "sound(def: ContentSound): string"
 returns = { type = "string", doc = "The stream's name, as given." }
 
 [[function]]
+name = "alias"
+since = "0.1"
+permission = "content.add"
+contexts = ["content"]
+doc = """One of the game's own files served at another path of its RomFS too: where the game asks for `to`, it reads a copy \
+of `from`, the player's own file, made by the content stage on their PC, so the mod ships nothing of the game. For a \
+file the game expects beside another and lacks: an animation file another actor plays retargeted needs a \
+`<file>.Skeleton.bfres.zs` beside it, the skeleton it was made for, which only some of the game's animation files have \
+(docs/modding/content.md#a-game-file-at-another-path-alias). A `from` the game lacks, or cannot read, is not served: \
+the log says which, and it is tried again at the next start. A `to` the game has already is served the copy in its \
+place, as a mod's own RomFS file would be; one the mod's other declarations make (a sound's stream) is theirs."""
+params = [
+  { name = "def", type = "value", doc = "The alias: `{ from, to }`, two RomFS paths (docs/modding/content.md#a-game-file-at-another-path-alias)" },
+]
+ts = "alias(def: ContentAlias): string"
+returns = { type = "string", doc = "The path it is served at (`to`), as given." }
+
+[[function]]
 name = "path"
 since = "0.1"
 permission = "content.add"
@@ -619,8 +648,11 @@ file, new flags, new events of an event flow), which the content stage writes as
 conflicts and is logged exactly as that file \
 would be. A patch the file's rules refuse is refused here, with the same reason, and the mod's content is not added; \
 an op that does not apply to the player's file (a path or key it lacks) is left out and logged at the start, as the \
-file's would be. For a patch made from the player's own data (`read` in an earlier session, kept in `storage`) or \
-from the mod's settings."""
+file's would be. For a patch made at the start from the mod's settings marked `restart` or its own files; what the \
+entry read in an earlier session (`read`) reaches it only through a setting marked `restart` the entry set, of scope \
+`profile` or `global` (one of scope `save` reads its default there, as no save is loaded) and of a type that holds the \
+value (a `text` setting holds up to the `maxLength` it declares, 256 bytes when it declares none, 4096 at most). The \
+content module cannot import `longshot/storage`: reading data an earlier session stored is not in the API yet."""
 params = [
   { name = "def", type = "value", doc = "The patch: `{ target, ops | rows | placements | texts | flags | rails | flow, column?, file?, create?, description? }` (docs/modding/content.md#typed-patches)" },
 ]

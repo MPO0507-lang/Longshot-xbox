@@ -9,9 +9,9 @@ const slug = value => value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^
 // The settings table of docs/user/graphics-and-controls.md: one line a menu row, its tab named on the tab's first line.
 const TABLE = /^\| Tab \| Option \| Choices \| Default \|\r?\n\|[-| :]+\|\r?\n((?:\|[^\n]+\r?\n?)+)/m;
 
-// The tabs a player sees, by the menu's keys (game/mods/menu/src/layout.ts), as the table names them; the Controls page's
-// rows (controls_page) are listed with the Controls tab's, and another page's (Motion, DLSS 5 settings) on its link's
-// line. The Debug tab is for testing, not here.
+// The tabs a player sees, by the menu's keys (game/mods/menu/src/layout.ts), as the table names them; the Button
+// mapping page's rows (controls_page) are listed with the Controls tab's, and another page's (Motion, DLSS 5 settings)
+// on its link's line. The Debug tab is for testing, not here.
 const TAB_NAMES = { display: 'Display', graphics: 'Graphics', gameplay: 'Gameplay', audio: 'Audio', controls: 'Controls',
   controls_page: 'Controls', nfc: 'NFC' };
 // (the tabs whose cards are grouped under the menu's section titles; the others' are one group a tab)
@@ -22,6 +22,8 @@ const STRICT = ['Display', 'Graphics'];
 // (a sectioned tab's cards' anchors: the rows Display took from Graphics keep theirs, `setting-<name>`; Gameplay's keep
 // theirs, `setting-gameplay-<name>`)
 const CARD_PREFIX = { Display: 'setting-', Graphics: 'setting-', Gameplay: 'setting-gameplay-' };
+// (cards whose row was renamed: each keeps the anchor its first name gave it, so links to it still open)
+const KEPT_IDS = { 'setting-controls-button-mapping': 'setting-controls-controls' };
 // (rows that do a thing, with no choice to list: the banner's power menu's, as game/mods/menu/test/menu.test.ts's ACTIONS)
 const ACTIONS = new Set(['Save', 'Restart', 'Quit']);
 export const RESTART_BADGE = 'After a restart';
@@ -54,13 +56,15 @@ export const BADGES = [
   { test: /\bshown while Xbox direct rumble is On\b/i, label: 'While Xbox direct rumble is On', shown: true },
   { test: /\bused with HUD layout set to Custom\b/i, label: 'With HUD layout set to Custom', shown: true },
   { test: /\bshown while HUD layout is Middle 16:9 or Custom\b/i, label: 'While HUD layout is Middle 16:9 or Custom', shown: true },
+  { test: /\bshown while Labels over chests and Skulltulas is On\b/i, label: 'While chest and Skulltula labels are on', shown: true },
   { test: /\bshown while the FPS counter is on\b/i, label: 'While the FPS counter is on', shown: true },
   { test: /while HDR is on/i, label: 'While HDR is on', shown: true },
   { test: /\bwith HDR set to Native\b/i, label: 'With HDR on Native', shown: true },
   { test: /\bwith User selected\b/i, label: 'With User selected', shown: true },
   { test: /only in builds with/i, label: 'Depends on GPU and build', shown: true },
+  { test: /\bonly once a benchmark has run\b/i, label: 'After a benchmark has run', shown: true },
   { test: /(?:quality )?preset (?:sets|turns) it/i, label: 'Set by quality presets', both: true },
-  { test: /on the Controls page/i, label: 'On the Controls page' },
+  { test: /on the Button mapping page/i, label: 'On the Button mapping page' },
 ];
 
 /// The system mods' manifests (each game/mods/*/mod.toml's text, read as TOML), in their folders' order: the menu's rows.
@@ -69,7 +73,7 @@ export function readManifests(texts) {
 }
 
 // (the pages the table lists with a tab's rows, each page a section of its own: those that hold a section of a tab
-// (layout.ts `from`: Post-processing), and the Customize pages of HDR and the HUD, which a link of their tab opens
+// (layout.ts `from`), and the Customize pages of HDR and the HUD, which a link of their tab opens
 // (game/mods/menu/test/menu.test.ts TABLE_PAGES); the FPS counter's and DLSS 5's pages ride on their links' lines)
 const CUSTOMIZE_PAGES = ['hdr_custom', 'hud_custom'];
 const linkTab = key => TABS.find(tab => tab.entries.some(entry => typeof entry === 'object' && 'link' in entry && entry.link === key));
@@ -154,9 +158,10 @@ export function readGraphicsSettings(page, manifests) {
       continue;
     }
     if (!otherTabs.has(tab)) otherTabs.set(tab, []);
+    const id = `setting-${slug(tab)}-${slug(name)}`;
     // (a page's link and a row may share a name (the Controls tab's Keyboard): the link's card its own id)
     otherTabs.get(tab).push({ name, choices, defaultValue: defaultValue || '—', opens: /^Opens /.test(choices),
-      id: `setting-${slug(tab)}-${slug(name)}` });
+      id: KEPT_IDS[id] ?? id });
   }
   for (const tabSettings of otherTabs.values())
     for (const setting of tabSettings)

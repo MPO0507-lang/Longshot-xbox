@@ -246,6 +246,17 @@ impl Services {
             .map(|e| e.name.to_owned())
     }
 
+    /// Whether a mod's content declared an item or actor of this game name (`Obj_M37444242_Rupee7`): its content is in
+    /// the game this session.
+    #[must_use]
+    pub(crate) fn content_declares(&self, name: &str) -> bool {
+        let s = self.content.borrow();
+        s.added.values().any(|c| {
+            c.entries()
+                .any(|e| matches!(e.kind, content::plan::Kind::Item | content::plan::Kind::Actor) && e.name == name)
+        })
+    }
+
     fn declare(&self, kind: &str, def: &str) -> ApiResult<String> {
         let mut s = self.content.borrow_mut();
         let Some((_, c)) = s.running.as_mut() else {
@@ -298,6 +309,25 @@ impl Services {
 
     fn named(&self, cx: &CallCx<'_>, s: &str) -> String {
         if s.contains(':') { self.content_resolve(cx.mod_id, s).unwrap_or_else(|| s.to_owned()) } else { s.to_owned() }
+    }
+}
+
+/// A read of a service's own (`longshot/progress`' placements), counted among the reads waiting until it is dropped:
+/// the fake game's frame waits for it as for a mod's ([`Services::content_reads_settle`]).
+pub(crate) struct ReadHold(Arc<Mutex<usize>>);
+
+impl Drop for ReadHold {
+    fn drop(&mut self) {
+        give_back(&self.0);
+    }
+}
+
+impl Services {
+    /// A read counted from now until the hold is dropped.
+    pub(crate) fn content_read_hold(&self) -> ReadHold {
+        let waiting = Arc::clone(&self.content.borrow().waiting);
+        *waiting.lock().unwrap_or_else(PoisonError::into_inner) += 1;
+        ReadHold(waiting)
     }
 }
 
@@ -366,6 +396,9 @@ impl ContentApi for Services {
     }
     fn sound(&self, _cx: &mut CallCx<'_>, def: &Json) -> ApiResult<String> {
         self.declare("sound", def.as_str())
+    }
+    fn alias(&self, _cx: &mut CallCx<'_>, def: &Json) -> ApiResult<String> {
+        self.declare("alias", def.as_str())
     }
     fn path(&self, _cx: &mut CallCx<'_>, def: &Json) -> ApiResult<String> {
         self.declare("path", def.as_str())
@@ -443,6 +476,15 @@ impl ContentReadApi for Services {
         self.read_enqueue(job, promise, resolve::content_read_map_name)
     }
 
+    fn map_frame(&self, _cx: &mut CallCx<'_>, map: &str, promise: Promise) -> ApiResult<()> {
+        if !word_ok(map, 63, true) {
+            return Err(ApiError::argument(
+                "a map's name is 1 to 63 letters, digits and _, as state().map names it: KokiriForest_Child",
+            ));
+        }
+        self.read_enqueue(ReadJob::MapFrame { map: map.to_owned() }, promise, resolve::content_read_map_frame)
+    }
+
     fn component(&self, cx: &mut CallCx<'_>, actor: &str, name: &str, promise: Promise) -> ApiResult<()> {
         let actor = self.named(cx, actor);
         if !word_ok(&actor, 63, true) {
@@ -472,8 +514,12 @@ impl ContentReadApi for Services {
         if options.actor.as_deref().is_some_and(|a| !word_ok(a, 63, true)) {
             return Err(ApiError::argument("an actor's name is 1 to 63 letters, digits and _, as Obj_TreasureBox"));
         }
-        let job =
-            ReadJob::Placements { map: map.to_owned(), param: options.param.clone(), actor: options.actor.clone() };
+        let job = ReadJob::Placements {
+            map: map.to_owned(),
+            param: options.param.clone(),
+            actor: options.actor.clone(),
+            whole: false,
+        };
         self.read_enqueue(job, promise, resolve::content_read_placements)
     }
 }
