@@ -14,7 +14,7 @@ import { after, now } from "longshot/time";
 import { catalogue as progressCatalogue, changed, lists, states, text } from "longshot/progress";
 import log from "longshot/log";
 import { registry } from "longshot/mods";
-import { PlacementReads, STORY, Texts, areaOf, catalogueOf, doorKey, mapAreaOf, nearestArea } from "./view";
+import { PlacementReads, STORY, Texts, areaOf, catalogueOf, mapAreaOf, nearestArea, placeId } from "./view";
 import type { Catalogue, State } from "./view";
 
 let catalogue: Catalogue | null = null;
@@ -245,21 +245,18 @@ export function areaPlaces(c: Catalogue, area: string): Promise<ReadonlyMap<stri
   let got = places.get(of);
   if (!got) {
     const wanted = new Set(c.lines.flatMap((l) => l.placements));
-    // (a name the game has no map of reads null; a read refused at once, as one refused later)
-    got = Promise.all([`${of}_Child`, `${of}_Adult`, of].map((map) =>
-      Promise.resolve().then(() => read.placements(map)).then((list) => ({ map, list: list ?? [] })))).then((all) => {
-      const got = new Map<string, Place>();
-      for (const { map, list } of all)
-        for (const p of list) {
-          // (a facility's door: where the map screen shows its icon)
-          const door = p.actor === "MapIconFacilityAnchor"
-            ? (p.params as { MapIconFacilityIsOpen?: unknown } | null)?.MapIconFacilityIsOpen : null;
-          const id = typeof door === "string" ? doorKey(door) : wanted.has(p.id) ? p.id : null;
-          if (id && !got.has(id))
-            got.set(id, { at: p.position, map });
+    // (one map after the other, each list let go once sifted: a field's are long; a name the game has no map of reads
+    //  null, a read refused at once rejects as one refused later)
+    got = (async () => {
+      const found = new Map<string, Place>();
+      for (const map of [`${of}_Child`, `${of}_Adult`, of])
+        for (const p of (await read.placements(map)) ?? []) {
+          const id = placeId(p, wanted);
+          if (id && !found.has(id))
+            found.set(id, { at: p.position, map });
         }
-      return got;
-    });
+      return found;
+    })();
     got.catch(() => places.delete(of));
     places.set(of, got);
   }

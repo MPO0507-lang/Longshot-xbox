@@ -6,10 +6,10 @@
 import type { FakeGame, Tests, UiTreeNode } from "longshot/testing";
 import log from "longshot/log";
 import { LimitError } from "longshot";
-import { lists, text } from "longshot/progress";
+import { catalogue, lists, text } from "longshot/progress";
 import { registry } from "longshot/mods";
-import { PlacementReads, Texts, areaOf, catalogueOf, cell, doorKey, firstFloor, fitted, fullName, groups, headingOn, kindCount, kindOf,
-  mapAreaOf, mapIconOf, mapPoints, marks, nearestArea, onFrame, placesOf, spread, zones } from "../src/view";
+import { DOORS, PlacementReads, Texts, areaOf, catalogueOf, cell, doorKey, firstFloor, fitted, fullName, groups, headingOn, kindCount, kindOf,
+  mapAreaOf, mapIconOf, mapPoints, marks, nearestArea, onFrame, placeId, placesOf, spread, zones } from "../src/view";
 import type { Line, Show, State } from "../src/view";
 
 const TITLE = "Done and left";
@@ -236,6 +236,19 @@ export default {
     assert.equal(firstFloor([{ name: "2F" }, { name: "1F" }, { name: "B1" }]), 1, "a dungeon opens on its 1F");
     assert.equal(firstFloor([{ name: "B1" }, { name: "B2" }]), 0, "else on its top floor");
     assert.deepEqual(["LakeHylia", "LonLonRanch", "Graveyard"].map(mapAreaOf), ["HyruleField", "HyruleField", "Graveyard"]);
+  },
+
+  "a map's placement is kept by its line's id, a facility's door by the name its map icon's anchor gives": async (_game, assert) => {
+    const door = "Market_MiniGame_ChoiceTreasure_FirstTalk", wanted = new Set(["0000000000000001"]);
+    assert.deepEqual([
+      { id: "0000000000000009", actor: "MapIconFacilityAnchor", params: { MapIconFacilityIsOpen: door } },
+      { id: "000000000000000a", actor: "MapIconFacilityAnchor", params: { MapIconAnchorType: 3 } },
+      { id: "0000000000000001", actor: "Obj_TBox_A_02" },
+      { id: "0000000000000002", actor: "Obj_TBox_A_02" },
+    ].map((p) => placeId(p, wanted)), [doorKey(door), null, "0000000000000001", null],
+    "an anchor with no name and a placement no line has: none");
+    const ids = new Set((await catalogue()).map((l) => l.id));
+    assert.deepEqual(Object.keys(DOORS).filter((id) => !ids.has(id)), [], "every line read at a door is in the catalogue");
   },
 
   "X shows the map: the area's picture whole, its lines at their places, Link; the D-pad moves the line chosen, Y marks it on the spot until it is done": async (game, assert) => {

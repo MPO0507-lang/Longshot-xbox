@@ -329,7 +329,13 @@ function Atlas({ c }: { c: Catalogue }): UiNode {
     return grouped.flatMap((g) => [{ group: g.kind, done: g.done, total: g.total },
       ...g.lines.map((line) => ({ line, alt: n++ % 2 === 1 }))]);
   }, [grouped]);
-  const setMap = (map: boolean): void => keep({ ...kept, map });
+  // (the tab just switched: its lines or points take the focus, until one has it or another area is chosen)
+  const [arrive, setArrive] = useState(false);
+  const arrived = (): void => setArrive(false);
+  const setMap = (map: boolean): void => {
+    keep({ ...kept, map });
+    setArrive(true);
+  };
   usePad((b) => {
     if (b === "x" && states)
       setMap(!kept.map);
@@ -349,6 +355,7 @@ function Atlas({ c }: { c: Catalogue }): UiNode {
         <Zones c={c} states={states} list={list} chosen={chosen} link={link} onChoose={(key) => {
           setZone(key);
           setAt({ i: 0, key: "" });
+          arrived();
         }} />
         <Divider vertical />
         <Box style={s.right}>
@@ -367,10 +374,10 @@ function Atlas({ c }: { c: Catalogue }): UiNode {
             </Box>
           </Box>
           {kept.map
-            ? <MapTab c={c} states={states} chosen={chosen} rows={rows} pickRow={pickRow} onPick={(line) => setAt({
-              i: rows.findIndex((r) => "line" in r && r.line === line), key: `l${line}` })} />
+            ? <MapTab c={c} states={states} chosen={chosen} rows={rows} pickRow={pickRow} arrive={arrive} arrived={arrived}
+              onPick={(line) => setAt({ i: rows.findIndex((r) => "line" in r && r.line === line), key: `l${line}` })} />
             : <>
-              <Lines c={c} states={states} rows={rows} sel={sel} pickRow={pickRow}
+              <Lines c={c} states={states} rows={rows} sel={sel} pickRow={pickRow} arrive={arrive} arrived={arrived}
                 onPick={(i, r) => setAt({ i, key: rowKey(r) })} />
               {pickRow < 0 ? null : <Detail c={c} states={states} line={(rows[pickRow] as { line: number }).line} />}
             </>}
@@ -475,13 +482,13 @@ function Zones({ c, states, list, chosen, link, onChoose }: { c: Catalogue; stat
 }
 
 /** The area chosen's lines kind by kind, each with its icon (its state), name and value cell */
-function Lines({ c, states, rows, sel, pickRow, onPick }: { c: Catalogue; states: State[]; rows: Row[]; sel: number;
-  pickRow: number; onPick: (i: number, r: Row) => void }): UiNode {
+function Lines({ c, states, rows, sel, pickRow, arrive, arrived, onPick }: { c: Catalogue; states: State[]; rows: Row[];
+  sel: number; pickRow: number; arrive: boolean; arrived: () => void; onPick: (i: number, r: Row) => void }): UiNode {
   const tx = textsNow();
   return (
     <>
       {rows.length ? (
-        <List items={rows} itemSize={ROW} style={s.list} focusKey="lines" selected={sel} autoFocus
+        <List items={rows} itemSize={ROW} style={s.list} focusKey="lines" selected={sel} autoFocus={arrive} onFocus={arrived}
           keyOf={rowKey}
           onChange={onPick}
           render={(r, i) => {
@@ -536,8 +543,8 @@ interface MapRead { key: string; map: AreaMap | null; places: ReadonlyMap<string
  *  place in the area at that place, its icon telling its state as in the list; Link's arrow where he is, turned the
  *  way the camera looks; the line chosen ringed and named, in full below with its mark on the spot. The D-pad and stick
  *  move from point to point (the engine's focus, onFocus choosing it), Y marks the line chosen, L and R change floor */
-function MapTab({ c, states, chosen, rows, pickRow, onPick }: { c: Catalogue; states: State[]; chosen: string;
-  rows: Row[]; pickRow: number; onPick: (line: number) => void }): UiNode {
+function MapTab({ c, states, chosen, rows, pickRow, arrive, arrived, onPick }: { c: Catalogue; states: State[];
+  chosen: string; rows: Row[]; pickRow: number; arrive: boolean; arrived: () => void; onPick: (line: number) => void }): UiNode {
   const tx = textsNow();
   const [read, setRead] = useState<MapRead | null>(null);
   const [box, setBox] = useState<{ width: number; height: number } | null>(null);
@@ -591,7 +598,7 @@ function MapTab({ c, states, chosen, rows, pickRow, onPick }: { c: Catalogue; st
         {floors.length ? <Floors floors={floors} at={floor} onFloor={setFloor} /> : null}
         <Box style={s.map} onLayout={(z) => setBox({ width: z.width, height: z.height })}>
           {box ? <MapPicture c={c} states={states} chosen={chosen} frame={frame} floor={floors[floor] ?? null} box={box}
-            points={points} picked={picked} onPick={onPick}
+            points={points} picked={picked} arrive={arrive} arrived={arrived} onPick={onPick}
             marked={points.filter((p) => isMarked(c.lines[p.line].id)).map((p) => p.line)} /> : null}
         </Box>
       </Box>
@@ -622,15 +629,18 @@ function Floors({ floors, at, onFloor }: { floors: readonly { name: string }[]; 
 
 /** The map's picture in the box laid out `box`, its drawn part filling it (for a dungeon, the whole dungeon faint, then the floor's
  *  ground and rooms), the points over it at their places, the one chosen named, and Link */
-function MapPicture({ c, states, chosen, frame, floor, box, points, picked, onPick, marked }: { c: Catalogue; states: State[];
-  chosen: string; frame: AreaMap["frame"]; floor: { back: string | null; main: string | null } | null;
-  box: { width: number; height: number }; points: MapPoint[]; picked: MapPoint | undefined; onPick: (line: number) => void;
-  marked: readonly number[] }): UiNode {
+function MapPicture({ c, states, chosen, frame, floor, box, points, picked, arrive, arrived, onPick, marked }: {
+  c: Catalogue; states: State[]; chosen: string; frame: AreaMap["frame"]; floor: { back: string | null; main: string | null } | null;
+  box: { width: number; height: number }; points: MapPoint[]; picked: MapPoint | undefined; arrive: boolean;
+  arrived: () => void; onPick: (line: number) => void; marked: readonly number[] }): UiNode {
   const tx = textsNow();
   const r = fitted(box.width, box.height, Math.abs((frame.right - frame.left) / (frame.bottom - frame.top)), frame.drawn);
   const place = { left: r.x, top: r.y };
   const pictures = floor ? [frame.picture, floor.back, floor.main] : [frame.picture];
-  const at = spread(points.map((p): [number, number] => [r.x + p.x * r.w, r.y + p.y * r.h]), POINT);
+  // (a point in the picture's see-through edge, past the box, is kept just inside it)
+  const inside = (v: number, most: number): number => Math.max(POINT / 2, Math.min(most - POINT / 2, v));
+  const at = spread(points.map((p): [number, number] => [r.x + p.x * r.w, r.y + p.y * r.h]), POINT)
+    .map(([x, y]): [number, number] => [inside(x, box.width), inside(y, box.height)]);
   const link = linkOn(frame, chosen, r);
   return (
     <>
@@ -641,8 +651,11 @@ function MapPicture({ c, states, chosen, frame, floor, box, points, picked, onPi
       {points.map((p, i) => {
         const [x, y] = at[i], l = c.lines[p.line], on = p === picked;
         return (
-          <Pressable key={l.id} focusKey={`point:${l.id}`} label={tx.name(l)} selected={on} autoFocus={on}
-            onFocus={() => onPick(p.line)} onPress={() => onPick(p.line)}
+          <Pressable key={l.id} focusKey={`point:${l.id}`} label={tx.name(l)} selected={on} autoFocus={arrive && on}
+            onFocus={() => {
+              arrived();
+              onPick(p.line);
+            }} onPress={() => onPick(p.line)}
             style={[s.point, { inset: { left: x - POINT / 2, top: y - POINT / 2 } }, on ? s.pointOn : null]}>
             <LineIcon c={c} line={p.line} st={states[p.line]} size={POINT_ICON} />
             {marked.includes(p.line) ? <Box style={s.pin} /> : null}

@@ -268,7 +268,7 @@ export function onFrame(f: Frame, at: readonly [number, number, number]): [numbe
 /** The lines done inside a building, a game or a fairy's fountain, which have no placement on their area's map: by
  *  line id, the facility the game's map screen shows its icon for at the door (its `MapIconFacilityAnchor`, named by
  *  its `MapIconFacilityIsOpen`), in the area's maps */
-const DOORS: Readonly<Record<string, string>> = (() => {
+export const DOORS: Readonly<Record<string, string>> = (() => {
   const at: Record<string, string[]> = {
     Market_HappyMaskShop_FirstTalk: ["trade.market.happy_mask_shop_pay_for_the_keaton_mask",
       "trade.market.happy_mask_shop_pay_for_the_skull_mask", "trade.market.happy_mask_shop_pay_for_the_spooky_mask",
@@ -311,6 +311,15 @@ const DOORS: Readonly<Record<string, string>> = (() => {
 
 /** A facility's door in areaPlaces, by its name (DOORS) */
 export const doorKey = (name: string): string => `door:${name}`;
+
+/** The id areaPlaces keeps a map's placement (content.read's) by: a facility's door, doorKey of the name its
+ *  `MapIconFacilityAnchor` gives (where the map screen shows its icon); a line's placement, its id (one `wanted`); else
+ *  null */
+export function placeId(p: { id: string; actor: string; params?: unknown }, wanted: ReadonlySet<string>): string | null {
+  const door = p.actor === "MapIconFacilityAnchor"
+    ? (p.params as { MapIconFacilityIsOpen?: unknown } | null | undefined)?.MapIconFacilityIsOpen : null;
+  return typeof door === "string" ? doorKey(door) : wanted.has(p.id) ? p.id : null;
+}
 
 /** The ids a line's place on the map is read by: its placements, then its facility's door (DOORS) */
 export const placesOf = (l: Line): readonly string[] => (DOORS[l.id] ? [...l.placements, doorKey(DOORS[l.id])] : l.placements);
