@@ -865,16 +865,19 @@ impl Inner {
             return (Data::default(), Some((why, "unknown".into())));
         }
         // (content.remember's store past its keys is kept and not read: counted before the file is taken apart, whose
-        // own limit (every store's) would put it aside as not ours)
+        // own limit (every store's) would put it aside as not ours. Distinct keys, as the file is read: a key twice is
+        // one, its later value the one kept; the count stops at the first past the limit)
         if s.profile_only
             && let Ok(r) = &root
             && let Some(Kind::Object(entries)) = r.get("data").map(|d| &d.kind)
             && entries.len() > REMEMBER_KEYS
+            && {
+                let mut seen = std::collections::HashSet::new();
+                entries.iter().any(|(k, _)| seen.insert(k.as_str()) && seen.len() > REMEMBER_KEYS)
+            }
         {
-            let why = format!(
-                "it holds {} keys, more than content.remember's {REMEMBER_KEYS}: it is kept as it is and not read",
-                entries.len()
-            );
+            let why =
+                format!("it holds more than content.remember's {REMEMBER_KEYS} keys: it is kept as it is and not read");
             host_sys::log::warn(&format!("mod storage: {}: storage.{}: {why}", s.id, sc.name()));
             return (Data::default(), Some((why, "unknown".into())));
         }
@@ -2259,10 +2262,18 @@ mod tests {
             let fresh = storage(&disk);
             let e = fresh.remembered_all("c/d", v).unwrap_err();
             assert_eq!(e.class, ErrorClass::NewerData, "{n} keys: {}", e.message);
-            assert!(e.message.contains(&format!("it holds {n} keys")), "{}", e.message);
+            assert!(e.message.contains("more than content.remember's 64 keys"), "{}", e.message);
             assert_eq!(disk.text(path).as_deref(), Some(text.as_str()), "{n} keys: kept as it is");
             assert!(disk.get(format!("{path}.bad")).is_none(), "{n} keys: not put aside");
         }
+        // (64 keys, one of them twice: 64 distinct, read whole, the later value the one kept)
+        let mut many: Vec<String> = (0..REMEMBER_KEYS).map(|i| format!("\"k{i}\":1")).collect();
+        many.push("\"k0\":2".into());
+        let text = format!("{{\"format\":1,\"data\":{{{}}}}}", many.join(","));
+        disk.put("/u/modstore/profile/default/e~f+content.json", text.as_str());
+        let all = storage(&disk).remembered_all("e/f", v).expect("64 distinct keys");
+        assert_eq!(all.len(), REMEMBER_KEYS);
+        assert_eq!(all.iter().find(|(k, _)| k == "k0").map(|(_, t)| &**t), Some("2"), "the later value");
     }
 
     #[test]
