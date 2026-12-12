@@ -949,7 +949,8 @@ pub fn watch(main: &MainThread, on: bool) {
         p.song_was = [None; crate::layout::songs::SONGS_MAX];
         p.song_tag = [0; crate::layout::songs::SONGS_MAX];
         p.song_taken = [false; crate::layout::songs::SONGS_MAX];
-        p.shop_was = None;
+        // (the shop's flag as it is now: an opening before the first poll is told by it)
+        p.shop_was = GameData::current().and_then(|mgr| mgr.bool(flags::hash(SHOP_OPENED)));
         if let Some(mgr) = GameData::current() {
             let p = &mut *p;
             if let Some(entries) = bool64_now(mgr, &mut p.buf) {
@@ -1061,6 +1062,8 @@ fn poll_report(main: &MainThread, songs: &Songs) -> Report {
     // the checks: with no save loaded (no container) the copy stays as it was, so the next save's is a reload; a
     // save.load seen meanwhile is kept for the poll that reads the places, which may be where the last ones were
     p.load_unread |= reloaded;
+    // (a load seen and its places not taken yet, or taken by this poll: the shop's flag then is the load's)
+    let loading = p.load_unread;
     let map = mgr.and_then(crate::state::map).unwrap_or_default();
     if let Some((m, entries)) = mgr.and_then(|m| bool64_now(m, &mut p.buf).map(|e| (m, e))) {
         if std::mem::take(&mut p.load_unread) {
@@ -1136,7 +1139,7 @@ fn poll_report(main: &MainThread, songs: &Songs) -> Report {
     // the Treasure Chest Shop's openings: the flag up, the chest that started the event playing; one at a time, as
     // the player opens them, so past the bulk limit's reach
     let opened = mgr.and_then(|m| m.bool(flags::hash(SHOP_OPENED)));
-    if !reloaded && opened == Some(true) && p.shop_was == Some(false) {
+    if !reloaded && !loading && opened == Some(true) && p.shop_was == Some(false) {
         match crate::rewards::shop_chest_starter_key() {
             0 if !SHOP_UNNAMED.swap(true, Ordering::Relaxed) => {
                 host_sys::log::info("items: a Treasure Chest Shop opening with no chest starting its event: not told");
@@ -2176,9 +2179,8 @@ mod tests {
             k.0
         };
         watch(&main, true);
-        assert_eq!(told(), vec![], "the places taken as the watch went on");
+        // (a chest opened as the watch went on, before its first poll: the flag was read low then)
         starts("Obj_HrlCity_Shop_TBox_A_01", SHOP_A);
-        assert_eq!(told(), vec![], "the chest's event, the flag not up yet");
         save.set_bool(opened, 1);
         assert_eq!(told(), vec![(SHOP_A, true)], "the opening: a check of that chest, which the game sets back");
         assert_eq!(told(), vec![], "told once while the flag stays up");
@@ -2187,6 +2189,7 @@ mod tests {
         assert_eq!(told(), vec![], "the flag down");
         // (the next round: another of the shop's chests)
         starts("Obj_HrlCity_Shop_TBox_A_01", SHOP_B);
+        assert_eq!(told(), vec![], "the chest's event, the flag not up yet");
         save.set_bool(opened, 1);
         assert_eq!(told(), vec![(SHOP_B, true)], "each opening is a check");
         save.set_bool(opened, 0);
@@ -2200,6 +2203,17 @@ mod tests {
         ends();
         save.set_bool(chest(CHEST_A), 1);
         assert_eq!(told(), vec![(CHEST_A, false)], "a game chest is told as before");
+        // (a save's load seen while the places are not read: the poll that takes them is the load's)
+        let count = |n: u32| fake::write_u32(FakeSave::MGR + flag_layout::BOOL64_AT, n);
+        count(0);
+        LOADS.fetch_add(1, Ordering::Release);
+        assert_eq!(told(), vec![], "the load seen, no place read");
+        starts("Obj_HrlCity_Shop_TBox_A_01", SHOP_A);
+        save.set_bool(opened, 1);
+        count(1);
+        assert_eq!(told(), vec![], "the flag up in the poll that takes the load's places: the load's, not told");
+        save.set_bool(opened, 0);
+        ends();
         watch(&main, false);
     }
 
