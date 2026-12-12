@@ -463,6 +463,21 @@ mod tests {
         SaveProgressMarkArgs { slot: 0, line: CLIFF.to_owned(), revision: revision(&file, &fs::read(&file).unwrap()) }
     }
 
+    #[test]
+    fn progress_uses_the_active_pack_slot_and_its_journal() {
+        let s = Scratch::new("pack-progress");
+        let pack = s.path().join("modpacks/test");
+        s.write("modpacks/test/modpack.json", "{}");
+        s.write("modpacks/test/saves/save/u/slot_00/progress.sav", "base");
+        s.write("modpacks/test/saves/modstore/active-profile.txt", "a~rando@seed");
+        let selected = s.write("modpacks/test/saves/save/.profiles/a~rando@seed/save/u/slot_00/progress.sav", "seed");
+        assert_eq!(save_file(&pack, 0).unwrap(), selected);
+        s.write("modpacks/test/saves/save/.profiles/a~rando@seed/save-work/run.journal", "pending");
+        assert!(pending_journal(&pack));
+        s.write("modpacks/test/saves/modstore/active-profile.txt", "../other");
+        assert!(save_file(&pack, 0).is_err());
+    }
+
     /// Every flag and enum value the catalogue names, at 0: a save that has a place for whatever a line writes.
     fn every_value() -> Vec<(u32, u32)> {
         let text = TEXT.as_str();

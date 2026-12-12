@@ -79,7 +79,8 @@ fn private_pack_round_trip_and_update_preserve_saves_and_overrides() {
     assert_eq!(run(&player, &["fits"])["versions"][0]["fits"], true);
     let fits = run(&player, &["fits", "--versions", "v4.1.0,v4.2.0,pr-100"]);
     assert_eq!(fits["versions"][0]["fits"], false);
-    assert_eq!(fits["versions"][1]["fits"], true);
+    assert!(fits["versions"][1]["fits"].is_null());
+    assert!(!fits["versions"][1]["reason"].as_str().unwrap().is_empty());
     assert!(fits["versions"][2]["reason"].as_str().unwrap().contains("built"));
     assert!(b.run(&["modpack", "install", filename]).0.is_err());
     let pack = resolve(&dir, "me.race").unwrap();
@@ -227,6 +228,7 @@ fn version_record_omits_preview_only_services() {
     let (_, b) = setup("pack-features");
     let info = run(&b, &["version-info"]);
     let names = info["features"].as_array().unwrap();
+    assert!(info["system_mods"]["system/discord"].is_string());
     assert!(names.iter().any(|f| f == "gfx.world"));
     assert!(!names.iter().any(|f| f == "game.textShown" || f == "camera.override.collide"));
 }
@@ -266,4 +268,196 @@ fn publishing_fields_belong_to_the_export_and_are_checked_before_replacing_a_fil
         assert!(b.run(&args).0.is_err());
         assert_eq!(read(&file).unwrap(), before);
     }
+}
+
+#[test]
+fn simultaneous_addition_offers_both_pins_and_switches() {
+    let (s, b) = setup("pack-add-both");
+    let old = "v=1\nid='me/a'\nname='A'\nversion='1.0.0'\nsummary=''\ndescription=''\nlongshot='>= 1'\n";
+    let zip = |manifest: &str| crate::zip::make([("modpack.toml", manifest.as_bytes())].into_iter()).unwrap();
+    let path = s.write("one.lsmodpack", zip(old));
+    run(&b, &["modpack", "install", path.to_str().unwrap()]);
+    let dir = s.path().join("profile/modpacks/me.a");
+    s.write("profile/modpacks/me.a/mods/local/mod.toml", "id='me/hud'\nname='Hud'\nversion='2.0.0'\n");
+    profile::edit(&dir, |p| p.add("me/hud", &Pin::Manual { path: "mods/local".into() }, true)).unwrap();
+    let files = [("mod.toml", b"id='me/hud'\nname='Hud'\nversion='1.0.0'\n".as_slice())];
+    let bundle = crate::zip::make(files.into_iter()).unwrap();
+    let next = format!(
+        "{}[[mods]]\nid='me/hud'\nversion='1.0.0'\non=false\nsha256='{}'\nbundled='mods/hud.lsmod'\n",
+        old.replace("1.0.0", "1.1.0"),
+        crate::hash::of_files(files)
+    );
+    let pack = [("modpack.toml", next.as_bytes()), ("mods/hud.lsmod", bundle.as_slice())];
+    let path = s.write("two.lsmodpack", crate::zip::make(pack.into_iter()).unwrap());
+    let file = path.to_str().unwrap();
+    let plan = run(&b, &["modpack", "plan", file]);
+    assert_eq!(plan["conflicts"], json!(["me/hud"]));
+    assert_eq!(plan["resulting_mods"][0]["on"], false);
+    let kept = run(&b, &["modpack", "update", file, "--keep", "me/hud"]);
+    assert_eq!(kept["mods"][0], json!({"id":"me/hud","on":true,"path":"mods/local"}));
+}
+
+fn offered_pin(version: &str, key: &str) -> String {
+    format!(
+        "v=1\nid='me/a'\nname='A'\nversion='{version}'\nsummary=''\ndescription=''\nlongshot='>= 1'\n\
+         [[mods]]\nid='me/hud'\nversion='{version}'\nsha256='{}'\nrepo='https://site.example/longshot-repo.json'\nkey='{key}'\n",
+        "a".repeat(64)
+    )
+}
+
+#[test]
+fn a_declined_source_does_not_remove_a_kept_local_pin() {
+    let (s, b) = setup("pack-declined");
+    let (_, key) = repo::tests::keys(3);
+    let file = |version| {
+        let manifest = offered_pin(version, &key);
+        s.write("file.lsmodpack", crate::zip::make([("modpack.toml", manifest.as_bytes())].into_iter()).unwrap())
+    };
+    run(&b, &["modpack", "install", file("1.0.0").to_str().unwrap()]);
+    let dir = s.path().join("profile/modpacks/me.a");
+    s.write("profile/modpacks/me.a/mods/local/mod.toml", "id='me/hud'\nname='Hud'\nversion='3.0.0'\n");
+    profile::edit(&dir, |p| p.add("me/hud", &Pin::Manual { path: "mods/local".into() }, true)).unwrap();
+    let path = file("2.0.0");
+    let path = path.to_str().unwrap();
+    let ordinary = run(&b, &["modpack", "plan", path]);
+    assert_eq!(ordinary["missing"], json!(["me/hud"]));
+    let plan = run(&b, &["modpack", "plan", path, "--keep", "me/hud"]);
+    assert_eq!(plan["removed"], json!([]));
+    assert_eq!(plan["missing"], json!([]));
+    let result = run(&b, &["modpack", "update", path, "--keep", "me/hud"]);
+    assert_eq!(result["mods"][0]["path"], "mods/local");
+    assert_eq!(result["missing"], json!([]));
+}
+
+#[test]
+fn adding_and_removing_a_bundled_sites_file_requires_a_build() {
+    let (s, b) = setup("pack-sites");
+    let files =
+        [("mod.toml", b"id='me/hud'\nname='Hud'\nversion='1.0.0'\n".as_slice()), ("sites.toml", b"x = 1\n".as_slice())];
+    let bundle = crate::zip::make(files.into_iter()).unwrap();
+    let header = "v=1\nid='me/a'\nname='A'\nversion='1.0.0'\nsummary=''\ndescription=''\nlongshot='>= 1'\n";
+    let manifest = format!(
+        "{header}[[mods]]\nid='me/hud'\nversion='1.0.0'\nsha256='{}'\nbundled='mods/hud.lsmod'\n",
+        crate::hash::of_files(files)
+    );
+    let pack = [("modpack.toml", manifest.as_bytes()), ("mods/hud.lsmod", bundle.as_slice())];
+    let path = s.write("one.lsmodpack", crate::zip::make(pack.into_iter()).unwrap());
+    let plan = run(&b, &["modpack", "plan", path.to_str().unwrap()]);
+    assert_eq!(plan["mods"][0]["code"], true);
+    assert_eq!(plan["mods"][0]["code_changed"], true);
+    assert_eq!(plan["rebuild"], true);
+    run(&b, &["modpack", "install", path.to_str().unwrap()]);
+    let next = header.replace("1.0.0", "2.0.0");
+    let path = s.write("two.lsmodpack", crate::zip::make([("modpack.toml", next.as_bytes())].into_iter()).unwrap());
+    assert_eq!(run(&b, &["modpack", "plan", path.to_str().unwrap()])["rebuild"], true);
+}
+
+fn accepted_source(b: &FakeBuilder, key: &str) -> sources::Source {
+    let source = sources::Source {
+        url: "https://site.example/longshot-repo.json".into(),
+        key: Some(key.into()),
+        name: "Example".into(),
+        kind: sources::Kind::Repo,
+        path: None,
+        follow_branch: false,
+        fetched: None,
+        error: None,
+    };
+    sources::Place::new(b.cache.path()).write(&sources::SourcesFile { v: 1, sources: vec![source.clone()] }).unwrap();
+    source
+}
+
+#[test]
+fn a_listing_without_the_mod_files_cannot_rule_out_hook_sites() {
+    let (s, b) = setup("pack-sites-unknown");
+    let (_, key) = repo::tests::keys(3);
+    let source = accepted_source(&b, &key);
+    let mut listing = sources::Listing::default();
+    listing.mods.push(repo::RepoMod {
+        id: "me/hud".into(),
+        releases: vec![repo::Release { version: "1.0.0".into(), sha256: "a".repeat(64), ..Default::default() }],
+        ..Default::default()
+    });
+    sources::Place::new(b.cache.path()).write_listing(&source, &listing).unwrap();
+    let manifest = offered_pin("1.0.0", &key);
+    let path = s.write("one.lsmodpack", crate::zip::make([("modpack.toml", manifest.as_bytes())].into_iter()).unwrap());
+    net::with_test(std::rc::Rc::new(net::FakeNet::default()), || {
+        let plan = run(&b, &["modpack", "plan", path.to_str().unwrap()]);
+        assert_eq!(plan["mods"][0]["code_unknown"], true);
+    });
+}
+
+#[test]
+fn failed_refresh_keeps_local_packs_and_the_verified_catalogue() {
+    let (_s, b) = setup("pack-refresh");
+    let (sk, key) = repo::tests::keys(3);
+    let source = accepted_source(&b, &key);
+    let net = std::rc::Rc::new(net::FakeNet::default());
+    let url = "https://site.example/longshot-packs.json";
+    let sig = format!("{url}.sig");
+    let bytes = serde_json::to_vec(&json!({"v":1,"name":"Example","key":key,"packs":[]})).unwrap();
+    net.serve(&sig, repo::tests::sign(&sk, &bytes));
+    net.serve(url, bytes);
+    net::with_test(net.clone(), || {
+        run(&b, &["modpack", "new", "--name", "Practice"]);
+        run(&b, &["modpack", "list", "--refresh"]);
+        let cache = sources::Place::new(b.cache.path()).dir_of(&source).join("packs.cache");
+        let before = read(&cache).unwrap();
+        net.serve(&sig, b"bad signature".to_vec());
+        let (r, text) = b.run(&["modpack", "list", "--refresh"]);
+        assert!(r.is_ok(), "{text}");
+        let doc: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(doc["result"]["packs"][0]["name"], "Practice");
+        assert!(!doc["notes"].as_array().unwrap().is_empty());
+        assert_eq!(read(&cache).unwrap(), before);
+    });
+}
+
+#[test]
+fn pack_dependencies_on_system_mods_follow_the_target_build() {
+    let (s, b) = setup("pack-systems");
+    run(&b, &["modpack", "new", "--name", "System"]);
+    let mut player = FakeBuilder::new("pack-system-player");
+    player.profile_dir = Some(s.path().join("profile/modpacks/local.system"));
+    player.output = OutputMode::Json;
+    s.write(
+        "tool/mod.toml",
+        toml_of(r#"{"id":"me/tool","name":"Tool","version":"1.0.0","dependencies":["system/discord >= 0.1.0"]}"#),
+    );
+    run(&player, &["add", s.path().join("tool").to_str().unwrap()]);
+    let file = s.path().join("system.lsmodpack");
+    run(
+        &b,
+        &[
+            "modpack",
+            "export",
+            "local.system",
+            "--id",
+            "me/system",
+            "--version",
+            "1.0.0",
+            "--out",
+            file.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(run(&player, &["fits"])["versions"][0]["fits"], true);
+    let mut info = run(&b, &["version-info", "--version", "v5.0.0"]);
+    info["system_mods"] = json!({"system/discord":"0.0.1"});
+    let path = s.write("report.json", info.to_string());
+    let row = &run(&player, &["fits", "--version-info", path.to_str().unwrap()])["versions"][0];
+    assert_eq!(row["fits"], false);
+    assert!(row["reason"].as_str().unwrap().contains("system/discord"));
+}
+
+#[test]
+fn removed_packs_cannot_be_recreated_by_stale_edits() {
+    let (s, b) = setup("pack-edit-lock");
+    run(&b, &["modpack", "new", "--name", "Temporary"]);
+    let dir = s.path().join("profile/modpacks/local.temporary");
+    let held = profile::edit_lock(&dir).unwrap();
+    assert!(b.run(&["modpack", "remove", "local.temporary", "--yes"]).0.is_err());
+    drop(held);
+    run(&b, &["modpack", "remove", "local.temporary", "--yes"]);
+    assert!(profile::edit_lock(&dir).is_err());
+    assert!(!dir.exists());
 }

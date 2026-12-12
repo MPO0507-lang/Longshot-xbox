@@ -853,7 +853,7 @@ mod tests {
         assert!(disk.write_atomic(&user.join("save/.profiles/names.json"), profiles::names_text(&names).as_bytes()));
         let run = saves_in(&[shared.clone(), rando], Some(user.into()), &disk);
         remember_pack_saves(&run, &disk);
-        let marker = user.join("active-profile.txt");
+        let marker = user.join("modstore/active-profile.txt");
         assert_eq!(disk.read(&marker, 128).unwrap(), b"a~rando@seed-3");
         remember_pack_saves(
             &profiles::Run { base: Some(user.into()), profile: profiles::Profile::default_profile() },

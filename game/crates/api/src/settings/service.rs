@@ -1870,13 +1870,18 @@ mod tests {
         let mut settings = Settings::new(Arc::clone(&opts) as Arc<dyn OptionsFile>, Box::new(|_, _| None));
         let m = parse(
             br#"{"id":"me/compass","name":"Compass","version":"1.0.0","settings":[
-              {"id":"show","type":"toggle","label":"Show","store":"options","place":{"tab":"gameplay","order":5}}]}"#,
+              {"id":"show","type":"toggle","label":"Show","store":"options","place":{"tab":"gameplay","order":5}},
+              {"id":"extra","type":"toggle","label":"Extra","store":"options","place":{"tab":"gameplay","order":6}}]}"#,
             Reader::Player,
         )
         .unwrap();
         settings.attach(&main, &mut st, "me/compass", &m);
         settings.publish_menu(&st);
         let menu = settings.menu();
+        menu.set("me/compass", "extra", SettingValue::Bool(true));
+        settings.fire(&main, &mut st, &[]);
+        menu.set("me/compass", "extra", SettingValue::Bool(false));
+        settings.fire(&main, &mut st, &[]);
         let reset = menu.rows()[0].default.clone();
         assert_eq!(reset, SettingValue::Bool(true));
         menu.set("me/compass", "show", SettingValue::Bool(false));
@@ -1890,6 +1895,7 @@ mod tests {
             opts.0
                 .flush(|_, text| {
                     assert!(!text.contains("show"));
+                    assert!(!text.contains("extra"));
                     Ok(())
                 })
                 .unwrap()
