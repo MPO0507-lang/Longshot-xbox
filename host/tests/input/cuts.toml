@@ -429,3 +429,11 @@ replace = [["if (mode <= 0 || hos_input_held() || !ff_cheats_on()) return 0;", "
 source = "host/pad_mods.c"
 parts = [{between = ["#define MENU_BUTTONS 4", "static int active_now("]}, {block = "void hos_pad_menu_button("},
          {block = "uint32_t hos_pad_menu_presses("}, {block = "static void menu_button_read("}]
+
+[[pad_menu_button.mutant]]
+name = "an A pressed during the cursor's move is not credited on arrival"
+replace = [["a_at && now - a_at <= MOVE_NS", "0 && a_at && now - a_at <= MOVE_NS"]]
+
+[[pad_menu_button.mutant]]
+name = "a credited hold is given to the game once the cursor leaves the button"
+replace = [["if (__atomic_load_n(&button_down, __ATOMIC_ACQUIRE)) __atomic_store_n(&button_ours, 1u, __ATOMIC_SEQ_CST);", ""]]

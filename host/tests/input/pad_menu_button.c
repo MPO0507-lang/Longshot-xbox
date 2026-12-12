@@ -49,5 +49,17 @@ int main(void) {
     read_a(0);
     expect((unsigned)read_a(1), 0, "A on the button is kept from the game");
     expect(hos_pad_menu_presses(1), 2, "A on the button");
+
+    /* an A held through the arrival stays the button's after the cursor leaves it, until let go */
+    hos_pad_menu_button(0);
+    read_a(0);
+    read_a(1);
+    now += 16 * MS;
+    hos_pad_menu_button(2);   /* arrives with A down: its press */
+    expect(hos_pad_menu_presses(2), 1, "an A held through the cursor's arrival");
+    hos_pad_menu_button(0);   /* leaves the button with A still down */
+    expect((unsigned)read_a(1), 0, "a credited hold is not given to the game when the cursor leaves");
+    read_a(0);
+    expect((unsigned)read_a(1), 1, "the next A is the game's");
     return failed;
 }

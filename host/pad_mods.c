@@ -70,6 +70,11 @@ static int64_t button_at_ns;   /* when a slot was last said: it lapses as hos_pa
    cannot be kept from it: when the cursor arrives on a mod's button, an A that began on none in the last MOVE_NS is its press */
 #define MOVE_NS 200000000LL
 static int64_t button_free_a_ns;   /* when an A began with no mod's button selected (0 none) */
+/* (any thread) the cursor's arrival and a read's classifying of A are one step each, in one order: a read that found
+   a fresh A and the arrival publishing its slot cannot interleave, so the A is the game's or the button's, once */
+static int button_lock;
+static void button_enter(void) { while (__atomic_exchange_n(&button_lock, 1, __ATOMIC_ACQUIRE)) {} }
+static void button_leave(void) { __atomic_store_n(&button_lock, 0, __ATOMIC_RELEASE); }
 static int active_now(void) {
     int on = __atomic_load_n(&item_use, __ATOMIC_SEQ_CST) || __atomic_load_n(&watching, __ATOMIC_SEQ_CST) || __atomic_load_n(&set_any, __ATOMIC_SEQ_CST);
     for (int i = 0; i < PAD_BUTTONS && !on; i++) on = __atomic_load_n(&press_until[i], __ATOMIC_SEQ_CST) != 0;
@@ -93,14 +98,20 @@ void hos_pad_item_use(int selected) {
 
 void hos_pad_menu_button(int slot) {
     const unsigned on = slot > 0 && slot <= MENU_BUTTONS ? (unsigned)slot : 0u;
+    button_enter();
     if (on) {
         const int64_t now = hos_now_ns(), a_at = __atomic_exchange_n(&button_free_a_ns, 0, __ATOMIC_ACQ_REL);
         __atomic_store_n(&button_at_ns, now, __ATOMIC_RELEASE);
         if (!__atomic_load_n(&button_slot, __ATOMIC_ACQUIRE) && a_at && now - a_at <= MOVE_NS)
+        {
             __atomic_add_fetch(&button_presses[on - 1], 1u, __ATOMIC_ACQ_REL);
+            /* (A still down: its hold is the press's, kept from the game until let go, wherever the cursor goes) */
+            if (__atomic_load_n(&button_down, __ATOMIC_ACQUIRE)) __atomic_store_n(&button_ours, 1u, __ATOMIC_SEQ_CST);
+        }
     }
     __atomic_store_n(&button_slot, on, __ATOMIC_SEQ_CST);
     __atomic_store_n(&button_watch, slot >= 0 ? 1u : 0u, __ATOMIC_SEQ_CST);
+    button_leave();
 }
 
 uint32_t hos_pad_menu_presses(int slot) {
@@ -112,11 +123,13 @@ uint32_t hos_pad_menu_presses(int slot) {
 static void menu_button_read(uint64_t *buttons) {
     const uint64_t a = 1ull;   /* (HidNpadButton_A) */
     if (!__atomic_load_n(&button_watch, __ATOMIC_ACQUIRE) && !__atomic_load_n(&button_ours, __ATOMIC_ACQUIRE)) return;
+    button_enter();
     unsigned slot = __atomic_load_n(&button_slot, __ATOMIC_ACQUIRE);
     if (slot && hos_now_ns() - __atomic_load_n(&button_at_ns, __ATOMIC_ACQUIRE) > SET_LIVE_NS) slot = 0;
     const unsigned down = (*buttons & a) != 0, was = __atomic_exchange_n(&button_down, down, __ATOMIC_ACQ_REL);
     if (!down) {
         __atomic_store_n(&button_ours, 0u, __ATOMIC_RELEASE);
+        button_leave();
         return;
     }
     if (slot && !was) {
@@ -125,6 +138,7 @@ static void menu_button_read(uint64_t *buttons) {
     }
     if (!slot && !was) __atomic_store_n(&button_free_a_ns, hos_now_ns(), __ATOMIC_RELEASE);
     if (slot || __atomic_load_n(&button_ours, __ATOMIC_ACQUIRE)) *buttons &= ~a;
+    button_leave();
 }
 
 void hos_pad_watch(int on) {
