@@ -37,10 +37,10 @@ int main(void) {
     expect(hos_pad_menu_presses(1), 1, "an A pressed during the move to the button");
 
     /* an A long before the move, never held into it: nothing */
+    hos_pad_menu_button(0);
     read_a(1);
     read_a(0);
     now += 2000 * MS;
-    hos_pad_menu_button(0);
     read_a(0);
     hos_pad_menu_button(1);
     expect(hos_pad_menu_presses(1), 1, "an A seconds before the cursor arrived is not a press");
