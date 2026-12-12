@@ -114,7 +114,7 @@ include("${CMAKE_BINARY_DIR}/cuts.cmake")
 add_library(ls_doctest_main STATIC support/doctest_main.cpp support/env_windows.cpp)
 target_include_directories(ls_doctest_main PUBLIC support "${REPO}/third_party/doctest")
 target_compile_options(ls_doctest_main PRIVATE -O1 -w)
-add_library(ls_doctest_impl STATIC support/doctest_impl.cpp support/env_windows.cpp)   # (doctest without main: self_run.h's checks)
+add_library(ls_doctest_impl STATIC support/doctest_impl.cpp support/env_windows.cpp support/self_run_windows.cpp)   # (doctest without main: self_run.h's checks)
 target_include_directories(ls_doctest_impl PUBLIC support "${REPO}/third_party/doctest")
 target_compile_options(ls_doctest_impl PRIVATE -O1 -w)
 
