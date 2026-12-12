@@ -111,6 +111,10 @@ follows it:
   `slot: null`, and a new game starts empty. The title screen is the one `game.state()` reports as its `mode`
   (`"title"`).
 - **A new game** has no slot until its first save: `slot()` is `null`, and the data is kept until then.
+- **A save into a new slot** the game makes with no request of its own (the pause menu's Save) while a playthrough is
+  open, the title screen already seen, carries the playthrough's data to that slot, as a copy. A different slot made
+  with no save asked for, before any title screen was seen since the storage started, is a new game: `save` starts
+  empty. The game's autosave into a new slot keeps the data too.
 - **A slot deleted** takes its mod data along, and **a slot copied** by the launcher too ([For the
   launcher](#for-the-launcher)). A copy the game makes by reading one slot and saving it as another carries the data
   as a load and a save do.
