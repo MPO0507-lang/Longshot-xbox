@@ -5089,3 +5089,29 @@ fn a_custom_choice_retains_its_authored_chevron_in_rtl() {
     assert_eq!(left, icon("rtl", "chevron-left", None));
     assert_eq!(left, icon("rtl", "chevron-right", Some("step")));
 }
+
+#[test]
+fn a_scrolled_thumb_uses_the_scaled_parents_unscrolled_centre() {
+    let mut u = Ui::new();
+    u.commit(json!([["create", 1, "Window", {"title": "W"}],
+        ["style", 1, {"size": {"width": 240, "height": 80}}],
+        ["style", 2, {"size": {"width": 160, "height": 80}, "scale": 0.5}],
+        ["style", 3, {"size": {"width": 160, "height": 80}}],
+        ["style", 4, {"size": {"width": 20, "height": 20}, "flexShrink": 0, "background": "$accent"}],
+        ["style", 5, {"size": {"width": 20, "height": 64}, "flexShrink": 0}],
+        ["create", 2, "Slider", {"style": 1, "min": 0, "max": 100, "value": 25, "onChange": true}],
+        ["create", 3, "Box", {"style": 2}], ["create", 4, "Scroll", {"style": 3}],
+        ["create", 5, "Box", {"style": 5}], ["create", 6, "Box", {"style": 4, "part": "thumb"}],
+        ["create", 7, "Box", {"style": 5}],
+        ["insert", 1, 2, 0], ["insert", 2, 3, 0], ["insert", 3, 4, 0],
+        ["insert", 4, 5, 0], ["insert", 4, 6, 0], ["insert", 4, 7, 0],
+        ["mount", 1, "window", {"focus": true}]]));
+    u.core.widgets.scroll.insert((1, 4), [0.0, 40.0]);
+    let frame = u.tick(&Input::default()).unwrap();
+    let accent = u.core.color("$accent").unwrap();
+    let thumb = frame.list.quads.iter().find(|q| q.color == accent).unwrap().rect;
+    assert_eq!(u.core.hit((1, 2)).unwrap().thumb, Some(thumb));
+    let [l, t, r, b] = thumb;
+    u.tick(&Core::pointer_input([(l + r) * 0.5, (t + b) * 0.5]));
+    assert_eq!(u.core.hover_part, Some(paint::FieldPart::Thumb));
+}
