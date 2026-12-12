@@ -568,9 +568,10 @@ impl Content {
                 for e in &self.decls {
                     if e.kind == Kind::Item && *file == POUCH {
                         // (the get box shows the description after the get message: an item without one
-                        // would leave it waiting for a text no file has, so its name stands in)
-                        let (name, desc) = (e.json.get("name"), e.json.get("description").or(e.json.get("name")));
+                        // would leave it waiting for a text no file has, so its name, else its get message, stands in)
+                        let name = e.json.get("name");
                         let get = e.json.get("getMessage").or(name);
+                        let desc = e.json.get("description").or(name).or(get);
                         op(&mut b, &format!("{}_Name", e.name), name);
                         op(&mut b, &format!("{}_Caption", e.name), desc);
                         op(&mut b, &format!("{}_GetCaption", e.name), desc);
