@@ -48,6 +48,9 @@ struct Inner {
     /// Where the test last put the pointer on the picture (a hover, a press, a drag, the wheel; none: off it, or never
     /// put): where `game.ui.wheel(null)` turns the wheel. A frame's own present moves no pointer.
     pointer: Option<[f32; 2]>,
+    /// The wheel turned since the last frame (`game.ui.wheel`): where, and its lines (up positive), given the UI with
+    /// the next frame's present and its dt, as the renderer gives it the wheel turned since its last present.
+    wheel: Option<([f32; 2], f32)>,
 }
 
 impl Default for Inner {
@@ -66,6 +69,7 @@ impl Default for Inner {
             batches: std::collections::HashMap::new(),
             worlds: std::collections::HashMap::new(),
             pointer: None,
+            wheel: None,
         }
     }
 }
@@ -175,8 +179,16 @@ impl FakeUi {
             "tick" => {
                 #[allow(clippy::cast_possible_truncation)]
                 let dt = a.as_f64().map_or(1.0 / 60.0, |d| d as f32);
-                // (the present on the host's clock, the fake's: the frame's, as longshot/time's now() reads it)
-                self.tick(&Input { dt, now_ns: host_sys::time::now_ns(), ..Input::default() });
+                // (the present on the host's clock, the fake's: the frame's, as longshot/time's now() reads it; with the
+                //  wheel turned since the last one, at the place it turned)
+                let (wheel_at, lines) = with(|g| g.wheel.take()).map_or((None, 0.0), |(at, l)| (Some(at), l));
+                self.tick(&Input {
+                    dt,
+                    now_ns: host_sys::time::now_ns(),
+                    wheel: [0.0, lines],
+                    wheel_at,
+                    ..Input::default()
+                });
                 Ok(J::Null)
             }
             "tree" => Ok(with(|g| g.core.tree())),
@@ -374,11 +386,28 @@ impl FakeUi {
             //  is (null): { target, notches }, notches down positive)
             "wheel" => {
                 let notches = a["notches"].as_f64().filter(|n| n.is_finite() && *n != 0.0 && n.abs() <= 100.0).ok_or(
-                    "game.ui.wheel(target, notches): notches down (up: negative), not 0, at most 100 either way",
+                    "game.ui.wheel(target, notches): notches a number, down (up: negative), not 0, at most 100 either \
+                     way",
                 )?;
+                // (the UI takes a delta whose fraction is at most 0.001 as whole notches: no touchpad move it can tell)
+                let fract = notches.fract().abs();
+                if fract > 0.0 && fract <= 1e-3 {
+                    return Err("game.ui.wheel: a fraction of a notch is a touchpad's move of more than 0.001 of a \
+                                unit (the UI takes less as whole notches)"
+                        .into());
+                }
                 let p = match &a["target"] {
-                    J::Null => with(|g| g.pointer)
-                        .ok_or("game.ui.wheel(null): the pointer is off the picture: give a target, or hover() one")?,
+                    J::Null => {
+                        // (where the pointer was left, while on the picture: a drag may have ended off it)
+                        let (p, size) = with(|g| (g.pointer, g.size));
+                        #[allow(clippy::cast_precision_loss)]
+                        let on = |p: &[f32; 2]| {
+                            (0.0..size[0] as f32).contains(&p[0]) && (0.0..size[1] as f32).contains(&p[1])
+                        };
+                        p.filter(on).ok_or(
+                            "game.ui.wheel(null): the pointer is off the picture: give a target, or hover() one",
+                        )?
+                    }
                     t => {
                         let key = self.target(t)?;
                         let p = with(|g| g.core.middle_of(key)).ok_or("game.ui.wheel: it is not drawn")?;
@@ -386,12 +415,27 @@ impl FakeUi {
                         p
                     }
                 };
-                // (the UI's input has the wheel in lines, up positive, as the renderer gives it: a whole one a mouse's
-                //  notch, which flings what scrolls; a fraction a touchpad's, followed 1:1)
+                // (the UI's input has the wheel in lines, up positive: a whole one a mouse's notch, which flings what
+                //  scrolls; a fraction a touchpad's, followed 1:1. It goes with the next frame's present, as the
+                //  renderer's does with its present's dt, which the touchpad's glide is reckoned over; turned again at
+                //  the same place before that, the two add up, as the renderer's do)
                 #[allow(clippy::cast_possible_truncation)]
-                let wheel = [0.0, -notches as f32];
-                self.tick(&Input { flags: flag::POINTER_IN, pointer: p, wheel, ..Input::default() });
-                Ok(J::Null)
+                let lines = -notches as f32;
+                with(|g| match g.wheel {
+                    Some((at, _)) if at != p => Err(
+                        "game.ui.wheel: the wheel turned at another place since the last frame: step a frame between \
+                         them (await game.frames(1))"
+                            .to_string(),
+                    ),
+                    Some((_, before)) => {
+                        g.wheel = Some((p, before + lines));
+                        Ok(J::Null)
+                    }
+                    None => {
+                        g.wheel = Some((p, lines));
+                        Ok(J::Null)
+                    }
+                })
             }
             "hovered" => Ok(json!(with(|g| g.core.hovered()).map(|k| k.1))),
             // (the row the focus lights in the keys' and the pad's mode, by its id; null none)

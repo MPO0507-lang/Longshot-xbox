@@ -645,13 +645,17 @@
       /** The pointer moved onto a node's middle (null: off every window); hovered() is the control it hovers, or null. */
       hover: (target) => { call("ui.hover", target === null ? null : uiTarget(target)); },
       hovered: () => call("ui.hovered"),
-      /** The player turns the mouse wheel over target's middle (the pointer moved there first), or where the pointer is
-       *  (null or none: where the last hover, press, click or drag left it), by notches (1 by default; down positive, up
-       *  negative). It scrolls the Scroll or List under it, as in the game: a whole number is a mouse's notches, which
-       *  fling it (each glides 100 virtual px over the next frames); a fraction is a touchpad's move, followed at once
-       *  (40 virtual px a unit), then a short glide as the fingers lift. */
+      /** The player turns the mouse wheel over target's middle (the pointer moved there now), or where the pointer is
+       *  (null or none: where the last hover, press, click or drag left it, on the picture), by notches (1 when left
+       *  out; down positive, up negative). The UI gets it with the next frame's present, as the game's does, and scrolls
+       *  the Scroll or List under it: a whole number is a mouse's notches, each a fling that glides 100 virtual px; a
+       *  fraction (the fake game's alone: the game's renderer gives whole notches) a touchpad's move, 40 virtual px a
+       *  unit at once, then a glide over the frame's dt. Turned again before that frame: at the same place they add
+       *  up, at another it throws. */
       wheel: (target, notches) => {
-        call("ui.wheel", { target: target == null ? null : uiTarget(target), notches: notches ?? 1 });
+        // (a count left out is one notch; null, a string or a boxed number is no count, which the fake game refuses)
+        const n = notches === undefined ? 1 : typeof notches === "number" ? notches : null;
+        call("ui.wheel", { target: target == null ? null : uiTarget(target), notches: n });
       },
       /** What the help card beside the menu shows now: the focused control's label and help, or the hovered row's. */
       help: () => call("ui.help"),

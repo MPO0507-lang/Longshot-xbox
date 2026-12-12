@@ -131,18 +131,22 @@ What the real game refuses: the fake game's own helpers (`setActor`, `damage`, `
 `game.ui` acts as the player on your mod's UI, laid out and drawn as the game does: presses, clicks, drags, the
 pointer, the keys and the pad, read back as trees, boxes and pictures ([the full list](ui.md#testing-it-gameui)). The
 mouse wheel is `game.ui.wheel(target, notches)`: the pointer moved onto `target` (a node, its id or a text shown; `null`
-turns it where the last `hover`, `press`, `click` or `drag` left the pointer) and the wheel turned there, which scrolls
-the `Scroll` or `List` under it as in the game. `notches` count down (1 when left out; up is negative). A whole number
-is a mouse's notches: each flings the list, which glides about 100 virtual px over the next frames, so step a few frames
-before you read `game.ui.scroll(target)`. A fraction is a touchpad's move, which the list follows at once (40 virtual px
-a unit), then glides on a little as the fingers lift:
+turns it where the last `hover`, `press`, `click` or `drag` left the pointer) and the wheel turned there. The UI gets
+it with the next frame, as the game's input comes, and scrolls the `Scroll` or `List` under that place. `notches` count
+down (1 when left out; up is negative). A whole number is a mouse's notches: each flings the list, which glides about
+100 virtual px over the frames after, so step a few frames before you read `game.ui.scroll(target)`. A fraction is the
+fake game's alone, since the game's renderer gives the UI whole notches today: it drives the UI's touchpad path, which
+moves the list 40 virtual px a unit at once and then glides on a little. Like `game.ui` itself, a test of the wheel
+runs in the fake game only (`fake: true`):
 
 ```ts
-const list = game.ui.find({ kind: "List" });
-game.ui.wheel(list, 3);         // three notches down
-await game.frames(30);          // (the glide)
-assert.ok(game.ui.scroll(list).offset > 250);
-game.ui.wheel(null, -3);        // back up, where the pointer still is
+"the wheel scrolls the list": { fake: true, run: async (game, assert) => {
+  const list = game.ui.find({ kind: "List" });
+  game.ui.wheel(list, 3);         // three notches down
+  await game.frames(30);          // (the next frame, then the glide)
+  assert.ok(game.ui.scroll(list).offset > 250);
+  game.ui.wheel(null, -3);        // back up, where the pointer still is
+} },
 ```
 
 `game.menu` sets the menus' languages (`setLang`, `setGameLang`) and reads the buttons mods put on the pause menu

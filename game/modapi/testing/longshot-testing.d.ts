@@ -710,12 +710,15 @@ declare module "longshot/testing" {
       { reached: UiTreeNode[]; missed: UiTreeNode[] };
     /** The pointer moved onto a node's middle (null: off every window). */
     hover(target: UiTarget | null): void;
-    /** The player turns the mouse wheel over target's middle (the pointer moved there first), or where the pointer is
-     *  (null or left out: where the last hover, press, click or drag left it; it throws when the pointer is off the
-     *  picture). It scrolls the Scroll or List under it, as in the game. notches: down (1 when left out; up negative,
-     *  not 0, at most 100 either way). A whole number is a mouse's notches: each flings it, gliding about 100 virtual
-     *  px over the next frames. A fraction is a touchpad's move, followed at once (40 virtual px a unit), then a short glide as the
-     *  fingers lift. */
+    /** The player turns the mouse wheel over target's middle (the pointer moved there now), or where the pointer is
+     *  (null or left out: where the last hover, press, click or drag left it; it throws when that is off the picture).
+     *  notches: down (1 when left out; up negative; a number, not 0, at most 100 either way). The UI gets it with the
+     *  next frame's present, as the game's does, so step a frame before reading scroll(): it scrolls the Scroll or
+     *  List under that place. A whole number is a mouse's notches: each flings it, gliding about 100 virtual px over
+     *  the frames after. A fraction is the fake game's alone (the game's renderer gives the UI whole notches): a
+     *  touchpad's move, 40 virtual px a unit at once, then a glide reckoned over the frame's dt; its fraction more than
+     *  0.001 (the UI takes less as whole notches). Turned again before that frame: at the same place the two add up, at
+     *  another it throws. */
     wheel(target?: UiTarget | null, notches?: number): void;
     /** The hints the page gives the host's controller bar now (its nodes' `hints`, the focused control's nearest). */
     hints(): { action: string; label: string; keyName: string | null }[];
@@ -1269,20 +1272,47 @@ declare module "longshot/testing" {
   /** A text of a menu declaration: a literal, or a text by its key (the key is what the fake menu shows). */
   export type FakeMenuText = string | { key: string; vars?: Record<string, unknown> };
 
-  /** A row of the Insert menu as `game.menu.declare` takes it and `systemSettings` gives it: a setting's declaration
-   *  as a system mod's `[[settings]]` makes it (docs/dev/reference/settings-declarations.md). */
-  export interface FakeMenuDecl {
-    /** The setting's key: its line in the profile's settings. */
+  /** The inputs `game.menu.declare` makes a setting of. */
+  export type FakeMenuDeclKind = "toggle" | "choice" | "slider" | "button" | "text" | "keybind" | "binding";
+
+  /** A setting `game.menu.declare` takes: its key (its line in the profile's settings), one of the inputs it makes, a
+   *  label, and its tab (`page`) unless it is `hidden` (a setting the menu never shows: no row), with what else its
+   *  row says; or an entry of the menu's layout, which it skips. */
+  export type FakeMenuDeclaration =
+    | (FakeMenuRowFields & { key: string; kind: FakeMenuDeclKind; label: FakeMenuText; page: string; hidden?: false })
+    | (FakeMenuRowFields & { key: string; kind: FakeMenuDeclKind; label: FakeMenuText; page?: string; hidden: true })
+    | FakeMenuLayoutEntry;
+
+  /** An entry of the menu mod's own layout (a tab, a page, a heading, a link, a line, a question), which
+   *  `game.menu.declare` skips: they are never settings, so a list of the layout's entries and rows may be given whole. */
+  export interface FakeMenuLayoutEntry {
+    kind: "tab" | "page" | "heading" | "link" | "line" | "question";
+    [field: string]: unknown;
+  }
+
+  /** A row of the Insert menu the system mods beside the tested one declare, as `game.menu.systemSettings` gives it:
+   *  their manifest's setting, with its mod, its place and its conditions. A number or a color is no input `declare`
+   *  makes. */
+  export interface FakeMenuDecl extends FakeMenuRowFields {
+    mod: string;
     key: string;
-    /** Its input. The menu's own layout (tab, page, heading, link, line, question) is skipped by declare: those are
-     *  the menu mod's layout, never settings. systemSettings gives a manifest's `type` (number and color too). */
-    kind: "toggle" | "choice" | "slider" | "button" | "text" | "keybind" | "binding" | "number" | "color"
-      | "tab" | "page" | "heading" | "link" | "line" | "question";
-    label?: FakeMenuText;
-    /** A link's page (the layout's own: declare skips it). */
-    opens?: string;
-    /** Its place: its tab (a place's `tab`), its section's heading, the row it comes after or before, its order there. */
-    page?: string;
+    kind: FakeMenuDeclKind | "number" | "color";
+    label: string;
+    page: string;
+    section: string;
+    after: string | null;
+    before: string | null;
+    order: number;
+    /** Its conditions, as the manifest gives them. */
+    needs?: unknown;
+    shownIf?: unknown;
+    choiceNeeds?: unknown;
+  }
+
+  /** What a row of the Insert menu says beyond its key, its input, its label and its tab
+   *  (docs/dev/reference/settings-declarations.md). */
+  export interface FakeMenuRowFields {
+    /** Its place in its tab: its section's heading, the row it comes after or before, its order there. */
     section?: string;
     after?: string | null;
     before?: string | null;
@@ -1298,8 +1328,6 @@ declare module "longshot/testing" {
     default?: number | string;
     unit?: string;
     defaultText?: string;
-    /** No row: a setting the menu never shows. */
-    hidden?: boolean;
     verb?: FakeMenuText;
     confirm?: FakeMenuText;
     picks?: FakeMenuText;
@@ -1319,11 +1347,6 @@ declare module "longshot/testing" {
     restartLabel?: unknown;
     shownOrder?: unknown;
     presets?: unknown;
-    /** systemSettings' alone: the mod that declares it, and its conditions. */
-    mod?: string;
-    needs?: unknown;
-    shownIf?: unknown;
-    choiceNeeds?: unknown;
   }
 
   /** What the renderer does now, as `settingsHost.status` gives it to the menu (`game.menu.status`). */
@@ -1376,7 +1399,7 @@ declare module "longshot/testing" {
     readonly pauseButtons: readonly string[];
     /** System mods: the test's own settings from now on (a native mod's, `system/menu-test`), each at its default:
      *  the rows the menu reads from settingsHost. */
-    declare(decls: readonly FakeMenuDecl[]): this;
+    declare(decls: readonly FakeMenuDeclaration[]): this;
     /** System mods: every Insert menu row the system mods beside the tested one declare (their manifests, read as the
      *  game reads them), each with its mod, place and conditions: the rows the menu lays out in the game. A hidden
      *  setting is not in it. */
@@ -1409,10 +1432,12 @@ declare module "longshot/testing" {
     caps(caps: { sizes?: readonly (readonly [number, number, number?, number?, ("native" | "custom")?])[] }): this;
     /** System mods: the vendor's upscaler the renderer runs (null: none). */
     upscaler(id: "dlss" | "fsr" | "xess" | null): this;
-    /** System mods: what the mod asked, in order: its changes of the test's settings ("set <key> <value>"), the
-     *  renderer's buttons it pressed ("press <key>"), "close", "preview keep" or "preview revert", its answers to the
-     *  renderer's question ("answer <0|1>"), and what it asked of the recordings ("record 1", "play <path> <sync>",
-     *  "stop"). */
+    /** System mods: what the mod asked, grouped by kind, not as one timeline. First its changes of the test's settings
+     *  ("set <key> <value>"), the renderer's buttons it pressed ("press <key>", "close") and the Output resolution's
+     *  preview kept or put back ("preview keep", "preview revert"), gathered at each look (this one, pagesTold) in
+     *  that order; then every answer to the renderer's question ("answer <0|1>"); then what it asked of the recordings
+     *  ("record 1", "play <path> <sync>", "stop"). Each kind is in order; compare across kinds by what is there, not
+     *  by place. */
     readonly asked: readonly string[];
     /** System mods: the pages the renderer was told the menu shows, in order. */
     readonly pagesTold: readonly string[];

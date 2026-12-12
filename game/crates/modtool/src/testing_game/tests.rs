@@ -1383,25 +1383,37 @@ mount(jsx(Window, { title: "W", children: jsx(Scroll, { style: st.box, children:
     const box = game.ui.find({ kind: "Scroll" });
     const at = () => game.ui.scroll(box).offset;
     assert.equal(at(), 0, "at the top");
-    // (two notches over a line of it: a fling, which glides)
-    game.ui.wheel("Line 1", 2);
+    // (two notches over a line of it, given with the next frame: a fling, which glides 100 px a notch)
+    game.ui.wheel("Line 1", 1);
+    game.ui.wheel(null, 1);   // (the same place before the frame: they add up)
+    assert.equal(at(), 0, "nothing until the next frame's present");
     await game.frames(60);
     assert.ok(Math.abs(at() - 200) < 1, `two notches down: ${at()}`);
-    // (half a unit where the pointer is: a touchpad's move, there at once)
+    // (half a unit where the pointer is: a touchpad's move, 20 px at once, then its glide reckoned over the frame's
+    //  dt (1/60 s): half of half its speed, 15 px more)
     game.ui.wheel(null, 0.5);
-    assert.ok(Math.abs(at() - 220) < 1, `a touchpad's half unit, at once: ${at()}`);
+    await game.frames(1);
+    assert.ok(Math.abs(at() - 220) < 1, `a touchpad's half unit, with the frame that takes it: ${at()}`);
     await game.frames(60);
-    const glided = at();
-    assert.ok(glided >= 220, `then a little glide on: ${glided}`);
+    assert.ok(Math.abs(at() - 235) < 1, `a touchpad's half unit and its glide: ${at()}`);
     // (up, the default one notch, over the Scroll itself)
     game.ui.wheel(box, -1);
     await game.frames(60);
-    assert.ok(Math.abs(at() - (glided - 100)) < 1, `a notch up: ${at()} from ${glided}`);
+    assert.ok(Math.abs(at() - 135) < 1, `a notch up: ${at()}`);
     game.ui.wheel(box, -100);
     await game.frames(60);
     assert.equal(at(), 0, "never past the top");
+    // (what it refuses: no notches, not a number, a fraction the UI takes as whole notches, two places in one frame)
     assert.throws(() => game.ui.wheel(box, 0), /not 0/);
+    assert.throws(() => game.ui.wheel(box, null), /a number/);
+    assert.throws(() => game.ui.wheel(box, 1.0005), /0\.001/);
+    game.ui.wheel(box, 1);
+    assert.throws(() => game.ui.wheel("Line 1", 1), /another place/);
+    await game.frames(1);
+    // (the pointer off the picture: moved off it, or a drag that ended there)
     game.ui.hover(null);
+    assert.throws(() => game.ui.wheel(null), /off the picture/);
+    game.ui.move(game.ui.window("W"), -3000, 0);
     assert.throws(() => game.ui.wheel(null), /off the picture/);
   },
 };"#,
