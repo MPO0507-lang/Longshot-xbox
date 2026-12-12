@@ -19,6 +19,10 @@ stand-in for OpenExistingHeapFromAddress1, which takes the pages as they are the
     place holds its pages, and the host's MEM_DECOMMIT of those the game frees under it is refused (docs/d3d12.md section 5):
     before the fix the opening's cover went first, as the function returned, and the heap a moment after, and a free the host
     checked between had its decommit refused (the host then zeroes and marks the pages itself).
+And with the small pools' shared heaps (RX_D3D12_POOL_BLOCKS, block_of), the cases above being run without:
+  - pools side by side share one heap, each with its buffer where its pages are; it goes with the last of them, and until then no
+    page of it is decommitted;
+  - a pool across two blocks, one whose block is partly not the game's, and one of a block's size.
 It does not model threads: each free happens at one point of the open, as a free on another thread could.
 
     python -I -B tests/test_d3d12_pool_open_race.py [--cxx clang++]
@@ -75,9 +79,9 @@ struct MEMORY_BASIC_INFORMATION {
     DWORD State, Protect, Type;
 };
 
-// the guest window: 1 MB of pages, each reserved or committed (their states only: nothing here reads the memory, and a page is its
+// the guest window: 16 MB of pages, each reserved or committed (their states only: nothing here reads the memory, and a page is its
 // offset in the window, whatever the window's own alignment)
-constexpr uint64_t kPage = 4096, kWindow = 1u << 20, kPages = kWindow / kPage;
+constexpr uint64_t kPage = 4096, kWindow = 16u << 20, kPages = kWindow / kPage;
 static uint8_t window[kWindow];
 static DWORD page_state[kPages];
 SIZE_T VirtualQuery(const void* q, MEMORY_BASIC_INFORMATION* mi, SIZE_T) {
@@ -129,6 +133,7 @@ struct D3D12_RANGE {
 };
 struct ID3D12Resource {
     int id;
+    uint64_t lo;   // (where in the window it starts: its heap's start and its offset there)
     HRESULT Map(unsigned, const D3D12_RANGE*, void** out) {   // (open_pool maps the pools while RenderDoc is in the process)
         *out = nullptr;
         return S_OK;
@@ -167,12 +172,12 @@ struct ID3D12Device {
         *out = new ID3D12Device13;
         return S_OK;
     }
-    HRESULT CreatePlacedResource(ID3D12Heap*, uint64_t, const D3D12_RESOURCE_DESC*, int, void*, ID3D12Resource** out) {
+    HRESULT CreatePlacedResource(ID3D12Heap* h, uint64_t at, const D3D12_RESOURCE_DESC*, int, void*, ID3D12Resource** out) {
         if (placed_fails) {
             *out = nullptr;
             return (HRESULT)-1;
         }
-        *out = new ID3D12Resource{0};
+        *out = new ID3D12Resource{0, h->lo + at};
         return S_OK;
     }
 };
@@ -248,7 +253,68 @@ static void start(uint64_t lo, uint64_t hi) {   // (a pool the game made: [lo, h
     on_open = nullptr, opens = 0, zeroed = 0;
 }
 
+/// A pool closed as pools_close does it
+static void close(Opened* o) {
+    o->buf.reset(), o->heap.reset(), o->block.reset();
+    std::unique_lock lk(opened_mu);
+    cover.add(o->lo, o->hi, -1);
+}
+/// The small pools' shared heaps (RX_D3D12_POOL_BLOCKS not set)
+static int blocks_main() {
+    constexpr uint64_t M = 1u << 20;
+    watch_releases = true;
+    {   // two pools side by side, sharing a 64 KB page, and one further on in the same 2 MB
+        start(4 * M + 0x10000, 4 * M + 0x13000);
+        Opened* a = open_pool(4 * M + 0x10000, 4 * M + 0x13000);
+        Opened* b = open_pool(4 * M + 0x13000, 4 * M + 0x15000);
+        Opened* c = open_pool(4 * M + 0x150000, 4 * M + 0x151000);
+        CHECK(a && b && c && opens == 1, "the small pools of a block share one heap (%%d opened)", opens);
+        CHECK(a->buf->lo == a->lo && b->buf->lo == b->lo && c->buf->lo == c->lo, "each pool's buffer starts where its pages do");
+        CHECK(a->block && !a->block->heap->hole, "a block's reserved pages are committed before its heap opens");
+        game_frees(4 * M + 0x100000, 4 * M + 0x101000);
+        CHECK(page_state[(4 * M + 0x100000) / kPage] == MEM_COMMIT, "a page freed in a block beside its pools is zeroed, not decommitted");
+        const int before = heaps_released;
+        close(a), close(c);
+        CHECK(heaps_released == before, "a block stays while a pool is in it");
+        game_frees(4 * M + 0x10000, 4 * M + 0x11000);
+        CHECK(page_state[(4 * M + 0x10000) / kPage] == MEM_COMMIT, "a closed pool's page is kept from being decommitted while its block is open");
+        close(b);
+        CHECK(heaps_released == before + 1, "a block closes with its last pool");
+        game_frees(4 * M + 0x10000, 4 * M + 0x11000);
+        CHECK(page_state[(4 * M + 0x10000) / kPage] == MEM_RESERVE, "a page of a block closed is decommitted");
+        Opened* d = open_pool(4 * M + 0x160000, 4 * M + 0x161000);
+        CHECK(d && opens == 2 && !d->block->heap->hole, "a block closed is opened again for the next pool");
+    }
+    {   // a pool over the edge of two blocks: both in one heap, which the next pool in the second shares
+        start(8 * M - 0x8000, 8 * M + 0x8000);
+        Opened* a = open_pool(8 * M - 0x8000, 8 * M + 0x8000);
+        Opened* b = open_pool(8 * M + 0x20000, 8 * M + 0x21000);
+        CHECK(a && b && opens == 1 && b->block == a->block && b->buf->lo == b->lo, "a pool across two blocks and the next share one heap");
+    }
+    {   // part of the block is not the game's: the pool has a heap of its own
+        start(12 * M + 0x10000, 12 * M + 0x12000);
+        for (uint64_t p = 13 * M / kPage; p < 14 * M / kPage; p++) page_state[p] = MEM_FREE;
+        const Opened* a = open_pool(12 * M + 0x10000, 12 * M + 0x12000);
+        CHECK(a && a->heap && !a->block && !a->heap->hole, "a pool whose block does not open has a heap of its own");
+        commit(12 * M + 0x80000, 12 * M + 0x81000);
+        game_frees(12 * M + 0x80000, 12 * M + 0x81000);
+        CHECK(page_state[(12 * M + 0x80000) / kPage] == MEM_RESERVE, "a block that did not open keeps no page from being decommitted");
+    }
+    {   // a pool of 2 MB or more has its own
+        start(0, 2 * M);
+        const Opened* a = open_pool(0, 2 * M);
+        CHECK(a && a->heap && !a->block, "a pool of a block's size has a heap of its own");
+    }
+    CHECK(!released_uncovered, "a block's heap released after its pages were left to the host's decommit: %%d of %%d", released_uncovered,
+          heaps_released);
+    watch_releases = false;
+    if (!fails) printf("ok: small pools share heaps, which stay while a pool is in them and keep their pages meanwhile\n");
+    fflush(stdout);
+    return fails ? 1 : 0;
+}
+
 int main() {
+    if (!getenv("RX_D3D12_POOL_BLOCKS")) return blocks_main();
     watch_releases = true;
     {   // the game frees the page after the pool, in its 64 KB rounding, while the heap is opened: its free asks then
         start(0x20000, 0x2A000);
@@ -345,7 +411,7 @@ def wiring(fails):
         fails.append("d3d_api.cpp: the host's guest_imported is inplace_covers")
     opens = sum(p.read_text(encoding="utf-8").count("OpenExistingHeapFromAddress1(") for p in sorted(D3D12.glob("*.cpp")))
     if opens != 1:
-        fails.append("gpu/d3d12: heaps are opened from guest memory in open_heap alone (%d calls)" % opens)
+        fails.append("gpu/d3d12: heaps are opened from guest memory in open_pages alone (%d calls)" % opens)
 
 
 def main():
@@ -360,7 +426,8 @@ def main():
     if "uint64_t not_committed(" in src:   # (open_pool's check of the pages it opened, where the source has it)
         commit += "\n" + block(src, "uint64_t not_committed(uint8_t* p, uint64_t n, uint8_t** first, DWORD* state) {")
     opening = "\n".join(block(src, marker) for marker in (
-        "bool dev13_have() {", "const char* open_heap(Opened& o, HRESULT* hr) {", "void ahead_release(std::unique_ptr<Opened> o) {",
+        "bool dev13_have() {", "const char* open_pages(uint64_t lo, uint64_t hi, Ref<ID3D12Heap>& heap, HRESULT* hr) {",
+        "std::shared_ptr<Block> block_of(uint64_t lo, uint64_t hi) {", "const char* open_heap(Opened& o, HRESULT* hr) {", "void ahead_release(std::unique_ptr<Opened> o) {",
         "Opened* open_pool(uint64_t lo, uint64_t hi) {"))
     code = HARNESS % {"globals": globals_, "commit": commit, "open": opening,
                       "covers": block(src, "bool inplace_covers(uint64_t lo, uint64_t hi) {")}
@@ -372,8 +439,12 @@ def main():
         if run([args.cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-Wno-unused-parameter",
                 "-I", str(ROOT / "gpu" / "vk"), "-I", str(D3D12), str(folder / "pool_open_test.cpp"), "-o", str(exe)] + static):
             fails.append("open_pool and inplace_covers do not build")
-        elif run([str(exe)]):
-            fails.append("a pool opened in place takes a page the game frees as it opens, or lets its pages go under its heap")
+        else:
+            env = {k: v for k, v in os.environ.items() if k != "RX_D3D12_POOL_BLOCKS"}
+            if run([str(exe)], dict(env, RX_D3D12_POOL_BLOCKS="0")):
+                fails.append("a pool opened in place takes a page the game frees as it opens, or lets its pages go under its heap")
+            if run([str(exe)], env):
+                fails.append("the small pools' shared heaps")
     for f in fails:
         print("FAIL: " + f)
     if not fails:

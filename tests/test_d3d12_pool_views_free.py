@@ -783,7 +783,7 @@ BROKEN = [
      "        for (const std::unique_ptr<Opened>& g : gone) cover.add(g->lo, g->hi, -1);\n", "",
      "pages under no pool opened in place kept from being decommitted"),
     ("a closed pool's pages left out of the counts before its heap is released", "wait", "memory",
-     "    for (const std::unique_ptr<Opened>& g : gone) g->buf.reset(), g->heap.reset();\n", "",
+     "    for (const std::unique_ptr<Opened>& g : gone) g->buf.reset(), g->heap.reset(), g->block.reset();\n", "",
      "before its heap is released"),
     ("the last 64 KB of the pages freed not looked at", "wait", "memory", "e = ((hi - 1) >> 16) + 1", "e = hi >> 16",
      "pages under a pool opened in place not kept from being decommitted"),
@@ -848,6 +848,7 @@ def run(exe, config):
     flags = subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS if os.name == "nt" else 0
     _, extra, pools = CONFIGS[config]
     env = {k: v for k, v in os.environ.items() if k not in ("RX_D3D12_KEEP_RETIRED", "MODEL_PRESSURE", "MODEL_POOLS")}
+    env["RX_D3D12_POOL_BLOCKS"] = "0"   # (the model counts a heap a pool; the shared ones: tests/test_d3d12_pool_open_race.py)
     env.update(extra)
     env["MODEL_POOLS"] = str(pools)
     r = subprocess.run([str(exe)], creationflags=flags, capture_output=True, text=True, encoding="utf-8", errors="replace",
