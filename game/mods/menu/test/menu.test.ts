@@ -2032,6 +2032,23 @@ export default {
     assert.ok(checked > 50, `rows checked: ${checked}`);
   },
 
+  "a link's row is lit whole: the link's own fills reach the row's edges": async (game: Game, assert: Assert) => {
+    await started(game, menuDecls(game));
+    let checked = 0;
+    for (const [i, tab] of TABS.entries()) {
+      await showTab(game, i);
+      for (const l of links().filter((x) => x.from === tab.key)) {
+        await focusOn(game, l.link);
+        const lit = game.ui.litRow();
+        assert.ok(lit !== null, `${l.link}: its row lit`);
+        const row = game.ui.layout(lit), link = game.ui.layout(input(game, l.link).id);
+        assert.deepEqual([link.x, link.width], [row.x, row.width], `${l.link}: from the row's start to its end`);
+        checked++;
+      }
+    }
+    assert.ok(checked > 3, `links checked: ${checked}`);
+  },
+
   "every page a link opens has the header, a Back button before its title; no tab's page has one": async (
     game: Game, assert: Assert) => {
     await started(game, menuDecls(game));
