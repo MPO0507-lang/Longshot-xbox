@@ -5635,7 +5635,8 @@ bool astc_decode_bc(ID3D12Resource* res, ID3D12Resource* buf, uint64_t offset, u
     if (!astc_bc_ready() || !bytes || bytes > kAstcRunBytes || !layers) return false;
     ID3D12GraphicsCommandList* l = cmd();
     if (!l) return false;
-    diag_aside("ASTC as BC3");
+    diag_aside("ASTC as BC3: the copies");
+    const auto part = [](const char* what) { diag_aside_end(), diag_aside(what); };   // (the GPU times, split)
     buffer_use(l, astc.in.get(), D3D12_RESOURCE_STATE_COPY_DEST);
     l->CopyBufferRegion(astc.in.get(), 0, buf, offset, bytes), list_copied();
     const D3D12_RESOURCE_DESC rd = desc_of(res);
@@ -5685,12 +5686,15 @@ bool astc_decode_bc(ID3D12Resource* res, ID3D12Resource* buf, uint64_t offset, u
             uint32_t dp[14];   // (the decoder's eleven words, then the texel buffer's level: its size, its first word)
             std::memcpy(dp, a.push, sizeof a.push);
             dp[11] = a.w, dp[12] = a.h, dp[13] = 0;
+            part("ASTC as BC3: the decode");
             astc_bc_dispatch(l, astc_bc.dec, astc_bc.dec_pso.get(), td, dp, 14, a.groups[0], a.groups[1], n);
             bc_uav_barrier(l);
+            part("ASTC as BC3: the encode");
             const uint32_t columns = (a.w + 3) / 4, block_rows = (a.h + 3) / 4;
             // (bc3_from_texels.comp's: in_offset, width, height, out_offset, mode (0: BC3), then OUT_PITCH's two)
             const uint32_t ep[7] = {0, a.w, a.h, 0, 0, pitch, per_layer};
             astc_bc_dispatch(l, astc_bc.enc, astc_bc.enc_pso.get(), te, ep, 7, (columns + 7) / 8, (block_rows + 7) / 8, n);
+            part("ASTC as BC3: the copies");
             buffer_use(l, astc_bc.out.get(), D3D12_RESOURCE_STATE_COPY_SOURCE);
             for (uint32_t k = 0; k < n; k++) {
                 D3D12_TEXTURE_COPY_LOCATION dst{}, src{};
