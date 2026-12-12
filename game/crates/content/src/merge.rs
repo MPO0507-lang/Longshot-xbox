@@ -1390,8 +1390,9 @@ impl Step<'_, '_, '_> {
                 key = mix_str(key, &(self.names)(parts.patches[r.file].layer));
             }
         }
-        // (and what was made: a Longshot whose writer changed makes another file, never serves the old one's)
-        key = mix(key, &mix(SEED, &made).to_le_bytes());
+        // (the made bytes too: a newer writer of the same patches, a check it now refuses, makes another file, never
+        // the one an older version left in the cache)
+        key = mix(key, &made);
         if self.serve(target, key, &made) && source == target {
             self.follow_compounds(target, &base, &made);
         }
