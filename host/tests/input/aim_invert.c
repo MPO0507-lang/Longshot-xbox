@@ -33,7 +33,7 @@ static int menu_open;
 static int cam_x, cam_y, aim_x, aim_y;   /* (Invert camera: 0/1; Invert aiming: 0 Same as camera, 1 Off, 2 On) */
 int setting_value(const char *field, int otherwise) {
     return !strcmp(field, "input_held") ? menu_open
-         : !strcmp(field, "stick_dead_zone") ? 0
+         : !strcmp(field, "stick_dead_zone_percent") ? 20
          : !strcmp(field, "invert_camera_x") ? cam_x : !strcmp(field, "invert_camera_y") ? cam_y
          : !strcmp(field, "invert_aim_x") ? aim_x : !strcmp(field, "invert_aim_y") ? aim_y
          : otherwise;
@@ -82,6 +82,7 @@ static volatile LONG pad_left_raw[2];
 #include "cut/aim_hid_range.inc"
 static int32_t pad_aim[2];
 #include "cut/aim_hid_pads.inc"
+static void ff_pad_poll(uint64_t raw) { (void)raw; }   /* (nn_hid.c's Fast-forward toggle: a poll's trigger presses; its latch is host/tests/input/fast_forward_toggle.c's) */
 static void game_pads(uint64_t *buttons, int32_t stick[4]) {
     uint64_t down = 0;
     int deck_builtin_input = 0;
