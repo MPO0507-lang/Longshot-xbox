@@ -636,7 +636,7 @@
       /** A window by its title (open or closed by the player), or null. */
       window: (title) => call("ui.windows").find((w) => w.title === title) ?? null,
       /** The player presses a window's close box (a window as windows() gives it, or its title), or the open debug
-       *  page's (as debugPage() gives it). */
+       *  page's (as debugPage() gives it, which is null with no debug page mounted). */
       close: (w) => { call("ui.close", { target: uiWin(w) }); },
       /** The player drags a window's title bar by dx, dy target px. */
       move: (w, dx, dy) => { call("ui.move", { target: uiWin(w), dx, dy }); },
@@ -653,8 +653,10 @@
       /** The debug page mounted: { mod, root, title, open }, its root a node; null none. The one open, whichever
        *  mod's; with none open, the first mounted, by mod. */
       debugPage: () => uiDebug(),
-      /** The player opens a mod's debug page (this one's by default), as its key does; closeDebug() closes it, and so
-       *  do nav("back") (Esc) and close(debugPage()) (its close box), as in the game. */
+      /** The player opens a mod's debug page (this one's by default), as its key does; closeDebug() closes it. So
+       *  does its close box (close() on what debugPage() gives), and nav("back") when the page passes Back on to its
+       *  host, as Esc in the game: with a dropdown open Back closes the dropdown, and an enabled control of the page
+       *  with the focus key "@back" or "@no" is pressed in its place. */
       openDebug: (mod) => { call("ui.host", { mod: mod ?? info.id, surface: "debug" }); },
       closeDebug: () => { call("ui.host", null); },
       /** The player sets the mod's Open debug page key in the Mods tab (a key's name, such as "F9"; null unsets it);

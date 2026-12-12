@@ -742,7 +742,8 @@ declare module "longshot/testing" {
     /** A window by its title, open or closed by the player; null none. */
     window(title: string): UiWindow | null;
     /** The player presses its close box. A window with titleBar false has none (an error): focus it and nav("back"),
-     *  or press the mod's own Close control. The open debug page has one too: close(debugPage()). */
+     *  or press the mod's own Close control. For a debug page, use
+     *  `const page = game.ui.debugPage(); if (page?.open) game.ui.close(page);`. */
     close(window: UiWindow | string | { mod: number; root: UiTreeNode }): void;
     /** The player drags its title bar by dx, dy target px. A window with titleBar false has none (an error): the
      *  player cannot move it; its place is its x, y or dock. */
@@ -759,8 +760,10 @@ declare module "longshot/testing" {
     /** The debug page mounted: its root, title, and whether it is open (hosted). The one open, whichever mod's; with
      *  none open, the first mounted, by mod. Null with none mounted. */
     debugPage(): { mod: number; root: UiTreeNode; title: string; open: boolean } | null;
-    /** The player opens a mod's debug page (this one's by default), as its key does. closeDebug() closes it, and so
-     *  do nav("back") (Esc) and close(debugPage()) (its close box), as in the game. */
+    /** The player opens a mod's debug page (this one's by default), as its key does. closeDebug() closes it. So does
+     *  its close box (close() on what debugPage() gives), and nav("back") when the page passes Back on to its host, as
+     *  Esc in the game: with a dropdown open Back closes the dropdown, and an enabled control of the page with the
+     *  focus key "@back" or "@no" is pressed in its place. */
     openDebug(mod?: string): void;
     closeDebug(): void;
     /** The batches the mod's UI committed so far, and the last one's changes ([op, id], ["text", id, text]). */

@@ -1448,6 +1448,68 @@ mount(jsx(Window, { title: "Theirs", children: jsx(Text, { children: "inside" })
     assert_eq!(status_of(&r, "the open page is the one read and closed").status, Status::Passed, "{r:#?}");
 }
 
+/// Back reaches a debug page's host only when the page passes it on, as in the game: with a Choice's dropdown open it
+/// closes the dropdown, and an enabled `@back` control of the page is pressed in its place.
+#[test]
+fn back_closes_a_debug_page_only_when_the_page_passes_it_to_its_host() {
+    let manifest = crate::testing::toml_of(&MANIFEST.replace(r#""ui.hud"]"#, r#""ui.hud", "ui.settings"]"#));
+    let s = a_mod(
+        "debug-back-dropdown",
+        r#"import { ChoiceBase, Window, mount } from "longshot/ui";
+import { jsx } from "longshot/ui/jsx-runtime";
+const style = { size: { width: 300, height: 60 } };
+mount(jsx(Window, { title: "Dbg",
+  children: jsx(ChoiceBase, { style, options: ["A", "B", "C"], value: 0, onChange: () => {} }) }), { surface: "debug" });"#,
+        r#"export default {
+  "Back closes the dropdown, then the page": async (game, assert) => {
+    await game.frames(1);
+    game.ui.openDebug();
+    await game.frames(2);
+    game.ui.click(game.ui.find({ kind: "Choice" }));
+    await game.frames(2);
+    assert.notEqual(game.ui.dropdown(), null, "its dropdown is open");
+    game.ui.nav("back");
+    await game.frames(2);
+    assert.equal(game.ui.dropdown(), null, "Back closed the dropdown");
+    assert.equal(game.ui.debugPage().open, true, "not the page");
+    game.ui.nav("back");
+    await game.frames(2);
+    assert.equal(game.ui.debugPage().open, false, "Back again closes the page");
+  },
+};"#,
+    );
+    s.write("mod.toml", manifest.clone());
+    let r = run_dir(&s, None);
+    assert_eq!(status_of(&r, "Back closes the dropdown, then the page").status, Status::Passed, "{r:#?}");
+
+    let s = a_mod(
+        "debug-back-control",
+        r#"import { Pressable, Text, Window, mount } from "longshot/ui";
+import { jsx } from "longshot/ui/jsx-runtime";
+import log from "longshot/log";
+mount(jsx(Window, { title: "Dbg", children: jsx(Pressable, { focusKey: "@back", onPress: () => { log.info("back"); },
+  children: jsx(Text, { children: "Back" }) }) }), { surface: "debug" });"#,
+        r#"export default {
+  "Back presses the page's own Back control": async (game, assert) => {
+    await game.frames(1);
+    game.ui.openDebug();
+    await game.frames(2);
+    game.ui.nav("back");
+    await game.frames(2);
+    assert.deepEqual(game.logs.map((l) => l.text), ["back"], "its @back control heard Back");
+    assert.equal(game.ui.debugPage().open, true, "the page stays open: its host was not asked");
+    const page = game.ui.debugPage();
+    if (page?.open) game.ui.close(page);
+    await game.frames(2);
+    assert.equal(game.ui.debugPage().open, false, "its close box still closes it");
+  },
+};"#,
+    );
+    s.write("mod.toml", manifest);
+    let r = run_dir(&s, None);
+    assert_eq!(status_of(&r, "Back presses the page's own Back control").status, Status::Passed, "{r:#?}");
+}
+
 #[test]
 fn a_test_file_that_does_not_load_is_one_error() {
     let s = a_mod("no-load", "", "export default { oops: () => {} ");
