@@ -6,10 +6,11 @@
 # says the data is made up, lists the demo's next targets, and its totals per status are the map's; and sampled runs read
 # through perf.py's reader (read_samples), with made-up maps and samples: time by layer, category, thread and function; what
 # Export report saves of it (shareable: no game function in it); the verdict (limit_of); whose each block and instruction is
-# (cpu_work, owners); and which of main's sites are rewrites (engine_sites, MAIN_SITES).
+# (cpu_work, read_runs, code_of); and which of main's sites are rewrites (engine_sites, MAIN_SITES).
 import importlib.util
 import json
 import re
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -302,47 +303,47 @@ class FunctionMap(unittest.TestCase):
         assert capped["kind"] == "none" and "cap" in capped["text"] and "most likely" not in capped["text"], capped
         assert um.limit_of(100, 9.0, [main])["kind"] == "gpu"
 
-    def test_cpu_work_goes_to_the_profile_s_function(self):
-        # (three functions at 0x1000, 0x1020 and 0x1040; the first's last block lies past the third's entry, in its range)
-        fa = um.np.array([0x1000, 0x1020, 0x1040], dtype=um.np.int64)
-        term = um.np.array([0x1008, 0x104c, 0x1064], dtype=um.np.int64)
-        blocks = {0x1000: [(0x1000, 10), (0x1060, 5)], 0x1020: [(0x1020, 2)], 0x1040: [(0x1040, 1)], 0x9000: [(0x9000, 7)]}
-        # 0x1000: 3 instructions to its branch; 0x1060: 2; 0x1020: no branch before the next entry, 8; 0x1040: 4
-        assert um.cpu_work(fa, blocks, term).tolist() == [10 * 3 + 5 * 2, 2 * 8, 4], um.cpu_work(fa, blocks, term).tolist()
-        # (two functions that share a tail, the second entering it later: the first's block keeps its whole length)
-        shared = {0x1000: [(0x1050, 10)], 0x1020: [(0x1058, 1)]}
-        assert um.cpu_work(fa, shared, term).tolist() == [60, 4, 0], um.cpu_work(fa, shared, term).tolist()
+    def test_code_index(self):
+        # (the lift's own ranges of each function, from re.py's index: the first function has a piece after the second, whose
+        # last instruction the third runs into; the index knows a function this build doesn't have)
+        with tempfile.TemporaryDirectory() as t:
+            db = sqlite3.connect(Path(t) / "index 1.sqlite")
+            db.executescript("CREATE TABLE meta(key TEXT, value TEXT); CREATE TABLE functions(entry INTEGER, insns INTEGER, labels INTEGER, module TEXT, runs TEXT);"
+                             "INSERT INTO meta VALUES ('build', '0badf00d');")
+            db.executemany("INSERT INTO functions VALUES (?, ?, 0, 'main', ?)", [(0x1000, 5, "1000-100c,1024-102c"), (0x100c, 3, "100c-1018"),
+                           (0x1020, 2, "1014-1018,1020-1024"), (0x9000, 1, "9000-9004")])
+            db.commit()
+            db.close()
+            f, addr, n = Path(t) / "index 1.sqlite", [0x1000, 0x100c, 0x1020], [5, 3, 2]
+            runs, odd = um.read_runs(f, "0badf00d", addr, n)
+            with self.assertRaises(ValueError):   # (another game build's)
+                um.read_runs(f, "12345678", addr, n)
+            other = um.read_runs(f, "0badf00d", [*addr, 0x2000], [5, 4, 2, 1])   # (a function with another count, one it doesn't have)
+        assert odd == 0 and other[1] == 2 and [r.tolist() for r in other[0]] == [
+            [0, 0, 1, 2, 2, 3], [0x1000, 0x1024, 0x100c, 0x1014, 0x1020, 0x2000], [0x100c, 0x102c, 0x101c, 0x1018, 0x1024, 0x2004]], other
+        assert [r.tolist() for r in runs] == [[0, 0, 1, 2, 2], [0x1000, 0x1024, 0x100c, 0x1014, 0x1020], [0x100c, 0x102c, 0x1018, 0x1018, 0x1024]], runs
+        own, at = um.code_of(runs, 0x1000, 0x2c)
+        assert own.tolist() == [0] * 5 + [1] * 3 + [2] * 2 and at.tolist() == [0, 1, 2, 9, 10, 3, 4, 5, 5, 8], (own, at)
+        own, at = um.code_of(runs, 0x100c, 0x10)   # (another module's .text: the functions there only)
+        assert own.tolist() == [1, 1, 1, 2] and at.tolist() == [0, 1, 2, 2], (own, at)
 
-    def test_owners(self):
-        # (functions.txt's counts: the first function has 5 instructions, 3 before the next entry and 2 in a piece after the
-        # second, which its branch goes to; the second's own 2 and the filler stay theirs)
-        NOP, RET, B = 0xD503201F, 0xD65F03C0, lambda d: 0x14000000 | d & 0x3FFFFFF
-        CBZ = lambda d: 0x34000000 | (d & 0x7FFFF) << 5
-        w = um.np.array([NOP, CBZ(5), RET, NOP, RET, NOP, NOP, B(-6)], dtype=um.np.int64)
-        fa = um.np.array([0x1000, 0x100c], dtype=um.np.int64)
-        assert um.owners(fa, [5, 2], 0x1000, w).tolist() == [0, 0, 0, 1, 1, -1, 0, 0], um.owners(fa, [5, 2], 0x1000, w).tolist()
-        # (a count that would fit before the next entry, but the code jumps over padding: its own instructions, not the padding)
-        w = um.np.array([B(3), NOP, NOP, NOP, RET, NOP, RET], dtype=um.np.int64)
-        assert um.owners(um.np.array([0x1000, 0x1014]), [3, 2], 0x1000, w).tolist() == [0, -1, -1, 0, 0, 1, 1]
-        # (the second module of a game: its functions come after the first one's in the list)
-        assert um.owners(um.np.array([0x100, 0x200, 0x300, 0x1000, 0x1014]), [1, 1, 1, 3, 2], 0x1000, w).tolist() == [3, -1, -1, 3, 3, 4, 4]
-        # (a switch: what only its BR reaches is the rest of the function's stretch)
-        w = um.np.array([NOP, 0xD61F0000, NOP, RET, NOP, NOP, RET], dtype=um.np.int64)
-        assert um.owners(um.np.array([0x1000, 0x1018]), [6, 1], 0x1000, w).tolist() == [0] * 6 + [1]
-        # (the same, the count ending on a trap between: the branch leaves the range for a word that is no entry)
-        BRK, FADD = 0xD4200000, 0x1E222820
-        w = um.np.array([B(4), NOP, BRK, NOP, FADD, RET, NOP, RET], dtype=um.np.int64)
-        assert um.owners(um.np.array([0x1000, 0x1018]), [3, 2], 0x1000, w).tolist() == [0, -1, -1, -1, 0, 0, 1, 1]
-        # (the count ends on a call in the middle of the code: the words jumped over stay out, those after the call are its own)
-        w = um.np.array([B(3), NOP, NOP, 0x94000001, FADD, RET], dtype=um.np.int64)
-        assert um.owners(um.np.array([0x1000]), [4], 0x1000, w).tolist() == [0, -1, -1, 0, 0, 0]
-        # (a tail two functions share: the first one's, and the second doesn't take its padding for it)
-        w = um.np.array([B(7), NOP, B(5), NOP, NOP, RET, NOP, FADD, RET], dtype=um.np.int64)
-        assert um.owners(um.np.array([0x1000, 0x1008, 0x1014]), [3, 3, 1], 0x1000, w).tolist() == [0, -1, 1, -1, -1, 2, -1, 0, 0]
-        w = um.np.array([B(1), RET, 0xD61F0000, 0xD65F0BFF, 0xD61F081F, BRK, 0xD4400000, 0, 0x94000001, 0xD63F0000, 0xD4000021, NOP], dtype=um.np.int64)
+    def test_cpu_work(self):
+        # (three functions at 0x1000, 0x1020 and 0x1040; the first has a piece past the third)
+        A = lambda *x: um.np.array(x, dtype=um.np.int64)
+        fa, term = A(0x1000, 0x1020, 0x1040), A(0x1008, 0x104c, 0x1064)
+        runs = A(0, 0, 1, 2), A(0x1000, 0x1060, 0x1020, 0x1040), A(0x1010, 0x1070, 0x1038, 0x1050)
+        blocks = {0x1000: [(0x1000, 10), (0x1060, 5), (0x1068, 2)], 0x1020: [(0x1020, 2)], 0x1040: [(0x1040, 1), (0x1048, 3), (0x1060, 9), (0x1010, 9)],
+                  0x9000: [(0x9000, 7)]}
+        # 0x1000: 3 instructions to its branch, in its piece 2 to the branch and 2 to the piece's end; 0x1020: no branch, 6 to
+        # its end (not 8, to the next entry); 0x1040: 2 to its next block and that one's 2, and nothing for blocks outside its code
+        assert um.cpu_work(fa, blocks, term, runs).tolist() == [10 * 3 + 5 * 2 + 2 * 2, 2 * 6, 2 + 3 * 2], um.cpu_work(fa, blocks, term, runs).tolist()
+        # (two functions that share a tail, the second entering it later: the first's block keeps its whole length)
+        runs = A(0, 0, 1, 1), A(0x1000, 0x1050, 0x1020, 0x1058), A(0x1010, 0x1068, 0x1038, 0x1068)
+        shared = {0x1000: [(0x1050, 10)], 0x1020: [(0x1058, 1)]}
+        assert um.cpu_work(fa, shared, term, runs).tolist() == [60, 4, 0], um.cpu_work(fa, shared, term, runs).tolist()
+        B, RET, BRK, NOP = 0x14000001, 0xD65F03C0, 0xD4200000, 0xD503201F
+        w = A(B, RET, 0xD61F0000, 0xD65F0BFF, 0xD61F081F, BRK, 0xD4400000, 0, 0x94000001, 0xD63F0000, 0xD4000021, NOP)
         assert um.ends_run(w).tolist() == [True] * 8 + [False] * 4
-        w = um.np.array([B(-6), CBZ(5), 0x54000000 | (3 << 5) | 1, 0x36000000 | (0x3FFF << 5), RET, NOP], dtype=um.np.int64)
-        assert um.branch_to(w).tolist() == [-6, 5, 3, -1, 0, 0]
 
     def test_native_sites_are_the_kernels_own(self):
         # (the ENGINE table's sites, not its check mode's ends nor the crate's other names; main's own table has the kernels

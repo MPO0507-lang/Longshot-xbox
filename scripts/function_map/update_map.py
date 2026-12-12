@@ -7,10 +7,10 @@ pull request rewrites, which someone has claimed, and the busiest ones nobody ha
 It writes map.json, map.data.js, map.html and REPORT.md to --out (default: the development folder's function-map/,
 `dev.py paths home`). LOCAL ONLY: what it writes holds the game's function addresses, sizes and names, made from a
 build of the game; never commit, upload or post it. --demo writes made-up data of the same shape, which may be shown.
-Sources: the build's work folder (gen/functions.txt, image/), this checkout's --ref (game/sites/sites.toml, host/,
-assets/profiles/guest.profile.xz), the forge's open pull requests (../Tooling/scripts/forge.py), and claims.json in --out.
+Sources: the build's work folder (gen/functions.txt, image/), the game's code index (scripts/re.py index), this
+checkout's --ref (game/sites/sites.toml, host/, assets/profiles/guest.profile.xz), the forge's open pull requests (../Tooling/scripts/forge.py), and claims.json in --out.
 """
-import argparse, bisect, collections, itertools, json, lzma, os, platform, re, shutil, statistics, subprocess, sys, tempfile, time, tomllib
+import argparse, bisect, collections, itertools, json, lzma, os, platform, re, shutil, sqlite3, statistics, subprocess, sys, tempfile, time, tomllib
 from pathlib import Path
 import numpy as np
 
@@ -134,6 +134,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--work", help="a builder work folder of a full build (gen/functions.txt, image/); default: this "
                     "checkout's, `dev.py paths work`")
+    ap.add_argument("--index", help="the game's code index, for each function's instruction ranges; default: the one "
+                    "scripts/re.py index made of this game build")
     ap.add_argument("--out", help="where to write; default: <dev.py paths home>/function-map")
     ap.add_argument("--ref", default=REF, help="the commit whose sites, host code and profile count as main (default %(default)s)")
     ap.add_argument("--no-forge", action="store_true", help="skip the forge: reuse cache/prs.json as it is")
@@ -186,9 +188,22 @@ def main():
     for i, (_, lo, hi) in enumerate(mods):
         modi[(fa >= lo) & (fa < hi)] = i
 
-    def fn_of(x):
-        i = bisect.bisect_right(addr, x) - 1
-        return i if i >= 0 and x < addr[i] + 4 * max(ninsn[i], 1) else None
+    build = next(m["build_id"] for m in img["modules"] if m["name"] == "main").lower()   # (the game build sites key)
+    index = Path(a.index or Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "longshot-dev/re" / build[:16] / "index.sqlite")
+    again = f": make it with python -I scripts/re.py --builder <longshot-builder> index --image \"{W / 'image'}\" --work \"{W}\""
+    if not index.is_file():
+        sys.exit(f"update_map: no code index of this game build at {index}{again}")
+    try:
+        runs, odd = read_runs(index, build, addr, ninsn)
+    except (ValueError, sqlite3.Error) as e:
+        sys.exit(f"update_map: {e}{again}")
+    if odd:
+        gaps.append(f"{odd} functions are not in the code index as in this build (an ExeFS mod's, or an index made by another Longshot: "
+                    "index again): each is taken for one range from its entry")
+    entry = {x: i for i, x in enumerate(addr)}
+
+    def fn_of(x):   # (an entry's own function, else the first whose code x is in)
+        return entry[x] if x in entry else next(iter(runs[0][(runs[1] <= x) & (x < runs[2])].tolist()), None)
 
     kind = np.full(N, KINDS.index("unknown"), dtype=np.int64)
     ksrc = np.zeros(N, dtype=np.int64)  # 0 none, 1 from its own names/strings, 2 guessed from neighbours
@@ -232,8 +247,8 @@ def main():
     for m in img["modules"]:
         t = next(s for s in m["segments"] if s["name"] == ".text")
         w = np.frombuffer(b, dtype="<u4", count=t["size"] // 4, offset=t["addr"] - B).astype(np.int64)
-        pc = t["addr"] + 4 * np.arange(len(w), dtype=np.int64)
-        own = owners(fa, ninsn, t["addr"], w)
+        own, at = code_of(runs, t["addr"], t["size"])
+        w, pc = w[at], t["addr"] + 4 * at
         ia = np.nonzero((w & 0x9F000000) == 0x90000000)[0]
         rd = w[ia] & 31
         imm = (((w[ia] >> 5) & 0x7FFFF) << 2) | ((w[ia] >> 29) & 3)
@@ -245,11 +260,10 @@ def main():
             tg = page[sel] + ((wj[sel] >> 10) & 0xFFF)
             si = np.clip(np.searchsorted(starts, tg), 0, len(starts) - 1)
             fi = own[ia[sel]]
-            good = (starts[si] == tg) & (fi >= 0)
+            good = (starts[si] == tg) & (own[j[sel]] == fi) & (at[j[sel]] == at[ia[sel]] + k)   # (one range's)
             for f, s in zip(fi[good].tolist(), si[good].tolist()):
                 uses[f].add(s)
         # what makes a native rewrite harder, counted per function from its instructions
-        ok = own >= 0
         masks = {
             "fp": (w & 0x0E000000) == 0x0E000000,                      # FP / SIMD data processing
             "sync": ((w & 0x3F000000) == 0x08000000) | ((w & 0x3B200C00) == 0x38200000)
@@ -261,13 +275,14 @@ def main():
         }
         term.append(pc[ends_run(w) | ((w & 0xFF000010) == 0x54000000) | ((w & 0x7C000000) == 0x34000000)])
         for k, mk_ in masks.items():
-            feat[k] += np.bincount(own[ok & mk_], minlength=N)[:N]
-        bl = np.nonzero(masks["calls"])[0]
+            feat[k] += np.bincount(own[mk_], minlength=N)[:N]
+        bl = np.unique(at, return_index=True)[1]   # (a call in code two functions share is one place)
+        bl = bl[masks["calls"][bl]]
         imm = w[bl] & 0x3FFFFFF
         tg = pc[bl] + 4 * np.where(imm & (1 << 25), imm - (1 << 26), imm)
         ti = np.clip(np.searchsorted(fa, tg), 0, N - 1)
         feat["callers"] += np.bincount(ti[fa[ti] == tg], minlength=N)[:N]
-        del w, pc, own, ok, masks
+        del w, pc, own, at, masks
     del b
     nuse = collections.Counter(s for ss in uses.values() for s in ss)
     for f, ss in uses.items():
@@ -304,7 +319,6 @@ def main():
             rec = dict(rec, note=old["note"] + "; " + rec["note"])
         status[i] = rec
 
-    build = next(m["build_id"] for m in img["modules"] if m["name"] == "main").lower()   # (the game build sites key)
     prof = lzma.decompress(git_show("assets/profiles/guest.profile.xz", binary=True)).decode()
     pb = re.search(r"build ([0-9a-f]+)", prof.split("\n", 1)[0])
     if not pb or pb.group(1).ljust(64, "0") != build.ljust(64, "0"):   # (ids of 20 or 32 bytes, zero-padded)
@@ -505,8 +519,7 @@ def main():
             blocks[cur].append((int(x, 16), int(c)))
         elif line.startswith("f "):
             cur = int(line.split()[1], 16)
-    term = np.sort(np.concatenate(term))
-    cpu = cpu_work(fa, blocks, term)
+    cpu = cpu_work(fa, blocks, np.unique(np.concatenate(term)), runs)
     prof_head = prof.split("\n", 1)[0]
     del prof, blocks
 
@@ -866,62 +879,30 @@ def limit_of(fps, gpu_ms, threads, gpu_share=None):
             "the settings the run logged, are the places to look."}
 
 
-def owners(fa, ninsn, base, w):
-    """The function each instruction of a .text (at base, its words w) belongs to, -1 for none. functions.txt gives an
-    entry and a count, not the ranges. A count that ends on a word where a function can end, before the next entry, and
-    whose direct branches stay inside it or go to an entry, is one range. Any other function is followed from its entry
-    along its direct branches, to pieces elsewhere too; a piece two functions share is the first one's."""
-    own = np.full(len(w), -1, dtype=np.int64)
-    lo, hi = np.searchsorted(fa, [base, base + 4 * len(w)])
-    if lo == hi:
-        return own
-    start, count = (fa[lo:hi] - base) // 4, np.maximum(np.array(ninsn[lo:hi], dtype=np.int64), 1)
-    stop = np.append(start[1:], len(w))
-    last, ends, to = w[np.minimum(start + count, len(w)) - 1], ends_run(w), branch_to(w)
-    entry = np.zeros(len(w), dtype=bool)
-    entry[start] = True
-    whole = (start + count <= stop) & ends_run(last)
-    n = count[whole]
-    own[np.repeat(start[whole], n) + np.arange(n.sum()) - np.repeat(np.cumsum(n) - n, n)] = np.repeat(np.nonzero(whole)[0] + lo, n)
-    src = np.nonzero((to != 0) & (own >= 0))[0]
-    dst = src + to[src]
-    src, dst = src[(dst >= 0) & (dst < len(w))], dst[(dst >= 0) & (dst < len(w))]
-    whole[own[src[(own[dst] != own[src]) & ~entry[dst]]] - lo] = False
-    had = np.nonzero(own >= 0)[0]
-    own[had[~whole[own[had] - lo]]] = -1
-    for k in np.nonzero(~whole)[0].tolist():
-        a, n, seen = int(start[k]), int(count[k]), set()
-        todo = [a]
-        while todo and n > 0:
-            j = todo.pop()
-            while 0 <= j < len(w) and j not in seen and (j == a or not entry[j]) and n > 0:
-                seen.add(j)
-                n -= 1
-                if own[j] < 0:
-                    own[j] = lo + k
-                if to[j]:
-                    todo.append(j + int(to[j]))
-                if ends[j]:
-                    break
-                j += 1
-        for j in range(a, int(stop[k])):   # (what only an indirect branch reaches, a switch's cases: the rest of its stretch)
-            if n <= 0:
-                break
-            if own[j] < 0:
-                own[j] = lo + k
-                n -= 1
-    return own
+def read_runs(index, build, addr, ninsn):
+    """Each function's instructions as the lift found them, in runs of consecutive addresses: the arrays (function, first
+    address, end), by function, then address; and how many functions the index has otherwise or not at all, each taken for
+    one run from its entry. functions.txt has an entry and a count only; the runs are in the game's code index
+    (scripts/re.py index), which must be of this game build."""
+    db = sqlite3.connect(Path(index).resolve().as_uri() + "?mode=ro", uri=True)
+    try:
+        meta = dict(db.execute("SELECT key, value FROM meta"))
+        known = {e: (n, runs) for e, n, runs in db.execute("SELECT entry, insns, runs FROM functions")}
+    finally:
+        db.close()
+    if meta.get("build", "").lower() != build:
+        raise ValueError(f"{index} is another game build's code index")
+    odd = {e: f"{e:x}-{e + 4 * n:x}" for e, n in zip(addr, ninsn) if known.get(e, (None,))[0] != n}
+    rows = [(i, *(int(x, 16) for x in r.split("-"))) for i, e in enumerate(addr) for r in (odd.get(e) or known[e][1]).split(",") if r]
+    return tuple(np.array(rows, dtype=np.int64).reshape(-1, 3).T), len(odd)
 
 
-def branch_to(w):
-    """Each word's direct branch target, in instructions from it (B, B.cond, CBZ/CBNZ, TBZ/TBNZ); 0 for any other word"""
-    to = np.zeros(len(w), dtype=np.int64)
-    for mask, want, shift, bits in ((0xFC000000, 0x14000000, 0, 26), (0xFF000010, 0x54000000, 5, 19),
-                                    (0x7E000000, 0x34000000, 5, 19), (0x7E000000, 0x36000000, 5, 14)):
-        hit = w & mask == want
-        v = w[hit] >> shift & (1 << bits) - 1
-        to[hit] = v - (v >> bits - 1 << bits)
-    return to
+def code_of(runs, base, size):
+    """The instructions of a .text's functions: (function, word index in the .text) of each, by function, then address. An
+    instruction two functions share (a common tail) is there for each."""
+    of, lo, hi = (x[(runs[1] >= base) & (runs[1] < base + size)] for x in runs)
+    n = (hi - lo) // 4
+    return np.repeat(of, n), np.repeat((lo - base) // 4 - (np.cumsum(n) - n), n) + np.arange(n.sum())
 
 
 def ends_run(w):
@@ -931,20 +912,21 @@ def ends_run(w):
             | ((w & 0xFF000000 == 0xD4000000) & (w & 0xFFE0001F != 0xD4000001)))
 
 
-def cpu_work(fa, blocks, term):
+def cpu_work(fa, blocks, term, runs):
     """Each function's executed instructions: the profile's blocks (by their function's entry: [(address, runs)]) times
-    their lengths. The profile says whose a block is, wherever it lies; it ends at its first branch (term: every
-    branch's address, sorted), its function's next block listed or the next function's entry."""
-    cpu = np.zeros(len(fa), dtype=np.int64)
+    their lengths. The profile says whose a block is; it ends at its first branch (term: every branch's address, sorted),
+    its function's next block listed or the end of the function's run it is in (read_runs)."""
+    cpu, (of, lo, hi) = np.zeros(len(fa), dtype=np.int64), runs
     entry, term = np.append(fa, INF), np.append(term + 4, INF)   # (term: the address after each branch)
     for e, bl in blocks.items():
         i = int(np.searchsorted(fa, e))
         if entry[i] != e:
             continue
         x, c = np.array(sorted(bl), dtype=np.int64).T
-        end = np.minimum(np.minimum(term[np.searchsorted(term, x, side="right")], entry[np.searchsorted(entry, x, side="right")]),
-                         np.append(x[1:], INF))
-        cpu[i] = (c * (end - x) // 4)[end < INF].sum()
+        a, b = np.searchsorted(of, [i, i + 1])
+        end = np.append(0, hi[a:b])[np.searchsorted(lo[a:b], x, side="right")]   # (0: before its first run)
+        end = np.minimum(np.minimum(term[np.searchsorted(term, x, side="right")], end), np.append(x[1:], INF))
+        cpu[i] = (c * (np.maximum(end - x, 0) // 4)).sum()   # (an address in none of its runs counts nothing)
     return cpu
 
 

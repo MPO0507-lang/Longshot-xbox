@@ -13,11 +13,14 @@ of the same shape, for pictures and tests.
 
 ## Make it, open it
 
-You need a full build of the game (`mise run build`), so that the work folder holds `gen/functions.txt` and `image/`,
-and Tooling beside the checkout for the forge (`../Tooling`, which `mise run setup` clones). Fetch main first: the map
-reads `origin/main` with `git show`, never this checkout's files.
+You need a full build of the game (`mise run build`), so that the work folder holds `gen/functions.txt` and `image/`;
+the game's [code index](../../docs/dev/reference/reverse-engineering.md#the-code-index), which holds the lift's exact
+ranges of each function (made once per game build, a minute or two, and again when its ExeFS mods change); and Tooling beside the checkout for the forge
+(`../Tooling`, which `mise run setup` clones). Fetch main first: the map reads `origin/main` with `git show`, never this
+checkout's files.
 
 ```sh
+python -I scripts/re.py --builder <longshot-builder> index --image <work>/image --work <work>   # once
 git fetch origin main
 python -I scripts/function_map/update_map.py                 # about 40 s: reads the forge
 python -I scripts/function_map/update_map.py --no-forge      # about 8 s: the pull requests read last time
@@ -27,7 +30,7 @@ python -I scripts/function_map/update_map.py --add-targets 25   # also list the 
 It writes `map.html`, `map.data.js`, `map.json`, `REPORT.md` and `cache/` to the development folder's `function-map/`
 (`dev.py paths home`; `--out DIR` for another), prints the totals and says what it could not map. Open `map.html`
 there (a double-click is fine: the data comes from `map.data.js` beside it). `--work DIR` takes another build's work
-folder, `--ref` another commit as main. It refuses an output folder inside the checkout. When the forge can't be read
+folder, `--index FILE` another code index, `--ref` another commit as main. It refuses an output folder inside the checkout. When the forge can't be read
 (offline, the sign-in run out), it goes on with the pull requests read last time and says so. Run it again whenever
 main, the pull requests or `claims.json` change: the same inputs give the same output.
 
@@ -158,8 +161,8 @@ raster 60.
 | Names | `__PRETTY_FUNCTION__` strings a function uses (when at most two functions use the string), SDK exports, site and location names in `game/sites/sites.toml` |
 | Kind | the strings each function references (ADRP+ADD pairs in `image/image.bin`, keywords per kind, source paths weigh more), SDK namespaces, site names, a library's kind; then guessed from neighbours of the same kind (one source file's functions sit together) |
 | Library | the `.c`/`.cpp` paths a function references, spread to neighbours of the same library |
-| Rewrite risk, "called from" | each function's instructions in `image/image.bin`: from its entry up to its count in `functions.txt`, and where the next function comes first, the pieces its direct branches reach |
-| CPU work | `assets/profiles/guest.profile.xz`: block counts × block lengths, executed guest instructions, charged to the function the profile lists the block under; a block ends at its first branch, the next block the profile lists or the next function's entry. The map says so when the profile was recorded on another game build than the work folder's |
+| Rewrite risk, "called from" | each function's instructions in `image/image.bin`, in the ranges the lift found (the code index's `runs`, pieces away from the entry included) |
+| CPU work | `assets/profiles/guest.profile.xz`: block counts × block lengths, executed guest instructions, charged to the function the profile lists the block under; a block ends at its first branch, the function's next block in the profile or the end of the range it is in. The map says so when the profile was recorded on another game build than the work folder's |
 | Rewritten on main | `sites.toml` rows for this build's game build id (the main module's, in `image/image.json`) of the native switches (`MAIN_SITES` in the script; for the cloth the sites its crate's `ENGINE` table registers, so a hook that only adjusts the game doesn't count), `ENTRY_HOOK_SYM` lines in `host/*.c`, the HLE'd imports (`HOS_NATIVE_SYNC_FAST` for nn::os sync) |
 | Open pull requests | forge searches (`PR_QUERIES`) whose titles say native, then each one's diff (`[[site]]` rows it adds or moves for this game build, `ENTRY_HOOK_SYM` lines added to `.c` files outside `tests/`, `SW(` lines naming `f_` addresses that are new to the switch) and description rows naming `f_` addresses; a function several stacked pull requests name goes to the lowest number. Diffs are cached by head commit in `cache/`. |
 
@@ -174,9 +177,8 @@ host can do the work ("non-zero has done it", "non-zero, the host did …"). Wor
   For time, `--samples` above. Samples come from one scene and one machine; a function's measured share counts only
   the time it was the innermost frame, not the functions it calls.
 - **HLE'd imports that are never lifted** (host code answers them) are not on the map.
-- **A partial rewrite counts as the whole function** (its note gives the range). A function whose code is
-  split in pieces: a piece only an indirect branch reaches is not found, so its instructions are missing from the risk,
-  and a piece two functions share counts for one of them.
+- **A partial rewrite counts as the whole function** (its note gives the range). An instruction two functions
+  share (a common tail) counts for each, as the lift makes it for each.
 - **A pull request is seen through what its diff and description name:** one that hooks functions some other way
   shows fewer, one whose title doesn't say native is not read, and a description row naming a function it leaves
   alone counts it. A pull request that changed after the map last read it and merged before the next read
