@@ -147,6 +147,10 @@ class Affected(unittest.TestCase):
                                    ' fn f<\'a>() {} let r = r#"kept "// kept"#; let e = \'\\\'\'; let g = "kept";')
         self.assertNotIn("gone", text)
         self.assertEqual(text.count("kept"), 3, text)
+        # (a raw C string with a quote and // in it: what follows on the line is still code)
+        text = ra.without_comments('let c = cr#"a " // b"#; let p = "host/zs.c"; // gone')
+        self.assertIn('"host/zs.c"', text)
+        self.assertNotIn("gone", text)
 
     def test_no_deps_metadata(self):
         # (cargo metadata --no-deps: no resolve, the members' path dependencies give who uses whom)

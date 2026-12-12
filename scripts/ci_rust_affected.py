@@ -230,11 +230,11 @@ class Workspace:
 
 def without_comments(text: str) -> str:
     """Rust text without its comments (// to the line's end, nested /* */, so the doc comments /// //! /** /*! too): a
-    file named only in a comment is not read. Strings (plain, byte, raw r#"..."#) and char literals are kept as they are,
+    file named only in a comment is not read. Strings (plain, byte, raw r#"..."#, br and cr) and char literals are kept as they are,
     a // or /* in them included; a ' that starts no char literal is a lifetime's"""
     out: list[str] = []
     i, n = 0, len(text)
-    raw = re.compile(r'b?r(#*)"')
+    raw = re.compile(r'[bc]?r(#*)"')
     char = re.compile(r"'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]{1,8}\}|.)|[^\\'\n])'")
     while i < n:
         c = text[i]
@@ -251,7 +251,7 @@ def without_comments(text: str) -> str:
                 else:
                     i += 1
             out.append(" ")
-        elif c in "rb" and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")) and raw.match(text, i):
+        elif c in "rbc" and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")) and raw.match(text, i):
             m = raw.match(text, i)
             end = text.find('"' + m.group(1), m.end())
             end = n if end < 0 else end + 1 + len(m.group(1))
