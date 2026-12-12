@@ -19,6 +19,14 @@ async function playing(game: FakeGame, flags: { [name: string]: number }, fixtur
 
 const said = (game: FakeGame) => game.logs.map((l) => l.text);
 
+/** The buttons of a mod's debug page that show no words: the kit's Button draws its children, and its `label` is
+ *  only its name for the help box, so a Button given a label alone is an empty box. */
+const emptyButtons = (game: FakeGame, mod: string): string[] =>
+  game.ui
+    .findAll({ kind: "Pressable" })
+    .filter((b) => b.mod === game.ui.debugPage(mod)!.mod && b.props?.label && !game.ui.text(b).trim())
+    .map((b) => String(b.props?.label));
+
 async function rollFromThePage(game: FakeGame): Promise<void> {
   game.ui.openDebug();
   await game.frames(5);
@@ -61,5 +69,13 @@ export default {
     assert.equal(game.flag("Event.TestDoorOpen"), 1);
     await game.frames(300);
     assert.equal(said(game).filter((l) => l.startsWith("finale: the credits roll (")).length, 1, "once");
+  },
+
+  "every button of the debug page shows its words, not an empty box": async (game: FakeGame, assert) => {
+    await playing(game, {});
+    game.ui.openDebug();
+    await game.frames(5);
+    assert.ok(game.ui.findAll({ kind: "Pressable", label: "Roll the credits" }).length, "its button");
+    assert.deepEqual(emptyButtons(game, game.manifest.id), [], "every button shows its words");
   },
 } satisfies Tests;

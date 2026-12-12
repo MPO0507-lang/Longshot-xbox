@@ -39,7 +39,9 @@ function Debug() {
             onPress={() =>
               setSaid(rollCredits() ? "Rolling: close this page." : "Not now: in play only, and not while they roll.")
             }
-          />
+          >
+            Roll the credits
+          </Button>
           <Text>{said}</Text>
         </Section>
       ) : null}
