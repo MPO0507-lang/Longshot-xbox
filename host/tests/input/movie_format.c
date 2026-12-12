@@ -262,7 +262,38 @@ int movie_format_main(void) {
     movie_tape_free(&t);
     memset(&t, 0, sizeof t);
     CHECK(movie_parse_line(&t, "{\"format\":\"ls-input-recording/1\"}") == -1);   /* (version 1: refused) */
-    CHECK(movie_parse_line(&t, "{\"format\":\"ls-input-recording/3\"}") == -1);
+    CHECK(movie_parse_line(&t, "{\"format\":\"ls-input-recording/4\"}") == -1);
+    {   /* a teleport's own arrival: format 3 only; each field read in full or the line refused, never taken as missing */
+        MovieTape t2;
+        memset(&t2, 0, sizeof t2);
+        CHECK(movie_parse_line(&t2, "{\"format\":\"ls-input-recording/2\"}") == 1 && t2.version == 2);
+        CHECK(movie_parse_line(&t2, "{\"f\":1,\"cmd\":\"action\",\"a\":1001}") == 1);
+        CHECK(movie_parse_line(&t2, "{\"f\":2,\"cmd\":\"action\",\"a\":1001,\"e\":1}") == -1);   /* (an arrival in format 2) */
+        CHECK(movie_parse_line(&t2, "{\"f\":2,\"cmd\":\"action\",\"a\":1001,\"map\":\"M\",\"at\":\"S\"}") == -1);
+        movie_tape_free(&t2);
+        memset(&t2, 0, sizeof t2);
+        CHECK(movie_parse_line(&t2, "{\"format\":\"" MOVIE_FORMAT_ENTRANCE "\"}") == 1 && t2.version == 3);
+        CHECK(movie_parse_line(&t2, "{\"f\":1,\"cmd\":\"action\",\"a\":1001,\"map\":\"HyruleField_Child\",\"at\":\"FindCuccoStartPos\"}") == 1);
+        CHECK(t2.naction == 1 && !strcmp(t2.action[0].map, "HyruleField_Child") && !strcmp(t2.action[0].at, "FindCuccoStartPos") &&
+              !t2.action[0].e);
+        CHECK(movie_parse_line(&t2, "{\"f\":2,\"cmd\":\"action\",\"a\":1001,\"e\":1}") == 1 && t2.action[1].e == 1);
+        CHECK(movie_parse_line(&t2, "{\"f\":3,\"cmd\":\"action\",\"a\":1001,\"e\": 2 }") == 1 && t2.action[2].e == 2);
+        static const char *bad[] = {
+            "{\"f\":4,\"cmd\":\"action\",\"a\":1001,\"map\":1,\"at\":2}",                 /* (names as numbers) */
+            "{\"f\":4,\"cmd\":\"action\",\"a\":1001,\"map\":\"M\"}",                       /* (map alone) */
+            "{\"f\":4,\"cmd\":\"action\",\"a\":1001,\"map\":\"M\",\"at\":\"a b\"}",       /* (a mark the names lack) */
+            "{\"f\":4,\"cmd\":\"action\",\"a\":1001,\"map\":\"M\",\"at\":\"S\",\"e\":1}", /* (both) */
+            "{\"f\":4,\"cmd\":\"action\",\"a\":1001,\"e\":1.5}",                           /* (not a whole number) */
+            "{\"f\":4,\"cmd\":\"action\",\"a\":1001,\"e\":1e2}",
+            "{\"f\":4,\"cmd\":\"action\",\"a\":1001,\"e\":\"1\"}",
+            "{\"f\":4,\"cmd\":\"action\",\"a\":1001,\"e\":+1}",
+            "{\"f\":4,\"cmd\":\"action\",\"a\":1001,\"e\":0}",                             /* (one not held) */
+            "{\"f\":4,\"cmd\":\"action\",\"a\":1001,\"e\":65536}",
+        };
+        for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) CHECK(movie_parse_line(&t2, bad[i]) == -1);
+        CHECK(t2.naction == 3);
+        movie_tape_free(&t2);
+    }
     {   /* a view's block round trip; an older line (yaw and pitch only) still reads */
         uint32_t w[MOVIE_VIEW_WORDS];
         for (int i = 0; i < MOVIE_VIEW_WORDS; i++) w[i] = 0x40a00000u + (uint32_t)i * 0x1001u;

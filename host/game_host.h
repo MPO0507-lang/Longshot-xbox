@@ -460,9 +460,11 @@ void hos_input_movie_action_taken(int a);
 /* The action the game took, recorded with its own arrival (a teleport to a mod's entrance: its map and start position,
    NULL for none; e its id in game-core's travel.rs ROUTE_ENTRANCES, 0 for one not in it, what a route holds). */
 void hos_input_movie_action_taken_at(int a, const char *map, const char *at, int e);
-/* The arrival recorded with the action hos_input_movie_action gave last, taken (once): 1 with its map and start
-   position, 2 with *e its route entrance id; 0 for none. */
-int hos_input_movie_action_entrance(char *map, int map_cap, char *at, int at_cap, int *e);
+/* hos_input_movie_action, with the arrival recorded with the action it gives, read together: *kind 1 with map and at
+   its map and start position, 2 with *e its route entrance id, 0 for none. */
+int hos_input_movie_action_arrival(int live, int *dropped, char *map, int map_cap, char *at, int at_cap, int *e, int *kind);
+/* The action given this frame could not be taken (a route entrance this build lacks): the replay diverges at once. */
+void hos_input_movie_action_unresolved(int a, const char *why);
 /* Link's position and facing (radians, atan2 of his facing's x and z; NaN when not read) after his update: 1 with
    `to` when he is to be put there, and `*to_face` the facing to turn him to (NaN: left as it is). */
 int hos_input_movie_link(const float pos[3], float face, const float *vel, float to[3], float *to_face, float to_vel[3],

@@ -26,9 +26,10 @@ GOOD = [line(**HEAD),
         line(f=5, cmd="motion", n=103, dt=5000000, v=[0.5] * 18),
         line(f=5, cmd="gyro", c=29, i=0, live=3, top=103, upto=3),
         line(f=12, cmd="action", a=1005),
-        line(f=14, cmd="action", a=1001, e=1),
         line(f=40, cmd="anchor", n=0, gap=21),
         line(f=0, cmd="frames", count=19, reads=2, read=0)]
+# (format 3: a route whose teleport to a mod's entrance holds its id, the teleport through the entrance's destination)
+GOOD3 = [line(**dict(HEAD, format="ls-input-recording/3"))] + GOOD[1:] + [line(f=44, cmd="action", a=1001, e=1)]
 BAD = {
     "a view's guest words": GOOD[:5] + [line(f=0, cmd="view", n=0, i=0, yaw=5.25, pitch=0, w="c2aa0000" * 14)],
     "the camera's inputs": GOOD[:5] + [line(f=0, cmd="view", n=0, i=0, yaw=5.25, pitch=0, **{"in": "0" * 104})],
@@ -37,10 +38,14 @@ BAD = {
     "a note's text": GOOD + [line(f=1, cmd="note", text="anything")],
     "a stray field": GOOD + [line(f=1, cmd="mark", n=1, i=0, pos=[0, 0, 0], extra=1)],
     "a text where a number goes": GOOD + [line(f=1, cmd="action", a="1005")],
-    "an entrance by its names": GOOD + [line(f=15, cmd="action", a=1001, map="HyruleField_Child", at="FindCuccoStartPos")],
-    "an entrance not held (0)": GOOD + [line(f=15, cmd="action", a=1001, e=0)],
-    "an entrance not in the table": GOOD + [line(f=15, cmd="action", a=1001, e=999)],
-    "an entrance by a text": GOOD + [line(f=15, cmd="action", a=1001, e="1")],
+    "an entrance by its names": GOOD3 + [line(f=45, cmd="action", a=1001, map="HyruleField_Child", at="FindCuccoStartPos")],
+    "an entrance not held (0)": GOOD3 + [line(f=45, cmd="action", a=1001, e=0)],
+    "an entrance not in the table": GOOD3 + [line(f=45, cmd="action", a=1001, e=999)],
+    "an entrance by a text": GOOD3 + [line(f=45, cmd="action", a=1001, e="1")],
+    "an entrance on an age switch": GOOD3 + [line(f=45, cmd="action", a=999, e=1)],
+    "an entrance on another destination's teleport": GOOD3 + [line(f=45, cmd="action", a=1005, e=1)],
+    "an entrance in a format 2 file": GOOD + [line(f=44, cmd="action", a=1001, e=1)],
+    "a version 4 header": [line(**dict(HEAD, format="ls-input-recording/4"))] + GOOD[1:],
     "a word in buttons": GOOD + [line(f=20, cmd="pad", frames=1, bits="0x0", buttons="a secret", lx=0, ly=0, rx=0, ry=0)],
     "a full recording's header": [line(**dict(HEAD, profile="full"))] + GOOD[1:],
     "a save not in the repository": [line(**dict(HEAD, save="my-own-adventure"))] + GOOD[1:],
@@ -58,14 +63,22 @@ BAD = {
 class Routes(unittest.TestCase):
     def test_the_checker(self):
         self.assertEqual(routes.check_lines(GOOD, SAVES), [])
+        self.assertEqual(routes.check_lines(GOOD3, SAVES), [])
         for what, lines in BAD.items():
             self.assertTrue(routes.check_lines(lines, SAVES), what)
 
     def test_the_route_entrance_table(self):
-        # (game-core's travel.rs ROUTE_ENTRANCES, read as the checker reads it: the ids a route's action may hold)
-        self.assertIn(1, routes.route_entrances())
-        self.assertEqual(routes.check_lines(GOOD, SAVES, entrances=set()), ["line 11 (action): entrance 1 is not in the "
+        # (game-core's travel.rs ROUTE_ENTRANCES, read as the checker reads it: the ids a route's action may hold, each
+        # with the destination its teleport goes through)
+        self.assertEqual(routes.route_entrances().get(1), 1)
+        self.assertEqual(routes.check_lines(GOOD3, SAVES, entrances={}), ["line 13 (action): entrance 1 is not in the "
                          "route entrance table (game-core travel.rs ROUTE_ENTRANCES)"])
+        self.assertEqual(routes.check_lines(GOOD3[:-1] + [line(f=44, cmd="action", a=1005, e=1)], SAVES),
+                         ["line 13 (action): entrance 1 belongs to the teleport through destination 1 (action 1001), "
+                          "not to action 1005"])
+        # (a teleport's action is 1000 + its destination, as game-core's debug.rs numbers it)
+        debug = (ROOT / "game" / "crates" / "game-core" / "src" / "debug.rs").read_text(encoding="utf-8")
+        self.assertIn("pub const TELEPORT_ACTION: i32 = %d;" % routes.TELEPORT_ACTION, debug)
 
     def test_committed_routes(self):
         folder = ROOT / "assets" / "routes"

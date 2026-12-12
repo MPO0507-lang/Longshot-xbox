@@ -64,6 +64,12 @@
          the Insert menu, HOS_INPUT_LIVE's !cheat or the control bridge): 2 Mark, 3 Return, 100-123 the hour, 200-348 a
          pouch, 999 the age, 1000 + i a teleport, 3000 + an item's edit. A replay takes the live ones no more and gives
          these at their frame
+     {"f":F,"cmd":"action","a":A,"map":"M","at":"S"}, {"f":F,"cmd":"action","a":A,"e":E}
+         a teleport to a mod's entrance (world.travel's): a full recording its map and start position, a route its id E
+         in game-core's travel.rs ROUTE_ENTRANCES (0: one the recording could not hold, refused). Only in format 3: the
+         first such line makes the header's "ls-input-recording/2" "ls-input-recording/3" in place, so a build before
+         them, which reads format 2 alone, refuses the file and never plays the teleport to the default arrival; a
+         recording without them stays format 2, as ls-workbench reads it
      {"f":F,"cmd":"option","id":I,"v":V}
          a game setting by its old number (MOVIE_OPTION_IDS: heart protection, flight, the free camera, Link's speed,
          damage taken: the cheats and Damage taken system mods') as it was from frame F: each at frame 0, then at each
@@ -85,6 +91,10 @@
 #include <string.h>
 
 #define MOVIE_FORMAT "ls-input-recording/2"
+/* (format 3: format 2 with a teleport's own arrival on its action lines (map and at, or e). The writer begins every
+   file as format 2 and makes the header's version digit 3, in place, at its first such line) */
+#define MOVIE_FORMAT_ENTRANCE "ls-input-recording/3"
+#define MOVIE_FORMAT_DIGIT_AT (sizeof "{\"format\":\"" - 1 + sizeof MOVIE_FORMAT - 2)   /* (the digit's byte in the file) */
 #define MOVIE_RUN_MAX 600u   /* (flush a held pad on the first read 600 ticks or more from its start) */
 #define MOVIE_MOTION_FLOATS 18
 #define MOVIE_CALLS_MAX 1000   /* (a hook's calls in one frame, at most: `i` past it refuses the line) */
@@ -585,6 +595,7 @@ typedef struct {
     size_t cursor;       /* (the entry the last lookup ended at: frames come in order) */
     uint32_t end;        /* (one past the last frame any run covers) */
     int header;          /* (the first line was the format's header) */
+    int version;         /* (its format: 2, or 3 when its actions may hold their own arrival) */
     char from[16];       /* (the header's "from": where frame 0 is, "boot" or "play") */
     char map[64];        /* (the header's "map": where Link was at the start, "" when not known) */
     char age[16];        /* (the header's "age": "child" or "adult" at the start, "" when not known) */
@@ -670,6 +681,17 @@ static inline int movie_long_in(const char *line, const char *key, long long lo,
     return movie_json_long(line, key, v) && *v >= lo && *v <= hi;
 }
 
+/* (key's value an integer in [lo, hi] and nothing else: no fraction or exponent ("e":1.5 is refused, not 1), no sign
+   but '-') */
+static inline int movie_int_exact(const char *line, const char *key, long long lo, long long hi, long long *v) {
+    const char *p = movie_json_at(line, key);
+    if (!p || !(*p == '-' || (*p >= '0' && *p <= '9'))) return 0;
+    char *end;
+    *v = strtoll(p, &end, 10);
+    while (*end == ' ' || *end == '\t') end++;
+    return end != p && (*end == ',' || *end == '}') && *v >= lo && *v <= hi;
+}
+
 /* (a line's "i", its hook's call within the frame: 0 when it has none; -1 when out of range) */
 static inline int movie_call_of(const char *line, uint32_t *i) {
     long long v = 0;
@@ -685,7 +707,9 @@ static inline int movie_parse_line(MovieTape *t, const char *line) {
     if (*line != '{') return -1;
     char text[64];
     if (!t->header) {
-        if (!movie_json_text(line, "format", text, sizeof text) || strcmp(text, MOVIE_FORMAT)) return -1;
+        if (!movie_json_text(line, "format", text, sizeof text)) return -1;
+        t->version = !strcmp(text, MOVIE_FORMAT) ? 2 : !strcmp(text, MOVIE_FORMAT_ENTRANCE) ? 3 : 0;
+        if (!t->version) return -1;
         t->header = 1;
         if (!movie_json_text(line, "from", t->from, sizeof t->from)) snprintf(t->from, sizeof t->from, "boot");
         if (!movie_json_text(line, "map", t->map, sizeof t->map)) t->map[0] = 0;
@@ -811,14 +835,19 @@ static inline int movie_parse_line(MovieTape *t, const char *line) {
         memset(&m, 0, sizeof m);
         if (!movie_long_in(line, "a", 1, 0x7fffffff, &a)) return -1;
         m.f = (uint32_t)f, m.a = (int32_t)a;
-        /* (its own arrival: map and at both or neither, or a route's entrance id, not 0 (one not held), never both) */
-        const int has_map = movie_json_text(line, "map", m.map, sizeof m.map), has_at = movie_json_text(line, "at", m.at, sizeof m.at);
-        if (has_map != has_at ||
-            (has_map && (!movie_entrance_name_ok(m.map, sizeof m.map) || !movie_entrance_name_ok(m.at, sizeof m.at))))
+        /* (its own arrival, format 3 only: map and at both or neither, each a whole string of the names' marks; or a
+           route's entrance id, an integer from 1 (0: one not held), never both. A field there but not read is refused,
+           never taken as missing) */
+        const int has_map = movie_json_at(line, "map") != NULL, has_at = movie_json_at(line, "at") != NULL,
+                  has_e = movie_json_at(line, "e") != NULL;
+        if ((has_map || has_at || has_e) && t->version < 3) return -1;
+        if (has_map != has_at || (has_map && has_e)) return -1;
+        if (has_map && (!movie_json_text(line, "map", m.map, sizeof m.map) || !movie_json_text(line, "at", m.at, sizeof m.at) ||
+                        !movie_entrance_name_ok(m.map, sizeof m.map) || !movie_entrance_name_ok(m.at, sizeof m.at)))
             return -1;
-        if (movie_json_at(line, "e")) {
+        if (has_e) {
             long long e;
-            if (has_map || !movie_long_in(line, "e", 1, 0xffff, &e)) return -1;
+            if (!movie_int_exact(line, "e", 1, 0xffff, &e)) return -1;
             m.e = (uint16_t)e;
         }
         if (t->naction && m.f < t->action[t->naction - 1].f) return -1;

@@ -39,17 +39,59 @@ pub fn playing() -> bool {
 /// unless a recording plays, which gives its own; and whether the live one was dropped for it.
 #[must_use]
 pub fn action(live: i32) -> (i32, bool) {
+    let (a, dropped, _) = action_arrival(live);
+    (a, dropped)
+}
+
+/// [`action`], with the arrival the recording holds for the action it gives (a playback's teleport to a mod's
+/// entrance), read with it in one call: a stop of the playback between two calls cannot part them.
+#[must_use]
+pub fn action_arrival(live: i32) -> (i32, bool, Option<RecordedEntrance>) {
     #[cfg(not(feature = "fake"))]
     {
-        let mut dropped = 0;
-        // SAFETY: dropped is a local.
-        let a = unsafe { crate::ffi::hos_input_movie_action(live, &raw mut dropped) };
-        (a, dropped != 0)
+        let (mut dropped, mut e, mut kind) = (0, 0i32, 0);
+        let (mut m, mut a) = ([0u8; 64], [0u8; 128]);
+        // SAFETY: every pointer is to a local, the buffers of the sizes given.
+        let code = unsafe {
+            crate::ffi::hos_input_movie_action_arrival(
+                live,
+                &raw mut dropped,
+                m.as_mut_ptr().cast(),
+                64,
+                a.as_mut_ptr().cast(),
+                128,
+                &raw mut e,
+                &raw mut kind,
+            )
+        };
+        let text =
+            |b: &[u8]| String::from_utf8_lossy(&b[..b.iter().position(|&c| c == 0).unwrap_or(b.len())]).into_owned();
+        let arrival = match kind {
+            1 => Some(RecordedEntrance::Named { map: text(&m), start: text(&a) }),
+            2 => u16::try_from(e).ok().map(RecordedEntrance::RouteId),
+            _ => None,
+        };
+        (code, dropped != 0, arrival)
     }
     #[cfg(feature = "fake")]
     {
-        (live, false)
+        (live, false, None)
     }
+}
+
+/// The action [`action_arrival`] gave this frame could not be taken here (a route's entrance this build's table
+/// lacks): the playback counts it as not given and diverges at once, saying `why`.
+pub fn action_unresolved(action: i32, why: &str) {
+    #[cfg(not(feature = "fake"))]
+    {
+        let why = std::ffi::CString::new(why.replace('\0', " ")).unwrap_or_default();
+        // SAFETY: why is a NUL-terminated string that outlives the call.
+        unsafe {
+            crate::ffi::hos_input_movie_action_unresolved(action, why.as_ptr());
+        }
+    }
+    #[cfg(feature = "fake")]
+    let _ = (action, why);
 }
 
 /// The action the game took at Link's update, for a recording (0 none).
@@ -100,36 +142,6 @@ pub enum RecordedEntrance {
     RouteId(u16),
 }
 
-/// The arrival recorded with the action [`action`] gave last (a playback's teleport to a mod's entrance), once; `None`
-/// for none.
-#[must_use]
-pub fn action_entrance() -> Option<RecordedEntrance> {
-    #[cfg(not(feature = "fake"))]
-    {
-        let (mut m, mut a, mut e) = ([0u8; 64], [0u8; 128], 0i32);
-        // SAFETY: both buffers are locals of the sizes given, e a local.
-        let has = unsafe {
-            crate::ffi::hos_input_movie_action_entrance(
-                m.as_mut_ptr().cast(),
-                64,
-                a.as_mut_ptr().cast(),
-                128,
-                &raw mut e,
-            )
-        };
-        let text =
-            |b: &[u8]| String::from_utf8_lossy(&b[..b.iter().position(|&c| c == 0).unwrap_or(b.len())]).into_owned();
-        match has {
-            1 => Some(RecordedEntrance::Named { map: text(&m), start: text(&a) }),
-            2 => u16::try_from(e).ok().map(RecordedEntrance::RouteId),
-            _ => None,
-        }
-    }
-    #[cfg(feature = "fake")]
-    {
-        None
-    }
-}
 
 /// Link's position, facing (radians, `atan2` of his facing's x and z; `None` when not read) and velocity after his
 /// update, recorded as a mark or held to the recording's: where to put him, and how, when a replay asks for it.

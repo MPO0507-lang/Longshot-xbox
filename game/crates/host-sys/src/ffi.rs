@@ -382,18 +382,14 @@ unsafe extern "C" {
     pub fn hos_input_movie_action(live: c_int, dropped: *mut c_int) -> c_int;
     /// The action the game took, recorded (0 none).
     pub fn hos_input_movie_action_taken(a: c_int);
-    /// The action the game took, recorded with its own arrival (a teleport to a mod's entrance; null for none), `e`
-    /// its route entrance id (0: not in the table).
+    /// The action the game took, recorded with its own arrival (a teleport to a mod's entrance: its map and start position,
+    /// NULL for none; e its id in game-core's travel.rs ROUTE_ENTRANCES, 0 for one not in it, what a route holds).
     pub fn hos_input_movie_action_taken_at(a: c_int, map: *const c_char, at: *const c_char, e: c_int);
-    /// The arrival recorded with the action given last, taken once: 1 with its map and start position, 2 with `*e`
-    /// its route entrance id, 0 for none.
-    pub fn hos_input_movie_action_entrance(
-        map: *mut c_char,
-        map_cap: c_int,
-        at: *mut c_char,
-        at_cap: c_int,
-        e: *mut c_int,
-    ) -> c_int;
+    /// hos_input_movie_action, with the arrival recorded with the action it gives, read together: *kind 1 with map and at
+    /// its map and start position, 2 with *e its route entrance id, 0 for none.
+    pub fn hos_input_movie_action_arrival(live: c_int, dropped: *mut c_int, map: *mut c_char, map_cap: c_int, at: *mut c_char, at_cap: c_int, e: *mut c_int, kind: *mut c_int) -> c_int;
+    /// The action given this frame could not be taken (a route entrance this build lacks): the replay diverges at once.
+    pub fn hos_input_movie_action_unresolved(a: c_int, why: *const c_char);
     /// Link's position and facing (radians, atan2 of his facing's x and z; NaN when not read) after his update: 1 with
     /// `to` when he is to be put there, and `*to_face` the facing to turn him to (NaN: left as it is).
     pub fn hos_input_movie_link(pos: *const f32, face: f32, vel: *const f32, to: *mut f32, to_face: *mut f32, to_vel: *mut f32, exact: *mut c_int) -> c_int;

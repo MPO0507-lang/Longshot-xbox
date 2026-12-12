@@ -296,16 +296,17 @@ int movie_glue_main(int argc, char **argv) {
             const float face = getenv("FACE") ? (face_drift ? 0.3f : 0.0f) : NAN;
             float to[3], to_face, to_vel[3];
             int exact, dropped = 0;   /* (the Debug tools, before the marks: as game_update_player_cheats before the link hook) */
-            const int live = fr == action_at + (scramble ? 3 : 0) ? 1005 : 0;
-            const int act = hos_input_movie_action(live, &dropped);
+            /* (a teleport: 1005, or with ACTIONENT 1001, the one through Hyrule Field, its entrance's destination) */
+            const int code = ent_map[0] ? 1001 : 1005;
+            const int live = fr == action_at + (scramble ? 3 : 0) ? code : 0;
+            char gm[64], ga[128];
+            int ge = 0, kind = 0;
+            const int act = hos_input_movie_action_arrival(live, &dropped, gm, sizeof gm, ga, sizeof ga, &ge, &kind);
             if (act || dropped) printf("ACTION %d %d %d\n", fr, act, dropped);
-            if (act) {
-                char gm[64], ga[128];
-                int ge = 0;
-                const int kind = hos_input_movie_action_entrance(gm, sizeof gm, ga, sizeof ga, &ge);
-                if (kind) printf("ENTRANCE %d %d %s %s %d\n", fr, kind, gm[0] ? gm : "-", ga[0] ? ga : "-", ge);
-            }
-            if (ent_map[0] && act == 1005) hos_input_movie_action_taken_at(act, ent_map, ent_at, ent_id);
+            if (kind) printf("ENTRANCE %d %d %s %s %d\n", fr, kind, gm[0] ? gm : "-", ga[0] ? ga : "-", ge);
+            /* (UNRESOLVE: the game side could not take a route's entrance, as a table without its id) */
+            if (kind == 2 && getenv("UNRESOLVE")) hos_input_movie_action_unresolved(act, "test");
+            if (ent_map[0] && act == code) hos_input_movie_action_taken_at(act, ent_map, ent_at, ent_id);
             else hos_input_movie_action_taken(act);
             for (int call = 0; call < calls; call++)
                 if (hos_input_movie_link(pos, face, NULL, to, &to_face, to_vel, &exact)) {

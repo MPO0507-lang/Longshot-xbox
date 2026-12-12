@@ -219,15 +219,23 @@ A travel with `{ entrance }` (`game_core::travel::ask_teleport_at`) sends the sa
 in, the start, the event) is part of the queue's ask and moves out with it when Link's update takes it, and the
 teleport keeps it with the request once sent, for the follow-up's resend. The teleport refuses an entrance whose map is
 not the one Link's age goes to (`Refusal::EntranceElsewhere`, checked at the send, as his age may not be known at the
-ask). An input recording keeps it on the teleport's action line and a playback sends it again: a full recording by its
+ask), and one sent while Link's age cannot be read (`Refusal::AgeUnknown`: a plain teleport then takes the child's
+map, as before; an entrance is one age's map's own, so it is not sent on that guess). An input recording keeps it on the teleport's action line and a playback sends it again: a full recording by its
 names (`"map"`, `"at"`), a route by its id (`"e"`) in the repository's table, `game_core::travel::ROUTE_ENTRANCES`, as
-a route holds numbers only; a line with neither is a plain teleport. An entrance the recording cannot hold (a route's
-not in the table) is written as `"e":0` and logged: the route check and a playback refuse it, so it never plays as the
-destination's own arrival, and a route id the playing build's table lacks is not taken (logged; the playback then
-diverges). A teleport the game refuses at once (`Refusal`) is not recorded. An entrance without an event plays none (the destination's event belongs to
+a route holds numbers only, each row naming the destination its teleport goes through (`dest`, the first with the
+map, as `world.travel` takes it; the route check holds the line's action to it); a line with neither is a plain
+teleport. Such lines are format 3 (`ls-input-recording/3`): the game makes the header's version 3 in place at the first
+one, so a build that reads format 2 alone refuses the file rather than play the teleport to the default arrival; a
+recording without them stays format 2. The action and its arrival are given to the game side in one locked call, so a
+stop of the playback cannot part them. An entrance the recording cannot hold (a route's not in the table) is written as
+`"e":0` and logged: the route check and a playback refuse it, so it never plays as the destination's own arrival, and
+a route id the playing build's table lacks is not taken: logged, counted as not given, and the replay diverges at once
+(`hos_input_movie_action_unresolved`), so it never ends clean. A teleport the game refuses at once (`Refusal`) is not recorded. An entrance without an event plays none (the destination's event belongs to
 its own start position). In the game (kokiri-start): `HyruleField_Child` at `FindCuccoStartPos` arrives 276 m from the destination's
-`HyruleField_FrontOfLostWoodBridge`; a start position the map lacks is answered 0 by the event manager, twice (the
-request sent again), with nothing reserved, and Link stays; `KokiriForest_WarpFromInsideTheDekuTree` at
+`HyruleField_FrontOfLostWoodBridge`; a start position the map lacks has gone either way: answered 0 by the event
+manager, twice (the request sent again), with nothing reserved, and Link stays (`done: true` with a `why`); or taken
+(answered 1) with Link at the map's own arrival, as the plain travel (`done: true`, no `why`; travel-check,
+2026-12-11); `KokiriForest_WarpFromInsideTheDekuTree` at
 `WarpFromDekuTree` played nothing (no movie frame), the arrival's own event `Dm_SY_BancChangeArrive` replaced.
 
 *Earlier experiments (historical: an `event` is refused now, below).* The destination is the map of Link's age, so

@@ -69,6 +69,9 @@ pub const ENTRANCE_NAME_MAX: usize = 127;
 pub struct RouteEntrance {
     /// Its id in a route: kept for good, never renumbered or given to another entrance.
     pub id: u16,
+    /// The destination a teleport to it goes through (its action `1000 + dest`): the first with the map, the one
+    /// `world.travel` takes for a map's name.
+    pub dest: u16,
     /// The map (`NextBanc`).
     pub map: &'static str,
     /// The start position in it (`NextStartPos`).
@@ -78,19 +81,20 @@ pub struct RouteEntrance {
 /// The entrances a route may hold, the repository's table (issue 1113). A row is added, with the next id, for an
 /// entrance seen arriving in game (a `world.travel` with it settled `done` with no `why`); a route's teleport to one
 /// not here is written as entrance 0, which the route check and a playback refuse. `scripts/devtools/routes.py` reads
-/// the ids between the two marker lines.
+/// the rows between the two marker lines, and holds a route's entrance to its teleport's destination by `dest`.
 // route-entrances: begin
 #[rustfmt::skip] // (one row a line: the route checker reads them so)
 pub const ROUTE_ENTRANCES: &[RouteEntrance] = &[
     // (game-tests travel-check, 2026-12-11: Link arrives by the cucco pen)
-    RouteEntrance { id: 1, map: "HyruleField_Child", start: "FindCuccoStartPos" },
+    RouteEntrance { id: 1, dest: 1, map: "HyruleField_Child", start: "FindCuccoStartPos" },
 ];
 // route-entrances: end
 
-/// The route entrance id of a map's start position; `None` when the table lacks it.
+/// The route entrance id of a teleport through destination `dest` to a map's start position; `None` when the table
+/// lacks it, or holds it through another destination.
 #[must_use]
-pub fn route_entrance_id(map: &str, start: &str) -> Option<u16> {
-    ROUTE_ENTRANCES.iter().find(|e| e.map == map && e.start == start).map(|e| e.id)
+pub fn route_entrance_id(dest: usize, map: &str, start: &str) -> Option<u16> {
+    ROUTE_ENTRANCES.iter().find(|e| usize::from(e.dest) == dest && e.map == map && e.start == start).map(|e| e.id)
 }
 
 /// The route entrance of an id; `None` when the table lacks it (a route of a newer table, or a damaged one).
@@ -501,7 +505,7 @@ pub enum Refusal {
     /// The request's arg could not be built.
     #[error("the game's event request could not be built")]
     NotBuilt,
-    /// The age switch found no `Sequence_IsChildhood`.
+    /// The age switch, or a teleport to an entrance (one age's map's own), found no `Sequence_IsChildhood`.
     #[error("Link's age is not in the game's data (Sequence_IsChildhood not found)")]
     AgeUnknown,
     /// The age switch could not write `Sequence_IsChildhood`.
@@ -741,10 +745,19 @@ impl Traveller {
             log::info("cheats: teleport ignored while a map loads");
             return Err(Refusal::Loading);
         }
-        let child = child.or_else(|| child_now(mgr)).unwrap_or_else(|| {
-            log::info("cheats: Sequence_IsChildhood not found, using child maps");
-            true
-        });
+        // (a plain teleport with no age known takes the child's map, as before; an entrance is one age's map's own, so
+        // it is not sent on a guess: Link may be the adult, whose map lacks it)
+        let child = match child.or_else(|| child_now(mgr)) {
+            Some(child) => child,
+            None if arrive.is_some() => {
+                log::info("cheats: teleport to an entrance refused: Link's age is not known (Sequence_IsChildhood)");
+                return Err(Refusal::AgeUnknown);
+            }
+            None => {
+                log::info("cheats: Sequence_IsChildhood not found, using child maps");
+                true
+            }
+        };
         let age = if child { "child" } else { "adult" };
         let Some(to) = d.arrival(child) else {
             log::info(&format!("cheats: teleport {index} has no {age} map"));
@@ -2043,17 +2056,19 @@ mod tests {
             assert_eq!(usize::from(e.id), n + 1, "{e:?}");
             assert!(name(e.map) && name(e.start), "{e:?}: a name a recording writes as it is");
             assert!(e.start.len() <= ENTRANCE_NAME_MAX, "{e:?}");
-            // (a map of a destination's, of either age)
-            assert!(
-                (0..DESTINATIONS.len()).filter_map(destination_maps).any(|(c, a)| c == Some(e.map) || a == Some(e.map)),
-                "{e:?}: no destination's map"
+            // (its destination the first with its map, of either age: the one world.travel takes for the map's name)
+            assert_eq!(
+                DESTINATIONS.iter().position(|d| d.has_map(e.map)),
+                Some(usize::from(e.dest)),
+                "{e:?}: dest is not the first destination with its map"
             );
-            assert_eq!(route_entrance_id(e.map, e.start), Some(e.id), "{e:?}: twice");
+            assert_eq!(route_entrance_id(usize::from(e.dest), e.map, e.start), Some(e.id), "{e:?}: twice");
+            assert_eq!(route_entrance_id(usize::from(e.dest) + 1, e.map, e.start), None, "{e:?}: through another");
             assert_eq!(route_entrance(e.id), Some(e));
         }
         // (the one the game-tests arrived at)
-        assert_eq!(route_entrance_id("HyruleField_Child", "FindCuccoStartPos"), Some(1));
-        assert_eq!(route_entrance_id("HyruleField_Child", "NoSuchStartPos"), None);
+        assert_eq!(route_entrance_id(1, "HyruleField_Child", "FindCuccoStartPos"), Some(1));
+        assert_eq!(route_entrance_id(1, "HyruleField_Child", "NoSuchStartPos"), None);
         assert_eq!(route_entrance(0), None);
         assert_eq!(route_entrance(u16::MAX), None);
     }
@@ -2614,5 +2629,13 @@ mod tests {
             Err(Refusal::EntranceElsewhere(to.map))
         );
         assert_eq!(game.requests.get(), 2, "nothing sent");
+        // (Link's age not readable (no Sequence_IsChildhood): an entrance is one age's map's own, so it is not sent on
+        // the child's guess; a plain teleport still takes the child's map, as before)
+        fake::write_u32(0x8001_0000 + u64::from(layout::SEQ_IS_CHILDHOOD % 4) * 8, 0);
+        let named = Entrance { map: to.map.into(), start: Some("ClearJabuJabu".into()), boot: None };
+        assert_eq!(t.teleport_at(&mut GuestCtx::new(&mut raw), 0, d, Some(named)), Err(Refusal::AgeUnknown));
+        assert_eq!(game.requests.get(), 2, "nothing sent");
+        assert_eq!(t.teleport(&mut GuestCtx::new(&mut raw), 0, d).map(|s| s.map), Ok(to.map), "the child's map");
+        assert_eq!(game.requests.get(), 3);
     }
 }
