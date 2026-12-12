@@ -1,6 +1,6 @@
 # Save slots (`system/save-slots`)
 
-As many manual saves as you like and a set number of autosaves, picked or overwritten in the game's own save list. A
+Multiple manual saves and a set number of autosaves, picked or overwritten in the game's own save list. A
 core feature on the mod architecture: a built-in Rust mod ([system mods](../../../docs/modding/system-mods.md#built-in-rust-mods)),
 on for everyone, whose sites change the game's outcome on its worker threads and call the game's own functions, which no
 script may. A player who keeps one save sees nothing change.
@@ -47,7 +47,8 @@ Save as New their slots back: the autosaves already made stay where they are. Sa
 show blank under Load. When no slot with a heap fits an autosave the game would write (manual saves made before hold
 them, or the autosaves there are all protected by the game's same-place rule below their number), it goes where it went,
 past them, blank, rather than not at all; when the game's own rules refuse it, none is written, as before. Should
-autosaves made before hold every slot with a heap, Save goes past them too, blank, rather than over an autosave unasked.
+autosaves hold every slot with a heap, ordinary Save uses a free overflow slot. It leaves hidden saves intact.
+Overflow autosaves count toward the configured limit.
 Master Quest has none: no Save as New there, and its Save and autosaves go where they went, their cards blank, so that
 saving never stops.
 

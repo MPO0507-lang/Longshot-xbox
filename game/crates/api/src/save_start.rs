@@ -145,7 +145,7 @@ pub const SLOT_MAX: u32 = 99;
 pub const GAME_SLOTS: u32 = 6;
 /// The slots a quest has with the save slots mod (`game/mods/save-slots`): 50, the two quests taking turns past the
 /// game's six, so the folders run `slot_00` to `slot_99`.
-pub const SLOTS_PER_QUEST: u32 = 50;
+pub const SLOTS_PER_QUEST: u32 = QUEST_SLOTS;
 
 /// The folder the save slots mod gives a quest's slot (`logical`, 0 up): the game's own below [`GAME_SLOTS`], else the
 /// two quests taking turns (normal `12, 14, ... 98`, Master Quest `13, 15, ... 99`). The mod numbers the folders with
@@ -215,12 +215,12 @@ pub fn parse(value: Option<&str>) -> Result<Option<u32>, String> {
     }
 }
 
-/// A slot folder's number: `slot_<digits>` (any case on Windows, as its file search matches).
+/// A slot folder's number: `slot_NN` (any case on Windows, as its file search matches).
 pub fn slot_number(name: &str) -> Option<u32> {
     let head = name.get(..5)?;
     let ok = if cfg!(windows) { head.eq_ignore_ascii_case("slot_") } else { head == "slot_" };
     let digits = &name[5..];
-    (ok && !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())).then(|| digits.parse().ok()).flatten()
+    (ok && digits.len() == 2 && digits.bytes().all(|b| b.is_ascii_digit())).then(|| digits.parse().ok()).flatten()
 }
 
 /// Whether a slot folder holds a save: a `progress.sav` that is not empty.

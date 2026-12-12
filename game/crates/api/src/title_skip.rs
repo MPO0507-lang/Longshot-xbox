@@ -13,23 +13,11 @@
 //!    heap and are saves the title's list can show (#3509); with no slot asked, the newest of those. A slot asked for
 //!    keeps its contract, that save or none: one the list cannot show is `refused`, never swapped for another save.
 //!    None: `refused`, and nothing changes: the title as before.
-//! 2. **The graph** ([`served`], on the game's open of `Sequence/NormalTitle.module.ainb`, any loader thread): the file
-//!    the layers would serve, changed by [`content::ainb::title::skip_title`], written to `modcache/title-skip/` and
-//!    served in its place. A graph of another shape: `refused`, the game's file served, the title as always. Opens
-//!    after the pick get the game's file.
-//! 3. **The pick** ([`step`], once a frame on the main thread): once the title's graph has started, the save list's
-//!    pick of the slot ([`game_core::title::pick`]); the game then loads the save its own way. A save the list cannot
-//!    load — its record has no usable save (the game could not give that record a caption heap, so a save written into
-//!    it is a blank card, #3509), or the list is the other quest's — ends a slot the launcher asked for: `failed`, with
-//!    the reason in the log, and no other save picked in its place by the skip. That end is only at the pick, after
-//!    the title has gone, so the game then loads whatever its list last held, as on main: the skip never chooses
-//!    another save itself, but it cannot stop the game's own load. Only the automatic start (no slot asked, the newest
-//!    save the files hold) falls back: the newest usable save the list holds is picked in its place and said in the
-//!    log, as the list's own pick would have, and the skip names that save (its slot and file). The pick waits for the
-//!    list to be made and every record of it read; a list that is there but does not read its records within
-//!    [`SETTLE`] of its first sight, or a pick that cannot be made at all, or none within [`GIVE_UP`] of the changed
-//!    graph's serving, whichever is first: `failed` (the title is gone by then: the game loads what its list last
-//!    held, as on main, and the skip cannot stop that load, only never choose another save itself).
+//! 2. Explicit slots keep the interactive title graph. At its button wait, [`answer_explicit`] selects the
+//!    requested card before directing Continue to load. An unavailable card leaves the title interactive.
+//! 3. Automatic starts use [`served`] to skip the title. [`step`] selects the newest usable card once the list
+//!    is ready, with a 10-second settle deadline and a 90-second overall deadline. Once this graph is served,
+//!    a failed automatic pick can leave the game to load its previous selection.
 //!
 //! On a game build other than the one the pick's addresses are of ([`game_core::title::this_build`]): `refused`.
 //!
@@ -64,7 +52,7 @@ pub const SHOWN: u32 = 13;
 struct Skip {
     state: Option<TitleSkipState>,
     slot: Option<u32>,
-    /// The quest of the save to pick, `None` while the game's own slots alone are in play (no quest to tell apart).
+    /// The candidate's quest, even with the original six records per quest.
     quest: Option<bool>,
     /// The save's record in that quest's list.
     record: Option<u32>,
@@ -144,7 +132,7 @@ fn slots_loaded() -> bool {
     crate::system::loads_at_start(SLOTS_MOD)
 }
 
-/// The save to start in: `asked` (a slot in the newest save's profile), else the newest loadable one under `saves`.
+/// The save to start in: `asked` (a slot in the mounted account), else the newest loadable one under `saves`.
 /// `Err` says why there is none.
 pub fn choose(saves: &Path, asked: Option<u32>) -> Result<(u32, PathBuf), String> {
     choose_in(saves, asked, slots_loaded())
@@ -165,8 +153,7 @@ pub fn shown(master_quest: bool, record: u32, slots: bool) -> bool {
 /// heap, or Master Quest's) is refused, the title left as it is, as main left it: a slot asked for is that save or
 /// none, never another one in its place (BeanBot L2 on #3635).
 fn choose_in(saves: &Path, asked: Option<u32>, slots: bool) -> Result<(u32, PathBuf), String> {
-    let newest = save_start::newest_save(saves).ok_or("there is no saved game")?;
-    let profile = newest.path.parent().and_then(Path::parent).ok_or("the newest save is not in a slot folder")?;
+    let profile = saves.join("save").join(save_start::ACCOUNT);
     let dirs: Vec<PathBuf> = std::fs::read_dir(profile)
         .map_err(|_| "the save folder cannot be read")?
         .filter_map(Result::ok)
@@ -259,8 +246,8 @@ fn skip_in(saves: &Path, asked: Result<Option<u32>, String>, slots: bool) -> Tit
             ));
             s.state = Some(TitleSkipState::Waiting);
             s.slot = Some(n);
-            // (with the mod off, the game's own records alone: no quest to tell apart, and the pick has six)
-            s.quest = slots.then_some(master_quest);
+            // The same logical index in Master Quest names a different save even without Save slots.
+            s.quest = Some(master_quest);
             s.record = Some(record);
             s.records = if slots { save_start::SLOTS_PER_QUEST } else { SLOTS };
             s.fallback = asked.is_none();
@@ -289,7 +276,12 @@ pub fn served(rel: &str, source: impl FnOnce() -> Option<PathBuf>) -> Option<Pat
         return None;
     }
     {
-        let s = lock();
+        let mut s = lock();
+        if !s.fallback {
+            // Let the original graph reach its interactive button wait.
+            s.since.get_or_insert_with(Instant::now);
+            return None;
+        }
         match s.state {
             Some(TitleSkipState::Waiting | TitleSkipState::Changed) => {}
             _ => return None,
@@ -345,6 +337,64 @@ fn change_graph(rel: &str, source: impl FnOnce() -> Option<PathBuf>) -> Result<(
     Ok((file, from))
 }
 
+/// An explicit slot uses the ordinary title graph. At its button wait, pick
+/// the card first. Only a successful selection may redirect Continue to load.
+/// Returning false leaves the game's normal input processing in control.
+pub fn answer_explicit(g: &mut guest::GuestCtx<'_>) -> bool {
+    use game_core::{title, title_menu};
+    if !LIVE.load(Ordering::Acquire) || !title_menu::waiting(g.x(0)) {
+        return false;
+    }
+    let (slot, quest, record, records) = {
+        let s = lock();
+        if s.fallback || s.state != Some(TitleSkipState::Waiting) || s.since.is_none() {
+            return false;
+        }
+        let (Some(slot), Some(record)) = (s.slot, s.record) else { return false };
+        (slot, s.quest, record, s.records)
+    };
+    if expired() {
+        return false;
+    }
+    let pick = title::pick(g, quest, record, records, false);
+    let mut s = lock();
+    if s.state != Some(TitleSkipState::Waiting) {
+        return false;
+    }
+    match pick {
+        title::Pick::Picked => {
+            let route = |graph: &[u8]| content::ainb::title::continue_route(graph).ok();
+            if title_menu::answer_selected(g, route, record) {
+                host_sys::log::info(&format!("skip title: slot_{slot:02} is picked: the game loads it"));
+                s.state = Some(TitleSkipState::Picked);
+                LIVE.store(false, Ordering::Release);
+                return true;
+            }
+            s.end(TitleSkipState::Refused, "the title's Continue button could not be answered");
+        }
+        title::Pick::Cannot(why) => s.end(TitleSkipState::Refused, format!("slot_{slot:02}: {why}")),
+        _ => s.end(TitleSkipState::Refused, "the requested record is not ready at the title"),
+    }
+    false
+}
+
+/// Check before calling the guest setter, including the first ready frame.
+fn expired() -> bool {
+    let mut s = lock();
+    if !matches!(s.state, Some(TitleSkipState::Waiting | TitleSkipState::Changed)) {
+        return true;
+    }
+    let now = Instant::now();
+    let Some(deadline) = overdue(now, s.since, s.unready.unwrap_or(now)) else { return false };
+    let why = match deadline {
+        Deadline::Settle => "the save list did not read its records within 10 s of its first sight",
+        Deadline::GiveUp => "the title skip exceeded 90 s",
+    };
+    let state = if s.state == Some(TitleSkipState::Changed) { TitleSkipState::Failed } else { TitleSkipState::Refused };
+    s.end(state, why);
+    true
+}
+
 /// Once a frame on the main thread: the pick, once the title has started; the game's code called with the lock let go.
 pub fn step(caller: &mut impl game_core::call::Caller) {
     if !LIVE.load(Ordering::Acquire) {
@@ -354,16 +404,21 @@ pub fn step(caller: &mut impl game_core::call::Caller) {
         let s = lock();
         (s.state, s.slot.unwrap_or_default(), s.quest, s.record.unwrap_or_default(), s.records, s.fallback, s.since)
     };
+    if expired() {
+        return;
+    }
+    if !fallback && state == Some(TitleSkipState::Waiting) && since.is_some() {
+        return; // The title's wait owns an explicit pick.
+    }
     let opened = game_core::title::opened();
     match state {
         Some(TitleSkipState::Waiting) if opened => {
             let mut s = lock();
-            if s.state == Some(TitleSkipState::Waiting) {
+            if s.state == Some(TitleSkipState::Waiting) && s.since.is_none() {
                 s.end(TitleSkipState::Refused, "the title started without its graph read through the mods' files");
             }
         }
         Some(TitleSkipState::Changed) => {
-            let late = since.is_some_and(|t| t.elapsed() >= GIVE_UP);
             let pick = if opened {
                 game_core::title::pick(caller, quest, record, records, fallback)
             } else {
@@ -395,19 +450,7 @@ pub fn step(caller: &mut impl game_core::call::Caller) {
                     LIVE.store(false, Ordering::Release);
                 }
                 game_core::title::Pick::Unready => {
-                    let now = Instant::now();
-                    let first = *s.unready.get_or_insert(now);
-                    match overdue(now, since, first) {
-                        Some(Deadline::Settle) => s.end(
-                            TitleSkipState::Failed,
-                            "the save list did not read its records within 10 s of its first sight",
-                        ),
-                        Some(Deadline::GiveUp) => s.end(
-                            TitleSkipState::Failed,
-                            "the save list did not read its records within 90 s of the changed title graph",
-                        ),
-                        None => {}
-                    }
+                    s.unready.get_or_insert_with(Instant::now);
                 }
                 game_core::title::Pick::Cannot(why) => {
                     s.unready = None;
@@ -418,15 +461,7 @@ pub fn step(caller: &mut impl game_core::call::Caller) {
                     let why = if fallback { why.to_owned() } else { format!("slot_{slot:02}: {why}") };
                     s.end(TitleSkipState::Failed, why);
                 }
-                game_core::title::Pick::NotYet if late => s.end(
-                    TitleSkipState::Failed,
-                    if opened {
-                        "the save list's records did not load within 90 s of the changed title graph"
-                    } else {
-                        "the title did not start within 90 s of the changed title graph"
-                    },
-                ),
-                game_core::title::Pick::NotYet => s.unready = None,
+                game_core::title::Pick::NotYet => {}
             }
         }
         _ => {}
@@ -479,7 +514,7 @@ mod tests {
     fn saves(name: &str, slots: &[(&str, bool)]) -> PathBuf {
         let root = std::env::temp_dir().join(format!("longshot-title-skip-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        let p = root.join("save").join("0123");
+        let p = root.join("save").join(save_start::ACCOUNT);
         for (i, (slot, caption)) in slots.iter().enumerate() {
             std::fs::create_dir_all(p.join(slot)).unwrap();
             std::fs::write(p.join(slot).join("progress.sav"), b"x").unwrap();
@@ -496,6 +531,25 @@ mod tests {
                 .unwrap();
         }
         root
+    }
+
+    #[test]
+    fn only_canonical_slots_of_the_mounted_account_can_start() {
+        let root = saves("mounted", &[("slot_24", true), ("slot_024", true)]);
+        let other = root.join("save/other/slot_04");
+        std::fs::create_dir_all(&other).unwrap();
+        for name in ["caption.sav", "progress.sav"] {
+            std::fs::write(other.join(name), b"x").unwrap();
+        }
+        assert_eq!(
+            choose_in(&root, None, true).unwrap().1,
+            root.join("save").join(save_start::ACCOUNT).join("slot_24/progress.sav")
+        );
+        assert!(choose_in(&root, Some(4), true).is_err());
+        assert_eq!(save_start::slot_number("slot_024"), None);
+        assert_eq!(save_start::slot_number("slot_6"), None);
+        assert_eq!(save_start::slot_number("SLOT_24"), cfg!(windows).then_some(24));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -519,7 +573,7 @@ mod tests {
             "slots-folders",
             &[("slot_05", true), ("slot_13", true), ("slot_26", true), ("slot_28", true), ("slot_100", true)],
         );
-        let dir = root.join("save").join("0123");
+        let dir = root.join("save").join(save_start::ACCOUNT);
         assert_eq!(loadable(&dir.join("slot_26")), Some(13), "slot_26 is the normal quest's record 13");
         assert_eq!(
             loadable(&dir.join("slot_28")),
@@ -596,12 +650,12 @@ mod tests {
         assert_eq!((got.state, got.slot), (TitleSkipState::Refused, Some(13)), "Master Quest's record 6: refused");
         reset();
         let _ = std::fs::remove_dir_all(&root);
-        // (the mod off: the game's own six folders, and no quest to tell apart)
+        // (the mod off: the game's own six Normal folders)
         let root = saves("wired-off", &[("slot_05", true)]);
         assert_eq!(skip_in(&root, Ok(Some(5)), false).slot, Some(5));
         {
             let s = lock();
-            assert_eq!(s.quest, None, "the mod off: no quest to tell apart");
+            assert_eq!(s.quest, Some(false), "the original six folders still belong to Normal");
             assert_eq!(s.record, Some(5));
             assert_eq!(s.records, SLOTS, "the game's own six records");
         }
@@ -655,6 +709,49 @@ mod tests {
         reset();
         let _ = std::fs::remove_dir_all(&root);
         host_sys::fake::reset();
+    }
+
+    #[test]
+    fn a_missing_screenshot_leaves_the_title_wait_unanswered() {
+        use game_core::{locations, title::fake::REC};
+        use host_sys::fake;
+        let _skip = SKIP_TESTS.lock().unwrap_or_else(PoisonError::into_inner);
+        reset();
+        let set = game_core::title::fake::game_with(true, &[(0, 2), (1, 12)], false);
+        let root = saves("explicit-picture", &[("slot_02", true), ("slot_24", true)]);
+        assert_eq!(skip_in(&root, Ok(Some(24)), true).state, TitleSkipState::Waiting);
+        assert_eq!(served(GRAPH, || panic!("must use the interactive graph")), None);
+        fake::write_u64(REC + 0x400 + 240, u64::MAX);
+        let node = 0x8600_0000;
+        let graph = node + 0x400;
+        fake::map(node, 0x1000);
+        locations::fake::set(locations::Location::title_waitNodeVtable, node + 0x300);
+        fake::write_u64(node, node + 0x300);
+        fake::write_u64(node + 8, node + 0x100);
+        fake::write_u64(node + 0x110, node + 0x200);
+        fake::write_u64(node + 0x210, graph);
+        fake::write_u32(graph, 0x2042_4941);
+        fake::write_u32(graph + 0x24, 0x100);
+        fake::write(graph + 0x100, b"NormalTitle.module\0");
+        let mut raw = guest::Ctx::zeroed();
+        raw.x[0] = node + 32;
+        raw.x[31] = game_core::title::fake::STACK + 0x8000;
+        assert!(!answer_explicit(&mut guest::GuestCtx::new(&mut raw)));
+        assert_eq!(state().state, TitleSkipState::Refused);
+        assert_eq!(set.get(), None);
+        assert_eq!(raw.x[0], node + 32);
+        reset();
+        let set = game_core::title::fake::game_with(true, &[(0, 2)], true);
+        assert_eq!(skip_in(&root, Ok(Some(2)), false).state, TitleSkipState::Waiting);
+        let quest = lock().quest;
+        assert!(matches!(
+            game_core::title::pick(&mut guest::GuestCtx::new(&mut raw), quest, 2, SLOTS, false),
+            game_core::title::Pick::Cannot(_)
+        ));
+        assert_eq!(set.get(), None, "Master Quest's slot 2 is folder 08");
+        std::fs::remove_dir_all(root).unwrap();
+        reset();
+        fake::reset();
     }
 
     /// #3509 (BeanBot L2 on #3635, at [`step`]): the graph already changed, so a slot asked for whose record the

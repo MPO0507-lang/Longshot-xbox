@@ -6,7 +6,7 @@
 //! (normal at +8, Master Quest at +72: `{num i32, max i32, ptrs}`). Its records are made later, one per place up to
 //! `max`, and the lists are as long as `max`. So the manager is allocated 16 bytes a slot bigger
 //! (`save.captionMgrSize`) and, once constructed, both arrays point into that tail with N places
-//! (`save.captionMgrMade`). Master Quest is not handled: `slot_06` and up are normal slots here as well.
+//! (`save.captionMgrMade`). Each quest has its own array and folder mapping.
 //!
 //! The list shows its entries on 6 reused cards; a card's base, hearts, Autosave badge and screenshot are drawn into a
 //! texture by a capture pane once, so a card reused for a 7th save kept the 1st's picture. The game re-arms a layout's
@@ -362,9 +362,15 @@ fn auto_choice(
         return Some(choose(&recs, i32::MAX)); // (no record with a heap, or all of them: as read)
     }
     let room = i32::try_from(kept.len()).unwrap_or(i32::MAX);
+    // An overflow save still counts toward the player's limit. At capacity
+    // let the full chooser rotate the oldest eligible save across both pools.
+    let total = recs.iter().filter(|r| r.usable && r.autosave == 1).count();
+    if many_manual && total >= auto_limit.max(1) as usize {
+        return Some(choose(&recs, i32::MAX));
+    }
     let auto = choose(&kept, room - 1);
     if auto.slot != -1 {
-        return Some(auto);
+        return Some(Auto { autos: total, ..auto });
     }
     // (no slot with a heap fits: the game's own choice over every slot, so that the cap never keeps an autosave the
     // game would write; -1, the game's rules refuse it too)
@@ -442,21 +448,22 @@ pub fn picked() -> i32 {
     }
 }
 
-/// The records the manual save's slot is chosen over: those of slots `0..n` of the manager's active array, within the
-/// slots with a caption heap ([`within_room`], #3509). Should autosaves hold every one of those (made before the cap,
-/// or by a run without it), all of them, as read: the Save then goes where the game sent it (the first slot no save
-/// holds, past them, a blank card) rather than over an autosave the player was never asked about.
-fn manual_records(mgr: u64, n: usize) -> Vec<Rec> {
+/// Only visible manuals are candidates for an implicit overwrite. If autosaves
+/// occupy every visible slot, an ordinary Save may use an empty overflow slot
+/// but must leave hidden saves alone, even if there is no room left.
+fn manual_choice(mgr: u64, n: usize, pick: i32, place: impl FnOnce() -> Option<String>) -> Option<i32> {
+    if pick >= 0 {
+        return Some(pick);
+    }
     let (recs, at) = read_records(mgr, n);
     let (kept, _) = within_room(recs.clone(), at, caption_room(mgr).unwrap_or(0));
-    if kept.len() < recs.len() && kept.iter().all(|r| r.usable && r.autosave == 1) {
-        log::once(
-            "save slots: autosaves hold every slot with a caption heap: the Save goes past them, its card blank, \
-             not over one (#3509)",
-        );
-        return recs;
+    let all_auto = kept.iter().all(|r| r.usable && r.autosave == 1);
+    if kept.len() < recs.len() && all_auto {
+        let free = (0..n as i32).find(|&slot| !recs.iter().any(|r| r.usable && r.slot == slot));
+        return Some(free.unwrap_or(-1));
     }
-    kept
+    let here = if all_auto { place()? } else { String::new() };
+    Some(choose::choose_manual(&kept, &here, pick))
 }
 
 /// `save.chooseManual` (the manual save query's evaluate, can return; x0 the node): the slot written to the node's
@@ -477,18 +484,7 @@ pub fn on_choose_manual(cx: &mut SiteCx<'_, '_>) -> i32 {
         return 0;
     }
     let n = config::slot_count() as usize;
-    let pick = picked();
-    let recs = manual_records(mgr, n);
-    let manual = recs.iter().any(|r| r.usable && r.autosave != 1);
-    let autos = recs.iter().filter(|r| r.usable && r.autosave == 1).count();
-    let mut place = String::new();
-    if pick < 0 && !manual && autos == recs.len() {
-        // (asked when all n are autosaves)
-        let fr = frame(g);
-        let Some(p) = place_now(g, fr) else { return 0 };
-        place = p;
-    }
-    let value = choose::choose_manual(&recs, &place, pick);
+    let Some(value) = manual_choice(mgr, n, picked(), || place_now(g, frame(g))) else { return 0 };
     if out & 2 != 0 && mem::read::<u32>(dst, 0) != Some(value as u32) {
         // (the game's notice of a changed value: its TLS word's top bit, set again)
         if let Some(owner) = mem::read_ptr(Location::saves_noticeOwner.addr(), 0).filter(|o| *o != 0) {
@@ -508,14 +504,15 @@ pub fn on_choose_manual(cx: &mut SiteCx<'_, '_>) -> i32 {
 // ---- after a save, and the cards
 
 /// The record a save into `slot` refreshes, of the first `num` places of an array: the usable one that holds the slot,
-/// else the first unused one with a caption heap (#3509), else the first unused one; `None` when there is none.
+/// else an unused record in the destination slot’s heap pool, else the first unused one; `None` when there is none.
 fn refresh_record(ptrs: u64, num: u64, slot: u32) -> Option<u64> {
     let place = |i: u64| mem::read_ptr(ptrs, 8 * i).unwrap_or(0);
     let usable = |r: u64| mem::read::<u8>(r, l::REC_USABLE).unwrap_or(0) & 1 != 0;
+    let heaped = u64::from(slot) < (0..num).map(place).filter(|&r| has_caption_heap(r)).count() as u64;
     (0..num)
         .map(place)
         .find(|&r| r != 0 && usable(r) && mem::read::<u32>(r, l::REC_SLOT) == Some(slot))
-        .or_else(|| (0..num).map(place).find(|&r| has_caption_heap(r) && !usable(r)))
+        .or_else(|| (0..num).map(place).find(|&r| r != 0 && has_caption_heap(r) == heaped && !usable(r)))
         .or_else(|| (0..num).map(place).find(|&r| r != 0 && !usable(r)))
 }
 
@@ -639,7 +636,7 @@ mod tests {
         assert!(mem::write::<u32>(rec, l::REC_SLOT, slot));
         assert!(mem::write::<u8>(rec, l::REC_USABLE, 0xff));
         assert!(mem::write::<u8>(rec, l::REC_AUTOSAVE, 1));
-        let manual = choose::choose_manual(&manual_records(MGR, 50), "", -1);
+        let manual = manual_choice(MGR, 50, -1, || Some(String::new())).unwrap();
         assert_eq!(manual, 12);
         assert!(has_caption_heap(refresh_record(PTRS, 50, manual as u32).unwrap()));
     }
@@ -650,9 +647,12 @@ mod tests {
         for slot in 0..15 {
             save_into(slot, u8::from(slot < 13), 2000, false);
         }
-        let records = manual_records(MGR, 50);
-        assert_eq!(choose::choose_manual(&records, "", -1), 15);
-        assert_eq!(choose::choose_manual(&records, "", 14), 14);
+        assert_eq!(manual_choice(MGR, 50, -1, || None), Some(15));
+        for slot in 15..50 {
+            save_into(slot, 0, 2001, false);
+        }
+        assert_eq!(manual_choice(MGR, 50, -1, || None), Some(-1));
+        assert_eq!(manual_choice(MGR, 50, 14, || None), Some(14));
     }
 
     #[test]
@@ -692,7 +692,7 @@ mod tests {
         lay.extend((0..13).map(|i| Lay { save: Some(if i < 7 { 0 } else { 1 }), age: 2000 + i, ..boot(i) }));
         lay.extend((13..50).filter(|&i| i != 20).map(boot));
         manager(&lay);
-        let slot = choose::choose_manual(&manual_records(MGR, 50), "", -1);
+        let slot = manual_choice(MGR, 50, -1, || Some(String::new())).unwrap();
         assert!(
             (0..13).contains(&slot),
             "the manual save went over slot {slot}, whose record has no caption heap: a blank card (#3509)"
@@ -942,7 +942,7 @@ mod tests {
                     }
                     save_into(slot, 1, 2000 + step, protect);
                 }
-                let slot = choose::choose_manual(&manual_records(MGR, 50), "", -1);
+                let slot = manual_choice(MGR, 50, -1, || Some(String::new())).unwrap();
                 assert!(
                     (0..13).contains(&slot),
                     "autosaves kept {limit} (protected: {protect}): the first manual save into slot {slot}, which has \
@@ -966,7 +966,7 @@ mod tests {
         for s in 0..13 {
             save_into(s, 1, 2000 + s as u32, false);
         }
-        let slot = choose::choose_manual(&manual_records(MGR, 50), "", -1);
+        let slot = manual_choice(MGR, 50, -1, || Some(String::new())).unwrap();
         assert!(!holds_autosave(slot), "the manual save went over the autosave in slot {slot} with no choice asked");
         assert_eq!(slot, 13, "where the game sent it before: the first slot no save holds");
     }

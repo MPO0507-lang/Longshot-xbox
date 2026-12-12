@@ -12,31 +12,16 @@ The engine does it (`game/crates/api/src/title_skip.rs`), armed at the game's st
 by the mod's `system = { titleSkip = "skip_title_screen" }` in `mod.toml` while the row is on. The mod's script only
 reads the result (`saves.titleSkip()`) and turns the row off when there was no save to start in:
 
-1. **The save**: the launcher's slot (`HOS_START_SLOT`) when it set one, else the newest save the file list can load:
-   a slot folder with its `progress.sav` and `caption.sav`, the newest by `progress.sav`'s time. The game's own
-   `slot_00` to `slot_05` are slots; while the save slots mod loads this run, so are the 100 folders it numbers
-   (`slot_00` to `slot_99`, each turned back into its quest and record), and with it off `slot_06` and up are refused.
-   The folder's files alone say it is a save: the list may still have no usable record for it (below). The
-   launcher's slot is that save or none, never another in its place; only the newest-save start falls back.
-2. **The title graph**: when the game opens `Sequence/NormalTitle.module.ainb`, it is served a copy whose save branch
-   goes from the title's setup straight to the saved-game load (two links changed, found by the graph's shape:
-   `content::ainb::title`). The title's setup still runs. A graph of another shape is left alone, and the title shows.
-3. **The pick**: once the title's graph has started, the save is picked as a card of the file list picks it
-   (`game_core::title`), and the game loads it its own way. A Master Quest save is picked only while the title's save
-   list is in Master Quest mode, and a save whose record the game gave no usable save (a record without its caption
-   heap, #3509: the game makes them for its own first records only) is not one it can show. For either, a slot the
-   launcher asked for fails (`failed`, the log line says why): the skip never chooses another save in its place
-   itself. But that failure is only at the pick, once the title has gone, so the game then loads whatever its list
-   last held, as on main — the skip cannot stop the game's own load. With no slot
-   asked, the newest usable save the list holds is picked in its place (the log line names it: the newest save,
-   `slot_NN`), and the skip names
-   that save (its slot and file). The pick
-   waits for the save list to be made and read; a list that is there but does not read its records within 10 s fails
-   (the row is turned off) rather than waiting the whole 90 s. Since the changed graph has no way back to the title,
-   the save is chosen from the files before it: with the save slots mod's slots, only the normal quest's first 13
-   records have a caption heap, so a save there is one the list can show. With no slot asked, the newest of those;
-   a slot asked for only when it is one. Otherwise the skip is refused before the graph changes (`refused`, the log
-   line says why): the title shows, as on main.
+1. **Candidates** need nonempty `progress.sav` and `caption.sav` files. The game checks its six Normal records.
+   With Save slots it checks the first 13 Normal records (folders 00–05 and even numbers 12–24).
+   Master Quest and later records lack caption heaps and are excluded.
+2. **An explicit launcher slot** (`HOS_START_SLOT`) keeps the original title graph. At the title's button wait
+   the game selects that card before redirecting Continue to load. If the card cannot be selected the title
+   stays interactive (`refused`). The skip never substitutes another save.
+3. **Automatic start** takes the newest candidate by progress file time. It changes the title graph to bypass
+   the button wait. If the live list disagrees, it can fall back to the newest usable card. The skip reports
+   the selected slot and file. A failed automatic pick leaves the game to load its previous selection.
+   The pick expires after 10 seconds with an incomplete list or 90 seconds overall.
 
 `storage.saves.titleSkip()` says where it is: `none`, `waiting`, `changed`, `picked`, `refused` or `failed`, with the
 slot and why. The engine's log lines all begin `skip title:`.

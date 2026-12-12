@@ -1,6 +1,6 @@
 //! The title screen's skip on the game's side: whether the title's graph has started, and the pick of a save the save
 //! list's card makes (SaveCard_Pick), made for a slot. With the title graph changed (`content::ainb::title`), the game
-//! then loads that save its own way. `api::title_skip` drives both, once a frame on the main thread.
+//! then loads that save its own way. `api::title_skip` picks on the main thread for automatic starts and at the title button wait for explicit slots.
 //!
 //! The pick: once the caption manager has loaded its records, the one of the slot, usable and with its screenshot, is
 //! the save; its slot is written into the game data's `CaptionData.SelectedSavePathIndex` through the blackboard, as
