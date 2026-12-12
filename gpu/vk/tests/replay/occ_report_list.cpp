@@ -403,6 +403,8 @@ void wait_value(uint64_t) {}
 void drain(int) {}
 void schedule() {}
 bool async_on() { return true; }
+bool sync_waits_on() { return true; }
+bool per_queue_fences_off() { return false; }
 uint64_t completed() { return 0; }
 void memory_capture_now(uint64_t, uint64_t) {}
 void memory_capture_submit() {}
