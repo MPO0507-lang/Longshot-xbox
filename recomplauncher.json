@@ -21,7 +21,7 @@
     },
     {
       "id": "fsr4_library",
-      "label": "Linux only, with AMD FSR 4 ticked: a Vulkan FSR 4 library (.so), such as amd_fidelityfx_upscaler_vk.so. AMD publishes none for Linux; Windows downloads AMD's own.",
+      "label": "Linux only, with AMD FSR 4 ticked: a Vulkan FSR 4 library (.so), such as amd_fidelityfx_upscaler_vk.so, from a source you trust: the game loads it as its own code. AMD publishes none for Linux; Windows downloads AMD's own. To use another one later, delete upscalers/amd_fidelityfx_upscaler_vk.so in the game's install folder, then pick the new one here.",
       "role": "dlc",
       "optional": true,
       "formats": [
@@ -32,7 +32,7 @@
           ]
         }
       ],
-      "into": "builds/default",
+      "into": "upscalers",
       "name": "amd_fidelityfx_upscaler_vk.so"
     }
   ],
@@ -57,8 +57,7 @@
       "{input:game}",
       "--profile",
       "{config}/Longshot",
-      "--upscaler",
-      "none",
+      "--upscaler-ticks",
       "--output",
       "recomplauncher",
       "--compile-shaders",
@@ -139,7 +138,7 @@
       {
         "id": "fsr4_linux",
         "label": "AMD FSR 4",
-        "note": "Builds FSR 4 in. AMD publishes no Linux runtime: pick your Vulkan FSR 4 library (.so) under Add-ons, and the in-game menu offers FSR 4 once it is there.",
+        "note": "Builds FSR 4 in. AMD publishes no Linux runtime: pick a Vulkan FSR 4 library (.so) you trust under Add-ons, and the in-game menu offers FSR 4 once it is there, with code mods too. To replace it, delete upscalers/amd_fidelityfx_upscaler_vk.so in the game's install folder and pick the new one.",
         "gpu": "amd",
         "os": [
           "linux"

@@ -70,7 +70,7 @@ const USAGE: &str =
                             (1 to 10, default 1), --preset 720p|1080p|1440p|4k or your settings, its results printed
                             and, with --benchmark-out, written as JSON)
        longshot-builder build --profile <id | dir> [--builds-dir <dir>] [--game <file.nup | file.nx | dump folder>] [--upscaler dlss,fsr4,xess|none]
-                            [--language <code>] [--accept-licenses nvidia,amd,intel] [--prepare-shaders on|off]
+                            [--upscaler-ticks] [--language <code>] [--accept-licenses nvidia,amd,intel] [--prepare-shaders on|off]
                             [--streamline on|off] [--compile-shaders most|all] [--jobs N]
                             (the settings given written into the profile's profile.json, then its game folder made
                             current: built, built again, its shaders prepared, or nothing when it is)
@@ -168,6 +168,9 @@ struct Args {
     output: Option<output::Output>,
     language: Option<String>,
     upscalers: Option<Vec<Upscaler>>,
+    /// `build --upscaler-ticks`: the `--upscaler`s given are a setup's ticks (RecompLauncher's), which replace the ones
+    /// its ticks gave before and keep those chosen otherwise (play::Settings::ticks).
+    upscaler_ticks: bool,
     compile_shaders: Option<CompileShaders>,
     /// `dev build --no-prepare-shaders`.
     no_prepare: bool,
@@ -289,6 +292,7 @@ fn parse(args: &[String], dev: bool) -> std::result::Result<Args, Usage> {
                     }
                 }
             }
+            "--upscaler-ticks" if !dev && building => a.upscaler_ticks = true,
             "--compile-shaders" if building || cmd == "prepare" => {
                 a.compile_shaders = Some(CompileShaders::parse(&value()?).map_err(player)?)
             }
@@ -548,6 +552,7 @@ fn settings(a: &Args) -> play::Settings {
     play::Settings {
         game: a.game.clone(),
         upscalers: a.upscalers.clone(),
+        ticks: a.upscaler_ticks,
         language: a.language.clone(),
         licenses: a.licenses.clone(),
         prepare_shaders: a.prepare_shaders,
@@ -619,15 +624,21 @@ fn build_cmd(a: &Args, exe: &Path, release: Option<&str>, builder: &str) -> Exit
         return done.map_or_else(fail, |()| ExitCode::SUCCESS);
     }
     let r = Reporter::stdout(format(a));
-    let (version, dir, p) = match profile_of(a, exe) {
-        Ok(v) => v,
-        Err(text) => return fail(say_error(&r, Error::player("profile_unreadable", text), None)),
-    };
+    let unreadable = |text: String| fail(say_error(&r, Error::player("profile_unreadable", text), None));
     // (one at a time per profile: a play of it (building, or its game running) or another build of it stops this one
-    // here, said (single.rs); the work folder's lock stops a build of another profile sharing it)
-    let _held = match single::hold(build_driver::modhook::packs::parent(&dir).unwrap_or(&dir)) {
+    // here, said (single.rs), before profile_of writes its settings into profile.json: a build stopped as in use
+    // changes nothing of the profile. The work folder's lock stops a build of another profile sharing it)
+    let held = match play::resolve_profile(exe, a.profile.as_deref()) {
+        Ok(resolved) => single::hold(build_driver::modhook::packs::parent(&resolved.dir).unwrap_or(&resolved.dir)),
+        Err(text) => return unreadable(text),
+    };
+    let _held = match held {
         Ok(held) => held,
         Err(status) => return ExitCode::from(u8::try_from(status).unwrap_or(1)),
+    };
+    let (version, dir, p) = match profile_of(a, exe) {
+        Ok(v) => v,
+        Err(text) => return unreadable(text),
     };
     let mut checked = |stale: Option<RebuildReason>, took: std::time::Duration| {
         let said = stale.map_or("current", |s| s.why());
@@ -2305,13 +2316,52 @@ mod tests {
         // (again with nothing given: the profile's, nothing written)
         let a = line(format!("build --profile {}", prof.display()));
         assert_eq!(profile_of(&a, &exe).unwrap().2, read);
-        // (RecompLauncher's build step with its last tick taken off: --upscaler none and no tick after it, which takes
-        // FSR 4 out of the profile, where a line without --upscaler keeps it)
+        // (RecompLauncher's build step, --upscaler-ticks: the command line's FSR 4 kept with no tick; FSR 4 ticked
+        // then unticked: the tick's taken out, in profile.json and in a build after it)
+        let ticks = |extra: &str| line(format!("build --profile {} --upscaler-ticks {extra}", prof.display()));
+        assert_eq!(profile_of(&ticks(""), &exe).unwrap().2.upscalers, [Upscaler::Fsr4], "not the setup's: kept");
         let a = line(format!("build --profile {} --upscaler none", prof.display()));
-        assert!(profile_of(&a, &exe).unwrap().2.upscalers.is_empty());
+        assert!(profile_of(&a, &exe).unwrap().2.upscalers.is_empty(), "--upscaler none alone: none");
+        assert_eq!(profile_of(&ticks("--upscaler fsr4"), &exe).unwrap().2.upscalers, [Upscaler::Fsr4]);
+        assert!(profile_of(&ticks(""), &exe).unwrap().2.upscalers.is_empty());
         assert!(Profile::read(&prof).unwrap().unwrap().upscalers.is_empty(), "unticked: none in profile.json");
         let a = line(format!("build --profile {}", prof.display()));
         assert!(profile_of(&a, &exe).unwrap().2.upscalers.is_empty(), "and a build after it builds none");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A build of a profile another start holds (its game running, or its build) is stopped before it writes its
+    /// settings: setup said it could not go on, so the profile the next start plays is the one it had.
+    #[test]
+    fn a_build_stopped_as_in_use_leaves_the_profile_as_it_was() {
+        use build_driver::play::Profile;
+        let d = std::path::absolute(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../../target/test-scratch")
+                .join(format!("main-busy-{}", std::process::id())),
+        )
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("g.nup"), b"nup").unwrap();
+        let (exe, prof) = (d.join("version/longshot-builder"), d.join("profile-busy"));
+        let a =
+            args(&format!("build --profile {} --game {} --upscaler fsr4", prof.display(), d.join("g.nup").display()))
+                .ok()
+                .unwrap();
+        profile_of(&a, &exe).unwrap();
+        let before = std::fs::read(prof.join(build_driver::play::PROFILE_FILE)).unwrap();
+        let held = build_core::lock::ProfileLock::take(&prof).unwrap().expect("not held yet");
+        let a = args(&format!("build --profile {} --upscaler-ticks", prof.display())).ok().unwrap();
+        let status = build_cmd(&a, &exe, None, "test");
+        assert_eq!(status, ExitCode::from(u8::try_from(single::IN_USE).unwrap()));
+        assert_eq!(
+            std::fs::read(prof.join(build_driver::play::PROFILE_FILE)).unwrap(),
+            before,
+            "profile.json untouched"
+        );
+        assert_eq!(Profile::read(&prof).unwrap().unwrap().upscalers, [Upscaler::Fsr4]);
+        drop(held);
         std::fs::remove_dir_all(&d).unwrap();
     }
 
@@ -2407,9 +2457,11 @@ mod tests {
                 })
                 .collect()
         };
-        // (none ticked: an empty list, so the build clears the profile's upscalers rather than keeping the last build's)
+        // (its ticks are a setup's, --upscaler-ticks: none ticked takes out the upscalers its ticks gave, unticking the
+        // last one included, and keeps those chosen otherwise: play::Settings::ticks)
         let base = parse(&fill(&m["prepare"]["args"]), false).ok().expect("prepare's own line is taken");
-        assert_eq!(base.upscalers, Some(vec![]), "with no tick, --upscaler none: unticking the last one takes it out");
+        assert!(base.upscaler_ticks, "the ticks replace the ones they gave");
+        assert_eq!(base.upscalers, None, "no tick: no upscaler of its own");
         // (every tick a system shows, as RecompLauncher adds them after prepare's own: one tick per OS may name the same
         // upscaler, which the line holds once)
         let options = m["prepare"]["options"].as_array().unwrap();
@@ -2440,6 +2492,17 @@ mod tests {
             let shown = here.iter().filter(|o| o["license"].is_object()).count();
             let accepting = here.iter().filter(|o| fill(&o["args"]).iter().any(|a| a == "--accept-licenses")).count();
             assert_eq!(accepting, shown, "{os}: every tick accepting a license shows it, and only those");
+            // (the license shown is the one the builder records with --accept-licenses: its vendor's at the builder's pin,
+            // the files it fetches; NVIDIA's page is its repository's main, which stays the same license)
+            for o in here.iter().filter(|o| o["license"].is_object()) {
+                let args = fill(&o["args"]);
+                let at = args.iter().position(|a| a == "--accept-licenses").unwrap();
+                for v in build_driver::runtimes::Vendor::parse_list(&args[at + 1]).unwrap() {
+                    if v != build_driver::runtimes::Vendor::Nvidia {
+                        assert_eq!(o["license"]["url"].as_str(), Some(v.license_url().as_str()), "{os}: {}", o["id"]);
+                    }
+                }
+            }
         }
         let mut line = fill(&m["prepare"]["args"]);
         for o in options {

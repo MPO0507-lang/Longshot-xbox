@@ -256,8 +256,10 @@ fn longshot_builder_builds_it() {
             assert!(["nvidia", "amd", "intel"].contains(&a[3]));
         }
     }
-    // (the ticks add to an empty list: --upscaler none, so no tick at all clears the profile's upscalers)
-    assert_eq!(index_after(&args, "--upscaler"), "none");
+    // (the ticks are a setup's, --upscaler-ticks: unticked, the upscalers they gave are taken out of the profile, and
+    // those chosen otherwise stay; prepare's own line names no upscaler)
+    assert!(args.contains(&"--upscaler-ticks"));
+    assert!(!args.contains(&"--upscaler"));
 }
 
 #[test]
@@ -265,7 +267,8 @@ fn fsr4_on_windows_and_linux() {
     // (AMD FSR 4: the tick adds longshot-builder's --upscaler fsr4. On Windows it also fetches AMD's runtime under
     // --accept-licenses amd, once AMD's license is accepted, its license the one scripts/fetch.py's pin names. On Linux
     // AMD publishes no runtime, so no license is asked or recorded, and the player picks a Vulkan FSR 4 library that the
-    // launcher puts in the game folder under the name gpu/vk/vk_fsr4.cpp loads there)
+    // launcher puts beside the game folders, in the install folder's upscalers/, under the name gpu/vk/vk_fsr4.cpp loads;
+    // the builder copies it into the game folder it starts, the default build's or a code mod's)
     let manifest = manifest();
     let option =
         |id: &str| manifest["prepare"]["options"].as_array().unwrap().iter().find(|o| o["id"] == id).unwrap().clone();
@@ -284,9 +287,22 @@ fn fsr4_on_windows_and_linux() {
     let library = manifest["inputs"].as_array().unwrap().iter().find(|i| i["id"] == "fsr4_library").unwrap();
     assert_eq!(library["optional"], true);
     assert_eq!(library["formats"], json!([{"type": "file", "extensions": ["so"]}]));
-    let out = manifest["folders"]["game"][0]["path"].as_str().unwrap();
-    assert_eq!(format!("{{install}}/{}", library["into"].as_str().unwrap()), out);
-    let name = library["name"].as_str().unwrap();
+    // (an Add-on: RecompLauncher places a "dlc" input's file itself, which is how the library reaches the game)
+    assert_eq!(library["role"], "dlc");
+    // (beside the game folders, not in one: a code mod's build is another folder of builds/, which the default build's
+    // library would not be in; the builder's place for it, play.rs's FSR4_LIBRARY_DIR and FSR4_LINUX_LIBRARY)
+    assert_eq!(manifest["folders"]["game"][0]["path"], "{install}/builds/default");
+    let (into, name) = (library["into"].as_str().unwrap(), library["name"].as_str().unwrap());
+    assert!(!into.starts_with("builds"), "{into}");
+    let play = read("builder/crates/longshot-builder/src/play.rs");
+    assert!(play.contains(&format!("pub const FSR4_LIBRARY_DIR: &str = \"{into}\";")));
+    assert!(play.contains(&format!("pub const FSR4_LINUX_LIBRARY: &str = \"{name}\";")));
+    // (how to replace it, and that it is native code to trust, told where the player picks it)
+    for text in [&library["label"], &linux["note"]] {
+        let text = text.as_str().unwrap();
+        assert!(text.contains("trust"), "{text}");
+        assert!(text.contains(&format!("delete upscalers/{name}")), "{text}");
+    }
     assert!(read("gpu/vk/vk_fsr4.cpp").contains(&format!("kLoader = \"{name}\"")));
     // (nothing passes the library on the command line: the game finds it in its folder)
     assert!(!manifest.to_string().contains("{input:fsr4_library}"));

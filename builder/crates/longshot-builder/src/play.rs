@@ -278,6 +278,11 @@ pub struct Settings {
     pub game: Option<PathBuf>,
     /// The upscalers.
     pub upscalers: Option<Vec<Upscaler>>,
+    /// Whether `upscalers` are a setup's ticks (`--upscaler-ticks`, RecompLauncher's build step): they replace the
+    /// upscalers its ticks gave before ([`TICKED`]) and keep the ones chosen otherwise (`--upscaler` alone, another
+    /// launcher), which a setup that shows no tick for them (another GPU's) can neither keep nor give back. None given:
+    /// no tick, its own taken out.
+    pub ticks: bool,
     /// The language (`""`: none, the folder's or the system's).
     pub language: Option<String>,
     /// The vendors' licences accepted (kept for this builder's pins, added to those accepted before).
@@ -363,8 +368,12 @@ pub fn profile_for(dir: &Path, set: &Settings, pick: &dyn Fn() -> SetUp) -> Resu
             None => Profile::new(copy),
         };
     }
-    if let Some(u) = upscalers {
+    if set.ticks {
+        ticked(&mut p, upscalers.unwrap_or_default());
+    } else if let Some(u) = upscalers {
         p.upscalers = u.to_vec();
+        // (chosen whole: none of them a tick's any more)
+        p.file.remove(TICKED);
     }
     for (u, on) in &set.upscaler_edits {
         p.upscalers.retain(|x| x != u);
@@ -399,6 +408,40 @@ pub fn profile_for(dir: &Path, set: &Settings, pick: &dyn Fn() -> SetUp) -> Resu
     // that cannot be made is the first start's to make)
     let _ = std::fs::create_dir_all(dir.join("settings"));
     Ok(p)
+}
+
+/// profile.json's key of the upscalers a setup's ticks gave (`build --upscaler-ticks`): those its ticks take out
+/// again. The profile's other upscalers were chosen otherwise and stay (docs/dev/reference/profiles.md).
+pub const TICKED: &str = "ticked_upscalers";
+
+/// The upscalers profile `p`'s file says its ticks gave ([`TICKED`]), of those it builds: none when the key is missing
+/// or is not a list of upscalers' names (a profile made before it: every upscaler of it chosen otherwise).
+fn ticked_of(p: &Profile) -> Vec<Upscaler> {
+    let names: Vec<String> = p.file.raw(TICKED).and_then(|v| serde_json::from_str(v.get()).ok()).unwrap_or_default();
+    let given = Upscaler::parse_list(&names.join(",")).unwrap_or_default();
+    given.into_iter().filter(|u| p.upscalers.contains(u)).collect()
+}
+
+/// Profile `p` with a setup's ticks `ticks` ([`Settings::ticks`]): its upscalers those chosen otherwise, then the ticked
+/// ones; [`TICKED`] the ticked ones that were not chosen otherwise (unticked, those stay), taken out when none.
+fn ticked(p: &mut Profile, ticks: &[Upscaler]) {
+    let before = ticked_of(p);
+    let mut ups: Vec<Upscaler> = p.upscalers.iter().copied().filter(|u| !before.contains(u)).collect();
+    let mut gave = Vec::new();
+    for &u in ticks {
+        if !ups.contains(&u) {
+            ups.push(u);
+            gave.push(u);
+        }
+    }
+    p.upscalers = ups;
+    if gave.is_empty() {
+        p.file.remove(TICKED);
+    } else {
+        let names: Vec<&str> = gave.iter().map(|u| u.name()).collect();
+        let text = serde_json::to_string(&names).expect("JSON");
+        p.file.put(TICKED, serde_json::value::RawValue::from_string(text).expect("JSON"));
+    }
 }
 
 /// main.rs's build or update with options `o`, said in a format on stdout and in the logs, every event told to an
@@ -566,6 +609,9 @@ impl Host for Player<'_> {
         again: bool,
     ) -> std::io::Result<play::Started> {
         let foreground = std::mem::take(&mut self.foreground_restart);
+        // (Linux: the FSR 4 library a launcher placed for this installation, in the game folder that starts, the default
+        // build's or a code mod's)
+        place_fsr4_library(self.version, &crate::after::folder_of(program));
         let mut c = std::process::Command::new(program);
         let format = crate::output::chosen().format();
         let indexed = program.parent().and_then(|folder| {
@@ -1229,6 +1275,42 @@ pub(crate) fn check_pack(version: &Path, dir: &Path) -> Result<(), String> {
     modhook::with_modtool(&cx, |m| modhook::packs::require_fit(m).map_err(|e| e.to_string()))
 }
 
+/// The folder of a version folder (an installation: RecompLauncher's install folder) where a launcher places the Vulkan
+/// FSR 4 library a Linux player picked (recomplauncher.json's `fsr4_library`): beside the game folders, so every one of
+/// them, the default build's and each code mod's, gets it ([`place_fsr4_library`]).
+pub const FSR4_LIBRARY_DIR: &str = "upscalers";
+/// The Vulkan FSR 4 library's name on Linux, the one gpu/vk/vk_fsr4.cpp loads from the game folder (its `kLoader`).
+pub const FSR4_LINUX_LIBRARY: &str = "amd_fidelityfx_upscaler_vk.so";
+
+/// Linux: the FSR 4 library in version folder `version`'s [`FSR4_LIBRARY_DIR`] copied into game folder `game`, when it
+/// is there and the game folder's is missing or another file (a library picked again, after the old one was deleted
+/// there). The game reads it in its own folder, which its sandbox grants. Not done: said in the log, the game starts
+/// without it (no FSR 4 in the menu). Windows: nothing (the build fetches AMD's own DLLs).
+fn place_fsr4_library(version: &Path, game: &Path) {
+    if cfg!(windows) {
+        return;
+    }
+    copy_fsr4_library(version, game);
+}
+
+/// [`place_fsr4_library`]'s copy, on any system: whether the game folder's library is the installation's after it.
+fn copy_fsr4_library(version: &Path, game: &Path) -> bool {
+    let from = version.join(FSR4_LIBRARY_DIR).join(FSR4_LINUX_LIBRARY);
+    let Ok(want) = std::fs::read(&from) else { return false };
+    let to = game.join(FSR4_LINUX_LIBRARY);
+    if std::fs::read(&to).is_ok_and(|had| had == want) {
+        return true;
+    }
+    // (whole or not at all: written beside it, then renamed over it)
+    let part = game.join(format!("{FSR4_LINUX_LIBRARY}.part"));
+    let done = std::fs::write(&part, &want).and_then(|()| std::fs::rename(&part, &to));
+    if let Err(e) = &done {
+        let _ = std::fs::remove_file(&part);
+        crate::output::log(format!("AMD FSR 4: {} not copied into {}: {e}", from.display(), game.display()));
+    }
+    done.is_ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1469,6 +1551,83 @@ mod tests {
         let (status, _) = profile_for(&prof, &set(Some(&d.join("missing.nup")), None), &none).unwrap_err();
         assert_eq!(status, FAILED);
         assert!(!prof.join(play::PROFILE_FILE).exists());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_setups_ticks_take_out_only_the_upscalers_they_gave() {
+        let d = scratch("ticks");
+        let prof = d.join("profile");
+        let nup = d.join("Game.nup");
+        std::fs::write(&nup, b"nup").unwrap();
+        let none = || SetUp::NoWindow;
+        let ups = |p: &Profile| {
+            let mut u = p.upscalers.clone();
+            u.sort();
+            u
+        };
+        let ticks = |list: &[Upscaler]| Settings { upscalers: Some(list.to_vec()), ticks: true, ..Settings::default() };
+        let no_tick = Settings { ticks: true, ..Settings::default() };
+        // (FSR 4 chosen on the command line, on a GPU whose setup shows no FSR 4 tick: the setup keeps it)
+        let cli = Settings { game: Some(nup.clone()), upscalers: Some(vec![Upscaler::Fsr4]), ..Settings::default() };
+        profile_for(&prof, &cli, &none).unwrap();
+        let p = profile_for(&prof, &no_tick, &none).unwrap();
+        assert_eq!(ups(&p), [Upscaler::Fsr4], "no tick: the command line's FSR 4 stays");
+        assert!(p.file.raw(TICKED).is_none());
+        // (DLSS ticked: added, as the tick's; unticked: taken out again, FSR 4 still there)
+        let p = profile_for(&prof, &ticks(&[Upscaler::Dlss]), &none).unwrap();
+        assert_eq!(ups(&p), [Upscaler::Dlss, Upscaler::Fsr4]);
+        assert_eq!(
+            Profile::read(&prof).unwrap().unwrap().file.raw(TICKED).map(|v| v.get().to_string()),
+            Some(r#"["dlss"]"#.into())
+        );
+        let p = profile_for(&prof, &no_tick, &none).unwrap();
+        assert_eq!(ups(&p), [Upscaler::Fsr4], "unticked: the tick's DLSS out, the command line's FSR 4 kept");
+        let read = Profile::read(&prof).unwrap().unwrap();
+        assert_eq!((ups(&read), read.file.raw(TICKED).is_none()), (vec![Upscaler::Fsr4], true), "as written");
+        // (a tick for one chosen otherwise: it stays when unticked, since the tick did not give it)
+        profile_for(&prof, &ticks(&[Upscaler::Fsr4]), &none).unwrap();
+        assert_eq!(ups(&profile_for(&prof, &no_tick, &none).unwrap()), [Upscaler::Fsr4]);
+        // (the command line chooses them whole: none of them a tick's any more)
+        profile_for(&prof, &Settings { upscalers: Some(vec![]), ..Settings::default() }, &none).unwrap();
+        let p = profile_for(&prof, &ticks(&[Upscaler::Fsr4]), &none).unwrap();
+        assert_eq!(ups(&p), [Upscaler::Fsr4]);
+        let p = profile_for(&prof, &Settings { upscalers: Some(vec![Upscaler::Fsr4]), ..Settings::default() }, &none)
+            .unwrap();
+        assert!(p.file.raw(TICKED).is_none(), "chosen on the command line: its own");
+        assert_eq!(ups(&profile_for(&prof, &no_tick, &none).unwrap()), [Upscaler::Fsr4]);
+        // (ticked only: unticking the last one leaves none, in the profile and in the next build's)
+        profile_for(&prof, &Settings { upscalers: Some(vec![]), ..Settings::default() }, &none).unwrap();
+        profile_for(&prof, &ticks(&[Upscaler::Fsr4]), &none).unwrap();
+        assert!(profile_for(&prof, &no_tick, &none).unwrap().upscalers.is_empty());
+        assert!(profile_for(&prof, &Settings::default(), &none).unwrap().upscalers.is_empty(), "nothing given: kept");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn the_installations_fsr4_library_reaches_every_game_folder() {
+        let d = scratch("fsr4-library");
+        let version = d.join("install");
+        let (default, modded) = (play::game_folder(&version, None), play::game_folder(&version, Some("m-0123")));
+        for g in [&default, &modded] {
+            std::fs::create_dir_all(g).unwrap();
+        }
+        // (none picked: nothing placed)
+        assert!(!copy_fsr4_library(&version, &default));
+        assert!(!default.join(FSR4_LINUX_LIBRARY).exists());
+        let lib = version.join(FSR4_LIBRARY_DIR).join(FSR4_LINUX_LIBRARY);
+        std::fs::create_dir_all(lib.parent().unwrap()).unwrap();
+        std::fs::write(&lib, b"one").unwrap();
+        // (the default build's game folder and a code mod's: each gets it)
+        for g in [&default, &modded] {
+            assert!(copy_fsr4_library(&version, g));
+            assert_eq!(std::fs::read(g.join(FSR4_LINUX_LIBRARY)).unwrap(), b"one");
+            assert!(!g.join(format!("{FSR4_LINUX_LIBRARY}.part")).exists());
+        }
+        // (another picked: the game folder's replaced at the next start)
+        std::fs::write(&lib, b"two").unwrap();
+        assert!(copy_fsr4_library(&version, &modded));
+        assert_eq!(std::fs::read(modded.join(FSR4_LINUX_LIBRARY)).unwrap(), b"two");
         std::fs::remove_dir_all(&d).unwrap();
     }
 }

@@ -42,7 +42,11 @@ The build puts DLSS's and DLSS Frame Generation's runtimes in the game folder's 
 
 - **Windows:** the build fetches AMD's two DLLs into the game folder.
 - **Linux:** AMD publishes no Linux library. Put a Vulkan FSR 4 library (`amd_fidelityfx_upscaler_vk.so`) beside the
-  game yourself.
+  game yourself, from a source you trust: the game loads it as its own code. With RecompLauncher, tick **AMD FSR 4**
+  and pick the library under **Add-ons**: it goes in the install folder's `upscalers/`, and Longshot copies it into
+  the game folder at each start, a code mod's build too. To use another one, delete
+  `upscalers/amd_fidelityfx_upscaler_vk.so` in the install folder (RecompLauncher keeps a file it placed), then pick
+  the new one.
 - **Other GPUs:** on an NVIDIA or Intel GPU, or a Radeon AMD lists no FSR 4 model for, FSR 4's Lite network stands in,
   so FSR 4 is offered there too. `RX_VK_FSR4_STANDIN=0` turns that off.
 
