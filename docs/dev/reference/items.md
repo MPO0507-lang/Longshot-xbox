@@ -167,7 +167,9 @@ placement reward (the rules service reads the game's actor table once, `songs::a
 for 8,363 actors in the run), and the chest keeps its own item. A mod's own items are not in that table (its content
 is patched in as the game loads), so an item or actor a mod's content declared is accepted by its game name. The
 game's own dungeon items (`Item_Dungeon_SmallKey`, `Item_Dungeon_Map`, `Item_Dungeon_Compass`) are actors: in a Kokiri
-Forest chest they opened and were given, and the small key added to no dungeon's count there.
+Forest chest they opened and were given, and the small key added to no dungeon's count there. Inside the Deku Tree,
+a chest rewarded by place with it showed "You found a small key!" and the Deku Tree's count went from 0 to 1, no other
+dungeon's moving: the game's key counts for the dungeon it is opened in.
 
 In Mido's house, a mod's copy of the blue rupee (purple, worth seven) and of the Boomerang came out of chests with their
 own models, get messages and descriptions. The game shows an item's description (`_GetCaption`) after its get message:
@@ -214,8 +216,7 @@ These cases still need in-game verification:
 - Grant queues stay separate on Linux and Steam Deck, with and without confinement, and when the Longshot Launcher
   starts a portable profile. A confined profile start of an older game still writes the user folder's queue.
 - A reward changes a pot's or an enemy's drop, its model and what reaches the pouch; an event's gift and its count
-  change. A chest that appears (on a switch or a room cleared) shows and gives its reward by place. The game's own
-  small key (`Item_Dungeon_SmallKey`) as a chest's reward inside a dungeon adds to that dungeon's count.
+  change. A chest that appears (on a switch or a room cleared) shows and gives its reward by place.
 - A shop's price set is the one shown and the one paid.
 - A cow's milk is replaced by a bottle rule's content.
 - A rupee rule scales gains of its reason, and the wallet's size still holds a scaled gain.
