@@ -1,0 +1,703 @@
+// The Progress window's rules, apart from its drawing (main.tsx): the list the window shows, from the catalogue and the
+// lines' states that longshot/progress gives (the game works the states out, once for every mod), and each line's
+// texts. Pure, so the tests run it alone.
+//
+// The list is the launcher's Progress page's: the story's next steps first, then area by area (the area Link is in
+// first, then those with something feasible, then the story's order), each area's lines by kind, what is done or
+// feasible first. What it shows is one choice of three (Show: what is feasible now, what is left, or all of the game
+// with what is done); the first two stop at the current chapter. Each line's value cell says the one thing to know
+// about it, by what it is (cell()).
+
+import type { IconName } from "longshot/ui";
+import type { lists } from "longshot/progress";
+
+/** A line of the catalogue (longshot/progress's catalogue(), what the window uses of it) */
+export interface Line {
+  /** Its named id, `<kind>.<area>.<name>`: its texts' key */
+  id: string;
+  kind: string;
+  /** The game's map key it happens in */
+  area: string;
+  /** Where the catalogue lists it: an area key, STORY or SideQuests */
+  place: string;
+  chapter: number;
+  /** What it gives (a key of the catalogue's rewards) */
+  reward: string;
+  /** The placement ids (16 hex digits) where a map has the thing: a chest, a Piece of Heart, a Gold Skulltula */
+  placements: string[];
+}
+
+/** The catalogue and its lists, as longshot/progress's catalogue() and lists() give them */
+export interface Catalogue {
+  lines: readonly Line[];
+  /** How many chapters the story has */
+  chapters: number;
+  /** Every key a line's place or area can be */
+  places: string[];
+  /** The game's areas in the order the story reaches them (one unknown goes last) */
+  areas: string[];
+  /** The kinds of lines, in the order an area shows them (BOSS after the chests: the view's, not the catalogue's) */
+  kinds: string[];
+  /** The Heart Containers' ids: heart lines the view shows apart, as BOSS (kindOf) */
+  bosses: ReadonlySet<string>;
+  /** The kinds whose lines say what they give by their kind or name (a Piece of Heart, a token) */
+  rewardInName: ReadonlySet<string>;
+  /** The kinds of reward the window filters by; the last takes what no other fits */
+  rewards: string[];
+}
+
+/** The catalogue as the window keeps it, from longshot/progress's catalogue() (its lines, as they are) and lists();
+ *  `boss` tells a Heart Container among the heart lines (shared.ts: the one with a reward of its own in its texts) */
+export function catalogueOf(lines: readonly Line[], ls: ReturnType<typeof lists>, boss: (l: Line) => boolean = () => false): Catalogue {
+  const kinds = ls.kinds.map((k) => k.key);
+  kinds.splice(kinds.indexOf("chest") + 1, 0, BOSS);
+  return {
+    lines,
+    chapters: ls.chapters.length,
+    places: ls.places.map((p) => p.key),
+    areas: ls.areas.map((a) => a.key),
+    kinds,
+    bosses: new Set(lines.filter((l) => l.kind === "heart" && boss(l)).map((l) => l.id)),
+    rewardInName: new Set(ls.kinds.filter((k) => k.rewardInName).map((k) => k.key)),
+    rewards: ls.rewards.map((r) => r.key),
+  };
+}
+
+/** The view's kind of the Heart Containers (a boss's): their own group, after the chests, and the boss's icon. Their
+ *  ids stay `heart.*` (the catalogue's, an API) */
+export const BOSS = "boss";
+
+/** A line's kind as the view groups it: BOSS for a Heart Container, else the catalogue's */
+export const kindOf = (c: Catalogue, l: Line): string => (c.bosses.has(l.id) ? BOSS : l.kind);
+
+/** A line's state now, as longshot/progress's states() says it: "available", not done and feasible now (one of its
+ *  paths has every requirement met) */
+export type State = "done" | "available" | "locked";
+
+/** Each kind's built-in icon (longshot/ui's Icon names): the lines the game's map screen has no icon of (mapIconOf), and
+ *  the corner panel's and the marks' */
+export const KIND_ICONS: Record<string, IconName> = {
+  story: "flag", quest: "flag", minigame: "clock", trade: "rupee", chest: "key", heart: "heart", fairy: "plus",
+  bean: "dot", poe: "eye", skulltula: "star", [BOSS]: "heart",
+};
+
+/** One of the game's map screen's icons (`<Icon mapIcon>`), and its taken variant (the same picture with the game's
+ *  check mark) when the game has one */
+export interface MapIcon {
+  icon: string;
+  taken: string | null;
+}
+
+const icon = (name: string, taken: string | null = null): MapIcon =>
+  ({ icon: `MapIcon${name}`, taken: taken && `MapIcon${taken}` });
+
+/** The map screen's icon of each kind that has one */
+const KIND_MAP_ICONS: Record<string, MapIcon> = {
+  chest: icon("Treasure_00", "Treasure_01"), skulltula: icon("CollectSkullSign_00", "CollectSkullSignCheck_00"),
+  heart: icon("CollectHeartPiece_00", "CollectHeartPieceCheck_00"), [BOSS]: icon("Boss_01"), fairy: icon("GreatFairy_00"),
+  bean: icon("MagicBean_00"), poe: icon("GhostShop_00"),
+};
+
+/** Lines of the other kinds with an icon on the map screen, by a part of their id's name: [kind ("*": any), part, icon] */
+const NAMED_MAP_ICONS: [string, string, MapIcon][] = [
+  ["quest", "skulltula_house", icon("Sign_00")], ["quest", "poe_collector", icon("GhostShop_00")],
+  ["*", "happy_mask", icon("ShopMask_00")], ["quest", "potion_shop", icon("ShopMedicine_00")],
+  ["quest", "the_race", icon("RunningRace_00")], ["minigame", "bombchu_bowling", icon("MiniGameBowling_00")],
+  ["minigame", "shooting_gallery", icon("MiniGameTarget_00")], ["minigame", "deku_scrubs_target", icon("MiniGameTarget_00")],
+  ["minigame", "horseback_archery", icon("MiniGameArchery_00")], ["minigame", "fishing_pond", icon("MiniGameFishing_00")],
+  ["minigame", "diving_game", icon("MiniGameDiving_00")], ["minigame", "cucco", icon("MiniGameCocco_00")],
+];
+
+/** A line's icon among the game's map screen's, null when it has none (it keeps its kind's built-in one, KIND_ICONS) */
+export function mapIconOf(c: Catalogue, l: Line): MapIcon | null {
+  const kind = kindOf(c, l), name = l.id.split(".")[2] ?? "";
+  return KIND_MAP_ICONS[kind] ?? NAMED_MAP_ICONS.find(([k, part]) => (k === "*" || k === kind) && name.includes(part))?.[2] ?? null;
+}
+
+/** The lines worth a mark in the world now: feasible, not done, with a placement in `positions` (by its id); at most
+ *  `max`, the nearest to `from` first when it is known, and none farther than `reach` metres from it */
+export function marks(c: Catalogue, states: State[], positions: ReadonlyMap<string, [number, number, number]>,
+  from: [number, number, number] | null, max: number, reach = Infinity): { line: number; at: [number, number, number] }[] {
+  // (each one's distance worked out once, not at every comparison of the sort; none farther than reach from `from`)
+  const out: { line: number; at: [number, number, number]; d: number }[] = [];
+  const far = from ? reach * reach : Infinity;
+  for (let i = 0; i < c.lines.length; i++) {
+    if (states[i] !== "available")
+      continue;
+    // (a Gold Skulltula's placement is its second id (+2), not the first: both are listed)
+    for (const id of c.lines[i].placements) {
+      const at = positions.get(id);
+      if (at) {
+        const d = from ? (at[0] - from[0]) ** 2 + (at[1] - from[1]) ** 2 + (at[2] - from[2]) ** 2 : 0;
+        if (d <= far)
+          out.push({ line: i, at, d });
+        break;
+      }
+    }
+  }
+  if (from)
+    out.sort((a, b) => a.d - b.d);
+  return out.slice(0, max).map(({ line, at }) => ({ line, at }));
+}
+
+const rank = (list: readonly string[], key: string): number => {
+  const i = list.indexOf(key);
+  return i < 0 ? list.length : i;
+};
+
+/** The areas the map Hyrule Field holds */
+const IN_FIELD = new Set(["HyruleField", "LakeHylia", "LonLonRanch"]);
+
+/** A map's placements read for their positions (only the catalogue's lines', by id), the one map Link is in. A read
+ *  refused, at once (LimitError with the content queue full of other mods' reads: `ask` throws) or later, is asked again
+ *  RETRY_MS after, until it is read; `warn` says it once for that map, after WARN_AFTER refusals in a row (one or two
+ *  are the queue full for a moment). `read` is told once a map's placements are read: the window, which reads Link's
+ *  area again only when told, draws it again then. `ask` and `clock` are the game's (content.read.placements,
+ *  time.now), a test's in the tests. */
+export class PlacementReads {
+  static readonly RETRY_MS = 1000;
+  static readonly WARN_AFTER = 30;
+  /** The map whose placements were read last (or are being read), and their positions by id */
+  private map = "";
+  private positions = new Map<string, [number, number, number]>();
+  /** When a read refused is asked again, and the refusals in a row since the last load */
+  private retryAt = 0;
+  private refused = 0;
+  /** The maps whose failure `warn` has said */
+  private readonly said = new Set<string>();
+
+  constructor(
+    private readonly ask: (map: string) => Promise<readonly { id: string; position: [number, number, number] }[] | null>,
+    private readonly clock: () => number,
+    private readonly warn: (map: string, e: unknown) => void,
+    private readonly read: () => void = () => {},
+  ) {}
+
+  /** The positions in `map` of `c`'s placements, by id: empty until its placements are read */
+  of(c: Catalogue, map: string | null): ReadonlyMap<string, [number, number, number]> {
+    if (map && map !== this.map && this.clock() >= this.retryAt) {
+      this.map = map;
+      this.positions = new Map();
+      const got = this.positions, wanted = new Set(c.lines.flatMap((l) => l.placements));
+      let asked: Promise<readonly { id: string; position: [number, number, number] }[] | null>;
+      try {
+        asked = this.ask(map);
+      } catch (e) {
+        asked = Promise.reject(e);   // (refused at once: as a read refused later, asked again)
+      }
+      // (another map's read since, or a load: that one's)
+      asked.then((list) => {
+        if (this.positions !== got)
+          return;
+        for (const p of list ?? [])
+          if (wanted.has(p.id))
+            got.set(p.id, p.position);
+        this.read();
+      }, (e: unknown) => {
+        if (this.positions !== got)
+          return;
+        this.map = "";
+        this.retryAt = this.clock() + PlacementReads.RETRY_MS;
+        if (++this.refused === PlacementReads.WARN_AFTER && !this.said.has(map)) {
+          this.said.add(map);
+          this.warn(map, e);
+        }
+      });
+    }
+    return this.positions;
+  }
+
+  /** A map loaded: what was read or refused before goes, its next read asked at once */
+  reset(): void {
+    this.map = "";
+    this.positions = new Map();
+    this.retryAt = 0;
+    this.refused = 0;
+  }
+}
+
+/** Of the lines of Hyrule Field's areas placed in `positions` (the map's), the area of the one nearest `at`: the game
+ *  keeps no place of Link's to read inside the field (its own place volumes only show a banner, the ranch's at its
+ *  gate), so its lines tell the lake, the ranch and the field apart */
+export function nearestArea(c: Catalogue, positions: ReadonlyMap<string, [number, number, number]>,
+  at: [number, number, number]): string | null {
+  let best = Infinity, area: string | null = null;
+  for (const l of c.lines) {
+    if (!IN_FIELD.has(l.place))
+      continue;
+    for (const id of l.placements) {
+      const p = positions.get(id);
+      if (!p)
+        continue;
+      const d = (p[0] - at[0]) ** 2 + (p[1] - at[1]) ** 2 + (p[2] - at[2]) ** 2;
+      if (d < best) {
+        best = d;
+        area = l.place;
+      }
+    }
+  }
+  return area;
+}
+
+// ---- the map tab ----
+
+/** The area whose maps hold an area's places: Hyrule Field's for the lake and the ranch, which lie in it */
+export const mapAreaOf = (area: string): string => (IN_FIELD.has(area) ? "HyruleField" : area);
+
+/** What the map tab uses of a map screen's frame (content.read's mapFrame): the world's X at its picture's left and
+ *  right edges, its Z at the top and bottom ones */
+export interface Frame {
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+}
+
+/** A point of the map: a line, and where on the picture its first placement found lies (0 to 1 across and down) */
+export interface MapPoint {
+  line: number;
+  x: number;
+  y: number;
+}
+
+/** Where a point of the world lies on a frame's picture: 0 to 1 across and down (outside: off the picture) */
+export function onFrame(f: Frame, at: readonly [number, number, number]): [number, number] {
+  return [(at[0] - f.left) / (f.right - f.left), (at[2] - f.top) / (f.bottom - f.top)];
+}
+
+/** The lines done inside a building, a game or a fairy's fountain, which have no placement on their area's map: by
+ *  line id, the facility the game's map screen shows its icon for at the door (its `MapIconFacilityAnchor`, named by
+ *  its `MapIconFacilityIsOpen`), in the area's maps */
+export const DOORS: Readonly<Record<string, string>> = (() => {
+  const at: Record<string, string[]> = {
+    Market_HappyMaskShop_FirstTalk: ["trade.market.happy_mask_shop_pay_for_the_keaton_mask",
+      "trade.market.happy_mask_shop_pay_for_the_skull_mask", "trade.market.happy_mask_shop_pay_for_the_spooky_mask",
+      "trade.market.happy_mask_shop_pay_for_the_bunny_hood", "trade.market.trade_5_of_8_mask_of_truth",
+      "trade.market.trade_6_of_8_goron_mask", "trade.market.trade_7_of_8_zora_mask", "trade.market.trade_8_of_8_gerudo_mask",
+      "quest.market.happy_mask_shopkeeper"],
+    Market_MiniGame_HitTarget_FirstTalk: ["minigame.market.castle_town_shooting_gallery"],
+    Market_MiniGame_BombchuBowling_FirstTalk: ["minigame.market.bombchu_bowling_level_1",
+      "minigame.market.bombchu_bowling_level_2", "heart.market.bombchu_bowling"],
+    Market_MiniGame_ChoiceTreasure_FirstTalk: ["heart.market.treasure_chest_game"],
+    Market_DrugStore_FirstTalk: ["quest.market.potion_shop_empty_bottle"],
+    "HaveTalked_Special.Npc_Hylia_048_BottleShop_Talk_Event5": ["quest.market.the_poe_collector"],
+    GatheringTokenGold_FirstTalk: ["quest.kakariko_village.skulltula_house_10_tokens",
+      "quest.kakariko_village.skulltula_house_20_tokens", "quest.kakariko_village.skulltula_house_30_tokens",
+      "quest.kakariko_village.skulltula_house_40_tokens", "quest.kakariko_village.skulltula_house_100_tokens",
+      "heart.kakariko_village.skulltula_house"],
+    KakarikoVillage_MiniGame_HitTarget_FirstTalk: ["minigame.kakariko_village.kakariko_shooting_gallery"],
+    KakarikoVillage_ObabaShop_FirstTalk: ["trade.kakariko_village.trade_5_of_12_odd_poultice"],
+    MiniGame_Unlock_FindOutCucco: ["minigame.lon_lon_ranch.talons_super_cuccos"],
+    MiniGame_Unlock_HorseRace: ["story.lon_lon_ranch.malons_friend"],
+    "HaveTalked.Npc_Hylia_Fishman_001_Child": ["heart.lake_hylia.fishing_pond", "minigame.lake_hylia.fishing_pond_golden_scale"],
+    MiniGame_DiggingHole_MinigameIconOn: ["heart.graveyard.dampes_grave_visit"],
+    MiniGame_Diving_Mapicon: ["minigame.zora_domain.zoras_domain_diving_game"],
+    HaveTalked_Animal_Frog_Blue: ["heart.zora_river.frogs_the_six_song_chorus", "heart.zora_river.frogs_in_the_rain"],
+    MagicBean_Talked: ["bean.zora_river.magic_beans_the_bean_seller"],
+    MiniGame_HorsebackArchery_MapIcon_Flag: ["heart.gerudo_fortress.horseback_archery",
+      "minigame.gerudo_fortress.horseback_archery_quiver"],
+    LostWood_ScrubForestStage_SurfaceFairPlayed: ["minigame.lost_wood.forest_stage_skull_mask",
+      "minigame.lost_wood.forest_stage_mask_of_truth"],
+    Npc_SkullKid_Child_02_Talked: ["heart.lost_wood.skull_kids_gift", "trade.lost_wood.trade_2_of_8_skull_mask"],
+    "HavePlayedEvent.Dm_FairyFountain_Din": ["fairy.death_mountain_trail.dins_fire"],
+    "HavePlayedEvent.Dm_FairyFountain_Wisdom": ["fairy.death_mountain_crater.gift_of_doubled_magic"],
+    "HavePlayedEvent.Dm_FairyFountain_Nayru": ["fairy.desert_colossus.nayrus_love"],
+    "HavePlayedEvent.Dm_FairyFountain_Frore": ["fairy.zora_fountain.farores_wind"],
+    "HavePlayedEvent.Dm_FairyFountain_Power": ["fairy.hyrule_castle.gift_of_improved_spin", "story.hyrule_castle.to_the_great_fairy"],
+    "HavePlayedEvent.Dm_FairyFountain_Courage": ["fairy.ganon_castle.gift_of_halved_damage"],
+  };
+  return Object.fromEntries(Object.entries(at).flatMap(([door, ids]) => ids.map((id) => [id, door])));
+})();
+
+/** A facility's door in areaPlaces, by its name (DOORS) */
+export const doorKey = (name: string): string => `door:${name}`;
+
+/** The id areaPlaces keeps a map's placement (content.read's) by: a facility's door, doorKey of the name its
+ *  `MapIconFacilityAnchor` gives (where the map screen shows its icon); a line's placement, its id (one `wanted`); else
+ *  null */
+export function placeId(p: { id: string; actor: string; params?: unknown }, wanted: ReadonlySet<string>): string | null {
+  const door = p.actor === "MapIconFacilityAnchor"
+    ? (p.params as { MapIconFacilityIsOpen?: unknown } | null | undefined)?.MapIconFacilityIsOpen : null;
+  return typeof door === "string" ? doorKey(door) : wanted.has(p.id) ? p.id : null;
+}
+
+/** The ids a line's place on the map is read by: its placements, then its facility's door (DOORS) */
+export const placesOf = (l: Line): readonly string[] => (DOORS[l.id] ? [...l.placements, doorKey(DOORS[l.id])] : l.placements);
+
+/** The maps of an area (`of`, mapAreaOf's) its places are read from, in the order a line's place is taken from them:
+ *  `here`, the map Link is in, when it is one of them; then his age's (`adult`) and its `_Alternative` (a state of it
+ *  the game changed), the area's own name (a dungeon's), the other age's and its `_Alternative` */
+export function areaMaps(of: string, adult: boolean, here: string | null = null): string[] {
+  const age = (a: string): string[] => [`${of}_${a}`, `${of}_${a}_Alternative`];
+  const all = adult ? [...age("Adult"), of, ...age("Child")] : [...age("Child"), of, ...age("Adult")];
+  return here && all.includes(here) ? [here, ...all.filter((m) => m !== here)] : all;
+}
+
+/** Where a line is in an area's maps (`places`: by id, each map's place of it): of its places (placesOf), the one in
+ *  the first of `maps` (areaMaps') that has one, its first id's on a tie (a Gold Skulltula has two, one in the map);
+ *  undefined when none is read. The same place shows its point and takes its mark, so the game draws the mark in the
+ *  map Link is in */
+export function placeIn<P extends { map: string }>(l: Line, places: ReadonlyMap<string, readonly P[]>,
+  maps: readonly string[]): P | undefined {
+  let best: P | undefined, at = Infinity;
+  for (const id of placesOf(l))
+    for (const p of places.get(id) ?? []) {
+      const r = rank(maps, p.map);
+      if (r < at) {
+        best = p;
+        at = r;
+      }
+    }
+  return best;
+}
+
+/** The points of `lines` with a place (`at`, placeIn's) on the frame's picture; top to bottom, then left to right */
+export function mapPoints(c: Catalogue, lines: readonly number[],
+  at: (l: Line) => readonly [number, number, number] | undefined, f: Frame): MapPoint[] {
+  const out: MapPoint[] = [];
+  for (const line of lines) {
+    const p = at(c.lines[line]);
+    if (!p)
+      continue;
+    const [x, y] = onFrame(f, p);
+    if (x >= 0 && x <= 1 && y >= 0 && y <= 1)
+      out.push({ line, x, y });
+  }
+  return out.sort((a, b) => a.y - b.y || a.x - b.x);
+}
+
+/** What the map tab uses of a dungeon's floor (content.read's mapFrame, from the game's dungeon maps file): the height
+ *  it starts at (null: unknown), the placements the game's map screen shows on it, and its rooms */
+export interface Level {
+  y: number | null;
+  places: readonly string[];
+  rooms: readonly number[];
+}
+
+/** The floor (its rank in `floors`, top to bottom) a line's place is on, as the game's map screen shows it: the floor
+ *  whose map shows one of its placements (`ids`), else the one floor of its place's room (`room`, its placement's
+ *  DefaultDungeonRoomIndex); -1 when neither says (a room on several floors, or none): its point shows on the whole
+ *  dungeon alone. Not by its height: in a few rooms the game's map shows a place on another floor than the one its
+ *  height falls in */
+export function floorOf(floors: readonly Level[], ids: readonly string[], room: number | undefined): number {
+  const shown = floors.findIndex((f) => ids.some((id) => f.places.includes(id)));
+  if (shown >= 0)
+    return shown;
+  const on = room === undefined ? [] : floors.flatMap((f, i) => (f.rooms.includes(room) ? [i] : []));
+  return on.length === 1 ? on[0] : -1;
+}
+
+/** The floor (its rank in `floors`) Link is on at height `y`: the highest that starts at or under him; -1 when none
+ *  does (no floor's height known, or he is under them all). The game keeps no floor of his a mod reads, and the map
+ *  screen's file gives no room of his: near the height a floor starts at, he may show on the one above or below */
+export function floorAt(floors: readonly Level[], y: number): number {
+  let at = -1, top = -Infinity;
+  floors.forEach((f, i) => {
+    if (f.y !== null && f.y <= y && f.y > top) {
+      at = i;
+      top = f.y;
+    }
+  });
+  return at;
+}
+
+/** The view a map opens on (0: the whole of it; i: its floor i - 1): the whole when the game has its picture or the
+ *  map has no floors, else the floor Link is on (`linkFloor`; -1: not in it, or not known), else the first floor the
+ *  game has a picture of; the whole stays one choice away, for the points whose floor is not known */
+export function firstView(picture: string | null, floors: readonly { back: string | null; main: string | null }[],
+  linkFloor: number): number {
+  if (picture || !floors.length)
+    return 0;
+  return (linkFloor >= 0 ? linkFloor : floors.findIndex((f) => f.main || f.back)) + 1;
+}
+
+/** Where points at `at` (pixels) are drawn in a box `w` x `h`: each kept half its `size` inside the box (a point in the
+ *  picture's see-through edge lies past it), and those at one spot fanned out inside it (spread) */
+export function pointsIn(at: readonly (readonly [number, number])[], w: number, h: number, size: number): [number, number][] {
+  const inside = ([x, y]: readonly [number, number]): [number, number] =>
+    [Math.max(size / 2, Math.min(w - size / 2, x)), Math.max(size / 2, Math.min(h - size / 2, y))];
+  return spread(at.map(inside), size, [w, h]);
+}
+
+/** Where points are drawn (`at`, pixels), points nearer each other than half their `size` (a game and its reward at
+ *  one door) set round their middle, `size` * 0.75 apart: two side by side, more on a circle from its top, so each
+ *  shows and can be chosen. With `box` (its width and height), each fan is moved whole to lie half its `size` inside it
+ *  (its middle moved, not its points one by one: at a corner, those would fall on each other again) */
+export function spread(at: readonly (readonly [number, number])[], size: number,
+  box?: readonly [number, number]): [number, number][] {
+  const out = at.map(([x, y]): [number, number] => [x, y]), placed = new Set<number>();
+  for (let i = 0; i < at.length; i++) {
+    if (placed.has(i))
+      continue;
+    const group = [i];
+    for (let j = i + 1; j < at.length; j++)
+      if (!placed.has(j) && Math.hypot(at[j][0] - at[i][0], at[j][1] - at[i][1]) < size / 2)
+        group.push(j);
+    if (group.length < 2)
+      continue;
+    const n = group.length, gap = size * 0.75, radius = gap / (2 * Math.sin(Math.PI / n));
+    const first = n === 2 ? Math.PI : -Math.PI / 2;
+    const fan = group.map((_k, m): [number, number] =>
+      [radius * Math.cos(first + (2 * Math.PI * m) / n), radius * Math.sin(first + (2 * Math.PI * m) / n)]);
+    // (its middle on one axis, nearest where it is with the fan half its size inside the box; centred in one too small)
+    const fit = (c: number, axis: 0 | 1): number => {
+      if (!box)
+        return c;
+      const d = fan.map((f) => f[axis]);
+      const lo = size / 2 - Math.min(...d), hi = box[axis] - size / 2 - Math.max(...d);
+      return lo > hi ? (lo + hi) / 2 : Math.max(lo, Math.min(hi, c));
+    };
+    const cx = fit(group.reduce((t, k) => t + at[k][0], 0) / n, 0);
+    const cy = fit(group.reduce((t, k) => t + at[k][1], 0) / n, 1);
+    group.forEach((k, m) => {
+      placed.add(k);
+      out[k] = [cx + fan[m][0], cy + fan[m][1]];
+    });
+  }
+  return out;
+}
+
+/** A direction of the world (`dx`, `dz`) on the frame's picture drawn `w` x `h`: its angle, radians from the picture's
+ *  right towards its bottom (the picture may lie either way over the world) */
+export function headingOn(f: Frame, w: number, h: number, dx: number, dz: number): number {
+  return Math.atan2((dz * h) / (f.bottom - f.top), (dx * w) / (f.right - f.left));
+}
+
+/** The room left round a map in its box (pixels): its points' icons fit at its edges */
+export const MAP_MARGIN = 12;
+
+/** The part of a map picture its map is drawn on (mapFrame's `drawn`), as fractions of the picture */
+export interface Drawn { left: number; top: number; right: number; bottom: number }
+
+/** Where a picture of `aspect` (width / height) lies in a box w x h so that its part `drawn` fills the box, centred,
+ *  its proportions kept, MAP_MARGIN round it: the whole picture's box, past the box where the map is not drawn */
+export function fitted(w: number, h: number, aspect: number, drawn: Drawn = { left: 0, top: 0, right: 1, bottom: 1 }):
+  { x: number; y: number; w: number; h: number } {
+  const dw = drawn.right - drawn.left, dh = drawn.bottom - drawn.top, da = (aspect * dw) / dh;
+  const fw = Math.max(0, Math.min(w - 2 * MAP_MARGIN, (h - 2 * MAP_MARGIN) * da)), fh = fw / da;
+  const pw = fw / dw, ph = fh / dh;
+  return { x: (w - fw) / 2 - drawn.left * pw, y: (h - fh) / 2 - drawn.top * ph, w: pw, h: ph };
+}
+
+/** The area Link is in: the map's name to its first "_"; inside Hyrule Field, the area of the nearest line (`near`,
+ *  nearestArea's), else Lake Hylia or Lon Lon Ranch when the game's last saved place says so (the map holds both) */
+export function areaOf(map: string | null, savedPlace: string | null, near: string | null = null): string {
+  const area = (map ?? "").split("_")[0];
+  if (area === "HyruleField" && near)
+    return near;
+  if (area === "HyruleField" && (savedPlace === "LakeHylia" || savedPlace === "LonLonRanch"))
+    return savedPlace;
+  return area;
+}
+
+/** What the list shows */
+export const SHOWS = ["feasible", "left", "all"] as const;
+export type Show = (typeof SHOWS)[number];
+
+/** The current chapter: the first whose story is not done (the last when all is) */
+export function current(c: Catalogue, states: State[]): number {
+  for (let ch = 0; ch < c.chapters; ch++)
+    if (c.lines.some((l, i) => l.chapter === ch && l.place === STORY && states[i] !== "done"))
+      return ch;
+  return Math.max(0, c.chapters - 1);
+}
+
+/** The story, as the atlas's first entry is keyed */
+export const STORY = "Story";
+
+/** An entry of the atlas's list of areas: the story first, then the areas in the story's order */
+export interface Zone {
+  key: string;
+  done: number;
+  /** Feasible now and not done */
+  feasible: number;
+  total: number;
+}
+
+/** The atlas's list: the story, then every area of the catalogue in the story's order (its lines whatever the choice
+ *  of what is shown, so its counts and bars do not move with it) */
+export function zones(c: Catalogue, states: State[]): Zone[] {
+  const by = new Map<string, Zone>();
+  c.lines.forEach((l, i) => {
+    const key = l.place === STORY ? STORY : l.area;
+    const z = by.get(key) ?? { key, done: 0, feasible: 0, total: 0 };
+    by.set(key, z);
+    z.total++;
+    if (states[i] === "done")
+      z.done++;
+    else if (states[i] === "available")
+      z.feasible++;
+  });
+  return [...by.values()].sort((a, b) => Number(b.key === STORY) - Number(a.key === STORY)
+    || rank(c.areas, a.key) - rank(c.areas, b.key));
+}
+
+/** An area's lines in the order they show: what is feasible, then what is not yet, then what is done */
+const ORDER: Record<State, number> = { available: 0, locked: 1, done: 2 };
+
+/** One kind's lines in an area, as shown */
+export interface Group {
+  kind: string;
+  /** Of the kind's lines in the area, whatever is shown */
+  done: number;
+  total: number;
+  lines: number[];
+}
+
+/** An area's lines (STORY: the story's) as shown, kind by kind: what is feasible first, then what is not yet, then what
+ *  is done; the rewards switched off left out. "feasible" and "left" stop at the current chapter */
+export function groups(c: Catalogue, states: State[], zone: string, show: Show, rewardsOff: ReadonlySet<string>): Group[] {
+  const cur = current(c, states);
+  const by = new Map<string, Group>();
+  c.lines.forEach((l, i) => {
+    if ((zone === STORY) !== (l.place === STORY) || (zone !== STORY && l.area !== zone))
+      return;
+    const kind = kindOf(c, l);
+    const g = by.get(kind) ?? { kind, done: 0, total: 0, lines: [] };
+    by.set(kind, g);
+    const s = states[i];
+    g.total++;
+    g.done += s === "done" ? 1 : 0;
+    // (what is feasible now is, whatever its chapter, so the area's count and its list agree; what is left stops at the
+    // current chapter)
+    const shown = show === "all" || (show === "left" ? s !== "done" && l.chapter <= cur : s === "available");
+    if (shown && !rewardsOff.has(l.reward))
+      g.lines.push(i);
+  });
+  for (const g of by.values())
+    g.lines.sort((a, b) => ORDER[states[a]] - ORDER[states[b]] || c.lines[a].chapter - c.lines[b].chapter);
+  return [...by.values()].filter((g) => g.lines.length).sort((a, b) => rank(c.kinds, a.kind) - rank(c.kinds, b.kind));
+}
+
+/** The story's next step: its first line not done, what is feasible first (-1 when all is done) */
+export function nextStep(c: Catalogue, states: State[]): number {
+  let best = -1;
+  c.lines.forEach((l, i) => {
+    if (l.place !== STORY || states[i] === "done")
+      return;
+    if (best < 0 || (states[i] === "available" && states[best] !== "available")
+      || (states[i] === states[best] && l.chapter < c.lines[best].chapter))
+      best = i;
+  });
+  return best;
+}
+
+/** Done and all of one kind, over the whole catalogue (the header's Skulltulas, and its hearts: Pieces of Heart and Heart Containers) */
+export function kindCount(c: Catalogue, states: State[], kind: string): { done: number; total: number } {
+  let done = 0, total = 0;
+  c.lines.forEach((l, i) => {
+    if (l.kind === kind) {
+      total++;
+      done += states[i] === "done" ? 1 : 0;
+    }
+  });
+  return { done, total };
+}
+
+// ---- the texts ----
+
+const capital = (s: string): string => s ? s[0].toUpperCase() + s.slice(1) : s;
+
+/** The catalogue's texts in one language, each read once: `of` is longshot/progress's text (a test's table in the
+ *  tests), its keys a line's id for its name, `<id>.reward`, `.needs`, `.detail`, `chapter.<n>`, `place.<key>`,
+ *  `kind.<kind>` and `reward.<reward>` */
+export class Texts {
+  private readonly kept = new Map<string, string>();
+
+  constructor(private readonly of: (key: string) => string | null) {}
+
+  /** The text of `key` ("" when the catalogue has none) */
+  get(key: string): string {
+    let t = this.kept.get(key);
+    if (t === undefined) {
+      t = this.of(key) ?? "";
+      this.kept.set(key, t);
+    }
+    return t;
+  }
+
+  name(l: Line): string {
+    return this.get(l.id) || l.id;
+  }
+
+  chapter(n: number): string {
+    return this.get(`chapter.${n}`);
+  }
+
+  place(key: string): string {
+    return this.get(`place.${key}`) || key;
+  }
+
+  kind(key: string): string {
+    return this.get(`kind.${key}`) || key;
+  }
+
+  reward(key: string): string {
+    return this.get(`reward.${key}`) || key;
+  }
+
+  /** Reward, needs, detail, as the catalogue writes them: each shows on its own, so each starts with a capital */
+  parts(l: Line): [string, string, string] {
+    return [capital(this.get(`${l.id}.reward`)), capital(this.get(`${l.id}.needs`)), capital(this.get(`${l.id}.detail`))];
+  }
+}
+
+/** A line's name where nothing beside it says its kind (the corner panel, the labels in the world): the catalogue's
+ *  names of a chest, a Piece of Heart, a Heart Container, a Gold Skulltula, a Great Fairy, a magic bean, a trade (its
+ *  item) or the Skulltula House's rewards are short (the list's icon and group say the rest), so the word of their kind
+ *  (`named.<kind>`, the catalogue's) goes before them, in `form` (the menu's language's "{kind}: {name}"); the others'
+ *  as they are */
+export function fullName(c: Catalogue, tx: Texts, l: Line, form: (kind: string, name: string) => string): string {
+  const name = tx.name(l), house = l.kind === "quest" && (l.id.split(".")[2] ?? "").startsWith("skulltula_house");
+  const word = tx.get(`named.${house ? "skulltula_house" : kindOf(c, l)}`);
+  return word ? form(word, name) : name;
+}
+
+/** The most bytes (UTF-8) of a mark's label the game's marker layer takes: a mark with a longer one is not drawn */
+export const MARK_LABEL_BYTES = 64;
+
+/** A mark's label (its line's fullName) as the marker layer takes it: as it is when it fits MARK_LABEL_BYTES, else cut
+ *  at the end of a character, "…" after it, the whole within them */
+export function markLabel(label: string): string {
+  // (its bytes counted character by character: `kept` the length of those that fit with "…", 3 bytes, after them)
+  let n = 0, kept = 0;
+  for (const ch of label) {
+    const cp = ch.codePointAt(0) ?? 0;
+    n += cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4;
+    if (n <= MARK_LABEL_BYTES - 3)
+      kept += ch.length;
+    else if (n > MARK_LABEL_BYTES)
+      return label.slice(0, kept).trimEnd() + "…";
+  }
+  return label;
+}
+
+/** What a value cell says, and how it reads */
+export interface Cell {
+  tone: "plain" | "missing" | "done";
+  text: string;
+}
+
+/** The reward when the line's name does not say it already */
+export function reward(c: Catalogue, tx: Texts, l: Line): string {
+  const r = tx.parts(l)[0];
+  if (c.rewardInName.has(l.kind))
+    return "";
+  return !r || tx.name(l).toLowerCase().includes(r.toLowerCase()) ? "" : r;
+}
+
+/** The value cell's one thing to know, by what the line is: done; not feasible yet, what it needs or that it comes
+ *  later in the story; a chest's, a side quest's, a minigame's or the story's reward; for the rest, what it needs, else
+ *  how to do it. As the catalogue writes it (Texts.parts): the cell cuts it with "…" where it has no more room, and the
+ *  line chosen shows it in full below the list */
+export function cell(c: Catalogue, tx: Texts, l: Line, s: State, words: { done: string; later: string }): Cell {
+  if (s === "done")
+    return { tone: "done", text: words.done };
+  const [, needs, detail] = tx.parts(l);
+  if (s === "locked")
+    return { tone: "missing", text: needs || words.later };
+  const r = reward(c, tx, l);
+  if (r && (rank(c.kinds, l.kind) <= rank(c.kinds, "minigame") || l.kind === "chest"))
+    return { tone: "plain", text: r };
+  return { tone: "plain", text: needs || detail };
+}

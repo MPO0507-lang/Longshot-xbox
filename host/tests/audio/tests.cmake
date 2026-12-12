@@ -16,7 +16,7 @@ ls_test(audio_volume SOURCES volume.cpp CUTS audio_gain FLAGS -Wno-unused-functi
 ls_test(audio_in SOURCES audio_in.c NO_DOCTEST CUTS audio_in_whole INCLUDES "${REPO}/host/tests/audio/audio_in_stubs" "${REPO}/host" FLAGS -std=gnu11 -include "${REPO}/gpu/vk/compat/longshot_env.h" WARN)
 ls_test(audio_source SOURCES audio_source.c NO_DOCTEST INCLUDES "${REPO}/host" FLAGS -std=c11 WARN)
 set(audio_c FLAGS -std=gnu11 -O1 -include "${REPO}/gpu/vk/compat/longshot_env.h" -Wno-unused-function -Wno-unused-variable -Wno-unused-parameter LIBS $<$<NOT:$<PLATFORM_ID:Windows>>:m> NO_DOCTEST WARN)
-ls_test(audio_aux SOURCES aux.c CUTS audio_aux ${audio_c})
+ls_test(audio_aux SOURCES audio_aux.c CUTS audio_aux ${audio_c})
 ls_test(audio_biquad SOURCES biquad.c CUTS audio_biquad ${audio_c})
 ls_test(audio_effects SOURCES effects.c CUTS audio_effects ARGS all ${audio_c} TIMEOUT 120)
 ls_test(audio_effects_dry SOURCES effects.c CUTS audio_effects ARGS dry ENV HOS_AUDIO_NO_EFFECTS=1 ${audio_c})
@@ -47,8 +47,8 @@ endif()
 ls_test(audio_source_load SOURCES ${asl_sources} NO_DOCTEST
         INCLUDES "${REPO}/tests/support/a64_stub" "${REPO}/host" "${asl_zstd}" $<$<NOT:$<PLATFORM_ID:Windows>>:${REPO}/host/posix>
         DEFINES ZSTD_DISABLE_ASM TEST_GUEST_BASE=0x1000000000ull $<$<NOT:$<PLATFORM_ID:Windows>>:_GNU_SOURCE>
-        LIBS $<$<NOT:$<PLATFORM_ID:Windows>>:m> $<$<NOT:$<PLATFORM_ID:Windows>>:dl> FLAGS -w $<$<COMPILE_LANGUAGE:C>:-std=gnu11>
-        TIMEOUT 120)
+        LIBS $<$<NOT:$<PLATFORM_ID:Windows>>:m> $<$<NOT:$<PLATFORM_ID:Windows>>:dl> $<$<PLATFORM_ID:Windows>:shell32>
+        FLAGS -w $<$<COMPILE_LANGUAGE:C>:-std=gnu11> TIMEOUT 120)
 # (HOS_NATIVE_AUDIO_DSP: the mixer cut from nn_audio.c, on its C loops and on game/crates/hos-audio-dsp built as the
 # game's Rust is, linked as a library: every PCM sample and the state after every frame the same bits, at each CPU level
 # the kernels have that this CPU runs. On Windows the crate is built for x86_64-pc-windows-gnullvm, which llvm-mingw's
