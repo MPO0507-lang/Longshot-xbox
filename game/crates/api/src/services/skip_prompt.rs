@@ -65,14 +65,17 @@ impl Services {
                 s.input.reset(b & SHOW_BUTTON != 0, b & SKIP_BUTTON != 0);
             }
             let Some(h) = s.open.insert(&id, LiveKey::default()) else {
-                return Err(ApiError::limit(format!("{PROMPTS_MAX} skip prompts are open at once, all mods together: close one first")));
+                return Err(ApiError::limit(format!(
+                    "{PROMPTS_MAX} skip prompts are open at once, all mods together: close one first"
+                )));
             };
             h
         };
         let owner = id.clone();
-        let key = self.live_add(main, &id, "the game's skip prompt over a scene (game.skipPrompt)".into(), move |s, _| {
-            s.skip_prompt_give(&owner, h);
-        });
+        let key =
+            self.live_add(main, &id, "the game's skip prompt over a scene (game.skipPrompt)".into(), move |s, _| {
+                s.skip_prompt_give(&owner, h);
+            });
         if let Some(k) = self.skip_prompts.borrow_mut().open.get_mut(&id, h) {
             *k = key;
         }
@@ -127,7 +130,13 @@ impl Services {
                 open.iter().map(|(id, _)| id.to_string()).collect::<Vec<_>>().join(", ")
             ));
             for (id, h) in &open {
-                scripts.fire_handle(main, self, EventId::SkipPromptSkipped as u16, *h, &SkipPromptEvent { frame }.to_value());
+                scripts.fire_handle(
+                    main,
+                    self,
+                    EventId::SkipPromptSkipped as u16,
+                    *h,
+                    &SkipPromptEvent { frame }.to_value(),
+                );
                 if let Some(key) = self.skip_prompt_give(id, *h) {
                     self.live_end(key);
                 }

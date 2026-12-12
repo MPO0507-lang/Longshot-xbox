@@ -260,6 +260,9 @@ struct Found {
     native: Option<usize>,
     /// Why its `mod.toml` was refused, as the reader said it (`None`: taken, or refused for another reason).
     problem: Option<manifest::ManifestError>,
+    /// An inline submod's copy: the campaign whose folder holds it. It loads only while that campaign is played, and
+    /// then in place of any other copy of its id.
+    inline_of: Option<String>,
 }
 
 impl Found {
@@ -373,8 +376,12 @@ pub struct Row {
     /// Stopped for a reload: starts again at the next frame (a reap of the old instance is not its stop).
     reloading: bool,
     /// An inline submod (docs: `campaigns.md`): found in this campaign's folder, under `mods/<name>/`. It loads only
-    /// while that campaign is played; otherwise it is a mod like any other (its switch, permissions, prompts).
+    /// while that campaign is played; otherwise it is a mod like any other (its switch, permissions, prompts). The
+    /// campaign whose copy the row is in this start: the one played when it holds the id, else none when the player has
+    /// a copy of the id installed, else the first campaign that holds it.
     pub inline_of: Option<String>,
+    /// Every campaign that holds a copy of this id inline, in the order found.
+    inline_in: Vec<String>,
 }
 
 impl Row {
@@ -432,6 +439,7 @@ impl Row {
             sig: 0,
             reloading: false,
             inline_of: None,
+            inline_in: Vec::new(),
         }
     }
 
@@ -1254,7 +1262,7 @@ impl Loader {
                     manifest: f.manifest.as_deref(),
                     why: &f.why,
                     problem: f.problem.as_ref(),
-                    left_out: f.ok() && self.copy_left_out(i),
+                    left_out: f.ok() && self.copy_left_out(i, self.campaign.as_deref()),
                 }
             })
             .collect()
@@ -1314,7 +1322,7 @@ impl Loader {
         (0..self.rows.len()).find(|&c| {
             self.row_loads(&self.rows[c])
                 && self.manifest(&self.rows[c].id).is_some_and(|m| m.campaign.is_some())
-                && self.reaches(c, id, 0)
+                && self.reaches(c, id)
         })
     }
 
@@ -1376,15 +1384,27 @@ impl Loader {
         }
     }
 
-    /// Whether the dependencies of the mod at `from` reach `id`.
-    fn reaches(&self, from: usize, id: &str, depth: usize) -> bool {
-        if depth > self.rows.len() {
-            return false;
+    /// Whether the dependencies of the mod at `from` reach `id`, followed through theirs (`!` left out): each mod once,
+    /// breadth first, so a web of mods that name each other (`~`) costs its size, not its paths.
+    fn reaches(&self, from: usize, id: &str) -> bool {
+        let mut seen = vec![false; self.rows.len()];
+        let mut next = std::collections::VecDeque::from([from]);
+        seen[from] = true;
+        while let Some(i) = next.pop_front() {
+            let Some(m) = self.manifest(&self.rows[i].id) else { continue };
+            for d in m.dependencies.iter().filter(|d| d.kind != DepKind::Incompatible) {
+                if d.id == id {
+                    return true;
+                }
+                if let Some(j) = self.row(&d.id)
+                    && !seen[j]
+                {
+                    seen[j] = true;
+                    next.push_back(j);
+                }
+            }
         }
-        let Some(m) = self.manifest(&self.rows[from].id) else { return false };
-        m.dependencies.iter().filter(|d| d.kind != DepKind::Incompatible).any(|d| {
-            d.id == id || (depth < self.rows.len() && self.row(&d.id).is_some_and(|j| self.reaches(j, id, depth + 1)))
-        })
+        false
     }
 
     /// A mod's manifest: the version chosen when it was, else the first copy found.
@@ -1926,19 +1946,19 @@ impl Loader {
         out
     }
 
-    /// Whether this start makes the title screen's logo swappable (`longshot/title-screen`'s `setLogo`): a mod of the
-    /// player's that loads lists `ui.title`, or a campaign is installed (`system/campaigns` shows its logo). Otherwise
+    /// Whether this start makes the title screen's logo swappable (`game.titleMenu`'s `setLogo`): a mod of the
+    /// player's that loads lists `ui.titlemenu`, or a campaign is installed (`system/campaigns` shows its logo). Otherwise
     /// the texture index is not read for it.
     #[must_use]
     pub fn title_logo_wanted(&self) -> bool {
         self.rows.iter().any(|r| {
             let Some(m) = self.manifest(&r.id) else { return false };
-            m.campaign.is_some() || (m.system.is_none() && self.loads(&r.id) && m.lists(Permission::UiTitle))
+            m.campaign.is_some() || (m.system.is_none() && self.loads(&r.id) && m.lists(Permission::UiTitlemenu))
         })
     }
 
     /// Each installed campaign's title screen (`[campaign.titleScreen]`: its logo, video and music), on or off, with
-    /// the files' paths: what `longshot/title-screen`'s `showCampaign` shows (a package's unpacked once). In the Mods
+    /// the files' paths: what `game.titleMenu`'s `showCampaign` shows (a package's unpacked once). In the Mods
     /// tab's order; a campaign that declares none is left out.
     pub fn campaign_title_screens(&mut self) -> Vec<(String, crate::title_media::CampaignFiles)> {
         let mut out = Vec::new();
@@ -2043,12 +2063,7 @@ impl Loader {
                     Some(root)
                 } else {
                     let p = self.cfg.packages.open(&self.found[c].path).ok()?;
-                    if !p.names().iter().any(|n| {
-                        n.starts_with("romfs/")
-                            || n.starts_with("patches/")
-                            || n.starts_with(language::DIR)
-                            || n.ends_with(manifest::THEME_SUFFIX)
-                    }) {
+                    if !p.names().iter().any(|n| package_file_served(n)) {
                         return None;
                     }
                     match self.unpack(c) {
@@ -2315,8 +2330,12 @@ impl Loader {
                 continue;
             }
             log(&format!("mods: {id}: an inline submod of the campaign {campaign} ({sub_rel})"));
+            if let Some(f) = self.found.iter_mut().rev().find(|f| f.path == sub) {
+                f.inline_of = Some(campaign.to_owned());
+            }
             let mut row = Row::new(id, sub, RowKind::Manifest { package: false }, true);
             row.inline_of = Some(campaign.to_owned());
+            row.inline_in = vec![campaign.to_owned()];
             self.rows.push(row);
         }
     }
@@ -2388,6 +2407,7 @@ impl Loader {
             system: false,
             native: None,
             problem: None,
+            inline_of: None,
         };
         let zip = rel.to_ascii_lowercase().ends_with(".zip");
         const NAME: &str = manifest::file::NAME;
@@ -2473,17 +2493,19 @@ impl Loader {
             let dup = if r.is_manifest() { out.iter().position(|o| o.is_manifest() && o.id == r.id) } else { None };
             match dup {
                 None => out.push(r),
-                // (a campaign's inline submod is the one its campaign plays: an installed copy of that id is left out)
+                // (an id a campaign holds inline and the player has installed, or two campaigns hold: one row, the
+                // player's copy's when there is one; which copy loads is the resolve's, by the campaign played)
                 Some(d) if r.inline_of.is_some() || out[d].inline_of.is_some() => {
-                    let (keep, gone) =
-                        if r.inline_of.is_some() { (r, out[d].path.clone()) } else { (out[d].clone(), r.path.clone()) };
-                    log(&format!(
-                        "mods: {}: {} is left out: the campaign {} holds it inline",
-                        keep.id,
-                        gone.display(),
-                        keep.inline_of.as_deref().unwrap_or("")
-                    ));
-                    out[d] = keep;
+                    let mut held = std::mem::take(&mut out[d].inline_in);
+                    for c in &r.inline_in {
+                        if !held.contains(c) {
+                            held.push(c.clone());
+                        }
+                    }
+                    if out[d].inline_of.is_some() && r.inline_of.is_none() {
+                        out[d] = r;
+                    }
+                    out[d].inline_in = held;
                 }
                 Some(d) => {
                     // (one rule with the builder's: a folder replaces a package, else the first stays)
@@ -2492,7 +2514,9 @@ impl Loader {
                         _ => code_mods::Place::Folder,
                     };
                     if code_mods::replaces(place(&out[d].kind), place(&r.kind)) {
+                        let held = std::mem::take(&mut out[d].inline_in);
                         out[d] = r;
+                        out[d].inline_in = held;
                     }
                 }
             }
@@ -2691,7 +2715,10 @@ impl Loader {
         let copies = (0..self.found.len())
             .filter(|&i| {
                 let f = &self.found[i];
-                f.id == id && !f.system && f.ok() && !self.copy_left_out(i)
+                f.id == id
+                    && !f.system
+                    && f.ok()
+                    && !self.copy_left_out(i, self.campaign.as_deref().or(f.inline_of.as_deref()))
             })
             .filter_map(|i| self.found[i].manifest.as_deref());
         let pin = pin.and_then(|v| Version::parse(v, false));
@@ -3015,7 +3042,8 @@ impl Loader {
         let mut homes = 0;
         let mut a: Option<&Found> = None;
         let mut b: Option<&Found> = None;
-        for f in self.found.iter().filter(|f| f.ok() && !f.system && f.id == id) {
+        // (an inline copy is its campaign's alone, never in a clash: copy_left_out)
+        for f in self.found.iter().filter(|f| f.ok() && !f.system && f.inline_of.is_none() && f.id == id) {
             if at_home(f) {
                 homes += 1;
             }
@@ -3037,14 +3065,29 @@ impl Loader {
         ))
     }
 
-    /// Whether copy `i` of its id is left out for another.
-    fn copy_left_out(&self, i: usize) -> bool {
+    /// Whether copy `i` of its id is left out for another, while `playing` is the campaign played (`None`: none). An
+    /// inline copy loads only while its campaign is played (the first of its id there), and then every other copy of
+    /// its id is left out.
+    fn copy_left_out(&self, i: usize, playing: Option<&str>) -> bool {
         let f = &self.found[i];
+        let inline_in = |g: &Found, c: &str| g.ok() && g.id == f.id && g.inline_of.as_deref() == Some(c);
+        if let Some(c) = f.inline_of.as_deref() {
+            return playing != Some(c) || self.found[..i].iter().any(|g| inline_in(g, c));
+        }
+        if playing.is_some_and(|c| self.found.iter().any(|g| inline_in(g, c))) {
+            return true;
+        }
         if self.copies_clash(&f.id).is_some() {
             return true;
         }
-        let at_home =
-            |g: &Found| g.ok() && !g.package && !g.system && g.rel.contains('/') && folder_matches(&g.rel, &g.id);
+        let at_home = |g: &Found| {
+            g.ok()
+                && g.inline_of.is_none()
+                && !g.package
+                && !g.system
+                && g.rel.contains('/')
+                && folder_matches(&g.rel, &g.id)
+        };
         if self.found.iter().enumerate().any(|(j, g)| j != i && g.id == f.id && at_home(g)) {
             return !at_home(f);
         }
@@ -3054,20 +3097,44 @@ impl Loader {
             .any(|g| g.ok() && g.id == f.id && f.package && g.package && g.manifest.as_ref().map(|m| m.version) == v)
     }
 
-    fn resolve_with(&self, list: &[ListEntry<'_>], say: bool) -> (Vec<usize>, Resolution) {
+    /// Whether every copy of `id` found is a campaign's inline copy (the player has none installed).
+    fn inline_only(&self, id: &str) -> bool {
+        !self.found.iter().any(|f| f.ok() && f.id == id && f.inline_of.is_none())
+    }
+
+    /// The resolver's list of the rows at `list`, `playing` the campaign played: an id only campaigns hold inline is
+    /// left out unless `playing` holds it.
+    fn entries_for(&self, list: &[usize], playing: Option<&str>) -> Vec<ListEntry<'_>> {
+        list.iter()
+            .map(|&i| &self.rows[i])
+            .filter(|r| {
+                r.inline_in.is_empty()
+                    || !self.inline_only(&r.id)
+                    || playing.is_some_and(|c| r.inline_in.iter().any(|h| h == c))
+            })
+            .map(|r| ListEntry { id: &r.id, enabled: true, version: r.version.as_deref() })
+            .collect()
+    }
+
+    /// The list resolved over the copies found, `playing` the campaign played ([`Loader::copy_left_out`]).
+    fn resolve_with(&self, list: &[ListEntry<'_>], say: bool, playing: Option<&str>) -> (Vec<usize>, Resolution) {
         let mut idx = Vec::new();
         for i in 0..self.found.len() {
             let f = &self.found[i];
             if !f.ok() {
                 continue;
             }
-            let shadowed = self.copy_left_out(i);
-            if shadowed && say && self.copies_clash(&f.id).is_none() {
+            let shadowed = self.copy_left_out(i, playing);
+            if shadowed && say && f.inline_of.is_none() && self.copies_clash(&f.id).is_none() {
                 log(&format!(
                     "mods: {}: {} is left out ({})",
                     f.id,
                     f.rel,
-                    if f.package {
+                    if playing
+                        .is_some_and(|c| self.found.iter().any(|g| g.id == f.id && g.inline_of.as_deref() == Some(c)))
+                    {
+                        "the campaign played holds its own copy"
+                    } else if f.package {
                         "a package of the same id and version was found first"
                     } else {
                         "the copy at its id's place, mods/<owner>/<name>/, counts"
@@ -3081,6 +3148,7 @@ impl Loader {
         let installed: Vec<&ModManifest> =
             idx.iter().map(|&i| self.found[i].manifest.as_deref().expect("ok")).collect();
         let features: Vec<&str> = self.cfg.features.iter().map(String::as_str).collect();
+        let dev: Vec<&str> = self.rows.iter().filter(|r| r.dev).map(|r| r.id.as_str()).collect();
         let input = resolve::Input {
             installed: &installed,
             list,
@@ -3088,6 +3156,7 @@ impl Loader {
             api: self.cfg.api,
             game_build: self.cfg.game_build.as_deref(),
             features: if self.offline { None } else { Some(&features) },
+            dev: &dev,
         };
         let r = resolve::resolve(&input);
         (idx, r)
@@ -3136,40 +3205,58 @@ impl Loader {
             }
             list.push(i);
         }
-        // (a campaign's inline submods load only while it is played: the campaign the list plays is found first, with
-        // every inline submod in, then the others' are left out and the list resolved again)
-        let played = {
-            let entries: Vec<ListEntry<'_>> = list
-                .iter()
-                .map(|&i| ListEntry { id: &self.rows[i].id, enabled: true, version: self.rows[i].version.as_deref() })
-                .collect();
-            let (idx, out) = self.resolve_with(&entries, false);
-            out.order
-                .iter()
-                .map(|&oi| &self.found[idx[oi]])
-                .find_map(|f| f.manifest.as_ref().filter(|m| m.campaign.is_some()).map(|m| m.id.clone()))
-        };
+        // (a campaign's inline submods load only while it is played, from its folder. Each campaign on is tried in the
+        // list's order, its own inline copies in and every other campaign's left out, until one loads: that one is
+        // played. Then the list is resolved for it. A campaign that did not load in its try keeps that try's reason:
+        // the last resolve, without its submods, would name one of them)
+        let campaigns: Vec<String> = list
+            .iter()
+            .map(|&i| self.rows[i].id.clone())
+            .filter(|id| self.manifest(id).is_some_and(|m| m.campaign.is_some()))
+            .collect();
+        let mut played: Option<String> = None;
+        let mut tried_off: Vec<resolve::Off> = Vec::new();
+        for c in &campaigns {
+            let entries = self.entries_for(&list, Some(c));
+            let (idx, out) = self.resolve_with(&entries, false, Some(c));
+            if out.order.iter().any(|&oi| self.found[idx[oi]].id == *c) {
+                played = Some(c.clone());
+                break;
+            }
+            tried_off.extend(out.off_of(c).cloned());
+        }
         list.retain(|&i| {
-            let Some(c) = self.rows[i].inline_of.clone() else { return true };
-            if played.as_deref() == Some(c.as_str()) {
+            let r = &self.rows[i];
+            if r.inline_in.is_empty()
+                || !self.inline_only(&r.id)
+                || played.as_ref().is_some_and(|c| r.inline_in.contains(c))
+            {
                 return true;
             }
-            let why = format!("a submod of the campaign {c}: it loads only while that campaign is played");
-            log(&format!("mods: {}: not loaded: {why}", self.rows[i].id));
+            let why = match r.inline_in.as_slice() {
+                [c] => format!("a submod of the campaign {c}: it loads only while that campaign is played"),
+                cs => format!("a submod of the campaigns {}: it loads only while one of them is played", cs.join(", ")),
+            };
+            log(&format!("mods: {}: not loaded: {why}", r.id));
             self.rows[i].set(State::NotLoaded, why);
             false
         });
-        let entries: Vec<ListEntry<'_>> = list
-            .iter()
-            .map(|&i| ListEntry { id: &self.rows[i].id, enabled: true, version: self.rows[i].version.as_deref() })
-            .collect();
-        let (idx, out) = self.resolve_with(&entries, true);
+        let entries = self.entries_for(&list, played.as_deref());
+        let (idx, mut out) = self.resolve_with(&entries, true, played.as_deref());
+        for o in &mut out.off {
+            let on_own_submod =
+                o.other.as_deref().and_then(|d| self.row(d)).is_some_and(|d| self.rows[d].inline_in.contains(&o.id));
+            if on_own_submod && let Some(tried) = tried_off.iter().find(|f| f.id == o.id) {
+                o.clone_from(tried);
+            }
+        }
+        let listed = entries.iter().map(|e| (e.id.to_owned(), e.version.map(str::to_owned))).collect();
+        drop(entries);
         self.resolved = Resolved {
             installed: idx.iter().filter_map(|&i| self.found[i].manifest.clone()).collect(),
-            list: entries.iter().map(|e| (e.id.to_owned(), e.version.map(str::to_owned))).collect(),
+            list: listed,
             result: out.clone(),
         };
-        drop(entries);
         for o in &out.off {
             if let Some(i) = self.row(&o.id) {
                 let why = off_why(o.reason, o.other.as_deref());
@@ -3193,6 +3280,11 @@ impl Loader {
             let Some(i) = self.row(&id) else { continue };
             self.rows[i].chosen = Some(fi);
             self.rows[i].load_order = k;
+            // (an id held inline: the row is the copy chosen, the campaign's or the player's own)
+            if self.found[fi].inline_of.is_some() || self.rows[i].inline_of.is_some() {
+                self.rows[i].path = self.found[fi].path.clone();
+                self.rows[i].inline_of = self.found[fi].inline_of.clone();
+            }
             let m = Arc::clone(self.found[fi].manifest.as_ref().expect("chosen"));
             if m.runtime.is_none() && self.found[fi].native.is_none() {
                 log(&format!("mods: {id} {}: loads (no script)", m.version));
@@ -3212,7 +3304,7 @@ impl Loader {
     /// textures only while the mods folder is watched.
     fn data_only(&self, r: &Row, m: &ModManifest) -> bool {
         let picture = |p: &ManifestPermission| *p == Permission::GfxShader || *p == Permission::GfxTextures;
-        let files = ["romfs", "patches"].iter().any(|d| self.has_folder(r, d));
+        let files = ROMFS_PARTS.iter().chain(&["patches"]).any(|d| self.has_folder(r, d));
         let textures = self.has_folder(r, "textures");
         !r.fixed
             && r.code_hash.is_none()
@@ -3249,7 +3341,7 @@ impl Loader {
             // (a script mod's or a content module's files are the start's and hot reload's)
             RowKind::Manifest { .. } => {
                 self.row_manifest(r).is_some_and(|m| !m.has_script() && m.content.is_none())
-                    && ["romfs", "patches"].iter().any(|d| self.has_folder(r, d))
+                    && ROMFS_PARTS.iter().chain(&["patches"]).any(|d| self.has_folder(r, d))
             }
             RowKind::NativeSystem(_) | RowKind::ScriptSystem => false,
         }
@@ -3483,6 +3575,8 @@ impl Loader {
             self.tab_dirty = true;
         }
         let answers = services.perms.get_mut().frame(main);
+        // (a permission the player just took back: what it holds goes now, not at the next frame)
+        services.title_menu_check();
         for (id, json) in answers.saves {
             self.grants_save(&id, &json);
         }
@@ -4158,6 +4252,9 @@ impl Loader {
                 }
             }
             Edit::Permission { id, name, on } => {
+                if !on {
+                    services.title_menu_revoked(&id, &name);
+                }
                 if let Some(save) =
                     services.perms.get_mut().switch(&id, &name, on, self.row(&id).is_some_and(|i| self.rows[i].system))
                 {
@@ -4373,9 +4470,13 @@ impl Loader {
         }
         if !package {
             let dir = |d: &str| self.cfg.disk.kind(&r.path.join(d)) == Some(EntryKind::Dir);
-            for (d, what) in
-                [("romfs", "RomFS files"), ("patches", "file patches (patches/)"), ("textures", "textures")]
-            {
+            for (d, what) in [
+                ("romfs", "RomFS files"),
+                ("romfslite", "RomFS files (romfslite/)"),
+                ("romfs_ext", "RomFS patches and stubs (romfs_ext/)"),
+                ("patches", "file patches (patches/)"),
+                ("textures", "textures"),
+            ] {
                 if dir(d) {
                     has.push(what.to_owned());
                 }
@@ -4737,6 +4838,18 @@ struct LayerSource {
 /// own (`content::merge::Merged::archives`, by the mods' ids).
 type SharedArchives = std::collections::BTreeMap<String, Vec<(String, usize)>>;
 
+/// Whether a file of a package (its path in it) is one the layers serve, or a texts or theme file read from its
+/// unpacked folder: a package with one is unpacked for them.
+fn package_file_served(n: &str) -> bool {
+    ROMFS_PARTS.iter().any(|d| n.strip_prefix(d).is_some_and(|r| r.starts_with('/')))
+        || n.starts_with("patches/")
+        || n.starts_with(language::DIR)
+        || n.ends_with(manifest::THEME_SUFFIX)
+}
+
+/// A mod's folders of RomFS files the layers serve: `romfs/`, and the emulators' `romfslite/` and `romfs_ext/`.
+pub(crate) const ROMFS_PARTS: [&str; 3] = ["romfs", "romfslite", "romfs_ext"];
+
 /// Each source's layer added to `b` (see [`Loader::publish_layers`]), and with `rom` the merged-file step run over them:
 /// the files added, the layers, what the step did, and the archives it serves as one. `served`: a rebuild while the
 /// game runs, with the switched mods it serves (the layers' lines are not said again). Any thread.
@@ -4763,6 +4876,10 @@ fn build_layers(
         }
         let LayerSource { id, content: out, base, .. } = source;
         let romfs = base.as_ref().map(|b| b.join("romfs")).filter(|d| disk.kind(d) == Some(EntryKind::Dir));
+        // (the emulators' other RomFS folders: `romfslite/`, layered under the mod's `romfs/`, and `romfs_ext/`'s IPS
+        // patches and stubs, docs/modding/files.md)
+        let romfslite = base.as_ref().map(|b| b.join("romfslite")).filter(|d| disk.kind(d) == Some(EntryKind::Dir));
+        let romfs_ext = base.as_ref().map(|b| b.join("romfs_ext")).filter(|d| disk.kind(d) == Some(EntryKind::Dir));
         let patches = base.as_ref().map(|b| b.join("patches")).filter(|d| disk.kind(d) == Some(EntryKind::Dir));
         // (the game language the run is played in, when this mod adds it: its texts' folder)
         let language = source
@@ -4770,18 +4887,24 @@ fn build_layers(
             .as_ref()
             .and_then(|a| base.clone().map(|b| (a, b)))
             .filter(|(a, b)| disk.kind(&b.join(language::rel(&a.lang.id))) == Some(EntryKind::Dir));
-        if out.is_none() && romfs.is_none() && patches.is_none() && language.is_none() {
+        if out.is_none()
+            && romfs.is_none()
+            && romfslite.is_none()
+            && romfs_ext.is_none()
+            && patches.is_none()
+            && language.is_none()
+        {
             continue;
         }
         layer += 1;
         names.push(id.clone());
         let mut n = 0;
-        let had = (parts.patches.len(), parts.members.len());
+        let had = (parts.patches.len(), parts.members.len(), parts.assets.len());
         if let Some(out) = out {
             // (its content stage's outputs, as its own files: its own romfs folder's after them win a path)
             let r = out.join("romfs");
             if disk.kind(&r) == Some(EntryKind::Dir) {
-                n += add_tree(disk, b, &r, "", layer, 0, &mut parts.members);
+                n += add_tree(disk, b, &r, "", layer, 0, &mut parts);
             }
             let p = out.join("patches");
             if disk.kind(&p) == Some(EntryKind::Dir) {
@@ -4804,8 +4927,15 @@ fn build_layers(
                 });
             }
         }
+        // (as the emulators layer them: the mod's romfs/ over its romfslite/, a later copy of the layer's taking a path)
+        if let Some(root) = &romfslite {
+            n += add_tree(disk, b, root, "", layer, 0, &mut parts);
+        }
         if let Some(root) = &romfs {
-            n += add_tree(disk, b, root, "", layer, 0, &mut parts.members);
+            n += add_tree(disk, b, root, "", layer, 0, &mut parts);
+        }
+        if let Some(root) = &romfs_ext {
+            add_ext(disk, root, "", layer, 0, &mut parts.ext);
         }
         if let Some(p) = &patches {
             add_patches(disk, p, "patches", layer, 0, &mut parts.patches);
@@ -4827,11 +4957,12 @@ fn build_layers(
                 None => {}
             }
         }
-        let (np, nm) = (parts.patches.len() - had.0, parts.members.len() - had.1);
+        let (np, nm, na) = (parts.patches.len() - had.0, parts.members.len() - had.1, parts.assets.len() - had.2);
         if !again {
             log(&format!(
-                "mods: {}: {n} RomFS files{}{}",
+                "mods: {}: {n} RomFS files{}{}{}",
                 id,
+                if na > 0 { format!(" ({na} of them asset patches)") } else { String::new() },
                 if nm > 0 { format!(", {nm} member files") } else { String::new() },
                 if np > 0 { format!(", {np} typed patches") } else { String::new() }
             ));
@@ -4853,7 +4984,10 @@ fn build_layers(
                 crate::map_hold::layer(b, rom, cache_dir, again);
             }
             None if !parts.is_empty() => {
-                warn("mods: the mods' member files and typed patches are not applied: this run reads no game files");
+                warn(
+                    "mods: the mods' asset patches, member files and typed patches are not applied: this run reads no \
+                     game files",
+                );
             }
             None => {}
         }
@@ -4872,7 +5006,9 @@ fn build_layers(
 /// Every file and folder under `dir` added to the table being built as layer `layer`'s (`rel`: `dir`'s RomFS path,
 /// `""` for the `romfs` folder itself), by name order, links left out: how many files. A folder named as an archive
 /// (its name ends in `.zs`, any case) is not a folder of the RomFS: its files are members of that archive, by their
-/// path inside it ([`content::merge::MemberFile`], into `members`).
+/// path inside it ([`content::merge::MemberFile`], into `parts.members`). A file whose name ends in `.lspatch` (any
+/// case) is an asset patch of the game's file of its name without it ([`content::merge::AssetPatch`], into
+/// `parts.assets`), not a file of the RomFS.
 fn add_tree(
     disk: &dyn Disk,
     b: &mut content::layers::Builder<'_>,
@@ -4880,7 +5016,7 @@ fn add_tree(
     rel: &str,
     layer: usize,
     depth: usize,
-    members: &mut Vec<content::merge::MemberFile>,
+    parts: &mut content::merge::Parts,
 ) -> usize {
     if depth > ROMFS_DEPTH {
         return 0;
@@ -4895,21 +5031,68 @@ fn add_tree(
         let key = content::layers::key(&path);
         match e.kind {
             EntryKind::Dir if name.len() > 3 && name.as_bytes()[name.len() - 3..].eq_ignore_ascii_case(b".zs") => {
-                add_members(disk, &host, &path, "", layer, 0, members);
+                add_members(disk, &host, &path, "", layer, 0, &mut parts.members);
             }
             EntryKind::Dir => {
                 b.add(&key, &host, &path, 0, 0, true, layer);
-                n += add_tree(disk, b, &host, &path, layer, depth + 1, members);
+                n += add_tree(disk, b, &host, &path, layer, depth + 1, parts);
             }
             EntryKind::File => {
-                let (size, mtime) = disk.meta(&host).unwrap_or((0, 0));
-                b.add(&key, &disk.host_path(&host), &path, size, mtime, false, layer);
+                if let Some(target) = content::binpatch::target_of(&path) {
+                    // (the layer's later patch of a path takes the earlier's place, as its later copy does: romfs/'s
+                    // over romfslite/'s)
+                    let k = content::layers::key(target);
+                    parts.assets.retain(|a| a.layer != layer || content::layers::key(&a.rel) != k);
+                    parts.assets.push(content::merge::AssetPatch {
+                        layer,
+                        rel: target.to_owned(),
+                        host: disk.host_path(&host),
+                    });
+                } else {
+                    let (size, mtime) = disk.meta(&host).unwrap_or((0, 0));
+                    b.add(&key, &disk.host_path(&host), &path, size, mtime, false, layer);
+                }
                 n += 1;
             }
             EntryKind::Other => {}
         }
     }
     n
+}
+
+/// The IPS patches (`<path>.ips`) and stubs (`<path>.stub`) under `dir`, an emulator mod's `romfs_ext/` folder (`rel`:
+/// `dir`'s path in it), any case, links and other files left out.
+fn add_ext(disk: &dyn Disk, dir: &Path, rel: &str, layer: usize, depth: usize, out: &mut Vec<content::merge::ExtFile>) {
+    if depth > ROMFS_DEPTH {
+        return;
+    }
+    let Some(mut entries) = disk.list(dir) else { return };
+    entries.sort_by(|x, y| x.name.cmp(&y.name));
+    for e in entries {
+        let Some(name) = e.name else { continue };
+        let path = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
+        match e.kind {
+            EntryKind::Dir => add_ext(disk, &dir.join(&name), &path, layer, depth + 1, out),
+            EntryKind::File => {
+                let lower = name.to_ascii_lowercase();
+                let kind = if lower.ends_with(".ips") && lower.len() > 4 {
+                    content::merge::ExtKind::Ips
+                } else if lower.ends_with(".stub") && lower.len() > 5 {
+                    content::merge::ExtKind::Stub
+                } else {
+                    continue;
+                };
+                let cut = if kind == content::merge::ExtKind::Ips { 4 } else { 5 };
+                out.push(content::merge::ExtFile {
+                    layer,
+                    rel: path[..path.len() - cut].to_owned(),
+                    kind,
+                    host: disk.host_path(&dir.join(&name)),
+                });
+            }
+            EntryKind::Other => {}
+        }
+    }
 }
 
 /// The member files under `dir`, a mod's folder named as the archive `archive` (`member`: `dir`'s path inside it),
