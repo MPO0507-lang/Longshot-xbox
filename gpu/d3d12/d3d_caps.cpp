@@ -3,7 +3,7 @@
 // for Vulkan, and the display's refresh (display_refresh_mhz). Plain facts and reason codes; the words are the game's.
 // Here: the card, its memory, the display's refresh, Intel XeSS (its library found and a context made: d3d_temporal.cpp)
 // and Intel XeSS-FG's frame generation; the other upscalers are Vulkan's alone. Not answered yet: the lists the Vulkan
-// back end fills itself (the ReShade presets, the menu's languages), its locks, Auto (this PC)'s tier.
+// back end fills itself (the ReShade presets, the menu's languages).
 #include "d3d_internal.h"
 #include "d3d_options.h"
 #include "d3d_temporal.h"
@@ -76,6 +76,21 @@ int caps_fill(LsCapabilities* out) {
     out->vram_mb = vram_mb();
     out->refresh_mhz = (uint32_t)std::max(0, display_mhz());
     out->framegen_most = xefg_state() == 1 ? (uint8_t)std::clamp(xefg_most() + 1, 2, 8) : 0;   // (XeSS-FG: its made frames and the game's)
+    // (the multiplier's row stops at what Intel's library makes on this card, once started; three made frames till then)
+    out->dlss_fg_most = (uint8_t)std::clamp(xefg_state() == 1 ? xefg_most() : 3, 1, 3);
+    // (a first start's settings, the game's Auto (this PC): Intel XeSS on every card, at Ultra Quality's share of the output
+    // (the Render resolution row's 67%) and the High tier's Sharpness, 40. Said once XeSS was asked for: the game chooses
+    // once, and takes a fingerprint of 0 as not known yet. Without XeSS here the game's own upscaler, at the tier's size)
+    if (temporal_xess_here() > 0) {
+        const bool xess = temporal_xess_runs();
+        out->auto_tier = 4;
+        out->auto_upscaler = xess ? 7 : 0;     // (gpu/vk/upscaler_rows.h ur::XESS, ur::GAME)
+        out->auto_resolution = xess ? 3 : 0;   // (its kPercent's 67)
+        uint64_t f = 1469598103934665603ull;   // (the hardware, as gpu/vk/auto_settings.h fingerprint: this back end's own)
+        for (const uint64_t p : {(uint64_t)12, (uint64_t)dev.vendor, (uint64_t)dev.device_id, (uint64_t)(out->vram_mb >> 8), (uint64_t)xess})
+            f = (f ^ p) * 1099511628211ull;
+        out->auto_fingerprint = f;
+    }
     put(out->gpus[0], LS_CAPS_NAME_BYTES, dev.name);
     out->n_gpus = 1;
     // (why the upscalers that are not offered are not: DLSS, FSR and XeSS, the renderer's reason codes

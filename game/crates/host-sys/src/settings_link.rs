@@ -52,7 +52,7 @@ pub const STATUS_TEXT_BYTES: usize = 256;
 pub const FX_WHY_BYTES: usize = 128;
 
 /// The capabilities' bits, `LS_CAP_*`, by name: the names `api::settings::decl::CAPABILITIES` lists, in its order.
-pub const CAP_NAMES: [&str; 27] = [
+pub const CAP_NAMES: [&str; 28] = [
     "dlss",
     "dlaa",
     "fsr3",
@@ -80,6 +80,7 @@ pub const CAP_NAMES: [&str; 27] = [
     "sgsr2",
     "rayTracing",
     "xell",
+    "framegenAuto",
 ];
 
 /// `LsSize`: an output size.

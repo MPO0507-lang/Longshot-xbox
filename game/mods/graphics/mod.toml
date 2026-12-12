@@ -104,6 +104,8 @@ hintWhen = [
   { when = "value > 0", from = "framegen.uxHint" },
 ]
 textWhen = [
+  { when = "value > 0 && caps.framegenAuto == 0 && caps.intel == 0 && caps == 1", text = "Off" },
+  { when = "value > 0 && caps.framegenAuto == 0 && caps == 1", text = "On" },
   { when = "value == 1 && fg.running == 1 && status.fgMaker == 2", text = "Auto (DLSS FG)" },
   { when = "value == 1 && fg.running == 1 && status.fgMaker == 3", text = "Auto (FSR 3.1 FG)" },
   { when = "value == 1 && fg.running == 1 && status.fgMaker == 1", text = "Auto (Built-in FG)" },
@@ -112,6 +114,7 @@ textWhen = [
 restartWhen = "bit(status.fgBits, 8)"
 type = "choice"
 options = ["Off", "Auto", "Fixed"]
+choiceNeeds = ["", "framegenAuto", ""]
 hints = [
   "Only the game's own frames: no added delay.",
   "A frame for each of the display's refreshes: none made when the game keeps up. Frame pacing does not apply.",
@@ -353,6 +356,7 @@ place = { tab = "display", section = "output", order = 50 }
 [[settings]]
 id = "intel_xell"
 textWhen = [
+  { when = "value == 1 && caps == 1 && caps.intel == 0", text = "Off" },
   { when = "value == 0 && (status.fgMaker == 5 || status.fgMaker == 6)", text = "On" },
 ]
 type = "choice"

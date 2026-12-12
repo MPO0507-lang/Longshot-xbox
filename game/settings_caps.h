@@ -47,6 +47,9 @@ enum {
     LS_CAP_RAY_TRACING = 1u << 25,
     /* (Intel XeLL, Intel's latency reduction, runs here: the Direct3D 12 back end with Intel's libxell.dll beside the game) */
     LS_CAP_XELL = 1u << 26,
+    /* (frame generation has an Auto that follows the display: the Vulkan back end's. Without it the row is Off and On, On
+       at the multiplier's row: the Direct3D 12 back end's Intel XeSS Frame Generation makes a fixed number of frames) */
+    LS_CAP_FRAMEGEN_AUTO = 1u << 27,
 };
 
 #define LS_CAPS_SIZES 64     /* output sizes, at most */

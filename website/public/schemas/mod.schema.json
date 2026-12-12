@@ -1857,7 +1857,9 @@
                 "dlss5Model",
                 "simTurf",
                 "sgsr2",
-                "rayTracing"
+                "rayTracing",
+                "xell",
+                "framegenAuto"
               ]
             },
             "type": "array"
@@ -2160,7 +2162,9 @@
               "dlss5Model",
               "simTurf",
               "sgsr2",
-              "rayTracing"
+              "rayTracing",
+              "xell",
+              "framegenAuto"
             ]
           },
           "notPickable": {
