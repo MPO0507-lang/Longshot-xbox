@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "d3d_cachefile.h"   // (cache_file, cache_lock: the game folder's cache/, one Longshot at a time)
+#include "d3d_cacheindex.h"  // (the index beside it: its records listed with one read)
 #include "d3d_internal.h"
 
 namespace d3d {
@@ -59,16 +60,20 @@ struct PipeFile {
     int64_t end = 0;     // (where the next record goes)
     int64_t most = 0;    // (the file's size it stays within)
     std::unordered_map<PipeKey, Place, KeyHash> index;
+    CacheIndex<4, 2> heads;   // (each record's head, in the file's order: the index beside the file)
+    std::string path;
+    uint64_t stamp = 0;
     size_t kept = 0;          // (the pipelines listed at the start)
+    size_t walked = 0;        // (the records the index had not: their heads read from the file)
     uint64_t kept_bytes = 0;  // (their records' blobs, those a later record of the same key replaced too)
     bool started = false;     // (made again: there was none, or another stamp's or layout's)
     bool cut = false;         // (cut back to its last whole record: a run ended while writing one)
     bool full = false;        // (a record did not fit in most: nothing more is added)
 
     /// path opened for this stamp, its records listed, within most bytes. false: it does not open (nothing read or added)
-    bool open(const char* path, uint64_t stamp, int64_t most_bytes) {
-        most = most_bytes;
-        f = fopen(path, "r+b");
+    bool open(const char* where, uint64_t made_by, int64_t most_bytes) {
+        most = most_bytes, path = where, stamp = made_by;
+        f = fopen(where, "r+b");
         int64_t size = 0;
         if (f) {
             uint32_t h[2]{};
@@ -79,29 +84,38 @@ struct PipeFile {
         }
         if (!f) {
             started = true;
-            if (!(f = fopen(path, "w+b"))) return false;
+            heads.drop(path);
+            if (!(f = fopen(where, "w+b"))) return false;
             const uint32_t h[2] = {kMagic, kFormat};
             if (fwrite(h, 4, 2, f) != 2 || fwrite(&stamp, 8, 1, f) != 1 || fflush(f)) return close(), false;
             end = kFileHead;
             return true;
         }
+        const auto list = [&](const uint64_t* rh, int64_t from) {
+            if (index.insert_or_assign(PipeKey{rh[0], rh[1]}, Place{from + kRecordHead, rh[2], rh[3]}).second) kept++;
+            kept_bytes += rh[2];
+        };
         int64_t at = kFileHead;
+        const int64_t indexed = heads.load(f, path, stamp, kFileHead, size);
+        for (size_t i = 0; i < heads.heads.size(); i += 4) list(&heads.heads[i], at), at += kRecordHead + (int64_t)heads.heads[i + 2];
+        at = indexed;
         for (uint64_t rh[4]{}; at + kRecordHead <= size; at += kRecordHead + (int64_t)rh[2]) {
             if (_fseeki64(f, at, SEEK_SET) || fread(rh, 8, 4, f) != 4 || rh[2] > kBlobMost ||
                 rh[2] > (uint64_t)(size - at - kRecordHead))
                 break;
-            const PipeKey key{rh[0], rh[1]};
-            const auto [it, added] = index.insert_or_assign(key, Place{at + kRecordHead, rh[2], rh[3]});
-            if (added) kept++;
-            kept_bytes += rh[2];
+            list(rh, at);
+            heads.add(rh), walked++;
         }
         if (at < size) {   // (what follows the last whole record is cut off, so that the records added follow it)
             cut = true;
             if (fflush(f) || _chsize_s(_fileno(f), at)) return close(), false;
         }
         end = at;
+        if (walked > heads.kWalkMost) save_index();
         return true;
     }
+    /// The index written for the records there are: the next start reads them with it
+    bool save_index() { return f && heads.save(path, stamp, kFileHead, end); }
     /// key's blob, read now into out (whole, its check right). false: none (a record that does not read is forgotten)
     bool find(const PipeKey& key, std::vector<uint8_t>& out) {
         const auto it = index.find(key);
@@ -129,12 +143,14 @@ struct PipeFile {
         if (_fseeki64(f, end, SEEK_SET) || fwrite(h, 8, 4, f) != 4 || fwrite(blob, 1, n, f) != n || fflush(f))
             return close(), false;
         index.insert_or_assign(key, Place{end + kRecordHead, (uint64_t)n, h[3]});
+        heads.add(h);
         end += kRecordHead + (int64_t)n;
         return true;
     }
     void close() {
         if (f) fclose(f), f = nullptr;
         index.clear();
+        heads.heads.clear();
     }
 };
 
@@ -166,9 +182,9 @@ void file_open() {
     const int64_t t0 = work_clock();
     if (!file.open(path.c_str(), store_stamp(), (int64_t)mb << 20))
         return logf("d3d12: the pipeline store: %s does not open: off", path.c_str());
-    logf("d3d12: the pipeline store: %s%zu pipelines kept, %.1f MB of %d MB%s, read in %.0f ms (%s)",
+    logf("d3d12: the pipeline store: %s%zu pipelines kept, %.1f MB of %d MB%s, read in %.0f ms, %zu records not in its index (%s)",
          file.started ? "made again, " : "", file.kept, (double)file.kept_bytes / 1048576.0, mb,
-         file.cut ? ", the last record cut short and cut off" : "", (double)(work_clock() - t0) / 1e6, path.c_str());
+         file.cut ? ", the last record cut short and cut off" : "", (double)(work_clock() - t0) / 1e6, file.walked, path.c_str());
 }
 
 /// (store_mu held) blob kept under key, and the log's lines when the file fails or fills
@@ -193,6 +209,11 @@ bool pipestore_has(const PipeKey& key) {
     std::lock_guard<std::mutex> lk(store_mu);
     file_open();
     return file.index.count(key) != 0;
+}
+
+void pipestore_index() {
+    std::lock_guard<std::mutex> lk(store_mu);
+    (void)file.save_index();
 }
 
 void pipestore_add(const PipeKey& key, ID3D12PipelineState* pso, bool again) {

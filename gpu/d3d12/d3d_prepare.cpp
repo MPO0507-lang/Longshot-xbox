@@ -222,6 +222,7 @@ void run() {
         logf("d3d12: the preparation: the program cache is off (RX_D3D12_NO_PROGRAM_CACHE, or no Mesa): nothing to keep it in");
         return;
     }
+    progcache_index(), pipestore_index();   // (what it made, listed with one read at the next start)
     menu_prepare_progress(total, total, true);
     if (told_builder()) {
         std::printf("@@counts programs %lld %lld\n@@progress 1.000\n", (long long)total, (long long)total);

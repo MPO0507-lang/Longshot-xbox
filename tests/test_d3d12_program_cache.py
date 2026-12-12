@@ -119,6 +119,8 @@ HARNESS = r"""
 static int _chsize_s(int fd, long long size) { return ftruncate(fd, (off_t)size); }
 #endif
 
+#include "d3d_cacheindex.h"   // (gpu/d3d12's own)
+
 namespace d3d {
 struct Job;   // (d3d_internal.h's: a program's back half on a worker, never kept)
 using JobRef = std::shared_ptr<Job>;
@@ -869,7 +871,7 @@ def main():
         (folder / "test.cpp").write_text(HARNESS, encoding="utf-8")
         exe = folder / "d3d12_program_cache_test.exe"
         compile_ = [args.cxx, "-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror", "-Wno-missing-field-initializers",
-                    "-I" + str(folder)] + \
+                    "-I" + str(folder), "-I" + str(ROOT / "gpu" / "d3d12")] + \
             [f for d in INCLUDES for f in ("-isystem", str(d))] + [f for h in FORCED for f in ("-include", h)] + \
             [str(folder / "test.cpp"), "-o", str(exe)] + (["-static"] if os.name == "nt" else [])   # (-static: llvm-mingw's C++
         for command in (compile_, [str(exe), str(folder)]):                                         # runtime is a DLL off PATH)

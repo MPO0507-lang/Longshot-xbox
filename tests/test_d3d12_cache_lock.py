@@ -53,6 +53,7 @@ HARNESS = r'''#include <windows.h>
 #include <vector>
 #if __has_include("d3d_cachefile.h")
 #include "d3d_cachefile.h"
+#include "d3d_cacheindex.h"
 #endif
 
 namespace mkwvk {

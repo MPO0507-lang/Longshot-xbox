@@ -31,6 +31,7 @@
 #include <vector>
 
 #include "d3d_cachefile.h"   // (cache_file, cache_lock: the game folder's cache/, one Longshot at a time)
+#include "d3d_cacheindex.h"  // (the index beside it: its records listed with one read)
 #include "d3d_shader.h"
 
 namespace d3d {
@@ -266,15 +267,18 @@ struct ProgramFile {
     std::string path;   // (its reads' own handles open it: read_places)
     int64_t end = 0;   // (where the next record goes)
     std::unordered_map<uint64_t, std::vector<Place>> unread;   // (by key: each payload's)
+    CacheIndex<3, 1> index;    // (each record's head, in the file's order: the index beside the file)
+    uint64_t stamp = 0;
     size_t kept = 0;          // (the records listed at the start)
+    size_t walked = 0;        // (of them, those the index had not: their heads read from the file)
     uint64_t kept_bytes = 0;
     size_t damaged = 0;       // (records read whose bytes or key were not their check's: left out)
     bool started = false;     // (made again: there was none, or another stamp's or layout's)
     bool cut = false;         // (cut back to its last whole record: a run ended while writing one)
 
     /// path opened for this stamp and its records listed. false: it does not open (nothing read or added)
-    bool open(const char* where, uint64_t stamp) {
-        path = where;
+    bool open(const char* where, uint64_t made_by) {
+        path = where, stamp = made_by;
         f = fopen(where, "r+b");
         int64_t size = 0;
         if (f) {
@@ -286,27 +290,38 @@ struct ProgramFile {
         }
         if (!f) {
             started = true;
+            index.drop(path);
             if (!(f = fopen(where, "w+b"))) return false;
             const uint32_t h[2] = {kMagic, kFormat};
             if (fwrite(h, 4, 2, f) != 2 || fwrite(&stamp, 8, 1, f) != 1 || fflush(f)) return close(), false;
             end = kFileHead;
             return true;
         }
+        const auto list = [&](const uint64_t* rh, int64_t from) {
+            unread[rh[0]].push_back({from + kRecordHead, rh[1], rh[2]});
+            kept++, kept_bytes += rh[1];
+        };
         int64_t at = kFileHead;
+        const int64_t indexed = index.load(f, path, stamp, kFileHead, size);
+        for (size_t i = 0; i < index.heads.size(); i += 3) list(&index.heads[i], at), at += kRecordHead + (int64_t)index.heads[i + 1];
+        at = indexed;
         for (uint64_t rh[3]{}; at + kRecordHead <= size; at += kRecordHead + (int64_t)rh[1]) {
             if (_fseeki64(f, at, SEEK_SET) || fread(rh, 8, 3, f) != 3 || rh[1] > kPayloadMost ||
                 rh[1] > (uint64_t)(size - at - kRecordHead))
                 break;
-            unread[rh[0]].push_back({at + kRecordHead, rh[1], rh[2]});
-            kept++, kept_bytes += rh[1];
+            list(rh, at);
+            index.add(rh), walked++;
         }
         if (at < size) {   // (what follows the last whole record is cut off, so that the records added follow it)
             cut = true;
             if (fflush(f) || _chsize_s(_fileno(f), at)) return close(), false;
         }
         end = at;
+        if (walked > index.kWalkMost) save_index();
         return true;
     }
+    /// The index written for the records there are: the next start reads them with it
+    bool save_index() { return f && index.save(path, stamp, kFileHead, end); }
     /// Where key's records not read yet lie, taken (each read once)
     std::vector<Place> places(uint64_t key) {
         std::vector<Place> out;
@@ -344,12 +359,14 @@ struct ProgramFile {
         // (listed as the start's records are: a key no draw has wanted yet, the prepare's (d3d_prepare.cpp), is read back by
         // its first draw in this run too, not translated again)
         unread[key].push_back({end + kRecordHead, (uint64_t)payload.size(), h[2]});
+        index.add(h);
         end += kRecordHead + (int64_t)payload.size();
         return true;
     }
     void close() {
         if (f) fclose(f), f = nullptr;
         unread.clear();
+        index.heads.clear();
     }
 };
 
@@ -372,9 +389,12 @@ void file_open() {
     const int lock = cache_lock(path);
     if (!lock) return logf("d3d12: the program cache: another Longshot uses %s (its lock is held): off for this run", path.c_str());
     if (lock < 0) logf("d3d12: the program cache: %s.lock does not open: the file is used without its lock", path.c_str());
+    const int64_t t0 = work_clock();
     if (!file.open(path.c_str(), stamp)) return logf("d3d12: the program cache: %s does not open: off", path.c_str());
-    logf("d3d12: the program cache: %s%zu programs kept, %.1f MB%s (%s)", file.started ? "made again, " : "", file.kept,
-         (double)file.kept_bytes / 1048576.0, file.cut ? ", the last record cut short and cut off" : "", path.c_str());
+    logf("d3d12: the program cache: %s%zu programs kept, %.1f MB%s, listed in %.0f ms, %zu of them not in "
+         "its index (%s)", file.started ? "made again, " : "", file.kept,
+         (double)file.kept_bytes / 1048576.0, file.cut ? ", the last record cut short and cut off" : "", (double)(work_clock() - t0) / 1e6,
+         file.walked, path.c_str());
 }
 
 }  // namespace
@@ -427,6 +447,11 @@ void progcache_save(const Program& p) {
     std::lock_guard<std::mutex> lk(cache_mu);
     file_open();
     if (file.f && !file.add(p.key, record_of(p))) logf("d3d12: the program cache: a record was not written: off for this run");
+}
+
+void progcache_index() {
+    std::lock_guard<std::mutex> lk(cache_mu);
+    (void)file.save_index();
 }
 
 int progcache_has(uint64_t key) {

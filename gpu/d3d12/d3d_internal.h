@@ -693,6 +693,10 @@ bool pipestore_has(const PipeKey& key);
 /// (any thread) pso's blob kept for the next runs, under key: once, unless again (the driver refused the blob kept, which this
 /// one replaces)
 void pipestore_add(const PipeKey& key, ID3D12PipelineState* pso, bool again = false);
+/// (any thread; the preparation's end) The store's index, and the program cache's (d3d_progcache.cpp), written for the records
+/// there are now: the next start lists them with one read each (d3d_cacheindex.h)
+void pipestore_index();
+void progcache_index();
 /// (d3d_draw.cpp) The root signatures every pipeline is made with, as serialized, hashed: in the store's stamp
 uint64_t roots_hash();
 

@@ -125,6 +125,7 @@ HARNESS = r"""
 static int _chsize_s(int fd, long long size) { return ftruncate(fd, (off_t)size); }
 #endif
 
+#include "d3d_cacheindex.h"     // (gpu/d3d12's own)
 #include "d3d12_structs.inc"   // (d3d12.h's and dxgicommon.h's own, as they are there)
 
 typedef int32_t HRESULT;
@@ -1104,7 +1105,7 @@ def main():
         (folder / "test.cpp").write_text(HARNESS, encoding="utf-8")
         exe = folder / "d3d12_pipeline_store_test.exe"
         compile_ = [args.cxx, "-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror", "-Wno-missing-field-initializers",
-                    "-I" + str(folder), str(folder / "test.cpp"), "-o", str(exe)] + \
+                    "-I" + str(folder), "-I" + str(D3D12), str(folder / "test.cpp"), "-o", str(exe)] + \
             (["-static"] if os.name == "nt" else [])   # (-static: llvm-mingw's C++ runtime is a DLL off PATH)
         for command in (compile_, [str(exe), str(folder)]):
             result = subprocess.run(command, creationflags=flags, capture_output=True, text=True, encoding="utf-8",
