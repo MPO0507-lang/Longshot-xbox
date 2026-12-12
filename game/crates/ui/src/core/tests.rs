@@ -307,17 +307,23 @@ fn an_entered_rows_tabs_do_not_go_to_the_banners_menu() {
         ["mount", 1, "window", {"focus": true}]]));
     u.tick(&Input::default());
     u.core.set_focus(Some((1, 4)));
+    // (the tab asked for is set, as a page does)
     let mut go = |nav: u32| {
         u.tick(&Input { nav, ..Input::default() });
-        u.core.take_events();
-        (u.core.focused().1.map(|k| k.1), u.core.entered.is_some())
+        let tab = u.core.take_events().into_iter().find(|e| e.node == 5 && e.kind == Ev::Change).map(|e| e.payload);
+        if let Some(Payload::Number(n)) = tab {
+            u.commit(json!([["set", 5, {"selected": u32::from(n > 0.0)}]]));
+            u.tick(&Input::default());
+        }
+        (u.core.focused().1.map(|k| k.1), u.core.entered.is_some(), tab)
     };
-    assert_eq!(go(navb::CONFIRM), (Some(4), true), "the row entered");
-    assert_eq!(go(navb::RIGHT), (Some(5), true), "its Tabs");
-    assert_eq!(go(navb::RIGHT), (Some(5), true), "Right on the last tab: the Tabs still, the row entered");
-    assert_eq!(go(navb::LEFT), (Some(5), true));
-    assert_eq!(go(navb::LEFT), (Some(5), true), "Left on the first tab");
-    assert_eq!(go(navb::BACK), (Some(5), false), "Back leaves the row");
+    let to = |n: f64| Some(Payload::Number(n));
+    assert_eq!(go(navb::CONFIRM), (Some(4), true, None), "the row entered");
+    assert_eq!(go(navb::RIGHT), (Some(5), true, None), "its Tabs");
+    assert_eq!(go(navb::RIGHT), (Some(5), true, to(0.0)), "Right on the last tab: round to the first");
+    assert_eq!(go(navb::LEFT), (Some(5), true, to(1.0)), "Left on the first tab: round to the last");
+    assert_eq!(go(navb::LEFT), (Some(5), true, to(0.0)));
+    assert_eq!(go(navb::BACK), (Some(5), false, None), "Back leaves the row");
 }
 
 #[test]

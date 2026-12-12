@@ -1495,7 +1495,7 @@ export default {
     const type = async (text: string) => {
       // (from whichever tab is shown: its page's search)
       game.ui.change(input(game, "@search"), text);
-      for (let i = 0; i < 400 && (shows(game, "Searching…") || i < 120); i++)
+      for (let i = 0; i < 400 && (i < 120 || shows(game, "Searching…")); i++)
         await game.frames(1);
       await drawn(game);
     };
@@ -2066,6 +2066,25 @@ export default {
         await press(game, "@back");
     }
     assert.ok(checked > 50, `rows checked: ${checked}`);
+  },
+
+  "a link's row is lit whole: the link's own fills reach the row's edges": async (game: Game, assert: Assert) => {
+    await started(game, menuDecls(game));
+    let checked = 0;
+    for (const [i, tab] of TABS.entries()) {
+      await showTab(game, i);
+      for (const l of links().filter((x) => x.from === tab.key)) {
+        await focusOn(game, l.link);
+        const lit = game.ui.litRow();
+        assert.ok(lit !== null, `${l.link}: its row lit`);
+        const row = game.ui.layout(lit), link = game.ui.layout(input(game, l.link).id);
+        assert.deepEqual([link.x, link.width], [row.x, row.width], `${l.link}: from the row's start to its end`);
+        // (the row's fill alone: one of the link's own over it would make it brighter than a focused choice's row)
+        assert.equal(game.ui.look(input(game, l.link).id).background[3], 0, `${l.link}: no fill of its own`);
+        checked++;
+      }
+    }
+    assert.ok(checked > 3, `links checked: ${checked}`);
   },
 
   "every page a link opens has the header, a Back button before its title; no tab's page has one": async (
