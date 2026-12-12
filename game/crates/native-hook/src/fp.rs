@@ -10,6 +10,10 @@
 //! that word already there and writes nothing. A kernel that sets every control bit it depends on itself needs no
 //! guard.
 
+//! The restore discards new host exception flags. The lift leaves the guest's cumulative FPSR flags unchanged.
+//! Kernels decline inputs outside their proven float contract, and check mode compares guest FPSR with the lift.
+//! The closures call non-unwinding C kernels and return normally to the restore.
+
 /// MXCSR's default: round to nearest, every exception masked, FTZ and DAZ clear, no flag.
 pub const DEFAULT: u32 = 0x1F80;
 /// MXCSR while the guest runs with FPCR.FZ: [`DEFAULT`] with FTZ (bit 15) and DAZ (bit 6).

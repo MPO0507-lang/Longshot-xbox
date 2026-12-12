@@ -1,5 +1,7 @@
 # Native crowd: three collision avoidance routines
 
+The `BRIEF*` and `*-as-given*` files stay as given to record what each kernel writer received, and each kit's `SPEC.md` and `INTERFACE.md` are the current reference.
+
 The game's Havok AI collision avoidance (the townspeople steering round obstacles and each other) has three of its
 routines on host kernels: two whole functions and one loop inside a larger routine, all three behind
 `HOS_NATIVE_CROWD`. The kernels were written from a behavioural spec, and each hook hands back only what is read after it. This page says
