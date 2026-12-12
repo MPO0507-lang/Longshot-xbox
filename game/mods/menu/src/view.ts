@@ -684,6 +684,9 @@ export function snapRenderResolution(upscaler: number, twelfth: number): number 
   return snapTwelfth(upscalerSpec(upscaler).manualTwelfths, twelfth);
 }
 
+/** Fixed Render resolution default twelfth when Dynamic resolution is Off (`engine_rules.rs`: 8/12 = 67%). */
+export const FIXED_RESOLUTION_DEFAULT = 8;
+
 /** Pickable fixed `resolution` stop twelfths for `upscaler` in ascending order, respecting `d.notPickable`. */
 export function resolutionStopValues(d: SettingsHostDecl, upscaler: number, now?: number): number[] {
   const fullScale = isFullScaleUpscaler(upscaler);

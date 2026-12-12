@@ -9,7 +9,7 @@
 // questions asked first (the renderer's restart question and the Output resolution preview's countdown, from its
 // status), the Microphone level line, the bindings and what goes back to the game.
 
-import { BIND, MENU_OWN, UPSCALER, optionTexts, askingOf, fitHelp, helpOf, hintLeads, isFullScaleUpscaler,
+import { BIND, FIXED_RESOLUTION_DEFAULT, MENU_OWN, UPSCALER, optionTexts, askingOf, fitHelp, helpOf, hintLeads, isFullScaleUpscaler,
   laidOut, leadOf, pageLines, percentOfTwelfth, resolutionChoices, snapRenderResolution, swapOf, tabShown,
   upscalerEngines, upscalerLabels, valuesOf } from "../src/view.ts";
 import { textsOf } from "../src/shared.ts";
@@ -3517,6 +3517,7 @@ export default {
       "picking Native (DLAA) switches dlss to DLAA and preserves saved resolution");
 
     // Reset on Render resolution resets to fixed 67% (choice index 4 -> twelfth 8), never 0 (Auto / DRS On).
+    assert.equal(FIXED_RESOLUTION_DEFAULT, 8, "FIXED_RESOLUTION_DEFAULT is 8/12 (67%)");
     game.menu.setRow("dlss", { value: UPSCALER.FSR3 });
     game.menu.setRow("resolution", { value: 0 });
     await reread(game);
@@ -3595,5 +3596,18 @@ export default {
     assert.deepEqual(upscalerLabels({ ...dlssDecl, notPickable: [2] }, [0, 1], names, say), names, "DLSS runs: its name");
     assert.deepEqual(upscalerLabels({ ...dlssDecl, notPickable: [1] }, [0, 1], names, say), names,
       "its native AA runs: its name");
+
+    // Regression: even when d.default is 4 (33% / mod.toml manifest index), resetting under Game's own and DLSS selects 8 (67%, index 4).
+    game.menu.declare([dlssDecl, { ...resDecl, default: 4 }]);
+    for (const [label, upscaler] of [["Game's own", UPSCALER.GAME], ["DLSS", UPSCALER.DLSS]] as const) {
+      game.menu.setRow("dlss", { value: upscaler });
+      game.menu.setRow("resolution", { value: 0 });
+      await drawn(game);
+      const before = (game.menu.asked as string[]).length;
+      game.ui.reset(input(game, "resolution"));
+      await reread(game);
+      assert.deepEqual((game.menu.asked as string[]).slice(before), ["set resolution 4"],
+        `${label}: reset selects 8 (67%, index 4), not 4 (33%)`);
+    }
   },
 };

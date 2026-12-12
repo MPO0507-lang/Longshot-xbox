@@ -10,7 +10,7 @@ import * as host from "longshot/settings-host";
 import type { SettingsHostDecl, SettingsHostRow } from "longshot/settings-host";
 import { keptRow, useDecls, useRow, useRows, useStatus, useStatusOf } from "longshot/settings-host/store";
 import { t } from "longshot/i18n";
-import { BIND, CHOICES, CHOICE_OPTIONS, choiceMost, CUSTOM_OUTPUT_SIZE, OUTPUT_RES, RECORDING_ROWS, UPSCALER, askingOf,
+import { BIND, CHOICES, CHOICE_OPTIONS, choiceMost, CUSTOM_OUTPUT_SIZE, FIXED_RESOLUTION_DEFAULT, OUTPUT_RES, RECORDING_ROWS, UPSCALER, askingOf,
   bindValue,
   countPageOf, fitHelp, helpOf, isFullScaleUpscaler, micTexts, nativeUpscalerOf, ownedOf, pageKeys, pageLines, pickPage,
   resolutionChoices, resolutionStopValues, rowState, shownOrder, snapRenderResolution, swapOf, upscalerEngine,
@@ -75,7 +75,7 @@ function ResolutionRow({ d, s, style, focus }: RowProps) {
   const options = choices.map((c) => fullScale && c.resolution === null ? withNote(d, s, 12, c.label) : c.label);
   const help = helpOf(d, s);
   const disabled = s.fixed || s.locked !== "" || (fullScale && dlssLocked);
-  const fixedReset = snapRenderResolution(upscaler, d.default !== 0 ? d.default : 8);
+  const fixedReset = snapRenderResolution(upscaler, FIXED_RESOLUTION_DEFAULT);
   return (
     <Field label={d.label} style={style}>
       <Choice label={d.label} focusKey={d.key} autoFocus={focus} help={help} disabled={disabled}

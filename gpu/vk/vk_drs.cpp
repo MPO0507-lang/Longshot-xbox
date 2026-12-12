@@ -19,9 +19,9 @@ bool drs_enabled() {
 }
 bool drs_integrated_gpu() { return dev.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU; }
 drs::State drs_state;
-// Packed atomic snapshot of (upscaler, effective_resolution_id) + valid/active bits for lock-free cross-thread reads:
-// bit 31 = valid, bit 30 = host DRS active (res is a validated drs::stops_for stop ID, e.g. 42%),
-// bits 8..15 = upscaler, bits 0..7 = effective resolution ID (0 = Auto, else stop ID).
+// Packed atomic snapshot of (upscaler, effective_twelfth) + valid/active bits for lock-free cross-thread reads:
+// bit 31 = valid, bit 30 = host DRS active (res is a validated drs::stops_for twelfth, e.g. 5 for 42%),
+// bits 8..15 = upscaler, bits 0..7 = effective twelfth (0 = Auto, else 4..=12).
 constexpr uint32_t kDrsSnapValid = 1u << 31;
 constexpr uint32_t kDrsSnapActive = 1u << 30;
 std::atomic<uint32_t> drs_snapshot{0};

@@ -143,7 +143,7 @@ inline Choice choose(const Hardware& h) {
     // its model or its reported name: another handheld keeps Minimum's own, which has not been measured here)
     if (h.deck != gpu_clock::kNotDeck) {
         c.deck = h.deck;
-        c.resolution = RES_FULL;   // (the menu's 100%: upscaler_rows.h percent(1), which its own arm below pins)
+        c.resolution = RES_FULL;   // (the menu's 100%: twelfth 12, which its own arm below pins)
         add(c, h.deck == gpu_clock::kDeckOled
                    ? "Steam Deck OLED: 100% of its Output resolution, its panel's 1280x800 at its own screen"
                    : "Steam Deck LCD: 100% of its Output resolution, its panel's 1280x800 at its own screen");

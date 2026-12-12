@@ -39,6 +39,183 @@ fn the_spec_pins_each_legacy_id_and_native_aa_id() {
     }
 }
 
+fn ints_of(v: &toml::Value) -> Vec<i64> {
+    v.as_array().expect("integer array").iter().map(|x| x.as_integer().expect("integer")).collect()
+}
+
+fn mask_of(twelfths: &[i64]) -> u16 {
+    twelfths.iter().fold(0u16, |acc, &t| acc | (1u16 << t))
+}
+
+#[test]
+fn the_spec_pins_twelfth_masks_and_bounds_for_all_engines() {
+    let spec = toml_of("game/upscalers.toml");
+    let all = spec["upscaler"].as_array().expect("[[upscaler]] entries");
+    let rs = read("game/crates/host-sys/src/upscaler_spec.rs");
+    let h = read("gpu/vk/upscaler_spec.h");
+    let ts = read("game/mods/menu/src/upscaler_spec.ts");
+
+    struct Want<'a> {
+        id: &'a str,
+        supported: &'a [i64],
+        manual: &'a [i64],
+        auto_tune: &'a [i64],
+        drs_min: i64,
+        auto_tune_max: i64,
+    }
+
+    let want = [
+        Want {
+            id: "game",
+            supported: &[6, 7, 8, 9, 10, 11, 12],
+            manual: &[6, 8, 9, 12],
+            auto_tune: &[6, 8, 9, 12],
+            drs_min: 6,
+            auto_tune_max: 12,
+        },
+        Want {
+            id: "dlss",
+            supported: &[4, 6, 7, 8, 9, 10, 11],
+            manual: &[4, 6, 7, 8, 9, 10, 11],
+            auto_tune: &[4, 6, 7, 8],
+            drs_min: 4,
+            auto_tune_max: 8,
+        },
+        Want {
+            id: "fsr3",
+            supported: &[4, 5, 6, 7, 8, 9, 10, 11, 12],
+            manual: &[4, 6, 7, 8, 9, 10, 11, 12],
+            auto_tune: &[4, 6, 7, 8, 9, 10, 11, 12],
+            drs_min: 4,
+            auto_tune_max: 8,
+        },
+        Want {
+            id: "fsr4",
+            supported: &[4, 5, 6, 7, 8, 9, 10, 11],
+            manual: &[4, 6, 7, 8, 9, 10, 11],
+            auto_tune: &[4, 6, 7, 8],
+            drs_min: 4,
+            auto_tune_max: 8,
+        },
+        Want {
+            id: "xess",
+            supported: &[4, 5, 6, 7, 8, 9, 10, 11],
+            manual: &[4, 6, 7, 8, 9, 10, 11],
+            auto_tune: &[4, 6, 7, 8],
+            drs_min: 4,
+            auto_tune_max: 8,
+        },
+        Want {
+            id: "sgsr2",
+            supported: &[4, 5, 6, 7, 8, 9, 10, 11, 12],
+            manual: &[4, 6, 7, 8, 9, 10, 11, 12],
+            auto_tune: &[4, 6, 7, 8, 9, 10, 11, 12],
+            drs_min: 4,
+            auto_tune_max: 8,
+        },
+        Want {
+            id: "mako",
+            supported: &[4, 5, 6, 7, 8, 9, 10, 11, 12],
+            manual: &[4, 6, 7, 8, 9, 10, 11, 12],
+            auto_tune: &[4, 6, 7, 8, 9, 10, 11, 12],
+            drs_min: 4,
+            auto_tune_max: 12,
+        },
+        Want {
+            id: "off",
+            supported: &[4, 5, 6, 7, 8, 9, 10, 11, 12],
+            manual: &[4, 6, 7, 8, 9, 10, 11, 12],
+            auto_tune: &[4, 6, 7, 8, 9, 10, 11, 12],
+            drs_min: 4,
+            auto_tune_max: 12,
+        },
+    ];
+
+    assert_eq!(all.len(), want.len());
+    for w in want {
+        let u = all.iter().find(|x| x["id"].as_str() == Some(w.id)).expect(w.id);
+        let supported = ints_of(&u["supported_twelfths"]);
+        let manual = ints_of(&u["manual_twelfths"]);
+        let auto_tune = ints_of(&u["auto_tune_twelfths"]);
+        let auto_tune_max = u["auto_tune_max_twelfth"].as_integer().unwrap();
+        assert_eq!(supported, w.supported, "{}: supported_twelfths", w.id);
+        assert_eq!(manual, w.manual, "{}: manual_twelfths", w.id);
+        assert_eq!(auto_tune, w.auto_tune, "{}: auto_tune_twelfths", w.id);
+        assert_eq!(supported[0], w.drs_min, "{}: drs_min_twelfth (supported_twelfths[0])", w.id);
+        assert_eq!(auto_tune_max, w.auto_tune_max, "{}: auto_tune_max_twelfth", w.id);
+
+        let sup_hex = format!("0x{:04x}", mask_of(w.supported));
+        let man_hex = format!("0x{:04x}", mask_of(w.manual));
+        let auto_hex = format!("0x{:04x}", mask_of(w.auto_tune));
+        let rs_re = regex::Regex::new(&format!(
+            r#"id:\s*"{id}"[\s\S]*?supported_twelfths:\s*{sup_hex},\s*manual_twelfths:\s*{man_hex},\s*auto_tune_twelfths:\s*{auto_hex},\s*drs_min_twelfth:\s*{drs_min},\s*auto_tune_max_twelfth:\s*{max},"#,
+            id = w.id,
+            drs_min = w.drs_min,
+            max = w.auto_tune_max,
+        ))
+        .unwrap();
+        assert!(rs_re.is_match(&rs), "upscaler_spec.rs mismatch for {}", w.id);
+
+        let h_re = regex::Regex::new(&format!(
+            r#"\{{ "{id}"[^}}]*?{sup_hex}u,\s*{man_hex}u,\s*{auto_hex}u,\s*{drs_min}u,\s*{max}u,"#,
+            id = w.id,
+            drs_min = w.drs_min,
+            max = w.auto_tune_max,
+        ))
+        .unwrap();
+        assert!(h_re.is_match(&h), "upscaler_spec.h mismatch for {}", w.id);
+
+        let ts_re = regex::Regex::new(&format!(
+            r#"id:\s*"{id}"[^}}]*?supportedTwelfths:\s*{sup_hex},\s*manualTwelfths:\s*{man_hex},\s*autoTuneTwelfths:\s*{auto_hex},\s*drsMinTwelfth:\s*{drs_min},\s*autoTuneMaxTwelfth:\s*{max},"#,
+            id = w.id,
+            drs_min = w.drs_min,
+            max = w.auto_tune_max,
+        ))
+        .unwrap();
+        assert!(ts_re.is_match(&ts), "upscaler_spec.ts mismatch for {}", w.id);
+    }
+}
+
+#[test]
+fn scale_twelfth_header_and_rust_share_constants_and_formulas() {
+    let rs = read("game/crates/host-sys/src/scale_twelfth.rs");
+    let h = read("gpu/vk/scale_twelfth.h");
+    let view = read("game/mods/menu/src/view.ts");
+    let mut bad = Failures::default();
+
+    for (name, rs_tok, h_tok) in [
+        ("dynamic", "TWELFTH_DYNAMIC: u8 = 0", "kTwelfthDynamic      = 0"),
+        ("min", "MIN_TWELFTH: u8 = 4", "kMinTwelfth          = 4"),
+        ("max", "MAX_TWELFTH: u8 = 12", "kMaxTwelfth          = 12"),
+        ("default_fixed", "DEFAULT_FIXED_TWELFTH: u8 = 8", "kDefaultFixedTwelfth = 8"),
+    ] {
+        bad.check(rs.contains(rs_tok), || format!("scale_twelfth.rs missing {name}: {rs_tok}"));
+        bad.check(h.contains(h_tok), || format!("scale_twelfth.h missing {name}: {h_tok}"));
+    }
+
+    bad.check(rs.contains("(twelfth * 100 + 6) / 12"), || "scale_twelfth.rs percent formula changed".into());
+    bad.check(h.contains("(twelfth * 100 + 6) / 12"), || "scale_twelfth.h percent formula changed".into());
+    bad.check(view.contains("Math.floor((twelfth * 100 + 6) / 12)"), || "view.ts percent formula changed".into());
+    bad.check(rs.contains("(twelfth * 10_000 + 6) / 12"), || "scale_twelfth.rs scale_ten_thousandths changed".into());
+    bad.check(h.contains("(twelfth * 10000 + 6) / 12"), || "scale_twelfth.h scale_ten_thousandths changed".into());
+    bad.check(rs.contains("(ow * k).div_ceil(12)") && rs.contains("(oh * k).div_ceil(12)"), || {
+        "scale_twelfth.rs size_of_twelfth ceil formula changed".into()
+    });
+    bad.check(
+        h.contains("(ow * (uint32_t)twelfth + 11u) / 12u") && h.contains("(oh * (uint32_t)twelfth + 11u) / 12u"),
+        || "scale_twelfth.h size_of_twelfth ceil formula changed".into(),
+    );
+    bad.check(rs.contains("if option >= 0 && option <= 5 { (option + MIN_TWELFTH as i64) as u8 } else { 6 }"), || {
+        "scale_twelfth.rs drs_min_twelfth_from_option changed".into()
+    });
+    bad.check(
+        h.contains("(option >= 0 && option <= 5) ? (ScaleTwelfth)(option + kMinTwelfth) : (ScaleTwelfth)6"),
+        || "scale_twelfth.h drs_min_twelfth_from_option changed".into(),
+    );
+
+    bad.assert_none("scale_twelfth parity");
+}
+
 #[test]
 fn the_renderer_enum_and_the_graphics_row_use_the_same_ids() {
     let rows = read("gpu/vk/upscaler_rows.h");

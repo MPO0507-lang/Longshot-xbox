@@ -51,7 +51,7 @@ enum {
 #define LS_CAPS_NAMES 8      /* monitors, GPUs, at most */
 #define LS_CAPS_NAME_BYTES 128
 #define LS_CAPS_ID_BYTES 512   /* a device\'s id, its NUL included (LS_SETTINGS_ID_BYTES): a longer one is not listed */
-#define LS_RES_VALUES 10      /* the Render resolution row's values (gpu/vk/upscaler_rows.h kValues) */
+#define LS_RES_VALUES 10      /* legacy Render resolution slot count kept for ABI layout; slot 0 holds the picture's whole output size */
 #define LS_STATUS_TEXT_BYTES 256   /* a status line's text (a device's id or name), its NUL included */
 
 typedef struct LsSize {
@@ -193,9 +193,8 @@ typedef struct LsRendererStatus {
                                  start's while a change waits for a restart */
     uint8_t fg_through;       /* what the DLSS FG through row shows: gpu/vk/dlssg_rules.h ThroughRow (0 hidden, 1 RX_VK_DLSSG=0,
                                  2 Frame generation's Auto, 3 an Upscaler Streamline is not started with, 4 the choice) */
-    uint16_t render_size[LS_RES_VALUES][2];   /* the 3D's width and height at each Render resolution value under the
-                                 Upscaler now, at the picture shown (gpu/vk/upscaler_rows.h render_size); at Auto (0), the
-                                 picture's whole size, which Dynamic res. min.'s notes cut their shares from */
+    uint16_t render_size[LS_RES_VALUES][2];   /* slot 0 holds the picture's whole output size (gpu/vk/settings/caps.cpp);
+                                 Rust facts.rs derives fixed twelfth and DRS floor 3D sizes from it */
 } LsRendererStatus;
 /* (LsRendererStatus.fg_bits) */
 enum {
