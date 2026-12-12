@@ -946,7 +946,9 @@ class PipelineTour(unittest.TestCase):
     def test_list_tools(self):
         list_tools(self.tour, self.states, rec)
 
-    @unittest.skipUnless(hasattr(socket, "AF_UNIX"), "the bridge is a Unix socket: the tour runs on Linux, checked there")
+    # (the fake bridge is a Unix socket; longshot_bridge.py opens a named pipe on Windows, whatever its Python has)
+    @unittest.skipUnless(os.name != "nt" and hasattr(socket, "AF_UNIX"),
+                         "the bridge is a Unix socket: the tour runs on Linux, checked there")
     def test_bridge_driving(self):
         bridge_driving(self.tour, self.a, self.states, rec)
 
