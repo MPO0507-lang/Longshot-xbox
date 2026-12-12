@@ -1771,6 +1771,37 @@ mod tests {
         watch(&main, false);
     }
 
+    /// A save's load seen (save.load) in a poll that cannot read the places (the container's count at 0 while the
+    /// game makes it anew) is still that save's load at the next poll that reads them, though they are at the same
+    /// address with the same ids: the places taken anew and a reset told, and what the save has done (a heart, an open
+    /// chest) is no check. The ids are made up.
+    #[test]
+    fn a_load_seen_while_the_places_are_not_read_is_told_once_they_are() {
+        let _one = WATCHING.lock().unwrap_or_else(PoisonError::into_inner);
+        const CHEST_A: u64 = 0x0a1b_2c3d_4e5f_6071;
+        const CHEST_B: u64 = 0xf7e6_d5c4_b3a2_9180;
+        const HEART: u64 = 0x2468_ace0_1357_9bdf;
+        let save = FakeSave::new(&[CHEST_A, CHEST_B, HEART], &[chest(CHEST_A), chest(CHEST_B)], 16);
+        let count = |n: u32| fake::write_u32(FakeSave::MGR + flag_layout::BOOL64_AT, n);
+        let main = MainThread::for_tests();
+        watch(&main, true);
+        assert_eq!(polled(&main), (1, vec![]), "the places taken as the watch went on");
+        save.set_bool(chest(CHEST_A), 1);
+        assert_eq!(polled(&main), (0, vec![CHEST_A]), "chest A opened in play");
+
+        // (a save loaded that has the heart and chest B too: its load seen while the places are not read)
+        count(0);
+        LOADS.fetch_add(1, Ordering::Release);
+        assert_eq!(polled(&main), (0, vec![]), "the load seen, no place read: nothing to tell yet");
+        FakeSave::set_entry(2, 1);
+        save.set_bool(chest(CHEST_B), 1);
+        count(3);
+        assert_eq!(polled(&main), (1, vec![]), "the places read again: the load's reset, no check");
+        assert_eq!((done(CHEST_B), done(HEART)), (Some(true), Some(true)), "what a tracker reads at that reset");
+        assert_eq!(polled(&main), (0, vec![]), "told once");
+        watch(&main, false);
+    }
+
     /// A chest the game shuts again by itself (its Bool64bitKey entry resets: a minigame's) is a check at each
     /// opening, with `resets` as its entry says; a lasting chest's check says `resets: false`. The ids are made up.
     #[test]
