@@ -158,7 +158,7 @@ std::vector<u32> Emit(const Shape& s, int layout, bool vertex_stage) {
     program.mesh.max_vertices = s.max_vertices;
     program.mesh.max_primitives = s.max_primitives;
     program.mesh.topology = s.topology;
-    program.mesh.payload_words = 4;
+    program.mesh.payload_words = 32;  // One 128-byte line, the minimum in TranslateProgram.
     for (u32 a : s.vertex_lines) program.mesh.vertex_lines.push_back(a);
     for (u32 a : s.primitive_lines) program.mesh.primitive_lines.push_back(a);
     program.blocks.push_back(&block);
