@@ -97,7 +97,7 @@ pub fn features() -> u32 {
             .iter()
             .all(|l| l.func().is_some())
         && Location::nav_allocator.addr() != 0;
-    u32::from(base) * CLOSEST | u32::from(path) * PATH
+    (u32::from(base) * CLOSEST) | (u32::from(path) * PATH)
 }
 
 fn put<T: mem::Scalar>(at: u64, off: u64, v: T) -> Option<()> {
