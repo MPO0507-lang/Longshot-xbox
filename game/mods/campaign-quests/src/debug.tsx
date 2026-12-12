@@ -26,7 +26,7 @@ function QuestRow({ campaign, quest }: { campaign: readonly Item[]; quest: Quest
       <Text>{quest.id}</Text>
       <Text>{`${n} of ${quest.steps.length}`}</Text>
       <Text>{line}</Text>
-      <Button label={`Reset ${quest.id}`} onPress={() => resetQuest(quest)} />
+      <Button label={`Reset ${quest.id}`} onPress={() => resetQuest(quest)}>{`Reset ${quest.id}`}</Button>
     </>
   );
 }

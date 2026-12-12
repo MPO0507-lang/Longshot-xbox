@@ -10,6 +10,14 @@ type Decl = { kind: string; def: { target?: string; description?: string; flags?
 const decls = (game: FakeGame): Decl[] => (game.content?.plan as { decls: Decl[] }).decls;
 const texts = (game: FakeGame) => game.ui.findAll({ kind: "Text" }).map((n) => String(n.text ?? ""));
 
+/** The buttons of a mod's debug page that show no words: the kit's Button draws its children, and its `label` is
+ *  only its name for the help box, so a Button given a label alone is an empty box. */
+const emptyButtons = (game: FakeGame, mod: string): string[] =>
+  game.ui
+    .findAll({ kind: "Pressable" })
+    .filter((b) => b.mod === game.ui.debugPage(mod)!.mod && b.props?.label && !game.ui.text(b).trim())
+    .map((b) => String(b.props?.label));
+
 export default inCampaign({
   "each logged quest is a challenge of the game's quest log, made by this submod": async (game: FakeGame, assert) => {
     await game.start();
@@ -36,5 +44,15 @@ export default inCampaign({
     game.ui.activate(game.ui.find({ kind: "Pressable", label: "Reset the-last-fire" }));
     await game.frames(5);
     assert.equal(storedFlags(game)["quest.the-last-fire"] ?? 0, 0, "reset: back to its start");
+  },
+
+  "every button of the debug page shows its words, not an empty box": async (game: FakeGame, assert) => {
+    await game.start();
+    game.loadSlot(0);
+    game.enterMap("KakarikoVillage", { timeOfDay: 9 });
+    await game.frames(5);
+    await ownPage(game);
+    assert.ok(game.ui.findAll({ kind: "Pressable", label: "Reset the-last-fire" }).length, "its Reset buttons");
+    assert.deepEqual(emptyButtons(game, game.manifest.id), [], "every button shows its words");
   },
 } satisfies Tests);
