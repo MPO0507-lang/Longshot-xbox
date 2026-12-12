@@ -679,7 +679,8 @@ pub struct MenuRow {
 /// Fast-forward trigger chosen, and that row only with Enable cheats on). `shown_if`, beside each row: its `shownIf` as
 /// `<mod>:<key>`; one that names no row leaves the row as it is.
 pub fn hide_rows_behind_hidden(rows: &mut [MenuRow], shown_if: &[Option<String>]) {
-    let at: BTreeMap<String, usize> = rows.iter().enumerate().map(|(i, r)| (format!("{}:{}", r.mod_id, r.key), i)).collect();
+    let at: BTreeMap<String, usize> =
+        rows.iter().enumerate().map(|(i, r)| (format!("{}:{}", r.mod_id, r.key), i)).collect();
     // (each pass hides the rows behind those hidden by the last; a chain ends within as many passes as rows)
     for _ in 0..rows.len() {
         let mut changed = false;
@@ -1662,9 +1663,11 @@ impl Settings {
                     }
                     (k, _) => k.clone(),
                 };
-                shown_if.push(d.shown_if.as_deref().map(|other| {
-                    if other.contains(':') { other.to_owned() } else { format!("{id}:{other}") }
-                }));
+                shown_if.push(
+                    d.shown_if
+                        .as_deref()
+                        .map(|other| if other.contains(':') { other.to_owned() } else { format!("{id}:{other}") }),
+                );
                 rows.push(MenuRow {
                     mod_id: id.clone(),
                     key: d.key.to_string(),
