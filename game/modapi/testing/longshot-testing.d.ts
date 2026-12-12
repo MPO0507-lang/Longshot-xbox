@@ -742,8 +742,8 @@ declare module "longshot/testing" {
     /** A window by its title, open or closed by the player; null none. */
     window(title: string): UiWindow | null;
     /** The player presses its close box. A window with titleBar false has none (an error): focus it and nav("back"),
-     *  or press the mod's own Close control. */
-    close(window: UiWindow | string): void;
+     *  or press the mod's own Close control. The open debug page has one too: close(debugPage()). */
+    close(window: UiWindow | string | { mod: number; root: UiTreeNode }): void;
     /** The player drags its title bar by dx, dy target px. A window with titleBar false has none (an error): the
      *  player cannot move it; its place is its x, y or dock. */
     move(window: UiWindow | string, dx: number, dy: number): void;
@@ -758,7 +758,8 @@ declare module "longshot/testing" {
       bytes?: number; why?: string };
     /** The debug page mounted: its root, title, and whether it is open (hosted). */
     debugPage(): { mod: number; root: UiTreeNode; title: string; open: boolean } | null;
-    /** The player opens a mod's debug page (this one's by default), as its key does. */
+    /** The player opens a mod's debug page (this one's by default), as its key does. closeDebug() closes it, and so
+     *  do nav("back") (Esc) and close(debugPage()) (its close box), as in the game. */
     openDebug(mod?: string): void;
     closeDebug(): void;
     /** The batches the mod's UI committed so far, and the last one's changes ([op, id], ["text", id, text]). */

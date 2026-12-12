@@ -1290,6 +1290,44 @@ mount(jsx(Window, { title: "Dbg", children: jsx(Text, { children: "inside" }) })
     assert_eq!(status_of(&r, "its key toggles the page").status, Status::Passed, "{r:#?}");
 }
 
+/// The fake game closes a debug page as the game does: on Back (Esc) and on its close box, not only by
+/// `closeDebug()` and its key. Its mod hears onClose each time, once.
+#[test]
+fn back_and_the_close_box_close_the_debug_page() {
+    let s = a_mod(
+        "debug-close",
+        r#"import { Text, Window, mount } from "longshot/ui";
+import { jsx } from "longshot/ui/jsx-runtime";
+import log from "longshot/log";
+mount(jsx(Window, { title: "Dbg", onClose: () => { log.info("closed"); },
+  children: jsx(Text, { children: "inside" }) }), { surface: "debug" });"#,
+        r#"export default {
+  "Back and its close box close the page": async (game, assert) => {
+    await game.frames(1);
+    game.ui.openDebug();
+    await game.frames(2);
+    assert.equal(game.ui.debugPage().open, true);
+    game.ui.nav("back");
+    await game.frames(2);
+    assert.equal(game.ui.debugPage().open, false, "Back closes it");
+    assert.deepEqual(game.logs.map((l) => l.text), ["closed"], "onClose, once");
+    game.ui.openDebug();
+    await game.frames(2);
+    assert.equal(game.ui.debugPage().open, true);
+    game.ui.close(game.ui.debugPage());
+    await game.frames(2);
+    assert.equal(game.ui.debugPage().open, false, "its close box closes it");
+    assert.deepEqual(game.logs.map((l) => l.text), ["closed", "closed"], "onClose, once");
+    assert.throws(() => game.ui.close(game.ui.debugPage()), /no window/, "closed: no close box to press");
+  },
+};"#,
+    );
+    // (a Window needs ui.settings: the debug page's mod asks for it)
+    s.write("mod.toml", crate::testing::toml_of(&MANIFEST.replace(r#""ui.hud"]"#, r#""ui.hud", "ui.settings"]"#)));
+    let r = run_dir(&s, None);
+    assert_eq!(status_of(&r, "Back and its close box close the page").status, Status::Passed, "{r:#?}");
+}
+
 #[test]
 fn a_test_file_that_does_not_load_is_one_error() {
     let s = a_mod("no-load", "", "export default { oops: () => {} ");

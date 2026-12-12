@@ -9,7 +9,7 @@ use api::services::ui::UiSink;
 use game_ui::core::{Core, Host, Msg};
 use game_ui::draw::Frame;
 use game_ui::events::{Event, Kind as Ev, Payload};
-use game_ui::input::{Input, button, flag, nav};
+use game_ui::input::{Input, button, flag, nav, out};
 use game_ui::menu_layout::Screen;
 use game_ui::reference::Textures;
 use serde_json::{Value as J, json};
@@ -138,14 +138,16 @@ impl FakeUi {
             if let Some(f) = g.core.tick(&input, g.size[0], g.size[1]) {
                 draw(g, f);
             }
+            // (what the UI asks of its host after the present: its Back and close asks are given once)
+            let asked = g.core.output();
             // (compact: the setting flipped, the menu's page laid out so from the next present, as the game's)
-            let asks = g.core.output().compacts;
+            let asks = asked.compacts;
             if asks.wrapping_sub(g.compacts) % 2 == 1 {
                 g.compact = !g.compact;
             }
             g.compacts = asks;
             // (the way back from a mod's theme: Modern dark, as the game sets the Menu theme)
-            let resets = g.core.output().theme_resets;
+            let resets = asked.theme_resets;
             if resets != g.theme_resets {
                 g.theme_resets = resets;
                 g.core.apply(Msg::Theme(0));
@@ -154,10 +156,16 @@ impl FakeUi {
             if let Some(h) = g.host.as_mut().filter(|h| h.surface == 1) {
                 *h = menu_host(&h.mod_id, g.size, compact);
             }
+            // (a debug page: Back, or its close box, closes it from the next present, as the game's menu does on that
+            //  ask; its Window hears onClose then)
+            if asked.flags & (out::BACK | out::CLOSE) != 0 && g.host.as_ref().is_some_and(|h| h.surface == 2) {
+                g.host = None;
+                g.size = SIZE;
+            }
             let ev = g.core.take_events();
             g.events.extend(ev);
             // (a focused window takes the player's input from the game, as in the game; passInput leaves it)
-            host_sys::fake::set_ui_focus(g.core.output().flags & game_ui::input::out::FOCUS != 0);
+            host_sys::fake::set_ui_focus(asked.flags & out::FOCUS != 0);
         });
     }
 
@@ -432,7 +440,11 @@ impl FakeUi {
             })),
             // (the player on a window: its close box pressed; its title bar dragged by { dx, dy }; its grip by them)
             "close" | "move" | "resize" => {
-                let key = self.window(&a["target"])?;
+                // (the open debug page has a close box too: its bar moves nothing and it has no grip, its host's)
+                let key = match Self::hosted_debug(&a["target"]).filter(|_| op == "close") {
+                    Some(k) => k,
+                    None => self.window(&a["target"])?,
+                };
                 if op != "resize" && !with(|g| g.core.has_title_bar(key)) {
                     return Err(if op == "close" {
                         "game.ui.close: the window has no title bar (titleBar false), so no close box: focus it and \
@@ -540,6 +552,14 @@ impl FakeUi {
             }
         };
         found.and_then(key).ok_or_else(|| format!("game.ui: no window {a}"))
+    }
+
+    /// The debug page hosted now, when `a` is it (`{ mod, root }`, as `game.ui.debugPage()` gives it): a Window its
+    /// host lays out, in no list of the windows.
+    fn hosted_debug(a: &J) -> Option<(u32, u32)> {
+        let root = a.get("root").or_else(|| a.get("id")).and_then(J::as_u64);
+        with(|g| g.core.hosted().filter(|_| g.host.as_ref().is_some_and(|h| h.surface == 2)))
+            .filter(|k| a["mod"].as_u64() == Some(u64::from(k.0)) && root == Some(u64::from(k.1)))
     }
 
     fn target(&self, a: &J) -> Result<(u32, u32), String> {

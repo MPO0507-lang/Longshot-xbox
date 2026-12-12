@@ -449,7 +449,9 @@
       all0 = new Map(uiNodes().map((n) => [`${n.mod}:${n.id}`, n]));
     };
     const uiTarget = (t) => (t && typeof t === "object" && "id" in t ? { mod: t.mod, id: t.id } : t);
-    const uiWin = (w) => (w && typeof w === "object" ? { mod: w.mod, root: w.root ?? w.id } : w);
+    // (a window as windows() gives it, a root node, or the debug page as debugPage() gives it: its root a node)
+    const uiWin = (w) => (w && typeof w === "object"
+      ? { mod: w.mod, root: (w.root && typeof w.root === "object" ? w.root.id : w.root) ?? w.id } : w);
     const uiOnly = (kind, t) => {   // (a node of that kind: the one given, or the only one shown)
       if (t !== undefined)
         return uiTarget(t);
@@ -631,7 +633,8 @@
       worlds: () => call("ui.worlds"),
       /** A window by its title (open or closed by the player), or null. */
       window: (title) => call("ui.windows").find((w) => w.title === title) ?? null,
-      /** The player presses a window's close box (a window as windows() gives it, or its title). */
+      /** The player presses a window's close box (a window as windows() gives it, or its title), or the open debug
+       *  page's (as debugPage() gives it). */
       close: (w) => { call("ui.close", { target: uiWin(w) }); },
       /** The player drags a window's title bar by dx, dy target px. */
       move: (w, dx, dy) => { call("ui.move", { target: uiWin(w), dx, dy }); },
@@ -647,7 +650,8 @@
       image: (target) => uiImage(target),
       /** The debug page mounted (the first, by mod): { mod, root, title, open }, its root a node; null none. */
       debugPage: () => uiDebug(),
-      /** The player opens a mod's debug page (this one's by default), as its key does; closeDebug() closes it. */
+      /** The player opens a mod's debug page (this one's by default), as its key does; closeDebug() closes it, and so
+       *  do nav("back") (Esc) and close(debugPage()) (its close box), as in the game. */
       openDebug: (mod) => { call("ui.host", { mod: mod ?? info.id, surface: "debug" }); },
       closeDebug: () => { call("ui.host", null); },
       /** The player sets the mod's Open debug page key in the Mods tab (a key's name, such as "F9"; null unsets it);
