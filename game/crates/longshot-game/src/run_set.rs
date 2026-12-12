@@ -444,7 +444,10 @@ mod tests {
             assert_eq!(run(other).get(&key), Some(&d.native.saved(1).to_string()), "={other}: any other value is Side by side, as before");
         }
         assert_eq!(run("").get(&key), Some(&d.native.saved(2).to_string()), "empty: One at a time, as before");
-        for off in ["off", "false", "no"] {
+        for side in ["<empty>", "\n0", "\r0", "<EMPTY>"] {
+            assert_eq!(run(side).get(&key), Some(&d.native.saved(1).to_string()), "={side:?}: Side by side, as the old parser read it");
+        }
+        for off in [" 0", "\t0 \r\n", "off", "false", "no"] {
             assert_eq!(run(off).get(&key), Some(&d.native.saved(2).to_string()), "={off}: One at a time");
         }
     }

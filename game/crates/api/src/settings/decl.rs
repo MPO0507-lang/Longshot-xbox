@@ -370,10 +370,15 @@ pub fn switch_value(d: &SettingDecl, text: &str) -> Result<String, String> {
         SettingKind::Toggle => Ok(if switch_off(t) { "0" } else { "1" }.to_owned()),
         SettingKind::Choice { choices, .. } => {
             let index = if !n.switch_values.is_empty() {
+                // (the host's old parser: spaces and tabs off the front, spaces, tabs and line ends off the back; the text
+                // `<empty>` itself is no empty value)
+                let t = text.trim_start_matches([' ', '\t']).trim_end_matches([' ', '\t', '\r', '\n']);
                 let spelled = |v: &String, f: &dyn Fn(&str) -> bool| v.split('|').any(f);
                 n.switch_values
                     .iter()
-                    .position(|v| spelled(v, &|w| if t.is_empty() { w == "<empty>" } else { w.eq_ignore_ascii_case(t) }))
+                    .position(|v| {
+                        spelled(v, &|w| if t.is_empty() { w == "<empty>" } else { w != "<empty>" && w.eq_ignore_ascii_case(t) })
+                    })
                     .or_else(|| n.switch_values.iter().position(|v| spelled(v, &|w| w == "*")))
             } else if choices.len() == 3 && choices[0] == "Auto" && choices[1] == "Off" && choices[2] == "On" {
                 Some(if switch_off(t) { 1 } else { 2 })
