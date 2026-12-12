@@ -1778,6 +1778,34 @@ mod tests {
         assert_eq!(s.take_loaded(&main), Some(None));
     }
 
+    #[test]
+    fn a_menu_save_into_a_new_slot_keeps_the_playthroughs_data() {
+        // (#3718: the pause menu's Save makes its slot with no request seen. A new game passes the title screen
+        // first, so a slot made while a playthrough is open, the title seen, is that playthrough's save)
+        host_sys::fake::reset();
+        let main = MainThread::for_tests();
+        let disk = Arc::new(MemDisk::new());
+        let mut s = storage(&disk);
+        Arc::get_mut(&mut s.writer).unwrap().synchronous = true;
+        let mut j = Journal::new();
+        s.attach(&main, "a/b", Version::new(1, 0, 0));
+        let notes = s.notes();
+        s.frame(&main, 0, Some(true), &mut j); // (the title screen)
+        s.frame(&main, 0, Some(false), &mut j);
+        notes.note(Note::Written(0)); // (the new game's autosave)
+        s.frame(&main, 0, Some(false), &mut j);
+        let _ = s.take_loaded(&main);
+        s.set(&main, "a/b", Scope::Save, "k", "1").unwrap();
+        notes.note(Note::Created(1)); // (the pause menu's Save: no request)
+        notes.note(Note::Staged(1));
+        notes.note(Note::Written(1));
+        s.frame(&main, 0, Some(false), &mut j);
+        assert_eq!(s.get(&main, "a/b", Scope::Save, "k").unwrap().as_deref(), Some("1"), "the data kept");
+        assert_eq!(s.take_loaded(&main), None, "no new playthrough told");
+        assert_eq!(s.slot(&main), Some(1));
+        assert!(disk.text("/u/modstore/save/0001/slot_01/a~b.json").unwrap().contains("\"k\":1"));
+    }
+
     /// The host's clock and the frame's both at `t` (a note is stamped with the host's clock as it is queued).
     fn at(s: &mut Storage, main: &MainThread, j: &mut Journal, t: i64) {
         host_sys::fake::set_now(t);
