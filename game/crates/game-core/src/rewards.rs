@@ -323,8 +323,8 @@ pub fn content(table: &RewardTable, node: u64, frame: u64) {
     let _ = mem::write::<u64>(cell, 0, text); // (a cell that cannot be written: the game asks with its own name)
 }
 
-/// Item names the run keeps as texts (one an item: a mod's rewards name a few hundred items at most): at most
-/// 64 KiB of the host's guest memory.
+/// Item names the run keeps as texts (one an item: a mod's rewards name a few hundred items at most), each in a slot
+/// of [`layout::ITEM_CAP`] bytes of one block: 64 KiB of the host's guest memory, asked for once.
 const NAMES_MAX: usize = 1024;
 
 /// The run's item names as texts in guest memory ([`NamePool::text`]).
@@ -332,41 +332,54 @@ static POOL: std::sync::Mutex<NamePool> = std::sync::Mutex::new(NamePool::new(NA
 /// Whether the log said a reward's item had no text.
 static POOL_FULL_SAID: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
-/// Item names as texts in guest memory the game may keep a pointer to: each allocated once for the run, never freed or
-/// written again (the game may read it after the request that named it returns), at most `cap` names.
+/// Item names as texts in guest memory the game may keep a pointer to, each written once for the run in its slot of
+/// one block and never freed or written again (the game may read it after the request that named it returns), at most
+/// `cap` names. The block is the host's system memory, asked for whole at the first name, once: the host's allocator
+/// stops the game when its region is full, so the pool asks it nothing more however many rules come and go.
 struct NamePool {
-    names: Vec<(Vec<u8>, u64)>,
+    names: Vec<Vec<u8>>,
     cap: usize,
+    /// The block's guest address, 0 before the first name.
+    block: u64,
 }
 
 impl NamePool {
     const fn new(cap: usize) -> Self {
-        Self { names: Vec::new(), cap }
+        Self { names: Vec::new(), cap, block: 0 }
     }
 
-    /// The text of `name`: the pool's, else a new one while the pool has room. `None` for an empty name, a full pool,
-    /// or the host's memory full.
+    /// The text of the `i`th name: its slot.
+    fn slot(&self, i: usize) -> u64 {
+        self.block + (i * layout::ITEM_CAP) as u64
+    }
+
+    /// The text of `name`: the pool's, else a new one while the pool has room. `None` for an empty name or one too long
+    /// for a slot, a full pool, or the block not had.
     fn text(&mut self, name: &[u8]) -> Option<u64> {
-        if name.is_empty() {
+        if name.is_empty() || name.len() >= layout::ITEM_CAP {
             return None;
         }
-        let at = self.names.iter().position(|(n, _)| n == name);
-        // (an entry is used again while it still holds its name: a fake host's reset in a test drops its memory)
-        if let Some(at) = at.map(|i| self.names[i].1).filter(|&a| text_is(a, name)) {
-            return Some(at);
+        if let Some(i) = self.names.iter().position(|n| n == name) {
+            let at = self.slot(i);
+            if text_is(at, name) {
+                return Some(at);
+            }
+            // (a slot no longer holding its name: only a fake host's reset in a test, which drops its memory)
+            self.names.clear();
+            self.block = 0;
         }
-        if at.is_none() && self.names.len() >= self.cap {
+        if self.names.len() >= self.cap {
             return None;
         }
-        let text = host_sys::mem::sys_alloc(name.len() as u64 + 1, 16)?;
-        if !write_name(text, name) {
+        if self.block == 0 {
+            self.block = host_sys::mem::sys_alloc((self.cap * layout::ITEM_CAP) as u64, 16)?;
+        }
+        let at = self.slot(self.names.len());
+        if !write_name(at, name) {
             return None;
         }
-        match at {
-            Some(i) => self.names[i].1 = text,
-            None => self.names.push((name.to_vec(), text)),
-        }
-        Some(text)
+        self.names.push(name.to_vec());
+        Some(at)
     }
 }
 
@@ -998,10 +1011,12 @@ mod tests {
         assert_eq!(fake::read(a, 7), b"Item_A\0");
         assert_eq!(pool.text(b"Item_A"), Some(a), "the same text again");
         let b = pool.text(b"Item_B").expect("room");
-        assert_ne!(a, b);
+        assert_eq!(b, a + layout::ITEM_CAP as u64, "the next slot of the one block");
+        assert_eq!(fake::read(a, 7), b"Item_A\0", "a text is never written again");
         assert_eq!(pool.text(b"Item_C"), None, "full: no new text");
         assert_eq!(pool.text(b"Item_B"), Some(b), "a kept name still is");
         assert_eq!(pool.text(b""), None);
+        assert_eq!(pool.text(&[b'x'; layout::ITEM_CAP]), None, "too long for a slot");
         // (the host's memory full: no text, nothing kept)
         let mut pool = NamePool::new(2);
         fake::set_sys_fail(true);
