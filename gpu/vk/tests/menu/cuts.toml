@@ -50,7 +50,7 @@ replace = [["colours.image_tint(vout[v].col)", "colours(vout[v].col)"]]
 # (batch 23-24: the keys UI takes from the window's queue, and what it drops)
 [ui_take_keys]
 source = "gpu/vk/vk_ui.cpp"
-parts = [{block = "static bool menu_pointer_moved(bool reset, int x, int y)"}, {block = "static uint32_t nav_of(int vk)"}, {block = "static bool reserved(int vk)"}, {block = "static bool ui_hears(int vk, bool listens)"},
+parts = [{block = "static bool menu_pointer_moved(bool reset, int x, int y)"}, {block = "static bool pointer_still(uint32_t moves)"}, {block = "static uint32_t nav_of(int vk)"}, {block = "static bool reserved(int vk)"}, {block = "static bool ui_hears(int vk, bool listens)"},
          {block = "static void put_key(MkwUiInput& in, std::vector<uint16_t>& keys, int vk)"},
          {block = "static void take_keys(MkwUiInput& in, std::vector<uint16_t>& keys)"}, {block = "static void drop_untaken_keys()"}]
 

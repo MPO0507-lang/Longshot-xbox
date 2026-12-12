@@ -67,3 +67,12 @@ TEST_CASE("a delayed first cursor sample after a controller reopen is not a move
   CHECK_FALSE(menu_pointer_moved(false, 500, 200));
   CHECK(menu_pointer_moved(false, 500, 212));
 }
+
+TEST_CASE("the mouse is still while the host's count of its moves stays the same") {
+  CHECK_FALSE(pointer_still(7));   // (the first read)
+  CHECK(pointer_still(7));
+  CHECK_FALSE(pointer_still(8));
+  CHECK(pointer_still(8));
+  CHECK_FALSE(pointer_still(0));   // (a host that does not count them: never said to be still)
+  CHECK_FALSE(pointer_still(0));
+}

@@ -698,6 +698,15 @@ static bool menu_pointer_moved(bool reset, int x, int y) {
     return moved;
 }
 
+/// Whether the mouse stayed still since the last read (MkwVkPointer.moves): the pointer's place can still be new, as the
+/// window moved, was resized or went fullscreen under it.
+static bool pointer_still(uint32_t moves) {
+    static uint32_t last;
+    const bool still = moves != 0 && moves == last;
+    last = moves;
+    return still;
+}
+
 bool ui_modal() { return modal_now.load(std::memory_order_relaxed); }
 
 /// The present's start with the game (MkwVkHost.ui_begin): MKW_UI_SHELL_*, and the keys that are its own
@@ -815,7 +824,9 @@ void ui_tick() {
             to_image(ptr, &mx, &my);
             // (a mouse moved over a page: the mouse's look, not the controller's. Not the first read: a cursor resting
             //  over a page as it opens leaves the look alone)
-            if (modal && menu_pointer_moved(false, mx, my)) pad_last = false;
+            const bool still = pointer_still(ptr.moves);
+            if (modal && menu_pointer_moved(false, mx, my) && !still) pad_last = false;
+            if (still) in.flags |= MKW_UI_IN_POINTER_STILL;
             in.flags |= MKW_UI_IN_POINTER_IN;
             in.pointer[0] = (float)mx, in.pointer[1] = (float)my;
             in.buttons = ptr.held & MKW_UI_BUTTONS;   // (HOS_MOUSE_* are MKW_UI_BUTTON_*)
