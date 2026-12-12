@@ -23,9 +23,10 @@ pipes_let_go, pipelines_line, pipe_made, and the compute stages' lookup (compute
     Pipe, with a new pso once that job ran, counted as made again; asked for again, nothing is queued;
   - the video memory line counts only the pipelines with a pso, and those let go and made again;
   - RX_D3D12_PIPES_UNUSED=0: nothing is let go;
-  - while VRAM is over 85% of its budget (vram_pressed, textures_frame's look), those unused in
+  - while VRAM is over 85% of its budget (vram_over, textures_frame's look), those unused in
     RX_D3D12_PIPES_UNUSED_PRESSED presents (300) go, down to RX_D3D12_PIPES_KEEP_PRESSED held, never one asked for since;
-    not pressed, the same presents let none go.
+    not pressed, the same presents let none go; no more at one present than VRAM is over by at 1 MB each, and 32;
+  - one made again is waited for by what asks for it (pipe_ready), a new one is not: left out, what it draws blinked.
 And from the sources: the present lets go right after pipes_remade, with no list open; the graphics and compute lookups,
 and the memo, give their pipelines through pipe_use; each job's work is kept on its Pipe and pushed from there.
 
@@ -106,8 +107,8 @@ int env_int(const char* name, int otherwise) {
     return !std::strcmp(name, "RX_D3D12_PIPES_UNUSED") ? unused_switch : !std::strcmp(name, "RX_D3D12_PIPES_KEEP") ? 8
          : !std::strcmp(name, "RX_D3D12_PIPES_KEEP_PRESSED") ? 4 : otherwise;   // (RX_D3D12_PIPES_UNUSED_PRESSED: its 300)
 }
-bool pressed_now = false;   // (textures_frame's look: VRAM over 85%% of its budget)
-bool vram_pressed() { return pressed_now; }
+uint64_t over_now = 0;   // (textures_frame's look: the bytes of VRAM over 85%% of its budget)
+uint64_t vram_over() { return over_now; }
 std::vector<std::string> logged;
 void logf(const char* f, ...) {
     char b[600];
@@ -119,7 +120,7 @@ void logf(const char* f, ...) {
 }
 void name_object(ID3D12PipelineState*, const char*, ...) {}
 void debug_messages() {}
-enum Work { kWorkStored, kWorkCompute };
+enum Work { kWorkStored, kWorkCompute, kWorkWaitPipeline };
 void work_add(Work, int64_t, int64_t = 0) {}
 int64_t work_clock() { return 0; }
 
@@ -146,6 +147,9 @@ JobRef job_push(std::function<void()> run, bool urgent = false) {
 }
 bool job_done(const JobRef& j) { return !j || j->done; }
 void job_hurry(const JobRef&) {}
+void job_wait(const JobRef& j) {
+    if (!j->done) j->run(), j->done = true;
+}
 void run_jobs() {
     for (const JobRef& j : pushed)
         if (!j->done) j->run(), j->done = true;
@@ -178,6 +182,7 @@ std::unordered_map<uint64_t, std::unique_ptr<Pipe>> pipelines;
 %(store)s
 %(compute)s
 bool pipe_made(const Pipe& pe) { return job_done(pe.job); }
+%(ready)s
 %(remade)s
 %(let_go)s
 %(line)s
@@ -236,7 +241,7 @@ int main(int argc, char** argv) {
         expect(held() == 20, "pressed: none let go before 300 presents unused");
         presents(300, 1200);
         expect(held() == 20, "not pressed: none let go at 300 presents unused, the calm 3600 holds");
-        pressed_now = true;
+        over_now = 100ull << 20;
         pipes_present = 1150;
         Pipe* recent = nullptr;
         for (auto& kv : pipelines)
@@ -245,7 +250,17 @@ int main(int argc, char** argv) {
         expect(held() == 4, "pressed: those unused in 300 presents let go, down to RX_D3D12_PIPES_KEEP_PRESSED (4)");
         expect(recent && recent->pso.p && !recent->let_go, "pressed: never one asked for in the last 300 presents");
         expect(!logged.empty() && logged.back().find("VRAM over 85%%") != std::string::npos, "pressed: said in the log");
-        pressed_now = false;
+        // 100 held, VRAM over by 8 MB: 40 go at a present, not all the unused ones
+        over_now = 8ull << 20;
+        pipes_present = 2000;
+        for (uint64_t k = 100; k < 196; k++) graphics(k);
+        for (auto& kv : pipelines)
+            if (kv.second->pso.p) pipe_use(kv.second.get());
+        run_jobs();
+        expect(held() == 100, "pressed: 100 held");
+        presents(2340, 2340);
+        expect(held() == 60, "pressed: no more let go at a present than VRAM is over by, at 1 MB each, and 32");
+        over_now = 0;
         return fails ? 1 : 0;
     }
     if (argc > 1 && !std::strcmp(argv[1], "few")) {   // (fewer than RX_D3D12_PIPES_KEEP held)
@@ -319,9 +334,11 @@ int main(int argc, char** argv) {
     const size_t before = pushed.size();
     expect(back && pipe_use(back) == back && pushed.size() == before + 1 && !pushed.back()->urgent,
            "a graphics pipeline let go, asked for: its job queued again, the same Pipe");
-    expect(!pipe_made(*back) && !back->pso.p, "until its job runs, as a new one: the draw waits or is left out");
+    expect(!pipe_made(*back) && !back->pso.p, "until its job runs, it has no pso");
     pipe_use(back);
     expect(pushed.size() == before + 1, "asked for again before it is made: nothing more queued");
+    expect(!pipe_ready(*making) && !pipe_made(*making), "a new one being made: not ready, not waited for");
+    expect(pipe_ready(*back) && pipe_made(*back), "one made again: waited for, its draw never left out");
     run_jobs();
     expect(back->pso.p && !back->pso.p->released && !back->let_go, "made again: a new pso");
     bool fresh = false;
@@ -404,6 +421,7 @@ def main():
         "store": between(draw, "struct Remade {", "/// (graphics_pipeline's job) pe, made from the store's blob"),
         "compute": between(draw, "std::unordered_map<const Stage*, std::unique_ptr<Pipe>> compute_pipelines;",
                            "\n}  // namespace\n\nvoid pipelines_early(const Program& p) {"),
+        "ready": block(draw, "void pipe_wait(const Pipe& pe) {") + "\n" + block(draw, "bool pipe_ready(const Pipe& pe) {"),
         "remade": block(draw, "void pipes_remade(int64_t present) {"),
         "let_go": block(draw, "void pipes_let_go(int64_t present) {"),
         "line": block(draw, "std::string pipelines_line() {"),

@@ -415,7 +415,7 @@ PIPES_HARNESS = r"""
 #include <vector>
 
 namespace d3d {
-struct Pipe { JobRef job; };
+struct Pipe { JobRef job; bool back = false; };
 struct Program { std::vector<int> mesh_cs; };
 struct DrawTargets { int none = 0; };
 static bool leave_flag = false;   // (what may_leave_out answers here)
@@ -532,6 +532,9 @@ int main(int argc, char** argv) {
         Pipe q;
         q.job = job_push([where] { *where = std::this_thread::get_id(); });
         CHECK(compute_pipe_ready(q, false, true) && *where == main_id, "wait: one no worker has started is made here");
+        Pipe again;   // (let go and asked for again, pipe_use: pipe_ready)
+        again.back = true, again.job = job_push([] {});
+        CHECK(compute_pipe_ready(again, false, false) && job_done(again.job), "one made again is waited for, though not the one that started it");
         g2->release();
         job_wait(b1.job), job_wait(b2.job);
     }
@@ -764,7 +767,7 @@ def wiring(fails):
     draw = block(draw_src, "static bool draw_one(const State& s, const Attachment color[8], const Attachment& depth, const DrawArgs& a) {")
     order(draw, ["const Program* p = program_for(s, false, tg.types);", "if (!program_made(*p)) {",
                  "if (skippable()) return left_pending(", "program_wait_ahead(*p);", "if (p->failed) return left(",
-                 "input_layout(s, p->vertex_inputs, &il);", "Pipe* pipe = graphics_pipeline(", "if (!pipe_made(*pipe)) {",
+                 "input_layout(s, p->vertex_inputs, &il);", "Pipe* pipe = graphics_pipeline(", "if (!pipe_ready(*pipe)) {",
                  "if (skippable()) return left_pending(", "pipe_wait(*pipe);", "ID3D12PipelineState* pso = pipe->pso.get();"],
           fails, "draw_one: its program, then its pipeline, each waited for unless the draw may be left out, and read once made")
     if "may_skip = may_leave_out(tg, *p) ? 1 : 0;" not in draw:
@@ -946,7 +949,7 @@ def main():
         "bool may_leave_out(const DrawTargets& g, const Program& p) {"))
     rule += "\n" + between(draw_src, "enum class MeshRole {", "/// What bind_targets reads of a draw's state")
     pipes = "\n".join(block(draw_src, marker) for marker in (
-        "bool pipe_made(const Pipe& pe) {", "void pipe_wait(const Pipe& pe) {",
+        "bool pipe_made(const Pipe& pe) {", "void pipe_wait(const Pipe& pe) {", "bool pipe_ready(const Pipe& pe) {",
         "bool compute_pipe_ready(const Pipe& pe, bool fresh, bool wait) {",
         "bool mesh_pipes_ready(const DrawTargets& g, const Program& p, const Pipe& pipe, Pipe* const cpipe[2], const bool fresh[2]) {"))
     static = ["-static"] if os.name == "nt" else ["-pthread"]   # (-static: llvm-mingw's C++ runtime is a DLL off PATH)

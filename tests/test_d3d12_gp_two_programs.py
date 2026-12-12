@@ -329,7 +329,7 @@ def wiring(fails):
     order(draw, ["Pipe* pipe = graphics_pipeline(", "const bool search = push_block(*p, tg.width, tg.height, push);",
                  "if (search && gp_two(*p)) {", 'if (p->search_failed) return left(st_no_program, "its search does not translate");',
                  "if (!p->search.empty()) {", "Pipe* sp = graphics_pipeline(*p, fx, il, tg.rtv, tg.nrt, tg.dsv, tg.samples, true);",
-                 "if (depth_read) sp = read_only_depth_pipe(*p, fx, il, tg, sp, true);", "if (!pipe_made(*sp)) {",
+                 "if (depth_read) sp = read_only_depth_pipe(*p, fx, il, tg, sp, true);", "if (!pipe_ready(*sp)) {",
                  "if (skippable()) return left_pending(", "pipe_wait(*sp);", "if (!(pso = sp->pso.get())) return left(",
                  "st_gp_searching++;", "// the commands", "ID3D12GraphicsCommandList* l = cmd();", "set_pso(l, pso);",
                  "l->SetGraphicsRoot32BitConstants(0, kPushWords, push, 0);"],

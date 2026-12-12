@@ -2649,8 +2649,8 @@ void targets_dead(uint64_t now, uint64_t done, const uint64_t signaled_at[64]) {
 /// lost in a draw. RX_D3D12_TEXTURE_BUDGET_MB=<n>: that budget (0: none)
 int64_t textures_frame_ns() { return st_frame_ns.load(std::memory_order_relaxed); }
 int64_t textures_evicted() { return st_evicted; }
-bool vram_pressed_seen = false;   // (replay_mu) textures_frame's last look: VRAM over 85% of the budget
-bool vram_pressed() { return vram_pressed_seen; }
+uint64_t vram_over_seen = 0;   // (replay_mu) textures_frame's last look: the bytes of VRAM over 85% of the budget (0: not over)
+uint64_t vram_over() { return vram_over_seen; }
 
 void textures_frame(int64_t present) {
     struct Timed {
@@ -2694,7 +2694,10 @@ void textures_frame(int64_t present) {
     DXGI_QUERY_VIDEO_MEMORY_INFO local{};
     const bool known = look && a3 && SUCCEEDED(a3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &local)) && local.Budget;
     tex_compact(look, known && local.CurrentUsage > local.Budget / 10 * 9);   // (the heaps' free bytes given back, section 8.7)
-    if (look) vram_pressed_seen = known && local.CurrentUsage > local.Budget / 100 * 85;   // (pipes_let_go's, before ours at 90%)
+    if (look) {   // (pipes_let_go's, before ours at 90%)
+        const uint64_t most = local.Budget / 100 * 85;
+        vram_over_seen = known && local.CurrentUsage > most ? local.CurrentUsage - most : 0;
+    }
     if (!budget || !look) return;
     uint64_t over = tex_bytes > budget ? tex_bytes - budget / 16 * 15 : 0;
     bool pressed = false;

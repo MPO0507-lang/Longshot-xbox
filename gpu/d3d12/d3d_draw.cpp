@@ -3199,6 +3199,7 @@ struct Pipe {
     D3D12_INPUT_ELEMENT_DESC e[16]{};    // (a graphics pipeline's input elements, for the worker)
     std::function<void()> make;          // (its job's work, queued again when one asks for it once it was let go: pipe_use)
     bool let_go = false;                 // (replay_mu) its pso let go by pipes_let_go while unused
+    bool back = false;                   // (replay_mu) made again after it was let go: waited for, never left out (pipe_ready)
     int64_t used = 0;                    // (replay_mu) the present it was last asked for at
 };
 std::unordered_map<uint64_t, std::unique_ptr<Pipe>> pipelines;   // (replay_mu) by state key
@@ -3365,12 +3366,13 @@ int64_t pipes_back_n = 0;      // (replay_mu) and made again after
 
 // doc: docs/d3d12.md#37-the-pipeline-store
 /// (replay_mu) A pipeline a draw or dispatch asks for: the present noted (pipes_let_go lets go of those unused longest), and
-/// one let go made again, its job queued as its first was (urgent: ahead of the jobs queued); its callers wait for it or
-/// leave the draw out as for a new one
+/// one let go made again, its job queued as its first was (urgent: ahead of the jobs queued); its callers wait for it
+/// (pipe_ready)
 Pipe* pipe_use(Pipe* pe, bool urgent = false) {
     pe->used = pipes_present;
     if (pe->let_go) {
         pe->let_go = false;
+        pe->back = true;
         pipes_back_n++;
         pe->job = job_push(pe->make, urgent);
     }
@@ -3602,13 +3604,24 @@ void pipe_wait(const Pipe& pe) {
     work_add(kWorkWaitPipeline, work_clock() - t0);
 }
 
+// doc: docs/d3d12.md#37-the-pipeline-store
+/// Whether pe is made, one let go and asked for again (pipe_use) waited for: what it draws was on the screen before, and left
+/// out for a frame it blinked (white or black), while its blob makes it in a few ms. RX_D3D12_PIPES_BACK_WAIT=0: as a new one
+bool pipe_ready(const Pipe& pe) {
+    static const bool back_wait = env_int("RX_D3D12_PIPES_BACK_WAIT", 1) != 0;
+    if (pipe_made(pe)) return true;
+    if (!pe.back || !back_wait) return false;
+    pipe_wait(pe);
+    return true;
+}
+
 // doc: docs/d3d12.md#36-workers
 /// Whether a compute pipeline a dispatch or a mesh draw's task or mesh stage runs with is made, as the Vulkan back end's
 /// dispatch and fallback_pipelines_ready have it: the one that started it (fresh) waits up to 50 ms for it, which covers a
 /// quick one (the driver's cache), without making it here; it and later ones are left out while it is made. wait: waited for
 /// instead, made here if no worker has started it
 bool compute_pipe_ready(const Pipe& pe, bool fresh, bool wait) {
-    if (pipe_made(pe)) return true;
+    if (pipe_ready(pe)) return true;
     if (wait) return pipe_wait(pe), true;
     if (!fresh) return false;
     const int64_t t0 = work_clock();
@@ -4071,7 +4084,7 @@ bool mesh_pipes_ready(const DrawTargets& g, const Program& p, const Pipe& pipe, 
     for (size_t k = 0; k < p.mesh_cs.size() && k < 2; k++)
         if (!compute_pipe_ready(*cpipe[k], fresh[k], wait_all)) made = false;
     if (!made) return false;
-    if (pipe_made(pipe)) return true;
+    if (pipe_ready(pipe)) return true;
     if (may_leave_out(g, p)) return false;
     pipe_wait(pipe);
     return true;
@@ -4324,11 +4337,12 @@ void pipes_remade(int64_t present) {
 /// store's do (retired): released once the GPU passed the lists executed before this present, the last that drew with it.
 /// Not while the store's are made again (a remake waiting puts its pso in place at a present). RX_D3D12_PIPES_UNUSED=0:
 /// none let go.
-/// While VRAM is over 85% of what the driver allows (vram_pressed), those unused in RX_D3D12_PIPES_UNUSED_PRESSED presents
+/// While VRAM is over 85% of what the driver allows (vram_over), those unused in RX_D3D12_PIPES_UNUSED_PRESSED presents
 /// (300) go, down to RX_D3D12_PIPES_KEEP_PRESSED (256) held. A walk in Kokiri Forest on the A750 held 1,860 pipelines (about
 /// 2.3 GB) at 12 presents a second, where 3,600 presents are five minutes: none went, and the textures' budget let 5,500
 /// textures go (6 GB) and made 2,000 again, each a stall, with VRAM at 6.0 to 6.8 GB of 6.9. A pipeline made again comes from
-/// the pipeline store's blob, not a new compile
+/// the pipeline store's blob, not a new compile. No more go at once than VRAM is over by, at 1 MB each, and 32: all the unused
+/// ones went (743 in one present), and half of them were asked for again in the minutes after
 void pipes_let_go(int64_t present) {
     pipes_present = present;
     static const int64_t unused_calm = env_int("RX_D3D12_PIPES_UNUSED", 3600);
@@ -4336,7 +4350,8 @@ void pipes_let_go(int64_t present) {
     static const int64_t unused_pressed = env_int("RX_D3D12_PIPES_UNUSED_PRESSED", 300);
     static const int64_t keep_pressed = std::max(0, env_int("RX_D3D12_PIPES_KEEP_PRESSED", 256));
     if (unused_calm <= 0 || present % 60 || remakes_left.load() > 0) return;
-    const bool pressed = unused_pressed > 0 && vram_pressed();
+    const uint64_t over = unused_pressed > 0 ? vram_over() : 0;
+    const bool pressed = over > 0;
     const int64_t unused = pressed ? std::min(unused_pressed, unused_calm) : unused_calm;
     const int64_t keep = pressed ? std::min(keep_pressed, keep_calm) : keep_calm;
     std::vector<Pipe*> held, old;
@@ -4348,7 +4363,8 @@ void pipes_let_go(int64_t present) {
     for (auto& kv : pipelines) look(kv.second.get());
     for (auto& kv : compute_pipelines) look(kv.second.get());
     if ((int64_t)held.size() <= keep || old.empty()) return;
-    const size_t n = std::min(old.size(), held.size() - (size_t)keep);
+    size_t n = std::min(old.size(), held.size() - (size_t)keep);
+    if (pressed) n = std::min(n, (size_t)(over >> 20) + 32);
     std::partial_sort(old.begin(), old.begin() + (std::ptrdiff_t)n, old.end(),
                       [](const Pipe* a, const Pipe* b) { return a->used < b->used; });
     for (size_t i = 0; i < n; i++) {
@@ -4835,7 +4851,7 @@ static bool draw_one(const State& s, const Attachment color[8], const Attachment
         }
     }
     Pipe* pipe = graphics_pipeline(*p, fx, il, tg.rtv, tg.nrt, tg.dsv, tg.samples);
-    if (!pipe_made(*pipe)) {
+    if (!pipe_ready(*pipe)) {
         if (skippable()) return left_pending("its pipeline is being made");
         pipe_wait(*pipe);
     }
@@ -4944,7 +4960,7 @@ static bool draw_one(const State& s, const Attachment color[8], const Attachment
         if (!p->search.empty()) {
             Pipe* sp = graphics_pipeline(*p, fx, il, tg.rtv, tg.nrt, tg.dsv, tg.samples, true);
             if (depth_read) sp = read_only_depth_pipe(*p, fx, il, tg, sp, true);
-            if (!pipe_made(*sp)) {
+            if (!pipe_ready(*sp)) {
                 if (skippable()) return left_pending("its search's pipeline is being made");
                 pipe_wait(*sp);
             }
