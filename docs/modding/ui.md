@@ -55,11 +55,11 @@ and `margin`, `hideWithGame`. A slot's: `mod` and `name` (the slot's owner and i
 |---|---|
 | `Box` | a flex (or grid) container; everything a box looks like is its style |
 | `Text` | text (its children), shaped by the game: complex scripts, bidirectional text, emoji; `maxLines` cuts it with an ellipsis |
-| `Image`, `Icon` | a PNG of the mod's folder (`src`, `fit`, `tint`); a built-in icon (`name`) in the text's colour and size, or the game's picture of an item (`item`: `"Item_Bomb"`), `tint` either's |
+| `Image`, `Icon` | a PNG of the mod's folder (`src`, `fit`, `tint`) or the game's map picture of an area (`map`); a built-in icon (`name`) in the text's colour and size, the game's picture of an item (`item`: `"Item_Bomb"`) or one of its map icons (`mapIcon`, `mapIconFrame`, `grey`), `tint` any's |
 | `Pressable` | what the focus reaches and the player presses (`onPress`), with any children; its states are its styles' |
 | `List` | a virtualised list: `items` (or `count`), `itemSize`, `render(item, index)`, `keyOf`, `selected`, `onPress`, `onChange`, `onRange` |
-| `ChoiceBase` | a Choice's behaviour with no look of its own: Left and Right step through `options`, A or a click opens them as a list over everything; its children are its look and take its states (the kit's `Choice` is one) |
-| `SliderBase` | a Slider's behaviour with no look of its own: Left and Right step it, the pointer drags along the child with `part: "track"`; the engine makes the child with `part: "fill"` the value's share of its parent wide, and writes the value (its `options`' step, or its number and `unit`) into the Text with `part: "value"`, as dragged |
+| `ChoiceBase` | a Choice's behaviour with no look of its own: Left and Right step through `options`, A or a click opens them as a list over everything; a direct Text child with `part: "value"` makes the areas beside it step through options. A Box with `part: "step"` mirrors its horizontal chevron in right-to-left layouts |
+| `SliderBase` | a Slider's behaviour with no look of its own: Left and Right step it, the pointer drags along the child with `part: "track"`, the knob with `part: "thumb"` gets its own hover fill; the engine makes the child with `part: "fill"` the value's share of its parent wide, and writes the value (its `options`' step, or its number and `unit`) into the Text with `part: "value"`, as dragged |
 | `KeybindBase` | a Keybind's behaviour with no look of its own: A or a click waits for a key (or with `pad` a controller's button), its children `selected` while it waits; Delete clears it |
 | `TextInputBase` | a text field: the engine types into it (the IME's composition too) and draws its text, caret and selection; its box is its style's |
 | `Scroll` | its children scrolled (`axis`: `"block"`, `"inline"`, `"both"`; `follow: "end"` for a log) |
@@ -122,8 +122,7 @@ const s = styles({
 - **States.** `hover`, `focus`, `press`, `selected` and `disabled` are blocks of properties that apply, in that order
   over the base, while the node is in that state: a `Pressable`'s (or a `ChoiceBase`'s) own, or for anything inside one, its nearest
   `Pressable`'s (a `Text` in a button turns the button's pressed colour). `keys` applies after them while the player
-  uses the keys or the controller rather than the pointer, everywhere at once (a `Choice` shows its arrows then, a
-  dropdown's chevron with the pointer). Nothing runs in the mod for them: the game resolves them as the player moves.
+  uses the keys or the controller rather than the pointer, everywhere at once. Nothing runs in the mod for them: the game resolves them as the player moves.
 - **Interned.** Each distinct definition is one id, sent to the game once with the first node that names it. Those of
   `styles()` are kept for the run; a plain object given as a `style` is counted by the nodes that name it, and let go
   (the game told, at the end of the frame's batch) once none does. A mod holds 4,096 at a time: make the lasting ones
@@ -295,7 +294,7 @@ composition of the primitives and `styles()` a mod could write itself, its look 
 of a control is its behaviour alone. [ui-gallery](examples/ui-gallery) shows every one of them, to try with the mouse,
 the keys and the controller in each theme: `BuiltinTheme` ([above](#the-built-in-theme)), `Row`, `Column`, `Stack` (its first child in the flow, the rest over it), `Grid` (`columns`),
 `Spacer`, `Divider`, `Section` (`title`: a heading's rows, its title small in the accent; `rule`: a line under it; its title a row that shuts and opens it, a chevron at its end, that turns, its rows eased by their height and not there while it is shut (they cost nothing; they are drawn whole before they are eased in), shut for the session by `id` or title; `shut`: shut until the player opens it; `value`: a muted text on its title row, seen while it is shut; a click on the title leaves the focus where it was; `collapsible={false}` for a fixed one; a page's focus starts at its first row, the title over it reached by Up),
-`Card` (`over`: the Insert menu's card over the live game, `compact` for its clearer one), `Badge` (`tone`), `Progress`, `Button` (`variant`: `"secondary"`, a settings row's action drawn as the inputs' well across its room; `"primary"`, an important action in the accent; `"ghost"`, no cell until the focus or the pointer is on it), `Checkbox` (on or off, the launcher's checkbox, with a `label` a whole row that a click anywhere checks; `labelled={false}`: the box alone, as in a `compact` Field), `Choice` (one of `options` by its index: Left and Right step through them with the keys and the pad, A or a click opens them as a dropdown), `Slider` (a number along a track, its value at its end), `Keybind` (a key, or with `pad` a controller button, the player binds), `TextInput` (typed in the engine, the IME's too; `onSubmit` on Enter), `Tabs` (`titles` and a panel each), `Field` (a label and a control in the menu's row: every
+`Card` (`over`: the Insert menu's card over the live game, `compact` for its clearer one), `Badge` (`tone`), `Progress`, `Button` (`variant`: `"row"`, an action spanning the whole settings row, `"secondary"`, an action beside a label; `"primary"`, an important action in the accent; `"ghost"`, no cell until the focus or the pointer is on it), `Checkbox` (on or off, the launcher's checkbox, with a `label` a whole row that a click anywhere checks; `labelled={false}`: the box alone, as in a `compact` Field), `Choice` (one of `options` by its index: Left and Right step through them with the keys and the pad, click either arrow to step, or press A or click the value to open the list; `arrows={false}`: no arrows, a click anywhere opens the list), `Slider` (a number along a track, its value at its end), `Keybind` (a key, or with `pad` a controller button, the player binds), `TextInput` (typed in the engine, the IME's too; `onSubmit` on Enter), `Tabs` (`titles` and a panel each), `Field` (a label and a control in the menu's row: every
 Field's control one width, 55% of the row and at least 280, its label the rest on one line; `compact`: the control as wide as it is, the label taking all the rest (a labelled `Checkbox` is such a row); with no label, the control
 across the row, from the labels' start to the controls' end), `Link` (a link to another page or a row's own action: a
 well across the row, its label, an optional muted `value` and a chevron; `inline` for a row
@@ -314,7 +313,11 @@ mod imports it in a run, as it compiles a mod's own TSX.
 Each control is one focus stop the keys and the pad reach with Up and Down. A second action belongs on a row of its own
 under the control (a choice's verb in the Insert menu is a link row: a well across the row, a chevron at its
 end), never beside a `Slider` or a `Choice`: there Left and Right change the value, so a button beside one is reached
-only by the pointer. `game.ui.reachable()` (Testing it, below) checks a page for such a control.
+only by the pointer. A row of several choices (a binding's two inputs) is a `Field` with `enter`: one stop of Up and Down;
+A enters it, the directions go between its controls and not out of it, A opens the one's list and B leaves it. A control
+the directions change keeps those two once the row is entered: a `Slider`, a `Compare` and a `Tabs` Left and Right, a
+`List` Up and Down until its ends; the other two go on to the next control. `game.ui.reachable()` (Testing it, below) checks a page for a control
+the focus does not reach.
 
 ## A list the player puts in order
 
@@ -489,16 +492,18 @@ What each part gives, and where it lives:
   glides about 100 px and stops within 0.3 s; a touchpad moves the content 1:1 and glides gently after; an end is a
   hard stop (no overscroll). All of it runs in the engine at paint time: no script runs a frame for it, and the mod's tree is not
   rendered again.
-- **Choice** (engine): with the pointer, a click opens it as a dropdown under it (Up, Down and Confirm move and choose
-  in it, Back closes it); with the keys and the pad, Left and Right step it, as the arrows drawn beside its value say.
+- **Choice** (engine) displays a centred value between arrows. Click an arrow or use Left and Right to step.
+  Click the value or press Confirm to open the list. Up and Down move within it, Confirm chooses and Back closes it.
+  For a custom `ChoiceBase`, mark its central Text with `part="value"` to enable stepping on either side.
+  Without that part a click anywhere opens the list.
 - **Tabs** (engine): each title as wide as its label, the bar scrolling when they do not fit; Left and Right on the bar
   change the tab and keep the focus there; a click changes it and leaves the focus on the bar (with no ring, as a
   browser's); Down, or the tab keys and shoulder buttons, go to the tab's first control.
 - **The highlight** (engine): one look for every control, a 2 px edge in `$focus`. With the keys and the pad the
   focus lights its whole row (a Box with `focusRow`, as every labelled `Field` is: label and control together), or
-  the control when it has no row; with the pointer only the control under it shows a faint edge (and its own `hover`
-  style), never the row (a `Section`'s title, and a control that is its own row (`focusRow` on a `Pressable`, as a labelled
-  `Checkbox` is), show the pointer by their fill alone). Hover never moves the focus, and the focus's `focus` style is the keys' and the pad's too. The focus shows as `:focus-visible` does on the web: in the keys' and the
+  the control when it has no row. The pointer adds a fill without an outline to the target under it.
+  This covers the whole labelled checkbox row, a slider's track or thumb, the search field or one of a choice's three parts.
+  Hover still shows help and never moves focus. The focus shows as `:focus-visible` does on the web: in the keys' and the
   pad's mode, never after a click (a TextInput's always, while it is typed into). The last input decides the mode: a
   key or the pad, the keys' mode; the pointer moved, a click or the wheel, the pointer's.
 - **A banner menu** (engine): a `ChoiceBase` with `banner` and an icon (`name`) is drawn in the host's banner, at its
@@ -601,17 +606,12 @@ switches to gives the focus to its panel's first control (not the `Tabs`) once t
 hovers and clicks; typing goes to the text field with the focus. A mod hints with `focusKey` and `autoFocus`; it cannot
 break the order, which is the layout's.
 
-- **Hover is not the focus.** The control under the pointer is in its `hover` state while the focus stays where the
-  keys or the controller left it. Both are one highlight the game draws on the control's own box: its edge in the
-  `$focus` colour, strong with the focus, faint under the pointer (a tab bar's on the selected title); where they meet
-  only the focus shows. A `Pressable`'s `hover` and `focus` blocks add to it (a fill, an ink). A click moves the focus. (The game's
-  `HOVER_FOCUSES`, in game/crates/ui/src/core.rs, makes hovering move the focus instead; it is off.)
-- **The last input decides the look.** Moving or clicking the mouse, or its wheel, puts the UI in the pointer's mode:
-  every `Choice` a dropdown (its value at the start and a chevron at the end; a click opens its options under it, or
-  over it near the screen's bottom, the one it has filled and checked, the one under the pointer lit, six at most
-  shown then scrolled; a click on one chooses it, a click elsewhere, Back or a key closes it). A key or a pad button
-  puts it back in the keys' mode: a `Choice`'s `‹ value ›` switcher, Left and Right stepping it, Confirm (Enter, A)
-  opening the same dropdown with a cursor on its value: Up and Down move the cursor (held, they repeat; the list
+- **Hover and focus.** Hover leaves the focus where the keys or controller put it. Clicking moves focus.
+  A field keeps its keyboard outline around the row. The pointer shows a fill only on the active target.
+  Other controls can use `hover` and `focus` styles alongside the engine's highlight.
+- **Input mode.** A `Choice` keeps both arrows and its centred value in either mode. A click on the value or
+  Confirm (Enter, A) opens the dropdown below the choice, or above it near the bottom of the screen.
+  The current option is checked. Up and Down move the cursor (held, they repeat and the list
   scrolls to keep it in view), Confirm chooses its option and closes it with the focus on the `Choice`, Back (Esc, B)
   closes it choosing nothing, Left and Right do nothing while it is open, and any other key closes it. The pointer
   over a row moves the same cursor. A host reads the mode from its output (`MKW_UI_OUT_POINTER` for the pointer's,
@@ -640,11 +640,12 @@ break the order, which is the layout's.
 | `drag(target, onto)` | the player presses the left button on `target` (a list's handle), drags to `onto` and lets go |
 | `nodes(surface?)`, `find(query)`, `findAll(query)`, `query(query)`, `text(node?)` | every node shown (each with its `mod`, `root`, `surface` and `parent`), those a query matches (a text, a RegExp, or `{ kind, text, focusKey, label, title, name, of, props }`; `within` a node), and the text under a node or of every root |
 | `click(target)`, `change(target, value)`, `activate(target)`, `submit(target, text)`, `reset(target)`, `type(text)`, `key(vk)` | the player clicks a node, gives a control a value at once (a Slider's number, a Tabs' tab, a List's row, a TextInput's text), presses it (wherever it is scrolled), submits a field, asks for its default (Delete), types, presses a key (`key(vk, { ctrl: true })` with Ctrl held) |
-| `focused()` | `{ window, control, pointer }`: the window with the input (its root's id, null: the game has it), the focused control, and whether the last input was the pointer's |
-| `reachable(options?)` | `{ reached, missed }`: the enabled controls the focus reaches from where it is by Up, Down, Left and Right as the player's keys and pad move it (Left and Right not tried on a Slider, Choice, Compare or Tabs, which they change; nothing pressed, no frame passed); `surface` to keep to one surface, `focusKeyOnly` for the controls with a `focusKey`. A test that `missed` is empty on each page is a test that a pad player can get to every control |
+| `focused()` | `{ window, control, pointer, entered }`: the window with the input (its root's id, null: the game has it), the focused control, whether the last input was the pointer's, and the `enter` row the focus is in once A entered it (null: none) |
+| `reachable(options?)` | `{ reached, missed }`: the enabled controls the focus reaches from where it is by Up, Down, Left and Right as the player's keys and pad move it (Left and Right not tried on a Slider, Choice, Compare or Tabs, which they change; a row with `enter` entered and left; nothing pressed, no frame passed); `surface` to keep to one surface, `focusKeyOnly` for the controls with a `focusKey`. A test that `missed` is empty on each page is a test that a pad player can get to every control |
 | `hover(target)`, `hovered()` | the pointer moved onto a node (null: off every window), and the control it hovers (its `hover` state), or null |
 | `dropdown()`, `pick(index)` | the Choice open as the pointer's dropdown (`{ control, x, y, width, height, row }`, target px) and the player clicking one of its options |
 | `scroll(target)` | a Scroll's or List's offset now and where it eases to (`{ offset, target }`, virtual px) |
+| `wheel(target, notches?)` | the player turns the mouse wheel over a node (the pointer moved there now), or where the pointer is (`null`); the UI gets it with the next frame, as in the game, and scrolls the Scroll or List under that place. `notches` down (1 when left out; up negative): a whole number is a mouse's notches, each a fling that glides about 100 virtual px over the frames after; a fraction (the fake game's alone: the game's renderer gives whole notches) the UI's touchpad path, 40 virtual px a unit at once, then a short glide |
 | `look(target)`, `color(text)` | how a node is drawn now (`{ color, background, fontSize, fontWeight, opacity, translate, scale, rotate, leaving }`, as its animation has it at this frame) and a colour as the theme draws it, to compare with |
 | `windows()`, `window(title)` | the windows open, back to front, each `{ mod, root, title, open, focused, x, y, width, height }` (target px), and one by its title (open or closed by the player) |
 | `close(window)`, `move(window, dx, dy)`, `resize(window, dx, dy)`, `clickOutside()` | the player presses a window's close box, drags its title bar or its grip, clicks where no window is (the input back to the game) |
@@ -670,7 +671,31 @@ arrows, `check`, `cross`, `plus`, `minus`, `gear`, `star`, `map-pin`, `info`, `w
 `home`, `search`, `person`, `flag`, `sword`, `shield`, `key`, `dot`, `circle`, `square`, and the chevrons
 `chevron-left`, `chevron-right`, `chevron-up`, `chevron-down` (a `Choice`'s arrows are these). `<Icon item>` is **the game's
 own icon of an item** (`item="Item_Bomb"`, as `items.held()` and `content.read` name it), read from the game's files:
-the mod never sees its pixels; tinted only when `tint` is given; it counts among the mod's images.
+the mod never sees its pixels; tinted only when `tint` is given; it counts among the mod's images. `<Icon mapIcon>` is
+**one of the game's map screen's icons** (`mapIcon="MapIconTreasure_00"`: `MapIcon`, then letters, digits and `_`),
+the same way: the game reads its common UI textures for them once a run, at the first one shown (a large file: the
+first icon takes a moment), and keeps the icons alone. Each is cut to its drawn part (the box of its pixels with alpha
+above 32), since the game draws them to different sizes in squares of one size; the Icon's box then shows it whole,
+centred, its longer side the box's, so icons of one box size look alike. `mapIconFrame` names a second icon whose
+drawn part the cut takes in too: give an icon and its taken variant (the same picture with the game's check mark in a
+corner) each other as frame, and both are cut to one box, so the picture stays put when it is taken:
+
+```tsx
+const [icon, other] = opened ? ["MapIconTreasure_01", "MapIconTreasure_00"] : ["MapIconTreasure_00", "MapIconTreasure_01"];
+<Icon mapIcon={icon} mapIconFrame={other} />
+```
+
+`grey` shows a map icon in grey (each pixel's colour its luma, its alpha kept), for a thing not yet within reach; it is
+an image of its own, the same icon's in colour and in grey each counting once among the mod's images. A `tint`
+multiplies either, so `tint="#ffffff99"` fades it too.
+
+`<Image map>` is **the game's map picture of an area** (`map={frame.picture}`, the `picture` that
+[`read.mapFrame()`](content.md#reading-the-games-data) gives, with where the picture lies in the world; a dungeon's
+floor's `back` and `main` too), read from the
+game's files as an item's icon is. The game's pictures are larger than an image may be: the game halves one (each 2
+x 2 pixels averaged) until it fits the caps above, so its pixels' size is not the file's; its proportions stay, and
+`fit` places it in its box as a PNG's. A Canvas's `d.image` takes `"map:" + name` and `"mapIcon:" + name` too
+(`"mapIcon:" + name + "/" + frame` for a `mapIconFrame`, then `"?grey"` for a `grey` one).
 
 ### A live before and after
 
@@ -759,6 +784,23 @@ closed page costs nothing a frame.
 A HUD root hides while the game hides its own HUD (a cutscene, a movie) and shows with it again, unless it is mounted
 with `hideWithGame: false` (a speedrun timer). A mod's own `hideGameHud()` does not hide the mods' HUD. World roots
 hide with it too; windows do not.
+
+### Gameplay HUD elements
+
+Use `setHudVisibility` from `longshot/ui` with the `ui.hud` permission. The first supported element is
+`"minimap"`. Pass `true` to show it during play or `false` to hide it. The full pause map is separate.
+The game controls visibility during loads, conversations and menus. Hiding the whole HUD takes precedence.
+
+```ts
+import { setHudVisibility } from "longshot/ui";
+
+const hide = setHudVisibility("minimap", false);
+// When the activity ends, give the minimap back.
+hide.release();
+```
+
+The newest active request wins. Releasing a handle twice is safe. Unloading a mod releases its requests.
+With no request, the player's saved choice applies. Script requests never change the profile.
 
 ### The game's action ring: showActionPrompt
 
