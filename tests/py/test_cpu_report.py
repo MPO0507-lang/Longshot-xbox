@@ -327,10 +327,12 @@ class Helpers(unittest.TestCase):
                     "[hos host] vk: swapchain 1280x800, 3 images, FIFO (V-Sync on)\n", encoding="utf-8")
                 (t / "process.json").write_text(json.dumps({"env": {
                     "HOS_FPS_MAX": "240", "RX_VK_DLSS_DIR": path, "RX_VK_FSR_DIR": path, "RX_VK_DLSSG_LAYER_CSV": path, "RX_VK_DLSS": "1",
-                    "LONGSHOT_SET": f"system/graphics:vsync=1,system/graphics:autosave:=0,some_one/mod:file=x/{path},some_one/mod:text=a\\,b"}}), encoding="utf-8")
+                    "LONGSHOT_SET": f"system/graphics:vsync=0, system/graphics : vsync = 1,system/graphics:custom_output_size={path},"
+                                    f"system/discord:text=away\\, system/graphics:vsync=0,some_one/mod:file={path},system/discord:appId=12,system/fog:far=-0.5"}}),
+                    encoding="utf-8")
                 m = rep.machine(str(t))
                 self.assertEqual(m["options"], "vk: swapchain 1280x800, 3 images, FIFO (V-Sync on)")
-                self.assertEqual(m["switches"], r"HOS_FPS_MAX=240 LONGSHOT_SET=system/graphics:vsync=1,system/graphics:autosave:=0,some_one/mod:text=a\,b RX_VK_DLSS=1")
+                self.assertEqual(m["switches"], "HOS_FPS_MAX=240 LONGSHOT_SET=system/graphics:vsync=1,system/fog:far=-0.5 RX_VK_DLSS=1")
         # (without the run's switches: a line about a library says its folder)
         t = tmpdir(self)
         (t / "game.log").write_text("[hos host] vk: NVIDIA DLSS: NGX started (DLSS's runtime: the newest nvngx_dlss.dll in some one)\n"

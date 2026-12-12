@@ -428,19 +428,27 @@ RENDERING = ("RX_VK_FRAMEGEN", "RX_VK_DLSS", "RX_VK_FSR", "LONGSHOT_SET", "HOS_H
 PATH_SWITCH = re.compile(r"_(DIR|CSV|FILE|PATH)$")   # (one that takes a file or a folder)
 PATH = re.compile(r"\S[\\/]|[\\/]\S|\.(dll|so|csv)\b", re.I)   # (a slash in a word: a path, full or relative; or a library or table by name; a status line that names one is lost too)
 
-SET_ENTRY = re.compile(r"\s*[\w.-]+/[\w.-]+:[\w.:-]+\s*=(.*)", re.S)   # (one of LONGSHOT_SET's: a mod id has a slash of its own)
+# (the mods whose settings for the run a report names, the picture's and the threads', and the values it shows: a toggle, a
+# choice, a slider or a size. Another mod's, and a text, can say anything)
+SET_SHOWN = re.compile(r"system/(crt|detail|fog|fov|gameplay|graphics|grass|hdr|host-settings|memory-settings|renderer-settings|"
+                       r"shadows|thread-settings|upscaling-settings|widescreen):[\w.:-]+", re.A)
+SET_VALUE = re.compile(r"-?\d+(\.\d+)?|\d+x\d+", re.A)
 
 
 def shown_value(k, v):
-    """A switch's value as a report has it: without what names a file or folder ("": nothing left to show)"""
-    if k == "LONGSHOT_SET":   # (by entry; a comma in a value is \\,)
-        entries = [(e, SET_ENTRY.fullmatch(e)) for e in re.split(r"(?<!\\),", v)]
-        return ",".join(e for e, m in entries if m and not PATH.search(m.group(1).replace("\\,", " ")))
-    return "" if PATH_SWITCH.search(k) or PATH.search(v) else v
+    """A switch's value as a report has it: without what names a file or folder, or is free text ("": nothing left to show)"""
+    if k != "LONGSHOT_SET":
+        return "" if PATH_SWITCH.search(k) or PATH.search(v) else v
+    got = {}   # (read as the game does, game/crates/api/src/settings/run_entries.rs: the last of a setting's entries holds)
+    for e in re.split(r"(?<!\\),", v):
+        target, _, value = e.partition("=")
+        mod, _, key = target.partition(":")
+        got[f"{mod.strip()}:{key.strip()}"] = value.strip()
+    return ",".join(f"{s}={x}" for s, x in got.items() if SET_SHOWN.fullmatch(s) and SET_VALUE.fullmatch(x))
 
 
 def machine(folder):
-    """version, GPU and the run's switches, from game.log and process.json; a setting that names a file or folder is left out"""
+    """version, GPU and the run's switches, from game.log and process.json; what names a file or folder, or is free text, is left out"""
     info = {}
     log = read_text(os.path.join(folder, "game.log")).splitlines()
     ver, gpu = build_of(log)
