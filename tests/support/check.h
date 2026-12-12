@@ -20,7 +20,11 @@ inline std::string read_repo_file(const std::string& rel) {
   return s.str();
 }
 
-// Environment for a check that reads switches: set for this scope, restored after.
+// Environment for a check that reads switches: set for this scope, restored after. (Windows: an empty value is set in
+// the process's block, so a program the check starts sees it empty, not unset; the C runtime here still has it unset)
+#ifdef _WIN32
+void ls_env_set_empty(const char* name);   // (env_windows.cpp)
+#endif
 struct ScopedEnv {
   std::string name, old;
   bool had;
@@ -30,6 +34,7 @@ struct ScopedEnv {
     if (had) old = o;
 #ifdef _WIN32
     _putenv_s(n, value ? value : "");
+    if (value && !*value) ls_env_set_empty(n);
 #else
     if (value) setenv(n, value, 1); else unsetenv(n);
 #endif
@@ -37,6 +42,7 @@ struct ScopedEnv {
   ~ScopedEnv() {
 #ifdef _WIN32
     _putenv_s(name.c_str(), had ? old.c_str() : "");
+    if (had && old.empty()) ls_env_set_empty(name.c_str());
 #else
     if (had) setenv(name.c_str(), old.c_str(), 1); else unsetenv(name.c_str());
 #endif
