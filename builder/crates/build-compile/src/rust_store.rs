@@ -547,7 +547,10 @@ mod tests {
         let names: Vec<&str> = i.files.keys().map(String::as_str).collect();
         assert!(names.contains(&"builder/crates/core/src/lib.rs"), "a build dependency's crate: {names:?}");
         assert!(names.contains(&"gpu/vk/shaders/a_spv.h") && names.contains(&"gpu/vk/shaders/a.vert"), "STAMP's");
-        assert!(names.contains(&"builder/rt/a64.h") && names.contains(&"builder/rt/a64_config.h"), "the native adapters' headers");
+        assert!(
+            names.contains(&"builder/rt/a64.h") && names.contains(&"builder/rt/a64_config.h"),
+            "the native adapters' headers"
+        );
         assert!(
             names.contains(&"gpu/vk/switches.def"),
             "the switch table, build-core's build script's (in the key too)"
