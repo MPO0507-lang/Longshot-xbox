@@ -324,8 +324,8 @@ declare module "longshot/ui" {
    *  are drawn, and take no focus and no pointer (a Section's shut rows). page: its name (128 bytes) as a page: the Scroll
    *  it is in keeps where it was scrolled on it, and it the control focused last in it (by its focusKey), while the game
    *  runs; another page in the same Scroll starts at its own place. */
-  /** part: what it is of the SliderBase it is in, "track", "thumb" or "fill"; or "handle", the drag handle of the item it is in,
-   *  in a list with onReorder. */
+  /** part: what it is of the SliderBase it is in, "track", "thumb" or "fill"; "step" for a Choice arrow cell
+   *  whose chevron mirrors in RTL, or "handle" for the drag handle of an item in a list with onReorder. */
   /** onReorder: the box is a list the player puts in order, its children the items. The pointer drags an item by its
    *  handle (part "handle"); with the focus in an item, Ctrl+Space or the controller's Y grabs it, Up and Down move it,
    *  Enter, Space or Y drop it, Esc or B put it back. Told once an item is dropped at another place; give the children
@@ -337,7 +337,7 @@ declare module "longshot/ui" {
    *  (the kit's BuiltinTheme does). */
   export function Box(props: NodeProps & ChildrenProps & {
     focusRow?: boolean; onOpen?: () => void; density?: number; inert?: boolean; page?: string;
-    part?: "track" | "thumb" | "fill" | "handle"; builtinTheme?: boolean;
+    part?: "track" | "thumb" | "fill" | "step" | "handle"; builtinTheme?: boolean;
     onReorder?: (move: { from: number; to: number }) => void; onGrab?: (item: number) => void; reorderSplit?: number;
     /** The label and help of the control the player is at in this root (the focused one, or with the pointer the one
      *  under it), as they change; both "" for none. The kit's HelpLine shows them. */

@@ -5073,18 +5073,19 @@ fn a_slider_thumb_inside_a_moved_wrapper_is_hovered_where_painted() {
 
 #[test]
 fn a_custom_choice_retains_its_authored_chevron_in_rtl() {
-    let icon = |direction: &str, name: &str| {
+    let icon = |direction: &str, name: &str, part: Option<&str>| {
         let mut u = Ui::new();
         u.commit(json!([["create", 1, "Window", {"title": "W"}],
             ["style", 1, {"direction": direction, "size": {"width": 60, "height": 60}}],
             ["create", 2, "Choice", {"style": 1, "options": ["A","B"], "onChange": true}],
-            ["create", 3, "Box", {"style": 1}], ["create", 4, "Icon", {"style": 1, "name": name}],
+            ["create", 3, "Box", {"style": 1, "part": part}], ["create", 4, "Icon", {"style": 1, "name": name}],
             ["insert", 1, 2, 0], ["insert", 2, 3, 0], ["insert", 3, 4, 0],
             ["mount", 1, "window", {"focus": true}]]));
         let frame = u.tick(&Input::default()).unwrap();
         frame.list.vertices.iter().map(|v| v.pos).collect::<Vec<_>>()
     };
-    let left = icon("ltr", "chevron-left");
-    assert_ne!(left, icon("ltr", "chevron-right"));
-    assert_eq!(left, icon("rtl", "chevron-left"));
+    let left = icon("ltr", "chevron-left", None);
+    assert_ne!(left, icon("ltr", "chevron-right", None));
+    assert_eq!(left, icon("rtl", "chevron-left", None));
+    assert_eq!(left, icon("rtl", "chevron-right", Some("step")));
 }

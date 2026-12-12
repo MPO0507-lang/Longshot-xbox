@@ -375,6 +375,8 @@ fn hints(v: &Value, what: &str) -> R<Arc<[Hint]>> {
 pub enum Part {
     /// The track the pointer drags along.
     Track,
+    /// A choice step button whose chevron points outwards in either layout direction.
+    Step,
     /// The draggable knob on a slider.
     Thumb,
     /// The value's share of the track.
@@ -760,9 +762,10 @@ impl NodeProps {
                     self.part = if off {
                         None
                     } else {
-                        Some(match word(v, k, &["track", "thumb", "fill", "value", "handle"])? {
+                        Some(match word(v, k, &["track", "thumb", "fill", "value", "step", "handle"])? {
                             "track" => Part::Track,
                             "thumb" => Part::Thumb,
+                            "step" => Part::Step,
                             "fill" => Part::Fill,
                             "handle" => Part::Handle,
                             _ => Part::Value,

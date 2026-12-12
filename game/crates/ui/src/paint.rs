@@ -503,22 +503,43 @@ impl P<'_, '_> {
         r.items.iter().position(|i| *i == id).and_then(|i| r.shift.get(i).copied())
     }
 
-    /// A node and its children, moved and scaled as its `translate` and `scale` say (an animation's now, if it
-    /// animates).
-    fn node(&mut self, i: usize, shift: [f32; 2], alpha: f32, clip: u32, scrollers: &[Key]) {
-        let Some(n) = self.lay.nodes.get(i) else { return };
-        let look = self.cx.looks.get(&(self.doc.serial, n.id)).map(|a| a.out);
+    fn transform(&self, n: &Laid, shift: [f32; 2], look: Option<Look>) -> Option<Transform> {
         let vis = &n.computed.visual;
         let (mut tr, sc) = look.map_or((vis.translate, vis.scale), |l| (l.translate(), l.scale()));
         // (an item of a reorderable list held or making way: moved down by the hold's offset, its hits with it)
         tr[1] += self.held_shift(n.id).unwrap_or(0.0);
         if tr == [0.0, 0.0] && (sc - 1.0).abs() < 1e-6 {
-            self.body(i, shift, alpha, clip, scrollers, look);
-            return;
+            return None;
         }
         let (s, o, v) = (self.cx.scale, self.cx.origin, n.rect);
         let about = [o[0] + (v[0] - shift[0] + v[2] * 0.5) * s, o[1] + (v[1] - shift[1] + v[3] * 0.5) * s];
-        let t = Transform { about, scale: sc, translate: [tr[0] * s, tr[1] * s], alpha: 1.0 };
+        Some(Transform { about, scale: sc, translate: [tr[0] * s, tr[1] * s], alpha: 1.0 })
+    }
+
+    // A part writes into its owner's existing hit. Only transforms on the owner and above move that hit later.
+    fn slider_bounds(&self, mut i: usize, shift: [f32; 2], mut bounds: [f32; 4]) -> Option<(u32, [f32; 4])> {
+        while let Some(node) = self.lay.nodes.get(i) {
+            if node.kind == Kind::Slider {
+                return Some((node.id, bounds));
+            }
+            let look = self.cx.looks.get(&(self.doc.serial, node.id)).map(|a| a.out);
+            if let Some(t) = self.transform(node, shift, look) {
+                bounds = t.rect(bounds);
+            }
+            i = node.parent;
+        }
+        None
+    }
+
+    /// A node and its children, moved and scaled as its `translate` and `scale` say (an animation's now, if it
+    /// animates).
+    fn node(&mut self, i: usize, shift: [f32; 2], alpha: f32, clip: u32, scrollers: &[Key]) {
+        let Some(n) = self.lay.nodes.get(i) else { return };
+        let look = self.cx.looks.get(&(self.doc.serial, n.id)).map(|a| a.out);
+        let Some(t) = self.transform(n, shift, look) else {
+            self.body(i, shift, alpha, clip, scrollers, look);
+            return;
+        };
         self.out.list.seal();
         let (marks, hits, slots) = (self.out.list.marks(), self.out.hits.len(), self.out.slots.len());
         // (drawn unclipped, then moved, then cut to the clip it is in: its own clips cut after the move, not before)
@@ -586,13 +607,14 @@ impl P<'_, '_> {
             _ => None,
         };
         if let Some(part) = slider_part
-            && let Some(h) = self.out.hits.iter_mut().rev().find(|h| h.kind == Kind::Slider)
+            && let Some((owner, bounds)) = self.slider_bounds(i, shift, r)
+            && let Some(h) = self.out.hits.iter_mut().rev().find(|h| h.id == owner)
         {
             let pad = if part == FieldPart::Track {
-                h.span = Some([r[0], r[2]]);
+                h.span = Some([bounds[0], bounds[2]]);
                 11.0 * s
             } else {
-                h.thumb = Some(r);
+                h.thumb = Some(bounds);
                 7.0 * s
             };
             if self.cx.pointer && !h.props.disabled && self.cx.field_hover == Some((h.id, Some(part))) {
@@ -795,13 +817,7 @@ impl P<'_, '_> {
                     let first = self.out.list.vertices.len();
                     let mut icon = usize::from(ix);
                     // RTL reverses the Choice's arrow cells. Keep both chevrons pointing outwards.
-                    if rtl
-                        && self
-                            .lay
-                            .nodes
-                            .get(n.parent)
-                            .and_then(|p| self.lay.nodes.get(p.parent))
-                            .is_some_and(|p| p.kind == Kind::Choice)
+                    if rtl && self.lay.nodes.get(n.parent).is_some_and(|p| p.props.part == Some(crate::ops::Part::Step))
                     {
                         icon = match crate::icons::NAMES.get(icon) {
                             Some(&"chevron-left") => crate::icons::icon("chevron-right").unwrap_or(icon),
@@ -1080,12 +1096,11 @@ impl P<'_, '_> {
                 if child.props.part != Some(crate::ops::Part::Value) || child.rect[2] <= 0.0 {
                     return None;
                 }
-                let vis = &child.computed.visual;
+                let x = x0 + (child.rect[0] - v[0]) * s;
+                let bounds = [x, 0.0, x + child.rect[2] * s, 0.0];
                 let look = self.cx.looks.get(&(self.doc.serial, child.id)).map(|a| a.out);
-                let (tr, scale) = look.map_or((vis.translate, vis.scale), |l| (l.translate(), l.scale()));
-                let centre = x0 + (child.rect[0] - v[0] + child.rect[2] * 0.5 + tr[0]) * s;
-                let half = child.rect[2] * scale * s * 0.5;
-                Some([(centre - half).clamp(r[0], r[2]), (centre + half).clamp(r[0], r[2])])
+                let painted = self.transform(child, shift2, look).map_or(bounds, |t| t.rect(bounds));
+                Some([painted[0].clamp(r[0], r[2]), painted[2].clamp(r[0], r[2])])
             })
         } else {
             None

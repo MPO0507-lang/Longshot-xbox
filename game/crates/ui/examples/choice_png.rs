@@ -73,11 +73,11 @@ fn scene(bare: bool) -> Value {
         ops.push(json!(["create", id + 6, "Box", {"style": 8, "focusRow": true}]));
         ops.push(json!(["insert", 2, id + 6, 0]));
         ops.push(json!(["insert", id + 6, id, 0]));
-        ops.push(json!(["create", id + 1, "Box", {"style": 11}]));
+        ops.push(json!(["create", id + 1, "Box", {"style": 11, "part": "step"}]));
         ops.push(json!(["create", id + 2, "Icon", {"name": "chevron-left", "style": 13}]));
         ops.push(json!(["create", id + 3, "Text", {"style": 16, "part": "value", "maxLines": 1}]));
         ops.push(json!(["text", id + 3, text]));
-        ops.push(json!(["create", id + 4, "Box", {"style": 11}]));
+        ops.push(json!(["create", id + 4, "Box", {"style": 11, "part": "step"}]));
         ops.push(json!(["create", id + 5, "Icon", {"name": "chevron-right", "style": 13}]));
         for (p, c) in [(id, id + 1), (id + 1, id + 2), (id, id + 3), (id, id + 4), (id + 4, id + 5)] {
             ops.push(json!(["insert", p, c, 0]));

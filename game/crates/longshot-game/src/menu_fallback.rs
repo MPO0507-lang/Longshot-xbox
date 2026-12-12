@@ -225,11 +225,11 @@ impl Tree {
     /// The kit's Choice: the engine's behaviour (`props`, its options and value among them), the kit's look over it.
     fn choice(&mut self, parent: u32, props: &str, value: &str) -> u32 {
         let id = self.node(parent, "Choice", &format!("\"style\":[{CHOICE}],{props}"));
-        let back = self.node(id, "Box", &format!("\"style\":{CHOICE_END}"));
+        let back = self.node(id, "Box", &format!("\"style\":{CHOICE_END},\"part\":\"step\""));
         self.node(back, "Icon", &format!("\"name\":\"chevron-left\",\"style\":{CHOICE_MARK}"));
         let v = self.node(id, "Text", &format!("\"style\":{CHOICE_VALUE},\"part\":\"value\",\"maxLines\":1"));
         self.ops.push(format!("[\"text\",{v},{}]", js(value)));
-        let end = self.node(id, "Box", &format!("\"style\":{CHOICE_END}"));
+        let end = self.node(id, "Box", &format!("\"style\":{CHOICE_END},\"part\":\"step\""));
         self.node(end, "Icon", &format!("\"name\":\"chevron-right\",\"style\":{CHOICE_MARK}"));
         id
     }

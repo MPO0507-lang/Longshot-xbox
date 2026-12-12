@@ -627,9 +627,9 @@ export function Choice(p: InputProps & { options: readonly string[]; value: numb
 const ChoiceFace = memo(function ChoiceFace(p: { text: string }): UiNode {
   return (
     <>
-      <Box style={s.choiceEnd}><Icon name="chevron-left" style={s.choiceMark} /></Box>
+      <Box style={s.choiceEnd} part="step"><Icon name="chevron-left" style={s.choiceMark} /></Box>
       <Text part="value" style={s.choiceValue} maxLines={1}>{p.text}</Text>
-      <Box style={s.choiceEnd}><Icon name="chevron-right" style={s.choiceMark} /></Box>
+      <Box style={s.choiceEnd} part="step"><Icon name="chevron-right" style={s.choiceMark} /></Box>
     </>
   );
 });
