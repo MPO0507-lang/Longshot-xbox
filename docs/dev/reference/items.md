@@ -38,7 +38,9 @@ Not pouch contents:
 A checked place (a heart taken, a collectible) is a `Bool64bitKey` flag named by the placement's id. The game's setter
 was not found, so each poll compares the container with its copy from the last: a flag gone from 0 to 1 is a check. A
 save loaded puts the flags back as that save had them: a lasting flag going from 1 to 0, or the container replaced,
-says so, and the next poll starts again from the save's flags.
+says so, and the next poll starts again from the save's flags. The game's `save.load` says so too: the first poll that
+reads the container after it takes the flags anew and tells `items.checksReset`, the poll that saw the load or, when
+the container could not be read then, a later one (it may come back at the same address with the same ids).
 
 A **chest** is not: its opening never changes its `Bool64bitKey` entry (the save has one for it, at 0). The game keeps
 it in a Bool of its own, `IsTreasureBoxOpen.<the placement's id, in decimal>` (`flags::chest_flag`; Wollie of a

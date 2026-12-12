@@ -834,6 +834,10 @@ struct PollState {
     /// The watch was turned on with a save's places there: their copy was taken then, without a poll, so the next
     /// poll tells `checks_reset` (the checks made while it was off were never compared).
     armed: bool,
+    /// A save's load (save.load) was seen and the places have not been read since: the poll that reads them takes
+    /// them anew and tells `checks_reset`, the one that saw the load or a later one (the container not there, or not
+    /// readable, while the game makes it anew).
+    load_unread: bool,
 }
 
 impl PollState {
@@ -859,6 +863,7 @@ impl PollState {
             load_active: false,
             saves_seen: 0,
             armed: false,
+            load_unread: false,
         }
     }
 }
@@ -890,6 +895,7 @@ pub fn watch(main: &MainThread, on: bool) {
     if on {
         p.loads_seen = LOADS.load(Ordering::Acquire);
         p.load_active = false;
+        p.load_unread = false;
         p.saves_seen = SAVES.load(Ordering::Acquire);
         p.song_was = [None; crate::layout::songs::SONGS_MAX];
         p.song_tag = [0; crate::layout::songs::SONGS_MAX];
@@ -917,6 +923,7 @@ pub fn watch(main: &MainThread, on: bool) {
         p.scan.drop_copy();
         p.chests.drop_list();
         p.armed = false;
+        p.load_unread = false;
         p.buf = Vec::new();
         let mut recorded = RECORDED.lock().unwrap_or_else(PoisonError::into_inner);
         recorded.grants.clear();
@@ -1001,10 +1008,12 @@ fn poll_report(main: &MainThread, songs: &Songs) -> Report {
         out.saved = true;
     }
 
-    // the checks: with no save loaded (no container) the copy stays as it was, so the next save's is a reload
+    // the checks: with no save loaded (no container) the copy stays as it was, so the next save's is a reload; a
+    // save.load seen meanwhile is kept for the poll that reads the places, which may be where the last ones were
+    p.load_unread |= reloaded;
     let map = mgr.and_then(crate::state::map).unwrap_or_default();
     if let Some((m, entries)) = mgr.and_then(|m| bool64_now(m, &mut p.buf).map(|e| (m, e))) {
-        if reloaded {
+        if std::mem::take(&mut p.load_unread) {
             // (save.load said so: the copy taken anew, nothing reported; the chests' list made anew too)
             p.scan.drop_copy();
             p.scan.pass(entries, &p.buf, &map, &mut |_| {});
