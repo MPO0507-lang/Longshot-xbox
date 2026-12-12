@@ -6,8 +6,9 @@ from `cargo metadata` and the changed files.
   - a file in a local package's folder (its manifest's, the deepest one: a workspace member, or a path dependency that
     is not one, renhdrum's or oxc-formatter's) is that package's;
   - a file that is not Rust (not .rs, not a Cargo.toml) is also every package's whose own Rust or manifest names it: its
-    file name (with a dot, longer than four characters), or a folder it is in, as a string's end (`"docs/modding/examples"`):
-    a package's tests that read another's data, or the repository's;
+    file name (with a dot, longer than four characters), its whole path as a string's end (`"host/zs.c"`), or a folder it
+    is in, as a string's end (`"docs/modding/examples"`): a package's tests that read another's data, or the
+    repository's. Comments are not looked in (a file a doc comment names is not read);
   - a file under a folder some package's tests walk whole (READS: the renderer's and the host's C, which build-compile
     plans, build-driver and game-sites scan; the oracles build-assets compiles) is also those packages';
   - every package that depends on one of those, directly or not, by any kind of dependency (normal, build, dev), is too.
@@ -20,7 +21,11 @@ host's C/C++ (gpu/, host/: their checks, tests.cmake and cuts.toml among them), 
 name them or walk them). Anything unsure (game/, third_party/, assets/, builder/rt/, ...) runs everything; main always
 runs everything.
 
-  python3 -I scripts/ci_rust_affected.py [--metadata FILE] [--root DIR] [--files-from FILE | FILE ...]
+  python3 -I scripts/ci_rust_affected.py [--metadata FILE | --no-deps] [--root DIR] [--files-from FILE | FILE ...]
+
+--no-deps reads cargo's metadata without the dependencies' (nothing downloaded: the rust job's part 2 learns from it,
+before any cache is restored, whether modtool has anything to run); a local package that is no workspace member is then
+in no package's folder (the whole workspace), so it selects as much as the full metadata or more.
 
 Prints, and appends to $GITHUB_OUTPUT when it is set:
 
@@ -100,6 +105,8 @@ READS = (
     (r"gpu/vk/[^/]+$", (".cpp", ".h"), ("sysmod-widescreen",)),
     # (game-files' romfs and nx tests compile host's romfs C (named) with -I host/posix: the headers they include)
     (r"host/(?!(.*/)?tests/)", (".h",), ("game-files",)),
+    # (and the host's C they compile, by path (romfs.rs, nx_tests.rs), zs.c also #included by testdata/zs_test.c)
+    (r"host/(zs|romfs|romfs_index)\.c$", None, ("game-files",)),
     # (build-assets' prompts test compiles tests/support/oracles/prompts_base*.c, with their header)
     (r"tests/support/oracles/", None, ("build-assets",)),
 )
@@ -135,12 +142,21 @@ class Workspace:
                 continue   # (a local package outside the checkout: no changed file is in it)
             self.dirs["" if rel == "." else rel] = p["name"]
         self.users: dict[str, set[str]] = {n: set() for n in self.name.values()}
-        for node in (metadata.get("resolve") or {}).get("nodes") or ():
+        nodes = (metadata.get("resolve") or {}).get("nodes")
+        for node in nodes or ():
             if node["id"] not in local:
                 continue
             for dep in node.get("deps") or ():
                 if dep["pkg"] in local:
                     self.users[self.name[dep["pkg"]]].add(self.name[node["id"]])
+        if nodes is None:
+            # (cargo metadata --no-deps: no resolve, the members alone; a member's path dependencies on another, from
+            # its manifest's, every kind. A local package that is no member is then in no package's folder)
+            by_dir = {Path(p["manifest_path"]).resolve().parent: p["name"] for p in local.values()}
+            for p in local.values():
+                for dep in p.get("dependencies") or ():
+                    if dep.get("path") and (used := by_dir.get(Path(dep["path"]).resolve())):
+                        self.users[used].add(p["name"])
         self._texts: dict[str, str] | None = None
 
     def owner(self, path: str) -> str | None:
@@ -167,9 +183,10 @@ class Workspace:
                     for f in filenames:
                         if f.endswith(SOURCE_SUFFIXES) or f in SOURCE_NAMES:
                             try:
-                                chunks.append((Path(dirpath) / f).read_text(encoding="utf-8", errors="replace"))
+                                text = (Path(dirpath) / f).read_text(encoding="utf-8", errors="replace")
                             except OSError:
-                                pass
+                                continue
+                            chunks.append(without_comments(text) if f.endswith(".rs") else text)
                 self._texts[name] = "\n".join(chunks)
         return self._texts
 
@@ -180,6 +197,9 @@ class Workspace:
         alts = []
         if len(base) > 4 and "." in base:
             alts.append(r"(?<![\w.-])" + re.escape(base) + r"(?![\w-])")
+        if "/" in path:
+            # (the whole path, where a string ends, whatever its file name's length: "host/zs.c" in game-files' tests)
+            alts.append(r"(?<![\w.-])" + re.escape(path) + '"')
         parts = path.split("/")[:-1]
         for i in range(2, len(parts) + 1):
             if "/".join(parts[:i]) in WALKED:
@@ -206,6 +226,53 @@ class Workspace:
                     out.add(user)
                     todo.append(user)
         return out
+
+
+def without_comments(text: str) -> str:
+    """Rust text without its comments (// to the line's end, nested /* */, so the doc comments /// //! /** /*! too): a
+    file named only in a comment is not read. Strings (plain, byte, raw r#"..."#) and char literals are kept as they are,
+    a // or /* in them included; a ' that starts no char literal is a lifetime's"""
+    out: list[str] = []
+    i, n = 0, len(text)
+    raw = re.compile(r'b?r(#*)"')
+    char = re.compile(r"'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]{1,8}\}|.)|[^\\'\n])'")
+    while i < n:
+        c = text[i]
+        if text.startswith("//", i):
+            j = text.find("\n", i)
+            i = n if j < 0 else j
+        elif text.startswith("/*", i):
+            depth, i = 1, i + 2
+            while i < n and depth:
+                if text.startswith("/*", i):
+                    depth, i = depth + 1, i + 2
+                elif text.startswith("*/", i):
+                    depth, i = depth - 1, i + 2
+                else:
+                    i += 1
+            out.append(" ")
+        elif c in "rb" and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")) and raw.match(text, i):
+            m = raw.match(text, i)
+            end = text.find('"' + m.group(1), m.end())
+            end = n if end < 0 else end + 1 + len(m.group(1))
+            out.append(text[i:end])
+            i = end
+        elif c == '"':
+            j = i + 1
+            while j < n and text[j] != '"':
+                j += 2 if text[j] == "\\" else 1
+            out.append(text[i:j + 1])
+            i = j + 1
+        elif c == "'" and (m := char.match(text, i)):
+            out.append(m.group(0))
+            i = m.end()
+        else:
+            j = i + 1
+            while j < n and text[j] not in "/\"'rb":
+                j += 1
+            out.append(text[i:j])
+            i = j
+    return "".join(out)
 
 
 def affected(ws: Workspace, files: list[str]) -> tuple[bool, set[str], list[str]]:
@@ -257,6 +324,8 @@ def outputs(whole: bool, members: set[str]) -> dict[str, str]:
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0], allow_abbrev=False)
     ap.add_argument("--metadata", help="cargo metadata's JSON (default: run cargo metadata --format-version 1 --locked)")
+    ap.add_argument("--no-deps", action="store_true",
+                    help="cargo metadata --no-deps (no download needed: the members and their path dependencies alone)")
     ap.add_argument("--root", default=".", help="the workspace's root, where the paths are relative to (default .)")
     ap.add_argument("--files-from", help="the changed files, NUL-separated or one a line (- for standard input)")
     ap.add_argument("files", nargs="*")
@@ -273,7 +342,8 @@ def main(argv: list[str]) -> int:
     if a.metadata:
         metadata = json.loads(Path(a.metadata).read_text(encoding="utf-8"))
     else:
-        metadata = json.loads(subprocess.run(["cargo", "metadata", "--format-version", "1", "--locked"], cwd=a.root,
+        metadata = json.loads(subprocess.run(["cargo", "metadata", "--format-version", "1", "--locked"]
+                                             + (["--no-deps"] if a.no_deps else []), cwd=a.root,
                                              check=True, capture_output=True, text=True).stdout)
     ws = Workspace(metadata, Path(a.root))
     whole, members, why = affected(ws, files)

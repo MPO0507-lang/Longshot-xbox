@@ -27,7 +27,8 @@ PACKAGES = {
     "nested": ("game/crates/api/nested", [], True),    # (a package inside another's folder)
     "build-core": ("builder/crates/build-core", [], True), "build-compile": ("builder/crates/build-compile", ["build-core"], True),
     "build-driver": ("builder/crates/build-driver", ["build-compile"], True), "game-sites": ("game/crates/game-sites", [], True),
-    "build-assets": ("builder/crates/build-assets", [], True),
+    "build-assets": ("builder/crates/build-assets", [], True), "game-files": ("builder/crates/game-files", [], True),
+    "crash": ("builder/crates/crash", [], True),
 }
 MEMBERS = {n for n, (_, _, m) in PACKAGES.items() if m}
 
@@ -63,6 +64,20 @@ class Affected(unittest.TestCase):
         # (build-core's build script reads the switch table, as the real one does)
         self.write("builder/crates/build-core/build.rs",
                    'let path = manifest.join("../../../gpu/vk/switches.def");\nprintln!("cargo:rerun-if-changed={}", path.display());\n')
+        # (game-files' tests compile the host's romfs C by path, short names among them, as the real ones do)
+        self.write("builder/crates/game-files/src/romfs.rs",
+                   'let srcs = &["builder/crates/game-files/testdata/romfs_test.c", "host/zs.c", "host/romfs.c",\n'
+                   '             "host/romfs_index.c"];\nlet u = "https://example.org/a//b"; let q = \'"\';\n')
+        self.write("builder/crates/game-files/src/modules.rs",
+                   'let host = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../host/hos_svc.c"));\n')
+        # (a C/C++ check that Rust names only in comments, in the forms the real ones do: no package reads it)
+        self.write("builder/crates/build-core/src/crash_block.rs",
+                   "    /// read from outside (host/hos_crash_record.c's own code: host/tests/crash/record.cpp builds\n"
+                   "    /// it)\nfn f<'a>(x: &'a str) -> &'a str { x } /* see host/tests/crash/record.cpp /* nested */ */\n")
+        (self.root / "builder/crates/crash/examples").mkdir(parents=True, exist_ok=True)
+        self.write("builder/crates/crash/examples/record_child.rs",
+                   "//! host/tests/crash/record.cpp, whose child is host/hos_crash_record.c in a tiny program.\n"
+                   'let s = "// not a comment"; // record.cpp\n')
         self.ws = ra.Workspace(metadata(self.root), self.root)
 
     def write(self, rel, text):
@@ -119,6 +134,32 @@ class Affected(unittest.TestCase):
             ("tests/support/oracles/prompts_base.h", {"build-assets"}),
         ]:
             self.assertEqual(self.pick(f), (False, want), f)
+
+    def test_the_compiled_host_sources_select_game_files(self):
+        # (game-files' romfs and nx tests compile these, and read hos_svc.c; zs.c's name is too short to match alone)
+        for f in ("host/zs.c", "host/romfs.c", "host/romfs_index.c", "host/hos_svc.c", "host/romfs.h", "host/posix/unistd.h"):
+            self.assertIn("game-files", self.pick(f)[1], f)
+        self.assertEqual(self.pick("host/zs.c"), (False, {"game-files", "build-compile", "build-driver", "game-sites"}))
+
+    def test_names_in_comments_are_not_reads(self):
+        self.assertEqual(self.pick("host/tests/crash/record.cpp"), (False, set()))
+        text = ra.without_comments('let a = "x // y"; // gone\n/// gone\n//! gone\n/* gone /* gone */ gone */ let c = \'"\';'
+                                   ' fn f<\'a>() {} let r = r#"kept "// kept"#; let e = \'\\\'\'; let g = "kept";')
+        self.assertNotIn("gone", text)
+        self.assertEqual(text.count("kept"), 3, text)
+
+    def test_no_deps_metadata(self):
+        # (cargo metadata --no-deps: no resolve, the members' path dependencies give who uses whom)
+        meta = metadata(self.root)
+        by_name = {p["name"]: p for p in meta["packages"]}
+        for n, (_, deps, _) in PACKAGES.items():
+            by_name[n]["dependencies"] = [{"name": d, "path": str(self.root / PACKAGES[d][0])} for d in deps]
+        del meta["resolve"]
+        meta["packages"] = [p for p in meta["packages"] if p["name"] in MEMBERS]
+        ws = ra.Workspace(meta, self.root)
+        self.assertEqual(ra.affected(ws, ["game/crates/guest/src/lib.rs"])[:2],
+                         (False, {"guest", "api", "modtool", "longshot-game"}))
+        self.assertTrue(ra.affected(ws, ["game/crates/renhdrum/src/lib.rs"])[0])   # (no member's folder: whole)
 
     def test_the_outputs(self):
         self.assertEqual(ra.outputs(False, {"modtool", "api", "cloth"}),
@@ -184,6 +225,14 @@ class Workflow(unittest.TestCase):
             st = re.search(r"- name: %s\n        if: (.*)" % re.escape(step), rust).group(1)
             self.assertIn("matrix.part == 1", st, step)
         self.assertIn("name: rust-${{ matrix.part }}-logs-", rust)
+        # (part 2 learns whether modtool is affected before any setup, and sets up nothing when it is not)
+        idle = rust.index("- name: Whether part 2 has anything to do")
+        self.assertIn("python3 -I scripts/ci_rust_affected.py --no-deps --files-from", rust[idle:idle + 2000])
+        for step in ("The shared build cache", "Restore the workspace's cargo cache", "The generated shaders",
+                     "The packages to test"):
+            at = rust.index("- name: %s\n" % step)
+            self.assertLess(idle, at, step)
+            self.assertIn("steps.idle.outputs.idle != 'true'", rust[at:rust.index("\n      - ", at + 1)], step)
         self.assertNotIn("cargo check", quick)
         self.assertIn("cargo clippy --workspace --exclude modtool --all-targets --locked -- -D warnings", quick)
         self.assertIn("cargo clippy -p modtool --all-targets --locked -- -D warnings", quick)

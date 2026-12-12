@@ -583,9 +583,30 @@ jobs:
       - name: The tools (no CI image for this commit yet)
         if: needs.plan.outputs.checks_ready != 'true'
         run: scripts/linux/ci_setup.sh --github-env --image checks
+      # (part 2 runs modtool's tests alone: whether a ready pull request affects modtool, learnt first from cargo's
+      # metadata of the workspace's members (--no-deps: nothing downloaded, no cache needed; as much as the full
+      # metadata selects, or more). Not affected: the job has nothing to do, and no cache, build cache or shaders are
+      # set up for it. Part 1, main, a run by hand, a merge base not found: never idle)
+      - name: Whether part 2 has anything to do
+        id: idle
+        if: ${{ matrix.part == 2 && github.event_name == 'pull_request' && needs.plan.outputs.tier == 'full' }}
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          ORIGIN: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          set -euo pipefail
+          files="$RUNNER_TEMP/changed-files-part2"
+          if ! merge_base=$(scripts/ci_merge_base.sh "$ORIGIN" "$BASE"); then exit 0; fi
+          git diff --name-only --no-renames -z "$merge_base" HEAD > "$files"
+          modtool=$(env -u GITHUB_OUTPUT python3 -I scripts/ci_rust_affected.py --no-deps --files-from "$files" | sed -n 's/^modtool=//p')
+          if [ "$modtool" = false ]; then
+            echo "modtool is not affected: nothing to do in part 2"
+            echo "idle=true" >> "$GITHUB_OUTPUT"
+          fi
       # (the shared build cache, ci-cache.magicbean.dev: a push to main writes it with the job's OIDC token, fetched
       # here, right before the compiles; every other run reads it with its runner's token: scripts/ci_cache.sh)
       - name: The shared build cache
+        if: ${{ steps.idle.outputs.idle != 'true' }}
         env:
           CI_CACHE_WRITE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         run: scripts/ci_cache.sh setup sccache
@@ -595,7 +616,7 @@ jobs:
       # tests-cpp and tests-py jobs read it)
       - name: Restore the workspace's cargo cache
         id: cargo-cache
-        if: ${{ !(github.event_name == 'push' && env.CI_CACHE_SCCACHE_WRITES == 'true') }}
+        if: ${{ !(github.event_name == 'push' && env.CI_CACHE_SCCACHE_WRITES == 'true') && steps.idle.outputs.idle != 'true' }}
         uses: https://github.com/actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -608,7 +629,7 @@ jobs:
             cargo-dev-${{ needs.plan.outputs.rust }}-
             cargo-dev-pr${{ github.event.pull_request.number }}-${{ needs.plan.outputs.rust }}-
       - name: The cached build's unchanged files dated back
-        if: ${{ !(github.event_name == 'push' && env.CI_CACHE_SCCACHE_WRITES == 'true') }}
+        if: ${{ !(github.event_name == 'push' && env.CI_CACHE_SCCACHE_WRITES == 'true') && steps.idle.outputs.idle != 'true' }}
         run: python3 -I scripts/ci_source_times.py apply target
       # (main's run, when it writes the shared build cache, compiles every crate, each a hit or a write there: a crate
       # cargo finds already built in this runner's target never reaches that cache, and a pull request on another
@@ -629,6 +650,7 @@ jobs:
       # (Longshot's own shaders compiled into gen/shaders/ with the pinned glslang: nothing compiled is checked in,
       # builder/crates/gen-shaders)
       - name: The generated shaders
+        if: ${{ steps.idle.outputs.idle != 'true' }}
         run: |
           scripts/ci_shaders.sh
           python3 -I scripts/ci_source_times.py apply target
@@ -638,6 +660,7 @@ jobs:
       # not found: the whole workspace)
       - name: The packages to test
         id: affected
+        if: ${{ steps.idle.outputs.idle != 'true' }}
         env:
           AFFECTED: ${{ github.event_name == 'pull_request' && needs.plan.outputs.tier == 'full' }}
           BASE: ${{ github.event.pull_request.base.sha }}
@@ -715,17 +738,17 @@ jobs:
           LONGSHOT_E2E: '1'
         run: cargo nextest run --workspace --exclude modtool --locked --test end_to_end --run-ignored only --no-capture
       - name: The shared build cache's statistics (sccache)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.idle.outputs.idle != 'true' }}
         run: scripts/ci_cache.sh stats
       # (where the job's time went: the 25 slowest tests, from nextest's report)
       - name: The slowest tests
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.idle.outputs.idle != 'true' }}
         run: |
           mkdir -p "$RUNNER_TEMP/logs"
           python3 -I scripts/ci_slowest_tests.py "$RUNNER_TEMP"/logs/junit*.xml | tee "$RUNNER_TEMP/logs/slowest.txt" || true
       # (the job's output, its slowest tests and its JUnit reports, kept on every run: the forge's API gives no job log)
       - name: The logs
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.idle.outputs.idle != 'true' }}
         uses: https://data.forgejo.org/forgejo/upload-artifact@16871d9e8cfcf27ff31822cac382bbb5450f1e1e   # v4 (as website's)
         with:
           name: rust-${{ matrix.part }}-logs-${{ github.sha }}
