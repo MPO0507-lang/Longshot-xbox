@@ -90,13 +90,20 @@ static std::atomic<uint64_t> rec_seq_sent{0};
 static int rec_timeline = 1;
 static constexpr int VK_SUCCESS = 0;
 static int samples = 0;
-static int part_plan_mode() { return 0; }
+static bool planning = false;
+static int part_plan_mode() { return planning; }
+static std::atomic<uint64_t> failed_submit_epoch{0};
+namespace vkx {
 static int vkGetSemaphoreCounterValue(int, int, uint64_t* done) {
     ++samples;
     *done = 5;
     return VK_SUCCESS;
 }
+}
+static int drains = 0;
+#define vkGetSemaphoreCounterValue(...) (++drains, ::vkx::vkGetSemaphoreCounterValue(__VA_ARGS__))
 #include "cut/replay_split_parts.inc"
+#undef vkGetSemaphoreCounterValue
 
 static const char* name(uint32_t op) {
     return op == NOP_DRAW ? "draw" : op == NOP_DRAW_MESH ? "mesh" : op == NOP_DISPATCH ? "dispatch" : "?";
@@ -135,17 +142,25 @@ static bool begins_plain(size_t i) { return parts[i].empty() || parts[i][0] == N
 static int run_case(const char* m) {
     const std::string mode = m;
     const std::string gap(20, 'd');   // (past RX_VK_READBACK_EARLY_GAP's 16 draws)
-    if (mode == "feedback" || mode == "direct" || mode == "ramp") {
+    if (mode == "feedback" || mode == "direct" || mode == "ramp" || mode == "plan" || mode == "failed" || mode == "cap") {
         // Five submitted directly are still outstanding. With hand-off by part
         // only five have reached the recorder's submit, and all five are done.
         pass_open = false;
+        planning = mode == "plan";
+        failed_submit_epoch = mode == "failed" ? 1 : 0;
         rec::threaded = mode != "direct";
         rec_seq_sent = rec::threaded ? 5 : 0;
+        if (mode == "cap") {
+            replay_stream(std::string(32 + 120 * kMaxParts, 'd'));
+            expect(parts.size() == kMaxParts && samples == kMaxParts - 3, "no sample on the last allowed part");
+            return fails;
+        }
         replay_stream(std::string(32 + 120 + 240 + 1, 'd'));
+        expect(drains == 0, "a progress read leaves deferred commands queued");
         const size_t third = mode == "feedback" ? 120 : 240;
         expect(parts.size() >= 4 && parts[0].size() == 32 && parts[1].size() == 120 && parts[2].size() == third,
                "the third cut follows submitted work on the active path");
-        expect(samples == (mode == "ramp" ? 0 : mode == "feedback" ? 2 : 1), "one timeline read per eligible part");
+        expect(samples == (mode == "direct" ? 1 : mode == "feedback" ? 2 : 0), "one timeline read per eligible part");
     } else if (mode == "before-draw") {   // (Intel, or RX_VK_SPLIT_BEFORE_DRAW=1)
         int w = replay_stream(gap + "W" + "ccmmd" + "ddd");
         expect(parts.size() == 2, "the writer's part ended once");
@@ -220,7 +235,7 @@ TEST_CASE("a writer's part ends at the next plain draw where parts end only ther
 
 TEST_CASE("feedback counts direct submits and ignores recordings still waiting for hand-off") {
     ScopedEnv before("RX_VK_SPLIT_BEFORE_DRAW", "0");
-    for (const char* mode : {"feedback", "direct", "ramp"}) {
+    for (const char* mode : {"feedback", "direct", "ramp", "plan", "failed", "cap"}) {
         CAPTURE(mode);
         ScopedEnv setting("RX_VK_PART_ADAPTIVE", !strcmp(mode, "ramp") ? "1" : nullptr);
         const SelfRun out = run_self(mode);

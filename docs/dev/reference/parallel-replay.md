@@ -89,7 +89,8 @@ remove most of the replay, but changes every shader's bindings and is weeks of w
 ## The part plan (in the code)
 
 `RX_VK_PART_PLAN=check` plans each command buffer as `replay()` begins it (not while a frame dump is armed: no parts
-then), and checks the plan as the replay goes; the recording is the same as without it but for timing: the walks delay
+then), and checks the plan as the replay goes. In mode 5 both use the deterministic ramp during the check, so
+the part boundaries can differ from normal feedback. The walks also delay
 the replay, so a condition the game did not snap can read memory written in the meantime, as with any slower replay.
 `=check-fault` leaves the texture binds out of the walk, so its check reports differences in a scene that binds
 textures: the control.
