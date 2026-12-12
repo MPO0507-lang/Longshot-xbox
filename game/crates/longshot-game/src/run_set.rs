@@ -426,6 +426,20 @@ mod tests {
     }
 
     #[test]
+    fn the_old_intel_serial_switch_sets_the_intel_shader_compiles_row() {
+        // (#3423: a Launcher or longshot_env.txt that still sets RX_VK_NO_INTEL_SERIAL: =1 side by side, =0 one at a time)
+        let key = ("system/developer".to_owned(), "intel_shader_compiles".to_owned());
+        let d = crate::registry::NATIVE_MODS
+            .iter()
+            .flat_map(|m| m.manifest().settings.iter())
+            .find(|d| d.key == "intel_shader_compiles")
+            .expect("the row");
+        let run = |text: &'static str| switches(|n| (n == "RX_VK_NO_INTEL_SERIAL").then(|| text.to_owned()));
+        assert_eq!(run("1").get(&key), Some(&d.native.saved(1).to_string()), "=1: Side by side");
+        assert_eq!(run("0").get(&key), Some(&d.native.saved(2).to_string()), "=0: One at a time");
+    }
+
+    #[test]
     fn a_benchmark_preset_fixes_the_graphics_tab() {
         let vars = |from: &'static str, preset: &'static str| {
             move |k: &str| match k {
