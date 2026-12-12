@@ -1051,8 +1051,8 @@ args = ["x0:ptr:animation", "x1:ptr:result", "x2:ptr:cache", "s0:f32:frame"]
 signature_offset = 0x1c
 signature = "3940b816"   # (the curve count read)
 guards = [
-    { offset = 0x2c, signature = "1e204008 aa0103f3" },   # (the frame and the result kept)
-    { offset = 0x80, signature = "8b080055" },            # (the cache records read)
+    { offset = 0x2c, signature = "1e204000/ffffffe0 aa0103f3" },   # (the frame and the result kept)
+    { offset = 0x80, signature = "8b080055" },                    # (the cache records read)
 ]
 builds.e0f3ccfa = { fn = "f_814f0620" }
 
@@ -1067,7 +1067,7 @@ args = ["x0:ptr:pose", "x1:ptr:out"]
 # e0f3ccfa: g3d's bone records to matrices, f_814f9460 (a tail branch of f_802c8380). The signature is its reads of the
 # pose header; the guard, the two-row way's read of the output records.
 signature_offset = 0x10
-signature = "f9400009 7940140a"   # (the records and the count read)
+signature = "f9400000/ffffffe0 7940140a"   # (the records and the count read)
 guards = [
     { offset = 0x1dc, signature = "9101402a" },   # (the output records read)
 ]
