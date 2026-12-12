@@ -1820,14 +1820,14 @@ static void npad_states(Ctx *c) {
     if (connected && !played) buttons = hos_frame_step_buttons(buttons);
     /* (the mods' controller, host/pad_mods.c: the player's read recorded, then the mods' filters, consumed buttons and
        presses; with no mod using input, one relaxed load) */
-    hos_pad_hook(connected, &buttons, stick);
+    hos_pad_hook(connected, played, &buttons, stick);
     /* (no stick direction bits 16-23 in the state: the game's own controllers take bits 16-19 as the D-pad, so the left
        stick pushed forward, bit 17, held one and A pressed while running forward did not roll. They work out the
        sticks' directions from the axes themselves) */
     /* (what the game is given: recorded here, or the recording's; HOS_INPUT_RECORD / HOS_INPUT_PLAY) */
     uint64_t word = played ? 0 : oc_pad_word(buttons);   /* (while the game waits for a note button, the five are the controls: oc_notes) */
     if (played) {   /* (the frame's pad, with the cheats' inputs as it had them) */
-        word = given.bits;
+        word = hos_pad_menu_played(given.bits, given.stick);
         memcpy(stick, given.stick, sizeof given.stick);
         __atomic_store_n(&flight_input, given.flight, __ATOMIC_RELAXED);
         __atomic_store_n(&move_stick_held, abs(stick[0]) > 4096 || abs(stick[1]) > 4096, __ATOMIC_RELAXED);

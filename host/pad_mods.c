@@ -17,6 +17,7 @@
 #include "game_host.h"
 #include "pad_mods.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 #define PAD_BUTTONS 16
@@ -69,7 +70,10 @@ static int64_t button_at_ns;   /* when a slot was last said: it lapses as hos_pa
 /* The game reads an A pressed while the cursor moves onto a button (7 frames) and acts on it as the move ends, so it
    cannot be kept from it: when the cursor arrives on a mod's button, an A that began on none in the last MOVE_NS is its press */
 #define MOVE_NS 200000000LL
-static int64_t button_free_a_ns;   /* when an A began with no mod's button selected (0 none) */
+static int64_t button_free_a_ns;   /* when an A began with no mod's button selected, after a direction was pushed (0 none) */
+/* An A the game acts on where the cursor stands (Title Screen's) is not the next button's: only an A that follows a push
+   of a direction within MOVE_NS is one pressed during a move */
+static int64_t button_dir_ns;      /* when a direction (D-pad, stick) was last read pushed */
 /* (any thread) the cursor's arrival and a read's classifying of A are one step each, in one order: a read that found
    a fresh A and the arrival publishing its slot cannot interleave, so the A is the game's or the button's, once */
 static int button_lock;
@@ -120,10 +124,11 @@ uint32_t hos_pad_menu_presses(int slot) {
 
 /* (any thread) the read's A. While the cursor is on a mod's button the game never sees it, a hold begun elsewhere too;
    a press begun there is counted as that button's, and its whole hold kept from the game after the cursor leaves */
-static void menu_button_read(uint64_t *buttons) {
+static void menu_button_read(uint64_t *buttons, int dir) {
     const uint64_t a = 1ull;   /* (HidNpadButton_A) */
     if (!__atomic_load_n(&button_watch, __ATOMIC_ACQUIRE) && !__atomic_load_n(&button_ours, __ATOMIC_ACQUIRE)) return;
     button_enter();
+    if (dir) __atomic_store_n(&button_dir_ns, hos_now_ns(), __ATOMIC_RELEASE);
     unsigned slot = __atomic_load_n(&button_slot, __ATOMIC_ACQUIRE);
     if (slot && hos_now_ns() - __atomic_load_n(&button_at_ns, __ATOMIC_ACQUIRE) > SET_LIVE_NS) slot = 0;
     const unsigned down = (*buttons & a) != 0, was = __atomic_exchange_n(&button_down, down, __ATOMIC_ACQ_REL);
@@ -136,7 +141,10 @@ static void menu_button_read(uint64_t *buttons) {
         __atomic_store_n(&button_ours, 1u, __ATOMIC_SEQ_CST);
         __atomic_add_fetch(&button_presses[slot - 1], 1u, __ATOMIC_ACQ_REL);
     }
-    if (!slot && !was) __atomic_store_n(&button_free_a_ns, hos_now_ns(), __ATOMIC_RELEASE);
+    if (!slot && !was) {
+        const int64_t t = hos_now_ns(), d = __atomic_load_n(&button_dir_ns, __ATOMIC_ACQUIRE);
+        if (d && t - d <= MOVE_NS) __atomic_store_n(&button_free_a_ns, t, __ATOMIC_RELEASE);
+    }
     if (slot || __atomic_load_n(&button_ours, __ATOMIC_ACQUIRE)) *buttons &= ~a;
     button_leave();
 }
@@ -204,9 +212,19 @@ int hos_pointer_motion(double *dx, double *dy) {
     return captured != 0;
 }
 
-void hos_pad_hook(int connected, uint64_t *buttons, int32_t stick[4]) {
+/* a direction pushed: the D-pad (HidNpadButton Left, Up, Right, Down) or a stick well out */
+static int dir_pushed(uint64_t buttons, const int32_t stick[4]) {
+    return (buttons & (0xfull << 12)) != 0 || abs(stick[0]) > 16000 || abs(stick[1]) > 16000;
+}
+
+uint64_t hos_pad_menu_played(uint64_t word, const int32_t stick[4]) {
+    menu_button_read(&word, dir_pushed(word, stick));
+    return word;
+}
+
+void hos_pad_hook(int connected, int played, uint64_t *buttons, int32_t stick[4]) {
     if (!__atomic_load_n(&active, __ATOMIC_ACQUIRE) && !__atomic_load_n(&item_use, __ATOMIC_ACQUIRE)) {
-        if (connected) menu_button_read(buttons);   /* (one load more while no mod has a pause menu button) */
+        if (connected && !played) menu_button_read(buttons, dir_pushed(*buttons, stick));   /* (one load more while no mod has a pause menu button) */
         return;
     }
     const uint64_t raw_buttons = *buttons;
@@ -250,7 +268,7 @@ void hos_pad_hook(int connected, uint64_t *buttons, int32_t stick[4]) {
         else if (__atomic_compare_exchange_n(&press_until[i], &until, 0, 0, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED))
             update_active();   /* (the last press gone: the hook is one load again) */
     }
-    menu_button_read(buttons);   /* (after the presses: a mod's, a test's and the mouse's clicks are A as the pad's is) */
+    if (!played) menu_button_read(buttons, dir_pushed(*buttons, stick));   /* (a playback: the recording's A, hos_pad_menu_played; after the presses: a mod's, a test's and the mouse's clicks are A as the pad's is) */
     unsigned use = __atomic_load_n(&item_use, __ATOMIC_ACQUIRE);
     if (use) {
         const uint64_t triggers = (1ull << 8) | (1ull << 9);

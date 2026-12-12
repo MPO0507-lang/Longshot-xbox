@@ -256,7 +256,8 @@ static int flight_mode(void) { return -1; }
 static int free_camera_on(void) { return 0; }
 static int game_setting_get(const char *key) { (void)key; return 0; }
 static void game_setting_set(const char *key, int value) { (void)key; (void)value; }
-static void hos_pad_hook(int connected, uint64_t *buttons, int32_t stick[4]) { (void)connected; (void)buttons; (void)stick; }
+static void hos_pad_hook(int connected, int played, uint64_t *buttons, int32_t stick[4]) { (void)connected; (void)played; (void)buttons; (void)stick; }
+static uint64_t hos_pad_menu_played(uint64_t word, const int32_t stick[4]) { (void)stick; return word; }
 static void oc_track(uint64_t word) { (void)word; }
 static void game_menu_input(uint64_t buttons) { (void)buttons; }
 #include <math.h>
