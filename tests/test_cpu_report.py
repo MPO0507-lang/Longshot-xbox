@@ -41,7 +41,8 @@ ELF_GAME_MAP = """             VMA              LMA     Size Align Out     In   
              1000             1000      800     1                 f_80001000
              2000             2000      800    16         /b/host/hos_thread.o:(.text)
              2000             2000      800     1                 hos_cv_sleep
-             2800             2800      800     1                 hos_posix_wake_atomic32
+             2800             2800      400     1                 hos_posix_wake_atomic32
+             2c00             2c00      400     1                 futex_wait
              4000             4000       40    16 .plt
              9000             9000      100    16 .data
              9000             9000      100     1                 not_code
@@ -320,7 +321,8 @@ def main():
         stack = lambda *fr: [n.of(f) for f in fr]
         for fr, waits in ((("libc.so.6+101b", "longshot+1010"), True), (("libc.so.6+3045", "longshot+1010"), True),
                           (("libc.so.6+2040", "longshot+1010"), False), (("libc.so.6+101b", "longshot-game+2810"), False),
-                          (("libc.so.6+4010", "longshot-game+2810"), True)):   # (a futex wake; a lock taken in a wake still waits)
+                          (("libc.so.6+4010", "longshot-game+2810"), True),   # (a futex wake; a lock taken in a wake still waits,
+                          (("libc.so.6+101b", "longshot-game+2c10", "longshot-game+2810"), True)):   # through the lock's own wait)
             if n.blocked(stack(*fr)[0], stack(*fr)) != waits:
                 failures.append("Linux capture: %s %s" % (fr, "should wait" if waits else "is CPU time (memcpy, a futex wake)"))
         # (no exports listed: glibc unnamed, a wait only under a wait of ours; the same leaf under the game's code is CPU time)

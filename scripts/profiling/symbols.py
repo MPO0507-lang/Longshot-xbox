@@ -43,7 +43,7 @@ def read_map(path):
     base, rows = None, []
     with open(path, encoding="utf-8", errors="replace") as f:
         if f.readline().split()[:2] == ["VMA", "LMA"]:
-            return read_elf_map(f)
+            return read_elf_map(f, os.path.basename(str(path)).removesuffix(".map"))
         f.seek(0)
         for line in f:
             if base is None and "Preferred load address is" in line:
@@ -55,8 +55,10 @@ def read_map(path):
     return base, rows
 
 
-def read_elf_map(f):
-    """read_map for an ld.lld ELF map, its header line read: the load base is the first section's page (0 for a PIE: a
+def read_elf_map(f, module):
+    """read_map for an ld.lld ELF map, its header line read (module: its name, for the rows of sections other than .text).
+    An executable not position-independent whose first section is a page past a segment of headers alone is read a page
+    off: the map has no program headers (Longshot's Linux builds are PIE). The load base is the first section's page (0 for a PIE: a
     sample's offset from the object's load base is then its map address); the section is the output section (.text for
     code); an LTO unit's object, <module>.lto.<name>.o, is named <name>.o as the build's objects are"""
     base, rows, out, obj = None, [], "", ""
@@ -70,7 +72,7 @@ def read_elf_map(f):
         if depth == 0:
             out = text
             if not text.startswith(".text"):   # (by module: two modules' .plt are two places)
-                rows.append((a, "[%s %s]" % (os.path.basename(getattr(f, "name", "")).removesuffix(".map"), text), "", ".text"))
+                rows.append((a, "[%s %s]" % (module, text), "", ".text"))
         elif depth == 8:
             obj = re.sub(r"^.*\.lto\.", "", re.sub(r"^.*[\\/]", "", text.rsplit(":(", 1)[0]))
         elif out.startswith(".text"):

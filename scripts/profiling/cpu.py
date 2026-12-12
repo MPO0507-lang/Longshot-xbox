@@ -167,8 +167,13 @@ class Names:
         # memcpy chosen at load among them, takes the nearest export's name, as ntdll's do: CPU time unless that is a wait)
         mine = [n for n in named if n[2] in OUR_MODULES]
         ours = mine[0] if mine else None
-        if leaf[4] == "syscall" and any(w in symbols.bare(n[4]).lower() for n in mine[:3] for w in ("wake", "notify")):
-            return False   # (the futex syscall made to wake: a lock taken in a wake function still waits)
+        if leaf[4] == "syscall":   # (the futex syscall: the first of our frames that says decides, a wait's or a lock's first)
+            for n in mine[:3]:
+                b = symbols.bare(n[4]).lower()
+                if any(w in b for w in ("wait", "lock", "sleep")):
+                    break
+                if any(w in b for w in ("wake", "notify", "unpark")):
+                    return False
         if leaf[4] == leaf[2]:
             return symbols.bare(ours[4]).endswith(symbols.WAIT_FRAMES) if ours else True
         return bool(self.block.search(leaf[4]))
