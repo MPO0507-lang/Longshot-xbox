@@ -33,7 +33,7 @@ impl Window {
 /// The running checked call's copies.
 pub(crate) struct Shadow {
     windows: Vec<Window>,
-    /// The regions the routine may write that could not be copied: refused.
+    /// The checked spans `[start, end)` the routine may write that could not be copied.
     blocked: Vec<(u64, u64)>,
 }
 
@@ -51,34 +51,41 @@ fn copy(a: u64, n: u64) -> Option<Box<[u8]>> {
 /// The regions `[(at, n)]` copied (merged where they meet) and made the running call's: from here until
 /// [`end`], [`resolve`] answers from the copies. Whether every region could be copied.
 pub(crate) fn begin(regions: &[(u64, u64)]) -> bool {
-    let mut spans: Vec<(u64, u64)> =
-        regions.iter().filter(|r| r.1 != 0).map(|&(a, n)| (a, a.saturating_add(n))).collect();
+    let mut all = true;
+    let mut spans: Vec<(u64, u64)> = regions
+        .iter()
+        .filter(|r| r.1 != 0)
+        .filter_map(|&(a, n)| {
+            let end = a.checked_add(n);
+            all &= end.is_some();
+            end.map(|end| (a, end))
+        })
+        .collect();
     spans.sort_unstable();
     let mut merged: Vec<(u64, u64)> = Vec::new();
-    for (lo, hi) in spans {
+    for &(lo, hi) in &spans {
         match merged.last_mut() {
             Some(m) if lo <= m.1 => m.1 = m.1.max(hi),
             _ => merged.push((lo, hi)),
         }
     }
     let mut s = Shadow { windows: Vec::new(), blocked: Vec::new() };
-    let mut all = true;
     for (lo, hi) in merged {
         if let Some(b) = copy(lo, hi - lo) {
             s.windows.push(Window { at: lo, entry: b.clone(), now: b, region: true });
             continue;
         }
         // (at a mapping's edge: each region alone, those that can be copied kept)
-        for &(a, n) in regions.iter().filter(|&&(a, n)| n != 0 && lo <= a && a + n <= hi) {
-            if s.windows.iter().any(|w| a < w.end() && w.at < a + n)
-                || s.blocked.iter().any(|&(b, m)| a < b + m && b < a + n)
+        for &(a, end) in spans.iter().filter(|&&(a, end)| lo <= a && end <= hi) {
+            if s.windows.iter().any(|w| a < w.end() && w.at < end)
+                || s.blocked.iter().any(|&(b, b_end)| a < b_end && b < end)
             {
                 continue;
             }
-            match copy(a, n) {
+            match copy(a, end - a) {
                 Some(b) => s.windows.push(Window { at: a, entry: b.clone(), now: b, region: true }),
                 None => {
-                    s.blocked.push((a, n));
+                    s.blocked.push((a, end));
                     all = false;
                 }
             }
@@ -100,7 +107,7 @@ pub(crate) fn resolve(a: u64, n: u64) -> Option<*mut u8> {
     native_hook::mem::host(a, n)?;
     SHADOW.with_borrow_mut(|x| {
         let s = x.as_mut()?;
-        if s.blocked.iter().any(|&(b, m)| a < b + m && b < end) {
+        if s.blocked.iter().any(|&(b, b_end)| a < b_end && b < end) {
             return None;
         }
         if let Some(w) = s.windows.iter_mut().find(|w| w.at <= a && end <= w.end()) {
@@ -142,7 +149,8 @@ pub(crate) fn end(regions: &[(u64, u64)]) -> Left {
     let bytes = regions
         .iter()
         .map(|&(a, n)| {
-            let w = s.windows.iter().find(|w| w.at <= a && a + n <= w.end())?;
+            let end = a.checked_add(n)?;
+            let w = s.windows.iter().find(|w| w.at <= a && end <= w.end())?;
             let off = (a - w.at) as usize;
             Some(w.now[off..off + n as usize].to_vec())
         })
