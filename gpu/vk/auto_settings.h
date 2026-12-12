@@ -10,6 +10,7 @@
 #include <cstring>
 
 #include "gpu_clock.h"   // (DeckVariant: which Deck the reported name is, the one place those names live)
+#include "upscaler_spec.h"
 
 namespace auto_settings {
 
@@ -57,8 +58,10 @@ struct Choice {
     char why[480] = {};
 };
 
-// (upscaler_rows.h's, kept here so the rules compile on their own; the test checks they agree)
-enum { GAME = 0, DLSS = 1, FSR4 = 4 };
+// (generated from game/upscalers.toml via upscaler_spec.h so IDs never drift)
+constexpr int GAME = mkwvk::upscaler_spec::spec_of(mkwvk::upscaler_spec::Upscaler::Game).legacy_ini_id;
+constexpr int DLSS = mkwvk::upscaler_spec::spec_of(mkwvk::upscaler_spec::Upscaler::Dlss).legacy_ini_id;
+constexpr int FSR4 = mkwvk::upscaler_spec::spec_of(mkwvk::upscaler_spec::Upscaler::Fsr4).legacy_ini_id;
 // (RES_FULL is the Render resolution's 100%: canonical twelfths 4..=12)
 enum { RES_FULL = 12, RES_QUALITY = 8, RES_BALANCED = 7, RES_PERFORMANCE = 6, RES_ULTRA_PERFORMANCE = 4 };
 

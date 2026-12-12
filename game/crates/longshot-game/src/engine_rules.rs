@@ -35,91 +35,23 @@ pub mod up {
     pub const COUNT: i64 = 11;
 }
 
-/// The game's own network's Render resolution steps in twelfths (`kGameSteps`).
-pub(crate) const GAME_STEPS: [i64; 5] = [0, 12, 9, 8, 6];
-/// DLSS's, FSR 4's and XeSS's modes in twelfths (`kDlssSteps`).
-pub const DLSS_STEPS: [i64; 5] = [0, 8, 7, 6, 4];
-/// FSR 3.1's, Snapdragon GSR 2's, MAKO Scaler's and Off's in twelfths (`kFsr3Steps`).
-pub const FSR3_STEPS: [i64; 9] = [0, 12, 11, 10, 9, 8, 7, 6, 4];
-/// The slider of the engines with a Native in twelfths (`kSlider`): 92 % down to 33 %.
-pub const SLIDER: [i64; 7] = [11, 10, 9, 8, 7, 6, 4];
-
 fn percent(twelfth: i64) -> i64 {
     host_sys::scale_twelfth::percent_of_twelfth(twelfth)
 }
 
 fn full_scale(u: i64) -> bool {
-    matches!(u, up::DLAA | up::FSR4_AA | up::XESS_AA)
-}
-
-fn scales_by_mode(u: i64) -> bool {
-    matches!(u, up::DLSS | up::FSR3 | up::FSR4 | up::XESS | up::SGSR2)
+    let spec = host_sys::upscaler_spec::spec_of_legacy(u);
+    spec.legacy_native_aa_ini_id.is_some_and(|id| i64::from(id) == u)
 }
 
 fn engine(u: i64) -> i64 {
-    match u {
-        up::DLAA => up::DLSS,
-        up::FSR4_AA => up::FSR4,
-        up::XESS_AA => up::XESS,
-        u => u,
-    }
-}
-
-fn has_native(engine: i64) -> bool {
-    matches!(engine, up::DLSS | up::FSR4 | up::XESS)
-}
-
-fn steps(u: i64) -> &'static [i64] {
-    if u == up::FSR3 || u == up::SGSR2 || u == up::MAKO || u == up::OFF {
-        &FSR3_STEPS
-    } else if scales_by_mode(u) {
-        &DLSS_STEPS
-    } else {
-        &GAME_STEPS
-    }
-}
-
-/// `snap`: `twelfth` as one of the upscaler's steps, itself when it is one, else the nearest twelfth (the larger on a tie);
-/// Auto stays Auto, and a full-size upscaler leaves `twelfth` as it is.
-fn snap(u: i64, twelfth: i64) -> i64 {
-    if full_scale(u) || !host_sys::scale_twelfth::is_fixed_twelfth(twelfth) {
-        return if host_sys::scale_twelfth::is_fixed_twelfth(twelfth) { twelfth } else { 0 };
-    }
-    let (mut best, mut best_d) = (twelfth, i64::MAX);
-    for &s in steps(u) {
-        if s == twelfth {
-            return twelfth;
-        }
-        if !host_sys::scale_twelfth::is_fixed_twelfth(s) {
-            continue;
-        }
-        let d = (s - twelfth).abs();
-        if d < best_d || (d == best_d && s > best) {
-            (best, best_d) = (s, d);
-        }
-    }
-    best
-}
-
-/// `slider_snap`: `twelfth` as one of [`SLIDER`]'s stops, the nearest twelfth (the larger on a tie); Auto stays.
-fn slider_snap(twelfth: i64) -> i64 {
-    if !host_sys::scale_twelfth::is_fixed_twelfth(twelfth) {
-        return 0;
-    }
-    let (mut best, mut best_d) = (SLIDER[0], i64::MAX);
-    for &s in &SLIDER {
-        let d = (s - twelfth).abs();
-        if d < best_d || (d == best_d && s > best) {
-            (best, best_d) = (s, d);
-        }
-    }
-    best
+    i64::from(host_sys::upscaler_spec::spec_of_legacy(u).legacy_ini_id)
 }
 
 /// `snap_render`: the Render resolution `v` on the stops the upscaler `u` takes.
 #[must_use]
 pub fn snap_render(u: i64, v: i64) -> i64 {
-    if has_native(engine(u)) { slider_snap(v) } else { snap(u, v) }
+    i64::from(host_sys::upscaler_spec::snap_twelfth(host_sys::upscaler_spec::spec_of_legacy(u).manual_twelfths, v))
 }
 
 /// A Render resolution stop that is the engine's Native (full scale), not a percentage (`kNativeStop`).
@@ -129,12 +61,7 @@ pub const DEFAULT_FIXED_TWELFTH: i64 = host_sys::scale_twelfth::DEFAULT_FIXED_TW
 
 /// The engine's full-scale Native (`native_of`): DLAA, FSR 4's AA, XeSS's AA; `None` for one with none.
 fn native_of(engine: i64) -> Option<i64> {
-    match engine {
-        up::DLSS => Some(up::DLAA),
-        up::FSR4 => Some(up::FSR4_AA),
-        up::XESS => Some(up::XESS_AA),
-        _ => None,
-    }
+    host_sys::upscaler_spec::spec_of_legacy(engine).legacy_native_aa_ini_id.map(i64::from)
 }
 
 /// Whether a Render resolution value is a fixed stop (a percentage), not Auto.
@@ -176,17 +103,16 @@ pub fn toggle_dynamic_resolution(u: i64, res: i64, enable: bool, last_fixed: &mu
 
 /// The capability that lets an Upscaler value run (`LsCapabilities.has`), `None` for those that always run.
 fn upscaler_cap(u: i64) -> Option<&'static str> {
-    Some(match u {
-        up::DLSS => "dlss",
-        up::DLAA => "dlaa",
-        up::FSR3 => "fsr3",
-        up::FSR4 => "fsr4",
-        up::FSR4_AA => "fsr4Aa",
-        up::XESS => "xess",
-        up::XESS_AA => "xessAa",
-        up::SGSR2 => "sgsr2",
-        _ => return None,
-    })
+    let spec = host_sys::upscaler_spec::spec_of_legacy(u);
+    if spec.legacy_native_aa_ini_id.is_some_and(|id| i64::from(id) == u) {
+        return match u {
+            up::DLAA => Some("dlaa"),
+            up::FSR4_AA => Some("fsr4Aa"),
+            up::XESS_AA => Some("xessAa"),
+            _ => spec.cap,
+        };
+    }
+    spec.cap
 }
 
 /// The upscaler that runs for the Upscaler row's `u` on this PC: `u` when it can run here (`has` the capability's), else
@@ -393,15 +319,11 @@ pub enum Tuned {
     Settled,
 }
 
-/// The largest Render resolution the tuning raises to (`best_step`): Quality (67 %) for DLSS, FSR 3.1, FSR 4 and GSR 2, 100 %
-/// for the game's own and Off; never a full-scale Native, whose larger images 8 GB cards ran out of memory with.
+/// The largest Render resolution the tuning raises to (`best_step`): Quality (67 %) for temporal engines, 100 %
+/// for spatial engines; never a full-scale Native, whose larger images 8 GB cards ran out of memory with.
 #[must_use]
 pub fn best_step(u: i64) -> i64 {
-    if matches!(u, up::DLSS | up::FSR3 | up::FSR4 | up::SGSR2) {
-        DEFAULT_FIXED_TWELFTH
-    } else {
-        i64::from(host_sys::scale_twelfth::MAX_TWELFTH)
-    }
+    i64::from(host_sys::upscaler_spec::spec_of_legacy(u).auto_tune_max_twelfth)
 }
 
 /// `step`: the upscaler `u`'s Render resolution step after `v` (`dir` > 0: the next, smaller one) or before it.
@@ -410,18 +332,7 @@ pub fn step(u: i64, v: i64, dir: i64) -> i64 {
     if full_scale(u) {
         return v;
     }
-    let s = steps(u);
-    let n = s.len();
-    if let Some(i) = s.iter().position(|&x| x == v) {
-        return s[(i + if dir > 0 { 1 } else { n - 1 }) % n];
-    }
-    // (not a step: where it would sit, Auto first and then the larger shares first)
-    let p = percent(v);
-    let mut pos = 1;
-    while pos < n && percent(s[pos]) > p {
-        pos += 1;
-    }
-    if dir > 0 { s[pos % n] } else { s[pos - 1] }
+    i64::from(host_sys::upscaler_spec::step_twelfth(host_sys::upscaler_spec::spec_of_legacy(u).manual_twelfths, v, dir))
 }
 
 /// Auto (this PC)'s tuning in play (the renderer's `auto_settings.h` rules, the game's now): `u` the upscaler that runs,
@@ -488,20 +399,22 @@ mod tests {
     }
 
     #[test]
-    fn the_render_resolution_tables_are_the_renderers() {
-        let src = repo_file("gpu/vk/upscaler_rows.h");
-        assert_eq!(c_array(&src, "kGameSteps"), GAME_STEPS);
-        assert_eq!(c_array(&src, "kDlssSteps"), DLSS_STEPS);
-        assert_eq!(c_array(&src, "kFsr3Steps"), FSR3_STEPS);
-        assert_eq!(c_array(&src, "kSlider"), SLIDER);
-        assert!(src.contains(
-            "enum { GAME = 0, DLSS = 1, DLAA = 2, FSR3 = 3, FSR4 = 4, FSR4_AA = 5, OFF = 6, XESS = 7, XESS_AA = 8, SGSR2 = 9, MAKO = 10, kUpscalers = 11 };"
-        ));
+    fn upscaler_spec_drives_render_resolution_stops() {
+        use host_sys::upscaler_spec::{Upscaler, spec_of, spec_of_legacy};
+        assert_eq!(spec_of(Upscaler::Game).manual_twelfths, spec_of_legacy(up::GAME).manual_twelfths);
+        assert_eq!(spec_of(Upscaler::Dlss).manual_twelfths, spec_of_legacy(up::DLSS).manual_twelfths);
+        assert_eq!(spec_of(Upscaler::Dlss).manual_twelfths, spec_of_legacy(up::DLAA).manual_twelfths);
+        assert_eq!(spec_of(Upscaler::Fsr3).manual_twelfths, spec_of_legacy(up::FSR3).manual_twelfths);
+        assert_eq!(spec_of(Upscaler::Off).manual_twelfths, spec_of(Upscaler::Fsr3).manual_twelfths);
+        assert_eq!(best_step(up::DLSS), 8);
+        assert_eq!(best_step(up::XESS), 8);
+        assert_eq!(best_step(up::GAME), 12);
     }
 
     #[test]
     fn off_uses_fsr3_steps() {
-        assert_eq!(steps(up::OFF), &FSR3_STEPS);
+        use host_sys::upscaler_spec::{Upscaler, spec_of};
+        assert_eq!(spec_of(Upscaler::Off).manual_twelfths, spec_of(Upscaler::Fsr3).manual_twelfths);
         assert_eq!(snap_render(up::OFF, 11), 11);
         assert_eq!(snap_render(up::OFF, 10), 10);
         assert_eq!(snap_render(up::OFF, 7), 7);

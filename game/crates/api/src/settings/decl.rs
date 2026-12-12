@@ -720,4 +720,17 @@ mod tests {
         assert_eq!(fov.text("100", true), "100% (original)");
         assert_eq!(fov.text("120", false), "120%");
     }
+
+    #[test]
+    fn every_upscaler_spec_cap_is_in_capabilities() {
+        for spec in host_sys::upscaler_spec::UPSCALER_SPECS {
+            if let Some(cap) = spec.cap {
+                assert!(
+                    CAPABILITIES.contains(&cap),
+                    "upscaler {} cap {cap:?} is missing from decl::CAPABILITIES",
+                    spec.id
+                );
+            }
+        }
+    }
 }

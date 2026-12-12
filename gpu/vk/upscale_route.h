@@ -49,18 +49,9 @@ bool latest(Sample* out, int64_t max_age_ns);
 // rows as set: the record says what drew, these only what was asked for (an engine that did not draw, Auto). English on
 // purpose: screenshots and bug reports use the same words in every language
 inline const char* engine_name(int u) {
-    namespace ur = upscaler_rows;
-    switch (u) {
-    case ur::DLSS: return "DLSS";
-    case ur::DLAA: return "DLAA";
-    case ur::FSR3: return "FSR 3.1";
-    case ur::FSR4: case ur::FSR4_AA: return "FSR 4";
-    case ur::XESS: case ur::XESS_AA: return "XeSS";
-    case ur::OFF: return "off";
-    case ur::SGSR2: return "GSR 2";
-    case ur::MAKO: return "MAKO";
-    default: return "Built-in";
-    }
+    const auto& sp = upscaler_spec::spec_of_legacy(u);
+    if (u == upscaler_rows::DLAA && sp.native_aa_label) return sp.native_aa_label;
+    return sp.short_name;
 }
 
 /// The Render resolution stop a width share is (within a point), as the engine names it; null when none

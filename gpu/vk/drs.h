@@ -128,13 +128,11 @@ struct State {
 inline int stops_for(int upscaler, int out[kMaxStops], int min_twelfth = kDefaultMinTwelfth) {
     namespace ur = upscaler_rows;
     if (ur::full_scale(upscaler)) return 0;
-    const int engine_floor = upscaler == ur::GAME ? 6 : (int)scale_twelfth::kMinTwelfth;
-    const int floor_k = std::clamp(min_twelfth, engine_floor, (int)scale_twelfth::kMaxTwelfth);
-    const int ceiling_k = ur::native_of(ur::engine(upscaler)) < 0 ? (int)scale_twelfth::kMaxTwelfth : 11;
+    const auto& sp = upscaler_spec::spec_of_legacy(upscaler);
+    const int floor_k = std::clamp(min_twelfth, (int)sp.drs_min_twelfth, (int)scale_twelfth::kMaxTwelfth);
     int n = 0;
-    for (int k = floor_k; k <= ceiling_k && n < kMaxStops; k++) {
-        if (k == 5 && upscaler == ur::DLSS) continue;   // no NGX mode accepts 5/12 (42%)
-        out[n++] = k;
+    for (int k = floor_k; k <= (int)scale_twelfth::kMaxTwelfth && n < kMaxStops; k++) {
+        if (upscaler_spec::has_twelfth(sp.supported_twelfths, k)) out[n++] = k;
     }
     return n;
 }

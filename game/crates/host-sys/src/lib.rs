@@ -34,6 +34,7 @@ pub mod scale_twelfth;
 pub mod settings_abi;
 pub mod settings_link;
 pub mod upscaler_legacy_codec;
+pub mod upscaler_spec;
 
 pub use ctx::Ctx;
 

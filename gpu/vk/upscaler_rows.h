@@ -7,6 +7,7 @@
 #include <cstdint>
 
 #include "scale_twelfth.h"
+#include "upscaler_spec.h"
 
 namespace mkwvk::upscaler_rows {
 
@@ -30,34 +31,18 @@ inline unsigned fsr4_bits(bool fsr4_ok) { return fsr4_ok ? bit(FSR4) | bit(FSR4_
 inline unsigned xess_bits(bool xess_ok) { return xess_ok ? bit(XESS) | bit(XESS_AA) : 0u; }
 inline bool is_dlss(int upscaler) { return upscaler == DLSS || upscaler == DLAA; }
 // NR's inputs are validated for DLSS/DLAA and the shared FSR paths. XeSS is excluded until validated.
-inline bool supports_nr(int upscaler) { return is_dlss(upscaler) || upscaler == FSR3 || upscaler == FSR4 || upscaler == FSR4_AA; }
+inline bool supports_nr(int upscaler) { return upscaler_spec::spec_of_legacy(upscaler).supports_neural_rendering; }
 inline bool is_fsr4(int upscaler) { return upscaler == FSR4 || upscaler == FSR4_AA; }
 inline bool is_xess(int upscaler) { return upscaler == XESS || upscaler == XESS_AA; }
 /// The engines that take the RGBA16F scene (vk_temporal.cpp temporal_scene_format):
-/// those the frame chain gives linear light in HDR: DLSS / DLAA, FSR 4 / its native AA, XeSS / its Native AA, FSR 3.1 and Snapdragon GSR 2 on the
-/// shared chain. FSR 3.1's legacy own-input route is not a chain mode; the game's network and Off are separate paths.
-inline bool takes_rgba16f_scene(int upscaler) { return is_dlss(upscaler) || is_fsr4(upscaler) || is_xess(upscaler) || upscaler == FSR3 || upscaler == SGSR2; }
+/// temporal engines on the shared chain.
+inline bool takes_rgba16f_scene(int upscaler) { return upscaler_spec::spec_of_legacy(upscaler).temporal; }
 /// The 3D drawn at full size, the upscaler anti-aliasing alone (DLAA, FSR 4's native AA, XeSS's Native AA): the Render
 /// resolution row does not apply
 inline bool full_scale(int upscaler) { return upscaler == DLAA || upscaler == FSR4_AA || upscaler == XESS_AA; }
-/// FSR 3.1 and FSR 4 scale from a smaller 3D at the shares DLSS's modes use: Quality 1.5x (67%), Balanced 1.7x (58%),
-/// Performance 2x (50%) and Ultra Performance 3x (33%) per axis, AMD's own ratios too. Intel XeSS takes the same stops: each
-/// runs under the XeSS preset whose range holds it (xess_rules.h preset_for: its presets take any size from their ratio, 1.3x
-/// to 3x, up to the output)
-inline bool scales_by_mode(int upscaler) { return upscaler == DLSS || upscaler == FSR3 || upscaler == FSR4 || upscaler == XESS || upscaler == SGSR2; }
 
 /// opts.resolution: canonical twelfth of output resolution (0 = Auto/Dynamic, 4..=12 = 33%..=100%).
 inline int percent(int twelfth) { return scale_twelfth::percent_of_twelfth(twelfth); }
-
-/// The steps the Render resolution row takes, best first after Auto, in canonical twelfths (0 or 4..=12).
-constexpr int kGameSteps[] = {0, 12, 9, 8, 6};
-constexpr int kDlssSteps[] = {0, 8, 7, 6, 4};
-constexpr int kFsr3Steps[] = {0, 12, 11, 10, 9, 8, 7, 6, 4};
-inline const int* steps(int upscaler, int& n) {
-    if (upscaler == FSR3 || upscaler == SGSR2 || upscaler == MAKO || upscaler == OFF) return n = sizeof kFsr3Steps / sizeof kFsr3Steps[0], kFsr3Steps;
-    if (scales_by_mode(upscaler)) return n = sizeof kDlssSteps / sizeof kDlssSteps[0], kDlssSteps;
-    return n = sizeof kGameSteps / sizeof kGameSteps[0], kGameSteps;
-}
 
 /// DLSS's name for a Render resolution twelfth: nullptr for Auto, or a share that is not one of its modes
 inline const char* dlss_mode_name(int twelfth) {
@@ -86,32 +71,7 @@ inline const char* xess_mode_name(int twelfth) {
 /// steps (one saved with another upscaler) moves to its neighbour by size. DLAA, FSR 4's native AA: v, unchanged
 inline int step(int upscaler, int twelfth, int dir) {
     if (full_scale(upscaler)) return twelfth;
-    int n = 0;
-    const int* s = steps(upscaler, n);
-    for (int i = 0; i < n; i++)
-        if (s[i] == twelfth) return s[(i + (dir > 0 ? 1 : n - 1)) % n];
-    // (not a step: where it would sit, Auto first and then larger twelfths first)
-    const int k = scale_twelfth::is_fixed_twelfth(twelfth) ? twelfth : 0;
-    int pos = 1;
-    while (pos < n && s[pos] > k) pos++;
-    return dir > 0 ? s[pos % n] : s[pos - 1];
-}
-
-/// twelfth as one of the upscaler's steps: itself when it is one, else the nearest twelfth (the larger on a tie). Auto stays
-/// Auto. DLAA, FSR 4's native AA: twelfth, unchanged (its row does not apply; it comes back with the next upscaler)
-inline int snap(int upscaler, int twelfth) {
-    if (full_scale(upscaler) || !scale_twelfth::is_fixed_twelfth(twelfth))
-        return scale_twelfth::is_fixed_twelfth(twelfth) ? twelfth : 0;
-    int n = 0;
-    const int* s = steps(upscaler, n);
-    int best = twelfth, best_d = 1000;
-    for (int i = 0; i < n; i++) {
-        if (s[i] == twelfth) return twelfth;
-        if (!scale_twelfth::is_fixed_twelfth(s[i])) continue;
-        const int d = s[i] > twelfth ? s[i] - twelfth : twelfth - s[i];
-        if (d < best_d || (d == best_d && s[i] > best)) best = s[i], best_d = d;
-    }
-    return best;
+    return upscaler_spec::step_twelfth(upscaler_spec::spec_of_legacy(upscaler).manual_twelfths, twelfth, dir);
 }
 
 // ---- Native under its engine. The menu's Upscaler row chooses the engine (the game's own, NVIDIA DLSS,
@@ -126,38 +86,15 @@ inline int engine(int upscaler) {
 /// vk_api.h's HOS_UPSCALER_*, the same numbers): NVIDIA DLSS (DLAA too), AMD FSR (3.1 and 4), Intel XeSS,
 /// or none (the game's own network, Off, a value out of range)
 enum { FAMILY_NONE = 0, FAMILY_DLSS = 1, FAMILY_FSR = 2, FAMILY_XESS = 3 };
-inline int family(int upscaler) {
-    switch (engine(upscaler)) {
-    case DLSS: return FAMILY_DLSS;
-    case FSR3:
-    case FSR4: return FAMILY_FSR;
-    case XESS: return FAMILY_XESS;
-    default: return FAMILY_NONE;
-    }
-}
+inline int family(int upscaler) { return static_cast<int>(upscaler_spec::spec_of_legacy(upscaler).family); }
 /// An engine's Native (its anti-aliasing at full size), or -1 where it has none (the game's own, FSR 3.1)
-inline int native_of(int engine) { return engine == DLSS ? DLAA : engine == FSR4 ? FSR4_AA : engine == XESS ? XESS_AA : -1; }
+inline int native_of(int engine) { return static_cast<int>(upscaler_spec::spec_of_legacy(engine).legacy_native_aa_ini_id); }
 
-/// The render-resolution slider of the engines with a Native (DLSS, FSR 4, XeSS), as a PC game's render
-/// scale: the twelfths from 11/12 down to 4/12 that DLSS takes, after Auto and Native. DLSS's modes fall on it (Quality 8/12,
-/// Balanced 7/12, Performance 6/12, Ultra Performance 4/12); 11/12 to 9/12 are scales between Native and Quality, which DLSS
-/// takes in its Quality mode (vk_dlss.cpp prepare: that mode's range is 50-100 %). Not 5/12 (42 %): no DLSS mode takes it
-/// (Ultra Performance's range is 33 % alone; in game 2026-11-10, "no DLSS mode takes the render size 2134x900 for 5120x2160")
-constexpr int kSlider[] = {11, 10, 9, 8, 7, 6, 4};   // (92, 83, 75, 67, 58, 50, 33 %)
-constexpr int kSliderN = sizeof kSlider / sizeof kSlider[0];
-/// twelfth as one of the slider's stops: itself, or the nearest twelfth (the larger on a tie; 100 % snaps to 92 %). Auto stays
-inline int slider_snap(int twelfth) {
-    if (!scale_twelfth::is_fixed_twelfth(twelfth)) return 0;
-    int best = kSlider[0], best_d = 1000;
-    for (int s : kSlider) {
-        const int d = s > twelfth ? s - twelfth : twelfth - s;
-        if (d < best_d || (d == best_d && s > best)) best = s, best_d = d;
-    }
-    return best;
-}
 /// The active Render resolution (also used when choosing a quality preset): the nearest supported step. Changing engines
 /// must not save this over the player's choice, so a scale missing on another engine comes back on return.
-inline int snap_render(int upscaler, int v) { return native_of(engine(upscaler)) >= 0 ? slider_snap(v) : snap(upscaler, v); }
+inline int snap_render(int upscaler, int twelfth) {
+    return upscaler_spec::snap_twelfth(upscaler_spec::spec_of_legacy(upscaler).manual_twelfths, twelfth);
+}
 
 /// The Render resolution row has nothing to choose only for a full-size upscaler whose engine has no Native step (none now:
 /// DLAA and FSR 4's native AA are their engines' Native)
@@ -196,12 +133,19 @@ inline bool render_size(int upscaler, int twelfth, uint32_t ow, uint32_t oh, uin
 ///    log2(render / output) on top of the game's bias at native size, the same here: the game's -0.5 at 3/4
 ///  - the game's own, Off, MAKO Scaler and XeSS's native AA: 0
 inline float upscale_lod_bias_for(int upscaler, int share, float offset) {
-    if (is_dlss(upscaler) || is_fsr4(upscaler) || upscaler == FSR3 || upscaler == SGSR2) {
+    const auto& sp = upscaler_spec::spec_of_legacy(upscaler);
+    switch (sp.lod_bias_policy) {
+    case upscaler_spec::LodBiasPolicy::TemporalOffset: {
         const float r = full_scale(upscaler) ? 1.0f : share > 0 ? (float)share / 10000.0f : 0.75f;
         return std::min(0.0f, std::log2(r / 0.75f) + offset);
     }
-    if (!scales_by_mode(upscaler) || share <= 0) return 0.0f;
-    return std::min(0.0f, std::log2((float)share / 7500.0f));
+    case upscaler_spec::LodBiasPolicy::TemporalZero:
+        if (full_scale(upscaler) || share <= 0) return 0.0f;
+        return std::min(0.0f, std::log2((float)share / 7500.0f));
+    case upscaler_spec::LodBiasPolicy::SpatialZero:
+    default:
+        return 0.0f;
+    }
 }
 
 /// The FSR 4 model row (opts.fsr4_model, saved as fsr4_model): 0 Auto (AMD's own pick for this GPU), 1 Lite (the faster

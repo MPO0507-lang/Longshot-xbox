@@ -317,15 +317,12 @@ impl Ctx<'_> {
             }
             "drsMin.w" | "drsMin.h" => {
                 // (Dynamic resolution's floor share of the picture's whole size (render_size[0]), rounded up on both
-                // axes matching C++ share_size; Game's own goes no lower than 50%, DLSS skips 42%)
+                // axes matching C++ share_size, clamped by the active upscaler's spec)
                 let Some(&k) = usize::try_from(self.value).ok().and_then(|v| DRS_MIN_TWELFTHS.get(v)) else {
                     return Some(Val::Int(0));
                 };
-                let k = match get("dlss").unwrap_or(0) {
-                    0 => k.max(6),
-                    1 if k == 5 => 6,
-                    _ => k,
-                };
+                let spec = host_sys::upscaler_spec::spec_of_legacy(get("dlss").unwrap_or(0));
+                let k = host_sys::upscaler_spec::effective_drs_min_twelfth(spec, i64::from(k));
                 let full = self
                     .status
                     .and_then(|s| s.render_size.first())

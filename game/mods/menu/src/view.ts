@@ -7,6 +7,9 @@ import type { SettingsHostDecl, SettingsHostRow } from "longshot/settings-host";
 import { OWN, PAGES, PICK_VALUES, TABS } from "./layout.ts";
 import type { Panel } from "./layout.ts";
 import type { ModsEntry, ModsPlace } from "./mods.ts";
+import { UPSCALER, snapTwelfth, twelfthsOf, upscalerSpec } from "./upscaler_spec.ts";
+
+export { UPSCALER };
 
 /** The `mod` of a declaration the menu makes itself (a tab, a page, a heading, a link, one of its own lines). */
 export const MENU_OWN = "@menu";
@@ -621,53 +624,24 @@ export function fitHelp(first: string, kept: readonly string[], lead = ""): stri
   return cutTo([lead, head, tail].filter((t) => t !== "").join("\n\n"), HELP_BYTES);
 }
 
-/** Upscaler (`dlss`) values matching `gpu/vk/upscaler_rows.h` and `engine_rules.rs`. */
-export const UPSCALER = {
-  GAME: 0,
-  DLSS: 1,
-  DLAA: 2,
-  FSR3: 3,
-  FSR4: 4,
-  FSR4_AA: 5,
-  OFF: 6,
-  XESS: 7,
-  XESS_AA: 8,
-  SGSR2: 9,
-  MAKO: 10,
-} as const;
-
 /** Exact rounded display percent for a canonical twelfth (`4..=12` -> `33..=100`; `0` otherwise). */
 export function percentOfTwelfth(twelfth: number): number {
   return twelfth >= 4 && twelfth <= 12 ? Math.floor((twelfth * 100 + 6) / 12) : 0;
 }
 
-/** Ascending fixed Render resolution stops (canonical twelfths `4..=12`), matching `upscaler_rows.h` `snap_render`. */
-const GAME_STOPS: readonly number[] = [6, 8, 9, 12];                  // 50%, 67%, 75%, 100%
-const FSR3_STOPS: readonly number[] = [4, 6, 7, 8, 9, 10, 11, 12];    // 33%, 50%, 58%, 67%, 75%, 83%, 92%, 100%
-const SLIDER_STOPS: readonly number[] = [4, 6, 7, 8, 9, 10, 11];      // 33%, 50%, 58%, 67%, 75%, 83%, 92%
-const SLIDER_DESC: readonly number[] = [11, 10, 9, 8, 7, 6, 4];       // descending kSlider order
-
 /** Base upscaler engine for `u` (DLAA -> DLSS, FSR 4 Native AA -> FSR 4, XeSS Native AA -> XeSS). */
 export function upscalerEngine(u: number): number {
-  return u === UPSCALER.DLAA ? UPSCALER.DLSS
-    : u === UPSCALER.FSR4_AA ? UPSCALER.FSR4
-    : u === UPSCALER.XESS_AA ? UPSCALER.XESS
-    : u;
+  return upscalerSpec(u).legacyIniId;
 }
 
 /** Full-scale Native AA upscaler value for `u`, or `null` when the engine has none. */
 export function nativeUpscalerOf(u: number): number | null {
-  switch (upscalerEngine(u)) {
-    case UPSCALER.DLSS: return UPSCALER.DLAA;
-    case UPSCALER.FSR4: return UPSCALER.FSR4_AA;
-    case UPSCALER.XESS: return UPSCALER.XESS_AA;
-    default: return null;
-  }
+  return upscalerSpec(u).legacyNativeAaIniId;
 }
 
 /** Whether `u` is a full-scale Native AA mode (DLAA, FSR 4 Native AA, XeSS Native AA). */
 export function isFullScaleUpscaler(u: number): boolean {
-  return u === UPSCALER.DLAA || u === UPSCALER.FSR4_AA || u === UPSCALER.XESS_AA;
+  return upscalerSpec(u).legacyNativeAaIniId === u;
 }
 
 /** Whether engine `v` of the Upscaler row runs here: itself, or its native AA alone. */
@@ -700,44 +674,14 @@ export function upscalerEngines(d: SettingsHostDecl, now: number): number[] {
   return [...out.filter((v) => v === UPSCALER.OFF), ...out.filter((v) => v !== UPSCALER.OFF)];
 }
 
-/** Supported fixed `resolution` INI stop values for `upscaler` in strictly ascending scale order. */
+/** Supported fixed `resolution` stop twelfths for `upscaler` in strictly ascending scale order. */
 export function resolutionStops(upscaler: number): readonly number[] {
-  if (nativeUpscalerOf(upscaler) !== null)
-    return SLIDER_STOPS;
-  if (upscaler === UPSCALER.FSR3 || upscaler === UPSCALER.SGSR2 || upscaler === UPSCALER.MAKO || upscaler === UPSCALER.OFF)
-    return FSR3_STOPS;
-  return GAME_STOPS;
+  return twelfthsOf(upscalerSpec(upscaler).manualTwelfths);
 }
 
 /** Nearest supported fixed `resolution` twelfth for `upscaler`, matching `upscaler_rows.h` `snap_render`. */
 export function snapRenderResolution(upscaler: number, twelfth: number): number {
-  if (twelfth < 4 || twelfth > 12)
-    return 0;
-  if (nativeUpscalerOf(upscaler) !== null) {
-    let best = SLIDER_DESC[0]!;
-    let bestD = 1000;
-    for (const s of SLIDER_DESC) {
-      const d = Math.abs(s - twelfth);
-      if (d < bestD || (d === bestD && s > best)) {
-        best = s;
-        bestD = d;
-      }
-    }
-    return best;
-  }
-  const stops = resolutionStops(upscaler);
-  if (stops.includes(twelfth))
-    return twelfth;
-  let best = twelfth;
-  let bestD = 1000;
-  for (const s of stops) {
-    const d = Math.abs(s - twelfth);
-    if (d < bestD || (d === bestD && s > best)) {
-      best = s;
-      bestD = d;
-    }
-  }
-  return best;
+  return snapTwelfth(upscalerSpec(upscaler).manualTwelfths, twelfth);
 }
 
 /** Pickable fixed `resolution` stop twelfths for `upscaler` in ascending order, respecting `d.notPickable`. */
@@ -794,9 +738,7 @@ export function resolutionChoices(
     }
   }
   if (native !== null && (fullScale || allowNativeSwitch)) {
-    const suffix = native === UPSCALER.DLAA ? "DLAA"
-      : native === UPSCALER.FSR4_AA ? "FSR 4 Native AA"
-      : "XeSS Native AA";
+    const suffix = upscalerSpec(upscaler).nativeAaLabel ?? "";
     choices.push({
       // (the 100% stop, as the row names it: the engine's Native, the 3D at full size)
       label: `${d.choices[12 - d.lo] ?? tr("100%")} (${suffix})`,
