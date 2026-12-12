@@ -195,7 +195,8 @@ static int run_case(const char* only) {
         replacement.u8_captured(at, 2, true);
         need(replacement.u8_overlap(at, at + 4096), "protected mirror survives a capture");
         replacement.u8_captured(at, 2, false);
-        need(!replacement.u8_overlap(at, at + 4096), "a new CPU capture needs no mirror bind");
+        need(replacement.u8_overlap(at + 32, at + 36), "a dirty page alone cannot release untouched indices");
+
         need(a->gpu_only, "memory_note_gpu_write missed a live import above 1 GiB");
     } else if (c == "drain") {
         large_over_small();

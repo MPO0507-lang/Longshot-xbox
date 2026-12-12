@@ -88,9 +88,15 @@ static void run_case() {
     for (uint32_t i = 0; i < dirty.size(); ++i) dirty[i] = i + 1;
     missing.update(dirty, {});
     CHECK(missing.contains(65536ull * 4096 + 4095, 2));
+    missing.update({}, {});
+    CHECK(missing.contains(4096, 1));
+    missing.update(dirty, dirty);
+    CHECK(missing.empty());
     missing.update({1, 2, 3}, {1, 3});
     CHECK((!missing.contains(4096, 4096) && missing.contains(8191, 2)));
-    missing.update({}, {});
+    missing.update({3}, {3});
+    CHECK(missing.contains(8192, 1));
+    missing.update({2}, {2});
     CHECK(missing.empty());
     captured[2] = 9;
     u8_replay.apply(kLo + 3 * 4096, captured + 2, 4);
