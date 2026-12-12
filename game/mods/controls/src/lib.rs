@@ -39,9 +39,14 @@ impl Press {
     fn sample(&mut self, down: bool, playing: bool, now: i64, source: i32) -> (bool, bool) {
         // Losing keyboard focus or switching to exclusive input can drop a button without a release.
         if self.source != source {
-            *self = Self { source, ..Self::default() };
+            // A controller can report the same physical hold before and after focus changes.
+            // Drop its timer and queued taps, but swallow the remainder until the button comes up.
+            let carried = down && self.held;
+            *self = Self { source, held: carried, consumed: carried, ..Self::default() };
         }
         if source == 0 {
+            // No reliable release sample while the host owns input.
+            self.held = true;
             return (false, down);
         }
         self.step(down, playing, now)
@@ -90,7 +95,7 @@ pub fn minimap_input(buttons: u64, enabled: bool, mode: i32, source: i32, now: i
         HIDDEN => Some(false),
         _ => None,
     };
-    if !enabled || source == 0 {
+    if !enabled {
         *press = Press::default();
         map.preference(enabled, shown);
         return (buttons, None);
