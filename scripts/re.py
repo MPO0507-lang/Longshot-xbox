@@ -667,6 +667,7 @@ def main(argv=None):
 
 def run(a):
     if a.cmd == "index":
+        digest = None if a.facts else image_digest(a.image)   # (before anything else is read from the image)
         bid = build_id(a.image)
         dest = data_root() / bid[:16]
         meta = {"image": str(Path(a.image).resolve()), "build": bid}
@@ -677,13 +678,13 @@ def run(a):
         else:
             # (the facts in a folder of this run's own: another image of the same build may be indexed at the same time; and
             # what they are of, for function_map/update_map.py)
-            meta["image_sha256"] = image_digest(a.image)
+            meta["image_sha256"] = digest
             dest.mkdir(parents=True, exist_ok=True)
             with tempfile.TemporaryDirectory(prefix="facts-", dir=dest) as facts:
                 done = subprocess.run([find_builder(a.builder), "dev", "facts", "--image", a.image, "--out", facts])
                 if done.returncode:
                     raise Failed("longshot-builder dev facts failed")
-                if image_digest(a.image) != meta["image_sha256"]:
+                if image_digest(a.image) != digest:
                     raise Failed("the image changed while its facts were made (a build?): index again")
                 db = load(facts, dest / "index.sqlite", meta)
         (data_root() / "current").write_text(str(db), encoding="utf-8")

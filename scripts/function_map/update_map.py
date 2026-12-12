@@ -888,7 +888,7 @@ def read_runs(index, image, addr, ninsn, code):
     address, end), by function, then address; and how many functions the index has otherwise or not at all, each taken for
     one run from its entry, up to the next function or its .text's end (code: the .texts; none outside them). functions.txt has an entry and a count only;
     the runs are in the game's code index (scripts/re.py index), which must be made from this image (the SHA-256 of image.json and image.bin)."""
-    db = sqlite3.connect(Path(index).resolve().as_uri() + "?mode=ro", uri=True)
+    db = sqlite3.connect(index)
     try:
         meta = dict(db.execute("SELECT key, value FROM meta"))
         known = {e: (n, runs) for e, n, runs in db.execute("SELECT entry, insns, runs FROM functions")}
