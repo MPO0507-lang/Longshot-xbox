@@ -86,7 +86,7 @@ At most 512 settings. Every setting has:
 | `default` | no | Its value until the player changes it (each type's below) |
 | `place` | no | Its row in the Insert menu, beside Longshot's own ([Rows in the Insert menu](#rows-in-the-insert-menu)): `{"tab": "gameplay", "before": "bug_report", "order": 500}` (`tab` required, a tab's or page's id; `section` a heading's id, the tab's untitled top when not given; one of `after` and `before`, the key of a row or link on that tab, which puts the row next to it whatever its `section`; `order` a whole number, lower first among the rows at the same anchor or section end, 0 when not given). Without one it is on the mod's page of the Mods tab alone |
 | `presetExempt` | no | `true`: the Quality presets leave its row alone |
-| `shownIf` | no | Its row shows only while this setting is on (not `0` or `false`): one of the mod's own by its id, or another mod's as `"<mod id>:<setting id>"` (`"system/crt:crt_filter"`) |
+| `shownIf` | no | Its row shows only while this setting is on (not `0` or `false`): one of the mod's own by its id, or another mod's as `"<mod id>:<setting id>"` (`"system/crt:crt_filter"`). When that setting has a row of its own, this one also shows only while that row does: a row behind a hidden row is hidden too (Fast-forward toggle, behind Fast-forward trigger, behind Enable cheats) |
 | `lockedBy` | no | Its row locked while another setting is on (not `0` or `false`): `{ setting = <a setting, as shownIf names one>, why = <text>, value = <a value of this setting> }`. While locked the Insert menu shows the row greyed out with `why` under its help and with `value` (its own without one), and takes no change of the player's; the value kept is left as it is, and the mod itself still sets it. Without `why`, or with a `value` this setting does not take, the manifest is refused ([Locked by another setting](#locked-by-another-setting)) |
 | `options` | choice | (choice) a list of labels, or of tables `{ label, hint, value, needs, hidden }` (Longshot's own area mods only: `value`, `needs`, `hidden`). A table carries its own line of help (`hint`), the value it stands for in the file and the snapshot (every option gives one, whole numbers one after another from any first, in any list order: the list's order is the order the Insert menu shows), the capability it needs of this PC (`needs`) and `hidden` (shown, never picked). `hints`, `choiceNeeds`, `notPickable`, `shownOrder` and `first` go in the tables, and are refused beside them. `default` names an option by its `value` |
 | `hints` | no | (choice, options as labels) a line of help an option, shown under its row in the Insert menu: as many as `options` (an empty one for none). [`setHints`](#setting-the-hints) changes them while the mod runs |
@@ -119,7 +119,39 @@ key of its own, `<id> = <value>`, read and written as Longshot's own settings ar
 a value already there is its value. Its id is the key, so it may hold a `-`, and it never changes once players have
 it. A key belongs to one mod: a mod
 whose options key another mod's setting holds, or one of Longshot's own rows, does not start, and the Mods tab says
-why. `scope` is not given with it: the file is one for the PC.
+why. Omit `scope` for an options setting.
+
+### Settings in a mod pack
+
+A [mod pack](mod-packs.md) has its own settings. Longshot looks up each setting by **mod id and setting id**.
+The game and the builder's `mod settings` command use this order, stopping at the first valid value.
+
+1. The player's choice in this pack, in the setting's usual store.
+2. The installed pack release's `release/settings.toml`, if present.
+3. The Quality preset, for rows it controls.
+4. The mod's declared default.
+
+For example, a pack author could supply these starting values for two settings declared by `me/compass`.
+
+```toml
+["me/compass"]
+show_distance = true
+scale = 1.25
+```
+
+If the player sets `scale` to `1.5`, updating the pack keeps `1.5`. **Reset** removes the player's choice and
+uses the current release's scale. Settings the player never changed follow new presets immediately. Longshot
+checks each preset against the installed mod's declaration. A missing or out-of-range value falls through to the
+mod default. A release cannot supply a secret.
+
+The pack's `settings/settings.toml` holds the player's `store = "options"` overrides. Scoped settings stay in
+the pack's [storage](storage.md#on-the-disk). A run-only value still lasts one run. The parent profile keeps
+Longshot's own `["system/…"]` tables and `[lines]`, including controls and graphics. The pack cannot set those
+tables through presets. The parent's other mods keep their settings for the next time the player starts that
+profile without a pack.
+
+**Reset to pack** clears the pack's options and the settings stored in each scope, including each slot's
+settings. The game saves and the mods' other stored data stay in place.
 
 ### Rows in the Insert menu
 
@@ -137,8 +169,7 @@ Where in the tab the row goes, by its `place` (Longshot's own rows go by the sam
   `order` among the rows there, then as declared; a `section` the tab has not puts it at the tab's end;
 - an anchor that is not on the tab, or anchors that go round in a loop, count as none.
 
-Some of a tab's sections are pages of their own (Graphics' `hdr`, `post_processing`, `detail`, `accessibility` and
-`gpu`, Debug's `developer`): name the tab and the section as before, and the row is on that page.
+A section can have its own page. For example, a row placed in the Debug tab's `developer` section appears on the Developer page.
 
 The ids of Longshot's tabs, pages and headings are in the menu mod's `game/mods/menu/src/layout.ts`, its rows' in its
 system mods' `game/mods/<name>/mod.toml`.

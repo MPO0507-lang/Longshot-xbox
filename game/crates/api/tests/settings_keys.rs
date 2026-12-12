@@ -88,6 +88,7 @@ const FROZEN: &[(&str, &str)] = &[
     ("xbox_rumble_accents", "&opts.xbox_rumble_accents"),
     ("xbox_trigger_mix", "&opts.xbox_trigger_mix"),
     ("dynamic_resolution", "&dyn_res_ui"),
+    ("fast_forward_toggle", "&opts.fast_forward_toggle"), // (#3643: system/gameplay's Fast-forward toggle, an area mod's setting)
     ("fast_forward_speed", "&opts.fast_forward_speed"), // (#2800: system/gameplay's Fast-forward speed, an area mod's setting)
     ("fast_forward_trigger", "&opts.fast_forward_trigger"), // (#2800: system/gameplay's Fast-forward trigger, an area mod's setting)
     ("field_of_view", "&opts.fov"),
@@ -240,7 +241,7 @@ const FROZEN: &[(&str, &str)] = &[
     ("sprint", "&opts.sprint"),
     ("stick_dead_zone", "&opts.stick_dead_zone"), // (a choice until it became a slider with presets: RETIRED, read once as stick_dead_zone_percent)
     ("stick_dead_zone_percent", "&opts.stick_dead_zone_percent"), // (the Stick dead zone as a number: any percent, 0 to 50)
-    ("stick_range", "&opts.stick_range"), // (#1349: new, the Stick range row)
+    ("stick_range", "&opts.stick_range"),                         // (#1349: new, the Stick range row)
     ("text_size", "&opts.text_size"),
     ("text_speed", "&opts.text_speed"),
     ("texture_uploads_line", "&opts.fps_dev_show[6]"),
