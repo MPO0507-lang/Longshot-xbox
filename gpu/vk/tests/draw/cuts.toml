@@ -672,6 +672,34 @@ name = "a capture being taken not waited out"
 replace = [["if (captures_taking) return u8_changed_left_out();", ""]]
 
 [[u8_live.mutant]]
+name = "the replay's bytes from before a restamp kept"
+replace = [["r->second = gen, u8_live_writes.forget(page);", "r->second = gen;"]]
+
+[[u8_live.mutant]]
+name = "at capacity, the restamped pages' bytes kept"
+replace = [["if (s->second != page_gen(s->first)) u8_live_writes.forget(s->first), s = u8_replay_pages.erase(s);", "if (s->second != page_gen(s->first)) s = u8_replay_pages.erase(s);"]]
+
+[[u8_live.mutant]]
+name = "at capacity, all let go but the bytes"
+replace = [["u8_replay_pages.clear(), u8_live_writes = {};", "u8_replay_pages.clear();"]]
+
+[[u8_live.mutant]]
+name = "at capacity, all let go at once"
+replace = [["if (u8_replay_pages.size() > kU8ReplayPages * 3 / 4)", "if (true)"]]
+
+[[u8_live.mutant]]
+name = "the replay's writes not numbered"
+replace = [["u8_replay_written[page] = seq;", ""]]
+
+[[u8_live.mutant]]
+name = "no floor past the room"
+replace = [["u8_replay_written.clear(), u8_replay_floor = seq;", "u8_replay_written.clear();"]]
+
+[[u8_live.mutant]]
+name = "the number not advanced"
+replace = [["u8_replay_write_seq.store(seq, std::memory_order_release);", ""]]
+
+[[u8_live.mutant]]
 name = "a replay write vouches for the whole page"
 replace = [["if (replay_wrote(page) && u8_live_writes.covers(spans[i].first, spans[i].second - spans[i].first)) continue;", "if (replay_wrote(page)) continue;"]]
 

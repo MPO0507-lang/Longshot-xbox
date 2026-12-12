@@ -343,11 +343,24 @@ U8Missing u8_missing;
 // with no import), at the generation each had then, on a card without 8-bit index buffers: the replay's write marks a page as
 // the game's do (nvn_gpu_write), and a capture made since takes it, while guest memory holds what a later draw of the
 // submission reads (memory_u8_read). The bytes themselves in u8_live_writes, for that generation: they vouch for those bytes
-// alone, not the rest of the page (BeanBot's F10 on #3614). Let go all at once past kU8ReplayPages (~19 MB of them): those
-// pages' next reads are refused until copied
+// alone, not the rest of the page (BeanBot's F10 on #3614). Past kU8ReplayPages (~19 MB of bytes), the pages restamped since
+// are let go; all of them, when that leaves over three quarters: those pages' next reads are refused until copied
 std::unordered_map<uint32_t, uint64_t> u8_replay_pages;
 U8Replay u8_live_writes;
 constexpr size_t kU8ReplayPages = 1u << 12;
+// (and each write numbered, by page, the number of its last: a page's capture copies made before the replay wrote it and
+// after differ by the replay's bytes, not the CPU's, and take_capture's comparison asks (u8_baseline_holds_writebacks). No
+// stamp and no write-back note has them. Past kU8ReplayWritten pages, all let go and a floor: a copy made before it asks no
+// more. u8_replay_write_seq is read by capture_make, before its copy, and set after the write is in guest memory)
+std::atomic<uint64_t> u8_replay_write_seq{0};
+std::unordered_map<uint32_t, uint64_t> u8_replay_written;
+uint64_t u8_replay_floor = 0;
+constexpr size_t kU8ReplayWritten = 1u << 16;
+// (and the GPU's writes in place past 1 MiB (note_direct_write), which no write-back note has either: by their submission's
+// value, until done. Past 64 of them the oldest let go, its value the floor: a copy made before it asks no more)
+struct U8BigDirect { uint64_t lo, hi, value; };
+std::vector<U8BigDirect> u8_big_direct;
+uint64_t u8_big_direct_floor = 0;
 uint32_t generation = ~0u;
 uint64_t align = 4096;
 uint64_t max_import_size = UINT64_MAX;
@@ -1490,6 +1503,7 @@ struct Capture {
     uint64_t late_value = 0;
     uint64_t late_done = 0;          // (the GPU's progress when it was made: the late pages' fix)
     uint64_t late_reached = 0;       // (RX_VK_LATE_BY_PART: the recordings' timeline then, read before the copy; 0: off, or not known)
+    uint64_t replay_seq = 0;         // (u8_replay_write_seq then, read before the copy: the replay's writes it has)
     // (longshot) "shadow staging": the texture pages of this capture, copied from guest memory into ordinary cached RAM too, for
     // take_capture's texture shadow to read instead of the buffer above (often write-combined here: CPU reads ~0.3 GB/s).
     // sidx[i] = the staging slot of pages[i] (4 KB a slot), or -1: that page is read from the buffer. Empty sidx: no staging.
@@ -1572,11 +1586,11 @@ inline void cap_entry_set(uint64_t page, CapEntry e) {
     cap_table[c][page % kCapChunkPages] = e;
 }
 // (each kept capture's copy on the GPU, by its generation)
-// (late_done, late_reached: the capture's, the GPU's progress when it was copied: the write-backs its copy has, for
-// u8_baseline_holds_writebacks)
+// (late_done, late_reached, replay_seq: the capture's, the GPU's progress and the replay's writes when it was copied: what its
+// copy has, for u8_baseline_holds_writebacks)
 struct CapBuf {
     uint64_t value; VkBuffer buffer; VmaAllocation alloc; uint64_t size; void* map; uint64_t last_use = 0; U8Replay replay{};
-    uint64_t late_done = 0, late_reached = 0;
+    uint64_t late_done = 0, late_reached = 0, replay_seq = 0;
 };
 std::map<uint64_t, CapBuf> cap_bufs;
 uint64_t cap_bytes = 0;
@@ -3018,8 +3032,14 @@ bool late_landed_by_part(uint64_t page, uint64_t done, uint64_t reached) {
 /// (longshot) Whether a copy of a page made at the GPU's progress `done` (and `reached`, the recordings' part) has every
 /// write-back of the page in it: one done after it changes the page's bytes in guest memory, the GPU's and older than its
 /// mirror's, and a later copy's bytes that differ from it are not all the CPU's (take_capture's comparison, u8_captured:
-/// BeanBot's F9 on #3614). Takes wb_pages_mu (pools_mu held: note_direct_write's order)
-bool u8_baseline_holds_writebacks(uint64_t page, uint64_t done, uint64_t reached) {
+/// BeanBot's F9 on #3614). So do the GPU's writes in place past 1 MiB (u8_big_direct), and the replay's own on the CPU after
+/// `replay_seq` (u8_replay_written). pools_mu held; takes wb_pages_mu (note_direct_write's order)
+bool u8_baseline_holds_writebacks(uint64_t page, uint64_t done, uint64_t reached, uint64_t replay_seq) {
+    if (replay_seq < u8_replay_floor) return false;
+    if (const auto r = u8_replay_written.find((uint32_t)page); r != u8_replay_written.end() && r->second > replay_seq) return false;
+    if (u8_big_direct_floor > done) return false;
+    for (const auto& w : u8_big_direct)
+        if (w.value > done && page >= w.lo >> 12 && page <= (w.hi - 1) >> 12) return false;
     std::lock_guard lk(wb_pages_mu);
     return wb_pages.get(page) <= done || late_landed_by_part(page, done, reached);
 }
@@ -3042,6 +3062,7 @@ std::unique_ptr<Capture> capture_make() {
     if (!c) c = std::make_unique<Capture>();
     c->pages.clear(), c->copied.clear(), c->slots.clear(), c->nbytes = 0, c->late.clear(), c->late_pv.clear(), c->late_value = 0,
     c->late_done = 0, c->late_reached = 0;
+    c->replay_seq = u8_replay_write_seq.load(std::memory_order_acquire);
     c->late_new.clear();
     if (c->map) cap_buf_free(c->buffer, c->alloc, c->map, c->bsize), c->buffer = VK_NULL_HANDLE, c->map = nullptr;
     stage_put(*c);
@@ -4601,7 +4622,8 @@ bool take_capture(std::unique_ptr<Capture> c, uint64_t value, uint64_t completed
                         std::binary_search(c->late.begin(), c->late.end(), slot)) continue;
                     const auto prev = cap_bufs.find(e.gen);
                     if (prev == cap_bufs.end() || !prev->second.map || prev->second.replay.patched(*it) ||
-                        !u8_baseline_holds_writebacks(*it, prev->second.late_done, prev->second.late_reached)) continue;
+                        !u8_baseline_holds_writebacks(*it, prev->second.late_done, prev->second.late_reached, prev->second.replay_seq))
+                        continue;
                     p.u8_captured(at, g, protect_bare_on() && prot_page_since(*it, p.synced_gen),
                                   static_cast<const uint8_t*>(prev->second.map) + uint64_t(e.slot) * 4096,
                                   static_cast<const uint8_t*>(c->map) + uint64_t(slot) * 4096);
@@ -4706,7 +4728,7 @@ bool take_capture(std::unique_ptr<Capture> c, uint64_t value, uint64_t completed
     const auto tk1 = std::chrono::steady_clock::now();
     if (!c->copied.empty() && g && c->map) {   // (its buffer kept with the captures, for the mirror syncs)
         CapBuf b{value, c->buffer, c->alloc, c->bsize, c->map};
-        b.late_done = c->late_done, b.late_reached = c->late_reached;
+        b.late_done = c->late_done, b.late_reached = c->late_reached, b.replay_seq = c->replay_seq;
         c->buffer = VK_NULL_HANDLE, c->alloc = nullptr, c->map = nullptr, c->bsize = 0;
         cap_bufs.emplace(g, std::move(b));
         cap_bytes += b.size;
@@ -6897,6 +6919,13 @@ void note_direct_write(Pool& p, uint64_t off, uint64_t size) {   // (pools_mu he
     early_in_place_write(p.lo + off, p.lo + std::min(off + size, p.hi - p.lo), mem_rec_value);   // (RX_VK_READBACK_EARLY)
     if (size <= (1u << 20))   // (EvilBoyce: GPU results written in place; small ones: the readbacks are)
         wb_pages_note(p.lo + off, p.lo + std::min(off + size, p.hi - p.lo), mem_rec_value, 0);
+    else if (!dev.index_uint8) {   // (and big ones, for take_capture's comparison: u8_big_direct)
+        const uint64_t done = vk_timeline_completed();
+        std::erase_if(u8_big_direct, [done](const U8BigDirect& w) { return w.value <= done; });
+        if (u8_big_direct.size() >= 64)
+            u8_big_direct_floor = std::max(u8_big_direct_floor, u8_big_direct.front().value), u8_big_direct.erase(u8_big_direct.begin());
+        u8_big_direct.push_back({p.lo + off, p.lo + std::min(off + size, p.hi - p.lo), mem_rec_value});
+    }
 }
 
 BufferRef gpu_buffer_bind(uint64_t gpu, uint64_t size, bool written) {
@@ -8823,24 +8852,36 @@ static U8Replay* u8_overlay(uint64_t page) {
 void memory_u8_patch(uint64_t gpu, const void* src, uint64_t n) {
     if (dev.index_uint8) return;
     std::lock_guard lk(pools_mu);
+    const uint64_t seq = u8_replay_write_seq.load(std::memory_order_relaxed) + 1;
     for (uint64_t off = 0; off < n;) {
         const uint64_t guest = host->gpu_guest(gpu + off);
         const uint64_t k = std::min<uint64_t>(n - off, 4096 - ((gpu + off) & 4095));
         if (guest) {
-            if (auto* replay = u8_overlay(guest >> 12))
+            const uint32_t page = (uint32_t)(guest >> 12);
+            if (auto* replay = u8_overlay(page))
                 replay->write(guest, static_cast<const uint8_t*>(src) + off, k);
-            const uint64_t gen = page_gen(guest >> 12);
-            auto r = u8_replay_pages.find((uint32_t)(guest >> 12));
+            if (u8_replay_written.size() >= kU8ReplayWritten && !u8_replay_written.count(page))
+                u8_replay_written.clear(), u8_replay_floor = seq;
+            u8_replay_written[page] = seq;
+            const uint64_t gen = page_gen(page);
+            auto r = u8_replay_pages.find(page);
             if (r == u8_replay_pages.end()) {
-                if (u8_replay_pages.size() >= kU8ReplayPages) u8_replay_pages.clear(), u8_live_writes = {};
-                r = u8_replay_pages.emplace((uint32_t)(guest >> 12), gen).first;
+                if (u8_replay_pages.size() >= kU8ReplayPages) {
+                    for (auto s = u8_replay_pages.begin(); s != u8_replay_pages.end();)
+                        if (s->second != page_gen(s->first)) u8_live_writes.forget(s->first), s = u8_replay_pages.erase(s);
+                        else ++s;
+                    if (u8_replay_pages.size() > kU8ReplayPages * 3 / 4) u8_replay_pages.clear(), u8_live_writes = {};
+                }
+                r = u8_replay_pages.emplace(page, gen).first;
+                u8_live_writes.forget(page);
             } else if (r->second != gen) {   // (stamped since: the bytes written before are the game's page's no longer)
-                r->second = gen, u8_live_writes.forget(guest >> 12);
+                r->second = gen, u8_live_writes.forget(page);
             }
             u8_live_writes.write(guest, static_cast<const uint8_t*>(src) + off, k);
         }
         off += k;
     }
+    u8_replay_write_seq.store(seq, std::memory_order_release);
 }
 bool memory_u8_available(uint64_t gpu, uint64_t n) {
     std::lock_guard lk(pools_mu);

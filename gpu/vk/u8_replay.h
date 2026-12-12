@@ -5,6 +5,7 @@
 #include <array>
 #include <bitset>
 #include <cstdint>
+#include <cstring>
 #include <unordered_map>
 
 // Replay may update just a word in a captured page. Keep those bytes apart from
@@ -30,11 +31,10 @@ public:
     }
     void write(uint64_t guest, const uint8_t* src, uint64_t n) {
         Page& p = pages[guest >> 12];
-        for (uint64_t i = 0; i < n; ++i) {
-            const auto at = (guest & 4095) + i;
-            p.bytes[at] = src[i];
-            p.valid.set(at);
-        }
+        std::memcpy(p.bytes.data() + (guest & 4095), src, n);
+        if (n == 4096) p.valid.set();   // (a whole page: a big copy's, one store)
+        else
+            for (uint64_t i = 0; i < n; ++i) p.valid.set((guest & 4095) + i);
     }
     void apply(uint64_t guest, void* dst, uint64_t n) const {
         const auto it = pages.find(guest >> 12);

@@ -750,8 +750,8 @@ between = ["        // Compare while the previous generation is still identifiab
 
 [[u8_baseline_compare.mutant]]
 name = "a write-back after the previous copy not asked"
-replace = [["!u8_baseline_holds_writebacks(*it, prev->second.late_done, prev->second.late_reached)) continue;", "false) continue;"]]
+replace = [["!u8_baseline_holds_writebacks(*it, prev->second.late_done, prev->second.late_reached, prev->second.replay_seq))", "false)"]]
 
 [[u8_baseline_compare.mutant]]
 name = "the new copy's write-backs asked instead"
-replace = [["prev->second.late_done, prev->second.late_reached", "UINT64_MAX, 0"]]
+replace = [["prev->second.late_done, prev->second.late_reached, prev->second.replay_seq", "UINT64_MAX, 0, UINT64_MAX"]]

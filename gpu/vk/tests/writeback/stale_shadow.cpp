@@ -37,6 +37,10 @@ static U8Replay* u8_overlay(uint64_t) { return &u8_replay; }
 static std::unordered_map<uint32_t, uint64_t> u8_replay_pages;   // (memory_u8_read's: the replay's own writes)
 static U8Replay u8_live_writes;
 constexpr size_t kU8ReplayPages = 1u << 12;
+static std::atomic<uint64_t> u8_replay_write_seq{0};
+static std::unordered_map<uint32_t, uint64_t> u8_replay_written;
+static uint64_t u8_replay_floor = 0;
+constexpr size_t kU8ReplayWritten = 1u << 16;
 static uint64_t page_gen(uint64_t) { return 1; }
 #include "cut/wb_stale_reports.inc"
 
