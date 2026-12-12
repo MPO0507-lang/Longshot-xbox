@@ -200,10 +200,13 @@ impl Playing {
     /// For the game `pid`: `None` without a session bus.
     #[must_use]
     pub fn start(pid: u32) -> Option<Playing> {
-        let mut bus = Bus::session()?;
+        Self::start_on(Bus::session()?, pid, sandboxed_app())
+    }
+
+    fn start_on(mut bus: Bus, pid: u32, portal: bool) -> Option<Playing> {
         let game = i32::try_from(pid).ok()?;
         let me = i32::try_from(std::process::id()).ok()?;
-        if sandboxed_app() {
+        if portal {
             // (a Flatpak or a Snap: the screen saver is asked through the desktop portal, idle only (8); it lasts while
             // this connection is open)
             bus.call(
@@ -255,6 +258,112 @@ impl Drop for Playing {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // The bus prefixes a return with the call's serial, the service's unique name and the body signature.
+    fn reply(to: u32, signature: u8, value: u32) -> Vec<u8> {
+        response(to, signature, &value.to_le_bytes(), None)
+    }
+
+    fn response(to: u32, signature: u8, body: &[u8], error: Option<&str>) -> Vec<u8> {
+        let mut m = vec![b'l', if error.is_some() { 3 } else { 2 }, 0, 1];
+        m.extend(u32::try_from(body.len()).unwrap().to_le_bytes());
+        m.extend(42u32.to_le_bytes());
+        m.extend(0u32.to_le_bytes());
+        m.extend([5, 1, b'u', 0]);
+        m.extend(to.to_le_bytes());
+        m.extend([7, 1, b's', 0]);
+        put_str(&mut m, ":1.25");
+        if let Some(name) = error {
+            pad(&mut m, 8);
+            m.extend([4, 1, b's', 0]);
+            put_str(&mut m, name);
+        }
+        pad(&mut m, 8);
+        m.extend([8, 1, b'g', 0, 1, signature, 0]);
+        let fields = u32::try_from(m.len() - 16).unwrap();
+        m[12..16].copy_from_slice(&fields.to_le_bytes());
+        pad(&mut m, 8);
+        m.extend(body);
+        m
+    }
+
+    fn play_and_exit(portal: bool, replies: &[u8]) -> Vec<u8> {
+        let (sock, mut desktop) = UnixStream::pair().unwrap();
+        desktop.write_all(replies).unwrap();
+        desktop.shutdown(std::net::Shutdown::Write).unwrap();
+        let playing = Playing::start_on(Bus { sock, serial: 1 }, 42, portal).unwrap();
+        drop(playing);
+
+        let mut sent = Vec::new();
+        // Closing with unread replies resets a Unix socket. Check the calls already sent in that case too.
+        if let Err(e) = desktop.read_to_end(&mut sent) {
+            assert_eq!(e.kind(), std::io::ErrorKind::ConnectionReset);
+        }
+        sent
+    }
+
+    #[test]
+    fn even_an_immediate_exit_releases_only_the_screen_savers_cookie() {
+        // Hello was call 1. GameMode can answer before the screen saver.
+        let sent = play_and_exit(false, &[reply(3, b'u', 99), reply(2, b'u', 0x12345678)].concat());
+        assert_cookie_released(&sent);
+    }
+
+    #[test]
+    fn a_large_unrelated_error_does_not_hide_the_cookie() {
+        let mut diagnostic = Vec::new();
+        put_str(&mut diagnostic, &"x".repeat(16 * 1024));
+        let error = response(3, b's', &diagnostic, Some("org.freedesktop.DBus.Error.Failed"));
+        let sent = play_and_exit(false, &[error, reply(2, b'u', 0x12345678)].concat());
+        assert_cookie_released(&sent);
+    }
+
+    fn assert_cookie_released(sent: &[u8]) {
+        let release = method_call(
+            5,
+            ":1.25",
+            "/org/freedesktop/ScreenSaver",
+            "org.freedesktop.ScreenSaver",
+            "UnInhibit",
+            &[Arg::U32(0x12345678)],
+        );
+        assert!(sent.ends_with(&release), "the screen saver never got its cookie back");
+    }
+
+    #[test]
+    fn a_stalled_cookie_does_not_block_shutdown() {
+        let (sock, mut desktop) = UnixStream::pair().unwrap();
+        let playing = Playing::start_on(Bus { sock, serial: 1 }, 42, false).unwrap();
+        let mut partial = reply(2, b'u', 42);
+        partial.pop();
+        desktop.write_all(&partial).unwrap();
+
+        // Keep the writer open. If cleanup never times out, the peer's read timeout fails the test.
+        desktop.set_read_timeout(Some(std::time::Duration::from_secs(4))).unwrap();
+        let cleanup = std::thread::spawn(move || drop(playing));
+        let mut sent = Vec::new();
+        desktop.read_to_end(&mut sent).expect("builder did not close the connection");
+        cleanup.join().unwrap();
+        assert!(!sent.windows(b"UnInhibit".len()).any(|w| w == b"UnInhibit"));
+    }
+
+    #[test]
+    fn no_cookie_is_released_for_an_error_a_broken_reply_or_the_portal() {
+        let error = response(2, b'u', &42u32.to_le_bytes(), Some("org.freedesktop.DBus.Error.Failed"));
+        let signed = reply(2, b'i', 42);
+        let mut oversized = reply(2, b'u', 42);
+        oversized[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
+        for sent in [
+            play_and_exit(false, &[]),
+            play_and_exit(false, &error),
+            play_and_exit(false, &signed),
+            play_and_exit(false, &oversized),
+            play_and_exit(true, &reply(2, b'u', 42)),
+        ] {
+            assert!(!sent.windows(b"UnInhibit".len()).any(|w| w == b"UnInhibit"));
+            assert!(sent.windows(b"UnregisterGameByPID".len()).any(|w| w == b"UnregisterGameByPID"));
+        }
+    }
 
     #[test]
     fn the_address_is_the_sessions_or_the_runtime_folders() {
