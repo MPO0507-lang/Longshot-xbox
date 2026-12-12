@@ -2336,73 +2336,136 @@ fn game_give_takes_the_mod_s_own_item() {
     assert_eq!(t.status, Status::Passed, "{t:?}");
 }
 
-/// The content module reads its mod's settings (`settings.get`), as in the game, where the loader knows the mod's
-/// manifest before its content stage; and `game.fresh()` runs it again when a setting marked `restart` changed, else
-/// keeps what it declared (docs/modding/content.md: what it declares is kept by its files and its restart settings).
-/// A setting the test gives before the start is the player's stored value: the stage reads it.
+/// A content module reads the mod's settings, as in the game (`settings.get` in it is no ContextError), and its stage
+/// runs at a game's start: a later start (`game.fresh()`) runs it again when a setting marked `restart` changed, and
+/// keeps what it declared otherwise (docs/modding/content.md: what it declares is kept by its files and its restart
+/// settings), a setting it reads that is not marked restart too. As the game's loader: a setting the test gives before
+/// the start is the player's stored value; at a new game's start a save's setting and a run's have their defaults; a
+/// module that threw, or a start without a permission the mod requires, keeps nothing (the next game's start runs it
+/// again, and its declarations are gone from the mod's names); a start in the same game (turnOff, turnOn) does not.
 #[test]
 fn the_content_module_reads_its_settings_and_runs_again_when_a_restart_setting_changed() {
     let s = a_mod(
         "content-settings",
-        "export {};",
-        r#"export default {
+        r#"import { update } from "longshot/game";
+import { read } from "longshot/content";
+import log from "longshot/log";
+let n = 0;
+update.on(() => {
+  if (++n !== 2) return;
+  // (an own id the mod declared reads its game name's row, none here; one it did not is read as it is written)
+  read.row("ActorInfo", ":Seed1").then((row) => log.info(row === null ? "Seed1 declared" : "Seed1 not declared"), () => {});
+});"#,
+        r#"const ids = (game) => Object.keys(game.content.names).sort().join(",");
+const said = (game, text) => game.logs.some((l) => l.text === text);
+export default {
   "content reads settings": async (game, assert) => {
     game.enterMap("test-field");
     await game.frames(1);
     assert.equal(game.content.error, null);
-    assert.deepEqual(Object.keys(game.content.names), ["Seed1"]);
+    assert.equal(ids(game), "Mode1,Pick1,Seed1,Warn1");
     game.setSetting("seed", 3);
     game.setSetting("warn_at", 5);
     await game.frames(1);
-    assert.deepEqual(Object.keys(game.content.names), ["Seed1"], "the stage runs at the game's start only");
+    assert.equal(ids(game), "Mode1,Pick1,Seed1,Warn1", "the stage runs at the game's start only");
     game.fresh().enterMap("test-field");
     await game.frames(1);
     assert.equal(game.content.error, null);
-    assert.deepEqual(Object.keys(game.content.names), ["Seed3"], "a restart setting changed: the module ran again");
-    const ran = game.content;
+    assert.equal(ids(game), "Mode1,Pick1,Seed3,Warn5", "a restart setting changed: the module ran again");
     game.setSetting("warn_at", 7);
     await game.frames(1);
     game.fresh().enterMap("test-field");
     await game.frames(1);
-    assert.deepEqual(game.content, ran, "no restart setting changed: what it declared is kept");
+    assert.equal(ids(game), "Mode1,Pick1,Seed3,Warn5", "no restart setting changed: what it declared is kept");
   },
   "a setting given before the start": async (game, assert) => {
     game.setSetting("seed", 2);
     game.enterMap("test-field");
     await game.frames(1);
     assert.equal(game.content.error, null);
-    assert.deepEqual(Object.keys(game.content.names), ["Seed2"], "the player's stored value, read at the stage");
+    assert.equal(ids(game), "Mode1,Pick1,Seed2,Warn1", "the player's stored value, read at the stage");
     assert.equal(game.setting("seed"), 2);
+  },
+  "a new game's start: a save's setting and a run's at their defaults": async (game, assert) => {
+    game.enterMap("test-field");
+    await game.frames(2);
+    game.setSetting("pick", 4);
+    game.setSetting("mode", 6);
+    game.setSetting("seed", 3);
+    await game.frames(1);
+    assert.equal(game.setting("pick"), 4, "set in play");
+    game.fresh().enterMap("test-field");
+    await game.frames(1);
+    assert.equal(ids(game), "Mode1,Pick1,Seed3,Warn1", "the module ran again, at the title: no save open, a new run");
+  },
+  "a module that threw keeps nothing, and runs again at the next game's start": async (game, assert) => {
+    game.contentData({ tables: { ActorInfo: [{ __RowId: ":Seed1" }] } });
+    game.enterMap("test-field");
+    await game.frames(3);
+    assert.ok(said(game, "Seed1 declared"), JSON.stringify(game.logs.map((l) => l.text)));
+    game.setSetting("seed", 3);
+    game.setSetting("warn_at", 9);
+    game.fresh().enterMap("test-field");
+    await game.frames(3);
+    assert.match(game.content.error, /no warn 9/);
+    assert.ok(said(game, "Seed1 not declared"), "its earlier declarations are gone");
+    game.setSetting("warn_at", 2);
+    game.fresh().enterMap("test-field");
+    await game.frames(1);
+    assert.equal(game.content.error, null, "a setting not marked restart changed: the module that threw ran again");
+    assert.equal(ids(game), "Mode1,Pick1,Seed3,Warn2");
+  },
+  "a required permission revoked: no content; granted again: it runs": async (game, assert) => {
+    game.enterMap("test-field");
+    await game.frames(1);
+    assert.equal(ids(game), "Mode1,Pick1,Seed1,Warn1");
+    game.fresh().revoke("content.read").enterMap("test-field");
+    await game.frames(1);
+    assert.match(game.content.error ?? "", /content\.read/, "it waits for the grant, its module not run");
+    game.fresh().enterMap("test-field");
+    await game.frames(1);
+    assert.equal(game.content.error, null);
+    assert.equal(ids(game), "Mode1,Pick1,Seed1,Warn1");
+  },
+  "turned off and on in the same game: the stage is not run again": async (game, assert) => {
+    game.enterMap("test-field");
+    await game.frames(1);
+    await game.turnOff();
+    game.setSetting("seed", 5);
+    await game.turnOn();
+    await game.frames(1);
+    assert.equal(ids(game), "Mode1,Pick1,Seed1,Warn1", "the game's start only: a restart setting waits for it");
+    game.fresh().enterMap("test-field");
+    await game.frames(1);
+    assert.equal(ids(game), "Mode1,Pick1,Seed5,Warn1");
   },
 };"#,
     );
-    s.write(
-        "mod.toml",
-        crate::testing::toml_of(
-            &MANIFEST
-                .replace("\"state.read\", \"ui.hud\"", "\"content.add\"")
-                .replace(
-                    "\"settings\": [",
-                    "\"content\": \"src/content.js\", \"multiplayer\": \"all\", \"settings\": [",
-                )
-                .replace(
-                    "\"default\": 1 }",
-                    "\"default\": 1 }, { \"id\": \"seed\", \"type\": \"slider\", \"label\": \"Seed\", \"min\": 1, \
-                     \"max\": 10, \"step\": 1, \"default\": 1, \"restart\": true }",
-                ),
-        ),
-    );
+    let manifest = r#"{ "id": "local/t", "name": "T", "version": "0.1.0", "api": "0.1", "runtime": "js",
+  "entry": "src/main.js", "content": "src/content.js", "multiplayer": "all",
+  "permissions": ["state.read", "content.add", "content.read"],
+  "settings": [
+    { "id": "warn_at", "type": "slider", "label": "Warn at", "min": 1, "max": 10, "step": 1, "default": 1 },
+    { "id": "seed", "type": "slider", "label": "Seed", "min": 1, "max": 10, "step": 1, "default": 1, "restart": true },
+    { "id": "pick", "type": "slider", "label": "Pick", "min": 1, "max": 10, "step": 1, "default": 1, "scope": "save" },
+    { "id": "mode", "type": "slider", "label": "Mode", "min": 1, "max": 10, "step": 1, "default": 1, "store": "run" }
+  ] }"#;
+    s.write("mod.toml", crate::testing::toml_of(manifest));
     s.write(
         "src/content.js",
         r#"import { item } from "longshot/content";
 import settings from "longshot/settings";
-item({ id: `Seed${settings.get("seed")}`, from: "Item_Test" });"#,
+if (settings.get("warn_at") === 9) throw new Error("no warn 9");
+for (const k of ["seed", "warn_at", "pick", "mode"]) {
+  const name = k === "warn_at" ? "Warn" : k[0].toUpperCase() + k.slice(1);
+  item({ id: `${name}${settings.get(k)}`, from: "Item_Test" });
+}"#,
     );
     let r = run_dir(&s, None);
-    let t = status_of(&r, "content reads settings");
-    assert_eq!(t.status, Status::Passed, "{t:?}");
-    let t = status_of(&r, "a setting given before the start");
-    assert_eq!(t.status, Status::Passed, "{t:?}");
+    let failed: Vec<String> =
+        r.tests.iter().filter(|t| t.status != Status::Passed).map(|t| format!("{}: {}", t.name, t.message)).collect();
+    assert_eq!(r.tests.len(), 6, "{r:#?}");
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
 /// The two mods of the lib-and-dependent example (each in a folder of its own, beside the other) pass their tests.
