@@ -176,6 +176,12 @@ test('Scene grading documents the same Native PsychoV35 condition as the menu', 
   }
   const broader = changed('hdr_scene_exposure', setting => ({ ...setting, hideWhen: 'hdr != 2' }));
   assert.throws(() => readGraphicsSettings(page, broader), /visibility mismatch at Scene exposure/);
+  for (const extra of [{ shownIf: 'hdr_tone_mapper', shownIn: [0] }, { needs: 'dlss' }, { hidden: true }]) {
+    const gated = changed('hdr_scene_exposure', setting => ({ ...setting, ...extra }));
+    assert.throws(() => readGraphicsSettings(page, gated), /visibility mismatch at Scene exposure/);
+  }
+  const optionGate = changed('hdr_scene_neutral_slope', setting => ({ ...setting, choiceNeeds: ['', 'dlss'] }));
+  assert.throws(() => readGraphicsSettings(page, optionGate), /visibility mismatch at Match game tone slope/);
 });
 
 test('upstream value, label and section-name edits flow through without another settings list', () => {

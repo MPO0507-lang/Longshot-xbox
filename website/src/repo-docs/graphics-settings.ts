@@ -102,10 +102,12 @@ function declarations(manifests) {
       if (!place) continue;
       if (!PANELS.has(place.tab) || !setting.id || !setting.label)
         throw new Error(`Unrecognized menu row: ${setting.id || setting.label} (${manifest.id})`);
+      const otherVisibility = Boolean(setting.needs || setting.shownIf || setting.choiceNeeds);
       decls.push({ key: setting.id, page: place.tab, section: place.section || '', kind: setting.type,
         label: setting.label, help: setting.help || '', mod: manifest.id, after: place.after || null,
         before: place.before || null, order: place.order || 0, restart: setting.restart === true,
-        hideWhen: setting.hideWhen, shown: !setting.needs && !setting.shownIf && !setting.hideWhen && !setting.choiceNeeds });
+        hideWhen: setting.hideWhen, otherVisibility: otherVisibility || setting.hidden === true,
+        shown: !otherVisibility && !setting.hideWhen });
     }
   }
   if (!decls.length) throw new Error('Missing menu rows');
@@ -124,7 +126,8 @@ export function readMenuRows(manifests) {
   const lines = laidOut(declarations(manifests), english => english).filter(line => line.kind !== 'binding');
   const rowOf = (line, tab, section) => ({ tab, key: line.key, name: line.label, help: line.help,
     restart: line.restart === true, link: line.kind === 'link', heading: line.kind === 'heading', section,
-    hideWhen: line.hideWhen, shown: line.shown !== false && !SHOWN_WITH.has(line.key) });
+    hideWhen: line.hideWhen, otherVisibility: line.otherVisibility,
+    shown: line.shown !== false && !SHOWN_WITH.has(line.key) });
   const rows = lines.filter(line => TAB_NAMES[line.page]).map(line => rowOf(line, TAB_NAMES[line.page], line.section));
   // (each such page's rows under a heading of the page's title, with its tab's)
   for (const { panel, tab } of TABLE_PAGES) {
@@ -182,7 +185,7 @@ export function readGraphicsSettings(page, manifests) {
     const badges = BADGES.filter(badge => badge.test.test(badge.both ? `${setting.choices} ${setting.defaultValue}` : setting.choices));
     if (row.section === 'hdr_scene_grading') {
       const condition = row.hideWhen?.replace(/\s+/g, '').split('||').sort().join('||');
-      if (condition !== 'hdr!=2||hdr_tone_mapper!=1' || !badges.includes(PSYCHOV35_BADGE)) {
+      if (row.otherVisibility || condition !== 'hdr!=2||hdr_tone_mapper!=1' || !badges.includes(PSYCHOV35_BADGE)) {
         throw new Error(`table/menu ${tabName} visibility mismatch at ${setting.name}: Scene grading requires Native HDR and PsychoV35`);
       }
     }
