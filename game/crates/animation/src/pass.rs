@@ -91,6 +91,12 @@ impl Image {
             Self { spans, ptr: core::ptr::null(), base: 0, bytes: 0 }
         }
     }
+
+    /// Whether any byte of `[a, a + n)` lies in the game's loaded image or its main module.
+    #[inline]
+    fn overlaps(&self, a: u64, n: u64) -> bool {
+        self.spans.iter().any(|&(lo, hi)| hi > lo && native_hook::mem::overlaps(a, n, lo, hi - lo))
+    }
 }
 
 /// A thread's storage for one call of the pass: lent to the kernel while it runs, read by the hook once it returned.
@@ -98,10 +104,9 @@ impl Image {
 pub(crate) struct Answer {
     /// The kernel's private storage (`ANIM_PASS_STORE_BYTES`): the bytes of the answer's runs lie in it. Not cleared:
     /// the kernel's contents are undefined at entry, and the hook reads only the runs' bytes, which the kernel wrote.
-    store: Box<[MaybeUninit<StorePage>]>,
-    /// The run list the kernel fills, and how many runs the last answer holds (none after a decline).
-    runs: Box<[PassRun]>,
-    count: usize,
+    store: Vec<MaybeUninit<StorePage>>,
+    /// The kernel fills the reserved capacity. The length covers only the accepted runs (none after a decline).
+    runs: Vec<PassRun>,
     /// The first guest address and host pointer of a span covering all the destinations, if accepted whole.
     span: Option<(u64, *mut u8)>,
     /// Each run's resolved host pointer when the destinations could not be accepted as a single span.
@@ -117,9 +122,8 @@ impl Answer {
     /// memory) allocates none.
     fn new() -> Self {
         Self {
-            store: Box::default(),
-            runs: Box::default(),
-            count: 0,
+            store: Vec::new(),
+            runs: Vec::new(),
             span: None,
             dst: Vec::new(),
             image: Image::loaded(),
@@ -148,40 +152,37 @@ impl Answer {
         }
         // SAFETY: the capacity was reserved above, and `MaybeUninit` holds any bytes (the store is not cleared).
         unsafe { store.set_len(pages) };
-        runs.resize(PASS_MAX_RUNS, PassRun { at: 0, bytes: core::ptr::null(), n: 0 });
-        (self.store, self.runs, self.dst) = (store.into_boxed_slice(), runs.into_boxed_slice(), dst);
+        (self.store, self.runs, self.dst) = (store, runs, dst);
         true
     }
 
     /// The stand-in host can replace the image between calls. Reset the per-call diagnostics along with it.
     #[cfg(any(test, feature = "fake"))]
     fn begin(&mut self) {
-        self.count = 0;
         self.image = Image::loaded();
         self.stored.clear();
-    }
-
-    /// Whether any byte of `[a, a + n)` lies in the game's loaded image or its main module.
-    #[inline]
-    fn in_image(&self, a: u64, n: u64) -> bool {
-        self.image.spans.iter().any(|&(lo, hi)| hi > lo && native_hook::mem::overlaps(a, n, lo, hi - lo))
     }
 
     /// The kernel's list of `n` runs checked whole, before anything is stored: no more runs than the list holds; each
     /// run at least a byte, its bytes inside the store, its guest range in the window (no wrap), outside the game's
     /// image and the routine's stack frames. `false` (no answer: nothing is published) when any run fails.
-    fn accept(&mut self, n: u32) -> bool {
+    ///
+    /// # Safety
+    ///
+    /// On success the kernel must have initialized all `n` reported runs when `n` fits the reserved capacity.
+    unsafe fn accept(&mut self, n: u32) -> bool {
         let n = n as usize;
         if n > PASS_MAX_RUNS {
             return false;
         }
         if n == 0 {
-            self.count = 0;
             return true;
         }
         let store = self.store.as_ptr() as usize;
         let (mut lo, mut hi) = (u64::MAX, 0);
-        for r in &self.runs[..n] {
+        // SAFETY: the successful kernel initialized this prefix. It fits the reservation checked above.
+        let runs = unsafe { core::slice::from_raw_parts(self.runs.as_ptr(), n) };
+        for r in runs {
             let off = (r.bytes as usize).wrapping_sub(store);
             if r.n == 0 || off >= PASS_STORE_BYTES || r.n as usize > PASS_STORE_BYTES - off {
                 return false;
@@ -190,37 +191,38 @@ impl Answer {
             lo = lo.min(r.at);
             hi = hi.max(end);
         }
-        self.span = if !self.in_image(lo, hi - lo) {
+        self.span = if !self.image.overlaps(lo, hi - lo) {
             // The host range check only resolves a pointer. It does not touch any of the intervening pages.
             crate::guest(lo, hi - lo).map(|p| (lo, p))
         } else {
             None
         };
-        if self.span.is_none() && !self.resolve_runs(n) {
+        if self.span.is_none() && !Self::resolve_runs(&self.image, runs, &mut self.dst) {
             return false;
         }
-        self.count = n;
+        // SAFETY: the same initialized prefix has now passed validation.
+        unsafe { self.runs.set_len(n) };
         true
     }
 
     /// A hole in the enclosing span (such as the image or a frame) need not fall in any run.
     #[cold]
-    fn resolve_runs(&mut self, n: usize) -> bool {
-        self.dst.clear();
-        for r in &self.runs[..n] {
+    fn resolve_runs(image: &Image, runs: &[PassRun], dst: &mut Vec<*mut u8>) -> bool {
+        dst.clear();
+        for r in runs {
             let len = u64::from(r.n);
-            if self.in_image(r.at, len) {
+            if image.overlaps(r.at, len) {
                 return false;
             }
             let Some(p) = crate::guest(r.at, len) else { return false };
-            self.dst.push(p);
+            dst.push(p);
         }
         true
     }
 
     /// Each run of bytes the answer writes, in the kernel's order: its guest address and its bytes.
     fn each(&self, mut f: impl FnMut(u64, &[u8])) {
-        for r in &self.runs[..self.count] {
+        for r in &self.runs {
             // SAFETY: `accept` held the run's `n` bytes inside the store, which nothing writes since the kernel
             // returned.
             f(r.at, unsafe { core::slice::from_raw_parts(r.bytes, r.n as usize) });
@@ -229,7 +231,7 @@ impl Answer {
 
     /// Store each run in order and mark its pages for the write watch.
     fn publish(&mut self) {
-        let runs = &self.runs[..self.count];
+        let runs = &self.runs;
         #[cfg(any(test, feature = "fake"))]
         let wrote = |r: &PassRun| self.stored.push((r.at, u64::from(r.n)));
         #[cfg(not(any(test, feature = "fake")))]
@@ -433,8 +435,9 @@ impl<const MEMOIZE: bool> Whole for Pass<MEMOIZE> {
             VIEWED.with_borrow_mut(Vec::clear);
         }
         if !s.room() {
-            return Err(Reason::Kernel(ffi::PASS_ROOM));
+            return Err(Reason::PassScratch);
         }
+        s.runs.clear();
         let call = PassCall {
             model: c.x[MODEL_X],
             bindings: c.x[BINDINGS_X],
@@ -451,12 +454,18 @@ impl<const MEMOIZE: bool> Whole for Pass<MEMOIZE> {
         #[cfg(any(test, feature = "fake"))]
         RUNNING.set(true);
         let (mut listed, mut why): (u32, c_int) = (0, 0);
-        // (at the float control its proof had: native_hook::fp. The guard may leave sticky flags.)
+        // Use the proof's float controls and preserve the caller's flags even on at_default's fast path.
+        let caller = native_hook::fp::mxcsr();
         let done = native_hook::fp::at_default(|| kernel()(&call, &mut listed, &mut why));
+        if native_hook::fp::mxcsr() != caller {
+            // SAFETY: the thread's original MXCSR, including flags.
+            unsafe { native_hook::fp::set_mxcsr(caller) };
+        }
         #[cfg(any(test, feature = "fake"))]
         RUNNING.set(false);
         // (the whole list checked here, while the routine's frame is set: nothing is stored yet)
-        let accepted = done != 0 && s.accept(listed);
+        // SAFETY: a successful kernel initializes the reported prefix of the reserved run list.
+        let accepted = done != 0 && unsafe { s.accept(listed) };
         if MEMOIZE {
             remember(key, if done == 0 { !TRANSIENT.contains(&why) } else { !accepted });
         }
@@ -643,7 +652,7 @@ thread_local! {
 /// The last call on this thread's requests and its list: views, runs listed (none when it declined).
 #[cfg(any(test, feature = "fake"))]
 pub(crate) fn last_requests() -> (usize, usize) {
-    (VIEWED.with_borrow(Vec::len), ANSWER.with_borrow(|s| s.count))
+    (VIEWED.with_borrow(Vec::len), ANSWER.with_borrow(|s| s.runs.len()))
 }
 
 /// The guest ranges the last call on this thread wrote (none when it declined).
@@ -712,6 +721,10 @@ pub(crate) fn on_pass_ab(cx: &mut SiteCx<'_, '_>) -> i32 {
 }
 
 fn plain_result(result: Result<(), Reason>) -> i32 {
+    if result == Err(Reason::PassScratch) {
+        crate::stats::pass_scratch_failure();
+        return 0;
+    }
     #[cfg(test)]
     return crate::stats::plain_done(Piece::Pass, result);
     #[cfg(not(test))]
@@ -722,11 +735,6 @@ fn plain_result(result: Result<(), Reason>) -> i32 {
 pub(crate) fn on_pass_check(cx: &mut SiteCx<'_, '_>) -> i32 {
     use crate::stats::{self, S};
     let k = Piece::Pass;
-    if PENDING.take().is_some() {
-        stats::count(k, S::Pending, -1);
-        stats::count(k, S::Unchecked, 1);
-    }
-    stats::count(k, S::Calls, 1);
     let regs = Regs::of(cx);
     // SAFETY: the callback owns its context, read only while staging the answer.
     let c = unsafe { &*crate::ctx(cx) };
@@ -736,6 +744,16 @@ pub(crate) fn on_pass_check(cx: &mut SiteCx<'_, '_>) -> i32 {
             whole::Expected::from_regions::<Pass<false>>(s, destinations, observations)
         }))
     });
+    if matches!(answer, Err(Reason::PassScratch)) {
+        // Scratch is kept after the first successful reservation, so this worker has no pending comparison yet.
+        stats::pass_scratch_failure();
+        return 0;
+    }
+    if PENDING.take().is_some() {
+        stats::count(k, S::Pending, -1);
+        stats::count(k, S::Unchecked, 1);
+    }
+    stats::count(k, S::Calls, 1);
     match answer {
         Ok(expected) => {
             stats::count(k, S::Native, 1);

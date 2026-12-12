@@ -836,36 +836,59 @@ fn a_pass_with_no_writes_leaves_the_run_list_empty_on_first_use() {
 
 #[test]
 fn a_scratch_reservation_failure_is_counted_and_can_be_retried() {
-    let _g = test_start_pass(Mode::On);
+    let _g = test_start_pass(Mode::Check);
     let mut c = call(7);
-    pass::FAIL_SCRATCH_RESERVE.set(true);
-    let outcome = run(&mut c);
-    pass::FAIL_SCRATCH_RESERVE.set(false);
-    assert_eq!(outcome, 0);
-    assert!(fake::marks().is_empty() && !pass::has_storage());
-    assert_eq!(stats::total(Piece::Pass, S::Lifted), 1);
+    for (mode, failures) in [(Mode::Check, 1), (Mode::On, 2)] {
+        crate::PASS_MODE.store(mode as u8, Relaxed);
+        pass::FAIL_SCRATCH_RESERVE.set(true);
+        let outcome = run(&mut c);
+        pass::FAIL_SCRATCH_RESERVE.set(false);
+        assert_eq!(outcome, 0);
+        assert!(fake::marks().is_empty() && !pass::has_storage());
+        assert_eq!(stats::total(Piece::Pass, S::Lifted), failures);
+        assert_eq!(stats::total_why(Piece::Pass, Reason::PassScratch), failures);
+    }
     assert_eq!(stats::total_why(Piece::Pass, Reason::Kernel(crate::ffi::PASS_ROOM)), 0, "the kernel never ran");
     assert_eq!(run(&mut c), 1);
 }
 
-/// Exercise inexact arithmetic before the real kernel answers or takes its longjmp path.
 #[cfg(target_arch = "x86_64")]
-fn raises_a_flag(call: &PassCall, runs: &mut u32, why: &mut c_int) -> c_int {
+thread_local! {
+    static KERNEL_MXCSR: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
+}
+
+/// Record the real kernel's flags before the hook restores the caller's word.
+#[cfg(target_arch = "x86_64")]
+fn record_kernel_mxcsr(call: &PassCall, runs: &mut u32, why: &mut c_int) -> c_int {
     use std::hint::black_box;
 
-    black_box(black_box(1.0f32) / black_box(3.0f32));
-    pass::real_kernel(call, runs, why)
+    let done = pass::real_kernel(call, runs, why);
+    KERNEL_MXCSR.set(native_hook::fp::mxcsr());
+    // MinGW's longjmp can clear the flag, and the baseline answer uses a simple unweighted path.
+    // Make both cases exercise a flag set at the return to the Rust guard.
+    if done == 0 || !cfg!(target_feature = "fma") {
+        black_box(black_box(1.0f32) / black_box(3.0f32));
+    }
+    done
 }
 
 #[test]
 #[cfg(target_arch = "x86_64")]
 fn the_pass_keeps_the_callers_mxcsr_after_an_answer_or_a_late_decline() {
     let _g = test_start_pass(Mode::On);
-    pass::KERNEL.set(raises_a_flag);
+    pass::KERNEL.set(record_kernel_mxcsr);
     for decline in [false, true] {
         for entry in [native_hook::fp::DEFAULT, native_hook::fp::FLUSH | 0x04] {
             pass::forget_declined();
             let mut c = call(7);
+            if decline || cfg!(target_feature = "fma") {
+                // Normalizing a weighted accumulator divides by 0.75 before the observer or matrix build.
+                fake::write(GROUP + 16, &2u16.to_le_bytes());
+                fake::write(LAYER + 16, &0.75f32.to_le_bytes());
+                let blend_table = HEAP + 0xb00;
+                fake::write_u64(PASS_LIBRARY.blend_table_cell, blend_table);
+                fake::write_u64(blend_table, PASS_LIBRARY.blend_quaternions);
+            }
             if decline {
                 pose_observer(true);
             }
@@ -877,6 +900,9 @@ fn the_pass_keeps_the_callers_mxcsr_after_an_answer_or_a_late_decline() {
             // SAFETY: this is the test thread's original word.
             unsafe { native_hook::fp::set_mxcsr(caller) };
             assert_eq!(answered, i32::from(!decline));
+            if !decline && cfg!(target_feature = "fma") {
+                assert_ne!(KERNEL_MXCSR.get() & 0x20, 0, "the weighted kernel raised the precision flag");
+            }
             assert_eq!(after, entry, "entered at {entry:#x}, declined {decline}");
         }
     }

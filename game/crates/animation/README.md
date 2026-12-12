@@ -128,8 +128,8 @@ A nondefault method leaves the primary part to the game. When the pass answers, 
 matrices itself. When it declines, the lifted primary part runs with the leaf hooks as `HOS_NATIVE_ANIMATION` says.
 
 A worker lends the kernel a 1 MiB aligned store and room for 16,384 runs. The worker reserves as many destination
-pointers. It allocates these fallibly after the code, FPCR and declined-model checks. The kernel reads guest spans
-in place and stages its writes in that store.
+pointers. It allocates these fallibly after the code, FPCR and declined-model checks. The kernel initializes the
+scratch bytes and run entries it uses, reads guest spans in place and stages its writes in the store.
 The host checks each span against the guest window and excludes the running routine's stack frames.
 Before publishing anything, the hook checks every run's source and size. It resolves the destinations as one
 enclosing range outside the image and the stack frames when possible, or validates each destination separately.
@@ -138,13 +138,13 @@ status bytes that land in either argument header, marks the written pages and re
 The jump then reaches the secondary part. A decline
 returns zero and the translated primary part executes on the original memory. The pending list, secondary
 targets and material records execute in the game on both paths. The kernel runs inside
-`native_hook::fp::at_default`, which may leave a sticky flag the kernel raised.
+`native_hook::fp::at_default`. The hook restores the caller's MXCSR, including its exception flags, after either outcome.
 
 The decline memory keys on the model, binding source and primary mask bit. An empty table skips the hash and
 key lookup. A persistent decline skips seven
 matching calls before retry. A transient decline retries on the next call. In plain mode `HOS_AB` may flip
-the switch. Pass counters are collected in check mode. Setting `HOS_NATIVE_ANIMATION_PASS=0` installs neither
-pass callback.
+the switch. Check mode counts all pass outcomes. Plain mode counts scratch reservation failures in the shutdown
+decline line. Setting `HOS_NATIVE_ANIMATION_PASS=0` disables the pass callbacks.
 
 **Check mode.** Run a check build with `HOS_NATIVE_ANIMATION_PASS=check`. The jump callback stages the expected
 bytes without publishing them, snapshots possible destinations from the input graph, and returns zero. The same

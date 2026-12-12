@@ -117,13 +117,15 @@ pub(crate) enum Reason {
     Patched,
     /// The model pass: the same model's last pass was declined, and this is not the call that tries it again.
     Again,
+    /// The model pass: the worker could not reserve the scratch it lends the kernel.
+    PassScratch,
     /// The kernel's reason, by its code.
     Kernel(i32),
 }
 
 const NAMED: usize = 7;
 /// The hook's own reasons.
-const HOOK_REASONS: usize = 8;
+const HOOK_REASONS: usize = 9;
 /// The most codes a kernel has ([`ffi::PASS_WHY`]).
 const KERNEL_CODES: usize = 10;
 /// The hook's reasons, then one a kernel code, then the codes outside the kernel's list.
@@ -142,6 +144,7 @@ impl Reason {
                 Reason::Multiply => 5,
                 Reason::Patched => 6,
                 Reason::Again => 7,
+                Reason::PassScratch => 8,
                 Reason::Kernel(k) => {
                     HOOK_REASONS + usize::try_from(k).ok().filter(|&k| k < KERNEL_CODES).unwrap_or(KERNEL_CODES)
                 }
@@ -158,6 +161,7 @@ impl Reason {
             5 => ("path: the blender's multiplicative scale mode", Class::Call),
             6 => ("code: patched or unknown code", Class::Call),
             7 => ("again: the model's last pass declined, tried again every 8th call", Class::Call),
+            8 => ("memory: could not reserve model pass scratch", Class::Call),
             c => {
                 let names = k.kernel_why();
                 (names.get(c - HOOK_REASONS).copied().unwrap_or(ffi::NO_REASON), Class::Kernel)
@@ -170,6 +174,13 @@ impl Reason {
 /// The log's clock, the first-mismatch flag and the mismatches (added at once, from any thread).
 /// The log's clock and the first-mismatch flag.
 static TOTALS: Totals<PIECES, COUNTS> = Totals::new();
+static PASS_SCRATCH_FAILURES: AtomicI64 = AtomicI64::new(0);
+
+/// Record this rare decline without allocating a worker's statistics table during a memory failure.
+#[cold]
+pub(crate) fn pass_scratch_failure() {
+    PASS_SCRATCH_FAILURES.fetch_add(1, Ordering::Relaxed);
+}
 
 /// Every count of every piece.
 type Counts = [[i64; COUNTS]; PIECES];
@@ -356,6 +367,11 @@ fn snapshot() -> Counts {
         // SAFETY: a live table, not freed while it is in the registry (its owner removes it under this lock first).
         unsafe { &*l.0 }.read(&mut t);
     }
+    let failures = PASS_SCRATCH_FAILURES.load(Ordering::Relaxed);
+    let pass = &mut t[Piece::Pass as usize];
+    for slot in [S::Calls as usize, S::Lifted as usize, Reason::PassScratch.slot()] {
+        pass[slot] += failures;
+    }
     t
 }
 
@@ -456,6 +472,7 @@ pub(crate) fn reset() {
         }
     }
     drop(r);
+    PASS_SCRATCH_FAILURES.store(0, Ordering::Relaxed);
     PENDING_COUNTS.with_borrow_mut(|t| *t = [[0; COUNTS]; PIECES]);
     CALLS.set(0);
     TOTALS.reset();
