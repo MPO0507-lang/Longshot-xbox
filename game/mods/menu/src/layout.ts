@@ -53,6 +53,8 @@ export const TABS: readonly Panel[] = [
     { heading: "output", label: "Output" },
     { heading: "framegen", label: "Frame generation" },
     { heading: "crt", label: "CRT filter" },
+    // (brightness, contrast, saturation and gamma, for a screen that shows the game too dark or too flat)
+    { heading: "picture", label: "Picture" },
     { heading: "accessibility", label: "Accessibility" },
   ] },
   // (how the 3D is drawn: Global's rows for the whole game (the preset, the profile, the frame rate cap, the FPS
@@ -98,6 +100,8 @@ export const TABS: readonly Panel[] = [
     { heading: "general", label: "General" },
     { link: "discord_settings", opens: "discord_settings", label: "Discord status", before: "bug_report", order: 650,
       help: "Opens the Discord status page: the status's text, its picture and the picture's text, the Discord application it shows as, and whether other mods may set it. The Discord status mod's switch is its line on the Mods tab." },
+    // (the Progress window's settings, under their own heading at the tab's end, as Controls groups its own)
+    { heading: "progress", label: "Progress" },
   ] },
   { key: "audio", label: "Audio", entries: [
     { link: "controller_speaker", opens: "controller_speaker", label: "Controller speaker", after: "audio_output",

@@ -402,7 +402,8 @@ const PLACED: Record<string, readonly string[]> = {
     "# screen", "fullscreen", "fullscreen_monitor", "fullscreen_mode", "vsync", "hdr", "> hdr_custom", "# output",
     "ultrawide", "output_res", "custom_output_size", "upscaling", "nvidia_reflex", "amd_anti-lag_2", "# framegen",
     "frame_generation", "frame_generation_multiplier", "frame_generation_target", "frame_generation_by",
-    "dlss_fg_through", "# crt", "crt_filter", "crt_lines", "# accessibility", "colour_vision",
+    "dlss_fg_through", "# crt", "crt_filter", "crt_lines", "# picture", "picture_brightness", "picture_contrast",
+    "picture_saturation", "picture_gamma", "# accessibility", "colour_vision",
   ],
   hdr_custom: [
     "hdr_paper_white", "hdr_peak_brightness", "hdr_contrast", "hdr_tone_mapper",
@@ -432,7 +433,7 @@ const PLACED: Record<string, readonly string[]> = {
     "menu_size", "compact_menu", "menu_theme", "game_language", "menu_language", "# general", "game_speed",
     "fast_forward_trigger", "fast_forward_speed", "pause_in_background", "field_of_view", "text_speed", "text_size",
     "skip_title_screen", "save_autosaves", "area_name_banner", "skip_opening", "> discord_settings", "bug_report", "save",
-    "restart", "quit",
+    "restart", "quit", "# progress", "progress_open", "progress_corner", "progress_marks", "progress_marks_distance",
   ],
   hud_custom: [
     "hud_health_x", "hud_health_y", "hud_health_scale", "hud_buttons_x", "hud_buttons_y", "hud_buttons_scale",
@@ -846,16 +847,16 @@ export default {
       "controls_page", "menu_shortcut", "controller", "motion", "keyboard_mouse"],
       "before and after a link, each in its order; a loop at the top's end");
     assert.deepEqual(keys("display"), ["quality_preset", "screen", "hdr_custom", "vsync", "crt_filter", "crt_lines",
-      "output", "framegen", "crt", "accessibility", "late"],
+      "output", "framegen", "crt", "picture", "accessibility", "late"],
       "the page's top, its sections' ends in order (the headings are the layout's), a row after a row");
     assert.deepEqual(keys("graphics_post"), ["reshade_preset"], "a section a page holds: its rows on that page");
     assert.equal(out.find((d) => d.key === "crt_lines")?.section, "screen", "an anchored row in its anchor's section");
     assert.equal(out.find((d) => d.key === "late")?.section, "accessibility",
       "a section the page has not: the page's end");
     assert.deepEqual(keys("gameplay"), ["area_name_banner", "fps_counter_size", "hud", "hud_custom", "interface",
-      "general", "discord_settings"],
+      "general", "discord_settings", "progress"],
       "an anchor not on the page: none (each link at its section's end: Customize HUD Placement's, after HUD layout; " +
-      "Discord status's, before Bug report)");
+      "Discord status's, before Bug report; the Progress heading after)");
     assert.ok(!out.some((d) => d.key === "lost"), "a page the menu has not: not shown");
     assert.deepEqual(out.filter((d) => d.kind === "tab").map((d) => d.key), TABS.map((t) => t.key), "the tabs first");
   },

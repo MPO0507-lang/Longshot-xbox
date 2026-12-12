@@ -108,7 +108,9 @@ Longshot.exe mod pack
 GitHub or GitLab release's file is a good place ([the CI below](#example-ci-a-release-from-a-tag) does it). The content
 hash is the same for the folder, the package and the commit ([the content hash](publishing.md#the-content-hash)).
 **Never change a file once it is submitted**: the index and every player's builder refuse one whose files differ
-from the hash. A package is at most 512 MiB.
+from the hash. A player's builder downloads a package of at most 8 GiB, and the mod's files unpacked from it are at most
+8 GiB too (each file at most 4 GiB). `mod pack` itself writes no Zip64, so the packages it makes are under 4 GiB: a mod
+larger than that is released as a git commit (its host's archive), or packed by another zip tool that writes Zip64.
 
 Every mod your mod requires (a dependency with no prefix, or `~`) must already be in the index: publish a library
 first, then the mod that needs it.
@@ -136,8 +138,9 @@ write it yourself, or let the website write it.
 4. Check the release. The preview is the index's own check: the id, version, permissions, licence, content hash, any
    problem that would refuse it, and whether a Big Bean must look at it first.
 5. For a mod new to the index, give its one-line summary and its tags (up to 8: `a-z`, `0-9` and `-`). Optionally
-   give an icon and up to 8 screenshots, at `https://` addresses you host (a file in your repository works): given
-   for a mod already in the index, they replace its pictures.
+   give an icon and up to 8 screenshots, at `https://` addresses you host (a file in your repository works): given for a
+   mod already in the index, they replace its pictures. (A mod's own `icon` and `images`, [its
+   listing](manifest.md#the-mods-listing), show once it is installed.)
 6. Open the pull request. The site opens it from your account, so the check judges it like any other.
 
 **Your mods**, on the site, lists your mods and your pull requests to the index.
