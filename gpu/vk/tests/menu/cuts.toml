@@ -121,3 +121,8 @@ parts = [{between = ["struct Pt {", "Pt lerp("]}, {block = "int arc_segments("},
 [paint_convex]
 source = "gpu/vk/vk_paint.cpp"
 block = "void List::AddConvexPolyFilled("
+
+[[ui_round_fill.mutant]]
+name = "coincident arc endpoints fold the fill fan"
+replace = [["!same_point(pts.back(), iv(p))", "true"]]
+output = "folded == 0"
