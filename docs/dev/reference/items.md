@@ -169,6 +169,13 @@ is patched in as the game loads), so an item or actor a mod's content declared i
 game's own dungeon items (`Item_Dungeon_SmallKey`, `Item_Dungeon_Map`, `Item_Dungeon_Compass`) are actors: in a Kokiri
 Forest chest they opened and were given, and the small key added to no dungeon's count there.
 
+In Mido's house, a mod's copy of the blue rupee (purple, worth seven) and of the Boomerang came out of chests with their
+own models, get messages and descriptions. The game shows an item's description (`_GetCaption`) after its get message:
+an item made with no description had none, and the chest's get box waited for it for ever, so content.item now gives
+it the item's name. A copy is given as the game gives what it copies: the rupee as seven green rupees, the Boomerang
+copy (no `slot`) as the Boomerang. The game's Boomerang chest opened after it showed the Boomerang and gave a blue rupee,
+the game's own rule for an item Link has: a randomizer that gives one item twice meets it.
+
 **What an event gives**: `rewards.gift`, in `OneShotAddOrRemovePouchContent`, turns the item an event action is about to
 give, by name, map and giver's placement, into another; `rewards.giftCount`, later in the same action, gives the gift's
 count. A giver's reward wins over a map's, a map's over one for any map. The giver is the action's owner's placement id

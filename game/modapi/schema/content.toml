@@ -107,6 +107,7 @@ export type ContentTree = {
 };
 export type ContentItem = ContentActor & {
   readonly name?: ContentLocalized;
+  /** The pause menu's and the get box's description (its `_Caption` and `_GetCaption`): its name when left out. */
   readonly description?: ContentLocalized;
   /** The get box's line when Link gets it (its `_GetMessage`): its name when left out. */
   readonly getMessage?: ContentLocalized;
