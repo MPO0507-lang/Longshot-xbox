@@ -1578,6 +1578,12 @@ bool overlaps(const Ranges* dirty, uint64_t a, uint64_t b) {
     return false;
 }
 
+// A drawn image may hold the only copy of untouched rows. A retry may have already
+// consumed a virtual page remap. Neither can safely use only the latest dirty bands.
+bool can_upload_part(const Texture& tex, bool whole) {
+    return !whole && tex.uploaded && !tex.image_empty && !tex.sparse && !tex.gpu_written && !tex.retry_frame;
+}
+
 /// The two sets of written ranges - what the GPU buffers covered, and what the CPU wrote since the last upload - as
 /// one list in order, touching and overlapping ranges merged: the upload and overlaps() read it in that order. A CPU
 /// range has to join the part, not wait for a later pass: the upload moves upload_gen past it, and after that nothing
@@ -2147,9 +2153,11 @@ bool upload_astc_gpu(Texture& tex, uint64_t total, const Ranges* dirty, uint64_t
     }
     std::vector<uint8_t> scratch;
     const int64_t stage_t0 = step_now();
+    uint64_t payload = 0;
     for (size_t k = 0; k < layers.size(); k++) {
         const uint64_t at = (uint64_t)layers[k] * layer_size + tail0;
         const uint64_t n = at < total ? std::min(tail, total - at) : 0;
+        payload += n;
         uint8_t* dest = s.data + k * stride;
         if (n) std::memcpy(dest, guest_bytes(tex.gpu + at, n, scratch), n);
         if (n < tail) std::memset(dest + n, 0, tail - n);
@@ -2164,7 +2172,6 @@ bool upload_astc_gpu(Texture& tex, uint64_t total, const Ranges* dirty, uint64_t
         ~RecordDone() { if (t0) step_ns[3].fetch_add(step_now() - t0 - out, std::memory_order_relaxed); }
     } record_done{record_t0, record_out};
     st_bytes += (int64_t)staged;
-    if (moved) *moved += staged;   // (whole layers, chosen by the ranges: what this path really takes)
     bc3_group_inside = true;   // (this upload's own upload_cmd() leaves the texel route's group pending: it may join it)
     struct GroupInside { ~GroupInside() { bc3_group_inside = false; } } group_inside;
     VkCommandBuffer cmd = upload_cmd();
@@ -2181,8 +2188,11 @@ bool upload_astc_gpu(Texture& tex, uint64_t total, const Ranges* dirty, uint64_t
     std::optional<GprofSpan> span;
     span.emplace(cmd, span_label);
     span->bytes = staged;
-    if (tex.bc && !tex.bc_resized && (!bc7_enabled() || is_bc5(tex)) && bc3t_ready())
-        return upload_texel_route(tex, cmd, s, stride, tail0, tail, layers, alignment, span, span_label, record_out);
+    if (tex.bc && !tex.bc_resized && (!bc7_enabled() || is_bc5(tex)) && bc3t_ready()) {
+        if (!upload_texel_route(tex, cmd, s, stride, tail0, tail, layers, alignment, span, span_label, record_out)) return false;
+        if (moved) *moved = payload;
+        return true;
+    }
     if (tex.bc) {
         if (!bc_scratch_layout(cmd, tex.bc_resized)) {
             astc_fail = "no memory for the BC3 scratch";
@@ -2367,6 +2377,7 @@ bool upload_astc_gpu(Texture& tex, uint64_t total, const Ranges* dirty, uint64_t
         }
     }
     group_flush();   // (the last group's levels)
+    if (moved) *moved = payload;
     st_astc++;
     return true;
 }
@@ -2380,6 +2391,44 @@ struct UnswizzlePush {
     int32_t destination[3];
     uint32_t bytes_per_block_log2, layer_stride, block_size, x_shift, block_height, block_height_mask, native_tiling;
 };
+void unswizzle_window(UnswizzlePush& pc, uint32_t first, uint32_t rows, uint32_t layer) {
+    pc.origin[1] = first;
+    pc.origin[2] = layer;
+    pc.destination[1] = (int32_t)first;
+    pc.destination[2] = (int32_t)layer;
+    pc.band_rows = rows;
+}
+
+// A whole level across all layers takes one dispatch. Otherwise batch adjacent
+// layers with identical row plans, including gaps where nothing needs uploading.
+template<class Dispatch>
+void unswizzle_windows(const LevelGeo& g, uint64_t stride, uint32_t layers, int bpb, const Ranges* dirty, Dispatch dispatch) {
+    const uint64_t end = g.offset + (layers - 1ull) * stride + g.swizzled;
+    if (!dirty || std::any_of(dirty->begin(), dirty->end(), [&](const auto& r) {
+            return r.first <= g.offset && r.second >= end;
+        })) {
+        dispatch(0, g.th, 0, layers);
+        return;
+    }
+    const RowGeom rg = row_geom(g, bpb);
+    std::vector<std::pair<uint32_t, uint32_t>> previous;
+    uint32_t start = 0;
+    auto flush = [&](uint32_t until) {
+        for (const auto& [row, count] : previous) {
+            const auto [first, blocks] = unswizzle_band(g, rg, row, count);
+            if (blocks) dispatch(first, blocks, start, until - start);
+        }
+    };
+    for (uint32_t layer = 0; layer < layers; ++layer) {
+        auto runs = dirty_runs(g, rg, g.offset + layer * stride, g.swizzled, bpb, dirty, false, nullptr);
+        if (runs == previous) continue;
+        flush(layer);
+        previous = std::move(runs);
+        start = layer;
+    }
+    flush(layers);
+}
+
 VkDescriptorSetLayout unsw_set = VK_NULL_HANDLE;
 VkPipelineLayout unsw_layout = VK_NULL_HANDLE;
 VkPipeline unsw_pipe = VK_NULL_HANDLE;
@@ -2613,7 +2662,6 @@ bool upload_unswizzle_gpu(Texture& tex, uint64_t total, const Ranges* dirty, uin
             any = overlaps(dirty, g.offset + (uint64_t)layer * tex.L.layer_size,
                            g.offset + (uint64_t)layer * tex.L.layer_size + g.swizzled);
         if (!any) continue;
-        const RowGeom rg = row_geom(g, tex.bpb);
         const uint64_t key = mix(0x5B1Cu, mix(level, (uint64_t)vf));
         const VkImageView view = cached_image_view(&tex, key, [&](VkResult* result) {
             return make_view(&tex, VK_IMAGE_VIEW_TYPE_2D_ARRAY, vf, VK_IMAGE_ASPECT_COLOR_BIT, level, 1, 0,
@@ -2638,35 +2686,15 @@ bool upload_unswizzle_gpu(Texture& tex, uint64_t total, const Ranges* dirty, uin
         w[1].pImageInfo = &ii;
         vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, unsw_layout, 0, 2, w);
         checkpoint_mark(cmd, tex.gpu, 'g');
-        if (!dirty) {   // (all of it: every layer in one dispatch, as before)
-            pc.origin[0] = pc.origin[1] = pc.origin[2] = pc.band_rows = g.th;
-            pc.destination[0] = pc.destination[1] = pc.destination[2] = 0;
+        unswizzle_windows(g, tex.L.layer_size, tex.layers, tex.bpb, dirty,
+                          [&](uint32_t first, uint32_t rows, uint32_t layer, uint32_t count) {
+            unswizzle_window(pc, first, rows, layer);
             vkCmdPushConstants(cmd, unsw_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
-            vkCmdDispatch(cmd, (g.tw + 31) / 32, (g.th + 31) / 32, tex.layers);
-            st_bytes += (int64_t)g.swizzled * tex.layers;
-            if (moved) *moved += (uint64_t)g.tw * g.th * tex.bpb * tex.layers;
-            continue;
-        }
-        // (longshot) a part of the level only: the shader reads at (invocation + origin) and writes at
-        // (invocation + destination), so the written block rows go in as both, one dispatch per layer and run,
-        // and the level's untouched rows are neither read nor written
-        for (uint32_t layer = 0; layer < tex.layers; layer++) {
-            const uint64_t src_off = g.offset + (uint64_t)layer * tex.L.layer_size;
-            if (src_off >= total) continue;
-            uint64_t taken = 0;
-            const auto runs = dirty_runs(g, rg, src_off, g.swizzled, tex.bpb, dirty, false, &taken);
-            if (runs.empty()) continue;
-            st_bytes += (int64_t)taken;
-            if (moved) *moved += taken;
-            for (const auto& [row0, nrow] : runs) {
-                const auto [first, blocks] = unswizzle_band(g, rg, row0, nrow);
-                if (!blocks) continue;
-                pc.origin[0] = 0, pc.origin[1] = first, pc.origin[2] = layer, pc.band_rows = blocks;
-                pc.destination[0] = 0, pc.destination[1] = (int32_t)first, pc.destination[2] = (int32_t)layer;
-                vkCmdPushConstants(cmd, unsw_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
-                vkCmdDispatch(cmd, (g.tw + 31) / 32, (blocks + 31) / 32, 1);
-            }
-        }
+            vkCmdDispatch(cmd, (g.tw + 31) / 32, (rows + 31) / 32, count);
+            const uint64_t bytes = (uint64_t)g.tw * rows * tex.bpb * count;
+            st_bytes += (int64_t)bytes;
+            if (moved) *moved += bytes;
+        });
     }
     full_barrier(cmd);
     descriptors_disturbed();
@@ -4090,6 +4118,7 @@ bool upload_inner(Texture& tex, const Ranges* dirty, uint64_t* moved) {
     // (the GPU's unswizzle reads guest memory as it is: not where the capture kept the storage as it was at its submit)
     if (!(tex.gpu < (1ull << 40) && memory_has_shadow(tex.gpu, total)) && upload_unswizzle_gpu(tex, total, dirty, moved))
         return up_route = UP_GPU, true;
+    if (moved) *moved = 0;   // Discard work from a GPU route that fell back to the CPU.
     const bool linear = nvn_tex_is_linear(&tex.d);
     int widen_from = 0;
     const VkFormat src_vf = tex.d.format ? vk_format(tex.nvn_format).format : tex.format;
@@ -5791,11 +5820,7 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
     static thread_local Ranges dirty;
     dirty.clear();
     static const bool gpu_write_whole = env_on("RX_VK_GPU_WRITE_WHOLE");   // (A/B: all of it again on a GPU write)
-    // (a buffer the GPU wrote over its storage, done since: what it wrote again. A bind marks its whole range written
-    // though the shader may touch less of it, and the game's scratch lands on the storage of a finalized target: the
-    // 2560x1440 ones took 15 MB a frame for a 1.75 MB bind. The MKW terrain's tiles lie in the bound ranges,
-    // so they are still filled. RX_VK_GPU_WRITE_WHOLE=1: all of it again, as before)
-    const bool gpu_part = !tex->image_empty && !gpu_write_whole && tex->uploaded && !tex->sparse;
+    const bool gpu_part = can_upload_part(*tex, gpu_write_whole);
     const uint64_t seen_before = tex->gpu_wrote_seen;
     const uint64_t gpu_dirty = tex->uploaded ? gpu_wrote_into(*tex, gpu_part ? &dirty : nullptr) : 0;
     const bool gpu_partial = gpu_dirty && gpu_part && !dirty.empty();
@@ -5924,6 +5949,7 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
                  tex->uploaded ? " again" : "");
         }
     }
+    static const bool gw_each = env_on("RX_VK_GPU_WRITE_LOG");
     if (up_ok) {
         if (gpu_dirty) {
             tex->gpu_wrote_seen = gpu_dirty;
@@ -5937,7 +5963,6 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
             st_gw_whole_bytes.fetch_add(whole, std::memory_order_relaxed);
             // (RX_VK_GPU_WRITE_LOG=1: one line per event, so a short scene or a single burst tells you the same
             // story as the running tally - the tally only speaks again every 50 events)
-            static const bool gw_each = env_on("RX_VK_GPU_WRITE_LOG");
             if (gw_each)
                 logf("vk: gpu-write upload #%u: %llu KB payload, %llu KB requested, %llu KB storage (%s)",
                      tex->id, (unsigned long long)(gw_moved >> 10), (unsigned long long)(ranges >> 10),
@@ -5969,7 +5994,7 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
             if (logged++ < 20 || (tex->guest_size > (4u << 20) && big[tex->gpu]++ < 3)) {
                 uint64_t part = 0, nz = 0, readable = 0;
                 for (const auto& r : dirty) part += r.second - r.first;
-                if (partial || gpu_partial) {   // (what was written again: how much of it is not zero, and in which levels)
+                if (partial || (gpu_partial && gw_each)) {   // (what was written again: how much of it is not zero, and in which levels)
                     std::vector<uint8_t> b;
                     char lv[96] = "";
                     int lvn = 0;
@@ -7049,11 +7074,8 @@ uint64_t gpu_wrote_into(const Texture& tex, Ranges* out) {
     }
     if (newest <= tex.gpu_wrote_seen) return 0;
     if (out) {
-        // A drawn image reports the first replacement. The upload covers every completed
-        // write since that draw, so acknowledge the last one only when the upload succeeds.
-        const uint64_t covered = mode == 1 ? gpu_wrote_btree.changed_ranges(lo, hi, tex.gpu_wrote_seen, drawn_id, *out)
-                                           : gpu_wrote.changed_ranges(lo, hi, tex.gpu_wrote_seen, drawn_id, *out);
-        newest = std::max(newest, covered);
+        if (mode == 1) gpu_wrote_btree.changed_ranges(lo, hi, tex.gpu_wrote_seen, *out);
+        else gpu_wrote.changed_ranges(lo, hi, tex.gpu_wrote_seen, *out);
     }
     return newest;
 }

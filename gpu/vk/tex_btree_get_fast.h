@@ -450,16 +450,8 @@ public:
         if (bi > 0) pending.erase(pending.begin(), pending.begin() + static_cast<std::ptrdiff_t>(bi));
     }
 
-    uint64_t changed_ranges(uint64_t lo, uint64_t hi, uint64_t since, uint32_t drawn_id, UploadRanges& out) const {
-        if (drawn_id) {
-            const auto& ranges = images[size_class(hi - lo)].ranges;
-            const std::pair<uint64_t, uint32_t> key{lo, drawn_id};
-            auto it = std::lower_bound(ranges.begin(), ranges.end(), key, image_less);
-            if (it == ranges.end() || it->lo != lo || it->id != drawn_id) return 0;
-            since = std::max(since, std::get<0>(it->draw));
-            if (it->first_write <= since || it->first_write > completed) return 0;
-        }
-        return finished_floor > since ? 0 : newest(lo, hi, 0, since, &out);
+    void changed_ranges(uint64_t lo, uint64_t hi, uint64_t since, UploadRanges& out) const {
+        if (finished_floor <= since) newest(lo, hi, 0, since, &out);
     }
 
     uint64_t newest(uint64_t lo, uint64_t hi, uint32_t drawn_id = 0,

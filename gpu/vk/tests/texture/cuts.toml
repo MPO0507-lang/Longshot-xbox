@@ -462,7 +462,8 @@ parts = [{block = "uint32_t widen_alpha(VkFormat f) {"}, {block = "void widen_ro
 
 [gpu_upload_rows]
 source = "gpu/vk/vk_texture.cpp"
-parts = [{between = ["struct LevelGeo {", "LevelGeo level_geo("]}, {between = ["void join_ranges(", "/// The view of one level the ASTC decoder"]}]
+parts = [{between = ["struct LevelGeo {", "LevelGeo level_geo("]}, {between = ["bool can_upload_part(", "/// The view of one level the ASTC decoder"]},
+         {between = ["struct UnswizzlePush {", "VkDescriptorSetLayout unsw_set"]}]
 
 [[gpu_upload_rows.mutant]]
 name = "ignore CPU dirt beside a GPU write"
@@ -475,3 +476,11 @@ between = ["    if (gl_GlobalInvocationID.y >= band_rows)", "    uvec3 pos ="]
 [[gpu_upload_limit.mutant]]
 name = "round the last band into the clean rows"
 replace = [["gl_GlobalInvocationID.y >= band_rows", "gl_GlobalInvocationID.y > band_rows"]]
+
+[[gpu_upload_rows.mutant]]
+name = "whole uploads read at the level height"
+replace = [["pc.origin[1] = first;", "pc.origin[1] = rows;"]]
+
+[[gpu_upload_rows.mutant]]
+name = "retry forgot remapped pages"
+replace = [[" && !tex.retry_frame;", ";"]]

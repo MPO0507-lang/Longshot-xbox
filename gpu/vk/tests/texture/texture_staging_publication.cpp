@@ -85,6 +85,7 @@ std::vector<VkBufferImageCopy> copies;
 std::atomic<int64_t> step_ns[8];
 int64_t step_now() { return 0; }
 #include "cut/tsp_astc_gather.inc"
+    if (moved) *moved = payload;
     consume(cmd);
     return true;
 }
@@ -105,7 +106,11 @@ int run(const std::string& test, bool is_coherent) {
     dev.props.limits.minStorageBufferOffsetAlignment = 256;
     if (test == "cpu") { cpu(37, 0x5b); cpu(513, 0xa7); require(flushes == 2, "one flush per completed slice"); }
     else if (test == "astc") {
-        cpu(37, 0x3c); require(upload_astc_gpu(tex, tex.L.layer_size * tex.layers, nullptr), "ASTC gathered layers published");
+        dev.props.limits.minStorageBufferOffsetAlignment = 1024;
+        uint64_t payload = 0;
+        cpu(37, 0x3c);
+        require(upload_astc_gpu(tex, tex.L.layer_size * tex.layers, nullptr, &payload), "ASTC gathered layers published");
+        require(payload == 3072 && st_bytes == 3584, "two layers exclude the alignment gap from payload");
         Ranges dirty{{tex.L.layer_size, tex.L.layer_size * 2}};
         require(upload_astc_gpu(tex, tex.L.layer_size * tex.layers, &dirty), "dirty layer published");
         require(flushes == 3, "ASTC flushes each gathered allocation slice");

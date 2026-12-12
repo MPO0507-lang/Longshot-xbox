@@ -317,9 +317,9 @@ template<class History>
 static void check_upload_ranges() {
     History h;
     using Runs = std::vector<std::pair<uint64_t, uint64_t>>;
-    auto ranges = [&](uint64_t since, uint32_t id = 0) {
+    auto ranges = [&](uint64_t since) {
         Runs out;
-        h.changed_ranges(100, 200, since, id, out);
+        h.changed_ranges(100, 200, since, out);
         return out;
     };
     h.watch(1, 100, 200);
@@ -330,20 +330,12 @@ static void check_upload_ranges() {
     h.record(190, 220, 5);
     h.complete(4);
     CHECK(h.newest(100, 200, 1) == 3);
-    Runs covered;
-    CHECK(h.changed_ranges(100, 200, 0, 1, covered) == 4);
-    CHECK(covered == Runs({{0, 10}}));
     CHECK(ranges(0) == Runs({{0, 10}, {20, 30}}));
     CHECK(ranges(4).empty());
     h.complete(5);
     CHECK(ranges(4) == Runs({{90, 100}}));
-    h.drew(1, 100, 200, 6);
-    h.record(155, 165, 6);
-    h.complete(6);
-    // The submission's merged records cannot distinguish writes before and after this draw.
-    CHECK(ranges(0, 1).empty());
 }
-TEST_CASE("GPU upload ranges clip and coalesce only completed writes after the draw") {
+TEST_CASE("GPU upload ranges clip and coalesce only completed writes") {
     check_upload_ranges<GpuWriteHistory>();
     check_upload_ranges<GpuWriteHistoryBTree>();
 }

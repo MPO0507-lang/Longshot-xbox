@@ -3,7 +3,50 @@
 #include "std_all.h"
 
 using Ranges = std::vector<std::pair<uint64_t, uint64_t>>;
+struct Texture {
+    bool uploaded = true, image_empty = false, sparse = false, gpu_written = false;
+    uint64_t retry_frame = 0;
+};
 #include "cut/gpu_upload_rows.inc"
+
+TEST_CASE("A draw, retry or kill switch keeps the whole upload") {
+    Texture t;
+    CHECK(can_upload_part(t, false));
+    CHECK_FALSE(can_upload_part(t, true));
+    t.gpu_written = true;
+    CHECK_FALSE(can_upload_part(t, false));
+    t.gpu_written = false;
+    t.retry_frame = 9;
+    CHECK_FALSE(can_upload_part(t, false));
+}
+
+TEST_CASE("Whole GPU uploads start at zero and identical layers share a dispatch") {
+    LevelGeo g{};
+    g.tw = 16;
+    g.th = 64;
+    g.swizzled = 4096;
+    Ranges full{{0, 64 * 4096}};
+    auto check = [&](const Ranges* dirty, unsigned y, unsigned rows, unsigned z, unsigned n) {
+        UnswizzlePush pc{};
+        unsigned calls = 0;
+        unswizzle_windows(g, 4096, 64, 4, dirty, [&](auto first, auto height, auto layer, auto count) {
+            ++calls;
+            unswizzle_window(pc, first, height, layer);
+            CHECK(pc.origin[0] == 0);
+            CHECK(pc.origin[1] == y);
+            CHECK(pc.origin[2] == z);
+            CHECK(pc.destination[1] == int(y));
+            CHECK(pc.destination[2] == int(z));
+            CHECK(pc.band_rows == rows);
+            CHECK(count == n);
+        });
+        CHECK(calls == 1);
+    };
+    check(nullptr, 0, 64, 0, 64);
+    check(&full, 0, 64, 0, 64);
+    Ranges two{{4608, 4610}, {8704, 8706}};
+    check(&two, 8, 8, 1, 2);
+}
 
 TEST_CASE("two short upload bands leave intervening and trailing texels alone") {
     LevelGeo g{};
