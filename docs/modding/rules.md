@@ -170,6 +170,9 @@ give gives, in place of the event's own count (**Preview**: not confirmed by a r
 rewards.add({ where: { gives: "Item_Bomb", map: "KokiriForest" }, give: { item: "Item_Bomb", count: 5 } });
 ```
 
+A chest's reward that has no item model of its own (a song) is still given (the song learned), with its own get
+text, while the chest shows a green rupee's model.
+
 A placement always gives one of its item, so a `count` on a placement's reward is an ArgumentError: give a bundle item
 (one the game counts as several) for more. `map` narrows it to one map, `giver` to one
 giver's placement id: an NPC whose own tree gives (a shopkeeper), else the actor that started the event that gives (a

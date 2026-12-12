@@ -152,11 +152,15 @@ from its own AI as its map is loaded: `OneShotActorHolderTryRequestCreateActorWi
 holder to make an actor by the file name the node reads. The site `rewards.content` sits in that node's execute, just
 after it stores the name's pointer in its frame (`CONTENT_NAME`) and before it asks the holder. A reward whose placement
 id is the node's owner's (the chest; read whether or not the save keeps the placement by its id, as a chest's record has
-the saved-by-id bit, bit 3 of its flags, clear) points that cell at a text of the reward's item, kept in the host's guest
-memory for the run. The game then makes that item as the chest's own: its model in the chest, the get animation and
+the saved-by-id bit, bit 3 of its flags, clear) points that cell at a text of the reward's item in the host's guest
+memory, made when the rewards' table is, from one pool for the run (each name once, at most 1,024 names). The game then makes that item as the chest's own: its model in the chest, the get animation and
 text, and what the item-get event gives. The node was found with a function-hit trace around a map's load: it ran once
 for each chest, and never while idle. Seen in a run on build e0f3ccfa (2026-12-11, Windows): Kokiri Forest's small
 chests in Mido's house and the Kokiri Sword's big chest showed and gave the reward; the unrewarded chest kept its own.
+Inside the Deku Tree (the same day), its chests, a map's and a compass's with their own get events among them, showed and
+gave theirs: an upgrade (the bigger Deku-nut bag, filling the bag as the game's own does), the Giant's Knife, the
+Boomerang. A reward with no item model of its own, a song (`Item_Melody_SariaSong`), was learned (played on an ocarina
+after), its get text the song's, while the chest showed a green rupee's model: the holder's fallback.
 
 **What an event gives**: `rewards.gift`, in `OneShotAddOrRemovePouchContent`, turns the item an event action is about to
 give, by name, map and giver's placement, into another; `rewards.giftCount`, later in the same action, gives the gift's
@@ -196,7 +200,7 @@ These cases still need in-game verification:
 - Grant queues stay separate on Linux and Steam Deck, with and without confinement, and when the Longshot Launcher
   starts a portable profile. A confined profile start of an older game still writes the user folder's queue.
 - A reward changes a pot's or an enemy's drop, its model and what reaches the pouch; an event's gift and its count
-  change. A chest's reward outside Kokiri Forest, and an item the game gives with no actor of its own, in a chest.
+  change. A chest that appears (on a switch or a room cleared) shows and gives its reward by place.
 - A shop's price set is the one shown and the one paid.
 - A cow's milk is replaced by a bottle rule's content.
 - A rupee rule scales gains of its reason, and the wallet's size still holds a scaled gain.
