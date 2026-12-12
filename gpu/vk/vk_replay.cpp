@@ -2943,7 +2943,9 @@ int feedback_index(uint64_t part, int parts) {
     static part_adaptive_fast::PartFeedback feedback;
     return feedback.choose(part, parts, [](uint64_t& sent, uint64_t& done) {
         if (!rec_timeline) return false;
-        sent = rec_seq_sent.load(std::memory_order_acquire);
+        // Only the recorder hand-off advances rec_seq_sent. Direct submits
+        // have already run under replay_mu by the time the next part starts.
+        sent = rec::parts_wanted() ? rec_seq_sent.load(std::memory_order_acquire) : rec_seq;
         return vkGetSemaphoreCounterValue(dev.device, rec_timeline, &done) == VK_SUCCESS;
     });
 }

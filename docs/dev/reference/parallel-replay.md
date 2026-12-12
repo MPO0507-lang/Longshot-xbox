@@ -62,8 +62,8 @@ pieces rather than many small ones.
 The render thread stays the one thread that runs jobs. For a big command buffer it first walks it with the state alone
 (the **part plan**): where its parts end, by `maybe_split`'s own rule (after each draw or dispatch, a part ends if the
 game's render pass is not open then and the part holds enough draws and dispatches: 32 for a submission's first part,
-then 120, then 240 and 512 with `RX_VK_PART_ADAPTIVE` on. The Radeon RX 580 Series on RADV defaults to off and
-keeps 120 after the first part. Other devices default to on. With the pass open the limit stays 512, and where parts may
+then 120, then 240 and 512 during the part plan check. Normal replay uses feedback by default on all GPUs.
+With the pass open the limit stays 512, and where parts may
 end only before a plain draw, at the next one rendering is not off for: a render condition, render enable off or
 rasterizer discard), and the state each part begins with (`NvnState`, the ubo generations kept beside it, and how many
 uniform updates come before it). Then one helper thread records the parts the render thread has not taken, each into a
@@ -139,9 +139,9 @@ skip-tail's; readback-early's are among the replay's own ends, not told apart, a
 `HOS_AB` run switching `RX_VK_PART_ADAPTIVE` between two parts of a command buffer (the walk keeps the mode the part it
 starts in has). A helper would take its cuts from the plan, not from `maybe_split`, so these only shift where parts end.
 
-### Experimental feedback
+### Feedback by default
 
-Set `RX_VK_PART_ADAPTIVE=feedback` (5) to keep the first two thresholds and choose later
+`RX_VK_PART_ADAPTIVE=feedback` (5) keeps the first two thresholds and chooses later
 ones from the number of submitted recordings still outstanding. At the minimum draw count,
 read the recording timeline once without waiting. Grow to twice the minimum at three
 outstanding recordings and to the maximum at five, shrinking below four and two. The third
@@ -149,6 +149,7 @@ part can at most double the minimum. With no timeline, stay at twice the minimum
 by the maximum. A submit held for batching can count as outstanding before it reaches the GPU.
 The part plan check uses the original ramp on both sides because it cannot predict future
 completion times. The ordinary pass boundaries and hard ceiling are unchanged.
+Set `RX_VK_PART_ADAPTIVE=1` for the original ramp or `0` for a fixed minimum after the first part.
 
 ## What is left
 

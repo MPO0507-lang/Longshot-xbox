@@ -31,16 +31,16 @@ inline bool ascii_eq_icase(const char* s, size_t len, const char* lit) noexcept 
 ///   "0", "off", "false", "no" (trimmed, case-insensitive) -> 0 (off)
 ///   "2", "check"              (trimmed, case-insensitive) -> 2 (parity check)
 ///   "5", "feedback" (trimmed, case-insensitive) -> 5 (recording backlog)
-///   unset, empty, or anything else                        -> 1 (on)
+///   unset or blank -> 5 (feedback), other values -> 1 (original ramp)
 inline int parse_part_adaptive_mode(const char* s) noexcept {
-    if (!s) return 1;
+    if (!s) return 5;
     size_t len = std::strlen(s);
     size_t lo = 0;
     while (lo < len && is_ascii_space(s[lo])) ++lo;
     while (len > lo && is_ascii_space(s[len - 1])) --len;
     const char* p = s + lo;
     const size_t n = len - lo;
-    if (n == 0) return 1;
+    if (n == 0) return 5;
     if (ascii_eq_icase(p, n, "0") || ascii_eq_icase(p, n, "off") ||
         ascii_eq_icase(p, n, "false") || ascii_eq_icase(p, n, "no"))
         return 0;

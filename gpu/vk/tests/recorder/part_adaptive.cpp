@@ -8,7 +8,8 @@
 using namespace mkwvk::part_adaptive_fast;
 
 TEST_CASE("parse_part_adaptive_mode") {
-    for (const char* v : {(const char*)nullptr, "", "   \t\r\n ", "1", "on", "TRUE", "other"}) CHECK(parse_part_adaptive_mode(v) == 1);
+    for (const char* v : {(const char*)nullptr, "", "   \t\r\n "}) CHECK(parse_part_adaptive_mode(v) == 5);
+    for (const char* v : {"1", "on", "TRUE", "other"}) CHECK(parse_part_adaptive_mode(v) == 1);
     for (const char* v : {"0", "off", "OFF", "Off", "false", "FALSE", "no", "NO", "  0\t", "\n off ", "  False  "}) CHECK(parse_part_adaptive_mode(v) == 0);
     for (const char* v : {"2", "check", "CHECK", "Check", "  2  ", "\tcheck\n"}) CHECK(parse_part_adaptive_mode(v) == 2);
 }

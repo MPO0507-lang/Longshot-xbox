@@ -196,7 +196,6 @@ static void print_policy(int k, const P& p) {
     if constexpr (requires(const P& dp) { dp.split_ub_flush; }) std::printf(" split_ub_flush=%d", (int)p.split_ub_flush); else std::printf(" split_ub_flush=-1");
     if constexpr (requires(const P& dp) { dp.native_float_add; }) std::printf(" native_float_add=%d", (int)p.native_float_add); else std::printf(" native_float_add=-1");
     if constexpr (requires(const P& dp) { dp.warp64; }) std::printf(" warp64=%d", (int)p.warp64); else std::printf(" warp64=-1");
-    if constexpr (requires(const P& dp) { dp.fixed_parts; }) std::printf(" fixed_parts=%d", (int)p.fixed_parts); else std::printf(" fixed_parts=-1");
     if constexpr (requires(const P& dp) { dp.mesh_shared_warp; }) std::printf(" mesh_shared_warp=%d", (int)p.mesh_shared_warp); else std::printf(" mesh_shared_warp=-1");
     if constexpr (requires(const P& dp) { dp.batch_submits; }) std::printf(" batch_submits=%d", (int)p.batch_submits); else std::printf(" batch_submits=-1");
     if constexpr (requires(const P& dp) { dp.mma_unroll_try; }) std::printf(" mma_unroll_try=%d", (int)p.mma_unroll_try); else std::printf(" mma_unroll_try=-1");
@@ -622,7 +621,7 @@ static int run_case(const char*) {
     }
     return 0;
 }
-static const std::vector<std::string> kBools = {"fetch_bounds", "nan_bits", "mesh_fallback_strict_fmul", "bc_copy_per_layer", "a2c_in_pipeline", "sparse_keep", "mirror_small", "bc_array_no_cube", "gather_offset", "frag_shuffle_fallback", "position_invariant", "mesh_no_optimizer", "amd_retry_no_optimizer", "amd_cloth_no_optimizer", "fault_gate_serial", "compute_gate_amd", "task_mesh_fallback", "intel_compile_gate", "compute_builds_serial", "pcache_fetch_lock", "split_before_draw", "astc_on_cpu", "inline_deku_web_loads", "networks_left_out", "dma_buf_imports", "nv_checkpoints", "maxwell_bc4_pass_split", "allowance_at_count_rule", "mirrors", "ub_snapshot", "split_ub_flush", "native_float_add", "warp64", "fixed_parts", "mesh_shared_warp", "batch_submits", "mma_unroll_try", "mma_stage_b_try", "cached_page_table", "global_table_loop", "occ_copy", "intel_side_by_side_auto", "fsr4_tune", "fsr4_arrays_to_buffer", "fsr4_postpass_wave64", "fsr4_compact_builds", "gpu_clock_adapt", "readback_late_newest", "acquire_ahead", "present_gate", "vsync_auto_fifo", "pcache_small_pc", "bc_small_runs", "small_vram_textures", "astc_bc_all", "room_in_blocks_rule", "squeeze_damped", "linux_hold_caps_budget", "dlss_cnn", "auto_render_third", "rtx", "rdna4", "threaded_auto_render", "threaded_auto_recorder", "drop_modules_small_ram", "native_zstd_keep_core"};
+static const std::vector<std::string> kBools = {"fetch_bounds", "nan_bits", "mesh_fallback_strict_fmul", "bc_copy_per_layer", "a2c_in_pipeline", "sparse_keep", "mirror_small", "bc_array_no_cube", "gather_offset", "frag_shuffle_fallback", "position_invariant", "mesh_no_optimizer", "amd_retry_no_optimizer", "amd_cloth_no_optimizer", "fault_gate_serial", "compute_gate_amd", "task_mesh_fallback", "intel_compile_gate", "compute_builds_serial", "pcache_fetch_lock", "split_before_draw", "astc_on_cpu", "inline_deku_web_loads", "networks_left_out", "dma_buf_imports", "nv_checkpoints", "maxwell_bc4_pass_split", "allowance_at_count_rule", "mirrors", "ub_snapshot", "split_ub_flush", "native_float_add", "warp64", "mesh_shared_warp", "batch_submits", "mma_unroll_try", "mma_stage_b_try", "cached_page_table", "global_table_loop", "occ_copy", "intel_side_by_side_auto", "fsr4_tune", "fsr4_arrays_to_buffer", "fsr4_postpass_wave64", "fsr4_compact_builds", "gpu_clock_adapt", "readback_late_newest", "acquire_ahead", "present_gate", "vsync_auto_fifo", "pcache_small_pc", "bc_small_runs", "small_vram_textures", "astc_bc_all", "room_in_blocks_rule", "squeeze_damped", "linux_hold_caps_budget", "dlss_cnn", "auto_render_third", "rtx", "rdna4", "threaded_auto_render", "threaded_auto_recorder", "drop_modules_small_ram", "native_zstd_keep_core"};
 static const std::vector<std::string> kNums = {"equal_depth_bias", "mesh_mode", "fallback_phi_limit", "retired_mode", "idle_import_high_pct", "import_chunk_mb", "texture_budget", "mirror_budget", "target_pool_mb", "compact_min_free", "wb_shadow_cap", "cap_spare_max", "staging_keep", "image_blocks_at_start", "vma_block", "target_block", "count_line_pct", "auto_tier", "workers", "capture_helpers", "texture_threads", "texture_gather_threads", "program_workers_in_play", "replay_queue_priority"};
 struct WantPc { const char* name; std::vector<std::string> on; std::vector<long long> num; bool nvidia_windows; };
 static const std::vector<WantPc> kPcs = {
@@ -635,7 +634,7 @@ static const std::vector<WantPc> kPcs = {
     {"Radeon AI PRO R9700, AMD's proprietary driver on Linux (AMDGPU-PRO)", {"acquire_ahead", "fetch_bounds", "networks_left_out", "gather_offset", "frag_shuffle_fallback", "position_invariant", "mesh_no_optimizer", "fault_gate_serial", "compute_gate_amd", "dma_buf_imports", "allowance_at_count_rule", "mirrors", "split_ub_flush", "warp64", "mma_unroll_try", "fsr4_tune", "room_in_blocks_rule", "rdna4", "threaded_auto_render", "threaded_auto_recorder"}, {0, 0, 0, 1, 85, 4, 11000, 3072, 768, 128, 1912, -1, 256, 24, 64, 32, 97, 5, 6, 4, 8, 6, 4, 0}, false},
     {"RX 6800 XT, RADV", {"bc_small_runs", "acquire_ahead", "fetch_bounds", "networks_left_out", "gather_offset", "position_invariant", "dma_buf_imports", "allowance_at_count_rule", "mirrors", "split_ub_flush", "warp64", "batch_submits", "mma_unroll_try", "mma_stage_b_try", "fsr4_tune", "room_in_blocks_rule", "threaded_auto_render", "threaded_auto_recorder"}, {0, 2, 0, 1, 85, 4, 11000, 3072, 768, 128, 2000, -1, 256, 24, 64, 32, 97, 5, 6, 4, 8, 6, 4, 0}, false},
     {"RX 9070 XT, RADV", {"acquire_ahead", "bc_small_runs", "fetch_bounds", "networks_left_out", "gather_offset", "position_invariant", "dma_buf_imports", "allowance_at_count_rule", "mirrors", "split_ub_flush", "warp64", "mma_unroll_try", "mma_stage_b_try", "fsr4_tune", "room_in_blocks_rule", "rdna4", "threaded_auto_render", "threaded_auto_recorder"}, {0, 2, 0, 1, 85, 4, 11000, 3072, 768, 128, 1912, -1, 256, 24, 64, 32, 97, 5, 6, 4, 8, 6, 4, 0}, false},
-    {"RX 580 (8 GB), RADV on GCN", {"bc_small_runs", "acquire_ahead", "fetch_bounds", "networks_left_out", "gather_offset", "position_invariant", "dma_buf_imports", "allowance_at_count_rule", "mirrors", "split_ub_flush", "warp64", "fixed_parts", "mma_unroll_try", "fsr4_tune", "astc_bc_all", "room_in_blocks_rule", "squeeze_damped", "dlss_cnn", "threaded_auto_render", "threaded_auto_recorder", "drop_modules_small_ram"}, {0, 2, 50000, 1, 85, 4, 4778, 2048, 666, 125, 1000, -1, 256, 12, 32, 16, 97, 1, 2, 2, 4, 4, 2, 0}, false},
+    {"RX 580 (8 GB), RADV on GCN", {"bc_small_runs", "acquire_ahead", "fetch_bounds", "networks_left_out", "gather_offset", "position_invariant", "dma_buf_imports", "allowance_at_count_rule", "mirrors", "split_ub_flush", "warp64", "mma_unroll_try", "fsr4_tune", "astc_bc_all", "room_in_blocks_rule", "squeeze_damped", "dlss_cnn", "threaded_auto_render", "threaded_auto_recorder", "drop_modules_small_ram"}, {0, 2, 50000, 1, 85, 4, 4778, 2048, 666, 125, 1000, -1, 256, 12, 32, 16, 97, 1, 2, 2, 4, 4, 2, 0}, false},
     {"RX Vega 64 (8 GB), RADV on GFX9", {"bc_small_runs", "acquire_ahead", "fetch_bounds", "networks_left_out", "gather_offset", "position_invariant", "dma_buf_imports", "allowance_at_count_rule", "mirrors", "split_ub_flush", "warp64", "batch_submits", "mma_unroll_try", "fsr4_tune", "astc_bc_all", "room_in_blocks_rule", "squeeze_damped", "dlss_cnn", "threaded_auto_render", "threaded_auto_recorder", "drop_modules_small_ram"}, {0, 2, 0, 1, 85, 4, 4769, 2044, 658, 123, 987, -1, 256, 12, 32, 16, 97, 1, 2, 2, 4, 4, 2, 0}, false},
     {"Steam Deck (LCD), RADV", {"bc_small_runs", "acquire_ahead", "fetch_bounds", "networks_left_out", "gather_offset", "position_invariant", "dma_buf_imports", "allowance_at_count_rule", "split_ub_flush", "warp64", "batch_submits", "mma_unroll_try", "mma_stage_b_try", "fsr4_tune", "gpu_clock_adapt", "readback_late_newest", "small_vram_textures", "astc_bc_all", "squeeze_damped", "linux_hold_caps_budget", "dlss_cnn", "threaded_auto_render", "threaded_auto_recorder", "drop_modules_small_ram"}, {0, 2, 0, 1, 85, 16, 2560, 1792, 566, 106, 512, -1, 256, 0, 32, 16, 90, 1, 2, 2, 4, 4, 2, 0}, false},
     {"RX 6800, AMDVLK", {"acquire_ahead", "fetch_bounds", "networks_left_out", "gather_offset", "position_invariant", "mesh_no_optimizer", "dma_buf_imports", "allowance_at_count_rule", "mirrors", "split_ub_flush", "warp64", "fsr4_tune", "room_in_blocks_rule", "threaded_auto_render", "threaded_auto_recorder"}, {0, 0, 0, 1, 85, 4, 11000, 3072, 768, 128, 2000, -1, 256, 24, 64, 32, 97, 5, 4, 4, 6, 6, 3, 0}, false},
@@ -1008,23 +1007,6 @@ std::string joined(const std::vector<std::pair<int, std::string>>& lines, size_t
     return s;
 }
 }  // namespace
-
-TEST_CASE("fixed parts only on the measured RX 580 on RADV") {
-    DeviceFacts f{};
-    f.vendor_id = 0x1002;
-    f.driver_id = VK_DRIVER_ID_MESA_RADV;
-    f.device_id = 0x67df;
-    f.device_name = "AMD Radeon RX 580 Series (RADV POLARIS10)";
-    f.device_type = VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
-    f.storage_io16 = false;
-    CHECK(device_policy(f).fixed_parts);
-    SUBCASE("same PCI id on an RX 480") { f.device_name = "AMD Radeon RX 480 Graphics (RADV POLARIS10)"; }
-    SUBCASE("other PCI id") { f.device_id = 0x6fdf; }
-    SUBCASE("other driver") { f.driver_id = VK_DRIVER_ID_AMD_PROPRIETARY; }
-    SUBCASE("16-bit stage IO") { f.storage_io16 = true; }
-    SUBCASE("integrated") { f.device_type = VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU; }
-    CHECK_FALSE(device_policy(f).fixed_parts);
-}
 
 TEST_CASE("every PC's DevicePolicy, field by field; the Maxwell draw hook; a PC nothing is known of") {
     const Out& o = fixture();
