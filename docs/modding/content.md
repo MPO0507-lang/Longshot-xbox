@@ -188,8 +188,8 @@ the song: learned when given, with its own text.
 changeActor({ actor: "Item_Melody_SariaSong", model: modelOf("Item_Ocarina_Fairy") });
 ```
 
-A copy of a song (`item({ from: "Item_Melody_ZeldaLullaby" })`) is not that song: a chest that gave one in a game run
-showed the copy's model, then its get event hung, and no song was learned.
+A new item copied from a song (an `item()` whose `from` is `Item_Melody_ZeldaLullaby`) is not that song: in a game run,
+a chest that gave one showed the copy's model, then its get event hung, and no song was learned.
 
 ## Components
 
