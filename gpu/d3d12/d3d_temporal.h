@@ -30,6 +30,12 @@ int temporal_xess_here();
 /// temporal_retry)
 bool temporal_xess_runs();
 
+/// (any thread) The same of AMD FSR 3.1, which is built in
+bool temporal_fsr3_runs();
+
+/// (any thread) The upscaler the row chose runs here: XeSS or FSR 3.1, whose depth and motion XeSS-FG takes
+bool temporal_draws();
+
 /// (any thread: the menu's, as the Upscaler row or the Render resolution changes) A failed XeSS tried again at the next
 /// gameplay upscale, as the Vulkan back end's temporal_reset_failure
 void temporal_retry();

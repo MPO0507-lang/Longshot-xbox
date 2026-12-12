@@ -71,6 +71,13 @@ bool options_xess_native() {
     return env > 1 || (env < 0 && settings_now().dlss == ur::XESS_AA);
 }
 
+// (the Upscaler row's FSR 3.1; RX_VK_FSR over it, as on Vulkan, and RX_VK_XESS=1 over both)
+bool options_fsr3() {
+    const int env = mkwvk::xess_rules::env_mode(getenv("RX_VK_FSR"));
+    if (env == 0 || mkwvk::xess_rules::env_mode(getenv("RX_VK_XESS")) > 0) return false;
+    return env > 0 || settings_now().dlss == ur::FSR3;
+}
+
 bool options_upscaler_off() { return settings_now().dlss == ur::OFF; }
 
 // (a screen of the game's has every input: the Insert menu open, d3d_ui.cpp)

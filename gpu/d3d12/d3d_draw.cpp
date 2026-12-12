@@ -5305,15 +5305,15 @@ struct BuiltinPass {
     std::string name;
     Program p;
     Ref<ID3D12PipelineState> pso;
-    uint32_t srvs = 0, uavs = 0;
+    uint32_t srvs = 0, uavs = 0, cbvs = 0, samplers = 0;
 };
 
-BuiltinPass* builtin_pass(const char* name, const uint32_t* spv, size_t words, uint32_t srvs, uint32_t uavs) {
+BuiltinPass* builtin_pass(const char* name, const uint32_t* spv, size_t words, uint32_t srvs, uint32_t uavs, uint32_t cbvs, int samplers) {
     static std::unordered_map<const uint32_t*, std::unique_ptr<BuiltinPass>> made;   // (by its SPIR-V: once a shader)
     if (const auto it = made.find(spv); it != made.end()) return it->second->pso ? it->second.get() : nullptr;
     std::unique_ptr<BuiltinPass>& b = made[spv];
     b = std::make_unique<BuiltinPass>();
-    b->name = name, b->srvs = srvs, b->uavs = uavs;
+    b->name = name, b->srvs = srvs, b->uavs = uavs, b->cbvs = cbvs, b->samplers = samplers < 0 ? srvs : (uint32_t)samplers;
     std::string why;
     if (!builtin_program(spv, words, b->p, why)) {
         logf("d3d12: %s does not translate: %s", name, why.c_str());
@@ -5321,8 +5321,9 @@ BuiltinPass* builtin_pass(const char* name, const uint32_t* spv, size_t words, u
     }
     const Stage& st = b->p.stages[0];
     // (a sampled texture's sampler takes the texture's register: as many samplers as textures)
-    if (st.count[kCbv] || st.count[kSrv] != srvs || st.count[kUav] != uavs || st.count[kSampler] != srvs) {
-        logf("d3d12: %s's registers are not %u textures and %u images (%u, %u, %u, %u)", name, srvs, uavs, st.count[kCbv],
+    if (st.count[kCbv] != cbvs || st.count[kSrv] != srvs || st.count[kUav] != uavs || st.count[kSampler] != b->samplers) {
+        logf("d3d12: %s's registers are not %u textures, %u images, %u constant buffers and %u samplers (constant buffers %u, "
+             "textures %u, images %u, samplers %u)", name, srvs, uavs, cbvs, b->samplers, st.count[kCbv],
              st.count[kSrv], st.count[kUav], st.count[kSampler]);
         return nullptr;
     }
@@ -5338,21 +5339,33 @@ BuiltinPass* builtin_pass(const char* name, const uint32_t* spv, size_t words, u
 }
 
 bool builtin_dispatch(BuiltinPass* b, const std::function<bool(const D3D12_CPU_DESCRIPTOR_HANDLE* at)>& fill,
-                      const D3D12_SAMPLER_DESC* samplers, const void* push, uint32_t push_bytes, uint32_t gx, uint32_t gy) {
-    if (!b || !b->pso || push_bytes > kPushWords * 4 || b->srvs + b->uavs > 16 || !gx || !gy) return false;
+                      const D3D12_SAMPLER_DESC* samplers, const void* push, uint32_t push_bytes, uint32_t gx, uint32_t gy,
+                      const BuiltinConstants* constants) {
+    if (!b || !b->pso || push_bytes > kPushWords * 4 || b->srvs + b->uavs > 16 || !gx || !gy || (b->cbvs && !constants)) return false;
     if (!setup()) return false;
     Tables t;
     const uint32_t n = b->srvs + b->uavs;
     const bool taken = take_all([&] {
         t = Tables{};
-        t.n[kSrv] = t.n[kSampler] = b->srvs;
+        t.n[kCbv] = b->cbvs;
+        t.n[kSrv] = b->srvs;
         t.n[kUav] = b->uavs;
-        t.first = views.alloc(n, 1);
+        t.n[kSampler] = b->samplers;
+        t.first = views.alloc(b->cbvs + n, 1);
         if (t.first == kNone) return false;
+        for (uint32_t k = 0; k < b->cbvs; k++) {
+            ID3D12Resource* buffer = nullptr;
+            uint64_t offset = 0;
+            const uint32_t size = (constants[k].bytes + 255) & ~255u;
+            uint8_t* p = ring_upload(size, 256, &buffer, &offset);
+            if (!p) return false;
+            std::memcpy(p, constants[k].data, constants[k].bytes);
+            cbv_at(buffer->GetGPUVirtualAddress() + offset, size, view_at(t.first + k));
+        }
         D3D12_CPU_DESCRIPTOR_HANDLE at[16];
-        for (uint32_t k = 0; k < n; k++) at[k] = view_at(t.first + k);
+        for (uint32_t k = 0; k < n; k++) at[k] = view_at(t.first + b->cbvs + k);
         if (!fill(at)) return false;
-        if (b->srvs) t.samplers = sampler_table(samplers, b->srvs);
+        if (b->samplers) t.samplers = sampler_table(samplers, b->samplers);
         return true;
     });
     if (!taken) return false;

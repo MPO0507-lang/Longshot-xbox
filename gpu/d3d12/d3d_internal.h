@@ -201,13 +201,21 @@ bool astc_decode_bc(ID3D12Resource* res, ID3D12Resource* buf, uint64_t offset, u
 struct BuiltinPass;
 /// (d3d_draw.cpp, replay_mu) spv translated and its pipeline made, the first time: null when it does not translate or its registers
 /// are not `srvs` sampled textures (each with its sampler) and `uavs` storage images, with no constant buffer (logged once)
-BuiltinPass* builtin_pass(const char* name, const uint32_t* spv, size_t words, uint32_t srvs, uint32_t uavs);
+/// With cbvs or samplers given: that many constant buffers, and samplers of their own (s0 on, not a texture's each)
+BuiltinPass* builtin_pass(const char* name, const uint32_t* spv, size_t words, uint32_t srvs, uint32_t uavs, uint32_t cbvs = 0,
+                          int samplers = -1);
+/// What one of a pass's constant buffers holds, copied as the dispatch is recorded
+struct BuiltinConstants {
+    const void* data = nullptr;
+    uint32_t bytes = 0;
+};
 /// (d3d_draw.cpp, replay_mu) One dispatch of b on the open list: views(at) makes its views, its textures' at at[0..srvs) and its
 /// images' at at[srvs..srvs + uavs), in register order (false: refused, nothing recorded); samplers, its textures' samplers in
 /// the same order; push, its push constants (at most the root's 24 words); groups gx x gy. Its stores are made visible after it
 /// (a UAV barrier). Taking the views may send the open list to the GPU: cmd() is another list after it. false: not recorded
 bool builtin_dispatch(BuiltinPass* b, const std::function<bool(const D3D12_CPU_DESCRIPTOR_HANDLE* at)>& views,
-                      const D3D12_SAMPLER_DESC* samplers, const void* push, uint32_t push_bytes, uint32_t gx, uint32_t gy);
+                      const D3D12_SAMPLER_DESC* samplers, const void* push, uint32_t push_bytes, uint32_t gx, uint32_t gy,
+                      const BuiltinConstants* constants = nullptr);   // (constants: as many as its cbvs)
 /// (d3d_draw.cpp, replay_mu) Another library recorded on the open list (Intel's XeSS: its own descriptor heaps, root signature and
 /// pipelines): what the back end keeps of what is set on the list is forgotten, the next draw or dispatch sets all of it again
 void list_state_lost();

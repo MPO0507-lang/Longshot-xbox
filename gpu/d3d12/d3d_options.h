@@ -20,6 +20,7 @@ const LsSettings& settings_at_start();
 std::string options_summary();
 bool options_xess();
 bool options_xess_native();
+bool options_fsr3();
 bool options_upscaler_off();
 int options_framegen();
 void options_vsync_present(int row, bool tearing, unsigned* sync, bool* tear);

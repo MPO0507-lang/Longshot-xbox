@@ -84,7 +84,7 @@ def main():
         if use % value not in source:
             raise SystemExit("the shader does not read %s as %d" % (name, value))
     chain = (D3D12 / "d3d_temporal.cpp").read_text(encoding="utf-8")
-    order = [chain.find(s) for s in ("const bool prepped = prepare();", "actor_draw(actors);", "xess_execute(cmd_direct(), f)")]
+    order = [chain.find(s) for s in ("const bool prepped = prepare(s.depth);", "actor_draw(actors);", "xess_execute(cmd_direct(), f)")]
     if -1 in order or order != sorted(order) or "list_state_lost();" not in chain[order[1]:order[2]]:
         raise SystemExit("the characters' motion is not drawn between the camera's motion and XeSS: %s" % order)
     # (a view goes through the recorder's thread; own_list waits for it, and the list reads the target's view as it is set)

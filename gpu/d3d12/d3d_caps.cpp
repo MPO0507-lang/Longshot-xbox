@@ -2,7 +2,7 @@
 // (MkwVkRenderer.capabilities) and what the back end does now (renderer_status), as gpu/vk/settings/caps.cpp answers them
 // for Vulkan, and the display's refresh (display_refresh_mhz). Plain facts and reason codes; the words are the game's.
 // Here: the card, its memory, the display's refresh, Intel XeSS (its library found and a context made: d3d_temporal.cpp)
-// and Intel XeSS-FG's frame generation; the other upscalers are Vulkan's alone. Not answered yet: the lists the Vulkan
+// AMD FSR 3.1 (built in) and Intel XeSS-FG's frame generation; the other upscalers are Vulkan's alone. Not answered yet: the lists the Vulkan
 // back end fills itself (the ReShade presets, the menu's languages).
 #include "d3d_internal.h"
 #include "d3d_options.h"
@@ -65,6 +65,7 @@ int caps_fill(LsCapabilities* out) {
     temporal_probe();   // (XeSS asked after once, on a thread of its own: the generation moves on with its answer)
     uint32_t bits = LS_CAP_PRESENT_QUEUE | LS_CAP_MICROPHONE;
     if (temporal_xess_runs()) bits |= LS_CAP_XESS | LS_CAP_XESS_AA;
+    if (temporal_fsr3_runs()) bits |= LS_CAP_FSR3;
     // (another maker's card: both rows shown, locked below: XeSS-FG and XeLL are Intel's cards' alone here)
     if (!intel_gpu() || xefg_state() == 1 || (xefg_built() && intel_library_found("libxess_fg.dll"))) bits |= LS_CAP_FRAMEGEN;
     if (!intel_gpu() || intel_library_found("libxell.dll")) bits |= LS_CAP_XELL;
@@ -122,7 +123,7 @@ int status_fill(LsRendererStatus* out) {
     *out = LsRendererStatus{};
     out->size = sizeof(LsRendererStatus);
     out->layout = LS_CAPS_LAYOUT;
-    out->upscaler = options_xess() && temporal_xess_runs() ? LS_RUNNING_XESS : LS_RUNNING_NONE;
+    out->upscaler = !temporal_draws() ? LS_RUNNING_NONE : options_fsr3() ? LS_RUNNING_FSR : LS_RUNNING_XESS;
     out->menu_open = ui_modal() ? 1 : 0;
     out->input_held = ui_modal() ? 1 : 0;
     out->dynres_scale = 10000;
@@ -131,7 +132,7 @@ int status_fill(LsRendererStatus* out) {
     //  as the Vulkan back end's 4, DLSS paused: XeLL's row reads On through both, as XeSS-FG keeps it on)
     out->fg_maker = xefg_making() ? 5 : xefg_state() == 1 ? 6 : 0;
     // (the row's line, as #2040's framegen_note_for gave it: fg_note_for, d3d_options.h)
-    out->fg_note = (uint8_t)fg_note_for(settings_now().frame_generation, xefg_state(), options_xess() && temporal_xess_runs());
+    out->fg_note = (uint8_t)fg_note_for(settings_now().frame_generation, xefg_state(), temporal_draws());
     // (no LS_FG_WAITS_RESTART: the row turned on starts XeSS-FG at the next present, d3d_present.cpp swap_framegen)
     return 1;
 }

@@ -96,6 +96,7 @@ int settings_take(const LsSettings* now, const LsSettings* at_start);
 const LsSettings& settings_now();
 bool options_xess();
 bool options_xess_native();
+bool options_fsr3();
 bool options_upscaler_off();
 bool options_menu_open();
 bool options_framegen_env();
@@ -105,6 +106,8 @@ void temporal_probe();
 int temporal_xess_here();
 bool temporal_xess_runs();
 void temporal_retry();
+bool temporal_fsr3_runs();
+bool temporal_draws();
 void temporal_start();
 void temporal_follow();
 bool temporal_stretch();
@@ -133,8 +136,11 @@ namespace {
 @retry@
 @image@
 @scene@
+@engine@
 @chain@
 @st@
+@fsr3_on@
+@engine_name@
 @release_retired@
 @let_go@
 @stop@
@@ -143,6 +149,8 @@ namespace {
 @temporal_xess_here@
 @temporal_xess_runs@
 @temporal_retry@
+@temporal_fsr3_runs@
+@temporal_draws@
 @temporal_start@
 @temporal_follow@
 @temporal_stretch@
@@ -253,6 +261,27 @@ void row_run() {
     upscaler(ur::XESS);
     frame();
     expect(d3d::temporal_on && d3d::probes == 1, "back to Intel XeSS: not on, or its library asked again");
+    // AMD FSR 3.1 in XeSS's place, its failure its own, and back
+    const int xess_stops = d3d::stops;
+    upscaler(ur::FSR3);
+    frame();
+    expect(d3d::temporal_on && d3d::fsr3_on(d3d::st()) && d3d::temporal_draws() && d3d::stops == xess_stops + 1,
+           "FSR 3.1 chosen: not drawn from the next frame, or XeSS's context not let go");
+    expect(!d3d::temporal_full_scale() && !d3d::temporal_stretch(), "FSR 3.1 chosen: the output's size, or a stretch");
+    d3d::stop(d3d::st(), "a test");
+    frame();
+    expect(!d3d::temporal_on && !d3d::temporal_draws() && d3d::temporal_xess_runs(),
+           "FSR 3.1 failed: still on, or XeSS taken for failed too");
+    upscaler(ur::XESS);
+    frame();
+    expect(d3d::temporal_on && !d3d::fsr3_on(d3d::st()) && d3d::temporal_draws(), "from FSR 3.1 to Intel XeSS: XeSS not on");
+    upscaler(ur::FSR3);
+    frame();
+    expect(d3d::temporal_on && d3d::fsr3_on(d3d::st()), "FSR 3.1 chosen again after its failure: not tried again");
+    const int fsr_stops = d3d::fsr_stops;
+    upscaler(ur::OFF);
+    frame();
+    expect(!d3d::temporal_on && d3d::temporal_stretch() && d3d::fsr_stops == fsr_stops + 1, "Off from FSR 3.1: still on, or its images kept");
 }
 
 // XeSS failed for good (stop, as a refused execution calls it): the stand-in; a snapshot that changes neither the Upscaler nor
@@ -469,6 +498,11 @@ bool xess_probe() {   // (Intel's library loaded and a context made: it takes a 
     return xess_library.load();
 }
 void xess_prebuild() { prebuilds++; }
+// ---- AMD FSR 3.1 (d3d_fsr3.cpp), stood in for: the times its images were let go
+std::atomic<int> fsr_stops{0};
+void fsr3_tidy(bool all) {
+    if (all) fsr_stops++;
+}
 void xess_tidy(bool stop) {
     if (stop) stops++;
 }
@@ -566,7 +600,7 @@ def harness():
     fps = FPS.read_text(encoding="utf-8")
     settings_fns = ["int settings_take(const LsSettings* now, const LsSettings* at_start) {",
                     "const LsSettings& settings_at_start() {", "const LsSettings& settings_now() {",
-                    "bool options_xess() {", "bool options_xess_native() {", "bool options_upscaler_off() {",
+                    "bool options_xess() {", "bool options_xess_native() {", "bool options_fsr3() {", "bool options_upscaler_off() {",
                     "bool options_menu_open() {", "bool options_framegen_env() {", "int options_framegen() {"]
     cuts = {
         "log_and_devices": LOG_AND_DEVICES,
@@ -579,7 +613,12 @@ def harness():
         "retry": between(temporal, "std::atomic<bool> retry", "\n"),
         "image": block(temporal, "struct Image {") + ";",
         "scene": block(temporal, "struct Scene {") + ";",
+        "engine": between(temporal, "enum class Engine", "\n"),
         "chain": block(temporal, "struct Chain {") + ";",
+        "fsr3_on": between(temporal, "bool fsr3_on(const Chain& s)", "\n"),
+        "engine_name": between(temporal, "const char* engine_name(const Chain& s)", "\n"),
+        "temporal_fsr3_runs": between(temporal, "bool temporal_fsr3_runs()", "\n"),
+        "temporal_draws": between(temporal, "bool temporal_draws()", "\n"),
         "st": block(temporal, "Chain& st() {"),
         "release_retired": block(temporal, "void release_retired(Chain& s) {"),
         "let_go": block(temporal, "void let_go(Chain& s, Image& im) {"),
