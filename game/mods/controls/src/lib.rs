@@ -136,4 +136,13 @@ mod tests {
         assert_eq!(p.step(false, false, 20), (false, false));
         assert_eq!(p.step(false, true, 30), (false, false));
     }
+
+    #[test]
+    fn release_sample_can_cross_the_threshold() {
+        let mut p = Press::default();
+        assert_eq!(p.step(true, true, 0), (false, false));
+        assert_eq!(p.step(true, true, 349_000_000), (false, false));
+        assert_eq!(p.step(false, true, 351_000_000), (true, false));
+        assert_eq!(p.step(false, true, 355_000_000), (false, false));
+    }
 }
