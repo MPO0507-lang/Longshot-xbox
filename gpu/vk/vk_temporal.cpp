@@ -372,6 +372,7 @@ struct State {
         CaptureScroll sc;
     };
     std::vector<Capture> captures;
+    uint64_t captures_frame = 0;   // (the frame `captures` were taken in: texture_frame_no)
     struct CaptureFrame {
         std::vector<Capture> captures;
         int arena = -1;
@@ -397,6 +398,7 @@ struct State {
     bool scroll_tried = false;
     uint64_t flow_drawn = 0;
     uint64_t capture_taken = 0, capture_drawn = 0, capture_frames = 0;   // (counts for the log line every kCaptureTell frames)
+    uint64_t capture_stale = 0;   // (... and the captures of frames with no upscale, dropped at the next frame's first)
     // (since the last status line: the poses taken as their draws read them, and those copied from the game's memory at the
     // upscale instead (not read at the draw, or RX_VK_DLSS_ACTOR_LIVE=1))
     uint64_t poses_read = 0, poses_copied = 0;
@@ -1151,9 +1153,11 @@ int capture_motion(VkCommandBuffer cmd, const Camera& cam, uint32_t rw, uint32_t
     s.captures_then = now;
     s.capture_frames++;
     if (s.capture_frames % kCaptureTell == 0)
-        logf("vk: upscaler: motion capture: %llu draws captured in the last %llu frames, %llu drawn with the frame before's",
-             (unsigned long long)s.capture_taken, (unsigned long long)kCaptureTell, (unsigned long long)s.capture_drawn),
-            s.capture_taken = s.capture_drawn = 0;
+        logf("vk: upscaler: motion capture: %llu draws captured in the last %llu frames, %llu drawn with the frame before's, "
+             "%llu of frames with no upscale dropped",
+             (unsigned long long)s.capture_taken, (unsigned long long)kCaptureTell, (unsigned long long)s.capture_drawn,
+             (unsigned long long)s.capture_stale),
+            s.capture_taken = s.capture_drawn = s.capture_stale = 0;
     if (!history || then.arena < 0 || then.frame != last || now.captures.empty() || !make_capture_pipeline()) return 0;
     std::unordered_map<uint64_t, const State::Capture*> before;
     for (const auto& c : then.captures) before[c.key] = &c;
@@ -1863,8 +1867,10 @@ void temporal_note_skinned_draw(const SkinnedDraw& k) {
 namespace {
 /// RX_VK_DLSS_CAPTURE: the programs whose draws are captured, as key prefixes in hex, a comma between (as RX_VK_SKIP_PROG's).
 /// 0 or -: none. Unset, kCaptureDefault:
-/// - Link's hair, its pre-pass and its lit program (skinned, the bones in binding 4, binding 3 the wind's: vk_rt_scene.cpp
-///   skinned(); its sway along the normal is in its vertex stage alone);
+/// - Link's hair in the depth pre-pass (e56b2a466be24f0f: skinned, the bones in binding 4, binding 3 the wind's:
+///   vk_rt_scene.cpp skinned(); its sway along the normal is in its vertex stage alone). Its lit program
+///   (22412f4b555c8582) is not in the list: the lit pass's depth target is not the scene's, so its capture was never
+///   drawn, and the pre-pass draw has the same positions;
 /// - an alpha-tested shape of the depth pre-pass at Zora's River's falls whose vertices wave (5c1aa67aea93a84f);
 /// - Zora's River's water: the river's surface (ffbbbce750243eb1, a flow map: CaptureFlow), drawn after the fog; the
 ///   foam at the falls' base and on the rapids (5bad2b2d41c3107b), drawn after the fog, and the falling sheet
@@ -1875,7 +1881,7 @@ struct CaptureList {
     std::vector<std::pair<uint64_t, uint64_t>> keys;   // (value, mask) of each prefix
 };
 constexpr const char* kCaptureDefault =
-    "22412f4b555c8582,e56b2a466be24f0f,5c1aa67aea93a84f,5bad2b2d41c3107b,6826f8fcd217aed9,ffbbbce750243eb1";
+    "e56b2a466be24f0f,5c1aa67aea93a84f,5bad2b2d41c3107b,6826f8fcd217aed9,ffbbbce750243eb1";
 const CaptureList& capture_list() {
     static const CaptureList l = [] {
         CaptureList c;
@@ -1922,7 +1928,15 @@ bool temporal_capture_take(uint64_t model, uint32_t corners, const Texture* dept
     State& s = st();
     const uint64_t bytes = ((uint64_t)corners * stride + 255) & ~255ull;   // (each capture on 256 bytes)
     std::lock_guard lk(s.mu);
-    if (!make_capture_arenas(s) || s.captures.size() >= 4096 || s.arena_used + bytes > kCaptureArena) return false;
+    if (!make_capture_arenas(s)) return false;
+    // (captures still here from an earlier frame: no upscale took them, the chain did not run in that frame. Kept, they
+    // would be paired as this frame's draws, and the first upscale after a pause would move those surfaces by all that
+    // passed since. A frame's captures are that frame's alone)
+    if (const uint64_t frame = texture_frame_no(); s.captures_frame != frame) {
+        s.capture_stale += s.captures.size();
+        s.captures.clear(), s.arena_used = 0, s.captures_frame = frame;
+    }
+    if (s.captures.size() >= 4096 || s.arena_used + bytes > kCaptureArena) return false;
     int nth = 0;   // (the same model drawn twice in a frame: the n-th draw of it is the n-th the frame before)
     for (const auto& c : s.captures) nth += dlss_actor::same_model(c.key, model);
     State::Capture c;

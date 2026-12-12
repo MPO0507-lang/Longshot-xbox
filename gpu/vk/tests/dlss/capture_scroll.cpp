@@ -110,6 +110,13 @@ TEST_CASE("the scroll shaders' push constants are ScrollPush's, and each capture
     // the chain gives the step of a draw that was a scroll in the frame before too (one that was not has no clock then)
     const std::string chain = read_repo_file("gpu/vk/vk_temporal.cpp");
     CHECK(src_has(chain, "if (it->second->scroll) scroll_step(c.sc, it->second->sc, sd.push.step);"));
+    // a frame's captures are that frame's alone: those an upscale did not take are dropped at the next frame's first
+    // capture, before the room is counted (kept, they would pair as the next frame's draws)
+    const size_t take = src_at(chain, "bool temporal_capture_take(uint64_t model,");
+    const size_t stale = chain.find("if (const uint64_t frame = texture_frame_no(); s.captures_frame != frame) {", take);
+    const size_t room = chain.find("if (s.captures.size() >= 4096 || s.arena_used + bytes > kCaptureArena) return false;", take);
+    CHECK((stale != std::string::npos && room != std::string::npos && stale < room));
+    CHECK(src_has(chain, "s.captures.clear(), s.arena_used = 0, s.captures_frame = frame;"));
     // the strides: 16 bytes a corner (its position), 48 with a flow map's two UVs, 32 with a scroll's UV; the draw asks
     // for the room and the capture's size with the same numbers, and each shader steps through its corners by them
     const std::string draw = read_repo_file("gpu/vk/vk_draw.cpp");

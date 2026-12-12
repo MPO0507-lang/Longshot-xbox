@@ -12178,6 +12178,13 @@ static bool cbuf_word(const NvnState& s, const Program& p, uint32_t binding, uin
     if (!u.addr || (uint64_t)(word + 1) * 4 > u.size) return false;
     return ub_read(u.addr + (uint64_t)word * 4, v, 4);
 }
+/// Whether a known water's values are said now: the first time for its program (one line a program, 16 at most)
+static bool capture_values_first(uint64_t key) {
+    static std::mutex mu;
+    static std::unordered_set<uint64_t> said;
+    std::lock_guard lk(mu);
+    return said.size() < 16 && said.insert(key).second;
+}
 /// A known flow-map water's values at its draw: the flow map from the descriptors just built for it, the constants as it
 /// reads them. False: not one, or a value not to be had (said once a program)
 static bool flow_water(const Program& p, const NvnState& s, CaptureFlow& f) {
@@ -12204,8 +12211,7 @@ static bool flow_water(const Program& p, const NvnState& s, CaptureFlow& f) {
         return false;
     }
     f.map = *map, f.strength = a, f.rate = std::nearbyint(b / a * 0.3f);   // (round half to even, as the program's RoundEven)
-    static std::atomic<int> said{0};
-    if (said++ < 4)
+    if (capture_values_first(p.key))
         logf("vk: upscaler: motion capture: flow-map water %016llx: time %.3f, strength %.4f, rate %.0f", (unsigned long long)p.key,
              f.time, f.strength, f.rate);
     return true;
@@ -12250,8 +12256,7 @@ static bool uv_scroll(const UvScroll& x, const Program& p, const NvnState& s, Ca
         return false;
     }
     m.clock = t, m.speed[0] = 0.0f, m.speed[1] = 0.5f * (a + b);
-    static std::atomic<int> said{0};
-    if (said++ < 4)
+    if (capture_values_first(p.key))
         logf("vk: upscaler: motion capture: fragment-stage scroll %016llx: clock %.4f, speeds %.5f %.5f", (unsigned long long)p.key, t, a, b);
     return true;
 }
@@ -13519,7 +13524,8 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         // scene's colour or none (a mesh's depth-only draw), captured once more for its motion (vk_temporal.h
         // temporal_capture_take; a capture into another depth target than the scene's is not drawn). A query begun for the
         // game's draw ends first; none while RX_VK_DRAW_STATS's own query runs
-        if (temporal_capture_program(p.key)) [[unlikely]] {   // (why a listed program's draw is not captured, once each)
+        const bool listed = temporal_capture_program(p.key);
+        if (listed) [[unlikely]] {   // (why a listed program's draw is not captured, once each)
             static std::mutex told_mu;
             static std::unordered_set<uint64_t> told;   // (program key ^ the reason's address: one line each, 64 at most)
             const char* why = stats_query.cmd ? "RX_VK_DRAW_STATS" : d.prim != NVN_DRAW_PRIMITIVE_TRIANGLES ? "not a triangle list"
@@ -13536,7 +13542,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
                 logf("vk: upscaler: motion capture: program %016llx not captured: %s (prim %d, %d indices, %ux%u, colour format %d)",
                      (unsigned long long)p.key, why, (int)d.prim, d.count, at.width, at.height, at.n ? (int)at.color_format[0] : -1);
         }
-        if (temporal_capture_program(p.key) && !stats_query.cmd && d.prim == NVN_DRAW_PRIMITIVE_TRIANGLES && d.count >= 3 &&
+        if (listed && !stats_query.cmd && d.prim == NVN_DRAW_PRIMITIVE_TRIANGLES && d.count >= 3 &&
             !d.indirect && at.depth && temporal_scene_size(at.width, at.height) &&
             (!at.n || !at.color[0] || temporal_scene_format(at.color_format[0])) && temporal_capture_on()) [[unlikely]] {
             const uint32_t corners = (uint32_t)d.count * (uint32_t)std::max(1, d.instances);
