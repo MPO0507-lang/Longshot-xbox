@@ -157,8 +157,8 @@ uint64_t hos_sys_alloc(uint64_t size, uint64_t align) {
         told = 1;
         UNLOCK();
         if (first)
-            hos_log("memory: the system region is full: %#llx bytes refused (%#llx left); later refusals are not logged",
-                    (unsigned long long)size, (unsigned long long)left);
+            hos_log("memory: system allocation refused: %#llx bytes requested (%#llx left); "
+                    "later refusals are not logged", (unsigned long long)size, (unsigned long long)left);
         return 0;
     }
     sys_next = a + size;
