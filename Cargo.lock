@@ -95,6 +95,7 @@ dependencies = [
 name = "animation"
 version = "0.1.0"
 dependencies = [
+ "animation",
  "cc",
  "game-sites",
  "host-sys",

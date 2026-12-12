@@ -46,8 +46,10 @@ pub(crate) struct Region {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Ret {
     /// It returns nothing and never writes x0: x0 as at entry (the hook leaves it so).
+    #[cfg_attr(not(test), allow(dead_code, reason = "used by offline hooks"))]
     Kept,
     /// It returns this value.
+    #[cfg_attr(not(test), allow(dead_code, reason = "used by offline hooks"))]
     Value(u64),
     /// It returns nothing, and x0 as it leaves it is read by no caller (not compared).
     Dead,

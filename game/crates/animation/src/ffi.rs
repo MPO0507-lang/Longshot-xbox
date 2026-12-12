@@ -14,13 +14,18 @@ pub type StoreOk = unsafe extern "C" fn(a: u64, n: u64) -> c_int;
 // ---- anim_rotations.h: the two blends and the rotation rows ----
 
 /// One bone's animation result (bytes).
+#[cfg(test)]
 pub const BLEND_RESULT: usize = 0x30;
 /// The bytes of a blended record the blends read and write (of its 0x50).
+#[cfg(test)]
 pub const RECORD_WRITTEN: usize = 0x48;
 /// The library's sine table (bytes).
+#[cfg(test)]
 pub const SINCOS_BYTES: usize = 0x1000;
 /// The rotation rows' output (bytes), and each coefficient table's.
+#[cfg(test)]
 pub const ROWS_BYTES: usize = 48;
+#[cfg(test)]
 pub const COEF_BYTES: usize = 20;
 
 // ---- anim_curves.h ----
@@ -73,6 +78,7 @@ pub struct CurvesPlan {
 
 /// `AnimWorldCall`: the world matrices routine's arguments.
 #[repr(C)]
+#[cfg(test)]
 pub struct WorldCall {
     pub pose: u64,
     pub first: i32,
@@ -85,11 +91,14 @@ pub struct WorldCall {
 }
 
 /// `ANIM_WORLD_MAX`, and one matrix's bytes.
+#[cfg(test)]
 pub const WORLD_MAX: usize = 256;
+#[cfg(test)]
 pub const WORLD_MATRIX: usize = 64;
 
 /// `AnimWorldOut`: what a done call leaves.
 #[repr(C)]
+#[cfg(test)]
 pub struct WorldOut {
     pub written: c_int,
     pub at: u64,
@@ -156,10 +165,13 @@ pub const NO_REASON: &str = "(an unknown reason)";
 
 unsafe extern "C" {
     /// The additive blend, rotation as three angles (anim-a SPEC.md section 2).
+    #[cfg(test)]
     pub fn anim_blend_euler(res: *const u8, rec: *mut u8, sincos: *const u8, w: f32) -> c_int;
     /// The additive blend, rotation as a quaternion or three angles (section 3).
+    #[cfg(test)]
     pub fn anim_blend_quat(res: *const u8, rec: *mut u8, sincos: *const u8, w: f32) -> c_int;
     /// A bone's rotation as three rows of its local matrix (section 4).
+    #[cfg(test)]
     pub fn anim_rot_rows(res: *const u8, out: *mut u8, sin_coef: *const u8, cos_coef: *const u8) -> c_int;
     /// One bone's curves at a frame (anim-b SPEC.md).
     pub fn anim_bone_curves(
@@ -172,8 +184,10 @@ unsafe extern "C" {
         plan: *mut CurvesPlan,
     ) -> c_int;
     /// The skinning palette's two loops (anim-c SPEC.md).
+    #[cfg(test)]
     pub fn anim_skin_palette(mem: Range, obj: u64, out: u64, scratch: *mut u8, room: usize, bytes: *mut u32) -> c_int;
     /// The bones' world matrices from their parents (world SPEC.md).
+    #[cfg(test)]
     pub fn anim_world(call: *const WorldCall, o: *mut WorldOut, why: *mut c_int) -> c_int;
     /// Bone records to matrices (bones SPEC.md).
     pub fn anim_bone_matrices(call: *const BonesCall, res: *mut BonesResult, why: *mut c_int) -> c_int;

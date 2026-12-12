@@ -55,10 +55,13 @@ mod bones;
 mod curves;
 mod ffi;
 mod layout;
+#[cfg(all(test, feature = "fake"))]
 mod palette;
+#[cfg(all(test, feature = "fake"))]
 mod rotations;
 mod stats;
 mod whole;
+#[cfg(all(test, feature = "fake"))]
 mod world;
 
 use core::sync::atomic::{AtomicU8, Ordering::Relaxed};
@@ -78,6 +81,7 @@ const UNLOGGED: u8 = 0x80;
 
 /// Whether check mode's compare at the palette loops' way out has no site (the palette is unwired: no site of it is
 /// placed, and its hook is run by the tests alone, which set this).
+#[cfg(test)]
 static END_MISSING: AtomicU8 = AtomicU8::new(0);
 
 fn read_mode() -> Mode {

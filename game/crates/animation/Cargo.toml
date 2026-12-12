@@ -23,9 +23,8 @@ native-build.workspace = true
 fake = ["host-sys/fake", "game-sites/fake", "native-hook/fake"]
 
 [dev-dependencies]
-host-sys = { workspace = true, features = ["fake"] }
-game-sites = { workspace = true, features = ["fake"] }
-native-hook = { workspace = true, features = ["fake"] }
+# Cargo enables this for offline tests, including their C fixtures.
+animation = { path = ".", features = ["fake"] }
 
 [lints]
 workspace = true

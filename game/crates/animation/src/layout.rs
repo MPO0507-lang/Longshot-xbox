@@ -9,18 +9,23 @@ pub(crate) const BUILD: &str = "e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348";
 // ---- the routines, run whole from their callbacks in check mode ----
 
 /// The additive blend, rotation as three angles: `animation.blend`'s function.
+#[cfg(test)]
 pub(crate) const BLEND_FN: u64 = 0x814f_6c60;
 /// The blend whose rotation may be a quaternion: `animation.blendQuat`'s.
+#[cfg(test)]
 pub(crate) const BLEND_QUAT_FN: u64 = 0x814f_7080;
 /// A bone's rotation as three rows: `animation.rotRows`' (unwired: no site).
+#[cfg(test)]
 pub(crate) const ROT_ROWS_FN: u64 = 0x814f_5430;
 /// One bone's curves at a frame: `animation.curves`'.
 pub(crate) const CURVES_FN: u64 = 0x814f_0620;
 /// The world matrices: `animation.world`'s.
+#[cfg(test)]
 pub(crate) const WORLD_FN: u64 = 0x8150_1180;
 /// The bone matrices: `animation.bones`'.
 pub(crate) const BONES_FN: u64 = 0x814f_9460;
 /// The world matrices' only caller, which ends in a tail branch to them.
+#[cfg(test)]
 pub(crate) const WORLD_CALLER_FN: u64 = 0x8150_0960;
 /// The bone matrices' thunk, which tail-branches to them.
 pub(crate) const BONES_THUNK_FN: u64 = 0x802c_8380;
@@ -28,6 +33,7 @@ pub(crate) const BONES_THUNK_FN: u64 = 0x802c_8380;
 pub(crate) const SQRTF_STUB: u64 = 0x83c6_1d40;
 /// The routine the palette's loops are in (`animation.palette` at its +0x30, the loops' way out at +0x330; unwired: no
 /// site).
+#[cfg(test)]
 pub(crate) const PALETTE_FN: u64 = 0x8150_0200;
 
 // ---- the code each wired piece stands in for (`native_hook::Stock`: a patched byte runs the piece lifted) ----
@@ -41,6 +47,7 @@ pub(crate) const PALETTE_FN: u64 = 0x8150_0200;
 // rests on what that code leaves and reads (the loops are 0x81500230 to 0x81500530 of it).
 
 /// `f_814f5430` (195 instructions).
+#[cfg(test)]
 pub(crate) static ROT_ROWS_CODE: native_hook::Stock = native_hook::Stock::new(&[(ROT_ROWS_FN, 0x310)]);
 /// `f_814f0620` (51 instructions), then the twelve functions of [`CURVE_LIB`] it calls through the library's tables,
 /// which the kernel evaluates itself: the key searches (91, 95, 95 instructions), the cubic (44, 56, 56), linear (26,
@@ -64,10 +71,12 @@ const CURVES_SPANS: &[(u64, u64)] = &[
     (0x814e_fce0, 0x40),
 ];
 /// `f_81500200` (215 instructions), the palette's loops and the code around them.
+#[cfg(test)]
 pub(crate) static PALETTE_CODE: native_hook::Stock = native_hook::Stock::new(&[(PALETTE_FN, 0x360)]);
 /// `f_81501180` (156 instructions; a leaf), then its only caller `f_81500960` (65 instructions), which ends in the tail
 /// branch to it and calls it only with `first` 1 and `end` above it: the kit's port notes (world PORT.md, "A code mod
 /// that patches f_81501180 (or f_81500960, which ends in it) makes the site stand aside").
+#[cfg(test)]
 pub(crate) static WORLD_CODE: native_hook::Stock =
     native_hook::Stock::new(&[(WORLD_FN, 0x280), (WORLD_CALLER_FN, 0x120)]);
 /// `f_814f9460` (267 instructions), then its thunk `f_802c8380` (2 instructions; the kit's port notes, bones PORT.md:
@@ -89,9 +98,12 @@ pub(crate) static CODE: [&native_hook::Stock; 5] =
 // ---- the library's data cells (each holds the guest address of a table the game owns) ----
 
 /// The cell holding the sine table's address (the blends' angle path).
+#[cfg(test)]
 pub(crate) const SINCOS_CELL: u64 = 0x84cb_4dc8;
 /// The cells holding the sine and cosine polynomials' coefficients' addresses (the rotation rows' angle path).
+#[cfg(test)]
 pub(crate) const SIN_COEF_CELL: u64 = 0x84ca_2be8;
+#[cfg(test)]
 pub(crate) const COS_COEF_CELL: u64 = 0x84ca_2bf0;
 
 /// The curves' evaluator dispatch: the four table words, and the twelve evaluators' entries (the kernel compares the
@@ -118,29 +130,43 @@ pub(crate) static CURVE_LIB: crate::ffi::CurveLib = crate::ffi::CurveLib {
 // ---- the blends' arguments (both routines) ----
 
 /// The blender, the blended records, the bone's animation result, the bone's index (32-bit, signed).
+#[cfg(test)]
 pub(crate) const BLENDER_X: usize = 0;
+#[cfg(test)]
 pub(crate) const RECORDS_X: usize = 1;
+#[cfg(test)]
 pub(crate) const RESULT_X: usize = 2;
+#[cfg(test)]
 pub(crate) const BONE_X: usize = 3;
 /// The weight (s0).
+#[cfg(test)]
 pub(crate) const WEIGHT_V: usize = 0;
 /// The blender's mode byte, and its bit for the multiplicative scale mode (which the kernels leave to the game).
+#[cfg(test)]
 pub(crate) const BLENDER_MODE: u64 = 0xc;
+#[cfg(test)]
 pub(crate) const MODE_MULTIPLY: u8 = 1;
 /// One blended record's bytes (the stride of the records).
+#[cfg(test)]
 pub(crate) const RECORD_STRIDE: u64 = 0x50;
 
 // ---- the rotation rows' ----
 
 /// The 48 bytes of rows out, the bone's animation result.
+#[cfg(test)]
 pub(crate) const ROWS_OUT_X: usize = 0;
+#[cfg(test)]
 pub(crate) const ROWS_RESULT_X: usize = 1;
 /// The routine's return value.
+#[cfg(test)]
 pub(crate) const ROWS_RETURNS: u64 = 1;
 /// The result's byte that chooses the rotation's form, and its bits: either set, a quaternion at +0x20 (16 bytes);
 /// both clear, three angles there (12 bytes), turned through the coefficient tables (`anim_rotations.h`).
+#[cfg(test)]
 pub(crate) const RESULT_KIND: usize = 2;
+#[cfg(test)]
 pub(crate) const KIND_QUAT: u8 = 0x30;
+#[cfg(test)]
 pub(crate) const RESULT_ROTATION: usize = 0x20;
 
 // ---- the curves' ----
@@ -160,29 +186,43 @@ pub(crate) const CURVE_OFF: u64 = 0x14;
 // ---- the palette's loops in f_81500200, at their site (after the call that gives the palette's buffer) ----
 
 /// The palette's buffer (the call's result), the model object, the model's index (32-bit).
+#[cfg(test)]
 pub(crate) const PALETTE_OUT_X: usize = 0;
+#[cfg(test)]
 pub(crate) const OBJ_X: usize = 19;
+#[cfg(test)]
 pub(crate) const INDEX_X: usize = 20;
 /// The register the rest of the routine reads of what the loops leave: the model's index, sign-extended.
+#[cfg(test)]
 pub(crate) const WAY_OUT_X: usize = 10;
 /// The object's resource (its first word), and the resource's smooth and rigid matrix counts (u16s).
+#[cfg(test)]
 pub(crate) const OBJ_RESOURCE: u64 = 0;
+#[cfg(test)]
 pub(crate) const RES_SMOOTH: u64 = 0x3a;
+#[cfg(test)]
 pub(crate) const RES_RIGID: u64 = 0x3c;
 /// One palette matrix's bytes, and the most the hook's buffer holds (more runs lifted).
+#[cfg(test)]
 pub(crate) const PALETTE_MATRIX: usize = 48;
+#[cfg(test)]
 pub(crate) const PALETTE_MAX: usize = 1024;
 /// The integer registers the rest of the routine reads that the loops leave as they were: x19 (the object), x29 (the
 /// frame), SP (the epilogue's).
+#[cfg(test)]
 pub(crate) const LIVE_THROUGH_X: [usize; 3] = [OBJ_X, 29, 31];
 
 // ---- the world matrices' ----
 
 /// The pose, the first bone's index and one past the last (32-bit, signed).
+#[cfg(test)]
 pub(crate) const POSE_X: usize = 0;
+#[cfg(test)]
 pub(crate) const FIRST_X: usize = 1;
+#[cfg(test)]
 pub(crate) const END_X: usize = 2;
 /// The pose's world matrices' address.
+#[cfg(test)]
 pub(crate) const POSE_WORLD: u64 = 0x20;
 
 // ---- the bone matrices' ----

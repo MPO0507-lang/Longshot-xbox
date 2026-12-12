@@ -1,5 +1,7 @@
 # Native animation: seven pieces of the skeletal animation
 
+The `BRIEF*` and `*-as-given*` files stay as given to record what each kernel writer received, and each kit's `SPEC.md` and `INTERFACE.md` are the current reference.
+
 The game's skeletal animation (NintendoWare g3d's, under every animated model: the player, the townspeople, the
 enemies) runs two pieces on host kernels behind `HOS_NATIVE_ANIMATION`, a bone's curves and the bone matrices. The two
 additive blends, the rotation rows, the palette and the world matrices have kernels and hooks but are unwired: each is

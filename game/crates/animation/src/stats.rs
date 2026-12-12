@@ -97,8 +97,10 @@ pub(crate) enum Reason {
     Range,
     /// The blends: the record written over something the routine reads after writing it (the result, the blender, the
     /// sine table or its cell).
+    #[cfg_attr(not(test), allow(dead_code, reason = "used by offline hooks"))]
     Overlap,
     /// The blends: the blender's multiplicative scale mode (it calls the library's power function: lifted).
+    #[cfg_attr(not(test), allow(dead_code, reason = "used by offline hooks"))]
     Multiply,
     /// ExeFS writes, a placed mod hook in the piece's code spans, or missing build metadata (`native_hook::Stock`).
     Patched,

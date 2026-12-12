@@ -2,7 +2,7 @@
 
 The skeletal animation hooks run by default under `HOS_NATIVE_ANIMATION`. Each wired kernel gives
 the game's result bit for bit. A declined call runs lifted. The
-[animation reference](../../../docs/dev/reference/native-animation/README.md) describes the seven kernels and their proofs.
+[animation reference](../../../docs/dev/reference/native-animation/README.md) describes the seven kernels and their proofs. The `fake` feature adds the unwired kernels and hooks for offline tests.
 
 ## Wired and unwired
 
