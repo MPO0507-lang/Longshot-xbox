@@ -3382,8 +3382,8 @@ export default {
       {
         name: "Game's own",
         upscaler: UPSCALER.GAME,
-        wantLabels: ["50%", "67%", "75%", "100%"],
-        wantPercents: [50, 67, 75, 100],
+        wantLabels: ["50%", "67%", "75%", "83%", "100%"],
+        wantPercents: [50, 67, 75, 83, 100],
       },
       {
         name: "Off",
@@ -3452,10 +3452,12 @@ export default {
         assert.equal(built.index, built.choices.length - 1, `${c.name}: Native mode selects Native choice`);
     }
 
-    // Unsupported saved value snaps selection to the actual renderer scale (e.g. Game's own with saved 83% -> 75%).
-    assert.equal(resolutionChoices(resDecl, UPSCALER.GAME, 8).index, 2, "Game's own snaps saved 83% (8) to 75% (index 2)");
+    // Saved 83% stays 83% under Game's own; unsupported saved values snap to the nearest renderer scale (92% -> 100%, 58% -> 50%).
+    assert.equal(resolutionChoices(resDecl, UPSCALER.GAME, 8).index, 3, "Game's own keeps saved 83% (8) at index 3");
+    assert.equal(resolutionChoices(resDecl, UPSCALER.GAME, 9).index, 4, "Game's own snaps saved 92% (9) to 100% (index 4)");
+    assert.equal(resolutionChoices(resDecl, UPSCALER.GAME, 5).index, 0, "Game's own snaps saved 58% (5) to 50% (index 0)");
     assert.equal(resolutionChoices(resDecl, UPSCALER.DLSS, 1).index, 6, "DLSS snaps saved 100% (1) to 92% (index 6)");
-    assert.deepEqual(valuesOf(resDecl, 64, 4, UPSCALER.GAME), [4, 3, 2, 1], "valuesOf(GAME) returns supported fixed stops");
+    assert.deepEqual(valuesOf(resDecl, 64, 4, UPSCALER.GAME), [4, 3, 2, 8, 1], "valuesOf(GAME) returns supported fixed stops");
     assert.deepEqual(valuesOf(resDecl, 64, 4, UPSCALER.FSR3), [6, 4, 5, 3, 2, 8, 9, 1], "valuesOf(FSR3) returns supported stops");
 
     // Host/renderer-supplied labels passed into resolutionChoices are preserved (e.g. DLSS mode names).
@@ -3478,7 +3480,7 @@ export default {
     game.menu.setRow("dlss", { value: UPSCALER.GAME });
     game.menu.setRow("resolution", { value: 3 });
     await reread(game);
-    assert.deepEqual(input(game, "resolution").props.options, ["50%", "67%", "75%", "100%"], "Game's own rendered stops");
+    assert.deepEqual(input(game, "resolution").props.options, ["50%", "67%", "75%", "83%", "100%"], "Game's own rendered stops");
     assert.equal(input(game, "resolution").value, 1, "67% is index 1 under Game's own");
 
     // 3D size notes (`noteWhen` / `withNote`) flow through ResolutionRow for each supported stop.
@@ -3486,6 +3488,7 @@ export default {
       ...resDecl,
       noteWhen: [
         { when: "value == 1", text: "3840x2160" },
+        { when: "value == 8", text: "3200x1800" },
         { when: "value == 2", text: "2880x1620" },
         { when: "value == 3", text: "2560x1440" },
         { when: "value == 4", text: "1920x1080" },
@@ -3495,7 +3498,7 @@ export default {
     game.menu.setRow("resolution", { value: 3 });
     await drawn(game);
     assert.deepEqual(input(game, "resolution").props.options, [
-      "50% (1920x1080)", "67% (2560x1440)", "75% (2880x1620)", "100% (3840x2160)",
+      "50% (1920x1080)", "67% (2560x1440)", "75% (2880x1620)", "83% (3200x1800)", "100% (3840x2160)",
     ], "ResolutionRow appends 3D size notes via withNote");
     game.menu.declare([dlssDecl, resDecl]);
     game.menu.setRow("dlss", { value: UPSCALER.GAME });

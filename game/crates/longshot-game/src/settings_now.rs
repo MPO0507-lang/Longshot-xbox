@@ -1880,13 +1880,13 @@ fullscreen = true
         // (on Auto, chosen for this PC, the game's own network at 100%: frames missed, the GPU the cause)
         let d = doc("quality_preset=6\nauto_for=00000000000000ab\ndlss=0\nresolution=1\n", &[]);
         d.take_facts();
-        assert!(has_line(&d, "resolution=2") && has_line(&d, "auto_steps=1,1"), "one step lighter: {}", d.text());
+        assert!(has_line(&d, "resolution=8") && has_line(&d, "auto_steps=1,1"), "one step lighter: {}", d.text());
         d.take_facts();
-        assert!(has_line(&d, "resolution=2"), "the same measurement is taken once: {}", d.text());
+        assert!(has_line(&d, "resolution=8"), "the same measurement is taken once: {}", d.text());
         // (room to spare now: never up after a step down; settled)
         fake_set(Some(caps), Some(status(3, 2)));
         d.take_facts();
-        assert!(has_line(&d, "resolution=2"), "no seesaw: {}", d.text());
+        assert!(has_line(&d, "resolution=8"), "no seesaw: {}", d.text());
         assert!(has_line(&d, "auto_tuned=00000000000000ab"), "settled on this PC: {}", d.text());
         fake_set(None, None);
     }

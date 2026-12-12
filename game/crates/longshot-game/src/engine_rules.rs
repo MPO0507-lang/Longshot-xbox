@@ -547,12 +547,13 @@ mod tests {
     #[test]
     fn autos_tuning_steps_at_most_twice_and_never_back_up() {
         let mut t = Tuning::default();
-        // (the game's own at 100 %: frames missed with the GPU the cause, one step lighter, 75 %)
-        assert_eq!(auto_tune(Load::Over, up::GAME, 1, &mut t), Some(Tuned::Step(2)));
+        // (the game's own at 100 %: frames missed with the GPU the cause, one step lighter, 83 %)
+        assert_eq!(auto_tune(Load::Over, up::GAME, 1, &mut t), Some(Tuned::Step(8)));
         assert_eq!((t.steps, t.went_down), (1, true));
-        assert_eq!(auto_tune(Load::Room, up::GAME, 2, &mut t), Some(Tuned::Settled), "after a step down, never up");
+        assert_eq!(auto_tune(Load::Room, up::GAME, 8, &mut t), Some(Tuned::Settled), "after a step down, never up");
         let mut t = Tuning::default();
-        assert_eq!(auto_tune(Load::Room, up::GAME, 2, &mut t), Some(Tuned::Step(1)), "room: one step heavier");
+        assert_eq!(auto_tune(Load::Room, up::GAME, 2, &mut t), Some(Tuned::Step(8)), "room: one step heavier");
+        assert_eq!(auto_tune(Load::Room, up::GAME, 8, &mut t), Some(Tuned::Step(1)), "room: second step reaches 100 %");
         assert_eq!(auto_tune(Load::Room, up::GAME, 1, &mut t), Some(Tuned::Settled), "at the best step: no further");
         let mut t = Tuning::default();
         assert_eq!(
