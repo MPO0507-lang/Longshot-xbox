@@ -87,8 +87,7 @@ TEST_CASE("a late frame waits less") {
 own `main()`, judged by its exit status). Checks and the libraries they link build at `-O0`, which halves a cold build's
 compile; `OPTIMIZE` builds one at `-O1`, for a check whose run is much slower unoptimised (a second or more) or that
 needs optimisation to link (a dead branch calling another system's API). A check's own `FLAGS -O..` wins over both.
-`LS_PCH=0` builds without precompiled headers, so ccache can keep every compile (CI sets it: its ccache keeps none
-that uses one). On clang the precompiled headers' functions are compiled once into an object the checks link (`-fpch-codegen`), and
+`LS_PCH=0` builds without precompiled headers (a check that must build without them; ccache keeps either kind). On clang the precompiled headers' functions are compiled once into an object the checks link (`-fpch-codegen`), and
 checks link with lld when it is there. doctest itself is compiled once too: `ls_doctest_main` for doctest checks,
 `ls_doctest_impl` for a `NO_DOCTEST` check that runs it from its own main (`self_run.h`); the recompiler libraries
 have precompiled headers of their own (the eden and fmt headers nearly all their files parse). The labels: `alone` runs it by itself, only for a check whose wall-clock bound or CPU-time reading a loaded CPU would break (keep it rare: every other check runs beside it; a check that races threads asserts orderings or generous bounds and runs with the rest); `gpu`
@@ -137,7 +136,11 @@ A mutant is a broken version of the code that a check must catch. Declare one as
 `MUTANTS "what it breaks"` in `ls_test` with a `#if LS_MUTANT == 1` block in the check. `mise run test -- --mutants`
 deletes each mutant's executable, builds it and runs it with its check's `ARGS` and `ENV`: it fails if one still passes,
 if one does not build, or if one's run times out (300 s), unless the mutant says a hang is its catch: `times_out = true`
-in its `[[<cut>.mutant]]`, or a `~` before its name in `MUTANTS`. A mutant meant not to compile (a type or a signature
+in its `[[<cut>.mutant]]`, or a `~` before its name in `MUTANTS`. Any nonzero status catches a mutant,
+a crash included. A mutant meant to fail one check in particular opts in to a strict catch by naming the output that
+proves it: `output = "<regex>"` in its `[[<cut>.mutant]]`, which its run's stdout and stderr must match (the check prints
+it where that check fails; one that matches the empty string proves nothing and is refused). Such a mutant is caught only by a normal exit with a nonzero status and that output: a crash
+(a signal, a Windows exception code) proves no check failed and is no catch, nor is a failure without the output. A mutant meant not to compile (a type or a signature
 the check pins) says so: `build_fails = true` in its `[[<cut>.mutant]]` with `build_error`, the compiler message it must
 fail with (a regex), or a `!` before its name in `MUTANTS`, which must fail with a `static_assert`'s failure; so a cut that fails to generate or an unrelated error is no catch. They are left out of the default run; CI runs them on each push to `main` (the `tests-extra` job).
 

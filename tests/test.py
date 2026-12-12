@@ -24,6 +24,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -32,10 +33,17 @@ TESTS = ROOT / "tests"
 JOBS = os.cpu_count() or 4
 # a ctest summary's "1 - name (Failed)" lines
 CTEST_LISTED = r"^\s*\d+ - (\S+) \(([^)]*)\)"
+# (the tools' output, read as the UTF-8 they write: cargo, ctest, Ninja and the compilers, git, jj; Windows' code page,
+# cp1252, has no character for some of its bytes, and the reader stopped there, leaving no output at all)
+TOOL_TEXT = {"encoding": "utf-8", "errors": "replace"}
+
+
+SAY_LOCK = threading.Lock()   # (the parts run side by side: one's block of lines at a time)
 
 
 def say(*a):
-    print(*a, flush=True)
+    with SAY_LOCK:
+        print(*a, flush=True)
 
 
 def which(*names):
@@ -140,7 +148,7 @@ def manifest(build):
 def listed(build, filters):
     """The checks ctest would run: {name: (executable, labels)}"""
     r = subprocess.run([which("ctest"), "--test-dir", str(build), "--show-only=json-v1"] + filters,
-                       capture_output=True, text=True)
+                       capture_output=True, **TOOL_TEXT)
     try:
         tests = json.loads(r.stdout)["tests"]
     except (ValueError, KeyError):
@@ -208,12 +216,12 @@ def run_cpp(a, areas, results, jobs):
     else:
         targets = ["check-" + x for x in areas] or ["all"]
     r = subprocess.run([which("ninja"), "-C", str(build), "-k", "0"] + (["-j", str(a.jobs)] if a.jobs else []) + targets,
-                       stdout=subprocess.PIPE, text=True)
+                       stdout=subprocess.PIPE, **TOOL_TEXT)
     if r.returncode:
         if re.search(r"CMake Error|FAILED: build\.ninja", r.stdout):
             say(r.stdout[-20000:])
             return result("FAIL", "cmake's configure failed (above): nothing was rebuilt")
-        (build / "ninja.log.txt").write_text(r.stdout)
+        (build / "ninja.log.txt").write_text(r.stdout, encoding="utf-8")   # (as it was read: TOOL_TEXT)
         say("\n".join(b for b in re.split(r"(?m)^(?=\[\d+/\d+\] )", r.stdout) if "FAILED:" in b)[-60000:])
         results.append(("C/C++ build", "FAIL", time.time() - t, "%d targets failed to build (all of it: %s)"
                         % (len(re.findall(r"^FAILED: ", r.stdout, re.M)), build / "ninja.log.txt")))
@@ -236,7 +244,7 @@ def run_cpp(a, areas, results, jobs):
     def ctest(filters, junit):
         cmd = [which("ctest"), "--test-dir", str(build), "--output-on-failure", "--timeout", "600", "--no-tests=ignore"]
         r = subprocess.run(cmd + sel + filters + (["--output-junit", junit] if junit else []),
-                           stdout=subprocess.PIPE, text=True, env=env)
+                           stdout=subprocess.PIPE, env=env, **TOOL_TEXT)
         remember_failures(build, r.stdout)
         say("\n".join(l for l in r.stdout.splitlines() if not re.match(r"\s*\d+/\d+ Test\s+#\d+: .* Passed", l)))
         runs.append(r)
@@ -304,13 +312,13 @@ def cpp_coverage(build, profiles, results):
              ("llvm-cov show", [cov, "show", "-format=html", "-output-dir", str(html)] + common),
              ("llvm-cov report", [cov, "report", "-summary-only"] + common)]
     for step, cmd in steps:
-        r = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True)
+        r = subprocess.run(cmd, cwd=ROOT, capture_output=True, **TOOL_TEXT)
         if r.returncode:
             shutil.rmtree(html, ignore_errors=True)
             say("---- %s ----\n%s" % (step, r.stderr[-8000:]))
             return result("FAIL", "%s failed (exit %d, above)" % (step, r.returncode))
     html.rename(out)
-    (out / "summary.txt").write_text(r.stdout)
+    (out / "summary.txt").write_text(r.stdout, encoding="utf-8")
     total = next((l for l in r.stdout.splitlines() if l.startswith("TOTAL")), "").split()
     if len(total) <= 9:
         return result("FAIL", "llvm-cov's report has no TOTAL line (%s)" % (out / "summary.txt"))
@@ -331,11 +339,37 @@ def build_errors(log):
     return out
 
 
+def tsv_output(field):
+    """A mutants.tsv output field as the regex it carries: cuts.py _cmake_output writes the hex of its UTF-8; None for
+    none ("-", or "" in a row from before the column), never a pattern: a regex "-" is written as 2d"""
+    return bytes.fromhex(field).decode("utf-8") if field not in ("", "-") else None
+
+
+def run_verdict(returncode, out, want):
+    """None when a mutant's run caught it, else why not. A mutant without output (want None) is caught by any
+    nonzero status, a crash included, as before. A mutant opts in to a strict catch by naming its output (cuts.toml
+    `output`, a regex): then only a normal exit with a nonzero status and that output in its stdout and stderr catch it,
+    and a crash never does, as it proves no check failed: on POSIX a negative status (killed by a signal), on Windows an
+    NTSTATUS exception code (0xC0000000 and up but 0xFFFFFFFF, an exit(-1); and 0x80000003, a breakpoint)"""
+    if returncode == 0:
+        return "PASSES"
+    if want is None:
+        return None
+    if returncode < 0:
+        return "crashed (signal %d)" % -returncode
+    if os.name == "nt" and (0xC0000000 <= returncode < 0xFFFFFFFF or returncode == 0x80000003):
+        return "crashed (0x%08X)" % returncode
+    if not re.search(want, out):
+        return "failed without its output (%s)" % want
+    return None
+
+
 def run_mutants(a, build, areas, results, t):
-    """Each mutant must fail its check's run; one that does not build is an error unless it says build_fails"""
+    """Each mutant must fail its check's run (run_verdict); one that does not build is an error unless it says
+    build_fails"""
     # mutants.tsv: target, check, executable, what it breaks, ARGS and ENV ("|"-joined), build_fails, build_error,
-    # times_out
-    rows = [r + [""] * (9 - len(r)) for r in read_lines(build / "mutants.tsv") if len(r) >= 4]
+    # times_out, output (a row without the later columns takes them as none)
+    rows = [r + [""] * (10 - len(r)) for r in read_lines(build / "mutants.tsv") if len(r) >= 4]
     if not gpu_on():   # (a gpu check's mutants need a device too)
         gpu = set(listed(build, ["-L", "^gpu$"]))
         rows = [r for r in rows if r[1] not in gpu]
@@ -353,20 +387,22 @@ def run_mutants(a, build, areas, results, t):
     if checks:
         subprocess.run(ninja + sorted({"check-" + c.split("/")[0] for c in checks}), stdout=subprocess.DEVNULL)
         r = subprocess.run([which("ctest"), "--test-dir", str(build), "-R", "|".join("^%s$" % re.escape(c) for c in checks),
-                            "-j", str(a.jobs or JOBS)], capture_output=True, text=True)
+                            "-j", str(a.jobs or JOBS)], capture_output=True, **TOOL_TEXT)
         for name, why in re.findall(CTEST_LISTED, r.stdout, re.M):
             (skipped if why == "Skipped" else broken).add(name)
     for r in rows:   # (never judge a stale executable)
         Path(r[2]).unlink(missing_ok=True)
     errors = {}
     if rows:
-        r = subprocess.run(ninja + (["-j", str(a.jobs)] if a.jobs else []) + [r[0] for r in rows], stdout=subprocess.PIPE, text=True)
-        (build / "mutants.ninja.log").write_text(r.stdout)   # (why one did not build)
+        r = subprocess.run(ninja + (["-j", str(a.jobs)] if a.jobs else []) + [r[0] for r in rows], stdout=subprocess.PIPE,
+                           **TOOL_TEXT)
+        (build / "mutants.ninja.log").write_text(r.stdout, encoding="utf-8")   # (why one did not build)
         errors = build_errors(r.stdout)
 
     def judge(row):
         """None when the mutant is caught, else what is wrong"""
-        target, check, exe, what, args, envs, build_fails, build_error, times_out = row[:9]
+        target, check, exe, what, args, envs, build_fails, build_error, times_out, output = row[:10]
+        output = tsv_output(output)
         if check in broken:
             return "its check itself does not build or pass"
         if check in skipped:   # (its check can't run on this machine: nothing to judge)
@@ -383,21 +419,25 @@ def run_mutants(a, build, areas, results, t):
             return "DOES NOT BUILD, but not with %r (the compiler's messages: %s)" % (want, build / "mutants.ninja.log")
         if build_fails == "1":
             return "builds, though it is marked build_fails"
-        env = {**os.environ, "LS_REPO": str(ROOT)}
+        # (what ctest gives every check, ls_paths.h: tests/CMakeLists.txt's ls_paths_env)
+        env = {**os.environ, "LS_REPO": str(ROOT), "LS_BUILD": str(build),
+               "LS_SPIRV_VAL": cached(build, "LS_SPIRV_VAL") or "", "LS_GLSLANG": cached(build, "LS_GLSLANG") or ""}
         env.update(kv.split("=", 1) for kv in envs.split("|") if "=" in kv)
         try:
             r = subprocess.run([exe] + [x for x in args.split("|") if x], cwd=ROOT, capture_output=True, timeout=300, env=env)
-            return None if r.returncode else "PASSES"
+            return run_verdict(r.returncode, (r.stdout + r.stderr).decode("utf-8", "replace"), output)
         except subprocess.TimeoutExpired:   # (a hang is no catch unless the mutant says it may: times_out, ~name)
             return None if times_out == "1" else "TIMES OUT (300 s; times_out = true if that is its catch)"
     with concurrent.futures.ThreadPoolExecutor(a.jobs or JOBS) as pool:
         judged = list(zip(rows, pool.map(judge, rows)))
     # (a cut's mutant is built into every check that includes the cut: caught when one of them fails on it, as a check
-    # of one setting may rightly pass on code another setting's check catches; __m<N> targets are MUTANTS blocks)
+    # of one setting may rightly pass on code another setting's check catches, or fail it another way; __m<N> targets
+    # are MUTANTS blocks)
     caught_cut = {row[3] for row, problem in judged if problem is None and not re.search(r"__m\d+$", row[0])}
     here = [row for row, problem in judged if problem == "skipped here"]
+    run_misses = ("PASSES", "crashed", "failed without its output")
     problems = [(row, problem) for row, problem in judged
-                if problem and problem != "skipped here" and not (problem == "PASSES" and row[3] in caught_cut)]
+                if problem and problem != "skipped here" and not (problem.startswith(run_misses) and row[3] in caught_cut)]
     for row in here:
         say("MUTANT SKIPPED HERE: %s: %s (its check skips on this machine)" % (row[1], row[3]))
     for row, problem in problems:
@@ -420,12 +460,13 @@ def changed_files(base):
             remote, branch = base.split("/", 1)
             base = "%s@%s" % (branch, remote)
         r = subprocess.run([jj, "diff", "--summary", "--from", "fork_point(%s | @)" % base], cwd=ROOT,
-                           capture_output=True, text=True)
+                           capture_output=True, **TOOL_TEXT)
         return jj_paths(r.stdout) if r.returncode == 0 else None
     if not git:
         return None
-    mb = subprocess.run([git, "merge-base", "HEAD", base], cwd=ROOT, capture_output=True, text=True).stdout.strip()
-    diff = subprocess.run([git, "diff", "--name-only", "--no-renames", mb or base], cwd=ROOT, capture_output=True, text=True)
+    mb = subprocess.run([git, "merge-base", "HEAD", base], cwd=ROOT, capture_output=True, **TOOL_TEXT).stdout.strip()
+    diff = subprocess.run([git, "diff", "--name-only", "--no-renames", mb or base], cwd=ROOT, capture_output=True,
+                          **TOOL_TEXT)
     new = untracked()
     return None if diff.returncode or new is None else set(diff.stdout.split()) | new
 
@@ -449,7 +490,8 @@ def untracked():
     git = which("git")
     if not git or not (ROOT / ".git").exists():
         return None
-    r = subprocess.run([git, "ls-files", "--others", "--exclude-standard", "-z"], cwd=ROOT, capture_output=True, text=True)
+    r = subprocess.run([git, "ls-files", "--others", "--exclude-standard", "-z"], cwd=ROOT, capture_output=True,
+                       **TOOL_TEXT)
     return set(filter(None, r.stdout.split("\0"))) if r.returncode == 0 else None
 
 
@@ -479,15 +521,17 @@ def run_py(a, results, jobs):
             args += ["-k", a.R]
         s = time.time()
         # (LS_BUILD: the build folder, where a check may keep what it made)
-        r = subprocess.run(args, cwd=ROOT, capture_output=True, text=True, env={**os.environ, "LS_BUILD": a.build})
+        # (as text in the system's code page, which the module writes in under python -I; a byte it can't map, replaced)
+        r = subprocess.run(args, cwd=ROOT, capture_output=True, text=True, errors="replace",
+                           env={**os.environ, "LS_BUILD": a.build})
         return f.stem, r.returncode, r.stdout + r.stderr, time.time() - s
-    bad, ran = [], 0
+    bad, ran, now = [], 0, {}
     with concurrent.futures.ThreadPoolExecutor(jobs) as pool:
         for name, code, out, secs in pool.map(one, files):
             if a.R and code == 5:   # (unittest's "no tests ran": -k selected none of this module's)
                 continue
             ran += 1
-            last[name] = round(secs, 2)
+            last[name] = now[name] = round(secs, 2)
             if code:
                 bad.append(name)
                 say("---- %s ----\n%s" % (name, out[-8000:]))
@@ -499,7 +543,10 @@ def run_py(a, results, jobs):
             pass
     if not ran:
         return results.append(("Python", "none", time.time() - t, "no test selected"))
-    results.append(("Python", "FAIL" if bad else "ok", time.time() - t,
+    took = time.time() - t
+    if took > 30:   # (where a slow run went: the modules that took longest)
+        say("Python's slowest: " + ", ".join("%s %.0f s" % kv for kv in sorted(now.items(), key=lambda kv: -kv[1])[:6]))
+    results.append(("Python", "FAIL" if bad else "ok", took,
                     "%d of %d modules failed" % (len(bad), ran) if bad else "%d modules" % ran))
 
 
@@ -515,7 +562,8 @@ def run_rust(a, results):
     cargo = which("cargo")
     if not cargo:
         return result("Rust", "FAIL" if a.strict else "skip", "cargo (mise install)")
-    r = subprocess.run([cargo, "metadata", "--format-version", "1", "--locked"], cwd=ROOT, capture_output=True, text=True)
+    r = subprocess.run([cargo, "metadata", "--format-version", "1", "--locked"], cwd=ROOT, capture_output=True,
+                       **TOOL_TEXT)
     if r.returncode:   # (a dependency edited without its lock, a manifest that does not parse: cargo says which)
         say("---- cargo metadata ----\n" + (r.stderr or r.stdout)[-8000:])
         return result("Rust", "FAIL", "cargo metadata --locked failed (above)")
@@ -542,20 +590,32 @@ def run_rust(a, results):
         codes.append(subprocess.run([cargo, "llvm-cov", "report", "--html", "--output-dir", str(out)], cwd=ROOT).returncode)
         return result("Rust cov", "FAIL" if any(codes) else "ok", str(out / "html" / "index.html"))
     nextest = which("cargo-nextest")
-    run = [cargo, "nextest" if nextest else "test", *(["run"] if nextest else []), "--locked", "--no-fail-fast"]
+    # (nextest's profile fast, .config/nextest.toml: a debug build's, the timed tests beside the rest)
+    run = [cargo, *(["nextest", "run", "--profile", "fast"] if nextest else ["test"]), "--locked", "--no-fail-fast"]
     # (a filter that matches none of a group's tests is no failure: --no-tests=warn; the count says whether any ran)
     filt = (["--no-tests=warn", "-E", "test(/%s/)" % a.R] if nextest else ["--", a.R]) if a.R else []
     cmds = [run + g + filt for g in groups]
+    # (crash's redaction timing check, a wall-clock bound: the other cargo runs' processes beside it would load the
+    # machine, so it is left out of the workspace's run and runs in the suite's alone phase, once every part has ended:
+    # timed_alone below. nextest's -E filters add up, so one expression)
+    alone = []
+    if nextest and "crash" in rest:
+        timing = "package(crash) & test(=redact::tests::a_hundred_thousand_lines_a_second_are_cheap)"
+        mine = "test(/%s/)" % a.R if a.R else "all()"
+        cmds[0] = run + groups[0] + ["--no-tests=warn", "-E", "(%s) & not (%s)" % (mine, timing)]
+        alone = [run + ["-p", spec["crash"], "--no-tests=warn", "-E", "(%s) & (%s)" % (mine, timing)]]
     # (nextest runs no doc tests; only the crates that may hold one: rustdoc on every crate took longer than the tests)
     docs = [x for p in members if p["name"] in rest and has_doc_tests_in(p) for x in ("-p", spec[p["name"]])]
     if docs:
         cmds.append([cargo, "test", "--doc", "--locked", "--no-fail-fast"] + docs + (["--", a.R] if a.R else []))
     bad, ran = [], 0
-    for c in cmds:
-        code, n = cargo_run(c)
-        ran += n
-        if code:
-            bad.append(" ".join(c[1:]))
+    # (side by side: the workspace's tests, modtool's and the doc tests each leave cores idle at their ends, and a warm
+    # build takes cargo's lock for moments only)
+    with concurrent.futures.ThreadPoolExecutor(len(cmds) or 1) as pool:
+        for c, (code, n) in zip(cmds, pool.map(lambda c: cargo_run(c, together=len(cmds) > 1), cmds)):
+            ran += n
+            if code:
+                bad.append(" ".join(c[1:]))
     # (longshot-game's build script uses `content` with default-features = false: the formats alone, no host-sys. A
     # module always built may not name one behind `runtime` (layers, merge, restbl, texts): #3762 did, and every build
     # from source stopped in that build script (#3769). The tests above build it with `runtime`; this builds it without.)
@@ -572,21 +632,43 @@ def run_rust(a, results):
     else:
         result("Rust", "ok", "%d tests in %d cargo runs" % (ran, len(cmds)))
 
+    def timed_alone():   # (main's alone phase: nothing else runs now)
+        t1, bad1, n1 = time.time(), [], 0
+        for c in alone:
+            code, n = cargo_run(c)
+            n1 += n
+            if code:
+                bad1.append(" ".join(c[1:]))
+        # (none when -R left it out: a strict run that selects no test still fails)
+        status = "FAIL" if bad1 else "ok" if n1 else "none"
+        results.append(("Rust alone", status, time.time() - t1,
+                        "failed: " + "; ".join(bad1) if bad1 else "%d test, the crash timing check" % n1 if n1
+                        else "no test selected"))
+    return timed_alone if alone else None
 
-def cargo_run(cmd):
-    """Run a cargo test or nextest command, its output shown as it comes: (exit status, the tests it ran)"""
-    p = subprocess.Popen(cmd, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
-    ran = 0
+
+def cargo_run(cmd, together=False):
+    """Run a cargo test or nextest command: (exit status, the tests it ran). Its output is shown as it comes, or, run
+    together with others (together), whole once it ends, so two runs' lines don't mix"""
+    p = subprocess.Popen(cmd, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **TOOL_TEXT)
+    ran, kept = 0, []
     for line in p.stdout:
-        sys.stdout.write(line)
+        if together:
+            kept.append(line)
+        else:
+            sys.stdout.write(line)
         m = re.search(r"Summary \[.*?\]\s+(\d+) tests? run", line)   # (nextest's)
         if m:
             ran += int(m.group(1))
         m = re.search(r"test result: \w+\. (\d+) passed; (\d+) failed", line)   # (cargo test's, per binary)
         if m:
             ran += int(m.group(1)) + int(m.group(2))
+    code = p.wait()
+    if together:
+        with SAY_LOCK:
+            sys.stdout.write("---- %s ----\n%s" % (" ".join(cmd[1:]), "".join(kept)))
     sys.stdout.flush()
-    return p.wait(), ran
+    return code, ran
 
 
 RUST_FENCE_WORDS = {"rust", "ignore", "should_panic", "no_run", "compile_fail", "test_harness", "standalone_crate",
@@ -641,9 +723,19 @@ def changed_crates(meta, changed):
 
 
 def main():
+    # (what the tools said is shown as it is: a character the console's or a pipe's code page can't hold is written as
+    # an escape, never an error that ends the part printing it)
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="backslashreplace")
     if "--container" in sys.argv[1:]:
         args = [x for x in sys.argv[1:] if x != "--container"]
         return subprocess.run([str(ROOT / "scripts" / "linux" / "checks.sh")] + args).returncode
+    try:   # (no core files: a check that crashes on purpose (a fault guard, a death case) left them in the checkout
+        import resource   # where the kernel's core_pattern names a plain file, and --strict counts them as leftovers)
+        resource.setrlimit(resource.RLIMIT_CORE, (0, resource.getrlimit(resource.RLIMIT_CORE)[1]))
+    except (ImportError, ValueError, OSError):
+        pass
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("parts", nargs="*", help="C/C++ areas (tests/CMakeLists.txt LS_AREAS), cpp, py, rust")
     p.add_argument("-R", help="only checks whose name matches: a regex for C/C++ and nextest, a substring for Python")
@@ -659,6 +751,9 @@ def main():
     p.add_argument("--jobs", "-j", type=int)
     p.add_argument("--build", default=str(ROOT / "build" / "tests"))
     a = p.parse_args()
+    # (ccache hashes paths under the checkout relative to the build folder: a cache made in a checkout at one path hits
+    # in another, CI's runners. Every compile below is a child of this process)
+    os.environ["CCACHE_BASEDIR"] = str(ROOT)
     a.build = str(Path(a.build).resolve())   # (absolute, as tests.tsv's executables: --changed compares the two)
     areas = re.findall(r"^\s+(\w+)=\S+$", (TESTS / "CMakeLists.txt").read_text(), re.M)   # (its LS_AREAS)
     unknown = [x for x in a.parts if x not in areas + ["cpp", "py", "rust"]]
@@ -684,7 +779,7 @@ def main():
             later = [f.result() for f in [pool.submit(part) for part in parts]]
         for finish in filter(callable, later):   # (the alone checks: nothing else runs now)
             finish()
-        order = ["C/C++ build", "C/C++", "coverage", "Python", "Rust", "Rust cov"]
+        order = ["C/C++ build", "C/C++", "coverage", "Python", "Rust", "Rust alone", "Rust cov"]
         results.sort(key=lambda r: order.index(r[0]) if r[0] in order else len(order))
     left = sorted(untracked() - before) if before is not None else []
     if left:   # (a check wrote into the checkout: it must use TempDir or the build folder)
