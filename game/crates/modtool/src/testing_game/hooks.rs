@@ -813,7 +813,7 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
             "items": game_core::items::watching(),
         })),
         "hudHidden" => Ok(json!(!g.world.hud_shown())),
-        // (the marker layer the game draws, by its own reader: an entry it refuses is not there)
+        // (the markers the game's own reader takes, before the world layer's count and distance; one refused: not there)
         "markers" => {
             let s = services.ok_or("markers: no game")?;
             let map = s.game_state_now().map;

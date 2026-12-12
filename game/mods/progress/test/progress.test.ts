@@ -530,6 +530,34 @@ export default {
   },
 
   // (a mark stayed in the registry from the title screen into another save, where its line's state is that save's)
+  // (the catalogue's longest name, 69 bytes with its kind's word: the registry took it, the marker reader refused it
+  //  whole, and no mark showed in the world while the atlas said it was set)
+  "a line marked whose name is past the marker layer's bytes is drawn by the game, its label cut": async (game, assert) => {
+    const F = "FireTemple", NAME = "Red Rupee Chest on the Three-Chest Ledge, away from the Pillar";
+    // (its chest the 11th of its kind on the map, by id: @FireTemple:Obj_TBox_A_01:11)
+    const chests = Array.from({ length: 11 }, (_, i) => ({ id: (0xf0001 + i).toString(16).padStart(16, "0"),
+      actor: "Obj_TBox_A_01", position: [i, 0, i] as [number, number, number] }));
+    game.contentData({ mapIcons: MAP_ICONS, placements: { [F]: chests },
+      mapFrames: { [F]: { location: F, picture: `${F}_All`, left: -1, right: 11, top: -1, bottom: 11 } } });
+    game.setSetting("progress_corner", 1);
+    game.enterMap(F, { age: "adult" });
+    await catalogueRead(game);
+    game.setSetting("progress_corner", 0);
+    await pressKey(game);
+    await untilText(game, "not yet");
+    // (every line: the chest is of a chapter to come)
+    game.ui.activate("All");
+    await drawn(game);
+    await tab(game, "tabNext");
+    await untilText(game, "Mark on the spot");
+    game.ui.click(game.ui.find({ kind: "Pressable", label: NAME }));
+    await drawn(game);
+    await markIt(game);
+    const label = markLabel(`Chest: ${NAME}`);
+    assert.ok(label.endsWith("…"), `cut: ${label}`);
+    assert.deepEqual(game.markers, [{ x: 10, y: 0, z: 10, map: F, label }], "the mark as the game draws it");
+  },
+
   "a save loaded takes the marks on the spot away": async (game, assert) => {
     valley(game);
     await catalogueRead(game);
