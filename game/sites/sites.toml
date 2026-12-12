@@ -1087,9 +1087,9 @@ shape = "data"
 thread = "worker"
 args = ["x25:ptr:model", "x1:ptr:bindings", "w27:u32:passes"]
 signature_offset = 0x34
-signature = "aa0003f9 f9402420 2a0203fb"   # (the model kept; the source read; the passes kept)
+signature = "aa0003f9 f9402420/ffffffe0 2a0203fb"   # (the model kept; the source read; the passes kept)
 guards = [
-    { offset = 0x0, signature = "f9402008 b4000008/ff00001f" },   # (the state read and its null test)
+    { offset = 0x0, signature = "f9402008 b4000000/ff000000" },   # (the state read and its null test)
 ]
 builds.e0f3ccfa = { fn = "f_802c7420", offset = 0x58, to = 0x414 }
 

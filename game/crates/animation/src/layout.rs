@@ -38,20 +38,17 @@ pub(crate) const PALETTE_FN: u64 = 0x8150_0200;
 
 // ---- the code each wired piece stands in for (`native_hook::Stock`: a patched byte runs the piece lifted) ----
 //
-// Each span runs from a routine's entry to the next function's entry in the lift's function table of this build
-// (`functions.txt` of the lift's `gen/`, a line a function: entry, instructions, unit), so it holds every instruction
-// the table gives the routine (the count in each comment, times 4 bytes) and the padding after them. The routines
-// are the piece's own, the ones its kernel computes itself instead of calling (the curves' key searches and
+// Each span runs from a routine's entry up to the next function's entry in this build. The table holds entry
+// addresses and byte lengths. The routines are the piece's own, the ones its kernel computes (the curves' key searches and
 // evaluators, the bone matrices' `sqrtf` stub) and the callers the kits' port notes name (the world matrices' caller,
 // the bone matrices' thunk); the code before and after the palette's loops is in its span too, as the hook's answer
 // rests on what that code leaves and reads (the loops are 0x81500230 to 0x81500530 of it).
 
-/// `f_814f5430` (195 instructions).
+/// `f_814f5430`.
 #[cfg(test)]
 pub(crate) static ROT_ROWS_CODE: native_hook::Stock = native_hook::Stock::new(&[(ROT_ROWS_FN, 0x310)]);
-/// `f_814f0620` (51 instructions), then the twelve functions of [`CURVE_LIB`] it calls through the library's tables,
-/// which the kernel evaluates itself: the key searches (91, 95, 95 instructions), the cubic (44, 56, 56), linear (26,
-/// 33, 33) and step (11, 14, 14) evaluators.
+/// `f_814f0620`, then the twelve functions of [`CURVE_LIB`] it calls through the library's tables. The kernel
+/// evaluates the key searches and the cubic, linear and step curves itself.
 pub(crate) static CURVES_CODE: native_hook::Stock = native_hook::Stock::guarded(CURVES_SPANS, || {
     game_sites::mod_sites_clear("animation.curves", CURVES_FN, CURVES_SPANS)
 });
@@ -70,18 +67,18 @@ const CURVES_SPANS: &[(u64, u64)] = &[
     (0x814e_fca0, 0x40),
     (0x814e_fce0, 0x40),
 ];
-/// `f_81500200` (215 instructions), the palette's loops and the code around them.
+/// `f_81500200`, the palette's loops and the code around them.
 #[cfg(test)]
 pub(crate) static PALETTE_CODE: native_hook::Stock = native_hook::Stock::new(&[(PALETTE_FN, 0x360)]);
-/// `f_81501180` (156 instructions; a leaf), then its only caller `f_81500960` (65 instructions), which ends in the tail
+/// `f_81501180` (a leaf), then its only caller `f_81500960`, which ends in the tail
 /// branch to it and calls it only with `first` 1 and `end` above it: the kit's port notes (world PORT.md, "A code mod
 /// that patches f_81501180 (or f_81500960, which ends in it) makes the site stand aside").
 #[cfg(test)]
 pub(crate) static WORLD_CODE: native_hook::Stock =
     native_hook::Stock::new(&[(WORLD_FN, 0x280), (WORLD_CALLER_FN, 0x120)]);
-/// `f_814f9460` (267 instructions), then its thunk `f_802c8380` (2 instructions; the kit's port notes, bones PORT.md:
-/// "A code mod that patches `f_814f9460` (or its thunk) makes the site stand aside"), then `f_83c61d40` (4
-/// instructions), main's import stub the routine calls for `sqrtf`: the stubs of main's PLT follow its `.rela.plt`
+/// `f_814f9460`, then its thunk `f_802c8380` (the kit's port notes, bones PORT.md:
+/// "A code mod that patches `f_814f9460` (or its thunk) makes the site stand aside"), then `f_83c61d40`,
+/// main's import stub the routine calls for `sqrtf`: the stubs of main's PLT follow its `.rela.plt`
 /// entries in order, and this one is the 14th, `sqrtf` (the 11th's stub, `f_83c61d10`, is `powf`, the blends' power
 /// function). `sqrtf` itself is the SDK's, which no patch can write: `game_files::patches` makes a file that writes
 /// outside main unsupported, and `game_files::modules::REPLACED` never loads a mod's sdk; nor can a patch write the
