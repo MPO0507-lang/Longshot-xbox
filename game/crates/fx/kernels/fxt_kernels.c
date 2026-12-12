@@ -196,7 +196,7 @@ NOINLINE int calculate_emitter_axes(const uint8_t matrix[64], uint8_t out[80])
 
 int fxt_emitter_axes(const uint8_t matrix[64], int fz, uint8_t out[80], uint32_t *fpsr)
 {
-    (void)fz;
+    (void)fz; /* The accepted axis magnitudes keep every nonzero arithmetic intermediate normal. */
     /* Keep the calculation between the save and restore, including its
        incidental host exception flags. The angle entry point does likewise. */
     unsigned mxcsr = _mm_getcsr();
@@ -207,6 +207,7 @@ int fxt_emitter_axes(const uint8_t matrix[64], int fz, uint8_t out[80], uint32_t
     return done;
 }
 
+#ifdef NATIVE_HOOK_FAKE
 /* The wider path checks the SPEC 2.6 interval after every operation.
    Products and quotients of nonzero operands in that interval cannot be
    tiny. An FMA that nearly cancels a nonzero addend has a 48-bit product
@@ -428,3 +429,5 @@ int fxt_angle_fraction(const FxtAngleCall *call, uint32_t *answer, uint32_t *fps
     }
     return done;
 }
+
+#endif /* NATIVE_HOOK_FAKE */

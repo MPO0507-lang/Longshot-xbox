@@ -16,8 +16,8 @@ use native_hook::Stock;
 
 use crate::ffi::{self, AngleCall, ReverbConstants};
 use crate::layout::{
-    ANGLE_FN, ATAN_TABLE_CELL, BUILD, EMITTER_CODE, EMITTER_FN, FOLD_AT, MIX_AT, MONO_AT, NEAR_LIMIT_AT, REVERB_CODE,
-    REVERB_FN, TABLE_AT,
+    ANGLE_FN, ATAN_TABLE_CELL, BUILD, EMITTER_CODE, EMITTER_COPY, EMITTER_FN, EMITTER_OUT, FOLD_AT, MIX_AT, MONO_AT,
+    NEAR_LIMIT_AT, REVERB_CODE, REVERB_FN, TABLE_AT,
 };
 use crate::stats::{self, Piece, Reason, S};
 use crate::{Mode, reverb, test_start, triggers};
@@ -135,6 +135,9 @@ fn the_switch_decides_the_callbacks() {
             assert!(SiteId::by_name(s).is_some(), "{s} is a row of the table");
         }
     }
+    fake::set_build("test", "uncovered");
+    assert!(crate::callbacks().is_empty());
+    assert!(fake::log_lines().iter().any(|(_, line)| line.contains("fx: build uncovered not covered")));
 }
 
 #[test]
@@ -158,6 +161,24 @@ fn an_emitter_call_stores_the_copy_and_the_kernels_axes_and_returns() {
     assert_eq!(snap(&c), before, "every register as it was");
     assert_eq!(fake::marks(), [(LINK + 0x70, 64), (LINK + 0x270, 80)]);
     assert_eq!((stats::total(Piece::Emitter, S::Calls), stats::total(Piece::Emitter, S::Native)), (1, 1));
+}
+
+#[test]
+fn an_emitter_matrix_can_overlap_the_axes_and_lengths() {
+    let _g = test_start(Mode::On);
+    let mut c = emitter();
+    let (m, out) = emitter_want();
+    let answer = LINK + EMITTER_OUT;
+    // A shifted matrix makes a computed axis overwrite a later input row.
+    c.x[1] = answer - 16;
+    fake::write(c.x[1], &m);
+    let before = snap(&c);
+    assert_eq!(run("fx.emitterAxes", &mut c), 1);
+    assert_eq!(fake::read(LINK + EMITTER_COPY, 64), m);
+    assert_eq!(fake::read(answer, 80), out);
+    assert_eq!(fake::read(answer - 16, 16), m[..16]);
+    assert_eq!(fake::marks(), [(LINK + EMITTER_COPY, 64), (answer, 80)]);
+    assert_eq!(snap(&c), before);
 }
 
 #[test]

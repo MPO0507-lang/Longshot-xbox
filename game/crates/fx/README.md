@@ -3,6 +3,7 @@
 With `HOS_NATIVE_FX` on (the default), one trigger routine runs on a host kernel: it splits an effect's matrix into
 unit axes and lengths. The lift handles declined calls. The
 [native FX reference](../../../docs/dev/reference/native-fx/README.md) covers the kernels and their proofs.
+The `fake` feature adds the reverb and angle kernels and hooks for offline tests.
 
 **In the game** (2026-12-06): `HOS_NATIVE_FX=check`, with every native area of the run merged and at check, in the
 child Market and child Kakariko, a few minutes each: 0 mismatches. CPU at a 60 fps cap, `main` against the change with

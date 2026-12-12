@@ -2010,6 +2010,7 @@ name = "fx"
 version = "0.1.0"
 dependencies = [
  "cc",
+ "fx",
  "game-sites",
  "host-sys",
  "native-build",

@@ -1,5 +1,7 @@
 # Native fx: the reverb and two trigger routines
 
+The `BRIEF*` and `*-as-given*` files stay as given to record what each kernel writer received, and each kit's `SPEC.md` and `INTERFACE.md` are the current reference.
+
 This area has three host kernels. The audio engine's reverb is unwired. Of the two effect and sound trigger routines
 (an effect's matrix split into unit axes and lengths, and a sound's angle against an axis of the listener as a
 fraction between two limits), the emitter axes runs behind `HOS_NATIVE_FX`; the angle fraction is unwired, slower

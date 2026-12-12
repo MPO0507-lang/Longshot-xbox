@@ -24,8 +24,10 @@ use crate::ffi::REVERB_WHY;
 /// A piece, as the counts and the log name it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Piece {
+    #[cfg_attr(not(test), allow(dead_code, reason = "used by offline hooks"))]
     Reverb,
     Emitter,
+    #[cfg_attr(not(test), allow(dead_code, reason = "used by offline hooks"))]
     Angle,
 }
 
@@ -51,6 +53,7 @@ pub(crate) enum S {
     /// Calls answered natively.
     Native,
     /// Of those: the reverb's calls that do nothing (an effect off, a channel count or a count it ignores).
+    #[cfg_attr(not(test), allow(dead_code, reason = "used by offline hooks"))]
     Noop,
     /// Of those: calls under flush-to-zero (FPCR.FZ, as the game's worker threads run).
     Fz,
@@ -79,12 +82,16 @@ pub(crate) enum Reason {
     /// An output in the game's image.
     Image,
     /// The reverb: more than 4096 samples.
+    #[cfg_attr(not(test), allow(dead_code, reason = "used by offline hooks"))]
     Count,
     /// The reverb: a delay line's length or place outside what the kernel takes, or a line not at the window's bias.
+    #[cfg_attr(not(test), allow(dead_code, reason = "used by offline hooks"))]
     Line,
     /// The reverb: a sample buffer or a delay line not at a 4-byte boundary (the kernel reads them as 32-bit words).
+    #[cfg_attr(not(test), allow(dead_code, reason = "used by offline hooks"))]
     Align,
     /// The angle fraction: an axis number above 2.
+    #[cfg_attr(not(test), allow(dead_code, reason = "used by offline hooks"))]
     Axis,
     /// A trigger kernel declined a call with a NaN or an infinity among its inputs.
     NonFinite,
@@ -92,6 +99,7 @@ pub(crate) enum Reason {
     /// published no patch ranges (`native_hook::Stock`). The translated code runs, patched or not.
     Patched,
     /// The reverb kernel's reason, by its lowest bit.
+    #[cfg_attr(not(test), allow(dead_code, reason = "used by offline hooks"))]
     Kernel(u32),
     /// A trigger kernel declined a call otherwise (outside its ordinary domain: a subnormal or out-of-range value, a
     /// singular frame).

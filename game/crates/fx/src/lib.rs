@@ -40,6 +40,7 @@
 
 mod ffi;
 mod layout;
+#[cfg(all(test, feature = "fake"))]
 mod reverb;
 mod stats;
 mod triggers;
@@ -114,9 +115,12 @@ fn mode_at_call() -> Mode {
 /// (`game_core::engine::install`).
 #[must_use]
 pub fn callbacks() -> Vec<(&'static str, SiteFn)> {
-    // (the hooks name this build's addresses (layout.rs): for another build, none; its sites, found by their
-    // signatures there, run lifted)
-    if mode() == Mode::Off || host_sys::info::build_id() != layout::BUILD {
+    if mode() == Mode::Off {
+        return Vec::new();
+    }
+    let build = host_sys::info::build_id();
+    if build != layout::BUILD {
+        host_sys::log::info(&format!("fx: build {build} not covered: no fx hook installed"));
         return Vec::new();
     }
     ENGINE.to_vec()
@@ -143,9 +147,7 @@ fn ab_off() -> bool {
 /// (builder/crates/sem/src/fp.rs): FPCR.FZ and DN are read, NaNs are the Arm's, and none of FPSR's cumulative flags
 /// (IOC, DZC, OFC, UFC, IXC, IDC) is raised. A kernel is written for FPCR at its default but FZ (round to nearest, no
 /// DN, AHP, FZ16, trap enables or FEAT_AFP bits): that is the gate, whatever FPSR holds. The lifted code raises no
-/// cumulative flag, so the host raises none either: each kernel is taken to start with every one of them set already
-/// ([`ffi::FLAGS_SET`]: the reverb's is told so; the trigger kernels' report of what they raise is not used), and FPSR
-/// is left as it was.
+/// cumulative flag. The hook leaves guest FPSR as it was and discards the kernel's reported flags.
 pub(crate) fn gate_open(fpcr: u64) -> bool {
     fpcr & native_hook::regs::FPCR_NOT_PLAIN == 0
 }
@@ -171,6 +173,7 @@ pub(crate) fn writable(a: u64, n: u64) -> bool {
 /// `host_sys::info::image_span` reports) and never given back, so a plain copy inside it cannot fault or commit a page,
 /// as `host_sys::mem::copy_out`'s cannot, without `copy_out`'s system call. A range not wholly inside the span goes
 /// through `copy_out`.
+#[cfg(test)]
 pub(crate) fn image_read(a: u64, out: &mut [u8]) -> bool {
     let (base, end) = host_sys::info::image_span();
     let n = out.len() as u64;

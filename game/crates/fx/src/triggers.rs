@@ -38,12 +38,18 @@ use native_hook::check::seen_diff;
 use native_hook::mem::{hook_read, host, mark, overlaps};
 use native_hook::{Regs, Stock};
 
-use crate::ffi::{self, AngleCall};
+use crate::ffi;
+#[cfg(test)]
+use crate::ffi::AngleCall;
+#[cfg(test)]
 use crate::layout::{
     ANGLE_AXIS_X, ANGLE_CODE, ANGLE_FN, ANGLE_FRAME, ANGLE_HI_X, ANGLE_LO_X, ANGLE_MATRIX_X, ANGLE_POSITION_X,
-    ANGLE_RESULT_V, ANGLE_SIDE_X, ANGLE_SPREAD_V, ATAN_TABLE_BYTES, ATAN_TABLE_CELL, EMITTER_CODE, EMITTER_COPY,
-    EMITTER_EARLY, EMITTER_EARLY_BYTES, EMITTER_FN, EMITTER_MATRIX_X, EMITTER_OBJECT_X, EMITTER_OUT, EMITTER_OUT_BYTES,
-    LISTENER_BYTES, MATRIX_BYTES, NEAR_LIMIT_AT, POSITION_BYTES, SP,
+    ANGLE_RESULT_V, ANGLE_SIDE_X, ANGLE_SPREAD_V, ATAN_TABLE_BYTES, ATAN_TABLE_CELL, LISTENER_BYTES, NEAR_LIMIT_AT,
+    POSITION_BYTES, SP,
+};
+use crate::layout::{
+    EMITTER_CODE, EMITTER_COPY, EMITTER_EARLY, EMITTER_EARLY_BYTES, EMITTER_FN, EMITTER_MATRIX_X, EMITTER_OBJECT_X,
+    EMITTER_OUT, EMITTER_OUT_BYTES, MATRIX_BYTES,
 };
 use crate::stats::{self, Piece, Reason, S};
 use crate::{Mode, ab_off, gate_open};
@@ -51,6 +57,7 @@ use crate::{Mode, ab_off, gate_open};
 /// The emitter axes' kernel: the 64 matrix bytes and FZ to the 80 bytes of the answer, or `None` (declined).
 pub(crate) type EmitterKernel = fn(&[u8; 64], u32) -> Option<[u8; 80]>;
 /// The angle fraction's kernel: its call to the result's float bits, or `None` (declined).
+#[cfg(test)]
 pub(crate) type AngleKernel = fn(&AngleCall) -> Option<u32>;
 
 /// The emitter axes of `kernels/fxt_kernels.c`.
@@ -64,6 +71,7 @@ pub(crate) fn emitter_kernel(m: &[u8; 64], fz: u32) -> Option<[u8; 80]> {
 }
 
 /// The angle fraction of `kernels/fxt_kernels.c`.
+#[cfg(test)]
 pub(crate) fn angle_kernel(call: &AngleCall) -> Option<u32> {
     let (mut answer, mut raised) = (0u32, 0u32);
     // SAFETY: the call's three pointers are host pointers of the ranges the hook resolved (12, 48 and 1,032 bytes);
@@ -76,12 +84,17 @@ pub(crate) fn angle_kernel(call: &AngleCall) -> Option<u32> {
 #[derive(Clone, Copy)]
 pub(crate) struct Kernels {
     pub emitter: EmitterKernel,
+    #[cfg(test)]
     pub angle: AngleKernel,
 }
 
 impl Kernels {
     /// The kernels of `kernels/fxt_kernels.c`.
-    pub const REAL: Self = Self { emitter: emitter_kernel, angle: angle_kernel };
+    pub const REAL: Self = Self {
+        emitter: emitter_kernel,
+        #[cfg(test)]
+        angle: angle_kernel,
+    };
 }
 
 #[cfg(test)]
@@ -103,6 +116,7 @@ fn kernels() -> Kernels {
 
 thread_local! {
     static EMITTER_INSIDE: Cell<bool> = const { Cell::new(false) };
+    #[cfg(test)]
     static ANGLE_INSIDE: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -116,6 +130,7 @@ struct Region {
 /// The emitter's two stores in guest order, or the angle's scalar result in v0.
 enum Answer {
     Emitter(EmitterAnswer),
+    #[cfg(test)]
     Angle(u32),
 }
 
@@ -176,6 +191,8 @@ fn emitter_answer(kernel: EmitterKernel, x: &[u64; 32], fpcr: u64) -> Result<Emi
     // (the routine stores one word of the copy before it has read all of the matrix: a matrix over that word is read
     // changed, unless it is the copy's own place, where the word stored is the one read)
     let early = at(obj, EMITTER_EARLY)?;
+    // SPEC.md §1 takes the matrix at entry. The early copy word is the only store before the matrix reads finish;
+    // the axes, position and lengths are stored after those reads, so overlap with that block is safe.
     if mtx != dest[0].0 && overlaps(mtx, MATRIX_BYTES, early, EMITTER_EARLY_BYTES) {
         return Err(Reason::Overlap);
     }
@@ -186,6 +203,7 @@ fn emitter_answer(kernel: EmitterKernel, x: &[u64; 32], fpcr: u64) -> Result<Emi
 }
 
 /// The angle fraction on the registers at the routine's entry: the answer, or why the call runs lifted.
+#[cfg(test)]
 fn angle_answer(kernel: AngleKernel, x: &[u64; 32], v: &[[u64; 2]; 32], fpcr: u64) -> Result<u32, Reason> {
     if !gate_open(fpcr) {
         return Err(Reason::Gate);
@@ -305,6 +323,7 @@ struct Hook {
 /// The emitter axes' routine, stock or patched (asked once).
 pub(crate) static EMITTER_STOCK: Stock = Stock::new(&EMITTER_CODE);
 /// The angle fraction's routine, stock or patched (asked once).
+#[cfg(test)]
 pub(crate) static ANGLE_STOCK: Stock = Stock::new(&ANGLE_CODE);
 
 /// A whole function's hook.
@@ -334,6 +353,7 @@ fn hook(
     let done = if ab_off() { Err(Reason::Ab) } else { answer(x, v, fpcr) }.map(|a| match a {
         Answer::Emitter(a) => a.store(),
         // SAFETY: a scalar float result clears the other lanes of the guest thread's register.
+        #[cfg(test)]
         Answer::Angle(bits) => unsafe { (*c).vreg[ANGLE_RESULT_V] = [u64::from(bits), 0] },
     });
     stats::trigger_done(h.k, done, crate::fz(fpcr));
@@ -355,6 +375,7 @@ fn check(h: &Hook, c: *mut Ctx, entry: &Regs, answer: Result<Answer, Reason>) ->
     stats::count(h.k, S::Fz, i64::from(crate::fz(entry.fpcr)));
     let want = match &a {
         Answer::Emitter(a) => emitter_destinations(&entry.x).ok().and_then(|dest| expected(&dest, a)),
+        #[cfg(test)]
         Answer::Angle(_) => Some(Vec::new()),
     };
     let Some(want) = want.filter(|_| host_sys::call::has(h.at)) else {
@@ -372,14 +393,20 @@ fn check(h: &Hook, c: *mut Ctx, entry: &Regs, answer: Result<Answer, Reason>) ->
         // SAFETY: as above.
         let got = unsafe { Regs::load(c) };
         stats::count(h.k, S::Checked, 1);
+        #[cfg(test)]
         let mut host_regs = entry.clone();
+        #[cfg(not(test))]
+        let (host_regs, keep) = (entry, 0);
+        #[cfg(test)]
         let keep = if let Answer::Angle(bits) = a {
             host_regs.v[ANGLE_RESULT_V] = [u64::from(bits), 0];
             1 << ANGLE_RESULT_V
         } else {
             0
         };
-        let d = diff(&want).or_else(|| seen_diff(&host_regs, &got, keep)).or_else(|| {
+        #[cfg(test)]
+        let host_regs = &host_regs;
+        let d = diff(&want).or_else(|| seen_diff(host_regs, &got, keep)).or_else(|| {
             (got.fpcr != entry.fpcr).then(|| format!("FPCR host {:#x} lifted {:#x}", entry.fpcr, got.fpcr))
         });
         if let Some(what) = d {
@@ -394,6 +421,7 @@ fn check(h: &Hook, c: *mut Ctx, entry: &Regs, answer: Result<Answer, Reason>) ->
 }
 
 const EMITTER: Hook = Hook { k: Piece::Emitter, at: EMITTER_FN, inside: &EMITTER_INSIDE, code: &EMITTER_STOCK };
+#[cfg(test)]
 const ANGLE: Hook = Hook { k: Piece::Angle, at: ANGLE_FN, inside: &ANGLE_INSIDE, code: &ANGLE_STOCK };
 
 /// `fx.emitterAxes` (entry, can return), first in the emitter axes routine.
@@ -404,7 +432,7 @@ pub(crate) fn on_emitter_axes(cx: &mut SiteCx<'_, '_>) -> i32 {
 /// The angle fraction's hook, for an entry site that can return, first in the routine: slower (65.04 against 49.49 ns
 /// a call, the kernel alone against `main` @ `fe0f4577d`'s lift, offline bench), left unwired: no row in `ENGINE`, no
 /// site.
-#[cfg_attr(not(test), allow(dead_code, reason = "unwired: slower than main's lift; exercised offline"))]
+#[cfg(test)]
 pub(crate) fn on_angle(cx: &mut SiteCx<'_, '_>) -> i32 {
     hook(cx, &ANGLE, |x, v, fpcr| angle_answer(kernels().angle, x, v, fpcr).map(Answer::Angle))
 }

@@ -1,11 +1,14 @@
 //! The kernels' interface (`kernels/reverb_kernel.h`, `kernels/fxt_kernels.h`): the calls by meaning, as the C has
 //! them. `fx_layout` (kernels/layout.c) is the C compiler's layout of it, which the test holds the Rust side to.
 
-use core::ffi::{c_int, c_void};
+use core::ffi::c_int;
+#[cfg(test)]
+use core::ffi::c_void;
 
 /// The reverb's constants (`ReverbConstants`): the mixing vectors, the fold vectors, the interpolation table, the mono
 /// scale, as the image holds them (the hook copies them in at each call).
 #[repr(C)]
+#[cfg(test)]
 pub(crate) struct ReverbConstants {
     pub mix: [[f32; 4]; 4],
     pub fold: [[f32; 4]; 2],
@@ -14,6 +17,7 @@ pub(crate) struct ReverbConstants {
 }
 
 /// The sample buffers' order in `io` (`REVERB_FRONT_LEFT` ... `REVERB_REAR_RIGHT`), as the block of addresses has them.
+#[cfg(test)]
 pub(crate) const CHANNELS: usize = 6;
 
 /// The reverb kernel's reasons (its result's bits), lowest first, with their words in the declines' lines.
@@ -27,10 +31,12 @@ pub(crate) const REVERB_WHY: [&str; 6] = [
 ];
 
 /// The reverb kernel's reason for a build that cannot do the call (`REVERB_UNSUPPORTED`).
+#[cfg(test)]
 pub(crate) const REVERB_UNSUPPORTED: u32 = 16;
 
 /// Whether the reverb's kernel can do the work on this CPU: it is built for x86-64-v3 (build.rs) and needs AVX2 and
 /// FMA; elsewhere every reverb call runs lifted, its no-ops too. Asked of the CPU once.
+#[cfg(test)]
 pub(crate) fn reverb_fast() -> bool {
     #[cfg(test)]
     if let Some(f) = FAST.get() {
@@ -54,10 +60,12 @@ thread_local! {
 }
 
 /// The float status bits the kernels are told are set already (the lift raises none of them: `crate::gate_open`).
+#[cfg(test)]
 pub(crate) const FLAGS_SET: u32 = native_hook::regs::FPSR_FLAGS;
 
 /// The angle fraction's call (`FxtAngleCall`): its inputs by meaning.
 #[repr(C)]
+#[cfg(test)]
 pub(crate) struct AngleCall {
     pub position: *const u8,
     pub matrix: *const u8,
@@ -76,6 +84,7 @@ unsafe extern "C" {
     /// only when [`reverb_fast`]): 0 done (the buffers, the object's state and the lines written), or a nonzero OR of
     /// reasons with nothing written.
     #[cfg(target_arch = "x86_64")]
+    #[cfg(test)]
     pub(crate) fn fx_reverb_process_v3(
         k: *const ReverbConstants,
         e: *mut c_void,
@@ -92,6 +101,7 @@ unsafe extern "C" {
     pub(crate) fn fxt_emitter_axes(matrix: *const u8, fz: c_int, out: *mut u8, fpsr: *mut u32) -> c_int;
 
     /// The angle fraction (fxt_kernels.h): 1 done (`answer` the result's float bits), 0 declined (nothing written).
+    #[cfg(test)]
     pub(crate) fn fxt_angle_fraction(call: *const AngleCall, answer: *mut u32, fpsr: *mut u32) -> c_int;
 }
 
