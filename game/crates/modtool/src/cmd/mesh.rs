@@ -20,6 +20,20 @@ use crate::cx::BuilderCx;
 use crate::error::{Error, Result};
 use crate::out::Out;
 
+/// What a model is read within: an author's own file on their own PC, so more than a mod's model in the game. Its
+/// files together at most 256 MiB, and once read at most 544 MiB: eight textures of the largest side (64 MiB each)
+/// beside the most geometry.
+const LIMITS: gltf::Limits = gltf::Limits {
+    file_bytes: 256 << 20,
+    triangles: 200_000,
+    vertices: 600_000,
+    textures: 64,
+    side: lsmesh::MAX_SIDE,
+    nodes: 4096,
+    parts: 1024,
+    bytes: 544 << 20,
+};
+
 fn number(a: &Args, option: &str, what: &str) -> Result<Option<f32>> {
     a.value(option)
         .map(|v| {
@@ -49,6 +63,48 @@ fn external(dir: &Path, uri: &str, cap: usize) -> std::result::Result<Vec<u8>, S
         return Err(format!("{uri}: {len} bytes, past the {cap} left"));
     }
     std::fs::read(&path).map_err(|e| format!("{uri}: {e}"))
+}
+
+/// A path as one name for the file it is: links and `..` followed as far as it exists, letter case dropped where the
+/// system's file names have none.
+fn same_file_key(path: &Path) -> PathBuf {
+    let whole = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut tail = Vec::new();
+    let mut at = whole.as_path();
+    let found = loop {
+        if let Ok(real) = std::fs::canonicalize(at) {
+            break real;
+        }
+        match (at.parent(), at.file_name()) {
+            (Some(up), Some(name)) => {
+                tail.push(name.to_owned());
+                at = up;
+            }
+            _ => break at.to_path_buf(),
+        }
+    };
+    let key = tail.iter().rev().fold(found, |p, name| p.join(name));
+    if cfg!(any(windows, target_os = "macos")) { key.to_string_lossy().to_lowercase().into() } else { key }
+}
+
+/// Refuses outputs that would write over what is read (the glTF, `read`'s files beside it) or over each other.
+fn outputs_apart(read: &[PathBuf], mesh: &Path, image: &Path) -> Result<()> {
+    let (m, i) = (same_file_key(mesh), same_file_key(image));
+    if m == i {
+        return Err(Error::Usage(format!("mod mesh: --out and --image are the same file ({})", mesh.display())));
+    }
+    for r in read {
+        let key = same_file_key(r);
+        for (option, path, out) in [("--out", mesh, &m), ("--image", image, &i)] {
+            if key == *out {
+                return Err(Error::Usage(format!(
+                    "mod mesh: {} is a file the model is read from: name another with {option}",
+                    path.display()
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Runs `mod mesh`.
@@ -93,9 +149,14 @@ pub(crate) fn run(args: &[OsString], _cx: &BuilderCx<'_>, out: &mut Out) -> Resu
     );
     let data = std::fs::read(&src).map_err(|e| Error::io(&src, e))?;
     let dir = src.parent().map_or_else(PathBuf::new, Path::to_path_buf);
-    let limits = gltf::Limits { side: lsmesh::MAX_SIDE, textures: 64, ..gltf::Limits::default() };
-    let model = gltf::read(&data, &mut |uri, cap| external(&dir, uri, cap), &limits)
-        .map_err(|e| Error::Failed(format!("{file}: {e}")))?;
+    let mut read = vec![src.clone()];
+    let mut side_file = |uri: &str, cap: usize| {
+        read.push(dir.join(uri));
+        external(&dir, uri, cap)
+    };
+    let model = gltf::read(&data, &mut side_file, &LIMITS).map_err(|e| Error::Failed(format!("{file}: {e}")))?;
+    // (before anything is written: the model's own texture is often named as the image is by default)
+    outputs_apart(&read, &target, &image_path)?;
     let made = lsmesh::export(&model, &opts).map_err(|e| Error::Failed(format!("{file}: {e}")))?;
     let png = png::encode_rgba(made.image.width, made.image.height, &made.image.rgba)
         .ok_or_else(|| Error::Failed(format!("{file}: its image cannot be written")))?;
@@ -134,6 +195,35 @@ pub(crate) fn run(args: &[OsString], _cx: &BuilderCx<'_>, out: &mut Out) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn outputs_never_write_over_the_model_or_each_other() {
+        let dir = std::env::temp_dir().join(format!("longshot-mesh-out-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("tex")).unwrap();
+        let (src, tex) = (dir.join("table.glb"), dir.join("tex/table_basecolor.png"));
+        std::fs::write(&src, b"glb").unwrap();
+        std::fs::write(&tex, b"png").unwrap();
+        let read = [src.clone(), tex.clone()];
+        let (mesh, image) = (dir.join("new/table.lsmesh"), dir.join("new/table.png"));
+        assert!(outputs_apart(&read, &mesh, &image).is_ok(), "files apart, their folder not made yet");
+        assert!(outputs_apart(&read, &src, &image).is_err(), "--out the model");
+        assert!(outputs_apart(&read, &mesh, &src).is_err(), "--image the model");
+        assert!(outputs_apart(&read, &mesh, &dir.join("new/../tex/table_basecolor.png")).is_err(), "its texture");
+        assert!(outputs_apart(&read, &dir.join("tex/../table.glb"), &image).is_err(), "the model by another path");
+        assert!(outputs_apart(&read, &mesh, &dir.join("new/./table.lsmesh")).is_err(), "one file for both");
+        if cfg!(windows) {
+            assert!(outputs_apart(&read, &dir.join("TABLE.GLB"), &image).is_err(), "the model in capitals");
+            assert!(outputs_apart(&read, &mesh, &dir.join("NEW/Table.LSMESH")).is_err(), "one file in capitals");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_model_with_largest_side_textures_fits_the_limits() {
+        let texture = (LIMITS.side as usize).pow(2) * 4;
+        let geometry = LIMITS.vertices * size_of::<gltf::Vertex>() + LIMITS.triangles * 3 * 4;
+        assert!(8 * texture + geometry <= LIMITS.bytes, "eight of them with the most geometry");
+    }
 
     #[test]
     fn a_gltfs_files_are_read_only_beside_it() {

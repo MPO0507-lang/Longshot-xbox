@@ -439,7 +439,8 @@ impl Content {
             let skin = e.json.get("skin").is_some() || e.json.get("mesh").is_some();
             let model = self.model_of_decl(o, &e.json);
             if e.kind == Kind::ChangeActor {
-                // (a changed game actor: its own row's paths set, its model's names first)
+                // (a changed game actor: its own row's paths set, its model's names first; a skin's or a mesh's model
+                // is made under the actor's own FmdbName, which the row has already)
                 let set = e.json.get("rows").and_then(|r| r.get(table));
                 let model = model.filter(|_| actor_info);
                 let skin = actor_info && skin;
@@ -461,9 +462,7 @@ impl Content {
                 for (k, v) in set.and_then(Json::as_object).unwrap_or_default() {
                     // (the model's names win)
                     let field = model_field(k);
-                    if ((model.is_some() || skin) && field == Some("ModelProjectName"))
-                        || (model.is_some() && field == Some("FmdbName"))
-                    {
+                    if (model.is_some() || skin) && field.is_some() {
                         continue;
                     }
                     b.sep(&mut any, ",");
@@ -511,10 +510,8 @@ impl Content {
                 }
                 for (k, v) in set.and_then(Json::as_object).unwrap_or_default() {
                     let field = model_field(k);
-                    if model.is_some() && actor_info && field.is_some() {
-                        continue;
-                    }
-                    if skin && actor_info && field == Some("ModelProjectName") {
+                    // (the model's names win; a skin's or a mesh's is made under the copied actor's FmdbName)
+                    if (model.is_some() || skin) && actor_info && field.is_some() {
                         continue;
                     }
                     if n > 0 {

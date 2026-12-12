@@ -452,6 +452,9 @@ pub struct Merged {
     /// copy's layer, and its changes of members that another copy's change won. What [`Count::archives_merged`] and
     /// [`Count::archive_lost`] add up, path by path.
     pub archives: BTreeMap<String, Vec<(usize, usize)>>,
+    /// The new actors left out (a mesh whose model is not made), by their game names: no row, placement or pack of
+    /// theirs is served, so a mod's name for one must not resolve either.
+    pub not_added: BTreeSet<String>,
 }
 
 pub use crate::plan::is_zs;
@@ -1455,8 +1458,6 @@ impl Step<'_, '_, '_> {
         }
     }
 
-    /// The content stages' new packs, each made of the pack the layers serve for the actor it copies, its model and
-    /// animations checked against it, and its skin made after it.
     /// The models of the new actors that draw a mesh, made before the patches: an actor whose mesh's model is not made
     /// (its shape not in the model, an image that does not decode) is not added at all, its rows and placements taken
     /// out of the patches ([`Step::withhold`]) and its pack not made ([`Step::new_packs`]), so no map places an actor
@@ -1507,6 +1508,8 @@ impl Step<'_, '_, '_> {
         out
     }
 
+    /// The content stages' new packs, each made of the pack the layers serve for the actor it copies, its model and
+    /// animations checked against it, and its skin made before it is served.
     fn new_packs(&mut self, parts: &Parts) {
         for np in &parts.packs {
             let Some(spec) = self.rom.host(&np.spec, false) else {
@@ -1622,6 +1625,7 @@ impl Step<'_, '_, '_> {
                 let line =
                     format!("{}: content: {name} is not added: its mesh's model is not made", (self.names)(np.layer));
                 self.say(&line);
+                self.unmade.insert(name);
                 continue;
             }
             if !self.serve(&rel, key, &pack) {
@@ -2198,7 +2202,8 @@ pub fn merge(
     step.patches(parts);
     step.write_packs();
     step.new_packs(parts);
-    let out = step.out;
+    let mut out = step.out;
+    out.not_added = step.unmade;
     host_sys::log::info(&format!(
         "mods: merged files: {} served from modcache ({} written now), {} ms",
         out.served,
@@ -3311,6 +3316,12 @@ mod tests {
         let text = format!(r#"{{"target": "{map}", "placements": [{}, {}]}}"#, place(1, "Obj_N"), place(2, "Obj_A"));
         patch(&rom, &mut parts, 1, "patches/place-0.json", &text);
         let served = run(&rom, &parts, &[], &[map, "Pack/Actor/Obj_N.pack.zs"]);
+        let (out, _) = stage_pack(&rom, spec, &[]);
+        assert_eq!(
+            out.not_added,
+            BTreeSet::from(["Obj_N".to_owned()]),
+            "said to the loader: its name resolves to none"
+        );
         let placed = field(served[0].as_ref().expect("the map is patched"), "Actors");
         let names: Vec<_> = placed
             .as_array()

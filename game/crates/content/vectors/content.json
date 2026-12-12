@@ -7054,6 +7054,13 @@
        "file": "meshes/stand.lsmesh",
        "shape": "Body"
       },
+      "rows": {
+       "ActorInfo": {
+        "FmdbName": "ignored",
+        "/FmdbName": "ignored",
+        "CalcRadius": 3
+       }
+      },
       "from": "Obj_Template"
      }
     },
@@ -7104,7 +7111,8 @@
        "key": "Obj_M63841875_Stand",
        "from": "Obj_Template",
        "set": {
-        "ModelProjectName": "M63841875_Stand"
+        "ModelProjectName": "M63841875_Stand",
+        "CalcRadius": 3
        }
       },
       {
@@ -7186,6 +7194,13 @@
         "mesh": {
          "file": "meshes/stand.lsmesh",
          "shape": "Body"
+        },
+        "rows": {
+         "ActorInfo": {
+          "FmdbName": "ignored",
+          "/FmdbName": "ignored",
+          "CalcRadius": 3
+         }
         },
         "from": "Obj_Template"
        }

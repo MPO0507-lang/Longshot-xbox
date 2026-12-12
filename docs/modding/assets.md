@@ -104,7 +104,8 @@ Not read: JPEG textures (export PNG: Blender's glTF exporter's Images option), n
 atlas, alpha (`MASK` and `BLEND` draw opaque, and the tool says so), vertex colours, skins, animations and morph
 targets (the rest pose is exported). With one material and coordinates within 0 to 1, that material's own normal and
 roughness images fit the mesh: pass them to `prop`'s `textures`. Bake node-based (procedural) materials to images in
-your tool before exporting. There is no triangle reduction: reduce detail in your tool, within the limits below.
+your tool before exporting. There is no triangle reduction: reduce detail in your tool, within the limits below (a
+triangle cut at its texture's repeats counts as its pieces).
 
 The `.lsmesh` contains only the author's geometry, never game data. Limits: 200,000 vertices, 200,000 triangles,
 finite attributes and a resulting model under 256 MiB. Unsupported template attributes, non-identity roots, missing

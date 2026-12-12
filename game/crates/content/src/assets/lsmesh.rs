@@ -82,6 +82,14 @@ fn err<T>(why: impl Into<String>) -> Result<T, MeshError> {
     Err(MeshError(why.into()))
 }
 
+fn too_detailed<T>() -> Result<T, MeshError> {
+    err(format!(
+        "the mesh comes to more than {MAX_VERTICES} vertices or {} triangles (a triangle that repeats its texture is \
+         cut at each repeat): reduce the model's detail or its textures' repeats",
+        MAX_INDICES / 3
+    ))
+}
+
 /// One corner of a triangle.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Corner {
@@ -364,10 +372,7 @@ pub fn export(model: &Model, o: &Options) -> Result<Export, MeshError> {
             indices.push(i);
         }
         if verts.len() > MAX_VERTICES || indices.len() > MAX_INDICES {
-            return err(format!(
-                "the mesh comes to more than {MAX_VERTICES} vertices or {} triangles: reduce the model's detail",
-                MAX_INDICES / 3
-            ));
+            return too_detailed();
         }
     }
     let tangents = tangents(&verts, &indices);
@@ -430,6 +435,10 @@ fn atlas(
     for (tri, ti) in tris {
         pieces.clear();
         repeats(tri, &mut pieces)?;
+        // (as the pieces are made: a triangle has at most a few hundred, the model's together could be millions)
+        if out.len() + pieces.len() > MAX_INDICES / 3 {
+            return too_detailed();
+        }
         let p = places[*ti];
         for piece in &pieces {
             out.push(piece.map(|mut k| {
@@ -604,6 +613,17 @@ mod tests {
             })
             .sum();
         assert!((area - 2.0).abs() < 1e-4, "{area}");
+    }
+
+    #[test]
+    fn repeats_past_the_triangle_limit_are_refused() {
+        // (the most triangles the reader takes, each cut in the most repeats: millions of pieces, refused as they pass
+        // the limit)
+        let uv = [[0.0, 8.0], [8.0, 8.0], [8.0, 0.0], [0.0, 0.0]];
+        let mut m = quad(uv, vec![part(0, 600_000, [1.0; 4], Some(0))], vec![red()]);
+        m.indices = [0, 1, 2, 0, 2, 3].repeat(100_000);
+        let e = export(&m, &Options { atlas: 256, ..Options::default() }).unwrap_err();
+        assert!(e.0.contains("200000 triangles") && e.0.contains("repeats"), "{e}");
     }
 
     #[test]

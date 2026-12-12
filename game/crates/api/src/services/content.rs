@@ -19,7 +19,7 @@
 //! settles in parts ([`PartSink`]): the thread waits while more than [`PART_WAIT_BYTES`] wait to be handed to the mods
 //! (woken by each settle that took answers), and stops a read whose promise was let go.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
@@ -45,6 +45,8 @@ type ReadRequest = (ReadJob, Promise, fn(Promise, Json));
 pub(crate) struct ContentService {
     running: Option<(ModId, content::plan::Content)>,
     added: BTreeMap<ModId, content::plan::Content>,
+    /// The new actors and items the merged files left out, by their game names ([`Services::content_not_added`]).
+    not_added: BTreeSet<String>,
     reader: Option<Sender<ReadRequest>>,
     waiting: Arc<Mutex<usize>>,
 }
@@ -193,6 +195,12 @@ impl Services {
         self.content.borrow_mut().added.insert(id.clone(), c);
     }
 
+    /// The new actors and items the layers leave out now (`content::merge::Merged::not_added`), in the place of those
+    /// before: declared, but with nothing of theirs in the game, so their names do not resolve.
+    pub fn content_not_added(&self, names: BTreeSet<String>) {
+        self.content.borrow_mut().not_added = names;
+    }
+
     /// The game's hashes of the running mods' content flags bound to `to` (`content.flag`'s `bind`, such as
     /// `"ocarina.sung"`), by mod id, each mod's in its declarations' order.
     pub(crate) fn content_binds(&self, to: &str) -> Vec<u32> {
@@ -223,6 +231,9 @@ impl Services {
         let Some(c) = s.added.get(id) else { return Vec::new() };
         let mut out = Vec::new();
         for (i, e) in c.entries().enumerate() {
+            if s.not_added.contains(e.name) {
+                continue;
+            }
             for k in 0.. {
                 let Some(script) = c.script(i, k) else { break };
                 out.push((e.name.to_owned(), script.to_owned()));
@@ -231,7 +242,8 @@ impl Services {
         out
     }
 
-    /// A mod's own item or actor by its id (`"owner/name:id"`, `":id"` the caller's own): its game name.
+    /// A mod's own item or actor by its id (`"owner/name:id"`, `":id"` the caller's own): its game name. `None` for one
+    /// the merged files left out.
     #[must_use]
     pub fn content_resolve(&self, caller: &ModId, reference: &str) -> Option<String> {
         let (owner, id) = reference.split_once(':')?;
@@ -243,6 +255,7 @@ impl Services {
         let c = s.added.get(&owner)?;
         c.entries()
             .find(|e| matches!(e.kind, content::plan::Kind::Item | content::plan::Kind::Actor) && e.id == id)
+            .filter(|e| !s.not_added.contains(e.name))
             .map(|e| e.name.to_owned())
     }
 
