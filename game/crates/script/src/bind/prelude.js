@@ -192,7 +192,7 @@
   }
   const ARRAY_CAP = 4194304, ArrayProto = Array.prototype, isArray = Array.isArray, create = Object.create,
     apply = Reflect.apply, RangeErrorC = RangeError, ProxyC = Proxy, floor = Math.floor, reflectSet = Reflect.set,
-    reflectDelete = Reflect.deleteProperty;
+    reflectDelete = Reflect.deleteProperty, reflectConstruct = Reflect.construct;
   const mutating = ['copyWithin', 'fill', 'pop', 'push', 'reverse', 'shift', 'sort', 'splice', 'unshift'];
   // (the methods whose C asks the interrupt at each element it walks when the receiver is no plain array: a Proxy goes
   // to them as it is, its length checked once. toString is left as the engine has it: it walks nothing, and the join it
@@ -286,12 +286,17 @@
     const o = ObjectC(this);
     let a = null;
     if (isArray(o)) {
-      // (ArraySpeciesCreate, left to the engine for its order: it is asked on an empty array with the one constructor
-      // read here, and a plain Array needs no asking. A mod has one realm)
-      const c = o.constructor;
+      // (ArraySpeciesCreate, in the spec's order and no more: the constructor, then its species, then one construction
+      // with length 0, as the engine does; asking the engine's concat on a probe set the probe's length first)
+      let c = o.constructor;
+      // (a constructor that is a Proxy of a revoked one is refused by the engine before its species is read: getProto
+      // forwards to the target there, and runs a getPrototypeOf trap of the mod's only on a Proxy that has one)
+      if (typeof c === 'function') getProto(c);
+      if (c !== null && (typeof c === 'object' || typeof c === 'function')) { c = c[symSpecies]; if (c === null) c = undefined; }
       if (c !== undefined && c !== ArrayC) {
-        const probe = new ProxyC([], { get(t, key) { return key === 'constructor' ? c : t[key]; } });
-        a = apply(origConcat, probe, []);
+        if (typeof c !== 'function') throw new TypeErrorF('Array.prototype.concat: the species is not a constructor');
+        try { reflectConstruct(ObjectC, [], c); } catch (_) { throw new TypeErrorF('Array.prototype.concat: the species is not a constructor'); }
+        a = reflectConstruct(c, [0]);
       }
     }
     // (a plain result is made of pieces and joined by the engine's own concat, once: each piece is a native copy of at
@@ -316,7 +321,13 @@
       if (n + len > ARRAY_CAP) throw tooLong('concat', n + len);
       if (plain && arrayKind(e) === 1 && getProto(e) === ArrayProto && !describeOwn(e, 'constructor')) {
         // (a genuine Array of the standard prototype: slice makes no species call on it)
-        for (let k = 0; k < len; k += CHUNK) pieces[pieces.length] = apply(origSlice, e, [k, k + CHUNK < len ? k + CHUNK : len]);
+        // (slice reads the current length at each call: a getter that shrank the array leaves a short piece, whose
+        // length is put back, so the holes keep the later inputs at their indices)
+        for (let k = 0; k < len; k += CHUNK) {
+          const end = k + CHUNK < len ? k + CHUNK : len, piece = apply(origSlice, e, [k, end]);
+          if (piece.length !== end - k) piece.length = end - k;
+          pieces[pieces.length] = piece;
+        }
         n += len;
         continue;
       }

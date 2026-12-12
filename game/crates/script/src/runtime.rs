@@ -1511,6 +1511,20 @@ mod tests {
     }
 
     #[test]
+    fn concat_sets_the_species_result_length_once_and_keeps_holes_across_chunks() {
+        entry_passes(
+            "let sets = 0;\n\
+             const a = [1]; Object.defineProperty(a, 'constructor', { value: { [Symbol.species]: function (n) { return new Proxy([], { set(t, k, v) { if (k === 'length') sets++; t[k] = v; return true; } }); } } });\n\
+             a.concat([2]);\n\
+             if (sets !== 1) throw new Error('length written ' + sets + ' times');\n\
+             const big = new Array(10000).fill(1);\n\
+             Object.defineProperty(big, 0, { configurable: true, get() { big.length = 100; return 1; } });\n\
+             const r = big.concat(['x']);\n\
+             if (r.length !== 10001 || r[10000] !== 'x') throw new Error('moved: ' + r.length + ' ' + r[10000]);\n",
+        );
+    }
+
+    #[test]
     fn a_proxys_to_string_does_not_read_its_length() {
         entry_passes(
             "const p = new Proxy({ length: 2, join() { return 'joined'; } }, { get(o, k) { if (k === 'length') throw new Error('length read'); return o[k]; } });\n\
