@@ -13,7 +13,7 @@ namespace ur = mkwvk::upscaler_rows;
 TEST_CASE("Auto (this PC) chooses by the card") {
     using namespace auto_settings;
     // (the copies of the menu's indices agree with upscaler_rows.h)
-    expect((int)GAME == (int)ur::GAME && (int)DLSS == (int)ur::DLSS && (int)FSR4 == (int)ur::FSR4, "upscaler indices as upscaler_rows.h's");
+    expect((int)GAME == (int)ur::GAME && (int)DLSS == (int)ur::DLSS && (int)FSR4 == (int)ur::FSR4 && (int)OFF == (int)ur::OFF, "upscaler indices as upscaler_rows.h's");
     // (RES_FULL, the row a Deck is given, is the menu's 100%: pinned through the same table the Insert menu's row shows, so
     // the Deck arms' "1" cannot drift into meaning something else if the table is ever re-ordered)
     expect(ur::percent(RES_FULL) == 100 && ur::percent(RES_QUALITY) == 67 && ur::percent(RES_BALANCED) == 58 &&

@@ -58,7 +58,7 @@ struct Choice {
 };
 
 // (upscaler_rows.h's, kept here so the rules compile on their own; the test checks they agree)
-enum { GAME = 0, DLSS = 1, FSR4 = 4 };
+enum { GAME = 0, DLSS = 1, FSR4 = 4, OFF = 6 };
 // (RES_FULL is the Render resolution's 100%: the picture at the Output resolution's own size)
 enum { RES_FULL = 1, RES_QUALITY = 3, RES_PERFORMANCE = 4, RES_BALANCED = 5, RES_ULTRA_PERFORMANCE = 6 };
 
@@ -120,10 +120,13 @@ inline Choice choose(const Hardware& h) {
                                                    : "the game's own upscaler");
     }
     // (an integrated GPU beside 4 threads or fewer: Minimum's 50% was 60-220 ms of GPU time a frame in Kokiri Forest on an
-    // i3-1115G4's UHD Graphics (2 cores, 4 threads, 16 GB), 3-5 fps. A third of each side is a ninth of the pixels)
+    // i3-1115G4's UHD Graphics (2 cores, 4 threads, 16 GB), 3-5 fps. A third of each side is a ninth of the pixels. The game's
+    // own network has no 33% step (upscaler_rows.h kGameSteps: the renderer would snap it to 50%), so no upscaler: Off's
+    // steps hold 33%, the game's picture stretched as it comes, #3714)
     if (h.integrated && h.threads > 0 && h.threads <= 4) {
+        c.upscaler = OFF;
         c.resolution = RES_ULTRA_PERFORMANCE;
-        add(c, "4 threads or fewer: the game's own at 33%");
+        add(c, "4 threads or fewer: no upscaler at 33%");
     }
     // (the Steam Deck, LCD and OLED alike: the row at 100% of its Output resolution, which is what Deck players pick by
     // hand. Minimum's 50% is 640x400 on the Deck's 1280x800 screen, which Deck players read as a blurry game and work
