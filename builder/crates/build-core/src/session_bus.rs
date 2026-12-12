@@ -1,16 +1,20 @@
 //! Linux: what the game's play needs of the session bus, asked by the builder for it (docs/dev/reference/sandbox.md,
-//! "The session bus"): the screen saver held off (`org.freedesktop.ScreenSaver.Inhibit`, which lasts while this
-//! connection is open) and the game registered with GameMode (`com.feralinteractive.GameMode.RegisterGameByPID`,
+//! "The session bus"): the screen saver held off (`org.freedesktop.ScreenSaver.Inhibit` and
+//! `UnInhibit`) and the game registered with GameMode (`com.feralinteractive.GameMode.RegisterGameByPID`,
 //! taken back at the end), so the confined game itself has no session bus at all. In a Flatpak or a Snap the screen
 //! saver is asked through the desktop portal instead (`org.freedesktop.portal.Inhibit`, idle).
 //!
-//! A small client of D-Bus's wire protocol, only what those two calls need: the session bus's `unix:path=` or
+//! A small client of D-Bus's wire protocol for these services: the session bus's `unix:path=` or
 //! `unix:abstract=` address (`DBUS_SESSION_BUS_ADDRESS`, else `$XDG_RUNTIME_DIR/bus`), the EXTERNAL sign-in as this
-//! user, `Hello`, and method calls whose arguments are strings and 32-bit integers. Answers are not waited for: a
-//! missing screen saver or GameMode is nothing to say.
+//! user, `Hello`, and method calls whose arguments are strings and 32-bit integers. The builder reads the screen saver
+//! reply at game exit. A missing service does not prevent play.
 
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
+use std::time::{Duration, Instant};
+
+const SCREEN_SAVER: &str = "org.freedesktop.ScreenSaver";
+const SCREEN_SAVER_PATH: &str = "/org/freedesktop/ScreenSaver";
 
 /// The session bus's socket: its path or abstract name, and whether it is abstract.
 #[must_use]
@@ -187,6 +191,115 @@ impl Bus {
         self.serial += 1;
         self.sock.write_all(&method_call(self.serial, dest, path, iface, member, args)).ok()
     }
+
+    // Read through Hello, NameAcquired and any GameMode reply. One deadline covers all messages and
+    // partial reads so a missing or stalled screen saver cannot hold up shutdown indefinitely.
+    fn screen_saver_cookie(&mut self, serial: u32) -> Option<(String, u32)> {
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let mut read = |mut bytes: &mut [u8]| -> Option<()> {
+            while !bytes.is_empty() {
+                self.sock.set_read_timeout(Some(deadline.checked_duration_since(Instant::now())?)).ok()?;
+                let n = self.sock.read(bytes).ok()?;
+                if n == 0 {
+                    return None;
+                }
+                bytes = &mut bytes[n..];
+            }
+            Some(())
+        };
+        // The expected replies are small. Never allocate based on a length supplied by the bus.
+        let mut data = [0; 8192];
+        loop {
+            let mut header = [0; 16];
+            read(&mut header)?;
+            if header[3] != 1 {
+                return None;
+            }
+            let word = match header[0] {
+                b'l' => u32::from_le_bytes,
+                b'B' => u32::from_be_bytes,
+                _ => return None,
+            };
+            let body = word(header[4..8].try_into().ok()?) as usize;
+            let fields = word(header[12..16].try_into().ok()?) as usize;
+            let padded = fields.checked_next_multiple_of(8)?;
+            let mut remaining = padded.checked_add(body)?;
+            // D-Bus limits the whole message, including this fixed header, to 128 MiB.
+            if remaining > 128 * 1024 * 1024 - header.len() {
+                return None;
+            }
+            if matches!(header[1], 2 | 3) && padded <= data.len() {
+                read(&mut data[..padded])?;
+                remaining = body;
+                let reply = reply_fields(&data[..fields], word)?;
+                if reply.serial == serial {
+                    if header[1] != 2 || !reply.unsigned || body != 4 {
+                        return None;
+                    }
+                    let sender = reply.sender.filter(|s| s.starts_with(':'))?;
+                    let mut cookie = [0; 4];
+                    read(&mut cookie)?;
+                    return Some((sender.to_owned(), word(cookie)));
+                }
+            }
+            // An unrelated reply (such as a GameMode error) can be larger than our buffer.
+            // Consume exactly this message under the same deadline, then look for the cookie.
+            while remaining != 0 {
+                let n = remaining.min(data.len());
+                read(&mut data[..n])?;
+                remaining -= n;
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct Reply<'a> {
+    serial: u32,
+    sender: Option<&'a str>,
+    unsigned: bool,
+}
+
+// D-Bus header fields are 8-aligned (code, variant). Skip the standard fields we don't need,
+// including the destination and error name. Only a single unsigned integer is a cookie.
+fn reply_fields(fields: &[u8], word: fn([u8; 4]) -> u32) -> Option<Reply<'_>> {
+    let mut reply = Reply::default();
+    let mut rest = fields;
+    while !rest.is_empty() {
+        let (&[code, 1, ty, 0], tail) = rest.split_first_chunk::<4>()? else { return None };
+        rest = tail;
+        match ty {
+            b'u' => {
+                let (value, tail) = rest.split_first_chunk()?;
+                if code == 5 {
+                    reply.serial = word(*value);
+                }
+                rest = tail;
+            }
+            b's' | b'o' | b'g' => {
+                let len = if ty == b'g' {
+                    let (&len, tail) = rest.split_first()?;
+                    rest = tail;
+                    usize::from(len)
+                } else {
+                    let (len, tail) = rest.split_first_chunk()?;
+                    rest = tail;
+                    word(*len) as usize
+                };
+                let (value, tail) = rest.split_at_checked(len)?;
+                rest = tail.strip_prefix(&[0])?;
+                match (code, ty) {
+                    (7, b's') => reply.sender = Some(std::str::from_utf8(value).ok()?),
+                    (8, b'g') => reply.unsigned = value == b"u",
+                    _ => {}
+                }
+            }
+            _ => return None,
+        }
+        let next = (fields.len() - rest.len()).next_multiple_of(8);
+        rest = fields.get(next..).unwrap_or_default();
+    }
+    Some(reply)
 }
 
 /// What the builder holds for a game it plays: the screen saver held off, and the game registered with GameMode,
@@ -194,6 +307,7 @@ impl Bus {
 pub struct Playing {
     bus: Bus,
     game: i32,
+    inhibit_serial: Option<u32>,
 }
 
 impl Playing {
@@ -206,7 +320,7 @@ impl Playing {
     fn start_on(mut bus: Bus, pid: u32, portal: bool) -> Option<Playing> {
         let game = i32::try_from(pid).ok()?;
         let me = i32::try_from(std::process::id()).ok()?;
-        if portal {
+        let inhibit_serial = if portal {
             // (a Flatpak or a Snap: the screen saver is asked through the desktop portal, idle only (8); it lasts while
             // this connection is open)
             bus.call(
@@ -216,15 +330,17 @@ impl Playing {
                 "Inhibit",
                 &[Arg::Str(""), Arg::U32(8), Arg::NoOptions],
             );
+            None
         } else {
             bus.call(
-                "org.freedesktop.ScreenSaver",
-                "/org/freedesktop/ScreenSaver",
-                "org.freedesktop.ScreenSaver",
+                SCREEN_SAVER,
+                SCREEN_SAVER_PATH,
+                SCREEN_SAVER,
                 "Inhibit",
                 &[Arg::Str("Longshot"), Arg::Str("Playing")],
-            );
-        }
+            )
+            .map(|()| bus.serial)
+        };
         bus.call(
             "com.feralinteractive.GameMode",
             "/com/feralinteractive/GameMode",
@@ -232,7 +348,7 @@ impl Playing {
             "RegisterGameByPID",
             &[Arg::I32(me), Arg::I32(game)],
         );
-        Some(Playing { bus, game })
+        Some(Playing { bus, game, inhibit_serial })
     }
 }
 
@@ -251,7 +367,13 @@ impl Drop for Playing {
             "UnregisterGameByPID",
             &[Arg::I32(me), Arg::I32(self.game)],
         );
-        // (the screen saver's hold goes with the connection)
+        // On a quick exit KDE can miss the disconnect before it starts watching the sender.
+        // Return the cookie to the service that issued it, even if its well-known name changed hands.
+        if let Some(serial) = self.inhibit_serial
+            && let Some((sender, cookie)) = self.bus.screen_saver_cookie(serial)
+        {
+            self.bus.call(&sender, SCREEN_SAVER_PATH, SCREEN_SAVER, "UnInhibit", &[Arg::U32(cookie)]);
+        }
     }
 }
 
