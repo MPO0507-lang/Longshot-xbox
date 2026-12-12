@@ -28,12 +28,12 @@ export const HITCH_TIMES = 3;
 
 const round1 = (v: number): number => Math.round(v * 10) / 10;
 
-/** The rate of the slowest `part` of `sorted` (slowest first): their mean time's, one frame at the least. */
-function low(sortedDesc: readonly number[], part: number): number {
-  const n = Math.max(1, Math.ceil(sortedDesc.length * part));
+/** The rate of the slowest `part` of `asc` (fastest first, read from its end): their mean time's, one frame at the least. */
+function low(asc: ArrayLike<number>, part: number): number {
+  const n = Math.max(1, Math.ceil(asc.length * part));
   let sum = 0;
   for (let i = 0; i < n; i++)
-    sum += sortedDesc[i]!;
+    sum += asc[asc.length - 1 - i]!;
   return sum > 0 ? 1000 * n / sum : 0;
 }
 
@@ -45,7 +45,6 @@ export function metrics(ms: readonly number[]): Metrics {
   const total = times.reduce((a, b) => a + b, 0);
   // (a typed array sorts numerically, far faster than a comparator in QuickJS)
   const asc = Float64Array.from(times).sort();
-  const desc = Array.from(asc).reverse();
   const mid = asc.length >> 1;
   const median = asc.length % 2 ? asc[mid]! : (asc[mid - 1]! + asc[mid]!) / 2;
   const p99 = asc[Math.min(asc.length - 1, Math.ceil(asc.length * 0.99) - 1)]!;
@@ -54,8 +53,8 @@ export function metrics(ms: readonly number[]): Metrics {
     frames: times.length,
     seconds: round1(total / 1000),
     fps: round1(1000 * times.length / total),
-    low1: round1(low(desc, 0.01)),
-    low01: round1(low(desc, 0.001)),
+    low1: round1(low(asc, 0.01)),
+    low01: round1(low(asc, 0.001)),
     p99Ms: round1(p99),
     maxMs: round1(asc[asc.length - 1]!),
     hitches: times.filter((t) => t > hitch).length,
