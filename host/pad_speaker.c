@@ -238,9 +238,9 @@ static LONG fill_n;
 static uint32_t ring_fill(void) { return (uint32_t)ring_w - (uint32_t)ring_r; }
 
 /* Over Bluetooth there is no sound card: the samples go to RenHDrum, which filters, limits and Opus-encodes them into
-   the pad's report 0x36 (host/rumble_renhdrum.c), so only the volume is ours. RenHDrum 0.7.2 halves GameAudioMixer's
-   output itself (SPEAKER_FULL_SCALE = 0.5, #3044), so double here only (never in speaker_scale, which USB shares).
-   The mixer thread's. */
+   the pad's report 0x36 (host/rumble_renhdrum.c), so only the volume is ours. RenHDrum 0.7.2+ (including 0.8.0) halves
+   GameAudioMixer's output itself (SPEAKER_FULL_SCALE = 0.5, #3044), so double here only (never in speaker_scale, which
+   USB shares). The mixer thread's. */
 static void bt_write(const float *mono, int frames) {
     float out[256];
     const float scale = speaker_scale() * 2.0f;
