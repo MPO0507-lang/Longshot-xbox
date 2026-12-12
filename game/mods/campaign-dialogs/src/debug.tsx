@@ -26,12 +26,16 @@ function TalkRow({ npc, talk, show, shown }: { npc: Npc } & Talks) {
     <>
       <Text>{en(npc.name)}</Text>
       <Text>{where ? t("where", { map: where.map ?? t("nowhere"), doing: where.doing }) : t("noClock")}</Text>
-      <Button label={t("talk", { npc: npc.id })} onPress={() => setSaid(talk(npc))} />
+      <Button label={t("talk", { npc: npc.id })} onPress={() => setSaid(talk(npc))}>
+        {t("talk", { npc: npc.id })}
+      </Button>
       <Text>{said}</Text>
       {shown(npc).flatMap((item) => [
         <Text key={`${item}-a`}>{""}</Text>,
         <Text key={`${item}-b`}>{""}</Text>,
-        <Button key={item} label={t("show", { item, npc: npc.id })} onPress={() => setSaid(show(npc, item))} />,
+        <Button key={item} label={t("show", { item, npc: npc.id })} onPress={() => setSaid(show(npc, item))}>
+          {t("show", { item, npc: npc.id })}
+        </Button>,
         <Text key={`${item}-c`}>{""}</Text>,
       ])}
     </>
