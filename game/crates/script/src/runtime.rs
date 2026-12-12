@@ -1511,6 +1511,19 @@ mod tests {
     }
 
     #[test]
+    fn concat_reads_no_prototype_of_a_species_constructor() {
+        // (native concat reads neither a constructor Proxy's getPrototypeOf nor the prototype of a species Proxy)
+        entry_passes(
+            "const ctor = new Proxy(function () {}, { getPrototypeOf() { throw new Error('getPrototypeOf'); }, get(t, k) { if (k === Symbol.species) return undefined; return t[k]; } });\n\
+             const a = [1]; Object.defineProperty(a, 'constructor', { value: ctor });\n\
+             if (a.concat([2]).length !== 2) throw new Error('length');\n\
+             const sp = new Proxy(function () {}, { get(t, k) { if (k === 'prototype') throw new Error('prototype'); return t[k]; }, construct() { return []; } });\n\
+             const b = [1]; Object.defineProperty(b, 'constructor', { value: { [Symbol.species]: sp } });\n\
+             if (b.concat([2]).length !== 2) throw new Error('species');\n",
+        );
+    }
+
+    #[test]
     fn concat_sets_the_species_result_length_once_and_keeps_holes_across_chunks() {
         entry_passes(
             "let sets = 0;\n\

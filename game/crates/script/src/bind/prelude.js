@@ -289,13 +289,12 @@
       // (ArraySpeciesCreate, in the spec's order and no more: the constructor, then its species, then one construction
       // with length 0, as the engine does; asking the engine's concat on a probe set the probe's length first)
       let c = o.constructor;
-      // (a constructor that is a Proxy of a revoked one is refused by the engine before its species is read: getProto
-      // forwards to the target there, and runs a getPrototypeOf trap of the mod's only on a Proxy that has one)
-      if (typeof c === 'function') getProto(c);
+      // (the engine's realm check refuses a revoked Proxy constructor before its species is read; isArray looks through
+      // Proxies to the same end and throws on a revoked one, with no trap of the mod's run, unlike getPrototypeOf)
+      if (typeof c === 'function') isArray(c);
       if (c !== null && (typeof c === 'object' || typeof c === 'function')) { c = c[symSpecies]; if (c === null) c = undefined; }
       if (c !== undefined && c !== ArrayC) {
-        if (typeof c !== 'function') throw new TypeErrorF('Array.prototype.concat: the species is not a constructor');
-        try { reflectConstruct(ObjectC, [], c); } catch (_) { throw new TypeErrorF('Array.prototype.concat: the species is not a constructor'); }
+        // (one construction, which throws the TypeError itself when the species is not a constructor)
         a = reflectConstruct(c, [0]);
       }
     }
