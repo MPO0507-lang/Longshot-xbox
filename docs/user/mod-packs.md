@@ -45,7 +45,7 @@ Some mods keep separate saves for each setup or seed. After playing, the launche
 the game used on your last run. Export the whole pack's saves to back up every setup.
 
 Mod settings and storage stay inside each pack. A setting you leave alone follows the author's preset
-on update. A custom value stays until you reset the row to its displayed default. The row will then
+on update. Choosing a value keeps it, even when it matches the default. Use **Reset** to remove that choice. The row will then
 follow future presets, even if the pack has no preset for it today.
 
 ## Update without losing progress

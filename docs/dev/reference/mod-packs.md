@@ -82,7 +82,7 @@ hash, id, version, range and ordered pins. Source mods use the shared store and 
 The installed folder is `modpacks/owner.name/` under the profile, or `modpacks/local.slug/` for a local creation.
 Collisions add `-2`, `-3` and so on. The launcher remembers the selection separately. Only a release install has
 `release/`. Treat that directory as immutable. Its manifest is the merge base and its settings supply defaults.
-Resetting a menu row to its displayed default drops the override, even when the pack has no preset for it.
+The menu sends Reset separately from a value edit. Reset drops the override even without a preset.
 A later preset can then take effect.
 
 1. Resolve the proposed list against the previous release and the player's current `profile.json`. Unchanged

@@ -677,7 +677,7 @@ pub struct MenuRow {
 
 /// A menu edit queued for the game's thread: the mod, the setting's key, its value, and the capabilities that supplied its
 /// displayed device choices.
-type MenuEdit = (String, String, SettingValue, Option<Arc<host_sys::settings_link::LsCapabilities>>);
+type MenuEdit = (String, String, Option<SettingValue>, Option<Arc<host_sys::settings_link::LsCapabilities>>);
 
 #[derive(Default)]
 struct MenuShared {
@@ -700,7 +700,12 @@ impl MenuHandle {
 
     /// A row's value set by the player; made at the next acquire phase (and told to its mod then). Any thread.
     pub fn set(&self, mod_id: &str, key: &str, value: SettingValue) {
-        self.set_sampled(mod_id, key, value, None);
+        self.set_sampled(mod_id, key, Some(value), None);
+    }
+
+    /// Remove a player mod override. Selecting the displayed default is still a normal edit.
+    pub(crate) fn reset(&self, mod_id: &str, key: &str) {
+        self.set_sampled(mod_id, key, None, None);
     }
 
     /// Queue a menu edit with the capabilities that supplied its displayed device choices.
@@ -708,7 +713,7 @@ impl MenuHandle {
         &self,
         mod_id: &str,
         key: &str,
-        value: SettingValue,
+        value: Option<SettingValue>,
         caps: Option<Arc<host_sys::settings_link::LsCapabilities>>,
     ) {
         self.shared.edits.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((
@@ -1481,15 +1486,8 @@ impl Settings {
                 continue;
             }
             let (s, ver, kept) = (n.specs[i].clone(), n.ver, Kept::of(n.decls[i].store));
-            // The Insert menu's reset sends the row's displayed default. At that value, drop the
-            // override so this row follows later releases again.
-            let value = to_json(&v);
-            let reset = self.options.pack().filter(|_| !super::pack::shared(&id)).is_some_and(|p| {
-                let default = p.preset(&id, &s).unwrap_or_else(|| s.default.clone());
-                setting::json_of(&s, &default) == setting::json_of(&s, &value)
-            });
-            let edit = (!reset).then_some(&value);
-            match self.put_sampled(storage, &id, ver, &s, kept, edit, true, sampled.as_deref()) {
+            let edit = v.as_ref().map(to_json);
+            match self.put_sampled(storage, &id, ver, &s, kept, edit.as_ref(), true, sampled.as_deref()) {
                 // (a button has no value to change: each press is told to its mod)
                 Ok(changed) if changed || matches!(s.kind, SettingType::Button) => {
                     self.queue(&id, &key, Source::Player);
@@ -1881,12 +1879,32 @@ mod tests {
         settings.fire(&main, &mut st, &[]);
         menu.set("me/compass", "extra", SettingValue::Bool(false));
         settings.fire(&main, &mut st, &[]);
+        assert!(
+            opts.0
+                .flush(|_, text| {
+                    assert!(text.contains("extra"), "choosing the default explicitly must keep the override");
+                    Ok(())
+                })
+                .unwrap()
+        );
+        menu.reset("me/compass", "extra");
+        settings.fire(&main, &mut st, &[]);
         let reset = menu.rows()[0].default.clone();
         assert_eq!(reset, SettingValue::Bool(true));
         menu.set("me/compass", "show", SettingValue::Bool(false));
         settings.fire(&main, &mut st, &[]);
         assert_eq!(menu.rows()[0].value, SettingValue::Bool(false));
         menu.set("me/compass", "show", reset);
+        settings.fire(&main, &mut st, &[]);
+        assert!(
+            opts.0
+                .flush(|_, text| {
+                    assert!(text.contains("show"), "explicitly selecting the preset value is still an override");
+                    Ok(())
+                })
+                .unwrap()
+        );
+        menu.reset("me/compass", "show");
         settings.fire(&main, &mut st, &[]);
         assert_eq!(menu.rows()[0].value, SettingValue::Bool(true));
         assert!(opts.0.flush(|_, _| Err(std::io::Error::other("try again"))).is_err());

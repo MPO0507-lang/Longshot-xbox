@@ -33,8 +33,12 @@ fn merged(old: &[Member], new: &[Member], local: &Profile, keep: &[&str], confli
             if !same || mine.on() != row.on {
                 conflicts.push(row.id.clone());
             }
-            if keep.contains(&row.id.as_str()) || same && mine.on() == row.on {
+            if keep.contains(&row.id.as_str()) {
                 entry = mine.clone();
+            } else if same {
+                // A source pin includes its hash. The manual file's hash is checked in apply.
+                entry = mine.clone();
+                entry.set_on(row.on);
             }
         }
         result.push(entry);
@@ -590,5 +594,21 @@ mod tests {
         reconcile(&mut kept, &release, &deps, &versions, &[], &["me/b", "me/extra"], &mut Vec::new());
         assert_eq!(kept.len(), 2);
         assert!(kept[1].on());
+    }
+    #[test]
+    fn accepting_a_switch_change_keeps_grants_only_for_the_same_content() {
+        let mut pin = member("hud", 1);
+        pin.on = false;
+        let mut profile = Profile::parse(Path::new("."), r#"{"v":1,"mods":[]}"#).unwrap();
+        profile.add(&pin.id, &pin.pin(), true).unwrap();
+        profile.entry_mut(&pin.id).unwrap().set_granted(&["state.read".to_owned()]);
+        let mut conflicts = Vec::new();
+        let chosen = merged(&[], std::slice::from_ref(&pin), &profile, &[], &mut conflicts);
+        assert_eq!(conflicts, ["me/hud"]);
+        assert!(!chosen[0].on());
+        assert_eq!(chosen[0].granted(), ["state.read"]);
+        pin.sha256 = "b".repeat(64);
+        let changed = merged(&[], &[pin], &profile, &[], &mut vec![]);
+        assert!(changed[0].granted().is_empty());
     }
 }
