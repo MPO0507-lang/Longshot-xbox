@@ -520,7 +520,9 @@
         // (Left and Right step no Choice of an entered row: they go between its controls)
         const across = !VALUE_KINDS.has(kind) || entered && kind === "Choice";
         const row = entered ? ["back"] : inEnterRow(id) ? ["confirm"] : [];
-        return ["down", "up", ...(across ? ["right", "left"] : []), ...row];
+        // (nor Up and Down the items of an entered row's List)
+        const along = !(entered && kind === "List");
+        return [...(along ? ["down", "up"] : []), ...(across ? ["right", "left"] : []), ...row];
       };
       const open = (place) => waysOf(place).filter((d) => !(d in (edges.get(place) ?? {})));
       // (the ways known from `from` to the nearest control with a way not tried yet: [its id, the ways], or null)

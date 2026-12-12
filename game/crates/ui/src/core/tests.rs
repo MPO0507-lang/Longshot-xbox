@@ -265,6 +265,61 @@ fn an_entered_rows_slider_and_list_keep_the_directions_that_change_them() {
     assert_eq!(go(navb::LEFT), (Some(3), None), "Left: on to the Slider");
 }
 
+/// A `focusEnter` row whose first control is a List is passed in one step too, its item unchanged, until Confirm enters it.
+#[test]
+fn a_focus_enter_row_that_starts_with_a_list_is_passed_in_one_step() {
+    let mut u = Ui::new();
+    u.commit(json!([["create", 1, "Window", {"title": "W", "width": 900}],
+        ["style", 1, {"flexDirection": "row", "gap": 8}], ["style", 2, {"size": {"width": 200, "height": 80}}],
+        ["create", 2, "Pressable", {"style": 2, "onPress": true}],
+        ["create", 3, "Box", {"style": 1, "focusRow": true, "focusEnter": true}],
+        ["create", 4, "List", {"style": 2, "count": 3, "itemSize": 40, "selected": 1, "onChange": true}],
+        ["create", 5, "Pressable", {"style": 2, "onPress": true}], ["create", 6, "Pressable", {"style": 2, "onPress": true}],
+        ["insert", 3, 4, 0], ["insert", 3, 5, 0], ["insert", 1, 2, 0], ["insert", 1, 3, 0], ["insert", 1, 6, 0],
+        ["mount", 1, "window", {"focus": true}]]));
+    u.tick(&Input::default());
+    let mut go = |nav: u32| {
+        u.tick(&Input { nav, ..Input::default() });
+        let changed = u.core.take_events().into_iter().find(|e| e.kind == Ev::Change).map(|e| e.payload);
+        (u.core.focused().1.map(|k| k.1), changed)
+    };
+    assert_eq!(go(navb::DOWN), (Some(4), None), "the row, at its List");
+    assert_eq!(go(navb::DOWN), (Some(6), None), "Down: past the row, the List's item kept");
+    assert_eq!(go(navb::UP), (Some(4), None));
+    assert_eq!(go(navb::UP), (Some(2), None), "Up: past the row, the List's item kept");
+    go(navb::DOWN);
+    go(navb::CONFIRM);
+    assert_eq!(go(navb::DOWN), (Some(4), Some(Payload::Number(2.0))), "entered, Down: the List's next item");
+}
+
+/// Left and Right on an entered row's Tabs stay on them past either end, on a page whose banner has a menu too: the tab
+/// bar's way to that menu is not the row's, which Back alone leaves.
+#[test]
+fn an_entered_rows_tabs_do_not_go_to_the_banners_menu() {
+    let mut u = Ui::new();
+    u.commit(json!([["create", 1, "Window", {"title": "W", "width": 900}],
+        ["style", 1, {"flexDirection": "row", "gap": 8}], ["style", 2, {"size": {"width": 300, "height": 80}}],
+        ["create", 2, "Choice", {"options": ["Save", "Quit"], "value": -1, "banner": true, "name": "power", "onChange": true}],
+        ["create", 3, "Box", {"style": 1, "focusRow": true, "focusEnter": true}],
+        ["create", 4, "Pressable", {"style": 2, "onPress": true}],
+        ["create", 5, "Tabs", {"style": 2, "titles": ["A", "B"], "selected": 1, "onChange": true}],
+        ["insert", 3, 4, 0], ["insert", 3, 5, 0], ["insert", 1, 2, 0], ["insert", 1, 3, 0],
+        ["mount", 1, "window", {"focus": true}]]));
+    u.tick(&Input::default());
+    u.core.set_focus(Some((1, 4)));
+    let mut go = |nav: u32| {
+        u.tick(&Input { nav, ..Input::default() });
+        u.core.take_events();
+        (u.core.focused().1.map(|k| k.1), u.core.entered.is_some())
+    };
+    assert_eq!(go(navb::CONFIRM), (Some(4), true), "the row entered");
+    assert_eq!(go(navb::RIGHT), (Some(5), true), "its Tabs");
+    assert_eq!(go(navb::RIGHT), (Some(5), true), "Right on the last tab: the Tabs still, the row entered");
+    assert_eq!(go(navb::LEFT), (Some(5), true));
+    assert_eq!(go(navb::LEFT), (Some(5), true), "Left on the first tab");
+    assert_eq!(go(navb::BACK), (Some(5), false), "Back leaves the row");
+}
+
 #[test]
 fn a_click_presses_and_a_click_outside_gives_the_input_back() {
     let mut u = Ui::new();

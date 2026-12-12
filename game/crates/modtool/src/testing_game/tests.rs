@@ -1143,12 +1143,13 @@ mount(jsx(Hearts, {}), { surface: "hud", region: "top-left" });"#,
 }
 
 /// `game.ui.reachable()` goes into a `focusEnter` row to count its controls: a button there that takes no focus (in an
-/// inert Box) is missed though its neighbours are reached, a Slider's value is not changed, and the row is left again.
+/// inert Box) is missed though its neighbours are reached, a Slider's value and a List's item are not changed, and the row
+/// is left again.
 #[test]
 fn reachable_counts_the_controls_of_an_enter_row_the_focus_gets_to() {
     let s = a_mod(
         "enter-row",
-        r#"import { Box, Pressable, Text, Window, mount } from "longshot/ui";
+        r#"import { Box, List, Pressable, Text, Window, mount } from "longshot/ui";
 import { Choice, Field, Slider } from "longshot/ui/kit";
 import { jsx, jsxs } from "longshot/ui/jsx-runtime";
 import log from "longshot/log";
@@ -1159,6 +1160,8 @@ mount(jsxs(Window, { title: "W", children: [
   jsx(Field, { label: "Row", enter: true, children: [
     jsx(Choice, { focusKey: "choice", options: ["a", "b"], value: 0, onChange: changed }),
     jsx(Slider, { focusKey: "slider", min: 0, max: 10, step: 1, value: 5, onChange: changed }),
+    jsx(List, { focusKey: "list", count: 3, itemSize: 20, selected: 0, onChange: changed, style: { size: { width: 80, height: 60 } },
+      render: (i) => jsx(Text, { children: `item ${i}` }) }),
     jsx(Box, { inert: true, children: button("inert") }),
     button("last"),
   ] }),
@@ -1172,7 +1175,7 @@ mount(jsxs(Window, { title: "W", children: [
     const before = game.logs.length;
     const { reached, missed } = game.ui.reachable({ focusKeyOnly: true });
     const keys = (nodes) => nodes.map((n) => n.props.focusKey).sort();
-    assert.deepEqual([keys(reached), keys(missed)], [["choice", "last", "over", "slider", "under"], ["inert"]]);
+    assert.deepEqual([keys(reached), keys(missed)], [["choice", "last", "list", "over", "slider", "under"], ["inert"]]);
     assert.equal(game.ui.focused().entered, null, "the row left");
     await game.frames(2);
     assert.equal(game.logs.length, before, "nothing pressed or changed");

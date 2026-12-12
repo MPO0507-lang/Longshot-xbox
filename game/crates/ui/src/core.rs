@@ -4723,7 +4723,8 @@ impl Core {
     /// The navigation of a `focusEnter` row, the focus on its control `h`: Confirm enters it, and once entered the
     /// directions go between its controls (Left and Up to the one before, Right and Down to the one after) and not out
     /// of it, which Back does. A control that only the directions work keeps its own two: a Slider, a Compare and a Tabs
-    /// Left and Right, a List Up and Down until its ends. Before, Left and Right change nothing. True when it took it.
+    /// Left and Right, a List Up and Down until its ends. Before, Left and Right change nothing, and Up and Down go past
+    /// the row. True when it took it.
     fn nav_entered(&mut self, w: Key, hits: &[Hit], h: &Hit, inp: &Input) -> bool {
         let across = inp.nav & (navb::LEFT | navb::RIGHT) != 0;
         let along = inp.nav & (navb::UP | navb::DOWN) != 0;
@@ -4738,7 +4739,11 @@ impl Core {
                 self.enter(Some(row));
                 return true;
             }
-            return across;
+            // (Up and Down pass the row, whichever control stands for it: a List would step its items)
+            if !across && let Some(dir) = nav_dir(inp.nav) {
+                self.move_focus(hits, Some(h), dir);
+            }
+            return true;
         }
         if !across && !along {
             return false;
@@ -4805,8 +4810,10 @@ impl Core {
             Kind::Tabs if horiz != 0 => {
                 let t = self.widgets.tab_of(k, &p);
                 let n = u32::try_from(p.options.len()).unwrap_or(1).max(1);
-                // (Right past the last tab or Left before the first: the banner's menu, when the page has one)
+                // (Right past the last tab or Left before the first: the banner's menu, when the page has one; not from
+                //  a focusEnter row, which Back alone leaves)
                 if (horiz > 0 && t + 1 >= n || horiz < 0 && t == 0)
+                    && self.enter_row(k).is_none()
                     && let Some(b) = self.hits_of(w).into_iter().find(|x| x.kind == Kind::Choice && x.props.banner)
                 {
                     self.set_focus(Some((b.serial, b.id)));
