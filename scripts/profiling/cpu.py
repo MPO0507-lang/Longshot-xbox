@@ -29,7 +29,7 @@ run folder (Sampled, measured, machine, log_stats; the HLE counters, hle_*), and
 import bisect, collections, csv, glob, json, math, os, re, statistics, subprocess, sys
 
 from profiling import cpu_categories as cats, samples, symbols
-from profiling.folder import build_of, read_csv, read_json, read_text
+from profiling.folder import build_of, read_json, read_text
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BASES = {".exe": 0x140000000, ".dll": 0x180000000}
