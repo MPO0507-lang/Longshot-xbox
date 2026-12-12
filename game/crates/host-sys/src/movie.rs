@@ -142,7 +142,6 @@ pub enum RecordedEntrance {
     RouteId(u16),
 }
 
-
 /// Link's position, facing (radians, `atan2` of his facing's x and z; `None` when not read) and velocity after his
 /// update, recorded as a mark or held to the recording's: where to put him, and how, when a replay asks for it.
 #[must_use]

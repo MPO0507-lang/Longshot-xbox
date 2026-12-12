@@ -226,6 +226,7 @@ static void movie_summary(const char *how) {
                 S.syncs_link ? S.sync_total / S.syncs_link : 0.0, S.diverged ? "; diverged" : "");
     size_t untaken = 0;
     for (size_t i = 0; i < S.tape.naction; i++) untaken += !S.tape.action[i].used;
+    untaken += S.actions_unresolved;   /* (given, but the game side could not take them: not given) */
     if (S.tape.nanchor || S.tape.naction || S.actions_dropped)
         hos_log("input: %u of %zu anchors met; %u of %zu actions given (%zu not); %u live actions not taken", S.anchors_met,
                 S.tape.nanchor, S.actions_given, S.tape.naction, untaken, S.actions_dropped);
