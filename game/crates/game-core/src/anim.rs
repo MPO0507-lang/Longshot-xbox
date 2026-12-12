@@ -551,7 +551,6 @@ impl Hold {
     }
 
     /// Let go with nothing written back.
-    /// Let go with nothing written back.
     fn drop_it(&self) {
         self.lock().phase = Phase::Over;
     }
