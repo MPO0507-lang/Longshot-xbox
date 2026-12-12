@@ -32,8 +32,8 @@
 
 #include "../vk/shaders/movie_upscale_comp_spv.h"   // (upscale_stub's shaders, the Vulkan back end's)
 #include "../vk/shaders/taau_upscale_comp_spv.h"
-#include "../vk/host_shaders/astc_decoder_comp_spv.h"   // (astc_decode's, the Vulkan back end's decoder)
-#include "../vk/host_shaders/astc_texels_comp_spv.h"    // (astc_decode_bc's: the decoder built to write its texels into a buffer)
+#include "../vk/host_shaders/astc_decoder_no_tables_comp_spv.h"   // (astc_decode's: the Vulkan back end's decoder with no constant arrays)
+#include "../vk/host_shaders/astc_texels_no_tables_comp_spv.h"    // (astc_decode_bc's: the decoder built to write its texels into a buffer)
 #include "../vk/host_shaders/bc3_texels_pitched_comp_spv.h"   // (astc_decode_bc's: the Vulkan back end's BC3 encoder, rows pitched)
 #include "shaders/back_diff_comp_spv.h"                 // (back_diffs')
 #include "../vk/page_table_census.h"   // (the page table's windows, as the shaders read it)
@@ -5402,7 +5402,7 @@ bool astc_gpu_ready() {
     }
     if (!setup()) return false;
     std::string why;
-    const std::vector<uint32_t> spirv = without_non_writable(ASTC_DECODER_COMP_SPV, sizeof ASTC_DECODER_COMP_SPV / 4);
+    const std::vector<uint32_t> spirv = without_non_writable(ASTC_DECODER_NO_TABLES_COMP_SPV, sizeof ASTC_DECODER_NO_TABLES_COMP_SPV / 4);
     if (!builtin_program(spirv.data(), spirv.size(), astc.p, why)) {
         logf("d3d12: the GPU's ASTC decoder does not translate (%s): ASTC textures are decoded on the CPU", why.c_str());
         return false;
@@ -5617,7 +5617,7 @@ bool astc_bc_ready() {
         return false;
     }
     if (!astc_gpu_ready()) return false;
-    if (!astc_bc_pass(ASTC_TEXELS_COMP_SPV, sizeof ASTC_TEXELS_COMP_SPV / 4, astc_bc.dec, astc_bc.dec_pso, "the ASTC decoder to texels") ||
+    if (!astc_bc_pass(ASTC_TEXELS_NO_TABLES_COMP_SPV, sizeof ASTC_TEXELS_NO_TABLES_COMP_SPV / 4, astc_bc.dec, astc_bc.dec_pso, "the ASTC decoder to texels") ||
         !astc_bc_pass(BC3_TEXELS_PITCHED_COMP_SPV, sizeof BC3_TEXELS_PITCHED_COMP_SPV / 4, astc_bc.enc, astc_bc.enc_pso,
                       "the BC3 encoder") ||
         !astc_bc_buffer(kBcTexelBytes, astc_bc.texels, "ASTC as BC3: the texels") ||

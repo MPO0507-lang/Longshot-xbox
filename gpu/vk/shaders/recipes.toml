@@ -8,6 +8,8 @@ host = [
     { name = "astc_decoder" },
     { name = "astc_texels", source = "astc_decoder", defines = ["ASTC_TO_TEXELS"] },
     { name = "astc_bc", source = "astc_decoder", defines = ["ASTC_TO_BC"] },
+    { name = "astc_decoder_no_tables", source = "astc_decoder", defines = ["ASTC_NO_TABLES"] },
+    { name = "astc_texels_no_tables", source = "astc_decoder", defines = ["ASTC_TO_TEXELS", "ASTC_NO_TABLES"] },
     { name = "bc3_from_texels" },
     { name = "bc3_texels_pitched", source = "bc3_from_texels", defines = ["OUT_PITCH"] },
     { name = "bc7_encoder" },

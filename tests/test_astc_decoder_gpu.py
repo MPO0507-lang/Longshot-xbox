@@ -15,8 +15,9 @@ hand-built blocks, and demands every texel equal to texdecode's. An illegal bloc
 partition with an HDR endpoint mode magenta (as texdecode and astcenc). On a failure it prints a table of how many blocks of each
 class are equal, one step off and further off; --table prints it always.
 
-On a device the whole check runs twice: through the pipeline that reads the footprint from push constants, then (--spec) through
-one specialized a footprint (specialization constants 1 and 2), as the renderer makes them: both bit-exact.
+On a device the whole check runs three times: through the pipeline that reads the footprint from push constants, then (--spec) through
+one specialized a footprint (specialization constants 1 and 2), as the renderer makes them, and (--no-tables) through the
+builds with no constant arrays, the Direct3D 12 back end's: all bit-exact.
 
 python -I -B tests/test_astc_decoder_gpu.py --headers <Vulkan headers> [--device llvmpipe] [--table]
 """
@@ -74,9 +75,10 @@ def main():
         if result.returncode:
             raise SystemExit(result.returncode)
         if args.gpu:   # (again through the pipelines the renderer makes a footprint: the specialized decoder decodes alike)
-            result = subprocess.run(cmd + ["--spec"], timeout=600, env=env)
-            if result.returncode:
-                raise SystemExit(result.returncode)
+            for build in ("--spec", "--no-tables"):   # (and the Direct3D 12 back end's builds, with no constant arrays)
+                result = subprocess.run(cmd + [build], timeout=600, env=env)
+                if result.returncode:
+                    raise SystemExit(result.returncode)
     return 0
 
 

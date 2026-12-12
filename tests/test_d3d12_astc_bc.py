@@ -118,7 +118,7 @@ def static_problems(texture, draw, encoder, decoder, recipes, switches):
         problems.append("the decoder's texel words 11-13 are not level_w, level_h, out_offset")
     if "dp[11] = a.w, dp[12] = a.h, dp[13] = 0;" not in draw:
         problems.append("astc_decode_bc does not give the decoder the level's size and the texel buffer's first word")
-    for name in ("ASTC_TEXELS_COMP_SPV", "BC3_TEXELS_PITCHED_COMP_SPV"):
+    for name in ("ASTC_TEXELS_NO_TABLES_COMP_SPV", "BC3_TEXELS_PITCHED_COMP_SPV"):
         if name not in block(draw, "bool astc_bc_ready() {"):
             problems.append("astc_bc_ready does not translate %s" % name)
     make = block(texture, "Tex* tex_make(")
@@ -146,6 +146,33 @@ def static_problems(texture, draw, encoder, decoder, recipes, switches):
     return problems
 
 
+def constant_arrays(header):
+    """How many constant arrays a compiled shader's header holds (OpConstantComposite of an OpTypeArray)"""
+    text = header.read_text(encoding="utf-8")
+    words = [int(w, 0) for w in re.findall(r"\b(?:0x[0-9a-fA-F]+|\d+)\b", text[text.index("{"):])]
+    at, arrays, found = words.index(0x07230203) + 5, set(), 0
+    while at < len(words) and words[at] >> 16:
+        op = words[at] & 0xFFFF
+        if op == 28:
+            arrays.add(words[at + 1])
+        found += op == 44 and words[at + 1] in arrays
+        at += words[at] >> 16
+    return found
+
+
+def table_problems(draw):
+    """The ASTC passes hold no constant array: Mesa's spirv_to_dxil makes every read of one an array each invocation fills in
+    scratch memory, which decoded 10 to 70 times slower on an Arc A750 (3-5 M blocks/s, 80-250 M without)"""
+    out = []
+    for name in re.findall(r'#include "\.\./vk/host_shaders/(\w+)_spv\.h"', draw):
+        header = ROOT / "gpu" / "vk" / "host_shaders" / (name + "_spv.h")
+        if constant_arrays(header):
+            out.append("%s, which gpu/d3d12/d3d_draw.cpp runs, holds a constant array" % header.name)
+    if not constant_arrays(ROOT / "gpu" / "vk" / "host_shaders" / "astc_texels_comp_spv.h"):
+        out.append("this check finds no constant array in the Vulkan back end's decoder, which has three")
+    return out
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--cxx", default=os.environ.get("CXX", "c++"))
@@ -153,6 +180,7 @@ def main():
     texture, draw = TEXTURE.read_text(encoding="utf-8"), DRAW.read_text(encoding="utf-8")
     problems = static_problems(texture, draw, ENCODER.read_text(encoding="utf-8"), DECODER.read_text(encoding="utf-8"),
                                RECIPES.read_text(encoding="utf-8"), SWITCHES.read_text(encoding="utf-8"))
+    problems += table_problems(draw)
     for p in problems:
         print("FAIL:", p)
     source = HARNESS.replace("@WANTED@", block(texture, "bool astc_bc_wanted(")).replace("@LAYOUT@", block(draw, "bool astc_bc_layout("))
