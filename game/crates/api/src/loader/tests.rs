@@ -5862,6 +5862,52 @@ fn a_development_mod_loads_beside_the_campaign_played() {
     assert!(!l.loads("a/plain"), "the player's other mods are still held off");
 }
 
+/// The start's count ([`TabSnapshot::startup_failed`], the Mods tab's notice as play begins) leaves out the mods the
+/// campaign played holds off: they are off on purpose while that story is played, each row saying so, not failures.
+#[test]
+fn the_mods_a_played_campaign_holds_off_are_not_counted_as_failures() {
+    let disk = Arc::new(MemDisk::new());
+    campaign_with_inline(&disk, "{\"mods\":[{\"id\":\"mooki/story\"},{\"id\":\"a/plain\"},{\"id\":\"a/other\"}]}");
+    disk.put("/p/mods/a/other/mod.toml", "id = \"a/other\"\nname = \"Other\"\nversion = \"1.0.0\"\napi = \"0.3\"\n");
+    let main = MainThread::for_tests();
+    let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    let mut l = Loader::new(config(&disk, &[]));
+    l.start(&main, &mut services);
+    let mut s = Scripts::default();
+    for _ in 0..4 {
+        l.frame(&main, &mut services, &mut s);
+    }
+    assert_eq!(l.campaign(), Some("mooki/story"));
+    for id in ["a/plain", "a/other"] {
+        let r = &l.rows()[l.row(id).unwrap()];
+        assert!(r.enabled, "{id}: its switch is left on");
+        assert_eq!((r.state, r.reason), (State::NotLoaded, Some(OffReason::Campaign)), "{id}: {}", r.why);
+    }
+    assert_eq!(l.tab().snapshot(false).startup_failed, Some(0), "held by the campaign played: nothing to tell");
+}
+
+/// A mod that really did not start is still counted while a campaign is played: the campaign's own submod whose entry
+/// throws is one failure, beside the player's mod the campaign holds off, which is none.
+#[test]
+fn a_campaign_s_own_mod_that_fails_its_start_is_still_counted() {
+    let disk = Arc::new(MemDisk::new());
+    campaign_with_inline(&disk, "{\"mods\":[{\"id\":\"mooki/story\"},{\"id\":\"a/plain\"}]}");
+    disk.put("/p/mods/mooki/story/mods/look/mod.toml", script_mod("mooki/story.look", ""));
+    disk.put("/p/mods/mooki/story/mods/look/main.js", "");
+    let main = MainThread::for_tests();
+    let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    let mut l = Loader::new(config(&disk, &[]));
+    l.start(&main, &mut services);
+    let mut s = Scripts { fail: Some("mooki/story.look".into()), ..Scripts::default() };
+    for _ in 0..4 {
+        l.frame(&main, &mut services, &mut s);
+    }
+    assert_eq!(l.campaign(), Some("mooki/story"));
+    assert_eq!(l.rows()[l.row("mooki/story.look").unwrap()].state, State::Failed);
+    assert_eq!(l.rows()[l.row("a/plain").unwrap()].reason, Some(OffReason::Campaign));
+    assert_eq!(l.tab().snapshot(false).startup_failed, Some(1), "the submod that failed, and not the mod held off");
+}
+
 /// `campaign_with_inline`, and the player's own copy of `mooki/story.look` installed at its place
 /// (`mods/mooki/story.look/`), at another version than the campaign's.
 fn inline_and_installed(disk: &MemDisk, list: &str) {
