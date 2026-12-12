@@ -174,9 +174,23 @@ A chest's reward that has no item model of its own (a song) is still given (the 
 text, while the chest shows a green rupee's model.
 
 A placement's item must be an actor of the game (its actor table) or an item or actor a mod's content declared, by
-its game name (`Obj_M37444242_Rupee7`): a chest given one the game cannot make has nothing in it and stays shut, so `add` refuses any other with an ArgumentError. Longshot's
-names of a dungeon's items (`Item_Dungeon_SmallKey_ForestTemple`) are not actors: give those with `items.grant`. The
-game's own dungeon item (`Item_Dungeon_SmallKey`, as a dungeon's chest makes it) is an actor.
+its game name (`Obj_M37444242_Rupee7`), or a dungeon's item by Longshot's name (below): a chest given one the game
+cannot make has nothing in it and stays shut, so `add` refuses any other with an ArgumentError.
+
+A dungeon's small key, map, compass or Boss Key goes in any chest by Longshot's name of it, which says the dungeon,
+and counts for that dungeon wherever the chest is:
+
+```ts
+rewards.add({ where: { location: "<a chest in Kokiri Forest>" }, give: { item: "Item_Dungeon_SmallKey_ForestTemple" } });
+```
+
+No actor has that name, so the chest makes the game's own item of the kind (`Item_Dungeon_SmallKey`): it shows the
+key and its text. When it gives it, the Forest Temple's count goes up, and no other dungeon's, inside a dungeon or
+out. `items.granted` reports both: the game's item through the pouch (`Item_Dungeon_SmallKey`, reason `event`, which
+counts for no dungeon) and the named one (reason `event`). The game's own item alone (`Item_Dungeon_SmallKey` as a
+reward) counts for the dungeon the player is in when it is given, and outside one for none. A dungeon's item by
+Longshot's name is a chest's reward: a pot's or an enemy's drop keeps its own item. An event's gift of one
+(`where.gives`) must replace the game's own item of its kind (`gives: "Item_Dungeon_SmallKey"`).
 
 A placement always gives one of its item, so a `count` on a placement's reward is an ArgumentError: give a bundle item
 (one the game counts as several) for more. `map` narrows it to one map, `giver` to one
