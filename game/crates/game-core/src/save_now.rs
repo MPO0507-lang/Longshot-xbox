@@ -353,6 +353,47 @@ mod tests {
     }
 
     #[test]
+    fn the_title_screen_is_known_before_game_data_exists() {
+        use host_sys::fake;
+
+        const SCREEN: u64 = 0x5200_0000;
+        fake::reset();
+        crate::locations::fake::reset();
+        fake::set_now(1);
+        fake::map(SCREEN, 0x1000);
+        fake::write_u64(SCREEN, crate::layout::menus::TITLE_SCREEN_VTABLE);
+        crate::menus::tick(&mut call::OwnThread, SCREEN);
+        assert!(crate::flags::GameData::current().is_none());
+        assert_eq!(Game::now().refusal(), Some(Why::Title));
+    }
+
+    #[test]
+    fn without_the_pause_manager_only_the_pause_screen_counts() {
+        use crate::layout::menus::SPRINT_MENU_VTABLES;
+        use host_sys::fake;
+
+        const SCREEN: u64 = 0x5200_0000;
+        const MGR: u64 = SCREEN + 0x1000;
+        fake::reset();
+        crate::locations::fake::reset();
+        fake::set_now(1);
+        fake::map(SCREEN, 0x2000);
+        crate::locations::fake::set(Location::flags_manager, MGR);
+        fake::write_u64(MGR, MGR + 0x10);
+        fake::write_u64(MGR + 0x10, MGR + 0x80);
+        assert!(crate::pause::types().is_none());
+        let [pause, panel, items, threads] = SPRINT_MENU_VTABLES;
+        for screen in [panel, items, threads, pause] {
+            fake::write_u64(SCREEN, screen);
+            crate::menus::tick(&mut call::OwnThread, SCREEN);
+            assert!(crate::menus::up_now());
+            assert_eq!(Game::now().paused, screen == pause, "screen {screen:#x}");
+        }
+        fake::advance(200_000_000);
+        assert!(!Game::now().paused);
+    }
+
+    #[test]
     fn a_refusal_says_why() {
         let play = Game { played: true, ..Game::default() };
         assert_eq!(play.refusal(), None);
@@ -387,6 +428,23 @@ mod tests {
         s.ask();
         s.step(HOLD_NS + 2, saves(1, 1, HOLD_NS + 1), || None, || true);
         look(&mut s, HOLD_NS + 3, saves(2, 2, HOLD_NS + 3));
+        assert_eq!((s.run, s.at), (2, At::Saved));
+    }
+
+    #[test]
+    fn a_retry_after_a_delay_can_share_one_write() {
+        let mut s = Save::default();
+        s.ask();
+        told(&mut s, 0);
+        look(&mut s, HOLD_NS, saves(0, 0, 0));
+        assert_eq!(s.at, At::Failed(Why::Busy));
+
+        // Two requests on a ladder can produce one save when Link drops. It includes progress made before the retry.
+        s.ask();
+        s.step(HOLD_NS + 1, saves(0, 0, 0), || None, || true);
+        look(&mut s, HOLD_NS + 2, saves(1, 0, 0));
+        assert_eq!((s.run, s.state()), (2, 1));
+        look(&mut s, HOLD_NS + 3, saves(1, 1, HOLD_NS + 3));
         assert_eq!((s.run, s.at), (2, At::Saved));
     }
 
