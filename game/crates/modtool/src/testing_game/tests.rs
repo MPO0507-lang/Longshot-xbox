@@ -2449,6 +2449,27 @@ export default {
     await game.frames(2);
     assert.ok(said(game, "movement_speed 2"), JSON.stringify(game.logs.map((l) => l.text)));
   },
+  "started switched off and turned on: a system mod's run setting given before the start is kept": async (game, assert) => {
+    game.systemMod("cheats").setSetting("movement_speed", 2);
+    game.switches["local/t"] = false;
+    game.enterMap("test-field");
+    await game.frames(1);
+    await game.turnOn();
+    await game.frames(2);
+    assert.ok(said(game, "movement_speed 2"), JSON.stringify(game.logs.map((l) => l.text)));
+  },
+  "a setting given after fresh() is refused at once when it is no setting or not one of its values": async (game, assert) => {
+    game.enterMap("test-field");
+    await game.frames(1);
+    game.fresh().enterMap("test-field");
+    assert.throws(() => game.setSetting("no_such", 1), /not one of/, "the mod's, no such setting");
+    assert.throws(() => game.setSetting("seed", "five"), /not one of/, "the mod's, not one of its values");
+    const cheats = game.systemMod("cheats");
+    assert.throws(() => cheats.setSetting("movement_speed", "fast"), /not one of/, "a system mod's");
+    cheats.setSetting("movement_speed", 2);
+    await game.frames(2);
+    assert.ok(said(game, "movement_speed 2"), "a good one is still set at the new game's start");
+  },
   "turned off and on in the same game: the stage is not run again": async (game, assert) => {
     game.enterMap("test-field");
     await game.frames(1);
@@ -2487,7 +2508,7 @@ for (const k of ["seed", "warn_at", "pick", "mode"]) {
     let r = run_dir(&s, None);
     let failed: Vec<String> =
         r.tests.iter().filter(|t| t.status != Status::Passed).map(|t| format!("{}: {}", t.name, t.message)).collect();
-    assert_eq!(r.tests.len(), 8, "{r:#?}");
+    assert_eq!(r.tests.len(), 10, "{r:#?}");
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
