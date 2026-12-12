@@ -98,15 +98,15 @@ preset.
 | | HDR contrast | 50% to 200% around mid grey, in steps of 5 (while HDR is on) | 100% |
 | | HDR tone mapper | Vanilla (the game's curve), PsychoV35 (RenoDX's; with HDR set to Native). Compatible DLSS/DLAA, FSR 4/native AA, shared-chain FSR 3.1 and Snapdragon GSR 2 upscaling run automatically. Off, MAKO Scaler and the spatial/FXAA TAAU replacement support PsychoV35 directly. FSR 3.1 FG remains separately opt-in and 2x only; legacy own-input FSR upscaling remains unsupported | Vanilla |
 | | Scene grading | Opens the live 3D scene controls (shown while HDR is Native and the tone mapper is PsychoV35) | — |
-| | Match game tone slope | On uses the game's measured slope as the curve's starting point. Off uses a neutral starting slope | On |
-| | Tone slope | 1% to 100%, in steps of 1. Changes the slope around mid grey | 50% |
-| | Hue clip emulation | 0% to 100%, in steps of 1. How much of the game's hue shift in bright colours to retain | 50% |
-| | Scene exposure | 0% to 200%, in steps of 1. Changes the scene's brightness at mid grey | 100% |
-| | Highlights | 0% to 100%, in steps of 1. Adjusts the brighter part of the scene | 50% |
-| | Shadows | 0% to 100%, in steps of 1. Adjusts the darker part of the scene | 50% |
-| | Scene contrast | 1% to 100%, in steps of 1. Adjusts contrast inside the PsychoV35 curve | 50% |
-| | Saturation | 0% to 100%, in steps of 1. At 0%, the scene is grey. At very low Scene contrast, some colours reach the gamut limit early | 50% |
-| | Reset scene grading | Restores these eight controls to their defaults | — |
+| | Match game tone slope | On uses the game's measured slope as the curve's starting point. Off uses a neutral starting slope (shown while HDR is Native and the tone mapper is PsychoV35) | On |
+| | Tone slope | 1% to 100%, in steps of 1. Changes the slope around mid grey (shown while HDR is Native and the tone mapper is PsychoV35) | 50% |
+| | Hue clip emulation | 0% to 100%, in steps of 1. How much of the game's hue shift in bright colours to retain (shown while HDR is Native and the tone mapper is PsychoV35) | 50% |
+| | Scene exposure | 0% to 200%, in steps of 1. Changes the scene's brightness at mid grey (shown while HDR is Native and the tone mapper is PsychoV35) | 100% |
+| | Highlights | 0% to 100%, in steps of 1. Adjusts the brighter part of the scene (shown while HDR is Native and the tone mapper is PsychoV35) | 50% |
+| | Shadows | 0% to 100%, in steps of 1. Adjusts the darker part of the scene (shown while HDR is Native and the tone mapper is PsychoV35) | 50% |
+| | Scene contrast | 1% to 100%, in steps of 1. Adjusts contrast inside the PsychoV35 curve (shown while HDR is Native and the tone mapper is PsychoV35) | 50% |
+| | Saturation | 0% to 100%, in steps of 1. At 0%, the scene is grey. At very low Scene contrast, some colours reach the gamut limit early (shown while HDR is Native and the tone mapper is PsychoV35) | 50% |
+| | Reset scene grading | Restores these eight controls to their defaults (shown while HDR is Native and the tone mapper is PsychoV35) | — |
 | Graphics | Quality preset | Custom, Minimum (4GB), Low (6GB), Balanced (8GB), High (12GB), Ultra (16GB+), Auto (this PC) | Auto (this PC) on a first start; Custom in an options file from before it |
 | | Profile | Docked, Handheld (after a restart) | Docked; a quality preset sets it (Minimum: Handheld) |
 | | Game frame rate cap | Uncapped, 30, 40, 45, 48, 50, 60 (the console's), 72, 80, 90, 100, 120, 144, 165, 180, 240, Custom (changes at once) | 60 |

@@ -153,6 +153,23 @@ test('all Display and Graphics rows follow the source sections and preserve the 
   assert(!groups.filter(group => group.tab === 'Graphics').flatMap(group => group.settings).some(setting => setting.name === 'Volume'));
 });
 
+test('Picture and Scene grading each publish their own Saturation setting', () => {
+  const groups = readGraphicsSettings(page, menu);
+  const saturation = name => groups.find(group => group.name === name)
+    .settings.find(setting => setting.name === 'Saturation');
+  assert.equal(saturation('Picture').id, 'setting-saturation');
+  assert.equal(saturation('Picture').defaultValue, '100%');
+  assert.equal(saturation('Scene grading').id, 'setting-saturation-hdr-scene-grading');
+  assert.equal(saturation('Scene grading').defaultValue, '50%');
+  assert(saturation('Scene grading').badges.includes('With Native HDR and PsychoV35'));
+  const missingCondition = page.replace(/(\| \| Scene exposure \|[^\n]+) \(shown while HDR is Native and the tone mapper is PsychoV35\)/, '$1');
+  assert.notEqual(missingCondition, page);
+  assert.throws(() => readGraphicsSettings(missingCondition, menu), /no condition for Scene exposure/);
+  const missingGrade = page.replace(/^\| \| Saturation \| 0% to 100%[^\n]*\n/m, '');
+  assert.notEqual(missingGrade, page);
+  assert.throws(() => readGraphicsSettings(missingGrade, menu), /coverage mismatch at Saturation/);
+});
+
 test('upstream value, label and section-name edits flow through without another settings list', () => {
   // (the row's line whatever its default's words say)
   const renamed = page.replace(/^\| \| Profile \|[^\n]*$/m, '| | Console profile | Docked, Handheld (after a restart) | Handheld |');
@@ -167,7 +184,7 @@ test('upstream value, label and section-name edits flow through without another 
   assert.deepEqual(groups.filter(group => group.tab === 'Graphics').map(group => group.name),
     headings('graphics'));
   assert.deepEqual(groups.filter(group => group.tab === 'Display').map(group => group.name),
-    [...headings('display'), ...pages(['hdr_custom'])]);
+    [...headings('display'), ...pages(['hdr_custom', 'hdr_scene_grading'])]);
   assert.deepEqual(groups.filter(group => group.tab === 'Gameplay').map(group => group.name),
     [...headings('gameplay'), ...pages(['hud_custom'])]);
 });

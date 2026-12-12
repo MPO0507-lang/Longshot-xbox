@@ -91,7 +91,7 @@ const SHOWN_WITH = new Set([...TABS, ...PAGES].flatMap(panel => panel.entries)
 
 /// The settings the manifests give the Insert menu, as the menu is given them: each one with a place, by its key, with
 /// its page, section, anchor (after/before) and order. `shown` is false for a row the menu can hide on some PCs (needs,
-/// shownIf or choiceNeeds, as game/mods/menu/test/menu.test.ts reads them).
+/// shownIf, hideWhen or choiceNeeds).
 function declarations(manifests) {
   const decls = [];
   for (const manifest of manifests) {
@@ -103,7 +103,7 @@ function declarations(manifests) {
       decls.push({ key: setting.id, page: place.tab, section: place.section || '', kind: setting.type,
         label: setting.label, help: setting.help || '', mod: manifest.id, after: place.after || null,
         before: place.before || null, order: place.order || 0, restart: setting.restart === true,
-        shown: !setting.needs && !setting.shownIf && !setting.choiceNeeds });
+        shown: !setting.needs && !setting.shownIf && !setting.hideWhen && !setting.choiceNeeds });
     }
   }
   if (!decls.length) throw new Error('Missing menu rows');
@@ -172,9 +172,8 @@ export function readGraphicsSettings(page, manifests) {
   if (tabs.some(name => !Object.values(TAB_NAMES).includes(name))) throw new Error('The settings table has an unknown tab');
 
   const rows = readMenuRows(manifests);
-  const withSource = (setting, tabName) => {
-    const named = rows.filter(row => !row.heading && row.tab === tabName && row.name === setting.name);
-    const row = lineOf(named, setting.opens === true);
+  const withSource = (setting, tabName, row = lineOf(rows.filter(row =>
+    !row.heading && row.tab === tabName && row.name === setting.name), setting.opens === true)) => {
     if (!row) throw new Error(`table/menu ${tabName} coverage mismatch at ${setting.name}`);
     // (the table says "after a restart" exactly where the menu's row takes one)
     if (/after a restart/i.test(setting.choices) !== row.restart) throw new Error(`table/menu restart mismatch at ${setting.name}`);
@@ -193,22 +192,28 @@ export function readGraphicsSettings(page, manifests) {
     const titles = new Map(tabRows.filter(row => row.heading).map(row => [row.section, row.name]));
     const settings = sectioned.get(tabName) || [];
     const groups = [];
+    const matched = new Set();
+    const ids = new Set();
     for (const setting of settings) {
       const opens = /^Opens /.test(setting.choices);
       const named = tabRows.filter(row => !row.heading && row.name === setting.name);
-      const row = lineOf(named, opens);
+      // Picture and Scene grading each have their own Saturation row.
+      const row = named.find(row => !matched.has(row) && (named.length === 1 || row.link === opens));
       if (!row) throw new Error(`table/menu ${tabName} coverage mismatch at ${setting.name}`);
+      matched.add(row);
       if (!groups.length || row.section !== groups.at(-1).section) {
         if ((row.section && !titles.has(row.section)) || groups.some(group => group.section === row.section))
           throw new Error(`table/menu ${tabName} order mismatch at ${row.name}`);
         groups.push({ name: row.section ? titles.get(row.section) : tabName, section: row.section, settings: [] });
       }
-      const { opens: _opens, ...card } = withSource({ ...setting, opens }, tabName);
-      // (a page's link and a row may share a name: the link's card its own id)
-      groups.at(-1).settings.push({ ...card, id: `${CARD_PREFIX[tabName]}${slug(row.name)}${row.link && named.length > 1 ? '-page' : ''}` });
+      const { opens: _opens, ...card } = withSource({ ...setting, opens }, tabName, row);
+      const anchor = `${CARD_PREFIX[tabName]}${slug(row.name)}${row.link && named.length > 1 ? '-page' : ''}`;
+      const id = ids.has(anchor) ? `${anchor}-${slug(row.section)}` : anchor;
+      if (ids.has(id)) throw new Error(`table/menu ${tabName} duplicate anchor at ${row.name}`);
+      ids.add(id);
+      groups.at(-1).settings.push({ ...card, id });
     }
-    const listed = new Set(settings.map(setting => setting.name));
-    const unlisted = tabRows.find(row => !row.heading && !listed.has(row.name) && !ACTIONS.has(row.name));
+    const unlisted = tabRows.find(row => !row.heading && !matched.has(row) && !ACTIONS.has(row.name));
     if (unlisted) throw new Error(`table/menu ${tabName} coverage mismatch at ${unlisted.name}`);
     const sections = new Set(tabRows.filter(row => !row.heading && row.section).map(row => row.section));
     if ([...sections].some(section => !groups.some(group => group.section === section)))
