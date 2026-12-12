@@ -14,7 +14,10 @@ function FlagRow({ name }: { name: string }) {
     <>
       <Text>{name}</Text>
       <Text>{String(v)}</Text>
-      <Button label={`${v ? "Clear" : "Set"} ${name}`} onPress={() => setFlag(name, v ? 0 : 1)} />
+      <Button
+        label={`${v ? "Clear" : "Set"} ${name}`}
+        onPress={() => setFlag(name, v ? 0 : 1)}
+      >{`${v ? "Clear" : "Set"} ${name}`}</Button>
     </>
   );
 }
