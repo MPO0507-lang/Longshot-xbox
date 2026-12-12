@@ -91,6 +91,10 @@ r1207 production harness against main at `0ffba5481`. All paths used the game th
 320 cases the prior callback answered. The other measured rows use main's lift with `LONGSHOT_FP_NATIVE`
 at `fe0f4577d`. The world box's production hook includes its float guard.
 
+The direct-call figures were measured at this branch's `f6fe0019a`. They predate `84c973716`, which made the wrapper
+test for off first and load the switch byte with relaxed atomic loads, so the Direct off column is the earlier
+wrapper's.
+
 | Piece and path | Main | Native | Direct off | Prior callback | Disposition |
 |---|---:|---:|---:|---:|---|
 | Vertex box, direct adapter | 81.36–81.46 | 59.46–59.66 | 82.09–82.27 | 72.05–72.62 (95.81 at one layout) | Wired |
