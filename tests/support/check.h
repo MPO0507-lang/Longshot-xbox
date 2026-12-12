@@ -89,6 +89,13 @@ inline std::string read_file(const std::string& path) {
   return s.str();
 }
 
+// A line std::getline read from a text a program wrote, without the "\r" of its line end (a file opened "w" on Windows
+// ends its lines "\r\n").
+inline std::string& no_cr(std::string& line) {
+  if (!line.empty() && line.back() == '\r') line.pop_back();
+  return line;
+}
+
 inline void write_file(const std::string& path, const void* data, size_t size) {
   std::ofstream f(path, std::ios::binary);
   f.write(static_cast<const char*>(data), static_cast<std::streamsize>(size));
