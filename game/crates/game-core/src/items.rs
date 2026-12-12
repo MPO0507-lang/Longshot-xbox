@@ -2093,6 +2093,86 @@ mod tests {
         }
     }
 
+    /// The Treasure Chest Shop's chests keep no opened state (seen in the game): at an opening no Bool64bitKey entry
+    /// and no `IsTreasureBoxOpen` Bool changes, but the game sets `MiniGame_ChoiceTreasure_OpenedEitherBox` for some
+    /// ten frames while the event the chest started plays (its actor `Obj_HrlCity_Shop_TBox_A_01`, each of the
+    /// shop's chests a placement of its own). Each opening is a check of that chest, with `resets` (the game sets the
+    /// rooms anew each round). The ids are made up.
+    #[test]
+    fn a_treasure_chest_shop_opening_is_a_check_of_its_chest() {
+        use crate::layout::{actors as la, flags as lf, rewards as lr, state as ls};
+        #[derive(Default)]
+        struct Kinds(Vec<(u64, bool)>);
+        impl Sink for Kinds {
+            fn checked(&mut self, check: &Check) {
+                self.0.push((check.id, check.resets));
+            }
+        }
+        let _one = WATCHING.lock().unwrap_or_else(PoisonError::into_inner);
+        const CHEST_A: u64 = 0x0a1b_2c3d_4e5f_6071;
+        const SHOP_A: u64 = 0x1234_5678_9abc_def0;
+        const SHOP_B: u64 = 0x0fed_cba9_8765_4321;
+        const EVENTS: u64 = 0x8e50_0000;
+        let opened = flags::hash(b"MiniGame_ChoiceTreasure_OpenedEitherBox");
+        let save = FakeSave::new(&[CHEST_A], &[chest(CHEST_A), opened], 16);
+        // (the event manager's event, its starter an actor of a placement)
+        fake::map(EVENTS, 0x2000);
+        let (slot, holder, events, event, handle) =
+            (EVENTS, EVENTS + 0x10, EVENTS + 0x20, EVENTS + 0x100, EVENTS + 0x200);
+        let (actor, record, file) = (EVENTS + 0x400, EVENTS + 0x800, EVENTS + 0xc00);
+        locations::set(Location::state_eventMgr, slot);
+        fake::write_u64(slot, holder);
+        fake::write_u64(holder, events);
+        fake::write_u64(event + lr::EVENT_STARTER + la::LINK_HANDLE.offset(), handle);
+        fake::write_u32(event + lr::EVENT_STARTER + la::LINK_ID.offset(), 0x21);
+        fake::write_u64(handle + la::HANDLE_ACTOR.offset(), actor);
+        fake::write_u32(handle + la::HANDLE_ID.offset(), 0x21);
+        fake::write_u32(actor + la::ID.offset(), 0x21);
+        fake::write_u32(actor + la::STATE.offset(), 4);
+        fake::write_u64(actor + lf::ACTOR_PLACEMENT.offset(), record);
+        fake::write_u64(actor + crate::layout::rules::ACTOR_FILE.offset(), file);
+        // (made-up flags with bit 3 clear)
+        fake::write_u32(record + lf::PLACEMENT_FLAGS.offset(), 0x0000_0071);
+        let starts = |name: &str, id: u64| {
+            fake::write(file, &[name.as_bytes(), &[0]].concat());
+            fake::write_u64(record + lf::PLACEMENT_ID.offset(), id);
+            fake::write_u64(events + ls::EVENTMGR_EVENT.offset(), event);
+        };
+        let ends = || fake::write_u64(events + ls::EVENTMGR_EVENT.offset(), 0);
+        let main = MainThread::for_tests();
+        let told = || {
+            let mut k = Kinds::default();
+            poll(&main, &mut k);
+            k.0
+        };
+        watch(&main, true);
+        assert_eq!(told(), vec![], "the places taken as the watch went on");
+        starts("Obj_HrlCity_Shop_TBox_A_01", SHOP_A);
+        assert_eq!(told(), vec![], "the chest's event, the flag not up yet");
+        save.set_bool(opened, 1);
+        assert_eq!(told(), vec![(SHOP_A, true)], "the opening: a check of that chest, which the game sets back");
+        assert_eq!(told(), vec![], "told once while the flag stays up");
+        save.set_bool(opened, 0);
+        ends();
+        assert_eq!(told(), vec![], "the flag down");
+        // (the next round: another of the shop's chests)
+        starts("Obj_HrlCity_Shop_TBox_A_01", SHOP_B);
+        save.set_bool(opened, 1);
+        assert_eq!(told(), vec![(SHOP_B, true)], "each opening is a check");
+        save.set_bool(opened, 0);
+        ends();
+        assert_eq!(told(), vec![]);
+        // (the flag up in an event another actor started: no chest to name)
+        starts("Npc_Hylia_022_Shop_Child", SHOP_A);
+        save.set_bool(opened, 1);
+        assert_eq!(told(), vec![], "not the shop's chest: nothing told");
+        save.set_bool(opened, 0);
+        ends();
+        save.set_bool(chest(CHEST_A), 1);
+        assert_eq!(told(), vec![(CHEST_A, false)], "a game chest is told as before");
+        watch(&main, false);
+    }
+
     #[test]
     fn a_continuous_load_request_replays_grants_once() {
         let mut p = PollState::new();
