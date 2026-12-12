@@ -230,7 +230,7 @@ preset.
 | | Autosave | On or Off. Turning Enable cheats on turns it off; turn it on again if you want it. Off skips supported autosaves, including the verified map transitions. You can still save manually. | On |
 | | Player: Damage taken | Half, Normal, Double, Quadruple (on the Cheats page, live, while Enable cheats is on; Half rounds damage up to a quarter heart; Heart protection wins) | Normal |
 | | Player: Fast-forward trigger | Off, ZL, ZR, ZL + ZR, F3: fast-forward while held (on the Cheats page, after Movement speed, while Enable cheats is on; with it off there is no fast-forward; ZL and ZR also Z-target and use items; F2 before, now the Progress window's key: a profile that had F2 here has F3) | Off |
-| | Player: Fast-forward toggle | On: a press of the trigger turns fast-forward on and the next one off, instead of holding it; opening the menu, a mod taking input, switching to another window, changing the trigger or turning Enable cheats off turns it off | Off |
+| | Player: Fast-forward toggle | On: a press of the trigger turns fast-forward on and the next one off, instead of holding it; opening the menu, a mod taking input, switching to another window, changing the trigger or turning Enable cheats off turns it off. Shown once a trigger is chosen | Off |
 | | Player: Fast-forward speed | 150% to 400%, in steps of 50% | 200% |
 | | Developer: Save my pipeline list | Saves a zip of the pipelines your play built into Downloads ([send your pipeline list](reporting-and-contributing.md#send-your-pipeline-list)) | |
 | | Developer: Frame pacing | Off, On | Off; a quality preset turns it on |

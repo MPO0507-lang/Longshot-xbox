@@ -9,7 +9,8 @@
    - a press while the menu or a mod holds input never counts, and the latch clears when one takes input; for F3, when
      the Keyboard row drops the keyboard;
    - turning the toggle on, or choosing a trigger, with the trigger already held is no press; another trigger chosen,
-     or the toggle turned off, clears it; a press made under the new trigger before its first present counts;
+     or the toggle turned off, clears it; a press made under the new trigger before its first present counts, and one
+     made for the trigger before never does;
    - the first pad poll after a focus loss or after the menu let go of the input takes the trigger as it is (no press);
    - Enable cheats off: no fast-forward, held or toggled; a toggled one clears and presses never count;
    - without the toggle every trigger holds as it did. What it cannot see: the game's speed itself (game-core) or how
@@ -209,6 +210,17 @@ int main(void) {
     tap();
     CHECK(present() == 200);
     setting_trigger = 2;
+    pads(0), pads(ZR), pads(0);
+    CHECK(present() == 200);
+    /* ...and a press made for the trigger before never counts for the new one: F3 tapped, ZR chosen before the next
+       present (BeanBot's F3); the latch off for the change, and ZR's next press turns it on */
+    setting_trigger = 4;
+    CHECK(present() == 100);
+    tap();
+    setting_trigger = 2;
+    CHECK(present() == 100);
+    tap(), tap(), tap();                          /* (F3 now another trigger's: none) */
+    CHECK(present() == 100);
     pads(0), pads(ZR), pads(0);
     CHECK(present() == 200);
     setting_toggle = 0;

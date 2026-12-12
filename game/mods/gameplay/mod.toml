@@ -52,7 +52,7 @@ help = "A press of the trigger turns fast-forward on and the next press turns it
 store = "options"
 presetExempt = true
 abi = ["host"]
-shownIf = "system/cheats:debug_tools"
+shownIf = "fast_forward_trigger"
 place = { tab = "cheats", after = "fast_forward_trigger", order = 32 }
 
 [[settings]]

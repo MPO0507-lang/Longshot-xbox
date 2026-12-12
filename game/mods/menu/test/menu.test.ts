@@ -2133,10 +2133,13 @@ export default {
     assert.ok(cheats.length >= 12, "the cheats");
     for (const d of cheats)
       assert.ok(!game.ui.query({ focusKey: d.key }), `${d.key}: not on Debug's page`);
-    // (each other row is shown only with Enable cheats: its declaration says so)
+    // (each other row is shown only with Enable cheats: its declaration says so, or names a row of the page whose own
+    //  does: a row behind a hidden one is hidden too (Fast-forward toggle, behind Fast-forward trigger))
     const others = cheats.filter((d) => d.key !== "debug_tools");
+    const withCheats = (d: { shownIf?: unknown }) => /debug_tools/.test(JSON.stringify(d.shownIf ?? null));
     for (const d of others)
-      assert.match(JSON.stringify(d.shownIf ?? null), /debug_tools/, `${d.key}: shown with Enable cheats alone`);
+      assert.ok(withCheats(d) || others.some((o) => o.key === d.shownIf && withCheats(o)),
+        `${d.key}: shown with Enable cheats alone`);
     const show = async (on: boolean) => {
       game.menu.setRow("debug_tools", { value: on ? 1 : 0 });
       await drawn(game);

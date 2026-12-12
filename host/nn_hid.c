@@ -1045,7 +1045,9 @@ static int pads_in_background(const char *env, int menu) {
    it at a present, so a tap within one long frame still counts and a focus lost and won back between two presents
    still clears it. ff_events is one word so the present that reads it knows which came last: its high half counts the
    game window's focus losses (host/display.c's WM_KILLFOCUS, host/posix/display_sdl.c's focus-lost event), its low
-   half the presses since the last one. A press is F3's first key-down in the game window (WM_KEYDOWN, SDL's key-down:
+   half the presses since the last one, with the trigger they were made for (FF_FOR) and how many times that changed
+   (FF_ERA): the present counts only those for its trigger, so a press made just before another trigger is chosen
+   never counts for it, and one made just after does. A press is F3's first key-down in the game window (WM_KEYDOWN, SDL's key-down:
    never a held key's repeats) or, for ZL, ZR and ZL + ZR, the poll of the pads where the trigger goes down (both, for
    ZL + ZR: ff_pad_poll, from pads_read), so a key or trigger held through a clear or across a focus regained is no
    press. One counts only while it is gameplay's: the toggle on with that trigger chosen, Enable cheats on, neither the
@@ -1053,6 +1055,18 @@ static int pads_in_background(const char *env, int menu) {
    and the pads read at all, so behind another window only with Controller in background).
    host/tests/input/fast_forward_toggle.c */
 static uint64_t ff_events;
+#define FF_COUNT(low) ((low) & 0xFFFFFFu)    /* (the presses: parity is all the present reads) */
+#define FF_ERA(low) ((low) >> 24 & 0xFu)     /* (the times the trigger changed since the last focus loss, wrapping) */
+#define FF_FOR(low) ((low) >> 28)            /* (the trigger they were made for, 1 to 4) */
+/* A press for trigger t (any thread): counted, or the first for a new trigger, in its new era */
+static void ff_press(uint32_t t) {
+    uint64_t was = __atomic_load_n(&ff_events, __ATOMIC_RELAXED), now;
+    do {
+        const uint32_t low = (uint32_t)was;
+        now = FF_FOR(low) == t ? (was & ~0xFFFFFFull) | FF_COUNT(low + 1)
+                               : (was >> 32 << 32) | t << 28 | ((FF_ERA(low) + 1) & 0xFu) << 24 | 1u;
+    } while (!__atomic_compare_exchange_n(&ff_events, &was, now, 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED));
+}
 /* (Fast-forward is one of the cheats (its rows are on Debug's Cheats page, after Movement speed): it works only while
    Enable cheats is on, as Damage taken; the cheats system mod's setting, game/game.h by key) */
 static int ff_cheats_on(void) { return game_setting_get("debug_tools") != 0; }
@@ -1062,7 +1076,7 @@ static int ff_toggle_trigger(void) {   /* (the trigger the toggle is on for, 0 n
 }
 void hos_fast_forward_key_down(void) {   /* (F3's first key-down in the game window, the window's thread) */
     if (ff_toggle_trigger() != 4 || hos_input_held()) return;
-    __atomic_add_fetch(&ff_events, 1, __ATOMIC_RELEASE);
+    ff_press(4);
 }
 void hos_fast_forward_focus_lost(void) {   /* (the presses before it are dropped with it) */
     uint64_t was = __atomic_load_n(&ff_events, __ATOMIC_RELAXED);
@@ -1087,14 +1101,14 @@ static void ff_pad_poll(uint64_t raw) {
     if (want != was_want) was = held, was_want = want;
     if (lost != was_lost) was = held, was_lost = lost;
     if (menu_was) was = held;
-    if (held && !was && mode >= 1 && mode <= 3 && !menu) __atomic_add_fetch(&ff_events, 1, __ATOMIC_RELEASE);
+    if (held && !was && mode >= 1 && mode <= 3 && !menu) ff_press((uint32_t)mode);
     was = held, menu_was = menu;
 }
 /* The latch, stepped by the game thread alone, once a present (nn_vi.c, through hos_fast_forward_percent). clear: the
    trigger can't be the game's now (the menu or a mod holding input, the Keyboard row dropping the keyboard for F3): off,
-   and the presses so far are dropped. Choosing another trigger, or turning the toggle on, turns it off too, but keeps
-   the presses since the last present: each was counted only with the toggle on for this trigger (the key's and the
-   pads' own checks), so one made at once after the change counts. A focus loss since the last present turns it off too, and only the
+   and the presses so far are dropped. Choosing another trigger, or turning the toggle on, turns it off too; the presses
+   since the last present made for this trigger still count (one made at once after the change), those for the one
+   before never do. A focus loss since the last present turns it off too, and only the
    presses after it count. So it never stays on behind the menu or another window, and a menu closed or a window come
    back finds it off. */
 static int ff_toggle_on, ff_toggle_for;
@@ -1107,7 +1121,10 @@ static int ff_toggle(int trigger, int clear) {
     const int changed = trigger != ff_toggle_for;
     if (changed) ff_toggle_for = trigger;
     if (clear || lost || changed) ff_toggle_on = 0;
-    const uint32_t presses = clear ? 0 : lost ? (uint32_t)now : (uint32_t)now - (uint32_t)seen;
+    const uint32_t low = (uint32_t)now, low_seen = (uint32_t)seen;
+    const uint32_t presses = clear || FF_FOR(low) != (uint32_t)trigger ? 0
+                             : lost || low >> 24 != low_seen >> 24  ? FF_COUNT(low)
+                                                                    : FF_COUNT(low - low_seen);
     if (presses & 1) ff_toggle_on = !ff_toggle_on;
     if (ff_toggle_on != was_on)
         hos_log("hid: fast-forward %s (toggle, %s%s)", ff_toggle_on ? "on" : "off", names[ff_toggle_on ? trigger : was_for],

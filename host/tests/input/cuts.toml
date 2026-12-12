@@ -397,12 +397,16 @@ name = "a trigger down at the first poll after the menu closed is a press"
 replace = [["    if (menu_was) was = held;\n", ""]]
 
 [[ff_latch.mutant]]
+name = "a press for the trigger before is counted for the new one"
+replace = [["presses = clear || FF_FOR(low) != (uint32_t)trigger ? 0", "presses = clear ? 0"]]
+
+[[ff_latch.mutant]]
 name = "a press under a new trigger before its first present is dropped"
 replace = [["if (changed) ff_toggle_for = trigger;", "if (changed) ff_toggle_for = trigger, clear = 1;"]]
 
 [[ff_latch.mutant]]
 name = "a pad's press while the menu holds input counts"
-replace = [["mode <= 3 && !menu) __atomic_add_fetch", "mode <= 3) __atomic_add_fetch"]]
+replace = [["mode <= 3 && !menu) ff_press(", "mode <= 3) ff_press("]]
 
 [[ff_latch.mutant]]
 name = "three presses within one frame leave it as it was"
