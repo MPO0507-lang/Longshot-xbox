@@ -2556,6 +2556,8 @@ update.on(async () => {
     escLife: read.component(":Esc", "Life"),
     oddLife: read.component("Enemy_Odd", "LifeRef"),
     oddFlag: read.component("Enemy_Odd", "Flag"),
+    twinRef: read.component("Enemy_Twin", "LifeRef"),
+    twinLife: read.component("Enemy_Twin", "Life"),
   };
   for (const [k, p] of Object.entries(reads)) log.info(`read ${k} ${JSON.stringify(await p)}`);
   log.info("read done");
@@ -2579,6 +2581,7 @@ export default {
         Enemy_Zora: { LifeRef: { LifeParameters: { MaxLife: 3 } } },
         Enemy_Tilde: { LifeRef: { LifeParameters: { "A/B": 1, "C~D": 2 } } },
         Enemy_Odd: { LifeRef: { LifeParameters: { MaxLife: 7 } }, Flag: 3 },
+        Enemy_Twin: { Life: 3, LifeRef: { LifeParameters: { MaxLife: 8 } } },
       },
       placements: { Map_A: [
         { id: "00000000000000a1", actor: "Obj_Chest", file: FILE, params: { Drop__DropActor: "Item_One" } },
@@ -2626,6 +2629,8 @@ export default {
     assert.deepEqual(said("escLife"), { LifeParameters: { "A/B": 5, "C~D": 6 } }, "a path's ~1 and ~0 are / and ~");
     assert.deepEqual(said("oddLife"), { LifeParameters: { MaxLife: 7 } }, "a fixture actor with a component no pack holds");
     assert.equal(said("oddFlag"), 3, "that component as the test gave it");
+    assert.deepEqual(said("twinRef"), { LifeParameters: { MaxLife: 8 } }, "a component by its exact key first");
+    assert.equal(said("twinLife"), 3, "and the other of the same stem by its own");
     assert.deepEqual(said("others"), [
       { id: "c2", actor: "Obj_Grass", params: { Scale: 0.123456789, Big: 2 ** 40 } },
       { id: "c3", actor: "Obj_Rock" },
