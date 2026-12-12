@@ -46,6 +46,7 @@ static uint64_t page_gen(uint64_t page) { return idx(page) < kPagesHere ? gens[i
 static bool u8_read_live(uint64_t page) { return idx(page) >= kPagesHere || !kept[idx(page)].gen || kept[idx(page)].gen != page_gen(page); }
 static U8Replay* u8_overlay(uint64_t page) { return u8_read_live(page) ? nullptr : &kept[idx(page)].replay; }
 static std::unordered_map<uint32_t, uint64_t> u8_replay_pages;
+static U8Replay u8_live_writes;   // (the replay's own bytes on pages no kept capture holds)
 constexpr size_t kU8ReplayPages = 1u << 16;
 static int left_out;
 static bool u8_changed_left_out() { left_out++; return false; }
@@ -70,6 +71,7 @@ static void reset() {
     std::memset(guest, 7, sizeof guest), std::memset(marks, 0, sizeof marks);
     for (uint64_t i = 0; i < kPagesHere; i++) gens[i] = 1, kept[i] = Kept{};
     captures.clear(), scanned_unqueued.clear(), captures_taking = 0, u8_replay_pages.clear(), left_out = 0, during_read = 0;
+    u8_live_writes = {};
     Host::stamp_at_marks = 0;
 }
 static bool read_ok(uint64_t at, uint64_t n = 4) {
@@ -134,6 +136,17 @@ int main() {
     CHECK(memory_u8_read(kLo + 16, b, 4) && b[0] == 5 && left_out == 0);
     gens[0]++;   // (stamped since: a later write is not the replay's)
     CHECK(!read_ok(16));
+
+    // (the replay's write vouches for its own bytes only: a game store elsewhere on the page after the submit is not
+    // exempt, though the page's mark is the replay's too. BeanBot's F10 on #3614)
+    reset();
+    host_writes(kLo + 16, five, 4);
+    memory_u8_patch(kLo + 16, five, 4);
+    guest[200] = 9;
+    CHECK(!read_ok(200));
+    CHECK(!read_ok(14, 4));   // (a read reaching past the replay's bytes)
+    guest[16] = 9;            // (a game store over the replay's word after it: the draw saw the replay's)
+    CHECK(memory_u8_read(kLo + 16, b, 4) && b[0] == 5 && b[3] == 5);
 
     // (a card with 8-bit index buffers does not widen: the replay's writes are not kept for it)
     reset();
