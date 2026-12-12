@@ -756,7 +756,8 @@ declare module "longshot/testing" {
     /** An image as the game has it (the only Image shown when none is given, or a src). */
     image(target?: UiTarget): { src: string; state: "ready" | "failed" | "loading"; width?: number; height?: number;
       bytes?: number; why?: string };
-    /** The debug page mounted: its root, title, and whether it is open (hosted). */
+    /** The debug page mounted: its root, title, and whether it is open (hosted). The one open, whichever mod's; with
+     *  none open, the first mounted, by mod. Null with none mounted. */
     debugPage(): { mod: number; root: UiTreeNode; title: string; open: boolean } | null;
     /** The player opens a mod's debug page (this one's by default), as its key does. closeDebug() closes it, and so
      *  do nav("back") (Esc) and close(debugPage()) (its close box), as in the game. */

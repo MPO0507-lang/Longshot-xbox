@@ -540,12 +540,14 @@
     };
     let debugKey = null;   // (the Open debug page key the test set, game.ui.setDebugKey)
     const uiDebug = (mod) => {
-      const r = call("ui.tree").find((x) => x.surface === "debug" && (mod === undefined ? true : x.modId === mod));
+      const pages = call("ui.tree").filter((x) => x.surface === "debug" && (mod === undefined ? true : x.modId === mod));
+      const h = call("ui.hosted");
+      const open = (x) => h !== null && h.mod === x.mod && h.root === x.root;
+      // (the one open, whichever mod's: the page the player sees; with none open, the first mounted)
+      const r = pages.find(open) ?? pages[0];
       if (!r)
         return null;
-      const h = call("ui.hosted");
-      return { mod: r.mod, root: r.node, title: r.node?.props?.title ?? "",
-        open: h !== null && h.mod === r.mod && h.root === r.root };
+      return { mod: r.mod, root: r.node, title: r.node?.props?.title ?? "", open: open(r) };
     };
     const ui = Object.freeze({
       tree: () => call("ui.tree"),
@@ -648,7 +650,8 @@
       /** An image as the game has it: { src, state: "ready" | "failed" | "loading", width, height, bytes, why }; target
        *  an Image node, its src, or none: the only Image shown. */
       image: (target) => uiImage(target),
-      /** The debug page mounted (the first, by mod): { mod, root, title, open }, its root a node; null none. */
+      /** The debug page mounted: { mod, root, title, open }, its root a node; null none. The one open, whichever
+       *  mod's; with none open, the first mounted, by mod. */
       debugPage: () => uiDebug(),
       /** The player opens a mod's debug page (this one's by default), as its key does; closeDebug() closes it, and so
        *  do nav("back") (Esc) and close(debugPage()) (its close box), as in the game. */
