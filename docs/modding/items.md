@@ -53,12 +53,16 @@ chest is which) are not in the API yet; a tracker keeps its own table from id to
 
 - **Checks**: anything whose done state the save keeps by its placement: chests, heart containers, pieces of heart and
   other collectibles. Places the game sets back by itself (pots, grass, some enemies) come with `resets: true`: they are
-  no lasting check, and most mods skip them. A save loaded does not report the places that save already had done.
-  A chest is told by its own switch, which its opening sets (`IsTreasureBoxOpen.<its id, in decimal>`:
-  [flag names](flag-names.md#chests-and-gold-skulltulas)); nothing is told for a chest a save loaded, or a map's
-  load, sets: the game writes those a little after the load's `checksReset`, and another `checksReset` is told then,
-  for a tracker to read its places again. A save loaded from the pause menu is told by a `checksReset` when it shuts a
-  chest the session had open; one that only has more places done than the session (a later save) is told as checks.
+  no lasting check, and most mods skip them. A chest is told by its own switch, which its opening sets
+  (`IsTreasureBoxOpen.<its id, in decimal>`: [flag names](flag-names.md#chests-and-gold-skulltulas)).
+- **A save loaded** tells `checksReset`, and no check for the places that save already had done, with one exception.
+  From the title, the game writes the save's chests a little after the load's `checksReset`: another `checksReset` is
+  told then, for a tracker to read its places again (a map's load that sets a chest is told the same way). A save
+  loaded from the pause menu shows no load to the game's watch, only what it changes. When it puts back a lasting
+  check the session had made (a chest with `resets: false` shut again, or such a place undone), `checksReset` is told
+  and no check; a chest the game sets back by itself (`resets: true`) shutting says nothing. The exception: when it
+  only has more places done than the session (a later save), nothing is put back, and each of those places is told as
+  a check, as if Link had just made it (past 64 in one frame, `checksReset` instead).
 - **Items**: everything that goes into Link's pouch (items, ammunition, masks, pieces of heart, Gold Skulltula tokens)
   and songs (`reason: "learned"`).
 - **Not items here**: rupees, hearts and heart containers (`player.state()` has them).
