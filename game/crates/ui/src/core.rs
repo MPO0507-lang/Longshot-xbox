@@ -1869,12 +1869,14 @@ impl Core {
         Some([f[2] - 2.0 * TITLE_BAR * s, f[1], f[2] - TITLE_BAR * s, f[1] + TITLE_BAR * s])
     }
 
-    /// Window `w` has its title bar (and its close box): not the hosted page (its host draws its frame), not one laid
-    /// out with `titleBar={false}`. As it was last laid out and painted, so a click that comes in the same tick as a
-    /// change of the prop is tested against the bar the player saw.
+    /// Window `w` has its title bar (and its close box): not one laid out with `titleBar={false}`, and of the hosted
+    /// pages only one that is a Window (a mod's debug page; the Insert menu's page is none, its host draws its frame).
+    /// As it was last laid out and painted, so a click that comes in the same tick as a change of the prop is tested
+    /// against the bar the player saw.
     #[must_use]
     pub fn has_title_bar(&self, w: Key) -> bool {
-        !self.hosted.is_some_and(|h| h.0 == w) && self.roots.get(&w).is_some_and(|r| r.titled)
+        let window = || self.mods.get(&w.0).and_then(|d| d.nodes.get(&w.1)).is_some_and(|n| n.kind == Kind::Window);
+        (!self.hosted.is_some_and(|h| h.0 == w) || window()) && self.roots.get(&w).is_some_and(|r| r.titled)
     }
 
     /// The pop-out box pressed: window `w` asked of the host popped out, or popped back in.
@@ -2530,9 +2532,11 @@ impl Core {
             return c::POINTER; // (an open dropdown's options)
         }
         let Some(w) = self.window_at(p) else { return c::DEFAULT };
-        if !self.hosted.is_some_and(|h| h.0 == w) {
+        // (a window's frame; of the hosted pages, a debug page's title bar and close box alone)
+        let hosted = self.hosted.is_some_and(|h| h.0 == w);
+        if !hosted || self.has_title_bar(w) {
             let s = self.scale_of(w);
-            let frame = self.window_frame(w).unwrap_or_default();
+            let frame = self.bar_frame(w).unwrap_or_default();
             let node = self.mods.get(&w.0).and_then(|d| d.nodes.get(&w.1));
             let bar = self.has_title_bar(w);
             if bar
@@ -2544,7 +2548,8 @@ impl Core {
             if bar && inside([frame[0], frame[1], frame[2], frame[1] + TITLE_BAR * s], p) {
                 return c::DEFAULT;
             }
-            if node.is_some_and(|n| n.props.resizable)
+            if !hosted
+                && node.is_some_and(|n| n.props.resizable)
                 && inside([frame[2] - 28.0 * s, frame[3] - 28.0 * s, frame[2], frame[3]], p)
             {
                 return c::NWSE_RESIZE;
@@ -3183,6 +3188,19 @@ impl Core {
 
     fn window_frame(&self, k: Key) -> Option<[f32; 4]> {
         Some(self.roots.get(&k)?.frame(self.scale))
+    }
+
+    /// Window `w`'s box as its title bar is drawn across it, target px: its frame. The hosted page's frame is its
+    /// host's rect, and a debug page that is not `fullscreen` is a Window narrower than it at its top left: its own box
+    /// then, its close box at the end of the bar the player sees.
+    fn bar_frame(&self, w: Key) -> Option<[f32; 4]> {
+        let r = self.roots.get(&w)?;
+        if !self.hosted.is_some_and(|h| h.0 == w) {
+            return Some(r.frame(self.scale));
+        }
+        let l = r.layout.nodes.get(*r.layout.index.get(&w.1)?)?.rect;
+        let (x, y) = (r.at[0] + l[0] * r.density, r.at[1] + l[1] * r.density);
+        Some([x, y, x + l[2] * r.density, y + l[3] * r.density].map(|v| v * self.scale))
     }
 
     fn window_at(&self, p: [f32; 2]) -> Option<Key> {
@@ -4194,21 +4212,27 @@ impl Core {
                     self.z.push(w);
                 }
                 self.window_focus = Some(w);
-                let frame = self.window_frame(w).unwrap_or_default();
+                let frame = self.bar_frame(w).unwrap_or_default();
                 let bar = [frame[0], frame[1], frame[2], frame[1] + TITLE_BAR * s];
                 let close = [frame[2] - TITLE_BAR * s, frame[1], frame[2], bar[3]];
                 let grip = [frame[2] - 28.0 * s, frame[3] - 28.0 * s, frame[2], frame[3]];
                 let resizable = self.mods.get(&w.0).and_then(|d| d.nodes.get(&w.1)).is_some_and(|n| n.props.resizable);
-                // (the hosted page has no title bar, close box or grip of its own: its host draws its frame, and a
-                //  click at its top is its first row's)
+                // (the hosted page is laid out by its host: never moved by a bar or resized by a grip. The Insert
+                //  menu's page has no title bar either, its host draws its frame, and a click at its top is its first
+                //  row's; a debug page, a Window, has its bar and its close box)
                 let chrome = !self.hosted.is_some_and(|h| h.0 == w);
                 // (a window with `titleBar={false}`: no close box or bar to drag, a click at its top is its contents')
-                let titled = chrome && self.has_title_bar(w);
-                if titled && inside(close, p) {
+                let titled = self.has_title_bar(w);
+                if titled && !chrome && inside(close, p) {
+                    // (a debug page's close box: its host closes it, as Esc asks; its mod hears onClose when its host
+                    //  lets it go, once)
+                    self.host_asks |= out::CLOSE;
+                } else if titled && inside(close, p) {
                     self.close_box(w);
                 } else if titled && self.pop_box(w).is_some_and(|b| inside(b, p)) {
                     self.toggle_pop(w);
                 } else if titled
+                    && chrome
                     && inside(bar, p)
                     && !self.popped_out(w) // (its system window is moved by its host: `PopoutAsk::drag`)
                     && !self.mods.get(&w.0).and_then(|d| d.nodes.get(&w.1)).is_some_and(|n| n.props.fullscreen)
@@ -5095,7 +5119,7 @@ impl Core {
     /// until it is drawn.
     #[must_use]
     pub fn window_handles(&self, k: Key) -> Option<[[f32; 2]; 3]> {
-        let f = self.window_frame(k)?;
+        let f = self.bar_frame(k)?;
         let s = self.scale_of(k);
         let bar = TITLE_BAR * s;
         Some([
