@@ -637,12 +637,12 @@ impl Scan {
 
 // ---- the chests: each its own Bool, IsTreasureBoxOpen.<id> ----
 
-/// One of the game's chests: its placement's id, its Bool's value byte (guest address), whether its Bool64bitKey
-/// entry resets, and its value at the last pass.
+/// One of the game's chests: its placement's id, its Bool's value byte (guest address; `None` while the Bool
+/// container does not name it: not read then), whether its Bool64bitKey entry resets, and its value at the last pass.
 #[derive(Debug, Clone, Copy)]
 struct Chest {
     id: u64,
-    at: u64,
+    at: Option<u64>,
     resets: bool,
     was: bool,
 }
@@ -670,27 +670,32 @@ impl Chests {
         Self { from: None, list: Vec::new(), settling: false }
     }
 
-    /// A chest's Bool now (its low bit), `None` when unreadable.
-    fn read(at: u64) -> Option<bool> {
-        mem::read::<u8>(at, 0).map(|v| v & 1 != 0)
+    /// A chest's Bool now (its low bit), `None` when unreadable, or not named by the Bool container now.
+    fn read(at: Option<u64>) -> Option<bool> {
+        mem::read::<u8>(at?, 0).map(|v| v & 1 != 0)
     }
 
     /// The list for the containers now, from the Bool64bitKey entries `now` (at `entries`). `load`: made anew (the
     /// container rewritten, even in place, or a save's load), each value read as it is, and the load's values taken
     /// until Link plays ([`settling`](Self::settling)). Else made anew only when the containers are not the ones it
-    /// was made from (a Bool table grown), each chest keeping its last value, so an opening in that frame is still
-    /// compared.
-    fn follow(&mut self, mgr: GameData, entries: u64, now: &[u8], load: bool) {
+    /// was made from (a Bool table grown, or not read), each chest keeping its last value, so an opening in that frame
+    /// is still compared. A chest whose Bool is not found then (the Bool container's header not read for a poll) stays
+    /// in the list with its last value and no address: not read, and compared once its Bool is found again.
+    ///
+    /// Whether a chest with no last value was read open outside a load (the Bool table was not read at the load, or
+    /// the Bool is new): its opening was not seen, so a tracker reads its places again.
+    fn follow(&mut self, mgr: GameData, entries: u64, now: &[u8], load: bool) -> bool {
         let from = (entries, now.len(), mgr.table(FlagKind::Bool));
         if load {
             self.settling = true;
         } else if self.from == Some(from) {
-            return;
+            return false;
         }
         let t0 = host_sys::time::now_ns();
         let kept: std::collections::HashMap<u64, bool> =
             if load { Default::default() } else { self.list.iter().map(|c| (c.id, c.was)).collect() };
         self.list.clear();
+        let mut adopted = false;
         let stride = flag_layout::BOOL64_STRIDE as usize;
         let value = FlagKind::Bool.container().value;
         for e in now.chunks_exact(stride) {
@@ -700,19 +705,28 @@ impl Chests {
             if id == 0 {
                 continue;
             }
-            let Some(entry) = mgr.entry(FlagKind::Bool, flags::chest_flag(id)) else { continue };
-            let at = entry + value;
-            let was = kept.get(&id).copied().unwrap_or_else(|| Self::read(at) == Some(true));
+            let at = mgr.entry(FlagKind::Bool, flags::chest_flag(id)).map(|entry| entry + value);
+            let was = match (kept.get(&id), at) {
+                (Some(&was), _) => was,
+                (None, Some(_)) => {
+                    let open = Self::read(at) == Some(true);
+                    adopted |= open && !load;
+                    open
+                }
+                // (no chest: the place has no such Bool)
+                (None, None) => continue,
+            };
             self.list.push(Chest { id, at, resets: e[layout::BOOL64_RESETS] != 0, was });
         }
         self.from = Some(from);
         // (at a load: what the list costs to make, and the per-poll reads it brings)
         host_sys::log::info(&format!(
             "items: {} chests watched, of {} places ({:.1} ms)",
-            self.list.len(),
+            self.list.iter().filter(|c| c.at.is_some()).count(),
             now.len() / stride,
             (host_sys::time::now_ns() - t0) as f64 / 1e6
         ));
+        adopted
     }
 
     /// The list for a watch turned on now: each value read as it is. Turned on while Link plays, no load's values are
@@ -1001,8 +1015,9 @@ fn poll_report(main: &MainThread, songs: &Songs) -> Report {
             out.checks_reset = outcome != ScanOutcome::Compared;
             reloaded = outcome == ScanOutcome::Reloaded;
             // the chests: their list made anew at the container's load (even rewritten in place), compared where the
-            // container was ([`Chests::pass`]); one the container told too is told once
-            p.chests.follow(m, entries, &p.buf, outcome != ScanOutcome::Compared);
+            // container was ([`Chests::pass`]); one the container told too is told once. A chest first read open with
+            // no load is a reset too
+            out.checks_reset |= p.chests.follow(m, entries, &p.buf, outcome != ScanOutcome::Compared);
             if outcome == ScanOutcome::Compared {
                 let told = &mut out.checks;
                 let passed = p.chests.pass(m, &map, &mut |c| {

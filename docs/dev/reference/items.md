@@ -45,7 +45,9 @@ it in a Bool of its own, `IsTreasureBoxOpen.<the placement's id, in decimal>` (`
 randomizer team named it on #3645, and checked it on 105 chests): 0 until it is opened, then 1, in every save for every
 chest. Which places are chests is read from the game: each `Bool64bitKey` entry whose id names such a Bool. That list
 is made at each load of the container (a save's load, the container replaced or rewritten in place) and again when the
-Bool table grows (each chest keeping its last value then), and each poll reads one byte for each chest; one gone from 0
+Bool table grows or its header is not read (each chest keeping its last value then: one whose Bool is not found is not
+read until it is found again, and compared then; one first read open with no load, its opening not seen, tells
+`items.checksReset`), and each poll reads one byte for each chest; one gone from 0
 to 1 is a check, with the map and the entry's `resets`. A chest whose Bool and `Bool64bitKey` entry both went up is
 told once, and the bulk limit (64) holds for the container's checks and the chests' together. Chests are compared only
 while Link plays or is in an event (`state::in_play`). A save loaded from the title writes its Bools after `save.load`,
