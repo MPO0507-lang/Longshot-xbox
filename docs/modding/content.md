@@ -944,8 +944,8 @@ const fr = await read.text("ActorMsg/PouchContent.msbt", "Obj_Rupee_Blue_Name", 
   | Read | What | The patch's `path` (its `target` is `file`) |
   |---|---|---|
   | `Facility[i]` | a place the map shows an icon of: `InstanceID`, `IconType`, `GameDataHashName`, `Trans`, `HeartPieceHash0`, `HeartPieceHash1` | `<page>/Facility/<i>`, `<page>/Facility/-` to add one |
-  | `CollectSign[i]`, `CollectSignAll[i]` | a Gold Skulltula: `InstanceID`, `Trans`, `OriginTrans`, `IsUseOriginTrans`, `IsInBox` | `<page>/CollectSign/<i>` |
-  | `CollectHeart[i]`, `CollectHeartAll[i]` | a Piece of Heart: `InstanceID`, `ActorHash`, `GameDataHashName`, `Trans`, `Type`, `IsInvisible` | `<page>/CollectHeart/<i>` |
+  | `CollectSign[i]`, `CollectSignAll[i]` | a Gold Skulltula: `InstanceID`, `Trans`, `OriginTrans`, `IsUseOriginTrans`, `IsInBox` | `<page>/CollectSign/<i>`, `<page>/CollectSignAll/<i>` |
+  | `CollectHeart[i]`, `CollectHeartAll[i]` | a Piece of Heart: `InstanceID`, `ActorHash`, `GameDataHashName`, `Trans`, `Type`, `IsInvisible` | `<page>/CollectHeart/<i>`, `<page>/CollectHeartAll/<i>` |
   | `TBox[i]` | a chest: `InstanceID`, `Trans` | `<page>/TBox/<i>` |
   | `Floor[f]` | a dungeon's floor, the lowest first: `TransY` (the height it starts at), its own `Facility`, `CollectSign`, `CollectHeart`, `TBox` | `<page>/Floor/<f>/TBox/-` |
   | `Room[r]` | a dungeon's room `r` (a placement's `params.DefaultDungeonRoomIndex`): `Floor` (the floors it is on, `MinFloor` the first), `CenterTrans`, `ZoomScale`, `IsInvisibleMiniMap` | `<page>/Room/<r>/ZoomScale` |
@@ -959,10 +959,13 @@ const fr = await read.text("ActorMsg/PouchContent.msbt", "Obj_Rupee_Blue_Name", 
   (`{ location, picture }`) and the top-down capture its picture was made by (`{ x, z, height, dungeon }`: its middle
   and how much of Z it shows, the files `mapFrame` reads); and `dungeon`, `{ param, name, field }`: the dungeon its map
   belongs to, `name` the one whose `DungeonInfo.<name>` flags hold its map, compass and boss key (`flags.get(
-  "DungeonInfo.InsideTheDekuTree.IsGetCompass")`), `null` when it names none (an area's: `field` is true). Each is
-  `null` when the game has none. `null` when the file has no such page; a page past 256 KiB as JSON is `LimitError`,
-  a file that cannot be read or is broken `HostError`. Each call reads the file again (some 120 KiB, on Longshot's reader
-  thread): read the pages you need once and keep them.
+  "DungeonInfo.InsideTheDekuTree.IsGetCompass")`), `null` when it names none (an area's: `field` is true) or one
+  of another name: only the DungeonParam's own name (`param`) and that name without `_Child` or `_Adult` are tried, so
+  a mod's DungeonParam whose target is a dungeon of another name reads `null` too. Each is `null` when the game has
+  none, `menu` and `capture` each on its own (a place with no capture still has its `menu`). `null` when the file has
+  no such page; a page past 256 KiB as JSON is `LimitError`, a file that cannot be read or is broken (a list or an
+  entry the page names outside the file) `HostError`. Each call reads the file again (some 120 KiB, on Longshot's
+  reader thread): read the pages you need once and keep them.
 
   ```ts
   const deku = await read.mapParam("InsideTheDekuTree");

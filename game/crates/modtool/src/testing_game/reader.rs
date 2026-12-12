@@ -267,8 +267,8 @@ impl ContentReader for FakeReader {
             })),
             ReadJob::MapParam { page } => {
                 // (as the game answers: the file it was read from, and no map screen's place, capture or dungeon
-                //  unless said)
-                Ok(self.lock().map_params.get(page).map(|p| {
+                //  unless said; a page past the game's cap is its LimitError)
+                let Some(json) = self.lock().map_params.get(page).map(|p| {
                     let mut p = p.clone();
                     if let Some(o) = p.as_object_mut() {
                         o.insert("page".into(), J::String(page.clone()));
@@ -278,7 +278,16 @@ impl ContentReader for FakeReader {
                         }
                     }
                     p.to_string()
-                }))
+                }) else {
+                    return Ok(None);
+                };
+                if json.len() > content::read::JSON {
+                    return Err((
+                        ErrorClass::Limit,
+                        format!("map page {page}: it is over {} KiB as JSON", content::read::JSON >> 10),
+                    ));
+                }
+                Ok(Some(json))
             }
         }
     }

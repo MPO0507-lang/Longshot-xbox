@@ -136,7 +136,8 @@ no dictionary is null, so an item's index is the file's. Beside the file's: `pag
 patch's `target`), `menu` and `capture` (the map screen's place and the top-down capture its picture was made by, \
 as `mapFrame` reads them: `location`, `picture`; the capture's middle `x` and `z`, the `height` along Z it shows, \
 `dungeon` a dungeon's), and `dungeon` (the DungeonParam its map's game parameters name, `param`; `name` the \
-dungeon whose `DungeonInfo.<name>` flags hold its map, compass and boss key, null when it names none; `field` an \
+dungeon whose `DungeonInfo.<name>` flags hold its map, compass and boss key, null when it names none or one of \
+another name: only the DungeonParam's own name and that name without `_Child` or `_Adult` are tried; `field` an \
 area's), each null when the game has none. Null when the maps file has no such page. A page past 256 KiB as JSON \
 is LimitError; a file that cannot be read or is broken is HostError."""
 params = [

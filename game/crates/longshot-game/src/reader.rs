@@ -404,8 +404,9 @@ impl RomfsReader {
     }
 
     /// A page of the maps file (decompressed at each call, some 120 KiB), with its map screen's place and capture (the
-    /// map screen's two files, as `map_frame` reads them) and its dungeon (its map's game parameters, through their `$parent`s, naming a
-    /// DungeonParam). Null when the RomFS serves no such maps file or it has no such page.
+    /// map screen's two files, as `map_menu` and `map_frame` read them: a place with no capture keeps its place) and
+    /// its dungeon (its map's game parameters, through their `$parent`s, naming a DungeonParam). Null when the RomFS
+    /// serves no such maps file or it has no such page.
     fn map_param(page: &str) -> Result<Option<String>, Failure> {
         let host = |m: String| (ErrorClass::Host, m);
         let rel = content::read::MAP_PARAM_FILE;
@@ -421,6 +422,7 @@ impl RomfsReader {
         let map = page;
         let read = |rel: &str| read_served_raw(rel).ok_or_else(|| host(format!("{rel}: it cannot be read")));
         let (menu, capture) = (read(content::read::MAP_MENU_FILE)?, read(content::read::MAP_CAPTURE_FILE)?);
+        let place = content::read::map_menu(&menu, map).map_err(|e| host(format!("map {map}'s place: {e}")))?;
         let frame =
             content::read::map_frame(&menu, &capture, map).map_err(|e| host(format!("map {map}'s frame: {e}")))?;
         // (the map's game parameters, then those it inherits, until one names a DungeonParam)
@@ -445,7 +447,7 @@ impl RomfsReader {
             }
             at = parent;
         }
-        let at = content::read::MapPage { frame: frame.as_ref(), dungeon: dungeon.as_ref() };
+        let at = content::read::MapPage { menu: place.as_ref(), frame: frame.as_ref(), dungeon: dungeon.as_ref() };
         let json = content::read::map_param(&data, page, &at).map_err(|e| match e {
             content::read::ReadError::DocTooLarge { .. } => {
                 (ErrorClass::Limit, format!("map page {page}: it is over {} KiB as JSON", content::read::JSON >> 10))

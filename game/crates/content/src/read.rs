@@ -288,6 +288,13 @@ impl Out {
         self.failed = Some(Fail::Broken);
     }
     fn str(&mut self, s: &[u8]) {
+        // (its JSON is at least its bytes and two quotes: one past the limit is never escaped)
+        if self.failed.is_none() && self.b.len() + s.len() + 2 > self.limit {
+            self.failed = Some(Fail::TooLarge);
+        }
+        if self.failed.is_some() {
+            return;
+        }
         let q = json_string(s);
         self.put(&q);
     }
@@ -1093,13 +1100,23 @@ fn map_list<'a>(data: &'a [u8], key: &[u8]) -> Result<(Doc<'a>, Vec<(u8, u32)>),
     Ok((x, list))
 }
 
-/// What `map`'s picture on the map screen shows of the world, from the map screen's files' bytes (`menu`
-/// [`MAP_MENU_FILE`]'s, `capture` [`MAP_CAPTURE_FILE`]'s): the first place of the menu whose `BancName` names the map
-/// (an `_Alternative` its `ChangeBancInfo` lists: the map it stands for, its name without `_Alternative`), the
-/// `TextureName` of the same rank, and the capture of the place's rank in the capture's list (its `CameraPos`'s X and
-/// Z, its `Height`, `IsDungeon`: a dungeon's, whose `TextureName` is the stem of its floors' pictures). `None` when no
-/// place names the map, its picture's name is empty, or its capture is missing or has no camera or no height.
-pub fn map_frame(menu: &[u8], capture: &[u8], map: &str) -> Result<Option<MapFrame>, ReadError> {
+/// A map's place on the map screen ([`map_menu`]): what `content.read.mapParam` gives as `menu`, and the rank of its
+/// capture ([`map_frame`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MapMenu {
+    /// The place, as the map screen names it (`LocationName`).
+    pub location: String,
+    /// The picture's name (`TextureName`).
+    pub picture: String,
+    /// Its rank in the menu's list, the rank of its capture in the capture's.
+    pub rank: usize,
+}
+
+/// `map`'s place on the map screen, from its menu file's bytes ([`MAP_MENU_FILE`]'s): the first place whose
+/// `BancName` names the map (an `_Alternative` its `ChangeBancInfo` lists: the map it stands for, its name without
+/// `_Alternative`) and the `TextureName` of the same rank. `None` when no place names the map or its picture's name is
+/// empty.
+pub fn map_menu(menu: &[u8], map: &str) -> Result<Option<MapMenu>, ReadError> {
     let (m, places) = map_list(menu, b"MapMenuParamArray")?;
     let named = |s: Option<&[u8]>| s == Some(map.as_bytes());
     let mut found = None;
@@ -1132,8 +1149,22 @@ pub fn map_frame(menu: &[u8], capture: &[u8], map: &str) -> Result<Option<MapFra
         Some((0xA0, s)) => m.string(s).unwrap_or_default(),
         _ => b"",
     };
+    Ok(Some(MapMenu {
+        location: String::from_utf8_lossy(location).into_owned(),
+        picture: String::from_utf8_lossy(picture).into_owned(),
+        rank,
+    }))
+}
+
+/// What `map`'s picture on the map screen shows of the world, from the map screen's files' bytes (`menu`
+/// [`MAP_MENU_FILE`]'s, `capture` [`MAP_CAPTURE_FILE`]'s): its place ([`map_menu`]) and the capture of the place's
+/// rank in the capture's list (its `CameraPos`'s X and Z, its `Height`, `IsDungeon`: a dungeon's, whose `TextureName`
+/// is the stem of its floors' pictures). `None` when no place names the map, its picture's name is empty, or its
+/// capture is missing or has no camera or no height.
+pub fn map_frame(menu: &[u8], capture: &[u8], map: &str) -> Result<Option<MapFrame>, ReadError> {
+    let Some(place) = map_menu(menu, map)? else { return Ok(None) };
     let (c, captures) = map_list(capture, b"MapCaptureParamArray")?;
-    let Some(&(0xC1, cap)) = captures.get(rank) else { return Ok(None) };
+    let Some(&(0xC1, cap)) = captures.get(place.rank) else { return Ok(None) };
     let dungeon = matches!(c.dict_get(cap, b"IsDungeon"), Some((0xD0, v)) if v != 0);
     let num = |d: u32, key: &[u8]| c.dict_get(d, key).and_then(|(t, v)| number(&c, t, v));
     let camera = match c.dict_get(cap, b"CameraPos") {
@@ -1146,14 +1177,7 @@ pub fn map_frame(menu: &[u8], capture: &[u8], map: &str) -> Result<Option<MapFra
     if depth <= 0.0 {
         return Ok(None);
     }
-    Ok(Some(MapFrame {
-        location: String::from_utf8_lossy(location).into_owned(),
-        picture: String::from_utf8_lossy(picture).into_owned(),
-        x,
-        z,
-        depth,
-        dungeon,
-    }))
+    Ok(Some(MapFrame { location: place.location, picture: place.picture, x, z, depth, dungeon }))
 }
 
 // ---- a page of the maps file
@@ -1165,7 +1189,8 @@ enum Kind {
     Hex,
     /// A 32-bit int or uint, as a number.
     Int,
-    /// A number (an int, a uint, a float or a double), a float's 9 significant digits.
+    /// A number (an int, a uint, a float or a double): a float's 9 significant digits, any other's 17, so a value
+    /// written back is the one read.
     Num,
     Bool,
     Str,
@@ -1222,71 +1247,170 @@ const PAGE_LISTS: &[(&str, &[(&str, Kind)])] = &[
 const FLOOR_LISTS: &[(&str, &[(&str, Kind)])] =
     &[("Facility", FACILITY), ("CollectSign", COLLECT_SIGN), ("CollectHeart", COLLECT_HEART), ("TBox", TBOX)];
 
-/// The value of type `t` and word `v` as `kind` writes it, `None` when it is not one.
-fn field(x: &Doc<'_>, (t, v): (u8, u32), kind: Kind) -> Option<String> {
-    let num = |(t, v): (u8, u32)| number(x, t, v).map(|d| fmt_g(d, 9));
-    let int = |(t, v): (u8, u32)| match t {
-        0xD1 => Some((v as i32).to_string()),
-        0xD3 => Some(v.to_string()),
-        _ => None,
-    };
-    let array = |each: &dyn Fn((u8, u32)) -> Option<String>, len: Option<usize>| {
-        let list = items(x, v).filter(|_| t == 0xC0)?;
-        if len.is_some_and(|n| n != list.len()) {
+/// The array at `off` without reading its items: where its types and its values start, and how many; `None` when no
+/// array fits there.
+#[derive(Clone, Copy)]
+struct Items {
+    types: usize,
+    vals: usize,
+    n: usize,
+}
+
+impl Items {
+    fn at(x: &Doc<'_>, off: u32) -> Option<Items> {
+        let off = off as usize;
+        if !x.fits(off, 4) || x.d[off] != 0xC0 {
             return None;
         }
-        let out: Option<Vec<String>> = list.into_iter().map(each).collect();
-        Some(format!("[{}]", out?.join(",")))
-    };
-    match kind {
-        Kind::Hex => match t {
-            0xD4 | 0xD5 if x.fits(v as usize, 8) => Some(format!("\"{:016x}\"", x.rd64(v as usize))),
-            0xD1 | 0xD3 => Some(format!("\"{:016x}\"", u64::from(v))),
-            _ => None,
-        },
-        Kind::Int => int((t, v)),
-        Kind::Num => num((t, v)),
-        Kind::Bool => (t == 0xD0).then(|| (if v != 0 { "true" } else { "false" }).to_owned()),
-        Kind::Str => (t == 0xA0).then(|| x.string(v)).flatten().map(json_string),
-        Kind::Vec3 => array(&num, Some(3)),
-        Kind::Ints => array(&int, None),
+        let n = x.rd(off + 1, 3) as usize;
+        let vals = off + 4 + ((n + 3) & !3);
+        (x.fits(off + 4, n) && x.fits(vals, n * 4)).then_some(Items { types: off + 4, vals, n })
+    }
+    /// Item `i`'s type and value word (`i` below `n`).
+    fn get(self, x: &Doc<'_>, i: usize) -> (u8, u32) {
+        (x.d[self.types + i], x.rd(self.vals + 4 * i, 4))
     }
 }
 
-/// The dictionary at `off` as an object of the keys of `fields` it has, in their order (a key it lacks, or one of
-/// another type, left out).
-fn put_entry(x: &Doc<'_>, o: &mut Out, off: u32, fields: &[(&str, Kind)]) {
-    o.put("{");
-    let mut first = true;
-    for &(k, kind) in fields {
-        if let Some(v) = x.dict_get(off, k.as_bytes()).and_then(|tv| field(x, tv, kind)) {
-            o.put(if first { "\"" } else { ",\"" });
-            o.put(k);
-            o.put("\":");
-            o.put(&v);
-            first = false;
+/// Whether a dictionary, its header and its entries, fits at `off`.
+fn dict_fits(x: &Doc<'_>, off: u32) -> bool {
+    let off = off as usize;
+    x.fits(off, 4) && x.d[off] == 0xC1 && x.fits(off + 4, x.rd(off + 1, 3) as usize * 8)
+}
+
+/// Whether the value of type `t` and word `v` is a `kind` ([`put_field`] writes it, `false`: left out), without
+/// making anything; [`Fail::Broken`] when it, or an item of an array it is, points outside the file.
+fn field_is(x: &Doc<'_>, (t, v): (u8, u32), kind: Kind) -> Result<bool, Fail> {
+    let fits = |(t, v): (u8, u32)| !matches!(t, 0xD4..=0xD6) || x.fits(v as usize, 8);
+    if !fits((t, v)) {
+        return Err(Fail::Broken);
+    }
+    let int = |t: u8| matches!(t, 0xD1 | 0xD3);
+    Ok(match kind {
+        Kind::Hex => matches!(t, 0xD1 | 0xD3 | 0xD4 | 0xD5),
+        Kind::Int => int(t),
+        Kind::Num => number(x, t, v).is_some(),
+        Kind::Bool => t == 0xD0,
+        Kind::Str if t == 0xA0 => x.string(v).map(|_| true).ok_or(Fail::Broken)?,
+        Kind::Str => false,
+        Kind::Vec3 | Kind::Ints if t == 0xC0 => {
+            let a = Items::at(x, v).ok_or(Fail::Broken)?;
+            if kind == Kind::Vec3 && a.n != 3 {
+                return Ok(false);
+            }
+            for i in 0..a.n {
+                let (t, v) = a.get(x, i);
+                if !fits((t, v)) {
+                    return Err(Fail::Broken);
+                }
+                if !(if kind == Kind::Vec3 { number(x, t, v).is_some() } else { int(t) }) {
+                    return Ok(false);
+                }
+            }
+            true
+        }
+        Kind::Vec3 | Kind::Ints => false,
+    })
+}
+
+/// A number of type `t` and word `v` (it is one): a float's 9 significant digits, any other's 17.
+fn put_number(x: &Doc<'_>, o: &mut Out, (t, v): (u8, u32)) {
+    match number(x, t, v) {
+        Some(d) => o.put(&fmt_g(d, if t == 0xD2 { 9 } else { 17 })),
+        None => o.put("null"),
+    }
+}
+
+/// The value of type `t` and word `v`, a `kind` ([`field_is`] said so), into `o` an item at a time, so it stops at
+/// `o`'s limit before making more.
+fn put_field(x: &Doc<'_>, o: &mut Out, (t, v): (u8, u32), kind: Kind) {
+    match kind {
+        Kind::Hex => {
+            let q = if matches!(t, 0xD4 | 0xD5) { x.rd64(v as usize) } else { u64::from(v) };
+            o.put(&format!("\"{q:016x}\""));
+        }
+        Kind::Int => o.put(&if t == 0xD1 { (v as i32).to_string() } else { v.to_string() }),
+        Kind::Num => put_number(x, o, (t, v)),
+        Kind::Bool => o.put(if v != 0 { "true" } else { "false" }),
+        Kind::Str => o.str(x.string(v).unwrap_or_default()),
+        Kind::Vec3 | Kind::Ints => {
+            let Some(a) = Items::at(x, v) else { return o.fail() };
+            o.put("[");
+            for i in 0..a.n {
+                if o.failed.is_some() {
+                    return;
+                }
+                o.put(if i > 0 { "," } else { "" });
+                let (t, v) = a.get(x, i);
+                match kind {
+                    Kind::Vec3 => put_number(x, o, (t, v)),
+                    _ => o.put(&if t == 0xD1 { (v as i32).to_string() } else { v.to_string() }),
+                }
+            }
+            o.put("]");
         }
     }
+}
+
+/// The keys of `fields` the dictionary at `off` has, each `,"<key>":<value>` (`first`: the first without its comma),
+/// in their order (a key it lacks, or one of another type, left out); `false` when none was.
+fn put_fields(x: &Doc<'_>, o: &mut Out, off: u32, fields: &[(&str, Kind)], mut first: bool) -> bool {
+    let mut any = false;
+    for &(k, kind) in fields {
+        let Some(tv) = x.dict_get(off, k.as_bytes()) else { continue };
+        match field_is(x, tv, kind) {
+            Ok(true) => {}
+            Ok(false) => continue,
+            Err(_) => {
+                o.fail();
+                return any;
+            }
+        }
+        o.put(if first { "\"" } else { ",\"" });
+        o.put(k);
+        o.put("\":");
+        put_field(x, o, tv, kind);
+        first = false;
+        any = true;
+    }
+    any
+}
+
+/// The dictionary at `off` as an object of the keys of `fields` it has ([`put_fields`]); a dictionary that does not
+/// fit there is broken.
+fn put_entry(x: &Doc<'_>, o: &mut Out, off: u32, fields: &[(&str, Kind)]) {
+    if !dict_fits(x, off) {
+        return o.fail();
+    }
+    o.put("{");
+    put_fields(x, o, off, fields, true);
     o.put("}");
 }
 
-/// The lists `lists` of the dictionary at `off`, each `,"<key>":[...]`, an item that is no dictionary `null` (so an
-/// item's index is the file's); a list the dictionary lacks, or one that is no array, left out.
+/// The list `key` of the dictionary at `off`, an item at a time: `,"<key>":[` then each item by `each` (an item that
+/// is no dictionary `null`, so an item's index is the file's), then `]`. A list the dictionary lacks, or one that is
+/// no array, is left out; one that does not fit is broken.
+fn put_list(x: &Doc<'_>, o: &mut Out, off: u32, key: &str, each: &mut dyn FnMut(&mut Out, usize, u32)) {
+    let Some((0xC0, a)) = x.dict_get(off, key.as_bytes()) else { return };
+    let Some(a) = Items::at(x, a) else { return o.fail() };
+    o.put(&format!(",\"{key}\":["));
+    for i in 0..a.n {
+        if o.failed.is_some() {
+            return;
+        }
+        o.put(if i > 0 { "," } else { "" });
+        match a.get(x, i) {
+            (0xC1, item) => each(o, i, item),
+            _ => o.put("null"),
+        }
+    }
+    o.put("]");
+}
+
+/// The lists `lists` of the dictionary at `off` ([`put_list`]), each item an object of its fields.
 fn put_lists(x: &Doc<'_>, o: &mut Out, off: u32, lists: &[(&str, &[(&str, Kind)])]) {
     for &(k, fields) in lists {
-        let Some((0xC0, a)) = x.dict_get(off, k.as_bytes()) else { continue };
-        let Some(list) = items(x, a) else { continue };
-        o.put(&format!(",\"{k}\":["));
-        for (i, (t, item)) in list.into_iter().enumerate() {
-            if o.failed.is_some() {
-                return;
-            }
-            if i > 0 {
-                o.put(",");
-            }
-            if t == 0xC1 { put_entry(x, o, item, fields) } else { o.put("null") }
-        }
-        o.put("]");
+        put_list(x, o, off, k, &mut |o, _, item| put_entry(x, o, item, fields));
     }
 }
 
@@ -1297,30 +1421,35 @@ pub struct MapDungeon {
     pub param: String,
     /// The dungeon its `TargetGameData` names, whose `DungeonInfo.<name>` flags hold its map, compass and boss key:
     /// the param's name, or that name without `_Child` or `_Adult`, the one whose hash it is. `None` when it names
-    /// none, or another.
+    /// none, or a dungeon by another name (only those two names are tried).
     pub name: Option<String>,
     /// An area's, not a dungeon's (its `IsFieldData`).
     pub field: bool,
 }
 
-/// What a page is beside its maps file's entry ([`map_param`]): the map screen's picture of it ([`map_frame`]) and
-/// its dungeon ([`map_dungeon`]).
+/// What a page is beside its maps file's entry ([`map_param`]): the map screen's place of it ([`map_menu`]), its
+/// capture ([`map_frame`]) and its dungeon ([`map_dungeon`]).
 #[derive(Debug, Clone, Copy)]
 pub struct MapPage<'a> {
-    /// The map screen's place and capture of it, `None` when it names none.
+    /// The map screen's place of it, `None` when the map screen names none.
+    pub menu: Option<&'a MapMenu>,
+    /// The capture its picture was made by, `None` when there is none.
     pub frame: Option<&'a MapFrame>,
     /// The dungeon its map is of, `None` when its map's parameters name no DungeonParam.
     pub dungeon: Option<&'a MapDungeon>,
 }
 
 /// The maps file `data` and its page `page`'s dictionary (`None`: it has no such page, or that page is no dictionary).
+/// A root that is no dictionary, or does not fit, is [`ReadError::NoMapPages`]; a page that does not fit
+/// [`ReadError::DocBroken`].
 fn map_page<'a>(data: &'a [u8], page: &str) -> Result<(Doc<'a>, Option<u32>), ReadError> {
     let (x, root) = Doc::open(data)?;
-    if !x.fits(root as usize, 1) || x.d[root as usize] != 0xC1 {
+    if !dict_fits(&x, root) {
         return Err(ReadError::NoMapPages);
     }
     let p = match x.dict_get(root, page.as_bytes()) {
-        Some((0xC1, p)) => Some(p),
+        Some((0xC1, p)) if dict_fits(&x, p) => Some(p),
+        Some((0xC1, _)) => return Err(ReadError::DocBroken),
         _ => None,
     };
     Ok((x, p))
@@ -1331,15 +1460,22 @@ pub fn has_map_page(data: &[u8], page: &str) -> Result<bool, ReadError> {
     map_page(data, page).map(|(_, p)| p.is_some())
 }
 
+/// The number of digits that write `v` back as it was read: a float's 9 when it is one, else 17.
+fn kept_digits(v: f64) -> usize {
+    if f64::from(v as f32) == v { 9 } else { 17 }
+}
+
 /// One page of the maps file (`data`, [`MAP_PARAM_FILE`]'s: its root a dictionary by page, the map's name), as
-/// `content.read.mapParam` gives it: `{"page", "file"}` (`file` the maps file, a typed patch's target), then the page's own values (`MapMode`,
-/// `MinFloor`, `FloorNum`, `BossRoomId`) and lists (`Facility`, `CollectSign`, `CollectSignAll`, `CollectHeart`,
-/// `CollectHeartAll`, `TBox`), its `Floor`s (each with `name`, the floor as the map screen names it, null past `B9` to
-/// `9F`; its `TransY` and its lists `Facility`, `CollectSign`, `CollectHeart`, `TBox`) and its `Room`s, by the file's
-/// own keys so a path here is a typed patch's path; then `menu` (`{"location", "picture"}`), `capture` (`{"x", "z",
-/// "height", "dungeon"}`) and `dungeon` (`{"param", "name", "field"}`), each null when `at` has none. A key the page
-/// lacks, or of another type, is left out; an item of a list that is no dictionary is null. `None` when the file has
-/// no such page; [`ReadError::DocTooLarge`] past [`JSON`] bytes.
+/// `content.read.mapParam` gives it: `{"page", "file"}` (`file` the maps file, a typed patch's target), then the
+/// page's own values (`MapMode`, `MinFloor`, `FloorNum`, `BossRoomId`) and lists (`Facility`, `CollectSign`,
+/// `CollectSignAll`, `CollectHeart`, `CollectHeartAll`, `TBox`), its `Floor`s (each with `name`, the floor as the map
+/// screen names it, null past `B9` to `9F`; its `TransY` and its lists `Facility`, `CollectSign`, `CollectHeart`,
+/// `TBox`) and its `Room`s, by the file's own keys so a path here is a typed patch's path; then `menu` (`{"location",
+/// "picture"}`), `capture` (`{"x", "z", "height", "dungeon"}`) and `dungeon` (`{"param", "name", "field"}`), each null
+/// when `at` has none. A key the page lacks, or of another type, is left out; an item of a list that is no dictionary
+/// is null. `None` when the file has no such page; [`ReadError::DocTooLarge`] past [`JSON`] bytes (made a value at a
+/// time, so no more than that is made), [`ReadError::DocBroken`] when a list, an entry or a value it reads points
+/// outside the file.
 pub fn map_param(data: &[u8], page: &str, at: &MapPage<'_>) -> Result<Option<String>, ReadError> {
     let (x, p) = match map_page(data, page)? {
         (x, Some(p)) => (x, p),
@@ -1350,62 +1486,43 @@ pub fn map_param(data: &[u8], page: &str, at: &MapPage<'_>) -> Result<Option<Str
     o.str(page.as_bytes());
     o.put(",\"file\":");
     o.str(MAP_PARAM_FILE.as_bytes());
-    for &(k, kind) in PAGE_VALUES {
-        if let Some(v) = x.dict_get(p, k.as_bytes()).and_then(|tv| field(&x, tv, kind)) {
-            o.put(&format!(",\"{k}\":{v}"));
-        }
-    }
+    put_fields(&x, &mut o, p, PAGE_VALUES, false);
     put_lists(&x, &mut o, p, PAGE_LISTS);
-    if let Some(floors) = x.dict_get(p, b"Floor").filter(|(t, _)| *t == 0xC0).and_then(|(_, a)| items(&x, a)) {
-        let lowest = x.dict_get(p, b"MinFloor").and_then(|(t, v)| number(&x, t, v)).unwrap_or(0.0) as i64;
-        o.put(",\"Floor\":[");
-        for (i, (t, f)) in floors.into_iter().enumerate() {
-            if o.failed.is_some() {
-                break;
-            }
-            o.put(if i > 0 { "," } else { "" });
-            if t != 0xC1 {
-                o.put("null");
-                continue;
-            }
-            o.put("{\"name\":");
-            match floor_name(lowest.saturating_add(i as i64)) {
-                Some(n) => o.str(n.as_bytes()),
-                None => o.put("null"),
-            }
-            if let Some(y) = x.dict_get(f, b"TransY").and_then(|tv| field(&x, tv, Kind::Num)) {
-                o.put(&format!(",\"TransY\":{y}"));
-            }
-            put_lists(&x, &mut o, f, FLOOR_LISTS);
+    let lowest = x.dict_get(p, b"MinFloor").and_then(|(t, v)| number(&x, t, v)).unwrap_or(0.0) as i64;
+    put_list(&x, &mut o, p, "Floor", &mut |o, i, f| {
+        if !dict_fits(&x, f) {
+            return o.fail();
+        }
+        o.put("{\"name\":");
+        match floor_name(lowest.saturating_add(i as i64)) {
+            Some(n) => o.str(n.as_bytes()),
+            None => o.put("null"),
+        }
+        put_fields(&x, o, f, &[("TransY", Kind::Num)], false);
+        put_lists(&x, o, f, FLOOR_LISTS);
+        o.put("}");
+    });
+    put_list(&x, &mut o, p, "Room", &mut |o, _, r| put_entry(&x, o, r, ROOM));
+    match at.menu {
+        Some(m) => {
+            o.put(",\"menu\":{\"location\":");
+            o.str(m.location.as_bytes());
+            o.put(",\"picture\":");
+            o.str(m.picture.as_bytes());
             o.put("}");
         }
-        o.put("]");
-    }
-    if let Some(rooms) = x.dict_get(p, b"Room").filter(|(t, _)| *t == 0xC0).and_then(|(_, a)| items(&x, a)) {
-        o.put(",\"Room\":[");
-        for (i, (t, r)) in rooms.into_iter().enumerate() {
-            if o.failed.is_some() {
-                break;
-            }
-            o.put(if i > 0 { "," } else { "" });
-            if t == 0xC1 { put_entry(&x, &mut o, r, ROOM) } else { o.put("null") }
-        }
-        o.put("]");
+        None => o.put(",\"menu\":null"),
     }
     match at.frame {
         Some(f) => {
-            o.put(",\"menu\":{\"location\":");
-            o.str(f.location.as_bytes());
-            o.put(",\"picture\":");
-            o.str(f.picture.as_bytes());
-            o.put("},\"capture\":{");
+            o.put(",\"capture\":{");
             for (i, (k, v)) in [("x", f.x), ("z", f.z), ("height", f.depth)].into_iter().enumerate() {
                 o.put(&format!("{}\"{k}\":", if i == 0 { "" } else { "," }));
-                put_double(&mut o, v, 9);
+                put_double(&mut o, v, kept_digits(v));
             }
             o.put(if f.dungeon { ",\"dungeon\":true}" } else { ",\"dungeon\":false}" });
         }
-        None => o.put(",\"menu\":null,\"capture\":null"),
+        None => o.put(",\"capture\":null"),
     }
     match at.dungeon {
         Some(d) => {
@@ -1471,7 +1588,7 @@ pub fn map_dungeon(data: &[u8], param: &str) -> Result<MapDungeon, ReadError> {
     };
     let stem = ["_Child", "_Adult"].iter().find_map(|t| param.strip_suffix(t).filter(|s| !s.is_empty()));
     let name = target
-        .and_then(|h| [Some(param), stem].into_iter().flatten().find(|n| crate::ainb::add::murmur3(n.as_bytes()) == h));
+        .and_then(|h| [Some(param), stem].into_iter().flatten().find(|n| crate::patch::flag_hash(n.as_bytes()) == h));
     Ok(MapDungeon { param: param.to_owned(), name: name.map(str::to_owned), field })
 }
 
@@ -1949,6 +2066,12 @@ mod tests {
         assert_eq!(frame("Cave"), Some(cave), "a dungeon's: its pictures' stem");
         assert_eq!(frame("Bare_Child"), None, "no picture");
         assert_eq!(frame("Late_Child"), None, "no capture of its rank");
+        assert_eq!(
+            map_menu(&menu, "Late_Child").unwrap().map(|m| m.location),
+            Some("Late".to_owned()),
+            "its place without the capture"
+        );
+        assert_eq!(map_menu(&menu, "Bare_Child"), Ok(None), "no picture");
         assert_eq!(frame("Nowhere"), None);
         assert_eq!(map_frame(b"nope", &cap, "Meadow_Child"), Err(ReadError::NotByml));
         assert_eq!(map_frame(&cap, &cap, "Meadow_Child"), Err(ReadError::NoMapList), "the capture is no menu");
@@ -2194,7 +2317,8 @@ mod tests {
                         ("IsInvisibleMiniMap", Node::Bool(false)),
                         ("Entrance", Node::Array(Vec::new())),
                     ]),
-                    dict(vec![("Floor", Node::Array(vec![Node::Float(0.5)])), ("ZoomScale", Node::Int(2))]),
+                    dict(vec![("Floor", Node::Array(vec![Node::Float(0.5)])), ("ZoomScale", Node::UInt(u32::MAX))]),
+                    dict(vec![("ZoomScale", Node::Double(0.1))]),
                 ]),
             ),
         ]);
@@ -2204,10 +2328,11 @@ mod tests {
     #[test]
     fn a_map_page_gives_its_lists_floors_and_rooms_by_the_files_own_keys() {
         let file = maps_file();
+        let menu = MapMenu { location: "Cave".into(), picture: "Cave".into(), rank: 0 };
         let frame =
-            MapFrame { location: "Cave".into(), picture: "Cave".into(), x: 1.5, z: -2.0, depth: 80.0, dungeon: true };
+            MapFrame { location: "Cave".into(), picture: "Cave".into(), x: 0.1, z: -2.0, depth: 80.0, dungeon: true };
         let dungeon = MapDungeon { param: "Cave".into(), name: Some("Cave".into()), field: false };
-        let at = MapPage { frame: Some(&frame), dungeon: Some(&dungeon) };
+        let at = MapPage { menu: Some(&menu), frame: Some(&frame), dungeon: Some(&dungeon) };
         let json = map_param(&file, "Cave", &at).unwrap().unwrap();
         let expected = concat!(
             r#"{"page":"Cave","file":"Banc/BancBasedResource/MapParam.byml.zs","MapMode":2,"MinFloor":-1,"#,
@@ -2219,27 +2344,32 @@ mod tests {
             r#""TBox":[{"InstanceID":"fedcba9876543210","Trans":[1,0.5,-2]},null,"#,
             r#"{"InstanceID":"0000000000000011","Trans":[2.25,0.5,-2]}]},null],"#,
             r#""Room":[{"Floor":[-1,0],"CenterTrans":[0,-5,4.5],"ZoomScale":1.5,"IsInvisibleMiniMap":false},"#,
-            r#"{"ZoomScale":2}],"#,
-            r#""menu":{"location":"Cave","picture":"Cave"},"capture":{"x":1.5,"z":-2,"height":80,"dungeon":true},"#,
+            r#"{"ZoomScale":4294967295},{"ZoomScale":0.10000000000000001}],"#,
+            r#""menu":{"location":"Cave","picture":"Cave"},"#,
+            r#""capture":{"x":0.10000000000000001,"z":-2,"height":80,"dungeon":true},"#,
             r#""dungeon":{"param":"Cave","name":"Cave","field":false}}"#
         );
         assert_eq!(json, expected);
         let v: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(v["Floor"][0]["TBox"][2]["InstanceID"], "0000000000000011", "an item's index is the file's");
-        let bare = map_param(&file, "Field", &MapPage { frame: None, dungeon: None });
+        assert_eq!(v["Room"][1]["ZoomScale"].as_u64(), Some(u64::from(u32::MAX)), "a uint read back whole");
+        assert_eq!(v["Room"][2]["ZoomScale"].as_f64(), Some(0.1), "a double read back whole");
+        assert_eq!(v["capture"]["x"].as_f64(), Some(0.1));
+        let menu = MapMenu { location: "Field".into(), picture: "Field_00".into(), rank: 3 };
+        let bare = map_param(&file, "Field", &MapPage { menu: Some(&menu), frame: None, dungeon: None });
         assert_eq!(
             bare.unwrap().unwrap(),
             concat!(
                 r#"{"page":"Field","file":"Banc/BancBasedResource/MapParam.byml.zs","MapMode":0,"#,
-                r#""menu":null,"capture":null,"dungeon":null}"#
+                r#""menu":{"location":"Field","picture":"Field_00"},"capture":null,"dungeon":null}"#
             ),
-            "the lists a page lacks left out"
+            "the lists a page lacks left out; a place with no capture has its menu"
         );
     }
 
     #[test]
     fn a_map_page_the_file_lacks_is_none_and_a_broken_or_large_one_an_error() {
-        let at = MapPage { frame: None, dungeon: None };
+        let at = MapPage { menu: None, frame: None, dungeon: None };
         assert_eq!(map_param(&maps_file(), "Nowhere", &at), Ok(None));
         assert_eq!([has_map_page(&maps_file(), "Cave"), has_map_page(&maps_file(), "Nowhere")], [Ok(true), Ok(false)]);
         assert_eq!(has_map_page(b"nope", "Cave"), Err(ReadError::NotByml));
@@ -2260,6 +2390,65 @@ mod tests {
         let mut root = Dict::new();
         root.insert("Cave", Node::Dict(page));
         assert_eq!(map_param(&doc(Node::Dict(root)), "Cave", &at), Err(ReadError::DocTooLarge { limited: false }));
+        // (one list of ints, or one string, past the cap: the same, made no further than the cap)
+        let page = |key: &str, v: Node| {
+            let mut room = Dict::new();
+            room.insert(key, v);
+            let mut page = Dict::new();
+            page.insert(if key == "Floor" { "Room" } else { "Facility" }, Node::Array(vec![Node::Dict(room)]));
+            let mut root = Dict::new();
+            root.insert("Cave", Node::Dict(page));
+            doc(Node::Dict(root))
+        };
+        let ints = page("Floor", Node::Array(vec![Node::Int(-1_000_000); JSON / 8]));
+        assert_eq!(map_param(&ints, "Cave", &at), Err(ReadError::DocTooLarge { limited: false }));
+        let long = page("GameDataHashName", Node::string(&"x".repeat(JSON)));
+        assert_eq!(map_param(&long, "Cave", &at), Err(ReadError::DocTooLarge { limited: false }));
+    }
+
+    /// `data` with the value word of `key` in the dictionary at `dict` set to `to` (an offset outside the file).
+    fn set_value(data: &mut [u8], dict: u32, key: &[u8], to: u32) {
+        let x = Doc::open(data).unwrap().0;
+        let n = x.rd(dict as usize + 1, 3) as usize;
+        let e = (0..n).map(|i| dict as usize + 4 + 8 * i).find(|&e| x.key(x.rd(e, 3)) == Some(key)).unwrap();
+        data[e + 4..e + 8].copy_from_slice(&to.to_le_bytes());
+    }
+
+    #[test]
+    fn a_map_page_whose_offsets_leave_the_file_is_broken() {
+        let at = MapPage { menu: None, frame: None, dungeon: None };
+        let file = maps_file();
+        let (x, root) = Doc::open(&file).unwrap();
+        let Some((0xC1, cave)) = x.dict_get(root, b"Cave") else { panic!("no page") };
+        let Some((0xC0, floors)) = x.dict_get(cave, b"Floor") else { panic!("no floors") };
+        let b1 = items(&x, floors).unwrap()[0].1;
+        let Some((0xC0, rooms)) = x.dict_get(cave, b"Room") else { panic!("no rooms") };
+        let room = items(&x, rooms).unwrap()[0].1;
+        let past = file.len() as u32 + 16;
+        let broken = |dict: u32, key: &[u8]| {
+            let mut f = file.clone();
+            set_value(&mut f, dict, key, past);
+            map_param(&f, "Cave", &at)
+        };
+        assert_eq!(broken(root, b"Cave"), Err(ReadError::DocBroken), "the page");
+        assert_eq!(broken(cave, b"Facility"), Err(ReadError::DocBroken), "a list of the page");
+        assert_eq!(broken(b1, b"TBox"), Err(ReadError::DocBroken), "a floor's list");
+        assert_eq!(broken(room, b"Floor"), Err(ReadError::DocBroken), "a value's array");
+        assert_eq!(broken(room, b"CenterTrans"), Err(ReadError::DocBroken), "a value's array");
+        let mut f = file.clone();
+        set_value(&mut f, root, b"Cave", past);
+        assert_eq!(has_map_page(&f, "Cave"), Err(ReadError::DocBroken));
+        assert_eq!(map_param(&f, "Field", &at).map(|j| j.is_some()), Ok(true), "the other pages read");
+        // (a root past the file's end: no pages, not "no such page")
+        let mut f = file.clone();
+        f[12..16].copy_from_slice(&(file.len() as u32 - 2).to_le_bytes());
+        assert_eq!(map_param(&f, "Cave", &at), Err(ReadError::NoMapPages));
+        // (a value of another type is left out, as before: a bool where a list is)
+        let mut root = Dict::new();
+        let mut page = Dict::new();
+        page.insert("TBox", Node::Bool(true));
+        root.insert("Cave", Node::Dict(page));
+        assert!(map_param(&doc(Node::Dict(root)), "Cave", &at).unwrap().unwrap().starts_with(r#"{"page":"Cave","#));
     }
 
     #[test]
@@ -2302,7 +2491,7 @@ mod tests {
             }
             doc(Node::Dict(d))
         };
-        let hash = |s: &str| Node::UInt(crate::ainb::add::murmur3(s.as_bytes()));
+        let hash = |s: &str| Node::UInt(crate::patch::flag_hash(s.as_bytes()));
         let named =
             |n: Option<&str>, field: bool| MapDungeon { param: "Cave_Child".into(), name: n.map(Into::into), field };
         assert_eq!(

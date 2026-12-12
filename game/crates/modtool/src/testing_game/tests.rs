@@ -3292,6 +3292,7 @@ update.on(async () => {
   const field = await read.mapParam("Field");
   log.info(`field ${field.page} ${field.file} ${field.TBox.length} ${field.menu}`);
   log.info(`none ${await read.mapParam("Nowhere")}`);
+  try { await read.mapParam("Huge"); } catch (e) { log.info(`huge ${e.name}`); }
   try { read.mapParam("Cave/../x"); } catch (e) { log.info(`bad ${e.name}`); }
 });"#,
         r#"export default {
@@ -3301,6 +3302,7 @@ update.on(async () => {
     game.contentData({ mapParams: {
       Cave: { MinFloor: 0, Floor: [{ name: "1F", TransY: 0, TBox: [chest] }], dungeon },
       Field: { TBox: [chest, chest] },
+      Huge: { TBox: Array.from({ length: 6000 }, () => chest) },
     } });
     game.enterMap("test-field");
     await game.waitFor(() => game.logs.some((l) => l.text.startsWith("bad ")), 60);
@@ -3308,6 +3310,7 @@ update.on(async () => {
     assert.equal(line("cave"), `cave Banc/BancBasedResource/MapParam.byml.zs 00000000000000a1 ${JSON.stringify(dungeon)}`);
     assert.equal(line("field"), "field Field Banc/BancBasedResource/MapParam.byml.zs 2 null", "menu null unless given");
     assert.equal(line("none"), "none null", "a page not given");
+    assert.equal(line("huge"), "huge LimitError", "a page past the game's cap, as the game answers it");
     assert.equal(line("bad"), "bad ArgumentError");
   },
 };"#,
