@@ -1908,12 +1908,90 @@ fn a_click_at_the_hosted_pages_top_is_its_rows_and_opens_its_dropdown() {
 /// input of a present that shows it.
 fn debug_page(u: &mut Ui, fullscreen: bool) -> Input {
     let window = json!({"title": "Dbg", "fullscreen": fullscreen, "onOpen": true, "onClose": true, "onMove": true});
-    u.commit(json!([["create", 1, "Window", window],
+    debug_page_of(u, window, &json!({}))
+}
+
+/// [`debug_page`] with the Window's own props and its style (80).
+fn debug_page_of(u: &mut Ui, mut window: Value, style: &Value) -> Input {
+    window["style"] = json!(80);
+    u.commit(json!([["style", 80, style], ["create", 1, "Window", window],
         ["style", 90, {"size": {"width": 540, "height": 60}}],
         ["create", 2, "Pressable", {"style": 90, "onPress": true}],
         ["insert", 1, 2, 0], ["mount", 1, "debug", null]]));
     let host = Host { rect: [288.0, 108.0, 1632.0, 972.0], mod_id: "test".into(), surface: 2, ..Host::default() };
     Input { flags: flag::MENU_OPEN | flag::HOSTED, host: Some(host), ..Input::default() }
+}
+
+/// A hosted Window's title bar as `f` draws it (a fill a title bar high from the Window's left), and the scissor it
+/// is cut to (none: the whole target).
+fn drawn_bar(f: &Frame, left: f32) -> ([f32; 4], [f32; 4]) {
+    let q = f
+        .list
+        .quads
+        .iter()
+        .find(|q| (q.rect[0] - left).abs() < 0.5 && (q.rect[3] - q.rect[1] - TITLE_BAR).abs() < 0.5)
+        .expect("its title bar is drawn");
+    let cut = f.list.clips.get(q.clip as usize).filter(|_| q.clip != 0).map_or([0.0, 0.0, 1920.0, 1080.0], |c| c.rect);
+    (q.rect, cut)
+}
+
+/// A click at `p` on the page `shown` hosts: whether it asked its host to close it.
+fn closes(u: &mut Ui, shown: &Input, p: [f32; 2]) -> bool {
+    click(u, shown, p);
+    u.core.output().flags & out::CLOSE != 0
+}
+
+/// A debug page's Window wider than its host's rect is drawn past it, its close box with it: the box closes it there
+/// (the pointer outside the rect was no pointer over the page: the click was nobody's).
+#[test]
+fn a_hosted_debug_page_wider_than_its_hosts_rect_closes_by_its_close_box_drawn_past_the_rect() {
+    use crate::input::cursor as c;
+    let mut u = Ui::new();
+    let shown = debug_page_of(&mut u, json!({"title": "Dbg", "width": 1450, "onClose": true}), &json!({}));
+    let first = u.tick(&shown).expect("its first frame");
+    u.tick(&shown);
+    let host = shown.host.as_ref().unwrap().rect;
+    let (bar, cut) = drawn_bar(&first, host[0]);
+    assert!(bar[2] - TITLE_BAR > host[2], "its close box is drawn right of its host's rect: {bar:?}");
+    let p = middle([bar[2] - TITLE_BAR, bar[1], bar[2], bar[3]]);
+    assert!(cut[0] <= p[0] && p[0] <= cut[2] && cut[1] <= p[1] && p[1] <= cut[3], "and not cut away: {cut:?}");
+    let over = Input { pointer: p, flags: shown.flags | flag::POINTER_IN, ..shown.clone() };
+    u.tick(&over);
+    u.tick(&Input { pointer: [p[0] + 1.0, p[1]], ..over });
+    assert_eq!(u.core.output().cursor, c::POINTER, "over its close box");
+    assert!(closes(&mut u, &shown, p), "a click on its close box, past its host's rect, asks its host to close it");
+    // (right of the Window, past the rect: nothing of the page's)
+    let mut u = Ui::new();
+    let shown = debug_page_of(&mut u, json!({"title": "Dbg", "width": 1450, "onClose": true}), &json!({}));
+    u.tick(&shown);
+    u.tick(&shown);
+    assert!(!closes(&mut u, &shown, [bar[2] + 20.0, p[1]]), "a click past its bar closes nothing");
+}
+
+/// The close box is where the Window is drawn, not where it is laid out: a Window its style moves (`translate`) has
+/// its box moved with it, and one drawn fully clear (`opacity: 0`) has none to click.
+#[test]
+fn a_hosted_debug_pages_close_box_is_where_its_window_is_drawn() {
+    let mut u = Ui::new();
+    let style = json!({"translate": {"y": 80}});
+    let shown = debug_page_of(&mut u, json!({"title": "Dbg", "onClose": true}), &style);
+    let first = u.tick(&shown).expect("its first frame");
+    u.tick(&shown);
+    let f = laid(&u, 1);
+    let (bar, _) = drawn_bar(&first, f[0]);
+    assert!((bar[1] - (f[1] + 80.0)).abs() < 0.5, "drawn 80 px lower than it is laid out: {bar:?} {f:?}");
+    let laid_box = middle([f[2] - TITLE_BAR, f[1], f[2], f[1] + TITLE_BAR]);
+    assert!(!closes(&mut u, &shown, laid_box), "where its box would be unmoved: no box is drawn there");
+    let drawn = middle([bar[2] - TITLE_BAR, bar[1], bar[2], bar[3]]);
+    assert!(closes(&mut u, &shown, drawn), "a click on its close box as drawn asks its host to close it");
+
+    let mut u = Ui::new();
+    let shown = debug_page_of(&mut u, json!({"title": "Dbg", "onClose": true}), &json!({"opacity": 0}));
+    u.tick(&shown);
+    u.tick(&shown);
+    let f = laid(&u, 1);
+    assert!(!u.core.has_title_bar((1, 1)), "drawn fully clear: no bar to click");
+    assert!(!closes(&mut u, &shown, middle([f[2] - TITLE_BAR, f[1], f[2], f[1] + TITLE_BAR])), "nor a close box");
 }
 
 /// Mod 1's node `id` as laid out: left, top, right, bottom (the tests' target is a virtual px a pixel).
