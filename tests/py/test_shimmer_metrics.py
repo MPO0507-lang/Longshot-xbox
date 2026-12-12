@@ -1,6 +1,6 @@
 """scripts/shimmer.py & `dev.py shimmer`: temporal-shimmer metrics, 860M readback guard, presents.csv parity, and A/A gate.
 
-    python -I -X utf8 tests/test_shimmer_metrics.py
+    python -I -X utf8 -m unittest tests.py.test_shimmer_metrics   (or: mise run test -- py -R shimmer)
 """
 import importlib.util
 import json
@@ -13,7 +13,7 @@ import unittest
 from unittest import mock
 import zlib
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "shimmer.py"
 DEV_SCRIPT = ROOT / "scripts" / "dev.py"
 
