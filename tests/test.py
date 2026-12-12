@@ -216,7 +216,7 @@ def run_cpp(a, areas, results, jobs):
         if re.search(r"CMake Error|FAILED: build\.ninja", r.stdout):
             say(r.stdout[-20000:])
             return result("FAIL", "cmake's configure failed (above): nothing was rebuilt")
-        (build / "ninja.log.txt").write_text(r.stdout)
+        (build / "ninja.log.txt").write_text(r.stdout, encoding="utf-8")   # (as it was read: TOOL_TEXT)
         say("\n".join(b for b in re.split(r"(?m)^(?=\[\d+/\d+\] )", r.stdout) if "FAILED:" in b)[-60000:])
         results.append(("C/C++ build", "FAIL", time.time() - t, "%d targets failed to build (all of it: %s)"
                         % (len(re.findall(r"^FAILED: ", r.stdout, re.M)), build / "ninja.log.txt")))
@@ -313,7 +313,7 @@ def cpp_coverage(build, profiles, results):
             say("---- %s ----\n%s" % (step, r.stderr[-8000:]))
             return result("FAIL", "%s failed (exit %d, above)" % (step, r.returncode))
     html.rename(out)
-    (out / "summary.txt").write_text(r.stdout)
+    (out / "summary.txt").write_text(r.stdout, encoding="utf-8")
     total = next((l for l in r.stdout.splitlines() if l.startswith("TOTAL")), "").split()
     if len(total) <= 9:
         return result("FAIL", "llvm-cov's report has no TOTAL line (%s)" % (out / "summary.txt"))
@@ -391,7 +391,7 @@ def run_mutants(a, build, areas, results, t):
     if rows:
         r = subprocess.run(ninja + (["-j", str(a.jobs)] if a.jobs else []) + [r[0] for r in rows], stdout=subprocess.PIPE,
                            **TOOL_TEXT)
-        (build / "mutants.ninja.log").write_text(r.stdout)   # (why one did not build)
+        (build / "mutants.ninja.log").write_text(r.stdout, encoding="utf-8")   # (why one did not build)
         errors = build_errors(r.stdout)
 
     def judge(row):
