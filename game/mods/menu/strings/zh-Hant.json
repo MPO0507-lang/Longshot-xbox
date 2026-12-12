@@ -655,7 +655,7 @@
  "Through NVIDIA Streamline: the driver paces the frames for less latency, and the GPU's clocks are kept up.": "透過NVIDIA Streamline：由驅動程式調節畫格節奏以降低延遲，並讓GPU維持高時脈。",
  "Through NVIDIA Streamline: the driver paces the frames for less latency.": "透過NVIDIA Streamline：由驅動程式調節畫格節奏，以降低延遲。",
  "Toggle": "切換",
- "Toggle for Sprint: On, a press of its key or button starts Sprint and the next ends it; Off, Link sprints only while you hold it. A toggled sprint ends when Link stops, attacks, targets with ZL, uses an item, talks, swims or climbs; a roll keeps it, and opening Insert, pausing or losing focus does not end it. On by default.": "Sprint 切換：開啟時按一次對應按鍵或按鈕開始 Sprint，再按一次停止；關閉時林克只在按住時奔跑。切換的 Sprint 會在林克停下、攻擊、用 ZL 注目、使用道具、交談、游泳或攀爬時停止；翻滾時會保持，開啟 Insert、暫停或失去焦點不會停止。預設開啟。",
+ "Toggle for Sprint: On, a press of its key or button starts Sprint and the next ends it; Off, Link sprints only while you hold it. A toggled sprint ends when Link stops, attacks, targets with ZL, uses an item, talks, swims or climbs; a roll keeps it, and opening Insert, pausing or losing focus does not end it. On by default.": "衝刺切換：開啟時按一次對應按鍵或按鈕開始衝刺，再按一次停止；關閉時林克只在按住時奔跑。這樣開始的衝刺會在林克停下、攻擊、用 ZL 注目、使用道具、交談、游泳或攀爬時停止；翻滾時會保持，開啟 Insert、暫停或失去焦點不會停止。預設開啟。",
  "Top button": "上方按鍵",
  "Touchpad": "觸控板",
  "Tree shadow smoothing": "樹木陰影平滑",

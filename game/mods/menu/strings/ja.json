@@ -655,7 +655,7 @@
  "Through NVIDIA Streamline: the driver paces the frames for less latency, and the GPU's clocks are kept up.": "NVIDIA Streamline経由。ドライバーがフレームの間隔を調整して遅延を減らし、GPUのクロックも高く保ちます。",
  "Through NVIDIA Streamline: the driver paces the frames for less latency.": "NVIDIA Streamline経由。ドライバーがフレームの間隔を調整して、遅延を減らします。",
  "Toggle": "切り替え",
- "Toggle for Sprint: On, a press of its key or button starts Sprint and the next ends it; Off, Link sprints only while you hold it. A toggled sprint ends when Link stops, attacks, targets with ZL, uses an item, talks, swims or climbs; a roll keeps it, and opening Insert, pausing or losing focus does not end it. On by default.": "Sprintの切替：オンではキーまたはボタンを押すとSprintを開始し、次に押すと停止します。オフでは押している間だけ走ります。切替中のSprintは、リンクが止まる、攻撃する、ZLで注目する、アイテムを使う、話す、泳ぐ、登ると停止します。前転では続き、Insertを開く、ポーズする、フォーカスを失っても停止しません。初期設定はオンです。",
+ "Toggle for Sprint: On, a press of its key or button starts Sprint and the next ends it; Off, Link sprints only while you hold it. A toggled sprint ends when Link stops, attacks, targets with ZL, uses an item, talks, swims or climbs; a roll keeps it, and opening Insert, pausing or losing focus does not end it. On by default.": "ダッシュの切り替え：オンではキーまたはボタンを押すとダッシュを開始し、次に押すと停止します。オフでは押している間だけ走ります。こうして始めたダッシュは、リンクが止まる、攻撃する、ZLで注目する、アイテムを使う、話す、泳ぐ、登ると停止します。前転では続き、Insertを開く、ポーズする、フォーカスを失っても停止しません。初期設定はオンです。",
  "Top button": "上ボタン",
  "Touchpad": "タッチパッド",
  "Tree shadow smoothing": "木の影のスムージング",

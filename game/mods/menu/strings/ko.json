@@ -655,7 +655,7 @@
  "Through NVIDIA Streamline: the driver paces the frames for less latency, and the GPU's clocks are kept up.": "NVIDIA Streamline을 통해 동작합니다. 드라이버가 프레임 간격을 조절해 지연을 줄이고, GPU 클럭도 높게 유지합니다.",
  "Through NVIDIA Streamline: the driver paces the frames for less latency.": "NVIDIA Streamline을 통해 동작합니다. 드라이버가 프레임 간격을 조절해 지연을 줄입니다.",
  "Toggle": "켜기/끄기",
- "Toggle for Sprint: On, a press of its key or button starts Sprint and the next ends it; Off, Link sprints only while you hold it. A toggled sprint ends when Link stops, attacks, targets with ZL, uses an item, talks, swims or climbs; a roll keeps it, and opening Insert, pausing or losing focus does not end it. On by default.": "Sprint 전환: 켜면 키나 버튼을 한 번 눌러 Sprint를 시작하고 다시 눌러 멈춥니다. 끄면 누르고 있는 동안만 달립니다. 전환된 Sprint는 링크가 멈추거나 공격하거나 ZL로 주목하거나 아이템을 쓰거나 대화하거나 수영하거나 기어오르면 멈춥니다. 구르기 중에는 계속되며, Insert를 열거나 일시정지하거나 포커스를 잃어도 멈추지 않습니다. 기본값은 켜짐입니다.",
+ "Toggle for Sprint: On, a press of its key or button starts Sprint and the next ends it; Off, Link sprints only while you hold it. A toggled sprint ends when Link stops, attacks, targets with ZL, uses an item, talks, swims or climbs; a roll keeps it, and opening Insert, pausing or losing focus does not end it. On by default.": "달리기 켜기/끄기: 켜면 키나 버튼을 한 번 눌러 달리기를 시작하고 다시 눌러 멈춥니다. 끄면 누르고 있는 동안만 달립니다. 이렇게 시작한 달리기는 링크가 멈추거나 공격하거나 ZL로 주목하거나 아이템을 쓰거나 대화하거나 수영하거나 기어오르면 멈춥니다. 구르기 중에는 계속되며, Insert를 열거나 일시정지하거나 포커스를 잃어도 멈추지 않습니다. 기본값은 켜짐입니다.",
  "Top button": "위 버튼",
  "Touchpad": "터치패드",
  "Transformer (K)": "트랜스포머 (K)",

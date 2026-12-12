@@ -172,8 +172,14 @@ export default {
       // (the label the Button mapping page's checkbox has: rows.tsx)
       const toggle = `${t["Sprint"]}: ${t["Toggle"]}`;
       assert.ok(t[help!].includes(toggle), `${lang}: ${JSON.stringify(toggle)}`);
-      if (t["Sprint"] !== "Sprint")
-        assert.ok(!/Sprint(?![a-z])/.test(t[help!]), `${lang}: the row's English name is left`);
+      // (its Toggle's own help too: rows.tsx TOGGLE_HELP)
+      const own = Object.keys(t).find((k) => k.startsWith("Toggle for Sprint: "));
+      assert.ok(own, `${lang}: no translation of the Toggle's help`);
+      for (const text of [t[help!], t[own!]]) {
+        assert.ok(text.includes(t["Sprint"]), `${lang}: the row's name in ${JSON.stringify(text)}`);
+        if (t["Sprint"] !== "Sprint")
+          assert.ok(!/Sprint(?![a-z])/.test(text), `${lang}: the row's English name is left in ${JSON.stringify(text)}`);
+      }
     }
   },
 
