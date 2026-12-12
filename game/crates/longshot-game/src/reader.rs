@@ -452,6 +452,7 @@ impl RomfsReader {
             content::read::ReadError::DocTooLarge { .. } => {
                 (ErrorClass::Limit, format!("map page {page}: it is over {} KiB as JSON", content::read::JSON >> 10))
             }
+            e @ content::read::ReadError::MapPageTooLong => (ErrorClass::Limit, format!("map page {page}: {e}")),
             e => host(format!("{rel}: {e}")),
         })?;
         host_sys::log::info(&format!(

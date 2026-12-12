@@ -95,6 +95,9 @@ pub enum ReadError {
     /// A maps file whose root is not a dictionary of pages.
     #[error("its root is not a dictionary of map pages")]
     NoMapPages,
+    /// A map page whose read looks at more than [`MAP_STEPS`] dictionary entries and array items.
+    #[error("the page takes more than 4 Mi entries to read")]
+    MapPageTooLong,
     /// A text archive that is not a SARC.
     #[error("not a SARC archive")]
     NotSarc,
@@ -133,6 +136,7 @@ impl ReadError {
             ReadError::PlacementsTooLarge => "read.placements_too_large",
             ReadError::NoMapList => "read.no_map_list",
             ReadError::NoMapPages => "read.no_map_pages",
+            ReadError::MapPageTooLong => "read.map_page_too_long",
             ReadError::NotSarc => "read.not_sarc",
             ReadError::ArchiveBroken => "read.archive_broken",
             ReadError::Msbt(e) => e.code(),
@@ -268,11 +272,15 @@ struct Out {
     b: String,
     limit: usize,
     failed: Option<Fail>,
+    /// The dictionary entries and array items looked at, by a read that counts them ([`spend`]).
+    steps: usize,
+    /// It stopped past [`MAP_STEPS`] of them.
+    overrun: bool,
 }
 
 impl Out {
     fn new(limit: usize) -> Out {
-        Out { b: String::new(), limit, failed: None }
+        Out { b: String::new(), limit, failed: None, steps: 0, overrun: false }
     }
     fn put(&mut self, s: &str) {
         if self.failed.is_some() {
@@ -1278,9 +1286,47 @@ fn dict_fits(x: &Doc<'_>, off: u32) -> bool {
     x.fits(off, 4) && x.d[off] == 0xC1 && x.fits(off + 4, x.rd(off + 1, 3) as usize * 8)
 }
 
+/// The most dictionary entries and array items one map page's read looks at: a page's lists may point at one entry
+/// many times, so the JSON's cap alone does not bound the work. The game's largest page takes some thousands.
+pub const MAP_STEPS: usize = 1 << 22;
+
+/// `n` more entries looked at; `false` (and `o` stopped) past [`MAP_STEPS`].
+fn spend(o: &mut Out, n: usize) -> bool {
+    o.steps = o.steps.saturating_add(n);
+    if o.steps <= MAP_STEPS {
+        return true;
+    }
+    o.overrun = true;
+    o.failed.get_or_insert(Fail::TooLarge);
+    false
+}
+
+/// The value of `key` in the dictionary at `off` (one that fits, [`dict_fits`]), each entry looked at spent ([`spend`]);
+/// an entry whose key is not in the key table is broken (`o` stopped, `None`).
+fn find(x: &Doc<'_>, o: &mut Out, off: u32, key: &[u8]) -> Option<(u8, u32)> {
+    let off = off as usize;
+    for i in 0..x.rd(off + 1, 3) as usize {
+        if o.failed.is_some() || !spend(o, 1) {
+            return None;
+        }
+        let e = off + 4 + 8 * i;
+        match x.key(x.rd(e, 3)) {
+            Some(k) if k == key => return Some((x.d[e + 3], x.rd(e + 4, 4))),
+            Some(_) => {}
+            None => {
+                o.fail();
+                return None;
+            }
+        }
+    }
+    None
+}
+
 /// Whether the value of type `t` and word `v` is a `kind` ([`put_field`] writes it, `false`: left out), without
-/// making anything; [`Fail::Broken`] when it, or an item of an array it is, points outside the file.
-fn field_is(x: &Doc<'_>, (t, v): (u8, u32), kind: Kind) -> Result<bool, Fail> {
+/// making anything: [`Fail::Broken`] when it, or an item of an array it is, points outside the file;
+/// [`Fail::TooLarge`] for an array whose items cannot fit in what is left of `o` (each at least a digit and a comma),
+/// so a long one is never looked through.
+fn field_is(x: &Doc<'_>, o: &mut Out, (t, v): (u8, u32), kind: Kind) -> Result<bool, Fail> {
     let fits = |(t, v): (u8, u32)| !matches!(t, 0xD4..=0xD6) || x.fits(v as usize, 8);
     if !fits((t, v)) {
         return Err(Fail::Broken);
@@ -1297,6 +1343,12 @@ fn field_is(x: &Doc<'_>, (t, v): (u8, u32), kind: Kind) -> Result<bool, Fail> {
             let a = Items::at(x, v).ok_or(Fail::Broken)?;
             if kind == Kind::Vec3 && a.n != 3 {
                 return Ok(false);
+            }
+            if a.n.saturating_mul(2).saturating_add(1) > o.limit.saturating_sub(o.b.len()) {
+                return Err(Fail::TooLarge);
+            }
+            if !spend(o, a.n) {
+                return Err(Fail::TooLarge);
             }
             for i in 0..a.n {
                 let (t, v) = a.get(x, i);
@@ -1352,18 +1404,17 @@ fn put_field(x: &Doc<'_>, o: &mut Out, (t, v): (u8, u32), kind: Kind) {
     }
 }
 
-/// The keys of `fields` the dictionary at `off` has, each `,"<key>":<value>` (`first`: the first without its comma),
-/// in their order (a key it lacks, or one of another type, left out); `false` when none was.
-fn put_fields(x: &Doc<'_>, o: &mut Out, off: u32, fields: &[(&str, Kind)], mut first: bool) -> bool {
-    let mut any = false;
+/// The keys of `fields` the dictionary at `off` (one that fits) has, each `,"<key>":<value>` (`first`: the first
+/// without its comma), in their order (a key it lacks, or one of another type, left out).
+fn put_fields(x: &Doc<'_>, o: &mut Out, off: u32, fields: &[(&str, Kind)], mut first: bool) {
     for &(k, kind) in fields {
-        let Some(tv) = x.dict_get(off, k.as_bytes()) else { continue };
-        match field_is(x, tv, kind) {
+        let Some(tv) = find(x, o, off, k.as_bytes()) else { continue };
+        match field_is(x, o, tv, kind) {
             Ok(true) => {}
             Ok(false) => continue,
-            Err(_) => {
-                o.fail();
-                return any;
+            Err(f) => {
+                o.failed.get_or_insert(f);
+                return;
             }
         }
         o.put(if first { "\"" } else { ",\"" });
@@ -1371,9 +1422,7 @@ fn put_fields(x: &Doc<'_>, o: &mut Out, off: u32, fields: &[(&str, Kind)], mut f
         o.put("\":");
         put_field(x, o, tv, kind);
         first = false;
-        any = true;
     }
-    any
 }
 
 /// The dictionary at `off` as an object of the keys of `fields` it has ([`put_fields`]); a dictionary that does not
@@ -1387,15 +1436,15 @@ fn put_entry(x: &Doc<'_>, o: &mut Out, off: u32, fields: &[(&str, Kind)]) {
     o.put("}");
 }
 
-/// The list `key` of the dictionary at `off`, an item at a time: `,"<key>":[` then each item by `each` (an item that
-/// is no dictionary `null`, so an item's index is the file's), then `]`. A list the dictionary lacks, or one that is
-/// no array, is left out; one that does not fit is broken.
+/// The list `key` of the dictionary at `off` (one that fits), an item at a time (each spent, [`spend`]):
+/// `,"<key>":[` then each item by `each` (an item that is no dictionary `null`, so an item's index is the file's),
+/// then `]`. A list the dictionary lacks, or one that is no array, is left out; one that does not fit is broken.
 fn put_list(x: &Doc<'_>, o: &mut Out, off: u32, key: &str, each: &mut dyn FnMut(&mut Out, usize, u32)) {
-    let Some((0xC0, a)) = x.dict_get(off, key.as_bytes()) else { return };
+    let Some((0xC0, a)) = find(x, o, off, key.as_bytes()) else { return };
     let Some(a) = Items::at(x, a) else { return o.fail() };
     o.put(&format!(",\"{key}\":["));
     for i in 0..a.n {
-        if o.failed.is_some() {
+        if o.failed.is_some() || !spend(o, 1) {
             return;
         }
         o.put(if i > 0 { "," } else { "" });
@@ -1440,29 +1489,30 @@ pub struct MapPage<'a> {
 }
 
 /// The maps file `data` and its page `page`'s dictionary (`None`: it has no such page, or that page is no dictionary).
-/// A root that is no dictionary, or does not fit, is [`ReadError::NoMapPages`]; a page that does not fit
-/// [`ReadError::DocBroken`].
+/// A root that is no dictionary, or does not fit, is [`ReadError::NoMapPages`]; a page that does not fit, or a root
+/// entry whose key is not in the key table, [`ReadError::DocBroken`].
 fn map_page<'a>(data: &'a [u8], page: &str) -> Result<(Doc<'a>, Option<u32>), ReadError> {
     let (x, root) = Doc::open(data)?;
     if !dict_fits(&x, root) {
         return Err(ReadError::NoMapPages);
     }
-    let p = match x.dict_get(root, page.as_bytes()) {
-        Some((0xC1, p)) if dict_fits(&x, p) => Some(p),
-        Some((0xC1, _)) => return Err(ReadError::DocBroken),
-        _ => None,
-    };
-    Ok((x, p))
+    for i in 0..x.rd(root as usize + 1, 3) as usize {
+        let e = root as usize + 4 + 8 * i;
+        if x.key(x.rd(e, 3)).ok_or(ReadError::DocBroken)? != page.as_bytes() {
+            continue;
+        }
+        return match (x.d[e + 3], x.rd(e + 4, 4)) {
+            (0xC1, p) if dict_fits(&x, p) => Ok((x, Some(p))),
+            (0xC1, _) => Err(ReadError::DocBroken),
+            _ => Ok((x, None)),
+        };
+    }
+    Ok((x, None))
 }
 
 /// Whether the maps file `data` has the page `page` ([`map_param`] gives it); before reading what else it needs.
 pub fn has_map_page(data: &[u8], page: &str) -> Result<bool, ReadError> {
     map_page(data, page).map(|(_, p)| p.is_some())
-}
-
-/// The number of digits that write `v` back as it was read: a float's 9 when it is one, else 17.
-fn kept_digits(v: f64) -> usize {
-    if f64::from(v as f32) == v { 9 } else { 17 }
 }
 
 /// One page of the maps file (`data`, [`MAP_PARAM_FILE`]'s: its root a dictionary by page, the map's name), as
@@ -1488,7 +1538,7 @@ pub fn map_param(data: &[u8], page: &str, at: &MapPage<'_>) -> Result<Option<Str
     o.str(MAP_PARAM_FILE.as_bytes());
     put_fields(&x, &mut o, p, PAGE_VALUES, false);
     put_lists(&x, &mut o, p, PAGE_LISTS);
-    let lowest = x.dict_get(p, b"MinFloor").and_then(|(t, v)| number(&x, t, v)).unwrap_or(0.0) as i64;
+    let lowest = find(&x, &mut o, p, b"MinFloor").and_then(|(t, v)| number(&x, t, v)).unwrap_or(0.0) as i64;
     put_list(&x, &mut o, p, "Floor", &mut |o, i, f| {
         if !dict_fits(&x, f) {
             return o.fail();
@@ -1518,7 +1568,8 @@ pub fn map_param(data: &[u8], page: &str, at: &MapPage<'_>) -> Result<Option<Str
             o.put(",\"capture\":{");
             for (i, (k, v)) in [("x", f.x), ("z", f.z), ("height", f.depth)].into_iter().enumerate() {
                 o.put(&format!("{}\"{k}\":", if i == 0 { "" } else { "," }));
-                put_double(&mut o, v, kept_digits(v));
+                // (17 digits: a double's whole, and a float's read back as itself)
+                put_double(&mut o, v, 17);
             }
             o.put(if f.dungeon { ",\"dungeon\":true}" } else { ",\"dungeon\":false}" });
         }
@@ -1540,6 +1591,7 @@ pub fn map_param(data: &[u8], page: &str, at: &MapPage<'_>) -> Result<Option<Str
     o.put("}");
     match o.failed {
         None => Ok(Some(o.b)),
+        Some(Fail::TooLarge) if o.overrun => Err(ReadError::MapPageTooLong),
         Some(Fail::TooLarge) => Err(ReadError::DocTooLarge { limited: false }),
         Some(Fail::Broken) => Err(ReadError::DocBroken),
     }
@@ -2355,6 +2407,10 @@ mod tests {
         assert_eq!(v["Room"][1]["ZoomScale"].as_u64(), Some(u64::from(u32::MAX)), "a uint read back whole");
         assert_eq!(v["Room"][2]["ZoomScale"].as_f64(), Some(0.1), "a double read back whole");
         assert_eq!(v["capture"]["x"].as_f64(), Some(0.1));
+        let float = MapFrame { x: f64::from(0.1f32), ..frame.clone() };
+        let at = MapPage { menu: Some(&menu), frame: Some(&float), dungeon: None };
+        let json = map_param(&file, "Cave", &at).unwrap().unwrap();
+        assert!(json.contains(r#""capture":{"x":0.10000000149011612,"#), "a capture that a float holds, whole: {json}");
         let menu = MapMenu { location: "Field".into(), picture: "Field_00".into(), rank: 3 };
         let bare = map_param(&file, "Field", &MapPage { menu: Some(&menu), frame: None, dungeon: None });
         assert_eq!(
@@ -2406,11 +2462,44 @@ mod tests {
         assert_eq!(map_param(&long, "Cave", &at), Err(ReadError::DocTooLarge { limited: false }));
     }
 
-    /// `data` with the value word of `key` in the dictionary at `dict` set to `to` (an offset outside the file).
-    fn set_value(data: &mut [u8], dict: u32, key: &[u8], to: u32) {
+    #[test]
+    fn a_map_page_whose_lists_point_at_one_big_entry_stops_at_its_steps() {
+        let at = MapPage { menu: None, frame: None, dungeon: None };
+        // (a thousand chests, each moved to point at one entry of 5000 keys the read does not give: a little JSON,
+        //  some 30 million keys looked at)
+        let mut big = Dict::new();
+        for i in 0..5000 {
+            big.insert(format!("Key{i:04}").as_str(), Node::Int(i));
+        }
+        let mut page = Dict::new();
+        page.insert("TBox", Node::Array((0..1000).map(Node::Int).collect()));
+        page.insert("Big", Node::Dict(big));
+        let mut root = Dict::new();
+        root.insert("Cave", Node::Dict(page));
+        let mut file = doc(Node::Dict(root));
+        let (x, root) = Doc::open(&file).unwrap();
+        let Some((0xC1, cave)) = x.dict_get(root, b"Cave") else { panic!("no page") };
+        let Some((0xC1, big)) = x.dict_get(cave, b"Big") else { panic!("no entry") };
+        let Some((0xC0, tbox)) = x.dict_get(cave, b"TBox") else { panic!("no list") };
+        let a = Items::at(&x, tbox).unwrap();
+        for i in 0..a.n {
+            file[a.types + i] = 0xC1;
+            file[a.vals + 4 * i..a.vals + 4 * i + 4].copy_from_slice(&big.to_le_bytes());
+        }
+        assert_eq!(map_param(&file, "Cave", &at), Err(ReadError::MapPageTooLong));
+        assert_eq!(ReadError::MapPageTooLong.code(), "read.map_page_too_long");
+    }
+
+    /// Where the entry of `key` in the dictionary at `dict` of `data` is.
+    fn entry_of(data: &[u8], dict: u32, key: &[u8]) -> usize {
         let x = Doc::open(data).unwrap().0;
         let n = x.rd(dict as usize + 1, 3) as usize;
-        let e = (0..n).map(|i| dict as usize + 4 + 8 * i).find(|&e| x.key(x.rd(e, 3)) == Some(key)).unwrap();
+        (0..n).map(|i| dict as usize + 4 + 8 * i).find(|&e| x.key(x.rd(e, 3)) == Some(key)).unwrap()
+    }
+
+    /// `data` with the value word of `key` in the dictionary at `dict` set to `to` (an offset outside the file).
+    fn set_value(data: &mut [u8], dict: u32, key: &[u8], to: u32) {
+        let e = entry_of(data, dict, key);
         data[e + 4..e + 8].copy_from_slice(&to.to_le_bytes());
     }
 
@@ -2443,6 +2532,13 @@ mod tests {
         let mut f = file.clone();
         f[12..16].copy_from_slice(&(file.len() as u32 - 2).to_le_bytes());
         assert_eq!(map_param(&f, "Cave", &at), Err(ReadError::NoMapPages));
+        // (a key outside the key table: broken, not a key the entry lacks; the root's and an entry's)
+        for (dict, key) in [(root, &b"Cave"[..]), (room, &b"ZoomScale"[..])] {
+            let mut f = file.clone();
+            let e = entry_of(&f, dict, key);
+            f[e..e + 3].copy_from_slice(&[0xFF, 0xFF, 0xFF]);
+            assert_eq!(map_param(&f, "Cave", &at), Err(ReadError::DocBroken), "{}", String::from_utf8_lossy(key));
+        }
         // (a value of another type is left out, as before: a bool where a list is)
         let mut root = Dict::new();
         let mut page = Dict::new();
