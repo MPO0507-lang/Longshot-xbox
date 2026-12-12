@@ -13,7 +13,8 @@ static int fails;
 static struct { bool index_uint8 = false; } dev;
 static uint64_t mem_rec_value = 0, mem_completed = 0;   // (the recording being made, and the GPU's progress)
 
-static bool memory_u8_hidden(uint64_t, uint64_t) { return false; }
+static bool hidden;
+static bool memory_u8_hidden(uint64_t at, uint64_t) { return hidden && at == 0x1080; }
 #include "cut/u8_notes.inc"
 
 // (the notes kept apart and in order, as the lookups need them)
@@ -49,7 +50,11 @@ int main() {
     CHECK(memory_u8_written(0x11f0, 4) && memory_u8_written(0x3008, 1) && !memory_u8_written(0x1200, 0x1e00));
     mem_completed = 5;   // (the first recording done: the range met by the later one's write stays)
     CHECK(memory_u8_written(0x1000, 4));
-    mem_completed = 7;   // (both done: guest memory has the bytes)
+    mem_completed = 7;
+    hidden = true;
+    CHECK(memory_u8_written(0x1080, 4));
+    hidden = false;
+    CHECK(!memory_u8_written(0x1080, 4));   // (both done: guest memory has the bytes)
     CHECK(!memory_u8_written(0x0, 0x4000));
     mem_rec_value = 8;
     memory_u8_writes_note(0x9000, 4);   // (a note lets the done ones go)

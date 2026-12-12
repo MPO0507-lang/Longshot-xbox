@@ -151,6 +151,26 @@ struct Pool {
         }
         u8_hide(begin, end);
     }
+    bool u8_reveal(uint64_t begin, uint64_t end) {
+        if (begin >= end || u8_hidden.empty()) return false;
+        auto it = std::upper_bound(u8_hidden.begin(), u8_hidden.end(), begin,
+                                   [](uint64_t at, const auto& r) { return at < r.second; });
+        if (it == u8_hidden.end() || it->first >= end) return false;
+        if (it->first < begin) {
+            const auto tail = it->second;
+            it->second = begin;
+            ++it;
+            if (tail > end) {
+                u8_hidden.emplace(it, end, tail);
+                return true;
+            }
+        }
+        auto last = it;
+        while (last != u8_hidden.end() && last->second <= end) ++last;
+        if (last != u8_hidden.end() && last->first < end) last->first = end;
+        u8_hidden.erase(it, last);
+        return true;
+    }
     void u8_inherit(const Pool& old) {
         for (const auto& [begin, end] : old.u8_hidden) u8_hide(begin, end);
     }
@@ -6052,7 +6072,12 @@ void mirror_sync(Pool& p) {
         page++;
     }
     if (run_hi) runs.push_back({run_lo, run_lo, run_hi - run_lo});
+    // These uploads supersede prior mirror-only writes. Pending GPU work still has its timeline notes.
+    if (!p.u8_hidden.empty())
+        for (const auto& r : runs) p.u8_reveal(p.lo + r.dstOffset, p.lo + r.dstOffset + r.size);
     for (const auto& [buf, rs] : cap_runs) {
+        if (!p.u8_hidden.empty())
+            for (const auto& r : rs) p.u8_reveal(p.lo + r.dstOffset, p.lo + r.dstOffset + r.size);
         if (msync_pass_on() && msync_pass_add(p, buf, rs)) {   // (as the pass's chunks: dispatched below, or after the presync's loop)
             if (p.shadow) {   // (RX_VK_PASS_TIMING: a span of their own; the copies' span below times both)
                 GprofSpan gp(upload_command_buffer(), "msync shadow copies (CPU pages from a capture -> shadow)");
@@ -8965,7 +8990,11 @@ void memory_end_submission(VkCommandBuffer cmd, uint64_t part) {
         }
     }
     static const bool no_writeback = env_on("RX_VK_NO_WRITEBACK");   // (an experiment: none)
-    if (no_writeback) writebacks.clear();
+    if (no_writeback) {
+        if (!dev.index_uint8)
+            for (const auto& w : writebacks) w.pool->u8_hide(w.pool->lo + w.lo, w.pool->lo + w.hi);
+        writebacks.clear();
+    }
     if (!writebacks.empty()) {
         // per pool, the ranges merged, one copy each (mirror -> the guest's pool)
         std::sort(writebacks.begin(), writebacks.end(), [](const WriteBack& a, const WriteBack& b) {
@@ -9043,6 +9072,11 @@ void memory_end_submission(VkCommandBuffer cmd, uint64_t part) {
                 }
             }
             if (runs.empty()) continue;
+            // Only the final, clipped write-backs make guest memory current, and only when they complete.
+            if (!p->u8_hidden.empty())
+                for (const auto& r : runs)
+                    if (p->u8_reveal(p->lo + r.dstOffset, p->lo + r.dstOffset + r.size))
+                        memory_u8_writes_note(p->lo + r.dstOffset, r.size);
             checkpoint_mark(cmd, p->lo, 'b');
             uint64_t run_bytes = 0;
             for (const VkBufferCopy& r : runs) run_bytes += r.size;
