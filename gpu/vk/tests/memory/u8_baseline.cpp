@@ -2,12 +2,14 @@
 // comparison, u8_captured): a byte that differs is the CPU's. Unless a GPU write-back landed in guest memory between the two
 // copies: it changes bytes the CPU never wrote, older ones of the GPU's than the mirror's, and those must stay guarded until a
 // real sync (BeanBot's F9 on #3614). The previous copy vouches only for write-backs done by the timeline (or the recordings'
-// part) it was made at.
+// part) it was made at, and the replay's own writes on the CPU (memory_u8_patch) by the number it was made at: no write-back
+// note has those, nor GPU writes in place past 1 MiB (note_direct_write), kept apart here.
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <map>
+#include <mutex>
 #include <unordered_map>
 #include <vector>
 static int fails;
@@ -31,15 +33,24 @@ static CapEntry cap_entry(uint64_t) { return {1, 0}; }
 static uint64_t page_gen(uint64_t) { return 1; }
 static std::unordered_map<uint32_t, int> late_pages, late_defer;
 struct Replay { bool patched(uint64_t) const { return false; } };
-struct CapBuf { uint64_t value = 0; void* map = nullptr; uint64_t late_done = 0, late_reached = 0; Replay replay{}; };
+struct CapBuf { uint64_t value = 0; void* map = nullptr; uint64_t late_done = 0, late_reached = 0, replay_seq = 0; Replay replay{}; };
 static std::map<uint64_t, CapBuf> cap_bufs;
 static bool protect_bare_on() { return false; }
 static bool prot_page_since(uint64_t, uint64_t) { return false; }
 // (the write-backs: the newest of the page, by its submission's value, and the part reached that it landed by)
 static uint64_t wb_value = 0, landed_by_part_at = 0;
-static bool u8_baseline_holds_writebacks(uint64_t page, uint64_t done, uint64_t reached) {
-    return page != kPage || wb_value <= done || (landed_by_part_at && reached >= landed_by_part_at);
+static std::mutex wb_pages_mu;
+static struct { uint64_t get(uint64_t page) const { return page == kPage ? wb_value : 0; } } wb_pages;
+static bool late_landed_by_part(uint64_t page, uint64_t done, uint64_t reached) {
+    return page == kPage && wb_value > done && landed_by_part_at && reached >= landed_by_part_at;
 }
+static std::unordered_map<uint32_t, uint64_t> u8_replay_written;   // (page -> the number of the replay's last write of it)
+static uint64_t u8_replay_floor = 0;
+struct U8BigDirect { uint64_t lo, hi, value; };
+static std::vector<U8BigDirect> u8_big_direct;
+static uint64_t u8_big_direct_floor = 0;
+#include "cut/u8_baseline_holds.inc"
+static uint64_t prev_seq = 0;
 
 static uint8_t before[4096], after[4096];
 static void compare(Capture* c, uint64_t g) {
@@ -49,7 +60,7 @@ static int run(uint64_t writeback, uint64_t prev_done, uint64_t part = 0, uint64
     imported.clear(), imported.emplace(kPage << 12, Pool{});
     cap_bufs.clear();
     CapBuf prev;
-    prev.map = before, prev.late_done = prev_done, prev.late_reached = prev_reached;
+    prev.map = before, prev.late_done = prev_done, prev.late_reached = prev_reached, prev.replay_seq = prev_seq;
     cap_bufs.emplace(1, prev);
     wb_value = writeback, landed_by_part_at = part;
     std::memset(before, 1, sizeof before), std::memcpy(after, before, sizeof after);
@@ -66,6 +77,35 @@ int main() {
     CHECK(run(12, 10) == 0);   // (one done after it, maybe before the new copy: not told from the CPU's, kept)
     CHECK(run(12, 10, 5, 5) == 1);   // (its part reached by the previous copy, the submission not done: in both copies)
     CHECK(run(12, 10, 6, 5) == 0);
+    CHECK(run(10, 10) == 1);   // (done by it exactly)
+
+    // (a GPU write in place past 1 MiB, noted apart: done after the previous copy, over the page)
+    constexpr uint64_t at = kPage << 12;
+    u8_big_direct = {{at - 4096, at + 4096, 12}};
+    CHECK(run(0, 10) == 0);
+    u8_big_direct = {{at - 4096, at + 4096, 10}};
+    CHECK(run(0, 10) == 1);
+    u8_big_direct = {{at + 4096, at + 8192, 12}, {at - 4096, at, 12}};   // (the pages beside it)
+    CHECK(run(0, 10) == 1);
+    u8_big_direct.clear(), u8_big_direct_floor = 12;   // (one let go of, past the list's room: any page)
+    CHECK(run(0, 10) == 0);
+    u8_big_direct_floor = 10;
+    CHECK(run(0, 10) == 1);
+    u8_big_direct_floor = 0;
+
+    // (the replay's own write of the page on the CPU after the previous copy was made: guest_cpu_write; no stamp)
+    prev_seq = 5;
+    u8_replay_written[(uint32_t)kPage] = 7;
+    CHECK(run(0, 10) == 0);
+    u8_replay_written[(uint32_t)kPage] = 5;
+    CHECK(run(0, 10) == 1);
+    u8_replay_written = {{(uint32_t)kPage + 1, 7}};
+    CHECK(run(0, 10) == 1);
+    u8_replay_floor = 6;   // (the numbers let go of since: any page)
+    CHECK(run(0, 10) == 0);
+    u8_replay_floor = 5;
+    CHECK(run(0, 10) == 1);
+    u8_replay_floor = 0, u8_replay_written.clear(), prev_seq = 0;
     dev.index_uint8 = true;    // (a card with 8-bit index buffers keeps no guards)
     CHECK(run(0, 10) == 0);
     dev.index_uint8 = false;

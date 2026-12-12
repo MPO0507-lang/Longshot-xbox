@@ -17,7 +17,7 @@ static int fails;
 #define CHECK(x) do { if (!(x)) { std::printf("FAIL line %d: %s\n", __LINE__, #x); fails++; } } while (0)
 
 #include "gpu/vk/u8_replay.h"
-constexpr uint64_t kLo = 0x10000000, kPagesHere = 4;
+constexpr uint64_t kLo = 0x10000000, kPagesHere = 8;
 constexpr uint64_t kPages = 1ull << 27;
 static uint8_t guest[kPagesHere * 4096];   // (guest memory as it is now)
 static uint8_t marks[kPagesHere];          // (the soft write watch's marks)
@@ -47,7 +47,11 @@ static bool u8_read_live(uint64_t page) { return idx(page) >= kPagesHere || !kep
 static U8Replay* u8_overlay(uint64_t page) { return u8_read_live(page) ? nullptr : &kept[idx(page)].replay; }
 static std::unordered_map<uint32_t, uint64_t> u8_replay_pages;
 static U8Replay u8_live_writes;   // (the replay's own bytes on pages no kept capture holds)
-constexpr size_t kU8ReplayPages = 1u << 12;
+constexpr size_t kU8ReplayPages = 4;   // (small here: the capacity cases)
+static std::atomic<uint64_t> u8_replay_write_seq{0};   // (take_capture's comparison's: which pages the replay wrote, when)
+static std::unordered_map<uint32_t, uint64_t> u8_replay_written;
+static uint64_t u8_replay_floor = 0;
+constexpr size_t kU8ReplayWritten = 6;
 static int left_out;
 static bool u8_changed_left_out() { left_out++; return false; }
 static int during_read;   // (a page stamped while the bytes are read: a take or a collection on another thread)
@@ -72,7 +76,12 @@ static void reset() {
     for (uint64_t i = 0; i < kPagesHere; i++) gens[i] = 1, kept[i] = Kept{};
     captures.clear(), scanned_unqueued.clear(), captures_taking = 0, u8_replay_pages.clear(), left_out = 0, during_read = 0;
     u8_live_writes = {};
+    u8_replay_write_seq = 0, u8_replay_written.clear(), u8_replay_floor = 0;
     Host::stamp_at_marks = 0;
+}
+static uint64_t written_seq(uint64_t page) {
+    const auto r = u8_replay_written.find((uint32_t)page);
+    return r == u8_replay_written.end() ? 0 : r->second;
 }
 static bool read_ok(uint64_t at, uint64_t n = 4) {
     uint8_t b[8192];
@@ -148,11 +157,47 @@ int main() {
     guest[16] = 9;            // (a game store over the replay's word after it: the draw saw the replay's)
     CHECK(memory_u8_read(kLo + 16, b, 4) && b[0] == 5 && b[3] == 5);
 
+    // (bytes the replay wrote before a stamp vouch for nothing after it, though it wrote the page again since)
+    reset();
+    host_writes(kLo + 16, five, 4);
+    memory_u8_patch(kLo + 16, five, 4);
+    gens[0]++;
+    host_writes(kLo + 100, five, 4);
+    memory_u8_patch(kLo + 100, five, 4);
+    guest[16] = 9;   // (the game's, after the submit)
+    CHECK(!read_ok(16));
+    CHECK(memory_u8_read(kLo + 100, b, 4) && b[0] == 5);
+
+    // (at capacity, the pages restamped since are let go first, their bytes with them; and all, when too few are)
+    reset();
+    for (uint64_t p = 0; p < 4; p++) host_writes(kLo + p * 4096 + 16, five, 4), memory_u8_patch(kLo + p * 4096 + 16, five, 4);
+    gens[0]++, gens[1]++;
+    host_writes(kLo + 4 * 4096 + 16, five, 4), memory_u8_patch(kLo + 4 * 4096 + 16, five, 4);
+    CHECK(!u8_live_writes.patched((kLo >> 12) + 0) && !u8_live_writes.patched((kLo >> 12) + 1));
+    CHECK(u8_replay_pages.size() == 3 && u8_live_writes.patched((kLo >> 12) + 2));
+    CHECK(read_ok(2 * 4096 + 16));
+    host_writes(kLo + 5 * 4096 + 16, five, 4), memory_u8_patch(kLo + 5 * 4096 + 16, five, 4);
+    host_writes(kLo + 6 * 4096 + 16, five, 4), memory_u8_patch(kLo + 6 * 4096 + 16, five, 4);
+    CHECK(u8_replay_pages.size() == 1 && !u8_live_writes.patched((kLo >> 12) + 2));
+    CHECK(!read_ok(2 * 4096 + 16));
+
+    // (each write of the replay's numbered, by page: a page's copies made before it and after differ by the replay's bytes,
+    // not the CPU's, and take_capture's comparison asks. Past kU8ReplayWritten pages, a floor: older copies ask no more)
+    reset();
+    memory_u8_patch(kLo + 16, five, 4);
+    memory_u8_patch(kLo + 4096 - 2, five, 4);   // (across two pages: one number)
+    CHECK(u8_replay_write_seq == 2 && written_seq(kLo >> 12) == 2);
+    CHECK(written_seq((kLo >> 12) + 1) == 2 && u8_replay_floor == 0);
+    for (uint64_t p = 2; p < 7; p++) memory_u8_patch(kLo + p * 4096 + 16, five, 4);
+    CHECK(u8_replay_write_seq == 7 && u8_replay_written.size() == 1 && u8_replay_floor == 7);
+    memory_u8_patch(kLo + 6 * 4096 + 16, five, 4);   // (a page it holds: no floor)
+    CHECK(u8_replay_written.size() == 1 && u8_replay_floor == 7);
+
     // (a card with 8-bit index buffers does not widen: the replay's writes are not kept for it)
     reset();
     dev.index_uint8 = true;
     memory_u8_patch(kLo + 16, five, 4);
-    CHECK(u8_replay_pages.empty());
+    CHECK(u8_replay_pages.empty() && u8_replay_written.empty() && u8_replay_write_seq == 0);
     dev.index_uint8 = false;
 
     if (fails) std::printf("%d failed\n", fails);
