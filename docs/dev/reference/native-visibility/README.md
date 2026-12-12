@@ -1,5 +1,7 @@
 # Native visibility
 
+The `BRIEF*` and `*-as-given*` files stay as given to record what each kernel writer received, and each kit's `SPEC.md` and `INTERFACE.md` are the current reference.
+
 The [box-against-view test](box-test/SPEC.md) checks whether a model's world box is visible through the view's culling
 volume. The native hook is [unwired](../../../../game/crates/visibility/README.md): this is reference material, and
 the game never runs it. The [port notes](box-test/PORT.md) describe what the callers read and how the offline hook

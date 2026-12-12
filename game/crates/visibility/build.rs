@@ -1,8 +1,11 @@
-//! Build the spec-written C kernel with the gate's flags, with clang at the game's CPU level (`native_build`, whose
+//! With `fake`, build the spec-written C kernel with the gate's flags, with clang at the game's CPU level (`native_build`, whose
 //! crate docs give the rule): the game's `-Ctarget-cpu`, else the target's baseline. The kernel has no build for a
 //! higher level of its own, so nothing above the baseline is reachable without one.
 
 fn main() {
+    if std::env::var_os("CARGO_FEATURE_FAKE").is_none() {
+        return;
+    }
     let mut build = cc::Build::new();
     native_build::use_clang(&mut build, "visibility");
     native_build::at_game_level(&mut build);

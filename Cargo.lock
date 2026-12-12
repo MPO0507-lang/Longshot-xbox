@@ -7378,6 +7378,7 @@ dependencies = [
  "host-sys",
  "native-build",
  "native-hook",
+ "visibility",
 ]
 
 [[package]]

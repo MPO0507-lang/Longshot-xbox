@@ -1,4 +1,5 @@
 //! The read-only box-against-view kernel and its unwired hook for offline checks.
+#![cfg(feature = "fake")]
 #![allow(unsafe_code)]
 
 mod layout;
@@ -101,9 +102,9 @@ fn answer(cx: &mut SiteCx<'_, '_>) -> Result<u32, Reason> {
         return Err(Reason::Volume);
     }
 
-    // Each guest read is one the routine itself makes for this input (the kit's SPEC.md, sections 2 and 3; audited: 0
-    // bytes the routine does not read, beyond the page-level rule in native-hook's README), made once
-    // the routine is sure to make it: the box word; when it is set, `Vmin` and `Bmax`, then `Vmax` and `Bmin` unless
+    // Each copied span stays on pages the routine reads for this input (SPEC.md, sections 2 and 3). A plane copy
+    // includes the bytes between its fields. Each span is copied at the step that needs it: the box word; when it is
+    // set, `Vmin` and `Bmax`, then `Vmax` and `Bmin` unless
     // those two cull; the count once the volume's box keeps the model's; the model's box when there are planes; each
     // plane once every plane before it has kept the box. Bytes not read yet stay zeros in the local copies.
     let mut volume = [0; VOLUME_BYTES as usize];

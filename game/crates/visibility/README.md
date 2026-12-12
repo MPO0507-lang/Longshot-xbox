@@ -1,5 +1,7 @@
 # Visibility
 
+The `fake` feature builds the kernel and its hook for the crate's offline tests.
+
 The native box-against-view test is slower (64.40 against 10.53 ns a call, through the production hook), left unwired.
 The kernel alone takes 2.74 ns against main's 14.85 ns a call (the kit's paired bench, main's own object at 0ffba5481),
 which is what a direct call would cost. The hook timing (2026-12-09, main's base build at 0ffba5481) ran main's lift,
