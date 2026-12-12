@@ -2545,6 +2545,9 @@ fog_sky_scattering_percent = 150
         let now = d.snapshot();
         assert_eq!([now.sim_turf_actor_blades, now.sim_turf_actor_reach, now.sim_turf_actor_fade_start], [80, 50, 15]);
         let restarted = next_start(&d);
+        assert_eq!(restarted.line(sim_turf::PRESET).as_deref(), Some("8"));
+        assert_eq!(restarted.line(sim_turf::ROWS[0]).as_deref(), Some("73"));
+        assert_eq!(next_start(&restarted).line(sim_turf::ROWS[0]).as_deref(), Some("73"));
         let now = restarted.snapshot();
         assert_eq!([now.sim_turf_actor_blades, now.sim_turf_actor_reach, now.sim_turf_actor_fade_start], [90, 50, 15]);
     }

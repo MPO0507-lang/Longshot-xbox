@@ -379,22 +379,20 @@ pub(crate) fn write_preserving(
     inactive: &Table,
 ) -> String {
     let fill = preset_fill(doc);
-    // Auto has no preset line. Do not leave a shadowed manual slider for legacy migration to infer on restart.
-    let auto_turf = doc.value_text(api::settings::sim_turf::PRESET) == Some("8");
     let mut tables: BTreeMap<String, Table> = BTreeMap::new();
     for key in doc.keys() {
         let Some(text) = doc.value_text(key) else { continue };
         // (a line at what the preset sets, a setting's or an undeclared one's like `memory_budget`: the preset's)
-        if (auto_turf && api::settings::sim_turf::ROWS.contains(&key))
-            || NOT_KEPT.contains(&key)
-            || text.contains(['\n', '\r'])
-            || fill.get(key).is_some_and(|f| f == text)
-        {
+        if NOT_KEPT.contains(&key) || text.contains(['\n', '\r']) || fill.get(key).is_some_and(|f| f == text) {
             continue;
         }
         let (table, value) = match schema.owner(key) {
             Some(Owner { mod_id, decl: Some(d) }) => {
-                if is_default(key, d, text) {
+                // Keep Auto explicit beside a saved slider. Otherwise legacy migration would infer a manual
+                // preset from the value underneath a run-only override on the next launch.
+                let keep_auto = key == api::settings::sim_turf::PRESET
+                    && api::settings::sim_turf::ROWS.iter().any(|row| doc.value_text(row).is_some());
+                if !keep_auto && is_default(key, d, text) {
                     continue;
                 }
                 (mod_id.clone(), encode(d, text))
