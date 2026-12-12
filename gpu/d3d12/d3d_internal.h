@@ -521,6 +521,9 @@ bool inplace_current(ID3D12Resource* buf, uint64_t lo, uint64_t hi);
 /// (replay_mu) the game's pools in the page table's windows opened in place, those that came since the last call: the page table
 /// reaches them all
 void pools_open_all();
+/// The thread that opens them ahead of the replay as the game makes them (pools_ahead.h), once the device is made;
+/// RX_D3D12_POOLS_AHEAD=0: none, the replay opens each before its next draw
+void pools_ahead_start();
 /// (replay_mu, at each present after draws_frame_end) The pools opened in place the game freed since retired, and those retired
 /// long enough closed: 30 s after (2 s while the system memory DXGI counts is past 85 % of its budget), once the GPU passed them.
 /// RX_D3D12_KEEP_RETIRED=1: kept for the session, as before; =0: closed without the wait. A line every 600 presents

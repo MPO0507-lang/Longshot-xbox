@@ -4,6 +4,7 @@
 // draws with from copies (d3d_draw.cpp's upload ring); the pools opened in place (OpenExistingHeapFromAddress1, which dxprobe
 // measured) come with the storage buffers.
 #include "d3d_internal.h"
+#include "pools_ahead.h"
 
 #include "../vk/page_table_census.h"   // (the page table's windows, as the shaders read it)
 #include "../vk/retired_give_back.h"   // (when a retired pool closes: as the Vulkan back end's retired imports go back)
@@ -12,8 +13,12 @@
 #include <array>
 #include <chrono>
 #include <cstring>
+#include <iterator>
 #include <map>
+#include <mutex>
 #include <shared_mutex>
+#include <thread>
+#include <unordered_map>
 
 namespace d3d {
 namespace {
@@ -291,8 +296,7 @@ std::vector<uint64_t> unsettled;                   // (replay_mu) the starts of 
 uint64_t closing_bytes = 0;                        // (replay_mu) those whose entries went, until the GPU passes them
 int64_t closed_n = 0, taken_back = 0;              // (replay_mu) since the start
 uint64_t closed_bytes = 0;
-Ref<ID3D12Device13> dev13;
-bool dev13_tried = false;
+Ref<ID3D12Device13> dev13;                          // (dev13_have made it: any thread)
 constexpr uint64_t kOpenAlign = 64 * 1024;
 uint64_t opening_lo = 0, opening_hi = 0;   // (opened_mu) the pool open_pool opens now, from before its commit to its entry in opened
 
@@ -324,6 +328,11 @@ struct Cover {
     }
 };
 Cover cover;
+
+/// The pools a thread opened before the replay came to them (pools_ahead_main, at the file's end). Each is counted in cover from
+/// before its pages commit until the replay has it, or until its heap is released
+pools_ahead::Ahead<Opened> ahead;
+std::atomic<int64_t> ahead_n{0}, ahead_taken{0}, ahead_dropped{0};   // since the start: opened so, the replay's since, the game's freed first
 
 /// Whether retired pools are kept for the session, closed at once, or closed after the wait (gpu/vk/retired_give_back.h): the
 /// wait on every card, as the Vulkan back end's on Windows AMD and Intel (its NVIDIA's at once is not measured here).
@@ -439,14 +448,63 @@ void pages_unmap(const Opened& o) {
     }
 }
 
-/// The pool [lo, hi) opened (replay_mu held; null: it did not, and why is logged)
-Opened* open_pool(uint64_t lo, uint64_t hi) {
-    if (!dev13_tried) {
-        dev13_tried = true;
+/// The device's ID3D12Device13, asked for once (any thread); false: the runtime has none
+bool dev13_have() {
+    static std::once_flag once;
+    std::call_once(once, [] {
         if (FAILED(dev.dev->QueryInterface(IID_PPV_ARGS(dev13.put()))))
             logf("d3d12: no ID3D12Device13 in this runtime: guest memory is not opened in place, storage buffers are copies");
+    });
+    return (bool)dev13;
+}
+
+/// o's heap over its pages [o.lo, o.hi) and its buffer (any thread; the range covered since before: inplace_covers). null, or why
+/// it did not open, with *hr. What opened stays in o: the caller releases it while the range is still covered
+const char* open_heap(Opened& o, HRESULT* hr) {
+    if (!host->guest_base() || o.hi > host->guest_size()) return "it is not in the guest window";
+    uint8_t* p = host->guest_base() + o.lo;   // (below 1 TB a pool's GPU address is its guest address)
+    for (int attempt = 0;; attempt++) {
+        if (!commit_reserved(p, o.hi - o.lo)) return "its pages did not commit";
+        if (FAILED(*hr = dev13->OpenExistingHeapFromAddress1(p, (SIZE_T)(o.hi - o.lo), IID_PPV_ARGS(o.heap.put()))))
+            return "OpenExistingHeapFromAddress1 refused it";
+        // (a free the host checked before the range was covered may decommit a page after commit_reserved: the heap is opened
+        // again over it, committed again)
+        uint8_t* first = nullptr;
+        DWORD state = 0;
+        const uint64_t bytes = not_committed(p, o.hi - o.lo, &first, &state);
+        if (!bytes) break;
+        static std::atomic<int> holes_told{0};
+        if (holes_told++ < 20)
+            logf("d3d12: pool %#llx-%#llx: %llu bytes from %#llx were decommitted as it opened (state %#lx): opened again",
+                 (unsigned long long)o.lo, (unsigned long long)o.hi, (unsigned long long)bytes,
+                 (unsigned long long)(o.lo + (uint64_t)(first - p)), (unsigned long)state);
+        o.heap.reset();
+        if (attempt >= 3) return "its pages were decommitted each time it opened";
     }
-    if (!dev13) return nullptr;
+    D3D12_RESOURCE_DESC rd{};
+    rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    rd.Width = o.hi - o.lo;
+    rd.Height = 1, rd.DepthOrArraySize = 1, rd.MipLevels = 1;
+    rd.SampleDesc.Count = 1;
+    rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    rd.Flags = D3D12_RESOURCE_FLAG_ALLOW_CROSS_ADAPTER | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+    if (FAILED(*hr = dev.dev->CreatePlacedResource(o.heap.get(), 0, &rd, D3D12_RESOURCE_STATE_COMMON, nullptr,
+                                                   IID_PPV_ARGS(o.buf.put()))))
+        return "no buffer could be placed in it";
+    return nullptr;
+}
+
+/// One opened ahead that the replay did not take, released (opened_mu not held; the GPU never had it): its buffer, its heap, and
+/// only then its pages left out of the counts, as pools_close does it
+void ahead_release(std::unique_ptr<Opened> o) {
+    o->buf.reset(), o->heap.reset();
+    std::unique_lock lk(opened_mu);
+    cover.add(o->lo, o->hi, -1);
+}
+
+/// The pool [lo, hi) opened (replay_mu held; null: it did not, and why is logged)
+Opened* open_pool(uint64_t lo, uint64_t hi) {
+    if (!dev13_have()) return nullptr;
     // (made again at the start of a pool the game freed, no larger, before that one closed: that one is taken back, its entries
     // made again where they went)
     const uint64_t end = (hi + kOpenAlign - 1) & ~(kOpenAlign - 1);
@@ -463,7 +521,14 @@ Opened* open_pool(uint64_t lo, uint64_t hi) {
         return back;
     }
     const auto t0 = std::chrono::steady_clock::now();
-    const uint64_t olo = lo & ~(kOpenAlign - 1), ohi = (hi + kOpenAlign - 1) & ~(kOpenAlign - 1);
+    const uint64_t olo = lo & ~(kOpenAlign - 1), ohi = end;
+    // (opened ahead already, or being so: waited for. From here to the end the thread leaves this pool alone)
+    struct Taking {
+        ~Taking() { ahead.taken(); }
+    } taking;
+    std::unique_ptr<Opened> small, o = ahead.take(lo, ohi, &small);
+    if (small) ahead_dropped++, ahead_release(std::move(small));
+    const bool was_ahead = o != nullptr;
     // (covered from here, before its pages are committed: the host zeroes the pages of it the game frees from now on rather than
     // decommitting them, inplace_covers. The game frees pages beside its pools as they are made, the 64 KB rounding's among them;
     // one decommitted after commit_reserved and before the heap took it was a hole in the heap, and a page fault in a draw later)
@@ -477,48 +542,15 @@ Opened* open_pool(uint64_t lo, uint64_t hi) {
             opening_lo = 0, opening_hi = 0;
         }
     } opening(olo, ohi);
-    // (o after the opening: its heap, if one opens, goes first on every way out, while the opening still covers its pages. A heap
-    // opened in place holds them, and the host's MEM_DECOMMIT of those the game frees is refused under it)
-    auto o = std::make_unique<Opened>();
-    o->lo = olo, o->hi = ohi;
-    uint8_t* p = host->guest_base() + o->lo;   // (below 1 TB a pool's GPU address is its guest address)
     const char* why = nullptr;
     HRESULT hr = S_OK;
-    if (!host->guest_base() || o->hi > host->guest_size()) why = "it is not in the guest window";
-    for (int attempt = 0; !why; attempt++) {
-        if (!commit_reserved(p, o->hi - o->lo)) {
-            why = "its pages did not commit";
-            break;
-        }
-        if (FAILED(hr = dev13->OpenExistingHeapFromAddress1(p, (SIZE_T)(o->hi - o->lo), IID_PPV_ARGS(o->heap.put())))) {
-            why = "OpenExistingHeapFromAddress1 refused it";
-            break;
-        }
-        // (a free the host checked before the range was covered may decommit a page after commit_reserved: the heap is opened
-        // again over it, committed again)
-        uint8_t* first = nullptr;
-        DWORD state = 0;
-        const uint64_t bytes = not_committed(p, o->hi - o->lo, &first, &state);
-        if (!bytes) break;
-        static std::atomic<int> holes_told{0};
-        if (holes_told++ < 20)
-            logf("d3d12: pool %#llx-%#llx: %llu bytes from %#llx were decommitted as it opened (state %#lx): opened again",
-                 (unsigned long long)o->lo, (unsigned long long)o->hi, (unsigned long long)bytes,
-                 (unsigned long long)(o->lo + (uint64_t)(first - p)), (unsigned long)state);
-        o->heap.reset();
-        if (attempt >= 3) why = "its pages were decommitted each time it opened";
-    }
-    if (!why) {
-        D3D12_RESOURCE_DESC rd{};
-        rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-        rd.Width = o->hi - o->lo;
-        rd.Height = 1, rd.DepthOrArraySize = 1, rd.MipLevels = 1;
-        rd.SampleDesc.Count = 1;
-        rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-        rd.Flags = D3D12_RESOURCE_FLAG_ALLOW_CROSS_ADAPTER | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-        if (FAILED(hr = dev.dev->CreatePlacedResource(o->heap.get(), 0, &rd, D3D12_RESOURCE_STATE_COMMON, nullptr,
-                                                      IID_PPV_ARGS(o->buf.put()))))
-            why = "no buffer could be placed in it";
+    // (own after the opening: its heap, if one opens, goes first on every way out, while the opening still covers its pages. A
+    // heap opened in place holds them, and the host's MEM_DECOMMIT of those the game frees is refused under it)
+    std::unique_ptr<Opened> own = std::move(o);
+    if (!own) {
+        own = std::make_unique<Opened>();
+        own->lo = olo, own->hi = ohi;
+        why = open_heap(*own, &hr);
     }
     // (RenderDoc in the process: the buffer stays mapped. Its capture takes what the CPU writes into mapped memory at each submit,
     // and a heap opened in place is not mapped otherwise: a capture at the save took none of the game's writes into its pools,
@@ -527,13 +559,13 @@ Opened* open_pool(uint64_t lo, uint64_t hi) {
         void* mapped = nullptr;
         const D3D12_RANGE none{0, 0};
         static bool map_told;
-        if (FAILED(hr = o->buf->Map(0, &none, &mapped)) && !map_told)
+        if (FAILED(hr = own->buf->Map(0, &none, &mapped)) && !map_told)
             map_told = true, logf("d3d12: pool %#llx could not be mapped (%#lx): a RenderDoc capture misses the game's writes into it",
                                   (unsigned long long)lo, (unsigned long)hr);
     }
     const auto took = std::chrono::steady_clock::now() - t0;
     const double ms = std::chrono::duration<double, std::milli>(took).count();
-    work_add(kWorkPoolOpen, std::chrono::duration_cast<std::chrono::nanoseconds>(took).count(), (int64_t)(o->hi - o->lo));
+    work_add(kWorkPoolOpen, std::chrono::duration_cast<std::chrono::nanoseconds>(took).count(), (int64_t)(own->hi - own->lo));
     static int told;
     if (why) {
         open_refused[lo] = hi;
@@ -542,16 +574,18 @@ Opened* open_pool(uint64_t lo, uint64_t hi) {
                  (unsigned long long)lo, (double)(hi - lo) / 1048576.0, why, (unsigned long)hr);
         return nullptr;
     }
-    if (told++ < 32)
+    if (was_ahead) ahead_taken++;
+    else if (told++ < 32)
         logf("d3d12: pool %#llx (%.1f MB) opened in place in %.1f ms", (unsigned long long)lo, (double)(hi - lo) / 1048576.0, ms);
-    name_object(o->heap.get(), "guest pool %#llx-%#llx, opened in place", (unsigned long long)o->lo, (unsigned long long)o->hi);
-    name_object(o->buf.get(), "guest pool %#llx-%#llx", (unsigned long long)o->lo, (unsigned long long)o->hi);
-    o->pool_lo = lo;
-    pages_map(*o, lo, hi);
+    name_object(own->heap.get(), "guest pool %#llx-%#llx, opened in place", (unsigned long long)own->lo, (unsigned long long)own->hi);
+    name_object(own->buf.get(), "guest pool %#llx-%#llx", (unsigned long long)own->lo, (unsigned long long)own->hi);
+    own->pool_lo = lo;
+    pages_map(*own, lo, hi);
     std::unique_lock lk(opened_mu);
-    Opened* raw = o.get();
+    Opened* raw = own.get();
     cover.add(raw->lo, raw->hi, 1);
-    opened_all.push_back(std::move(o));
+    if (was_ahead) cover.add(raw->lo, raw->hi, -1);   // (counted since before it opened)
+    opened_all.push_back(std::move(own));
     opened_set(lo, raw);
     return raw;
 }
@@ -813,10 +847,11 @@ void pools_present(int64_t number) {
         }
         for (const Opened* o : retired) retired_bytes += o->hi - o->lo;
         logf("d3d12: pools opened in place: %zu in use (%.1f MB), %zu retired (%.1f MB, %.1f MB of them closing as the GPU passes "
-             "them); %lld closed (%.1f MB), %lld taken back; page views: %lld made, %lld given back and free%s",
+             "them); %lld closed (%.1f MB), %lld taken back; opened ahead of the replay: %lld, %lld of them taken, %lld freed "
+             "first; page views: %lld made, %lld given back and free%s",
              n, (double)bytes / 1048576.0, retired.size(), (double)retired_bytes / 1048576.0, (double)closing_bytes / 1048576.0,
-             (long long)closed_n, (double)closed_bytes / 1048576.0, (long long)taken_back, (long long)page_views_used(),
-             (long long)page_views_free(), mode == retired_give_back::Mode::KEEP ? " (RX_D3D12_KEEP_RETIRED=1: kept)" : "");
+             (long long)closed_n, (double)closed_bytes / 1048576.0, (long long)taken_back, (long long)ahead_n.load(),
+             (long long)ahead_taken.load(), (long long)ahead_dropped.load(), (long long)page_views_used(), (long long)page_views_free(), mode == retired_give_back::Mode::KEEP ? " (RX_D3D12_KEEP_RETIRED=1: kept)" : "");
     }
 }
 
@@ -826,6 +861,90 @@ void ub_update(uint64_t value, uint64_t dst, uint64_t n, const void* data) {
     prune();
     overlays.push_back({value, dst, std::vector<uint8_t>(b, b + n)});
     ub_lo = std::min(ub_lo, dst), ub_hi = std::max(ub_hi, dst + n);
+}
+
+// ---------------------------------------------------------------- the pools opened ahead
+
+// (pools_ahead.h) A thread looks at the game's pool table as it changes and opens the pools that came, those pools_open_all would
+// open before the next draw: the game makes them 10 to 100 ms earlier while an area loads, and 1,857 of them before the first
+// draw. What the replay does not take because the game freed it first is released here
+namespace {
+
+/// (opened_mu held) Whether the replay has the pool [lo, end) opened, or one retired there that it would take back
+bool opened_there(const std::unordered_map<uint64_t, uint64_t>& starts, uint64_t lo, uint64_t end) {
+    if (const auto it = opened.find(lo); it != opened.end() && it->second->hi >= end) return true;
+    const auto it = starts.find(lo);
+    return it != starts.end() && it->second >= end;
+}
+
+void pools_ahead_main() {
+    thread_named(L"pools");
+    std::vector<Pool> all, seen, came;
+    std::vector<std::unique_ptr<Opened>> gone;
+    std::unordered_map<uint64_t, uint64_t> starts;   // (of those opened, the retired too: the furthest end at each start)
+    const auto before = [](const Pool& a, const Pool& b) { return a.lo != b.lo ? a.lo < b.lo : a.hi < b.hi; };
+    const auto round_up = [](uint64_t hi) { return (hi + kOpenAlign - 1) & ~(kOpenAlign - 1); };
+    for (uint32_t done = 0; !dev.lost; Sleep(1)) {
+        const uint32_t g = host->maps_generation();
+        if (g == done) continue;
+        done = g;
+        pools_refresh();
+        {
+            std::shared_lock lk(pools_mu);
+            all = pools;
+        }
+        std::sort(all.begin(), all.end(), before);   // (pools is by start alone)
+        // (first what the game freed, or made again larger: its pages go back)
+        gone.clear();
+        ahead.drop(&gone, [&](uint64_t lo, uint64_t hi) {
+            auto it = std::upper_bound(all.begin(), all.end(), lo, [](uint64_t a, const Pool& p) { return a < p.lo; });
+            return it != all.begin() && (--it)->lo == lo && round_up(it->hi) <= hi;   // (the largest there)
+        });
+        for (auto& o : gone) ahead_dropped++, ahead_release(std::move(o));
+        came.clear();
+        std::set_difference(all.begin(), all.end(), seen.begin(), seen.end(), std::back_inserter(came), before);
+        seen.swap(all);
+        if (came.empty()) continue;
+        starts.clear();
+        {
+            std::shared_lock lk(opened_mu);
+            for (const auto& o : opened_all) {
+                uint64_t& e = starts[o->pool_lo];
+                e = std::max(e, o->hi);
+            }
+        }
+        for (const Pool& p : came) {
+            if (dev.lost) return;
+            if (p.lo >= kVirtualBase || mkwvk::page_table_outside(p.lo, p.hi) == p.hi - p.lo) continue;   // (as pools_open_all)
+            if (!ahead.begin(p.lo)) continue;
+            const uint64_t end = round_up(p.hi);
+            std::unique_ptr<Opened> o;
+            {
+                std::unique_lock lk(opened_mu);   // (after begin: a pool the replay opened before it is there by now)
+                if (!opened_there(starts, p.lo, end)) {
+                    o = std::make_unique<Opened>();
+                    o->lo = p.lo & ~(kOpenAlign - 1), o->hi = end, o->pool_lo = p.lo;
+                    cover.add(o->lo, o->hi, 1);   // (from before its pages commit: open_pool's Opening)
+                }
+            }
+            HRESULT hr = S_OK;
+            if (o && open_heap(*o, &hr)) ahead_release(std::move(o));   // (the replay tries again, and says why)
+            if (o) ahead_n++;
+            ahead.finish(p.lo, std::move(o));
+        }
+    }
+}
+
+}  // namespace
+
+void pools_ahead_start() {
+    const char* v = getenv("RX_D3D12_POOLS_AHEAD");
+    if ((v && *v && !env_on("RX_D3D12_POOLS_AHEAD")) || env_on("RX_D3D12_NO_INPLACE") || !dev13_have()) {
+        logf("d3d12: the game's pools are opened in place by the replay alone");
+        return;
+    }
+    std::thread(pools_ahead_main).detach();   // (Longshot ends in ExitProcess: nothing joins it)
+    logf("d3d12: the game's pools are opened in place ahead of the replay, on a thread of their own (RX_D3D12_POOLS_AHEAD=0: by the replay)");
 }
 
 }  // namespace d3d

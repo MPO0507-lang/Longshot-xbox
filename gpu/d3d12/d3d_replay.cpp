@@ -1190,6 +1190,7 @@ void watcher() {
 void replay_start() {
     std::thread(retirer).detach();
     std::thread(watcher).detach();
+    pools_ahead_start();
 }
 
 uint64_t push_value() { return pushed.fetch_add(1) + 1; }

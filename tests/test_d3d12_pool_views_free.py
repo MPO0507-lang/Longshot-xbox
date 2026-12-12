@@ -91,6 +91,7 @@ HEAD = r"""
 static inline void _mm_sfence() {}
 #endif
 #include "page_table_census.h"
+#include "pools_ahead.h"         // (those a thread opened before: none here)
 #include "retired_give_back.h"   // (the fix's: when a retired pool closes)
 
 typedef unsigned long DWORD;
@@ -837,7 +838,7 @@ def build(cxx, parts, folder, name):
     cpp, exe = folder / (name + ".cpp"), folder / (name + ".exe")
     cpp.write_text(HEAD % parts + MODEL, encoding="utf-8")
     r = subprocess.run([cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-Wno-unused-parameter",
-                        "-Wno-unused-variable", "-Wno-unused-const-variable", "-Wno-unused-but-set-variable", "-I", str(VK),
+                        "-Wno-unused-variable", "-Wno-unused-const-variable", "-Wno-unused-but-set-variable", "-I", str(VK), "-I", str(MEMORY.parent),
                         str(cpp), "-o", str(exe)] + (["-static"] if os.name == "nt" else ["-pthread"]),
                        creationflags=flags, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600)
     return (exe, "") if r.returncode == 0 else (None, r.stdout + r.stderr)

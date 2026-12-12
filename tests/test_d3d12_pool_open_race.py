@@ -8,7 +8,7 @@ them. A pool was covered only once it was open, so a page freed while it opened 
 it as a hole (the debug layer's error 1112, "protection 0"), and a draw reading it later removed the device with a page fault (three
 runs of three over Zora River, 15 to 40 s after walking on).
 
-open_pool, commit_reserved, inplace_covers (and not_committed, where the source has it) are cut out of d3d_memory.cpp and run here
+open_pool, open_heap, commit_reserved, inplace_covers (and not_committed, where the source has it) are cut out of d3d_memory.cpp and run here
 on a made-up guest window whose pages are reserved or committed, with what the game does while the heap is opened modelled in the
 stand-in for OpenExistingHeapFromAddress1, which takes the pages as they are then:
   - the game frees a page of the pool's rounding as it opens (its free asks inplace_covers then): no hole, the page zeroed;
@@ -56,6 +56,7 @@ HARNESS = r"""
 #include <mutex>
 #include <shared_mutex>
 #include <vector>
+#include "pools_ahead.h"         // (those a thread opened before: gpu/d3d12)
 #include "retired_give_back.h"   // (the pools retired, closed and taken back: gpu/vk)
 
 typedef unsigned long DWORD;
@@ -288,6 +289,38 @@ int main() {
         CHECK(!o, "a pool whose buffer could not be placed is not opened");
         CHECK(heaps_released == before + 1, "its heap is released (%%d)", heaps_released - before);
     }
+    {   // opened ahead on the thread (pools_ahead_main's steps): the replay takes it with no second open, and it stays covered
+        start(0xE0000, 0xEA000);
+        CHECK(ahead.begin(0xE0000), "the thread may open a pool nothing opened");
+        auto mine = std::make_unique<Opened>();
+        mine->lo = 0xE0000, mine->hi = 0xF0000, mine->pool_lo = 0xE0000;
+        cover.add(mine->lo, mine->hi, 1);
+        on_open = [](int n) { if (n == 1) game_frees(0xEA000, 0xEB000); };
+        HRESULT hr = S_OK;
+        CHECK(!open_heap(*mine, &hr) && !mine->heap->hole, "a page the game freed as the thread opened the pool is a hole in its heap");
+        ahead.finish(0xE0000, std::move(mine));
+        on_open = nullptr;
+        game_frees(0xE4000, 0xE5000);
+        CHECK(page_state[0xE4] == MEM_COMMIT, "a page freed in a pool opened ahead, not taken yet, is zeroed, not decommitted");
+        const int opened_before = opens;
+        const Opened* o = open_pool(0xE0000, 0xEA000);
+        CHECK(o && o->heap && opens == opened_before, "the replay takes the pool opened ahead, and opens nothing");
+        game_frees(0xE5000, 0xE6000);
+        CHECK(page_state[0xE5] == MEM_COMMIT, "a page freed in a pool the replay took is zeroed, not decommitted");
+    }
+    {   // opened ahead, then made again larger by the game: the replay opens the larger one, and the small one's heap goes covered
+        start(0x10000, 0x2A000);
+        ahead.begin(0x10000);
+        auto mine = std::make_unique<Opened>();
+        mine->lo = 0x10000, mine->hi = 0x20000, mine->pool_lo = 0x10000;
+        cover.add(mine->lo, mine->hi, 1);
+        HRESULT hr = S_OK;
+        open_heap(*mine, &hr);
+        ahead.finish(0x10000, std::move(mine));
+        const int before = heaps_released;
+        const Opened* o = open_pool(0x10000, 0x2A000);
+        CHECK(o && o->hi == 0x30000 && heaps_released == before + 1, "a pool made again larger than it was opened ahead is opened whole");
+    }
     CHECK(!released_uncovered, "a heap opened in place released after its pages were left to the host's decommit (inplace_covers): "
           "%%d of %%d", released_uncovered, heaps_released);
     watch_releases = false;
@@ -312,7 +345,7 @@ def wiring(fails):
         fails.append("d3d_api.cpp: the host's guest_imported is inplace_covers")
     opens = sum(p.read_text(encoding="utf-8").count("OpenExistingHeapFromAddress1(") for p in sorted(D3D12.glob("*.cpp")))
     if opens != 1:
-        fails.append("gpu/d3d12: heaps are opened from guest memory in open_pool alone (%d calls)" % opens)
+        fails.append("gpu/d3d12: heaps are opened from guest memory in open_heap alone (%d calls)" % opens)
 
 
 def main():
@@ -326,7 +359,10 @@ def main():
     commit = block(src, "bool commit_reserved(uint8_t* p, uint64_t n) {")
     if "uint64_t not_committed(" in src:   # (open_pool's check of the pages it opened, where the source has it)
         commit += "\n" + block(src, "uint64_t not_committed(uint8_t* p, uint64_t n, uint8_t** first, DWORD* state) {")
-    code = HARNESS % {"globals": globals_, "commit": commit, "open": block(src, "Opened* open_pool(uint64_t lo, uint64_t hi) {"),
+    opening = "\n".join(block(src, marker) for marker in (
+        "bool dev13_have() {", "const char* open_heap(Opened& o, HRESULT* hr) {", "void ahead_release(std::unique_ptr<Opened> o) {",
+        "Opened* open_pool(uint64_t lo, uint64_t hi) {"))
+    code = HARNESS % {"globals": globals_, "commit": commit, "open": opening,
                       "covers": block(src, "bool inplace_covers(uint64_t lo, uint64_t hi) {")}
     static = ["-static"] if os.name == "nt" else ["-pthread"]   # (-static: llvm-mingw's C++ runtime is a DLL off PATH)
     with tempfile.TemporaryDirectory(prefix="d3d12-pool-open-") as temporary:
@@ -334,7 +370,7 @@ def main():
         (folder / "pool_open_test.cpp").write_text(code, encoding="utf-8")
         exe = folder / "d3d12_pool_open_test.exe"
         if run([args.cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-Wno-unused-parameter",
-                "-I", str(ROOT / "gpu" / "vk"), str(folder / "pool_open_test.cpp"), "-o", str(exe)] + static):
+                "-I", str(ROOT / "gpu" / "vk"), "-I", str(D3D12), str(folder / "pool_open_test.cpp"), "-o", str(exe)] + static):
             fails.append("open_pool and inplace_covers do not build")
         elif run([str(exe)]):
             fails.append("a pool opened in place takes a page the game frees as it opens, or lets its pages go under its heap")
