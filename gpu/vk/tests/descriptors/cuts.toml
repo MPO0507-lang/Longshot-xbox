@@ -310,3 +310,8 @@ between = ["void driver_bank_fill(", "    if (bank != 0) return;"]
 name = "keep_unchecked_bank_tail"
 replace = [["            c.size = n;", ""]]
 output = "the wider range returned a stale texture handle"
+
+[[bank_cache_range.mutant]]
+name = "skip_wider_bank_comparison"
+replace = [["c.bytes.size() >= n", "c.size >= n && c.bytes.size() >= n"]]
+output = "the wider read uploaded identical bytes again"

@@ -64,3 +64,21 @@ TEST_CASE("a shorter c2 comparison cannot confirm changed handles outside the pr
     CHECK_MESSAGE(handle == 41, "the wider range returned a stale texture handle");
     CHECK(range(&rec, cache, s, 64).at == longer.at);
 }
+
+TEST_CASE("a shorter c2 comparison keeps an unchanged wider upload") {
+    NvnState s;
+    Recording rec;
+    BankCache cache;
+    cache.at = UINT64_MAX;
+    s.tex[0][2] = 17;
+    const auto old = range(&rec, cache, s, 64);
+    REQUIRE(old.size == 64);
+    s.tex[0][4] = 41;  // slot 4 starts at byte 64, outside both reads
+    s.tex_gen[0] = ++s.bind_gen;
+    REQUIRE(range(&rec, cache, s, 48).at == old.at);
+    ++s.bind_gen;
+    const auto wider = range(&rec, cache, s, 64);
+    REQUIRE(wider.size == 64);
+    CHECK_MESSAGE(wider.at == old.at, "the wider read uploaded identical bytes again");
+    CHECK(rec.used == 64);
+}
