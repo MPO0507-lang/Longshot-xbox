@@ -631,32 +631,42 @@ fn decode_name(d: &api::settings::SettingDecl, v: &toml::Value) -> Option<String
 
 impl TomlFile {
     fn raw_upscaler(&self, tables: &toml::Table) -> Option<(host_sys::upscaler_spec::Upscaler, bool)> {
-        let v = tables.values().filter_map(toml::Value::as_table).find_map(|t| t.get("dlss"))?;
-        match v {
-            toml::Value::String(s) => host_sys::upscaler_legacy_codec::parse_upscaler_override(s).ok(),
-            toml::Value::Integer(n) => host_sys::upscaler_legacy_codec::parse_upscaler_override(&n.to_string()).ok(),
-            _ => None,
-        }
+        tables
+            .values()
+            .filter_map(toml::Value::as_table)
+            .filter_map(|t| t.get("dlss"))
+            .filter_map(|v| match v {
+                toml::Value::String(s) => host_sys::upscaler_legacy_codec::parse_upscaler_override(s).ok(),
+                toml::Value::Integer(n) => {
+                    host_sys::upscaler_legacy_codec::parse_upscaler_override(&n.to_string()).ok()
+                }
+                _ => None,
+            })
+            .next_back()
     }
 
     fn raw_resolution_twelfth(&self, tables: &toml::Table) -> i64 {
-        let Some(v) = tables.values().filter_map(toml::Value::as_table).find_map(|t| t.get("resolution")) else {
-            return 0;
-        };
-        match v {
-            toml::Value::Integer(n) => {
-                i64::from(host_sys::upscaler_legacy_codec::parse_resolution_override(&n.to_string()).unwrap_or(0))
-            }
-            toml::Value::String(s) => {
-                i64::from(host_sys::upscaler_legacy_codec::parse_resolution_override(s).unwrap_or(0))
-            }
-            _ => 0,
-        }
+        tables
+            .values()
+            .filter_map(toml::Value::as_table)
+            .filter_map(|t| t.get("resolution"))
+            .filter_map(|v| match v {
+                toml::Value::Integer(n) => {
+                    host_sys::upscaler_legacy_codec::parse_resolution_override(&n.to_string()).ok().map(i64::from)
+                }
+                toml::Value::String(s) => {
+                    host_sys::upscaler_legacy_codec::parse_resolution_override(s).ok().map(i64::from)
+                }
+                _ => None,
+            })
+            .next_back()
+            .unwrap_or(0)
     }
 
     fn table_for(&self, tables: &toml::Table, key: &str) -> String {
         tables
             .iter()
+            .rev()
             .filter(|(id, _)| self.pack.is_none() || api::settings::pack::shared(id))
             .find(|(_, t)| t.as_table().is_some_and(|t| t.contains_key(key)))
             .map(|(n, _)| n.clone())
@@ -687,6 +697,7 @@ impl OptionsFile for TomlFile {
         }
         let v = tables
             .iter()
+            .rev()
             .filter(|(id, _)| self.pack.is_none() || api::settings::pack::shared(id))
             .filter_map(|(_, t)| t.as_table())
             .find_map(|t| t.get(key))?;
@@ -947,5 +958,45 @@ mod tests {
         let reopened = TomlFile::open(&p_coupled, None);
         assert_eq!(reopened.line("dlss").as_deref(), Some("1"));
         assert_eq!(reopened.line("resolution").as_deref(), Some("8"));
+
+        // F15: Last-occurrence rule across multiple tables. When an earlier table ([lines]) has dlss = "nvidia-dlss"
+        // and a later table (["system/graphics"]) shadows it with dlss = "nvidia-dlaa", reads follow the later table
+        // and changing resolution updates that later table instead of leaving the Native AA name intact.
+        let p_shadow = s.write(
+            "settings_shadowed.toml",
+            "[lines]\ndlss = \"nvidia-dlss\"\nresolution = 3\n\n[\"system/graphics\"]\ndlss = \"nvidia-dlaa\"\n",
+        );
+        let fs = TomlFile::open(&p_shadow, None);
+        assert_eq!(fs.line("dlss").as_deref(), Some("1"));
+        assert_eq!(fs.line("resolution").as_deref(), Some("12"), "later nvidia-dlaa table shadows earlier nvidia-dlss");
+        fs.set_line("resolution", "8");
+        assert!(fs.save().unwrap());
+        let ts: toml::Table = std::fs::read_to_string(&p_shadow).unwrap().parse().unwrap();
+        assert_eq!(
+            ts["system/graphics"]["dlss"].as_str(),
+            Some("nvidia-dlss"),
+            "later table's nvidia-dlaa must be demoted",
+        );
+        assert_eq!(ts["lines"]["resolution"].as_integer(), Some(3));
+        let reopened_shadow = TomlFile::open(&p_shadow, None);
+        assert_eq!(reopened_shadow.line("dlss").as_deref(), Some("1"));
+        assert_eq!(reopened_shadow.line("resolution").as_deref(), Some("8"));
+        reopened_shadow.set_line("resolution", "6");
+        assert!(reopened_shadow.save().unwrap());
+        let ts2: toml::Table = std::fs::read_to_string(&p_shadow).unwrap().parse().unwrap();
+        assert_eq!(ts2["system/graphics"]["dlss"].as_str(), Some("nvidia-dlss"));
+        assert_eq!(ts2["lines"]["resolution"].as_integer(), Some(4), "50% written as legacy 4 in existing table");
+        let reopened_shadow2 = TomlFile::open(&p_shadow, None);
+        assert_eq!(reopened_shadow2.line("dlss").as_deref(), Some("1"));
+        assert_eq!(reopened_shadow2.line("resolution").as_deref(), Some("6"));
+
+        // Conversely, an earlier nvidia-dlaa shadowed by a later nvidia-dlss must not force 100%.
+        let p_shadow_off = s.write(
+            "settings_shadowed_off.toml",
+            "[lines]\ndlss = \"nvidia-dlaa\"\n\n[\"system/graphics\"]\ndlss = \"nvidia-dlss\"\nresolution = 3\n",
+        );
+        let fso = TomlFile::open(&p_shadow_off, None);
+        assert_eq!(fso.line("dlss").as_deref(), Some("1"));
+        assert_eq!(fso.line("resolution").as_deref(), Some("8"), "later nvidia-dlss overrides earlier nvidia-dlaa");
     }
 }

@@ -23,9 +23,10 @@ const MAX_PASSES: u32 = 10;
 const PRESETS: [(&str, &str); 4] =
     [("720p", "1280x720"), ("1080p", "1920x1080"), ("1440p", "2560x1440"), ("4k", "3840x2160")];
 
-/// A preset's LONGSHOT_SET entries (system/graphics's mod.toml; a choice by its index in its `options`): the
-/// output size through `output_res` (the host reads its line, a size as `WxH`, host/nn_applet.c; `custom_output_size` is
-/// the menu's text box alone), `dlss` 6 "Off (no upscaling)", `resolution` 1 "100%". V-Sync and the cap: [`EVERY_RUN`].
+/// A preset's LONGSHOT_SET entries (system/graphics's mod.toml; a choice by its index in its `options`, or its codec's
+/// value for `dlss`/`resolution`): the output size through `output_res` (the host reads its line, a size as `WxH`,
+/// host/nn_applet.c; `custom_output_size` is the menu's text box alone), `dlss` "off-no-upscaling" ("Off (no upscaling)"),
+/// `resolution` 1 (legacy 100%, decoded by `Codec::Resolution`). V-Sync and the cap: [`EVERY_RUN`].
 fn preset_entries(size: &str) -> Vec<String> {
     [
         format!("output_res={size}"),
@@ -709,8 +710,36 @@ mod tests {
             let m = api::manifest::parse_toml(&text, api::manifest::Reader::System).unwrap();
             let s = m.settings.iter().find(|s| s.id == key).unwrap_or_else(|| panic!("{id}:{key}"));
             let api::manifest::setting::SettingType::Choice { options } = &s.kind else { panic!("{key}: a choice") };
-            let n: usize = set[&(id.to_string(), key.to_string())].parse().unwrap();
-            assert_eq!(options.get(n).map(String::as_str), Some(label), "{id}:{key}={n}");
+            let raw = &set[&(id.to_string(), key.to_string())];
+            let got = match s.native.codec {
+                api::settings::Codec::Upscaler => {
+                    options.iter().find(|o| api::settings::choice_name(o) == *raw).map(String::as_str)
+                }
+                api::settings::Codec::Resolution => {
+                    // Legacy resolution IDs (1 = 100% = 12/12) or percent labels decode via Codec::Resolution.
+                    let twelfth: Option<i64> = match raw.as_str() {
+                        "1" => Some(12),
+                        "2" => Some(9),
+                        "3" => Some(8),
+                        "4" => Some(6),
+                        "5" => Some(4),
+                        "6" => Some(7),
+                        "7" => Some(10),
+                        "8" => Some(11),
+                        "9" => Some(5),
+                        _ => None,
+                    };
+                    twelfth
+                        .and_then(|t| usize::try_from(t - s.native.first).ok())
+                        .and_then(|n| options.get(n).map(String::as_str))
+                        .or_else(|| options.iter().find(|o| o.as_str() == raw.as_str()).map(String::as_str))
+                }
+                _ => {
+                    let n: usize = raw.parse().unwrap();
+                    options.get(n).map(String::as_str)
+                }
+            };
+            assert_eq!(got, Some(label), "{id}:{key}={raw}");
         }
         // (the toggles: on or off as meant)
         for (id, key, on) in [

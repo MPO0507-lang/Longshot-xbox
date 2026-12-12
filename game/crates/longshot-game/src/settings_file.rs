@@ -543,9 +543,7 @@ pub(crate) fn read_profile(text: &str, schema: &Schema, inactive: Option<&mut Ta
                 Some(Owner { decl: Some(d), .. }) if d.native.codec == Codec::Upscaler => match v {
                     Value::String(s) => match host_sys::upscaler_legacy_codec::parse_upscaler_name(s) {
                         Ok((u, is_aa)) => {
-                            if is_aa {
-                                forced_native_aa = true;
-                            }
+                            forced_native_aa = is_aa;
                             (u as u8).to_string()
                         }
                         Err(why) => {

@@ -405,4 +405,20 @@ fn upscaler_coupled_native_aa_round_trips_toml_overrides_and_presets() {
         vec![("dlss".to_owned(), "7".to_owned())],
         "losing --settings Native AA must not force 100%"
     );
+
+    // F15: Last-occurrence rule for shadowed tables: an earlier nvidia-dlaa shadowed by a later nvidia-dlss
+    // must not force 100%, while a later nvidia-dlaa must.
+    let shadowed_off =
+        read("[lines]\ndlss = \"nvidia-dlaa\"\n\n[\"system/graphics\"]\ndlss = \"nvidia-dlss\"\nresolution = 3\n", &s)
+            .expect("TOML");
+    assert!(!shadowed_off.forced_native_aa);
+    assert_eq!(shadowed_off.doc.value_text("dlss"), Some("1"));
+    assert_eq!(shadowed_off.doc.value_text("resolution"), Some("8"));
+
+    let shadowed_on =
+        read("[lines]\ndlss = \"nvidia-dlss\"\nresolution = 3\n\n[\"system/graphics\"]\ndlss = \"nvidia-dlaa\"\n", &s)
+            .expect("TOML");
+    assert!(shadowed_on.forced_native_aa);
+    assert_eq!(shadowed_on.doc.value_text("dlss"), Some("1"));
+    assert_eq!(shadowed_on.doc.value_text("resolution"), Some("12"));
 }
