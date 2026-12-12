@@ -515,7 +515,10 @@ mod tests {
         assert_eq!(pad_name(0, -1), "Bottom button");
         assert_eq!(pad_name(0, 0), "B", "the Switch's");
         assert_eq!(pad_name(15, 2), "L2", "a PlayStation 4's");
-        assert_eq!(pad_name(18, 1), "L4", "a paddle, the same on all");
+        assert_eq!((pad_name(17, 0), pad_name(18, 0)), ("GR", "GL"), "the Switch 2 Pro Controller's back buttons");
+        assert_eq!(pad_name(18, 1), "L4", "a paddle, the same on every other");
+        assert_eq!(pad_name(18, -1), "L4", "no controller known: a paddle's usual name");
+        assert_eq!((pad_name(19, 0), pad_name(20, 0)), ("R5", "L5"), "a second pair");
         assert_eq!(pad_name(-1, 1), "None");
         assert_eq!(pad_name(0, PROMPT_KEYBOARD), "Bottom button", "the keyboard's: by place");
         assert_eq!(key_name(0x76).as_deref(), Some("F7"));
