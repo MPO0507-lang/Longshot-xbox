@@ -1,4 +1,4 @@
-//! The title screen's video and music (`longshot/title-screen`'s `setVideo` and `setMusic`): files served in place of
+//! The title screen's video and music (`game.titleMenu`'s `setVideo` and `setMusic`): files served in place of
 //! the game's while the game runs. The title plays one movie, [`VIDEO`] (a WebM of AV1, its pictures decoded by
 //! `host/nn_video.c`), and its music is the stream [`MUSIC`] beside it; each is opened when the title starts playing
 //! it, through the mods' layers (`longshot-game`'s `hos_mods_romfs`), which ask [`served`] first. So a change shows the
