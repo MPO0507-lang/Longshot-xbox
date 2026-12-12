@@ -726,6 +726,21 @@ TEST_CASE("a staging file left behind by an earlier run does not fail the Commit
   f.unmount();
 }
 
+TEST_CASE("a staging name that is a hard link to another save file leaves that file intact") {
+  Fs f = fresh("stale-stage-link");
+  wr(f.c / "option.sav", "old");
+  wr(f.c / "other.sav", "other save, kept whole");
+  std::error_code ec;
+  fs::create_hard_link(f.c / "other.sav", f.c / "0.longshot-new", ec);
+  if (ec) return;   // (no hard links on this file system)
+  f.mount();
+  f.replace("option.sav", "new");
+  CHECK(f.commit() == 0);
+  CHECK(rd(f.c / "option.sav") == "new");
+  CHECK(rd(f.c / "other.sav") == "other save, kept whole");
+  f.unmount();
+}
+
 TEST_CASE("a replay that fails refuses the mount and keeps the journal until recovery") {
   for (const std::string retire : {"move", "delete", "refuse"}) {
     CAPTURE(retire);
