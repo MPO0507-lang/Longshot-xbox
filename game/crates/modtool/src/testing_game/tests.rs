@@ -2350,9 +2350,11 @@ fn the_content_module_reads_its_settings_and_runs_again_when_a_restart_setting_c
         r#"import { update } from "longshot/game";
 import { read } from "longshot/content";
 import log from "longshot/log";
+import settings from "longshot/settings";
 let n = 0;
 update.on(() => {
-  if (++n !== 2) return;
+  if (++n === 1) log.info(`heart_protection ${settings.get("system/cheats:heart_protection")}`);
+  if (n !== 2) return;
   // (an own id the mod declared reads its game name's row, none here; one it did not is read as it is written)
   read.row("ActorInfo", ":Seed1").then((row) => log.info(row === null ? "Seed1 declared" : "Seed1 not declared"), () => {});
 });"#,
@@ -2427,6 +2429,17 @@ export default {
     assert.equal(game.content.error, null);
     assert.equal(ids(game), "Mode1,Pick1,Seed1,Warn1");
   },
+  "a system mod's run setting given before the start is kept at the new game's start": async (game, assert) => {
+    const cheats = game.systemMod("cheats");
+    cheats.setSetting("heart_protection", true);
+    game.enterMap("test-field");
+    await game.frames(2);
+    assert.ok(said(game, "heart_protection true"), "the first start");
+    game.fresh().enterMap("test-field");
+    cheats.setSetting("heart_protection", true);
+    await game.frames(2);
+    assert.ok(said(game, "heart_protection true"), "after fresh()");
+  },
   "turned off and on in the same game: the stage is not run again": async (game, assert) => {
     game.enterMap("test-field");
     await game.frames(1);
@@ -2443,7 +2456,8 @@ export default {
     );
     let manifest = r#"{ "id": "local/t", "name": "T", "version": "0.1.0", "api": "0.1", "runtime": "js",
   "entry": "src/main.js", "content": "src/content.js", "multiplayer": "all",
-  "permissions": ["state.read", "content.add", "content.read"],
+  "permissions": ["state.read", "content.add", "content.read", "settings.read"], "dependencies": ["system/cheats"],
+  "reads": ["system/cheats:heart_protection"],
   "settings": [
     { "id": "warn_at", "type": "slider", "label": "Warn at", "min": 1, "max": 10, "step": 1, "default": 1 },
     { "id": "seed", "type": "slider", "label": "Seed", "min": 1, "max": 10, "step": 1, "default": 1, "restart": true },
@@ -2464,7 +2478,7 @@ for (const k of ["seed", "warn_at", "pick", "mode"]) {
     let r = run_dir(&s, None);
     let failed: Vec<String> =
         r.tests.iter().filter(|t| t.status != Status::Passed).map(|t| format!("{}: {}", t.name, t.message)).collect();
-    assert_eq!(r.tests.len(), 6, "{r:#?}");
+    assert_eq!(r.tests.len(), 7, "{r:#?}");
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
