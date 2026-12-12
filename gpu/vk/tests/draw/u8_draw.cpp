@@ -361,7 +361,7 @@ int main(int argc, char** argv) {
     CHECK(run(d, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false) && dc.counted && dc.max == 2 && widened() == 12);
     CHECK(dc.args == kStream && args_reach() == 12 && dc.cnt == kGame && dc.cnt_offset == 0x600);   // (the game's count)
     fail_count = true;
-    CHECK(!run(d, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false) && !ib.binds);
+    CHECK(!run(d, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false) && !ib.binds && rec.used == 0x1230 && !stream_allocs);
     fail_count = false;
     gpu_writes = {};
     d.count_addr = (18u << 20) - 2;
