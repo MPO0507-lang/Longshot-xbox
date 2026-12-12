@@ -1420,7 +1420,9 @@ pub fn make(base: &[u8], spec: &[u8], read: &mut Read<'_>) -> Result<Vec<u8>, Pa
         Err(_) => return Err(PackError::PackUnreadable),
     };
     let archive = out.archive.ok_or(PackError::NothingPut)?;
-    if let Some(i) = out.status.iter().position(|s| !matches!(s, PutStatus::Added | PutStatus::Replaced)) {
+    // (a member the pack has with these bytes already is put: a changed game actor's ActorParam whose references all
+    // stay the same, its own file changed in place under its own name)
+    if let Some(i) = out.status.iter().position(|s| *s == PutStatus::Not) {
         return Err(PackError::NotPut { name: b.puts[i].0.clone() });
     }
     Ok(archive)
