@@ -1538,6 +1538,21 @@ mod tests {
     }
 
     #[test]
+    fn concat_chunks_ignore_a_constructor_an_element_getter_installs() {
+        entry_passes(
+            "let called = 0;\n\
+             const big = new Array(10000).fill(1);\n\
+             Object.defineProperty(big, 0, { configurable: true, get() {\n\
+               Object.defineProperty(big, 'constructor', { configurable: true, value: { [Symbol.species]: function () { called++; return {}; } } });\n\
+               return 1;\n\
+             } });\n\
+             const r = [].concat(big);\n\
+             if (called !== 0) throw new Error('species called ' + called);\n\
+             if (!Array.isArray(r) || r.length !== 10000 || r[9999] !== 1) throw new Error('result ' + r.length);\n",
+        );
+    }
+
+    #[test]
     fn a_proxys_to_string_does_not_read_its_length() {
         entry_passes(
             "const p = new Proxy({ length: 2, join() { return 'joined'; } }, { get(o, k) { if (k === 'length') throw new Error('length read'); return o[k]; } });\n\

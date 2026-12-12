@@ -281,6 +281,11 @@
   // walks that length. Here each is read once, just before it is walked, and the result capped.
   const ArrayC = Array, symSpreadable = Symbol.isConcatSpreadable, symSpecies = Symbol.species;
   const origConcat = ArrayProto.concat, origSlice = ArrayProto.slice, CHUNK = 4096;
+  const arraySpecies = describeOwn(ArrayC, symSpecies);
+  const sliceIsPlain = () => {
+    const c = describeOwn(ArrayProto, 'constructor'), sp = describeOwn(ArrayC, symSpecies);
+    return c !== undefined && c.value === ArrayC && sp !== undefined && sp.get === arraySpecies.get;
+  };
   const concat = { concat(...items) {
     if (this === null || this === undefined) throw new TypeErrorF('Array.prototype.concat called on ' + this);
     const o = ObjectC(this);
@@ -318,12 +323,21 @@
       let len = +e.length;
       len = len > 0 ? floor(len) : 0;
       if (n + len > ARRAY_CAP) throw tooLong('concat', n + len);
-      if (plain && arrayKind(e) === 1 && getProto(e) === ArrayProto && !describeOwn(e, 'constructor')) {
-        // (a genuine Array of the standard prototype: slice makes no species call on it)
+      if (plain && arrayKind(e) === 1) {
+        // (a genuine Array of the standard prototype: slice makes no species call on it. An element's getter can install
+        // a constructor, or change the prototype's or Array's species, between two chunks: it is asked again before each,
+        // and a chunk it no longer holds for is copied by hand)
         // (slice reads the current length at each call: a getter that shrank the array leaves a short piece, whose
         // length is put back, so the holes keep the later inputs at their indices)
         for (let k = 0; k < len; k += CHUNK) {
-          const end = k + CHUNK < len ? k + CHUNK : len, piece = apply(origSlice, e, [k, end]);
+          const end = k + CHUNK < len ? k + CHUNK : len;
+          let piece;
+          if (getProto(e) === ArrayProto && !describeOwn(e, 'constructor') && sliceIsPlain()) {
+            piece = apply(origSlice, e, [k, end]);
+          } else {
+            piece = [];
+            for (let j = k; j < end; j++) if (j in e) piece[j - k] = e[j];
+          }
           if (piece.length !== end - k) piece.length = end - k;
           pieces[pieces.length] = piece;
         }
