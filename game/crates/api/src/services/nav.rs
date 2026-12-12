@@ -116,14 +116,18 @@ impl Services {
         if n.queries.is_empty() {
             return;
         }
-        let settle = |q: Query, v: Json| if q.path { resolve::nav_path(q.promise, v) } else { resolve::nav_closest(q.promise, v) };
+        let settle = |q: Query, v: Json| {
+            if q.path { resolve::nav_path(q.promise, v) } else { resolve::nav_closest(q.promise, v) }
+        };
         for q in std::mem::take(&mut n.queries) {
             match game_core::nav::take(main, q.slot) {
                 Some(game_core::nav::Answer::Point(p)) if !q.path => {
                     let v = point_json(p, q.position);
                     settle(q, v);
                 }
-                Some(game_core::nav::Answer::Path { points, complete }) if q.path => settle(q, path_json(&points, complete)),
+                Some(game_core::nav::Answer::Path { points, complete }) if q.path => {
+                    settle(q, path_json(&points, complete))
+                }
                 Some(_) => settle(q, Json::null()),
                 None if !running || frame - q.frame >= NAV_FRAMES => {
                     game_core::nav::cancel(main, q.slot);
@@ -150,7 +154,14 @@ impl NavApi for Services {
         self.nav_ask(cx, game_core::nav::Ask { position: p, radius, to: None }, promise)
     }
 
-    fn path(&self, cx: &mut CallCx<'_>, from: &Vec3, to: &Vec3, options: &NavOptions, promise: Promise) -> ApiResult<()> {
+    fn path(
+        &self,
+        cx: &mut CallCx<'_>,
+        from: &Vec3,
+        to: &Vec3,
+        options: &NavOptions,
+        promise: Promise,
+    ) -> ApiResult<()> {
         let radius = radius_of(options)?;
         let (p, goal) = (position_of(from, "start")?, position_of(to, "goal")?);
         self.nav_ask(cx, game_core::nav::Ask { position: p, radius, to: Some(goal) }, promise)
