@@ -3,7 +3,7 @@
 // no window without results.
 
 import type { Tests } from "longshot/testing";
-import { HITCH_MS, STALL_MS, areaResult, areaRows, metrics, missingFrames, routeFailure, routeFrames, settledSince, stalled, totalResult, coversSteps, sceneTries } from "../src/measure.ts";
+import { HITCH_MS, STALL_MS, areaResult, areaRows, metrics, missingFrames, routeFailure, routeFrames, settledSince, stalled, totalResult, coversSteps, sceneTries, buildResults } from "../src/measure.ts";
 import type { RouteMark } from "../src/measure.ts";
 import { asText, badgeText, details, showStopped, shown } from "../src/results.tsx";
 import { keepStopped, takeStopped } from "../src/run.ts";
@@ -145,6 +145,24 @@ export default {
     assert.equal(t.idle.fps, 100);
     assert.equal(t.moving.fps, 50);
     assert.ok(!("name" in t), "no name: the row is All");
+  },
+
+  "the results are built one row per callback, never all in one": async (_game, assert) => {
+    // (the game faults a callback past 50 ms of CPU: a run's rows and total, sorted at once, went past it)
+    const frames = (n: number, base: number) => ({ ms: Array.from({ length: n }, (_, i) => base + (i * 7919) % 13), moving: Array.from({ length: n }, (_, i) => i % 3 === 0) });
+    const areas = [
+      { name: "Market", ...frames(6000, 5) },
+      { name: "Field", ...frames(6000, 6) },
+      { name: "Zora's Domain", ...frames(12000, 4) },
+    ];
+    let pauses = 0;
+    const got = await buildResults(areas, (n) => n, async () => { pauses++; });
+    assert.equal(pauses, areas.length + 1, "a pause before each row and the total");
+    assert.equal(got.areas.length, 3);
+    assert.equal(got.areas[2]!.frames, 12000);
+    assert.equal(got.total.frames, 24000);
+    assert.deepEqual(got.areas[0], areaResult(areas[0]!));
+    assert.deepEqual(got.total, totalResult(areas));
   },
 
   "the script": (_game, assert) => {
