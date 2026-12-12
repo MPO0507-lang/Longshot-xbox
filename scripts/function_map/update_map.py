@@ -339,9 +339,10 @@ def main():
 
     # ---- forge: open native PRs ----
     prs_file = CACHE / "prs.json"
-    prs = json.loads(prs_file.read_text()) if prs_file.exists() else {}
+    prs_cached = prs_file.exists()   # (pull requests read before into this output folder, open or since closed)
+    prs = json.loads(prs_file.read_text()) if prs_cached else {}
     forge_read = not a.no_forge
-    if a.no_forge and not prs_file.exists():
+    if a.no_forge and not prs_cached:
         print("update_map: --no-forge and no pull requests read before into this output folder: the map has none", file=sys.stderr)
         gaps.append("no pull requests: built with --no-forge, and none were read before into this output folder's cache")
     if forge_read:
@@ -527,7 +528,8 @@ def main():
     out = {
         "meta": {"made": time.strftime("%Y-%m-%d %H:%M"), "base": W.parent.name if W.name == "work" else W.name, "main": run(["git", "-C", str(GIT), "rev-parse", "--short=9", REF]).strip(),
                  "functions": N, "profile": prof_head + " (assets/profiles/guest.profile.xz: block counts x block lengths)", "work": str(W),
-                 "forge": "searched " + ", ".join(PR_QUERIES) if forge_read else "not read (the last read's pull requests)", "claims": nclaims, "gaps": gaps},
+                 "forge": "searched " + ", ".join(PR_QUERIES) if forge_read else "not read (the last read's pull requests)" if prs_cached
+                 else "not read (none read before)", "claims": nclaims, "gaps": gaps},
         "modules": [m[0] for m in mods], "kinds": KINDS, "libs": libs, "units": list(units),
         "addr": [f"{x:08x}" for x in addr], "size": [4 * n for n in ninsn], "module": modi.tolist(), "kind": kind.tolist(),
         "ksrc": ksrc.tolist(), "lib": [li[x] for x in lib], "unit": unit, "cpu": cpu.tolist(),
