@@ -2230,6 +2230,133 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_params_op_cannot_change_the_flag_of_a_check_an_earlier_patch_added() {
+        // (modA's two checks of one flag are no loop: C2's set case goes to C1, which reads the same flag. The guard
+        // counted on that flag: another one on C1 would let C1's clear case go back to C2, and C2's set case to C1,
+        // with nothing between, forever. A flow's own switch is followed by both cases already: its flag may change)
+        let a = patch(
+            r#"{"op": "branch", "id": "C1", "before": "End0", "flag": "Test.F", "then": "End1"},
+               {"op": "branch", "id": "C2", "before": "End0", "flag": "Test.F", "then": "C1"}"#,
+        );
+        let b = patch(
+            r#"{"op": "params", "event": "modA.C1", "set": {"GameDataName": "Test.G"}},
+               {"op": "params", "event": "modA.C2", "set": {"Index": 3}},
+               {"op": "params", "event": "Choice", "set": {"GameDataName": "Test.G"}}"#,
+        );
+        let uses = [PatchUse { patch: &a, layer: 1 }, PatchUse { patch: &b, layer: 2 }];
+        let out = apply(&made_up_flow(), &uses, &names);
+        let why: Vec<(usize, usize, &str)> = out.failures.iter().map(|f| (f.patch, f.op, f.why.as_str())).collect();
+        let refused = |e: &str| {
+            format!(
+                "\"{e}\" is a check an earlier patch added: its flag (GameDataName, Index) is its branch op's, which \
+                 the loop guard counted on"
+            )
+        };
+        assert_eq!(why, [(1, 0, refused("modA.C1").as_str()), (1, 1, refused("modA.C2").as_str())]);
+        assert_eq!(out.applied, 2 + 1, "the flow's own switch's flag set");
+        let (ev, _) = events(&out.flow.unwrap());
+        assert_eq!(event(&ev, "Choice").params.as_ref().map(|p| &p["GameDataName"]), Some(&P::S("Test.G".to_owned())));
+        assert_eq!(event(&ev, "modA.C1").params.as_ref().map(|p| &p["GameDataName"]), Some(&P::S("Test.F".to_owned())));
+    }
+
+    #[test]
+    fn a_params_op_number_its_param_cannot_hold_is_refused_not_rounded() {
+        // (the parser takes any number for a params op: the param's type decides, as the op is applied)
+        let p = Patch::parse(
+            format!(
+                r#"{{"target": "{TARGET}", "flow": [
+                   {{"op": "params", "event": "End0", "set": {{"Rate": 1e40}}}},
+                   {{"op": "params", "event": "End0", "set": {{"Rate": -1e40}}}},
+                   {{"op": "params", "event": "End0", "set": {{"Rate": 1e-60}}}},
+                   {{"op": "params", "event": "End0", "set": {{"Rate": 16777217}}}},
+                   {{"op": "params", "event": "End0", "set": {{"Frames": 4294967296}}}},
+                   {{"op": "params", "event": "End0", "set": {{"Frames": 100000000000000000000}}}},
+                   {{"op": "params", "event": "End0", "set": {{"Frames": 3.0}}}},
+                   {{"op": "params", "event": "End0", "set": {{"Rate": 4294967296}}}},
+                   {{"op": "params", "event": "End0", "set": {{"Frames": -2147483648}}}}]}}"#
+            )
+            .as_bytes(),
+        )
+        .expect("any number is read: a whole one past 32 bits too");
+        let out = apply(&made_up_flow(), &[PatchUse { patch: &p, layer: 1 }], &names);
+        let why: Vec<(usize, &str)> = out.failures.iter().map(|f| (f.op, f.why.as_str())).collect();
+        let float = "the event \"End0\"'s param \"Rate\" is a float (32 bits)";
+        let int = "the event \"End0\"'s param \"Frames\" is an int (32 bits)";
+        let want = [
+            (0, format!("{float}: this number is past its range")),
+            (1, format!("{float}: this number is past its range")),
+            (2, format!("{float}: this number is too small for it (it would be 0)")),
+            (3, format!("{float}: this whole number is past 16777216, and a float does not hold it exactly")),
+            (4, format!("{int}: this whole number is past its range (-2147483648 to 2147483647)")),
+            (5, format!("{int}: this whole number is past its range (-2147483648 to 2147483647)")),
+            (6, format!("{int}, a whole number: not one written with a fraction or an exponent")),
+        ];
+        assert_eq!(why, want.iter().map(|(i, w)| (*i, w.as_str())).collect::<Vec<_>>());
+        assert_eq!(out.applied, 2);
+        let (ev, _) = events(&out.flow.unwrap());
+        let end0 = event(&ev, "End0").params.clone().unwrap();
+        assert_eq!((&end0["Rate"], &end0["Frames"]), (&P::F(4_294_967_296.0), &P::I(i32::MIN)), "2^32 a float holds");
+    }
+
+    #[test]
+    fn two_mods_different_whole_numbers_are_a_conflict_even_where_a_float_would_round_them_alike() {
+        let a = patch(r#"{"op": "params", "event": "End0", "set": {"Frames": 16777216, "Rate": 2}}"#);
+        let b = patch(r#"{"op": "params", "event": "End0", "set": {"Frames": 16777217, "Rate": 2.0}}"#);
+        let uses = [PatchUse { patch: &a, layer: 1 }, PatchUse { patch: &b, layer: 2 }];
+        assert_eq!(
+            conflicts(&uses),
+            [crate::patch::Conflict { path: "End0/Frames".to_owned(), loser: 0, winner: 1 }],
+            "two whole numbers compared as they are; 2 and 2.0 alike"
+        );
+    }
+
+    #[test]
+    fn a_params_op_on_a_param_of_another_kind_or_too_long_text_or_no_container_is_refused() {
+        // (the made-up flow's Call has an argument as its third param, Who: here made each other kind in turn)
+        let who = container_of(&made_up_flow(), 8).1[2] as usize;
+        for (kind, said) in
+            [(6u8, "wide text"), (7, "an array"), (11, "an array"), (12, "an actor"), (1, "a container")]
+        {
+            let mut flow = made_up_flow();
+            flow[who] = kind;
+            let p = patch(r#"{"op": "params", "event": "Call", "set": {"Who": "Other"}}"#);
+            let out = apply(&flow, &[PatchUse { patch: &p, layer: 1 }], &names);
+            assert_eq!(
+                out.failures.iter().map(|f| f.why.as_str()).collect::<Vec<_>>(),
+                [format!("the event \"Call\"'s param \"Who\" is {said}: only a bool, an int, a float or text is set")
+                    .as_str()],
+                "kind {kind}"
+            );
+        }
+        let long = "x".repeat(TEXT_MAX + 1);
+        let p = patch(&format!(
+            r#"{{"op": "params", "event": "End0", "set": {{"Note": "{long}"}}}},
+               {{"op": "params", "event": "Call", "set": {{"ActorName": "{}"}}}}"#,
+            &long[1..]
+        ));
+        let out = apply(&made_up_flow(), &[PatchUse { patch: &p, layer: 1 }], &names);
+        assert_eq!(
+            out.failures.iter().map(|f| (f.op, f.why.as_str())).collect::<Vec<_>>(),
+            [(
+                0,
+                format!("the param \"Note\" is over {TEXT_MAX} bytes, the longest text an event flow holds").as_str()
+            )]
+        );
+        let (ev, _) = events(&out.flow.unwrap());
+        assert_eq!(event(&ev, "Call").params.as_ref().map(|p| &p["ActorName"]), Some(&P::S(long[1..].to_owned())));
+        // (End0's params' name dictionary damaged: not a container the op can read)
+        let mut flow = made_up_flow();
+        let dic = container_of(&flow, 6).0 as usize;
+        flow[dic] = b'X';
+        let p = patch(r#"{"op": "params", "event": "End0", "set": {"Frames": 1}}"#);
+        let out = apply(&flow, &[PatchUse { patch: &p, layer: 1 }], &names);
+        assert_eq!(
+            out.failures.iter().map(|f| f.why.as_str()).collect::<Vec<_>>(),
+            ["the event \"End0\"'s params are not a container inside the flow"]
+        );
+    }
+
+    #[test]
     fn a_check_that_would_route_to_itself_is_refused() {
         // (a check put before X takes over every link to X: a `then` that goes on by `next` to X would come back to
         // the check and loop forever, which aborts the game)
