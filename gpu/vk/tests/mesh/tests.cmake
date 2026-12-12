@@ -5,7 +5,7 @@ ls_test(mesh_conv SOURCES mesh_conv.cpp CUTS mesh_pass_ops INCLUDES "${REPO}/gpu
         "a slot the ring came round onto used" "the draws after a scan's stop converted before the op is recorded"
         "each op answered as the op after it" "an op past the table answered Pass")
 ls_test(mesh_conv_real SOURCES mesh_conv_real.cpp CUTS mesh_conv_real FLAGS -Wno-missing-field-initializers WARN)
-ls_test(mesh_dynamic_state SOURCES mesh_dynamic_state.cpp CUTS mesh_dyn_macro mesh_dyn_state mesh_dyn_commands mesh_dyn_snapshot FLAGS -O2)
+ls_test(mesh_dynamic_state SOURCES mesh_dynamic_state.cpp CUTS u8_restart mesh_dyn_macro mesh_dyn_state mesh_dyn_commands mesh_dyn_snapshot FLAGS -O2)
 ls_test(mesh_log_counters SOURCES mesh_log_counters.cpp CUTS mesh_log_stages mesh_log_args
         FLAGS -Wno-unused-function -Wno-unused-parameter WARN)
 ls_test(mesh_mode SOURCES mesh_mode.cpp INCLUDES "${REPO}/gpu/vk" WARN)
@@ -24,5 +24,7 @@ ls_test(sim_turf_group_limit SOURCES sim_turf_group_limit.cpp CUTS turf_group_li
         FLAGS -Wall -Wextra)
 ls_test(task_mesh_fallback_devices SOURCES task_mesh_fallback_devices.cpp INCLUDES "${REPO}/gpu/vk" WARN)
 ls_test(turf_budget SOURCES turf_budget.cpp CUTS turf_constants turf_shader_fns turf_actor_struct turf_job turf_submit turf_writer INCLUDES "${REPO}/gpu/vk" FLAGS -O2)
+# (actor turf keeps the one of a patch's two layouts the game's flag picks: Lake Hylia's flashing grass)
+ls_test(turf_layouts SOURCES turf_layouts.cpp CUTS turf_record_loop turf_layout_read FLAGS -Wall -Wextra)
 # (batch 40: simulated turf's adaptive capacity)
 ls_test(sim_turf_capacity SOURCES sim_turf_capacity.cpp)
