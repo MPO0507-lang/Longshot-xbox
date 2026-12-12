@@ -48,7 +48,8 @@ show blank under Load. When no slot with a heap fits an autosave the game would 
 them, or the autosaves there are all protected by the game's same-place rule below their number), it goes where it went,
 past them, blank, rather than not at all; when the game's own rules refuse it, none is written, as before. Should
 autosaves hold every slot with a heap, ordinary Save uses a free overflow slot. It leaves hidden saves intact.
-Overflow autosaves count toward the configured limit.
+Overflow autosaves count toward the configured limit. When overflow is full and just the reserved manual slot
+is free, only an eligible autosave can be replaced. If all are protected, the autosave is skipped.
 Master Quest has none: no Save as New there, and its Save and autosaves go where they went, their cards blank, so that
 saving never stops.
 

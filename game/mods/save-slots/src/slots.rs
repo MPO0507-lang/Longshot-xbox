@@ -326,7 +326,7 @@ struct Auto {
 /// autosave to replace. When none of those slots fits, the game's own choice over all of them stands, so that the cap
 /// never keeps an autosave the game would write: past the slots with a heap (a blank card, as before), or none when the
 /// game's rules refuse it too. Should that choice be the slot kept for a manual save, the autosave takes the first
-/// free slot past them instead.
+/// free slot past them instead. With none free, rotate an eligible autosave or decline the write.
 fn auto_choice(
     mgr: u64,
     n: usize,
@@ -379,9 +379,12 @@ fn auto_choice(
     if (0..room).contains(&all.slot) && free(all.slot) {
         // (the slot kept for a manual save: the autosave takes the first free one past the slots with a heap)
         let past = i32::try_from(recs.len()).unwrap_or(i32::MAX);
-        if let Some(s) = (room..past).find(|&s| free(s)) {
-            all.slot = s;
-        }
+        all.slot = (room..past).find(|&s| free(s)).unwrap_or_else(|| {
+            // With no free overflow slot, rotate an eligible existing autosave
+            // across both pools. A protected list returns -1 and leaves the
+            // first manual record intact, even below the configured limit.
+            if total == 0 { -1 } else { choose::choose_auto(&recs, rq, now, total, many_manual) }
+        });
     }
     if all.slot >= room {
         log::once(
@@ -653,8 +656,10 @@ mod tests {
         assert_eq!(auto_slot(13), -1, "no replaceable auto or free overflow record");
         assert_eq!(manual_choice(MGR, 50, -1, || None), Some(12));
         assert!(has_caption_heap(refresh_record(PTRS, 50, 12).unwrap()));
-        save_into(5, 1, 1999, false);
-        assert_eq!(auto_slot(13), 5, "an eligible autosave still rotates");
+        save_into(37, 1, 1999, false);
+        assert_eq!(auto_slot(40), 37, "an eligible overflow autosave still rotates");
+        save_into(5, 1, 1998, false);
+        assert_eq!(auto_slot(13), 5, "an eligible visible autosave still rotates");
     }
 
     #[test]
