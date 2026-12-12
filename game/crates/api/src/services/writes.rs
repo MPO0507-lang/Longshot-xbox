@@ -923,7 +923,10 @@ mod tests {
     fn the_tables_are_the_schemas() {
         assert_eq!(DENY.len(), 5);
         assert!(range_of(LIFE_FLAG).is_some_and(|r| r.max_flag == Some("PlayerStatus.MaxLife")));
-        assert_eq!(range_of("PlayerStatus.CurrentRupee").map(|r| r.max), Some(999));
+        // the Giant's Wallet holds 1000, and the wallet's own flag bounds the count (#3516)
+        let rupees = range_of("PlayerStatus.CurrentRupee").expect("the rupees have a range");
+        assert!(rupees.max >= 1000, "the rupee range stops at {}", rupees.max);
+        assert_eq!(rupees.max_flag, Some("PlayerStatus.MaxRupee"));
         assert_eq!(kind_bounds("bool"), Some((FlagKind::Bool, 0, 1)));
         assert!(kind_bounds("float").is_none());
     }
