@@ -102,6 +102,8 @@ A later preset can then take effect.
 3. Stage the release, list and manual files together. A first install becomes visible by renaming a complete
    sibling folder. An update keeps saves and storage in place. A failed replacement attempts to restore the
    previous files, reporting the backup path if restoration fails. A reset uses the verified local release.
+   Removal holds the parent profile, save and edit locks while moving the pack out of the list. On Windows
+   only the removal handle grants delete sharing. It still excludes readers and writers of the transfer lock.
 4. The active pack supplies its own `mods/`, `saves/`, `modstore/` and mod settings. The parent supplies the
    game, licences, graphics, controls, language and environment. The builder sets `LONGSHOT_PROFILE` to that
    parent and `LONGSHOT_MODPACK` to the absolute pack folder for this run. A start without a pack clears the latter.

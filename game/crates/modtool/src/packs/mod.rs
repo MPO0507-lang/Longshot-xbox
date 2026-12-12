@@ -144,17 +144,19 @@ pub(crate) fn run(command: &str, args: &[OsString], cx: &BuilderCx<'_>, out: &mu
             disk::new(&dir, src.as_deref(), &a)?
         }
         "export" => disk::export(cx, &pack()?, &a, out)?,
-        "set" | "remove" | "reset" => {
+        "remove" => {
+            if !a.has("--yes") {
+                return Err(Error::Usage("remove needs --yes (also removes the pack's saves)".into()));
+            }
+            let _guard = disk::lock(&dir)?;
+            disk::remove(&pack()?)?;
+            json!({"removed":arg()?})
+        }
+        "set" | "reset" => {
             let folder = pack()?;
             let _guard = disk::lock(&dir)?;
-            let save = disk::saves_lock(&folder)?;
-            if verb == "remove" {
-                if !a.has("--yes") {
-                    return Err(Error::Usage("remove needs --yes (also removes the pack's saves)".into()));
-                }
-                disk::remove(&folder, save)?;
-                json!({"removed":arg()?})
-            } else if verb == "reset" {
+            let _save = disk::saves_lock(&folder)?;
+            if verb == "reset" {
                 let p = disk::release(&folder)?;
                 merge::apply(cx, &dir, &folder, &p, &a, "reset", "")?
             } else {

@@ -155,12 +155,13 @@ pub(super) fn installed(dir: &Path) -> Result<Value> {
     Ok(d)
 }
 
-pub(super) fn remove(dir: &Path, held: SaveLock) -> Result<()> {
+pub(super) fn remove(dir: &Path) -> Result<()> {
+    let held = SaveLock::take_for_removal(dir).map_err(failed)?.ok_or_else(|| failed("saves in use"))?;
     let edit = profile::edit_lock(dir)?;
     let gone = fsx::temporary(&dir.with_file_name(".removed"));
     fs::rename(dir, &gone).map_err(failed)?;
-    // The parent lock still prevents another launch. Windows cannot remove the
-    // transfer lock file while its exclusive handle is held.
+    // Neither writer can find the renamed pack at its old path. Release both
+    // handles before cleanup, with the parent profile still locked.
     drop(edit);
     drop(held);
     fs::remove_dir_all(&gone).map_err(|e| Error::io(&gone, e))

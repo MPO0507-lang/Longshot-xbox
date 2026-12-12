@@ -555,6 +555,10 @@ fn removed_packs_cannot_be_recreated_by_stale_edits() {
     let (s, b) = setup("pack-edit-lock");
     run(&b, &["modpack", "new", "--name", "Temporary"]);
     let dir = s.path().join("profile/modpacks/local.temporary");
+    let save = disk::saves_lock(&dir).unwrap();
+    assert!(b.run(&["modpack", "remove", "local.temporary", "--yes"]).0.is_err());
+    assert!(dir.join("modpack.json").is_file());
+    drop(save);
     let held = profile::edit_lock(&dir).unwrap();
     assert!(b.run(&["modpack", "remove", "local.temporary", "--yes"]).0.is_err());
     drop(held);
