@@ -134,11 +134,11 @@ players turn them on is in [advanced setup](../../user/advanced.md#optional-upsc
 
 ## Where a fixed share's network is left out
 
-The game's own upscaler has a network for each fixed Render resolution: 67%, 58%, 50% and 33% (`fixed_share_network` in
+The game's own upscaler has a network for each fixed Render resolution: 67%, 58%, 50%, 42% and 33% (`fixed_share_network` in
 `vk_draw.cpp`). They need cooperative matrices, so `vk_shader.cpp` leaves them out on a GPU that is not NVIDIA's (unless
 its 16x16x16 tiles run them), on software multiplies and without f16 shaders. `upscale_stub` then draws their output with
-`fixed_share_upscale` (`shaders/fixed_share_upscale.comp`): AMD's FSR 1 EASU to the output's size, up to 2x a side. 33%
-is 3x: it is stretched linearly, as is any other program in that fallback. There is no edge smoothing of its own: the
+`fixed_share_upscale` (`shaders/fixed_share_upscale.comp`): AMD's FSR 1 EASU to the output's size, up to 2x a side. 42%
+(2.4x) and 33% (3x) are beyond 2x: they are stretched linearly, as is any other program in that fallback. There is no edge smoothing of its own: the
 game runs its own morphological anti-aliasing before the upscale (programs `26fe0c70`, `685adb41` and `6637ac1d`, after
 the tone map), so the input is already smoothed.
 
