@@ -678,6 +678,16 @@ static void drop_untaken_keys() {
         if (!reserved(vk)) host->take_key_press(vk);
 }
 
+// The first pointer sample after opening a menu establishes a baseline, even if it arrives several frames late.
+static bool menu_pointer_moved(bool reset, int x, int y) {
+    static int last_x, last_y;
+    static bool sampled = false;
+    const bool moved = !reset && sampled && (last_x != x || last_y != y);
+    sampled = !reset;
+    last_x = x, last_y = y;
+    return moved;
+}
+
 bool ui_modal() { return modal_now.load(std::memory_order_relaxed); }
 
 /// The present's start with the game (MkwVkHost.ui_begin): MKW_UI_SHELL_*, and the keys that are its own
@@ -687,6 +697,7 @@ static uint32_t begin_present(bool front) {
                                           reserved_keys);
     const bool modal = (shell & MKW_UI_SHELL_MODAL) != 0;
     if (modal && !modal_now.load(std::memory_order_relaxed)) {
+        menu_pointer_moved(true, 0, 0);
         // (what a settings page says this PC has, asked once)
         dlss_probe(), dlss_fg_probe(), fsr4_probe(), xess_probe();
         // (opened by a controller's button still held: the controller's look, its glyphs and focus from its first present)
@@ -794,10 +805,7 @@ void ui_tick() {
             to_image(ptr, &mx, &my);
             // (a mouse moved over a page: the mouse's look, not the controller's. Not the first read: a cursor resting
             //  over a page as it opens leaves the look alone)
-            static int last_x = -1, last_y = -1;
-            static bool read_before = false;
-            if (modal && read_before && (mx != last_x || my != last_y)) pad_last = false;
-            last_x = mx, last_y = my, read_before = modal;
+            if (modal && menu_pointer_moved(false, mx, my)) pad_last = false;
             in.flags |= MKW_UI_IN_POINTER_IN;
             in.pointer[0] = (float)mx, in.pointer[1] = (float)my;
             in.buttons = ptr.held & MKW_UI_BUTTONS;   // (HOS_MOUSE_* are MKW_UI_BUTTON_*)
