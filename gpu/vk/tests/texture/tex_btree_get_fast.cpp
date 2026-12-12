@@ -317,13 +317,9 @@ template<class History>
 static void check_upload_ranges() {
     History h;
     using Runs = std::vector<std::pair<uint64_t, uint64_t>>;
-    // An implementation without range reporting can only request a whole upload (empty list).
     auto ranges = [&](uint64_t since, uint32_t id = 0) {
         Runs out;
-        if constexpr (requires { h.changed_ranges(100, 200, since, id, out); })
-            h.changed_ranges(100, 200, since, id, out);
-        else if constexpr (requires { h.changed_ranges(100, 200, since, out); })
-            h.changed_ranges(100, 200, since, out);
+        h.changed_ranges(100, 200, since, id, out);
         return out;
     };
     h.watch(1, 100, 200);
@@ -334,7 +330,9 @@ static void check_upload_ranges() {
     h.record(190, 220, 5);
     h.complete(4);
     CHECK(h.newest(100, 200, 1) == 3);
-    CHECK(ranges(0, 1) == Runs({{0, 10}}));
+    Runs covered;
+    CHECK(h.changed_ranges(100, 200, 0, 1, covered) == 4);
+    CHECK(covered == Runs({{0, 10}}));
     CHECK(ranges(0) == Runs({{0, 10}, {20, 30}}));
     CHECK(ranges(4).empty());
     h.complete(5);

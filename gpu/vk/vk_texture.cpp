@@ -808,7 +808,7 @@ void sync_gpu_wrote_mode(int mode) {
     sync_gpu_wrote_mode_locked(mode);
 }
 // (measurement: what the gpu-write path copies against what the whole path used to copy: the same events, so one run gives both)
-std::atomic<uint64_t> st_gw_events{0}, st_gw_moved_kb{0}, st_gw_dirty_kb{0}, st_gw_whole_kb{0};
+std::atomic<uint64_t> st_gw_events{0}, st_gw_moved_bytes{0}, st_gw_dirty_bytes{0}, st_gw_whole_bytes{0};
 }  // namespace
 uint64_t gpu_wrote_into(const Texture& tex, std::vector<std::pair<uint64_t, uint64_t>>* out = nullptr);
 void texture_memory_refused() { memory_refused.store(true, std::memory_order_relaxed); }
@@ -1570,7 +1570,7 @@ void widen_rows(uint8_t* dst, const uint8_t* src, size_t texels, int from, int t
 }
 
 /// Byte ranges of a texture's storage, from its start (what the CPU wrote since its last upload)
-using Ranges = std::vector<std::pair<uint64_t, uint64_t>>;
+using Ranges = UploadRanges;
 bool overlaps(const Ranges* dirty, uint64_t a, uint64_t b) {
     if (!dirty) return true;
     for (const auto& r : *dirty)
@@ -2113,7 +2113,7 @@ bool upload_texel_route(Texture& tex, VkCommandBuffer& cmd, const Staging& s, ui
 
 }
 
-bool upload_astc_gpu(Texture& tex, uint64_t total, const Ranges* dirty, uint64_t* moved) {
+bool upload_astc_gpu(Texture& tex, uint64_t total, const Ranges* dirty, uint64_t* moved = nullptr) {
 #ifdef TRACY_ENABLE
     HT_SCOPE("texture upload_astc_gpu");
 #endif
@@ -2376,7 +2376,7 @@ bool upload_astc_gpu(Texture& tex, uint64_t total, const Ranges* dirty, uint64_t
 // the title loads at each scene change (six of 349 MB) were copied into staging and unswizzled on the CPU: ~200 ms
 // of the replay thread. ----
 struct UnswizzlePush {
-    uint32_t origin[3], pad0;
+    uint32_t origin[3], band_rows;
     int32_t destination[3];
     uint32_t bytes_per_block_log2, layer_stride, block_size, x_shift, block_height, block_height_mask, native_tiling;
 };
@@ -2639,12 +2639,12 @@ bool upload_unswizzle_gpu(Texture& tex, uint64_t total, const Ranges* dirty, uin
         vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, unsw_layout, 0, 2, w);
         checkpoint_mark(cmd, tex.gpu, 'g');
         if (!dirty) {   // (all of it: every layer in one dispatch, as before)
-            pc.origin[0] = pc.origin[1] = pc.origin[2] = pc.pad0 = 0;
+            pc.origin[0] = pc.origin[1] = pc.origin[2] = pc.band_rows = g.th;
             pc.destination[0] = pc.destination[1] = pc.destination[2] = 0;
             vkCmdPushConstants(cmd, unsw_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
             vkCmdDispatch(cmd, (g.tw + 31) / 32, (g.th + 31) / 32, tex.layers);
             st_bytes += (int64_t)g.swizzled * tex.layers;
-            if (moved) *moved += (uint64_t)g.swizzled * tex.layers;
+            if (moved) *moved += (uint64_t)g.tw * g.th * tex.bpb * tex.layers;
             continue;
         }
         // (longshot) a part of the level only: the shader reads at (invocation + origin) and writes at
@@ -2661,7 +2661,7 @@ bool upload_unswizzle_gpu(Texture& tex, uint64_t total, const Ranges* dirty, uin
             for (const auto& [row0, nrow] : runs) {
                 const auto [first, blocks] = unswizzle_band(g, rg, row0, nrow);
                 if (!blocks) continue;
-                pc.origin[0] = 0, pc.origin[1] = first, pc.origin[2] = layer, pc.pad0 = 0;
+                pc.origin[0] = 0, pc.origin[1] = first, pc.origin[2] = layer, pc.band_rows = blocks;
                 pc.destination[0] = 0, pc.destination[1] = (int32_t)first, pc.destination[2] = (int32_t)layer;
                 vkCmdPushConstants(cmd, unsw_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
                 vkCmdDispatch(cmd, (g.tw + 31) / 32, (blocks + 31) / 32, 1);
@@ -4158,7 +4158,7 @@ bool upload_inner(Texture& tex, const Ranges* dirty, uint64_t* moved) {
             uint64_t taken = 0;
             const std::vector<std::pair<uint32_t, uint32_t>> runs =   // (first row, rows)
                 dirty_runs(g, rg, src_off, span, src_bpb, dirty,
-                           !dirty || linear || tex.astc || widen_from || g.td > 1 || g.tile_d, &taken);
+                           !dirty || linear || tex.astc || widen_from || g.td > 1 || g.tile_d, moved ? &taken : nullptr);
             if (moved) *moved += taken;   // (what this layer's copy takes from the storage, rows and all)
             for (const auto& [row0, nrow] : runs) {
                 const uint32_t y0 = row0 * rows_per;                       // (blocks)
@@ -5789,6 +5789,7 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
     // submission while the memory it needs is not there
     if (tex->retry_frame > frame_no) return tex;
     static thread_local Ranges dirty;
+    dirty.clear();
     static const bool gpu_write_whole = env_on("RX_VK_GPU_WRITE_WHOLE");   // (A/B: all of it again on a GPU write)
     // (a buffer the GPU wrote over its storage, done since: what it wrote again. A bind marks its whole range written
     // though the shader may touch less of it, and the game's scratch lands on the storage of a finalized target: the
@@ -5907,7 +5908,7 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
     const auto up0 = std::chrono::steady_clock::now();
     const bool up_part = partial || sparse_written || gpu_partial;
     uint64_t gw_moved = 0;   // (what the upload path actually took from the storage, counted where it takes it)
-    const bool up_ok = upload(*tex, up_part ? &dirty : nullptr, &gw_moved);
+    const bool up_ok = upload(*tex, up_part ? &dirty : nullptr, gpu_dirty ? &gw_moved : nullptr);
     {   // (an upload over 15 ms: what it was, 60 of them)
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - up0).count();
         static int slow_logged;
@@ -5924,33 +5925,32 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
         }
     }
     if (up_ok) {
-        if (gpu_dirty) {   // (the GPU-write path's own tally: what the upload path took, the ranges it was handed,
-                           // and the whole it spared. They differ: a route that works whole levels or whole layers
-                           // moves more than its ranges name, and only the first is a saving.)
+        if (gpu_dirty) {
+            tex->gpu_wrote_seen = gpu_dirty;
+            // Payload bytes exclude GOB padding. The storage size is a reference, not measured traffic.
             uint64_t part = 0;
-            if (gpu_partial) for (const auto& r : dirty) part += r.second - r.first;
-            const uint64_t whole = tex->guest_size, ranges = gpu_partial ? part : whole;
+            if (up_part) for (const auto& r : dirty) part += r.second - r.first;
+            const uint64_t whole = tex->guest_size, ranges = up_part ? part : whole;
             const uint64_t n = st_gw_events.fetch_add(1, std::memory_order_relaxed) + 1;
-            st_gw_moved_kb.fetch_add(gw_moved >> 10, std::memory_order_relaxed);
-            st_gw_dirty_kb.fetch_add(ranges >> 10, std::memory_order_relaxed);
-            st_gw_whole_kb.fetch_add(whole >> 10, std::memory_order_relaxed);
+            st_gw_moved_bytes.fetch_add(gw_moved, std::memory_order_relaxed);
+            st_gw_dirty_bytes.fetch_add(ranges, std::memory_order_relaxed);
+            st_gw_whole_bytes.fetch_add(whole, std::memory_order_relaxed);
             // (RX_VK_GPU_WRITE_LOG=1: one line per event, so a short scene or a single burst tells you the same
             // story as the running tally - the tally only speaks again every 50 events)
             static const bool gw_each = env_on("RX_VK_GPU_WRITE_LOG");
             if (gw_each)
-                logf("vk: gpu-write upload #%u: %llu KB taken by the path, %llu KB of written ranges, %llu KB whole (%s)",
+                logf("vk: gpu-write upload #%u: %llu KB payload, %llu KB requested, %llu KB storage (%s)",
                      tex->id, (unsigned long long)(gw_moved >> 10), (unsigned long long)(ranges >> 10),
-                     (unsigned long long)(whole >> 10), gpu_partial ? "the part" : "whole");
+                     (unsigned long long)(whole >> 10), up_part ? "partial" : "whole");
             if (n == 1 || n % 50 == 0)
-                logf("vk: gpu-write uploads: %llu (%llu MB taken by the upload path, %llu MB of written ranges, the "
-                     "whole image would have been %llu MB), %s",
+                logf("vk: gpu-write uploads: %llu (%llu MB payload, %llu MB requested, "
+                     "%llu MB storage), last %s",
                      (unsigned long long)n,
-                     (unsigned long long)(st_gw_moved_kb.load(std::memory_order_relaxed) >> 10),
-                     (unsigned long long)(st_gw_dirty_kb.load(std::memory_order_relaxed) >> 10),
-                     (unsigned long long)(st_gw_whole_kb.load(std::memory_order_relaxed) >> 10),
-                     gpu_partial ? "the part" : "whole");
+                     (unsigned long long)(st_gw_moved_bytes.load(std::memory_order_relaxed) >> 20),
+                     (unsigned long long)(st_gw_dirty_bytes.load(std::memory_order_relaxed) >> 20),
+                     (unsigned long long)(st_gw_whole_bytes.load(std::memory_order_relaxed) >> 20),
+                     up_part ? "partial" : "whole");
         }
-        if (gpu_dirty) tex->gpu_wrote_seen = gpu_dirty;
         // (its storage joins the submit-time capture: what the game writes into it after a submit is not taken for it)
         // (any size: the capture copies only the pages the CPU wrote, and the big CPU-streamed textures were read as the
         // game had rewritten them a frame or two later. texture_capture_max_mb=<n>: only up to that, 8 before)
@@ -5959,10 +5959,9 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
         if (verify_dim().first && tex->width == verify_dim().first && tex->height == verify_dim().second)
             tex->verify_hash = guest_hash(*tex, true);
         if (rewrites_level()) {   // (TEST, local: RX_VK_LOG_REWRITES)
-            const bool ranged = partial || sparse_written;
             uint64_t part = 0;
-            if (ranged) for (const auto& r : dirty) part += r.second - r.first;
-            rewrites_note(*tex, tex->uploaded, ranged ? part : tex->guest_size, !ranged, gpu_dirty != 0);
+            if (up_part) for (const auto& r : dirty) part += r.second - r.first;
+            rewrites_note(*tex, tex->uploaded, up_part ? part : tex->guest_size, !up_part, gpu_dirty != 0);
         }
         if (tex->uploaded) {
             static int logged;
@@ -7022,7 +7021,6 @@ void texture_gpu_wrote(uint64_t gpu, uint64_t size) {
 }
 /// A completed buffer write into the texture's storage since its last successful upload.
 uint64_t gpu_wrote_into(const Texture& tex, Ranges* out) {
-    if (out) out->clear();
     const uint64_t lo = tex.gpu, hi = tex.gpu + std::max<uint64_t>(tex.guest_size, 1);
     if (!wrote_regions::any(lo, hi)) return 0;
     std::lock_guard lk(gpu_wrote_mu);
@@ -7050,7 +7048,13 @@ uint64_t gpu_wrote_into(const Texture& tex, Ranges* out) {
         newest = leg;
     }
     if (newest <= tex.gpu_wrote_seen) return 0;
-    if (out && !tex.gpu_written) gpu_wrote.changed_ranges(lo, hi, tex.gpu_wrote_seen, *out);
+    if (out) {
+        // A drawn image reports the first replacement. The upload covers every completed
+        // write since that draw, so acknowledge the last one only when the upload succeeds.
+        const uint64_t covered = mode == 1 ? gpu_wrote_btree.changed_ranges(lo, hi, tex.gpu_wrote_seen, drawn_id, *out)
+                                           : gpu_wrote.changed_ranges(lo, hi, tex.gpu_wrote_seen, drawn_id, *out);
+        newest = std::max(newest, covered);
+    }
     return newest;
 }
 void texture_watch_prog(uint64_t prog) {

@@ -157,7 +157,7 @@ TEST_CASE("staging slices reach the device before they are read") {
       CHECK_MESSAGE(r.status == 0, c, " ", cache, ": ", r.out);
     }
   // (the CPU slice is published after the conversion workers joined and before its copy is recorded)
-  const std::string cpu = src_block(read_repo_file("gpu/vk/vk_texture.cpp"), "bool upload_inner(Texture& tex, const Ranges* dirty) {");
+  const std::string cpu = src_block(read_repo_file("gpu/vk/vk_texture.cpp"), "bool upload_inner(Texture& tex, const Ranges* dirty, uint64_t* moved) {");
   const size_t at = src_at(cpu, "                    if (!some) continue;");
   CHECK(src_at(cpu, "fork_join(\"texture unswizzle\"") < at);
   CHECK(at < src_at(cpu, "vkCmdCopyBufferToImage(upload_cmd(), buffer, tex.image", at));

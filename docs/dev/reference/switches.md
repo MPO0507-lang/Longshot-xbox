@@ -184,8 +184,8 @@ Upscaler switches are in [upscalers](upscalers.md#switches).
 |---|---|
 | `HOS_HEADLESS=1` | No window: the renderer draws offscreen |
 | `HOS_WINDOW_SIZE=<w>x<h>` | Window size (1280x720) |
-| `RX_VK_GPU_WRITE_WHOLE` (set) | A/B for the gpu-write re-upload: copy the whole image again where the game's GPU write only covered part of it (`gpu_wrote_into` in `gpu/vk/vk_texture.cpp`); `RX_VK_NO_PARTIAL` turns all partial uploads off, this one only that path |
-| `RX_VK_GPU_WRITE_LOG` (set) | One `vk: gpu-write upload` line per event - the bytes the upload path took, the written ranges it was handed, and the whole image the old rule would have taken - instead of the running tally that speaks again every 50 events, so a short scene or a single burst shows the same numbers |
+| `RX_VK_GPU_WRITE_WHOLE=1` | Restore whole uploads after GPU buffer writes. Sparse textures keep their usual written-page rule. |
+| `RX_VK_GPU_WRITE_LOG=1` | Log each GPU-triggered upload's payload, requested bytes and storage size. Payload counts dispatched texels or staged blocks, not memory-bus traffic. |
 | `HOS_WINDOW_NOACTIVATE=1` | The window opens behind the others without taking focus (Windows) |
 | `LONGSHOT_BUILD_NAME=<text>` | Shown under the version at the menu's top right (F1) and on the start-up screen, so a screenshot says which change it was. `dev.py queue run --desc` sets it for a game run (default: the job's name) |
 | `HOS_AUDIO=0` | Open no sound device (the mixer still runs). `HOS_AUDIO_MUTE=1` opens it and feeds it silence, as every game-test run does: the device's volume is left alone (Windows keeps a program's waveOut volume for its next launches), and `HOS_AUDIO_DUMP` and the log's loudest sample still hold what the game sent |

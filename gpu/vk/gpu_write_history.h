@@ -10,6 +10,15 @@
 #include <vector>
 
 namespace mkwvk {
+using UploadRanges = std::vector<std::pair<uint64_t, uint64_t>>;
+
+// Both history indexes walk disjoint spans in address order.
+inline void append_upload_range(UploadRanges& out, uint64_t lo, uint64_t hi, uint64_t start, uint64_t end) {
+    const uint64_t a = std::max(start, lo) - lo, b = std::min(end, hi) - lo;
+    if (!out.empty() && out.back().second == a) out.back().second = b;
+    else out.emplace_back(a, b);
+}
+
 class GpuWriteHistory {
     struct Span {
         uint64_t end, value;
@@ -172,18 +181,26 @@ public:
         }
     }
 
-    // Empty output requests a whole upload when history was truncated.
-    void changed_ranges(uint64_t lo, uint64_t hi, uint64_t since,
-                        std::vector<std::pair<uint64_t, uint64_t>>& out) const {
-        if (finished_floor > since) return;
+    // A draw owns its texels until the first later buffer write completes. Within the draw's
+    // submission the merged history loses ordering, so keep the whole-upload fallback there.
+    uint64_t changed_ranges(uint64_t lo, uint64_t hi, uint64_t since, uint32_t drawn_id, UploadRanges& out) const {
+        if (drawn_id) {
+            const auto& index = images[size_class(hi - lo)].ranges;
+            auto it = index.find({lo, drawn_id});
+            if (it == index.end()) return 0;
+            since = std::max(since, std::get<0>(it->second.draw));
+            if (it->second.first_write <= since || it->second.first_write > completed) return 0;
+        }
+        if (finished_floor > since) return 0;
+        uint64_t latest = 0;
         auto it = finished.upper_bound(lo);
         if (it != finished.begin()) --it;
-        for (; it != finished.end() && it->first < hi; ++it) {
-            if (it->second.end <= lo || it->second.value <= since) continue;
-            const uint64_t a = std::max(it->first, lo) - lo, b = std::min(it->second.end, hi) - lo;
-            if (!out.empty() && out.back().second >= a) out.back().second = std::max(out.back().second, b);
-            else out.push_back({a, b});
-        }
+        for (; it != finished.end() && it->first < hi; ++it)
+            if (it->second.end > lo && it->second.value > since) {
+                latest = std::max(latest, it->second.value);
+                append_upload_range(out, lo, hi, it->first, it->second.end);
+            }
+        return latest;
     }
 
     uint64_t newest(uint64_t lo, uint64_t hi, uint32_t drawn_id = 0) const {
