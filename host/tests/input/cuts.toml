@@ -382,18 +382,30 @@ replace = [["HOS_SETTING(fast_forward_toggle, 0) && ff_cheats_on() ? mode : 0", 
 
 [[ff_latch.mutant]]
 name = "a focus lost between two presents leaves it on"
-replace = [["if (clear || lost) ff_toggle_on = 0;", "if (clear) ff_toggle_on = 0;"]]
+replace = [["if (clear || lost || changed) ff_toggle_on = 0;", "if (clear || changed) ff_toggle_on = 0;"]]
 
 [[ff_latch.mutant]]
 name = "a trigger held when it is chosen is a press"
 replace = [["if (want != was_want) was = held, was_want = want;", "if (want != was_want) was_want = want;"]]
 
 [[ff_latch.mutant]]
-name = "a pad's press while the menu holds input counts"
-replace = [["mode <= 3 && !hos_input_held()) __atomic_add_fetch", "mode <= 3) __atomic_add_fetch"]]
+name = "a trigger held while coming back from another window is a press"
+replace = [["if (lost != was_lost) was = held, was_lost = lost;", ""]]
 
 [[ff_latch.mutant]]
-name = "the latch sampled at the present: a whole tap within one frame lost"
+name = "a trigger down at the first poll after the menu closed is a press"
+replace = [["    if (menu_was) was = held;\n", ""]]
+
+[[ff_latch.mutant]]
+name = "a press under a new trigger before its first present is dropped"
+replace = [["if (changed) ff_toggle_for = trigger;", "if (changed) ff_toggle_for = trigger, clear = 1;"]]
+
+[[ff_latch.mutant]]
+name = "a pad's press while the menu holds input counts"
+replace = [["mode <= 3 && !menu) __atomic_add_fetch", "mode <= 3) __atomic_add_fetch"]]
+
+[[ff_latch.mutant]]
+name = "three presses within one frame leave it as it was"
 replace = [["if (presses & 1) ff_toggle_on = !ff_toggle_on;", "if (presses == 1) ff_toggle_on = !ff_toggle_on;"]]
 
 [ff_held]

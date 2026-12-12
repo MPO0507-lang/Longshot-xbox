@@ -1071,23 +1071,30 @@ void hos_fast_forward_focus_lost(void) {   /* (the presses before it are dropped
 }
 /* A poll of the pads (pads_read, the input thread; raw: 1 << HOS_PAD_*): the chosen trigger going down is a press. Its
    held state is followed whatever the rows say, so turning the toggle on, or choosing the trigger, with it held is no
-   press: it has to be let go and pressed. */
+   press: it has to be let go and pressed. So is the first poll after a focus loss (the pads aren't read behind
+   another window without Controller in background: a trigger pressed meanwhile, or held while coming back, is no
+   press) and the first after the menu let go of the input (read_input keeps what was down then from the game until it
+   is let go, as it is here). */
 static void ff_pad_poll(uint64_t raw) {
-    static int was;
-    static uint64_t was_want;   /* (the inputs was is for: another trigger chosen starts from its own held state) */
-    const int mode = ff_toggle_trigger(), pad = HOS_SETTING(fast_forward_trigger, 0);
+    static int was, menu_was;
+    static uint64_t was_want, was_lost;   /* (the inputs was is for, and the focus losses it has seen) */
+    const int mode = ff_toggle_trigger(), pad = HOS_SETTING(fast_forward_trigger, 0), menu = hos_input_held();
     const uint64_t zl = 1ULL << HOS_PAD_LTRIGGER, zr = 1ULL << HOS_PAD_RTRIGGER;
     const uint64_t want = pad == 1 ? zl : pad == 2 ? zr : pad == 3 ? zl | zr : 0;
+    const uint64_t lost = __atomic_load_n(&ff_events, __ATOMIC_ACQUIRE) >> 32;
     raw &= ~(__atomic_load_n(&pad_after_menu, __ATOMIC_RELAXED) | hud_pad_mask());
     const int held = want && (raw & want) == want;
     if (want != was_want) was = held, was_want = want;
-    if (held && !was && mode >= 1 && mode <= 3 && !hos_input_held()) __atomic_add_fetch(&ff_events, 1, __ATOMIC_RELEASE);
-    was = held;
+    if (lost != was_lost) was = held, was_lost = lost;
+    if (menu_was) was = held;
+    if (held && !was && mode >= 1 && mode <= 3 && !menu) __atomic_add_fetch(&ff_events, 1, __ATOMIC_RELEASE);
+    was = held, menu_was = menu;
 }
 /* The latch, stepped by the game thread alone, once a present (nn_vi.c, through hos_fast_forward_percent). clear: the
    trigger can't be the game's now (the menu or a mod holding input, the Keyboard row dropping the keyboard for F3): off,
-   and the presses so far are dropped. Choosing another trigger, or turning the toggle off and on, does the same, so
-   the latch starts off and waits for a new press. A focus loss since the last present turns it off too, and only the
+   and the presses so far are dropped. Choosing another trigger, or turning the toggle on, turns it off too, but keeps
+   the presses since the last present: each was counted only with the toggle on for this trigger (the key's and the
+   pads' own checks), so one made at once after the change counts. A focus loss since the last present turns it off too, and only the
    presses after it count. So it never stays on behind the menu or another window, and a menu closed or a window come
    back finds it off. */
 static int ff_toggle_on, ff_toggle_for;
@@ -1097,13 +1104,14 @@ static int ff_toggle(int trigger, int clear) {
     const uint64_t now = __atomic_load_n(&ff_events, __ATOMIC_ACQUIRE), seen = ff_events_seen;
     ff_events_seen = now;
     const int was_on = ff_toggle_on, was_for = ff_toggle_for, lost = (now >> 32) != (seen >> 32);
-    if (trigger != ff_toggle_for) clear = 1, ff_toggle_for = trigger;
-    if (clear || lost) ff_toggle_on = 0;
+    const int changed = trigger != ff_toggle_for;
+    if (changed) ff_toggle_for = trigger;
+    if (clear || lost || changed) ff_toggle_on = 0;
     const uint32_t presses = clear ? 0 : lost ? (uint32_t)now : (uint32_t)now - (uint32_t)seen;
     if (presses & 1) ff_toggle_on = !ff_toggle_on;
     if (ff_toggle_on != was_on)
         hos_log("hid: fast-forward %s (toggle, %s%s)", ff_toggle_on ? "on" : "off", names[ff_toggle_on ? trigger : was_for],
-                ff_toggle_on ? "" : clear ? ", cleared" : lost ? ", cleared: the window lost the focus" : "");
+                ff_toggle_on ? "" : clear || changed ? ", cleared" : lost ? ", cleared: the window lost the focus" : "");
     return ff_toggle_on;
 }
 

@@ -9,7 +9,8 @@
    - a press while the menu or a mod holds input never counts, and the latch clears when one takes input; for F3, when
      the Keyboard row drops the keyboard;
    - turning the toggle on, or choosing a trigger, with the trigger already held is no press; another trigger chosen,
-     or the toggle turned off, clears it;
+     or the toggle turned off, clears it; a press made under the new trigger before its first present counts;
+   - the first pad poll after a focus loss or after the menu let go of the input takes the trigger as it is (no press);
    - Enable cheats off: no fast-forward, held or toggled; a toggled one clears and presses never count;
    - without the toggle every trigger holds as it did. What it cannot see: the game's speed itself (game-core) or how
      Windows and SDL deliver the events (a run in the game; host/tests/input/key_press_queue.c reads SDL's key-down). */
@@ -172,6 +173,50 @@ int main(void) {
     CHECK(present() == 100);
     setting_trigger = 5;                          /* (an earlier build of #3643's F2 (toggle), saved: nothing) */
     tap();
+    CHECK(present() == 100);
+
+    /* the pads aren't read behind another window (without Controller in background): a trigger held while coming back
+       is no press at the first poll back; let go and pressed, it is (BeanBot's F1) */
+    setting_toggle = 1, setting_trigger = 1;
+    CHECK(present() == 100);
+    pads(0);
+    hos_fast_forward_focus_lost();
+    CHECK(present() == 100);
+    pads(ZL);
+    CHECK(present() == 100);
+    pads(0), pads(ZL);
+    CHECK(present() == 200);
+    pads(0);
+    /* the first poll after the menu let go of the input: what is down then is kept from the game until let go (read_input's
+       pad_after_menu), and is no press here (F2) */
+    input_held = 1;
+    CHECK(present() == 100);
+    pads(0);
+    input_held = 0;
+    pads(ZL);
+    CHECK(present() == 100);
+    pads(0), pads(ZL);
+    CHECK(present() == 200);
+    pads(0);
+    input_held = 1;                               /* (the menu takes the input as the trigger goes down, and lets go... */
+    pads(ZL), pads(0);
+    input_held = 0;
+    pads(0);
+    CHECK(present() == 200);                      /* ...within one frame: the press was the menu's, so it stays on) */
+    /* a press under a new trigger before its first present counts (the toggle turned on, or the trigger chosen, by a mod or
+       the control bridge and pressed at once, F3): off for the change, then on for the press */
+    setting_trigger = 4;
+    tap();
+    CHECK(present() == 200);
+    setting_trigger = 2;
+    pads(0), pads(ZR), pads(0);
+    CHECK(present() == 200);
+    setting_toggle = 0;
+    CHECK(present() == 100);
+    setting_toggle = 1;
+    tap();                                        /* (another trigger's press, the toggle on again: none) */
+    CHECK(present() == 100);
+    setting_trigger = 0;
     CHECK(present() == 100);
 
     /* Enable cheats off: a toggled fast-forward clears, presses (F3's, a pad's) never count, and the holds do nothing;
