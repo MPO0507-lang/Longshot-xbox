@@ -21,8 +21,8 @@
 //!
 //! The wired pieces' adapters ([`ADAPTERS`]: what the lift's wrapper of each routine calls directly) are C over
 //! native-hook's `include/native_hook.h` and the lift's guest model (`builder/rt/a64.h`), built twice: for the game, and
-//! over the stand-in host for the crate's tests (`NATIVE_HOOK_FAKE`, its symbols `fake_native_...`, which nothing of the
-//! game names, so the game's link never takes that object).
+//! with the `fake` feature, over the stand-in host for the crate's tests (`NATIVE_HOOK_FAKE`, with `fake_native_...`
+//! symbols). The six unwired kernels and the layout probe are built only with that feature.
 
 /// The game's kernels: the convex vertex box and the EPA points box.
 const KERNELS: &[&str] = &["kernels/physics_vbox.c", "kernels/physics_epabox.c"];
@@ -61,13 +61,11 @@ fn main() {
     for dir in [&hook, &rt] {
         println!("cargo:rerun-if-changed={}", dir.display());
     }
-    for (name, fake) in [("physics_native", false), ("physics_native_fake", true)] {
-        let mut a = build(false);
-        a.file(ADAPTERS).include("kernels").include(&hook).include(&rt);
-        if fake {
-            a.define("NATIVE_HOOK_FAKE", None);
-        }
-        a.compile(name);
+    let mut a = build(false);
+    a.file(ADAPTERS).include("kernels").include(&hook).include(&rt);
+    a.compile("physics_native");
+    if fake {
+        a.define("NATIVE_HOOK_FAKE", None).compile("physics_native_fake");
     }
 }
 
