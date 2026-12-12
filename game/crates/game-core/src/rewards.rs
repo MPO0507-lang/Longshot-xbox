@@ -297,15 +297,27 @@ pub fn given() -> u32 {
     GIVEN.load(Ordering::Relaxed)
 }
 
-/// The rewards from now on (none: the sites go back to one load, once no chest made with a dungeon's item is loaded,
-/// [`LOADED`]) (`game_rewards_set`). Copied and sorted by id; a later rule for the same id wins. Any thread; the table
-/// replaced is freed once no site can still hold it.
+/// The rewards from now on (none: the sites go back to one load, unless a dungeon's item by Longshot's name was ever a
+/// reward, [`DUNGEON_PLACES`]) (`game_rewards_set`). Copied and sorted by id; a later rule for the same id wins. Any
+/// thread; the table replaced is freed once no site can still hold it.
 pub fn set(rewards: &[Reward]) -> Result<(), RewardsError> {
     let id = table_id("rewards.drop")?;
-    // (none, while a chest made with a dungeon's item is loaded: an empty table, so it is seen made again)
-    let t = RewardTable::new(rewards).or_else(|| loaded_any().then(RewardTable::empty));
-    tables::publish(id, t.map(|t| Box::new(t.with_texts())));
+    tables::publish(id, reward_table(rewards).map(|t| Box::new(t.with_texts())));
     Ok(())
+}
+
+/// Whether a reward by place of a dungeon's item by Longshot's name was ever published in this run: from then on the
+/// rewards' and the gifts' tables are never taken down (with no rule, an empty one), so a chest made with such an item
+/// ([`LOADED`]) is always seen made again and given, whatever thread made it while its rule was being removed. Set
+/// before the table with the reward is published, and never cleared.
+static DUNGEON_PLACES: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// The rewards' table [`set`] publishes for `rewards` ([`DUNGEON_PLACES`]).
+fn reward_table(rewards: &[Reward]) -> Option<RewardTable> {
+    if rewards.iter().any(|r| crate::items::dungeon_kind(r.item.as_str()).is_some()) {
+        DUNGEON_PLACES.store(true, Ordering::SeqCst);
+    }
+    RewardTable::new(rewards).or_else(|| DUNGEON_PLACES.load(Ordering::SeqCst).then(RewardTable::empty))
 }
 
 /// (the sites' inline C, just after the drop's name was read, while "rewards.drop" is published: `hos_rewards_drop`)
@@ -390,8 +402,8 @@ const LOADED_MAX: usize = 256;
 /// The game chests [`content`] made with a dungeon's item by Longshot's name (the game's item of its kind), by
 /// placement id (0 a free slot), with that item: what the chest gives ([`gift`], [`dungeon_add`]) for as long as it is
 /// loaded, whatever the rules are by the time it is opened (its reward removed, or replaced by another dungeon's). A
-/// chest's placement made again replaces its record or clears it: while one is kept, the rewards' and the gifts'
-/// tables stay published, empty if they must, so `rewards.content` sees it. Any thread.
+/// chest's placement made again replaces its record or clears it: the rewards' and the gifts' tables stay published
+/// ([`DUNGEON_PLACES`]), so `rewards.content`, `rewards.gift` and `rewards.giftCount` see it. Any thread.
 static LOADED: std::sync::Mutex<([(u64, ItemName); LOADED_MAX], usize)> =
     std::sync::Mutex::new(([(0, FixedName([0; layout::ITEM_CAP])); LOADED_MAX], 0));
 
@@ -633,13 +645,21 @@ thread_local! {
 }
 
 /// The gifts from now on, with the rewards by place of a dungeon's item by Longshot's name (`places`,
-/// [`dungeon_places`]: the site is up for the chests made with them, [`LOADED`]) (neither, and no such chest loaded:
-/// the site costs one load) (`game_gifts_set`). Any thread.
+/// [`dungeon_places`]: the site is up for the chests made with them, [`LOADED`]) (neither: the site costs one load,
+/// unless such a reward was ever published, [`DUNGEON_PLACES`]) (`game_gifts_set`). Any thread.
 pub fn gifts_set(gifts: &[Gift], places: &[Reward]) -> Result<(), RewardsError> {
     let id = table_id("rewards.gift")?;
-    let t = GiftTable::new(gifts, places).or_else(|| loaded_any().then(GiftTable::empty));
-    tables::publish(id, t.map(Box::new));
+    tables::publish(id, gift_table(gifts, places).map(Box::new));
     Ok(())
+}
+
+/// The gifts' table [`gifts_set`] publishes for `gifts` and `places` ([`DUNGEON_PLACES`]).
+fn gift_table(gifts: &[Gift], places: &[Reward]) -> Option<GiftTable> {
+    let t = GiftTable::new(gifts, places);
+    if t.as_ref().is_some_and(|t| !t.places.is_empty()) {
+        DUNGEON_PLACES.store(true, Ordering::SeqCst);
+    }
+    t.or_else(|| DUNGEON_PLACES.load(Ordering::SeqCst).then(GiftTable::empty))
 }
 
 /// Gives changed since the start (`game_gifts_given`: the tests', and the log's).
@@ -662,9 +682,10 @@ fn current_map() -> Vec<u8> {
 /// The game's own item of a dungeon item's kind (`Item_Dungeon_SmallKey`), given by a game chest made with a
 /// dungeon's item by Longshot's name of that kind ([`LOADED`]), else the best gift of one, is that item: the name is
 /// left as it is (the action gives the game's item, a name it knows: one it does not know fails the action, and the
-/// event waits on it), and [`gift_count_with`], at the action's count, gives the named dungeon's flags when the action gives
-/// (the gift's count of small keys, else the action's; a reward by place one). The game's item counts for no dungeon
-/// outside one; inside one, `rewards.dungeon*` holds that add, the one after that give alone ([`DUNGEON_HOLD`]).
+/// event waits on it), and [`gift_count_with`], at the action's count, gives the named dungeon's flags when the
+/// action gives (the gift's count of small keys, else the action's; a reward by place one). The game's item counts for
+/// no dungeon outside one; inside one, `rewards.dungeon*` holds that add, the one after that give alone
+/// ([`DUNGEON_HOLD`]).
 pub fn gift(table: &GiftTable, frame: u64, node: u64) {
     GIFT_COUNT.set(None);
     DUNGEON_GIFT.set(None);
@@ -1711,7 +1732,7 @@ mod tests {
         let mut caller = guest::GuestCtx::new(&mut raw);
         let empty = GiftTable::empty();
         g.load(&forest);
-        assert!(loaded_any(), "the tables stay up for it");
+        assert!(loaded_any());
         // (its reward removed: no gift or place left)
         g.act(key, &[], &[], 1);
         assert_eq!(g.given(), [(g.held, 1), (g.total, 1)], "by name");
@@ -1723,7 +1744,7 @@ mod tests {
         assert_eq!(g.given(), [(g.held, 1), (g.total, 1)], "the Forest Temple's");
         // (made again with no reward: its own item, the game's)
         g.load(&[]);
-        assert!(!loaded_any(), "and the tables may go");
+        assert!(!loaded_any(), "cleared");
         g.act(key, &[], &[], 1);
         assert_eq!(g.given(), []);
         assert!(!dungeon_add(&mut caller, Some(&empty), DungeonKind::SmallKey, 1));
@@ -1731,6 +1752,19 @@ mod tests {
         g.act(key, &[], &dungeon_places(&forest), 1);
         assert_eq!(g.given(), []);
         assert!(!dungeon_add(&mut caller, Some(&empty), DungeonKind::SmallKey, 1));
+    }
+
+    #[test]
+    fn the_tables_stay_up_once_a_dungeons_item_was_a_reward_by_place() {
+        // (a chest made with a dungeon's item while its rule was being removed, on another thread, is recorded after
+        // the rules were last looked at: the sites must still be up for it, with no rule left at all)
+        let forest = [place(ID, "Item_Dungeon_SmallKey_ForestTemple")];
+        assert!(gift_table(&[], &dungeon_places(&forest)).is_some());
+        assert!(reward_table(&forest).is_some());
+        let gifts = gift_table(&[], &[]).expect("the gifts' table, empty");
+        assert!(gifts.gifts().is_empty() && gifts.places.is_empty());
+        let rewards = reward_table(&[]).expect("the rewards' table, empty");
+        assert!(rewards.rewards().is_empty());
     }
 
     #[test]

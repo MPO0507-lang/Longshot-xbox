@@ -238,8 +238,10 @@ chest keeps its own item. A reward by place of a dungeon's item is a game chest'
 chest's request): another placement rewarded so starts its events as the game's. A chest gives the dungeon's item it
 was made with, when its map loaded (`rewards::content` keeps it by the chest's placement, `LOADED`), whatever the rules
 are by the time it is opened: a reward removed or replaced in between changes the chest once it is made again (the map
-loaded again), and a reward added in between leaves it its own item until then. While such a chest is kept, the
-rewards' and the gifts' tables stay published, empty if they must, so the sites still see it.
+loaded again), and a reward added in between leaves it its own item until then. Once a reward by place of a dungeon's
+item has been published in a run, the rewards' and the gifts' tables are never taken down (with no rule, empty, which
+the sites read and leave alone), so a chest made while its rule was being removed, on another thread, is
+still seen and given.
 
 ### What a shop asks
 
