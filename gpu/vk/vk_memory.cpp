@@ -1572,7 +1572,12 @@ inline void cap_entry_set(uint64_t page, CapEntry e) {
     cap_table[c][page % kCapChunkPages] = e;
 }
 // (each kept capture's copy on the GPU, by its generation)
-struct CapBuf { uint64_t value; VkBuffer buffer; VmaAllocation alloc; uint64_t size; void* map; uint64_t last_use = 0; U8Replay replay{}; };
+// (late_done, late_reached: the capture's, the GPU's progress when it was copied: the write-backs its copy has, for
+// u8_baseline_holds_writebacks)
+struct CapBuf {
+    uint64_t value; VkBuffer buffer; VmaAllocation alloc; uint64_t size; void* map; uint64_t last_use = 0; U8Replay replay{};
+    uint64_t late_done = 0, late_reached = 0;
+};
 std::map<uint64_t, CapBuf> cap_bufs;
 uint64_t cap_bytes = 0;
 constexpr size_t kKeep = 24;
@@ -3009,6 +3014,14 @@ bool late_landed_by_part(uint64_t page, uint64_t done, uint64_t reached) {
     const uint64_t pv = wb_pages.get(page), direct = wb_direct.get(page);
     if (!reached || pv <= done || direct > done) return false;   // (no lookup where the answer is no anyway)
     return late_replay::landed_by_part(pv, direct, done, vk_part_seq(wb_parts.get(page)), reached);
+}
+/// (longshot) Whether a copy of a page made at the GPU's progress `done` (and `reached`, the recordings' part) has every
+/// write-back of the page in it: one done after it changes the page's bytes in guest memory, the GPU's and older than its
+/// mirror's, and a later copy's bytes that differ from it are not all the CPU's (take_capture's comparison, u8_captured:
+/// BeanBot's F9 on #3614). Takes wb_pages_mu (pools_mu held: note_direct_write's order)
+bool u8_baseline_holds_writebacks(uint64_t page, uint64_t done, uint64_t reached) {
+    std::lock_guard lk(wb_pages_mu);
+    return wb_pages.get(page) <= done || late_landed_by_part(page, done, reached);
 }
 }
 /// (the pages the CPU wrote since the last capture, copied now: a submit's capture, or memory_capture_now's)
@@ -4574,7 +4587,7 @@ bool take_capture(std::unique_ptr<Capture> c, uint64_t value, uint64_t completed
     if (!c->pages.empty()) {
         g = ++gen_now;
         // Compare while the previous generation is still identifiable. Never
-        // treat a missing, replay-patched or late snapshot as a byte baseline.
+        // treat a missing, replay-patched or late snapshot as a byte baseline, nor one a write-back landed after.
         if (!dev.index_uint8 && c->map && !c->copied.empty()) {
             for (auto& [lo, p] : imported) {
                 if (p.u8_hidden.empty()) continue;
@@ -4587,7 +4600,8 @@ bool take_capture(std::unique_ptr<Capture> c, uint64_t value, uint64_t completed
                     if (!e.gen || e.gen != page_gen(*it) || late_pages.count(*it) || late_defer.count(*it) ||
                         std::binary_search(c->late.begin(), c->late.end(), slot)) continue;
                     const auto prev = cap_bufs.find(e.gen);
-                    if (prev == cap_bufs.end() || !prev->second.map || prev->second.replay.patched(*it)) continue;
+                    if (prev == cap_bufs.end() || !prev->second.map || prev->second.replay.patched(*it) ||
+                        !u8_baseline_holds_writebacks(*it, prev->second.late_done, prev->second.late_reached)) continue;
                     p.u8_captured(at, g, protect_bare_on() && prot_page_since(*it, p.synced_gen),
                                   static_cast<const uint8_t*>(prev->second.map) + uint64_t(e.slot) * 4096,
                                   static_cast<const uint8_t*>(c->map) + uint64_t(slot) * 4096);
@@ -4692,6 +4706,7 @@ bool take_capture(std::unique_ptr<Capture> c, uint64_t value, uint64_t completed
     const auto tk1 = std::chrono::steady_clock::now();
     if (!c->copied.empty() && g && c->map) {   // (its buffer kept with the captures, for the mirror syncs)
         CapBuf b{value, c->buffer, c->alloc, c->bsize, c->map};
+        b.late_done = c->late_done, b.late_reached = c->late_reached;
         c->buffer = VK_NULL_HANDLE, c->alloc = nullptr, c->map = nullptr, c->bsize = 0;
         cap_bufs.emplace(g, std::move(b));
         cap_bytes += b.size;
