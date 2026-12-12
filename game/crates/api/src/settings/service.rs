@@ -1109,6 +1109,20 @@ impl Settings {
         Ok(())
     }
 
+    /// Whether [`Self::player_set`] would take `json` (a JSON text) for `key`: a setting of the mod's, the value one of
+    /// its own. Nothing is set (`mod test`'s fake game checks a value it keeps for a later start).
+    pub fn player_value_ok(m: &ModManifest, key: &str, json: &str) -> bool {
+        let Some(s) = row_spec(m, key) else { return false };
+        let Ok(v) = serde_json::from_str::<J>(json) else { return false };
+        if v.is_null() {
+            return true;
+        }
+        if setting::value_ok(&s, &v).is_err() {
+            return false;
+        }
+        Kept::of(s.store) != Kept::Options || options_lines(&s, &v, None).is_ok()
+    }
+
     /// The player's value for a row of a mod's page (the Mods tab's edit, made on the main thread): `false` when it
     /// is not one of its values, or not editable now.
     pub fn player_set(

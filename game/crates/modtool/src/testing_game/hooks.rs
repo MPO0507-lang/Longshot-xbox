@@ -536,7 +536,13 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
                         return Err(format!("setSetting(\"{key}\", {value}): not one of the setting's values"));
                     }
                 }
-                _ => m.settings_waiting.push((key, value)),
+                _ => {
+                    // (after fresh(): refused at once, as in play, though set at the new game's start)
+                    if started && !api::settings::Settings::player_value_ok(&m.manifest, &key, &value) {
+                        return Err(format!("setSetting(\"{key}\", {value}): not one of the setting's values"));
+                    }
+                    m.settings_waiting.push((key, value))
+                }
             }
             Ok(J::Null)
         }
@@ -559,7 +565,14 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
                         return Err(format!("setSetting(\"{id}\", {value}): not one of the setting's values"));
                     }
                 }
-                _ => g.settings_waiting.push((id.to_owned(), value)),
+                _ => {
+                    // (after fresh(): refused at once, as in play, though set at the new game's start)
+                    let man = services.and_then(|s| s.manifest(&g.id));
+                    if started && man.is_some_and(|m| !api::settings::Settings::player_value_ok(&m, id, &value)) {
+                        return Err(format!("setSetting(\"{id}\", {value}): not one of the setting's values"));
+                    }
+                    g.settings_waiting.push((id.to_owned(), value))
+                }
             }
             Ok(J::Null)
         }

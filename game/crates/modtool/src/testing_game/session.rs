@@ -124,6 +124,9 @@ pub struct Game {
     /// with it, before the play a test's first steps set up). A later start (`game.turnOn()`) is a restart in the same
     /// playthrough, which sees the game's phase as it is.
     pub title_told: bool,
+    /// This session's new game has begun (its save closed, its run's settings ended): at the first start of any mod in
+    /// it, the tested mod's even when its switch is off then, so a later turnOn() does not begin it again.
+    pub new_game_begun: bool,
     /// A hot reload the test asked for (`game.hotReload`), at the next step.
     pub reload_wanted: Option<api::watch::Reason>,
     /// The hot reloads made (`game.reloads`).
@@ -221,6 +224,7 @@ impl Game {
         self.net = super::net::Net::default();
         self.restart_wanted = true;
         self.title_told = false;
+        self.new_game_begun = false;
         self.log_from = self.rings.lines(&api::ModId::new(self.id.as_str()), 0).len();
     }
 }
@@ -386,6 +390,7 @@ impl Session {
             disk: Arc::clone(&disk),
             restart_wanted: false,
             title_told: false,
+            new_game_begun: false,
             reload_wanted: None,
             reloads: 0,
             log_from: 0,
@@ -569,7 +574,7 @@ impl Session {
         };
         resolved.push((id.clone(), Arc::clone(&manifest)));
         self.services.set_resolved(resolved);
-        let new_game = !self.game.borrow().title_told;
+        let new_game = !std::mem::replace(&mut self.game.borrow_mut().new_game_begun, true);
         if new_game {
             // (a new game's start, as the game's: on the title, no save open (a save's settings at their defaults), a
             // new run (a run's settings at theirs), before any mod starts: the system and added mods' settings the test
