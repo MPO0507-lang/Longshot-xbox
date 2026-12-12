@@ -2388,12 +2388,16 @@ mod tests {
         let mut c = Content::new("a/npcs", "");
         let map = "M2af290fe_Emberfall";
         let both = c
-            .declare("path", format!(r#"{{"id": "Round", "map": "{map}", "points": [[0, 0, 0], [4, 0, 0]]}}"#).as_bytes())
+            .declare(
+                "path",
+                format!(r#"{{"id": "Round", "map": "{map}", "points": [[0, 0, 0], [4, 0, 0]]}}"#).as_bytes(),
+            )
             .unwrap();
         let rail = c
             .declare(
                 "path",
-                format!(r#"{{"id": "Walk", "map": "{map}", "age": "child", "points": [[0, 0, 0], [4, 0, 2]]}}"#).as_bytes(),
+                format!(r#"{{"id": "Walk", "map": "{map}", "age": "child", "points": [[0, 0, 0], [4, 0, 2]]}}"#)
+                    .as_bytes(),
             )
             .unwrap();
         let file = "Banc/M2af290fe/M2af290fe_Emberfall_Static.bcett.byml.zs";
@@ -2405,8 +2409,10 @@ mod tests {
         let at = c
             .declare(
                 "place",
-                format!(r#"{{"id": "DiverAt", "map": "{map}", "age": "child", "layer": "static", "actor": "{npc}",
-                    "position": [6.5, 0, 9]}}"#)
+                format!(
+                    r#"{{"id": "DiverAt", "map": "{map}", "age": "child", "layer": "static", "actor": "{npc}",
+                    "position": [6.5, 0, 9]}}"#
+                )
                 .as_bytes(),
             )
             .unwrap();

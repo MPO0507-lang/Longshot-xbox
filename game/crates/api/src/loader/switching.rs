@@ -14,7 +14,7 @@ impl Loader {
             .filter(|&i| on[i] && self.rows[i].is_manifest())
             .map(|i| ListEntry { id: &self.rows[i].id, enabled: true, version: self.rows[i].version.as_deref() })
             .collect();
-        self.resolve_with(&entries, false)
+        self.resolve_with(&entries, false, self.campaign.as_deref())
     }
 
     fn order_has(&self, idx: &[usize], out: &Resolution, id: &str) -> bool {

@@ -40,7 +40,11 @@ pub(crate) const COMMANDS: [(&str, &str, &str); 22] = [
         "<code> | -f FILE [--id ID] [--timeout S]",
         "code run in the mod's own runtime (mod run --eval); its value printed",
     ),
-    ("shot", "[PATH] [--after FRAME] [--overlays] [--timeout S]", "a PNG of the next present (PATH, else shots/ beside the socket); --overlays: as the window shows it, the mods' UI and the menu too"),
+    (
+        "shot",
+        "[PATH] [--after FRAME] [--overlays] [--timeout S]",
+        "a PNG of the next present (PATH, else shots/ beside the socket); --overlays: as the window shows it, the mods' UI and the menu too",
+    ),
     (
         "press",
         "<BUTTONS> [--frames N] [--at N] [--exclusive | --no-exclusive] [--no-wait] [--timeout S]",
@@ -1261,7 +1265,7 @@ mod tests {
                     "nfc" if req["tap"] == "nope" => refused(req, "not_found", "no NFC tag nope in the folder"),
                     "nfc" => ok(
                         req,
-                        json!({"tags": ["A Figure", "Other"], "held": req["tap"].as_str().or(Some("Other").filter(|_| req.get("off").is_none()))}),
+                        json!({"tags": ["A Figure", "Other"], "held": req["tap"].as_str().or(req.get("off").is_none().then_some("Other"))}),
                     ),
                     "mem_read" => ok(req, json!({"format": "hex", "data": "01000000"})),
                     "mem_write" => ok(req, json!({"wrote": 4, "addr": 16})),

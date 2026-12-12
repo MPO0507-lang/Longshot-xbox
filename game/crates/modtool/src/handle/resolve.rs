@@ -62,6 +62,8 @@ pub(crate) fn run(task: &Task<'_>, cx: &BuilderCx<'_>, args: &ResolveArgs) -> Re
         api: api_version(),
         game_build: None,
         features: None,
+        // (the builder's resolve of a profile: no development mods)
+        dev: &[],
     };
     let r = resolve::resolve(&input);
     let order: Vec<&str> = r.order.iter().map(|&i| unique[i].id.as_str()).collect();
