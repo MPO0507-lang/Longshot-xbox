@@ -910,12 +910,18 @@ const fr = await read.text("ActorMsg/PouchContent.msbt", "Obj_Rupee_Blue_Name", 
 In the fake game, `game.contentData({ tables: { ActorInfo: [{ __RowId: "Enemy_Octorok", ... }] }, texts: { USen: {
 "ActorMsg/Enemy.msbt": { Enemy_Octorok_Name: "Octorok" } } }, language: "en-US", components: { Enemy_Octorok: {
 LifeRef: { LifeParameters: { MaxLife: 4 } } } }, placements: { KokiriForest_Child: [{ id: "00a1b2c3d4e5f607", actor:
-"Obj_TreasureBox", params: { Drop__DropActor: "Item_Bomb" } }] }, maps: { GohmaStage: "DreamWorld" } })` gives the game's
-data (`maps`: the `Banc/` folder of a map `read.mapName` asks for, else its placements' folder; a text is written as `text()`
-takes one, its tags as `{tag:...}`); your content module's rows, texts (`patch`'s too),
-component changes and changed placements (`change`) are applied over it, as the game's layers do (a new actor's `read.component` is its copied actor's,
-changed; an op the game would refuse, such as `$mul` on a text, refuses it here too). Not yet: new placements (`place`),
-a path through another file a component names, a component's added animations and schedules, trees and models.
+"Obj_TreasureBox", file: "Banc/KokiriForest/KokiriForest_Child_Dynamic.bcett.byml.zs", params: { Drop__DropActor:
+"Item_Bomb" } }] }, maps: { GohmaStage: "DreamWorld" } })` gives the game's data (`maps`: the `Banc/` folder of a map
+`read.mapName` asks for, else its placements' folder; a text is written as `text()` takes one, its tags as
+`{tag:...}`). Your content module's texts (`patch`'s too), rows, component changes and changed placements are applied
+over it by the game's own code, as its layers apply them: a `change()` to a placement whose `file` is the change's
+`file` and whose `id` is its placement; a new actor's `read.component` its copied actor's pack, changed, the packs made
+in the game's order. What the game refuses is refused here too: an op on a text, a fraction set into a whole number,
+a row it cannot copy, and a pack any of whose lines fails (a new actor then has no component, a changed game actor its
+own). The game's values have types JSON has not: a whole number is read as an int (past 2^31 an int64), a fraction as
+a 32-bit float, as the game reads a patch's value, so `$mul` clamps to an int's range. Not yet: new placements
+(`place`), a component added from a file of the pack (`add: [{ ref, file }]`: the test's packs have no such file, so
+such a pack is refused), a path through another file a component names, trees and models.
 
 ## Conflicts
 
