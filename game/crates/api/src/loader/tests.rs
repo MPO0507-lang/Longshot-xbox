@@ -5908,6 +5908,29 @@ fn a_campaign_s_own_mod_that_fails_its_start_is_still_counted() {
     assert_eq!(l.tab().snapshot(false).startup_failed, Some(1), "the submod that failed, and not the mod held off");
 }
 
+/// A campaign's inline submod is on with its campaign and loads only while that campaign is played. In another story
+/// (the game's own here, the campaign installed and off) it is off with its campaign, not a failure of the start: the
+/// count leaves it out, or every campaign installed would have its submods told as mods that did not load.
+#[test]
+fn a_submod_of_a_campaign_not_played_is_not_counted_as_a_failure() {
+    let disk = Arc::new(MemDisk::new());
+    campaign_with_inline(&disk, "{\"mods\":[{\"id\":\"mooki/story\",\"on\":false},{\"id\":\"a/plain\"}]}");
+    let main = MainThread::for_tests();
+    let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    let mut l = Loader::new(config(&disk, &[]));
+    l.start(&main, &mut services);
+    let mut s = Scripts::default();
+    for _ in 0..4 {
+        l.frame(&main, &mut services, &mut s);
+    }
+    assert_eq!(l.campaign(), None);
+    let look = &l.rows()[l.row("mooki/story.look").unwrap()];
+    assert!(look.enabled, "on with its campaign");
+    assert_eq!(look.state, State::NotLoaded, "{}", look.why);
+    assert!(look.why.contains("only while that campaign is played"), "{}", look.why);
+    assert_eq!(l.tab().snapshot(false).startup_failed, Some(0), "off with its campaign: nothing to tell");
+}
+
 /// `campaign_with_inline`, and the player's own copy of `mooki/story.look` installed at its place
 /// (`mods/mooki/story.look/`), at another version than the campaign's.
 fn inline_and_installed(disk: &MemDisk, list: &str) {
