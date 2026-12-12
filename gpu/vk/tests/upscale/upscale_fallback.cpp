@@ -287,8 +287,15 @@ static int run_case(const std::string &mode) {
         key = 0xf10782f9e58b6a7cull;
     if (mode == "k50")
         key = 0x72ba090c70fe2614ull;
-    if (mode == "k42")
+    if (mode == "k42") {
         key = 0x19346f9c9299279eull;
+        // 42% (800x450 -> 1920x1080, 2.4x) exceeds FSR 1 EASU's 2x limit: EASU declines and hands off to typed_upscale.
+        source.d.width = src.width = 800;
+        source.d.height = src.height = 450;
+        destination.d.width = dst.width = 1920;
+        destination.d.height = dst.height = 1080;
+        aa_ok = false;
+    }
     if (mode == "near50")
         key = 0x72ba090c70fe2615ull;
     if (mode == "near42")
@@ -406,9 +413,9 @@ static int run_case(const std::string &mode) {
         printf("RED: %s: fixed_share_upscale called %u times\n", mode.c_str(), aa_calls);
         return 9;
     }
-    if (mode == "captured" || mode == "world-depth" || mode == "k67" || mode == "k58" || mode == "k50" || mode == "k42") {
+    if (mode == "captured" || mode == "world-depth" || mode == "k67" || mode == "k58" || mode == "k50") {
         assert(typed_calls == 0 && views == 2 && blits == 0 && writes == 1 && gameplay_logs == 0 && gameplay_warnings == 0);
-    } else if (mode == "aa-failure" || mode == "other" || mode == "near50" || mode == "near42" || mode == "fd" || mode == "9dc" || mode == "9dc-same" ||
+    } else if (mode == "k42" || mode == "aa-failure" || mode == "other" || mode == "near50" || mode == "near42" || mode == "fd" || mode == "9dc" || mode == "9dc-same" ||
                mode == "same-fd") {
         if (typed_calls != 1 || views != 2 || blits != 0) {
             puts("RED: RGB9E5 input still used physical-format blit");

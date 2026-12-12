@@ -134,7 +134,7 @@ players turn them on is in [advanced setup](../../user/advanced.md#optional-upsc
 
 ## Where a fixed share's network is left out
 
-The game's own upscaler has a network for each fixed Render resolution: 67%, 58%, 50%, 42% and 33% (`fixed_share_network` in
+The fallback recognizes gameplay networks at 67%, 58%, 50%, 42% and 33% (`fixed_share_network` in
 `vk_draw.cpp`). They need cooperative matrices, so `vk_shader.cpp` leaves them out on a GPU that is not NVIDIA's (unless
 its 16x16x16 tiles run them), on software multiplies and without f16 shaders. `upscale_stub` then draws their output with
 `fixed_share_upscale` (`shaders/fixed_share_upscale.comp`): AMD's FSR 1 EASU to the output's size, up to 2x a side. 42%

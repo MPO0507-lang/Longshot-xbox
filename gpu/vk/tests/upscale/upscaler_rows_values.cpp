@@ -35,6 +35,10 @@ int main() {
                              ur::step(GAME, 2, 1) == 3 && ur::step(GAME, 3, 1) == 4 && ur::step(GAME, 4, 1) == 0);
     CHECK("game: Left", ur::step(GAME, 0, -1) == 4 && ur::step(GAME, 1, -1) == 0 && ur::step(GAME, 2, -1) == 8 &&
                             ur::step(GAME, 8, -1) == 1 && ur::step(GAME, 4, -1) == 3);
+    // Auto (this PC) tuning skips manual 83% so two steps from 100% still reach 67%
+    CHECK("game tune_step reaches 67% in two steps from 100%",
+          ur::tune_step(GAME, 1, 1) == 2 && ur::tune_step(GAME, 2, 1) == 3 && ur::tune_step(GAME, 3, 1) == 4 &&
+          ur::tune_step(GAME, 8, 1) == 2 && ur::tune_step(GAME, 8, -1) == 1);
     // DLSS: Auto, Quality 67, Balanced 58, Performance 50, Ultra Performance 33
     CHECK("dlss: Right", ur::step(DLSS, 0, 1) == 3 && ur::step(DLSS, 3, 1) == 5 && ur::step(DLSS, 5, 1) == 4 &&
                              ur::step(DLSS, 4, 1) == 6 && ur::step(DLSS, 6, 1) == 0);
