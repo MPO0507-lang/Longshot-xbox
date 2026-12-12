@@ -186,7 +186,10 @@ fn a_package_made_for_mods_keeps_its_imports_of_the_game() {
     assert!(r.is_ok(), "{text}");
     let t = tree(s.path());
     assert_eq!(t["src/main.ts"], "import { held } from \"../vendor/lib@0.1.0/dist/held.js\";\nheld();\n");
-    assert!(t["vendor/lib@0.1.0/dist/held.js"].starts_with("import items from \"longshot/items\";\nimport { flags } from \"mod:other.mod\";"));
+    assert!(
+        t["vendor/lib@0.1.0/dist/held.js"]
+            .starts_with("import items from \"longshot/items\";\nimport { flags } from \"mod:other.mod\";")
+    );
 }
 
 #[test]
@@ -209,7 +212,10 @@ fn a_package_of_its_own_in_the_mod_s_folder_is_vendored_but_the_mod_s_own_name_i
     assert_eq!(t["src/main.ts"], "import { one } from \"../vendor/@me/lib@0.2.0/dist/one.js\";\none();\n");
     assert_eq!(t["vendor/@me/lib@0.2.0/dist/one.js"], "export const one = () => 1;\n");
     // (the mod's own package.json, imported by its own name: refused, as before)
-    s.write("package.json", r#"{"name": "me-mod", "version": "1.0.0", "type": "module", "exports": {"./*": "./src/*.js"}}"#);
+    s.write(
+        "package.json",
+        r#"{"name": "me-mod", "version": "1.0.0", "type": "module", "exports": {"./*": "./src/*.js"}}"#,
+    );
     s.write("src/two.js", "export const two = 2;\n");
     s.write("src/main.ts", "import { two } from \"me-mod/two\";\ntwo;\n");
     let (r, text) = vendor(&s, &[]);
