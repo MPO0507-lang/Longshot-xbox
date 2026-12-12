@@ -97,7 +97,7 @@ mod's too, under [the mods' rules](#a-mods-own-sites-the-unsafe-tier)):
 | `rule` | row | an inline data rule's template ([below](#inline-data-rules)) in place of a callback; `shape = "data"` | | both (a mod's: `mul_f32`, `scale_f32`) |
 | `value` | row | a rule's host value or table, by name (a `[[value]]` or `[[table]]` of the core's file: [below](#the-values-and-tables-the-rules-read)) | | core |
 | `wrapper` | row | `wrap` only, and required there: the C name of the host function the wrapper calls, `void f(Ctx *, A64Fn body)` ([below](#forms)); no `engine`, no `rule` | | core |
-| `native` | row | the site is a native piece of this area (`native = "physics"`, the site named `physics.<piece>`): an `entry` site with `can_return` whose whole function the area's host code answers, called directly by the lift ([native pieces](#native-pieces)); no flag, no slot, no `engine`, no `rule`. Placed only in a build its `builds.<id>` entry locates | | core |
+| `native` | row | Area in `native = "<area>"` for a whole-function `entry` site with `can_return`, named `<area>.<piece>`. No flag, slot, `engine` or `rule`. See [native pieces](#native-pieces) | | core |
 | `engine` | row | the site is an engine feature's: the C name its callback had (`hos_site_save_request`), a label for the reader and the log; the core (or the built-in mod) installs its Rust there at start ([who may change the outcome](#who-may-change-the-outcome)) | | core and built-in mods |
 | `shape` | row | `event` (tells), `filter` (may change the outcome; a serial site only) or `data` (a rule applied in C) | required | both |
 | `thread` | row | `serial` or `worker`: where the site is reached. `serial` is the game's ordered flow (most often its main thread; a serial site reached on another thread is told at the next frame, game/DESIGN.md), `worker` its job threads. A filter needs `serial`; say `worker` when not sure | required | both |
@@ -316,44 +316,24 @@ loop; a `before` site after a call on an instruction other paths reach (a label)
 
 ### Native pieces
 
-A native area (`HOS_NATIVE_PHYSICS`, physics' wired pieces: [native physics](native-physics/README.md)) answers whole
-functions with host kernels. Its rows say `native = "<area>"`, and the lift calls the area's code itself, with no flag,
-no slot and no callback: the function is lifted as `f_1<address>`, exactly as without the row, under a thin wrapper
-`f_<address>` (`edits::Wrap::Native`), which every caller reaches (`a64_lookup`'s table names it too):
+The lift puts the original body in `f_1<address>` and emits a frameless `f_<address>` wrapper.
+Callers and `a64_lookup` reach the wrapper, which reads `hos_native_<area>` with relaxed atomic loads.
 
-```c
-void f_81746440(Ctx *c) {                 /* no frame: each way out is a jump */
-    if (atomic_load_explicit(&hos_native_physics, memory_order_relaxed) == 0)
-        f_181746440(c);
-    else if (atomic_load_explicit(&hos_native_physics, memory_order_relaxed) == 1)
-        native_physics_vertexBox(c, f_181746440);
-    else if (atomic_load_explicit(&hos_native_physics, memory_order_relaxed) == 2)
-        native_check_physics_vertexBox(c, f_181746440);
-    else
-        f_181746440(c);
-}
-```
+| Byte | Wrapper target |
+|---|---|
+| `0` or unrecognized | Lifted body |
+| `1` | `native_<area>_<piece>(Ctx *, A64Fn body)` |
+| `2` | `native_check_<area>_<piece>(Ctx *, A64Fn body)` |
 
-- **The area's byte**, `hos_native_<area>` (0 off, 1 on, 2 check), is the area's switch, read once at start into the
-  byte (the area's `start`, from `game_core::engine::install`); `HOS_AB` writes it at each change of side
-  (`hos_ab_bind`). The wrapper reads it before the body's prologue, whatever the compiler makes of the body, and holds
-  nothing across a call. The off path tests the byte once and jumps to the body. Relaxed atomic reads pair with the A/B
-  thread's atomic writes. The byte only selects a path.
-- **The adapter**, `void native_<area>_<piece>(Ctx *, A64Fn body)`, maps the guest's registers and memory onto the
-  kernel's interface and back, over `native-hook`'s `include/native_hook.h` (the float-mode gate, the window check, an
-  output outside the game's image, the page marks as the lifted stores make them, MXCSR at a kernel's proven word), and
-  runs the body itself when it declines. **The check entry**, `void native_check_<area>_<piece>(Ctx *, A64Fn body)`,
-  runs the kernel on private copies, then the body, and compares; where it cannot compare, the body alone. The body
-  runs once either way, and its result is kept.
-- **Decided when the lift runs, not per call** (`edits::native`): the wrapper goes in only in a build the row's
-  `builds.<id>` entry locates (the adapter reads that build's data at fixed addresses; found by its signature alone in
-  another build, the function runs translated); only where no ExeFS patch of the build (`image.json`'s `patch_ranges`:
-  every patch file taken, switched ones whatever their switch) writes a byte of the function or of any function it
-  reaches by a direct call or a tail call, including jump-table cases and fallthrough into another entry. The image
-  must report its patches, all register jumps must have a recovered table, and register calls keep the function
-  translated. Another edit on those functions also leaves them translated. Left out, the function
-  has no edit of the row at all: its lift and its key are the ones it has without it. The lift's log says which way
-  each went (`lift: native: ...`).
+The off path reads the byte once. The area's start function sets the byte, and `HOS_AB` can update it atomically.
+Each host entry receives the original body. See [physics](../../../game/crates/physics/README.md#running) for a
+native area's switch and check mode.
+
+`edits::native` adds the wrapper only for a resolved row in a build named by `builds.<id>` and when the image
+reports its patch ranges. A patch touching the function or any function reachable through direct calls, tail
+calls, jump-table cases or fallthrough leaves the routine translated. This includes switched patches at any
+switch value. Register calls, unresolved register jumps and other edits in those functions also prevent a wrapper.
+Without the wrapper the function keeps its ordinary lift and cache key. See the `lift: native: ...` log.
 
 ### Several handlers on one site
 
@@ -880,8 +860,6 @@ rows, the installs, the callbacks' logic, and that no host C names those return 
   no call. `entry` and `return` leave the function's body as lifted (a `return` site adds one call, the wrapper's, which
   the compiler may inline); a site inside a function syncs the guest state with the context at its hook, as any call
   out of the function does.
-- **A native piece** ([above](#native-pieces)): the wrapper tests the byte once on the off path and jumps to the
-  body. The nonzero path tests it again to choose the adapter or check entry.
 - **At build time**: the resolver reads main's code once and searches it once per signature; an anchor is searched in
   its function alone; a fingerprint's calls, strings or words are one more pass over the code each. It runs right
   after discovery, which takes about two seconds on the game; the sites' own share is not measured apart.
@@ -901,8 +879,8 @@ note), and the other files apply. Each file is checked on its own against the co
 stop a site only together still stop the lift, whose message says to turn the code mods off. The check covers what the
 code alone finds: each signature's words, guards and point, and a site at an offset `within` another's function.
 A point by an anchor, or a function by a fingerprint alone, is found only in the lift, which checks them there.
-Native rows are optional optimizations. A patch that stops a native row from resolving leaves that function translated
-and can still apply if it is compatible with the other sites.
+[Native rows](#native-pieces) are optional. Patches to their signatures, guards or points can apply if compatible
+with the other sites, and the affected routine runs translated.
 
 ## Not yet
 
