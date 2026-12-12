@@ -143,6 +143,8 @@ pub struct Built {
     pub game_module: Option<PathBuf>,
     /// The renderer's module, when linked.
     pub renderer: Option<PathBuf>,
+    /// The Direct3D 12 back end's module, when asked for ([`options::Settings::d3d12`]).
+    pub d3d12: Option<PathBuf>,
     /// The keys of every object this build used: what a store's clean-up of this work folder keeps.
     pub keys: Vec<String>,
 }
@@ -411,7 +413,9 @@ fn anchors(o: &Options, tc: &toolchain::Toolchain, p: &plan::Plan) -> key::Ancho
         a.add("spirv", sp);
         a.add("vma", vma);
     }
-    for (name, dir) in [("ffmpeg_windows", &p.ffmpeg_windows), ("dav1d", &p.dav1d), ("ngx", &p.ngx), ("sl", &p.sl)] {
+    for (name, dir) in
+        [("ffmpeg_windows", &p.ffmpeg_windows), ("dav1d", &p.dav1d), ("ngx", &p.ngx), ("sl", &p.sl), ("xefg", &p.xefg)]
+    {
         if let Some(d) = dir {
             a.add(name, d);
         }
@@ -467,6 +471,12 @@ fn prepare(o: &Options, r: &Reporter) -> Result<Prepared> {
         None
     };
 
+    let d3d12_stamp = if renderer && plan::builds_d3d12(&o.settings, tc.mingw.is_some()) {
+        Some(generated::shader_stamp::d3d12_stamp(&o.root.join("gpu"))?)
+    } else {
+        None
+    };
+
     // ---- the compilers, and the plan
     let mut compilers = HashMap::new();
     for cc in [&tc.cc, &tc.cxx] {
@@ -478,7 +488,7 @@ fn prepare(o: &Options, r: &Reporter) -> Result<Prepared> {
     } else {
         o.settings.vk_pgo.clone()
     };
-    let inputs = plan::Inputs { options: o, tc: &tc, layout: &l, version, shader_stamp, vk_pgo };
+    let inputs = plan::Inputs { options: o, tc: &tc, layout: &l, version, shader_stamp, d3d12_stamp, vk_pgo };
     let p = plan::plan(&inputs)?;
     for n in &p.notes {
         r.log(n.as_str());
@@ -660,12 +670,12 @@ pub fn run(o: &Options, r: &Reporter) -> Result<Outcome> {
             f.objects = units
                 .iter()
                 .enumerate()
-                .filter(|(_, u)| (u.module == Module::Renderer) == renderer)
+                .filter(|(_, u)| matches!(u.module, Module::Renderer | Module::Direct3D12) == renderer)
                 .filter_map(|(i, _)| key[i].clone())
                 .collect();
             Ok(Outcome::Failed(f))
         }
-        Ok(Linked { game, game_module, renderer }) => Ok(Outcome::Built(Built {
+        Ok(Linked { game, game_module, renderer, d3d12 }) => Ok(Outcome::Built(Built {
             units: units.len(),
             compiled: compiled + retried,
             retried,
@@ -674,6 +684,7 @@ pub fn run(o: &Options, r: &Reporter) -> Result<Outcome> {
             game,
             game_module,
             renderer,
+            d3d12,
             keys: used,
         })),
     }
@@ -809,7 +820,7 @@ pub fn compile_all(units: &[Unit], keys: &Keys, s: &Session) -> Result<Compiled>
     };
     let mut record = |i: usize, made: &Made, secs: f64, peak: u64, again: bool| {
         let u = &units[i];
-        if u.module == Module::Renderer {
+        if matches!(u.module, Module::Renderer | Module::Direct3D12) {
             seconds_by.1 += secs
         } else {
             seconds_by.0 += secs
@@ -1044,6 +1055,7 @@ struct Linked {
     game: Option<PathBuf>,
     game_module: Option<PathBuf>,
     renderer: Option<PathBuf>,
+    d3d12: Option<PathBuf>,
 }
 
 type Links = std::result::Result<Linked, Failure>;
@@ -1249,7 +1261,59 @@ fn links(
         Ok(m) => m,
         Err(f) => return Ok(Err(f)),
     };
-    Ok(Ok(Linked { game, game_module, renderer: module }))
+    let d3d12 = match link_d3d12(o, r, tc, l, p, cc_id, jobs)? {
+        Ok(m) => m,
+        Err(f) => return Ok(Err(f)),
+    };
+    Ok(Ok(Linked { game, game_module, renderer: module, d3d12 }))
+}
+
+/// The Direct3D 12 back end's module, beside the game.
+pub const D3D12_MODULE: &str = "longshot_d3d12.dll";
+
+/// [`D3D12_MODULE`], linked (or found as the last link left it) from its own objects and the renderer's of the shader
+/// translator ([`plan::in_both_back_ends`]); `None` for a build without Direct3D 12.
+fn link_d3d12(
+    o: &Options,
+    r: &Reporter,
+    tc: &toolchain::Toolchain,
+    l: &Layout,
+    p: &plan::Plan,
+    cc_id: &str,
+    jobs: usize,
+) -> Result<std::result::Result<Option<PathBuf>, Failure>> {
+    if !p.units.iter().any(|u| u.module == Module::Direct3D12) {
+        return Ok(Ok(None));
+    }
+    let objs: Vec<PathBuf> = p
+        .units
+        .iter()
+        .filter(|u| u.module == Module::Direct3D12 || plan::in_both_back_ends(u, &o.root))
+        .map(|u| u.object.clone())
+        .collect();
+    let dll = l.out.join(D3D12_MODULE);
+    let rsp = l.out.join("d3d12_objs.rsp");
+    link::response_file(&rsp, &objs)?;
+    let mut cmd = vec![tc.cxx.display().to_string()];
+    cmd.extend(tc.native_target.iter().cloned());
+    cmd.extend(tc.native_link.iter().cloned());
+    cmd.extend(["-shared".into(), "-o".into(), dll.display().to_string()]);
+    cmd.extend(tc.linker(&[format!("/map:{}", dll.with_extension("map").display()), format!("/threads:{jobs}")]));
+    cmd.push(format!("@{}", rsp.display()));
+    cmd.extend(["-ld3d12", "-ldxgi", "-ldxguid", "-luser32", "-lole32"].map(String::from));
+    let t = Instant::now();
+    let res = link::run(&cmd, &dll, cc_id, &|t: &str| r.log(t))?;
+    if !res.ok {
+        let text = compile::short(&res.said, 3000);
+        r.trace(|| tracing::error!(code = "link_failed", output = D3D12_MODULE, "{D3D12_MODULE} link FAILED"));
+        r.log(text.as_str());
+        return Ok(Err(Failure { stopped: Stopped::RendererLink, units: Vec::new(), text, objects: Vec::new() }));
+    }
+    if !res.skipped {
+        let kb = std::fs::metadata(&dll).map_or(0, |m| m.len() >> 10);
+        r.log(format!("linked {}: {kb} KB ({:.1}s)", dll.display(), compile::since(t)));
+    }
+    Ok(Ok(Some(dll)))
 }
 
 /// The file calls the confined game's file layer wraps (host/hos_file_linux.c), at the executable's link and the

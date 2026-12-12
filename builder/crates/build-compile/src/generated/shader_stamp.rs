@@ -230,10 +230,31 @@ pub fn files(vk: &Path) -> Vec<PathBuf> {
 
 /// `LONGSHOT_SHADER_STAMP`'s 16 hex digits for the translator below `vk`.
 pub fn stamp(vk: &Path) -> Result<String> {
+    stamp_of(vk, &files(vk))
+}
+
+/// What drives the translator in the Direct3D 12 back end, below `gpu/d3d12` (build.py's STAMPED).
+const D3D12_FILES: [&str; 4] = ["d3d_shader.cpp", "d3d_shader.h", "d3d_bank.cpp", "d3d_progcache.cpp"];
+
+/// The stamped files of the Direct3D 12 back end below `gpu`: the same translator, and [`D3D12_FILES`].
+pub fn d3d12_files(gpu: &Path) -> Vec<PathBuf> {
+    let vk = gpu.join("vk");
+    let mut found: Vec<PathBuf> =
+        files(&vk).into_iter().filter(|f| DIRS.iter().any(|d| f.starts_with(vk.join(d)))).collect();
+    found.extend(D3D12_FILES.iter().map(|f| gpu.join("d3d12").join(f)));
+    found
+}
+
+/// `LONGSHOT_D3D12_SHADER_STAMP`'s 16 hex digits: what that back end's program cache is good for.
+pub fn d3d12_stamp(gpu: &Path) -> Result<String> {
+    stamp_of(gpu, &d3d12_files(gpu))
+}
+
+fn stamp_of(top: &Path, files: &[PathBuf]) -> Result<String> {
     let mut h = sha1_smol::Sha1::new();
-    for f in files(vk) {
-        let rel = f.strip_prefix(vk).unwrap_or(&f).to_string_lossy().replace('\\', "/");
-        let data = std::fs::read(&f).at(&f)?;
+    for f in files {
+        let rel = f.strip_prefix(top).unwrap_or(f).to_string_lossy().replace('\\', "/");
+        let data = std::fs::read(f).at(f)?;
         h.update(rel.as_bytes());
         h.update(&normal(&rel, &crlf_to_lf(&data)));
     }

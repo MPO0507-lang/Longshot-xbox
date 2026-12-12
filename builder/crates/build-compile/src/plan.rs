@@ -4,7 +4,8 @@
 //! lists, the function table, the import stubs, the boot constants and the lift's runtime in `gen/rt`), the host in
 //! `host/`, and the libraries it uses (libopus, zstd's decoder, Tracy's client in a Tracy build). The renderer,
 //! `longshot_vk.so` / `longshot_vk.dll`, is a module of its own: `gpu/vk` with Eden's shader recompiler, sirit, Dear
-//! ReShade's FX compiler and zbic's zstd.
+//! ReShade's FX compiler and zbic's zstd. A Windows build asked for it has `longshot_d3d12.dll` too, the Direct3D 12
+//! back end (`gpu/d3d12`): its own files, linked with the renderer's objects of the recompiler and sirit.
 //!
 //! Nothing is put on a command only to change an object's key: what decides an object without being a flag (a
 //! profile's content) goes in its key ([`Unit::extra`]), and the command stays what the compiler needs.
@@ -25,6 +26,8 @@ pub enum Module {
     GameModule,
     /// The renderer's module.
     Renderer,
+    /// The Direct3D 12 back end's module ([`crate::options::Settings::d3d12`]).
+    Direct3D12,
 }
 
 /// What a unit is, for its memory need, its time estimate and the failure's account.
@@ -156,6 +159,8 @@ pub struct Plan {
     pub ngx: Option<PathBuf>,
     /// NVIDIA Streamline's SDK, when DLSS Frame Generation through Streamline is built.
     pub sl: Option<PathBuf>,
+    /// Intel's XeSS Frame Generation SDK, when the Direct3D 12 back end is built with it.
+    pub xefg: Option<PathBuf>,
     /// Whether the game's executable is linked.
     pub link_game: bool,
     /// Whether the lifted game is a module of its own ([`Module::GameModule`]), linked before the executable.
@@ -202,6 +207,8 @@ pub struct Inputs<'a> {
     pub version: String,
     /// The shader translator's stamp (when the renderer is built).
     pub shader_stamp: Option<String>,
+    /// The Direct3D 12 back end's own (when it is built).
+    pub d3d12_stamp: Option<String>,
     /// The renderer's profile: `RX_VK_PGO`'s, else the committed one this compiler reads (vk_profile.rs).
     pub vk_pgo: Pgo,
 }
@@ -436,6 +443,11 @@ pub fn plan(i: &Inputs) -> Result<Plan> {
         ));
         p.vk_headers = Some([vkh, spv, vma]);
         plan_renderer(i, &mut p, &tracy_flags)?;
+        if builds_d3d12(st, tc.mingw.is_some()) {
+            plan_d3d12(i, &mut p);
+        } else if st.d3d12 {
+            p.notes.push("Direct3D 12 is left out: it is built for Windows with llvm-mingw alone".into());
+        }
     }
     if matches!(o.mode, Mode::DryRun | Mode::ThirdPartySet(_)) {
         // (the lift's files: there is no game here)
@@ -885,6 +897,103 @@ fn plan_renderer(i: &Inputs, p: &mut Plan, tracy_flags: &[String]) -> Result<()>
     Ok(())
 }
 
+/// The folders of gpu/vk whose objects both back ends link: the shader recompiler and its SPIR-V emitter, which know
+/// neither API (their flags are the same, so a build with Direct3D 12 compiles them once).
+const SHARED_TRANSLATOR: [&str; 2] = ["eden", "sirit"];
+
+/// Whether a compile with `st` makes the Direct3D 12 back end: asked for, for Windows, with llvm-mingw (`mingw`).
+pub fn builds_d3d12(st: &crate::options::Settings, mingw: bool) -> bool {
+    st.d3d12 && st.windows && mingw
+}
+
+/// Whether `u` is a renderer's object the Direct3D 12 module links too ([`SHARED_TRANSLATOR`]).
+pub fn in_both_back_ends(u: &Unit, root: &Path) -> bool {
+    let vk = root.join("gpu/vk");
+    u.module == Module::Renderer && SHARED_TRANSLATOR.iter().any(|d| u.source.starts_with(vk.join(d)))
+}
+
+/// The Direct3D 12 back end's own files: `gpu/d3d12/*.cpp` (its tests are in folders of their own) and the CPU texture
+/// decoders (gpu/vk/texdecode), compiled for it apart: the renderer's are built with the renderer's profile.
+pub fn d3d12_sources(gpu: &Path) -> Vec<PathBuf> {
+    let mut out = sorted_files(&gpu.join("d3d12"), |f| f.ends_with(".cpp"));
+    out.extend(sorted_files(&gpu.join("vk/texdecode"), |f| f.ends_with(".cpp")));
+    out
+}
+
+/// The Direct3D 12 module's units, with the flags of `gpu/d3d12/build.py` (a developer's quick build of that DLL alone):
+/// Microsoft's, Mesa's and Intel's headers from third_party/, XeSS Frame Generation's from Intel's SDK when there is one.
+fn plan_d3d12(i: &Inputs, p: &mut Plan) {
+    let (o, tc, l) = (i.options, i.tc, i.layout);
+    let Some([_, spv, _]) = p.vk_headers.clone() else { return };
+    let gpu = l.r("gpu");
+    let vk = gpu.join("vk");
+    let system = |d: PathBuf| ["-isystem".to_string(), d.display().to_string()];
+    p.xefg = packages::xefg_sdk(&o.settings);
+    let mut own = tc.target.clone();
+    let dx = l.r("third_party/directx-headers/include");
+    for d in [dx.join("directx"), dx, l.r("third_party/mesa-spirv-to-dxil/include"), l.r("third_party/xess/inc")] {
+        own.extend(system(d));
+    }
+    if let Some(sdk) = &p.xefg {
+        own.extend(system(sdk.join("inc")));
+    }
+    for d in [
+        vk.join("compat"),
+        gpu.join("compat"),
+        vk.join("eden"),
+        vk.join("sirit/include"),
+        vk.join("sirit/src"),
+        spv.join("include"),
+        spv.join("include/spirv/unified1"),
+    ] {
+        own.extend(system(d));
+    }
+    for h in ["algorithm", "cstdio", "cstdlib", "cstring", "functional", "string", "vector"] {
+        own.extend(["-include".to_string(), h.to_string()]);
+    }
+    own.extend(s(&[
+        "-fms-extensions",
+        "-D_CRT_SECURE_NO_WARNINGS",
+        "-std=c++20",
+        "-O2",
+        "-g0",
+        "-DNDEBUG",
+        "-DMKWVK_BUILDING",
+        "-Wno-everything",
+    ]));
+    let stamp = format!("-DLONGSHOT_D3D12_SHADER_STAMP=0x{}ull", i.d3d12_stamp.clone().unwrap_or_default());
+    for src in d3d12_sources(&gpu) {
+        let name = file_name(&src);
+        let mut flags = own.clone();
+        if D3D12_STAMP_READERS.contains(&name.as_str()) {
+            flags.push(stamp.clone());
+        }
+        if src.starts_with(&vk) {
+            flags.extend(tc.third_party_cpu.iter().cloned());
+        }
+        p.units.push(Unit {
+            object: l.obj.join(format!("d3d12_{}.o", name.trim_end_matches(".cpp"))),
+            name,
+            module: Module::Direct3D12,
+            kind: Kind::Tree,
+            compiler: tc.cxx.clone(),
+            source: src,
+            flags,
+            extra: Vec::new(),
+            depfile: true,
+            third_party: false,
+            listed: None,
+        });
+    }
+    p.notes.push(match &p.xefg {
+        Some(sdk) => format!("the Direct3D 12 back end: with Intel's XeSS Frame Generation ({})", sdk.display()),
+        None => "the Direct3D 12 back end: without XeSS Frame Generation (no Intel SDK)".into(),
+    });
+}
+
+/// The files of `gpu/d3d12` that read `LONGSHOT_D3D12_SHADER_STAMP` (a new stamp compiles these alone).
+const D3D12_STAMP_READERS: &[&str] = &["d3d_shader.cpp"];
+
 /// A game module's own C: position-independent, its symbols hidden, rt/'s module side (no runtime defaults).
 const MODULE_C_FLAGS: &[&str] = &["-fPIC", "-fvisibility=hidden", "-DA64_GAME_MODULE"];
 
@@ -1103,7 +1212,15 @@ mod tests {
             nm: None,
         };
         let l = Layout::of(&o);
-        plan(&Inputs { options: &o, tc: &tc, layout: &l, version: "-DV".into(), shader_stamp: None, vk_pgo: Pgo::Off })
+        plan(&Inputs {
+            options: &o,
+            tc: &tc,
+            layout: &l,
+            version: "-DV".into(),
+            shader_stamp: None,
+            d3d12_stamp: None,
+            vk_pgo: Pgo::Off,
+        })
     }
 
     #[test]

@@ -149,6 +149,12 @@ pub struct Settings {
     pub sl_sdk: Option<PathBuf>,
     /// `LONGSHOT_FSR=1`: AMD FSR 4.
     pub fsr: bool,
+    /// `LONGSHOT_D3D12=1`: the Direct3D 12 back end (`longshot_d3d12.dll`, gpu/d3d12) beside the Vulkan one, for a
+    /// Windows game on the llvm-mingw route; off, nothing of it is read, compiled or linked.
+    pub d3d12: bool,
+    /// `LONGSHOT_XEFG_SDK`: Intel's XeSS Frame Generation SDK (its `inc/`), for that back end; without it the back end
+    /// has no frame generation.
+    pub xefg_sdk: Option<PathBuf>,
     /// `LONGSHOT_TRACY=1`: a Tracy build (a developer's).
     pub tracy: bool,
     /// `LONGSHOT_TRACY_FIBERS=1`: the game's fibers told to Tracy.
@@ -237,6 +243,8 @@ impl Settings {
             ngx_sdk: path(get("LONGSHOT_NGX_SDK")),
             sl_sdk: path(get("LONGSHOT_SL_SDK")),
             fsr: get("LONGSHOT_FSR").as_deref() == Some("1"),
+            d3d12: get("LONGSHOT_D3D12").as_deref() == Some("1"),
+            xefg_sdk: path(get("LONGSHOT_XEFG_SDK")),
             tracy: get("LONGSHOT_TRACY").as_deref() == Some("1"),
             tracy_fibers: get("LONGSHOT_TRACY_FIBERS").as_deref() == Some("1"),
             release: get("RX_RELEASE").as_deref() == Some("1"),
