@@ -219,6 +219,22 @@ bool swap_make(UINT w, UINT h) {
     return buffers_get();
 }
 
+// (replay_mu) The Frame generation row turned on in the game: XeSS-FG started (and XeLL with it) and its swapchain made in place
+// of ours, with the GPU done with ours and no reference to it left, as a flip-model window takes one at a time. A start that
+// fails leaves a plain one again
+void swap_framegen() {
+    const UINT w = sw_w, h = sw_h;
+    cmd();   // (a list open, so that the wait is for a value past the last present)
+    gpu_wait(cmd_flush());
+    for (auto& b : buffers) b.reset();
+    if (waitable) CloseHandle(waitable), waitable = nullptr;
+    swap.reset();
+    const bool on = xefg_start();
+    const bool made = swap_make(w, h);
+    logf("d3d12: the Frame generation row turned on in the game: %s", !made ? "no swapchain made after it" : on && xefg_proxy()
+         ? "XeSS Frame Generation's swapchain in place of ours" : "not started, our swapchain made again");
+}
+
 // (replay_mu) the buffers in another size or format: with the GPU done with them
 bool swap_resize(UINT w, UINT h, DXGI_FORMAT f) {
     gpu_wait(cmd_flush());
@@ -517,6 +533,7 @@ void present(const nvn_tex* t, const int crop[4]) {
         const DXGI_FORMAT family = src ? swap_format_for(src->format) : DXGI_FORMAT_UNKNOWN;
         const bool picture = src && r.w && r.h && family != DXGI_FORMAT_UNKNOWN;
         diag_pass(Pass::present);
+        if (swap && !dev.lost && xefg_due()) swap_framegen();
         ID3D12Resource* drawn_over = nullptr;   // (RX_D3D12_SHOT_MENU: the buffer the picture and the overlays went to)
         if (swap && !dev.lost) {
             if (picture && (r.w != sw_w || r.h != sw_h || family != sw_format)) swap_resize(r.w, r.h, family);

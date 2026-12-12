@@ -13,10 +13,15 @@ bool xefg_built();
 /// frame made between two of the game's; =2 and =3 two and three, as far as Intel's library makes on this GPU; =0 none):
 /// loaded and its context made on this device, XeLL started for it (latency reduction: XeSS-FG paces the frames through
 /// XeLL, and does not run without it), for the most frames this GPU makes, the Frame generation row choosing at each present
-/// (xefg_present). false: no frame generation this run (the log says why; nothing when Intel's file is not there). Once
+/// (xefg_present). false: no frame generation (the log says why; nothing when the row is Off: asked again once it is on,
+/// xefg_due). Else once
 bool xefg_start();
 
-/// (any thread) XeSS-FG this run: 0 not started (the row was Off at the start, no Intel file, or a build without it), 1
+/// (a present) Whether the Frame generation row asks for frames now and XeSS-FG was not started yet this run, on an Intel card
+/// with Intel's file beside the game: the present then starts it and makes its swapchain in place of ours (swap_framegen)
+bool xefg_due();
+
+/// (any thread) XeSS-FG this run: 0 not started (the row Off so far, no Intel file, or a build without it), 1
 /// started (its context made: the row's frames are made while XeSS draws), 2 asked for and failed (the log says why)
 int xefg_state();
 

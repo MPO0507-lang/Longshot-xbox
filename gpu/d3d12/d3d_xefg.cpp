@@ -196,13 +196,17 @@ bool xefg_start() {
     Fg& g = fg();
     std::lock_guard<std::mutex> lk(g.mu);
     if (g.started) return g.ok;
-    g.started = true;
     // (RX_D3D12_XEFG chooses for the run, its 0 none at all; else made when the Frame generation row asks for frames at the
     // start and Intel's library is here, the row choosing in the game from then on. Off at the start: no proxy swapchain and no
-    // XeLL forced on, the presents as without Intel's file; turned on later, it applies at the next start (the row says so))
+    // XeLL forced on, the presents as without Intel's file, until the row is turned on (xefg_due, swap_framegen))
     const bool env = options_framegen_env();
     const int want = xefg_wanted();
     if (!want) return false;
+    g.started = true;
+    if (!intel_gpu()) {   // (the row greyed out at Off there: one saved On, or RX_D3D12_XEFG, makes none)
+        logf("d3d12: Intel XeSS-FG: frames asked for, and the card is not Intel's: none made");
+        return false;
+    }
     if (!env && !intel_library_found(kLibrary)) {
         logf("d3d12: Intel XeSS-FG: the Frame generation row asks for frames, and no %s is beside the game: none made", kLibrary);
         return false;
@@ -267,6 +271,14 @@ bool xefg_start() {
          b < 0 ? "; its pipelines not built ahead" : "");
     g.h = h, g.ok = true;
     return true;
+}
+
+bool xefg_due() {
+    Fg& g = fg();
+    std::lock_guard<std::mutex> lk(g.mu);
+    if (g.started || !intel_gpu() || !xefg_wanted()) return false;
+    static const bool file = intel_library_found(kLibrary);   // (looked for once)
+    return file;
 }
 
 int xefg_state() {
@@ -423,6 +435,7 @@ bool xefg_start() {
     return false;
 }
 
+bool xefg_due() { return false; }
 int xefg_state() { return 0; }
 int xefg_most() { return 3; }
 bool xefg_swap_make(HWND, const DXGI_SWAP_CHAIN_DESC1&, IDXGISwapChain3**) { return false; }

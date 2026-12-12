@@ -127,6 +127,10 @@ struct Device {
     } caps;
 };
 extern Device dev;
+
+/// Whether the card is Intel's: Intel XeLL and XeSS Frame Generation are offered and started there alone, their rows greyed out
+/// at Off elsewhere (d3d_caps.cpp). XeSS's upscaling runs on any card
+inline bool intel_gpu() { return dev.vendor == 0x8086; }
 bool device_create();                   // (mkwvk_init) false when there is no usable D3D12 device
 ID3D12GraphicsCommandList* cmd();       // the open command list (one is opened when none is); null once the device is lost
 ID3D12GraphicsCommandList* cmd_open();  // the open command list, null when none is open (none is opened)

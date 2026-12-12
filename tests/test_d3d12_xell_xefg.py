@@ -321,6 +321,11 @@ def wiring():
     problems += in_order(make, ["d.Flags = swap_flags(true);", "if (xefg_swap_make(window, d, swap.put()))",
                                 "waitable = nullptr;", "d.Flags = swap_flags(false);", "CreateSwapChainForHwnd"],
                          "swap_make")
+    live = block(present, "void swap_framegen() {", where=PRESENT)   # (the row turned on in the game: ours gone first)
+    problems += in_order(live, ["cmd();", "gpu_wait(cmd_flush());", "b.reset();", "CloseHandle(waitable)", "swap.reset();",
+                                "xefg_start();", "swap_make(w, h);"], "swap_framegen")
+    problems += in_order(body, ["std::unique_lock<std::mutex> lk(replay_mu);", "if (swap && !dev.lost && xefg_due()) swap_framegen();",
+                                "swap->GetCurrentBackBufferIndex()", "lk.unlock();"], "present()")
     flags = block(present, "UINT swap_flags(bool proxy) {", where=PRESENT)
     find(flags, "(proxy ? 0 : DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT)", where=PRESENT)
     resize = block(present, "bool swap_resize(UINT w, UINT h, DXGI_FORMAT f) {", where=PRESENT)

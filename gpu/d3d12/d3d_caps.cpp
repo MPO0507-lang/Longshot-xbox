@@ -65,8 +65,9 @@ int caps_fill(LsCapabilities* out) {
     temporal_probe();   // (XeSS asked after once, on a thread of its own: the generation moves on with its answer)
     uint32_t bits = LS_CAP_PRESENT_QUEUE | LS_CAP_MICROPHONE;
     if (temporal_xess_runs()) bits |= LS_CAP_XESS | LS_CAP_XESS_AA;
-    if (xefg_state() == 1 || (xefg_built() && intel_library_found("libxess_fg.dll"))) bits |= LS_CAP_FRAMEGEN;
-    if (intel_library_found("libxell.dll")) bits |= LS_CAP_XELL;
+    // (another maker's card: both rows shown, locked below: XeSS-FG and XeLL are Intel's cards' alone here)
+    if (!intel_gpu() || xefg_state() == 1 || (xefg_built() && intel_library_found("libxess_fg.dll"))) bits |= LS_CAP_FRAMEGEN;
+    if (!intel_gpu() || intel_library_found("libxell.dll")) bits |= LS_CAP_XELL;
     if (dev.vendor == 0x8086) bits |= LS_CAP_INTEL;
     D3D12_FEATURE_DATA_ARCHITECTURE arch{};
     if (SUCCEEDED(dev.dev->CheckFeatureSupport(D3D12_FEATURE_ARCHITECTURE, &arch, sizeof arch)) && arch.UMA) bits |= LS_CAP_LAPTOP;
@@ -83,6 +84,13 @@ int caps_fill(LsCapabilities* out) {
     put(out->upscaler_why[1], LS_CAPS_WHY_BYTES, "fsr4:1");
     put(out->upscaler_why[2], LS_CAPS_WHY_BYTES,
         temporal_xess_runs() || temporal_xess_here() <= 0 ? "" : intel_library_found("libxess.dll") ? "xess:5" : "xess:3");
+    if (!intel_gpu()) {
+        for (const char* key : {"frame_generation", "frame_generation_multiplier", "intel_xell"}) {
+            LsLocked& l = out->locked[out->n_locked++];
+            put(l.key, sizeof l.key, key);
+            put(l.why, sizeof l.why, "needs_intel_gpu");
+        }
+    }
     // (XeSS-FG paces its frames through XeLL: the Intel XeLL row reads On, locked, while it runs)
     if (xefg_state() == 1) {
         LsLocked& l = out->locked[out->n_locked++];
@@ -109,8 +117,7 @@ int status_fill(LsRendererStatus* out) {
     out->fg_maker = xefg_making() ? 5 : xefg_state() == 1 ? 6 : 0;
     // (the row's line, as #2040's framegen_note_for gave it: fg_note_for, d3d_options.h)
     out->fg_note = (uint8_t)fg_note_for(settings_now().frame_generation, xefg_state(), options_xess() && temporal_xess_runs());
-    // (XeSS-FG starts with the run or not at all: the row turned on or off waits for the next start)
-    if ((settings_at_start().frame_generation > 0) != (settings_now().frame_generation > 0)) out->fg_bits |= LS_FG_WAITS_RESTART;
+    // (no LS_FG_WAITS_RESTART: the row turned on starts XeSS-FG at the next present, d3d_present.cpp swap_framegen)
     return 1;
 }
 

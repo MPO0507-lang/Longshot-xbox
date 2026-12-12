@@ -154,6 +154,10 @@ void xell_start(XellMode mode) {
     std::lock_guard<std::mutex> lk(x.mu);
     if (x.started || mode == XellMode::kOff) return;
     x.started = true;
+    if (!intel_gpu()) {
+        logf("d3d12: Intel XeLL: asked for, and the card is not Intel's: off");
+        return;
+    }
     x.lib = (HMODULE)intel_library(kLibrary, "Intel XeLL");
     if (!x.lib) return;
     const auto get = [&](const char* name) { return (void*)GetProcAddress(x.lib, name); };

@@ -7,6 +7,7 @@ XeSS Frame Generation runs, which paces its frames through XeLL. It checks:
 - the declaration: intel_xell, Off/On, needs "xell", applies at the next start (restart), read by the renderer (abi);
 - the capability: LS_CAP_XELL in game/settings_caps.h, and "xell" at that bit's place in both of the game's lists of the
   capabilities' names (host-sys CAP_NAMES, api CAPABILITIES), so the declaration's "needs" reads that bit;
+- another maker's card: neither XeLL nor XeSS-FG starts, and d3d_caps.cpp locks their rows (needs_intel_gpu);
 - the back end: d3d_caps.cpp sets LS_CAP_XELL where Intel's libxell.dll is found, and while XeSS-FG runs locks
   intel_xell with the reason xefg_keeps_xell, which the game words (renderer_reasons.rs), the row reading On meanwhile
   (fgMaker 5, or 6 paused); d3d_settings.cpp reads the row
@@ -60,11 +61,21 @@ def main():
     d3d_caps = text("gpu/d3d12/d3d_caps.cpp")
     need("out->fg_maker = xefg_making() ? 5 : xefg_state() == 1 ? 6 : 0;" in d3d_caps,
          "d3d_caps.cpp does not report XeSS-FG as the frame maker (5 making, 6 paused) for the row's text")
-    need(re.search(r'if \(intel_library_found\("libxell\.dll"\)\) bits \|= LS_CAP_XELL;', d3d_caps),
+    need(re.search(r'if \(!intel_gpu\(\) \|\| intel_library_found\("libxell\.dll"\)\) bits \|= LS_CAP_XELL;', d3d_caps),
          "d3d_caps.cpp does not offer XeLL where Intel's libxell.dll is found")
     lock = re.search(r"if \(xefg_state\(\) == 1\) \{(.*?)\n    \}", d3d_caps, re.S)
     need(lock and '"intel_xell"' in lock.group(1) and '"xefg_keeps_xell"' in lock.group(1),
          "d3d_caps.cpp does not lock intel_xell with xefg_keeps_xell while XeSS-FG runs")
+    other = re.search(r"if \(!intel_gpu\(\)\) \{(.*?)\n    \}", d3d_caps, re.S)
+    need(other and all('"%s"' % k in other.group(1) for k in ("frame_generation", "frame_generation_multiplier", "intel_xell",
+                                                              "needs_intel_gpu")),
+         "d3d_caps.cpp does not lock the frame generation and XeLL rows on a card that is not Intel's")
+    need('("needs_intel_gpu", ' in text("game/crates/api/src/services/renderer_reasons.rs"),
+         "renderer_reasons.rs has no words for needs_intel_gpu")
+    for rel, name, first in (("gpu/d3d12/d3d_xell.cpp", "void xell_start(XellMode mode) {", "intel_library(kLibrary"),
+                             ("gpu/d3d12/d3d_xefg.cpp", "bool xefg_start() {", "xell_start(XellMode::kReduce)")):
+        body = text(rel).split(name, 1)[1]
+        need(0 < body.find("if (!intel_gpu())") < body.find(first), "%s: starts on a card that is not Intel's" % rel)
     need('("xefg_keeps_xell", ' in text("game/crates/api/src/services/renderer_reasons.rs"),
          "renderer_reasons.rs has no words for xefg_keeps_xell")
 

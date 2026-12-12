@@ -198,6 +198,8 @@ uint32_t xell_frame() { return 1; }
 void xell_present_starts() {}
 void options_vsync_now(bool, unsigned* sync, bool* tear) { *sync = 0; *tear = false; }
 bool xefg_proxy() { return false; }
+bool xefg_due() { return false; }
+void swap_framegen() {}
 void xell_present_ends() {}
 void xefg_presented() {}
 void device_ok(HRESULT, const char*) {}
