@@ -537,12 +537,18 @@ fn pose_kernels_enter_at_guest_fz_and_keep_every_incoming_flag() {
     use native_hook::fp::{DEFAULT, FLUSH, mxcsr, set_mxcsr};
     let _g = test_start(Mode::On);
     pose::KERNELS.set((seen_sum, seen_scan));
+    let fma = ffi::kernels_fma();
     for (site, sum) in [("animation.poseSumB", true), ("animation.poseScanE", false)] {
         for (fz, expected) in [(false, DEFAULT), (true, FLUSH)] {
             let mut ordinary = None;
             for flags in 0..64 {
                 let word = if flags % 2 == 0 { DEFAULT } else { FLUSH } | flags;
                 let mut c = if sum { sum_call(1) } else { scan_call(0) };
+                if sum && !fma {
+                    // Keep both drivers in the sum, with absent source bones so neither needs a curve.
+                    fake::write_u32(DRIVERS + 0x5c, u32::MAX);
+                    fake::write_u32(DRIVERS + 0x80 + 0x5c, u32::MAX);
+                }
                 c.fpcr = u64::from(fz) << 24;
                 SEEN.set(0);
                 let own = mxcsr();
@@ -553,6 +559,10 @@ fn pose_kernels_enter_at_guest_fz_and_keep_every_incoming_flag() {
                 // SAFETY: the thread's own word.
                 unsafe { set_mxcsr(own) };
                 assert_eq!(answered, 1, "{site}, FZ {fz}, flags {flags:#x}");
+                if sum {
+                    let bits = if fma { 4.5f32.to_bits() } else { 0 };
+                    assert_eq!(c.vreg[SUMS[1].sum_v], [u64::from(bits), 0], "{site}");
+                }
                 assert_eq!(SEEN.get(), expected | flags, "{site}");
                 assert_eq!(after & !0x3f, word & !0x3f, "{site}");
                 assert_eq!(after & flags, flags, "{site}");
