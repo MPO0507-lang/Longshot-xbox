@@ -261,6 +261,9 @@ HTTPS. Each job prints sccache's statistics at its end (ccache's are in its own 
 - **Secrets.** Tokens are masked in the logs and never in a URL: ccache reads its token from a netrc file under
   `$RUNNER_TEMP`, so its log (uploaded with the job's logs) holds none. sccache's is the job's environment variable
   `SCCACHE_WEBDAV_PASSWORD`: a pull request's runs have only the runner's read-only token there.
+- **Every crate written.** sccache sees only what cargo compiles: a crate cargo finds already built in a runner's
+  `target` never reaches the shared cache. So `main`'s `rust` job drops the `target` it restored (keeping cargo's
+  downloads) and compiles everything, a hit or a write each; the `target` it saves is whole as before.
 - **Cleanup.** The bucket's lifecycle rule drops every object after 30 days; `main`'s pushes write again what is
   still used.
 - **Paths.** sccache keys a Rust compile on its absolute paths; [scripts/ci_fixed_path.sh](../../../scripts/ci_fixed_path.sh)

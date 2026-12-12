@@ -600,6 +600,12 @@ jobs:
             cargo-dev-pr${{ github.event.pull_request.number }}-${{ needs.plan.outputs.rust }}-
       - name: The cached build's unchanged files dated back
         run: python3 -I scripts/ci_source_times.py apply target
+      # (main's run compiles every crate, each a hit or a write in the shared build cache: a crate cargo finds already
+      # built in this runner's target never reaches that cache, and a pull request on another runner then misses it.
+      # cargo's downloads stay; the target saved below is whole, for the jobs that read it)
+      - name: On main, every compile through the shared build cache
+        if: github.event_name == 'push'
+        run: rm -rf target
       # (Longshot's own shaders compiled into gen/shaders/ with the pinned glslang: nothing compiled is checked in,
       # builder/crates/gen-shaders)
       - name: The generated shaders
