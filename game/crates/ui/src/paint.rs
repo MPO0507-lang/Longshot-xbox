@@ -517,7 +517,7 @@ impl P<'_, '_> {
     }
 
     // A part writes into its owner's existing hit. Only transforms on the owner and above move that hit later.
-    fn slider_bounds(&self, mut i: usize, shift: [f32; 2], mut bounds: [f32; 4]) -> Option<(u32, [f32; 4])> {
+    fn slider_bounds(&self, mut i: usize, mut shift: [f32; 2], mut bounds: [f32; 4]) -> Option<(u32, [f32; 4])> {
         while let Some(node) = self.lay.nodes.get(i) {
             if node.kind == Kind::Slider {
                 return Some((node.id, bounds));
@@ -527,6 +527,14 @@ impl P<'_, '_> {
                 bounds = t.rect(bounds);
             }
             i = node.parent;
+            // A scroller moves its children, but its own scale centre stays in the parent viewport.
+            if let Some(parent) = self.lay.nodes.get(i)
+                && matches!(parent.kind, Kind::Scroll | Kind::List)
+                && let Some(off) = self.cx.widgets.scroll.get(&(self.doc.serial, parent.id))
+            {
+                shift[0] -= off[0];
+                shift[1] -= off[1];
+            }
         }
         None
     }
