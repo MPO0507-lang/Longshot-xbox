@@ -108,6 +108,25 @@ pub fn make(root: &Path, glslang: &Path, sets: &[Set]) -> Result<usize, String> 
     Ok(c.outputs.len())
 }
 
+/// What [`make_for_build`] did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Made {
+    /// The folder the outputs (and `STAMP`) are under, tree-shaped: the tree itself, or the folder the build owns.
+    pub at: PathBuf,
+    /// How many shaders were compiled now (0: a `STAMP` said they were already current).
+    pub made: usize,
+    /// Why the tree could not hold them, when it could not: for the caller to say in its own words.
+    pub why: Option<String>,
+}
+
+/// The shaders of `sets` made where a build can read them. The seam this commit adds keeps [`make`]'s behaviour: the
+/// tree, always, so a tree that cannot be written fails there as it did. The fix takes `out` when the tree cannot be
+/// written and leaves a current tree alone.
+pub fn make_for_build(root: &Path, _out: &Path, glslang: &Path, sets: &[Set]) -> Result<Made, String> {
+    let made = make(root, glslang, sets)?;
+    Ok(Made { at: absolute(root)?, made, why: None })
+}
+
 /// The shaders of `sets` compiled twice, to the same bytes, nothing written: how many. Each FSR 3.1 module passes
 /// `spirv_val` when it is given.
 pub fn check(root: &Path, glslang: &Path, sets: &[Set], spirv_val: Option<&Path>) -> Result<usize, String> {

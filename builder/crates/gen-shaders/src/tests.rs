@@ -97,6 +97,111 @@ fn made_up_tree(root: &Path, version: &str) -> PathBuf {
     glslang
 }
 
+/// A tree sealed as a read-only checkout is: no write bit on any folder or file under it. Each one's mode is put back
+/// when this is dropped, a failed assertion included, so no unremovable folder is left in the temporary folder.
+#[cfg(unix)]
+struct Sealed(Vec<(PathBuf, u32)>);
+
+#[cfg(unix)]
+impl Sealed {
+    /// The tree at `root` sealed, or `None` when it can still be written: root writes anyway (CI's container runs as
+    /// root), and there is nothing to check then.
+    fn new(root: &Path) -> Option<Sealed> {
+        use std::os::unix::fs::PermissionsExt as _;
+        fn modes(path: &Path, out: &mut Vec<(PathBuf, u32)>) {
+            let meta = fs::metadata(path).unwrap();
+            out.push((path.to_path_buf(), meta.permissions().mode() & 0o7777));
+            if meta.is_dir() {
+                for entry in fs::read_dir(path).unwrap() {
+                    modes(&entry.unwrap().path(), out);
+                }
+            }
+        }
+        let mut all = Vec::new();
+        modes(root, &mut all);
+        let sealed = Sealed(all);
+        for (path, mode) in &sealed.0 {
+            fs::set_permissions(path, fs::Permissions::from_mode(mode & !0o222)).unwrap();
+        }
+        // (root writes anyway: nothing to check then)
+        let probe = root.join("probe");
+        if fs::write(&probe, "").is_ok() {
+            let _ = fs::remove_file(&probe);
+            return None;
+        }
+        Some(sealed)
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Sealed {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt as _;
+        for (path, mode) in &self.0 {
+            let _ = fs::set_permissions(path, fs::Permissions::from_mode(*mode));
+        }
+    }
+}
+
+/// A tree that cannot be written is left as it is: the shaders are made into the folder the build owns, the same bytes
+/// as the tree's own run, and a second run finds them current there. The build's folder is cleaned of what no set makes,
+/// as the tree would be; the tree's own stale files are not touched.
+#[cfg(unix)]
+#[test]
+fn a_read_only_tree_is_left_alone_and_the_same_bytes_are_made_beside_it() {
+    let writable = Scratch::new().unwrap();
+    let glslang = made_up_tree(&writable.0, "9.9.9");
+    assert_eq!(make(&writable.0, &glslang, &Set::ALL), Ok(2));
+
+    let sealed = Scratch::new().unwrap();
+    let sealed_glslang = made_up_tree(&sealed.0, "9.9.9");
+    // (a header no recipe makes, in the tree: left where it is)
+    write(&sealed.0, "gpu/vk/shaders/old_spv.h", "x");
+    let out = Scratch::new().unwrap();
+    // (a compiled effect no mod makes now, from an earlier build into the same folder: removed)
+    write(&out.0, "gen/shaders/mods/gone/x.spv", "x");
+    let Some(_sealed) = Sealed::new(&sealed.0) else { return };
+    let made = make_for_build(&sealed.0, &out.0, &sealed_glslang, &Set::ALL)
+        .expect("a read-only tree's shaders are made into the build's folder");
+    assert_eq!(made.at, absolute(&out.0).unwrap(), "the fallback is taken");
+    assert!(
+        made.why.as_deref().is_some_and(|why| why.contains("Permission denied") || why.contains("Read-only")),
+        "{made:?}"
+    );
+    assert_eq!(made.made, 2);
+    // (nothing in the tree: no lock, no headers, no compiled effects, no STAMP; its stale header untouched)
+    assert!(!at(&sealed.0, "gen").exists());
+    assert!(!at(&sealed.0, "gpu/vk/shaders/a_comp_spv.h").exists());
+    assert_eq!(fs::read_to_string(at(&sealed.0, "gpu/vk/shaders/old_spv.h")).unwrap(), "x");
+    assert!(
+        !at(&out.0, "gen/shaders/mods/gone/x.spv").exists(),
+        "what no mod makes is removed from the build's folder"
+    );
+    // (the same bytes as the writable tree's run)
+    for rel in ["gpu/vk/shaders/a_comp_spv.h", "gen/shaders/mods/m/effects/e.glsl.spv", "gen/shaders/STAMP"] {
+        assert_eq!(fs::read(at(&out.0, rel)).unwrap(), fs::read(at(&writable.0, rel)).unwrap(), "{rel}");
+    }
+    // (a second run finds the fallback current and writes nothing)
+    let again = make_for_build(&sealed.0, &out.0, &sealed_glslang, &Set::ALL).unwrap();
+    assert_eq!((again.at, again.made), (made.at, 0));
+}
+
+/// A tree that already holds current shaders is left alone even when it cannot be written: nothing is written beside it.
+/// Its lock file is sealed too, so the tree's `STAMP` must be read before any lock is taken.
+#[cfg(unix)]
+#[test]
+fn a_read_only_tree_with_current_shaders_is_left_alone() {
+    let s = Scratch::new().unwrap();
+    let glslang = made_up_tree(&s.0, "9.9.9");
+    assert_eq!(make(&s.0, &glslang, &Set::ALL), Ok(2));
+    assert!(at(&s.0, "gen/shaders.lock").is_file());
+    let out = Scratch::new().unwrap();
+    let Some(_sealed) = Sealed::new(&s.0) else { return };
+    let made = make_for_build(&s.0, &out.0, &glslang, &Set::ALL).unwrap();
+    assert_eq!((made.at, made.made, made.why), (absolute(&s.0).unwrap(), 0, None));
+    assert_eq!(fs::read_dir(&out.0).unwrap().count(), 0, "nothing is written to the build's folder");
+}
+
 #[cfg(unix)]
 #[test]
 fn a_full_run_writes_the_outputs_and_the_stamp_once_and_removes_what_no_set_makes() {
