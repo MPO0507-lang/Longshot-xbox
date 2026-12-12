@@ -564,7 +564,11 @@ impl Session {
         // is held, as the resolver holds one whose dependency is missing; one that names it `? id` runs without it)
         let missing = {
             let g = self.game.borrow();
-            manifest.dependencies.iter().find(|d| d.kind.needs() && g.absent.iter().any(|a| *a == d.id)).map(|d| d.id.clone())
+            manifest
+                .dependencies
+                .iter()
+                .find(|d| d.kind.needs() && g.absent.contains(&d.id))
+                .map(|d| d.id.clone())
         };
         if let Some(dep) = missing {
             return Err(format!("a mod it needs is missing ({dep}): this build has no such system mod"));

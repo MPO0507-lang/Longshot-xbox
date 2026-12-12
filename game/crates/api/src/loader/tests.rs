@@ -5741,7 +5741,8 @@ fn campaign_with_inline(disk: &MemDisk, list: &str) {
 #[test]
 fn the_services_know_which_mods_load_from_the_content_stage() {
     let disk = Arc::new(MemDisk::new());
-    let plain = |id: &str, more: &str| format!("id = \"{id}\"\nname = \"M\"\nversion = \"1.0.0\"\napi = \"0.3\"\n{more}");
+    let plain =
+        |id: &str, more: &str| format!("id = \"{id}\"\nname = \"M\"\nversion = \"1.0.0\"\napi = \"0.3\"\n{more}");
     disk.put("/p/mods/a/on/mod.toml", plain("a/on", "dependencies = [\"? a/off\", \"? a/none\"]\n"));
     disk.put("/p/mods/a/off/mod.toml", plain("a/off", ""));
     disk.put("/p/profile.json", "{\"mods\":[{\"id\":\"a/on\"},{\"id\":\"a/off\",\"on\":false}]}");

@@ -18,6 +18,9 @@ const WHEN_FIELDS: [&str; 5] = ["hintWhen", "textWhen", "noteWhen", "lockedWhen"
 /// Developer tools: their rows stay English.
 const DEVELOPER_MODS: [&str; 3] = ["developer", "fps-counter", "mod-inspector"];
 const DEVELOPER_TABS: [&str; 2] = ["debug", "recordings"];
+/// The system mods' settings that are no row of the menu (mod folder, setting; game/mods/menu/test/menu.test.ts
+/// `NOT_ROWS` says why each is none): their texts are not the menu's rows', so the menu mod's strings have none.
+const NOT_ROWS: [(&str, &str); 1] = [("campaign-maps", "time_speed")];
 
 /// Names: the same in every language.
 const NAMES: [&str; 58] = [
@@ -134,12 +137,19 @@ fn row_texts() -> BTreeMap<String, Vec<String>> {
     let named_choices = Regex::new(r"^(teleport_to|inv_.*)$").unwrap();
     let named_rows = Regex::new(r"^inv_").unwrap();
     let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut not_rows = BTreeSet::new();
     for (folder, m) in common::manifests() {
         if DEVELOPER_MODS.contains(&folder.as_str()) {
             continue;
         }
         for s in common::settings(&m) {
             let id = common::str_of(&s, "id").unwrap();
+            if let Some(n) = NOT_ROWS.iter().find(|(f, i)| *f == folder && *i == id) {
+                // (no row: a setting given a place is a row again, and its texts the menu's)
+                assert!(s.get("place").is_none(), "NOT_ROWS: {folder} {id} has a place now: take it off");
+                not_rows.insert(*n);
+                continue;
+            }
             let tab = s.get("place").and_then(|p| p.get("tab")).and_then(Value::as_str);
             if s.get("hidden") == Some(&Value::Bool(true)) || tab.is_some_and(|t| DEVELOPER_TABS.contains(&t)) {
                 continue;
@@ -179,6 +189,7 @@ fn row_texts() -> BTreeMap<String, Vec<String>> {
             }
         }
     }
+    assert_eq!(not_rows.len(), NOT_ROWS.len(), "NOT_ROWS names a setting no mod has any more: take it off");
     out
 }
 

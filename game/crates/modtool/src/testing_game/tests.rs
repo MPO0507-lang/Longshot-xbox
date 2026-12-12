@@ -2171,16 +2171,24 @@ fn a_campaign_made_of_system_mods_is_played_whole() {
     put(
         &first,
         "mod.toml",
-        &crate::testing::toml_of(r#"{ "id": "system/zz-test-first", "name": "First", "version": "1.0.0", "api": "0.1", "runtime": "js",
-  "entry": "src/main.js", "permissions": [], "exports": ["ready"], "system": { "enabled": "with-mods", "required": false } }"#),
+        &crate::testing::toml_of(
+            r#"{ "id": "system/zz-test-first", "name": "First", "version": "1.0.0", "api": "0.1", "runtime": "js",
+  "entry": "src/main.js", "permissions": [], "exports": ["ready"], "system": { "enabled": "with-mods", "required": false } }"#,
+        ),
     );
-    put(&first, "src/main.js", "import log from \"longshot/log\";\nlog.info(\"first started\");\nexport const ready = () => true;");
+    put(
+        &first,
+        "src/main.js",
+        "import log from \"longshot/log\";\nlog.info(\"first started\");\nexport const ready = () => true;",
+    );
     put(
         &lamps,
         "mod.toml",
-        &crate::testing::toml_of(r#"{ "id": "system/zz-test-lamps", "name": "Lamps", "version": "1.0.0", "api": "0.1", "runtime": "js",
+        &crate::testing::toml_of(
+            r#"{ "id": "system/zz-test-lamps", "name": "Lamps", "version": "1.0.0", "api": "0.1", "runtime": "js",
   "content": "src/content.js", "entry": "src/main.js", "anchor": "data", "permissions": ["content.add", "storage"],
-  "dependencies": ["system/zz-test-first"], "multiplayer": "all", "system": { "enabled": "with-mods", "required": false } }"#),
+  "dependencies": ["system/zz-test-first"], "multiplayer": "all", "system": { "enabled": "with-mods", "required": false } }"#,
+        ),
     );
     put(
         &lamps,
@@ -2197,13 +2205,16 @@ fn a_campaign_made_of_system_mods_is_played_whole() {
     );
     for d in [&lamps, &first] {
         let text = std::fs::read_to_string(d.join("mod.toml")).unwrap();
-        api::manifest::parse_toml(text.as_bytes(), api::manifest::Reader::System).unwrap_or_else(|e| panic!("{}: {e}", d.display()));
+        api::manifest::parse_toml(text.as_bytes(), api::manifest::Reader::System)
+            .unwrap_or_else(|e| panic!("{}: {e}", d.display()));
     }
     let s = Scratch::new("campaign-of-system-mods");
     s.write(
         "c/mod.toml",
-        crate::testing::toml_of(r#"{ "id": "local/c", "name": "C", "version": "0.1.0", "api": "0.1", "multiplayer": "all",
-  "saves": "separate", "dependencies": ["system/zz-test-lamps"], "campaign": { "title": "C" } }"#),
+        crate::testing::toml_of(
+            r#"{ "id": "local/c", "name": "C", "version": "0.1.0", "api": "0.1", "multiplayer": "all",
+  "saves": "separate", "dependencies": ["system/zz-test-lamps"], "campaign": { "title": "C" } }"#,
+        ),
     );
     s.write("c/data/things/one.json", r#"{ "id": "Lamp" }"#);
     s.write(
@@ -3531,8 +3542,11 @@ update.on(() => {
 /// each its name, its manifest (JSON, without its `id` and `system`) and its files. Taken away when dropped.
 struct BuildsOwn(Vec<PathBuf>);
 
+/// One of [`BuildsOwn`]'s mods: its name, its manifest, and its files (each a path and its text).
+type BuiltMod<'a> = (&'a str, &'a str, &'a [(&'a str, &'a str)]);
+
 impl BuildsOwn {
-    fn new(mods: &[(&str, &str, &[(&str, &str)])]) -> Self {
+    fn new(mods: &[BuiltMod<'_>]) -> Self {
         let systems = std::env::current_exe().unwrap().parent().unwrap().join("system_mods");
         let mut dirs = Vec::new();
         for (name, manifest, files) in mods {
@@ -3631,7 +3645,10 @@ fn a_stand_in_refused_leaves_the_system_mod_it_named_in_place() {
     let _own = BuildsOwn::new(&[(
         "zz-kept",
         r#""entry": "src/main.js", "permissions": [], "exports": ["ready"]"#,
-        &[("src/main.js", "import log from \"longshot/log\";\nlog.info(\"kept started\");\nexport const ready = () => \"the build's own\";")],
+        &[(
+            "src/main.js",
+            "import log from \"longshot/log\";\nlog.info(\"kept started\");\nexport const ready = () => \"the build's own\";",
+        )],
     )]);
     let s = a_mod_over_system_mods(
         "stand-in-refused",
