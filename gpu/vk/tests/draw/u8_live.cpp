@@ -1,0 +1,136 @@
+// The widening's reads of guest memory that no kept capture holds (memory_u8_read, BeanBot's F2 on #3614): such a page is
+// read as it is now, which may be newer than the submission being recorded. A native draw's mirror keeps the copy synced
+// earlier, so the widening reads a page only when nothing says it changed since: no write mark, no capture made and not yet
+// taken holding it, none being made, its generation the same across the read. The replay's own writes do not count.
+#include <algorithm>
+#include <atomic>
+#include <cstdarg>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <deque>
+#include <memory>
+#include <mutex>
+#include <unordered_map>
+#include <vector>
+static int fails;
+#define CHECK(x) do { if (!(x)) { std::printf("FAIL line %d: %s\n", __LINE__, #x); fails++; } } while (0)
+
+#include "gpu/vk/u8_replay.h"
+constexpr uint64_t kLo = 0x10000000, kPagesHere = 4;
+constexpr uint64_t kPages = 1ull << 27;
+static uint8_t guest[kPagesHere * 4096];   // (guest memory as it is now)
+static uint8_t marks[kPagesHere];          // (the soft write watch's marks)
+static uint64_t gens[kPagesHere];          // (the pages' generations)
+struct Kept { uint64_t gen = 0; uint8_t bytes[4096]; U8Replay replay; };
+static Kept kept[kPagesHere];              // (a kept capture's copy of each page, as of its generation)
+static uint64_t idx(uint64_t page) { return page - (kLo >> 12); }
+
+struct Host {
+    static uint64_t gpu_guest(uint64_t gpu) { return gpu >= kLo && gpu < kLo + sizeof guest ? gpu : 0; }
+    static int page_written(uint64_t page) { return idx(page) < kPagesHere ? marks[idx(page)] : -1; }
+} the_host, *host = &the_host;
+static struct { bool index_uint8 = false; } dev;
+static std::mutex pools_mu, cap_mu;
+static std::atomic<uint64_t> collect_seq{0};
+struct Capture { std::vector<uint32_t> pages; };
+static std::deque<std::unique_ptr<Capture>> captures;   // (made, not yet taken)
+static std::atomic<int64_t> captures_unqueued{0};
+static std::atomic<bool> captures_seen{true};
+static bool capture_on() { return true; }
+static uint64_t page_gen(uint64_t page) { return idx(page) < kPagesHere ? gens[idx(page)] : 0; }
+static bool u8_read_live(uint64_t page) { return idx(page) >= kPagesHere || !kept[idx(page)].gen || kept[idx(page)].gen != page_gen(page); }
+static U8Replay* u8_overlay(uint64_t page) { return u8_read_live(page) ? nullptr : &kept[idx(page)].replay; }
+static std::unordered_map<uint32_t, uint64_t> u8_replay_pages;
+constexpr size_t kU8ReplayPages = 1u << 16;
+static int left_out;
+static bool u8_changed_left_out() { left_out++; return false; }
+static int during_read;   // (a page stamped while the bytes are read: a take or a collection on another thread)
+static bool memory_read_as_submitted(uint64_t gpu, void* dst, uint64_t n) {
+    for (uint64_t i = 0; i < n; i++) {
+        const uint64_t page = (gpu + i) >> 12;
+        const uint8_t* from = u8_read_live(page) ? guest + (gpu + i - kLo) : kept[idx(page)].bytes + ((gpu + i) & 4095);
+        static_cast<uint8_t*>(dst)[i] = *from;
+    }
+    if (during_read) gens[during_read - 1]++;
+    return true;
+}
+static int host_writes(uint64_t gpu, const void* src, uint64_t n) {   // (guest_cpu_write's host->gpu_write: it marks too)
+    std::memcpy(guest + (gpu - kLo), src, n);
+    for (uint64_t p = gpu >> 12; p <= (gpu + n - 1) >> 12; p++) marks[idx(p)] = 1;
+    return 1;
+}
+#include "cut/u8_live.inc"
+
+static void reset() {
+    std::memset(guest, 7, sizeof guest), std::memset(marks, 0, sizeof marks);
+    for (uint64_t i = 0; i < kPagesHere; i++) gens[i] = 1, kept[i] = Kept{};
+    captures.clear(), captures_unqueued = 0, collect_seq = 0, u8_replay_pages.clear(), left_out = 0, during_read = 0;
+}
+static bool read_ok(uint64_t at, uint64_t n = 4) {
+    uint8_t b[8192];
+    return memory_u8_read(kLo + at, b, n);
+}
+
+int main() {
+    // (a page no capture holds, unwritten since: read from guest memory as it is)
+    reset();
+    uint8_t b[8] = {};
+    CHECK(memory_u8_read(kLo + 16, b, 4) && b[0] == 7 && left_out == 0);
+
+    // (the game wrote it after the submit, before the replay read it: its mark is set, and a native draw's mirror has the
+    // copy synced before. Left out for this submission: the next capture copies the page)
+    reset();
+    guest[16] = 9, marks[0] = 1;
+    CHECK(!read_ok(16) && left_out == 1);
+    CHECK(!read_ok(4096 - 2, 4));   // (a read across two pages: the marked one counts)
+
+    // (the mark taken by a capture made since, not yet taken by the replay)
+    reset();
+    guest[16] = 9;
+    captures.push_back(std::make_unique<Capture>(Capture{{(uint32_t)(kLo >> 12) + 2, (uint32_t)(kLo >> 12)}}));
+    std::sort(captures.back()->pages.begin(), captures.back()->pages.end());
+    CHECK(!read_ok(16));
+    CHECK(read_ok(4096 + 16));   // (a page that capture does not hold)
+
+    // (a capture being made: it may have taken the mark and not be queued yet)
+    reset();
+    captures_unqueued = 1;
+    CHECK(!read_ok(16));
+
+    // (a collection between taking the marks and marking the captured pages again: a mark may be clear for a moment)
+    reset();
+    collect_seq = 1;
+    CHECK(!read_ok(16));
+
+    // (a page whose generation changed across the read: a take or a stamp between the read and the checks)
+    reset();
+    during_read = 1;
+    CHECK(!read_ok(16));
+
+    // (a page a kept capture holds: its copy is what the submission saw, whatever the game wrote since)
+    reset();
+    kept[0].gen = 1, std::memset(kept[0].bytes, 3, 4096), guest[16] = 9, marks[0] = 1;
+    CHECK(memory_u8_read(kLo + 16, b, 4) && b[0] == 3 && left_out == 0);
+
+    // (the replay's own write on the CPU: guest memory holds what the console's GPU wrote before the draw, and its mark and
+    // a capture made since are the replay's)
+    reset();
+    const uint8_t five[4] = {5, 5, 5, 5};
+    host_writes(kLo + 16, five, 4);
+    memory_u8_patch(kLo + 16, five, 4);
+    captures.push_back(std::make_unique<Capture>(Capture{{(uint32_t)(kLo >> 12)}}));
+    CHECK(memory_u8_read(kLo + 16, b, 4) && b[0] == 5 && left_out == 0);
+    gens[0]++;   // (stamped since: a later write is not the replay's)
+    CHECK(!read_ok(16));
+
+    // (a card with 8-bit index buffers does not widen: the replay's writes are not kept for it)
+    reset();
+    dev.index_uint8 = true;
+    memory_u8_patch(kLo + 16, five, 4);
+    CHECK(u8_replay_pages.empty());
+    dev.index_uint8 = false;
+
+    if (fails) std::printf("%d failed\n", fails);
+    return fails ? 1 : 0;
+}

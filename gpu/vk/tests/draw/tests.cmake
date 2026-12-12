@@ -55,3 +55,5 @@ foreach(mode IN ITEMS rebase bind)
 endforeach()
 ls_test(u8_notes SOURCES u8_notes.cpp NO_DOCTEST CUTS u8_notes)
 ls_test(u8_gpu_write SOURCES u8_gpu_write.cpp NO_DOCTEST CUTS u8_gpu_write)
+ls_test(u8_live SOURCES u8_live.cpp NO_DOCTEST CUTS u8_live INCLUDES "${REPO}/gpu/vk"
+        FLAGS -Wno-unused-function -Wno-unused-variable)

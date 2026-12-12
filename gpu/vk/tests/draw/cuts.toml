@@ -646,6 +646,11 @@ parts = [{block = "bool restart_in_use("}, {between = ["bool u8_gpu_written(", "
 source = "gpu/vk/vk_memory.cpp"
 between = ["struct U8Write {", "void memory_stamp_gpu("]
 
+# (u8_live: the widening's reads of pages no kept capture holds, BeanBot's F2 on #3614)
+[u8_live]
+source = "gpu/vk/vk_memory.cpp"
+parts = [{block = "void memory_u8_patch("}, {block = "bool memory_u8_read("}]
+
 [u8_gpu_write]
 source = "gpu/vk/vk_replay.cpp"
 parts = [{block = "void u8_writes_note_gpu("}, {block = "void gpu_write("}]
