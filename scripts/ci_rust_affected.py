@@ -268,7 +268,7 @@ def without_comments(text: str) -> str:
             i = m.end()
         else:
             j = i + 1
-            while j < n and text[j] not in "/\"'rb":
+            while j < n and text[j] not in "/\"'rbc":
                 j += 1
             out.append(text[i:j])
             i = j
