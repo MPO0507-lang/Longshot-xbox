@@ -44,6 +44,27 @@ std::vector<uint> populate(const std::vector<uint>& thirds, uint layout_word) {
     }
     return populated;
 }
+
+// The host's read of the word (vk_draw.cpp turf_populate, cut): the pool producer's c3+0x60, the word the game's own
+// pool producers test 0x20000 of. Every other word of every constant buffer holds `others`.
+struct NvnState {};
+struct Stage {};
+uint32_t word_at_c3_60 = 0, others = 0;
+uint32_t stage_cbuf_word(const NvnState&, const Stage&, uint32_t index, uint32_t offset) {
+    return index == 3 && offset == 0x60 ? word_at_c3_60 : others;
+}
+uint32_t host_layout_word(uint32_t at_c3_60, uint32_t elsewhere) {
+    word_at_c3_60 = at_c3_60;
+    others = elsewhere;
+    const NvnState s;
+    const Stage stage;
+    struct {
+        uint32_t layout_word = 0xdeadbeefu;
+    } controls;
+#include "cut/turf_layout_read.inc"
+    ;
+    return controls.layout_word;
+}
 }  // namespace
 
 TEST_CASE("of a patch's two layouts, only the one the game's flag picks is populated") {
@@ -58,4 +79,13 @@ TEST_CASE("a record in both layouts is never shown, and the patch indices stay t
     CHECK((populate({both, plain}, 0x00000000u) == std::vector<uint>{1}));
     CHECK((populate({both, plain}, 0x00020000u) == std::vector<uint>{1}));
     CHECK((populate({with_flag, with_flag, plain, without_flag}, 0x00000000u) == std::vector<uint>{2, 3}));
+}
+
+TEST_CASE("the host hands the shader the pool producer's c3+0x60, and the layout follows it") {
+    const std::vector<uint> records{plain, without_flag, with_flag};
+    CHECK((populate(records, host_layout_word(0x0000d00au, 0x00000000u)) == std::vector<uint>{0, 1}));
+    CHECK((populate(records, host_layout_word(0x0002d00au, 0x00000000u)) == std::vector<uint>{0, 2}));
+    // (0x20000 everywhere else, or nowhere else, changes nothing)
+    CHECK((populate(records, host_layout_word(0x0000d00au, 0xffffffffu)) == std::vector<uint>{0, 1}));
+    CHECK((populate(records, host_layout_word(0x00020000u, 0x00000000u)) == std::vector<uint>{0, 2}));
 }
