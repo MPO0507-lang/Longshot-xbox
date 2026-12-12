@@ -595,13 +595,13 @@ def read_samples(runs, maps, readobj, fn_of, gaps, top=8):
     cat, catfn, fn = collections.Counter(), collections.defaultdict(collections.Counter), collections.Counter()
     t_all, t_cpu = collections.Counter(), collections.Counter()
     t_lay, t_fn, t_game, t_wait = (collections.defaultdict(collections.Counter) for _ in range(4))
-    members, gpus, per_run, width = collections.defaultdict(set), [], [], collections.Counter()
+    gpus, per_run, width = [], [], collections.Counter()
     for run in runs:
         path = pcpu.run_files(run) if Path(run).is_dir() else run
         if not path:
             sys.exit(f"update_map: {run} has no all.txt (HOS_SAMPLE_ALL)")
-        seen, seg, t0s, ev, mine = set(), 0, [], [], collections.defaultdict(set)
-        # (threads that share a name, a pool's workers named alike: as many as are sampled in one instant, the most of any)
+        seen, seg, t0s, ev = set(), 0, [], []
+        # (a row's threads, a pool's workers numbered or named alike: as many as are sampled in one instant, the most of any)
         cur, at, rw = None, collections.Counter(), collections.Counter()
         for line in psamples.lines(path):
             if (o := psamples.origin(line)) is not None:   # (each resume starts the sampler's ms again)
@@ -615,17 +615,14 @@ def read_samples(runs, maps, readobj, fn_of, gaps, top=8):
             if (seg, ms) != cur:
                 rw |= at
                 cur, at = (seg, ms), collections.Counter()
-            at[thread] += 1
             seen.add((seg, ms))   # (an instant even when every stack in it is empty)
-            raw = thread
             if thread.startswith(POOLS):
                 thread = re.sub(r"\d+$", "N", thread)   # (as perf.py: one row for each pool of workers)
+            at[thread] += 1
             named = [names.of(f) for f in frames.split(";") if f]
             if not named:
                 continue
             t_all[thread] += 1
-            members[thread].add(raw)
-            mine[thread].add(raw)
             leaf = named[0]
             if names.blocked(leaf, named):   # (where it waits: the SDK entry or our function, and the game function that called it)
                 t_wait[thread][pcpu.wait_key(named)] += 1
@@ -649,7 +646,7 @@ def read_samples(runs, maps, readobj, fn_of, gaps, top=8):
             gpus.append((g, g * fps / 1000))                     # and its share of that run's own frame)
         rw |= at
         width |= rw
-        if Path(run).is_dir() and (f := per_frame(run, t0s, seen, ev, {t: sum(rw[x] for x in m) for t, m in mine.items()})):
+        if Path(run).is_dir() and (f := per_frame(run, t0s, seen, ev, rw)):
             per_run.append(f)
     if not inst:
         sys.exit("update_map: --samples: no samples in " + ", ".join(runs))
@@ -691,7 +688,7 @@ def read_samples(runs, maps, readobj, fn_of, gaps, top=8):
             pass
     lab = lambda k: nice.get(k, k)
     wlab = lambda w: " from ".join([lab(w.split(" from ")[0])] + w.split(" from ")[1:])
-    nof = {t: sum(width[x] for x in members[t]) or 1 for t in t_all}   # (a pool's threads: its numbered names, each as many as share it)
+    nof = {t: width[t] or 1 for t in t_all}
     threads = [{"name": t, "pool": t.startswith(POOLS) or nof[t] > 1, "n": nof[t], "serial": t in pcpu.SERIAL, "cpu": pc(t_cpu[t]),
                 "busy": round(100 * t_cpu[t] / n, 1), "lay": {k: pc(m) for k, m in t_lay[t].most_common()},
                 "top": [[lab(k), c, pc(m), gidx(k)] for (k, c), m in t_fn[t].most_common(top)],
@@ -735,7 +732,7 @@ def demo_frames(rng, run, th, game, a2i, n=1200):
             "keys": [[k, a2i.get(k, -1)] for k in keys], "fns": fns}
 
 
-def per_frame(run, t0s, seen, ev, members):
+def per_frame(run, t0s, seen, ev, width):
     """Each presented frame of a run: its end (ms from the first one) and length, the sampling instants in it, and the
     samples on the CPU in it by thread, layer and function. A sample is in the frame whose present
     returned next after it: the sampler's "# t0_ns" and presents.csv are the same clock (QPC ns)."""
@@ -776,7 +773,7 @@ def per_frame(run, t0s, seen, ev, members):
     base = ends[first - 1]
     return {"run": Path(run).name, "end": [round((ends[k] - base) / 1e6, 2) for k in kept],
             "ms": [round((ends[k] - ends[k - 1]) / 1e6, 2) for k in kept], "inst": inst,
-            "threads": [[t, members.get(t) or 1, thr[t]] for t in keep], "lay": dict(lay), "keys": keys,
+            "threads": [[t, width.get(t) or 1, thr[t]] for t in keep], "lay": dict(lay), "keys": keys,
             "fns": [[[ki[k], c] for k, c in f.most_common()] for f in fns]}
 
 

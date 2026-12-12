@@ -175,7 +175,7 @@ def main():
         (fr / "presents.csv").write_text("frame,return_ns,interval_ns\n" + "".join(
             f"{k},{e},0\n" for k, e in enumerate((1000500000, 1004500000, 1008500000, 1013000000, 1020000000, 1031000000, 1035000000,
                                                     1039000000))), encoding="utf-8")
-        (fr / "game.log").write_text("[hos host] longshot 983d4e30d (source a05a96ee)\n[hos host] boot: 16384 MB of memory, 0 MB of swap\n"
+        (fr / "game.log").write_text("[hos host] longshot 983d4e30d-dirty (source a05a96ee)\n[hos host] boot: 16384 MB of memory, 0 MB of swap\n"
                                      "[hos host] vk: device 0: Test GPU, Vulkan 1.3, driver 0x1, type 2, id 1:2\n"
                                      "[hos host] report: cpu Test CPU (4 threads), 8 GB\n[hos host] report: os Test OS 1\n", encoding="utf-8")
         P = um.read_samples([str(fr)], t, None, {0x80001000: 7, 0x80002000: 9}.get, [])
@@ -210,7 +210,7 @@ def main():
     sp = P["specs"]
     # (the run's own CPU and OS, from its log: a map made on another PC from these runs names their machine, not its own)
     assert sp["gpu"] == "Test GPU" and sp["ram_mb"] == "16384" and sp["cpu"] == "Test CPU (4 threads)" and sp["os"] == "Test OS 1"
-    assert sp["version"] == "983d4e30d (source a05a96ee)", sp   # (an untagged build's commit)
+    assert sp["version"] == "983d4e30d-dirty (source a05a96ee)", sp   # (an untagged build's commit, with local changes)
     assert not any(t in str(v) for v in sp.values()), sp   # (no paths of this PC)
     print("PASS: read_samples: each sample in its frame (presents and samples on one clock), the frames sampled whole, "
           "by thread, layer and function; frames in a pause of the sampler left out; the run's PC specs without paths")

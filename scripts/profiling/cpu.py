@@ -158,12 +158,19 @@ class Names:
         return r
 
     def blocked(self, leaf, named=()):
-        if self.system.search(leaf[2]) and leaf[4] == leaf[2]:
-            # (a system library without names, a Linux capture's libc: it waits when the frame of ours under it is a wait,
-            # as symbols.waiting has it, or when no frame of ours is on the stack at all)
-            ours = next((n for n in named if n[2] in OUR_MODULES), None)
+        if not self.system.search(leaf[2]):
+            return False
+        if ".so" not in leaf[2]:   # (Windows: by ntdll's exports, unnamed is CPU time)
+            return bool(self.block.search(leaf[4]))
+        # (Linux's glibc, by the frame of ours under it: a futex wake is CPU time; without glibc's names, a wait when that frame
+        # is one, as symbols.waiting has it, or when no frame of ours is on the stack at all. An internal glibc function, a
+        # memcpy chosen at load among them, takes the nearest export's name, as ntdll's do: CPU time unless that is a wait)
+        ours = next((n for n in named if n[2] in OUR_MODULES), None)
+        if ours and "wake" in symbols.bare(ours[4]).lower():
+            return False
+        if leaf[4] == leaf[2]:
             return symbols.bare(ours[4]).endswith(symbols.WAIT_FRAMES) if ours else True
-        return bool(self.block.search(leaf[4])) and bool(self.system.search(leaf[2]))
+        return bool(self.block.search(leaf[4]))
 
 
 GUEST = {"starts": [], "rows": []}

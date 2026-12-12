@@ -41,15 +41,17 @@ ELF_GAME_MAP = """             VMA              LMA     Size Align Out     In   
              1000             1000      800     1                 f_80001000
              2000             2000      800    16         /b/host/hos_thread.o:(.text)
              2000             2000      800     1                 hos_cv_sleep
+             2800             2800      800     1                 hos_posix_wake_atomic32
+             4000             4000       40    16 .plt
              9000             9000      100    16 .data
              9000             9000      100     1                 not_code
 """
 ELF_VK_MAP = """             VMA              LMA     Size Align Out     In      Symbol
-              2e0              2e0       1c     1 .interp
-             1000             1000     1000    16 .text
-             1000             1000     1000    16         longshot_vk.so.lto.vk_vk_draw.o:(.text._ZN5mkwvk4drawEv)
+             1000             1000     2000    16 .text
+             1000             1000     2000    16         longshot_vk.so.lto.vk_vk_draw.o:(.text._ZN5mkwvk4drawEv)
              1000             1000     1000     1                 _ZN5mkwvk4drawEv
-"""
+             2000             2000     1000     1                 _ZN5mkwvk5otherEv
+"""   # (its first row a page in: a segment of headers alone before it, the image's base still 0)
 GAME_MAP = """ longshot-game
 
  Preferred load address is 0000000140000000
@@ -305,9 +307,10 @@ def main():
                                          "0000000000003000 T __nptl_death_event@@GLIBC_PRIVATE\n", encoding="utf-8")
         n = rep.Names(str(lm))
         got = {f: n.of(f)[4] for f in ("longshot+1010", "longshot-game+2010", "longshot_vk.so+1010", "libc.so.6+101b",
-                                       "libc.so.6+2040", "libc.so.6+3045")}
+                                       "libc.so.6+2040", "libc.so.6+3045", "longshot+4010")}
         want = {"longshot+1010": "f_80001000", "longshot-game+2010": "hos_cv_sleep", "longshot_vk.so+1010": "_ZN5mkwvk4drawEv",
-                "libc.so.6+101b": "syscall", "libc.so.6+2040": "memcpy", "libc.so.6+3045": "__nptl_death_event"}
+                "libc.so.6+101b": "syscall", "libc.so.6+2040": "memcpy", "libc.so.6+3045": "__nptl_death_event",
+                "longshot+4010": "[.plt]"}
         if got != want:
             failures.append("Linux capture: names %r, want %r" % (got, want))
         if n.of("longshot+1010")[3] != "game/lifted" or n.of("longshot_vk.so+1010")[1] != "vk_vk_draw.o":
@@ -315,15 +318,18 @@ def main():
                             % (n.of("longshot+1010"), n.of("longshot_vk.so+1010")))
         stack = lambda *fr: [n.of(f) for f in fr]
         for fr, waits in ((("libc.so.6+101b", "longshot+1010"), True), (("libc.so.6+3045", "longshot+1010"), True),
-                          (("libc.so.6+2040", "longshot+1010"), False)):
+                          (("libc.so.6+2040", "longshot+1010"), False), (("libc.so.6+101b", "longshot-game+2810"), False)):
             if n.blocked(stack(*fr)[0], stack(*fr)) != waits:
-                failures.append("Linux capture: %s %s" % (fr[0], "should wait" if waits else "is CPU time (memcpy)"))
+                failures.append("Linux capture: %s %s" % (fr, "should wait" if waits else "is CPU time (memcpy, a futex wake)"))
         # (no exports listed: glibc unnamed, a wait only under a wait of ours; the same leaf under the game's code is CPU time)
         (lm / "libc.so.6.nm").unlink()
         n = rep.Names(str(lm))
         for fr, waits in ((("libc.so.6+101b", "longshot-game+2010", "longshot+1010"), True), (("libc.so.6+101b", "longshot+1010"), False)):
             if n.blocked(stack(*fr)[0], stack(*fr)) != waits:
                 failures.append("Linux capture, glibc unnamed: %s should %s" % (fr[1], "wait" if waits else "be CPU time"))
+        # (Windows as before: ntdll without names is CPU time, whatever is under it)
+        if n.blocked(n.of("ntdll.dll+10"), [n.of("ntdll.dll+10")]):
+            failures.append("Windows: an unnamed ntdll sample with no frame of ours counted as a wait")
     c = importlib.import_module("profiling.cpu_categories")
     for r in c.RULES:
         if len(r) != 4 or not isinstance(r[3], str):
