@@ -27,7 +27,7 @@
 //! The dungeon items (`Item_Dungeon_<Map|Compass|BossKey|SmallKey>_<dungeon>`) are no pouch contents either: the game
 //! keeps them in its `DungeonInfo.<dungeon>` flags, which give, held and take read and write.
 
-use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::cell::RefCell;
 use std::sync::{Mutex, OnceLock, PoisonError};
 
@@ -849,6 +849,17 @@ enum Passed {
     Bulk,
 }
 
+// ---- the Treasure Chest Shop ----
+
+/// The flag the game sets as a Treasure Chest Shop chest is opened, for some ten frames, while the event the chest
+/// started plays. The shop's chests keep no opened state (no Bool64bitKey entry, no `IsTreasureBoxOpen` Bool: the
+/// game sets the rooms anew each round), so neither [`Scan`] nor [`Chests`] sees one; their opening is this flag going
+/// up, the chest the event's starter ([`crate::rewards::shop_chest_starter_key`]).
+const SHOP_OPENED: &[u8] = b"MiniGame_ChoiceTreasure_OpenedEitherBox";
+
+/// Whether the log said a shop's opening had no chest starting its event.
+static SHOP_UNNAMED: AtomicBool = AtomicBool::new(false);
+
 // ---- the poll (the acquire phase) ----
 
 /// The poll's own state (the main thread's).
@@ -873,6 +884,8 @@ struct PollState {
     /// them anew and tells `checks_reset`, the one that saw the load or a later one (the container not there, or not
     /// readable, while the game makes it anew).
     load_unread: bool,
+    /// The Treasure Chest Shop's flag ([`SHOP_OPENED`]) at the last poll, `None` not known yet.
+    shop_was: Option<bool>,
 }
 
 impl PollState {
@@ -899,6 +912,7 @@ impl PollState {
             saves_seen: 0,
             armed: false,
             load_unread: false,
+            shop_was: None,
         }
     }
 }
@@ -935,6 +949,7 @@ pub fn watch(main: &MainThread, on: bool) {
         p.song_was = [None; crate::layout::songs::SONGS_MAX];
         p.song_tag = [0; crate::layout::songs::SONGS_MAX];
         p.song_taken = [false; crate::layout::songs::SONGS_MAX];
+        p.shop_was = None;
         if let Some(mgr) = GameData::current() {
             let p = &mut *p;
             if let Some(entries) = bool64_now(mgr, &mut p.buf) {
@@ -1117,6 +1132,21 @@ fn poll_report(main: &MainThread, songs: &Songs) -> Report {
         if is.is_some() {
             p.song_was[i] = is;
         }
+    }
+    // the Treasure Chest Shop's openings: the flag up, the chest that started the event playing; one at a time, as
+    // the player opens them, so past the bulk limit's reach
+    let opened = mgr.and_then(|m| m.bool(flags::hash(SHOP_OPENED)));
+    if !reloaded && opened == Some(true) && p.shop_was == Some(false) {
+        match crate::rewards::shop_chest_starter_key() {
+            0 if !SHOP_UNNAMED.swap(true, Ordering::Relaxed) => {
+                host_sys::log::info("items: a Treasure Chest Shop opening with no chest starting its event: not told");
+            }
+            0 => {}
+            id => out.checks.push(Check { map, id, resets: true }),
+        }
+    }
+    if opened.is_some() {
+        p.shop_was = opened;
     }
     drop(guard);
     out.reloaded = reloaded.then_some(certain);
@@ -1905,18 +1935,18 @@ mod tests {
         let _one = WATCHING.lock().unwrap_or_else(PoisonError::into_inner);
         const CHEST_A: u64 = 0x0a1b_2c3d_4e5f_6071;
         const CHEST_B: u64 = 0xf7e6_d5c4_b3a2_9180;
-        const SHOP: u64 = 0x1357_9bdf_0246_8ace;
-        let save = FakeSave::new(&[CHEST_A, CHEST_B, SHOP], &[chest(CHEST_A), chest(CHEST_B), chest(SHOP)], 16);
-        // (the shop's chest: its Bool64bitKey entry resets)
+        const AGAIN: u64 = 0x1357_9bdf_0246_8ace;
+        let save = FakeSave::new(&[CHEST_A, CHEST_B, AGAIN], &[chest(CHEST_A), chest(CHEST_B), chest(AGAIN)], 16);
+        // (a chest the game shuts again: its Bool64bitKey entry resets)
         fake::write(FakeSave::ENTRIES + 2 * flag_layout::BOOL64_STRIDE + layout::BOOL64_RESETS as u64, &[1]);
         let main = MainThread::for_tests();
         watch(&main, true);
         assert_eq!(polled(&main), (1, vec![]), "the places taken as the watch went on");
         save.set_bool(chest(CHEST_A), 1);
-        save.set_bool(chest(SHOP), 1);
-        assert_eq!(polled(&main), (0, vec![CHEST_A, SHOP]), "both opened in play");
-        save.set_bool(chest(SHOP), 0);
-        assert_eq!(polled(&main), (0, vec![]), "the shop's chest shut by the game: only noted");
+        save.set_bool(chest(AGAIN), 1);
+        assert_eq!(polled(&main), (0, vec![CHEST_A, AGAIN]), "both opened in play");
+        save.set_bool(chest(AGAIN), 0);
+        assert_eq!(polled(&main), (0, vec![]), "the chest shut again by the game: only noted");
 
         // (a save loaded from the pause menu, in play: chest A shut in it, chest B open)
         save.set_bool(chest(CHEST_A), 0);
@@ -1960,7 +1990,7 @@ mod tests {
         watch(&main, false);
     }
 
-    /// A chest the game shuts again by itself (its Bool64bitKey entry resets: a minigame's) is a check at each
+    /// A chest the game shuts again by itself (its Bool64bitKey entry resets) is a check at each
     /// opening, with `resets` as its entry says; a lasting chest's check says `resets: false`. The ids are made up.
     #[test]
     fn a_chest_the_game_resets_is_told_at_each_opening_with_its_entrys_resets() {
@@ -1974,8 +2004,8 @@ mod tests {
         }
         let _one = WATCHING.lock().unwrap_or_else(PoisonError::into_inner);
         const CHEST_A: u64 = 0x0a1b_2c3d_4e5f_6071;
-        const SHOP: u64 = 0x1357_9bdf_0246_8ace;
-        let save = FakeSave::new(&[CHEST_A, SHOP], &[chest(CHEST_A), chest(SHOP)], 16);
+        const AGAIN: u64 = 0x1357_9bdf_0246_8ace;
+        let save = FakeSave::new(&[CHEST_A, AGAIN], &[chest(CHEST_A), chest(AGAIN)], 16);
         fake::write(FakeSave::ENTRIES + flag_layout::BOOL64_STRIDE + layout::BOOL64_RESETS as u64, &[1]);
         let main = MainThread::for_tests();
         let told = || {
@@ -1986,13 +2016,13 @@ mod tests {
         watch(&main, true);
         assert_eq!(told(), vec![], "the places taken as the watch went on");
         save.set_bool(chest(CHEST_A), 1);
-        save.set_bool(chest(SHOP), 1);
-        assert_eq!(told(), vec![(CHEST_A, false), (SHOP, true)], "each with its entry's resets");
+        save.set_bool(chest(AGAIN), 1);
+        assert_eq!(told(), vec![(CHEST_A, false), (AGAIN, true)], "each with its entry's resets");
         for _ in 0..3 {
-            save.set_bool(chest(SHOP), 0);
+            save.set_bool(chest(AGAIN), 0);
             assert_eq!(told(), vec![], "shut again by the game: nothing told");
-            save.set_bool(chest(SHOP), 1);
-            assert_eq!(told(), vec![(SHOP, true)], "opened again: one check");
+            save.set_bool(chest(AGAIN), 1);
+            assert_eq!(told(), vec![(AGAIN, true)], "opened again: one check");
             assert_eq!(told(), vec![], "told once");
         }
         watch(&main, false);
