@@ -6,7 +6,7 @@ mod layout;
 mod model;
 mod palette;
 mod pieces;
-#[cfg(feature = "rotation")]
+#[cfg(feature = "fake")]
 mod rotation;
 mod shadow;
 mod stats;
@@ -132,7 +132,7 @@ pub fn refresh_patch_ranges() {
             stock |= 1 << piece.slot;
         }
     }
-    #[cfg(feature = "rotation")]
+    #[cfg(feature = "fake")]
     if host_sys::info::exefs_overlaps(layout::ROTATION_CODE) == Some(false) {
         stock |= 1 << ROTATION_COUNTER.0;
     }
@@ -350,7 +350,7 @@ fn every_callback() -> Vec<(&'static str, SiteFn)> {
             )
         })
         .collect();
-    #[cfg(feature = "rotation")]
+    #[cfg(feature = "fake")]
     let sites = rotation::install(sites, mode, ab);
     sites
 }

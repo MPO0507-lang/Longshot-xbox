@@ -97,14 +97,14 @@ pub fn compare(id: usize, differs: bool) {
         }
     });
 }
-#[cfg(feature = "rotation")]
+#[cfg(feature = "fake")]
 pub fn expect_exit(id: usize) {
     with_counts(|t| t.add(id, EXPECTED, 1));
 }
 pub fn log(final_counts: bool) {
     let workers = registry();
     let mut line = Lines::new("bounds".to_owned());
-    let rotation = cfg!(feature = "rotation").then_some(ROTATION_COUNTER);
+    let rotation = cfg!(feature = "fake").then_some(ROTATION_COUNTER);
     // Only the wired pieces: an unwired piece is never called.
     for (id, site) in PIECES.iter().map(|p| (p.slot, p.site)).chain(rotation).filter(|&(_, site)| placed(site)) {
         let sum = |s| workers.sum(id, s);
@@ -178,7 +178,7 @@ pub fn test_registered(counts: usize) -> bool {
     registry().live.iter().any(|t| Arc::as_ptr(t) as usize == counts)
 }
 
-#[cfg(all(test, feature = "rotation"))]
+#[cfg(test)]
 pub fn rotation_checks() -> [i64; 3] {
     let workers = registry();
     [EXPECTED, COMPARED, MISMATCH].map(|k| workers.sum(ROTATION_COUNTER.0, k))

@@ -555,6 +555,7 @@ dependencies = [
 name = "bounds"
 version = "0.1.0"
 dependencies = [
+ "bounds",
  "cc",
  "game-sites",
  "host-sys",

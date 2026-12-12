@@ -1,5 +1,7 @@
 # Native model bounds
 
+The `BRIEF*` and `*-as-given*` files stay as given to record what each kernel writer received, and each kit's `SPEC.md` and `INTERFACE.md` are the current reference.
+
 Two entry hooks compute a model's bounds from the same inputs as the translated routines; both are wired (see [Wired pieces](#wired-pieces)). Each routine returns through memory. The entry hooks preserve caller-visible registers and FPSR. The model box saves its caller’s register frame. Populated models also leave the final mesh data and, when a bone was transformed, both four-lane corners in the working stack. The model box includes the work of putting a mesh box under a matrix. The standalone matrix routine still runs translated.
 
 | Piece | Output | Provenance |

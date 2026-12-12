@@ -57,10 +57,10 @@ pub const BOX_SAVED: u64 = 96;
 pub const SPHERE_SAVED: u64 = 16;
 pub const LAST_PROJECTION: u64 = 48;
 pub const BOX_SIZE: usize = 24;
-#[cfg(feature = "rotation")]
+#[cfg(feature = "fake")]
 pub const ROTATION_CODE: &[(u64, u64)] = &[(0x8002_1ca0 + 0x14bc, 0x1bf0 - 0x14bc)];
 
-#[cfg(feature = "rotation")]
+#[cfg(feature = "fake")]
 pub mod rotation {
     pub const THRESHOLDS: [(usize, u32); 2] = [(8, 0.005f32.to_bits()), (9, 0.03f32.to_bits())];
     pub const ROT_EPSILON: u64 = 0x83ca_3340;
