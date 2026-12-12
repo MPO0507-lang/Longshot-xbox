@@ -740,25 +740,32 @@ impl DocOptions {
             host_sys::log::info(&format!("game: the default keys laid out for keyboard {keyboard} (Keyboard layout)"));
             let sprint = self.sprint_on();
             held.set_keyboard(keyboard, sprint);
-            // (what the next start reads from the file with this key_layout and no line more, as load_binds reads it)
-            let layout = held.keyboard().to_string();
-            let (mut next, _) =
-                binds::Table::from_lines(|k| if k == "key_layout" { Some(layout.clone()) } else { self.file_line(k) });
-            if self.layout_is_auto() {
-                next.apply_preset(controller_preset());
-            }
-            let mut changed = false;
-            for ((k, v), (_, read)) in held.lines().into_iter().zip(next.lines()) {
-                if (k == "key_layout" || v != read) && (!v.is_empty() || self.file_line(&k).is_some()) {
-                    changed |= self.put(&k, &v);
-                }
-            }
-            if changed {
+            if self.write_keyboard(&held) {
                 self.dirty.store(true, Ordering::Release);
             }
         }
         crate::binds::set_keyboard(held.keyboard());
         laid_out
+    }
+
+    /// The Keyboard layout marker and the keys a layout change moved or emptied, put together while the caller holds
+    /// the bindings: `key_layout`, and only the lines the next start would read otherwise (one the file has, a default
+    /// left empty or given back). The default keys stay unwritten. True when a line changed.
+    fn write_keyboard(&self, held: &binds::Table) -> bool {
+        // (what the next start reads from the file with this key_layout and no line more, as load_binds reads it)
+        let layout = held.keyboard().to_string();
+        let (mut next, _) =
+            binds::Table::from_lines(|k| if k == "key_layout" { Some(layout.clone()) } else { self.file_line(k) });
+        if self.layout_is_auto() {
+            next.apply_preset(controller_preset());
+        }
+        let mut changed = false;
+        for ((k, v), (_, read)) in held.lines().into_iter().zip(next.lines()) {
+            if (k == "key_layout" || v != read) && (!v.is_empty() || self.file_line(&k).is_some()) {
+                changed |= self.put(&k, &v);
+            }
+        }
+        changed
     }
 
     /// Windows' Auto owed since the start or a change ([`Self::keyboard_layout`]), laid out once a window of the
@@ -927,7 +934,11 @@ impl DocOptions {
             };
             self.keyboard_owed.store(false, Ordering::Release);
             let sprint = self.sprint_on();
-            self.bind_rule(|t| t.set_keyboard(keyboard, sprint));
+            // (only the marker and what the layout moved: not every binding, which would write the defaults down)
+            let mut held = lock(&self.binds);
+            held.set_keyboard(keyboard, sprint);
+            self.write_keyboard(&held);
+            crate::binds::set_keyboard(held.keyboard());
             return;
         }
         // (a Layout preset chosen: its inputs bound; Switch 2 Pro with the Switch's button icons)
@@ -1718,6 +1729,23 @@ mod tests {
         host_sys::devices::FAKE_KEYBOARD_LAYOUT.set(0);
         launcher.set_line("keyboard_layout", "0");
         assert_eq!(move_up(&next_start(&launcher)), i32::from(b'W'));
+    }
+
+    #[test]
+    fn a_layout_chosen_in_the_menu_writes_the_marker_and_what_it_moved_alone() {
+        let _one = lock(&FAKE_LINK);
+        host_sys::devices::FAKE_KEYBOARD_LAYOUT.set(0);
+        // (the player's Q on X: AZERTY's Q for Move left is taken, so Move left is left empty)
+        let d = doc("keyboard_layout=1\nkey_x=81,0\n", &[]);
+        d.set_line("keyboard_layout", "2");
+        let text = d.text();
+        assert!(text.contains("key_layout=1") && text.contains("key_x=81,0"), "{text}");
+        assert!(text.contains("key_move_left=0,0"), "the emptied default is written: {text}");
+        assert!(!text.contains("key_move_up") && !text.contains("key_move_down") && !text.contains("pad_"), "{text}");
+        // (QWERTY again: the empty default is given back, and no line is left for it)
+        d.set_line("keyboard_layout", "1");
+        let text = d.text();
+        assert!(!text.contains("key_layout") && !text.contains("key_move_left") && !text.contains("key_vacated"), "{text}");
     }
 
     #[test]
