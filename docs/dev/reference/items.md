@@ -166,8 +166,8 @@ gave theirs: an upgrade (the bigger Deku-nut bag, filling the bag as the game's 
 Boomerang. A reward with no item model of its own, a song (`Item_Melody_SariaSong`), was learned (played on an ocarina
 after), its get text the song's, while the chest showed a green rupee's model: the holder's fallback. A chest whose
 reward names no actor of the game (a made-up name) has nothing to make and cannot be opened, so `rewards.add`
-refuses such a placement reward (the rules service reads the game's actor table once, `songs::actor_names`, at the first one: 2.5 ms
-for 8,363 actors in the run), and the chest keeps its own item. A mod's own items are not in that table (its content
+refuses such a placement reward (the rules service reads the game's actor table once, `songs::actor_names`, at the
+first one: 2.5 ms for 8,363 actors in the run), and the chest keeps its own item. A mod's own items are not in that table (its content
 is patched in as the game loads), so an item or actor a mod's content declared is accepted by its game name. The
 game's own dungeon items (`Item_Dungeon_SmallKey`, `Item_Dungeon_Map`, `Item_Dungeon_Compass`) are actors: in a Kokiri
 Forest chest they opened and were given, and the small key added to no dungeon's count there. Inside the Deku Tree,
@@ -201,12 +201,14 @@ pouch's add of the game's item. A chest's item-get event gives through the latte
 Kokiri Forest's chests rewarded with the game's small key, map and compass showed them and their text, the log said
 `granted 1 x Item_Dungeon_SmallKey (event)` and the others, and no dungeon's flags changed). So:
 
-- `rewards.gift`'s rule, given the game's item of a kind by a placement rewarded with a dungeon's item by Longshot's
+- `rewards.gift`'s rule, given the game's item of a kind by a game chest rewarded with a dungeon's item by Longshot's
   name of that kind (else the best gift of one for the game's item: a mod's own, with its `count` of small keys),
-  gives that dungeon's `DungeonInfo` flags itself (`items::give_dungeon`, on the hook's own thread: the game's Bool
-  setter, and for small keys its Int adder, both of which queue the save's copy too) and leaves the event's name
-  alone. The action gives the game's item, a name it knows: one it does not know fails the action (its node's state
-  0xc0000000), and the event waits on it.
+  leaves the event's name alone and keeps the item for `rewards.giftCount`'s rule, later in the same action, which has
+  the action's count: when the action gives (a count of 1 or more; a remove is the game's), it gives that dungeon's
+  `DungeonInfo` flags itself (`rewards::gift_count_with`, `items::give_dungeon`, on the hook's own thread: the game's
+  Bool setter, and for small keys its Int adder, both of which queue the save's copy too), the gift's count of keys or
+  the action's (a reward by place one). The action gives the game's item, a name it knows: one it does not know fails
+  the action (its node's state 0xc0000000), and the event waits on it.
 - Inside a dungeon, the game's item would count for that one too. The engine sites `rewards.dungeonSmallKey`,
   `rewards.dungeonMap`, `rewards.dungeonCompass` and `rewards.dungeonBossKey`, at the entry of each kind's function,
   hold (return at once) the one give of their kind (a key or more, a flag set) that follows such a give in the same
@@ -231,7 +233,9 @@ compass and the Boss Key inside another dungeon were not run.
 A gift of a dungeon's item by Longshot's name a mod adds itself must replace the game's item of its kind; a drop keeps
 its own item. A dungeon's item by Longshot's name of a dungeon the player's game has no `DungeonInfo` flag of (a typo,
 as `Item_Dungeon_SmallKey_ForestTempl`) is refused when it is added (`items::dungeon_known`), once the game's data is
-there to ask.
+there to ask; one added before that is checked again when the chest asks for its item (`rewards::content`), and the
+chest keeps its own item. A reward by place of a dungeon's item is a game chest's alone (`Obj_TBox_...`, as the
+chest's request): another placement rewarded so starts its events as the game's.
 
 ### What a shop asks
 

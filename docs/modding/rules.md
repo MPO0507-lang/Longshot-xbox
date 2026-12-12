@@ -191,8 +191,10 @@ counts for no dungeon) and the named one (reason `event`). The game's own item a
 reward) counts for the dungeon the player is in when it is given, and outside one for none. A dungeon's item by
 Longshot's name is a chest's reward: a pot's or an enemy's drop keeps its own item. A chest's reward of one wins over
 any gift naming the chest. An event's gift of one (`where.gives`) must replace the game's own item of its kind
-(`gives: "Item_Dungeon_SmallKey"`), and gives its `count` of small keys. A name of a dungeon the game has no flags of
-(a typo, as `Item_Dungeon_SmallKey_ForestTempl`) is an ArgumentError.
+(`gives: "Item_Dungeon_SmallKey"`), and gives its `count` of small keys (none: the event's own count) when the event
+gives; an event that takes the game's item is left alone. A name of a dungeon the game has no flags of (a typo, as
+`Item_Dungeon_SmallKey_ForestTempl`) is an ArgumentError; added before the game has loaded its data, the chest keeps
+its own item instead.
 
 A placement always gives one of its item, so a `count` on a placement's reward is an ArgumentError: give a bundle item
 (one the game counts as several) for more. `map` narrows it to one map, `giver` to one
