@@ -1067,6 +1067,107 @@ mod tests {
     }
 
     #[test]
+    fn a_dungeon_item_by_place_counts_for_the_dungeon_it_names() {
+        // (a randomizer's Forest Temple small key in a chest anywhere, by Longshot's name of it. No chest can make that
+        // name: the chest makes the game's own small key, which names no dungeon, and its item-get event's give of the
+        // game's key, from that chest, counts for the dungeon the reward names. In the player's game a chest gives a
+        // dungeon item through the event's pouch add, and outside a dungeon that add counts it for none. Made-up ids,
+        // addresses and flags.)
+        use crate::layout::{actors as la, flags as lf, state as ls};
+        fake::reset();
+        crate::locations::fake::reset();
+        fake::map(BASE, 0x4000);
+        const ID: u64 = 0x1234_5678_9abc_def0;
+        // (the chest: its AI's node and its placement record, its saved-by-id bit clear)
+        let (cnode, cn1, cn2, chest, chest_record) = (BASE, BASE + 0x40, BASE + 0x80, BASE + 0x400, BASE + 0x800);
+        let (cframe, ctext) = (BASE + 0x100, BASE + 0x180);
+        fake::write_u64(cnode + layout::NODE_LINK.offset(), cn1);
+        fake::write_u64(cn1 + layout::NODE_LINK.offset(), cn2);
+        fake::write_u64(cn2 + layout::NODE_OWNER.offset(), chest);
+        fake::write_u64(chest + lf::ACTOR_PLACEMENT.offset(), chest_record);
+        fake::write_u32(chest_record + lf::PLACEMENT_FLAGS.offset(), 0x0000_0071);
+        fake::write_u64(chest_record + lf::PLACEMENT_ID.offset(), ID);
+        fake::write(ctext, b"TBox_Rupee_Blue\0");
+        fake::write_u64(cframe + layout::CONTENT_NAME, ctext);
+        let t = RewardTable::new(&[Reward { id: ID, item: ItemName::new("Item_Dungeon_SmallKey_ForestTemple") }])
+            .expect("a reward")
+            .with_texts();
+        content(&t, cnode, cframe);
+        let named = u64::from_le_bytes(fake::read(cframe + layout::CONTENT_NAME, 8).try_into().expect("8 bytes"));
+        assert_eq!(fake::read(named, 22), b"Item_Dungeon_SmallKey\0", "the chest makes the game's own small key");
+
+        // (its item-get event: the action in a system actor of no place, the event started by the chest)
+        let (gnode, gn1, gn2, system, system_record) =
+            (BASE + 0xa00, BASE + 0xa40, BASE + 0xa80, BASE + 0xb00, BASE + 0xc00);
+        fake::write_u64(gnode + layout::NODE_LINK.offset(), gn1);
+        fake::write_u64(gn1 + layout::NODE_LINK.offset(), gn2);
+        fake::write_u64(gn2 + layout::NODE_OWNER.offset(), system);
+        fake::write_u64(system + lf::ACTOR_PLACEMENT.offset(), system_record);
+        fake::write_u32(system_record + lf::PLACEMENT_FLAGS.offset(), 0x0000_0100);
+        fake::write_u64(system_record + lf::PLACEMENT_ID.offset(), u64::MAX);
+        let (slot, holder, events, event, handle) =
+            (BASE + 0x2000, BASE + 0x2010, BASE + 0x2020, BASE + 0x2100, BASE + 0x2200);
+        crate::locations::fake::set(Location::state_eventMgr, slot);
+        fake::write_u64(slot, holder);
+        fake::write_u64(holder, events);
+        fake::write_u64(events + ls::EVENTMGR_EVENT.offset(), event);
+        fake::write_u64(event + layout::EVENT_STARTER + la::LINK_HANDLE.offset(), handle);
+        fake::write_u32(event + layout::EVENT_STARTER + la::LINK_ID.offset(), 0x21);
+        fake::write_u64(handle + la::HANDLE_ACTOR.offset(), chest);
+        fake::write_u32(handle + la::HANDLE_ID.offset(), 0x21);
+        fake::write_u32(chest + la::ID.offset(), 0x21);
+        fake::write_u32(chest + la::STATE.offset(), 4);
+        let (gframe, gtext) = (BASE + 0x1800, BASE + 0x1800 - 0x80);
+        fake::write_u64(gframe - layout::GIFT_NAME_BELOW, gtext);
+        fake::write_u32(gframe - layout::GIFT_CAP_BELOW, 32);
+        fake::write(gtext, b"Item_Dungeon_SmallKey\0");
+
+        // (the game's flags: the Forest Temple's small keys held and ever got, an Int each)
+        let (fslot, fholder, mgr, table, entries) =
+            (BASE + 0x3000, BASE + 0x3010, 0x8a00_0000, 0x8a01_0000_u64, 0x8a02_0000_u64);
+        fake::map(mgr, 0x1000);
+        fake::map(table, 0x1000);
+        fake::map(entries, 0x1000);
+        crate::locations::fake::set(Location::flags_manager, fslot);
+        fake::write_u64(fslot, fholder);
+        fake::write_u64(fholder, mgr);
+        let c = crate::flags::FlagKind::Int.container();
+        let size = 16u32;
+        let held = flags::hash(b"DungeonInfo.ForestTemple.SmallKeyNum");
+        let total = flags::hash(b"DungeonInfo.ForestTemple.SmallKeyTotalNum");
+        fake::write_u32(mgr + c.at + 8, 2);
+        fake::write_u64(mgr + c.at + 16, entries);
+        fake::write_u64(mgr + c.at + 24, table);
+        fake::write_u32(mgr + c.at + 36, size);
+        for (h, i) in [(held, 0u32), (total, 1)] {
+            let mut s = h % size;
+            while fake::read(table + u64::from(s) * 8, 4) != [0; 4] {
+                s = (s + 1) % size;
+            }
+            fake::write_u32(table + u64::from(s) * 8, h);
+            fake::write_u32(table + u64::from(s) * 8 + 4, i);
+        }
+        let count = |i: u64| fake::read(entries + i * c.stride + c.value, 4);
+        assert_eq!(count(0), [0; 4]);
+
+        let gifts = GiftTable::new(&[Gift {
+            giver: ID,
+            gives: ItemName::new("Item_Dungeon_SmallKey"),
+            item: ItemName::new("Item_Dungeon_SmallKey_ForestTemple"),
+            ..Gift::default()
+        }])
+        .expect("a gift");
+        gift(&gifts, gframe, gnode);
+        assert_eq!(
+            fake::read(gtext, 22),
+            b"Item_Dungeon_SmallKey\0",
+            "the action gives the game's own key, a name it knows"
+        );
+        assert_eq!(count(0), 1u32.to_le_bytes(), "the Forest Temple's small keys held");
+        assert_eq!(count(1), 1u32.to_le_bytes(), "and ever got");
+    }
+
+    #[test]
     fn the_name_pool_keeps_each_name_once_and_no_more_than_its_bound() {
         fake::reset();
         let mut pool = NamePool::new(2);

@@ -839,10 +839,10 @@ mod tests {
     }
 
     /// A chest rewarded with an item the game cannot make has nothing to make, and stays shut (PR 3645's run: a
-    /// made-up name, and a dungeon's item by Longshot's own name, in Kokiri Forest's chests). A placement's reward is
-    /// an item of the game's actor table (the player's RomFS, a mod's own items in it): the game's own dungeon key
-    /// is one; a made-up name, and Longshot's dungeon-item names, are not, and are refused; with no actor table to
-    /// read, nothing is refused.
+    /// made-up name in Kokiri Forest's chests). A placement's reward is an item of the game's actor table (the
+    /// player's RomFS, a mod's own items in it), the game's own dungeon key among them, or a dungeon's item by
+    /// Longshot's name, which the chest makes as the game's own item of its kind (when the table has it); a made-up
+    /// name is refused; with no actor table to read, nothing is refused.
     #[test]
     fn a_reward_by_place_is_an_actor_of_the_game() {
         host_sys::fake::reset();
@@ -861,9 +861,13 @@ mod tests {
         let e = add(&mut cx, "Item_NoSuchThing").expect_err("a made-up item");
         assert_eq!(e.class, ErrorClass::Argument);
         assert!(e.message.contains("Item_NoSuchThing"), "{}", e.message);
-        let e = add(&mut cx, "Item_Dungeon_SmallKey_ForestTemple").expect_err("Longshot's name of a dungeon's key");
+        assert!(
+            add(&mut cx, "Item_Dungeon_SmallKey_ForestTemple").is_ok(),
+            "Longshot's name of a dungeon's key: the chest makes the game's own key, counted for the Forest Temple"
+        );
+        let e = add(&mut cx, "Item_Dungeon_Map_ForestTemple").expect_err("the game has no map actor here");
         assert_eq!(e.class, ErrorClass::Argument);
-        assert!(e.message.contains("items.grant"), "{}", e.message);
+        assert!(e.message.contains("Item_Dungeon_Map"), "{}", e.message);
         // (an event's gift is not a chest's: unchanged)
         let gift = RewardRule {
             r#where: Some(crate::bindings::RewardWhere { gives: Some("Item_Bomb".into()), ..Default::default() }),
