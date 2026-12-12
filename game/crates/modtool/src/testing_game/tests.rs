@@ -1403,6 +1403,51 @@ mount(jsx(Window, { title: "Dbg", onClose: () => { log.info("closed"); },
     assert_eq!(status_of(&r, "Back and its close box close the page").status, Status::Passed, "{r:#?}");
 }
 
+/// Two mods with a debug page each: `debugPage()` is the one open, whichever mod's, so `close()` on it presses the
+/// close box the player sees (it was the first mounted, open or not); with none open it is the first mounted, as before.
+#[test]
+fn the_debug_page_a_test_reads_is_the_one_open_when_two_mods_mount_one() {
+    let s = a_mod(
+        "debug-two",
+        r#"import { Text, Window, mount } from "longshot/ui";
+import { jsx } from "longshot/ui/jsx-runtime";
+mount(jsx(Window, { title: "Mine", children: jsx(Text, { children: "inside" }) }), { surface: "debug" });"#,
+        r#"export default {
+  "the open page is the one read and closed": async (game, assert) => {
+    game.addMod("other");
+    await game.frames(2);
+    assert.equal(game.ui.debugPage().open, false, "none open: the first mounted");
+    for (const [mod, title] of [["local/other", "Theirs"], [undefined, "Mine"]]) {
+      game.ui.openDebug(mod);
+      await game.frames(2);
+      const page = game.ui.debugPage();
+      assert.deepEqual([page.title, page.open], [title, true], "the page open is the one read");
+      game.ui.close(page);
+      await game.frames(2);
+      assert.equal(game.ui.debugPage().open, false, title + ": closed by its close box");
+    }
+  },
+};"#,
+    );
+    // (a Window needs ui.settings: each debug page's mod asks for it)
+    s.write("mod.toml", crate::testing::toml_of(&MANIFEST.replace(r#""ui.hud"]"#, r#""ui.hud", "ui.settings"]"#)));
+    s.write(
+        "other/mod.toml",
+        crate::testing::toml_of(
+            r#"{ "id": "local/other", "name": "O", "version": "0.1.0", "api": "0.1", "runtime": "js", "entry": "main.js",
+  "permissions": ["ui.settings"] }"#,
+        ),
+    );
+    s.write(
+        "other/main.js",
+        r#"import { Text, Window, mount } from "longshot/ui";
+import { jsx } from "longshot/ui/jsx-runtime";
+mount(jsx(Window, { title: "Theirs", children: jsx(Text, { children: "inside" }) }), { surface: "debug" });"#,
+    );
+    let r = run_dir(&s, None);
+    assert_eq!(status_of(&r, "the open page is the one read and closed").status, Status::Passed, "{r:#?}");
+}
+
 #[test]
 fn a_test_file_that_does_not_load_is_one_error() {
     let s = a_mod("no-load", "", "export default { oops: () => {} ");
