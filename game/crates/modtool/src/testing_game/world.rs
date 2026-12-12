@@ -1168,10 +1168,12 @@ impl World {
         read_u64(a.components + game_core::layout::attach::MODELBIND.offset())
     }
 
-    /// The game holds the actor bound itself (`game.holdActor`): its ModelBind names a parent of the game's.
+    /// The game holds the actor bound itself (`game.holdActor`): its ModelBind names a parent of the game's (not
+    /// Link, whom a mod's attach names: a bind already made of his would read as unchanged).
     pub fn hold_actor(&mut self, key: &str) -> bool {
         let Some(a) = self.actor(key) else { return false };
-        host_sys::fake::write_u32(Self::model_bind_of(a) + game_core::layout::attach::MODELBIND_ID.offset(), 1);
+        let parent = LINK_ACTOR_ID + 1;
+        host_sys::fake::write_u32(Self::model_bind_of(a) + game_core::layout::attach::MODELBIND_ID.offset(), parent);
         true
     }
 
