@@ -1,7 +1,7 @@
 // The widening's reads of guest memory that no kept capture holds (memory_u8_read, BeanBot's F2 on #3614): such a page is
 // read as it is now, which may be newer than the submission being recorded. A native draw's mirror keeps the copy synced
-// earlier, so the widening reads a page only when nothing says it changed since: no write mark, no capture made and not yet
-// taken holding it, none being made, its generation the same across the read. The replay's own writes do not count.
+// earlier, so the widening reads a page only when nothing says it changed since: no write mark, no capture scanned and not
+// yet taken holding it, its generation the same across the read and the checks. The replay's own writes do not count.
 #include <algorithm>
 #include <atomic>
 #include <cstdarg>
@@ -28,14 +28,18 @@ static uint64_t idx(uint64_t page) { return page - (kLo >> 12); }
 
 struct Host {
     static uint64_t gpu_guest(uint64_t gpu) { return gpu >= kLo && gpu < kLo + sizeof guest ? gpu : 0; }
-    static int page_written(uint64_t page) { return idx(page) < kPagesHere ? marks[idx(page)] : -1; }
+    static inline int stamp_at_marks = 0;   // (a take on another thread while the checks run: that page stamped)
+    static int page_written(uint64_t page) {
+        if (stamp_at_marks) gens[stamp_at_marks - 1]++;
+        return idx(page) < kPagesHere ? marks[idx(page)] : -1;
+    }
 } the_host, *host = &the_host;
 static struct { bool index_uint8 = false; } dev;
-static std::mutex pools_mu, cap_mu;
-static std::atomic<uint64_t> collect_seq{0};
+static std::mutex pools_mu, collect_mu, cap_mu;
 struct Capture { std::vector<uint32_t> pages; };
-static std::deque<std::unique_ptr<Capture>> captures;   // (made, not yet taken)
-static std::atomic<int64_t> captures_unqueued{0};
+static std::deque<std::unique_ptr<Capture>> captures;   // (queued, not yet taken)
+static std::vector<std::pair<uint64_t, std::vector<uint32_t>>> scanned_unqueued;   // (scanned, not yet queued)
+static int64_t captures_taking = 0;                        // (taken from the queue, pages not stamped yet)
 static std::atomic<bool> captures_seen{true};
 static bool capture_on() { return true; }
 static uint64_t page_gen(uint64_t page) { return idx(page) < kPagesHere ? gens[idx(page)] : 0; }
@@ -65,7 +69,8 @@ static int host_writes(uint64_t gpu, const void* src, uint64_t n) {   // (guest_
 static void reset() {
     std::memset(guest, 7, sizeof guest), std::memset(marks, 0, sizeof marks);
     for (uint64_t i = 0; i < kPagesHere; i++) gens[i] = 1, kept[i] = Kept{};
-    captures.clear(), captures_unqueued = 0, collect_seq = 0, u8_replay_pages.clear(), left_out = 0, during_read = 0;
+    captures.clear(), scanned_unqueued.clear(), captures_taking = 0, u8_replay_pages.clear(), left_out = 0, during_read = 0;
+    Host::stamp_at_marks = 0;
 }
 static bool read_ok(uint64_t at, uint64_t n = 4) {
     uint8_t b[8192];
@@ -93,14 +98,20 @@ int main() {
     CHECK(!read_ok(16));
     CHECK(read_ok(4096 + 16));   // (a page that capture does not hold)
 
-    // (a capture being made: it may have taken the mark and not be queued yet)
+    // (a capture whose scan took the mark, still copying its pages, not queued yet: only the pages it took count)
     reset();
-    captures_unqueued = 1;
+    scanned_unqueued.push_back({5, {(uint32_t)(kLo >> 12)}});
+    CHECK(!read_ok(16));
+    CHECK(read_ok(4096 + 16));
+
+    // (a capture taken from the queue, its pages not stamped yet)
+    reset();
+    captures_taking = 1;
     CHECK(!read_ok(16));
 
-    // (a collection between taking the marks and marking the captured pages again: a mark may be clear for a moment)
+    // (a page stamped while the checks run: a capture taken on another thread, out of the queue before it was looked in)
     reset();
-    collect_seq = 1;
+    Host::stamp_at_marks = 1;
     CHECK(!read_ok(16));
 
     // (a page whose generation changed across the read: a take or a stamp between the read and the checks)

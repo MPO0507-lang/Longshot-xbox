@@ -580,7 +580,15 @@ replace = [["(page + (page >> 5) * 13)", "(page >> 1)"]]
 # (test_vk_collect_window: the collection and the capture's scan)
 [collect_window]
 source = "gpu/vk/vk_memory.cpp"
-parts = [{block = "void memory_collect_written() {"}, {block = "int64_t capture_scan("}]
+parts = [{block = "void memory_collect_written() {"}, {block = "int64_t capture_scan("}, {block = "void scanned_queued("}]
+
+[[collect_window.mutant]]
+name = "a scan's pages not left for the widening's reads"
+replace = [["if (made && n > 0 && !dev.index_uint8) scanned_unqueued", "if (false) scanned_unqueued"]]
+
+[[collect_window.mutant]]
+name = "a queued capture lets every scan's pages go"
+replace = [["[made](const auto& e) { return e.first == made; }", "[made](const auto&) { return made != 0; }"]]
 
 # (test_vk_desc_span_fast: ub_overlay's empty exit, update_ubo_descriptors' skip; the span cache is the dw_* cuts')
 [ds_ub_update]

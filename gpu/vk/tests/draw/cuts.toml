@@ -651,6 +651,30 @@ between = ["struct U8Write {", "void memory_stamp_gpu("]
 source = "gpu/vk/vk_memory.cpp"
 parts = [{block = "void memory_u8_patch("}, {block = "bool memory_u8_read("}]
 
+[[u8_live.mutant]]
+name = "a page the game wrote after the submit read live"
+replace = [["if (host->page_written(pg.first) != 0) return u8_changed_left_out();", "(void)pg;"]]
+
+[[u8_live.mutant]]
+name = "a capture made and not taken not looked in"
+replace = [["if (std::binary_search(c->pages.begin(), c->pages.end(), (uint32_t)pg.first)) return u8_changed_left_out();", "(void)c, (void)pg;"]]
+
+[[u8_live.mutant]]
+name = "a capture scanned and not queued not looked in"
+replace = [["if (std::binary_search(e.second.begin(), e.second.end(), (uint32_t)pg.first)) return u8_changed_left_out();", "(void)e, (void)pg;"]]
+
+[[u8_live.mutant]]
+name = "a page stamped during the checks read"
+replace = [["if (page_gen(pg.first) != pg.second) return u8_changed_left_out();", "(void)pg;"]]
+
+[[u8_live.mutant]]
+name = "a capture being taken not waited out"
+replace = [["if (captures_taking) return u8_changed_left_out();", ""]]
+
+[[u8_live.mutant]]
+name = "the replay's own write refused"
+replace = [["r != u8_replay_pages.end() && r->second == gen) continue;", "false) continue;"]]
+
 [u8_gpu_write]
 source = "gpu/vk/vk_replay.cpp"
 parts = [{block = "void u8_writes_note_gpu("}, {block = "void gpu_write("}]

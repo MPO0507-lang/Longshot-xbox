@@ -339,6 +339,12 @@ using SrwMutex = std::mutex;
 #endif
 SrwMutex pools_mu;
 U8Missing u8_missing;
+// (longshot, BeanBot's F2 on #3614; pools_mu) The pages the replay itself wrote on the CPU (guest_cpu_write: a copy or a report
+// with no import), at the generation each had then, on a card without 8-bit index buffers: the replay's write marks a page as
+// the game's do (nvn_gpu_write), and a capture made since takes it, while guest memory holds what a later draw of the
+// submission reads (memory_u8_read). Let go all at once past kU8ReplayPages: those pages' next reads are refused until copied
+std::unordered_map<uint32_t, uint64_t> u8_replay_pages;
+constexpr size_t kU8ReplayPages = 1u << 16;
 uint32_t generation = ~0u;
 uint64_t align = 4096;
 uint64_t max_import_size = UINT64_MAX;
@@ -1069,8 +1075,21 @@ uint64_t pages_collected = 0;
 // replayed as they come ~34,000 times, ~2.6 s, the longest ~21 ms at each load. Lock order: collect_mu, then
 // cap_ranges_mu (capture_ranges_merged) and the host's map lock (collect_written's ranges, gpu_ptr). capture_scan takes
 // collect_mu under its capture's order lock (submit_order_mu, sync_order_mu with RX_VK_ASYNC=0, or replay_mu from
-// resume_queue), none of which is taken under collect_mu, and takes no lock under it
+// resume_queue), none of which is taken under collect_mu, and takes no lock under it. memory_u8_read takes cap_mu under it, and
+// nothing takes collect_mu under cap_mu
 std::mutex collect_mu;
+// (longshot; collect_mu) On a card without 8-bit index buffers, the pages each capture's scan took the marks of (capture_scan),
+// until the capture is queued (memory_capture_submit) or taken (memory_capture_now): with the marks gone and the capture not in
+// `captures` yet, a widening's read (memory_u8_read, which takes cap_mu under collect_mu) finds them here. By the capture's
+// number (Capture::begun), not its address: a capture taken goes back to the spares, and the game's thread may make the next
+// one with it before the replay's thread lets the first one's pages go
+std::vector<std::pair<uint64_t, std::vector<uint32_t>>> scanned_unqueued;
+/// (longshot) Capture number `made` queued or taken: its pages no longer in scanned_unqueued
+void scanned_queued(uint64_t made) {
+    if (!made || dev.index_uint8) return;
+    std::lock_guard lk(collect_mu);
+    std::erase_if(scanned_unqueued, [made](const auto& e) { return e.first == made; });
+}
 
 void stamp_page(uint64_t p, uint64_t g) {
     if (p >= kPages) return;
@@ -1476,6 +1495,7 @@ struct Capture {
     std::vector<int32_t> sidx;
     bool buf_cached = false;   // (its capture buffer's memory is HOST_CACHED: for the staging log line)
     uint64_t check_seq = 0;    // (RX_VK_MEM_CHECK: its number, for the take to match with the submit that made it; 0: off)
+    uint64_t begun = 0;        // (longshot: captures_begun's count at its start, its key in scanned_unqueued)
     // (indices into pages, a part of late: the pages found late only at the take, capture_late_at_replay. Their copy keeps
     // the CPU's words as they were at the submit and takes the GPU's from the write-backs since: late_fix_build)
     std::vector<uint32_t> late_new;
@@ -2079,6 +2099,8 @@ uint64_t captures_made = 0, pool_cap_built = 0;              // (cap_ranges_mu)
 // (longshot) how many captures have been begun (capture_make, before it collects the written pages), for any thread to
 // read: what a thread wrote before it read N is in capture N+1, or in an older one (memory_captures_begun)
 std::atomic<uint64_t> captures_begun{0};
+// (longshot; cap_mu) captures taken from `captures` whose pages are not stamped yet (memory_take_capture): memory_u8_read
+int64_t captures_taking = 0;
 std::unordered_map<uint64_t, uint64_t> pool_first_seen;     // (a pool's start -> the capture it was first seen at)
 uint64_t capture_pool_max() {
     static const uint64_t v = (uint64_t)(settings_start().capture_pool_mb > 0 ? settings_start().capture_pool_mb - 1 : 64) << 20;   // (0 Auto, else n + 1)
@@ -2951,16 +2973,23 @@ void memory_capture_submit() {
     // (RX_VK_MEM_CHECK: numbered as it is queued; the callers queue their captures and their jobs under one lock)
     if (mem_check_on()) mem_check_made_seq = c ? (c->check_seq = mem_checker().capture_made()) : 0;
     if (!c) return;
-    std::lock_guard lk(cap_mu);
-    captures.push_back(std::move(c));
+    const uint64_t made = c->begun;
+    {
+        std::lock_guard lk(cap_mu);
+        captures.push_back(std::move(c));
+    }
+    scanned_queued(made);
 }
 namespace {
 /// (capture_make, the game's thread) The pages the CPU wrote in the captured ranges since they were last taken, their
 /// marks cleared; not while the replay's collection is marking some of them again (collect_mu)
-int64_t capture_scan(const std::vector<std::pair<uint64_t, uint64_t>>& ranges, uint32_t** pages) {
+int64_t capture_scan(const std::vector<std::pair<uint64_t, uint64_t>>& ranges, uint32_t** pages, uint64_t made = 0) {
     if (ranges.empty() || !host->collect_written_in) return 0;
     std::lock_guard lk(collect_mu);
-    return host->collect_written_in(reinterpret_cast<const uint64_t(*)[2]>(ranges.data()), (int)ranges.size(), pages);
+    const int64_t n = host->collect_written_in(reinterpret_cast<const uint64_t(*)[2]>(ranges.data()), (int)ranges.size(), pages);
+    // (longshot) the marks taken, the capture not queued yet: its pages where a widening's read looks (scanned_unqueued)
+    if (made && n > 0 && !dev.index_uint8) scanned_unqueued.emplace_back(made, std::vector<uint32_t>(*pages, *pages + n));
+    return n;
 }
 /// (longshot) RX_VK_LATE_BY_PART=0: a capture's page is late while the SUBMISSION that last wrote it back is not done, as before.
 /// On: only while the PART of it that recorded that write-back is not (late_replay::landed_by_part). With Skip Upscaler Wait
@@ -2986,7 +3015,8 @@ std::unique_ptr<Capture> capture_make() {
     HT_SCOPE("capture_make");
 #endif
     if (!capture_on()) return nullptr;
-    captures_begun.fetch_add(1, std::memory_order_release);   // (before the written pages are collected: memory_captures_begun)
+    // (before the written pages are collected: memory_captures_begun)
+    const uint64_t begun = captures_begun.fetch_add(1, std::memory_order_release) + 1;
     const auto t0 = std::chrono::steady_clock::now();
     std::unique_ptr<Capture> c;
     {
@@ -3037,7 +3067,8 @@ std::unique_ptr<Capture> capture_make() {
     captures_seen.store(true, std::memory_order_relaxed);
     const auto t_lock = std::chrono::steady_clock::now();
     uint32_t* pages = nullptr;
-    const int64_t n = capture_scan(mirrored, &pages);
+    c->begun = begun;
+    const int64_t n = capture_scan(mirrored, &pages, begun);
     if (n > 0) early_check_cpu_pages(pages, n, false, 0);   // (RX_VK_LOG_EARLY_CHECK: the CPU's writes)
     const auto t_scan = std::chrono::steady_clock::now();
     // (longshot) A page the CPU wrote that a submission still on the GPU writes back: the copy waits for that write-back.
@@ -4806,8 +4837,13 @@ bool memory_take_capture(uint64_t value, uint64_t completed) {
         if (!captures.empty()) {
             c = std::move(captures.front());
             captures.pop_front();
+            captures_taking++;   // (out of `captures`, its pages not stamped yet: memory_u8_read)
         }
     }
+    struct Taken {   // (stamped by take_capture, or never: the count back however it ends)
+        bool on;
+        ~Taken() { if (on) { std::lock_guard lk(cap_mu); captures_taking--; } }
+    } taken{c != nullptr};
     if (c) capture_late_at_replay(*c);   // (before the check hears of the take: its late pages, complete)
     if (mem_check_on()) mem_check_take(c.get(), value);
     if (!c) return false;
@@ -4821,12 +4857,15 @@ bool memory_capture_now(uint64_t value, uint64_t completed) {
 #endif
     if (completed > mem_completed) mem_completed = completed;
     std::unique_ptr<Capture> c = capture_make();
+    const uint64_t made = c ? c->begun : 0;
     if (c && mem_check_on()) {   // (RX_VK_MEM_CHECK: made and taken here, its own pair)
         c->check_seq = mem_checker().capture_made();
         mem_check_expected_seq = c->check_seq, mem_check_expected_known = true;
         mem_check_take(c.get(), value);
     }
-    return c && take_capture(std::move(c), value, completed);
+    const bool taken = c && take_capture(std::move(c), value, completed);
+    scanned_queued(made);   // (its pages stamped by now: memory_u8_read)
+    return taken;
 }
 
 namespace {
@@ -8769,9 +8808,12 @@ void memory_u8_patch(uint64_t gpu, const void* src, uint64_t n) {
     for (uint64_t off = 0; off < n;) {
         const uint64_t guest = host->gpu_guest(gpu + off);
         const uint64_t k = std::min<uint64_t>(n - off, 4096 - ((gpu + off) & 4095));
-        if (guest)
+        if (guest) {
             if (auto* replay = u8_overlay(guest >> 12))
                 replay->write(guest, static_cast<const uint8_t*>(src) + off, k);
+            if (u8_replay_pages.size() >= kU8ReplayPages) u8_replay_pages.clear();
+            u8_replay_pages[(uint32_t)(guest >> 12)] = page_gen(guest >> 12);
+        }
         off += k;
     }
 }
@@ -8786,17 +8828,87 @@ bool memory_u8_available(uint64_t gpu, uint64_t n) {
     }
     return true;
 }
+/// (pools_mu held) Whether a replay read of guest page `page` comes from guest memory as it is now: no kept capture holds its
+/// generation (submitted_read_locked)
+static bool u8_read_live(uint64_t page) {
+    const auto e = cap_entry(page);
+    if (!e.gen || e.gen != page_gen(page)) return true;
+    auto it = cap_bufs.find(e.gen);
+    return it == cap_bufs.end() || !it->second.map;
+}
+/// (longshot) A widening's read refused: the page may have changed since the submission (memory_u8_read). Said the first 4
+/// times, then at each power of two
+static bool u8_changed_left_out() {
+    static std::atomic<int64_t> n{0};
+    const int64_t k = ++n;
+    if (k <= 4 || (k & (k - 1)) == 0)
+        logf("vk: a read of 8-bit indices or their records refused for a submission: the game may have written them after its "
+             "submit, and no capture holds them as submitted (the draw left out, or its count read by the GPU; %lld so far)",
+             (long long)k);
+    return false;
+}
+/// (longshot) A draw's 8-bit indices or records, read as submitted for the widening (u8_indices_widened), with the replay's
+/// own writes since its capture over them (U8Replay). A page no kept capture holds is read from guest memory as it is now
+/// (memory_read_as_submitted), which may be newer than the submission: the game may have written it after the submit, before
+/// the replay reads it, and a native draw's mirror keeps the copy synced before (BeanBot's F2 on #3614). Such a page is read
+/// only when nothing says it changed since: its generation the same across the read, the soft write watch's mark clear (read
+/// after the bytes, as late_read_same does), no capture scanned and not yet taken holding it. Else the read is
+/// refused for this submission, and the next capture copies the page. Marks and captures of the replay's own writes do not
+/// count (u8_replay_pages): a write of the game's to such a page before the next stamp is not told apart from them
 bool memory_u8_read(uint64_t gpu, void* dst, uint64_t n) {
-    if (!memory_read_as_submitted(gpu, dst, n)) return false;
-    std::lock_guard lk(pools_mu);
-    for (uint64_t off = 0; off < n;) {
-        const uint64_t guest = host->gpu_guest(gpu + off);
-        const uint64_t k = std::min<uint64_t>(n - off, 4096 - ((gpu + off) & 4095));
-        if (guest)
-            if (auto* replay = u8_overlay(guest >> 12))
-                replay->apply(guest, static_cast<uint8_t*>(dst) + off, k);
-        off += k;
+    const bool watched = capture_on() && captures_seen.load(std::memory_order_relaxed);
+    static thread_local std::vector<std::pair<uint64_t, uint64_t>> pages;   // (a page, and its generation before the read)
+    pages.clear();
+    const auto each_piece = [&](auto&& f) {
+        for (uint64_t off = 0; off < n;) {
+            const uint64_t guest = host->gpu_guest(gpu + off);
+            const uint64_t k = std::min<uint64_t>(n - off, 4096 - ((gpu + off) & 4095));
+            f(guest, off, k);
+            off += k;
+        }
+    };
+    if (watched) {
+        std::lock_guard lk(pools_mu);
+        each_piece([&](uint64_t guest, uint64_t, uint64_t) {
+            if (guest && (guest >> 12) < kPages && (pages.empty() || pages.back().first != guest >> 12))
+                pages.push_back({guest >> 12, page_gen(guest >> 12)});
+        });
     }
+    if (!memory_read_as_submitted(gpu, dst, n)) return false;
+    {
+        std::lock_guard lk(pools_mu);
+        each_piece([&](uint64_t guest, uint64_t off, uint64_t k) {
+            if (guest)
+                if (auto* replay = u8_overlay(guest >> 12))
+                    replay->apply(guest, static_cast<uint8_t*>(dst) + off, k);
+        });
+        size_t live = 0;
+        for (const auto& [page, gen] : pages) {
+            if (page_gen(page) != gen) return u8_changed_left_out();   // (stamped across the read: a take, a collection)
+            if (!u8_read_live(page)) continue;
+            if (const auto r = u8_replay_pages.find((uint32_t)page); r != u8_replay_pages.end() && r->second == gen) continue;
+            const std::pair<uint64_t, uint64_t> keep{page, gen};
+            pages[live++] = keep;
+        }
+        pages.resize(live);
+    }
+    if (pages.empty()) return true;
+    {   // (no scan between taking the marks and publishing its pages, nor a collection between taking them and marking again)
+        std::lock_guard ck(collect_mu);
+        for (const auto& pg : pages)
+            if (host->page_written(pg.first) != 0) return u8_changed_left_out();   // (written since the last scan, or not known)
+        for (const auto& e : scanned_unqueued)   // (a capture's scan done, the capture not queued yet)
+            for (const auto& pg : pages)
+                if (std::binary_search(e.second.begin(), e.second.end(), (uint32_t)pg.first)) return u8_changed_left_out();
+        std::lock_guard cq(cap_mu);
+        if (captures_taking) return u8_changed_left_out();   // (one being taken, its pages not stamped yet)
+        for (const auto& c : captures)   // (their pages in address order: capture_make)
+            for (const auto& pg : pages)
+                if (std::binary_search(c->pages.begin(), c->pages.end(), (uint32_t)pg.first)) return u8_changed_left_out();
+    }
+    std::lock_guard lk(pools_mu);   // (a capture taken since the look: the page may be in it, and no longer queued)
+    for (const auto& pg : pages)
+        if (page_gen(pg.first) != pg.second) return u8_changed_left_out();
     return true;
 }
 int guest_cpu_write(uint64_t gpu, const void* src, uint64_t n) {
