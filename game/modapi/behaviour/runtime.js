@@ -403,6 +403,7 @@
     }
   }
   function serial() {
+    sent.clear();   // (last frame's resets are made; one a query's callback queues below is this frame's, kept)
     try {
       if (queries.size)
         answer();
@@ -411,7 +412,6 @@
     }
   }
   function tick() {
-    sent.clear();
     let first = null;
     const note = (e) => {
       if (e !== null && first === null)
