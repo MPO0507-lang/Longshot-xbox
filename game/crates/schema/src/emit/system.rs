@@ -24,7 +24,7 @@ pub fn system_mods_rust(s: &Schema) -> Result<String, SchemaError> {
 pub fn system_mods_rust_leaving(s: &Schema, leave_uncompiled: bool) -> Result<(String, Vec<String>), SchemaError> {
     let (mods, left) = system_mods::read_leaving(s, leave_uncompiled)?;
     let mut o = render(&mods);
-    o.push_str(&render_files(&mods, &system_mods::folders(&s.root)?)?);
+    o.push_str(&render_files(&mods, &system_mods::folders_compiled_in(&s.root, &s.shaders)?)?);
     o.push_str(&render_native(&system_mods::native_folders(&s.root)?)?);
     Ok((o, left))
 }

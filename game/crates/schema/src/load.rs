@@ -1686,6 +1686,7 @@ pub(crate) fn load(root: &Path) -> Result<Schema, SchemaError> {
 
     let schema = Schema {
         root: root.to_path_buf(),
+        shaders: root.to_path_buf(),
         version,
         hash,
         modules,

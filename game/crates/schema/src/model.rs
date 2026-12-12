@@ -13,6 +13,10 @@ use crate::ty::Type;
 pub struct Schema {
     /// The repository it was read from (the outputs that read other files of it start here).
     pub root: PathBuf,
+    /// Where a build reads the generated shaders (`gen/shaders/...`) from: the repository itself, or the folder it made
+    /// them into when the repository could not hold them (the `gen-shaders` crate's `make_into`; its paths from there
+    /// are the same as from the repository). Only the system mods' compiled screen effects are read from it.
+    pub shaders: PathBuf,
     /// The API's version, `major.minor` (`0.1`).
     pub version: String,
     /// The SHA-256 of the schema's files, hex: what every output names (see [`crate::schema_hash`]).

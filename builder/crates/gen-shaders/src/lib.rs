@@ -8,6 +8,12 @@
 //! `STAMP` is glslang's version, each input's SHA-256 (`<sha256>  <path>`) and each output (`out  <path>`). What is
 //! compiled is [`RECIPES`]; it and this file are among the inputs. glslang is the one `tools.lock` pins ([`pinned`]):
 //! another version may emit different but equivalent SPIR-V.
+//!
+//! A tree that cannot be written (a read-only checkout: a package manager's store, a packaging container, the Test Farm's
+//! sandbox) keeps its shaders somewhere else: [`make_into`] compiles from the tree's sources into a folder the build owns,
+//! holding the same paths from its top (`gen/shaders/STAMP`, `gpu/vk/shaders/*_spv.h`, `gen/shaders/mods/...`), and
+//! [`make_for_build`] picks the tree or that folder. A tree that already holds current shaders is left alone, writable or
+//! not.
 
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -75,37 +81,34 @@ impl Set {
 /// outputs are current. Safe beside another run on the same tree: one compiles at a time (`gen/shaders.lock`), the next
 /// finds its work done, and each file is put in place whole.
 pub fn make(root: &Path, glslang: &Path, sets: &[Set]) -> Result<usize, String> {
-    let root = &absolute(root)?;
-    let all = sets == Set::ALL;
+    let root = absolute(root)?;
     let version = version_line(glslang)?;
-    if all && current(root, &version) {
+    if sets == Set::ALL && current(&root, &root, &version) {
         return Ok(0);
     }
-    let lock = at(root, "gen/shaders.lock");
-    fs::create_dir_all(at(root, "gen")).map_err(|e| said(&lock, e))?;
-    let lock_file = fs::File::create(&lock).map_err(|e| said(&lock, e))?;
-    lock_file.lock().map_err(|e| said(&lock, e))?;
-    if all && current(root, &version) {
+    let _lock = try_lock(&root).map_err(|(path, e)| said(&path, e))?;
+    make_locked(&root, &root, glslang, sets, &version)
+}
+
+/// [`make`], with everything it writes under `out` instead of the tree: the sources are read from `root`, and `out` holds
+/// the same paths the tree would (`gen/shaders/STAMP`, `gpu/vk/shaders/*_spv.h`, `gen/shaders/mods/<mod>/<file>.spv`)
+/// beside its own `gen/shaders.lock`. Nothing in `root` is made, changed or removed, so a read-only checkout keeps its
+/// shape and the caller reads the outputs from `out`. A second run into the same `out` does nothing while its `STAMP`
+/// still matches `root`'s sources.
+///
+/// `out` is a folder the build owns (cargo's `OUT_DIR`), not the tree, so a caller passing one inside the tree is
+/// passing a build folder of it, not its sources.
+pub fn make_into(out: &Path, root: &Path, glslang: &Path, sets: &[Set]) -> Result<usize, String> {
+    let (out, root) = (absolute(out)?, absolute(root)?);
+    if out == root {
+        return make(&root, glslang, sets);
+    }
+    let version = version_line(glslang)?;
+    if sets == Set::ALL && current(&out, &root, &version) {
         return Ok(0);
     }
-    let c = compile(root, glslang, sets, None)?;
-    for (rel, bytes) in &c.outputs {
-        put(&at(root, rel), bytes)?;
-    }
-    if all {
-        for (folder, end) in OWNED {
-            for file in files_under(&at(root, folder), |_| true)? {
-                if file.to_string_lossy().ends_with(end) && !c.outputs.contains_key(&rel_of(root, &file)?) {
-                    fs::remove_file(&file).map_err(|e| said(&file, e))?;
-                }
-            }
-        }
-        let mut stamp = format!("glslang {version}\n");
-        stamp.extend(c.inputs.iter().map(|(rel, sha)| format!("{sha}  {rel}\n")));
-        stamp.extend(c.outputs.keys().map(|rel| format!("out  {rel}\n")));
-        put(&at(root, OUT).join("STAMP"), stamp.as_bytes())?;
-    }
-    Ok(c.outputs.len())
+    let _lock = try_lock(&out).map_err(|(path, e)| said(&path, e))?;
+    make_locked(&out, &root, glslang, sets, &version)
 }
 
 /// What [`make_for_build`] did.
@@ -119,12 +122,71 @@ pub struct Made {
     pub why: Option<String>,
 }
 
-/// The shaders of `sets` made where a build can read them. The seam this commit adds keeps [`make`]'s behaviour: the
-/// tree, always, so a tree that cannot be written fails there as it did. The fix takes `out` when the tree cannot be
-/// written and leaves a current tree alone.
-pub fn make_for_build(root: &Path, _out: &Path, glslang: &Path, sets: &[Set]) -> Result<Made, String> {
-    let made = make(root, glslang, sets)?;
-    Ok(Made { at: absolute(root)?, made, why: None })
+/// The shaders of `sets` made where a build can read them: in the tree at `root` when it can be written ([`make`]), else
+/// under `out` ([`make_into`], whose lock is `out`'s own: a build with its own `out` waits on no other).
+///
+/// A tree that already holds current shaders is answered before its folders are probed at all: it wrote nothing and needs
+/// nothing, writable or not.
+pub fn make_for_build(root: &Path, out: &Path, glslang: &Path, sets: &[Set]) -> Result<Made, String> {
+    let (root, out) = (absolute(root)?, absolute(out)?);
+    let version = version_line(glslang)?;
+    if sets == Set::ALL && current(&root, &root, &version) {
+        return Ok(Made { at: root, made: 0, why: None });
+    }
+    match try_lock(&root) {
+        Ok(_lock) => {
+            let made = make_locked(&root, &root, glslang, sets, &version)?;
+            Ok(Made { at: root, made, why: None })
+        }
+        Err((path, e)) if unwritable(&e) => {
+            let made = make_into(&out, &root, glslang, sets)?;
+            Ok(Made { at: out, made, why: Some(said(&path, e)) })
+        }
+        Err((path, e)) => Err(said(&path, e)),
+    }
+}
+
+/// Whether `e` says the folder cannot be written: a read-only tree's permission bits, or a read-only mount.
+fn unwritable(e: &std::io::Error) -> bool {
+    // (a read-only mount: EROFS on Unix, ERROR_WRITE_PROTECT on Windows)
+    matches!(e.kind(), std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem)
+}
+
+/// `dir/gen/shaders.lock`, locked: one compile at a time. `gen` is made first. The path says which write failed.
+fn try_lock(dir: &Path) -> Result<fs::File, (PathBuf, std::io::Error)> {
+    let folder = at(dir, "gen");
+    fs::create_dir_all(&folder).map_err(|e| (folder, e))?;
+    let lock = at(dir, "gen/shaders.lock");
+    let file = fs::File::create(&lock).map_err(|e| (lock, e))?;
+    file.lock().map_err(|e| (at(dir, "gen/shaders.lock"), e))?;
+    Ok(file)
+}
+
+/// The shaders of `sets` compiled from the tree at `root` and written under `made` (the tree itself, or a folder the
+/// build owns): how many. The lock is held by the caller.
+fn make_locked(made: &Path, root: &Path, glslang: &Path, sets: &[Set], version: &str) -> Result<usize, String> {
+    let all = sets == Set::ALL;
+    if all && current(made, root, version) {
+        return Ok(0);
+    }
+    let c = compile(root, glslang, sets, None)?;
+    for (rel, bytes) in &c.outputs {
+        put(&at(made, rel), bytes)?;
+    }
+    if all {
+        for (folder, end) in OWNED {
+            for file in files_under(&at(made, folder), |_| true)? {
+                if file.to_string_lossy().ends_with(end) && !c.outputs.contains_key(&rel_of(made, &file)?) {
+                    fs::remove_file(&file).map_err(|e| said(&file, e))?;
+                }
+            }
+        }
+        let mut stamp = format!("glslang {version}\n");
+        stamp.extend(c.inputs.iter().map(|(rel, sha)| format!("{sha}  {rel}\n")));
+        stamp.extend(c.outputs.keys().map(|rel| format!("out  {rel}\n")));
+        put(&at(made, OUT).join("STAMP"), stamp.as_bytes())?;
+    }
+    Ok(c.outputs.len())
 }
 
 /// The shaders of `sets` compiled twice, to the same bytes, nothing written: how many. Each FSR 3.1 module passes
@@ -144,16 +206,16 @@ pub fn check(root: &Path, glslang: &Path, sets: &[Set], spirv_val: Option<&Path>
     Ok(a.outputs.len())
 }
 
-/// Whether `STAMP` names this glslang, inputs that all still have its SHA-256, outputs that are there, and every file the
-/// compile globs (a file added since) among the inputs.
-fn current(root: &Path, version: &str) -> bool {
-    let Ok(text) = fs::read_to_string(at(root, OUT).join("STAMP")) else { return false };
+/// Whether the `STAMP` under `made` names this glslang, inputs that all still have their SHA-256 in `root`, outputs that
+/// are there under `made`, and every file the compile globs in `root` (a file added since) among the inputs.
+fn current(made: &Path, root: &Path, version: &str) -> bool {
+    let Ok(text) = fs::read_to_string(at(made, OUT).join("STAMP")) else { return false };
     let Ok(globbed) = globbed(root) else { return false };
     let listed: BTreeSet<&str> = text.lines().filter_map(|l| l.split_once("  ")).map(|(_, rel)| rel).collect();
     text.lines().next().is_some_and(|l| l.strip_prefix("glslang ") == Some(version))
         && globbed.iter().all(|rel| listed.contains(rel.as_str()))
         && text.lines().skip(1).all(|line| match line.split_once("  ") {
-            Some(("out", rel)) => at(root, rel).is_file(),
+            Some(("out", rel)) => at(made, rel).is_file(),
             Some((digest, rel)) => sha256(&at(root, rel)).is_ok_and(|now| now == digest),
             None => false,
         })

@@ -84,17 +84,25 @@ pub fn compiled_dir(root: &Path, name: &str) -> PathBuf {
 /// settings' declarations alone, which the game and the native sides read: no code to run). The one walk of them: the
 /// game's registry (`longshot-game`'s build) and the tools' list of them (`api::system::native`) both take it.
 pub fn native_folders(root: &Path) -> Result<Vec<Folder>, SchemaError> {
-    Ok(every_folder(root)?.into_iter().filter_map(|(f, native)| native.then_some(f)).collect())
+    Ok(every_folder(root, root)?.into_iter().filter_map(|(f, native)| native.then_some(f)).collect())
 }
 
 /// The script system mods' folders of the repository at `root`, sorted by name: each folder of `game/mods/` with a
 /// manifest (`mod.toml`), no `Cargo.toml` and a runtime.
 pub fn folders(root: &Path) -> Result<Vec<Folder>, SchemaError> {
-    Ok(every_folder(root)?.into_iter().filter_map(|(f, native)| (!native).then_some(f)).collect())
+    folders_compiled_in(root, root)
 }
 
-/// Every system mod's folder, sorted by name, and whether it is native ([`native_folders`]).
-fn every_folder(root: &Path) -> Result<Vec<(Folder, bool)>, SchemaError> {
+/// [`folders`], with each folder's compiled screen effects read from `shaders` instead of from the repository at `root`:
+/// the folder the `gen-shaders` crate wrote them into when the tree could not hold its own (its `make_into`), which holds
+/// the same paths from its own top. Nothing is written by this: it is where they are read from.
+pub fn folders_compiled_in(root: &Path, shaders: &Path) -> Result<Vec<Folder>, SchemaError> {
+    Ok(every_folder(root, shaders)?.into_iter().filter_map(|(f, native)| (!native).then_some(f)).collect())
+}
+
+/// Every system mod's folder, sorted by name, and whether it is native ([`native_folders`]); the compiled screen effects
+/// are read from `shaders` ([`folders_compiled_in`]).
+fn every_folder(root: &Path, shaders: &Path) -> Result<Vec<(Folder, bool)>, SchemaError> {
     let base = paths::SYSTEM_MOD_DIR;
     let dir = root.join(base);
     let mut out = Vec::new();
@@ -111,7 +119,7 @@ fn every_folder(root: &Path) -> Result<Vec<(Folder, bool)>, SchemaError> {
         if !id_name(&name) {
             return fail(format!("{base}/{name}"), "a system mod's folder is its id's name (a-z, 0-9, . _ -)");
         }
-        let compiled = compiled_dir(root, &name);
+        let compiled = compiled_dir(shaders, &name);
         let folder = Folder { rel: format!("{base}/{name}"), name, path, compiled };
         let native = folder.path.join("Cargo.toml").is_file() || {
             let (at, _, text) = folder.manifest()?;
@@ -309,7 +317,7 @@ pub fn uncompiled(f: &Folder) -> Result<bool, SchemaError> {
 pub fn read_leaving(schema: &Schema, leave_uncompiled: bool) -> Result<(SystemMods, Vec<String>), SchemaError> {
     let mut out = SystemMods::default();
     let mut left = Vec::new();
-    for folder in folders(&schema.root)? {
+    for folder in folders_compiled_in(&schema.root, &schema.shaders)? {
         if leave_uncompiled && uncompiled(&folder)? {
             left.push(folder.name.clone());
             continue;

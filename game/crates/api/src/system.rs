@@ -259,11 +259,13 @@ mod tests {
         assert_eq!(precompiled("src/main.ts", "export {};\n"), None, "another source is compiled as it loads");
     }
 
-    /// The embedded files are the schema crate's shipped files of each folder, and hash to the table's entry.
+    /// The embedded files are the schema crate's shipped files of each folder, and hash to the table's entry. Where the
+    /// compiled effects are is the build's answer (`LONGSHOT_SHADERS`), not the checkout's assumed: a read-only
+    /// checkout has its shaders made beside it, and a test reading the checkout would find none.
     #[test]
     fn the_embedded_files_are_the_shipped_ones_and_hash_to_the_table() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
-        let folders = schema::system_mods::folders(&root).unwrap();
+        let folders = schema::system_mods::folders_compiled_in(&root, Path::new(env!("LONGSHOT_SHADERS"))).unwrap();
         for (m, files) in built::SYSTEM_MODS.iter().zip(built::SYSTEM_FILES.iter()) {
             let f = folders.iter().find(|f| f.name == m.name).expect("a folder of the table's");
             let shipped = schema::system_mods::shipped(f).unwrap();

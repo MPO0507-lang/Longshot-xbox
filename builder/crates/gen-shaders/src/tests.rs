@@ -48,18 +48,18 @@ fn a_patch_found_another_number_of_times_stops() {
 fn a_stamp_is_current_while_its_inputs_and_outputs_are() {
     let s = Scratch::new().unwrap();
     let root = &s.0;
-    assert!(!current(root, "1"), "no STAMP");
+    assert!(!current(root, root, "1"), "no STAMP");
     write(root, "in.comp", "a");
     let stamp = |digest: &str| format!("glslang 1\n{digest}  in.comp\nout  out.h\n");
     write(root, "gen/shaders/STAMP", &stamp(&sha256(&root.join("in.comp")).unwrap()));
-    assert!(!current(root, "1"), "an output gone");
+    assert!(!current(root, root, "1"), "an output gone");
     write(root, "out.h", "whatever");
-    assert!(current(root, "1"));
-    assert!(!current(root, "2"), "made by another glslang");
+    assert!(current(root, root, "1"));
+    assert!(!current(root, root, "2"), "made by another glslang");
     write(root, "in.comp", "b");
-    assert!(!current(root, "1"), "an input changed");
+    assert!(!current(root, root, "1"), "an input changed");
     fs::remove_file(root.join("in.comp")).unwrap();
-    assert!(!current(root, "1"), "an input gone");
+    assert!(!current(root, root, "1"), "an input gone");
 }
 
 #[test]

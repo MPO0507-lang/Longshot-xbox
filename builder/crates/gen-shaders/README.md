@@ -4,7 +4,7 @@ Longshot's own shaders compiled with the pinned glslang (a program this runs): t
 
 ## Main parts
 
-- [`src/lib.rs`](src/lib.rs): `make` (the sets compiled and written, `gen/shaders/STAMP` after all of them; nothing when `STAMP` is current), `check` (compiled twice, nothing written), `Set`, and the glslang: `pinned`, `pinned_version` (`tools.lock`'s), `on_path`.
+- [`src/lib.rs`](src/lib.rs): `make` (the sets compiled and written, `gen/shaders/STAMP` after all of them; nothing when `STAMP` is current), `make_into` (the same from the tree's sources into a folder the build owns, for a tree that cannot be written), `make_for_build` (the tree when it can be written, else that folder), `check` (compiled twice, nothing written), `Set`, and the glslang: `pinned`, `pinned_version` (`tools.lock`'s), `on_path`.
 - [`src/main.rs`](src/main.rs): the command, `cargo run -q --locked -p gen-shaders -- all --pinned` (`mise run shaders`).
 
 ## Used by / uses

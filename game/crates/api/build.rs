@@ -9,32 +9,48 @@
 //! tests build leaves the system mods whose effects are not compiled out of the table (the game trusts none of that
 //! name) and says so in one warning; a game build (`--profile game`, or `LONGSHOT_REQUIRE_SHADERS=1`) needs them and
 //! stops.
+//!
+//! A tree that cannot be written (a read-only checkout: a package manager's store, a packaging container, the Test
+//! Farm's sandbox) keeps its shape: its shaders are compiled from it into this build's `OUT_DIR` and read from there,
+//! said in one warning. A game built from such a tree still needs them in the tree, and its builder says so
+//! (`build-compile`'s `gen_shaders`).
 
 use std::path::{Path, PathBuf};
 
 fn main() {
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"));
     let root = manifest.join("../../..");
+    let out = PathBuf::from(std::env::var("OUT_DIR").expect("cargo sets OUT_DIR"));
+    let game = std::env::var("LONGSHOT_REQUIRE_SHADERS").is_ok_and(|v| v == "1")
+        || schema::system_mods::game_profile(&out.to_string_lossy());
     let dir = root.join("game/modapi");
     println!("cargo::rerun-if-changed={}", dir.display());
     // (a system mod's files are in its tree hash: any change makes the table again)
     println!("cargo::rerun-if-changed={}", root.join("game/mods").display());
-    // (and their compiled screen effects, gen-shaders': in the hash too)
-    println!("cargo::rerun-if-changed={}", root.join(schema::system_mods::COMPILED_DIR).display());
-    // (what the compile reads and writes: it runs again only when one changes)
-    for rel in ["tools.lock", "gpu/vk/shaders", "gpu/vk/host_shaders", "gen/shaders/STAMP"] {
-        println!("cargo::rerun-if-changed={}", root.join(rel).display());
-    }
     println!("cargo::rerun-if-env-changed=LONGSHOT_GLSLANG");
     println!("cargo::rerun-if-env-changed=LONGSHOT_REQUIRE_SHADERS");
-    let out = PathBuf::from(std::env::var("OUT_DIR").expect("cargo sets OUT_DIR"));
-    let game = std::env::var("LONGSHOT_REQUIRE_SHADERS").is_ok_and(|v| v == "1")
-        || schema::system_mods::game_profile(&out.to_string_lossy());
-    let compiled = compile_shaders(&root);
-    let schema = match schema::Schema::load(&root) {
+    // (Longshot's shaders made current, and where they ended up: the tree, or OUT_DIR when it cannot be written)
+    let (shaders, compiled, beside) = compile_shaders(&root, &out);
+    // (so the crate's own tests read the compiled effects from where this build put them, instead of guessing)
+    println!("cargo::rustc-env=LONGSHOT_SHADERS={}", shaders.display());
+    // (what the compile reads: it runs again only when one changes)
+    for rel in ["tools.lock", "gpu/vk/shaders", "gpu/vk/host_shaders"] {
+        println!("cargo::rerun-if-changed={}", root.join(rel).display());
+    }
+    // (and what it writes, and the compiled screen effects the mods' hashes cover: under the tree. When the tree could
+    //  not hold them they are under OUT_DIR, this build's own folder: nothing there changes behind the build's back, so
+    //  watching it would only make the next build see them as changed once)
+    if !beside {
+        for rel in ["gen/shaders/STAMP", schema::system_mods::COMPILED_DIR] {
+            println!("cargo::rerun-if-changed={}", shaders.join(rel).display());
+        }
+    }
+    let mut schema = match schema::Schema::load(&root) {
         Ok(s) => s,
         Err(e) => panic!("the mod API's schema: {e}"),
     };
+    // (the mods' table, its embedded files and its JavaScript read the compiled effects from where they are)
+    schema.shaders = shaders;
     std::fs::write(out.join("bindings.rs"), schema::emit::rust(&schema)).expect("bindings.rs is written");
     // (without the feature `runtime`, the manifest's reader alone: the permissions' part of the bindings)
     std::fs::write(out.join("permissions.rs"), schema::emit::rust_permissions(&schema))
@@ -95,7 +111,7 @@ fn main() {
 fn precompile_system_mods(schema: &schema::Schema, leave_uncompiled: bool, out: &Path) -> Result<String, String> {
     use std::fmt::Write as _;
     let (mods, _) = schema::system_mods::read_leaving(schema, leave_uncompiled).map_err(|e| e.to_string())?;
-    let folders = schema::system_mods::folders(&schema.root).map_err(|e| e.to_string())?;
+    let folders = schema::system_mods::folders_compiled_in(&schema.root, &schema.shaders).map_err(|e| e.to_string())?;
     let mut o = String::from(
         "/// The script system mods' TypeScript compiled by the build: `(k, j, code, map)`, the JavaScript and source \
          map of `SYSTEM_FILES[k][j]`.\npub static SYSTEM_JS: &[(usize, usize, &str, &str)] = &[\n",
@@ -136,13 +152,27 @@ fn precompile_system_mods(schema: &schema::Schema, leave_uncompiled: bool, out: 
     Ok(o)
 }
 
-/// Longshot's compiled shaders made current: `true` when they were (or already were), `false` when there is no pinned
-/// glslang. A shader that does not compile stops the build. Two profiles' build scripts may both be here: one compiles at
-/// a time (`gen_shaders::make`).
-fn compile_shaders(root: &Path) -> bool {
-    let Some(glslang) = gen_shaders::pinned(root) else { return false };
-    if let Err(e) = gen_shaders::make(root, &glslang, &gen_shaders::Set::ALL) {
-        panic!("Longshot's shaders do not compile: {e}");
+/// Longshot's compiled shaders made current, as `(where they are, whether they are made, whether the tree could not hold
+/// them)`: the tree at `root` when it can hold them, else this build's `out`, where the tree is read as it is and the
+/// shaders, their STAMP and the lock are kept (a read-only checkout: the folder holds the same paths the tree would).
+/// Made is `false` when there is no pinned glslang.
+/// A shader that does not compile stops the build. Two profiles' build scripts may both be here: one compiles at a time
+/// (`gen_shaders::make`), and a build with its own `out` waits on no other.
+fn compile_shaders(root: &Path, out: &Path) -> (PathBuf, bool, bool) {
+    let Some(glslang) = gen_shaders::pinned(root) else { return (root.to_path_buf(), false, false) };
+    let made = match gen_shaders::make_for_build(root, out, &glslang, &gen_shaders::Set::ALL) {
+        Ok(m) => m,
+        Err(e) => panic!("Longshot's shaders do not compile: {e}"),
+    };
+    if let Some(why) = &made.why {
+        // (said once: a game's build needs the renderer's headers in the tree, and stops at them later)
+        println!(
+            "cargo::warning=the source tree cannot hold its shaders ({why}): this build reads the ones made under {}; \
+             a game built from this tree needs them made in it, so build from a writable copy or make them before the \
+             tree is sealed",
+            made.at.display()
+        );
     }
-    true
+    let beside = made.why.is_some();
+    (made.at, true, beside)
 }
