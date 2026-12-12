@@ -4,3 +4,18 @@
 file = "gpu/vk/shaders/recipes.toml"
 has = ['{ name = "fixed_share_upscale_comp", source = "fixed_share_upscale.comp", target = "vulkan1.3", ffx = true }']
 why = "gen-shaders compiles fixed_share_upscale.comp with the FidelityFX headers (ffx = true)"
+
+[[rule]]
+file = "gpu/vk/settings/caps.cpp"
+has = ["gameplay_key_for_resolution(effective_resolution_id())", "in.wmma16_fits = !program_software_known(key);"]
+why = "the menu's hint reads the network of the effective resolution, and the software multiplies a kept network was made with in an earlier run"
+
+[[rule]]
+file = "gpu/vk/vk_drs.cpp"
+has = ["return (snap & kDrsSnapActive) ? res : ur::snap_render("]
+why = "the effective resolution is host DRS's stop while it runs, else the saved row as the upscaler snaps it"
+
+[[rule]]
+file = "gpu/vk/vk_shader.cpp"
+has = ["if (!gate.wmma16_fits && !forced) software_remember(p.key);", "if (game_upscale_policy::network_left_out(kept_one, gate))"]
+why = "a kept network that fails the WMMA16 fit check is remembered for the next run, whose program cache hit does not check it"

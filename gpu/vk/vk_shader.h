@@ -272,5 +272,7 @@ void program_created_forget(uint64_t serial);
 int64_t shader_translated();   // (programs translated so far, by any thread)
 /// (longshot) Whether `key` is in this device's cached left-out network list (`longshot_left_out_*.bin`, vk_shader.cpp)
 bool program_left_out_known(uint64_t key);
+/// (longshot) Whether key's kept network runs the software multiplies for a failed WMMA16 fit, in this run or an earlier one (the same file)
+bool program_software_known(uint64_t key);
 
 } // namespace mkwvk

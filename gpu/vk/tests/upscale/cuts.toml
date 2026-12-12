@@ -361,3 +361,9 @@ parts = [{between = ["const float kMaxLobe", "float distance_at("]}, {block = "f
 [sharpen_make]
 source = "gpu/vk/vk_sharpen.cpp"
 parts = [{block = "bool packed_stores() {"}, {block = "bool make_format(State& s, bool rgba) {"}]
+
+# (game_upscale_policy: the key file vk_shader.cpp keeps in the game's cache, the left-out networks and the kept ones on the software
+# multiplies; the check gives it a file, and a device that is up)
+[game_upscale_key_file]
+source = "gpu/vk/vk_shader.cpp"
+between = ["static std::mutex left_out_mu;", "\n}\nnamespace {\nbool ptr_diag_on()"]

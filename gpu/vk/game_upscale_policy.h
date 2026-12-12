@@ -1,7 +1,6 @@
 /* Shared Game's own gameplay upscaling path policy (vk_shader.cpp, vk_draw.cpp, settings/caps.cpp). */
 #pragma once
 
-#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -18,29 +17,8 @@ inline constexpr uint64_t kFixedShare33Key = 0x0775215f8da720e6ull;
 
 inline constexpr const char* kDefaultKeepKeys = "fd029a317a9a4b94,9dc98871eb7fc101";
 
-inline std::atomic<uint8_t> g_wmma16_fit_failed_mask{0};
-
-inline uint8_t key_bit(uint64_t key) {
-    switch (key) {
-    case kGameplay75Key: return 1u << 0;
-    case kGameplay100Key: return 1u << 1;
-    case kFixedShare67Key: return 1u << 2;
-    case kFixedShare58Key: return 1u << 3;
-    case kFixedShare50Key: return 1u << 4;
-    case kFixedShare33Key: return 1u << 5;
-    default: return 0u;
-    }
-}
-
-inline void note_wmma16_fit_failed(uint64_t key) {
-    if (const uint8_t bit = key_bit(key)) g_wmma16_fit_failed_mask.fetch_or(bit, std::memory_order_relaxed);
-}
-
-inline bool wmma16_fit_failed(uint64_t key) {
-    const uint8_t bit = key_bit(key);
-    return bit != 0u && (g_wmma16_fit_failed_mask.load(std::memory_order_relaxed) & bit) != 0u;
-}
-
+/// The gameplay network the renderer runs at Render resolution value `resolution` (upscaler_rows.h kPercent): the effective one
+/// (options.h effective_resolution_id), not the saved row, so Auto under host DRS is its stop and Game's own snapped steps count.
 inline uint64_t gameplay_key_for_resolution(int resolution) {
     switch (resolution) {
     case 1:
@@ -94,7 +72,7 @@ struct Inputs {
     bool mma_software = false;
     bool networks_left_out = false;
     bool mma_wmma16 = false;
-    bool wmma16_fits = true;
+    bool wmma16_fits = true;   // (false: this program failed the fit check when it was translated, in this run or an earlier one)
     bool cached_left_out = false;
     bool no_f16 = false;
     bool shader_f16 = false;
@@ -103,12 +81,15 @@ struct Inputs {
     const char* env_taau_keys = nullptr;
 };
 
-/// Whether vk_shader.cpp leaves the cooperative-matrix network `key` out (causing upscale_stub fallback).
-inline bool shader_leaves_out(uint64_t key, const Inputs& in) {
-    if (!in.native_mma || in.cached_left_out) return true;
-    const bool kept = key_kept(key, in.env_network_keep);
+/// vk_shader.cpp's gate: whether a cooperative-matrix network is left out (causing upscale_stub fallback)
+inline bool network_left_out(bool kept, const Inputs& in) {
     return (!kept && (in.mma_software || (in.networks_left_out && !(in.mma_wmma16 && in.wmma16_fits)))) ||
            in.no_f16 || !in.shader_f16;
+}
+
+/// Whether vk_shader.cpp leaves the cooperative-matrix network `key` out (causing upscale_stub fallback).
+inline bool shader_leaves_out(uint64_t key, const Inputs& in) {
+    return !in.native_mma || in.cached_left_out || network_left_out(key_kept(key, in.env_network_keep), in);
 }
 
 /// Whether vk_draw.cpp taau_stand_in replaces `key` at dispatch time.

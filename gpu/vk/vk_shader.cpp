@@ -33,7 +33,7 @@
 #include <vector>
 
 #include "vk_new.h"   // (NewNothrow)
-#include "game_upscale_policy.h"   // (key_kept, note_wmma16_fit_failed)
+#include "game_upscale_policy.h"   // (key_kept, network_left_out)
 #include "settings/sim_turf.h"
 #include "shader_recompiler/backend/spirv/mma_layout.h"
 #include "shader_recompiler/ir_opt/passes.h"
@@ -137,7 +137,13 @@ static void left_out_remember(uint64_t key) {
         fwrite(&key, sizeof key, 1, f);
         fclose(f);
     }
+}// (a kept network whose WMMA16 fit failed runs the software multiplies, and its program is cached like any other: a cache hit does not
+// pass the fit check again, so its key is remembered in this file as its complement, apart from the keys left out)
+bool program_software_known(uint64_t key) {
+    if (!dev.device || !dev.props.vendorID || !host) return false;
+    return left_out_known(~key);
 }
+static void software_remember(uint64_t key) { left_out_remember(~key); }
 }
 namespace {
 bool ptr_diag_on() {
@@ -1838,11 +1844,17 @@ void translate_into(Program& p, const NvnState& s, const Code* vsc, const Code* 
                 // (device_policy.h networks_left_out: every vendor but NVIDIA; and where the multiplies run in software, whoever made the GPU;
                 // kept where the WMMA 16x16x16 tiles run them: Wmma16Fits, or EmitSPIRV would compile the software multiply)
                 const auto& wg = t->program.workgroup_size;
-                if (Shader::Backend::SPIRV::mma_wmma16 && !Shader::Backend::SPIRV::mma_software &&
-                    !Shader::Backend::SPIRV::Wmma16Fits(profile_pinned(uint64_t(wg[0]) * wg[1] * wg[2]), t->program))
-                    game_upscale_policy::note_wmma16_fit_failed(p.key);
-                if ((!kept_one && (Shader::Backend::SPIRV::mma_software || (dev.policy.networks_left_out && !(Shader::Backend::SPIRV::mma_wmma16 && Shader::Backend::SPIRV::Wmma16Fits(profile_pinned(uint64_t(wg[0]) * wg[1] * wg[2]), t->program))))) || env_on("RX_VK_NO_F16") || !dev.vk12.shaderFloat16)
-                    throw std::runtime_error(network_left_out);
+                game_upscale_policy::Inputs gate{};
+                gate.mma_software = Shader::Backend::SPIRV::mma_software;
+                gate.networks_left_out = dev.policy.networks_left_out;
+                gate.mma_wmma16 = Shader::Backend::SPIRV::mma_wmma16;
+                gate.wmma16_fits = !gate.mma_wmma16 || gate.mma_software ||
+                                   Shader::Backend::SPIRV::Wmma16Fits(profile_pinned(uint64_t(wg[0]) * wg[1] * wg[2]), t->program);
+                gate.no_f16 = env_on("RX_VK_NO_F16");
+                gate.shader_f16 = dev.vk12.shaderFloat16;
+                if (game_upscale_policy::network_left_out(kept_one, gate)) throw std::runtime_error(network_left_out);
+                // (kept on the software multiplies, and the program cache's hit skips this fit check: remember it for the menu's status)
+                if (!gate.wmma16_fits && !forced) software_remember(p.key);
             }
             // (pinned to 32 lanes only where 32-lane subgroups cover its workgroup, as its pipeline is: pin_subgroup, pins_32)
             const auto& wg = t->program.workgroup_size;
