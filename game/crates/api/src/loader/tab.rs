@@ -159,7 +159,8 @@ pub struct TabSnapshot {
     /// How many of the player's mods, on at this start, did not load or start: `None` until every mod of the start has
     /// had its start, then the same for the whole session. A switch is not a failure, made while mods are still
     /// starting or later (one that failed and is switched off before the count is given is left out), and a mod added
-    /// since the start is not counted. Nor is a mod the campaign played holds off (the reason `campaign`).
+    /// since the start is not counted. Nor is a mod the campaign played holds off (the reason `campaign`), nor
+    /// a campaign's inline submod while its campaign is not the one played.
     pub startup_failed: Option<u32>,
 }
 

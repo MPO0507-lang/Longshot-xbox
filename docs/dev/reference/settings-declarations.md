@@ -235,7 +235,8 @@ count. At the first frame of play (`game.state().mode` is `play`) with a count, 
 [notice](../../modding/ui.md#notices) for 10 seconds when it is above zero, and keeps that it has looked (`dev.keep`, so a
 hot reload does not say it again). Not counted: a mod that is off, one the player has something to do for first
 (permissions, which the game asks for by itself; its code's warning; a build), a mod the campaign played holds off
-(the resolver's reason `campaign`: off on purpose while that story is played, as its row says), Longshot's own mods, a
+(the resolver's reason `campaign`: off on purpose while that story is played, as its row says), a campaign's inline
+submod while its campaign is not the one played (off with it), Longshot's own mods, a
 `mod.toml` that cannot be read and a mod of the emulators' layout. It needs `state.read` and `ui.hud`. It is not a setting.
 
 ## The menu's search
