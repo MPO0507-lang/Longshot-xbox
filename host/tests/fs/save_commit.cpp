@@ -741,6 +741,19 @@ TEST_CASE("a staging name that is a hard link to another save file leaves that f
   f.unmount();
 }
 
+TEST_CASE("a folder with contents at a staging name is never deleted") {
+  Fs f = fresh("stale-stage-dir");
+  wr(f.c / "option.sav", "old");
+  fs::create_directories(f.c / "0.longshot-new");
+  wr(f.c / "0.longshot-new/keep", "inside the folder");
+  f.mount();
+  f.replace("option.sav", "new");
+  (void)f.commit();   // (may fail; what matters is that nothing inside the folder is lost)
+  CHECK(rd(f.c / "0.longshot-new/keep") == "inside the folder");
+  CHECK(rd(f.c / "option.sav") != "");
+  f.unmount();
+}
+
 TEST_CASE("a replay that fails refuses the mount and keeps the journal until recovery") {
   for (const std::string retire : {"move", "delete", "refuse"}) {
     CAPTURE(retire);

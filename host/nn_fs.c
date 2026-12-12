@@ -783,7 +783,7 @@ static int save_plan_path(SavePlan *p, const char *rel, int tree) {
     if (!o || !save_stage_path(stage, s, o->index)) return 0;
     DWORD sa;
     if (!save_attr(stage, &sa)) return 0;
-    if (sa != INVALID_FILE_ATTRIBUTES && !((sa & FILE_ATTRIBUTE_DIRECTORY) ? save_remove(stage) : DeleteFileA(stage))) return 0;
+    if (sa != INVALID_FILE_ATTRIBUTES && !((sa & FILE_ATTRIBUTE_DIRECTORY) ? RemoveDirectoryA(stage) : DeleteFileA(stage))) return 0;   /* (a folder only when empty: never delete what it holds) */
     if (!save_copy(w, stage, 0, 1)) return 0;
     o->staged = 1;
     p->files++;
