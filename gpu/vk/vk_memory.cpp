@@ -357,7 +357,8 @@ std::unordered_map<uint32_t, uint64_t> u8_replay_written;
 uint64_t u8_replay_floor = 0;
 constexpr size_t kU8ReplayWritten = 1u << 16;
 // (and the GPU's writes in place past 1 MiB (note_direct_write), which no write-back note has either: by their submission's
-// value, until done. Past 64 of them the oldest let go, its value the floor: a copy made before it asks no more)
+// value. A completed write can still be newer than a retained capture. Keep the last 64 ranges,
+// folding each evicted value into the floor so older captures cannot serve as baselines.)
 struct U8BigDirect { uint64_t lo, hi, value; };
 std::vector<U8BigDirect> u8_big_direct;
 uint64_t u8_big_direct_floor = 0;
@@ -6920,10 +6921,10 @@ void note_direct_write(Pool& p, uint64_t off, uint64_t size) {   // (pools_mu he
     if (size <= (1u << 20))   // (EvilBoyce: GPU results written in place; small ones: the readbacks are)
         wb_pages_note(p.lo + off, p.lo + std::min(off + size, p.hi - p.lo), mem_rec_value, 0);
     else if (!dev.index_uint8) {   // (and big ones, for take_capture's comparison: u8_big_direct)
-        const uint64_t done = vk_timeline_completed();
-        std::erase_if(u8_big_direct, [done](const U8BigDirect& w) { return w.value <= done; });
-        if (u8_big_direct.size() >= 64)
-            u8_big_direct_floor = std::max(u8_big_direct_floor, u8_big_direct.front().value), u8_big_direct.erase(u8_big_direct.begin());
+        if (u8_big_direct.size() >= 64) {
+            u8_big_direct_floor = std::max(u8_big_direct_floor, u8_big_direct.front().value);
+            u8_big_direct.erase(u8_big_direct.begin());
+        }
         u8_big_direct.push_back({p.lo + off, p.lo + std::min(off + size, p.hi - p.lo), mem_rec_value});
     }
 }

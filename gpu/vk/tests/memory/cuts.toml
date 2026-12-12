@@ -103,7 +103,7 @@ block = "struct SpanMemoTable {"
 
 [dw_span_fns]
 source = "gpu/vk/vk_memory.cpp"
-parts = [{block = "void span_memo_flush("}, {block = "bool span_memo_hit("}, {block = "void span_memo_store("}, {block = "void note_direct_write("}, {block = "void shadow_forget(Pool& p, uint64_t at, uint64_t len) {"}]
+parts = [{between = ["struct U8BigDirect {", "uint32_t generation = ~0u;"]}, {block = "void span_memo_flush("}, {block = "bool span_memo_hit("}, {block = "void span_memo_store("}, {block = "void note_direct_write("}, {block = "void shadow_forget(Pool& p, uint64_t at, uint64_t len) {"}]
 
 [dw_sparse]
 source = "gpu/vk/vk_memory.cpp"
@@ -755,3 +755,7 @@ replace = [["!u8_baseline_holds_writebacks(*it, prev->second.late_done, prev->se
 [[u8_baseline_compare.mutant]]
 name = "the new copy's write-backs asked instead"
 replace = [["prev->second.late_done, prev->second.late_reached, prev->second.replay_seq", "UINT64_MAX, 0, UINT64_MAX"]]
+
+[[u8_baseline_holds.mutant]]
+name = "completed writes dropped before older captures retire"
+replace = [["if (u8_big_direct.size() >= 64) {", "std::erase_if(u8_big_direct, [](const U8BigDirect& w) { return w.value <= vk_timeline_completed(); }); if (u8_big_direct.size() >= 64) {"]]
