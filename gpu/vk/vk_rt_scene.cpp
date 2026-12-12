@@ -88,6 +88,7 @@
 #include "vk_jobs.h"
 #include "settings/options.h"   // (scene_rgba16f: the scene buffer's format, rt::scene_format)
 #include "rt_budget.h"
+#include "rt_fetch_rule.h"
 #include "rt_refit.h"
 #include "rt_remember.h"
 #include "vk_rt_emitters.h"
@@ -2865,6 +2866,20 @@ void scene_device_made() {
         omm_ok = mm_create && mm_destroy && mm_build && mm_sizes;
     }
     fetch_ok = fetch_asked && f_fetch.rayTracingPositionFetch;
+    if (fetch_ok) {
+        // (#3625: AMD's Windows driver with the proprietary shader compiler loses the device in the fetch shaders; RX_VK_RT_FETCH=1 forces it)
+        VkPhysicalDeviceDriverProperties drv{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
+        VkPhysicalDeviceProperties2 dp2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+        dp2.pNext = &drv;
+        vkGetPhysicalDeviceProperties2(dev.physical, &dp2);
+#ifdef _WIN32
+        const bool win = true;
+#else
+        const bool win = false;
+#endif
+        fetch_ok = rt_fetch_rule::wanted(env_int("RX_VK_RT_FETCH", -1), win, (uint32_t)drv.driverID, drv.driverInfo);
+        if (!fetch_ok) fprintf(stderr, "rt: position fetch off by default on this driver (%s); RX_VK_RT_FETCH=1 forces it\n", drv.driverInfo);
+    }
     if (xfb_asked && f_xfb.transformFeedback) {
         RT_LOAD(xfb_bind, vkCmdBindTransformFeedbackBuffersEXT);
         RT_LOAD(xfb_begin, vkCmdBeginTransformFeedbackEXT);

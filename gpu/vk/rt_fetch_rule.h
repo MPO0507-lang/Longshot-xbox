@@ -11,7 +11,8 @@ namespace rt_fetch_rule {
 
 /// driver_id: VkPhysicalDeviceDriverProperties::driverID (VK_DRIVER_ID_AMD_PROPRIETARY is 1); driver_info: its driverInfo
 inline bool default_on(bool windows, uint32_t driver_id, const char* driver_info) {
-    (void)windows, (void)driver_id, (void)driver_info;   // (main: fetch on wherever the driver offers it)
+    const bool amd_proprietary = driver_id == 1;
+    if (windows && amd_proprietary && driver_info && std::strstr(driver_info, "proprietary shader compiler")) return false;
     return true;
 }
 
