@@ -305,3 +305,8 @@ between = ["        const bool grid_same = st.nvn_stage", "\n    }\n    if (inde
 [bank_texture_fill]
 source = "gpu/vk/vk_bank.cpp"
 between = ["void driver_bank_fill(", "    if (bank != 0) return;"]
+
+[[bank_cache_range.mutant]]
+name = "keep_unchecked_bank_tail"
+replace = [["            c.size = n;", ""]]
+output = "the wider range returned a stale texture handle"
