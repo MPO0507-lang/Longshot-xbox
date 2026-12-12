@@ -3193,6 +3193,12 @@ fn a_window_resized_under_a_still_mouse_keeps_the_keys_focus_ring() {
     assert!(!u.core.pointer_mode(), "Enter: the keys' look");
     u.tick(&menu([960.0, 640.0], flag::POINTER_STILL, 0));
     assert!(!u.core.pointer_mode(), "the window moved, the mouse did not: the ring stays");
+    // (a window that leaves fullscreen and no longer covers the mouse: no place in it, the mouse still)
+    let out = Input { flags: flag::MENU_OPEN | flag::HOSTED | flag::POINTER_STILL, ..menu([0.0, 0.0], 0, 0) };
+    u.tick(&out);
+    assert!(!u.core.pointer_mode(), "the mouse out of the window: the ring stays");
+    u.tick(&menu([960.0, 640.0], flag::POINTER_STILL, 0));
+    assert!(!u.core.pointer_mode(), "and back under it");
     u.tick(&menu([960.0, 700.0], 0, 0));
     assert!(u.core.pointer_mode(), "the mouse moved: the pointer's look");
 }

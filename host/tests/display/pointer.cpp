@@ -381,6 +381,9 @@ int main() {
     const uint32_t moves=out.moves;const int was_x=out.x;
     win::origin_x=-50;win::origin_y=-30;win::width=1920;win::pointer_update(win::hwnd,0,0);
     CHECK(win::hos_mouse_pointer(&out) && moves && out.x==was_x+50 && out.moves==moves);
+    win::width=640;win::pointer_update(win::hwnd,0,0);   // (no longer over the cursor: not active, its count still told)
+    CHECK(!win::hos_mouse_pointer(&out) && out.moves==moves);
+    win::width=1920;win::pointer_update(win::hwnd,0,0);CHECK(win::hos_mouse_pointer(&out) && out.moves==moves);
     win::cursor_x+=1;win::pointer_update(win::hwnd,0,0);CHECK(win::hos_mouse_pointer(&out) && out.moves==moves+1);
     win::cursor_x-=1;win::origin_x=win::origin_y=0;win::width=1720;win::pointer_update(win::hwnd,0,0);
     // The game thread consumes its own coherent latch, without a window query or stealing Insert input.
