@@ -160,6 +160,12 @@ class FunctionMap(unittest.TestCase):
                                                 encoding="utf-8")
             (ov / "run" / "all.txt").write_text("0 A|longshot_vk.dll+1010\n0 B|longshot_vk.dll+2010\n", encoding="utf-8")
             O = um.read_samples([str(ov / "run")], ov, None, {}.get, [])
+            # (every place a thread waits is kept, to add up in a shared report those that are one there)
+            wt = Path(t) / "wt"
+            wt.mkdir()
+            (wt / "all.txt").write_text("".join(f"{k} A|ntdll.dll+1010;longshot-game.exe+{k}010\n" for k in range(1, 7)), encoding="utf-8")
+            W = um.read_samples([str(wt)], t, None, {}.get, [])["threads"][0]["waits"]
+            assert len(W) > 4 and abs(sum(v for _, v in W) - 100) < 0.01, W
             # (frames: presents at 0.5, 4.5, 8.5 and 13 ms after the sampler's t0, on the same clock; samples every ms or so)
             fr = Path(t) / "fr"
             fr.mkdir()
@@ -191,7 +197,7 @@ class FunctionMap(unittest.TestCase):
                                          "[hos host] report: cpu Test CPU (4 threads), 8 GB\n[hos host] report: os Test OS 1\n", encoding="utf-8")
             (fr / "load.json").write_text('{"window_present_s": [0, 0.05]}', encoding="utf-8")
             fps, _, times = sys.modules["profiling.cpu"].window_of(str(fr))   # (the cut row left out here too)
-            assert abs(fps - 5 / 0.05) < 1e-6 and times == [4.0, 4.0, 4.0, 4.0, 4.5], (fps, times)
+            assert abs(fps - 7 / 0.05) < 1e-6 and times == [4.0, 4.0, 4.0, 4.0, 4.5], (fps, times)
             P = um.read_samples([str(fr)], t, None, {0x80001000: 7, 0x80002000: 9}.get, [])
             pl = Path(t) / "pool"
             pl.mkdir()
@@ -269,8 +275,8 @@ class FunctionMap(unittest.TestCase):
         W7 = um.shareable({**P, "threads": [many], "limit": None})["threads"][0]["waits"]
         assert W7[0] == ["nn::os::Wait from game code", 35.0], W7
         # (addresses on their own, after a dash, short offsets; not a size, a date or a version)
-        assert [um.pub(x) for x in ("profile-80001000", "X=0x1000", "a f_00001000.cold b", "run-20261212 4096 8.12.80001000")] == \
-            ["profile-game code", "X=game code", "a game code b", "run-20261212 4096 8.12.80001000"]
+        assert [um.pub(x) for x in ("profile-80001000", "X=0x1000", "a f_00001000.cold b", "X=0X1000 m.80001000 f_80001000é", "run-20261212 4096 4.1.0")] == \
+            ["profile-game code", "X=game code", "a game code b", "X=game code m.game code game codeé", "run-20261212 4096 4.1.0"]
         rep = um.measured(S)
         assert "## Measured time by thread" in rep and "| render | 40.00 |" in rep and "| layer |" in rep and "| Sleeper | 0.00 |" in rep, rep
 
@@ -324,11 +330,14 @@ class FunctionMap(unittest.TestCase):
         BRK, FADD = 0xD4200000, 0x1E222820
         w = um.np.array([B(4), NOP, BRK, NOP, FADD, RET, NOP, RET], dtype=um.np.int64)
         assert um.owners(um.np.array([0x1000, 0x1018]), [3, 2], 0x1000, w).tolist() == [0, -1, -1, -1, 0, 0, 1, 1]
+        # (the count ends on a call in the middle of the code: the words jumped over stay out, those after the call are its own)
+        w = um.np.array([B(3), NOP, NOP, 0x94000001, FADD, RET], dtype=um.np.int64)
+        assert um.owners(um.np.array([0x1000]), [4], 0x1000, w).tolist() == [0, -1, -1, 0, 0, 0]
         # (a tail two functions share: the first one's, and the second doesn't take its padding for it)
         w = um.np.array([B(7), NOP, B(5), NOP, NOP, RET, NOP, FADD, RET], dtype=um.np.int64)
         assert um.owners(um.np.array([0x1000, 0x1008, 0x1014]), [3, 3, 1], 0x1000, w).tolist() == [0, -1, 1, -1, -1, 2, -1, 0, 0]
-        w = um.np.array([B(1), RET, 0xD61F0000, 0xD65F0BFF, 0xD61F081F, BRK, 0, 0x94000001, 0xD63F0000, NOP], dtype=um.np.int64)
-        assert um.ends_run(w).tolist() == [True] * 7 + [False] * 3
+        w = um.np.array([B(1), RET, 0xD61F0000, 0xD65F0BFF, 0xD61F081F, BRK, 0xD4400000, 0, 0x94000001, 0xD63F0000, 0xD4000021, NOP], dtype=um.np.int64)
+        assert um.ends_run(w).tolist() == [True] * 8 + [False] * 4
         w = um.np.array([B(-6), CBZ(5), 0x54000000 | (3 << 5) | 1, 0x36000000 | (0x3FFF << 5), RET, NOP], dtype=um.np.int64)
         assert um.branch_to(w).tolist() == [-6, 5, 3, -1, 0, 0]
 

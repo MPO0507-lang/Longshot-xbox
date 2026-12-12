@@ -69,7 +69,8 @@ PC's specs (CPU, GPU, driver, RAM, OS, Longshot version, switches and settings a
 regions. All lifted game code is one row in it, *game code*, as in `perf.py cpu`'s publishable report
 ([CPU profile](../../docs/dev/reference/profiling.md#cpu-profile)): no game function's address, name, size or own time
 (`shareable` in the script), and an address in a label, a run's name or a note is taken out. **Import report** opens someone else's, so a player on other hardware can send the regions
-where their game stutters; which game functions ran there only their own map shows. A note is free text and goes
+where their game stutters; which game functions ran there only their own map shows. Someone else's
+report isn't exported again: send their file on. A note is free text and goes
 into the file otherwise as written, so put nothing from the game in it. Only this file leaves the PC, never the map.
 
 *Box size: CPU (measured)* draws the treemap from the samples instead of the play profile's estimate, and a function's

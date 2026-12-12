@@ -704,7 +704,7 @@ def read_samples(runs, maps, readobj, fn_of, gaps, top=8):
     threads = [{"name": t, "pool": t.startswith(POOLS) or nof[t] > 1, "n": nof[t], "w": round(wsum[t] / inst, 3) or 1, "serial": t in pcpu.SERIAL, "cpu": pc(t_cpu[t]),
                 "busy": round(100 * t_cpu[t] / n, 1), "lay": {k: pc(m) for k, m in t_lay[t].most_common()},
                 "top": [[lab(k), c, pc(m), gidx(k)] for (k, c), m in t_fn[t].most_common(top)],
-                "waits": [[wlab(w), round(100 * m / n, 1)] for w, m in t_wait[t].most_common()],
+                "waits": [[wlab(w), round(100 * m / n, 4)] for w, m in t_wait[t].most_common()],
                 "fns": {str(i): pc(m) for i, m in t_game[t].items()}}
                for t, n in sorted(t_all.items(), key=lambda tn: (-t_cpu[tn[0]], tn[0]))]
     gpu_ms = round(statistics.median(g for g, _ in gpus), 2) if gpus else None
@@ -857,7 +857,7 @@ def limit_of(fps, gpu_ms, threads, gpu_share=None):
         return {"kind": "full", "thread": pool["name"], "text": gpu + f"The {pool['n']} threads of {pool['name']} are on "
                 f"the CPU {occ(pool)} % of the time on average: the pool has no time left. " + maybe}
     top = max(threads, key=lambda t: (occ(t), t["name"]), default=None)
-    waits = "; ".join(f"{t['name']} runs {occ(t)} % of the time and waits most in {t['waits'][0][0]} ({t['waits'][0][1]} %)"
+    waits = "; ".join(f"{t['name']} runs {occ(t)} % of the time and waits most in {t['waits'][0][0]} ({t['waits'][0][1]:.1f} %)"
                       for t in threads if t["serial"] and t["waits"])
     return {"kind": "none", "thread": top["name"] if top else None, "text": gpu + "No thread is saturated" +
             (f": the busiest is {top['name']}, on the CPU {occ(top)} % of the time" + (" (per thread)" if top["pool"] else "") if top else "") +
@@ -880,8 +880,7 @@ def owners(fa, ninsn, base, w):
     last, ends, to = w[np.minimum(start + count, len(w)) - 1], ends_run(w), branch_to(w)
     entry = np.zeros(len(w), dtype=bool)
     entry[start] = True
-    whole = (start + count <= stop) & (ends_run(last) | (last & 0xFC000000 == 0x94000000)   # (or a call that never returns)
-                                       | (last & 0xFFFFFC1F == 0xD63F0000))
+    whole = (start + count <= stop) & ends_run(last)
     n = count[whole]
     own[np.repeat(start[whole], n) + np.arange(n.sum()) - np.repeat(np.cumsum(n) - n, n)] = np.repeat(np.nonzero(whole)[0] + lo, n)
     src = np.nonzero((to != 0) & (own >= 0))[0]
@@ -926,9 +925,10 @@ def branch_to(w):
 
 
 def ends_run(w):
-    """Whether control never falls through a word (or each of an array): B, BR, RET, their authenticated forms, ERET, BRK, UDF"""
-    return ((w & 0xFC000000 == 0x14000000) | (w & 0xFE200000 == 0xD6000000) | (w & 0xFFE0001F == 0xD4200000)
-            | (w & 0xFFFF0000 == 0))
+    """Whether control never falls through a word (or each of an array): B, BR, RET, their authenticated forms, ERET, UDF and
+    the exception instructions but SVC (BRK, HLT, ...)"""
+    return ((w & 0xFC000000 == 0x14000000) | (w & 0xFE200000 == 0xD6000000) | (w & 0xFFFF0000 == 0)
+            | ((w & 0xFF000000 == 0xD4000000) & (w & 0xFFE0001F != 0xD4000001)))
 
 
 def cpu_work(fa, blocks, term):
@@ -1052,14 +1052,14 @@ def demo(n=24000, seed=7):
             "samples": samples}
 
 
-GAME_FN = re.compile(r"(?:f_[0-9a-fA-F]{8,16}|0x[0-9a-fA-F]{4,16})\w*(?:\.\w+)*")   # (a lifted function's symbol, in any of its bodies, or an address)
-ADDR_TAIL = re.compile(r"_[0-9a-fA-F]{8,16}(?![0-9a-zA-Z])")   # (a host label that ends in one: Thread_<address>, a kernel's <name>_<address>)
-ADDR = re.compile(r"(?<![0-9a-zA-Z.])8[0-9a-fA-F]{7}(?![0-9a-zA-Z])")   # (one on its own: the game is loaded from 0x80000000)
+GAME_FN = re.compile(r"(?:f_[0-9a-f]{8,16}|0x[0-9a-f]{4,16})\w*(?:\.\w+)*", re.I | re.A)   # (a lifted function's symbol, in any of its bodies, or an address)
+ADDR_TAIL = re.compile(r"_[0-9a-f]{8,16}(?![0-9a-z])", re.I | re.A)   # (a host label that ends in one: Thread_<address>, a kernel's <name>_<address>)
+ADDR = re.compile(r"(?<![0-9a-z])8[0-9a-f]{7}(?![0-9a-z])", re.I | re.A)   # (one on its own: the game is loaded from 0x80000000)
 GAME_ROW = "game code"
 
 
 def pub(s):
-    """A label without the game's functions and addresses in it (map.html's pub does the same to an import and a note)"""
+    """A label without the game's functions and addresses in it (map.html's pub does the same to a note)"""
     return ADDR.sub(GAME_ROW, ADDR_TAIL.sub("", GAME_FN.sub(GAME_ROW, s)))
 
 
@@ -1225,7 +1225,7 @@ def measured(S):
                "|---|---:|---:|---|---|---|\n")
     out += [f"| {md(t['name'])}{' (a pool of ' + str(t['n']) + ', added up)' if t['pool'] else ''} | {t['cpu']:.2f} | {occ(t)} % | "
             f"{', '.join(f'{l} {v:.1f}' for l, v in t['lay'].items())} | {md(', '.join(f'{k} {v:.2f}' for k, _, v, _ in t['top'][:4]))} | "
-            f"{md(', '.join(f'{w} {v}' for w, v in t.get('waits', [])[:2]))} |\n"
+            f"{md(', '.join(f'{w} {v:.1f}' for w, v in t.get('waits', [])[:2]))} |\n"
             for t in S["threads"]]
     if S.get("frames"):
         out.append("\n## Frames\n\nEach presented frame of a run, its samples on the CPU by thread. Slow: over 1.5 times the median. "

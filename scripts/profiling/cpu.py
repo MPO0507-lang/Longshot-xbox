@@ -360,9 +360,9 @@ def window_of(folder):
     fps, times = None, []
     if w and rows:
         t0 = rows[0][0] - rows[0][1]
-        inside = [i for e, i in rows if i and w[0] <= (e - t0) / 1e9 <= w[1]]
+        inside = [i for k, (e, i) in enumerate(rows) if (k or i) and w[0] <= (e - t0) / 1e9 <= w[1]]
         fps = len(inside) / (w[1] - w[0]) if w[1] > w[0] else None
-        times = sorted(i / 1e6 for i in inside)
+        times = sorted(i / 1e6 for i in inside if i)
     return fps, load.get("window_cores"), times
 
 
