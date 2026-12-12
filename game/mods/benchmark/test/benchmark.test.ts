@@ -183,10 +183,11 @@ export default {
       waiting!();
     }
     const got = await run;
-    // (each row's samples read after its own pause, and again only by the total, after the last pause)
+    // (each row's samples read after its own pause; the total, after the last, reads the areas' own arrays, so a
+    // route's per-map arrays only in their rows)
     assert.deepEqual(reads.get("Market"), [1, 5], "Market's row after the first pause");
-    assert.deepEqual(reads.get("a"), [2, 5], "the first map's row after the second");
-    assert.deepEqual(reads.get("b"), [3, 5], "the second map's row after the third");
+    assert.deepEqual(reads.get("a"), [2], "the first map's row after the second");
+    assert.deepEqual(reads.get("b"), [3], "the second map's row after the third");
     assert.deepEqual(reads.get("Zora"), [4, 5], "Zora's Domain after the fourth");
     assert.deepEqual(reads.get("Field"), [5], "the Field's own arrays only in the total");
     assert.deepEqual(got.areas.map((r) => r.name), ["Market", "A", "B", "Zora's Domain"]);
