@@ -141,3 +141,12 @@ replace = [["j.turf_actor = capture_turf_actor()", "j.turf_actor = TurfActorSnap
 source = "gpu/vk/vk_draw.cpp"
 parts = [{block = "bool turf_select_blade_writer("}, {block = "TurfActorSnapshot turf_blade_writer("}, {block = "bool turf_mesh_uses_actor("},
          {block = "void turf_note_pool_writer("}]
+
+# (mesh_primitive_header: a mesh stage's per-primitive output map, which its control section points at in its own area)
+[mesh_primitive_header_parse]
+source = "gpu/vk/vk_shader.cpp"
+between = ["    c.early_fragment_tests = st == 1 && ctl[0x5b] != 0;", "    using Shader::Ampere::Instruction;"]
+
+[mesh_primitive_header_given]
+source = "gpu/vk/vk_shader.cpp"
+between = ["        Env menv{s, mesh, Shader::Stage::Mesh};", "        auto mesh_t = translate(menv, true, true);"]
