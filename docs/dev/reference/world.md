@@ -219,8 +219,12 @@ A travel with `{ entrance }` (`game_core::travel::ask_teleport_at`) sends the sa
 in, the start, the event) is part of the queue's ask and moves out with it when Link's update takes it, and the
 teleport keeps it with the request once sent, for the follow-up's resend. The teleport refuses an entrance whose map is
 not the one Link's age goes to (`Refusal::EntranceElsewhere`, checked at the send, as his age may not be known at the
-ask). An input recording keeps it on the teleport's action line (`"map"`, `"at"`; a line without them is a plain
-teleport) and a playback sends it again. An entrance without an event plays none (the destination's event belongs to
+ask). An input recording keeps it on the teleport's action line and a playback sends it again: a full recording by its
+names (`"map"`, `"at"`), a route by its id (`"e"`) in the repository's table, `game_core::travel::ROUTE_ENTRANCES`, as
+a route holds numbers only; a line with neither is a plain teleport. An entrance the recording cannot hold (a route's
+not in the table) is written as `"e":0` and logged: the route check and a playback refuse it, so it never plays as the
+destination's own arrival, and a route id the playing build's table lacks is not taken (logged; the playback then
+diverges). A teleport the game refuses at once (`Refusal`) is not recorded. An entrance without an event plays none (the destination's event belongs to
 its own start position). In the game (kokiri-start): `HyruleField_Child` at `FindCuccoStartPos` arrives 276 m from the destination's
 `HyruleField_FrontOfLostWoodBridge`; a start position the map lacks is answered 0 by the event manager, twice (the
 request sent again), with nothing reserved, and Link stays; `KokiriForest_WarpFromInsideTheDekuTree` at

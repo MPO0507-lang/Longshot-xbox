@@ -26,6 +26,7 @@ GOOD = [line(**HEAD),
         line(f=5, cmd="motion", n=103, dt=5000000, v=[0.5] * 18),
         line(f=5, cmd="gyro", c=29, i=0, live=3, top=103, upto=3),
         line(f=12, cmd="action", a=1005),
+        line(f=14, cmd="action", a=1001, e=1),
         line(f=40, cmd="anchor", n=0, gap=21),
         line(f=0, cmd="frames", count=19, reads=2, read=0)]
 BAD = {
@@ -36,6 +37,10 @@ BAD = {
     "a note's text": GOOD + [line(f=1, cmd="note", text="anything")],
     "a stray field": GOOD + [line(f=1, cmd="mark", n=1, i=0, pos=[0, 0, 0], extra=1)],
     "a text where a number goes": GOOD + [line(f=1, cmd="action", a="1005")],
+    "an entrance by its names": GOOD + [line(f=15, cmd="action", a=1001, map="HyruleField_Child", at="FindCuccoStartPos")],
+    "an entrance not held (0)": GOOD + [line(f=15, cmd="action", a=1001, e=0)],
+    "an entrance not in the table": GOOD + [line(f=15, cmd="action", a=1001, e=999)],
+    "an entrance by a text": GOOD + [line(f=15, cmd="action", a=1001, e="1")],
     "a word in buttons": GOOD + [line(f=20, cmd="pad", frames=1, bits="0x0", buttons="a secret", lx=0, ly=0, rx=0, ry=0)],
     "a full recording's header": [line(**dict(HEAD, profile="full"))] + GOOD[1:],
     "a save not in the repository": [line(**dict(HEAD, save="my-own-adventure"))] + GOOD[1:],
@@ -55,6 +60,12 @@ class Routes(unittest.TestCase):
         self.assertEqual(routes.check_lines(GOOD, SAVES), [])
         for what, lines in BAD.items():
             self.assertTrue(routes.check_lines(lines, SAVES), what)
+
+    def test_the_route_entrance_table(self):
+        # (game-core's travel.rs ROUTE_ENTRANCES, read as the checker reads it: the ids a route's action may hold)
+        self.assertIn(1, routes.route_entrances())
+        self.assertEqual(routes.check_lines(GOOD, SAVES, entrances=set()), ["line 11 (action): entrance 1 is not in the "
+                         "route entrance table (game-core travel.rs ROUTE_ENTRANCES)"])
 
     def test_committed_routes(self):
         folder = ROOT / "assets" / "routes"

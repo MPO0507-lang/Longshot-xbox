@@ -182,6 +182,11 @@ int movie_glue_main(int argc, char **argv) {
     int load_at = -1, load_len = 0;
     if (getenv("LOAD")) sscanf(getenv("LOAD"), "%d:%d", &load_at, &load_len);
     const int action_at = getenv("ACTIONAT") ? atoi(getenv("ACTIONAT")) : -1;
+    /* (ACTIONENT=<map>:<at>:<id>: the teleport arrives at a mod's entrance, its route entrance id <id> (0: not in the
+       table); a playback prints the arrival given with each action, ENTRANCE <frame> <kind> <map or -> <at or -> <id>) */
+    char ent_map[96] = "", ent_at[160] = "";
+    int ent_id = 0;
+    if (getenv("ACTIONENT")) sscanf(getenv("ACTIONENT"), "%95[^:]:%159[^:]:%d", ent_map, ent_at, &ent_id);
     float x = 0, land_x = 0;
     int landing = 0;
     /* (CLOCKSTEP=<x>: the game clock goes on by x a frame, as above 60 fps: 0.5 at 120) */
@@ -294,7 +299,14 @@ int movie_glue_main(int argc, char **argv) {
             const int live = fr == action_at + (scramble ? 3 : 0) ? 1005 : 0;
             const int act = hos_input_movie_action(live, &dropped);
             if (act || dropped) printf("ACTION %d %d %d\n", fr, act, dropped);
-            hos_input_movie_action_taken(act);
+            if (act) {
+                char gm[64], ga[128];
+                int ge = 0;
+                const int kind = hos_input_movie_action_entrance(gm, sizeof gm, ga, sizeof ga, &ge);
+                if (kind) printf("ENTRANCE %d %d %s %s %d\n", fr, kind, gm[0] ? gm : "-", ga[0] ? ga : "-", ge);
+            }
+            if (ent_map[0] && act == 1005) hos_input_movie_action_taken_at(act, ent_map, ent_at, ent_id);
+            else hos_input_movie_action_taken(act);
             for (int call = 0; call < calls; call++)
                 if (hos_input_movie_link(pos, face, NULL, to, &to_face, to_vel, &exact)) {
                     printf("SNAP %d %g\n", fr, (double)to[0]);

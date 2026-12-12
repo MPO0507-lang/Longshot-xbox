@@ -19,6 +19,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
 use game_sites::SiteCx;
 use guest::GuestCtx;
 use host_sys::log;
+use host_sys::movie::RecordedEntrance;
 
 use crate::call::debug as calls;
 use crate::flags::GameData;
@@ -545,9 +546,25 @@ impl Tools {
         // (a playback's teleport: the arrival recorded with it, as the live one was; given only with an action, so
         // nothing is asked on the frames without one)
         if code != 0
-            && let Some((map, start)) = host_sys::movie::action_entrance()
+            && let Some(at) = host_sys::movie::action_entrance()
         {
-            arrive = Some(travel::Entrance { map, start: Some(start), boot: None });
+            let named = match at {
+                RecordedEntrance::Named { map, start } => Some((map, start)),
+                RecordedEntrance::RouteId(id) => {
+                    let e = travel::route_entrance(id);
+                    if e.is_none() {
+                        // (not the destination's own arrival in its place: the route goes elsewhere from here, which
+                        // its playback reports as a divergence)
+                        log::warn(&format!(
+                            "cheats: the recording's teleport is to route entrance {id}, which this build's table \
+                             (game-core travel.rs ROUTE_ENTRANCES) lacks: not taken"
+                        ));
+                        code = 0;
+                    }
+                    e.map(|e| (e.map.to_owned(), e.start.to_owned()))
+                }
+            };
+            arrive = named.map(|(map, start)| travel::Entrance { map, start: Some(start), boot: None });
         }
         if code != live {
             bridge_adult = None; // (the recording's age switch: a switch, as it was taken)
@@ -582,6 +599,10 @@ impl Tools {
             }
             Some(Action::Teleport(i)) => {
                 let r = self.travel.teleport_at(g, actor, i, arrive.clone());
+                // (refused here: not taken, so a recording holds neither it nor its arrival)
+                if r.is_err() {
+                    taken = 0;
+                }
                 if let Some(t) = bridge {
                     travel::finish(t, Outcome::of(r));
                 }
@@ -593,7 +614,7 @@ impl Tools {
         // (recording: the action at its frame, a teleport with its own arrival when it had one)
         let own = match (action, &arrive) {
             (Some(Action::Teleport(_)), Some(travel::Entrance { map, start: Some(start), .. })) => {
-                Some((map.as_str(), start.as_str()))
+                Some(host_sys::movie::TakenEntrance { map, start, route_id: travel::route_entrance_id(map, start) })
             }
             _ => None,
         };

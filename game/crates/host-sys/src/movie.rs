@@ -57,35 +57,73 @@ pub fn action_taken(action: i32) {
     action_taken_at(action, None);
 }
 
-/// [`action_taken`], with the teleport's own arrival (a mod's entrance: its map and start position) when it had one.
-pub fn action_taken_at(action: i32, arrival: Option<(&str, &str)>) {
+/// A teleport's own arrival, as a recording holds it: a mod's entrance by its map and start position (a full
+/// recording's), and its id in the route entrance table (game-core's `travel::ROUTE_ENTRANCES`; what a route holds).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TakenEntrance<'a> {
+    /// The map.
+    pub map: &'a str,
+    /// The start position in it.
+    pub start: &'a str,
+    /// Its route entrance id; `None` when the table lacks it (a route writes it as one it cannot hold).
+    pub route_id: Option<u16>,
+}
+
+/// [`action_taken`], with the teleport's own arrival (a mod's entrance) when it had one.
+pub fn action_taken_at(action: i32, arrival: Option<TakenEntrance<'_>>) {
     #[cfg(not(feature = "fake"))]
     {
-        let own = arrival.and_then(|(m, a)| Some((std::ffi::CString::new(m).ok()?, std::ffi::CString::new(a).ok()?)));
+        let e = arrival.as_ref().and_then(|t| t.route_id).map_or(0, i32::from);
+        let own =
+            arrival.and_then(|t| Some((std::ffi::CString::new(t.map).ok()?, std::ffi::CString::new(t.start).ok()?)));
         let (m, a) = own.as_ref().map_or((std::ptr::null(), std::ptr::null()), |(m, a)| (m.as_ptr(), a.as_ptr()));
         // SAFETY: m and a are null or NUL-terminated strings that outlive the call.
         unsafe {
-            crate::ffi::hos_input_movie_action_taken_at(action, m, a);
+            crate::ffi::hos_input_movie_action_taken_at(action, m, a, e);
         }
     }
     #[cfg(feature = "fake")]
     let _ = (action, arrival);
 }
 
-/// The arrival recorded with the action [`action`] gave last (a playback's teleport to a mod's entrance): its map and
-/// start position, once; `None` for none.
+/// A playback teleport's own arrival, as the recording held it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RecordedEntrance {
+    /// A full recording's: the map and start position.
+    Named {
+        /// The map.
+        map: String,
+        /// The start position in it.
+        start: String,
+    },
+    /// A route's: its id in the route entrance table.
+    RouteId(u16),
+}
+
+/// The arrival recorded with the action [`action`] gave last (a playback's teleport to a mod's entrance), once; `None`
+/// for none.
 #[must_use]
-pub fn action_entrance() -> Option<(String, String)> {
+pub fn action_entrance() -> Option<RecordedEntrance> {
     #[cfg(not(feature = "fake"))]
     {
-        let (mut m, mut a) = ([0u8; 64], [0u8; 128]);
-        // SAFETY: both buffers are locals of the sizes given.
+        let (mut m, mut a, mut e) = ([0u8; 64], [0u8; 128], 0i32);
+        // SAFETY: both buffers are locals of the sizes given, e a local.
         let has = unsafe {
-            crate::ffi::hos_input_movie_action_entrance(m.as_mut_ptr().cast(), 64, a.as_mut_ptr().cast(), 128)
+            crate::ffi::hos_input_movie_action_entrance(
+                m.as_mut_ptr().cast(),
+                64,
+                a.as_mut_ptr().cast(),
+                128,
+                &raw mut e,
+            )
         };
         let text =
             |b: &[u8]| String::from_utf8_lossy(&b[..b.iter().position(|&c| c == 0).unwrap_or(b.len())]).into_owned();
-        (has != 0).then(|| (text(&m), text(&a)))
+        match has {
+            1 => Some(RecordedEntrance::Named { map: text(&m), start: text(&a) }),
+            2 => u16::try_from(e).ok().map(RecordedEntrance::RouteId),
+            _ => None,
+        }
     }
     #[cfg(feature = "fake")]
     {

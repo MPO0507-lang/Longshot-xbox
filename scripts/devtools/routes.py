@@ -44,14 +44,38 @@ LINES = {
     "frames": {"f", "cmd", "count", "reads", "read"},
     "view": {"f", "cmd", "n", "i", "yaw", "pitch"},
     "mark": {"f", "cmd", "n", "i", "pos", "face", "vel"},
-    "action": {"f", "cmd", "a", "map", "at"},
+    "action": {"f", "cmd", "a", "e"},
     "option": {"f", "cmd", "id", "v"},
     "anchor": {"f", "cmd", "n", "gap"},
 }
-TEXT = {"bits", "buttons", "fl", "fc"}   # (the only strings a line may hold besides cmd: hex words and button names...)
-# (... and a teleport's own arrival on an action line, a mod's entrance: its map and start, both or neither, each a name
-# of the set the API holds them to (host/input_movie.h's movie_entrance_name_ok), no room for anything else)
-ENTRANCE = {"map": re.compile(r"^[0-9A-Za-z_.-]{1,63}$"), "at": re.compile(r"^[0-9A-Za-z_.-]{1,127}$")}
+TEXT = {"bits", "buttons", "fl", "fc"}   # (the only strings a line may hold besides cmd: hex words and button names)
+# (a teleport's own arrival on an action line, a mod's entrance, is its id "e" in the repository's table, game-core's
+# travel.rs ROUTE_ENTRANCES, read between its marker lines: a route holds no names; 0 is one the recording could not
+# hold)
+TRAVEL_RS = os.path.join(common.ROOT, "game", "crates", "game-core", "src", "travel.rs")
+ENTRANCE_ROW = re.compile(r'^\s*RouteEntrance \{ id: ([0-9]+), map: "[0-9A-Za-z_.-]+", start: "[0-9A-Za-z_.-]+" \},$')
+
+
+def route_entrances(path=TRAVEL_RS):
+    """The ids of the route entrance table (game-core's travel.rs ROUTE_ENTRANCES); dies when its block is not as
+    the table writes it"""
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    begin, end = "// route-entrances: begin\n", "// route-entrances: end\n"
+    if text.count(begin) != 1 or text.count(end) != 1:
+        die("%s: the route entrance table's marker lines are not there once each" % path)
+    ids = []
+    for row in text.split(begin, 1)[1].split(end, 1)[0].splitlines():
+        row = row.strip()
+        if not row or row.startswith("//") or row.startswith("pub const ROUTE_ENTRANCES") or row == "];":
+            continue
+        m = ENTRANCE_ROW.match(row)
+        if not m:
+            die("%s: %r is no row of the route entrance table" % (path, row))
+        ids.append(int(m.group(1)))
+    if len(set(ids)) != len(ids) or 0 in ids:
+        die("%s: the route entrance table's ids are not unique and above 0" % path)
+    return set(ids)
 HEX = re.compile(r"^0x[0-9a-f]{1,16}$")
 BUTTONS = re.compile(r"^([A-Z]{1,5}|b[0-9]{1,2})(\+([A-Z]{1,5}|b[0-9]{1,2}))*$|^$")
 SAVE_NAME = re.compile(r"^[a-z0-9-]+$")
@@ -79,10 +103,12 @@ def strict_json(text):
     return json.loads(text, object_pairs_hook=pairs, parse_constant=constant)
 
 
-def check_lines(lines, saves=SAVES):
+def check_lines(lines, saves=SAVES, entrances=None):
     """The problems of a route's lines (a list of strings, as the file holds them): [] when it holds only what a route
-    may. saves: the repository saves' folder its header's save must name"""
+    may. saves: the repository saves' folder its header's save must name; entrances: the route entrance ids (the
+    table's when None)"""
     problems = []
+    entrances = route_entrances() if entrances is None else entrances
     if not lines:
         return ["empty"]
     try:
@@ -123,14 +149,12 @@ def check_lines(lines, saves=SAVES):
         extra = set(e) - LINES[cmd]
         if extra:
             problems.append("line %d (%s): fields a route does not hold: %s" % (n, cmd, ", ".join(sorted(extra))))
-        if cmd == "action" and ("map" in e) != ("at" in e):
-            problems.append("line %d (action): a teleport's entrance needs both map and at" % n)
+        held = e.get("e")
+        if cmd == "action" and "e" in e and (type(held) is not int or held not in entrances):
+            problems.append("line %d (action): entrance %r is not in the route entrance table (game-core travel.rs "
+                            "ROUTE_ENTRANCES)%s" % (n, e["e"], ": 0, one the recording could not hold" if e["e"] == 0 else ""))
         for k, v in e.items():
             if k == "cmd":
-                continue
-            if cmd == "action" and k in ENTRANCE:
-                if not isinstance(v, str) or not ENTRANCE[k].match(v):
-                    problems.append("line %d (action): %s is not an entrance's name" % (n, k))
                 continue
             if k in TEXT:
                 ok = isinstance(v, str) and (BUTTONS.match(v) if k == "buttons" else HEX.match(v))

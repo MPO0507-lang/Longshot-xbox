@@ -410,6 +410,10 @@ ls-input-recording/2: the JSON lines of mooki's [ls-workbench](https://github.co
 `motion`, `focus`, `itemkey`, `frames`, `view`, `mark`, `action`, `option`, `anchor`; a replay's own recording also
 `result`). A replay passes over that format's bridge commands (`press`, `stick`, `sequence`, `live`), and refuses a
 file with a NaN or an infinity in it. A recording other than a route holds the game's memory words: it stays on the PC.
+An `action` that is a teleport to a mod's entrance (`world.travel`'s `entrance`) holds its arrival: a full recording
+its names, `map` and `at`; a route its id `e` in `game_core::travel::ROUTE_ENTRANCES`, the repository's table (a row is
+added for an entrance seen arriving in game; ids are never reused). One the file cannot hold is written as `"e":0`,
+logged, and refused when the file is read or checked ([world.md](world.md#destinations-and-travel)).
 
 **With nothing recorded or played** every hook returns after one load of the run's mode: nothing is locked, read from
 the game or copied for a recording.

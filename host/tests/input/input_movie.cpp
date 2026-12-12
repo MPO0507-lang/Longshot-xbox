@@ -47,7 +47,7 @@ Out run(const Env& env, int frames = 150) {
     static const char* names[] = {"HOS_INPUT_RECORD", "HOS_INPUT_PLAY", "HOS_INPUT_FROM", "DRIFT", "SCRAMBLE", "FAKE_REALTIME",
         "MENUSCREEN", "TWOREADS", "LINKMID", "EXTRA", "VIEWDRIFT", "HOS_INPUT_SYNC", "HOS_INPUT_SYNC_MAX", "INDRIFT", "MENUREFUSE",
         "EXTRAHOOKS", "SKIPHOOKS", "LOAD", "ACTIONAT", "CLOCKSTEP", "FAKEOPT", "FAKEMAP", "RUNREC", "RUNPLAY", "RUNFOLLOW", "RUNSYNC",
-        "NOCLOCK", "FACE", "FACEDRIFT", "HOS_INPUT_VERIFY", "RUNROUTE", "HOS_INPUT_ROUTE", "HOS_INPUT_HERE", "HOS_INPUT_SAVE"};
+        "NOCLOCK", "FACE", "FACEDRIFT", "HOS_INPUT_VERIFY", "RUNROUTE", "HOS_INPUT_ROUTE", "HOS_INPUT_HERE", "HOS_INPUT_SAVE", "ACTIONENT"};
     std::vector<std::unique_ptr<ScopedEnv>> set;
     for (const char* n : names) set.emplace_back(new ScopedEnv(n, env.count(n) ? env.at(n).c_str() : nullptr));
     for (const auto& [n, v] : env) REQUIRE(std::find_if(std::begin(names), std::end(names), [&](const char* x) { return n == x; }) != std::end(names));
@@ -308,6 +308,39 @@ TEST_CASE("the glue, a process a scenario") {
         CHECK(p.at("OPT", 160) == Row{"1"});
         run({{"HOS_INPUT_PLAY", acts}, {"HOS_INPUT_RECORD", again}, {"SCRAMBLE", "1"}, {"FAKEOPT", "33:7@0"}}, 170);
         CHECK(opts(lines(again)) == opts(l));   // (a recorded replay writes the recording's rows, not the player's)
+    }
+    SUBCASE("a teleport to a mod's entrance: its names in a full recording, its table id in a route, 0 for one not held") {
+        auto acts = [](const std::string& path) {   // (the action lines, their frame left out: a route's starts elsewhere)
+            std::vector<Obj> r = of(lines(path), "action");
+            for (auto& e : r) e.erase("f");
+            return r;
+        };
+        const std::string full = tmp / "ent-full.jsonl", route = tmp / "ent-route.jsonl", odd = tmp / "ent-odd.jsonl",
+                          lost = tmp / "ent-lost.jsonl";
+        run({{"HOS_INPUT_RECORD", full}, {"ACTIONAT", "50"}, {"ACTIONENT", "HyruleField_Child:FindCuccoStartPos:1"}});
+        CHECK(of(lines(full), "action") == std::vector<Obj>{{{"f", "29"}, {"cmd", "action"}, {"a", "1005"},
+                                                              {"map", "HyruleField_Child"}, {"at", "FindCuccoStartPos"}}});
+        Out p = run({{"HOS_INPUT_PLAY", full}, {"ACTIONAT", "50"}}, 170);
+        CHECK(p.k["ENTRANCE"] == std::map<int, Row>{{50, {"1", "HyruleField_Child", "FindCuccoStartPos", "0"}}});
+        run({{"HOS_INPUT_RECORD", route}, {"HOS_INPUT_ROUTE", "1"}, {"HOS_INPUT_SAVE", "kokiri-start"}, {"ACTIONAT", "50"},
+             {"ACTIONENT", "HyruleField_Child:FindCuccoStartPos:1"}});
+        CHECK(acts(route) == std::vector<Obj>{{{"cmd", "action"}, {"a", "1005"}, {"e", "1"}}});
+        p = run({{"HOS_INPUT_PLAY", route}, {"ACTIONAT", "50"}}, 170);
+        REQUIRE(p.k["ENTRANCE"].size() == 1);   // (at the action's frame, wherever the route's playback puts it)
+        CHECK(p.k["ENTRANCE"].begin()->second == Row{"2", "-", "-", "1"});
+        // (one a route cannot hold, not in the table: entrance 0, logged, and the route refused when played, not
+        // played to the default arrival)
+        Out r = run({{"HOS_INPUT_RECORD", lost}, {"HOS_INPUT_ROUTE", "1"}, {"HOS_INPUT_SAVE", "kokiri-start"},
+                     {"ACTIONAT", "50"}, {"ACTIONENT", "HyruleField_Child:NoSuchStartPos:0"}});
+        CHECK(acts(lost) == std::vector<Obj>{{{"cmd", "action"}, {"a", "1005"}, {"e", "0"}}});
+        CHECK(r.log("arrives at an entrance the route cannot hold (not in game-core's "
+                    "travel.rs ROUTE_ENTRANCES): written as entrance 0, which its check and its playback refuse"));
+        p = run({{"HOS_INPUT_PLAY", lost}, {"ACTIONAT", "50"}}, 170);
+        CHECK((p.k["ENTRANCE"].empty() && p.log("is not ls-input-recording/2: no playback")));
+        // (a full recording's name of other marks: the same)
+        r = run({{"HOS_INPUT_RECORD", odd}, {"ACTIONAT", "50"}, {"ACTIONENT", "HyruleField_Child:Find\"Cucco:1"}});
+        CHECK(of(lines(odd), "action") == std::vector<Obj>{{{"f", "29"}, {"cmd", "action"}, {"a", "1005"}, {"e", "0"}}});
+        CHECK(r.log("arrives at an entrance the recording cannot hold (a name of other marks than letters, digits, _ - .)"));
     }
     SUBCASE("a load longer or shorter than the recording's: re-based at its anchor") {
         const std::string loads = tmp / "load.jsonl";

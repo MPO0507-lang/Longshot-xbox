@@ -446,8 +446,11 @@ static inline int64_t movie_time_step(HosMovieTime *t, int game, int64_t raw) {
 
 /* ---- actions, options and anchors ---- */
 
-/* (a teleport's own arrival, a mod's world.travel entrance: its map and start position; empty for none. The names are
-   letters, digits, _ - . only, as the API takes them: written in a JSON string as they are) */
+/* (a teleport's own arrival, a mod's world.travel entrance: in a full recording its map and start position (empty for
+   none), letters, digits, _ - . only, written in a JSON string as they are; in a route its id "e", from game-core's
+   travel.rs ROUTE_ENTRANCES, as a route holds numbers only. e 0: an entrance the recording could not hold (a route's
+   not in the table, or a name of other marks), refused when read, so the teleport is never played to the default
+   arrival in its place) */
 #define MOVIE_ENTRANCE_MAP 64
 #define MOVIE_ENTRANCE_AT 128
 
@@ -455,6 +458,7 @@ typedef struct {
     uint32_t f;
     int32_t a;
     uint8_t used;
+    uint16_t e;   /* (a route's entrance id; 0 none) */
     char map[MOVIE_ENTRANCE_MAP], at[MOVIE_ENTRANCE_AT];
 } MovieAction;
 
@@ -490,6 +494,12 @@ static inline int movie_entrance_name_ok(const char *s, size_t cap) {
 static inline int movie_action_line_at(char *out, size_t cap, uint32_t f, int a, const char *map, const char *at) {
     const int n = snprintf(out, cap, "{\"f\":%u,\"cmd\":\"action\",\"a\":%d,\"map\":\"%s\",\"at\":\"%s\"}\n", f, a, map,
                            at);
+    return n > 0 && (size_t)n < cap ? n : 0;
+}
+
+/* (an action with its own arrival in a route, by its entrance id: 0 for one it could not hold) */
+static inline int movie_action_line_entry(char *out, size_t cap, uint32_t f, int a, int e) {
+    const int n = snprintf(out, cap, "{\"f\":%u,\"cmd\":\"action\",\"a\":%d,\"e\":%d}\n", f, a, e);
     return n > 0 && (size_t)n < cap ? n : 0;
 }
 
@@ -801,11 +811,16 @@ static inline int movie_parse_line(MovieTape *t, const char *line) {
         memset(&m, 0, sizeof m);
         if (!movie_long_in(line, "a", 1, 0x7fffffff, &a)) return -1;
         m.f = (uint32_t)f, m.a = (int32_t)a;
-        /* (its own arrival: both or neither) */
+        /* (its own arrival: map and at both or neither, or a route's entrance id, not 0 (one not held), never both) */
         const int has_map = movie_json_text(line, "map", m.map, sizeof m.map), has_at = movie_json_text(line, "at", m.at, sizeof m.at);
         if (has_map != has_at ||
             (has_map && (!movie_entrance_name_ok(m.map, sizeof m.map) || !movie_entrance_name_ok(m.at, sizeof m.at))))
             return -1;
+        if (movie_json_at(line, "e")) {
+            long long e;
+            if (has_map || !movie_long_in(line, "e", 1, 0xffff, &e)) return -1;
+            m.e = (uint16_t)e;
+        }
         if (t->naction && m.f < t->action[t->naction - 1].f) return -1;
         return movie_push((void **)&t->action, &t->naction, &t->cap_action, sizeof m, &m) ? 1 : -1;
     }

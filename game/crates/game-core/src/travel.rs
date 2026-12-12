@@ -63,6 +63,41 @@ pub struct Entrance {
 /// their 0 included.
 pub const ENTRANCE_NAME_MAX: usize = 127;
 
+/// An entrance a route may hold (`assets/routes/`, numbers only): a mod's teleport to it is written as `id`, not its
+/// names. A full recording holds the names, of any entrance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RouteEntrance {
+    /// Its id in a route: kept for good, never renumbered or given to another entrance.
+    pub id: u16,
+    /// The map (`NextBanc`).
+    pub map: &'static str,
+    /// The start position in it (`NextStartPos`).
+    pub start: &'static str,
+}
+
+/// The entrances a route may hold, the repository's table (issue 1113). A row is added, with the next id, for an
+/// entrance seen arriving in game (a `world.travel` with it settled `done` with no `why`); a route's teleport to one
+/// not here is written as entrance 0, which the route check and a playback refuse. `scripts/devtools/routes.py` reads
+/// the ids between the two marker lines.
+// route-entrances: begin
+pub const ROUTE_ENTRANCES: &[RouteEntrance] = &[
+    // (game-tests travel-check, 2026-12-11: Link arrives by the cucco pen)
+    RouteEntrance { id: 1, map: "HyruleField_Child", start: "FindCuccoStartPos" },
+];
+// route-entrances: end
+
+/// The route entrance id of a map's start position; `None` when the table lacks it.
+#[must_use]
+pub fn route_entrance_id(map: &str, start: &str) -> Option<u16> {
+    ROUTE_ENTRANCES.iter().find(|e| e.map == map && e.start == start).map(|e| e.id)
+}
+
+/// The route entrance of an id; `None` when the table lacks it (a route of a newer table, or a damaged one).
+#[must_use]
+pub fn route_entrance(id: u16) -> Option<&'static RouteEntrance> {
+    ROUTE_ENTRANCES.iter().find(|e| e.id == id)
+}
+
 /// `HrlField_HasEnteredFirstTime_Adult`: holds the clock while set and the quest that ends the first adult night
 /// (`Meet_DekuTree`) is not Ready (Longshot #1064, #2636). (Not `HrlField_isFirstNightTime_Adult`, 0xf1024b60, which
 /// the clock never reads.)
@@ -1997,6 +2032,29 @@ mod tests {
         // (the flag's real name: #2298 called it HrlField_isFirstNightTime_Adult, another Bool the clock never reads)
         assert_eq!(crate::flags::hash(b"HrlField_HasEnteredFirstTime_Adult"), FIRST_NIGHT_FLAG);
         assert_ne!(crate::flags::hash(b"HrlField_isFirstNightTime_Adult"), FIRST_NIGHT_FLAG);
+    }
+
+    #[test]
+    fn the_route_entrance_table_holds_each_entrance_once_by_an_id_kept_for_good() {
+        let name = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b));
+        for (n, e) in ROUTE_ENTRANCES.iter().enumerate() {
+            // (ids in order from 1, none skipped: a row is only ever added at the end)
+            assert_eq!(usize::from(e.id), n + 1, "{e:?}");
+            assert!(name(e.map) && name(e.start), "{e:?}: a name a recording writes as it is");
+            assert!(e.start.len() <= ENTRANCE_NAME_MAX, "{e:?}");
+            // (a map of a destination's, of either age)
+            assert!(
+                (0..DESTINATIONS.len()).filter_map(destination_maps).any(|(c, a)| c == Some(e.map) || a == Some(e.map)),
+                "{e:?}: no destination's map"
+            );
+            assert_eq!(route_entrance_id(e.map, e.start), Some(e.id), "{e:?}: twice");
+            assert_eq!(route_entrance(e.id), Some(e));
+        }
+        // (the one the game-tests arrived at)
+        assert_eq!(route_entrance_id("HyruleField_Child", "FindCuccoStartPos"), Some(1));
+        assert_eq!(route_entrance_id("HyruleField_Child", "NoSuchStartPos"), None);
+        assert_eq!(route_entrance(0), None);
+        assert_eq!(route_entrance(u16::MAX), None);
     }
 
     #[test]
