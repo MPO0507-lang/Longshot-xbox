@@ -681,7 +681,8 @@ const [icon, other] = opened ? ["MapIconTreasure_01", "MapIconTreasure_00"] : ["
 ```
 
 `<Image map>` is **the game's map picture of an area** (`map={frame.picture}`, the `picture` that
-[`read.mapFrame()`](content.md#reading-the-games-data) gives, with where the picture lies in the world), read from the
+[`read.mapFrame()`](content.md#reading-the-games-data) gives, with where the picture lies in the world; a dungeon's
+floor's `back` and `main` too), read from the
 game's files as an item's icon is. The game's pictures are larger than an image may be: the game halves one (each 2
 x 2 pixels averaged) until it fits the caps above, so its pixels' size is not the file's; its proportions stay, and
 `fit` places it in its box as a PNG's. A Canvas's `d.image` takes `"map:" + name` and `"mapIcon:" + name` too

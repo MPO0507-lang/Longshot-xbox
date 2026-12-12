@@ -94,13 +94,17 @@ bottom edges (`top`, `bottom`), in the units of `placements`' positions. A point
 lies over the world. `location` is the place the map screen shows it as (`KokiriForest`). Read from the map screen's \
 files (`Game/MapMenuInfo/`, `Game/MapCaptureInfo/`, as the layers serve them): the first place whose maps name this \
 one, its child's or adult's picture by the map's rank among them (an `_Alternative` map the place lists: the map it \
-stands for), the top-down capture that picture was made by. Null when no place names the map or it has no picture \
-of its own: a dungeon's floors are not given yet. A map screen's file that cannot be read is HostError."""
+stands for), the top-down capture that picture was made by. A dungeon's map is drawn floor by floor: `floors` lists \
+them top to bottom, each `{ name, back, main }` (`name` as the map screen shows it, `3F`, `B1`; `back` its ground and \
+`main` its rooms, pictures `<Image map>` shows, null when the game has none), the floors the game has pictures of, \
+and `picture` is the whole dungeon's (null when it has none), all over the same edges; an area's `floors` is empty. \
+Which floor a point is on is not given: the game's files do not say where a floor lies in height. Null when no place \
+names the map or it has no picture of its own. A map screen's file that cannot be read is HostError."""
 params = [
   { name = "map", type = "string", doc = "The map's name, as `state().map` names it: `KokiriForest_Child`." },
 ]
-returns = { type = "value", async = true, doc = "The frame, or null: `{ location, picture, left, right, top, bottom }`." }
-ts = "mapFrame(map: string): Promise<{ location: string; picture: string; left: number; right: number; top: number; bottom: number } | null>"
+returns = { type = "value", async = true, doc = "The frame, or null: `{ location, picture, left, right, top, bottom, floors }`." }
+ts = "mapFrame(map: string): Promise<{ location: string; picture: string | null; left: number; right: number; top: number; bottom: number; floors: { name: string; back: string | null; main: string | null }[] } | null>"
 
 [[function]]
 name = "component"

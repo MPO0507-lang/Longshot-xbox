@@ -166,7 +166,11 @@ and queues the read (at most 64 wait, all mods together); a reader thread reads 
   `CameraPos` the picture's middle, `Height` what it shows along Z), both served as they are (not compressed), and the
   size of the picture (`UI/CustomTex/Map/Field/<picture>.bntx.zs`, its BNTX's header). The answer's edges follow
   `content::read::MAP_Z_DOWN`: how the picture lies over the world (+Z down it, +X to its right) is not yet seen on
-  screen, and flipping that one constant turns it half round. A dungeon's capture (`IsDungeon`) gives null.
+  screen, and flipping that one constant turns it half round. A dungeon's capture (`IsDungeon`) names the stem of its
+  pictures (`UI/CustomTex/Map/Dungeon/<stem>_<floor>_Back`, `_Main`, `_State00_Main`, `_Lv1_Main`..., and `<stem>_All`):
+  its floors are those the game serves a picture of, probed from 9F down to B9 (`content::read::dungeon_floors`), and
+  its size the first of them's. Where a floor lies in height is in none of the map screen's files, the dungeon's
+  (`Banc/GameBancParam`, `Scene/Component/DungeonParam`) or its placements, so the answer gives none.
 
 The bytes may come from a mod, so nothing in them is trusted: every offset is checked, containers nest to a fixed depth
 and a value's JSON is capped. A file read once (a table, a language's texts) is kept for the session.

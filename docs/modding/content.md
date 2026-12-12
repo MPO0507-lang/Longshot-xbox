@@ -903,14 +903,18 @@ const fr = await read.text("ActorMsg/PouchContent.msbt", "Obj_Rupee_Blue_Name", 
   map's files are in, so a boss's room is named by the place it is in. `null` when neither has a label: show the map's
   own name then.
 - **`mapFrame(map)`**: what the game's own picture of a map on its map screen shows of the world, to draw points of
-  the world on it (a tracker's checks, from `placements`): `{ location, picture, left, right, top, bottom }`.
+  the world on it (a tracker's checks, from `placements`): `{ location, picture, left, right, top, bottom, floors }`.
   `picture` is the picture's name, which `<Image map={picture}>` shows ([pictures and icons](ui.md#pictures-and-icons));
   `left` and `right` are the world's X at the picture's left and right edges, `top` and `bottom` its Z at its top and
   bottom edges, in the units of the placements' positions. A point `[x, y, z]` is at `(x - left) / (right - left)`
   across the picture and `(z - top) / (bottom - top)` down it, whichever way the picture lies. `location` is the place
   as the map screen names it (`KokiriForest`). The child's map has the child's picture and the adult's the adult's; an
-  `_Alternative` map the place lists has the picture of the map it stands for. `null` when the map screen shows no
-  picture of that map of its own: a dungeon's floors are not given yet.
+  `_Alternative` map the place lists has the picture of the map it stands for. A dungeon's map is drawn floor by floor:
+  `floors` lists them top to bottom, each `{ name, back, main }` (`name` as the map screen shows it, `3F`, `B1`; `back`
+  the floor's ground and `main` its rooms over it, pictures `<Image map>` shows, `null` when the game has none), and
+  `picture` is the whole dungeon's (`null` when it has none), every picture over the same edges; an area's `floors` is
+  empty. Which floor a point is on is not given: the game's files do not say where a floor lies in height. `null`
+  when the map screen shows no picture of that map of its own.
 
   ```tsx
   const frame = await read.mapFrame("KokiriForest_Child");
@@ -932,8 +936,8 @@ LifeRef: { LifeParameters: { MaxLife: 4 } } } }, placements: { KokiriForest_Chil
 "Item_Bomb" } }] }, maps: { GohmaStage: "DreamWorld" } })` gives the game's data (`maps`: the `Banc/` folder of a map
 `read.mapName` asks for, else its placements' folder; a text is written as `text()` takes one, its tags as
 `{tag:...}`). `mapFrames: { Meadow_Child: { location: "Meadow", picture: "Meadow_Child_00", left: -100, right: 100,
-top: -50, bottom: 50 } }` is what `read.mapFrame` answers, and its `picture` one `<Image map>` shows (made up: one grey,
-72 pixels high and as wide as the frame's edges make it); `mapIcons: ["MapIconChest_00"]` the map icons `<Icon
+top: -50, bottom: 50, floors: [] } }` is what `read.mapFrame` answers, and its `picture` (and its floors' `back` and
+`main`) one `<Image map>` shows (made up: one grey, 72 pixels high and as wide as the frame's edges make it); `mapIcons: ["MapIconChest_00"]` the map icons `<Icon
 mapIcon>` shows (made up: one grey, 16 x 16). A picture or an icon not given fails, as one the game has not. Your content module's texts (`patch`'s too), rows, component changes and changed placements are applied
 over it by the game's own code, as its layers apply them: a `change()` to a placement whose `file` is the change's
 `file` and whose `id` is its placement; a new actor's `read.component` its copied actor's pack, changed, the packs made

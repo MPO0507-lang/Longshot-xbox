@@ -227,9 +227,11 @@ impl api::services::host::ItemIcons for ItemIcons {
     }
 
     fn map_picture(&self, name: &str) -> Result<(u32, u32, Vec<u8>), String> {
-        let rel = content::read::map_picture_file(name);
-        let b =
-            HostGame::new().read_served(&rel).ok_or_else(|| "the game has no map picture of that name".to_owned())?;
+        let game = HostGame::new();
+        let b = content::read::map_picture_files(name)
+            .iter()
+            .find_map(|rel| game.read_served(rel))
+            .ok_or_else(|| "the game has no map picture of that name".to_owned())?;
         let t = content::textures::brtis(&b, b.len() as u64)
             .unwrap_or_default()
             .into_iter()

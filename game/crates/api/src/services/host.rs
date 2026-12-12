@@ -725,9 +725,9 @@ pub trait ItemIcons: Send + Sync {
     /// why there is none.
     fn icon(&self, item: &str) -> Result<(u32, u32, Vec<u8>), String>;
 
-    /// The map picture `name` (`UI/CustomTex/Map/Field/<name>.bntx.zs`, the name checked by the caller): its width,
-    /// height and RGBA8 pixels as decoded, whatever their size (the caller halves a picture larger than an image
-    /// may be), or why there is none.
+    /// The map picture `name` (an area's `UI/CustomTex/Map/Field/<name>.bntx.zs`, else a dungeon's
+    /// `UI/CustomTex/Map/Dungeon/<name>.bntx.zs`, the name checked by the caller): its width, height and RGBA8 pixels
+    /// as decoded, whatever their size (the caller halves a picture larger than an image may be), or why there is none.
     fn map_picture(&self, name: &str) -> Result<(u32, u32, Vec<u8>), String> {
         let _ = name;
         Err("this game has no reader of its map pictures".into())

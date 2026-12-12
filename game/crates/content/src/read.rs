@@ -820,10 +820,52 @@ pub const MAP_MENU_FILE: &str = "Game/MapMenuInfo/MapMenuInfo.game__ui__MapMenuI
 /// world) and `Height` (what the picture shows along Z, metres), `IsDungeon` for a dungeon's.
 pub const MAP_CAPTURE_FILE: &str = "Game/MapCaptureInfo/MapCaptureInfo.game__MapCaptureInfo.bgyml";
 
-/// The file of the map picture `name` (a [`MapFrame`]'s `picture`, `<Image map>`'s name), as the map screen reads it.
+/// The files the map picture `name` (a [`MapFrame`]'s `picture`, a [`MapFloor`]'s, `<Image map>`'s name) may be, as
+/// the map screen reads it: an area's (`Field`), then a dungeon's (`Dungeon`, a floor's layers and the whole's).
 #[must_use]
-pub fn map_picture_file(name: &str) -> String {
-    format!("UI/CustomTex/Map/Field/{name}.bntx.zs")
+pub fn map_picture_files(name: &str) -> [String; 2] {
+    [format!("UI/CustomTex/Map/Field/{name}.bntx.zs"), format!("UI/CustomTex/Map/Dungeon/{name}.bntx.zs")]
+}
+
+/// The floors a dungeon's map pictures may be of (`<dungeon>_<floor>_...`), top to bottom, as the map screen names them.
+const FLOOR_NAMES: [&str; 18] =
+    ["9F", "8F", "7F", "6F", "5F", "4F", "3F", "2F", "1F", "B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8", "B9"];
+
+/// One floor of a dungeon's map ([`dungeon_floors`]): its name (`3F`, `B1`) and its pictures, each `None` when the
+/// game has none (names as `<Image map>` takes them).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MapFloor {
+    /// As the map screen names it: `3F`, `1F`, `B1`.
+    pub name: String,
+    /// The floor's ground (`<dungeon>_<floor>_Back`, a first state's `..._State00_Back`).
+    pub back: Option<String>,
+    /// Its rooms and walls over it (`<dungeon>_<floor>_Main`, or its first state's: `_State00_Main`, the first water
+    /// level's `_Lv1_Main`, `_Lv1_State00_Main`).
+    pub main: Option<String>,
+}
+
+/// A dungeon's map pictures, read from which the game has (`has` the picture of that name, a [`map_picture_files`]
+/// name): the whole dungeon's (`<dungeon>_All`, `None` when it has none) and its floors top to bottom, a floor being
+/// one the game has a ground or a rooms picture of. Where each floor lies in height is no file's: the map screen's
+/// files give none.
+pub fn dungeon_floors(dungeon: &str, has: impl Fn(&str) -> bool) -> (Option<String>, Vec<MapFloor>) {
+    let first = |names: &[String]| names.iter().find(|n| has(n)).cloned();
+    let all = first(&[format!("{dungeon}_All")]);
+    let floors = FLOOR_NAMES
+        .iter()
+        .filter_map(|f| {
+            let p = format!("{dungeon}_{f}");
+            let back = first(&[format!("{p}_Back"), format!("{p}_State00_Back")]);
+            let main = first(&[
+                format!("{p}_Main"),
+                format!("{p}_State00_Main"),
+                format!("{p}_Lv1_Main"),
+                format!("{p}_Lv1_State00_Main"),
+            ]);
+            (back.is_some() || main.is_some()).then(|| MapFloor { name: (*f).to_owned(), back, main })
+        })
+        .collect();
+    (all, floors)
 }
 
 /// How a map picture lies over the world, which no run has shown on screen yet: `true` takes it as a top-down view
@@ -836,7 +878,8 @@ pub const MAP_Z_DOWN: bool = true;
 pub struct MapFrame {
     /// The place, as the map screen names it (`LocationName`).
     pub location: String,
-    /// The picture's name (`TextureName`): `UI/CustomTex/Map/Field/<picture>.bntx.zs`.
+    /// The picture's name (`TextureName`): an area's `UI/CustomTex/Map/Field/<picture>.bntx.zs`; a dungeon's the stem
+    /// of its pictures ([`dungeon_floors`]).
     pub picture: String,
     /// Its middle in the world, X (the capture's camera's), metres.
     pub x: f64,
@@ -844,15 +887,19 @@ pub struct MapFrame {
     pub z: f64,
     /// What it shows along Z (the capture's `Height`), metres: the picture's height.
     pub depth: f64,
+    /// A dungeon's (the capture's `IsDungeon`): its pictures are its floors'.
+    pub dungeon: bool,
 }
 
 impl MapFrame {
     /// As `content.read.mapFrame` gives it, the picture being `w` x `h` pixels: `{"location", "picture", "left",
-    /// "right", "top", "bottom"}`, the world's X at the picture's left and right edges and its Z at the picture's top
-    /// and bottom edges (metres; the width shown is `depth * w / h`, the picture's pixels square), as [`MAP_Z_DOWN`]
-    /// lays it. `None` for a picture of no pixels.
+    /// "right", "top", "bottom", "floors"}`, the world's X at the picture's left and right edges and its Z at the
+    /// picture's top and bottom edges (metres; the width shown is `depth * w / h`, the picture's pixels square), as
+    /// [`MAP_Z_DOWN`] lays it. An area's `picture` is its own and its `floors` empty; a dungeon's `picture` is `all`,
+    /// the whole dungeon's (null when it has none), and `floors` each `{"name", "back", "main"}` (a picture missing:
+    /// null). `None` for a picture of no pixels.
     #[must_use]
-    pub fn json(&self, w: u32, h: u32) -> Option<String> {
+    pub fn json(&self, w: u32, h: u32, all: Option<&str>, floors: &[MapFloor]) -> Option<String> {
         if w == 0 || h == 0 {
             return None;
         }
@@ -860,15 +907,29 @@ impl MapFrame {
         let half_z = self.depth / 2.0;
         let (sx, sz) = if MAP_Z_DOWN { (half_x, half_z) } else { (-half_x, -half_z) };
         let mut o = Out::new(JSON);
+        let name = |o: &mut Out, s: Option<&str>| match s {
+            Some(s) => o.str(s.as_bytes()),
+            None => o.put("null"),
+        };
         o.put("{\"location\":");
         o.str(self.location.as_bytes());
         o.put(",\"picture\":");
-        o.str(self.picture.as_bytes());
+        name(&mut o, if self.dungeon { all } else { Some(&self.picture) });
         for (k, v) in [("left", self.x - sx), ("right", self.x + sx), ("top", self.z - sz), ("bottom", self.z + sz)] {
             o.put(&format!(",\"{k}\":"));
             put_double(&mut o, v, 9);
         }
-        o.put("}");
+        o.put(",\"floors\":[");
+        for (i, f) in floors.iter().enumerate() {
+            o.put(if i == 0 { "{\"name\":" } else { ",{\"name\":" });
+            o.str(f.name.as_bytes());
+            o.put(",\"back\":");
+            name(&mut o, f.back.as_deref());
+            o.put(",\"main\":");
+            name(&mut o, f.main.as_deref());
+            o.put("}");
+        }
+        o.put("]}");
         o.failed.is_none().then_some(o.b)
     }
 }
@@ -908,8 +969,8 @@ fn map_list<'a>(data: &'a [u8], key: &[u8]) -> Result<(Doc<'a>, Vec<(u8, u32)>),
 /// [`MAP_MENU_FILE`]'s, `capture` [`MAP_CAPTURE_FILE`]'s): the first place of the menu whose `BancName` names the map
 /// (an `_Alternative` its `ChangeBancInfo` lists: the map it stands for, its name without `_Alternative`), the
 /// `TextureName` of the same rank, and the capture of the place's rank in the capture's list (its `CameraPos`'s X and
-/// Z, its `Height`). `None` when no place names the map, its picture's name is empty, or its capture is a dungeon's
-/// (`IsDungeon`), is missing or has no camera or no height.
+/// Z, its `Height`, `IsDungeon`: a dungeon's, whose `TextureName` is the stem of its floors' pictures). `None` when no
+/// place names the map, its picture's name is empty, or its capture is missing or has no camera or no height.
 pub fn map_frame(menu: &[u8], capture: &[u8], map: &str) -> Result<Option<MapFrame>, ReadError> {
     let (m, places) = map_list(menu, b"MapMenuParamArray")?;
     let named = |s: Option<&[u8]>| s == Some(map.as_bytes());
@@ -945,9 +1006,7 @@ pub fn map_frame(menu: &[u8], capture: &[u8], map: &str) -> Result<Option<MapFra
     };
     let (c, captures) = map_list(capture, b"MapCaptureParamArray")?;
     let Some(&(0xC1, cap)) = captures.get(rank) else { return Ok(None) };
-    if matches!(c.dict_get(cap, b"IsDungeon"), Some((0xD0, v)) if v != 0) {
-        return Ok(None);
-    }
+    let dungeon = matches!(c.dict_get(cap, b"IsDungeon"), Some((0xD0, v)) if v != 0);
     let num = |d: u32, key: &[u8]| c.dict_get(d, key).and_then(|(t, v)| number(&c, t, v));
     let camera = match c.dict_get(cap, b"CameraPos") {
         Some((0xC1, d)) => d,
@@ -965,6 +1024,7 @@ pub fn map_frame(menu: &[u8], capture: &[u8], map: &str) -> Result<Option<MapFra
         x,
         z,
         depth,
+        dungeon,
     }))
 }
 
@@ -1428,6 +1488,7 @@ mod tests {
             x: 10.5,
             z: -20.0,
             depth: 100.0,
+            dungeon: false,
         };
         assert_eq!(frame("Meadow_Child"), Some(meadow("Meadow_Child_00")));
         assert_eq!(frame("Meadow_Adult"), Some(meadow("Meadow_Adult_00")), "the adult's map, the adult's picture");
@@ -1436,7 +1497,9 @@ mod tests {
         let shared = frame("Shared").unwrap();
         assert_eq!((shared.location.as_str(), shared.picture.as_str()), ("Hill", "Hill_Shared_00"), "the first place");
         assert_eq!((shared.x, shared.z, shared.depth), (1.0, 2.0, 30.0));
-        assert_eq!(frame("Cave"), None, "a dungeon's");
+        let cave =
+            MapFrame { location: "Cave".into(), picture: "Cave".into(), x: 0.0, z: 0.0, depth: 50.0, dungeon: true };
+        assert_eq!(frame("Cave"), Some(cave), "a dungeon's: its pictures' stem");
         assert_eq!(frame("Bare_Child"), None, "no picture");
         assert_eq!(frame("Late_Child"), None, "no capture of its rank");
         assert_eq!(frame("Nowhere"), None);
@@ -1447,14 +1510,64 @@ mod tests {
 
     #[test]
     fn a_frames_edges_are_its_middle_and_extents_as_the_picture_lies() {
-        let f = MapFrame { location: "M".into(), picture: "M_00".into(), x: 10.5, z: -20.0, depth: 100.0 };
+        let mut f =
+            MapFrame { location: "M".into(), picture: "M_00".into(), x: 10.5, z: -20.0, depth: 100.0, dungeon: false };
         // (a picture twice as wide as high: it shows 200 m across, 100 m along Z)
         let (l, r, t, b) = if MAP_Z_DOWN { (-89.5, 110.5, -70, 30) } else { (110.5, -89.5, 30, -70) };
+        let edges = format!(r#""left":{l},"right":{r},"top":{t},"bottom":{b}"#);
         assert_eq!(
-            f.json(200, 100).unwrap(),
-            format!(r#"{{"location":"M","picture":"M_00","left":{l},"right":{r},"top":{t},"bottom":{b}}}"#)
+            f.json(200, 100, None, &[]).unwrap(),
+            format!(r#"{{"location":"M","picture":"M_00",{edges},"floors":[]}}"#)
         );
-        assert_eq!(f.json(0, 100), None);
+        assert_eq!(f.json(0, 100, None, &[]), None);
+        // (a dungeon's: its whole's picture, and its floors)
+        f.dungeon = true;
+        let floors = [
+            MapFloor { name: "1F".into(), back: Some("M_1F_Back".into()), main: None },
+            MapFloor { name: "B1".into(), back: None, main: Some("M_B1_Main".into()) },
+        ];
+        let listed = r#"[{"name":"1F","back":"M_1F_Back","main":null},{"name":"B1","back":null,"main":"M_B1_Main"}]"#;
+        assert_eq!(
+            f.json(200, 100, Some("M_All"), &floors).unwrap(),
+            format!(r#"{{"location":"M","picture":"M_All",{edges},"floors":{listed}}}"#)
+        );
+        assert!(f.json(200, 100, None, &[]).unwrap().contains(r#""picture":null"#), "a dungeon with no whole picture");
+    }
+
+    #[test]
+    fn a_dungeons_floors_are_the_pictures_the_game_has_top_to_bottom() {
+        let has = |names: &'static [&'static str]| move |n: &str| names.contains(&n);
+        let (all, floors) = dungeon_floors(
+            "Cave",
+            has(&[
+                "Cave_All",
+                "Cave_B2_Back",
+                "Cave_B2_Main",
+                "Cave_1F_Back",
+                "Cave_1F_State00_Main",
+                "Cave_1F_State01_Main",
+                "Cave_3F_State00_Back",
+                "Cave_3F_Lv1_State00_Main",
+                "Cave_2F_Grad",
+                "Other_1F_Back",
+            ]),
+        );
+        assert_eq!(all.as_deref(), Some("Cave_All"));
+        let f = |name: &str, back: Option<&str>, main: Option<&str>| MapFloor {
+            name: name.into(),
+            back: back.map(Into::into),
+            main: main.map(Into::into),
+        };
+        assert_eq!(
+            floors,
+            [
+                f("3F", Some("Cave_3F_State00_Back"), Some("Cave_3F_Lv1_State00_Main")),
+                f("1F", Some("Cave_1F_Back"), Some("Cave_1F_State00_Main")),
+                f("B2", Some("Cave_B2_Back"), Some("Cave_B2_Main")),
+            ],
+            "the floors it has pictures of, top to bottom; a gradient alone is no floor"
+        );
+        assert_eq!(dungeon_floors("Nowhere", has(&["Cave_All"])), (None, Vec::new()));
     }
 
     #[test]

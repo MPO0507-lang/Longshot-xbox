@@ -244,7 +244,14 @@ impl ContentReader for FakeReader {
                     serde_json::to_string(&matched).expect("fixture placements serialize")
                 }))
             }
-            ReadJob::MapFrame { map } => Ok(self.lock().map_frames.get(map).map(J::to_string)),
+            ReadJob::MapFrame { map } => Ok(self.lock().map_frames.get(map).map(|f| {
+                // (as the game answers: an area's floors are none)
+                let mut f = f.clone();
+                if let Some(o) = f.as_object_mut() {
+                    o.entry("floors").or_insert_with(|| J::Array(Vec::new()));
+                }
+                f.to_string()
+            })),
         }
     }
 }
@@ -255,8 +262,8 @@ fn grey(w: u32, h: u32) -> (u32, u32, Vec<u8>) {
 }
 
 /// The fake game's own pictures, as the test's data has them: no item icons; a map picture for each `mapFrames`
-/// frame's `picture` (one grey, 72 pixels high and as wide as its frame's edges make it, so a picture shown `contain`
-/// lies as the game's would); a map icon of each `mapIcons` name (one grey, 16 x 16).
+/// frame's `picture` and its floors' `back` and `main` (one grey, 72 pixels high and as wide as its frame's edges make
+/// it, so a picture shown `contain` lies as the game's would); a map icon of each `mapIcons` name (one grey, 16 x 16).
 impl ItemIcons for FakeReader {
     fn icon(&self, _item: &str) -> Result<(u32, u32, Vec<u8>), String> {
         Err("this game has no reader of its item icons".into())
@@ -264,11 +271,12 @@ impl ItemIcons for FakeReader {
 
     fn map_picture(&self, name: &str) -> Result<(u32, u32, Vec<u8>), String> {
         let d = self.lock();
-        let f = d
-            .map_frames
-            .values()
-            .find(|f| f.get("picture").and_then(J::as_str) == Some(name))
-            .ok_or("the game has no map picture of that name")?;
+        let named = |f: &J| {
+            let floors = f.get("floors").and_then(J::as_array).into_iter().flatten();
+            let mut pictures = floors.flat_map(|fl| [fl.get("back"), fl.get("main")]).chain([f.get("picture")]);
+            pictures.any(|p| p.and_then(J::as_str) == Some(name))
+        };
+        let f = d.map_frames.values().find(|f| named(f)).ok_or("the game has no map picture of that name")?;
         let n = |k: &str| f.get(k).and_then(J::as_f64).unwrap_or(0.0);
         let (across, down) = ((n("right") - n("left")).abs(), (n("bottom") - n("top")).abs());
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]

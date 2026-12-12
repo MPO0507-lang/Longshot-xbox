@@ -18,7 +18,8 @@
 //!   service's thread waits while the mods have not taken what was sent, and the read stops when its promise is let
 //!   go.
 //! - **Map frames**: the map screen's places and captures (`content::read::MAP_MENU_FILE`, `MAP_CAPTURE_FILE`, not
-//!   compressed, read at each call) and the size of the map's picture (`UI/CustomTex/Map/Field/<picture>.bntx.zs`).
+//!   compressed, read at each call) and the size of the map's picture (`UI/CustomTex/Map/Field/<picture>.bntx.zs`);
+//!   a dungeon's floors are the pictures the game serves (`UI/CustomTex/Map/Dungeon/<dungeon>_<floor>_...`).
 //!
 //! The cache keeps every file read, [`CACHE_BYTES`] at most (the least recently used let go past it); a file that
 //! cannot be read is told once and read as null for the session, as the C did.
@@ -357,8 +358,9 @@ impl RomfsReader {
     }
 
     /// What a map's picture on the map screen shows of the world: the map screen's two files (served as they are,
-    /// not compressed, read at each call: a few KiB) and the picture's size from its BNTX. Null when no place names the
-    /// map, it has no picture of its own, or the game serves no file of that picture.
+    /// not compressed, read at each call: a few KiB) and the picture's size from its BNTX; a dungeon's floors from the
+    /// pictures the game serves (`content::read::dungeon_floors`), its size from the first of them. Null when no place
+    /// names the map, it has no picture of its own, or the game serves no file of that picture.
     fn map_frame(map: &str) -> Result<Option<String>, Failure> {
         let host = |m: String| (ErrorClass::Host, m);
         let read = |rel: &str| read_served_raw(rel).ok_or_else(|| host(format!("{rel}: it cannot be read")));
@@ -366,10 +368,19 @@ impl RomfsReader {
         let frame =
             content::read::map_frame(&menu, &capture, map).map_err(|e| host(format!("map {map}'s frame: {e}")))?;
         let Some(frame) = frame else { return Ok(None) };
-        let rel = content::read::map_picture_file(&frame.picture);
-        if !served_exists(&rel) {
-            return Ok(None);
-        }
+        let file = |name: &str| content::read::map_picture_files(name).into_iter().find(|rel| served_exists(rel));
+        let (all, floors) = if frame.dungeon {
+            content::read::dungeon_floors(&frame.picture, |n| file(n).is_some())
+        } else {
+            (None, Vec::new())
+        };
+        let sized = if frame.dungeon {
+            let first = floors.iter().flat_map(|f| [f.back.as_deref(), f.main.as_deref()]).flatten().next();
+            all.as_deref().or(first)
+        } else {
+            Some(frame.picture.as_str())
+        };
+        let Some(rel) = sized.and_then(file) else { return Ok(None) };
         let b = read_served(&rel).ok_or_else(|| host(format!("{rel}: it cannot be read or decompressed")))?;
         let (w, h) = content::textures::brtis(&b, b.len() as u64)
             .unwrap_or_default()
@@ -377,7 +388,10 @@ impl RomfsReader {
             .find(|t| t.kind == content::textures::Kind::Plain2d)
             .map(|t| (t.width, t.height))
             .ok_or_else(|| host(format!("{rel}: it holds no picture Longshot reads")))?;
-        frame.json(w, h).map(Some).ok_or_else(|| host(format!("{rel}: its picture has no pixels")))
+        frame
+            .json(w, h, all.as_deref(), &floors)
+            .map(Some)
+            .ok_or_else(|| host(format!("{rel}: its picture has no pixels")))
     }
 }
 
