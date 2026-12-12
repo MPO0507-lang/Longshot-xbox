@@ -93,7 +93,8 @@ export interface SettingsHostStatus {
    *  "saved" means the host committed the save. On failure, `why` identifies the title screen, loading,
    *  a conversation or cutscene ("cutscene"), or the game's pause menu ("paused").
    *  The menu checks once per frame. If it still sees no new write after two seconds, it reports "busy"
-   *  and cancels any pending quit or restart. The game may still save later. Otherwise `why` is empty. */
+   *  and cancels any pending quit or restart. The game may still save later.
+   *  For other failures and whenever the state is not "failed", `why` is empty. */
   readonly save: {
     readonly run: number;
     readonly state: "" | "saving" | "saved" | "failed";
