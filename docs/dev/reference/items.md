@@ -35,13 +35,50 @@ Not pouch contents:
 
 ## Checks
 
-A checked place (a chest opened, a heart taken) is a `Bool64bitKey` flag named by the placement's id. The game's setter
+A checked place (a heart taken, a collectible) is a `Bool64bitKey` flag named by the placement's id. The game's setter
 was not found, so each poll compares the container with its copy from the last: a flag gone from 0 to 1 is a check. A
 save loaded puts the flags back as that save had them: a lasting flag going from 1 to 0, or the container replaced,
-says so, and the next poll starts again from the save's flags. The watch runs when a mod subscribes to
+says so, and the next poll starts again from the save's flags. The game's `save.load` says so too: the first poll that
+reads the container after it takes the flags anew and tells `items.checksReset`, the poll that saw the load or, when
+the container could not be read then, a later one (it may come back at the same address with the same ids).
+
+A **chest** is not: its opening never changes its `Bool64bitKey` entry (the save has one for it, at 0). The game keeps
+it in a Bool of its own, `IsTreasureBoxOpen.<the placement's id, in decimal>` (`flags::chest_flag`; Wollie of a
+randomizer team named it on #3645, and checked it on 105 chests): 0 until it is opened, then 1, in every save for every
+chest but the Treasure Chest Shop's (below). Which places are chests is read from the game: each `Bool64bitKey` entry whose id names such a Bool. That list
+is made at each load of the container (a save's load, the container replaced or rewritten in place) and again when the
+Bool table grows or its header is not read (each chest keeping its last value then: one whose Bool is not found is not
+read until it is found again, and compared then; one first read open with no load, its opening not seen, tells
+`items.checksReset`), and each poll reads one byte for each chest; one gone from 0
+to 1 is a check, with the map and the entry's `resets`. A chest whose Bool and `Bool64bitKey` entry both went up is
+told once, and the bulk limit (64) holds for the container's checks and the chests' together. Chests are compared only
+while Link plays or is in an event (`state::in_play`). A save loaded from the title writes its Bools after `save.load`,
+before Link's update first runs, and a map's load may write them: from a load
+until Link plays again, and while a map loads, their values are taken as they are, so a save loaded with a chest open
+reports no check, and a value that changed then is told with `items.checksReset` (a tracker that read its places at the
+load's reset reads them again). The watch turned on while Link plays is no load: its first poll, a game update later,
+compares against the values taken then, so a chest opened in that update is told (turned on while he does not play, the
+values that come are a load's). While Link reads as stopped otherwise (the pause menu, his update not seen for 250 ms),
+nothing is read: a chest opened then is told once he plays. A chest the game resets gone back to 0 is only noted; a
+lasting one back to 0 is a load's, as a lasting `Bool64bitKey` flag back to 0 is (a save loaded from the pause menu
+reaches neither `save.load` nor the container, and its chest Bools change after its map's load, while Link plays):
+that poll tells `items.checksReset` and no check. A save loaded from the pause menu that only opens chests the session
+had shut (a later save) cannot be told from openings: each is told as a check, as its `Bool64bitKey` flags are.
+`flags.placement` and `flags.placements` read a chest by that Bool too (`GameData::placement`): when it is read, it is
+the answer whatever the chest's `Bool64bitKey` entry says. The watch runs when a mod subscribes to
 `items.checked`, `items.checksReset`, or `items.granted`, or a running mod can grant items. A mod that only calls
 `items.held` reads the inventory on demand. A tracker can read an initial placement snapshot, apply checked events
 between snapshots, and refresh after `items.checksReset`.
+
+The **Treasure Chest Shop**'s chests (`Obj_HrlCity_Shop_TBox_A_01`, each a placement of its own) keep no opened state:
+their opening changes neither a `Bool64bitKey` entry nor an `IsTreasureBoxOpen` Bool, and the game sets the rooms anew
+each round. The game sets `MiniGame_ChoiceTreasure_OpenedEitherBox` instead, for some ten frames, while the event the
+chest started plays. The poll tells that flag going from 0 to 1 as a check of the event's starter
+(`rewards::shop_chest_starter_key`: its placement id when its actor file is a shop chest's), with `resets: true`, at
+every opening; `flags.placement` never reads it done. The flag's value is taken when the watch turns on, so an opening
+before the first poll is told; in a poll that is a load's (`save.load` seen, its places not taken yet or taken by that
+poll, or a load the flags say), the flag going up is the load's and is not told. A flag up in an event no shop chest
+started tells nothing, and the log says so once.
 
 ## Grants
 
@@ -49,6 +86,39 @@ between snapshots, and refresh after `items.checksReset`.
 loaded, Link in play, no event, nothing loading) and its mod runs. A pouch content is given through the event action
 `OneShotAddOrRemovePouchContent` with the reason Script, as the Debug tab's Inventory page adds one; a song by its
 `IsGet` flag; a dungeon item by its flags. `remove` takes through the same action with a negative count.
+The pouch's count shows a give or a take only from its next update (a song's or a dungeon item's flag too), so what one
+moved (the undo journal's count, what a stopped mod gives back) is not read straight after the action. The action says
+what it moved at most: a give what the pouch's add was asked to add (its site's count) and the item it added, which is
+a gift's when `rewards.gift` changed the name inside the action; a take what was held, at most what was asked. The
+journal keeps that with the item's count as the game showed it then (`Journal::write_item`), and its next frame's pass
+settles it to what the update shows moved: a pouch with room for one of five bombs counts one, two takes of one item
+before the update (both read the same count) share what went, a take counts what it said as far as the count held
+before allowed (a pickup in the same update changes none of it), a give of the item before the same update the rest
+of what the count shows moved, and a change that moved nothing is dropped (a rupee goes to the wallet, whose count
+is no pouch content's, and makes a full journal forget none of its writes). The count is read in an event too, so what
+the event adds later is not counted. A take, and an undo's give back, move the item named: no `rewards.gift` in its
+place. A bottle's give (the bottles' slots, which the pouch's remove does not empty) is not kept, nor one whose count is
+not known.
+
+A stopped mod's item undo is asked of the game the same way, and counted put back at the next frame when the count
+shows all of it (else left, and logged); a take back takes what it asked, which was held. A game that answers "not
+now" for 30 frames leaves it. Another change of the same item in that frame waits for the next one: an
+older write of the mod's (so a grant and its remove both put back leave the pouch as it was), another mod's undo, or
+a running mod's write still settling (30 frames at most, then the undo is left: a mod that writes the item every frame
+would hold it up for ever). Mods stopped together are undone newest first across them. Takes back go in one frame
+whatever their items; a give back waits for every newer undo, and a take back for newer gives back, so a bag goes back
+before its contents and its contents before the bag is taken back. An undo the game took is counted at the next frame
+even when a save was written in between. The undo that takes back a keyed grant's give queues the grant again for its
+mod's next start (also when that save marked it saved), so a save after the stop never keeps a key as saved without its
+item; unless a save was asked before the undo, which holds the item however late it is written (the game captures
+its save at the request; given again, a load of it would have it twice): its grant is queued again only at the next
+save asked, which captures the pouch without it, if that save never came. A save that comes with no request waiting
+(the pause menu's Save; storage's `REQUEST_WAIT_NS`) holds every write made before its file closed, as a request then
+would: a stop just before it keeps them (saved), and a load of it gives none of their grants again. Each save holds
+only what was made before its own request or close (the journal numbers the saves asked): an earlier save committed
+after a newer request does not hold what that request marked. A full journal
+forgets no write whose count it still waits for.
+A dungeon's small keys taken back are taken from its count ever got too, and given back add none to it.
 
 A grant is queued, then given (the game took it since its last save: a save loaded or the game's next start puts it
 back to queued), then saved (the game saved after it: one with a key is kept so for ever, so the key stays known; one
@@ -265,8 +335,10 @@ nearest whole one (halves up), at least 0. An amount of 0 or less (spending) is 
 
 These cases still need in-game verification:
 
-- A chest opened fires one check with its map and id, and its item one `granted` with the right reason; a pot fires a
-  check with `resets: true`; a save loaded reports no old checks.
+- A chest's item fires one `granted` with the right reason; a pot fires a check with `resets: true`. (A chest opened
+  firing one check with its map and id, a save loaded from the title reporting no old chest, one loaded from the pause
+  menu with fewer chests open telling a reset and no check, and a game over's Try Again (which saves and reloads the
+  map, the flags kept) telling nothing, were seen in game runs.)
 - Loading a pre-grant save within the same session gives the grant again, and loading a save made after the grant
   leaves it saved. Slot deletion, starting a new game in a used slot, and copying a save also need a game run.
 - Grant queues stay separate on Linux and Steam Deck, with and without confinement, and when the Longshot Launcher
