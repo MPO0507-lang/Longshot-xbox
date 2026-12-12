@@ -2529,6 +2529,8 @@ update.on(async () => {
   const said = (ps) => ps.map((p) => [p.id.slice(-2), p.actor, p.params.Drop__DropActor].join(" ")).join(", ");
   log.info(`read places ${said(places)}`);
   log.info(`read pots ${said(await read.placements("Map_A", { actor: "Obj_Pot" }))}`);
+  const others = (await read.placements("Map_A")).filter((p) => ["c2", "c3"].includes(p.id.slice(-2)));
+  log.info(`read others ${JSON.stringify(others.map((p) => ({ id: p.id.slice(-2), actor: p.actor, params: p.params })))}`);
   const reads = {
     redLife: read.component(":Red", "Life"),
     redInfo: read.row("ActorInfo", ":Red"),
@@ -2551,6 +2553,9 @@ update.on(async () => {
     lendLife: read.component(":Lend", "Life"),
     dropLife: read.component(":Drop", "Life"),
     emptyLife: read.component(":Empty", "Life"),
+    escLife: read.component(":Esc", "Life"),
+    oddLife: read.component("Enemy_Odd", "LifeRef"),
+    oddFlag: read.component("Enemy_Odd", "Flag"),
   };
   for (const [k, p] of Object.entries(reads)) log.info(`read ${k} ${JSON.stringify(await p)}`);
   log.info("read done");
@@ -2572,11 +2577,15 @@ export default {
         Enemy_Keese: { LifeRef: { LifeParameters: { MaxLife: 1 } } },
         Enemy_Big: { LifeRef: { LifeParameters: { MaxLife: 2000000000 } } },
         Enemy_Zora: { LifeRef: { LifeParameters: { MaxLife: 3 } } },
+        Enemy_Tilde: { LifeRef: { LifeParameters: { "A/B": 1, "C~D": 2 } } },
+        Enemy_Odd: { LifeRef: { LifeParameters: { MaxLife: 7 } }, Flag: 3 },
       },
       placements: { Map_A: [
         { id: "00000000000000a1", actor: "Obj_Chest", file: FILE, params: { Drop__DropActor: "Item_One" } },
         { id: "00000000000000b1", actor: "Obj_Chest", file: FILE, params: { Drop__DropActor: "Item_Two" } },
         { id: "00000000000000a1", actor: "Obj_Chest", file: OTHER, params: { Drop__DropActor: "Item_Three" } },
+        { id: "00000000000000c2", actor: "Obj_Grass", file: FILE, params: { Scale: 0.123456789, Big: 2 ** 40 } },
+        { id: "00000000000000c3", actor: "Obj_Rock", file: FILE },
       ] },
     });
     game.enterMap("test-field");
@@ -2614,6 +2623,13 @@ export default {
     assert.equal(said("lendLife"), null, "a component added from an actor that lacks it refuses the whole pack");
     assert.equal(said("dropLife"), null, "a reference removed that the actor lacks refuses the whole pack");
     assert.equal(said("emptyLife"), null, "a component line without its patch refuses the pack");
+    assert.deepEqual(said("escLife"), { LifeParameters: { "A/B": 5, "C~D": 6 } }, "a path's ~1 and ~0 are / and ~");
+    assert.deepEqual(said("oddLife"), { LifeParameters: { MaxLife: 7 } }, "a fixture actor with a component no pack holds");
+    assert.equal(said("oddFlag"), 3, "that component as the test gave it");
+    assert.deepEqual(said("others"), [
+      { id: "c2", actor: "Obj_Grass", params: { Scale: 0.123456789, Big: 2 ** 40 } },
+      { id: "c3", actor: "Obj_Rock" },
+    ], "placements of the changed file that no change names: as the test gave them");
   },
 };"#,
     );
@@ -2648,7 +2664,8 @@ changeActor({ actor: "Enemy_Zora", components: { Life: { "LifeParameters/MaxLife
 actor({ id: "Zed", from: "Enemy_Zora" });
 actor({ id: "Lend", from: "Enemy_Octorok", add: [{ ref: "WingRef", from: "Enemy_Keese" }] });
 actor({ id: "Drop", from: "Enemy_Octorok", remove: ["WingRef"] });
-actor({ id: "Empty", from: "Enemy_Octorok", components: { Life: {} } });"#,
+actor({ id: "Empty", from: "Enemy_Octorok", components: { Life: {} } });
+actor({ id: "Esc", from: "Enemy_Tilde", components: { Life: { "LifeParameters/A~1B": 5, "LifeParameters/C~0D": 6 } } });"#,
     );
     let r = run_dir(&s, None);
     let t = status_of(&r, "layered reads");
