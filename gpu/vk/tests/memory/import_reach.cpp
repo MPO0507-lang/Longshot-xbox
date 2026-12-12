@@ -75,6 +75,7 @@ static std::deque<std::pair<uint64_t, uint64_t>> bg_queue;
 static std::map<uint64_t, uint64_t> bg_inflight;
 struct DeadImport { uint64_t lo, bytes; };
 static std::deque<DeadImport> dead_imports;
+static void memory_u8_writes_note(uint64_t, uint64_t) {}
 static void memory_gpu_writes_note(uint64_t, uint64_t) {}
 [[maybe_unused]] static int ec_kind;
 static void early_in_place_write(uint64_t, uint64_t, uint64_t) {}

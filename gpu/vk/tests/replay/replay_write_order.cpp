@@ -140,6 +140,7 @@ static int guest_cpu_write(uint64_t gpu, const void* src, uint64_t n) {
 }
 static void memory_stamp_gpu(uint64_t guest_addr, uint64_t size) { stamps.push_back({guest_addr, size}); }
 #include "cut/wo_pool_piece.inc"
+void u8_writes_note_gpu(uint64_t, uint64_t) {}
 #include "cut/inline_write.inc"
 #include "cut/wo_fill.inc"
 #include "cut/occ_payload.inc"
