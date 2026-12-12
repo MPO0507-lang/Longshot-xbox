@@ -66,6 +66,10 @@ static unsigned item_use; /* custom item selected (1), or waiting for trigger re
 #define MENU_BUTTONS 4
 static unsigned button_slot, button_watch, button_down, button_ours, button_presses[MENU_BUTTONS];
 static int64_t button_at_ns;   /* when a slot was last said: it lapses as hos_pad_set's does */
+/* The game reads an A pressed while the cursor moves onto a button (7 frames) and acts on it as the move ends, so it
+   cannot be kept from it: when the cursor arrives on a mod's button, an A that began on none in the last MOVE_NS is its press */
+#define MOVE_NS 200000000LL
+static int64_t button_free_a_ns;   /* when an A began with no mod's button selected (0 none) */
 static int active_now(void) {
     int on = __atomic_load_n(&item_use, __ATOMIC_SEQ_CST) || __atomic_load_n(&watching, __ATOMIC_SEQ_CST) || __atomic_load_n(&set_any, __ATOMIC_SEQ_CST);
     for (int i = 0; i < PAD_BUTTONS && !on; i++) on = __atomic_load_n(&press_until[i], __ATOMIC_SEQ_CST) != 0;
@@ -89,7 +93,12 @@ void hos_pad_item_use(int selected) {
 
 void hos_pad_menu_button(int slot) {
     const unsigned on = slot > 0 && slot <= MENU_BUTTONS ? (unsigned)slot : 0u;
-    if (on) __atomic_store_n(&button_at_ns, hos_now_ns(), __ATOMIC_RELEASE);
+    if (on) {
+        const int64_t now = hos_now_ns(), a_at = __atomic_exchange_n(&button_free_a_ns, 0, __ATOMIC_ACQ_REL);
+        __atomic_store_n(&button_at_ns, now, __ATOMIC_RELEASE);
+        if (!__atomic_load_n(&button_slot, __ATOMIC_ACQUIRE) && a_at && now - a_at <= MOVE_NS)
+            __atomic_add_fetch(&button_presses[on - 1], 1u, __ATOMIC_ACQ_REL);
+    }
     __atomic_store_n(&button_slot, on, __ATOMIC_SEQ_CST);
     __atomic_store_n(&button_watch, slot >= 0 ? 1u : 0u, __ATOMIC_SEQ_CST);
 }
@@ -114,6 +123,7 @@ static void menu_button_read(uint64_t *buttons) {
         __atomic_store_n(&button_ours, 1u, __ATOMIC_SEQ_CST);
         __atomic_add_fetch(&button_presses[slot - 1], 1u, __ATOMIC_ACQ_REL);
     }
+    if (!slot && !was) __atomic_store_n(&button_free_a_ns, hos_now_ns(), __ATOMIC_RELEASE);
     if (slot || __atomic_load_n(&button_ours, __ATOMIC_ACQUIRE)) *buttons &= ~a;
 }
 
