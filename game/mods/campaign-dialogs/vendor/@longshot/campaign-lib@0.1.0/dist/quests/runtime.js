@@ -18,7 +18,7 @@ export const nextStep = (q) => q.steps[stepsDone(q)] ?? null;
 export function stillNeeds(campaign, q, step, spent) {
     if (step.needs.map !== undefined && !inMap(mapNow(), step.needs.map))
         return `needs Link in ${step.needs.map}`;
-    const flags = [...(stepsDone(q) === 0 ? q.requires : []), ...step.needs.flags].filter((f) => getFlag(f) === 0);
+    const flags = [...new Set([...(stepsDone(q) === 0 ? q.requires : []), ...step.needs.flags])].filter((f) => getFlag(f) === 0);
     if (flags.length)
         return `needs ${flags.join(", ")}`;
     const away = step.needs.brought.filter((c) => getFlag(broughtFlag(c)) === 0);
@@ -81,6 +81,8 @@ function passSteps(campaign, quests) {
     return done;
 }
 function finish(campaign, step) {
+    for (const c of step.needs.brought)
+        setFlag(broughtFlag(c), 1);
     for (const f of step.sets)
         setAnyFlag(f, 1);
     for (const g of step.gives) {
