@@ -90,7 +90,7 @@ const s = styles({
   linkField: { padding: 0, border: 0 },
   linkInRow: {
     flexDirection: "row", alignItems: "center", gap: "$space.3", minSize: { height: "$row" },
-    padding: { left: 14, right: 20 }, borderRadius: "$radius", color: "$ink",
+    padding: { left: "$space.3", right: 18 }, border: 2, borderColor: "transparent", borderRadius: "$radius", color: "$ink",
     press: { background: "$hover" },
     disabled: { opacity: 0.45 },
   },

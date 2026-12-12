@@ -2043,6 +2043,8 @@ export default {
         assert.ok(lit !== null, `${l.link}: its row lit`);
         const row = game.ui.layout(lit), link = game.ui.layout(input(game, l.link).id);
         assert.deepEqual([link.x, link.width], [row.x, row.width], `${l.link}: from the row's start to its end`);
+        // (the row's fill alone: one of the link's own over it would make it brighter than a focused choice's row)
+        assert.equal(game.ui.look(input(game, l.link).id).background[3], 0, `${l.link}: no fill of its own`);
         checked++;
       }
     }
