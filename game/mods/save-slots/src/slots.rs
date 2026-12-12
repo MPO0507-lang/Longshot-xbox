@@ -626,6 +626,44 @@ mod tests {
         auto_choice(MGR, 50, AutoReq::default(), &now, auto_limit, true, |_| Some(false)).expect("chosen").slot
     }
 
+    #[test]
+    fn protected_autosave_refresh_leaves_the_manual_heap_free() {
+        manager(&(0..50).map(boot).collect::<Vec<_>>());
+        for slot in 0..12 {
+            save_into(slot, 1, 2000, true);
+        }
+        let slot = u32::try_from(auto_slot(13)).unwrap();
+        assert!(slot >= 13);
+        let rec = refresh_record(PTRS, 50, slot).unwrap();
+        assert!(!has_caption_heap(rec));
+        assert!(mem::write::<u32>(rec, l::REC_SLOT, slot));
+        assert!(mem::write::<u8>(rec, l::REC_USABLE, 0xff));
+        assert!(mem::write::<u8>(rec, l::REC_AUTOSAVE, 1));
+        let manual = choose::choose_manual(&manual_records(MGR, 50), "", -1);
+        assert_eq!(manual, 12);
+        assert!(has_caption_heap(refresh_record(PTRS, 50, manual as u32).unwrap()));
+    }
+
+    #[test]
+    fn ordinary_save_preserves_hidden_manual_saves() {
+        manager(&(0..50).map(boot).collect::<Vec<_>>());
+        for slot in 0..15 {
+            save_into(slot, u8::from(slot < 13), 2000, false);
+        }
+        let records = manual_records(MGR, 50);
+        assert_eq!(choose::choose_manual(&records, "", -1), 15);
+        assert_eq!(choose::choose_manual(&records, "", 14), 14);
+    }
+
+    #[test]
+    fn overflow_autosaves_count_toward_the_limit() {
+        manager(&(0..50).map(boot).collect::<Vec<_>>());
+        for slot in 13..19 {
+            save_into(slot, 1, 2000 + slot as u32, false);
+        }
+        assert_eq!(auto_slot(6), 13);
+    }
+
     /// #3509: 10 manual saves and 3 autosaves in the 13 records with a caption heap (made before), 37 records without
     /// one unused: the autosave takes an autosave's slot, not a record without a heap.
     #[test]

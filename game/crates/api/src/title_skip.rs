@@ -650,6 +650,8 @@ mod tests {
         reset();
         assert_eq!(skip_in(&root, Ok(Some(4)), true).state, TitleSkipState::Waiting);
         assert!(!lock().fallback, "a slot asked for may not");
+        assert_eq!(served(GRAPH, || panic!("unconfirmed card bypassed title")), None);
+        assert_eq!(state().state, TitleSkipState::Waiting);
         reset();
         let _ = std::fs::remove_dir_all(&root);
         host_sys::fake::reset();
@@ -685,6 +687,18 @@ mod tests {
             let mut raw = guest::Ctx::zeroed();
             raw.x[31] = game_core::title::fake::STACK + 0x8000;
             super::step(&mut guest::GuestCtx::new(&mut raw));
+        }
+        for settle in [true, false] {
+            let set = game_core::title::fake::game_with(true, &[(0, 13)], false);
+            changed(false);
+            if settle {
+                lock().unready = Some(Instant::now() - SETTLE);
+            } else {
+                lock().since = Some(Instant::now() - GIVE_UP);
+            }
+            run_step();
+            assert_eq!(set.get(), None, "a late selection must never be written");
+            assert_eq!(state().state, TitleSkipState::Failed);
         }
         // (a slot asked for: record 13 heapless on the list, slot 2 usable beside it)
         let set = game_core::title::fake::game_with(true, &[(0, 2), (1, 13)], false);
