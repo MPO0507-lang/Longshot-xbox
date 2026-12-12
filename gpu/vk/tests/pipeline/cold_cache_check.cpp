@@ -82,7 +82,9 @@ static std::vector<NoteRef> start_note_refs(bool) {
         refs[i].key = 1000 + i, refs[i].at = (int64_t)i, refs[i].prog = i * kProgs / refs.size(), refs[i].variant = 7;
     return refs;
 }
-static std::string pipe_notes_path() { return __FILE__; }   // (a file that is there: the notes' file is opened and closed)
+static std::string pipe_notes_path() {   // (a file that is there: the notes' file is opened and closed. Not __FILE__: ccache's
+    return repo_path("gpu/vk/tests/pipeline/cold_cache_check.cpp");   // base_dir makes it relative to the build folder)
+}
 static bool pipe_note_at(FILE* f, int64_t at, PipeNote* n) {
     if (!f) return false;
     {
