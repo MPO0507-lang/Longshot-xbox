@@ -102,7 +102,17 @@ inline Choice choose(const Hardware& h) {
     }
     // The upscaler: the one the card has hardware for, else the game's own (on every card, and what the presets were tuned
     // on). At Minimum the game's own at its lowest share is the lightest
-    if (c.tier >= 2 && h.rtx && h.dlss_built) {
+    // (an integrated GPU beside 4 threads or fewer, not a Steam Deck (which reports 4 with SMT off and has its own rule
+    // below): Minimum's 50% was 60-220 ms of GPU time a frame in Kokiri Forest on an i3-1115G4's UHD Graphics (2 cores,
+    // 4 threads, 16 GB), 3-5 fps. A third of each side is a ninth of the pixels. The game's own network has no 33% step
+    // (upscaler_rows.h kGameSteps: the renderer would snap it to 50%), so no upscaler: Off's steps hold 33%, the game's
+    // picture stretched as it comes, #3714)
+    const bool few_threads = h.integrated && h.threads > 0 && h.threads <= 4 && h.deck == gpu_clock::kNotDeck;
+    if (few_threads) {
+        c.upscaler = OFF;
+        c.resolution = RES_ULTRA_PERFORMANCE;
+        add(c, "4 threads or fewer: no upscaler at 33%");
+    } else if (c.tier >= 2 && h.rtx && h.dlss_built) {
         c.upscaler = DLSS;
         c.resolution = c.tier == 2 ? RES_PERFORMANCE : c.tier == 3 ? RES_BALANCED : RES_QUALITY;
         add(c, c.tier == 2 ? "NVIDIA RTX: DLSS Performance" : c.tier == 3 ? "NVIDIA RTX: DLSS Balanced" : "NVIDIA RTX: DLSS Quality");
@@ -118,15 +128,6 @@ inline Choice choose(const Hardware& h) {
                : h.rdna4 && !h.fsr4_built ? "the game's own upscaler (this build has no FSR 4)"
                : h.vendor == INTEL && h.xess_ready ? "the game's own upscaler (Intel XeSS is there: choose it in the Upscaler row)"
                                                    : "the game's own upscaler");
-    }
-    // (an integrated GPU beside 4 threads or fewer: Minimum's 50% was 60-220 ms of GPU time a frame in Kokiri Forest on an
-    // i3-1115G4's UHD Graphics (2 cores, 4 threads, 16 GB), 3-5 fps. A third of each side is a ninth of the pixels. The game's
-    // own network has no 33% step (upscaler_rows.h kGameSteps: the renderer would snap it to 50%), so no upscaler: Off's
-    // steps hold 33%, the game's picture stretched as it comes, #3714)
-    if (h.integrated && h.threads > 0 && h.threads <= 4) {
-        c.upscaler = OFF;
-        c.resolution = RES_ULTRA_PERFORMANCE;
-        add(c, "4 threads or fewer: no upscaler at 33%");
     }
     // (the Steam Deck, LCD and OLED alike: the row at 100% of its Output resolution, which is what Deck players pick by
     // hand. Minimum's 50% is 640x400 on the Deck's 1280x800 screen, which Deck players read as a blurry game and work
@@ -160,6 +161,9 @@ inline Choice choose(const Hardware& h) {
 //   start_facts and its auto_steps/auto_tuned clearing), so a Deck that had stepped its row by the old rule gets the row
 //   this rule picks. What this change makes harmless is the outcome, not the cost: the row is the menu's 100% whatever the
 //   screen is (choose below, and the docked arms in gpu/vk/tests/settings/auto_settings.cpp).
+// - not the thread count: an integrated GPU on 4 threads or fewer that already chose by the old rule keeps its Game's own
+//   at 50% until its hardware changes or its player sets the Quality preset row to another preset and back to Auto, which
+//   chooses again and gives Off at 33% (#3714)
 // - not which Deck it is, not even being a Deck: a Deck that already has settings for its hardware is not made to choose
 //   again by this change. So a Deck that picked Auto before it existed keeps the row it was given until its hardware
 //   changes or its player sets the Quality preset row to another preset and back to Auto, which chooses again. A player who

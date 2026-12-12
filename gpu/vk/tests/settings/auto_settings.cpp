@@ -58,12 +58,21 @@ TEST_CASE("Auto (this PC) chooses by the card") {
     expect(c.resolution == 0, "an integrated GPU beside 8 threads: Minimum's own Render resolution");
     igpu.threads = 4, igpu.ram_mb = 16122;
     c = choose(igpu);
-    expect(c.tier == 1 && c.resolution == RES_ULTRA_PERFORMANCE && std::strstr(c.why, "33%"),
-           "an integrated GPU beside 4 threads (i3-1115G4's UHD Graphics): 33%");
+    expect(c.tier == 1 && c.upscaler == OFF && c.resolution == RES_ULTRA_PERFORMANCE && std::strstr(c.why, "33%"),
+           "an integrated GPU beside 4 threads (i3-1115G4's UHD Graphics): Off at 33%");
+    expect(!std::strstr(c.why, "game's own upscaler"), "the 4-thread choice logs one upscaler, not the game's own as well");
     // (#3714: the renderer snaps a share the upscaler has no step for, the game's own network's steps stop at 50%: the choice
     // must be a pair the Render resolution row holds as it is, or the log says 33% and the game runs 50%)
     expect(ur::snap(c.upscaler, c.resolution) == c.resolution,
            "the 33% choice is a step of the upscaler it comes with (not snapped to 50%)");
+
+    // (a Steam Deck with SMT off reports 4 threads: its own rule, the game's own at 100%, not Off)
+    Hardware deck4;
+    deck4.vendor = AMD, deck4.integrated = true, deck4.handheld = true, deck4.deck = gpu_clock::kDeckLcd, deck4.threads = 4;
+    deck4.vram_mb = 6144, deck4.screen_w = 1280, deck4.screen_h = 800;
+    c = choose(deck4);
+    expect(c.upscaler == GAME && c.resolution == RES_FULL && !std::strstr(c.why, "33%"),
+           "a Steam Deck reporting 4 threads: the game's own at 100%, not Off at 33%");
 
     Hardware deck;
     deck.vendor = AMD, deck.handheld = true, deck.vram_mb = 1024, deck.screen_w = 1280, deck.screen_h = 800;

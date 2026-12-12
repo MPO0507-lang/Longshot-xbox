@@ -307,7 +307,8 @@ pub fn auto_chooses(first: bool, preset: i64, fingerprint: u64, auto_for: u64, a
 /// `res` the Render resolution now; `None`: nothing to move.
 #[must_use]
 pub fn auto_resolution_for(auto: AutoChoice, running: i64, res: i64) -> Option<i64> {
-    if !(1..=5).contains(&auto.tier) || auto.upscaler == up::GAME || auto.resolution == 0 {
+    // (Off and the game's own never fall back: nothing is missing, so a step the tuning made to the tier's own share stays)
+    if !(1..=5).contains(&auto.tier) || auto.upscaler == up::GAME || auto.upscaler == up::OFF || auto.resolution == 0 {
         return None;
     }
     let own = usize::try_from(auto.tier - 1).ok().and_then(|i| PRESETS.get(i)).map_or(0, |r| r[0]);
@@ -542,6 +543,10 @@ mod tests {
         assert_eq!(auto_resolution_for(low, up::GAME, snap_render(up::FSR4, 4)), Some(2));
         let own = AutoChoice { tier: 3, upscaler: up::GAME, resolution: 0 };
         assert_eq!(auto_resolution_for(own, up::GAME, 1), None, "the game's own chosen: as it is");
+        // (an integrated GPU beside 4 threads: Off at 33%, the tuning stepped it to Minimum's 50%: not undone as a fallback)
+        let off = AutoChoice { tier: 1, upscaler: up::OFF, resolution: 6 };
+        assert_eq!(auto_resolution_for(off, up::OFF, 4), None, "Off chosen, tuned up to 50%: kept");
+        assert_eq!(auto_resolution_for(off, up::OFF, 6), None, "Off chosen at 33%: as it is");
     }
 
     #[test]
