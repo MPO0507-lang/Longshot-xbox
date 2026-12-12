@@ -189,6 +189,36 @@ const MAP_ICON_STEM: &str = "MapIcon";
 struct MapIconSet {
     raw: HashMap<String, (content::textures::Brti, Vec<u8>)>,
     decoded: HashMap<String, (u32, u32, Vec<u8>)>,
+    /// The bytes of `decoded`'s pixels.
+    decoded_bytes: usize,
+}
+
+/// The largest side of a map icon decoded: the mods' UI shows no image over it, so a larger one is never decoded.
+const MAP_ICON_SIDE: u32 = api::services::images::IMAGE_SIDE;
+/// The most bytes of decoded map icons kept; an icon decoded past it is made again at each ask.
+const MAP_ICONS_DECODED_BYTES: usize = api::services::images::IMAGES_BYTES;
+
+impl MapIconSet {
+    /// The icon `name` decoded by `decode` (its texture and data), kept while the budget allows.
+    fn icon(
+        &mut self,
+        name: &str,
+        decode: impl FnOnce(&content::textures::Brti, &[u8]) -> Result<(u32, u32, Vec<u8>), String>,
+    ) -> Result<(u32, u32, Vec<u8>), String> {
+        if let Some((w, h, px)) = self.decoded.get(name) {
+            return Ok((*w, *h, px.clone()));
+        }
+        let (t, data) = self.raw.get(name).ok_or_else(|| "the game has no map icon of that name".to_owned())?;
+        if t.width > MAP_ICON_SIDE || t.height > MAP_ICON_SIDE {
+            return Err(format!("its icon is {} x {} pixels: larger than the mods' UI shows", t.width, t.height));
+        }
+        let (w, h, px) = decode(t, data)?;
+        if self.decoded_bytes + px.len() <= MAP_ICONS_DECODED_BYTES {
+            self.decoded_bytes += px.len();
+            self.decoded.insert(name.to_owned(), (w, h, px.clone()));
+        }
+        Ok((w, h, px))
+    }
 }
 
 static MAP_ICONS: Mutex<Option<Result<MapIconSet, String>>> = Mutex::new(None);
@@ -229,7 +259,7 @@ fn read_map_icons() -> Result<MapIconSet, String> {
         kept >> 10,
         t0.elapsed().as_secs_f64() * 1e3
     ));
-    Ok(MapIconSet { raw, decoded: HashMap::new() })
+    Ok(MapIconSet { raw, decoded: HashMap::new(), decoded_bytes: 0 })
 }
 
 /// The game's item icons for `<Icon item>`, its map pictures for `<Image map>` and its map icons for `<Icon mapIcon>`
@@ -264,13 +294,7 @@ impl api::services::host::ItemIcons for ItemIcons {
             Ok(set) => set,
             Err(why) => return Err(why.clone()),
         };
-        if let Some((w, h, px)) = set.decoded.get(name) {
-            return Ok((*w, *h, px.clone()));
-        }
-        let (t, data) = set.raw.get(name).ok_or_else(|| "the game has no map icon of that name".to_owned())?;
-        let (w, h, px) = decode_waiting(t, data, "its icon")?;
-        set.decoded.insert(name.to_owned(), (w, h, px.clone()));
-        Ok((w, h, px))
+        set.icon(name, |t, data| decode_waiting(t, data, "its icon"))
     }
 }
 
@@ -519,6 +543,54 @@ mod tests {
             mod_id: "a/pack".into(),
             stamp: (10, stamp),
         }
+    }
+
+    fn icon_set(sides: &[(&str, u32)]) -> MapIconSet {
+        let raw = sides
+            .iter()
+            .map(|&(name, side)| {
+                let t = content::textures::Brti {
+                    name: name.into(),
+                    format: 0,
+                    width: side,
+                    height: side,
+                    levels: 1,
+                    kind: content::textures::Kind::Plain2d,
+                    data: 0,
+                    size: 0,
+                    gobs: 0,
+                };
+                (name.to_owned(), (t, Vec::new()))
+            })
+            .collect();
+        MapIconSet { raw, decoded: HashMap::new(), decoded_bytes: 0 }
+    }
+
+    #[test]
+    fn a_map_icon_over_the_uis_side_is_refused_before_it_is_decoded() {
+        let mut set = icon_set(&[("MapIconBig", MAP_ICON_SIDE + 1), ("MapIconOk", 8)]);
+        let decode =
+            |t: &content::textures::Brti, _: &[u8]| Ok((t.width, t.height, vec![0; (t.width * t.height * 4) as usize]));
+        let never = |_: &content::textures::Brti, _: &[u8]| -> Result<_, String> { panic!("decoded") };
+        assert!(set.icon("MapIconBig", never).unwrap_err().contains("larger"));
+        assert!(set.decoded.is_empty() && set.decoded_bytes == 0);
+        assert_eq!(set.icon("MapIconOk", decode).unwrap().0, 8);
+        assert_eq!(set.decoded_bytes, 8 * 8 * 4);
+        assert!(set.icon("MapIconOk", never).is_ok(), "the second ask is the kept one");
+    }
+
+    #[test]
+    fn the_decoded_map_icons_stay_within_their_budget() {
+        let side = 1024; // 4 MiB each
+        let names: Vec<String> = (0..6).map(|i| format!("MapIcon{i}")).collect();
+        let mut set = icon_set(&names.iter().map(|n| (n.as_str(), side)).collect::<Vec<_>>());
+        let decode =
+            |t: &content::textures::Brti, _: &[u8]| Ok((t.width, t.height, vec![0; (t.width * t.height * 4) as usize]));
+        for n in &names {
+            assert!(set.icon(n, decode).is_ok(), "an icon past the budget is still answered");
+        }
+        assert!(set.decoded_bytes <= MAP_ICONS_DECODED_BYTES);
+        assert_eq!(set.decoded.len(), MAP_ICONS_DECODED_BYTES / (1024 * 1024 * 4));
     }
 
     #[test]
