@@ -70,10 +70,12 @@ int rh_usb_speaker(int want, int gain) { vib_want = want, vib_gain = gain; retur
 /* the vibration over Bluetooth: whether the pad's reports can carry the speaker, and what was written to them */
 static int bt_ready, bt_frames;
 static float bt_peak;
+static FILE *bt_dump_file;
 int rh_bt_speaker_ready(void *pad) { return pad && bt_ready; }
 static int bt_jack_told = -1;   /* (what the vibration was told of a Bluetooth pad's jack) */
 void rh_bt_jack(const void *pad, int plugged) { (void)pad; bt_jack_told = plugged; }
 void rh_bt_speaker_write(const float *mono, int frames) {
+    if (bt_dump_file) CHECK(fwrite(mono, sizeof(float), (size_t)frames, bt_dump_file) == (size_t)frames);
     for (int i = 0; i < frames; i++)
         if (fabsf(mono[i]) > bt_peak) bt_peak = fabsf(mono[i]);
     bt_frames += frames;
@@ -121,8 +123,25 @@ static uint32_t fill_now(void) { return ring_fill(); }
 
 int main(int argc, char **argv) {
     int pad_a, pad_b;
-    CHECK(argc == 2);
+    CHECK(argc == 2 || (argc == 4 && !strcmp(argv[1], "bt_dump")));
     routes_default();
+    if (!strcmp(argv[1], "bt_dump")) {   /* host bt_write() samples at 50% and 100% for combined gain check with RenHDrum */
+        bt_ready = 1;
+        for (int k = 0; k < 2; k++) {
+            menu_volume = k == 0 ? 50 : 100;
+            hos_pad_speaker_pad(&pad_a, 0);
+            InterlockedExchange(&test_left, 0);
+            CHECK(hos_pad_speaker_active());
+            bt_dump_file = fopen(argv[2 + k], "wb");
+            CHECK(bt_dump_file != NULL);
+            tone_phase = 0.0;
+            tone(2000.0, 0.25f, 4800);
+            CHECK(fclose(bt_dump_file) == 0);
+            bt_dump_file = NULL;
+        }
+        hos_pad_speaker_forget(&pad_a);
+        return 0;
+    }
     /* (play and legacy: the Speaker volume at 100, the mixer's own level) */
     if (!strcmp(argv[1], "play") || !strcmp(argv[1], "legacy")) menu_volume = 100;
     if (!strcmp(argv[1], "wrap")) {
