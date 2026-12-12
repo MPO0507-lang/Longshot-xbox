@@ -356,6 +356,36 @@ mod tests {
     }
 
     #[test]
+    fn a_retry_can_save_after_a_discarded_write() {
+        let mut s = Save::default();
+        s.ask();
+        told(&mut s, 0);
+        // The host opened progress.sav but discarded the write. Its number never becomes done.
+        look(&mut s, HOLD_NS, saves(1, 0, 0));
+        look(&mut s, WAIT_NS, saves(1, 0, 0));
+        assert_eq!(s.at, At::Failed(Why::Other));
+
+        // Storage is writable again. No other save has committed in the meantime.
+        let retry = 60_000_000_000;
+        s.ask();
+        let mut requested = false;
+        s.step(
+            retry,
+            saves(1, 0, 0),
+            || None,
+            || {
+                requested = true;
+                true
+            },
+        );
+        assert!(requested, "the retry never reached the save manager");
+        look(&mut s, retry + 1, saves(2, 0, 0));
+        assert_eq!(s.state(), 1);
+        look(&mut s, retry + 2, saves(2, 2, retry + 2));
+        assert_eq!((s.run, s.at), (2, At::Saved));
+    }
+
+    #[test]
     fn only_the_pause_menu_blocks_a_save_by_pause_type() {
         for kind in PauseType::ALL {
             let menu = matches!(kind, PauseType::PreGame | PauseType::Game | PauseType::PostGame);
