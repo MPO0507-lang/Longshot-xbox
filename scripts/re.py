@@ -25,6 +25,7 @@ import sqlite3
 import struct
 import subprocess
 import sys
+import tempfile
 from collections import deque
 from pathlib import Path
 
@@ -108,20 +109,21 @@ def load(facts, db_path, meta):
     """The facts' files (`longshot-builder dev facts`) in `facts` loaded into a new SQLite file at `db_path`."""
     db_path = Path(db_path)
     db_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = db_path.with_suffix(".tmp")
-    if tmp.exists():
-        tmp.unlink()
-    db = sqlite3.connect(tmp)
-    db.executescript(SCHEMA)
-    for table, kinds in FILES.items():
-        n = len(kinds)
-        marks = ",".join("?" * n)
-        db.executemany(f"INSERT INTO {table} VALUES ({marks})", rows(Path(facts) / f"{table}.tsv", kinds))
-    db.executemany("INSERT INTO meta VALUES (?, ?)", sorted(meta.items()))
-    db.executescript(INDEXES)
-    db.commit()
-    db.close()
-    os.replace(tmp, db_path)
+    with tempfile.TemporaryDirectory(prefix="index-", dir=db_path.parent) as own:   # (this run's own, put in place whole)
+        tmp = Path(own) / db_path.name
+        db = sqlite3.connect(tmp)
+        try:
+            db.executescript(SCHEMA)
+            for table, kinds in FILES.items():
+                n = len(kinds)
+                marks = ",".join("?" * n)
+                db.executemany(f"INSERT INTO {table} VALUES ({marks})", rows(Path(facts) / f"{table}.tsv", kinds))
+            db.executemany("INSERT INTO meta VALUES (?, ?)", sorted(meta.items()))
+            db.executescript(INDEXES)
+            db.commit()
+        finally:
+            db.close()
+        os.replace(tmp, db_path)
     return db_path
 
 
@@ -667,18 +669,23 @@ def run(a):
     if a.cmd == "index":
         bid = build_id(a.image)
         dest = data_root() / bid[:16]
-        facts = Path(a.facts) if a.facts else dest / "facts"
         meta = {"image": str(Path(a.image).resolve()), "build": bid}
-        if not a.facts:   # (what these facts are of, for function_map/update_map.py; --facts' own image is not known)
-            meta["image_sha256"] = image_digest(a.image)
-            done = subprocess.run([find_builder(a.builder), "dev", "facts", "--image", a.image, "--out", str(facts)])
-            if done.returncode:
-                raise Failed("longshot-builder dev facts failed")
-            if image_digest(a.image) != meta["image_sha256"]:
-                raise Failed("the image changed while its facts were made (a build?): index again")
         if a.work:
             meta["work"] = str(Path(a.work).resolve())
-        db = load(facts, dest / "index.sqlite", meta)
+        if a.facts:   # (of what image is not known: no image_sha256)
+            db = load(a.facts, dest / "index.sqlite", meta)
+        else:
+            # (the facts in a folder of this run's own: another image of the same build may be indexed at the same time; and
+            # what they are of, for function_map/update_map.py)
+            meta["image_sha256"] = image_digest(a.image)
+            dest.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(prefix="facts-", dir=dest) as facts:
+                done = subprocess.run([find_builder(a.builder), "dev", "facts", "--image", a.image, "--out", facts])
+                if done.returncode:
+                    raise Failed("longshot-builder dev facts failed")
+                if image_digest(a.image) != meta["image_sha256"]:
+                    raise Failed("the image changed while its facts were made (a build?): index again")
+                db = load(facts, dest / "index.sqlite", meta)
         (data_root() / "current").write_text(str(db), encoding="utf-8")
         ix = Index(db)
         counts = {t: ix.q(f"SELECT COUNT(*) FROM {t}")[0][0] for t in FILES}
