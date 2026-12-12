@@ -2353,7 +2353,10 @@ import log from "longshot/log";
 import settings from "longshot/settings";
 let n = 0;
 update.on(() => {
-  if (++n === 1) log.info(`heart_protection ${settings.get("system/cheats:heart_protection")}`);
+  if (++n === 1) {
+    log.info(`heart_protection ${settings.get("system/cheats:heart_protection")}`);
+    log.info(`movement_speed ${settings.get("system/cheats:movement_speed")}`);
+  }
   if (n !== 2) return;
   // (an own id the mod declared reads its game name's row, none here; one it did not is read as it is written)
   read.row("ActorInfo", ":Seed1").then((row) => log.info(row === null ? "Seed1 declared" : "Seed1 not declared"), () => {});
@@ -2440,6 +2443,12 @@ export default {
     await game.frames(2);
     assert.ok(said(game, "heart_protection true"), "after fresh()");
   },
+  "a system mod's setting given before the start reads as given (cheats' movement_speed)": async (game, assert) => {
+    game.systemMod("cheats").setSetting("movement_speed", 2);
+    game.enterMap("test-field");
+    await game.frames(2);
+    assert.ok(said(game, "movement_speed 2"), JSON.stringify(game.logs.map((l) => l.text)));
+  },
   "turned off and on in the same game: the stage is not run again": async (game, assert) => {
     game.enterMap("test-field");
     await game.frames(1);
@@ -2457,7 +2466,7 @@ export default {
     let manifest = r#"{ "id": "local/t", "name": "T", "version": "0.1.0", "api": "0.1", "runtime": "js",
   "entry": "src/main.js", "content": "src/content.js", "multiplayer": "all",
   "permissions": ["state.read", "content.add", "content.read", "settings.read"], "dependencies": ["system/cheats"],
-  "reads": ["system/cheats:heart_protection"],
+  "reads": ["system/cheats:heart_protection", "system/cheats:movement_speed"],
   "settings": [
     { "id": "warn_at", "type": "slider", "label": "Warn at", "min": 1, "max": 10, "step": 1, "default": 1 },
     { "id": "seed", "type": "slider", "label": "Seed", "min": 1, "max": 10, "step": 1, "default": 1, "restart": true },
@@ -2478,7 +2487,7 @@ for (const k of ["seed", "warn_at", "pick", "mode"]) {
     let r = run_dir(&s, None);
     let failed: Vec<String> =
         r.tests.iter().filter(|t| t.status != Status::Passed).map(|t| format!("{}: {}", t.name, t.message)).collect();
-    assert_eq!(r.tests.len(), 7, "{r:#?}");
+    assert_eq!(r.tests.len(), 8, "{r:#?}");
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
