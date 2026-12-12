@@ -111,8 +111,10 @@ pub(crate) enum Reason {
     /// game's image.
     Stack,
     /// A value the hook reads for the kernel lies where the routine writes before it would read it.
+    #[cfg_attr(not(test), allow(dead_code, reason = "used by offline hooks"))]
     Overlap,
     /// The module's data a kernel follows may have been changed by a code mod (or the host cannot tell).
+    #[cfg_attr(not(test), allow(dead_code, reason = "used by offline hooks"))]
     Patched,
     /// An ExeFS patch of the build may write the code the piece stands in for (or the host cannot tell).
     Code,

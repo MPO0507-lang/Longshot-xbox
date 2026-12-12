@@ -1,8 +1,7 @@
 //! The physics kernels (`kernels/physics_*.c`, C written from the specs in docs/dev/reference/native-physics/)
 //! compiled into this crate, so they reach the game inside `liblongshot_rs.a` with the Rust that calls them.
 //!
-//! One file a kit ([`KERNELS`]): a piece is dropped by taking its file out of the list (with its module in `src/`, its
-//! line in `src/lib.rs`'s `ENGINE` and its site), the others untouched. Plain C (gnu11) that needs no runtime: SSE and
+//! One file a kit ([`KERNELS`] for the game, [`OFFLINE`] for the remaining pieces). Plain C (gnu11) that needs no runtime: SSE and
 //! AVX intrinsics, MXCSR read and put back. No contraction of products into sums (the specs round each product apart
 //! from its sum), no strict aliasing (the kernels read guest bytes through casts).
 //!
@@ -20,30 +19,31 @@
 //! intrinsics). The no-contraction rule stays (`-ffp-contract=off` after it). A new kernel that writes MXCSR goes in
 //! [`FENV`] or carries the pragma.
 
-/// The kernels, one a kit: the convex vertex box, the world box, the body box update, the contact set-up, the EPA
-/// points box, the support point, the relative placement, the triangle set-up.
-const KERNELS: &[&str] = &[
-    "kernels/physics_vbox.c",
+/// The game's kernels: the convex vertex box and the EPA points box.
+const KERNELS: &[&str] = &["kernels/physics_vbox.c", "kernels/physics_epabox.c"];
+/// The kernels exercised by offline tests.
+const OFFLINE: &[&str] = &[
     "kernels/physics_worldbox.c",
     "kernels/physics_bodybox.c",
     "kernels/physics_contact.c",
-    "kernels/physics_epabox.c",
     "kernels/physics_support.c",
     "kernels/physics_relxf.c",
     "kernels/physics_triangle.c",
 ];
 
-/// The kernels of [`KERNELS`] that write MXCSR without `#pragma STDC FENV_ACCESS ON`, compiled with
+/// The kernels that write MXCSR without `#pragma STDC FENV_ACCESS ON`, compiled with
 /// `-ffp-model=strict` (the crate's rule above): the convex vertex box, the body box update, the relative placement.
 const FENV: &[&str] = &["kernels/physics_vbox.c", "kernels/physics_bodybox.c", "kernels/physics_relxf.c"];
 
 fn main() {
-    let (fenv, plain): (Vec<&str>, Vec<&str>) = KERNELS.iter().copied().partition(|k| FENV.contains(k));
-    assert_eq!(fenv.len(), FENV.len(), "every FENV kernel is one of KERNELS");
+    let fake = std::env::var_os("CARGO_FEATURE_FAKE").is_some();
+    let offline = if fake { OFFLINE } else { &[] };
+    let (fenv, plain): (Vec<&str>, Vec<&str>) = KERNELS.iter().chain(offline).copied().partition(|k| FENV.contains(k));
     let mut b = build(false);
     b.files(plain);
-    // (the interfaces' sizes and offsets, which the Rust side is checked against: src/ffi.rs)
-    b.file("kernels/layout.c");
+    if fake {
+        b.file("kernels/layout.c");
+    }
     println!("cargo:rerun-if-changed=kernels");
     b.compile("physics_kernels");
     build(true).files(fenv).compile("physics_kernels_fenv");

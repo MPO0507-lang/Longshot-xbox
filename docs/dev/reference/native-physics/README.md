@@ -1,5 +1,7 @@
 # Native physics: routines of the narrow phase, the solver and the broadphase boxes
 
+The `BRIEF*` and `*-as-given*` files stay as given to record what each kernel writer received, and each kit's `SPEC.md` and `INTERFACE.md` are the current reference.
+
 Two routines of the game's physics run on host kernels behind `HOS_NATIVE_PHYSICS`: the box of a convex vertex set and
 the box of the EPA's points. Six more kernels remain available for offline checks. Each kernel was written from a
 behavioural spec, and each hook answers a whole function and hands back only what a caller can see. The kernels are in `game/crates/physics/kernels/`.

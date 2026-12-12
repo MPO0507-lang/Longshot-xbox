@@ -38,6 +38,7 @@ pub const VBOX_WHY: [&str; 6] = [
 // ---- physics_worldbox.h: the oriented box's world box ----
 
 #[repr(C)]
+#[cfg(test)]
 pub struct WorldBoxCall {
     pub shape: u64,
     pub transform: u64,
@@ -62,12 +63,17 @@ pub const WORLDBOX_WHY: [&str; 4] = [
 // ---- physics_bodybox.h: the body box update ----
 
 /// `PHYSICS_BODYBOX_SHAPE_*`: which box routine the shape's type names.
+#[cfg(test)]
 pub const SHAPE_OTHER: u32 = 0;
+#[cfg(test)]
 pub const SHAPE_CONVEX: u32 = 1;
+#[cfg(test)]
 pub const SHAPE_BOX: u32 = 2;
+#[cfg(test)]
 pub const SHAPE_SEGMENT: u32 = 3;
 
 #[repr(C)]
+#[cfg(test)]
 pub struct BodyBoxCall {
     pub context: u64,
     pub motion: u64,
@@ -85,6 +91,7 @@ pub struct BodyBoxCall {
 }
 
 /// `PHYSICS_BODYBOX_QC`: the Arm's cumulative saturation flag (FPSR bit 27), which the lift keeps.
+#[cfg(test)]
 pub const BODYBOX_QC: u32 = 0x0800_0000;
 
 pub const BODYBOX_WHY: [&str; 8] = [
@@ -101,6 +108,7 @@ pub const BODYBOX_WHY: [&str; 8] = [
 // ---- physics_contact.h: the contact set-up ----
 
 #[repr(C)]
+#[cfg(test)]
 pub struct ContactCall {
     pub step: u64,
     pub manifold: u64,
@@ -126,16 +134,20 @@ pub struct ContactCall {
 /// One store of a done call: `len` bytes from `bytes[off]` to guest `at`.
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
+#[cfg(test)]
 pub struct ContactStore {
     pub at: u64,
     pub len: u32,
     pub off: u32,
 }
 
+#[cfg(test)]
 pub const CONTACT_MAX_STORES: usize = 16;
+#[cfg(test)]
 pub const CONTACT_STORE_BYTES: usize = 1024;
 
 #[repr(C)]
+#[cfg(test)]
 pub struct ContactOut {
     pub nstores: c_int,
     pub store: [ContactStore; CONTACT_MAX_STORES],
@@ -177,6 +189,7 @@ pub const EPABOX_WHY: [&str; 4] = [
 // ---- physics_support.h: the small convex support point ----
 
 #[repr(C)]
+#[cfg(test)]
 pub struct SupportTables {
     pub padding_block: u64,
     pub round_block: u64,
@@ -186,6 +199,7 @@ pub struct SupportTables {
 }
 
 #[repr(C)]
+#[cfg(test)]
 pub struct SupportCall {
     pub descriptor: u64,
     pub direction: u64,
@@ -207,6 +221,7 @@ pub const SUPPORT_WHY: [&str; 5] = [
 // ---- physics_relxf.h: the relative placement ----
 
 #[repr(C)]
+#[cfg(test)]
 pub struct RelXfCall {
     pub result: u64,
     pub reference: u64,
@@ -227,6 +242,7 @@ pub const RELXF_WHY: [&str; 5] = [
 // ---- physics_triangle.h: the triangle set-up ----
 
 #[repr(C)]
+#[cfg(test)]
 pub struct TriangleCall {
     pub work: u64,
     pub shape: u64,
@@ -249,12 +265,18 @@ pub const NO_REASON: &str = "(a code the kernel does not list)";
 
 unsafe extern "C" {
     pub fn physics_vbox(call: *const VBoxCall, raised: *mut u32) -> c_int;
+    #[cfg(test)]
     pub fn physics_worldbox(call: *const WorldBoxCall, raised: *mut u32) -> c_int;
+    #[cfg(test)]
     pub fn physics_bodybox(call: *const BodyBoxCall, raised: *mut u32) -> c_int;
+    #[cfg(test)]
     pub fn physics_contact(call: *const ContactCall, o: *mut ContactOut, why: *mut c_int) -> c_int;
     pub fn physics_epabox(call: *const EpaBoxCall, raised: *mut u32) -> c_int;
+    #[cfg(test)]
     pub fn physics_support(call: *const SupportCall, raised: *mut u32) -> c_int;
+    #[cfg(test)]
     pub fn physics_relxf(call: *const RelXfCall, raised: *mut u32) -> c_int;
+    #[cfg(test)]
     pub fn physics_triangle(call: *const TriangleCall, raised: *mut u32) -> c_int;
     #[cfg(test)]
     static physics_layout: [u64; LAYOUT_WORDS];

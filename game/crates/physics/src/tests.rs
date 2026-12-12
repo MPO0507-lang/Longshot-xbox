@@ -542,6 +542,38 @@ fn the_switch_installs_only_measured_gains() {
     assert!(crate::callbacks().is_empty(), "another build: no hook");
 }
 
+fn epabox_with_no_points_writes_only_the_initial_box(count: i32) {
+    let _g = test_start(Mode::On);
+    let mut c = epabox_call();
+    let page_end = HEAP + 0x1_0000;
+    let points = page_end - 12;
+    let point = f32s(&[1.0, 2.0, 3.0]);
+    fake::write(points, &point);
+    // The fake host represents a decommitted page by leaving it unmapped.
+    assert!(host_sys::mem::range(page_end, 1).is_none());
+    c.x[0] = page_end;
+    c.x[1] = u64::from(count as u32);
+    c.x[2] = page_end;
+    let given = c.clone_regs();
+    assert_eq!(run("physics.epaBox", &mut c), 1);
+    let lower = 1.0e30_f32;
+    assert_eq!(fake::read(BOX, 32), f32s(&[lower, lower, lower, lower, -lower, -lower, -lower, -lower]));
+    assert_eq!(fake::read(points, 12), point);
+    assert_eq!(fake::marks(), [(BOX, 32)]);
+    same_but_result("physics.epaBox", &given, &c);
+    assert_eq!((c.x[0], c.fpsr), (given.x[0], given.fpsr));
+}
+
+#[test]
+fn epabox_zero_count_leaves_the_page_after_the_points_untouched() {
+    epabox_with_no_points_writes_only_the_initial_box(0);
+}
+
+#[test]
+fn epabox_negative_count_leaves_the_page_after_the_points_untouched() {
+    epabox_with_no_points_writes_only_the_initial_box(-1);
+}
+
 #[test]
 fn each_hook_writes_its_kernels_bytes_and_hands_back_only_its_result() {
     for (site, piece, make, kernel) in CASES {

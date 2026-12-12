@@ -5000,6 +5000,7 @@ dependencies = [
  "host-sys",
  "native-build",
  "native-hook",
+ "physics",
 ]
 
 [[package]]

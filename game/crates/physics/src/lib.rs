@@ -46,18 +46,24 @@
 //! piece ([`stats`]); in check mode the first mismatch's detail.
 #![allow(unsafe_code)]
 
+#[cfg(all(test, feature = "fake"))]
 mod bodybox;
+#[cfg(all(test, feature = "fake"))]
 mod contact;
 mod epabox;
 mod ffi;
 mod layout;
+#[cfg(all(test, feature = "fake"))]
 mod relxf;
 mod shadow;
 mod stats;
+#[cfg(all(test, feature = "fake"))]
 mod support;
+#[cfg(all(test, feature = "fake"))]
 mod triangle;
 mod vbox;
 mod whole;
+#[cfg(all(test, feature = "fake"))]
 mod worldbox;
 
 use core::sync::atomic::{AtomicU8, Ordering::Relaxed};
@@ -147,7 +153,7 @@ const ENGINE: &[(&str, SiteFn)] = &[("physics.vertexBox", vbox::on_vbox), ("phys
 
 /// The pieces whose hooks are kept for tests. Their site rows are absent so the lift adds no flag check. A piece moved
 /// to [`ENGINE`] names its code first (its `Whole::stock`).
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub(crate) const UNWIRED: &[(&str, SiteFn, &str)] = &[
     ("physics.bodyBox", bodybox::on_bodybox, "off: timed with faulting stream reads, its non-faulting probes untimed"),
     ("physics.contact", contact::on_contact, "declines every call in play (contact modifiers or point count), off"),
@@ -260,6 +266,7 @@ impl Image {
 
 /// The resolver of the ranges a routine writes: as [`range`], and null when any byte lies in the game's loaded image.
 /// The same on the plain path and in check mode.
+#[cfg(test)]
 extern "C" fn store<const CHECK: bool>(a: u64, n: u64) -> *mut core::ffi::c_void {
     if in_image(a, n) {
         return core::ptr::null_mut();
@@ -299,17 +306,20 @@ pub(crate) fn read<const CHECK: bool, const FRAMED: bool, const N: usize>(a: u64
 }
 
 #[inline]
+#[cfg(test)]
 pub(crate) fn read64<const CHECK: bool, const FRAMED: bool>(a: u64) -> Option<u64> {
     read::<CHECK, FRAMED, 8>(a).map(u64::from_le_bytes)
 }
 
 #[inline]
+#[cfg(test)]
 pub(crate) fn read32<const CHECK: bool, const FRAMED: bool>(a: u64) -> Option<u32> {
     read::<CHECK, FRAMED, 4>(a).map(u32::from_le_bytes)
 }
 
 /// The plain path of [`probe`]: `host_sys::mem::copy_out`, which never faults and commits no page, refused below
 /// guest 0x100000 as `hook_read` refuses it.
+#[cfg(test)]
 fn copy_probe(a: u64, out: &mut [u8]) -> bool {
     a >= 0x10_0000 && host_sys::mem::copy_out(a, out)
 }
@@ -318,16 +328,19 @@ fn copy_probe(a: u64, out: &mut [u8]) -> bool {
 /// faulting. `None` where it cannot be copied; the call then declines and the lifted routine reads (or does not read)
 /// those bytes itself.
 #[inline]
+#[cfg(test)]
 pub(crate) fn probe<const CHECK: bool, const FRAMED: bool, const N: usize>(a: u64) -> Option<[u8; N]> {
     load::<CHECK, FRAMED, N>(a, copy_probe)
 }
 
 #[inline]
+#[cfg(test)]
 pub(crate) fn probe64<const CHECK: bool, const FRAMED: bool>(a: u64) -> Option<u64> {
     probe::<CHECK, FRAMED, 8>(a).map(u64::from_le_bytes)
 }
 
 #[inline]
+#[cfg(test)]
 pub(crate) fn probe32<const CHECK: bool, const FRAMED: bool>(a: u64) -> Option<u32> {
     probe::<CHECK, FRAMED, 4>(a).map(u32::from_le_bytes)
 }

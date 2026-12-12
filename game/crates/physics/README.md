@@ -8,9 +8,8 @@ See [Native physics](../../../docs/dev/reference/native-physics/README.md) for t
 - `kernels/`: the kernels, C written from the specs, one file a kit (`physics_vbox.c`, `physics_worldbox.c`,
   `physics_bodybox.c`, `physics_contact.c`, `physics_epabox.c`, `physics_support.c`, `physics_relxf.c`,
   `physics_triangle.c`), each with its interface header (the call's arguments and results by meaning). `build.rs`
-  compiles them with `cc` (clang and the game's CPU level by `native-build`, gnu11, no contraction, no strict aliasing)
-  into this crate, so they reach the game inside `liblongshot_rs.a`; `kernels/layout.c` measures the interfaces for
-  `src/ffi.rs`'s test.
+  compiles both wired kernels with `cc` (clang and the game's CPU level by `native-build`, gnu11, no contraction, no
+  strict aliasing). The `fake` feature adds the unwired kernels, hooks and `kernels/layout.c` for the game-free tests.
 - `src/lib.rs`: the switch, `HOS_AB`, the float-mode gate, the guest-memory resolvers the kernels are given (the
   routine's own frame refused; outputs outside the game's loaded image), and `callbacks()`, the engine callbacks
   `game_core::engine` installs at start from `ENGINE`, and `end()` at the close. `HOS_NATIVE_PHYSICS=0` installs no
