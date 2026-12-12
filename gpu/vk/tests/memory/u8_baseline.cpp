@@ -19,6 +19,7 @@ static struct { bool index_uint8 = false; } dev;
 constexpr uint64_t kPage = 0x10000;   // (the page compared: guest 0x10000000)
 struct Pool {   // (what the comparison asks of a pool; u8_captured's own bytes are import_reach's)
     uint64_t lo = kPage << 12, hi = (kPage + 1) << 12, synced_gen = 0;
+    uint64_t direct_write_epoch = 0;
     std::vector<int> u8_hidden{1};
     bool u8_overlap(uint64_t, uint64_t) const { return true; }
     int released = 0;   // (u8_captured given a baseline: bytes that differ from it are let go)
@@ -49,6 +50,10 @@ static uint64_t u8_replay_floor = 0;
 struct U8BigDirect { uint64_t lo, hi, value; };
 static std::vector<U8BigDirect> u8_big_direct;
 static uint64_t u8_big_direct_floor = 0;
+static uint64_t mirror_epoch = 1, mem_rec_value = 12, completed = 10;
+static uint64_t vk_timeline_completed() { return completed; }
+static void early_in_place_write(uint64_t, uint64_t, uint64_t) {}
+static void wb_pages_note(uint64_t, uint64_t, uint64_t, uint64_t) {}
 #include "cut/u8_baseline_holds.inc"
 static uint64_t prev_seq = 0;
 
@@ -81,6 +86,19 @@ int main() {
 
     // (a GPU write in place past 1 MiB, noted apart: done after the previous copy, over the page)
     constexpr uint64_t at = kPage << 12;
+    Pool large;
+    large.hi = at + (8u << 20);
+    note_direct_write(large, 0, 2u << 20);
+    completed = 12;
+    mem_rec_value = 13;
+    note_direct_write(large, 4u << 20, 2u << 20);
+    CHECK(run(0, 10) == 0);   // the first write completed after the reference capture
+    CHECK(run(0, 12) == 1);   // a later capture already includes that write
+    for (int i = 0; i < 63; ++i) note_direct_write(large, 4u << 20, 2u << 20);
+    CHECK(u8_big_direct.size() <= 64);
+    CHECK(run(0, 10) == 0);   // the evicted entry still rules out the old capture
+    CHECK(run(0, 12) == 1);
+    u8_big_direct_floor = 0;
     u8_big_direct = {{at - 4096, at + 4096, 12}};
     CHECK(run(0, 10) == 0);
     u8_big_direct = {{at - 4096, at + 4096, 10}};

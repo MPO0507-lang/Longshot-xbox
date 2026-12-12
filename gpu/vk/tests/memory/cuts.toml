@@ -714,7 +714,7 @@ replace = [["u8_reveal(at + start, at + i);", "u8_reveal(at, at + 4096);"]]
 # (u8_baseline: take_capture's comparison of a page with its previous copy, which lets go of mirror-only index bytes)
 [u8_baseline_holds]
 source = "gpu/vk/vk_memory.cpp"
-block = "bool u8_baseline_holds_writebacks("
+parts = [{block = "bool u8_baseline_holds_writebacks("}, {block = "void note_direct_write("}]
 
 [[u8_baseline_holds.mutant]]
 name = "a write-back done by the copy exactly not in it"
