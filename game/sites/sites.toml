@@ -4183,7 +4183,7 @@ builds.e0f3ccfa = { fn = "f_80bc7730" }
 name = "message.boxType"          # (the slot holding the message box's type: [this] the type a layout's cast is given)
 builds.e0f3ccfa = { data = 0x84ca1148 }
 [[location]]
-name = "message.boxTypeGuard"     # (the slot holding the box type's static-init guard: [[this]] bit 0 once it has run)
+name = "message.boxTypeGuard"     # (the slot holding the box type's static-init guard: [this] the guard byte, bit 0 once it has run)
 builds.e0f3ccfa = { data = 0x84ca1150 }
 [[location]]
 name = "message.system"           # (the slot holding the message system: [[this]] EventCloseMessageDialog's x0)

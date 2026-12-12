@@ -1048,7 +1048,7 @@ let closedAt = -1;
 update.on(() => {
   const mode = state().mode;
   if (mode === "title") {
-    if (n > 0) log.info(`title ${closeMessage()}`);
+    if (n > 0) log.info(`title ${closeMessage()} ${messageShown()}`);
     return;
   }
   n += 1;
@@ -1064,9 +1064,10 @@ update.on(() => {
     closedAt = n;
   }
 });
-// (a later listener of the same frame: the close is made after the frame's listeners, so it still sees the box up)
+// (a later listener of the same frame: the close is made after the frame's listeners, so it still sees the box up;
+// its own close is false: the first accepted is the frame's one)
 update.on(() => {
-  if (closedAt > 0 && n === closedAt) log.info(`later ${messageShown()}`);
+  if (closedAt > 0 && n === closedAt) log.info(`later ${messageShown()} ${closeMessage()}`);
 });"#,
     );
     s.write(
@@ -1086,16 +1087,24 @@ update.on(() => {
     game.setState({ mode: "movie" });
     game.showText("Listen!");
     await game.frames(3);
+    // (a box up at the title: refused, and it stays up)
     game.toTitle();
-    await game.frames(1);
+    game.showText("Title");
+    await game.frames(2);
+    // (the game's pauses not read (this build names no pause): refused, the box stays up)
+    game.enterMap("test-field");
+    game.allowPause(false);
+    game.showText("Unread");
+    await game.frames(3);
     const said = game.logs.map((l) => l.text).filter((t) => /^(title|none|up|later|next) /.test(t));
     assert.deepEqual(said, [
       "none false false",
-      "up play true true", "later true", "next false",
-      "up play false true", "later true", "next true",
-      "up play true true", "later true", "next false",
-      "up movie true true", "later true", "next false",
-      "title false",
+      "up play true true", "later true false", "next false",
+      "up play false true", "later true false", "next true",
+      "up play true true", "later true false", "next false",
+      "up movie true true", "later true false", "next false",
+      "title false true", "title false true",
+      "up play false true", "later true false", "next true",
     ]);
   },
 };"#,

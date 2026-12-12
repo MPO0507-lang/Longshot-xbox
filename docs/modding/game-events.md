@@ -185,23 +185,27 @@ Ask `has()` first, as above.
 `closeMessage()` closes the box on screen as the game's own `EventCloseMessageDialog` step does (played out, or
 `{ instant: true }`; played out when left out), and `messageShown()` says whether one is up. It works in play and
 during a conversation or a cutscene (`state().mode` `movie`), where the event goes on as if the player had closed the
-box; on the title, in a load, in the pause menu or with no box up it answers false and nothing is closed. `true` says
-the close was accepted: like a write, it is made after the frame's `update` listeners, so `messageShown()` is still
-true until the next frame. A player who does not want it disables the mod that calls it.
+box; on the title, in a load, in the pause menu (or on a build whose pauses Longshot cannot read) or with no box up it
+answers false and nothing is closed. `true` says the close was accepted: like a write, it is made after the frame's
+`update` listeners, so `messageShown()` is still true until the next frame. One close a frame: the first accepted is
+made with its options, and a later call in the same frame, any mod's, is false. A close accepted in play is dropped if
+the game pauses before it is made, so keep asking while `messageShown()` is true, as the example does. Both are made
+from a frame's callback (`update`, a timer, an event), not from a `longshot/hooks` listener (`ContextError` there). A
+player who does not want it disables the mod that calls it.
 
 ```js
 import { closeMessage, messageShown, update } from "longshot/game";
 
-let up = 0; // (seconds this box has been up; -1 once its close was accepted)
+let up = 0; // (seconds this box has been up)
 update.on((e) => {
   if (!messageShown()) {
     up = 0;
     return;
   }
-  if (up < 0) return;
   up += e.dt;
-  // (a box left up for 3 seconds; tried again each frame until accepted, a pause can refuse it)
-  if (up >= 3 && closeMessage()) up = -1;
+  // (a box left up for 3 seconds: asked each frame until accepted, then again a second later while it is still up,
+  // as a pause can refuse a close or drop one accepted)
+  if (up >= 3 && closeMessage()) up = 2;
 });
 ```
 
