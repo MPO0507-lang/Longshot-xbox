@@ -1,11 +1,16 @@
 /* - and = set the game's mouse_sensitivity (host/nn_hid.c mouse_sens_keys, cut) to 80% and 125% on its steps of 10 to 500,
    once a press; HOS_MOUSE_SENS wins and keeps <user>/mouse_sens.txt; an old file moves into the game once. A case an arg. */
+#include "ls_paths.h"
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#ifdef _WIN32
+#include <direct.h>
+#define mkdir(path, mode) _mkdir(path)   /* (no mode on Windows) */
+#endif
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); exit(1); } } while (0)
 enum { VK_ADD = 0x6B, VK_SUBTRACT = 0x6D, VK_OEM_PLUS = 0xBB, VK_OEM_MINUS = 0xBD };
 static int held[256];

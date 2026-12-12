@@ -63,7 +63,8 @@ static int64_t hos_now_ns(void) {
     return ((int64_t)t.tv_sec * 1000000000LL + t.tv_nsec) * 10;
 }
 int setting_value(const char *field, int otherwise) {
-    return !strcmp(field, "stick_dead_zone") || !strcmp(field, "invert_camera_x") || !strcmp(field, "invert_camera_y") ? 0
+    return !strcmp(field, "stick_dead_zone_percent") ? 20
+         : !strcmp(field, "invert_camera_x") || !strcmp(field, "invert_camera_y") ? 0
          : otherwise;
 }
 int hos_sdl_pads(uint64_t *buttons, int32_t stick[4], int *deck_builtin_input) {   /* (SDL has no pads) */
@@ -82,6 +83,7 @@ static volatile LONG pad_count_now;
 void hos_stick_range(int percent, int32_t v[4]);
 #include "host/stick_filter.h"
 #include "cut/xinput_pads.inc"
+static void ff_pad_poll(uint64_t raw) { (void)raw; }   /* (nn_hid.c's Fast-forward toggle: a poll's trigger presses; its latch is host/tests/input/fast_forward_toggle.c's) */
 
 int main(void) {
     for (int i = 0; i < HOS_SW_N; i++) pad_bind[i][0] = pad_default[i], pad_bind[i][1] = -1;
