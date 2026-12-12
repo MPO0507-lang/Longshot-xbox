@@ -71,6 +71,19 @@ def base_name(sym):
     return sym
 
 
+def load_nm(path):
+    """A Linux system library's exports from `nm -D --defined-only <library>` saved beside the maps (<library>.nm): offsets
+    from the load address, names without their symbol version"""
+    rows = set()
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            p = line.split()
+            if len(p) == 3 and p[1] in "TtWwi":
+                rows.add((int(p[0], 16), p[2].split("@")[0]))
+    rows = sorted(rows)
+    return [r[0] for r in rows], [(r[1], os.path.basename(path)[:-3]) for r in rows]
+
+
 def load_exports(readobj, dll):
     """A system DLL's exports by RVA (llvm-readobj --coff-exports); ([], []) when they cannot be read"""
     path = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", dll)
@@ -94,11 +107,18 @@ class Names:
     def __init__(self, maps_dir, readobj=None, game_detail=False):
         self.game_detail = game_detail   # (False: every lifted function is one row, LIFTED; no guest address is printed)
         self.syms = {}
-        for mod, mp in (("longshot-game.exe", "longshot-game.map"), ("longshot.exe", "longshot.map"),
-                        ("longshot_vk.dll", "longshot_vk.map")):
+        # (a Linux build's ELF maps, by their header, name its modules: without .exe, and longshot_vk.so. The game's module is
+        # longshot in a Steam Deck's samples (the name it runs under), longshot-game.map its map)
+        for win, lin, mp in (("longshot-game.exe", ("longshot-game", "longshot"), "longshot-game.map"), ("longshot.exe", ("longshot",), "longshot.map"),
+                             ("longshot_vk.dll", (), "longshot_vk.map"), (None, ("longshot_vk.so",), "longshot_vk.so.map")):
             p = os.path.join(maps_dir, mp)
             if os.path.exists(p):
-                self.syms[mod] = load_map(p)
+                with open(p, encoding="utf-8", errors="replace") as f:
+                    mods = lin if f.readline().split()[:2] == ["VMA", "LMA"] else (win,) if win else ()
+                if mods:
+                    s = load_map(p)
+                    for mod in mods:
+                        self.syms[mod] = s
         self.readobj = readobj
         self.maps_dir = maps_dir
         self.cache = {}
@@ -117,11 +137,12 @@ class Names:
         r = self.cache.get(frame)
         if r is None:
             mod, _, off = frame.rpartition("+")
-            if mod in ("longshot-game", "longshot", "longshot_vk.so"):   # (a Linux capture: its ELF maps are not read, so do not mislabel it)
-                raise SystemExit("a Linux capture (%s): `perf.py cpu` reads Windows captures with lld-link maps only" % mod)
+            if mod in ("longshot-game", "longshot", "longshot_vk.so") and mod not in self.syms:   # (not mislabelled as a module)
+                raise SystemExit("a Linux capture (%s): give --maps the Linux build's own maps (longshot-game.map, longshot_vk.so.map)" % mod)
             if mod not in self.syms and self.system.search(mod):
-                local = os.path.join(self.maps_dir, mod + ".map")
-                self.syms[mod] = load_map(local) if os.path.exists(local) else load_exports(self.readobj, mod)
+                local, nm = (os.path.join(self.maps_dir, mod + x) for x in (".map", ".nm"))
+                self.syms[mod] = (load_map(local) if os.path.exists(local) else load_nm(nm) if os.path.exists(nm)
+                                  else load_exports(self.readobj, mod))
                 self.system_named |= bool(self.syms[mod][0])
             sym, obj = (symbols.nearest(self.syms[mod], off) if mod in self.syms else None) or (mod or frame, mod)
             cat = self.category(mod, obj, sym)
@@ -136,7 +157,12 @@ class Names:
             r = self.cache[frame] = (key, obj, mod, cat, sym)
         return r
 
-    def blocked(self, leaf):
+    def blocked(self, leaf, named=()):
+        if self.system.search(leaf[2]) and leaf[4] == leaf[2]:
+            # (a system library without names, a Linux capture's libc: it waits when the frame of ours under it is a wait,
+            # as symbols.waiting has it, or when no frame of ours is on the stack at all)
+            ours = next((n for n in named if n[2] in OUR_MODULES), None)
+            return symbols.bare(ours[4]).endswith(symbols.WAIT_FRAMES) if ours else True
         return bool(self.block.search(leaf[4])) and bool(self.system.search(leaf[2]))
 
 
@@ -245,7 +271,7 @@ def analyse(path, names, window=None, cands=()):
             continue
         leaf = named[0]
         c["thread_all"][thread] += 1
-        if names.blocked(leaf):
+        if names.blocked(leaf, named):
             c["blocked_in"][(thread, wait_key(named))] += 1
             continue
         c["thread_cpu"][thread] += 1

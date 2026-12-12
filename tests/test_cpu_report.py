@@ -4,7 +4,9 @@ subsystem map, blocked samples left out of CPU time (the driver's wait on a GPU 
 beside it left as CPU time), the per-thread table, unclassified symbols listed, and the categories' own rule order; with
 a broken variant: a rule set where nothing matches must leave everything unclassified. The game's module under the
 name builds give it now, longshot-game.exe, is the game's by the same rules as an older capture's longshot.exe, and
-game/crates/hos-sync's functions in it are os/sync; with a broken variant: the older name alone must fail.
+game/crates/hos-sync's functions in it are os/sync; with a broken variant: the older name alone must fail. A Linux capture
+(a Steam Deck's): ELF maps name longshot (the game's module there) and longshot_vk.so, glibc is named from an nm -D listing,
+and its futex entries are waits while memcpy is CPU time; without the listing a glibc leaf waits only under a wait of ours.
 
     python -I -B tests/test_cpu_report.py
 """
@@ -29,6 +31,25 @@ EXE_MAP = """ longshot
  0001:00005000       mystery                    0000000140006000     zz_unknown.o
 """
 # (the game's module as builds name it now: hos-sync's code is in the game's Rust library, under no host_ object)
+# (ld.lld's maps of a Linux build (-Map): VMA LMA Size Align Out In Symbol; an output section at no indent, an input object
+# at 8, a symbol at 16; position-independent: offsets from the first segment's page, which the first row is in (as
+# host/posix/prof.c's module base, dladdr's dli_fbase). The renderer's objects come from LTO, as longshot_vk.so.lto.<object>)
+ELF_GAME_MAP = """             VMA              LMA     Size Align Out     In      Symbol
+              2e0              2e0       1c     1 .interp
+             1000             1000     3000    16 .text
+             1000             1000      800    16         /b/lifted/code_hot_1.o:(.text.f_80001000)
+             1000             1000      800     1                 f_80001000
+             2000             2000      800    16         /b/host/hos_thread.o:(.text)
+             2000             2000      800     1                 hos_cv_sleep
+             9000             9000      100    16 .data
+             9000             9000      100     1                 not_code
+"""
+ELF_VK_MAP = """             VMA              LMA     Size Align Out     In      Symbol
+              2e0              2e0       1c     1 .interp
+             1000             1000     1000    16 .text
+             1000             1000     1000    16         longshot_vk.so.lto.vk_vk_draw.o:(.text._ZN5mkwvk4drawEv)
+             1000             1000     1000     1                 _ZN5mkwvk4drawEv
+"""
 GAME_MAP = """ longshot-game
 
  Preferred load address is 0000000140000000
@@ -276,6 +297,33 @@ def main():
             failures.append("measurement filter: %r should %sbe dropped" % (text, "" if measured else "not "))
     if rep.nn_name("imp__ZN2nn2os14WaitLightEventEPNS0_14LightEventTypeE") != "nn::os::WaitLightEvent":
         failures.append("nn_name does not demangle the HLE entry")
+    with tempfile.TemporaryDirectory(prefix="cpu-linux-") as t:   # (a Steam Deck's capture: ELF maps and glibc's exports)
+        lm = Path(t)
+        (lm / "longshot-game.map").write_text(ELF_GAME_MAP, encoding="utf-8")
+        (lm / "longshot_vk.so.map").write_text(ELF_VK_MAP, encoding="utf-8")
+        (lm / "libc.so.6.nm").write_text("0000000000001000 T syscall@@GLIBC_2.2.5\n0000000000002000 i memcpy@@GLIBC_2.14\n"
+                                         "0000000000003000 T __nptl_death_event@@GLIBC_PRIVATE\n", encoding="utf-8")
+        n = rep.Names(str(lm))
+        got = {f: n.of(f)[4] for f in ("longshot+1010", "longshot-game+2010", "longshot_vk.so+1010", "libc.so.6+101b",
+                                       "libc.so.6+2040", "libc.so.6+3045")}
+        want = {"longshot+1010": "f_80001000", "longshot-game+2010": "hos_cv_sleep", "longshot_vk.so+1010": "_ZN5mkwvk4drawEv",
+                "libc.so.6+101b": "syscall", "libc.so.6+2040": "memcpy", "libc.so.6+3045": "__nptl_death_event"}
+        if got != want:
+            failures.append("Linux capture: names %r, want %r" % (got, want))
+        if n.of("longshot+1010")[3] != "game/lifted" or n.of("longshot_vk.so+1010")[1] != "vk_vk_draw.o":
+            failures.append("Linux capture: the game's module or the renderer's LTO object: %r %r"
+                            % (n.of("longshot+1010"), n.of("longshot_vk.so+1010")))
+        stack = lambda *fr: [n.of(f) for f in fr]
+        for fr, waits in ((("libc.so.6+101b", "longshot+1010"), True), (("libc.so.6+3045", "longshot+1010"), True),
+                          (("libc.so.6+2040", "longshot+1010"), False)):
+            if n.blocked(stack(*fr)[0], stack(*fr)) != waits:
+                failures.append("Linux capture: %s %s" % (fr[0], "should wait" if waits else "is CPU time (memcpy)"))
+        # (no exports listed: glibc unnamed, a wait only under a wait of ours; the same leaf under the game's code is CPU time)
+        (lm / "libc.so.6.nm").unlink()
+        n = rep.Names(str(lm))
+        for fr, waits in ((("libc.so.6+101b", "longshot-game+2010", "longshot+1010"), True), (("libc.so.6+101b", "longshot+1010"), False)):
+            if n.blocked(stack(*fr)[0], stack(*fr)) != waits:
+                failures.append("Linux capture, glibc unnamed: %s should %s" % (fr[1], "wait" if waits else "be CPU time"))
     c = importlib.import_module("profiling.cpu_categories")
     for r in c.RULES:
         if len(r) != 4 or not isinstance(r[3], str):

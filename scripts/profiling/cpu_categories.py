@@ -21,8 +21,10 @@ GAME_MODULES = r"^longshot(-game)?(\.exe)?$"
 VK_MODULES = r"^(longshot_vk\.dll|longshot_vk\.so)$"
 
 # (system calls that wait: a sample whose leaf is one of these is blocked, not on the CPU. GdiDdDDIWaitForSynchronizationObject:
-# the driver's wait on a GPU fence from the CPU, under vkWaitSemaphores and vkWaitForFences)
-BLOCKING_SYSCALLS = r"^(Nt|Zw)(WaitFor|DelayExecution|RemoveIoCompletion|SignalAndWait|UserMsgWaitForMultipleObjects|UserGetMessage|ReadFile$|DeviceIoControlFile$|FsControlFile$|AlpcSendWaitReceivePort|GdiDdDDIWaitForSynchronizationObject)|^(futex|syscall|__futex|poll|epoll_wait|nanosleep|clock_nanosleep|pthread_cond_wait|pthread_cond_timedwait|sem_wait|read|recv)$"
+# the driver's wait on a GPU fence from the CPU, under vkWaitSemaphores and vkWaitForFences. Linux: glibc's exports, as nm -D
+# lists them; ioctl is the driver's, as DeviceIoControlFile. sem_trywait and __nptl_death_event stand for the futex waits
+# just past them, which have no exports of their own (glibc 2.4x, read from its code: a futex syscall there))
+BLOCKING_SYSCALLS = r"^(Nt|Zw)(WaitFor|DelayExecution|RemoveIoCompletion|SignalAndWait|UserMsgWaitForMultipleObjects|UserGetMessage|ReadFile$|DeviceIoControlFile$|FsControlFile$|AlpcSendWaitReceivePort|GdiDdDDIWaitForSynchronizationObject)|^(futex|syscall|__futex|poll|ppoll|epoll_wait|nanosleep|clock_nanosleep|pthread_cond_wait|pthread_cond_timedwait|sem_wait|sem_trywait|__nptl_death_event|read|recv|ioctl|__lll_lock_wait(_private)?)$"
 
 RULES = [
     # ---- runtime helpers compiled into the lifted code's own objects: by name first, so they are not counted as game ----
