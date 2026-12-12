@@ -737,9 +737,6 @@ jobs:
         env:
           LONGSHOT_E2E: '1'
         run: cargo nextest run --workspace --exclude modtool --locked --test end_to_end --run-ignored only --no-capture
-      - name: The shared build cache's statistics (sccache)
-        if: ${{ !cancelled() && steps.idle.outputs.idle != 'true' }}
-        run: scripts/ci_cache.sh stats
       # (where the job's time went: the 25 slowest tests, from nextest's report)
       - name: The slowest tests
         if: ${{ !cancelled() && steps.idle.outputs.idle != 'true' }}
@@ -766,6 +763,10 @@ jobs:
       - name: modtool's tests' build, for the cache
         if: ${{ success() && needs.plan.outputs.save == 'true' && matrix.part == 1 && steps.cargo-cache.outputs.cache-hit != 'true' }}
         run: cargo nextest run --profile ci -p modtool --locked --no-run
+      # (after the cache's builds, so main's report counts them too)
+      - name: The shared build cache's statistics (sccache)
+        if: ${{ !cancelled() && steps.idle.outputs.idle != 'true' }}
+        run: scripts/ci_cache.sh stats
       - name: The cargo cache, made smaller
         if: ${{ success() && needs.plan.outputs.save == 'true' && matrix.part == 1 && steps.cargo-cache.outputs.cache-hit != 'true' }}
         run: |
