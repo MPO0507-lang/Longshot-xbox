@@ -25,10 +25,9 @@
 //! `game_core::engine`). An unwired piece has no site and no callback; its hook is run by the tests alone (the
 //! palette's, a jump over the loops, with check mode's compare at their way out).
 //!
-//! A wired piece answers only where its code is the game's own: no ExeFS patch of the build writes a byte of its
-//! routine or of the routines its kernel computes in place of calling them (`native_hook::Stock`, asked on the piece's
-//! first call; the spans are [`layout`]'s). Patched, or a build that says nothing of its patches: every call runs
-//! lifted, counted with the reason.
+//! A wired piece answers only when the module reports the expected site and the code spans in [`layout`] are clear
+//! of ExeFS writes and placed mod hooks. `native_hook::Stock` caches the result on the first call. A patched span, a
+//! mod hook in a span, or missing build metadata leaves every call lifted and counts the decline.
 //!
 //! - `HOS_NATIVE_ANIMATION=0`: no callback is installed: every call runs lifted, as without this.
 //! - unset or `1`: a call on the host when its kernel can give the game's bits, else lifted. `HOS_AB` may flip it to

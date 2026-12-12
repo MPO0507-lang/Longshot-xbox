@@ -100,8 +100,7 @@ pub(crate) enum Reason {
     Overlap,
     /// The blends: the blender's multiplicative scale mode (it calls the library's power function: lifted).
     Multiply,
-    /// The piece's code is not the game's own: an ExeFS patch of the build writes a byte of it, or the build says
-    /// nothing of its patches (`native_hook::Stock`).
+    /// ExeFS writes, a placed mod hook in the piece's code spans, or missing build metadata (`native_hook::Stock`).
     Patched,
     /// The kernel's reason, by its code.
     Kernel(i32),

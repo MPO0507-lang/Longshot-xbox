@@ -26,7 +26,9 @@ mod resolve;
 pub mod vslot;
 
 pub use code::{Function, InsnKind, Lift, Space};
-pub use named::{Named, NamedKind, check_named, game_list, locations_c, main_data, parse_named};
+pub use named::{
+    Named, NamedKind, check_named, game_list, locations_c, locations_with_sites_c, main_data, parse_named,
+};
 pub use place::{Hook, Placed, Placement, Point, place, summary};
 pub use resolve::{Found, Location, locate, resolve, string_addresses};
 pub use site_table::table::{

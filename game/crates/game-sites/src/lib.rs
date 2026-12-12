@@ -91,6 +91,24 @@ fn placed_here() -> Option<&'static [&'static str]> {
     }
 }
 
+/// Whether the loaded module placed this hook at the expected instruction and no mod hook within the
+/// code it would bypass. The location table belongs to the same module as the translated instructions.
+#[must_use]
+pub fn mod_sites_clear(site: &str, point: u64, spans: &[(u64, u64)]) -> bool {
+    let mut found = false;
+    for (key, at) in host_sys::locations::resolved() {
+        let Some(name) = key.strip_prefix("$site.") else { continue };
+        if name == site {
+            found = at == point;
+        } else if SiteId::by_name(name).is_none_or(|id| id.owner() != "core")
+            && spans.iter().any(|&(lo, n)| at.wrapping_sub(lo) < n)
+        {
+            return false;
+        }
+    }
+    found
+}
+
 impl SiteId {
     /// The site of that name (`"camera.lens"`), `None` when the host has none (another game build's).
     #[must_use]

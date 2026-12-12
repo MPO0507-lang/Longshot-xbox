@@ -45,7 +45,10 @@ pub(crate) static ROT_ROWS_CODE: native_hook::Stock = native_hook::Stock::new(&[
 /// `f_814f0620` (51 instructions), then the twelve functions of [`CURVE_LIB`] it calls through the library's tables,
 /// which the kernel evaluates itself: the key searches (91, 95, 95 instructions), the cubic (44, 56, 56), linear (26,
 /// 33, 33) and step (11, 14, 14) evaluators.
-pub(crate) static CURVES_CODE: native_hook::Stock = native_hook::Stock::new(&[
+pub(crate) static CURVES_CODE: native_hook::Stock = native_hook::Stock::guarded(CURVES_SPANS, || {
+    game_sites::mod_sites_clear("animation.curves", CURVES_FN, CURVES_SPANS)
+});
+const CURVES_SPANS: &[(u64, u64)] = &[
     (CURVES_FN, 0xe0),
     (0x814e_f080, 0x180),
     (0x814e_f200, 0x180),
@@ -59,7 +62,7 @@ pub(crate) static CURVES_CODE: native_hook::Stock = native_hook::Stock::new(&[
     (0x814e_fc70, 0x30),
     (0x814e_fca0, 0x40),
     (0x814e_fce0, 0x40),
-]);
+];
 /// `f_81500200` (215 instructions), the palette's loops and the code around them.
 pub(crate) static PALETTE_CODE: native_hook::Stock = native_hook::Stock::new(&[(PALETTE_FN, 0x360)]);
 /// `f_81501180` (156 instructions; a leaf), then its only caller `f_81500960` (65 instructions), which ends in the tail
@@ -75,7 +78,8 @@ pub(crate) static WORLD_CODE: native_hook::Stock =
 /// outside main unsupported, and `game_files::modules::REPLACED` never loads a mod's sdk; nor can a patch write the
 /// stub's slot, a pointer the dynamic linker binds (unsupported too).
 pub(crate) static BONES_CODE: native_hook::Stock =
-    native_hook::Stock::new(&[(BONES_FN, 0x430), (BONES_THUNK_FN, 0x10), (SQRTF_STUB, 0x10)]);
+    native_hook::Stock::guarded(BONES_SPANS, || game_sites::mod_sites_clear("animation.bones", BONES_FN, BONES_SPANS));
+const BONES_SPANS: &[(u64, u64)] = &[(BONES_FN, 0x430), (BONES_THUNK_FN, 0x10), (SQRTF_STUB, 0x10)];
 
 /// Every wired piece's code (the tests forget each answer between cases).
 #[cfg(test)]

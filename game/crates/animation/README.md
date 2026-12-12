@@ -192,7 +192,7 @@ matrices are unwired.) The curves' kernel of 2026-12-09 likewise may decline a c
 would hold a NaN, made or carried from an input (its kit's interface), and gives every NaN it answers with the game's
 exact bits.
 
-## Code mods (ExeFS patches)
+## Code mods
 
 A piece's hook answers only where its code is the game's own (`native-hook`'s README, "Patched code runs translated"): no
 ExeFS patch of the build writes a byte of its routine, or of the routines its kernel computes in place of calling them
@@ -200,9 +200,12 @@ ExeFS patch of the build writes a byte of its routine, or of the routines its ke
 kits name (the world matrices' caller `f_81500960`, the bone matrices' thunk `f_802c8380`), as the build's
 patch ranges say (the game module carries them). The palette's span is all of `f_81500200`, the code around its loops included, as the hook's
 answer rests on what that code leaves and reads. Each span runs from the routine's entry to the next function's in the
-lift's function table (`layout.rs`). A piece asks once, on its first call, and keeps the answer; patched, or a build
-without the list, every call of it runs lifted and the `animation declines` line counts it as "code: patched or unknown
-code". What a patch meets, file by file, when the build collects it (`build-driver`'s `clashes::refuse`, hooks.md "ExeFS
+lift's function table (`layout.rs`). The module's location table must also confirm the expected animation site and
+show no placed mod hook in those spans. The check covers worker sites even before a subscriber enables them. A piece
+caches both checks on its first call. A patch, an overlapping mod hook, or missing build metadata leaves calls lifted
+and adds to the `animation declines` count for "code: patched or unknown code".
+
+What a patch meets, file by file, when the build collects it (`build-driver`'s `clashes::refuse`, hooks.md "ExeFS
 patch mods"):
 
 - A patch that writes any word an `animation.*` site is found or placed by (its signature words, its guard words, the
