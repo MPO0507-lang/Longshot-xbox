@@ -16,7 +16,14 @@ constexpr VkPipelineCreateFlags VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQU
 struct VkGraphicsPipelineCreateInfo { VkPipelineCreateFlags flags = 0; };
 struct VkComputePipelineCreateInfo { VkPipelineCreateFlags flags = 0; };
 static void logf(const char*, ...) {}
-static struct { struct { uint32_t vendorID = 0x8086, deviceID = 0, driverVersion = 0; } props; } dev;
+static struct {
+    struct { uint32_t vendorID = 0x8086, deviceID = 0, driverVersion = 0; } props;
+    struct { bool pipelineCreationCacheControl = false; } vk13;   // (cached_compute's ask first, #3826: off here)
+    void* device = nullptr;
+} dev;
+struct ComputeCompiles { bool on() const { return false; } };   // (#3826's compute compile cap: off, as on Intel)
+static ComputeCompiles& compute_compiles() { static ComputeCompiles c; return c; }
+static void vkDestroyPipeline(void*, VkPipeline, const void*) {}
 struct LsSettings { int intel_shader_compiles = 0; } start_settings;
 static const LsSettings& settings_start() { return start_settings; }
 static VkResult intel_gate_busy() { return VK_PIPELINE_COMPILE_REQUIRED; }
@@ -115,7 +122,7 @@ TEST_CASE("the preparation's workers held to the free memory (#1717)") {
 TEST_CASE("the Intel rows: shader compiles (Auto, restart) and quick compute builds (on), Intel graphics only") {
     const std::string toml = read_repo_file("game/mods/developer/mod.toml");
     const std::string compiles = mod_setting(toml, "intel_shader_compiles"), quick = mod_setting(toml, "intel_quick_compute_builds");
-    CHECK(toml_strings(toml_line(compiles, "options")) == std::vector<std::string>{"Auto", "Side by side", "One at a time"});
+    CHECK(toml_options(compiles) == std::vector<std::string>{"Auto", "Side by side", "One at a time"});
     CHECK((toml_line(compiles, "default") == "" || toml_line(compiles, "default") == "0"));
     CHECK(toml_line(compiles, "restart") == "true");
     CHECK(toml_line(compiles, "needs") == "\"intel\"");
