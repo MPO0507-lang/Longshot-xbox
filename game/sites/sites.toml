@@ -1040,7 +1040,7 @@ builds.e0f3ccfa = { fn = "f_808226e0", within = "occ.raster", offset = 0x117c } 
 [[site]]
 name = "physics.vertexBox"
 native = "physics"
-doc = "A convex vertex set's box is about to be computed (x0 the vertex array's descriptor, x1 the transform, x2 the box); the area's adapter, answering non-zero, has done it"
+doc = "Computes a convex vertex set's box (x0 the vertex array's descriptor, x1 the transform, x2 the box). The void adapter runs the lifted body if it declines."
 can_return = true
 shape = "data"
 thread = "worker"
@@ -1057,7 +1057,7 @@ builds.e0f3ccfa = { fn = "f_81746440" }
 [[site]]
 name = "physics.epaBox"
 native = "physics"
-doc = "A set of points' box is about to be computed (x0 the points, w1 the count, x2 the transform, x3 the box); the area's adapter, answering non-zero, has done it"
+doc = "Computes a set of points' box (x0 the points, w1 the count, x2 the transform, x3 the box). The void adapter runs the lifted body if it declines."
 can_return = true
 shape = "data"
 thread = "worker"
