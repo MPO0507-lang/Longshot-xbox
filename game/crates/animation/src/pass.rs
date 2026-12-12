@@ -135,6 +135,8 @@ impl Answer {
             return true;
         }
         let pages = PASS_STORE_BYTES / 4096;
+        #[cfg(test)]
+        let pages = if FAIL_SCRATCH_RESERVE.get() { usize::MAX } else { pages };
         let mut store: Vec<MaybeUninit<StorePage>> = Vec::new();
         let mut runs: Vec<PassRun> = Vec::new();
         let mut dst: Vec<*mut u8> = Vec::new();
@@ -626,6 +628,16 @@ pub(crate) fn last_reads() -> Vec<(u64, u64)> {
 #[cfg(test)]
 pub(crate) fn has_storage() -> bool {
     ANSWER.with_borrow(|s| !s.store.is_empty())
+}
+
+#[cfg(test)]
+pub(crate) fn run_list_len() -> usize {
+    ANSWER.with_borrow(|s| s.runs.len())
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static FAIL_SCRATCH_RESERVE: Cell<bool> = const { Cell::new(false) };
 }
 
 /// The last call on this thread's requests and its list: views, runs listed (none when it declined).

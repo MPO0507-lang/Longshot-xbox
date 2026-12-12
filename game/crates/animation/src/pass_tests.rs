@@ -826,43 +826,60 @@ fn a_thread_allocates_the_pass_storage_only_when_a_call_reaches_the_kernel() {
     pass::KERNEL.set(pass::real_kernel);
 }
 
-/// (the float control test) The real kernel, entered after an operation of the kernel's own raised a flag.
-fn raises_a_flag(call: &PassCall, runs: &mut u32, why: &mut c_int) -> c_int {
-    // SAFETY: the current word with the precision flag (bit 5) set: a valid word. The kit's guard may leave it.
-    unsafe { native_hook::fp::set_mxcsr(native_hook::fp::mxcsr() | 0x20) };
-    if DECLINE_AFTER_FLAG.get() {
-        *why = 6;
-        return 0;
-    }
-    pass::real_kernel(call, runs, why)
+#[test]
+fn a_pass_with_no_writes_leaves_the_run_list_empty_on_first_use() {
+    let _g = test_start_pass(Mode::On);
+    assert_eq!(run(&mut call(0)), 1);
+    assert!(pass::has_storage());
+    assert_eq!(pass::run_list_len(), 0);
 }
 
-thread_local! {
-    static DECLINE_AFTER_FLAG: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+#[test]
+fn a_scratch_reservation_failure_is_counted_and_can_be_retried() {
+    let _g = test_start_pass(Mode::On);
+    let mut c = call(7);
+    pass::FAIL_SCRATCH_RESERVE.set(true);
+    let outcome = run(&mut c);
+    pass::FAIL_SCRATCH_RESERVE.set(false);
+    assert_eq!(outcome, 0);
+    assert!(fake::marks().is_empty() && !pass::has_storage());
+    assert_eq!(stats::total(Piece::Pass, S::Lifted), 1);
+    assert_eq!(stats::total_why(Piece::Pass, Reason::Kernel(crate::ffi::PASS_ROOM)), 0, "the kernel never ran");
+    assert_eq!(run(&mut c), 1);
+}
+
+/// Exercise inexact arithmetic before the real kernel answers or takes its longjmp path.
+#[cfg(target_arch = "x86_64")]
+fn raises_a_flag(call: &PassCall, runs: &mut u32, why: &mut c_int) -> c_int {
+    use std::hint::black_box;
+
+    black_box(black_box(1.0f32) / black_box(3.0f32));
+    pass::real_kernel(call, runs, why)
 }
 
 #[test]
 #[cfg(target_arch = "x86_64")]
-fn the_pass_keeps_the_callers_float_control_bits() {
+fn the_pass_keeps_the_callers_mxcsr_after_an_answer_or_a_late_decline() {
     let _g = test_start_pass(Mode::On);
     pass::KERNEL.set(raises_a_flag);
     for decline in [false, true] {
-        DECLINE_AFTER_FLAG.set(decline);
-        pass::forget_declined();
-        for entry in [native_hook::fp::DEFAULT, 0x9FC0] {
-            // SAFETY: the default word, or FTZ and DAZ set (the game's threads under FZ); put back below.
-            unsafe { native_hook::fp::set_mxcsr(entry) };
+        for entry in [native_hook::fp::DEFAULT, native_hook::fp::FLUSH | 0x04] {
+            pass::forget_declined();
             let mut c = call(7);
-            run(&mut c);
+            if decline {
+                pose_observer(true);
+            }
+            let caller = native_hook::fp::mxcsr();
+            // SAFETY: both entry words are valid; restore this test thread's original MXCSR below.
+            unsafe { native_hook::fp::set_mxcsr(entry) };
+            let answered = run(&mut c);
             let after = native_hook::fp::mxcsr();
-            // SAFETY: the default word.
-            unsafe { native_hook::fp::set_mxcsr(native_hook::fp::DEFAULT) };
-            assert_eq!(
-                after & !0x3F,
-                entry & !0x3F,
-                "entered at {entry:#x}, declined {decline}: the caller's control bits"
-            );
+            // SAFETY: this is the test thread's original word.
+            unsafe { native_hook::fp::set_mxcsr(caller) };
+            assert_eq!(answered, i32::from(!decline));
+            assert_eq!(after, entry, "entered at {entry:#x}, declined {decline}");
         }
     }
+    assert_eq!(stats::total_why(Piece::Pass, Reason::Kernel(5)), 2, "the real kernel declined at the observer");
     pass::KERNEL.set(pass::real_kernel);
 }
