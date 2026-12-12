@@ -265,12 +265,15 @@ export function startGimmicks(maps: readonly CampaignMap[], g: Gimmicks): void {
       `maps: ${f.actor} in ${f.map} falls once ${f.flag} is set, from ${xyz(f.roof)} to ${xyz(f.floor)}; ${f.landed} once down`,
     );
 
-  // (each fall of the map Link is in: its placement bound to a carrier, and once let go the seconds since)
+  // (each fall of the map Link is in: its placement bound to a carrier (`bound` once the game took the attachment, which
+  // it takes in play only), and once let go the seconds since)
   const fallRule: FallRule | undefined = g.falls;
-  type Carry = { actor: Actor; carrier: string | null; t: number | null };
+  type Carry = { actor: Actor; carrier: string | null; t: number | null; bound: boolean };
   const carrying = new Map<Faller, Carry>();
-  // (the tries to hang each fall up in this visit of its map: its actor may be made after the load; three at most)
+  // (the tries to hang each fall up in this visit of its map, in play: its actor may be made after the load; three at
+  // most. A try outside play is not counted: the game makes and binds nothing then, and it is tried again in play)
   const tries = new Map<Faller, number>();
+  const inPlay = (): boolean => state().mode === "play";
   const near = (f: Faller): ActorInfo | undefined =>
     actors
       .list({ near: { position: { x: f.floor[0], y: f.floor[1], z: f.floor[2] }, within: FALLER_NEAR }, limit: 32 })
@@ -282,13 +285,41 @@ export function startGimmicks(maps: readonly CampaignMap[], g: Gimmicks): void {
     carrying.delete(f);
     log.info(`maps: ${f.actor} let go (${why})`);
   };
-  // (hung up at its mark: the carrier made over the mark, hidden, the placement bound to it; null when not made)
+  // (the placement bound to its carrier, hidden: in play only, as the game takes an attachment)
+  const bind = (f: Faller, c: Carry): void => {
+    const carrier = carrierOf(c);
+    if (!carrier || !fallRule) {
+      carrying.delete(f);
+      log.warn(`maps: ${f.actor} not hung up: its ${fallRule?.carrier ?? "carrier"} is gone; it stays on its floor`);
+      return;
+    }
+    actors.setVisible(carrier.actor, false);
+    if (
+      !actors.attach(c.actor, carrier.actor, {
+        bone: fallRule.bone,
+        offset: { x: 0, y: -fallRule.above, z: 0 },
+        mode: "position",
+      })
+    ) {
+      actors.remove(carrier.key);
+      carrying.delete(f);
+      log.warn(`maps: ${f.actor} not hung up: not bound to the ${fallRule.carrier}; it stays on its floor`);
+      return;
+    }
+    c.bound = true;
+    log.info(`maps: ${f.actor} hung up at ${xyz(f.roof)} until ${f.flag} is set`);
+  };
+  // (hung up at its mark: the carrier made over the mark, hidden, the placement bound to it. Asked at the map's load,
+  // behind its loading screen, the game is not in play yet: the carrier is made if the game makes it then, and the
+  // placement bound to it at the first frame in play (an attachment outside play is refused); nothing said until a try
+  // in play fails)
   const hang = async (f: Faller): Promise<void> => {
     if (!fallRule || carrying.has(f) || (tries.get(f) ?? 0) >= 3) return;
     const a = near(f);
     if (!a) return;
-    tries.set(f, (tries.get(f) ?? 0) + 1);
-    const c: Carry = { actor: a.actor, carrier: null, t: null };
+    const early = !inPlay();
+    if (!early) tries.set(f, (tries.get(f) ?? 0) + 1);
+    const c: Carry = { actor: a.actor, carrier: null, t: null, bound: false };
     carrying.set(f, c);
     let key: string | null = null;
     try {
@@ -307,29 +338,23 @@ export function startGimmicks(maps: readonly CampaignMap[], g: Gimmicks): void {
     const carrier = key === null ? undefined : actors.list({ key: String(key) })[0];
     if (!carrier) {
       carrying.delete(f);
+      // (asked outside play: tried again at the first frame in play)
+      if (early) return;
       log.warn(`maps: ${f.actor} not hung up: the game made no ${fallRule.carrier}; it stays on its floor`);
       return;
     }
     c.carrier = carrier.key;
-    actors.setVisible(carrier.actor, false);
-    if (
-      !actors.attach(a.actor, carrier.actor, {
-        bone: fallRule.bone,
-        offset: { x: 0, y: -fallRule.above, z: 0 },
-        mode: "position",
-      })
-    ) {
-      actors.remove(carrier.key);
-      carrying.delete(f);
-      log.warn(`maps: ${f.actor} not hung up: not bound to the ${fallRule.carrier}; it stays on its floor`);
-      return;
-    }
-    log.info(`maps: ${f.actor} hung up at ${xyz(f.roof)} until ${f.flag} is set`);
+    if (inPlay()) bind(f, c);
   };
   // (each frame: the carriers held at their marks, or moved down once let go; down, the placement let go)
   const fallFrame = (dt: number): void => {
     if (!fallRule) return;
     for (const [f, c] of carrying) {
+      // (made behind the loading screen: bound now, at the first frame in play)
+      if (!c.bound) {
+        if (c.carrier) bind(f, c);
+        if (!c.bound) continue;
+      }
       const carrier = carrierOf(c);
       if (!carrier) continue;
       if (c.t === null && getFlag(`:${f.flag}`)) {
@@ -491,8 +516,16 @@ export function startGimmicks(maps: readonly CampaignMap[], g: Gimmicks): void {
     });
   }
 
+  // (whether the last frame was in play: the first frame in play after a load hangs its falls up at once, not a pass
+  // later)
+  let playing = false;
   update.on((e) => {
-    if (state().mode !== "play") return;
+    if (state().mode !== "play") {
+      playing = false;
+      return;
+    }
+    const entered = !playing;
+    playing = true;
     if (rule && seeds.size) {
       const n = items.held(rule.ammo);
       if (n !== null && ammo !== null && n < ammo) for (const [k, v] of seeds) if (v === null) seeds.set(k, sight());
@@ -500,6 +533,8 @@ export function startGimmicks(maps: readonly CampaignMap[], g: Gimmicks): void {
     } else if (rule) {
       ammo = items.held(rule.ammo);
     }
+    if (entered && falls.length && fallRule)
+      for (const f of falls) if (f.map === state().map && !carrying.has(f) && !getFlag(`:${f.landed}`)) void hang(f);
     if (carrying.size) fallFrame(e.dt);
     if (!groups.size && !lamps.length && !falls.length) return;
     wait -= e.dt;

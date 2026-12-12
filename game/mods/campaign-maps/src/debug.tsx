@@ -24,6 +24,16 @@ const where = (p: Vec3): string => p.map((v) => v.toFixed(1)).join(", ");
 /** What an object is called on the page: its actor, and its placement's name when it has one. */
 export const objectName = (a: Placed): string => (a.name && a.name !== a.actor ? `${a.actor} (${a.name})` : a.actor);
 
+/** A button that shows its words: the kit's Button draws its children (its `label` is only its name for the help
+ *  box), so a Button given a label alone is an empty box. */
+function Act({ words, onPress }: { words: string; onPress: () => void }) {
+  return (
+    <Button label={words} onPress={onPress}>
+      {words}
+    </Button>
+  );
+}
+
 function MapSection({ m, maps, say }: { m: CampaignMap; maps: Maps; say: (s: string) => void }) {
   const id = m.data.id;
   const here = useGame(() => maps.here() === id);
@@ -36,9 +46,9 @@ function MapSection({ m, maps, say }: { m: CampaignMap; maps: Maps; say: (s: str
     cells.push(<Text key={`n${k}`}>{objectName(a)}</Text>);
     cells.push(<Text key={`p${k}`}>{where(a.position)}</Text>);
     cells.push(
-      <Button
+      <Act
         key={`g${k}`}
-        label={t("go", { id, n: k + 1 })}
+        words={t("go", { id, n: k + 1 })}
         onPress={() => go(t("goTo", { object: objectName(a), id }), maps.visit(id, beside(a.position)))}
       />,
     );
@@ -48,9 +58,9 @@ function MapSection({ m, maps, say }: { m: CampaignMap; maps: Maps; say: (s: str
       <Column gap={8}>
         <Row gap={8}>
           {m.layout.starts.map((s) => (
-            <Button
+            <Act
               key={s.name}
-              label={t("teleport", { start: s.name })}
+              words={t("teleport", { start: s.name })}
               onPress={() => go(t("teleportTo", { id, start: s.name }), maps.goTo(id, s.name))}
             />
           ))}
@@ -103,26 +113,26 @@ function RoomRow({
   return (
     <Row gap={8}>
       <Text>{t("room", { name, state })}</Text>
-      <Button
-        label={t(now?.shown === false ? "show" : "hide", { name })}
+      <Act
+        words={t(now?.shown === false ? "show" : "hide", { name })}
         onPress={() => ask(t(now?.shown === false ? "shown" : "hidden"), { shown: now?.shown === false })}
       />
       {anims.map((a) => (
-        <Button
+        <Act
           key={a}
-          label={t("play", { name, anim: a })}
+          words={t("play", { name, anim: a })}
           onPress={() => ask(t("plays", { anim: a }), { play: { anim: a } })}
         />
       ))}
       {anims.map((a) => (
-        <Button
+        <Act
           key={`l${a}`}
-          label={t("loop", { name, anim: a })}
+          words={t("loop", { name, anim: a })}
           onPress={() => ask(t("loops", { anim: a }), { play: { anim: a, loop: true } })}
         />
       ))}
-      <Button
-        label={t("rest", { name })}
+      <Act
+        words={t("rest", { name })}
         onPress={() => ask(t("atRest"), { pose: { move: [0, 0, 0], yaw: 0, pitch: 0, roll: 0 } })}
       />
     </Row>

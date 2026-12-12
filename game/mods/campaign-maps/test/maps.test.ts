@@ -1666,6 +1666,50 @@ export default inCampaign({
       assert.ok(!game.spawned.live.some((x) => x.type === "Obj_LiftRock_A_01"), "no carrier once down");
     },
 
+  "arriving in the hideout by a load (as a teleport does), the Deku Shield's chest is hung up as the screen goes: not said to stay on its floor":
+    async (game: FakeGame, assert) => {
+      await game.start();
+      await started(game);
+      const texts = game.logs.map((l) => l.text);
+      const f =
+        /([^ ]+) falls once ShieldWebCleared is set, from ([-\d.]+),([-\d.]+),([-\d.]+) to ([-\d.]+),([-\d.]+),([-\d.]+); ShieldChestDown/.exec(
+          texts.find((t) => t.includes("falls once ShieldWebCleared")) ?? "",
+        );
+      const w = /in (\S+)$/.exec(texts.find((t) => t.includes("maps: ShieldWebCleared set by a shot at ")) ?? "");
+      assert.ok(f && w, texts.filter((t) => t.includes("Shield")).join(" | "));
+      const floor = { x: Number(f![5]), y: Number(f![6]), z: Number(f![7]) };
+      game.setFlag(":ShieldWebCleared", 0);
+      // (the real game's order at a teleport's arrival: the map's load ends (mapLoaded) while the game is not in play
+      // yet, its loading screen up; the game's chest listed then, but nothing made or bound outside play (the game run's
+      // log: the attachment refused, "not in play"). Here: the load's end told with Link not there yet (the fake game's
+      // state then is not "play", and it makes no spawn), then Link in the map, in play)
+      game.setState({ mode: "loading" });
+      await game.frames(2);
+      game.setActor("chest", { file: "Obj_TBox_A_01", position: floor });
+      game.setState({ map: w![1], mode: "loading" });
+      await game.frames(10);
+      game.setState({ mode: "play" });
+      await game.frames(30);
+      const before = game.logs.length;
+      // (the load's end: in play)
+      game.enterMap(w![1]);
+      // (in play: the carrier made (a spawn is made up to a second after its ask) and the chest bound to it at once,
+      // not a pass later)
+      let n = 0;
+      for (; n < 180 && !game.attached.live.some((x) => x.child === "chest"); n++) await game.frames(1);
+      const said = game.logs.map((l) => l.text);
+      assert.deepEqual(
+        said.filter((l) => l.includes("not hung up")),
+        [],
+        `never said to stay on its floor: ${said.filter((l) => / Obj_TBox_A_01|actors\.attach/.test(l)).join(" | ")}`,
+      );
+      assert.ok(
+        game.attached.live.some((x) => x.child === "chest"),
+        `bound to its carrier once in play: ${JSON.stringify(game.attached)} | ${said.slice(before).join(" | ")}`,
+      );
+      assert.ok(n <= 2 * 60 + 5, `as soon as its carrier is made: ${n} frames`);
+    },
+
   "a placement's up axis: turned by its rotate (X, then Y, then Z); a fall's place by the second": (
     _game: FakeGame,
     assert,
