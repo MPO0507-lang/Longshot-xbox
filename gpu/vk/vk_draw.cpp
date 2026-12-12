@@ -7,6 +7,7 @@
 //
 // Pipelines persist in a VkPipelineCache in the game folder's cache/ (longshot_vk_pipelines.bin).
 #include <algorithm>
+#include <bit>
 #include <filesystem>
 #include <iterator>
 #include <tuple>
@@ -61,6 +62,8 @@
 #include "dlss_actor.h"
 #include "hidden_mesh.h"      // (longshot: a hidden mesh's depth draws left out, hidden_depth_draw)
 #include "vk_rt.h"
+#include "vk_dlss.h"
+#include "vk_dlssg.h"
 #include "vk_temporal.h"
 #include "upscale_route.h"   // (the FPS counter footer's record of the gameplay upscale as drawn)
 #include "vk_framegen.h"   // (framegen_hud_before: a gameplay upscale's picture, for FSR 3.1 frame interpolation's HUD mark)
@@ -130,9 +133,9 @@ extern std::atomic<uint32_t> g_table_check_unchecked;
 #include "tex_desc_memo.h"   // (RX_VK_TEX_DESC_MEMO: per-thread 2-way memo for sampled texture descriptors)
 #include "pipe_fast.h"       // (RX_VK_PIPE_FAST: EDS3-aware 256x2 L1 pipeline cache & direct key computation)
 #include "ubo_ssbo_fast.h"   // (RX_VK_UBO_SSBO_FAST: g_ub_active bypass and 64x2-way L1 ReadSpanTable)
-#include "vk_dlssg.h"        // (dlssg_loaded for temporal scene gating)
 #include "xess_rules.h"      // (xess_rules::env_mode for temporal scene gating)
 #include "draw_overhead_lean.h"   // (RX_VK_DRAW_OVERHEAD_LEAN: inline draw/descriptor/pass lean guards)
+#include "psycho_fit_ordered.h"
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
 
 namespace mkwvk {
@@ -767,6 +770,28 @@ thread_local VkCommandBuffer rec_cmd = VK_NULL_HANDLE;
 thread_local uint64_t rec_value = 0;
 
 // ---- per recording: a descriptor pool and an upload stream (reset when the recording is reused) ----
+// An observation from the actual fit draw, cleared whenever this recording slot is reused.
+struct FitAaWitness {
+    VkImage stock_image = VK_NULL_HANDLE;
+    VkImage private_image = VK_NULL_HANDLE;
+    uint64_t frame = 0, recording = 0, epoch = 0;
+    uint32_t stock_id = 0, width = 0, height = 0;
+    VkCommandBuffer command = VK_NULL_HANDLE;
+    uint64_t stock_gpu = 0, stock_size = 0, stock_upload_gen = 0;
+};
+
+constexpr uint64_t kRetainedAaProgram = 0x5363e57b5646599dull;
+constexpr uint64_t kQualityUpscaleProgram = 0x6676619641320ba7ull;
+
+struct WideAaImage {
+    Texture texture;
+    VkImageView view = VK_NULL_HANDLE;
+    VkBuffer coverage_buffer = VK_NULL_HANDLE;
+    VmaAllocation coverage_alloc = nullptr;
+    uint64_t coverage_generation = 0;
+    psycho_fit::OrderedWrite ordered_write;
+};
+
 struct RecordingRes {
     VkDescriptorPool pool = VK_NULL_HANDLE;
     std::vector<VkDescriptorPool> extra;   // (pools added when the first ran out)
@@ -792,6 +817,14 @@ struct RecordingRes {
     VmaAllocation sim_turf_readback_mem = nullptr;
     uint32_t* sim_turf_readback_map = nullptr;
     std::vector<SimTurfSample> sim_turf_samples;
+    uint64_t private_colour_seq = 0;
+    std::shared_ptr<WideAaImage> fit_coverage;
+    std::shared_ptr<WideAaImage> borrowed_fit;
+    bool fit_coverage_used = false;
+    FitAaWitness fit_aa;
+    FitAaWitness wide_upscale;
+    std::shared_ptr<WideAaImage> produced_wide_aa;
+    std::shared_ptr<WideAaImage> borrowed_wide_aa;
 };
 // (a recording's first stream: one for each of the kRecordings slots. RX_VK_STREAM_KB=<n>: that size, 512 by default (or
 // RX_VK_STREAM_MB=<n> in MB); a recording that needs more is given a bigger stream for the rest of it; the most a recording used
@@ -808,6 +841,76 @@ std::atomic<uint64_t> pools_extra{0};   // (descriptor pools made because a reco
 std::atomic<uint64_t> pools_grown{0};   // (slots whose pool was made whole after one ran out: pool_shift_first)
 std::deque<RecordingRes> res;   // (a deque: a recording thread keeps its own in place while another is added)
 thread_local RecordingRes* cur = nullptr;
+
+// Only the serialized replay changes these pools. Recording parts and handoffs hold independent references
+// until GPU retirement. A pool entry with only its own reference is safe to replace or write again.
+using PrivateColourPool = std::vector<std::shared_ptr<WideAaImage>>;
+static PrivateColourPool private_fit_images, private_aa_images;
+static uint64_t private_colour_last_used = 0;
+constexpr uint64_t kPrivateColourIdleFrames = 120;
+
+static void retire_private_colour(RecordingRes& slot) {
+    slot.private_colour_seq = 0;
+    slot.fit_aa = {};
+    slot.wide_upscale = {};
+    slot.fit_coverage.reset();
+    slot.produced_wide_aa.reset();
+    slot.borrowed_fit = {};
+    slot.borrowed_wide_aa = {};
+}
+
+static void retire_completed_private_colour(uint64_t reached) {
+    if (reached) {
+        for (size_t i = 0; i < res.size(); ++i) {
+            auto& slot = res[i];
+            // The GPU can signal before the recorder finalizes this part's private submit stamps.
+            if (slot.private_colour_seq && slot.private_colour_seq <= reached && vk_part_recorder_finished((int)i))
+                retire_private_colour(slot);
+        }
+    }
+    if (texture_frame_no() - private_colour_last_used < kPrivateColourIdleFrames) return;
+    const auto idle = [](const auto& image) {
+        if (image.use_count() != 1) return false;
+        if (image->texture.image || image->coverage_buffer) {
+            std::vector<VkImageView> views;
+            if (image->view) views.push_back(image->view);
+            destroy_image_later(image->texture.image, image->texture.allocation, std::move(views),
+                                image->coverage_buffer, image->coverage_alloc);
+        }
+        return true;
+    };
+    std::erase_if(private_fit_images, idle);
+    std::erase_if(private_aa_images, idle);
+}
+
+static WideAaImage* acquire_private_colour(PrivateColourPool& pool, std::shared_ptr<WideAaImage>& active,
+                                           uint32_t width, uint32_t height) {
+    // A carried fit and a later local fit can both reach AA in one recording. Earlier commands keep their image.
+    if (active) return nullptr;
+    private_colour_last_used = texture_frame_no();
+    const auto matching = [&](const auto& image) {
+        return image.use_count() == 1 && image->texture.width == width && image->texture.height == height;
+    };
+    auto free = std::find_if(pool.begin(), pool.end(), matching);
+    if (free == pool.end()) {
+        // A submit ticket alone proves CPU submission, not GPU retirement. Query the recording timeline
+        // without waiting. Without timeline proof the normal recording-slot fence still releases its leases.
+        retire_completed_private_colour(vk_parts_reached());
+        free = std::find_if(pool.begin(), pool.end(), matching);
+        if (free == pool.end())
+            free = std::find_if(pool.begin(), pool.end(), [](const auto& image) { return image.use_count() == 1; });
+    }
+    // Grow only when every existing image is referenced by an in-flight part. The recording ring bounds
+    // the number of live owners. Prefer reusing or resizing an idle allocation at any resolution.
+    if (free == pool.end()) {
+        pool.push_back(std::make_shared<WideAaImage>());
+        active = pool.back();
+    } else {
+        active = *free;
+    }
+    active->ordered_write.reset();
+    return active.get();
+}
 
 // (longshot) A slot's pool starts at half the size below (shift 1) and is made at the whole size (shift 0) from the recording after one
 // that ran out of it: a recording took at most 289 sets and 13,015 sampled images of the 8,192 and 32,768 (Castle Town and Hyrule
@@ -1768,6 +1871,7 @@ struct Targets {
     VkImageLayout depth_layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
     int n = 0;
     bool has_block_images = false;
+    bool fit_coverage = false;
     uint32_t width = 0, height = 0;
     VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT;
     uint64_t rt_serial = ~0ull;
@@ -2553,9 +2657,15 @@ VkResult graphics_with(VkPipelineCache cache, const VkGraphicsPipelineCreateInfo
     return guarded_graphics_held(cache, ci, pl);
 }
 
+// Attachment 1 belongs to the diagnostic. The guest blend state need not describe an unbound attachment.
+bool target_blending(const Program& p, const NvnState& s, int index) {
+    return !(p.fit_coverage && index == 1) && (s.color.blend_en >> index & 1);
+}
+
 /// A target's write mask: the state's channel mask, nothing for a target the fragment shader leaves unwritten
 /// (Maxwell keeps its texels; Vulkan writes undefined values: TOTK's maxwell.md 1.1)
 uint32_t target_write_mask(const Program& p, const NvnState& s, int i) {
+    if (i == 1 && p.fit_coverage) return 0xf;
     const Stage* fs = nullptr;
     for (const Stage& st : p.stages)
         if (st.vk_stage == VK_SHADER_STAGE_FRAGMENT_BIT) fs = &st;
@@ -3978,7 +4088,7 @@ PipeEntry* graphics_pipeline(const Program& p, const NvnState& s, const Targets&
     use_counters.pipes_new++, census.play_pipes_new++;
     // (new to the notes and one the preparation predicted: only the prediction put it in a cache. Counted once made, by how)
     // (a lit variant's pipelines are not in the state lists: the lists are the game's own, vk_rt_lit.cpp)
-    const bool fresh = (p.rt_gi || p.rt_refl) ? false : pipeline_note(key, p, s, at, topo, color_types);
+    const bool fresh = (p.rt_gi || p.rt_refl || p.fit_coverage) ? false : pipeline_note(key, p, s, at, topo, color_types);
     const bool predicted = fresh && predicted_key(key);
     static const bool sync = env_on("RX_VK_SYNC_PIPELINES");
     if (sync) {
@@ -4157,7 +4267,7 @@ VkPipeline build_graphics(const Program& p, const NvnState& s, const Targets& at
     VkPipelineColorBlendAttachmentState cb[8]{};
     for (int i = 0; i < at.n; i++) {
         const nvn_blend_st& b = s.blend[i];
-        cb[i].blendEnable = (s.color.blend_en >> i & 1) && at.color_format[i] ? VK_TRUE : VK_FALSE;
+        cb[i].blendEnable = target_blending(p, s, i) && at.color_format[i] ? VK_TRUE : VK_FALSE;
         cb[i].srcColorBlendFactor = blend_factor(b.src_rgb);
         cb[i].dstColorBlendFactor = blend_factor(b.dst_rgb);
         cb[i].colorBlendOp = blend_op(b.eq_rgb);
@@ -6518,7 +6628,9 @@ void build_descriptors(const NvnState& s, const Program& p) {
                              (unsigned long long)p.key, (unsigned long long)tex->gpu, handle, (int)image_format(d.format),
                              view ? "view made" : "NO view");
                 }
-                if (view && tex && d.is_written && (dump_on() || probe_on())) dump_written().push_back({tex, level});
+                if (view && tex && d.is_written && (dump_on() || probe_on() ||
+                    (p.key == kRetainedAaProgram && private_wide_dlss_on() && cur && cur->fit_aa.stock_image)))
+                    dump_written().push_back({tex, level});
                 if (dump_on()) dump_input(d.is_written ? 'W' : 'R', (uint32_t)out.imgs.size(), handle, view ? tex : nullptr);
                 if (!view && !dev.null_descriptor) view = dummies.view[(int)vt];
                 out.imgs.push_back({VK_NULL_HANDLE, view, VK_IMAGE_LAYOUT_GENERAL});
@@ -7597,7 +7709,11 @@ void begin_pass(VkCommandBuffer cmd, const Targets& at, VkImageAspectFlags depth
         ca[i].sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
         ca[i].imageView = at.color_view[i];
         ca[i].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
-        if ((color_clear_mask & (1u << i)) && at.color_view[i] && color_clear_val) {
+        const bool coverage = i == 1 && at.fit_coverage;
+        if (coverage) {
+            ca[i].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+            ca[i].clearValue.color = {{-1.0f, -1.0f, -1.0f, -1.0f}};
+        } else if ((color_clear_mask & (1u << i)) && at.color_view[i] && color_clear_val) {
             ca[i].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
             ca[i].clearValue.color = color_clear_val[i];
         } else {
@@ -7607,8 +7723,10 @@ void begin_pass(VkCommandBuffer cmd, const Targets& at, VkImageAspectFlags depth
         ps.color[i] = at.color_view[i];
         ps.block_image[i] = at.block_image[i];
         ps.tex[i] = at.color[i], ps.level[i] = at.color_level[i], ps.layer[i] = at.color_layer[i];
-        texture_written(at.color[i], "a pass's colour target");
-        texture_rendered(at.color[i]);
+        if (!coverage) {
+            texture_written(at.color[i], "a pass's colour target");
+            texture_rendered(at.color[i]);
+        }
     }
     for (int i = at.n; i < 8; i++) ps.color[i] = VK_NULL_HANDLE;
     VkRenderingAttachmentInfo da{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
@@ -8042,7 +8160,7 @@ void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, Vk
         bool blends = false;
         for (int i = 0; i < at.n && !blends; i++) {
             const nvn_blend_st& b = s.blend[i];
-            blends = (s.color.blend_en >> i & 1) && at.color_format[i] && target_write_mask(p, s, i) &&
+            blends = target_blending(p, s, i) && at.color_format[i] && target_write_mask(p, s, i) &&
                      (blend_factor(b.src_rgb) != VK_BLEND_FACTOR_ONE || blend_factor(b.dst_rgb) != VK_BLEND_FACTOR_ZERO);
         }
         if (eq_bias > 0 && d.dt && !d.dw && d.dop == VK_COMPARE_OP_EQUAL && !blends) {
@@ -8071,7 +8189,7 @@ void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, Vk
     d.n = dev.eds3_blend ? at.n : 0;
     for (int i = 0; i < d.n; i++) {
         const nvn_blend_st& b = s.blend[i];
-        d.en[i] = (s.color.blend_en >> i & 1) && at.color_format[i] ? VK_TRUE : VK_FALSE;
+        d.en[i] = target_blending(p, s, i) && at.color_format[i] ? VK_TRUE : VK_FALSE;
         d.eq[i] = {blend_factor(b.src_rgb), blend_factor(b.dst_rgb), blend_op(b.eq_rgb), blend_factor(b.src_a),
                    blend_factor(b.dst_a), blend_op(b.eq_a)};
         d.wm[i] = target_write_mask(p, s, i);
@@ -8775,6 +8893,74 @@ static void sim_turf_prepare_readback(RecordingRes& r) {
     }
 }
 
+static const WideAaImage* wide_aa_candidate(const RecordingRes& slot) {
+    const auto& borrow = slot.borrowed_wide_aa;
+    if (borrow && borrow->texture.image == slot.wide_upscale.private_image) return borrow.get();
+    return slot.produced_wide_aa.get();
+}
+
+void draw_trim_private_colour() {
+    if ((!private_fit_images.empty() || !private_aa_images.empty()) &&
+        texture_frame_no() - private_colour_last_used >= kPrivateColourIdleFrames)
+        retire_completed_private_colour(vk_parts_reached());
+}
+
+void draw_submit_private_colour(int slot, uint64_t seq) {
+    if (private_wide_dlss_on()) res[slot].private_colour_seq = seq;
+}
+
+psycho_fit::PartWrites draw_ordered_part_writes(int slot) {
+    if (!private_wide_dlss_on()) return {};
+    const auto& producer = res[slot];
+    return {producer.fit_coverage ? &producer.fit_coverage->ordered_write : nullptr,
+            producer.produced_wide_aa ? &producer.produced_wide_aa->ordered_write : nullptr};
+}
+
+psycho_fit::Binding draw_ordered_wide_coverage(VkImageView view, const psycho_fit::OrderedWrite*& state, bool& crossed) {
+    if (!cur || !view) return {};
+    const auto* image = wide_aa_candidate(*cur);
+    if (!image || image->view != view || image->texture.image != cur->wide_upscale.private_image ||
+        cur->wide_upscale.frame != texture_frame_no() || cur->wide_upscale.command != rec_cmd ||
+        cur->wide_upscale.recording != rec_value) return {};
+    crossed = image == cur->borrowed_wide_aa.get();
+    state = &image->ordered_write;
+    return {image->coverage_buffer, image->coverage_generation};
+}
+
+void draw_carry_private_wide_aa(int producer_slot, VkCommandBuffer producer_cmd) {
+    if (!private_wide_dlss_on() || !cur) return;
+    RecordingRes& producer = res[producer_slot];
+    if (&producer == cur) return;
+    const auto carry = [&](FitAaWitness& from, const std::shared_ptr<WideAaImage>& local, const std::shared_ptr<WideAaImage>& prior,
+                           FitAaWitness& to, std::shared_ptr<WideAaImage>& borrower) {
+        const auto& image = prior && prior->texture.image == from.private_image ? prior : local;
+        if (borrower || to.stock_image || !image || !image->view || !from.stock_image || !from.stock_size ||
+            from.command != producer_cmd || from.recording != rec_value || from.frame != texture_frame_no() ||
+            from.private_image != image->texture.image) return false;
+        // Keep the original image and its submit verdict through intervening recording parts.
+        borrower = image;
+        to = from;
+        to.command = rec_cmd;
+        from = {};
+        return true;
+    };
+    carry(producer.fit_aa, producer.fit_coverage, producer.borrowed_fit, cur->fit_aa, cur->borrowed_fit);
+    carry(producer.wide_upscale, producer.produced_wide_aa, producer.borrowed_wide_aa,
+          cur->wide_upscale, cur->borrowed_wide_aa);
+}
+
+void draw_discard_private_colour(VkImage image, uint64_t gpu, uint64_t size) {
+    if (!cur) return;
+    const auto invalidate = [=](FitAaWitness& witness) {
+        if (!witness.stock_image) return;
+        const bool overlap = size && witness.stock_size &&
+            (gpu <= witness.stock_gpu ? witness.stock_gpu - gpu < size : gpu - witness.stock_gpu < witness.stock_size);
+        if (image == witness.stock_image || overlap) witness = {};
+    };
+    invalidate(cur->fit_aa);
+    invalidate(cur->wide_upscale);
+}
+
 void pipelines_undrawn_tick();   // (below, with pipeline_keep_ready)
 void draw_begin_recording(int slot, VkCommandBuffer cmd, uint64_t value) {
     rec_cmd = cmd;
@@ -8792,6 +8978,11 @@ void draw_begin_recording(int slot, VkCommandBuffer cmd, uint64_t value) {
     rec_value = value;
     if ((size_t)slot >= res.size()) res.resize((size_t)slot + 1);
     RecordingRes& r = res[slot];
+    // begin_recording has waited for the preceding use of this slot.
+    if (private_wide_dlss_on()) {
+        retire_private_colour(r);
+        r.fit_coverage_used = false;
+    }
     sim_turf_begin_recording(r);
     if (!r.pool) {
         r.pool_shift = pool_shift_first();
@@ -12199,6 +12390,132 @@ static bool fallback_list_held(uint64_t list) {
 static bool scene_takers_no_engine() {
     return world_layer_any() || world_depth_wanted() || fx_depth_wanted() || sharpen_depth_wanted();
 }
+static bool make_fit_target(VkCommandBuffer cmd, uint32_t width, uint32_t height, Texture& image, VkImageView& view,
+                            VkImageUsageFlags usage, bool storage = false) {
+    if (view && (image.width != width || image.height != height)) {
+        // A resized pool entry is selected only after every prior part using it has retired.
+        vkDestroyImageView(dev.device, view, nullptr);
+        destroy_image(image.image, image.allocation);
+        view = VK_NULL_HANDLE;
+        image.image = VK_NULL_HANDLE;
+        image.allocation = nullptr;
+    }
+    VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    ci.imageType = VK_IMAGE_TYPE_2D;
+    ci.format = VK_FORMAT_R16G16B16A16_SFLOAT;
+    ci.extent = {width, height, 1};
+    ci.mipLevels = ci.arrayLayers = 1;
+    ci.samples = VK_SAMPLE_COUNT_1_BIT;
+    ci.tiling = VK_IMAGE_TILING_OPTIMAL;
+    ci.usage = usage;
+    VkImageViewCreateInfo vc{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    vc.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    vc.format = ci.format;
+    vc.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    if (!view) {
+        if (!create_image(ci, image.image, image.allocation)) return false;
+        vc.image = image.image;
+        if (vkCreateImageView(dev.device, &vc, nullptr, &view) != VK_SUCCESS) {
+            destroy_image(image.image, image.allocation);
+            image.image = VK_NULL_HANDLE;
+            image.allocation = nullptr;
+            return false;
+        }
+        image.width = width;
+        image.height = height;
+        image.format = ci.format;
+        image.usage = ci.usage;
+        image.layout = VK_IMAGE_LAYOUT_GENERAL;
+    }
+    // The recording has not published this image. Its first pass clears the whole attachment.
+    end_pass(cmd);
+    VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+    b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    b.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+    b.dstStageMask = storage ? VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT : VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+    b.dstAccessMask = storage ? VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT : VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+    b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    b.image = image.image;
+    b.subresourceRange = vc.subresourceRange;
+    VkDependencyInfo dependency{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    dependency.imageMemoryBarrierCount = 1;
+    dependency.pImageMemoryBarriers = &b;
+    vkCmdPipelineBarrier2(cmd, &dependency);
+    return true;
+}
+
+static bool fit_coverage_target(VkCommandBuffer cmd, Targets& at) {
+    if (!cur || cur->fit_coverage_used) return false;
+    auto* fit = acquire_private_colour(private_fit_images, cur->fit_coverage, at.width, at.height);
+    if (!fit || !make_fit_target(cmd, at.width, at.height, fit->texture, fit->view,
+                                 VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+                                 VK_IMAGE_USAGE_TRANSFER_SRC_BIT)) return false;
+    cur->fit_coverage_used = true;
+    at.color[1] = &fit->texture;
+    at.color_view[1] = fit->view;
+    return true;
+}
+
+// The auxiliary fit replaces the shader only for the exact descriptor layout of attachment 0.
+static bool fit_stock_compatible(const Program& stock, const Program& wide) {
+    if (stock.mesh || stock.fallback || stock.stages.size() != 2 || wide.stages.size() != 2 ||
+        stock.push != wide.push || stock.push_stages != wide.push_stages || stock.uses_push != wide.uses_push ||
+        stock.uses_render_area != wide.uses_render_area || std::memcmp(stock.codes, wide.codes, sizeof stock.codes))
+        return false;
+    for (size_t i = 0; i < stock.stages.size(); ++i) {
+        const auto& a = stock.stages[i].info;
+        const auto& b = wide.stages[i].info;
+        if (stock.stages[i].vk_stage != wide.stages[i].vk_stage || a.stores_frag_depth || b.stores_frag_depth ||
+            a.uses_global_memory || b.uses_global_memory || !a.storage_buffers_descriptors.empty() ||
+            !b.storage_buffers_descriptors.empty() || !a.image_buffer_descriptors.empty() ||
+            !b.image_buffer_descriptors.empty() || !a.image_descriptors.empty() || !b.image_descriptors.empty() ||
+            !a.handle_programs.empty() || !b.handle_programs.empty() ||
+            a.constant_buffer_descriptors != b.constant_buffer_descriptors ||
+            a.texture_buffer_descriptors != b.texture_buffer_descriptors || a.texture_descriptors != b.texture_descriptors)
+            return false;
+    }
+    return true;
+}
+
+static bool fit_draw_shape(const Program& p, const NvnState& s, const DrawArgs& d, const Targets& at) {
+    // The fit's known vertex program maps attribute 0 to clip XY by multiplying by two. Its constant bank
+    // 4 word at byte 48 is clip Z before the renderer's depth-range conversion. Other draws use stock.
+    if (p.codes[0] != 0x7429ff0f03692b43ull || p.codes[1] != 0x3479a1ad7833f9b1ull ||
+        d.prim != NVN_DRAW_PRIMITIVE_TRIANGLES || !d.indexed || d.itype != 0 || d.count != 3 ||
+        d.first || d.base_vertex || d.instances != 1 || s.raster_discard || s.ms.a2c ||
+        s.poly.mode != NVN_POLYGON_MODE_FILL ||
+        (s.poly.cull != NVN_FACE_NONE && (s.poly.cull != NVN_FACE_BACK || s.poly.front != NVN_FRONT_FACE_CCW)))
+        return false;
+
+    // Match the effective raster area. The renderer uses a full viewport for the default zero sizes
+    // and clips any positive scissor to the render target.
+    const auto& vp = s.viewport[0];
+    if ((vp[2] != 0 || vp[3] != 0) &&
+        (vp[0] != 0 || vp[1] != 0 || vp[2] != (float)at.width || vp[3] != (float)at.height))
+        return false;
+    const auto& sc = s.scissor;
+    if (sc[2] > 0 && sc[3] > 0 &&
+        (sc[0] > 0 || sc[1] > 0 || (int64_t)sc[0] + sc[2] < at.width || (int64_t)sc[1] + sc[3] < at.height))
+        return false;
+
+    return true;
+}
+
+static bool psycho_fixed_basis_requested() {
+    static const bool keep_game_aa = env_on("RX_VK_DLSS_GAME_AA");
+    if (!private_wide_dlss_on() || !keep_game_aa || !rec::parts_wanted() || !private_fit_recording_part()) return false;
+    const auto& settings = settings_now();
+    // Renderer-owned FG reports off while Streamline is generating. Require every FG route to be off.
+    return settings.game_aa == 0 && dev.hdr && !dev.offscreen && opts.hdr == 2 && settings.hdr_tone_mapper == 1 &&
+           temporal_mode() == upscaler_rows::DLSS &&
+           upscaler_rows::percent(upscaler_rows::snap_render(upscaler_rows::DLSS, opts.resolution)) == 67 &&
+           settings.frame_generation == 0 && framegen_running() == 0 && !dlssg_active() && !sharpen_on() && settings.dlss5 == 0;
+}
+
+static bool wide_fit_requested() {
+    return psycho_fixed_basis_requested() && dlss_feature_quality();
+}
+
 void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
 #ifdef TRACY_ENABLE
     HT_SCOPE_DRAW("draw");
@@ -12521,6 +12838,39 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
                 cp = variant;
         }
     }
+    const bool fit_eligible = cp->psycho_fit && wide_fit_requested() && cur && !cur->fit_coverage_used &&
+        scene_rgba16f() && at.n == 1 && at.color[0] && at.color_format[0] == VK_FORMAT_R16G16B16A16_SFLOAT &&
+        at.samples == VK_SAMPLE_COUNT_1_BIT && !at.has_block_images && !d.mesh && !d.indirect &&
+        (s.chmask.mask & 0xf) == 0xf && !(s.color.blend_en & 1) && !s.ds.dt && !s.ds.dw && !s.ds.st &&
+        !rt::on() && !fx_any() && !fx_output_on() && !fx_after_any(cp->key) &&
+        fit_draw_shape(*cp, s, d, at);
+    if (fit_eligible) {
+        uint8_t coverage_types[8];
+        std::memcpy(coverage_types, types, sizeof types);
+        coverage_types[1] = kFitCoverageType;
+        const Program* candidate = program_for(s, ProgramKind::Graphics, coverage_types, false);
+        // The optional variant leaves the stock draw in place while its worker is still compiling.
+        if (candidate && candidate->ready.load(std::memory_order_acquire) && !candidate->failed && candidate->fit_coverage) {
+            Program& variant = const_cast<Program&>(*candidate);
+            if (!variant.layout) ensure_layout(variant);
+            Targets coverage_at = at;
+            coverage_at.n = 2;
+            coverage_at.color_format[1] = VK_FORMAT_R16G16B16A16_SFLOAT;
+            coverage_at.fit_coverage = true;
+            coverage_at.rt_serial = ~0ull;
+            auto& stock = const_cast<Program&>(*cp);
+            if (!stock.layout) ensure_layout(stock);
+            if (variant.layout && !variant.failed && stock.layout && !stock.failed && fit_stock_compatible(stock, variant)) {
+                PipeEntry* pipe = graphics_pipeline(variant, s, coverage_at, topo, coverage_types);
+                if (pipe && pipe->ready.load(std::memory_order_acquire) &&
+                    pipe->pipeline.load(std::memory_order_acquire) && fit_coverage_target(cmd, coverage_at)) {
+                    cp = candidate;
+                    at = coverage_at;
+                    std::memcpy(types, coverage_types, sizeof types);
+                }
+            }
+        }
+    }
     Program& p = const_cast<Program&>(*cp);
     if (p.fallback_task && !d.indirect) {
         const int batch_size = (int)fallback_task_groups(p);
@@ -12693,7 +13043,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     struct EachGuard {
         VkCommandBuffer cmd = VK_NULL_HANDLE;
         ~EachGuard() { if (cmd) end_pass(cmd); }
-    } each_guard;
+    } each_guard{at.fit_coverage ? cmd : VK_NULL_HANDLE};
     {
         static const std::vector<uint64_t> each = [] {
             std::vector<uint64_t> v;
@@ -12751,13 +13101,13 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     const bool may_depth_fb = depth_w && at.depth &&
                               std::find(gfx_depth_sampled().begin(), gfx_depth_sampled().end(), at.depth) !=
                                   gfx_depth_sampled().end();
-    const bool same_desc = !no_reuse && !early_rebind && !prev_depth_fb && !may_depth_fb &&
+    const bool same_desc = !at.fit_coverage && !no_reuse && !early_rebind && !prev_depth_fb && !may_depth_fb &&
                            cb.desc.valid && cb.desc.prog == &p &&
                            (cb.desc.bind == s.bind_gen || (desc_delta_on() && desc_stages_match(cb.desc, s, p, false))) &&
                            cb.desc.ub == ub_gen && cb.desc.dgen == dgen && cb.desc.pgen == pgen &&
                            (slotgen ? cb.desc.fp_on && desc_slots_kept(cb.desc, reg_gen) : cb.desc.reg == reg_gen) &&
                            (!p.fallback || dw().prog == &p);
-    const bool ubo_delta = !same_desc && desc_delta_on() && !no_reuse && !early_rebind &&
+    const bool ubo_delta = !at.fit_coverage && !same_desc && desc_delta_on() && !no_reuse && !early_rebind &&
                            !prev_depth_fb && !may_depth_fb && cb.desc.valid && cb.desc.prog == &p &&
                            cb.desc.dgen == dgen && cb.desc.pgen == pgen &&
                            (slotgen ? cb.desc.fp_on && desc_slots_kept(cb.desc, reg_gen) : cb.desc.reg == reg_gen) &&
@@ -12793,7 +13143,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
                 if (at.color[i])
                     hn += snprintf(head + hn, sizeof head - hn, " c%d:#%u/n%#x/v%d", i, at.color[i]->id,
                                    s.rt.has_cview[i] && s.rt.cview[i].set_format ? (int)s.rt.cview[i].format
-                                                                                 : (int)s.rt.color[i]->d.format,
+                                                                                 : s.rt.color[i] ? (int)s.rt.color[i]->d.format : 0,
                                    (int)at.color_format[i]);
             if (last_logged != head + dump_inputs())
                 last_logged = head + dump_inputs(), logf("vk: dump-in %03d draw %s", dump_seq(), last_logged.c_str());
@@ -13380,6 +13730,23 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         vkCmdDraw(cmd, (uint32_t)d.count, (uint32_t)std::max(1, d.instances), (uint32_t)d.first, (uint32_t)d.base_instance);
     }
     st_draws++, ps.draws++;
+    if (at.fit_coverage && vertex_complete && ps.draws == 1 &&
+        !at.color_level[0] && !at.color_layer[0]) {
+        // The known fit vertex shader's constant bank 4 is descriptor 0. Use the bound
+        // descriptor: inline updates and constant hooks can differ from guest memory.
+        if (dw().prog != &p) return;
+        const auto& writes = dw().writes;
+        const auto depth = std::find_if(writes.begin(), writes.end(), [](const VkWriteDescriptorSet& w) {
+            return w.dstBinding == 0 && w.dstArrayElement == 0 && w.descriptorCount == 1 &&
+                   w.descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER && w.pBufferInfo;
+        });
+        // The reducer still has to observe a marker at every actual GPU pixel.
+        if (depth == writes.end()) return;
+        cur->fit_coverage->ordered_write.recorded();
+        cur->fit_aa = {at.color[0]->image, cur->fit_coverage->texture.image, texture_frame_no(), rec_value, work_epoch,
+                       at.color[0]->id, at.width, at.height, cmd,
+                       at.color[0]->gpu, at.color[0]->guest_size, at.color[0]->upload_gen};
+    }
 }
 
 /// A dispatch over 2 ms is logged, 60 times, and only while RX_VK_SLOW_DISPATCH is set. Off, the clock is not read.
@@ -14029,6 +14396,19 @@ static bool rt_ssao_stand_in(const NvnState& s, const Program& p) {
     texture_view_of(handle, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Storage, image_format(od.format), &out, &level);
     return out && rt::mask_ssao_stand_in(p.key, out, level, 0);
 }
+// The private fit and AA images sample identity-mapped FP16. Check the resolved bound view before replacing it.
+static bool psycho_identity_sample(uint32_t handle, const Texture& tex, VkImageView bound_view) {
+    if (!handle || !bound_view) return false;
+    nvn_tex t;
+    nvn_view v;
+    bool has_view = false;
+    if (!texture_of(static_cast<int>(handle & 0xFFFFF), &t, &v, &has_view) ||
+        texture_sampled_moves_rgb(&tex, &t, has_view ? &v : nullptr)) return false;
+    Texture* resolved = nullptr;
+    return texture_view_of(handle, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Sample, VK_FORMAT_UNDEFINED, &resolved) == bound_view &&
+           resolved == &tex && !tex.pack && last_view_format == VK_FORMAT_R16G16B16A16_SFLOAT;
+}
+
 bool temporal_stand_in(VkCommandBuffer cmd, const NvnState& s, const Program& p) {
     // (the 4/3 network and the full-size pass by their keys; the game's other gameplay upscales, one network for each fixed
     // share of the Render resolution row (67%: 6676619641320ba7, 58% f10782f9e58b6a7c, 50% 72ba090c70fe2614, 33%
@@ -14057,7 +14437,30 @@ bool temporal_stand_in(VkCommandBuffer cmd, const NvnState& s, const Program& p)
         in_view = texture_view_of(in_handle, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Sample, VK_FORMAT_R16G16B16A16_SFLOAT);
         out_view = texture_view_of(out_handle, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Storage, VK_FORMAT_R16G16B16A16_SFLOAT);
     }
-    const bool done = temporal_upscale(cmd, p.key, gameplay_network(p.key), in, in_view, out, out_view, level);
+    uint32_t input_level = 0;
+    const bool fixed_basis = p.key == kQualityUpscaleProgram && cur && in && out &&
+                             psycho_fixed_basis_requested() && scene_rgba16f() && !fx_any() && !fx_output_on() && !rt::on() &&
+                             in->format == VK_FORMAT_R16G16B16A16_SFLOAT && out->format == in->format &&
+                             in->layers == 1 && out->layers == 1 && !level && in->image != out->image && in_view && out_view &&
+                             texture_view_of(in_handle, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Sample, VK_FORMAT_R16G16B16A16_SFLOAT,
+                                             nullptr, &input_level) == in_view && !input_level;
+    VkImageView wide_candidate = VK_NULL_HANDLE;
+    if (fixed_basis) {
+        const auto& witness = cur->wide_upscale;
+        const auto* image = wide_aa_candidate(*cur);
+        // The witness is recorded after the AA write-to-sample barrier. The upscale can be the next command.
+        if (witness.stock_image && witness.stock_image == in->image && witness.stock_id == in->id && witness.stock_upload_gen == in->upload_gen &&
+            witness.frame == texture_frame_no() && witness.recording == rec_value && witness.command == cmd &&
+            witness.epoch <= work_epoch &&
+            image && witness.private_image == image->texture.image &&
+            in->width == witness.width && in->height == witness.height &&
+            psycho_identity_sample(in_handle, *in, dw().imgs[0].imageView)) {
+            wide_candidate = image->view;
+        }
+    }
+    const bool done = temporal_upscale(cmd, p.key, gameplay_network(p.key), in, in_view, out, out_view, level,
+                                       wide_candidate, fixed_basis);
+    if (wide_candidate && done) cur->wide_upscale = {};
     // (its actor motion may have drawn with a pipeline, viewport and descriptors of its own: the next draw sets all of its again)
     bound().reset();
     return done;
@@ -16283,6 +16686,117 @@ void compute_optimize(Program& q) {
         logf("vk: compute pipeline of %016llx: optimized in %lld ms, bound from now on", (unsigned long long)q.key, (long long)ms);
 }
 
+// Replay the recognized blend/encode shader into a separate image.
+static void record_private_fit_aa(VkCommandBuffer cmd, VkPipeline aa_pipeline, const Program& p, const Texture& weights,
+                                  const Texture& output, const WideAaImage& fit, uint32_t x, uint32_t y, uint32_t z,
+                                  bool inherited) {
+    const auto& original = dw().writes;
+    const auto& info = p.stages[0].info;
+    if (!p.push || !vkCmdPushDescriptorSetKHR || original.size() != 4 ||
+        info.uses_global_memory || info.stores_global_memory || !info.storage_buffers_descriptors.empty() ||
+        !info.image_buffer_descriptors.empty() || !info.texture_buffer_descriptors.empty() ||
+        info.image_descriptors.size() != 1 || !info.image_descriptors[0].is_written || info.image_descriptors[0].is_read ||
+        weights.format != VK_FORMAT_R8G8B8A8_UNORM || !weights.image || !output.image ||
+        !(fit.texture.usage & VK_IMAGE_USAGE_SAMPLED_BIT)) return;
+    constexpr VkDescriptorType types[] = {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                                          VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE};
+    for (uint32_t i = 0; i < 4; ++i) {
+        const auto& d = original[i];
+        if (d.dstBinding != i || d.descriptorCount != 1 || d.dstArrayElement || d.descriptorType != types[i] ||
+            (i && (!d.pImageInfo || !d.pImageInfo->imageView || d.pImageInfo->imageLayout != VK_IMAGE_LAYOUT_GENERAL)))
+            return;
+    }
+    if (x != (output.width + 15) / 16 || y != (output.height + 15) / 16 || z != 1) return;
+    auto* produced = acquire_private_colour(private_aa_images, cur->produced_wide_aa, output.width, output.height);
+    if (!produced || !make_fit_target(cmd, output.width, output.height, produced->texture, produced->view,
+                                     VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, true)) return;
+    // The output view and its coverage buffer are reused under the same recording and consumer leases.
+    produced->coverage_generation = 0;
+    constexpr auto usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+    if (!produced->coverage_buffer &&
+        !create_buffer(sizeof(psycho_fit::Certificate), usage, false, produced->coverage_buffer,
+                       produced->coverage_alloc, nullptr)) return;
+    if (!original[0].pBufferInfo || !original[1].pImageInfo->sampler ||
+        uint64_t(output.width) * output.height > UINT32_MAX) return;
+    static std::atomic<uint64_t> next_generation{0};
+    const uint64_t generation = next_generation.fetch_add(1, std::memory_order_relaxed) + 1;
+    psycho_fit::OrderedAa packet{};
+    if (!generation || !temporal_fit_coverage_pipeline(packet.reducer, packet.reducer_layout)) return;
+    packet.cmd = cmd;
+    packet.aa_layout = p.layout;
+    packet.aa_pipeline = aa_pipeline;
+    packet.fit_image = fit.texture.image;
+    packet.aa_image = produced->texture.image;
+    packet.constants = *original[0].pBufferInfo;
+    packet.original_input = *original[1].pImageInfo;
+    packet.weights = *original[2].pImageInfo;
+    packet.original_output = *original[3].pImageInfo;
+    packet.fit_view = fit.view;
+    packet.aa_view = produced->view;
+    packet.certificate_buffer = produced->coverage_buffer;
+    packet.certificate = {uint32_t(generation), uint32_t(generation >> 32), output.width, output.height, 0};
+    packet.fit_submit = &fit.ordered_write;
+    packet.aa_submit = &produced->ordered_write;
+    packet.crossed = inherited;
+    packet.groups_x = x;
+    packet.groups_y = y;
+    if (!rec::post_private_work(packet)) return;
+    note_other_work();
+    produced->coverage_generation = generation;
+    bound().reset();
+    descriptors_disturbed();
+    cur->wide_upscale = {output.image, packet.aa_image, texture_frame_no(), rec_value, work_epoch,
+                         output.id, output.width, output.height, cmd, output.gpu, output.guest_size, output.upload_gen};
+}
+
+static void replay_wide_fit_aa(VkCommandBuffer cmd, VkPipeline aa_pipeline, const NvnState& s, const Program& p,
+                               uint32_t x, uint32_t y, uint32_t z) {
+    if (p.key != kRetainedAaProgram || p.stages.size() != 1 || !cur) return;
+    const auto& fit = cur->fit_aa;
+    const auto& borrow = cur->borrowed_fit;
+    const bool inherited = borrow && borrow->texture.image == fit.private_image;
+    const auto& image = inherited ? borrow : cur->fit_coverage;
+    const auto& reads = draw_sampled();
+    const auto& writes = dump_written();
+    const auto& descriptors = dw().writes;
+    const auto binding = [&](uint32_t index, VkDescriptorType type) -> const VkDescriptorImageInfo* {
+        const auto found = std::find_if(descriptors.begin(), descriptors.end(), [=](const VkWriteDescriptorSet& d) {
+            return d.dstBinding == index && !d.dstArrayElement && d.descriptorType == type && d.descriptorCount == 1 &&
+                   d.pImageInfo && d.pImageInfo->imageView &&
+                   (type != VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER || d.pImageInfo->sampler);
+        });
+        return found != descriptors.end() ? found->pImageInfo : nullptr;
+    };
+    const auto* colour = binding(1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER);
+    const bool descriptor_roles = colour && binding(2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) &&
+                                  binding(3, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE);
+    const Texture* output = writes.size() == 1 ? writes[0].tex : nullptr;
+    // build_descriptors puts the two GPU-owned sampled textures first, then its storage image.
+    const bool order = reads.size() == 3 && reads[2] == output;
+    const Texture* source = order ? reads[0] : nullptr;
+    const Texture* weights = order ? reads[1] : nullptr;
+    const bool same_recording = fit.stock_image && fit.frame == texture_frame_no() && fit.recording == rec_value &&
+                                fit.command == cmd && fit.epoch < work_epoch && image && image->texture.image == fit.private_image;
+    const bool matched = same_recording && descriptor_roles && source && weights && output && !writes[0].level &&
+                         source->id == fit.stock_id && source->image == fit.stock_image && source->upload_gen == fit.stock_upload_gen &&
+                         fit.private_image != source->image && fit.private_image != weights->image &&
+                         fit.private_image != output->image && source->image != output->image && weights->image != output->image &&
+                         source->width == fit.width && source->height == fit.height &&
+                         weights->width == fit.width && weights->height == fit.height &&
+                         output->width == fit.width && output->height == fit.height &&
+                         source->levels == 1 && source->layers == 1 && weights->levels == 1 && weights->layers == 1 &&
+                         output->layers == 1 && source->samples == VK_SAMPLE_COUNT_1_BIT &&
+                         weights->samples == VK_SAMPLE_COUNT_1_BIT && output->samples == VK_SAMPLE_COUNT_1_BIT &&
+                         source->format == VK_FORMAT_R16G16B16A16_SFLOAT && output->format == source->format;
+    const auto& stage = p.stages[0];
+    const auto& inputs = stage.info.texture_descriptors;
+    if (matched && !fx_any() && !fx_output_on() && !rt::on() && inputs.size() == 2 && inputs.front().count == 1 &&
+        psycho_identity_sample(handle_of(s, stage, inputs.front(), 0), *source, colour->imageView)) {
+        record_private_fit_aa(cmd, aa_pipeline, p, *weights, *output, *image, x, y, z, inherited);
+        cur->fit_aa = {};
+    }
+}
+
 void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t z, uint64_t indirect,
               const TurfActorSnapshot& turf_actor) {
     PROF(PROF_DISPATCH);
@@ -16724,6 +17238,8 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
             vkCmdDispatch(cmd, x, y, z);
         }
     }
+    if (p.key == kRetainedAaProgram && !indirect && cur && cur->fit_aa.stock_image && wide_fit_requested())
+        replay_wide_fit_aa(cmd, optimized ? optimized : pipe, s, p, x, y, z);
     if (population.demand) {
         if (cur) sim_turf_prepare_readback(*cur);
         sim_turf_sample_demand(cmd, s, p, actor_budget, population.demand, population.auto_fade_key, population.fade_power,

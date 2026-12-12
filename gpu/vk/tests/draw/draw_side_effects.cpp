@@ -38,6 +38,8 @@ struct Program {
     std::atomic<bool> ready{false};
     bool failed = false, fallback = false, fallback_task = false, compute = false;
     int layout = 1, fallback_topology = 0;
+    bool psycho_fit = false, fit_coverage = false;
+    uint64_t key = 0;
     Stages stages{&ready, {}};
 };
 struct PipeEntry {
@@ -48,9 +50,37 @@ struct PipeEntry {
 // (the census's first-use report, gpu/vk/vk_programs.h: off here)
 struct { bool on = false; void skipped() {} void pipeline(bool, bool) {} void pipeline_made(unsigned char) {} } use;
 struct { long long pipes_new = 0; } use_counters;
-struct Targets { bool persistent = true; };
-struct NvnState {};
-struct DrawArgs { bool indirect = true; int groups[3]{1, 1, 1}; int first_task = 0; void* occ_pool = nullptr; };
+enum { VK_FORMAT_R16G16B16A16_SFLOAT = 97, VK_SAMPLE_COUNT_1_BIT = 1, kFitCoverageType = 4 };
+struct Targets {
+    bool persistent = true;
+    int n = 0, samples = VK_SAMPLE_COUNT_1_BIT;
+    void* color[8]{};
+    int color_format[8]{};
+    bool has_block_images = false, fit_coverage = false;
+    uint64_t rt_serial = 0;
+};
+struct NvnState {
+    struct { uint32_t mask = 0; } chmask;
+    struct { uint32_t blend_en = 0; } color;
+    struct { bool dt = false, dw = false, st = false; } ds;
+};
+struct DrawArgs {
+    bool indirect = true, mesh = false;
+    int groups[3]{1, 1, 1};
+    int first_task = 0;
+    void* occ_pool = nullptr;
+};
+enum class ProgramKind { Graphics };
+struct { bool fit_coverage_used; } *cur = nullptr;
+bool wide_fit_requested() { return false; }
+bool scene_rgba16f() { return false; }
+bool fx_any() { return false; }
+bool fx_output_on() { return false; }
+bool fx_after_any(uint64_t) { return false; }
+bool fit_draw_shape(const Program&, const NvnState&, const DrawArgs&, const Targets&) { std::abort(); }
+bool fit_stock_compatible(const Program&, const Program&) { std::abort(); }
+bool fit_coverage_target(int, Targets&) { std::abort(); }
+const Program* program_for(const NvnState&, ProgramKind, const unsigned char*, bool) { std::abort(); }
 #define VK_NULL_HANDLE nullptr
 enum OccNotBegun { kOccTaskBatches };   // (vk_draw.cpp's occlusion query guard: the task batches leave it unbegun)
 struct OccGuard { OccGuard(int, const DrawArgs&) {} void drop(OccNotBegun) {} };
@@ -123,7 +153,7 @@ void ensure_layout(Program&) {}
 int pipeline_topology(const Program&, int drawn) { return drawn; }
 PipeEntry* graphics_pipeline(const Program&, NvnState&, const Targets&, int, const unsigned char*) { return &pipe_entry; }
 #include "cut/draw_writes_memory.inc"
-void decision(const Program* cp, const Targets& at) {
+void decision(const Program* cp, Targets at) {
     NvnState s; DrawArgs d; int cmd = 0, topo = 0; unsigned char types[8]{};
 #include "cut/draw_readiness.inc"
     // Fake draw/consumer witness only: not actual GPU shader execution or resource binding.

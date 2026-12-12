@@ -33,6 +33,7 @@ struct Program {
 };
 struct NvnState { uint64_t rt_serial = 1; };
 struct Targets {
+    bool fit_coverage = false;
     Texture* color[8]{};
     VkImageView color_view[8]{};
     VkImage block_image[8]{};

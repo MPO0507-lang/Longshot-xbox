@@ -1350,6 +1350,7 @@ struct PartSubmit {
     uint64_t seq;      // (its number on the recordings' timeline; 0: none)
     uint64_t reflex;   // (NVIDIA Reflex: the game frame its work belongs to, reflex_frame() as it was recorded; 0: none)
     bool uploads, signal_value, upload_begun;
+    psycho_fit::PartWrites private_writes{};
 };
 void post_part_submit(const PartSubmit& s);   // (below)
 void submit_recording(Recording& r, bool signal_value = true, uint64_t signal_at = 0) {
@@ -1430,6 +1431,7 @@ void submit_recording(Recording& r, bool signal_value = true, uint64_t signal_at
         signals[nsig].stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
         nsig++;
         if (!batch_on()) map_recording();
+        draw_submit_private_colour(r.slot, seq);
     }
     si.signalSemaphoreInfoCount = nsig;
     si.pSignalSemaphoreInfos = nsig ? signals : nullptr;
@@ -1438,7 +1440,8 @@ void submit_recording(Recording& r, bool signal_value = true, uint64_t signal_at
     // doc: docs/dev/reference/threads.md#the-hand-off-by-part
     if (rec::parts_wanted()) {
         if (seq && batch_on()) map_recording();
-        return post_part_submit({&r, signal.value, seq, reflex_frame(), uploads, signal_value, upload_begun});
+        return post_part_submit({&r, signal.value, seq, reflex_frame(), uploads, signal_value, upload_begun,
+                                 draw_ordered_part_writes(r.slot)});
     }
     std::lock_guard lk(dev.present_mu);   // (one queue: submits and presents take turns)
     if (batch_on()) {
@@ -1478,8 +1481,11 @@ void submit_recording(Recording& r, bool signal_value = true, uint64_t signal_at
 /// (boundary()), and the queue's lock says the recorder waits for it (QueueMutex)
 void part_submit(const PartSubmit& s) {
     Recording& r = *s.r;
-    if (s.upload_begun && vkEndCommandBuffer(r.upload) == VK_ERROR_DEVICE_LOST) device_lost();
-    if (vkEndCommandBuffer(r.cmd) == VK_ERROR_DEVICE_LOST) device_lost();
+    const VkResult upload_end = s.upload_begun ? vkEndCommandBuffer(r.upload) : VK_SUCCESS;
+    if (upload_end == VK_ERROR_DEVICE_LOST) device_lost();
+    const VkResult command_end = vkEndCommandBuffer(r.cmd);
+    if (command_end == VK_ERROR_DEVICE_LOST) device_lost();
+    const bool ends_ok = upload_end == VK_SUCCESS && command_end == VK_SUCCESS;
     if (gtl_on()) gtl_submit_ns[r.slot] = gtl_now();   // (RX_VK_GPU_TIMELINE: the submit's own time, here, not the part's end)
     VkSemaphoreSubmitInfo signals[2] = {{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO}, {VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO}};
     uint32_t nsig = 0;
@@ -1528,6 +1534,7 @@ void part_submit(const PartSubmit& s) {
             if (res == VK_SUCCESS && s.signal_value) note_timeline_sent(s.value);
         }
     }
+    s.private_writes.finish(ends_ok && r.submitted && !r.batch);
     if (s.seq) note_seq_sent(s.seq);
 }
 /// (RX_VK_RECORDER_PARTS) The part's end and submit to the recorder thread (rec::post_part), its number kept for the slot's reuse;
@@ -3267,6 +3274,9 @@ void split_part(VkCommandBuffer& cmd) {
     memory_end_submission(cmd, rec_cur->part);
     full_barrier(cmd, "barrier (recording end)");
     occ_copy_part(cmd);
+    const int producer_slot = rec_cur->slot;
+    const VkCommandBuffer producer_cmd = cmd;
+    const bool recorder_parts = rec::parts_wanted();
     submit_recording(*rec_cur, false);
     if (part_flush) ub_first_of_recording = ub_updates.size();
     Recording& r = begin_recording(rec_cur_value);
@@ -3274,6 +3284,8 @@ void split_part(VkCommandBuffer& cmd) {
     full_barrier(r.cmd, "barrier (recording start)");
     rec_cur = &r;
     cmd = r.cmd;
+    // A held batch has no independent producer submit result.
+    if (recorder_parts && !batch_on()) draw_carry_private_wide_aa(producer_slot, producer_cmd);
     part_work = 0;
     rec_parts++;
     if (early_end_asked) st_early_splits++;
@@ -5691,6 +5703,10 @@ int vk_part_wait(uint64_t part, uint64_t timeout_ns) {
     return ok ? 1 : 0;
 }
 
+uint64_t private_fit_recording_part() {
+    return rec_cur && !batch_on() ? rec_cur->part : 0;
+}
+
 // Called while replaying, including workers joined before the next signal is issued.
 // The current logical value may already have completed before a stopped queue resumes.
 // A new signal instead follows every recording using the images being retired, including
@@ -6979,6 +6995,7 @@ void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation 
                        framegen_record(r.cmd, texture_view(tex, t, nullptr, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Sample), sw,
                                        sh, crop, present_native_pq.load(std::memory_order_relaxed), game_at, game_wait);
         texture_frame(retired ? swept_upto : completed());
+        draw_trim_private_colour();
         full_barrier(r.cmd);
         presents++;
         presents_now = presents;
@@ -11201,6 +11218,10 @@ void skip_tail_note_upscale(uint64_t serial, uint64_t code) {
     skip_tail_serial.store(serial, std::memory_order_relaxed);
     skip_tail_code.store(code, std::memory_order_relaxed);
 }
+bool vk_part_recorder_finished(int slot) {
+    return rec::part_finished(rec_ticket[slot]);
+}
+
 uint64_t vk_parts_reached() {
     if (!rec_timeline || per_queue_fences_off()) return 0;
     uint64_t reached = 0;

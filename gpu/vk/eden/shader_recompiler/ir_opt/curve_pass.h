@@ -20,6 +20,7 @@
 
 #include "shader_recompiler/frontend/ir/ir_emitter.h"
 #include "shader_recompiler/frontend/ir/program.h"
+#include "psychov35_fit_recipe.h"
 
 namespace Shader::Optimization {
 
@@ -30,6 +31,7 @@ struct CurveSpec {
     float weights[3]{};
     const uint32_t* ops = nullptr;
     uint32_t count = 0;
+    const psychov35_fit::Values* wide_fit = nullptr;
 };
 /// GAME_CURVE_* (vk_shader.cpp asserts they are game.h's)
 enum CurveOp : uint32_t {
@@ -113,6 +115,11 @@ inline std::array<IR::F32, 3> EmitCurve(IR::IREmitter& ir, const CurveSpec& c, c
         default: r = ir.Imm32(0.0f); break;   // (refused before: never)
         }
         v.push_back(r);
+    }
+    if (c.wide_fit) {
+        const auto wide = psychov35_fit::fitted(ir, *c.wide_fit, f, in[4]);
+        for (int i = 0; i < 3; ++i) ir.SetFragColor(1, i, wide[i]);
+        ir.SetFragColor(1, 3, ir.Imm32(1.0f));
     }
     const size_t n = v.size();
     return {f(uint32_t(n - 3)), f(uint32_t(n - 2)), f(uint32_t(n - 1))};

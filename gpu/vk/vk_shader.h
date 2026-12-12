@@ -56,7 +56,12 @@ void stage_handles(const NvnState& s, const Stage& st, uint32_t program, uint32_
 
 /// A translated program variant: its stages, in descriptor order. The pipeline layout and pipelines made for it live
 /// in vk_pipeline.cpp (keyed by key).
+// A private translation request, outside the guest output-type enumeration.
+inline constexpr uint8_t kFitCoverageType = 0xff;
+
 struct Program {
+    bool psycho_fit = false;      // the translated stock output uses the recognized PsychoV35 fit
+    bool fit_coverage = false;   // the separate, process-local shader also writes the wide attachment
     uint64_t key = 0;
     bool compute = false, failed = false;
     std::atomic<bool> ready{false};   // translated (graphics programs are translated on a worker: vk_jobs.h)

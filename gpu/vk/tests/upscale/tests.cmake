@@ -13,7 +13,7 @@ ls_test(fsr3_image_retirement SOURCES fsr_image_retirement.cpp NO_DOCTEST
 ls_test(fsr3fi_image_retirement SOURCES fsr_image_retirement.cpp NO_DOCTEST DEFINES FI
         CUTS fsr_ret_replay dsv_submit fsr_ret_finish fsr3fi_drs_image fsr3fi_ret_backend
         INCLUDES "${REPO}/gpu/vk" NEEDS vulkan_headers unix FLAGS -Wno-missing-field-initializers WARN)
-set(fsr_uo_cuts dsv_sim_turf_sample dsv_recording_res dw_buffer_ref fsr_uo_uniform_upload fsr_uo_stream dsv_begin fsr_uo_recording_wait
+set(fsr_uo_cuts dsv_sim_turf_sample dsv_fit_aa_witness dsv_recording_res dw_buffer_ref fsr_uo_uniform_upload fsr_uo_stream dsv_begin fsr_uo_recording_wait
     fsr_uo_slot_begin fsr_uo_begin_recording)
 set(fsr_uo_flags FLAGS "SHELL:-include \"${REPO}/gpu/vk/compat/longshot_env.h\"" "SHELL:-include \"${REPO}/gpu/vk/flat_map.h\""
     -Wno-missing-field-initializers -Wno-unused-variable)
@@ -41,7 +41,7 @@ ls_test(rgba16f_scene_off SOURCES rgba16f_scene_off.cpp CUTS rs_off FLAGS -O1 -W
 ls_test(taau_stand_in SOURCES taau_stand_in.cpp CUTS taau_stand_in_fns NO_DOCTEST
         FLAGS "SHELL:-include \"${REPO}/gpu/vk/compat/longshot_env.h\"" WARN)
 ls_test(taau_typed_dispatch SOURCES taau_typed_dispatch.cpp CUTS taau_typed_upscale NEEDS vulkan_headers FLAGS -O2)
-ls_test(temporal_history SOURCES temporal_history.cpp CUTS th_chain_decision th_fsr_decision th_chain_sink th_fsr_sink th_dlss_sink
+ls_test(temporal_history SOURCES temporal_history.cpp CUTS th_prep_push th_chain_decision th_fsr_decision th_chain_sink th_fsr_sink th_dlss_sink
         th_fsr4_sink th_xess_sink FLAGS -O2 WARN)
 ls_test(temporal_jitter SOURCES temporal_jitter.cpp CUTS tj_publish tj_reader tj_fsr tj_callback tj_host NO_DOCTEST
         FLAGS -O2 -Wno-missing-field-initializers WARN)
@@ -59,3 +59,27 @@ ls_test(sharpen OPTIMIZE SOURCES sharpen.cpp NO_DOCTEST CUTS sharpen_fns sharpen
 ls_test(sharpen_glsl SOURCES sharpen_spirv.cpp NEEDS glslang)
 # (batch 27-28)
 ls_test(xess_rules OPTIMIZE SOURCES xess_rules.cpp WARN)
+
+# PsychoV35 native wide-colour regression checks.
+ls_test(psycho_ordered_handoff SOURCES psycho_ordered_handoff.cpp NO_DOCTEST
+        INCLUDES "${REPO}/gpu/vk" "${REPO}/gpu/vk/shaders" FLAGS -UNDEBUG WARN)
+ls_test(psycho_fit_coverage SOURCES psycho_fit_coverage.cpp NO_DOCTEST
+        INCLUDES "${REPO}/gpu/vk" "${REPO}/gpu/vk/shaders" FLAGS -UNDEBUG WARN)
+ls_test(psycho_private_pool SOURCES psycho_private_pool.cpp NO_DOCTEST CUTS psycho_retire_pool
+        INCLUDES "${REPO}/gpu/vk" "${REPO}/gpu/vk/shaders" WARN)
+ls_test(psycho_split_handoff SOURCES psycho_split_handoff.cpp NO_DOCTEST CUTS psycho_fit_witness_type psycho_wide_aa_type psycho_split_owners
+        INCLUDES "${REPO}/gpu/vk" "${REPO}/gpu/vk/shaders" FLAGS -UNDEBUG WARN)
+ls_test(psycho_view_admission SOURCES psycho_view_admission.cpp NO_DOCTEST CUTS psycho_view_mapping_values psycho_view_mapping psycho_view_joins
+        INCLUDES "${REPO}/gpu/vk" "${REPO}/gpu/vk/shaders" WARN)
+ls_test(psycho_fit_route SOURCES psycho_fit_route.cpp NO_DOCTEST CUTS psycho_fit_route_guards
+        INCLUDES "${REPO}/gpu/vk" "${REPO}/gpu/vk/shaders" FLAGS -Wno-unused-function WARN)
+ls_test(psycho_fit_geometry SOURCES psycho_fit_geometry.cpp NO_DOCTEST CUTS psycho_fit_geometry_guard
+        INCLUDES "${REPO}/gpu/vk" "${REPO}/gpu/vk/shaders" FLAGS -Wno-unused-function WARN)
+ls_test(psycho_fit_attachment SOURCES psycho_fit_attachment.cpp NO_DOCTEST CUTS psycho_fit_attachment_setup
+        INCLUDES "${REPO}/gpu/vk" "${REPO}/gpu/vk/shaders" FLAGS -Wno-unused-function WARN)
+ls_test(psycho_stock_feed SOURCES psycho_stock_feed.cpp NO_DOCTEST CUTS psycho_stock_feed_choice
+        INCLUDES "${REPO}/gpu/vk" "${REPO}/gpu/vk/shaders" FLAGS -UNDEBUG WARN)
+ls_test(psycho_output_bind SOURCES psycho_output_bind.cpp NO_DOCTEST CUTS psycho_out_bind
+        INCLUDES "${REPO}/gpu/vk" "${REPO}/gpu/vk/shaders" FLAGS -Wno-unused-variable WARN)
+ls_test(psycho_product_gate SOURCES psycho_product_gate.cpp
+        INCLUDES "${REPO}/gpu/vk" "${REPO}/gpu/vk/shaders" NEEDS glslang WARN)

@@ -41,8 +41,14 @@ TEST_CASE("kProgramCacheFormat and the static_asserts it was set for change toge
   uint64_t h = 0xcbf29ce484222325ull;
   for (unsigned char c : held) h = (h ^ c) * 0x100000001b3ull;
   // (a changed layout takes a new kProgramCacheFormat; then write both here)
-  CHECK(m[1].str() == "4");
+  CHECK(m[1].str() == "5");
   CHECK(h == 0x0d99cba9eb5233afull);
+}
+
+TEST_CASE("the PsychoV35 recipe stays in the stamped shader recompiler") {
+  const auto curve = read_repo_file("gpu/vk/eden/shader_recompiler/ir_opt/curve_pass.h");
+  CHECK(src_has(curve, "#include \"psychov35_fit_recipe.h\""));
+  CHECK(std::filesystem::is_regular_file(repo_path("gpu/vk/eden/shader_recompiler/ir_opt/psychov35_fit_recipe.h")));
 }
 
 TEST_CASE("every gpu/vk header a stamped file includes is stamped or changes no record") {

@@ -306,6 +306,10 @@ parts = [
   { block = "int64_t fixed_hand_due(" },
 ]
 
+[fg_h2d_temporal_decl]
+source = "gpu/vk/vk_temporal.h"
+between = ["bool temporal_upscale(", ";"]
+
 [fg_h2d_temporal]
 source = "gpu/vk/vk_temporal.cpp"
 parts = [

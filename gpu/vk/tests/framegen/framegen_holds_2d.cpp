@@ -42,6 +42,7 @@ struct Texture {
     VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT;
     VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT;
     VkImageUsageFlags usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT;
+    uint32_t id = 0, upload_gen = 0;
 };
 struct PreBloomFrame {};
 struct PreBloomTrigger {};
@@ -169,8 +170,8 @@ static bool stretch(VkCommandBuffer, uint64_t, bool known, Texture* in, VkImageV
     ++g_stretch_calls;
     return true;
 }
-static bool draw_engine(VkCommandBuffer, TemporalState&, int, const Camera&, uint64_t, bool, Texture*, VkImageView,
-                        Texture*, VkImageView, uint32_t) {
+static bool draw_engine(VkCommandBuffer, TemporalState&, int, const Camera&, uint64_t, bool, const Texture*, VkImageView,
+                        const Texture*, VkImageView, uint32_t, VkImageView, bool) {
     ++g_draw_engine_calls;
     g_dlss_fg_inputs_ready = 1;
     return true;
@@ -249,6 +250,8 @@ static void vkCmdPushConstants(VkCommandBuffer, VkPipelineLayout, VkShaderStageF
 static void vkCmdDispatch(VkCommandBuffer, uint32_t, uint32_t, uint32_t) {}
 static void full_barrier(VkCommandBuffer) {}
 #define State TemporalState
+#include "cut/fg_h2d_temporal_decl.inc"
+;
 #include "cut/fg_h2d_temporal.inc"
 #include "cut/fg_h2d_fsr3.inc"
 #include "cut/fg_h2d_dlss_holds.inc"
@@ -261,6 +264,23 @@ struct StageInfo {
     std::vector<DescInfo> image_descriptors;
 };
 struct Stage { StageInfo info; };
+constexpr uint64_t kQualityUpscaleProgram = 0x6676619641320ba7ull;
+struct FitAaWitness {
+    VkImage stock_image = VK_NULL_HANDLE, private_image = VK_NULL_HANDLE;
+    uint64_t frame = 0, recording = 0, epoch = 0;
+    uint32_t stock_id = 0, stock_upload_gen = 0, width = 0, height = 0;
+    VkCommandBuffer command = VK_NULL_HANDLE;
+};
+struct RecordingRes { FitAaWitness wide_upscale; };
+RecordingRes* cur = nullptr;
+struct WideAaImage { Texture texture; VkImageView view; };
+const WideAaImage* wide_aa_candidate(const RecordingRes&) { std::abort(); }
+bool psycho_fixed_basis_requested() { return false; }
+bool psycho_identity_sample(uint32_t, const Texture&, VkImageView) { std::abort(); }
+bool fx_any() { return false; }
+bool fx_output_on() { return false; }
+namespace rt { bool on() { return false; } }
+uint64_t rec_value = 0, work_epoch = 0;
 struct Program {
     uint64_t key = 0;
     std::vector<Stage> stages;

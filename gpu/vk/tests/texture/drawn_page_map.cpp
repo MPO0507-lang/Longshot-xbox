@@ -23,6 +23,7 @@ using Ranges = std::vector<std::pair<uint64_t, uint64_t>>;
 struct PackImage;   // (a texture pack's image, vk_texture.cpp: none here)
 struct Texture {   // (the fields the code cut out uses, as gpu/vk/vk_texture.h has them)
     uint32_t width = 64, height = 64, layers = 1;
+    uint64_t image = 0;
     bool sparse = false;
     uint64_t gpu = 0, guest = 0, guest_size = 0;
     int nvn_format = 0x25;
@@ -136,10 +137,17 @@ void memory_written_runs(uint64_t guest, uint64_t size, uint32_t gen, Ranges& ou
 
 
 
+static bool wide_enabled = false;
+static std::vector<std::array<uint64_t, 3>> discarded_wide_inputs;
+static bool private_wide_dlss_on() { return wide_enabled; }
+void draw_discard_private_colour(uint64_t image, uint64_t gpu, uint64_t size) {
+    discarded_wide_inputs.push_back({image, gpu, size});
+}
 #include "cut/dpm_written.inc"
-
-
 #include "cut/dpm_released.inc"
+constexpr uint64_t VK_NULL_HANDLE = 0;
+#include "cut/dpm_buffer_wide_invalidation.inc"
+}
 
 // (texture_touch, its lines as they are: what a check took for written is left in `dirty`, and an upload sets what it
 // sets there)
@@ -330,6 +338,23 @@ static int run_case(const char*) {
     before = calls;
     texture_written(none, "a pass's colour target");
     expect(calls == before, "a texture of no size: no page walk");
+
+    low->image = 17;
+    discarded_wide_inputs.clear();
+    texture_written(low);
+    texture_gpu_wrote(low->gpu, low->guest_size);
+    expect(discarded_wide_inputs.empty(), "stock writes enter private wide-gamut invalidation");
+
+    wide_enabled = true;
+    texture_written(nullptr);
+    texture_gpu_wrote(0, low->guest_size);
+    texture_gpu_wrote(low->gpu, 0);
+    expect(discarded_wide_inputs.empty(), "empty writes enter private wide-gamut invalidation");
+    texture_written(low);
+    texture_gpu_wrote(low->gpu, low->guest_size);
+    expect(discarded_wide_inputs == std::vector<std::array<uint64_t, 3>>{
+               {low->image, low->gpu, low->guest_size}, {0, low->gpu, low->guest_size}},
+           "enabled wide-gamut writes preserve the image and backing range of each write");
 
     if (failed) return 1;
     std::printf("PASS: a texture the GPU drew in a virtual pool has its page map noted at that write: after a finalize, only "

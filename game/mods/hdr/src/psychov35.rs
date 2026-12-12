@@ -156,6 +156,10 @@ impl Ops for CurveBuilder {
 
 /// PsychoV35 of `scene` (before the exposure), the game's exposure `gain` and its `peak`, over `o`.
 pub fn scene_tone_map<O: Ops>(o: &mut O, scene: [O::F; 3], gain: O::F, peak: O::F) -> [O::F; 3] {
+    scene_tone_map_with_fit(o, scene, gain, peak).0
+}
+
+fn scene_tone_map_with_fit<O: Ops>(o: &mut O, scene: [O::F; 3], gain: O::F, peak: O::F) -> ([O::F; 3], [O::F; 5]) {
     let zero = o.imm(0.0);
     let one = o.imm(1.0);
     let min3 = |o: &mut O, v: [O::F; 3]| {
@@ -338,7 +342,7 @@ pub fn scene_tone_map<O: Ops>(o: &mut O, scene: [O::F; 3], gain: O::F, peak: O::
         let v = o.add(level, out709[i]);
         out[i] = o.max(v, zero); // (the scene buffer's later passes take no negative)
     }
-    out
+    (out, [level, scale, target[0], target[1], target[2]])
 }
 
 /// PsychoV35 as a curve patch's operations.
@@ -355,4 +359,41 @@ pub fn curve() -> Vec<CurveOp> {
 #[must_use]
 pub fn patch() -> api::services::gfx_programs::CurvePatch {
     api::services::gfx_programs::CurvePatch { find: FIT.to_vec(), weights: CHANNEL_WEIGHTS, ops: curve() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RECIPE: &str = include_str!("../../../../gpu/vk/eden/shader_recompiler/ir_opt/psychov35_fit_recipe.h");
+
+    fn hex_words(symbol: &str) -> Vec<u32> {
+        let (_, rest) = RECIPE.split_once(symbol).expect("renderer recipe symbol");
+        let (values, _) = rest.split_once('}').expect("closing recipe array");
+        values
+            .split(',')
+            .filter(|word| !word.trim().is_empty())
+            .map(|word| u32::from_str_radix(word.trim().strip_prefix("0x").expect("hex recipe word"), 16).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn renderer_recipe_matches_the_emitted_scene_curve_and_fit_values() {
+        let patch = patch();
+        assert_eq!(hex_words("kFind[] = {"), patch.find.iter().map(|v| v.to_bits()).collect::<Vec<_>>());
+        assert_eq!(hex_words("kWeights[] = {"), patch.weights.map(f32::to_bits));
+        assert_eq!(hex_words("kOps[] = {"), curve::encode(&patch.ops));
+
+        // Obtain the actual CurveBuilder register IDs at the point the native fit computes each value.
+        let mut builder = CurveBuilder::new();
+        let (scene, gain, peak) = builder.inputs();
+        let (out, fit) = scene_tone_map_with_fit(&mut builder, scene, gain, peak);
+        assert_eq!(builder.finish(out), patch.ops);
+
+        let (_, values) = RECIPE.split_once("kValues{").expect("renderer fit index declaration");
+        let (values, _) = values.split_once(';').expect("closing fit index declaration");
+        let indices: Vec<u32> =
+            values.split(|c: char| !c.is_ascii_digit()).filter(|n| !n.is_empty()).map(|n| n.parse().unwrap()).collect();
+        assert_eq!(indices, fit.map(|v| v.0), "level, scale and target RGB registers");
+    }
 }

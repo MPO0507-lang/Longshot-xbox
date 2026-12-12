@@ -8,6 +8,9 @@
 #include <limits>
 #include <tuple>
 namespace dlss_math = mkwvk::dlss_math;
+namespace psycho_fit {
+#include "cut/th_prep_push.inc"
+}
 struct State {
   uint64_t last_frame = 99, moved = 0;
   int last_format = 122;
@@ -26,7 +29,7 @@ Decision temporal(State& s, const Camera& cam, uint64_t now, Engine engine) {
   const uint64_t last = s.last_frame, moved = s.moved;
   const float* projection = game_projection;
 #include "cut/th_chain_decision.inc"
-  (void)show_motion, (void)moved, (void)projection;   // (a mutant may leave them unused)
+  (void)stock_push_bytes, (void)moved, (void)projection;   // (a mutant may leave them unused)
   struct { bool reset; } f{};
 #include "cut/th_chain_sink.inc"
   struct { unsigned InReset; } ep{};

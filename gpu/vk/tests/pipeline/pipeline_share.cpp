@@ -88,10 +88,10 @@ TEST_CASE("only pipelines draw() made reach the list") {
     const std::string note = src_block(draw, "bool pipeline_note(");
     CHECK(src_count(note, "if (color_types) state_record(") == 1);
     const std::string gp = src_block(draw, "PipeEntry* graphics_pipeline(");
-    CHECK(src_has(gp, "(p.rt_gi || p.rt_refl) ? false : pipeline_note("));   // (a lit variant's pipelines noted in no list)
+    CHECK(src_has(gp, "(p.rt_gi || p.rt_refl || p.fit_coverage) ? false : pipeline_note("));   // (a lit variant's pipelines noted in no list)
     const std::string d = src_block(draw, "void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {");
-    CHECK((src_count(d, "graphics_pipeline(*variant, ") == 1 && src_count(d, "graphics_pipeline(") == 2));
-    CHECK(calls_of(draw, "graphics_pipeline") - src_count(draw, "PipeEntry* graphics_pipeline(") == 2);
+    CHECK((src_count(d, "graphics_pipeline(*variant, ") == 1 && src_count(d, "graphics_pipeline(") == 3));
+    CHECK(calls_of(draw, "graphics_pipeline") - src_count(draw, "PipeEntry* graphics_pipeline(") == 3);
     int six = 0;   // (pipeline_note with the draw's colour types, a 6th argument: graphics_pipeline's alone)
     for (size_t at = draw.find("pipeline_note("); at != std::string::npos; at = draw.find("pipeline_note(", at + 1)) {
         size_t i = at + 14, args = 1;

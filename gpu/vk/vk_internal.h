@@ -538,6 +538,7 @@ int vk_part_or_next_wait(uint64_t part, uint64_t timeout_ns);
 /// RX_VK_PER_QUEUE_FENCES=0, no part number, a part not submitted yet or older than the map keeps). vk_part_seq takes
 /// rec_map_mu, which nothing that holds it waits on another lock but skip_tail_mu: it may be called with wb_pages_mu held
 uint64_t vk_parts_reached();
+bool vk_part_recorder_finished(int slot);
 uint64_t vk_part_seq(uint64_t part);
 /// (longshot) HOS_FRAME_SKIP_TAIL=1 on a card with VRAM mirrors: the game's frame limiter waits for the frame before only up to its
 /// gameplay upscale (vk_replay.cpp skip_tail_wait), and a capture's late pages for their writer's part (vk_memory.cpp)

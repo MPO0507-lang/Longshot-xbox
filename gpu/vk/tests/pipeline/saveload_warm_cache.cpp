@@ -39,7 +39,7 @@ struct PipeEntry {
 struct Program {
     uint64_t key = 0;
     uint64_t variant = 0;
-    bool fallback = false;
+    bool fallback = false, fit_coverage = false;
     bool rt_gi = false;       // (a Ray tracing row's lit variant, vk_rt_lit.cpp: none here)
     uint8_t rt_refl = 0;
     bool modules_dropped = false;

@@ -7,7 +7,7 @@ ls_test(draw_binds SOURCES draw_binds.cpp NEEDS vulkan_headers WARN)
 ls_test(draw_side_effects SOURCES draw_side_effects.cpp NO_DOCTEST CUTS draw_writes_memory draw_readiness
         INCLUDES "${REPO}/gpu/vk" FLAGS -Wno-unused-variable TIMEOUT 300)
 ls_test(draw_stats_codes SOURCES draw_stats_codes.cpp CUTS stats_meta stats_query stats_code_keys WARN)
-ls_test(draw_stream_visibility SOURCES draw_stream_visibility.cpp NO_DOCTEST CUTS dsv_sim_turf_sample dsv_recording_res
+ls_test(draw_stream_visibility SOURCES draw_stream_visibility.cpp NO_DOCTEST CUTS dsv_sim_turf_sample dsv_fit_aa_witness dsv_recording_res
         dsv_stream dsv_flush dsv_begin dsv_submit NEEDS vulkan_headers INCLUDES "${REPO}/gpu/vk"
         FLAGS -Wno-missing-field-initializers WARN TIMEOUT 300)
 # (batch 11: the jitter tie bias: the rule and tie_bias_wanted; dynamic_state's bias over draws and frames)
@@ -25,7 +25,7 @@ ls_test(pass_barrier SOURCES pass_barrier.cpp NO_DOCTEST CUTS pb_work pb_macros 
 ls_test(pass_hazard SOURCES pass_hazard.cpp NEEDS vulkan_headers INCLUDES "${REPO}/gpu/vk" WARN)
 # (batch 19-20: a recording's streams and descriptor pools under failed allocations)
 ls_test(recording_admission SOURCES recording_admission.cpp NO_DOCTEST NEEDS vulkan_headers INCLUDES "${REPO}/gpu/vk" FLAGS -O1
-        CUTS dsv_sim_turf_sample ra_recording_res ra_pool dsv_stream ra_bank_cache dsv_begin ra_bank_branch ra_descriptors)
+        CUTS dsv_sim_turf_sample dsv_fit_aa_witness ra_recording_res ra_pool dsv_stream ra_bank_cache dsv_begin ra_bank_branch ra_descriptors)
 # (batch 21: the same program, pipeline and dynamic state kept)
 ls_test(same_draw SOURCES same_draw.cpp CUTS same_prog NEEDS vulkan_headers INCLUDES "${REPO}/gpu/vk" WARN)
 # (batch 25-26: vertex streams; RX_VK_CMD_FAST; RX_VK_DRAW_OVERHEAD_LEAN)

@@ -120,7 +120,8 @@ enum Op : uint16_t {
     OP_COUNT,
     OP_PART = OP_COUNT,   // (RX_VK_RECORDER_PARTS: a part's end and submit, post_part; no vkCmd* call)
     OP_UPDATE_SET,        // (vkUpdateDescriptorSetWithTemplate + vkCmdBindDescriptorSets)
-    OP_SLOT_BEGIN         // (RX_VK_RECORDER_SLOT_BEGIN: a recording slot's own resets and begins, post_slot_begin)
+    OP_SLOT_BEGIN,        // (RX_VK_RECORDER_SLOT_BEGIN: a recording slot's own resets and begins, post_slot_begin)
+    OP_PRIVATE_WORK       // (ordered optional work following the producer part)
 };
 inline const char* op_name(uint32_t op) {
     static const char* const names[] = {
@@ -130,7 +131,8 @@ inline const char* op_name(uint32_t op) {
     };
     return op < OP_COUNT ? names[op] : op == OP_PART ? "a part's end and submit"
          : op == OP_UPDATE_SET ? "descriptor set template update+bind"
-         : op == OP_SLOT_BEGIN ? "a recording slot's resets and begins" : "?";
+         : op == OP_SLOT_BEGIN ? "a recording slot's resets and begins"
+         : op == OP_PRIVATE_WORK ? "ordered private work" : "?";
 }
 
 /// (THREAD) where the producer waited for the recorder: each boundary call, then the recorder's own reasons
@@ -1284,6 +1286,11 @@ inline bool settle_parts(Bound k, uint64_t timeout_ns = UINT64_MAX) {
     if (!parts_wanted() || t_recorder || t_settled) return true;
     return g_rec.settle_parts(k, timeout_ns);
 }
+/// Whether the recorder has finished the exact part's submission attempt. This polls only.
+inline bool part_finished(uint64_t ticket) {
+    return !ticket || g_rec.parts_done.load(std::memory_order_acquire) >= ticket;
+}
+
 /// (parts, any thread) part `ticket` (post_part's number) submitted; 0, or no recorder: at once. Whether it is (false: only
 /// under a queue lock the recorder waits for)
 inline bool wait_part(uint64_t ticket) {
@@ -1432,6 +1439,24 @@ inline bool post_slot_begin(const F& f) {
     hdr->next = reinterpret_cast<Packet*>(reinterpret_cast<uint8_t*>(hdr) + need);
     g->w += need;
     g->flush();
+    return true;
+}
+
+// Run value-only work in the same ring after preceding part submissions, without a new submit or boundary.
+template <class F>
+inline bool post_private_work(const F& work) {
+    static_assert(std::is_trivially_copyable_v<F> && std::is_trivially_destructible_v<F>);
+    static_assert(alignof(F) <= alignof(Packet));
+    if (!parts_wanted() || t_queue_held || t_recorder) return false;
+    Recorder* g = t_prod;
+    if (!g || !g->ready.load(std::memory_order_relaxed) || !g->parts) return false;
+    constexpr size_t need = (sizeof(Packet) + sizeof(F) + alignof(Packet) - 1) & ~(alignof(Packet) - 1);
+    if (need > g->room) return false;
+    Packet* hdr = g->reserve_exact(need);
+    new (static_cast<void*>(hdr + 1)) F(work);
+    hdr->run = &thunk_at<F>, hdr->op = OP_PRIVATE_WORK, hdr->size = sizeof(Packet);
+    hdr->next = reinterpret_cast<Packet*>(reinterpret_cast<uint8_t*>(hdr) + need);
+    g->publish(hdr, reinterpret_cast<uint8_t*>(hdr->next));
     return true;
 }
 

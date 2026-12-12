@@ -26,7 +26,7 @@ struct Stage {
 };
 struct Program {
     uint64_t key = 1;
-    bool mesh = false, fallback = false;
+    bool mesh = false, fallback = false, fit_coverage = false;
     std::vector<Stage> stages;
     VkPipelineLayout layout = VK_NULL_HANDLE;
     VkShaderStageFlags push_stages = 0;

@@ -174,6 +174,7 @@ struct Texture {
   uint32_t width = 1280, height = 720, levels = 1, layers = 1;
 };
 struct Targets {
+    bool fit_coverage = false;
   Texture* color[8]{};
   VkImageView color_view[8]{};
   VkImage block_image[8]{};

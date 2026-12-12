@@ -1,6 +1,9 @@
 // Draws and dispatches (vk_draw.cpp).
 #pragma once
 
+#include "psycho_fit_coverage.h"
+#include "psycho_fit_submit.h"
+
 #include <memory>
 #include <vector>
 
@@ -8,6 +11,7 @@
 #include "vk_state.h"
 
 namespace mkwvk {
+
 /// Something other than the draw path pushed or bound descriptors in the recording (its next push is whole)
 void descriptors_disturbed();
 /// Something other than the draw path bound its own pipeline, layout and descriptors in the recording (a screen effect):
@@ -68,6 +72,20 @@ struct DrawArgs {
 
 /// A recording starts (its slot's descriptor pool and upload stream are reset); value: the timeline value it signals
 void draw_begin_recording(int slot, VkCommandBuffer cmd, uint64_t value);
+// Called on game presents under replay_mu. No waits and no collection while the pool is hot.
+void draw_trim_private_colour();
+void draw_submit_private_colour(int slot, uint64_t seq);
+psycho_fit::PartWrites draw_ordered_part_writes(int slot);
+psycho_fit::Binding draw_ordered_wide_coverage(VkImageView view, const psycho_fit::OrderedWrite*& state, bool& crossed);
+/// Keep eligible private colour images across cuts within the same logical submission.
+void draw_carry_private_wide_aa(int producer_slot, VkCommandBuffer producer_cmd);
+inline bool private_wide_dlss_on() {
+    static const bool armed = env_on("RX_VK_PSYCHOV35_WIDE_DLSS");
+    return armed;
+}
+/// Drop private colour witnesses when the opt-in is on and their stock image or range is written again.
+void draw_discard_private_colour(VkImage image, uint64_t gpu, uint64_t size);
+uint64_t private_fit_recording_part();
 /// Publish CPU writes from this slot's used streams before its commands reach the GPU.
 void draw_flush_recording(int slot);
 /// The recording's stream still holds [at, at + n) in the mapping at base (a reset starts used over)

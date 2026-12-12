@@ -43,6 +43,9 @@ uint64_t rec_end_pos[64];
 void logf(const char*, ...) {}
 void invalidate_mapped(VmaAllocation, uint64_t) {}
 struct RecordingRes;
+struct WideAaImage;
+bool private_wide_dlss_on() { return false; }
+void retire_private_colour(RecordingRes&) { std::abort(); }
 void sim_turf_begin_recording(RecordingRes&) {}
 bool create_buffer(uint64_t bytes, VkBufferUsageFlags, bool, VkBuffer& buffer, VmaAllocation& allocation, void** map, bool = false) {
     FakeLock lock(fake_mutex);
@@ -94,6 +97,8 @@ VKAPI_ATTR void VKAPI_CALL vkCmdBindDescriptorSets(VkCommandBuffer, VkPipelineBi
 }
 VKAPI_ATTR void VKAPI_CALL vkUpdateDescriptorSetWithTemplate(VkDevice, VkDescriptorSet, VkDescriptorUpdateTemplate, const void*) {}
 #include "cut/dsv_sim_turf_sample.inc"
+;
+#include "cut/dsv_fit_aa_witness.inc"
 ;
 #include "cut/ra_recording_res.inc"
 ;

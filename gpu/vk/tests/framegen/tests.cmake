@@ -24,7 +24,7 @@ ls_test(framegen_auto_dlss SOURCES framegen_auto_dlss.cpp NO_DOCTEST CUTS fg_aut
         INCLUDES "${REPO}/gpu/vk/compat" DEFINES _CRT_SECURE_NO_WARNINGS WARN)
 ls_test(framegen_auto_dlss_keep SOURCES framegen_auto_dlss_keep.cpp CUTS fg_auto_dlss_back fg_auto_dlss_keeps fg_auto_dlss_idle WARN)
 ls_test(framegen_fixed_pace SOURCES framegen_fixed_pace.cpp CUTS fg_pace_slots_max fg_hdr_fixed_clock fg_pace_clock_place fg_pace fg_pace_slots_for WARN)
-ls_test(framegen_holds_2d SOURCES framegen_holds_2d.cpp CUTS fg_h2d_temporal fg_h2d_fsr3 fg_h2d_dlss_holds fg_h2d_draw fg_h2d_state
+ls_test(framegen_holds_2d SOURCES framegen_holds_2d.cpp CUTS fg_h2d_temporal_decl fg_h2d_temporal fg_h2d_fsr3 fg_h2d_dlss_holds fg_h2d_draw fg_h2d_state
         fg_h2d_record NEEDS vulkan_headers INCLUDES "${REPO}/gpu/vk" DEFINES HAS_SCENE_UPSCALE_HELPER HAS_SCENE_UPSCALE_AT
         FLAGS -O2 -Wno-missing-field-initializers WARN TIMEOUT 120)
 ls_test(fsr3fi_drs SOURCES fsr3fi_drs.cpp CUTS fsr3fi_drs_image fsr3fi_drs_state fsr3fi_drs_prepare fsr3fi_drs_transitions

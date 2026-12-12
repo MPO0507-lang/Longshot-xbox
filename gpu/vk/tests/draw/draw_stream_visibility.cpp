@@ -10,6 +10,7 @@
 #define _CRT_SECURE_NO_WARNINGS
 #include <vulkan/vulkan.h>
 #include "part_adaptive_fast.h"
+#include "psycho_fit_submit.h"
 #include "std_all.h"
 #include <array>
 #include <exception>
@@ -37,6 +38,9 @@ void logf(const char*,...) {}
 // (vk_draw.cpp, adaptive simulated turf: a recording's demand samples read back at the slot's next begin; none taken here)
 void invalidate_mapped(VmaAllocation,uint64_t) {}
 struct RecordingRes;
+struct WideAaImage;
+bool private_wide_dlss_on() { return false; }
+void retire_private_colour(RecordingRes&) { std::abort(); }
 void sim_turf_begin_recording(RecordingRes&) {}
 bool create_buffer(uint64_t size,VkBufferUsageFlags,bool,VkBuffer& buffer,VmaAllocation& allocation,void** mapped,bool=false) {
     if(fail_buffer) return false;
@@ -50,6 +54,8 @@ void flush_mapped(VmaAllocation allocation,uint64_t size) {
     std::copy_n(allocation->cpu.begin(),(size_t)size,allocation->visible.begin()); flushed++;
 }
 #include "cut/dsv_sim_turf_sample.inc"
+;
+#include "cut/dsv_fit_aa_witness.inc"
 ;
 #include "cut/dsv_recording_res.inc"
 ;
@@ -149,7 +155,14 @@ void queue_flush_locked() {
 }
 uint64_t occ_part_lo = UINT64_MAX, occ_part_hi = 0;   // (vk_replay.cpp, RX_VK_OCC_COPY: the recording's queries, forgotten at its submit)
 // (vk_replay.cpp, RX_VK_RECORDER_PARTS: a part's end and submit for the recorder thread, never asked for here: rec::parts_wanted)
-struct PartSubmit { Recording* r; uint64_t value, seq, reflex; bool uploads, signal_value, upload_begun; };
+void draw_submit_private_colour(int, uint64_t) {}
+mkwvk::psycho_fit::PartWrites draw_ordered_part_writes(int) { std::abort(); }
+struct PartSubmit {
+    Recording* r;
+    uint64_t value, seq, reflex;
+    bool uploads, signal_value, upload_begun;
+    mkwvk::psycho_fit::PartWrites private_writes{};
+};
 void post_part_submit(const PartSubmit&) { require(false, "a part handed to a recorder thread"); }
 #include "cut/dsv_submit.inc"
 static Recording recording(int slot) {

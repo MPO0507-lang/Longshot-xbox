@@ -1,4 +1,8 @@
 #version 450
+#ifdef DLSS_PREP_PSYCHOV35
+#extension GL_GOOGLE_include_directive : require
+#include "psychov35_fit_coverage.glsl"
+#endif
 // (longshot) NVIDIA DLSS's inputs for the game's gameplay upscale (vk_dlss.cpp), at the render size, in one pass:
 //  - colour: the network's input as it samples it, the square root of the scene colour (tonemapped, perceptual): DLSS
 //    takes it as LDR colour, clamped to 0..1. With the game's native HDR the scene goes past 1, and an engine made for HDR
@@ -27,12 +31,24 @@ layout(binding = 2, rgba16f) uniform writeonly image2D color;
 #endif
 layout(binding = 3, r32f) uniform writeonly image2D depth;
 layout(binding = 4, rg16f) uniform image2D motion;
+#ifndef DLSS_PREP_PSYCHOV35
 layout(push_constant, row_major) uniform P {
     mat4 reproject;   // (this frame's jittered clip space to the frame before's without its jitter)
     vec2 jitter;      // (this frame's jitter in clip space: taken off, so the motion has none)
     ivec2 size;
     int flags;
 } pc;
+#else
+layout(binding = 5) uniform sampler2D wide_aa;
+layout(std430, binding = 6) readonly buffer Coverage { PsychoV35FitCoverage fit; };
+layout(push_constant, row_major) uniform P {
+    mat4 reproject;
+    vec2 jitter;
+    ivec2 size;
+    int flags;
+    uvec2 fit_generation;
+} pc;
+#endif
 void main() {
     const ivec2 g = ivec2(gl_GlobalInvocationID.xy);
     if (any(greaterThanEqual(g, pc.size))) return;
@@ -43,10 +59,33 @@ void main() {
         imageStore(color, g, vec4(clamp(abs(m) / 16.0, 0.0, 1.0), textureLod(scene_depth, uv, 0.0).r, 1.0));
         return;
     }
+#ifdef DLSS_PREP_PSYCHOV35
+    const bool wide = all(equal(textureSize(wide_aa, 0), pc.size)) &&
+                      psychov35_fit_complete(fit, pc.fit_generation.x, pc.fit_generation.y, uint(pc.size.x), uint(pc.size.y));
+    vec3 e;
+    if (wide) e = texelFetch(wide_aa, g, 0).rgb;
+    else e = textureLod(scene, uv, 0.0).rgb;
+#else
     vec3 e = textureLod(scene, uv, 0.0).rgb;
+#ifdef DLSS_PREP_PSYCHOV35_STOCK
+    const bool wide = false;
+#endif
+#endif
     e = max(mix(e, vec3(0.0), isnan(e)), vec3(0.0));   // (a NaN taken as black first: max(NaN, 0) is undefined)
     const vec3 c = kSquare ? e * e : e;
+#if defined(DLSS_PREP_PSYCHOV35) || defined(DLSS_PREP_PSYCHOV35_STOCK)
+    vec3 prepared = min(c, vec3(kColorMax));
+    if (!wide) {
+        // Preserve the stored stock linear BT.709 sample before converting into the feature's BT.2020 basis.
+        prepared = vec3(unpackHalf2x16(packHalf2x16(prepared.rg)), unpackHalf2x16(packHalf2x16(prepared.bb)).r);
+        prepared = vec3(dot(prepared, vec3(0.627404, 0.329283, 0.043314)),
+                        dot(prepared, vec3(0.069097, 0.919540, 0.011362)),
+                        dot(prepared, vec3(0.016392, 0.088013, 0.895595)));
+    }
+    imageStore(color, g, vec4(prepared, 1.0));
+#else
     imageStore(color, g, vec4(min(c, vec3(kColorMax)), 1.0));
+#endif
     const float d = textureLod(scene_depth, uv, 0.0).r;
     imageStore(depth, g, vec4((pc.flags & 8) != 0 ? 1.0 - d : d));
     vec2 mv = vec2(0.0);

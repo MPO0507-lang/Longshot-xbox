@@ -63,7 +63,8 @@ namespace mkwvk {
 /// 2: a stage's SPIR-V may be a reference into the shader store (spirv_pack.h), and the file's head names the store
 /// 3: the reference keeps the words' hash too, which a read of them checks
 /// 4: the references name places in the compressed store (spirv.zpack): a cache naming a spirv.pack starts over
-constexpr uint32_t kProgramCacheFormat = 4;
+/// 5: a stock graphics program can record that its translated fragment is the PsychoV35 fit
+constexpr uint32_t kProgramCacheFormat = 5;
 // (what a record holds as it lies in memory, as format 1 has it: a build that changes one stops here. Raise kProgramCacheFormat, then
 // change these to the new layout)
 static_assert(sizeof(Program::Answer) == 6 && offsetof(Program::Answer, stage) == 0 && offsetof(Program::Answer, desc) == 2 &&
@@ -150,6 +151,7 @@ constexpr uint32_t kIdxMagic = 0x58495048;   // ("HPIX", then a version and the 
 constexpr uint32_t kIdxVersion = 1;
 constexpr size_t kIdxEntry = 20;
 // (the index's kind word is the record's first flags word: bits 0-3 are compute/mesh/fallback/fallback_task)
+constexpr uint32_t kPsychoFitKind = 32;
 constexpr uint32_t kCompressedKind = 16;   // (a zstd record: 8-byte unpacked size, then the frame)
 constexpr size_t kZstdHead = 20;           // (the zstd cache's record head: key, stored size, kind; the old cache's is 16)
 
@@ -761,7 +763,8 @@ template <class V> void put_list(std::vector<uint8_t>& o, const V& v) {
 /// program_cache_each read the same fields. program_cache_each read only the first ones and took the mesh fallback's five words
 /// for the stage count: no kept program reached the prediction (vk_predict.cpp, "predicted 0 pipelines")
 void put_head(std::vector<uint8_t>& o, const Program& p) {
-    put(o, (uint32_t)((p.compute ? 1 : 0) | (p.mesh ? 2 : 0) | (p.fallback ? 4 : 0) | (p.fallback_task ? 8 : 0)));
+    put(o, (uint32_t)((p.compute ? 1 : 0) | (p.mesh ? 2 : 0) | (p.fallback ? 4 : 0) | (p.fallback_task ? 8 : 0) |
+                      (p.psycho_fit ? kPsychoFitKind : 0)));
     put_list(o, p.answers);
     put_list(o, p.questions);
     put(o, p.workgroup);
@@ -775,6 +778,7 @@ void put_head(std::vector<uint8_t>& o, const Program& p) {
 void get_head(Reader& r, Program& p) {
     const uint32_t kind = r.get<uint32_t>();
     p.compute = (kind & 1) != 0, p.mesh = (kind & 2) != 0, p.fallback = (kind & 4) != 0, p.fallback_task = (kind & 8) != 0;
+    p.psycho_fit = (kind & kPsychoFitKind) != 0;
     r.list(p.answers);
     r.list(p.questions);
     p.workgroup = r.get<std::array<uint32_t, 3>>();

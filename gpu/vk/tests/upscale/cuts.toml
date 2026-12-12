@@ -255,6 +255,10 @@ name = "the RGBA16F output takes the packed pipeline and history"
 replace = [["out->format == VK_FORMAT_R16G16B16A16_SFLOAT;", "false;"]]
 
 # (batch 23-24: the temporal upscalers' history decisions and their reset sinks)
+[th_prep_push]
+source = "gpu/vk/psycho_fit_ordered.h"
+between = ["struct PrepPush {", "struct OrderedPrep {"]
+
 [th_chain_decision]
 source = "gpu/vk/vk_temporal.cpp"
 between = ["    bool reset = !last || now - last > 2;", "    pc.jitter[0]"]
@@ -361,3 +365,57 @@ parts = [{between = ["const float kMaxLobe", "float distance_at("]}, {block = "f
 [sharpen_make]
 source = "gpu/vk/vk_sharpen.cpp"
 parts = [{block = "bool packed_stores() {"}, {block = "bool make_format(State& s, bool rgba) {"}]
+
+# PsychoV35 native wide-colour regression checks.
+[psycho_retire_pool]
+source = "gpu/vk/vk_draw.cpp"
+parts = [{ block = "static void retire_completed_private_colour(" }]
+
+[psycho_fit_witness_type]
+source = "gpu/vk/vk_draw.cpp"
+parts = [{ block = "struct FitAaWitness {" }]
+
+[psycho_wide_aa_type]
+source = "gpu/vk/vk_draw.cpp"
+parts = [{ block = "struct WideAaImage {" }]
+
+[psycho_split_owners]
+source = "gpu/vk/vk_draw.cpp"
+parts = [{ block = "static void retire_private_colour(" }, { block = "static void retire_completed_private_colour(" }, { block = "static WideAaImage* acquire_private_colour(" }, { block = "static const WideAaImage* wide_aa_candidate(" }, { block = "void draw_submit_private_colour(" }, { block = "psycho_fit::PartWrites draw_ordered_part_writes(" }, { block = "psycho_fit::Binding draw_ordered_wide_coverage(" }, { block = "void draw_carry_private_wide_aa(" }, { block = "void draw_discard_private_colour(" }]
+
+[psycho_view_mapping_values]
+source = "gpu/render/nvn_api.h"
+parts = [{ between = ["    NVN_FORMAT_NONE =", "    NVN_FORMAT_LARGE"] }, { between = ["    NVN_TEXTURE_SWIZZLE_ZERO =", "    NVN_TEXTURE_SWIZZLE_LARGE"] }]
+
+[psycho_view_mapping]
+source = "gpu/vk/vk_texture.cpp"
+parts = [{ block = "void sampled_swizzle(" }, { block = "bool texture_sampled_moves_rgb(" }]
+
+[psycho_view_joins]
+source = "gpu/vk/vk_draw.cpp"
+parts = [{ block = "static bool psycho_identity_sample(" }, { block = "static void replay_wide_fit_aa(" }, { block = "bool temporal_stand_in(" }]
+
+[psycho_fit_route_guards]
+source = "gpu/vk/vk_draw.cpp"
+parts = [{ block = "static bool psycho_fixed_basis_requested(" }, { block = "static bool wide_fit_requested(" }]
+
+[psycho_fit_geometry_guard]
+source = "gpu/vk/vk_draw.cpp"
+parts = [{ block = "static bool fit_draw_shape(" }]
+
+[psycho_fit_attachment_setup]
+source = "gpu/vk/vk_draw.cpp"
+parts = [{ block = "static bool fit_coverage_target(" }]
+
+[psycho_stock_feed_choice]
+source = "gpu/vk/vk_temporal.cpp"
+parts = [{ between = ["    const bool compatible_wide =", "    if (!packed_color) color_fmt"] }]
+
+[psycho_out_bind]
+source = "gpu/vk/vk_temporal.cpp"
+parts = [{ between = ["    const VkPipeline out_pipe =", "    const auto prep ="] }, { between = ["    checkpoint_mark(cmd, key, 'o');", "    // (NVIDIA DLSS Frame Generation through NGX, vk_dlss.cpp:"] }]
+
+[[psycho_out_bind.mutant]]
+name = "the temporal output selects one pipeline but binds the stock pipeline"
+replace = [["vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, out_pipe);", "vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s.out);"]]
+output = "wrong bound output route or layout"

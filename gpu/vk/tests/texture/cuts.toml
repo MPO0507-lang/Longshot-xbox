@@ -173,9 +173,23 @@ replace = [["const char* why = \"?\")", "const char* why = \"?\");"]]
 source = "gpu/vk/vk_texture.cpp"
 block = "void texture_written(Texture* tex, const char* why) {"
 
+[[dpm_written.mutant]]
+name = "stock image writes still call private wide-gamut invalidation"
+replace = [["if (private_wide_dlss_on()) draw_discard_private_colour(", "draw_discard_private_colour("]]
+output = "stock writes enter private wide-gamut invalidation"
+
 [dpm_released]
 source = "gpu/vk/vk_texture.cpp"
 block = "void texture_released(const nvn_tex* t) {"
+
+[dpm_buffer_wide_invalidation]
+source = "gpu/vk/vk_texture.cpp"
+between = ["void texture_gpu_wrote(uint64_t gpu, uint64_t size) {", "    const uint64_t lo = gpu, hi = gpu + size;"]
+
+[[dpm_buffer_wide_invalidation.mutant]]
+name = "stock buffer writes still call private wide-gamut invalidation"
+replace = [["if (private_wide_dlss_on()) draw_discard_private_colour(", "draw_discard_private_colour("]]
+output = "stock writes enter private wide-gamut invalidation"
 
 [dpm_seed]
 source = "gpu/vk/vk_texture.cpp"

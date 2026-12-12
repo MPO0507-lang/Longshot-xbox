@@ -1,0 +1,23 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "psychov35_fit_coverage.glsl"
+
+// The fit clears alpha to -1 and writes 1 for each fragment. Count covered fit texels for DLSS preparation.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform sampler2D fit_image;
+layout(std430, binding = 1) buffer Coverage { PsychoV35FitCoverage fit; };
+
+shared uint covered_in_group;
+
+void main() {
+    const uvec2 extent = uvec2(fit.width, fit.height);
+    if (any(notEqual(extent, uvec2(textureSize(fit_image, 0))))) return;
+
+    if (gl_LocalInvocationIndex == 0) covered_in_group = 0;
+    barrier();
+    const uvec2 pixel = gl_GlobalInvocationID.xy;
+    if (all(lessThan(pixel, extent)) && psychov35_fit_texel_covered(texelFetch(fit_image, ivec2(pixel), 0).a))
+        atomicAdd(covered_in_group, 1);
+    barrier();
+    if (gl_LocalInvocationIndex == 0 && covered_in_group != 0) atomicAdd(fit.covered, covered_in_group);
+}

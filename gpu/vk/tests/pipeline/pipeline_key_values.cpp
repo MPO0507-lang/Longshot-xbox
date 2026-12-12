@@ -31,7 +31,7 @@ struct Info {
 }
 namespace mkwvk {
 struct Stage { VkShaderStageFlagBits vk_stage = VK_SHADER_STAGE_VERTEX_BIT; Shader::Info info; };
-struct Program { uint64_t key = 0, variant = 0; bool mesh = false, fallback = false; std::vector<Stage> stages; };
+struct Program { uint64_t key = 0, variant = 0; bool mesh = false, fallback = false, fit_coverage = false; std::vector<Stage> stages; };
 struct Texture;
 #include "cut/key_targets.inc"
 ;

@@ -6986,6 +6986,7 @@ static void note_drawn_storage(Texture* tex) {
 }
 void texture_written(Texture* tex, const char* why) {
     if (!tex) return;
+    if (private_wide_dlss_on()) draw_discard_private_colour(tex->image, tex->gpu, tex->guest_size);
     vw_note(*tex);
     tex->only_cleared = false;
     if (tex->sparse && !tex->gpu_written) {
@@ -7019,6 +7020,7 @@ bool texture_touch_quick(Texture* tex, bool for_sampling) {
 }
 void texture_gpu_wrote(uint64_t gpu, uint64_t size) {
     if (!gpu || !size) return;
+    if (private_wide_dlss_on()) draw_discard_private_colour(VK_NULL_HANDLE, gpu, size);
     const uint64_t lo = gpu, hi = gpu + size;
     {   // (RX_VK_WATCH_GPU_WRITE=<lo hex>[:<hi hex>]: the GPU buffer writes reaching that range, by program, 60 lines)
         static uint64_t wlo = 0, whi = 0;

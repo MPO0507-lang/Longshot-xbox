@@ -1390,7 +1390,8 @@ uint64_t graphics_key(const Code& vs, const Code* fs, const uint32_t vattr[16], 
     }
     uint8_t written[8];
     written_types(fs, color_types, written);
-    return hash_bytes(written, 8, key);
+    const uint64_t base = hash_bytes(written, 8, key);
+    return color_types[1] == kFitCoverageType ? hash_bytes("fit-bt2020", 10, base) : base;
 }
 uint64_t mesh_key(const Code* task, const Code& mesh, const Code* fs, const Code* prim, const uint8_t color_types[8]) {
     uint64_t key = hash_bytes("mesh", 4, mesh.key);
@@ -1935,14 +1936,26 @@ void translate_into(Program& p, const NvnState& s, const Code* vsc, const Code* 
             if (fs) {
                 frt.previous_stage_stores = vs->program.info.stores;
                 frt.force_early_z = fragment_tests_early(*fsc, fs->program.info.stores_frag_depth);
-                for (int i = 0; i < 8; i++) frt.color_output_types[i] = static_cast<Shader::AttributeType>(color_types[i]);
+                const bool coverage = color_types[1] == kFitCoverageType;
+                for (int i = 0; i < 8; i++)
+                    frt.color_output_types[i] = i == 1 && coverage ? Shader::AttributeType::Float
+                                                                  : static_cast<Shader::AttributeType>(color_types[i]);
                 if (p.curve && p.curve->find.size() >= 2) {   // (a mod's CURVE hook; before the NaN guard, which then guards it)
                     const program_hooks::Curve& c = *p.curve;
                     Shader::Optimization::CurveSpec spec;
                     spec.fit_a = c.find[0], spec.fit_b = c.find[1];
                     std::memcpy(spec.weights, c.weights, sizeof spec.weights);
                     spec.ops = c.ops.data(), spec.count = (uint32_t)(c.ops.size() / 4);
+                    const auto* fit = psychov35_fit::match(c.find, c.weights, c.ops);
+                    if (coverage && !fs->program.info.stores_frag_color[1] && !frt.dual_source_blend)
+                        spec.wide_fit = fit;
                     const char* why = Shader::Optimization::CurvePass(fs->program, spec);
+                    p.psycho_fit = !why && fit;
+                    if (p.psycho_fit && spec.wide_fit) {
+                        fs->program.info.stores_frag_color[1] = true;
+                        fs->program.info.frag_color_components[1] = 0xf;
+                        p.fit_coverage = true;
+                    }
                     static std::atomic<int> told{0};
                     if (told++ < 64)
                         logf("vk: program %016llx: curve hook %016llx %s%s", (unsigned long long)p.key, (unsigned long long)c.id,
@@ -1972,7 +1985,7 @@ void translate_into(Program& p, const NvnState& s, const Code* vsc, const Code* 
         st_translated++;
         ptr_diag_log(p.key, csc ? "compute" : fsc ? "graphics" : "vertex");
         if (seed_capture) *seed_capture = std::move(kept);
-        else program_cache_save(p, kept);
+        else if (csc || color_types[1] != kFitCoverageType) program_cache_save(p, kept);
     } catch (const std::exception& e) {
         p.failed = true;
         const bool trial = forced && !forced->want.empty();   // (an answer seed_compute tries: it may well not translate)
@@ -2522,7 +2535,7 @@ const Program* program_pick(const NvnState& s, ProgramKind kind, const uint8_t c
     const uint64_t key = compute ? turf_program_key(stage_code[5]->key, actor_turf) :
                                   graphics_key(*stage_code[0], stage_code[1].get(), s.vattr, color_types, curve.get());
     auto& variants = programs[key];
-    program_cache_load(key, variants);
+    if (compute || color_types[1] != kFitCoverageType) program_cache_load(key, variants);
     const uint64_t codes[4] = {stage_code[compute ? 5 : 0]->key, !compute && stage_code[1] ? stage_code[1]->key : 0, 0, 0};
     for (auto& p : variants)
         if (!p->codes[0]) std::memcpy(p->codes, codes, sizeof codes);

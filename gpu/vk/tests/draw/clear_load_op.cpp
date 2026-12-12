@@ -32,6 +32,7 @@ struct Texture {
 };
 
 struct Targets {
+    bool fit_coverage = false;
     Texture* color[8]{};
     VkImageView color_view[8]{};
     VkImage block_image[8]{};
@@ -984,4 +985,28 @@ TEST_CASE("run_submit sends a burst's waiting clears out under replay_mu, ahead 
 
 TEST_CASE("draw_begin_recording reads the switch for each recording") {
     src_has_all(repo_block("gpu/vk/vk_draw.cpp", "void draw_begin_recording("), {"clear_load_op_begin_recording();"});
+}
+
+TEST_CASE("the private fit clear preserves the coalesced stock clear") {
+    g_clear_load_op = true;
+    for (const bool fit : {false, true}) {
+        g_pass = Pass{};
+        g_targets = make_mrt(&c0, &c1, nullptr, 1280, 720, 9);
+        g_targets.fit_coverage = fit;
+        reset_log();
+        NvnState state{};
+        const float rgba0[4] = {0.1f, 0.2f, 0.3f, 0.4f};
+        clear_color_target(cmd, state, 0, rgba0, 0xF);
+        begin_pass(cmd, g_targets);
+        REQUIRE(g_begins.size() == 1);
+        CHECK(g_clear_atts.empty());
+        const auto& pass = g_begins.front();
+        CHECK(pass.color_load[0] == VK_ATTACHMENT_LOAD_OP_CLEAR);
+        CHECK(pass.color_val[0].float32[2] == rgba0[2]);
+        CHECK(pass.color_load[1] == (fit ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD));
+        if (fit) {
+            for (float lane : pass.color_val[1].float32) CHECK(lane == -1.0f);
+        }
+        end_pass(cmd);
+    }
 }

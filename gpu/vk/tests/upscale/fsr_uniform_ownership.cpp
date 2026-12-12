@@ -41,6 +41,9 @@ void logf(const char*,...) {}
 // (vk_draw.cpp, adaptive simulated turf: a recording's demand samples read back at the slot's next begin; none taken here)
 void invalidate_mapped(VmaAllocation,uint64_t) {}
 struct RecordingRes;
+struct WideAaImage;
+bool private_wide_dlss_on() { return false; }
+void retire_private_colour(RecordingRes&) { std::abort(); }
 void sim_turf_begin_recording(RecordingRes&) {}
 bool create_buffer(uint64_t size,VkBufferUsageFlags,bool,VkBuffer& buffer,VmaAllocation& allocation,void** mapped,bool=false) {
     if(fail_buffer) return false;
@@ -58,6 +61,8 @@ void flush_mapped_range(VmaAllocation allocation,uint64_t offset,uint64_t size) 
 template <class... A> [[maybe_unused]] void skip_flush(A...) {}
 [[maybe_unused]] void flush_mapped(VmaAllocation allocation,uint64_t size) { flush_mapped_range(allocation,0,size); }
 #include "cut/dsv_sim_turf_sample.inc"
+;
+#include "cut/dsv_fit_aa_witness.inc"
 ;
 #include "cut/dsv_recording_res.inc"
 ;

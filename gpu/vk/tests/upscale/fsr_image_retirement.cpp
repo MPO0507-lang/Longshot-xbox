@@ -6,6 +6,7 @@
 #include "settings_stand_in.h"
 #include <vulkan/vulkan.h>
 #include "part_adaptive_fast.h"
+#include "psycho_fit_submit.h"
 #include "std_all.h"
 #include <condition_variable>
 #include <utility>
@@ -125,7 +126,14 @@ uint64_t rec_end_pos[64];   // (vk_replay.cpp: each slot's end in the recorder's
 uint64_t occ_part_lo = UINT64_MAX, occ_part_hi = 0;   // (vk_replay.cpp, RX_VK_OCC_COPY: no occlusion queries here)
 void occ_copy_part(VkCommandBuffer) {}
 // (vk_replay.cpp, RX_VK_RECORDER_PARTS: a part's end and submit for the recorder thread, never asked for here: rec::parts_wanted)
-struct PartSubmit { Recording* r; uint64_t value, seq, reflex; bool uploads, signal_value, upload_begun; };
+void draw_submit_private_colour(int, uint64_t) {}
+mkwvk::psycho_fit::PartWrites draw_ordered_part_writes(int) { std::abort(); }
+struct PartSubmit {
+    Recording* r;
+    uint64_t value, seq, reflex;
+    bool uploads, signal_value, upload_begun;
+    mkwvk::psycho_fit::PartWrites private_writes{};
+};
 void post_part_submit(const PartSubmit&) { need(false, "a part handed to a recorder thread"); }
 #include "cut/fsr_ret_replay.inc"
 #include "cut/dsv_submit.inc"

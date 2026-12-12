@@ -100,11 +100,16 @@
 #include "shaders/dlss_actor_vert_spv.h"
 #include "shaders/dlss_out_comp_spv.h"
 #include "shaders/dlss_out_rgba_comp_spv.h"
+#include "shaders/dlss_out_psychov35_comp_spv.h"
 #include "shaders/dlss_prep_comp_spv.h"
+#include "shaders/dlss_prep_psychov35_comp_spv.h"
+#include "shaders/dlss_prep_psychov35_stock_comp_spv.h"
+#include "shaders/psychov35_fit_coverage_comp_spv.h"
 #include "shaders/dlss_prep_packed_comp_spv.h"
 #include "shaders/mako_scale_comp_spv.h"
 #include "shaders/mako_scale_rgba_comp_spv.h"
 #include "reshade/fx_runtime.h"
+#include "psycho_fit_ordered.h"
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
 
 namespace mkwvk {
@@ -254,6 +259,16 @@ struct State {
     VkDescriptorSetLayout out_rgba_set = VK_NULL_HANDLE;
     VkPipelineLayout out_rgba_layout = VK_NULL_HANDLE;
     VkPipeline out_rgba = VK_NULL_HANDLE;
+    VkDescriptorSetLayout out_wide_set = VK_NULL_HANDLE;
+    VkPipelineLayout out_wide_layout = VK_NULL_HANDLE;
+    VkPipeline out_wide = VK_NULL_HANDLE;
+    VkDescriptorSetLayout prep_wide_set = VK_NULL_HANDLE, fit_reduce_set = VK_NULL_HANDLE;
+    VkPipelineLayout prep_wide_layout = VK_NULL_HANDLE, fit_reduce_layout = VK_NULL_HANDLE;
+    VkPipeline prep_wide = VK_NULL_HANDLE, fit_reduce = VK_NULL_HANDLE;
+    VkDescriptorSetLayout prep_bt2020_stock_set = VK_NULL_HANDLE;
+    VkPipelineLayout prep_bt2020_stock_layout = VK_NULL_HANDLE;
+    VkPipeline prep_bt2020_stock = VK_NULL_HANDLE;
+    bool history_bt2020 = false;
     VkDescriptorSetLayout stretch_rgba_set = VK_NULL_HANDLE;
     VkPipelineLayout stretch_rgba_layout = VK_NULL_HANDLE;
     VkPipeline stretch_rgba = VK_NULL_HANDLE;
@@ -489,7 +504,8 @@ bool make_pipeline(const uint32_t* code, size_t size, const VkDescriptorType* ty
     if (vkCreateDescriptorSetLayout(dev.device, &li, nullptr, &set) != VK_SUCCESS) return set = VK_NULL_HANDLE, undo();
     const VkPushConstantRange pr{VK_SHADER_STAGE_COMPUTE_BIT, 0, push};
     VkPipelineLayoutCreateInfo pi{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-    pi.setLayoutCount = 1, pi.pSetLayouts = &set, pi.pushConstantRangeCount = 1, pi.pPushConstantRanges = &pr;
+    pi.setLayoutCount = 1, pi.pSetLayouts = &set;
+    pi.pushConstantRangeCount = push ? 1 : 0, pi.pPushConstantRanges = push ? &pr : nullptr;
     if (vkCreatePipelineLayout(dev.device, &pi, nullptr, &layout) != VK_SUCCESS) return layout = VK_NULL_HANDLE, undo();
     VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
     mi.codeSize = size, mi.pCode = code;
@@ -551,6 +567,30 @@ bool make_pipelines() {
 }
 
 // Made only when the compatible RGBA16F route actually draws; no extra pipeline for SDR or Vanilla.
+bool make_wide_output(State& s) {
+    if (s.out_wide) return true;
+    constexpr VkDescriptorType types[] = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE};
+    return make_pipeline(BUILTIN_SPV_ARGS(DLSS_OUT_PSYCHOV35_COMP_SPV), types, 2, 8,
+                         s.out_wide_set, s.out_wide_layout, s.out_wide);
+}
+
+bool make_wide_prep(State& s, bool with_coverage) {
+    if (with_coverage ? s.prep_wide : s.prep_bt2020_stock) return true;
+    constexpr VkDescriptorType types[] = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                                          VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+                                          VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                                          VK_DESCRIPTOR_TYPE_STORAGE_BUFFER};
+    struct PrepSpec { float max; VkBool32 square; };
+    static const PrepSpec data{16384.0f, VK_TRUE};
+    static const VkSpecializationMapEntry entries[] = {{0, 0, sizeof(float)}, {1, sizeof(float), sizeof(VkBool32)}};
+    static const VkSpecializationInfo spec{2, entries, sizeof data, &data};
+    if (!with_coverage)
+        return make_pipeline(BUILTIN_SPV_ARGS(DLSS_PREP_PSYCHOV35_STOCK_COMP_SPV), types, 5, 84,
+                             s.prep_bt2020_stock_set, s.prep_bt2020_stock_layout, s.prep_bt2020_stock, &spec);
+    return make_pipeline(BUILTIN_SPV_ARGS(DLSS_PREP_PSYCHOV35_COMP_SPV), types, 7, 96,
+                         s.prep_wide_set, s.prep_wide_layout, s.prep_wide, &spec);
+}
+
 bool make_rgba_output() {
     State& s = st();
     if (s.out_rgba) return true;
@@ -1774,7 +1814,8 @@ void dlss_drew_upscale(std::atomic<uint64_t>& frame, int mode, bool pre, uint64_
 }
 
 bool draw_engine(VkCommandBuffer cmd, State& s, int mode, const Camera& cam, uint64_t key, bool pre, const Texture* in,
-                 VkImageView in_view, const Texture* out, VkImageView out_view, uint32_t out_level) {
+                 VkImageView in_view, const Texture* out, VkImageView out_view, uint32_t out_level,
+                 VkImageView wide_input = VK_NULL_HANDLE, bool psycho_requested = false) {
     const auto no = [pre](const char* why) { return pre ? pre_fail(why) : fail(why); };
     Engine& engine = engine_of(mode);
     if (!engine.e || engine.failed) return no("it failed earlier");
@@ -1898,6 +1939,17 @@ bool draw_engine(VkCommandBuffer cmd, State& s, int mode, const Camera& cam, uin
     const bool packed_storage = packed_color_supported();
     VkFormat color_fmt = temporal_target_format(mode, hdr, pre, rgba, opts.hdr, packed_storage);
     const bool packed_color = color_fmt == VK_FORMAT_B10G11R11_UFLOAT_PACK32 && make_packed_prep();
+    static const bool alternate = getenv("RX_VK_DLSS_DEBUG") && !strcmp(getenv("RX_VK_DLSS_DEBUG"), "alternate");
+    static const bool show_motion = getenv("RX_VK_DLSS_DEBUG") && !strcmp(getenv("RX_VK_DLSS_DEBUG"), "motion");
+    const bool compatible_wide = psycho_requested && !alternate && !show_motion && !pre && mode == ur::DLSS && rgba && hdr && !packed_color &&
+                                 dlss_feature_quality() && opts.hdr == 2 && !settings_now().dlss5;
+    const bool fixed_basis = compatible_wide && make_wide_output(s) && make_wide_prep(s, false);
+    const psycho_fit::OrderedWrite* ordered_submit = nullptr;
+    bool crossed = false;
+    const auto ordered_coverage = fixed_basis ? draw_ordered_wide_coverage(wide_input, ordered_submit, crossed)
+                                              : psycho_fit::Binding{};
+    const bool ordered_prep = ordered_coverage.buffer && ordered_coverage.generation &&
+                              ordered_submit && make_wide_prep(s, true);
     if (!packed_color) color_fmt = VK_FORMAT_R16G16B16A16_SFLOAT;
     // (NVIDIA DLSS Frame Generation through NGX copies the depth and the motion each frame, vk_dlss.cpp dlss_fg_inputs: a
     // transfer's source too, always, so the Frame generation by row can turn it on at any time)
@@ -1905,7 +1957,7 @@ bool draw_engine(VkCommandBuffer cmd, State& s, int mode, const Camera& cam, uin
     if (!make_image(cmd, s.color, color_fmt, iw, ih) ||
         !make_image(cmd, s.depth, VK_FORMAT_R32_SFLOAT, iw, ih, copied) ||
         !make_image(cmd, s.motion, VK_FORMAT_R16G16_SFLOAT, iw, ih, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | copied) ||
-        !make_image(cmd, s.output, color_fmt, dw, dh, VK_IMAGE_USAGE_TRANSFER_DST_BIT))   // (FSR 3.1 copies in)
+        !make_image(cmd, s.output, color_fmt, dw, dh, VK_IMAGE_USAGE_TRANSFER_DST_BIT))  // (FSR 3.1 copies in)
         return no("its images were not made");
 
     // (longshot) the projection without this frame's jitter, for an engine that makes its depth constants from it (FSR 3.1), and
@@ -1920,15 +1972,15 @@ bool draw_engine(VkCommandBuffer cmd, State& s, int mode, const Camera& cam, uin
         fsr_flip = fc.flip_depth;
     }
     const uint64_t now = texture_frame_no();
+    const bool basis_changed = fixed_basis != s.history_bt2020;
+    if (basis_changed) {
+        if (s.last_frame) moved = s.last_frame;
+        s.last_frame = 0;
+    }
     const uint64_t last = s.last_frame;
     bool reset = !last || now - last > 2;
-    struct {
-        float reproject[16];
-        float jitter[2];
-        int32_t size[2];
-        int32_t flags;
-    } pc{};
-    static const bool show_motion = getenv("RX_VK_DLSS_DEBUG") && !strcmp(getenv("RX_VK_DLSS_DEBUG"), "motion");
+    psycho_fit::PrepPush pc{};
+    constexpr uint32_t stock_push_bytes = psycho_fit::stock_prep_bytes;
     // (the motion without the jitter: from this frame's jittered clip space to the frame before's without its jitter.
     // A jitter moves clip x by jitter * w: taken off the previous matrix's first two rows)
     // (the frame before's camera as the engine last drew it: the buffer's own slot for it, 0x180, holds zeros in this version)
@@ -1948,17 +2000,42 @@ bool draw_engine(VkCommandBuffer cmd, State& s, int mode, const Camera& cam, uin
     // The network receives perceptual colour after the scene pass: decode it even when its storage is RGBA16F.
     if (rgba && !make_rgba_output()) return no("the RGBA16F output shader was not made");
     // (longshot) the scene before its tone map is linear light already: taken as it is (prep_lin), and given back as it is
-    const VkPipeline prep_pipe = pre ? s.prep_lin : hdr ? s.prep_hdr : s.prep;
-    const VkPipeline out_pipe = rgba ? s.out_rgba : hdr ? s.out_hdr : s.out;
-    const VkPipelineLayout prep_layout = pre ? s.prep_lin_layout : hdr ? s.prep_hdr_layout : s.prep_layout;
-    const VkPipelineLayout out_layout = rgba ? s.out_rgba_layout : hdr ? s.out_hdr_layout : s.out_layout;
+    VkPipeline prep_pipe = pre ? s.prep_lin : hdr ? s.prep_hdr : s.prep;
+    VkPipelineLayout prep_layout = pre ? s.prep_lin_layout : hdr ? s.prep_hdr_layout : s.prep_layout;
+    if (fixed_basis) {
+        prep_pipe = s.prep_bt2020_stock;
+        prep_layout = s.prep_bt2020_stock_layout;
+    }
+    const VkPipeline out_pipe = fixed_basis ? s.out_wide : rgba ? s.out_rgba : hdr ? s.out_hdr : s.out;
+    const VkPipelineLayout out_layout = fixed_basis ? s.out_wide_layout : rgba ? s.out_rgba_layout : hdr ? s.out_hdr_layout : s.out_layout;
 
     const auto prep = [&] {
-        const VkDescriptorImageInfo info[5] = {{s.point, in_view, VK_IMAGE_LAYOUT_GENERAL},
+        const VkDescriptorImageInfo info[6] = {{s.point, in_view, VK_IMAGE_LAYOUT_GENERAL},
                                                {s.point, dview, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL},
                                                {VK_NULL_HANDLE, s.color.view, VK_IMAGE_LAYOUT_GENERAL},
                                                {VK_NULL_HANDLE, s.depth.view, VK_IMAGE_LAYOUT_GENERAL},
-                                               {VK_NULL_HANDLE, s.motion.view, VK_IMAGE_LAYOUT_GENERAL}};
+                                               {VK_NULL_HANDLE, s.motion.view, VK_IMAGE_LAYOUT_GENERAL},
+                                               {s.point, wide_input, VK_IMAGE_LAYOUT_GENERAL}};
+        if (ordered_prep) {
+            psycho_fit::OrderedPrep packet{};
+            packet.cmd = cmd;
+            packet.wide = s.prep_wide;
+            packet.stock = s.prep_bt2020_stock;
+            packet.wide_layout = s.prep_wide_layout;
+            packet.stock_layout = s.prep_bt2020_stock_layout;
+            std::copy_n(info, 6, packet.images);
+            packet.certificate = ordered_coverage.buffer;
+            packet.generation = ordered_coverage.generation;
+            packet.constants = pc;
+            packet.aa_submit = ordered_submit;
+            packet.crossed = crossed;
+            packet.groups_x = (rw + 7) / 8;
+            packet.groups_y = (rh + 7) / 8;
+            if (rec::post_private_work(packet)) {
+                note_other_work();
+                return;
+            }
+        }
         VkWriteDescriptorSet w[5]{};
         for (uint32_t i = 0; i < 5; i++) {
             w[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
@@ -1968,11 +2045,11 @@ bool draw_engine(VkCommandBuffer cmd, State& s, int mode, const Camera& cam, uin
         if (packed_color) {
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s.prep_packed);
             vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s.prep_packed_layout, 0, 5, w);
-            vkCmdPushConstants(cmd, s.prep_packed_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
+            vkCmdPushConstants(cmd, s.prep_packed_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, stock_push_bytes, &pc);
         } else {
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, prep_pipe);
             vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, prep_layout, 0, 5, w);
-            vkCmdPushConstants(cmd, prep_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
+            vkCmdPushConstants(cmd, prep_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, stock_push_bytes, &pc);
         }
         vkCmdDispatch(cmd, (rw + 7) / 8, (rh + 7) / 8, 1);
     };
@@ -2063,6 +2140,7 @@ bool draw_engine(VkCommandBuffer cmd, State& s, int mode, const Camera& cam, uin
     // (longshot) and NVIDIA DLSS Frame Generation through Streamline (vk_dlssg.cpp): the same inputs. Nothing without it
     dlssg_inputs(cmd, f, cam.projection, cam.current, cam.jitter, motion);
     s.last_frame = now;
+    s.history_bt2020 = fixed_basis;
     s.drawn_mode = draw_mode;
     dlss_drew_upscale(s.dlss_frame, mode, pre, now);
     s.last_jitter[0] = cam.jitter[0], s.last_jitter[1] = cam.jitter[1];
@@ -2086,7 +2164,6 @@ bool draw_engine(VkCommandBuffer cmd, State& s, int mode, const Camera& cam, uin
     s.reason = nullptr;
     // (RX_VK_DLSS_DEBUG=alternate, a test's reference: every other frame the game's own upscale over the engine's, which still
     // draws and keeps its history. A frame of it then has the game's picture of the frames either side to be measured against)
-    static const bool alternate = getenv("RX_VK_DLSS_DEBUG") && !strcmp(getenv("RX_VK_DLSS_DEBUG"), "alternate");
     if (alternate && (now & 1)) return false;
     if (route_told(s, engine.e, false))
         logf("vk: %s draws the game's upscale: %ux%u -> %ux%u%s", name_of(mode), rw, rh, ow, oh,
@@ -2095,6 +2172,17 @@ bool draw_engine(VkCommandBuffer cmd, State& s, int mode, const Camera& cam, uin
     return true;
 }
 }  // namespace
+
+bool temporal_fit_coverage_pipeline(VkPipeline& pipeline, VkPipelineLayout& layout) {
+    State& s = st();
+    std::lock_guard lk(s.mu);
+    constexpr VkDescriptorType types[] = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER};
+    if (!s.fit_reduce && !make_pipeline(BUILTIN_SPV_ARGS(PSYCHOV35_FIT_COVERAGE_COMP_SPV), types, 2, 0,
+                                       s.fit_reduce_set, s.fit_reduce_layout, s.fit_reduce)) return false;
+    pipeline = s.fit_reduce;
+    layout = s.fit_reduce_layout;
+    return true;
+}
 
 bool temporal_fg_inputs() { return temporal_mode() == ur::GAME && fsr3fi::frames_wanted() != 0; }
 
@@ -2169,7 +2257,7 @@ VkImageView temporal_scene_depth_view(VkCommandBuffer cmd, Texture* depth) {
 }
 
 bool temporal_upscale(VkCommandBuffer cmd, uint64_t key, bool known, Texture* in, VkImageView in_view, Texture* out,
-                      VkImageView out_view, uint32_t out_level) {
+                      VkImageView out_view, uint32_t out_level, VkImageView wide_input, bool psycho_requested) {
     const int mode = temporal_mode();
     // (longshot) no engine, and AMD FSR 3.1's frame interpolation asked for: the chain's motion for it all the same, the
     // network (or Off's stretch) drawing the picture as before
@@ -2220,7 +2308,8 @@ bool temporal_upscale(VkCommandBuffer cmd, uint64_t key, bool known, Texture* in
                  (unsigned long long)key, ow, oh);
         return true;
     }
-    return draw_engine(cmd, s, mode, cam, key, false, in, in_view, out, out_view, out_level);
+    return draw_engine(cmd, s, mode, cam, key, false, in, in_view, out, out_view, out_level,
+                       wide_input, psycho_requested);
 }
 
 bool temporal_pre_bloom(VkCommandBuffer cmd, uint64_t key, const std::vector<const Texture*>& sampled, Texture* const* colors,
