@@ -3,7 +3,14 @@
 // flags read, as this mod's copy has them now.
 import { event, load } from "longshot/mods";
 
-import { flagsKept, flagsReady, getFlag, setFlag, setGameFlag, watchFlag } from "../vendor/@longshot/campaign-lib@0.1.0/dist/flags/client.js";
+import {
+  flagsKept,
+  flagsReady,
+  getFlag,
+  setFlag,
+  setGameFlag,
+  watchFlag,
+} from "../vendor/@longshot/campaign-lib@0.1.0/dist/flags/client.js";
 
 type Ask = {
   /** Flags set through the client, in order. */
@@ -40,6 +47,7 @@ event<Ask>("local/driver:do").on(async (ask) => {
   }
   for (const name of ask.watch ?? []) watchFlag(name, (value) => watched.emit({ name, value }));
   const lib = (await load(FLAGS)) as { set(name: string, value: number): Promise<boolean> } | null;
-  for (const [name, value] of ask.call ?? []) kept.push(lib ? await lib.set(name, value).catch((e: unknown) => String(e)) : "not running");
+  for (const [name, value] of ask.call ?? [])
+    kept.push(lib ? await lib.set(name, value).catch((e: unknown) => String(e)) : "not running");
   said.emit({ ready: flagsReady(), kept, values: (ask.read ?? []).map(getFlag), flags: flagsKept() });
 });

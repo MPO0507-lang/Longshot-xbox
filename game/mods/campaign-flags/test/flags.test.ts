@@ -6,8 +6,10 @@ import { flagsOf, isName, isValue, storedOf } from "../src/store.ts";
 
 export default {
   "a flag is the campaign's own by its id, a whole number": (_game, assert) => {
-    for (const ok of [":SmithDone", ":found-rook", ":Spot_kids_kid-rook", ":Hides_kids_kid-rook_3"]) assert.ok(isName(ok), ok);
-    for (const bad of ["SmithDone", ":", ":1st", ":a b", `:${"x".repeat(65)}`, "Event.Something"]) assert.ok(!isName(bad), bad);
+    for (const ok of [":SmithDone", ":found-rook", ":Spot_kids_kid-rook", ":Hides_kids_kid-rook_3"])
+      assert.ok(isName(ok), ok);
+    for (const bad of ["SmithDone", ":", ":1st", ":a b", `:${"x".repeat(65)}`, "Event.Something"])
+      assert.ok(!isName(bad), bad);
     assert.ok(isValue(0) && isValue(-1) && isValue(0x7fffffff));
     assert.ok(!isValue(0.5) && !isValue(0x80000000) && !isValue(Number.NaN));
   },
