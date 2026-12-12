@@ -1703,6 +1703,22 @@ mod tests {
         assert_eq!(out.last().unwrap().path, "plan.json");
     }
 
+    /// The get box shows an item's description (`_GetCaption`) after its get message, and waits for it: an item with a
+    /// get message and neither a name nor a description still gets one, its get message (review F12 on PR 3645).
+    #[test]
+    fn an_item_with_only_a_get_message_has_a_get_caption() {
+        let mut c = Content::new("local/seven-rupee", "USen");
+        let name = c.declare("item", br#"{"id": "Gem", "from": "Obj_Rupee_Blue", "getMessage": "You got a gem!"}"#);
+        let name = name.unwrap();
+        let mals = ["Mals/USen.Product.1.sarc.zs"];
+        let out = c.outputs(&Game { mals: &mals, ..Game::default() }).unwrap();
+        let text = String::from_utf8(output(&out, "patches/texts-USen-0.json").to_vec()).unwrap();
+        for label in ["_Caption", "_GetCaption", "_GetMessage"] {
+            let set = format!("\"label\": \"{name}{label}\", \"text\": \"You got a gem!\"");
+            assert!(text.contains(&set), "{name}{label}: {text}");
+        }
+    }
+
     /// A game of one map file with a villager placed in it, and the villager's schedule file.
     struct Village {
         map: Vec<u8>,
