@@ -190,7 +190,7 @@ fn reward_item_refused(known: Option<&[Vec<u8>]>, item: &str) -> Option<ApiError
         )
     } else {
         format!(
-            "{item:?} is not an actor of this game (its actor table, the mods' own items with it): a chest could not make it"
+            "{item:?} is not an actor of this game (its actor table) nor one a mod's content declared: a chest could not make it"
         )
     };
     Some(arg(why))
@@ -676,7 +676,10 @@ impl RulesRewardsApi for Services {
             let id = w.location.as_deref().and_then(location_id).ok_or_else(|| {
                 arg("a reward's where.location is a place as items.checked names it (map/id: the id 16 hex digits, not all 0), or its id alone")
             })?;
-            if let Some(e) = reward_item_refused(self.game_actors().as_deref().map(Vec::as_slice), item) {
+            // (a mod's own item or actor is in no RomFS table: its content is patched in as the game loads)
+            if !self.content_declares(item)
+                && let Some(e) = reward_item_refused(self.game_actors().as_deref().map(Vec::as_slice), item)
+            {
                 return Err(e);
             }
             Rule::Reward(Reward { id, item: ItemName::new(item) })

@@ -173,8 +173,8 @@ rewards.add({ where: { gives: "Item_Bomb", map: "KokiriForest" }, give: { item: 
 A chest's reward that has no item model of its own (a song) is still given (the song learned), with its own get
 text, while the chest shows a green rupee's model.
 
-A placement's item must be an actor of the game (its actor table, a mod's own items in it): a chest given one the
-game cannot make has nothing in it and stays shut, so `add` refuses any other with an ArgumentError. Longshot's
+A placement's item must be an actor of the game (its actor table) or an item or actor a mod's content declared, by
+its game name (`Obj_M37444242_Rupee7`): a chest given one the game cannot make has nothing in it and stays shut, so `add` refuses any other with an ArgumentError. Longshot's
 names of a dungeon's items (`Item_Dungeon_SmallKey_ForestTemple`) are not actors: give those with `items.grant`. The
 game's own dungeon item (`Item_Dungeon_SmallKey`, as a dungeon's chest makes it) is an actor.
 

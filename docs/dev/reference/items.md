@@ -164,7 +164,10 @@ after), its get text the song's, while the chest showed a green rupee's model: t
 reward names no actor of the game (a made-up name, or a dungeon's item by Longshot's name such as
 `Item_Dungeon_SmallKey_ForestTemple`) has nothing to make and cannot be opened, so `rewards.add` refuses such a
 placement reward (the rules service reads the game's actor table once, `songs::actor_names`, at the first one: 2.5 ms
-for 8,363 actors in the run), and the chest keeps its own item.
+for 8,363 actors in the run), and the chest keeps its own item. A mod's own items are not in that table (its content
+is patched in as the game loads), so an item or actor a mod's content declared is accepted by its game name. The
+game's own dungeon items (`Item_Dungeon_SmallKey`, `Item_Dungeon_Map`, `Item_Dungeon_Compass`) are actors: in a Kokiri
+Forest chest they opened and were given, and the small key added to no dungeon's count there.
 
 **What an event gives**: `rewards.gift`, in `OneShotAddOrRemovePouchContent`, turns the item an event action is about to
 give, by name, map and giver's placement, into another; `rewards.giftCount`, later in the same action, gives the gift's
@@ -205,8 +208,7 @@ These cases still need in-game verification:
   starts a portable profile. A confined profile start of an older game still writes the user folder's queue.
 - A reward changes a pot's or an enemy's drop, its model and what reaches the pouch; an event's gift and its count
   change. A chest that appears (on a switch or a room cleared) shows and gives its reward by place. The game's own
-  small key (`Item_Dungeon_SmallKey`) as a chest's reward outside its dungeon: which dungeon's count it adds to. A
-  mod's own item (`content.item`) as a chest's reward.
+  small key (`Item_Dungeon_SmallKey`) as a chest's reward inside a dungeon adds to that dungeon's count.
 - A shop's price set is the one shown and the one paid.
 - A cow's milk is replaced by a bottle rule's content.
 - A rupee rule scales gains of its reason, and the wallet's size still holds a scaled gain.
