@@ -4,9 +4,9 @@
 // and the line chosen in full below; or, the map tab (the window's Tabs: L and R), the game's own map of the area whole
 // with the same icons at their places, Link's arrow, and the line chosen marked on the spot. Its key (F2, or both
 // stick presses on a controller; the player's own: the key on the Gameplay tab, the chord in the Mods tab) opens and
-// closes it; Esc, B
-// or its close box closes it. Show (feasible now, what is left, all) and the rewards shown are kept between openings. Sizes are the game's own px on its 1920x1080
-// screen: text 21 px (the theme's body is 27), areas 44 px and lines 40 px (its rows are 60), so the atlas fits.
+// closes it; Esc, B or its close box closes it. Show (feasible now, what is left, all) and the rewards shown are kept
+// between openings. Sizes are the game's own px on its 1920x1080 screen:
+// text 21 px (the theme's body is 27), areas 44 px and lines 40 px (its rows are 60), so the atlas fits.
 //
 // The rules are view.ts's; the catalogue, its texts and the lines' states (longshot/progress's), shared with the corner
 // panel and the marks in the world (companions.tsx), are shared.ts's. Nothing of the window runs while it is closed: it
