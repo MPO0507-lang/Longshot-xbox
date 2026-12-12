@@ -119,7 +119,7 @@ fn the_short_names_never_repeat_their_kinds_word() {
             );
         }
     }
-    for k in ["chest", "boss", "heart", "fairy", "bean", "skulltula", "skulltula_house"] {
+    for k in ["chest", "boss", "heart", "fairy", "bean", "skulltula", "skulltula_house", "trade"] {
         assert!(en.contains_key(&format!("named.{k}")) && fr.contains_key(&format!("named.{k}")), "named.{k}");
     }
 }
