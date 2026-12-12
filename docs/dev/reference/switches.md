@@ -189,6 +189,8 @@ Upscaler switches are in [upscalers](upscalers.md#switches).
 |---|---|
 | `HOS_HEADLESS=1` | No window: the renderer draws offscreen |
 | `HOS_WINDOW_SIZE=<w>x<h>` | Window size (1280x720) |
+| `RX_VK_GPU_WRITE_WHOLE=1` | Restore whole uploads after GPU buffer writes. Sparse textures keep their usual written-page rule. |
+| `RX_VK_GPU_WRITE_LOG=1` | Log each GPU-triggered upload's payload, requested bytes and storage size. Payload counts dispatched texels or staged blocks, not memory-bus traffic. |
 | `HOS_WINDOW_NOACTIVATE=1` | The window opens behind the others without taking focus (Windows) |
 | `LONGSHOT_BUILD_NAME=<text>` | Shown under the version at the menu's top right (F1) and on the start-up screen, so a screenshot says which change it was. `dev.py queue run --desc` sets it for a game run (default: the job's name) |
 | `HOS_AUDIO=0` | Open no sound device (the mixer still runs). `HOS_AUDIO_MUTE=1` opens it and feeds it silence, as every game-test run does: the device's volume is left alone (Windows keeps a program's waveOut volume for its next launches), and `HOS_AUDIO_DUMP` and the log's loudest sample still hold what the game sent |
@@ -499,6 +501,7 @@ the vibration's stream (`hos_pad_speaker_fill`); otherwise the speaker opens its
 | `RX_VK_SKIP_PROG=<prefix>,...` | Leave out draws of these programs (`-`: none) |
 | `RX_VK_SKIP_CODE=<prefix>,...` | Leave out draws of programs with a stage whose native code key (the log's "its code:") starts with a prefix. For a task + mesh program, its models go with it: to get past a hang in a culling task shader, `RX_VK_MESH_NOCULL` ([below](#mesh-shaders)) keeps them |
 | `RX_VK_NAN_GUARD=0` | No NaN guard on float colour outputs |
+| `RX_VK_INDEX_UINT8=0` | 8-bit index buffers are not asked of the driver, as on a card that lacks them (RADV on GFX6 and GFX7, GCN 1 and 2: Hawaii's R9 290 and 390, for one; a family's name says nothing, as R9 285 and 380 are GCN 3). The draws' 8-bit indices are then widened to 16 bits on the CPU (`u8_indices_widened` in `gpu/vk/vk_draw.cpp`; the log says `vk: 8-bit indices are widened`), as they are on those cards by default, so any GPU can test that path. An indirect draw runs copies of the records the widening read. A draw whose indices or indirect records the GPU writes before it is left out there (`vk: a draw with 8-bit indices left out`), as is one whose indices or records are outside the game's pools |
 
 ### Shaders and pipelines
 

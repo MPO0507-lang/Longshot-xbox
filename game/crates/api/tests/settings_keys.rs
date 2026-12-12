@@ -44,6 +44,7 @@ const FROZEN: &[(&str, &str)] = &[
     ("drift_correction", "&opts.input_replay_sync"),
     ("descriptor_reuse", "&opts.descriptor_reuse"),
     ("keyboard", "&opts.keyboard"), // (issue #1563: the Controls Keyboard row, Auto/On/Off)
+    ("disable_low_health_warning", "game:HEART_ALERT"),
     ("disable_camera_centering", "&opts.disable_camera_centering"),
     ("discord_status", "&opts.discord"),
     ("dispatches_line", "&opts.fps_dev_show[3]"),
@@ -211,6 +212,8 @@ const FROZEN: &[(&str, &str)] = &[
     ("mouse_item_choice", "&opts.mouse_item_choice"), // (new with the mouse's turns of the item carousel, 2026-12-07)
     ("mouse_aim_sensitivity", "&opts.mouse_aim_sensitivity"), // (new with the native mouse's aims, 2026-12-04)
     ("mouse_camera", "&opts.mouse_native"),
+    ("minimap", "&opts.minimap"),
+    ("minimap_button", "&opts.minimap_button"),
     ("mouse_sensitivity", "&opts.mouse_sens"),
     ("mute_in_background", "&opts.mute_background"),
     ("nfc_tag", "&nfc_choice"),

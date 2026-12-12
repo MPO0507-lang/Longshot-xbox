@@ -148,6 +148,7 @@ preset.
 | | Text size | Original, 110%, 125%, 150%, 175% (dialogue, the fairy companion's hints and signs) | Original |
 | | Skip title screen | Off, On (after a restart) | Off |
 | | Autosaves to keep | 1 to 40: how many autosaves are kept before the oldest is replaced; manual saves have no limit (after a restart; [Saves](saves.md)) | 6 |
+| | Disable low health warning | Off, On (stops the beep and Link's red flash at low health. The hearts still glow.) | Off |
 | | Area name banner | Off, On (the place's name at the top of the screen for a few seconds as you enter a new area) | Off |
 | | Skip opening | Off, On (skips the new-game opening: the story movie and the fairy waking your character; later cutscenes and the title screen stay) | Off |
 | | Discord status | Opens the Discord status page ([Discord status](#discord-status)): Status text, Picture, Picture's text, Discord application id, Let mods set my Discord status (Off, On) | |
@@ -208,6 +209,7 @@ preset.
 | | Xbox direct: detail on main motor | 0% to 100%, in steps of 5 (shown while Xbox direct rumble is On) | 50% |
 | | Xbox direct: hit accents | 0% to 100%, in steps of 5 (shown while Xbox direct rumble is On) | 50% |
 | | Xbox direct: trigger rumble | 0% to 100%, in steps of 5 (shown while Xbox direct rumble is On) | 20% |
+| | Minimap button | Off, D-pad down. Hold for 0.35 s during gameplay to show or hide the minimap. This takes precedence over D-pad down Toggle. A tap changes boots on release. The profile remembers the choice. Off follows the in-game interface setting. | Off |
 | | Controller menu button | None, Home, Back left (GL), Back right (GR), Touchpad | Home |
 | | Keyboard | Auto (ignores the keyboard while a controller is connected), On, Off (ignores it too, except in the menu with no controller connected); F1 and the enabled Insert shortcut always open the menu. A Steam Deck played in Desktop Mode outside Steam wants Auto: Steam Input's Desktop layout sends its stick and buttons to the game as the arrow keys, Enter, Esc and Tab | On |
 | | Mouse camera | As the stick, Native, Off | Native |
