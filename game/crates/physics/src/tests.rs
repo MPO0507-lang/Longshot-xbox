@@ -1252,6 +1252,19 @@ fn the_relative_placement_declines_a_nan_its_rows_make() {
 // ---- the wired pieces' adapters (the C the lift's wrappers call) against their hooks ----
 
 #[test]
+fn shadow_rejects_a_wrapping_destination_and_keeps_valid_copies() {
+    let _g = test_start(Mode::Check);
+    let valid = (HEAP, 4);
+    fake::map(valid.0, 0x1000);
+    fake::write(valid.0, &[1, 2, 3, 4]);
+    let wrapping = (u64::MAX - 3, 8);
+    let spans = [valid, wrapping];
+    assert!(!crate::shadow::begin(&spans));
+    assert!(crate::shadow::resolve(wrapping.0, wrapping.1).is_none());
+    assert_eq!(crate::shadow::end(&spans).regions, [Some(vec![1, 2, 3, 4]), None]);
+}
+
+#[test]
 fn the_adapters_take_layouts_values() {
     // SAFETY: a constant array of the adapters' file.
     let got = unsafe { fake_physics_native_layout };

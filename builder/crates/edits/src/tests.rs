@@ -191,7 +191,7 @@ fn a_native_piece_runs_under_its_wrapper_where_its_code_is_the_game_s_own() {
     assert!(w.wrapper);
     let text = w.to_string();
     for want in [
-        "host load i8 @hos_native_t".to_string(),
+        "host load i8 @hos_native_t Relaxed".to_string(),
         format!("host call native_t_piece(ctx, @f_1{BASE:08x})"),
         format!("host call native_check_t_piece(ctx, @f_1{BASE:08x})"),
         format!("tail f_1{BASE:08x}"),
@@ -200,6 +200,24 @@ fn a_native_piece_runs_under_its_wrapper_where_its_code_is_the_game_s_own() {
     }
     // (the adapter is asked before the check entry: the byte at 1 is the first test)
     assert!(text.find("native_t_piece").unwrap() < text.find("native_check_t_piece").unwrap(), "{w}");
+}
+
+#[test]
+fn a_patched_native_tail_target_keeps_the_piece_translated() {
+    let tail = BASE + 4;
+    let mut p = plan(&[(BASE, 1), (tail, 1)]);
+    let br_x8 = 0xd61f_0100;
+    p.jump_tables.insert(BASE, vec![tail]);
+    let cases = [
+        ("jump-table case", br_x8),
+        ("fallthrough", ADD_X0_1),
+        ("conditional fallthrough", 0x5400_0000),
+    ];
+    for (edge, word) in cases {
+        let out = native_plan(image(&[word, RET], ""), &p, Some(vec![(4, 8)]), Vec::new());
+        assert!(!out.edits.contains_key(&BASE), "{edge}: {:?}", out.edits);
+        assert!(out.notes.iter().any(|n| n.contains("writes f_80000004")), "{edge}: {:?}", out.notes);
+    }
 }
 
 #[test]
