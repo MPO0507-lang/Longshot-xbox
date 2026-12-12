@@ -1684,6 +1684,35 @@ mod tests {
         watch(&main, false);
     }
 
+    /// The watch is turned on at a frame's end and first polled a game update later. Turned on while Link plays, no
+    /// load's values are on their way: a chest opened in that update is a check, as a Bool64bitKey flag set then is,
+    /// beside the reset that tells the new baseline. Turned on while he does not play (a save loading), the values
+    /// that come are still the load's: a reset, no check. The ids are made up.
+    #[test]
+    fn a_chest_opened_before_the_watchs_first_poll_is_told() {
+        let _one = WATCHING.lock().unwrap_or_else(PoisonError::into_inner);
+        const CHEST_A: u64 = 0x0a1b_2c3d_4e5f_6071;
+        const CHEST_B: u64 = 0xf7e6_d5c4_b3a2_9180;
+        const HEART: u64 = 0x2468_ace0_1357_9bdf;
+        let save = FakeSave::new(&[CHEST_A, CHEST_B, HEART], &[chest(CHEST_A), chest(CHEST_B)], 16);
+        let main = MainThread::for_tests();
+        watch(&main, true);
+        save.set_bool(chest(CHEST_A), 1);
+        FakeSave::set_entry(2, 1);
+        assert_eq!(polled(&main), (1, vec![HEART, CHEST_A]), "both since the watch went on, in play: both told");
+        assert_eq!(polled(&main), (0, vec![]), "told once");
+        watch(&main, false);
+
+        // (Link's update not seen for a while: a save loading)
+        fake::advance(1_000_000_000);
+        watch(&main, true);
+        save.set_bool(chest(CHEST_B), 1);
+        assert_eq!(polled(&main), (1, vec![]), "turned on in a load: chest B is the load's, a reset and no check");
+        crate::player::seen(1);
+        assert_eq!(polled(&main), (0, vec![]), "Link in play: nothing more");
+        watch(&main, false);
+    }
+
     /// A save loaded from the pause menu reaches neither save.load nor the container (seen in the game: the save's
     /// chest Bools change after its map's load, while Link plays): a lasting chest back to 0 is a load's, as a lasting
     /// Bool64bitKey flag back to 0 is the scan's. That poll tells a reset and no check (a chest the loaded save has
