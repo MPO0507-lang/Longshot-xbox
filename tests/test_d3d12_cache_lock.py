@@ -154,7 +154,7 @@ def main():
         exe = game / "harness.exe"   # (the game folder is the executable's: vk_paths.h game_module_path)
         srcs = [str(t / "harness.cpp")] + ([str(OWN)] if OWN.is_file() else [])
         c = subprocess.run([a.cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Wno-unused-function",
-                            "-Wno-missing-field-initializers", "-I", str(t), "-I", str(D3D12)] + srcs + ["-o", str(exe)],
+                            "-Wno-missing-field-initializers", "-I", str(t), "-I", str(D3D12)] + srcs + ["-static", "-o", str(exe)],   # (llvm-mingw's C++ runtime is a DLL off PATH)
                            capture_output=True, text=True)
         if c.returncode:
             print(c.stdout + c.stderr)
