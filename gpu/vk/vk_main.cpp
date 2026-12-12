@@ -188,7 +188,7 @@ int part_adaptive_mode() {
     }();
     const int base = requested >= 0 ? requested : (dev.policy.fixed_parts ? 0 : 1);
     const int v = host && host->ab_value ? host->ab_value("RX_VK_PART_ADAPTIVE", base) : base;
-    return std::clamp(v, 0, 2);
+    return v == 5 ? v : std::clamp(v, 0, 2);
 }
 
 /// (longshot) Milliseconds on the steady clock: the log's last line and the preparation's watchdog

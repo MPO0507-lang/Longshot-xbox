@@ -2936,6 +2936,18 @@ namespace {
 struct {
     int64_t at_pass_end = 0, ceiling = 0;
 } part_st;
+// Called under replay_mu. The diagnostic plan predicts future cuts without
+// running the GPU, so it and the actual replay both use the deterministic ramp.
+int feedback_index(uint64_t part, int parts) {
+    if (part_plan_mode()) return parts;
+    static part_adaptive_fast::PartFeedback feedback;
+    return feedback.choose(part, parts, [](uint64_t& sent, uint64_t& done) {
+        if (!rec_timeline) return false;
+        sent = rec_seq_sent.load(std::memory_order_acquire);
+        return vkGetSemaphoreCounterValue(dev.device, rec_timeline, &done) == VK_SUCCESS;
+    });
+}
+
 /// The draws or dispatches a part is long (maybe_split, plan_run): {min, max, first}
 struct PartLimits {
     int64_t min, max, first;
@@ -2955,12 +2967,14 @@ const PartLimits& part_limits() {
     return l;
 }
 /// Whether the parts' lengths ramp (32, 120, 240, 512) in RX_VK_PART_ADAPTIVE's mode: maybe_split's and plan_run's both
-bool part_ramps(int mode) { return mode == 1; }
+bool part_ramps(int mode) { return mode == 1 || mode == 5; }
 void maybe_split(VkCommandBuffer& cmd) {
     const PartLimits& lim = part_limits();
     const int64_t kPartMin = lim.min, kPartMax = lim.max, kPartFirst = lim.first;
     const int mode = rec_cur ? rec_cur->adaptive_mode : part_adaptive_mode();
-    const int64_t need = part_adaptive_fast::part_threshold(rec_parts, kPartFirst, kPartMin, kPartMax, part_ramps(mode));
+    const int index = mode == 5 && rec_cur && rec_parts >= 2 && part_work + 1 >= kPartMin
+        ? feedback_index(rec_cur->part, rec_parts) : rec_parts;
+    const int64_t need = part_adaptive_fast::part_threshold(index, kPartFirst, kPartMin, kPartMax, part_ramps(mode));
     if (mode == 2) {
         part_adaptive_check.active.store(true, std::memory_order_relaxed);
         if (!part_adaptive_fast::verify_part_thresholds(rec_parts, kPartFirst, kPartMin, kPartMax))

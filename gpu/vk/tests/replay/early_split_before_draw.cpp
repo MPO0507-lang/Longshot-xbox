@@ -79,6 +79,7 @@ constexpr bool plan_on = false;   // (RX_VK_PART_PLAN's hook in replay()'s loop:
 [[maybe_unused]] static int plan;
 template <class... A> static void plan_at(A&&...) {}
 #include "cut/replay_split_counters.inc"
+static int feedback_index(uint64_t, int) { return 1; }   // (an empty queue)
 #include "cut/replay_split_parts.inc"
 
 static const char* name(uint32_t op) {
@@ -178,7 +179,7 @@ TEST_CASE("a writer's part ends at the next plain draw where parts end only ther
                         {"off", "0x8086", nullptr}, {"off", "0x1002", nullptr}};
     // (a pass is always open here, so a part ends at the ceiling whichever threshold asked: the same with the adaptive
     // ones off, on and checked)
-    for (const char* adaptive : {"0", "1", "2"})
+    for (const char* adaptive : {"0", "1", "2", "feedback"})
         for (const Run& r : runs) {
             CAPTURE(r.mode);
             CAPTURE(r.vendor);

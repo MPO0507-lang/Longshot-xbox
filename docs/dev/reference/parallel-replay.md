@@ -139,6 +139,17 @@ skip-tail's; readback-early's are among the replay's own ends, not told apart, a
 `HOS_AB` run switching `RX_VK_PART_ADAPTIVE` between two parts of a command buffer (the walk keeps the mode the part it
 starts in has). A helper would take its cuts from the plan, not from `maybe_split`, so these only shift where parts end.
 
+### Experimental feedback
+
+Set `RX_VK_PART_ADAPTIVE=feedback` (5) to keep the first two thresholds and choose later
+ones from the number of submitted recordings still outstanding. At the minimum draw count,
+read the recording timeline once without waiting. Grow to twice the minimum at three
+outstanding recordings and to the maximum at five, shrinking below four and two. The third
+part can at most double the minimum. With no timeline, stay at twice the minimum, bounded
+by the maximum. A submit held for batching can count as outstanding before it reaches the GPU.
+The part plan check uses the original ramp on both sides because it cannot predict future
+completion times. The ordinary pass boundaries and hard ceiling are unchanged.
+
 ## What is left
 
 1. **The helper** (`RX_VK_PART_HELPERS=1`, off): one thread recording planned parts into slots of its own; the shared
