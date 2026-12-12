@@ -12,7 +12,8 @@ const MAPS = "system/campaign-maps";
 const DIALOGS = "system/campaign-dialogs";
 const NO_FLAGS = "flags is not here: keeping the campaign's flags (each reads unset, none is set) is off";
 const NO_ITEMS = "items is not here: an offer of a campaign tier is off";
-const NO_DIALOGS = 'dialogs is not here: selling in a keeper\'s talk (a "talk" shop is kept and has no one to sell through) is off';
+const NO_DIALOGS =
+  'dialogs is not here: selling in a keeper\'s talk (a "talk" shop is kept and has no one to sell through) is off';
 
 const texts = (game: FakeGame) => game.logs.map((l) => l.text);
 
@@ -38,24 +39,40 @@ async function sold(game: FakeGame, k: number): Promise<void> {
 const nuts = (game: FakeGame) => game.grants.filter((g) => g.item === "Item_DekuNut").map((g) => g.count);
 
 export default {
-  "truly alone (no flags, items, maps or dialogs mod): it starts with no fault, says each once, keeps a talk shop's flags and gives what is bought": async (game: FakeGame, assert) => {
-    absent(game, "flags", "items", "maps", "dialogs");
-    await played(game, "test/fixture-talk");
-    assert.equal(game.content?.error ?? null, null, String(game.content?.error));
-    assert.deepEqual(notHere(game).sort(), [NO_DIALOGS, NO_FLAGS, NO_ITEMS].sort());
-    assert.ok(texts(game).includes("shops: no flags mod: a purchase is not counted (an offer's stock never runs out); an offer that requires a campaign flag is never on the shelf"), texts(game).join(" | "));
-    assert.deepEqual([game.flag(":Hide0n0"), game.flag(":Hide0n1")], [0, 1], "the nuts offered; the arrows wait for a campaign flag nothing sets");
-    await sold(game, 0);
-    assert.deepEqual(nuts(game), [5], "the game's own item, given by the game's own grant");
-    assert.equal(game.flag(":Bought0n0"), 0);
-    await sold(game, 0);
-    assert.deepEqual(nuts(game), [5, 5], "a stock of one, not counted: sold again");
-    assert.equal(game.flag(":Hide0n0"), 0, "never sold out");
-    assert.deepEqual(game.faults, []);
-    assert.deepEqual(texts(game).filter((l) => /fault|rror|no playthrough/.test(l)), []);
-  },
+  "truly alone (no flags, items, maps or dialogs mod): it starts with no fault, says each once, keeps a talk shop's flags and gives what is bought":
+    async (game: FakeGame, assert) => {
+      absent(game, "flags", "items", "maps", "dialogs");
+      await played(game, "test/fixture-talk");
+      assert.equal(game.content?.error ?? null, null, String(game.content?.error));
+      assert.deepEqual(notHere(game).sort(), [NO_DIALOGS, NO_FLAGS, NO_ITEMS].sort());
+      assert.ok(
+        texts(game).includes(
+          "shops: no flags mod: a purchase is not counted (an offer's stock never runs out); an offer that requires a campaign flag is never on the shelf",
+        ),
+        texts(game).join(" | "),
+      );
+      assert.deepEqual(
+        [game.flag(":Hide0n0"), game.flag(":Hide0n1")],
+        [0, 1],
+        "the nuts offered; the arrows wait for a campaign flag nothing sets",
+      );
+      await sold(game, 0);
+      assert.deepEqual(nuts(game), [5], "the game's own item, given by the game's own grant");
+      assert.equal(game.flag(":Bought0n0"), 0);
+      await sold(game, 0);
+      assert.deepEqual(nuts(game), [5, 5], "a stock of one, not counted: sold again");
+      assert.equal(game.flag(":Hide0n0"), 0, "never sold out");
+      assert.deepEqual(game.faults, []);
+      assert.deepEqual(
+        texts(game).filter((l) => /fault|rror|no playthrough/.test(l)),
+        [],
+      );
+    },
 
-  "without the flags mod alone: the same shop, a purchase given and not counted, said once": async (game: FakeGame, assert) => {
+  "without the flags mod alone: the same shop, a purchase given and not counted, said once": async (
+    game: FakeGame,
+    assert,
+  ) => {
     absent(game, "flags");
     beside(game, "items");
     game.fakeMod(DIALOGS);
@@ -79,18 +96,19 @@ export default {
     assert.deepEqual(game.faults, []);
   },
 
-  "without the items mod an offer of a campaign tier is refused by name (a shop of the game's own items sells as ever: the first test)": async (game: FakeGame, assert) => {
-    absent(game, "items");
-    beside(game, "flags");
-    game.addMod("test/fixture-tier");
-    await game.start();
-    await game.frames(30).catch(() => undefined);
-    assert.match(
-      String(game.content?.error),
-      /shops\/smithy\/shop\.json at offers\[0\]\.item: asks for the tier "giants-knife" \(an offer of one of the game's own items, Item_DekuNut, needs no items mod\): the items mod \([a-z/.-]+items\) is not in this game/,
-    );
-    assert.deepEqual(notHere(game), [NO_ITEMS]);
-  },
+  "without the items mod an offer of a campaign tier is refused by name (a shop of the game's own items sells as ever: the first test)":
+    async (game: FakeGame, assert) => {
+      absent(game, "items");
+      beside(game, "flags");
+      game.addMod("test/fixture-tier");
+      await game.start();
+      await game.frames(30).catch(() => undefined);
+      assert.match(
+        String(game.content?.error),
+        /shops\/smithy\/shop\.json at offers\[0\]\.item: asks for the tier "giants-knife" \(an offer of one of the game's own items, Item_DekuNut, needs no items mod\): the items mod \([a-z/.-]+items\) is not in this game/,
+      );
+      assert.deepEqual(notHere(game), [NO_ITEMS]);
+    },
 
   "with the items mod there, the offer of a tier is read": async (game: FakeGame, assert) => {
     game.fakeMod(ITEMS);
