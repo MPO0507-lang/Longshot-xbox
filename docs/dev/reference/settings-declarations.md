@@ -101,6 +101,8 @@ The menu rejects a request before it reaches the game on the title screen (`titl
 
 The menu checks once per frame. If at least two seconds have passed and the host still hasn't seen a new write, the menu reports `failed` with reason `busy` and cancels any pending quit or restart. A later commit cannot change that result. If the host has seen a write, the menu keeps waiting for the commit until ten seconds after the request. In all other cases `why` is empty.
 
+If a request reached the game but the menu stopped waiting, later requests report `busy` until the host sees a commit for a write begun after the earlier request. The next accepted request needs a separate write and commit.
+
 **Texts.** A text is a key and its values, never finished words: a literal is its English (`"Off"`), a formatted one
 `{ "key": "%d of %d", "vars": [3, 9] }`, each value a number, a string or a text of its own. `settings-host` gives each
 in the menu's language from the calling mod's strings, as its `t(key, vars)` would (`Services::text_for`). The menu's

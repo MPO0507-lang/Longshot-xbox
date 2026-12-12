@@ -68,6 +68,8 @@ struct Save {
     at: At,
     /// The latest request came while an earlier one's save was being made: it is made after that one.
     again: bool,
+    /// Last write number before the request still with the game, even after the menu stops waiting.
+    pending_before: Option<u32>,
 }
 
 impl Save {
@@ -93,11 +95,18 @@ impl Save {
         refusal: impl FnOnce() -> Option<Why>,
         request: impl FnOnce() -> bool,
     ) {
+        if self.pending_before.is_some_and(|before| saves.done > before) {
+            self.pending_before = None;
+        }
         let over = match self.at {
             At::Asked => {
                 if let Some(why) = refusal() {
                     At::Failed(why)
+                } else if self.pending_before.is_some() {
+                    // Until the earlier save commits, the host cannot tell which request a new write answers.
+                    At::Failed(Why::Busy)
                 } else if request() {
+                    self.pending_before = Some(saves.begun);
                     self.at = At::Waiting {
                         before: saves.begun,
                         until: now.saturating_add(WAIT_NS),
@@ -141,7 +150,7 @@ const STATES: [&str; 4] = ["", "saving", "saved", "failed"];
 /// The failures' reasons, by [`Save::why`]: `""` for any other.
 const WHYS: [&str; 6] = ["", "title", "loading", "cutscene", "paused", "busy"];
 
-static SAVE: Mutex<Save> = Mutex::new(Save { run: 0, at: At::Idle, again: false });
+static SAVE: Mutex<Save> = Mutex::new(Save { run: 0, at: At::Idle, again: false, pending_before: None });
 /// [`status`] without the lock, read every frame: the run, then the reason in the second byte and the state in the low
 /// byte.
 static STATUS: AtomicU64 = AtomicU64::new(0);
@@ -340,6 +349,10 @@ mod tests {
         told(&mut s, 0);
         look(&mut s, WAIT_NS, saves(1, 0, 0));
         assert_eq!((s.run, s.state(), s.why()), (2, 3, 0));
+        s.ask();
+        s.step(WAIT_NS + 1, saves(1, 0, 0), || None, || unreachable!());
+        look(&mut s, WAIT_NS + 2, saves(1, 1, WAIT_NS + 2));
+        assert_eq!((s.run, s.at), (3, At::Failed(Why::Busy)));
     }
 
     #[test]
@@ -422,35 +435,38 @@ mod tests {
     }
 
     #[test]
-    fn a_retry_after_a_delay_can_share_one_write() {
+    fn a_retry_after_a_delay_needs_a_separate_write() {
         let mut s = Save::default();
         s.ask();
         told(&mut s, 0);
         look(&mut s, HOLD_NS, saves(0, 0, 0));
         assert_eq!(s.at, At::Failed(Why::Busy));
 
-        // In the ladder test, the single save after Link dropped included rupees gained before the retry.
         s.ask();
-        s.step(HOLD_NS + 1, saves(0, 0, 0), || None, || true);
-        look(&mut s, HOLD_NS + 2, saves(1, 0, 0));
-        assert_eq!((s.run, s.state()), (2, 1));
+        s.step(HOLD_NS + 1, saves(0, 0, 0), || None, || unreachable!());
+        assert_eq!((s.run, s.at), (2, At::Failed(Why::Busy)));
         look(&mut s, HOLD_NS + 3, saves(1, 1, HOLD_NS + 3));
-        assert_eq!((s.run, s.at), (2, At::Saved));
+        assert_eq!((s.run, s.at), (2, At::Failed(Why::Busy)));
+
+        s.ask();
+        s.step(HOLD_NS + 4, saves(1, 1, HOLD_NS + 3), || None, || true);
+        look(&mut s, HOLD_NS + 5, saves(1, 1, HOLD_NS + 3));
+        assert_eq!((s.run, s.state()), (3, 1));
+        look(&mut s, HOLD_NS + 6, saves(2, 2, HOLD_NS + 6));
+        assert_eq!((s.run, s.at), (3, At::Saved));
     }
 
     #[test]
-    fn a_retry_during_the_hold_gets_its_own_deadline() {
+    fn a_retry_during_the_hold_cannot_use_the_delayed_write() {
         let mut s = Save::default();
         s.ask();
         told(&mut s, 0);
         s.ask();
         look(&mut s, HOLD_NS, saves(0, 0, 0));
         assert_eq!((s.run, s.at), (2, At::Asked));
-        s.step(HOLD_NS + 1, saves(0, 0, 0), || None, || true);
-        look(&mut s, 2 * HOLD_NS, saves(0, 0, 0));
-        assert_eq!(s.state(), 1);
-        look(&mut s, 2 * HOLD_NS + 1, saves(0, 0, 0));
-        assert_eq!(s.at, At::Failed(Why::Busy));
+        s.step(HOLD_NS + 1, saves(1, 0, 0), || None, || unreachable!());
+        look(&mut s, HOLD_NS + 2, saves(1, 1, HOLD_NS + 2));
+        assert_eq!((s.run, s.at), (2, At::Failed(Why::Busy)));
     }
 
     #[test]
