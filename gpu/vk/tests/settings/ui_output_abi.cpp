@@ -2,19 +2,20 @@
 //
 // ui_present (MkwVkHost, vk_api.h) takes the renderer's MkwUiInput and fills its MkwUiOutput (ui_draw.h) before the
 // renderer reads the frame's MKW_UI_VERSION. MkwUiOutput grew from 104 to 112 bytes with its `moves` (MKW_UI_VERSION 17): a
-// renderer of MKWVK_API_VERSION 102 beside a newer game would hand game_ui_present a 104-byte output on its stack, and the
+// renderer of MKWVK_API_VERSION 104 beside a newer game would hand game_ui_present a 104-byte output on its stack, and the
 // game side would write 112. Only the load's version check stands between them, so the change came with MKWVK_API_VERSION
 // 105. vk_main.cpp's init_body (up to its load_global) and host/rx_backend.c's load_vulkan are cut out and run: a host or a
-// renderer of version 102 is refused, one of its own version is taken.
+// renderer of version 104 is refused, one of its own version is taken.
 #include "check.h"
 #include "ui_draw.h"
 #include "vk_api.h"
 #include <cstdio>
 #include <cstring>
 #include <new>
-static constexpr unsigned OLD_PEER = 102;   // (the last MKWVK_API_VERSION whose MkwUiOutput was 104 bytes, MKW_UI_VERSION 16)
+static constexpr unsigned OLD_PEER = 104;   // (the last MKWVK_API_VERSION whose MkwUiOutput was 104 bytes, MKW_UI_VERSION 16: main's)
 static_assert(sizeof(MkwUiOutput) == 112,
               "MkwUiOutput changed size: bump MKWVK_API_VERSION, and name its last version of the old size in OLD_PEER");
+static_assert(OLD_PEER + 1 == MKWVK_API_VERSION, "the version after the old size's last is this one's: OLD_PEER is the one before");
 static int seen = -1;   // (what load_global found: 1 reached)
 namespace mkwvk {
 const MkwVkHost* host;
@@ -60,17 +61,17 @@ static MkwVkHost vk_host;
     return nullptr;
 }
 
-TEST_CASE("a renderer or a host whose MkwUiOutput is 104 bytes is refused at the load") {
+TEST_CASE("a renderer or a host whose MkwUiOutput is 104 bytes (the previous version, 104) is refused at the load") {
     (void)vk_module, (void)GetLastError;
     MkwVkHost h{};
     h.version = OLD_PEER;
     init_body(&h);
-    CHECK_MESSAGE((seen == -1 && !mkwvk::host), "the renderer took a host of version 102");
+    CHECK_MESSAGE((seen == -1 && !mkwvk::host), "the renderer took a host of version 104");
     h.version = MKWVK_API_VERSION;
     init_body(&h);
     CHECK_MESSAGE(seen != -1, "a host of the renderer's own version was refused: the cut stops too early");
     peer.version = OLD_PEER;
-    CHECK_MESSAGE(!load_vulkan("longshot_vk.dll"), "the host took a renderer of version 102");
+    CHECK_MESSAGE(!load_vulkan("longshot_vk.dll"), "the host took a renderer of version 104");
     peer.version = MKWVK_API_VERSION;
     CHECK_MESSAGE(load_vulkan("longshot_vk.dll") == &peer, "the host refused a renderer of its own version");
 }

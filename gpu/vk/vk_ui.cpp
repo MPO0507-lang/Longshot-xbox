@@ -604,7 +604,13 @@ static void repeat_keys(MkwUiInput& in, std::vector<uint16_t>& keys, bool front,
 /// The held keys that move the hosted page, as UI's last output names them (MkwUiOutput.moves: the keys at W A S D's
 /// places on the Keyboard layout's keyboard; 0 the US letter): AZERTY's Z and Q repeat, its A (a tab key there) does not
 static void repeat_moves(const uint8_t (&moves)[4]) {
-    for (int i = 0; i < 4; i++) repeat_vks[4 + i] = moves[i] ? moves[i] : "WASD"[i];
+    for (int i = 0; i < 4; i++) {
+        const int vk = moves[i] ? moves[i] : "WASD"[i];
+        if (repeat_vks[4 + i] == vk) continue;
+        // (another key now: what the old one held is not the new one's press, so a key already down never repeats from it)
+        repeat_vks[4 + i] = vk;
+        key_repeats[4 + i] = {};
+    }
 }
 
 static bool keys_taken = false;   // (whether this present's take_keys ran: ui_drop_untaken_keys)

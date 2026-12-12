@@ -106,3 +106,27 @@ TEST_CASE("the held keys that repeat are the Keyboard layout's moves") {
   CHECK(!repeats('O'));
   asked = 0;
 }
+
+TEST_CASE("a move key the layout changes does not repeat from the old key's hold") {
+  const uint8_t us[4] = {0, 0, 0, 0}, azerty[4] = {'Z', 'Q', 'S', 'D'};
+  repeat_moves(us);
+  MkwUiInput in{};
+  std::vector<uint16_t> keys{'W'};
+  held['W'] = true;
+  repeat_keys(in, keys, true, (at += 1000) * 1000000);   // (W pressed and held: its repeat is running)
+  repeat_moves(azerty);                                  // (the layout is AZERTY now: that slot is Z's)
+  held['W'] = false, held['Z'] = true;                   // (Z already down, never pressed through the window)
+  keys.clear();
+  repeat_keys(in, keys, true, (at += 2000) * 1000000);
+  CHECK(keys.empty());
+  held['Z'] = false;
+  repeat_keys(in, keys, true, (at += 100) * 1000000);
+  repeat_moves(us);
+}
+
+// the handoff: ui_tick gives the output's moves to the repeats right after ui_present fills them
+TEST_CASE("ui_tick hands UI's output moves to the repeats") {
+  const std::string tick = src_block(read_repo_file("gpu/vk/vk_ui.cpp"), "void ui_tick()");
+  const size_t present = tick.find("host->ui_present(&in, tw, th, &out)"), moves = tick.find("repeat_moves(out.moves);");
+  CHECK((present != std::string::npos && moves != std::string::npos && present < moves));
+}
