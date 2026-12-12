@@ -43,8 +43,9 @@ export function metrics(ms: readonly number[]): Metrics {
   if (times.length === 0)
     return { frames: 0, seconds: 0, fps: 0, low1: 0, low01: 0, p99Ms: 0, maxMs: 0, hitches: 0 };
   const total = times.reduce((a, b) => a + b, 0);
-  const asc = [...times].sort((a, b) => a - b);
-  const desc = [...asc].reverse();
+  // (a typed array sorts numerically, far faster than a comparator in QuickJS)
+  const asc = Float64Array.from(times).sort();
+  const desc = Array.from(asc).reverse();
   const mid = asc.length >> 1;
   const median = asc.length % 2 ? asc[mid]! : (asc[mid - 1]! + asc[mid]!) / 2;
   const p99 = asc[Math.min(asc.length - 1, Math.ceil(asc.length * 0.99) - 1)]!;
@@ -184,6 +185,23 @@ export function areaResult(a: AreaFrames): AreaResult {
     return { fps: m.fps, low1: m.low1 };
   };
   return { name: a.name, ...metrics(a.ms), idle: part(false), moving: part(true) };
+}
+
+/** The whole run's results: a row for each of `areas`' rows and the total, each built after a `pause` (a frame), so no
+ *  one callback runs past the game's 50 ms of CPU a script callback may take. */
+export async function buildResults(
+  areas: readonly AreaFrames[],
+  name: (map: string) => string,
+  pause: () => Promise<void>,
+): Promise<{ areas: AreaResult[]; total: Omit<AreaResult, "name"> }> {
+  const rows: AreaResult[] = [];
+  for (const a of areas)
+    for (const row of areaRows(a, name)) {
+      await pause();
+      rows.push(areaResult(row));
+    }
+  await pause();
+  return { areas: rows, total: totalResult(areas) };
 }
 
 /** The longest gap between presented frames a timed scene takes, in ms: past it (the window behind another with Pause
