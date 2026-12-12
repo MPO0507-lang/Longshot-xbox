@@ -340,6 +340,14 @@ export function mapPoints(c: Catalogue, lines: readonly number[],
   return out.sort((a, b) => a.y - b.y || a.x - b.x);
 }
 
+/** Where points at `at` (pixels) are drawn in a box `w` x `h`: each kept half its `size` inside the box (a point in the
+ *  picture's see-through edge lies past it), and those at one spot fanned out (spread) */
+export function pointsIn(at: readonly (readonly [number, number])[], w: number, h: number, size: number): [number, number][] {
+  const inside = ([x, y]: readonly [number, number]): [number, number] =>
+    [Math.max(size / 2, Math.min(w - size / 2, x)), Math.max(size / 2, Math.min(h - size / 2, y))];
+  return spread(at.map(inside), size).map(inside);
+}
+
 /** Where points are drawn (`at`, pixels), points nearer each other than half their `size` (a game and its reward at
  *  one door) set round their middle, `size` * 0.75 apart: two side by side, more on a circle from its top, so each
  *  shows and can be chosen */

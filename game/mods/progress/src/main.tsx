@@ -26,7 +26,7 @@ import { areaMap, areaPlaces, brokenWhy, catalogueNow, closeWindow, follow, here
   placeName, statesNow, textsNow, toggleMark, windowOpen } from "./shared";
 import type { AreaMap, Place } from "./shared";
 import { KIND_ICONS, SHOWS, STORY, cell, current, firstFloor, fitted, fullName, groups, headingOn, kindCount, kindOf,
-  mapAreaOf, mapIconOf, mapPoints, nextStep, onFrame, placesOf, spread, zones } from "./view";
+  mapAreaOf, mapIconOf, mapPoints, nextStep, onFrame, placesOf, pointsIn, zones } from "./view";
 import type { Catalogue, MapPoint, Show, State, Zone } from "./view";
 import { hideCorner, named } from "./companions";
 
@@ -637,10 +637,7 @@ function MapPicture({ c, states, chosen, frame, floor, box, points, picked, arri
   const r = fitted(box.width, box.height, Math.abs((frame.right - frame.left) / (frame.bottom - frame.top)), frame.drawn);
   const place = { left: r.x, top: r.y };
   const pictures = floor ? [frame.picture, floor.back, floor.main] : [frame.picture];
-  // (a point in the picture's see-through edge, past the box, is kept just inside it)
-  const inside = (v: number, most: number): number => Math.max(POINT / 2, Math.min(most - POINT / 2, v));
-  const at = spread(points.map((p): [number, number] => [r.x + p.x * r.w, r.y + p.y * r.h]), POINT)
-    .map(([x, y]): [number, number] => [inside(x, box.width), inside(y, box.height)]);
+  const at = pointsIn(points.map((p): [number, number] => [r.x + p.x * r.w, r.y + p.y * r.h]), box.width, box.height, POINT);
   const link = linkOn(frame, chosen, r);
   return (
     <>

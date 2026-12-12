@@ -915,9 +915,9 @@ impl MapFrame {
     /// As `content.read.mapFrame` gives it, the picture being `w` x `h` pixels: `{"location", "picture", "left",
     /// "right", "top", "bottom", "floors"}`, the world's X at the picture's left and right edges and its Z at the
     /// picture's top and bottom edges (metres; the width shown is `depth * w / h`, the picture's pixels square): a
-    /// top-down view, the world's -Z at its top and -X at its left, as the game's map screen shows it. An area's `picture` is its own and its `floors` empty; a dungeon's `picture` is `all`,
-    /// the whole dungeon's (null when it has none), and `floors` each `{"name", "back", "main"}` (a picture missing:
-    /// null). `drawn` is the part of the picture the map is drawn on ([`drawn_part`], `None`: all of it), `{"left",
+    /// top-down view, the world's -Z at its top and -X at its left, as the game's map screen shows it. An area's
+    /// `picture` is its own and its `floors` empty; a dungeon's `picture` is `all`, the whole dungeon's (null when it
+    /// has none), and `floors` each `{"name", "back", "main"}` (a picture missing: null). `drawn` is the part of the picture the map is drawn on ([`drawn_part`], `None`: all of it), `{"left",
     /// "top", "right", "bottom"}` as fractions of its width and height. `None` for a picture of no pixels.
     #[must_use]
     pub fn json(

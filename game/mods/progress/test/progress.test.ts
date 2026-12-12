@@ -9,7 +9,7 @@ import { LimitError } from "longshot";
 import { catalogue, lists, text } from "longshot/progress";
 import { registry } from "longshot/mods";
 import { DOORS, PlacementReads, Texts, areaOf, catalogueOf, cell, doorKey, firstFloor, fitted, fullName, groups, headingOn, kindCount, kindOf,
-  mapAreaOf, mapIconOf, mapPoints, marks, nearestArea, onFrame, placeId, placesOf, spread, zones } from "../src/view";
+  mapAreaOf, mapIconOf, mapPoints, marks, nearestArea, onFrame, placeId, placesOf, pointsIn, spread, zones } from "../src/view";
 import type { Line, Show, State } from "../src/view";
 
 const TITLE = "Done and left";
@@ -227,6 +227,8 @@ export default {
     const ring = spread([[50, 50], [51, 50], [50, 51]], 40);
     const apart = [0, 1, 2].map((k) => Math.hypot(ring[k][0] - ring[(k + 1) % 3][0], ring[k][1] - ring[(k + 1) % 3][1]));
     assert.ok(apart.every((d) => Math.abs(d - 30) < 1e-9), `three round their middle, each 30 px from the next: ${apart}`);
+    assert.deepEqual(pointsIn([[-50, 100], [-25, 100], [500, 500], [200, 150]], 400, 300, 40),
+      [[20, 100], [35, 100], [380, 280], [200, 150]], "past the box's edge: kept inside it, two at one spot then fanned out");
     assert.deepEqual(fitted(1000, 400, 2), { x: 124, y: 12, w: 752, h: 376 }, "contained, its proportions kept, a margin round");
     assert.deepEqual(fitted(400, 1000, 2), { x: 12, y: 406, w: 376, h: 188 });
     assert.deepEqual(fitted(1000, 400, 1, { left: 0.25, top: 0.25, right: 0.75, bottom: 0.75 }), { x: 124, y: -176, w: 752, h: 752 },
@@ -310,6 +312,29 @@ export default {
     await drawn(game);
     assert.equal(game.ui.findAll({ kind: "Image" }).length, 0, "the list");
     assert.ok(game.ui.text().includes("Waterfall"), game.ui.text().slice(0, 600));
+    // (X gives the lines the focus; walking the areas list keeps it there, whatever the areas show, on either tab)
+    const focusOn = (key: string): boolean => game.ui.focused().control === game.ui.find({ focusKey: key }).id;
+    const toAreas = async (): Promise<void> => {
+      for (let i = 0; i < 6 && !focusOn("zones"); i++) {
+        game.ui.nav("left");
+        await drawn(game);
+      }
+      assert.ok(focusOn("zones"), "Left: the areas");
+    };
+    assert.ok(focusOn("lines"), "X: the lines");
+    for (const [tab, steps] of [["list", ["down", "down", "down", "up", "up", "up"]], ["map", ["down", "up"]]] as const) {
+      if (tab === "map") {
+        await padPress(game, "x");
+        await drawn(game);
+        assert.ok(!focusOn("zones"), "X: the map's point");
+      }
+      await toAreas();
+      for (const step of steps) {
+        game.ui.nav(step);
+        await drawn(game);
+        assert.ok(focusOn("zones"), `${tab}: ${step}, the focus kept on the areas`);
+      }
+    }
   },
 
   "a dungeon's map shows a floor whole over the whole dungeon faint, the floors at its left; L and R change floor": async (game, assert) => {
