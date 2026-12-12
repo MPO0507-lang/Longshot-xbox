@@ -5047,3 +5047,44 @@ fn a_retry_queued_in_the_cooldown_is_dropped_once_no_list_lacks_room() {
     }
     assert_eq!(u.core.atlas.stats().repacks, 1);
 }
+
+#[test]
+fn a_slider_thumb_inside_a_moved_wrapper_is_hovered_where_painted() {
+    let mut u = Ui::new();
+    u.commit(json!([["create", 1, "Window", {"title": "W"}],
+        ["style", 1, {"size": {"width": 320, "height": 60}}],
+        ["style", 2, {"size": {"width": 240, "height": 40}, "translate": {"x": 20}}],
+        ["style", 3, {"size": {"width": 40, "height": 40}, "translate": {"x": 60}}],
+        ["style", 4, {"size": {"width": 26, "height": 26}, "translate": {"x": 24}, "scale": 1.25, "background": "$accent"}],
+        ["create", 2, "Slider", {"style": 1, "min": 0, "max": 100, "value": 25, "onChange": true}],
+        ["create", 3, "Box", {"style": 2, "part": "track"}],
+        ["create", 4, "Box", {"style": 3}], ["create", 5, "Box", {"style": 4, "part": "thumb"}],
+        ["insert", 1, 2, 0], ["insert", 2, 3, 0], ["insert", 3, 4, 0], ["insert", 4, 5, 0],
+        ["mount", 1, "window", {"focus": true}]]));
+    let frame = u.tick(&Input::default()).unwrap();
+    let accent = u.core.color("$accent").unwrap();
+    let thumb = frame.list.quads.iter().find(|q| q.color == accent).unwrap().rect;
+    let [l, t, r, b] = thumb;
+    let mid = [(l + r) * 0.5, (t + b) * 0.5];
+    u.tick(&Core::pointer_input(mid));
+    assert_eq!(u.core.hover_part, Some(paint::FieldPart::Thumb));
+    assert_eq!(u.core.hit((1, 2)).unwrap().thumb, Some(thumb));
+}
+
+#[test]
+fn a_custom_choice_retains_its_authored_chevron_in_rtl() {
+    let icon = |direction: &str, name: &str| {
+        let mut u = Ui::new();
+        u.commit(json!([["create", 1, "Window", {"title": "W"}],
+            ["style", 1, {"direction": direction, "size": {"width": 60, "height": 60}}],
+            ["create", 2, "Choice", {"style": 1, "options": ["A","B"], "onChange": true}],
+            ["create", 3, "Box", {"style": 1}], ["create", 4, "Icon", {"style": 1, "name": name}],
+            ["insert", 1, 2, 0], ["insert", 2, 3, 0], ["insert", 3, 4, 0],
+            ["mount", 1, "window", {"focus": true}]]));
+        let frame = u.tick(&Input::default()).unwrap();
+        frame.list.vertices.iter().map(|v| v.pos).collect::<Vec<_>>()
+    };
+    let left = icon("ltr", "chevron-left");
+    assert_ne!(left, icon("ltr", "chevron-right"));
+    assert_eq!(left, icon("rtl", "chevron-left"));
+}
