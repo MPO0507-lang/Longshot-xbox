@@ -167,4 +167,18 @@ mod tests {
             assert_eq!(p.sample(false, true, 110_000_000, 1), (false, false));
         }
     }
+
+    #[test]
+    fn continuous_down_across_focus_changes_needs_a_fresh_press() {
+        let mut p = Press::default();
+        assert_eq!(p.sample(true, true, 0, 1), (false, false));
+        assert_eq!(p.sample(true, true, 350_000_000, 1), (true, false));
+        assert_eq!(p.sample(true, true, 400_000_000, 2), (false, false));
+        assert_eq!(p.sample(true, true, 800_000_000, 2), (false, false));
+        assert_eq!(p.sample(true, true, 900_000_000, 1), (false, false));
+        assert_eq!(p.sample(true, true, 1_300_000_000, 1), (false, false));
+        assert_eq!(p.sample(false, true, 1_350_000_000, 1), (false, false));
+        assert_eq!(p.sample(true, true, 1_400_000_000, 1), (false, false));
+        assert_eq!(p.sample(true, true, 1_750_000_000, 1), (true, false));
+    }
 }
