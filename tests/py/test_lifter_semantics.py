@@ -637,10 +637,17 @@ def prune_cache(cache, days=7):
             pass
 
 
+BUILDER_IDS = {}
+BUILDER_IDS_LOCK = threading.Lock()
+
+
 def builder_id(exe):
-    """What names the lifting builder in a cache key: its path, size and time (a rebuild changes them)"""
-    st = os.stat(exe)
-    return "%s|%d|%d" % (os.path.realpath(exe), st.st_size, st.st_mtime_ns)
+    """What names the lifting builder in a cache key: the hash of its executable's bytes (two builds of the same
+    sources give the same; a path, size and time could match two different builds). Hashed once a run"""
+    with BUILDER_IDS_LOCK:
+        if exe not in BUILDER_IDS:
+            BUILDER_IDS[exe] = file_hash(exe)
+        return BUILDER_IDS[exe]
 
 
 def cached_lift(a, tmp, cmd, inputs, outputs):
@@ -661,23 +668,27 @@ def cached_lift(a, tmp, cmd, inputs, outputs):
     h = hashlib.sha256("\0".join(key).encode()).hexdigest()[:32]
     kept = [os.path.join(cache, "%s.lift%d" % (h, k)) for k in range(len(outputs))]
     out_file = os.path.join(cache, h + ".liftout")
-    if all(map(os.path.exists, kept + [out_file])):
+    # (the whole entry read, or a miss: another run's prune_cache may drop it between any two of these reads, even
+    # after some outputs are copied; the lift below then writes every output again)
+    try:
+        with open(out_file) as f:
+            out = f.read()
+        for src, dst in zip(kept, outputs):
+            shutil.copyfile(src, dst)
         for path in kept + [out_file]:
             os.utime(path)   # (used: prune_cache keeps it)
-    else:
-        out = subprocess.run(cmd, check=True, stdout=subprocess.PIPE, text=True).stdout
-        part = ".%d.%d.part" % (os.getpid(), threading.get_ident())
-        for src, dst in zip(outputs, kept):
-            shutil.copyfile(src, dst + part)
-            os.replace(dst + part, dst)
-        with open(out_file + part, "w") as f:
-            f.write(out)
-        os.replace(out_file + part, out_file)   # (last: its presence says the outputs are whole)
         return out
-    for src, dst in zip(kept, outputs):
-        shutil.copyfile(src, dst)
-    with open(out_file) as f:
-        return f.read()
+    except OSError:   # (FileNotFoundError among them)
+        pass
+    out = subprocess.run(cmd, check=True, stdout=subprocess.PIPE, text=True).stdout
+    part = ".%d.%d.part" % (os.getpid(), threading.get_ident())
+    for src, dst in zip(outputs, kept):
+        shutil.copyfile(src, dst + part)
+        os.replace(dst + part, dst)
+    with open(out_file + part, "w") as f:
+        f.write(out)
+    os.replace(out_file + part, out_file)   # (last: its presence says the outputs are whole)
+    return out
 
 
 def lift_chunk(a, tmp, name, word_list, pc, seq_lines, flags):

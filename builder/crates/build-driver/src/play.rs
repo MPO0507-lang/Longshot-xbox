@@ -2020,6 +2020,8 @@ mod tests {
         saves_held: Vec<bool>,
         fail_update: bool,
         too_many: bool,
+        /// How long a start waits for the saves: the product's ([`build_core::lock::SAVE_WAIT`]) when None.
+        save_wait: Option<std::time::Duration>,
     }
 
     impl Host for Fake {
@@ -2050,9 +2052,7 @@ mod tests {
             self.too_many = true;
         }
         fn save_wait(&self) -> std::time::Duration {
-            // (the product's 5 s, shorter: a save lock that is never let go is waited out here; an edit that lets
-            // go is 200 ms)
-            std::time::Duration::from_secs(1)
+            self.save_wait.unwrap_or(build_core::lock::SAVE_WAIT)
         }
     }
 
@@ -2085,9 +2085,10 @@ mod tests {
         let r = play(&d, &prof, &p, "b1", &[], &no_prepare, &mut h, &mut |_, _| {});
         let_go.join().unwrap();
         assert_eq!((r, h.saves_held.as_slice()), (Played::Exited(0), &[true][..]));
-        // (an edit that never lets go: the game is not started, and the player is told why)
+        // (an edit that never lets go: the game is not started, and the player is told why. Waited out in less than
+        // the product's wait)
         let edit = SaveLock::take(&prof).unwrap().expect("free");
-        let mut h = fake(&[]);
+        let mut h = Fake { save_wait: Some(std::time::Duration::from_millis(500)), ..fake(&[]) };
         let r = play(&d, &prof, &p, "b1", &[], &no_prepare, &mut h, &mut |_, _| {});
         assert_eq!((r, h.starts.len()), (Played::SavesBusy(saves_busy(&prof)), 0));
         drop(edit);

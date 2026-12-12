@@ -587,6 +587,7 @@ jobs:
       # tests jobs read it)
       - name: Restore the workspace's cargo cache
         id: cargo-cache
+        if: ${{ !(github.event_name == 'push' && env.CI_CACHE_SCCACHE_WRITES == 'true') }}
         uses: https://github.com/actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -599,13 +600,24 @@ jobs:
             cargo-dev-${{ needs.plan.outputs.rust }}-
             cargo-dev-pr${{ github.event.pull_request.number }}-${{ needs.plan.outputs.rust }}-
       - name: The cached build's unchanged files dated back
+        if: ${{ !(github.event_name == 'push' && env.CI_CACHE_SCCACHE_WRITES == 'true') }}
         run: python3 -I scripts/ci_source_times.py apply target
-      # (main's run compiles every crate, each a hit or a write in the shared build cache: a crate cargo finds already
-      # built in this runner's target never reaches that cache, and a pull request on another runner then misses it.
-      # cargo's downloads stay; the target saved below is whole, for the jobs that read it)
-      - name: On main, every compile through the shared build cache
-        if: github.event_name == 'push'
-        run: rm -rf target
+      # (main's run, when it writes the shared build cache, compiles every crate, each a hit or a write there: a crate
+      # cargo finds already built in this runner's target never reaches that cache, and a pull request on another
+      # runner then misses it. So no target is restored (the two steps above skipped), only cargo's downloads, an entry
+      # of their own per lock; the target saved below is whole, for the jobs that read it. Without the cache written
+      # (sccache not set up, no job token) the target is restored as on any run)
+      - name: On main, every compile through the shared build cache (cargo's downloads alone)
+        id: cargo-registry
+        if: ${{ github.event_name == 'push' && env.CI_CACHE_SCCACHE_WRITES == 'true' }}
+        uses: https://github.com/actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            /opt/cargo/registry/index
+            /opt/cargo/registry/cache
+          key: cargo-registry-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            cargo-registry-
       # (Longshot's own shaders compiled into gen/shaders/ with the pinned glslang: nothing compiled is checked in,
       # builder/crates/gen-shaders)
       - name: The generated shaders
@@ -731,6 +743,14 @@ jobs:
             /opt/cargo/registry/cache
             target
           key: cargo-dev-${{ needs.plan.outputs.rust }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+      - name: Save cargo's downloads
+        if: ${{ success() && needs.plan.outputs.save == 'true' && steps.cargo-registry.outcome == 'success' && steps.cargo-registry.outputs.cache-hit != 'true' }}
+        uses: https://github.com/actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            /opt/cargo/registry/index
+            /opt/cargo/registry/cache
+          key: cargo-registry-${{ hashFiles('Cargo.lock') }}
       # (each runner keeps its own caches: a pull request's run on a runner that had none of main's builds (nothing
       # restored) saves its own, under its own name, which main never restores and only this pull request's later
       # runs, on that runner, do; made smaller first, as main's)
@@ -819,8 +839,8 @@ jobs:
       # (modtool apart, as rust's: its crates on host-sys's fake host)
       - name: cargo nextest, release
         run: |
-          cargo nextest run --release --profile release --workspace --exclude modtool --locked --no-fail-fast
-          cargo nextest run --release --profile release -p modtool --locked --no-fail-fast
+          cargo nextest run --release --workspace --exclude modtool --locked --no-fail-fast
+          cargo nextest run --release -p modtool --locked --no-fail-fast
       - name: Doc tests, release
         if: ${{ !cancelled() }}
         run: cargo test --release --doc --workspace --exclude modtool --locked

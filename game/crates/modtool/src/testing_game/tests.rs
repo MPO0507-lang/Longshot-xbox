@@ -1797,8 +1797,13 @@ fn every_shard_is_a_test() {
     for (f, n) in
         [("every_example_passes_its_tests", EXAMPLE_SHARDS), ("every_system_mod_passes_its_tests", SYSTEM_MOD_SHARDS)]
     {
+        // (each of the shards 0..n registered once: a shard missing or twice drops its mods' tests unseen)
         let ours = src.matches(&format!(": {f}, ")).count();
         assert_eq!(ours, n, "{f}: {n} shards, {ours} in mod_shards!");
+        for i in 0..n {
+            let at = src.matches(&format!(": {f}, {i};")).count();
+            assert_eq!(at, 1, "{f}: shard {i} {at} times in mod_shards!");
+        }
     }
 }
 

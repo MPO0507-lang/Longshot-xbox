@@ -383,8 +383,9 @@
     // (UI's helpers: a target is a node (as tree() and find() give it), a node id or a text shown; each acts as the
     //  player at a present of its own)
     // (the UI tree, parsed once per change: ui.tree's text is compared with the last one's, and only a different text
-    //  is parsed again, so a read after any frame, input, reload or start sees the tree as it is now. The parsed tree
-    //  and the nodes walked from it are frozen and shared between queries; tree() and nodes() hand out copies, as before)
+    //  is parsed again, once a helper needs it (tree() parses its own copy alone), so a read after any frame, input,
+    //  reload or start sees the tree as it is now. The parsed tree and the nodes walked from it are frozen and shared
+    //  between queries; tree() and nodes() hand out copies, as before)
     let treeText = null, treeRoots = null, treeWalks = new Map();
     const freeze = (x) => {
       if (x && typeof x === "object" && !Object.isFrozen(x)) {
@@ -399,13 +400,18 @@
       if (t.charCodeAt(0) === 33)
         throw new Error(t.slice(1));
       if (t !== treeText) {
-        treeRoots = freeze(JSON.parse(t));
+        treeRoots = null;
         treeText = t;
         treeWalks = new Map();
       }
       return t;
     };
-    const uiRoots = () => (uiTreeText(), treeRoots);
+    const uiRoots = () => {
+      const t = uiTreeText();
+      if (treeRoots === null)
+        treeRoots = freeze(JSON.parse(t));
+      return treeRoots;
+    };
     const uiNodes = (surface) => {
       const roots = uiRoots();
       let walked = treeWalks.get(surface);

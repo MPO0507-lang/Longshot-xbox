@@ -590,10 +590,20 @@ def run_rust(a, results):
         codes.append(subprocess.run([cargo, "llvm-cov", "report", "--html", "--output-dir", str(out)], cwd=ROOT).returncode)
         return result("Rust cov", "FAIL" if any(codes) else "ok", str(out / "html" / "index.html"))
     nextest = which("cargo-nextest")
-    run = [cargo, "nextest" if nextest else "test", *(["run"] if nextest else []), "--locked", "--no-fail-fast"]
+    # (nextest's profile fast, .config/nextest.toml: a debug build's, the timed tests beside the rest)
+    run = [cargo, *(["nextest", "run", "--profile", "fast"] if nextest else ["test"]), "--locked", "--no-fail-fast"]
     # (a filter that matches none of a group's tests is no failure: --no-tests=warn; the count says whether any ran)
     filt = (["--no-tests=warn", "-E", "test(/%s/)" % a.R] if nextest else ["--", a.R]) if a.R else []
     cmds = [run + g + filt for g in groups]
+    # (crash's redaction timing check, a wall-clock bound: the other cargo runs' processes beside it would load the
+    # machine, so it is left out of the workspace's run and runs alone once the runs side by side end. nextest's
+    # -E filters add up, so one expression)
+    alone = []
+    if nextest and "crash" in rest:
+        timing = "package(crash) & test(=redact::tests::a_hundred_thousand_lines_a_second_are_cheap)"
+        mine = "test(/%s/)" % a.R if a.R else "all()"
+        cmds[0] = run + groups[0] + ["--no-tests=warn", "-E", "(%s) & not (%s)" % (mine, timing)]
+        alone = [run + ["-p", spec["crash"], "--no-tests=warn", "-E", "(%s) & (%s)" % (mine, timing)]]
     # (nextest runs no doc tests; only the crates that may hold one: rustdoc on every crate took longer than the tests)
     docs = [x for p in members if p["name"] in rest and has_doc_tests_in(p) for x in ("-p", spec[p["name"]])]
     if docs:
@@ -606,6 +616,12 @@ def run_rust(a, results):
             ran += n
             if code:
                 bad.append(" ".join(c[1:]))
+    for c in alone:
+        code, n = cargo_run(c)
+        ran += n
+        if code:
+            bad.append(" ".join(c[1:]))
+        cmds.append(c)
     # (longshot-game's build script uses `content` with default-features = false: the formats alone, no host-sys. A
     # module always built may not name one behind `runtime` (layers, merge, restbl, texts): #3762 did, and every build
     # from source stopped in that build script (#3769). The tests above build it with `runtime`; this builds it without.)
