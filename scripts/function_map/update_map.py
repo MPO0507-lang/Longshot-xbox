@@ -1054,7 +1054,7 @@ def demo(n=24000, seed=7):
 
 GAME_FN = re.compile(r"(?:f_[0-9a-f]{8,16}|0x[0-9a-f]{4,16})\w*(?:\.\w+)*", re.I | re.A)   # (a lifted function's symbol, in any of its bodies, or an address)
 ADDR_TAIL = re.compile(r"_[0-9a-f]{8,16}(?![0-9a-z])", re.I | re.A)   # (a host label that ends in one: Thread_<address>, a kernel's <name>_<address>)
-ADDR = re.compile(r"(?<![0-9a-z])8[0-9a-f]{7}(?![0-9a-z])", re.I | re.A)   # (one on its own: the game is loaded from 0x80000000)
+ADDR = re.compile(r"(?<![0-9a-z])(?:0{8})?8[0-9a-f]{7}(?![0-9a-z])", re.I | re.A)   # (one on its own: the game is loaded from 0x80000000)
 GAME_ROW = "game code"
 
 

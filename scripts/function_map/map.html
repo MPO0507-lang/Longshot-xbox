@@ -738,8 +738,8 @@ function start(M) {
     const ks = selKs(F);
     if (!ks.length) { $("fsel").innerHTML = `<h3>Nothing selected</h3><p>Pick a slow moment on the right, drag across the chart, or pool all the slow frames to see what ran in them, thread by thread, against a typical frame.</p>`; return; }
     const sel = sumOver(F, ks), st = fstat(F), few = sel.inst < 50;
-    const markUi = `<p><input id="fnote" type="text" placeholder="What happens here (it goes into the export: no game text)" style="width:70%" maxlength="300"> <button id="fmark">Mark this region</button></p>`;
-    const wireMark = () => { $("fmark").onclick = () => { const a = ks[0], b = ks[ks.length - 1];
+    const markUi = S.imported ? "" : `<p><input id="fnote" type="text" placeholder="What happens here (it goes into the export: no game text)" style="width:70%" maxlength="300"> <button id="fmark">Mark this region</button></p>`;
+    const wireMark = () => { if (!S.imported) $("fmark").onclick = () => { const a = ks[0], b = ks[ks.length - 1];
       marks.push({run: F.run, ri: F.ri ?? fr, from: fsel === "slow" ? -1 : a, to: fsel === "slow" ? -1 : b, note: $("fnote").value.trim()}); marksShow(); }; };
     if (!sel.inst) { $("fsel").innerHTML = `<h3>No samples here</h3><p>The sampler saw no instant in ${ks.length === 1 ? "this frame" : "these frames"}: they are shorter than its interval. Select a longer stretch, or pool all the slow frames.</p>` + markUi; wireMark(); return; }
     const d = (a, b) => { const x = a - b; return Math.abs(x) < 0.05 ? `<td class="muted">0</td>` : `<td class="${x > 0 ? "up" : "down"}">${x > 0 ? "+" : ""}${x.toFixed(2)}</td>`; };
@@ -767,8 +767,8 @@ function start(M) {
   function marksShow() {
     const el = $("fmarks"); if (!el) return;
     el.innerHTML = marks.length ? `<ul class="marks">${marks.map((m, j) => `<li data-j="${j}"><b>${esc(m.run)}</b> ${m.from < 0 ? "all slow frames" : `frames ${m.from + 1}–${m.to + 1}`}` +
-      `${m.note ? `<br>${esc(m.note)}` : ""} <button data-x="${j}" title="Remove this mark">×</button></li>`).join("")}</ul>` :
-      `<p class="note">None yet. Select frames, say what happens there, and mark them: marks go into the exported report.</p>`;
+      `${m.note ? `<br>${esc(m.note)}` : ""}${S.imported ? "" : ` <button data-x="${j}" title="Remove this mark">×</button>`}</li>`).join("")}</ul>` :
+      `<p class="note">${S.imported ? "None in this report." : "None yet. Select frames, say what happens there, and mark them: marks go into the exported report."}</p>`;
     for (const li of el.querySelectorAll("li")) li.onclick = ev => { const m = marks[+li.dataset.j];
       if (ev.target.dataset.x !== undefined) { marks.splice(+ev.target.dataset.x, 1); marksShow(); return; }
       let j = S.frames.findIndex((f, i) => (f.ri ?? i) === m.ri && f.run === m.run); if (j < 0 && S.frames.filter(f => f.run === m.run).length === 1) j = S.frames.findIndex(f => f.run === m.run); if (j < 0) return;
@@ -787,7 +787,7 @@ function start(M) {
   }
   // a note without the game's functions and addresses in it (update_map.py's pub)
   const pub = s => s.replace(/(?:f_[0-9a-f]{8,16}|0x[0-9a-f]{4,16})\w*(?:\.\w+)*/gi, "game code").replace(/_[0-9a-f]{8,16}(?![0-9a-z])/gi, "")
-    .replace(/(?<![0-9a-z])8[0-9a-f]{7}(?![0-9a-z])/gi, "game code");
+    .replace(/(?<![0-9a-z])(?:0{8})?8[0-9a-f]{7}(?![0-9a-z])/gi, "game code");
   function importReport(R) {   // a file from someone else: every number made a number, every text escaped where shown
     if (!R || R.format !== "longshot-perf-report" || !R.samples) throw new Error("this is not a Longshot report");
     if (R.version !== 2) throw new Error("another version of the map made this report: export it again with this one");

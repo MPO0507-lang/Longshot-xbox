@@ -275,8 +275,8 @@ class FunctionMap(unittest.TestCase):
         W7 = um.shareable({**P, "threads": [many], "limit": None})["threads"][0]["waits"]
         assert W7[0] == ["nn::os::Wait from game code", 35.0], W7
         # (addresses on their own, after a dash, short offsets; not a size, a date or a version)
-        assert [um.pub(x) for x in ("profile-80001000", "X=0x1000", "a f_00001000.cold b", "X=0X1000 m.80001000 f_80001000é", "run-20261212 4096 4.1.0")] == \
-            ["profile-game code", "X=game code", "a game code b", "X=game code m.game code game codeé", "run-20261212 4096 4.1.0"]
+        assert [um.pub(x) for x in ("profile-80001000", "profile-0000000080001000", "X=0x1000", "a f_00001000.cold b", "X=0X1000 m.80001000 f_80001000é", "run-20261212 4096 4.1.0")] == \
+            ["profile-game code", "profile-game code", "X=game code", "a game code b", "X=game code m.game code game codeé", "run-20261212 4096 4.1.0"]
         rep = um.measured(S)
         assert "## Measured time by thread" in rep and "| render | 40.00 |" in rep and "| layer |" in rep and "| Sleeper | 0.00 |" in rep, rep
 
