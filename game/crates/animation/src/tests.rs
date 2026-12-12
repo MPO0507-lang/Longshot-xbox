@@ -1155,9 +1155,8 @@ fn world_call_regs() -> Ctx {
     c
 }
 
-/// A hooked piece's call (the bone matrices, wired, and the rotation rows, the curves, the palette and the world
-/// matrices: unwired, their hooks kept for these tests, run as [`run`] runs them): its site, the call's set-up, its
-/// code, the bytes it may write, and whether its kernel needs FMA to answer.
+/// A hooked piece's call: its site, the call's set-up, its code, the bytes it may write, and whether its kernel
+/// needs FMA to answer. [`run`] also exercises the hooks for the unwired rotation rows, palette and world matrices.
 struct Hooked {
     site: &'static str,
     call: fn() -> Ctx,
@@ -1209,6 +1208,44 @@ static HOOKED: [Hooked; 5] = [
         fma: false,
     },
 ];
+
+#[test]
+fn a_placed_worker_site_in_a_curve_evaluator_keeps_the_call_lifted() {
+    let _g = test_start(Mode::On);
+    let evaluator = crate::layout::CURVE_LIB.linear_f32;
+    let own_site = ("$site.animation.curves", CURVES_FN);
+    fake::set_locations(&[own_site, ("$site.modsite.s0", evaluator + 4)]);
+    let mut c = curves_call(1.5);
+    let entry = snap(&c);
+    let before = (fake::read(VALUES, 16), fake::read(CACHE, 32), fake::marks().len());
+    assert_eq!(run("animation.curves", &mut c), 0);
+    assert_eq!(stats::total_why(Piece::Curves, Reason::Patched), 1);
+    assert_eq!((fake::read(VALUES, 16), fake::read(CACHE, 32), fake::marks().len()), before);
+    assert_untouched(&c, &entry, entry.x[0]);
+
+    // In the real module the locations are fixed. Changing the stand-in's table proves the check is cached.
+    let end = CURVES_CODE.spans().last().map(|&(lo, len)| lo + len).unwrap();
+    fake::set_locations(&[own_site, ("$site.modsite.s0", end)]);
+    assert_eq!(run("animation.curves", &mut c), 0);
+    assert_eq!(stats::total_why(Piece::Curves, Reason::Patched), 2);
+    CURVES_CODE.forget();
+    assert_eq!(run("animation.curves", &mut c), i32::from(ffi::kernels_fma()));
+    assert_eq!(stats::total_why(Piece::Curves, Reason::Patched), 2);
+}
+
+#[test]
+fn placed_worker_sites_in_bone_spans_and_missing_placements_keep_the_call_lifted() {
+    let _g = test_start(Mode::On);
+    let mut c = bones_call();
+    for &(at, _) in BONES_CODE.spans() {
+        fake::set_locations(&[("$site.animation.bones", BONES_FN), ("$site.modsite.s0", at + 4)]);
+        BONES_CODE.forget();
+        assert_eq!(run("animation.bones", &mut c), 0, "worker site within span at {at:#x}");
+    }
+    fake::set_locations(&[]);
+    BONES_CODE.forget();
+    assert_eq!(run("animation.bones", &mut c), 0, "no placement information");
+}
 
 #[test]
 fn patched_or_unknown_code_runs_each_hooked_piece_translated() {

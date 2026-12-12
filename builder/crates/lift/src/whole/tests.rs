@@ -552,6 +552,8 @@ fn a_mods_own_sites_are_placed_keyed_and_listed() {
     let list = std::fs::read_to_string(o.gen_dir.join("mod_sites.txt")).unwrap();
     let lines: Vec<&str> = list.lines().collect();
     assert_eq!(lines[1], "a/b\tsha256:00\tcall\t0\tworker\tevent\tentry\t0\t-\tx0:ptr:obj\t-\t", "{list}");
+    let locations = std::fs::read_to_string(o.gen_dir.join("locations.c")).unwrap();
+    assert!(locations.contains("$site.modsite.s0") && !locations.contains("$site.modsite.s1"));
     assert!(lines[2].starts_with("c/d\tsha256:00\tcall\t-\t") && lines[2].ends_with("not found in this game's code"));
     assert_eq!(run(&o, &quiet()).unwrap().how, How::Unchanged, "the same mods: the same key");
     // (the list taken away: the lift's key holds it, so the hook goes and so does the list)
