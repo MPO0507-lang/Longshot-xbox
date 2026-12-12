@@ -564,6 +564,45 @@ fn read_params_op(o: &Value) -> Result<PatchOp, Why> {
     Ok(op)
 }
 
+/// Each flow op's problem with a number its params op's `set` has, read again from the text as the file wrote it: a
+/// value keeps only an f64, which loses a whole number past 64 bits (18446744073709551617 reads as 2^64) and makes a
+/// nonzero number under f64's least 0 (1e-400), so a param would get a number its op did not write. `None` for an op
+/// with no such number (any other op, a text this reader cannot follow: the op's own reader says why).
+fn params_numbers(body: &[u8]) -> Vec<Option<Why>> {
+    use serde_json::value::RawValue;
+    type Obj<'a> = std::collections::BTreeMap<String, &'a RawValue>;
+    let Ok(root) = serde_json::from_slice::<Obj<'_>>(body) else { return Vec::new() };
+    let Some(flow) = root.get("flow").and_then(|f| serde_json::from_str::<Vec<&RawValue>>(f.get()).ok()) else {
+        return Vec::new();
+    };
+    let kept = |t: &str| -> Result<(), &'static str> {
+        let digits = t.strip_prefix('-').unwrap_or(t);
+        if !digits.starts_with(|c: char| c.is_ascii_digit()) {
+            return Ok(());
+        }
+        if !t.contains(['.', 'e', 'E']) && digits.parse::<u64>().is_err() {
+            return Err("a whole number past 64 bits");
+        }
+        let mantissa = digits.split(['e', 'E']).next().unwrap_or_default();
+        if mantissa.bytes().any(|c| (b'1'..=b'9').contains(&c)) && t.parse::<f64>().is_ok_and(|v| v == 0.0) {
+            return Err("a number so small it reads as 0");
+        }
+        Ok(())
+    };
+    flow.iter()
+        .map(|op| {
+            let o = serde_json::from_str::<Obj<'_>>(op.get()).ok()?;
+            if o.get("op").map(|v| v.get()) != Some("\"params\"") {
+                return None;
+            }
+            let set = serde_json::from_str::<Obj<'_>>(o.get("set")?.get()).ok()?;
+            set.iter().find_map(|(k, v)| {
+                kept(v.get()).err().map(|why| format!("a params op's \"set\": \"{}\" is {why}", cut(k, 60)))
+            })
+        })
+        .collect()
+}
+
 /// A texts op.
 fn read_text_op(o: &Value) -> Result<PatchOp, Why> {
     keys_only(o, &["op", "label", "text"], "op, label, text")?;
@@ -849,6 +888,7 @@ pub(super) fn parse(text: &[u8]) -> Result<Patch, PatchError> {
     if ops.len() > OPS {
         return Err(file(format!("more than {OPS} ops")));
     }
+    let numbers = if kind == PatchKind::Flow { params_numbers(body) } else { Vec::new() };
     let mut out = Vec::with_capacity(ops.len());
     for (i, o) in ops.iter().enumerate() {
         let op = match kind {
@@ -861,6 +901,9 @@ pub(super) fn parse(text: &[u8]) -> Result<Patch, PatchError> {
             PatchKind::Flow => read_flow_op(o),
         }
         .map_err(|why| PatchError::Op { op: i + 1, why })?;
+        if let Some(Some(why)) = numbers.get(i) {
+            return Err(PatchError::Op { op: i + 1, why: why.clone() });
+        }
         out.push(op);
     }
     let column = match column {

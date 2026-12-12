@@ -43,11 +43,12 @@
 //! the old ones, pointed at again, and only the params set are new items. An event the flow lacks, a fork or a join,
 //! a param the event lacks, a value of another type or one the param cannot hold, a param of another kind (an argument,
 //! wide text, an array, an actor), or the flag (`GameDataName`, `Index`) of a check an earlier patch added (the loop
-//! guard counted on it) is refused. A later op, or a later mod's, sets over an earlier one's (two mods' different
-//! values: a conflict, named).
+//! guard counted on it) is refused. The event is found by its name in the flow alone (an id of the patch that is the
+//! same names the patch's own new event). A later op, or a later mod's, sets over an earlier one's (two mods' different
+//! last values: a conflict, named).
 //!
 //! An event is named by its name in the flow (`"Event19"`) or by an id an op of the same patch gave (`"Tune"`); an id is
-//! looked for first. An op that does not apply (an event the flow does not have, an id used twice, a flag's `:id` that
+//! looked for first (a params op's event: its name alone). An op that does not apply (an event the flow does not have, an id used twice, a flag's `:id` that
 //! names no flag, a check that would route to itself) is left out, the others are applied, and the log and the Mods
 //! tab say why.
 //!
@@ -321,13 +322,13 @@ struct Flow<'a> {
     relt: usize,
 }
 
-impl Flow<'_> {
+impl<'a> Flow<'a> {
     /// Whether `n` bytes at `at` are inside the file.
     fn holds(&self, at: u64, n: u64) -> bool {
         at <= self.b.len() as u64 && n <= self.b.len() as u64 - at
     }
     /// A pascal string at a pointer: its text, `None` when it is not one inside the file.
-    fn pstr(&self, at: u64) -> Option<&[u8]> {
+    fn pstr(&self, at: u64) -> Option<&'a [u8]> {
         if !self.holds(at, 3) {
             return None;
         }
@@ -483,16 +484,17 @@ struct New {
 }
 
 /// A container of params as read: each param's name (its DIC's, in its items' order), and its item's place and type.
-struct Container {
-    names: Vec<String>,
-    items: Vec<(u64, u8)>,
+/// (its names borrowed from the file: a malformed one may name every param by one long text, never copied)
+struct Container<'a> {
+    names: Vec<&'a [u8]>,
+    types: Vec<u8>,
 }
 
-/// An event's params a params op sets: its container in the file, the container's items (their places), and the new
-/// values by item.
+/// An event's params a params op sets: its container in the file, and the new values by item (the others' places read
+/// from the container as it is written: only what is written takes memory, and the writer bounds that).
 struct ParamSet {
     at: usize,
-    items: Vec<u64>,
+    n: usize,
     set: std::collections::BTreeMap<usize, Param>,
 }
 
@@ -937,10 +939,10 @@ impl Work<'_> {
     }
 }
 
-impl Work<'_> {
+impl<'a> Work<'a> {
     /// The container of params at `at` in the bytes before the relocation table; `None` when it is not one inside
     /// those bytes.
-    fn container(&self, at: u64) -> Option<Container> {
+    fn container(&self, at: u64) -> Option<Container<'a>> {
         let b = &self.file;
         let inside =
             |at: u64, n: usize| usize::try_from(at).ok().and_then(|a| a.checked_add(n)).is_some_and(|e| e <= b.len());
@@ -958,30 +960,33 @@ impl Work<'_> {
             return None;
         }
         let mut names = Vec::with_capacity(n);
-        let mut items = Vec::with_capacity(n);
+        let mut types = Vec::with_capacity(n);
         for i in 0..n {
             // (a DIC's entry 0 is its root: entry i + 1 names item i)
             let name = self.f.pstr(r64(b, dic + 8 + (i + 1) * 16 + 8))?;
-            names.push(String::from_utf8_lossy(name).into_owned());
+            names.push(name);
             let item = r64(b, at + 16 + i * 8);
             if !inside(item, 16) {
                 return None;
             }
-            items.push((item, b[item as usize]));
+            types.push(b[item as usize]);
         }
-        Some(Container { names, items })
+        Some(Container { names, types })
     }
 
     /// A params op: new values for some of an event's params, each checked against the param the event has.
     fn params(&mut self, event: &str, op: &PatchOp) -> Result<(), String> {
-        let i =
-            self.event_find(event).ok_or_else(|| format!("the flow has no event \"{}\" (event)", cut(event, 80)))?;
-        if i >= self.f.nevents {
-            return Err(format!(
-                "\"{}\" is an event of this patch: an action op gives its params itself",
-                cut(event, 80)
-            ));
-        }
+        // (by its name in the flow alone: an id of this patch's that is the same as a flow event's name means its own
+        // new event, "<mod>.<id>", not the flow's)
+        let found = (0..self.f.nevents).find(|&i| self.f.pstr(r64(&self.ev, i * self.f.es)) == Some(event.as_bytes()));
+        let Some(i) = found else {
+            let own = self.nw.iter().any(|x| x.id == event || format!("{}.{}", self.prefix, x.id) == event);
+            return Err(if own {
+                format!("\"{}\" is an event of this patch: an action op gives its params itself", cut(event, 80))
+            } else {
+                format!("the flow has no event \"{}\" (event)", cut(event, 80))
+            });
+        };
         let e = i * self.f.es;
         if !matches!(self.ev[e + EV_TYPE], EV_ACTION | EV_SWITCH | EV_SUBFLOW | EV_SUBFLOW_SWITCH) {
             return Err(format!("the event \"{}\" is a fork or a join: it has no params", cut(event, 80)));
@@ -1004,13 +1009,23 @@ impl Work<'_> {
             let first = wanted.first().map(|(k, _)| k.as_str()).unwrap_or_default();
             return Err(format!("the event \"{}\" has no params (\"{}\" is set)", cut(event, 80), cut(first, 60)));
         }
-        let Container { names, items } = self
+        let Container { names, types } = self
             .container(at)
             .ok_or_else(|| format!("the event \"{}\"'s params are not a container inside the flow", cut(event, 80)))?;
         let mut set = std::collections::BTreeMap::new();
         for (k, v) in wanted {
-            let Some(n) = names.iter().position(|x| *x == k) else {
-                let mut list = names.join(", ");
+            let Some(n) = names.iter().position(|x| *x == k.as_bytes()) else {
+                // (the names listed up to 200 bytes: a malformed flow's may be many and long)
+                let mut list = String::new();
+                for x in &names {
+                    if list.len() > 200 {
+                        break;
+                    }
+                    if !list.is_empty() {
+                        list.push_str(", ");
+                    }
+                    list.push_str(&String::from_utf8_lossy(&x[..x.len().min(201)]));
+                }
                 if list.len() > 200 {
                     list = format!("{}...", cut(&list, 200));
                 }
@@ -1020,7 +1035,7 @@ impl Work<'_> {
                     cut(&k, 60)
                 ));
             };
-            let t = items[n].1;
+            let t = types[n];
             let head = format!("the event \"{}\"'s param \"{}\"", cut(event, 80), cut(&k, 60));
             let given = match &v {
                 Value::Bool(_) => "a bool",
@@ -1060,7 +1075,7 @@ impl Work<'_> {
         // (checked whole first: an op that does not apply sets nothing)
         let ps = self.sets.entry(i).or_insert_with(|| ParamSet {
             at: at as usize,
-            items: items.iter().map(|x| x.0).collect(),
+            n: types.len(),
             set: std::collections::BTreeMap::new(),
         });
         ps.set.extend(set);
@@ -1210,14 +1225,15 @@ fn write_item(o: &mut Out, v: &Param) -> Result<usize, TooLarge> {
 fn write_sets(w: &Work<'_>, o: &mut Out, events: usize) -> Result<(), TooLarge> {
     for (&i, ps) in &w.sets {
         o.align(8)?;
-        let n = ps.items.len();
+        let n = ps.n;
         let at = o.room(16 + n * 8)?;
         o.b[at..at + 16].copy_from_slice(&w.file[ps.at..ps.at + 16]);
         o.ptr(at + 8);
-        for (k, &old) in ps.items.iter().enumerate() {
+        for k in 0..n {
             let item = match ps.set.get(&k) {
                 Some(v) => write_item(o, v)? as u64,
-                None => old,
+                // (the game's item, its place as the container has it: read when the params were, inside the file)
+                None => r64(&w.file, ps.at + 16 + k * 8),
             };
             w64(&mut o.b, at + 16 + k * 8, item);
             o.ptr(at + 16 + k * 8);
@@ -2320,7 +2336,7 @@ pub(crate) mod tests {
         let mut b = flow[..relt].to_vec();
         let n = 2000;
         let at = |b: &mut Vec<u8>, len: usize| {
-            while b.len() % 8 != 0 {
+            while !b.len().is_multiple_of(8) {
                 b.push(0);
             }
             let at = b.len();
@@ -2452,7 +2468,8 @@ pub(crate) mod tests {
 
     #[test]
     fn a_params_op_number_its_param_cannot_hold_is_refused_not_rounded() {
-        // (the parser takes any number for a params op: the param's type decides, as the op is applied)
+        // (the parser takes any number for a params op that a value keeps as written (patch/parse.rs: a whole one past
+        // 64 bits it refuses): the param's type decides, as the op is applied)
         let p = Patch::parse(
             format!(
                 r#"{{"target": "{TARGET}", "flow": [
@@ -2461,7 +2478,6 @@ pub(crate) mod tests {
                    {{"op": "params", "event": "End0", "set": {{"Rate": 1e-60}}}},
                    {{"op": "params", "event": "End0", "set": {{"Rate": 16777217}}}},
                    {{"op": "params", "event": "End0", "set": {{"Frames": 4294967296}}}},
-                   {{"op": "params", "event": "End0", "set": {{"Frames": 100000000000000000000}}}},
                    {{"op": "params", "event": "End0", "set": {{"Frames": 3.0}}}},
                    {{"op": "params", "event": "End0", "set": {{"Rate": 4294967296}}}},
                    {{"op": "params", "event": "End0", "set": {{"Frames": -2147483648}}}}]}}"#
@@ -2479,8 +2495,7 @@ pub(crate) mod tests {
             (2, format!("{float}: this number is too small for it (it would be 0)")),
             (3, format!("{float}: this whole number is past 16777216, and a float does not hold it exactly")),
             (4, format!("{int}: this whole number is past its range (-2147483648 to 2147483647)")),
-            (5, format!("{int}: this whole number is past its range (-2147483648 to 2147483647)")),
-            (6, format!("{int}, a whole number: not one written with a fraction or an exponent")),
+            (5, format!("{int}, a whole number: not one written with a fraction or an exponent")),
         ];
         assert_eq!(why, want.iter().map(|(i, w)| (*i, w.as_str())).collect::<Vec<_>>());
         assert_eq!(out.applied, 2);

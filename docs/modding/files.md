@@ -362,11 +362,13 @@ new values for their params, by the flow's own event names, so the mod ships no 
   (the values a call of another flow passes). `set` names 1 to 32 of them, as the event names them, each a value of the
   param's own type: a bool for a bool, a whole number of 32 bits for an int (`3`, not `3.0`), a number a 32-bit float
   holds for a float (any number in its range; a whole one past 16777216 only when the float holds it exactly), text
-  for text. The event's other params stay as they are. An event the flow does not have, a fork or a join (they have no
+  for text. A number the file cannot keep as written (a whole one past 64 bits, a nonzero one so small it reads as 0)
+  refuses the patch file as it is read. The event's other params stay as they are. An event the flow does not have, a fork or a join (they have no
   params), a param the event does not have (the log lists the ones it has), a value of another type or one the param
   cannot hold, or a param that is none of those four (an argument of the flow, wide text, an array, an actor) is
-  refused, the op whole. The event may be another mod's new event, by its name in the flow (`"owner/name.Tune"`), but
-  not one of this patch's own (an `action` op gives its params itself), and a check an earlier patch's `branch` added
+  refused, the op whole. The event is named by its name in the flow alone (an `id` of this patch that is the same
+  names this patch's own new event, not the flow's). It may be another mod's new event, by its name in the flow
+  (`"owner/name.Tune"`), but not one of this patch's own (an `action` op gives its params itself), and a check an earlier patch's `branch` added
   keeps its flag: a `GameDataName` or `Index` set on it is refused, since the loop guard below counted on that flag.
   Two `params` ops of one event both apply, a later one's value of a param over an earlier one's. With made-up names:
 
@@ -392,6 +394,7 @@ new values for their params, by the flow's own event names, so the mod ships no 
   damaged file, or one in its place) takes no flow patch. The patches of one flow are applied in the order of the mods in the list, each on
   what the ones before it made. Their new events are never a conflict: each mod's events are its own. Two mods whose
   `params` ops set one param of one event to different values are: the log names it, and the later mod's value is used.
+  Each mod's value is the last its patch files and ops set, as they apply.
 
 To see a flow's events and their names, read your own copy of the file with any BFEVFL reader (the
 [evfl](https://github.com/leoetlino/evfl) library prints them). The patched flow is written by Longshot's own writer,
