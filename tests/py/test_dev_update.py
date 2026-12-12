@@ -4,8 +4,10 @@ from tests.py.support import tmpdir
 import argparse
 import json
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -13,8 +15,9 @@ from devtools import build, common, update
 
 EXE = update.GAME_EXE
 
-def git(cwd, *args):
-    return subprocess.run(["git", "-C", cwd] + list(args), check=True, capture_output=True, text=True).stdout.strip()
+def git(cwd, *args):   # (git's output is UTF-8, paths among it: not the locale's code page, Windows' cp1252 here)
+    return subprocess.run(["git", "-C", cwd] + list(args), check=True, capture_output=True, text=True,
+                          encoding="utf-8").stdout.strip()
 
 def args(**kw):
     a = dict(game=None, remote=None, branch=None, check=False, rollback=False, gui=False, build_here=False, force=False,
@@ -22,21 +25,44 @@ def args(**kw):
     a.update(kw)
     return argparse.Namespace(**a)
 
+def test_env(home):
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("LONGSHOT_", "XDG_"))}
+    env.update(LONGSHOT_DEV_HOME=os.path.join(home, "dev"), GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t",
+               GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
+    return env
+
 class Update(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        # (upstream with its first commit and a clone of it, made once: each test copies the pair, which is the same
+        # repositories as making them again, without the git processes)
+        cls.template = tempfile.mkdtemp(prefix="ls-py-")
+        cls.addClassCleanup(shutil.rmtree, cls.template, True)
+        up = os.path.join(cls.template, "upstream")
+        os.makedirs(up)
+        with mock.patch.dict(os.environ, test_env(cls.template), clear=True):
+            git(up, "init", "-q", "-b", "main")
+            with open(os.path.join(up, "f.txt"), "w") as f:
+                f.write("first\n")
+            git(up, "add", "f.txt")
+            git(up, "commit", "-q", "-m", "first")
+            subprocess.run(["git", "clone", "-q", up, os.path.join(cls.template, "checkout")], check=True,
+                           capture_output=True)
+
     def setUp(self):
         self.tmp = str(tmpdir(self))
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("LONGSHOT_", "XDG_"))}
-        env.update(LONGSHOT_DEV_HOME=os.path.join(self.tmp, "dev"), GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t",
-                   GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
-        e = mock.patch.dict(os.environ, env, clear=True)
+        e = mock.patch.dict(os.environ, test_env(self.tmp), clear=True)
         e.start()
         self.addCleanup(e.stop)
         self.up = os.path.join(self.tmp, "upstream")
-        os.makedirs(self.up)
-        git(self.up, "init", "-q", "-b", "main")
-        self.commit_up("first")
         self.repo = os.path.join(self.tmp, "checkout")
-        subprocess.run(["git", "clone", "-q", self.up, self.repo], check=True, capture_output=True)
+        for name in ("upstream", "checkout"):
+            shutil.copytree(os.path.join(self.template, name), os.path.join(self.tmp, name), symlinks=True)
+        # (the clone's origin: this test's own upstream. Through git config, which reads and writes the file's escapes:
+        # a Windows path's backslashes are doubled there)
+        url = git(self.repo, "config", "remote.origin.url")
+        assert url == os.path.join(self.template, "upstream"), url
+        git(self.repo, "config", "remote.origin.url", self.up)
         p = mock.patch.object(update, "ROOT", self.repo)
         p.start()
         self.addCleanup(p.stop)
