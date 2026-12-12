@@ -259,9 +259,16 @@ pub fn reference(s: &Schema) -> String {
                             local_name(n, &e.name),
                             e.payload
                         );
+                        // (a list filter: each listener its own payload, made from its list)
+                        let listed =
+                            s.record(filt).is_some_and(|r| r.fields.iter().any(|f| matches!(f.ty, Type::List(_))));
+                        let gets = if listed {
+                            "a payload made for it from the list of its"
+                        } else {
+                            "only the payloads equal to each field of its"
+                        };
                         o += &format!(
-                            "A [watched event](#watchedevent){to_mod}: the listener gets only the payloads equal to each field of \
-                             its {}, which it must give. {}\n\n",
+                            "A [watched event](#watchedevent){to_mod}: the listener gets {gets} {}, which it must give. {}\n\n",
                             record_link(filt),
                             squash(&e.doc)
                         );
@@ -391,7 +398,8 @@ pub fn reference(s: &Schema) -> String {
             (Some(mf), field) => {
                 format!("{} to `{mf}` (`{}`) now, at most {}", r.min, field.as_deref().unwrap_or("None"), r.max)
             }
-            (None, _) => format!("{} to {}", r.min, r.max),
+            (None, Some(field)) => format!("{} to `{field}` now, at most {}", r.min, r.max),
+            (None, None) => format!("{} to {}", r.min, r.max),
         };
         let field = r.field.as_ref().map_or_else(String::new, |f| format!("`{f}`"));
         o += &format!("| `{}` | {field} | {bound} | {} | {} |\n", r.flag, r.since, squash(&r.doc));

@@ -15,7 +15,7 @@ is in. The tree it builds from (`host/`, `gpu/vk/`, `third_party/`, `assets/`) i
 `LONGSHOT_ROOT`, the pack it carries, the checkout above the program.
 
 ```sh
-longshot-builder [play] [--profile <id | dir>] [--safe-start] [-- game args]   # the profile's game, built first when it must be (below)
+longshot-builder [play] [--profile <id | dir>] [--safe-start] [--benchmark ...] [-- game args]   # the profile's game, built first when it must be (below)
 longshot-builder build --profile <id | dir> [--game <file.nup>] [settings]     # the settings written to the profile, its game folder made current
 longshot-builder check --game <file.nup>                         # the supported build? (exit 0: yes; 1: no)
 longshot-builder verify (--profile <id | dir> | --out <game folder>) [--repair]   # its files checked against what the build put there
@@ -53,8 +53,9 @@ longshot-builder dev image | index | compile ...                 # one stage at 
 `dev`'s commands also take `--cache <dir>`, `--ngx-sdk <dir>` and `--builder-exe <file>` in place of their variables.
 `dev.py builder -- build --game ... --out ...` puts the `dev` in itself.
 
-`--game` is a .nup, or a folder with `romfs/` and `exefs/` in it (an unpacked dump: a developer's; its romfs is
-hard-linked into the game folder, a copy across drives). A game folder built from a .nup reads its romfs from the .nup
+`--game` is a .nup, a .nx with an [executable tree](builder.md#the-romfs-read-in-place), or a folder with `romfs/` and `exefs/` in it (an unpacked dump: a developer's; its romfs is
+hard-linked into the game folder, or, where it can't be, as across drives, read from the dump in place, which then has
+to stay where it is: never copied, but from a Windows network share, which the game's sandbox can't read). A game folder built from a .nup reads its romfs from the .nup
 in place: **keep the .nup where it was**, or the game stops with `nup_moved`. The same .nup moved elsewhere is
 pointed at with `longshot-builder dev index --game <its new place> --out <the game folder>`: the index is made again for
 it and the folder's record names it, once its size and table of contents are found to be the ones the folder was built
@@ -417,6 +418,19 @@ With `--set <mod id>:<key>=<value>` (before a `--`, as many as wanted), the game
 (`build_driver::play::SET_VAR`), those settings joined with `,` (a comma of a value as `\,`): each holds for that play
 alone, over the player's, and is never written ([system mods](../../modding/system-mods.md#a-setting-for-one-run-longshot_set)).
 
+With `--benchmark [--passes N] [--preset 720p|1080p|1440p|4k] [--benchmark-out FILE]` (before a `--`), the game of
+that play runs the built-in benchmark (#2501, [game/mods/benchmark](../../../game/mods/benchmark/README.md)): its first
+start alone is given **`LONGSHOT_BENCHMARK=cli`**, `LONGSHOT_BENCHMARK_PASSES` (1 to 10, default 1) and
+`LONGSHOT_BENCHMARK_PRESET` (empty: the player's settings), all three `ONE_OFF_VARS`, and `LONGSHOT_SET` with Skip
+opening on, V-Sync off and no frame rate cap (every run), and the preset's settings (its `output_res`, no upscaler, no
+dynamic resolution, 100%, no frame generation) after any `--set`. Once the game ends the builder reads the run's log for the game's last
+`benchmark: result <JSON>` line and prints its table (exit 0; the JSON to `--benchmark-out` too), or its
+`benchmark: stopped: <why>` (exit 1), or says none came (exit 1). The menu's Run benchmark asks through a file instead:
+the game writes `<profile>/saves/save/.benchmark-request.json` (`{"format":1,"passes":1,"preset":"1080p"}`) and asks
+for Restart now; at every start (play's and `game`'s) the builder takes the file, deleting it first (a crash never runs
+it again), and gives that start `LONGSHOT_BENCHMARK=menu` and the rest the same way (`longshot-builder`'s
+`benchmark.rs`).
+
 ### One copy per profile
 
 Play holds its profile while it builds and while the game runs, `build --profile` while it builds (a build and a
@@ -653,7 +667,7 @@ builder {"event":"progress","id":7,"fraction":0.4,"text":"..."}
   | `restart` | `build`, true or false | notes it; the game then exits normally and the builder starts it again ([as above](#building-again-for-the-game)) | `build`: whether it builds first |
   | `cancel` | `id` | stops that pending request, which answers `cancelled` | whether one was pending |
   | `open` | `what` alone | a link, or a log's or a bug report's file or folder, opened on the desktop by [the sandbox's rule](sandbox.md#what-the-builder-does-for-the-game) | `refused`, `busy` within a second of the last, `failed` |
-  | `trust` | `id`, `key`, `value` | a change of the profile's `trust.json` kept only when it narrows the file, a grant taken back, in the entry of the copy of the mod the builder finds in the profile itself (its `"from"`; `api::loader::trust::record`, under the edit lock; [the trust file](sandbox.md#the-trust-file)) | a widening `refused`, a mod the profile has no copy of `refused`, a 257th change a run `busy` |
+  | `trust` | `id`, `key`, `value`, `from`, `until` | a change of the profile's `trust.json` kept only when it narrows the file, a grant taken back, in the entry of the copy of the mod the builder finds in the profile itself (its `"from"`; `api::loader::trust::record_for`, under the edit lock; [the trust file](sandbox.md#the-trust-file)), and only when that is the copy `from` names, the one the game loaded; no `from`, an older game's request, bound to the builder's copy as before. `until` is the deadline to start the change's write (Unix ms, 4 s after the game sent it; the game waits 5 s for the answer): no write starts after it, the lock waited for no longer, the time checked again after the profile's read and once the write's `.bak` is flushed, before the file is touched (`launcher_profile::write_in_place_if`). A write started by then is not called back and may end after `until`. The game says the change kept only when it has the reply as its 5 s wait ends: it takes a reply already queued before it looks at the clock (`Link::wait_for`), so one queued just past the 5 s may count, a true answer. A reply that comes later, even for a write that ended in time, is said not kept while the file holds the change: the grant taken back, the player's own change | `late` past `until` (the file left as it is), `stale` when the builder finds another copy than `from` (checked first: the file left as it is), a widening `refused`, a mod the profile has no copy of `refused`, a 257th change a run `busy` |
   | `perf_send` | `path` alone | a summary in the game folder's `perf_pending/` posted to the stamp's `perf_reports=`, on a thread of its own | `{"status"}`; `none` without an address, `busy` while one is in flight or past 64 a run |
   | `save_download` | `name`, `show`; Windows `handle` | a file of the game's (Linux: a memory file beside the frame) saved in the Downloads folder | `{"where", "dir"}`; `busy` within 2 s or past 16 a run |
   | `bug_report` | `version`, `gpu`, `options` (each at most 16 KiB); the picture as `save_download`'s file, Windows `handle` | the Insert menu's Bug report written in `bug-reports/<date>_<time>/` and its folder opened (`build_driver::bug_report`), on a thread of its own | `{"dir"}`; `busy` within 2 s of the last or past 16 a run |
@@ -667,7 +681,8 @@ builder {"event":"progress","id":7,"fraction":0.4,"text":"..."}
   it answers `mod_tooling_missing` to all. A name that can't be an op (`[a-z0-9_]`, up to 32) is `unknown_op`.
 - Codes: `unknown_op`, `bad_args` (not a JSON object, no op or id, `args` not an object), `refused` (no `hello` first, a
   version it does not speak, a message over the limit or a broken frame: then the channel closes), `busy` (16 requests wait for answers: more
-  is `busy`; the edit lock held), `cancelled`, `not_found`, `mod_tooling_missing`.
+  is `busy`; the edit lock held), `cancelled`, `not_found`, `stale` (`trust`'s copy no longer the profile's),
+  `late` (`trust`'s write not started by its `until`), `mod_tooling_missing`.
 - Events, unasked: `profile_changed` (profile.json changed since the builder last said anything: checked on each request,
   and not told for the game's own `set_mods`), `progress` and `done` (with the request's `id`).
 
@@ -684,7 +699,7 @@ process it builds is `builds/<build>/longshot-game` (`longshot-game.exe`), a nam
 game (`build_core::game_layout::program_name`). The game process runs only as the builder's child: started without the
 builder's channel (`LONGSHOT_BUILDER_CHANNEL`, below), it says "Start Longshot with Longshot.exe" (a message box on
 Windows; SDL's on Linux, stderr only with `HOS_HEADLESS`) and ends with 1, before anything of the game runs
-(`host/hos_main.c`'s `started_by_builder`, `tests/test_game_start.py`). `--version`, `--help` and `longshot mod` still
+(`host/hos_main.c`'s `started_by_builder`, `host/tests/game/start.cpp`). `--version`, `--help` and `longshot mod` still
 answer. On Windows the builder works the sandbox's plan out itself before it starts the game ([sandbox](sandbox.md#windows)):
 no run of the game's program comes first.
 
@@ -1305,7 +1320,8 @@ the build log, `build.log` in the work folder.
 
 | Code | What happened | What to do |
 |---|---|---|
-| `game_not_found`, `game_folder_incomplete`, `not_a_nup` | `--game` is not a .nup, nor a folder with `romfs/` and `exefs/` | Choose the .nup the dumper wrote |
+| `game_not_found`, `game_folder_incomplete`, `not_a_nup` | `--game` is neither a .nup or .nx package nor a folder with `romfs/` and `exefs/` | Choose the .nup the dumper wrote |
+| `nx_unsupported`, `nx_damaged` | Unsupported NX version or layout, or invalid archive metadata or block data | Use a tree made with NXConvert `pack-nup`, verify the archive, or choose the original .nup |
 | `nup_missing`, `nup_incomplete`, `nup_unreadable`, `nup_locked`, `nup_drive_error` | The .nup can't be opened, ends early, is locked by another program (Windows: a backup, sync or virus scan), or its drive failed a read | Close what holds it, copy it again, or build from a copy on another drive |
 | `nup_path_too_long`, `nup_path_not_unicode` | The .nup's path is longer than the game takes (1023 bytes), or not valid Unicode: the game reads the .nup from there | Move the .nup to a folder with a shorter, plain path |
 | `nup_damaged` | The .nup lists its files in a way the game would refuse at its start (a file's data past its end, two files sharing data of other sizes) | Copy the .nup again from the dumper, or dump again |
@@ -1316,6 +1332,8 @@ the build log, `build.log` in the work folder.
 | `work_folder_busy` | Another build holds the work folder | Wait for it, or stop it |
 | `game_folder_not_writable`, `game_folder_overlaps`, `game_files_overlap` | The game folder can't be written, or it and the builder's own folders or the game files are inside one another | Choose a folder of your own |
 | `romfs_folder_theirs` | A build from an unpacked dump, into a game folder that has a `romfs` folder the builder did not make | Move that folder out of the game folder, or choose another game folder |
+| `romfs_path_unreadable` | A build from an unpacked dump that can't be linked into the game folder, whose path is over 600 bytes or no UTF-8 text | Move or rename the folder, then build again |
+| `romfs_no_room` | A build from an unpacked dump on a Windows network share, which is copied, into a drive without room for it | Free some space, move the dump to a local drive, or build from the .nup |
 | `game_running`, `stage_failed` | The new files could not replace the old (the game is running from there) or could not be written; the old game is untouched | Close the game, free room, build again |
 | `disk_full`, `drive_error` | No room, or the drive could not read its own files | Free room; repair the drive (`chkdsk <drive> /f` on Windows) |
 | `not_built_here` | `verify` of a folder this builder did not build (no `longshot_build.json`) | `build` into it once |
@@ -1332,8 +1350,9 @@ the build log, `build.log` in the work folder.
 | `bad_jobs`, `bad_language`, `bad_upscaler`, `bad_compile_shaders` | An option's value | The text names what it takes |
 
 Warnings do not stop a build: `slow_disk`, `low_disk_space`, `asset_not_made` (the game shows its own text, prompts or
-shaders without it), `shaders_not_prepared` (the game prepares them at its first start), `romfs_copied` (an unpacked
-dump's romfs copied, not linked: another drive), `no_npdm`, and the button prompts' (`prompts_*`, `prompt_picture_*`);
+shaders without it), `shaders_not_prepared` (the game prepares them at its first start), `romfs_in_place` (an unpacked
+dump's romfs can't be linked into the game folder, so the game reads it from the dump), `romfs_copied` (one on a Windows
+network share, copied into the game folder), `no_npdm`, and the button prompts' (`prompts_*`, `prompt_picture_*`);
 [the events](build-events.md#codes) list them all.
 
 A [hook site](hooks.md#why-a-build-stops-here) that does not resolve stops the lift with its own message, naming the

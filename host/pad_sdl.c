@@ -29,6 +29,7 @@
 #include "hd_rumble.h"
 #include "vibration.h"
 #include "rumble_renhdrum.h"
+#include "stick_filter.h"   /* (hos_filter_stick: the sticks' dead zone) */
 #include "../third_party/renhdrum/include/renhdrum.h"   /* (RENHDRUM_ITEM_*) */
 #include "pad_speaker.h"
 #include "hos_motion.h"
@@ -111,6 +112,7 @@ static int64_t state_sample_ns, motion_sample_ns;
 static int state_deck_builtin;   /* (longshot) the Deck's built-in controls gave gameplay input in that poll */
 static char state_name[128];   /* the first controller's name (host/prompts.c: the button prompts' Auto) */
 static int state_type, state_sdl;   /* and its SDL type (the loaded SDL's numbers, 0 unknown), and that SDL (3, 2; 0 none) */
+static int state_switch2_pro;   /* the controller used last is a Switch 2 Pro Controller */
 /* the last poll is old (a builder's exchange stalled): as for the buttons, what it read counts no longer */
 static int sample_stale(void) {
     AcquireSRWLockShared(&state_lock);
@@ -208,7 +210,6 @@ static void motion_keep_hid_bias(void) {
 static int motion_head, motion_count, motion_live;
 static volatile LONG gyro_status;   /* 0 no controller, 1 controllers but none with a gyro, 2 one with a gyro */
 
-void hos_filter_stick(int16_t x, int16_t y, int zone, int32_t out[2]);   /* nn_hid.c */
 void hos_stick_range(int percent, int32_t v[4]);                         /* nn_hid.c */
 
 /* SDL's controller support started; 0 when it could not be */
@@ -507,18 +508,28 @@ static void motion_poll(int64_t now, int count) {
     ReleaseSRWLockExclusive(&state_lock);
 }
 
+/* (longshot) a pad's input at this poll: its buttons (bits 0 to 31), which way its sticks are pushed once halfway (a worn
+   one drifts in and out of the dead zone by itself) and which of its triggers press. One that changed marks it the pad
+   used last, which gives the motion and names the Controller page's back buttons */
+static void pad_used(int i, uint64_t buttons, const int32_t v[4], const int pull[2], int64_t now) {
+    uint64_t sig = buttons;
+    for (int k = 0; k < 4; k++) sig |= (uint64_t)(v[k] > 16384 ? 1 : v[k] < -16384 ? 2 : 0) << (32 + 2 * k);
+    for (int t = 0; t < 2; t++) sig |= (uint64_t)(pull[t] > 8000) << (40 + t);
+    if (sig != pads[i].input_sig) pads[i].input_sig = sig, pads[i].used_ns = now;
+}
+
 /* (longshot) a motion-only pad's own presses (host/steam_pads.h): they are not the game's input, but they still mark it
    the pad used last, which motion_poll reads motion from */
 static void motion_only_used(int i, int64_t now) {
-    const int z = HOS_SETTING(stick_dead_zone, 0);   /* (the menu's Stick dead zone) */
+    const int z = HOS_SETTING(stick_dead_zone_percent, 20);   /* (the menu's Stick dead zone, in percent) */
     uint64_t sig = 0;
     for (int k = BTN_A; k <= BTN_RIGHT; k++)
         if (hos_sdl_pad_button(pads[i].gc, k)) sig |= 1ULL << k;
     int32_t v[4];
     hos_filter_stick(hos_sdl_pad_axis(pads[i].gc, AX_LX), hos_sdl_pad_axis(pads[i].gc, AX_LY), z, v);
     hos_filter_stick(hos_sdl_pad_axis(pads[i].gc, AX_RX), hos_sdl_pad_axis(pads[i].gc, AX_RY), z, v + 2);
-    for (int k = 0; k < 4; k++) sig |= (uint64_t)(v[k] > 0 ? 1 : v[k] < 0 ? 2 : 0) << (32 + 2 * k);
-    if (sig != pads[i].input_sig) pads[i].input_sig = sig, pads[i].used_ns = now;
+    const int pull[2] = {hos_sdl_pad_axis(pads[i].gc, AX_LT), hos_sdl_pad_axis(pads[i].gc, AX_RT)};
+    pad_used(i, sig, v, pull, now);
 }
 
 /* ---- (longshot) what plays each pad's vibration (host/vibration.h); RenHDrum's backends are host/rumble_renhdrum.c ---- */
@@ -1052,7 +1063,7 @@ static void pads_poll(void) {
             }
             const int inv_x = HOS_SETTING(invert_camera_x, 0);
             const int inv_y = HOS_SETTING(invert_camera_y, 0);
-            const int z = HOS_SETTING(stick_dead_zone, 0);   /* (the menu's Stick dead zone) */
+            const int z = HOS_SETTING(stick_dead_zone_percent, 20);   /* (the menu's Stick dead zone, in percent) */
             int32_t v[4];
             hos_filter_stick(hos_sdl_pad_axis(gc, AX_LX), hos_sdl_pad_axis(gc, AX_LY), z, v);
             hos_filter_stick(hos_sdl_pad_axis(gc, AX_RX), hos_sdl_pad_axis(gc, AX_RY), z, v + 2);
@@ -1077,6 +1088,7 @@ static void pads_poll(void) {
                the dead zone. Values are already clamped and the circle keeps them, so this changes nothing otherwise. */
             hos_filter_stick((int16_t)v[0], (int16_t)v[1], z, v);
             hos_filter_stick((int16_t)v[2], (int16_t)v[3], z, v + 2);
+            pad_used(i, sig, v, pull, now);   /* (by the stick's own travel: not Stick range's, nor an inverted camera's) */
             hos_stick_range(HOS_SETTING(stick_range, 100), v);   /* (the menu's Stick range: once, after the dead zone) */
             /* Camera inversion changes output, not whether the physical stick crossed its rest position. Otherwise
                toggling the setting admits a held phantom axis, which stays admitted after the setting is restored. */
@@ -1084,10 +1096,6 @@ static void pads_poll(void) {
             if (inv_y) v[3] = -v[3];
             for (int k = 0; k < 4; k++)
                 if ((v[k] < 0 ? -v[k] : v[k]) > (s[k] < 0 ? -s[k] : s[k])) s[k] = v[k];
-            {   /* (motion: the pad last used; a stick counts by which way it is pushed, not by how far) */
-                for (int k = 0; k < 4; k++) sig |= (uint64_t)(v[k] > 0 ? 1 : v[k] < 0 ? 2 : 0) << (32 + 2 * k);
-                if (sig != pads[i].input_sig) pads[i].input_sig = sig, pads[i].used_ns = now;
-            }
             /* (longshot) what plays its vibration: chosen again each poll (host/vibration.h), then played */
             if (pull[1] * 1000 / 32767 > pulled) pulled = pull[1] * 1000 / 32767;
             lights_poll(i, lights, have_rgb ? rgb : NULL, now);
@@ -1162,6 +1170,7 @@ static void pads_poll(void) {
         state_deck_builtin = deck_builtin;
         state_name[0] = 0;
         state_type = state_sdl = 0;
+        state_switch2_pro = status_pad >= 0 && vibration_switch2_pro(pads[status_pad].vendor, pads[status_pad].product);
         for (int i = 0; i < MAX_PADS; i++)
             if (pads[i].gc && !pads[i].motion_only) {   /* (the stand-in's name, not its motion-only pad's) */
                 const char *name = hos_sdl_pad_name(pads[i].gc);
@@ -1264,6 +1273,15 @@ void hos_sdl_pad_first(char *out, size_t cap, int *type, int *sdl) {
     if (type) *type = state_type;
     if (sdl) *sdl = state_sdl;
     ReleaseSRWLockShared(&state_lock);
+}
+
+/* (longshot) whether the controller used last is a Switch 2 Pro Controller: the Controller page names the back buttons
+   for it, whatever order the controllers connected in */
+int hos_sdl_pad_used_is_switch2_pro(void) {
+    AcquireSRWLockShared(&state_lock);
+    const int is_pro = state_switch2_pro;
+    ReleaseSRWLockShared(&state_lock);
+    return is_pro;
 }
 
 /* Vibration from the game (0..1 amplitudes of the low and high bands), for the pads that rumble. */

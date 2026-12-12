@@ -176,8 +176,20 @@ pack, changed in place: its own ActorParam with the references you change, its c
 Two mods may change one actor: their changes are made one over the other, in the list's order. Two that change **one
 place** (one component's path, one row's field, or a component one takes away and the other changes) are a conflict,
 named in the log and on both mods' Mods tab lines: the one lower in the list is used. Turned off, the game's own actor is
-back at the next start. **Preview**: a game run has shown one changed actor, adult Link (`Player_Adult`) given Dark
-Link's model; no other change of a game actor has been run yet.
+back at the next start. **Preview**: game runs have shown adult Link (`Player_Adult`) given Dark Link's model and two
+songs given ocarinas' models (below); no other change of a game actor has been run yet.
+
+**A song's model.** The game's songs (`Item_Melody_SariaSong` and the other `Item_Melody_*`) are actors whose model is
+a green rupee's (`Obj_Rupee`: their ModelInfo and their `ActorInfo` row name it), so where the game shows a song as an
+item, held up as Link gets it from a chest, it shows a rupee. Give the song another with `changeActor`, and it is still
+the song: learned when given, with its own text.
+
+```ts
+changeActor({ actor: "Item_Melody_SariaSong", model: modelOf("Item_Ocarina_Fairy") });
+```
+
+A new item copied from a song (an `item()` whose `from` is `Item_Melody_ZeldaLullaby`) is not that song: in a game run,
+a chest that gave one showed the copy's model, then its get event hung, and no song was learned.
 
 ## Components
 
@@ -206,8 +218,14 @@ actor({
   component's file and their values. The copy gets its own copy of the file, changed. **A path may go through a file the
   component names**: a component's value `"Work/Life/LifeParameters/X.game__life__LifeParameters.gyml"` is another
   file of the pack, and `"LifeParameters/MaxLife"` goes on inside it; that file is copied under your actor's name too,
-  and the copy names it (four files down at most: the drop above is three). A path the file lacks but its parent file
-  has is added to the copy.
+  and the copy names it (four files down at most: the drop above is three). Each file gets its own copy, under the
+  first of these names that is free: `<actor>`, `<actor>_<file>` (the file's own name added), `<actor>_<8 hex digits>`
+  (its path's hash). So when paths go through several files of one folder and type (an AttentionSender's `ClientList/0`
+  and `ClientList/1`), each takes the first of those names still free: usually `<actor>` for the first and
+  `<actor>_<file>` for the others. A name is taken by another copy, by a
+  file your actor's other changes and adds put in, or by a file your actor already has; one too long for the pack (255
+  bytes with its folder and type) or not ASCII is passed over too. With none free the pack is refused
+  (`pack.made_twice`), never merged. A path the file lacks but its parent file has is added to the copy.
 - **Relative values**: `{ $add: x }` or `{ $mul: x }` in place of a value changes the number the game's file has (an
   integer stays one, rounded): your change follows the player's game and the other mods' changes of it.
 - **`add`**: components it gets, at most 32: `{ ref, file }`, a component file the pack has
@@ -253,8 +271,10 @@ const rupee = item({
 
 An item is an actor (all of the above) with its row in the pouch's table (`pouch`: paths in its `PouchActorInfo` row,
 a copy of the copied item's) and its texts: `name` (its `_Name`), `description` (its `_Caption` and `_GetCaption`: the
-pause menu's and the get box's description) and `getMessage` (its `_GetMessage`; the name when left out), in the
-`ActorMsg/PouchContent.msbt` of every language.
+pause menu's and the get box's description; the name when left out, else the get message, since a chest's get box
+shows it after the get message) and `getMessage` (its `_GetMessage`; the name when left out), in the
+`ActorMsg/PouchContent.msbt` of every language. An item with none of the three has no texts at all, and a chest that
+gives it may wait for them for ever (not tried in a game run): give it a name.
 
 ### A slot and an icon in the pause menu
 
@@ -330,7 +350,8 @@ is not added, and the log says which name.
 The copy keeps its own animations and components, and those name bones: the model is checked against them before the
 actor is added ([Assets](assets.md#models)). `modelOf` names the game's own models only, never a mod's (a mod's model is
 `content.model`'s). It is **Preview** with the rest of this page: a game run has drawn a changed game actor with
-another actor's model (adult Link with Dark Link's, `changeActor`) and a copied one (the pot above, with the Octorok's).
+another actor's model (adult Link with Dark Link's and two songs with ocarinas', `changeActor`) and a copied one (the pot
+above, with the Octorok's).
 
 ## Placements
 
@@ -629,7 +650,8 @@ numbered form always works, taken from the player's own game: read the text with
 words changed around its tags) to `text()`, and the same tags are written back.
 
 ```ts
-// (in an earlier session, from the entry: the text with its tags, kept in storage)
+// (from the entry: the text with its tags, from the player's own game. It is the game's text: it reaches the content
+// module through a setting marked restart, and stays on the player's PC: never in a file the mod ships or a commit)
 const line = await read.text("ActorMsg/Npc.msbt", "MyMod_Greeting", { tags: true });   // "Hi {tag:...}there"
 ```
 
@@ -667,8 +689,13 @@ it applies, conflicts and is logged exactly as the file would be. It needs the p
 change the game's data in checked ways"); a content module that only calls `patch` needs no `content.add`. A patch the file's rules refuse (no `target`, an op that is not one, two kinds
 of ops) is refused here with the same reason, and your mod's content is not added; an op that does not apply to the
 player's file (a key or path it lacks, a text with an unknown tag) is left out and named in the log, as the file's is.
-It returns nothing. Use it for patches made at the start, from your settings or from what an earlier session read
-(`read`, kept in `storage`); a patch that never changes is simpler as a file.
+It returns nothing. Use it for patches made at the start, from your settings marked `restart` or your mod's own files
+(a table imported as JSON); a patch that never changes is simpler as a file. What your entry read in an earlier session
+(`read`) reaches the content module only through a setting marked `restart` that the entry set, of scope `profile` or
+`global` (one of scope `save` reads its default there, as no save is loaded) and of a type that holds the value (a
+`text` setting holds up to the `maxLength` it declares: 256 bytes when it declares none, 4096 at most), as
+[`change`](#changing-the-games-placements) does ([settings in the content module](settings.md#in-the-content-module)):
+the content module cannot import `longshot/storage`, and reading data an earlier session stored is not in the API yet.
 
 ## Sounds: the game's music replaced
 
@@ -703,6 +730,56 @@ archive, `Sound/Resource/*.bars.zs`). The game plays the first part of such a so
 the archive in memory and the rest from a stream of its own, so replacing one means rebuilding the archive, its
 metadata and its prefetch exactly; until that writer exists, a mod's own short sounds are played with
 [longshot/audio](audio.md).
+
+## A game file at another path (alias)
+
+```ts
+import { alias } from "longshot/content";
+
+alias({
+  from: "Model/Player_Adult_Demo_Animation.Skeleton.bfres.zs",   // the game's file
+  to: "Model/Player_Adult_02_H_Animation.Skeleton.bfres.zs",     // where the game finds it too
+});
+```
+
+`alias` serves one of the game's own files at a second path of its RomFS: where the game asks for `to`, it reads a copy
+of `from`. The copy is made by the content stage on the player's PC from **their own game**, once (each start reads
+`from` to see whether it changed; a game update that changes it makes the copy again), so your mod ships nothing of the
+game. It needs `content.add`, and returns `to`.
+
+It is for a file the game expects beside another and lacks. The case it was made for: an actor that plays another
+actor's animation file **retargeted** (`IsRetarget: true` in its Animation component's `AnimationResources`, as the
+game's young Epona plays the adult horse's) needs the skeleton that file was made for, `<file>.Skeleton.bfres.zs`
+beside it in `Model/`. Only some of the game's animation files have one. Name a file without one and the game waits for it
+when it loads the actor, and the load never ends. A skeleton of the same model served under the file's name is enough
+(the mod needs `content.patch` for the patch and `content.add` for the alias):
+
+```ts
+import { alias, patch } from "longshot/content";
+
+// child Link plays adult Link's riding clips, fitted to his own skeleton
+patch({
+  target: "Component/AnimationParam/Player_Child.engine__component__AnimationParam.bgyml",
+  ops: [{ op: "add", path: "AnimationResources/-",
+          value: { IsRetarget: true, RetargetModel: "Skeleton", ModelProjectName: "Player_Adult_02_H_Animation" } }],
+});
+alias({
+  from: "Model/Player_Adult_Demo_Animation.Skeleton.bfres.zs",
+  to: "Model/Player_Adult_02_H_Animation.Skeleton.bfres.zs",
+});
+```
+
+| Field | What |
+|---|---|
+| `from` | the game's file: its RomFS path, at most 255 bytes, `/` between its parts, no leading `/`, no `.` or `..` part, no `\` or `:` |
+| `to` | the path it is served at too, the same rules, and a path every system can write: at most 24 parts, each a name Windows holds too (no device name such as `CON`, no `.` or space at its end, none of `<>:"\|?*`), no folder ending in `.zs` (the layers read such a folder as an archive's members), and no part ending in `.new`; it ends in `.zs` when `from` does, and not when it does not (in any case) |
+
+A `from` the game does not have, or cannot read (over 256 MiB, or not decoded), is not served: the log says which
+(`mods: <id>: content: romfs/<to> is not made: ...`), and the copy is tried again at the next start, as it is after a
+write that failed (a full disk). A `to` the game has already is served the copy in its place, as a file of your mod's
+`romfs/` would be, and two mods' files at one path follow the list's order ([files](files.md)). A `to` one of your
+mod's own declarations makes already (a `sound`'s stream, an item's icon) is that declaration's: the alias is left
+out. One alias a path in a mod.
 
 ## Flags
 
@@ -831,6 +908,33 @@ const fr = await read.text("ActorMsg/PouchContent.msbt", "Obj_Rupee_Blue_Name", 
   `_Alternative`, then `_Child` or `_Adult` taken off its end. Failing that, it is the label of the `Banc/` folder the
   map's files are in, so a boss's room is named by the place it is in. `null` when neither has a label: show the map's
   own name then.
+- **`mapFrame(map)`**: what the game's own picture of a map on its map screen shows of the world, to draw points of
+  the world on it (a tracker's checks, from `placements`): `{ location, picture, left, right, top, bottom, drawn,
+  floors }`.
+  `picture` is the picture's name, which `<Image map={picture}>` shows ([pictures and icons](ui.md#pictures-and-icons));
+  `left` and `right` are the world's X at the picture's left and right edges, `top` and `bottom` its Z at its top and
+  bottom edges, in the units of the placements' positions. A point `[x, y, z]` is at `(x - left) / (right - left)`
+  across the picture and `(z - top) / (bottom - top)` down it, whichever way the picture lies. `location` is the place
+  as the map screen names it (`KokiriForest`). The child's map has the child's picture and the adult's the adult's; an
+  `_Alternative` map the place lists has the picture of the map it stands for. A dungeon's map is drawn floor by floor:
+  `floors` lists them top to bottom, each `{ name, back, main, y, places, rooms }` (`name` as the map screen shows it,
+  `3F`, `B1`; `back` the floor's ground and `main` its rooms over it, pictures `<Image map>` shows, `null` when the game
+  has none), and `picture` is the whole dungeon's (`null` when it has none), every picture over the same edges; an
+  area's `floors` is empty. Which floor a point is on, from the game's dungeon maps file: `places` are the ids of the
+  placements the map screen shows on that floor (its chests, its Gold Skulltulas, its doors), `rooms` the dungeon's
+  rooms on it (a placement's room is its `params.DefaultDungeonRoomIndex`; a room on several floors is on each), and
+  `y` the height the floor starts at, `null` (and no places or rooms) when the file says nothing of it. Some places lie
+  above the height of the floor over the one the map screen shows them on: by its `places` first. `drawn` is
+  the part of the picture the map is drawn on, its opaque pixels' box (a small area's map fills only its middle),
+  `{ left, top, right, bottom }` as fractions of the picture's width and height (all of it, 0 to 1, when its pixels
+  cannot be read): to scale that part up to a box. `null` when the map screen shows no picture of that map of its own.
+
+  ```tsx
+  const frame = await read.mapFrame("KokiriForest_Child");
+  const at = (p: [number, number, number]) =>
+    frame && [(p[0] - frame.left) / (frame.right - frame.left), (p[2] - frame.top) / (frame.bottom - frame.top)];
+  // <Image map={frame.picture} />, and each point at that fraction of its box (its box sized as the picture is)
+  ```
 - **The language**: the game's own (the Insert menu's Game language) unless you give one: an archive's
   code (`USen`, `EUen`, `EUfr`, `USfr`, `JPja`...) or a language (`en`, `en-GB`, `fr`, `fr-CA`, `es-419`, `pt-BR`,
   `zh-Hans`...). One the game has no archive of is `ArgumentError`.
@@ -841,11 +945,21 @@ const fr = await read.text("ActorMsg/PouchContent.msbt", "Obj_Rupee_Blue_Name", 
 In the fake game, `game.contentData({ tables: { ActorInfo: [{ __RowId: "Enemy_Octorok", ... }] }, texts: { USen: {
 "ActorMsg/Enemy.msbt": { Enemy_Octorok_Name: "Octorok" } } }, language: "en-US", components: { Enemy_Octorok: {
 LifeRef: { LifeParameters: { MaxLife: 4 } } } }, placements: { KokiriForest_Child: [{ id: "00a1b2c3d4e5f607", actor:
-"Obj_TreasureBox", params: { Drop__DropActor: "Item_Bomb" } }] }, maps: { GohmaStage: "DreamWorld" } })` gives the game's
-data (`maps`: the `Banc/` folder of a map `read.mapName` asks for, else its placements' folder; a text is written as `text()`
-takes one, its tags as `{tag:...}`); your content module's rows, texts (`patch`'s too),
-component changes, placements (`place`) and changed placements (`change`) are applied over it, as the game's layers do (a new actor's `read.component` is its copied actor's,
-changed).
+"Obj_TreasureBox", file: "Banc/KokiriForest/KokiriForest_Child_Dynamic.bcett.byml.zs", params: { Drop__DropActor:
+"Item_Bomb" } }] }, maps: { GohmaStage: "DreamWorld" } })` gives the game's data (`maps`: the `Banc/` folder of a map
+`read.mapName` asks for, else its placements' folder; a text is written as `text()` takes one, its tags as
+`{tag:...}`). `mapFrames: { Meadow_Child: { location: "Meadow", picture: "Meadow_Child_00", left: -100, right: 100,
+top: -50, bottom: 50, floors: [] } }` is what `read.mapFrame` answers (a floor's `y`, `places` and `rooms` left out:
+`null`, none, none), and its `picture` (and its floors' `back` and `main`) one `<Image map>` shows (made up: one grey, 72 pixels high and as wide as the frame's edges make it); `mapIcons: ["MapIconChest_00"]` the map icons `<Icon
+mapIcon>` shows (made up: one grey, 16 x 16). A picture or an icon not given fails, as one the game has not. Your content module's texts (`patch`'s too), rows, component changes and changed placements are applied
+over it by the game's own code, as its layers apply them: a `change()` to a placement whose `file` is the change's
+`file` and whose `id` is its placement; a new actor's `read.component` its copied actor's pack, changed, the packs made
+in the game's order. What the game refuses is refused here too: an op on a text, a fraction set into a whole number,
+a row it cannot copy, and a pack any of whose lines fails (a new actor then has no component, a changed game actor its
+own). The game's values have types JSON has not: a whole number is read as an int (past 2^31 an int64), a fraction as
+a 32-bit float, as the game reads a patch's value, so `$mul` clamps to an int's range. Not yet: new placements
+(`place`), a component added from a file of the pack (`add: [{ ref, file }]`: the test's packs have no such file, so
+such a pack is refused), a path through another file a component names, trees and models.
 
 ## Conflicts
 
@@ -864,6 +978,29 @@ export default {
     await game.start();
     assert.equal(game.content.names.Rupee7, "Obj_M37444242_Rupee7");
     assert.deepEqual(game.content.outputs["patches/rows-PouchActorInfo.json"].rows[0].set, { BundleActorNum: 7 });
+  },
+};
+```
+
+Its `settings.get` reads your settings: one the test sets before the start is the player's stored value; at a game's
+start a save's setting and a run's (`store = "run"`) have their defaults, as no save is open yet. `game.fresh()` keeps
+what it made, as the game keeps it, unless a setting marked `restart` changed: then the next game's start runs it again
+with the new values (a setting it reads that is not marked restart does not run it again; nor does `turnOff()` and
+`turnOn()`, the same game). A module that threw, or a start without a permission it requires, keeps nothing: the next
+game's start runs it again. So a test can play the whole round, a restart setting changed (by the player, or by your entry's
+`settings.set`) and the content module declaring the change at the next start:
+
+```js
+// src/content.js: item({ id: `Prize${settings.get("prize")}`, from: "Obj_Rupee_Blue" }), "prize" marked restart
+export default {
+  "a new prize at the next start": async (game, assert) => {
+    game.setSetting("prize", 2);       // stored before the start: the content module reads it
+    await game.start();
+    assert.ok(game.content.names.Prize2);
+    game.setSetting("prize", 3);
+    game.fresh();                      // the game starts again at the next frame
+    await game.frames(1);              // its content module ran again: the setting changed
+    assert.ok(game.content.names.Prize3);
   },
 };
 ```

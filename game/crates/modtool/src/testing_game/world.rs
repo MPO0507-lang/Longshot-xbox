@@ -118,6 +118,9 @@ thread_local! {
     /// The game's Bool setter's calls (`flags.setBool`, which queues the value for the game's next update): each flag's
     /// hash and value, made at the end of the frame.
     static BOOL_SETS: std::cell::RefCell<Vec<(u32, bool)>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// The game's Int adder's calls (`flags.addInt`, `(GameDataMgr, delta, hash)`: a counter's write, queued as the
+    /// Bool setter's): each flag's hash and the difference added, made at the end of the frame in their order.
+    static INT_ADDS: std::cell::RefCell<Vec<(u32, i32)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// One of GameDataMgr's containers, as the fake game made it.
@@ -194,6 +197,10 @@ pub struct World {
     actor_ids: u32,
     /// The ModelBind component's class (`attach.modelBindVtable`).
     model_bind_class: u64,
+    /// The class of the models' units: its material setter at +0x1c8 (`actors.setMaterialVisible`).
+    unit_class: u64,
+    /// The next unit's block in [`MATERIALS_BASE`]'s region (a page each, a page apart, as [`World::alloc`] leaves).
+    unit_next: u64,
     /// What the spawner made (`game.spawned`): each its actor's key of the test's, its file, and why it ended
     /// (`None`: live).
     pub spawns: Vec<(String, String, Option<&'static str>)>,
@@ -439,12 +446,16 @@ fn pouch_add(cell: u64, text: u64, name: &str, delta: i32, reason: game_core::it
 /// in a global, which must never read as recent in a new world.
 static CLOCK: AtomicI64 = AtomicI64::new(1_000_000_000_000);
 
+/// The materials of every made-up actor's model, in its order (`actors.materials`).
+pub const MATERIALS: [&str; 3] = ["Mt_Body", "Mt_Hair", "Mt_Face"];
+
 impl World {
     /// A new world on this thread's stand-in host (emptied first): the title screen, the game's flags made.
     pub fn new() -> Self {
         host_sys::fake::reset();
         locations::reset();
         BOOL_SETS.with_borrow_mut(Vec::clear);
+        INT_ADDS.with_borrow_mut(Vec::clear);
         SPAWN_ASKS.with_borrow_mut(Vec::clear);
         SPAWN_DELETES.with_borrow_mut(Vec::clear);
         SPAWN_REFUSE.with_borrow_mut(Vec::clear);
@@ -488,6 +499,8 @@ impl World {
             guard_hit: 0,
             actor_ids: 1000,
             model_bind_class: 0,
+            unit_class: 0,
+            unit_next: 0,
             link_sp: 0,
             pause_entries: 0,
             texts_waiting: Vec::new(),
@@ -635,6 +648,17 @@ impl World {
             host_sys::call::CallResult::default()
         });
         locations::set(Location::flags_setBool, set_bool);
+        // (the game's Int adder, `(GameDataMgr, delta, hash)`, through which every counter is written: queued as the
+        //  Bool setter's, the delta's low 32 bits as the game takes them)
+        let add_int = self.alloc(8);
+        host_sys::fake::add_function(add_int, |a| {
+            if let Ok(hash) = u32::try_from(a[2]) {
+                #[allow(clippy::cast_possible_truncation, reason = "the adder takes the delta's low 32 bits")]
+                INT_ADDS.with_borrow_mut(|q| q.push((hash, a[1] as u32 as i32)));
+            }
+            host_sys::call::CallResult::default()
+        });
+        locations::set(Location::flags_addInt, add_int);
         let link = self.alloc(0x1000);
         let components = self.alloc(0x400);
         let movement = self.alloc(0x100);
@@ -970,20 +994,27 @@ impl World {
         locations::set(Location::items_addOrRemove, change);
         // the pickup window: the UI's screens (a holder of their manager), the manager's look-up of the window's
         // screen by its key, and the event action that asks the window to show an item
+        // (in a region of their own, as the animations' are: allocated with the world's, they moved every later fake
+        // address, and the expressions and statues examples' animation and pose tests failed on main from #3615)
         PICKUP.with_borrow_mut(|p| *p = PickUp::default());
-        let screen = self.alloc(0x400);
-        let manager = self.alloc(8);
-        let holder = self.alloc(8);
+        host_sys::fake::map(PICKUP_BASE, 0x2000);
+        let (screen, manager, holder, global, look, window) = (
+            PICKUP_BASE,
+            PICKUP_BASE + 0x1000,
+            PICKUP_BASE + 0x1010,
+            PICKUP_BASE + 0x1020,
+            PICKUP_BASE + 0x1030,
+            PICKUP_BASE + 0x1040,
+        );
         host_sys::fake::write_u64(holder, manager);
-        self.global(Location::saves_screenMgrRef, holder);
-        let look = self.alloc(8);
+        host_sys::fake::write_u64(global, holder);
+        locations::set(Location::saves_screenMgrRef, global);
         host_sys::fake::add_function(look, move |a| {
             use game_core::layout::items as li;
             let found = a[0] == manager && a[1] == li::PICKUP_SCREEN_KEY;
             host_sys::call::CallResult { x0: if found { screen } else { 0 }, ..Default::default() }
         });
         locations::set(Location::items_uiScreen, look);
-        let window = self.alloc(8);
         host_sys::fake::add_function(window, move |a| {
             use game_core::layout::items as li;
             let event = a[0];
@@ -1011,6 +1042,68 @@ impl World {
         self.make_pause();
         self.make_attach();
         self.make_anim();
+    }
+
+    /// The models' units' material setter (`actors.setMaterialVisible`): a class whose slot +0x1c8 holds it, in
+    /// [`MATERIALS_BASE`]'s region. The fake game's site sets the bit itself, as the setter does ([`MATERIALS`]).
+    fn make_materials(&mut self) {
+        use game_core::layout::materials as lm;
+        if self.unit_class != 0 {
+            return;
+        }
+        host_sys::fake::map(MATERIALS_BASE, 0x1000);
+        let setter = MATERIALS_BASE;
+        host_sys::fake::add_function(setter, |_| host_sys::call::CallResult::default());
+        locations::set(Location::actors_materialSetVisible, setter);
+        self.unit_class = MATERIALS_BASE + 0x100;
+        host_sys::fake::write_u64(self.unit_class + lm::VTABLE_MATERIAL_SET.offset(), setter);
+        self.unit_next = MATERIALS_BASE + 0x2000;
+    }
+
+    /// The model's one unit, with the materials of [`MATERIALS`], all shown (the model at `model`).
+    fn make_unit(&mut self, model: u64) {
+        use game_core::layout::materials as lm;
+        self.make_materials();
+        let block = self.unit_next;
+        host_sys::fake::map(block, 0x1000);
+        self.unit_next += 0x2000;
+        let (entries, entry, unit, bits) = (block, block + 0x20, block + 0x40, block + 0x180);
+        let (owner, holder, res, records, names) =
+            (block + 0x1a0, block + 0x220, block + 0x2a0, block + 0x400, block + 0xc00);
+        host_sys::fake::write_u32(model + lm::MODEL_UNIT_COUNT.offset(), 1);
+        host_sys::fake::write_u64(model + lm::MODEL_UNITS.offset(), entries);
+        host_sys::fake::write_u64(entries, entry);
+        host_sys::fake::write_u64(entry + lm::ENTRY_UNIT.offset(), unit);
+        host_sys::fake::write_u64(unit + lm::UNIT_VTABLE.offset(), self.unit_class);
+        host_sys::fake::write_u64(unit + lm::UNIT_MATERIAL_BITS.offset(), bits);
+        host_sys::fake::write_u32(bits, u32::MAX);
+        host_sys::fake::write_u64(unit + lm::UNIT_OWNER.offset(), owner);
+        host_sys::fake::write_u64(owner + lm::OWNER_RESOURCE.offset(), holder);
+        host_sys::fake::write_u64(holder + lm::RESOURCE_MODEL.offset(), res);
+        host_sys::fake::write(res, b"FMDL");
+        host_sys::fake::write_u64(res + lm::FMDL_MATERIALS.offset(), records);
+        host_sys::fake::write(res + lm::FMDL_MATERIAL_COUNT.offset(), &(MATERIALS.len() as u16).to_le_bytes());
+        for (i, name) in MATERIALS.iter().enumerate() {
+            let (record, text) = (records + lm::MATERIAL_SIZE * i as u64, names + 0x40 * i as u64);
+            host_sys::fake::write(record, b"FMAT");
+            host_sys::fake::write_u64(record + lm::MATERIAL_NAME.offset(), text);
+            host_sys::fake::write(text, &(name.len() as u16).to_le_bytes());
+            host_sys::fake::write(text + 2, name.as_bytes());
+        }
+    }
+
+    /// The site `actors.material` at the actor's update: the materials published for it hidden or shown, each bit set
+    /// as the game's setter sets it.
+    fn materials_update(actor: u64) {
+        use game_core::layout::materials as lm;
+        game_core::materials::fake_site(actor, &mut |unit, index, shown| {
+            let bits = read_u64(unit + lm::UNIT_MATERIAL_BITS.offset());
+            let at = bits + 4 * u64::from(index / 32);
+            let word = u32::from_le_bytes(host_sys::fake::read(at, 4).try_into().unwrap_or_default());
+            let bit = 1u32 << (index % 32);
+            host_sys::fake::write_u32(at, if shown { word | bit } else { word & !bit });
+            true
+        });
     }
 
     /// The game's model bind (`actors.attach`): the ModelBind class, the link setter, the bind's set and clear, as
@@ -1940,6 +2033,7 @@ impl World {
         host_sys::fake::write_u64(components + lpose::COMPONENTS_MODEL.offset(), part);
         host_sys::fake::write_u64(part + lpose::MODEL_OBJECT.offset(), model);
         host_sys::fake::write_u64(model + lpose::MODEL_WORLD.offset(), world);
+        self.make_unit(model);
         host_sys::fake::write_u64(skeleton + lpose::SKELETON_RESOURCE.offset(), resource);
         host_sys::fake::write_u64(skeleton + lpose::SKELETON_LOCAL.offset(), local);
         host_sys::fake::write_u64(skeleton + lpose::SKELETON_WORLD.offset(), world);
@@ -2135,6 +2229,11 @@ impl World {
         for (hash, v) in BOOL_SETS.with_borrow_mut(std::mem::take) {
             self.set_flag_hash(hash, &FlagValue::Bool(v));
         }
+        for (hash, d) in INT_ADDS.with_borrow_mut(std::mem::take) {
+            if let Some(FlagValue::Int(now)) = self.flag_hash(hash) {
+                self.set_flag_hash(hash, &FlagValue::Int(now.wrapping_add(d)));
+            }
+        }
         if matches!(self.mode, Mode::Play | Mode::Movie) {
             // (each actor's update makes the writes published for it: the site actors.write, played here)
             if self.link_here {
@@ -2146,6 +2245,7 @@ impl World {
                 game_core::actors::fake_writes(link, Some(reset), &mut |_| game_core::player::reset_air_peak_of(link));
                 use game_core::layout::pose as lpose;
                 host_sys::fake::write_u32(self.link + lpose::FRAME_FLAGS.offset(), 0);
+                Self::materials_update(self.link);
                 self.link_held = game_core::pose::fake_hold(self.link);
                 if !self.link_held {
                     game_core::pose::fake_pose(self.link_skeleton);
@@ -2164,6 +2264,8 @@ impl World {
                 }
                 // (then the site actors.bind, at the entry of its frame: the binds and clears asked for it)
                 game_core::attach::fake_binds(a.address, self.link_sp);
+                // (and the site actors.material: the materials hidden or shown for it)
+                Self::materials_update(a.address);
                 // (its frame flags rebuilt, the site actors.hold right after: a held actor skips the rest of its
                 // update, its skeleton too; else the site actors.pose as its skeleton makes its matrices)
                 use game_core::layout::pose as lpose;
@@ -2236,6 +2338,11 @@ const BASE_STATES: [&str; 3] = ["Idle", "Walk", "Roll"];
 
 /// Where the animation controllers and their texts live: a region of their own, so that no other fake address moves.
 const ANIM_BASE: u64 = 0x20_0000_0000;
+/// Where the pickup window's screen, its manager and the two functions live (make_items): a region of their own too.
+const PICKUP_BASE: u64 = 0x30_0000_0000;
+/// Where the models' units, their class and its material setter live (make_materials): a region of their own too, so
+/// the actors' addresses, and the order the actors' list first sees them in, are the same with them as without.
+const MATERIALS_BASE: u64 = 0x40_0000_0000;
 
 thread_local! {
     static ANIM_MEM: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };

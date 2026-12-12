@@ -145,17 +145,32 @@ int hos_mem_region(uint64_t addr, uint64_t size) {
     return cls;
 }
 
+/* 0 when it does not fit (the game side's sys_alloc answers None: game_host.h), the region left as it was, said once.
+   The host's own callers that cannot go on without it take hos_sys_xalloc. */
 uint64_t hos_sys_alloc(uint64_t size, uint64_t align) {
+    static int told;
     LOCK();
-    uint64_t a = (sys_next + align - 1) & ~(align - 1);
-    if (a + size > HOS_SYSTEM_END) {
+    const uint64_t a = (sys_next + align - 1) & ~(align - 1);
+    if (a < sys_next || a > HOS_SYSTEM_END || size > HOS_SYSTEM_END - a) {
+        const int first = !told;
+        const uint64_t left = HOS_SYSTEM_END - sys_next;
+        told = 1;
         UNLOCK();
-        hos_fatal(NULL, "system region exhausted (%#llx bytes asked)", (unsigned long long)size);
+        if (first)
+            hos_log("memory: system allocation refused: %#llx bytes requested (%#llx left); "
+                    "later refusals are not logged", (unsigned long long)size, (unsigned long long)left);
+        return 0;
     }
     sys_next = a + size;
     UNLOCK();
     memset(GP(a), 0, size);
     HOS_WRITTEN(GP(a), size);
+    return a;
+}
+
+uint64_t hos_sys_xalloc(uint64_t size, uint64_t align) {
+    const uint64_t a = hos_sys_alloc(size, align);
+    if (!a) hos_fatal(NULL, "system region exhausted (%#llx bytes asked)", (unsigned long long)size);
     return a;
 }
 
@@ -409,8 +424,17 @@ int hos_mem_mapped(uint64_t addr, uint64_t n) {
 void hos_mark_written(const void *p, size_t n) {
     const uintptr_t a = (uintptr_t)p - (uintptr_t)A64_MEM;
     if (!n || (uintptr_t)p < (uintptr_t)A64_MEM || a >= HOS_GUEST_SPACE) return;
-    for (uintptr_t q = a >> 12; q <= (a + n - 1) >> 12 && q < A64_DIRTY_PAGES; q++)
-        __atomic_store_n(&A64_DIRTY[q], 1, __ATOMIC_RELEASE);
+    uintptr_t q = a >> 12, last = (a + n - 1) >> 12;
+    if (last >= A64_DIRTY_PAGES) last = A64_DIRTY_PAGES - 1;
+    /* (group by group, each group of the range from its first page's to its last's: the marks of the pages its window
+       holds, up to the next group's first page, then its summary byte, rt/a64.h A64_DIRTY_SUM, before any later page's
+       mark. A walk that takes the byte then sees no mark of this range that the window does not read: host/rx_backend.c
+       collect_sum. A range that ends on a group's first page sets that group's byte too, as A64_MARK does) */
+    for (uintptr_t g = q >> A64_DIRTY_SUM_SHIFT; g <= last >> A64_DIRTY_SUM_SHIFT && g < A64_DIRTY_SUMS; g++) {
+        const uintptr_t next = (g + 1) << A64_DIRTY_SUM_SHIFT, end = next < last ? next : last;
+        for (; q <= end; q++) __atomic_store_n(&A64_DIRTY[q], 1, __ATOMIC_RELEASE);
+        __atomic_store_n(&A64_DIRTY[A64_DIRTY_PAGES + g], 1, __ATOMIC_RELEASE);
+    }
 }
 #endif
 

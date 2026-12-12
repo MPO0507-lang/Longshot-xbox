@@ -2,7 +2,7 @@
 //! that does not start, the JSON), the fake game's setup (a map, Link, flags, settings, permissions) and the mod's UI
 //! as the test reads it; and every example mod's own tests.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::*;
 use crate::cx::OutputMode;
@@ -76,6 +76,30 @@ fn a_passing_and_a_failing_test_each_in_a_game_of_its_own() {
     assert!(f.message.contains("nothing logged on the title screen"), "{f:?}");
     assert_eq!(status_of(&r, "a fresh game").status, Status::Passed, "{r:#?}");
     assert_eq!(r.counts(), (2, 1, 0));
+}
+
+/// `game.state().savedPlace` is the save caption's place in play, and nothing on the title screen, where the game keeps
+/// the last save's flags (as `map` and `age`).
+#[test]
+fn the_saved_place_is_none_on_the_title_screen() {
+    let s = a_mod(
+        "saved-place",
+        "",
+        r#"import { state } from "longshot/game";
+export default {
+  "the caption's place in play, none on the title": async (game, assert) => {
+    game.enterMap("test-field");
+    game.setFlag("CaptionData.LocationName", "KokiriForest");
+    await game.frames(1);
+    assert.equal(state().savedPlace, "KokiriForest");
+    game.toTitle();
+    await game.frames(1);
+    assert.equal(state().savedPlace ?? null, null, "the flag still set: the last save's");
+  },
+};"#,
+    );
+    let r = run_dir(&s, None);
+    assert_eq!(status_of(&r, "the caption's place in play, none on the title").status, Status::Passed, "{r:#?}");
 }
 
 /// `player.state().airPeakY` is the top of Link's jump as his life component keeps it (his y while he stands), and
@@ -297,6 +321,128 @@ export default {
 
 /// `player.setSpeedRate` through the script API: held in play only, 0.25 to 4, one mod's at once (the other's call
 /// is ArgumentError naming the holder), changed by its holder, let go by `clearSpeedRate` and by the holder's stop.
+/// `actors.materials` and `actors.setMaterialVisible` through the script API: the fake game's models (three materials
+/// each, `MATERIALS`) read, one hidden at the actor's next update and held, shown again, and given back when the mod
+/// that hid it stops.
+#[test]
+fn a_material_is_hidden_at_the_actors_update_and_shown_again() {
+    let s = Scratch::new("materials");
+    s.write(
+        "mod.toml",
+        crate::testing::toml_of(
+            r#"{ "id": "local/materials", "name": "M", "version": "0.1.0", "api": "0.1", "runtime": "js",
+  "entry": "src/main.js", "multiplayer": "all", "permissions": ["actors.read", "actors.write", "state.read"] }"#,
+        ),
+    );
+    s.write("src/main.js", "");
+    s.write(
+        "test/t.test.js",
+        r#"import actors from "longshot/actors";
+const shown = (a) => Object.fromEntries((actors.materials(a) ?? []).map((m) => [m.name, m.visible]));
+export default {
+  "hidden, held and shown again": async (game, assert) => {
+    game.enterMap("test-field").setPlayer({ position: { x: 0, y: 0, z: 0 } });
+    game.setActor("kokiri", { type: "NpcCommon", file: "Npc_Kokiri_Boy", position: { x: 2, y: 0, z: 0 } });
+    await game.frames(1);
+    const k = actors.list({ file: "Npc_Kokiri_Boy" })[0].actor;
+    assert.deepEqual(shown(k), { Mt_Body: true, Mt_Hair: true, Mt_Face: true });
+    assert.equal(actors.setMaterialVisible(k, "Mt_Hair", false), true);
+    assert.equal(shown(k).Mt_Hair, true, "made at the actor's next update, not at the call");
+    await game.frames(2);
+    assert.deepEqual(shown(k), { Mt_Body: true, Mt_Hair: false, Mt_Face: true });
+    assert.equal(actors.setMaterialVisible(k, "Mt_None", false), false, "no such material");
+    assert.throws(() => actors.setMaterialVisible(k, "a b", false), /printable ASCII/);
+    assert.equal(actors.setMaterialVisible(k, "Mt_Hair", true), true);
+    await game.frames(2);
+    assert.equal(shown(k).Mt_Hair, true, "shown again, as the game had it");
+    assert.equal(actors.setMaterialVisible(k, "Mt_Hair", true), false, "not hidden by this mod");
+  },
+  "Link's too; outside play, false": async (game, assert) => {
+    game.enterMap("test-field").setPlayer({ position: { x: 0, y: 0, z: 0 } });
+    await game.frames(1);
+    const link = actors.list({ type: "Player", limit: 1 })[0]?.actor;
+    assert.ok(link, "Link listed");
+    assert.equal(actors.setMaterialVisible(link, "Mt_Face", false), true);
+    await game.frames(2);
+    assert.equal(shown(link).Mt_Face, false);
+    game.toTitle();
+    await game.frames(1);
+    assert.equal(actors.setMaterialVisible(link, "Mt_Body", false), false, "on the title");
+  },
+};"#,
+    );
+    let r = run_dir(&s, None);
+    assert_eq!(status_of(&r, "hidden, held and shown again").status, Status::Passed, "{r:#?}");
+    assert_eq!(status_of(&r, "Link's too; outside play, false").status, Status::Passed, "{r:#?}");
+}
+
+/// Hidden materials with mods beside the tested one: a hide asked in the together step (another mod's event) is made at
+/// the same frame's actor update, as one asked at `update` is; two mods hide the same material of a live actor, which
+/// stays hidden when one stops and is given back when the last stops.
+#[test]
+fn a_material_hidden_by_two_mods_is_given_back_when_the_last_stops() {
+    let s = Scratch::new("materials-owners");
+    let manifest = |id: &str| {
+        crate::testing::toml_of(&format!(
+            r#"{{ "id": "{id}", "name": "M", "version": "0.1.0", "api": "0.1", "runtime": "js",
+  "entry": "src/main.js", "multiplayer": "all", "permissions": ["actors.read", "actors.write", "state.read"] }}"#
+        ))
+    };
+    // (the tested mod: Mt_Face hidden when the stand-in's event is heard, in the together step)
+    s.write("t/mod.toml", manifest("local/t"));
+    s.write(
+        "t/src/main.js",
+        r#"import actors from "longshot/actors";
+import log from "longshot/log";
+import { event } from "longshot/mods";
+event("local/fake:hide").on(() => {
+  const k = actors.list({ file: "Npc_Kokiri_Boy" })[0]?.actor;
+  log.info(`hide ${k !== undefined && actors.setMaterialVisible(k, "Mt_Face", false)}`);
+});"#,
+    );
+    // (two mods beside it: each hides Mt_Hair at its update, once the Kokiri is there)
+    let hider = r#"import actors from "longshot/actors";
+import { update } from "longshot/game";
+let done = false;
+update.on(() => {
+  const k = done ? undefined : actors.list({ file: "Npc_Kokiri_Boy" })[0]?.actor;
+  if (k !== undefined)
+    done = actors.setMaterialVisible(k, "Mt_Hair", false);
+});"#;
+    for id in ["a", "b"] {
+        s.write(&format!("{id}/mod.toml"), manifest(&format!("local/{id}")));
+        s.write(&format!("{id}/src/main.js"), hider);
+    }
+    s.write(
+        "t/test/t.test.js",
+        r#"import actors from "longshot/actors";
+const shown = (a) => Object.fromEntries((actors.materials(a) ?? []).map((m) => [m.name, m.visible]));
+export default {
+  "two owners, and a hide from the together step": async (game, assert) => {
+    const fake = game.fakeMod("local/fake", {});
+    const a = game.addMod("../a");
+    const b = game.addMod("../b");
+    game.enterMap("test-field").setPlayer({ position: { x: 0, y: 0, z: 0 } });
+    game.setActor("kokiri", { type: "NpcCommon", file: "Npc_Kokiri_Boy", position: { x: 2, y: 0, z: 0 } });
+    await game.frames(3);
+    const k = actors.list({ file: "Npc_Kokiri_Boy" })[0].actor;
+    assert.deepEqual(shown(k), { Mt_Body: true, Mt_Hair: false, Mt_Face: true }, "hidden by both");
+    a.stop();
+    await game.frames(2);
+    assert.equal(shown(k).Mt_Hair, false, "still hidden: the other mod holds it");
+    b.stop();
+    await game.frames(2);
+    assert.equal(shown(k).Mt_Hair, true, "given back when the last owner stops, the actor live");
+    fake.emit("hide", {});
+    await game.frames(1);
+    assert.deepEqual(game.logs.map((l) => l.text), ["hide true"]);
+    assert.equal(shown(k).Mt_Face, false, "asked in the together step: made at the same frame's update");
+  },
+};"#,
+    );
+    passes(&s, "t");
+}
+
 #[test]
 fn links_speed_rate_is_held_by_one_mod_until_it_clears_or_stops() {
     let s = Scratch::new("speed-rate");
@@ -392,6 +538,81 @@ export default {
 };"#,
     );
     passes(&s, "fast");
+}
+
+/// The rupees' range is the wallet's size, read from the flag `player.state().maxRupees` reads, up to the Giant's
+/// Wallet's 1000: both setters take 1000 with it, refuse 501 with the Adult's Wallet and leave the balance (#3516).
+#[test]
+fn the_rupee_write_range_is_the_wallets_size() {
+    let s = Scratch::new("rupee-range");
+    s.write(
+        "w/mod.toml",
+        crate::testing::toml_of(
+            r#"{ "id": "local/wallet", "name": "Wallet", "version": "0.1.0", "api": "0.1", "runtime": "js",
+  "entry": "src/main.js", "multiplayer": "all", "permissions": ["state.read", "state.write"],
+  "settings": [{ "id": "n", "type": "slider", "label": "N", "min": 0, "max": 1100, "step": 1, "default": 0 },
+    { "id": "via", "type": "slider", "label": "Via", "min": 0, "max": 2, "step": 1, "default": 2 }] }"#,
+        ),
+    );
+    s.write(
+        "w/src/main.js",
+        r#"import player from "longshot/player";
+import { flags } from "longshot/game";
+import settings, { changed } from "longshot/settings";
+import log from "longshot/log";
+changed.on(() => {
+  const n = settings.get("n");
+  const v = settings.get("via");
+  if (n === 0) return;
+  // (via 0: the player setter alone, 1: the flags setter alone, 2: both)
+  for (const [i, via, f] of [[0, "player", () => player.set({ rupees: n })], [1, "flags", () => flags.set("PlayerStatus.CurrentRupee", n)]]) {
+    if (v !== 2 && v !== i) continue;
+    try { log.info(`${via} ${n}: ${f()}`); } catch (e) { log.info(`${via} ${n}: ${e.name}`); }
+  }
+});"#,
+    );
+    s.write(
+        "w/test/t.test.js",
+        r#"const said = (game) => game.logs.map((l) => l.text);
+export default {
+  "the Giant's Wallet takes 1000 from the player setter": async (game, assert) => {
+    game.enterMap("test-field").setPlayer({ rupees: 3, maxRupees: 1000 });
+    await game.frames(1);
+    game.setSetting("n", 0);
+    game.setSetting("via", 0);
+    await game.frames(1);
+    game.logs.length = 0;
+    game.setSetting("n", 1000);
+    await game.frames(2);
+    assert.equal(game.flag("PlayerStatus.CurrentRupee"), 1000);
+    assert.deepEqual(said(game), ["player 1000: true"]);
+  },
+  "the Giant's Wallet takes 1000 from the flags setter": async (game, assert) => {
+    game.enterMap("test-field").setPlayer({ rupees: 7, maxRupees: 1000 });
+    await game.frames(1);
+    game.setSetting("n", 0);
+    game.setSetting("via", 1);
+    await game.frames(1);
+    game.logs.length = 0;
+    game.setSetting("n", 1000);
+    await game.frames(2);
+    assert.equal(game.flag("PlayerStatus.CurrentRupee"), 1000);
+    assert.deepEqual(said(game), ["flags 1000: true"]);
+  },
+  "the Adult's Wallet refuses 501 and keeps the balance": async (game, assert) => {
+    game.enterMap("test-field").setPlayer({ rupees: 3, maxRupees: 500 });
+    await game.frames(1);
+    game.setSetting("n", 500);
+    await game.frames(2);
+    assert.equal(game.flag("PlayerStatus.CurrentRupee"), 500);
+    game.setSetting("n", 501);
+    await game.frames(2);
+    assert.equal(game.flag("PlayerStatus.CurrentRupee"), 500, "unchanged");
+    assert.deepEqual(said(game).slice(2), ["player 501: ArgumentError", "flags 501: ArgumentError"]);
+  },
+};"#,
+    );
+    passes(&s, "w");
 }
 
 /// `game.time` is the game's seconds, each frame's dt added: not the wall clock.
@@ -680,6 +901,215 @@ update.on(() => {
     assert_eq!(status_of(&r, "the mod's own flag by \":Seen\"").status, Status::Passed, "{r:#?}");
 }
 
+/// A counter (an Int flag other than Link's life and magic) written with `flags.set` goes through the game's Int adder
+/// (#3766), so the fake game has one: each write is taken, and the test reads the value back, up, down and by a
+/// difference past the adder's 32 bits (given in parts, in order).
+#[test]
+fn a_counter_written_by_the_mod_is_read_back_by_its_test() {
+    let s = a_mod(
+        "counter",
+        r#"import game, { flags, update } from "longshot/game";
+import log from "longshot/log";
+const steps = new Map([[7, 10], [10, -5], [-5, 2147483647]]);
+const done = new Set();
+update.on(() => {
+  if (game.state().mode !== "play" || !flags.has("Test.Count")) return;
+  const now = flags.get("Test.Count");
+  if (!steps.has(now) || done.has(now)) return;
+  done.add(now);
+  try { flags.set("Test.Count", steps.get(now)); log.info(`set ${now} -> ${steps.get(now)}`); }
+  catch (e) { log.info(`refused ${e.message}`); }
+});"#,
+        r#"export default {
+  "the counter": async (game, assert) => {
+    game.enterMap("test-field").setFlag("Test.Count", 7, { kind: "int" });
+    await game.frames(10);
+    const said = game.logs.map((l) => l.text).filter((t) => t.startsWith("set ") || t.startsWith("refused "));
+    assert.deepEqual(said, ["set 7 -> 10", "set 10 -> -5", "set -5 -> 2147483647"]);
+    assert.equal(game.flag("Test.Count"), 2147483647);
+  },
+};"#,
+    );
+    // (it writes a flag: state.write, and so says who in a session runs it)
+    let manifest = MANIFEST
+        .replace(r#"["state.read","#, r#"["state.read", "state.write","#)
+        .replace(r#""runtime": "js","#, r#""runtime": "js", "multiplayer": "all","#);
+    s.write("mod.toml", crate::testing::toml_of(&manifest));
+    let r = run_dir(&s, None);
+    assert_eq!(status_of(&r, "the counter").status, Status::Passed, "{r:#?}");
+}
+
+#[test]
+fn a_list_of_flags_is_told_its_changes_once_a_frame() {
+    let s = a_mod(
+        "flags-list",
+        r#"import { flagChanged, flagsChanged } from "longshot/game";
+import log from "longshot/log";
+const told = (e) => e.changes.map((c) => `${c.flag} ${c.previous}->${c.value}`).join(", ");
+flagsChanged.on((e) => log.info(`list ${told(e)} ${e.changes.every((c) => c.frame === e.frame)}`),
+  { flags: ["Test.B", ":Seen", "Test.A", "Test.B"] });
+flagsChanged.on((e) => log.info(`other ${told(e)}`), { flags: ["Test.C"] });
+flagChanged.on((e) => log.info(`one ${e.flag}`), { flag: "Test.C" });
+for (const bad of [[], ["Test.A", ""], ["Nope.Flag"], [3], "Test.A", undefined]) {
+  try { flagsChanged.on(() => {}, bad === undefined ? undefined : { flags: bad }); log.info("refused none"); }
+  catch (e) { log.info(`refused ${e.name}`); }
+}"#,
+        r#"// (the content flag's game name: "M", the FNV-1a of the mod's id, "." and its id, as content.flag makes it)
+let h = 0x811c9dc5;
+for (const c of "local/t") h = Math.imul(h ^ c.charCodeAt(0), 0x01000193) >>> 0;
+const SEEN = "M" + h.toString(16).padStart(8, "0") + ".Seen";
+export default {
+  "a list's changes in one call": async (game, assert) => {
+    game.enterMap("test-field").setFlag("Test.A", 0).setFlag("Test.B", 0).setFlag("Test.C", 0).setFlag(":Seen", false);
+    await game.frames(2);
+    game.setFlag("Test.A", 5).setFlag("Test.B", 1).setFlag(":Seen", true);
+    await game.frames(1);
+    game.setFlag("Test.C", 2);
+    await game.frames(1);
+    game.setFlag("Test.A", 6);
+    await game.frames(2);
+    const said = (p) => game.logs.map((l) => l.text).filter((t) => t.startsWith(p));
+    const all = game.logs.map((l) => l.text).join("\n");
+    assert.deepEqual(said("list "), [`list Test.B 0->1, ${SEEN} 0->1, Test.A 0->5 true`, "list Test.A 5->6 true"], all);
+    assert.deepEqual(said("other "), ["other Test.C 0->2"], all);
+    assert.deepEqual(said("one "), ["one Test.C"], "flagChanged beside it, for its own flag alone");
+    assert.deepEqual(said("refused "), ["refused ArgumentError", "refused ArgumentError", "refused UnknownNameError",
+      "refused ArgumentError", "refused ArgumentError", "refused ArgumentError"], all);
+  },
+};"#,
+    );
+    let r = run_dir(&s, None);
+    assert_eq!(status_of(&r, "a list's changes in one call").status, Status::Passed, "{r:#?}");
+}
+
+/// `longshot/progress` on the fake game: the catalogue, its lists and its texts, the states read at a save's first call, and
+/// `changed` telling only the lines a flag or a placement moved, once a read sees it; beside it, a load's
+/// `items.checksReset` and `storage.save.loaded`'s `playthroughId`.
+#[test]
+fn the_progress_states_follow_the_save_and_tell_their_changes() {
+    let s = Scratch::new("progress-states");
+    s.write(
+        "mod.toml",
+        crate::testing::toml_of(
+            r#"{ "id": "local/p", "name": "P", "version": "0.1.0", "api": "0.1", "runtime": "js",
+  "entry": "src/main.js", "permissions": ["state.read", "items.read", "storage"] }"#,
+        ),
+    );
+    s.write(
+        "src/main.js",
+        r#"import { update } from "longshot/game";
+import { checksReset, granted } from "longshot/items";
+import { catalogue, changed, details, lists, states, text } from "longshot/progress";
+import { save } from "longshot/storage";
+import log from "longshot/log";
+const FALL = "heart.gerudo_valley.waterfall", POE = "chest.hyrule_field.north_poe_chest";
+const { kinds, rewards, areas, stats, needsWords } = lists();
+log.info(`kinds ${kinds.map((k) => k.key).join(",")} ${text(kinds[4].textKey, { language: "en" })} ${rewards.map((r) => r.key).join(",")} ${text(rewards[7].textKey, { language: "fr" })} ${areas[0].key} ${stats.length} ${text(needsWords.find((w) => w.key === "or").textKey, { language: "fr" })}`);
+checksReset.on(() => log.info("reset"));
+granted.on((e) => log.info(`granted ${e.item} ${e.currentSave} ${e.pendingPlaythroughId}`));
+save.loaded.on((e) => log.info(`loaded ${typeof e.playthroughId}`));
+// (asked once the test has given the fake game its maps: the first ask resolves the catalogue's placements)
+let n = 0, ids = null;
+update.on(async () => {
+  ++n;
+  if (n === 2) {
+    log.info(`before ${states()}`);
+    const lines = await catalogue(), d = await details();
+    ids = lines.map((l) => l.id);
+    log.info(`catalogue ${ids.length > 400} ${lines[ids.indexOf(FALL)].placements} ${lines[ids.indexOf(POE)].placements} ${d[ids.indexOf(POE)].test} ${text(POE, { language: "fr" }) !== text(POE, { language: "en" })} ${text("no.such.key")} ${"effects" in lines[0]}`);
+    changed.on((e) => {
+      const mine = e.lines.filter((l) => l.id === FALL || l.id === POE).map((l) => `${l.id} ${l.previous}->${l.state}`);
+      log.info(`changed ${e.lines.length === ids.length ? "all" : "some"} ${mine.join(", ")}`);
+    });
+  }
+  if (n === 6) {
+    const st = states();
+    log.info(`states ${st.length === ids.length} ${st[ids.indexOf(FALL)]} ${st[ids.indexOf(POE)]}`);
+  }
+});"#,
+    );
+    s.write(
+        "test/t.test.js",
+        r#"export default {
+  "states and their changes": async (game, assert) => {
+    // (made-up placements for the two lines' maps, as the player's game would give them: the Poe chest is the second
+    // of its actor there by id; every other map is missing, its lines never done)
+    game.contentData({ placements: {
+      GerudoValley_Adult: [{ id: "00000000000b0001", actor: "Obj_GerudoValley_Heart_Piece" }],
+      HyruleField_Adult: [{ id: "00000000000a0009", actor: "Obj_TBox_A_01" }, { id: "00000000000a0002", actor: "Obj_TBox_A_01" }],
+    } });
+    game.enterMap("test-field");
+    game.saveGame(0);
+    game.loadSlot(0);
+    await game.frames(90);
+    game.setFlag("IsGet.Weapon_Sword_Master", true);
+    game.takeItem("Item_Bomb");
+    await game.frames(90);
+    game.checkPlace("00000000000b0001");
+    game.setFlag("IsTreasureBoxOpen.655369", true);
+    await game.frames(90);
+    // (the slot loaded again: its saved values back, the items' watch told of it, the states told as a whole)
+    game.loadSlot(0);
+    await game.frames(90);
+    const said = (p) => game.logs.map((l) => l.text).filter((t) => t.startsWith(p));
+    const all = game.logs.map((l) => l.text).join("\n");
+    assert.deepEqual(said("before "), ["before null"], "nothing before the placements are resolved: " + all);
+    assert.deepEqual(said("catalogue "), ["catalogue true 00000000000b0001 00000000000a0009 bool IsTreasureBoxOpen.655369 0 true null false"], all);
+    assert.deepEqual(said("kinds "), [
+      "kinds story,quest,minigame,trade,chest,heart,fairy,bean,poe,skulltula Chests item,heart,skulltula,fairy,rupees,dungeon,upgrade,other Tout le reste KokiriForest 5 ou",
+    ], all);
+    assert.deepEqual(said("states "), ["states true available locked"], all);
+    assert.deepEqual(said("changed "), [
+      "changed all heart.gerudo_valley.waterfall null->available, chest.hyrule_field.north_poe_chest null->locked",
+      "changed some chest.hyrule_field.north_poe_chest locked->available",
+      "changed some heart.gerudo_valley.waterfall available->done, chest.hyrule_field.north_poe_chest available->done",
+      "changed all heart.gerudo_valley.waterfall null->available, chest.hyrule_field.north_poe_chest null->locked",
+    ], all);
+    assert.deepEqual(said("reset"), ["reset", "reset"], "the watch's first places, taken as it went on, and the second load's: " + all);
+    assert.deepEqual(said("granted "), ["granted Item_Bomb true null"], "of the playthrough loaded: " + all);
+    assert.ok(said("loaded ").includes("loaded string"), all);
+  },
+};"#,
+    );
+    let r = run_dir(&s, None);
+    assert_eq!(status_of(&r, "states and their changes").status, Status::Passed, "{r:#?}");
+}
+
+#[test]
+fn a_listener_without_its_permission_does_not_keep_the_progress_reads_going() {
+    // (state.read taken back while changed's listener stays: the game must not read for it, else a change made
+    // meanwhile is read and told to no one, and never told once the permission is back)
+    let s = a_mod(
+        "progress-revoked",
+        r#"import { changed } from "longshot/progress";
+import log from "longshot/log";
+const POE = "chest.hyrule_field.north_poe_chest";
+changed.on((e) => {
+  const poe = e.lines.find((l) => l.id === POE);
+  log.info(`changed ${e.lines.length > 400 ? "all" : "some"}` + (poe ? ` poe ${poe.previous}->${poe.state}` : ""));
+});"#,
+        r#"export default {
+  "a change made while the permission is away is told once it is back": async (game, assert) => {
+    game.enterMap("test-field");
+    game.saveGame(0);
+    game.loadSlot(0);
+    await game.frames(120);
+    game.revoke("state.read");
+    await game.frames(10);
+    game.setFlag("IsGet.Weapon_Sword_Master", true);
+    await game.frames(150);
+    game.grant("state.read");
+    await game.frames(150);
+    const said = game.logs.map((l) => l.text).filter((t) => t.startsWith("changed "));
+    assert.deepEqual(said, ["changed all poe null->locked", "changed some poe locked->available"], game.logs.map((l) => l.text).join("\n"));
+  },
+};"#,
+    );
+    let r = run_dir(&s, None);
+    let t = status_of(&r, "a change made while the permission is away is told once it is back");
+    assert_eq!(t.status, Status::Passed, "{r:#?}");
+}
+
 #[test]
 fn songs_played_their_filter_and_a_flag_bound_to_how() {
     let s = a_mod(
@@ -832,6 +1262,91 @@ mount(jsx(Hearts, {}), { surface: "hud", region: "top-left" });"#,
     let r = run_dir(&s, None);
     assert_eq!(status_of(&r, "the HUD").status, Status::Passed, "{r:#?}");
     assert_eq!(status_of(&r, "flags").status, Status::Passed, "{r:#?}");
+}
+
+/// `game.ui.reachable()` goes into a `focusEnter` row to count its controls: a button there that takes no focus (in an
+/// inert Box) is missed though its neighbours are reached, a Slider's value and a List's item are not changed, and the row
+/// is left again.
+#[test]
+fn reachable_counts_the_controls_of_an_enter_row_the_focus_gets_to() {
+    let s = a_mod(
+        "enter-row",
+        r#"import { Box, List, Pressable, Text, Window, mount } from "longshot/ui";
+import { Choice, Field, Slider } from "longshot/ui/kit";
+import { jsx, jsxs } from "longshot/ui/jsx-runtime";
+import log from "longshot/log";
+const button = (name) => jsx(Pressable, { focusKey: name, onPress: () => log.info(name), children: jsx(Text, { children: name }) });
+const changed = () => log.info("changed");
+mount(jsxs(Window, { title: "W", children: [
+  button("over"),
+  jsx(Field, { label: "Row", enter: true, children: [
+    jsx(Choice, { focusKey: "choice", options: ["a", "b"], value: 0, onChange: changed }),
+    jsx(Slider, { focusKey: "slider", min: 0, max: 10, step: 1, value: 5, onChange: changed }),
+    jsx(List, { focusKey: "list", count: 3, itemSize: 20, selected: 0, onChange: changed, style: { size: { width: 80, height: 60 } },
+      render: (i) => jsx(Text, { children: `item ${i}` }) }),
+    jsx(Box, { inert: true, children: button("inert") }),
+    button("last"),
+  ] }),
+  button("under"),
+] }), { open: true });"#,
+        r#"export default {
+  "the row": async (game, assert) => {
+    await game.frames(3);
+    game.ui.click(game.ui.find({ focusKey: "over" }).id);   // (the window given the focus)
+    await game.frames(2);
+    const before = game.logs.length;
+    const { reached, missed } = game.ui.reachable({ focusKeyOnly: true });
+    const keys = (nodes) => nodes.map((n) => n.props.focusKey).sort();
+    assert.deepEqual([keys(reached), keys(missed)], [["choice", "last", "list", "over", "slider", "under"], ["inert"]]);
+    assert.equal(game.ui.focused().entered, null, "the row left");
+    await game.frames(2);
+    assert.equal(game.logs.length, before, "nothing pressed or changed");
+  },
+};"#,
+    );
+    s.write("mod.toml", crate::testing::toml_of(&MANIFEST.replace("\"ui.hud\"", "\"ui.window\"")));
+    let r = run_dir(&s, None);
+    assert_eq!(status_of(&r, "the row").status, Status::Passed, "{r:#?}");
+}
+
+/// The kit's `Link` in a row starts its label where the rows beside it start theirs, in a theme whose spacing is its own
+/// too, and adds no fill to the focused row's.
+#[test]
+fn a_links_label_lines_up_with_the_rows_beside_it_in_any_theme() {
+    let s = a_mod(
+        "link-inset",
+        r#"import { Window, mount } from "longshot/ui";
+import { Choice, Field, Link } from "longshot/ui/kit";
+import { jsx, jsxs } from "longshot/ui/jsx-runtime";
+mount(jsxs(Window, { title: "W", children: [
+  jsx(Link, { label: "A link", focusKey: "link", onPress: () => {} }),
+  jsx(Field, { label: "A choice", children: jsx(Choice, { options: ["a", "b"], value: 0, onChange: () => {} }) }),
+] }), { open: true });"#,
+        r#"export default {
+  "the labels": async (game, assert) => {
+    for (const theme of [0, 1, 2, 3]) {
+      game.ui.theme(theme);
+      await game.frames(40);   // (a theme's colours ease in)
+      const row = game.ui.find({ focusKey: "link" }), link = row.id;
+      const label = game.ui.findAll({ kind: "Text" }, { within: row })[0];
+      assert.equal(game.ui.layout(label.id).x, game.ui.layout("A choice").x, `theme ${theme}: the labels' start`);
+      game.ui.click(link);   // (the window given the focus, then the keys' look)
+      game.ui.nav("up");
+      await game.frames(1);
+      assert.equal(game.ui.focused().control, link, "the link focused");
+      await game.frames(40);
+      assert.equal(game.ui.look(link).background[3], 0, `theme ${theme}: the row's fill alone`);
+    }
+  },
+};"#,
+    );
+    let manifest = MANIFEST
+        .replace("\"ui.hud\"", "\"ui.window\"")
+        .replace("\"settings\":", "\"themes\": [\"themes/tight.theme.toml\"], \"settings\":");
+    s.write("mod.toml", crate::testing::toml_of(&manifest));
+    s.write("themes/tight.theme.toml", "name = \"Tight\"\n[sizes]\nspace = [0, 3, 6, 9, 12, 18, 24, 36, 48]\n");
+    let r = run_dir(&s, None);
+    assert_eq!(status_of(&r, "the labels").status, Status::Passed, "{r:#?}");
 }
 
 /// `notify()` from a script: drawn in the engine's tree, replaced by its key, gone after its time.
@@ -1057,6 +1572,70 @@ mount(jsx(Window, { title: "Dbg", children: jsx(Text, { children: "inside" }) })
     assert_eq!(status_of(&r, "its key toggles the page").status, Status::Passed, "{r:#?}");
 }
 
+/// `game.ui.wheel` turns the mouse wheel as the renderer gives it to the UI: over a node it scrolls the Scroll under
+/// it, a notch's fling gliding about 100 virtual px; a fraction is a touchpad's move, followed at once; with no target it
+/// turns where the pointer was left, and it says why when the pointer is off the picture or the notches are none.
+#[test]
+fn the_wheel_scrolls_the_scroll_under_the_pointer() {
+    let s = a_mod(
+        "wheel",
+        r#"import { Scroll, Text, Window, mount, styles } from "longshot/ui";
+import { jsx } from "longshot/ui/jsx-runtime";
+const st = styles({ box: { size: { height: 200 } } });
+const lines = Array.from({ length: 60 }, (_, i) => jsx(Text, { children: `Line ${i}` }, i));
+mount(jsx(Window, { title: "W", children: jsx(Scroll, { style: st.box, children: lines }) }), { open: true });"#,
+        r#"export default {
+  "the wheel": async (game, assert) => {
+    await game.frames(2);
+    const box = game.ui.find({ kind: "Scroll" });
+    const at = () => game.ui.scroll(box).offset;
+    assert.equal(at(), 0, "at the top");
+    // (two notches over a line of it, given with the next frame: a fling, which glides 100 px a notch)
+    game.ui.wheel("Line 1", 1);
+    game.ui.wheel(null, 1);   // (the same place before the frame: they add up)
+    assert.equal(at(), 0, "nothing until the next frame's present");
+    await game.frames(60);
+    assert.ok(Math.abs(at() - 200) < 1, `two notches down: ${at()}`);
+    // (half a unit where the pointer is: a touchpad's move, 20 px at once, then its glide reckoned over the frame's
+    //  dt (1/60 s): half of half its speed, 15 px more)
+    game.ui.wheel(null, 0.5);
+    await game.frames(1);
+    assert.ok(Math.abs(at() - 220) < 1, `a touchpad's half unit, with the frame that takes it: ${at()}`);
+    await game.frames(60);
+    assert.ok(Math.abs(at() - 235) < 1, `a touchpad's half unit and its glide: ${at()}`);
+    // (up, the default one notch, over the Scroll itself)
+    game.ui.wheel(box, -1);
+    await game.frames(60);
+    assert.ok(Math.abs(at() - 135) < 1, `a notch up: ${at()}`);
+    game.ui.wheel(box, -100);
+    await game.frames(60);
+    assert.equal(at(), 0, "never past the top");
+    // (what it refuses: no notches, not a number, a fraction the UI takes as whole notches, two places in one frame)
+    assert.throws(() => game.ui.wheel(box, 0), /not 0/);
+    assert.throws(() => game.ui.wheel(box, null), /a number/);
+    assert.throws(() => game.ui.wheel(box, 1.0005), /0\.001/);
+    // (more than 0.001 as given, less once in f32, as the UI gets it)
+    assert.throws(() => game.ui.wheel(box, 64.001001), /0\.001/);
+    // (a turn at another place before the frame is refused and moves nothing: the pointer stays where the first
+    //  one turned, and the wheel there adds to it)
+    game.ui.wheel(box, 1);
+    assert.throws(() => game.ui.wheel("Line 1", 1), /another place/);
+    game.ui.wheel(null, 1);
+    await game.frames(60);
+    assert.ok(Math.abs(at() - 200) < 1, `the two turns over the Scroll, the refused one not: ${at()}`);
+    // (the pointer off the picture: moved off it, or a drag that ended there)
+    game.ui.hover(null);
+    assert.throws(() => game.ui.wheel(null), /off the picture/);
+    game.ui.move(game.ui.window("W"), -3000, 0);
+    assert.throws(() => game.ui.wheel(null), /off the picture/);
+  },
+};"#,
+    );
+    s.write("mod.toml", crate::testing::toml_of(&MANIFEST.replace(r#""ui.hud"]"#, r#""ui.hud", "ui.window"]"#)));
+    let r = run_dir(&s, None);
+    assert_eq!(status_of(&r, "the wheel").status, Status::Passed, "{r:#?}");
+}
+
 #[test]
 fn a_test_file_that_does_not_load_is_one_error() {
     let s = a_mod("no-load", "", "export default { oops: () => {} ");
@@ -1146,10 +1725,19 @@ fn examples() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../docs/modding/examples")
 }
 
-/// Every example mod's own tests, on the fake game: each must pass.
-#[test]
-fn every_example_passes_its_tests() {
-    let mut failed = Vec::new();
+/// The tests the examples' own tests and the other system mods' are split into, by the mod (the `k`th of the sorted
+/// folders in shard `k % n`): one game runs at a time in a process, so the mods of one test ran one after another, and
+/// that test was the slowest of all.
+const EXAMPLE_SHARDS: usize = 6;
+const SYSTEM_MOD_SHARDS: usize = 6;
+
+/// Of `dirs`, shard `i`'s of `n` (the `k`th in shard `k % n`).
+fn shard_of(dirs: Vec<PathBuf>, i: usize, n: usize) -> Vec<PathBuf> {
+    dirs.into_iter().enumerate().filter(|(k, _)| k % n == i).map(|(_, d)| d).collect()
+}
+
+/// Every example mod's own tests, on the fake game, shard `i` of [`EXAMPLE_SHARDS`] of them: each must pass.
+fn every_example_passes_its_tests(i: usize) {
     let mut dirs: Vec<PathBuf> = std::fs::read_dir(examples())
         .expect("the examples")
         .flatten()
@@ -1158,104 +1746,422 @@ fn every_example_passes_its_tests() {
         .collect();
     dirs.sort();
     assert!(dirs.len() >= 30, "the examples: {dirs:?}");
-    let mut passed = 0;
+    let dirs = shard_of(dirs, i, EXAMPLE_SHARDS);
+    // (beside the other tests: an example's tests that time their script CPU are TIMED's, run alone by
+    // every_example_passes_its_timed_tests; a read of cpuScale here fails: each example's thread refuses it. The examples
+    // run side by side, a thread each, as every_system_mod_passes_its_tests runs the system mods: a run's state is its
+    // thread's)
+    let untimed = |t: &str| !timed(t);
+    let results: Vec<(Vec<String>, usize)> = std::thread::scope(|scope| {
+        let handles: Vec<_> = dirs
+            .iter()
+            .map(|d| {
+                scope.spawn(move || {
+                    super::cpu_ref::refuse();
+                    let name = d.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    let mut failed = Vec::new();
+                    let mut passed = 0;
+                    match super::run_picked(d, None, false, &mut |_| {}, Some(&untimed)) {
+                        Ok(r) => {
+                            for t in r.tests.iter().filter(|t| t.status.failed()) {
+                                failed.push(format!(
+                                    "{name}: {}: {}: {}",
+                                    t.file,
+                                    t.name,
+                                    t.message.lines().take(8).collect::<Vec<_>>().join(" | ")
+                                ));
+                            }
+                            passed += r.counts().0;
+                        }
+                        Err(e) => failed.push(format!("{name}: {e}")),
+                    }
+                    (failed, passed)
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().expect("an example's test thread")).collect()
+    });
+    let passed: usize = results.iter().map(|r| r.1).sum();
+    let failed: Vec<String> = results.into_iter().flat_map(|r| r.0).collect();
+    assert!(failed.is_empty(), "{passed} passed, {} failed:\n{}", failed.len(), failed.join("\n"));
+}
+
+/// The examples' timed tests (TIMED's), alone, as a COST_TIMED mod's: each must pass, and at least one is found.
+#[test]
+fn every_example_passes_its_timed_tests() {
+    let found = std::cell::Cell::new(0);
+    let pick = |t: &str| {
+        let is = timed(t);
+        found.set(found.get() + usize::from(is));
+        is
+    };
+    let mut failed = Vec::new();
+    let mut dirs: Vec<PathBuf> = std::fs::read_dir(examples())
+        .expect("the examples")
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| api::manifest::file::has(p) && p.join("test").is_dir())
+        .collect();
+    dirs.sort();
     for d in &dirs {
         let name = d.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        match run(d, None, false, &mut |_| {}) {
+        match super::run_picked(d, None, false, &mut |_| {}, Some(&pick)) {
             Ok(r) => {
-                for t in r.tests.iter().filter(|t| t.status.failed()) {
-                    failed.push(format!(
-                        "{name}: {}: {}: {}",
-                        t.file,
-                        t.name,
-                        t.message.lines().take(8).collect::<Vec<_>>().join(" | ")
-                    ));
-                }
-                passed += r.counts().0;
+                failed.extend(r.tests.iter().filter(|t| t.status.failed()).map(|t| {
+                    format!("{name}: {}: {}", t.name, t.message.lines().take(8).collect::<Vec<_>>().join(" | "))
+                }))
             }
             Err(e) => failed.push(format!("{name}: {e}")),
         }
     }
-    assert!(failed.is_empty(), "{passed} passed, {} failed:\n{}", failed.len(), failed.join("\n"));
+    if found.get() == 0 {
+        failed.push("no example test is in TIMED: take its entry out".to_owned());
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
-/// A TypeScript system mod's own tests on the fake game, at least five of them run. A test for each mod, so they run
-/// side by side. `LONGSHOT_COST_REPORT=1`: each cost test's measured ms, its log line, printed passed or not.
-fn system_mod_passes_its_tests(name: &str) {
+/// The system mods whose tests time their own script CPU (cost ceilings times cpuScale, cpu_ref.rs), and the shards
+/// their other tests run in. Such a mod's timed tests (TIMED) are a test of their own, which .config/nextest.toml runs
+/// with the machine to itself; its other tests are split into that many tests, which run beside the rest (the menu's
+/// walk every page and control, minutes in one process). every_system_mod_passes_its_tests leaves these mods out.
+const COST_TIMED: [(&str, usize); 4] = [("menu", 16), ("mod-inspector", 3), ("fps-counter", 4), ("progress", 1)];
+
+/// The tests of COST_TIMED's mods and of the examples that time their own script CPU (they read game.cpuScale), by the
+/// start of their name: a test that reads it in a shard or beside the other examples fails, naming this list.
+const TIMED: [&str; 7] = [
+    "cost: ",
+    "a redraw of 64 bars and the line costs under 0.2 ms of script", // (docs/modding/examples/sparkline)
+    "speed: a tab switched to is drawn whole",
+    "a held scroll, an open dropdown, the pointer moving and typing cost the script almost nothing",
+    "every frame well under the script budget",
+    "cost: opened with many mods",
+    "in play, the corner panel always shown and the marks on, a second's work stays far under a callback's 5 ms",
+];
+
+fn timed(test: &str) -> bool {
+    TIMED.iter().any(|t| test.starts_with(t))
+}
+
+/// The fewest tests a system mod must pass (the floors its own test had before they ran side by side); any other mod at
+/// least one, unless every test of it needs the real game (grass's).
+fn passed_floor(name: &str) -> usize {
+    match name {
+        "menu" | "mods-tab" | "crt" | "colour-vision" | "colour-adjust" | "area-names" | "mod-inspector"
+        | "fps-counter" | "benchmark" | "controller-speaker" | "progress" => 5,
+        "skip-title" => 4,
+        _ => 1,
+    }
+}
+
+/// A system mod's own tests on the fake game: what failed (empty: it passed). `LONGSHOT_COST_REPORT=1`: each cost test's
+/// measured ms, its log line, printed passed or not.
+fn system_mod_failures(dir: &Path) -> Vec<String> {
+    let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    system_mod_picked_failures(dir, None, passed_floor(&name))
+}
+
+/// [`system_mod_failures`] of the tests `pick` takes, `floor` of them at least passed.
+fn system_mod_picked_failures(dir: &Path, pick: Option<&dyn Fn(&str) -> bool>, floor: usize) -> Vec<String> {
     let report = std::env::var_os("LONGSHOT_COST_REPORT").is_some_and(|v| v == "1");
     let mut cost = |l: &str| {
         if l.contains("[test info]") && l.contains(" cost: ") {
             println!("{}", l.trim_start());
         }
     };
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../mods").join(name);
-    let r = run(&dir, None, report, &mut cost).expect("a run");
-    let failed: Vec<String> = r
+    let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let r = match super::run_picked(dir, None, report, &mut cost, pick) {
+        Ok(r) => r,
+        Err(e) => return vec![format!("{name}: {e}")],
+    };
+    let mut failed: Vec<String> = r
         .tests
         .iter()
         .filter(|t| t.status.failed())
         .map(|t| format!("{name}: {}: {}", t.name, t.message.lines().take(12).collect::<Vec<_>>().join(" | ")))
         .collect();
+    if r.tests.is_empty() {
+        failed.push(format!("{name}: no test found"));
+    }
+    // (runner.js skips a test that needs the real game as "real game only": a mod with only those, grass, passes none)
+    let game_only =
+        !r.tests.is_empty() && r.tests.iter().all(|t| t.status == Status::Skipped && t.message == "real game only");
+    if !r.tests.is_empty() && !game_only && r.counts().0 < floor {
+        failed.push(format!("{name}: {} passed, fewer than {floor}: {:?}", r.counts().0, r.counts()));
+    }
+    failed
+}
+
+fn system_mods() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../mods")
+}
+
+/// A COST_TIMED mod's timed tests (TIMED's), alone: each of them it has must pass.
+fn system_mod_timed_tests_pass(name: &str) {
+    let want = std::cell::Cell::new(0);
+    let pick = |t: &str| {
+        let is = timed(t);
+        want.set(want.get() + usize::from(is));
+        is
+    };
+    let mut failed = system_mod_picked_failures(&system_mods().join(name), Some(&pick), 1);
+    if want.get() == 0 {
+        failed.push(format!("{name}: none of its tests is in TIMED: take it out of COST_TIMED"));
+    }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
-    assert!(r.counts().0 >= 5, "{name}: its tests ran: {:?}", r.counts());
 }
 
-/// The Insert menu (`game/mods/menu`): the menu's parity with the C++ menu's every row.
-#[test]
-fn the_menu_passes_its_tests() {
-    system_mod_passes_its_tests("menu");
+/// The known slow tests of COST_TIMED's mods (besides TIMED's), by the start of their name, with their rough time in
+/// ms (a dev PC's, Cargo.toml's opt-levels); any other counts SHARD_COST_DEFAULT. The shards are split by these costs,
+/// not by count: a slow test dealt into a shard with its share of the others made that shard the slowest test of all.
+/// A test missing here only unbalances the shards, it never drops out of them.
+const SHARD_COST: [(&str, &str, u32); 14] = [
+    ("menu", "search: finds mods and what they hold", 2_500),
+    ("menu", "every tab and page: the keys light a labelled row whole", 6_000),
+    ("menu", "a section's title clicked toggles it", 3_300),
+    ("menu", "compact: the card is a quarter of the screen wide", 3_300),
+    ("menu", "layout: every tab draws its rows", 2_700),
+    ("menu", "keys and pad reach every control of every tab and page", 1_900),
+    ("menu", "layout: every page a link opens draws its rows", 1_850),
+    ("menu", "the Keyboard and Controller pages", 1_600),
+    ("menu", "each tab and sub-page keeps its own scroll", 1_500),
+    ("menu", "Page Up and Page Down go by sections", 1_350),
+    ("menu", "a tab or page switched to is the page before", 1_200),
+    ("menu", "every page a link opens has the header", 1_150),
+    ("fps-counter", "every text whole in its Canvas", 13_000),
+    ("fps-counter", "the graph's columns by their frames' times", 1_150),
+];
+const SHARD_COST_DEFAULT: u32 = 300;
+
+fn shard_cost(name: &str, test: &str) -> u32 {
+    SHARD_COST.iter().find(|(m, t, _)| *m == name && test.starts_with(t)).map_or(SHARD_COST_DEFAULT, |c| c.2)
 }
 
-/// The Mods tab (`game/mods/mods-tab`): its lines and edits.
-#[test]
-fn the_mods_tab_passes_its_tests() {
-    system_mod_passes_its_tests("mods-tab");
+/// Each test's shard among `n`, by cost: the costliest first, each into the shard with the least so far (the lowest
+/// such): the same for every shard's run, since it depends on the names alone.
+fn shards_by_cost(name: &str, tests: &[String], n: usize) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..tests.len()).collect();
+    order.sort_by_key(|&k| std::cmp::Reverse(shard_cost(name, &tests[k])));
+    let (mut load, mut of) = (vec![0u64; n], vec![0; tests.len()]);
+    for k in order {
+        let s = (0..n).min_by_key(|&s| load[s]).expect("a shard");
+        load[s] += u64::from(shard_cost(name, &tests[k]));
+        of[k] = s;
+    }
+    of
 }
 
-/// The system mods that were Rust: the effects, rows and options lines the Rust mods made.
-#[test]
-fn the_crt_filter_passes_its_tests() {
-    system_mod_passes_its_tests("crt");
+/// Shard `i` of a COST_TIMED mod's other tests (of those TIMED leaves, [`shards_by_cost`]'s `i`th), beside the other
+/// tests: a read of cpuScale fails there. Each shard must pass at least one, and the shards together the mod's floor.
+fn system_mod_shard_passes(name: &str, i: usize) {
+    let n = COST_TIMED.iter().find(|(m, _)| *m == name).map(|(_, n)| *n).expect("a COST_TIMED mod");
+    super::cpu_ref::refuse();
+    let dir = system_mods().join(name);
+    // (the names first, in a run that picks none)
+    let names = std::cell::RefCell::new(Vec::new());
+    let list = |t: &str| {
+        if !timed(t) {
+            names.borrow_mut().push(t.to_owned());
+        }
+        false
+    };
+    let listed = super::run_picked(&dir, None, false, &mut |_| {}, Some(&list));
+    let names = names.into_inner();
+    let mine: std::collections::HashSet<&str> =
+        shards_by_cost(name, &names, n).iter().zip(&names).filter(|(s, _)| **s == i).map(|(_, t)| t.as_str()).collect();
+    let pick = |t: &str| mine.contains(t);
+    let mut failed = system_mod_picked_failures(&dir, Some(&pick), 1);
+    if let Err(e) = listed {
+        failed.push(format!("{name}: listing its tests: {e}"));
+    }
+    // (the shards' floors together: at least the mod's own, with as many shards as tests at least)
+    let floor = passed_floor(name);
+    if names.len() < floor.max(n) {
+        failed.push(format!("{name}: {} tests besides TIMED's, fewer than {}", names.len(), floor.max(n)));
+    }
+    // (a renamed test's cost line would be stale unseen)
+    for (_, t, _) in SHARD_COST.iter().filter(|c| c.0 == name) {
+        if !names.iter().any(|x| x.starts_with(t)) {
+            failed.push(format!("{name}: no test starts with SHARD_COST's {t:?}: rename or drop it"));
+        }
+    }
+    // (two tests of one name would both be picked by the shard of either)
+    let unique: std::collections::HashSet<&String> = names.iter().collect();
+    if unique.len() != names.len() {
+        failed.push(format!("{name}: two of its tests have one name"));
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
+/// The cost split deals every test to exactly one shard, none empty, and keeps a slow test apart from the others.
 #[test]
-fn colour_vision_passes_its_tests() {
-    system_mod_passes_its_tests("colour-vision");
+fn the_shards_by_cost_cover_each_test_once() {
+    for (name, n) in COST_TIMED {
+        let mut tests: Vec<String> = (0..40).map(|k| format!("test {k}")).collect();
+        tests.extend(SHARD_COST.iter().filter(|c| c.0 == name).map(|c| format!("{} (and more)", c.1)));
+        let of = shards_by_cost(name, &tests, n);
+        assert_eq!(of.len(), tests.len());
+        for s in 0..n {
+            assert!(of.contains(&s), "{name}: shard {s} empty");
+        }
+        assert!(of.iter().all(|&s| s < n));
+    }
+    // (the heaviest alone in its shard when the rest fill the others)
+    let tests: Vec<String> =
+        ["search: finds mods and what they hold", "a", "b", "c"].iter().map(|t| (*t).to_owned()).collect();
+    let of = shards_by_cost("menu", &tests, 2);
+    assert!(of[1..].iter().all(|&s| s != of[0]), "{of:?}");
 }
 
-#[test]
-fn area_names_passes_its_tests() {
-    system_mod_passes_its_tests("area-names");
+/// Every other system mod's own tests (`game/mods/<mod>/test/`), on the fake game, side by side, shard `i` of
+/// [`SYSTEM_MOD_SHARDS`] of them: each must pass (tests that need the real game are skipped).
+fn every_system_mod_passes_its_tests(i: usize) {
+    let mut dirs: Vec<PathBuf> = std::fs::read_dir(system_mods())
+        .expect("game/mods")
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| api::manifest::file::has(p) && p.join("test").is_dir())
+        .collect();
+    dirs.sort();
+    // (the count of game/mods' folders with a test/ when this was written: a mod's tests can't drop out unseen)
+    assert!(dirs.len() >= 23, "the system mods with tests: {dirs:?}");
+    for (name, _) in COST_TIMED {
+        assert!(dirs.iter().any(|d| d.ends_with(name)), "{name}: no game/mods/{name}/test (COST_TIMED)");
+    }
+    dirs.retain(|d| !COST_TIMED.iter().any(|(n, _)| d.ends_with(n)));
+    let dirs = shard_of(dirs, i, SYSTEM_MOD_SHARDS);
+    let failed: Vec<String> = std::thread::scope(|scope| {
+        let handles: Vec<_> = dirs
+            .iter()
+            .map(|d| {
+                scope.spawn(move || {
+                    super::cpu_ref::refuse();
+                    system_mod_failures(d)
+                })
+            })
+            .collect();
+        handles.into_iter().flat_map(|h| h.join().expect("a mod's test thread")).collect()
+    });
+    assert!(failed.is_empty(), "{} failed:\n{}", failed.len(), failed.join("\n"));
 }
 
-/// The mod inspector: its window over stand-ins' numbers (`game.fakeMod`, `game.modStats`, `game.controls`).
+/// The Insert menu (`game/mods/menu`): its cost tests, alone.
 #[test]
-fn the_mod_inspector_passes_its_tests() {
-    system_mod_passes_its_tests("mod-inspector");
+fn the_menu_passes_its_timed_tests() {
+    system_mod_timed_tests_pass("menu");
 }
 
-/// The FPS counter: its levels over the fake renderer's statistics (`game.frameStats`).
+/// The mod inspector's cost test, alone.
 #[test]
-fn the_fps_counter_passes_its_tests() {
-    system_mod_passes_its_tests("fps-counter");
+fn the_mod_inspector_passes_its_timed_tests() {
+    system_mod_timed_tests_pass("mod-inspector");
 }
 
-/// Skip title screen (`game/mods/skip-title`) passes its own tests on the fake game: its rows, the skip asked for only
-/// with the row on, and the row turned off with no save.
+/// The FPS counter's cost test, alone.
 #[test]
-fn skip_title_passes_its_tests() {
-    let r = run(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../mods/skip-title"), None, false, &mut |_| {})
+fn the_fps_counter_passes_its_timed_tests() {
+    system_mod_timed_tests_pass("fps-counter");
+}
+
+/// Progress's cost test (a second's work of the corner panel and the labels), alone.
+#[test]
+fn the_progress_passes_its_timed_tests() {
+    system_mod_timed_tests_pass("progress");
+}
+
+/// COST_TIMED's shards, a test each: the menu's parity with the C++ menu's every row, the mod inspector's window over
+/// stand-ins' numbers (`game.fakeMod`, `game.modStats`, `game.controls`), the FPS counter's levels over the fake
+/// renderer's statistics (`game.frameStats`), Progress's window, corner panel and labels over `longshot/progress`.
+macro_rules! shards {
+    ($($test:ident: $name:literal, $i:literal;)*) => {$(
+        #[test]
+        fn $test() {
+            system_mod_shard_passes($name, $i);
+        }
+    )*};
+}
+
+shards! {
+    the_menu_passes_its_tests_0: "menu", 0;
+    the_menu_passes_its_tests_1: "menu", 1;
+    the_menu_passes_its_tests_2: "menu", 2;
+    the_menu_passes_its_tests_3: "menu", 3;
+    the_menu_passes_its_tests_4: "menu", 4;
+    the_menu_passes_its_tests_5: "menu", 5;
+    the_menu_passes_its_tests_6: "menu", 6;
+    the_menu_passes_its_tests_7: "menu", 7;
+    the_menu_passes_its_tests_8: "menu", 8;
+    the_menu_passes_its_tests_9: "menu", 9;
+    the_menu_passes_its_tests_10: "menu", 10;
+    the_menu_passes_its_tests_11: "menu", 11;
+    the_menu_passes_its_tests_12: "menu", 12;
+    the_menu_passes_its_tests_13: "menu", 13;
+    the_menu_passes_its_tests_14: "menu", 14;
+    the_menu_passes_its_tests_15: "menu", 15;
+    the_mod_inspector_passes_its_tests_0: "mod-inspector", 0;
+    the_mod_inspector_passes_its_tests_1: "mod-inspector", 1;
+    the_mod_inspector_passes_its_tests_2: "mod-inspector", 2;
+    the_fps_counter_passes_its_tests_0: "fps-counter", 0;
+    the_fps_counter_passes_its_tests_1: "fps-counter", 1;
+    the_fps_counter_passes_its_tests_2: "fps-counter", 2;
+    the_fps_counter_passes_its_tests_3: "fps-counter", 3;
+    the_progress_passes_its_tests_0: "progress", 0;
+}
+
+/// The examples' and the other system mods' shards, a test each.
+macro_rules! mod_shards {
+    ($($test:ident: $f:ident, $i:literal;)*) => {$(
+        #[test]
+        fn $test() {
+            $f($i);
+        }
+    )*};
+}
+
+mod_shards! {
+    every_example_passes_its_tests_0: every_example_passes_its_tests, 0;
+    every_example_passes_its_tests_1: every_example_passes_its_tests, 1;
+    every_example_passes_its_tests_2: every_example_passes_its_tests, 2;
+    every_example_passes_its_tests_3: every_example_passes_its_tests, 3;
+    every_example_passes_its_tests_4: every_example_passes_its_tests, 4;
+    every_example_passes_its_tests_5: every_example_passes_its_tests, 5;
+    every_system_mod_passes_its_tests_0: every_system_mod_passes_its_tests, 0;
+    every_system_mod_passes_its_tests_1: every_system_mod_passes_its_tests, 1;
+    every_system_mod_passes_its_tests_2: every_system_mod_passes_its_tests, 2;
+    every_system_mod_passes_its_tests_3: every_system_mod_passes_its_tests, 3;
+    every_system_mod_passes_its_tests_4: every_system_mod_passes_its_tests, 4;
+    every_system_mod_passes_its_tests_5: every_system_mod_passes_its_tests, 5;
+}
+
+/// Every shard of COST_TIMED is a test above: a mod's shards can't grow unseen past its tests.
+#[test]
+fn every_shard_is_a_test() {
+    let src = include_str!("tests.rs");
+    for (name, n) in COST_TIMED {
+        let ours = src.matches(&format!(": \"{name}\", ")).count();
+        assert_eq!(ours, n, "{name}: {n} shards in COST_TIMED, {ours} in shards!");
+    }
+    for (f, n) in
+        [("every_example_passes_its_tests", EXAMPLE_SHARDS), ("every_system_mod_passes_its_tests", SYSTEM_MOD_SHARDS)]
+    {
+        // (each of the shards 0..n registered once: a shard missing or twice drops its mods' tests unseen)
+        let ours = src.matches(&format!(": {f}, ")).count();
+        assert_eq!(ours, n, "{f}: {n} shards, {ours} in mod_shards!");
+        for i in 0..n {
+            let at = src.matches(&format!(": {f}, {i};")).count();
+            assert_eq!(at, 1, "{f}: shard {i} {at} times in mod_shards!");
+        }
+    }
+}
+
+/// The pause menu button (`game/mods/menu-button`): its text in the game's language (#3735).
+#[test]
+fn the_pause_menu_button_passes_its_tests() {
+    let r = run(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../mods/menu-button"), None, false, &mut |_| {})
         .expect("a run");
     let failed: Vec<String> =
         r.tests.iter().filter(|t| t.status.failed()).map(|t| format!("{}: {}", t.name, t.message)).collect();
     assert!(failed.is_empty(), "{}", failed.join("\n"));
-    assert!(r.counts().0 >= 4, "its tests ran: {:?}", r.counts());
-}
-
-/// Controller speaker (`game/mods/controller-speaker`) passes its own tests on the fake game.
-#[test]
-fn controller_speaker_passes_its_tests() {
-    system_mod_passes_its_tests("controller-speaker");
+    assert_eq!(r.counts().0, 2, "its tests ran: {:?}", r.counts());
 }
 
 /// The test of a made-up mod (`dir`'s mod.toml and src/main.js beside its other files) run alone: it must pass.
@@ -1535,10 +2441,12 @@ fn a_grant_with_show_puts_up_the_pickup_window_one_at_a_time() {
     );
     s.write(
         "src/main.js",
-        r#"import { grant, held } from "longshot/items";
+        r#"import { grant, granted, held } from "longshot/items";
 import log from "longshot/log";
 import settings, { changed } from "longshot/settings";
 import { save } from "longshot/storage";
+// (a listener, so items.read alone keeps the items watched once items.grant is taken back)
+granted.on(() => {});
 const give = (list) => {
   for (const item of list.split(" "))
     void grant(item.replace("!", ""), { count: 2, show: !item.endsWith("!") }).catch(() => {});
@@ -1948,6 +2856,422 @@ fn game_give_takes_the_mod_s_own_item() {
     s.write("src/content.js", r#"import { item } from "longshot/content"; item({ id: "Seven", from: "Item_Test" });"#);
     let r = run_dir(&s, None);
     let t = status_of(&r, "its own item");
+    assert_eq!(t.status, Status::Passed, "{t:?}");
+}
+
+/// A content module reads the mod's settings, as in the game (`settings.get` in it is no ContextError), and its stage
+/// runs at a game's start: a later start (`game.fresh()`) runs it again when a setting marked `restart` changed, and
+/// keeps what it declared otherwise (docs/modding/content.md: what it declares is kept by its files and its restart
+/// settings), a setting it reads that is not marked restart too. As the game's loader: a setting the test gives before
+/// the start is the player's stored value; at a new game's start a save's setting and a run's have their defaults; a
+/// module that threw, or a start without a permission the mod requires, keeps nothing (the next game's start runs it
+/// again, and its declarations are gone from the mod's names); a start in the same game (turnOff, turnOn) does not.
+#[test]
+fn the_content_module_reads_its_settings_and_runs_again_when_a_restart_setting_changed() {
+    let s = a_mod(
+        "content-settings",
+        r#"import { update } from "longshot/game";
+import { read } from "longshot/content";
+import log from "longshot/log";
+import settings from "longshot/settings";
+let n = 0;
+update.on(() => {
+  if (++n === 1) {
+    log.info(`heart_protection ${settings.get("system/cheats:heart_protection")}`);
+    log.info(`movement_speed ${settings.get("system/cheats:movement_speed")}`);
+  }
+  if (n !== 2) return;
+  // (an own id the mod declared reads its game name's row, none here; one it did not is read as it is written)
+  read.row("ActorInfo", ":Seed1").then((row) => log.info(row === null ? "Seed1 declared" : "Seed1 not declared"), () => {});
+});"#,
+        r#"const ids = (game) => Object.keys(game.content.names).sort().join(",");
+const said = (game, text) => game.logs.some((l) => l.text === text);
+export default {
+  "content reads settings": async (game, assert) => {
+    game.enterMap("test-field");
+    await game.frames(1);
+    assert.equal(game.content.error, null);
+    assert.equal(ids(game), "Mode1,Pick1,Seed1,Warn1");
+    game.setSetting("seed", 3);
+    game.setSetting("warn_at", 5);
+    await game.frames(1);
+    assert.equal(ids(game), "Mode1,Pick1,Seed1,Warn1", "the stage runs at the game's start only");
+    game.fresh().enterMap("test-field");
+    await game.frames(1);
+    assert.equal(game.content.error, null);
+    assert.equal(ids(game), "Mode1,Pick1,Seed3,Warn5", "a restart setting changed: the module ran again");
+    game.setSetting("warn_at", 7);
+    await game.frames(1);
+    game.fresh().enterMap("test-field");
+    await game.frames(1);
+    assert.equal(ids(game), "Mode1,Pick1,Seed3,Warn5", "no restart setting changed: what it declared is kept");
+  },
+  "a setting given before the start": async (game, assert) => {
+    game.setSetting("seed", 2);
+    game.enterMap("test-field");
+    await game.frames(1);
+    assert.equal(game.content.error, null);
+    assert.equal(ids(game), "Mode1,Pick1,Seed2,Warn1", "the player's stored value, read at the stage");
+    assert.equal(game.setting("seed"), 2);
+  },
+  "a new game's start: a save's setting and a run's at their defaults": async (game, assert) => {
+    game.enterMap("test-field");
+    await game.frames(2);
+    game.setSetting("pick", 4);
+    game.setSetting("mode", 6);
+    game.setSetting("seed", 3);
+    await game.frames(1);
+    assert.equal(game.setting("pick"), 4, "set in play");
+    game.fresh().enterMap("test-field");
+    await game.frames(1);
+    assert.equal(ids(game), "Mode1,Pick1,Seed3,Warn1", "the module ran again, at the title: no save open, a new run");
+  },
+  "a module that threw keeps nothing, and runs again at the next game's start": async (game, assert) => {
+    game.contentData({ tables: { ActorInfo: [{ __RowId: ":Seed1" }] } });
+    game.enterMap("test-field");
+    await game.frames(3);
+    assert.ok(said(game, "Seed1 declared"), JSON.stringify(game.logs.map((l) => l.text)));
+    game.setSetting("seed", 3);
+    game.setSetting("warn_at", 9);
+    game.fresh().enterMap("test-field");
+    await game.frames(3);
+    assert.match(game.content.error, /no warn 9/);
+    assert.ok(said(game, "Seed1 not declared"), "its earlier declarations are gone");
+    game.setSetting("warn_at", 2);
+    game.fresh().enterMap("test-field");
+    await game.frames(1);
+    assert.equal(game.content.error, null, "a setting not marked restart changed: the module that threw ran again");
+    assert.equal(ids(game), "Mode1,Pick1,Seed3,Warn2");
+  },
+  "a required permission revoked: no content; granted again: it runs": async (game, assert) => {
+    game.enterMap("test-field");
+    await game.frames(1);
+    assert.equal(ids(game), "Mode1,Pick1,Seed1,Warn1");
+    game.fresh().revoke("content.read").enterMap("test-field");
+    await game.frames(1);
+    assert.match(game.content.error ?? "", /content\.read/, "it waits for the grant, its module not run");
+    game.fresh().enterMap("test-field");
+    await game.frames(1);
+    assert.equal(game.content.error, null);
+    assert.equal(ids(game), "Mode1,Pick1,Seed1,Warn1");
+  },
+  "a system mod's run setting given before the start is kept at the new game's start": async (game, assert) => {
+    const cheats = game.systemMod("cheats");
+    cheats.setSetting("heart_protection", true);
+    game.enterMap("test-field");
+    await game.frames(2);
+    assert.ok(said(game, "heart_protection true"), "the first start");
+    game.fresh().enterMap("test-field");
+    cheats.setSetting("heart_protection", true);
+    await game.frames(2);
+    assert.ok(said(game, "heart_protection true"), "after fresh()");
+  },
+  "a system mod's setting given before the start reads as given (cheats' movement_speed)": async (game, assert) => {
+    game.systemMod("cheats").setSetting("movement_speed", 2);
+    game.enterMap("test-field");
+    await game.frames(2);
+    assert.ok(said(game, "movement_speed 2"), JSON.stringify(game.logs.map((l) => l.text)));
+  },
+  "started switched off and turned on: a system mod's run setting given before the start is kept": async (game, assert) => {
+    game.systemMod("cheats").setSetting("movement_speed", 2);
+    game.switches["local/t"] = false;
+    game.enterMap("test-field");
+    await game.frames(1);
+    await game.turnOn();
+    await game.frames(2);
+    assert.ok(said(game, "movement_speed 2"), JSON.stringify(game.logs.map((l) => l.text)));
+  },
+  "a setting given after fresh() is refused at once when it is no setting or not one of its values": async (game, assert) => {
+    game.enterMap("test-field");
+    await game.frames(1);
+    game.fresh().enterMap("test-field");
+    assert.throws(() => game.setSetting("no_such", 1), /not one of/, "the mod's, no such setting");
+    assert.throws(() => game.setSetting("seed", "five"), /not one of/, "the mod's, not one of its values");
+    const cheats = game.systemMod("cheats");
+    assert.throws(() => cheats.setSetting("movement_speed", "fast"), /not one of/, "a system mod's");
+    cheats.setSetting("movement_speed", 2);
+    await game.frames(2);
+    assert.ok(said(game, "movement_speed 2"), "a good one is still set at the new game's start");
+  },
+  "turned off and on in the same game: the stage is not run again": async (game, assert) => {
+    game.enterMap("test-field");
+    await game.frames(1);
+    await game.turnOff();
+    game.setSetting("seed", 5);
+    await game.turnOn();
+    await game.frames(1);
+    assert.equal(ids(game), "Mode1,Pick1,Seed1,Warn1", "the game's start only: a restart setting waits for it");
+    game.fresh().enterMap("test-field");
+    await game.frames(1);
+    assert.equal(ids(game), "Mode1,Pick1,Seed5,Warn1");
+  },
+};"#,
+    );
+    let manifest = r#"{ "id": "local/t", "name": "T", "version": "0.1.0", "api": "0.1", "runtime": "js",
+  "entry": "src/main.js", "content": "src/content.js", "multiplayer": "all",
+  "permissions": ["state.read", "content.add", "content.read", "settings.read"], "dependencies": ["system/cheats"],
+  "reads": ["system/cheats:heart_protection", "system/cheats:movement_speed"],
+  "settings": [
+    { "id": "warn_at", "type": "slider", "label": "Warn at", "min": 1, "max": 10, "step": 1, "default": 1 },
+    { "id": "seed", "type": "slider", "label": "Seed", "min": 1, "max": 10, "step": 1, "default": 1, "restart": true },
+    { "id": "pick", "type": "slider", "label": "Pick", "min": 1, "max": 10, "step": 1, "default": 1, "scope": "save" },
+    { "id": "mode", "type": "slider", "label": "Mode", "min": 1, "max": 10, "step": 1, "default": 1, "store": "run" }
+  ] }"#;
+    s.write("mod.toml", crate::testing::toml_of(manifest));
+    s.write(
+        "src/content.js",
+        r#"import { item } from "longshot/content";
+import settings from "longshot/settings";
+if (settings.get("warn_at") === 9) throw new Error("no warn 9");
+for (const k of ["seed", "warn_at", "pick", "mode"]) {
+  const name = k === "warn_at" ? "Warn" : k[0].toUpperCase() + k.slice(1);
+  item({ id: `${name}${settings.get(k)}`, from: "Item_Test" });
+}"#,
+    );
+    let r = run_dir(&s, None);
+    let failed: Vec<String> =
+        r.tests.iter().filter(|t| t.status != Status::Passed).map(|t| format!("{}: {}", t.name, t.message)).collect();
+    assert_eq!(r.tests.len(), 10, "{r:#?}");
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// `content.read` answers with the content stage's layers over the test's `contentData`, as the game reads the files
+/// the mods' layers serve (docs/modding/content.md, "Testing in the fake game"): a placement `change()`d, a new actor's
+/// rows and components (its copied actor's, changed), a changed game actor's own rows and components.
+#[test]
+fn content_reads_see_the_content_stage_s_changes_rows_and_components() {
+    let s = a_mod(
+        "content-layers",
+        r#"import { update } from "longshot/game";
+import { read } from "longshot/content";
+import log from "longshot/log";
+let n = 0;
+update.on(async () => {
+  if (++n !== 2) return;
+  const places = await read.placements("Map_A", { param: "Drop__DropActor" });
+  const said = (ps) => ps.map((p) => [p.id.slice(-2), p.actor, p.params.Drop__DropActor].join(" ")).join(", ");
+  log.info(`read places ${said(places)}`);
+  log.info(`read pots ${said(await read.placements("Map_A", { actor: "Obj_Pot" }))}`);
+  const others = (await read.placements("Map_A")).filter((p) => ["c2", "c3"].includes(p.id.slice(-2)));
+  log.info(`read others ${JSON.stringify(others.map((p) => ({ id: p.id.slice(-2), actor: p.actor, params: p.params })))}`);
+  const reads = {
+    redLife: read.component(":Red", "Life"),
+    redInfo: read.row("ActorInfo", ":Red"),
+    redGame: read.row("GameActorInfo", ":Red"),
+    keeseLife: read.component("Enemy_Keese", "LifeRef"),
+    keeseInfo: read.row("ActorInfo", "Enemy_Keese"),
+    octorokLife: read.component("Enemy_Octorok", "Life"),
+    octorokInfo: read.row("ActorInfo", "Enemy_Octorok"),
+    halfLife: read.component(":Half", "Life"),
+    badLife: read.component(":Bad", "Life"),
+    goneLife: read.component(":Gone", "Life"),
+    blueInfo: read.row("ActorInfo", ":Blue"),
+    batInfo: read.row("ActorInfo", ":Bat"),
+    deepInfo: read.row("ActorInfo", ":Deep"),
+    slashLife: read.component(":Slash", "Life"),
+    fracLife: read.component(":Frac", "Life"),
+    clampLife: read.component(":Clamp", "Life"),
+    zoraLife: read.component("Enemy_Zora", "Life"),
+    zedLife: read.component(":Zed", "Life"),
+    lendLife: read.component(":Lend", "Life"),
+    dropLife: read.component(":Drop", "Life"),
+    emptyLife: read.component(":Empty", "Life"),
+    escLife: read.component(":Esc", "Life"),
+    oddLife: read.component("Enemy_Odd", "LifeRef"),
+    oddFlag: read.component("Enemy_Odd", "Flag"),
+    twinRef: read.component("Enemy_Twin", "LifeRef"),
+    twinLife: read.component("Enemy_Twin", "Life"),
+  };
+  for (const [k, p] of Object.entries(reads)) log.info(`read ${k} ${JSON.stringify(await p)}`);
+  log.info("read done");
+});"#,
+        r#"const FILE = "Banc/TestMap/Map_A_Dynamic.bcett.byml.zs";
+const OTHER = "Banc/TestMap/Map_A_Static.bcett.byml.zs";
+export default {
+  "layered reads": async (game, assert) => {
+    game.contentData({
+      tables: {
+        ActorInfo: [
+          { __RowId: "Enemy_Octorok", ActorName: "Enemy_Octorok", Speed: 1, Weight: 3 },
+          { __RowId: "Enemy_Keese", Speed: 2 },
+        ],
+        GameActorInfo: [{ __RowId: "Enemy_Octorok", Anims: [{ Frame: 1 }, { Frame: 9 }] }],
+      },
+      components: {
+        Enemy_Octorok: { LifeRef: { LifeParameters: { MaxLife: 4, Regen: 0, Kind: "strong" } } },
+        Enemy_Keese: { LifeRef: { LifeParameters: { MaxLife: 1 } } },
+        Enemy_Big: { LifeRef: { LifeParameters: { MaxLife: 2000000000 } } },
+        Enemy_Zora: { LifeRef: { LifeParameters: { MaxLife: 3 } } },
+        Enemy_Tilde: { LifeRef: { LifeParameters: { "A/B": 1, "C~D": 2 } } },
+        Enemy_Odd: { LifeRef: { LifeParameters: { MaxLife: 7 } }, Flag: 3 },
+        Enemy_Twin: { Life: 3, LifeRef: { LifeParameters: { MaxLife: 8 } } },
+      },
+      placements: { Map_A: [
+        { id: "00000000000000a1", actor: "Obj_Chest", file: FILE, params: { Drop__DropActor: "Item_One" } },
+        { id: "00000000000000b1", actor: "Obj_Chest", file: FILE, params: { Drop__DropActor: "Item_Two" } },
+        { id: "00000000000000a1", actor: "Obj_Chest", file: OTHER, params: { Drop__DropActor: "Item_Three" } },
+        { id: "00000000000000c2", actor: "Obj_Grass", file: FILE, params: { Scale: 0.123456789, Big: 2 ** 40 } },
+        { id: "00000000000000c3", actor: "Obj_Rock", file: FILE },
+      ] },
+    });
+    game.enterMap("test-field");
+    await game.waitFor(() => game.logs.some((l) => l.text === "read done"), 60);
+    assert.equal(game.content.error, null);
+    const red = game.content.names.Red;
+    const line = (k) => game.logs.find((l) => l.text.startsWith(`read ${k} `)).text.slice(`read ${k} `.length);
+    const said = (k) => JSON.parse(line(k));
+    assert.equal(line("places"), "a1 Obj_Pot Item_Two, b1 Obj_Chest Item_Two, a1 Obj_Chest Item_Three",
+      "change(): its actor and parameter, in its file only; a number set into a text parameter refused, as the game");
+    assert.equal(line("pots"), "a1 Obj_Pot Item_Two", "the actor filter reads the changed actor");
+    assert.deepEqual(said("redLife"), { LifeParameters: { MaxLife: 12, Regen: 0, Kind: "strong" } },
+      "a new actor's component: its copy's, changed");
+    assert.deepEqual(said("redInfo"), { __RowId: red, ActorName: red, Speed: 7, Weight: { $mul: 2 } },
+      "a new actor's row: its copy's, its ActorName its own, set (a relative value is put in a row as it is)");
+    assert.deepEqual(said("redGame"), { __RowId: red, Anims: [{ Frame: 1 }, { Frame: 3 }] }, "a path into the row");
+    assert.deepEqual(said("keeseLife"), { LifeParameters: { MaxLife: 2 } }, "a changed game actor's component, $mul");
+    assert.deepEqual(said("keeseInfo"), { __RowId: "Enemy_Keese", Speed: 5 }, "a changed game actor's row");
+    assert.deepEqual(said("octorokLife"), { LifeParameters: { MaxLife: 4, Regen: 0, Kind: "strong" } }, "the copied actor: as it was");
+    assert.deepEqual(said("octorokInfo"), { __RowId: "Enemy_Octorok", ActorName: "Enemy_Octorok", Speed: 1, Weight: 3 });
+    assert.equal(line("halfLife"), '{"LifeParameters":{"Kind":"strong","MaxLife":6,"Regen":0}}',
+      "$mul on a whole number: 5.5 rounded away from zero, a whole number still");
+    assert.equal(said("badLife"), null, "$mul on a text refuses the op, and the actor's pack is not made");
+    assert.equal(said("goneLife"), null, "$add where there is nothing refuses the pack too");
+    assert.equal(said("blueInfo"), null, "a row copied from a row the table lacks is not added");
+    assert.deepEqual(said("batInfo"), { __RowId: game.content.names.Bat, Speed: 5, Weight: 1 },
+      "a row copied from one changed before it: as the table is at that point of the patch");
+    assert.equal(said("deepInfo"), null, "a copied row whose override goes through a number is not added");
+    assert.deepEqual(said("slashLife"), { LifeParameters: { Kind: "strong", MaxLife: 9, Regen: 0 } }, "a path's leading /");
+    assert.equal(said("fracLife"), null, "a fraction set into a whole number refuses the pack");
+    assert.deepEqual(said("clampLife"), { LifeParameters: { MaxLife: 2147483647 } }, "$mul clamped to an int's range");
+    assert.deepEqual(said("zoraLife"), { LifeParameters: { MaxLife: 30 } });
+    assert.deepEqual(said("zedLife"), { LifeParameters: { MaxLife: 3 } },
+      "a pack made before its donor's change (its spec's file first) copies the donor as it was");
+    assert.equal(said("lendLife"), null, "a component added from an actor that lacks it refuses the whole pack");
+    assert.equal(said("dropLife"), null, "a reference removed that the actor lacks refuses the whole pack");
+    assert.equal(said("emptyLife"), null, "a component line without its patch refuses the pack");
+    assert.deepEqual(said("escLife"), { LifeParameters: { "A/B": 5, "C~D": 6 } }, "a path's ~1 and ~0 are / and ~");
+    assert.deepEqual(said("oddLife"), { LifeParameters: { MaxLife: 7 } }, "a fixture actor with a component no pack holds");
+    assert.equal(said("oddFlag"), 3, "that component as the test gave it");
+    assert.deepEqual(said("twinRef"), { LifeParameters: { MaxLife: 8 } }, "a component by its exact key first");
+    assert.equal(said("twinLife"), 3, "and the other of the same stem by its own");
+    assert.deepEqual(said("others"), [
+      { id: "c2", actor: "Obj_Grass", params: { Scale: 0.123456789, Big: 2 ** 40 } },
+      { id: "c3", actor: "Obj_Rock" },
+    ], "placements of the changed file that no change names: as the test gave them");
+  },
+};"#,
+    );
+    s.write(
+        "mod.toml",
+        crate::testing::toml_of(
+            &MANIFEST
+                .replace("\"ui.hud\"", "\"content.add\", \"content.read\"")
+                .replace("\"settings\":", "\"content\": \"src/content.js\", \"multiplayer\": \"all\", \"settings\":"),
+        ),
+    );
+    s.write(
+        "src/content.js",
+        r#"import { actor, change, changeActor } from "longshot/content";
+const FILE = "Banc/TestMap/Map_A_Dynamic.bcett.byml.zs";
+actor({ id: "Red", from: "Enemy_Octorok", components: { Life: { "LifeParameters/MaxLife": 12 } },
+  rows: { ActorInfo: { Speed: 7, Weight: { $mul: 2 } }, GameActorInfo: { "Anims/1/Frame": 3 } } });
+actor({ id: "Half", from: "Enemy_Octorok", components: { Life: { "LifeParameters/MaxLife": { $mul: 1.375 } } } });
+actor({ id: "Bad", from: "Enemy_Octorok", components: { Life: { "LifeParameters/Kind": { $mul: 2 } } } });
+actor({ id: "Gone", from: "Enemy_Octorok", components: { Life: { "LifeParameters/Gone": { $add: 1 } } } });
+actor({ id: "Blue", from: "Enemy_Missing", rows: { ActorInfo: { Speed: 1 } } });
+changeActor({ actor: "Enemy_Keese", components: { Life: { "LifeParameters/MaxLife": { $mul: 2 } } },
+  rows: { ActorInfo: { Speed: 5, __RowId: "Other" } } });
+change({ file: FILE, placement: "00000000000000a1", actor: "Obj_Pot", params: { Drop__DropActor: "Item_Two" } });
+change({ file: FILE, placement: "00000000000000b1", params: { Drop__DropActor: 1 } });
+actor({ id: "Bat", from: "Enemy_Keese", rows: { ActorInfo: { Weight: 1 } } });
+actor({ id: "Deep", from: "Enemy_Octorok", rows: { ActorInfo: { "Speed/x": 1 } } });
+actor({ id: "Slash", from: "Enemy_Octorok", components: { Life: { "/LifeParameters/MaxLife": 9 } } });
+actor({ id: "Frac", from: "Enemy_Octorok", components: { Life: { "LifeParameters/MaxLife": 2.5 } } });
+actor({ id: "Clamp", from: "Enemy_Big", components: { Life: { "LifeParameters/MaxLife": { $mul: 2 } } } });
+changeActor({ actor: "Enemy_Zora", components: { Life: { "LifeParameters/MaxLife": 30 } } });
+actor({ id: "Zed", from: "Enemy_Zora" });
+actor({ id: "Lend", from: "Enemy_Octorok", add: [{ ref: "WingRef", from: "Enemy_Keese" }] });
+actor({ id: "Drop", from: "Enemy_Octorok", remove: ["WingRef"] });
+actor({ id: "Empty", from: "Enemy_Octorok", components: { Life: {} } });
+actor({ id: "Esc", from: "Enemy_Tilde", components: { Life: { "LifeParameters/A~1B": 5, "LifeParameters/C~0D": 6 } } });"#,
+    );
+    let r = run_dir(&s, None);
+    let t = status_of(&r, "layered reads");
+    assert_eq!(t.status, Status::Passed, "{t:?}");
+}
+
+/// A map's frame is the test's `mapFrames` (an area's floors none; a floor's height null, its places and rooms none,
+/// unless the test gives them), and the pictures it, a dungeon's floors and
+/// `mapIcons` name are shown as the game's would be (made up, the map picture of its frame's proportions); a picture or
+/// an icon the test's data has not fails.
+#[test]
+fn a_maps_frame_picture_and_icons_come_from_the_tests_data() {
+    let s = a_mod(
+        "map-frame",
+        r#"import { update } from "longshot/game";
+import { read } from "longshot/content";
+import { Box, Icon, Image, mount } from "longshot/ui";
+import { jsx } from "longshot/ui/jsx-runtime";
+import log from "longshot/log";
+let n = 0;
+update.on(async () => {
+  if (++n !== 2) return;
+  const f = await read.mapFrame("Meadow_Child");
+  log.info(`frame ${JSON.stringify(f)} ${JSON.stringify(await read.mapFrame("Nowhere"))}`);
+  const cave = await read.mapFrame("Cave");
+  // (three lines: one would pass a log line's length)
+  const { drawn, floors, ...rest } = cave;
+  log.info(`drawn ${JSON.stringify(drawn)}`);
+  log.info(`floors ${JSON.stringify(floors)}`);
+  log.info(`cave ${JSON.stringify(rest)}`);
+  mount(jsx(Box, { children: [
+    jsx(Image, { map: f.picture, style: { size: { width: 200, height: 100 } } }),
+    jsx(Image, { map: cave.floors[1].back }),
+    jsx(Image, { map: "Other_00" }),
+    jsx(Icon, { mapIcon: "MapIconChest_00" }),
+    jsx(Icon, { mapIcon: "MapIconChest_01", mapIconFrame: "MapIconChest_00" }),
+    jsx(Icon, { mapIcon: "MapIconChest_00", grey: true }),
+    jsx(Icon, { mapIcon: "MapIconNone_00" }),
+  ] }), { surface: "hud", region: "top-left" });
+});"#,
+        r#"export default {
+  "frames and pictures": async (game, assert) => {
+    const frame = { location: "Meadow", picture: "Meadow_Child_00", left: -100, right: 100, top: -50, bottom: 50 };
+    const b1 = { name: "B1", back: "Cave_B1_Back", main: "Cave_B1_Main", y: 80, places: ["0000000000000010"], rooms: [2] };
+    const floors = [{ name: "1F", back: "Cave_1F_Back", main: null }, b1];
+    const cave = { location: "Cave", picture: null, left: 0, right: 30, top: 0, bottom: 10, floors,
+      drawn: { left: 0.25, top: 0, right: 0.75, bottom: 1 } };
+    game.contentData({ mapFrames: { Meadow_Child: frame, Cave: cave }, mapIcons: ["MapIconChest_00", "MapIconChest_01"] });
+    game.enterMap("test-field");
+    await game.waitFor(() => game.logs.some((l) => l.text.startsWith("cave ")), 60);
+    await game.frames(3);
+    const line = game.logs.find((l) => l.text.startsWith("frame ")).text;
+    assert.equal(line, `frame ${JSON.stringify({ ...frame, floors: [], drawn: { left: 0, top: 0, right: 1, bottom: 1 } })} null`,
+      "an area's floors: none, its picture drawn on whole");
+    const { drawn, floors: _, ...rest } = cave;
+    assert.equal(game.logs.find((l) => l.text.startsWith("cave ")).text, `cave ${JSON.stringify(rest)}`);
+    assert.equal(game.logs.find((l) => l.text.startsWith("drawn ")).text, `drawn ${JSON.stringify(drawn)}`, "its own drawn part");
+    assert.equal(game.logs.find((l) => l.text.startsWith("floors ")).text,
+      `floors ${JSON.stringify([{ ...floors[0], y: null, places: [], rooms: [] }, b1])}`,
+      "a floor's height, places and rooms: the test's, else none");
+    const map = game.ui.image("map:Meadow_Child_00");
+    assert.deepEqual([map.state, map.width, map.height], ["ready", 144, 72], "72 high, its frame's proportions");
+    const floor = game.ui.image("map:Cave_B1_Back");
+    assert.deepEqual([floor.state, floor.width, floor.height], ["ready", 216, 72], "a floor's picture, its frame's");
+    assert.equal(game.ui.image("map:Other_00").state, "failed");
+    const chest = game.ui.image("mapIcon:MapIconChest_00");
+    assert.deepEqual([chest.state, chest.width, chest.height], ["ready", 16, 16]);
+    assert.equal(game.ui.image("mapIcon:MapIconChest_01/MapIconChest_00").state, "ready", "framed by another icon");
+    assert.equal(game.ui.image("mapIcon:MapIconChest_00?grey").state, "ready", "in grey, an image of its own");
+    const none = game.ui.image("mapIcon:MapIconNone_00");
+    assert.equal(none.state, "failed");
+    assert.match(none.why, /no map icon of that name/);
+  },
+};"#,
+    );
+    s.write("mod.toml", crate::testing::toml_of(&MANIFEST.replace("\"ui.hud\"", "\"ui.hud\", \"content.read\"")));
+    let r = run_dir(&s, None);
+    let t = status_of(&r, "frames and pictures");
     assert_eq!(t.status, Status::Passed, "{t:?}");
 }
 
