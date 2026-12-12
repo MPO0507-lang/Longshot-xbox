@@ -158,6 +158,15 @@ pub(super) fn installed(dir: &Path) -> Result<Value> {
 pub(super) fn remove(dir: &Path) -> Result<()> {
     let held = SaveLock::take_for_removal(dir).map_err(failed)?.ok_or_else(|| failed("saves in use"))?;
     let edit = profile::edit_lock(dir)?;
+    // Windows moves no folder with a file open in it, whatever that file's sharing (ERROR_ACCESS_DENIED), and both
+    // held locks are files in this one: their names go first, their handles (both opened sharing delete) staying open
+    // and locked. A pack editor already waiting on the edit lock finds no lock at the old path once it wins
+    // (take_existing's same_lock check). A writer that takes a new lock in between and still holds it keeps the move
+    // below from going through: nothing is removed.
+    #[cfg(windows)]
+    for lock in [build_core::lock::SAVE_FILE, profile::LOCK_FILE] {
+        fs::remove_file(dir.join(lock)).map_err(failed)?;
+    }
     let gone = fsx::temporary(&dir.with_file_name(".removed"));
     fs::rename(dir, &gone).map_err(failed)?;
     // Neither writer can find the renamed pack at its old path. Release both

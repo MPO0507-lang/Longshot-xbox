@@ -116,6 +116,8 @@ impl SaveLock {
 
     /// Exclude save writers through a pack folder rename. The caller holds the parent profile lock
     /// until the renamed pack has been removed. Normal play and save edits keep their exclusive handles.
+    /// Windows moves no folder with a file open in it, whatever its sharing: on Windows the caller removes the lock's
+    /// file ([`SAVE_FILE`]) before the move, the handle held and locked, which this handle's sharing allows.
     pub fn take_for_removal(profile: &Path) -> Result<Option<SaveLock>> {
         Self::open(profile, true)
     }
@@ -134,7 +136,8 @@ impl SaveLock {
         {
             use std::os::windows::fs::OpenOptionsExt;
             use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_DELETE;
-            // Allow the directory move only. A game or save editor must still open for read/write.
+            // Allow the lock file's removal only (before the folder's move). A game or save editor must still open for
+            // read/write.
             options.share_mode(if _moving { FILE_SHARE_DELETE } else { 0 });
         }
         let file = match options.open(&path) {
@@ -265,15 +268,13 @@ mod tests {
         drop(writer);
         let held = SaveLock::take_for_removal(&pack).unwrap().unwrap();
         assert!(SaveLock::take(&pack).unwrap().is_none());
+        // (Windows moves no folder with a file open in it, whatever its sharing: there the removal takes the held lock's
+        // name away first, which its handle's sharing allows, the handle staying open and locked; then the folder moves)
         #[cfg(windows)]
-        {
-            use std::os::windows::fs::OpenOptionsExt;
-            use windows_sys::Win32::Storage::FileSystem::DELETE;
-            // The handle must let the filesystem move this entry, even while denying new writers.
-            drop(OpenOptions::new().access_mode(DELETE).open(pack.join(SAVE_FILE)).unwrap());
-        }
+        std::fs::remove_file(pack.join(SAVE_FILE)).unwrap();
         std::fs::rename(&pack, &gone).unwrap();
-        assert!(SaveLock::take(&gone).unwrap().is_none());
+        #[cfg(not(windows))]
+        assert!(SaveLock::take(&gone).unwrap().is_none(), "the lock moved with its folder");
         drop(held);
         std::fs::remove_dir_all(&d).unwrap();
     }
