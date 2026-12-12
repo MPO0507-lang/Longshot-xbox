@@ -119,8 +119,19 @@ def static_problems(texture, draw, encoder, decoder, recipes, switches):
     if "dp[11] = a.w, dp[12] = a.h, dp[13] = 0;" not in draw:
         problems.append("astc_decode_bc does not give the decoder the level's size and the texel buffer's first word")
     for name in ("ASTC_TEXELS_NO_TABLES_COMP_SPV", "BC3_TEXELS_PITCHED_COMP_SPV"):
-        if name not in block(draw, "bool astc_bc_ready() {"):
-            problems.append("astc_bc_ready does not translate %s" % name)
+        if name not in block(draw, "void astc_ahead() {"):
+            problems.append("astc_ahead does not translate %s" % name)
+    # (made on the workers from the set-up on, never by the replay at the first ASTC texture: it held a frame for 1.2 s and more)
+    setup, ready = block(draw, "bool setup() {"), block(draw, "bool astc_gpu_ready() {")
+    if "ready = true;\n    astc_ahead();" not in setup or "early_root.store" not in setup.split("astc_ahead();")[0]:
+        problems.append("setup does not start the ASTC decoders on the workers once the root signatures are made")
+    if block(draw, "void astc_ahead() {").count("job_push(") != 3:
+        problems.append("astc_ahead does not give the workers the three passes")
+    if "job_wait(astc.making);" not in ready or "builtin_program" in ready:
+        problems.append("astc_gpu_ready does not wait for the workers' decoder, or makes it itself")
+    bc = block(draw, "bool astc_bc_ready() {")
+    if not 0 < bc.find("job_wait(astc_bc.dec_making), job_wait(astc_bc.enc_making);") < bc.find("astc_bc.dec_pso"):
+        problems.append("astc_bc_ready reads the workers' passes before they are done")
     make = block(texture, "Tex* tex_make(")
     if "if (x->bc) rd.Format = DXGI_FORMAT_BC3_TYPELESS;\n    else if (x->astc_gpu) rd.Flags |= D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;" not in make:
         problems.append("tex_make does not make a BC3 one BC3_TYPELESS without unordered access")

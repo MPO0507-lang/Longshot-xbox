@@ -839,6 +839,7 @@ bool setup() {
     view_rtv(nullptr, &nd, null_rtv);
     given_up = false;
     ready = true;
+    astc_ahead();   // (on the workers: the first ASTC texture comes seconds later)
     logf("d3d12: draws: a %llu MB upload ring, %u views, %u heaps of %u samplers; storage buffers: %s",
          (unsigned long long)(kUploadBytes >> 20), kViews, kSamplerHeaps, kSamplers,
          storage.size ? "a 64 MB ring in the GPU upload heap" : "none");
@@ -5371,7 +5372,7 @@ struct AstcDecoder {
     Program p;
     Ref<ID3D12PipelineState> pso;
     Ref<ID3D12Resource> in;   // (kAstcRunBytes of VRAM: a run's blocks, copied from the upload ring, which takes no UAV)
-    bool tried = false;
+    JobRef making;            // (astc_gpu_make's: the others are read once it is done)
 } astc;
 
 /// SPIR-V without its NonWritable decorations: Mesa makes a read-only storage buffer an SRV, and the back end's programs
@@ -5392,15 +5393,13 @@ std::vector<uint32_t> without_non_writable(const uint32_t* spirv, size_t words) 
 }
 }  // namespace
 
-// doc: docs/d3d12.md#83-astc-on-the-gpu
-bool astc_gpu_ready() {
-    if (astc.tried) return astc.pso.get() != nullptr;
-    astc.tried = true;
+namespace {
+/// (a worker's, or the thread that waits for it) The decoder translated, its pipeline and buffer made. false: none
+bool astc_gpu_make() {
     if (env_on("RX_D3D12_ASTC_CPU")) {
         logf("d3d12: RX_D3D12_ASTC_CPU: ASTC textures are decoded on the CPU");
         return false;
     }
-    if (!setup()) return false;
     std::string why;
     const std::vector<uint32_t> spirv = without_non_writable(ASTC_DECODER_NO_TABLES_COMP_SPV, sizeof ASTC_DECODER_NO_TABLES_COMP_SPV / 4);
     if (!builtin_program(spirv.data(), spirv.size(), astc.p, why)) {
@@ -5438,6 +5437,15 @@ bool astc_gpu_ready() {
     }
     logf("d3d12: ASTC textures are decoded on the GPU (the Vulkan back end's decoder; RX_D3D12_ASTC_CPU=1: on the CPU)");
     return true;
+}
+}  // namespace
+
+// doc: docs/d3d12.md#83-astc-on-the-gpu
+bool astc_gpu_ready() {
+    if (!setup()) return false;
+    astc_ahead();   // (setup's end did)
+    job_wait(astc.making);
+    return astc.pso.get() != nullptr;
 }
 
 bool astc_decode(ID3D12Resource* res, ID3D12Resource* buf, uint64_t offset, uint64_t bytes, uint32_t layer0, uint32_t layers,
@@ -5519,6 +5527,7 @@ struct AstcBc {
     Program dec, enc;
     Ref<ID3D12PipelineState> dec_pso, enc_pso;
     Ref<ID3D12Resource> texels, out;   // (kBcTexelBytes and kBcOutBytes of VRAM)
+    JobRef dec_making, enc_making;     // (dec's and enc's: read once each is done)
     bool tried = false;
 } astc_bc;
 constexpr uint64_t kBcTexelBytes = 64ull << 20;   // (a word a texel: four layers of a 2048 x 2048 level)
@@ -5608,18 +5617,38 @@ bool astc_bc_layout(uint32_t row_pitch, uint32_t block_rows, uint32_t* pitch, ui
     return true;
 }
 
+namespace {
+/// RX_D3D12_ASTC_BC=0
+bool astc_bc_off() {
+    const char* e = getenv("RX_D3D12_ASTC_BC");
+    return e && *e == '0';
+}
+}  // namespace
+
+void astc_ahead() {
+    if (astc.making) return;
+    astc.making = job_push([] { (void)astc_gpu_make(); });
+    if (env_on("RX_D3D12_ASTC_CPU") || astc_bc_off()) return;
+    astc_bc.dec_making = job_push([] {
+        (void)astc_bc_pass(ASTC_TEXELS_NO_TABLES_COMP_SPV, sizeof ASTC_TEXELS_NO_TABLES_COMP_SPV / 4, astc_bc.dec, astc_bc.dec_pso,
+                           "the ASTC decoder to texels");
+    });
+    astc_bc.enc_making = job_push([] {
+        (void)astc_bc_pass(BC3_TEXELS_PITCHED_COMP_SPV, sizeof BC3_TEXELS_PITCHED_COMP_SPV / 4, astc_bc.enc, astc_bc.enc_pso,
+                           "the BC3 encoder");
+    });
+}
+
 bool astc_bc_ready() {
     if (astc_bc.tried) return astc_bc.enc_pso.get() != nullptr;
     astc_bc.tried = true;
-    const char* e = getenv("RX_D3D12_ASTC_BC");
-    if (e && *e == '0') {
+    if (astc_bc_off()) {
         logf("d3d12: RX_D3D12_ASTC_BC=0: ASTC textures stay RGBA8");
         return false;
     }
     if (!astc_gpu_ready()) return false;
-    if (!astc_bc_pass(ASTC_TEXELS_NO_TABLES_COMP_SPV, sizeof ASTC_TEXELS_NO_TABLES_COMP_SPV / 4, astc_bc.dec, astc_bc.dec_pso, "the ASTC decoder to texels") ||
-        !astc_bc_pass(BC3_TEXELS_PITCHED_COMP_SPV, sizeof BC3_TEXELS_PITCHED_COMP_SPV / 4, astc_bc.enc, astc_bc.enc_pso,
-                      "the BC3 encoder") ||
+    job_wait(astc_bc.dec_making), job_wait(astc_bc.enc_making);
+    if (!astc_bc.dec_pso || !astc_bc.enc_pso ||
         !astc_bc_buffer(kBcTexelBytes, astc_bc.texels, "ASTC as BC3: the texels") ||
         !astc_bc_buffer(kBcOutBytes, astc_bc.out, "ASTC as BC3: the blocks")) {
         astc_bc.enc_pso.reset();

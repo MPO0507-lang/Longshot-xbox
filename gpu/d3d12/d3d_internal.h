@@ -170,8 +170,11 @@ struct AstcLevel {
 };
 constexpr uint64_t kAstcRunBytes = 32ull << 20;   // (the most blocks astc_decode takes at once: its buffer in VRAM)
 /// (d3d_draw.cpp, replay_mu) Whether ASTC textures are decoded on the GPU: the decoder translated, its pipeline and buffer
-/// made, at the first call. RX_D3D12_ASTC_CPU=1: no, they are decoded on the CPU (docs/d3d12.md section 8.3)
+/// made (astc_ahead; waited for here). RX_D3D12_ASTC_CPU=1: no, they are decoded on the CPU (docs/d3d12.md section 8.3)
 bool astc_gpu_ready();
+/// (d3d_draw.cpp setup's end, replay_mu) The decoder, the decoder to texels and the BC3 encoder started on the workers, once:
+/// Mesa's translation of the three and their pipelines held the replay for 1.2 s and more at the first ASTC texture
+void astc_ahead();
 /// (d3d_draw.cpp, replay_mu) `bytes` of ASTC blocks (kAstcRunBytes at most) at `offset` of the upload ring's `buf`: a run of
 /// `layers` layers of a texture's storage as the game laid it out, decoded into those layers of res from `layer0`, each of
 /// `levels` (res is RGBA8, made with unordered access, in UNORDERED_ACCESS). false: no decoder, or no views. Taking views may
@@ -179,7 +182,7 @@ bool astc_gpu_ready();
 bool astc_decode(ID3D12Resource* res, ID3D12Resource* buf, uint64_t offset, uint64_t bytes, uint32_t layer0, uint32_t layers,
                  const std::vector<AstcLevel>& levels);
 /// (d3d_draw.cpp, replay_mu) Whether large ASTC textures can be kept as BC3 (astc_decode_bc): the decoder to texels and the BC3
-/// encoder translated, their pipelines and buffers made, at the first call. RX_D3D12_ASTC_BC=0: no (docs/d3d12.md section 8.3)
+/// encoder translated and their pipelines made (astc_ahead; waited for here), their buffers made at the first call. RX_D3D12_ASTC_BC=0: no (docs/d3d12.md section 8.3)
 bool astc_bc_ready();
 /// (d3d_draw.cpp) A BC3 level's blocks as astc_decode_bc's encoder lays them out for the copy into the texture: from the copy's
 /// row pitch (bytes, a multiple of 256) and rows of blocks, a row of blocks' pitch and a layer's, in blocks of 16 bytes (a
