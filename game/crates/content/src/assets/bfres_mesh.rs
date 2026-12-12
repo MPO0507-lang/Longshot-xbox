@@ -443,7 +443,7 @@ pub fn replace_mesh_for(model: &[u8], mesh: &Mesh, texture: Option<&str>) -> Res
     let fshp = shps + FSHP_SIZE * u64::from(target);
     // (0: rigid in the shape's bone's space; 1: rigid, each vertex on the bone its `_i0` names, the shape's most common;
     // 2 and more: weighted, its bones `_i0` and weights `_w0`: each vertex wholly on the bone most of the shape's are
-    // mainly on (Zelda's Letter's body, not its folding flaps), the whole mesh moving with it)
+    // mainly on (the letter item's body, not its folding flaps), the whole mesh moving with it)
     let vi = r16(b, fshp + 0x56);
     if vi >= nvtx {
         return Err(MeshError::PastEnd);
@@ -731,7 +731,9 @@ mod tests {
 
     #[test]
     fn a_bone_index_in_the_integer_formats() {
-        for (format, size) in [(0x0203, 1), (0x0903, 2), (0x0A03, 2), (0x0B03, 4), (0x1203, 4), (0x1403, 4), (0x0B04, 4)] {
+        for (format, size) in
+            [(0x0203, 1), (0x0903, 2), (0x0A03, 2), (0x0B03, 4), (0x1203, 4), (0x1403, 4), (0x0B04, 4)]
+        {
             assert_eq!(size_of(format), size, "{format:#06x}");
             let mut o = [0xAAu8; 8];
             assert!(encode(format, [0.0; 4], &mut o), "{format:#06x}");
@@ -843,7 +845,7 @@ mod tests {
         assert_eq!((size_of(0x0901), size_of(0x0201)), (2, 1));
     }
 
-    /// The cube put in a weighted shape (skin count 2: Zelda's Letter's, `LONGSHOT_DONOR_WEIGHTED`, a decompressed
+    /// The cube put in a weighted shape (skin count 2: the letter item's, `LONGSHOT_DONOR_WEIGHTED`, a decompressed
     /// `.bfres` of the developer's own game): taken, still weighted, every vertex on the shape's most common bones and
     /// weights.
     #[test]
