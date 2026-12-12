@@ -750,7 +750,7 @@ TEST_CASE("a folder with contents at a staging name is never deleted") {
   f.replace("option.sav", "new");
   (void)f.commit();   // (may fail; what matters is that nothing inside the folder is lost)
   CHECK(rd(f.c / "0.longshot-new/keep") == "inside the folder");
-  CHECK(rd(f.c / "option.sav") != "");
+  CHECK(rd(f.c / "option.sav") == "old");
   f.unmount();
 }
 
