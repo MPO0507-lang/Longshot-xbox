@@ -160,7 +160,11 @@ chests in Mido's house and the Kokiri Sword's big chest showed and gave the rewa
 Inside the Deku Tree (the same day), its chests, a map's and a compass's with their own get events among them, showed and
 gave theirs: an upgrade (the bigger Deku-nut bag, filling the bag as the game's own does), the Giant's Knife, the
 Boomerang. A reward with no item model of its own, a song (`Item_Melody_SariaSong`), was learned (played on an ocarina
-after), its get text the song's, while the chest showed a green rupee's model: the holder's fallback.
+after), its get text the song's, while the chest showed a green rupee's model: the holder's fallback. A chest whose
+reward names no actor of the game (a made-up name, or a dungeon's item by Longshot's name such as
+`Item_Dungeon_SmallKey_ForestTemple`) has nothing to make and cannot be opened, so `rewards.add` refuses such a
+placement reward (the rules service reads the game's actor table once, `songs::actor_names`, at the first one: 2.5 ms
+for 8,363 actors in the run), and the chest keeps its own item.
 
 **What an event gives**: `rewards.gift`, in `OneShotAddOrRemovePouchContent`, turns the item an event action is about to
 give, by name, map and giver's placement, into another; `rewards.giftCount`, later in the same action, gives the gift's
@@ -200,7 +204,9 @@ These cases still need in-game verification:
 - Grant queues stay separate on Linux and Steam Deck, with and without confinement, and when the Longshot Launcher
   starts a portable profile. A confined profile start of an older game still writes the user folder's queue.
 - A reward changes a pot's or an enemy's drop, its model and what reaches the pouch; an event's gift and its count
-  change. A chest that appears (on a switch or a room cleared) shows and gives its reward by place.
+  change. A chest that appears (on a switch or a room cleared) shows and gives its reward by place. The game's own
+  small key (`Item_Dungeon_SmallKey`) as a chest's reward outside its dungeon: which dungeon's count it adds to. A
+  mod's own item (`content.item`) as a chest's reward.
 - A shop's price set is the one shown and the one paid.
 - A cow's milk is replaced by a bottle rule's content.
 - A rupee rule scales gains of its reason, and the wallet's size still holds a scaled gain.
