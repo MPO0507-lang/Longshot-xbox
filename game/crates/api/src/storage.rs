@@ -1068,7 +1068,9 @@ impl Inner {
                 // empty. The game remaking the slot it plays, a new game's first save, or a save asked for that makes
                 // its slot (the game's autosave: the playthrough saved there, told as a copy when it is written)
                 // keeps the data)
-                if self.saving || self.cur_slot.is_none_or(|c| c == slot) {
+                // (a new game passes the title screen, which ends the playthrough: with the title seen, a slot made
+                // while one is open is the pause menu's Save, which asks no request)
+                if self.saving || self.title_seen || self.cur_slot.is_none_or(|c| c == slot) {
                     return;
                 }
                 if let Some(j) = journal {
