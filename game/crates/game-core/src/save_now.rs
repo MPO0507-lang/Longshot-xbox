@@ -205,14 +205,15 @@ struct Game {
 
 impl Game {
     fn now() -> Self {
-        let Some(mgr) = crate::flags::GameData::current() else { return Self::default() };
+        let mgr = crate::flags::GameData::current();
         Self {
             title: crate::menus::title_up(),
-            loading: crate::state::loading(mgr) == Some(true),
+            loading: mgr.and_then(crate::state::loading) == Some(true),
             event: crate::state::event() == Some(true),
             movie: crate::video::movie_playing(),
-            paused: pause_menu_up(crate::pause::types(), crate::menus::up_now),
-            played: crate::state::map(mgr).is_some_and(|m| !m.is_empty()) && crate::player::seen_ns().is_some(),
+            paused: pause_menu_up(crate::pause::types(), crate::menus::pause_up),
+            played: mgr.and_then(crate::state::map).is_some_and(|m| !m.is_empty())
+                && crate::player::seen_ns().is_some(),
         }
     }
 
@@ -234,7 +235,7 @@ impl Game {
     }
 }
 
-/// Fall back to recent menu updates only when the pause manager is unavailable.
+/// Fall back to the pause screen's updates only when the pause manager is unavailable.
 fn pause_menu_up(types: Option<u32>, recent_menu: impl FnOnce() -> bool) -> bool {
     types.map_or_else(recent_menu, |held| held & PAUSE_MENU != 0)
 }
@@ -356,38 +357,27 @@ mod tests {
     fn the_title_screen_is_known_before_game_data_exists() {
         use host_sys::fake;
 
-        const SCREEN: u64 = 0x5200_0000;
         fake::reset();
         crate::locations::fake::reset();
         fake::set_now(1);
-        fake::map(SCREEN, 0x1000);
-        fake::write_u64(SCREEN, crate::layout::menus::TITLE_SCREEN_VTABLE);
-        crate::menus::tick(&mut call::OwnThread, SCREEN);
+        crate::menus::note_screen(crate::layout::menus::TITLE_SCREEN_VTABLE);
         assert!(crate::flags::GameData::current().is_none());
         assert_eq!(Game::now().refusal(), Some(Why::Title));
     }
 
     #[test]
     fn without_the_pause_manager_only_the_pause_screen_counts() {
-        use crate::layout::menus::SPRINT_MENU_VTABLES;
+        use crate::layout::menus::{KEY_ITEMS_VTABLE, PANEL_FRAME_VTABLE, PAUSE_SCREEN_VTABLE, THREADS_VTABLE};
         use host_sys::fake;
 
-        const SCREEN: u64 = 0x5200_0000;
-        const MGR: u64 = SCREEN + 0x1000;
         fake::reset();
         crate::locations::fake::reset();
         fake::set_now(1);
-        fake::map(SCREEN, 0x2000);
-        crate::locations::fake::set(Location::flags_manager, MGR);
-        fake::write_u64(MGR, MGR + 0x10);
-        fake::write_u64(MGR + 0x10, MGR + 0x80);
         assert!(crate::pause::types().is_none());
-        let [pause, panel, items, threads] = SPRINT_MENU_VTABLES;
-        for screen in [panel, items, threads, pause] {
-            fake::write_u64(SCREEN, screen);
-            crate::menus::tick(&mut call::OwnThread, SCREEN);
+        for screen in [PANEL_FRAME_VTABLE, KEY_ITEMS_VTABLE, THREADS_VTABLE, PAUSE_SCREEN_VTABLE] {
+            crate::menus::note_screen(screen);
             assert!(crate::menus::up_now());
-            assert_eq!(Game::now().paused, screen == pause, "screen {screen:#x}");
+            assert_eq!(Game::now().paused, screen == PAUSE_SCREEN_VTABLE, "screen {screen:#x}");
         }
         fake::advance(200_000_000);
         assert!(!Game::now().paused);
@@ -439,7 +429,7 @@ mod tests {
         look(&mut s, HOLD_NS, saves(0, 0, 0));
         assert_eq!(s.at, At::Failed(Why::Busy));
 
-        // Two requests on a ladder can produce one save when Link drops. It includes progress made before the retry.
+        // In the ladder test, the single save after Link dropped included rupees gained before the retry.
         s.ask();
         s.step(HOLD_NS + 1, saves(0, 0, 0), || None, || true);
         look(&mut s, HOLD_NS + 2, saves(1, 0, 0));
