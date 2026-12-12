@@ -710,3 +710,8 @@ replace = [["*reserved_bytes = texture_pool_kept;", "*reserved_bytes = kept;"]]
 [[import_pool_struct.mutant]]
 name = "dirty page releases adjacent mirror-only indices"
 replace = [["u8_reveal(at + start, at + i);", "u8_reveal(at, at + 4096);"]]
+
+# (u8_baseline: take_capture's comparison of a page with its previous copy, which lets go of mirror-only index bytes)
+[u8_baseline_compare]
+source = "gpu/vk/vk_memory.cpp"
+between = ["        // Compare while the previous generation is still identifiable.", "        for (uint32_t p : c->pages) stamp_page(p, g);"]
