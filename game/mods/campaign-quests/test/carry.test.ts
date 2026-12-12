@@ -11,15 +11,29 @@ import { AT_FEET, type Flags, bringable, feetOf, isOut, routes } from "../src/ca
 import { broughtFlag, readCarriableFile } from "../vendor/@longshot/campaign-lib@0.1.0/dist/quests/carriable.js";
 import { readQuestFile } from "../vendor/@longshot/campaign-lib@0.1.0/dist/quests/quest.js";
 
-const cucco = () => readCarriableFile("data/carriables/lost-cucco/carriable.json", {
-  format: "flame.carriable/1", id: "lost-cucco", name: { en: "Lost Cucco" }, mesh: "cucco.glb",
-  home: { map: "test-village", at: [4, 0, 6] },
-} as Json);
-const quest = () => readQuestFile("data/quests/cuccos/quest.json", {
-  format: "flame.quest/3", id: "cuccos", name: { en: "Cuccos" },
-  steps: [{ id: "asked", npc: "keeper", hands: ["lost-cucco"] }, { id: "home-again", npc: "keeper", needs: { brought: ["lost-cucco"] } }],
-} as Json);
-const flagsOf = (v: { [name: string]: number }): Flags => ({ ready: () => true, get: (n) => v[n] ?? 0, set: (n, x) => ((v[n] = x), true) });
+const cucco = () =>
+  readCarriableFile("data/carriables/lost-cucco/carriable.json", {
+    format: "flame.carriable/1",
+    id: "lost-cucco",
+    name: { en: "Lost Cucco" },
+    mesh: "cucco.glb",
+    home: { map: "test-village", at: [4, 0, 6] },
+  } as Json);
+const quest = () =>
+  readQuestFile("data/quests/cuccos/quest.json", {
+    format: "flame.quest/3",
+    id: "cuccos",
+    name: { en: "Cuccos" },
+    steps: [
+      { id: "asked", npc: "keeper", hands: ["lost-cucco"] },
+      { id: "home-again", npc: "keeper", needs: { brought: ["lost-cucco"] } },
+    ],
+  } as Json);
+const flagsOf = (v: { [name: string]: number }): Flags => ({
+  ready: () => true,
+  get: (n) => v[n] ?? 0,
+  set: (n, x) => ((v[n] = x), true),
+});
 
 export default {
   "a carriable read: its defaults, its mesh from its folder": (_game: FakeGame, assert) => {
@@ -30,7 +44,10 @@ export default {
     assert.equal(broughtFlag("lost-cucco"), ":brought.lost-cucco");
   },
 
-  "its route: handed by her first step, brought to her next; out between, brought only while that step is next": (_game: FakeGame, assert) => {
+  "its route: handed by her first step, brought to her next; out between, brought only while that step is next": (
+    _game: FakeGame,
+    assert,
+  ) => {
     const [r] = routes([cucco()], [quest()]);
     assert.equal(r.hands?.k, 0, "handed by the first step");
     assert.equal(r.brings?.step.id, "home-again");

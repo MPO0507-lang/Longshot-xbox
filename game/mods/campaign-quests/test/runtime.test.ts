@@ -17,12 +17,17 @@ import { ARCHIVES, inLanguage } from "../src/declare.ts";
 // minigames mod's, a place in a campaign map the maps mod's, a keeper's sale the shops mod's, a show the items mod's; and a quest's step is done with an NPC, the NPCs mod's)
 function standIns(game: FakeGame): void {
   const maps = { laid: () => null, music: () => false };
-  for (const [name, exports] of [["minigames", {}], ["maps", maps], ["shops", {}], ["items", {}], ["npcs", {}]] as const) {
+  for (const [name, exports] of [
+    ["minigames", {}],
+    ["maps", maps],
+    ["shops", {}],
+    ["items", {}],
+    ["npcs", {}],
+  ] as const) {
     const id = `magicbean/flame-of-hope.${name}`;
     if (!game.mod(id)) game.fakeMod(id, { exports: exports as never });
   }
 }
-
 
 const FLAGS = "system/campaign-flags";
 const MAPS = "system/campaign-maps";
@@ -33,7 +38,9 @@ const said = (game: FakeGame) => game.logs.map((l) => l.text);
  *  playthrough's flags after a load. */
 async function begin(game: FakeGame, fixture: string, start: { [name: string]: number } = {}) {
   const flags: { [name: string]: number } = { ...start };
-  const mod = game.fakeMod(FLAGS, { exports: { all: () => ({ ...flags }), set: (name: string, value: number) => ((flags[name] = value), true) } });
+  const mod = game.fakeMod(FLAGS, {
+    exports: { all: () => ({ ...flags }), set: (name: string, value: number) => ((flags[name] = value), true) },
+  });
   game.fakeMod(MAPS, { exports: { laid: () => ({ places: [], grounds: [] }), music: () => false } });
   standIns(game);
   game.addMod(fixture);
@@ -67,7 +74,10 @@ async function cucco(game: FakeGame) {
 }
 
 export default {
-  "a talk's step with past flags is gone past in a campaign with no step done by itself": async (game: FakeGame, assert) => {
+  "a talk's step with past flags is gone past in a campaign with no step done by itself": async (
+    game: FakeGame,
+    assert,
+  ) => {
     const { flags, flag } = await begin(game, "test/fixture-talks");
     game.enterMap("TestVillage", { timeOfDay: 9 });
     await game.frames(60);
@@ -77,21 +87,32 @@ export default {
     assert.equal(flags[":quest.the-web"], 1, `gone past with no talk: ${said(game).join(" | ")}`);
     assert.equal(flags[":Told"], 1, "what it sets is set");
     // (the rule: a quest of talks alone is watched as soon as one of its steps has past flags)
-    const q = (steps: unknown[]) => readQuestFile("q.json", { format: "flame.quest/4", id: "q", name: "Q", steps } as unknown as Json);
+    const q = (steps: unknown[]) =>
+      readQuestFile("q.json", { format: "flame.quest/4", id: "q", name: "Q", steps } as unknown as Json);
     assert.equal(anyByItself([q([{ id: "a", npc: "x" }])]), false);
     assert.equal(anyByItself([q([{ id: "a", npc: "x", past: [":F"] }])]), true);
     assert.equal(anyByItself([q([{ id: "a", needs: { flags: [":F"] } }])]), true);
   },
-  "two steps done by themselves are never paid with the same rupees: one look pays one": async (game: FakeGame, assert) => {
+  "two steps done by themselves are never paid with the same rupees: one look pays one": async (
+    game: FakeGame,
+    assert,
+  ) => {
     const { flags, flag } = await begin(game, "test/fixture");
     game.enterMap("TestVillage", { timeOfDay: 9 });
     game.setPlayer({ rupees: 50 });
     await game.frames(30);
     flag(":TollOpen", 1);
     await game.frames(60);
-    assert.deepEqual([flags[":quest.the-toll"] ?? 0, flags[":quest.the-other-toll"] ?? 0].sort(), [0, 1], `one toll paid with 50 rupees: ${said(game).join(" | ")}`);
+    assert.deepEqual(
+      [flags[":quest.the-toll"] ?? 0, flags[":quest.the-other-toll"] ?? 0].sort(),
+      [0, 1],
+      `one toll paid with 50 rupees: ${said(game).join(" | ")}`,
+    );
   },
-  "a step writes the game's own flag its file opts in to, and no other: one only read is never written": async (game: FakeGame, assert) => {
+  "a step writes the game's own flag its file opts in to, and no other: one only read is never written": async (
+    game: FakeGame,
+    assert,
+  ) => {
     game.setFlag("Event.TestBridgeDown", 0, { kind: "bool" });
     game.setFlag("Event.TestGateOpen", 0, { kind: "bool" });
     const { flags, flag } = await begin(game, "test/fixture");
@@ -105,63 +126,106 @@ export default {
     assert.equal(flags[":quest.the-gate"], 1, `done by itself: ${said(game).join(" | ")}`);
     assert.equal(flags[":GateDone"], 1, "the campaign's flag set");
     assert.equal(game.flag("Event.TestGateOpen"), 1, "the game's flag its file names, written");
-    const written = game.writes.filter((w) => w.call === "game.flags.set").map((w) => `${w.flag}=${w.value} ${w.result}`);
-    assert.deepEqual(written, ["Event.TestGateOpen=1 ok"], "the one game flag the file opts in to, and no other (the bridge only read)");
+    const written = game.writes
+      .filter((w) => w.call === "game.flags.set")
+      .map((w) => `${w.flag}=${w.value} ${w.result}`);
+    assert.deepEqual(
+      written,
+      ["Event.TestGateOpen=1 ok"],
+      "the one game flag the file opts in to, and no other (the bridge only read)",
+    );
   },
-  "a step on a map reached is done once Link is in that map, as the game names it (either age's file), and not before": async (game: FakeGame, assert) => {
-    const { flags } = await begin(game, "test/fixture");
-    game.enterMap("TestVillage", { timeOfDay: 9 });
-    await game.frames(60);
-    assert.equal(flags[":quest.the-harbour"] ?? 0, 0, "in the village: waiting");
-    game.enterMap("TestHarbourside_Adult", { timeOfDay: 9 });
-    await game.frames(60);
-    assert.equal(flags[":quest.the-harbour"] ?? 0, 0, "a map whose name only begins the same: not it");
-    game.enterMap("TestHarbour_Adult", { timeOfDay: 9 });
-    await game.frames(60);
-    assert.equal(flags[":quest.the-harbour"], 1, `done by itself in the harbour: ${said(game).join(" | ")}`);
-    assert.equal(flags[":HarbourReached"], 1);
-    // (the reader: a map's name or a campaign map's id; a step with no npc may wait on a map alone)
-    const q = (needs: object) => readQuestFile("q.json", { format: "flame.quest/6", id: "q", name: "Q", steps: [{ id: "a", needs }] } as unknown as Json);
-    assert.equal(q({ map: "emberfall" }).steps[0].needs.map, "emberfall");
-    assert.throws(() => q({ map: "Ember Fall" }), /needs\.map/);
-    assert.deepEqual(readQuestFile("q.json", { format: "flame.quest/5", id: "q", name: "Q", steps: [{ id: "a", needs: { flags: [":F"] } }] } as unknown as Json).steps[0].needs.map, undefined, "a version 5 file reads as it did");
-  },
-  "a carriable out lies at its home; carried down a height it is not lost; fallen that far from his hands it is, and lies at its home again": async (game: FakeGame, assert) => {
-    await begin(game, "test/fixture", { ":quest.the-errand": 1 });
-    game.setPlayer({ position: { x: 30, y: LIFT, z: 30 } });
-    game.enterMap(gameName("meadow"), { timeOfDay: 9 });
-    const it = await cucco(game);
-    assert.deepEqual([it.position.x, it.position.y, it.position.z], [4, LIFT, 6], "at its home, in the map's own metres, lifted as the map is");
-    // (Link lifts it, and carries it 20 m down: more than the 15 m it may fall)
-    game.setActor(it.testKey, { lift: "carried" });
-    await game.frames(5);
-    game.setActor(it.testKey, { position: { x: 4, y: LIFT - 20, z: 6 }, lift: "carried" });
-    await game.frames(30);
-    assert.ok(cuccos(game).some((s) => s.testKey === it.testKey), `carried down, not lost: ${said(game).join(" | ")}`);
-    // (set down there, it lies; thrown into a pit from there, 20 m below, it is lost)
-    game.setActor(it.testKey, { lift: "free" });
-    await game.frames(30);
-    assert.ok(cuccos(game).some((s) => s.testKey === it.testKey), "set down where he carried it");
-    game.setActor(it.testKey, { position: { x: 4, y: LIFT - 41, z: 6 }, lift: "free" });
-    await game.frames(10);
-    assert.ok(said(game).includes("quests: lost-cucco taken away (lost below)"), said(game).join(" | "));
-    const again = await cucco(game);
-    assert.deepEqual([again.position.x, again.position.y, again.position.z], [4, LIFT, 6], "at its home again");
-    // (the rule)
-    assert.equal(lostBelow(true, 80, 100, 15), false, "in his hands");
-    assert.equal(lostBelow(false, 80, 100, 15), true);
-    assert.equal(lostBelow(false, 80, null, 15), false, "never lifted");
-  },
-  "an actor the game does not make is asked for again, a few times a visit of its map": async (game: FakeGame, assert) => {
+  "a step on a map reached is done once Link is in that map, as the game names it (either age's file), and not before":
+    async (game: FakeGame, assert) => {
+      const { flags } = await begin(game, "test/fixture");
+      game.enterMap("TestVillage", { timeOfDay: 9 });
+      await game.frames(60);
+      assert.equal(flags[":quest.the-harbour"] ?? 0, 0, "in the village: waiting");
+      game.enterMap("TestHarbourside_Adult", { timeOfDay: 9 });
+      await game.frames(60);
+      assert.equal(flags[":quest.the-harbour"] ?? 0, 0, "a map whose name only begins the same: not it");
+      game.enterMap("TestHarbour_Adult", { timeOfDay: 9 });
+      await game.frames(60);
+      assert.equal(flags[":quest.the-harbour"], 1, `done by itself in the harbour: ${said(game).join(" | ")}`);
+      assert.equal(flags[":HarbourReached"], 1);
+      // (the reader: a map's name or a campaign map's id; a step with no npc may wait on a map alone)
+      const q = (needs: object) =>
+        readQuestFile("q.json", {
+          format: "flame.quest/6",
+          id: "q",
+          name: "Q",
+          steps: [{ id: "a", needs }],
+        } as unknown as Json);
+      assert.equal(q({ map: "emberfall" }).steps[0].needs.map, "emberfall");
+      assert.throws(() => q({ map: "Ember Fall" }), /needs\.map/);
+      assert.deepEqual(
+        readQuestFile("q.json", {
+          format: "flame.quest/5",
+          id: "q",
+          name: "Q",
+          steps: [{ id: "a", needs: { flags: [":F"] } }],
+        } as unknown as Json).steps[0].needs.map,
+        undefined,
+        "a version 5 file reads as it did",
+      );
+    },
+  "a carriable out lies at its home; carried down a height it is not lost; fallen that far from his hands it is, and lies at its home again":
+    async (game: FakeGame, assert) => {
+      await begin(game, "test/fixture", { ":quest.the-errand": 1 });
+      game.setPlayer({ position: { x: 30, y: LIFT, z: 30 } });
+      game.enterMap(gameName("meadow"), { timeOfDay: 9 });
+      const it = await cucco(game);
+      assert.deepEqual(
+        [it.position.x, it.position.y, it.position.z],
+        [4, LIFT, 6],
+        "at its home, in the map's own metres, lifted as the map is",
+      );
+      // (Link lifts it, and carries it 20 m down: more than the 15 m it may fall)
+      game.setActor(it.testKey, { lift: "carried" });
+      await game.frames(5);
+      game.setActor(it.testKey, { position: { x: 4, y: LIFT - 20, z: 6 }, lift: "carried" });
+      await game.frames(30);
+      assert.ok(
+        cuccos(game).some((s) => s.testKey === it.testKey),
+        `carried down, not lost: ${said(game).join(" | ")}`,
+      );
+      // (set down there, it lies; thrown into a pit from there, 20 m below, it is lost)
+      game.setActor(it.testKey, { lift: "free" });
+      await game.frames(30);
+      assert.ok(
+        cuccos(game).some((s) => s.testKey === it.testKey),
+        "set down where he carried it",
+      );
+      game.setActor(it.testKey, { position: { x: 4, y: LIFT - 41, z: 6 }, lift: "free" });
+      await game.frames(10);
+      assert.ok(said(game).includes("quests: lost-cucco taken away (lost below)"), said(game).join(" | "));
+      const again = await cucco(game);
+      assert.deepEqual([again.position.x, again.position.y, again.position.z], [4, LIFT, 6], "at its home again");
+      // (the rule)
+      assert.equal(lostBelow(true, 80, 100, 15), false, "in his hands");
+      assert.equal(lostBelow(false, 80, 100, 15), true);
+      assert.equal(lostBelow(false, 80, null, 15), false, "never lifted");
+    },
+  "an actor the game does not make is asked for again, a few times a visit of its map": async (
+    game: FakeGame,
+    assert,
+  ) => {
     await begin(game, "test/fixture", { ":quest.the-errand": 1 });
     game.setPlayer({ position: { x: 30, y: LIFT, z: 30 } });
     game.refuseSpawn("Animal_Cucco");
     game.enterMap(gameName("meadow"), { timeOfDay: 9 });
     await game.frames(15 * 60);
     const refused = said(game).filter((l) => l === "quests: the game made no Animal_Cucco for lost-cucco").length;
-    assert.equal(refused, TRIES, `asked ${TRIES} times, then left until the map is entered again: ${JSON.stringify(game.spawned)} ${said(game).join(" | ")}`);
+    assert.equal(
+      refused,
+      TRIES,
+      `asked ${TRIES} times, then left until the map is entered again: ${JSON.stringify(game.spawned)} ${said(game).join(" | ")}`,
+    );
   },
-  "after a load, a carriable that is out lies at its home, never at Link's feet: no step handed it just now": async (game: FakeGame, assert) => {
+  "after a load, a carriable that is out lies at its home, never at Link's feet: no step handed it just now": async (
+    game: FakeGame,
+    assert,
+  ) => {
     const { loaded } = await begin(game, "test/fixture");
     game.setPlayer({ position: { x: 30, y: LIFT, z: 30 } });
     game.enterMap(gameName("meadow"), { timeOfDay: 9 });
@@ -172,19 +236,29 @@ export default {
     loaded({ ":quest.the-errand": 1 });
     game.enterMap(gameName("meadow"), { timeOfDay: 9 });
     const it = await cucco(game);
-    assert.deepEqual([it.position.x, it.position.z], [4, 6], `at its home: ${said(game).filter((l) => l.includes("lost-cucco")).join(" | ")}`);
+    assert.deepEqual(
+      [it.position.x, it.position.z],
+      [4, 6],
+      `at its home: ${said(game)
+        .filter((l) => l.includes("lost-cucco"))
+        .join(" | ")}`,
+    );
   },
-  "a carriable is brought only once Link has carried it: handed beside the NPC that wants it back, it is not brought there and then": (_game: FakeGame, assert) => {
-    const npc = { x: 0, y: 0, z: 0 };
-    assert.equal(broughtTo(false, { x: 0.8, y: 0, z: 0 }, npc, 2.5), false, "handed at Link's feet, by the NPC");
-    assert.equal(broughtTo(true, { x: 0.8, y: 0, z: 0 }, npc, 2.5), true, "lifted, then set down by it");
-    assert.equal(broughtTo(true, { x: 4, y: 0, z: 0 }, npc, 2.5), false, "too far");
-    assert.equal(broughtTo(true, { x: 0, y: 0, z: 0 }, null, 2.5), false, "the NPC not in the map");
-  },
+  "a carriable is brought only once Link has carried it: handed beside the NPC that wants it back, it is not brought there and then":
+    (_game: FakeGame, assert) => {
+      const npc = { x: 0, y: 0, z: 0 };
+      assert.equal(broughtTo(false, { x: 0.8, y: 0, z: 0 }, npc, 2.5), false, "handed at Link's feet, by the NPC");
+      assert.equal(broughtTo(true, { x: 0.8, y: 0, z: 0 }, npc, 2.5), true, "lifted, then set down by it");
+      assert.equal(broughtTo(true, { x: 4, y: 0, z: 0 }, npc, 2.5), false, "too far");
+      assert.equal(broughtTo(true, { x: 0, y: 0, z: 0 }, null, 2.5), false, "the NPC not in the map");
+    },
   "a quest's texts are read in each archive's language, its region's first": (_game: FakeGame, assert) => {
     const t = { en: "The Last Fire", fr: "Le dernier feu", "pt-BR": "O Último Fogo", "fr-CA": "Le dernier feu (CA)" };
     const of = (archive: string) => inLanguage(t, ARCHIVES.find(([a]) => a === archive)![1]);
-    assert.deepEqual([of("USen"), of("EUfr"), of("USfr"), of("USpt"), of("EUde")], ["The Last Fire", "Le dernier feu", "Le dernier feu (CA)", "O Último Fogo", "The Last Fire"]);
+    assert.deepEqual(
+      [of("USen"), of("EUfr"), of("USfr"), of("USpt"), of("EUde")],
+      ["The Last Fire", "Le dernier feu", "Le dernier feu (CA)", "O Último Fogo", "The Last Fire"],
+    );
     assert.equal(inLanguage("Plain", ["fr"]), "Plain");
   },
 } satisfies Tests;
