@@ -68,9 +68,9 @@ sample is charged to the function it was in; a thread waiting in the system is o
 PC's specs (CPU, GPU, driver, RAM, OS, Longshot version, switches and settings as the run logged them) and the marked
 regions. All lifted game code is one row in it, *game code*, as in `perf.py cpu`'s publishable report
 ([CPU profile](../../docs/dev/reference/profiling.md#cpu-profile)): no game function's address, name, size or own time
-(`shareable` in the script). **Import report** opens someone else's, so a player on other hardware can send the regions
-where their game stutters; which game functions ran there only their own map shows. A note is free text: it goes into
-the file as written, so put nothing from the game in it. Only this file leaves the PC, never the map.
+(`shareable` in the script), and an address in a label, a run's name or a note is taken out. **Import report** opens someone else's, so a player on other hardware can send the regions
+where their game stutters; which game functions ran there only their own map shows. A note is free text and goes
+into the file otherwise as written, so put nothing from the game in it. Only this file leaves the PC, never the map.
 
 *Box size: CPU (measured)* draws the treemap from the samples instead of the play profile's estimate, and a function's
 details show its measured share. REPORT.md gets the same tables. `--readobj` names system DLLs' frames; without it
@@ -174,7 +174,8 @@ host can do the work ("non-zero has done it", "non-zero, the host did …"). Wor
   the time it was the innermost frame, not the functions it calls.
 - **HLE'd imports that are never lifted** (host code answers them) are not on the map.
 - **A partial rewrite counts as the whole function** (its note gives the range). A function whose code is
-  split in pieces: a piece only an indirect branch reaches is not found, so its instructions are missing from the risk.
+  split in pieces: a piece only an indirect branch reaches is not found, so its instructions are missing from the risk,
+  and a piece two functions share counts for one of them.
 - **A pull request is seen through what its diff and description name:** one that hooks functions some other way
   shows fewer, one whose title doesn't say native is not read, and a description row naming a function it leaves
   alone counts it. A pull request that changed after the map last read it and merged before the next read

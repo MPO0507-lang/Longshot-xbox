@@ -591,7 +591,7 @@ function start(M) {
   const dt = h => ` data-tip="${h.replace(/&/g, "&amp;").replace(/"/g, "&quot;")}"`;   // (a hint: HTML, shown by the page's tooltip)
   function threadView() {   // which thread limits the frame: each thread's time, running (by layer) or waiting
     const L = S.limit || {}, frame = S.fps ? 1000 / S.fps : null, lim = t => t.name === L.thread;
-    const occ = t => Math.min(100, t.cpu / (t.w || t.n || 1));   // (on the CPU over the whole window; a pool's per thread)
+    const occ = t => Math.min(100, t.cpu / Math.max(t.w || t.n || 1, 1));   // (on the CPU over the whole window; a pool's per thread)
     const keep = S.threads.filter(t => occ(t) >= 1 || lim(t)), quiet = S.threads.filter(t => !keep.includes(t));
     const SAT = dt("<b>90 %</b><br>A thread past this line has no time left. If the frame waits for it, as it does for a frame-path thread, its own work likely sets the frame time.");
     const bar = (t, w) => { const tot = Object.values(t.lay).reduce((a, b) => a + b, 0) || 1, wt = (t.waits || [])[0];
@@ -603,7 +603,7 @@ function start(M) {
         `<b class="sat"${SAT}></b></span>`; };
     const badge = t => !lim(t) ? "" : L.kind === "none"
       ? `<span class="badge near"${dt("No thread is saturated, and this one is on the CPU the most. The samples don't show what paces the frame: see where the frame-path threads wait.")}>busiest</span>` : L.kind === "full"
-      ? `<span class="badge near"${dt("It is on the CPU 90 % of the time or more. It limits the frame only if the frame waits for its work, which the samples don't show.")}>no time left</span>`
+      ? `<span class="badge near"${dt("It is on the CPU 90 % of the time or more. It can limit the frame only if the frame waits for its work, which the samples don't show.")}>no time left</span>`
       : `<span class="badge"${dt("Every frame passes through it and it is on the CPU 90 % of the time or more: its own work likely sets the frame time, unless a frame rate cap does.")}>likely limit</span>`;
     const list = rows => rows.length ? `<ul class="fnl">${rows.map(([k, v]) => `<li><span>${esc(k)}</span><span class="num">${v} %</span></li>`).join("")}</ul>` : `<p class="note">no wait sampled</p>`;
     const row = t => { const j = S.threads.indexOf(t);
@@ -614,7 +614,7 @@ function start(M) {
         `<span class="tms"${dt((msF(1) ? "Its CPU time in one frame" : "Its share of one CPU core (these runs give no frame rate, so no ms a frame)") + (t.pool ? ", its threads added up." : "."))}>${msF(t.cpu) || fmtCore(t.cpu)}</span></summary>` +
         `<div class="tdet"><div><h4>What it runs</h4><ul class="fnl">${LAYER_ORDER.filter(l => t.lay[l]).map(l => `<li><span><i class="key" style="background:${LCOL[l]}"></i>${LNAME[l]}</span><span class="num">${fmtCore(t.lay[l])}</span></li>`).join("")}</ul></div>` +
         `<div><h4>Busiest functions</h4>${fnList(t.top.map(([k, c, v, i]) => [k, v, i]))}</div>` +
-        `<div><h4${dt("Where it was blocked, off the CPU, from the samples' blocking calls: the share of its time in each, with the function that waited.")}>Waits most in <span class="muted">(share of its time)</span></h4>${list(t.waits || [])}` +
+        `<div><h4${dt("Where it was blocked, off the CPU, from the samples' blocking calls: the share of its time in each, with the function that waited.")}>Waits most in <span class="muted">(share of its time)</span></h4>${list((t.waits || []).slice(0, 4))}` +
         `${Object.keys(t.fns).length ? `<button data-j="${j}">Show its game functions on the map</button>` : ""}</div></div></details>`; };
     const gshare = S.gpu_share ?? (S.gpu_ms && frame ? S.gpu_ms / frame : 0);
     const gtip = !(S.gpu_ms && gshare) ? "" : dt(`<b>GPU</b><br>${S.gpu_ms.toFixed(2)} ms of GPU work a frame, from the runs' logs: ${Math.round(100 * gshare)} % of a${frame ? ` ${frame.toFixed(1)} ms` : ""} frame. Over 80 %, the GPU likely limits the frame, unless a frame rate cap does.`);
@@ -625,7 +625,7 @@ function start(M) {
       none: "No limit found in these samples"}[L.kind] || "What limits the frame";
     $("mainview").innerHTML = specsHtml() + `<div class="verdict ${L.kind || ""}"><h2>${title}</h2><p>${esc(L.text || "")}</p></div>` +
       `<p class="note">${srcNote()}${frame ? ` A frame takes ${frame.toFixed(1)} ms.` : ""} A bar is one thread's time: coloured while it runs, light grey while it waits. ` +
-      `Past the dashed line (90 %) a thread has no time left; it caps the frame rate if the frame waits for it.</p>` +
+      `Past the dashed line (90 %) a thread has no time left; it likely limits the frame rate if the frame waits for it.</p>` +
       `<div class="tlegend">${LAYER_ORDER.filter(l => S.threads.some(t => t.lay[l])).map(l => `<span${dt(`<b>${LNAME[l]}</b><br>${LHINT[l] || ""}`)}><i class="key" style="background:${LCOL[l]}"></i>${LNAME[l]}</span>`).join("")}` +
       `<span${dt("Time off the CPU: blocked on a lock, an event or the GPU, asleep, or before the thread started or after it ended.")}><i class="key" style="background:var(--track);outline:1px solid var(--line)"></i>Waiting, or not running yet or any more</span></div>` +
       `<div class="thead"><span${dt("Each thread seen in the samples. Threads running under 1 % are folded at the bottom.")}>thread</span>` +
@@ -779,34 +779,44 @@ function start(M) {
     const D = S === OWN ? M.report : S;
     const R = {format: "longshot-perf-report", version: 2, made: new Date().toISOString(),
       marks: marks.map(m => { const ri = S.frames ? S.frames.findIndex((f, i) => (f.ri ?? i) === m.ri && f.run === m.run) : -1;
-        return {...m, ri, run: ri < 0 ? "" : D.frames[ri].run}; }), samples: D};
+        return {...m, note: pub(m.note), ri, run: ri < 0 ? "" : D.frames[ri].run}; }), samples: D};
     const a = document.createElement("a");
     a.href = URL.createObjectURL(new Blob([JSON.stringify(R)], {type: "application/json"}));
     a.download = `longshot-report-${R.made.slice(0, 10)}.json`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   }
+  // a label without the game's functions and addresses in it (update_map.py's pub)
+  const pub = s => String(s).replace(/(?:f_[0-9a-f]{8,16}|0x[0-9a-f]{4,16})\w*(?:\.\w+)*/gi, "game code").replace(/_[0-9a-f]{8,16}(?![0-9a-z])/gi, "")
+    .replace(/(?<![0-9a-z.])8[0-9a-f]{7}(?![0-9a-z])/gi, "game code");
   function importReport(R) {   // a file from someone else: every number made a number, every text escaped where shown
     if (!R || R.format !== "longshot-perf-report" || !R.samples) throw new Error("this is not a Longshot report");
     if (R.version !== 2) throw new Error("another version of the map made this report: export it again with this one");
     const D = R.samples;
     const n = v => typeof v === "number" && Number.isFinite(v) ? v : typeof v === "string" && Number.isFinite(+v) ? +v : 0;
-    const str = v => typeof v === "string" ? v : typeof v === "number" || typeof v === "boolean" ? String(v) : "";
+    const str = v => ["string", "number", "boolean"].includes(typeof v) ? pub(v) : "";
+    const sum = (rows, at) => { const m = new Map();   // (rows that are one now their labels are scrubbed: added up, as the export does)
+      for (const r of rows) { const k = r.filter((_, i) => i !== at).join("\n"), o = m.get(k); if (o) o[at] += r[at]; else m.set(k, r); }
+      return [...m.values()].sort((a, b) => b[at] - a[at]); };
     const arr = v => Array.isArray(v) ? v.filter(x => x != null) : [];   // (a null entry dropped: a run with one has arrays too short, and is left out)
     const lay = o => Object.fromEntries(Object.entries(o || {}).filter(([l]) => LAYER_ORDER.includes(l)).map(([l, v]) => [l, n(v)]));
     const layA = o => Object.fromEntries(Object.entries(o || {}).filter(([l]) => LAYER_ORDER.includes(l)).map(([l, v]) => [l, Array.isArray(v) ? v.map(n) : []]));
     const kinds = ["gpu", "thread", "full", "none"];
     const X = {imported: true, runs: arr(D.runs).map(str), fps: n(D.fps) || null, instants: n(D.instants), gpu_ms: n(D.gpu_ms) || null,
       gpu_share: D.gpu_share == null ? null : n(D.gpu_share),
-      layers: Object.fromEntries(Object.entries(D.layers || {}).map(([k, v]) => [k, str(v)])),
+      layers: Object.fromEntries(Object.entries(D.layers || {}).filter(([k]) => LAYER_ORDER.includes(k)).map(([k, v]) => [k, str(v)])),
       limit: D.limit && kinds.includes(D.limit.kind) ? {kind: D.limit.kind, thread: D.limit.thread == null ? null : str(D.limit.thread), text: str(D.limit.text)} : null,
-      cats: arr(D.cats).map(([c, l, v, top]) => [str(c), LAYER_ORDER.includes(l) ? l : "unclassified", n(v), arr(top).map(([k, x]) => [str(k), n(x), -1])]),
+      cats: arr(D.cats).map(([c, l, v, top]) => [str(c), LAYER_ORDER.includes(l) ? l : "unclassified", n(v), sum(arr(top).map(([k, x]) => [l === "game" ? "game code" : str(k), n(x), -1]), 1)]),
       fn: {},   // (no game functions in a report)
       threads: arr(D.threads).map(t => ({name: str(t.name), pool: !!t.pool, n: n(t.n) || 1, w: n(t.w) || n(t.n) || 1, serial: !!t.serial, cpu: n(t.cpu), busy: n(t.busy), lay: lay(t.lay),
-        top: arr(t.top).map(([k, c, v]) => [str(k), str(c), n(v), -1]), waits: arr(t.waits).map(([w, v]) => [str(w), n(v)]), fns: {}})),
+        top: sum(arr(t.top).map(([k, c, v]) => [str(c).startsWith("game") ? "game code" : str(k), str(c), n(v), -1]), 2), waits: sum(arr(t.waits).map(([w, v]) => [str(w), n(v)]), 1), fns: {}})),
       frames: (Array.isArray(D.frames) ? D.frames : []).map((F, ri) => F && typeof F === "object" && ({ri, run: str(F.run), end: arr(F.end).map(n), ms: arr(F.ms).map(n), inst: arr(F.inst).map(n),
         threads: arr(F.threads).map(([t, m, c]) => [str(t), n(m) || 1, arr(c).map(n)]), lay: layA(F.lay),
         keys: (Array.isArray(F.keys) ? F.keys : []).map(x => [Array.isArray(x) ? str(x[0]) : "", -1]),   // (by position: never shifted)
         fns: arr(F.fns).map(f => arr(f).map(([k, c]) => [n(k), n(c)]))})).filter(F => F),
-      specs: Object.fromEntries(Object.entries(D.specs || {}).map(([k, v]) => [k, str(v)]))};
+      specs: Object.fromEntries(Object.entries(D.specs || {}).map(([k, v]) => [pub(k), str(v)]))};
+    for (const F of X.frames) {   // (keys that are one now: the first one's, their samples added up)
+      const ks = F.keys.map(k => k[0]);
+      F.fns = F.fns.map(f => sum(f.map(([k, c]) => [k in ks ? ks.indexOf(ks[k]) : k, c]), 1));
+    }
     X.frames = X.frames.filter(F => { const k = F.ms.length;   // (a run whose arrays don't all have a value a frame is left out)
       return k && [F.end, F.inst, F.fns, ...F.threads.map(t => t[2]), ...Object.values(F.lay)].every(a => a.length === k) &&
         F.fns.every(f => f.every(([j]) => j >= 0 && j < F.keys.length && Number.isInteger(j))) &&
@@ -827,7 +837,7 @@ function start(M) {
   $("exportbtn").onclick = exportReport;
   $("importbtn").onclick = () => $("importfile").click();
   $("importfile").onchange = () => { const f = $("importfile").files[0]; if (!f) return;
-    f.text().then(t => importReport(JSON.parse(t.replace(/(?:f_|0x)[0-9a-f]{8,16}\w*(?:\.\w+)*/gi, "game code").replace(/_[0-9a-f]{8,16}(?![0-9a-z])/gi, "")))).catch(e => alert("Couldn't import " + f.name + ": " + e.message)).finally(() => { $("importfile").value = ""; }); };
+    f.text().then(t => importReport(JSON.parse(t))).catch(e => alert("Couldn't import " + f.name + ": " + e.message)).finally(() => { $("importfile").value = ""; }); };
   function outlineKey() {
     return `<h3>Outlines</h3><table>` +
       `<tr><td><span class="ol" style="outline:3.5px solid ${OUT[1][0]}"></span>Rewritten on main</td></tr>` +

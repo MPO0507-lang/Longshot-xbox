@@ -340,16 +340,14 @@ def run_files(folder):
 
 
 def presents(folder):
-    """presents.csv's rows as (return_ns, interval_ns), in order; a killed run's last line, cut short, is left out"""
+    """presents.csv's rows as (return_ns, interval_ns or 0 when it isn't a frame's: the first row's, or an odd one), in
+    order; a killed run's last line, cut short, is left out"""
     text = read_text(os.path.join(folder, "presents.csv"))
     rows = []
     for r in csv.DictReader(text[:text.rfind("\n") + 1].splitlines()):
-        try:
-            e, i = int(r["return_ns"]), int(r["interval_ns"])
-        except (KeyError, TypeError, ValueError):   # (a row without its numbers)
-            continue
-        if not rows or e > rows[-1][0]:
-            rows.append((e, i))
+        e, i = (int(x) if re.fullmatch(r"-?\d+", x or "") else 0 for x in (r.get("return_ns"), r.get("interval_ns")))
+        if e > (rows[-1][0] if rows else 0):
+            rows.append((e, max(i, 0)))
     return rows
 
 
@@ -362,7 +360,7 @@ def window_of(folder):
     fps, times = None, []
     if w and rows:
         t0 = rows[0][0] - rows[0][1]
-        inside = [i for e, i in rows if w[0] <= (e - t0) / 1e9 <= w[1]]
+        inside = [i for e, i in rows if i and w[0] <= (e - t0) / 1e9 <= w[1]]
         fps = len(inside) / (w[1] - w[0]) if w[1] > w[0] else None
         times = sorted(i / 1e6 for i in inside)
     return fps, load.get("window_cores"), times

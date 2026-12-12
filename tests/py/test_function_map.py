@@ -179,17 +179,19 @@ class FunctionMap(unittest.TestCase):
                 "0 sead::MainThread|ntdll.dll+1010",            # in the frame from 20 to 31 ms, which began in the pause: left out
                 "3 sead::MainThread|longshot-game.exe+1010",    # frame 31 to 35 ms
                 "9 sead::MainThread|ntdll.dll+1010"]) + "\n", encoding="utf-8")   # frame 35 to 39 ms
+            ends = (1000500000, 1004500000, 1008500000, 1013000000, 1020000000, 1031000000, 1035000000, 1039000000)
+            # (the first row has no interval; the fifth's isn't a number, the sixth's is below 0: frames still end there)
+            odd = {4: "x", 5: -11000000}
             (fr / "presents.csv").write_text("frame,return_ns,interval_ns\n" + "".join(
-                f"{k},{e},0\n" for k, e in enumerate((1000500000, 1004500000, 1008500000, 1013000000, 1020000000, 1031000000, 1035000000,
-                                                        1039000000))) + "8,1043000000,4", encoding="utf-8")   # (a killed run: its last row cut short in its interval)
+                f"{k},{e},{odd.get(k, e - ends[k - 1] if k else 0)}\n" for k, e in enumerate(ends)) + "8,1043000000,4", encoding="utf-8")   # (a killed run: its last row cut short in its interval)
             (fr / "game.log").write_text("[hos host] longshot 983d4e30d-dirty (source a05a96ee)\n[hos host] boot: 16384 MB of memory, 0 MB of swap\n"
                                          "[hos host] vk: device 0: Test GPU, Vulkan 1.3, driver 0x1, type 2, id 1:2\n"
                                          "[hos host] vk: device 1: Chosen GPU, Vulkan 1.3, driver 0x2, type 1, id 3:4\n"
                                          "[hos host] vk: Chosen GPU, Vulkan 1.3, driver 0x2; mesh shaders 0\n"
                                          "[hos host] report: cpu Test CPU (4 threads), 8 GB\n[hos host] report: os Test OS 1\n", encoding="utf-8")
-            (fr / "load.json").write_text('{"window_present_s": [0.001, 0.05]}', encoding="utf-8")
+            (fr / "load.json").write_text('{"window_present_s": [0, 0.05]}', encoding="utf-8")
             fps, _, times = sys.modules["profiling.cpu"].window_of(str(fr))   # (the cut row left out here too)
-            assert abs(fps - 7 / 0.049) < 1e-6 and len(times) == 7, (fps, times)
+            assert abs(fps - 5 / 0.05) < 1e-6 and times == [4.0, 4.0, 4.0, 4.0, 4.5], (fps, times)
             P = um.read_samples([str(fr)], t, None, {0x80001000: 7, 0x80002000: 9}.get, [])
             pl = Path(t) / "pool"
             pl.mkdir()
@@ -262,6 +264,13 @@ class FunctionMap(unittest.TestCase):
         assert Q["threads"][0]["name"] == Q["frames"][0]["threads"][0][0] == "Thread" and Q["frames"][0]["keys"] == [["cloth_bones", -1]], Q
         assert R["runs"] == [R["frames"][0]["run"]] == ["run-game code"] and R["specs"] == {"switches": "HOS_X=game code HOS_Y=1"}, R["specs"]
         assert "| 200.00 | 66.7" not in um.measured(W_) and "| 133.33 | 66.7 % |" in um.measured(W_), um.measured(W_)   # (the bars' share)
+        # (one API's callers, seven of them: their whole share, not that of the first few)
+        many = dict(two, waits=[[f"nn::os::Wait from f_8000{k}000", 5.0] for k in range(7)] + [["a", 6.0], ["b", 5.5]])
+        W7 = um.shareable({**P, "threads": [many], "limit": None})["threads"][0]["waits"]
+        assert W7[0] == ["nn::os::Wait from game code", 35.0], W7
+        # (addresses on their own, after a dash, short offsets; not a size, a date or a version)
+        assert [um.pub(x) for x in ("profile-80001000", "X=0x1000", "a f_00001000.cold b", "run-20261212 4096 8.12.80001000")] == \
+            ["profile-game code", "X=game code", "a game code b", "run-20261212 4096 8.12.80001000"]
         rep = um.measured(S)
         assert "## Measured time by thread" in rep and "| render | 40.00 |" in rep and "| layer |" in rep and "| Sleeper | 0.00 |" in rep, rep
 
@@ -274,6 +283,11 @@ class FunctionMap(unittest.TestCase):
         assert busy["kind"] == "full" and busy["thread"] == "Background" and "don't show whether" in busy["text"], busy
         both = um.limit_of(100, 2.0, [dict(main, cpu=95.0), thread("Background", 99.0)])
         assert both["kind"] == "thread" and both["thread"] == "sead::MainThread" and "sets the frame time" in both["text"], both
+        # (a worker there for a tenth of the window, always busy then: not full; a pool busier than the main thread is the busiest)
+        brief = {"name": "Brief", "pool": False, "n": 1, "w": 0.1, "serial": False, "cpu": 10.0, "waits": []}
+        crew = {"name": "Crew", "pool": True, "n": 2, "w": 2, "serial": False, "cpu": 150.0, "waits": []}
+        L = um.limit_of(None, None, [thread("sead::MainThread", 30.0, True), brief, crew])
+        assert L["kind"] == "none" and L["thread"] == "Crew" and "75.0 % of the time (per thread)" in L["text"], L
         # (a run at its frame rate cap: the GPU and every thread with time left)
         capped = um.limit_of(60, 3.0, [main, thread("Background", 20.0)])
         assert capped["kind"] == "none" and "cap" in capped["text"] and "most likely" not in capped["text"], capped
@@ -301,11 +315,22 @@ class FunctionMap(unittest.TestCase):
         # (a count that would fit before the next entry, but the code jumps over padding: its own instructions, not the padding)
         w = um.np.array([B(3), NOP, NOP, NOP, RET, NOP, RET], dtype=um.np.int64)
         assert um.owners(um.np.array([0x1000, 0x1014]), [3, 2], 0x1000, w).tolist() == [0, -1, -1, 0, 0, 1, 1]
+        # (the second module of a game: its functions come after the first one's in the list)
+        assert um.owners(um.np.array([0x100, 0x200, 0x300, 0x1000, 0x1014]), [1, 1, 1, 3, 2], 0x1000, w).tolist() == [3, -1, -1, 3, 3, 4, 4]
         # (a switch: what only its BR reaches is the rest of the function's stretch)
         w = um.np.array([NOP, 0xD61F0000, NOP, RET, NOP, NOP, RET], dtype=um.np.int64)
         assert um.owners(um.np.array([0x1000, 0x1018]), [6, 1], 0x1000, w).tolist() == [0] * 6 + [1]
-        assert [bool(um.ends_run(x)) for x in (B(1), RET, 0xD61F0000, 0xD65F0BFF, 0xD61F081F, 0x94000001, 0xD63F0000, NOP)] == [True] * 5 + [False] * 3
-        assert [um.branch_to(x) for x in (B(-6), CBZ(5), 0x54000000 | (3 << 5) | 1, 0x36000000 | (0x3FFF << 5), RET, NOP)] == [-6, 5, 3, -1, None, None]
+        # (the same, the count ending on a trap between: the branch leaves the range for a word that is no entry)
+        BRK, FADD = 0xD4200000, 0x1E222820
+        w = um.np.array([B(4), NOP, BRK, NOP, FADD, RET, NOP, RET], dtype=um.np.int64)
+        assert um.owners(um.np.array([0x1000, 0x1018]), [3, 2], 0x1000, w).tolist() == [0, -1, -1, -1, 0, 0, 1, 1]
+        # (a tail two functions share: the first one's, and the second doesn't take its padding for it)
+        w = um.np.array([B(7), NOP, B(5), NOP, NOP, RET, NOP, FADD, RET], dtype=um.np.int64)
+        assert um.owners(um.np.array([0x1000, 0x1008, 0x1014]), [3, 3, 1], 0x1000, w).tolist() == [0, -1, 1, -1, -1, 2, -1, 0, 0]
+        w = um.np.array([B(1), RET, 0xD61F0000, 0xD65F0BFF, 0xD61F081F, BRK, 0, 0x94000001, 0xD63F0000, NOP], dtype=um.np.int64)
+        assert um.ends_run(w).tolist() == [True] * 7 + [False] * 3
+        w = um.np.array([B(-6), CBZ(5), 0x54000000 | (3 << 5) | 1, 0x36000000 | (0x3FFF << 5), RET, NOP], dtype=um.np.int64)
+        assert um.branch_to(w).tolist() == [-6, 5, 3, -1, 0, 0]
 
     def test_native_sites_are_the_kernels_own(self):
         # (the ENGINE table's sites, not its check mode's ends nor the crate's other names; main's own table has the kernels
