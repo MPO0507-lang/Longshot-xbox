@@ -19,7 +19,7 @@ static void need(bool ok, const char* what) {
 }
 using VmaAllocation = void*;
 constexpr uint64_t GiB = 1ull << 30, MiB = 1ull << 20, base = 0x1000000000ull, chunk_bytes = 16 * MiB;
-struct { VkDevice device{}; bool external_memory_host = true; } dev;
+struct { VkDevice device{}; bool external_memory_host = true, index_uint8 = false; } dev;
 struct Host { uint8_t* (*gpu_ptr)(uint64_t, uint64_t*); uint64_t (*gpu_guest)(uint64_t); };
 static uint8_t* gpu_ptr(uint64_t, uint64_t*) { return nullptr; }
 static uint64_t gpu_guest(uint64_t gpu) { return gpu; }
@@ -166,7 +166,16 @@ static int run_case(const char* only) {
     } else if (c == "note") {
         Pool* a = large_over_small();
         need(!a->gpu_only, "fixture: A starts with no GPU-only data");
-        memory_note_gpu_write(base + 3 * GiB, 4096);
+        const uint64_t at = base + 3 * GiB;
+        a->mstate = Pool::MIRROR_ON;
+        memory_note_gpu_write(at, 4096);
+        // The transient timeline guard is stubbed out, as after completion.
+        need(a->u8_overlap(at + 128, at + 132), "a completed mirror-only write still hides guest bytes");
+        need(!a->u8_overlap(at - 4, at) && !a->u8_overlap(at + 4096, at + 4100), "unrelated indices remain readable");
+        Pool part;
+        part.lo = at + 128, part.hi = at + 256;
+        part.u8_inherit(*a);
+        need(part.u8_overlap(at + 128, at + 129) && !part.u8_overlap(at + 256, at + 257), "trim clips inherited writes");
         need(a->gpu_only, "memory_note_gpu_write missed a live import above 1 GiB");
     } else if (c == "drain") {
         large_over_small();
