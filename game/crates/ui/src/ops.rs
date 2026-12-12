@@ -409,8 +409,8 @@ pub struct NodeProps {
     /// the pad's mode (a settings row: its label and its control), no hover highlight with the pointer.
     pub focus_row: bool,
     /// A Box's `focusEnter` (with `focusRow`): its controls are one stop of the focus (Up and Down go to the first and on
-    /// to the next row). Confirm enters it: the directions go between them alone then, Confirm is the control's, and
-    /// Back leaves it.
+    /// to the next row). Confirm enters it: the directions go between them alone then (but those that change a
+    /// Slider, a Compare, a Tabs or a List), Confirm is the control's, and Back leaves it.
     pub focus_enter: bool,
     /// A Box's `reorderSplit` (with `onReorder`): its children before this index and those from it on are ordered
     /// apart, no item crossing between the two.

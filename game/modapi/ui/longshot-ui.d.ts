@@ -319,7 +319,8 @@ declare module "longshot/ui" {
   /** focusRow: it is the row of the control inside it (a settings row): in the keys' and the pad's mode the focus's
    *  highlight is drawn on it whole, label and control; pointer feedback stays on the clickable part. focusEnter (with
    *  focusRow): its controls are one stop of Up and Down. Confirm enters it: the directions then go between them and not
-   *  out of the row (Left and Right change no value there), Confirm is the control's, and Back leaves it. */
+   *  out of the row, Confirm is the control's, and Back leaves it. Left and Right step no Choice there; a Slider, a
+   *  Compare and a Tabs keep them, and a List keeps Up and Down until its ends. */
   /** onOpen: at a slot filler's root, the slot it fills chosen again by its host (its `epoch` moved on: the Insert
    *  menu's Mods tab chosen again), to go back to its top. */
   /** density: at a HUD root, everything in it at this scale, 0.5 to 1 (as a Window's density). inert: the controls in it
