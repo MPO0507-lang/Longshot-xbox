@@ -15,7 +15,12 @@ import { mapGameName as gameName } from "../vendor/@longshot/campaign-lib@0.1.0/
 import { type Place, setPlaces, setWalkPaths } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/places.js";
 import { checkMoves } from "../vendor/@longshot/campaign-lib@0.1.0/dist/npcs/catalog.js";
 import { copyRef } from "../vendor/@longshot/campaign-lib@0.1.0/dist/npcs/names.js";
-import { type Npc, actionAt, readFlagsWith, readNpcFile } from "../vendor/@longshot/campaign-lib@0.1.0/dist/npcs/npc.js";
+import {
+  type Npc,
+  actionAt,
+  readFlagsWith,
+  readNpcFile,
+} from "../vendor/@longshot/campaign-lib@0.1.0/dist/npcs/npc.js";
 import { copyHere, presentNow, spotNow } from "../vendor/@longshot/campaign-lib@0.1.0/dist/npcs/present.js";
 import { doing, startCampaignNpcs } from "../src/present.ts";
 import { fromGame, toGame } from "../src/spots.ts";
@@ -497,8 +502,11 @@ export default fakeOnly({
       await begin(game);
       game.ui.openDebug(game.manifest.id);
       for (let n = 0; n < 30 && game.ui.findAll({ kind: "Pressable" }).length === 0; n++) await game.frames(1);
-      const buttons = game.ui.findAll({ kind: "Pressable" }).filter((b) => /Ground|Place|Take/.test(String(b.props?.label)));
+      const buttons = game.ui
+        .findAll({ kind: "Pressable" })
+        .filter((b) => /Ground|Place|Take/.test(String(b.props?.label)));
       assert.ok(buttons.length >= 3, `the page's buttons: ${buttons.length}`);
-      for (const b of buttons) assert.equal(game.ui.text(b), String(b.props?.label), `the words shown on "${b.props?.label}"`);
+      for (const b of buttons)
+        assert.equal(game.ui.text(b), String(b.props?.label), `the words shown on "${b.props?.label}"`);
     },
 } satisfies Tests);
