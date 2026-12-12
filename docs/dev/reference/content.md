@@ -164,12 +164,13 @@ and queues the read (at most 64 wait, all mods together); a reader thread reads 
   (each place's maps, `BancName`, and their pictures, `TextureName`) and
   `Game/MapCaptureInfo/MapCaptureInfo.game__MapCaptureInfo.bgyml` (the top-down capture of each place, entry for entry:
   `CameraPos` the picture's middle, `Height` what it shows along Z), both served as they are (not compressed), and the
-  size of the picture (`UI/CustomTex/Map/Field/<picture>.bntx.zs`, its BNTX's header). The answer's edges follow
-  `content::read::MAP_Z_DOWN`: how the picture lies over the world (+Z down it, +X to its right) is not yet seen on
-  screen, and flipping that one constant turns it half round. A dungeon's capture (`IsDungeon`) names the stem of its
+  picture (`UI/CustomTex/Map/Field/<picture>.bntx.zs`): its size from its BRTI, the part of it the map is drawn on from
+  its pixels (`content::read::drawn_part`, decoded by the renderer's decoder if it takes them at once, else all of it).
+  The picture lies over the world as a top-down view, +Z down it and +X to its right (seen in the game: Castle Town,
+  Kakariko, the Lost Woods, Jabu-Jabu's Belly). A dungeon's capture (`IsDungeon`) names the stem of its
   pictures (`UI/CustomTex/Map/Dungeon/<stem>_<floor>_Back`, `_Main`, `_State00_Main`, `_Lv1_Main`..., and `<stem>_All`):
   its floors are those the game serves a picture of, probed from 9F down to B9 (`content::read::dungeon_floors`), and
-  its size the first of them's. Where a floor lies in height is in none of the map screen's files, the dungeon's
+  its size and drawn part the whole dungeon's picture's (`<stem>_All`), else its first floor's. Where a floor lies in height is in none of the map screen's files, the dungeon's
   (`Banc/GameBancParam`, `Scene/Component/DungeonParam`) or its placements, so the answer gives none.
 
 The bytes may come from a mod, so nothing in them is trusted: every offset is checked, containers nest to a fixed depth
@@ -179,8 +180,6 @@ and a value's JSON is capped. A file read once (a table, a language's texts) is 
 
 Built from reading the game's files; the feature tests are its only runs in the game. A first run should confirm:
 
-- A map's placements drawn on its picture by `read.mapFrame`'s edges land where the map screen shows them (the
-  picture's orientation, `MAP_Z_DOWN`).
 - A new item and a new actor copied from the game's appear and behave as the copied one; a changed game actor takes its
   changes. **Seen in a run** (Windows, adult Hyrule Field): `Player_Adult` changed to Dark Link's model (`modelOf`, and
   its ModelInfo and ActorInfo row set by `components` and `rows`) is drawn with it and runs with Link's animations.

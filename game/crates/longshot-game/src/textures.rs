@@ -125,11 +125,7 @@ const ICON_DECODER_WAIT: Duration = Duration::from_secs(30);
 
 /// A texture's level 0 (`data` its bytes) made RGBA8 by the renderer's decoder, waited for up to
 /// [`ICON_DECODER_WAIT`]; `what` names it in an error ("its icon").
-pub(crate) fn decode_waiting(
-    t: &content::textures::Brti,
-    data: &[u8],
-    what: &str,
-) -> Result<(u32, u32, Vec<u8>), String> {
+fn decode_waiting(t: &content::textures::Brti, data: &[u8], what: &str) -> Result<(u32, u32, Vec<u8>), String> {
     let since = Instant::now();
     loop {
         match host_sys::textures::decode(t.format, t.width, t.height, t.gobs, data) {
@@ -147,15 +143,19 @@ pub(crate) fn decode_waiting(
     }
 }
 
+/// The first plain 2D texture of a texture file `b`.
+fn plain_2d(b: &[u8]) -> Option<content::textures::Brti> {
+    content::textures::brtis(b, b.len() as u64)
+        .unwrap_or_default()
+        .into_iter()
+        .find(|t| t.kind == content::textures::Kind::Plain2d)
+}
+
 /// The served file `rel`'s first plain 2D texture made RGBA8 ([`decode_waiting`]); `none` the error when the game
 /// serves no such file, `what` what it is ("its icon").
 fn first_picture(rel: &str, none: &str, what: &str) -> Result<(u32, u32, Vec<u8>), String> {
     let b = HostGame::new().read_served(rel).ok_or_else(|| none.to_owned())?;
-    let t = content::textures::brtis(&b, b.len() as u64)
-        .unwrap_or_default()
-        .into_iter()
-        .find(|t| t.kind == content::textures::Kind::Plain2d)
-        .ok_or_else(|| format!("{what} file holds no picture Longshot reads"))?;
+    let t = plain_2d(&b).ok_or_else(|| format!("{what} file holds no picture Longshot reads"))?;
     let data = t.bytes(&b).ok_or_else(|| format!("{what} file is cut short"))?;
     decode_waiting(&t, data, what)
 }
@@ -163,6 +163,20 @@ fn first_picture(rel: &str, none: &str, what: &str) -> Result<(u32, u32, Vec<u8>
 /// The largest side of a map picture decoded (the images' thread halves it to the mods' caps after): a mod's layer may
 /// serve one of any size.
 const MAP_PICTURE_SIDE: u32 = api::services::images::IMAGE_SIDE * 4;
+
+/// A map picture file `b`'s first plain 2D texture, and its pixels RGBA8 if the renderer's decoder takes them now
+/// (none past [`MAP_PICTURE_SIDE`], cut short, or the decoder not started: the content reader does not wait for it).
+pub(crate) fn map_picture_now(b: &[u8]) -> Option<(content::textures::Brti, Option<Vec<u8>>)> {
+    let t = plain_2d(b)?;
+    let px =
+        (t.width <= MAP_PICTURE_SIDE && t.height <= MAP_PICTURE_SIDE).then(|| t.bytes(b)).flatten().and_then(|data| {
+            match host_sys::textures::decode(t.format, t.width, t.height, t.gobs, data) {
+                host_sys::textures::Decoded::Done(rgba) => Some(rgba),
+                _ => None,
+            }
+        });
+    Some((t, px))
+}
 
 /// The folder of the UI layouts' archives, where the common textures are (`Common.Product.<n>.<platform>.bntx.zs`).
 const LAYOUT_DIR: &str = "UI/Layout2Archive";
@@ -236,11 +250,7 @@ impl api::services::host::ItemIcons for ItemIcons {
             .iter()
             .find_map(|rel| game.read_served(rel))
             .ok_or_else(|| "the game has no map picture of that name".to_owned())?;
-        let t = content::textures::brtis(&b, b.len() as u64)
-            .unwrap_or_default()
-            .into_iter()
-            .find(|t| t.kind == content::textures::Kind::Plain2d)
-            .ok_or_else(|| "its picture's file holds no picture Longshot reads".to_owned())?;
+        let t = plain_2d(&b).ok_or_else(|| "its picture's file holds no picture Longshot reads".to_owned())?;
         if t.width > MAP_PICTURE_SIDE || t.height > MAP_PICTURE_SIDE {
             return Err(format!("its picture is {} x {} pixels: larger than Longshot reads", t.width, t.height));
         }

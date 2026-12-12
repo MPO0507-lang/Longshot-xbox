@@ -868,11 +868,6 @@ pub fn dungeon_floors(dungeon: &str, has: impl Fn(&str) -> bool) -> (Option<Stri
     (all, floors)
 }
 
-/// How a map picture lies over the world, which no run has shown on screen yet: `true` takes it as a top-down view
-/// with the world's -Z at its top (+Z down the picture, +X to its right); `false` turns it half round (+Z up, +X to
-/// its left). [`MapFrame::json`]'s edges follow it, so a mod places a point the same way either way.
-pub const MAP_Z_DOWN: bool = true;
-
 /// How opaque a map picture's pixel is at least to be part of the map drawn on it ([`drawn_part`]): the soft glow
 /// round an area's map, more see-through, is left out.
 const DRAWN_ALPHA: u8 = 128;
@@ -919,8 +914,8 @@ pub struct MapFrame {
 impl MapFrame {
     /// As `content.read.mapFrame` gives it, the picture being `w` x `h` pixels: `{"location", "picture", "left",
     /// "right", "top", "bottom", "floors"}`, the world's X at the picture's left and right edges and its Z at the
-    /// picture's top and bottom edges (metres; the width shown is `depth * w / h`, the picture's pixels square), as
-    /// [`MAP_Z_DOWN`] lays it. An area's `picture` is its own and its `floors` empty; a dungeon's `picture` is `all`,
+    /// picture's top and bottom edges (metres; the width shown is `depth * w / h`, the picture's pixels square): a
+    /// top-down view, the world's -Z at its top and -X at its left, as the game's map screen shows it. An area's `picture` is its own and its `floors` empty; a dungeon's `picture` is `all`,
     /// the whole dungeon's (null when it has none), and `floors` each `{"name", "back", "main"}` (a picture missing:
     /// null). `drawn` is the part of the picture the map is drawn on ([`drawn_part`], `None`: all of it), `{"left",
     /// "top", "right", "bottom"}` as fractions of its width and height. `None` for a picture of no pixels.
@@ -936,9 +931,8 @@ impl MapFrame {
         if w == 0 || h == 0 {
             return None;
         }
-        let half_x = self.depth * f64::from(w) / f64::from(h) / 2.0;
-        let half_z = self.depth / 2.0;
-        let (sx, sz) = if MAP_Z_DOWN { (half_x, half_z) } else { (-half_x, -half_z) };
+        let sx = self.depth * f64::from(w) / f64::from(h) / 2.0;
+        let sz = self.depth / 2.0;
         let mut o = Out::new(JSON);
         let name = |o: &mut Out, s: Option<&str>| match s {
             Some(s) => o.str(s.as_bytes()),
@@ -1552,7 +1546,7 @@ mod tests {
         let mut f =
             MapFrame { location: "M".into(), picture: "M_00".into(), x: 10.5, z: -20.0, depth: 100.0, dungeon: false };
         // (a picture twice as wide as high: it shows 200 m across, 100 m along Z)
-        let (l, r, t, b) = if MAP_Z_DOWN { (-89.5, 110.5, -70, 30) } else { (110.5, -89.5, 30, -70) };
+        let (l, r, t, b) = (-89.5, 110.5, -70, 30);
         let edges = format!(r#""left":{l},"right":{r},"top":{t},"bottom":{b}"#);
         let whole = r#""drawn":{"left":0,"top":0,"right":1,"bottom":1}"#;
         assert_eq!(
@@ -1589,6 +1583,12 @@ mod tests {
         set(1, 1, DRAWN_ALPHA);
         set(2, 2, 255);
         assert_eq!(drawn_part(4, 3, &px), Some([0.25, 1.0 / 3.0, 0.75, 1.0]));
+        px[(4 + 3) * 4 + 3] = 255;
+        assert_eq!(
+            drawn_part(4, 3, &px),
+            Some([0.25, 1.0 / 3.0, 1.0, 1.0]),
+            "a row's last pixel drawn, kept past the rows after"
+        );
         assert_eq!(drawn_part(4, 3, &[0; 48]), None, "nothing drawn");
         assert_eq!(drawn_part(4, 3, &px[4..]), None, "not the picture's size");
         assert_eq!(drawn_part(0, 0, &[]), None);

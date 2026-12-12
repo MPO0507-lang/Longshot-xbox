@@ -383,16 +383,10 @@ impl RomfsReader {
         };
         let Some(rel) = sized.and_then(file) else { return Ok(None) };
         let b = read_served(&rel).ok_or_else(|| host(format!("{rel}: it cannot be read or decompressed")))?;
-        let t = content::textures::brtis(&b, b.len() as u64)
-            .unwrap_or_default()
-            .into_iter()
-            .find(|t| t.kind == content::textures::Kind::Plain2d)
+        let (t, px) = crate::textures::map_picture_now(&b)
             .ok_or_else(|| host(format!("{rel}: it holds no picture Longshot reads")))?;
-        // (where the map is drawn on it: all of it when the renderer's decoder does not take it)
-        let drawn = t
-            .bytes(&b)
-            .and_then(|data| crate::textures::decode_waiting(&t, data, "its picture").ok())
-            .and_then(|(w, h, px)| content::read::drawn_part(w, h, &px));
+        // (where the map is drawn on it: all of it when its pixels are not to be had now)
+        let drawn = px.and_then(|px| content::read::drawn_part(t.width, t.height, &px));
         frame
             .json(t.width, t.height, drawn, all.as_deref(), &floors)
             .map(Some)

@@ -903,7 +903,8 @@ const fr = await read.text("ActorMsg/PouchContent.msbt", "Obj_Rupee_Blue_Name", 
   map's files are in, so a boss's room is named by the place it is in. `null` when neither has a label: show the map's
   own name then.
 - **`mapFrame(map)`**: what the game's own picture of a map on its map screen shows of the world, to draw points of
-  the world on it (a tracker's checks, from `placements`): `{ location, picture, left, right, top, bottom, floors }`.
+  the world on it (a tracker's checks, from `placements`): `{ location, picture, left, right, top, bottom, drawn,
+  floors }`.
   `picture` is the picture's name, which `<Image map={picture}>` shows ([pictures and icons](ui.md#pictures-and-icons));
   `left` and `right` are the world's X at the picture's left and right edges, `top` and `bottom` its Z at its top and
   bottom edges, in the units of the placements' positions. A point `[x, y, z]` is at `(x - left) / (right - left)`
@@ -913,8 +914,10 @@ const fr = await read.text("ActorMsg/PouchContent.msbt", "Obj_Rupee_Blue_Name", 
   `floors` lists them top to bottom, each `{ name, back, main }` (`name` as the map screen shows it, `3F`, `B1`; `back`
   the floor's ground and `main` its rooms over it, pictures `<Image map>` shows, `null` when the game has none), and
   `picture` is the whole dungeon's (`null` when it has none), every picture over the same edges; an area's `floors` is
-  empty. Which floor a point is on is not given: the game's files do not say where a floor lies in height. `null`
-  when the map screen shows no picture of that map of its own.
+  empty. Which floor a point is on is not given: the game's files do not say where a floor lies in height. `drawn` is
+  the part of the picture the map is drawn on, its opaque pixels' box (a small area's map fills only its middle),
+  `{ left, top, right, bottom }` as fractions of the picture's width and height (all of it, 0 to 1, when its pixels
+  cannot be read): to scale that part up to a box. `null` when the map screen shows no picture of that map of its own.
 
   ```tsx
   const frame = await read.mapFrame("KokiriForest_Child");
