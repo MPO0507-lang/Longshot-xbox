@@ -275,3 +275,45 @@ parts = [
   { block = "inline bool skin_check_needed(" },
   { block = "inline bool hidden_depth_draw_needed(" },
 ]
+
+[capture_scroll]
+source = "gpu/vk/vk_temporal.h"
+block = "struct CaptureScroll {"
+
+[capture_scroll_step]
+source = "gpu/vk/vk_temporal.cpp"
+block = "static bool scroll_step("
+
+[[capture_scroll_step.mutant]]
+name = "the clock's step not taken the nearer way round: the texture slides a whole cycle back when the clock starts again"
+replace = [
+  ["d -= std::nearbyint(d);", ""],
+]
+
+# (the fault seen at Zora's River's falls: one made frame smeared about every 10 s)
+[[capture_scroll_step.mutant]]
+name = "the speed multiplied before the wrap: half a texture repeat in the frame the clock starts again"
+replace = [
+  ["d -= std::nearbyint(d);", ""],
+  ["step[0] = (float)(d * now.speed[0]), step[1] = (float)(d * now.speed[1]);", "for (int k = 0; k < 2; k++) { const double v = d * now.speed[k]; step[k] = (float)(v - std::nearbyint(v)); }"],
+]
+
+[capture_scroll_push]
+source = "gpu/vk/vk_temporal.cpp"
+block = "struct ScrollPush {"
+
+[capture_xfb_patch]
+source = "gpu/vk/vk_rt_scene.cpp"
+block = "bool xfb_patch("
+
+[[capture_xfb_patch.mutant]]
+name = "an input's Location taken for an output's"
+replace = [
+  ["if (loc == want && outputs.count(id)) found = id;", "if (loc == want) found = id;"],
+]
+
+[[capture_xfb_patch.mutant]]
+name = "every capture 16 bytes a vertex, whatever else it holds"
+replace = [
+  ["const uint32_t stride = 16u * (uint32_t)(1 + also.size());", "const uint32_t stride = 16u;"],
+]

@@ -2255,12 +2255,12 @@ bool xfb_patch(std::vector<uint32_t>& w, int extra) {
                                                                                                  : std::vector<uint32_t>{};
     if (extra && wanted.empty()) return false;
     for (const uint32_t want : wanted) {
-            uint32_t found = 0;
-            for (const auto& [id, loc] : location_of)
-                if (loc == want && outputs.count(id)) found = id;
-            if (!found) return false;
-            also.push_back(found);
-        }
+        uint32_t found = 0;
+        for (const auto& [id, loc] : location_of)
+            if (loc == want && outputs.count(id)) found = id;
+        if (!found) return false;
+        also.push_back(found);
+    }
     const uint32_t stride = 16u * (uint32_t)(1 + also.size());
     std::vector<uint32_t> dec;
     for (const uint32_t d : {35u, 36u, 37u}) {   // (Offset 0, XfbBuffer 0, XfbStride)
