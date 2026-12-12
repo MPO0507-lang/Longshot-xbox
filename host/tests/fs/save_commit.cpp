@@ -714,6 +714,18 @@ TEST_CASE("a refused resize, and names the game cannot address, are kept out of 
   u.unmount();
 }
 
+TEST_CASE("a staging file left behind by an earlier run does not fail the Commit") {
+  Fs f = fresh("stale-stage");
+  wr(f.c / "option.sav", "old");
+  wr(f.c / "0.longshot-new", "left behind");   // (no journal: an earlier run died or was cut after staging)
+  f.mount();
+  f.replace("option.sav", "new");
+  CHECK(f.commit() == 0);
+  CHECK(rd(f.c / "option.sav") == "new");
+  CHECK_FALSE(there(f.j));
+  f.unmount();
+}
+
 TEST_CASE("a replay that fails refuses the mount and keeps the journal until recovery") {
   for (const std::string retire : {"move", "delete", "refuse"}) {
     CAPTURE(retire);
