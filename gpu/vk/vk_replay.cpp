@@ -6379,7 +6379,7 @@ int shot_ask_of(const char* path, int64_t after, ShotDone done, void* ctx, bool 
     ++shot_outstanding;
     return 1;
 }
-/// (version 105) the bridge's shot --overlays: as shot_ask, but in a window copied from the window's image after Longshot's
+/// (version 106) the bridge's shot --overlays: as shot_ask, but in a window copied from the window's image after Longshot's
 /// overlays are drawn on it (shot_overlays_record)
 int shot_overlays(const char* path, int64_t after, void (*done)(void*, int64_t, int), void* ctx) {
     return shot_ask_of(path, after, done, ctx, false, nullptr, true);
@@ -11183,7 +11183,7 @@ void fill_replay_table(MkwVkRenderer& t) {
     t.frame_info = frame_info;
     t.shot = shot_ask;
     t.shot_pair = shot_pair;
-    t.shot_overlays = shot_overlays;   // (version 105: the bridge's shot --overlays)
+    t.shot_overlays = shot_overlays;   // (version 106: the bridge's shot --overlays)
     t.settings_apply = apply_settings_snapshot;   // (version 71: the game's settings, #2434)
     t.capabilities = fill_capabilities;
     t.renderer_action = take_renderer_action;   // (version 74: the game's actions typed, #2434)
