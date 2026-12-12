@@ -112,6 +112,14 @@ class Index(unittest.TestCase):
                 ix = re_tools.Index(json.loads(out.text)["index"])
                 ix.db.close()
                 seen.append((ix.meta["build"], ix.meta.get("image_sha256")))
+            # (a build that replaces the image meanwhile: no index of the one under the other's name)
+            def rebuilt(cmd, **_):
+                (Path(t) / "image.bin").write_bytes(b"abd")
+                return mock.Mock(returncode=0)
+
+            with mock.patch.object(re_tools.subprocess, "run", rebuilt), mock.patch.object(sys, "stderr", new=Capture()) as err:
+                self.assertEqual(re_tools.main(["index", "--image", t, "--builder", __file__]), 1)
+            self.assertIn("image changed", err.text)
         self.assertEqual(seen, [("0badf00d", hashlib.sha256(meta.encode() + b"abc").hexdigest()), ("0badf00d", None)])
 
 class Capture:

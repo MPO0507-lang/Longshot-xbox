@@ -125,6 +125,11 @@ def load(facts, db_path, meta):
     return db_path
 
 
+def image_digest(image):
+    """The SHA-256 of an image folder's image.json and image.bin: what an index's facts are of"""
+    return hashlib.sha256(b"".join((Path(image) / f).read_bytes() for f in ("image.json", "image.bin"))).hexdigest()
+
+
 def build_id(image):
     """The main module's build id, from the image's image.json"""
     info = json.loads((Path(image) / "image.json").read_text(encoding="utf-8"))
@@ -665,12 +670,12 @@ def run(a):
         facts = Path(a.facts) if a.facts else dest / "facts"
         meta = {"image": str(Path(a.image).resolve()), "build": bid}
         if not a.facts:   # (what these facts are of, for function_map/update_map.py; --facts' own image is not known)
-            digest = hashlib.sha256((Path(a.image) / "image.json").read_bytes())
-            digest.update((Path(a.image) / "image.bin").read_bytes())
-            meta["image_sha256"] = digest.hexdigest()
+            meta["image_sha256"] = image_digest(a.image)
             done = subprocess.run([find_builder(a.builder), "dev", "facts", "--image", a.image, "--out", str(facts)])
             if done.returncode:
                 raise Failed("longshot-builder dev facts failed")
+            if image_digest(a.image) != meta["image_sha256"]:
+                raise Failed("the image changed while its facts were made (a build?): index again")
         if a.work:
             meta["work"] = str(Path(a.work).resolve())
         db = load(facts, dest / "index.sqlite", meta)

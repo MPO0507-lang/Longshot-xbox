@@ -15,9 +15,9 @@ of the same shape, for pictures and tests.
 
 You need a full build of the game (`mise run build`), so that the work folder holds `gen/functions.txt` and `image/`;
 the game's [code index](../../docs/dev/reference/reverse-engineering.md#the-code-index), which holds the lift's exact
-ranges of each function (made once per game build, a minute or two, and again when its ExeFS mods change); and Tooling beside the checkout for the forge
-(`../Tooling`, which `mise run setup` clones). Fetch main first: the map reads `origin/main` with `git show`, never this
-checkout's files.
+ranges of each function (a minute or two, once, and again when the image changes: the map refuses another image's); and
+Tooling beside the checkout for the forge (`../Tooling`, which `mise run setup` clones). Fetch main first: the map reads
+`origin/main` with `git show`, never this checkout's files.
 
 ```sh
 python -I scripts/re.py --builder <longshot-builder> index --image <work>/image --work <work>   # once
@@ -175,7 +175,8 @@ host can do the work ("non-zero has done it", "non-zero, the host did …"). Wor
 - **Kinds are mostly guesses:** the game module has no symbols. About a third of the code stays "unknown".
 - **CPU work is not time:** it is executed instructions in the committed play profile's scenes, not sampled CPU time.
   For time, `--samples` above. Samples come from one scene and one machine; a function's measured share counts only
-  the time it was the innermost frame, not the functions it calls.
+  the time it was the innermost frame, not the functions it calls. In a function an ExeFS
+  mod changed, the profile's counts are of the code it was recorded with: its CPU work is an estimate.
 - **HLE'd imports that are never lifted** (host code answers them) are not on the map.
 - **A partial rewrite counts as the whole function** (its note gives the range). An instruction two functions
   share (a common tail) counts for each, as the lift makes it for each.
