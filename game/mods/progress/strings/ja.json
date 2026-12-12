@@ -17,6 +17,7 @@
  "Skulltulas": "スタルチュラ",
  "hearts": "ハート",
  "Story: {step}": "ストーリー：{step}",
+ "{kind}: {name}": "{kind}：{name}",
  "Line": "項目",
  "Areas and lines": "エリアと項目",
  "Close": "閉じる",

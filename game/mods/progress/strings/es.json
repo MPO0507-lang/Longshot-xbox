@@ -17,6 +17,7 @@
  "Skulltulas": "Skulltulas",
  "hearts": "corazones",
  "Story: {step}": "Historia: {step}",
+ "{kind}: {name}": "{kind}: {name}",
  "Line": "Línea",
  "Areas and lines": "Zonas y líneas",
  "Close": "Cerrar",

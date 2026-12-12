@@ -17,6 +17,7 @@
  "Skulltulas": "скультул",
  "hearts": "сердец",
  "Story: {step}": "Сюжет: {step}",
+ "{kind}: {name}": "{kind}: {name}",
  "Line": "Пункт",
  "Areas and lines": "Области и пункты",
  "Close": "Закрыть",

@@ -17,6 +17,7 @@
  "Skulltulas": "黃金蜘蛛",
  "hearts": "心",
  "Story: {step}": "故事：{step}",
+ "{kind}: {name}": "{kind}：{name}",
  "Line": "項目",
  "Areas and lines": "區域與項目",
  "Close": "關閉",

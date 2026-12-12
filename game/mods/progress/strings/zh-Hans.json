@@ -17,6 +17,7 @@
  "Skulltulas": "黄金蜘蛛",
  "hearts": "心",
  "Story: {step}": "故事：{step}",
+ "{kind}: {name}": "{kind}：{name}",
  "Line": "条目",
  "Areas and lines": "区域与条目",
  "Close": "关闭",

@@ -402,6 +402,16 @@ export class Texts {
   }
 }
 
+/** A line's name where nothing beside it says its kind (the corner panel, the labels in the world): the catalogue's
+ *  names of a chest, a Piece of Heart, a Heart Container, a Gold Skulltula, a Great Fairy, a magic bean or the Skulltula
+ *  House's rewards are short (the list's icon and group say the rest), so the word of their kind (`named.<kind>`, the
+ *  catalogue's) goes before them, in `form` (the menu's language's "{kind}: {name}"); the others' as they are */
+export function fullName(c: Catalogue, tx: Texts, l: Line, form: (kind: string, name: string) => string): string {
+  const name = tx.name(l), house = l.kind === "quest" && (l.id.split(".")[2] ?? "").startsWith("skulltula_house");
+  const word = tx.get(`named.${house ? "skulltula_house" : kindOf(c, l)}`);
+  return word ? form(word, name) : name;
+}
+
 /** What a value cell says, and how it reads */
 export interface Cell {
   tone: "plain" | "missing" | "done";

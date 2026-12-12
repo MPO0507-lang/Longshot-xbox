@@ -7,7 +7,7 @@ import type { FakeGame, Tests, UiTreeNode } from "longshot/testing";
 import log from "longshot/log";
 import { LimitError } from "longshot";
 import { lists, text } from "longshot/progress";
-import { PlacementReads, Texts, areaOf, catalogueOf, cell, groups, kindCount, kindOf, mapIconOf, marks, nearestArea,
+import { PlacementReads, Texts, areaOf, catalogueOf, cell, fullName, groups, kindCount, kindOf, mapIconOf, marks, nearestArea,
   zones } from "../src/view";
 import type { Line, Show, State } from "../src/view";
 
@@ -145,6 +145,21 @@ export default {
     assert.deepEqual(names("left"), [["feasible", "locked"], ["heart"]]);
     assert.deepEqual(names("all", ["heart", "rupees"]), [["locked", "done"]]);
     assert.deepEqual(kindCount(c, states, "chest"), { done: 1, total: 3 });
+  },
+
+  "a short name gets its kind's word back where it shows alone, in the language's form": async (_game, assert) => {
+    const c = cat([{ id: "heart.gerudo_valley.cliff_chest", kind: "heart" }, { id: "heart.inside_the_deku_tree.gohma", kind: "heart" },
+      { id: "quest.kakariko_village.skulltula_house_10_tokens", kind: "quest" }, { id: "poe.a.x", kind: "poe" },
+      { id: "quest.a.y", kind: "quest" }], ["heart.inside_the_deku_tree.gohma"]);
+    const own = { "poe.a.x": "Big Poe 1", "quest.a.y": "The Race" };
+    const full = (tx: Texts, form: string): string[] =>
+      c.lines.map((l) => fullName(c, tx, l, (kind, name) => form.replace("{kind}", kind).replace("{name}", name)));
+    assert.deepEqual(c.lines.map((l) => texts("en", own).name(l)).slice(0, 3), ["Cliff Chest", "Gohma", "10 tokens"],
+      "short in the list: the icon and the group say the kind");
+    assert.deepEqual(full(texts("en", own), "{kind}: {name}"),
+      ["Piece of Heart: Cliff Chest", "Heart Container: Gohma", "Skulltula House: 10 tokens", "Big Poe 1", "The Race"]);
+    assert.deepEqual(full(texts("fr", own), "{kind} : {name}").slice(0, 3),
+      ["Fragment de cœur : Le coffre de la falaise", "Réceptacle de cœur : Gohma", "Maison des Skulltulas : 10 crânes d'or"]);
   },
 
   "a line's icon is the game's map icon of its kind or its name, a Heart Container a boss's in a group after the chests": async (_game, assert) => {
@@ -471,7 +486,7 @@ export default {
       const all = game.ui.text(), inList = game.ui.text(lines());
       return all.slice(all.indexOf(inList) + inList.length).trim();
     };
-    const CLIFF = "Piece of Heart: Cliff Chest";
+    const CLIFF = "Cliff Chest";
     for (let k = 1; k < 60 && !under().startsWith(CLIFF); k++) {
       game.ui.change(lines(), k);
       await game.frames(3);

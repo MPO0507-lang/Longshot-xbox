@@ -7,7 +7,9 @@ the one thing to know about it; the line chosen in full below. A line's icon is 
 when the game has one (a chest, a Gold Skulltula, a Piece of Heart, a boss's Heart Container, a Great Fairy, the
 minigames...; `mapIconOf`): in colour when it is feasible, in grey when not yet, with the game's check mark when done
 (our check over it when the game's icon has no taken variant); the others keep a built-in icon, in the same three
-looks. The Heart Containers show in a group of their own, after the chests (their ids stay `heart.*`). The header has the totals (Gold Skulltulas and
+looks. The Heart Containers show in a group of their own, after the chests (their ids stay `heart.*`). The catalogue's
+names of the kinds an icon and a group say are short ("Cliff Chest"); the corner panel and the labels in the world,
+which show a name alone, put its kind's word before it ("Piece of Heart: Cliff Chest", `fullName`). The header has the totals (Gold Skulltulas and
 Pieces of Heart among them), Show (feasible now, what is left so far, or all) and the kinds of reward shown, both kept
 between openings. Its key (F2, or both stick presses on a controller; the player's own: the key on the Gameplay tab, the chord in the Mods tab) opens and closes it;
 Esc, B or its close box closes it. Show and the rewards row are controls of the header (the mouse, or the controller's
