@@ -176,4 +176,29 @@ mod tests {
         assert_eq!(p.step(true, false, 600_000_000), (false, true));
         assert_eq!(p.step(true, true, 900_000_000), (false, true));
     }
+
+    #[test]
+    fn quick_taps_have_two_edges() {
+        let mut p = Press::default();
+        let mut edges = 0;
+        let mut last = false;
+        for ms in 0..300 {
+            let (fire, pass) = p.step(ms < 20 || (40..60).contains(&ms), true, ms * 1_000_000);
+            assert!(!fire);
+            if pass && !last {
+                edges += 1;
+            }
+            last = pass;
+        }
+        assert_eq!(edges, 2);
+    }
+
+    #[test]
+    fn a_menu_cancels_the_tap_tail() {
+        let mut p = Press::default();
+        p.step(true, true, 0);
+        assert_eq!(p.step(false, true, 10), (false, true));
+        assert_eq!(p.step(false, false, 20), (false, false));
+        assert_eq!(p.step(false, true, 30), (false, false));
+    }
 }
