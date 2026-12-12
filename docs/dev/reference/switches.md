@@ -340,6 +340,7 @@ Each, and the setting it sets:
 | `RX_VK_MMA_UNROLL` | `system/renderer-settings:mma_unroll` |
 | `RX_VK_NAN_BITS` | `system/renderer-settings:nan_bits` |
 | `RX_VK_NATIVE_FADD` | `system/renderer-settings:native_float_add` |
+| `RX_VK_NO_INTEL_SERIAL` | `system/developer:intel_shader_compiles` (`=1` Side by side, `=0` One at a time) |
 | `RX_VK_NO_INVARIANT` | `system/renderer-settings:position_invariant` |
 | `RX_VK_OCC_COPY` | `system/renderer-settings:occlusion_copy` |
 | `RX_VK_PART_FIRST` | `system/renderer-settings:part_first_draws` |
@@ -457,7 +458,6 @@ value.
 | `RX_VK_LOG_CASCADE_BIAS` | nothing: the sun's shadow bias is the Shadows system mod's |
 | `RX_VK_MASK_BLEND` | `LONGSHOT_SET=system/shadows:tree_shadow_smoothing=<percent>` |
 | `RX_VK_MASK_RADIUS` | `LONGSHOT_SET=system/shadows:tree_shadow_radius=<r>` |
-| `RX_VK_NO_INTEL_SERIAL` | `LONGSHOT_SET=system/developer:intel_shader_compiles=side-by-side` (was `=1`) or `one-at-a-time` (was `=0`) |
 | `RX_VK_PACE` | `LONGSHOT_SET=system/developer:frame_pacing=<0 or 1>` |
 | `RX_VK_PRESENT_QUEUE` | `LONGSHOT_SET=system/developer:present_queue=<true or false>` |
 | `RX_VK_PSYCHOV35_DLSS` | nothing: the tone mapper is the hdr system mod's, and the upscalers take the RGBA16F scene whenever the scene buffer is one |
