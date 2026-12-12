@@ -299,13 +299,13 @@ pub fn prompt_face(prompts: i64) -> i32 {
     }
 }
 
-/// Whether the first controller that supplies input is a Switch 2 Pro Controller.
+/// Whether the controller used last is a Switch 2 Pro Controller.
 #[must_use]
-pub fn switch2_pro_connected() -> bool {
+pub fn switch2_pro_used() -> bool {
     #[cfg(not(feature = "fake"))]
     {
         // SAFETY: the host reads its controller snapshot under a lock.
-        unsafe { ffi::hos_sdl_pad_first_is_switch2_pro() != 0 }
+        unsafe { ffi::hos_sdl_pad_used_is_switch2_pro() != 0 }
     }
     #[cfg(feature = "fake")]
     {
@@ -314,7 +314,7 @@ pub fn switch2_pro_connected() -> bool {
 }
 
 /// A gamepad input's name on the prompt `face` ([`prompt_face`]), else by its place; `"None"` for none.
-/// Paddle names follow the connected controller.
+/// The paddles are named for the controller used last ([`switch2_pro_used`]), not for `face`.
 #[must_use]
 pub fn pad_name(code: i32, face: i32, switch2_pro: bool) -> &'static str {
     const PADDLES: [&str; 4] = ["R4", "L4", "R5", "L5"];
@@ -470,7 +470,7 @@ mod ffi {
             conflicts: *mut u64,
         ) -> i32;
         pub fn hos_prompts_face() -> i32;
-        pub fn hos_sdl_pad_first_is_switch2_pro() -> i32;
+        pub fn hos_sdl_pad_used_is_switch2_pro() -> i32;
         pub fn game_bind(set: i32, button: i32, slot: i32, code: i32);
     }
 }

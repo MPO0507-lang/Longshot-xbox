@@ -112,7 +112,7 @@ static int64_t state_sample_ns, motion_sample_ns;
 static int state_deck_builtin;   /* (longshot) the Deck's built-in controls gave gameplay input in that poll */
 static char state_name[128];   /* the first controller's name (host/prompts.c: the button prompts' Auto) */
 static int state_type, state_sdl;   /* and its SDL type (the loaded SDL's numbers, 0 unknown), and that SDL (3, 2; 0 none) */
-static int state_switch2_pro;   /* the first controller is a Switch 2 Pro Controller */
+static int state_switch2_pro;   /* the controller used last is a Switch 2 Pro Controller */
 /* the last poll is old (a builder's exchange stalled): as for the buttons, what it read counts no longer */
 static int sample_stale(void) {
     AcquireSRWLockShared(&state_lock);
@@ -1162,7 +1162,8 @@ static void pads_poll(void) {
         state_sample_ns = now;
         state_deck_builtin = deck_builtin;
         state_name[0] = 0;
-        state_type = state_sdl = state_switch2_pro = 0;
+        state_type = state_sdl = 0;
+        state_switch2_pro = status_pad >= 0 && vibration_switch2_pro(pads[status_pad].vendor, pads[status_pad].product);
         for (int i = 0; i < MAX_PADS; i++)
             if (pads[i].gc && !pads[i].motion_only) {   /* (the stand-in's name, not its motion-only pad's) */
                 const char *name = hos_sdl_pad_name(pads[i].gc);
@@ -1175,7 +1176,6 @@ static void pads_poll(void) {
                 const int type = hos_sdl_pad_type(pads[i].gc);
                 state_type = pads[i].steam && hd_rumble_kind(sdl, type) != HD_RUMBLE_NONE ? 0 : type;
                 state_sdl = sdl;
-                state_switch2_pro = count && vibration_switch2_pro(pads[i].vendor, pads[i].product);
                 break;
             }
         ReleaseSRWLockExclusive(&state_lock);
@@ -1268,10 +1268,11 @@ void hos_sdl_pad_first(char *out, size_t cap, int *type, int *sdl) {
     ReleaseSRWLockShared(&state_lock);
 }
 
-/* The Controller page names its paddles for the first controller that supplies input. */
-int hos_sdl_pad_first_is_switch2_pro(void) {
+/* (longshot) whether the controller used last is a Switch 2 Pro Controller: the Controller page names the back buttons
+   for it, whatever order the controllers connected in */
+int hos_sdl_pad_used_is_switch2_pro(void) {
     AcquireSRWLockShared(&state_lock);
-    const int is_pro = state_switch2_pro && hos_now_ns() - state_sample_ns <= 100000000LL;
+    const int is_pro = state_switch2_pro;
     ReleaseSRWLockShared(&state_lock);
     return is_pro;
 }

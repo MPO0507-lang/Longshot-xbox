@@ -930,7 +930,7 @@ fn key_text(vk: i32) -> J {
 
 /// A binding's state as the mod reads it, from the host's inputs (`host_sys::bindings`) and its setting's row (its
 /// Toggle's value and default; none: off, Sprint's on), with the gamepad's inputs named for the prompt face and paddles
-/// named for the connected controller.
+/// named for the controller used last.
 fn binding_json(r: Option<&MenuRow>, button: i32, face: i32, switch2_pro: bool) -> J {
     let (pad, toggle) = (hb::has_pad(button), hb::has_toggle(button));
     let lit = |t: &str| json!({ "key": t, "vars": [] });
@@ -1425,7 +1425,7 @@ impl Services {
         if matches!(r.kind, SettingKind::Binding { .. })
             && let Some(button) = hb::button_of(&r.key)
         {
-            j["text"] = text_json(&binding_text(button, self.prompt_face(), hb::switch2_pro_connected()));
+            j["text"] = text_json(&binding_text(button, self.prompt_face(), hb::switch2_pro_used()));
             return;
         }
         let missing = self.missing_now(r, j, status, caps);
@@ -2054,8 +2054,7 @@ impl SettingsHostApi for Services {
 
     fn binding(&self, cx: &mut CallCx<'_>, key: &str) -> ApiResult<Json> {
         let Some(button) = hb::button_of(key) else { return Ok(Json::null()) };
-        let mut b =
-            binding_json(self.service_row(key).as_ref(), button, self.prompt_face(), hb::switch2_pro_connected());
+        let mut b = binding_json(self.service_row(key).as_ref(), button, self.prompt_face(), hb::switch2_pro_used());
         b = self.said(cx.mod_id, b, &["pad", "keys", "toggle"]);
         if let Some(inputs) = b["inputs"].as_array_mut() {
             for i in inputs {
@@ -2068,7 +2067,7 @@ impl SettingsHostApi for Services {
     fn bind_question(&self, cx: &mut CallCx<'_>, key: &str, slot: i64, input: &Json) -> ApiResult<String> {
         let (slot, code) = input_code(slot, input)?;
         let Some(button) = hb::button_of(key) else { return Ok(String::new()) };
-        Ok(self.say(cx.mod_id, &binding_question(button, slot, code, self.prompt_face(), hb::switch2_pro_connected())))
+        Ok(self.say(cx.mod_id, &binding_question(button, slot, code, self.prompt_face(), hb::switch2_pro_used())))
     }
 
     fn bind(
