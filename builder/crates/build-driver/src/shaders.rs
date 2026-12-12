@@ -212,9 +212,17 @@ fn prepare_in(
     r: &Reporter,
 ) -> bool {
     r.stage(Stage::Shaders, "Preparing the shaders");
-    let done = match supervised(exe, folder, cache, profile, level, jobs, &|stream, line| said(r, stream, line), &|_| {}, &|| {
-        false
-    }) {
+    let done = match supervised(
+        exe,
+        folder,
+        cache,
+        profile,
+        level,
+        jobs,
+        &|stream, line| said(r, stream, line),
+        &|_| {},
+        &|| false,
+    ) {
         Ok(()) => {
             r.progress(1.0);
             true
@@ -262,7 +270,9 @@ fn prepare_d3d12(
             true
         }
         Err(why) => {
-            r.log(format!("shaders: the Direct3D 12 shaders were not prepared ({why}): the game prepares them as it runs"));
+            r.log(format!(
+                "shaders: the Direct3D 12 shaders were not prepared ({why}): the game prepares them as it runs"
+            ));
             false
         }
     }
