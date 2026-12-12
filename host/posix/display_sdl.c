@@ -104,7 +104,7 @@ static float ptr_ev_x, ptr_ev_y;   /* (the pointer's point as the window's event
 static int menu_open;   /* window-thread only */
 /* (whether SDL has said the window has the focus: 0 until its first focus-gained event, unlike hos_posix_window[0],
    which starts at 1 for the gates that take the window as in front until told otherwise. Fast-forward toggle takes the
-   control bridge's F2 only with it, so a press while the launcher has the window hidden at startup never counts;
+   control bridge's F3 only with it, so a press while the launcher has the window hidden at startup never counts;
    window-thread only) */
 static int focus_reported;
 static void *window;
@@ -1330,7 +1330,7 @@ void hos_display_loop(void) {
                            or while the window is still hidden at startup, it would turn on with no focus loss to come
                            and turn it off) */
                         if (!e.repeat && counts && !(mod & 0x300) && (!e.bridge || focus_reported) &&
-                            ui_key_vk(e.key, scancode) == VK_F2)
+                            ui_key_vk(e.key, scancode) == VK_F3)
                             hos_fast_forward_key_down();
                         if (ui_key_vk(e.key, scancode) == VK_ESCAPE && counts) {   /* Esc, a remapped one too (it may open the Insert menu: the capture comes back) */
                             if (!menu_open && __atomic_load_n(&mouse_captured, __ATOMIC_RELAXED)) esc_had_capture = 1;

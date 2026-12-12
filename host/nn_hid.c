@@ -1045,18 +1045,18 @@ static int pads_in_background(const char *env, int menu) {
    it at a present, so a tap within one long frame still counts and a focus lost and won back between two presents
    still clears it. ff_events is one word so the present that reads it knows which came last: its high half counts the
    game window's focus losses (host/display.c's WM_KILLFOCUS, host/posix/display_sdl.c's focus-lost event), its low
-   half the presses since the last one. A press is F2's first key-down in the game window (WM_KEYDOWN, SDL's key-down:
+   half the presses since the last one. A press is F3's first key-down in the game window (WM_KEYDOWN, SDL's key-down:
    never a held key's repeats) or, for ZL, ZR and ZL + ZR, the poll of the pads where the trigger goes down (both, for
    ZL + ZR: ff_pad_poll, from pads_read), so a key or trigger held through a clear or across a focus regained is no
    press. One counts only while it is gameplay's: the toggle on with that trigger chosen, neither the menu nor a mod
-   holding input, and the trigger the game's (the Keyboard row for F2; for a pad, the hold's own masks and the pads
+   holding input, and the trigger the game's (the Keyboard row for F3; for a pad, the hold's own masks and the pads
    read at all, so behind another window only with Controller in background). host/tests/input/fast_forward_toggle.c */
 static uint64_t ff_events;
 static int ff_toggle_trigger(void) {   /* (the trigger the toggle is on for, 0 none: Off, or the row off) */
     const int mode = HOS_SETTING(fast_forward_trigger, 0);
     return mode >= 1 && mode <= 4 && HOS_SETTING(fast_forward_toggle, 0) ? mode : 0;
 }
-void hos_fast_forward_key_down(void) {   /* (F2's first key-down in the game window, the window's thread) */
+void hos_fast_forward_key_down(void) {   /* (F3's first key-down in the game window, the window's thread) */
     if (ff_toggle_trigger() != 4 || hos_input_held()) return;
     __atomic_add_fetch(&ff_events, 1, __ATOMIC_RELEASE);
 }
@@ -1081,7 +1081,7 @@ static void ff_pad_poll(uint64_t raw) {
     was = held;
 }
 /* The latch, stepped by the game thread alone, once a present (nn_vi.c, through hos_fast_forward_percent). clear: the
-   trigger can't be the game's now (the menu or a mod holding input, the Keyboard row dropping the keyboard for F2): off,
+   trigger can't be the game's now (the menu or a mod holding input, the Keyboard row dropping the keyboard for F3): off,
    and the presses so far are dropped. Choosing another trigger, or turning the toggle off and on, does the same, so
    the latch starts off and waits for a new press. A focus loss since the last present turns it off too, and only the
    presses after it count. So it never stays on behind the menu or another window, and a menu closed or a window come
@@ -1089,7 +1089,7 @@ static void ff_pad_poll(uint64_t raw) {
 static int ff_toggle_on, ff_toggle_for;
 static uint64_t ff_events_seen;
 static int ff_toggle(int trigger, int clear) {
-    static const char *const names[] = {"", "ZL", "ZR", "ZL + ZR", "F2"};
+    static const char *const names[] = {"", "ZL", "ZR", "ZL + ZR", "F3"};
     const uint64_t now = __atomic_load_n(&ff_events, __ATOMIC_ACQUIRE), seen = ff_events_seen;
     ff_events_seen = now;
     const int was_on = ff_toggle_on, was_for = ff_toggle_for, lost = (now >> 32) != (seen >> 32);
@@ -1106,23 +1106,23 @@ static int ff_toggle(int trigger, int clear) {
 /* Fast-forward trigger/key state (#2800). Defined here, after pads_in_background(), so it can share the same
    background-pad gate as read_input() and motion_counts() without a forward declaration.
    Modes:
-   0 = Off, 1 = ZL, 2 = ZR, 3 = ZL + ZR, 4 = F2 key (VK_F2 = 0x71); any but Off with the Fast-forward toggle row on:
+   0 = Off, 1 = ZL, 2 = ZR, 3 = ZL + ZR, 4 = F3 key (VK_F3 = 0x72); any but Off with the Fast-forward toggle row on:
    ff_toggle's latch.
    Returns 1 while the configured input is held (or, with the toggle, while the latch is on), the menu/mods are not
    holding input, and the input counts in the current window-focus state. */
 int hos_fast_forward_held(void) {
     const int mode = HOS_SETTING(fast_forward_trigger, 0), toggled = ff_toggle_trigger();
-    /* (the toggle: the latch, stepped by the trigger's presses as they came; F2's only while the Keyboard row gives the
+    /* (the toggle: the latch, stepped by the trigger's presses as they came; F3's only while the Keyboard row gives the
        game the keyboard) */
-    if (toggled) return ff_toggle(toggled, hos_input_held() || (toggled == 4 && !keyboard_counts(0x71)));
+    if (toggled) return ff_toggle(toggled, hos_input_held() || (toggled == 4 && !keyboard_counts(0x72)));
     ff_toggle(0, 1);   /* (no toggle: off, its presses dropped) */
     /* Suppress fast-forward while the menu or a mod owns input (replaces the
        pre-mod-api rx_option(1, 0) check). */
     if (mode <= 0 || hos_input_held()) return 0;
     const int front = game_in_front();
-    /* F2 is a keyboard shortcut, so it only counts while the game window is in
+    /* F3 is a keyboard shortcut, so it only counts while the game window is in
        front (avoid triggering fast-forward from another application). */
-    if (mode == 4) return front && key(0x71);
+    if (mode == 4) return front && key(0x72);
     /* Controller triggers follow the same foreground / Controller-in-background
        gate as read_input(); otherwise pad_raw_now retains stale bits from
        before the window lost focus. */

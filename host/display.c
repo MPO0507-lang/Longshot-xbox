@@ -973,7 +973,7 @@ static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
            either way, the menu still honours its Insert-shortcut row when it takes them) */
         if (first && (counts || way_out)) hos_vk_note_key_press((unsigned)wp);
         if (first && !counts && !way_out) hos_keyboard_note_dropped();
-        if (first && counts && wp == VK_F2) hos_fast_forward_key_down();   /* (Fast-forward toggle: this window's presses alone) */
+        if (first && counts && wp == VK_F3) hos_fast_forward_key_down();   /* (Fast-forward toggle: this window's presses alone) */
         if (wp == VK_ESCAPE && counts) {   /* (it may open the Insert menu too: a capture let go here comes back. Suppressed, it must not let the capture go: nothing would open the menu to give it back) */
             if (!menu_open && !game_menu_open && __atomic_load_n(&mouse_captured, __ATOMIC_RELAXED)) esc_had_capture = 1;
             mouse_capture(w, 0);

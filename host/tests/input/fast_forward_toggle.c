@@ -1,12 +1,12 @@
 /* Fast-forward toggle (gameplay's row, with any trigger): a press of the trigger turns fast-forward on, the next turns
    it off, and it never stays on where the player can't see or reach it. host/nn_hid.c's latch (ff_events, the window's
-   F2 key-downs and focus losses, the pads' polls, the present's step) and hos_fast_forward_held/_percent are cut out
+   F3 key-downs and focus losses, the pads' polls, the present's step) and hos_fast_forward_held/_percent are cut out
    and stepped as nn_vi.c steps them, once a present, with the trigger's presses delivered between presents as the
    window's thread and the pads' poll deliver them:
-   - with each trigger (ZL, ZR, ZL + ZR, F2) a press turns it on and the next off; a whole tap within one frame counts
+   - with each trigger (ZL, ZR, ZL + ZR, F3) a press turns it on and the next off; a whole tap within one frame counts
      and two cancel; ZL + ZR is a press when both are down, the second going down;
    - a focus lost (and won back) between two presents clears it, and only a press after the loss counts;
-   - a press while the menu or a mod holds input never counts, and the latch clears when one takes input; for F2, when
+   - a press while the menu or a mod holds input never counts, and the latch clears when one takes input; for F3, when
      the Keyboard row drops the keyboard;
    - turning the toggle on, or choosing a trigger, with the trigger already held is no press; another trigger chosen,
      or the toggle turned off, clears it;
@@ -28,7 +28,7 @@ static int setting_trigger, setting_toggle, setting_speed = 200;
     (strcmp(#field, "fast_forward_trigger") == 0 ? setting_trigger : strcmp(#field, "fast_forward_toggle") == 0 ? setting_toggle \
                                                                                                                  : setting_speed)
 #define PADS_IN_BACKGROUND_SETTING 0
-static int f2_down, front = 1, input_held, keyboard_on = 1;
+static int f3_down, front = 1, input_held, keyboard_on = 1;
 static char last_log[256];
 static int logs;
 static void hos_log(const char *fmt, ...) {
@@ -38,7 +38,7 @@ static void hos_log(const char *fmt, ...) {
     va_end(ap);
     logs++;
 }
-static short GetAsyncKeyState(int vk) { return vk == 0x71 && f2_down ? (short)0x8000 : 0; }
+static short GetAsyncKeyState(int vk) { return vk == 0x72 && f3_down ? (short)0x8000 : 0; }
 static int hos_input_held(void) { return input_held; }
 static int keyboard_counts(int vk) { (void)vk; return keyboard_on; }
 static int game_in_front(void) { return front; }
@@ -53,12 +53,12 @@ static uint64_t hud_pad_mask(void) { return 0; }
 
 /* one present: the game's speed that present (nn_vi.c) */
 static int present(void) { return hos_fast_forward_percent(); }
-/* a tap of F2 in the game's window, as its thread notes it (the window procedure has judged the Keyboard row) */
+/* a tap of F3 in the game's window, as its thread notes it (the window procedure has judged the Keyboard row) */
 static void tap(void) { if (keyboard_on) hos_fast_forward_key_down(); }
 /* a poll of the pads (pads_read) with these inputs down */
 static void pads(uint64_t down) { pad_raw_now = (LONG)down, ff_pad_poll(down); }
 /* the trigger's whole press within one frame: up, down and up at three polls (the pads, polled every 2 ms: the first
-   poll after a trigger is chosen takes its state as it is) or one key-down (F2) */
+   poll after a trigger is chosen takes its state as it is) or one key-down (F3) */
 static void press(int trigger) {
     static const uint64_t bits[] = {0, ZL, ZR, ZL | ZR};
     if (trigger == 4) tap();
@@ -110,7 +110,7 @@ int main(void) {
         input_held = 0;
         CHECK(present() == 100);
     }
-    CHECK(logged("(toggle, F2,"));                /* (the log names the trigger) */
+    CHECK(logged("(toggle, F3,"));                /* (the log names the trigger) */
 
     /* ZL + ZR: a press when both are down, the second going down; one alone never is */
     setting_trigger = 3;
@@ -145,7 +145,7 @@ int main(void) {
     setting_toggle = 1;
     CHECK(present() == 100);                      /* and on again: still off, waiting for a press */
 
-    /* a press of another trigger never counts: F2 with ZL chosen, ZL with F2 chosen */
+    /* a press of another trigger never counts: F3 with ZL chosen, ZL with F3 chosen */
     setting_trigger = 1;
     tap();
     CHECK(present() == 100);
@@ -153,7 +153,7 @@ int main(void) {
     pads(ZL), pads(0);
     CHECK(present() == 100);
 
-    /* F2: the Keyboard row drops the keyboard (Auto with a controller, or Off): off, and F2 does nothing */
+    /* F3: the Keyboard row drops the keyboard (Auto with a controller, or Off): off, and F3 does nothing */
     tap();
     CHECK(present() == 200);
     keyboard_on = 0;
@@ -174,13 +174,13 @@ int main(void) {
     /* without the toggle every trigger holds, as it did, and leaves the latch and the log alone */
     setting_toggle = 0, setting_trigger = 4;
     const int logs_before = logs;
-    f2_down = 1;
+    f3_down = 1;
     CHECK(present() == 200 && present() == 200);
-    f2_down = 0;
+    f3_down = 0;
     CHECK(present() == 100);
-    front = 0, f2_down = 1;
+    front = 0, f3_down = 1;
     CHECK(present() == 100);                      /* (the hold's own window check) */
-    front = 1, f2_down = 0;
+    front = 1, f3_down = 0;
     setting_trigger = 3;
     pads(ZL);
     CHECK(present() == 100);
