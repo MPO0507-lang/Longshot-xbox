@@ -15,7 +15,7 @@ success, 1 for a failed operation and 2 for usage errors. Play, build and info k
 
 | Command after `longshot-builder` | Arguments and result |
 |---|---|
-| `modpack list` | `result.packs` in folder order. Add `--refresh` for fresh signed listings. Includes folder, origin, list, size in bytes, saves, changes, last play and build when known. |
+| `modpack list` | `result.packs` in folder order. Add `--refresh` for fresh signed listings. Failed refreshes add notes and keep installed packs visible. Includes folder, origin, list, size in bytes, saves, changes, last play and build when known. |
 | `modpack search [words]`, `modpack show ID` | Search by text and repeated `--tag TAG`. Restrict with `--source URL`. Show takes a published id and returns one listing. |
 | `modpack new --name NAME` | Optional `--icon PNG`, `--from-profile`. Returns the installed row, including the folder to use next. |
 | `modpack check FILE` | Read the package, verify bundled content, return manifest fields, presets, uncompressed size and content hash. `--check-index` requires only default-source pins. For the index, `--mod-dir ROOT` supplies `ROOT/owner/name/version/mod.toml` for every pin. |
@@ -29,8 +29,14 @@ success, 1 for a failed operation and 2 for usage errors. Play, build and info k
 | `modpack export FOLDER --id ID --version X.Y.Z --out FILE` | Takes `--name`, `--icon PNG`, `--summary`, `--description`, `--long-description FILE`, `--license`, `--source-code`, `--longshot`, repeated `--author`, `--tag`, `--screenshot`, and switches `--presets`, `--check-index`. |
 | `mod --modpack FOLDER COMMAND` | Use the pack's profile with all the ordinary mod operations. The cache and sources are shared. |
 | `fits [--modpack FOLDER] --versions TAG,TAG` | Returns `versions`, each with `version`, `fits` and `reason`. Accepts repeated `--version-info FILE`. |
-| `version-info --version TAG` | The version, API, features and game build for a release. Publish the result object as `longshot-version.json`. |
+| `version-info --version TAG` | The version, API, features, enabled system mod versions (`system_mods`) and game build for a release. Publish the result object as `longshot-version.json`. |
 | `info`, `build`, `play` with `--modpack FOLDER` | Inspect, prepare or play that list. The normal play switches including `--safe-start` still apply. |
+
+A version outside the declared range fails immediately. A result of `fits: null` means the builder lacks a
+release record, or the record predates system mod versions and a player mod depends on one. Check again with the
+target builder. It restores missing source pins from trusted sources before checking the installed pack.
+Only the target build supplies `system/` dependencies. The game may record a local switch for a built-in
+mod without a pin. Updates keep those switches. Export omits them from the portable mod list.
 
 ## Package format
 
@@ -76,6 +82,8 @@ hash, id, version, range and ordered pins. Source mods use the shared store and 
 The installed folder is `modpacks/owner.name/` under the profile, or `modpacks/local.slug/` for a local creation.
 Collisions add `-2`, `-3` and so on. The launcher remembers the selection separately. Only a release install has
 `release/`. Treat that directory as immutable. Its manifest is the merge base and its settings supply defaults.
+Resetting a menu row to its displayed default drops the override, even when the pack has no preset for it.
+A later preset can then take effect.
 
 1. Resolve the proposed list against the previous release and the player's current `profile.json`. Unchanged
    entries follow the release. Local switches survive. Removed mods stay removed unless a dependency needs them.
@@ -83,7 +91,9 @@ Collisions add `-2`, `-3` and so on. The launcher remembers the selection separa
    A conflicting addition stays in the list switched off. Use `--keep ID` for a local pin, to keep a
    required mod removed, or to keep an incompatible addition on. Check `fits` after overriding the defaults.
    The preview gives the proposed list in `resulting_mods` and each release mod's `new_permissions` and
-   `code_changed`. Check `optional_permissions` as well as required permissions. A disabled requirement
+   `code_changed`. Treat `code_unknown` as unverified until the mod files are available. Hook sites count as code.
+   If both sides added different versions of one mod, keeping yours retains its file and switch. Accepting the
+   release saves displaced manual files under `before-update-N/mods/`. Check `optional_permissions` as well as required permissions. A disabled requirement
    stays off and appears in `unmet_dependencies`. A reset also clears stored settings in all scopes, including individual save slots.
    Gameplay data and other mod storage remain in place. If manual files differ from the release,
    reset saves the previous mods folder under `before-reset-N/mods/`.
@@ -96,10 +106,11 @@ Collisions add `-2`, `-3` and so on. The launcher remembers the selection separa
    game, licences, graphics, controls, language and environment. The builder sets `LONGSHOT_PROFILE` to that
    parent and `LONGSHOT_MODPACK` to the absolute pack folder for this run. A start without a pack clears the latter.
 5. The normal code-mod stamp selects `builds/default` or `builds/<stamp>`. Successful preparation records the
-   version and stamp in `modpack.json`. A successful start also records the UTC play time. Cleaners need to
+   version and stamp under `build` in `modpack.json`. It leaves the selected version alone until the launcher
+   finishes registration or play starts. A successful start records the selected version and UTC play time. Cleaners need to
    collect every profile and pack reference before deleting an unused build.
 6. When the loaded mods choose separate saves, the game records the folder name in
-   `saves/active-profile.txt`. The launcher reads slots from `saves/save/.profiles/<name>/save/` for
+   `saves/modstore/active-profile.txt`. The launcher reads slots from `saves/save/.profiles/<name>/save/` for
    that last run. An empty marker means the ordinary pack slots. Never count a `save-work/` copy as a slot.
 
 Use `modpack list` and `info --profile DIR --modpack FOLDER` to check which folder is selected. A pack that

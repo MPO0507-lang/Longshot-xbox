@@ -1481,14 +1481,13 @@ impl Settings {
                 continue;
             }
             let (s, ver, kept) = (n.specs[i].clone(), n.ver, Kept::of(n.decls[i].store));
-            // The Insert menu's reset sends the row's displayed default. At the pack preset, drop the
+            // The Insert menu's reset sends the row's displayed default. At that value, drop the
             // override so this row follows later releases again.
             let value = to_json(&v);
-            let reset = self
-                .options
-                .pack()
-                .and_then(|p| p.preset(&id, &s))
-                .is_some_and(|preset| setting::json_of(&s, &preset) == setting::json_of(&s, &value));
+            let reset = self.options.pack().filter(|_| !super::pack::shared(&id)).is_some_and(|p| {
+                let default = p.preset(&id, &s).unwrap_or_else(|| s.default.clone());
+                setting::json_of(&s, &default) == setting::json_of(&s, &value)
+            });
             let edit = (!reset).then_some(&value);
             match self.put_sampled(storage, &id, ver, &s, kept, edit, true, sampled.as_deref()) {
                 // (a button has no value to change: each press is told to its mod)

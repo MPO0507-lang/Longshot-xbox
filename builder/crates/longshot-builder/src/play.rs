@@ -1224,6 +1224,8 @@ pub(crate) fn check_pack(version: &Path, dir: &Path) -> Result<(), String> {
         &|_| std::process::ExitCode::FAILURE,
         &|_| false,
     );
+    build_driver::read::source_mods_whole(&cx.cache_dir, dir, &mut |line| eprintln!("{line}"))
+        .map_err(|e| e.to_string())?;
     modhook::with_modtool(&cx, |m| modhook::packs::require_fit(m).map_err(|e| e.to_string()))
 }
 

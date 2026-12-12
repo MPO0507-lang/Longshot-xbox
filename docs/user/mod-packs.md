@@ -45,13 +45,15 @@ Some mods keep separate saves for each setup or seed. After playing, the launche
 the game used on your last run. Export the whole pack's saves to back up every setup.
 
 Mod settings and storage stay inside each pack. A setting you leave alone follows the author's preset
-on update. If you change it, your value stays. Reset that row in the menu to use the preset again.
+on update. A custom value stays until you reset the row to its displayed default. The row will then
+follow future presets, even if the pack has no preset for it today.
 
 ## Update without losing progress
 
 Choose **Refresh** in Installed. Open the pack and choose **Update**, or open a newer file with the same
 pack id. Read the changes, particularly withdrawn mods and new permissions. Your switches and additions
-normally stay. If you and the author chose different versions of a mod, decide which to keep.
+normally stay. If you and the author added different versions of a mod, decide which to keep.
+Accepting the release puts displaced manual files in `before-update-N/mods/` in the pack folder.
 
 - **Export saves first** if a mod used by a save will disappear. Keep the backup outside the pack folder.
 - **Duplicate** with saves to try a change on a copy. A second installation starts with fresh saves.

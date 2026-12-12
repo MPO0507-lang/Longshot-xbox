@@ -1,7 +1,7 @@
 //! Merge the immutable old release, the player's list and the proposed release by mod id.
 use super::*;
 use api::manifest::{Dep, DepKind};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 fn merged(old: &[Member], new: &[Member], local: &Profile, keep: &[&str], conflicts: &mut Vec<String>) -> Vec<Entry> {
     let mut result = Vec::new();
@@ -10,10 +10,12 @@ fn merged(old: &[Member], new: &[Member], local: &Profile, keep: &[&str], confli
         if let Some(base) = old.iter().find(|m| m.id == row.id) {
             let Some(mine) = local.entry(&row.id) else { continue };
             if mine.pin() != Some(base.pin()) && mine.pin() != Some(row.pin()) {
-                if base.pin() != row.pin() {
+                // A bundled mod may change in place at the same archive path.
+                let changed = base.pin() != row.pin() || base.sha256 != row.sha256;
+                if changed {
                     conflicts.push(row.id.clone());
                 }
-                if base.pin() == row.pin() || keep.contains(&row.id.as_str()) {
+                if !changed || keep.contains(&row.id.as_str()) {
                     entry = mine.clone();
                 }
             }
@@ -23,6 +25,16 @@ fn merged(old: &[Member], new: &[Member], local: &Profile, keep: &[&str], confli
             if entry.pin() == mine.pin() && (row.bundled.is_none() || row.sha256 == base.sha256) {
                 entry.set_granted(&mine.granted());
                 entry.set_pinned(mine.pinned());
+            }
+        } else if let Some(mine) = local.entry(&row.id) {
+            // Both added this id since the last release. The choice is the entire entry,
+            // including its switch. The same source pin keeps the player's grants.
+            let same = mine.pin() == Some(row.pin());
+            if !same || mine.on() != row.on {
+                conflicts.push(row.id.clone());
+            }
+            if keep.contains(&row.id.as_str()) || same && mine.on() == row.on {
+                entry = mine.clone();
             }
         }
         result.push(entry);
@@ -97,7 +109,7 @@ fn reconcile(
     // Keep the files of a conflicting addition, so the player can repair or re-enable it.
     for i in 0..rows.len() {
         let id = rows[i].id();
-        if member(&id) || !rows[i].on() {
+        if member(&id) || id.starts_with("system/") || !rows[i].on() {
             continue;
         }
         let clashes = |d: &Dep| {
@@ -131,7 +143,17 @@ fn unmet(rows: &[Entry], deps: &BTreeMap<String, Vec<Dep>>) -> Vec<String> {
         .collect()
 }
 
-fn obtain_member(cx: &BuilderCx<'_>, m: &Member, plan: bool) -> Result<Option<ModManifest>> {
+fn has_code(files: &profile::Files, man: &ModManifest) -> bool {
+    let exefs = man.lists(api::bindings::Permission::Exefs) && !matches!(files, profile::Files::Package(_));
+    man.sites > 0 || files.files().files().iter().any(|file| api::loader::is_code_file(&file.path, exefs))
+}
+
+fn obtain_member(cx: &BuilderCx<'_>, m: &Member, plan: bool) -> Result<Option<(ModManifest, bool)>> {
+    let inspect = |files: profile::Files| -> Result<_> {
+        let man = profile::manifest_of(&files)?;
+        let code = has_code(&files, &man);
+        Ok(Some((man, code)))
+    };
     let entry = Entry::new(&m.id, &m.pin(), m.on);
     let files = || profile::files_of(cx, Path::new(""), &entry);
     let Some(mut s) = catalog::source(cx, m)? else {
@@ -141,7 +163,7 @@ fn obtain_member(cx: &BuilderCx<'_>, m: &Member, plan: bool) -> Result<Option<Mo
         return Err(failed("add Longshot Mods as a source first"));
     };
     if let Ok(f) = files() {
-        return Ok(Some(profile::manifest_of(&f)?));
+        return inspect(f);
     }
     if matches!(
         profile::store(cx).check_pin(&m.id, &m.version, &m.sha256).map_err(failed)?,
@@ -162,7 +184,7 @@ fn obtain_member(cx: &BuilderCx<'_>, m: &Member, plan: bool) -> Result<Option<Mo
         catalog::release(cx, &s, m).ok_or_else(|| failed(format!("{} {} not found at that hash", m.id, m.version)))?
     };
     service::into_store(&env, &m.id, &s, &r)?;
-    Ok(Some(profile::manifest_of(&files()?)?))
+    inspect(files()?)
 }
 
 pub(super) fn apply(
@@ -195,10 +217,9 @@ pub(super) fn apply(
         None
     };
     let mut conflicts = Vec::new();
+    let keep = a.values("--keep").collect::<Vec<_>>();
     let mut rows = match &old {
-        Some(old) if !reset => {
-            merged(&old.mods, &m.mods, &local, &a.values("--keep").collect::<Vec<_>>(), &mut conflicts)
-        }
+        Some(old) if !reset => merged(&old.mods, &m.mods, &local, &keep, &mut conflicts),
         _ => m.mods.iter().map(|r| Entry::new(&r.id, &r.pin(), r.on)).collect(),
     };
     let mut manifests = BTreeMap::new();
@@ -208,15 +229,53 @@ pub(super) fn apply(
     let mut previews = BTreeMap::<String, Vec<repo::RepoMod>>::new();
     let mut dependencies = BTreeMap::new();
     let mut rebuild = false;
+    let mut kept_paths = BTreeSet::new();
+    let mut replaced = BTreeSet::new();
     for pin in &m.mods {
         let mut v = json!(pin);
-        let found = if let Some(b) = p.bundled.get(&pin.id) { Some(b.clone()) } else { obtain_member(cx, pin, plan)? };
+        let prior = local.entry(&pin.id);
+        let previous_files = prior.and_then(|e| profile::files_of(cx, folder, e).ok());
+        let base = old.as_ref().and_then(|m| m.mods.iter().find(|r| r.id == pin.id));
+        // A manual pin records only a filename. Two independently added packages can use
+        // that same name. Compare the contents before choosing which file to stage.
+        if !reset
+            && let Some(path) = &pin.bundled
+            && let Some(mine) = prior.filter(|e| e.pin() == Some(pin.pin()))
+            && let Some(files) = &previous_files
+            && files.files().hash() != pin.sha256
+            && base.is_none_or(|b| b.sha256 != files.files().hash())
+            && let Some(row) = rows.iter_mut().find(|e| e.id() == pin.id)
+        {
+            let unchanged = base.is_some_and(|b| b.sha256 == pin.sha256);
+            if !unchanged && !conflicts.contains(&pin.id) {
+                conflicts.push(pin.id.clone());
+            }
+            if unchanged || keep.contains(&pin.id.as_str()) {
+                *row = mine.clone();
+                kept_paths.insert(path.clone());
+            } else {
+                *row = Entry::new(&pin.id, &pin.pin(), row.on());
+                replaced.insert(pin.id.clone());
+            }
+        }
+        let selected = rows.iter().find(|e| e.id() == pin.id);
+        let kept = selected.is_some_and(|e| e.pin() != Some(pin.pin()))
+            || pin.bundled.as_ref().is_some_and(|path| kept_paths.contains(path));
+        let found = if let Some(b) = p.bundled.get(&pin.id) {
+            Some((b.clone(), p.code.contains(&pin.id)))
+        } else if kept {
+            // A local pin is used instead. Its own files are checked below. Never fetch
+            // a replacement the player declined, even when both pins name the same version.
+            None
+        } else {
+            obtain_member(cx, pin, plan)?
+        };
         let mut permissions = Vec::new();
         let mut code = false;
         let release = if pin.bundled.is_none() {
             if let Some(s) = catalog::source(cx, pin)? {
                 let cached = catalog::release(cx, &s, pin);
-                if plan && cached.is_none() && found.is_none() {
+                if plan && !kept && cached.is_none() && found.is_none() {
                     if !previews.contains_key(&s.url) {
                         previews.insert(s.url.clone(), catalog::preview(cx, &s)?);
                     }
@@ -238,12 +297,13 @@ pub(super) fn apply(
         if release.as_ref().is_some_and(|r| r.withdrawn) {
             withdrawn.push(pin.id.clone());
         }
-        if let Some(man) = found {
+        let available = found.is_some();
+        if let Some((man, files_have_code)) = found {
             p.validate_member(&man)?;
             v["optional_permissions"] =
                 json!(man.optional_permissions.iter().map(ToString::to_string).collect::<Vec<_>>());
             permissions = man.all_permissions().map(|(p, _)| p.to_string()).collect();
-            code = man.sites > 0;
+            code = man.sites > 0 || files_have_code;
             dependencies.insert(pin.id.clone(), man.dependencies.clone());
             manifests.insert(pin.id.clone(), man);
         } else if let Some(r) = release {
@@ -252,18 +312,15 @@ pub(super) fn apply(
                 r.dependencies.iter().filter_map(|s| api::manifest::Dep::parse(s).ok()).collect(),
             );
             permissions = r.permissions;
-        } else {
+        } else if !kept {
             missing.push(pin.id.clone());
         }
         code |= permissions.iter().any(|s| s == "exefs" || s == "sites");
-        let prior = local.entry(&pin.id);
-        let changed = prior.is_none_or(|e| e.pin() != Some(pin.pin()))
-            || old
-                .as_ref()
-                .and_then(|m| m.mods.iter().find(|r| r.id == pin.id))
-                .is_some_and(|r| r.sha256 != pin.sha256);
-        let previous =
-            prior.and_then(|e| profile::files_of(cx, folder, e).ok()).and_then(|f| profile::manifest_of(&f).ok());
+        if !kept && base.is_some_and(|r| r.sha256 != pin.sha256) {
+            replaced.insert(pin.id.clone());
+        }
+        let changed = prior.is_none_or(|e| e.pin() != Some(pin.pin())) || replaced.contains(&pin.id);
+        let previous = previous_files.and_then(|f| profile::manifest_of(&f).ok());
         let requested: Vec<_> = permissions
             .iter()
             .filter(|name| {
@@ -271,8 +328,9 @@ pub(super) fn apply(
             })
             .collect();
         v["new_permissions"] = json!(requested);
-        v["code_changed"] = json!(code && changed);
-        rebuild |= code && changed && rows.iter().any(|e| e.id() == pin.id && e.on());
+        v["code_unknown"] = json!(!available && !code);
+        v["code_changed"] = json!(code && changed && !kept);
+        rebuild |= code && !kept && selected.is_some_and(|e| e.on() && (changed || prior.is_some_and(|old| !old.on())));
         v["permissions"] = json!(permissions);
         v["code"] = json!(code);
         v["unsafe"] = json!(crate::tier::name(crate::tier::risk_of(&permissions)) == "unsafe");
@@ -282,23 +340,18 @@ pub(super) fn apply(
     let mut versions: BTreeMap<_, _> =
         m.mods.iter().filter_map(|p| Some((p.id.clone(), versions::number(&p.version)?))).collect();
     for e in &rows {
-        if !m.mods.iter().any(|pin| pin.id == e.id() && e.pin() == Some(pin.pin()))
-            && let Ok(files) = profile::files_of(cx, folder, e)
+        if !m.mods.iter().any(|pin| {
+            pin.id == e.id()
+                && e.pin() == Some(pin.pin())
+                && !pin.bundled.as_ref().is_some_and(|path| kept_paths.contains(path))
+        }) && let Ok(files) = profile::files_of(cx, folder, e)
             && let Ok(man) = profile::manifest_of(&files)
         {
             versions.insert(e.id(), man.version);
             dependencies.insert(e.id(), man.dependencies);
         }
     }
-    reconcile(
-        &mut rows,
-        &m.mods,
-        &dependencies,
-        &versions,
-        &missing,
-        &a.values("--keep").collect::<Vec<_>>(),
-        &mut conflicts,
-    );
+    reconcile(&mut rows, &m.mods, &dependencies, &versions, &missing, &keep, &mut conflicts);
     let ids: Vec<_> = rows.iter().map(Entry::id).collect();
     let added: Vec<_> = ids.iter().filter(|id| local.entry(id).is_none()).collect();
     let removed: Vec<_> = local.mods().iter().map(Entry::id).filter(|id| !ids.contains(id)).collect();
@@ -307,7 +360,10 @@ pub(super) fn apply(
         .enumerate()
         .filter(|(i, e)| {
             local.entry(&e.id()).is_some_and(|prior| {
-                prior.pin() != e.pin() || prior.on() != e.on() || local.mods().get(*i).is_none_or(|l| l.id() != e.id())
+                replaced.contains(&e.id())
+                    || prior.pin() != e.pin()
+                    || prior.on() != e.on()
+                    || local.mods().get(*i).is_none_or(|l| l.id() != e.id())
             })
         })
         .map(|(_, e)| e.id())
@@ -315,7 +371,7 @@ pub(super) fn apply(
     for e in local.mods().iter().filter(|e| e.on() && (removed.contains(&e.id()) || moved.contains(&e.id()))) {
         if let Ok(files) = profile::files_of(cx, folder, e)
             && let Ok(man) = profile::manifest_of(&files)
-            && (man.sites > 0 || man.lists(api::bindings::Permission::Exefs))
+            && has_code(&files, &man)
         {
             rebuild = true;
         }
@@ -358,11 +414,37 @@ pub(super) fn apply(
         }
         replace.push(profile::TRUST_FILE);
     }
-    let backup = if reset { disk::reset_backup(folder, p)? } else { None };
-    if reset {
-        if let Some(name) = &backup {
-            replace.push(name);
+    // The loader discovers manual mods before source pins, and a folder wins over a
+    // package. Keep a displaced copy out of the active list, but recoverable by the player.
+    let mut displaced = Vec::new();
+    if !reset {
+        for prior in local.mods() {
+            if let Some(Pin::Manual { path }) = prior.pin()
+                && conflicts.contains(&prior.id())
+                && (replaced.contains(&prior.id()) || !rows.iter().any(|e| e.pin() == prior.pin()))
+            {
+                profile::check_manual_path(&path)?;
+                if folder.join(&path).try_exists().map_err(failed)? {
+                    displaced.push(path);
+                }
+            }
         }
+    }
+    let backup = if reset {
+        disk::reset_backup(folder, p)?
+    } else if !displaced.is_empty() {
+        let name = (1..=10000)
+            .map(|n| format!("before-update-{n}"))
+            .find(|name| folder.join(name).symlink_metadata().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound))
+            .ok_or_else(|| failed("too many update backups"))?;
+        Some(name)
+    } else {
+        None
+    };
+    if let Some(name) = &backup {
+        replace.push(name);
+    }
+    if reset {
         settings = disk::reset_settings(folder)?;
         replace.push("settings/settings.toml");
         replace.extend(settings.iter().map(String::as_str));
@@ -378,13 +460,7 @@ pub(super) fn apply(
             }
             for e in &rows {
                 let id = e.id();
-                if local.entry(&id).is_none_or(|prior| prior.pin() != e.pin())
-                    || old.as_ref().and_then(|o| o.mods.iter().find(|m| m.id == id)).is_some_and(|prev| {
-                        m.mods
-                            .iter()
-                            .any(|next| next.id == id && next.sha256 != prev.sha256 && Some(next.pin()) == e.pin())
-                    })
-                {
+                if replaced.contains(&id) || local.entry(&id).is_none_or(|prior| prior.pin() != e.pin()) {
                     trust.forget(&id)?;
                 }
             }
@@ -395,7 +471,15 @@ pub(super) fn apply(
         }
         fs::create_dir_all(stage.join("mods")).map_err(failed)?;
         if let Some(path) = &backup {
-            disk::copy(&folder.join("mods"), &stage.join(path).join("mods"))?;
+            if reset {
+                disk::copy(&folder.join("mods"), &stage.join(path).join("mods"))?;
+            } else {
+                let dest = stage.join(path);
+                fs::create_dir_all(dest.join("mods")).map_err(failed)?;
+                for file in &displaced {
+                    fs::rename(stage.join(file), dest.join(file)).map_err(failed)?;
+                }
+            }
         }
         if let Some(old) = &old {
             for m in &old.mods {
@@ -416,7 +500,10 @@ pub(super) fn apply(
             if !reset {
                 fsx::write_atomic(&stage.join("release").join(path), bytes).map_err(failed)?;
             }
-            if path.starts_with("mods/") && rows.iter().any(|e| e.pin() == Some(Pin::Manual { path: path.clone() })) {
+            if path.starts_with("mods/")
+                && !kept_paths.contains(path)
+                && rows.iter().any(|e| e.pin() == Some(Pin::Manual { path: path.clone() }))
+            {
                 let dest = stage.join(path);
                 if dest.exists()
                     && read(&dest)? != *bytes
@@ -429,9 +516,15 @@ pub(super) fn apply(
         }
         let mut list = Profile::parse(stage, r#"{"v":1,"mods":[]}"#)?;
         for e in &rows {
-            let pin = e.pin().ok_or_else(|| failed(format!("{} is not pinned", e.id())))?;
-            list.add(&e.id(), &pin, e.on())?;
-            *list.entry_mut(&e.id()).unwrap() = e.clone();
+            let id = e.id();
+            if id.starts_with("system/") {
+                // The game's built-in switches have no player files or pins.
+                list.write_down(&id, None, e.on());
+            } else {
+                let pin = e.pin().ok_or_else(|| failed(format!("{id} is not pinned")))?;
+                list.add(&id, &pin, e.on())?;
+            }
+            *list.entry_mut(&id).unwrap() = e.clone();
         }
         list.write()?;
         write_json(stage, &data)

@@ -229,7 +229,11 @@ pub fn arm_title_skip(loader: &Loader) {
 // including the default after a separate-save mod has been switched off.
 fn remember_pack_saves(run: &profiles::Run, disk: &dyn api::disk::Disk) {
     if let Some(base) = &run.base
-        && !disk.write_atomic(&base.join("active-profile.txt"), run.profile.folder.as_deref().unwrap_or("").as_bytes())
+        && (!disk.make_dirs(&base.join("modstore"))
+            || !disk.write_atomic(
+                &base.join("modstore/active-profile.txt"),
+                run.profile.folder.as_deref().unwrap_or("").as_bytes(),
+            ))
     {
         host_sys::log::warn("saves: could not record the pack's active save profile");
     }

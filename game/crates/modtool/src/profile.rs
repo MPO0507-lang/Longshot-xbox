@@ -172,10 +172,21 @@ pub use launcher_profile::EditGuard;
 /// while it reads, changes and writes it: the launcher, the builder, these tools. It waits a moment for another edit
 /// to finish (`launcher_profile::EDIT_WAIT`), then is [`ProfileError::Locked`].
 pub fn edit_lock(profile: &Path) -> Result<EditGuard> {
-    launcher_profile::edit_lock(profile).map_err(|e| match e {
+    // A pack may have been renamed away while this editor waited on its old lock file.
+    let pack = profile.parent().is_some_and(|p| p.ends_with("modpacks"));
+    let lock = if pack {
+        EditGuard::take_existing(profile, launcher_profile::EDIT_WAIT)
+    } else {
+        launcher_profile::edit_lock(profile)
+    };
+    let guard = lock.map_err(|e| match e {
         launcher_profile::LockError::Busy => ProfileError::Locked(profile.join(LOCK_FILE)),
         launcher_profile::LockError::Io(e) => ProfileError::io(profile.join(LOCK_FILE), e),
-    })
+    })?;
+    if pack && (!profile.join("modpack.json").is_file() || !profile.join("profile.json").is_file()) {
+        return Err(ProfileError::Refused("the pack is no longer installed".into()));
+    }
+    Ok(guard)
 }
 
 /// The profile at `dir` read, changed by `f` and written back (only when `f` changed it), all under its edit lock.

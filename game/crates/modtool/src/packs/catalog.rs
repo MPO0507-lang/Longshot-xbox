@@ -92,7 +92,13 @@ pub(super) fn verified(bytes: &[u8], sig: &[u8], key: &str) -> Result<Vec<Listin
     Ok(index.packs)
 }
 
-fn indexes(cx: &BuilderCx<'_>, refresh: bool, write: bool, only: Option<&str>) -> Result<Vec<(String, Listing)>> {
+fn indexes(
+    cx: &BuilderCx<'_>,
+    refresh: bool,
+    write: bool,
+    only: Option<&str>,
+    mut notes: Option<&mut Out>,
+) -> Result<Vec<(String, Listing)>> {
     let place = Place::new(&cx.cache_dir);
     let mut result = Vec::new();
     for source in place.read()?.sources {
@@ -111,15 +117,30 @@ fn indexes(cx: &BuilderCx<'_>, refresh: bool, write: bool, only: Option<&str>) -
             let net = net::system(cx);
             let u = format!("{base}longshot-packs.json");
             let watch = Watch::none();
-            if let Ok(bytes) = net.get(&u, repo::INDEX_MAX, &watch) {
-                let sig = net.get(&format!("{u}.sig"), repo::SIG_MAX, &watch).map_err(failed)?;
-                cached = Some(verified(&bytes, &sig, key)?);
+            // The companion is optional. A failed refresh cannot hide local packs or discard a
+            // previously verified catalogue. Never use unsigned bytes, even just for listing.
+            let fetch = || -> Result<Option<Vec<Listing>>> {
+                let bytes = match net.get(&u, repo::INDEX_MAX, &watch) {
+                    Ok(bytes) => bytes,
+                    Err(_) if notes.is_none() => return Ok(None),
+                    Err(e) => return Err(failed(e)),
+                };
+                let mut sig = net.get(&format!("{u}.sig"), repo::SIG_MAX, &watch).map_err(failed)?;
+                let packs = verified(&bytes, &sig, key)?;
                 if write {
-                    let mut data = sig;
-                    data.resize(repo::SIG_MAX as usize, b' ');
-                    data.extend(bytes);
-                    fsx::write_atomic(&file, &data).map_err(failed)?;
+                    sig.resize(repo::SIG_MAX as usize, b' ');
+                    sig.extend(bytes);
+                    fsx::write_atomic(&file, &sig).map_err(failed)?;
                 }
+                Ok(Some(packs))
+            };
+            match fetch() {
+                Ok(Some(packs)) => cached = Some(packs),
+                Ok(None) => (),
+                Err(e) => match notes.as_deref_mut() {
+                    Some(out) => out.line(format!("Could not refresh {u}: {e}")),
+                    None => return Err(e),
+                },
             }
         }
         for p in cached.unwrap_or_default() {
@@ -177,7 +198,7 @@ pub(super) fn search(cx: &BuilderCx<'_>, a: &Args, words: &[String], show: bool)
         service::fetch_new(&env)?;
     }
     let local = versions::current(cx, None)["version"].as_str().and_then(versions::number);
-    for (url, p) in indexes(cx, true, true, a.value("--source"))? {
+    for (url, p) in indexes(cx, true, true, a.value("--source"), None)? {
         if show && p.id != query
             || !format!("{} {} {} {}", p.id, p.name, p.summary, p.tags.join(" ")).to_lowercase().contains(&query)
             || a.values("--tag").any(|t| !p.tags.iter().any(|tag| tag == t))
@@ -224,8 +245,8 @@ pub(super) fn search(cx: &BuilderCx<'_>, a: &Args, words: &[String], show: bool)
     Ok(json!({"packs":rows}))
 }
 
-pub(super) fn list(cx: &BuilderCx<'_>, dir: &Path, a: &Args) -> Result<Value> {
-    let indexes = indexes(cx, a.has("--refresh"), true, None)?;
+pub(super) fn list(cx: &BuilderCx<'_>, dir: &Path, a: &Args, out: &mut Out) -> Result<Value> {
+    let indexes = indexes(cx, a.has("--refresh"), true, None, Some(out))?;
     let mut rows = Vec::new();
     for folder in disk::folders(dir)? {
         let mut v = installed(&folder)?;
@@ -334,7 +355,7 @@ pub(super) fn obtain(cx: &BuilderCx<'_>, arg: &str, a: &Args) -> Result<Download
         });
     }
     let (id, version) = arg.split_once('@').map_or((arg, None), |(i, v)| (i, Some(v)));
-    for (url, p) in indexes(cx, true, false, a.value("--source"))? {
+    for (url, p) in indexes(cx, true, false, a.value("--source"), None)? {
         if p.id != id {
             continue;
         }

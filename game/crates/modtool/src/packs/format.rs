@@ -136,6 +136,7 @@ pub(super) struct Package {
     pub manifest: Manifest,
     pub files: Files,
     pub bundled: BTreeMap<String, ModManifest>,
+    pub code: BTreeSet<String>,
     pub presets: toml::Table,
     pub hash: String,
 }
@@ -159,7 +160,7 @@ fn read_zip(a: &Archive, limit: u64, manual: bool) -> Result<Files> {
     Ok(files)
 }
 
-fn check_bundle(pin: &Member, bytes: &[u8]) -> Result<ModManifest> {
+fn check_bundle(pin: &Member, bytes: &[u8]) -> Result<(ModManifest, bool)> {
     let a = Archive::open_memory(bytes.to_vec(), None).map_err(failed)?;
     let files = read_zip(&a, MANUAL_LIMIT, false)?;
     for name in files.keys() {
@@ -181,7 +182,7 @@ fn check_bundle(pin: &Member, bytes: &[u8]) -> Result<ModManifest> {
     if m.id != pin.id || m.version.to_string() != pin.version || digest(&files) != pin.sha256 {
         return Err(failed(format!("{}: bundled mod does not match pin", pin.id)));
     }
-    Ok(m)
+    Ok((m, files.keys().any(|name| api::loader::is_code_file(name, false))))
 }
 
 pub(super) fn digest(files: &Files) -> String {
@@ -197,10 +198,15 @@ impl Package {
         let manifest =
             Manifest::parse(files.get("modpack.toml").ok_or_else(|| failed("missing modpack.toml"))?, index)?;
         let mut bundled = BTreeMap::new();
+        let mut code = BTreeSet::new();
         for m in &manifest.mods {
             if let Some(p) = &m.bundled {
                 let bytes = files.get(p).ok_or_else(|| failed(format!("missing {p}")))?;
-                bundled.insert(m.id.clone(), check_bundle(m, bytes)?);
+                let (member, has_code) = check_bundle(m, bytes)?;
+                if has_code {
+                    code.insert(m.id.clone());
+                }
+                bundled.insert(m.id.clone(), member);
             }
         }
         let mut presets = toml::Table::new();
@@ -240,7 +246,7 @@ impl Package {
             return Err(failed("invalid or missing icon or screenshot"));
         }
         let hash = digest(&files);
-        let package = Self { manifest, files, bundled, presets, hash };
+        let package = Self { manifest, files, bundled, code, presets, hash };
         for m in package.bundled.values() {
             package.validate_member(m)?;
         }

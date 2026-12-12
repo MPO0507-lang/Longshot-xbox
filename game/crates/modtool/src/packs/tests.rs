@@ -49,6 +49,10 @@ fn private_pack_round_trip_and_update_preserve_saves_and_overrides() {
                 filename,
                 "--longshot",
                 ">= 4.2.0",
+                "--summary",
+                "Short summary",
+                "--description",
+                "Different description",
                 "--presets",
             ],
         )
@@ -68,6 +72,11 @@ fn private_pack_round_trip_and_update_preserve_saves_and_overrides() {
     assert!(!dir.join("modpacks/me.race").exists());
     let first = run(&b, &["modpack", "install", filename]);
     assert_eq!(first["origin"]["sha256"], sent["sha256"]);
+    let rows = run(&b, &["modpack", "list"]);
+    let row = rows["packs"].as_array().unwrap().iter().find(|row| row["folder"] == "me.race").unwrap();
+    assert_eq!(row["summary"], "Short summary");
+    assert_eq!(row["description"], "Different description");
+    assert_eq!(row["longshot"], ">= 4.2.0");
     assert_eq!(run(&b, &["modpack", "plan", filename])["existing"], json!(["me.race"]));
     let mut player = FakeBuilder::new("pack-player");
     player.profile_dir = Some(dir.join("modpacks/me.race"));
@@ -90,6 +99,8 @@ fn private_pack_round_trip_and_update_preserve_saves_and_overrides() {
     let settings = s.write("profile/modpacks/me.race/settings/settings.toml", "[\"me/timer\"]\nzoom=false\n");
     profile::edit(&pack, |p| {
         p.entry_mut("me/timer").unwrap().set_on(false);
+        p.write_down("system/discord", None, false);
+        p.write_down("system/menu", None, true);
         Ok(())
     })
     .unwrap();
@@ -112,6 +123,17 @@ fn private_pack_round_trip_and_update_preserve_saves_and_overrides() {
     let update = run(&b, &["modpack", "update", filename, "--pack", "me.race"]);
     assert_eq!(update["mods"][0]["on"], false);
     assert_eq!(update["saves"], 1);
+    let updated = Profile::read(&pack).unwrap();
+    assert!(!updated.entry("system/discord").unwrap().on());
+    assert!(updated.entry("system/menu").unwrap().on());
+    let again = s.path().join("again.lsmodpack");
+    run(
+        &b,
+        &["modpack", "export", "me.race", "--id", "me/again", "--version", "1.0.0", "--out", again.to_str().unwrap()],
+    );
+    let checked = run(&b, &["modpack", "check", again.to_str().unwrap()]);
+    assert_eq!(checked["mods"].as_array().unwrap().len(), 1);
+    assert_eq!(checked["mods"][0]["id"], "me/timer");
     assert!(settings.is_file());
     let scopes = ["modstore/global", "modstore/profile/default", "saves/modstore/save/0001/slot_01"];
     for scope in scopes {
@@ -293,8 +315,54 @@ fn simultaneous_addition_offers_both_pins_and_switches() {
     let plan = run(&b, &["modpack", "plan", file]);
     assert_eq!(plan["conflicts"], json!(["me/hud"]));
     assert_eq!(plan["resulting_mods"][0]["on"], false);
-    let kept = run(&b, &["modpack", "update", file, "--keep", "me/hud"]);
+    let copy = run(&b, &["modpack", "duplicate", "me.a", "--name", "Use release"]);
+    let target = copy["folder"].as_str().unwrap();
+    let updated = run(&b, &["modpack", "update", file, "--pack", target]);
+    let installed = resolve(&s.path().join("profile"), target).unwrap();
+    assert!(installed.join("mods/hud.lsmod").is_file());
+    assert!(!installed.join("mods/local").exists(), "the loader would pick this folder over the release");
+    assert!(Path::new(updated["backup"].as_str().unwrap()).join("mods/local/mod.toml").is_file());
+    // Two independent additions can also have the same filename and switch. The local
+    // hash still differs. Keeping that file must not write the release's bytes over it.
+    let copy = run(&b, &["modpack", "duplicate", "me.a", "--name", "Same name"]);
+    let target = copy["folder"].as_str().unwrap();
+    let same = resolve(&s.path().join("profile"), target).unwrap();
+    let local =
+        crate::zip::make([("mod.toml", read(&same.join("mods/local/mod.toml")).unwrap().as_slice())].into_iter())
+            .unwrap();
+    fs::rename(same.join("mods/local"), same.join("original")).unwrap();
+    let path = same.join("mods/hud.lsmod");
+    fs::write(&path, &local).unwrap();
+    profile::edit(&same, |p| {
+        let entry = p.entry_mut("me/hud").unwrap();
+        entry.set_pin(&Pin::Manual { path: "mods/hud.lsmod".into() });
+        entry.set_on(false);
+        Ok(())
+    })
+    .unwrap();
+    let plan = run(&b, &["modpack", "plan", file, "--pack", target]);
+    assert_eq!(plan["conflicts"], json!(["me/hud"]));
+    run(&b, &["modpack", "update", file, "--pack", target, "--keep", "me/hud"]);
+    assert_eq!(read(&path).unwrap(), local);
+    assert_eq!(read(&same.join("release/mods/hud.lsmod")).unwrap(), bundle);
+    let kept = run(&b, &["modpack", "update", file, "--pack", "me.a", "--keep", "me/hud"]);
     assert_eq!(kept["mods"][0], json!({"id":"me/hud","on":true,"path":"mods/local"}));
+    // The next release reuses its old bundle name but changes the content.
+    // The player still points at a completely different local folder.
+    let revised = [("mod.toml", b"id='me/hud'\nname='New Hud'\nversion='1.0.0'\n".as_slice())];
+    let newer = next.replace("1.1.0", "1.2.0").replace(&crate::hash::of_files(files), &crate::hash::of_files(revised));
+    let data = crate::zip::make(revised.into_iter()).unwrap();
+    let pack = [("modpack.toml", newer.as_bytes()), ("mods/hud.lsmod", data.as_slice())];
+    let path = s.write("three.lsmodpack", crate::zip::make(pack.into_iter()).unwrap());
+    let file = path.to_str().unwrap();
+    let plan = run(&b, &["modpack", "plan", file, "--pack", "me.a"]);
+    assert_eq!(plan["conflicts"], json!(["me/hud"]));
+    let copy = run(&b, &["modpack", "duplicate", "me.a", "--name", "Hold"]);
+    let held = run(&b, &["modpack", "update", file, "--pack", copy["folder"].as_str().unwrap(), "--keep", "me/hud"]);
+    assert_eq!(held["mods"][0]["path"], "mods/local");
+    let replaced = run(&b, &["modpack", "update", file, "--pack", "me.a"]);
+    assert_eq!(replaced["mods"][0]["path"], "mods/hud.lsmod");
+    assert!(Path::new(replaced["backup"].as_str().unwrap()).join("mods/local/mod.toml").is_file());
 }
 
 fn offered_pin(version: &str, key: &str) -> String {
@@ -347,6 +415,16 @@ fn adding_and_removing_a_bundled_sites_file_requires_a_build() {
     assert_eq!(plan["mods"][0]["code_changed"], true);
     assert_eq!(plan["rebuild"], true);
     run(&b, &["modpack", "install", path.to_str().unwrap()]);
+    // Keeping the package filename but removing its code is a build change too.
+    let plain = crate::zip::make([files[0]].into_iter()).unwrap();
+    let updated = manifest
+        .replacen("1.0.0", "2.0.0", 1)
+        .replace(&crate::hash::of_files(files), &crate::hash::of_files([files[0]]));
+    let pack = [("modpack.toml", updated.as_bytes()), ("mods/hud.lsmod", plain.as_slice())];
+    let path = s.write("plain.lsmodpack", crate::zip::make(pack.into_iter()).unwrap());
+    let plan = run(&b, &["modpack", "plan", path.to_str().unwrap()]);
+    assert_eq!(plan["mods"][0]["code"], false);
+    assert_eq!(plan["rebuild"], true);
     let next = header.replace("1.0.0", "2.0.0");
     let path = s.write("two.lsmodpack", crate::zip::make([("modpack.toml", next.as_bytes())].into_iter()).unwrap());
     assert_eq!(run(&b, &["modpack", "plan", path.to_str().unwrap()])["rebuild"], true);
@@ -447,6 +525,29 @@ fn pack_dependencies_on_system_mods_follow_the_target_build() {
     let row = &run(&player, &["fits", "--version-info", path.to_str().unwrap()])["versions"][0];
     assert_eq!(row["fits"], false);
     assert!(row["reason"].as_str().unwrap().contains("system/discord"));
+    info.as_object_mut().unwrap().remove("system_mods");
+    s.write("report.json", info.to_string());
+    assert!(run(&player, &["fits", "--version-info", path.to_str().unwrap()])["versions"][0]["fits"].is_null());
+    let file = player.profile_dir.as_ref().unwrap().join("profile.json");
+    let mut profile: Value = serde_json::from_slice(&read(&file).unwrap()).unwrap();
+    profile["mods"].as_array_mut().unwrap().push(json!({"id":"system/discord","on":false}));
+    fs::write(&file, profile.to_string()).unwrap();
+    assert_eq!(run(&player, &["fits"])["versions"][0]["fits"], false);
+}
+
+#[test]
+fn pack_preparation_holds_a_build_without_switching_the_selected_version() {
+    let (s, b) = setup("pack-prepare");
+    run(&b, &["modpack", "new", "--name", "Practice"]);
+    let pack = s.path().join("profile/modpacks/local.practice");
+    let version = s.path().join("versions/new");
+    remember(&pack, &version, "default", false).unwrap();
+    let meta = metadata(&pack).unwrap();
+    assert_eq!(meta["build"]["version"], "new");
+    assert_eq!(meta["version"], "v4.3.0");
+    assert!(meta["played"].is_null());
+    remember(&pack, &version, "default", true).unwrap();
+    assert_eq!(metadata(&pack).unwrap()["version"], "new");
 }
 
 #[test]

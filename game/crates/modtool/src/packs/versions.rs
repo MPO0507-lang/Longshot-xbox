@@ -10,6 +10,28 @@ struct Info {
     api: String,
     features: Vec<String>,
     game_build: Option<String>,
+    system_mods: Option<std::collections::BTreeMap<String, String>>,
+}
+
+// A system dependency belongs to the target builder. No pack may bundle a system mod.
+fn systems() -> &'static std::collections::BTreeMap<String, String> {
+    static SYSTEMS: std::sync::OnceLock<std::collections::BTreeMap<String, String>> = std::sync::OnceLock::new();
+    SYSTEMS.get_or_init(|| {
+        use api::system::built::{SYSTEM_FILES, SYSTEM_MODS, SYSTEM_ON};
+        let mut versions = std::collections::BTreeMap::new();
+        for (_, _, m) in api::system::native_ok() {
+            versions.insert(m.id.to_string(), m.version.to_string());
+        }
+        for (entry, files) in SYSTEM_MODS.iter().zip(SYSTEM_FILES.iter()) {
+            if entry.flags & SYSTEM_ON != 0
+                && let Some((_, bytes)) = files.iter().find(|(path, _)| *path == "mod.toml")
+                && let Ok(m) = api::manifest::parse_toml(bytes, api::manifest::Reader::System)
+            {
+                versions.insert(m.id, m.version.to_string());
+            }
+        }
+        versions
+    })
 }
 
 pub(super) fn current(cx: &BuilderCx<'_>, version: Option<&str>) -> Value {
@@ -26,7 +48,7 @@ pub(super) fn current(cx: &BuilderCx<'_>, version: Option<&str>) -> Value {
         true,
         api::services::host::Drawn { prompts: true, effects: true, world: true, models: true, programs: true },
     );
-    json!({"version":version.or(local.as_deref()).unwrap_or("main"),"api":api::bindings::API_VERSION,"features":features,"game_build":game_files::checks::SUPPORTED_BUILD})
+    json!({"version":version.or(local.as_deref()).unwrap_or("main"),"api":api::bindings::API_VERSION,"features":features,"system_mods":systems(),"game_build":game_files::checks::SUPPORTED_BUILD})
 }
 pub(super) fn number(s: &str) -> Option<Version> {
     Version::parse(s.trim_start_matches('v'), false)
@@ -36,23 +58,41 @@ fn reports(a: &Args) -> Result<Vec<Info>> {
     a.values("--version-info").map(|path| serde_json::from_slice(&read(Path::new(path))?).map_err(failed)).collect()
 }
 
+fn portable(mods: &[ModManifest]) -> Vec<ModManifest> {
+    let mut portable = mods.to_vec();
+    for m in &mut portable {
+        m.dependencies.retain(|dep| !dep.id.starts_with("system/"));
+    }
+    portable
+}
+
 fn resolve_list(info: &Info, list: &[ListEntry<'_>], mods: &[ModManifest]) -> Result<Vec<(String, String)>> {
     let api = info.api.split_once('.').ok_or_else(|| failed("expected major.minor"))?;
     let features: Vec<_> = info.features.iter().map(String::as_str).collect();
-    let installed: Vec<_> = mods.iter().collect();
+    for m in mods.iter().filter(|m| list.iter().any(|e| e.enabled && e.id == m.id)) {
+        for dep in m.dependencies.iter().filter(|d| d.id.starts_with("system/")) {
+            let Some(systems) = &info.system_mods else {
+                return Ok(vec![(m.id.clone(), format!("No system mod information for {}", dep.id))]);
+            };
+            let problem = match systems.get(&dep.id) {
+                None => dep.kind.needs(),
+                Some(version) => {
+                    dep.kind == api::manifest::DepKind::Incompatible || !number(version).is_some_and(|v| dep.takes(v))
+                }
+            };
+            if problem {
+                return Ok(vec![(m.id.clone(), format!("{}: incompatible system dependency {}", m.id, dep.id))]);
+            }
+        }
+    }
     let version = number(&info.version);
-    // No release number for a source build. Omit just the Longshot constraints,
-    // so dependants of an otherwise compatible mod are not reported as broken.
-    let mut unnumbered;
-    let installed = if version.is_none() {
-        unnumbered = mods.to_vec();
-        for m in &mut unnumbered {
+    let mut portable = portable(mods);
+    if version.is_none() {
+        for m in &mut portable {
             m.dependencies.retain(|d| !d.is_longshot());
         }
-        unnumbered.iter().collect()
-    } else {
-        installed
-    };
+    }
+    let installed: Vec<_> = portable.iter().collect();
     let input = Input {
         installed: &installed,
         list,
@@ -84,7 +124,8 @@ pub(super) fn validate(cx: &BuilderCx<'_>, m: &Manifest, mods: &[ModManifest], a
     }
     let rows: Vec<_> =
         m.mods.iter().map(|p| ListEntry { id: &p.id, version: Some(&p.version), enabled: p.on }).collect();
-    let installed: Vec<_> = mods.iter().collect();
+    let portable = portable(mods);
+    let installed: Vec<_> = portable.iter().collect();
     if let Some(off) = resolve::resolve_set(&installed, &rows).off.first() {
         return Err(failed(format!("{}: {} {}", off.id, off.reason.text(), off.other.as_deref().unwrap_or(""))));
     }
@@ -126,6 +167,9 @@ pub(super) fn fits(cx: &BuilderCx<'_>, dir: &Path, a: &Args, words: &[String]) -
     let mut mods = Vec::new();
     let mut names = Vec::new();
     for e in profile.mods().iter().filter(|e| e.on()) {
+        if e.id().starts_with("system/") {
+            continue;
+        }
         names.push(e.id());
         if let Ok(m) = profile::files_of(cx, dir, e).and_then(|f| profile::manifest_of(&f)) {
             mods.push(m)
@@ -138,8 +182,17 @@ pub(super) fn fits(cx: &BuilderCx<'_>, dir: &Path, a: &Args, words: &[String]) -
     } else {
         None
     };
-    let infos = reports(a)?;
-    let local: Info = serde_json::from_value(current(cx, None)).map_err(failed)?;
+    let mut infos = reports(a)?;
+    let mut local: Info = serde_json::from_value(current(cx, None)).map_err(failed)?;
+    // A local switch can disable a built-in mod that normally ships enabled.
+    // Apply it to each candidate without changing its published defaults.
+    for entry in profile.mods().iter().filter(|e| !e.on() && e.id().starts_with("system/")) {
+        for info in infos.iter_mut().chain(std::iter::once(&mut local)) {
+            if let Some(systems) = &mut info.system_mods {
+                systems.remove(&entry.id());
+            }
+        }
+    }
     let mut versions: Vec<_> =
         a.values("--versions").flat_map(|v| v.split(',')).chain(words.iter().map(String::as_str)).collect();
     if versions.is_empty() {
@@ -155,19 +208,30 @@ pub(super) fn fits(cx: &BuilderCx<'_>, dir: &Path, a: &Args, words: &[String]) -
                 || (v == local.version || number(v).is_some() && number(v) == number(&local.version)).then_some(&local),
             );
         let mut reason = String::new();
-        let mut fits = true;
+        let mut fits = Some(true);
         if let (Some(s), Some(n)) = (&range, number(v))
             && !format::range(s)?.takes(n)
         {
-            fits = false;
+            fits = Some(false);
             reason = format!("Needs Longshot {s}");
+        } else if info.is_some_and(|i| i.system_mods.is_none())
+            && mods.iter().any(|m| m.dependencies.iter().any(|d| d.id.starts_with("system/")))
+        {
+            fits = None;
+            reason = "No system mod information for this version".into();
         } else if let Some(i) = info {
             if let Some((_, why)) = resolve_list(i, &list, &mods)?.first() {
-                fits = false;
+                fits = Some(false);
                 reason = why.clone();
             }
-        } else if number(v).is_none() {
-            reason = "Cannot be checked until built".into();
+        } else {
+            fits = None;
+            reason = if number(v).is_none() {
+                "Cannot be checked until built"
+            } else {
+                "No compatibility information for this version"
+            }
+            .into();
         }
         results.push(json!({"version":v,"fits":fits,"reason":reason}));
     }

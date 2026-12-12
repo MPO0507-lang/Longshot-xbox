@@ -140,6 +140,9 @@ pub(super) fn installed(dir: &Path) -> Result<Value> {
     d["withdrawn_mods"] = json!([]);
     if d.get("origin").is_some() {
         let original = Manifest::parse(&read(&dir.join("release/modpack.toml"))?, false)?;
+        d["summary"] = json!(original.summary);
+        d["description"] = json!(original.description);
+        d["longshot"] = json!(original.longshot);
         d["customised"] = json!(
             profile.mods().len() != original.mods.len()
                 || profile
@@ -153,10 +156,12 @@ pub(super) fn installed(dir: &Path) -> Result<Value> {
 }
 
 pub(super) fn remove(dir: &Path, held: SaveLock) -> Result<()> {
+    let edit = profile::edit_lock(dir)?;
     let gone = fsx::temporary(&dir.with_file_name(".removed"));
     fs::rename(dir, &gone).map_err(failed)?;
     // The parent lock still prevents another launch. Windows cannot remove the
     // transfer lock file while its exclusive handle is held.
+    drop(edit);
     drop(held);
     fs::remove_dir_all(&gone).map_err(|e| Error::io(&gone, e))
 }
@@ -348,7 +353,7 @@ pub(super) fn export(cx: &BuilderCx<'_>, dir: &Path, a: &Args, out: &mut Out) ->
     let mut mods = Vec::new();
     let mut manifests = Vec::new();
     let sources = sources::Place::new(&cx.cache_dir).read()?;
-    for e in profile.mods() {
+    for e in profile.mods().iter().filter(|e| !e.id().starts_with("system/")) {
         let f = profile::files_of(cx, dir, e)?;
         let m = profile::manifest_of(&f)?;
         if m.id != e.id() {

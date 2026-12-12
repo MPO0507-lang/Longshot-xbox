@@ -62,6 +62,11 @@ impl EditGuard {
     /// [`LockError::Busy`] when it stayed held, [`LockError::Io`] when the file can't be made.
     pub fn take(profile: &Path, wait: Duration) -> Result<EditGuard, LockError> {
         std::fs::create_dir_all(profile).map_err(LockError::Io)?;
+        Self::take_existing(profile, wait)
+    }
+
+    /// Lock an existing directory without recreating a removed profile.
+    pub fn take_existing(profile: &Path, wait: Duration) -> Result<EditGuard, LockError> {
         let path = profile.join(EDIT_LOCK);
         let file = OpenOptions::new()
             .create(true)

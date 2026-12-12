@@ -1339,6 +1339,47 @@ mod tests {
         std::fs::remove_dir_all(&d).unwrap();
     }
 
+    #[test]
+    fn switching_packs_reuses_the_build_until_the_accepted_code_changes() {
+        let d = scratch("play-pack-reuse");
+        let (profile, p) = built(&d, "b1");
+        let first = profile.join("modpacks/local.first");
+        let second = profile.join("modpacks/local.second");
+        let accept = |dir: &Path, filename: &str| {
+            let m = dir.join("mods/code");
+            std::fs::create_dir_all(m.join("exefs")).unwrap();
+            std::fs::write(m.join("mod.toml"), b"id = \"x/code\"\npermissions = [\"exefs\"]\n").unwrap();
+            std::fs::write(dir.join(PROFILE_FILE), r#"{"v":1,"mods":[{"id":"x/code","on":true}]}"#).unwrap();
+            std::fs::write(dir.join("modpack.json"), r#"{"v":1,"name":"Test"}"#).unwrap();
+            std::fs::write(m.join(filename), b"PATCHEOF").unwrap();
+            let hash = game_files::code_mods::code_hash(&[(filename.to_owned(), b"PATCHEOF".to_vec())]);
+            let from = ::code_mods::from_content(&::code_mods::InTree { tree: &::code_mods::Fs, dir: &m });
+            let trust = format!(r#"{{"mods":[{{"id":"x/code","from":"{from}","accepted":"{hash}"}}]}}"#);
+            std::fs::write(dir.join("trust.json"), trust).unwrap();
+        };
+        for dir in [&first, &second] {
+            accept(dir, "exefs/E0.ips");
+        }
+        let key = mods_stamp(&first).unwrap();
+        let folder = game_folder(&d, Some(&key));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(game_program(&folder), b"game").unwrap();
+        let mut rec = Record::new("v1", &GameSource::Nup(d.join("g.nup")), &[]);
+        rec.stamp = Some(stamp(&first, &p, "b1"));
+        rec.mods = Some(game_files::code_mods::stamp(Some(&first), Some(&mod_store()), ""));
+        rec.write(&folder).unwrap();
+        for dir in [&first, &second, &first] {
+            assert_eq!(mods_stamp(dir).as_ref(), Some(&key));
+            assert_eq!(check(&d, dir, &p, "b1", no_prepare), None);
+        }
+        std::fs::remove_file(second.join("mods/code/exefs/E0.ips")).unwrap();
+        accept(&second, "exefs/E1.ips");
+        assert_ne!(mods_stamp(&second).unwrap(), key);
+        assert!(check(&d, &second, &p, "b1", no_prepare).is_some());
+        assert_eq!(check(&d, &first, &p, "b1", no_prepare), None);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
     /// A patch mod turned off or on keeps the profile's game folder: a switch's patches (`exefs_switch.txt`) are built
     /// in either way, so the restart is no build there; patches the build fixed in (no switch) are built again in it.
     #[test]

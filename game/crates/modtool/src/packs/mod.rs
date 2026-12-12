@@ -75,8 +75,10 @@ pub fn remember(dir: &Path, version: &Path, stamp: &str, played: bool) -> Result
         .or_else(|| version.file_name().and_then(|s| s.to_str()))
         .unwrap_or_default();
     data["build"] = json!({"version":name,"stamp":stamp});
-    data["version"] = json!(name);
+    // A launcher may still cancel installation after a successful build.
+    // Leave its selection alone until registration or an actual start.
     if played {
+        data["version"] = json!(name);
         data["played"] = json!(sources::now());
     }
     write_json(dir, &data)
@@ -130,7 +132,7 @@ pub(crate) fn run(command: &str, args: &[OsString], cx: &BuilderCx<'_>, out: &mu
             p.summary()
         }
         "search" | "show" => catalog::search(cx, &a, words, verb == "show")?,
-        "list" => catalog::list(cx, &dir, &a)?,
+        "list" => catalog::list(cx, &dir, &a, out)?,
         "new" | "duplicate" => {
             let src = if verb == "duplicate" {
                 Some(pack()?)

@@ -910,6 +910,11 @@ fn mod_cmd(
             Ok(dir) => dir,
             Err(e) => return usage_error(e.to_string(), out == output::Output::Json),
         };
+        if m.rest.first().is_some_and(|s| s == "fits")
+            && let Err(e) = build_driver::read::source_mods_whole(&cx.cache_dir, &cx.profile_dir, &mut |_| {})
+        {
+            return usage_error(e.to_string(), out == output::Output::Json);
+        }
     }
     hook(&m.rest, &cx)
 }
@@ -1294,6 +1299,7 @@ fn game_cmd(args: &[String]) -> ExitCode {
     // (the file of switches is the builder's too: its own switches answer from it as the game's, build_driver::env)
     let cwd = std::env::current_dir().unwrap_or_default();
     build_driver::use_switches_file(&|k| std::env::var_os(k), &cwd, Path::new(program).parent());
+    let mut pack_saves = None;
     let mut foreground = false;
     loop {
         let mut cmd = std::process::Command::new(program);
@@ -1304,7 +1310,7 @@ fn game_cmd(args: &[String]) -> ExitCode {
         // (its stderr redacted as every start's, from before the channel: the environment's notes, game_env::apply_said,
         // can name paths, and the game logs raw; no log file, a developer's terminal has it)
         let _stderr_tee = crate::play::redacting_tee(None, Path::new(""), build_core::game_log::nowhere());
-        let mut channel = match game_channel(&mut cmd) {
+        let mut channel = match game_channel(&mut cmd, &mut pack_saves) {
             Ok(c) => c,
             Err(why) => {
                 eprintln!("longshot-builder: {why}");
@@ -1451,7 +1457,10 @@ fn game_record(
 /// `game`'s channel for the game `cmd` starts: a play's ([`play::open_channel`], every op), for the profile its
 /// `LONGSHOT_PROFILE` names (its environment's, else this process's), this program's folder its version folder, any
 /// builder's game taken. Why not, when there is no profile or no channel.
-fn game_channel(cmd: &mut std::process::Command) -> Result<play::GameChannel, String> {
+fn game_channel(
+    cmd: &mut std::process::Command,
+    pack_saves: &mut Option<build_core::lock::SaveLock>,
+) -> Result<play::GameChannel, String> {
     let profile = game_profile(cmd)
         .ok_or("game: LONGSHOT_PROFILE must name the profile the game plays (its channel serves that profile)")?;
     let exe = std::env::current_exe().unwrap_or_default();
@@ -1467,6 +1476,11 @@ fn game_channel(cmd: &mut std::process::Command) -> Result<play::GameChannel, St
         active = build_driver::modhook::packs::resolve(&profile, name).map_err(|e| e.to_string())?;
         if active != pack {
             return Err("LONGSHOT_MODPACK must be a pack of LONGSHOT_PROFILE".into());
+        }
+        if pack_saves.is_none() {
+            *pack_saves =
+                Some(build_core::lock::SaveLock::take(&active).map_err(|e| e.to_string())?.ok_or("pack saves in use")?);
+            build_driver::modhook::packs::resolve(&profile, name).map_err(|e| e.to_string())?;
         }
         cmd.env("LONGSHOT_MODPACK", &active);
     }
@@ -1743,6 +1757,29 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn game_serves_a_pack_under_the_same_save_lock_across_restarts() {
+        let dir = std::env::temp_dir().join(format!("longshot-game-locked-{}", std::process::id()));
+        let pack = dir.join("modpacks/local.test");
+        std::fs::create_dir_all(&pack).unwrap();
+        for file in ["profile.json", "modpack.json"] {
+            std::fs::write(pack.join(file), r#"{"v":1,"name":"Test","mods":[]}"#).unwrap();
+        }
+        let mut game = std::process::Command::new("true");
+        game.env("LONGSHOT_PROFILE", &dir).env("LONGSHOT_MODPACK", &pack).env_remove("HOS_CONTROL");
+        let mut lock = None;
+        for _ in 0..2 {
+            let channel = game_channel(&mut game, &mut lock).unwrap();
+            assert!(matches!(game_channel(&mut game,&mut None),Err(e) if e.contains("saves in use")));
+            let _ = channel.end();
+            assert!(build_core::lock::SaveLock::take(&pack).unwrap().is_none());
+        }
+        drop(lock);
+        assert!(build_core::lock::SaveLock::take(&pack).unwrap().is_some());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn game_serves_every_op_a_play_does() {
         // (dev.py's runs start the game through `game`: it once served hello alone, so a developer's run was not
         // the game a player gets, the builder's ops never asked)
@@ -1750,7 +1787,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let mut game = std::process::Command::new("true");
         game.env("LONGSHOT_PROFILE", &dir).env_remove("HOS_CONTROL");
-        let mut g = game_channel(&mut game).unwrap();
+        let mut g = game_channel(&mut game, &mut None).unwrap();
         let game_ops = hello_ops(&mut g, "another builder's game").unwrap();
         let mut player = std::process::Command::new("true");
         player.env_remove("HOS_CONTROL");
@@ -1767,7 +1804,7 @@ mod tests {
         // (and `game` needs the profile it serves)
         let mut none = std::process::Command::new("true");
         none.env("LONGSHOT_PROFILE", "");
-        assert!(game_channel(&mut none).is_err());
+        assert!(game_channel(&mut none, &mut None).is_err());
         for ch in [g, p, q] {
             let _ = ch.end();
         }
