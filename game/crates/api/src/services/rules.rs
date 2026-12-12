@@ -178,15 +178,25 @@ pub fn placement_id(s: &str) -> Option<u64> {
 
 /// Why a placement's reward of `item` is refused: the game's actor table has no such actor (`known`, the table's
 /// keys in byte order; `None`: no table, nothing refused). A chest given an item the game cannot make has nothing in
-/// it, and stays shut.
+/// it, and stays shut. A dungeon's item by Longshot's name (`Item_Dungeon_SmallKey_ForestTemple`) is the game's own
+/// item of its kind to the chest (`Item_Dungeon_SmallKey`), counted for the dungeon it names when given.
 fn reward_item_refused(known: Option<&[Vec<u8>]>, item: &str) -> Option<ApiError> {
-    if known?.binary_search_by(|k| k.as_slice().cmp(item.as_bytes())).is_ok() {
+    let actor = match game_core::items::dungeon_kind(item) {
+        Some(kind) => kind.actor(),
+        None => item,
+    };
+    if known?.binary_search_by(|k| k.as_slice().cmp(actor.as_bytes())).is_ok() {
         return None;
     }
-    let why = if item.starts_with("Item_Dungeon_") {
+    let why = if actor != item {
         format!(
-            "{item:?} is a dungeon's item by Longshot's name, which no chest can make: give it with items.grant (a \
-             chest's reward may be the game's own dungeon item, as Item_Dungeon_SmallKey)"
+            "{item:?} is a dungeon's item, which a chest makes as the game's own {actor}, and this game has no actor of \
+             that name (its actor table, the mods' own items with it)"
+        )
+    } else if item.starts_with("Item_Dungeon_") {
+        format!(
+            "{item:?} is no item of the game's, nor a dungeon's item by Longshot's name \
+             (Item_Dungeon_<Map|Compass|BossKey|SmallKey>_<dungeon>, as Item_Dungeon_SmallKey_ForestTemple)"
         )
     } else {
         format!(
@@ -386,9 +396,12 @@ impl Services {
                 Kind::Reward => {
                     let drops: Vec<Reward> =
                         rules.iter().filter_map(|x| if let Rule::Reward(d) = x { Some(*d) } else { None }).collect();
-                    let gifts: Vec<Gift> =
+                    let mut gifts: Vec<Gift> =
                         rules.iter().filter_map(|x| if let Rule::Gift(g) = x { Some(*g) } else { None }).collect();
-                    // (the gifts' table only once a gift was ever added: a mod of drops alone publishes none)
+                    // (a dungeon's item by Longshot's name by place: the chest's gift of the game's own item of the
+                    // kind, last, so the place's reward wins over a gift naming the same giver)
+                    gifts.extend(game_core::rewards::dungeon_gifts(&drops));
+                    // (the gifts' table only once a gift was ever made: a mod of other drops alone publishes none)
                     let gifts_ok = if gifts.is_empty() && !r.gifts_published {
                         true
                     } else {
@@ -642,6 +655,16 @@ impl RulesRewardsApi for Services {
             if !item_ok(gives) {
                 return Err(arg("a reward's where.gives is an item by its actor's name (as Item_Melody_SariaSong)"));
             }
+            // (an event's action gives by name, and no actor has a dungeon item's Longshot name: given in place of
+            // the game's own item of its kind alone, which the action still gives under its own name)
+            if let Some(kind) = game_core::items::dungeon_kind(item)
+                && gives != kind.actor()
+            {
+                return Err(arg(format!(
+                    "a reward giving {item:?}, a dungeon's item, replaces the game's own {} (where.gives), not {gives:?}",
+                    kind.actor()
+                )));
+            }
             let mut g = Gift {
                 giver: 0,
                 map: MapName::EMPTY,
@@ -874,6 +897,17 @@ mod tests {
             give: Some(crate::bindings::RewardGive { item: Some("Item_Boomerang".into()), count: None }),
         };
         assert!(RulesRewardsApi::add(&s, &mut cx, &gift).is_ok());
+        // (a gift of a dungeon's item by Longshot's name replaces the game's own item of its kind alone)
+        let dungeon_gift = |gives: &str| RewardRule {
+            r#where: Some(crate::bindings::RewardWhere { gives: Some(gives.into()), ..Default::default() }),
+            give: Some(crate::bindings::RewardGive {
+                item: Some("Item_Dungeon_SmallKey_ForestTemple".into()),
+                count: None,
+            }),
+        };
+        assert!(RulesRewardsApi::add(&s, &mut cx, &dungeon_gift("Item_Dungeon_SmallKey")).is_ok());
+        let e = RulesRewardsApi::add(&s, &mut cx, &dungeon_gift("Item_Bomb")).expect_err("in place of a bomb");
+        assert!(e.message.contains("Item_Dungeon_SmallKey"), "{}", e.message);
 
         host_sys::fake::reset();
         let s = Services::for_tests(Arc::new(MemDisk::new()));

@@ -162,11 +162,11 @@ pub unsafe extern "C" fn hos_rewards_content(_c: *mut Ctx, t: *const c_void, nod
 ///
 /// `t` is null or the [`GiftTable`] `game-core` published for this site, kept alive while the site can hold it.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn hos_rewards_gift(_c: *mut Ctx, t: *const c_void, frame: u64, node: u64) {
-    // SAFETY: the site hands the published rewards.gift table.
-    if let Some(t) = unsafe { table::<GiftTable>(t) } {
-        game_core::rewards::gift(t, frame, node);
-    }
+pub unsafe extern "C" fn hos_rewards_gift(c: *mut Ctx, t: *const c_void, frame: u64, node: u64) {
+    // SAFETY: the site hands the published rewards.gift table and its guest context (a dungeon's item by Longshot's
+    // name is given by the game's flag setters, called on this thread).
+    let (Some(t), Some(mut g)) = (unsafe { table::<GiftTable>(t) }, unsafe { GuestCtx::from_raw(c) }) else { return };
+    game_core::rewards::gift_with(&mut g, t, frame, node);
 }
 
 /// `rewards.giftCount`: the count of the gift `rewards.gift` wrote for this frame (the table is not read).
