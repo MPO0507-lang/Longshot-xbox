@@ -650,8 +650,9 @@
        *  out; down positive, up negative). The UI gets it with the next frame's present, as the game's does, and scrolls
        *  the Scroll or List under it: a whole number is a mouse's notches, each a fling that glides 100 virtual px; a
        *  fraction (the fake game's alone: the game's renderer gives whole notches) a touchpad's move, 40 virtual px a
-       *  unit at once, then a glide over the frame's dt. Turned again before that frame: at the same place they add
-       *  up, at another it throws. */
+       *  unit at once, then a glide over the frame's dt; its fraction more than 0.001 in f32, as the UI gets it. Turned
+       *  again before that frame: at another place it throws; at the same place they add up, their sum held to the
+       *  same cutoff. */
       wheel: (target, notches) => {
         // (a count left out is one notch; null, a string or a boxed number is no count, which the fake game refuses)
         const n = notches === undefined ? 1 : typeof notches === "number" ? notches : null;
