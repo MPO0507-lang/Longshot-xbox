@@ -428,6 +428,16 @@ RENDERING = ("RX_VK_FRAMEGEN", "RX_VK_DLSS", "RX_VK_FSR", "LONGSHOT_SET", "HOS_H
 PATH_SWITCH = re.compile(r"_(DIR|CSV|FILE|PATH)$")   # (one that takes a file or a folder)
 PATH = re.compile(r"\S[\\/]|[\\/]\S|\.(dll|so|csv)\b", re.I)   # (a slash in a word: a path, full or relative; or a library or table by name; a status line that names one is lost too)
 
+SET_ENTRY = re.compile(r"\s*[\w.-]+/[\w.-]+:[\w.:-]+\s*=(.*)", re.S)   # (one of LONGSHOT_SET's: a mod id has a slash of its own)
+
+
+def shown_value(k, v):
+    """A switch's value as a report has it: without what names a file or folder ("": nothing left to show)"""
+    if k == "LONGSHOT_SET":   # (by entry; a comma in a value is \\,)
+        entries = [(e, SET_ENTRY.fullmatch(e)) for e in re.split(r"(?<!\\),", v)]
+        return ",".join(e for e, m in entries if m and not PATH.search(m.group(1).replace("\\,", " ")))
+    return "" if PATH_SWITCH.search(k) or PATH.search(v) else v
+
 
 def machine(folder):
     """version, GPU and the run's switches, from game.log and process.json; a setting that names a file or folder is left out"""
@@ -440,7 +450,7 @@ def machine(folder):
     if process is not None:
         keep = ("HOS_FPS_MAX", "HOS_FPS_LOG", "HOS_WINDOW_SIZE", "HOS_ASPECT", "RX_VK_ASYNC", "RX_VK_PIPE_SKIP", "HOS_INPUT_FRAME_CLOCK")
         info["switches"] = " ".join("%s=%s" % (k, env[k]) for k in keep if k in env)
-        rendering = {k: env[k] for k in env if k.startswith(RENDERING) and not PATH_SWITCH.search(k) and not PATH.search(env[k])}
+        rendering = {k: v for k in env if k.startswith(RENDERING) and (v := shown_value(k, env[k]))}
         if rendering:
             info["switches"] += " " + " ".join("%s=%s" % kv for kv in sorted(rendering.items()))
     ini = read_text(os.path.join(folder, "longshot_options.ini"))   # (a runner may copy the game folder's options into the run)
