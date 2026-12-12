@@ -596,8 +596,8 @@ def run_rust(a, results):
     filt = (["--no-tests=warn", "-E", "test(/%s/)" % a.R] if nextest else ["--", a.R]) if a.R else []
     cmds = [run + g + filt for g in groups]
     # (crash's redaction timing check, a wall-clock bound: the other cargo runs' processes beside it would load the
-    # machine, so it is left out of the workspace's run and runs alone once the runs side by side end. nextest's
-    # -E filters add up, so one expression)
+    # machine, so it is left out of the workspace's run and runs in the suite's alone phase, once every part has ended:
+    # timed_alone below. nextest's -E filters add up, so one expression)
     alone = []
     if nextest and "crash" in rest:
         timing = "package(crash) & test(=redact::tests::a_hundred_thousand_lines_a_second_are_cheap)"
@@ -616,12 +616,6 @@ def run_rust(a, results):
             ran += n
             if code:
                 bad.append(" ".join(c[1:]))
-    for c in alone:
-        code, n = cargo_run(c)
-        ran += n
-        if code:
-            bad.append(" ".join(c[1:]))
-        cmds.append(c)
     # (longshot-game's build script uses `content` with default-features = false: the formats alone, no host-sys. A
     # module always built may not name one behind `runtime` (layers, merge, restbl, texts): #3762 did, and every build
     # from source stopped in that build script (#3769). The tests above build it with `runtime`; this builds it without.)
@@ -637,6 +631,17 @@ def run_rust(a, results):
         result("Rust", "none", "no test selected")
     else:
         result("Rust", "ok", "%d tests in %d cargo runs" % (ran, len(cmds)))
+
+    def timed_alone():   # (main's alone phase: nothing else runs now)
+        t1, bad1, n1 = time.time(), [], 0
+        for c in alone:
+            code, n = cargo_run(c)
+            n1 += n
+            if code:
+                bad1.append(" ".join(c[1:]))
+        results.append(("Rust alone", "FAIL" if bad1 else "ok", time.time() - t1,
+                        "failed: " + "; ".join(bad1) if bad1 else "%d test, the crash timing check" % n1))
+    return timed_alone if alone else None
 
 
 def cargo_run(cmd, together=False):
@@ -771,7 +776,7 @@ def main():
             later = [f.result() for f in [pool.submit(part) for part in parts]]
         for finish in filter(callable, later):   # (the alone checks: nothing else runs now)
             finish()
-        order = ["C/C++ build", "C/C++", "coverage", "Python", "Rust", "Rust cov"]
+        order = ["C/C++ build", "C/C++", "coverage", "Python", "Rust", "Rust alone", "Rust cov"]
         results.sort(key=lambda r: order.index(r[0]) if r[0] in order else len(order))
     left = sorted(untracked() - before) if before is not None else []
     if left:   # (a check wrote into the checkout: it must use TempDir or the build folder)

@@ -646,7 +646,8 @@ def builder_id(exe):
     sources give the same; a path, size and time could match two different builds). Hashed once a run"""
     with BUILDER_IDS_LOCK:
         if exe not in BUILDER_IDS:
-            BUILDER_IDS[exe] = file_hash(exe)
+            # (a builder named by its name alone is found as the shell would: PATH)
+            BUILDER_IDS[exe] = file_hash(shutil.which(exe) or exe)
         return BUILDER_IDS[exe]
 
 
