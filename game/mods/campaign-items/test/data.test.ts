@@ -17,12 +17,19 @@ export default {
     assert.deepEqual(data.parsed("x.json", '{ "a": [1, null] }'), { a: [1, null] }, "JSON reads as it is");
   },
 
-  "a campaign with an item file that is not JSON: its start names the file, and no item is made": async (game: FakeGame, assert) => {
+  "a campaign with an item file that is not JSON: its start names the file, and no item is made": async (
+    game: FakeGame,
+    assert,
+  ) => {
     game.addMod("test/fixture-not-json");
     await game.start();
     // (the mod's entry reads the same file and fails the same way: the fault is the test's point, not its failure)
     await game.frames(30).catch(() => undefined);
-    assert.match(String(game.content?.error), /items\/broken\/item\.json: is not JSON: /, "the content stage says which file");
+    assert.match(
+      String(game.content?.error),
+      /items\/broken\/item\.json: is not JSON: /,
+      "the content stage says which file",
+    );
     assert.deepEqual(Object.keys(game.content?.names ?? {}), [], "nothing made of a broken catalog");
   },
 } satisfies Tests;

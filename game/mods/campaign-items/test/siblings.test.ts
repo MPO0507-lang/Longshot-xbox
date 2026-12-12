@@ -35,32 +35,51 @@ async function page(game: FakeGame): Promise<string[]> {
 }
 
 export default {
-  "without the flags mod (the mod truly alone: its one sibling): it starts with no fault, says so once, makes the items, and an upgrade that waits for a campaign flag says nothing keeps it": async (game: FakeGame, assert) => {
-    absent(game, "flags");
-    const texts = await page(game);
-    const logs = game.logs.map((l) => l.text);
-    assert.deepEqual(game.faults, []);
-    assert.deepEqual(logs.filter((l) => /fault|rror/.test(l)), [], logs.join(" | "));
-    assert.equal(game.content?.error ?? null, null, "an item whose upgrade names a campaign flag is read as it is");
-    assert.deepEqual(notHere(game), ["flags is not here: keeping the campaign's flags (each reads unset, none is set) is off"]);
-    assert.ok(logs.includes("items: started"));
-    assert.ok(texts.some((t) => t === "Next: needs :SmithDone (no flags mod is in this game to keep a campaign flag)"), texts.join(" | "));
-    assert.ok(texts.some((t) => /^Next: needs 1 Item_ClaimCheck/.test(t)), `an upgrade that needs no flag is as ever: ${texts.join(" | ")}`);
-  },
+  "without the flags mod (the mod truly alone: its one sibling): it starts with no fault, says so once, makes the items, and an upgrade that waits for a campaign flag says nothing keeps it":
+    async (game: FakeGame, assert) => {
+      absent(game, "flags");
+      const texts = await page(game);
+      const logs = game.logs.map((l) => l.text);
+      assert.deepEqual(game.faults, []);
+      assert.deepEqual(
+        logs.filter((l) => /fault|rror/.test(l)),
+        [],
+        logs.join(" | "),
+      );
+      assert.equal(game.content?.error ?? null, null, "an item whose upgrade names a campaign flag is read as it is");
+      assert.deepEqual(notHere(game), [
+        "flags is not here: keeping the campaign's flags (each reads unset, none is set) is off",
+      ]);
+      assert.ok(logs.includes("items: started"));
+      assert.ok(
+        texts.some((t) => t === "Next: needs :SmithDone (no flags mod is in this game to keep a campaign flag)"),
+        texts.join(" | "),
+      );
+      assert.ok(
+        texts.some((t) => /^Next: needs 1 Item_ClaimCheck/.test(t)),
+        `an upgrade that needs no flag is as ever: ${texts.join(" | ")}`,
+      );
+    },
 
   "with the flags mod beside it, the same upgrade is ready once its flag is set": async (game: FakeGame, assert) => {
     beside(game, "flags");
     (game.mod(FLAGS) as AddedFakeMod | null)?.seedStorage("save", { flags: { SmithDone: 1 } }, { slot: 0 });
     const texts = await page(game);
     assert.deepEqual(notHere(game), []);
-    assert.ok(texts.some((t) => t === "Next: forged-blade"), texts.join(" | "));
+    assert.ok(
+      texts.some((t) => t === "Next: forged-blade"),
+      texts.join(" | "),
+    );
     assert.deepEqual(game.faults, []);
   },
 
   "every button of the debug page shows its words, not an empty box": async (game: FakeGame, assert) => {
     absent(game, FLAGS);
     await page(game);
-    assert.ok(game.ui.findAll({ kind: "Pressable" }).some((b) => b.mod === game.ui.debugPage(PAGE)!.mod), "its buttons");
+    assert.ok(
+      game.ui.findAll({ kind: "Pressable" }).some((b) => b.mod === game.ui.debugPage(PAGE)!.mod),
+      "its buttons",
+    );
     assert.deepEqual(emptyButtons(game, PAGE), [], "every button shows its words");
   },
 } satisfies Tests;

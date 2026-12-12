@@ -10,8 +10,19 @@ export default {
     await game.start();
     for (let n = 0; n < 240 && !game.logs.some((l) => /started$/.test(l.text)); n++) await game.frames(1);
     const logs = game.logs.map((l) => l.text);
-    assert.deepEqual(logs.filter((l) => /fault|rror|no campaign/.test(l)), [], logs.join(" | "));
-    assert.equal(game.content?.error ?? null, null, `its content module read the fixture's data: ${game.content?.error}`);
-    assert.ok(logs.some((l) => /^items: started$/.test(l)), logs.join(" | "));
+    assert.deepEqual(
+      logs.filter((l) => /fault|rror|no campaign/.test(l)),
+      [],
+      logs.join(" | "),
+    );
+    assert.equal(
+      game.content?.error ?? null,
+      null,
+      `its content module read the fixture's data: ${game.content?.error}`,
+    );
+    assert.ok(
+      logs.some((l) => /^items: started$/.test(l)),
+      logs.join(" | "),
+    );
   },
 } satisfies Tests;
