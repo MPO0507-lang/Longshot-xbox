@@ -11464,6 +11464,7 @@ bool u8_in_pools(uint64_t gpu, uint64_t n) {
         bool in_pool = false;
         const uint64_t k = gpu_pool_piece(gpu, n, in_pool);
         if (!in_pool || !k || k > n || gpu > UINT64_MAX - k) return false;
+        if (!memory_u8_available(gpu, k)) return false;
         gpu += k, n -= k;
     }
     return true;
@@ -11475,7 +11476,7 @@ bool u8_in_pools(uint64_t gpu, uint64_t n) {
 /// the game or the GPU leaves in the records' own memory (BeanBot's L3 on #3614). gpu_count: the draw's count buffer is the
 /// GPU's (it writes it, or it cannot be read), bound as it is, with every record up to the draw's most copied and widened
 /// for; otherwise the count read caps the records and none is bound
-struct U8Widened { BufferRef ib, args; uint32_t records = 0; bool gpu_count = false; };
+struct U8Widened { BufferRef ib, args, cnt; uint32_t records = 0; bool gpu_count = false; };
 constexpr uint64_t kU8MaxIndices = 1u << 24;          // (as the quads': the game's count once sized vectors of up to 16 GB)
 constexpr uint64_t kU8MaxRecordBytes = 16ull << 20;   // (a draw's records copied: 800K of them at the least stride)
 // (longshot) A thread's scratch for the widening: guest memory is read into it and the stream only written from it, never
@@ -11496,10 +11497,10 @@ uint64_t u8_records(const DrawArgs& d, U8Widened& w, uint64_t& bytes_read) {
     if (d.max < 0 || d.stride < 0) return 0;
     const uint64_t stride = (uint64_t)std::max(d.stride, 20);
     uint32_t records = (uint32_t)std::max(d.max, 1);
-    if (d.count_addr) {   // (the count the CPU reads caps the records; one it cannot, the GPU's, is bound by draw())
+    if (d.count_addr) {   // (the count the CPU reads caps the records; one it cannot, the GPU's, is bound before stream allocation)
         uint32_t n = 0;
         if (!u8_in_pools(d.count_addr, 4)) return 0;
-        if (u8_gpu_written(d.count_addr, 4) || !memory_read_as_submitted(d.count_addr, &n, 4)) w.gpu_count = true;
+        if (u8_gpu_written(d.count_addr, 4) || !memory_u8_read(d.count_addr, &n, 4)) w.gpu_count = true;
         else records = std::min(records, n);
     }
     if (!records) return 0;
@@ -11510,7 +11511,7 @@ uint64_t u8_records(const DrawArgs& d, U8Widened& w, uint64_t& bytes_read) {
         return 0;
     }
     uint8_t* const copy = u8_scratch_for(bytes);
-    if (!memory_read_as_submitted(d.indirect, copy, bytes)) return 0;
+    if (!memory_u8_read(d.indirect, copy, bytes)) return 0;
     uint64_t end = 0;
     for (uint32_t r = 0; r < records; r++) {
         uint32_t c[5];   // (VkDrawIndexedIndirectCommand: count, instances, first index, vertex offset, first instance)
@@ -11552,10 +11553,14 @@ U8Widened u8_indices_widened(const DrawArgs& d, bool restart) {
     }
     uint8_t* const scratch = u8_scratch_for(record_bytes + n);   // (grown keeping the records read)
     const uint8_t* const src = scratch + record_bytes;
-    if (!memory_read_as_submitted(d.ibuf, scratch + record_bytes, n)) return {};
+    if (!memory_u8_read(d.ibuf, scratch + record_bytes, n)) return {};
     // (the very records scanned, the copy the GPU runs, then the indices: one piece of the stream, so a draw without room for
     // both takes none of it)
     const uint64_t records_room = (record_bytes + 15) & ~uint64_t{15};
+    if (w.gpu_count) {
+        w.cnt = gpu_buffer_bind(d.count_addr, 4, false);
+        if (!w.cnt) return {};
+    }
     const uint64_t ra = stream_alloc(records_room + n * 2, 16);
     if (ra == UINT64_MAX) return {};
     if (record_bytes) {
@@ -13221,10 +13226,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         if (d.indexed) {
             // (widened: the records' copies the widening was sized from, u8_indices_widened, and their count)
             const U8Widened w = widen_u8 ? u8_indices_widened(d, restart_on) : U8Widened{};
-            if (w.gpu_count) {
-                cnt = gpu_buffer_bind(d.count_addr, 4, false);
-                if (!cnt) SKIP_HERE();   // (without the count, inactive records would run)
-            }
+            if (w.gpu_count) cnt = w.cnt;
             const BufferRef ib = widen_u8 ? w.ib : gpu_buffer_bind(d.ibuf, 4, false);
             if (!ib) SKIP_HERE();
             bind_index(cmd, ib.buffer, ib.offset, itype);

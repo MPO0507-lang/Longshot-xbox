@@ -167,6 +167,9 @@ static struct { int draws; } ps;
 
 
 
+static bool available = true;
+static bool memory_u8_available(uint64_t, uint64_t) { return available; }
+static bool memory_u8_read(uint64_t a, void* dst, uint64_t n) { return memory_read_as_submitted(a, dst, n); }
 #include "cut/u8_helpers.inc"
 static void draw_tail(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d, VkPrimitiveTopology topo) {
     const Program p;
@@ -360,6 +363,9 @@ int main(int argc, char** argv) {
     gpu_writes = {{0x600, 0x604, 1}};
     CHECK(run(d, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false) && dc.counted && dc.max == 2 && widened() == 12);
     CHECK(dc.args == kStream && args_reach() == 12 && dc.cnt == kGame && dc.cnt_offset == 0x600);   // (the game's count)
+    available = false;
+    CHECK(!run(d, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false) && !ib.binds && !stream_allocs);
+    available = true;
     fail_count = true;
     CHECK(!run(d, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false) && !ib.binds && rec.used == 0x1230 && !stream_allocs);
     fail_count = false;

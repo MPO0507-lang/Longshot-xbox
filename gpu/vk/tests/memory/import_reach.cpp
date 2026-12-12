@@ -184,6 +184,18 @@ static int run_case(const char* only) {
         need(!part.u8_reveal(at + 160, at + 192), "no second release");
         need(part.u8_reveal(at + 159, at + 193), "one write-back can span two hazards");
         need(part.u8_overlap(at + 128, at + 129) && !part.u8_overlap(at + 256, at + 257), "trim clips inherited writes");
+        Pool replacement;
+        replacement.lo = at, replacement.hi = at + 8192;
+        replacement.u8_inherit(*a);
+        replacement.u8_hide(at + 12, at + 16);
+        replacement.u8_written_back(*a, at, at + 32);
+        need(!replacement.u8_overlap(at, at + 12) && replacement.u8_overlap(at + 12, at + 16) &&
+             !replacement.u8_overlap(at + 16, at + 32) && replacement.u8_overlap(at + 32, at + 33),
+             "retired write-back releases only inherited bytes");
+        replacement.u8_captured(at, 2, true);
+        need(replacement.u8_overlap(at, at + 4096), "protected mirror survives a capture");
+        replacement.u8_captured(at, 2, false);
+        need(!replacement.u8_overlap(at, at + 4096), "a new CPU capture needs no mirror bind");
         need(a->gpu_only, "memory_note_gpu_write missed a live import above 1 GiB");
     } else if (c == "drain") {
         large_over_small();

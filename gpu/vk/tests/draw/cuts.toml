@@ -649,3 +649,11 @@ between = ["struct U8Write {", "void memory_stamp_gpu("]
 [u8_gpu_write]
 source = "gpu/vk/vk_replay.cpp"
 parts = [{block = "void u8_writes_note_gpu("}, {block = "void gpu_write("}]
+
+[[u8_helpers.mutant]]
+name = "failed count binding consumes stream space"
+replace = [["if (!w.cnt) return {};", "if (!w.cnt) { stream_alloc(4, 4); return {}; }"]]
+
+[[u8_gpu_write.mutant]]
+name = "event lost after GPU completion"
+replace = [["if (data) memory_u8_patch(gpu, data, k);", ""]]

@@ -28,6 +28,7 @@
 #include <windows.h>
 
 #include "vk_internal.h"
+#include "u8_replay.h"
 #include "setting_text.h"   // (writeback_max_kb as RX_VK_WB_MAX_KB's text, for wb_learn::max_bytes)
 #ifdef TRACY_ENABLE
 #include "../../host/hos_tracy.h"   // (LONGSHOT_TRACY: the profiler's zones; nothing in any other build)
@@ -124,24 +125,30 @@ struct Pool {
     bool gpu_only = false;
     // Only on a device without uint8 indices. A completed write through a pointer need not be
     // copied back. Keep its possible byte range with the mirror, including across merges and trims.
-    std::vector<std::pair<uint64_t, uint64_t>> u8_hidden;
-    void u8_hide(uint64_t begin, uint64_t end) {
+    // A retired pool can still have a queued write-back. Keep its identity
+    // through splits and merges so it cannot release a successor's own writes.
+    struct Hidden { uint64_t first, second, owner; };
+    std::vector<Hidden> u8_hidden;
+    uint64_t u8_owner = 0;
+    void u8_hide(uint64_t begin, uint64_t end, uint64_t owner = 0) {
         begin = std::max(begin, lo);
         end = std::min(end, hi);
         if (begin >= end) return;
+        static uint64_t next = 0;   // pools_mu
+        if (!owner) {
+            if (!u8_owner) u8_owner = ++next;
+            owner = u8_owner;
+        }
+        u8_reveal(begin, end);
         auto it = std::lower_bound(u8_hidden.begin(), u8_hidden.end(), begin,
-                                   [](const auto& r, uint64_t at) { return r.second < at; });
-        auto last = it;
-        while (last != u8_hidden.end() && last->first <= end) {
-            begin = std::min(begin, last->first);
-            end = std::max(end, last->second);
-            ++last;
+                                   [](const auto& r, uint64_t at) { return r.first < at; });
+        if (it != u8_hidden.end() && it->first == end && it->owner == owner) {
+            end = it->second;
+            it = u8_hidden.erase(it);
         }
-        if (it == last) u8_hidden.emplace(it, begin, end);
-        else {
-            *it = {begin, end};
-            u8_hidden.erase(it + 1, last);
-        }
+        if (it != u8_hidden.begin() && it[-1].second == begin && it[-1].owner == owner)
+            it[-1].second = end;
+        else u8_hidden.insert(it, Hidden{begin, end, owner});
     }
     void u8_omitted(uint64_t begin, uint64_t end, const std::vector<std::pair<uint64_t, uint64_t>>& keep) {
         // wb_learn gives the copied ranges in address order. Only gaps stay in the mirror.
@@ -158,10 +165,11 @@ struct Pool {
         if (it == u8_hidden.end() || it->first >= end) return false;
         if (it->first < begin) {
             const auto tail = it->second;
+            const auto owner = it->owner;
             it->second = begin;
             ++it;
             if (tail > end) {
-                u8_hidden.emplace(it, end, tail);
+                u8_hidden.insert(it, Hidden{end, tail, owner});
                 return true;
             }
         }
@@ -172,7 +180,21 @@ struct Pool {
         return true;
     }
     void u8_inherit(const Pool& old) {
-        for (const auto& [begin, end] : old.u8_hidden) u8_hide(begin, end);
+        for (const auto& r : old.u8_hidden) u8_hide(r.first, r.second, r.owner);
+    }
+    void u8_captured(uint64_t at, uint64_t gen, bool protected_page) {
+        if (!protected_page && gen > synced_gen) u8_reveal(at, at + 4096);
+    }
+    void u8_written_back(const Pool& old, uint64_t begin, uint64_t end) {
+        for (const auto& r : old.u8_hidden) {
+            const auto a = std::max(begin, r.first), z = std::min(end, r.second);
+            if (a >= z) continue;
+            for (size_t i = u8_hidden.size(); i-- > 0;) {
+                const auto h = u8_hidden[i];
+                if (h.second <= a) break;
+                if (h.owner == r.owner) u8_reveal(std::max(a, h.first), std::min(z, h.second));
+            }
+        }
     }
     bool u8_overlap(uint64_t begin, uint64_t end) const {
         auto it = std::upper_bound(u8_hidden.begin(), u8_hidden.end(), begin,
@@ -307,6 +329,7 @@ struct SrwMutex {   // (a slim reader/writer lock: half std::mutex's cost, taken
 using SrwMutex = std::mutex;
 #endif
 SrwMutex pools_mu;
+U8Missing u8_missing;
 uint32_t generation = ~0u;
 uint64_t align = 4096;
 uint64_t max_import_size = UINT64_MAX;
@@ -1517,7 +1540,7 @@ inline void cap_entry_set(uint64_t page, CapEntry e) {
     cap_table[c][page % kCapChunkPages] = e;
 }
 // (each kept capture's copy on the GPU, by its generation)
-struct CapBuf { uint64_t value; VkBuffer buffer; VmaAllocation alloc; uint64_t size; void* map; uint64_t last_use = 0; };
+struct CapBuf { uint64_t value; VkBuffer buffer; VmaAllocation alloc; uint64_t size; void* map; uint64_t last_use = 0; U8Replay replay{}; };
 std::map<uint64_t, CapBuf> cap_bufs;
 uint64_t cap_bytes = 0;
 constexpr size_t kKeep = 24;
@@ -2057,9 +2080,11 @@ uint64_t eager_captures() {
     return v;
 }
 void refresh_pool_ranges_locked() {   // (cap_ranges_mu held)
-    if (!capture_pool_max()) return;
+    // Widening reads unbound indices, so even large, old pools can supply dirty pages.
+    const uint64_t limit = dev.index_uint8 ? capture_pool_max() : UINT64_MAX;
+    if (!limit) return;
     const uint32_t g = host->maps_generation();
-    const uint64_t expiry = eager_captures();
+    const uint64_t expiry = dev.index_uint8 ? eager_captures() : 0;
     static bool initialized = false;
     if (initialized && g == pool_cap_gen && (!expiry || captures_made - pool_cap_built < 64)) return;
     initialized = true;
@@ -2073,7 +2098,7 @@ void refresh_pool_ranges_locked() {   // (cap_ranges_mu held)
     v.reserve((size_t)std::max(n, 0));
     if (expiry) seen.reserve((size_t)std::max(n, 0));
     for (int i = 0; i < n; i++) {
-        if (!list[i][1] || list[i][1] > capture_pool_max() || list[i][0] >= (1ull << 40)) continue;
+        if (!list[i][1] || list[i][1] > limit || list[i][0] >= (1ull << 40)) continue;
         if (expiry) {
             const auto it = pool_first_seen.find(list[i][0]);
             const uint64_t first = it != pool_first_seen.end() ? it->second : captures_made;
@@ -4492,6 +4517,7 @@ bool take_capture(std::unique_ptr<Capture> c, uint64_t value, uint64_t completed
     std::lock_guard lk(pools_mu);
     const auto tk_locked = std::chrono::steady_clock::now();
     st_tk_lock += std::chrono::duration<double, std::milli>(tk_locked - tl).count();
+    if (!dev.index_uint8) u8_missing.update(c->pages, c->copied);
     cur_cap_value = value;
     cur_cap_gen = 0;
     // (captures past the last kKeep, or past the byte budget, retired once the work that read them is done)
@@ -4603,12 +4629,20 @@ bool take_capture(std::unique_ptr<Capture> c, uint64_t value, uint64_t completed
     if (!c->copied.empty() && g && c->map) {   // (its buffer kept with the captures, for the mirror syncs)
         CapBuf b{value, c->buffer, c->alloc, c->bsize, c->map};
         c->buffer = VK_NULL_HANDLE, c->alloc = nullptr, c->map = nullptr, c->bsize = 0;
-        cap_bufs.emplace(g, b);
+        cap_bufs.emplace(g, std::move(b));
         cap_bytes += b.size;
         cur_cap_gen = g;
         if (!late_defer.empty())   // (a page this capture took again is no longer late in an older one)
             for (uint32_t p : c->copied) late_defer.erase(p);
         for (size_t i = 0; i < c->copied.size(); i++) cap_entry_set(c->copied[i], CapEntry{g, c->slots[i]});
+        if (!dev.index_uint8) {
+            for (auto& [lo, p] : imported) {
+                if (p.u8_hidden.empty()) continue;
+                auto it = std::lower_bound(c->copied.begin(), c->copied.end(), lo >> 12);
+                for (; it != c->copied.end() && (uint64_t(*it) << 12) < p.hi; ++it)
+                    p.u8_captured(uint64_t(*it) << 12, g, protect_bare_on() && prot_page_since(*it, p.synced_gen));
+            }
+        }
         for (size_t k = 0; k < deferred.size(); k++) {   // (its late pages left to their reads: late_defer_cpu_read)
             const uint32_t p = c->pages[deferred[k]];
             const CapEntry e = cap_entry(p);
@@ -8701,8 +8735,51 @@ void shadow_written(const uint32_t* pages, int64_t n) {
 void shadow_written_collected(const uint32_t* pages, int64_t n) {
     shadow_written_to(shadow_written_collected_list, pages, n);
 }
+static U8Replay* u8_overlay(uint64_t page) {
+    const auto e = cap_entry(page);
+    if (!e.gen || e.gen != page_gen(page)) return nullptr;
+    auto it = cap_bufs.find(e.gen);
+    return it == cap_bufs.end() ? nullptr : &it->second.replay;
+}
+void memory_u8_patch(uint64_t gpu, const void* src, uint64_t n) {
+    if (dev.index_uint8) return;
+    std::lock_guard lk(pools_mu);
+    for (uint64_t off = 0; off < n;) {
+        const uint64_t guest = host->gpu_guest(gpu + off);
+        const uint64_t k = std::min<uint64_t>(n - off, 4096 - ((gpu + off) & 4095));
+        if (guest)
+            if (auto* replay = u8_overlay(guest >> 12))
+                replay->write(guest, static_cast<const uint8_t*>(src) + off, k);
+        off += k;
+    }
+}
+bool memory_u8_available(uint64_t gpu, uint64_t n) {
+    std::lock_guard lk(pools_mu);
+    if (u8_missing.empty()) return true;
+    if (gpu < (1ull << 40)) return !u8_missing.contains(gpu, n);
+    for (uint64_t off = 0; off < n;) {
+        const uint64_t k = std::min<uint64_t>(n - off, 4096 - ((gpu + off) & 4095));
+        if (u8_missing.contains(host->gpu_guest(gpu + off), k)) return false;
+        off += k;
+    }
+    return true;
+}
+bool memory_u8_read(uint64_t gpu, void* dst, uint64_t n) {
+    if (!memory_read_as_submitted(gpu, dst, n)) return false;
+    std::lock_guard lk(pools_mu);
+    for (uint64_t off = 0; off < n;) {
+        const uint64_t guest = host->gpu_guest(gpu + off);
+        const uint64_t k = std::min<uint64_t>(n - off, 4096 - ((gpu + off) & 4095));
+        if (guest)
+            if (auto* replay = u8_overlay(guest >> 12))
+                replay->apply(guest, static_cast<uint8_t*>(dst) + off, k);
+        off += k;
+    }
+    return true;
+}
 int guest_cpu_write(uint64_t gpu, const void* src, uint64_t n) {
     const int ok = host->gpu_write(gpu, src, n);
+    if (ok) memory_u8_patch(gpu, src, n);
     guest_cpu_wrote(gpu, n);
     return ok;
 }
@@ -9073,10 +9150,17 @@ void memory_end_submission(VkCommandBuffer cmd, uint64_t part) {
             }
             if (runs.empty()) continue;
             // Only the final, clipped write-backs make guest memory current, and only when they complete.
-            if (!p->u8_hidden.empty())
-                for (const auto& r : runs)
-                    if (p->u8_reveal(p->lo + r.dstOffset, p->lo + r.dstOffset + r.size))
-                        memory_u8_writes_note(p->lo + r.dstOffset, r.size);
+            if (!p->u8_hidden.empty()) {
+                const auto live = imported.find(p->lo);
+                const bool replaced = live == imported.end() || &live->second != p;
+                for (const auto& r : runs) {
+                    const uint64_t a = p->lo + r.dstOffset, z = a + r.size;
+                    if (replaced)
+                        for (auto& [lo, q] : imported)
+                            if (lo < z && q.hi > a && !q.u8_hidden.empty()) q.u8_written_back(*p, a, z);
+                    if (p->u8_reveal(a, z)) memory_u8_writes_note(a, r.size);
+                }
+            }
             checkpoint_mark(cmd, p->lo, 'b');
             uint64_t run_bytes = 0;
             for (const VkBufferCopy& r : runs) run_bytes += r.size;

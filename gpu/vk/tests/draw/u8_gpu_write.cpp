@@ -35,6 +35,9 @@ static BufferRef gpu_piece_bind(uint64_t gpu, uint64_t& n) {
 static bool gpu_put(VkCommandBuffer, const BufferRef&, const uint8_t*, uint64_t) { return put_ok; }
 static int cpu_writes;
 static int guest_cpu_write(uint64_t, const void*, uint64_t) { return ++cpu_writes, 1; }
+static uint64_t patched;
+static const void* payload;
+static void memory_u8_patch(uint64_t gpu, const void* data, uint64_t) { patched = gpu; payload = data; }
 struct Note { uint64_t guest, size; };
 static std::vector<Note> notes;
 static void memory_u8_writes_note(uint64_t guest, uint64_t size) { notes.push_back({guest, size}); }
@@ -58,6 +61,7 @@ int main() {
     // (an event's signal written on the GPU: noted for the widening of 8-bit indices, as guest memory has it once done.
     // BeanBot's L4 on #3614)
     gpu_write(nullptr, 0x5000, &v, 4);
+    CHECK(patched == 0x5000 && payload == &v);
     CHECK(notes.size() == 1 && covered(0x5000, 4) && cpu_writes == 0);
     notes.clear(), put_ok = false;   // (written on the CPU instead: guest memory has it now, nothing noted)
     gpu_write(nullptr, 0x5000, &v, 4);
