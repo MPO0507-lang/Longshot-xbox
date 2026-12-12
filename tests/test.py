@@ -639,8 +639,11 @@ def run_rust(a, results):
             n1 += n
             if code:
                 bad1.append(" ".join(c[1:]))
-        results.append(("Rust alone", "FAIL" if bad1 else "ok", time.time() - t1,
-                        "failed: " + "; ".join(bad1) if bad1 else "%d test, the crash timing check" % n1))
+        # (none when -R left it out: a strict run that selects no test still fails)
+        status = "FAIL" if bad1 else "ok" if n1 else "none"
+        results.append(("Rust alone", status, time.time() - t1,
+                        "failed: " + "; ".join(bad1) if bad1 else "%d test, the crash timing check" % n1 if n1
+                        else "no test selected"))
     return timed_alone if alone else None
 
 
