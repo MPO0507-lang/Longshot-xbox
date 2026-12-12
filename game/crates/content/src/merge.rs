@@ -55,6 +55,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use crate::byml::Document;
+use crate::json::Json;
 use crate::layers::{self, Builder};
 use crate::patch::{OpFailure, OpKind, Patch, PatchKind, PatchOp, PatchUse};
 use crate::sarc::{self, Put, PutStatus};
@@ -480,8 +481,8 @@ struct Read {
     file: usize,
     patch: Patch,
     text: Vec<u8>,
-    /// Whether it adds one of the mods' new actors (its row, a placement of it), as the file says.
-    adds: bool,
+    /// Whether it uses one of the mods' new actors ([`actor_used`]), as the file says.
+    uses_new: bool,
 }
 
 /// The step's state while it runs.
@@ -608,11 +609,23 @@ fn put_list(members: &BTreeMap<String, PutOne>) -> Vec<Put<'_>> {
     members.iter().map(|(name, p)| Put { name: name.as_str(), data: &p.data, only_replace: p.only_replace }).collect()
 }
 
-/// The actor an op of a patch gives a row or a placement: a rows op's key, the `Gyaml` of a placement added.
-fn added_actor(kind: PatchKind, op: &PatchOp) -> Option<&str> {
+/// Which of `names` (new actors' and items' game names) an op of a patch uses: the one a rows op's key is, the one a
+/// placements op's value holds anywhere (the placement's own `Gyaml`, added or changed; what a chest gives), the one a
+/// pause-menu slot added or changed shows (`ActorShort`). A name has its mod's word in it, so no other text is one.
+fn actor_used<'n>(kind: PatchKind, op: &PatchOp, names: &'n BTreeSet<String>) -> Option<&'n str> {
+    fn find<'n>(v: &Json, key: &str, only: Option<&str>, names: &'n BTreeSet<String>) -> Option<&'n str> {
+        match v {
+            Json::String(s) if only.is_none_or(|k| k == key) => names.get(s).map(String::as_str),
+            Json::Array(a) => a.iter().find_map(|v| find(v, key, only, names)),
+            Json::Object(o) => o.iter().find_map(|(k, v)| find(v, k, only, names)),
+            _ => None,
+        }
+    }
+    let key = op.parts.last().map_or("", String::as_str);
     match kind {
-        PatchKind::Rows => op.key.as_deref(),
-        PatchKind::Placements if op.op == OpKind::Add => op.value.as_ref()?.get("Gyaml")?.as_str(),
+        PatchKind::Rows => names.get(op.key.as_deref()?).map(String::as_str),
+        PatchKind::Placements => find(op.value.as_ref()?, key, None, names),
+        PatchKind::Keys => find(op.value.as_ref()?, key, Some("ActorShort"), names),
         _ => None,
     }
 }
@@ -1324,8 +1337,8 @@ impl Step<'_, '_, '_> {
             .filter(|t| t.len() < PATCH_MAX);
             match text.as_deref().map(Patch::parse) {
                 Some(Ok(patch)) => {
-                    let adds = patch.ops.iter().any(|op| added_actor(patch.kind, op).is_some_and(|n| new.contains(n)));
-                    reads.push(Read { file: i, patch, text: text.unwrap_or_default(), adds });
+                    let uses_new = patch.ops.iter().any(|op| actor_used(patch.kind, op, new).is_some());
+                    reads.push(Read { file: i, patch, text: text.unwrap_or_default(), uses_new });
                 }
                 Some(Err(e)) => {
                     self.count(f.layer).patch_bad += 1;
@@ -1348,9 +1361,9 @@ impl Step<'_, '_, '_> {
     }
 
     /// The typed patches of `reads` applied: each target's together, onto the file the layers serve, or onto the member
-    /// in every pack that carries it. With `adding`, the targets a patch adds a new actor to ([`Read::adds`]); without,
-    /// the others.
-    fn patches(&mut self, reads: &[Read], parts: &Parts, adding: bool) {
+    /// in every pack that carries it. With `using_new`, the targets a patch uses a new actor in ([`Read::uses_new`]);
+    /// without, the others.
+    fn patches(&mut self, reads: &[Read], parts: &Parts, using_new: bool) {
         let mut at = 0;
         while at < reads.len() {
             let key = layers::key(&reads[at].patch.target);
@@ -1358,7 +1371,7 @@ impl Step<'_, '_, '_> {
                 reads[at..].iter().position(|r| layers::key(&r.patch.target) != key).map_or(reads.len(), |n| at + n);
             let group: Vec<&Read> = reads[at..end].iter().collect();
             at = end;
-            if group.iter().any(|r| r.adds) != adding {
+            if group.iter().any(|r| r.uses_new) != using_new {
                 continue;
             }
             let target = group[0].patch.target.clone();
@@ -1475,8 +1488,9 @@ impl Step<'_, '_, '_> {
         }
     }
 
-    /// Takes out of the patches the rows and placements of the new actors [`Step::new_packs`] did not add: the rows
-    /// keyed by their names and the placements that add them.
+    /// Takes out of the patches the ops that use a new actor [`Step::new_packs`] did not add: its rows, the placements
+    /// of it and those that give it, its pause-menu slots. A game placement whose actor a patch changes to it stays the
+    /// game's: the patch's other changes of that placement, made for the new actor, go too.
     fn withhold(&self, reads: &mut [Read]) {
         if self.unmade.is_empty() {
             return;
@@ -1484,13 +1498,18 @@ impl Step<'_, '_, '_> {
         for r in reads {
             let kind = r.patch.kind;
             let mut out = Vec::new();
-            r.patch.ops.retain(|op| match added_actor(kind, op).filter(|n| self.unmade.contains(*n)) {
-                Some(n) => {
-                    out.push(n.to_owned());
-                    false
+            let mut kept = BTreeSet::new();
+            r.patch.ops.retain(|op| {
+                let Some(name) = actor_used(kind, op, &self.unmade) else { return true };
+                out.push(name.to_owned());
+                if op.op == OpKind::Set && op.parts.last().is_some_and(|p| p == "Gyaml") {
+                    kept.insert(op.hash);
                 }
-                None => true,
+                false
             });
+            if kind == PatchKind::Placements {
+                r.patch.ops.retain(|op| op.op != OpKind::Set || !kept.contains(&op.hash));
+            }
             // (the made file's key: what was taken out, as the same text makes another file)
             for name in out {
                 r.text.extend_from_slice(format!("\nwithheld {name}").as_bytes());
@@ -1529,8 +1548,10 @@ impl Step<'_, '_, '_> {
             }
             self.count(np.layer).packs_failed += 1;
             if mesh || self.unmade.contains(&from) {
-                let line =
-                    format!("{}: content: {name}'s rows and placements are left out with it", (self.names)(np.layer));
+                let line = format!(
+                    "{}: content: {name}'s rows, placements and slots are left out with it",
+                    (self.names)(np.layer)
+                );
                 self.say(&line);
                 self.unmade.insert(name);
             }
@@ -2200,7 +2221,7 @@ pub fn merge(
     step.ext(parts);
     step.archives();
     step.members(parts);
-    // (the new actors' rows and placements last, once it is known which have a pack)
+    // (what uses a new actor last, once it is known which have a pack)
     let new: BTreeSet<String> =
         parts.packs.iter().filter_map(|p| Some(crate::pack::names(&rom.host(&p.spec, false)?)?.0)).collect();
     let mut reads = step.read_patches(parts, &new);
@@ -3459,7 +3480,19 @@ mod tests {
     fn a_mesh_actor_is_judged_by_the_copied_pack_as_the_mods_leave_it() {
         let mut rom = actor_game();
         let map = "Banc/m.bcett.byml";
-        rom.game.insert(map.into(), byml(&[("Actors", Node::Array(vec![]))]));
+        // (the game's own placements: one a mod changes to the new actor, a chest that gives it)
+        let own = |name: &str, hash: u64| {
+            let mut d = Dict::new();
+            d.insert("Gyaml", Node::string(name));
+            d.insert("Hash", Node::UInt64(hash));
+            let mut dynamic = Dict::new();
+            dynamic.insert("Gives", Node::string("Rupee"));
+            d.insert("Dynamic", Node::Dict(dynamic));
+            Node::Dict(d)
+        };
+        rom.game.insert(map.into(), byml(&[("Actors", Node::Array(vec![own("Obj_Old", 8), own("Obj_Chest", 9)]))]));
+        let pouch = "UI/Pouch.byml";
+        rom.game.insert(pouch.into(), byml(&[("ItemArray", Node::Array(vec![]))]));
         rom.game.insert("Model/Game.Body.bfres.zs".into(), mesh_template("Body"));
         rom.game.insert("Model/Game.Other.bfres.zs".into(), mesh_template("Cube"));
         let mut mesh = b"LSMESH1\0".to_vec();
@@ -3490,21 +3523,39 @@ mod tests {
             "patches/place-0.json",
             &format!(r#"{{"target": "{map}", "placements": [{adds}]}}"#),
         );
-        let ask = [map, "Pack/Actor/Obj_N.pack.zs", "Pack/Actor/Obj_O.pack.zs"];
+        let changes = r#"{"op": "set", "hash": "0x8", "path": "Gyaml", "value": "Obj_N"},
+            {"op": "set", "hash": "0x8", "path": "Dynamic/Gives", "value": "Table"},
+            {"op": "set", "hash": "0x9", "path": "Dynamic/Gives", "value": "Obj_O"}"#;
+        let changes = format!(r#"{{"target": "{map}", "placements": [{changes}]}}"#);
+        patch(&rom, &mut parts, 1, "patches/change-0.json", &changes);
+        let slots = r#"{"op": "add", "path": "ItemArray/-", "value": {"Actor": [{"ActorShort": "Obj_N"}]}},
+            {"op": "add", "path": "ItemArray/-", "value": {"Actor": [{"ActorShort": "Obj_A"}]}}"#;
+        patch(&rom, &mut parts, 1, "patches/pouch.json", &format!(r#"{{"target": "{pouch}", "ops": [{slots}]}}"#));
+        let ask = [map, "Pack/Actor/Obj_N.pack.zs", "Pack/Actor/Obj_O.pack.zs", pouch];
+        // (each placement: its actor, and what it gives)
         let placed = |served: &[Option<Vec<u8>>]| -> Vec<String> {
             let actors = field(served[0].as_ref().expect("the map is patched"), "Actors");
-            let of = |a: &Node| a.get("Gyaml").and_then(Node::text).unwrap().to_owned();
+            let of = |a: &Node| {
+                let gives = a.get("Dynamic").and_then(|d| d.get("Gives")).and_then(Node::text).unwrap_or_default();
+                format!("{} {gives}", a.get("Gyaml").and_then(Node::text).unwrap()).trim_end().to_owned()
+            };
             actors.as_array().unwrap().iter().map(of).collect()
         };
+        let slots = |served: &[Option<Vec<u8>>]| {
+            field(served[3].as_ref().expect("the slots are patched"), "ItemArray").as_array().unwrap().len()
+        };
         let served = run(&rom, &parts, &[], &ask);
-        assert_eq!(placed(&served), ["Obj_N", "Obj_O", "Obj_A"], "its model is made: all are placed");
+        assert_eq!(placed(&served), ["Obj_N Table", "Obj_Chest Obj_O", "Obj_N", "Obj_O", "Obj_A"], "its model is made");
+        assert_eq!(slots(&served), 2);
         assert!(served[1].is_some() && served[2].is_some());
         // (another mod gives the copied actor a model without the shape)
         let member = "Component/ModelInfo/Obj_A.game__component__ModelInfo.bgyml";
         let ops = r#"[{"op": "set", "path": "FmdbName", "value": "Other"}]"#;
         patch(&rom, &mut parts, 2, "patches/model.json", &format!(r#"{{"target": "{member}", "ops": {ops}}}"#));
         let served = run(&rom, &parts, &[], &ask);
-        assert_eq!(placed(&served), ["Obj_A"], "no placement of it, nor of the actor that copies it");
+        let left = ["Obj_Old Rupee", "Obj_Chest Rupee", "Obj_A"];
+        assert_eq!(placed(&served), left, "none of it or of the actor that copies it, and the game's own as they were");
+        assert_eq!(slots(&served), 1, "nor a slot of it");
         assert_eq!((&served[1], &served[2]), (&None, &None), "nor their packs");
     }
 
