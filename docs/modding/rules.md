@@ -189,8 +189,10 @@ key and its text. When it gives it, the Forest Temple's count goes up, and no ot
 out. `items.granted` reports both: the game's item through the pouch (`Item_Dungeon_SmallKey`, reason `event`, which
 counts for no dungeon) and the named one (reason `event`). The game's own item alone (`Item_Dungeon_SmallKey` as a
 reward) counts for the dungeon the player is in when it is given, and outside one for none. A dungeon's item by
-Longshot's name is a chest's reward: a pot's or an enemy's drop keeps its own item. An event's gift of one
-(`where.gives`) must replace the game's own item of its kind (`gives: "Item_Dungeon_SmallKey"`).
+Longshot's name is a chest's reward: a pot's or an enemy's drop keeps its own item. A chest's reward of one wins over
+any gift naming the chest. An event's gift of one (`where.gives`) must replace the game's own item of its kind
+(`gives: "Item_Dungeon_SmallKey"`), and gives its `count` of small keys. A name of a dungeon the game has no flags of
+(a typo, as `Item_Dungeon_SmallKey_ForestTempl`) is an ArgumentError.
 
 A placement always gives one of its item, so a `count` on a placement's reward is an ArgumentError: give a bundle item
 (one the game counts as several) for more. `map` narrows it to one map, `giver` to one

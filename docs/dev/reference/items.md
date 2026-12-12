@@ -192,22 +192,27 @@ the chest's reward by place (above) changes the item itself.
 
 **A dungeon's item by Longshot's name** (`Item_Dungeon_SmallKey_ForestTemple`) as a chest's reward by place: no actor
 has that name, so the chest makes the game's own item of the kind (`Item_Dungeon_<Map|Compass|BossKey|SmallKey>`, which
-names no dungeon; `RewardTable::with_texts`), and the rules service adds a gift for it (`rewards::dungeon_gifts`): the
-game's item, given by that chest, is the named one. The game's item reaches its dungeon through one of four functions,
+names no dungeon; `RewardTable::with_texts`), and the rules service hands the gifts' table those rewards, apart from
+the gifts (`rewards::dungeon_places`: neither the gifts' bound of 1,024 nor their ranks reach them): the game's item,
+given by that chest, is the named one. The game's item reaches its dungeon through one of four functions,
 one a kind, each reading the scene's dungeon part (its flags' struct at +0x268, none outside a dungeon: the function
 returns at once), and every way of getting a dungeon item ends in one: the event actions `OneShotDungeonGet*`, and the
 pouch's add of the game's item. A chest's item-get event gives through the latter (seen on build e0f3ccfa, 2026-12-11:
 Kokiri Forest's chests rewarded with the game's small key, map and compass showed them and their text, the log said
 `granted 1 x Item_Dungeon_SmallKey (event)` and the others, and no dungeon's flags changed). So:
 
-- `rewards.gift`'s rule, finding the best gift a dungeon's item by Longshot's name for the game's item of its kind,
-  gives that dungeon's `DungeonInfo` flags itself (`items::give_dungeon`, the game's Bool setter called on the hook's own
-  thread) and leaves the event's name alone. The action gives the game's item, a name it knows: one it does not know
-  fails the action (its node's state 0xc0000000), and the event waits on it.
+- `rewards.gift`'s rule, given the game's item of a kind by a placement rewarded with a dungeon's item by Longshot's
+  name of that kind (else the best gift of one for the game's item: a mod's own, with its `count` of small keys),
+  gives that dungeon's `DungeonInfo` flags itself (`items::give_dungeon`, on the hook's own thread: the game's Bool
+  setter, and for small keys its Int adder, both of which queue the save's copy too) and leaves the event's name
+  alone. The action gives the game's item, a name it knows: one it does not know fails the action (its node's state
+  0xc0000000), and the event waits on it.
 - Inside a dungeon, the game's item would count for that one too. The engine sites `rewards.dungeonSmallKey`,
-  `rewards.dungeonMap`, `rewards.dungeonCompass` and `rewards.dungeonBossKey`, at the entry of each kind's function, hold
-  (return at once) a give of their kind (a key or more, a flag set) while the event playing's starter has such a gift.
-  A key used at a door (-1), and every other event, are the game's.
+  `rewards.dungeonMap`, `rewards.dungeonCompass` and `rewards.dungeonBossKey`, at the entry of each kind's function,
+  hold (return at once) the one give of their kind (a key or more, a flag set) that follows such a give in the same
+  event (its starter the same): the rule marks it, and the hold takes the mark. A key used at a door (-1), a give the
+  rule made no give before (a gift of the game's key in place of another item, a dungeon the game has no flags of),
+  and every other event, are the game's.
 
 Seen on Windows 11 (2026-12-11): Mido's house's four chests rewarded with the Forest Temple's small key, map, compass
 and Boss Key showed the game's item and its text, and each of the Forest Temple's flags went from 0 to 1, no other
@@ -216,7 +221,9 @@ unowned (the pause screen's map stayed blank), and a chest rewarded with the For
 from 1 to 2, the Deku Tree's staying at 0. The compass and the Boss Key inside another dungeon were not run.
 
 A gift of a dungeon's item by Longshot's name a mod adds itself must replace the game's item of its kind; a drop keeps
-its own item.
+its own item. A dungeon's item by Longshot's name of a dungeon the player's game has no `DungeonInfo` flag of (a typo,
+as `Item_Dungeon_SmallKey_ForestTempl`) is refused when it is added (`items::dungeon_known`), once the game's data is
+there to ask.
 
 ### What a shop asks
 
