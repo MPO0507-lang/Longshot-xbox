@@ -864,6 +864,20 @@ impl Inner {
             host_sys::log::warn(&format!("mod storage: {}: storage.{}: {why}", s.id, sc.name()));
             return (Data::default(), Some((why, "unknown".into())));
         }
+        // (content.remember's store past its keys is kept and not read: counted before the file is taken apart, whose
+        // own limit (every store's) would put it aside as not ours)
+        if s.profile_only
+            && let Ok(r) = &root
+            && let Some(Kind::Object(entries)) = r.get("data").map(|d| &d.kind)
+            && entries.len() > REMEMBER_KEYS
+        {
+            let why = format!(
+                "it holds {} keys, more than content.remember's {REMEMBER_KEYS}: it is kept as it is and not read",
+                entries.len()
+            );
+            host_sys::log::warn(&format!("mod storage: {}: storage.{}: {why}", s.id, sc.name()));
+            return (Data::default(), Some((why, "unknown".into())));
+        }
         let parsed = root.map_err(|e| e.what).and_then(|r| parse_file(&text, &r));
         let p = match parsed {
             Ok(p) => p,
@@ -1637,9 +1651,9 @@ impl Storage {
     }
 
     /// The values a mod's entry kept for its content module (`content.remember`): every key and its value's JSON text,
-    /// in byte order of the keys. `"<id>+content"` (a `+` no mod's id has) in the profile scope: kept with the mod list,
-    /// never counted against the mod's own data. `Err` when its file is refused (a newer version's): the content stage
-    /// then reads none. `ver`: the mod's version, for a store made now.
+    /// in byte order of the keys. `"<id>+content"` (a `+` no mod's id has) in the profile scope: kept with the mod
+    /// list, never counted against the mod's own data. `Err` when its file is refused (a newer version's, or past
+    /// content.remember's limits): the content stage then reads none. `ver`: the mod's version, for a store made now.
     pub fn remembered_all(&self, id: &str, ver: Version) -> ApiResult<Vec<(String, Arc<str>)>> {
         Self::remembered_read(&self.lock(), id, ver, |map| {
             map.iter().map(|(k, v)| (k.clone(), Arc::clone(v))).collect()
@@ -2214,7 +2228,9 @@ mod tests {
         let v = Version::new(1, 0, 0);
         s.watch(&main);
         s.remember("a/b", v, "kept", "[1,2]").unwrap();
+        s.remember("a/b", v, "other", r#"{"at":"x"}"#).unwrap();
         assert_eq!(s.remember("a/b", v, "nul", r#""x\u0000y""#).unwrap_err().class, ErrorClass::Argument);
+        assert_eq!(s.remember("a/b", v, "kept", r#"["\u0000"]"#).unwrap_err().class, ErrorClass::Argument);
         assert_eq!(s.remember("a/b", v, "k\0", "1").unwrap_err().class, ErrorClass::Argument);
         let notes = s.notes();
         notes.note(Note::Read(4));
@@ -2227,16 +2243,26 @@ mod tests {
         assert!(disk.get("/u/modstore/save/0001/slot_04/a~b+content.json").is_none(), "no slot file");
         let file = "/u/modstore/profile/default/a~b+content.json";
         assert!(disk.text(file).is_some_and(|t| t.contains("\"kept\":[1,2]")), "{:?}", disk.text(file));
-        // (the next start: read back whole)
+        // (the next start: read back whole, both values as they were before the refused writes)
         let again = storage(&disk);
-        assert_eq!(again.remembered_all("a/b", v).unwrap().len(), 1);
-        // (a file past content.remember's keys: kept as it is, not read)
-        let many: Vec<String> = (0..=REMEMBER_KEYS).map(|i| format!("\"k{i}\":1")).collect();
-        let text = format!("{{\"format\":1,\"data\":{{{}}}}}", many.join(","));
-        disk.put("/u/modstore/profile/default/c~d+content.json", text.as_str());
-        let e = again.remembered_all("c/d", v).unwrap_err();
-        assert_eq!(e.class, ErrorClass::NewerData, "{}", e.message);
-        assert_eq!(disk.text("/u/modstore/profile/default/c~d+content.json").as_deref(), Some(text.as_str()));
+        let all = again.remembered_all("a/b", v).unwrap();
+        let all: Vec<(&str, &str)> = all.iter().map(|(k, t)| (k.as_str(), &**t)).collect();
+        assert_eq!(all, [("kept", "[1,2]"), ("other", r#"{"at":"x"}"#)]);
+        assert!(disk.get(format!("{file}.bad")).is_none(), "nothing put aside");
+        // (a file past content.remember's keys, or past every store's (KEYS): kept as it is, not read, never put
+        // aside)
+        for n in [REMEMBER_KEYS + 1, KEYS + 1] {
+            let many: Vec<String> = (0..n).map(|i| format!("\"k{i}\":1")).collect();
+            let text = format!("{{\"format\":1,\"data\":{{{}}}}}", many.join(","));
+            let path = "/u/modstore/profile/default/c~d+content.json";
+            disk.put(path, text.as_str());
+            let fresh = storage(&disk);
+            let e = fresh.remembered_all("c/d", v).unwrap_err();
+            assert_eq!(e.class, ErrorClass::NewerData, "{n} keys: {}", e.message);
+            assert!(e.message.contains(&format!("it holds {n} keys")), "{}", e.message);
+            assert_eq!(disk.text(path).as_deref(), Some(text.as_str()), "{n} keys: kept as it is");
+            assert!(disk.get(format!("{path}.bad")).is_none(), "{n} keys: not put aside");
+        }
     }
 
     #[test]
