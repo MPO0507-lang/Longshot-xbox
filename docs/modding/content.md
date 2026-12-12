@@ -902,6 +902,22 @@ const fr = await read.text("ActorMsg/PouchContent.msbt", "Obj_Rupee_Blue_Name", 
   `_Alternative`, then `_Child` or `_Adult` taken off its end. Failing that, it is the label of the `Banc/` folder the
   map's files are in, so a boss's room is named by the place it is in. `null` when neither has a label: show the map's
   own name then.
+- **`mapFrame(map)`**: what the game's own picture of a map on its map screen shows of the world, to draw points of
+  the world on it (a tracker's checks, from `placements`): `{ location, picture, left, right, top, bottom }`.
+  `picture` is the picture's name, which `<Image map={picture}>` shows ([pictures and icons](ui.md#pictures-and-icons));
+  `left` and `right` are the world's X at the picture's left and right edges, `top` and `bottom` its Z at its top and
+  bottom edges, in the units of the placements' positions. A point `[x, y, z]` is at `(x - left) / (right - left)`
+  across the picture and `(z - top) / (bottom - top)` down it, whichever way the picture lies. `location` is the place
+  as the map screen names it (`KokiriForest`). The child's map has the child's picture and the adult's the adult's; an
+  `_Alternative` map the place lists has the picture of the map it stands for. `null` when the map screen shows no
+  picture of that map of its own: a dungeon's floors are not given yet.
+
+  ```tsx
+  const frame = await read.mapFrame("KokiriForest_Child");
+  const at = (p: [number, number, number]) =>
+    frame && [(p[0] - frame.left) / (frame.right - frame.left), (p[2] - frame.top) / (frame.bottom - frame.top)];
+  // <Image map={frame.picture} />, and each point at that fraction of its box (its box sized as the picture is)
+  ```
 - **The language**: the game's own (the Insert menu's Game language) unless you give one: an archive's
   code (`USen`, `EUen`, `EUfr`, `USfr`, `JPja`...) or a language (`en`, `en-GB`, `fr`, `fr-CA`, `es-419`, `pt-BR`,
   `zh-Hans`...). One the game has no archive of is `ArgumentError`.
@@ -915,7 +931,10 @@ LifeRef: { LifeParameters: { MaxLife: 4 } } } }, placements: { KokiriForest_Chil
 "Obj_TreasureBox", file: "Banc/KokiriForest/KokiriForest_Child_Dynamic.bcett.byml.zs", params: { Drop__DropActor:
 "Item_Bomb" } }] }, maps: { GohmaStage: "DreamWorld" } })` gives the game's data (`maps`: the `Banc/` folder of a map
 `read.mapName` asks for, else its placements' folder; a text is written as `text()` takes one, its tags as
-`{tag:...}`). Your content module's texts (`patch`'s too), rows, component changes and changed placements are applied
+`{tag:...}`). `mapFrames: { Meadow_Child: { location: "Meadow", picture: "Meadow_Child_00", left: -100, right: 100,
+top: -50, bottom: 50 } }` is what `read.mapFrame` answers, and its `picture` one `<Image map>` shows (made up: one grey,
+72 pixels high and as wide as the frame's edges make it); `mapIcons: ["MapIconChest_00"]` the map icons `<Icon
+mapIcon>` shows (made up: one grey, 16 x 16). A picture or an icon not given fails, as one the game has not. Your content module's texts (`patch`'s too), rows, component changes and changed placements are applied
 over it by the game's own code, as its layers apply them: a `change()` to a placement whose `file` is the change's
 `file` and whose `id` is its placement; a new actor's `read.component` its copied actor's pack, changed, the packs made
 in the game's order. What the game refuses is refused here too: an op on a text, a fraction set into a whole number,

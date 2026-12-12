@@ -2807,6 +2807,57 @@ actor({ id: "Esc", from: "Enemy_Tilde", components: { Life: { "LifeParameters/A~
     assert_eq!(t.status, Status::Passed, "{t:?}");
 }
 
+/// A map's frame is the test's `mapFrames`, and the pictures it and `mapIcons` name are shown as the game's would be
+/// (made up, the map picture of its frame's proportions); a picture or an icon the test's data has not fails.
+#[test]
+fn a_maps_frame_picture_and_icons_come_from_the_tests_data() {
+    let s = a_mod(
+        "map-frame",
+        r#"import { update } from "longshot/game";
+import { read } from "longshot/content";
+import { Box, Icon, Image, mount } from "longshot/ui";
+import { jsx } from "longshot/ui/jsx-runtime";
+import log from "longshot/log";
+let n = 0;
+update.on(async () => {
+  if (++n !== 2) return;
+  const f = await read.mapFrame("Meadow_Child");
+  log.info(`frame ${JSON.stringify(f)} ${JSON.stringify(await read.mapFrame("Nowhere"))}`);
+  mount(jsx(Box, { children: [
+    jsx(Image, { map: f.picture, style: { size: { width: 200, height: 100 } } }),
+    jsx(Image, { map: "Other_00" }),
+    jsx(Icon, { mapIcon: "MapIconChest_00" }),
+    jsx(Icon, { mapIcon: "MapIconChest_01", mapIconFrame: "MapIconChest_00" }),
+    jsx(Icon, { mapIcon: "MapIconNone_00" }),
+  ] }), { surface: "hud", region: "top-left" });
+});"#,
+        r#"export default {
+  "frames and pictures": async (game, assert) => {
+    const frame = { location: "Meadow", picture: "Meadow_Child_00", left: -100, right: 100, top: -50, bottom: 50 };
+    game.contentData({ mapFrames: { Meadow_Child: frame }, mapIcons: ["MapIconChest_00", "MapIconChest_01"] });
+    game.enterMap("test-field");
+    await game.waitFor(() => game.logs.some((l) => l.text.startsWith("frame ")), 60);
+    await game.frames(3);
+    const line = game.logs.find((l) => l.text.startsWith("frame ")).text;
+    assert.equal(line, `frame ${JSON.stringify(frame)} null`);
+    const map = game.ui.image("map:Meadow_Child_00");
+    assert.deepEqual([map.state, map.width, map.height], ["ready", 144, 72], "72 high, its frame's proportions");
+    assert.equal(game.ui.image("map:Other_00").state, "failed");
+    const chest = game.ui.image("mapIcon:MapIconChest_00");
+    assert.deepEqual([chest.state, chest.width, chest.height], ["ready", 16, 16]);
+    assert.equal(game.ui.image("mapIcon:MapIconChest_01/MapIconChest_00").state, "ready", "framed by another icon");
+    const none = game.ui.image("mapIcon:MapIconNone_00");
+    assert.equal(none.state, "failed");
+    assert.match(none.why, /no map icon of that name/);
+  },
+};"#,
+    );
+    s.write("mod.toml", crate::testing::toml_of(&MANIFEST.replace("\"ui.hud\"", "\"ui.hud\", \"content.read\"")));
+    let r = run_dir(&s, None);
+    let t = status_of(&r, "frames and pictures");
+    assert_eq!(t.status, Status::Passed, "{t:?}");
+}
+
 /// The two mods of the lib-and-dependent example (each in a folder of its own, beside the other) pass their tests.
 #[test]
 fn the_library_and_its_dependent_pass_their_tests() {

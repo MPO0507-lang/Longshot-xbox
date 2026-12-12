@@ -1,6 +1,7 @@
 //! Facts read from the game's data for `content.read` (Modding API spec 9.3): a row of one of the game's tables by its
-//! key, a whole BYML document, a map's placements, and a text of a message file by its label, as plain values. Ported
-//! from `host/mod_read.c` and `mod_read.h`.
+//! key, a whole BYML document, a map's placements, what a map's picture shows of the world, and a text of a message
+//! file by its label, as plain values. Ported from `host/mod_read.c` and `mod_read.h` (the map pictures are
+//! Longshot's own).
 //!
 //! The bytes may come from a mod (a table or a text archive it serves whole), so nothing in them is trusted: every
 //! offset is checked against the bytes, containers nest at most [`DEPTH`] deep and a value's JSON is at most [`JSON`]
@@ -88,6 +89,9 @@ pub enum ReadError {
     /// The placements over [`PLACEMENTS_JSON`] bytes as JSON.
     #[error("its placements are over 8 MiB as JSON")]
     PlacementsTooLarge,
+    /// A map screen's file without its list (`MapMenuParamArray`, `MapCaptureParamArray`), or one that lies outside it.
+    #[error("it has no list of maps")]
+    NoMapList,
     /// A text archive that is not a SARC.
     #[error("not a SARC archive")]
     NotSarc,
@@ -124,6 +128,7 @@ impl ReadError {
             ReadError::PlacementBroken => "read.placement_broken",
             ReadError::PlacementTooLarge => "read.placement_too_large",
             ReadError::PlacementsTooLarge => "read.placements_too_large",
+            ReadError::NoMapList => "read.no_map_list",
             ReadError::NotSarc => "read.not_sarc",
             ReadError::ArchiveBroken => "read.archive_broken",
             ReadError::Msbt(e) => e.code(),
@@ -602,6 +607,26 @@ pub enum PartEnd {
     Done,
 }
 
+/// A value of type `t` and word `v` as a finite number (an int, a uint, a float or a double); `None` for another
+/// type, or one that is not finite.
+fn number(x: &Doc<'_>, t: u8, v: u32) -> Option<f64> {
+    let d = match t {
+        0xD1 => f64::from(v as i32),
+        0xD3 => f64::from(v),
+        0xD2 => f64::from(f32::from_bits(v)),
+        0xD4..=0xD6 if x.fits(v as usize, 8) => {
+            let q = x.rd64(v as usize);
+            match t {
+                0xD4 => q as i64 as f64,
+                0xD5 => q as f64,
+                _ => f64::from_bits(q),
+            }
+        }
+        _ => return None,
+    };
+    d.is_finite().then_some(d)
+}
+
 /// A placement's Translate, three finite numbers (ints, uints, floats or doubles), as `[x,y,z]`.
 fn position(x: &Doc<'_>, off: u32) -> Option<String> {
     let off = off as usize;
@@ -611,24 +636,7 @@ fn position(x: &Doc<'_>, off: u32) -> Option<String> {
     let mut b = String::from("[");
     for i in 0..3 {
         let t = x.d[off + 4 + i];
-        let v = x.rd(off + 8 + 4 * i, 4);
-        let d = match t {
-            0xD1 => f64::from(v as i32),
-            0xD3 => f64::from(v),
-            0xD2 => f64::from(f32::from_bits(v)),
-            0xD4..=0xD6 if x.fits(v as usize, 8) => {
-                let q = x.rd64(v as usize);
-                match t {
-                    0xD4 => q as i64 as f64,
-                    0xD5 => q as f64,
-                    _ => f64::from_bits(q),
-                }
-            }
-            _ => return None,
-        };
-        if !d.is_finite() {
-            return None;
-        }
+        let d = number(x, t, x.rd(off + 8 + 4 * i, 4))?;
         if i > 0 {
             b.push(',');
         }
@@ -798,6 +806,166 @@ pub fn placements_json(
 ) -> Result<(), ReadError> {
     let mut next = 0;
     placements_part(data, q, &mut next, 0, json, count).map(|_| ())
+}
+
+// ---- a map picture's place in the world
+
+/// The map screen's places (a BYML file the RomFS serves as it is, not compressed): its root's `MapMenuParamArray`,
+/// each entry a place, `LocationName` its name, `BancName` its maps (the child's, the adult's) and `TextureName` their
+/// pictures in the same order (`UI/CustomTex/Map/Field/<name>.bntx.zs`), `ChangeBancInfo` (`[{ BancName }]`) the
+/// maps that stand for one of them at times (an `_Alternative`).
+pub const MAP_MENU_FILE: &str = "Game/MapMenuInfo/MapMenuInfo.game__ui__MapMenuInfo.bgyml";
+/// The top-down captures the map screen's pictures were made by (not compressed): its root's `MapCaptureParamArray`,
+/// entry for entry the places of [`MAP_MENU_FILE`], each with `CameraPos` (`{ X, Y, Z }`, the picture's middle in the
+/// world) and `Height` (what the picture shows along Z, metres), `IsDungeon` for a dungeon's.
+pub const MAP_CAPTURE_FILE: &str = "Game/MapCaptureInfo/MapCaptureInfo.game__MapCaptureInfo.bgyml";
+
+/// The file of the map picture `name` (a [`MapFrame`]'s `picture`, `<Image map>`'s name), as the map screen reads it.
+#[must_use]
+pub fn map_picture_file(name: &str) -> String {
+    format!("UI/CustomTex/Map/Field/{name}.bntx.zs")
+}
+
+/// How a map picture lies over the world, which no run has shown on screen yet: `true` takes it as a top-down view
+/// with the world's -Z at its top (+Z down the picture, +X to its right); `false` turns it half round (+Z up, +X to
+/// its left). [`MapFrame::json`]'s edges follow it, so a mod places a point the same way either way.
+pub const MAP_Z_DOWN: bool = true;
+
+/// What one of the game's map pictures shows of the world ([`map_frame`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct MapFrame {
+    /// The place, as the map screen names it (`LocationName`).
+    pub location: String,
+    /// The picture's name (`TextureName`): `UI/CustomTex/Map/Field/<picture>.bntx.zs`.
+    pub picture: String,
+    /// Its middle in the world, X (the capture's camera's), metres.
+    pub x: f64,
+    /// Its middle in the world, Z.
+    pub z: f64,
+    /// What it shows along Z (the capture's `Height`), metres: the picture's height.
+    pub depth: f64,
+}
+
+impl MapFrame {
+    /// As `content.read.mapFrame` gives it, the picture being `w` x `h` pixels: `{"location", "picture", "left",
+    /// "right", "top", "bottom"}`, the world's X at the picture's left and right edges and its Z at the picture's top
+    /// and bottom edges (metres; the width shown is `depth * w / h`, the picture's pixels square), as [`MAP_Z_DOWN`]
+    /// lays it. `None` for a picture of no pixels.
+    #[must_use]
+    pub fn json(&self, w: u32, h: u32) -> Option<String> {
+        if w == 0 || h == 0 {
+            return None;
+        }
+        let half_x = self.depth * f64::from(w) / f64::from(h) / 2.0;
+        let half_z = self.depth / 2.0;
+        let (sx, sz) = if MAP_Z_DOWN { (half_x, half_z) } else { (-half_x, -half_z) };
+        let mut o = Out::new(JSON);
+        o.put("{\"location\":");
+        o.str(self.location.as_bytes());
+        o.put(",\"picture\":");
+        o.str(self.picture.as_bytes());
+        for (k, v) in [("left", self.x - sx), ("right", self.x + sx), ("top", self.z - sz), ("bottom", self.z + sz)] {
+            o.put(&format!(",\"{k}\":"));
+            put_double(&mut o, v, 9);
+        }
+        o.put("}");
+        o.failed.is_none().then_some(o.b)
+    }
+}
+
+/// The items of the array at `off`, each its type and value word; `None` when no array fits there.
+fn items(x: &Doc<'_>, off: u32) -> Option<Vec<(u8, u32)>> {
+    let off = off as usize;
+    if !x.fits(off, 4) || x.d[off] != 0xC0 {
+        return None;
+    }
+    let n = x.rd(off + 1, 3) as usize;
+    let vals = off + 4 + ((n + 3) & !3);
+    if !x.fits(off + 4, n) || !x.fits(vals, n * 4) {
+        return None;
+    }
+    Some((0..n).map(|i| (x.d[off + 4 + i], x.rd(vals + 4 * i, 4))).collect())
+}
+
+/// The strings of the array `key` of the dictionary at `off`, in order (an item that is no string: `None`).
+fn strings<'a>(x: &Doc<'a>, off: u32, key: &[u8]) -> Vec<Option<&'a [u8]>> {
+    let Some((0xC0, a)) = x.dict_get(off, key) else { return Vec::new() };
+    let string = |(t, v): (u8, u32)| if t == 0xA0 { x.string(v) } else { None };
+    items(x, a).unwrap_or_default().into_iter().map(string).collect()
+}
+
+/// The entries of the list `key` of a map screen's file (its root a dictionary).
+fn map_list<'a>(data: &'a [u8], key: &[u8]) -> Result<(Doc<'a>, Vec<(u8, u32)>), ReadError> {
+    let (x, root) = Doc::open(data)?;
+    let list = match x.dict_get(root, key) {
+        Some((0xC0, a)) => items(&x, a).ok_or(ReadError::NoMapList)?,
+        _ => return Err(ReadError::NoMapList),
+    };
+    Ok((x, list))
+}
+
+/// What `map`'s picture on the map screen shows of the world, from the map screen's files' bytes (`menu`
+/// [`MAP_MENU_FILE`]'s, `capture` [`MAP_CAPTURE_FILE`]'s): the first place of the menu whose `BancName` names the map
+/// (an `_Alternative` its `ChangeBancInfo` lists: the map it stands for, its name without `_Alternative`), the
+/// `TextureName` of the same rank, and the capture of the place's rank in the capture's list (its `CameraPos`'s X and
+/// Z, its `Height`). `None` when no place names the map, its picture's name is empty, or its capture is a dungeon's
+/// (`IsDungeon`), is missing or has no camera or no height.
+pub fn map_frame(menu: &[u8], capture: &[u8], map: &str) -> Result<Option<MapFrame>, ReadError> {
+    let (m, places) = map_list(menu, b"MapMenuParamArray")?;
+    let named = |s: Option<&[u8]>| s == Some(map.as_bytes());
+    let mut found = None;
+    for (rank, &(t, place)) in places.iter().enumerate() {
+        if t != 0xC1 {
+            continue;
+        }
+        let maps = strings(&m, place, b"BancName");
+        let at = maps.iter().position(|b| named(*b)).or_else(|| {
+            // (an alternative map of the place's: its base map's picture)
+            let Some((0xC0, alts)) = m.dict_get(place, b"ChangeBancInfo") else { return None };
+            let listed = items(&m, alts)
+                .unwrap_or_default()
+                .into_iter()
+                .any(|(t, d)| t == 0xC1 && matches!(m.dict_get(d, b"BancName"), Some((0xA0, s)) if named(m.string(s))));
+            let base = map.strip_suffix("_Alternative").filter(|_| listed)?;
+            maps.iter().position(|b| *b == Some(base.as_bytes()))
+        });
+        if let Some(at) = at {
+            found = Some((rank, place, at));
+            break;
+        }
+    }
+    let Some((rank, place, at)) = found else { return Ok(None) };
+    let picture = match strings(&m, place, b"TextureName").get(at) {
+        Some(Some(p)) if !p.is_empty() => *p,
+        _ => return Ok(None),
+    };
+    let location = match m.dict_get(place, b"LocationName") {
+        Some((0xA0, s)) => m.string(s).unwrap_or_default(),
+        _ => b"",
+    };
+    let (c, captures) = map_list(capture, b"MapCaptureParamArray")?;
+    let Some(&(0xC1, cap)) = captures.get(rank) else { return Ok(None) };
+    if matches!(c.dict_get(cap, b"IsDungeon"), Some((0xD0, v)) if v != 0) {
+        return Ok(None);
+    }
+    let num = |d: u32, key: &[u8]| c.dict_get(d, key).and_then(|(t, v)| number(&c, t, v));
+    let camera = match c.dict_get(cap, b"CameraPos") {
+        Some((0xC1, d)) => d,
+        _ => return Ok(None),
+    };
+    let (Some(x), Some(z), Some(depth)) = (num(camera, b"X"), num(camera, b"Z"), num(cap, b"Height")) else {
+        return Ok(None);
+    };
+    if depth <= 0.0 {
+        return Ok(None);
+    }
+    Ok(Some(MapFrame {
+        location: String::from_utf8_lossy(location).into_owned(),
+        picture: String::from_utf8_lossy(picture).into_owned(),
+        x,
+        z,
+        depth,
+    }))
 }
 
 // ---- texts
@@ -1187,6 +1355,106 @@ mod tests {
         placements_json(&doc(Node::Dict(root)), &PlacementQuery::default(), &mut json, &mut count).unwrap();
         assert_eq!(count, 1);
         assert!(json.contains(r#""links":["fedcba9876543210","0000000000000020"]"#), "{json}");
+    }
+
+    /// A made-up map screen's two files: `Meadow` (its child's and adult's maps, the adult's alternative listed),
+    /// `Cave` (a dungeon), `Hill` (its adult map `Shared`, which a later place names too), `Bare` (no picture) and
+    /// `Late` (no capture of its rank).
+    fn map_screen() -> (Vec<u8>, Vec<u8>) {
+        let strs = |v: &[&str]| Node::Array(v.iter().map(|s| Node::string(s)).collect());
+        let place = |loc: &str, maps: &[&str], pics: &[&str], alt: Option<&str>| {
+            let mut d = Dict::new();
+            d.insert("LocationName", Node::string(loc));
+            d.insert("BancName", strs(maps));
+            d.insert("TextureName", strs(pics));
+            if let Some(a) = alt {
+                let mut c = Dict::new();
+                c.insert("BancName", Node::string(a));
+                d.insert("ChangeBancInfo", Node::Array(vec![Node::Dict(c)]));
+            }
+            Node::Dict(d)
+        };
+        let capture = |x: f32, z: i32, height: f32, dungeon: bool| {
+            let mut cam = Dict::new();
+            cam.insert("X", Node::Float(x));
+            cam.insert("Y", Node::Int(50));
+            cam.insert("Z", Node::Int(z));
+            let mut d = Dict::new();
+            d.insert("CameraPos", Node::Dict(cam));
+            d.insert("Height", Node::Float(height));
+            if dungeon {
+                d.insert("IsDungeon", Node::Bool(true));
+            }
+            Node::Dict(d)
+        };
+        let mut menu = Dict::new();
+        menu.insert(
+            "MapMenuParamArray",
+            Node::Array(vec![
+                place(
+                    "Meadow",
+                    &["Meadow_Child", "Meadow_Adult"],
+                    &["Meadow_Child_00", "Meadow_Adult_00", ""],
+                    Some("Meadow_Adult_Alternative"),
+                ),
+                place("Cave", &["Cave", "Cave"], &["Cave", "Cave", ""], None),
+                place("Hill", &["Hill_Child", "Shared"], &["Hill_Child_00", "Hill_Shared_00", ""], None),
+                place("Shared", &["Shared", "Shared"], &["Shared_00", "Shared_00", ""], None),
+                place("Bare", &["Bare_Child"], &[""], None),
+                place("Late", &["Late_Child"], &["Late_Child_00"], None),
+            ]),
+        );
+        let mut cap = Dict::new();
+        cap.insert(
+            "MapCaptureParamArray",
+            Node::Array(vec![
+                capture(10.5, -20, 100.0, false),
+                capture(0.0, 0, 50.0, true),
+                capture(1.0, 2, 30.0, false),
+                capture(7.0, 8, 40.0, false),
+                capture(3.0, 3, 20.0, false),
+            ]),
+        );
+        (doc(Node::Dict(menu)), doc(Node::Dict(cap)))
+    }
+
+    #[test]
+    fn a_maps_frame_is_its_places_picture_and_the_capture_of_the_same_rank() {
+        let (menu, cap) = map_screen();
+        let frame = |map: &str| map_frame(&menu, &cap, map).unwrap();
+        let meadow = |picture: &str| MapFrame {
+            location: "Meadow".into(),
+            picture: picture.into(),
+            x: 10.5,
+            z: -20.0,
+            depth: 100.0,
+        };
+        assert_eq!(frame("Meadow_Child"), Some(meadow("Meadow_Child_00")));
+        assert_eq!(frame("Meadow_Adult"), Some(meadow("Meadow_Adult_00")), "the adult's map, the adult's picture");
+        assert_eq!(frame("Meadow_Adult_Alternative"), Some(meadow("Meadow_Adult_00")), "an alternative: its base's");
+        assert_eq!(frame("Meadow_Child_Alternative"), None, "an alternative the place does not list");
+        let shared = frame("Shared").unwrap();
+        assert_eq!((shared.location.as_str(), shared.picture.as_str()), ("Hill", "Hill_Shared_00"), "the first place");
+        assert_eq!((shared.x, shared.z, shared.depth), (1.0, 2.0, 30.0));
+        assert_eq!(frame("Cave"), None, "a dungeon's");
+        assert_eq!(frame("Bare_Child"), None, "no picture");
+        assert_eq!(frame("Late_Child"), None, "no capture of its rank");
+        assert_eq!(frame("Nowhere"), None);
+        assert_eq!(map_frame(b"nope", &cap, "Meadow_Child"), Err(ReadError::NotByml));
+        assert_eq!(map_frame(&cap, &cap, "Meadow_Child"), Err(ReadError::NoMapList), "the capture is no menu");
+        assert_eq!(map_frame(&menu, &menu, "Meadow_Child"), Err(ReadError::NoMapList), "the menu is no capture");
+    }
+
+    #[test]
+    fn a_frames_edges_are_its_middle_and_extents_as_the_picture_lies() {
+        let f = MapFrame { location: "M".into(), picture: "M_00".into(), x: 10.5, z: -20.0, depth: 100.0 };
+        // (a picture twice as wide as high: it shows 200 m across, 100 m along Z)
+        let (l, r, t, b) = if MAP_Z_DOWN { (-89.5, 110.5, -70, 30) } else { (110.5, -89.5, 30, -70) };
+        assert_eq!(
+            f.json(200, 100).unwrap(),
+            format!(r#"{{"location":"M","picture":"M_00","left":{l},"right":{r},"top":{t},"bottom":{b}}}"#)
+        );
+        assert_eq!(f.json(0, 100), None);
     }
 
     #[test]

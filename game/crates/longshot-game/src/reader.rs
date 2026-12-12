@@ -17,6 +17,8 @@
 //!   [`PART_BYTES`](api::services::host::PART_BYTES) ([`ContentReader::read_parts`]), as the C delivered it: the
 //!   service's thread waits while the mods have not taken what was sent, and the read stops when its promise is let
 //!   go.
+//! - **Map frames**: the map screen's places and captures (`content::read::MAP_MENU_FILE`, `MAP_CAPTURE_FILE`, not
+//!   compressed, read at each call) and the size of the map's picture (`UI/CustomTex/Map/Field/<picture>.bntx.zs`).
 //!
 //! The cache keeps every file read, [`CACHE_BYTES`] at most (the least recently used let go past it); a file that
 //! cannot be read is told once and read as null for the session, as the C did.
@@ -86,6 +88,20 @@ fn read_served(rel: &str) -> Option<Vec<u8>> {
     match content::layers::LAYERS.file(rel) {
         Some(path) => crate::host::zs_read_file(&path, FILE_MAX),
         None => host_sys::romfs::read_zs(rel, FILE_MAX),
+    }
+}
+
+/// A file the RomFS serves as it is, not compressed (the map screen's `.bgyml`), at most [`FILE_MAX`] bytes.
+fn read_served_raw(rel: &str) -> Option<Vec<u8>> {
+    match content::layers::LAYERS.file(rel) {
+        Some(path) => {
+            let len = std::fs::metadata(&path).ok()?.len();
+            if len > FILE_MAX as u64 {
+                return None;
+            }
+            std::fs::read(&path).ok()
+        }
+        None => host_sys::romfs::read(rel, FILE_MAX),
     }
 }
 
@@ -339,6 +355,30 @@ impl RomfsReader {
         ));
         Ok(Some(json))
     }
+
+    /// What a map's picture on the map screen shows of the world: the map screen's two files (served as they are,
+    /// not compressed, read at each call: a few KiB) and the picture's size from its BNTX. Null when no place names the
+    /// map, it has no picture of its own, or the game serves no file of that picture.
+    fn map_frame(map: &str) -> Result<Option<String>, Failure> {
+        let host = |m: String| (ErrorClass::Host, m);
+        let read = |rel: &str| read_served_raw(rel).ok_or_else(|| host(format!("{rel}: it cannot be read")));
+        let (menu, capture) = (read(content::read::MAP_MENU_FILE)?, read(content::read::MAP_CAPTURE_FILE)?);
+        let frame =
+            content::read::map_frame(&menu, &capture, map).map_err(|e| host(format!("map {map}'s frame: {e}")))?;
+        let Some(frame) = frame else { return Ok(None) };
+        let rel = content::read::map_picture_file(&frame.picture);
+        if !served_exists(&rel) {
+            return Ok(None);
+        }
+        let b = read_served(&rel).ok_or_else(|| host(format!("{rel}: it cannot be read or decompressed")))?;
+        let (w, h) = content::textures::brtis(&b, b.len() as u64)
+            .unwrap_or_default()
+            .into_iter()
+            .find(|t| t.kind == content::textures::Kind::Plain2d)
+            .map(|t| (t.width, t.height))
+            .ok_or_else(|| host(format!("{rel}: it holds no picture Longshot reads")))?;
+        frame.json(w, h).map(Some).ok_or_else(|| host(format!("{rel}: its picture has no pixels")))
+    }
 }
 
 /// One part sent: `members` (comma-separated) as an array. `false`: its promise is gone, the read stops.
@@ -446,6 +486,7 @@ impl ContentReader for RomfsReader {
             ReadJob::Placements { map, param, actor, whole } => {
                 Self::placements(map, param.as_deref(), actor.as_deref(), *whole)
             }
+            ReadJob::MapFrame { map } => Self::map_frame(map),
         }
     }
 

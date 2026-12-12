@@ -160,6 +160,13 @@ and queues the read (at most 64 wait, all mods together); a reader thread reads 
 - **Components**: the actor's pack (`Pack/Actor/<actor>.pack.zs`), the component resolved and made a document.
 - **Placements**: the map's `Dynamic` and `Static` files. A map's answer is made in parts and settles in parts; the
   reader waits while more than 8 MiB wait to be handed to the mods, and stops a read whose Promise was let go.
+- **Map frames** (`mapFrame`): the map screen's two lists, `Game/MapMenuInfo/MapMenuInfo.game__ui__MapMenuInfo.bgyml`
+  (each place's maps, `BancName`, and their pictures, `TextureName`) and
+  `Game/MapCaptureInfo/MapCaptureInfo.game__MapCaptureInfo.bgyml` (the top-down capture of each place, entry for entry:
+  `CameraPos` the picture's middle, `Height` what it shows along Z), both served as they are (not compressed), and the
+  size of the picture (`UI/CustomTex/Map/Field/<picture>.bntx.zs`, its BNTX's header). The answer's edges follow
+  `content::read::MAP_Z_DOWN`: how the picture lies over the world (+Z down it, +X to its right) is not yet seen on
+  screen, and flipping that one constant turns it half round. A dungeon's capture (`IsDungeon`) gives null.
 
 The bytes may come from a mod, so nothing in them is trusted: every offset is checked, containers nest to a fixed depth
 and a value's JSON is capped. A file read once (a table, a language's texts) is kept for the session.
@@ -168,6 +175,8 @@ and a value's JSON is capped. A file read once (a table, a language's texts) is 
 
 Built from reading the game's files; the feature tests are its only runs in the game. A first run should confirm:
 
+- A map's placements drawn on its picture by `read.mapFrame`'s edges land where the map screen shows them (the
+  picture's orientation, `MAP_Z_DOWN`).
 - A new item and a new actor copied from the game's appear and behave as the copied one; a changed game actor takes its
   changes. **Seen in a run** (Windows, adult Hyrule Field): `Player_Adult` changed to Dark Link's model (`modelOf`, and
   its ModelInfo and ActorInfo row set by `components` and `rows`) is drawn with it and runs with Link's animations.

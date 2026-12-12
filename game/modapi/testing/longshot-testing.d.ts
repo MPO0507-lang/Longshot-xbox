@@ -967,6 +967,12 @@ declare module "longshot/testing" {
         readonly position?: readonly [number, number, number]; readonly links?: readonly string[]; readonly params?: { readonly [key: string]: unknown } }[] };
       /** the Banc/ folder each map's files are in, for read.mapName (a map not given: its placements' folder) */
       maps?: { readonly [map: string]: string };
+      /** what read.mapFrame(map) answers (a map not given answers null); each frame's picture is one `<Image map>`
+       *  shows, made up: one grey, 72 pixels high, as wide as its edges make it */
+      mapFrames?: { readonly [map: string]: { readonly location: string; readonly picture: string; readonly left: number;
+        readonly right: number; readonly top: number; readonly bottom: number } };
+      /** the map icons `<Icon mapIcon>` shows (made up: one grey, 16 x 16); another name fails */
+      mapIcons?: readonly string[];
     }): this;
     /** What the game cannot do yet, done as a later game would: game.textShown's filters (showText). */
     allowTextShown(): this;
