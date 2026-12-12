@@ -505,6 +505,11 @@ mod tests {
         assert!(pending_journal(&pack));
         s.write("modpacks/test/saves/modstore/active-profile.txt", "../other");
         assert!(save_file(&pack, 0).is_err());
+        // (a Progress read that found the pack before its removal and reads after it: no save, the folder not made
+        // again)
+        fs::remove_dir_all(&pack).unwrap();
+        assert_eq!(save_progress(&pack, &read(0, None)).unwrap_err().code, "not_found");
+        assert!(!pack.exists(), "a removed pack's folder made again");
     }
 
     /// Every flag and enum value the catalogue names, at 0: a save that has a place for whatever a line writes.
