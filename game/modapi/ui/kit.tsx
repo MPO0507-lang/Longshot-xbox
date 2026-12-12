@@ -85,7 +85,15 @@ const s = styles({
     press: { background: "$hover" },
     disabled: { opacity: 0.45 },
   },
-  linkInRow: { padding: { left: 0, right: 18 }, background: "transparent", border: 0 },
+  // (across a row: the link covers its Field edge to edge, the Field's own padding and border moved into it, so the
+  //  pointer's fill and the press reach the row's edges; the focus is the Field's to show)
+  linkField: { padding: 0, border: 0 },
+  linkInRow: {
+    flexDirection: "row", alignItems: "center", gap: "$space.3", minSize: { height: "$row" },
+    padding: { left: "$space.3", right: 18 }, border: 2, borderColor: "transparent", borderRadius: "$radius", color: "$ink",
+    press: { background: "$hover" },
+    disabled: { opacity: 0.45 },
+  },
   linkName: { flexGrow: 1, flexShrink: 1, minSize: { width: 0 } },
   linkValue: { color: "$muted", textWrapMode: "noWrap" },
   // (a sub-page's header: its Back button, aligned with the row edge, then its title, on one line)
@@ -521,15 +529,15 @@ export function Link(p: {
   focusKey?: string; autoFocus?: boolean; disabled?: boolean; style?: StyleRef; children?: UiNode;
 }): UiNode {
   const well = (
-    <Pressable style={withStyle(p.inline ? s.link : [s.link, s.linkInRow], p.style)} label={p.label} help={p.help}
-      focusKey={p.focusKey} autoFocus={p.autoFocus} disabled={p.disabled} onPress={p.onPress}>
+    <Pressable style={withStyle(p.inline ? s.link : s.linkInRow, p.style)} focusRow={!p.inline} label={p.label}
+      help={p.help} focusKey={p.focusKey} autoFocus={p.autoFocus} disabled={p.disabled} onPress={p.onPress}>
       <Text style={s.linkName} maxLines={1}>{p.label}</Text>
       {p.children ?? null}
       {p.value ? <Text style={s.linkValue}>{p.value}</Text> : null}
       <Icon name="chevron-right" style={s.chevron} />
     </Pressable>
   );
-  return p.inline ? well : <Field>{well}</Field>;
+  return p.inline ? well : <Field style={s.linkField}>{well}</Field>;
 }
 
 /** A raised panel with a soft shadow; `over`: the Insert menu's card, over the live game, 90% opaque (`compact`: 70%) */
@@ -616,10 +624,11 @@ export function Checkbox(p: {
 /** One of `options`, by its index `value` (-1: none); onChange(index) as the player picks. With the keys and the pad
  *  Left and Right step through them (round at the ends) and A opens the list; click an arrow to step or the value to open the list. Its
  *  look is the kit's, over longshot/ui's ChoiceBase (its behaviour and its list over everything) */
-export function Choice(p: InputProps & { options: readonly string[]; value: number;
+export function Choice(p: InputProps & { options: readonly string[]; value: number; valueText?: string;
   onChange?: (index: number) => void }): UiNode {
+  const { valueText, ...input } = p;
   return (
-    <ChoiceBase {...p} style={withStyle(s.choice, p.style)}><ChoiceFace text={p.options[p.value] ?? ""} /></ChoiceBase>
+    <ChoiceBase {...input} style={withStyle(s.choice, p.style)}><ChoiceFace text={valueText ?? p.options[p.value] ?? ""} /></ChoiceBase>
   );
 }
 
