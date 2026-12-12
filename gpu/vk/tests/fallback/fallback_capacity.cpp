@@ -72,6 +72,25 @@ void GrassPair(uint64_t load) {
     Require(partner == load, "the 7-word program dropped records");
     Require(blades == partner, "the 22-word program draws fewer records than its partner: the blades are drawn white");
 }
+/// The far trees from Death Mountain's summit (#3920): their programs (3cb76827, 4f0c0b40, task workgroups of 32) draw
+/// indirect, 2671 to 2896 task workgroups a frame (read back from the GPU), which the CPU cannot split. Every one of them
+/// needs its payload room (and the task stage keeps as many, tests/recompiler/mesh_fallback.cpp); with room for 2048 the
+/// rest were left out, a different set each frame as the game's culled list changes order, and the trees blinked
+constexpr uint32_t kSummitTaskGroups = 2896;
+void FarTrees(uint32_t payload_words) {
+    Program p;
+    p.fallback_task_threads = 32;
+    p.fallback_payload_words = payload_words;
+    FallbackBuffers* out = nullptr;
+    Require(fallback_buffers_of(p, out) && out && out->payload, "fallback_buffers_of refused the payload buffer");
+    const uint64_t map{uint64_t{SPV::MESH_FALLBACK_CAPACITY} * 4};
+    const uint64_t room{out->payload_bytes > map ? (out->payload_bytes - map) / (uint64_t{payload_words} * 4) : 0};
+    Require(room >= kSummitTaskGroups, "the payload buffer holds " + std::to_string(room) + " task workgroups' payloads past the "
+                                       "map; the far trees from the summit ask for " + std::to_string(kSummitTaskGroups));
+    // (a recording thread's payload stays a few tens of MB at most, as the records area does: not sized for every workgroup
+    // a dispatch could reach)
+    Require(out->payload_bytes <= (40ull << 20), "the payload buffer is " + std::to_string(out->payload_bytes >> 20) + " MB");
+}
 void Buffers(bool pool, bool warp) {
     SPV::mesh_fallback_global_attributes = pool;
     SPV::mesh_fallback_shared_warp = warp;
@@ -92,6 +111,8 @@ static int run_case(const std::string& name) {
     try {
         if (name == "grass_pair_measured") GrassPair(1023009);   // (a6a6's most a frame at 4x, standing in the field)
         else if (name == "grass_pair_cap") GrassPair(1290000);   // (the most #1877's caps let through: extrapolated)
+        else if (name == "far_trees_one_line") FarTrees(32);     // (a payload of one 128-byte line)
+        else if (name == "far_trees_25_lines") FarTrees(800);    // (25 lines: the size MESH_FALLBACK_CAPACITY's note measured)
         else Buffers(name.find("pool") != std::string::npos, name.find("warp") != std::string::npos);
         return 0;
     } catch (const std::exception& e) {
@@ -102,6 +123,13 @@ static int run_case(const std::string& name) {
 
 TEST_CASE("the grass pair, and the records buffer with the pool and the counters off and on") {   // (one process a case)
     for (const char* c : {"grass_pair_measured", "grass_pair_cap", "buffers", "buffers_pool", "buffers_warp", "buffers_pool_warp"}) {
+        const SelfRun r = run_self(c);
+        CHECK_MESSAGE(r.status == 0, c, ": ", r.out);
+    }
+}
+
+TEST_CASE("an indirect task draw of the summit's far trees keeps every task workgroup (#3920)") {   // (one process a case)
+    for (const char* c : {"far_trees_one_line", "far_trees_25_lines"}) {
         const SelfRun r = run_self(c);
         CHECK_MESSAGE(r.status == 0, c, ": ", r.out);
     }

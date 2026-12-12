@@ -57,6 +57,18 @@ TEST_CASE("the back end's entry point, epilogue, loops and vertex body") {
     // (a started meshlet's map entry is its slot, a u32 word: a bool stored there is invalid SPIR-V, which RADV rejects)
     CHECK(src_has(task, "ctx.mesh_fallback_payload_member_index), index), slot);"));
     CHECK_MESSAGE(src_has(task, "MESH_FALLBACK_DISPATCH_WORD"), "a task's started threads do not count the mesh dispatch");
+    // (#3920: an indirect draw's task workgroups past 65535 slots were left out, the far trees from Death Mountain's summit
+    // blinking: a task workgroup is kept by the draw's task workgroup room, the payload the host makes for it
+    // (tests/fallback/fallback_capacity.cpp), and only the started meshlets' map, which the mesh dispatch reads, by the slots)
+    // (with the program's own threads and payload size, as the host sizes the payload: other numbers keep more task workgroups
+    // than the buffer holds, and their payloads are written past its end)
+    CHECK_MESSAGE(src_has(task, "MeshFallbackTaskGroups(ctx.mesh_threads, ctx.mesh_info.payload_words)"),
+                  "a task workgroup is kept by the 65535 slots, not by the task workgroup room the host made");
+    // (every kept task workgroup writes its payload: a kept one that did not would start meshlets that read another's)
+    CHECK_MESSAGE(src_has(task, "If(ctx, kept, [&] {"), "a kept task workgroup does not write its payload");
+    CHECK_MESSAGE(!src_has(task, "first_slot"), "a task workgroup past 65535 slots does not write its payload");
+    CHECK_MESSAGE(!src_has(task, "ctx.OpULessThan(ctx.U1, slot, ctx.Const(MESH_FALLBACK_CAPACITY))"),
+                  "a task's meshlets past 65535 slots are left out");
     CHECK_MESSAGE(src_has(must_block(mesh, "Id LoadWord("), "spv::MemoryAccessMask::Aligned, 4U"), "LoadWord says no alignment");
     CHECK_MESSAGE(src_has(must_block(mesh, "void StoreWord("), "spv::MemoryAccessMask::Aligned, 4U"), "StoreWord says no alignment");
     // (#1477 CS-1: packed4's four-word record vectors say 16, not 4; flattened, so reflowing the arguments cannot break it)
@@ -72,6 +84,17 @@ TEST_CASE("the back end's entry point, epilogue, loops and vertex body") {
     CHECK(src_has(epilogue, "atomic_add(MESH_FALLBACK_ALLOC_WORD, taken)"));
     CHECK(src_has(epilogue, "atomic_add(MESH_FALLBACK_DRAW_WORD, taken)"));
     CHECK_MESSAGE(src_has(epilogue, "MESH_FALLBACK_CAPACITY"), "a mesh workgroup past the slots is not left out");
+    // (#3920: a task program's mesh workgroup takes its slot from the map, and its slot passes 65535 where its task workgroup
+    // is past 2047 of 32 threads: it is drawn, and reads its payload where the task stage wrote it, past the map and the
+    // count of meshlets left out. Only a mesh program without a task keeps the slots' test, its slot its workgroup id)
+    CHECK_MESSAGE(src_has(flat(epilogue), "const Id in_range{ctx.runtime_info.mesh_fallback_task ? ctx.true_value : "
+                                          "ctx.OpULessThan(ctx.U1, slot, ctx.Const(MESH_FALLBACK_CAPACITY))};"),
+                  "a task program's mesh workgroup whose slot passes 65535 is left out");
+    const std::string payload_word = must_block(mesh, "Id PayloadWord(");
+    CHECK_MESSAGE(src_has(payload_word, "ctx.Const(MESH_FALLBACK_PAYLOAD_BASE)"),
+                  "a mesh workgroup reads its task workgroup's payload from the map's end, not where the task stage wrote it");
+    CHECK_MESSAGE(!src_has(payload_word, "MESH_FALLBACK_CAPACITY"), "a mesh workgroup's payload starts at the map's end");
+    CHECK_MESSAGE(src_has(task, "ctx.Const(MESH_FALLBACK_PAYLOAD_BASE)"), "a task workgroup writes its payload from the map's end");
     // (one loop over the records' words, not unrolled: 348 stores a thread took Mesa's Intel compiler 207 s and 3.8 GB)
     CHECK(!src_has(epilogue, "Strided("));
     CHECK(src_has(epilogue, "OpLoopMerge(done, next, spv::LoopControlMask::DontUnroll)"));
