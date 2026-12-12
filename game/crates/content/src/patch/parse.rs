@@ -940,6 +940,17 @@ mod tests {
         // (a params op takes any number: the event's param says its type, as the op is applied)
         let any = r#"{"target": "a", "flow": [{"op": "params", "event": "E", "set": {"N": 4294967296, "M": 1e40}}]}"#;
         assert!(parse(any.as_bytes()).is_ok());
+        // (a number a value cannot keep as written: a whole one past 64 bits, a nonzero one f64 reads as 0)
+        for (v, why) in [("18446744073709551617", "past 64 bits"), ("1e-400", "reads as 0")] {
+            let text = format!(r#"{{"target": "a", "flow": [{{"op": "params", "event": "E", "set": {{"N": {v}}}}}]}}"#);
+            assert!(
+                parse(text.as_bytes()).is_err_and(|e| e.to_string().contains(why)),
+                "{v}: {:?}",
+                parse(text.as_bytes())
+            );
+        }
+        let zeros = r#"{"target": "a", "flow": [{"op": "params", "event": "E", "set": {"N": 0.0, "M": -0e5, "K": 18446744073709551615}}]}"#;
+        assert!(parse(zeros.as_bytes()).is_ok());
         let many: Vec<String> = (0..33).map(|i| format!(r#""P{i}": {i}"#)).collect();
         let op = format!(r#"{{"op": "params", "event": "E", "set": {{{}}}}}"#, many.join(", "));
         assert!(flow(&op).contains("1 to 32 values"), "{}", flow(&op));

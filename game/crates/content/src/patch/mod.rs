@@ -400,6 +400,12 @@ const CONFLICT_CHECKS: u64 = 4_000_000;
 /// the same set twice is none. Read from the ops alone, so it needs no document.
 #[must_use]
 pub fn conflicts(uses: &[PatchUse<'_>]) -> Vec<Conflict> {
+    conflicts_up_to(uses, CONFLICT_CHECKS)
+}
+
+/// [`conflicts`], comparing at most `max` ops (a test's own bound).
+#[must_use]
+pub(crate) fn conflicts_up_to(uses: &[PatchUse<'_>], max: u64) -> Vec<Conflict> {
     let mut out: Vec<Conflict> = Vec::new();
     let mut checks = 0u64;
     for j in 1..uses.len() {
@@ -423,7 +429,7 @@ pub fn conflicts(uses: &[PatchUse<'_>]) -> Vec<Conflict> {
             for oa in &a.ops {
                 for ob in &b.ops {
                     checks += 1;
-                    if checks > CONFLICT_CHECKS {
+                    if checks > max {
                         return out;
                     }
                     if !prefix_of(oa, ob) && !prefix_of(ob, oa) {

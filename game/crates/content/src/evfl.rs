@@ -2277,6 +2277,149 @@ pub(crate) mod tests {
         u16_of(ev.iter().position(|e| e.name == n).unwrap())
     }
 
+    // (each thread's bytes allocated now and at most, so a test can say what one call of its own allocated)
+    struct Counting;
+    thread_local! {
+        static NOW: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        static PEAK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+    // SAFETY: the system's allocator, with a count beside it (the tests' own: the crate has no unsafe code of its own).
+    #[allow(unsafe_code)]
+    unsafe impl std::alloc::GlobalAlloc for Counting {
+        unsafe fn alloc(&self, l: std::alloc::Layout) -> *mut u8 {
+            let _ = NOW.try_with(|n| {
+                n.set(n.get() + l.size());
+                let _ = PEAK.try_with(|p| p.set(p.get().max(n.get())));
+            });
+            // SAFETY: as the caller's.
+            unsafe { std::alloc::System.alloc(l) }
+        }
+        unsafe fn dealloc(&self, p: *mut u8, l: std::alloc::Layout) {
+            let _ = NOW.try_with(|n| n.set(n.get().saturating_sub(l.size())));
+            // SAFETY: as the caller's.
+            unsafe { std::alloc::System.dealloc(p, l) }
+        }
+    }
+    #[global_allocator]
+    static COUNTING: Counting = Counting;
+    /// The most `f` had allocated at once on this thread, past what was allocated when it began.
+    fn peak_of<T>(f: impl FnOnce() -> T) -> (T, usize) {
+        let start = NOW.with(std::cell::Cell::get);
+        PEAK.with(|p| p.set(start));
+        let out = f();
+        (out, PEAK.with(std::cell::Cell::get) - start)
+    }
+
+    #[test]
+    fn a_params_container_whose_names_share_one_long_text_is_read_in_little_memory() {
+        // (End0's params made a container of 2000 params, every one named by the same 65535-byte text, its name
+        // dictionary's entries all pointing at it: each name copied would be 131 MB, the list of them for the log
+        // again)
+        let flow = made_up_flow();
+        let relt = r32(&flow, HDR_RELT) as usize;
+        let mut b = flow[..relt].to_vec();
+        let n = 2000;
+        let at = |b: &mut Vec<u8>, len: usize| {
+            while b.len() % 8 != 0 {
+                b.push(0);
+            }
+            let at = b.len();
+            b.resize(at + len, 0);
+            at
+        };
+        let text = at(&mut b, 2 + 65535 + 1);
+        w16(&mut b, text, 65535);
+        b[text + 2..text + 2 + 65535].fill(b'x');
+        let item = at(&mut b, 24);
+        b[item] = CT_INT;
+        w16(&mut b, item + 2, 1);
+        let dic = at(&mut b, 8 + (n + 1) * 16);
+        b[dic..dic + 4].copy_from_slice(b"DIC ");
+        w32(&mut b, dic + 4, u32_of(n));
+        for k in 0..=n {
+            w64(&mut b, dic + 8 + k * 16 + 8, text as u64);
+        }
+        let c = at(&mut b, 16 + n * 8);
+        b[c] = CT_CONTAINER;
+        w16(&mut b, c + 2, u16_of(n));
+        w64(&mut b, c + 8, dic as u64);
+        for k in 0..n {
+            w64(&mut b, c + 16 + k * 8, item as u64);
+        }
+        let fc = r64(&b, r64(&b, 0x28) as usize) as usize;
+        let end0 = r64(&b, fc + 0x30) as usize + 6 * ES;
+        w64(&mut b, end0 + EV_PARAMS, c as u64);
+        let _ = at(&mut b, 0);
+        let new_relt = b.len();
+        b.extend_from_slice(&flow[relt..]);
+        w32(&mut b, new_relt + 4, u32_of(new_relt));
+        w32(&mut b, HDR_RELT, u32_of(new_relt));
+        let size = u32_of(b.len());
+        w32(&mut b, HDR_SIZE, size);
+        let p = patch(r#"{"op": "params", "event": "End0", "set": {"Nope": 1}}"#);
+        let (out, peak) = peak_of(|| apply(&b, &[PatchUse { patch: &p, layer: 1 }], &names));
+        let why = &out.failures[0].why;
+        assert!(why.starts_with("the event \"End0\" has no param \"Nope\" (its params: xxxx"), "{why}");
+        assert!(why.len() < 400, "the list cut: {why}");
+        assert!(peak < 16 << 20, "{peak} bytes allocated at once (the flow is {} bytes)", b.len());
+    }
+
+    #[test]
+    fn a_params_op_names_a_flow_event_by_its_name_even_when_an_id_of_the_patch_is_the_same() {
+        // (an action of this patch with the id End0 is "local/sing.End0" in the flow: the params op means the flow's End0)
+        let p = patch(
+            r#"{"op": "action", "id": "End0", "actor": "EventSystemActor", "action": "EventWait", "next": "End1"},
+               {"op": "params", "event": "End0", "set": {"Frames": 5}},
+               {"op": "params", "event": "local/sing.End0", "set": {"Frames": 6}}"#,
+        );
+        let out = apply(&made_up_flow(), &[PatchUse { patch: &p, layer: 3 }], &names);
+        assert_eq!(
+            out.failures.iter().map(|f| (f.op, f.why.as_str())).collect::<Vec<_>>(),
+            [(2, "\"local/sing.End0\" is an event of this patch: an action op gives its params itself")]
+        );
+        let (ev, _) = events(&out.flow.unwrap());
+        assert_eq!(event(&ev, "End0").params.as_ref().map(|p| &p["Frames"]), Some(&P::I(5)));
+    }
+
+    #[test]
+    fn a_mods_last_value_of_a_param_over_its_patch_files_is_the_one_its_conflicts_compare() {
+        // (modA's first file sets Rate 1, its second 2; modB sets 2: no conflict. Then modB 3: modA's second file loses)
+        let (a1, a2) = (
+            patch(r#"{"op": "params", "event": "End0", "set": {"Rate": 1}}"#),
+            patch(r#"{"op": "params", "event": "End0", "set": {"Rate": 2}}"#),
+        );
+        let (b2, b3) = (
+            patch(r#"{"op": "params", "event": "End0", "set": {"Rate": 2.0}}"#),
+            patch(r#"{"op": "params", "event": "End0", "set": {"Rate": 3}}"#),
+        );
+        let uses =
+            |b| [PatchUse { patch: &a1, layer: 1 }, PatchUse { patch: &a2, layer: 1 }, PatchUse { patch: b, layer: 2 }];
+        assert_eq!(conflicts(&uses(&b2)), [], "both mods leave 2");
+        assert_eq!(
+            conflicts(&uses(&b3)),
+            [crate::patch::Conflict { path: "End0/Rate".to_owned(), loser: 1, winner: 2 }],
+            "modA's last file against modB"
+        );
+    }
+
+    #[test]
+    fn flow_conflicts_are_compared_within_the_bound_of_the_other_patches() {
+        // (two mods' 640 params each, every one different: 640 compared at most 100 times)
+        let set = |v: i32| -> String {
+            (0..20)
+                .map(|e| {
+                    let ps: Vec<String> = (0..32).map(|k| format!(r#""P{k}": {v}"#)).collect();
+                    format!(r#"{{"op": "params", "event": "Event{e}", "set": {{{}}}}}"#, ps.join(", "))
+                })
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        let (a, b) = (patch(&set(1)), patch(&set(2)));
+        let uses = [PatchUse { patch: &a, layer: 1 }, PatchUse { patch: &b, layer: 2 }];
+        assert_eq!(conflicts(&uses).len(), 640);
+        assert!(crate::patch::conflicts_up_to(&uses, 100).len() <= 100, "the bound counts flow params too");
+    }
+
     #[test]
     fn a_params_op_cannot_change_the_flag_of_a_check_an_earlier_patch_added() {
         // (modA's two checks of one flag are no loop: C2's set case goes to C1, which reads the same flag. The guard
