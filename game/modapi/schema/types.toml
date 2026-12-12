@@ -830,7 +830,7 @@ fields = [
   { name = "location", type = "string", doc = "The place, as `items.checked` names it: `map/id` (`KokiriForest/00a1b2c3d4e5f607`), or the id alone (16 hex digits). The id names the place; the map is not compared." },
   { name = "gives", type = "string", doc = "An event's give: the item the game would give, by its actor's name (`Item_Melody_SariaSong`, `Item_Bottle_Empty`)." },
   { name = "map", type = "string", doc = "With `gives`: only in this map (`state().map`'s name: `LostWoods`); left out, any." },
-  { name = "giver", type = "string", doc = "With `gives`: only from this giver, by its placement's id (16 hex digits): an NPC whose own tree gives, as a shopkeeper. The gifts of an event flow are given by the game's own system actor and match no giver: name those by `map`." },
+  { name = "giver", type = "string", doc = "With `gives`: only from this giver, by its placement's id (16 hex digits): an NPC whose own tree gives, as a shopkeeper, else the actor that started the event giving it (a game chest's item-get event; a chest's reward is its `location`'s, which changes the item it shows too). An event whose starter has no placement matches no giver: name it by `map`." },
 ]
 
 [[record]]
@@ -2888,6 +2888,63 @@ fields = [
   { name = "renderUpscale", type = "string", doc = "The second: what upscales it, with its anti-aliasing; \"\" otherwise." },
 ]
 
+# ---- the title screen's buttons (game.titleMenu) ----
+
+[[enum]]
+name = "TitleButton"
+since = "0.1"
+doc = "A button of the title screen a mod can take over."
+values = [
+  { name = "continueGame", doc = "Continue, shown when there is a save." },
+]
+
+[[record]]
+name = "TitleMenuPress"
+since = "0.1"
+doc = "What a title screen button's `pressed` carries."
+fields = [
+  { name = "frame", type = "int", doc = "The game frame it was heard in (`Frame.frame`)." },
+]
+
+[[record]]
+name = "SaveSlot"
+since = "0.1"
+doc = "A save slot of the Normal Quest that holds a save (`storage.saves.slots`). Frozen."
+fields = [
+  { name = "slot", type = "int", doc = "The slot's number as the game counts them, 0 to 49. Not always its folder's: past the first six, slot 6 is the folder `slot_12`, slot 7 `slot_14`, and so on." },
+  { name = "savedAt", type = "int", doc = "When it was saved: seconds since 1 January 1970, UTC." },
+]
+
+[[handle]]
+name = "TitleMenuButton"
+since = "0.1"
+release = "release"
+doc = "A button of the title screen the mod has taken over. Released (`release()`, a `using` block's end, the mod's stop), it is the game's again."
+
+[[handle.function]]
+name = "load"
+since = "0.1"
+permission = "none"
+contexts = ["mod"]
+doc = "Loads the save in a slot, from the title screen, as the game's own list does. Call it after `pressed`, while the title is still up: from the menu the press opened. The game loads it over the next frames. A slot with no save the game can load is left, with a line in the log, and the title stays. A ContextError off the title or before the player has chosen the button (choosing another button ends it), a StaleHandleError once the button is released, a PermissionError once the permission is taken back."
+params = [{ name = "slot", type = "int", doc = "The slot's number, 0 to 49 (`SaveSlot.slot`)." }]
+
+[[handle.function]]
+name = "release"
+since = "0.1"
+permission = "none"
+contexts = ["mod"]
+doc = "Gives the button back to the game. A second release does nothing."
+
+[[handle.event]]
+name = "pressed"
+since = "0.1"
+permission = "none"
+phase = "acquire"
+order = 36
+payload = "TitleMenuPress"
+doc = "The player chose the button (A, or a click)."
+
 # ---- the pause menu's buttons (game.pauseMenu) ----
 
 [[record]]
@@ -2945,9 +3002,9 @@ payload = "PauseMenuPress"
 doc = "The player chose the button (A, or a click)."
 
 [[enum]]
-name = "TitleScreenButton"
+name = "TitleEntryButton"
 since = "0.1"
-doc = "A press on a mod's title list entry (`TitleScreenPressed.button`)."
+doc = "A press on a mod's title list entry (`TitleEntryPress.button`)."
 values = [
   { name = "a", doc = "A (Enter, a click): the entry pressed." },
   { name = "b", doc = "B (Esc): only with the capture on." },
@@ -2958,9 +3015,9 @@ values = [
 ]
 
 [[record]]
-name = "TitleScreenEntry"
+name = "TitleEntry"
 since = "0.1"
-doc = "A mod's title list entry (`titleScreen.entry()`)."
+doc = "A mod's title list entry (`game.titleMenu.entry()`)."
 fields = [
   { name = "label", type = "string", doc = "Its text." },
   { name = "shown", type = "bool", doc = "The title list is up and shows it." },
@@ -2969,15 +3026,15 @@ fields = [
 ]
 
 [[record]]
-name = "TitleScreenPressed"
+name = "TitleEntryPress"
 since = "0.1"
-doc = "What `titleScreen.pressed` carries."
-fields = [{ name = "button", type = "TitleScreenButton", doc = "What was pressed." }]
+doc = "What `game.titleMenu.entryPressed` carries."
+fields = [{ name = "button", type = "TitleEntryButton", doc = "What was pressed." }]
 
 [[record]]
-name = "TitleScreenFocus"
+name = "TitleEntryFocus"
 since = "0.1"
-doc = "What `titleScreen.focusChanged` carries."
+doc = "What `game.titleMenu.entryFocusChanged` carries."
 fields = [{ name = "focused", type = "bool", doc = "It has the focus now." }]
 
 [[handle]]
@@ -2998,7 +3055,7 @@ name = "skipped"
 since = "0.1"
 permission = "none"
 phase = "acquire"
-order = 36
+order = 40
 payload = "SkipPromptEvent"
 doc = "The player skipped the scene: Plus pressed while the prompt showed. It fires once; the prompt is gone and closed after it."
 
