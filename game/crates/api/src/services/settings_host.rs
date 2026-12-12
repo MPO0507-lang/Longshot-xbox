@@ -929,18 +929,20 @@ fn key_text(vk: i32) -> J {
 }
 
 /// A binding's state as the mod reads it, from the host's inputs (`host_sys::bindings`) and its setting's row (its
-/// Toggle's value and default; none: off, Sprint's on), with the gamepad's inputs it takes, named on `face`'s controller.
-fn binding_json(r: Option<&MenuRow>, button: i32, face: i32) -> J {
+/// Toggle's value and default; none: off, Sprint's on), with the gamepad's inputs named for the prompt face and paddles
+/// named for the connected controller.
+fn binding_json(r: Option<&MenuRow>, button: i32, face: i32, switch2_pro: bool) -> J {
     let (pad, toggle) = (hb::has_pad(button), hb::has_toggle(button));
     let lit = |t: &str| json!({ "key": t, "vars": [] });
-    let pads = pad.then(|| [0, 1].map(|slot| lit(hb::pad_name(hb::binding(hb::Set::Pad, button, slot), face))));
+    let pads =
+        pad.then(|| [0, 1].map(|slot| lit(hb::pad_name(hb::binding(hb::Set::Pad, button, slot), face, switch2_pro))));
     let keys = [0, 1].map(|slot| key_text(hb::binding(hb::Set::Key, button, slot)));
     let on = r.map_or(button == hb::SPRINT, |r| r.value == SettingValue::Bool(true));
     let default = r.map_or(button == hb::SPRINT, |r| r.default == SettingValue::Bool(true));
     // (None first, its code null: a gamepad slot can be left unbound, and one that is shows None, not the first button)
     let inputs: Vec<J> = if pad {
         std::iter::once(json!({ "code": null, "name": lit("None") }))
-            .chain((0..hb::PAD_N).map(|c| json!({ "code": c, "name": lit(hb::pad_name(c, face)) })))
+            .chain((0..hb::PAD_N).map(|c| json!({ "code": c, "name": lit(hb::pad_name(c, face, switch2_pro)) })))
             .collect()
     } else {
         Vec::new()
@@ -952,9 +954,9 @@ fn binding_json(r: Option<&MenuRow>, button: i32, face: i32) -> J {
 /// A binding's row's text: its inputs' names (its gamepad's two, then its keys), tab-separated, each a text key of
 /// its own (the menu mod looks each up), so the row's state moves on when the host's inputs do and its line is drawn
 /// again.
-fn binding_text(button: i32, face: i32) -> String {
-    let pads =
-        hb::has_pad(button).then(|| [0, 1].map(|slot| hb::pad_name(hb::binding(hb::Set::Pad, button, slot), face)));
+fn binding_text(button: i32, face: i32, switch2_pro: bool) -> String {
+    let pads = hb::has_pad(button)
+        .then(|| [0, 1].map(|slot| hb::pad_name(hb::binding(hb::Set::Pad, button, slot), face, switch2_pro)));
     let keys = [0, 1].map(|slot| match hb::binding(hb::Set::Key, button, slot) {
         vk if vk <= 0 => "None".to_owned(),
         vk => hb::key_name(vk).unwrap_or_else(|| format!("Key {vk}")),
@@ -964,7 +966,7 @@ fn binding_text(button: i32, face: i32) -> String {
 
 /// A binding's question before `code` goes to its slot (`"F7 is used by Jump."`: the input, then the controls that use
 /// it, each its name: [`hb::LABELS`]), `""` when no other control uses it.
-fn binding_question(button: i32, slot: u16, code: Option<u16>, face: i32) -> J {
+fn binding_question(button: i32, slot: u16, code: Option<u16>, face: i32, switch2_pro: bool) -> J {
     let none = json!({ "key": "", "vars": [] });
     let Some(code) = code.map(i32::from) else { return none };
     let set = if bind::PAD.contains(&slot) {
@@ -986,7 +988,7 @@ fn binding_question(button: i32, slot: u16, code: Option<u16>, face: i32) -> J {
     }
     let Some(names) = names else { return none };
     let input = match set {
-        hb::Set::Pad => json!({ "key": hb::pad_name(code, face), "vars": [] }),
+        hb::Set::Pad => json!({ "key": hb::pad_name(code, face, switch2_pro), "vars": [] }),
         hb::Set::Key => key_text(code),
     };
     json!({ "key": "%s is used by %s.", "vars": [input, names] })
@@ -1423,7 +1425,7 @@ impl Services {
         if matches!(r.kind, SettingKind::Binding { .. })
             && let Some(button) = hb::button_of(&r.key)
         {
-            j["text"] = text_json(&binding_text(button, self.prompt_face()));
+            j["text"] = text_json(&binding_text(button, self.prompt_face(), hb::switch2_pro_connected()));
             return;
         }
         let missing = self.missing_now(r, j, status, caps);
@@ -2052,7 +2054,8 @@ impl SettingsHostApi for Services {
 
     fn binding(&self, cx: &mut CallCx<'_>, key: &str) -> ApiResult<Json> {
         let Some(button) = hb::button_of(key) else { return Ok(Json::null()) };
-        let mut b = binding_json(self.service_row(key).as_ref(), button, self.prompt_face());
+        let mut b =
+            binding_json(self.service_row(key).as_ref(), button, self.prompt_face(), hb::switch2_pro_connected());
         b = self.said(cx.mod_id, b, &["pad", "keys", "toggle"]);
         if let Some(inputs) = b["inputs"].as_array_mut() {
             for i in inputs {
@@ -2065,7 +2068,7 @@ impl SettingsHostApi for Services {
     fn bind_question(&self, cx: &mut CallCx<'_>, key: &str, slot: i64, input: &Json) -> ApiResult<String> {
         let (slot, code) = input_code(slot, input)?;
         let Some(button) = hb::button_of(key) else { return Ok(String::new()) };
-        Ok(self.say(cx.mod_id, &binding_question(button, slot, code, self.prompt_face())))
+        Ok(self.say(cx.mod_id, &binding_question(button, slot, code, self.prompt_face(), hb::switch2_pro_connected())))
     }
 
     fn bind(
@@ -2816,7 +2819,7 @@ mod tests {
             locked: String::new(),
             native: crate::settings::NativeUse::default(),
         };
-        let j = binding_json(Some(&r), a, 0);
+        let j = binding_json(Some(&r), a, 0, false);
         assert_eq!(j["pad"][0], json!({ "key": "A", "vars": [] }), "the Switch's names");
         assert_eq!(j["pad"][1], json!({ "key": "None", "vars": [] }));
         assert_eq!(j["keys"][0], json!({ "key": "F7", "vars": [] }));
@@ -2826,16 +2829,16 @@ mod tests {
         assert_eq!(j["inputs"].as_array().map(Vec::len), Some(22), "None, then the gamepad's 21");
         assert_eq!(j["inputs"][0], json!({ "code": null, "name": { "key": "None", "vars": [] } }), "None unbinds");
         assert_eq!(j["inputs"][0]["name"], j["pad"][1], "an unbound slot shows None, not the first button");
-        let q = binding_question(a, bind::KEY[1], Some(0x20), 0);
+        let q = binding_question(a, bind::KEY[1], Some(0x20), 0, false);
         assert_eq!(
             q,
             json!({ "key": "%s is used by %s.", "vars": [{ "key": "Space", "vars": [] },
             { "key": "%s", "vars": [{ "key": "B", "vars": [] }] }] })
         );
-        assert_eq!(binding_question(a, bind::KEY[1], Some(0x41), 0)["key"], "", "no other control uses it");
-        assert_eq!(binding_text(a, 0), "A\tNone\tF7\tNone", "the row's text: its inputs, tab-separated");
+        assert_eq!(binding_question(a, bind::KEY[1], Some(0x41), 0, false)["key"], "", "no other control uses it");
+        assert_eq!(binding_text(a, 0, false), "A\tNone\tF7\tNone", "the row's text: its inputs, tab-separated");
         assert_eq!(
-            binding_json(None, hb::SPRINT, 0)["toggle"],
+            binding_json(None, hb::SPRINT, 0, false)["toggle"],
             json!({ "key": "On", "vars": [] }),
             "Sprint's, by default"
         );
