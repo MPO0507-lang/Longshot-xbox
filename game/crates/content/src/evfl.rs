@@ -32,6 +32,17 @@
 //! route to itself (that link is the check's now) and loop forever: it is refused. A check of a flag already read
 //! since the last action takes only the case that flag's value takes.
 //!
+//! ```json
+//! { "op": "params", "event": "Event40", "set": { "ActorName": "Item_Made", "Count": 3 } }
+//! ```
+//!
+//! New values for params an event of the flow already has (an action's, a switch's query's, a subflow's): each param
+//! by its name in the event, its value of the same type (a bool; an int, a whole number; a float, any number; text).
+//! The event gets a new container written after the data: the game's name dictionary and its other params' items are
+//! the old ones, pointed at again, and only the params set are new items. An event the flow lacks, a fork or a join,
+//! a param the event lacks, a value of another type, or a param of another kind (an argument, wide text, an array, an
+//! actor) is refused. A later op, or a later mod's, sets over an earlier one's (two mods' different values: a conflict, named).
+//!
 //! An event is named by its name in the flow (`"Event19"`) or by an id an op of the same patch gave (`"Tune"`); an id is
 //! looked for first. An op that does not apply (an event the flow does not have, an id used twice, a flag's `:id` that
 //! names no flag, a check that would route to itself) is left out, the others are applied, and the log and the Mods
@@ -40,10 +51,10 @@
 //! How the file is written: every byte of the game's file up to its relocation table is kept as it is. The events move
 //! to a longer array after it (the old one left unused), the new events' params (each with its name dictionary, built
 //! as Nintendo's DIC tree so the game finds each param by its name), case arrays and texts follow, then a new relocation
-//! table naming every pointer of the old one and the new ones. When a patch adds actors, actions or queries, the actors
-//! move the same way (the lists that grow written again after the data). The flowchart's counts and its events' and
-//! actors' pointers and the file's header (its table's offset, its size) are the only bytes of the game's changed, with
-//! the indices the ops redirect.
+//! table naming every pointer of the old one and the new ones (an event whose params are set points at its new
+//! container). When a patch adds actors, actions or queries, the actors move the same way (the lists that grow written
+//! again after the data). The flowchart's counts and its events' and actors' pointers and the file's header (its
+//! table's offset, its size) are the only bytes of the game's changed, with the indices the ops redirect.
 //! The layouts read are the BFEVFL's (versions 0x300 and 0x400), as the evfl library (github.com/leoetlino/evfl)
 //! documents them. Every read is bounded by the file's size: a malformed file is refused whole, never read past.
 //! Ported from `host/mod_evfl.c`.
@@ -100,11 +111,14 @@ enum Slot {
     File(usize),
 }
 // a container item's types (ContainerDataType)
+const CT_ARGUMENT: u8 = 0;
 const CT_CONTAINER: u8 = 1;
 const CT_INT: u8 = 2;
 const CT_BOOL: u8 = 3;
 const CT_FLOAT: u8 = 4;
 const CT_STRING: u8 = 5;
+const CT_WSTRING: u8 = 6;
+const CT_ACTOR: u8 = 12;
 
 fn r16(b: &[u8], at: usize) -> u16 {
     b.get(at..at + 2).map_or(0, |x| u16::from_le_bytes([x[0], x[1]]))
@@ -465,6 +479,20 @@ struct New {
     kind: Kind,
 }
 
+/// A container of params as read: each param's name (its DIC's, in its items' order), and its item's place and type.
+struct Container {
+    names: Vec<String>,
+    items: Vec<(u64, u8)>,
+}
+
+/// An event's params a params op sets: its container in the file, the container's items (their places), and the new
+/// values by item.
+struct ParamSet {
+    at: usize,
+    items: Vec<u64>,
+    set: std::collections::BTreeMap<usize, Param>,
+}
+
 /// An actor a patch adds to the flow (one the flow did not have): its name, and the actions and queries its ops use.
 struct NewActor {
     name: String,
@@ -494,6 +522,8 @@ struct Work<'a> {
     /// changed in it.
     file: Vec<u8>,
     nw: Vec<New>,
+    /// The params the patch sets, by the game event's index.
+    sets: std::collections::BTreeMap<usize, ParamSet>,
     /// The patching mod's id: its new events' names, and the owner of a flag named `":id"`.
     prefix: &'a str,
 }
@@ -817,6 +847,9 @@ impl Work<'_> {
             return Err("an op is checked as the file is read: this one was not".to_owned());
         };
         let kind = op_str(j, "op").unwrap_or("");
+        if kind == "params" {
+            return self.params(id, op);
+        }
         if self.nw.len() >= NEW || self.f.nevents + self.nw.len() >= usize::from(NONE) - 1 {
             return Err("the flow has as many events as it can".to_owned());
         }
@@ -839,7 +872,7 @@ impl Work<'_> {
                 ),
                 None => NONE,
             };
-            let params = params_of(op);
+            let params = params_of(op, "params");
             let long = |t: &str| t.len() > TEXT_MAX;
             if let Some((k, _)) = params.iter().find(|(k, v)| long(k) || matches!(v, Param::Str(s) if long(s))) {
                 return Err(format!(
@@ -899,9 +932,137 @@ impl Work<'_> {
     }
 }
 
-/// An action op's params, in their order, each by how the JSON wrote it.
-fn params_of(op: &PatchOp) -> Vec<(String, Param)> {
-    let Some(Value::Obj(m)) = op.raw.as_ref().and_then(|r| r.get("params")) else { return Vec::new() };
+impl Work<'_> {
+    /// The container of params at `at` in the bytes before the relocation table; `None` when it is not one inside
+    /// those bytes.
+    fn container(&self, at: u64) -> Option<Container> {
+        let b = &self.file;
+        let inside =
+            |at: u64, n: usize| usize::try_from(at).ok().and_then(|a| a.checked_add(n)).is_some_and(|e| e <= b.len());
+        if !inside(at, 16) || b[at as usize] != CT_CONTAINER {
+            return None;
+        }
+        let at = at as usize;
+        let n = usize::from(r16(b, at + 2));
+        let dic = r64(b, at + 8);
+        if !inside(at as u64, 16 + n * 8) || !inside(dic, 8 + (n + 1) * 16) {
+            return None;
+        }
+        let dic = dic as usize;
+        if &b[dic..dic + 4] != b"DIC " || r32(b, dic + 4) as usize != n {
+            return None;
+        }
+        let mut names = Vec::with_capacity(n);
+        let mut items = Vec::with_capacity(n);
+        for i in 0..n {
+            // (a DIC's entry 0 is its root: entry i + 1 names item i)
+            let name = self.f.pstr(r64(b, dic + 8 + (i + 1) * 16 + 8))?;
+            names.push(String::from_utf8_lossy(name).into_owned());
+            let item = r64(b, at + 16 + i * 8);
+            if !inside(item, 16) {
+                return None;
+            }
+            items.push((item, b[item as usize]));
+        }
+        Some(Container { names, items })
+    }
+
+    /// A params op: new values for some of an event's params, each checked against the param the event has.
+    fn params(&mut self, event: &str, op: &PatchOp) -> Result<(), String> {
+        let i =
+            self.event_find(event).ok_or_else(|| format!("the flow has no event \"{}\" (event)", cut(event, 80)))?;
+        if i >= self.f.nevents {
+            return Err(format!(
+                "\"{}\" is an event of this patch: an action op gives its params itself",
+                cut(event, 80)
+            ));
+        }
+        let e = i * self.f.es;
+        if !matches!(self.ev[e + EV_TYPE], EV_ACTION | EV_SWITCH | EV_SUBFLOW | EV_SUBFLOW_SWITCH) {
+            return Err(format!("the event \"{}\" is a fork or a join: it has no params", cut(event, 80)));
+        }
+        let at = r64(&self.ev, e + EV_PARAMS);
+        let wanted = params_of(op, "set");
+        if at == 0 {
+            let first = wanted.first().map(|(k, _)| k.as_str()).unwrap_or_default();
+            return Err(format!("the event \"{}\" has no params (\"{}\" is set)", cut(event, 80), cut(first, 60)));
+        }
+        let Container { names, items } = self
+            .container(at)
+            .ok_or_else(|| format!("the event \"{}\"'s params are not a container inside the flow", cut(event, 80)))?;
+        let mut set = std::collections::BTreeMap::new();
+        for (k, v) in wanted {
+            let Some(n) = names.iter().position(|x| *x == k) else {
+                let mut list = names.join(", ");
+                if list.len() > 200 {
+                    list = format!("{}...", cut(&list, 200));
+                }
+                return Err(format!(
+                    "the event \"{}\" has no param \"{}\" (its params: {list})",
+                    cut(event, 80),
+                    cut(&k, 60)
+                ));
+            };
+            let t = items[n].1;
+            let given = match &v {
+                Param::Bool(_) => "a bool",
+                Param::Int(_) => "a whole number",
+                Param::Float(_) => "a number written with a fraction or an exponent",
+                Param::Str(_) => "text",
+            };
+            let want = match t {
+                CT_BOOL => "a bool (true or false)",
+                CT_INT => "an int (a whole number)",
+                CT_FLOAT => "a float (a number)",
+                CT_STRING => "text",
+                CT_ARGUMENT => "an argument (the value its flow is called with)",
+                CT_CONTAINER => "a container",
+                CT_WSTRING => "wide text",
+                CT_ACTOR => "an actor",
+                _ => "an array",
+            };
+            let value = match (t, v) {
+                (CT_BOOL, v @ Param::Bool(_)) | (CT_INT, v @ Param::Int(_)) | (CT_FLOAT, v @ Param::Float(_)) => v,
+                #[allow(clippy::cast_precision_loss)]
+                (CT_FLOAT, Param::Int(x)) => Param::Float(x as f32),
+                (CT_STRING, Param::Str(s)) if s.len() > TEXT_MAX => {
+                    return Err(format!(
+                        "the param \"{}\" is over {TEXT_MAX} bytes, the longest text an event flow holds",
+                        cut(&k, 40)
+                    ));
+                }
+                (CT_STRING, v @ Param::Str(_)) => v,
+                (CT_BOOL | CT_INT | CT_FLOAT | CT_STRING, _) => {
+                    return Err(format!(
+                        "the event \"{}\"'s param \"{}\" is {want}, not {given}",
+                        cut(event, 80),
+                        cut(&k, 60)
+                    ));
+                }
+                _ => {
+                    return Err(format!(
+                        "the event \"{}\"'s param \"{}\" is {want}: only a bool, an int, a float or text is set",
+                        cut(event, 80),
+                        cut(&k, 60)
+                    ));
+                }
+            };
+            set.insert(n, value);
+        }
+        // (checked whole first: an op that does not apply sets nothing)
+        let ps = self.sets.entry(i).or_insert_with(|| ParamSet {
+            at: at as usize,
+            items: items.iter().map(|x| x.0).collect(),
+            set: std::collections::BTreeMap::new(),
+        });
+        ps.set.extend(set);
+        Ok(())
+    }
+}
+
+/// An op's params (an action op's `"params"`, a params op's `"set"`), in their order, each by how the JSON wrote it.
+fn params_of(op: &PatchOp, key: &str) -> Vec<(String, Param)> {
+    let Some(Value::Obj(m)) = op.raw.as_ref().and_then(|r| r.get(key)) else { return Vec::new() };
     m.iter()
         .map(|(k, v)| {
             let p = match v {
@@ -961,39 +1122,70 @@ fn write_container(o: &mut Out, params: &[(String, Param)]) -> Result<usize, Too
     }
     // the items
     for (i, (_, v)) in params.iter().enumerate() {
-        o.align(8)?;
-        let item = o.room(16)?;
+        let item = write_item(o, v)?;
         w64(&mut o.b, at + 16 + i * 8, item as u64);
-        w16(&mut o.b, item + 2, 1);
-        match v {
-            Param::Bool(b) => {
-                o.b[item] = CT_BOOL;
-                let x = o.room(4)?;
-                w32(&mut o.b, x, if *b { 0x8000_0001 } else { 0 });
-            }
-            Param::Int(n) => {
-                o.b[item] = CT_INT;
-                let x = o.room(4)?;
-                w32(&mut o.b, x, n.cast_unsigned());
-            }
-            Param::Float(f) => {
-                o.b[item] = CT_FLOAT;
-                let x = o.room(4)?;
-                w32(&mut o.b, x, f.to_bits());
-            }
-            Param::Str(s) => {
-                // (a container's string follows its pointer, not in the string pool: Container._write_item)
-                o.b[item] = CT_STRING;
-                let slot = o.room(8)?;
-                let str_at = o.room(2 + s.len() + 1)?;
-                w64(&mut o.b, slot, str_at as u64);
-                o.ptr(slot);
-                w16(&mut o.b, str_at, u16_of(s.len()));
-                o.b[str_at + 2..str_at + 2 + s.len()].copy_from_slice(s.as_bytes());
-            }
-        }
     }
     Ok(at)
+}
+
+/// One param's item (`Container._write_item`): its type, its count (1), its value after its 16 bytes.
+fn write_item(o: &mut Out, v: &Param) -> Result<usize, TooLarge> {
+    o.align(8)?;
+    let item = o.room(16)?;
+    w16(&mut o.b, item + 2, 1);
+    match v {
+        Param::Bool(b) => {
+            o.b[item] = CT_BOOL;
+            let x = o.room(4)?;
+            w32(&mut o.b, x, if *b { 0x8000_0001 } else { 0 });
+        }
+        Param::Int(n) => {
+            o.b[item] = CT_INT;
+            let x = o.room(4)?;
+            w32(&mut o.b, x, n.cast_unsigned());
+        }
+        Param::Float(f) => {
+            o.b[item] = CT_FLOAT;
+            let x = o.room(4)?;
+            w32(&mut o.b, x, f.to_bits());
+        }
+        Param::Str(s) => {
+            // (a container's string follows its pointer, not in the string pool: Container._write_item)
+            o.b[item] = CT_STRING;
+            let slot = o.room(8)?;
+            let str_at = o.room(2 + s.len() + 1)?;
+            w64(&mut o.b, slot, str_at as u64);
+            o.ptr(slot);
+            w16(&mut o.b, str_at, u16_of(s.len()));
+            o.b[str_at + 2..str_at + 2 + s.len()].copy_from_slice(s.as_bytes());
+        }
+    }
+    Ok(item)
+}
+
+/// The containers of the events whose params a params op sets: each the old one's header (its count, its DIC: the
+/// game's names, found as before), its items the old ones but for the new values' items, written after the data; the
+/// event points at it.
+fn write_sets(w: &Work<'_>, o: &mut Out, events: usize) -> Result<(), TooLarge> {
+    for (&i, ps) in &w.sets {
+        o.align(8)?;
+        let n = ps.items.len();
+        let at = o.room(16 + n * 8)?;
+        o.b[at..at + 16].copy_from_slice(&w.file[ps.at..ps.at + 16]);
+        o.ptr(at + 8);
+        for (k, &old) in ps.items.iter().enumerate() {
+            let item = match ps.set.get(&k) {
+                Some(v) => write_item(o, v)? as u64,
+                None => old,
+            };
+            w64(&mut o.b, at + 16 + k * 8, item);
+            o.ptr(at + 16 + k * 8);
+        }
+        let e = events + i * w.f.es;
+        w64(&mut o.b, e + EV_PARAMS, at as u64);
+        o.ptr(e + EV_PARAMS);
+    }
+    Ok(())
 }
 
 /// The actors' longer array when a patch adds actors, or actions or queries to the game's: the game's actors copied
@@ -1104,6 +1296,7 @@ fn write(w: &Work<'_>, old: &[u32]) -> Result<Vec<u8>, TooLarge> {
         }
     }
     write_actors(w, &mut o, old)?;
+    write_sets(w, &mut o, events)?;
     // the new events, and their params, cases and names
     for (i, x) in w.nw.iter().enumerate() {
         let e = events + (f.nevents + i) * f.es;
@@ -1208,8 +1401,16 @@ fn apply_one(
     })?;
     let ev = bytes[f.events..f.events + f.nevents * f.es].to_vec();
     let file = bytes[..f.relt].to_vec();
-    let mut w =
-        Work { f, actors: Vec::new(), verbs: std::collections::BTreeMap::new(), ev, file, nw: Vec::new(), prefix };
+    let mut w = Work {
+        f,
+        actors: Vec::new(),
+        verbs: std::collections::BTreeMap::new(),
+        ev,
+        file,
+        nw: Vec::new(),
+        sets: std::collections::BTreeMap::new(),
+        prefix,
+    };
     w.check_links()?;
     let mut done = 0;
     for (i, op) in ops.iter().enumerate() {
@@ -1267,8 +1468,9 @@ pub fn apply(bytes: &[u8], uses: &[PatchUse<'_>], mod_id: &dyn Fn(i32) -> String
 
 #[cfg(test)]
 pub(crate) mod tests {
-    //! A made-up event flow (BFEVFL 0x400: two actors, a fork and its join, a switch, an entry point; nothing of the
-    //! game), written here as the evfl library lays one out, gets patches through [`apply`]; the result is read back
+    //! A made-up event flow (BFEVFL 0x400: two actors, a fork and its join, a switch, a subflow, an entry point, params
+    //! on three events; nothing of the game), written here as the evfl library lays one out, gets patches through
+    //! [`apply`]; the result is read back
     //! by a reader of this module's own, which finds each param by its name as the game does (Nintendo's DIC lookup).
 
     use super::*;
@@ -1308,14 +1510,15 @@ pub(crate) mod tests {
         ("GameDataActor", &["EventTriggerSetGameDataBool"], &["EventQueryIsGameDataBool"]),
     ];
     /// (name, what): an action (actor, action, next), a fork (branches, join), a join (next), a switch (actor, query,
-    /// cases).
+    /// cases), a subflow (next, its flowchart and entry point).
     enum Ev {
         Action(u16, u16, u16),
         Fork(&'static [u16], u16),
         Join(u16),
         Switch(u16, u16, &'static [(u32, u16)]),
+        Subflow(u16, &'static str, &'static str),
     }
-    const EVENTS: [(&str, Ev); 8] = [
+    const EVENTS: [(&str, Ev); 9] = [
         ("Start", Ev::Action(0, 0, 1)),
         ("Fork", Ev::Fork(&[2, 3], 4)),
         ("A", Ev::Action(0, 0, NONE)),
@@ -1324,6 +1527,21 @@ pub(crate) mod tests {
         ("Choice", Ev::Switch(1, 0, &[(0, 6), (1, 7)])),
         ("End0", Ev::Action(0, 0, NONE)),
         ("End1", Ev::Action(0, 0, NONE)),
+        ("Call", Ev::Subflow(NONE, "Other", "Give")),
+    ];
+    /// A made-up param: an int, a bool, a float, text, or an argument (the name of one the flow is called with).
+    enum Fp {
+        I(i32),
+        B(bool),
+        F(f32),
+        S(&'static str),
+        Arg(&'static str),
+    }
+    /// The events with params (by index), each param's name and value, in their order.
+    const PARAMS: [(usize, &[(&str, Fp)]); 3] = [
+        (5, &[("GameDataName", Fp::S("Test.Flag")), ("Index", Fp::I(-1))]),
+        (6, &[("Frames", Fp::I(30)), ("IsWaitEnd", Fp::B(false)), ("Rate", Fp::F(1.0)), ("Note", Fp::S("old"))]),
+        (8, &[("ActorName", Fp::S("Item_Old")), ("Count", Fp::I(1)), ("Who", Fp::Arg("Giver"))]),
     ];
 
     /// The made-up flow (`Event/EventFlow/MadeUp.bfevfl.zs`'s bytes in a test).
@@ -1404,7 +1622,61 @@ pub(crate) mod tests {
                     w.b[e + 8] = 3;
                     w16(&mut w.b, e + 0xa, *next);
                 }
+                Ev::Subflow(next, flowchart, entry) => {
+                    w.b[e + 8] = 4;
+                    w16(&mut w.b, e + 0xa, *next);
+                    strings.extend([(e + 0x18, *flowchart), (e + 0x20, *entry)]);
+                }
             }
+        }
+        // (each container as the evfl library writes one: its header and item pointers, its DIC, then its items, a
+        // text's after its pointer)
+        for (i, ps) in PARAMS {
+            let c = w.alloc(16 + 8 * ps.len(), 8);
+            w.b[c] = 1;
+            w16(&mut w.b, c + 2, u16_of(ps.len()));
+            let mut tree = Tree::new();
+            for (k, _) in ps {
+                assert!(tree.insert(k.as_bytes()));
+            }
+            let dic = w.alloc(8 + 16 * tree.v.len(), 8);
+            w.b[dic..dic + 4].copy_from_slice(b"DIC ");
+            w32(&mut w.b, dic + 4, u32_of(ps.len()));
+            for (k, d) in tree.v.iter().enumerate() {
+                let x = dic + 8 + 16 * k;
+                w32(&mut w.b, x, d.bit.cast_unsigned());
+                w16(&mut w.b, x + 4, u16_of(d.child[0]));
+                w16(&mut w.b, x + 6, u16_of(d.child[1]));
+                strings.push((x + 8, std::str::from_utf8(d.s).unwrap()));
+            }
+            w.ptr(c + 8, dic);
+            for (k, (_, v)) in ps.iter().enumerate() {
+                let item = w.alloc(16 + 8, 8);
+                w16(&mut w.b, item + 2, 1);
+                w.ptr(c + 16 + 8 * k, item);
+                let (t, text) = match v {
+                    Fp::I(n) => {
+                        w32(&mut w.b, item + 16, n.cast_unsigned());
+                        (2, None)
+                    }
+                    Fp::B(b) => {
+                        w32(&mut w.b, item + 16, if *b { 0x8000_0001 } else { 0 });
+                        (3, None)
+                    }
+                    Fp::F(f) => {
+                        w32(&mut w.b, item + 16, f.to_bits());
+                        (4, None)
+                    }
+                    Fp::S(t) => (5, Some(*t)),
+                    Fp::Arg(t) => (0, Some(*t)),
+                };
+                w.b[item] = t;
+                if let Some(t) = text {
+                    let at = w.string(t);
+                    w.ptr(item + 16, at);
+                }
+            }
+            w.ptr(events + i * ES + 0x10, c);
         }
         let pool = w.alloc(0, 8);
         w32(&mut w.b, fc + 4, u32_of(pool - fc));
@@ -1497,6 +1769,7 @@ pub(crate) mod tests {
         B(bool),
         F(f32),
         S(String),
+        Arg(String),
     }
     fn params(b: &[u8], at: usize) -> BTreeMap<String, P> {
         assert_eq!(b[at], 1, "params are a container");
@@ -1512,6 +1785,7 @@ pub(crate) mod tests {
                 2 => P::I(r32(b, item + 16).cast_signed()),
                 3 => P::B(r32(b, item + 16) != 0),
                 4 => P::F(f32::from_bits(r32(b, item + 16))),
+                0 => P::Arg(pstr(b, r64(b, item + 16) as usize)),
                 _ => P::S(pstr(b, r64(b, item + 16) as usize)),
             };
             out.insert(name, v);
@@ -1565,6 +1839,10 @@ pub(crate) mod tests {
                 2 => {
                     ev.forks = (0..usize::from(a)).map(|k| r16(b, p + 2 * k)).collect();
                     ev.join = x;
+                }
+                4 => {
+                    ev.next = a;
+                    ev.params = (p != 0).then(|| params(b, p));
                 }
                 _ => ev.next = a,
             }
@@ -1755,6 +2033,200 @@ pub(crate) mod tests {
             "the patching mod's own"
         );
         assert_eq!(flag("local/sing.Other"), format!("{}.Seen", crate::plan::word("other/mod")), "another mod's");
+    }
+
+    /// The event named `n` of a flow read back.
+    fn event<'e>(ev: &'e [E], n: &str) -> &'e E {
+        ev.iter().find(|e| e.name == n).unwrap_or_else(|| panic!("the event {n}"))
+    }
+    fn ps(v: &[(&str, P)]) -> BTreeMap<String, P> {
+        v.iter().map(|(k, p)| ((*k).to_owned(), p.clone())).collect()
+    }
+    /// The params container of the flow's event `i` (of the game's): its DIC and its items' places.
+    fn container_of(b: &[u8], i: usize) -> (u64, Vec<u64>) {
+        let fc = r64(b, r64(b, 0x28) as usize) as usize;
+        let c = r64(b, r64(b, fc + 0x30) as usize + i * ES + 0x10) as usize;
+        let n = usize::from(r16(b, c + 2));
+        (r64(b, c + 8), (0..n).map(|k| r64(b, c + 16 + 8 * k)).collect())
+    }
+
+    #[test]
+    fn params_of_an_action_a_switch_and_a_subflow_are_set_by_name_and_the_rest_kept() {
+        let flow = made_up_flow();
+        let p = patch(
+            r#"{"op": "params", "event": "End0", "set": {"Frames": 45, "Note": "a longer text than before", "Rate": 2}},
+               {"op": "params", "event": "Choice", "set": {"GameDataName": "Test.Other"}},
+               {"op": "params", "event": "Call", "set": {"ActorName": "Item_New", "Count": 3}},
+               {"op": "params", "event": "End0", "set": {"IsWaitEnd": true, "Frames": 60}}"#,
+        );
+        let out = apply(&flow, &[PatchUse { patch: &p, layer: 1 }], &names);
+        assert_eq!((out.applied, out.failures.len()), (4, 0), "{:?}", out.failures);
+        let made = out.flow.expect("a flow written");
+        let ((old, old_main), (ev, main)) = (events(&flow), events(&made));
+        assert_eq!((ev.len(), main), (old.len(), old_main), "no event added, the entry point where it was");
+        assert_eq!(
+            event(&ev, "End0").params,
+            Some(ps(&[
+                ("Frames", P::I(60)),
+                ("IsWaitEnd", P::B(true)),
+                ("Rate", P::F(2.0)),
+                ("Note", P::S("a longer text than before".to_owned()))
+            ])),
+            "an action's: a later op over an earlier one, a whole number for a float, each found by its name"
+        );
+        assert_eq!(
+            event(&ev, "Choice").params,
+            Some(ps(&[("GameDataName", P::S("Test.Other".to_owned())), ("Index", P::I(-1))])),
+            "a switch's query's"
+        );
+        assert_eq!(
+            event(&ev, "Call").params,
+            Some(ps(&[
+                ("ActorName", P::S("Item_New".to_owned())),
+                ("Count", P::I(3)),
+                ("Who", P::Arg("Giver".to_owned()))
+            ])),
+            "a subflow's, its argument kept"
+        );
+        for (a, b) in old.iter().zip(&ev) {
+            assert_eq!(
+                (&a.name, a.kind, a.actor, a.verb, a.next, &a.cases, &a.forks, a.join),
+                (&b.name, b.kind, b.actor, b.verb, b.next, &b.cases, &b.forks, b.join),
+                "the event {} is as it was but for its params",
+                a.name
+            );
+            if !["End0", "Choice", "Call"].contains(&a.name.as_str()) {
+                assert_eq!(a.params, b.params, "{}'s params are its own", a.name);
+            }
+        }
+        // the file: the game's bytes kept but the header and the events' pointer, every old pointer kept; each new
+        // container's DIC the old one, and the items not set the old ones
+        let (old_at, old_ptrs) = relt(&flow);
+        let (new_at, new_ptrs) = relt(&made);
+        let fc = r64(&flow, r64(&flow, 0x28) as usize) as usize;
+        let allowed: BTreeSet<usize> = (0x18..0x20).chain(fc + 0x30..fc + 0x38).collect();
+        let changed: Vec<usize> = (0..old_at).filter(|&i| flow[i] != made[i] && !allowed.contains(&i)).collect();
+        assert!(changed.is_empty(), "only the header and the events' pointer change: {changed:x?}");
+        assert!(old_ptrs.is_subset(&new_ptrs) && new_ptrs.iter().all(|p| p + 8 <= new_at));
+        let events_at = r64(&made, fc + 0x30) as usize;
+        for (i, kept) in [(6, vec![]), (5, vec![1]), (8, vec![2])] {
+            let ((dic0, items0), (dic1, items1)) = (container_of(&flow, i), container_of(&made, i));
+            assert_eq!(dic1, dic0, "the event {i}'s names are the game's DIC");
+            assert!(items1.iter().all(|&x| x != 0));
+            for k in 0..items0.len() {
+                assert_eq!(items1[k] == items0[k], kept.contains(&k), "the event {i}'s item {k}: kept or new");
+            }
+            assert!(new_ptrs.contains(&(events_at + i * ES + 0x10)), "its params pointer is relocated");
+            let c = r64(&made, events_at + i * ES + 0x10) as usize;
+            assert!(c >= old_at && new_ptrs.contains(&(c + 8)), "the container after the data, its DIC relocated");
+            assert!((0..items1.len()).all(|k| new_ptrs.contains(&(c + 16 + 8 * k))), "its items relocated");
+        }
+    }
+
+    #[test]
+    fn a_params_op_is_refused_for_an_event_or_param_the_flow_lacks_or_a_value_of_another_type() {
+        let p = patch(
+            r#"{"op": "params", "event": "Nope", "set": {"Frames": 1}},
+               {"op": "params", "event": "Fork", "set": {"Frames": 1}},
+               {"op": "params", "event": "Start", "set": {"Frames": 1}},
+               {"op": "params", "event": "End0", "set": {"Frame": 1}},
+               {"op": "params", "event": "End0", "set": {"Frames": 1.5}},
+               {"op": "params", "event": "End0", "set": {"IsWaitEnd": 1}},
+               {"op": "params", "event": "Choice", "set": {"GameDataName": true}},
+               {"op": "params", "event": "Call", "set": {"Who": "Other"}},
+               {"op": "params", "event": "End0", "set": {"Note": "half", "Frames": true}},
+               {"op": "action", "id": "New", "actor": "EventSystemActor", "action": "EventWait", "params": {"Frames": 1}},
+               {"op": "params", "event": "New", "set": {"Frames": 2}},
+               {"op": "params", "event": "End0", "set": {"Rate": 3}}"#,
+        );
+        let out = apply(&made_up_flow(), &[PatchUse { patch: &p, layer: 1 }], &names);
+        let why: Vec<(usize, &str)> = out.failures.iter().map(|f| (f.op, f.why.as_str())).collect();
+        let want = [
+            (0, "the flow has no event \"Nope\" (event)"),
+            (1, "the event \"Fork\" is a fork or a join: it has no params"),
+            (2, "the event \"Start\" has no params (\"Frames\" is set)"),
+            (3, "the event \"End0\" has no param \"Frame\" (its params: Frames, IsWaitEnd, Rate, Note)"),
+            (
+                4,
+                "the event \"End0\"'s param \"Frames\" is an int (a whole number), not a number written with a fraction or an exponent",
+            ),
+            (5, "the event \"End0\"'s param \"IsWaitEnd\" is a bool (true or false), not a whole number"),
+            (6, "the event \"Choice\"'s param \"GameDataName\" is text, not a bool"),
+            (
+                7,
+                "the event \"Call\"'s param \"Who\" is an argument (the value its flow is called with): only a bool, an \
+                 int, a float or text is set",
+            ),
+            (8, "the event \"End0\"'s param \"Frames\" is an int (a whole number), not a bool"),
+            (10, "\"New\" is an event of this patch: an action op gives its params itself"),
+        ];
+        assert_eq!(why, want);
+        assert_eq!(out.applied, 2, "the action, and the float set by a whole number");
+        let (ev, _) = events(&out.flow.unwrap());
+        assert_eq!(
+            event(&ev, "End0").params,
+            Some(ps(&[
+                ("Frames", P::I(30)),
+                ("IsWaitEnd", P::B(false)),
+                ("Rate", P::F(3.0)),
+                ("Note", P::S("old".to_owned()))
+            ])),
+            "an op refused sets none of its params"
+        );
+        assert_eq!(event(&ev, "Call").params.as_ref().map(|p| &p["Who"]), Some(&P::Arg("Giver".to_owned())));
+    }
+
+    #[test]
+    fn two_mods_params_in_order_the_later_over_the_earlier_one_param_set_twice_a_conflict() {
+        let a = patch(
+            r#"{"op": "action", "id": "Extra", "actor": "EventSystemActor", "action": "EventWait",
+                "params": {"Frames": 1}, "next": "End1"},
+               {"op": "params", "event": "End0", "set": {"Frames": 40, "Note": "same", "Rate": 2}},
+               {"op": "params", "event": "Call", "set": {"Count": 2}}"#,
+        );
+        let b = patch(
+            r#"{"op": "params", "event": "End0", "set": {"Frames": 50, "Note": "same", "Rate": 2.0}},
+               {"op": "params", "event": "modA.Extra", "set": {"Frames": 7}},
+               {"op": "branch", "id": "Check", "before": "End0", "flag": "B.Flag", "then": "End1"},
+               {"op": "params", "event": "Call", "set": {"ActorName": "Item_B"}}"#,
+        );
+        let uses = [PatchUse { patch: &a, layer: 1 }, PatchUse { patch: &b, layer: 2 }];
+        let out = apply(&made_up_flow(), &uses, &names);
+        assert_eq!((out.applied, out.failures.len()), (3 + 4, 0), "{:?}", out.failures);
+        assert_eq!(
+            conflicts(&uses),
+            [crate::patch::Conflict { path: "End0/Frames".to_owned(), loser: 0, winner: 1 }],
+            "the same value twice is no conflict (2 and 2.0 for a float), nor two params of one event"
+        );
+        let made = out.flow.unwrap();
+        let (ev, _) = events(&made);
+        let end0 = event(&ev, "End0").params.clone().unwrap();
+        assert_eq!((&end0["Frames"], &end0["Note"]), (&P::I(50), &P::S("same".to_owned())), "the later mod's");
+        assert_eq!(
+            event(&ev, "modA.Extra").params,
+            Some(ps(&[("Frames", P::I(7))])),
+            "another mod's event, by its name"
+        );
+        assert_eq!(
+            event(&ev, "Call").params,
+            Some(ps(&[
+                ("ActorName", P::S("Item_B".to_owned())),
+                ("Count", P::I(2)),
+                ("Who", P::Arg("Giver".to_owned()))
+            ])),
+            "each mod's params of one event both kept"
+        );
+        assert_eq!(event(&ev, "modB.Check").cases[&1], event_index(&ev, "End0"), "a check before an event set");
+        // (the written flow read again as the game's: a third patch on it sets and reads what the two left)
+        let c = patch(r#"{"op": "params", "event": "End0", "set": {"Rate": 0.25}}"#);
+        let again = apply(&made, &[PatchUse { patch: &c, layer: 3 }], &names);
+        assert_eq!(again.applied, 1, "{:?}", again.failures);
+        let (ev, _) = events(&again.flow.unwrap());
+        let end0 = event(&ev, "End0").params.clone().unwrap();
+        assert_eq!((&end0["Frames"], &end0["Rate"]), (&P::I(50), &P::F(0.25)));
+    }
+    fn event_index(ev: &[E], n: &str) -> u16 {
+        u16_of(ev.iter().position(|e| e.name == n).unwrap())
     }
 
     #[test]
@@ -1982,7 +2454,10 @@ pub(crate) mod tests {
             "{PATCH_A},{}",
             r#"{"op": "branch", "id": "L1", "before": "Choice", "flag": "Test.F", "then": "Join"},
                {"op": "branch", "id": "L2", "before": "End0", "flag": "Test.F", "then": "Fork"},
-               {"op": "branch", "id": "L3", "before": "A", "flag": "Test.G", "then": "Choice"}"#
+               {"op": "branch", "id": "L3", "before": "A", "flag": "Test.G", "then": "Choice"},
+               {"op": "params", "event": "End0", "set": {"Frames": 2, "Note": "x", "Rate": 0.5, "IsWaitEnd": true}},
+               {"op": "params", "event": "Choice", "set": {"GameDataName": "Test.G"}},
+               {"op": "params", "event": "Call", "set": {"ActorName": "Item_X", "Count": 9}}"#
         ));
         let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
         let mut rand = || {

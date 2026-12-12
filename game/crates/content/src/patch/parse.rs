@@ -457,20 +457,53 @@ fn flow_name(o: &Value, key: &str) -> bool {
     o.get(key).and_then(Value::as_str).is_some_and(|s| name_ok(s, KEY_MAX))
 }
 
-/// A flow op ([`crate::evfl`]): its keys, and each one's type and text, checked; its id is its path. What the flow has
-/// (its events, actors, actions) is checked as it is applied.
+/// A flow op's params, as an `action` op gives them or a `params` op sets them (`what`: "an action op's params", "a
+/// params op's \"set\""): at most 32, each named, a bool, a number (a whole one fits 32 bits) or text; `least` of them
+/// at least.
+fn flow_params(v: &Value, what: &str, least: usize) -> Result<(), Why> {
+    let size = || {
+        let n = if least == 0 { "at most 32".to_owned() } else { format!("{least} to 32") };
+        format!("{what} is an object of {n} values")
+    };
+    let Value::Obj(m) = v else { return Err(size()) };
+    if m.len() < least || m.len() > 32 {
+        return Err(size());
+    }
+    for (k, v) in m {
+        let fits = match v {
+            Value::Bool(_) | Value::Str(_) => true,
+            Value::Num(n) => n.int.is_none() || (-2_147_483_648.0..=2_147_483_647.0).contains(&n.value),
+            _ => false,
+        };
+        if !name_ok(k, KEY_MAX) || !fits {
+            return Err(format!(
+                "{what} are named, each a bool, a number (a whole one fits 32 bits) or text: \"{}\" is not",
+                cut(k, 60)
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// A flow op ([`crate::evfl`]): its keys, and each one's type and text, checked; its id is its path (a params op's:
+/// the event it changes). What the flow has (its events, actors, actions, an event's params) is checked as it is
+/// applied.
 fn read_flow_op(o: &Value) -> Result<PatchOp, Why> {
     keys_only(
         o,
-        &["op", "id", "actor", "action", "params", "next", "before", "flag", "then"],
-        "op, id, actor, action, params, next, before, flag, then",
+        &["op", "id", "actor", "action", "params", "next", "before", "flag", "then", "event", "set"],
+        "op, id, actor, action, params, next, before, flag, then, event, set",
     )?;
     let action = match o.get("op").and_then(Value::as_str) {
         Some("action") => true,
         Some("branch") => false,
+        Some("params") => return read_params_op(o),
         _ => {
-            return Err("a flow op is \"action\" (a new action event) or \"branch\" (a flag checked before an event)"
-                .to_owned());
+            return Err(
+                "a flow op is \"action\" (a new action event), \"branch\" (a flag checked before an event) or \
+                        \"params\" (an event's params changed)"
+                    .to_owned(),
+            );
         }
     };
     let id = match o.get("id").and_then(Value::as_str) {
@@ -483,9 +516,9 @@ fn read_flow_op(o: &Value) -> Result<PatchOp, Why> {
         }
     };
     let (others, kind): (&[&str], &str) = if action {
-        (&["before", "flag", "then"], "n action")
+        (&["before", "flag", "then", "event", "set"], "n action")
     } else {
-        (&["actor", "action", "params", "next"], " branch")
+        (&["actor", "action", "params", "next", "event", "set"], " branch")
     };
     if let Some(other) = others.iter().find(|k| o.get(k).is_some()) {
         return Err(format!("a{kind} op has no \"{other}\""));
@@ -498,26 +531,7 @@ fn read_flow_op(o: &Value) -> Result<PatchOp, Why> {
             return Err("an action op's \"next\" is an event's name or an id (text)".to_owned());
         }
         if let Some(params) = o.get("params") {
-            let Value::Obj(m) = params else {
-                return Err("an action op's \"params\" is an object of at most 32 values".to_owned());
-            };
-            if m.len() > 32 {
-                return Err("an action op's \"params\" is an object of at most 32 values".to_owned());
-            }
-            for (k, v) in m {
-                let fits = match v {
-                    Value::Bool(_) | Value::Str(_) => true,
-                    Value::Num(n) => n.int.is_none() || (-2_147_483_648.0..=2_147_483_647.0).contains(&n.value),
-                    _ => false,
-                };
-                if !name_ok(k, KEY_MAX) || !fits {
-                    return Err(format!(
-                        "an action op's params are named, each a bool, a number (a whole one fits 32 bits) or text: \
-                         \"{}\" is not",
-                        cut(k, 60)
-                    ));
-                }
-            }
+            flow_params(params, "an action op's params", 0)?;
         }
     } else if !flow_name(o, "before") || !flow_name(o, "then") || !flow_name(o, "flag") {
         return Err(
@@ -528,6 +542,25 @@ fn read_flow_op(o: &Value) -> Result<PatchOp, Why> {
     let mut op = new_op(OpKind::Add);
     set_value(&mut op, o);
     key_path(&mut op, id, None)?;
+    Ok(op)
+}
+
+/// A params op: an event of the flow (an action, a switch, a subflow) by its name, and the values `set` gives some of
+/// its params. It adds no event, so it has no id; its path is the event's name.
+fn read_params_op(o: &Value) -> Result<PatchOp, Why> {
+    if let Some(other) =
+        ["id", "actor", "action", "params", "next", "before", "flag", "then"].iter().find(|k| o.get(k).is_some())
+    {
+        return Err(format!("a params op has no \"{other}\""));
+    }
+    if !flow_name(o, "event") {
+        return Err("a params op names its \"event\", as the flow names it (text)".to_owned());
+    }
+    flow_params(o.get("set").unwrap_or(&Value::Null), "a params op's \"set\"", 1)?;
+    let event = o.get("event").and_then(Value::as_str).unwrap_or_default();
+    let mut op = new_op(OpKind::Set);
+    set_value(&mut op, o);
+    key_path(&mut op, event, None)?;
     Ok(op)
 }
 
@@ -874,6 +907,35 @@ mod tests {
         assert!(p.ops[2].value.is_none());
         assert_eq!(p.ops[3].value_type, Some(kind::FLOAT));
         assert_eq!(p.ops[0].value, Some(Json::Number(12.0)));
+    }
+
+    #[test]
+    fn reads_a_params_op_by_its_event_and_refuses_one_without_its_values() {
+        let p = parse(
+            br#"{"target": "Event/EventFlow/A.bfevfl.zs", "flow": [
+              {"op": "params", "event": "Event171", "set": {"ActorName": "Item_B", "Count": 2, "On": true, "Rate": 0.5}}]}"#,
+        )
+        .unwrap();
+        assert_eq!((p.kind, p.ops[0].op), (PatchKind::Flow, OpKind::Set));
+        assert_eq!((p.ops[0].key.as_deref(), p.ops[0].path.as_str()), (Some("Event171"), "Event171"), "its event");
+        let flow = |op: &str| err(&format!(r#"{{"target": "a", "flow": [{op}]}}"#));
+        for (op, why) in [
+            (r#"{"op": "params", "event": "E", "set": {"N": 1}, "before": "X"}"#, "a params op has no \"before\""),
+            (r#"{"op": "params", "event": 3, "set": {"N": 1}}"#, "a params op names its \"event\""),
+            (r#"{"op": "params", "event": "E", "set": [1]}"#, "a params op's \"set\" is an object of 1 to 32 values"),
+            (r#"{"op": "params", "event": "E", "set": {"N": [1]}}"#, "\"N\" is not"),
+            (r#"{"op": "params", "event": "E", "set": {"N": null}}"#, "\"N\" is not"),
+            (r#"{"op": "params", "event": "E", "set": {"N": 4294967296}}"#, "a whole one fits 32 bits"),
+            (
+                r#"{"op": "branch", "id": "A", "before": "T", "flag": "X", "then": "B", "event": "E"}"#,
+                "a branch op has no \"event\"",
+            ),
+        ] {
+            assert!(flow(op).contains(why), "{op}: {}", flow(op));
+        }
+        let many: Vec<String> = (0..33).map(|i| format!(r#""P{i}": {i}"#)).collect();
+        let op = format!(r#"{{"op": "params", "event": "E", "set": {{{}}}}}"#, many.join(", "));
+        assert!(flow(&op).contains("1 to 32 values"), "{}", flow(&op));
     }
 
     #[test]

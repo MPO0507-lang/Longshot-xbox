@@ -67,7 +67,10 @@ pub(crate) mod value;
 
 pub use apply::apply;
 
+use std::collections::BTreeMap;
+
 use crate::json::Json;
+use value::Value;
 
 /// Bytes of a patch file: it must be shorter than this.
 pub const MAX: usize = 1 << 20;
@@ -405,7 +408,12 @@ pub fn conflicts(uses: &[PatchUse<'_>]) -> Vec<Conflict> {
                 continue;
             }
             let (a, b) = (uses[i].patch, uses[j].patch);
-            // (flow patches never conflict: each mod's new events are its own, named after it)
+            // (flow patches' new events never conflict: each mod's are its own, named after it; two params ops that
+            // set one param of one event to different values do)
+            if a.kind == PatchKind::Flow && b.kind == PatchKind::Flow {
+                flow_conflicts(a, b, i, j, &mut out);
+                continue;
+            }
             if a.kind == PatchKind::Flow
                 || a.kind != b.kind
                 || matches!((&a.file, &b.file), (Some(x), Some(y)) if x != y)
@@ -443,6 +451,41 @@ pub fn conflicts(uses: &[PatchUse<'_>]) -> Vec<Conflict> {
 /// `a`'s path is `b`'s or one of its parents.
 fn prefix_of(a: &PatchOp, b: &PatchOp) -> bool {
     a.parts.len() <= b.parts.len() && a.parts.iter().zip(&b.parts).all(|(x, y)| x == y)
+}
+
+/// Two flow patches' params ops that set one param of one event (by its name in the flow) to different values: each
+/// a conflict, its path `<event>/<param>`.
+fn flow_conflicts(a: &Patch, b: &Patch, i: usize, j: usize, out: &mut Vec<Conflict>) {
+    let sets = |p: &'_ Patch| -> Vec<(String, String, Value)> {
+        p.ops
+            .iter()
+            .filter(|o| o.raw.as_ref().and_then(|r| r.get("op")).and_then(Value::as_str) == Some("params"))
+            .filter_map(|o| Some((o.key.clone()?, o.raw.as_ref()?.get("set")?.clone())))
+            .flat_map(|(event, set)| match set {
+                Value::Obj(m) => m.into_iter().map(|(k, v)| (event.clone(), k, v)).collect(),
+                _ => Vec::new(),
+            })
+            .collect()
+    };
+    // (a patch's later op sets over its earlier one: each patch's last value of a param is the one it leaves)
+    let last = |v: Vec<(String, String, Value)>| -> BTreeMap<(String, String), Value> {
+        v.into_iter().map(|(e, k, v)| ((e, k), v)).collect()
+    };
+    let (x, y) = (last(sets(a)), last(sets(b)));
+    for ((event, param), v) in &x {
+        // (a number by the f32 it is written as: 2 and 2.0 set a float param alike)
+        #[allow(clippy::cast_possible_truncation)]
+        let same = |a: &Value, b: &Value| match (a, b) {
+            (Value::Num(x), Value::Num(y)) => (x.value as f32).to_bits() == (y.value as f32).to_bits(),
+            _ => a == b,
+        };
+        if y.get(&(event.clone(), param.clone())).is_some_and(|w| !same(w, v)) {
+            let path = format!("{event}/{param}");
+            if !out.iter().any(|c| c.loser == i && c.winner == j && c.path == path) {
+                out.push(Conflict { path, loser: i, winner: j });
+            }
+        }
+    }
 }
 
 /// An add at an array's end (a keys op whose last part is `-`).
