@@ -526,7 +526,7 @@ static int save_copy(const char *from, const char *to, int replace, int flush) {
     if (ok && flush && !FlushFileBuffers(out)) ok = 0;
     if (out != INVALID_HANDLE_VALUE && !CloseHandle(out)) ok = 0;
     if (!CloseHandle(in)) ok = 0;
-    if (!ok && out != INVALID_HANDLE_VALUE && !replace && !DeleteFileA(to))
+    if (!ok && out != INVALID_HANDLE_VALUE && (!replace || flush) && !DeleteFileA(to))
         hos_log("fs: save: could not remove incomplete copy: %s", to);
     return ok;
 }
@@ -688,7 +688,9 @@ static SaveOp *save_op(SavePlan *p, char kind, const char *rel) {
     p->last = o;
     return o;
 }
-/* (flat staging stays on C's drive and works before a new parent exists, or when a file becomes a folder) */
+/* (a staging file of an earlier run that died before its cleanup is written over: no journal is pending here, as a mount
+   waits for recovery, so a stale one is no one's, and refusing it failed every Commit after)
+   (flat staging stays on C's drive and works before a new parent exists, or when a file becomes a folder) */
 static int save_stage_path(char *out, Save *s, unsigned index) {
     char name[64];
     snprintf(name, sizeof name, "%u.longshot-new", index);
@@ -777,7 +779,7 @@ static int save_plan_path(SavePlan *p, const char *rel, int tree) {
     for (SaveOp *o = p->first; o; o = o->next) if (o->kind == 'R' && !strcmp(o->path, rel)) return 1;
     SaveOp *o = save_op(p, 'R', rel);
     char stage[HOS_FS_PATH];
-    if (!o || !save_stage_path(stage, s, o->index) || !save_copy(w, stage, 0, 1)) return 0;
+    if (!o || !save_stage_path(stage, s, o->index) || !save_copy(w, stage, 1, 1)) return 0;
     o->staged = 1;
     p->files++;
     return 1;
