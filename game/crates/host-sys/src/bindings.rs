@@ -60,8 +60,10 @@ pub const SPRINT: i32 = 31;
 
 /// The gamepad's inputs a control can take (`HOS_PAD_N`): 0 to `PAD_N - 1`.
 pub const PAD_N: i32 = 21;
-/// The first paddle (`HOS_PAD_RPADDLE1`): from it, the inputs are named alike on every controller.
+/// The first paddle (`HOS_PAD_RPADDLE1`): from it, the inputs are named alike on every controller but the Switch's.
 const PADDLE: i32 = 17;
+/// The Switch's prompts (`HOS_PROMPT_SWITCH`).
+const PROMPT_SWITCH: i32 = 0;
 /// The keyboard's prompts (`HOS_PROMPT_KEYBOARD`): no controller of its own.
 const PROMPT_KEYBOARD: i32 = 5;
 
@@ -303,6 +305,8 @@ pub fn prompt_face(prompts: i64) -> i32 {
 #[must_use]
 pub fn pad_name(code: i32, face: i32) -> &'static str {
     const PADDLES: [&str; 4] = ["R4", "L4", "R5", "L5"];
+    // (a Switch 2 Pro Controller's back buttons, as the Controller menu button row names them; it has no second pair)
+    const SWITCH_PADDLES: [&str; 4] = ["GR", "GL", "R5", "L5"];
     const BY: [[&str; 17]; 6] = [
         [
             "Bottom button",
@@ -423,7 +427,8 @@ pub fn pad_name(code: i32, face: i32) -> &'static str {
         return "None";
     }
     if code >= PADDLE {
-        return usize::try_from(code - PADDLE).ok().and_then(|i| PADDLES.get(i)).copied().unwrap_or("None");
+        let names = if face == PROMPT_SWITCH { SWITCH_PADDLES } else { PADDLES };
+        return usize::try_from(code - PADDLE).ok().and_then(|i| names.get(i)).copied().unwrap_or("None");
     }
     let row = if (0..PROMPT_KEYBOARD).contains(&face) { usize::try_from(face + 1).unwrap_or(0) } else { 0 };
     usize::try_from(code).ok().and_then(|i| BY[row].get(i)).copied().unwrap_or("None")
