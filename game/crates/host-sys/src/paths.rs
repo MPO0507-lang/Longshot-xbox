@@ -92,8 +92,9 @@ pub fn options_file() -> Option<PathBuf> {
 
 /// A switch's byte that the lifted code reads (a native area's `hos_native_<area>`), bound to the A/B within a run
 /// (`HOS_AB`): when the A/B names this switch, the host writes the byte at each change of side, its value now on side 0
-/// (and in the warm-up), on side 1 0 for an A/B value of 0, else 1. Bind it once, before the game's threads start, with
-/// the byte at its normal value; nothing is asked per call. `false`: no room left (the host binds 8).
+/// (and in the warm-up), on side 1 0 for an A/B value of 0, else 1. Bind the byte with its normal value.
+/// The host serializes registrations and side changes. Rebinding the same name and byte keeps its normal value.
+/// Returns `false` if the table is full (8 bytes) or the byte already belongs to another switch.
 pub fn ab_bind(name: &'static core::ffi::CStr, byte: &'static core::sync::atomic::AtomicU8) -> bool {
     #[cfg(not(feature = "fake"))]
     {

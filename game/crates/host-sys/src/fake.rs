@@ -580,6 +580,9 @@ pub fn set_ab(name: &str, value: Option<i32>) {
 pub(crate) fn ab_bind(name: &core::ffi::CStr, byte: &'static core::sync::atomic::AtomicU8) -> bool {
     let name = name.to_string_lossy().into_owned();
     with(|h| {
+        if let Some((old, _, _)) = h.ab_bytes.iter().find(|(_, other, _)| core::ptr::eq(*other, byte)) {
+            return old == &name;
+        }
         if h.ab_bytes.len() == 8 {
             return false;
         }
