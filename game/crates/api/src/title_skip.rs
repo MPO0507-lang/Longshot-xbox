@@ -976,6 +976,30 @@ mod tests {
     }
 
     /// A new game needs no save and wins over the save's skip asked after it; one a run.
+    /// A new game is no slot asked for: `served` leaves the game's own graph to a slot asked for (the title's button
+    /// wait answers that one), and a new game has no slot and is not the automatic start either. Its graph is read
+    /// and changed all the same: left to the title's wait, the title screen would show.
+    #[test]
+    fn a_new_game_s_title_graph_is_taken_for_the_change() {
+        let _skip = SKIP_TESTS.lock().unwrap_or_else(PoisonError::into_inner);
+        reset();
+        host_sys::fake::reset();
+        new_game();
+        let read = std::cell::Cell::new(false);
+        // (no game file here: the change is refused for the graph it could not read, which says it was tried)
+        let file = served(GRAPH, || {
+            read.set(true);
+            None
+        });
+        assert!(read.get(), "the graph's source is asked for: a new game's graph is changed, not left to the title");
+        assert_eq!(file, None);
+        let skip = state();
+        assert_eq!(skip.state, TitleSkipState::Refused, "{:?}", skip.why);
+        assert!(skip.why.is_some_and(|w| w.contains("could not be read")));
+        reset();
+        host_sys::fake::reset();
+    }
+
     #[test]
     fn a_new_game_chooses_no_save_and_keeps_the_first_ask() {
         let _skip = SKIP_TESTS.lock().unwrap_or_else(PoisonError::into_inner);
