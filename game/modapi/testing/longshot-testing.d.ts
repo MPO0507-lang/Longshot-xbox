@@ -972,7 +972,9 @@ declare module "longshot/testing" {
       mapFrames?: { readonly [map: string]: { readonly location: string; readonly picture: string | null; readonly left: number;
         readonly right: number; readonly top: number; readonly bottom: number;
         /** a dungeon's floors, top to bottom (left out: none, as an area's); their pictures are shown as `picture` is */
-        readonly floors?: readonly { readonly name: string; readonly back: string | null; readonly main: string | null }[] } };
+        readonly floors?: readonly { readonly name: string; readonly back: string | null; readonly main: string | null }[];
+        /** the part of its picture the map is drawn on, in fractions of it (left out: all of it) */
+        readonly drawn?: { readonly left: number; readonly top: number; readonly right: number; readonly bottom: number } } };
       /** the map icons `<Icon mapIcon>` shows (made up: one grey, 16 x 16); another name fails */
       mapIcons?: readonly string[];
     }): this;

@@ -2825,7 +2825,10 @@ update.on(async () => {
   const f = await read.mapFrame("Meadow_Child");
   log.info(`frame ${JSON.stringify(f)} ${JSON.stringify(await read.mapFrame("Nowhere"))}`);
   const cave = await read.mapFrame("Cave");
-  log.info(`cave ${JSON.stringify(cave)}`);
+  // (two lines: one would pass a log line's length)
+  const { drawn, ...rest } = cave;
+  log.info(`drawn ${JSON.stringify(drawn)}`);
+  log.info(`cave ${JSON.stringify(rest)}`);
   mount(jsx(Box, { children: [
     jsx(Image, { map: f.picture, style: { size: { width: 200, height: 100 } } }),
     jsx(Image, { map: cave.floors[1].back }),
@@ -2840,14 +2843,18 @@ update.on(async () => {
   "frames and pictures": async (game, assert) => {
     const frame = { location: "Meadow", picture: "Meadow_Child_00", left: -100, right: 100, top: -50, bottom: 50 };
     const floors = [{ name: "1F", back: "Cave_1F_Back", main: null }, { name: "B1", back: "Cave_B1_Back", main: "Cave_B1_Main" }];
-    const cave = { location: "Cave", picture: null, left: 0, right: 30, top: 0, bottom: 10, floors };
+    const cave = { location: "Cave", picture: null, left: 0, right: 30, top: 0, bottom: 10, floors,
+      drawn: { left: 0.25, top: 0, right: 0.75, bottom: 1 } };
     game.contentData({ mapFrames: { Meadow_Child: frame, Cave: cave }, mapIcons: ["MapIconChest_00", "MapIconChest_01"] });
     game.enterMap("test-field");
     await game.waitFor(() => game.logs.some((l) => l.text.startsWith("cave ")), 60);
     await game.frames(3);
     const line = game.logs.find((l) => l.text.startsWith("frame ")).text;
-    assert.equal(line, `frame ${JSON.stringify({ ...frame, floors: [] })} null`, "an area's floors: none");
-    assert.equal(game.logs.find((l) => l.text.startsWith("cave ")).text, `cave ${JSON.stringify(cave)}`);
+    assert.equal(line, `frame ${JSON.stringify({ ...frame, floors: [], drawn: { left: 0, top: 0, right: 1, bottom: 1 } })} null`,
+      "an area's floors: none, its picture drawn on whole");
+    const { drawn, ...rest } = cave;
+    assert.equal(game.logs.find((l) => l.text.startsWith("cave ")).text, `cave ${JSON.stringify(rest)}`);
+    assert.equal(game.logs.find((l) => l.text.startsWith("drawn ")).text, `drawn ${JSON.stringify(drawn)}`, "its own drawn part");
     const map = game.ui.image("map:Meadow_Child_00");
     assert.deepEqual([map.state, map.width, map.height], ["ready", 144, 72], "72 high, its frame's proportions");
     const floor = game.ui.image("map:Cave_B1_Back");
