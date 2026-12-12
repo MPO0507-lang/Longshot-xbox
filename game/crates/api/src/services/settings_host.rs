@@ -1982,7 +1982,7 @@ impl SettingsHostApi for Services {
             // (the Controls page's Reset to defaults: the game owns the bindings)
             self.binds_moved();
             promise.resolve(Value::Bool(true));
-        } else if self.hosts().at_start.is_some_and(|a| a.reset_fog_layer(key)) {
+        } else if self.hosts().at_start.is_some_and(|a| a.reset_view_distance(key) || a.reset_fog_layer(key)) {
             self.refresh_menu_settings();
             promise.resolve(Value::Bool(true));
         } else if let Some((row, button)) = self

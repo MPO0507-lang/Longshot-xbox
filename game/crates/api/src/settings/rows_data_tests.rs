@@ -564,7 +564,7 @@ fn dlss5s_rows_hide_lock_and_show_their_preset_from_the_data() {
     a.settings.insert("sim_turf_actor_fade_start", 43);
     let p = a.ctx(0, |c| c.get("simTurf.preset"));
     assert_eq!(p, Some(Val::Int(4)));
-    assert_eq!(a.ctx(4, |c| Rule::first(&d["sim_turf_actor_preset"].text_when, c)), Some(t("Max")));
+    assert_eq!(a.ctx(4, |c| Rule::first(&d["sim_turf_actor_preset"].text_when, c)), Some(t("Extreme")));
 }
 
 /// Texts of the rows' data no strings file has yet (English until translated): every other sentence the data says is

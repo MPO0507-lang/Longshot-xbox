@@ -267,7 +267,11 @@ function ChoiceRow({ d, s, style, focus }: RowProps) {
   }
   const shown = shownOrder(d, values);   // (its declaration's order; a limit's "no limit" first)
   const index = Math.max(shown.indexOf(s.value), 0);
-  const texts = textsOf(d, values).map((text, i) => withNote(d, s, values[i]!, text));   // (Render resolution's sizes)
+  // The page's selected value reports the resolved Auto tier or Custom. Keep all other choices pickable by name.
+  const texts = textsOf(d, values).map((text, i) => {
+    const selected = d.page === "sim_turf_settings" && values[i] === s.value && s.text;
+    return withNote(d, s, values[i]!, selected || text);
+  });
   return (
     <Field label={d.label} style={style}>
       <Choice label={d.label} focusKey={d.key} autoFocus={focus} help={help} disabled={disabled}
