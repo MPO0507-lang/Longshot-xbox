@@ -137,8 +137,10 @@ static Bytes navi() {
                {"SE_Dm_Fox_Bed_02", 0xa4a6a6ef, 1, false, 0x6000}, {"SE_Fox_Emote00", 0x62e5b743, 0, false, 0},
                {"SE_Fox_Emote01", 0x5eed2725, 2, true, 0x8000}});
 }
+// (a folder name outside ASCII, made as Unicode: a narrow path is the system's code page on Windows, not UTF-8)
+#define ROMFS_NAME "romfs_\xe9\x9b\xaa"
 static fs::path romfs_made(const fs::path& tmp) {
-  const fs::path romfs = tmp / "romfs_\xe9\x9b\xaa";
+  const fs::path romfs = tmp / u8"romfs_雪";
   fs::create_directories(romfs / "Pack"), fs::create_directories(romfs / "Sound/Resource");
   const Bytes n = navi();
   Bytes samples;
@@ -157,7 +159,8 @@ static fs::path romfs_made(const fs::path& tmp) {
 }
 
 static int run(const std::string& mode, const std::string& dir) {
-  const std::string romfs = dir;
+  // (the romfs's name in UTF-8, as the game is given its folder; only the ASCII folder above it is on the command line)
+  const std::string romfs = mode == "full" ? dir + "/" ROMFS_NAME : dir;
   hos_romfs_dir = romfs.c_str();
   const Bytes n = navi();   // (the archive as the game holds it, at 0x10040 of its memory)
   memcpy(test_guest + 0x10040, n.data(), n.size());
@@ -222,10 +225,15 @@ int main(int argc, char** argv) {
   const fs::path tmp = fs::path(LS_BUILD) / "tmp" / "audio_source_load";
   fs::remove_all(tmp);
   fs::create_directories(tmp / "empty");
-  const fs::path romfs = romfs_made(tmp);
+  romfs_made(tmp);
   int bad = 0;
-  for (auto& [mode, dir] : {std::pair<std::string, fs::path>{"none", tmp / "empty"}, {"full", romfs}})
-    bad |= std::system(("\"" + std::string(argv[0]) + "\" " + mode + " \"" + dir.string() + "\"").c_str()) != 0;
+  for (auto& [mode, dir] : {std::pair<std::string, fs::path>{"none", tmp / "empty"}, {"full", tmp}}) {
+    std::string line = "\"" + std::string(argv[0]) + "\" " + mode + " \"" + dir.string() + "\"";
+#ifdef _WIN32
+    line = "\"" + line + "\"";   // (cmd /c drops the first and the last quote of a line holding more than two)
+#endif
+    bad |= std::system(line.c_str()) != 0;
+  }
   if (!bad) fs::remove_all(tmp);
   return bad;
 }
