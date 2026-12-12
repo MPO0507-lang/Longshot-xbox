@@ -62,7 +62,8 @@ pieces rather than many small ones.
 The render thread stays the one thread that runs jobs. For a big command buffer it first walks it with the state alone
 (the **part plan**): where its parts end, by `maybe_split`'s own rule (after each draw or dispatch, a part ends if the
 game's render pass is not open then and the part holds enough draws and dispatches: 32 for a submission's first part,
-then 120, then 240 and 512 with `RX_VK_PART_ADAPTIVE` on, its default; with the pass open, at 512; and where parts may
+then 120, then 240 and 512 with `RX_VK_PART_ADAPTIVE` on. The Radeon RX 580 Series on RADV defaults to off and
+keeps 120 after the first part. Other devices default to on. With the pass open the limit stays 512, and where parts may
 end only before a plain draw, at the next one rendering is not off for: a render condition, render enable off or
 rasterizer discard), and the state each part begins with (`NvnState`, the ubo generations kept beside it, and how many
 uniform updates come before it). Then one helper thread records the parts the render thread has not taken, each into a

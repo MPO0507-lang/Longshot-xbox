@@ -182,7 +182,11 @@ std::string driver_text() {
 std::string device_name_text() { return std::string(dev.props.deviceName, strnlen(dev.props.deviceName, sizeof dev.props.deviceName)); }
 
 int part_adaptive_mode() {
-    static const int base = part_adaptive_fast::parse_part_adaptive_mode(getenv("RX_VK_PART_ADAPTIVE"));
+    static const int requested = [] {
+        const char* s = getenv("RX_VK_PART_ADAPTIVE");
+        return s && *s ? part_adaptive_fast::parse_part_adaptive_mode(s) : -1;
+    }();
+    const int base = requested >= 0 ? requested : (dev.policy.fixed_parts ? 0 : 1);
     const int v = host && host->ab_value ? host->ab_value("RX_VK_PART_ADAPTIVE", base) : base;
     return std::clamp(v, 0, 2);
 }

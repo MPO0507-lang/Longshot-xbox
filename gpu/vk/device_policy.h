@@ -596,6 +596,9 @@ struct DevicePolicy {
     // RX 9070 XT the gaps between held submits let the card's clock drop (median 1715 MHz held, 2589 MHz sent at once) and
     // the frame is a quarter longer: hf48run 62 -> 81 fps with them sent at once. batch_submits. Read (vk_replay.cpp batch_on)
     bool batch_submits = false;
+    // The RX 580 on RADV runs out of work before the later 512-draw parts arrive. Keep the pass-end
+    // threshold at 120 after the short first part (vk_main.cpp part_adaptive_mode, RX_VK_PART_ADAPTIVE).
+    bool fixed_parts = false;
     // RADV and AMD RDNA 4 on AMD's proprietary driver: the software matrix multiplies' unrolled forms are tried (measured on the
     // Steam Deck and an RX 9060 XT); a test shader on the device then says which is used. RX_VK_MMA_UNROLL. Site
     // (vk_coopmat.cpp), step 7
@@ -853,6 +856,9 @@ inline DevicePolicy device_policy(const DeviceFacts& f) {
     // measured on one card
     // (corrected: GCN by the one definition, radv_gcn. To go back: f.radv() && !(f.sg32_stages == 0 && f.subgroup_size > 32))
     p.batch_submits = f.radv() && !f.radv_gcn() && !(f.rdna4() && f.discrete());
+    // Polaris cards share the PCI id. Only this model was measured.
+    p.fixed_parts = f.radv_gcn() && f.device_id == 0x67df && f.discrete() &&
+                    std::strcmp(f.device_name, "AMD Radeon RX 580 Series (RADV POLARIS10)") == 0;
     p.mma_unroll_try = f.radv() || (f.rdna4() && f.driver_id == VK_DRIVER_ID_AMD_PROPRIETARY);
     p.mma_stage_b_try = f.radv() && (f.sg32_stages & VK_SHADER_STAGE_COMPUTE_BIT);
     // 0x73ff is also used by mobile parts. Keep other models, drivers and large-BAR placements on the normal allocator.
@@ -1121,6 +1127,7 @@ template <class Line> void device_policy_log(const DevicePolicy& p, const Device
         l.flag("warp64", p.warp64);
         l.flag("mesh_shared_warp_default", p.mesh_shared_warp);
         l.flag("batch_submits", p.batch_submits, p.set(Sw::batch_submits));
+        l.flag("fixed_parts_default", p.fixed_parts);
         l.flag("mma_unroll_try", p.mma_unroll_try);
         l.flag("mma_stage_b_try", p.mma_stage_b_try);
         l.flag("cached_page_table", p.cached_page_table);
