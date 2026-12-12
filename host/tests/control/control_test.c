@@ -748,11 +748,18 @@ int main(int argc, char **argv) {
     if (!strcmp(argv[1], "-")) CHECK(argv[1] = mkdtemp(made));
 #else
     static char made[MAX_PATH];
-    if (!strcmp(argv[1], "-")) {   /* (a folder of this run's own, under the build folder's tmp/ as TempDir's) */
-        snprintf(made, sizeof made, "%s/tmp", LS_BUILD);
-        CreateDirectoryA(made, NULL);
-        snprintf(made, sizeof made, "%s/tmp/lsctl-%lu", LS_BUILD, (unsigned long)GetCurrentProcessId());
-        CHECK(CreateDirectoryA(made, NULL) || GetLastError() == ERROR_ALREADY_EXISTS);
+    if (!strcmp(argv[1], "-")) {   /* (a new folder of this run's own, as mkdtemp's, under the build folder's tmp/ as TempDir's) */
+        char tmp[MAX_PATH];
+        CHECK(snprintf(tmp, sizeof tmp, "%s/tmp", LS_BUILD) < (int)sizeof tmp);
+        CreateDirectoryA(tmp, NULL);
+        int fresh = 0;   /* (one a reused process id left behind is not this run's: the next name) */
+        for (unsigned k = 0; k < 1000 && !fresh; k++) {
+            const int n = snprintf(made, sizeof made, "%s/lsctl-%lu-%u", tmp, (unsigned long)GetCurrentProcessId(), k);
+            CHECK(n > 0 && n < (int)sizeof made);   /* (cut short, the name would not be this run's) */
+            fresh = CreateDirectoryA(made, NULL);
+            if (!fresh && GetLastError() != ERROR_ALREADY_EXISTS) break;
+        }
+        CHECK(fresh);
         argv[1] = made;
     }
 #endif
