@@ -15,6 +15,7 @@ use std::path::{Component, Path, PathBuf};
 use content::assets::{gltf, lsmesh, png};
 use serde_json::json;
 
+use super::asset::write;
 use crate::args::Args;
 use crate::cx::BuilderCx;
 use crate::error::{Error, Result};
@@ -66,8 +67,9 @@ fn external(dir: &Path, uri: &str, cap: usize) -> std::result::Result<Vec<u8>, S
 }
 
 /// A path as one name for the file it is: links and `..` followed as far as it exists, letter case dropped where the
-/// system's file names have none.
-fn same_file_key(path: &Path) -> PathBuf {
+/// system's file names have none. `None` for a `..` out of a folder that does not exist: where it leads is not known
+/// until the folder is made (only where the system does not take `..` by the path's words alone, as Windows does).
+fn same_file_key(path: &Path) -> Option<PathBuf> {
     let whole = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
     let mut tail = Vec::new();
     let mut at = whole.as_path();
@@ -80,23 +82,31 @@ fn same_file_key(path: &Path) -> PathBuf {
                 tail.push(name.to_owned());
                 at = up;
             }
-            _ => break at.to_path_buf(),
+            (Some(_), None) => return None,
+            (None, _) => break at.to_path_buf(),
         }
     };
     let key = tail.iter().rev().fold(found, |p, name| p.join(name));
-    if cfg!(any(windows, target_os = "macos")) { key.to_string_lossy().to_lowercase().into() } else { key }
+    Some(if cfg!(any(windows, target_os = "macos")) { key.to_string_lossy().to_lowercase().into() } else { key })
 }
 
-/// Refuses outputs that would write over what is read (the glTF, `read`'s files beside it) or over each other.
+/// Refuses outputs that would take the place of what is read (the glTF, `read`'s files beside it) or of each other. A
+/// hard link to one of them is another name: the write leaves the file it linked as it was ([`write`]).
 fn outputs_apart(read: &[PathBuf], mesh: &Path, image: &Path) -> Result<()> {
-    let (m, i) = (same_file_key(mesh), same_file_key(image));
+    let key = |path: &Path| {
+        same_file_key(path).ok_or_else(|| {
+            let why = "a .. out of a folder that does not exist: name it without the ..";
+            Error::Usage(format!("mod mesh: {}: {why}", path.display()))
+        })
+    };
+    let (m, i) = (key(mesh)?, key(image)?);
     if m == i {
         return Err(Error::Usage(format!("mod mesh: --out and --image are the same file ({})", mesh.display())));
     }
     for r in read {
-        let key = same_file_key(r);
+        let source = key(r)?;
         for (option, path, out) in [("--out", mesh, &m), ("--image", image, &i)] {
-            if key == *out {
+            if source == *out {
                 return Err(Error::Usage(format!(
                     "mod mesh: {} is a file the model is read from: name another with {option}",
                     path.display()
@@ -161,10 +171,7 @@ pub(crate) fn run(args: &[OsString], _cx: &BuilderCx<'_>, out: &mut Out) -> Resu
     let png = png::encode_rgba(made.image.width, made.image.height, &made.image.rgba)
         .ok_or_else(|| Error::Failed(format!("{file}: its image cannot be written")))?;
     for (path, bytes) in [(&target, &made.mesh), (&image_path, &png)] {
-        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-            std::fs::create_dir_all(parent).map_err(|e| Error::io(parent, e))?;
-        }
-        std::fs::write(path, bytes).map_err(|e| Error::io(path, e))?;
+        write(path, bytes)?;
     }
     let [x, y, z] = made.size;
     out.line(format!(
@@ -211,6 +218,12 @@ mod tests {
         assert!(outputs_apart(&read, &mesh, &dir.join("new/../tex/table_basecolor.png")).is_err(), "its texture");
         assert!(outputs_apart(&read, &dir.join("tex/../table.glb"), &image).is_err(), "the model by another path");
         assert!(outputs_apart(&read, &mesh, &dir.join("new/./table.lsmesh")).is_err(), "one file for both");
+        // (a hard link to the model as an output: the link is the new file, the model as it was)
+        let link = dir.join("link.lsmesh");
+        std::fs::hard_link(&src, &link).unwrap();
+        assert!(outputs_apart(&read, &link, &image).is_ok());
+        write(&link, b"mesh").unwrap();
+        assert_eq!((std::fs::read(&src).unwrap(), std::fs::read(&link).unwrap()), (b"glb".to_vec(), b"mesh".to_vec()));
         if cfg!(windows) {
             assert!(outputs_apart(&read, &dir.join("TABLE.GLB"), &image).is_err(), "the model in capitals");
             assert!(outputs_apart(&read, &mesh, &dir.join("NEW/Table.LSMESH")).is_err(), "one file in capitals");
