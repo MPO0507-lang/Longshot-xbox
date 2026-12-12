@@ -26,7 +26,7 @@ import { areaMap, areaPlaces, brokenWhy, catalogueNow, closeWindow, follow, here
   placeName, statesNow, textsNow, toggleMark, windowOpen } from "./shared";
 import type { AreaMap, Place } from "./shared";
 import { KIND_ICONS, SHOWS, STORY, cell, current, firstFloor, fitted, fullName, groups, headingOn, kindCount, kindOf,
-  mapAreaOf, mapIconOf, mapPoints, nextStep, onFrame, zones } from "./view";
+  mapAreaOf, mapIconOf, mapPoints, nextStep, onFrame, placesOf, zones } from "./view";
 import type { Catalogue, MapPoint, Show, State, Zone } from "./view";
 import { hideCorner, named } from "./companions";
 
@@ -531,8 +531,8 @@ function LineIcon({ c, line, st, size }: { c: Catalogue; line: number; st: State
  *  places */
 interface MapRead { key: string; map: AreaMap | null; places: ReadonlyMap<string, Place>; failed?: boolean }
 
-/** The map tab: the area's map picture drawn whole in its box (no zoom, no panning: the picture fitted, its
- *  proportions kept), a dungeon's floor over the outline of the whole dungeon; each line the list shows that has a
+/** The map tab: the area's map drawn whole in its box (no zoom, no panning: the part of the picture the map is drawn on
+ *  fills the box, its proportions kept), a dungeon's floor over the outline of the whole dungeon; each line the list shows that has a
  *  place in the area at that place, its icon telling its state as in the list; Link's arrow where he is, turned the
  *  way the camera looks; the line chosen ringed and named, in full below with its mark on the spot. The D-pad and stick
  *  move from point to point (the engine's focus, onFocus choosing it), Y marks the line chosen, L and R change floor */
@@ -566,7 +566,7 @@ function MapTab({ c, states, chosen, rows, pickRow, onPick }: { c: Catalogue; st
     if (markable < 0)
       return;
     const l = c.lines[markable];
-    const p = l.placements.map((id) => here?.places.get(id)).find((x) => x) ?? null;
+    const p = placesOf(l).map((id) => here?.places.get(id)).find((x) => x) ?? null;
     toggleMark(l.id, p, fullName(c, tx, l, named));
     setMarks((n) => n + 1);
   };
@@ -620,14 +620,14 @@ function Floors({ floors, at, onFloor }: { floors: readonly { name: string }[]; 
   );
 }
 
-/** The map's picture in the box laid out `box`, fitted whole (for a dungeon, the whole dungeon faint, then the floor's
+/** The map's picture in the box laid out `box`, its drawn part filling it (for a dungeon, the whole dungeon faint, then the floor's
  *  ground and rooms), the points over it at their places, the one chosen named, and Link */
 function MapPicture({ c, states, chosen, frame, floor, box, points, picked, onPick, marked }: { c: Catalogue; states: State[];
   chosen: string; frame: AreaMap["frame"]; floor: { back: string | null; main: string | null } | null;
   box: { width: number; height: number }; points: MapPoint[]; picked: MapPoint | undefined; onPick: (line: number) => void;
   marked: readonly number[] }): UiNode {
   const tx = textsNow();
-  const r = fitted(box.width, box.height, Math.abs((frame.right - frame.left) / (frame.bottom - frame.top)));
+  const r = fitted(box.width, box.height, Math.abs((frame.right - frame.left) / (frame.bottom - frame.top)), frame.drawn);
   const place = { left: r.x, top: r.y };
   const pictures = floor ? [frame.picture, floor.back, floor.main] : [frame.picture];
   const px = (p: { x: number; y: number }): [number, number] => [r.x + p.x * r.w, r.y + p.y * r.h];

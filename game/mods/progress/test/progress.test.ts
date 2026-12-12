@@ -8,8 +8,8 @@ import log from "longshot/log";
 import { LimitError } from "longshot";
 import { lists, text } from "longshot/progress";
 import { registry } from "longshot/mods";
-import { PlacementReads, Texts, areaOf, catalogueOf, cell, firstFloor, fitted, fullName, groups, headingOn, kindCount, kindOf,
-  mapAreaOf, mapIconOf, mapPoints, marks, nearestArea, onFrame, zones } from "../src/view";
+import { PlacementReads, Texts, areaOf, catalogueOf, cell, doorKey, firstFloor, fitted, fullName, groups, headingOn, kindCount, kindOf,
+  mapAreaOf, mapIconOf, mapPoints, marks, nearestArea, onFrame, placesOf, zones } from "../src/view";
 import type { Line, Show, State } from "../src/view";
 
 const TITLE = "Done and left";
@@ -218,8 +218,14 @@ export default {
     assert.deepEqual(onFrame(f, [-50, 0, 25]), [0.25, 0.25], "a quarter across and down");
     assert.deepEqual(mapPoints(c, [0, 1, 2, 3], (id) => at.get(id), f), [{ line: 1, x: 0.75, y: 0.25 }, { line: 0, x: 0.5, y: 0.5 }],
       "the first placement the map has, top first; off the picture or with none, no point");
-    assert.deepEqual(fitted(1000, 400, 2), { x: 100, y: 0, w: 800, h: 400 }, "contained, its proportions kept");
-    assert.deepEqual(fitted(400, 1000, 2), { x: 0, y: 400, w: 400, h: 200 });
+    const inside = cat([{ id: "heart.market.treasure_chest_game" }]), door = doorKey("Market_MiniGame_ChoiceTreasure_FirstTalk");
+    assert.deepEqual(placesOf(inside.lines[0]), [door], "a line done inside a game: its door");
+    assert.deepEqual(mapPoints(inside, [0], (id) => (id === door ? [0, 0, 0] : undefined), f), [{ line: 0, x: 0.5, y: 0.5 }],
+      "its point at the door");
+    assert.deepEqual(fitted(1000, 400, 2), { x: 124, y: 12, w: 752, h: 376 }, "contained, its proportions kept, a margin round");
+    assert.deepEqual(fitted(400, 1000, 2), { x: 12, y: 406, w: 376, h: 188 });
+    assert.deepEqual(fitted(1000, 400, 1, { left: 0.25, top: 0.25, right: 0.75, bottom: 0.75 }), { x: 124, y: -176, w: 752, h: 752 },
+      "a small map's drawn middle fills the box, the picture's empty edges past it");
     assert.ok(Math.abs(headingOn(f, 800, 400, 0, 1) + Math.PI / 2) < 1e-9, "+Z is up this picture");
     assert.ok(Math.abs(headingOn({ ...f, top: -50, bottom: 50 }, 800, 400, 0, 1) - Math.PI / 2) < 1e-9, "and down this one");
     assert.equal(firstFloor([{ name: "2F" }, { name: "1F" }, { name: "B1" }]), 1, "a dungeon opens on its 1F");

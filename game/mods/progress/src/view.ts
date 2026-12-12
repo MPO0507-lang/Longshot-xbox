@@ -265,13 +265,63 @@ export function onFrame(f: Frame, at: readonly [number, number, number]): [numbe
   return [(at[0] - f.left) / (f.right - f.left), (at[2] - f.top) / (f.bottom - f.top)];
 }
 
+/** The lines done inside a building, a game or a fairy's fountain, which have no placement on their area's map: by
+ *  line id, the facility the game's map screen shows its icon for at the door (its `MapIconFacilityAnchor`, named by
+ *  its `MapIconFacilityIsOpen`), in the area's maps */
+const DOORS: Readonly<Record<string, string>> = (() => {
+  const at: Record<string, string[]> = {
+    Market_HappyMaskShop_FirstTalk: ["trade.market.happy_mask_shop_pay_for_the_keaton_mask",
+      "trade.market.happy_mask_shop_pay_for_the_skull_mask", "trade.market.happy_mask_shop_pay_for_the_spooky_mask",
+      "trade.market.happy_mask_shop_pay_for_the_bunny_hood", "trade.market.trade_5_of_8_mask_of_truth",
+      "trade.market.trade_6_of_8_goron_mask", "trade.market.trade_7_of_8_zora_mask", "trade.market.trade_8_of_8_gerudo_mask",
+      "quest.market.happy_mask_shopkeeper"],
+    Market_MiniGame_HitTarget_FirstTalk: ["minigame.market.castle_town_shooting_gallery"],
+    Market_MiniGame_BombchuBowling_FirstTalk: ["minigame.market.bombchu_bowling_level_1",
+      "minigame.market.bombchu_bowling_level_2", "heart.market.bombchu_bowling"],
+    Market_MiniGame_ChoiceTreasure_FirstTalk: ["heart.market.treasure_chest_game"],
+    Market_DrugStore_FirstTalk: ["quest.market.potion_shop_empty_bottle"],
+    "HaveTalked_Special.Npc_Hylia_048_BottleShop_Talk_Event5": ["quest.market.the_poe_collector"],
+    GatheringTokenGold_FirstTalk: ["quest.kakariko_village.skulltula_house_10_tokens",
+      "quest.kakariko_village.skulltula_house_20_tokens", "quest.kakariko_village.skulltula_house_30_tokens",
+      "quest.kakariko_village.skulltula_house_40_tokens", "quest.kakariko_village.skulltula_house_100_tokens",
+      "heart.kakariko_village.skulltula_house"],
+    KakarikoVillage_MiniGame_HitTarget_FirstTalk: ["minigame.kakariko_village.kakariko_shooting_gallery"],
+    KakarikoVillage_ObabaShop_FirstTalk: ["trade.kakariko_village.trade_5_of_12_odd_poultice"],
+    MiniGame_Unlock_FindOutCucco: ["minigame.lon_lon_ranch.talons_super_cuccos"],
+    MiniGame_Unlock_HorseRace: ["story.lon_lon_ranch.malons_friend"],
+    "HaveTalked.Npc_Hylia_Fishman_001_Child": ["heart.lake_hylia.fishing_pond", "minigame.lake_hylia.fishing_pond_golden_scale"],
+    MiniGame_DiggingHole_MinigameIconOn: ["heart.graveyard.dampes_grave_visit"],
+    MiniGame_Diving_Mapicon: ["minigame.zora_domain.zoras_domain_diving_game"],
+    HaveTalked_Animal_Frog_Blue: ["heart.zora_river.frogs_the_six_song_chorus", "heart.zora_river.frogs_in_the_rain"],
+    MagicBean_Talked: ["bean.zora_river.magic_beans_the_bean_seller"],
+    MiniGame_HorsebackArchery_MapIcon_Flag: ["heart.gerudo_fortress.horseback_archery",
+      "minigame.gerudo_fortress.horseback_archery_quiver"],
+    LostWood_ScrubForestStage_SurfaceFairPlayed: ["minigame.lost_wood.forest_stage_skull_mask",
+      "minigame.lost_wood.forest_stage_mask_of_truth"],
+    Npc_SkullKid_Child_02_Talked: ["heart.lost_wood.skull_kids_gift", "trade.lost_wood.trade_2_of_8_skull_mask"],
+    "HavePlayedEvent.Dm_FairyFountain_Din": ["fairy.death_mountain_trail.dins_fire"],
+    "HavePlayedEvent.Dm_FairyFountain_Wisdom": ["fairy.death_mountain_crater.gift_of_doubled_magic"],
+    "HavePlayedEvent.Dm_FairyFountain_Nayru": ["fairy.desert_colossus.nayrus_love"],
+    "HavePlayedEvent.Dm_FairyFountain_Frore": ["fairy.zora_fountain.farores_wind"],
+    "HavePlayedEvent.Dm_FairyFountain_Power": ["fairy.hyrule_castle.gift_of_improved_spin", "story.hyrule_castle.to_the_great_fairy"],
+    "HavePlayedEvent.Dm_FairyFountain_Courage": ["fairy.ganon_castle.gift_of_halved_damage"],
+  };
+  return Object.fromEntries(Object.entries(at).flatMap(([door, ids]) => ids.map((id) => [id, door])));
+})();
+
+/** A facility's door in areaPlaces, by its name (DOORS) */
+export const doorKey = (name: string): string => `door:${name}`;
+
+/** The ids a line's place on the map is read by: its placements, then its facility's door (DOORS) */
+export const placesOf = (l: Line): readonly string[] => (DOORS[l.id] ? [...l.placements, doorKey(DOORS[l.id])] : l.placements);
+
 /** The points of `lines` with a placement `at` knows on the frame's picture, each at its first such placement (a Gold
- *  Skulltula has two ids, one in the map); top to bottom, then left to right */
+ *  Skulltula has two ids, one in the map), else at its facility's door; top to bottom, then left to right */
 export function mapPoints(c: Catalogue, lines: readonly number[],
   at: (id: string) => readonly [number, number, number] | undefined, f: Frame): MapPoint[] {
   const out: MapPoint[] = [];
   for (const line of lines) {
-    const p = c.lines[line].placements.map(at).find((x) => x);
+    const p = placesOf(c.lines[line]).map(at).find((x) => x);
     if (!p)
       continue;
     const [x, y] = onFrame(f, p);
@@ -287,10 +337,20 @@ export function headingOn(f: Frame, w: number, h: number, dx: number, dz: number
   return Math.atan2((dz * h) / (f.bottom - f.top), (dx * w) / (f.right - f.left));
 }
 
-/** The box a picture of `aspect` (width / height) fills when drawn whole in a box w x h, centred: an Image's "contain" */
-export function fitted(w: number, h: number, aspect: number): { x: number; y: number; w: number; h: number } {
-  const fw = Math.min(w, h * aspect), fh = fw / aspect;
-  return { x: (w - fw) / 2, y: (h - fh) / 2, w: fw, h: fh };
+/** The room left round a map in its box (pixels): its points' icons fit at its edges */
+export const MAP_MARGIN = 12;
+
+/** The part of a map picture its map is drawn on (mapFrame's `drawn`), as fractions of the picture */
+export interface Drawn { left: number; top: number; right: number; bottom: number }
+
+/** Where a picture of `aspect` (width / height) lies in a box w x h so that its part `drawn` fills the box, centred,
+ *  its proportions kept, MAP_MARGIN round it: the whole picture's box, past the box where the map is not drawn */
+export function fitted(w: number, h: number, aspect: number, drawn: Drawn = { left: 0, top: 0, right: 1, bottom: 1 }):
+  { x: number; y: number; w: number; h: number } {
+  const dw = drawn.right - drawn.left, dh = drawn.bottom - drawn.top, da = (aspect * dw) / dh;
+  const fw = Math.max(0, Math.min(w - 2 * MAP_MARGIN, (h - 2 * MAP_MARGIN) * da)), fh = fw / da;
+  const pw = fw / dw, ph = fh / dh;
+  return { x: (w - fw) / 2 - drawn.left * pw, y: (h - fh) / 2 - drawn.top * ph, w: pw, h: ph };
 }
 
 /** The floor a dungeon's map opens on: 1F (its entrance, most often), else the top one */

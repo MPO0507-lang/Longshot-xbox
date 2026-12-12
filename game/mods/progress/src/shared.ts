@@ -14,7 +14,7 @@ import { after, now } from "longshot/time";
 import { catalogue as progressCatalogue, changed, lists, states, text } from "longshot/progress";
 import log from "longshot/log";
 import { registry } from "longshot/mods";
-import { PlacementReads, STORY, Texts, areaOf, catalogueOf, mapAreaOf, nearestArea } from "./view";
+import { PlacementReads, STORY, Texts, areaOf, catalogueOf, doorKey, mapAreaOf, nearestArea } from "./view";
 import type { Catalogue, State } from "./view";
 
 let catalogue: Catalogue | null = null;
@@ -238,8 +238,8 @@ export interface Place {
 /** Each area's places of the catalogue's lines, by placement id, read once a run */
 const places = new Map<string, Promise<ReadonlyMap<string, Place>>>();
 
-/** The catalogue's placements in an area's maps (both ages' and its own name's: a line placed in either shows), by id;
- *  a read refused (the content queue full) rejects, and is asked again at the next ask */
+/** The catalogue's placements in an area's maps (both ages' and its own name's: a line placed in either shows), by id,
+ *  and its facilities' doors, by doorKey (view.ts's DOORS); a read refused (the content queue full) rejects, and is asked again at the next ask */
 export function areaPlaces(c: Catalogue, area: string): Promise<ReadonlyMap<string, Place>> {
   const of = mapAreaOf(area);
   let got = places.get(of);
@@ -250,9 +250,14 @@ export function areaPlaces(c: Catalogue, area: string): Promise<ReadonlyMap<stri
       Promise.resolve().then(() => read.placements(map)).then((list) => ({ map, list: list ?? [] })))).then((all) => {
       const got = new Map<string, Place>();
       for (const { map, list } of all)
-        for (const p of list)
-          if (wanted.has(p.id) && !got.has(p.id))
-            got.set(p.id, { at: p.position, map });
+        for (const p of list) {
+          // (a facility's door: where the map screen shows its icon)
+          const door = p.actor === "MapIconFacilityAnchor"
+            ? (p.params as { MapIconFacilityIsOpen?: unknown } | null)?.MapIconFacilityIsOpen : null;
+          const id = typeof door === "string" ? doorKey(door) : wanted.has(p.id) ? p.id : null;
+          if (id && !got.has(id))
+            got.set(id, { at: p.position, map });
+        }
       return got;
     });
     got.catch(() => places.delete(of));
