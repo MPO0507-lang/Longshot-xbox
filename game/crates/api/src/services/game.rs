@@ -958,21 +958,17 @@ mod tests {
         let s = Services::for_tests(std::sync::Arc::new(crate::disk::MemDisk::new()));
         let me = ModId::new("me/a");
         let mut h = Host(std::sync::Arc::default());
-        // (another test's run on its own thread moves the phase's thread there: made this one's again until lent)
+        // (the acquire phase's thread, as a serial site's listener is: then a visit in place; no other test sets the
+        // phase's thread between)
+        let _turn = super::super::ACQUIRE_THREAD_TESTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let added = phase::add(Phase::Acquire, 0, std::sync::Arc::new(|_: &MainThread, _| {}));
-        let mut answers = None;
-        for _ in 0..100 {
-            phase::run(Phase::Acquire, 1);
-            answers = phase::in_place(|lent| {
-                let mut cx = CallCx::on_main(lent, &me, &mut h);
-                let closed = GameApi::close_message(&s, &mut cx, &CloseMessageOptions::default());
-                let shown = GameApi::message_shown(&s, &mut cx);
-                (closed, shown)
-            });
-            if answers.is_some() {
-                break;
-            }
-        }
+        phase::run(Phase::Acquire, 1);
+        let answers = phase::in_place(|lent| {
+            let mut cx = CallCx::on_main(lent, &me, &mut h);
+            let closed = GameApi::close_message(&s, &mut cx, &CloseMessageOptions::default());
+            let shown = GameApi::message_shown(&s, &mut cx);
+            (closed, shown)
+        });
         phase::remove(added);
         let (closed, shown) = answers.expect("a visit on the acquire phase's thread");
         assert_eq!(closed.expect_err("refused in a listener").class, ErrorClass::Context);
