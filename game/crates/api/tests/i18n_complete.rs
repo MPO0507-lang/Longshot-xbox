@@ -20,7 +20,7 @@ const DEVELOPER_MODS: [&str; 3] = ["developer", "fps-counter", "mod-inspector"];
 const DEVELOPER_TABS: [&str; 2] = ["debug", "recordings"];
 
 /// Names: the same in every language.
-const NAMES: [&str; 58] = [
+const NAMES: [&str; 63] = [
     "A",
     "B",
     "X",

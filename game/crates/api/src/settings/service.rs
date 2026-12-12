@@ -48,7 +48,7 @@ use crate::value::{Json, Value};
 /// The options file's lines that are Longshot's own (its bookkeeping: the devices' ids and names, Auto (this PC)'s
 /// hardware and tuning and the memory budget, the graphics mod's hidden settings; the file's version, the controls'
 /// lines): a player's mod's setting can't be kept under one.
-pub const OWN_LINES: [&str; 17] = [
+pub const OWN_LINES: [&str; 18] = [
     "options_version",
     "memory_budget",
     "auto_for",
@@ -63,6 +63,7 @@ pub const OWN_LINES: [&str; 17] = [
     "fullscreen_monitor_name",
     "sprint_auto_bind",
     "key_layout",
+    "key_vacated",
     "mesh_shaders",
     "vram_budget",
     "toggle_set",

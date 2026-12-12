@@ -386,3 +386,40 @@ fn reset_and_sprint_follow_the_keyboard() {
     assert_eq!((t.key(MOVE_UP, 0), t.key(B, 0), t.key(SPRINT, 0)), (key(b'W'), key(b'V'), SHIFT));
     assert!((0..N).all(|i| t.is_default(i, true, false)), "Colemak's defaults, Sprint on");
 }
+
+#[test]
+fn a_default_a_layout_left_empty_comes_back_when_the_collision_goes_away() {
+    let mut t = Table::default();
+    t.set(Set::Key, X, 0, key(b'Q')); // (L's Q taken: L has no key)
+    t.set_keyboard(1, false);
+    assert_eq!(t.key(MOVE_LEFT, 0), 0, "AZERTY's Q is the player's X");
+    let kept = restarted(&t);
+    assert_eq!(kept.key(MOVE_LEFT, 0), 0, "still empty over a restart");
+    t.set_keyboard(0, false);
+    assert_eq!((t.key(MOVE_LEFT, 0), t.key(X, 0)), (key(b'A'), key(b'Q')), "QWERTY's A is free: given back");
+    let mut again = kept;
+    again.set_keyboard(0, false);
+    assert_eq!(again.key(MOVE_LEFT, 0), key(b'A'), "given back after a restart too");
+}
+
+#[test]
+fn a_slot_the_player_emptied_is_not_given_back_by_a_layout() {
+    let mut t = Table::default();
+    t.set(Set::Key, X, 0, key(b'Q'));
+    t.set_keyboard(1, false);
+    t.set(Set::Key, MOVE_LEFT, 0, key(b'G')); // (the player binds it, then clears it)
+    t.set(Set::Key, MOVE_LEFT, 0, 0);
+    t.set_keyboard(0, false);
+    assert_eq!(t.key(MOVE_LEFT, 0), 0, "the player's own empty slot stays empty");
+}
+
+#[test]
+fn b_on_v_the_player_chose_stays_on_v() {
+    let mut t = Table::default();
+    t.set(Set::Pad, SPRINT, 0, -1);
+    t.set(Set::Key, SPRINT, 0, SHIFT); // (Shift is Sprint's: B's default is V)
+    t.set(Set::Key, B, 0, key(b'V'));
+    assert_eq!(t.sprint_auto(), 0, "Sprint's layout did not put B on V");
+    t.set_keyboard(3, true);
+    assert_eq!(t.key(B, 0), key(b'V'), "the player's V stays on Dvorak");
+}
