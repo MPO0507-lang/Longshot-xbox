@@ -129,6 +129,9 @@ pub(crate) struct RulesService {
     /// The last map read out of a load: the one a load leaves.
     map_before: Option<String>,
     rewards_told: u32,
+    /// The game's actors ([`game_core::songs::actor_names`]), read at the first placement reward: `Some(None)` when
+    /// there was no table to read.
+    actors: Option<Option<Rc<Vec<Vec<u8>>>>>,
 }
 
 impl Default for RulesService {
@@ -148,6 +151,7 @@ impl Default for RulesService {
             map_published: false,
             map_before: None,
             rewards_told: 0,
+            actors: None,
         }
     }
 }
@@ -189,6 +193,26 @@ pub fn location_id(s: &str) -> Option<u64> {
 pub fn placement_id(s: &str) -> Option<u64> {
     let s = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")).unwrap_or(s);
     location_id(s)
+}
+
+/// Why a placement's reward of `item` is refused: the game's actor table has no such actor (`known`, the table's
+/// keys in byte order; `None`: no table, nothing refused). A chest given an item the game cannot make has nothing in
+/// it, and stays shut.
+fn reward_item_refused(known: Option<&[Vec<u8>]>, item: &str) -> Option<ApiError> {
+    if known?.binary_search_by(|k| k.as_slice().cmp(item.as_bytes())).is_ok() {
+        return None;
+    }
+    let why = if item.starts_with("Item_Dungeon_") {
+        format!(
+            "{item:?} is a dungeon's item by Longshot's name, which no chest can make: give it with items.grant (a \
+             chest's reward may be the game's own dungeon item, as Item_Dungeon_SmallKey)"
+        )
+    } else {
+        format!(
+            "{item:?} is not an actor of this game (its actor table) nor one a mod's content declared: a chest could not make it"
+        )
+    };
+    Some(arg(why))
 }
 
 fn item_ok(s: &str) -> bool {
@@ -320,6 +344,26 @@ impl Services {
             e.live = live;
         }
         Ok(h)
+    }
+
+    /// The game's actors, read once (at the first placement reward, the mods' content in the RomFS by then); `None`
+    /// when there is no table to read, or the RomFS is not ready (read again at the next).
+    fn game_actors(&self) -> Option<Rc<Vec<Vec<u8>>>> {
+        if let Some(a) = &self.rules.borrow().actors {
+            return a.clone();
+        }
+        if !host_sys::romfs::ready() {
+            return None;
+        }
+        let t0 = host_sys::time::now_ns();
+        let a = game_core::songs::actor_names().map(Rc::new);
+        host_sys::log::info(&format!(
+            "script runtime: rewards: the game's actors read for the rewards' items ({}, {:.1} ms)",
+            a.as_ref().map_or_else(|| "no table".to_owned(), |a| format!("{} actors", a.len())),
+            (host_sys::time::now_ns() - t0) as f64 / 1e6
+        ));
+        self.rules.borrow_mut().actors = Some(a.clone());
+        a
     }
 
     /// A rule taken out: its live key; the kind's claim given back with its last.
@@ -673,6 +717,12 @@ impl RulesRewardsApi for Services {
             let id = w.location.as_deref().and_then(location_id).ok_or_else(|| {
                 arg("a reward's where.location is a place as items.checked names it (map/id: the id 16 hex digits, not all 0), or its id alone")
             })?;
+            // (a mod's own item or actor is in no RomFS table: its content is patched in as the game loads)
+            if !self.content_declares(item)
+                && let Some(e) = reward_item_refused(self.game_actors().as_deref().map(Vec::as_slice), item)
+            {
+                return Err(e);
+            }
             Rule::Reward(Reward { id, item: ItemName::new(item) })
         };
         let place = match &r {
@@ -819,6 +869,102 @@ impl RulesBottlesApi for Services {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::call::{CallHost, HeapCharge, HeapCounter, Settlements};
+    use crate::disk::MemDisk;
+    use crate::error::ErrorClass;
+    use crate::value::{CallbackId, Value};
+    use std::sync::Arc;
+
+    struct Host(Arc<Settlements>);
+
+    impl CallHost for Host {
+        fn promise(&mut self) -> crate::call::Promise {
+            self.0.promise(1)
+        }
+        fn call_now(&mut self, _cb: CallbackId) -> ApiResult<Value> {
+            Err(ApiError::host("none"))
+        }
+        fn keep(&mut self, _cb: CallbackId) {}
+        fn release(&mut self, _cb: CallbackId) {}
+        fn charge(&mut self, bytes: usize) -> Option<HeapCharge> {
+            HeapCharge::take(&HeapCounter::new(1 << 20), bytes)
+        }
+        fn fault(&mut self, _at: &str, _what: &str) {}
+    }
+
+    /// A reward of `item` for the place `id`.
+    fn reward(id: &str, item: &str) -> RewardRule {
+        RewardRule {
+            r#where: Some(crate::bindings::RewardWhere { location: Some(id.into()), ..Default::default() }),
+            give: Some(crate::bindings::RewardGive { item: Some(item.into()), count: None }),
+        }
+    }
+
+    /// A chest rewarded with an item the game cannot make has nothing to make, and stays shut (PR 3645's run: a
+    /// made-up name, and a dungeon's item by Longshot's own name, in Kokiri Forest's chests). A placement's reward is
+    /// an item of the game's actor table (the player's RomFS, a mod's own items in it): the game's own dungeon key
+    /// is one; a made-up name, and Longshot's dungeon-item names, are not, and are refused; with no actor table to
+    /// read, nothing is refused.
+    #[test]
+    fn a_reward_by_place_is_an_actor_of_the_game() {
+        host_sys::fake::reset();
+        host_sys::fake::put_romfs(
+            "RSDB/ActorInfo.Product.100.rstbl.byml.zs",
+            &game_core::songs::fake::table(&["Item_Boomerang", "Item_Dungeon_SmallKey"]),
+        );
+        let main = MainThread::for_tests();
+        let s = Services::for_tests(Arc::new(MemDisk::new()));
+        let id = ModId::new("a/rando");
+        let mut h = Host(Arc::default());
+        let mut cx = CallCx::on_main(&main, &id, &mut h);
+        let add = |cx: &mut CallCx<'_>, item: &str| RulesRewardsApi::add(&s, cx, &reward("00a1b2c3d4e5f607", item));
+        assert!(add(&mut cx, "Item_Boomerang").is_ok());
+        assert!(add(&mut cx, "Item_Dungeon_SmallKey").is_ok(), "the game's own dungeon key");
+        let e = add(&mut cx, "Item_NoSuchThing").expect_err("a made-up item");
+        assert_eq!(e.class, ErrorClass::Argument);
+        assert!(e.message.contains("Item_NoSuchThing"), "{}", e.message);
+        let e = add(&mut cx, "Item_Dungeon_SmallKey_ForestTemple").expect_err("Longshot's name of a dungeon's key");
+        assert_eq!(e.class, ErrorClass::Argument);
+        assert!(e.message.contains("items.grant"), "{}", e.message);
+        // (an event's gift is not a chest's: unchanged)
+        let gift = RewardRule {
+            r#where: Some(crate::bindings::RewardWhere { gives: Some("Item_Bomb".into()), ..Default::default() }),
+            give: Some(crate::bindings::RewardGive { item: Some("Item_Boomerang".into()), count: None }),
+        };
+        assert!(RulesRewardsApi::add(&s, &mut cx, &gift).is_ok());
+
+        host_sys::fake::reset();
+        let s = Services::for_tests(Arc::new(MemDisk::new()));
+        let id = ModId::new("a/other");
+        let mut h = Host(Arc::default());
+        let mut cx = CallCx::on_main(&main, &id, &mut h);
+        let r = RulesRewardsApi::add(&s, &mut cx, &reward("00a1b2c3d4e5f607", "Item_NoSuchThing"));
+        assert!(r.is_ok(), "no actor table to read: nothing refused");
+    }
+
+    /// A mod's own items reach the game as patches made while it loads, not in its RomFS's actor table (PR 3645's run:
+    /// a mod's copy of the blue rupee and of the Boomerang were refused). A reward of an item or actor a mod's content
+    /// declared, by its game name, is accepted; one no mod declared still is not.
+    #[test]
+    fn a_mods_own_item_is_a_reward_by_place() {
+        host_sys::fake::reset();
+        host_sys::fake::put_romfs(
+            "RSDB/ActorInfo.Product.100.rstbl.byml.zs",
+            &game_core::songs::fake::table(&["Item_Boomerang", "Obj_Rupee_Blue"]),
+        );
+        let main = MainThread::for_tests();
+        let s = Services::for_tests(Arc::new(MemDisk::new()));
+        let mut c = content::plan::Content::new("me/items", "en");
+        let rupee = c.declare("item", br#"{"id":"Rupee7","from":"Obj_Rupee_Blue"}"#).expect("an item");
+        s.content_added(&ModId::new("me/items"), c);
+        let id = ModId::new("a/rando");
+        let mut h = Host(Arc::default());
+        let mut cx = CallCx::on_main(&main, &id, &mut h);
+        let r = RulesRewardsApi::add(&s, &mut cx, &reward("00a1b2c3d4e5f607", &rupee));
+        assert!(r.is_ok(), "{rupee}, another mod's item: {r:?}");
+        let other = rupee.replace("Rupee7", "Rupee8");
+        assert!(RulesRewardsApi::add(&s, &mut cx, &reward("00a1b2c3d4e5f607", &other)).is_err(), "{other}: no mod's");
+    }
 
     #[test]
     fn locations_and_placements_read_as_the_game_names_them() {
@@ -841,31 +987,9 @@ mod tests {
 
     // ---- several mods' rewards and prices ----
 
-    use std::sync::Arc;
-
     use crate::bindings::{PriceWhere, RewardGive, RewardWhere};
-    use crate::call::{CallHost, HeapCharge, HeapCounter, Promise, Settlements};
-    use crate::disk::MemDisk;
     use crate::manifest::{Reader, parse};
     use crate::perms::Grants;
-    use crate::value::{CallbackId, Value};
-
-    struct Host(Arc<Settlements>);
-
-    impl CallHost for Host {
-        fn promise(&mut self) -> Promise {
-            self.0.promise(1)
-        }
-        fn call_now(&mut self, _cb: CallbackId) -> ApiResult<Value> {
-            Err(ApiError::host("none"))
-        }
-        fn keep(&mut self, _cb: CallbackId) {}
-        fn release(&mut self, _cb: CallbackId) {}
-        fn charge(&mut self, bytes: usize) -> Option<HeapCharge> {
-            HeapCharge::take(&HeapCounter::new(1 << 20), bytes)
-        }
-        fn fault(&mut self, _at: &str, _what: &str) {}
-    }
 
     const A: &str = "a/chests";
     const B: &str = "b/prizes";
@@ -881,13 +1005,6 @@ mod tests {
             s.mod_starting(main, &ModId::new(id), &m, &Grants::from_names(["state.write"]), false);
         }
         s
-    }
-
-    fn drop_rule(location: &str, item: &str) -> RewardRule {
-        RewardRule {
-            r#where: Some(RewardWhere { location: Some(location.into()), ..RewardWhere::default() }),
-            give: Some(RewardGive { item: Some(item.into()), ..RewardGive::default() }),
-        }
     }
 
     fn gift_rule(gives: &str, map: Option<&str>, item: &str) -> RewardRule {
@@ -908,12 +1025,12 @@ mod tests {
         }
     }
 
-    fn reward(s: &Services, main: &MainThread, id: &str, rule: &RewardRule) -> ApiResult<Handle> {
+    fn add_reward(s: &Services, main: &MainThread, id: &str, rule: &RewardRule) -> ApiResult<Handle> {
         let (id, mut h) = (ModId::new(id), Host(Arc::default()));
         RulesRewardsApi::add(s, &mut CallCx::on_main(main, &id, &mut h), rule)
     }
 
-    fn price(s: &Services, main: &MainThread, id: &str, rule: &PriceRule) -> ApiResult<Handle> {
+    fn add_price(s: &Services, main: &MainThread, id: &str, rule: &PriceRule) -> ApiResult<Handle> {
         let (id, mut h) = (ModId::new(id), Host(Arc::default()));
         RulesPricesApi::add(s, &mut CallCx::on_main(main, &id, &mut h), rule)
     }
@@ -947,17 +1064,17 @@ mod tests {
     fn two_mods_rewarding_different_places_both_apply() {
         let main = MainThread::for_tests();
         let s = two_mods(&main);
-        reward(&s, &main, A, &drop_rule("KokiriForest/00000000000000a1", "Item_Bomb")).unwrap();
+        add_reward(&s, &main, A, &reward("KokiriForest/00000000000000a1", "Item_Bomb")).unwrap();
         // (a second mod's chest, and a minigame's prize: other places)
-        reward(&s, &main, B, &drop_rule("KokiriForest/00000000000000b2", "Item_Arrow"))
+        add_reward(&s, &main, B, &reward("KokiriForest/00000000000000b2", "Item_Arrow"))
             .expect("another mod's reward at another place");
-        reward(&s, &main, B, &gift_rule("Item_Rupee_Purple", Some("MarketTown"), "Obj_Heart_Piece"))
+        add_reward(&s, &main, B, &gift_rule("Item_Rupee_Purple", Some("MarketTown"), "Obj_Heart_Piece"))
             .expect("another mod's prize");
         assert_eq!(drops(&s), [(0xa1, "Item_Bomb".to_owned()), (0xb2, "Item_Arrow".to_owned())]);
         assert_eq!(gifts(&s), ["Obj_Heart_Piece"]);
         // (prices too: one shop's item each)
-        price(&s, &main, A, &price_rule(Some("Item_Shield_Deku"), None, 1)).unwrap();
-        price(&s, &main, B, &price_rule(Some("Item_Bomb"), Some("KokiriForest"), 2)).expect("another mod's price");
+        add_price(&s, &main, A, &price_rule(Some("Item_Shield_Deku"), None, 1)).unwrap();
+        add_price(&s, &main, B, &price_rule(Some("Item_Bomb"), Some("KokiriForest"), 2)).expect("another mod's price");
         assert_eq!(prices(&s), [1, 2]);
     }
 
@@ -965,23 +1082,23 @@ mod tests {
     fn two_mods_rewarding_one_place_the_second_is_refused_naming_both() {
         let main = MainThread::for_tests();
         let mut s = two_mods(&main);
-        reward(&s, &main, A, &drop_rule("KokiriForest/00000000000000a1", "Item_Bomb")).unwrap();
+        add_reward(&s, &main, A, &reward("KokiriForest/00000000000000a1", "Item_Bomb")).unwrap();
         // (the id alone names the same place)
-        let e = reward(&s, &main, B, &drop_rule("00000000000000a1", "Item_Arrow")).expect_err("one place, two mods");
+        let e = add_reward(&s, &main, B, &reward("00000000000000a1", "Item_Arrow")).expect_err("one place, two mods");
         assert_eq!(e.class, ErrorClass::Claim);
         assert!(e.message.contains(A) && e.message.contains(B) && e.message.contains("00000000000000a1"), "{e}");
         assert_eq!(e.fields, [Some("items.rewards".to_owned()), Some(A.to_owned())]);
         assert_eq!(drops(&s), [(0xa1, "Item_Bomb".to_owned())], "the first mod's reward kept");
 
-        reward(&s, &main, A, &gift_rule("Item_Rupee_Purple", Some("MarketTown"), "Obj_Heart_Piece")).unwrap();
-        let e = reward(&s, &main, B, &gift_rule("Item_Rupee_Purple", Some("MarketTown"), "Item_Bomb"))
+        add_reward(&s, &main, A, &gift_rule("Item_Rupee_Purple", Some("MarketTown"), "Obj_Heart_Piece")).unwrap();
+        let e = add_reward(&s, &main, B, &gift_rule("Item_Rupee_Purple", Some("MarketTown"), "Item_Bomb"))
             .expect_err("one event's give, two mods");
         assert!(e.class == ErrorClass::Claim && e.message.contains(A) && e.message.contains(B), "{e}");
         // (the same give in any map is another place: the map's wins there)
-        reward(&s, &main, B, &gift_rule("Item_Rupee_Purple", None, "Item_Bomb")).expect("a give in any map");
+        add_reward(&s, &main, B, &gift_rule("Item_Rupee_Purple", None, "Item_Bomb")).expect("a give in any map");
 
-        price(&s, &main, A, &price_rule(Some("Item_Bomb"), Some("KokiriForest"), 1)).unwrap();
-        let e = price(&s, &main, B, &price_rule(Some("Item_Bomb"), Some("KokiriForest"), 2))
+        add_price(&s, &main, A, &price_rule(Some("Item_Bomb"), Some("KokiriForest"), 1)).unwrap();
+        let e = add_price(&s, &main, B, &price_rule(Some("Item_Bomb"), Some("KokiriForest"), 2))
             .expect_err("one offer, two mods");
         assert!(e.class == ErrorClass::Claim && e.message.contains(A) && e.message.contains(B), "{e}");
         assert_eq!(e.fields[0].as_deref(), Some("items.prices"));
@@ -989,7 +1106,7 @@ mod tests {
 
         // (the first mod stopped: the place is free)
         s.mod_stopped(&main, &ModId::new(A));
-        reward(&s, &main, B, &drop_rule("00000000000000a1", "Item_Arrow")).expect("a stopped mod's place");
+        add_reward(&s, &main, B, &reward("00000000000000a1", "Item_Arrow")).expect("a stopped mod's place");
         assert_eq!(drops(&s), [(0xa1, "Item_Arrow".to_owned())]);
     }
 
@@ -997,9 +1114,9 @@ mod tests {
     fn one_mod_alone_rewards_as_before() {
         let main = MainThread::for_tests();
         let s = two_mods(&main);
-        let first = reward(&s, &main, A, &drop_rule("KokiriForest/00000000000000a1", "Item_Bomb")).unwrap();
+        let first = add_reward(&s, &main, A, &reward("KokiriForest/00000000000000a1", "Item_Bomb")).unwrap();
         assert_eq!(s.claims.borrow().holder("items.rewards"), Some(A), "the first reward takes the claim");
-        let later = reward(&s, &main, A, &drop_rule("00000000000000a1", "Item_Arrow")).unwrap();
+        let later = add_reward(&s, &main, A, &reward("00000000000000a1", "Item_Arrow")).unwrap();
         assert_eq!(drops(&s), [(0xa1, "Item_Arrow".to_owned())], "a later reward of the mod's for one place wins");
         let mut h = Host(Arc::default());
         let id = ModId::new(A);
@@ -1017,10 +1134,11 @@ mod tests {
         let s = two_mods(&main);
         // (a randomizer: its manifest's claims hold every place for it)
         s.claims.borrow_mut().declare(A, &["items.rewards".to_owned()]);
-        let e = reward(&s, &main, B, &drop_rule("00000000000000b2", "Item_Arrow")).expect_err("declared by another");
+        let e = add_reward(&s, &main, B, &reward("00000000000000b2", "Item_Arrow")).expect_err("declared by another");
         assert!(e.class == ErrorClass::Claim && e.message.contains(A), "{e}");
-        reward(&s, &main, A, &drop_rule("00000000000000a1", "Item_Bomb")).unwrap();
-        let e = reward(&s, &main, B, &gift_rule("Item_Bomb", None, "Item_Arrow")).expect_err("held by a randomizer");
+        add_reward(&s, &main, A, &reward("00000000000000a1", "Item_Bomb")).unwrap();
+        let e =
+            add_reward(&s, &main, B, &gift_rule("Item_Bomb", None, "Item_Arrow")).expect_err("held by a randomizer");
         assert!(e.class == ErrorClass::Claim && e.message.contains(A), "{e}");
         assert_eq!(drops(&s), [(0xa1, "Item_Bomb".to_owned())]);
     }

@@ -544,6 +544,14 @@ declare module "longshot/testing" {
       answer: boolean; args: { [arg: string]: number | bigint | boolean } | null; off?: true };
     /** What hooks.setValue set for a data rule site (0: off). */
     value(name: string): number;
+    /** What the calls of a function of the mod's (`[[function]]`) give back from now on: each of its `returns` by name
+     *  (0 or false when left out), and for a pointer argument given as an array, the bytes the function leaves there
+     *  (no more than the array holds: a longer answer, or one for a pointer given as an address, is not written, and
+     *  the log says so). After the first frame. */
+    answer(name: string, results: { [name: string]: number | string | boolean | number[] }): FakeSites;
+    /** The arguments of each call of the function made so far, by name (a pointer's address). A call is made at the
+     *  serial point of the frame hooks.call was called in. After the first frame. */
+    calls(name: string): { [arg: string]: number | string | boolean }[];
     /** Worker visits past the 256 a frame told: dropped. */
     readonly dropped: number;
   }
@@ -1027,11 +1035,12 @@ declare module "longshot/testing" {
     frameStats(stats: FakeStats | null): this;
     /** What the mod's last stats.frame asked for (detail null: it has not asked since the last read of this). */
     readonly frameStatsAsked: { readonly detail: StatsDetail | null; readonly render: boolean };
-    /** The title screen's list, as longshot/title-screen sees it. */
-    readonly titleScreen: {
+    /** The title screen's list, as game.titleMenu's entry sees it (Continue taken over has no fake yet). */
+    readonly titleMenu: {
       /** The list up (`false`: gone, as in play) and the mod's entry focused (it moves there, or leaves). The next
-       *  frame tells the mod (`focusChanged`); a button held then (`input.setPad`) is a press on the entry (`pressed`). */
-      list(up?: boolean, focused?: boolean): FakeGame["titleScreen"];
+       *  frame tells the mod (`entryFocusChanged`); a button held then (`input.setPad`) is a press on the entry
+       *  (`entryPressed`). */
+      list(up?: boolean, focused?: boolean): FakeGame["titleMenu"];
       /** The text the mod's entry asks the list to show; null when it has none. */
       readonly label: string | null;
       /** The logo shown in place of the game's (`setLogo`): its PNG's size; null for the game's own. */
@@ -1041,6 +1050,15 @@ declare module "longshot/testing" {
       /** The music asked for in place of the title's (`setMusic`): its file, as the mod named it; null for the game's
        *  own. The fake game plays neither, and makes no music. */
       readonly music: string | null;
+    };
+    /** (a system mod's longshot/mods-host) The menu's Mods tab as the loader gives it: `put` sets the tab from now on
+     *  (its `mods`, each `{ id, name?, enabled?, system?, required?, page?: { campaign?: { title }, ... } }`, and the
+     *  tab's other fields: modtool's testing_game/menu.rs `put` lists them), which tab() reads and stateChanged tells
+     *  while the Insert menu shows the tab (`menu.open`); `edits` is what the mod asked of the loader since the last look
+     *  ("switch <id> on", "restartToApply", ...). */
+    readonly modsTab: {
+      put(tab: { readonly mods?: readonly object[]; readonly [field: string]: unknown }): FakeGame["modsTab"];
+      edits(): string[];
     };
     /** Another mod holds a claim (null: no one). */
     claimHeldBy(claim: string, modId: string | null): this;
@@ -1311,6 +1329,8 @@ declare module "longshot/testing" {
     setGameLang(code: string): this;
     /** The texts of the buttons the mods put on the pause menu, in the page's order. */
     readonly pauseButtons: readonly string[];
+    /** The Insert menu open (`false`: closed). */
+    open(on?: boolean): this;
   }
 
   /** A test with options: where it runs (`fake: true` the fake game only, `game: true` the real game only), its timeout in

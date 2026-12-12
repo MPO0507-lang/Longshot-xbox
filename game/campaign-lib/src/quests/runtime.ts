@@ -37,7 +37,8 @@ export function stillNeeds(campaign: readonly Item[], q: Quest, step: Step, spen
   // (a map reached: Link in it now, as the game names the map he is in; a campaign map by the game map the maps mod
   // made of it)
   if (step.needs.map !== undefined && !inMap(mapNow(), step.needs.map)) return `needs Link in ${step.needs.map}`;
-  const flags = [...(stepsDone(q) === 0 ? q.requires : []), ...step.needs.flags].filter((f) => getFlag(f) === 0);
+  // (each once: a quest's first step may need the very flag the quest requires)
+  const flags = [...new Set([...(stepsDone(q) === 0 ? q.requires : []), ...step.needs.flags])].filter((f) => getFlag(f) === 0);
   if (flags.length) return `needs ${flags.join(", ")}`;
   const away = step.needs.brought.filter((c) => getFlag(broughtFlag(c)) === 0);
   if (away.length) return `needs ${away.join(", ")} brought`;
@@ -108,8 +109,10 @@ function passSteps(campaign: readonly Item[], quests: readonly Quest[]): string[
 }
 
 /** What a step done leaves: its flags set (the game's too, those its quest's file says it writes: the reader checked),
- *  its reward given. */
+ *  its reward given, and the carriables it needs brought taken as brought (gone past, it was done without them: they
+ *  are no longer out). */
 function finish(campaign: readonly Item[], step: Step): void {
+  for (const c of step.needs.brought) setFlag(broughtFlag(c), 1);
   for (const f of step.sets) setAnyFlag(f, 1);
   for (const g of step.gives) {
     if (g.item) giveItem(campaign, g.item, g.count);

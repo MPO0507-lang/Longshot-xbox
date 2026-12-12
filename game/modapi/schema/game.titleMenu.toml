@@ -1,0 +1,160 @@
+# game.titleMenu: the title screen's buttons (api::services::title_menu over game_core::title_menu), and a mod's own
+# entry in its list with the presses it gets, and the title's logo, video and music (game_core::title_menu::entry, the
+# title list's spare slot found by the menu screens' hook; api::textures, the logo a live texture replacement;
+# api::title_media, the video and music served at the title's files). The fake game: modtool testing_game
+# (game.titleMenu). A nested namespace of `game`.
+
+[namespace]
+name = "game.titleMenu"
+since = "0.1"
+doc = """The title screen's buttons: `replaceButton` takes one over, so the player's choice of it goes to the mod and \
+the game does nothing with it. The mod shows a menu of its own (a `Window` of `longshot/ui`) and, for Continue, loads \
+the save the player picks there with the handle's `load`.
+
+A mod can also have an entry of its own in the list under the game's buttons (Continue, New Game, Options), with the presses it gets while it has the focus, and the logo, video and music in place of the game's (docs/modding/title-menu.md). One mod holds those at a time: the first to set any of them, until it has removed them all or stops; meanwhile another's `setEntry`, `setLogo`, `setVideo` and `setMusic` answer false. They are apart from `replaceButton`: one mod may have Continue and another the entry. While the entry has the focus the game gets none of A, left and right: they come to the mod as `entryPressed`; with `setCapture(true)` (a choice being made on the entry) B, up and down come to it too, so the focus stays. The entry shows only while the title's list does (not while the title is skipped, nor on the file list)."""
+
+[[function]]
+name = "replaceButton"
+since = "0.1"
+permission = "ui.titlemenu"
+contexts = ["mod"]
+doc = """Takes over a button of the title screen, until it is released or the mod stops. The button looks as the \
+game's own; choosing it only fires `pressed`, and the title stays. One mod at a time has a button: a second is a \
+LimitError. Released, or with the permission taken back, the button is the game's again. With no save there is no \
+Continue, and the title is the game's."""
+params = [{ name = "button", type = "TitleButton", doc = "Which button." }]
+returns = { type = "TitleMenuButton", doc = "The button, the mod's until it is released or the mod stops." }
+throws = ["LimitError"]
+
+[[function]]
+name = "setEntry"
+since = "0.1"
+permission = "ui.titlemenu"
+contexts = ["mod"]
+doc = """Shows the mod's entry with this text, or changes its text: shown from the title list's next update. False when \
+another mod's entry holds the list's one place."""
+params = [
+  { name = "label", type = "string", doc = "Its text: 1 to 60 characters, shown as it is (no markup)." },
+]
+returns = { type = "bool", doc = "True when the entry is the mod's." }
+
+[[function]]
+name = "removeEntry"
+since = "0.1"
+permission = "ui.titlemenu"
+contexts = ["mod"]
+doc = "Removes the mod's entry (nothing when it has none). Its stop removes it too."
+
+[[function]]
+name = "setCapture"
+since = "0.1"
+permission = "ui.titlemenu"
+contexts = ["mod"]
+doc = """While true and the entry has the focus, B, up and down come to the mod too (`entryPressed`), not to the game: for \
+a choice made on the entry with left and right, which A ends and B cancels. Its focus lost (the stick moved it, the \
+title left) turns it off."""
+params = [{ name = "capture", type = "bool", doc = "On or off." }]
+
+[[function]]
+name = "entry"
+since = "0.1"
+permission = "ui.titlemenu"
+contexts = ["mod"]
+doc = "The mod's entry now, or null when it has none."
+returns = { type = "TitleEntry?", doc = "Its text, whether it shows and has the focus, and the capture." }
+
+[[function]]
+name = "setLogo"
+since = "0.1"
+permission = "ui.titlemenu"
+contexts = ["mod"]
+doc = """Shows this image in place of the game's logo, from the next frame, in every language: a PNG of the mod's own \
+folder (a path as `longshot/files` takes it: a submod with an `anchor` reads its campaign's), kept in its proportions \
+on the logo's place (padded, never stretched), at most 4096 pixels a side. The game's gold glow around its logo is left \
+out while it shows (a glow of the image's own is drawn in the image). False when another mod holds the title screen (its entry and look), or \
+when this start cannot swap the logo: its textures are found as the game starts, when a mod of the player's that lists \
+`ui.titlemenu` loads or a campaign is installed, on this build of the game."""
+params = [{ name = "image", type = "string", doc = "The PNG's path in the mod's folder." }]
+returns = { type = "bool", doc = "True when it shows from the next frame." }
+
+[[function]]
+name = "showCampaign"
+since = "0.1"
+permission = "ui.titlemenu"
+contexts = ["mod"]
+doc = """An installed campaign's own title screen, on or off, as its `[campaign.titleScreen]` declares it: its logo \
+(`setLogo`), video (`setVideo`) and music (`setMusic`), each it has. The story picker's (Longshot's system/campaigns), \
+which shows the title screen of the story played. Needs `mods.host` too (PermissionError without). False when another \
+mod holds the title screen, or the campaign declares none; a part this start cannot show (the logo, as `setLogo`'s) is \
+left as the game's, said in the log."""
+params = [{ name = "campaign", type = "string", doc = "The campaign's mod id." }]
+returns = { type = "bool", doc = "True when any of its parts is set." }
+
+[[function]]
+name = "resetLogo"
+since = "0.1"
+permission = "ui.titlemenu"
+contexts = ["mod"]
+doc = "The game's own logo again (nothing when the mod set none). Its stop does it too."
+
+[[function]]
+name = "setVideo"
+since = "0.1"
+permission = "ui.titlemenu"
+contexts = ["mod"]
+doc = """Plays this video in place of the title's, from the next time the title starts playing it (set before the \
+title shows, it is the title's from its start): a WebM of the mod's own folder (a path as `longshot/files` takes it), \
+whose video is AV1, as the game's movies are: 1920x1080 at 60 frames a second, 8-bit 4:2:0, with no sound track (the \
+music is `setMusic`'s). ArgumentError for another file (its start is checked); false when another mod holds the title \
+screen."""
+params = [{ name = "video", type = "string", doc = "The WebM's path in the mod's folder." }]
+returns = { type = "bool", doc = "True when it is the title's video from its next start." }
+
+[[function]]
+name = "resetVideo"
+since = "0.1"
+permission = "ui.titlemenu"
+contexts = ["mod"]
+doc = "The game's own video again, from the title's next start (nothing when the mod set none). Its stop does it too."
+
+[[function]]
+name = "setMusic"
+since = "0.1"
+permission = "ui.titlemenu"
+contexts = ["mod"]
+doc = """Plays this music in place of the title's, from the next time the title starts playing it: an Ogg Vorbis or \
+WAV file of the mod's own folder, at most 16 MB, made the game's own stream on the player's PC as \
+`longshot/content`'s `sound` makes one (the title's channels, 48 kHz, looping as the title's does), on a thread of its \
+own and once: the next start with the same file finds it made. Until it is made, the game's music plays (the log says \
+when it is). The title's music in this game is a 6-channel Opus stream: the file's left and right are put on its channels of \
+pan 0 and 1, the others silent, by the game's own Opus encoder (docs/modding/title-menu.md#music). False when \
+another mod holds the title screen (its entry and look), or when the file cannot be made the game's stream (the log says why)."""
+params = [{ name = "music", type = "string", doc = "The sound file's path in the mod's folder." }]
+returns = { type = "bool", doc = "True when it is being made (or found made) for the title's next start." }
+
+[[function]]
+name = "resetMusic"
+since = "0.1"
+permission = "ui.titlemenu"
+contexts = ["mod"]
+doc = "The game's own music again, from the title's next start (nothing when the mod set none). Its stop does it too."
+
+[[event]]
+name = "entryPressed"
+since = "0.1"
+permission = "ui.titlemenu"
+phase = "acquire"
+order = 38
+payload = "TitleEntryPress"
+doc = """A press on the mod's entry while it has the focus: A, left or right, and with the capture on B, up or down too. \
+Delivered at the acquire phase, after the input's events, only to the mod whose entry it is."""
+
+[[event]]
+name = "entryFocusChanged"
+since = "0.1"
+permission = "ui.titlemenu"
+phase = "acquire"
+order = 37
+payload = "TitleEntryFocus"
+doc = """The mod's entry got the focus or lost it (the focus moved, the title list left). Delivered at the acquire \
+phase, only to the mod whose entry it is."""

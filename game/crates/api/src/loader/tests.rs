@@ -5741,7 +5741,8 @@ fn campaign_with_inline(disk: &MemDisk, list: &str) {
 #[test]
 fn the_services_know_which_mods_load_from_the_content_stage() {
     let disk = Arc::new(MemDisk::new());
-    let plain = |id: &str, more: &str| format!("id = \"{id}\"\nname = \"M\"\nversion = \"1.0.0\"\napi = \"0.3\"\n{more}");
+    let plain =
+        |id: &str, more: &str| format!("id = \"{id}\"\nname = \"M\"\nversion = \"1.0.0\"\napi = \"0.3\"\n{more}");
     disk.put("/p/mods/a/on/mod.toml", plain("a/on", "dependencies = [\"? a/off\", \"? a/none\"]\n"));
     disk.put("/p/mods/a/off/mod.toml", plain("a/off", ""));
     disk.put("/p/profile.json", "{\"mods\":[{\"id\":\"a/on\"},{\"id\":\"a/off\",\"on\":false}]}");
@@ -5930,6 +5931,25 @@ fn a_campaign_s_inline_submod_never_loads_without_it() {
 }
 
 #[test]
+fn a_campaign_that_cannot_load_is_said_on_what_it_lacks_and_the_players_mods_load() {
+    let disk = Arc::new(MemDisk::new());
+    campaign_with_inline(&disk, "{\"mods\":[{\"id\":\"mooki/story\"},{\"id\":\"a/plain\"}]}");
+    // (the campaign also needs a mod that is not installed)
+    disk.put(
+        "/p/mods/mooki/story/mod.toml",
+        "id = \"mooki/story\"\nname = \"Story\"\nversion = \"1.0.0\"\napi = \"0.3\"\nsaves = \"separate\"\n\
+         dependencies = [\"mooki/story.look\", \"a/missing\"]\n[campaign]\ntitle = \"Story\"\n",
+    );
+    let mut l = Loader::new(config(&disk, &[]));
+    l.scan();
+    assert_eq!(l.campaign(), None, "no campaign is played");
+    let story = &l.rows()[l.row("mooki/story").unwrap()];
+    assert_eq!(story.reason, Some(OffReason::DependencyMissing), "{}", story.why);
+    assert!(story.why.contains("a/missing"), "said on the mod it lacks, not on its own submod: {}", story.why);
+    assert!(l.loads("a/plain"), "the game's own story: the player's mods load");
+}
+
+#[test]
 fn an_installed_copy_of_an_inline_submod_is_left_out_for_the_campaign_s() {
     let disk = Arc::new(MemDisk::new());
     campaign_with_inline(&disk, "{\"mods\":[{\"id\":\"mooki/story\"}]}");
@@ -5943,6 +5963,129 @@ fn an_installed_copy_of_an_inline_submod_is_left_out_for_the_campaign_s() {
     assert_eq!(rows.len(), 1, "one row an id");
     assert_eq!(rows[0].path, Path::new("/p/mods/mooki/story/mods/look"), "the campaign's own copy");
     assert!(l.loads("mooki/story.look"));
+}
+
+/// A campaign whose 16 submods each need every other with `~` (no order: no cycle the resolver takes off), and a
+/// library with an `anchor` none of them names: finding the library's campaign follows each mod once, not every path.
+#[test]
+fn a_librarys_campaign_is_found_through_a_dense_web_of_dependencies_at_once() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let disk = Arc::new(MemDisk::new());
+        let n = 16;
+        let ids: Vec<String> = (0..n).map(|i| format!("mooki/part{i}")).collect();
+        for (i, id) in ids.iter().enumerate() {
+            let deps: Vec<String> = ids.iter().filter(|d| *d != id).map(|d| format!("\"~{d}\"")).collect();
+            disk.put(
+                format!("/p/mods/mooki/part{i}/mod.toml"),
+                format!(
+                    "id = \"{id}\"\nname = \"Part\"\nversion = \"1.0.0\"\napi = \"0.3\"\ndependencies = [{}]\n",
+                    deps.join(", ")
+                ),
+            );
+        }
+        disk.put(
+            "/p/mods/mooki/story/mod.toml",
+            "id = \"mooki/story\"\nname = \"Story\"\nversion = \"1.0.0\"\napi = \"0.3\"\nsaves = \"separate\"\n\
+             dependencies = [\"~mooki/part0\"]\n[campaign]\ntitle = \"Story\"\n",
+        );
+        disk.put(
+            "/p/mods/mooki/lib/mod.toml",
+            "id = \"mooki/lib\"\nname = \"Lib\"\nversion = \"1.0.0\"\napi = \"0.3\"\nanchor = \"data\"\n",
+        );
+        let list: Vec<String> = ["mooki/story".to_owned(), "mooki/lib".to_owned()]
+            .into_iter()
+            .chain(ids)
+            .map(|i| format!("{{\"id\":\"{i}\"}}"))
+            .collect();
+        disk.put("/p/profile.json", format!("{{\"mods\":[{}]}}", list.join(",")));
+        let mut l = Loader::new(config(&disk, &[]));
+        l.scan();
+        assert!(l.loads("mooki/part15"), "the parts load with the campaign");
+        let lib = l.row("mooki/lib").unwrap();
+        let part = l.row("mooki/part15").unwrap();
+        let _ = tx.send((l.campaign_of(lib), l.campaign_of(part).map(|c| l.rows()[c].id.clone())));
+    });
+    let (lib, part) = rx.recv_timeout(std::time::Duration::from_secs(10)).expect("found within 10 s");
+    assert_eq!(lib, None, "no campaign names the library");
+    assert_eq!(part.as_deref(), Some("mooki/story"));
+}
+
+#[test]
+fn a_development_mod_loads_beside_the_campaign_played() {
+    let disk = Arc::new(MemDisk::new());
+    campaign_with_inline(&disk, "{\"mods\":[{\"id\":\"mooki/story\"},{\"id\":\"a/plain\"}]}");
+    disk.put("/dev/lantern/mod.toml", "id = \"me/lantern\"\nname = \"Lantern\"\nversion = \"0.1.0\"\napi = \"0.3\"\n");
+    let mut cfg = config(&disk, &[]);
+    cfg.dev_mods = vec![PathBuf::from("/dev/lantern")];
+    let mut l = Loader::new(cfg);
+    l.scan();
+    assert_eq!(l.campaign(), Some("mooki/story"));
+    let lantern = &l.rows()[l.row("me/lantern").unwrap()];
+    assert!(l.loads("me/lantern"), "not in the campaign's dependencies, and loads: {}", lantern.why);
+    assert!(!l.loads("a/plain"), "the player's other mods are still held off");
+}
+
+/// `campaign_with_inline`, and the player's own copy of `mooki/story.look` installed at its place
+/// (`mods/mooki/story.look/`), at another version than the campaign's.
+fn inline_and_installed(disk: &MemDisk, list: &str) {
+    campaign_with_inline(disk, list);
+    disk.put(
+        "/p/mods/mooki/story.look/mod.toml",
+        "id = \"mooki/story.look\"\nname = \"Look\"\nversion = \"0.2.0\"\napi = \"0.3\"\n",
+    );
+}
+
+#[test]
+fn while_the_campaign_is_played_its_inline_copy_loads_not_the_players() {
+    let disk = Arc::new(MemDisk::new());
+    inline_and_installed(&disk, "{\"mods\":[{\"id\":\"mooki/story\"},{\"id\":\"mooki/story.look\"}]}");
+    let mut l = Loader::new(config(&disk, &[]));
+    l.scan();
+    assert_eq!(l.campaign(), Some("mooki/story"));
+    assert!(l.loads("mooki/story.look"));
+    let look = &l.rows()[l.row("mooki/story.look").unwrap()];
+    assert_eq!(look.path, Path::new("/p/mods/mooki/story/mods/look"), "its files are the campaign's");
+    let v = l.manifest("mooki/story.look").unwrap().version.to_string();
+    assert_eq!(v, "0.1.0", "the campaign's copy is the one that loads, its code too");
+}
+
+#[test]
+fn outside_its_campaign_an_installed_copy_of_an_inline_submod_is_the_players_mod() {
+    let disk = Arc::new(MemDisk::new());
+    inline_and_installed(&disk, "{\"mods\":[{\"id\":\"mooki/story\",\"on\":false},{\"id\":\"mooki/story.look\"}]}");
+    let mut l = Loader::new(config(&disk, &[]));
+    l.scan();
+    assert_eq!(l.campaign(), None);
+    let look = &l.rows()[l.row("mooki/story.look").unwrap()];
+    assert!(l.loads("mooki/story.look"), "the player's own copy loads: {}", look.why);
+    assert_eq!(look.path, Path::new("/p/mods/mooki/story.look"));
+    assert_eq!(l.manifest("mooki/story.look").unwrap().version.to_string(), "0.2.0");
+}
+
+#[test]
+fn two_campaigns_may_each_hold_a_copy_of_one_inline_submod() {
+    let disk = Arc::new(MemDisk::new());
+    for (owner, title) in [("mooki/story", "Story"), ("mooki/other", "Other")] {
+        disk.put(
+            format!("/p/mods/{owner}/mod.toml"),
+            format!(
+                "id = \"{owner}\"\nname = \"{title}\"\nversion = \"1.0.0\"\napi = \"0.3\"\nsaves = \"separate\"\n\
+                 dependencies = [\"shared/look\"]\n[campaign]\ntitle = \"{title}\"\n"
+            ),
+        );
+        disk.put(
+            format!("/p/mods/{owner}/mods/look/mod.toml"),
+            "id = \"shared/look\"\nname = \"Look\"\nversion = \"0.1.0\"\napi = \"0.3\"\n",
+        );
+    }
+    disk.put("/p/profile.json", "{\"mods\":[{\"id\":\"mooki/other\"},{\"id\":\"mooki/story\",\"on\":false}]}");
+    let mut l = Loader::new(config(&disk, &[]));
+    l.scan();
+    let look = &l.rows()[l.row("shared/look").unwrap()];
+    assert_eq!(l.campaign(), Some("mooki/other"), "{}", look.why);
+    assert!(l.loads("shared/look"), "{}", look.why);
+    assert_eq!(look.path, Path::new("/p/mods/mooki/other/mods/look"), "the copy of the campaign played");
 }
 
 /// Packages held in memory: each a list of (name, text), unpacked into the test's disk.
@@ -6007,4 +6150,91 @@ fn a_campaign_package_s_inline_submods_load_from_it() {
     assert_eq!(row.inline_of.as_deref(), Some("mooki/story"));
     assert!(row.path.starts_with("/g/modcache/packages"), "read from the unpacked package: {}", row.path.display());
     assert!(l.loads("mooki/story") && l.loads("mooki/story.look"));
+}
+
+#[test]
+fn an_emulator_mods_asset_patch_is_not_served_as_a_file() {
+    // (a bare `romfs/` folder, the emulators' layout: its `.lspatch` is an asset patch, as in a manifest mod)
+    let disk = MemDisk::new();
+    disk.put("/p/mods/grass/romfs/Data/x.bin.LSPATCH", "patch");
+    disk.put("/p/mods/grass/romfs/Data/y.bin", "y");
+    // (romfslite/ under romfs/, as on the emulators; romfs_ext/'s files are no RomFS files)
+    disk.put("/p/mods/grass/romfslite/Data/y.bin", "lite");
+    disk.put("/p/mods/grass/romfslite/Data/z.bin", "z");
+    disk.put("/p/mods/grass/romfs_ext/Data/w.bin.ips", "PATCHEOF");
+    disk.put("/p/mods/grass/romfs_ext/Data/v.bin.stub", "");
+    disk.put("/p/mods/grass/romfslite/Data/x.bin.lspatch", "lite patch");
+    let sources = [LayerSource {
+        id: "local/grass".into(),
+        switched: false,
+        content: None,
+        base: Some(PathBuf::from("/p/mods/grass")),
+        language: None,
+    }];
+    let layers = content::layers::Layers::new();
+    let mut b = layers.builder();
+    let (files, n, _, _) = build_layers(&disk, Path::new("/p/modcache"), &sources, None, &mut b, None);
+    assert_eq!((files, n), (5, 1));
+    assert!(b.find(&content::layers::key("Data/x.bin.lspatch")).is_none(), "never served as a file");
+    assert!(b.find(&content::layers::key("Data/x.bin")).is_none(), "no game files read: not applied");
+    let y = b.find(&content::layers::key("Data/y.bin")).unwrap();
+    assert!(y.copies().len() == 1 && y.top().unwrap().host.ends_with("romfs/Data/y.bin"), "romfs/ over romfslite/");
+    assert!(b.find(&content::layers::key("Data/z.bin")).is_some());
+    assert!(
+        b.find(&content::layers::key("Data/w.bin.ips")).is_none()
+            && b.find(&content::layers::key("Data/w.bin")).is_none()
+    );
+}
+
+#[test]
+fn a_package_of_the_new_romfs_folders_alone_is_unpacked_for_its_files() {
+    for n in ["romfs/a.bin", "romfslite/a.bin", "romfs_ext/a.bin.ips", "romfs_ext/a.bin.stub", "patches/a.json"] {
+        assert!(package_file_served(n), "{n}");
+    }
+    for n in ["mod.toml", "src/main.ts", "romfsx/a.bin", "romfs_extra/a"] {
+        assert!(!package_file_served(n), "{n}");
+    }
+}
+
+#[test]
+fn a_layers_romfs_patch_takes_the_place_of_its_romfslite_one() {
+    let disk = MemDisk::new();
+    disk.put("/m/romfslite/Data/x.bin.lspatch", "lite");
+    disk.put("/m/romfs/Data/X.bin.LSPATCH", "romfs");
+    let layers = content::layers::Layers::new();
+    let mut b = layers.builder();
+    let mut parts = content::merge::Parts::default();
+    add_tree(&disk, &mut b, Path::new("/m/romfslite"), "", 1, 0, &mut parts);
+    add_tree(&disk, &mut b, Path::new("/m/romfs"), "", 1, 0, &mut parts);
+    assert_eq!(parts.assets.len(), 1);
+    assert!(parts.assets[0].host.ends_with("romfs/Data/X.bin.LSPATCH"));
+}
+
+/// F1 (#3774): a package whose only files are the emulators' other RomFS folders is unpacked and served.
+#[test]
+fn a_package_of_romfslite_alone_is_served() {
+    let d = scratch("package-romfslite");
+    std::fs::create_dir_all(d.join("mods")).unwrap();
+    let manifest = "id = \"a/lite\"\nname = \"a/lite\"\nversion = \"1.0.0\"\napi = \"0.3\"\n";
+    let zip = code_mods::testkit::zip_stored(&[
+        ("mod.toml", manifest.as_bytes()),
+        ("romfslite/UI/a.bin", b"lite"),
+        ("romfs_ext/UI/gone.bin.stub", b""),
+    ]);
+    std::fs::write(d.join("mods/lite.lsmod"), zip).unwrap();
+    std::fs::write(d.join("profile.json"), br#"{"v":1,"mods":[{"id":"a/lite","on":true}]}"#).unwrap();
+    let mut l = Loader::new(LoaderConfig {
+        disk: Arc::new(crate::disk::OsDisk),
+        packages: Arc::new(crate::loader::ArchivePackages),
+        game_dir: d.clone(),
+        profile: Some(d.clone()),
+        cache_dir: d.join("modcache"),
+        ..config(&Arc::new(MemDisk::new()), &[])
+    });
+    l.scan();
+    let layers = content::layers::Layers::new();
+    assert_eq!(l.publish_layers(&layers, None, None), 1, "its romfslite/ file");
+    let a = layers.live().find(&content::layers::key("UI/a.bin")).and_then(|e| e.served().map(Path::to_owned));
+    assert!(a.is_some_and(|p| p.ends_with("romfslite/UI/a.bin")));
+    std::fs::remove_dir_all(&d).unwrap();
 }

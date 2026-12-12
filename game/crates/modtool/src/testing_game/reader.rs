@@ -222,7 +222,9 @@ impl ContentReader for FakeReader {
             ReadJob::Component { actor, name } => {
                 Ok(self.lock().components.get(actor).and_then(|c| c.get(name)).map(J::to_string))
             }
-            ReadJob::Placements { map, param, actor, .. } => Ok(self.placements(map, param.as_deref(), actor.as_deref())),
+            ReadJob::Placements { map, param, actor, .. } => {
+                Ok(self.placements(map, param.as_deref(), actor.as_deref()))
+            }
         }
     }
 }
@@ -241,8 +243,12 @@ mod tests {
             {"id": "00000000000000b1", "actor": "Obj_Test_Chest", "layer": "static", "params": {"Drop__DropActor": "Item_Heart"}},
         ]}}));
         let read = |map: &str, param: Option<&str>, actor: Option<&str>| -> Option<serde_json::Value> {
-            let job =
-                ReadJob::Placements { map: map.into(), param: param.map(Into::into), actor: actor.map(Into::into), whole: false };
+            let job = ReadJob::Placements {
+                map: map.into(),
+                param: param.map(Into::into),
+                actor: actor.map(Into::into),
+                whole: false,
+            };
             r.read(&job).expect("an answer").map(|t| serde_json::from_str(&t).expect("JSON"))
         };
         assert_eq!(
