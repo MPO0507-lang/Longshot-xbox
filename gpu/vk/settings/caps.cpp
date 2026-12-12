@@ -5,6 +5,7 @@
 #include "vk_rt.h"   // (rt::scene_supported: whether the Ray tracing rows are offered)
 #include "rt_offered.h"
 #include "vk_reflex.h"   // (reflex_fg_holds_on: the NVIDIA Reflex row's hint)
+#include "vk_shader.h"   // (program_left_out_known: cached left-out network rejections)
 #include "game_upscale_policy.h"   // (shared gameplay upscaling fallback decision)
 #include "shader_recompiler/backend/spirv/mma_layout.h"   // (mma_software, mma_wmma16: Game's own fallback hint)
 
@@ -13,8 +14,8 @@ namespace mkwvk {
 namespace {
 /// A name copied into a fixed field, NUL-ended, cut at a character's end (caps_name)
 void put_name(char* out, size_t cap, const std::string& name) { caps_name(out, cap, name.c_str()); }
-/// Whether `Game's own` falls back on this GPU for the active gameplay network (shared with vk_shader.cpp / vk_draw.cpp).
-bool game_upscale_fallback() {
+/// Gameplay upscaling path for `Game's own` on this GPU (shared with vk_shader.cpp / vk_draw.cpp).
+game_upscale_policy::Path game_upscale_path() {
     const uint64_t key = game_upscale_policy::gameplay_key_for_resolution(settings_now().resolution);
     game_upscale_policy::Inputs in{};
     in.native_mma = dev.native_mma;
@@ -22,12 +23,13 @@ bool game_upscale_fallback() {
     in.networks_left_out = dev.policy.networks_left_out;
     in.mma_wmma16 = Shader::Backend::SPIRV::mma_wmma16;
     in.wmma16_fits = !game_upscale_policy::wmma16_fit_failed(key);
+    in.cached_left_out = program_left_out_known(key);
     in.no_f16 = env_on("RX_VK_NO_F16");
     in.shader_f16 = dev.vk12.shaderFloat16;
     in.push_descriptor = dev.push_descriptor && vkCmdPushDescriptorSetKHR != nullptr;
     in.env_network_keep = getenv("RX_VK_NETWORK_KEEP");
     in.env_taau_keys = getenv("RX_VK_TAAU_KEYS");
-    return game_upscale_policy::uses_fallback(key, in);
+    return game_upscale_policy::classify(key, in);
 }
 }  // namespace
 
@@ -155,13 +157,15 @@ int fill_renderer_status(LsRendererStatus* out) {
         // (MFG Unlocker: only on an RTX 20, 30 or 40 where DLSS FG can run, so no other GPU's DLLs are ever looked at)
         const int mfg_from = mfg_unlocker_experimental_from();
         const bool mfg = mfg_from != 0 && dlss_fg_unavailable() == 0 && mfg_unlocker_loaded();
+        const game_upscale_policy::Path upscale_path = game_upscale_path();
         out->row_bits = (filter_needed() ? 0u : LS_ROW_FILTER_UNNEEDED) |
                         (ur::cnn_for_vram(ur::MODEL_K, device_vram_bytes(), dlss_feature_quality()) ? LS_ROW_DLSS_SMALL_VRAM : 0u) |
                         (auto_hw_handheld.load(std::memory_order_relaxed) ? LS_ROW_HANDHELD : 0u) |
                         (reflex_fg_holds_on() ? LS_ROW_REFLEX_FG : 0u) |
                         (mfg && mfg_from == 2 ? LS_ROW_MFG_UNLOCKER_FROM_2X : 0u) |
                         (mfg && mfg_from == 3 ? LS_ROW_MFG_UNLOCKER_FROM_3X : 0u) |
-                        (game_upscale_fallback() ? LS_ROW_GAME_UPSCALE_FALLBACK : 0u);
+                        (upscale_path == game_upscale_policy::Path::Fallback ? LS_ROW_GAME_UPSCALE_FALLBACK : 0u) |
+                        (upscale_path == game_upscale_policy::Path::Software ? LS_ROW_GAME_UPSCALE_SOFTWARE : 0u);
         if (const char* e = dlss_preset_env())
             out->dlss_env_preset = (uint8_t)ur::preset_letter(ur::dlss_preset(opts.dlss_model, e));
         // (NVIDIA Streamline and the Frame generation rows' restarts: settings/framegen.cpp framegen_status_bits)

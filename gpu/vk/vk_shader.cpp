@@ -125,6 +125,10 @@ static bool left_out_known(uint64_t key) {
     left_out_load();
     return left_out_keys.count(key) != 0;
 }
+bool program_left_out_known(uint64_t key) {
+    if (!dev.device || !dev.props.vendorID || !host) return false;
+    return left_out_known(key);
+}
 static void left_out_remember(uint64_t key) {
     std::lock_guard<std::mutex> lk(left_out_mu);
     left_out_load();
@@ -1688,6 +1692,9 @@ uint64_t translator_stamp() {
         // file of that stamp, so the values are held here, or a rule changed there would leave the programs made by the old one)
         const uint32_t policy[] = {dev.policy.inline_deku_web_loads ? 1u : 0u, dev.policy.networks_left_out ? 1u : 0u};
         add(policy, sizeof policy);
+        // (game_upscale_policy.h stays outside LONGSHOT_SHADER_STAMP so draw/menu-only edits keep caches; fold the default keep
+        // list by value so changing it invalidates longshot_left_out_*.bin and the program cache)
+        add(game_upscale_policy::kDefaultKeepKeys, strlen(game_upscale_policy::kDefaultKeepKeys));
     }
     // (and whether a float add is the GPU's own atomic (make_profile): a program made with OpAtomicFAddEXT is no use to a GPU
     // without it, nor one made with RX_VK_NATIVE_FADD=0's loop wanted back once it is native again)

@@ -375,13 +375,13 @@ impl Names for Ctx<'_> {
 
     fn text(&self, name: &str) -> Option<J> {
         match name {
-            // (the game's own network: fallback base line when ROW_GAME_UPSCALE_FALLBACK is set, then why DLSS, FSR 4 and XeSS are not offered)
+            // (the game's own network: fallback or software-multiplies base line when set in row_bits, then why DLSS, FSR 4 and XeSS are not offered)
             "upscalers.whyLine" => {
-                let base = if self
-                    .status
-                    .is_some_and(|s| s.row_bits & host_sys::settings_link::ROW_GAME_UPSCALE_FALLBACK != 0)
-                {
+                let bits = self.status.map_or(0, |s| s.row_bits);
+                let base = if bits & host_sys::settings_link::ROW_GAME_UPSCALE_FALLBACK != 0 {
                     text_json(game_upscale_fallback_hint(self.caps))
+                } else if bits & host_sys::settings_link::ROW_GAME_UPSCALE_SOFTWARE != 0 {
+                    text_json(game_upscale_software_hint(self.caps))
                 } else {
                     self.hint.clone()
                 };
@@ -450,6 +450,25 @@ fn game_upscale_fallback_hint(caps: Option<&LsCapabilities>) -> &'static str {
         }
         (false, false) => {
             "Fallback upscaling on this GPU (no native matrix multiplies for the game's network); MAKO may look sharper."
+        }
+    }
+}
+
+fn game_upscale_software_hint(caps: Option<&LsCapabilities>) -> &'static str {
+    let fsr3 = caps.is_some_and(|c| c.has("fsr3"));
+    let sgsr2 = caps.is_some_and(|c| c.has("sgsr2"));
+    match (fsr3, sgsr2) {
+        (true, true) => {
+            "Software matrix multiplies on this GPU (no native matrix multiplies for the game's network); FSR 3.1, GSR 2 or MAKO may run faster."
+        }
+        (true, false) => {
+            "Software matrix multiplies on this GPU (no native matrix multiplies for the game's network); FSR 3.1 or MAKO may run faster."
+        }
+        (false, true) => {
+            "Software matrix multiplies on this GPU (no native matrix multiplies for the game's network); GSR 2 or MAKO may run faster."
+        }
+        (false, false) => {
+            "Software matrix multiplies on this GPU (no native matrix multiplies for the game's network); MAKO may run faster."
         }
     }
 }

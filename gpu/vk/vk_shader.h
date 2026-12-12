@@ -270,5 +270,7 @@ CreatedProgram program_created_read(const nvn_prog& prog);   // (the game's thre
 uint64_t program_created_key(uint64_t serial, const uint32_t vattr[16], const uint8_t color_types[8]);
 void program_created_forget(uint64_t serial);
 int64_t shader_translated();   // (programs translated so far, by any thread)
+/// (longshot) Whether `key` is in this device's cached left-out network list (`longshot_left_out_*.bin`, vk_shader.cpp)
+bool program_left_out_known(uint64_t key);
 
 } // namespace mkwvk

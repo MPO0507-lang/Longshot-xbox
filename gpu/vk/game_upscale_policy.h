@@ -43,11 +43,14 @@ inline bool wmma16_fit_failed(uint64_t key) {
 
 inline uint64_t gameplay_key_for_resolution(int resolution) {
     switch (resolution) {
+    case 1:
+    case 9: return kGameplay100Key;    // 100% (and 92% snapped to 100% under Game's own)
     case 3: return kFixedShare67Key;   // 67%
     case 5: return kFixedShare58Key;   // 58%
-    case 4: return kFixedShare50Key;   // 50%
+    case 4:
+    case 7: return kFixedShare50Key;   // 50% (and 42% snapped to 50% under Game's own)
     case 6: return kFixedShare33Key;   // 33%
-    default: return kGameplay75Key;    // Auto / 75% / default gameplay upscale
+    default: return kGameplay75Key;    // Auto / 75% / 83% snapped to 75%
     }
 }
 
@@ -79,12 +82,20 @@ inline const char* taau_keys_effective(const char* env_taau_keys, bool mma_softw
     return env_taau_keys ? env_taau_keys : (mma_software || no_f16) ? "fd029a317a9a4b94" : "-";
 }
 
+/// Gameplay upscaling path for `Game's own` at the active resolution key.
+enum class Path : uint8_t {
+    Native = 0,     // native cooperative-matrix / WMMA16 network
+    Software = 1,   // game's network running on software matrix multiplies
+    Fallback = 2,   // network left out (upscale_stub) or replaced at dispatch (taau_stand_in)
+};
+
 struct Inputs {
     bool native_mma = false;
     bool mma_software = false;
     bool networks_left_out = false;
     bool mma_wmma16 = false;
     bool wmma16_fits = true;
+    bool cached_left_out = false;
     bool no_f16 = false;
     bool shader_f16 = false;
     bool push_descriptor = true;
@@ -94,7 +105,7 @@ struct Inputs {
 
 /// Whether vk_shader.cpp leaves the cooperative-matrix network `key` out (causing upscale_stub fallback).
 inline bool shader_leaves_out(uint64_t key, const Inputs& in) {
-    if (!in.native_mma) return true;
+    if (!in.native_mma || in.cached_left_out) return true;
     const bool kept = key_kept(key, in.env_network_keep);
     return (!kept && (in.mma_software || (in.networks_left_out && !(in.mma_wmma16 && in.wmma16_fits)))) ||
            in.no_f16 || !in.shader_f16;
@@ -106,9 +117,16 @@ inline bool taau_replaces(uint64_t key, const Inputs& in) {
            key_matches_uint64(taau_keys_effective(in.env_taau_keys, in.mma_software, in.no_f16), key);
 }
 
+/// Exact renderer path classification for gameplay network `key`.
+inline Path classify(uint64_t key, const Inputs& in) {
+    if (shader_leaves_out(key, in) || taau_replaces(key, in)) return Path::Fallback;
+    if (in.mma_software || (in.mma_wmma16 && !in.wmma16_fits)) return Path::Software;
+    return Path::Native;
+}
+
 /// Exact renderer decision for whether gameplay network `key` falls back instead of running the game's own network.
 inline bool uses_fallback(uint64_t key, const Inputs& in) {
-    return shader_leaves_out(key, in) || taau_replaces(key, in);
+    return classify(key, in) == Path::Fallback;
 }
 
 } // namespace mkwvk::game_upscale_policy
