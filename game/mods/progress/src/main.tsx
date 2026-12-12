@@ -481,7 +481,7 @@ function Lines({ c, states, rows, sel, pickRow, onPick }: { c: Catalogue; states
   return (
     <>
       {rows.length ? (
-        <List items={rows} itemSize={ROW} style={s.list} focusKey="lines" selected={sel}
+        <List items={rows} itemSize={ROW} style={s.list} focusKey="lines" selected={sel} autoFocus
           keyOf={rowKey}
           onChange={onPick}
           render={(r, i) => {
