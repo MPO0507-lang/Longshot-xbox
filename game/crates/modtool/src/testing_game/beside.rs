@@ -120,8 +120,8 @@ pub fn stand_in_manifest(id: &str, spec: &J) -> Result<(ModManifest, J), String>
     let text = manifest.to_string();
     // (a stand-in for one of Longshot's system mods has its id: read as the build's own are)
     let reader = if id.starts_with("system/") { api::manifest::Reader::System } else { api::manifest::Reader::Player };
-    let m = api::manifest::parse(text.as_bytes(), reader)
-        .map_err(|e| format!("fakeMod(\"{id}\"): its manifest: {e}"))?;
+    let m =
+        api::manifest::parse(text.as_bytes(), reader).map_err(|e| format!("fakeMod(\"{id}\"): its manifest: {e}"))?;
     Ok((m, manifest))
 }
 

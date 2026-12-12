@@ -31,6 +31,8 @@ pub struct Input<'a> {
     pub game_build: Option<&'a str>,
     /// The API features this game has, or `None`: `requires` not checked.
     pub features: Option<&'a [&'a str]>,
+    /// The development mods' ids (`LONGSHOT_DEV_MODS`, `mod run`): a campaign played does not hold them off.
+    pub dev: &'a [&'a str],
 }
 
 /// Why an enabled mod does not load: the codes the vectors and the launcher use.
@@ -144,6 +146,7 @@ impl Resolution {
     }
 }
 
+#[derive(Clone)]
 struct Cand<'a> {
     entry: ListEntry<'a>,
     m: Option<usize>,
@@ -260,11 +263,10 @@ impl<'a> R<'a, '_> {
 
     /// Step 2b: a campaign is played whole. The first campaign still loading, in the list's order, is the one played;
     /// every other enabled mod of the player's that is not among its dependencies (followed through theirs, `!` and
-    /// `longshot` left out) is off, the other campaigns too. Longshot's own system mods load beside it.
-    fn campaign(&mut self) {
-        let Some(k) = (0..self.c.len()).find(|&i| self.c[i].alive && self.man(i).campaign.is_some()) else {
-            return;
-        };
+    /// `longshot` left out) is off, the other campaigns too. Longshot's own system mods and the development mods load
+    /// beside it. The campaign chosen, if any.
+    fn campaign(&mut self) -> Option<usize> {
+        let k = (0..self.c.len()).find(|&i| self.c[i].alive && self.man(i).campaign.is_some())?;
         let played = self.man(k).id.clone();
         let mut own: Vec<&'a str> = vec![self.man(k).id.as_str()];
         let mut at = 0;
@@ -285,10 +287,12 @@ impl<'a> R<'a, '_> {
         for i in 0..self.c.len() {
             // (Longshot's own: the owner `system/` no player's mod may take)
             let own_of_longshot = self.man(i).id.starts_with("system/");
-            if self.c[i].alive && !own_of_longshot && !own.contains(&self.man(i).id.as_str()) {
+            let dev = self.input.dev.contains(&self.man(i).id.as_str());
+            if self.c[i].alive && !own_of_longshot && !dev && !own.contains(&self.man(i).id.as_str()) {
                 self.off(i, OffReason::Campaign, Some(played.clone()));
             }
         }
+        Some(k)
     }
 
     /// Every verdict of a round applied at once: whether any mod went off.
@@ -485,6 +489,27 @@ impl<'a> R<'a, '_> {
 /// Which of the list's enabled mods load, and in which order.
 #[must_use]
 pub fn resolve(input: &Input<'_>) -> Resolution {
+    resolve_for(input, true)
+}
+
+/// Check the dependencies, order and conflicts of a portable list before the player chooses
+/// which game will run it. The game's API, features, build and version are checked by [`resolve`].
+#[must_use]
+pub fn resolve_set(installed: &[&ModManifest], list: &[ListEntry<'_>]) -> Resolution {
+    // (a portable list has no development mods of the run)
+    let input = Input {
+        installed,
+        list,
+        longshot: Version::new(0, 0, 0),
+        api: (0, 0),
+        game_build: None,
+        features: None,
+        dev: &[],
+    };
+    resolve_for(&input, false)
+}
+
+fn resolve_for(input: &Input<'_>, check_game: bool) -> Resolution {
     // (the enabled entries; an id's first entry is the mod's, a later one ignored, as profile.json's reader does)
     let mut c: Vec<Cand<'_>> = Vec::new();
     for (i, e) in input.list.iter().enumerate() {
@@ -496,12 +521,24 @@ pub fn resolve(input: &Input<'_>) -> Resolution {
     let n = c.len();
     let mut r = R { input, c, pending: vec![None; n] };
     r.choose();
-    r.own_checks();
-    r.campaign();
-    r.dependencies();
-    r.conflicts();
-    r.dependencies();
-    r.cycles();
+    if check_game {
+        r.own_checks();
+    }
+    // (steps 2b to 5, again while the campaign played goes off in them: it is not played, with the reason it had, and
+    // the mods it held off are back for the next campaign on, or for the original story)
+    loop {
+        let before = r.c.clone();
+        let played = r.campaign();
+        r.dependencies();
+        r.conflicts();
+        r.dependencies();
+        r.cycles();
+        let Some(k) = played.filter(|&k| !r.c[k].alive) else { break };
+        let (reason, other) = (r.c[k].reason.expect("an off candidate has its reason"), r.c[k].other.take());
+        r.c = before;
+        r.pending.iter_mut().for_each(|p| *p = None);
+        r.off(k, reason, other);
+    }
     let order = r.order();
     let off =
         r.c.iter()
@@ -616,6 +653,8 @@ mod tests {
             let api = case["api"].as_str().unwrap().split_once('.').unwrap();
             let features: Option<Vec<&str>> =
                 case["features"].as_array().map(|a| a.iter().map(|f| f.as_str().unwrap()).collect());
+            let dev: Vec<&str> =
+                case.get("dev").and_then(J::as_array).into_iter().flatten().map(|d| d.as_str().unwrap()).collect();
             let input = Input {
                 installed: &installed,
                 list: &list,
@@ -623,6 +662,7 @@ mod tests {
                 api: (api.0.parse().unwrap(), api.1.parse().unwrap()),
                 game_build: case["game_build"].as_str(),
                 features: features.as_deref(),
+                dev: &dev,
             };
             let got = resolve(&input);
             let order: Vec<String> =
@@ -671,6 +711,7 @@ mod tests {
             api: (0, 3),
             game_build: None,
             features: None,
+            dev: &[],
         };
         let r = resolve(&input);
         assert_eq!(r.order.len(), 5000);
@@ -700,6 +741,7 @@ mod tests {
             api: (0, 1),
             game_build: None,
             features: None,
+            dev: &[],
         };
         let r = resolve(&input);
         let got: Vec<(String, &str, Option<String>)> =

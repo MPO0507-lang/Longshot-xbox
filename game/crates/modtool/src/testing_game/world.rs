@@ -31,8 +31,6 @@ const VERB_NAME_FN: u64 = 0x30_0000_0000;
 /// Link twice, as the statues and expressions examples do, reaches one or the other by them).
 const SET_ENUM_FN: u64 = 0x30_0000_0100;
 const REGISTER_DAMAGE_FN: u64 = 0x30_0000_0200;
-/// The fake Int adder's address, beside them (a function only).
-const ADD_INT_FN: u64 = 0x30_0000_0300;
 /// The first address of the memory the fake game added after upstream's ([`World::alloc_apart`]): kept out of the
 /// world's allocations for the same reason, so every record upstream's fake game makes stays at upstream's address.
 const APART_BASE: u64 = 0x31_0000_0000;
@@ -728,15 +726,16 @@ impl World {
         });
         locations::set(Location::flags_setEnum, set_enum);
         // (the game's Int adder, `(GameDataMgr, delta, hash)`, through which every counter is written: queued as the
-        //  Bool setter's, the delta's 32 bits as the game takes them)
-        host_sys::fake::add_function(ADD_INT_FN, |a| {
+        //  Bool setter's, the delta's low 32 bits as the game takes them)
+        let add_int = self.alloc(8);
+        host_sys::fake::add_function(add_int, |a| {
             if let Ok(hash) = u32::try_from(a[2]) {
                 #[allow(clippy::cast_possible_truncation, reason = "the adder takes the delta's low 32 bits")]
                 INT_ADDS.with_borrow_mut(|q| q.push((hash, a[1] as u32 as i32)));
             }
             host_sys::call::CallResult::default()
         });
-        locations::set(Location::flags_addInt, ADD_INT_FN);
+        locations::set(Location::flags_addInt, add_int);
         let link = self.alloc(0x1000);
         let components = self.alloc(0x400);
         let movement = self.alloc(0x100);
