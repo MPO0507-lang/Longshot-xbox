@@ -46,8 +46,13 @@ only the last, so an id no `loaded` matched belongs to an older playthrough).
 | A place (a check) | `map/id`: the map Link was in (as `state().map` of `longshot/game`) and the placement's 64-bit id, 16 hex digits | `InsideTheDekuTree/00a1b2c3d4e5f607` |
 | A reason | why an item reached the pouch, in the API's own words, plus `learned` for a song | `pickedUp`, `bought`, `borrowed`, `event`, `script`... |
 
-The ids are stable: the same chest has the same id in every save and every session. Readable names for places (which
-chest is which) are not in the API yet; a tracker keeps its own table from id to name.
+The ids are stable: the same chest has the same id in every save and every session. For which chest is which, a tracker
+reads [`longshot/progress`](progress.md): `catalogue()` gives each line (a chest, a Piece of Heart, a Gold Skulltula...)
+its `placements`, these same ids: match a check's `id` (not its `location`, which has the map before it) against them,
+and `text(line.id)` is the line's name. For a place no line has, [`content.read`](content.md#reading-the-games-data)
+names the map (`read.mapName`) and the actor (`read.actorName`), each `null` when the game has no name for it (show
+the map's or the actor's own name then), and `read.placements` gives a placement's `name` (its `Name` in the map's file)
+where it has one.
 
 ### What counts
 
@@ -55,6 +60,8 @@ chest is which) are not in the API yet; a tracker keeps its own table from id to
   other collectibles. Places the game sets back by itself (pots, grass, some enemies) come with `resets: true`: they are
   no lasting check, and most mods skip them. A chest is told by its own switch, which its opening sets
   (`IsTreasureBoxOpen.<its id, in decimal>`: [flag names](flag-names.md#chests-and-gold-skulltulas)).
+- **The Treasure Chest Shop**: its chests keep no done state (the game sets the rooms anew each round), so each chest
+  opened is a `checked` of that chest with `resets: true`, at every opening, and `flags.placement` never reads it done.
 - **A save loaded** tells `checksReset`, and no check for the places that save already had done, with one exception.
   From the title, the game writes the save's chests a little after the load's `checksReset`: another `checksReset` is
   told then, for a tracker to read its places again (a map's load that sets a chest is told the same way). A save

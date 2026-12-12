@@ -516,20 +516,32 @@
     // The controls the focus can reach by Up, Down, Left and Right from where it is (ui.reachable): a walk of the focus
     // graph, each control's ways tried once (Left and Right not on a control they change: a Slider, a Choice, a Compare,
     // a Tabs), a control met before gone back to along the ways known. What the player's keys and pad reach, with no press, no
-    // confirm and no value changed.
+    // confirm and no value changed. A focusEnter row is entered (its Confirm presses nothing) and left (Back) as two ways
+    // more, its controls places of their own while it is entered.
     const VALUE_KINDS = new Set(["Slider", "Choice", "Compare", "Tabs"]);
     const FOCUS_KINDS = new Set(["Pressable", "Choice", "Slider", "Compare", "TextInput", "Keybind", "List", "Tabs"]);
     const uiReachable = (options) => {
       const all = uiNodes(options?.surface);
       const kindOf = new Map(all.map((n) => [n.id, n.kind]));
+      const byId = new Map(all.map((n) => [n.id, n]));
+      const inEnterRow = (id) => {
+        for (let x = byId.get(byId.get(id)?.parent); x; x = byId.get(x.parent))
+          if (x.props?.focusEnter)
+            return true;
+        return false;
+      };
       // (not a banner's menu: the tab bar's last stop, reached by the tab keys)
       const wanted = all.filter((n) => FOCUS_KINDS.has(n.kind) && !n.props?.disabled && !n.props?.banner
         && (options?.focusKeyOnly !== true || typeof n.props?.focusKey === "string"));
-      const at = () => call("ui.focused").control;
-      if (at() === null)
+      // (a place: a control's id, its negative while the row it is in is entered; 0 no control)
+      const at = () => {
+        const f = call("ui.focused");
+        return (f.entered === null ? 1 : -1) * (f.control ?? 0);
+      };
+      if (at() === 0)
         call("ui.nav", "down");
-      const edges = new Map();   // (id -> { dir: id })
-      const seen = new Set(at() === null ? [] : [at()]);
+      const edges = new Map();   // (place -> { way: place })
+      const seen = new Set(at() === 0 ? [] : [Math.abs(at())]);
       const go = (dir) => {
         const from = at();
         call("ui.nav", dir);
@@ -537,11 +549,21 @@
         if (!edges.has(from))
           edges.set(from, {});
         edges.get(from)[dir] = to;
-        if (to !== null)
-          seen.add(to);
+        if (to !== 0)
+          seen.add(Math.abs(to));
       };
-      const open = (id) => (VALUE_KINDS.has(kindOf.get(id)) ? ["down", "up"] : ["down", "up", "right", "left"])
-        .filter((d) => !(d in (edges.get(id) ?? {})));
+      const waysOf = (place) => {
+        const id = Math.abs(place);
+        const entered = place < 0;
+        const kind = kindOf.get(id);
+        // (Left and Right step no Choice of an entered row: they go between its controls)
+        const across = !VALUE_KINDS.has(kind) || entered && kind === "Choice";
+        const row = entered ? ["back"] : inEnterRow(id) ? ["confirm"] : [];
+        // (nor Up and Down the items of an entered row's List)
+        const along = !(entered && kind === "List");
+        return [...(along ? ["down", "up"] : []), ...(across ? ["right", "left"] : []), ...row];
+      };
+      const open = (place) => waysOf(place).filter((d) => !(d in (edges.get(place) ?? {})));
       // (the ways known from `from` to the nearest control with a way not tried yet: [its id, the ways], or null)
       const nearestOpen = (from) => {
         const back = new Map([[from, null]]);
@@ -555,7 +577,7 @@
             return [u, ways];
           }
           for (const [dir, v] of Object.entries(edges.get(u) ?? {}))
-            if (v !== null && !back.has(v)) {
+            if (v !== 0 && !back.has(v)) {
               back.set(v, [u, dir]);
               queue.push(v);
             }
@@ -563,7 +585,7 @@
         return null;
       };
       const cap = options?.maxSteps ?? 20000;
-      for (let steps = 0; steps < cap && at() !== null; steps++) {
+      for (let steps = 0; steps < cap && at() !== 0; steps++) {
         const found = nearestOpen(at());
         if (found === null)
           break;
@@ -573,6 +595,8 @@
         if (at() === target)   // (else a way went elsewhere this time: the walk goes on from there)
           go(open(target)[0]);
       }
+      if (at() < 0)
+        call("ui.nav", "back");
       return { reached: wanted.filter((n) => seen.has(n.id)), missed: wanted.filter((n) => !seen.has(n.id)) };
     };
     let debugKey = null;   // (the Open debug page key the test set, game.ui.setDebugKey)
@@ -645,6 +669,19 @@
       /** The pointer moved onto a node's middle (null: off every window); hovered() is the control it hovers, or null. */
       hover: (target) => { call("ui.hover", target === null ? null : uiTarget(target)); },
       hovered: () => call("ui.hovered"),
+      /** The player turns the mouse wheel over target's middle (the pointer moved there now), or where the pointer is
+       *  (null or none: where the last hover, press, click or drag left it, on the picture), by notches (1 when left
+       *  out; down positive, up negative). The UI gets it with the next frame's present, as the game's does, and scrolls
+       *  the Scroll or List under it: a whole number is a mouse's notches, each a fling that glides 100 virtual px; a
+       *  fraction (the fake game's alone: the game's renderer gives whole notches) a touchpad's move, 40 virtual px a
+       *  unit at once, then a glide over the frame's dt; its fraction more than 0.001 in f32, as the UI gets it. Turned
+       *  again before that frame: at another place it throws; at the same place they add up, their sum held to the
+       *  same cutoff. */
+      wheel: (target, notches) => {
+        // (a count left out is one notch; null, a string or a boxed number is no count, which the fake game refuses)
+        const n = notches === undefined ? 1 : typeof notches === "number" ? notches : null;
+        call("ui.wheel", { target: target == null ? null : uiTarget(target), notches: n });
+      },
       /** What the help card beside the menu shows now: the focused control's label and help, or the hovered row's. */
       help: () => call("ui.help"),
       /** The row the focus lights now (the keys' and the pad's mode: a labelled row's whole box), by its id, or null. */
