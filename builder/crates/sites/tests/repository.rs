@@ -18,6 +18,37 @@ fn builds() -> Vec<String> {
     Tables::new(game()).builds().unwrap()
 }
 
+fn check_slot_and_signature(s: &sites::Site, host: &sites::HostList) {
+    if s.code().is_some_and(|c| c.wrapper.is_some()) {
+        assert!(!host.sites.contains_key(&s.ident()), "{}: a wrap site with a slot", s.name);
+        return;
+    }
+    if s.code().is_some_and(|c| c.native.is_some()) {
+        assert!(!host.sites.contains_key(&s.ident()), "{}: a native site with a slot", s.name);
+    } else {
+        assert_eq!(host.sites.get(&s.ident()), Some(&s.name), "{}: no flag and slot", s.name);
+    }
+    if let Some(sig) = s.code().and_then(|c| c.signature.as_ref()) {
+        assert!(sig.len() <= 8, "{}: a signature of {} words", s.name, sig.len());
+    }
+}
+
+#[test]
+#[should_panic(expected = "test.step: a signature of 9 words")]
+fn a_native_row_is_subject_to_the_repository_signature_limit() {
+    use site_table::fixtures::{read, site, table};
+    let row = site(&[
+        ("at", None),
+        ("offset", None),
+        ("native", Some("\"test\"")),
+        ("can_return", Some("true")),
+        ("shape", Some("\"data\"")),
+        ("signature", Some("\"00000001 00000002 00000003 00000004 00000005 00000006 00000007 00000008 00000009\"")),
+    ]);
+    let sites = read(&table(&[&row]), None).unwrap();
+    check_slot_and_signature(&sites[0], &sites::HostList::default());
+}
+
 #[test]
 fn every_table_reads_and_each_rule_has_its_value() {
     let tables = Tables::new(game());
@@ -49,22 +80,7 @@ fn every_table_reads_and_each_rule_has_its_value() {
                 );
                 continue;
             }
-            if s.code().is_some_and(|c| c.wrapper.is_some()) {
-                // (a wrap site calls its wrapper, a host function the lift names: no flag, no slot)
-                assert!(!host.sites.contains_key(&s.ident()), "{}: a wrap site with a slot", s.name);
-                continue;
-            }
-            if s.code().is_some_and(|c| c.native.is_some()) {
-                // (a native row: the lift calls its area's adapter from a thin wrapper, the area's byte its switch: no
-                // flag, no slot)
-                assert!(!host.sites.contains_key(&s.ident()), "{}: a native site with a slot", s.name);
-                continue;
-            }
-            assert_eq!(host.sites.get(&s.ident()), Some(&s.name), "{}: no flag and slot", s.name);
-            // (as few words as find it: docs/dev/reference/hooks.md, what the repository may hold)
-            if let Some(sig) = s.code().and_then(|c| c.signature.as_ref()) {
-                assert!(sig.len() <= 8, "{}: a signature of {} words", s.name, sig.len());
-            }
+            check_slot_and_signature(s, &host);
         }
         // (each required definition is located in every build: load would stop otherwise; and only defined ones)
         let mut want: Vec<&str> = defs
