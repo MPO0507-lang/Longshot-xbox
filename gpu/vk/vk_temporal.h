@@ -93,12 +93,18 @@ bool temporal_capture_program(uint64_t program);
 /// (longshot, #1449) A flow-map water's draw (Zora's River's program and its like): the surface stays, and its ripples (the
 /// normal map's coordinates: UV6 x scale + flow x strength x scale x phase, the phase fract(rate x time) and that plus a
 /// half) slide along the flow map's direction (its texel x 2 - 1 at UV8). Read at the draw: the flow map as the draw's
-/// descriptors have it, and its constants. The capture then holds the corners' UV6 and UV8 after the position (48 bytes a
-/// corner), and the ripples' motion is drawn on top of the surface's: -flow x strength x rate x (the time's step), in UV6
-/// a frame, through the screen derivatives of UV6 (shaders/dlss_flow.frag)
+/// descriptors have it, and its constants. The capture then holds the corners' UV6, UV8 and UV10 after the position (64
+/// bytes a corner), and the ripples' motion is drawn on top of the surface's: -flow x strength x rate x (the time's step),
+/// in UV6 a frame, through the screen derivatives of UV6 (shaders/dlss_flow.frag).
+/// The same program has a second layer on the same flow: a foam mask (the pale streaks on the river), looked up at UV10 x
+/// its scale + flow x its strength x its scale x its phase, with a strength, a rate and a UV of its own, so it slides
+/// at another speed than the ripples. A pixel has one motion: where the mask shows foam it is the foam's, elsewhere the
+/// ripples'. Without the foam's values (its strength 0) every pixel has the ripples'
 struct CaptureFlow {
     VkDescriptorImageInfo map{};      // (the flow map: its sampler, view and layout, as the draw's descriptors had them)
     float time = 0, strength = 0, rate = 0;
+    VkDescriptorImageInfo foam{};     // (the foam mask, the same way; no view: no foam layer)
+    float foam_strength = 0, foam_rate = 0, foam_scale = 0;
 };
 /// (longshot, #1449) A fragment-stage scroll's draw (Zora's River's falls: the falling sheet and the foam at its base). Its
 /// fragment stage looks a texture up at UV + clock x speed: the clock is a constant-buffer word that runs from 0 to 1 and
@@ -112,9 +118,9 @@ struct CaptureScroll {
     float clock = 0;     // (the game's clock at the draw: a cycle of 1)
     float speed[2]{};    // (the texture's step in UV a unit of the clock)
 };
-/// Room for a draw's corners (corners x stride bytes: a clip position each, then for a flow-map water its two UVs, for a
-/// fragment-stage scroll its UV) in this frame's capture buffer: the draw's model key (dlss_actor::key with n = 0: its
-/// buffers, count, base vertex and program), its corner count, depth target, the stride (16, 48 with flow, 32 with a
+/// Room for a draw's corners (corners x stride bytes: a clip position each, then for a flow-map water its three UVs, for
+/// a fragment-stage scroll its UV) in this frame's capture buffer: the draw's model key (dlss_actor::key with n = 0: its
+/// buffers, count, base vertex and program), its corner count, depth target, the stride (16, 64 with flow, 32 with a
 /// scroll) and the flow's or the scroll's values (null: none). True: *buffer and *offset are where to capture; the capture
 /// must then run or temporal_capture_drop be called
 bool temporal_capture_take(uint64_t model, uint32_t corners, const Texture* depth, VkBuffer* buffer, VkDeviceSize* offset,

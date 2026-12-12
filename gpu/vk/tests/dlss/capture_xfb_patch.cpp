@@ -1,6 +1,6 @@
 // #1449: vk_rt_scene.cpp xfb_patch on vertex stages made by hand. It gives a stage transform feedback: the capability,
 // the entry point's Xfb mode, and the position at offset 0 of buffer 0. For the temporal chain's motion capture it also
-// captures the stage's outputs at Locations 6 and 8 (extra 1: a flow-map water's two UVs, 48 bytes a vertex) or at
+// captures the stage's outputs at Locations 6, 8 and 10 (extra 1: a flow-map water's three UVs, 64 bytes a vertex) or at
 // Location 6 (extra 2: a fragment-stage scroll's UV, 32 bytes a vertex). Nothing else of the stage changes, and a stage
 // it cannot patch is left as it was.
 #include "check.h"
@@ -31,15 +31,17 @@ struct Stage {
     uint32_t model = 0;         // (the entry point's execution model: 0 Vertex, 4 Fragment)
     uint32_t location_a = 6;    // (the Location of the first vec4 output, id 7)
     uint32_t location_b = 8;    // (... of the second, id 8)
+    uint32_t location_c = 10;   // (... of the third, id 16)
 };
 
-// A vertex stage: a position (id 6), vec4 outputs at Locations a (7), b (8) and 2 (13), and a vec4 INPUT at Location 6 (10)
+// A vertex stage: a position (id 6), vec4 outputs at Locations a (7), b (8), c (16) and 2 (13), and a vec4 INPUT at
+// Location 6 (10)
 static Words stage(const Stage& s) {
     Words w = {0x07230203, 0x00010500, 0, 20, 0};
     op(w, 17, {1});                                             // OpCapability Shader
     if (s.feedback) op(w, 17, {53});                            // OpCapability TransformFeedback
     op(w, 14, {0, 1});                                          // OpMemoryModel Logical GLSL450
-    op(w, 15, {s.model, 11, 0x6e69616d, 0, 6, 7, 8, 10, 13});   // OpEntryPoint <model> %11 "main" ...
+    op(w, 15, {s.model, 11, 0x6e69616d, 0, 6, 7, 8, 10, 13, 16});   // OpEntryPoint <model> %11 "main" ...
     if (s.model == 4) op(w, 16, {11, 7});                       // OpExecutionMode %11 OriginUpperLeft
     if (s.position && s.block) {
         op(w, 71, {14, 2});                                     // OpDecorate %14 Block
@@ -49,6 +51,7 @@ static Words stage(const Stage& s) {
     }
     op(w, 71, {7, 30, s.location_a});                           // OpDecorate %7 Location a
     op(w, 71, {8, 30, s.location_b});
+    op(w, 71, {16, 30, s.location_c});
     op(w, 71, {10, 30, 6});                                     // (the input's Location 6: not an output)
     op(w, 71, {13, 30, 2});
     op(w, 19, {1});                                             // OpTypeVoid
@@ -68,6 +71,7 @@ static Words stage(const Stage& s) {
     op(w, 59, {5, 8, 3});
     op(w, 59, {9, 10, 1});                                      // OpVariable %9 %10 Input
     op(w, 59, {5, 13, 3});
+    op(w, 59, {5, 16, 3});
     op(w, 54, {1, 11, 0, 2});                                   // OpFunction
     op(w, 248, {12});                                           // OpLabel
     op(w, 253, {});                                             // OpReturn
@@ -126,14 +130,15 @@ TEST_CASE("a vertex stage patched for the capture: the capability, the Xfb mode,
         CHECK(added_by(before, w, &rest) == want);
         CHECK_MESSAGE(rest, "the stage's own instructions as they were");
     }
-    {   // extra 1, a flow-map water: the position, then the outputs at Locations 6 and 8, 48 bytes a vertex
+    {   // extra 1, a flow-map water: the position, then the outputs at Locations 6, 8 and 10, 64 bytes a vertex
         const Words before = stage({});
         Words w = before;
         REQUIRE(xfb_patch(w, 1));
         std::vector<Added> want = {{{17, 53}, 17}, {{16, 11, 11}, 15}};
-        captured(want, 6, 0, 48);
-        captured(want, 7, 16, 48);
-        captured(want, 8, 32, 48);
+        captured(want, 6, 0, 64);
+        captured(want, 7, 16, 64);
+        captured(want, 8, 32, 64);
+        captured(want, 16, 48, 64);
         CHECK(added_by(before, w, &rest) == want);
         CHECK(rest);
     }
@@ -144,9 +149,10 @@ TEST_CASE("a vertex stage patched for the capture: the capability, the Xfb mode,
         Words w = before;
         REQUIRE(xfb_patch(w, 1));
         std::vector<Added> want = {{{17, 53}, 17}, {{16, 11, 11}, 15}};
-        captured(want, 6, 0, 48);
-        captured(want, 8, 16, 48);
-        captured(want, 7, 32, 48);
+        captured(want, 6, 0, 64);
+        captured(want, 8, 16, 64);
+        captured(want, 7, 32, 64);
+        captured(want, 16, 48, 64);
         CHECK(added_by(before, w, &rest) == want);
         CHECK(rest);
     }
@@ -196,6 +202,10 @@ TEST_CASE("a stage that cannot be patched is refused and left as it was") {
     // an asked output that the stage does not have
     s.location_b = 9;
     CHECK_MESSAGE(refused(stage(s), 1), "a flow-map water with no output at Location 8");
+    CHECK_MESSAGE((!refused(stage(s), 2) && !refused(stage(s), 0)), "... which a scroll and a plain capture do not ask for");
+    s = {};
+    s.location_c = 11;
+    CHECK_MESSAGE(refused(stage(s), 1), "a flow-map water with no output at Location 10");
     CHECK_MESSAGE((!refused(stage(s), 2) && !refused(stage(s), 0)), "... which a scroll and a plain capture do not ask for");
     s = {};
     s.location_a = 5;

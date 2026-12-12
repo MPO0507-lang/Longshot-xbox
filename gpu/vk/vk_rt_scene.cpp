@@ -2214,8 +2214,8 @@ void capture_mesh(State& S, VkCommandBuffer cmd, const Program& p) {
 // ---- draws captured by transform feedback ------------------------------------------------------------------------------
 /// A vertex stage's SPIR-V with its position captured: the TransformFeedback capability, the Xfb execution mode, and the
 /// position (a variable or a block's member decorated BuiltIn Position) at offset 0 of buffer 0, 16 bytes a vertex.
-/// (longshot, #1449) extra 1: also the stage's vec4 outputs at Locations 6 and 8 (a flow-map water's two UVs, the temporal
-/// chain's motion capture: vk_temporal.h CaptureFlow) at offsets 16 and 32, 48 bytes a vertex; extra 2: its output at
+/// (longshot, #1449) extra 1: also the stage's vec4 outputs at Locations 6, 8 and 10 (a flow-map water's three UVs, the
+/// temporal chain's motion capture: vk_temporal.h CaptureFlow) at offsets 16, 32 and 48, 64 bytes a vertex; extra 2: its output at
 /// Location 6 (a fragment-stage scroll's UV: vk_temporal.h CaptureScroll) at offset 16, 32 bytes a vertex; false if one is
 /// missing
 bool xfb_patch(std::vector<uint32_t>& w, int extra) {
@@ -2250,9 +2250,9 @@ bool xfb_patch(std::vector<uint32_t>& w, int extra) {
         i += n;
     }
     if (!entry || !pos_at || !modes_at || pos_at < modes_at) return false;
-    std::vector<uint32_t> also;   // (extra 1: the Output variables at Locations 6 and 8, in that order; extra 2: at Location 6)
-    const std::vector<uint32_t> wanted = extra == 1 ? std::vector<uint32_t>{6u, 8u} : extra == 2 ? std::vector<uint32_t>{6u}
-                                                                                                 : std::vector<uint32_t>{};
+    std::vector<uint32_t> also;   // (extra 1: the Output variables at Locations 6, 8 and 10, in that order; extra 2: at Location 6)
+    const std::vector<uint32_t> wanted = extra == 1 ? std::vector<uint32_t>{6u, 8u, 10u} : extra == 2 ? std::vector<uint32_t>{6u}
+                                                                                                      : std::vector<uint32_t>{};
     if (extra && wanted.empty()) return false;
     for (const uint32_t want : wanted) {
         uint32_t found = 0;
