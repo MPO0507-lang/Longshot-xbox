@@ -25,14 +25,24 @@ function ItemSection({ it, all }: { it: Item; all: readonly Item[] }) {
     cells.push(<Text key={`n${k}`}>{`${k + 1}. ${en(t.name)}`}</Text>);
     cells.push(<Text key={`s${k}`}>{statsLine(t.stats)}</Text>);
     cells.push(<HeldCell key={`c${k}`} tier={t} />);
-    cells.push(<Button key={`g${k}`} label={`Give ${t.id}`} onPress={() => void items.grant(own(t))} />);
     cells.push(
-      <Button key={`t${k}`} label={`Take ${t.id}`} onPress={() => setSaid(items.remove(own(t)) ? "" : "not now")} />,
+      <Button key={`g${k}`} label={`Give ${t.id}`} onPress={() => void items.grant(own(t))}>{`Give ${t.id}`}</Button>,
+    );
+    cells.push(
+      <Button
+        key={`t${k}`}
+        label={`Take ${t.id}`}
+        onPress={() => setSaid(items.remove(own(t)) ? "" : "not now")}
+      >{`Take ${t.id}`}</Button>,
     );
     const spin = t.effects.spin;
     cells.push(
       spin ? (
-        <Button key={`halo${k}`} label={`Halo ${t.id} (${spin.size} m)`} onPress={() => burst(spin)} />
+        <Button
+          key={`halo${k}`}
+          label={`Halo ${t.id} (${spin.size} m)`}
+          onPress={() => burst(spin)}
+        >{`Halo ${t.id} (${spin.size} m)`}</Button>
       ) : (
         <Text key={`halo${k}`}>none</Text>
       ),
@@ -50,7 +60,7 @@ function ItemSection({ it, all }: { it: Item; all: readonly Item[] }) {
             label={`Upgrade ${it.id}`}
             disabled={why !== null}
             onPress={() => void upgrade(it, all).then((w) => setSaid(w ?? "upgraded"))}
-          />
+          >{`Upgrade ${it.id}`}</Button>
           <Text>
             {at === null ? "No save is loaded." : why === null ? `Next: ${it.tiers[next!].id}` : `Next: ${why}`}
           </Text>
