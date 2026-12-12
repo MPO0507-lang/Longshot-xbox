@@ -710,6 +710,12 @@ std::string device_report_text();
 /// (vk_replay.cpp shot_ask: an image and a buffer of their own, copied from the game's frame, read back once the GPU is past it)
 int shot_ask_next(const char* path, void (*done)(void* ctx, int64_t present, int ok), void* ctx);
 
+struct HdrSwapState {
+    bool active = false;
+    HdrSdrWhy sdr_why = hdr_sdr_none;
+};
+void hdr_swap_state_publish(bool active, HdrSdrWhy why);   // (vk_main.cpp: atomic snapshot for UI capabilities/locks/status readers)
+HdrSwapState hdr_swap_state_load();
 void hdr_recheck_request();   // (vk_main.cpp: explicit Recheck HDR action invalidates cached probe & remakes swapchain)
 bool hdr_recheck_pending();
 bool hdr_recheck_take();

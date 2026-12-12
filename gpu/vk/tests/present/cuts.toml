@@ -43,6 +43,15 @@ between = ["    dev.hdr = false;\n", "    // mailbox when the driver has it"]
 name = "Windows not asked: the setting blamed when the driver lists no HDR10 surface"
 replace = [["system_hdr_on(&display)", "-1"]]
 
+# (hdr_readiness: the capabilities' HDR bit and the HDR sub-rows' lock, both from the swapchain's published state)
+[hdr_cap_bit]
+source = "gpu/vk/settings/caps.cpp"
+between = ["    const HdrSwapState hdr_state = hdr_swap_state_load();\n", "    // (each list's ids beside its names"]
+
+[hdr_lock]
+source = "gpu/vk/settings/settings.cpp"
+block = "static const char* lock_hdr_subrow() {"
+
 [hdr_system_on]
 source = "gpu/vk/vk_main.cpp"
 parts = [{between = ["#ifdef _WIN32\n// (longshot) Windows 11 24H2's advanced colour info", "int system_hdr_on(std::string* display) {"]},

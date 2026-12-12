@@ -49,7 +49,6 @@ int fill_capabilities(LsCapabilities* out) {
                     has(ur::XESS_AA, LS_CAP_XESS_AA) | has(ur::SGSR2, LS_CAP_SGSR2);
     if (framegen_by_dlss_offered()) bits |= LS_CAP_DLSS_FG;
     bits |= LS_CAP_BUILTIN_FG | LS_CAP_FSR3_FG | LS_CAP_FRAMEGEN | LS_CAP_PRESENT_QUEUE | LS_CAP_MICROPHONE;
-    if (dev.hdr || !opts.hdr || (dev.hdr_sdr_why != hdr_sdr_no_extension && dev.hdr_sdr_why != hdr_sdr_driver)) bits |= LS_CAP_HDR;
     if (reflex_available()) bits |= LS_CAP_REFLEX;
     if (antilag_available()) bits |= LS_CAP_ANTI_LAG;
     if (intel_compiler_row()) bits |= LS_CAP_INTEL;
@@ -67,6 +66,9 @@ int fill_capabilities(LsCapabilities* out) {
     out->auto_upscaler = (uint8_t)std::clamp(auto_choice.upscaler, 0, (int)ur::kUpscalers - 1);   // (the game's Auto, #2434)
     out->auto_resolution = (uint8_t)std::clamp(auto_choice.resolution, 0, ur::kValues - 1);
     std::lock_guard lk(settings_mu);
+    const HdrSwapState hdr_state = hdr_swap_state_load();
+    if (hdr_state.active || !opts.hdr || (hdr_state.sdr_why != hdr_sdr_no_extension && hdr_state.sdr_why != hdr_sdr_driver))
+        out->has |= LS_CAP_HDR;
     // (each list's ids beside its names: the game keeps the chosen device's id, and its name for while it is unplugged;
     // the audio, monitor and NFC lists are the game's own, api services/devices.rs)
     for (size_t i = 0; i < gpu_device_names.size() && out->n_gpus < LS_CAPS_NAMES; i++) {
@@ -132,7 +134,7 @@ int fill_renderer_status(LsRendererStatus* out) {
         out->fg_skip = (uint8_t)std::clamp(dlss_fg_skip(&most), 0, 255);
         out->fg_most = (uint8_t)std::min(most, 255u);
         out->dlss_why = (uint8_t)dlss_why();
-        out->hdr_sdr_why = (uint8_t)dev.hdr_sdr_why;
+        out->hdr_sdr_why = (uint8_t)hdr_swap_state_load().sdr_why;
         // (the devices' bits, the NFC scan, the microphone test and the vibration are the game's: api services/devices.rs)
         // (MFG Unlocker: only on an RTX 20, 30 or 40 where DLSS FG can run, so no other GPU's DLLs are ever looked at)
         const int mfg_from = mfg_unlocker_experimental_from();

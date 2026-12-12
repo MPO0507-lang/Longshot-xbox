@@ -171,18 +171,26 @@ unsafe fn input_of(c: &InputC) -> Input {
     }
 }
 
+/// Whether `focus_key` names one of the live HDR tuning controls.
+fn is_hdr_tune_key(focus_key: Option<&str>) -> bool {
+    matches!(focus_key, Some("hdr_paper_white" | "hdr_peak_brightness" | "hdr_contrast" | "hdr_tone_mapper"))
+}
+
 /// Whether the menu is actively live-tuning HDR sliders on an active HDR swapchain, so the frame suppresses `$shade`,
 /// hides the help card, and docks compactly for an unobstructed view of the game.
+///
+/// `status` is queried lazily only when the menu is open, HDR is enabled, and an HDR tuning control is focused, so
+/// SDR gameplay and normal menu presents incur zero renderer-status queries.
 fn hdr_tuning_active(
+    open: bool,
     hdr: i32,
-    status: Option<&host_sys::settings_link::LsRendererStatus>,
     focus_key: Option<&str>,
+    status: impl FnOnce() -> Option<host_sys::settings_link::LsRendererStatus>,
 ) -> bool {
-    if hdr == 0 {
+    if !open || hdr == 0 || !is_hdr_tune_key(focus_key) {
         return false;
     }
-    let active = status.is_some_and(|s| s.hdr_sdr_why == 0 && (s.render_state & 1) != 0);
-    active && matches!(focus_key, Some("hdr_paper_white" | "hdr_peak_brightness" | "hdr_contrast" | "hdr_tone_mapper"))
+    status().is_some_and(|s| s.hdr_sdr_why == 0 && (s.render_state & 1) != 0)
 }
 
 /// One present: its input handed to the UI thread and the newest frame given back (the renderer's until its next
@@ -234,11 +242,15 @@ pub unsafe extern "C" fn game_ui_present(
     // (the menu's: its page hosted, its moves, its unit; the renderer knows none of it)
     let (unit, safe, share) =
         if input.is_null() { (0.0, 0.0, 1.0) } else { crate::menu_input::input(&mut inp, width, height) };
+    let open = inp.host.as_ref().is_some_and(|h| h.surface == 1 && unit > 0.0);
     let settings = host_sys::settings_link::now();
-    let status = host_sys::settings_link::status();
     let compact = settings.as_ref().is_some_and(|s| s.compact_menu != 0);
-    let unobstructed =
-        hdr_tuning_active(settings.as_ref().map_or(0, |s| s.hdr), status.as_ref(), p.asked.focus_key.as_deref());
+    let unobstructed = hdr_tuning_active(
+        open,
+        settings.as_ref().map_or(0, |s| s.hdr),
+        p.asked.focus_key.as_deref(),
+        host_sys::settings_link::status,
+    );
     let docked = compact || unobstructed;
     if let Some(h) = inp.host.as_mut().filter(|h| h.surface == 1 && unit > 0.0) {
         #[allow(clippy::cast_precision_loss, reason = "a window's size")]
@@ -254,7 +266,6 @@ pub unsafe extern "C" fn game_ui_present(
         h.density = m.density() * share;
     }
     // (the Insert menu's frame while the menu hosts its page: its help from the last tick's asks)
-    let open = inp.host.as_ref().is_some_and(|h| h.surface == 1 && unit > 0.0);
     let pointer = p.asked.flags & game_ui::input::out::POINTER != 0;
     let (hosted, keys) = p.menu_frame.settle(open, p.hosted, pointer, p.asked.focused);
     let menu = open.then(|| {
@@ -498,13 +509,39 @@ mod menu_line_tests {
         use host_sys::settings_link::LsRendererStatus;
         let active = LsRendererStatus { hdr_sdr_why: 0, render_state: 1, ..LsRendererStatus::default() };
         let sdr_fallback = LsRendererStatus { hdr_sdr_why: 2, render_state: 0, ..LsRendererStatus::default() };
-        assert!(!hdr_tuning_active(0, Some(&active), Some("hdr_paper_white")), "HDR off");
-        assert!(!hdr_tuning_active(1, Some(&sdr_fallback), Some("hdr_paper_white")), "SDR fallback keeps help visible");
-        assert!(!hdr_tuning_active(1, Some(&active), Some("hdr")), "HDR mode choice keeps help visible");
-        assert!(!hdr_tuning_active(1, Some(&active), Some("recheck_hdr")), "Recheck button keeps help visible");
+        let mut status_calls = 0usize;
+        let mut count_active = || {
+            status_calls += 1;
+            Some(active.clone())
+        };
+        assert!(!hdr_tuning_active(false, 1, Some("hdr_paper_white"), &mut count_active), "menu closed");
+        assert!(!hdr_tuning_active(true, 0, Some("hdr_paper_white"), &mut count_active), "HDR off");
+        assert!(!hdr_tuning_active(true, 1, Some("hdr"), &mut count_active), "HDR mode choice keeps help visible");
+        assert!(
+            !hdr_tuning_active(true, 1, Some("recheck_hdr"), &mut count_active),
+            "Recheck button keeps help visible"
+        );
+        assert!(!hdr_tuning_active(true, 1, None, &mut count_active), "unfocused control");
+        assert_eq!(status_calls, 0, "renderer status must not be queried when HDR tuning cannot be active");
+
+        assert!(
+            !hdr_tuning_active(true, 1, Some("hdr_paper_white"), || {
+                status_calls += 1;
+                Some(sdr_fallback.clone())
+            }),
+            "SDR fallback keeps help visible"
+        );
+        assert_eq!(status_calls, 1);
         for key in ["hdr_paper_white", "hdr_peak_brightness", "hdr_contrast", "hdr_tone_mapper"] {
-            assert!(hdr_tuning_active(1, Some(&active), Some(key)), "active HDR tuning on {key}");
+            assert!(
+                hdr_tuning_active(true, 1, Some(key), || {
+                    status_calls += 1;
+                    Some(active.clone())
+                }),
+                "active HDR tuning on {key}"
+            );
         }
+        assert_eq!(status_calls, 5);
     }
 
     #[test]

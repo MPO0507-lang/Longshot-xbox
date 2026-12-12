@@ -1277,9 +1277,20 @@ void window_size(uint32_t* width, uint32_t* height);
 int system_hdr_on(std::string* display);
 uintptr_t hdr_probe_monitor();
 std::atomic<bool> hdr_recheck_asked{false};
+std::atomic<uint32_t> hdr_swap_state_bits{0};
 [[maybe_unused]] VkResult last_surface_caps_result = VK_SUCCESS;
 }
 
+void hdr_swap_state_publish(bool active, HdrSdrWhy why) {
+    const uint32_t packed = (active ? 1u : 0u) | (static_cast<uint32_t>(why) << 1);
+    hdr_swap_state_bits.store(packed, std::memory_order_release);
+}
+HdrSwapState hdr_swap_state_load() {
+    const uint32_t packed = hdr_swap_state_bits.load(std::memory_order_acquire);
+    const uint32_t raw_why = packed >> 1;
+    const HdrSdrWhy why = raw_why < static_cast<uint32_t>(hdr_sdr_count) ? static_cast<HdrSdrWhy>(raw_why) : hdr_sdr_none;
+    return HdrSwapState{(packed & 1u) != 0, why};
+}
 void hdr_recheck_request() { hdr_recheck_asked.store(true, std::memory_order_release); }
 bool hdr_recheck_pending() { return hdr_recheck_asked.load(std::memory_order_acquire); }
 bool hdr_recheck_take() { return hdr_recheck_asked.exchange(false, std::memory_order_acq_rel); }
@@ -1401,6 +1412,7 @@ bool create_swapchain(uint32_t width, uint32_t height) {
         else
             logf("vk: HDR: the display%s lists no HDR10 surface%s: SDR", display.c_str(), why[dev.hdr_sdr_why]);
     }
+    hdr_swap_state_publish(dev.hdr, dev.hdr_sdr_why);
     // mailbox when the driver has it (latest frame, no tear). The game paces itself (nn_vi.c).
     n = 0;
     result = vkGetPhysicalDeviceSurfacePresentModesKHR(dev.physical, dev.surface, &n, nullptr);

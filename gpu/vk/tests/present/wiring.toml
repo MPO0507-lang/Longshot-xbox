@@ -55,3 +55,32 @@ why = "V-Sync's default is Auto, the renderer's choice before the row"
 file = "gpu/vk/vk_main.cpp"
 has = ["const int vsync = vsync_row();", "if (vsync != 1) {", "const bool want_immediate = vsync == 2;"]
 why = "create_swapchain chooses by the V-Sync row (the choice itself: vsync_row)"
+
+# (hdr_readiness: the HDR sub-rows' locks and the Recheck HDR button, the swapchain remade on it, and the layout and the
+# shader left as they were)
+[[rule]]
+file = "gpu/vk/settings/settings.cpp"
+has = ['RENDERER_LOCK(lock_hdr_paper_white, "hdr_paper_white")', 'RENDERER_LOCK(lock_hdr_peak_brightness, "hdr_peak_brightness")',
+       'RENDERER_LOCK(lock_hdr_contrast, "hdr_contrast")', 'RENDERER_LOCK(lock_hdr_tone_mapper, "hdr_tone_mapper")',
+       'RENDERER_ACTION(recheck_hdr, "recheck_hdr", false)']
+why = "the four HDR tuning rows are locked while the swapchain is SDR, and Recheck HDR asks for a fresh probe"
+
+[[rule]]
+file = "gpu/vk/settings/caps.cpp"
+lacks = ["dev.hdr_sdr_why"]
+why = "the capabilities read the swapchain's published HDR state, not its fields from another thread"
+
+[[rule]]
+file = "gpu/vk/vk_replay.cpp"
+has = ["hdr_recheck_pending()"]
+why = "a Recheck HDR remakes the swapchain"
+
+[[rule]]
+file = "game/settings_caps.h"
+has = ["#define LS_CAPS_LAYOUT 24u"]
+why = "the HDR readiness work adds no capability field"
+
+[[rule]]
+file = "gpu/vk/shaders/hdr_encode.comp"
+lacks = ["split_x"]
+why = "the HDR readiness work leaves the shader alone"

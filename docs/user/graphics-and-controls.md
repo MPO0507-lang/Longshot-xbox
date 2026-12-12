@@ -72,7 +72,7 @@ preset.
 | | V-Sync | Auto, On, Off | Auto |
 | | HDR | Off, Expanded, Native (the game's) | Off |
 | | Customize HDR | Opens the Customize HDR page: HDR paper white, HDR peak brightness, HDR contrast and HDR tone mapper (shown while HDR is on) | — |
-| | Recheck HDR | Checks the display and Windows HDR settings again without restarting the game | — |
+| | Recheck HDR | Refreshes HDR display readiness without restarting the game; if HDR is Off, choose Expanded or Native afterwards to activate HDR | — |
 | | Aspect ratio | The shapes your screen's resolutions have, narrowest first (5:4, 4:3, 16:10, 16:9, 21:9, 32:9, ...), your monitor's own marked "(monitor's)" (after a restart) | Your monitor's |
 | | Output resolution | Custom first, then the Aspect ratio's sizes, largest first: your screen's resolutions and the common ones (1440p, 4K, 5K at 16:9; 1920x1200, 2560x1600 at 16:10; 3440x1440 at 21:9; ...), each named by the picture it makes and listed once, and 2048x1152 (the game's own reduced size, 80% of its 2560x1440) marked "(Original)"; your screen's own size is marked "(Native)" (most changes apply after a restart) | 2560x1440, or your screen's size where that is smaller, in your screen's shape |
 | | Custom output size | A size of your own, typed as `<width>x<height>`; shown while the Output resolution is Custom (most changes apply after a restart) | None |

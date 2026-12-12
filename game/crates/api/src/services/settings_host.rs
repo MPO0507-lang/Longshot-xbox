@@ -2770,6 +2770,60 @@ mod tests {
     }
 
     #[test]
+    fn hdr_row_visibility_and_locks_with_real_manifest_across_capability_states() {
+        use crate::manifest::{Reader, Version, parse_toml};
+        use crate::settings::decl::{SettingDecl, decl_of};
+
+        host_sys::fake::reset();
+        let main = game_sites::MainThread::for_tests();
+        let path = format!("{}/../../mods/hdr/mod.toml", env!("CARGO_MANIFEST_DIR"));
+        let man = parse_toml(&std::fs::read(path).expect("hdr mod.toml"), Reader::System).expect("parse");
+        let decls: Vec<SettingDecl> = man.settings.iter().map(decl_of).collect();
+        let services = Services::for_tests(Arc::new(crate::disk::MemDisk::new()));
+        services.settings.borrow_mut().declare_native("system/hdr", Version::new(1, 0, 0), &decls);
+        services.settings.borrow_mut().fire(&main, &mut services.storage.borrow_mut(), &[]);
+
+        let row = |key: &str| {
+            services.settings.borrow().menu().rows().iter().find(|r| r.key == key).cloned().expect("hdr row declared")
+        };
+        let hdr = row("hdr");
+        let recheck = row("recheck_hdr");
+        let paper_white_off = row("hdr_paper_white");
+        assert_eq!(hdr.native.needs, None, "hdr declaration does not gate visibility on LS_CAP_HDR");
+        assert_eq!(recheck.native.needs, None, "recheck_hdr declaration is always visible");
+
+        let no_hdr_cap = LsCapabilities { has: 0, ..LsCapabilities::default() };
+        let with_hdr_cap = LsCapabilities { has: 1 << 11, ..LsCapabilities::default() };
+        for caps in [None, Some(&no_hdr_cap), Some(&with_hdr_cap)] {
+            assert_eq!(service_state_json(&hdr, caps, false)["shown"], true, "HDR row stays visible");
+            assert_eq!(service_state_json(&recheck, caps, false)["shown"], true, "Recheck HDR stays visible");
+            assert_eq!(
+                service_state_json(&paper_white_off, caps, false)["shown"],
+                false,
+                "sub-row hidden while HDR Off"
+            );
+        }
+
+        // Selecting Expanded shows tuning sub-rows and surfaces the renderer's hdr_inactive lock reason.
+        services.settings.borrow().menu().set("system/hdr", "hdr", SettingValue::Int(1));
+        services.settings.borrow_mut().fire(&main, &mut services.storage.borrow_mut(), &[]);
+        let paper_white_on = row("hdr_paper_white");
+        let mut locked = no_hdr_cap;
+        locked.n_locked = 1;
+        let k = b"hdr_paper_white";
+        let why = b"hdr_inactive";
+        locked.locked[0].key[..k.len()].copy_from_slice(k);
+        locked.locked[0].why[..why.len()].copy_from_slice(why);
+        crate::services::renderer_reasons::capabilities(&mut locked);
+        let state = service_state_json(&paper_white_on, Some(&locked), false);
+        assert_eq!(state["shown"], true);
+        assert_eq!(
+            state["locked"],
+            json!({ "key": "HDR is not active on this display: these settings apply only to HDR output.", "vars": [] })
+        );
+    }
+
+    #[test]
     fn a_game_rows_scale_and_lock_reach_the_menu() {
         let r = MenuRow {
             mod_id: "system/grass".into(),

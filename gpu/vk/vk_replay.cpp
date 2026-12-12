@@ -11187,12 +11187,13 @@ void fill_replay_table(MkwVkRenderer& t) {
     };
     t.renderer_status = [](LsRendererStatus* out) -> int {   // (the menu's, and what the frame's code alone knows)
         if (!fill_renderer_status(out)) return 0;
+        const bool hdr_active = hdr_swap_state_load().active;
         out->input_held = ui_modal() || ui_captures_input();
-        out->hdr_native = dev.hdr && opts.hdr == 2;
+        out->hdr_native = hdr_active && settings_now().hdr == 2;
         out->dynres = effective_resolution_auto() && !temporal_full_scale();
         out->dynres_scale = temporal_full_scale() ? 10000 : effective_resolution_scale();
         out->native_zstd = (uint8_t)std::clamp(native_zstd_default.load(std::memory_order_acquire), 0, 255);
-        out->render_state = (uint8_t)((dev.hdr ? HOS_RENDER_HDR : 0) |
+        out->render_state = (uint8_t)((hdr_active ? HOS_RENDER_HDR : 0) |
                                       (present_native_pq.load(std::memory_order_relaxed) ? HOS_RENDER_NATIVE_HDR : 0) |
                                       (ui_modal() ? HOS_RENDER_MENU_OPEN : 0));
         for (int i = 0; i < 3; i++) out->jitter[i] = jitter_option(HOS_OPT_DLSS_JITTER_W + i);

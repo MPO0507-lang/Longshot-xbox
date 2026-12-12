@@ -308,7 +308,9 @@ fn hdr_says_why_the_picture_stays_sdr() {
     a.s.hdr_sdr_why = 2;
     assert_eq!(
         a.hint(&d, "hdr", 0),
-        Some(t("HDR is off for this display in Windows' display settings. Turn Use HDR on, then press Recheck HDR.")),
+        Some(t(
+            "HDR is off for this display in Windows' display settings. Turn Use HDR on, press Recheck HDR, then choose Expanded or Native."
+        )),
         "HDR is off: upfront readiness hint"
     );
     assert_eq!(

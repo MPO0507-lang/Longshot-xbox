@@ -194,7 +194,10 @@ The **HDR** row on the menu's **Display** tab (<kbd>F1</kbd>) says why under its
 SDR: ..."), and `longshot_log.txt` has the same in its `vk: HDR:` line.
 
 1. **"HDR is off for this display":** turn on **Use HDR** for the display the game is on, in Windows' **Settings >
-   System > Display**.
+   System > Display** (or press <kbd>Win+Alt+B</kbd>), then press **Recheck HDR** on the **Display** tab to refresh
+   HDR readiness without restarting. If **HDR** is still **Off**, choose **Expanded** or **Native (the game's)** in the
+   **HDR** row to activate HDR (if **HDR** is already set to **Expanded** or **Native**, **Recheck HDR** activates HDR
+   and unlocks the **Customize HDR** controls).
 2. **"Windows has HDR on, but the graphics driver offers the game no HDR output":** Windows' desktop is in HDR, but
    the driver doesn't offer HDR to Vulkan games. Updating the driver may not be enough: reinstall it with a clean
    install (NVIDIA: run the driver's installer from nvidia.com, choose **Custom**, tick **Perform a clean

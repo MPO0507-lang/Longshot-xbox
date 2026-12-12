@@ -1135,11 +1135,11 @@
  "Restore Original for all distances and simulated grass on this page.": "Oorspronkelijke instellingen herstellen — Zichtafstand en begroeiing + Gesimuleerd gras",
  "Restore Auto for all distances and simulated grass on this page.": "Aanbevolen instellingen herstellen — Zichtafstand en begroeiing + Gesimuleerd gras",
  "Recheck HDR": "HDR opnieuw controleren",
- "Checks the display and Windows HDR settings again without restarting the game.": "Controleert het scherm en de Windows HDR-instellingen opnieuw zonder het spel opnieuw op te starten.",
+ "Refreshes HDR display readiness without restarting the game. If HDR is Off, choose Expanded or Native to activate HDR.": "Vernieuwt de HDR-gereedheid van het scherm zonder het spel opnieuw op te starten. Als HDR Uit staat, kies dan Uitgebreid of Native om HDR in te schakelen.",
  "HDR is not active on this display: these settings apply only to HDR output.": "HDR is niet actief op dit scherm: deze instellingen gelden alleen voor HDR-uitvoer.",
  "HDR is unavailable: the graphics driver offers no HDR output (no VK_EXT_swapchain_colorspace).": "HDR is niet beschikbaar: het grafische stuurprogramma biedt geen HDR-uitvoer (geen VK_EXT_swapchain_colorspace).",
- "HDR is off for this display in Windows' display settings. Turn Use HDR on, then press Recheck HDR.": "HDR staat uit voor dit scherm in de beeldscherminstellingen van Windows. Zet HDR gebruiken aan en druk op HDR opnieuw controleren.",
+ "HDR is off for this display in Windows' display settings. Turn Use HDR on, press Recheck HDR, then choose Expanded or Native.": "HDR staat uit voor dit scherm in de beeldscherminstellingen van Windows. Zet HDR gebruiken aan, druk op HDR opnieuw controleren en kies daarna Uitgebreid of Native.",
  "Windows has HDR on, but the graphics driver offers no HDR output. Reinstall the driver with a clean install, then restart the PC (longshot.magicbean.dev/help).": "Windows heeft HDR aanstaan, maar het grafische stuurprogramma biedt geen HDR-uitvoer. Installeer het stuurprogramma schoon opnieuw en start de pc opnieuw op (longshot.magicbean.dev/help).",
- "This display offers no HDR output right now. Turn HDR on in the display settings, then press Recheck HDR.": "Dit scherm biedt momenteel geen HDR-uitvoer. Zet HDR aan in de beeldscherminstellingen en druk op HDR opnieuw controleren.",
+ "This display offers no HDR output right now. Turn HDR on in the display settings, press Recheck HDR, then choose Expanded or Native.": "Dit scherm biedt momenteel geen HDR-uitvoer. Zet HDR aan in de beeldscherminstellingen, druk op HDR opnieuw controleren en kies daarna Uitgebreid of Native.",
  "Live HDR preview": "Live HDR-voorbeeld"
 }

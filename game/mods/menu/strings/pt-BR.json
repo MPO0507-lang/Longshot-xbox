@@ -1142,11 +1142,11 @@
  "Restore Original for all distances and simulated grass on this page.": "Restaurar configurações originais — Distância de visão e vegetação + Grama simulada",
  "Restore Auto for all distances and simulated grass on this page.": "Restaurar recomendações — Distância de visão e vegetação + Grama simulada",
  "Recheck HDR": "Verificar HDR novamente",
- "Checks the display and Windows HDR settings again without restarting the game.": "Verifica novamente a tela e as configurações de HDR do Windows sem reiniciar o jogo.",
+ "Refreshes HDR display readiness without restarting the game. If HDR is Off, choose Expanded or Native to activate HDR.": "Atualiza a disponibilidade de HDR da tela sem reiniciar o jogo. Se o HDR estiver Desligado, escolha Expandido ou Nativo para ativar o HDR.",
  "HDR is not active on this display: these settings apply only to HDR output.": "O HDR não está ativo nesta tela: estas configurações se aplicam apenas à saída HDR.",
  "HDR is unavailable: the graphics driver offers no HDR output (no VK_EXT_swapchain_colorspace).": "HDR indisponível: o driver de vídeo não oferece saída HDR (sem VK_EXT_swapchain_colorspace).",
- "HDR is off for this display in Windows' display settings. Turn Use HDR on, then press Recheck HDR.": "O HDR está desligado para esta tela nas configurações de vídeo do Windows. Ligue Usar HDR e pressione Verificar HDR novamente.",
+ "HDR is off for this display in Windows' display settings. Turn Use HDR on, press Recheck HDR, then choose Expanded or Native.": "O HDR está desligado para esta tela nas configurações de vídeo do Windows. Ligue Usar HDR, pressione Verificar HDR novamente e escolha Expandido ou Nativo.",
  "Windows has HDR on, but the graphics driver offers no HDR output. Reinstall the driver with a clean install, then restart the PC (longshot.magicbean.dev/help).": "O Windows está com o HDR ligado, mas o driver de vídeo não oferece saída HDR. Reinstale o driver com uma instalação limpa e reinicie o PC (longshot.magicbean.dev/help).",
- "This display offers no HDR output right now. Turn HDR on in the display settings, then press Recheck HDR.": "Esta tela não oferece saída HDR no momento. Ligue o HDR nas configurações de vídeo e pressione Verificar HDR novamente.",
+ "This display offers no HDR output right now. Turn HDR on in the display settings, press Recheck HDR, then choose Expanded or Native.": "Esta tela não oferece saída HDR no momento. Ligue o HDR nas configurações de vídeo, pressione Verificar HDR novamente e escolha Expandido ou Nativo.",
  "Live HDR preview": "Prévia de HDR ao vivo"
 }

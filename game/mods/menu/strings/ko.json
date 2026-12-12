@@ -1154,11 +1154,11 @@
  "Restore Original for all distances and simulated grass on this page.": "게임 원래 설정 복원 — 가시거리 및 식생 + 풀 시뮬레이션",
  "Restore Auto for all distances and simulated grass on this page.": "권장 설정 복원 — 가시거리 및 식생 + 풀 시뮬레이션",
  "Recheck HDR": "HDR 다시 확인",
- "Checks the display and Windows HDR settings again without restarting the game.": "게임을 다시 시작하지 않고 디스플레이 및 Windows HDR 설정을 다시 확인합니다.",
+ "Refreshes HDR display readiness without restarting the game. If HDR is Off, choose Expanded or Native to activate HDR.": "게임을 다시 시작하지 않고 디스플레이 HDR 준비 상태를 새로 고칩니다. HDR이 끔이면 확장 또는 네이티브를 선택해 HDR을 활성화하세요.",
  "HDR is not active on this display: these settings apply only to HDR output.": "이 디스플레이에서는 HDR이 활성화되어 있지 않습니다: 이 설정은 HDR 출력에만 적용됩니다.",
- "HDR is unavailable: the graphics driver offers no HDR output (no VK_EXT_swapchain_colorspace).": "HDR을 사용할 수 없습니다: 그래픽 드라이버가 HDR 출력을 제공하지 않습니다(VK_EXT_swapchain_colorspace 없음).",
- "HDR is off for this display in Windows' display settings. Turn Use HDR on, then press Recheck HDR.": "Windows 디스플레이 설정에서 이 디스플레이의 HDR이 꺼져 있습니다. HDR 사용을 켠 다음 HDR 다시 확인을 누르세요.",
- "Windows has HDR on, but the graphics driver offers no HDR output. Reinstall the driver with a clean install, then restart the PC (longshot.magicbean.dev/help).": "Windows에서 HDR이 켜져 있지만 그래픽 드라이버가 HDR 출력을 제공하지 않습니다. 드라이버를 새로 설치한 다음 PC를 다시 시작하세요(longshot.magicbean.dev/help).",
- "This display offers no HDR output right now. Turn HDR on in the display settings, then press Recheck HDR.": "이 디스플레이는 현재 HDR 출력을 제공하지 않습니다. 디스플레이 설정에서 HDR을 켠 다음 HDR 다시 확인을 누르세요.",
+ "HDR is unavailable: the graphics driver offers no HDR output (no VK_EXT_swapchain_colorspace).": "HDR을 사용할 수 없습니다: 그래픽 드라이버가 HDR 출력을 제공하지 않습니다 (VK_EXT_swapchain_colorspace 없음).",
+ "HDR is off for this display in Windows' display settings. Turn Use HDR on, press Recheck HDR, then choose Expanded or Native.": "Windows 디스플레이 설정에서 이 디스플레이의 HDR이 꺼져 있습니다. HDR 사용을 켜고 HDR 다시 확인을 누른 다음 확장 또는 네이티브를 선택하세요.",
+ "Windows has HDR on, but the graphics driver offers no HDR output. Reinstall the driver with a clean install, then restart the PC (longshot.magicbean.dev/help).": "Windows에서 HDR이 켜져 있지만 그래픽 드라이버가 HDR 출력을 제공하지 않습니다. 드라이버를 새로 설치한 다음 PC를 다시 시작하세요 (longshot.magicbean.dev/help).",
+ "This display offers no HDR output right now. Turn HDR on in the display settings, press Recheck HDR, then choose Expanded or Native.": "이 디스플레이는 현재 HDR 출력을 제공하지 않습니다. 디스플레이 설정에서 HDR을 켜고 HDR 다시 확인을 누른 다음 확장 또는 네이티브를 선택하세요.",
  "Live HDR preview": "실시간 HDR 미리보기"
 }

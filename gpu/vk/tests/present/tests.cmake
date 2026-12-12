@@ -3,6 +3,7 @@ ls_test(antilag SOURCES antilag.cpp CUTS present_antilag_menu present_antilag_st
         FLAGS -Wno-missing-field-initializers WARN)
 ls_test(output_trial SOURCES output_trial.cpp CUTS output_trial output_trial_probe FLAGS -Wno-unused-function WARN)
 ls_test(hdr_sdr_why SOURCES hdr_sdr_why.cpp CUTS hdr_sdr_enum hdr_sdr_pick DEFINES _CRT_SECURE_NO_WARNINGS WARN)
+ls_test(hdr_readiness SOURCES hdr_readiness.cpp CUTS hdr_sdr_enum hdr_sdr_pick hdr_cap_bit hdr_lock DEFINES _CRT_SECURE_NO_WARNINGS WARN)
 ls_test(hdr_system_on SOURCES hdr_system_on.cpp NO_DOCTEST CUTS hdr_system_on LIBS user32 NEEDS windows WARN)
 # (batch 17-18: the present pacer and present ahead, ...)
 ls_test(present_pace SOURCES present_pace.cpp WARN)

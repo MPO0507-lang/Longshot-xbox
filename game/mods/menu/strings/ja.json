@@ -1151,11 +1151,11 @@
  "Restore Original for all distances and simulated grass on this page.": "ゲーム本来の設定に戻す — 描画距離と植生 + 草のシミュレーション",
  "Restore Auto for all distances and simulated grass on this page.": "推奨設定に戻す — 描画距離と植生 + 草のシミュレーション",
  "Recheck HDR": "HDR を再確認",
- "Checks the display and Windows HDR settings again without restarting the game.": "ゲームを再起動せずに、ディスプレイと Windows の HDR 設定を再確認します。",
- "HDR is not active on this display: these settings apply only to HDR output.": "このディスプレイでは HDR が有効ではありません：これらの設定は HDR 出力にのみ適用されます。",
- "HDR is unavailable: the graphics driver offers no HDR output (no VK_EXT_swapchain_colorspace).": "HDR を利用できません：グラフィックスドライバーが HDR 出力を提供していません（VK_EXT_swapchain_colorspace なし）。",
- "HDR is off for this display in Windows' display settings. Turn Use HDR on, then press Recheck HDR.": "Windows のディスプレイ設定でこのディスプレイの HDR がオフになっています。「HDR を使用する」をオンにしてから「HDR を再確認」を押してください。",
- "Windows has HDR on, but the graphics driver offers no HDR output. Reinstall the driver with a clean install, then restart the PC (longshot.magicbean.dev/help).": "Windows では HDR がオンですが、グラフィックスドライバーが HDR 出力を提供していません。ドライバーをクリーンインストールしてから PC を再起動してください（longshot.magicbean.dev/help）。",
- "This display offers no HDR output right now. Turn HDR on in the display settings, then press Recheck HDR.": "このディスプレイは現在 HDR 出力を提供していません。ディスプレイ設定で HDR をオンにしてから「HDR を再確認」を押してください。",
+ "Refreshes HDR display readiness without restarting the game. If HDR is Off, choose Expanded or Native to activate HDR.": "ゲームを再起動せずにディスプレイの HDR 対応状態を更新します。HDR がオフの場合は、拡張またはネイティブを選んで HDR を有効にしてください。",
+ "HDR is not active on this display: these settings apply only to HDR output.": "このディスプレイでは HDR が有効ではありません：これらの設定は HDR 出力時のみ適用されます。",
+ "HDR is unavailable: the graphics driver offers no HDR output (no VK_EXT_swapchain_colorspace).": "HDR は利用できません：グラフィックスドライバーが HDR 出力を提供していません（VK_EXT_swapchain_colorspace なし）。",
+ "HDR is off for this display in Windows' display settings. Turn Use HDR on, press Recheck HDR, then choose Expanded or Native.": "Windows のディスプレイ設定でこのディスプレイの HDR がオフになっています。「HDR を使用する」をオンにし、「HDR を再確認」を押してから拡張またはネイティブを選んでください。",
+ "Windows has HDR on, but the graphics driver offers no HDR output. Reinstall the driver with a clean install, then restart the PC (longshot.magicbean.dev/help).": "Windows では HDR がオンですが、グラフィックスドライバーが HDR 出力を提供していません。ドライバーをクリーンインストールして PC を再起動してください（longshot.magicbean.dev/help）。",
+ "This display offers no HDR output right now. Turn HDR on in the display settings, press Recheck HDR, then choose Expanded or Native.": "このディスプレイは現在 HDR 出力を提供していません。ディスプレイ設定で HDR をオンにし、「HDR を再確認」を押してから拡張またはネイティブを選んでください。",
  "Live HDR preview": "ライブ HDR プレビュー"
 }

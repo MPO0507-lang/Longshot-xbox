@@ -17,9 +17,9 @@ hintWhen = [
   { when = "value != 0 && status.hdrSdrWhy == 3", text = "The picture stays SDR: Windows has HDR on, but the graphics driver offers the game no HDR output. Reinstall the driver with a clean install, then restart the PC (longshot.magicbean.dev/help)." },
   { when = "value != 0 && status.hdrSdrWhy >= 4", text = "The picture stays SDR: the display offers no HDR output. Is HDR on in the display settings?" },
   { when = "value == 0 && status.hdrSdrWhy == 1", text = "HDR is unavailable: the graphics driver offers no HDR output (no VK_EXT_swapchain_colorspace)." },
-  { when = "value == 0 && status.hdrSdrWhy == 2", text = "HDR is off for this display in Windows' display settings. Turn Use HDR on, then press Recheck HDR." },
+  { when = "value == 0 && status.hdrSdrWhy == 2", text = "HDR is off for this display in Windows' display settings. Turn Use HDR on, press Recheck HDR, then choose Expanded or Native." },
   { when = "value == 0 && status.hdrSdrWhy == 3", text = "Windows has HDR on, but the graphics driver offers no HDR output. Reinstall the driver with a clean install, then restart the PC (longshot.magicbean.dev/help)." },
-  { when = "value == 0 && status.hdrSdrWhy >= 4", text = "This display offers no HDR output right now. Turn HDR on in the display settings, then press Recheck HDR." },
+  { when = "value == 0 && status.hdrSdrWhy >= 4", text = "This display offers no HDR output right now. Turn HDR on in the display settings, press Recheck HDR, then choose Expanded or Native." },
 ]
 type = "choice"
 options = ["Off", "Expanded", "Native (the game's)"]
@@ -95,5 +95,5 @@ place = { tab = "hdr_custom", order = 50 }
 id = "recheck_hdr"
 type = "button"
 label = "Recheck HDR"
-help = "Checks the display and Windows HDR settings again without restarting the game."
+help = "Refreshes HDR display readiness without restarting the game. If HDR is Off, choose Expanded or Native to activate HDR."
 place = { tab = "display", section = "screen", order = 20 }

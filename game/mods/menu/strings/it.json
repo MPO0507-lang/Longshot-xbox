@@ -1143,11 +1143,11 @@
  "Restore Original for all distances and simulated grass on this page.": "Ripristina impostazioni originali — Distanza visiva e vegetazione + Erba simulata",
  "Restore Auto for all distances and simulated grass on this page.": "Ripristina consigliati — Distanza visiva e vegetazione + Erba simulata",
  "Recheck HDR": "Ricontrolla HDR",
- "Checks the display and Windows HDR settings again without restarting the game.": "Controlla nuovamente lo schermo e le impostazioni HDR di Windows senza riavviare il gioco.",
+ "Refreshes HDR display readiness without restarting the game. If HDR is Off, choose Expanded or Native to activate HDR.": "Aggiorna la disponibilità HDR dello schermo senza riavviare il gioco. Se HDR è Disattivo, scegli Espanso o Nativo per attivare l'HDR.",
  "HDR is not active on this display: these settings apply only to HDR output.": "L'HDR non è attivo su questo schermo: queste impostazioni si applicano solo all'uscita HDR.",
- "HDR is unavailable: the graphics driver offers no HDR output (no VK_EXT_swapchain_colorspace).": "HDR non disponibile: il driver grafico non offre alcuna uscita HDR (nessun VK_EXT_swapchain_colorspace).",
- "HDR is off for this display in Windows' display settings. Turn Use HDR on, then press Recheck HDR.": "L'HDR è disattivato per questo schermo nelle impostazioni schermo di Windows. Attiva Usa HDR, poi premi Ricontrolla HDR.",
- "Windows has HDR on, but the graphics driver offers no HDR output. Reinstall the driver with a clean install, then restart the PC (longshot.magicbean.dev/help).": "Windows ha l'HDR attivo, ma il driver grafico non offre alcuna uscita HDR. Reinstalla il driver con un'installazione pulita, poi riavvia il PC (longshot.magicbean.dev/help).",
- "This display offers no HDR output right now. Turn HDR on in the display settings, then press Recheck HDR.": "Questo schermo non offre alcuna uscita HDR al momento. Attiva l'HDR nelle impostazioni dello schermo, poi premi Ricontrolla HDR.",
+ "HDR is unavailable: the graphics driver offers no HDR output (no VK_EXT_swapchain_colorspace).": "HDR non disponibile: il driver grafico non offre uscita HDR (manca VK_EXT_swapchain_colorspace).",
+ "HDR is off for this display in Windows' display settings. Turn Use HDR on, press Recheck HDR, then choose Expanded or Native.": "L'HDR è disattivato per questo schermo nelle impostazioni schermo di Windows. Attiva Usa HDR, premi Ricontrolla HDR, poi scegli Espanso o Nativo.",
+ "Windows has HDR on, but the graphics driver offers no HDR output. Reinstall the driver with a clean install, then restart the PC (longshot.magicbean.dev/help).": "Windows ha l'HDR attivo, ma il driver grafico non offre uscita HDR. Reinstalla il driver in modo pulito e riavvia il PC (longshot.magicbean.dev/help).",
+ "This display offers no HDR output right now. Turn HDR on in the display settings, press Recheck HDR, then choose Expanded or Native.": "Questo schermo non offre alcuna uscita HDR al momento. Attiva l'HDR nelle impostazioni dello schermo, premi Ricontrolla HDR, poi scegli Espanso o Nativo.",
  "Live HDR preview": "Anteprima HDR dal vivo"
 }

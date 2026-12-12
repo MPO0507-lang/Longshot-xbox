@@ -191,9 +191,10 @@ ON_SETTINGS(core, "hdr", "anisotropic_filtering",
     const bool prompts_live = host && host->prompts_live && (host->prompts_live() & HOS_PROMPTS_LIVE_ALL) == HOS_PROMPTS_LIVE_ALL;
     take_setting(opts.prompts, prompts_live ? now.button_prompts : at_start.button_prompts);
 }
-// (HDR tuning sub-rows while HDR is selected in the menu but the swapchain stayed SDR: locked until HDR is active)
+// (HDR tuning sub-rows while HDR is selected in the menu but the swapchain stayed SDR: locked until HDR is active;
+// called from fill_capabilities under settings_mu, reading the swapchain's published atomic HDR state)
 static const char* lock_hdr_subrow() {
-    if (!opts.hdr || dev.hdr) return nullptr;
+    if (!opts.hdr || hdr_swap_state_load().active) return nullptr;
     return "hdr_inactive";   // (reason code)
 }
 static const char* lock_hdr_paper_white() { return lock_hdr_subrow(); }

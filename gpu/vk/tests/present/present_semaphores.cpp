@@ -132,6 +132,7 @@ bool create_swapchain(unsigned width,unsigned height) {
   return recreate();
 }
 bool reflex_swapchain_stale() {return stale;}
+bool hdr_recheck_pending() {return false;}   // (vk_main.cpp: explicit Recheck HDR action, off in this fixture)
 int vsync_row() {return 0;}   // (settings/settings.cpp: the V-Sync row, Auto)
 int swapchain_framegen() {return 0;}   // (vk_main.cpp: frame generation's multiplier as the swapchain was made, none)
 int framegen_now() {return 0;}   // (vk_framegen.cpp: frame generation's setting as it runs, Off)
