@@ -266,10 +266,12 @@ update.on(() => {
 - **A mod that stops** (turned off, reloaded, stopped for faults) while its `fadeOut` covers the screen has the screen
   brought back in play: at once, or, when it stops outside play (paused, in an event, a load or a menu), once play
   resumes. Not when another mod's `fadeOut` or any `fadeIn` came after it, nor once the game's own fade has taken the
-  screen back (an event's fade clearing it): a later fade of the game's is its own and stays.
+  screen back (an event's fade clearing it, or asking for its own over it): a later fade of the game's is its own and
+  stays.
 - **In play only**: elsewhere (the title screen, a map's load, an event, the pause menu from the moment it opens) both
   answer false and nothing fades. Call them from a frame's callback (`update`, a timer, an event), not from a
-  `longshot/hooks` listener: there they and `fadeState()` throw `ContextError`. They need `camera.write`; `fadeState()` needs `state.read`.
+  `longshot/hooks` listener running in place at a serial hook site: there they and `fadeState()` throw `ContextError`.
+  They need `camera.write`; `fadeState()` needs `state.read`.
 - **One fade for everyone**: the game's own events use the same fade, so an event that fades in brings the screen back
   from a mod's fade too, and two mods' fades replace each other. `game.fadeState()` says where it is now: `"clear"`,
   `"fadingOut"`, `"out"` or `"fadingIn"`, null before the game's UI is made.

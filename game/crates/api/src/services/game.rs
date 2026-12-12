@@ -63,10 +63,12 @@ pub(crate) struct Provided {
     /// The mod whose `fadeOut` covers the screen now, and its live effect: a mod that stops before its `fadeIn` has
     /// the screen brought back. A later fade of any mod's ends it, and so does the game's own fade taking the screen
     /// back ([`Services::fade_step`]).
-    fade: Option<(ModId, LiveKey)>,
-    /// A mod that stopped while its `fadeOut` covered the screen, outside play: its screen is brought back once play
-    /// resumes, unless a fade comes after (a mod's, or the game's clearing it).
-    fade_return: Option<ModId>,
+    /// The third: whether the layout has taken the mod's open (seen shown with no request waiting): from then on an
+    /// open waiting is a later one's, not the mod's.
+    fade: Option<(ModId, LiveKey, bool)>,
+    /// A mod that stopped while its `fadeOut` covered the screen, outside play, and whether its open was taken: its
+    /// screen is brought back once play resumes, unless a fade comes after (a mod's, or the game's).
+    fade_return: Option<(ModId, bool)>,
 }
 
 impl Provided {
@@ -670,9 +672,10 @@ impl Services {
         // (a fade after a stopped mod's: its screen is not brought back over this one)
         self.provided.borrow_mut().fade_return = None;
         let held = self.provided.borrow_mut().fade.take();
-        if let Some((owner, key)) = held {
+        if let Some((owner, key, _)) = held {
             if out && owner == id {
-                self.provided.borrow_mut().fade = Some((owner, key)); // (the same mod's fade again: it stands)
+                // (the same mod's fade again: it stands, its new open not taken yet)
+                self.provided.borrow_mut().fade = Some((owner, key, false));
                 return Ok(true);
             }
             self.live_end(key);
@@ -681,57 +684,80 @@ impl Services {
             let owner = id.clone();
             let key =
                 self.live_add(main, &id, "the screen fade".to_owned(), move |s, main| s.fade_release(main, &owner));
-            self.provided.borrow_mut().fade = Some((id, key));
+            self.provided.borrow_mut().fade = Some((id, key, false));
         }
         Ok(true)
     }
 
     /// A mod stopped while its `fadeOut` was the last fade a mod asked for: its screen is brought back (played, in
-    /// its colour) when a mod's fade may be played, now or once play resumes ([`Services::fade_step`]).
+    /// its colour) when a mod's fade may be played, now or once play resumes ([`Services::fade_step`]), and only while
+    /// what covers the screen is still its own.
     pub(crate) fn fade_release(&self, _main: &MainThread, owner: &ModId) {
         {
             let mut p = self.provided.borrow_mut();
-            if p.fade.as_ref().is_none_or(|(m, _)| m != owner) {
-                return;
-            }
-            p.fade = None;
-            p.fade_return = Some(owner.clone());
+            let Some((_, _, taken)) = p.fade.take_if(|f| f.0 == *owner) else { return };
+            p.fade_return = Some((owner.clone(), taken));
         }
         self.fade_return_now();
     }
 
-    /// The stopped mod's screen brought back, when a mod's fade may be played and a fade still covers the screen (an
-    /// open asked for and not yet taken counts: the close replaces it before the layout's next update).
+    /// Whether what covers the screen is still a mod's fade: shown with nothing waiting, or an open waiting that is its
+    /// own (asked for and not yet taken). An open waiting after the mod's was taken is a later one's (the game's, as an
+    /// event's fade clearing the mod's and opening its own), and a clear screen is no fade.
+    fn fade_still_ours(cover: game_core::call::fade::Cover, taken: bool) -> bool {
+        use game_core::call::fade::Cover;
+        match cover {
+            Cover::Clear => false,
+            Cover::Asked => !taken,
+            Cover::Shown => true,
+        }
+    }
+
+    /// The stopped mod's screen brought back when a mod's fade may be played and what covers the screen is still its
+    /// own (an open of its own not yet taken counts: the close replaces it before the layout's next update). Dropped
+    /// when the screen is no longer its own.
     fn fade_return_now(&self) {
         use game_core::call::fade;
+        let Some((owner, taken)) = self.provided.borrow().fade_return.clone() else { return };
+        let mut c = game_core::call::OwnThread;
+        let cover = fade::cover(&mut c).unwrap_or(fade::Cover::Clear);
+        if !Self::fade_still_ours(cover, taken) {
+            self.provided.borrow_mut().fade_return = None;
+            return;
+        }
         if !self.fade_allowed() {
             return;
         }
-        let Some(owner) = self.provided.borrow_mut().fade_return.take() else { return };
-        let mut c = game_core::call::OwnThread;
-        if fade::covering(&mut c) == Ok(true)
-            && fade::fade(&mut c, fade::Fade { out: false, look: None, instant: false }) == Ok(true)
-        {
+        self.provided.borrow_mut().fade_return = None;
+        if fade::fade(&mut c, fade::Fade { out: false, look: None, instant: false }) == Ok(true) {
             host_sys::log::info(&format!("mods: {owner}: stopped with its screen fade out: the screen comes back"));
         }
     }
 
-    /// At the frame step, only while a mod's fade covers the screen or a stopped mod's waits to come back: when no
-    /// fade covers the screen any more, the game has taken it back (an event's, a door's fade), so the mod's fade is
-    /// over and nothing is brought back later (a later fade of the game's is its own); else a stopped mod's screen
-    /// comes back once a mod's fade may be played.
+    /// At the frame step, only while a mod's fade is held or a stopped mod's waits to come back. A held fade is marked
+    /// taken once seen shown with nothing waiting; it ends (its live effect too) once the screen is no longer its own:
+    /// clear (the game took it back), or an open waiting after it was taken (a later fade's). A stopped mod's screen
+    /// comes back once a mod's fade may be played, while still its own.
     pub(crate) fn fade_step(&mut self) {
         let p = self.provided.get_mut();
         if p.fade.is_none() && p.fade_return.is_none() {
             return;
         }
-        if game_core::call::fade::covering(&mut game_core::call::OwnThread) != Ok(true) {
-            let p = self.provided.get_mut();
-            p.fade_return = None;
-            if let Some((_, key)) = p.fade.take() {
-                self.live_end(key);
-            }
-            return;
+        let cover = game_core::call::fade::cover(&mut game_core::call::OwnThread)
+            .unwrap_or(game_core::call::fade::Cover::Clear);
+        let shown = cover == game_core::call::fade::Cover::Shown;
+        let p = self.provided.get_mut();
+        // (an open taken, the held one's or a stopped one's waiting to come back: an open waiting after it is a later
+        // one's)
+        if let Some((_, _, taken)) = p.fade.as_mut() {
+            *taken |= shown;
+        }
+        if let Some((_, taken)) = p.fade_return.as_mut() {
+            *taken |= shown;
+        }
+        let ended = p.fade.take_if(|f| !Self::fade_still_ours(cover, f.2));
+        if let Some((_, key, _)) = ended {
+            self.live_end(key);
         }
         self.fade_return_now();
     }
@@ -1054,22 +1080,18 @@ mod tests {
         let s = Services::for_tests(std::sync::Arc::new(crate::disk::MemDisk::new()));
         let me = ModId::new("me/a");
         let mut h = Host(std::sync::Arc::default());
-        // (another test's run on its own thread moves the phase's thread there: made this one's again until lent)
+        // (the acquire phase's thread, as a serial site's listener is: then a visit in place; no other test sets the
+        // phase's thread between)
+        let _turn = super::super::ACQUIRE_THREAD_TESTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let added = phase::add(Phase::Acquire, 0, std::sync::Arc::new(|_: &MainThread, _| {}));
-        let mut answers = None;
-        for _ in 0..100 {
-            phase::run(Phase::Acquire, 1);
-            answers = phase::in_place(|lent| {
-                let mut cx = CallCx::on_main(lent, &me, &mut h);
-                let out = GameApi::fade_out(&s, &mut cx, &FadeOptions::default());
-                let back = GameApi::fade_in(&s, &mut cx, &FadeOptions::default());
-                let state = GameApi::fade_state(&s, &mut cx);
-                (out, back, state)
-            });
-            if answers.is_some() {
-                break;
-            }
-        }
+        phase::run(Phase::Acquire, 1);
+        let answers = phase::in_place(|lent| {
+            let mut cx = CallCx::on_main(lent, &me, &mut h);
+            let out = GameApi::fade_out(&s, &mut cx, &FadeOptions::default());
+            let back = GameApi::fade_in(&s, &mut cx, &FadeOptions::default());
+            let state = GameApi::fade_state(&s, &mut cx);
+            (out, back, state)
+        });
         phase::remove(added);
         let (out, back, state) = answers.expect("a visit on the acquire phase's thread");
         assert_eq!(out.expect_err("refused in a listener").class, ErrorClass::Context);

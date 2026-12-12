@@ -22,16 +22,42 @@ fn shown_color(caller: &mut impl Caller, fade: u64) -> Result<Option<u32>, GameC
     Ok(layout::FRAME.read(holder).filter(|f| f.is_finite() && *f >= 0.0).map(|f| f.round() as u32))
 }
 
+/// What covers the screen, for a mod's fade: whose request the layout holds is not said, only whether one waits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cover {
+    /// Nothing: the fade is clear or coming back, and no open waits.
+    Clear,
+    /// An open asked for that the layout takes at its next update (the state byte may say anything until then).
+    Asked,
+    /// Shown or opening, with no open waiting (a close waiting still counts: the screen is covered until it is taken).
+    Shown,
+}
+
+/// What covers the screen now ([`Cover`]); `Clear` when the UI has no fade layout.
+pub fn cover(caller: &mut impl Caller) -> Result<Cover, GameCallError> {
+    #[cfg(feature = "fake")]
+    if FAKE_STATE.get().is_some() {
+        return Ok(if FAKE_PENDING.get() == Some(true) {
+            Cover::Asked
+        } else if matches!(FAKE_STATE.get(), Some(1 | 2)) {
+            Cover::Shown
+        } else {
+            Cover::Clear
+        });
+    }
+    let Some(o) = find(caller)? else { return Ok(Cover::Clear) };
+    let request = layout::REQUEST.read(o).unwrap_or(0);
+    if request > 0 {
+        return Ok(Cover::Asked);
+    }
+    let shown = matches!(layout::STATE.read(o).and_then(State::of), Some(State::Out | State::FadingOut));
+    Ok(if shown { Cover::Shown } else { Cover::Clear })
+}
+
 /// Whether the fade covers the screen or is about to: shown, opening, or an open asked for that the layout takes at
 /// its next update (the state byte is still clear then).
 pub fn covering(caller: &mut impl Caller) -> Result<bool, GameCallError> {
-    #[cfg(feature = "fake")]
-    if FAKE_STATE.get().is_some() {
-        return Ok(FAKE_PENDING.get() == Some(true) || matches!(FAKE_STATE.get(), Some(1 | 2)));
-    }
-    let Some(o) = find(caller)? else { return Ok(false) };
-    let shown = matches!(layout::STATE.read(o).and_then(State::of), Some(State::Out | State::FadingOut));
-    Ok(shown || layout::REQUEST.read(o).is_some_and(|r| r > 0))
+    Ok(cover(caller)? != Cover::Clear)
 }
 
 /// The fade layout, `None` when the UI has none now.
@@ -169,11 +195,16 @@ pub fn fake_update() {
     }
 }
 
-/// The fake game's own fade (an event's, a door's), not a mod's: out (covering) or clear, taken at once, any request
-/// held superseded.
+/// The fake game's own fade (an event's, a door's), not a mod's: out (covering) or clear; held until the next update
+/// while [`fake_defer`] holds requests, else taken at once, any request held superseded.
 #[cfg(feature = "fake")]
 pub fn fake_game_fade(out: bool) {
-    if FAKE_STATE.get().is_some() {
+    if FAKE_STATE.get().is_none() {
+        return;
+    }
+    if FAKE_DEFER.get() {
+        FAKE_PENDING.set(Some(out)); // (taken at the next update, as a mod's is)
+    } else {
         FAKE_PENDING.set(None);
         FAKE_STATE.set(Some(if out { 2 } else { 0 }));
     }

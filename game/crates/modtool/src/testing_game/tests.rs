@@ -1140,7 +1140,8 @@ update.on(() => {
 
 /// A mod stopped outside play while its `fadeOut` covers the screen (it held a pause, the mode reads paused) has its
 /// screen brought back once play resumes; a mod whose fade the game took back (an event's fade clearing it, then the
-/// game's own covering) leaves the game's fade alone when it stops.
+/// game's own covering) leaves the game's fade alone when it stops, and so does one that stops while an open the game
+/// asked for after its own waits.
 #[test]
 fn a_stopped_mods_fade_comes_back_in_play_and_never_closes_the_games() {
     let s = Scratch::new("fade-return");
@@ -1162,6 +1163,8 @@ update.on(() => {
     s.write("t/src/main.js", &main.replace("HOLD", "true"));
     s.write("g/mod.toml", manifest("local/g"));
     s.write("g/src/main.js", &main.replace("HOLD", "false"));
+    s.write("h/mod.toml", manifest("local/h"));
+    s.write("h/src/main.js", &main.replace("HOLD", "false"));
     s.write(
         "t/test/t.test.js",
         r#"export default {
@@ -1202,6 +1205,25 @@ update.on(() => {
 };"#,
     );
     passes(&s, "g");
+    // (the handoff no frame step sees: h's fade shown and taken, then the game asks for an open of its own and h stops
+    // before the layout's update takes it: the open waiting is the game's, so h's stop leaves it)
+    s.write(
+        "h/test/h.test.js",
+        r#"export default {
+  "fade": async (game, assert) => {
+    const look = () => { const f = game.fade(); return `${f.state} ${f.color}`; };
+    game.enterMap("test-field");
+    await game.frames(2);
+    assert.equal(look(), "out black", "h's fade, taken");
+    game.deferFade(true);
+    game.gameFade(true);
+    game.stop();
+    await game.frames(2);
+    assert.equal(look(), "out black", "h stopped: the game's open waiting was not h's, it stands");
+  },
+};"#,
+    );
+    passes(&s, "h");
 }
 
 /// The game's fade layout takes a fade at its next update: a mod stopped after it asked for a `fadeOut` and before the
