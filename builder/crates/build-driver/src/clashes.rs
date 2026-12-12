@@ -201,6 +201,59 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_native_signature_and_guard_do_not_refuse_exefs_patches() {
+        let build_id = "0123456789abcdef0123456789abcdef01234567";
+        let game = crate::scratch("native-clashes");
+        std::fs::create_dir_all(game.join("sites")).unwrap();
+        std::fs::write(
+            game.join("sites/sites.toml"),
+            r#"format = 1
+[[site]]
+name = "test.piece"
+doc = "Synthetic native piece"
+native = "test"
+shape = "data"
+thread = "worker"
+can_return = true
+signature = "91000400"
+guards = [{ offset = 4, signature = "d65f03c0" }]
+builds.01234567 = { fn = "f_80000000" }
+"#,
+        )
+        .unwrap();
+        let main = Nso {
+            name: "main".into(),
+            build_id: build_id.into(),
+            bss_size: 0,
+            segments: [".text", ".rodata", ".data"].map(|name| game_files::nso::Segment {
+                name,
+                offset: 0,
+                size: if name == ".text" { 8 } else { 0 },
+            }),
+            image: [0x9100_0400_u32, 0xd65f_03c0].into_iter().flat_map(u32::to_le_bytes).collect(),
+            mod0: 0,
+            bss: (0, 0),
+            dynamic: BTreeMap::new(),
+            symbols: Vec::new(),
+            relocs: Vec::new(),
+            eh_funcs: Vec::new(),
+        };
+        let mut patches = [0, 4].map(|offset| PatchFile {
+            mod_name: "fixture".into(),
+            file: format!("{offset}.ips"),
+            hash: "00000000".into(),
+            kind: Kind::Code,
+            note: String::new(),
+            on: true,
+            writes: vec![(offset, 1)],
+            switch: None,
+        });
+        let refused = refuse(&main, &sites::Tables::new(game), &mut patches).unwrap();
+        assert!(refused.is_empty(), "{patches:?}");
+        assert!(patches.iter().all(PatchFile::takes));
+    }
+
     /// A mod that points a call to its own code where a site runs before that call, or skips that call alone, and its
     /// signature takes any call there (Super Hero Boost's quick select at items.shortcutConfirm, a jump past one `bl`):
     /// the site is still found and still runs or skips the call whole, so the patch is not refused. Refused: a change
