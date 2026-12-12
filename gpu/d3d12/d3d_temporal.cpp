@@ -43,6 +43,7 @@
 #include "../vk/temporal_jitter.h"
 #include "../vk/shaders/dlss_out_comp_spv.h"
 #include "../vk/shaders/dlss_prep_comp_spv.h"
+#include "../vk/shaders/fg_hud_comp_spv.h"
 #include "../vk/shaders/sharpen_comp_spv.h"
 #include "../vk/world_depth.h"   // (model_of: a depth as a distance)
 
@@ -98,6 +99,11 @@ struct Chain {
     uint32_t out_w = 0, out_h = 0;   // the gameplay upscale's output, as last seen (the scene's draws are 1 to 3 times smaller)
     Image color, depth, motion, output;
     Image unsharp;                   // (the picture in linear light before the Sharpness row's pass; made while it is above 0)
+    // (XeSS Frame Generation's picture without the HUD: the upscale's picture before the game draws its HUD into it, whose
+    // picture and present it was, and what is made of it at the present: temporal_hudless)
+    Image before, hudless, marked;
+    nvn_tex before_of{};
+    int64_t before_frame = -1;
     std::vector<std::pair<uint64_t, ID3D12Resource*>> retired;   // (images made again: let go once the GPU is past the value)
     int64_t last_frame = 0;          // the presents counted when XeSS last drew (0: none, a new history)
     uint64_t last_out = 0;           // (the picture it drew into then)
@@ -150,7 +156,7 @@ void let_go(Chain& s, Image& im) {
 bool stop(Chain& s, const char* why) {
     s.failed = true;
     logf("d3d12: Intel XeSS: %s: the upscale stand-in from now on", why);
-    for (Image* im : {&s.color, &s.depth, &s.motion, &s.output, &s.unsharp}) let_go(s, *im);
+    for (Image* im : {&s.color, &s.depth, &s.motion, &s.output, &s.unsharp, &s.before, &s.hudless, &s.marked}) let_go(s, *im);
     xess_tidy(true);
     return false;
 }
@@ -289,7 +295,7 @@ void temporal_follow() {
         s.last_frame = 0, s.scene.valid = false;
         actor_forget();
         if (!failed) {   // (a failure let them go: stop)
-            for (Image* im : {&s.color, &s.depth, &s.motion, &s.output, &s.unsharp}) let_go(s, *im);
+            for (Image* im : {&s.color, &s.depth, &s.motion, &s.output, &s.unsharp, &s.before, &s.hudless, &s.marked}) let_go(s, *im);
             xess_tidy(true);
             logf("d3d12: Intel XeSS: off (the Upscaler row): %s from now on",
                  temporal_stretch() ? "a plain linear stretch" : "the upscale stand-in");
@@ -325,6 +331,73 @@ void temporal_note_scene(const Target* color0, DXGI_FORMAT format, uint32_t widt
     sc::Camera cam;
     if (!sc::parse(c, width, height, &cam)) return;
     k.cam = cam, k.valid = true, k.frame = now, k.width = width, k.height = height, k.depth = depth, k.depth_gpu = depth->gpu;
+}
+
+/// The upscale's picture kept as it is before the game draws its HUD into it, while XeSS Frame Generation makes frames
+/// (temporal_hudless; the Vulkan back end's framegen_hud_before)
+static void keep_before(Chain& s, const nvn_tex& out, uint32_t w, uint32_t h, int64_t now) {
+    s.before_frame = -1;
+    if (!xefg_takes_hudless()) {
+        for (Image* im : {&s.before, &s.hudless, &s.marked}) let_go(s, *im);
+        return;
+    }
+    Target* t = target_for(&out);
+    if (!t || t->format != DXGI_FORMAT_R11G11B10_FLOAT || t->d.width != w || t->d.height != h || std::max(t->d.samples, 1) != 1 ||
+        !make(s, s.before, DXGI_FORMAT_R11G11B10_FLOAT, w, h, "CreateCommittedResource (the picture before the HUD)"))
+        return;
+    target_state(t, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    ID3D12GraphicsCommandList* l = cmd();
+    if (!l) return;
+    std::vector<D3D12_RESOURCE_BARRIER> b;
+    to(s.before, D3D12_RESOURCE_STATE_COPY_DEST, b);
+    flush_barriers(l, b);
+    D3D12_TEXTURE_COPY_LOCATION dst{}, src{};
+    dst.pResource = s.before.res.get(), src.pResource = t->res.get();
+    dst.Type = src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    const D3D12_BOX box{0, 0, 0, w, h, 1};
+    l->CopyTextureRegion(&dst, 0, 0, 0, &src, &box), list_copied();
+    s.before_of = out, s.before_frame = now;
+}
+
+void temporal_hudless(Target* shown, uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
+    Chain& s = st();
+    if (s.before_frame < 0 || s.before_frame != presents_now() || !xefg_takes_hudless()) return;
+    s.before_frame = -1;
+    // (as the Vulkan back end: a copy that is not the presented picture's size is not its scene. And only a picture shown from
+    // its own corner: the shader takes the frame as cropped already)
+    if (!shown || x || y || (shown->format != DXGI_FORMAT_R8G8B8A8_UNORM && shown->format != DXGI_FORMAT_R8G8B8A8_UNORM_SRGB) ||
+        shown->d.width != s.before.width || shown->d.height != s.before.height)
+        return;
+    static BuiltinPass* const pass =
+        builtin_pass("XeSS-FG's picture without the HUD (fg_hud.comp)", FG_HUD_COMP_SPV, sizeof FG_HUD_COMP_SPV / 4, 3, 2);
+    if (!pass || !make(s, s.hudless, DXGI_FORMAT_R8G8B8A8_UNORM, w, h, "CreateCommittedResource (the picture without the HUD)") ||
+        !make(s, s.marked, DXGI_FORMAT_R8G8B8A8_UNORM, w, h, "CreateCommittedResource (the HUD's mark)"))
+        return;
+    target_state(shown, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    ID3D12GraphicsCommandList* l = cmd();
+    if (!l) return;
+    std::vector<D3D12_RESOURCE_BARRIER> b;
+    to(s.before, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, b);
+    flush_barriers(l, b);
+    const D3D12_SAMPLER_DESC samplers[3] = {point_sampler(), point_sampler(), point_sampler()};
+    // (pq: 0, the SDR picture)
+    const int32_t push[5] = {(int32_t)x, (int32_t)y, (int32_t)w, (int32_t)h, 0};
+    const bool made = builtin_dispatch(
+        pass,
+        [&](const D3D12_CPU_DESCRIPTOR_HANDLE* at) {
+            D3D12_SHADER_RESOURCE_VIEW_DESC d{};
+            d.Format = DXGI_FORMAT_R8G8B8A8_UNORM;   // (its bytes as the window gets them, encoded)
+            d.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+            d.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+            d.Texture2D.MipLevels = 1;
+            view_srv(shown->res.get(), &d, at[0]);
+            srv(s.before, at[1]);
+            if (!texture_srv(&s.before_of, nullptr, D3D12_SRV_DIMENSION_TEXTURE2D, at[2])) return false;
+            uav(s.marked, at[3]), uav(s.hudless, at[4]);
+            return true;
+        },
+        samplers, push, sizeof push, (w + 7) / 8, (h + 7) / 8);
+    if (made) xefg_hudless(s.hudless.res.get(), s.hudless.state, w, h);
 }
 
 bool temporal_upscale(uint64_t program, const nvn_tex& in, const nvn_view* in_view, const nvn_tex& out, const nvn_view* out_view) {
@@ -557,6 +630,7 @@ bool temporal_upscale(uint64_t program, const nvn_tex& in, const nvn_view* in_vi
         w = Chain::Window{};
     }
     if (!written) return fail(s, "its picture was not written: the network's output was refused");
+    keep_before(s, out, ow, oh, now);
     if (s.reason) logf("d3d12: Intel XeSS draws the upscale again (present %lld)", (long long)now);
     s.reason = nullptr;
     if (!s.drew_before) {

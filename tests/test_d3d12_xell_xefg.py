@@ -335,6 +335,10 @@ def wiring():
                               "to(s.output, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, b);", "flush_barriers(l, b);",
                               "g.state = s.depth.state;", "if (s.motion.state == g.state) xefg_tag(g);"],
                          "temporal_upscale")
+    # (the picture without the HUD: kept once the upscale is written, given before the Insert menu is drawn and the present)
+    problems += in_order(up, ["if (!written) return fail(", "keep_before(s, out, ow, oh, now);"], "temporal_upscale")
+    problems += in_order(body, ["temporal_hudless(src, r.x, r.y, r.w, r.h);", "menu_frame(", "xefg_present(xell_frame(), fg_on);"],
+                         "present()")
     return problems
 
 

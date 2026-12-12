@@ -23,7 +23,8 @@ pass does first (d3d_draw.cpp upscale_stub: temporal_follow), a row's change a n
     screen of the game's holds every input, or for a frame no gameplay upscale gave depth and motion for, or a picture
     format it does not take, again after; the FPS counter's made frames; Off said in the log; an older library without the
     count's call: on at the number it was made for; the log's report every 600 presents only while frames are asked for or
-    made;
+    made; the HUD kept still (Intel's UI composition) only for a frame whose picture without the HUD was given, set only as
+    that changes;
   - RX_D3D12_XEFG over the row: 2 makes two frames at the row's Off; 0 none at the row's 3x.
 
     python -I -B tests/test_d3d12_upscaler_live.py [--cxx clang++]
@@ -322,13 +323,15 @@ d3d::Fg& proxy(bool count_call, uint32_t most) {
     g.enable = d3d::xefgSwapChainSetEnabled, g.present_id = d3d::xefgSwapChainSetPresentId;
     g.status = d3d::xefgSwapChainGetLastPresentStatus;
     g.set_count = count_call ? d3d::xefgSwapChainSetNumInterpolatedFrames : nullptr;
+    g.compose = d3d::xefgSwapChainSetUiCompositionState;
     g.frames = g.count = most;
     return g;
 }
 uint32_t id = 100;
 // A present: its frame's inputs given by the gameplay upscale (xefg_tag) or not, the picture's format one XeSS-FG takes or not
-void present(bool tagged = true, bool picture_ok = true) {
+void present(bool tagged = true, bool picture_ok = true, bool hudless = false) {
     ++id;
+    if (hudless) d3d::fg().hudless = id;
     if (tagged) d3d::fg().tagged = id;
     d3d::xefg_present(id, picture_ok);
 }
@@ -392,6 +395,14 @@ void fg_run() {
     present();
     expect(d3d::enables.back() == 0 && !d3d::xefg_making() && d3d::said("(the Frame generation row: Off)") && d3d::counts.size() == n,
            "the row back at Off: frames made, the log does not say why, or the count set");
+    // the picture without the HUD: the HUD kept still for the frames given one, moved with the scene for the others
+    framegen(2, 2);
+    expect(d3d::composed.empty(), "no picture without the HUD given: Intel's UI composition set");
+    present(true, true, true);
+    present(true, true, true);
+    expect(d3d::composed == std::vector<uint32_t>{1} && d3d::said("the HUD is kept still"), "its picture without the HUD given: not kept still, or set twice");
+    present();
+    expect(d3d::composed == std::vector<uint32_t>{1, 0}, "a frame with no picture without the HUD: the last one's composition left on");
     // an older library without the count's call: made for the row's number at the start, on at it
     g.set_count = nullptr, g.frames = g.count = 1;
     framegen(2, 4);
@@ -484,6 +495,7 @@ struct Device {
     uint64_t signaled = 0;
 } dev;
 struct Target;
+struct nvn_tex {};
 namespace sc = mkwvk::scene_camera;
 """
 
@@ -497,7 +509,15 @@ struct xefg_swapchain_present_status_t {
     xefg_swapchain_result_t frameGenResult;
     uint32_t isFrameGenEnabled;
 };
-std::vector<uint32_t> enables, counts, ids;
+std::vector<uint32_t> enables, counts, ids, composed;
+typedef enum {
+    XEFG_SWAPCHAIN_UI_COMPOSITION_STATE_DISABLED,
+    XEFG_SWAPCHAIN_UI_COMPOSITION_STATE_ENABLED
+} xefg_swapchain_ui_composition_state_t;
+xefg_swapchain_result_t xefgSwapChainSetUiCompositionState(xefg_swapchain_handle_t, xefg_swapchain_ui_composition_state_t s) {
+    composed.push_back((uint32_t)s);
+    return 0;
+}
 uint32_t status_frames = 1;   // (shown at the last present: the game's and those made)
 xefg_swapchain_result_t xefgSwapChainSetEnabled(xefg_swapchain_handle_t, uint32_t on) {
     enables.push_back(on);

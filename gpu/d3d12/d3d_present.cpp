@@ -6,6 +6,7 @@
 #include "d3d_options.h"
 #include "d3d_recorder.h"
 #include "d3d_ui.h"
+#include "d3d_temporal.h"
 #include "d3d_xefg.h"
 #include "d3d_xell.h"
 
@@ -560,6 +561,7 @@ void present(const nvn_tex* t, const int crop[4]) {
             }
             // (the Insert menu: its keys, then the start-up screen, the menu and the FPS counter over the buffer, d3d_menu.cpp)
             const bool shown = picture && r.w == sw_w && r.h == sw_h && family == sw_format;
+            if (shown && c) temporal_hudless(src, r.x, r.y, r.w, r.h);   // (XeSS-FG: the picture without the HUD, the menu's not in it)
             const int64_t menu_at = work_clock();   // (the frame trace's menu_ms)
             menu_frame(c && buffers[i] ? buffers[i].get() : nullptr, buffer_views[i], sw_format, sw_w, sw_h, shown ? r.w : 0,
                        shown ? r.h : 0);

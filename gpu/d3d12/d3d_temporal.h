@@ -62,6 +62,11 @@ bool temporal_scene_size(DXGI_FORMAT format, uint32_t width, uint32_t height);
 /// logged), the stand-in draws it
 bool temporal_upscale(uint64_t program, const nvn_tex& in, const nvn_view* in_view, const nvn_tex& out, const nvn_view* out_view);
 
+/// (present, replay_mu, the picture copied into the window's buffer) The picture without the game's HUD made for XeSS Frame
+/// Generation and given to it (xefg_hudless), from the upscale's picture kept before the HUD and shown, the texture presented
+/// with its region: nothing when this frame's upscale kept none (a menu, a movie, frame generation off)
+void temporal_hudless(Target* shown, uint32_t x, uint32_t y, uint32_t w, uint32_t h);
+
 /// (any thread: the host's, once a frame) The camera jitter the host gives the game's projection (host/rx_backend.c
 /// hos_dlss_jitter_clip): the scene's size and the sequence's length while XeSS draws the upscale; none otherwise
 MkwVkJitter temporal_jitter_sample();

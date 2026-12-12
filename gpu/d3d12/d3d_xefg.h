@@ -64,6 +64,14 @@ bool xefg_camera(const XefgFrame& f, float view_rows[16], float projection_rows[
 /// (replay_mu, the gameplay upscale) The frame's inputs given to the frame generation, for the frame being made (xell_frame)
 void xefg_tag(const XefgFrame& f);
 
+/// (replay_mu) Whether the frame generation wants each frame's picture without the HUD now: its swapchain made, the row asking
+/// for frames (RX_D3D12_XEFG_HUDLESS=0: never, the HUD interpolated with the scene)
+bool xefg_takes_hudless();
+
+/// (present, replay_mu, before xefg_present) This frame's picture without the HUD, w x h in the window's format, in state until
+/// the present: the frames made move it alone, with the HUD taken from the window's picture laid over them
+void xefg_hudless(ID3D12Resource* picture, D3D12_RESOURCE_STATES state, uint32_t w, uint32_t h);
+
 /// (present, replay_mu, before the swapchain's Present) The present's id given; the frame generation on for a frame whose inputs
 /// were given (and whose picture's format XeSS-FG takes: picture_ok) while the Frame generation row asks for frames and the
 /// Insert menu is closed, as many as the row says (Intel's library asked again only as that changes), else off: the game's

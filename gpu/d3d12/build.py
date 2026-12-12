@@ -236,7 +236,7 @@ def own_headers(spirv_headers):
     out.append(os.path.join(VK, "shaders", "movie_upscale_comp_spv.h"))   # (d3d_draw.cpp's upscale stand-in)
     out += [os.path.join(VK, "host_shaders", f) for f in ("astc_decoder_no_tables_comp_spv.h", "astc_texels_no_tables_comp_spv.h",
                                                          "bc3_texels_pitched_comp_spv.h")]   # (d3d_draw.cpp's ASTC passes)
-    out += [os.path.join(VK, "shaders", f) for f in ("dlss_prep_comp_spv.h", "dlss_out_comp_spv.h", "sharpen_comp_spv.h")]   # (d3d_temporal.cpp's)
+    out += [os.path.join(VK, "shaders", f) for f in ("dlss_prep_comp_spv.h", "dlss_out_comp_spv.h", "sharpen_comp_spv.h", "fg_hud_comp_spv.h")]   # (d3d_temporal.cpp's)
     out += [os.path.join(GPU, "render", f) for f in ("rx_nvn.h", "nvn_api.h")]
     xefg = [d for d in [xefg_headers()] if d]
     return out + tree(DX_HEADERS, MESA_HEADERS, XESS_HEADERS, *xefg) + translator_headers(spirv_headers)

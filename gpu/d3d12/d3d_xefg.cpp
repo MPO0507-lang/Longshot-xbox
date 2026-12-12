@@ -18,8 +18,9 @@
 // (no _USE_NDC_VELOCITY nor _JITTERED_MV; the scale 1, 1); valid until the present (XEFG_SWAPCHAIN_RV_UNTIL_NEXT_PRESENT: the
 // next frame's upscale writes them after it). The camera without its jitter: the projection made Direct3D's (depth 0 to 1, as
 // the depth is), the view the projection's inverse times the view-projection, both in Intel's row-vector order (the
-// transpose of the scene block's, as the Vulkan back end gives DLSS Frame Generation its). The HUD is interpolated with the
-// scene (XeSS-FG's default: no UI composition). A frame without the gameplay upscale (the menus, the movies; XeSS off) has the
+// transpose of the scene block's, as the Vulkan back end gives DLSS Frame Generation its). The HUD is kept still:
+// each frame's picture without it is given too (d3d_temporal.cpp temporal_hudless), and XeSS-FG takes the HUD from the window's
+// picture (RX_D3D12_XEFG_HUDLESS=0: not given, the HUD interpolated with the scene). A frame without the gameplay upscale (the menus, the movies; XeSS off) has the
 // frame generation off: the game's frame alone.
 #include "d3d_xefg.h"
 
@@ -126,12 +127,15 @@ struct Fg {
     decltype(&xefgSwapChainDestroy) destroy = nullptr;
     decltype(&xefgSwapChainSetLoggingCallback) logging = nullptr;   // (optional)
     decltype(&xefgSwapChainSetNumInterpolatedFrames) set_count = nullptr;   // (optional: without it, frames alone)
+    decltype(&xefgSwapChainSetUiCompositionState) compose = nullptr;   // (optional: without it, the HUD moves with the scene)
+    bool composing = false;      // (its last)
+    uint32_t hudless = 0;        // (the frame whose picture without the HUD was given last)
     uint32_t frames = 1;         // (made between two of the game's at the most: as initialised)
     uint32_t count = 0;          // (made now: xefgSwapChainSetNumInterpolatedFrames's last, frames until it is called)
     bool enabled = false;        // (xefgSwapChainSetEnabled's last)
     uint32_t tagged = 0;         // (the frame whose inputs were given last)
     // (the log's counts since its last line)
-    uint64_t presents = 0, made = 0, off = 0, failed = 0, toggles = 0;   // (off: asked for, none made)
+    uint64_t presents = 0, made = 0, off = 0, failed = 0, toggles = 0, still = 0;   // (off: asked for, none made; still: the HUD kept still)
     int last_failure = 0;
 };
 // (never destroyed: Longshot leaves through ExitProcess with the device alive, as d3d_xess.cpp's)
@@ -236,6 +240,7 @@ bool xefg_start() {
     g.destroy = (decltype(g.destroy))get("xefgSwapChainDestroy");
     g.logging = (decltype(g.logging))get("xefgSwapChainSetLoggingCallback");
     g.set_count = (decltype(g.set_count))get("xefgSwapChainSetNumInterpolatedFrames");
+    g.compose = (decltype(g.compose))get("xefgSwapChainSetUiCompositionState");
     if (!g.create || !g.build || !g.init || !g.swapchain || !g.tag || !g.constants || !g.enable || !g.present_id || !g.status ||
         !g.latency || !g.properties || !g.version || !g.destroy) {
         logf("d3d12: Intel XeSS-FG: %s lacks XeSS-FG's Direct3D 12 entry points: off", kLibrary);
@@ -301,7 +306,8 @@ bool xefg_swap_make(HWND window, const DXGI_SWAP_CHAIN_DESC1& d, IDXGISwapChain3
     p.pApplicationSwapChain = nullptr;   // (InitFromSwapChainDesc makes the swapchain: no swapchain of the window's before it)
     p.initFlags = kInitFlags;
     p.maxInterpolatedFrames = g.frames;
-    p.uiMode = XEFG_SWAPCHAIN_UI_MODE_AUTO;   // (UI composition is off unless turned on: the HUD interpolated with the scene)
+    // (the picture without the HUD interpolated, the HUD taken from the window's: on for the frames given one, xefg_present)
+    p.uiMode = XEFG_SWAPCHAIN_UI_MODE_BACKBUFFER_HUDLESS;
     const xefg_swapchain_result_t r = g.init(g.h, window, &d, nullptr, dev.queue.get(), dev.factory.get(), &p);
     if (r < 0) {
         logf("d3d12: Intel XeSS-FG: its swapchain was not made (%d, %s): the plain one, no frame generation", (int)r,
@@ -363,6 +369,32 @@ void xefg_tag(const XefgFrame& f) {
     g.tagged = id;
 }
 
+bool xefg_takes_hudless() {
+    static const bool off = env_int("RX_D3D12_XEFG_HUDLESS", 1) == 0;
+    Fg& g = fg();
+    std::lock_guard<std::mutex> lk(g.mu);
+    return !off && g.proxy && g.compose && xefg_wanted() > 0;
+}
+
+void xefg_hudless(ID3D12Resource* picture, D3D12_RESOURCE_STATES state, uint32_t w, uint32_t h) {
+    Fg& g = fg();
+    std::lock_guard<std::mutex> lk(g.mu);
+    const uint32_t id = xell_frame();
+    if (!g.proxy || !picture || !id || g.tagged != id) return;
+    xefg_swapchain_d3d12_resource_data_t r{};
+    r.type = XEFG_SWAPCHAIN_RES_HUDLESS_COLOR;
+    r.validity = XEFG_SWAPCHAIN_RV_UNTIL_NEXT_PRESENT;
+    r.resourceBase = {0, 0}, r.resourceSize = {w, h};
+    r.pResource = picture, r.incomingState = state;
+    const xefg_swapchain_result_t k = g.tag(g.h, nullptr, id, &r);
+    if (k >= 0) {
+        g.hudless = id;
+        return;
+    }
+    static int told;
+    if (told++ < 3) logf("d3d12: Intel XeSS-FG: frame %u's picture without the HUD refused (%d, %s)", id, (int)k, result_name(k));
+}
+
 void xefg_present(uint32_t id, bool picture_ok) {
     Fg& g = fg();
     std::lock_guard<std::mutex> lk(g.mu);
@@ -377,6 +409,18 @@ void xefg_present(uint32_t id, bool picture_ok) {
              want == 1 ? "" : "s", id, r < 0 ? ": refused" : "");
         if (r >= 0) g.count = want;
     }
+    // (the HUD kept still over the frames made, for a frame whose picture without it was given; else it moves with the scene)
+    const bool hud = on && g.hudless == id;
+    if (on && g.compose && hud != g.composing) {
+        const xefg_swapchain_result_t r = g.compose(g.h, hud ? XEFG_SWAPCHAIN_UI_COMPOSITION_STATE_ENABLED
+                                                             : XEFG_SWAPCHAIN_UI_COMPOSITION_STATE_DISABLED);
+        if (r >= 0) g.composing = hud;
+        static int told;
+        if (told++ < 4 || r < 0)
+            logf("d3d12: Intel XeSS-FG: the HUD %s from frame %u%s", hud ? "is kept still over the frames made" : "moves with the scene",
+                 id, r < 0 ? ": refused" : "");
+    }
+    if (hud) g.still++;
     if (on != g.enabled) {
         const xefg_swapchain_result_t r = g.enable(g.h, on ? 1u : 0u);
         if (r >= 0) g.enabled = on, g.toggles++;
@@ -418,7 +462,8 @@ void xefg_presented() {
              "failed%s%s",
              kReportEvery, (unsigned long long)g.made, (unsigned long long)g.off, (unsigned long long)g.failed,
              g.failed ? ", the last: " : "", g.failed ? result_name(g.last_failure) : "");
-    g.made = g.off = g.failed = 0;
+    if (g.made) logf("d3d12: Intel XeSS-FG: the HUD kept still in %llu of them", (unsigned long long)g.still);
+    g.made = g.off = g.failed = g.still = 0;
 }
 
 #else   // (no XeSS-FG headers at the build: scripts/fetch.py xefg)
@@ -441,6 +486,8 @@ int xefg_most() { return 3; }
 bool xefg_swap_make(HWND, const DXGI_SWAP_CHAIN_DESC1&, IDXGISwapChain3**) { return false; }
 void xefg_stop() {}
 bool xefg_proxy() { return false; }
+bool xefg_takes_hudless() { return false; }
+void xefg_hudless(ID3D12Resource*, D3D12_RESOURCE_STATES, uint32_t, uint32_t) {}
 void xefg_tag(const XefgFrame&) {}
 void xefg_present(uint32_t, bool) {}
 void xefg_presented() {}
