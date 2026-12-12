@@ -637,16 +637,16 @@ Use a controller, or the keyboard and mouse. On the keyboard, <kbd>W</kbd> <kbd>
 (hold <kbd>Caps Lock</kbd> to walk), the arrow keys (or <kbd>I</kbd> <kbd>J</kbd> <kbd>K</kbd> <kbd>L</kbd>) turn the
 camera, and <kbd>E</kbd> is A (it selects **New Game** on the title screen).
 
-The menu's **Controls** tab is in three sections. **General** applies to every way of playing: the **Controls**
-page of bindings, Camera speed, camera centering and Sprint. **Controller** changes a controller only, such as its sticks,
+The menu's **Controls** tab is in three sections. **General** applies to every way of playing: the **Button
+mapping** page, Camera speed, camera centering and Sprint. **Controller** changes a controller only, such as its sticks,
 vibration and Motion. **Keyboard + Mouse** changes those alone, such as Mouse camera and Walk speed, which is how far
 the movement keys tilt the stick while you walk.
 
 **Plus (the game's pause) is <kbd>Tab</kbd>**, and the pad's Start is Plus.
 
-**Toggle HUD** starts unbound. Assign a key or controller input on the **Button mapping** page to hide or show the gameplay HUD
-during the current session. The dungeon's small-key count follows the minimap's placement and visibility. The full map
-stays available with its own small-key count and the Boss Key icon when owned. While assigned, the shortcut takes priority
+**Toggle HUD** starts unbound. Assign a key or controller input in **Button mapping**, on its **Keyboard** or **Controller**
+page, to hide or show the gameplay HUD during the current session. The dungeon's small-key count follows the minimap's
+placement and visibility. The full map stays available with its own small-key count and the Boss Key icon when owned. While assigned, the shortcut takes priority
 over any gameplay action on the same key or button.
 
 **Save, restart or quit** from the power button at the banner's right end, beside the version: click it, or press
@@ -705,9 +705,9 @@ settings, which can't use it. A controller paired with a console stays the conso
 Windows uses the WinUSB driver for it, the same one Dolphin asks for: in [Zadig](https://zadig.akeo.ie/), choose
 **Options → List All Devices**, pick **WUP-028**, choose **WinUSB** and press **Replace Driver**. Each controller in its
 four ports is a pad of its own; A, B, X and Y are the game's A, B, X and Y, Start is Plus, Z is R, and the L and R
-triggers are ZL and ZR. The controller has no L or Minus button: bind those to another input on the Button mapping page. A
-wired controller rumbles when the adapter's second (grey) plug is in too. Close Dolphin or any program that reads the
-adapter first: only one program can have it.
+triggers are ZL and ZR. The controller has no L or Minus button: bind those to another input in
+**Button mapping → Controller**. A wired controller rumbles when the adapter's second (grey) plug is in too. Close
+Dolphin or any program that reads the adapter first: only one program can have it.
 
 **NFC tags:** where the game asks for a figure's tag, the menu's **NFC** tab gives it one. The tags are dumps of tags you
 own (`.bin`, or a Flipper Zero's `.nfc`) in `%LOCALAPPDATA%\Longshot\nfc` on Windows or `~/.local/share/longshot/nfc` on

@@ -22,6 +22,8 @@ const STRICT = ['Display', 'Graphics'];
 // (a sectioned tab's cards' anchors: the rows Display took from Graphics keep theirs, `setting-<name>`; Gameplay's keep
 // theirs, `setting-gameplay-<name>`)
 const CARD_PREFIX = { Display: 'setting-', Graphics: 'setting-', Gameplay: 'setting-gameplay-' };
+// (cards whose row was renamed: each keeps the anchor its first name gave it, so links to it still open)
+const KEPT_IDS = { 'setting-controls-button-mapping': 'setting-controls-controls' };
 // (rows that do a thing, with no choice to list: the banner's power menu's, as game/mods/menu/test/menu.test.ts's ACTIONS)
 const ACTIONS = new Set(['Save', 'Restart', 'Quit']);
 export const RESTART_BADGE = 'After a restart';
@@ -156,9 +158,10 @@ export function readGraphicsSettings(page, manifests) {
       continue;
     }
     if (!otherTabs.has(tab)) otherTabs.set(tab, []);
+    const id = `setting-${slug(tab)}-${slug(name)}`;
     // (a page's link and a row may share a name (the Controls tab's Keyboard): the link's card its own id)
     otherTabs.get(tab).push({ name, choices, defaultValue: defaultValue || '—', opens: /^Opens /.test(choices),
-      id: `setting-${slug(tab)}-${slug(name)}` });
+      id: KEPT_IDS[id] ?? id });
   }
   for (const tabSettings of otherTabs.values())
     for (const setting of tabSettings)
