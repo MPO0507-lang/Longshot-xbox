@@ -937,9 +937,12 @@ export default {
 };
 ```
 
-Its `settings.get` reads your settings: one the test sets before the start is the player's stored value. `game.fresh()`
-keeps what it made, as the game keeps it, unless a setting marked `restart` changed: then the next start runs it again
-with the new values. So a test can play the whole round, a restart setting changed (by the player, or by your entry's
+Its `settings.get` reads your settings: one the test sets before the start is the player's stored value; at a game's
+start a save's setting and a run's (`store = "run"`) have their defaults, as no save is open yet. `game.fresh()` keeps
+what it made, as the game keeps it, unless a setting marked `restart` changed: then the next game's start runs it again
+with the new values (a setting it reads that is not marked restart does not run it again; nor does `turnOff()` and
+`turnOn()`, the same game). A module that threw, or a start without a permission it requires, keeps nothing: the next
+game's start runs it again. So a test can play the whole round, a restart setting changed (by the player, or by your entry's
 `settings.set`) and the content module declaring the change at the next start:
 
 ```js
@@ -950,8 +953,8 @@ export default {
     await game.start();
     assert.ok(game.content.names.Prize2);
     game.setSetting("prize", 3);
-    game.fresh();                      // the game started again: the content module runs again, the setting changed
-    await game.start();
+    game.fresh();                      // the game starts again at the next frame
+    await game.frames(1);              // its content module ran again: the setting changed
     assert.ok(game.content.names.Prize3);
   },
 };

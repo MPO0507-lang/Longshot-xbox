@@ -1039,6 +1039,13 @@ impl Settings {
         }
     }
 
+    /// The run ends (the game closes): the values kept for the run alone (`store = "run"`) go with it, so the next
+    /// run's start has their defaults. (The game ends with its process; the fake game of `mod test` calls this at
+    /// `game.fresh()`, its next session.)
+    pub fn run_end(&mut self) {
+        self.run.clear();
+    }
+
     /// A script mod that stopped: its settings are no rows of the menu any more (their values stay where they are kept).
     pub fn detach(&mut self, id: &str) {
         if self.native.get(id).is_some_and(|n| n.script) {
