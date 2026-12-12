@@ -331,6 +331,31 @@ export function mapPoints(c: Catalogue, lines: readonly number[],
   return out.sort((a, b) => a.y - b.y || a.x - b.x);
 }
 
+/** Where points are drawn (`at`, pixels), points nearer each other than half their `size` (a game and its reward at
+ *  one door) set round their middle, `size` * 0.75 apart: two side by side, more on a circle from its top, so each
+ *  shows and can be chosen */
+export function spread(at: readonly (readonly [number, number])[], size: number): [number, number][] {
+  const out = at.map(([x, y]): [number, number] => [x, y]), placed = new Set<number>();
+  for (let i = 0; i < at.length; i++) {
+    if (placed.has(i))
+      continue;
+    const group = [i];
+    for (let j = i + 1; j < at.length; j++)
+      if (!placed.has(j) && Math.hypot(at[j][0] - at[i][0], at[j][1] - at[i][1]) < size / 2)
+        group.push(j);
+    if (group.length < 2)
+      continue;
+    const n = group.length, gap = size * 0.75, radius = gap / (2 * Math.sin(Math.PI / n));
+    const cx = group.reduce((t, k) => t + at[k][0], 0) / n, cy = group.reduce((t, k) => t + at[k][1], 0) / n;
+    const first = n === 2 ? Math.PI : -Math.PI / 2;
+    group.forEach((k, m) => {
+      placed.add(k);
+      out[k] = [cx + radius * Math.cos(first + (2 * Math.PI * m) / n), cy + radius * Math.sin(first + (2 * Math.PI * m) / n)];
+    });
+  }
+  return out;
+}
+
 /** A direction of the world (`dx`, `dz`) on the frame's picture drawn `w` x `h`: its angle, radians from the picture's
  *  right towards its bottom (the picture may lie either way over the world) */
 export function headingOn(f: Frame, w: number, h: number, dx: number, dz: number): number {

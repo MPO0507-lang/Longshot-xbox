@@ -26,7 +26,7 @@ import { areaMap, areaPlaces, brokenWhy, catalogueNow, closeWindow, follow, here
   placeName, statesNow, textsNow, toggleMark, windowOpen } from "./shared";
 import type { AreaMap, Place } from "./shared";
 import { KIND_ICONS, SHOWS, STORY, cell, current, firstFloor, fitted, fullName, groups, headingOn, kindCount, kindOf,
-  mapAreaOf, mapIconOf, mapPoints, nextStep, onFrame, placesOf, zones } from "./view";
+  mapAreaOf, mapIconOf, mapPoints, nextStep, onFrame, placesOf, spread, zones } from "./view";
 import type { Catalogue, MapPoint, Show, State, Zone } from "./view";
 import { hideCorner, named } from "./companions";
 
@@ -630,7 +630,7 @@ function MapPicture({ c, states, chosen, frame, floor, box, points, picked, onPi
   const r = fitted(box.width, box.height, Math.abs((frame.right - frame.left) / (frame.bottom - frame.top)), frame.drawn);
   const place = { left: r.x, top: r.y };
   const pictures = floor ? [frame.picture, floor.back, floor.main] : [frame.picture];
-  const px = (p: { x: number; y: number }): [number, number] => [r.x + p.x * r.w, r.y + p.y * r.h];
+  const at = spread(points.map((p): [number, number] => [r.x + p.x * r.w, r.y + p.y * r.h]), POINT);
   const link = linkOn(frame, chosen, r);
   return (
     <>
@@ -638,8 +638,8 @@ function MapPicture({ c, states, chosen, frame, floor, box, points, picked, onPi
         <Image key={`${i}:${name}`} map={name} fit="fill" style={[s.abs, { inset: place, size: { width: r.w, height: r.h } },
           floor && i === 0 ? { opacity: OTHER_FLOORS } : null]} />
       ) : null)}
-      {points.map((p) => {
-        const [x, y] = px(p), l = c.lines[p.line], on = p === picked;
+      {points.map((p, i) => {
+        const [x, y] = at[i], l = c.lines[p.line], on = p === picked;
         return (
           <Pressable key={l.id} focusKey={`point:${l.id}`} label={tx.name(l)} selected={on} autoFocus={on}
             onFocus={() => onPick(p.line)} onPress={() => onPick(p.line)}
@@ -653,7 +653,7 @@ function MapPicture({ c, states, chosen, frame, floor, box, points, picked, onPi
         onDraw={(d) => drawLink(d, link.angle)} /> : null}
       {picked ? (() => {
         // (the name beside its point, on the side with the more room)
-        const [x, y] = px(picked), right = x < box.width / 2, gap = POINT / 2 + 6;
+        const [x, y] = at[points.indexOf(picked)], right = x < box.width / 2, gap = POINT / 2 + 6;
         return (
           <Box style={[s.pill, { inset: right ? { left: x + gap, top: y - 14 } : { right: box.width - x + gap, top: y - 14 } }]}>
             <Text style={s.pillText} maxLines={1}>{tx.name(c.lines[picked.line])}</Text>
