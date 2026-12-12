@@ -94,7 +94,8 @@ Open Longshot's menu (<kbd>F1</kbd>): on the **Mods** tab, that mod's line says 
 **Cannot run**; open it to read why.
 
 The message doesn't cover [mods made for emulators](#mods-made-for-emulators), a mod whose `mod.toml` can't be read,
-a mod that waits for your approval, or one that stops later while you play. If a mod seems to do nothing and there was
+a mod that waits for your approval, a mod left out because you are playing a campaign (only the campaign's own mods
+load then; the **Mods** tab says so on each), or one that stops later while you play. If a mod seems to do nothing and there was
 no message, look at the **Mods** tab.
 
 ## Kinds of mods

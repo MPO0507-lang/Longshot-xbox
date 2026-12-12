@@ -3625,11 +3625,14 @@ impl Loader {
     }
 
     /// Whether row `i` is a mod of the player's with a manifest that is on and did not load or start, as the row is
-    /// now. Not one the player has something to answer first (permissions, its code's warning, a build).
+    /// now. Not one the player has something to answer first (permissions, its code's warning, a build), nor one the
+    /// campaign played holds off (the resolver's [`OffReason::Campaign`]): that one is off on purpose while the story
+    /// is played, its switch kept, and its row says so.
     fn start_failed(&self, i: usize) -> bool {
         let r = &self.rows[i];
         !r.system
             && r.enabled
+            && r.reason != Some(OffReason::Campaign)
             && !r.asks
             && !r.waits_build
             && r.exefs.as_ref().is_none_or(|e| e.waiting == 0)

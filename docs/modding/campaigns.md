@@ -76,7 +76,8 @@ mods it brings are its dependencies (required, `~`, `?` and `(?)`; not `!`), and
 mod of the player's is held with the reason `campaign` ("a campaign is played, and only the campaign's own mods load"),
 and so is every folder of the emulators' layout (a bare `romfs/`): put a campaign's files in its own mod, or in one it
 depends on. The player's switches are left as they are, so the player's own mods load again as soon as the original
-story is picked. This is the game's resolver's rule ([how the resolver decides](manifest.md#how-the-resolver-decides));
+story is picked. A mod held this way is not a failure: the Mods tab's notice as play begins ("1 mod did not load") does
+not count it, and its row still says why it is off. This is the game's resolver's rule ([how the resolver decides](manifest.md#how-the-resolver-decides));
 the launcher, which resolves mods on its own, does not know `[campaign]` yet, so it can show a list the game then holds
 back.
 
