@@ -172,6 +172,7 @@
  "Custom base FPS cap (30-240). Match display or frame-generation divisors (e.g. 40 x 3 = 120 Hz, 45 x 2 = 90 Hz, 48 x 3 = 144 Hz, 72 x 2 = 144 Hz). Changes at once.": "Aangepaste basis-FPS-limiet (30-240). Stem af op delers van het scherm of framegeneratie (bijv. 40 x 3 = 120 Hz, 45 x 2 = 90 Hz, 48 x 3 = 144 Hz, 72 x 2 = 144 Hz). Geldt meteen.",
  "Custom frame rate cap": "Aangepaste FPS-limiet",
  "Custom output size": "Aangepaste uitvoergrootte",
+ "Minimap button": "Minikaart-knop",
  "D-pad down": "D-pad omlaag",
  "D-pad left": "D-pad links",
  "D-pad right": "D-pad rechts",

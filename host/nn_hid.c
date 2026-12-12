@@ -1753,13 +1753,17 @@ static void npad_states(Ctx *c) {
         hos_hid_buttons = buttons;   /* (cheats.c: the cheats' button conditions) */
         stick_witness(buttons, stick);
         const int menu_open = hos_input_held();
+        const int minimap = HOS_SETTING(minimap_button, 0);
+        /* The shortcut owns Down before the latch. A tap must never become a latched hold. */
         const uint64_t enabled = hos_hold_toggles(game_settings()) &
-                                 ~((1ULL << B_PLUS) | (1ULL << B_MINUS));
+                                 ~((1ULL << B_PLUS) | (1ULL << B_MINUS) | (minimap ? 1ULL << B_DOWN : 0));
         const int pads_behind = pads_in_background(getenv("HOS_INPUT_BACKGROUND"), PADS_IN_BACKGROUND_SETTING);
         const int reset = InterlockedExchange(&toggle_reset, 0) || menu_open || (enabled && !(sprint_excluded ? game_in_front() : input_in_front) &&
                           !pads_behind);
         /* Pause/map must release shield/aim before the game's menu reads input. */
         const uint64_t pause = buttons & ~toggles.previous & ((1ULL << B_PLUS) | (1ULL << B_MINUS));
+        const int suppressed = menu_open || (!sprint_excluded && !input_in_front && !pads_behind);
+        buttons = game_minimap_input(buttons, minimap, HOS_SETTING(minimap, 0), suppressed);
         buttons = hold_toggle_apply(&toggles, buttons, enabled, reset || pause) | taps;
         /* (the item carousel's presses, by the L and R the game is given: a Toggle's second press closes the row in this
            report, with no press in it. After the toggles, so none latches them) */
@@ -1814,9 +1818,6 @@ static void npad_states(Ctx *c) {
         buttons = game_hookshot_input(buttons, r2, HOS_SETTING(hookshot_deep_fire, 0),
                                       HOS_SETTING(hookshot_cancel, 0), menu_open || r2 < 0);
     }
-    uint64_t game_minimap_input(Ctx *c, uint64_t buttons, int enabled, int mode, int blocked);
-    if (connected && !played) buttons = game_minimap_input(c, buttons, HOS_SETTING(minimap_button, 0),
-                                                           HOS_SETTING(minimap, 0), hos_input_held());
     uint64_t hos_title_input(uint64_t buttons);   /* totk_title.c: the title menu's credits entries */
     if (connected && !played) buttons = hos_title_input(buttons);
     uint64_t hos_frame_step_buttons(uint64_t buttons);   /* nn_vi.c: the frame step of the wheel and quick menus */
