@@ -88,9 +88,15 @@ inline void write_file(const std::string& path, const void* data, size_t size) {
   f.write(static_cast<const char*>(data), static_cast<std::streamsize>(size));
 }
 
-// Runs a command line; its exit status.
+// Runs a command line; its exit status. (Windows: cmd /c drops the first and the last quote of a line holding more
+// than two, so a line that starts with a quoted program, "glslang" ... > "log", is wrapped in one more pair, as
+// self_run.h's _popen is)
 inline int run_command(const std::string& cmd) {
+#ifdef _WIN32
+  return std::system(("\"" + cmd + "\"").c_str());
+#else
   return std::system(cmd.c_str());
+#endif
 }
 
 // spirv-val on a module file (ls_test NEEDS spirv_val): whether it validates. extra: more flags, such as
