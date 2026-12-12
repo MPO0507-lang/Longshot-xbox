@@ -12,7 +12,7 @@
 > Mods that replace the game's files work today: see [Using mods](../user/using-mods.md).
 
 <!-- generated:version -->
-This guide describes API **0.1** (schema sha256 `7f2af980b1ce2dab`).
+This guide describes API **0.1** (schema sha256 `266d85a89aadecfc`).
 <!-- /generated:version -->
 The tables marked *from the schema* below are written by the API's generator, as are the [reference](reference.md)
 and the [permission table](permissions.md), so they always say what the API really has.
@@ -347,7 +347,7 @@ for the network (`game.net.server`: [the network](net.md)) are there, and so are
 
 The loop is: edit, `Longshot.exe mod check --types` (and your editor's red marks), `mod test` against the fake game,
 `mod run` to play the game with the mod's folder linked in (it reloads the mod when a file changes), and a git
-repository, `publish` or `pack` to share it ([publishing](publishing.md)). The commands are the builder's ([the
+repository, a mods index or `pack` to share it ([running your own mod index](publishing.md)). The commands are the builder's ([the
 tools](tools.md)).
 
 | Command | Does |
@@ -359,7 +359,6 @@ tools](tools.md)).
 | `Longshot.exe mod test [folder] [--filter TEXT] [--echo]` | Runs the tests over the fake game ([testing](testing.md)) |
 | `Longshot.exe mod run [folder] [-- game arguments]` | Plays the game with the mod's folder linked in, in dev mode ([the tools](tools.md#run)) |
 | `Longshot.exe mod pack [folder] [--out FILE]` | Packs `<owner>.<name>_<version>.lsmod`: `mod.toml`, `src/` and the assets |
-| `Longshot.exe mod publish [folder] ...` | Check, pack and the release's repo entry, signed ([publishing](publishing.md)) |
 
 Screen effects' shaders are compiled with glslang by hand ([glslang](tools.md#screen-effects-glslang)). The game's test
 mode runs the tests in the real game ([testing](testing.md#in-the-game)). While the game runs, `status`, `log`,

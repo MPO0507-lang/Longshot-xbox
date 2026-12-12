@@ -85,6 +85,10 @@ preset.
 | | DLSS FG through | Streamline, NGX: who runs NVIDIA DLSS Frame Generation's frames. Shown only with both NVIDIA Streamline's files (beside `longshot-game.exe`, with NVIDIA's signature) and NGX's DLSS FG runtime (`nvngx_dlssg.dll` in the game folder's `ngx` folder or your own, [advanced](advanced.md#optional-upscalers)), on an NVIDIA GPU that runs DLSS FG, and shown while Frame generation is on by DLSS FG with a temporal Upscaler. Streamline shows the frames at even times, with its own NVIDIA Reflex; NGX makes them as in a game without Streamline. A change applies when the game next starts (named DLSS FG through), which the menu asks for when it closes; until then, the one the game started with makes them, and the row's line says so. Locked, its line saying why, at Frame generation's Auto (Streamline makes a Fixed multiplier's frames only), and with an Upscaler other than NVIDIA DLSS or DLAA (NGX makes the frames then) | Streamline |
 | | CRT filter | Off, Lottes aperture grille, Lottes consumer TV, Hyllian Fast, zfast CRT (changes at once; Native HDR bypasses it) | Off |
 | | CRT lines | 240, 480, 720 virtual lines (shown with a CRT filter on; changes at once; capped at half the destination height) | 240 |
+| | Brightness | -100% to 100%, in steps of 5: the whole picture lighter or darker, up to 1.5 stops either way (0 is the game's own picture; with every Picture row at its default the pass is not made) | 0 |
+| | Contrast | 50% to 150%, in steps of 5, around mid grey | 100% |
+| | Saturation | 0% (black and white) to 200%, in steps of 5 | 100% |
+| | Gamma | 0.50 to 2.00, in steps of 0.05: moves the middle tones and keeps black and white; above 1.00 lifts the shadows, for a screen that shows the game too dark | 1.00 |
 | | Colour vision | Off, Protan (red-green), Deutan (red-green), Tritan (blue-yellow). Changes apply immediately. | Off |
 | | HDR paper white | 80 to 400 nits, in steps of 10 (while HDR is on) | 200 nits |
 | | HDR peak brightness | 400 to 4000 nits, in steps of 100 (while HDR is on) | 1000 nits |
@@ -102,7 +106,7 @@ preset.
 | | DLAA before the bloom | Off, On: where NVIDIA DLAA smooths the picture, after the game's bloom and tone map or before them (shown with DLAA only, that is NVIDIA DLSS at Render resolution 100%; changes at once) | Off |
 | | Anti-aliasing | Game's own, Off: the game's smoothing of jagged edges, after its tone map. Off leaves it out for crisper detail and harder edges; an upscaler's own anti-aliasing is not affected. While NVIDIA DLSS or DLAA draws, it is left out either way, except with DLAA before the bloom, where Game's own keeps it (changes at once) | Game's own |
 | | Dynamic resolution | Off, On: lets the renderer adjust the 3D resolution dynamically between Dynamic res. min. (50% by default) and 100% to hold Dynamic res. target (92% with DLSS, FSR 4 and XeSS: their 100% is their Native AA, a choice of its own) (works with frame generation; shown unless the Upscaler fixes the render size; hides the fixed Render resolution slider while On) | On; a quality preset sets it |
-| | Dynamic res. target | Auto, or 30, 40, 45, 48, 50, 60, 72, 80, 90, 100, 120, 144, 165, 180 or 240 FPS (the Game frame rate cap's rates): the frame rate Dynamic resolution holds, frame generation's frames not counted, and no higher than the Game frame rate cap. Auto: the Game frame rate cap; with V-Sync on, the display's refresh when that is lower; Uncapped, the display's refresh (shown while Dynamic resolution is On) | Auto |
+| | Dynamic res. target | Auto, or 30, 40, 45, 48, 50, 60, 72, 80, 90, 100, 120, 144, 165, 180 or 240 FPS (the Game frame rate cap's rates), or Custom: any rate from 20 to 240 FPS: the frame rate Dynamic resolution holds, frame generation's frames not counted, and no higher than the Game frame rate cap. Auto: the Game frame rate cap; with V-Sync on, the display's refresh when that is lower; Uncapped, the display's refresh (shown while Dynamic resolution is On) | Auto |
 | | Dynamic res. min. | 33%, 42%, 50% (default), 58%, 67%, 75%, each with the size the 3D is drawn at for the Output resolution now (58% (2240x1260) at 3840x2160): lowest 3D render scale Dynamic resolution may step down to in heavy scenes; it moves through every share from there to 100% (92% with DLSS, FSR 4 and XeSS) (shown while Dynamic resolution is On; Game's own goes no lower than 50%; 42% is skipped on NVIDIA DLSS) | 50% (default) |
 | | Render resolution | Stepped slider of fixed render scales (shown while Dynamic resolution is Off), ordered from lowest to highest (use Dynamic resolution above for automatic scaling), each share with the size the 3D is drawn at for the Output resolution now (50% (1920x1080) at a 3840x2160 output; the size follows the Output resolution, the Aspect ratio, handheld and the Upscaler). Game's own: 50%, 67%, 75%, 100% (each with its size). With DLSS or FSR 4: Ultra Performance (33%), Performance (50%), Balanced (58%), Quality (67%), 75%, 83%, 92%, 100% (DLAA or FSR 4 Native AA: the 3D at full size). With Intel XeSS the same stops, named by the XeSS mode each runs under: Ultra Performance (33%), Balanced (50%, 58%), Ultra Quality (67%, 75%), Ultra Quality Plus (83%, 92%), 100% (XeSS Native AA). With FSR 3.1: 33% to 92%, 100% (its native AA). With Snapdragon GSR 2, MAKO Scaler and Off: the same stops as FSR 3.1. | Quality (67%) when Dynamic resolution is turned Off; a quality preset sets it |
 | | Sharpness | 0 to 100%, in steps of 10 | 0%; a quality preset sets it |
@@ -184,7 +188,7 @@ preset.
 | | Disable camera centering | Off, On | Off |
 | | Sprint | Off, On (a press of <kbd>Shift</kbd> or the left stick pressed in makes your character run, without rolling, until they stop or do something else; the Keyboard and Controller pages' Sprint: Toggle checkbox, on by default, turns off to sprint only while you hold it; turning Sprint on moves Shift and the left stick's press to Sprint) | Off |
 | | Controller in background | Off, On; off, and locked, while Pause in background (Gameplay) is on | Off |
-| | Stick dead zone | Default (24%), 5%, 10%, 15%, 20%, 30% | Default (24%) |
+| | Stick dead zone | 0% to 50%, in steps of 1 | 20% |
 | | Stick range | 70% to 100%, in steps of 5 | 95% |
 | | Invert camera X | Off, On | Off |
 | | Invert camera Y | Off, On | Off |
@@ -301,6 +305,16 @@ results.json` to keep them as JSON). It exits with 0 when the run finished.
 
 ## About some settings
 
+- **Brightness, Contrast, Saturation and Gamma:** in **Display → Picture**, for a screen that shows the game too dark,
+  too flat or too dull. If the game looks too dark, raise **Gamma** first: it lifts the shadows and keeps black and
+  white where they are. They grade the whole picture, the HUD with it, in SDR and in HDR, and are remembered. While all
+  four are at their defaults nothing is drawn. Sharpness is the Graphics tab's **Sharpness** row.
+  When Brightness or Contrast raise the light, the bright tones are squeezed toward SDR white (in HDR, toward the peak
+  brightness) so they stay apart instead of clipping together; SDR white, or the HDR peak, stays where it is. In HDR the
+  paper white can move with these sliders. On Windows with NVIDIA Streamline DLSS Frame Generation, any output effect (this one
+  with a slider moved, the CRT filter, Colour vision) makes the game withhold the picture from before the HUD that
+  Streamline is otherwise given, so the HUD can move with the scene in the generated frames; keep the four at their
+  defaults there if that bothers you.
 - **Colour vision:** in **Display → Accessibility**, choose **Off**, **Protan (red-green)**,
   **Deutan (red-green)** or **Tritan (blue-yellow)**. The setting takes effect immediately and is remembered.
   It shifts colour differences while preserving brightness. The three modes are fixed presets and their
@@ -532,7 +546,8 @@ results.json` to keep them as JSON). It exits with 0 when the run finished.
   also keeps the aim's direction when you stop aiming, instead of swinging the camera back behind your character.
 - **Camera speed** is how fast the right stick and the camera keys turn the camera, in percent of the game's own.
 - **Stick dead zone:** how far a stick moves before it counts. Lower it for a precise stick, raise it for one that
-  drifts.
+  drifts. Any whole percent from 0% to 50%, 20% by default (it was 24% before: a dead zone you chose keeps its
+  percent, and one you never touched is now 20%).
 - **Stick range:** how far a stick is pushed before the game counts it as fully tilted. Some controllers report a
   little less than the whole way on a full push, and your character rolls only from a full tilt, so they keep running
   instead.
