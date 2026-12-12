@@ -1,5 +1,6 @@
 # scripts/re.py on fake windows (no game, no builder).
 from tests.py.support import ROOT, load
+import hashlib
 import json
 import os
 import sys
@@ -93,14 +94,25 @@ class Index(unittest.TestCase):
         self.assertEqual((d["function"], d["calls"][0]["target"]), ("nnMain", "f_80002000"))
 
     def test_an_index_names_the_image_it_is_of(self):
+        # (the SHA-256 of image.json and image.bin, when re.py had the facts made from them: given facts may be another image's)
         with tempfile.TemporaryDirectory(prefix="re-image-") as t, mock.patch.dict(os.environ, {"XDG_CACHE_HOME": t}):
-            (Path(t) / "image.json").write_text('{"modules": [{"name": "main", "build_id": "0badf00d"}]}', encoding="utf-8")
+            meta = '{"modules": [{"name": "main", "build_id": "0badf00d"}]}'
+            (Path(t) / "image.json").write_bytes(meta.encode())
             (Path(t) / "image.bin").write_bytes(b"abc")
-            with mock.patch.object(sys, "stdout", new=Capture()) as out:
-                self.assertEqual(re_tools.main(["index", "--image", t, "--facts", self.tmp.name, "--json"]), 0)
-            ix = re_tools.Index(json.loads(out.text)["index"])
-            ix.db.close()
-        self.assertEqual((ix.meta["build"], ix.meta["image_sha256"]), ("0badf00d", "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"))
+
+            def facts(cmd, **_):
+                Path(cmd[-1]).mkdir(parents=True)
+                write_facts(cmd[-1])
+                return mock.Mock(returncode=0)
+
+            seen = []
+            for how in (["--builder", __file__], ["--facts", self.tmp.name]):
+                with mock.patch.object(sys, "stdout", new=Capture()) as out, mock.patch.object(re_tools.subprocess, "run", facts):
+                    self.assertEqual(re_tools.main(["index", "--image", t, *how, "--json"]), 0)
+                ix = re_tools.Index(json.loads(out.text)["index"])
+                ix.db.close()
+                seen.append((ix.meta["build"], ix.meta.get("image_sha256")))
+        self.assertEqual(seen, [("0badf00d", hashlib.sha256(meta.encode() + b"abc").hexdigest()), ("0badf00d", None)])
 
 class Capture:
     def __init__(self):

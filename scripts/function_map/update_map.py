@@ -182,7 +182,8 @@ def main():
         unit.append(units.setdefault(p[2], len(units)))
     N = len(addr)
     fa = np.array(addr, dtype=np.int64)
-    img = json.load(open(W / "image/image.json"))
+    js, b = (W / "image/image.json").read_bytes(), (W / "image/image.bin").read_bytes()
+    img = json.loads(js)
     mods = [(m["name"], m["base"], m["base"] + m["size"]) for m in img["modules"]]
     modi = np.zeros(N, dtype=np.int64)
     for i, (_, lo, hi) in enumerate(mods):
@@ -193,15 +194,14 @@ def main():
     again = f": make it with python -I scripts/re.py --builder <longshot-builder> index --image \"{W / 'image'}\" --work \"{W}\""
     if not index.is_file():
         sys.exit(f"update_map: no code index of this game build at {index}{again}")
-    texts = [(s["addr"], s["addr"] + s["size"]) for m in img["modules"] for s in m["segments"] if s["name"] == ".text"]
+    code = [(s["addr"], s["addr"] + s["size"]) for m in img["modules"] for s in m["segments"] if s["name"] == ".text"]
     try:
-        with open(W / "image/image.bin", "rb") as f:
-            runs, odd = read_runs(index, hashlib.file_digest(f, "sha256").hexdigest(), addr, ninsn, texts)
+        runs, odd = read_runs(index, hashlib.sha256(js + b).hexdigest(), addr, ninsn, code)
     except (ValueError, sqlite3.Error) as e:
         sys.exit(f"update_map: {e}{again}")
     if odd:
         gaps.append(f"{odd} functions are not in the code index as in this build (code a mod's switch can bring back, or an index made by "
-                    "another Longshot: index again): each is taken for one range from its entry, up to the next function")
+                    "another Longshot: index again): each is taken for one range from its entry, up to the next function, so its risk and calls are approximate")
     entry = {x: i for i, x in enumerate(addr)}
 
     def fn_of(x):   # (an entry's own function, else the first whose code x is in)
@@ -233,7 +233,6 @@ def main():
             ksrc[i] = 1
 
     # ---- strings each function uses (ADRP + ADD pairs into rodata/data) ----
-    b = open(W / "image/image.bin", "rb").read()
     B = img["base"]
     starts, texts = [], []
     for m in img["modules"]:
@@ -521,7 +520,10 @@ def main():
             blocks[cur].append((int(x, 16), int(c)))
         elif line.startswith("f "):
             cur = int(line.split()[1], 16)
-    cpu = cpu_work(fa, blocks, np.unique(np.concatenate(term)), runs)
+    cpu, lost = cpu_work(fa, blocks, np.unique(np.concatenate(term)), runs)
+    if lost:
+        gaps.append(f"{lost} of the play profile's {sum(map(len, blocks.values()))} blocks are in no code of their function here "
+                    "(an ExeFS mod's change, or another game build): their CPU work is left out")
     prof_head = prof.split("\n", 1)[0]
     del prof, blocks
 
@@ -881,11 +883,11 @@ def limit_of(fps, gpu_ms, threads, gpu_share=None):
             "the settings the run logged, are the places to look."}
 
 
-def read_runs(index, image, addr, ninsn, texts):
+def read_runs(index, image, addr, ninsn, code):
     """Each function's instructions as the lift found them, in runs of consecutive addresses: the arrays (function, first
     address, end), by function, then address; and how many functions the index has otherwise or not at all, each taken for
-    one run from its entry, up to the next function or its .text's end (texts). functions.txt has an entry and a count only;
-    the runs are in the game's code index (scripts/re.py index), which must be made from this image (its SHA-256)."""
+    one run from its entry, up to the next function or its .text's end (code: the .texts; none outside them). functions.txt has an entry and a count only;
+    the runs are in the game's code index (scripts/re.py index), which must be made from this image (the SHA-256 of image.json and image.bin)."""
     db = sqlite3.connect(Path(index).resolve().as_uri() + "?mode=ro", uri=True)
     try:
         meta = dict(db.execute("SELECT key, value FROM meta"))
@@ -893,8 +895,8 @@ def read_runs(index, image, addr, ninsn, texts):
     finally:
         db.close()
     if meta.get("image_sha256") != image:
-        raise ValueError(f"{index} was made from another image (another game build, other ExeFS mods) or by an older re.py")
-    odd = {e: f"{e:x}-{min([e + 4 * n, *addr[i + 1:i + 2], *(hi for lo, hi in texts if lo <= e < hi)]):x}"
+        raise ValueError(f"{index} was made from another image (another game build, other ExeFS mods or HLE), from given facts or by an older re.py")
+    odd = {e: f"{e:x}-{min(e + 4 * n, *addr[i + 1:i + 2], next((hi for lo, hi in code if lo <= e < hi), e)):x}"
            for i, (e, n) in enumerate(zip(addr, ninsn)) if known.get(e, (None,))[0] != n}
     rows = [(i, *(int(x, 16) for x in r.split("-"))) for i, e in enumerate(addr) for r in (odd.get(e) or known[e][1]).split(",") if r]
     return tuple(np.array(rows, dtype=np.int64).reshape(-1, 3).T), len(odd)
@@ -918,19 +920,22 @@ def ends_run(w):
 def cpu_work(fa, blocks, term, runs):
     """Each function's executed instructions: the profile's blocks (by their function's entry: [(address, runs)]) times
     their lengths. The profile says whose a block is; it ends at its first branch (term: every branch's address, sorted),
-    its function's next block listed or the end of the function's run it is in (read_runs)."""
-    cpu, (of, lo, hi) = np.zeros(len(fa), dtype=np.int64), runs
+    its function's next block listed or the end of the function's run it is in (read_runs). With it, how many blocks ran that
+    are in no run of their function, so count nothing."""
+    cpu, (of, lo, hi), lost = np.zeros(len(fa), dtype=np.int64), runs, 0
     entry, term = np.append(fa, INF), np.append(term + 4, INF)   # (term: the address after each branch)
     for e, bl in blocks.items():
         i = int(np.searchsorted(fa, e))
         if entry[i] != e:
+            lost += len(bl)
             continue
         x, c = np.array(sorted(bl), dtype=np.int64).T
         a, b = np.searchsorted(of, [i, i + 1])
         end = np.append(0, hi[a:b])[np.searchsorted(lo[a:b], x, side="right")]   # (0: before its first run)
+        lost += int((end <= x).sum())
         end = np.minimum(np.minimum(term[np.searchsorted(term, x, side="right")], end), np.append(x[1:], INF))
-        cpu[i] = (c * (np.maximum(end - x, 0) // 4)).sum()   # (an address in none of its runs counts nothing)
-    return cpu
+        cpu[i] = (c * (np.maximum(end - x, 0) // 4)).sum()
+    return cpu, lost
 
 
 def risk_of(ninsn, feat):

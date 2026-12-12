@@ -663,13 +663,14 @@ def run(a):
         bid = build_id(a.image)
         dest = data_root() / bid[:16]
         facts = Path(a.facts) if a.facts else dest / "facts"
-        if not a.facts:
+        meta = {"image": str(Path(a.image).resolve()), "build": bid}
+        if not a.facts:   # (what these facts are of, for function_map/update_map.py; --facts' own image is not known)
+            digest = hashlib.sha256((Path(a.image) / "image.json").read_bytes())
+            digest.update((Path(a.image) / "image.bin").read_bytes())
+            meta["image_sha256"] = digest.hexdigest()
             done = subprocess.run([find_builder(a.builder), "dev", "facts", "--image", a.image, "--out", str(facts)])
             if done.returncode:
                 raise Failed("longshot-builder dev facts failed")
-        with open(Path(a.image) / "image.bin", "rb") as f:   # (what the facts are of: function_map/update_map.py checks it)
-            digest = hashlib.file_digest(f, "sha256").hexdigest()
-        meta = {"image": str(Path(a.image).resolve()), "build": bid, "image_sha256": digest}
         if a.work:
             meta["work"] = str(Path(a.work).resolve())
         db = load(facts, dest / "index.sqlite", meta)

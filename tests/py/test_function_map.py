@@ -319,10 +319,10 @@ class FunctionMap(unittest.TestCase):
             runs, odd = um.read_runs(f, "0badf00d", addr, n, texts)
             with self.assertRaises(ValueError):   # (made from another image)
                 um.read_runs(f, "12345678", addr, n, texts)
-            # (a function with another count, up to the next one; one it doesn't have, up to the end of its .text)
-            other = um.read_runs(f, "0badf00d", [*addr, 0x2000], [5, 9, 2, 3], texts)
-        assert odd == 0 and other[1] == 2 and [r.tolist() for r in other[0]] == [
-            [0, 0, 1, 2, 2, 3], [0x1000, 0x1024, 0x100c, 0x1014, 0x1020, 0x2000], [0x100c, 0x102c, 0x1020, 0x1018, 0x1024, 0x2008]], other
+            # (a function with another count, up to the next one; one it doesn't have, up to the end of its .text; one outside every .text)
+            other = um.read_runs(f, "0badf00d", [*addr, 0x2000, 0x3000], [5, 9, 2, 3, 4], texts)
+        assert odd == 0 and other[1] == 3 and [r.tolist() for r in other[0]] == [
+            [0, 0, 1, 2, 2, 3, 4], [0x1000, 0x1024, 0x100c, 0x1014, 0x1020, 0x2000, 0x3000], [0x100c, 0x102c, 0x1020, 0x1018, 0x1024, 0x2008, 0x3000]], other
         assert [r.tolist() for r in runs] == [[0, 0, 1, 2, 2], [0x1000, 0x1024, 0x100c, 0x1014, 0x1020], [0x100c, 0x102c, 0x1018, 0x1018, 0x1024]], runs
         own, at = um.code_of(runs, 0x1000, 0x2c)
         assert own.tolist() == [0] * 5 + [1] * 3 + [2] * 2 and at.tolist() == [0, 1, 2, 9, 10, 3, 4, 5, 5, 8], (own, at)
@@ -338,11 +338,11 @@ class FunctionMap(unittest.TestCase):
                   0x9000: [(0x9000, 7)]}
         # 0x1000: 3 instructions to its branch, in its piece 2 to the branch and 2 to the piece's end; 0x1020: no branch, 6 to
         # its end (not 8, to the next entry); 0x1040: 2 to its next block and that one's 2, and nothing for blocks outside its code
-        assert um.cpu_work(fa, blocks, term, runs).tolist() == [10 * 3 + 5 * 2 + 2 * 2, 2 * 6, 2 + 3 * 2], um.cpu_work(fa, blocks, term, runs).tolist()
+        assert (got := (cpu := um.cpu_work(fa, blocks, term, runs))[0].tolist()) == [10 * 3 + 5 * 2 + 2 * 2, 2 * 6, 2 + 3 * 2] and cpu[1] == 3, (got, cpu[1])
         # (two functions that share a tail, the second entering it later: the first's block keeps its whole length)
         runs = A(0, 0, 1, 1), A(0x1000, 0x1050, 0x1020, 0x1058), A(0x1010, 0x1068, 0x1038, 0x1068)
         shared = {0x1000: [(0x1050, 10)], 0x1020: [(0x1058, 1)]}
-        assert um.cpu_work(fa, shared, term, runs).tolist() == [60, 4, 0], um.cpu_work(fa, shared, term, runs).tolist()
+        assert (got := (cpu := um.cpu_work(fa, shared, term, runs))[0].tolist()) == [60, 4, 0] and cpu[1] == 0, (got, cpu[1])
         B, RET, BRK, NOP = 0x14000001, 0xD65F03C0, 0xD4200000, 0xD503201F
         w = A(B, RET, 0xD61F0000, 0xD65F0BFF, 0xD61F081F, BRK, 0xD4400000, 0, 0x94000001, 0xD63F0000, 0xD4000021, NOP)
         assert um.ends_run(w).tolist() == [True] * 8 + [False] * 4
