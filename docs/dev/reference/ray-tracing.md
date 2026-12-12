@@ -772,7 +772,7 @@ command buffer's recording order, and the passes after need them at once).
 | `RX_VK_RT_REMEMBER=0` | static models out of the camera's view not kept as casters (interiors lose their roofs) |
 | `RX_VK_RT_ALPHA=0` | on a device with no opacity micromaps, the cut-outs' opacity is not baked into a buffer (the micromaps' bake, level 4 or 5) and tested in the rays' candidate loop: fences, plant cards and leaves then stay whole triangles. On by default. Terrain holes stay whole triangles: [Cut-outs without micromaps](#cut-outs-without-micromaps) |
 | `RX_VK_RT_OMM=0`, `RX_VK_RT_FETCH=0` | no micromaps (cut-outs are whole triangles, or baked bits), no position fetch |
-| `RX_VK_RT_FETCH=1` | position fetch on where it is off by default (AMD's Windows driver with the proprietary shader compiler, RDNA 1 and 2: GI's and the reflections' fetch shaders lose the device there, #3625) |
+| `RX_VK_RT_FETCH=1` | position fetch on where it is off by default (AMD's Windows driver with the proprietary shader compiler: forcing it can lose the device on a capable card, as GI's and the reflections' fetch shaders did on the reported RX 6900 XT, #3625) |
 | `RX_VK_RT_BLAS_MB=<n>`, `RX_VK_RT_SCRATCH_MB=<n>` | the memory the card decides: the bottom levels kept (an eighth of the video memory, 768 to 4096 MB), the acceleration structure builds' scratch (64 MB with mesh shaders, 192 without) |
 
 Every other number of the ray tracing (the AO's radius and rays, the sun's softness and gate, the history and filter lengths, GI's strength and

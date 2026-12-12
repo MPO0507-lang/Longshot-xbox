@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // (longshot) Whether ray tracing position fetch is used by default: not on AMD's Windows driver with the proprietary shader
-// compiler (RDNA 1 and 2), where the GI and reflection shaders' rayQueryGetIntersectionTriangleVertexPositionsEXT reads
+// compiler, where the GI and reflection shaders' rayQueryGetIntersectionTriangleVertexPositionsEXT reads
 // invalid memory and the device is lost (#3625). The shaders without it (off-screen hits lose their geometric normals) are used
 // there; RX_VK_RT_FETCH=1 still forces it and =0 turns it off. Nothing of Vulkan here: gpu/vk/tests/rt/rt_fetch_rule.cpp.
 #pragma once

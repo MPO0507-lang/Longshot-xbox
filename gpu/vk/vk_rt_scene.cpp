@@ -65,6 +65,7 @@
 #include "vk_program_hooks.h"   // (program_is_world_composite: the game side tells which program)
 #include "settings/settings.h"   // (settings_start().rt_*: the Graphics tab's Ray tracing rows, rt::mode)
 
+#include <climits>
 #include <algorithm>
 #include <atomic>
 #include <deque>
@@ -2868,9 +2869,10 @@ void scene_device_made() {
     {
         // (#3625: AMD's Windows driver with the proprietary shader compiler loses the device in the fetch shaders: off by
         // default there, in the device policy; RX_VK_RT_FETCH=1 forces it)
-        const char* e = getenv("RX_VK_RT_FETCH");
-        const bool env_set = e && *e;
-        fetch_ok = rt_fetch_rule::wanted(fetch_asked && f_fetch.rayTracingPositionFetch, env_set, env_set ? atoi(e) : 0,
+        // (read through env_int, as the extension request is: one parse, so a value is on or off the same in both)
+        const int env = env_int("RX_VK_RT_FETCH", INT_MIN);
+        const bool env_set = env != INT_MIN;
+        fetch_ok = rt_fetch_rule::wanted(fetch_asked && f_fetch.rayTracingPositionFetch, env_set, env_set ? env : 0,
                                          dev.policy.rt_fetch_default_off);
         if (fetch_asked && f_fetch.rayTracingPositionFetch && !env_set && !fetch_ok)
             logf("vk: rt: position fetch off by default on this driver (%s). RX_VK_RT_FETCH=1 forces it", dev.facts.driver_info);

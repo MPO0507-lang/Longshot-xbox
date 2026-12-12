@@ -407,7 +407,7 @@ struct DevicePolicy {
     // Players of the game ports on those cards saw black and white blocks where a NaN test did not hold. The colour outputs'
     // NaN guard is such a test too. nan_bits. Read (coopmat_init)
     bool nan_bits = false;
-    // AMD's Windows driver with the proprietary shader compiler (RDNA 1 and 2): ray tracing position fetch is not used by
+    // AMD's Windows driver with the proprietary shader compiler: ray tracing position fetch is not used by
     // default, as rayQueryGetIntersectionTriangleVertexPositionsEXT in the GI and reflection shaders reads invalid memory and
     // loses the device (#3625; seen on 0x800161 / 26.11.2). RX_VK_RT_FETCH=1 forces it on. rt_fetch_default_off. Read
     // (vk_rt_scene.cpp scene_device_made)
