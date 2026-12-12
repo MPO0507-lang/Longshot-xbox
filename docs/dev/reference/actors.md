@@ -66,6 +66,14 @@ link, which names that actor only while it still has that serial (f_8039ad80). A
 handle object whose +0x48 must still be the id and whose +0x40 is the actor, in a state other than 7 to 11 (being torn
 down).
 
+A handle kept in a slot is the slot owner's to release (`actors.handleRelease`, f_80b4fa30 with the slot and 1: it
+returns a handle in state 9 to the free list, lets go of one in 8 (its actor already cut off) without touching it, and
+clears the slot in both; in 7 it still drives the actor's teardown, and it declines 10 and 11). The owned horse manager (OwnedHorseMgr) keeps
+a registered horse's copy so at +208 and never releases it once the copy is torn down with its map, while the scene
+load's wait for its horses counts such a handle as pending for ever: the core's `owned.horseWait`, at the wait's check
+(f_8102dd80), releases the slot of a copy whose handle is in 8 or 9 and marks the copy free (+368 = -1), as the manager's own reset does
+(`game_core::fixes::owned_horse`).
+
 ### Lifting and throwing
 
 The liftable component's state numbers are mapped to Longshot's: 2 lifting, 3 carried, 6 thrown, 7 fell, 4 putting
@@ -139,6 +147,9 @@ in it and makes the write on the thread about to update it, before anything of t
 - life: the life parameter, by compare-and-swap (as the game writes it), held to the maximum;
 - position, rotation, velocity: the character controller's own methods (its vtable +0xe8, +0x110, +0x78); an actor
   without a controller has its main rigid body's transform or velocity set instead;
+- an exact position (`setPosition`'s `exact`): the actor's own direct set (`SeqOneShotSetPlayerPos`'s, the location
+  `actors.setPositionDirect`, called with 0): its world matrix as a pending warp, its body and its controller at once,
+  no sweep and its velocity kept; the actor's position shows it from its second update on;
 - shown: the model controller's byte and its change bit 0x800, as OneShotSetModelVisible sets them;
 - a hit: a one-shot internal hit (type 9) registered with the life component's internal damage calculator, which the
   life apply later in the update makes, with the game's own death processing. The calculator holds the hit at +0x18
@@ -182,7 +193,7 @@ other. With nothing published the site is one relaxed load. How long a fuse has 
 ## Answers
 
 `actors.answer` answers a question an actor's behaviour tree asks the game, in place of the game's answer, for the
-actors its filter names. Each query has a table (at most 256 answers), built whole by the main thread and published
+actors its filter names. Each query has a table (at most 4,096 answers: every hook's 32), built whole by the main thread and published
 with one exchange; the site of each, an inline table rule just before the query stores its answer, finds the node's
 actor (node +8, +8, +0x1f0) and answers the mod's value, the game's for every other actor. No mod code runs on the
 game's thread: the table holds what the mods answered at the frame's serial point.
@@ -290,6 +301,97 @@ behaviour alone, the physics alone) was looked for. The held actors are every mo
 Runs (2026-11-30): a rolling rock of Kokiri Forest held for 2 s kept its place exactly, and rolled on from it when let
 go; Navi held for 2 s was drawn in the same place and the same wing pose in two screenshots a second apart, and flew
 on when let go.
+
+## Hiding a part of a model
+
+`actors.setMaterialVisible` hides one material of an actor's model; `actors.materials` reads them. A model's shapes are
+cut one a material (Link's: 25 shapes, 25 materials; his hair is one, his face another), so a material is the smallest
+part the game itself can hide. `Longshot.exe mod shapes` lists a model's shapes, their materials, vertices, levels of
+detail and bones from the player's game files ([tools](../../modding/tools.md#shapes)).
+
+**The game's switch** (read from the lifted code of build e0f3ccfa). An actor's model (its components' +0x08, the
+model component; its +0x18, the model) holds its units: a count at +0x20, an array of pointers at +0x28, each to an
+entry whose first word is the unit (f_83b3d2f0 walks them so). A unit keeps a bit a material, 32 to a word, in the
+array at +0xe8, and a bit a bone at +0xe0. Its class's virtual +0x1c8 (f_835b61f0, the named location
+`actors.materialSetVisible`) sets one material's bit (the unit, the index, shown) and, when the bit changed, calls the
+unit's change callback at +0x148 with the unit's +0xd8; +0x1d0 reads it. The bone's pair is +0x90 and +0x98. Three
+unit classes have the same function in that slot (vtables 0x84b41960, 0x84c28cc8, 0x84c772e0); a unit whose slot holds
+anything else is left alone. The unit's material methods +0xd0 (an index by name, through the model file's material
+dictionary) and +0xd8 (a name by index) read the model file's FMDL at the unit's +0xd8 → +0x60 → +0x10; the core reads
+the names there itself (the FMAT records at the FMDL's +0x38, 0xb0 bytes each, the name at +0x08, the count at +0x6c),
+so finding a material by name calls nothing.
+
+The game's gear uses the same bits: an armour's `EquipmentUserParam` lists `HideMaterialGroupNameList`, groups of the
+player's materials it covers (a tunic hides the green one's vest and hood, the iron boots hide the boots). The four
+readers of that list were found (0x80adbae0, 0x82d56de0, 0x82d577c0, 0x82d5a380: where the parameter's name is
+used); the function that turns a group into setter calls was not traced. A mod reads the groups with
+`await read.component(file, "EquipmentUserParam")`, `file` the file name of the actor whose pack holds them, and
+hides their materials by name.
+
+The per-bone bit hides nothing here: every shape of Link's model hangs on the bone `Root` (a shape is shown by the
+bone it hangs on), so clearing `Head`'s bit changes nothing.
+
+**Where it runs.** The main thread keeps each hidden material (the actor, and each unit of its model with a material
+of that name, with the index) and publishes them as the table `actors.materials` when they change, once a frame after
+the last of the mods' code and the journal's undos (a stop's releases). The site `actors.material` (`actor_materials`,
+an inline table rule at the entry of GameActor's per-frame method, after `actors.bind`, x0 the actor) makes the
+entries of its actor on the thread about to update it, through the setter: never from the main thread, as the game's
+own gear writes the same words from the actor's update. With nothing hidden and nothing being given back no table is
+published, and the site is one relaxed load.
+
+**The game's own changes.** The site `actors.materialSet` (`material_set`, an inline table rule at the setter's entry,
+x0 the unit, w1 the index, w2 shown; it answers w2) reads the same table: a call of the game's for a material in it,
+on a unit still of the entry's actor's model and of the entry's model resource, has the game's value noted, and one
+held hidden is made with `shown` 0, so the game's show is kept back while the mod holds it and its hide is remembered.
+The core's own calls from `actors.material` pass as they are (a flag of the calling thread's, set around them). With
+no table published it is one relaxed load.
+
+**Held and given back.** Each entry carries the number of the main thread's intent (each hide and release a new one),
+and the site acknowledges the number it made, the newest kept: a site still reading the table of a hide cannot make
+its release look done. A held material found shown (first seen so, or shown by a way the setter's site did not see) is
+hidden again and the game's state noted shown. Let go, it is set as the game last asked: shown when the game showed
+it, left hidden when the game hid it, before or during the hide (a tunic put on while it was held). A release is kept
+until the actor's update has made it, however long the actor waits; it ends unmade only when the actor is gone or made
+again, or the unit is no longer that unit (below). An actor the list removes (no update for a while) has its hides
+turned to releases, made should it update again.
+
+**Units.** Each frame the main thread matches the model's units one by one, by the unit and its model resource: a unit
+that stays keeps what was seen of it, and so does one away (not in the model now: the model being made again), its hide
+or release made when it comes back; a new one with a material of that name takes the hide. One away is waited for
+however long the model has no readable units (its count held), and for 60 frames of its own (`AWAY_FRAMES`) once it has
+others: then the model was made again without it, and it is let go of, what was seen of it with it (a release so let go
+of needs nothing: the new units carry the game's own values). So is one whose address is back in the model for another
+resource, or that no longer reads as a unit of the setter's classes with that resource, except a unit still in the
+model's list whose resource cannot be read as a model for now: that is a gap too, kept with its count held, until it
+reads again (as its own resource: matched again; as another: let go of) or leaves the list (away: as above). Both sites
+skip it meanwhile, so a change the game makes to it then is not noted. Each entry carries the unit's resource, and both
+sites check it, and that the unit is in the actor's model now, before they use the index: a model made again between the
+table's publication and the update, its unit at the same address, is left alone. `actors.materials` says a name is shown
+when any unit with it shows it.
+
+Why a unit that stays away is the model made again, in the lifted code (build e0f3ccfa): the actor's model part
+(vtable 0x84c81020, made by f_808c77a0) makes its model in its set-up f_83b36330 (f_809dcd00, the model stored at its
++0x18), adds its units there (f_8051b820, a new unit and its entry pushed) and groups them once (f_835ae9b0, its only
+caller); its tear-down f_83b391d0 destroys the model and clears +0x18. No other writer of the model's +0x20 and
++0x28 was found (a scan of the image for the model's writers), and none takes an entry out in one call and puts it
+back in a later one. The grouping takes entries out for good in the set-up call itself (a group's first is put back
+at the end in that call) (their units are reached through the group, never through +0x28, so they are not
+listed and cannot be hidden by name). Units taken out and put back at the same address were found only in
+models that managers own (f_83b0a9e0, f_831e1e80: emptied and filled again from a pool), none of which an actor's
+part was found to hold (not every caller of the function that pushes an existing unit, f_80ddc350, was traced:
+f_80ddc670 and f_80ddd700 not at all). So a unit away from an actor's model is in a model being made again, gone, or
+one the grouping took out at set-up (alive, its setter still callable, seen only by a read during that call): the
+setter's site skipping a unit away misses nothing the release would act on, apart from that last, which a hide never
+reaches after the set-up. (A unit still listed whose resource cannot be read is not away: see above.)
+
+**Every pass.** The bit is the model's, not a view's, so the part is very likely gone from the main view, the shadow
+maps and any other view the model is drawn in alike (not yet seen in a scene with the sun's shadow). Keeping a part's
+shadow while it is gone from the main view (what a first-person view wants for Link's head) needs a choice made per
+view: the game's per-view culling of a shape, or the renderer leaving the shape's draws out of the main view only.
+Neither is offered here.
+
+In the game (a test mod, Kokiri Forest from the repository's `kokiri-start`): child and adult Link's hair, face and
+eyes, and adult Link's tunic, hidden and given back; each held for 120 frames with none shown.
 
 ## Animations
 
