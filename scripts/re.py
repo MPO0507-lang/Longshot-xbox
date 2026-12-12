@@ -26,6 +26,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import urllib.parse
 from collections import deque
 from pathlib import Path
 
@@ -160,7 +161,7 @@ class Index:
     def __init__(self, path):
         if not Path(path).is_file():
             raise Failed(f"{path}: no index there")
-        self.db = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        self.db = sqlite3.connect(f"file:{urllib.parse.quote(os.fsencode(path))}?mode=ro", uri=True)
         self.meta = dict(self.db.execute("SELECT key, value FROM meta"))
         self._names = None
 

@@ -95,7 +95,8 @@ class Index(unittest.TestCase):
 
     def test_an_index_names_the_image_it_is_of(self):
         # (the SHA-256 of image.json and image.bin, when re.py had the facts made from them: given facts may be another image's)
-        with tempfile.TemporaryDirectory(prefix="re-image-") as t, mock.patch.dict(os.environ, {"XDG_CACHE_HOME": t}):
+        # (in a folder whose name a URI would cut short)
+        with tempfile.TemporaryDirectory(prefix="re-image #2 100%25-") as t, mock.patch.dict(os.environ, {"XDG_CACHE_HOME": t}):
             meta = '{"modules": [{"name": "main", "build_id": "0badf00d"}]}'
             (Path(t) / "image.json").write_bytes(meta.encode())
             (Path(t) / "image.bin").write_bytes(b"abc")

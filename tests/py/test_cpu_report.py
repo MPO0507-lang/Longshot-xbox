@@ -316,6 +316,20 @@ class Helpers(unittest.TestCase):
             "pipeline libraries yes\n", encoding="utf-8")
         self.assertTrue(rep.machine(str(t)).get("gpu", "").startswith("Discrete GPU"))
 
+    def test_machine_has_no_paths(self):
+        # (its settings go into reports to send: a switch or a line of the log that names a file here is left out)
+        for path in (r"C:\Users\some one\Games (x)\a.dll", r"\\nas\some one\a.dll", "D:/some one/a.dll", "/home/some one/a.so", "/./opt/a.so", "~/some one/a"):
+            with self.subTest(path):
+                t = tmpdir(self)
+                (t / "game.log").write_text(
+                    f"[hos host] vk: MFG Unlocker is loaded beside the game ({path}): the FPS counter says DLSS FG runs with it\n"
+                    "[hos host] vk: swapchain 1280x800, 3 images, FIFO (V-Sync on)\n", encoding="utf-8")
+                (t / "process.json").write_text(json.dumps({"env": {
+                    "HOS_FPS_MAX": "240", "RX_VK_DLSS_DIR": path, "RX_VK_DLSS": "1", "LONGSHOT_SET": "dlss:quality=2"}}), encoding="utf-8")
+                m = rep.machine(str(t))
+                self.assertEqual(m["options"], "vk: swapchain 1280x800, 3 images, FIFO (V-Sync on)")
+                self.assertEqual(m["switches"], "HOS_FPS_MAX=240 LONGSHOT_SET=dlss:quality=2 RX_VK_DLSS=1")
+
     def test_names_and_rules(self):
         self.assertEqual(rep.calls_key("imp__ZN2nn2os9LockMutexEPNS0_9MutexTypeE"), "_ZN2nn2os9LockMutexEPNS0_9MutexTypeE")
         self.assertEqual(rep.calls_key("n_nvnQueueSubmitCommands"), "nvnQueueSubmitCommands")

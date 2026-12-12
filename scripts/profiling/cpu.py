@@ -424,8 +424,11 @@ def measured(folder):
     return out
 
 
+PATH = re.compile(r"(?<![a-z])[a-z]:[\\/]|\\\\|(?<![^\s(=:;,\"'])~?/\S", re.I)   # (a full path, of Windows or Linux)
+
+
 def machine(folder):
-    """version, GPU and the run's switches, from game.log and process.json"""
+    """version, GPU and the run's switches, from game.log and process.json; a setting with a path of the PC in it is left out"""
     info = {}
     log = read_text(os.path.join(folder, "game.log")).splitlines()
     ver, gpu = build_of(log)
@@ -436,7 +439,7 @@ def machine(folder):
         keep = ("HOS_FPS_MAX", "HOS_FPS_LOG", "HOS_WINDOW_SIZE", "HOS_ASPECT", "RX_VK_ASYNC", "RX_VK_PIPE_SKIP", "HOS_INPUT_FRAME_CLOCK")
         info["switches"] = " ".join("%s=%s" % (k, env[k]) for k in keep if k in env)
         rendering = {k: env[k] for k in env if k.startswith(("RX_VK_FRAMEGEN", "RX_VK_DLSS", "RX_VK_FSR", "LONGSHOT_SET",
-                                                              "HOS_HANDHELD"))}
+                                                              "HOS_HANDHELD")) and not PATH.search(env[k])}
         if rendering:
             info["switches"] += " " + " ".join("%s=%s" % kv for kv in sorted(rendering.items()))
     ini = read_text(os.path.join(folder, "longshot_options.ini"))   # (a runner may copy the game folder's options into the run)
@@ -446,6 +449,8 @@ def machine(folder):
                                                                      "resolution", "upscaling", "output_res") if k in opts)
     found = []   # (the effective settings, as the run itself logged them)
     for line in log:
+        if PATH.search(line):   # (MFG Unlocker's line names its file)
+            continue
         for pat in (r"oe: output resolution .*", r"vk: swapchain .*", r"(vk|menu): .*(upscaler|frame generation|DLSS|FSR [34]).*(on|off|chosen|used|runs).*",
                     r"vk: dynamic resolution .*"):
             m = re.search(pat, line)
