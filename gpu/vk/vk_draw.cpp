@@ -11498,6 +11498,7 @@ uint64_t u8_records(const DrawArgs& d, U8Widened& w, uint64_t& bytes_read) {
     uint32_t records = (uint32_t)std::max(d.max, 1);
     if (d.count_addr) {   // (the count the CPU reads caps the records; one it cannot, the GPU's, is bound by draw())
         uint32_t n = 0;
+        if (!u8_in_pools(d.count_addr, 4)) return 0;
         if (u8_gpu_written(d.count_addr, 4) || !memory_read_as_submitted(d.count_addr, &n, 4)) w.gpu_count = true;
         else records = std::min(records, n);
     }
@@ -13220,7 +13221,10 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         if (d.indexed) {
             // (widened: the records' copies the widening was sized from, u8_indices_widened, and their count)
             const U8Widened w = widen_u8 ? u8_indices_widened(d, restart_on) : U8Widened{};
-            if (w.gpu_count) cnt = gpu_buffer_bind(d.count_addr, 4, false);   // (unbound: every record widened for runs)
+            if (w.gpu_count) {
+                cnt = gpu_buffer_bind(d.count_addr, 4, false);
+                if (!cnt) SKIP_HERE();   // (without the count, inactive records would run)
+            }
             const BufferRef ib = widen_u8 ? w.ib : gpu_buffer_bind(d.ibuf, 4, false);
             if (!ib) SKIP_HERE();
             bind_index(cmd, ib.buffer, ib.offset, itype);
