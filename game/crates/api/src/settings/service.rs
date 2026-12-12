@@ -675,6 +675,27 @@ pub struct MenuRow {
     pub native: super::NativeUse,
 }
 
+/// A row whose `shown_if` row is itself hidden is hidden too, down a chain of them (Fast-forward toggle: shown with a
+/// Fast-forward trigger chosen, and that row only with Enable cheats on). `shown_if`, beside each row: its `shownIf` as
+/// `<mod>:<key>`; one that names no row leaves the row as it is.
+pub fn hide_rows_behind_hidden(rows: &mut [MenuRow], shown_if: &[Option<String>]) {
+    let at: BTreeMap<String, usize> = rows.iter().enumerate().map(|(i, r)| (format!("{}:{}", r.mod_id, r.key), i)).collect();
+    // (each pass hides the rows behind those hidden by the last; a chain ends within as many passes as rows)
+    for _ in 0..rows.len() {
+        let mut changed = false;
+        for (i, other) in shown_if.iter().enumerate() {
+            let hidden = other.as_deref().and_then(|o| at.get(o)).is_some_and(|&j| j != i && !rows[j].shown);
+            if hidden && rows[i].shown {
+                rows[i].shown = false;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+}
+
 /// A menu edit queued for the game's thread: the mod, the setting's key, its value, and the capabilities that supplied its
 /// displayed device choices.
 type MenuEdit = (String, String, Option<SettingValue>, Option<Arc<host_sys::settings_link::LsCapabilities>>);
@@ -1055,6 +1076,13 @@ impl Settings {
         }
     }
 
+    /// The run ends (the game closes): the values kept for the run alone (`store = "run"`) go with it, so the next
+    /// run's start has their defaults. (The game ends with its process; the fake game of `mod test` calls this at
+    /// `game.fresh()`, its next session.)
+    pub fn run_end(&mut self) {
+        self.run.clear();
+    }
+
     /// A script mod that stopped: its settings are no rows of the menu any more (their values stay where they are kept).
     pub fn detach(&mut self, id: &str) {
         if self.native.get(id).is_some_and(|n| n.script) {
@@ -1116,6 +1144,20 @@ impl Settings {
             self.menu_dirty |= s.place.is_some();
         }
         Ok(())
+    }
+
+    /// Whether [`Self::player_set`] would take `json` (a JSON text) for `key`: a setting of the mod's, the value one of
+    /// its own. Nothing is set (`mod test`'s fake game checks a value it keeps for a later start).
+    pub fn player_value_ok(m: &ModManifest, key: &str, json: &str) -> bool {
+        let Some(s) = row_spec(m, key) else { return false };
+        let Ok(v) = serde_json::from_str::<J>(json) else { return false };
+        if v.is_null() {
+            return true;
+        }
+        if setting::value_ok(&s, &v).is_err() {
+            return false;
+        }
+        Kept::of(s.store) != Kept::Options || options_lines(&s, &v, None).is_ok()
     }
 
     /// The player's value for a row of a mod's page (the Mods tab's edit, made on the main thread): `false` when it
@@ -1588,6 +1630,8 @@ impl Settings {
     /// The game's settings' rows published for the menu.
     pub fn publish_menu(&self, storage: &Storage) {
         let mut rows = Vec::new();
+        // (each row's shownIf as `<mod>:<key>`, for hide_rows_behind_hidden)
+        let mut shown_if = Vec::new();
         for (id, n) in self.native.iter().filter(|(id, _)| !self.hidden.contains(*id)) {
             // (a script mod's settings with a place: a native mod's every one)
             // (a hidden setting has no row: kept and set for a run alone)
@@ -1618,6 +1662,9 @@ impl Settings {
                     }
                     (k, _) => k.clone(),
                 };
+                shown_if.push(d.shown_if.as_deref().map(|other| {
+                    if other.contains(':') { other.to_owned() } else { format!("{id}:{other}") }
+                }));
                 rows.push(MenuRow {
                     mod_id: id.clone(),
                     key: d.key.to_string(),
@@ -1646,6 +1693,7 @@ impl Settings {
                 });
             }
         }
+        hide_rows_behind_hidden(&mut rows, &shown_if);
         *self.menu.shared.rows.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::new(rows);
     }
 }
@@ -2157,6 +2205,34 @@ mod tests {
         assert_eq!(s.take_native_changes(&crate::call::ModId::new("system/sprint")), ["sprint"]);
         assert_eq!(s.by_legacy_id(41), Some(("system/sprint", "sprint")));
         assert_eq!(s.native_get(&main, &st, "system/sprint", "sprint_speed").unwrap(), SettingValue::Int(2));
+    }
+
+    #[test]
+    fn a_row_behind_a_hidden_row_is_hidden_too() {
+        // (Fast-forward toggle: shown with a trigger chosen, whose row shows only with Enable cheats on; here a row shown
+        // with Sprint speed past 0, which shows only while Sprint is on)
+        host_sys::fake::reset();
+        let main = MainThread::for_tests();
+        let mut st = storage();
+        let opts = Arc::new(MemOptions::default());
+        let mut s = Settings::new(Arc::clone(&opts) as Arc<dyn OptionsFile>, Box::new(|_, _| None));
+        let mut d = decls();
+        let mut third = d[1].clone();
+        third.key = "sprint_sound".into();
+        third.label = "Sprint sound".into();
+        third.kind = SettingKind::Toggle;
+        third.default = SettingValue::Bool(true);
+        third.shown_if = Some("sprint_speed".into());
+        d.push(third);
+        s.declare_native("system/sprint", Version::new(1, 0, 0), &d);
+        s.fire(&main, &mut st, &[]);
+        let rows = s.menu().rows();
+        assert!(!rows[1].shown, "Sprint off: Sprint speed hidden");
+        assert!(!rows[2].shown, "behind it, though Sprint speed is 2, not 0");
+        s.menu().set("system/sprint", "sprint", SettingValue::Bool(true));
+        s.fire(&main, &mut st, &[]);
+        let rows = s.menu().rows();
+        assert!(rows[1].shown && rows[2].shown, "Sprint on: both");
     }
 
     #[test]

@@ -32,6 +32,9 @@ TESTS = ROOT / "tests"
 JOBS = os.cpu_count() or 4
 # a ctest summary's "1 - name (Failed)" lines
 CTEST_LISTED = r"^\s*\d+ - (\S+) \(([^)]*)\)"
+# (the tools' output, read as the UTF-8 they write: cargo, ctest, Ninja and the compilers, git, jj; Windows' code page,
+# cp1252, has no character for some of its bytes, and the reader stopped there, leaving no output at all)
+TOOL_TEXT = {"encoding": "utf-8", "errors": "replace"}
 
 
 def say(*a):
@@ -140,7 +143,7 @@ def manifest(build):
 def listed(build, filters):
     """The checks ctest would run: {name: (executable, labels)}"""
     r = subprocess.run([which("ctest"), "--test-dir", str(build), "--show-only=json-v1"] + filters,
-                       capture_output=True, text=True)
+                       capture_output=True, **TOOL_TEXT)
     try:
         tests = json.loads(r.stdout)["tests"]
     except (ValueError, KeyError):
@@ -208,12 +211,12 @@ def run_cpp(a, areas, results, jobs):
     else:
         targets = ["check-" + x for x in areas] or ["all"]
     r = subprocess.run([which("ninja"), "-C", str(build), "-k", "0"] + (["-j", str(a.jobs)] if a.jobs else []) + targets,
-                       stdout=subprocess.PIPE, text=True)
+                       stdout=subprocess.PIPE, **TOOL_TEXT)
     if r.returncode:
         if re.search(r"CMake Error|FAILED: build\.ninja", r.stdout):
             say(r.stdout[-20000:])
             return result("FAIL", "cmake's configure failed (above): nothing was rebuilt")
-        (build / "ninja.log.txt").write_text(r.stdout)
+        (build / "ninja.log.txt").write_text(r.stdout, encoding="utf-8")   # (as it was read: TOOL_TEXT)
         say("\n".join(b for b in re.split(r"(?m)^(?=\[\d+/\d+\] )", r.stdout) if "FAILED:" in b)[-60000:])
         results.append(("C/C++ build", "FAIL", time.time() - t, "%d targets failed to build (all of it: %s)"
                         % (len(re.findall(r"^FAILED: ", r.stdout, re.M)), build / "ninja.log.txt")))
@@ -236,7 +239,7 @@ def run_cpp(a, areas, results, jobs):
     def ctest(filters, junit):
         cmd = [which("ctest"), "--test-dir", str(build), "--output-on-failure", "--timeout", "600", "--no-tests=ignore"]
         r = subprocess.run(cmd + sel + filters + (["--output-junit", junit] if junit else []),
-                           stdout=subprocess.PIPE, text=True, env=env)
+                           stdout=subprocess.PIPE, env=env, **TOOL_TEXT)
         remember_failures(build, r.stdout)
         say("\n".join(l for l in r.stdout.splitlines() if not re.match(r"\s*\d+/\d+ Test\s+#\d+: .* Passed", l)))
         runs.append(r)
@@ -304,13 +307,13 @@ def cpp_coverage(build, profiles, results):
              ("llvm-cov show", [cov, "show", "-format=html", "-output-dir", str(html)] + common),
              ("llvm-cov report", [cov, "report", "-summary-only"] + common)]
     for step, cmd in steps:
-        r = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True)
+        r = subprocess.run(cmd, cwd=ROOT, capture_output=True, **TOOL_TEXT)
         if r.returncode:
             shutil.rmtree(html, ignore_errors=True)
             say("---- %s ----\n%s" % (step, r.stderr[-8000:]))
             return result("FAIL", "%s failed (exit %d, above)" % (step, r.returncode))
     html.rename(out)
-    (out / "summary.txt").write_text(r.stdout)
+    (out / "summary.txt").write_text(r.stdout, encoding="utf-8")
     total = next((l for l in r.stdout.splitlines() if l.startswith("TOTAL")), "").split()
     if len(total) <= 9:
         return result("FAIL", "llvm-cov's report has no TOTAL line (%s)" % (out / "summary.txt"))
@@ -379,15 +382,16 @@ def run_mutants(a, build, areas, results, t):
     if checks:
         subprocess.run(ninja + sorted({"check-" + c.split("/")[0] for c in checks}), stdout=subprocess.DEVNULL)
         r = subprocess.run([which("ctest"), "--test-dir", str(build), "-R", "|".join("^%s$" % re.escape(c) for c in checks),
-                            "-j", str(a.jobs or JOBS)], capture_output=True, text=True)
+                            "-j", str(a.jobs or JOBS)], capture_output=True, **TOOL_TEXT)
         for name, why in re.findall(CTEST_LISTED, r.stdout, re.M):
             (skipped if why == "Skipped" else broken).add(name)
     for r in rows:   # (never judge a stale executable)
         Path(r[2]).unlink(missing_ok=True)
     errors = {}
     if rows:
-        r = subprocess.run(ninja + (["-j", str(a.jobs)] if a.jobs else []) + [r[0] for r in rows], stdout=subprocess.PIPE, text=True)
-        (build / "mutants.ninja.log").write_text(r.stdout)   # (why one did not build)
+        r = subprocess.run(ninja + (["-j", str(a.jobs)] if a.jobs else []) + [r[0] for r in rows], stdout=subprocess.PIPE,
+                           **TOOL_TEXT)
+        (build / "mutants.ninja.log").write_text(r.stdout, encoding="utf-8")   # (why one did not build)
         errors = build_errors(r.stdout)
 
     def judge(row):
@@ -410,7 +414,9 @@ def run_mutants(a, build, areas, results, t):
             return "DOES NOT BUILD, but not with %r (the compiler's messages: %s)" % (want, build / "mutants.ninja.log")
         if build_fails == "1":
             return "builds, though it is marked build_fails"
-        env = {**os.environ, "LS_REPO": str(ROOT)}
+        # (what ctest gives every check, ls_paths.h: tests/CMakeLists.txt's ls_paths_env)
+        env = {**os.environ, "LS_REPO": str(ROOT), "LS_BUILD": str(build),
+               "LS_SPIRV_VAL": cached(build, "LS_SPIRV_VAL") or "", "LS_GLSLANG": cached(build, "LS_GLSLANG") or ""}
         env.update(kv.split("=", 1) for kv in envs.split("|") if "=" in kv)
         try:
             r = subprocess.run([exe] + [x for x in args.split("|") if x], cwd=ROOT, capture_output=True, timeout=300, env=env)
@@ -449,12 +455,13 @@ def changed_files(base):
             remote, branch = base.split("/", 1)
             base = "%s@%s" % (branch, remote)
         r = subprocess.run([jj, "diff", "--summary", "--from", "fork_point(%s | @)" % base], cwd=ROOT,
-                           capture_output=True, text=True)
+                           capture_output=True, **TOOL_TEXT)
         return jj_paths(r.stdout) if r.returncode == 0 else None
     if not git:
         return None
-    mb = subprocess.run([git, "merge-base", "HEAD", base], cwd=ROOT, capture_output=True, text=True).stdout.strip()
-    diff = subprocess.run([git, "diff", "--name-only", "--no-renames", mb or base], cwd=ROOT, capture_output=True, text=True)
+    mb = subprocess.run([git, "merge-base", "HEAD", base], cwd=ROOT, capture_output=True, **TOOL_TEXT).stdout.strip()
+    diff = subprocess.run([git, "diff", "--name-only", "--no-renames", mb or base], cwd=ROOT, capture_output=True,
+                          **TOOL_TEXT)
     new = untracked()
     return None if diff.returncode or new is None else set(diff.stdout.split()) | new
 
@@ -478,7 +485,8 @@ def untracked():
     git = which("git")
     if not git or not (ROOT / ".git").exists():
         return None
-    r = subprocess.run([git, "ls-files", "--others", "--exclude-standard", "-z"], cwd=ROOT, capture_output=True, text=True)
+    r = subprocess.run([git, "ls-files", "--others", "--exclude-standard", "-z"], cwd=ROOT, capture_output=True,
+                       **TOOL_TEXT)
     return set(filter(None, r.stdout.split("\0"))) if r.returncode == 0 else None
 
 
@@ -508,15 +516,17 @@ def run_py(a, results, jobs):
             args += ["-k", a.R]
         s = time.time()
         # (LS_BUILD: the build folder, where a check may keep what it made)
-        r = subprocess.run(args, cwd=ROOT, capture_output=True, text=True, env={**os.environ, "LS_BUILD": a.build})
+        # (as text in the system's code page, which the module writes in under python -I; a byte it can't map, replaced)
+        r = subprocess.run(args, cwd=ROOT, capture_output=True, text=True, errors="replace",
+                           env={**os.environ, "LS_BUILD": a.build})
         return f.stem, r.returncode, r.stdout + r.stderr, time.time() - s
-    bad, ran = [], 0
+    bad, ran, now = [], 0, {}
     with concurrent.futures.ThreadPoolExecutor(jobs) as pool:
         for name, code, out, secs in pool.map(one, files):
             if a.R and code == 5:   # (unittest's "no tests ran": -k selected none of this module's)
                 continue
             ran += 1
-            last[name] = round(secs, 2)
+            last[name] = now[name] = round(secs, 2)
             if code:
                 bad.append(name)
                 say("---- %s ----\n%s" % (name, out[-8000:]))
@@ -528,7 +538,10 @@ def run_py(a, results, jobs):
             pass
     if not ran:
         return results.append(("Python", "none", time.time() - t, "no test selected"))
-    results.append(("Python", "FAIL" if bad else "ok", time.time() - t,
+    took = time.time() - t
+    if took > 30:   # (where a slow run went: the modules that took longest)
+        say("Python's slowest: " + ", ".join("%s %.0f s" % kv for kv in sorted(now.items(), key=lambda kv: -kv[1])[:6]))
+    results.append(("Python", "FAIL" if bad else "ok", took,
                     "%d of %d modules failed" % (len(bad), ran) if bad else "%d modules" % ran))
 
 
@@ -544,7 +557,8 @@ def run_rust(a, results):
     cargo = which("cargo")
     if not cargo:
         return result("Rust", "FAIL" if a.strict else "skip", "cargo (mise install)")
-    r = subprocess.run([cargo, "metadata", "--format-version", "1", "--locked"], cwd=ROOT, capture_output=True, text=True)
+    r = subprocess.run([cargo, "metadata", "--format-version", "1", "--locked"], cwd=ROOT, capture_output=True,
+                       **TOOL_TEXT)
     if r.returncode:   # (a dependency edited without its lock, a manifest that does not parse: cargo says which)
         say("---- cargo metadata ----\n" + (r.stderr or r.stdout)[-8000:])
         return result("Rust", "FAIL", "cargo metadata --locked failed (above)")
@@ -604,7 +618,7 @@ def run_rust(a, results):
 
 def cargo_run(cmd):
     """Run a cargo test or nextest command, its output shown as it comes: (exit status, the tests it ran)"""
-    p = subprocess.Popen(cmd, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+    p = subprocess.Popen(cmd, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **TOOL_TEXT)
     ran = 0
     for line in p.stdout:
         sys.stdout.write(line)
@@ -670,9 +684,19 @@ def changed_crates(meta, changed):
 
 
 def main():
+    # (what the tools said is shown as it is: a character the console's or a pipe's code page can't hold is written as
+    # an escape, never an error that ends the part printing it)
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="backslashreplace")
     if "--container" in sys.argv[1:]:
         args = [x for x in sys.argv[1:] if x != "--container"]
         return subprocess.run([str(ROOT / "scripts" / "linux" / "checks.sh")] + args).returncode
+    try:   # (no core files: a check that crashes on purpose (a fault guard, a death case) left them in the checkout
+        import resource   # where the kernel's core_pattern names a plain file, and --strict counts them as leftovers)
+        resource.setrlimit(resource.RLIMIT_CORE, (0, resource.getrlimit(resource.RLIMIT_CORE)[1]))
+    except (ImportError, ValueError, OSError):
+        pass
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("parts", nargs="*", help="C/C++ areas (tests/CMakeLists.txt LS_AREAS), cpp, py, rust")
     p.add_argument("-R", help="only checks whose name matches: a regex for C/C++ and nextest, a substring for Python")
@@ -688,6 +712,9 @@ def main():
     p.add_argument("--jobs", "-j", type=int)
     p.add_argument("--build", default=str(ROOT / "build" / "tests"))
     a = p.parse_args()
+    # (ccache hashes paths under the checkout relative to the build folder: a cache made in a checkout at one path hits
+    # in another, CI's runners. Every compile below is a child of this process)
+    os.environ["CCACHE_BASEDIR"] = str(ROOT)
     a.build = str(Path(a.build).resolve())   # (absolute, as tests.tsv's executables: --changed compares the two)
     areas = re.findall(r"^\s+(\w+)=\S+$", (TESTS / "CMakeLists.txt").read_text(), re.M)   # (its LS_AREAS)
     unknown = [x for x in a.parts if x not in areas + ["cpp", "py", "rust"]]
