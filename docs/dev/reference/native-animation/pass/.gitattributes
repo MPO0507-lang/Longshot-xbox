@@ -1,0 +1,2 @@
+# Preserve the exact bytes delivered to kernel writers, including line endings.
+round-3c/** -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol

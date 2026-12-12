@@ -247,7 +247,9 @@ repository: they need the game).
 
 Each of the 2026-12-05 runs took 8 to 21 minutes and passed its check (four seeds of 20,000 cases a routine,
 flush-to-zero off and on, every build the interface names, data at 64 GB and just below 2^39). The kernels are in the
-crate as they were written (line endings aside).
+crate as they were written (line endings aside), but for `f63f17fd1`, which replaced the field-offset literals in
+`anim_bones.c` and `anim_palette.c` with names from `anim_layout.h` (the same object code). The bones kit names the
+routine's entry address, the fact its site row also carries; no kernel holds a game address.
 
 ## What was proven
 
@@ -321,9 +323,11 @@ compares that field and follows clip +8 to snapshot the contained clock independ
 
 ### How it was made
 
-Four fresh Codex Sol (`gpt-6.2-sol`) sessions wrote, sped up and fixed the kernel in one writing pass, one speed
-pass and two fix passes using only the public files of the round-three-c behavioural kit. The crate uses the
-gated C file byte for byte and links its own curve, rotation and bone kernels.
+Four fresh Codex Sol (`gpt-6.2-sol`) sessions wrote, sped up and fixed the kernel: a writer and a speed pass from
+the round-three behavioural kit, then two fix passes from its revisions three-b and three-c, each seeing only the
+kit's public files and the kernels handed to it. The last kit is in [`pass/round-3c/`](pass/round-3c/) exactly as it
+was given (`SPEC.md`, `INTERFACE.md`, `HARNESS.md` and the fix pass's brief). The crate uses the gated C file byte
+for byte and links its own curve, rotation and bone kernels.
 
 The earlier [spec](pass/SPEC.md), [interface](pass/INTERFACE.md) and [kernel brief](pass/BRIEF.md)
 document round one and the primary-part cut.
