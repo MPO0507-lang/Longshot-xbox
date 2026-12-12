@@ -42,8 +42,10 @@ python -I scripts/function_map/update_map.py --samples RUN... [--maps DIR] [--re
 
 A run is a Windows profiling-mode folder (`HOS_PROFILE=1`) or any folder or file with `HOS_SAMPLE_ALL`'s `all.txt`
 ([profiling](../../docs/dev/reference/profiling.md)). Its frames are named with the build's linker maps (`--maps`,
-default the work folder's `build/`) and sorted with `perf.py cpu`'s categories. Several runs add up. Each sample is
-charged to the function it was in; a thread waiting in the system is off the CPU. The page gets two more views beside
+default the work folder's `build/`) and sorted with `perf.py cpu`'s categories. A Linux build's runs (a Steam Deck's) take
+that build's own ld.lld maps (`longshot-game.map`, `longshot_vk.so.map`) and, to tell glibc's waits from its work, its
+exports beside them: `nm -D --defined-only /usr/lib/libc.so.6 > libc.so.6.nm` on that machine. Several runs add up. Each
+sample is charged to the function it was in; a thread waiting in the system is off the CPU. The page gets two more views beside
 *All functions*:
 
 - **Overhead:** what limits the frame, then each thread and the time by layer. The verdict: the GPU when its time (the

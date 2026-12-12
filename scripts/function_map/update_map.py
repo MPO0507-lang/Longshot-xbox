@@ -593,12 +593,14 @@ def read_samples(runs, maps, readobj, fn_of, gaps, top=8):
     cat, catfn, fn = collections.Counter(), collections.defaultdict(collections.Counter), collections.Counter()
     t_all, t_cpu = collections.Counter(), collections.Counter()
     t_lay, t_fn, t_game, t_wait = (collections.defaultdict(collections.Counter) for _ in range(4))
-    members, gpus, per_run = collections.defaultdict(set), [], []
+    members, gpus, per_run, width = collections.defaultdict(set), [], [], collections.Counter()
     for run in runs:
         path = pcpu.run_files(run) if Path(run).is_dir() else run
         if not path:
             sys.exit(f"update_map: {run} has no all.txt (HOS_SAMPLE_ALL)")
         seen, seg, t0s, ev, mine = set(), 0, [], [], collections.defaultdict(set)
+        # (threads that share a name, a pool's workers named alike: as many as are sampled in one instant, the most of any)
+        cur, at, rw = None, collections.Counter(), collections.Counter()
         for line in psamples.lines(path):
             if (o := psamples.origin(line)) is not None:   # (each resume starts the sampler's ms again)
                 seg += 1
@@ -608,6 +610,10 @@ def read_samples(runs, maps, readobj, fn_of, gaps, top=8):
             if not r:
                 continue
             ms, thread, frames = r
+            if (seg, ms) != cur:
+                rw |= at
+                cur, at = (seg, ms), collections.Counter()
+            at[thread] += 1
             seen.add((seg, ms))   # (an instant even when every stack in it is empty)
             raw = thread
             if thread.startswith(POOLS):
@@ -619,7 +625,7 @@ def read_samples(runs, maps, readobj, fn_of, gaps, top=8):
             members[thread].add(raw)
             mine[thread].add(raw)
             leaf = named[0]
-            if names.blocked(leaf):   # (where it waits: the SDK entry or our function, and the game function that called it)
+            if names.blocked(leaf, named):   # (where it waits: the SDK entry or our function, and the game function that called it)
                 t_wait[thread][pcpu.wait_key(named)] += 1
                 continue
             key, c = canon(leaf[0]), leaf[3]
@@ -639,7 +645,9 @@ def read_samples(runs, maps, readobj, fn_of, gaps, top=8):
         rates.append((len(seen), fps))
         if fps and (g := pcpu.log_stats(run).get("gpu_ms")):   # (the renderer's own GPU time a frame, from the run's log,
             gpus.append((g, g * fps / 1000))                     # and its share of that run's own frame)
-        if Path(run).is_dir() and (f := per_frame(run, t0s, seen, ev, mine)):
+        rw |= at
+        width |= rw
+        if Path(run).is_dir() and (f := per_frame(run, t0s, seen, ev, {t: sum(rw[x] for x in m) for t, m in mine.items()})):
             per_run.append(f)
     if not inst:
         sys.exit("update_map: --samples: no samples in " + ", ".join(runs))
@@ -681,7 +689,8 @@ def read_samples(runs, maps, readobj, fn_of, gaps, top=8):
             pass
     lab = lambda k: nice.get(k, k)
     wlab = lambda w: " from ".join([lab(w.split(" from ")[0])] + w.split(" from ")[1:])
-    threads = [{"name": t, "pool": t.startswith(POOLS), "n": len(members[t]), "serial": t in pcpu.SERIAL, "cpu": pc(t_cpu[t]),
+    nof = {t: sum(width[x] for x in members[t]) or 1 for t in t_all}   # (a pool's threads: its numbered names, each as many as share it)
+    threads = [{"name": t, "pool": t.startswith(POOLS) or nof[t] > 1, "n": nof[t], "serial": t in pcpu.SERIAL, "cpu": pc(t_cpu[t]),
                 "busy": round(100 * t_cpu[t] / n, 1), "lay": {k: pc(m) for k, m in t_lay[t].most_common()},
                 "top": [[lab(k), c, pc(m), gidx(k)] for (k, c), m in t_fn[t].most_common(top)],
                 "waits": [[wlab(w), round(100 * m / n, 1)] for w, m in t_wait[t].most_common(4)],
@@ -765,21 +774,25 @@ def per_frame(run, t0s, seen, ev, members):
     base = ends[first - 1]
     return {"run": Path(run).name, "end": [round((ends[k] - base) / 1e6, 2) for k in kept],
             "ms": [round((ends[k] - ends[k - 1]) / 1e6, 2) for k in kept], "inst": inst,
-            "threads": [[t, len(members[t]) or 1, thr[t]] for t in keep], "lay": dict(lay), "keys": keys,
+            "threads": [[t, members.get(t) or 1, thr[t]] for t in keep], "lay": dict(lay), "keys": keys,
             "fns": [[[ki[k], c] for k, c in f.most_common()] for f in fns]}
 
 
 def specs(run):
     """The PC and settings of a run, for a report shared with others: hardware, driver, OS, version and settings;
-    no paths, user names or anything from the game. The CPU and OS are this PC's (the one making the map)."""
+    no paths, user names or anything from the game. The CPU and OS are the run's own (its log's report: lines), else, from
+    an older log, this PC's (the one making the map)."""
     from profiling import cpu as pcpu
     log, out = pcpu.read_text(str(Path(run) / "game.log")), {}
     for k, pat in (("gpu", r"vk: device \d+: (.+?), Vulkan"), ("driver", r"vk: driver: (.+)"),
-                   ("ram_mb", r"boot: (\d+) MB of memory,"), ("cores", r"reserved core selection: (\d+ cores, \d+ logical)")):
-        if m := re.search(pat, log):
+                   ("ram_mb", r"boot: (\d+) MB of memory,"), ("cores", r"reserved core selection: (\d+ cores, \d+ logical)"),
+                   ("cpu", r"report: cpu (.+?)(?:, \d+ GB)?$"), ("os", r"report: os (.+)$")):
+        if m := re.search(pat, log, re.M):
             out[k] = m.group(1).strip()
     m = pcpu.machine(str(run))
     out.update({k: m[k] for k in ("version", "switches", "menu", "options") if m.get(k)})
+    if out.get("cpu") and out.get("os"):
+        return {k: v for k, v in out.items() if v}
     cpu = platform.processor()
     try:
         if sys.platform == "win32":
@@ -791,7 +804,8 @@ def specs(run):
                         if l.startswith("model name")), cpu)
     except OSError:
         pass
-    out.update(cpu=cpu, os=platform.platform(terse=True))
+    out.setdefault("cpu", cpu)
+    out.setdefault("os", platform.platform(terse=True))
     return {k: v for k, v in out.items() if v}
 
 
