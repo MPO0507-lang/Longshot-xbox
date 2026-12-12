@@ -5,16 +5,19 @@
 # run in shards beside the rest, where a read of cpuScale fails. A CI runner's other jobs share its host all the same
 # (main's run 65521: cpuScale 2.42), and a burst of theirs can land on one frame after cpuScale's read: one try more,
 # which a real slowdown of the mod fails too (nextest names it FLAKY).
-[[profile.default.overrides]]
+#
+# Only where the ceilings hold: a release build (`--profile release`, CI's rust-release job). In a debug build
+# cpuScale reads as cpu_ref::DEBUG_SCALE, so no ceiling can fail there, and these tests run beside the rest like any other.
+[[profile.release.overrides]]
 filter = 'package(modtool) & test(/^testing_game::tests::(the_[a-z_]+|every_example)_passes_its_timed_tests$/)'
 threads-required = "num-cpus"
 retries = 1
 priority = 100
 
-# (the longest tests first, so none of them starts last: the timed ones, which wait for the machine to themselves, and
-# the shards of the menu's tests that walk every page)
+# (the longest tests first, so none of them starts last: the timed ones, and the shards of the menu's tests that walk
+# every page)
 [[profile.default.overrides]]
-filter = 'package(modtool) & test(/^testing_game::tests::the_(menu|fps_counter|mod_inspector)_passes_its_tests_[0-9]+$|^testing_game::tests::every_(example|system_mod)_passes_its_tests$/)'
+filter = 'package(modtool) & test(/^testing_game::tests::(the_[a-z_]+|every_example)_passes_its_timed_tests$|^testing_game::tests::the_(menu|fps_counter|mod_inspector)_passes_its_tests_[0-9]+$|^testing_game::tests::every_(example|system_mod)_passes_its_tests_[0-9]+$/)'
 priority = 50
 
 # (a wall-clock bound in a debug build: beside the other tests on a loaded runner it took 5.5 s of its 5; alone it is
@@ -30,3 +33,8 @@ fail-fast = false
 
 [profile.ci.junit]
 path = "junit.xml"
+
+# The release build's profile (--profile release, CI's rust-release job): the default's, and the timed tests above with
+# the machine to themselves
+[profile.release]
+fail-fast = false
