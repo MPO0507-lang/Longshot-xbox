@@ -42,6 +42,11 @@
 //! **Save flags** (`storage.save.flags`, ported from untested C): a mod's declared save flags, kept in the save scope's
 //! data as one entry of the empty key, which no mod's key can be, so they are committed, read back and refused with
 //! the rest of `storage.save`, and counted in its quota.
+//!
+//! **Beside a mod's own data**, in the same folders and format, two stores no mod's id names (a `+` no id has): its
+//! settings' values (`<owner>~<name>+settings.json`) and what its entry kept for its content module's next run
+//! (`content.remember`: `<owner>~<name>+content.json`, profile scope only, at most [`REMEMBER_BYTES`] and
+//! [`REMEMBER_KEYS`] keys; the content stage reads it as an input of its plan key, `crate::loader::stage`).
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -91,6 +96,11 @@ pub const DATA_VERSION_MAX: i64 = 2_147_483_647;
 pub const VALUE_BYTES: usize = 262_144;
 /// A value's depth, at most (`LSAPI_VALUE_DEPTH`).
 pub const VALUE_DEPTH: usize = 64;
+/// `content.remember`'s bytes a mod and a mod list: each key's bytes and its value's JSON text. `storage.profile`'s
+/// quota, the same scope's.
+pub const REMEMBER_BYTES: usize = PROFILE_QUOTA;
+/// `content.remember`'s keys a mod and a mod list.
+pub const REMEMBER_KEYS: usize = 64;
 
 const FLAGS_KEY: &str = "";
 
@@ -1561,6 +1571,110 @@ impl Storage {
             inner.write_scope(&self.writer, k, sc, 0, d);
         }
         Ok(true)
+    }
+
+    // ---- content.remember: a mod's values for its content module's next run, a store of their own ----
+
+    fn remember_store(inner: &mut Inner, writer: &WriterShared, id: &str, ver: Version) -> usize {
+        let name = format!("{id}+content");
+        match inner.find(&name) {
+            Some(k) => k,
+            None => inner.make(writer, &name, ver, false),
+        }
+    }
+
+    /// The values a mod's entry kept for its content module (`content.remember`): every key and its value's JSON text,
+    /// in byte order of the keys. `"<id>+content"` (a `+` no mod's id has) in the profile scope: kept with the mod list,
+    /// never counted against the mod's own data. `Err` when its file is refused (a newer version's): the content stage
+    /// then reads none. `ver`: the mod's version, for a store made now.
+    pub fn remembered_all(&self, id: &str, ver: Version) -> ApiResult<Vec<(String, Arc<str>)>> {
+        Self::remembered_read(&self.lock(), id, ver, |map| {
+            map.iter().map(|(k, v)| (k.clone(), Arc::clone(v))).collect()
+        })
+    }
+
+    /// `f` over the mod's remembered values: its `+content` store's when one is made (a `remember` this session), else
+    /// its file read now, with no store made (a read changes nothing: the content stage's and the fake game's starts
+    /// read every mod's).
+    fn remembered_read<T>(
+        inner: &Inner,
+        id: &str,
+        ver: Version,
+        f: impl FnOnce(&BTreeMap<String, Arc<str>>) -> T,
+    ) -> ApiResult<T> {
+        let name = format!("{id}+content");
+        let read;
+        let (d, refused) = match inner.find(&name) {
+            Some(k) => {
+                let c = &inner.stores[k].sc[idx(Scope::Profile)];
+                (&c.d, &c.refused)
+            }
+            None => {
+                let s = Store {
+                    file: file_name(&name),
+                    id: name,
+                    ver,
+                    attached: false,
+                    sc: Default::default(),
+                    pending: None,
+                    staged: Vec::new(),
+                    base: None,
+                    base_refused: None,
+                };
+                let path = inner.cfg.scope_path(&s.file, Scope::Profile, 0);
+                read = inner.load_file(&s, Scope::Profile, &path);
+                (&read.0, &read.1)
+            }
+        };
+        if let Some((why, v)) = refused {
+            return Err(newer_data(Scope::Profile, why, v));
+        }
+        Ok(f(&d.map))
+    }
+
+    /// One remembered value's JSON text, `None` for none ([`Storage::remembered_all`]).
+    pub fn remembered(&self, id: &str, ver: Version, key: &str) -> ApiResult<Option<Arc<str>>> {
+        check_key(key)?;
+        Self::remembered_read(&self.lock(), id, ver, |map| map.get(key).cloned())
+    }
+
+    /// A value kept for the content module's next run (`json`: checked JSON text; `null` takes the key out), checked
+    /// against [`REMEMBER_BYTES`] and [`REMEMBER_KEYS`] first: `LimitError`, nothing changed, past either. Written to
+    /// the disk as the profile scope's data is (about a second after the last change, and when the game closes).
+    pub fn remember(&mut self, id: &str, ver: Version, key: &str, json: &str) -> ApiResult<()> {
+        check_key(key)?;
+        let now = host_sys::time::now_ns();
+        let mut inner = self.lock();
+        let k = Self::remember_store(&mut inner, &self.writer, id, ver);
+        let c = &mut inner.stores[k].sc[idx(Scope::Profile)];
+        if let Some((why, v)) = &c.refused {
+            return Err(newer_data(Scope::Profile, why, v));
+        }
+        if json == "null" {
+            if c.d.remove(key) {
+                changed(c, now);
+            }
+            return Ok(());
+        }
+        let had = c.d.map.get(key);
+        if had.is_some_and(|v| &**v == json) {
+            return Ok(());
+        }
+        if had.is_none() && c.d.map.len() >= REMEMBER_KEYS {
+            return Err(ApiError::limit(format!(
+                "content.remember holds at most {REMEMBER_KEYS} keys a mod; nothing was changed"
+            )));
+        }
+        let after = c.d.bytes - had.map_or(0, |v| key.len() + v.len()) + key.len() + json.len();
+        if after > REMEMBER_BYTES {
+            return Err(ApiError::limit(format!(
+                "{after} bytes would pass content.remember's {REMEMBER_BYTES} a mod (each key's bytes and its value's \
+                 JSON text); nothing was changed"
+            )));
+        }
+        c.d.put(key, Arc::from(json));
+        changed(c, now);
+        Ok(())
     }
 
     /// Up to `timeout_ns` waiting for everything handed over to be written (the tests', and the close's after its

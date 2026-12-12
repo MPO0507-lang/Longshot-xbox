@@ -348,6 +348,8 @@ The content module (`"content"` in mod.toml, [Content](content.md)) may `get` th
 and `changed` there are `ContextError`. A content module runs once at the start, and its declarations are kept by the
 mod's files and the values of its settings marked `restart`: a change of one of those runs it again at the next start.
 Mark every setting the content module reads `restart`, so the Mods tab tells the player when a change takes effect.
+What the entry read of the player's game is not a setting: it [remembers](content.md#building-from-the-players-game) it
+for the content module (`remember.set`, read there with `remembered`).
 
 ## Scopes
 

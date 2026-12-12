@@ -58,9 +58,9 @@ file, and never again in that session:
   `longshot/files` and the mod's own files, its JSON files too ([a mod's own files](data-files.md): a table of items
   imported `with { type: "json" }`, or read at the call with `files.textSync`). The entry imports `longshot/content`
   too, for [`read`](#reading-the-games-data), but declares nothing: a declaration there is `ContextError`.
-- What it declares is kept by the mod's files and the values of its settings marked `restart`: change one of those
-  (in the Mods tab, the launcher, or the mod's own `settings.set`) and the content module runs again at the next start,
-  with the new values. A setting without `restart` is read as it is at the start, and a later change of it is not seen
+- What it declares is kept by the mod's files, the values of its settings marked `restart` and the values its entry
+  [remembered](#building-from-the-players-game) for it: change one of those (in the Mods tab, the launcher, the mod's own
+  `settings.set` or `remember.set`) and the content module runs again at the next start, with the new values. A setting without `restart` is read as it is at the start, and a later change of it is not seen
   until the files or a restart setting change. A setting of scope `save` reads its default there (no save is loaded).
 - It needs the permission **`content.add`** (the player is asked: "Can add new items, characters and places to your
   game"), or, for a module that only gives [typed patches](#typed-patches), **`content.patch`** alone. Without the grant it
@@ -72,9 +72,11 @@ file, and never again in that session:
 - A throw in the content module (a declaration refused, your own bug) adds **nothing** of the mod's content; the log says
   why. The rest of the mod still loads.
 
-What it declares is **data**: the same declarations make the same files on every PC. Longshot keeps them by the content
-of your script files (and by the path, size and time of writing of the mod's other files, the data it may read), so an
-unchanged mod runs no content script at the next start and makes nothing again. A change of
+What it declares is **data**: the same declarations make the same files on every PC, given the same
+[remembered values](#building-from-the-players-game) (those are the player's own game, as your entry read it, so they
+may differ from PC to PC). Longshot keeps them by the content of your script files (and by the path, size and time of
+writing of the mod's other files, the data it may read), so an unchanged mod runs no content script at the next start
+and makes nothing again. A change of
 a script file runs the content module again: at the next start, or while the game runs for a folder mod
 ([hot reload](dev.md#files-content-and-patches)), its new files served from the next time the game reads them (a file it already holds is not read
 again: [files](dev.md#files-content-and-patches)). The log says what each mod's content came to, and
@@ -82,6 +84,13 @@ whether its module ran or its kept plan was used:
 
 ```
 mods: mooki/rupees: content: 1 actor, 1 item, 1 place (its module run, made now), 4 ms
+```
+
+A mod whose entry [remembered](#building-from-the-players-game) values for it has a line before that one naming them,
+as an input of its content:
+
+```
+mods: local/raised-pots: content: its input includes what its entry remembered: 1 key (pots), 213 bytes
 ```
 
 ## Names: ids and game names
@@ -391,9 +400,10 @@ change({
 Changes one of the game's own placements: its actor (`Gyaml`) and keys of its own parameters (`Dynamic`) that it already
 has, each value a string, a number or a boolean. Its `file` and `placement` are what
 [`read.placements`](#reading-the-games-data) gives (each placement's `file` and `id`): the entry reads a map's
-placements, decides, and keeps what to change in a setting marked `restart`; the content module reads that setting
-([settings in the content module](settings.md#in-the-content-module)) and declares the changes, which take effect at the
-next start. For an entrance randomizer (an exit's `NextBancParamNameChild`, `NextBancParamNameAdult`, `NextStartPosName`
+placements, decides, and [remembers](#building-from-the-players-game) what to change (`remember.set`); the content
+module reads it (`remembered`) and declares the changes, which take effect at the next start. A choice the player
+makes (a seed) is a setting marked `restart`, which the content module reads too
+([settings in the content module](settings.md#in-the-content-module)). For an entrance randomizer (an exit's `NextBancParamNameChild`, `NextBancParamNameAdult`, `NextStartPosName`
 and `NextEventName`), a randomizer's freestanding items (the actor placed) and business scrubs (their
 `ScrubBusiness_ShopItemActorName0..2`). A placement the file does not have, or a key it lacks, is an error of the stage at
 the start (the patch says which): the mod's content is not added.
@@ -587,7 +597,8 @@ A patrol's or a schedule's `actor` may be one your `actor()` made of a game acto
   A game placement you gave your actor with [`change`](#changing-the-games-placements) walks too.
 
 **Finding the placement.** From your entry, in an earlier session: `await read.placements("SomeVillage_Adult", { actor:
-"Npc_SomeVillager" })` gives each placement's `id`. It must be one of the map's static file (`layer: "static"`), the
+"Npc_SomeVillager" })` gives each placement's `id`, which the entry [remembers](#building-from-the-players-game) for the
+content module. It must be one of the map's static file (`layer: "static"`), the
 file of the rail. At the start the stage checks it against your game: a map the game does not have, a placement the
 file does not have, one that is another actor's, or an actor with no schedule stops your content, and the log says
 which. Your own actor at one of the game's placements needs your `change()` of that placement to it (or a `place()` of
@@ -650,9 +661,12 @@ numbered form always works, taken from the player's own game: read the text with
 words changed around its tags) to `text()`, and the same tags are written back.
 
 ```ts
-// (from the entry: the text with its tags, from the player's own game. It is the game's text: it reaches the content
-// module through a setting marked restart, and stays on the player's PC: never in a file the mod ships or a commit)
+// (from the entry, in an earlier session: the text with its tags. It is the game's text: it reaches the content
+// module from the player's own game, kept for its next run, and stays on the player's PC: never in a file the mod
+// ships or a commit)
 const line = await read.text("ActorMsg/Npc.msbt", "MyMod_Greeting", { tags: true });   // "Hi {tag:...}there"
+remember.set("greeting", line);
+// (src/content.ts, at the next start: text({ ..., text: String(remembered("greeting")).replace("Hi", "Hello") }))
 ```
 
 `{{` is a `{` and `}}` a `}`. Anything else between braces is an unknown tag and refused, naming it, as is a lone `{`
@@ -689,13 +703,65 @@ it applies, conflicts and is logged exactly as the file would be. It needs the p
 change the game's data in checked ways"); a content module that only calls `patch` needs no `content.add`. A patch the file's rules refuse (no `target`, an op that is not one, two kinds
 of ops) is refused here with the same reason, and your mod's content is not added; an op that does not apply to the
 player's file (a key or path it lacks, a text with an unknown tag) is left out and named in the log, as the file's is.
-It returns nothing. Use it for patches made at the start, from your settings marked `restart` or your mod's own files
-(a table imported as JSON); a patch that never changes is simpler as a file. What your entry read in an earlier session
-(`read`) reaches the content module only through a setting marked `restart` that the entry set, of scope `profile` or
-`global` (one of scope `save` reads its default there, as no save is loaded) and of a type that holds the value (a
-`text` setting holds up to the `maxLength` it declares: 256 bytes when it declares none, 4096 at most), as
-[`change`](#changing-the-games-placements) does ([settings in the content module](settings.md#in-the-content-module)):
-the content module cannot import `longshot/storage`, and reading data an earlier session stored is not in the API yet.
+It returns nothing. Use it for patches made at the start: from the player's own game, as your entry read it in an
+earlier session and [remembered](#building-from-the-players-game) it (the game's ids and positions, never in your
+mod's files), or from your settings; a patch that never changes is simpler as a file.
+
+## Building from the player's game
+
+A patch, a placement or a change made of the game's own data (its placement ids, its positions, a text) would carry
+that data in your mod's files if you wrote it there, and the game's data is not yours to ship. Read it from the
+player's own game instead, and make the patch on their PC: your entry reads it ([`read`](#reading-the-games-data)) and
+keeps what the content module needs with **`remember.set(key, value)`**; at the next start, the content module reads it
+with **`remembered(key)`** and declares from it.
+
+```ts
+// src/main.ts (the entry): the pots of the player's Kokiri Forest, kept for the content module's next run
+import { read, remember } from "longshot/content";
+
+type Pot = { file: string; id: string; position: [number, number, number] };
+const kept = new Map(((remember.get("pots") ?? []) as Pot[]).map((p) => [p.id, p]));   // (see "Your change reads back")
+const placed = await read.placements("KokiriForest_Child");
+remember.set("pots", (placed ?? []).filter((p) => p.actor.startsWith("Obj_Pot"))   // every kind of pot
+  .map((p) => kept.get(p.id) ?? { file: p.file, id: p.id, position: p.position }));
+```
+
+```ts
+// src/content.ts: at the next start, each pot raised by a typed patch of its map file
+import { patch, remembered } from "longshot/content";
+
+type Pot = { file: string; id: string; position: [number, number, number] };
+const pots = (remembered("pots") ?? []) as Pot[];
+for (const file of new Set(pots.map((p) => p.file)))
+  patch({ target: file, placements: pots.filter((p) => p.file === file)
+    .map((p) => ({ op: "set", hash: `0x${p.id}`, path: "Translate/1", value: p.position[1] + 60 })) });
+```
+
+The whole mod, with its tests, is [raised-pots](examples/raised-pots). A map mod adds its icons the same way: its entry
+reads the map's data, remembers the places, and its content module patches the map's file from them.
+
+- **Next start, not now.** The content module runs once, before the game's first file: a value remembered now is read
+  at the next start. The first start, before the entry ever ran, reads `null`: declare nothing then, or what does not
+  need it.
+- **Kept by its value.** The remembered values are part of what the content module's result is kept by, as the
+  settings marked `restart` are: a changed value runs the content module again at the next start, the same value set
+  again does not, and the log names them as its input. Remember what the content module needs, and no more: the
+  entry may set it at every start, and an unchanged game makes nothing again.
+- **Your change reads back.** `read` serves the game's data after the mods' changes, your own among them: once your
+  patch is in, the entry reads what it made (a raised pot reads raised). Keep what you first read of what you change
+  (`remember.get`), as the example does, or the value changes at every start and so does your change.
+- **The mod's own, with its mod list.** They are kept beside your mod's settings, with the mod list the game was started
+  with (as a setting of scope `profile`), apart from your [storage](storage.md) and its quota. Another mod never reads
+  them. `remember.get(key)` and `remember.keys()` give them back to the entry; `null` takes a key out.
+- **Not your storage.** The content module reads no `storage`: a mod that keeps what it read in `storage.global`
+  remembers the part its content module needs too, with one `remember.set` beside its `storage.global.set`. Only what
+  is remembered is the content module's input, so a write to your storage never runs it again.
+- **At most 4 MB** (4194304 bytes, each key's bytes and its value's JSON text, as `storage.profile`'s quota) and 64
+  keys a mod and a list, each value at most 256 KiB as JSON (as everywhere in the API): past them `remember.set` is
+  `LimitError` (a value past 256 KiB, `ArgumentError`), and nothing changes. Keep ids and positions, not whole files.
+- **Who may.** `remember` needs `content.patch` or `content.add`, and a `"content"` module in mod.toml to read it
+  (`PermissionError`, `ContextError` otherwise); `remembered` is the content module's alone. A fake game's test sets one
+  with [`game.remember(key, value)`](#testing-in-the-fake-game).
 
 ## Sounds: the game's music replaced
 
@@ -861,7 +927,8 @@ differently are a conflict.
 ## Reading the game's data
 
 From your entry (not the content module), `read` of `longshot/content` gives facts from the game's data as it is played:
-after every mod's changes, your own content included. It needs the permission **`content.read`** (low: "Can read the
+after every mod's changes, your own content included. What the content module needs of it, the entry
+[remembers](#building-from-the-players-game) for the next start. It needs the permission **`content.read`** (low: "Can read the
 names and data of the game's actors and texts"). These are facts of play, values never bytes, so a mod may hold it with
 network permissions (a multiworld client naming items).
 
@@ -1015,6 +1082,26 @@ against: an actor you copy that it has no pack of, a map file it lacks, is in `p
 ["Enemy_Octorok", "Enemy_Octorok"] }`: a name `modelOf` takes, and its project and file) is the game's models: a name
 not there is the stage's error (`error`); without it every name is the model `<name>.<name>`. Your `bool`, `int`, `uint` and
 `enum` flags are in the fake game's flags from the start (`game.flag(name)`), as they are in the game's.
+
+`game.remember(key, value)` keeps a value for the content module as your entry's `remember.set` would in an earlier
+session (`null` takes it out), and `game.remembered` gives every value kept, your entry's too. A value set before the
+start is read at it; a changed one runs the content module again at the next `game.fresh()`, an unchanged one does not:
+
+```js
+// src/content.js: remembered("pots") made a patch; src/main.js: remember.set("pots", ...) from read.placements
+export default {
+  "the pots read at one start are raised at the next": async (game, assert) => {
+    game.contentData({ placements: { KokiriForest_Child: [{ id: "00a1b2c3d4e5f607", actor: "Obj_Pot",
+      file: "Banc/KokiriForest/KokiriForest_Child_Dynamic.bcett.byml.zs", position: [10, 2.5, -4] }] } });
+    await game.start();
+    await game.frames(2);                // the entry read the map and remembered the pot
+    assert.equal(game.remembered.pots.length, 1);
+    game.fresh();
+    await game.frames(1);                // its content module ran again: the value changed
+    assert.ok(Object.keys(game.content.outputs).some((p) => p.startsWith("patches/")));
+  },
+};
+```
 
 ## What is not yet
 

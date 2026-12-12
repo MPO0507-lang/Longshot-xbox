@@ -11,10 +11,11 @@
 //! written. A module that fails adds nothing. Cached by content in the game folder's `modcache/content/`:
 //!
 //! - `plans/<key>.json`: the declarations (`plan.json`), by the content of the mod's script files and mod.toml, the
-//!   other files' paths, sizes and times of writing (its data, which a JSON module or `longshot/files` reads), and the
-//!   values of its settings marked `restart`: a start with the same ones runs no script, and its plan goes through
-//!   [`Services::content_added`] as the module's own declarations would. A plan with saved flags is not taken while the
-//!   mod lacks `save.flags` (the module runs again, and says why).
+//!   other files' paths, sizes and times of writing (its data, which a JSON module or `longshot/files` reads), the
+//!   values of its settings marked `restart`, and the values its entry kept for it in an earlier session
+//!   (`content.remember`, which the module reads with `remembered`; logged when there are any): a start with the same
+//!   ones runs no script, and its plan goes through [`Services::content_added`] as the module's own declarations
+//!   would. A plan with saved flags is not taken while the mod lacks `save.flags` (the module runs again, and says why).
 //! - `<key>/`: the outputs, by the plan, the game files they name and the mod's files they copy (size, last write):
 //!   a start with the same ones writes nothing. [`Loader::publish_layers`] serves them as the mod's own files: its
 //!   `romfs/` as its romfs folder, its `patches/` as its patches, its `packs/<name>.txt` as new packs
@@ -42,6 +43,10 @@ use crate::perms::Grants;
 use crate::script::{ContentModule, ContentRunner};
 use crate::services::Services;
 use crate::services::host::AudioDecode;
+
+/// What a mod's entry kept for its content module (`content.remember`): each key and its value's JSON text, or why
+/// none is read.
+type Remembered = Result<Vec<(String, Arc<str>)>, String>;
 
 /// The stage's folder in `modcache/`.
 pub const CONTENT_DIR: &str = "content";
@@ -313,8 +318,17 @@ impl Loader {
     }
 
     /// The plan's key: the mod's script files and mod.toml by content, its other files by path, size and last write,
-    /// and its settings marked `restart` by value.
-    fn plan_key(&self, services: &Services, id: &ModId, root: &Path, m: &ModManifest, grants: &[bool]) -> u64 {
+    /// its settings marked `restart` by value, and what its entry kept for it (`content.remember`, `remembered`: each
+    /// key and value; nothing is mixed in when it kept none, so a mod that never kept one keeps its key).
+    fn plan_key(
+        &self,
+        services: &Services,
+        id: &ModId,
+        root: &Path,
+        m: &ModManifest,
+        grants: &[bool],
+        remembered: &Remembered,
+    ) -> u64 {
         let mut h = mix_str(SEED, "longshot content plan 1");
         // (the grants the declarations need: a plan made with one is not kept once it is taken back)
         h = mix(h, &grants.iter().map(|g| u8::from(*g)).collect::<Vec<u8>>());
@@ -323,6 +337,17 @@ impl Loader {
             h = mix_str(h, &s.id);
             let v = services.settings.borrow().value(&services.storage.borrow(), id.as_str(), m, &s.id);
             h = mix_str(h, v.as_deref().unwrap_or("(none)"));
+        }
+        match remembered {
+            Ok(all) if all.is_empty() => {}
+            Ok(all) => {
+                h = mix_str(h, "remembered");
+                for (k, v) in all {
+                    h = mix_str(mix_str(h, k), v);
+                }
+            }
+            // (refused, a newer version's: the module's `remembered` throws, so its failure is not kept either)
+            Err(_) => h = mix_str(h, "remembered (refused)"),
         }
         let (mut names, mut others) = (Vec::new(), 0u64);
         self.key_walk(root, "", 0, &mut names, &mut others);
@@ -402,6 +427,19 @@ impl Loader {
         let allow_saved = grants.holds(Permission::SaveFlags) && services.plays_in_flags_profile(id.as_str());
         let lang = m.default_language.as_deref().unwrap_or("").to_owned();
         let base = self.cfg.cache_dir.join(CONTENT_DIR);
+        // (what its entry kept for it in an earlier session, `content.remember`: an input as its restart settings are)
+        let remembered = services.content_remembered(&id);
+        match &remembered {
+            Ok(all) if all.is_empty() => {}
+            Ok(all) => log(&format!(
+                "mods: {id}: content: its input includes what its entry remembered: {} key{} ({}), {} bytes",
+                all.len(),
+                if all.len() == 1 { "" } else { "s" },
+                all.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>().join(", "),
+                all.iter().map(|(k, v)| k.len() + v.len()).sum::<usize>()
+            )),
+            Err(why) => warn(&format!("mods: {id}: content: what its entry remembered is not read: {why}")),
+        }
         let plan_path = base.join("plans").join(format!(
             "{:016x}.json",
             self.plan_key(
@@ -409,7 +447,8 @@ impl Loader {
                 &id,
                 &root,
                 m,
-                &[grants.holds(Permission::ContentAdd), grants.holds(Permission::ContentPatch), allow_saved]
+                &[grants.holds(Permission::ContentAdd), grants.holds(Permission::ContentPatch), allow_saved],
+                &remembered,
             )
         ));
         // (the declarations: the plan made before of the same files, else the content module run now)

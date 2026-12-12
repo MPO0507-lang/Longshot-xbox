@@ -1,0 +1,15 @@
+#:schema https://longshot.magicbean.dev/schemas/mod.schema.json
+id = "local/raised-pots"
+name = "Raised Pots"
+version = "0.1.0"
+license = "GPL-3.0-or-later"
+api = "0.1"
+runtime = "js"
+content = "src/content.ts"
+entry = "src/main.ts"
+permissions = ["content.patch", "content.read"]
+multiplayer = "all"
+requires = ["content.patch", "content.remembered", "content.remember.set", "content.read.placements"]
+
+[game]
+builds = ["*"]

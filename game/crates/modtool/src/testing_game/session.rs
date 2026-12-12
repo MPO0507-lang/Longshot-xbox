@@ -525,6 +525,15 @@ impl Session {
             let v = s.settings.borrow().value(&s.storage.borrow(), id.as_str(), manifest, &r.id);
             key.push_str(&format!("\n{}={}", r.id, v.as_deref().unwrap_or("(none)")));
         }
+        // (what its entry kept for it, content.remember: an input as the restart settings are)
+        match s.content_remembered(id) {
+            Ok(all) => {
+                for (k, v) in all {
+                    key.push_str(&format!("\nremembered {k}={v}"));
+                }
+            }
+            Err(why) => key.push_str(&format!("\nremembered refused: {why}")),
+        }
         key
     }
 

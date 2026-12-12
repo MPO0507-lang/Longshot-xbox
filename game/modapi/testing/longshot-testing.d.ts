@@ -984,7 +984,7 @@ declare module "longshot/testing" {
       components?: { readonly [actor: string]: { readonly [reference: string]: unknown } };
       /** what read.placements(map) answers: the maps' placements (a map not given answers null) */
       placements?: { readonly [map: string]: readonly { readonly id: string; readonly actor: string; readonly layer?: "dynamic" | "static";
-        readonly position?: readonly [number, number, number]; readonly links?: readonly string[]; readonly params?: { readonly [key: string]: unknown } }[] };
+        readonly file?: string; readonly position?: readonly [number, number, number]; readonly links?: readonly string[]; readonly params?: { readonly [key: string]: unknown } }[] };
       /** the Banc/ folder each map's files are in, for read.mapName (a map not given: its placements' folder) */
       maps?: { readonly [map: string]: string };
       /** what read.mapFrame(map) answers (a map not given answers null); each frame's picture is one `<Image map>`
@@ -1085,6 +1085,12 @@ declare module "longshot/testing" {
     setSetting(id: string, value: Value): this;
     /** A declared setting's value now: what settings.get gives the mod. */
     setting(id: string): Value;
+    /** What the mod's entry kept for its content module in an earlier session, as `content.remember.set` keeps it (null
+     *  takes the key out; past its 4 MB or 64 keys: throws). The content module reads it (`remembered`) at the next
+     *  game's start, and its result is kept by it: `fresh()` runs the module again when a value changed, not otherwise. */
+    remember(key: string, value: Value | null): this;
+    /** Every value kept for the content module (`content.remember`), by key: what the mod's entry set, or the test. */
+    readonly remembered: { readonly [key: string]: Value };
     /** The Insert menu's row of one of the mod's settings with a "place", as the last settings point made it (null: none):
      *  where it goes, its value's text, whether it is shown now (its shownIf), a choice's hints now (setHints'), and
      *  why it is locked ("" not: setLocked's). */

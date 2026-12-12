@@ -546,6 +546,29 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
             }
             Ok(J::Null)
         }
+        "remember" => {
+            // (what the mod's entry kept in an earlier session, `content.remember.set`: in the same store, so the next
+            // game's start reads it as the game's does, its content module's `remembered` and the stage's key)
+            let key = str_of(&a["key"], "remember(key, value): the key")?;
+            let value =
+                api::value::Json::parse(&a["value"].to_string()).map_err(|e| format!("remember: {}", e.message))?;
+            let s = services.ok_or("remember: the game has no services yet")?;
+            let ver = g.manifest.version;
+            s.storage
+                .borrow_mut()
+                .remember(&g.id, ver, key, value.as_str())
+                .map_err(|e| format!("remember: {}", e.message))?;
+            Ok(J::Null)
+        }
+        "remembered" => {
+            let s = services.ok_or("remembered: the game has no services yet")?;
+            let all = s.storage.borrow().remembered_all(&g.id, g.manifest.version).map_err(|e| e.message)?;
+            let mut out = serde_json::Map::new();
+            for (k, v) in all {
+                out.insert(k, serde_json::from_str(&v).map_err(|e| format!("remembered: {e}"))?);
+            }
+            Ok(J::Object(out))
+        }
         "setSetting" => {
             let id = str_of(&a["id"], "setSetting(id, value): the id")?;
             let value = a["value"].to_string();

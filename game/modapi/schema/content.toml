@@ -12,7 +12,8 @@ doc = """What a mod adds to the game: new items, actors, models, placements in m
 mod's `content` module while the game starts (before its first file is read) and made into the game's own kinds of \
 files on this PC. Every new thing has a mod-owned id (`owner/name:local`) and a game name made of it that no other mod \
 and no game file has, the same at every start. The declarations are callable only from the content module, which has \
-no game and no frames; a mod's entry imports this module for `read` (the game's data, `content.read`)."""
+no game and no frames; a mod's entry imports this module for `read` (the game's data, `content.read`) and `remember` \
+(values its content module reads at the next start, `remembered`)."""
 ts_types = """
 /** Text in every language (one string), or by language: `en`, `fr`, `es`, `de`, `it`, `nl`, `pl`, `ru`, `pt`, `ja`,
  *  `ko`, `zh-Hans`, `zh-Hant`, or an archive's own code (`USen`, `EUfr`). A language left out has the manifest's
@@ -648,12 +649,24 @@ file, new flags, new events of an event flow), which the content stage writes as
 conflicts and is logged exactly as that file \
 would be. A patch the file's rules refuse is refused here, with the same reason, and the mod's content is not added; \
 an op that does not apply to the player's file (a path or key it lacks) is left out and logged at the start, as the \
-file's would be. For a patch made at the start from the mod's settings marked `restart` or its own files; what the \
-entry read in an earlier session (`read`) reaches it only through a setting marked `restart` the entry set, of scope \
-`profile` or `global` (one of scope `save` reads its default there, as no save is loaded) and of a type that holds the \
-value (a `text` setting holds up to the `maxLength` it declares, 256 bytes when it declares none, 4096 at most). The \
-content module cannot import `longshot/storage`: reading data an earlier session stored is not in the API yet."""
+file's would be. For a patch made from the player's own game (what the entry read in an earlier session and kept \
+with `remember.set`, read here with `remembered`: no game data in the mod's files) or from the mod's settings."""
 params = [
   { name = "def", type = "value", doc = "The patch: `{ target, ops | rows | placements | texts | flags | rails | flow, column?, file?, create?, description? }` (docs/modding/content.md#typed-patches)" },
 ]
 ts = "patch(def: ContentPatch): void"
+
+[[function]]
+name = "remembered"
+since = "0.1"
+permission = "none"
+contexts = ["content"]
+doc = """A value the mod's entry kept for this run (`remember.set`, in an earlier session), read only: the player's \
+own game as the entry read it, to declare from (a patch of the ids and positions it read). Kept with the mod list the \
+game was started with, only the mod's own. The content module's result is kept by these values too, as by its \
+settings marked `restart`: a changed value runs it again at the next start, an unchanged one does not \
+(docs/modding/content.md#building-from-the-players-game)."""
+params = [{ name = "key", type = "string", doc = "The key the entry kept it under: 1 to 256 bytes of UTF-8 text." }]
+returns = { type = "value", doc = "Its value, or `null` when the entry kept none under that key." }
+throws = ["NewerDataError"]
+ts = "remembered(key: string): Value | null"

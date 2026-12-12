@@ -1,0 +1,56 @@
+# content.remember (longshot/content's `remember`): what a mod's entry keeps for its content module's next run. The
+# entry reads the player's own game (content.read), keeps what its content module needs, and the content module reads it
+# at the next start (content.remembered) to declare from it: a patch made on the player's PC from their own game, no game
+# data shipped in the mod's files. Kept with the mod list as the mod's settings are, in a store of its own beside them
+# (api::storage's `<id>+content`, scope profile), never counted against the mod's storage and never another mod's. The
+# values are an input of the content stage's plan key, as the settings marked `restart` are (api::loader::stage).
+# Docs: docs/modding/content.md#building-from-the-players-game. The fake game: game.remember (testing_game/hooks.rs).
+
+[namespace]
+name = "content.remember"
+since = "0.1"
+doc = """What the mod's entry keeps for its content module's next run: values by key, which the content module reads \
+with `remembered(key)` at the next start. The way to build a patch, a placement or a change from the player's own game \
+without shipping any of it: the entry reads the game (`read`), keeps the ids and positions it needs here, and the \
+content module declares from them at the next start. Kept with the mod list the game was started with (as a setting of \
+scope `profile`), only the mod's own. The values are part of what the content module's result is kept by: a changed \
+value runs the content module again at the next start, an unchanged one does not, and a value set now is not seen \
+before the next start. Each value at most 256 KiB as JSON (as everywhere in the API), together at most 4 MB \
+(4194304 bytes, `storage.profile`'s quota) a mod and a list, counted as each key's bytes and its value's JSON text. Needs `content.patch` or `content.add`, and a content module in mod.toml."""
+
+[[function]]
+name = "set"
+since = "0.1"
+permission = "none"
+contexts = ["mod"]
+doc = """Keeps a value under a key for the content module's next run (a copy of it). Setting `null` takes the key out. \
+Refused with LimitError, nothing changed, when the mod's remembered values would pass 4 MB (4194304 bytes, each key's \
+bytes and its value's JSON text) or 64 keys; with PermissionError when the mod holds neither `content.patch` nor \
+`content.add`; with ContextError when mod.toml has no `content` module to read it."""
+params = [
+  { name = "key", type = "string", doc = "The key: 1 to 256 bytes of UTF-8 text." },
+  { name = "value", type = "value", doc = "The value the content module reads at the next start; `null` to take it out." },
+]
+throws = ["LimitError", "NewerDataError"]
+ts = "set(key: string, value: Value): void"
+
+[[function]]
+name = "get"
+since = "0.1"
+permission = "none"
+contexts = ["mod"]
+doc = """The value kept under a key, which the content module reads at the next start (one set in this session \
+too), as a fresh copy."""
+params = [{ name = "key", type = "string", doc = "The key: 1 to 256 bytes of UTF-8 text." }]
+returns = { type = "value", doc = "Its value, or `null` when the key has none." }
+throws = ["NewerDataError"]
+ts = "get(key: string): Value | null"
+
+[[function]]
+name = "keys"
+since = "0.1"
+permission = "none"
+contexts = ["mod"]
+doc = "Every key kept, in byte order of their UTF-8 text."
+returns = { type = "list<string>", doc = "The keys, a fresh list." }
+throws = ["NewerDataError"]

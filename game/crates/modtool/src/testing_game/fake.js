@@ -1099,6 +1099,15 @@
         call("setSetting", { id, value });
         return self();
       },
+      /** What the mod's entry kept for its content module in an earlier session (`content.remember.set`; null takes
+       *  the key out): read by the content module (`remembered`) at the next game's start, and part of what its
+       *  result is kept by, so `fresh()` runs it again when a value changed */
+      remember(key, value) {
+        call("remember", { key, value: value === undefined ? null : value });
+        return self();
+      },
+      /** Every value kept for the content module (`content.remember`), by key */
+      get remembered() { return call("remembered"); },
       setting(id) {
         return call("setting", id);
       },

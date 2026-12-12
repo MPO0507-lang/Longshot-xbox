@@ -262,6 +262,9 @@ impl ApiServices for Services {
     fn content_read(&self) -> &dyn bindings::ContentReadApi {
         self
     }
+    fn content_remember(&self) -> &dyn bindings::ContentRememberApi {
+        self
+    }
     fn audio(&self) -> &dyn bindings::AudioApi {
         self
     }

@@ -99,11 +99,12 @@ pub fn present(audio_groups: bool, drawn: Drawn) -> Vec<String> {
 }
 
 /// A content stage's declaration (`content.item`, `content.patch`, ...; not `content.read`, the game's data, read
-/// without a stage). `has()` answers yes once a content stage has begun this session (one runs now, or one's
-/// declarations were added: the game runs the stage at the start, `Loader::content_stage`); in a session where no mod
-/// had content, no.
+/// without a stage, nor `content.remember`, the entry's values for the next start). `has()` answers yes once a content
+/// stage has begun this session (one runs now, or one's declarations were added: the game runs the stage at the start,
+/// `Loader::content_stage`); in a session where no mod had content, no.
 fn is_stage_declaration(name: &str) -> bool {
-    name.starts_with("content.") && name != "content.read" && !name.starts_with("content.read.")
+    let entry_side = |ns: &str| name == ns || name.strip_prefix(ns).is_some_and(|r| r.starts_with('.'));
+    name.starts_with("content.") && !entry_side("content.read") && !entry_side("content.remember")
 }
 
 /// Whether the renderer draws what the feature of that name asks of it (true for one that asks nothing of it).

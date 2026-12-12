@@ -24,7 +24,9 @@ use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
-use crate::bindings::{ContentApi, ContentReadApi, PlacementsOptions, ReadTextOptions, resolve};
+use crate::bindings::{
+    ContentApi, ContentReadApi, ContentRememberApi, Permission, PlacementsOptions, ReadTextOptions, resolve,
+};
 use crate::call::{CallCx, ModId, Promise, Settlements};
 use crate::error::{ApiError, ApiResult};
 use crate::value::Json;
@@ -412,6 +414,53 @@ impl ContentApi for Services {
     fn patch(&self, _cx: &mut CallCx<'_>, def: &Json) -> ApiResult<()> {
         self.declare("patch", def.as_str()).map(|_| ())
     }
+    fn remembered(&self, cx: &mut CallCx<'_>, key: &str) -> ApiResult<Json> {
+        let m = self.manifest_of(cx)?;
+        let text = self.storage.borrow().remembered(cx.mod_id.as_str(), m.version, key)?;
+        text.map_or_else(|| Ok(Json::null()), |t| Json::parse(&t))
+    }
+}
+
+impl Services {
+    /// What the content stage's plan is kept by besides the mod's files and settings: every value its entry kept for
+    /// it (`content.remember`), each key and its value's JSON text in byte order of the keys (empty: none), read from
+    /// the same store `remembered` reads in the module. `Err` with why when the store is refused (a newer version's).
+    pub fn content_remembered(&self, id: &ModId) -> Result<Vec<(String, Arc<str>)>, String> {
+        let ver = self.manifest(id.as_str()).map(|m| m.version).unwrap_or_default();
+        self.storage.borrow().remembered_all(id.as_str(), ver).map_err(|e| e.message)
+    }
+
+    /// The calling mod's manifest when it may keep values for its content module: it holds `content.patch` or
+    /// `content.add` (`PermissionError`), and has a content module to read them (`ContextError`).
+    fn remember_of(&self, cx: &CallCx<'_>) -> ApiResult<Arc<crate::manifest::ModManifest>> {
+        if !self.holds_p(cx.mod_id, Permission::ContentPatch) && !self.holds_p(cx.mod_id, Permission::ContentAdd) {
+            return Err(ApiError::permission("content.patch (or content.add)"));
+        }
+        let m = self.manifest_of(cx)?;
+        if m.content.is_none() {
+            return Err(ApiError::context(
+                "content.remember: mod.toml names no content module (\"content\") to read it at the next start",
+            ));
+        }
+        Ok(m)
+    }
+}
+
+impl ContentRememberApi for Services {
+    fn set(&self, cx: &mut CallCx<'_>, key: &str, value: &Json) -> ApiResult<()> {
+        let m = self.remember_of(cx)?;
+        self.storage.borrow_mut().remember(cx.mod_id.as_str(), m.version, key, value.as_str())
+    }
+    fn get(&self, cx: &mut CallCx<'_>, key: &str) -> ApiResult<Json> {
+        let m = self.remember_of(cx)?;
+        let text = self.storage.borrow().remembered(cx.mod_id.as_str(), m.version, key)?;
+        text.map_or_else(|| Ok(Json::null()), |t| Json::parse(&t))
+    }
+    fn keys(&self, cx: &mut CallCx<'_>) -> ApiResult<Vec<String>> {
+        let m = self.remember_of(cx)?;
+        let all = self.storage.borrow().remembered_all(cx.mod_id.as_str(), m.version)?;
+        Ok(all.into_iter().map(|(k, _)| k).collect())
+    }
 }
 
 impl ContentReadApi for Services {
@@ -580,6 +629,136 @@ mod tests {
         );
         go.join().unwrap();
         assert!(services.content_reads_settle(Duration::ZERO), "nothing waits after it");
+    }
+
+    /// A call's host that is asked for nothing (`content.remember` keeps no callback and makes no promise).
+    struct Unasked;
+
+    impl crate::call::CallHost for Unasked {
+        fn promise(&mut self) -> Promise {
+            unreachable!()
+        }
+        fn call_now(&mut self, _: crate::value::CallbackId) -> ApiResult<Value> {
+            unreachable!()
+        }
+        fn keep(&mut self, _: crate::value::CallbackId) {}
+        fn release(&mut self, _: crate::value::CallbackId) {}
+        fn charge(&mut self, _: usize) -> Option<crate::call::HeapCharge> {
+            None
+        }
+        fn fault(&mut self, _: &str, _: &str) {}
+    }
+
+    /// Services with mod `id` started: its manifest (`extra`: more of its JSON) and its `permissions` granted (those
+    /// of `only` among them, when it names any: the player refused the rest).
+    fn started_mod(s: &mut Services, main: &MainThread, id: &str, extra: &str, perms: &str, only: &[&str]) -> ModId {
+        let head = r#""name":"X","version":"1.0.0","api":"0.1","runtime":"js","multiplayer":"all""#;
+        let text = format!(r#"{{"id":"{id}",{head}{extra},"permissions":[{perms}]}}"#);
+        let m = crate::manifest::parse(text.as_bytes(), crate::manifest::Reader::Player).unwrap();
+        let grants = m
+            .permissions
+            .iter()
+            .filter(|p| only.is_empty() || only.contains(&p.to_string().as_str()))
+            .cloned()
+            .collect::<crate::perms::Grants>();
+        let id = ModId::new(id);
+        s.mod_starting(main, &id, &Arc::new(m), &grants, false);
+        id
+    }
+
+    fn json(text: &str) -> Json {
+        Json::parse(text).unwrap()
+    }
+
+    /// `content.remember`: a mod with a content module and `content.patch` (or `content.add`) keeps values for its next
+    /// start, each mod its own and none counted in its storage; past 4 MB or 64 keys it is LimitError with nothing
+    /// changed; without either permission PermissionError, and without a content module ContextError.
+    #[test]
+    fn remember_keeps_the_mod_s_own_values_within_its_limits() {
+        host_sys::fake::reset();
+        let main = MainThread::for_tests();
+        let mut s = Services::for_tests(Arc::new(MemDisk::new()));
+        let content = r#","content":"c.js""#;
+        let map = started_mod(&mut s, &main, "a/map", content, r#""content.patch","storage""#, &[]);
+        let adds = started_mod(&mut s, &main, "a/adds", content, r#""content.add""#, &[]);
+        let none = started_mod(&mut s, &main, "a/none", content, r#""content.patch","storage""#, &["storage"]);
+        let entry = started_mod(&mut s, &main, "a/entry", r#","entry":"main.js""#, r#""content.patch""#, &[]);
+        let mut host = Unasked;
+        let mut cx = CallCx::on_main(&main, &map, &mut host);
+        let r = &s as &dyn ContentRememberApi;
+        r.set(&mut cx, "icons", &json(r#"[{"id":"00a1","at":[1,2,3]}]"#)).unwrap();
+        r.set(&mut cx, "floor", &json("2")).unwrap();
+        assert_eq!(r.get(&mut cx, "icons").unwrap().as_str(), r#"[{"id":"00a1","at":[1,2,3]}]"#);
+        assert_eq!(r.keys(&mut cx).unwrap(), ["floor", "icons"], "in byte order");
+        r.set(&mut cx, "floor", &Json::null()).unwrap();
+        assert_eq!(r.keys(&mut cx).unwrap(), ["icons"], "null takes it out");
+        assert_eq!(r.get(&mut cx, "floor").unwrap().as_str(), "null");
+        assert_eq!(s.content_remembered(&map).unwrap().len(), 1, "the content stage reads the same");
+        // (not the mod's storage: storage.profile is empty, and its quota untouched)
+        assert!(s.storage.borrow().keys(&main, "a/map", crate::storage::Scope::Profile).unwrap().is_empty());
+        // (4 MB at most together, storage.profile's quota, each value at most 256 KiB as everywhere in the API: one
+        // more byte is LimitError, nothing changed)
+        let used =
+            |s: &Services| s.content_remembered(&map).unwrap().iter().map(|(k, v)| k.len() + v.len()).sum::<usize>();
+        let big = format!("\"{}\"", "y".repeat(crate::storage::VALUE_BYTES - 3));
+        let mut filled = Vec::new();
+        while crate::storage::REMEMBER_BYTES - used(&s) > crate::storage::VALUE_BYTES {
+            filled.push(format!("f{}", filled.len() + 1));
+            r.set(&mut cx, filled.last().unwrap(), &json(&big)).unwrap();
+        }
+        filled.push("z".to_owned());
+        let fill = crate::storage::REMEMBER_BYTES - used(&s) - "z".len();
+        r.set(&mut cx, "z", &json(&format!("\"{}\"", "y".repeat(fill - 2)))).unwrap();
+        assert_eq!(used(&s), crate::storage::REMEMBER_BYTES);
+        let e = r.set(&mut cx, "more", &json("1")).unwrap_err();
+        assert_eq!(e.class, crate::error::ErrorClass::Limit, "{}", e.message);
+        assert!(r.get(&mut cx, "more").unwrap().as_str() == "null", "nothing changed");
+        let e = r.set(&mut cx, "icons", &json(r#"[{"id":"00a1","at":[1,2,30]}]"#)).unwrap_err();
+        assert_eq!(e.class, crate::error::ErrorClass::Limit, "a bigger value in place of one: {}", e.message);
+        assert_eq!(r.get(&mut cx, "icons").unwrap().as_str(), r#"[{"id":"00a1","at":[1,2,3]}]"#, "kept as it was");
+        // (64 keys at most)
+        for k in &filled {
+            r.set(&mut cx, k, &Json::null()).unwrap();
+        }
+        for i in 1..crate::storage::REMEMBER_KEYS {
+            r.set(&mut cx, &format!("k{i}"), &json("0")).unwrap();
+        }
+        let e = r.set(&mut cx, "one-more", &json("0")).unwrap_err();
+        assert_eq!(e.class, crate::error::ErrorClass::Limit, "{}", e.message);
+        r.set(&mut cx, "k1", &json("1")).expect("a key it has may change");
+        // (another mod's are its own: none of a/map's)
+        let mut host = Unasked;
+        let mut cx = CallCx::on_main(&main, &adds, &mut host);
+        assert_eq!(r.get(&mut cx, "icons").unwrap().as_str(), "null", "content.add is enough, and a/map's is not its");
+        assert!(r.keys(&mut cx).unwrap().is_empty());
+        let mut host = Unasked;
+        let mut cx = CallCx::on_main(&main, &none, &mut host);
+        let e = r.set(&mut cx, "icons", &json("1")).unwrap_err();
+        assert_eq!(e.class, crate::error::ErrorClass::Permission, "{}", e.message);
+        let mut host = Unasked;
+        let mut cx = CallCx::on_main(&main, &entry, &mut host);
+        let e = r.set(&mut cx, "icons", &json("1")).unwrap_err();
+        assert_eq!(e.class, crate::error::ErrorClass::Context, "no content module: {}", e.message);
+    }
+
+    /// The content module reads its own mod's values (`remembered`), null for a key it has none of.
+    #[test]
+    fn the_content_module_reads_what_its_entry_remembered() {
+        host_sys::fake::reset();
+        let main = MainThread::for_tests();
+        let mut s = Services::for_tests(Arc::new(MemDisk::new()));
+        let map = started_mod(&mut s, &main, "a/map", r#","content":"c.js""#, r#""content.patch""#, &[]);
+        let other = started_mod(&mut s, &main, "a/other", r#","content":"c.js""#, r#""content.patch""#, &[]);
+        let mut host = Unasked;
+        let mut cx = CallCx::on_main(&main, &map, &mut host);
+        ContentRememberApi::set(&s, &mut cx, "icons", &json("[1,2]")).unwrap();
+        let mut host = Unasked;
+        let mut cx = CallCx::elsewhere(crate::call::Context::Content, &map, &mut host);
+        assert_eq!(ContentApi::remembered(&s, &mut cx, "icons").unwrap().as_str(), "[1,2]");
+        assert_eq!(ContentApi::remembered(&s, &mut cx, "floor").unwrap().as_str(), "null");
+        let mut host = Unasked;
+        let mut cx = CallCx::elsewhere(crate::call::Context::Content, &other, &mut host);
+        assert_eq!(ContentApi::remembered(&s, &mut cx, "icons").unwrap().as_str(), "null", "another mod's is not its");
     }
 
     #[test]

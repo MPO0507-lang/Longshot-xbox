@@ -2618,6 +2618,16 @@ impl crate::script::ContentRunner for Declares {
                 "patch" => ContentApi::patch(services, &mut cx, &def),
                 "sound" => ContentApi::sound(services, &mut cx, &def).map(drop),
                 "alias" => ContentApi::alias(services, &mut cx, &def).map(drop),
+                // (a patch of what the entry kept: `remembered {"key": ..., "target": ...}`, its value set at MaxLife)
+                "remembered" => {
+                    let d: serde_json::Value = serde_json::from_str(def.as_str()).map_err(|e| e.to_string())?;
+                    let v = ContentApi::remembered(services, &mut cx, d["key"].as_str().unwrap_or(""))
+                        .map_err(|e| e.message)?;
+                    let v: serde_json::Value = serde_json::from_str(v.as_str()).map_err(|e| e.to_string())?;
+                    let p = serde_json::json!({ "target": d["target"], "ops": [{ "op": "set", "path": "MaxLife", "value": v }] });
+                    let p = crate::value::Json::parse(&p.to_string()).map_err(|e| e.message)?;
+                    ContentApi::patch(services, &mut cx, &p)
+                }
                 _ => return Err(format!("no kind {kind}")),
             };
             r.map_err(|e| e.message)?;
@@ -2892,6 +2902,69 @@ fn the_plan_is_kept_and_a_start_with_the_same_files_runs_no_module() {
     disk.put("/p/mods/mooki/boots/content.js", "item {\"id\": \"shoes\", \"from\": \"Item_Boots_Iron\"}");
     start(&mut run);
     assert_eq!(run.ran.len(), 2);
+}
+
+/// What the entry of `id` keeps for its content module's next run (`content.remember`), as its runtime writes it: in the
+/// mod's own store, written to the disk (the game's close flushes it; here at once).
+fn remember_for_next_start(disk: &Arc<MemDisk>, id: &str, key: &str, json: &str) {
+    let main = MainThread::for_tests();
+    let services = Services::for_tests(Arc::clone(disk) as Arc<dyn Disk>);
+    let mut storage = services.storage.borrow_mut();
+    storage.watch(&main);
+    storage.remember(id, crate::manifest::Version::default(), key, json).unwrap();
+    storage.flush_handle().flush(1_000_000_000, None);
+}
+
+/// What a mod's entry kept for its content module in an earlier session (`content.remember`) is an input of the stage,
+/// as a restart setting is: the module reads it (`remembered`) to make its patch, an unchanged value takes the kept plan
+/// (the module is not run), a changed one runs it again with the new value, and the log names it.
+#[test]
+fn a_remembered_value_is_read_by_the_content_module_and_keys_its_plan() {
+    const TARGET: &str = "Life/LifeParameters/Enemy_Octorok.game__life__LifeParameters.bgyml";
+    let disk = Arc::new(MemDisk::new());
+    content_mod(
+        &disk,
+        "mooki/map",
+        &format!("remembered {{\"key\": \"life\", \"target\": \"{TARGET}\"}}"),
+        "\"content.patch\"",
+    );
+    disk.put("/p/profile.json", "{\"mods\":[{\"id\":\"mooki/map\",\"granted\":[\"content.patch\"]}]}");
+    let rom = boots_game(&disk);
+    let mut run = Declares { disk: Arc::clone(&disk), ran: Vec::new() };
+    let start = |run: &mut Declares| {
+        let mut stage = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+        let mut l = Loader::new(config(&disk, &[]));
+        assert_eq!(l.content_stage(&mut stage, run, &rom), 1);
+        let out = l.rows()[l.row("mooki/map").unwrap()].content_out.clone().unwrap();
+        disk.text(out.join("plan.json")).expect("the plan")
+    };
+    // (none kept yet: the module reads null, and its patch sets null)
+    let first = start(&mut run);
+    assert_eq!(run.ran.len(), 1);
+    remember_for_next_start(&disk, "mooki/map", "life", "4321");
+    let plan = start(&mut run);
+    assert_eq!(run.ran.len(), 2, "a value kept since: the module runs again");
+    assert!(plan.contains("4321") && !first.contains("4321"), "the patch is made of the remembered value: {plan}");
+    let lines: Vec<String> = host_sys::fake::log_lines().into_iter().map(|(_, t)| t).collect();
+    assert!(
+        lines
+            .iter()
+            .any(|t| t.contains("mooki/map: content: its input includes what its entry remembered: 1 key (life)")),
+        "{lines:?}"
+    );
+    start(&mut run);
+    assert_eq!(run.ran.len(), 2, "the same value: the kept plan, no module run");
+    remember_for_next_start(&disk, "mooki/map", "life", "4321");
+    start(&mut run);
+    assert_eq!(run.ran.len(), 2, "set again unchanged: still the kept plan");
+    remember_for_next_start(&disk, "mooki/map", "life", "8765");
+    let plan = start(&mut run);
+    assert_eq!(run.ran.len(), 3, "a changed value: the module runs again");
+    assert!(plan.contains("8765"), "{plan}");
+    // (another mod's content module reads none of it)
+    remember_for_next_start(&disk, "other/mod", "life", "1");
+    start(&mut run);
+    assert_eq!(run.ran.len(), 3, "another mod's value is no input of this one");
 }
 
 #[test]
