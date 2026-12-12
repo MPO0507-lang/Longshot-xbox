@@ -236,11 +236,13 @@ works there too, flying over a world that goes on.
 ## Shaking the camera: camera.shake
 
 ```js
+import { has } from "longshot";
 import camera from "longshot/camera";
 import { state, update } from "longshot/game";
 let quake = null;
 let frames = 0;
 update.on(() => {
+  if (!has("camera.shake")) return;                            // a build without it: no shake, no error
   if (state().mode !== "play") return;                         // shakes start in play only
   frames += 1;
   if (frames === 1) {
@@ -263,7 +265,10 @@ update.on(() => {
   started that is still active, one easing out included, is stopped at once when the mod stops: a pattern may run on
   past its `loops` (in a game run, pattern 8 did).
 - It shakes the game's camera: a mod's `override` view does not shake. No claim: shakes add up.
-- `has("camera.shake")` says whether this build has it.
+- `has("camera.shake")` says whether this build has it; on one without it, `shake` and `stopShake` throw
+  `NotAvailableError`, so guard them as the example does.
+- Call them from a frame's callback (`update`, a timer, an event), not from a `longshot/hooks` listener: there the
+  game's code is stopped part-way, and both throw `ContextError`.
 
 ## Testing a camera mod in the fake game
 

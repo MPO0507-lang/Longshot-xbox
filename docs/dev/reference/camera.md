@@ -143,8 +143,10 @@ the direction +0x10, the position +0x1c and range +0x28 (read only with falloff)
 pattern +0x34 (0 to 16, `PATTERN_COUNT`), until-stopped +0x38, falloff +0x39, rumble +0x3a. It answers generation × 10
 + slot, or -1. The stop node (`shake.stopNode`) reads the id and the ease-out frames (a float) through its input
 pointers and calls the manager's stop, which leaves an id whose slot moved on alone; the binding calls the node with a
-node record of its own, as a binding cannot pass a float. Both take the manager's mutex (+0x2c8) for the slot search
-only: the API calls them on the main thread. A request from outside an event (+0x04 = 0) is also refused while the
+node record of its own, as `game_core::call::Caller` (the interface this binding calls through) passes integer
+arguments only. Both take the manager's mutex (+0x2c8) for the slot search only: the API calls them on the main thread,
+from a frame's callback only, and refuses them (`ContextError`) inside a mod's serial hook listener
+(`game_sites::phase::in_place_now`), where the game code it interrupted may hold that mutex. A request from outside an event (+0x04 = 0) is also refused while the
 game's state says so. The enable bit gates only a start: `running` and a stop read the slots whatever it says, so a
 shake started before it cleared is still seen and still stopped.
 

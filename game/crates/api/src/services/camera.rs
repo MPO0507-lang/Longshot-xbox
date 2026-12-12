@@ -849,6 +849,18 @@ const SHAKE_POWER_MIN: f64 = 0.001;
 const SHAKE_LOOPS_MAX: i64 = 100;
 const SHAKE_STOP_FRAMES_MAX: f64 = 600.0;
 
+/// `ContextError` inside a mod's serial hook listener: the game's code it stopped part-way may hold the shake
+/// manager's lock, which starting or stopping a shake takes. A frame's callbacks (`update`, timers, events) may.
+fn shake_outside_hooks(what: &str) -> ApiResult<()> {
+    if game_sites::phase::in_place_now() {
+        return Err(ApiError::context(format!(
+            "camera.{what} is not made from a hook's listener (the game's code is stopped part-way there): \
+             call it from a frame's callback, such as update"
+        )));
+    }
+    Ok(())
+}
+
 impl Services {
     /// Drops the mods' shake entries whose shake has ended (its ease-out done too), ending their live effects: on each
     /// shake call, so no frame's work is spent while none is made; a mod's stop undoes the rest.
@@ -880,6 +892,7 @@ impl CameraApi for Services {
 
     fn shake(&self, cx: &mut CallCx<'_>, options: &CameraShakeOptions) -> ApiResult<Option<i64>> {
         let main = cx.main()?;
+        shake_outside_hooks("shake")?;
         let power = options.power.unwrap_or(1.0);
         // (the game reads an f32: from the least, none narrows to 0 or below it)
         if !(SHAKE_POWER_MIN..=SHAKE_POWER_MAX).contains(&power) {
@@ -937,6 +950,7 @@ impl CameraApi for Services {
 
     fn stop_shake(&self, cx: &mut CallCx<'_>, shake: i64, options: &CameraStopShakeOptions) -> ApiResult<bool> {
         cx.main()?;
+        shake_outside_hooks("stopShake")?;
         let frames = options.frames.unwrap_or(0.0);
         if !(0.0..=SHAKE_STOP_FRAMES_MAX).contains(&frames) {
             return Err(ApiError::argument(format!(
@@ -1268,6 +1282,40 @@ mod tests {
         assert!(s.camera.borrow().fov_scales.is_empty());
         s.mod_stopped(&main, &a);
         assert_eq!(game_core::camera::lens::scale(), 1.0);
+    }
+
+    #[test]
+    fn a_hook_listener_cannot_start_or_stop_a_shake() {
+        use game_sites::phase::{self, Phase};
+        let main = MainThread::for_tests();
+        let mut s = Services::for_tests(Arc::new(MemDisk::new()));
+        let a = ModId::new("a/x");
+        let json = "{\"id\":\"a/x\",\"name\":\"X\",\"version\":\"1.0.0\",\"permissions\":[\"camera.write\"]}";
+        let m = Arc::new(parse(json.as_bytes(), Reader::Player).unwrap());
+        s.mod_starting(&main, &a, &m, &Grants::from_names(["camera.write"]), true);
+        let mut h = Host(Arc::default());
+        // (the acquire phase's thread, as a serial site's listener is: then a visit in place. Another test's run on
+        // its own thread moves the phase's thread there: made this one's again until the visit is lent)
+        let added = phase::add(Phase::Acquire, 0, Arc::new(|_: &MainThread, _| {}));
+        let mut answers = None;
+        for _ in 0..100 {
+            phase::run(Phase::Acquire, 1);
+            answers = phase::in_place(|lent| {
+                let mut cx = CallCx::on_main(lent, &a, &mut h);
+                let started = CameraApi::shake(&s, &mut cx, &CameraShakeOptions::default());
+                let stopped = CameraApi::stop_shake(&s, &mut cx, 10, &CameraStopShakeOptions::default());
+                (started, stopped)
+            });
+            if answers.is_some() {
+                break;
+            }
+        }
+        phase::remove(added);
+        let (started, stopped) = answers.expect("a visit on the acquire phase's thread");
+        assert_eq!(started.expect_err("refused in a listener").class, ErrorClass::Context);
+        assert_eq!(stopped.expect_err("refused in a listener").class, ErrorClass::Context);
+        assert!(s.camera.borrow().shakes.is_empty());
+        s.mod_stopped(&main, &a);
     }
 
     #[test]

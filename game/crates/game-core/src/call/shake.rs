@@ -104,6 +104,10 @@ pub fn fake_frame() {
 /// Starts a shake as the flows' shake step does: its id, `None` when the game refused it (no manager, all eight
 /// slots busy, or a state where it takes none) or this thread cannot build the request.
 pub fn start(caller: &mut impl Caller, s: Shake) -> Result<Option<i32>, GameCallError> {
+    // (a request the game cannot take is no shake, before the fake's slots or the game's: the same on both)
+    if s.pattern >= l::PATTERN_COUNT || !s.power.is_finite() || s.power <= 0.0 {
+        return Ok(None);
+    }
     #[cfg(any(test, feature = "fake"))]
     if let Some(id) = FAKE.with_borrow_mut(|f| {
         f.as_mut().map(|f| {
@@ -117,9 +121,6 @@ pub fn start(caller: &mut impl Caller, s: Shake) -> Result<Option<i32>, GameCall
         return Ok(id);
     }
     let f = super::func(Location::shake_start)?;
-    if s.pattern >= l::PATTERN_COUNT || s.power.is_nan() || s.power <= 0.0 {
-        return Ok(None);
-    }
     let Some(m) = manager_taking() else { return Ok(None) };
     // (the start reads the request through a pointer: it goes below the caller's stack, and the call runs below it)
     let Some(at) = caller.stack_pointer().and_then(|sp| sp.checked_sub(request::SIZE as u64 + 0x100)).map(|a| a & !0xf)
@@ -313,6 +314,16 @@ mod tests {
         let mut raw = ctx();
         let mut g = guest::GuestCtx::new(&mut raw);
         let s = Shake { pattern: 1, power: 1.0, loops: 1, enduring: true, rumble: false };
+        // (a request the game cannot take claims no slot)
+        for bad in [
+            Shake { pattern: l::PATTERN_COUNT, ..s },
+            Shake { power: 0.0, ..s },
+            Shake { power: -1.0, ..s },
+            Shake { power: f32::NAN, ..s },
+            Shake { power: f32::INFINITY, ..s },
+        ] {
+            assert_eq!(start(&mut g, bad), Ok(None), "{bad:?}");
+        }
         let ids: Vec<i32> = (0..8).map(|_| start(&mut g, s).unwrap().expect("a slot")).collect();
         assert_eq!(ids, [10, 11, 12, 13, 14, 15, 16, 17]);
         assert_eq!(start(&mut g, s), Ok(None), "the ninth");

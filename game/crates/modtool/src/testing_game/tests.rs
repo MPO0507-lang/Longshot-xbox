@@ -1080,7 +1080,8 @@ update.on(() => {
     try { log.info(`b rumble ${camera.shake({ rumble: true })}`); } catch (e) { log.info(`b rumble ${e.name}`); }
     log.info(`b plain ${camera.shake({ pattern: 2 })}`);
   }
-  if (n >= 3 && n <= 12) log.info(`b sees ${n} ${camera.shakeRunning(10)}`);
+  const r = (id) => camera.shakeRunning(id);
+  if (n >= 3 && n <= 12) log.info(`b sees ${n} t10 ${r(10)} t12 ${r(12)} b11 ${r(11)}`);
 });"#,
     );
     s.write(
@@ -1095,14 +1096,20 @@ update.on(() => {
       "bad ArgumentError", "bad ArgumentError", "bad ArgumentError", "bad ArgumentError", "bad ArgumentError",
       "left 12",
     ]);
-    // (t stops while its shake eases out (30 frames): ended at once)
+    const sees = () => b.logs.map((l) => l.text).filter((t) => t.startsWith("b sees "));
+    const before = sees();
+    assert.ok(before.length >= 1, "b watched before t stopped");
+    assert.ok(before.at(-1).endsWith("t10 true t12 true b11 true"), `easing out: still active (${before.at(-1)})`);
+    // (t stops while its shake eases out (30 frames): both of its shakes end at once, b's goes on)
     game.stop();
-    await game.frames(8);
+    await game.frames(1);
+    const after = sees();
+    assert.equal(after.length, before.length + 1, "b's first callback after t's teardown");
+    assert.ok(after.at(-1).endsWith("t10 false t12 false b11 true"), `ended at once: ${after.at(-1)}`);
+    await game.frames(4);
+    assert.ok(sees().at(-1).endsWith("t10 false t12 false b11 true"), "and stays ended");
     const seen = b.logs.map((l) => l.text);
     assert.deepEqual(seen.slice(0, 3), ["b stop false true", "b rumble PermissionError", "b plain 11"]);
-    const sees = seen.filter((t) => t.startsWith("b sees "));
-    assert.equal(sees[0], "b sees 3 true", "easing out: still active");
-    assert.equal(sees.at(-1), `b sees ${sees.length + 2} false`, "its mod stopped: ended at once");
   },
 };"#,
     );
