@@ -642,6 +642,22 @@ mod tests {
     }
 
     #[test]
+    fn full_overflow_cannot_take_the_first_manual_caption() {
+        manager(&(0..50).map(boot).collect::<Vec<_>>());
+        for slot in 0..12 {
+            save_into(slot, 1, 2000, true);
+        }
+        for slot in 13..50 {
+            save_into(slot, 0, 2001, false);
+        }
+        assert_eq!(auto_slot(13), -1, "no replaceable auto or free overflow record");
+        assert_eq!(manual_choice(MGR, 50, -1, || None), Some(12));
+        assert!(has_caption_heap(refresh_record(PTRS, 50, 12).unwrap()));
+        save_into(5, 1, 1999, false);
+        assert_eq!(auto_slot(13), 5, "an eligible autosave still rotates");
+    }
+
+    #[test]
     fn ordinary_save_preserves_hidden_manual_saves() {
         manager(&(0..50).map(boot).collect::<Vec<_>>());
         for slot in 0..15 {
