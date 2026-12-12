@@ -16,7 +16,14 @@ use crate::layout::songs as layout;
 /// is there but cannot be read).
 #[must_use]
 pub fn names() -> Vec<String> {
-    let Some(entries) = host_sys::romfs::list(layout::TABLE_DIR) else { return Vec::new() };
+    actor_names().map(|keys| songs_of(&keys)).unwrap_or_default()
+}
+
+/// Every actor of the player's game: the row keys of its actor table (the RomFS's, so a mod's own actors with it), in
+/// byte order. `None` when the RomFS has no table, or when it cannot be read (said in the log).
+#[must_use]
+pub fn actor_names() -> Option<Vec<Vec<u8>>> {
+    let entries = host_sys::romfs::list(layout::TABLE_DIR)?;
     let best = entries
         .iter()
         .map(|e| e.name.as_str())
@@ -27,14 +34,15 @@ pub fn names() -> Vec<String> {
                 && n.ends_with(layout::ACTOR_TABLE_SUFFIX)
         })
         .max();
-    let Some(best) = best else { return Vec::new() };
-    let path = format!("{}/{best}", layout::TABLE_DIR);
+    let path = format!("{}/{}", layout::TABLE_DIR, best?);
     let read = host_sys::romfs::read_zs(&path, layout::TABLE_MAX).ok_or("it cannot be read");
-    match read.and_then(|data| row_keys(&data).map(|keys| songs_of(&keys))) {
-        Ok(songs) => songs,
+    match read.and_then(|data| row_keys(&data)) {
+        Ok(keys) => Some(keys),
         Err(why) => {
-            host_sys::log::info(&format!("items: the songs: {path}: {why} (no song is reported learned)"));
-            Vec::new()
+            host_sys::log::info(&format!(
+                "items: the actor table: {path}: {why} (no song is reported learned, no reward's item checked)"
+            ));
+            None
         }
     }
 }

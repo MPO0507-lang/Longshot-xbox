@@ -173,6 +173,11 @@ rewards.add({ where: { gives: "Item_Bomb", map: "KokiriForest" }, give: { item: 
 A chest's reward that has no item model of its own (a song) is still given (the song learned), with its own get
 text, while the chest shows a green rupee's model.
 
+A placement's item must be an actor of the game (its actor table, a mod's own items in it): a chest given one the
+game cannot make has nothing in it and stays shut, so `add` refuses any other with an ArgumentError. Longshot's
+names of a dungeon's items (`Item_Dungeon_SmallKey_ForestTemple`) are not actors: give those with `items.grant`. The
+game's own dungeon item (`Item_Dungeon_SmallKey`, as a dungeon's chest makes it) is an actor.
+
 A placement always gives one of its item, so a `count` on a placement's reward is an ArgumentError: give a bundle item
 (one the game counts as several) for more. `map` narrows it to one map, `giver` to one
 giver's placement id: an NPC whose own tree gives (a shopkeeper), else the actor that started the event that gives (a

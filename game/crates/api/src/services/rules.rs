@@ -110,6 +110,9 @@ pub(crate) struct RulesService {
     /// The last map read out of a load: the one a load leaves.
     map_before: Option<String>,
     rewards_told: u32,
+    /// The game's actors ([`game_core::songs::actor_names`]), read at the first placement reward: `Some(None)` when
+    /// there was no table to read.
+    actors: Option<Option<Rc<Vec<Vec<u8>>>>>,
 }
 
 impl Default for RulesService {
@@ -129,6 +132,7 @@ impl Default for RulesService {
             map_published: false,
             map_before: None,
             rewards_told: 0,
+            actors: None,
         }
     }
 }
@@ -170,6 +174,26 @@ pub fn location_id(s: &str) -> Option<u64> {
 pub fn placement_id(s: &str) -> Option<u64> {
     let s = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")).unwrap_or(s);
     location_id(s)
+}
+
+/// Why a placement's reward of `item` is refused: the game's actor table has no such actor (`known`, the table's
+/// keys in byte order; `None`: no table, nothing refused). A chest given an item the game cannot make has nothing in
+/// it, and stays shut.
+fn reward_item_refused(known: Option<&[Vec<u8>]>, item: &str) -> Option<ApiError> {
+    if known?.binary_search_by(|k| k.as_slice().cmp(item.as_bytes())).is_ok() {
+        return None;
+    }
+    let why = if item.starts_with("Item_Dungeon_") {
+        format!(
+            "{item:?} is a dungeon's item by Longshot's name, which no chest can make: give it with items.grant (a \
+             chest's reward may be the game's own dungeon item, as Item_Dungeon_SmallKey)"
+        )
+    } else {
+        format!(
+            "{item:?} is not an actor of this game (its actor table, the mods' own items with it): a chest could not make it"
+        )
+    };
+    Some(arg(why))
 }
 
 fn item_ok(s: &str) -> bool {
@@ -279,6 +303,26 @@ impl Services {
             e.live = live;
         }
         Ok(h)
+    }
+
+    /// The game's actors, read once (at the first placement reward, the mods' content in the RomFS by then); `None`
+    /// when there is no table to read, or the RomFS is not ready (read again at the next).
+    fn game_actors(&self) -> Option<Rc<Vec<Vec<u8>>>> {
+        if let Some(a) = &self.rules.borrow().actors {
+            return a.clone();
+        }
+        if !host_sys::romfs::ready() {
+            return None;
+        }
+        let t0 = host_sys::time::now_ns();
+        let a = game_core::songs::actor_names().map(Rc::new);
+        host_sys::log::info(&format!(
+            "script runtime: rewards: the game's actors read for the rewards' items ({}, {:.1} ms)",
+            a.as_ref().map_or_else(|| "no table".to_owned(), |a| format!("{} actors", a.len())),
+            (host_sys::time::now_ns() - t0) as f64 / 1e6
+        ));
+        self.rules.borrow_mut().actors = Some(a.clone());
+        a
     }
 
     /// A rule taken out: its live key; the kind's claim given back with its last.
@@ -632,6 +676,9 @@ impl RulesRewardsApi for Services {
             let id = w.location.as_deref().and_then(location_id).ok_or_else(|| {
                 arg("a reward's where.location is a place as items.checked names it (map/id: the id 16 hex digits, not all 0), or its id alone")
             })?;
+            if let Some(e) = reward_item_refused(self.game_actors().as_deref().map(Vec::as_slice), item) {
+                return Err(e);
+            }
             Rule::Reward(Reward { id, item: ItemName::new(item) })
         };
         let max = game_core::layout::rewards::REWARDS_MAX;
