@@ -265,6 +265,8 @@
       return call("sitesReach", { name, args: plain, answer: options?.answer ?? null });
     },
     value(name) { return call("sitesValue", { name }); },
+    answer(name, results) { call("sitesAnswer", { name, results }); return sites; },
+    calls(name) { return call("sitesCalls", { name }); },
     get dropped() { return 0; },
   };
   const utf8 = (text) => {
@@ -834,17 +836,17 @@
       put(tab) { call("modsTabPut", tab ?? {}); return modsTab; },
       edits() { return call("modsTabEdits"); },
     });
-    const titleScreen = Object.freeze({
-      /** The title screen's list up (or gone), and the mod's entry focused (or not): what longshot/title-screen reads */
-      list(up = true, focused = false) { call("titleScreenList", { up: !!up, focused: !!focused }); return titleScreen; },
+    const titleMenu = Object.freeze({
+      /** The title screen's list up (or gone), and the mod's entry focused (or not): what game.titleMenu's entry reads */
+      list(up = true, focused = false) { call("titleMenuList", { up: !!up, focused: !!focused }); return titleMenu; },
       /** The text the mod's entry asks the list to show; null when it has none */
-      get label() { return call("titleScreenLabel"); },
+      get label() { return call("titleMenuLabel"); },
       /** The logo shown in place of the game's: { width, height, bytes } of its PNG; null for the game's own */
-      get logo() { return call("titleScreenLogo"); },
+      get logo() { return call("titleMenuLogo"); },
       /** The video shown in place of the title's: its file's name; null for the game's own */
-      get video() { return call("titleScreenVideo"); },
+      get video() { return call("titleMenuVideo"); },
       /** The music asked for in place of the title's: its file, as the mod named it; null for the game's own */
-      get music() { return call("titleScreenMusic"); },
+      get music() { return call("titleMenuMusic"); },
     });
     const camera = Object.freeze({
       set(view) { call("cameraSet", view ?? null); return self(); },
@@ -896,7 +898,7 @@
       get menu() { return menu; },
       /** The Mods tab (longshot/mods-host): put(tab) gives it, edits() what the mod asked since the last look */
       get modsTab() { return modsTab; },
-      get titleScreen() { return titleScreen; },
+      get titleMenu() { return titleMenu; },
       /** The game started again for this mod (a new session: a new world, every permission granted, the mod
        *  started again at the next frames(); the disk and its stores kept). { strict: false }: a fault fails no
        *  frames(), the game's own rules act on it. The same game, for chaining. */
