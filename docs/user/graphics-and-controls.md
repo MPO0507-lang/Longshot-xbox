@@ -660,7 +660,9 @@ If saving is delayed, the game may still save once Link reaches a safe position.
 **Change a binding** on the Controls tab's **Controls** page, then **Keyboard** or **Controller**: each control is a
 row, its name, then its two keys (or its two gamepad inputs), then **Reset**. On the Keyboard page choose a key's box,
 press <kbd>Enter</kbd> (or the bottom face button), then the new key; <kbd>Esc</kbd> cancels, and <kbd>Delete</kbd> on
-a box puts that control's defaults back. On the Controller page each input is a list of the gamepad's inputs. **Reset**
+a box puts that control's defaults back. On the Controller page each input is a list of the gamepad's inputs: with
+the keys or a controller, press Confirm on a control, choose one of its two inputs with the arrows or the D-pad, press
+Confirm again to open its list, and Back to leave the control. **Reset**
 restores that control's default gamepad and keyboard bindings and its Toggle's default (on for Sprint, off for the
 buttons); it is disabled when the row already matches its defaults. **Reset to defaults** at the bottom of either page
 restores all controls together. Both resets ask for confirmation. If a new binding is already in use, the menu names

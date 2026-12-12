@@ -477,12 +477,20 @@
     // The controls the focus can reach by Up, Down, Left and Right from where it is (ui.reachable): a walk of the focus
     // graph, each control's ways tried once (Left and Right not on a control they change: a Slider, a Choice, a Compare,
     // a Tabs), a control met before gone back to along the ways known. What the player's keys and pad reach, with no press, no
-    // confirm and no value changed.
+    // confirm (but the one that enters a focusEnter row) and no value changed.
     const VALUE_KINDS = new Set(["Slider", "Choice", "Compare", "Tabs"]);
     const FOCUS_KINDS = new Set(["Pressable", "Choice", "Slider", "Compare", "TextInput", "Keybind", "List", "Tabs"]);
     const uiReachable = (options) => {
       const all = uiNodes(options?.surface);
       const kindOf = new Map(all.map((n) => [n.id, n.kind]));
+      // (the focusEnter row a control is in: one stop, its controls all reached once Confirm enters it)
+      const byId = new Map(all.map((n) => [n.id, n]));
+      const enterRow = (n) => {
+        for (let x = byId.get(n.parent); x; x = byId.get(x.parent))
+          if (x.props?.focusEnter)
+            return x.id;
+        return null;
+      };
       // (not a banner's menu: the tab bar's last stop, reached by the tab keys)
       const wanted = all.filter((n) => FOCUS_KINDS.has(n.kind) && !n.props?.disabled && !n.props?.banner
         && (options?.focusKeyOnly !== true || typeof n.props?.focusKey === "string"));
@@ -534,7 +542,9 @@
         if (at() === target)   // (else a way went elsewhere this time: the walk goes on from there)
           go(open(target)[0]);
       }
-      return { reached: wanted.filter((n) => seen.has(n.id)), missed: wanted.filter((n) => !seen.has(n.id)) };
+      const rows = new Set([...seen].map((id) => byId.get(id)).filter(Boolean).map(enterRow).filter((id) => id !== null));
+      const got = (n) => seen.has(n.id) || rows.has(enterRow(n));
+      return { reached: wanted.filter(got), missed: wanted.filter((n) => !got(n)) };
     };
     let debugKey = null;   // (the Open debug page key the test set, game.ui.setDebugKey)
     const uiDebug = (mod) => {
