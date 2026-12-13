@@ -372,6 +372,7 @@ static inline double ms_between(Clock::time_point a, Clock::time_point b) {
 #include "cut/warm_programs_index.inc"
 } // namespace prod_index
 
+using prod_index::programs_retry_deferred;
 #include "cut/warm_graphics_pipeline.inc"
 
 
