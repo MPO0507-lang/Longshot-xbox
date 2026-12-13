@@ -246,6 +246,17 @@ impl Services {
             .map(|e| e.name.to_owned())
     }
 
+    /// Whether a mod's content declared an item or actor of this game name (`Obj_M37444242_Rupee7`): its content is in
+    /// the game this session.
+    #[must_use]
+    pub(crate) fn content_declares(&self, name: &str) -> bool {
+        let s = self.content.borrow();
+        s.added.values().any(|c| {
+            c.entries()
+                .any(|e| matches!(e.kind, content::plan::Kind::Item | content::plan::Kind::Actor) && e.name == name)
+        })
+    }
+
     fn declare(&self, kind: &str, def: &str) -> ApiResult<String> {
         let mut s = self.content.borrow_mut();
         let Some((_, c)) = s.running.as_mut() else {
@@ -463,6 +474,24 @@ impl ContentReadApi for Services {
         let job =
             ReadJob::MapName { language: language(options)?, map: map.to_owned(), tags: options.tags == Some(true) };
         self.read_enqueue(job, promise, resolve::content_read_map_name)
+    }
+
+    fn map_frame(&self, _cx: &mut CallCx<'_>, map: &str, promise: Promise) -> ApiResult<()> {
+        if !word_ok(map, 63, true) {
+            return Err(ApiError::argument(
+                "a map's name is 1 to 63 letters, digits and _, as state().map names it: KokiriForest_Child",
+            ));
+        }
+        self.read_enqueue(ReadJob::MapFrame { map: map.to_owned() }, promise, resolve::content_read_map_frame)
+    }
+
+    fn map_param(&self, _cx: &mut CallCx<'_>, page: &str, promise: Promise) -> ApiResult<()> {
+        if !word_ok(page, 63, true) {
+            return Err(ApiError::argument(
+                "a map page is a map's name, 1 to 63 letters, digits and _: KokiriForest_Child, InsideTheDekuTree",
+            ));
+        }
+        self.read_enqueue(ReadJob::MapParam { page: page.to_owned() }, promise, resolve::content_read_map_param)
     }
 
     fn component(&self, cx: &mut CallCx<'_>, actor: &str, name: &str, promise: Promise) -> ApiResult<()> {

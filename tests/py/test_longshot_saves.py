@@ -2,6 +2,7 @@
 # backups, the guards, and the Hookshot import's checks. Temp folders and made-up saves only.
 from tests.py.support import ROOT, load
 import contextlib
+import functools
 import io
 import os
 from pathlib import Path
@@ -51,6 +52,10 @@ class Case(unittest.TestCase):
                                            "APPDATA": str(self.appdata), "LOCALAPPDATA": str(self.localappdata)})
         env.start()
         self.addCleanup(env.stop)
+        # (the folders are laid out as on Linux, on every system: a test of the Windows ones patches WINDOWS itself)
+        linux = mock.patch.object(saves, "WINDOWS", False)
+        linux.start()
+        self.addCleanup(linux.stop)
         idle = mock.patch.object(saves, "running_games", return_value=[])
         self.running = idle.start()
         self.addCleanup(idle.stop)
@@ -756,6 +761,7 @@ class Hookshot(Case):
         self.assertIn("close Hookshot first", err)
         self.assertEqual(tree(self.hs), before)
 
+@functools.lru_cache(maxsize=None)   # (bytes: every test may share one)
 def picture_jpeg(width, height):
     grey = saves.grey_jpeg(width, height)
     head = grey[:grey.index(b"\xff\xda") + 14]

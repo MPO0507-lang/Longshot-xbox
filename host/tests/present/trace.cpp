@@ -58,6 +58,7 @@ static void hos_log(const char*, ...) {}
 static uint64_t hos_ticks(void) { return 0; }
 #include "cut/trace_pacing_type.inc"
 static ViPacing fps_refresh(void) { return {60, 0, 0, 0, 0}; }
+static void hos_vi_game_pause_notice(void) {}   // (the renderer told the game's pause: no renderer here)
 #include "cut/trace_vi.inc"
 #include "cut/trace_present.inc"
 #ifdef _WIN32
@@ -135,7 +136,7 @@ static void check_csv(const std::string& text) {
     std::istringstream in(text);
     std::string line;
     std::getline(in, line);
-    CHECK(line == "frame,return_ns,interval_ns,present_begin_ns,renderer_begin_ns,renderer_end_ns,vcore_back_ns");
+    CHECK(no_cr(line) == "frame,return_ns,interval_ns,present_begin_ns,renderer_begin_ns,renderer_end_ns,vcore_back_ns");
     const long long interval[] = {0, 16666667, 50000000, 8000000000LL, 16666667};
     int i = 0;
     for (; std::getline(in, line) && i < 5; i++) {

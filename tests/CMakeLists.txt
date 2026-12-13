@@ -52,6 +52,8 @@ set(LS_VULKAN_HEADERS "" CACHE PATH "Vulkan headers' include folder")
 set(LS_SPIRV_HEADERS "" CACHE PATH "SPIR-V headers' include folder")
 set(LS_GLSLANG "" CACHE FILEPATH "glslangValidator")
 set(LS_SPIRV_VAL "" CACHE FILEPATH "spirv-val")
+# (every check's environment: tests/support/ls_paths.h reads them; tests/test.py gives the mutants the same)
+set(ls_paths_env "LS_REPO=${REPO}" "LS_BUILD=${CMAKE_BINARY_DIR}" "LS_SPIRV_VAL=${LS_SPIRV_VAL}" "LS_GLSLANG=${LS_GLSLANG}")
 foreach(t vulkan_headers spirv_headers glslang spirv_val)
   string(TOUPPER "LS_${t}" v)
   if(${v})
@@ -109,10 +111,10 @@ endif()
 include("${CMAKE_BINARY_DIR}/cuts.cmake")
 
 # ---- shared libraries every check links instead of compiling again ----
-add_library(ls_doctest_main STATIC support/doctest_main.cpp)
+add_library(ls_doctest_main STATIC support/doctest_main.cpp support/env_windows.cpp)
 target_include_directories(ls_doctest_main PUBLIC support "${REPO}/third_party/doctest")
 target_compile_options(ls_doctest_main PRIVATE -O1 -w)
-add_library(ls_doctest_impl STATIC support/doctest_impl.cpp)   # (doctest without main: self_run.h's checks)
+add_library(ls_doctest_impl STATIC support/doctest_impl.cpp support/env_windows.cpp support/self_run_windows.cpp)   # (doctest without main: self_run.h's checks)
 target_include_directories(ls_doctest_impl PUBLIC support "${REPO}/third_party/doctest")
 target_compile_options(ls_doctest_impl PRIVATE -O1 -w)
 
@@ -158,8 +160,8 @@ endif()
 # ---- the precompiled headers: ls_pch_doctest for doctest checks, ls_pch_std for NO_DOCTEST ones (a check of its own
 # harness may name its own CHECK). They define nothing: clang takes a check's extra -D beside a PCH, never one less.
 # One pair per -O level a check uses. A check whose FLAGS or DEFINES change what a PCH may serve (-std=, any -f..
-# such as -fsanitize or -fwrapv, NDEBUG, _GLIBCXX_..) or whose sources are all C gets none (ls_test). ccache: the PCH is built with
-# -fno-pch-timestamp; ccache needs sloppiness pch_defines,time_macros,include_file_mtime,include_file_ctime ----
+# such as -fsanitize or -fwrapv, NDEBUG, _GLIBCXX_..) or whose sources are all C gets none (ls_test). ccache: the PCH itself is
+# never cached (its absolute paths), built with -fno-pch-timestamp; its users need sloppiness pch_defines,time_macros,include_file_mtime,include_file_ctime ----
 if(LS_PCH)
   set(LS_PCH_HEADERS <algorithm> <array> <atomic> <chrono> <cmath> <condition_variable> <cstdarg> <cstddef> <cstdint>
       <cstdio> <cstdlib> <cstring> <deque> <filesystem> <fstream> <functional> <initializer_list> <iterator> <map>
@@ -180,9 +182,14 @@ function(ls_pch_target kind opt out)
     endif()
     add_library(${t} OBJECT "${CMAKE_BINARY_DIR}/pch/pch.cpp")
     target_compile_options(${t} PRIVATE ${opt})
-    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")   # (the same PCH bytes every build: ccache can hit)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")   # (the same PCH bytes every build: the checks using it can hit)
       target_compile_options(${t} PRIVATE "SHELL:-Xclang -fno-pch-timestamp")
     endif()
+    # (never through ccache: a .pch holds its inputs' absolute paths, and CCACHE_BASEDIR makes a .pch built in a checkout
+    # at another path (another runner's) a hit, which clang then refuses: "malformed or corrupted AST file". The checks
+    # that use it still go through ccache, which hashes the .pch's bytes, so a check compiled against another path's
+    # .pch is a miss, never served)
+    set_target_properties(${t} PROPERTIES CXX_COMPILER_LAUNCHER "" C_COMPILER_LAUNCHER "")
     target_precompile_headers(${t} PRIVATE ${h})
     if(LS_PCH_CODEGEN)   # (the PCH's own object: clang compiles the .pch file itself)
       target_compile_options(${t} PRIVATE -fpch-codegen)
@@ -387,8 +394,9 @@ function(ls_test id)
     if(LS_VULKAN_HEADERS)
       target_include_directories(${target} SYSTEM PRIVATE "${LS_VULKAN_HEADERS}")
     endif()
-    target_compile_definitions(${target} PRIVATE ${defs} "LS_REPO=\"${REPO}\"" "LS_BUILD=\"${CMAKE_BINARY_DIR}\""
-                               "LS_SPIRV_VAL=\"${LS_SPIRV_VAL}\"" "LS_GLSLANG=\"${LS_GLSLANG}\"")
+    # (the checkout, the build folder and the shader tools reach a check through its environment (ls_paths.h), never its
+    # compile line: an absolute path there kept ccache from hitting in a checkout at another path, CI's other runners)
+    target_compile_definitions(${target} PRIVATE ${defs})
     if(T_WARN)
       target_compile_options(${target} PRIVATE ${test_opt} -Wall -Wextra -Werror "-Wno-#warnings" ${T_FLAGS})
     else()
@@ -441,7 +449,7 @@ function(ls_test id)
       # judges SKIP_REGULAR_EXPRESSION ahead of the exit status and FAIL_REGULAR_EXPRESSION: a SKIP: line hides every
       # failure of the run, so a check that goes on after a partial skip prints NOTE: instead. test.py --strict fails
       # on a skip not labelled may_skip; a gpu check with LS_GPU=1 never skips: it prints UNAVAILABLE: and fails)
-      set_tests_properties(${id} PROPERTIES LABELS "${labels}" ENVIRONMENT "LS_REPO=${REPO};${T_ENV}"
+      set_tests_properties(${id} PROPERTIES LABELS "${labels}" ENVIRONMENT "${ls_paths_env};${T_ENV}"
                            SKIP_REGULAR_EXPRESSION "(^|\n)SKIP:")
       if(T_TIMEOUT)
         set_tests_properties(${id} PROPERTIES TIMEOUT ${T_TIMEOUT})

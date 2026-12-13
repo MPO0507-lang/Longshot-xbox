@@ -47,6 +47,7 @@ pub fn source_mods_whole(cache: &Path, profile: &Path, log: &mut dyn FnMut(Strin
         profile_dir: Some(profile.to_path_buf()),
         game_input: None,
         version_dir: None,
+        release: crate::sources::carried_version(),
         cache_dir: cache.to_path_buf(),
         output: modtool::OutputMode::Text,
         play: &play,
@@ -160,10 +161,10 @@ impl GameFiles for ReadStage {
                 }
                 let (done, kept) = romfs::index_or_keep(&n, t, staging, &mut |_| {})?;
                 if kept {
-                    r.log("romfs: the index is of this .nup, made by these rules: kept");
+                    r.log("romfs: the index is of this package, made by these rules: kept");
                 }
                 let index = romfs::Index::open(&staging.join(romfs::INDEX_FILE))?;
-                checks::check_game_romfs(&checks::Romfs::Index(&index), &format!("Your .nup file {}", p.display()))?;
+                checks::check_game_romfs(&checks::Romfs::Index(&index), &format!("Your game file {}", p.display()))?;
                 let note = staging.join(checks::DAMAGED_NOTE);
                 // (an earlier build's from a dump read in place: the index is what the game reads now)
                 fsx::remove_file(&staging.join(ROMFS_NOTE))?;
@@ -371,7 +372,7 @@ pub fn read_exefs_of(
                     read.title = Some(name);
                 }
                 Ok(None) => {}
-                Err(e) => r.log(format!("the game's name and icon could not be read from the .nup ({e})")),
+                Err(e) => r.log(format!("the game's name and icon could not be read from the package ({e})")),
             }
         }
         GameSource::Folder { exefs: from, .. } => {

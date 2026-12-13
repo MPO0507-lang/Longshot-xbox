@@ -10,6 +10,7 @@ use core::ffi::c_void;
 use game_core::actors::{LightTable, WriteTable};
 use game_core::anim::{OpTable, RateTable};
 use game_core::attach::BindTable;
+use game_core::materials::MaterialTable;
 use game_core::pose::{HoldTable, PoseTable};
 use game_core::queries::AnswerTable;
 use game_core::rewards::{BottleTable, GiftTable, PriceTable, RewardTable};
@@ -143,6 +144,19 @@ pub unsafe extern "C" fn hos_rewards_drop(_c: *mut Ctx, t: *const c_void, drop: 
     }
 }
 
+/// `rewards.content`: what a placement's actor makes (a game chest's item), by the reward of its place.
+///
+/// # Safety
+///
+/// `t` is null or the [`RewardTable`] `game-core` published for this site, kept alive while the site can hold it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn hos_rewards_content(_c: *mut Ctx, t: *const c_void, node: u64, frame: u64) {
+    // SAFETY: the site hands the published rewards.drop table.
+    if let Some(t) = unsafe { table::<RewardTable>(t) } {
+        game_core::rewards::content(t, node, frame);
+    }
+}
+
 /// `rewards.gift`: what an event gives.
 ///
 /// # Safety
@@ -156,10 +170,20 @@ pub unsafe extern "C" fn hos_rewards_gift(_c: *mut Ctx, t: *const c_void, frame:
     }
 }
 
-/// `rewards.giftCount`: the count of the gift `rewards.gift` wrote for this frame (the table is not read).
+/// `rewards.giftCount`: the count of the gift `rewards.gift` wrote for this frame (the table is not read); a dungeon's
+/// item by Longshot's name `rewards.gift` found is given here, when the action gives.
+///
+/// # Safety
+///
+/// `c` is null or the calling site's own live context.
 #[unsafe(no_mangle)]
-pub extern "C" fn hos_rewards_gift_count(_c: *mut Ctx, _t: *const c_void, frame: u64, count: u32) -> u32 {
-    game_core::rewards::gift_count(frame, count)
+pub unsafe extern "C" fn hos_rewards_gift_count(c: *mut Ctx, _t: *const c_void, frame: u64, count: u32) -> u32 {
+    // SAFETY: the site hands its guest context (the named dungeon's flags are given by the game's flag setters, called
+    // on this thread).
+    match unsafe { GuestCtx::from_raw(c) } {
+        Some(mut g) => game_core::rewards::gift_count_with(&mut g, frame, count),
+        None => game_core::rewards::gift_count(frame, count),
+    }
 }
 
 /// `actors.write`: the mods' pending writes to this actor, made the game's own way on this thread.
@@ -211,6 +235,37 @@ pub unsafe extern "C" fn hos_anim_advance(_c: *mut Ctx, t: *const c_void, contro
     // SAFETY: the site hands the published actors.animRates table.
     if let Some(t) = unsafe { table::<RateTable>(t) } {
         game_core::anim::site_advance(t, controller);
+    }
+}
+
+/// `actors.material`: the materials of this actor's model the mods hide, held hidden or given back, at the entry of its
+/// frame.
+///
+/// # Safety
+///
+/// `t` is null or the [`MaterialTable`] `game-core` published for this site, kept alive while the site can hold it; `c`
+/// is null or the calling site's own live context.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn hos_actor_materials(c: *mut Ctx, t: *const c_void, actor: u64) {
+    // SAFETY: the site hands the published actors.materials table, and its own live context.
+    let (Some(t), Some(mut g)) = (unsafe { table::<MaterialTable>(t) }, unsafe { GuestCtx::from_raw(c) }) else {
+        return;
+    };
+    game_core::materials::site_materials(&mut g, t, actor);
+}
+
+/// `actors.materialSet`: a model unit's material about to be set by its own setter, the game's own change noted; the
+/// value to set (a material a mod holds stays hidden).
+///
+/// # Safety
+///
+/// `t` is null or the [`MaterialTable`] `game-core` published for this site, kept alive while the site can hold it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn hos_material_set(_c: *mut Ctx, t: *const c_void, unit: u64, index: u32, shown: u32) -> u32 {
+    // SAFETY: the site hands the published actors.materials table.
+    match unsafe { table::<MaterialTable>(t) } {
+        Some(t) => u32::from(game_core::materials::site_set(t, unit, index, shown & 1 != 0)),
+        None => shown,
     }
 }
 

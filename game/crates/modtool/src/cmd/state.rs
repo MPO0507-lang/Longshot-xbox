@@ -268,7 +268,7 @@ pub(crate) fn installed_document(cx: &BuilderCx<'_>, profile: Option<PathBuf>, e
     for v in &mut mods {
         let entry = entries.iter().find(|e| e["id"] == v["id"]);
         v["in_profile"] = entry.is_some().into();
-        for k in ["sha256", "source", "pinned", "update", "path"] {
+        for k in ["sha256", "source", "pinned", "update", "held", "beta", "path"] {
             v[k] = entry.map_or(Value::Null, |e| e[k].clone());
         }
         listing(&st, v);
@@ -290,7 +290,7 @@ pub(crate) fn installed_document(cx: &BuilderCx<'_>, profile: Option<PathBuf>, e
             "load_order": null, "manifest": null, "manifest_problem": null, "code_hash": null, "trust": null,
             "warning": null, "build": null, "content": null, "in_profile": true,
         });
-        for k in ["sha256", "source", "pinned", "update", "path"] {
+        for k in ["sha256", "source", "pinned", "update", "held", "beta", "path"] {
             v[k] = e[k].clone();
         }
         listing(&st, &mut v);
@@ -387,10 +387,20 @@ pub(crate) fn installed(cx: &BuilderCx<'_>, out: &mut Out) -> Result<()> {
     for m in r["mods"].as_array().into_iter().flatten() {
         let on = if m["on"] == true { "" } else { " [off]" };
         let pinned = if m["pinned"].is_string() { " [pinned]" } else { "" };
-        let up = m["update"]["version"].as_str().map(|v| format!(" (update: {v})")).unwrap_or_default();
+        let beta = if m["beta"] == true { " [betas]" } else { "" };
+        let up = if m["update"].is_object() {
+            format!(" (update: {})", crate::cmd::install::marked(&m["update"]))
+        } else {
+            String::new()
+        };
+        let held = m["held"]["why"].as_str().map(|w| format!(" (held back: {w})")).unwrap_or_default();
         let state = m["state"].as_str().unwrap_or_default();
         let ver = m["version"].as_str().unwrap_or("-");
-        out.line(format!("{} {ver}{on}{pinned}{up}: {state}{}", m["id"].as_str().unwrap_or_default(), why_of(m)));
+        out.line(format!(
+            "{} {ver}{on}{pinned}{beta}{up}{held}: {state}{}",
+            m["id"].as_str().unwrap_or_default(),
+            why_of(m)
+        ));
     }
     out.result(r);
     Ok(())
@@ -551,7 +561,7 @@ pub(crate) fn languages_document(st: &ModsState) -> Value {
 
 /// The profile's settings' `game_language`, as written (`settings/settings.toml`'s, else an older `settings.ini`'s).
 fn chosen_language(profile: &Path) -> Option<String> {
-    let dir = profile.join(launcher_profile::SETTINGS_DIR);
+    let dir = crate::packs::parent(profile).unwrap_or(profile).join(launcher_profile::SETTINGS_DIR);
     for name in ["settings.toml", "settings.ini"] {
         let Ok(text) = std::fs::read_to_string(dir.join(name)) else { continue };
         let found = text.lines().rev().find_map(|l| {
@@ -616,16 +626,30 @@ fn user_dir(get: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
 
 /// The mods' stores as the game opens them for the profile (`longshot_game::runtime::services_config`):
 /// `<user>/modstore`, the profile's scope named by its `profile.json`'s path, the save stores under its `saves/`.
-fn storage(user: &Path, profile: Option<&Path>, disk: Arc<dyn Disk>) -> Storage {
-    Storage::new(StorageConfig {
+fn storage_config(user: &Path, profile: Option<&Path>, disk: Arc<dyn Disk>) -> StorageConfig {
+    let pack = profile.filter(|p| crate::packs::parent(p).is_some());
+    StorageConfig {
         disk,
-        root: user.join("modstore"),
+        root: pack.unwrap_or(user).join("modstore"),
         save_root: profile.map(|p| p.join(profile_mods::SAVES).join("modstore")),
         save_profile: None,
-        mods_list: profile.map(|p| p.join(profile_mods::FILE).to_string_lossy().into_owned()),
+        mods_list: profile
+            .filter(|_| pack.is_none())
+            .map(|p| p.join(profile_mods::FILE).to_string_lossy().into_owned()),
         save_user: Box::new(|| None),
-    })
+    }
 }
+
+fn default_user(profile: Option<&Path>, game_dir: &Path) -> PathBuf {
+    if let Some(data) = build_core::portable::own_data() {
+        profile.unwrap_or(&data).join("user")
+    } else {
+        user_dir(|k| std::env::var(k).ok()).unwrap_or_else(|| game_dir.join("user"))
+    }
+}
+
+mod pack_settings;
+pub(crate) use pack_settings::{copy_profile_settings, pack_presets};
 
 /// One `--set` value: JSON text (`true`, `3`, `"#ff0000"`, `{"key": "F1", "pad": null}`), else the text itself as a
 /// string.
@@ -668,15 +692,12 @@ pub(crate) fn settings(rest: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) -> 
     let profile = st.places.profile.clone();
     let user = match a.value("--user") {
         Some(u) => PathBuf::from(u),
-        // (a portable launcher's: the profile's user/, as build_core::user_folder chooses it)
-        None => match build_core::portable::own_data() {
-            Some(data) => profile.clone().unwrap_or(data).join("user"),
-            None => user_dir(|k| std::env::var(k).ok()).unwrap_or_else(|| st.places.game_dir.join("user")),
-        },
+        None => default_user(profile.as_deref(), &st.places.game_dir),
     };
     // (a change holds the profile's play lock until it is written: no game starts for the profile meanwhile, whose own
     // settings write would race this one. Held already: the game is running, and changes them itself)
-    let _play = match (writes, profile.as_deref()) {
+    let parent = profile.as_deref().and_then(crate::packs::parent);
+    let _play = match (writes, parent.or(profile.as_deref())) {
         (true, Some(p)) => match build_core::lock::ProfileLock::take(p) {
             Ok(Some(lock)) => Some(lock),
             Ok(None) => {
@@ -692,7 +713,7 @@ pub(crate) fn settings(rest: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) -> 
     };
     let os: Arc<dyn Disk> = Arc::new(OsDisk);
     let disk: Arc<dyn Disk> = if writes { Arc::new(mods_state::FileDisk(os)) } else { Arc::new(ReadOnly(os)) };
-    let mut storage = storage(&user, profile.as_deref(), disk);
+    let mut storage = Storage::new(storage_config(&user, profile.as_deref(), disk));
     // (the Game language row's list goes on with the languages the mods on add, as the game's does)
     if m.settings.iter().any(|s| s.native.codec == api::settings::Codec::Language) {
         api::game_languages::publish(st.loader.game_languages());
@@ -700,11 +721,16 @@ pub(crate) fn settings(rest: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) -> 
     // (a change made under the edit lock of the profile, or of the settings file's folder without one, from before the
     // file is read until it is written: two at once would undo each other's, the second's failed first write taking
     // away the file the first wrote)
+    let _parent = if writes { parent.map(crate::profile::edit_lock).transpose()? } else { None };
     let _lock = match (writes, profile.as_deref(), st.places.options.parent()) {
         (true, Some(p), _) | (true, None, Some(p)) => Some(crate::profile::edit_lock(p)?),
         _ => None,
     };
-    let options = Arc::new(TomlFile::open(&st.places.options, Some(&st.places.options_old)));
+    let mut options = TomlFile::open(&st.places.options, Some(&st.places.options_old));
+    if let (Some(_), Some(dir)) = (parent, profile.as_deref()) {
+        options.pack = Some(api::settings::pack::PackSettings::open(dir));
+    }
+    let options = Arc::new(options);
     let mut service = Settings::new(Arc::clone(&options) as Arc<dyn OptionsFile>, Box::new(|_, _| None));
     let mut changes: Vec<(String, Option<Value>)> = sets.into_iter().map(|(k, v)| (k, Some(v))).collect();
     if a.has("--reset") {

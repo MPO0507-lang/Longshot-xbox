@@ -6,7 +6,7 @@ gen/ folder, the runtime, the guest profile and the caches. How to run it, its s
 
 The builder is one Rust workspace, [`builder/`](../../../builder), and one command, `longshot-builder`. A release ships it as
 one self-contained file per platform, which carries everything it builds with ([below](#what-a-release-carries)).
-Players build through the Longshot Launcher, which runs `longshot-builder build --output json`; no player needs Python. It reads the .nup, lays out the game's image, lifts every guest function to LLVM IR through a typed SSA
+Players build through the Longshot Launcher, which runs `longshot-builder build --output json`; no player needs Python. It reads the .nup or .nx, lays out the game's image, lifts every guest function to LLVM IR through a typed SSA
 mid IR (where its analyses and the [hook sites](hooks.md) live), compiles that IR and the host with the pinned clang,
 and writes the game folder and its assets.
 
@@ -50,7 +50,7 @@ own beside the image, the lift and the compile; nothing reaches the game folder 
 
 ```mermaid
 flowchart TD
-    game[".nup, or a dump folder"] --> exefs["read: the exefs<br/>(work folder: exefs/)"]
+    game[".nup, .nx or a dump folder"] --> exefs["read: the exefs<br/>(work folder: exefs/)"]
     exefs --> image["read: the mods' ExeFS patches, the image<br/>(work folder: image/)"]
     exefs --> romfs["the romfs's index<br/>(kept while .longshot_romfs.json matches)"]
     romfs --> assets["the assets<br/>(work folder: finish/, each by its inputs)"]
@@ -204,6 +204,14 @@ read a share. What the game writes at run time (`cache/`,
 `logs/`, saves) is in [architecture](architecture.md#the-game-folder).
 
 ### The romfs, read in place
+
+An [NXFormat](https://github.com/fab918/nxformat/blob/main/docs/SPEC.md) 0.2 or 0.3 archive needs an executable
+tree with `exefs/main` and `romfs`. The builder picks the newest executable snapshot of the game, skipping DLC.
+Each snapshot is already a complete view. The builder checks the catalog, manifest and block index hashes and
+writes the file's block references and slice checksums into the RomFS index. The game reads the archive in place,
+checking CRC-32C on the 16 KiB slices it reads and decoding compressed blocks individually. The selected NX header
+identifies the archive. Both readers check the two header pages independently and ignore bytes appended after
+the committed generation. After a committed edit or move, rebuild from the archive at its current location.
 
 A .nup already holds every romfs file whole, so the builder copies none of its 26 GB. It writes
 `longshot_romfs.idx` ([format](../../../builder/crates/game-files/src/romfs.rs)): each file's name, its offset and size
@@ -752,8 +760,9 @@ python -I tests/py/test_lifter_semantics.py --cargo cargo --cxx clang++
   (`game_log.rs`, `crash_block.rs`), and the network broker's sockets among them; each `unsafe` block says why it
   holds in a `// SAFETY:` comment above it (one may cover a short run of plain calls).
 - `crates/a64/tests/llvm_mc.rs` checks the decoder against LLVM's disassembler (`llvm-mc -mcpu=cortex-a78c -M
-  no-aliases`) word for word: random words in every encoding group, both must agree on whether each is an instruction
-  and on its text. `LIFTER_WORDS=<n>` sets the words per group (40000 by default; 400000 has been run).
+  no-aliases`; the register-offset loads and stores without `-M no-aliases`, which hides whether an X index, the LSL
+  form, is shifted) word for word: random words in every encoding group, both must agree on whether each is an
+  instruction and on its text. `LIFTER_WORDS=<n>` sets the words per group (40000 by default; 400000 has been run).
 - `tests/py/test_lifter_semantics.py` runs every instruction the semantics cover against Unicorn: random words of every
   integer, memory and system group, each lifted as a function of its own (through the passes too), compiled and run
   from random registers, flags and memory, all compared after; then fixed edge states (SDIV of the most negative number

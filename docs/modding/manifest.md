@@ -133,7 +133,7 @@ a mod naming itself, a default outside its own setting's bounds, and the reserve
 | `runtime` | string | no | none: a content-only mod | `"js"` is the only runtime. Leave it out for a mod that runs no code |
 | `entry` | string | with `runtime`, unless `content` | | The script that starts the mod, a path inside the mod: a TypeScript module (`"src/main.ts"`, `.tsx`, `.mts`), which the game compiles as it loads it, or a JavaScript one (`"main.js"`) |
 | `content` | string | no | none | The mod's content module, a `.ts`, `.tsx`, `.mts`, `.js` or `.mjs` file inside the mod, run once while the game starts to declare what the mod adds ([Content](content.md)). Only with `runtime`, and with `content.add` in `permissions` (or `content.patch`, for a module of [typed patches](content.md#typed-patches) alone). A mod with `content` and no `entry` adds its content and runs no script |
-| `game` | object | no | `{"builds": ["*"]}` | `builds`: `["*"]` for every game build (the stable API), or a list of game build ids (8 to 64 lower-case hex digits) for an unsafe mod tied to them. `"*"` cannot be mixed with ids |
+| `game` | object | no | `{"builds": ["*"]}` | `builds`: `["*"]` for every game build (the stable API), or a list of game build ids (8 to 64 lower-case hex digits, matched by their start: `e0f3ccfa` is the build whose id starts with it) for an unsafe mod tied to them. `"*"` cannot be mixed with ids |
 | `permissions` | array of strings | no | `[]` | What the mod must be granted to be enabled ([Permissions](#permissions)) |
 | `optionalPermissions` | array of strings | no | `[]` | What it may ask for while running. None may also be in `permissions` |
 | `dependencies` | array of strings | no | `[]` | Other mods and the Longshot release ([Dependencies](#dependencies)) |
@@ -179,6 +179,10 @@ longDescription = "DESCRIPTION.md"
   stays as it is for cards. `README.md` is not chosen for it on its own: to use it, name it (`longDescription =
   "README.md"`).
 
+When you [publish on Longshot Mods](submitting.md#3-submit-it), the preview starts with these files.
+Check the shared name and icon before changing them. The short description, Markdown and ordered images
+belong to this version. The first screenshot can show a new feature without changing earlier galleries.
+
 Each picture is at most 4 MiB, each side 16 to 4096 pixels. The manifest is refused for a path that is not inside the
 mod, for a picture listed twice, or for more than 8 `images`; `Longshot.exe mod check` checks the files themselves
 (error `manifest.listing`, naming the key and the file): each is among the files a package ships (not under a folder
@@ -223,8 +227,9 @@ any id: that is how a mod you are making, or one you unpacked by hand, sits. A f
 ## Versions
 
 A mod's `version` is exactly three whole numbers, `major.minor.patch`, each from 0 to 65535, with no leading zeros:
-`1.2.0`, `0.10.3`. Not `1.2`, `01.2.0` or `1.2.0-beta`: there are no pre-release tags; a test build is a lower number
-or a separate id.
+`1.2.0`, `0.10.3`. Not `1.2`, `01.2.0` or `1.2.0-beta`: there are no pre-release tags. A test build is a release of
+its own number that the repository marks a beta ([betas](publishing.md#betas-and-what-a-release-needs)): players get it
+when they ask for the mod's betas. Never ship it as a second id.
 
 Versions compare number by number: `1.10.0` is newer than `1.9.0`, and `2.0.0` is newer than `1.99.99`.
 
@@ -262,7 +267,15 @@ Each entry of `dependencies` is one string, in Factorio's notation:
 Operators: `<`, `<=`, `=`, `>=`, `>`. Without an operator any version will do. Spaces around the prefix and the
 operator are optional: `? ana/minimap >= 1.1.0` and `?ana/minimap>=1.1` are the same.
 
-`longshot` (without an owner) names the Longshot release: `longshot >= 0.9.0`. It takes no prefix.
+`longshot` (without an owner) names the Longshot release: `longshot >= 0.9.0`. It takes no prefix. A Longshot that
+is no release (a nightly, a build of a checkout) counts as newer than every release, so `longshot >= x.y.z` loads on a
+nightly; a `<`, `<=` or `=` on `longshot` does not.
+
+**Prefer `requires` to `longshot >= ...`** when the mod needs an API feature: `requires` is checked against what the
+running build has, a nightly's included, while a release number only says when a feature was first shipped. Keep
+`longshot >= ...` for a fix or a behaviour that no feature names. Either way, an install or an update takes the newest
+release of the mod that loads on the player's Longshot ([betas and what a release
+needs](publishing.md#betas-and-what-a-release-needs)).
 
 Refused, with the field `dependencies`: an id that is not `owner/name`; the mod's own id; the same id twice;
 a version on `!`; a prefix on `longshot`; `==` or any other operator; an operator without a version; a version of four

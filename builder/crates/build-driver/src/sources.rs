@@ -564,6 +564,13 @@ pub fn carried_release(pack: &[u8]) -> Option<(String, String)> {
     }
 }
 
+/// The release this program carries (`v4.1.0`, `nightly-70-...`): none for a developer's build, which carries no
+/// sources.
+#[must_use]
+pub fn carried_version() -> Option<String> {
+    carried_release(embedded()).map(|(release, _)| release)
+}
+
 /// `pack` unpacked into the cache: its tree into `<cache>/sources/<hash>/` with each tool at `tools/<name>/` in it,
 /// hard-linked from `<cache>/tools/<name>-<hash>/`, each folder unpacked only when it is not there already. Two
 /// builders at once each unpack into a folder of their own and the first rename wins; a stopped one leaves a folder
@@ -1809,10 +1816,10 @@ mod tests {
         }
         let _one = serial();
         let d = scratch("rsyncable");
-        // (several times zstd's least block: words of a small alphabet in a pseudo-random order, so it compresses and
-        // its content cuts it)
+        // (several times zstd's least block (eight of RSYNCABLE_ZSTD's 256 KB blocks; each MB is some 0.2 s of zstd -19 a
+        // pack): words of a small alphabet in a pseudo-random order, so it compresses and its content cuts it)
         let mut x = 0x2545_F491u32;
-        let library: Vec<u8> = (0..6 << 20)
+        let library: Vec<u8> = (0..2 << 20)
             .map(|_| {
                 x ^= x << 13;
                 x ^= x >> 17;
