@@ -34,6 +34,7 @@ pub mod media;
 mod moddir;
 pub mod modhook;
 mod mods_state;
+pub mod packs;
 mod progress_ops;
 pub use mods_state::{LoadingMod, loading_mods, trust_from};
 mod native;
@@ -94,6 +95,9 @@ pub const USAGE: &str = "usage: Longshot.exe [--profile DIR] [--output text|json
                                         extracted-assets/ (your game's files: never shipped)
     skeleton --model <ModelProjectName>.<FmdbName> [--out FILE.skeleton.gltf]
                                         a model's skeleton from your own game, to animate against (never ship it)
+    shapes --model <ModelProjectName>.<FmdbName>
+                                        a model's shapes and materials from your own game: the parts a mod can
+                                        hide (keep the list on this PC)
     sites port [folder] --to IMAGE [--from IMAGE] [--write] [--json]
                                         a mod's own sites (sites.toml) found in another game build, --write
                                         adding each one's builds entry (IMAGE: what a lift made of it)
@@ -189,10 +193,12 @@ fn dispatch(command: &str, rest: &[OsString], cx: &BuilderCx<'_>, out: &mut Out)
         "doctor" => cmd::doctor::run_doctor(rest, cx, out),
         "allow" => cmd::allow::run(rest, cx, out),
         "vendor" => cmd::vendor::run(rest, cx, out),
+        "modpack" | "fits" | "version-info" => packs::run(command, rest, cx, out),
         "pack" => cmd::pack::run(rest, cx, out),
         "shaders" => cmd::shaders::run(rest, cx, out),
         "anim" => cmd::anim::run(rest, cx, out),
         "skeleton" => cmd::skeleton::run(rest, cx, out),
+        "shapes" => cmd::shapes::run(rest, cx, out),
         "sites" => cmd::sites::run(rest, cx, out),
         "data" => cmd::data::run(rest, cx, out),
         "asset" => cmd::asset::run(rest, cx, out),

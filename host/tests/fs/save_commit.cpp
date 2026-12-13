@@ -20,13 +20,25 @@ extern "C" {
 extern unsigned char test_guest[];
 extern char test_logs[];
 extern const char* hos_user_dir;
+extern const char* hos_romfs_dir;
+struct HosRomfsFile;
+static bool fail_romfs;
+static size_t marked;
+void hos_mark_written(const void* p, size_t n) {
+  if (p == test_guest + 8192) marked = n;
+}
+int64_t __real_hos_romfs_file_read(HosRomfsFile*, uint64_t, void*, uint64_t);
+int64_t __wrap_hos_romfs_file_read(HosRomfsFile* f, uint64_t off, void* buf, uint64_t n) {
+  const auto got = __real_hos_romfs_file_read(f, off, buf, n);
+  return fail_romfs ? -1 : got;
+}
 extern int test_fail_renames, test_crash_apply, test_fail_journal_move, test_fail_journal_delete, test_committed_deletes,
     test_save_locks, test_save_lock_asked, test_save_lock_got;
 int test_save_lock_event(void);
 void test_hold_save_lock(void);
 void test_release_save_lock(void);
 int test_save_lock_free(void);
-void hos_fs_save_progress(uint32_t* begun, uint32_t* done, int64_t* done_ns);
+int hos_fs_save_progress(uint32_t* begun, uint32_t* done, int64_t* done_ns);
 int hos_fs_save_root(char* out, size_t cap);
 void hos_fs_save_end(void);
 int hos_save_dir_choose(void);
@@ -34,6 +46,8 @@ const char* hos_save_dir_refused(void);
 const char* hos_save_dir_source(void);
 void hos_close_finish(void);
 #define FS_HLES(X)                                                                                                     \
+  X(rom, 8MountRomEPKc) X(counted, 8ReadFileEPmNS0_10FileHandleElPvm)                                                 \
+  X(option, 8ReadFileEPmNS0_10FileHandleElPvmRKNS0_10ReadOptionE)                                                      \
   X(mount, 13MountSaveDataEPKcRKNS_7account3UidE) X(open, 8OpenFileEPNS0_10FileHandleEPKci)                            \
   X(write, 9WriteFileENS0_10FileHandleElPKvmRKNS0_11WriteOptionE) X(resize, 11SetFileSizeENS0_10FileHandleEl)          \
   X(close, 9CloseFileENS0_10FileHandleE) X(read, 8ReadFileENS0_10FileHandleElPvm) X(flush, 9FlushFileENS0_10FileHandleE) \
@@ -134,10 +148,10 @@ struct Fs {
     return n;
   }
 };
-static std::pair<uint32_t, uint32_t> saves() {   // (the latest progress.sav begun, and the latest committed)
+static std::pair<uint32_t, uint32_t> saves(bool writing = false) {
   uint32_t b, d;
   int64_t at;
-  hos_fs_save_progress(&b, &d, &at);
+  CHECK(hos_fs_save_progress(&b, &d, &at) == writing);
   return {b, d};
 }
 static fs::path base() {
@@ -203,6 +217,38 @@ struct Worker {
   }
   ~Worker() { end(); }
 };
+
+TEST_CASE("counted RomFS reads distinguish a failed block from end of file") {
+  Fs f = fresh("romfs-error");
+  f.mount();   // the lock tracking stub identifies save_lock on the first mount
+  f.unmount();
+  const std::string dir = f.root.string();
+  hos_romfs_dir = dir.c_str();
+  wr(f.root / "data.bin", "abc");
+  REQUIRE(f.call(H_rom, {f.put(64, "rom", 4)}) == 0);
+  REQUIRE(f.call(H_open, {1024, f.put(256, "rom:/data.bin", 14), 1}) == 0);
+  uint64_t h, count;
+  memcpy(&h, test_guest + 1024, 8);
+  for (auto op : {H_counted, H_option}) {
+    CHECK(f.call(op, {2048, h, 3, 8192, 2, 0}) == 0);
+    memcpy(&count, test_guest + 2048, 8);
+    CHECK(count == 0);
+    CHECK(f.call(op, {2048, h, 1, 8192, 2, 0}) == 0);
+    memcpy(&count, test_guest + 2048, 8);
+    CHECK(count == 2);
+    marked = 0;
+    fail_romfs = true;   // the index reader returns -1 for a failed NX slice check
+    CHECK(f.call(op, {2048, h, 1, 8192, 2, 0}) == ERROR);
+    fail_romfs = false;
+    CHECK(marked == 2);
+    CHECK(f.said("RomFS read failed"));
+    memcpy(&count, test_guest + 2048, 8);
+    CHECK(count == 0);
+  }
+  f.close(h);
+  f.unmount();
+  hos_romfs_dir = nullptr;
+}
 
 // (the workers are forks of this process)
 TEST_CASE("two processes: one owner of a save at a time, its pending recovery left alone, taken over at its exit") {
@@ -379,9 +425,11 @@ TEST_CASE("(save) a save counts once both its files are written and committed; n
     const uint32_t before = saves().second;
     for (const char* name : {"progress.sav", "caption.sav"}) {
       const uint64_t h = f.open(std::string("slot_00/") + name);
+      saves(!strcmp(name, "progress.sav"));
       if (!strcmp(name, spoiled)) CHECK(limited(2, [&] { return f.write(h, std::string(64, 'N')); }) == ERROR);
       else CHECK(f.write(h, "NEW") == 0);
       f.close(h);
+      saves();
     }
     f.commit();
     CHECK(saves().second == before);   // (the old one restored)
@@ -666,6 +714,46 @@ TEST_CASE("a refused resize, and names the game cannot address, are kept out of 
   u.unmount();
 }
 
+TEST_CASE("a staging file left behind by an earlier run does not fail the Commit") {
+  Fs f = fresh("stale-stage");
+  wr(f.c / "option.sav", "old");
+  wr(f.c / "0.longshot-new", "left behind");   // (no journal: an earlier run died or was cut after staging)
+  f.mount();
+  f.replace("option.sav", "new");
+  CHECK(f.commit() == 0);
+  CHECK(rd(f.c / "option.sav") == "new");
+  CHECK_FALSE(there(f.j));
+  f.unmount();
+}
+
+TEST_CASE("a staging name that is a hard link to another save file leaves that file intact") {
+  Fs f = fresh("stale-stage-link");
+  wr(f.c / "option.sav", "old");
+  wr(f.c / "other.sav", "other save, kept whole");
+  std::error_code ec;
+  fs::create_hard_link(f.c / "other.sav", f.c / "0.longshot-new", ec);
+  if (ec) return;   // (no hard links on this file system)
+  f.mount();
+  f.replace("option.sav", "new");
+  CHECK(f.commit() == 0);
+  CHECK(rd(f.c / "option.sav") == "new");
+  CHECK(rd(f.c / "other.sav") == "other save, kept whole");
+  f.unmount();
+}
+
+TEST_CASE("a folder with contents at a staging name is never deleted") {
+  Fs f = fresh("stale-stage-dir");
+  wr(f.c / "option.sav", "old");
+  fs::create_directories(f.c / "0.longshot-new");
+  wr(f.c / "0.longshot-new/keep", "inside the folder");
+  f.mount();
+  f.replace("option.sav", "new");
+  (void)f.commit();   // (may fail; what matters is that nothing inside the folder is lost)
+  CHECK(rd(f.c / "0.longshot-new/keep") == "inside the folder");
+  CHECK(rd(f.c / "option.sav") == "old");
+  f.unmount();
+}
+
 TEST_CASE("a replay that fails refuses the mount and keeps the journal until recovery") {
   for (const std::string retire : {"move", "delete", "refuse"}) {
     CAPTURE(retire);
@@ -948,6 +1036,7 @@ TEST_CASE("the profile's saves folder the builder names, or its refusal; HOS_SAV
   const std::string refused = "the profile's saves folder profile/saves is not a whole path (a folder from the root, as a launcher gives it)";
   struct { const char *want, *saves, *why, *other; } cases[] = {
       {"ok", "two/saves", nullptr, nullptr}, {"ok", "three/saves", nullptr, "elsewhere"},
+      {"ok", "four/modpacks/local.test/saves", nullptr, "four/saves"},
       {"none", nullptr, nullptr, "gone"}, {"refused", nullptr, refused.c_str(), nullptr}};
   int i = 0;
   for (auto& k : cases) {

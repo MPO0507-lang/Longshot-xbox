@@ -199,7 +199,6 @@ fn the_rows_translations_test_ts_checks_are_the_sources() {
     let menu = menu();
     let texts = [
         "Those of the first controller, from its type and name. XInput alone uses Xbox icons. With no controller, it shows the keyboard's.",
-        "Post-processing",
         "ReShade preset",
         "User preset file",
         "Rescan ReShade presets",
@@ -272,7 +271,7 @@ fn the_rows_translations_test_ts_checks_are_the_sources() {
 fn the_sprint_help_is_translated() {
     let menu = menu();
     let tables = tables();
-    for prefix in ["Toggle for Sprint: On,", "With Sprint On, by default", "Left stick press", "Right stick press"] {
+    for prefix in ["Toggle for Sprint: On,", "With Sprint On, press", "Left stick press", "Right stick press"] {
         let texts: Vec<&String> = menu.iter().filter(|t| t.starts_with(prefix) && !t.contains(r"\n\n")).collect();
         assert_eq!(texts.len(), 1, "{prefix}: {texts:?}");
         for (lang, table) in &tables {

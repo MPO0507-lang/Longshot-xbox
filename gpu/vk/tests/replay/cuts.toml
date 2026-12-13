@@ -552,3 +552,7 @@ parts = [
   { block = "static void wait_rec_seq(uint64_t seq, uint64_t timeout_ns, int* ok) {" },
   { block = "int wait_inner(uint64_t f, uint64_t timeout_ns) {" },
 ]
+
+[[wo_fill.mutant]]
+name = "small clear missing from timeline"
+replace = [["if (in_stream) u8_writes_note_gpu(at, k);", "if (in_stream) {}"]]
