@@ -3,7 +3,7 @@
 // (longshot, #1449) A fragment-stage scroll's motion (dlss_scroll.vert; vk_temporal.h CaptureScroll). The surface is not in
 // the scene's depth as dlss_capture.frag's test wants it (it is drawn after the solid scene, or in the lit pass's own depth
 // target): a pixel is the surface's where the surface is not behind the scene's depth (within pc.tolerance steps; the
-// game's depth is 0 at the near plane), and something in front of it keeps its own. The motion
+// game's depth is 0 at the near plane), as dlss_flow.frag's water, and something in front of it keeps its own. The motion
 // is the surface's, from where it is now to where it was, plus the texture's slide on it: the game looks the texture up
 // at UV + clock x speed, so the texel now at a surface point was, the frame before, at the point whose UV is pc.step
 // further on (the clock's step x the speed), and that step is turned into pixels through the inverse of the UV's screen

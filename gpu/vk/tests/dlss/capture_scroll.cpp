@@ -5,6 +5,7 @@
 // Also the push constants of shaders/dlss_scroll.vert and .frag against ScrollPush, and the capture's strides.
 #include "check.h"
 #include "source_text.h"
+#include "capture_push.h"
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -65,30 +66,6 @@ TEST_CASE("a scroll that does not slide says so, and its step is 0") {
     }
 }
 
-// The declarations of a block, comments off: "uint a;  // x\n vec2 b;" -> {"uint a", "vec2 b"}
-static std::vector<std::string> declarations(const std::string& text, const std::string& start, const std::string& end) {
-    const size_t from = src_at(text, start);
-    if (from == std::string::npos) return {};
-    std::string body = text.substr(from + start.size());
-    body = body.substr(0, body.find(end));
-    std::vector<std::string> out;
-    std::string decl;
-    for (size_t i = 0; i <= body.size(); i++) {
-        if (i + 1 < body.size() && body[i] == '/' && body[i + 1] == '/') {
-            i = body.find('\n', i);
-            if (i == std::string::npos) break;
-        }
-        if (i < body.size() && body[i] != ';') {
-            decl += body[i];
-            continue;
-        }
-        const size_t a = decl.find_first_not_of(" \t\r\n"), b = decl.find_last_not_of(" \t\r\n");
-        if (a != std::string::npos) out.push_back(decl.substr(a, b + 1 - a));
-        decl.clear();
-    }
-    return out;
-}
-
 TEST_CASE("the scroll shaders' push constants are ScrollPush's, and each capture is read at the stride it was taken at") {
     // (std430: the two addresses, then a vec2 at 16, two uints, and the step, a vec2, at 32)
     CHECK(offsetof(ScrollPush, now) == 0u);
@@ -117,12 +94,13 @@ TEST_CASE("the scroll shaders' push constants are ScrollPush's, and each capture
     const size_t room = chain.find("if (s.captures.size() >= 4096 || s.arena_used + bytes > kCaptureArena) return false;", take);
     CHECK((stale != std::string::npos && room != std::string::npos && stale < room));
     CHECK(src_has(chain, "s.captures.clear(), s.arena_used = 0, s.captures_frame = frame;"));
-    // the strides: 16 bytes a corner (its position), 32 with a scroll's UV; the draw asks for the room and the capture's
-    // size with the same numbers, and each shader steps through its corners by them
+    // the strides: 16 bytes a corner (its position), 64 with a flow map's three UVs, 32 with a scroll's UV; the draw asks
+    // for the room and the capture's size with the same numbers, and each shader steps through its corners by them
     const std::string draw = read_repo_file("gpu/vk/vk_draw.cpp");
-    CHECK(src_has(draw, "is_scroll ? 32 : 16, is_scroll ? &scroll : nullptr)"));
-    CHECK(src_has(draw, "(VkDeviceSize)corners * (extra == 1 ? 32 : 16)"));
-    CHECK(src_has(chain, "(stride != 16 && stride != 32)"));
+    CHECK(src_has(draw, "is_flow ? 64 : is_scroll ? 32 : 16, is_flow ? &flow : nullptr,"));
+    CHECK(src_has(draw, "(VkDeviceSize)corners * (extra == 1 ? 64 : extra == 2 ? 32 : 16)"));
+    CHECK(src_has(chain, "(stride != 16 && stride != 32 && stride != 64)"));
     CHECK(src_has(read_repo_file("gpu/vk/shaders/dlss_capture.vert"), "Clips(pc.now).c[gl_VertexIndex]"));
+    CHECK(src_has(read_repo_file("gpu/vk/shaders/dlss_flow.vert"), "const uint at = uint(gl_VertexIndex) * 4u;"));
     CHECK(src_has(read_repo_file("gpu/vk/shaders/dlss_scroll.vert"), "const uint at = uint(gl_VertexIndex) * 2u;"));
 }

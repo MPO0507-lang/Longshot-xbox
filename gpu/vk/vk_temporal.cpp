@@ -101,6 +101,8 @@
 #include "shaders/dlss_actor_vert_spv.h"
 #include "shaders/dlss_capture_frag_spv.h"
 #include "shaders/dlss_capture_vert_spv.h"
+#include "shaders/dlss_flow_frag_spv.h"
+#include "shaders/dlss_flow_vert_spv.h"
 #include "shaders/dlss_scroll_frag_spv.h"
 #include "shaders/dlss_scroll_vert_spv.h"
 #include "shaders/dlss_out_comp_spv.h"
@@ -362,8 +364,10 @@ struct State {
     struct Capture {
         uint64_t key = 0;              // (dlss_actor::key: the model and its n-th draw in the frame)
         uint32_t at = 0, corners = 0;  // (bytes into the arena; corners x stride bytes)
-        uint32_t stride = 16;          // (32 for a scroll: the position, UV6)
+        uint32_t stride = 16;          // (64 for a flow-map water: the position, UV6, UV8, UV10; 32 for a scroll: the position, UV6)
         const Texture* depth = nullptr;
+        bool flow = false;             // (a flow-map water's: CaptureFlow's values in fl)
+        CaptureFlow fl;
         bool scroll = false;           // (a fragment-stage scroll's: CaptureScroll's values in sc)
         CaptureScroll sc;
     };
@@ -385,8 +389,22 @@ struct State {
     bool arenas_tried = false;
     VkPipeline capture = VK_NULL_HANDLE;
     bool capture_tried = false;
+    // (a flow-map water's motion: its own set layout (the cameras' block, the scene's depth, the flow map, the foam mask,
+    // the light's two pictures) and pipeline)
+    VkDescriptorSetLayout flow_set = VK_NULL_HANDLE;
+    VkPipelineLayout flow_layout = VK_NULL_HANDLE;
+    VkPipeline flow = VK_NULL_HANDLE;
+    bool flow_tried = false;
     VkPipeline scroll = VK_NULL_HANDLE;   // (a fragment-stage scroll's motion: actor motion's layout)
     bool scroll_tried = false;
+    uint64_t flow_drawn = 0;
+    // (a flow-map water's light, temporal_flow_under and temporal_flow_over: the scene's colour before the water's
+    // draws and after them, a quarter of its size, the frame each was kept in, and the target they are of)
+    Image flow_under, flow_over;
+    uint64_t flow_under_frame = 0, flow_over_frame = 0;
+    Texture* flow_tex = nullptr;
+    uint32_t flow_level = 0, flow_layer = 0;
+    uint64_t flow_gen = 0;
     uint64_t capture_taken = 0, capture_drawn = 0, capture_frames = 0;   // (counts for the log line every kCaptureTell frames)
     uint64_t capture_stale = 0;   // (... and the captures of frames with no upscale, dropped at the next frame's first)
     // (since the last status line: the poses taken as their draws read them, and those copied from the game's memory at the
@@ -732,8 +750,9 @@ bool make_actor_pipeline() {
     return ok;
 }
 
-/// A pipeline of the motion's redraws in the layout given (actor motion's, s.actor_layout): the vertex and fragment stages
-/// given, triangles into the RG16F motion image, no blending, no culling, the viewport and scissor dynamic. False: not made
+/// A pipeline of the motion's redraws in the layout given (actor motion's, s.actor_layout, or the flow's): the vertex and
+/// fragment stages given, triangles into the RG16F motion image, no blending, no culling, the viewport and scissor dynamic.
+/// False: not made
 bool make_motion_redraw(const BuiltinSpv& vert, const BuiltinSpv& frag, VkPipelineLayout layout, VkPipeline* out) {
     IntelDriverGate gate;
     VkShaderModule m[2]{};
@@ -1033,6 +1052,76 @@ bool make_capture_pipeline() {
     return true;
 }
 
+/// A flow-map water's push constants (shaders/dlss_flow.vert and .frag)
+struct FlowPush {
+    uint64_t now = 0, then = 0;   // (the two frames' corners: 64 bytes each, the position, UV6, UV8, UV10)
+    float jitter_then[2]{};
+    uint32_t tolerance = 0;       // (the steps the surface may be behind the scene's depth and still be drawn)
+    float k = 0;                  // (the ripples' step in UV6 a frame per unit of flow: -strength x its phase's step)
+    float foam_k = 0;             // (the foam's step in UV10 a frame per unit of flow, the same way)
+    float foam_phase = 0;         // (the foam's phase now, fract(its rate x the time): where its mask is looked up)
+    float foam_reach = 0;         // (its strength x its scale: the mask's offset per unit of flow and of phase)
+    float foam_scale = 0;         // (its scale; 0: no foam layer, every pixel has the ripples' motion)
+    uint32_t face = 0;            // (CaptureFlow's face: the game's front face and what it culls)
+    float share_lo = 0;           // (the slide's ramp over the surface's share of the pixel's light: none at share_lo,
+    float share_hi = 0;           // all of it at share_hi; share_hi 0: the two pictures are not read, no ramp)
+};
+static_assert(sizeof(FlowPush) == 64, "dlss_flow.vert's push constants");
+
+/// The light rule's ramp (vk_temporal.h temporal_flow_under; shaders/dlss_flow.frag): the surface's share of a pixel's
+/// light under which its slide is not written, and from which all of it is. Measured at Zora's River with frame
+/// generation (2026-12-13, made frames against their game frames): the plants under the water in the sun, where the
+/// bed gives most of the light, are as sharp as with no slide from 0.45; the dark ripples in the shade, where the
+/// surface gives it, keep their slide up to 0.75
+constexpr float kFlowShareLo = 0.45f, kFlowShareHi = 0.55f;
+
+/// Whether a flow-map water's two light pictures can be read for the frame `frame`: both made, and each kept in that
+/// frame. A picture of an earlier frame is another view of the water (the river left the view, or was not drawn after
+/// its first draw): the share from it would be of something else
+static bool flow_light_ready(bool made, uint64_t under_frame, uint64_t over_frame, uint64_t frame) {
+    return made && frame != 0 && under_frame == frame && over_frame == frame;
+}
+
+/// A flow-map layer's phase step from the frame before to this one. The game shows fract(rate x time): the phase moves on
+/// by rate x (the time's step), and a whole cycle is the cross-fade back where it was, so the step is taken modulo one
+/// cycle, the nearer way round (-0.5 to 0.5). The rate is a whole number, so a time that starts again (a cycle of 1)
+/// gives the same step as every frame; a time that stands gives 0
+static float flow_phase_step(float rate, float time_now, float time_then) {
+    const double turns = (double)rate * ((double)time_now - (double)time_then);
+    const double d = turns - std::nearbyint(turns);
+    return std::isfinite(d) ? (float)d : 0.0f;
+}
+
+/// The flow-map water's pipeline, once: its own set (the cameras' block, the scene's depth, the flow map, the foam mask,
+/// the light's two pictures) pushed per draw
+bool make_flow_pipeline() {
+    State& s = st();
+    if (s.flow) return true;
+    if (s.flow_tried || !make_actor_pipeline()) return false;
+    s.flow_tried = true;
+    VkDescriptorSetLayoutBinding b[6]{};
+    b[0] = {0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+    b[1] = {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+    b[2] = {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+    b[3] = {3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+    b[4] = {4, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+    b[5] = {5, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+    VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    li.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
+    li.bindingCount = 6, li.pBindings = b;
+    if (vkCreateDescriptorSetLayout(dev.device, &li, nullptr, &s.flow_set) != VK_SUCCESS) return false;
+    const VkPushConstantRange pr{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(FlowPush)};
+    VkPipelineLayoutCreateInfo pi{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    pi.setLayoutCount = 1, pi.pSetLayouts = &s.flow_set, pi.pushConstantRangeCount = 1, pi.pPushConstantRanges = &pr;
+    if (vkCreatePipelineLayout(dev.device, &pi, nullptr, &s.flow_layout) != VK_SUCCESS) return false;
+    if (!make_motion_redraw(BUILTIN_SPV(DLSS_FLOW_VERT_SPV), BUILTIN_SPV(DLSS_FLOW_FRAG_SPV), s.flow_layout, &s.flow)) {
+        s.flow = VK_NULL_HANDLE;
+        logf("vk: upscaler: the flow-map water's motion pipeline was not made: its surface keeps the motion under it");
+        return false;
+    }
+    return true;
+}
+
 /// A fragment-stage scroll's push constants (shaders/dlss_scroll.vert and .frag)
 struct ScrollPush {
     uint64_t now = 0, then = 0;   // (the two frames' corners: 32 bytes each, the position and the UV)
@@ -1120,11 +1209,19 @@ int capture_motion(VkCommandBuffer cmd, const Camera& cam, uint32_t rw, uint32_t
         settings_start().dlss_actor_tolerance > 0 ? (uint32_t)(settings_start().dlss_actor_tolerance - 1) : 64u;
     std::vector<CapturePush> draws;
     std::vector<uint32_t> counts;
+    struct FlowDraw {
+        FlowPush push;
+        VkDescriptorImageInfo map, foam;
+        uint32_t count;
+    };
+    std::vector<FlowDraw> flows;
     struct ScrollDraw {
         ScrollPush push;
         uint32_t count;
     };
     std::vector<ScrollDraw> scrolls;
+    // (a flow-map water's light: its two pictures, temporal_flow_under's and temporal_flow_over's)
+    const bool light = flow_light_ready(s.flow_under.view && s.flow_over.view, s.flow_under_frame, s.flow_over_frame, now.frame);
     for (const auto& c : now.captures) {
         // (a capture into another depth target than the scene's is another view's, but for a scroll's: the game's lit pass
         // draws the scene again into a depth target object of its own, and a scrolled surface drawn there (the falls' sheet)
@@ -1143,6 +1240,38 @@ int capture_motion(VkCommandBuffer cmd, const Camera& cam, uint32_t rw, uint32_t
             scrolls.push_back(sd);
             continue;
         }
+        if (c.flow) {   // (a flow-map water: the surface's motion and its ripples' slide, shaders/dlss_flow.frag)
+            FlowDraw f{};
+            f.push.now = at_now, f.push.then = at_then;
+            f.push.jitter_then[0] = then.jitter[0], f.push.jitter_then[1] = then.jitter[1];
+            f.push.tolerance = tolerance;
+            // (each layer's phase step since the frame before: flow_phase_step)
+            const float then_time = it->second->fl.time;
+            const float dphase = flow_phase_step(c.fl.rate, c.fl.time, then_time);
+            f.push.k = -c.fl.strength * dphase;
+            f.push.face = c.fl.face;
+            float dfoam = 0.0f;
+            if (c.fl.foam.imageView) {   // (the foam layer: its own step, and where its mask is looked up now)
+                dfoam = flow_phase_step(c.fl.foam_rate, c.fl.time, then_time);
+                f.push.foam_k = -c.fl.foam_strength * dfoam;
+                const double turns = (double)c.fl.foam_rate * (double)c.fl.time;
+                f.push.foam_phase = (float)(turns - std::floor(turns));
+                f.push.foam_reach = c.fl.foam_strength * c.fl.foam_scale, f.push.foam_scale = c.fl.foam_scale;
+            }
+            static std::atomic<int> said{0};   // (the step every kCaptureTell frames, 8 lines a run)
+            if (s.capture_frames % kCaptureTell == 1 && said++ < 8)
+                logf("vk: upscaler: motion capture: flow-map water: time step %.7f, rate %.0f, phase step %.4f a frame, k %.5f; "
+                     "its foam: rate %.0f, phase step %.4f, k %.5f",
+                     c.fl.time - then_time, c.fl.rate, dphase, f.push.k, c.fl.foam_rate, dfoam, f.push.foam_k);
+            // (no foam layer: the flow map stands in at its binding, and the shader gives it no weight)
+            f.map = c.fl.map, f.foam = c.fl.foam.imageView ? c.fl.foam : c.fl.map, f.count = c.corners;
+            // (the light rule: the slide by the surface's share of the pixel's light, over the ramp. Without both pictures
+            // of this frame the slide is not written; the shader then reads neither)
+            f.push.share_lo = kFlowShareLo, f.push.share_hi = kFlowShareHi;
+            if (!light) f.push.k = f.push.foam_k = 0.0f, f.push.share_lo = f.push.share_hi = 0.0f;
+            flows.push_back(f);
+            continue;
+        }
         CapturePush p;
         p.now = at_now, p.then = at_then;
         p.jitter_then[0] = then.jitter[0], p.jitter_then[1] = then.jitter[1];
@@ -1150,8 +1279,9 @@ int capture_motion(VkCommandBuffer cmd, const Camera& cam, uint32_t rw, uint32_t
         draws.push_back(p);
         counts.push_back(c.corners);
     }
+    if (!flows.empty() && !make_flow_pipeline()) flows.clear();
     if (!scrolls.empty() && !make_scroll_pipeline()) scrolls.clear();
-    if (draws.empty() && scrolls.empty()) return 0;
+    if (draws.empty() && flows.empty() && scrolls.empty()) return 0;
     // (the cameras' block, as actor motion's: this frame's jitter and the render size for the fragment stage)
     State::Upload& u = s.uploads[s.upload_at];
     s.upload_at = (s.upload_at + 1) % (int)(sizeof s.uploads / sizeof s.uploads[0]);
@@ -1185,7 +1315,28 @@ int capture_motion(VkCommandBuffer cmd, const Camera& cam, uint32_t rw, uint32_t
         vkCmdPushConstants(cmd, s.actor_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof draws[i], &draws[i]);
         vkCmdDraw(cmd, counts[i], 1, 0, 0);
     }
-    if (!scrolls.empty()) {   // (a scroll's own pipeline, actor motion's layout: its set pushed again)
+    if (!flows.empty()) {   // (after the others: a flow-map water's own pipeline, its flow map pushed with each draw)
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.flow);
+        VkWriteDescriptorSet fw[6]{w[0], w[1], {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}, {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET},
+                                   {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}, {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}};
+        for (const auto& f : flows) {
+            fw[2].dstBinding = 2, fw[2].descriptorCount = 1, fw[2].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            fw[2].pImageInfo = &f.map;
+            fw[3].dstBinding = 3, fw[3].descriptorCount = 1, fw[3].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            fw[3].pImageInfo = &f.foam;
+            // (the light's two pictures; not this frame's: the flow map stands in at their bindings, unread)
+            const VkDescriptorImageInfo under = light ? VkDescriptorImageInfo{s.linear, s.flow_under.view, VK_IMAGE_LAYOUT_GENERAL} : f.map;
+            const VkDescriptorImageInfo over = light ? VkDescriptorImageInfo{s.linear, s.flow_over.view, VK_IMAGE_LAYOUT_GENERAL} : f.map;
+            fw[4].dstBinding = 4, fw[4].descriptorCount = 1, fw[4].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            fw[4].pImageInfo = &under;
+            fw[5].dstBinding = 5, fw[5].descriptorCount = 1, fw[5].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            fw[5].pImageInfo = &over;
+            vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.flow_layout, 0, 6, fw);
+            vkCmdPushConstants(cmd, s.flow_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof f.push, &f.push);
+            vkCmdDraw(cmd, f.count, 1, 0, 0);
+        }
+    }
+    if (!scrolls.empty()) {   // (a scroll's own pipeline, actor motion's layout: its set pushed again after the flow's)
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.scroll);
         vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.actor_layout, 0, 2, w);
         for (const auto& m : scrolls) {
@@ -1197,8 +1348,8 @@ int capture_motion(VkCommandBuffer cmd, const Camera& cam, uint32_t rw, uint32_t
     // (the arenas read here are written again by later captures, two frames on: those wait for these reads)
     stage_barrier(cmd, VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT,
                   VK_PIPELINE_STAGE_2_TRANSFORM_FEEDBACK_BIT_EXT, VK_ACCESS_2_TRANSFORM_FEEDBACK_WRITE_BIT_EXT);
-    s.capture_drawn += draws.size() + scrolls.size();
-    return (int)(draws.size() + scrolls.size());
+    s.capture_drawn += draws.size() + flows.size() + scrolls.size(), s.flow_drawn += flows.size();
+    return (int)(draws.size() + flows.size() + scrolls.size());
 }
 
 /// The bones a skinned draw's vertices use (the largest joint with a weight, plus one), read once a model; 0 when its
@@ -1237,7 +1388,7 @@ uint32_t bones_used(const SkinnedDraw& k) {
 /// The chain's images and buffers let go (the engine's own: its release)
 void drop_all() {
     State& s = st();
-    for (Image* im : {&s.color, &s.depth, &s.motion, &s.output}) drop_image(*im);
+    for (Image* im : {&s.color, &s.depth, &s.motion, &s.output, &s.flow_under, &s.flow_over}) drop_image(*im);
     for (auto& pb : s.pose_buffers)   // (the actor motion's poses and cameras)
         if (pb.buffer) {
             const State::PoseBuffer gone = pb;
@@ -1785,8 +1936,10 @@ namespace {
 ///   (22412f4b555c8582) is not in the list: the lit pass's depth target is not the scene's, so its capture was never
 ///   drawn, and the pre-pass draw has the same positions;
 /// - an alpha-tested shape of the depth pre-pass at Zora's River's falls whose vertices wave (5c1aa67aea93a84f);
-/// - Zora's River's falls: the foam at the falls' base and on the rapids (5bad2b2d41c3107b), drawn after the fog, and the
-///   falling sheet (6826f8fcd217aed9), drawn in the lit pass: fragment-stage scrolls (CaptureScroll, vk_draw.cpp
+/// - Zora's River's water: the river's surface, drawn after the fog, a flow map (CaptureFlow): its two sides are two
+///   programs with the same meshes (ffbbbce750243eb1 and f308ffc6713fa5ea, the corners in the other order), each
+///   culled to its side; the foam at the falls' base and on the rapids (5bad2b2d41c3107b), drawn after the fog, and
+///   the falling sheet (6826f8fcd217aed9), drawn in the lit pass: fragment-stage scrolls (CaptureScroll, vk_draw.cpp
 ///   kUvScrolls).
 /// A list by key is what a first set of surfaces needs; most of the game's programs that move by its clock are effects
 /// (the mist over the falls), which no list can hold
@@ -1794,7 +1947,7 @@ struct CaptureList {
     std::vector<std::pair<uint64_t, uint64_t>> keys;   // (value, mask) of each prefix
 };
 constexpr const char* kCaptureDefault =
-    "e56b2a466be24f0f,5c1aa67aea93a84f,5bad2b2d41c3107b,6826f8fcd217aed9";
+    "e56b2a466be24f0f,5c1aa67aea93a84f,5bad2b2d41c3107b,6826f8fcd217aed9,ffbbbce750243eb1,f308ffc6713fa5ea";
 const CaptureList& capture_list() {
     static const CaptureList l = [] {
         CaptureList c;
@@ -1816,7 +1969,7 @@ const CaptureList& capture_list() {
             c.keys.push_back({value, mask});
         }
         logf("vk: upscaler: motion capture: %zu program key prefixes%s", c.keys.size(),
-             env ? " (RX_VK_DLSS_CAPTURE)" : " (Link's hair and Zora's River's falls; RX_VK_DLSS_CAPTURE names others)");
+             env ? " (RX_VK_DLSS_CAPTURE)" : " (Link's hair and Zora's River's water; RX_VK_DLSS_CAPTURE names others)");
         return c;
     }();
     return l;
@@ -1835,9 +1988,67 @@ bool temporal_capture_program(uint64_t program) {
     return false;
 }
 
+/// A flow-map water's light: the scene's colour (a level and layer of the game's target) into one of the two pictures, a
+/// quarter of its size (s.mu held; outside a pass). False: not kept (said once a reason)
+static bool flow_light_keep(VkCommandBuffer cmd, Image& to, Texture* color, uint32_t level, uint32_t layer) {
+    const char* why = !color || !color->image ? "no colour target" : !temporal_scene_format(color->format) ? "not the scene's colour format"
+                    : color->samples != VK_SAMPLE_COUNT_1_BIT ? "a multisampled target"
+                    : !(color->usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) ? "its target cannot be copied from"
+                    : level >= color->levels || layer >= color->layers ? "no such level or layer" : nullptr;
+    const uint32_t w = why ? 1u : std::max(1u, color->width >> level), h = why ? 1u : std::max(1u, color->height >> level);
+    const uint32_t tw = std::max(1u, w / 4), th = std::max(1u, h / 4);
+    if (!why && !make_image(cmd, to, VK_FORMAT_R16G16B16A16_SFLOAT, tw, th, VK_IMAGE_USAGE_TRANSFER_DST_BIT)) why = "its picture was not made";
+    if (why) {
+        static std::unordered_set<const char*> told;
+        if (told.size() < 8 && told.insert(why).second)
+            logf("vk: upscaler: motion capture: a flow-map water's light is not kept: %s; its slide is not written", why);
+        return false;
+    }
+    full_barrier(cmd, "barrier (motion capture: before the water's light is kept)");   // (the draws before)
+    VkImageBlit b{};
+    b.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, level, layer, 1};
+    b.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    b.srcOffsets[1] = {(int32_t)w, (int32_t)h, 1};
+    b.dstOffsets[1] = {(int32_t)tw, (int32_t)th, 1};
+    vkCmdBlitImage(cmd, color->image, color->layout, to.image, VK_IMAGE_LAYOUT_GENERAL, 1, &b, VK_FILTER_LINEAR);
+    full_barrier(cmd, "barrier (motion capture: the water's light kept)");
+    return true;
+}
+
+bool temporal_flow_under(VkCommandBuffer cmd, Texture* color, uint32_t level, uint32_t layer) {
+    State& s = st();
+    std::lock_guard lk(s.mu);
+    const uint64_t frame = texture_frame_no();
+    if (s.flow_under_frame == frame) return true;   // (kept at an earlier draw of this frame)
+    struct Disturbed {
+        ~Disturbed() { descriptors_disturbed(); }
+    } disturbed;
+    end_pass(cmd);
+    if (!flow_light_keep(cmd, s.flow_under, color, level, layer)) return false;
+    s.flow_under_frame = frame, s.flow_tex = color, s.flow_level = level, s.flow_layer = layer;
+    s.flow_gen = texture_destroy_generation();
+    static bool said = false;
+    if (!said)
+        said = true, logf("vk: upscaler: motion capture: a flow-map water's light is kept (%ux%u of the scene's %ux%u)",
+                          s.flow_under.width, s.flow_under.height, color->width, color->height);
+    return true;
+}
+
+void temporal_flow_over(VkCommandBuffer cmd) {
+    State& s = st();
+    std::lock_guard lk(s.mu);
+    // (the same target as the picture under the water, in the same frame, and no texture destroyed since: its pointer holds)
+    if (s.flow_under_frame != texture_frame_no() || !s.flow_tex || s.flow_gen != texture_destroy_generation()) return;
+    struct Disturbed {
+        ~Disturbed() { descriptors_disturbed(); }
+    } disturbed;
+    end_pass(cmd);
+    if (flow_light_keep(cmd, s.flow_over, s.flow_tex, s.flow_level, s.flow_layer)) s.flow_over_frame = s.flow_under_frame;
+}
+
 bool temporal_capture_take(uint64_t model, uint32_t corners, const Texture* depth, VkBuffer* buffer, VkDeviceSize* offset,
-                           uint32_t stride, const CaptureScroll* scroll) {
-    if (!corners || !depth || (stride != 16 && stride != 32)) return false;
+                           uint32_t stride, const CaptureFlow* flow, const CaptureScroll* scroll) {
+    if (!corners || !depth || (stride != 16 && stride != 32 && stride != 64)) return false;
     State& s = st();
     const uint64_t bytes = ((uint64_t)corners * stride + 255) & ~255ull;   // (each capture on 256 bytes)
     std::lock_guard lk(s.mu);
@@ -1855,6 +2066,7 @@ bool temporal_capture_take(uint64_t model, uint32_t corners, const Texture* dept
     State::Capture c;
     c.key = (model & ~0xffull) | (uint64_t)std::min(nth, 255);
     c.at = s.arena_used, c.corners = corners, c.depth = depth, c.stride = stride;
+    if (flow) c.flow = true, c.fl = *flow;
     if (scroll) c.scroll = true, c.sc = *scroll;
     s.arena_used += (uint32_t)bytes;
     s.captures.push_back(c);
