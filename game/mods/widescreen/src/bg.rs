@@ -28,9 +28,10 @@ use crate::ui::Ui;
 pub const SPLITS: usize = 8;
 /// The cut, in widths from the picture's left: its centre, the Equipment page's.
 const SPLIT_AT: f32 = 0.5;
-const CORNER_STEPS: usize = 16;
+// Keep each band below 2.4 layout units along the curve.
+const CORNER_STEPS: usize = 18;
 const HIGHLIGHT_PIECES: usize = 2 * CORNER_STEPS + 1;
-const HIGHLIGHT_RADIUS: f32 = 24.0;
+const HIGHLIGHT_RADIUS: f32 = 27.0;
 const HIGHLIGHT_ART_WIDTH: f32 = 540.0;
 // This area retains the parchment grain and leaves out its transparent edges.
 const HIGHLIGHT_ART_TOP: f32 = 0.22;
@@ -460,7 +461,7 @@ mod tests {
 
     #[test]
     fn tab_highlights_share_a_rounded_shape_and_sample_one_continuous_gradient() {
-        let art = PictureRecord { w: 240.0, h: 260.0, ..PictureRecord::default() };
+        let art = PictureRecord { w: 240.0, h: 140.0, ..PictureRecord::default() };
         let slices = highlight_slices(&art);
         assert_eq!(slices[0][1], 0.0);
         assert_eq!(slices[HIGHLIGHT_PIECES - 1][3], 1.0);
@@ -468,6 +469,7 @@ mod tests {
         assert!((sample(slices[0])[1] - HIGHLIGHT_ART_TOP).abs() < 1e-6);
         assert!((sample(slices[HIGHLIGHT_PIECES - 1])[3] - HIGHLIGHT_ART_BOTTOM).abs() < 1e-6);
         assert_eq!(slices[CORNER_STEPS][0], 0.0);
+        assert!((slices[CORNER_STEPS][1] * art.h - 27.0).abs() < 1e-6);
         assert_eq!(slices[CORNER_STEPS][2], 1.0);
         for i in 0..CORNER_STEPS {
             let top = slices[i];

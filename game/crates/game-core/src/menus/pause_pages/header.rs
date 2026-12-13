@@ -1367,7 +1367,7 @@ mod tests {
         let advance = caption.label.width().unwrap();
         let view = strip::View::new(&[strip::Cell::caption(advance, 700.0)], strip::Space::centered(700.0), 0);
         caption.label.fit(&view.tabs[0], advance, false);
-        assert_eq!(NATIVE_WIDTH.read(pane(2)), Some(183.0));
+        assert_eq!(NATIVE_WIDTH.read(pane(2)), Some(199.0), "the caption has 40 units of padding on each side");
         assert_eq!(NATIVE_HEIGHT.read(pane(2)), Some(140.0), "the line has 40 units of padding above and below");
         assert!((at::OVERLAY_LOCAL_Y.read(pane(2)).unwrap() - 25.42).abs() < 1e-4);
         assert_eq!(NATIVE_SCALE_X.read(pane(4)), Some(1.0));
@@ -1391,7 +1391,7 @@ mod tests {
         fake::write_u32(pane(4) + at::OVERLAY_WORLD_SCALE_X.offset(), 0.5625_f32.to_bits());
         caption.label.fit(&view.tabs[0], advance, true);
         let width = NATIVE_WIDTH.read(pane(2)).unwrap();
-        assert!((width - (121.392 * 0.75 + 64.0)).abs() < 1e-4);
+        assert!((width - (121.392 * 0.75 + 80.0)).abs() < 1e-4);
         assert!((at::OVERLAY_LOCAL_X.read(pane(2)).unwrap() + 0.14625).abs() < 1e-4);
 
         caption.restore();
