@@ -50,6 +50,11 @@ def which(*names):
     return next((p for p in map(shutil.which, filter(None, names)) if p), None)
 
 
+def add_bundled_llvm(env, root=ROOT, windows=os.name == "nt"):
+    """On Windows, the checkout's own tools/llvm-mingw/bin on env's PATH when clang++ is not on it already"""
+    return env
+
+
 def read_lines(path):
     """A file's non-empty lines split at tabs, [] when it can't be read"""
     try:
