@@ -4,6 +4,7 @@
 #include "source_text.h"
 #include "std_all.h"
 #include "load_default.h"
+#include "compute_gate.h"
 #include "setting_text.h"
 using mkwvk::setting_word;
 // (the program_load setting as the game sets it from RX_VK_LOAD: create its Create (1), start its Start (2), else Auto)
@@ -250,6 +251,12 @@ static int fixture_main(int argc, char** argv) {
     g_available_mb = 20000;
     programs_start_measure(true);
     NEED(!programs_start_over(), "healthy headroom should not brake");
+    g_available_mb = compute_gate::kReserveMB;
+    g_clock_ns += 250000000;
+    NEED(!programs_start_over(), "exactly the compiler reserve should not brake");
+    g_available_mb = UINT64_MAX;
+    g_clock_ns += 250000000;
+    NEED(!programs_start_over(), "unknown headroom should not brake");
     g_private_mb = 18000;  // 8 GB growth < 17 GB budget
     g_available_mb = 3072;
     g_clock_ns += 250000000;
@@ -275,8 +282,24 @@ static int fixture_main(int argc, char** argv) {
     programs_start_brake();
     NEED(cost_now() == 12000, "temporary pressure overwrote the last measured startup cost");
     NEED(start_with("lacked", 32768, "create", (long)cost_now()), "explicit create was not respected");
+    setenv_portable("RX_VK_PROGRAM_CACHE_ZSTD", "1");
+    NEED(!start_with("lacked", 32768, nullptr, (long)cost_now()) && start_by_marker,
+         "compressed cache should preserve the marker and its brake");
+    programs_start_closed();
+    unsetenv_portable("RX_VK_PROGRAM_CACHE_ZSTD");
     NEED(start_with("lacked", 32768, nullptr, (long)cost_now()), "next automatic startup did not skip preload");
     NEED(!start_with("lacked", 32768, nullptr, (long)cost_now()), "later healthy startup still cannot reconsider preload");
+    programs_start_closed();
+    // The first-ever measurement must also remain absent after a temporary pressure stop.
+    NEED(!start_with("lacked", 32768, nullptr), "unmeasured automatic preload not followed");
+    g_private_mb = 2000;
+    g_available_mb = 3072;
+    programs_start_measure(true);
+    NEED(programs_start_over(), "low initial headroom did not brake");
+    programs_start_brake();
+    NEED(cost_now() == load_default::kCostNone, "temporary pressure wrote a cost where none was measured");
+    NEED(start_with("lacked", 32768, nullptr), "unmeasured pressure stop did not skip the next start");
+    NEED(!start_with("lacked", 32768, nullptr), "unmeasured pressure stop disabled later preload");
     programs_start_closed();
     g_available_mb = UINT64_MAX;
     // a start that reaches the title writes what its loads took (at least 1 MB)
