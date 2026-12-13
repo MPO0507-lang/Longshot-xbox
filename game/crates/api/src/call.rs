@@ -78,6 +78,13 @@ pub struct Promise {
     to: Arc<Settlements>,
 }
 
+impl Drop for Promise {
+    /// Settled (after its settlement is queued and its queue's wake told) or let go: no longer outstanding.
+    fn drop(&mut self) {
+        self.to.outstanding.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 impl Promise {
     /// Settles it with a value.
     pub fn resolve(self, v: Value) {
@@ -147,6 +154,9 @@ pub struct Settlements {
     /// Told after each settlement, from the thread that settled: a worker's queue wakes its worker (its runtime has
     /// no frame to take them at).
     wake: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    /// Promises made on it and not dropped yet: each counts until it is settled (its settlement queued and the wake
+    /// told first) or let go unsettled.
+    outstanding: AtomicUsize,
 }
 
 impl Settlements {
@@ -166,6 +176,13 @@ impl Settlements {
     /// worker a turn that takes them).
     pub fn set_wake(&self, wake: Arc<dyn Fn() + Send + Sync>) {
         *self.wake.lock().unwrap_or_else(PoisonError::into_inner) = Some(wake);
+    }
+
+    /// Promises made on it and not settled or let go yet (any thread). Read after a settlement's wake: one counted here
+    /// has either not settled, or its wake was told before it stopped counting.
+    #[must_use]
+    pub fn outstanding(&self) -> usize {
+        self.outstanding.load(Ordering::Acquire)
     }
 
     /// Every settlement since the last take, on a worker's thread: a worker's own queue, which no main thread takes.
@@ -237,6 +254,7 @@ impl Settlements {
     /// A new promise numbered `id` that settles into this queue.
     #[must_use]
     pub fn promise(self: &Arc<Self>, id: u64) -> Promise {
+        self.outstanding.fetch_add(1, Ordering::AcqRel);
         Promise { id, to: Arc::clone(self) }
     }
 }

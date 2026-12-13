@@ -352,6 +352,8 @@ impl Session {
             Box::new(s) as Box<dyn api::bindings::ApiServices>
         });
         let scripts = QuickJsHost::new(script::NATIVES, Box::new(script::ServiceHooks), workers);
+        // (its workers' turns run between the frames only, in the frame's wait: an answer lands at the same frame every run)
+        scripts.workers_hold();
         let fault_rings = rings.clone();
         scripts.set_inspect_log(Box::new(move |id, level, line| {
             let level = match level {
@@ -981,23 +983,15 @@ impl Session {
             (g.world.frame, dt)
         };
         let _ = self.services.perms.get_mut().frame(&self.main);
-        // (the workers' turns run between the frames: what they answer is there at this frame's together step; and
-        // the content reads, the mod's and its workers' (one count): what the reader's thread answered is there at
-        // this frame, a worker's taken at a turn of its own, which may read again; the fake reader answers whole, so
-        // no read waits on a settle for its parts)
+        // (the workers' turns run here, between the frames, and only here (the pool is held): what they answer is there
+        //  at this frame's together step. A worker is idle only with no turn running or due and no promise of its
+        //  outstanding (a read on the reader's thread), one condition under the pool's lock, so its reads, the turns
+        //  their answers give it and what those read in turn are all done here, however the threads are scheduled)
         let wait = std::time::Duration::from_secs(5);
-        for _ in 0..64 {
-            let workers = self.scripts.workers_settle(wait);
-            let reads = self.services.content_reads_settle(wait);
-            if !workers || !reads {
-                break;
-            }
-            if self.scripts.workers_settle(std::time::Duration::ZERO)
-                && self.services.content_reads_settle(std::time::Duration::ZERO)
-            {
-                break;
-            }
-        }
+        self.scripts.workers_settle(wait);
+        // (and the mod's own content reads: what the reader's thread answered is there at this frame; the fake reader
+        // answers whole, so no read waits on a settle for its parts)
+        let _ = self.services.content_reads_settle(wait);
         self.beside_frame();
         {
             let mut host = super::beside::Beside::new(&mut self.scripts, &self.game);

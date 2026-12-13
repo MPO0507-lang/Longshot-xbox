@@ -1059,7 +1059,9 @@ nothing, so no mod's anchor covers it.
 
 A `Pressable` on a map root takes the pointer's clicks (`onPress` as the button is let go over it), and a `Canvas` with
 `onPointer` hears `"down"`, only on the map's visible shape: a control reaching past the minimap's circle takes no click
-there, and a press let go off the shape is no press. Nothing on a map root takes the focus or the keys. While the game's
+there, and a press let go off the shape is no press. On the minimap the game and the UI test a click against the same
+strips of the control inside the circle, so a click is always one's or the other's; only a sliver at the circle's edge,
+inside it but between the strips, is the game's. Nothing on a map root takes the focus or the keys. While the game's
 built-in map cursor is on (a mod asked for it), the pointer over the pause map is the cursor's: the mouse moved there,
 the wheel (whole steps, a touchpad's small turn one step) and a click elsewhere than on a mod's control move and confirm
 the cursor, never the mouse button's own control in the game as well. A mouse resting over the map leaves the cursor to

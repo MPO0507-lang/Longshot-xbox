@@ -157,6 +157,61 @@ pub fn inside(clip: [f32; 4], round: bool, p: [f32; 2]) -> bool {
     dx * dx + dy * dy <= 1.0
 }
 
+/// The most strips a control's box is cut into on a round map ([`click_rects`]).
+pub const CLICK_STRIPS: usize = 16;
+
+/// Where a map control with box `b` (left, top, right, bottom, pixels) takes clicks on the map `clip`: the box cut to
+/// the map's rect, and on a round map to strips across it that lie inside its ellipse ([`CLICK_STRIPS`] at most, each
+/// as wide as the ellipse is at the strip's edge farther from its middle). The same rects are the host's capture (it
+/// tests each click at its own point against them, with no pointer of the UI's) and the UI's own test of a press and a
+/// release ([`in_rects`]), so the two always agree on whose a click is; only a sliver at the circle's edge, inside it but
+/// outside every strip, is neither's (the game's).
+#[must_use]
+pub fn click_rects(clip: [f32; 4], round: bool, b: [f32; 4]) -> Vec<[f32; 4]> {
+    let r = [b[0].max(clip[0]), b[1].max(clip[1]), b[2].min(clip[2]), b[3].min(clip[3])];
+    if !(r[2] > r[0] && r[3] > r[1]) || !r.iter().all(|v| v.is_finite()) {
+        return Vec::new();
+    }
+    let corners = [[r[0], r[1]], [r[2], r[1]], [r[0], r[3]], [r[2], r[3]]];
+    if !round || corners.iter().all(|c| inside(clip, true, *c)) {
+        return vec![r];
+    }
+    let (cx, cy) = ((clip[0] + clip[2]) * 0.5, (clip[1] + clip[3]) * 0.5);
+    let (a, bb) = ((clip[2] - clip[0]) * 0.5, (clip[3] - clip[1]) * 0.5);
+    #[allow(clippy::cast_precision_loss)]
+    let n = CLICK_STRIPS as f32;
+    let band = ((r[3] - r[1]) / n).max(2.0);
+    let mut out = Vec::new();
+    let mut y0 = r[1];
+    while y0 < r[3] {
+        let y1 = (y0 + band).min(r[3]);
+        // (the ellipse's narrowest across the strip: at its edge farther from the middle; the middle row inside it)
+        let far = if y1 <= cy {
+            y0
+        } else if y0 >= cy {
+            y1
+        } else {
+            cy
+        };
+        let d = (far - cy) / bb;
+        if d.abs() < 1.0 {
+            let hw = a * (1.0 - d * d).sqrt();
+            let (x0, x1) = (r[0].max(cx - hw), r[2].min(cx + hw));
+            if x1 > x0 {
+                out.push([x0, y0, x1, y1]);
+            }
+        }
+        y0 = y1;
+    }
+    out
+}
+
+/// Whether `p` is in any of `rects` (as the host tests them: the left and top edges in, the right and bottom out).
+#[must_use]
+pub fn in_rects(rects: &[[f32; 4]], p: [f32; 2]) -> bool {
+    rects.iter().any(|r| p[0] >= r[0] && p[0] < r[2] && p[1] >= r[1] && p[1] < r[3])
+}
+
 /// The corners of the rounded clip the map's drawing is cut to: none for a square map; for a round one the circle
 /// inside `clip` (its corners half its shorter side each: the circle itself for a square clip, the minimap's; a
 /// stadium for a wider one, whose ellipse [`inside`] tests anchors' points against exactly).
@@ -348,6 +403,27 @@ mod tests {
         assert_eq!(ring.color, [0.0; 4], "a ring: no fill");
         assert!(l.quads[0].rect[0] < ring.rect[0] && l.quads[0].border_color[3] > 0.0, "outlined under it");
         assert_eq!(l.quads[3].rect, [93.0, 43.0, 107.0, 57.0], "the dot, filled by its border");
+    }
+
+    #[test]
+    fn a_controls_click_rects_are_inside_the_round_maps_circle() {
+        let clip = [480.0, 270.0, 1440.0, 810.0];
+        // (a box inside the circle, and any on a square map: the box, cut to the map)
+        assert_eq!(click_rects(clip, true, [900.0, 500.0, 1000.0, 600.0]), [[900.0, 500.0, 1000.0, 600.0]]);
+        assert_eq!(click_rects(clip, false, [400.0, 250.0, 520.0, 300.0]), [[480.0, 270.0, 520.0, 300.0]]);
+        // (a box across the edge: strips, every point of them inside the ellipse, its corner past it in none)
+        let b = [600.0, 339.0, 640.0, 359.0];
+        let rs = click_rects(clip, true, b);
+        assert!(!rs.is_empty() && rs.len() <= CLICK_STRIPS);
+        for r in &rs {
+            for c in [[r[0], r[1]], [r[2], r[1]], [r[0], r[3]], [r[2], r[3]]] {
+                assert!(inside(clip, true, c), "{r:?}");
+            }
+        }
+        assert!(!in_rects(&rs, [602.0, 341.0]), "the cut-away corner");
+        assert!(in_rects(&rs, [638.0, 357.0]), "the part in the circle");
+        // (wholly past the circle: none)
+        assert!(click_rects(clip, true, [482.0, 272.0, 500.0, 290.0]).is_empty());
     }
 
     #[test]

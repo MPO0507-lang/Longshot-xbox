@@ -339,6 +339,8 @@ struct PageFrames {
     /// The pages seen needed this run (a screen's, Link's map), frames read or not: where a placement's icon is
     /// looked for.
     seen: BTreeSet<String>,
+    /// The pages the maps' files have no frame of (read, none): `pageAt` on one of them is null.
+    none: BTreeSet<String>,
 }
 
 /// At most this many pages are asked of the reader in a run (the game's maps are fewer).
@@ -968,6 +970,8 @@ impl Services {
         let game = self.map_game();
         self.map_room(game.as_ref());
         self.map_consumers(game.as_ref(), scripts);
+        // (the frames read since, whoever asked: a mod that only calls `pageAt` is no consumer, and its reads land too)
+        self.map_frames_take(game.as_ref());
         // (nothing of a mod's reads the map: no screen polled, no page's frame read; `pageAt` asks its own)
         if !game.available() || self.map.get_mut().consumers != Some(true) {
             return;
@@ -1069,9 +1073,20 @@ impl Services {
             }
             self.map_frame_ask(&page);
         }
-        let m = self.map.get_mut();
-        let Some(rx) = &m.frames.rx else { return };
+    }
+
+    /// The pages' frames the reader's thread has read since the last frame given the game side (a page with none:
+    /// `None`, so `pageAt` answers null where no page holds a point). Every frame, consumer or none: one channel's
+    /// look while nothing was asked.
+    fn map_frames_take(&mut self, game: &dyn MapGame) {
+        let f = &mut self.map.get_mut().frames;
+        let Some(rx) = &f.rx else { return };
         for (page, frame) in rx.try_iter() {
+            if frame.is_some() {
+                f.none.remove(&page);
+            } else {
+                f.none.insert(page.clone());
+            }
             game.set_page_frame(&page, frame);
         }
     }
@@ -1178,8 +1193,10 @@ impl MapApi for Services {
         }
         let p = [f32_of(pos.x), f32_of(pos.y), f32_of(pos.z)];
         // (the frames it looks in: the page named, else the map Link is on and the screens' pages, which the frame's
-        //  step asks only while something reads the map)
+        //  step asks only while something reads the map; a page named that the maps' files have no frame of holds
+        //  nothing)
         match &options.map {
+            Some(m) if self.map.borrow().frames.none.contains(m) => return Ok(None),
             Some(m) => self.map_frame_ask(m),
             None => {
                 let game = self.map_game();

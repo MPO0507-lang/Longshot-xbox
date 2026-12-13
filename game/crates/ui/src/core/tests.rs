@@ -5599,3 +5599,36 @@ fn a_minimap_controls_corner_past_the_circle_takes_no_clicks() {
     u.tick(&Input { pointer: off, released: button::LEFT, flags: flag::POINTER_IN, ..Input::default() });
     assert!(!u.core.take_events().iter().any(|e| e.node == 3 && e.kind == Ev::Press), "let go off the circle");
 }
+
+/// The host tests each click at its own point against the rects the UI last gave, computed wherever the pointer was
+/// then: on the minimap, for a control across the circle's edge, the host's answer (captured or the game's) and the UI's
+/// (a press or none) agree for every click, wherever the pointer was when the rects were made.
+#[test]
+fn the_hosts_capture_and_the_uis_press_agree_for_a_click_away_from_where_the_rects_were_made() {
+    let circle = [480.0, 270.0, 1440.0, 810.0];
+    // (the box half in the circle, 45 degrees up-left of its centre)
+    let frame = || map_frame(true, 1.0, &[(2, [620.0 / 1920.0, 349.0 / 1080.0])]);
+    let mut u = map_ui("minimap");
+    u.core.apply(frame());
+    u.tick(&Input::default());
+    let b = u.core.hit((1, 3)).map(|h| h.visible).expect("the control");
+    let corner = [b[0] + 1.0, b[1] + 1.0];
+    let inner = [b[2] - 2.0, b[3] - 2.0];
+    assert!(!crate::map::inside(circle, true, corner) && crate::map::inside(circle, true, inner));
+    let far = [1300.0, 700.0];
+    for (made_at, click_at) in [(corner, inner), (far, corner), (inner, corner), (far, inner), (corner, corner)] {
+        let mut u = map_ui("minimap");
+        u.core.apply(frame());
+        u.tick(&Input::default());
+        // (the rects made with the pointer at `made_at`)
+        u.tick(&Core::pointer_input(made_at));
+        let hits = u.core.output().hits;
+        let host_takes = crate::map::in_rects(&hits, click_at);
+        // (the click at its own point: given to the UI, as the host would only when it takes it; the UI's answer)
+        click(&mut u, &Input::default(), click_at);
+        let pressed = u.core.take_events().iter().any(|e| e.node == 3 && e.kind == Ev::Press);
+        assert_eq!(host_takes, pressed, "rects made at {made_at:?}, click at {click_at:?}: {hits:?}");
+        let should = click_at == inner;
+        assert_eq!(pressed, should, "made at {made_at:?}, click at {click_at:?}");
+    }
+}

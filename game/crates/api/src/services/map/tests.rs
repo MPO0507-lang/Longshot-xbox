@@ -31,6 +31,8 @@ struct Seen {
     /// The batches handed over: how many, and the page room enforced on their result (0: none).
     batches: usize,
     room_per_page: usize,
+    /// The pages' frames given it (`None`: read, no frame).
+    frames: BTreeMap<String, Option<gm::PageFrame>>,
 }
 
 #[derive(Default)]
@@ -59,8 +61,22 @@ impl MapGame for Stand {
     fn take_changes(&self) -> Vec<gm::ScreenChange> {
         Vec::new()
     }
-    fn page_at(&self, _pos: [f32; 3], _map: Option<&str>) -> Option<(String, Option<i32>)> {
-        Some(("Field".into(), None))
+    fn page_at(&self, pos: [f32; 3], map: Option<&str>) -> Option<(String, Option<i32>)> {
+        // (as the game's: a page with a frame holds the points within it, its floor by height; one without, any)
+        let Some(m) = map else { return Some(("Field".into(), None)) };
+        match self.seen().frames.get(m) {
+            Some(Some(f)) => {
+                let within = |v: f32, r: [f32; 2]| v >= r[0].min(r[1]) && v <= r[0].max(r[1]);
+                (within(pos[0], f.x) && within(pos[2], f.z)).then(|| {
+                    let floor = f.floors.iter().filter(|fl| fl.1 <= pos[1]).max_by(|a, b| a.1.total_cmp(&b.1));
+                    (m.to_owned(), floor.map(|fl| fl.0))
+                })
+            }
+            _ => Some((m.to_owned(), None)),
+        }
+    }
+    fn set_page_frame(&self, page: &str, frame: Option<gm::PageFrame>) {
+        self.seen().frames.insert(page.to_owned(), frame);
     }
     fn world_to_page(&self, page: &str, pos: [f32; 3]) -> Option<[f32; 2]> {
         (page == "Field").then_some([pos[0], pos[2]])
@@ -606,4 +622,55 @@ fn with_nothing_of_a_mods_reading_the_map_its_step_polls_no_screen() {
     s.map_step(&main, &mut quiet);
     assert_eq!(stand.seen().consumers, [false, true]);
     assert!(stand.seen().screens > polled, "the cursor on: the screens polled");
+}
+
+/// The maps' files as a reader of them answers: a frame of `Deku`, and no page `Nowhere`.
+struct Frames;
+
+impl crate::services::host::ContentReader for Frames {
+    fn read(&self, job: &crate::services::host::ReadJob) -> Result<Option<String>, (crate::error::ErrorClass, String)> {
+        match job {
+            crate::services::host::ReadJob::MapFrame { map } if map == "Deku" => Ok(Some(
+                r#"{"left":-50,"right":50,"top":-20,"bottom":30,"floors":[{"name":"B1","y":-10},{"name":"1F","y":0}]}"#
+                    .into(),
+            )),
+            _ => Ok(None),
+        }
+    }
+}
+
+#[test]
+fn a_mod_that_only_asks_page_at_gets_the_pages_frames_read() {
+    let main = MainThread::for_tests();
+    let (mut s, stand) = services(&main);
+    let map = s.hosts.borrow().map.clone();
+    s.set_hosts(Hosts {
+        map,
+        reader: Some(Arc::new(Frames) as Arc<dyn crate::services::host::ContentReader>),
+        drawn: Drawn { map: true, ..Drawn::default() },
+        ..Hosts::default()
+    });
+    let b = ModId::new("app/b");
+    let at = |s: &Services, x: f64, y: f64, map: &str| {
+        let mut host = Host::new();
+        let mut cx = CallCx::on_main(&main, &b, &mut host);
+        let opts = PageAtOptions { map: Some(map.into()) };
+        MapApi::page_at(s, &mut cx, &Vec3 { x, y, z: 0.0 }, &opts).unwrap().map(|p| (p.page, p.floor))
+    };
+    // (no listener, no layer: no consumer; the frames are asked by the calls, not yet read)
+    let mut quiet = Quiet;
+    s.map_step(&main, &mut quiet);
+    assert_eq!(at(&s, 0.0, -5.0, "Deku"), Some(("Deku".into(), None)), "not read yet: taken to be on it");
+    assert_eq!(at(&s, 0.0, 0.0, "Nowhere"), Some(("Nowhere".into(), None)));
+    let t0 = std::time::Instant::now();
+    while stand.seen().frames.len() < 2 {
+        assert!(t0.elapsed() < std::time::Duration::from_secs(10), "the reader's thread answers");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        s.map_step(&main, &mut quiet);
+    }
+    assert_eq!(stand.seen().consumers, [false], "never a consumer");
+    assert_eq!(at(&s, 0.0, -5.0, "Deku"), Some(("Deku".into(), Some(-1))), "on it, on its floor by height");
+    assert_eq!(at(&s, 0.0, 5.0, "Deku"), Some(("Deku".into(), Some(0))));
+    assert_eq!(at(&s, 400.0, 0.0, "Deku"), None, "outside its frame");
+    assert_eq!(at(&s, 0.0, 0.0, "Nowhere"), None, "the maps' files have no such page");
 }

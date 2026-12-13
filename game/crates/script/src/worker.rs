@@ -67,6 +67,8 @@ struct Spec {
     path: String,
     /// Of [`WORKER_PERMISSIONS`], those its mod held at its start.
     grants: Vec<api::bindings::Permission>,
+    /// Its promises' queue, which wakes it ([`Pool::wake`]); what it has outstanding keeps it from idle.
+    settlements: Arc<api::call::Settlements>,
 }
 
 struct Worker {
@@ -92,6 +94,17 @@ struct Worker {
 }
 
 impl Worker {
+    /// Idle, under the pool's lock: no turn runs and none is due (a message waiting, a settlement not taken), and no
+    /// promise of its is outstanding (a read on the reader's thread). One condition: a promise settles by queueing
+    /// its answer and waking the worker (`settled`, under this lock) before it stops counting, so a promise counted
+    /// none here has woken the worker already; and a turn's new promises count before the turn ends (`busy`).
+    fn idle(&self) -> bool {
+        !self.busy
+            && (self.done
+                || self.stop
+                || (self.started && self.inbox.is_empty() && !self.settled && self.spec.settlements.outstanding() == 0))
+    }
+
     fn cancel(&self) {
         if let Some(h) = &self.interrupt {
             h.interrupt();
@@ -104,6 +117,8 @@ struct PoolInner {
     workers: Vec<Worker>,
     threads: usize,
     turns: u64,
+    /// No turn starts but in [`Pool::settle`] ([`Pool::hold`]: a fake game's, whose workers run between its frames).
+    held: bool,
 }
 
 /// The workers of every mod, and the threads that run them.
@@ -163,7 +178,8 @@ impl Pool {
                 .enumerate()
                 .filter(|(_, w)| !w.busy && !w.done && !w.stop && (!w.started || !w.inbox.is_empty() || w.settled))
                 .min_by_key(|(_, w)| w.last_turn)
-                .map(|(i, _)| i);
+                .map(|(i, _)| i)
+                .filter(|_| !g.held);
             let Some(i) = pick else {
                 g = self.work.wait(g).unwrap_or_else(PoisonError::into_inner);
                 continue;
@@ -222,13 +238,7 @@ impl Pool {
     ) -> (Option<Detached<WorkerRt>>, Option<(String, bool)>) {
         let Some(Detached(wr)) = rt else {
             // (its promises settle into a queue of its own, which wakes it: it has no frame to take them at)
-            let settlements = Arc::new(api::call::Settlements::default());
-            let pool = Arc::downgrade(self);
-            settlements.set_wake(Arc::new(move || {
-                if let Some(pool) = pool.upgrade() {
-                    pool.wake(owner, id);
-                }
-            }));
+            let settlements = Arc::clone(&spec.settlements);
             let shared = Shared::new(self.tables, self.natives, Box::new(ServiceHooks), settlements);
             *shared.pool.borrow_mut() = Some(Arc::clone(self));
             shared.worker.set(Some((owner, id)));
@@ -407,30 +417,39 @@ impl Pool {
         self.work.notify_all();
     }
 
-    /// Waits until every worker is idle ([`Pool::idle`]), at most `limit`: whether they are.
+    /// Holds every turn until the next [`Pool::settle`], and after each (a fake game's: its workers' turns run
+    /// between its frames only, so what one answers is there at the same frame every run, however fast the threads).
+    /// A turn running when held runs to its end.
+    pub fn hold(&self) {
+        self.lock().held = true;
+    }
+
+    /// Waits until every worker is idle ([`Pool::idle`]), at most `limit`: whether they are. A held pool runs its
+    /// turns meanwhile, and is held again after.
     pub fn settle(&self, limit: std::time::Duration) -> bool {
         let end = std::time::Instant::now() + limit;
         let mut g = self.lock();
+        let held = std::mem::replace(&mut g.held, false);
+        if held {
+            self.work.notify_all();
+        }
         loop {
-            let idle = g
-                .workers
-                .iter()
-                .all(|w| !w.busy && (w.done || w.stop || (w.started && w.inbox.is_empty() && !w.settled)));
+            let idle = g.workers.iter().all(Worker::idle);
             let now = std::time::Instant::now();
             if idle || now >= end {
+                g.held = held;
                 return idle;
             }
-            g = self.idle.wait_timeout(g, end - now).unwrap_or_else(PoisonError::into_inner).0;
+            // (a promise let go unsettled stops counting with no wake: looked at again soon)
+            let nap = (end - now).min(std::time::Duration::from_millis(5));
+            g = self.idle.wait_timeout(g, nap).unwrap_or_else(PoisonError::into_inner).0;
         }
     }
 
     /// Whether every worker is idle (no turn runs, none waits).
     #[must_use]
     pub fn idle(&self) -> bool {
-        self.lock()
-            .workers
-            .iter()
-            .all(|w| !w.busy && (w.done || w.stop || (w.started && w.inbox.is_empty() && !w.settled)))
+        self.lock().workers.iter().all(Worker::idle)
     }
 }
 
@@ -495,6 +514,15 @@ fn n_start(m: &ModState, args: &[Val]) -> JsResult<Val> {
         .into_iter()
         .filter(|p| m.shared.services.with(|s| s.is_some_and(|s| s.granted(&m.id, *p))))
         .collect();
+    // (its promises' queue, made now: it wakes the worker, and counts what it waits for)
+    let settlements = Arc::new(api::call::Settlements::default());
+    let weak = Arc::downgrade(&pool);
+    let owner = m.instance;
+    settlements.set_wake(Arc::new(move || {
+        if let Some(pool) = weak.upgrade() {
+            pool.wake(owner, id);
+        }
+    }));
     let spec = Spec {
         mod_id: m.id.clone(),
         label: label.clone(),
@@ -503,6 +531,7 @@ fn n_start(m: &ModState, args: &[Val]) -> JsResult<Val> {
         heap: Arc::clone(m.cx.heap()),
         path: rel,
         grants,
+        settlements,
     };
     g.workers.push(Worker {
         owner: m.instance,
