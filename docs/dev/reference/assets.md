@@ -38,15 +38,17 @@ sRGB colour. Every other texture and byte of the model is the game's.
   swapped), the block height of a level the first's lowered to its rows. R8G8B8A8 and BC7, unorm or sRGB, are written;
   BC7 by the port of bc7enc (`bc7`). `bntx::unswizzle` is `swizzle`'s other way, for reading a texture's blocks.
 - **A texture of the game's, read** (`decode.rs`, `astc.rs`): `decode::texture` gives a BNTX's first level of its first
-  texture (a plain 2D one) as RGBA8, rows top first, with the file's `Info`. The values are as stored: an sRGB
-  texture's stay sRGB, nothing is converted. It reads ASTC (2D, the LDR profile only: an HDR or reserved block is the
-  error colour, magenta), BC1, BC3, BC7 and RGBA8. Its errors are `DecodeError`, each with a code: `decode.not_plain`
-  (not one plain 2D texture), `decode.format` (another format), `decode.side` (a side over the caller's limit) and
-  `decode.past_end` (its data past the file's end). In sRGB, ASTC's endpoints are widened as ARM's astcenc and the
-  renderer's texdecode widen them in their 8-bit decode, alpha included, which the test checks against the renderer's
-  vectors (`texdecode_astc_vectors.vec`). That test checks the sRGB rule only. On the same vectors, this decoder
-  decodes some blocks astcenc calls errors (void extents it refuses, HDR endpoint modes), and about 1% of the other
-  blocks come out different. Telling which of the two follows the specification there is still to do.
+  texture (a plain 2D one: its BRTI's view 2D, one layer, depth 1) as RGBA8, rows top first, with the file's `Info`.
+  The values are as stored: an sRGB texture's stay sRGB, nothing is converted. It reads ASTC (2D, the LDR profile
+  only), BC1, BC3, BC7 and RGBA8. Its errors are `DecodeError`, each with a code: `decode.not_plain` (not one plain 2D
+  texture), `decode.format` (another format), `decode.side` (a side over the caller's limit) and `decode.past_end`
+  (its first level past the data its BRTI declares, or past the file's end). The first level's block height is the
+  header's lowered to its rows, as NVN and the GPU lower every level's. An ASTC error block (a reserved mode, a void
+  extent of floats or of a wrong extent, sizes that do not add up) is the error colour, magenta; a partition of an
+  HDR endpoint mode is magenta too, the block's other partitions decoded, as astcenc and the renderer's texdecode
+  have it. In sRGB, ASTC's endpoints are widened as astcenc and texdecode widen them in their 8-bit decode, alpha
+  included. A test checks every block of the renderer's ASTC vectors (`texdecode_astc_vectors.vec`, from ARM's
+  astcenc), linear and sRGB, against astcenc's decode and its error status.
   The renderer has its own decoder (`gpu/vk/texture_decode.cpp`, `mkwvk_texture_decode`), but this one is separate on
   purpose: the content stage runs at the game's start, before the window's thread loads the renderer, so it cannot
   call it. Don't merge the two.

@@ -10,7 +10,7 @@ use super::{astc, bntx};
 /// Why a texture is not read.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum DecodeError {
-    /// Not a BNTX of one plain 2D texture.
+    /// Not a BNTX of one plain 2D texture (its BRTI's view 2D, of one layer, depth 1).
     #[error("it is not a plain 2D texture")]
     NotPlain,
     /// A format this does not read.
@@ -29,8 +29,8 @@ pub enum DecodeError {
         /// The most.
         max: u32,
     },
-    /// Its data is past its file's end.
-    #[error("its data is past its file's end")]
+    /// Its first level runs past the data its BRTI declares, or past the file's end.
+    #[error("its first level runs past its declared data or its file's end")]
     PastEnd,
 }
 
@@ -50,7 +50,8 @@ impl DecodeError {
 /// The first level of a BNTX's first texture: what the file says of it, and its pixels (RGBA8, rows top first), no side
 /// over `max_side`.
 pub fn texture(b: &[u8], max_side: u32) -> Result<(bntx::Info, Vec<u8>), DecodeError> {
-    let i = bntx::info(b).filter(|i| i.depth <= 1 && i.layers <= 1).ok_or(DecodeError::NotPlain)?;
+    // (a view of 1 is plain 2D; a 2D array of one layer, a cube or a 3D texture is not, whatever its depth and layers)
+    let i = bntx::header(b).filter(|i| i.view == 1 && i.depth <= 1 && i.layers <= 1).ok_or(DecodeError::NotPlain)?;
     if i.width == 0 || i.height == 0 || i.width > max_side || i.height > max_side {
         return Err(DecodeError::Side { width: i.width, height: i.height, max: max_side });
     }
@@ -58,12 +59,18 @@ pub fn texture(b: &[u8], max_side: u32) -> Result<(bntx::Info, Vec<u8>), DecodeE
     let known = matches!(channels, 0x0B | 0x1A | 0x1C | 0x20 | 0x2D..=0x3A) && matches!(i.format & 0xFF, 1 | 6);
     let block = bntx::format_block(i.format).filter(|_| known);
     let (bw, bh, bytes) = block.ok_or(DecodeError::Format { format: i.format })?;
-    // (the level's own block height: the game's layout lowers it as the writer's does)
+    // (the level's own block height: lowered to its rows where the header's is taller, as NVN and the GPU lower every
+    // level's, the first's too, and as the writer lays it out)
     let level = bntx::layout(i.format, i.width, i.height, 1, i.bh_log2).ok_or(DecodeError::NotPlain)?.levels[0];
-    let end = i.data.checked_add(level.size).filter(|e| *e <= b.len() as u64).ok_or(DecodeError::PastEnd)?;
+    // (the level within the data the BRTI declares, so nothing after it is read as pixels, and that within the file)
+    let end = i
+        .data
+        .checked_add(level.size)
+        .filter(|e| level.size <= i.size && *e <= b.len() as u64)
+        .ok_or(DecodeError::PastEnd)?;
     let tiled = &b[i.data as usize..end as usize];
     let (cols, rows) = (i.width.div_ceil(bw), i.height.div_ceil(bh));
-    let linear = bntx::unswizzle(tiled, cols, rows, bytes, level.bh);
+    let linear = bntx::unswizzle(tiled, cols, rows, bytes, level.bh).ok_or(DecodeError::NotPlain)?;
     if channels == 0x0B {
         return Ok((i, linear));
     }
@@ -349,6 +356,256 @@ mod tests {
         bc7(&encoder::block(&one, false), &mut px);
         // (an opaque block in mode 6 keeps 7 bits of alpha and a low bit the colour chose: 254 or 255, as the GPU reads it)
         assert!(px.iter().all(|p| p[0].abs_diff(200) < 3 && p[1].abs_diff(100) < 3 && p[3] >= 254), "{px:?}");
+    }
+
+    /// A block of these fields, each `(bits, value)`, the lowest bit first (128 bits in all).
+    fn fields(f: &[(u32, u32)]) -> [u8; 16] {
+        let (mut v, mut at) = (0u128, 0);
+        for &(n, x) in f {
+            assert!(n == 32 || x < 1 << n, "{x} in {n} bits");
+            v |= u128::from(x) << at;
+            at += n;
+        }
+        assert_eq!(at, 128);
+        v.to_le_bytes()
+    }
+
+    /// A BC7 mode's first fields: the mode, `mode` 0 bits then a 1.
+    fn mode_bits(mode: u32) -> (u32, u32) {
+        (mode + 1, 1 << mode)
+    }
+
+    /// The indices of a block: `bits` each, one less for the anchors (the index's top bit, 0, left out).
+    fn indices(idx: &[u32; 16], bits: u32, anchors: &[usize]) -> Vec<(u32, u32)> {
+        (0..16).map(|k| (bits - u32::from(anchors.contains(&k)), idx[k])).collect()
+    }
+
+    /// The specification's interpolation: `((64 - w) * e0 + w * e1 + 32) >> 6`.
+    fn mix(e0: u8, e1: u8, w: u32) -> u8 {
+        (((64 - w) * u32::from(e0) + w * u32::from(e1) + 32) >> 6) as u8
+    }
+
+    const W2: [u32; 4] = [0, 21, 43, 64];
+    const W3: [u32; 8] = [0, 9, 18, 27, 37, 46, 55, 64];
+
+    /// A partitioned block's texels: each its subset's endpoints `e[subset]` (8-bit, alpha 255 where none) mixed by its
+    /// index's weight in `w`.
+    fn partitioned(e: &[[[u8; 4]; 2]], sub: &[usize; 16], idx: &[u32; 16], w: &[u32]) -> Vec<[u8; 4]> {
+        (0..16).map(|k| core::array::from_fn(|c| mix(e[sub[k]][0][c], e[sub[k]][1][c], w[idx[k] as usize]))).collect()
+    }
+
+    fn decoded(raw: &[u8; 16]) -> Vec<[u8; 4]> {
+        let mut px = [[0u8; 4]; 16];
+        bc7(raw, &mut px);
+        px.to_vec()
+    }
+
+    /// The fields of a block's endpoints, channel by channel (each channel: every endpoint in turn).
+    fn channels(raw: &[&[u32]], bits: u32) -> Vec<(u32, u32)> {
+        raw.iter().flat_map(|c| c.iter().map(move |v| (bits, *v))).collect()
+    }
+
+    // The BC7 blocks below are built field by field in the BPTC specification's order for their mode; each subset's
+    // texels and anchors are written out from the specification's partition tables (not this file's), the endpoints
+    // widened by hand: (value << 1 | p-bit) where the mode has p-bits, then its bits repeated to 8 (5 bits: x << 3 | x
+    // >> 2; 6: x << 2 | x >> 4; 7: x << 1 | x >> 6).
+
+    /// Mode 0: three subsets (partition 0: 0011 0011 0211 2222, anchors 0, 3, 15), 4-bit RGB, a p-bit each endpoint,
+    /// 3-bit indices. Endpoints (R, G, B, p): (1, 2, 0, 1) (14, 13, 15, 0) | (3, 4, 7, 0) (12, 11, 8, 1) | (5, 6, 9, 1)
+    /// (10, 9, 6, 0): e.g. red 1 with p 1 is 00011, 24.
+    #[test]
+    fn bc7_mode_0_by_hand() {
+        let idx = [3, 7, 0, 3, 5, 7, 1, 7, 0, 7, 2, 6, 4, 7, 0, 3];
+        let mut f = vec![mode_bits(0), (4, 0)];
+        f.extend(channels(
+            &[&[1, 14, 3, 12, 5, 10], &[2, 13, 4, 11, 6, 9], &[0, 15, 7, 8, 9, 6], &[1, 0, 0, 1, 1, 0]],
+            4,
+        ));
+        let n = f.len();
+        f[n - 6..].iter_mut().for_each(|p| p.0 = 1); // (the p-bits are 1 bit each)
+        f.extend(indices(&idx, 3, &[0, 3, 15]));
+        let e = [
+            [[24, 41, 8, 255], [231, 214, 247, 255]],
+            [[49, 66, 115, 255], [206, 189, 140, 255]],
+            [[90, 107, 156, 255], [165, 148, 99, 255]],
+        ];
+        let sub = [0, 0, 1, 1, 0, 0, 1, 1, 0, 2, 2, 1, 2, 2, 2, 2];
+        assert_eq!(decoded(&fields(&f)), partitioned(&e, &sub, &idx, &W3));
+    }
+
+    /// Mode 1: two subsets (partition 17: 0111 0001 0000 0000, anchors 0, 2), 6-bit RGB, a p-bit each subset, 3-bit
+    /// indices. Endpoints (R, G, B): (3, 20, 63) (60, 50, 0), p 1 | (40, 5, 17) (10, 33, 44), p 0.
+    #[test]
+    fn bc7_mode_1_by_hand() {
+        let idx = [2, 7, 1, 7, 0, 6, 7, 3, 5, 7, 0, 4, 7, 1, 7, 2];
+        let mut f = vec![mode_bits(1), (6, 17)];
+        f.extend(channels(&[&[3, 60, 40, 10], &[20, 50, 5, 33], &[63, 0, 17, 44]], 6));
+        f.extend([(1, 1), (1, 0)]);
+        f.extend(indices(&idx, 3, &[0, 2]));
+        let e = [[[14, 82, 255, 255], [243, 203, 2, 255]], [[161, 20, 68, 255], [40, 133, 177, 255]]];
+        let sub = [0, 1, 1, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0];
+        assert_eq!(decoded(&fields(&f)), partitioned(&e, &sub, &idx, &W3));
+    }
+
+    /// Mode 2: three subsets (partition 1: 0001 0011 2211 2221, anchors 0, 3, 8), 5-bit RGB, no p-bits, 2-bit indices.
+    #[test]
+    fn bc7_mode_2_by_hand() {
+        let idx = [1, 3, 2, 0, 3, 0, 1, 3, 1, 2, 3, 0, 1, 3, 2, 3];
+        let mut f = vec![mode_bits(2), (6, 1)];
+        f.extend(channels(&[&[1, 30, 8, 20, 31, 0], &[2, 29, 16, 12, 0, 31], &[3, 28, 24, 4, 15, 16]], 5));
+        f.extend(indices(&idx, 2, &[0, 3, 8]));
+        let e = [
+            [[8, 16, 24, 255], [247, 239, 231, 255]],
+            [[66, 132, 198, 255], [165, 99, 33, 255]],
+            [[255, 0, 123, 255], [0, 255, 132, 255]],
+        ];
+        let sub = [0, 0, 0, 1, 0, 0, 1, 1, 2, 2, 1, 1, 2, 2, 2, 1];
+        assert_eq!(decoded(&fields(&f)), partitioned(&e, &sub, &idx, &W2));
+    }
+
+    /// Mode 3: two subsets (partition 34: 0101 1010 0101 1010, anchors 0, 6), 7-bit RGB, a p-bit each endpoint, 2-bit
+    /// indices: each endpoint is its value << 1 | p, 8 bits with nothing to repeat.
+    #[test]
+    fn bc7_mode_3_by_hand() {
+        let idx = [1, 3, 0, 2, 3, 1, 1, 3, 2, 0, 3, 1, 2, 3, 0, 3];
+        let mut f = vec![mode_bits(3), (6, 34)];
+        f.extend(channels(&[&[10, 120, 64, 3], &[20, 110, 1, 127], &[30, 100, 90, 50]], 7));
+        f.extend([(1, 0), (1, 1), (1, 1), (1, 0)]);
+        f.extend(indices(&idx, 2, &[0, 6]));
+        let e = [[[20, 40, 60, 255], [241, 221, 201, 255]], [[129, 3, 181, 255], [6, 254, 100, 255]]];
+        let sub = [0, 1, 0, 1, 1, 0, 1, 0, 0, 1, 0, 1, 1, 0, 1, 0];
+        assert_eq!(decoded(&fields(&f)), partitioned(&e, &sub, &idx, &W2));
+    }
+
+    /// Mode 4: one subset, rotation 1 (alpha and red swapped after the mix), index selection 1 (colour by the 3-bit
+    /// indices, alpha by the 2-bit ones), 5-bit RGB, 6-bit alpha: (4, 9, 31, 5) (27, 18, 0, 60).
+    #[test]
+    fn bc7_mode_4_by_hand() {
+        let two = [1, 3, 0, 2, 3, 1, 2, 0, 3, 3, 1, 0, 2, 1, 3, 0];
+        let three = [3, 7, 0, 5, 1, 6, 2, 7, 4, 0, 7, 3, 6, 1, 5, 2];
+        let mut f = vec![mode_bits(4), (2, 1), (1, 1)];
+        f.extend(channels(&[&[4, 27], &[9, 18], &[31, 0]], 5));
+        f.extend(channels(&[&[5, 60]], 6));
+        f.extend(indices(&two, 2, &[0]));
+        f.extend(indices(&three, 3, &[0]));
+        let (e0, e1) = ([33, 74, 255, 20], [222, 148, 0, 243]);
+        let want: Vec<[u8; 4]> = (0..16)
+            .map(|k| {
+                let p: [u8; 4] = core::array::from_fn(|c| {
+                    mix(e0[c], e1[c], if c == 3 { W2[two[k] as usize] } else { W3[three[k] as usize] })
+                });
+                [p[3], p[1], p[2], p[0]]
+            })
+            .collect();
+        assert_eq!(decoded(&fields(&f)), want);
+    }
+
+    /// Mode 5: one subset, rotation 3 (alpha and blue swapped), 7-bit RGB, 8-bit alpha: (100, 50, 0, 16) (7, 77, 127,
+    /// 240); colour and alpha each by their own 2-bit indices.
+    #[test]
+    fn bc7_mode_5_by_hand() {
+        let colour = [1, 3, 0, 2, 3, 1, 2, 0, 3, 3, 1, 0, 2, 1, 3, 0];
+        let alpha = [0, 1, 2, 3, 3, 2, 1, 0, 1, 1, 2, 2, 3, 0, 0, 3];
+        let mut f = vec![mode_bits(5), (2, 3)];
+        f.extend(channels(&[&[100, 7], &[50, 77], &[0, 127]], 7));
+        f.extend(channels(&[&[16, 240]], 8));
+        f.extend(indices(&colour, 2, &[0]));
+        f.extend(indices(&alpha, 2, &[0]));
+        let (e0, e1) = ([201, 100, 0, 16], [14, 155, 255, 240]);
+        let want: Vec<[u8; 4]> = (0..16)
+            .map(|k| {
+                let p: [u8; 4] =
+                    core::array::from_fn(|c| mix(e0[c], e1[c], W2[if c == 3 { alpha[k] } else { colour[k] } as usize]));
+                [p[0], p[1], p[3], p[2]]
+            })
+            .collect();
+        assert_eq!(decoded(&fields(&f)), want);
+    }
+
+    /// Mode 7: two subsets (partition 21: 0000 1000 1100 1110, anchors 0, 8), 5-bit RGBA, a p-bit each endpoint, 2-bit
+    /// indices. Endpoints (R, G, B, A, p): (1, 31, 16, 0, 1) (30, 0, 8, 31, 0) | (12, 7, 24, 10, 0) (19, 25, 2, 21, 1).
+    #[test]
+    fn bc7_mode_7_by_hand() {
+        let idx = [0, 3, 1, 2, 3, 0, 2, 1, 1, 3, 0, 2, 3, 1, 2, 3];
+        let mut f = vec![mode_bits(7), (6, 21)];
+        f.extend(channels(&[&[1, 30, 12, 19], &[31, 0, 7, 25], &[16, 8, 24, 2], &[0, 31, 10, 21]], 5));
+        f.extend([(1, 1), (1, 0), (1, 0), (1, 1)]);
+        f.extend(indices(&idx, 2, &[0, 8]));
+        let e = [[[12, 255, 134, 4], [243, 0, 65, 251]], [[97, 56, 195, 81], [158, 207, 20, 174]]];
+        let sub = [0, 0, 0, 0, 1, 0, 0, 0, 1, 1, 0, 0, 1, 1, 1, 0];
+        assert_eq!(decoded(&fields(&f)), partitioned(&e, &sub, &idx, &W2));
+    }
+
+    /// The first texture's BRTI, from the file's info pointer.
+    fn brti(file: &[u8]) -> usize {
+        let at = |o: usize| u64::from_le_bytes(file[o..o + 8].try_into().unwrap()) as usize;
+        at(at(0x28))
+    }
+
+    #[test]
+    fn only_a_plain_2d_view_is_read() {
+        let px = vec![7u8; 8 * 8 * 4];
+        let mut file = bntx::from_rgba("T", bntx::format::RGBA8_UNORM, [2, 3, 4, 5], &px, 8, 8).unwrap();
+        assert!(texture(&file, 64).is_ok());
+        let p = brti(&file);
+        for view in [0, 2, 3, 4, 5, 8] {
+            // (a 2D array of one layer, a cube, a 3D texture: the BRTI's view says so even where depth and layers are 1)
+            file[p + 0x5C] = view;
+            assert_eq!(texture(&file, 64).unwrap_err().code(), "decode.not_plain", "view {view}");
+        }
+    }
+
+    #[test]
+    fn the_first_level_is_within_the_declared_data_and_the_file() {
+        let px: Vec<u8> = (0..16 * 16 * 4).map(|i| i as u8).collect();
+        let file = bntx::from_rgba("T", bntx::format::RGBA8_UNORM, [2, 3, 4, 5], &px, 16, 16).unwrap();
+        let (i, _) = texture(&file, 64).unwrap();
+        let level = bntx::layout(i.format, 16, 16, 1, i.bh_log2).unwrap().levels[0];
+        // the BRTI declares less data than its first level takes: what follows would be read as pixels
+        let mut short = file.clone();
+        let p = brti(&short);
+        short[p + 0x50..p + 0x54].copy_from_slice(&(level.size as u32 - 1).to_le_bytes());
+        assert_eq!(texture(&short, 64).unwrap_err().code(), "decode.past_end");
+        // the file ends inside the first level
+        let cut = &file[..i.data as usize + level.size as usize / 2];
+        assert_eq!(texture(cut, 64).unwrap_err().code(), "decode.past_end");
+    }
+
+    /// A header's block height taller than its first level's rows: the level is laid out with it lowered to them, as
+    /// NVN and the GPU lower every level's (`bntx::layout`; level 0 too), and as the BNTX writer lays it out.
+    #[test]
+    fn a_first_level_shorter_than_its_block_height_reads_lowered() {
+        let px: Vec<u8> = (0..32 * 8 * 4).map(|i| (i * 13 % 251) as u8).collect();
+        let lay = bntx::layout(bntx::format::RGBA8_UNORM, 32, 8, 1, 1).unwrap();
+        assert_eq!(lay.levels[0].bh, 0, "8 rows: one GOB high");
+        let mut tiled = vec![0u8; lay.total as usize];
+        bntx::swizzle(&px, 32, 8, 4, lay.levels[0].bh, &mut tiled);
+        let file = bntx::write_tiled("T", bntx::format::RGBA8_UNORM, 32, 8, 1, 1, [2, 3, 4, 5], &tiled).unwrap();
+        assert_eq!(texture(&file, 64).unwrap().1, px);
+    }
+
+    /// An ASTC 5x4 texture of 13x10 (3x3 blocks, the last column and row cut), each block a void extent of its own
+    /// colour, tiled and written as the BNTX writer does: every pixel is its block's colour.
+    #[test]
+    fn astc_reads_through_the_bntx() {
+        const ASTC_5X4_UNORM: u32 = 0x2E01;
+        let colour = |k: u32| [(k * 25) as u8, (250 - k * 20) as u8, (k * 7 + 3) as u8, (200 + k) as u8];
+        let mut linear = Vec::new();
+        for k in 0..9 {
+            linear.extend_from_slice(&0xFFFF_FFFF_FFFF_FDFCu64.to_le_bytes());
+            for c in colour(k) {
+                linear.extend_from_slice(&(u16::from(c) << 8 | 0x55).to_le_bytes());
+            }
+        }
+        let bh = bntx::auto_block_height(ASTC_5X4_UNORM, 10);
+        let lay = bntx::layout(ASTC_5X4_UNORM, 13, 10, 1, bh).unwrap();
+        let mut tiled = vec![0u8; lay.total as usize];
+        bntx::swizzle(&linear, 3, 3, 16, lay.levels[0].bh, &mut tiled);
+        let file = bntx::write_tiled("T", ASTC_5X4_UNORM, 13, 10, 1, bh, [2, 3, 4, 5], &tiled).unwrap();
+        let (i, px) = texture(&file, 64).unwrap();
+        assert_eq!((i.width, i.height), (13, 10));
+        let want: Vec<u8> = (0..10).flat_map(|y| (0..13).flat_map(move |x| colour(y / 4 * 3 + x / 5))).collect();
+        assert_eq!(px, want);
     }
 
     #[test]

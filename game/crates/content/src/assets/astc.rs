@@ -2,8 +2,10 @@
 //! of it, and what changes or shows one (a skin that tints it, a model of the game's drawn by a mod) has to read it on
 //! the player's PC.
 //!
-//! The LDR profile: a block of an HDR mode, of a reserved one, or one whose sizes do not add up is [`ERROR`], the
-//! specification's error colour.
+//! The LDR profile: a block of a reserved mode, a void extent of floats or of a wrong extent, or one whose sizes do not
+//! add up is [`ERROR`], the specification's error colour. A partition of an HDR endpoint mode is [`ERROR`] too, the
+//! block's other partitions decoded, and the block counts as an error (as ARM's astcenc and the renderer's texdecode
+//! have it).
 
 /// The colour of what is not a block.
 pub const ERROR: [u8; 4] = [255, 0, 255, 255];
@@ -292,12 +294,14 @@ fn endpoints(mode: u32, v: &[i32]) -> Option<(Colour, Colour)> {
             for k in 0..n {
                 let (o, b) = transfer(v[2 * k + 1], v[2 * k]);
                 base[k] = b;
-                sum[k] = (b + o).clamp(0, 255);
+                sum[k] = b + o;
                 if k < 3 {
                     turn += o;
                 }
             }
-            if turn >= 0 { (base, sum) } else { (blue(sum), blue(base)) }
+            // (the sums are kept signed through the swap and blue contraction; the specification clamps at the end)
+            let (e0, e1) = if turn >= 0 { (base, sum) } else { (blue(sum), blue(base)) };
+            (e0.map(|c| c.clamp(0, 255)), e1.map(|c| c.clamp(0, 255)))
         }
         _ => return None,
     })
@@ -339,24 +343,31 @@ fn grid(m: u32) -> Option<(u32, u32, usize, bool)> {
 }
 
 /// One block of `bw` x `bh` texels (4 to 12 a side), row by row into `out` (at least that many): `srgb` how its endpoints
-/// are widened. Whether it is one (else `out` is [`ERROR`]).
+/// are widened. Whether it is one: `false` for an error block, then `out` is [`ERROR`], but for a block with a partition
+/// of an HDR endpoint mode, whose other partitions are decoded.
 pub fn block(raw: &[u8; 16], bw: u32, bh: u32, srgb: bool, out: &mut [[u8; 4]]) -> bool {
     out.fill(ERROR);
-    decode(raw, bw, bh, srgb, out).is_some()
+    decode(raw, bw, bh, srgb, out) == Some(true)
 }
 
-fn decode(raw: &[u8; 16], bw: u32, bh: u32, srgb: bool, out: &mut [[u8; 4]]) -> Option<()> {
+/// `None` for an error block, `out` untouched; `Some(false)` for one with a partition of an HDR endpoint mode.
+fn decode(raw: &[u8; 16], bw: u32, bh: u32, srgb: bool, out: &mut [[u8; 4]]) -> Option<bool> {
     let v = u128::from_le_bytes(*raw);
     if !(4..=12).contains(&bw) || !(4..=12).contains(&bh) || out.len() < (bw * bh) as usize {
         return None;
     }
     if bits(v, 0, 9) == 0x1FC {
-        // (one colour, 16 bits a channel; bit 9 says they are floats)
-        if bits(v, 9, 1) == 1 {
+        // (one colour, 16 bits a channel; bit 9 says they are floats, bits 10 and 11 are reserved and 1; the extent's
+        // low coordinates below its high ones, or all four all ones)
+        if bits(v, 9, 1) == 1 || bits(v, 10, 2) != 3 {
+            return None;
+        }
+        let [s0, s1, t0, t1] = [12, 25, 38, 51].map(|at| bits(v, at, 13));
+        if (s0 >= s1 || t0 >= t1) && [s0, s1, t0, t1] != [0x1FFF; 4] {
             return None;
         }
         out.fill(core::array::from_fn(|k| bits(v, 72 + 16 * k as u32, 8) as u8));
-        return Some(());
+        return Some(true);
     }
     let (w, h, wq, dual) = grid(bits(v, 0, 11))?;
     let planes = if dual { 2 } else { 1 };
@@ -420,6 +431,7 @@ fn decode(raw: &[u8; 16], bw: u32, bh: u32, srgb: bool, out: &mut [[u8; 4]]) -> 
         *e = endpoints(m, &values[at..at + sized(m)]);
         at += sized(m);
     }
+    let ldr = ends[..modes.len()].iter().all(Option::is_some);
     // the weights, from the block's end, their bits turned about
     let mut coded = [(0u32, 0u32); WEIGHTS];
     sequence(v.reverse_bits(), 0, wquant, &mut coded[..count as usize]);
@@ -442,6 +454,7 @@ fn decode(raw: &[u8; 16], bw: u32, bh: u32, srgb: bool, out: &mut [[u8; 4]]) -> 
             let one = at(0);
             let other = if dual { at(1) } else { one };
             let p = if parts > 1 { partition(seed, s, t, parts, bw * bh < 31) } else { 0 };
+            // (a partition of an HDR mode stays [`ERROR`])
             let Some((e0, e1)) = ends[p] else { continue };
             out[(t * bw + s) as usize] = core::array::from_fn(|c| {
                 let k = if c == plane { other } else { one };
@@ -450,20 +463,36 @@ fn decode(raw: &[u8; 16], bw: u32, bh: u32, srgb: bool, out: &mut [[u8; 4]]) -> 
             });
         }
     }
-    Some(())
+    Some(ldr)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn one_colour() {
+    /// `n` bits of `v` into the block at bit `at`, the lowest first.
+    fn put(b: &mut [u8; 16], at: u32, n: u32, v: u32) {
+        for k in 0..n {
+            let (i, s) = (((at + k) / 8) as usize, (at + k) % 8);
+            b[i] = b[i] & !(1 << s) | (((v >> k) & 1) as u8) << s;
+        }
+    }
+
+    /// A void extent of that colour (16 bits a channel), its low 64 bits as given.
+    fn void_extent(low: u64, rgba: [u16; 4]) -> [u8; 16] {
         let mut raw = [0u8; 16];
-        raw[..8].copy_from_slice(&0xFFFF_FFFF_FFFF_FDFCu64.to_le_bytes());
-        for (k, c) in [0x1200u16, 0x3400, 0x5600, 0xFF00].into_iter().enumerate() {
+        raw[..8].copy_from_slice(&low.to_le_bytes());
+        for (k, c) in rgba.into_iter().enumerate() {
             raw[8 + 2 * k..10 + 2 * k].copy_from_slice(&c.to_le_bytes());
         }
+        raw
+    }
+
+    #[test]
+    fn one_colour() {
+        // bits 0-8 0x1FC, bit 9 (floats) 0, bits 10 and 11 (reserved) 1, the extent's four 13-bit coordinates all ones
+        let ok = 0xFFFF_FFFF_FFFF_FDFCu64;
+        let mut raw = void_extent(ok, [0x1200, 0x3400, 0x5600, 0xFF00]);
         let mut out = [[0u8; 4]; 36];
         assert!(block(&raw, 6, 6, true, &mut out));
         assert!(out.iter().all(|p| *p == [0x12, 0x34, 0x56, 0xFF]));
@@ -473,14 +502,74 @@ mod tests {
         assert!(!block(&[0; 16], 4, 4, true, &mut out), "a reserved mode");
     }
 
-    /// sRGB as ARM's astcenc decodes it to 8 bits, alpha included (here `(c << 8) | 0x80` on all four channels, then the
-    /// top 8 bits; the renderer's texdecode does the same), checked against the renderer's ASTC vectors
-    /// (random and hand-built blocks of the 14 footprints, with the FNV-1a 64 of what astcenc gives, linear and sRGB; made
-    /// by `scripts/gen_texdecode_astc_vectors.py`, no game data). Every block this decodes as astcenc does in the linear
-    /// mode decodes as it does in sRGB too. (Where the two decoders differ in the linear mode already, mostly which
-    /// blocks are errors, the block says nothing of sRGB and is passed over.)
+    /// The specification's void extent: bits 10 and 11 reserved and 1, and an extent whose low coordinates are below
+    /// its high ones (or all four all ones). Any other is an error block, the error colour.
     #[test]
-    fn srgb_blocks_decode_as_astcenc_does() {
+    fn a_void_extent_out_of_the_rules_is_an_error() {
+        let colour = [0x1200, 0x3400, 0x5600, 0xFF00];
+        let mut out = [[0u8; 4]; 16];
+        let extent = |s0: u64, s1: u64, t0: u64, t1: u64| 0xDFC | s0 << 12 | s1 << 25 | t0 << 38 | t1 << 51;
+        assert!(block(&void_extent(extent(1, 5, 2, 9), colour), 4, 4, false, &mut out), "an extent that grows");
+        assert_eq!(out[0], [0x12, 0x34, 0x56, 0xFF]);
+        for (what, low) in [
+            ("bit 10 clear", 0xFFFF_FFFF_FFFF_F9FC),
+            ("bit 11 clear", 0xFFFF_FFFF_FFFF_F5FC),
+            ("low s above high s", extent(5, 1, 2, 9)),
+            ("low t above high t", extent(1, 5, 9, 2)),
+            ("low s equal to high s", extent(5, 5, 2, 9)),
+            ("one coordinate short of all ones", extent(0x1FFF, 0x1FFF, 0x1FFF, 0x1FFE)),
+        ] {
+            assert!(!block(&void_extent(low, colour), 4, 4, false, &mut out), "{what}");
+            assert!(out.iter().all(|p| *p == ERROR), "{what}");
+        }
+    }
+
+    /// A 4x4 block of one partition, its 16 weights of 2 bits in a 4x4 grid (block mode 0x042: the specification's
+    /// R = 100b, a 4x4 grid of weights of 4 values), all of `w` (0 or 3), endpoint mode `cem`, and its endpoint values: with
+    /// 32 weight bits, 79 bits are left to at most 6 values, so they are 8 bits each (QUANT_256), stored as they are.
+    fn one_partition(cem: u32, values: &[u32], w: u32) -> [u8; 16] {
+        let mut b = [0u8; 16];
+        put(&mut b, 0, 11, 0x042);
+        put(&mut b, 13, 4, cem);
+        for (k, v) in values.iter().enumerate() {
+            put(&mut b, 17 + 8 * k as u32, 8, *v);
+        }
+        // (the weights from bit 127 down, each weight's bits turned about: 0 or 3 read the same either way)
+        put(&mut b, 96, 32, if w == 3 { u32::MAX } else { 0 });
+        b
+    }
+
+    /// Endpoint mode 9 (RGB, base and offset) with an offset that takes a sum below 0. By the specification: each
+    /// pair by `bit_transfer_signed` (v1 = 0x40, v0 = 0: offset -32, base 0; v3 = v2 = 0: 0, 0; v5 = 0, v4 = 200:
+    /// offset 0, base 100), so base (0, 0, 100), sums (-32, 0, 100). The offsets add to -32, below 0, so the endpoints
+    /// are swapped and blue-contracted, signed: e0 = blue_contract(-32, 0, 100) = ((-32 + 100) >> 1, (0 + 100) >> 1,
+    /// 100) = (34, 50, 100), e1 = blue_contract(0, 0, 100) = (50, 50, 100); then clamped to 0-255. (Clamping the sum
+    /// first gives e0 (50, 50, 100).) A weight of 0 is e0 exactly (`(e * 257 * 64 + 32) >> 6 >> 8 = e`), 64 e1.
+    #[test]
+    fn rgb_offsets_are_clamped_after_the_blue_contraction() {
+        let mut out = [[0u8; 4]; 16];
+        let values = [0, 0x40, 0, 0, 200, 0];
+        assert!(block(&one_partition(9, &values, 0), 4, 4, false, &mut out));
+        assert!(out.iter().all(|p| *p == [34, 50, 100, 255]), "{:?}", out[0]);
+        assert!(block(&one_partition(9, &values, 3), 4, 4, false, &mut out));
+        assert!(out.iter().all(|p| *p == [50, 50, 100, 255]), "{:?}", out[0]);
+    }
+
+    /// An HDR endpoint mode (2, HDR luminance) in the LDR profile: the error colour, and an error block.
+    #[test]
+    fn an_hdr_endpoint_mode_is_an_error() {
+        let mut out = [[0u8; 4]; 16];
+        assert!(!block(&one_partition(2, &[10, 20], 0), 4, 4, false, &mut out));
+        assert!(out.iter().all(|p| *p == ERROR));
+    }
+
+    /// ARM's astcenc, through the renderer's ASTC vectors (`texdecode_astc_vectors.vec`: random and hand-built blocks
+    /// of the 14 footprints, made by `scripts/gen_texdecode_astc_vectors.py` from astcenc, no game data; each with
+    /// whether astcenc calls it an error block and the FNV-1a 64 of its 8-bit decode, linear and sRGB). Every block,
+    /// in both modes, is an error block exactly where astcenc says so and decodes to what astcenc gives, the error
+    /// colour included. In sRGB, astcenc widens each endpoint as `(c << 8) | 0x80`, alpha included; so does this.
+    #[test]
+    fn blocks_decode_as_astcenc_does() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
         // (#3754 moved it from tests/ to gpu/vk/tests/texture/)
         let v = ["gpu/vk/tests/texture/texdecode_astc_vectors.vec", "tests/texdecode_astc_vectors.vec"]
@@ -495,76 +584,28 @@ mod tests {
                 .flatten()
                 .fold(0xcbf2_9ce4_8422_2325u64, |h, c| (h ^ u64::from(*c)).wrapping_mul(0x100_0000_01b3))
         };
-        let (mut checked, mut bad) = (0, Vec::new());
+        let (mut errors, mut bad) = (0, Vec::new());
         for (i, r) in v[12..].as_chunks::<36>().0.iter().enumerate() {
             let (bw, bh) = (u32::from(r[0]), u32::from(r[1]));
             let raw: [u8; 16] = r[4..20].try_into().unwrap();
-            let same = |mode: usize| {
-                let mut out = vec![[0u8; 4]; (bw * bh) as usize];
+            for mode in 0..2 {
+                let mut out = vec![[0xA5u8; 4]; (bw * bh) as usize];
                 let ok = block(&raw, bw, bh, mode == 1, &mut out);
+                let error = r[2] >> mode & 1 == 1;
                 let want = u64::from_le_bytes(r[20 + 8 * mode..28 + 8 * mode].try_into().unwrap());
-                ok && r[2] >> mode & 1 == 0 && fnv(&out) == want
-            };
-            if same(0) {
-                checked += 1;
-                if !same(1) {
-                    bad.push((i, bw, bh));
+                errors += usize::from(error);
+                if ok == error || fnv(&out) != want {
+                    bad.push((i, mode, bw, bh, r[3]));
                 }
             }
         }
-        assert!(checked > 2000, "{checked} blocks decoded as astcenc does");
+        assert!(count > 4000 && errors > 2000, "{count} blocks, {errors} decodes astcenc calls errors");
         assert!(
             bad.is_empty(),
-            "{} of {checked} blocks differ in sRGB only, the first {:?}",
+            "{} of {} decodes differ from astcenc's (block, sRGB, footprint, kind), the first {:?}",
             bad.len(),
+            2 * count,
             &bad[..bad.len().min(8)]
         );
-    }
-
-    /// Random blocks (xorshift64, FNV-1a of what they decode to) against a decoder written apart from this one, in Python
-    /// from the same specification, whose pictures of real textures were looked at.
-    #[test]
-    fn random_blocks_decode_as_the_specification_says() {
-        let mut s = 0x9E37_79B9_7F4A_7C15u64;
-        let mut next = || {
-            s ^= s << 13;
-            s ^= s >> 7;
-            s ^= s << 17;
-            s
-        };
-        let blocks: Vec<[u8; 16]> = (0..4096)
-            .map(|_| {
-                let mut b = [0u8; 16];
-                b[..8].copy_from_slice(&next().to_le_bytes());
-                b[8..].copy_from_slice(&next().to_le_bytes());
-                b
-            })
-            .collect();
-        for (bw, bh, want) in [
-            (4u32, 4u32, 0xf639_a5c1_3135_7b28u64),
-            (5, 4, 0xc188_9fe4_9b23_ceea),
-            (5, 5, 0x1281_7674_5786_e522),
-            (6, 5, 0x4e46_6965_ed70_1ccc),
-            (6, 6, 0xcd7b_a5ee_dfa1_1f96),
-            (8, 5, 0xe6f8_9b21_503c_6015),
-            (8, 6, 0x9554_836a_5d76_b59a),
-            (8, 8, 0x6811_e61f_ac84_1bb2),
-            (10, 5, 0xafce_8202_15a3_7048),
-            (10, 6, 0xd247_3ff2_c997_f0d6),
-            (10, 8, 0x12a4_e44f_68e5_9ac0),
-            (10, 10, 0x2e18_1329_c4ba_b92b),
-            (12, 10, 0xfc67_96bc_8868_74c3),
-            (12, 12, 0xdd40_9fd9_fff3_9c9f),
-        ] {
-            let mut h = 0xcbf2_9ce4_8422_2325u64;
-            let mut out = vec![[0u8; 4]; (bw * bh) as usize];
-            for b in &blocks {
-                block(b, bw, bh, true, &mut out);
-                for c in out.iter().flatten() {
-                    h = (h ^ u64::from(*c)).wrapping_mul(0x100_0000_01b3);
-                }
-            }
-            assert_eq!(h, want, "{bw}x{bh}");
-        }
     }
 }

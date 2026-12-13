@@ -261,9 +261,14 @@ pub fn swizzle(linear: &[u8], cols: u32, rows: u32, bytes: u32, bh_log2: u32, ou
     }
 }
 
-/// One level's blocks from their block-linear form: [`swizzle`]'s other way. What `tiled` ends before reads 0.
+/// One level's blocks from their block-linear form: [`swizzle`]'s other way. What `tiled` ends before reads 0. `None`
+/// for a layout it cannot copy: a block not of 1, 2, 4, 8 or 16 bytes (only those never cross a GOB's 16-byte unit, so
+/// each is one span), a block height over 32 GOBs (`bh_log2` over 5), or over 16384 blocks a side.
 #[must_use]
-pub fn unswizzle(tiled: &[u8], cols: u32, rows: u32, bytes: u32, bh_log2: u32) -> Vec<u8> {
+pub fn unswizzle(tiled: &[u8], cols: u32, rows: u32, bytes: u32, bh_log2: u32) -> Option<Vec<u8>> {
+    if !matches!(bytes, 1 | 2 | 4 | 8 | 16) || bh_log2 > 5 || cols > 16384 || rows > 16384 {
+        return None;
+    }
     let row_bytes = u64::from(cols) * u64::from(bytes);
     let pitch = row_bytes.div_ceil(64);
     let bytes = u64::from(bytes);
@@ -279,7 +284,7 @@ pub fn unswizzle(tiled: &[u8], cols: u32, rows: u32, bytes: u32, bh_log2: u32) -
             x += bytes;
         }
     }
-    out
+    Some(out)
 }
 
 /// The bit of a dictionary key the game's radix tree tests (nn::util::ResDic): bit i is bit i % 8 of the key's byte
@@ -593,9 +598,18 @@ pub struct Info {
     pub size: u64,
 }
 
-/// The first texture of a BNTX file, `None` when `b` is no BNTX this reads.
+/// The first texture of a BNTX file, `None` when `b` is no BNTX this reads or the data its BRTI declares runs past the
+/// file's end.
 #[must_use]
 pub fn info(b: &[u8]) -> Option<Info> {
+    let n = b.len() as u64;
+    header(b).filter(|o| o.data <= n && o.size <= n - o.data)
+}
+
+/// [`info`] as the BRTI says it, the data it declares not checked against the file's length (for a reader that checks
+/// what it reads of it itself).
+#[must_use]
+pub fn header(b: &[u8]) -> Option<Info> {
     use super::bfres::{r16, r32, r64};
     let n = b.len() as u64;
     if n < 0x48 || &b[..4] != b"BNTX" || r32(b, 0x24) < 1 {
@@ -633,12 +647,29 @@ pub fn info(b: &[u8]) -> Option<Info> {
         data: r64(b, mips),
         size: u64::from(r32(b, p + 0x50)),
     };
-    (o.data <= n && o.size <= n - o.data).then_some(o)
+    Some(o)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unswizzle_undoes_swizzle_and_refuses_what_it_cannot_copy() {
+        for (cols, rows, bytes, bh) in [(5u32, 3u32, 16u32, 0u32), (40, 70, 4, 3), (9, 17, 8, 1), (130, 9, 1, 5)] {
+            let linear: Vec<u8> = (0..cols * rows * bytes).map(|i| (i * 31 % 253) as u8).collect();
+            let row_bytes = u64::from(cols * bytes);
+            let size = row_bytes.div_ceil(64) * u64::from(rows).div_ceil(8 << bh) * (512 << bh);
+            let mut tiled = vec![0u8; size as usize];
+            swizzle(&linear, cols, rows, bytes, bh, &mut tiled);
+            assert_eq!(unswizzle(&tiled, cols, rows, bytes, bh).unwrap(), linear, "{cols}x{rows} of {bytes}");
+        }
+        // (a block of 3 bytes at byte 15 would cross a GOB's 16-byte unit; a block height of 64 GOBs, a side over 16384)
+        assert_eq!(unswizzle(&[0; 512], 4, 4, 3, 0), None);
+        assert_eq!(unswizzle(&[0; 512], 4, 4, 4, 6), None);
+        assert_eq!(unswizzle(&[0; 512], 16385, 1, 1, 0), None);
+        assert_eq!(unswizzle(&[0; 512], 1, 16385, 1, 0), None);
+    }
 
     #[test]
     fn blocks_and_heights() {
