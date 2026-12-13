@@ -407,6 +407,9 @@ struct State {
     uint32_t flow_level = 0, flow_layer = 0;
     uint64_t flow_gen = 0;
     uint64_t flow_failed_frame = 0;   // (the frame a picture could not be kept in: not tried again at its other draws)
+    // (the status line's counts since its last one: the flow waters' draws, those that had their slide, and why the
+    // others had none: no picture under the water of their frame, none over it, a draw into another target)
+    uint64_t flow_drawn = 0, flow_slid = 0, flow_no_under = 0, flow_no_over = 0, flow_other = 0;
     uint64_t capture_taken = 0, capture_drawn = 0, capture_frames = 0;   // (counts for the log line every kCaptureTell frames)
     uint64_t capture_stale = 0;   // (... and the captures of frames with no upscale, dropped at the next frame's first)
     // (since the last status line: the poses taken as their draws read them, and those copied from the game's memory at the
@@ -1222,6 +1225,12 @@ int capture_motion(VkCommandBuffer cmd, const Camera& cam, uint32_t rw, uint32_t
              (unsigned long long)s.capture_taken, (unsigned long long)kCaptureTell, (unsigned long long)s.capture_drawn,
              (unsigned long long)s.capture_stale),
             s.capture_taken = s.capture_drawn = s.capture_stale = 0;
+    if (s.capture_frames % kCaptureTell == 0 && s.flow_drawn)
+        logf("vk: upscaler: motion capture: flow-map waters in the last %llu frames: %llu draws, %llu with their slide; without: "
+             "%llu no picture under the water of their frame, %llu none over it, %llu drawn into another target",
+             (unsigned long long)kCaptureTell, (unsigned long long)s.flow_drawn, (unsigned long long)s.flow_slid,
+             (unsigned long long)s.flow_no_under, (unsigned long long)s.flow_no_over, (unsigned long long)s.flow_other),
+            s.flow_drawn = s.flow_slid = s.flow_no_under = s.flow_no_over = s.flow_other = 0;
     if (!history || then.arena < 0 || then.frame != last || now.captures.empty() || !make_capture_pipeline()) return 0;
     std::unordered_map<uint64_t, const State::Capture*> before;
     for (const auto& c : then.captures) before[c.key] = &c;
@@ -1290,6 +1299,11 @@ int capture_motion(VkCommandBuffer cmd, const Camera& cam, uint32_t rw, uint32_t
             // of this frame the slide is not written; the shader then reads neither)
             f.push.share_lo = kFlowShareLo, f.push.share_hi = kFlowShareHi;
             if (!light || !c.fl.lit) f.push.k = f.push.foam_k = 0.0f, f.push.share_lo = f.push.share_hi = 0.0f;
+            s.flow_drawn++;
+            if (light && c.fl.lit) s.flow_slid++;
+            else if (light) s.flow_other++;
+            else if (s.flow_under_frame != now.frame) s.flow_no_under++;
+            else s.flow_no_over++;
             flows.push_back(f);
             continue;
         }
