@@ -39,8 +39,17 @@ pub fn playing() -> bool {
 /// unless a recording plays, which gives its own; and whether the live one was dropped for it.
 #[must_use]
 pub fn action(live: i32) -> (i32, bool) {
-    let (a, dropped, _) = action_arrival(live, &[]);
-    (a, dropped)
+    #[cfg(not(feature = "fake"))]
+    {
+        let mut dropped = 0;
+        // SAFETY: dropped is a local.
+        let a = unsafe { crate::ffi::hos_input_movie_action(live, &raw mut dropped) };
+        (a, dropped != 0)
+    }
+    #[cfg(feature = "fake")]
+    {
+        (live, false)
+    }
 }
 
 /// [`action`], with the arrival the recording holds for the action it gives (a playback's teleport to a mod's

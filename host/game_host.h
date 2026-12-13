@@ -463,7 +463,7 @@ void hos_input_movie_action_taken_at(int a, const char *map, const char *at, int
 /* hos_input_movie_action, with the arrival recorded with the action it gives, read together: *kind 1 with map and at
    its map and start position, 2 with *e its route entrance id, 0 for none. ids: the route entrance ids this build's
    table holds (game-core's travel.rs ROUTE_ENTRANCES); a route's entrance not among them is not given (0, *kind 3, *e
-   its id) and the replay diverges in this call. */
+   its id) and the replay diverges in this call; ids NULL checks none. */
 int hos_input_movie_action_arrival(int live, int *dropped, char *map, int map_cap, char *at, int at_cap, int *e, int *kind,
                                    const uint16_t *ids, int nids);
 /* Link's position and facing (radians, atan2 of his facing's x and z; NaN when not read) after his update: 1 with

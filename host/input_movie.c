@@ -877,7 +877,8 @@ int hos_input_movie_action_arrival(int live, int *dropped, char *map, int map_ca
         }
         const MovieAction *a = S.held ? NULL : movie_tape_action(&S.tape, movie_hook_frame());
         if (a) {
-            int has = a->e ? 2 : a->map[0] && a->at[0] ? 1 : 0, known = has != 2;
+            /* (ids NULL: a caller that takes no arrival (hos_input_movie_action), which judges no entrance) */
+            int has = a->e ? 2 : a->map[0] && a->at[0] ? 1 : 0, known = has != 2 || !ids;
             for (int i = 0; !known && ids && i < nids; i++) known = ids[i] == a->e;
             if (known) r = a->a, S.actions_given++;
             else {
