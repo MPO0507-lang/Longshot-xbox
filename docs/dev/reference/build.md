@@ -1162,6 +1162,13 @@ leaves the game on Vulkan. The record says what came of it (`longshot_build.json
 `d3d12_skipped`: the game is built and plays on Vulkan). After the last two a Rebuild tries again; a play does not.
 Turned off, the next build takes the DLLs out and prepares the Vulkan shaders.
 
+**The settings** are one file for both renderers. With the Quality preset on **Auto (this PC)**, going from one to the other
+counts as other hardware, as a new graphics card does, and Auto chooses again at that start. It writes over the Upscaler, the
+Render resolution, the window scaling, Sharpness, Frame pacing, Game speed, the Handheld profile and the VRAM budget
+(`engine_rules::preset_lines`), and begins its tuning again: on Direct3D 12 Intel XeSS at 67 % with the High tier, on Vulkan what that back end chooses for the card.
+A change made by hand to one of those rows puts the preset on Custom, and then nothing is rewritten. The GPU device row holds for
+both. An upscaler the renderer does not have (DLSS and FSR 4 on Direct3D 12) keeps its setting and does not run there.
+
 With the game folder on a hard drive the first play after a build lags: on a SATA one the save took 8 minutes to load and the
 forest ran mostly under 10 frames a second for about a minute and a half, then at full speed. Wait a minute or two before
 judging or measuring it, or keep the folder on an SSD.
