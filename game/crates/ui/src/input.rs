@@ -442,6 +442,10 @@ pub struct Input {
     pub now_ns: i64,
     /// The controller's glyphs.
     pub glyphs: u32,
+    /// The Switch's controls held now, after the player's bindings, a bit each in `PadButton`'s order (`a` bit 0 ...
+    /// `dpadDown` bit 15): what a pad Keybind takes. Not the renderer's: the game fills it (`longshot-game`
+    /// `menu_input.rs`).
+    pub pad: u32,
     /// Keys pressed, virtual-key codes.
     pub keys: Vec<u16>,
     /// Pop-out navigation repeats, kept apart from keys that a Keybind or text editor can take.
