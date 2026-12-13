@@ -154,7 +154,7 @@ fn mod_effects(root: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(found)
 }
 
-/// The host shaders' `.glsl` includes.
+/// The host shaders' `.glsl` includes: the `.glsl` files directly in `gpu/vk/host_shaders` (not its subfolders).
 fn host_includes(root: &Path) -> Result<Vec<PathBuf>, String> {
     let all = files_under(&at(root, "gpu/vk/host_shaders"), |_| false)?;
     Ok(all.into_iter().filter(|f| f.extension().is_some_and(|e| e == "glsl")).collect())
