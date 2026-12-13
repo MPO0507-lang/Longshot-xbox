@@ -1703,7 +1703,8 @@ mod tests {
             ops[3],
             Op::Mount(2, Surface::Hud { region: 2, alone: false, anchor: None, margin: 32, stack: true })
         );
-        let fixed = parse(&json!([["mount", 2, "hud", {"stack": false}]])).unwrap();
+        let input = json!([["mount", 2, "hud", {"stack": false}]]);
+        let fixed = parse(&input).unwrap();
         assert!(matches!(fixed[0], Op::Mount(2, Surface::Hud { stack: false, .. })));
         let bad = json!([["create", 1, "Box", null], ["create", 2, "Div", null]]);
         let e = parse(&bad).unwrap_err();
