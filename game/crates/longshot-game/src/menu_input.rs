@@ -40,9 +40,16 @@ fn bound() -> (i32, i32) {
     crate::options::early_doc().with_binds(|t| (t.binding(Set::Pad, control::A, 0), t.binding(Set::Pad, control::B, 0)))
 }
 
+// A headless renderer without overlays never calls game_ui_begin. A stall between
+// presents on a renderer that does tick the UI must not change who handles Back.
+static FIRST_UI_TICK: OnceLock<std::time::Instant> = OnceLock::new();
+
+pub(crate) fn has_ui_ticks() -> bool {
+    FIRST_UI_TICK.get().is_some()
+}
+
 fn clock_ns() -> u64 {
-    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-    u64::try_from(START.get_or_init(std::time::Instant::now).elapsed().as_nanos()).unwrap_or(u64::MAX)
+    u64::try_from(FIRST_UI_TICK.get_or_init(std::time::Instant::now).elapsed().as_nanos()).unwrap_or(u64::MAX)
 }
 
 fn begin(flags: u32) -> Shell {

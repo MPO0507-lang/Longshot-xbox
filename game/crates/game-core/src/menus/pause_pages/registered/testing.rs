@@ -120,7 +120,7 @@ pub fn filter_held(held: u64) -> u64 {
 /// Read a logical pad, the left stick's D-pad direction and the reorder chord together.
 pub fn filter_controls(buttons: u64, left: u64, reorder: bool) -> (u64, bool) {
     let input = super::Controls { buttons, left, reorder };
-    super::route_read(input, true, host_sys::time::now_ns(), host_sys::movie::playing(), 0)
+    super::route_read(input, true, host_sys::time::now_ns(), host_sys::movie::playing(), 0, true)
 }
 
 /// Press and release a shortcut using the same controller input path as the game.

@@ -68,8 +68,14 @@ pub extern "C" fn game_menu_input(
     reorder: c_int,
 ) -> GameMenuInput {
     game_core::menus::buttons(buttons);
-    let (buttons, consumed) =
-        game_core::menus::pause_pages::filter_buttons(buttons, playback != 0, pause_cancel, left, reorder != 0);
+    let (buttons, consumed) = game_core::menus::pause_pages::filter_buttons(
+        buttons,
+        playback != 0,
+        pause_cancel,
+        left,
+        reorder != 0,
+        crate::menu_input::has_ui_ticks(),
+    );
     GameMenuInput { buttons, consume_left: c_int::from(consumed) }
 }
 

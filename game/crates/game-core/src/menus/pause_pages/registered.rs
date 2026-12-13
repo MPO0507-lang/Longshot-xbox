@@ -1116,17 +1116,26 @@ const CANCEL_BEFORE: i32 = 2;
 
 /// Receives the native controller word before the game reads it. Return the native buttons
 /// and whether to withhold the left stick from the native screen for this read.
-pub fn filter_buttons(buttons: u64, playback: bool, cancel: i32, left: u64, reorder: bool) -> (u64, bool) {
+/// `hosted` tells whether the renderer ticks the UI that handles presses on a mod page.
+pub fn filter_buttons(
+    buttons: u64,
+    playback: bool,
+    cancel: i32,
+    left: u64,
+    reorder: bool,
+    hosted: bool,
+) -> (u64, bool) {
     let wall = host_sys::time::now_ns();
-    route_read(Controls { buttons, left, reorder }, super::header::input_active(wall), wall, playback, cancel)
+    route_read(Controls { buttons, left, reorder }, super::header::input_active(wall), wall, playback, cancel, hosted)
 }
 
 #[cfg(test)]
 pub(in crate::menus) fn filter_for_screen(held: u64, visible: bool, wall_ns: i64) -> u64 {
-    route_read(Controls { buttons: held, ..Controls::default() }, visible, wall_ns, host_sys::movie::playing(), 0).0
+    route_read(Controls { buttons: held, ..Controls::default() }, visible, wall_ns, host_sys::movie::playing(), 0, true)
+        .0
 }
 
-fn route_read(input: Controls, visible: bool, wall_ns: i64, playback: bool, cancel: i32) -> (u64, bool) {
+fn route_read(input: Controls, visible: bool, wall_ns: i64, playback: bool, cancel: i32, hosted: bool) -> (u64, bool) {
     let mut r = lock(&REGISTRY);
     // The host chose this sample's source before merging it. A later movie
     // start or stop cannot move the sample into the other button history.
@@ -1143,7 +1152,7 @@ fn route_read(input: Controls, visible: bool, wall_ns: i64, playback: bool, canc
     }
     r.scene.reopen_input();
     r.scene.sync_playback(playback);
-    let (buttons, mask_left) = route_open_read(&mut r, input, previous, wall_ns, cancel);
+    let (buttons, mask_left) = route_open_read(&mut r, input, previous, wall_ns, cancel, hosted);
     // System saw neutral axes while the page owned the stick. Don't give it a fresh
     // tilt when a turn, hide or release hands the native page its controls back.
     let consumed = &mut r.scene.consumed_input[usize::from(playback)];
@@ -1151,7 +1160,14 @@ fn route_read(input: Controls, visible: bool, wall_ns: i64, playback: bool, canc
     (buttons, mask_left || consumed.left)
 }
 
-fn route_open_read(r: &mut Registry, input: Controls, previous: Controls, wall_ns: i64, cancel: i32) -> (u64, bool) {
+fn route_open_read(
+    r: &mut Registry,
+    input: Controls,
+    previous: Controls,
+    wall_ns: i64,
+    cancel: i32,
+    hosted: bool,
+) -> (u64, bool) {
     let playback = r.scene.playback;
     let pressed = input.buttons & !previous.buttons;
     let consumed = &mut r.scene.consumed_input[usize::from(playback)];
@@ -1161,7 +1177,7 @@ fn route_open_read(r: &mut Registry, input: Controls, previous: Controls, wall_n
         r.scene.cover_input();
         return (held, false);
     }
-    if r.scene.covered {
+    if hosted && r.scene.covered {
         // The native cover has gone, but the body has yet to reclaim input.
         // Keep its controls away from the parked System category until then.
         return (r.consume_page_input(held, 0, false), true);
@@ -1202,7 +1218,9 @@ fn route_open_read(r: &mut Registry, input: Controls, previous: Controls, wall_n
     if active.is_none() && can_turn {
         return (held, false);
     }
-    let deliver = r.scene.input_page(now).is_some();
+    // With no UI tick there is nobody to consume a press or return a Back pulse.
+    // Mask the parked category's shortcuts as usual but let the native menu see Back.
+    let deliver = hosted && r.scene.input_page(now).is_some();
     if deliver && playback && cancel & CANCEL_BEFORE != 0 {
         r.scene.presses.push_back(PagePress { playback, cancel: true, ..PagePress::default() });
     }
@@ -1488,6 +1506,37 @@ mod tests {
     }
 
     #[test]
+    fn a_page_without_ui_ticks_forwards_back_and_does_not_queue_live_or_replayed_input() {
+        let _alone = lock(&crate::menus::PAUSE_TESTS);
+        let screen = 28;
+        started(screen);
+        native(screen, Some(System), Some(System), None, 0);
+        header_ready(true);
+        assert!(add_page(118, "test", "choice", "Choice", 100.0, After(System)));
+        assert!(choose(screen, Tab::Custom(118), 0));
+        native(screen, Some(System), Some(System), None, SLIDE_END_NS);
+        for playback in [false, true] {
+            let read = |buttons| {
+                route_read(
+                    Controls { buttons, ..Default::default() },
+                    true,
+                    SLIDE_END_NS,
+                    playback,
+                    CANCEL_AFTER,
+                    false,
+                )
+            };
+            read(0);
+            assert_eq!(read(BACK | 1).0, BACK);
+            assert_eq!(read(BACK).0, BACK);
+            assert_eq!(read(0).0, 0);
+            assert!(lock(&REGISTRY).scene.presses.is_empty());
+        }
+        remove_page(118);
+        gone(screen);
+    }
+
+    #[test]
     fn pending_navigation_precedes_bound_confirm_and_back_even_without_a_present() {
         let _alone = lock(&crate::menus::PAUSE_TESTS);
         let screen = 28;
@@ -1726,7 +1775,7 @@ mod tests {
             assert!(choose(screen, Tab::Custom(115), 0));
             native(screen, Some(System), Some(System), None, SLIDE_END_NS);
             let read = |left, recorded| {
-                route_read(Controls { left, ..Controls::default() }, true, SLIDE_END_NS, recorded, 0).1
+                route_read(Controls { left, ..Controls::default() }, true, SLIDE_END_NS, recorded, 0, true).1
             };
             assert!(read(down, playback));
             remove_page(115);
@@ -1942,9 +1991,9 @@ mod tests {
         assert!(!header::overlay_visible(true));
         assert_eq!(header::overlay_state(true), header::OverlayState::Stalled);
         // The pad read precedes the next body update. Confirm must not reach the parked page.
-        assert_eq!(filter_buttons(1, true, 0, 0, false).0, R);
+        assert_eq!(filter_buttons(1, true, 0, 0, false, true).0, R);
         at(69.0);
-        assert_eq!(filter_buttons(0, true, 0, 0, false).0, 0);
+        assert_eq!(filter_buttons(0, true, 0, 0, false, true).0, 0);
         assert_eq!(native_turn(7, Collection, Equipment, turn_time(wall + 2)), System);
         // The overlay can run before the first body refresh. Its missing layout
         // must not unbind the header and turn the pending press into a hidden one.
@@ -1955,7 +2004,7 @@ mod tests {
         at(120.0);
         native(7, Some(System), Some(System), None, turn_time(wall + 3));
         let visit = hosted_page().unwrap().visit;
-        assert_eq!(filter_buttons(1, true, CANCEL_AFTER, 0, false).0, 0);
+        assert_eq!(filter_buttons(1, true, CANCEL_AFTER, 0, false, true).0, 0);
         header::update(&mut crate::call::OwnThread, 8, crate::layout::menus::PAUSE_OVERLAY_VTABLE, seen + wall);
         let stalled = header::overlay_state(true);
         assert!(stalled.hosted_page().unwrap().interactive);
@@ -1967,8 +2016,8 @@ mod tests {
         assert!(!next_page_press(Some(visit)).cancel);
         // A hitch can skip a cancellation and land on a new Confirm which
         // itself opens an editor and has a cancellation on the same tick.
-        assert_eq!(filter_buttons(0, true, 0, 0, false).0, 0);
-        assert_eq!(filter_buttons(1, true, CANCEL_BEFORE | CANCEL_AFTER, 0, false).0, 0);
+        assert_eq!(filter_buttons(0, true, 0, 0, false, true).0, 0);
+        assert_eq!(filter_buttons(1, true, CANCEL_BEFORE | CANCEL_AFTER, 0, false, true).0, 0);
         assert!(next_page_press(Some(visit)).cancel);
         assert_eq!(next_page_press(Some(visit)).buttons, 1);
         assert!(next_page_press(Some(visit)).cancel);

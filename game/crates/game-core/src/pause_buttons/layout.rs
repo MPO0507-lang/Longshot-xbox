@@ -150,7 +150,13 @@ pub fn add_slots(layout: &[u8], base: u64) -> Option<Vec<u8>> {
     let last_pane = PANES.len() - 1;
     let y4 = f32_at(layout, panes.item(layout, last_pane)? + PANE_Y)?;
     let step = y4 - f32_at(layout, panes.item(layout, last_pane - 1)? + PANE_Y)?;
-    add_parts(layout, base, last_pane, &NAMES, step, &[0, 1, 2], None)
+    let mut ancestors = Vec::new();
+    for i in 0..last_pane {
+        if u32_at(layout, panes.item(layout, i)? + PANE_END)? as usize == panes.n {
+            ancestors.push(i);
+        }
+    }
+    add_parts(layout, base, last_pane, &NAMES, step, &ancestors, None)
 }
 
 /// Add reusable captions by cloning the stock System caption within the native header.
@@ -208,7 +214,6 @@ fn add_parts(
     {
         return None;
     }
-    let mut parent = u32::try_from(*ancestors.iter().max()?).ok()?;
     let record4 = layout.get(pane4..pane4 + PANE_SIZE)?;
     let part_record = layout.get(part4..part_end)?;
 
@@ -221,13 +226,12 @@ fn add_parts(
     if let Some((name, row)) = group {
         let at = panes.item(layout, row)?;
         let mut pane = layout.get(at..at + PANE_SIZE)?.to_vec();
-        put_u32(&mut pane, PANE_PARENT, parent)?;
+        put_u32(&mut pane, PANE_PARENT, u32::try_from(*ancestors.iter().max()?).ok()?)?;
         put_u32(&mut pane, PANE_END, end)?;
         pane[PANE_FLAGS] &= !1;
         pane_adds[0].push(append(&mut out, &[name.as_bytes(), b"\0"].concat(), 1));
         pane_adds[1].push(append(&mut out, &pane, 4));
         pane_adds[2].push(0);
-        parent = u32::try_from(panes.n).ok()?;
     }
     let old_index = format!("{template}\0");
     for (slot, name) in names.iter().enumerate() {
@@ -239,7 +243,11 @@ fn add_parts(
         let mut pane = record4.to_vec();
         let y = y4 + step * (slot + 1) as f32;
         put_u32(&mut pane, PANE_Y, y.to_bits())?;
-        put_u32(&mut pane, PANE_PARENT, parent)?;
+        // System replacements can place the last button outside N_InOut_00. Its copies
+        // keep that parent. Only the tab copies move into a newly appended group.
+        if group.is_some() {
+            put_u32(&mut pane, PANE_PARENT, u32::try_from(panes.n).ok()?)?;
+        }
         put_u32(&mut pane, PANE_END, u32::try_from(pane_index + 1).ok()?)?;
         pane[PANE_FLAGS] &= !1;
         put_u32(&mut pane, PANE_PART, (u32::try_from(part_index).ok()? << 16) | 0xffff)?;
@@ -281,9 +289,6 @@ fn add_parts(
     // (the panes whose subtree ran to the end hold the new ones too)
     for &i in ancestors {
         let end_at = panes.item(layout, i)? + PANE_END;
-        if u32_at(layout, end_at)? as usize != panes.n {
-            return None;
-        }
         put_u32(&mut out, end_at, end)?;
     }
     let size = u32::try_from(out.len()).ok()?;
@@ -373,6 +378,28 @@ mod tests {
             assert_eq!(u32_at(&new, pane + PANE_END), Some((index + 1) as u32));
             assert_eq!(new[pane + PANE_FLAGS] & 1, 0);
             assert_eq!(u32_at(&new, item(&parts, parts.n + i) + PART_PANE), Some(index as u32));
+        }
+    }
+
+    #[test]
+    fn system_slots_keep_the_last_buttons_parent_when_an_inner_group_ends_earlier() {
+        let mut old = synthetic();
+        let panes = dict(&old, PANE_DICT, 0).unwrap();
+        let last = panes.item(&old, panes.n - 1).unwrap();
+        let inner = panes.item(&old, 2).unwrap();
+        let element = panes.item(&old, 4).unwrap();
+        put_u32(&mut old, inner + PANE_END, 4).unwrap();
+        put_u32(&mut old, element + PANE_PARENT, 1).unwrap();
+        put_u32(&mut old, element + PANE_END, panes.n as u32).unwrap();
+        put_u32(&mut old, last + PANE_PARENT, 4).unwrap();
+        let new = add_slots(&old, 0).unwrap();
+        let added = dict(&new, PANE_DICT, 0).unwrap();
+        for i in [0, 1, 4] {
+            assert_eq!(u32_at(&new, added.item(&new, i).unwrap() + PANE_END), Some(added.n as u32));
+        }
+        assert_eq!(u32_at(&new, inner + PANE_END), Some(4));
+        for i in panes.n..added.n {
+            assert_eq!(u32_at(&new, added.item(&new, i).unwrap() + PANE_PARENT), Some(4));
         }
     }
 
