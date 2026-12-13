@@ -476,6 +476,24 @@ impl ContentReadApi for Services {
         self.read_enqueue(job, promise, resolve::content_read_map_name)
     }
 
+    fn map_frame(&self, _cx: &mut CallCx<'_>, map: &str, promise: Promise) -> ApiResult<()> {
+        if !word_ok(map, 63, true) {
+            return Err(ApiError::argument(
+                "a map's name is 1 to 63 letters, digits and _, as state().map names it: KokiriForest_Child",
+            ));
+        }
+        self.read_enqueue(ReadJob::MapFrame { map: map.to_owned() }, promise, resolve::content_read_map_frame)
+    }
+
+    fn map_param(&self, _cx: &mut CallCx<'_>, page: &str, promise: Promise) -> ApiResult<()> {
+        if !word_ok(page, 63, true) {
+            return Err(ApiError::argument(
+                "a map page is a map's name, 1 to 63 letters, digits and _: KokiriForest_Child, InsideTheDekuTree",
+            ));
+        }
+        self.read_enqueue(ReadJob::MapParam { page: page.to_owned() }, promise, resolve::content_read_map_param)
+    }
+
     fn component(&self, cx: &mut CallCx<'_>, actor: &str, name: &str, promise: Promise) -> ApiResult<()> {
         let actor = self.named(cx, actor);
         if !word_ok(&actor, 63, true) {

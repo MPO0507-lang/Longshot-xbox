@@ -451,15 +451,30 @@ class WorkflowCargoCacheTests(unittest.TestCase):
     def setUp(self):
         self.text = (ROOT / ".forgejo" / "workflows" / "ci.yml").read_text(encoding="utf-8")
 
-    def test_an_entry_per_commit_restored_by_prefix(self):
+    def test_an_entry_per_lock_replaced_by_each_save(self):
+        # (no commit in the key: forgejo-runner's cache server takes a save to a key it has and its gc keeps the newest
+        # of each key, so a runner holds one entry per name, Rust and lock, not one per push to main)
+        self.assertNotRegex(self.text, r"key: cargo-.*github\.sha")
         keys = re.findall(r"key: (cargo-[\w-]+?)-\$\{\{ needs\.plan\.outputs\.rust \}\}-(.*)", self.text)
         self.assertTrue(keys)
         for name, rest in keys:
-            self.assertEqual(rest, "${{ hashFiles('Cargo.lock') }}-${{ github.sha }}", name)
+            self.assertEqual(rest, "${{ hashFiles('Cargo.lock') }}", name)
         for name in {n for n, _ in keys}:
             prefix = "%s-${{ needs.plan.outputs.rust }}-" % name
-            self.assertIn("restore-keys: |\n            %s${{ hashFiles('Cargo.lock') }}-\n            %s\n"
-                          % (prefix, prefix), self.text, name)
+            self.assertIn("restore-keys: |\n            %s\n" % prefix, self.text, name)
+        # (a pull request's own entry, on a runner that had none of main's: per Rust and lock too, and restored after
+        # the shared prefix, main's build first)
+        pr = "cargo-dev-pr${{ github.event.pull_request.number }}-${{ needs.plan.outputs.rust }}-"
+        self.assertIn("key: %s${{ hashFiles('Cargo.lock') }}\n" % pr, self.text)
+        self.assertNotRegex(self.text, r"key: cargo-dev-pr.*github\.sha")
+        shared = "cargo-dev-${{ needs.plan.outputs.rust }}-"
+        self.assertIn("            %s\n            %s\n" % (shared, pr), self.text)
+        self.assertEqual(self.text.count(pr), self.text.count("            %s\n            %s\n" % (shared, pr)) + 1)
+        # (so a save may not wait for a miss: the exact key hits on every run after the first, and the entry would stay
+        # the first one saved. quick's clippy save is left to its own pull request)
+        for st in self.saves(self.text):
+            if "key: cargo-clippy-" not in st and "key: cargo-registry-" not in st:
+                self.assertNotIn("cache-hit", st.split("uses:")[0])
 
     def saves(self, text):
         return [st for st in re.split(r"\n      - ", text) if "cache/save@" in st and "key: cargo-" in st]
@@ -470,7 +485,7 @@ class WorkflowCargoCacheTests(unittest.TestCase):
         for st in saves:
             # (a pull request writes only its own cargo-dev-pr<N>- entry, which main never restores)
             if "github.event_name == 'pull_request'" in st:
-                self.assertIn("if: ${{ success() && github.event_name == 'pull_request' && steps.cargo-cache.outputs.cache-matched-key == '' }}", st)
+                self.assertIn("if: ${{ success() && github.event_name == 'pull_request' && matrix.part == 1 && steps.cargo-cache.outputs.cache-matched-key == '' }}", st)
                 self.assertIn("key: cargo-dev-pr${{ github.event.pull_request.number }}-", st)
             else:
                 self.assertIn("needs.plan.outputs.save == 'true'", st)
@@ -482,7 +497,7 @@ class WorkflowCargoCacheTests(unittest.TestCase):
         self.assertNotIn("cargo-rust-${{", self.text)
         self.assertNotIn("cargo-quick-", self.text)
         jobs = dict(re.findall(r"(?ms)^  ([\w-]+):\n(.*?)(?=^  [\w-]+:\n|\Z)", self.text))
-        for job in ("build", "rust", "windows-compile", "tests"):
+        for job in ("build", "rust", "windows-compile", "tests-cpp", "tests-py"):
             self.assertIn("key: cargo-dev-", jobs[job], job)
         self.assertEqual([j for j, body in jobs.items() if any("key: cargo-dev-" in st for st in self.saves(body))],
                          ["rust"])
@@ -498,15 +513,26 @@ class WorkflowTestProgramsTests(unittest.TestCase):
         self.script = (ROOT / "scripts" / "ci_test_programs.sh").read_text(encoding="utf-8")
 
     def test_tests_needs_only_the_plan(self):
-        tests = self.jobs["tests"]
-        self.assertIn("\n    needs: plan\n", tests)
-        self.assertNotIn("build-${{ github.sha }}", tests)
-        self.assertNotIn("ci_build_artifact.sh", tests)
-        steps = re.findall(r"\n      - name: (.*)", tests)
-        order = [next(i for i, st in enumerate(steps) if st.startswith(n)) for n in
-                 ("Restore the workspace's cargo cache", "The generated shaders", "The checks' programs", "Every check")]
-        self.assertEqual(order, sorted(order), steps)
-        self.assertIn("run: scripts/ci_test_programs.sh --github-env", tests)
+        self.assertNotIn("tests", self.jobs)   # (two jobs, a part of tests/test.py each)
+        for job, part in (("tests-cpp", "cpp"), ("tests-py", "py")):
+            tests = self.jobs[job]
+            self.assertIn("\n    needs: plan\n", tests)
+            self.assertNotIn("build-${{ github.sha }}", tests)
+            self.assertNotIn("ci_build_artifact.sh", tests)
+            steps = re.findall(r"\n      - name: (.*)", tests)
+            order = [next(i for i, st in enumerate(steps) if st.startswith(n)) for n in
+                     ("Restore the workspace's cargo cache", "The generated shaders", "The checks' programs", "Every check")]
+            self.assertEqual(order, sorted(order), steps)
+            self.assertIn("run: scripts/ci_test_programs.sh --github-env %s\n" % part, tests)
+            self.assertIn("python3 -I -B tests/test.py %s --strict" % part, tests)
+            self.assertIn("name: %s-logs-${{ github.sha }}" % job, tests)
+        # (each with only its own: ccache and repo-checks for C/C++, the lifter semantics check's modules for Python)
+        cpp, py = self.jobs["tests-cpp"], self.jobs["tests-py"]
+        for n in ("CCACHE_DIR", "ccache -z", "cargo test -p repo-checks", "--junit"):
+            self.assertIn(n, cpp)
+            self.assertNotIn(n, py)
+        self.assertIn("lifter-semantics", py)
+        self.assertNotIn("lifter-semantics", cpp)
 
     def test_main_caches_what_the_tests_build(self):
         step = next(st for st in re.split(r"\n      - ", self.jobs["rust"]) if "for the cache" in st)
@@ -515,8 +541,10 @@ class WorkflowTestProgramsTests(unittest.TestCase):
 
     def test_full_still_waits_for_build_and_tests(self):
         needs = re.search(r"\n    needs: \[(.*)\]", self.jobs["full"]).group(1).split(", ")
-        for job in ("build", "tests", "renderer", "tests-extra"):
+        for job in ("build", "rust", "tests-cpp", "tests-py", "renderer", "tests-extra"):
             self.assertIn(job, needs)
+        for job in ("rust", "tests-cpp", "tests-py"):   # (and each counts in its summary)
+            self.assertIn("%s=${{ needs.%s.result }}=" % (job, job), self.jobs["full"])
 
     def test_every_variable_is_read_by_its_check(self):
         readers = {
@@ -526,7 +554,7 @@ class WorkflowTestProgramsTests(unittest.TestCase):
             "LONGSHOT_RESHADE_PREPROCESSOR": "scripts/reshade/check_fx.py",
         }
         for var, reader in readers.items():
-            self.assertIn('echo "%s=' % var, self.script, var)
+            self.assertIn('"%s=$PWD/' % var, self.script, var)
             self.assertIn(var, (ROOT / reader).read_text(encoding="utf-8"), reader)
         # (build-core's examples as test_builder_integration builds them itself, every profile it reads)
         self.assertIn("--example files_serve_linux --example files_client_linux", self.script)
