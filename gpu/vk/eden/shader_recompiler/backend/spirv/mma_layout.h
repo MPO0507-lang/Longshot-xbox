@@ -97,6 +97,15 @@ inline uint32_t task_mesh_cap = 0;
 // two disagree recorded in the miss log's buffer (vk_draw.cpp gp_table_check_log; not the fallback's task and mesh stages). On by
 // default where the table holds the pools (vk_coopmat.cpp); RX_VK_GP_TABLE=0, 1 or 2
 inline int graphics_table_loads = 0;
+// (longshot, macOS) A 64- or 128-bit load through the guest page table read as 32-bit words, one load each. The guest's address is
+// only 4-byte aligned (a vertex stage's 128-bit loads at ...c4), and MoltenVK's MSL reads a uvec4 through a `device uint4*`, which
+// Metal takes as 16-byte aligned: Kokiri's far trees read their lighting wrong and drew black. On by default on Apple
+// (vk_coopmat.cpp); RX_VK_GP_SPLIT=0 off, 1 on
+inline bool table_split_vector_loads = false;
+// (longshot) Metal: a fragment's colour writes made after it demoted itself reach the target (a console shader's discard
+// followed by a write of 1.0 drew the particles' quads as white blocks). On: a fragment that uses demote writes 0 to its
+// colours once demoted (a Function bool set at the demote; the HelperInvocation built-in zeroed live pixels). RX_VK_DEMOTE_GUARD
+inline bool demote_guard = false;
 // (longshot) The mesh fallback's mesh workgroups keep their attribute region (the stage buffer's vertex and primitive lines, up to
 // 32 KB) in a slot of a pool in the records buffer instead of in workgroup memory (emit_spirv.h MESH_FALLBACK_POOL_*). Intel
 // gives workgroup memory in powers of two, so Hyrule Castle's colour mesh stages, 9 to 18 KB of it, took 16 or 32 KB each: few

@@ -515,6 +515,8 @@ void EmitSetFragColor(EmitContext& ctx, u32 index, u32 component, Id value) {
             const Id clamped{ctx.OpNMin(ctx.F32[1], ctx.OpNMax(ctx.F32[1], value, ctx.Const(-1e30f)), ctx.Const(1e30f))};
             value = ctx.OpSelect(ctx.F32[1], IsNan(ctx, value, 32), ctx.Const(0.0f), clamped);
         }
+        if (Sirit::ValidId(ctx.demoted_var))   // (mma_layout.h demote_guard)
+            value = ctx.OpSelect(ctx.F32[1], ctx.OpLoad(ctx.U1, ctx.demoted_var), ctx.Const(0.0f), value);
         ctx.OpStore(pointer, value);
     } else if (type == AttributeType::UnsignedInt) {
         const Id pointer{ctx.OpAccessChain(ctx.output_u32, ctx.frag_color.at(index), component_id)};

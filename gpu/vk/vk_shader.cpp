@@ -68,7 +68,6 @@ extern char** environ;   // (translator_stamp's _environ: Darwin's <unistd.h> de
 #include "vk_draw.h"
 #include "vk_progcache.h"
 #include "spirv_profile.h"
-#include "vk_menu.h"
 #include "settings/options.h"
 #include "switches.h"   // (find_gone: a removed switch is none of the stamp's)
 
@@ -1740,8 +1739,17 @@ void dump_ir(const Program& p, const char* stage, const Shader::IR::Program& pro
 // screen), none is left out; RX_VK_SKIP_CODE left these programs out instead, and their models with them. The Steam
 // Deck plays with RX_VK_MESH_NOCULL=2c56dc1006942f74. A name under RX_VK_MESH, so the program cache starts
 // again when it changes.
+// On Apple (Metal through MoltenVK) the grid walk answers "hidden" for models in plain view: the boulder over Kokiri
+// Forest's cave entrance and part of a house went missing for runs of frames, with the GPU's occlusion queries
+// (RX_VK_OCC_QUERIES=0) and the host occlusion rasterizer (HOS_NATIVE_OCC_RASTER=0) ruled out. Culling off drew them in
+// every frame for about 1.5% of the frame rate, so Apple takes the Deck's list by default (RX_VK_MESH_NOCULL=0: culling on).
+#ifdef __APPLE__
+constexpr const char* mesh_nocull_default = "2c56dc1006942f74";
+#else
+constexpr const char* mesh_nocull_default = "";
+#endif
 bool mesh_nocull_wanted(uint64_t code_key) {
-    static const std::string list = getenv("RX_VK_MESH_NOCULL") ? getenv("RX_VK_MESH_NOCULL") : "";
+    static const std::string list = getenv("RX_VK_MESH_NOCULL") ? getenv("RX_VK_MESH_NOCULL") : mesh_nocull_default;
     if (list.empty() || list == "0") return false;
     char hex[24];
     snprintf(hex, sizeof hex, "%016llx", (unsigned long long)code_key);
@@ -1918,6 +1926,10 @@ uint64_t translator_stamp() {
         add(&no_early, sizeof no_early);
     }
     // (and handle tables off, host_info: only then, so the GPUs that have them keep one cache)
+    if (Shader::Backend::SPIRV::frag_nan_guard) {   // (the guard reaches storage image writes too, emit_spirv_image.cpp GuardStoredColor)
+        const uint32_t store_guard = 0x6e736761u;   // ("nsga": and float atomic adds, emit_spirv_atomic.cpp)
+        add(&store_guard, sizeof store_guard);
+    }
     if (!handle_tables_on()) {
         const uint32_t no_tables = 0x6e687462u;   // ("nhtb")
         add(&no_tables, sizeof no_tables);
@@ -1943,6 +1955,21 @@ uint64_t translator_stamp() {
                                (staged_b ? 2097152u : 0u);
         add(&flags, sizeof flags);
         if (staged_b) add(&mma_software_staged_b, sizeof mma_software_staged_b);
+        // (and the page table's vector loads as words, mma_layout.h table_split_vector_loads: only when on, so elsewhere the cache stays)
+        if (table_split_vector_loads && graphics_table_loads) {
+            const uint32_t split = 0x73706c74u;   // ("splt")
+            add(&split, sizeof split);
+        }
+        // (and the demoted fragments' colour writes as 0, mma_layout.h demote_guard: only when on)
+        if (Shader::Backend::SPIRV::demote_guard) {
+            const uint32_t dg = 0x32677264u;   // ("drg2": the demoted flag a Function variable)
+            add(&dg, sizeof dg);
+        }
+        // (and the default meshlet culling list, when one applies and RX_VK_MESH_NOCULL is unset: the variable itself is hashed below)
+        if (!getenv("RX_VK_MESH_NOCULL") && *mesh_nocull_default) {
+            const uint32_t nc = 0x6c75636eu;   // ("ncul")
+            add(&nc, sizeof nc);
+        }
         // (and the task programs' mesh workgroup cap, the task_mesh_cap setting (RX_VK_TASK_CAP): only when set, so the default keeps one cache)
         if (task_mesh_cap) {
             const uint32_t cap[] = {0x74636170u, task_mesh_cap};   // ("tcap")
@@ -3073,7 +3100,7 @@ const Program* program_segmented(const NvnState& s, const Program& plain, const 
     uint64_t key = 0;
     if (mesh) key = mesh_code ? mesh_key(task, *mesh_code, fsc, prim, color_types) : 0;
     else if (plain.compute) key = stage_code[5] ? stage_code[5]->key : 0;
-    else key = stage_code[0] ? graphics_key(*stage_code[0], stage_code[1], s.vattr, color_types, plain.scene_tonemap) : 0;
+    else key = stage_code[0] ? graphics_key(*stage_code[0], stage_code[1], s.vattr, color_types, plain.curve.get()) : 0;
     if (key != plain.key) {
         static std::atomic<int> told{0};
         if (told++ < 30)
@@ -3087,7 +3114,7 @@ const Program* program_segmented(const NvnState& s, const Program& plain, const 
     p->compute = plain.compute;
     p->mesh = plain.mesh;
     p->fallback = plain.fallback;
-    p->scene_tonemap = plain.scene_tonemap;
+    p->curve = plain.curve;
     std::memcpy(p->codes, plain.codes, sizeof p->codes);
     p->seg = seg;
     variants.push_back(std::move(made));

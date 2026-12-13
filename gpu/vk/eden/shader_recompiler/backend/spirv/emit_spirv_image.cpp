@@ -14,6 +14,16 @@
 #include "shader_recompiler/frontend/ir/modifiers.h"
 
 namespace Shader::Backend::SPIRV {
+
+// (longshot) Not a NaN into a float storage image either (RX_VK_NAN_GUARD=0: off). OoT's volumetric fog keeps its light in a pair
+// of 3D images, each frame's injection reading the last one's: a NaN written once, on the frame a reduction first ran, stayed there
+// for good and the fog's apply pass turned the whole scene black, in some runs and not others.
+static Id GuardStoredColor(EmitContext& ctx, Id color) {
+    if (!frag_nan_guard) return color;
+    const Id bvec{ctx.TypeVector(ctx.U1, 4)};
+    return ctx.OpSelect(ctx.F32[4], ctx.OpIsNan(bvec, color), ctx.ConstantNull(ctx.F32[4]), color);
+}
+
 namespace {
 
 enum class NonUniformKind {
@@ -1170,6 +1180,7 @@ void EmitImageWrite(EmitContext& ctx, IR::Inst* inst, const IR::Value& index, Id
                                      : ctx.images.at(info.descriptor_index).is_integer};
         if (!is_integer) {
             color = ctx.OpBitcast(ctx.F32[4], color);
+            color = GuardStoredColor(ctx, color);
         }
         OrderImageWrite(ctx);
         GuardedImage(ctx, info, index, "write", ctx.void_id, coords, present, {{is_integer ? ctx.U32[4] : ctx.F32[4], color}},
@@ -1179,6 +1190,7 @@ void EmitImageWrite(EmitContext& ctx, IR::Inst* inst, const IR::Value& index, Id
     const auto [image, is_integer] = Image(ctx, index, info);
     if (!is_integer) {
         color = ctx.OpBitcast(ctx.F32[4], color);
+        color = GuardStoredColor(ctx, color);
     }
     OrderImageWrite(ctx);
     ctx.OpImageWrite(image, coords, color);

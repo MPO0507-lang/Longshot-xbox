@@ -2570,6 +2570,7 @@ void texture_admit(VkCommandBuffer& cmd, std::initializer_list<const nvn_tex*> t
     for (const nvn_tex* t : textures)
         if (n < 2 && texture_unswizzle_source(t, &d[n].gpu, &d[n].size)) d[n++].cls = DemandClass::Storage;
     if (n) op_admit(cmd, d, n);
+}
 /// (RX_VK_FALLBACK_OVERLAP, fallback_overlap.h) The ops a batch of the mesh fallback's draws goes on through: state that each
 /// waiting draw has a copy of (vk_draw.cpp fallback_batch), a counter's reset or report, and another mesh draw the batch has
 /// room for. Every other op draws the batch first (render targets, pools, uniform updates, draws, dispatches, copies, barriers,

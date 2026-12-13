@@ -2798,8 +2798,11 @@ static const MkwVkRenderer* init_body(const MkwVkHost* h) {
     }
 #if defined(__APPLE__)
     host->metal_cache_check();   // (RX_VK_METAL_CACHE_DIR, asked at the host's start: Metal has fixed its folder by now; did it take ours?)
-    // (before any pipeline: MoltenVK's are kept in binary archives)
-    metal_archive::begin(vkx::metal_archives, mkwvk::logf, vkx::metal_archive_gate);
+    // (before any pipeline: MoltenVK's are kept in binary archives, for the precompile's: they serve the compiles before the first
+    // frame, and in play are let go. Without it, opening them only delays the first frame: 316 archives, 17 GB, took 239 s on an
+    // M4 Max for 5 pipelines looked up, and each precompile added more)
+    if (precompile_wanted()) metal_archive::begin(vkx::metal_archives, mkwvk::logf, vkx::metal_archive_gate);
+    else logf("vk: Metal binary archives: not opened (the precompile is off: RX_VK_PRECOMPILE=1 opens them)");
     logf("vk: the renderer's threads start with %zu MiB of stack (thread_stack.h; a macOS thread's own is 512 KiB)",
          thread_stack::kBytes >> 20);
 #endif

@@ -8,6 +8,7 @@
 
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
 #include "shader_recompiler/backend/spirv/emit_spirv_instructions.h"
+#include "shader_recompiler/backend/spirv/mma_layout.h"
 #include "shader_recompiler/backend/spirv/spirv_emit_context.h"
 
 namespace Shader::Backend::SPIRV {
@@ -491,6 +492,11 @@ Id EmitStorageAtomicExchange32x2(EmitContext& ctx, const IR::Value& binding,
 
 Id EmitStorageAtomicAddF32(EmitContext& ctx, const IR::Value& binding, const IR::Value& offset,
                            Id value) {
+    if (frag_nan_guard) {   // (longshot, RX_VK_NAN_GUARD=0: off) a NaN added is 0 added: OoT's ambient light is summed so, and on the
+        // first frame of its reduction (its constants not yet written by the game) every sum went NaN, then the fog and the light
+        // grid fed from them kept it for good: the scene dark or black
+        value = ctx.OpSelect(ctx.F32[1], ctx.OpIsNan(ctx.U1, value), ctx.Const(0.0f), value);
+    }
     if (ctx.native_f32_add) {   // (longshot) the GPU's own float add: one atomic, never given up (DefineStorageBuffers)
         if (ctx.StorageThroughHelper(binding)) {   // (longshot: bound as pieces; NullShader: or guarded)
             return SegmentedAtomic(ctx, binding, offset, ctx.storage_types.F32, &StorageDefinitions::F32, sizeof(f32),

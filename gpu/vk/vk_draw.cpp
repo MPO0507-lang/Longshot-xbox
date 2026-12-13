@@ -7438,6 +7438,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
                         if (hr.nonzero_dummy) st_dummy_textures++;
                         if (draw_overhead_lean::image_unbindable(hr.img, dev.null_descriptor)) out.unbindable_image = true;
                         out.imgs.push_back(hr.img);
+                        out.present(!hr.fp_dummy && !hr.nonzero_dummy);   // (TexelDesc: the element's presence bit, as the plain path sets it)
                         continue;
                     }
                     const uint32_t pre_slot_ver = texture_slot_version((int)(handle & 0xFFFFF));
@@ -7457,6 +7458,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
                         depth_img ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL};
                     if (draw_overhead_lean::image_unbindable(img, dev.null_descriptor)) out.unbindable_image = true;
                     out.imgs.push_back(img);
+                    out.present(raw_view != VK_NULL_HANDLE);   // (TexelDesc: the element's presence bit, as the plain path sets it)
                     const uint64_t r_now = registrations_generation();
                     const uint64_t d_now = texture_destroy_generation();
                     const uint64_t s_now = sampler_registrations_generation();
@@ -7604,7 +7606,13 @@ void build_descriptors(const NvnState& s, const Program& p) {
                 desc_fp_note(handle);   // (Descriptor reuse)
                 Texture* tex = nullptr;
                 uint32_t level = 0;
-                VkImageView view = handle ? texture_view_of(handle, vt, ViewUse::Storage, image_format(d.format), &tex, &level)
+                // (longshot, MoltenVK: no storage writes without a format, so a typeless image takes its texture's format, and a
+                // shader's integer stores into it (OoT's tiled lighting packs RGB9E5 into its R11G11B10 scene) were converted, not
+                // kept as bits: the 3D a field of noise. An integer view keeps the bits, as the formatless store does elsewhere)
+                static const bool int_typeless = dev.driver_id == VK_DRIVER_ID_MOLTENVK;
+                const VkFormat want_fmt = int_typeless && d.format == Shader::ImageFormat::Typeless && d.is_integer
+                                              ? VK_FORMAT_R32_UINT : image_format(d.format);
+                VkImageView view = handle ? texture_view_of(handle, vt, ViewUse::Storage, want_fmt, &tex, &level)
                                           : VK_NULL_HANDLE;
                 if (view && tex && d.is_written) texture_written(tex, "a storage image of a draw");
                 if (view && tex) draw_sampled().push_back(tex);
@@ -17668,7 +17676,12 @@ static bool game_aa_left_out(VkCommandBuffer cmd, const NvnState& s, const Progr
 }
 
 bool precompile_wanted() {
-#if defined(LONGSHOT_RELEASE)
+#if defined(__APPLE__)
+    // (longshot, macOS: off unless asked. MoltenVK's pipeline cache is neither read nor written (vk_pipeline_cache), so what the
+    // precompile builds, 44,413 pipelines in 18.5 min on an M4 Max, is let go and built again at every start; the pipelines play
+    // needs come from Metal's own cache in seconds. RX_VK_PRECOMPILE=1: on)
+    bool on = false;
+#elif defined(LONGSHOT_RELEASE)
     bool on = true;
 #else
     bool on = false;

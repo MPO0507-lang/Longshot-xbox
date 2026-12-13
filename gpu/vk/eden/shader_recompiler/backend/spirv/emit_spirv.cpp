@@ -273,12 +273,12 @@ void Traverse(EmitContext& ctx, IR::Program& program) {
 /// (longshot, LocalMemBuffer: EmitContext::local_memory_zero_loop) A block of its own opens main and zeroes local memory's words
 /// in a loop, then branches to the program's first block: every word is 0 there, as the OpConstantNull initializer leaves it,
 /// and nothing the program does comes before. The counter is a Function variable (a function's variables open its first block)
-void ZeroLocalMemory(EmitContext& ctx, const IR::Program& program) {
+void ZeroLocalMemory(EmitContext& ctx, const IR::Program& program, bool labelled = false) {
     if (program.syntax_list.empty() || program.syntax_list.front().type != IR::AbstractSyntaxNode::Type::Block) {
         throw LogicError("A program that does not start with a block");
     }
     const Id first{program.syntax_list.front().data.block->Definition<Id>()};
-    ctx.AddLabel();
+    if (!labelled) ctx.AddLabel();
     const Id counter{ctx.AddLocalVariable(ctx.TypePointer(spv::StorageClass::Function, ctx.U32[1]),
                                           spv::StorageClass::Function, ctx.u32_zero_value)};
     const Id header{ctx.OpLabel()};
@@ -309,8 +309,18 @@ Id DefineMain(EmitContext& ctx, IR::Program& program) {
     for (IR::Block* const block : program.blocks) {
         block->SetDefinition(ctx.OpLabel());
     }
+    // (longshot, mma_layout.h demote_guard) a fragment that demotes: a Function bool, false until a demote sets it
+    const bool guard{demote_guard && ctx.stage == Stage::Fragment && program.info.uses_demote_to_helper_invocation &&
+                     ctx.profile.support_demote_to_helper_invocation && !program.syntax_list.empty() &&
+                     program.syntax_list.front().type == IR::AbstractSyntaxNode::Type::Block};
+    if (guard) {
+        ctx.AddLabel();
+        ctx.demoted_var = ctx.AddLocalVariable(ctx.TypePointer(spv::StorageClass::Function, ctx.U1),
+                                               spv::StorageClass::Function, ctx.false_value);
+        if (!ctx.local_memory_zero_loop) ctx.OpBranch(program.syntax_list.front().data.block->Definition<Id>());
+    }
     if (ctx.local_memory_zero_loop) {
-        ZeroLocalMemory(ctx, program);
+        ZeroLocalMemory(ctx, program, guard);
     }
     Traverse(ctx, program);
     ctx.OpFunctionEnd();

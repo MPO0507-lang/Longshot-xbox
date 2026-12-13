@@ -1700,6 +1700,15 @@ void EmitContext::DefineGlobalMemoryFunctions(const Info& info) {
     const bool fallback_pages{mesh_fallback_pages && mesh_fallback && (stage == Stage::Task || stage == Stage::Mesh) &&
                               wants_guest_pages && rescaling_push_constants.value != 0 &&
                               profile.supported_spirv >= 0x00010400};   // (a vector's OpSelect on one condition: SPIR-V 1.4)
+    // (longshot, mma_layout.h table_split_vector_loads) a vector through the table as its 32-bit words: the address is only 4-byte aligned
+    const auto word_load = [&](Id type, Id target) {
+        const u32 words{type.value == U32[4].value ? 4U : type.value == U32[2].value ? 2U : 1U};
+        if (!table_split_vector_loads || words == 1) return psb_load(type, target, 4U);
+        std::array<Id, 4> w{};
+        for (u32 i = 0; i < words; ++i)
+            w[i] = psb_load(U32[1], i == 0 ? target : OpIAdd(U64, target, Constant(U64, u64{i * 4U})), 4U);
+        return words == 4 ? OpCompositeConstruct(type, w[0], w[1], w[2], w[3]) : OpCompositeConstruct(type, w[0], w[1]);
+    };
     const auto page_load = [&](Id type, Id addr) {
         const Id table{OpLoad(U64, OpAccessChain(TypePointer(spv::StorageClass::PushConstant, U64), rescaling_push_constants,
                                                  Const(guest_pages_member_index)))};
@@ -1711,7 +1720,7 @@ void EmitContext::DefineGlobalMemoryFunctions(const Info& info) {
             const Id page{psb_load(U64, slot, 8U)};
             const Id mapped{OpLogicalAnd(U1, inside, OpINotEqual(U1, page, u64_zero))};
             const Id target{OpSelect(U64, mapped, OpIAdd(U64, page, OpUConvert(U64, l.offset)), table)};
-            return OpSelect(type, mapped, psb_load(type, target, 4U), ConstantNull(type));
+            return OpSelect(type, mapped, word_load(type, target), ConstantNull(type));
         }
         const auto [in_window, page_index] = table_window(addr);
         const Id inside{OpLogicalAnd(U1, in_window, OpINotEqual(U1, table, u64_zero))};
@@ -1720,7 +1729,7 @@ void EmitContext::DefineGlobalMemoryFunctions(const Info& info) {
         const Id page{psb_load(U64, slot, 8U)};
         const Id mapped{OpLogicalAnd(U1, inside, OpINotEqual(U1, page, u64_zero))};
         const Id target{OpSelect(U64, mapped, OpIAdd(U64, page, OpBitwiseAnd(U64, addr, Constant(U64, u64{0xfff}))), table)};
-        return OpSelect(type, mapped, psb_load(type, target, 4U), ConstantNull(type));
+        return OpSelect(type, mapped, word_load(type, target), ConstantNull(type));
     };
     // (longshot) the helpers below are DontInline: inlined at each of a culling program's hundreds of global accesses, with EvilOOT's
     // fuller buffer search, NVIDIA's compiler took 41 s on 53caac5f and the driver reset. Lichii PR 408 found the same (161 s for 68 programs)

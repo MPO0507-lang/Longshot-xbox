@@ -860,6 +860,27 @@ void coopmat_init() {
                  "addresses (RX_VK_GP_TABLE not taken)");
         Shader::Backend::SPIRV::graphics_table_loads = v;
     }
+    {   // (mma_layout.h table_split_vector_loads: Metal reads a vector through a pointer as aligned to its size)
+        const char* e = std::getenv("RX_VK_GP_SPLIT");
+#ifdef __APPLE__
+        const bool by_default = true;
+#else
+        const bool by_default = false;
+#endif
+        Shader::Backend::SPIRV::table_split_vector_loads = e && *e ? std::atoi(e) != 0 : by_default;
+        if (Shader::Backend::SPIRV::table_split_vector_loads && Shader::Backend::SPIRV::graphics_table_loads)
+            logf("vk: 64- and 128-bit loads through the guest page table read as 32-bit words (RX_VK_GP_SPLIT=0: as vectors)");
+    }
+    {   // (mma_layout.h demote_guard: Metal lets a demoted fragment's colour writes through)
+        const char* e = std::getenv("RX_VK_DEMOTE_GUARD");
+#ifdef __APPLE__
+        const bool by_default = true;
+#else
+        const bool by_default = false;
+#endif
+        Shader::Backend::SPIRV::demote_guard = e && *e ? std::atoi(e) != 0 : by_default;
+        if (Shader::Backend::SPIRV::demote_guard) logf("vk: a demoted fragment writes 0 to its colours (RX_VK_DEMOTE_GUARD=0: as written)");
+    }
     if (Shader::Backend::SPIRV::graphics_table_loads == 1)
         logf("vk: vertex, fragment, compute, task and mesh stages' global loads read the guest page table alone (RX_VK_GP_TABLE=0: "
              "they search the storage buffers)");

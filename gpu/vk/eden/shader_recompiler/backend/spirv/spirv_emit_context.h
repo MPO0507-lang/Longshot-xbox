@@ -280,6 +280,7 @@ public:
     Id patch_vertices_in{};
     Id sample_id{};
     Id is_helper_invocation{};
+    Id demoted_var{};   // (longshot, mma_layout.h demote_guard: a Function bool set by a demote)
     Id subgroup_local_invocation_id{};
     Id software_matrix_function{};   // (longshot: emit_spirv_warp.cpp)
     Id wmma16_function{};   // (longshot: emit_spirv_warp.cpp DefineWmma16MatrixFunction)
