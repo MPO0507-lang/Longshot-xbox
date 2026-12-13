@@ -198,8 +198,9 @@ unsafe extern "C" {
     /// host/nn_fs.c: lets go of what `hos_fs_save_root` held.
     pub fn hos_fs_save_end();
     /// host/nn_fs.c: the game's saves by number, one for each progress.sav opened for writing: the latest opened, the latest
-    /// committed with its caption (0 none), and when that was (hos_now_ns).
-    pub fn hos_fs_save_progress(begun: *mut u32, done: *mut u32, done_ns: *mut i64);
+    /// committed with its caption (0 none), and when that was (hos_now_ns). Returns 1 while a progress.sav writer is open
+    /// or the host is processing its close, else 0.
+    pub fn hos_fs_save_progress(begun: *mut u32, done: *mut u32, done_ns: *mut i64) -> c_int;
     /// host/hos_mem.c: the class of guest memory `[addr, addr + size)` is wholly in (1 the image, 2 the system region,
     /// 3 the heap, 4 an address region), 0 when it is not wholly mapped.
     pub fn hos_mem_region(addr: u64, size: u64) -> c_int;
@@ -381,8 +382,9 @@ unsafe extern "C" {
     pub fn hos_input_movie_action(live: c_int, dropped: *mut c_int) -> c_int;
     /// The action the game took, recorded (0 none).
     pub fn hos_input_movie_action_taken(a: c_int);
-    /// Link's position after his update: 1 with `to` when he is to be put back there.
-    pub fn hos_input_movie_link(pos: *const f32, to: *mut f32) -> c_int;
+    /// Link's position and facing (radians, atan2 of his facing's x and z; NaN when not read) after his update: 1 with
+    /// `to` when he is to be put there, and `*to_face` the facing to turn him to (NaN: left as it is).
+    pub fn hos_input_movie_link(pos: *const f32, face: f32, vel: *const f32, to: *mut f32, to_face: *mut f32, to_vel: *mut f32, exact: *mut c_int) -> c_int;
     /// The game clock in 60ths while a recording runs, else -1 (hos.h).
     pub fn hos_input_movie_clock() -> c_double;
     /// Recording: a menu choice of the mouse's (kind 1 a focus change, `button`; 2 an item choice, `key`).
@@ -445,9 +447,10 @@ unsafe extern "C" {
     // ---- files (host/nn_fs.c, host/game_host.c) ----
     /// A file written whole or not at all (`<path>.hosnew` written, flushed and moved over `path`): 1, or 0.
     pub fn hos_write_whole(path: *const c_char, data: *const c_void, size: usize) -> c_int;
-    /// A change of the trust file asked of the builder (a confined game cannot write it): 1 kept, 0
-    /// refused or failed, -1 no builder.
-    pub fn hos_trust_set(id: *const c_char, key: *const c_char, value: *const c_char) -> c_int;
+    /// A change of the trust file asked of the builder (a confined game cannot write it), for the copy of the mod `from`
+    /// names (its "from"; NULL none, the builder's own): 1 kept, 0 refused or failed (also when the profile has no copy of
+    /// the mod), 2 not made, the builder finding another copy of the mod in the profile, -1 no builder.
+    pub fn hos_trust_set(id: *const c_char, key: *const c_char, value: *const c_char, from: *const c_char) -> c_int;
     /// host/control.h: a control bridge client the builder handed over (an fd or a handle), the bridge's: 1 taken.
     pub fn hos_control_adopt(h: isize) -> c_int;
     /// A host path's part under the RomFS folder (a pointer into `path`), null when it is not in it.
@@ -513,6 +516,8 @@ unsafe extern "C" {
     pub fn hos_site_frame_limiter_wait(c: *mut Ctx) -> c_int;
     /// `present.pollSleep`, the next sleep counted as the present poll's.
     pub fn hos_site_present_poll_sleep(c: *mut Ctx) -> c_int;
+    /// `shadow.characterSide`, a character's shadow map side rounded up to a multiple of 64 (HOS_SHADOW_SIDE).
+    pub fn hos_site_shadow_character_side(c: *mut Ctx) -> c_int;
     /// `present.queueWait`, the presentation thread's idle wait watched.
     pub fn hos_site_present_queue_wait(c: *mut Ctx) -> c_int;
     /// `present.preAcquire`, the preview window published or swapped back.

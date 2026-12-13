@@ -5,8 +5,9 @@ mod give him items. It is what a tracker, a randomizer's client or a multiworld 
 reference is [longshot/items](reference.md#longshotitems); how the game does it underneath is
 [docs/dev/reference/items.md](../dev/reference/items.md).
 
-> **Preview.** Built from reading the game's code; the feature tests ([a mod's own tests in the game](../dev/developing.md#run-the-game-for-a-test)) are its only runs in the game, and the list below says what they have not yet confirmed. [docs/dev/reference/items.md](../dev/reference/items.md#what-a-game-run-has-to-confirm)
-> lists what a first run will confirm.
+> **Preview.** Windows game runs confirmed that a mod can give an item in play, that its grant stays within its
+> profile, and that an unsaved grant is given again after restarting in the same save profile.
+> The developer reference lists [what a game run still has to confirm](../dev/reference/items.md#what-a-game-run-has-to-confirm).
 
 ## Two events: a check, and an item
 
@@ -27,6 +28,15 @@ another player arrives without a check. Keep them apart. What a chest itself hol
 
 Both need `items.read`, and fire after `update` at the frame's serial point, once for each check and each item, in the
 order the game made them. The game adds items on its own threads; they are told at the next frame.
+While a mod listens to `checked`, `checksReset` or `granted`, or a running mod holds `items.grant`, the game compares
+the save's whole list of places, and each chest's own switch, every frame: listen only while the mod needs the
+events.
+
+When the game takes the save's places anew (a save loaded, the list replaced, the watch on again after no mod kept it on), no `checked` is told for them:
+`checksReset` (`{ frame }`) says so, and a tracker reads its places again (`flags.placements`). Each `granted` says
+whether the item belongs to the playthrough now loaded (`currentSave`), or to a load not yet applied to the mod's save
+data (`pendingPlaythroughId`, the `playthroughId` that `storage.save.loaded` should carry; two loads in one frame announce
+only the last, so an id no `loaded` matched belongs to an older playthrough).
 
 ### Names are the game's own
 
@@ -36,14 +46,30 @@ order the game made them. The game adds items on its own threads; they are told 
 | A place (a check) | `map/id`: the map Link was in (as `state().map` of `longshot/game`) and the placement's 64-bit id, 16 hex digits | `InsideTheDekuTree/00a1b2c3d4e5f607` |
 | A reason | why an item reached the pouch, in the API's own words, plus `learned` for a song | `pickedUp`, `bought`, `borrowed`, `event`, `script`... |
 
-The ids are stable: the same chest has the same id in every save and every session. Readable names for places (which
-chest is which) are not in the API yet; a tracker keeps its own table from id to name.
+The ids are stable: the same chest has the same id in every save and every session. For which chest is which, a tracker
+reads [`longshot/progress`](progress.md): `catalogue()` gives each line (a chest, a Piece of Heart, a Gold Skulltula...)
+its `placements`, these same ids: match a check's `id` (not its `location`, which has the map before it) against them,
+and `text(line.id)` is the line's name. For a place no line has, [`content.read`](content.md#reading-the-games-data)
+names the map (`read.mapName`) and the actor (`read.actorName`), each `null` when the game has no name for it (show
+the map's or the actor's own name then), and `read.placements` gives a placement's `name` (its `Name` in the map's file)
+where it has one.
 
 ### What counts
 
 - **Checks**: anything whose done state the save keeps by its placement: chests, heart containers, pieces of heart and
   other collectibles. Places the game sets back by itself (pots, grass, some enemies) come with `resets: true`: they are
-  no lasting check, and most mods skip them. A save loaded does not report the places that save already had done.
+  no lasting check, and most mods skip them. A chest is told by its own switch, which its opening sets
+  (`IsTreasureBoxOpen.<its id, in decimal>`: [flag names](flag-names.md#chests-and-gold-skulltulas)).
+- **The Treasure Chest Shop**: its chests keep no done state (the game sets the rooms anew each round), so each chest
+  opened is a `checked` of that chest with `resets: true`, at every opening, and `flags.placement` never reads it done.
+- **A save loaded** tells `checksReset`, and no check for the places that save already had done, with one exception.
+  From the title, the game writes the save's chests a little after the load's `checksReset`: another `checksReset` is
+  told then, for a tracker to read its places again (a map's load that sets a chest is told the same way). A save
+  loaded from the pause menu shows no load to the game's watch, only what it changes. When it puts back a lasting
+  check the session had made (a chest with `resets: false` shut again, or such a place undone), `checksReset` is told
+  and no check; a chest the game sets back by itself (`resets: true`) shutting says nothing. The exception: when it
+  only has more places done than the session (a later save), nothing is put back, and each of those places is told as
+  a check, as if Link had just made it (past 64 in one frame, `checksReset` instead).
 - **Items**: everything that goes into Link's pouch (items, ammunition, masks, pieces of heart, Gold Skulltula tokens)
   and songs (`reason: "learned"`).
 - **Not items here**: rupees, hearts and heart containers (`player.state()` has them).
@@ -77,10 +103,19 @@ is not an item's name is `UnknownNameError`; a count or key out of range `Argume
 
 - The grant **waits in the mod's queue** and is given at the next frame where the game can take an item: in play, not
   in a cutscene, not loading. One is given a frame.
-- The queue is **kept on the PC** (`longshot_mod_items.txt` in the user folder), so a crash or a quit does not lose a
-  grant: the next session gives it.
-- **A key makes a grant once only.** With a key, a second `grant` with the same key does nothing and settles `known`,
-  in this session and later ones. A multiworld client uses the server's item index (or the sender and the location) as
+- The queue is **kept on the PC**, beside the saves it is for, so a crash or a quit does not lose a grant: the next
+  session gives it. Its file, `longshot_mod_items.txt`, is in one of three places:
+  - a launcher profile's run: the profile's `saves/modstore/`;
+  - a mod's own save profile (`"saves": "separate"`): `.profiles/<its folder>/` of that run's `modstore/` (the launcher
+    profile's `saves/modstore/`, or the user folder's `modstore/` without one);
+  - a run with neither: the user folder.
+
+  Each launcher profile, and each save profile of a mod's own, has a queue of its own: a grant made in one is never
+  given in another's saves.
+- **A key makes a grant once only**, within the queue it is in (one launcher profile's, one save profile's). With a
+  key, a second `grant` with the same key does nothing and settles `known`, in this session and later ones. Keys from
+  before Longshot kept a queue per profile are in the user folder's file, which a profile's run no longer reads: such a
+  key is not known there, and a grant with it is given once more. A multiworld client uses the server's item index (or the sender and the location) as
   the key, and can then grant everything the server sends after a reconnect without counting.
 - **Saves and loads.** A grant given since the game last saved is not in the save. When a save is loaded, such grants
   wait in the queue again and are given again; once the game has saved after a grant, a load does not give it again.

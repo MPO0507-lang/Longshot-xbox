@@ -24,7 +24,7 @@
 //! to the same folder (an entry that moves too: where it will be), and never entered. (Windows) An entry with a link
 //! or a junction in it is not made again: the old place keeps every entry.
 //!
-//! The save folder: the profile's `saves/` (`LONGSHOT_PROFILE`), made with its `save/`, `save-work/` and `modstore/`
+//! The save folder: the active pack or profile's saves/, made with its `save/`, `save-work/` and `modstore/`
 //! and written to once, or refused (the game then does not start: it never falls back to the user folder's saves,
 //! which may be another profile's). As host/save_dir.h `hos_save_dir_check_from` (which a mod's save profile still
 //! uses).
@@ -145,8 +145,10 @@ pub fn user_of(
     Some(chosen)
 }
 
-/// What of the player's the game keeps in its user folder outside a profile's saves and settings.
-const CARRIED: [&str; 4] = ["longshot_mod_items.txt", "mouse_sens.txt", "recordings", "screenshots"];
+/// What of the player's the game keeps in its user folder outside a profile's saves and settings. Not the mods' grant
+/// queue (`longshot_mod_items.txt`): grants still to give, which a copy would give in both places (its grants of no slot
+/// in whatever either plays), and a profile's own is in its `saves/modstore/` (game/crates/api/src/services/items.rs).
+const CARRIED: [&str; 3] = ["mouse_sens.txt", "recordings", "screenshots"];
 
 /// The mark that [`carry_shared`] is done.
 const CARRIED_MARK: &str = ".copied-from-shared";
@@ -519,7 +521,11 @@ impl ConcatOs for [&OsStr; 2] {
 /// `save/`, `save-work/` and `modstore/` and written to once; `Ok(None)` without a profile (the user folder's), `Err`
 /// a sentence for the player when it cannot be used.
 pub fn saves_of(get: &dyn Fn(&str) -> Option<OsString>) -> Result<Option<PathBuf>, String> {
-    let Some(profile) = get("LONGSHOT_PROFILE").filter(|p| !p.is_empty()) else { return Ok(None) };
+    let Some(profile) =
+        get("LONGSHOT_MODPACK").filter(|p| !p.is_empty()).or_else(|| get("LONGSHOT_PROFILE").filter(|p| !p.is_empty()))
+    else {
+        return Ok(None);
+    };
     let label = "the profile's saves folder";
     let mut b = profile.as_encoded_bytes().to_vec();
     while b.len() > 1 && (b.last() == Some(&b'/') || (cfg!(windows) && b.last() == Some(&b'\\'))) {
@@ -718,6 +724,7 @@ mod tests {
         std::fs::create_dir_all(from.join("recordings")).unwrap();
         std::fs::write(from.join("recordings/a"), "movie").unwrap();
         std::fs::write(from.join("mouse_sens.txt"), "2").unwrap();
+        std::fs::write(from.join("longshot_mod_items.txt"), "q - 1 me/mod Item_Bow -\n").unwrap();
         std::fs::create_dir_all(from.join("save")).unwrap();
         let get = |k: &str| match k {
             "XDG_DATA_HOME" | "APPDATA" => Some(shared.clone().into_os_string()),
@@ -730,6 +737,11 @@ mod tests {
         assert_eq!(user_of(&exe, &[], &root, &get, true, &mut notes), Some(user.clone()));
         assert_eq!(std::fs::read_to_string(user.join("recordings/a")).unwrap(), "movie");
         assert_eq!(std::fs::read_to_string(user.join("mouse_sens.txt")).unwrap(), "2");
+        assert!(
+            !user.join("longshot_mod_items.txt").exists(),
+            "the mods' grant queue is never copied: its grants of no slot would be given in this profile's play too"
+        );
+        assert!(from.join("longshot_mod_items.txt").is_file(), "the shared place keeps its own");
         assert!(!user.join("save").exists(), "the saves are the profile's, carried by play");
         assert!(from.join("mouse_sens.txt").is_file(), "copied, never moved");
         std::fs::remove_file(user.join("mouse_sens.txt")).unwrap();

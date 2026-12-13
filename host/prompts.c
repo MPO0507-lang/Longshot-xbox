@@ -160,8 +160,8 @@ static uint8_t *read_all(const char *path, const char *magic, long *n) {   /* (t
 }
 
 /* the RomFS's size table (System/Resource/ResourceSizeTable.*.rsizetable.zs) whose path in lower case is key; with key NULL,
-   the one whose name sorts first (the game has opened none yet: the font asked first). Its RomFS path into out; 0 none */
-typedef struct { const char *key; char name[HOS_ROMFS_PATH]; } TableHunt;
+   prefer the supported update over the base table in a converted NX archive. Its RomFS path into out; 0 none */
+typedef struct { const char *key; char name[HOS_ROMFS_PATH]; int supported; } TableHunt;
 static void table_of(void *arg, const char *name, int is_dir, uint64_t size) {
     (void)size;
     TableHunt *h = (TableHunt *)arg;
@@ -170,10 +170,14 @@ static void table_of(void *arg, const char *name, int is_dir, uint64_t size) {
     if (is_dir || n < 32 || (size_t)snprintf(low, sizeof low, "system/resource/%s", name) >= sizeof low) return;
     for (char *p = low; *p; p++) *p = (char)hos_romfs_fold((unsigned char)*p);
     if (strncmp(low + 16, "resourcesizetable.", 18) || strcmp(low + strlen(low) - 14, ".rsizetable.zs")) return;
-    if (h->key ? !strcmp(low, h->key) : !h->name[0] || strcmp(name, h->name) < 0) snprintf(h->name, sizeof h->name, "%s", name);
+    const int supported = !strcmp(low + 16, "resourcesizetable.product.111.nin_ounce_nvn2.rsizetable.zs");
+    if (h->key ? !strcmp(low, h->key) : !h->supported && (supported || !h->name[0] || strcmp(name, h->name) < 0)) {
+        snprintf(h->name, sizeof h->name, "%s", name);
+        h->supported = supported;
+    }
 }
 static int game_table(const char *key, char *out, size_t cap) {
-    TableHunt h = {key, ""};
+    TableHunt h = {key, "", 0};
     if (hos_romfs_list("System/Resource", table_of, &h) < 0 || !h.name[0]) return 0;
     snprintf(out, cap, "System/Resource/%s", h.name);
     return 1;
@@ -959,12 +963,13 @@ static int startup_guide_files(const char *locale, char paths[3][MAX_PATH]) {
     GuideStart guide = {0};
     if (!setup(dir, sizeof dir, &guide.face) || guide.face == HOS_PROMPT_KEYBOARD) return 0;
     if (!made_dir(made, sizeof made) || snprintf(lock, sizeof lock, "%sSystemGuide.lock", made) >= (int)sizeof lock) return 0;
-    snprintf(path, sizeof path, "%sprompts/%s/guide.bin", dir, faces[guide.face]);
-    long geom_size, meta_size;
+    if (snprintf(path, sizeof path, "%sprompts/%s/guide.bin", dir, faces[guide.face]) >= (int)sizeof path) return 0;
+    long geom_size, meta_size = 0;
     uint8_t *geom = read_all(path, "HPGF", &geom_size);
     if (!geom) return 0;
-    snprintf(path, sizeof path, "%sprompts/guides.bin", dir);
-    uint8_t *meta = read_all(path, "HPGD", &meta_size);
+    /* (a path cut short reads no file: no meta, no guide) */
+    uint8_t *meta = snprintf(path, sizeof path, "%sprompts/guides.bin", dir) < (int)sizeof path
+                        ? read_all(path, "HPGD", &meta_size) : NULL;
     int guide_pads[HOS_SW_N];
     if (meta && game_base(dir, "Common.blarc", LAYOUTS_ROMFS, &lay_base) &&
         game_base(dir, "Common.bntx", TEXTURES_ROMFS, &tex_base)) {
@@ -1069,7 +1074,7 @@ static int build(char *out, size_t cap) {
     if (!setup(dir, sizeof dir, &face)) return 0;
     /* The font only where the size table the game opens has room for it: the game's own with the font's entry raised
        (own_sizes), or a mod's with that merged in (sizes). The table the game opened; when the font is opened first, the
-       RomFS's whose name sorts first. A table that cannot take ours cannot hold the font, which is larger than the game's */
+       RomFS's supported version. A table that cannot take ours cannot hold the font, which is larger than the game's */
     char table[MAX_PATH], mod[MAX_PATH];
     if (opened_table[0]) {
         snprintf(table, sizeof table, "%s", opened_table);
