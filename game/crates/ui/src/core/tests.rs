@@ -1649,9 +1649,9 @@ fn hosted_banner_wheel_selects_recentres_and_hits_only_the_visible_fragment() {
 
 #[test]
 fn banner_extra_titles_stay_between_the_original_prompts() {
-    let mut titles = vec!["Display", "Graphics", "Gameplay", "Audio", "Controls", "NFC", "Mods", "Debug"];
-    for compact in [false, true] {
-        titles.truncate(8);
+    let stock = ["Display", "Graphics", "Gameplay", "Audio", "Controls", "NFC", "Mods", "Debug"];
+    for (names, compact) in [(stock, false), (stock, true), (["AB"; 8], false)] {
+        let mut titles = names.to_vec();
         let mut u = Ui::new();
         u.commit(json!([["create", 1, "Box", null], ["create", 2, "Tabs", {"titles": titles}],
             ["insert", 1, 2, 0], ["mount", 1, "settings", null]]));
@@ -1666,7 +1666,7 @@ fn banner_extra_titles_stay_between_the_original_prompts() {
         titles.extend(["Additional page"; 8]);
         u.commit(json!([["set", 2, {"titles": titles}]]));
         let after = bounds(&mut u);
-        assert!(after[0] >= before[0] - 0.01 && after[2] <= before[2] + 0.01, "{before:?} grew to {after:?}");
+        assert!((before[0] - after[0]).abs() < 0.01 && (before[2] - after[2]).abs() < 0.01, "{before:?} to {after:?}");
         assert!(u.core.widgets.banner.as_ref().unwrap().cells.last().unwrap()[1] > after[2]);
     }
 }
@@ -1708,6 +1708,26 @@ fn banner_wheel_keeps_the_latest_request_across_intermediate_selections() {
     }
     u.tick(&wheel);
     assert!(changes(&mut u).is_empty(), "already requested the last tab");
+}
+
+#[test]
+fn banner_wheel_reversals_survive_late_replies() {
+    let mut u = Ui::new();
+    u.commit(json!([["create", 1, "Box", null], ["create", 2, "Tabs", {
+        "titles": ["Display", "Graphics", "Gameplay", "Audio"], "selected": 0, "onChange": true
+    }], ["insert", 1, 2, 0], ["mount", 1, "settings", null]]));
+    u.tick(&menu_input(false, 0));
+    let wheel = |delta| Input { wheel_at: Some([960.0, 36.0]), wheel: [0.0, delta], ..menu_input(false, 0) };
+    for delta in [-1.0, -1.0, 1.0] {
+        u.tick(&wheel(delta));
+    }
+    assert_eq!(changes(&mut u), [Payload::Number(1.0), Payload::Number(2.0), Payload::Number(1.0)]);
+    for selected in [1, 2] {
+        u.commit(json!([["set", 2, {"selected": selected}]]));
+        u.tick(&menu_input(false, 0));
+    }
+    u.tick(&wheel(-1.0));
+    assert_eq!(changes(&mut u), [Payload::Number(2.0)], "the last request was back to 1");
 }
 
 #[test]
