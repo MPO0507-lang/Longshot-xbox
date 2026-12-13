@@ -291,6 +291,11 @@ pub unsafe extern "C" fn game_ui_present(
         host_sys::movie::pause_cancel();
     }
     game_core::menus::pause_pages::set_covered_actions(&o.pause_covered_actions);
+    if let Some((display, [gaps, rows])) = o.pause_footer_extent
+        && display == pause_display
+    {
+        game_core::menus::pause_pages::set_footer_extent(display, gaps, rows);
+    }
     for &(visit, input_key) in &o.pause_actions {
         if Some(visit) == pause_visit {
             game_core::menus::pause_pages::activate_footer_action(visit, input_key);

@@ -1,8 +1,19 @@
 //! The live panes of a pause layout, in the order of its resource's pane names.
 
 use crate::layout::menus as at;
-use crate::mem;
+use crate::mem::{self, Field};
 use crate::menus::text_at;
+
+pub(super) const DIRTY_RECT: u32 = 4;
+pub(super) const NATIVE_WIDTH: Field<f32> = Field::new(0x58);
+pub(super) const NATIVE_HEIGHT: Field<f32> = Field::new(0x5c);
+pub(super) const NATIVE_SCALE_Y: Field<f32> = Field::new(0x64);
+
+pub(super) fn resize(pane: u64, field: Field<f32>, value: f32, dirty: u32) {
+    if field.read(pane) != Some(value) && field.write(pane, value) {
+        mark(pane, dirty);
+    }
+}
 
 /// Move a native pane and ask the game to propagate its new transform to its children.
 pub(super) fn move_x(pane: u64, x: f32) -> bool {

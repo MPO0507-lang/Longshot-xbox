@@ -21,6 +21,8 @@ pub struct Spec {
     pub band: [f32; 4],
     /// Native Back button's padded horizontal bounds.
     pub back: [f32; 2],
+    /// Horizontal bounds of the original Back-only window, when the layout supplies it.
+    pub background: Option<[f32; 2]>,
     /// Claim Back clicks here when the native menu has no mouse handler.
     pub pointer_back: bool,
     /// Space between the original prompts, including both buttons' padding.
@@ -149,6 +151,8 @@ impl Button {
 struct Group {
     actions: Range<usize>,
     buttons: Vec<Button>,
+    // Pixels added to the left and above the native Back-only window.
+    extra: [f32; 2],
 }
 
 impl Group {
@@ -190,7 +194,10 @@ impl Group {
             end = i + 1;
             x -= fitted + gap;
         }
-        Self { actions: start..end, buttons }
+        let back = buttons[0].rect;
+        let extra =
+            buttons.iter().fold([0.0_f32; 2], |[w, h], b| [w.max(back[0] - b.rect[0]), h.max(back[1] - b.rect[1])]);
+        Self { actions: start..end, buttons, extra }
     }
 
     fn layout(spec: &Spec, measures: &[Measure]) -> Vec<Self> {
@@ -357,9 +364,24 @@ impl Footer {
         self.target_at(p).is_some()
     }
 
-    /// Back covers the page regardless of which host handles its clicks.
+    /// Extra width in native gaps and height in rows, independent of the window's pixel density.
+    pub(crate) fn extent(&self) -> Option<[f32; 2]> {
+        let spec = self.spec.as_ref()?;
+        spec.background?;
+        let [w, h] = self.groups.get(self.group)?.extra;
+        (spec.entry_gap > 0.0).then(|| [w / spec.entry_gap, h / spec.row_height()])
+    }
+
+    /// The entire native window covers the body, including gaps and space beside a short upper row.
     pub(crate) fn backgrounds(&self) -> impl Iterator<Item = [f32; 4]> {
-        self.buttons().filter(|_| self.spec.as_ref().is_some_and(|s| s.alpha > 0.0)).map(|b| b.rect)
+        let visible = self.spec.as_ref().filter(|s| s.alpha > 0.0);
+        let window = visible.and_then(|s| {
+            let [left, right] = s.background?;
+            let [w, h] = self.groups.get(self.group)?.extra;
+            Some([left - w, s.band[1] - h, right, s.band[3]])
+        });
+        let fallback = visible.is_some() && window.is_none();
+        window.into_iter().chain(self.buttons().take_while(move |_| fallback).map(|b| b.rect))
     }
 
     pub(crate) fn covers(&self, p: [f32; 2]) -> bool {
@@ -561,26 +583,23 @@ impl Footer {
             || matches!(target, Target::Action(i) if self.focus == Some(i))
     }
 
+    /// Replacement layouts without the native windows still need readable prompts.
     /// Keep Back separate so a capture containing its native label can omit just that fill.
     pub(crate) fn paint_backgrounds(&self) -> (DrawList, DrawList) {
         let mut back = DrawList::new();
         let mut actions = DrawList::new();
-        let Some(spec) = self.spec.as_ref().filter(|s| s.alpha > 0.0) else { return (back, actions) };
+        let Some(spec) = self.spec.as_ref().filter(|s| s.background.is_none() && s.alpha > 0.0) else {
+            return (back, actions);
+        };
         let row = spec.row_height();
         for button in self.buttons() {
             let out = if button.target == Target::Back { &mut back } else { &mut actions };
-            let selected = self.selected(button.target);
-            let fill = if selected { [69, 51, 30, 238] } else { [26, 22, 16, 215] };
-            let [r, g, b, a] = fill;
             out.quad(
                 Quad {
                     rect: button.rect,
                     kind: quad::SHAPE,
-                    color: crate::style::rgba8(r, g, b, a).map(|v| v * spec.alpha),
+                    color: crate::style::rgba8(26, 22, 16, 215).map(|v| v * spec.alpha),
                     radii: [row * 0.16; 4],
-                    border: [row * 0.027; 4],
-                    border_color: crate::style::rgba8(234, 201, 139, if selected { 212 } else { 75 })
-                        .map(|v| v * spec.alpha),
                     ..Quad::default()
                 },
                 Texture::None,
@@ -594,6 +613,19 @@ impl Footer {
         let Some(spec) = &self.spec else { return out };
         fonts.set_density(1.0);
         for &Button { target, rect, hint } in self.buttons() {
+            let selected = self.selected(target);
+            if selected {
+                out.quad(
+                    Quad {
+                        rect,
+                        kind: quad::SHAPE,
+                        color: crate::style::rgba8(206, 163, 99, 56),
+                        radii: [spec.row_height() * 0.16; 4],
+                        ..Quad::default()
+                    },
+                    Texture::None,
+                );
+            }
             if target == Target::Back {
                 continue;
             }
@@ -601,7 +633,6 @@ impl Footer {
             let y = f32::midpoint(top, bottom);
             let clip = out.clip(0, rect, [0.0; 4]);
             let mut draw = Caption { out: &mut out, fonts, atlas, y, clip };
-            let selected = self.selected(target);
             let mut style = spec.style;
             if let Target::Action(i) = target {
                 let a = &spec.actions[i];
@@ -714,6 +745,7 @@ mod tests {
             page: 1,
             band: [30.0, 170.0, 1190.0, 200.0],
             back: [1110.0, 1190.0],
+            background: None,
             pointer_back: false,
             entry_gap: 24.0,
             top_limit: 80.0,
@@ -726,6 +758,39 @@ mod tests {
     }
 
     #[test]
+    fn a_native_window_tracks_the_widest_row_and_masks_the_space_between_buttons() {
+        let mut footer = Footer::default();
+        let mut fonts = Fonts::new();
+        let mut spec = example(8);
+        spec.background = Some([1080.0, 1200.0]);
+        spec.band[0] = 900.0;
+        footer.sync(Some(&spec), &mut fonts);
+        let [gaps, rows] = footer.extent().unwrap();
+        assert!(rows >= 1.0);
+        let rects: Vec<_> = footer.hit_rects().collect();
+        let left = rects.iter().map(|r| r[0]).reduce(f32::min).unwrap();
+        assert!((spec.back[0] - gaps * spec.entry_gap - left).abs() < 0.001);
+        let panel = footer.backgrounds().next().unwrap();
+        assert!((panel[0] - (left - 30.0)).abs() < 0.001);
+        assert_eq!(panel[1], spec.band[1] - rows * spec.row_height());
+        assert!(footer.covers([1107.0, 185.0]) && !footer.hit([1107.0, 185.0]));
+        assert!(footer.covers([1185.0, 170.0]));
+        assert!(!footer.covers([left - 40.0, 185.0]));
+        let (back, actions) = footer.paint_backgrounds();
+        assert!(back.quads.is_empty() && actions.quads.is_empty());
+        assert!(footer.enter());
+        let draw = footer.paint(&mut fonts, &mut Atlas::new());
+        let focus = draw.quads.iter().find(|q| q.kind == quad::SHAPE).unwrap();
+        assert_eq!(focus.rect, rects[0]);
+        assert_eq!(focus.border, [0.0; 4]);
+        spec.actions = Arc::from([]);
+        footer.sync(Some(&spec), &mut fonts);
+        assert_eq!(footer.extent(), Some([0.0; 2]));
+        assert_eq!(footer.backgrounds().next(), Some([1080.0, 170.0, 1200.0, 200.0]));
+        assert!(!footer.covers([1185.0, 155.0]));
+    }
+
+    #[test]
     fn a_wide_footer_places_more_than_five_prompts_on_one_row() {
         let mut footer = Footer::default();
         footer.sync(Some(&example(8)), &mut Fonts::new());
@@ -735,6 +800,7 @@ mod tests {
         assert_eq!(backgrounds.quads.len(), 8);
         let mut right = 1190.0;
         for q in back.quads.iter().chain(&backgrounds.quads) {
+            assert_eq!(q.border, [0.0; 4]);
             assert_eq!(f32::midpoint(q.rect[1], q.rect[3]), 185.0);
             assert!((q.rect[2] - right).abs() < 0.001);
             right = q.rect[0] - 8.0;
@@ -958,6 +1024,7 @@ mod tests {
             page: 1,
             band: [30.0, 170.0, 310.0, 200.0],
             back: [254.0, 310.0],
+            background: None,
             pointer_back: false,
             entry_gap: 28.0,
             top_limit: 100.0,

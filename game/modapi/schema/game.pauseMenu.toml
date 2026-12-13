@@ -50,7 +50,8 @@ since = "0.1"
 permission = "ui.pausemenu"
 contexts = ["mod"]
 doc = """Adds a footer action to a registered page. Back stays at the bottom right and uses the player's \
-general binding. Each prompt, including Back, has its own fitted background. There is no fixed count per row. \
+general binding. The native footer background fits the widest visible row and grows upward as rows wrap. \
+There is no fixed count per row. \
 Actions fill each row from right to left in registration order, using the width of each label and optional shortcut icon \
 with the game's usual spacing. An action that doesn't fit starts a row above, aligned with the right edge of Back. \
 Extra rows cover the body and block input underneath them. Arrows switch groups when there's no room for another row. \

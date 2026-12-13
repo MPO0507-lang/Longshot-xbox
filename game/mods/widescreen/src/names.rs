@@ -204,6 +204,9 @@ pub const RULES: &[(&str, &str, Rule)] = &[
     // (the menus' header: the L and R signs spread along with the registered tabs, each highlight as much wider)
     ("MenuOverlay_00", "T_BtnL_00", Rule::Spread),
     ("MenuOverlay_00", "T_BtnR_00", Rule::Spread),
+    // Both layers follow Back even when a wrapped footer spans the original canvas.
+    ("MenuOverlay_00", "W_GuideBg_00", Rule::Right),
+    ("MenuOverlay_00", "W_GuideBg_01", Rule::Right),
     ("PaMenuCategory_00", "P_PlusMenuBg_00", Rule::PauseHighlight),
     ("PaMenuCategory_00", "P_MinusMenuBg_00", Rule::SpreadWide),
     // (the item quick select's carousel: its items scroll through the whole canvas, kept together)

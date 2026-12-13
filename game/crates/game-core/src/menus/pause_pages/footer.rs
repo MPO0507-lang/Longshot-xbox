@@ -10,7 +10,7 @@ use crate::menus::{guide_binding, lock, note_guide, pane_rect};
 
 use super::{
     canvas::OverlayProjection,
-    panes::{PaneTable, move_x, set_visible},
+    panes::{DIRTY_RECT, NATIVE_HEIGHT, NATIVE_SCALE_Y, NATIVE_WIDTH, PaneTable, move_x, resize},
     registered,
 };
 
@@ -21,13 +21,21 @@ const NATIVE_GUIDES: u64 = 5;
 const BACK: (u32, u32) = (2, 0);
 const ROW_HEIGHT: f32 = 120.0;
 const ENTRY_GAP: f32 = 90.0;
-// Match the button background painted by the footer.
+// Match the hit area of a hosted action.
 const BUTTON_HEIGHT: f32 = ROW_HEIGHT * 0.88;
+// The native size setter (f_8154b260) also invalidates the window's frame
+// pieces. Updating the pane's rectangle alone leaves the old corners in place.
+const SUPPORTED_DIRTY: Field<u32> = Field::new(4);
+const WINDOW_SIZE_DIRTY: u32 = 0x1_ac80;
+// Transparent margin at each end of the guide artwork's vertical axis.
+const EDGE: f32 = 16.0;
 
 /// The Back button and native guide styling in the current pause canvas.
 pub struct FooterChrome {
     /// Left and right edges of Back, including the padding around the native prompt.
     pub back: [f32; 2],
+    /// Horizontal bounds of the native background before adding the other prompts.
+    pub background: Option<[f32; 2]>,
     /// Original spacing between the native guide boxes.
     pub entry_gap: f32,
     /// Center of the row containing Back.
@@ -98,6 +106,44 @@ impl Back {
     }
 }
 
+// The bottom-right guide windows have a stretchable middle but fixed-height
+// end pieces. Resize across, then scale the complete artwork for extra rows.
+struct Window {
+    pane: u64,
+    dirty: u32,
+    visible_height: f32,
+    stock: [f32; 3],
+    applied: [f32; 3],
+}
+
+impl Window {
+    fn read(pane: u64) -> Option<Self> {
+        let stock = [NATIVE_WIDTH.read(pane)?, NATIVE_SCALE_Y.read(pane)?, at::OVERLAY_LOCAL_Y.read(pane)?];
+        let visible_height = NATIVE_HEIGHT.read(pane)? - 2.0 * EDGE;
+        let dirty = DIRTY_RECT | at::OVERLAY_DIRTY_TRANSFORM | (SUPPORTED_DIRTY.read(pane)? & WINDOW_SIZE_DIRTY);
+        (stock.into_iter().all(f32::is_finite) && stock[0] > 0.0 && stock[1] > 0.0 && visible_height > 0.0)
+            .then_some(Self { pane, dirty, visible_height, stock, applied: stock })
+    }
+
+    fn fit(&mut self, [width, height]: [f32; 2]) {
+        let scale = height / self.visible_height;
+        // Keep the bottom of the visible artwork fixed as its transparent margin grows.
+        let extra = [width, scale, -EDGE * scale];
+        for (i, field) in [NATIVE_WIDTH, NATIVE_SCALE_Y, at::OVERLAY_LOCAL_Y].into_iter().enumerate() {
+            let Some(current) = field.read(self.pane).filter(|n| n.is_finite()) else { continue };
+            // Rebinding a key or switching pages can rewrite the game's own size.
+            if current != self.applied[i] {
+                self.stock[i] = current;
+            }
+            self.applied[i] = self.stock[i] + extra[i];
+            if self.applied[i] != current {
+                let dirty = if i == 0 { self.dirty } else { at::OVERLAY_DIRTY_TRANSFORM };
+                resize(self.pane, field, self.applied[i], dirty);
+            }
+        }
+    }
+}
+
 struct Layout {
     table: u64,
     panes: u64,
@@ -105,7 +151,9 @@ struct Layout {
     parent: Option<u64>,
     original_x: Option<f32>,
     text_panes: Option<[u64; 2]>,
-    backgrounds: [(u64, bool); 2],
+    backgrounds: Option<[Window; 2]>,
+    display: u64,
+    extra: [f32; 2],
 }
 
 fn overlay_table(screen: u64) -> Option<u64> {
@@ -117,30 +165,39 @@ impl Layout {
         let table = overlay_table(screen)?;
         let layout = PaneTable::read(table, "MenuOverlay_00")?;
         let guide = layout.pane("Pa_Guide_00")?;
-        let save = |name| {
-            let pane = layout.pane(name)?;
-            Some((pane, at::OVERLAY_VISIBILITY.read(pane)? & 1 != 0))
-        };
         let text_panes = (|| {
             let layout = PaneTable::read(mem::read_ptr(guide, 8)? + 0xa8, "PaGuideKey_00")?;
             Some([layout.pane("T_Guide_00")?, layout.pane("T_Icon_00")?])
         })();
-        let backgrounds = [save("W_GuideBg_00")?, save("W_GuideBg_01")?];
+        let backgrounds =
+            (|| Some([Window::read(layout.pane("W_GuideBg_00")?)?, Window::read(layout.pane("W_GuideBg_01")?)?]))();
         let parent = layout.parent("Pa_Guide_00");
-        Some(Self { table, panes: layout.panes, guide, parent, original_x: None, text_panes, backgrounds })
+        Some(Self {
+            table,
+            panes: layout.panes,
+            guide,
+            parent,
+            original_x: None,
+            text_panes,
+            backgrounds,
+            display: 0,
+            extra: [0.0; 2],
+        })
     }
 
     fn matches(&self, screen: u64) -> bool {
         overlay_table(screen) == Some(self.table) && at::OVERLAY_PANES.read_ptr(self.table) == Some(self.panes)
     }
 
-    fn restore(&self, screen: u64) {
+    fn restore(mut self, screen: u64) {
         if self.matches(screen) {
             if let Some(x) = self.original_x {
                 move_x(self.guide, x);
             }
-            for (pane, visible) in self.backgrounds {
-                set_visible(pane, visible);
+            if let Some(windows) = &mut self.backgrounds {
+                for window in windows {
+                    window.fit([0.0; 2]);
+                }
             }
         }
     }
@@ -161,13 +218,24 @@ impl Layout {
         }
     }
 
-    fn update(&mut self, screen: u64) {
+    fn back_shift(&self) -> f32 {
+        self.original_x.and_then(|x| Some(x - at::OVERLAY_LOCAL_X.read(self.guide)?)).unwrap_or(0.0)
+    }
+
+    fn update(&mut self, screen: u64, display: u64) {
+        if self.display != display {
+            self.display = display;
+            self.extra = [0.0; 2];
+        }
         let live = OverlayProjection::current(screen).zip(Back::read(self.guide));
         if let Some((projection, back)) = &live {
             self.fit_back(*projection, back);
         }
-        for (pane, visible) in self.backgrounds {
-            set_visible(pane, visible && live.is_none());
+        let extra = [self.extra[0] + self.back_shift(), self.extra[1]];
+        if let Some(windows) = &mut self.backgrounds {
+            for window in windows {
+                window.fit(extra);
+            }
         }
     }
 
@@ -186,6 +254,12 @@ impl Layout {
             .map_or(7.0 * sx, |(label, icon)| (icon.x0 - label.x1).max(0.0));
         Some(FooterChrome {
             back: back.edges.map(|x| x * projection.x),
+            background: self.backgrounds.as_ref().and_then(|[window, _]| {
+                let right = at::OVERLAY_WORLD_X.read(window.pane)?;
+                let scale = at::OVERLAY_WORLD_SCALE_X.read(window.pane)?;
+                let left = right - (window.stock[0] + self.back_shift()) * scale;
+                (left.is_finite() && left < right).then_some([left * projection.x, right * projection.x])
+            }),
             entry_gap: ENTRY_GAP * sx * projection.x,
             center_y: back.center_y * projection.y,
             row_height: ROW_HEIGHT * sy * projection.y,
@@ -224,6 +298,17 @@ pub fn footer_chrome() -> Option<FooterChrome> {
     let row = row.as_ref()?;
     let layout = row.layout.as_ref().filter(|layout| layout.matches(row.screen))?;
     layout.chrome(OverlayProjection::current(row.screen)?)
+}
+
+/// The UI measures the current group in native prompt gaps and row heights.
+/// Only the game thread resizes panes, and only for the matching picture.
+pub fn set_footer_extent(display: u64, gaps: f32, rows: f32) {
+    if let Some(layout) = lock(&ROW).as_mut().and_then(|r| r.layout.as_mut())
+        && display != 0
+        && layout.display == display
+    {
+        layout.extra = [gaps * ENTRY_GAP, rows * ROW_HEIGHT];
+    }
 }
 
 /// A custom page replaces the stock click area, including its fixed-position fallback.
@@ -283,7 +368,8 @@ pub(in crate::menus) fn update(c: &mut impl Caller, screen: u64) {
         return;
     }
     let custom = registered::custom_controls_active();
-    let hosted = registered::show_custom_body();
+    let display = registered::displayed_page();
+    let hosted = display != 0;
     let mut row = lock(&ROW);
     if row.as_ref().is_some_and(|old| old.screen != screen) {
         *row = None;
@@ -330,7 +416,7 @@ pub(in crate::menus) fn update(c: &mut impl Caller, screen: u64) {
             current.layout = Layout::bind(screen);
         }
         if let Some(layout) = &mut current.layout {
-            layout.update(screen);
+            layout.update(screen, display);
         }
     }
 }
@@ -351,7 +437,9 @@ mod tests {
             parent: None,
             original_x: None,
             text_panes: None,
-            backgrounds: [(0, true); 2],
+            backgrounds: None,
+            display: 0,
+            extra: [0.0; 2],
         };
         fake::reset();
         fake::map(SCREEN, 0x1000);
@@ -399,7 +487,7 @@ mod tests {
     }
 
     #[test]
-    fn replacing_the_back_only_background_preserves_the_native_guide_and_restores_stock() {
+    fn both_guide_windows_grow_from_back_and_restore_the_latest_native_size() {
         const SCREEN: u64 = 0x8462_0000;
         const ROOT: u64 = SCREEN + 0x300;
         const TABLE: u64 = SCREEN + 0x400;
@@ -412,7 +500,9 @@ mod tests {
             parent: Some(ROOT),
             original_x: None,
             text_panes: None,
-            backgrounds,
+            backgrounds: None,
+            display: 0,
+            extra: [0.0; 2],
         };
         fake::reset();
         fake::map(SCREEN, 0x1000);
@@ -428,23 +518,56 @@ mod tests {
         fake::write_u32(GUIDE + at::OVERLAY_VISIBILITY.offset(), 1);
         for (pane, visible) in backgrounds {
             fake::write_u32(pane + at::OVERLAY_VISIBILITY.offset(), u32::from(visible));
+            fake::write_u32(pane + SUPPORTED_DIRTY.offset(), 0x800);
+            fake::write_u32(pane + NATIVE_WIDTH.offset(), 706.0_f32.to_bits());
+            fake::write_u32(pane + NATIVE_HEIGHT.offset(), 160.0_f32.to_bits());
+            fake::write_u32(pane + NATIVE_SCALE_Y.offset(), 1.0_f32.to_bits());
+            fake::write_u32(pane + at::OVERLAY_LOCAL_Y.offset(), (-19.0_f32).to_bits());
+            fake::write_u32(pane + at::OVERLAY_WORLD_SCALE_X.offset(), 1.0_f32.to_bits());
+            fake::write_u32(pane + at::OVERLAY_WORLD_X.offset(), 2110.0_f32.to_bits());
         }
+        layout.backgrounds = Some(backgrounds.map(|(pane, _)| Window::read(pane).unwrap()));
         let visibility = || backgrounds.map(|(pane, _)| at::OVERLAY_VISIBILITY.read(pane).unwrap());
-        layout.update(SCREEN);
-        assert_eq!(visibility(), [0, 0]);
+        let sizes = || backgrounds.map(|(p, _)| [NATIVE_WIDTH.read(p).unwrap(), NATIVE_HEIGHT.read(p).unwrap()]);
+        layout.update(SCREEN, 1);
+        assert_eq!(sizes(), [[706.0, 160.0]; 2]);
+        layout.extra = [450.0, 120.0];
+        for _ in 0..3 {
+            layout.update(SCREEN, 1);
+            for (p, _) in backgrounds {
+                assert_eq!(at::OVERLAY_DIRTY.read(p), Some(DIRTY_RECT | at::OVERLAY_DIRTY_TRANSFORM | 0x800));
+            }
+            assert_eq!(sizes(), [[1156.0, 160.0]; 2]);
+            for (p, _) in backgrounds {
+                assert_eq!(NATIVE_SCALE_Y.read(p), Some(1.9375));
+                assert_eq!(at::OVERLAY_LOCAL_Y.read(p), Some(-34.0));
+            }
+            assert_eq!(visibility(), [1, 0]);
+            let chrome = layout.chrome(OverlayProjection::current(SCREEN).unwrap()).unwrap();
+            assert_eq!(chrome.background, Some([1404.0, 2110.0]));
+        }
+        layout.update(SCREEN, 2);
+        for (p, _) in backgrounds {
+            assert_eq!(NATIVE_SCALE_Y.read(p), Some(1.0));
+            assert_eq!(at::OVERLAY_LOCAL_Y.read(p), Some(-19.0));
+        }
+        assert_eq!(sizes(), [[706.0, 160.0]; 2], "a new picture cannot inherit another page's rows");
         assert_eq!(at::OVERLAY_VISIBILITY.read(GUIDE), Some(1));
         // A live HUD change pushed the right edge past the picture. The adjustment
         // must be in parent units and must neither accumulate nor leak into stock.
         fake::write_u32(ROOT + at::OVERLAY_WORLD_SCALE_X.offset(), 0.75_f32.to_bits());
         fake::write_u32(GUIDE + at::OVERLAY_LOCAL_X.offset(), 2400.0_f32.to_bits());
         fake::write_u32(GUIDE + at::OVERLAY_WORLD_X.offset(), 1800.0_f32.to_bits());
-        layout.update(SCREEN);
+        layout.update(SCREEN, 2);
         let adjusted = at::OVERLAY_LOCAL_X.read(GUIDE).unwrap();
         assert!((adjusted * 0.75 - 1660.0).abs() < 0.01);
         fake::write_u32(GUIDE + at::OVERLAY_WORLD_X.offset(), (adjusted * 0.75).to_bits());
-        layout.update(SCREEN);
+        layout.update(SCREEN, 2);
         assert_eq!(at::OVERLAY_LOCAL_X.read(GUIDE), Some(adjusted));
+        assert!(sizes()[0][0] > 706.0, "the native panel follows Back inward");
+        fake::write_u32(backgrounds[0].0 + NATIVE_WIDTH.offset(), 805.0_f32.to_bits());
         layout.restore(SCREEN);
+        assert_eq!(sizes(), [[805.0, 160.0], [706.0, 160.0]]);
         assert_eq!(at::OVERLAY_LOCAL_X.read(GUIDE), Some(2400.0));
         assert_eq!(visibility(), [1, 0]);
         fake::reset();

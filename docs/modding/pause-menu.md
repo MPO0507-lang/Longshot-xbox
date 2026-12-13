@@ -313,12 +313,14 @@ or right-clicking over the page goes back on Windows and Linux. A floating windo
 `Keybind` listening for a button gets its own clicks first.
 A registered page can add as many actions as it needs.
 Each action requires a `label` of 1 to 48 UTF-8 bytes without control characters. The `button` shortcut is optional.
-Each prompt, including Back, has its own background sized to its label and button icon.
+All prompts share the game's original footer background. It fits the widest visible row and grows
+upward as rows wrap. Hovering over an action or focusing it adds a soft highlight without a border.
 
 Back stays at the bottom right. Actions fill the row to its left in registration order. Each action
 takes the width of its label and optional shortcut icon, with the game's usual spacing between prompts.
 The available width determines how many actions fit. The next action starts a new row above, aligned
-with the right edge of Back.
+with the right edge of Back. The panel blocks input to body controls underneath it, including
+in the gaps between actions.
 Arrows let players switch between groups of actions only when there's no room for another row.
 
 Continue the [visit counter example](#adding-a-page) with two actions. Only the first has a shortcut.

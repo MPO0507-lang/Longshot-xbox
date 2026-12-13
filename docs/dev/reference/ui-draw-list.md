@@ -104,8 +104,9 @@ bytes): every batch is in one group, the groups in order (`nroots` 0: draw the b
   from the fitted game picture to the full image. A windowed capture reuses the last UI tick, so it
   draws the body and footer only when that tick's visit matches the native marker in the captured frame.
   Ordinary windows retain the fit of the complete UI frame.
-- `MKW_UI_ROOT_PAUSE_BACK` (9) holds the background of the native Back prompt. Its `rect` gives the
-  button's edges in frame pixels. The normal pause draw puts this fill under the game lettering.
+- `MKW_UI_ROOT_PAUSE_BACK` (9) holds the fallback fill for the Back prompt when a replacement layout
+  lacks the native guide windows. Its `rect` gives the button's edges in frame pixels. The normal
+  pause draw puts this fill under the game lettering.
   A restore or overlay after the game drew the lettering skips the fill to keep the label legible.
 
 ### Batches

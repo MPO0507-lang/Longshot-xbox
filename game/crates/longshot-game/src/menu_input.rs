@@ -317,6 +317,7 @@ fn pause_footer(page: &HostedPage, canvas: Canvas) -> Option<Spec> {
         page: page.visit,
         band: [screen_left + inset, center - half, back[1].min(screen_right), center + half],
         back,
+        background: chrome.background.map(|edges| edges.map(x)),
         pointer_back: !game_core::menus::MOUSE_MENUS,
         entry_gap: horizontal(chrome.entry_gap),
         top_limit: top + (bottom - top) * BODY_TOP,

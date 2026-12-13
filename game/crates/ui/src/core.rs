@@ -3196,6 +3196,7 @@ impl Core {
             // Report the picture just painted. A newly mounted window can cover a shortcut
             // before the next tick's controller routing sees its frame.
             pause_covered_actions: self.pause_footer.covered_actions(self.floating_covers()),
+            pause_footer_extent: self.pause_body.and_then(|body| Some((body.display, self.pause_footer.extent()?))),
             pause_navigation,
             pause_cancelled,
             pause_footer_focus: footer_page,

@@ -19,7 +19,10 @@ use crate::pause_buttons::{
 use super::{
     PageId, STOCK_PAGES, Tab,
     canvas::{HALF_HEIGHT, OverlayProjection, menu_projection},
-    panes::{PaneTable, mark, move_x, set_alpha, set_visible},
+    panes::{
+        DIRTY_RECT, NATIVE_HEIGHT, NATIVE_SCALE_Y, NATIVE_WIDTH, PaneTable, mark, move_x, resize, set_alpha,
+        set_visible,
+    },
     registered::{self, Entry},
     strip,
 };
@@ -41,11 +44,7 @@ thread_local! {
 const PICTURE_DRAWER: Field<u64> = Field::new(8);
 const HIGHLIGHT_FADE_NS: i64 = 100_000_000;
 const HIGHLIGHT_HEIGHT: f32 = 140.0;
-const DIRTY_RECT: u32 = 4;
-const NATIVE_WIDTH: Field<f32> = Field::new(0x58);
-const NATIVE_HEIGHT: Field<f32> = Field::new(0x5c);
 const NATIVE_SCALE_X: Field<f32> = Field::new(0x60);
-const NATIVE_SCALE_Y: Field<f32> = Field::new(0x64);
 // The TextBox's laid-out text width, distinct from its box's width at +0x58.
 const TEXT_ADVANCE: Field<f32> = Field::new(0x8c);
 const TEXT_LAYOUT_HEIGHT: Field<f32> = Field::new(0x90);
@@ -965,15 +964,6 @@ impl Label {
         resize(self.highlight, at::OVERLAY_LOCAL_X, self.stock_x, at::OVERLAY_DIRTY_TRANSFORM);
         resize(self.highlight, at::OVERLAY_LOCAL_Y, self.stock_y, at::OVERLAY_DIRTY_TRANSFORM);
         resize(self.text, NATIVE_SCALE_X, self.stock_scale, at::OVERLAY_DIRTY_TRANSFORM);
-    }
-}
-
-fn resize(pane: u64, field: Field<f32>, value: f32, dirty: u32) {
-    if field.read(pane) != Some(value)
-        && field.write(pane, value)
-        && let Some(bits) = at::OVERLAY_DIRTY.read(pane)
-    {
-        let _ = at::OVERLAY_DIRTY.write(pane, bits | dirty);
     }
 }
 

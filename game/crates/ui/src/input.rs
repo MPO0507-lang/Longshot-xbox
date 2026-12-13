@@ -373,6 +373,8 @@ pub struct Output {
     pub pause_actions: Vec<(u64, u64)>,
     /// Currently displayed footer actions fully covered by floating windows, by visit and input key.
     pub pause_covered_actions: Vec<(u64, u64)>,
+    /// Display identity and the native footer window's growth in prompt gaps and extra rows.
+    pub pause_footer_extent: Option<(u64, [f32; 2])>,
     /// The visit that received input and the navigation it requested.
     pub pause_navigation: Option<(u64, PauseNavigation)>,
     /// Live editor cancellation consumed outside the game's controller word, by visit.

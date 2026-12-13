@@ -1138,6 +1138,7 @@ fn the_pause_footer_wraps_above_back_and_renders_after_the_body() {
                 page: 1,
                 band: [150.0, 670.0, 830.0, 700.0],
                 back: [765.0, 830.0],
+                background: None,
                 pointer_back: false,
                 top_limit: 100.0,
                 entry_gap: 9.0,
@@ -7163,6 +7164,7 @@ fn overlapping_pause_footer() -> Input {
                 page: 7,
                 band: [750.0, 670.0, 830.0, 700.0],
                 back: [765.0, 830.0],
+                background: None,
                 pointer_back: false,
                 entry_gap: 9.0,
                 top_limit: 100.0,
@@ -7544,6 +7546,36 @@ fn right_click_over_a_disabled_bottom_row_action_still_goes_back() {
     assert_eq!(out.pause_navigation, None);
     u.tick(&Input { pointer, pressed: button::RIGHT, released: button::RIGHT, ..frame });
     assert_eq!(u.core.output().pause_navigation, Some((7, PauseNavigation::Back)));
+}
+
+#[test]
+fn the_native_panel_blocks_the_body_beside_a_short_row_until_it_shrinks() {
+    let mut u = Ui::new();
+    u.commit(json!([
+        ["style", 1, {"size": {"width": "100%", "height": "100%"}}],
+        ["create", 1, "Box", {"style": 1}],
+        ["create", 2, "List", {"style": 1, "count": 100, "itemSize": 40, "onPress": true}],
+        ["insert", 1, 2, 0], ["mount", 1, "pause", {"id": "test"}]
+    ]));
+    let mut frame = overlapping_pause_footer();
+    let host = frame.host.as_mut().unwrap();
+    host.pause_display = 42;
+    host.pause_footer.as_mut().unwrap().background = Some([704.0, 902.0]);
+    u.tick(&frame);
+    let (display, [_, rows]) = u.core.output().pause_footer_extent.unwrap();
+    assert_eq!((display, rows), (42, 1.0));
+    let beside = [736.0, 655.0];
+    assert!(!u.core.pause_footer.hit(beside));
+    click(&mut u, &frame, beside);
+    assert!(!u.core.take_events().iter().any(|e| e.kind == Ev::Press));
+    assert!(u.core.output().pause_actions.is_empty());
+    u.tick(&Input { pointer: beside, wheel: [0.0, -1.0], ..frame.clone() });
+    assert_eq!(u.core.scroll_of((1, 2)).1, 0.0);
+    frame.host.as_mut().unwrap().pause_footer.as_mut().unwrap().actions = Arc::from([]);
+    u.tick(&frame);
+    assert_eq!(u.core.output().pause_footer_extent, Some((42, [0.0; 2])));
+    click(&mut u, &frame, beside);
+    assert!(u.core.take_events().iter().any(|e| e.node == 2 && e.kind == Ev::Press));
 }
 
 #[test]

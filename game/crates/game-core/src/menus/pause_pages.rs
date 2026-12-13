@@ -10,7 +10,7 @@ pub(in crate::menus) mod header;
 pub(in crate::menus) mod navigation;
 mod panes;
 pub(in crate::menus) mod registered;
-pub use footer::{FooterChrome, GuideText, footer_available, footer_chrome, footer_replaced};
+pub use footer::{FooterChrome, GuideText, footer_available, footer_chrome, footer_replaced, set_footer_extent};
 pub use header::{
     OverlayState, TabPreview, header_y, mark_header_draw, overlay_state, overlay_visible, tab_highlight_scale,
     tab_previews, template_visible,
