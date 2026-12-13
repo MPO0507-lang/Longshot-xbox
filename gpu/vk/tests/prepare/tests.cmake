@@ -16,7 +16,7 @@ ls_test(quit_not_crash SOURCES quit_not_crash.cpp NO_DOCTEST CUTS qnc_precompile
         NEEDS unix WARN TIMEOUT 300)
 # (batch 21: the shaders seed: its reader, programs read in already, the compute programs' pointers, a variant's modules)
 ls_test(seed_reader SOURCES seed_reader.cpp CUTS seed_open DEFINES _GLIBCXX_ASSERTIONS NEEDS unix)
-ls_test(seed_kept_loaded SOURCES seed_kept_loaded.cpp CUTS seed_loaded_variants)
+ls_test(seed_kept_loaded SOURCES seed_kept_loaded.cpp CUTS seed_loaded_variants seed_compute_warm_count)
 ls_test(seed_cs_pointers SOURCES seed_cs_pointers.cpp CUTS seed_cs_layout)
 ls_test(seed_variant_cleanup SOURCES seed_variant_cleanup.cpp NO_DOCTEST CUTS seed_types seed_variant_of WARN)
 # (batch 22: the start-up screen's numbers, its fade, its bar through the load at create)

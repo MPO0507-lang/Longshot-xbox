@@ -41,6 +41,7 @@
 #include "shader_recompiler/ir_opt/sim_turf_pool_pass.h"   // adaptive simulated-turf lists: sim_turf_private_binding
 #include "note_pack.h"
 #include "fallback_overlap.h"
+#include "settings/sim_turf.h"
 #include "sim_turf_capacity.h"
 #include "sim_turf_population.h"
 #include "host_shaders/turf_population_comp_spv.h"
@@ -14700,6 +14701,14 @@ size_t warm_computes_apart(const std::function<void(size_t done, size_t total)>&
     return keys_done.load();
 }
 
+bool turf_listed() {
+    const ComputePlan& plan = compute_warm_plan();
+    return !plan.none && !plan.keys.empty() && sim_turf_pools_available();
+}
+bool want_turf(uint64_t key) {
+    return compute_warm_plan().keys.count(key) && !taau_key(key);
+}
+
 /// Every shader of the game, before its first start (vk_shader.cpp, the seed): translated once for this translator, and the
 /// driver's part made once for this driver (see PreparedFor). True: prepared now, either of them.
 /// background: in play, behind the game: a few workers at idle priority, translation only (the driver's part is left to first use:
@@ -14724,8 +14733,17 @@ bool prepare_run(void (*progress)(size_t done, size_t total), bool background, b
              prepared_for.seed_size / 1048576.0, hash_ms);
     if (why == PrepareWhy::None && !env_on("RX_VK_PREPARE_AGAIN")) {
         // A Builder run can add pipeline states without changing the shader seed.
-        if (env_on("RX_VK_SEED_CHECK")) {
-            if (seed_open() && refresh_states) state_list_prepare(progress);
+        const bool check = env_on("RX_VK_SEED_CHECK");
+        if (check || (refresh_states && turf_listed())) {
+            const size_t count = seed_open();
+            if (count && refresh_states) {
+                // A new list can ask for an actor key that the previous preparation never translated.
+                if (turf_listed())
+                    for (size_t k = 0; k < count && !prepare_stopped(); k++)
+                        if (seed_is_compute(k)) seed_compute(k, 64, {}, want_turf);
+                state_list_prepare(progress);
+            }
+            if (!check) seed_close();
         } else if (refresh_states) {
             state_list_prepare(progress, true);
         }
@@ -14806,11 +14824,17 @@ bool prepare_run(void (*progress)(size_t done, size_t total), bool background, b
     const std::unordered_set<uint64_t> none;
     const ComputePlan* plan = warm_cs ? &compute_warm_plan() : nullptr;
     const auto* only = !plan || plan->all ? nullptr : plan->none ? &none : &plan->keys;
+    // A live switch can use either grass renderer. Prepare only listed alternates the device can run.
+    const bool seed_turf = plan && turf_listed();
     // (longshot) The bar's count, in programs, each at its cost (PrepareWork, vk_progress.h): counted as one each, the compute
-    // programs first, with their driver compiles, would hold it near 0% for as long as they take. Those the plan compiles count at that cost, as many as it
-    // names (the seed's own keys are the translator's, not read here); the rest are translated alone. work: in thirds of a graphics
+    // programs first, with their driver compiles, would hold it near 0% for as long as they take. With listed turf alternates,
+    // count both keys only for producers present in this seed. work: in thirds of a graphics
     // program; warm_credited: what this thread's compute program has counted of its compiles so far, warm_seen: whether it compiled
-    const size_t warmed_computes = only ? std::min(only->size(), computes) : computes;
+    size_t warmed_computes = only ? std::min(only->size(), computes) : computes;
+    if (seed_turf && only) {
+        warmed_computes = 0;
+        for (size_t i = 0; i < computes; ++i) warmed_computes += seed_compute_warm_count(order[i], want_turf);
+    }
     const PrepareWork work_of(programs, warmed_computes, warm_cs);
     std::atomic<uint64_t> work{0};
     static thread_local uint64_t warm_credited = 0;
@@ -14860,9 +14884,19 @@ bool prepare_run(void (*progress)(size_t done, size_t total), bool background, b
                 if (i % 3 == 0) {
                     warm_credited = 0, warm_seen = false;
                     const SeedVariants v = seed_compute(k, 64, warm_compute);
-                    made += v.variants != 0, variants += v.variants, asking += v.variants > 1, capped += v.capped && v.variants;
-                    if (!apart && warm_seen)   // (its compiles, all counted)
-                        work += work_of.warm_each - std::min(warm_credited, work_of.warm_each);
+                    SeedVariants turf;
+                    if (seed_turf && !prepare_stopped())
+                        turf = seed_compute(k, 64, warm_compute, want_turf);
+                    if (!apart) {
+                        // A kept key finishes its share too, even though warm_compute never sees it.
+                        const size_t keys = seed_turf && only ? seed_compute_warm_count(k, want_turf) : size_t(warm_seen);
+                        const uint64_t budget = work_of.warm_each * keys;
+                        work += budget - std::min(warm_credited, budget);
+                    }
+                    made += v.variants || turf.variants;
+                    variants += v.variants + turf.variants;
+                    asking += v.variants > 1 || turf.variants > 1;
+                    capped += (v.capped && v.variants) || (turf.capped && turf.variants);
                 }
                 done++, work++, steps.step(i);
                 continue;

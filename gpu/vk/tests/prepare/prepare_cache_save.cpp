@@ -17,12 +17,22 @@ bool pipelines_stamp_ok(uint64_t stamp) { return stamp == program_cache_stamp();
 #include "cut/predicted_readers.inc"
 std::vector<int> calls;   // (7 fsr4, 1 prepare, 6 state list, 5 predict, 2 precompile, 3 save, 8 publish, 4 remove)
 bool empty_states = false, fresh_seed = true, pending = false, all_mode = true;
+bool actor = false;
+bool turf_listed() { return actor; }
+bool want_turf(uint64_t key) { return key == 11; }
+bool seed_is_compute(size_t k) { return k == 1; }
+bool prepare_stopped() { return false; }
+void seed_compute(size_t k, size_t cap, std::nullptr_t, bool (*select)(uint64_t)) {
+    if (k != 1 || cap != 64 || !select(11) || select(12)) std::exit(13);
+    calls.push_back(9);
+}
+void seed_close() { calls.push_back(10); }
 void state_list_prepare(void (*progress)(size_t, size_t), bool open_seed = false) {
-    if (!open_seed || !progress) std::exit(7);
+    if (open_seed == actor || !progress) std::exit(7);
     calls.push_back(6);
     if (!empty_states) progress(1, 4), progress(4, 4);
 }
-int seed_open() { std::exit(8); }
+int seed_open() { if (!actor) std::exit(8); return 3; }
 void logf(const char*, ...) { std::exit(9); }
 bool warm_libraries(void (*)(size_t, size_t)) { std::exit(10); }
 struct PreparedFor { int warmed = 1; };
@@ -89,7 +99,11 @@ static int run_case(const std::string& c) {   // ("mode level predicts complete"
     for (int call : {2, 3, 8, 4}) want.push_back(call);
     if (!run() || calls != want) return 2;
     calls.clear();
-    return reuse_seed(nullptr, false, false) || !calls.empty() ? 3 : 0;
+    if (reuse_seed(nullptr, false, false) || !calls.empty()) return 3;
+    actor = true;
+    if (reuse_seed(nullptr, false, false) || !calls.empty()) return 4;
+    if (reuse_seed([](size_t, size_t) {}, false, true)) return 5;
+    return calls == std::vector<int>{9, 6, 10} ? 0 : 6;
 }
 
 static std::string le(std::initializer_list<uint64_t> words) {

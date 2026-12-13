@@ -122,6 +122,14 @@ block = "if (prep_running.load() && !prepare_stopped()) {"
 source = "gpu/vk/vk_shader.cpp"
 block = "size_t seed_open() {"
 
+[seed_compute_warm_count]
+source = "gpu/vk/vk_shader.cpp"
+block = "size_t seed_compute_warm_count("
+
+[[seed_compute_warm_count.mutant]]
+name = "count an alternate for a non-producer"
+replace = [["Shader::Optimization::IsSimTurfPoolProducer(cs->key) && ", ""]]
+
 [seed_loaded_variants]
 source = "gpu/vk/vk_shader.cpp"
 block = "size_t loaded_variants("
