@@ -767,10 +767,10 @@ impl Services {
         if p.fade.is_none() && p.fade_return.is_none() {
             return;
         }
-        // (a load or the title: the game's own fade takes the screen there, so the mod's fade has ended. Its hold and a
-        // stopped mod's waiting return end without a look-up: a fade the game shows before play resumes is never taken
-        // for the mod's)
-        if matches!(self.game_mode(), GameMode::Loading | GameMode::Title) || game_core::menus::title_up() {
+        // (a load or the title's screen: the game's own fade takes the screen there, so the mod's fade has ended. Its
+        // hold and a stopped mod's waiting return end without a look-up: a fade the game shows before play resumes is
+        // never taken for the mod's. Not the mode's title alone: a long pause reads as the title too, with the map kept)
+        if self.game_mode() == GameMode::Loading || game_core::menus::title_up() {
             let p = self.provided.get_mut();
             p.fade_return = None;
             let ended = p.fade.take();

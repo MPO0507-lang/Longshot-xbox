@@ -904,8 +904,8 @@ declare module "longshot/testing" {
      *  waits: a colour the request gives is set at once, so a white `fadeOut` from `clear black` reads `clear white`
      *  until the update. */
     deferFade(on: boolean): this;
-    /** The game's own fade (an event's, a door's), not a mod's: out (`true`, covering the screen) or clear, at once,
-     *  any request `deferFade` holds superseded. */
+    /** The game's own fade (an event's, a door's), not a mod's: out (`true`, covering the screen) or clear, at once;
+     *  with `deferFade` on, asked for and taken at the next frame's start as a mod's is, in place of any request held. */
     gameFade(out: boolean): this;
     /** The mod's attachments (actors.attach) as the game has them, by the test's actor keys: those asked for or made
      *  (made at the frame after the call), and those that ended, with why: `detached` (detach, or attached again),

@@ -205,6 +205,11 @@ leaves the request (+0x1a5) that the layout's next update takes.
 
 The addresses are named locations in `game/sites/sites.toml` (`fade.*`, the lift checks them; `game_core::locations`),
 the hash, vtable slots and state byte in `game_core::layout::fade`. A mod's `fadeOut` is its live effect (the service's
-`Provided::fade`, until any mod's `fadeIn` or another mod's `fadeOut`): when the mod stops, `fade_release` closes the
-layout (played, no set) if it is still opening or shown, or an open is asked for and not yet taken (the request byte:
-a mod stopped in the same pass as its `fadeOut`), and the game is in play.
+`Provided::fade`, until any mod's `fadeIn` or another mod's `fadeOut`): when the mod stops, `fade_release` moves it to
+`Provided::fade_return`, and the screen is brought back (the layout closed, played, no set) at once or at a later frame
+step (`Services::fade_step`) once a mod's fade may be played, while what covers the screen is still the mod's: shown,
+or its own open asked for and not yet taken (the request byte; an open waiting after the mod's was taken is a later
+fade's, as is a clear screen). The frame step looks the layout up only where it may (`fade_lookup_allowed`: play or an
+event, the pauses read and none the menu's, no menu screen in the last few frames, the title's screen not up); a load
+or the title's screen ends both the hold and a waiting return without a look-up, since the game's own fade takes the
+screen there.
