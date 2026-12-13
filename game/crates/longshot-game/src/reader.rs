@@ -416,7 +416,11 @@ impl RomfsReader {
         let t0 = host_sys::time::now_ns();
         let data = read_served(rel).ok_or_else(|| host(format!("{rel}: it cannot be read or decompressed")))?;
         // (no such page: nothing else read)
-        if !content::read::has_map_page(&data, page).map_err(|e| host(format!("{rel}: {e}")))? {
+        let found = content::read::has_map_page(&data, page).map_err(|e| match e {
+            e @ content::read::ReadError::MapPageTooLong => (ErrorClass::Limit, format!("map page {page}: {e}")),
+            e => host(format!("{rel}: {e}")),
+        })?;
+        if !found {
             return Ok(None);
         }
         let map = page;

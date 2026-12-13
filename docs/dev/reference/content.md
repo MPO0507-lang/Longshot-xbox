@@ -189,9 +189,10 @@ and queues the read (at most 64 wait, all mods together); a reader thread reads 
   (`Scene/Component/DungeonParam/<param>.game__scene__DungeonParam.bgyml`), whose `TargetGameData` is the murmur3 of the
   dungeon's name (`DungeonInfo.<name>`: its map, compass and boss key), the param's name or that name without `_Child` or
   `_Adult` (`GerudoFortress`); `IsFieldData` marks an area's. A page is at most 256 KiB as JSON (the largest is some
-  24 KiB with every key), written a value at a time into the capped JSON, and its read looks at no more than 4 Mi
-  dictionary entries and array items (`MAP_STEPS`: a list's items may all point at one big entry), past it
-  `MapPageTooLong`; a list, an entry, a value or a key outside the file is `DocBroken`.
+  24 KiB with every key), written a value at a time into the capped JSON, and its read, the root's lookup with it, takes no
+  more than 4 Mi steps (`MAP_STEPS`: an entry or an item looked at, a byte of a key compared, never a key's whole; a
+  list's items may all point at one big entry), past it `MapPageTooLong`; a list, an entry, a value or a key
+  outside the file is `DocBroken`.
 
 The bytes may come from a mod, so nothing in them is trusted: every offset is checked, containers nest to a fixed depth
 and a value's JSON is capped. A file read once (a table, a language's texts) is kept for the session.

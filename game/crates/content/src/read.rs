@@ -95,8 +95,8 @@ pub enum ReadError {
     /// A maps file whose root is not a dictionary of pages.
     #[error("its root is not a dictionary of map pages")]
     NoMapPages,
-    /// A map page whose read looks at more than [`MAP_STEPS`] dictionary entries and array items.
-    #[error("the page takes more than 4 Mi entries to read")]
+    /// A map page whose read takes more than [`MAP_STEPS`] steps.
+    #[error("the page takes more than 4 Mi steps to read")]
     MapPageTooLong,
     /// A text archive that is not a SARC.
     #[error("not a SARC archive")]
@@ -205,9 +205,9 @@ impl<'a> Doc<'a> {
         self.fits(off + 4, (c as usize + 1) * 4).then_some(c)
     }
 
-    /// Where string `i` of the table at `off` is in the document (its start and length, without its NUL), `None`
-    /// when it is not one.
-    fn table_span(&self, off: u32, count: u32, i: u32) -> Option<(usize, usize)> {
+    /// Where string `i` of the table at `off` lies in the document, without looking for its end: its start and the
+    /// bytes to the next string's. `None` when it is not one.
+    fn table_raw(&self, off: u32, count: u32, i: u32) -> Option<(usize, usize)> {
         if off == 0 || i >= count {
             return None;
         }
@@ -216,8 +216,24 @@ impl<'a> Doc<'a> {
         if a > b || !self.fits(off + a, b - a) {
             return None;
         }
-        let z = self.d[off + a..off + b].iter().position(|&c| c == 0)?;
-        Some((off + a, z))
+        Some((off + a, b - a))
+    }
+    /// Where string `i` of the table at `off` is in the document (its start and length, without its NUL), `None`
+    /// when it is not one.
+    fn table_span(&self, off: u32, count: u32, i: u32) -> Option<(usize, usize)> {
+        let (at, span) = self.table_raw(off, count, i)?;
+        let z = self.d[at..at + span].iter().position(|&c| c == 0)?;
+        Some((at, z))
+    }
+    /// Whether key `i` is `key`: compared no further than `key`'s bytes and the NUL after them, so a long key is
+    /// never scanned for its end. `None` when `i` is no key of the table.
+    fn key_is(&self, i: u32, key: &[u8]) -> Option<bool> {
+        let (at, span) = self.table_raw(self.h.keys, self.h.nkeys, i)?;
+        Some(span > key.len() && &self.d[at..at + key.len()] == key && self.d[at + key.len()] == 0)
+    }
+    /// String `i`'s place ([`Doc::table_raw`]), without looking for its end.
+    fn string_raw(&self, i: u32) -> Option<(usize, usize)> {
+        self.table_raw(self.h.strs, self.h.nstrs, i)
     }
     /// String `i` of the table at `off`.
     fn table_str(&self, off: u32, count: u32, i: u32) -> Option<&'a [u8]> {
@@ -272,7 +288,8 @@ struct Out {
     b: String,
     limit: usize,
     failed: Option<Fail>,
-    /// The dictionary entries and array items looked at, by a read that counts them ([`spend`]).
+    /// The steps a read that counts them has taken ([`spend`], [`entry_is`]): an entry looked at and its key's
+    /// bytes compared, an item of a list or an array.
     steps: usize,
     /// It stopped past [`MAP_STEPS`] of them.
     overrun: bool,
@@ -1286,11 +1303,13 @@ fn dict_fits(x: &Doc<'_>, off: u32) -> bool {
     x.fits(off, 4) && x.d[off] == 0xC1 && x.fits(off + 4, x.rd(off + 1, 3) as usize * 8)
 }
 
-/// The most dictionary entries and array items one map page's read looks at: a page's lists may point at one entry
-/// many times, so the JSON's cap alone does not bound the work. The game's largest page takes some thousands.
+/// The most work one map page's read does, in steps: an entry of a dictionary looked at is one and its key's
+/// compare as many as the key asked for has bytes, an item of a list or an array one. A page's lists may point at one
+/// entry many times, so the JSON's cap alone does not bound the work; the game's largest page takes some tens of
+/// thousands.
 pub const MAP_STEPS: usize = 1 << 22;
 
-/// `n` more entries looked at; `false` (and `o` stopped) past [`MAP_STEPS`].
+/// `n` more steps; `false` (and `o` stopped) past [`MAP_STEPS`].
 fn spend(o: &mut Out, n: usize) -> bool {
     o.steps = o.steps.saturating_add(n);
     if o.steps <= MAP_STEPS {
@@ -1301,31 +1320,45 @@ fn spend(o: &mut Out, n: usize) -> bool {
     false
 }
 
-/// The value of `key` in the dictionary at `off` (one that fits, [`dict_fits`]), each entry looked at spent ([`spend`]);
-/// an entry whose key is not in the key table is broken (`o` stopped, `None`).
+/// Whether the dictionary entry at `e` has the key `key`, its compare spent from `steps` (one and `key`'s length):
+/// [`Fail::Broken`] when its key is not in the key table, [`Fail::TooLarge`] past [`MAP_STEPS`].
+fn entry_is(x: &Doc<'_>, e: usize, key: &[u8], steps: &mut usize) -> Result<bool, Fail> {
+    *steps = steps.saturating_add(1 + key.len());
+    if *steps > MAP_STEPS {
+        return Err(Fail::TooLarge);
+    }
+    x.key_is(x.rd(e, 3), key).ok_or(Fail::Broken)
+}
+
+/// The value of `key` in the dictionary at `off` (one that fits, [`dict_fits`]), each entry's compare spent
+/// ([`entry_is`]); an entry whose key is not in the key table is broken, and a compare past [`MAP_STEPS`] an overrun
+/// (either way `o` stopped, `None`).
 fn find(x: &Doc<'_>, o: &mut Out, off: u32, key: &[u8]) -> Option<(u8, u32)> {
     let off = off as usize;
     for i in 0..x.rd(off + 1, 3) as usize {
-        if o.failed.is_some() || !spend(o, 1) {
+        if o.failed.is_some() {
             return None;
         }
         let e = off + 4 + 8 * i;
-        match x.key(x.rd(e, 3)) {
-            Some(k) if k == key => return Some((x.d[e + 3], x.rd(e + 4, 4))),
-            Some(_) => {}
-            None => {
-                o.fail();
-                return None;
+        match entry_is(x, e, key, &mut o.steps) {
+            Ok(true) => return Some((x.d[e + 3], x.rd(e + 4, 4))),
+            Ok(false) => {}
+            Err(Fail::TooLarge) => {
+                o.overrun = true;
+                o.failed.get_or_insert(Fail::TooLarge);
             }
+            Err(Fail::Broken) => o.fail(),
         }
     }
     None
 }
 
 /// Whether the value of type `t` and word `v` is a `kind` ([`put_field`] writes it, `false`: left out), without
-/// making anything: [`Fail::Broken`] when it, or an item of an array it is, points outside the file;
-/// [`Fail::TooLarge`] for an array whose items cannot fit in what is left of `o` (each at least a digit and a comma),
-/// so a long one is never looked through.
+/// making anything: [`Fail::Broken`] when it, or an item of an array it is, points outside the file. An array's items
+/// are looked at a step each ([`spend`]) until one is of another type (the array left out), [`Fail::TooLarge`] past
+/// [`MAP_STEPS`]; one whose items are all the kind's but cannot fit in what is left of `o` (each at least a digit and
+/// a comma) is [`Fail::TooLarge`] too. A string's place is checked here, its end by [`put_field`] (looked for no
+/// further than the JSON has room for: a string with no end there is too large to write).
 fn field_is(x: &Doc<'_>, o: &mut Out, (t, v): (u8, u32), kind: Kind) -> Result<bool, Fail> {
     let fits = |(t, v): (u8, u32)| !matches!(t, 0xD4..=0xD6) || x.fits(v as usize, 8);
     if !fits((t, v)) {
@@ -1337,20 +1370,17 @@ fn field_is(x: &Doc<'_>, o: &mut Out, (t, v): (u8, u32), kind: Kind) -> Result<b
         Kind::Int => int(t),
         Kind::Num => number(x, t, v).is_some(),
         Kind::Bool => t == 0xD0,
-        Kind::Str if t == 0xA0 => x.string(v).map(|_| true).ok_or(Fail::Broken)?,
+        Kind::Str if t == 0xA0 => x.string_raw(v).map(|_| true).ok_or(Fail::Broken)?,
         Kind::Str => false,
         Kind::Vec3 | Kind::Ints if t == 0xC0 => {
             let a = Items::at(x, v).ok_or(Fail::Broken)?;
             if kind == Kind::Vec3 && a.n != 3 {
                 return Ok(false);
             }
-            if a.n.saturating_mul(2).saturating_add(1) > o.limit.saturating_sub(o.b.len()) {
-                return Err(Fail::TooLarge);
-            }
-            if !spend(o, a.n) {
-                return Err(Fail::TooLarge);
-            }
             for i in 0..a.n {
+                if !spend(o, 1) {
+                    return Err(Fail::TooLarge);
+                }
                 let (t, v) = a.get(x, i);
                 if !fits((t, v)) {
                     return Err(Fail::Broken);
@@ -1358,6 +1388,9 @@ fn field_is(x: &Doc<'_>, o: &mut Out, (t, v): (u8, u32), kind: Kind) -> Result<b
                 if !(if kind == Kind::Vec3 { number(x, t, v).is_some() } else { int(t) }) {
                     return Ok(false);
                 }
+            }
+            if a.n.saturating_mul(2).saturating_add(1) > o.limit.saturating_sub(o.b.len()) {
+                return Err(Fail::TooLarge);
             }
             true
         }
@@ -1384,7 +1417,18 @@ fn put_field(x: &Doc<'_>, o: &mut Out, (t, v): (u8, u32), kind: Kind) {
         Kind::Int => o.put(&if t == 0xD1 { (v as i32).to_string() } else { v.to_string() }),
         Kind::Num => put_number(x, o, (t, v)),
         Kind::Bool => o.put(if v != 0 { "true" } else { "false" }),
-        Kind::Str => o.str(x.string(v).unwrap_or_default()),
+        Kind::Str => {
+            let Some((at, span)) = x.string_raw(v) else { return o.fail() };
+            // (its end looked for no further than the JSON has room for)
+            let room = o.limit.saturating_sub(o.b.len());
+            match x.d[at..at + span.min(room)].iter().position(|&c| c == 0) {
+                Some(n) => o.str(&x.d[at..at + n]),
+                None if span > room => {
+                    o.failed.get_or_insert(Fail::TooLarge);
+                }
+                None => o.fail(),
+            }
+        }
         Kind::Vec3 | Kind::Ints => {
             let Some(a) = Items::at(x, v) else { return o.fail() };
             o.put("[");
@@ -1488,31 +1532,36 @@ pub struct MapPage<'a> {
     pub dungeon: Option<&'a MapDungeon>,
 }
 
-/// The maps file `data` and its page `page`'s dictionary (`None`: it has no such page, or that page is no dictionary).
-/// A root that is no dictionary, or does not fit, is [`ReadError::NoMapPages`]; a page that does not fit, or a root
-/// entry whose key is not in the key table, [`ReadError::DocBroken`].
-fn map_page<'a>(data: &'a [u8], page: &str) -> Result<(Doc<'a>, Option<u32>), ReadError> {
+/// The maps file `data`, its page `page`'s dictionary (`None`: it has no such page, or that page is no dictionary)
+/// and the steps its lookup spent ([`entry_is`]). A root that is no dictionary, or does not fit, is
+/// [`ReadError::NoMapPages`]; a page that does not fit, or a root entry whose key is not in the key table,
+/// [`ReadError::DocBroken`]; a lookup past [`MAP_STEPS`] [`ReadError::MapPageTooLong`].
+fn map_page<'a>(data: &'a [u8], page: &str) -> Result<(Doc<'a>, Option<u32>, usize), ReadError> {
     let (x, root) = Doc::open(data)?;
     if !dict_fits(&x, root) {
         return Err(ReadError::NoMapPages);
     }
+    let mut steps = 0;
     for i in 0..x.rd(root as usize + 1, 3) as usize {
         let e = root as usize + 4 + 8 * i;
-        if x.key(x.rd(e, 3)).ok_or(ReadError::DocBroken)? != page.as_bytes() {
-            continue;
+        match entry_is(&x, e, page.as_bytes(), &mut steps) {
+            Ok(true) => {}
+            Ok(false) => continue,
+            Err(Fail::TooLarge) => return Err(ReadError::MapPageTooLong),
+            Err(Fail::Broken) => return Err(ReadError::DocBroken),
         }
         return match (x.d[e + 3], x.rd(e + 4, 4)) {
-            (0xC1, p) if dict_fits(&x, p) => Ok((x, Some(p))),
+            (0xC1, p) if dict_fits(&x, p) => Ok((x, Some(p), steps)),
             (0xC1, _) => Err(ReadError::DocBroken),
-            _ => Ok((x, None)),
+            _ => Ok((x, None, steps)),
         };
     }
-    Ok((x, None))
+    Ok((x, None, steps))
 }
 
 /// Whether the maps file `data` has the page `page` ([`map_param`] gives it); before reading what else it needs.
 pub fn has_map_page(data: &[u8], page: &str) -> Result<bool, ReadError> {
-    map_page(data, page).map(|(_, p)| p.is_some())
+    map_page(data, page).map(|(_, p, _)| p.is_some())
 }
 
 /// One page of the maps file (`data`, [`MAP_PARAM_FILE`]'s: its root a dictionary by page, the map's name), as
@@ -1524,14 +1573,17 @@ pub fn has_map_page(data: &[u8], page: &str) -> Result<bool, ReadError> {
 /// "picture"}`), `capture` (`{"x", "z", "height", "dungeon"}`) and `dungeon` (`{"param", "name", "field"}`), each null
 /// when `at` has none. A key the page lacks, or of another type, is left out; an item of a list that is no dictionary
 /// is null. `None` when the file has no such page; [`ReadError::DocTooLarge`] past [`JSON`] bytes (made a value at a
-/// time, so no more than that is made), [`ReadError::DocBroken`] when a list, an entry or a value it reads points
-/// outside the file.
+/// time, so no more than that is made), [`ReadError::MapPageTooLong`] past [`MAP_STEPS`] (the root's lookup with
+/// it), [`ReadError::DocBroken`] when a list, an entry, a value or a key it reads points outside the file, and
+/// [`ReadError::NoMapPages`] when the root is no dictionary.
 pub fn map_param(data: &[u8], page: &str, at: &MapPage<'_>) -> Result<Option<String>, ReadError> {
-    let (x, p) = match map_page(data, page)? {
-        (x, Some(p)) => (x, p),
-        (_, None) => return Ok(None),
+    let (x, p, steps) = match map_page(data, page)? {
+        (x, Some(p), steps) => (x, p, steps),
+        (_, None, _) => return Ok(None),
     };
     let mut o = Out::new(JSON);
+    // (the root's lookup spent its share)
+    o.steps = steps;
     o.put("{\"page\":");
     o.str(page.as_bytes());
     o.put(",\"file\":");
@@ -2460,6 +2512,38 @@ mod tests {
         assert_eq!(map_param(&ints, "Cave", &at), Err(ReadError::DocTooLarge { limited: false }));
         let long = page("GameDataHashName", Node::string(&"x".repeat(JSON)));
         assert_eq!(map_param(&long, "Cave", &at), Err(ReadError::DocTooLarge { limited: false }));
+        // (an array too long to write but of another type: left out, as a value of another type is, not LimitError)
+        let bools = page("Floor", Node::Array(vec![Node::Bool(true); JSON]));
+        let json = map_param(&bools, "Cave", &at).unwrap().unwrap();
+        assert!(json.contains(r#""Room":[{}]"#), "{}", &json[..json.len().min(200)]);
+    }
+
+    #[test]
+    fn a_map_files_root_is_looked_through_on_the_same_steps_and_never_scans_a_long_key() {
+        let at = MapPage { menu: None, frame: None, dungeon: None };
+        // (a root of 70000 pages: a 63-letter page's lookup compares 64 steps an entry, past MAP_STEPS)
+        let mut root = Dict::new();
+        for i in 0..70_000 {
+            root.insert(format!("Page{i:05}").as_str(), Node::Int(i));
+        }
+        let file = doc(Node::Dict(root));
+        let page = "P".repeat(63);
+        assert_eq!(map_param(&file, &page, &at), Err(ReadError::MapPageTooLong));
+        assert_eq!(has_map_page(&file, &page), Err(ReadError::MapPageTooLong));
+        assert_eq!(
+            has_map_page(&file, "Page00001"),
+            Ok(false),
+            "a short page's lookup within its steps (no dictionary)"
+        );
+        // (a 1 MiB key is compared no further than the page asked for)
+        let mut root = Dict::new();
+        root.insert("A".repeat(1 << 20).as_str(), Node::Int(1));
+        root.insert("Cave", Node::Dict(Dict::new()));
+        let file = doc(Node::Dict(root));
+        let (x, r) = Doc::open(&file).unwrap();
+        assert_eq!(x.key(x.rd(r as usize + 4, 3)).map(<[u8]>::len), Some(1 << 20), "the long key first");
+        assert_eq!(has_map_page(&file, "Cave"), Ok(true));
+        assert_eq!(map_param(&file, "Nowhere", &at), Ok(None));
     }
 
     #[test]
