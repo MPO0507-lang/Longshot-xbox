@@ -161,9 +161,10 @@ fn a_read_only_lock_file_still_lets_queries_read() {
     #[allow(clippy::permissions_set_readonly_false)]
     perms.set_readonly(false);
     std::fs::set_permissions(&lock, perms).unwrap();
-    // (no lock file at all: read all the same)
+    // (no lock file at all: one is made, so a make starting meanwhile waits for the query)
     std::fs::remove_file(&lock).unwrap();
     assert!(Index::current(&root).is_ok());
+    assert!(lock.is_file(), "the query made the lock file");
     let _ = std::fs::remove_dir_all(&d);
 }
 
