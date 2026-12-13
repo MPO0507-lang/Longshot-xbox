@@ -914,11 +914,40 @@ impl Place {
         Listing::default()
     }
 
-    /// A source's listing written.
+    /// A source's listing written; and, when the source has none for the older builders (one this builder added),
+    /// one they read: its releases without what they need, never over one they wrote.
     pub fn write_listing(&self, s: &Source, l: &Listing) -> Result<(), OpError> {
-        let text = serde_json::to_vec(l).map_err(|e| OpError::new("failed", e.to_string()))?;
-        build_core::fsx::write_atomic(&self.dir_of(s).join(LISTING), &text)
-            .map_err(|e| OpError::new("failed", e.to_string()))
+        let dir = self.dir_of(s);
+        let failed = |e: String| OpError::new("failed", e);
+        let text = serde_json::to_vec(l).map_err(|e| failed(e.to_string()))?;
+        build_core::fsx::write_atomic(&dir.join(LISTING), &text).map_err(|e| failed(e.to_string()))?;
+        if !dir.join(LEGACY_LISTING).exists() {
+            let mut older = serde_json::to_value(l).map_err(|e| failed(e.to_string()))?;
+            let mut releases: Vec<&mut serde_json::Value> = Vec::new();
+            if let Some(o) = older.as_object_mut() {
+                for (k, v) in o.iter_mut() {
+                    match (k.as_str(), v) {
+                        ("mods", serde_json::Value::Array(mods)) => releases
+                            .extend(mods.iter_mut().flat_map(|m| m["releases"].as_array_mut().into_iter().flatten())),
+                        ("commits", serde_json::Value::Object(c)) => releases.extend(c.values_mut()),
+                        _ => (),
+                    }
+                }
+            }
+            for r in releases.into_iter().filter_map(serde_json::Value::as_object_mut) {
+                r.remove("requires");
+                r.remove("game_builds");
+            }
+            // (written under a temporary name, then linked in: one an older builder wrote meanwhile stays)
+            let to = dir.join(LEGACY_LISTING);
+            let tmp = build_core::fsx::temporary(&to);
+            let older = serde_json::to_vec(&older).map_err(|e| failed(e.to_string()))?;
+            if std::fs::write(&tmp, &older).is_ok() {
+                let _ = std::fs::hard_link(&tmp, &to);
+            }
+            let _ = std::fs::remove_file(&tmp);
+        }
+        Ok(())
     }
 }
 
@@ -1031,6 +1060,37 @@ mod tests {
             "the older builder's own, untouched"
         );
         assert!(place.listing(&s).mods.is_empty(), "this builder's own, once written");
+    }
+
+    #[test]
+    fn a_source_this_builder_added_has_a_listing_older_builders_read() {
+        let dir = crate::testing::Scratch::new("sources-seeded-listing");
+        let place = Place { root: dir.path().to_path_buf() };
+        let s = Source {
+            url: "https://h/o/new".into(),
+            path: None,
+            kind: Kind::Mod,
+            name: "new".into(),
+            key: None,
+            follow_branch: false,
+            fetched: None,
+            error: None,
+        };
+        let needs = Release {
+            version: "1.0.0".into(),
+            requires: vec!["player.state.life".into()],
+            game_builds: vec!["e0f3ccfa".into()],
+            ..Release::default()
+        };
+        let l = Listing {
+            mods: vec![RepoMod { id: "a/b".into(), releases: vec![needs.clone()], ..RepoMod::default() }],
+            commits: [("abc".to_owned(), needs)].into_iter().collect(),
+            content: None,
+        };
+        place.write_listing(&s, &l).unwrap();
+        let older = std::fs::read_to_string(place.dir_of(&s).join(LEGACY_LISTING)).unwrap();
+        assert!(older.contains("a/b") && !older.contains("requires") && !older.contains("game_builds"), "{older}");
+        assert_eq!(place.listing(&s), l, "this builder reads its own, with what each release needs");
     }
 
     #[test]

@@ -26,7 +26,7 @@ pub struct Here {
     pub longshot: Version,
     /// Its API version, `(major, minor)`.
     pub api: (u32, u32),
-    /// The game build it supports (the start of its id that a dump is checked by: [`resolve::same_build`]).
+    /// The game build it supports: its whole id, as the game's loader has it ([`resolve::same_build`]).
     pub game_build: Option<String>,
     /// The API features it has: every feature this API knows. Whether this game build places a feature's hooks, and
     /// whether one player's renderer draws it, only the game knows (the builder has no game running): the loader
@@ -47,7 +47,7 @@ impl Here {
         Here {
             longshot,
             api: crate::handle::resolve::api_version(),
-            game_build: Some(game_files::checks::SUPPORTED_BUILD.to_ascii_lowercase()),
+            game_build: Some(game_files::checks::SUPPORTED_BUILD_ID.to_owned()),
             features: api::bindings::Feature::ALL.iter().map(|f| f.name().to_owned()).collect(),
         }
     }
@@ -424,7 +424,8 @@ mod tests {
         // (a mod tied to the game's whole build id, as the game knows it)
         let whole = "e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348";
         assert_eq!(h.check(&Release { game_builds: vec![whole.into()], ..rel_of(&h, "1.0.0") }), Ok(()));
-        let other = "e0f3ccfb00000000000000000000000000000000";
+        assert_eq!(h.check(&Release { game_builds: vec!["e0f3ccfa".into()], ..rel_of(&h, "1.0.0") }), Ok(()));
+        let other = "e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3349";
         assert!(h.check(&Release { game_builds: vec![other.into()], ..rel_of(&h, "1.0.0") }).is_err());
     }
 

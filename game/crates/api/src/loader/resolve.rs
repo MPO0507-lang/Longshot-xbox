@@ -61,12 +61,11 @@ pub struct Here<'a> {
 /// it in `requires`, which every build checks by what it has.
 pub const UNRELEASED: Version = Version::new(crate::manifest::version::VERSION_PART_MAX + 1, 0, 0);
 
-/// Whether a `game.builds` entry names the game build `build`: a build id is 8 to 64 hex digits, its start enough
-/// (the game knows its whole id, the builder the start it checks a dump by), so either may be the other's start.
+/// Whether a `game.builds` entry names the game build `build` (its whole id): an entry is 8 to 64 hex digits, the
+/// start of the ids it names.
 #[must_use]
 pub fn same_build(entry: &str, build: &str) -> bool {
-    let (short, long) = if entry.len() <= build.len() { (entry, build) } else { (build, entry) };
-    short.len() >= 8 && long.starts_with(short)
+    entry.len() >= 8 && build.starts_with(entry)
 }
 
 /// This Longshot's release from its version's name (`v4.1.0`, `4.1.0`, `v4.1.0 (abc1234)`): [`UNRELEASED`] for any
@@ -776,8 +775,8 @@ mod tests {
     fn a_build_entry_matches_by_its_start_and_a_nightly_is_above_every_version() {
         let whole = "e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348";
         assert!(same_build("e0f3ccfa", whole), "the start a dump is checked by, in a manifest");
-        assert!(same_build(whole, "e0f3ccfa"), "the whole id, for the builder's start");
         assert!(same_build(whole, whole));
+        assert!(!same_build("e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3349", whole), "another build of the same start");
         assert!(!same_build("e0f3ccfb", whole));
         assert!(!same_build("e0f3cc", whole), "fewer than 8 digits names no build");
         let top = Version::new(65_535, 65_535, 65_535);
