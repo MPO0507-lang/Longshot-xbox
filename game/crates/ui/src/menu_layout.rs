@@ -134,11 +134,20 @@ impl Screen {
         bar_h(self.unit)
     }
 
-    /// The banner's room for the page's top Tabs' titles and their keys' caps (left, top, right, bottom): its middle
-    /// half, so neither the logo nor the build's name is under them.
+    /// The unshrinkable image in the banner, in window pixels.
+    #[must_use]
+    pub fn logo_size(&self) -> f32 {
+        30.0 * self.unit * self.density()
+    }
+
+    /// The middle half at most, narrowed symmetrically to clear the logo and Exit.
+    /// This includes the keycaps. The build name gets the remaining space beside Exit.
     #[must_use]
     pub fn tabs(&self) -> [f32; 4] {
-        [self.w * 0.25, 0.0, self.w * 0.75, self.banner_h()]
+        let left = self.safe + self.logo_size() + 60.0 * self.unit;
+        let right = self.w - self.action()[0] + self.action_gap();
+        let inset = (self.w * 0.25).max(left).max(right).min(self.w * 0.5);
+        [inset, 0.0, self.w - inset, self.banner_h()]
     }
 
     /// The banner's action's place (left, top, right, bottom): 70% of the banner's height high, in its middle at its
@@ -186,6 +195,22 @@ mod tests {
                     .map(move |(compact, bar)| Screen { w, h, unit: h / 720.0 * k, safe: h * safe, compact, bar })
             })
         })
+    }
+
+    #[test]
+    fn banner_never_grows_or_covers_the_logo_or_exit() {
+        for mut m in screens() {
+            for ratio in [21.0 / 9.0, 16.0 / 9.0, 1.6, 4.0 / 3.0, 1.25, 1.0] {
+                m.w = m.h * ratio;
+                let [left, _, right, _] = m.tabs();
+                assert!(left >= m.safe + m.logo_size() && right <= m.action()[0], "{m:?}");
+                assert!(right - left <= m.w * 0.5 + 0.01 && right >= left, "{m:?}");
+                assert!((left + right - m.w).abs() < 0.01);
+                if ratio > 2.0 {
+                    assert_eq!(left, m.w * 0.25);
+                }
+            }
+        }
     }
 
     #[test]

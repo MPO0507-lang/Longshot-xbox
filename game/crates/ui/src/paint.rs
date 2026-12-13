@@ -140,6 +140,8 @@ pub struct Painted {
     pub pages: Vec<(Arc<str>, Option<Key>)>,
     /// The top Tabs' titles drawn in the host's banner (`PaintCx::bar`; empty: none), a list of their own.
     pub bar: DrawList,
+    /// Hosted title positions to keep for input until the next paint.
+    pub banner: Option<BannerTabs>,
     /// Each Tabs' titles' scroll as painted (its id, virtual px), kept for the next paint ([`tab_cells`]).
     pub tab_offs: Vec<(u32, f32)>,
 }
@@ -191,6 +193,8 @@ pub struct PaintCx<'a> {
     pub hover: Option<(u32, Option<usize>)>,
     /// Whether the pointer was the last input.
     pub pointer: bool,
+    /// Pointer in target pixels, for the banner whose cells can move under a still mouse.
+    pub pointer_at: [f32; 2],
     /// The hovered field control and its active part, separate from hover outlines and styles.
     pub field_hover: Option<(u32, Option<FieldPart>)>,
     /// The Choice open as a dropdown in this root, its list drawn over everything: its id, its list's scroll (virtual
@@ -817,10 +821,14 @@ impl P<'_, '_> {
         let bar_cells = self.cx.bar.filter(|b| kind == Kind::Tabs && b.0 == id).map(|b| {
             let room = bar_room(b.1, s);
             let sel = usize::try_from(self.cx.widgets.tab_of(key, &props)).unwrap_or(0);
-            let prev = self.cx.widgets.tab_off.get(&key).copied().unwrap_or(0.0);
-            let (cells, off) =
-                tab_cells(self.cx.fonts, &props.options, sel, room, s, true, rtl, prev, self.cx.theme.text_scale());
-            self.out.tab_offs.push((id, off));
+            let scale = self.cx.theme.text_scale();
+            let widths = tab_widths(self.cx.fonts, &props.options, room, s, scale);
+            let order = self.doc.nodes.get(&id).map(|node| node.children.clone()).unwrap_or_default();
+            let mut banner =
+                BannerTabs { key, room, selected: sel, order, rtl, sizes: [s, scale], ..BannerTabs::default() };
+            banner.fit(widths, self.cx.widgets.banner.as_ref());
+            let cells = banner.cells.clone();
+            self.out.banner = Some(banner);
             let x0 = cells.iter().map(|c| c[0]).fold(f32::INFINITY, f32::min).max(room[0]);
             let x1 = cells.iter().map(|c| c[1]).fold(f32::NEG_INFINITY, f32::max).min(room[1]);
             (cells, rect(x0, b.1[1], x1.max(x0), b.1[3]))
@@ -1073,7 +1081,7 @@ impl P<'_, '_> {
                     let ch = 32.0 * s;
                     let (cw, room) = (if caps[0].chars().count() == 1 { ch } else { 44.0 * s }, 16.0 * s);
                     let my = (b[1] + b[3]) * 0.5;
-                    for (i, cap) in caps.into_iter().enumerate() {
+                    for (i, cap) in caps.into_iter().enumerate().filter(|_| b[2] > b[0]) {
                         let x = if i == 0 { b[0] - room - cw } else { b[2] + room };
                         let r = rect(x, my - ch * 0.5, x + cw, my + ch * 0.5);
                         self.shape(
@@ -1087,8 +1095,8 @@ impl P<'_, '_> {
                     }
                 }
                 let sel = usize::try_from(tab).unwrap_or(0);
-                let cells = match &bar_cells {
-                    Some((c, _)) => c.clone(),
+                let cells = match bar_cells {
+                    Some((c, _)) => c,
                     None => {
                         let prev = self.cx.widgets.tab_off.get(&key).copied().unwrap_or(0.0);
                         let (cells, off) = tab_cells(
@@ -1109,11 +1117,17 @@ impl P<'_, '_> {
                 // (cut to their strip: a group wider than it scrolls, the selected title in view)
                 let clip = self.out.list.clip(clip, rect(inside[0], inside[1], inside[2], inside[1] + strip), [0.0; 4]);
                 let rr = [theme.size(crate::style::SizeToken::RadiusTab) * s; 4];
+                // A wheel turn can move the titles under a still pointer during this paint.
+                let hovered =
+                    self.cx.hover.filter(|(h, _)| *h == id).and_then(|(_, tab)| match (&self.out.banner, bar) {
+                        (Some(banner), Some(bounds)) => banner.hit(bounds, self.cx.pointer_at),
+                        _ => tab,
+                    });
                 for (k, t) in props.options.iter().enumerate() {
                     let Some(c) = cells.get(k) else { continue };
                     let cell = tab_button(theme, *c, [inside[1], inside[1] + strip], s);
                     let on = usize::try_from(tab).ok() == Some(k);
-                    let lit = self.cx.hover.is_some_and(|(h, t)| h == id && t == Some(k));
+                    let lit = hovered == Some(k);
                     // (the launcher's tabs: buttons, the selected one filled, the one under the pointer sunken; the
                     //  Tabs with the focus: the focus's edge round the selected title's, not its panel. A panel's Tabs
                     //  give each a fill, so each reads as a button: the selected one the lighter, raised one, the others
@@ -1418,23 +1432,97 @@ pub fn bar_room(b: [f32; 4], s: f32) -> [f32; 2] {
     [b[0] + 72.0 * s, (b[2] - 72.0 * s).max(b[0] + 72.0 * s)]
 }
 
-/// Each tab title's cell along `span` (target px, x0..x1), and the group's scroll (virtual px): its text's width (bold,
-/// as it shows selected, so a cell keeps its width) and even room either side, less room (down to [`TAB_PAD_MIN`])
-/// when they would pass the strip. The group centred when `centre` and it fits, else from the strip's start; when it
-/// still passes the strip, scrolled by `prev` (the last paint's) while the `selected` title shows whole there, else as
-/// little more as shows it whole: no title moves as the tab changes, unless it must. Right to left: from the end.
-#[allow(clippy::too_many_arguments)] // (the titles, their strip and its place: one call for the paint and the pointer)
-pub fn tab_cells(
-    fonts: &mut Fonts,
-    titles: &[Arc<str>],
+/// The hosted strip has a browsing position independent of the selected panel.
+/// Stops are logical scroll distances, so RTL only mirrors the final cells.
+#[derive(Debug, Default)]
+pub struct BannerTabs {
+    /// Hosted Tabs widget.
+    pub key: Key,
+    room: [f32; 2],
     selected: usize,
-    span: [f32; 2],
-    s: f32,
-    centre: bool,
+    order: Vec<u32>,
     rtl: bool,
-    prev: f32,
-    scale: f32,
-) -> (Vec<[f32; 2]>, f32) {
+    sizes: [f32; 2],
+    anchor: usize,
+    remainder: f32,
+    /// Unclipped target pixels in panel order.
+    pub cells: Vec<[f32; 2]>,
+    stops: Vec<f32>,
+}
+
+impl BannerTabs {
+    fn fit(&mut self, mut widths: Vec<f32>, previous: Option<&Self>) {
+        let room = self.room[1] - self.room[0];
+        // A single oversized title stays reachable as one cell.
+        for width in &mut widths {
+            *width = width.min(room);
+        }
+        let total = widths.iter().sum::<f32>();
+        let mut start = ((room - total) * 0.5).max(0.0);
+        if total > room + 0.01 {
+            self.anchor = self.selected;
+            if let Some(old) = previous.filter(|b| {
+                b.key == self.key
+                    && b.selected == self.selected
+                    && b.room == self.room
+                    && b.sizes == self.sizes
+                    && b.rtl == self.rtl
+                    && b.order == self.order
+                    && b.cells.len() == widths.len()
+                    && !b.stops.is_empty()
+            }) {
+                self.anchor = old.anchor;
+                self.remainder = old.remainder;
+            }
+            self.anchor = self.anchor.min(widths.len() - 1);
+            let mut before = 0.0;
+            for width in &widths {
+                self.stops.push((before + width * 0.5 - room * 0.5).clamp(0.0, total - room));
+                before += width;
+            }
+            start = -self.stops[self.anchor];
+        }
+        self.cells = place_tabs(&widths, self.room, self.rtl, start);
+    }
+
+    /// The visible title at a pointer position, excluding both prompts.
+    pub fn hit(&self, bounds: [f32; 4], [x, y]: [f32; 2]) -> Option<usize> {
+        if !(bounds[0]..bounds[2]).contains(&x) || !(bounds[1]..bounds[3]).contains(&y) {
+            return None;
+        }
+        self.cells.iter().position(|c| (c[0]..c[1]).contains(&x))
+    }
+
+    /// Consume even at the ends. Skip coincident stops so reversing moves immediately.
+    pub fn pan(&mut self, delta: f32) -> bool {
+        if self.stops.is_empty() || !delta.is_finite() || delta == 0.0 {
+            return false;
+        }
+        if self.remainder.signum() != delta.signum() {
+            self.remainder = 0.0;
+        }
+        self.remainder += delta;
+        let step = if delta > 0.0 { 1 } else { -1 };
+        while self.remainder.abs() >= 1.0 - 1e-3 {
+            let from = self.stops[self.anchor];
+            loop {
+                let next = self.anchor.saturating_add_signed(step);
+                if next == self.anchor || next >= self.stops.len() {
+                    self.remainder = 0.0;
+                    return true;
+                }
+                self.anchor = next;
+                if (self.stops[next] - from).abs() > 0.01 {
+                    break;
+                }
+            }
+            self.remainder -= delta.signum();
+        }
+        true
+    }
+}
+
+fn tab_widths(fonts: &mut Fonts, titles: &[Arc<str>], span: [f32; 2], s: f32, scale: f32) -> Vec<f32> {
     let st = TextStyle {
         size: TAB_TEXT * scale,
         weight: 700.0,
@@ -1456,7 +1544,40 @@ pub fn tab_cells(
     #[allow(clippy::cast_precision_loss)]
     let gaps = 2.0 * texts.len().max(1) as f32 * s;
     let pad = ((room - text) / gaps).clamp(TAB_PAD_MIN, TAB_PAD);
-    let widths: Vec<f32> = texts.iter().map(|w| w + 2.0 * pad * s).collect();
+    texts.iter().map(|w| w + 2.0 * pad * s).collect()
+}
+
+fn place_tabs(widths: &[f32], span: [f32; 2], rtl: bool, start: f32) -> Vec<[f32; 2]> {
+    let mut x = start;
+    widths
+        .iter()
+        .map(|w| {
+            let c = [x, x + w];
+            x += w;
+            if rtl { [span[1] - c[1], span[1] - c[0]] } else { [span[0] + c[0], span[0] + c[1]] }
+        })
+        .collect()
+}
+
+/// Each tab title's cell along `span` (target px, x0..x1), and the group's scroll (virtual px): its text's width (bold,
+/// as it shows selected, so a cell keeps its width) and even room either side, less room (down to [`TAB_PAD_MIN`])
+/// when they would pass the strip. The group centred when `centre` and it fits, else from the strip's start; when it
+/// still passes the strip, scrolled by `prev` (the last paint's) while the `selected` title shows whole there, else as
+/// little more as shows it whole: no title moves as the tab changes, unless it must. Right to left: from the end.
+#[allow(clippy::too_many_arguments)] // (the titles, their strip and its place: one call for the paint and the pointer)
+pub fn tab_cells(
+    fonts: &mut Fonts,
+    titles: &[Arc<str>],
+    selected: usize,
+    span: [f32; 2],
+    s: f32,
+    centre: bool,
+    rtl: bool,
+    prev: f32,
+    scale: f32,
+) -> (Vec<[f32; 2]>, f32) {
+    let widths = tab_widths(fonts, titles, span, s, scale);
+    let room = (span[1] - span[0]).max(0.0);
     let total: f32 = widths.iter().sum();
     let mut off = 0.0;
     let start = if total <= room + 0.01 {
@@ -1469,15 +1590,7 @@ pub fn tab_cells(
         off = o / s.max(f32::EPSILON);
         -o
     };
-    let mut x = start;
-    let cells = widths
-        .iter()
-        .map(|w| {
-            let c = [x, x + w];
-            x += w;
-            if rtl { [span[1] - c[1], span[1] - c[0]] } else { [span[0] + c[0], span[0] + c[1]] }
-        })
-        .collect();
+    let cells = place_tabs(&widths, span, rtl, start);
     (cells, off)
 }
 
@@ -1533,5 +1646,41 @@ mod corner_tests {
         assert_eq!(super::corners_in([0.0, 30.0, 100.0, 60.0], outer, 10.0), [0.0; 4], "middle");
         assert_eq!(super::corners_in([0.0, 60.0, 100.0, 90.0], outer, 10.0), [0.0, 0.0, 10.0, 10.0], "last");
         assert_eq!(super::corners_in(outer, outer, 10.0), [10.0; 4], "one alone");
+    }
+}
+
+#[test]
+fn banner_stops_follow_the_panel_across_label_changes_and_reset_on_resize() {
+    let fit = |widths: &[f32], room, rtl, selected, old: Option<&BannerTabs>| {
+        let mut b = BannerTabs {
+            key: (1, 2),
+            room: [0.0, room],
+            selected,
+            order: vec![3, 4, 5, 6, 7],
+            rtl,
+            sizes: [1.0, 1.0],
+            ..BannerTabs::default()
+        };
+        b.fit(widths.to_vec(), old);
+        b
+    };
+    for rtl in [false, true] {
+        let widths = [30.0; 5];
+        let mut exact = fit(&widths, 150.0, rtl, 0, None);
+        assert!(!exact.pan(1.0));
+        let mut start = fit(&widths, 100.0, rtl, 0, None);
+        assert!(start.pan(1.0));
+        let mut middle = fit(&widths, 100.0, rtl, 0, Some(&start));
+        assert_eq!(middle.cells[2], [35.0, 65.0]);
+        assert!(middle.pan(1.0));
+        let mut end = fit(&widths, 100.0, rtl, 0, Some(&middle));
+        assert_eq!(end.cells[4], if rtl { [0.0, 30.0] } else { [70.0, 100.0] });
+        assert!(end.pan(-1.0));
+        let renamed = fit(&[40.0, 30.0, 200.0, 35.0, 30.0], 100.0, rtl, 0, Some(&end));
+        assert_eq!(renamed.cells[2], [0.0, 100.0]);
+        let resized = fit(&widths, 90.0, rtl, 0, Some(&renamed));
+        assert_eq!(resized.cells[0], if rtl { [60.0, 90.0] } else { [0.0, 30.0] });
+        let chosen = fit(&widths, 90.0, rtl, 2, Some(&resized));
+        assert_eq!(chosen.cells[2], [30.0, 60.0]);
     }
 }

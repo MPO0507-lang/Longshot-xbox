@@ -1510,6 +1510,72 @@ fn the_hosted_pages_top_tabs_are_drawn_in_its_hosts_banner_and_clicked_there() {
     );
 }
 
+#[test]
+fn hosted_banner_browses_without_selecting_and_hits_only_the_visible_fragment() {
+    let mut u = Ui::new();
+    u.commit(json!([["create", 1, "Box", null], ["create", 2, "Tabs", {
+        "titles": ["Graphics", "Controls", "Interface", "Gameplay", "Camera", "Advanced", "Accessibility"],
+        "onChange": true
+    }], ["insert", 1, 2, 0], ["mount", 1, "settings", null]]));
+    let menu = |wheel| Input {
+        flags: flag::MENU_OPEN | flag::HOSTED | flag::POINTER_IN,
+        pointer: [120.0, 140.0],
+        wheel_at: Some([300.0, 40.0]),
+        wheel: [0.0, wheel],
+        host: Some(Host {
+            rect: [100.0, 100.0, 900.0, 700.0],
+            mod_id: "test".into(),
+            surface: 1,
+            bar: Some([100.0, 0.0, 500.0, 80.0]),
+            fallback: None,
+            unhosted: None,
+            hint_bar: 0.0,
+            lift: false,
+            action: None,
+            density: 1.0,
+            ..Host::default()
+        }),
+        ..Input::default()
+    };
+    let cells = |u: &Ui| u.core.widgets.banner.as_ref().unwrap().cells.clone();
+    u.tick(&menu(0.0));
+    u.tick(&menu(0.0));
+    u.core.take_events();
+    let focus = u.core.focused();
+    let first = cells(&u);
+    u.tick(&menu(-0.5));
+    assert_eq!(cells(&u), first);
+    u.tick(&menu(-0.5));
+    u.tick(&menu(0.0));
+    assert!(cells(&u)[0][0] < first[0][0]);
+    u.tick(&menu(-30.0));
+    u.tick(&menu(0.0));
+    let end = cells(&u);
+    let hit = u.core.hit((1, 2)).unwrap().clone();
+    assert!(end[0][1] <= hit.rect[0]);
+    assert_eq!(u.core.tab_at(&hit, [hit.rect[0] - 1.0, 40.0]), None);
+    u.tick(&menu(-3.0));
+    u.tick(&Input { pointer: [300.0, 40.0], ..menu(0.0) });
+    assert_eq!(cells(&u), end);
+    assert_eq!(u.core.focused(), focus);
+    assert!(changes(&mut u).is_empty());
+    u.tick(&menu(1.0));
+    u.tick(&menu(0.0));
+    assert!(cells(&u)[0][0] > end[0][0]);
+    u.tick(&Input { nav: navb::TAB_NEXT, ..menu(0.0) });
+    u.tick(&menu(0.0));
+    assert_eq!(changes(&mut u), vec![Payload::Number(1.0)]);
+    assert!(cells(&u)[0][0] > end[0][0]);
+    u.tick(&menu(-30.0));
+    u.tick(&menu(0.0));
+    let left = hit.rect[0];
+    let index = end.iter().position(|c| c[0] < left && c[1] > left).expect("a clipped title");
+    u.tick(&Input { pointer: [f32::midpoint(left, end[index][1]), 40.0], pressed: button::LEFT, ..menu(0.0) });
+    assert_eq!(changes(&mut u), vec![Payload::Number(f64::from(u32::try_from(index).unwrap()))]);
+    u.tick(&Input::default());
+    assert!(u.core.widgets.banner.is_none());
+}
+
 /// The menu's script in a headless run (RX_VK_MENU_SCRIPT: its TABR and TABL, the renderer's ui_host_nav) moves the
 /// hosted page's top Tabs drawn in its host's banner, as Q and E do: l8's boot walk stayed on its first tab.
 #[test]

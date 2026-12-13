@@ -330,7 +330,8 @@ fn build(f: &FrameIn) -> Built {
         let h = v(4.0 * d + 1.0).ceil() + 1.0;
         t.node(ribbon, "Canvas", &format!(r#""size":{{"width":{w:.1},"height":{h:.1}}}"#), "")
     });
-    let side = v(m.w * 0.25 - 60.0 * m.unit - m.safe).max(0.0);
+    let edge = if f.hosted { m.tabs()[0] } else { m.w * 0.25 };
+    let side = v(edge - 60.0 * m.unit - m.safe).max(v(m.logo_size()));
     let gap = if f.branded() { d * if f.compact { 17.0 } else { 19.0 } } else { 10.0 * s };
     let left = t.node(
         banner,
@@ -341,7 +342,7 @@ fn build(f: &FrameIn) -> Built {
         ),
         "",
     );
-    let lh = v(30.0 * s);
+    let lh = v(m.logo_size());
     t.node(
         left,
         "Image",
