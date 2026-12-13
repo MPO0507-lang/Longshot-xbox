@@ -3,7 +3,7 @@
 //!
 //! `mod re index` makes the index from the image the builder lifted the game from (the work folder of the profile's
 //! game folder, in the builder's cache; `--work` or `--image` names another): the lift's own discovery, as
-//! `longshot-builder dev facts` writes it (the `re-index` crate). It goes into the builder's cache, `<cache>/re/<build>`,
+//! `longshot-builder dev facts` writes it (the `re-index` crate). It goes into the builder's cache, `<cache>/re/<build>-<generation>`,
 //! never a mod's folder, and the queries read the one made last. The queries are `scripts/re.py`'s, with the same
 //! meanings (docs/dev/reference/reverse-engineering.md): `fn`, `dis`, `callers`, `callees`, `xrefs`, `strings`,
 //! `const`, `vtable`, `vslot`.
@@ -178,29 +178,44 @@ fn image_in(path: &Path) -> Result<PathBuf> {
 }
 
 /// The image of the profile's game: the work folder in the builder's cache whose `game_folder.txt` names the profile's
-/// game folder (or the version folder), its `image/`; the newest when several do.
+/// game folder (`builds/<its code mods' stamp>`, else `builds/default`; in the builds folder the builder resolves), its
+/// `image/`. A profile whose code mods' build is not made yet is refused rather than another build indexed; a work
+/// folder of the version folder itself (an older flat layout) is taken only when none names the game folder.
 fn game_image(cx: &BuilderCx<'_>) -> Result<PathBuf> {
     let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     let places = crate::mods_state::Places::of(cx, cx.profile_dir.clone());
-    let wanted: Vec<PathBuf> =
-        [Some(places.game_dir), cx.version_dir.clone()].into_iter().flatten().map(|p| real(&p)).collect();
+    if places.stamp.is_some() && !places.built {
+        return Err(Error::Failed(
+            "the profile's game is not built yet for its code mods: play it once (Longshot.exe builds it), or give \
+             --work DIR (a work folder) or --image DIR"
+                .into(),
+        ));
+    }
     let works = cx.cache_dir.join("work");
-    let mut found: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+    let mut notes: Vec<(PathBuf, PathBuf)> = Vec::new();
     for entry in std::fs::read_dir(&works).into_iter().flatten().flatten() {
         let dir = entry.path();
-        let Ok(note) = std::fs::read_to_string(dir.join("game_folder.txt")) else { continue };
-        if !wanted.contains(&real(Path::new(note.trim()))) {
-            continue;
-        }
         let image = dir.join("image");
-        if let Ok(m) = std::fs::metadata(image.join("image.json"))
+        if let Ok(note) = std::fs::read_to_string(dir.join("game_folder.txt"))
+            && image.join("image.json").is_file()
             && image.join("image.bin").is_file()
         {
-            found.push((m.modified().unwrap_or(std::time::UNIX_EPOCH), image));
+            notes.push((real(Path::new(note.trim())), image));
         }
     }
-    found.sort();
-    found.pop().map(|(_, image)| image).ok_or_else(|| {
+    let newest = |want: &Path| {
+        let want = real(want);
+        notes
+            .iter()
+            .filter(|(game, _)| *game == want)
+            .map(|(_, image)| {
+                let at = std::fs::metadata(image.join("image.json")).and_then(|m| m.modified());
+                (at.unwrap_or(std::time::UNIX_EPOCH), image.clone())
+            })
+            .max()
+            .map(|(_, image)| image)
+    };
+    newest(&places.game_dir).or_else(|| cx.version_dir.as_deref().and_then(newest)).ok_or_else(|| {
         Error::Failed(format!(
             "no lift of your game in {}: build the game first (Longshot.exe builds it from your game), or give \
              --work DIR (a work folder) or --image DIR",
@@ -299,13 +314,23 @@ mod tests {
     #[test]
     fn index_finds_the_games_image_in_the_cache() {
         let b = indexed("re-find");
-        let found = b.with(game_image).unwrap();
-        assert_eq!(found, b.cache.path().join("work/game-1/image"));
+        // (the version folder's own work folder, an older layout: taken while no work folder names the game folder)
+        assert_eq!(b.with(game_image).unwrap(), b.cache.path().join("work/game-1/image"));
+        // (one naming the game folder, builds/default here, wins whatever their times)
+        let version = b.version_dir.clone().unwrap();
+        let game = version.join("builds/default");
+        std::fs::create_dir_all(&game).unwrap();
+        let exact = b.cache.path().join("work/exact");
+        write_image(&exact.join("image"));
+        std::fs::write(exact.join("game_folder.txt"), game.display().to_string()).unwrap();
+        let later = b.cache.path().join("work/game-1/image/image.json");
+        let text = std::fs::read(&later).unwrap();
+        std::fs::write(&later, text).unwrap();
+        assert_eq!(b.with(game_image).unwrap(), exact.join("image"));
         // (a work folder of another game folder is not this game's)
-        let other = FakeBuilder::new("re-find-other");
+        let mut other = FakeBuilder::new("re-find-other");
         write_image(&other.cache.path().join("work/x/image"));
         std::fs::write(other.cache.path().join("work/x/game_folder.txt"), "/elsewhere").unwrap();
-        let mut other = other;
         other.version_dir = Some(other.cache.path().join("version"));
         let e = other.with(game_image).unwrap_err().to_string();
         assert!(e.contains("no lift of your game") && e.contains("--work"), "{e}");
@@ -314,6 +339,21 @@ mod tests {
         assert_eq!(image_in(&w).unwrap(), w.join("image"));
         assert_eq!(image_in(&w.join("image")).unwrap(), w.join("image"));
         assert!(image_in(&b.cache.path().join("nothing")).is_err());
+    }
+
+    #[test]
+    fn index_finds_a_standalone_copys_own_builds_folder() {
+        let mut b = FakeBuilder::new("re-builds-dir");
+        let version = b.cache.path().join("version");
+        let builds = b.cache.path().join("custom builds");
+        std::fs::create_dir_all(builds.join("default")).unwrap();
+        let work = b.cache.path().join("work/standalone");
+        write_image(&work.join("image"));
+        std::fs::write(work.join("game_folder.txt"), builds.join("default").display().to_string()).unwrap();
+        b.version_dir = Some(version);
+        assert!(b.with(game_image).is_err(), "not under <version>/builds");
+        b.builds_dir = Some(builds);
+        assert_eq!(b.with(game_image).unwrap(), work.join("image"));
     }
 
     #[test]

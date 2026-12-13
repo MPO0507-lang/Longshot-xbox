@@ -24,11 +24,15 @@ Used by `longshot-builder` (`dev facts`, `dev disasm`) and `modtool` (`mod re`).
 
 ## Rules it keeps
 
-- Everything it writes or answers is made from the game: an index lives in the builder's cache (`<cache>/re/<build>`)
+- Everything it writes or answers is made from the game: an index lives in the builder's cache (`<cache>/re/<build>-<generation>`)
   or a developer's `~/.cache/longshot-dev/re`, never in a mod, a commit or a chat; `index.json` carries the notice.
-- An index is written whole (into a folder of its own, then moved in place), so a query never reads half of one.
-- `dis` refuses an image that is no longer the one the index was made of (its SHA-256, as `scripts/function_map`
-  checks it).
+- An index is written whole (into a folder of its own, then moved in place) and never changed after; `current` is
+  replaced by a rename, and the index it named before is kept until the next one, so a query never reads half of one
+  or a mix of two.
+- An index's folder name is made of hex digits alone (an image's build id is not trusted to name a path), and
+  `current` is read only when it names such a folder.
+- `dis` refuses an image that is no longer the one the index was made of: the SHA-256 of the bytes it decodes (as
+  `scripts/function_map` checks it), and an index without one.
 - The queries have `scripts/re.py`'s meanings and keys.
 
 ## Tests

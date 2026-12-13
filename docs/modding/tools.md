@@ -472,15 +472,17 @@ Longshot.exe mod re strings TEXT [--regex] | const VALUE | vtable ADDR | vslot F
 Reverse-engineering tools for an [unsafe mod](unsafe.md)'s author, who needs a function of the game's to hook (a
 [site of their own](unsafe.md#your-own-hook-sites-sitestoml-and-longshothooks)) or to call
 ([`hooks.call`](unsafe.md#calling-the-games-functions)) that the team has not named. They answer from a **code index
-of your own game**, made on your PC: what the builder's lift found in your game's code (its functions, its calls, the
+of your own game**, made on your PC: what the lift's discovery finds in your game's image (its functions, its calls, the
 addresses, strings and constants its instructions make, the function pointers in its data), the facts Longshot's own
 developers use ([reverse engineering](https://git.magicbean.dev/MagicBeanDev/Longshot/src/branch/main/docs/dev/reference/reverse-engineering.md)).
 
 **`re index`** makes it, once for each game build (again after a game update, or a change to the ExeFS mods the build
 takes, which change the code). It reads the image the builder lifted your game from: the work folder, in the builder's
 cache, of the profile's game folder (so build the game once first); `--work DIR` names another work folder,
-`--image DIR` a folder with `image.json` and `image.bin`. It takes about a minute, and writes the index into the
-builder's cache, `<cache>/re/<build>` (a few hundred MB; never a mod's folder), where the queries find the one made
+`--image DIR` a folder with `image.json` and `image.bin`. Discovery runs on the image alone, as `longshot-builder dev facts` does: an ExeFS patch a player can switch at play time
+has its other function bodies lifted too, and what only those bodies hold (a function, a call) is not in the index. It
+takes about a minute, and writes the index into the
+builder's cache, `<cache>/re/<build>-<generation>` (a few hundred MB; never a mod's folder), where the queries find the one made
 last. It fetches nothing and sends nothing. Result: `{"index", "build", "image", "counts"}`.
 
 | Query | What it prints |
@@ -514,7 +516,7 @@ message whose text, in your game's files, is `Paused`.
 ```console
 $ Longshot.exe mod re index
 indexing .../work/Longshot-1a2b3c4d/image (its discovery: a minute or so)
-index of build 0123456789abcdef... in .../re/0123456789abcdef: 210000 functions, ...
+index of build 0123456789abcdef... in .../re/0123456789abcdef-18f3c2a1b: 210000 functions, ...
 $ Longshot.exe mod re strings Paused
 addr=81a00040  text="Paused"  functions=[f_80345600]
 $ Longshot.exe mod re callers f_80345600 --depth 2
@@ -535,7 +537,7 @@ strings:
   addr=81a00040 text="Paused"
 $ Longshot.exe mod re dis f_80345600
 80345600  a9bf7bfd  stp x29, x30, [sp, #-0x10]!
-80345604  b000d6a0  adrp x0, #448614400
+80345604  f000b5c0  adrp x0, #23834624
 80345608  91010000  add x0, x0, #64  ; 81a00040 "Paused"
 8034560c  940000bd  bl #756  -> 80345900 <f_80345900>
 ...

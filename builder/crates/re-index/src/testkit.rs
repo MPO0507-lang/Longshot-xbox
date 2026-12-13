@@ -4,7 +4,8 @@
 //! - `f1` (0x80001000) makes "Hello"'s address, calls `f2`, makes a virtual call through slot 0x30, loads 0x3f800000
 //!   into w9, the float 1.0 into s0 and compares x1 with 0x123;
 //! - `f2` (0x80001100, exported as `nnMain`) returns;
-//! - a vtable at 0x80002100 holds `f1` (slot 0) and `f2` (slot 8).
+//! - a vtable at 0x80002100 holds `f1` (slot 0) and `f2` (slot 8);
+//! - 0x80002200 holds eight bytes of 0xff (all ones, for a literal load: [`LOAD_ALL_ONES`]).
 
 use cfg::plan::{Function, Plan};
 use image::{Image, Module, Segment};
@@ -21,6 +22,11 @@ pub const F2: u64 = BASE + 0x1100;
 pub const HELLO: u64 = BASE + 0x2010;
 /// The vtable.
 pub const VTABLE: u64 = BASE + 0x2100;
+/// Eight bytes of 0xff.
+pub const ONES: u64 = BASE + 0x2200;
+/// `ldr w3, ONES` and `ldr x4, ONES`, the first at `f1`'s tenth instruction (`F1 + 0x24`): with them before its
+/// `ret`, `f1` loads all ones as 4 and as 8 bytes (the facts' `data4` and `data8`).
+pub const LOAD_ALL_ONES: [u32; 2] = [0x1800_8ee3, 0x5800_8ec4];
 /// main's build id.
 pub const BUILD_ID: &str = "0123456789abcdef0123456789abcdef01234567";
 
@@ -48,6 +54,7 @@ pub fn fixture_with(f1: &[u32]) -> (Image, Plan) {
     mem[0x2010..0x2016].copy_from_slice(b"Hello\0");
     mem[0x2100..0x2108].copy_from_slice(&F1.to_le_bytes());
     mem[0x2108..0x2110].copy_from_slice(&F2.to_le_bytes());
+    mem[0x2200..0x2208].copy_from_slice(&u64::MAX.to_le_bytes());
     let module = Module {
         name: "main".into(),
         base: BASE,
@@ -78,16 +85,21 @@ pub fn fixture() -> (Image, Plan) {
 
 /// The fixture's image written into `dir` as a lift writes one (`image.json`, `image.bin`), which `Image::load` reads.
 pub fn write_image(dir: &Path) {
-    let (image, _) = fixture();
+    write_image_of(&fixture().0, dir);
+}
+
+/// One of the fixture's images (main from [`BASE`], its exports kept) written into `dir` as a lift writes one.
+pub fn write_image_of(image: &Image, dir: &Path) {
     std::fs::create_dir_all(dir).expect("the image's folder");
     let bytes = image.read(BASE, 0x3000).expect("the fixture's memory").to_vec();
+    let main = image.module("main").expect("main");
     let meta = serde_json::json!({
         "base": BASE, "end": BASE + 0x3000,
-        "modules": [{"name": "main", "base": BASE, "size": 0x3000, "build_id": BUILD_ID, "segments": [
+        "modules": [{"name": "main", "base": BASE, "size": 0x3000, "build_id": main.build_id, "segments": [
             {"name": ".text", "addr": BASE, "size": 0x2000},
             {"name": ".rodata", "addr": BASE + 0x2000, "size": 0x1000},
         ]}],
-        "exports": {"nnMain": F2},
+        "exports": image.exports(),
     });
     std::fs::write(dir.join("image.bin"), bytes).expect("image.bin");
     std::fs::write(dir.join("image.json"), meta.to_string()).expect("image.json");

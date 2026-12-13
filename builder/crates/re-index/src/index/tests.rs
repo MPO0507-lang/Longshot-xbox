@@ -1,22 +1,40 @@
 //! Each query over the index of the small synthetic image (no game: crate::testkit).
 
 use super::*;
-use crate::testkit::{BUILD_ID, F1, F2, HELLO, VTABLE, fixture, scratch, write_image};
+use crate::testkit::{
+    BUILD_ID, F1, F1_CODE, F2, HELLO, LOAD_ALL_ONES, VTABLE, fixture, fixture_with, scratch, write_image_of,
+};
 
-/// The fixture's image written under `name`'s scratch folder and its index made beside it: the scratch folder, the
+/// `image` and `plan` written under `name`'s scratch folder and their index made beside it: the scratch folder, the
 /// index's root.
-fn indexed(name: &str) -> (PathBuf, PathBuf) {
+fn indexed_of(name: &str, image: &Image, plan: &Plan) -> (PathBuf, PathBuf) {
     let d = scratch(&format!("index-{name}"));
     let image_dir = d.join("image");
-    write_image(&image_dir);
-    let (image, plan) = fixture();
+    write_image_of(image, &image_dir);
     let digest = image_digest(&image_dir).unwrap();
     let root = d.join("re");
     std::fs::create_dir_all(&root).unwrap();
-    let made = make(&image, &plan, &image_dir, &digest, &root).unwrap();
-    assert_eq!(made.dir, root.join(&BUILD_ID[..16]));
-    assert_eq!(made.build, BUILD_ID);
+    let made = make(image, plan, &image_dir, &digest, &root).unwrap();
+    assert!(made.dir.starts_with(&root), "{made:?}");
     (d, root)
+}
+
+/// The fixture's index.
+fn indexed(name: &str) -> (PathBuf, PathBuf) {
+    let (image, plan) = fixture();
+    indexed_of(name, &image, &plan)
+}
+
+/// The index folders under `root`.
+fn indexes(root: &Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(root)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n != CURRENT)
+        .collect();
+    v.sort();
+    v
 }
 
 fn rows(a: &Answer) -> &[Row] {
@@ -33,7 +51,8 @@ fn get<'a>(row: &'a Row, key: &str) -> &'a Value {
 #[test]
 fn an_index_is_made_whole_and_named_current() {
     let (d, root) = indexed("made");
-    assert_eq!(std::fs::read_to_string(root.join(CURRENT)).unwrap(), &BUILD_ID[..16]);
+    let first = std::fs::read_to_string(root.join(CURRENT)).unwrap();
+    assert!(first.starts_with(&format!("{}-", &BUILD_ID[..16])) && index_name(&first), "{first}");
     let ix = Index::current(&root).unwrap();
     let meta = ix.meta();
     assert_eq!(meta["re_index"], FORMAT);
@@ -41,14 +60,38 @@ fn an_index_is_made_whole_and_named_current() {
     assert_eq!(meta["notice"], NOTICE);
     assert_eq!(meta["image_sha256"], image_digest(&d.join("image")).unwrap());
     assert_eq!(meta["counts"]["functions"], 2);
-    let left: Vec<_> = std::fs::read_dir(&root).unwrap().flatten().map(|e| e.file_name()).collect();
-    assert_eq!(left.len(), 2, "the index and current, no part left: {left:?}");
-    // (made again: replaced)
+    assert_eq!(indexes(&root), std::slice::from_ref(&first), "the index and current, nothing else left");
+    // (made again: a new folder named current, the one a query may still read kept; made a third time, the first goes)
     let (image, plan) = fixture();
     let digest = image_digest(&d.join("image")).unwrap();
-    make(&image, &plan, &d.join("image"), &digest, &root).unwrap();
-    assert!(Index::current(&root).is_ok());
+    let second = make(&image, &plan, &d.join("image"), &digest, &root).unwrap();
+    assert_eq!(indexes(&root).len(), 2);
+    assert!(ix.calls(F2, true, 1).is_ok(), "the index opened before still reads");
+    let third = make(&image, &plan, &d.join("image"), &digest, &root).unwrap();
+    let names = |m: &Made| m.dir.file_name().unwrap().to_string_lossy().into_owned();
+    let mut want = vec![names(&second), names(&third)];
+    want.sort();
+    assert_eq!(indexes(&root), want);
+    assert_eq!(Index::current(&root).unwrap().dir(), third.dir);
     assert!(Index::current(&d).unwrap_err().contains("no index yet"));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn an_images_build_id_never_names_a_folder_outside_the_root() {
+    let (image, plan) = fixture();
+    let mut module = image.module("main").unwrap().clone();
+    module.build_id = "../../outside".into();
+    let mem = image.read(crate::testkit::BASE, 0x3000).unwrap().to_vec();
+    let bad = Image::new(crate::testkit::BASE, mem, vec![module]).unwrap();
+    let (d, root) = indexed_of("bad-build", &bad, &plan);
+    let names = indexes(&root);
+    assert!(names.len() == 1 && names[0].starts_with("unknown-"), "{names:?}");
+    assert_eq!(Index::current(&root).unwrap().meta()["build"], "../../outside", "said, never a path");
+    for current in ["../re", "/etc", ".part-x", "0123-", "x-1", ""] {
+        std::fs::write(root.join(CURRENT), current).unwrap();
+        assert!(Index::current(&root).unwrap_err().contains("not an index's name"), "{current:?}");
+    }
     let _ = std::fs::remove_dir_all(&d);
 }
 
@@ -63,8 +106,21 @@ fn a_function_is_named_by_export_or_address() {
     assert_eq!(ix.function("80001004").unwrap_err(), "80001004: not an entry; it is inside f_80001000");
     assert_eq!(ix.function("80000000").unwrap_err(), "80000000: no function of the lift starts there");
     assert_eq!(ix.function("nothing").unwrap_err(), "nothing: no function or export of that name");
+    assert_eq!(ix.function("f_zz").unwrap_err(), "f_zz: no function or export of that name");
     assert_eq!(ix.name(F2).unwrap(), "nnMain");
     assert_eq!(ix.name(F1).unwrap(), "f_80001000");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn an_export_that_looks_like_an_address_is_found_by_name() {
+    let (image, plan) = fixture();
+    let exports = std::collections::BTreeMap::from([("nnMain".to_string(), F2), ("f_main".to_string(), F1)]);
+    let image = image.with_tables(Vec::new(), exports, Vec::new());
+    let (d, root) = indexed_of("f-export", &image, &plan);
+    let ix = Index::current(&root).unwrap();
+    assert_eq!(ix.function("f_main").unwrap(), F1);
+    assert_eq!(ix.function("f_80001100").unwrap(), F2, "an address's form stays an address");
     let _ = std::fs::remove_dir_all(&d);
 }
 
@@ -157,6 +213,32 @@ fn constants_of_each_kind() {
     assert!(rows(&ix.constants("-1").unwrap()).is_empty());
     assert!(ix.constants("x").is_err());
     let _ = std::fs::remove_dir_all(&d);
+    // (all ones loaded as 4 and as 8 bytes: -1 finds both, its 32 bits and its 64)
+    let mut code = F1_CODE[..9].to_vec();
+    code.extend(LOAD_ALL_ONES);
+    code.push(F1_CODE[9]);
+    let (image, plan) = fixture_with(&code);
+    let (d, root) = indexed_of("consts-loaded", &image, &plan);
+    let ix = Index::current(&root).unwrap();
+    assert_eq!(
+        ix.constants("-1").unwrap().json(),
+        json!([
+            {"function": "f_80001000", "pc": "80001024", "kind": "data4", "bits": "ffffffff", "as": "-1"},
+            {"function": "f_80001000", "pc": "80001028", "kind": "data8", "bits": "ffffffffffffffff", "as": "-1"},
+        ])
+    );
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn a_damaged_constant_is_named_not_skipped() {
+    let (d, root) = indexed("consts-damaged");
+    let ix = Index::current(&root).unwrap();
+    let consts = ix.dir().join("consts.tsv");
+    let text = std::fs::read_to_string(&consts).unwrap();
+    std::fs::write(&consts, format!("{text}80001000\t80001000\timm\tnot-hex\n")).unwrap();
+    assert_eq!(ix.constants("0x123").unwrap_err(), "consts.tsv, line 4: not the facts' format: index again");
+    let _ = std::fs::remove_dir_all(&d);
 }
 
 #[test]
@@ -206,6 +288,9 @@ fn a_facts_folder_without_index_json_is_read_but_has_no_image() {
     assert_eq!(ix.function("nnMain").unwrap(), F2);
     assert!(ix.disassembly(F1).unwrap_err().contains("names no image"));
     assert!(Index::open(&d.join("nothing")).unwrap_err().contains("no index there"));
+    std::fs::write(d.join(META), json!({"re_index": FORMAT, "image": d.display().to_string()}).to_string()).unwrap();
+    let no_digest = Index::open(&d).unwrap().disassembly(F1).unwrap_err();
+    assert!(no_digest.contains("no image's digest"), "an image never checked is not read: {no_digest}");
     std::fs::write(d.join(META), r#"{"re_index": 99}"#).unwrap();
     assert!(Index::open(&d).unwrap_err().contains("another format"));
     std::fs::write(d.join(META), "{}").unwrap();
@@ -233,5 +318,18 @@ fn addresses_and_numbers() {
     assert_eq!(number("291").unwrap(), 291);
     assert_eq!(number("0x123").unwrap(), 291);
     assert_eq!(number("-0x10").unwrap(), -16);
-    assert!(number("12a").is_err());
+    assert_eq!(number("0xffffffffffffffff").unwrap(), i128::from(u64::MAX));
+    for bad in [
+        "12a",
+        "--5",
+        "-+5",
+        "+5",
+        "-",
+        "0x",
+        "0x-1",
+        "18446744073709551616",
+        "-170141183460469231731687303715884105728",
+    ] {
+        assert!(number(bad).is_err(), "{bad}");
+    }
 }

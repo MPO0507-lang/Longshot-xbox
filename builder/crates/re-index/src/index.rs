@@ -2,8 +2,9 @@
 //!
 //! An index is a folder of its own: the [facts](crate::facts)' files and `index.json`, what they are of
 //! (`{"re_index": 1, "notice", "build", "image", "image_sha256", "counts"}`). [`make`] writes one under a root folder,
-//! as `<root>/<main's build id, its first 16 digits>`, whole (into a folder of its own first, then moved in place),
-//! and names it in `<root>/current`; [`Index::current`] opens that one, [`Index::open`] any.
+//! as a new `<root>/<main's build id, its first 16 digits>-<generation>`, whole (into a folder of its own first, then
+//! moved in place), never changed after, and names it in `<root>/current` (replaced at once); [`Index::current`] opens
+//! that one, [`Index::open`] any.
 //!
 //! A query reads only the files it needs, as it needs them, and answers plain data ([`Answer`]): rows of `key = value`
 //! a line, a record (`fn`), or lines (`dis`), as JSON or text. The queries are `scripts/re.py`'s, with the same
@@ -90,18 +91,42 @@ pub fn make_from(image_dir: &Path, root: &Path) -> Result<Made> {
     make(&image, &plan, image_dir, &digest, root)
 }
 
+/// The start of an index's folder name for build `build`: its first 16 hex digits, or `unknown` when it has none (an
+/// image's `image.json` is not trusted to name a folder).
+fn build_prefix(build: &str) -> String {
+    let head: String = build.chars().take(16).collect();
+    if !head.is_empty() && head.chars().all(|c| c.is_ascii_hexdigit()) {
+        head.to_ascii_lowercase()
+    } else {
+        "unknown".into()
+    }
+}
+
+/// Whether `name` is an index's folder name as [`make`] gives one (`<build prefix>-<generation>`, hex): what `current`
+/// may name.
+fn index_name(name: &str) -> bool {
+    let hex = |s: &str| !s.is_empty() && s.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f'));
+    match name.split_once('-') {
+        Some((build, generation)) => {
+            (build == "unknown" || (hex(build) && build.len() <= 16)) && hex(generation) && generation.len() <= 32
+        }
+        None => false,
+    }
+}
+
 /// The index of `image` and its discovery `plan` (the image read from `image_dir`, whose [`image_digest`] is
-/// `digest`), written as `<root>/<build>` whole and named in `<root>/current`. An index of the same build there before
-/// is replaced.
+/// `digest`), written whole as a new folder `<root>/<build prefix>-<generation>` and then named in `<root>/current`
+/// (replaced at once). An index folder is never changed once written: a query that opened one reads it to its end.
+/// Of the same build's older ones, the one `current` named before is kept (a query may be reading it) and the rest are
+/// removed.
 pub fn make(image: &Image, plan: &Plan, image_dir: &Path, digest: &str, root: &Path) -> Result<Made> {
     let build = build_id(image);
-    let name: String = build.chars().take(16).collect();
+    let prefix = build_prefix(&build);
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let name = format!("{prefix}-{stamp:x}{:x}", std::process::id());
     let dest = root.join(&name);
-    // (written into a folder of this run's own, then moved in place: another index of the same build may be made at
-    // the same time, and a query never reads half an index)
-    let part = root.join(format!(".part-{name}-{}", std::process::id()));
+    let part = root.join(format!(".part-{name}"));
     let io = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
-    let _ = std::fs::remove_dir_all(&part);
     let written = (|| {
         let counts = facts::write(image, plan, &part).map_err(|e| io(&part, e))?;
         let image_dir = std::path::absolute(image_dir).unwrap_or_else(|_| image_dir.to_path_buf());
@@ -110,9 +135,6 @@ pub fn make(image: &Image, plan: &Plan, image_dir: &Path, digest: &str, root: &P
             "image_sha256": digest, "counts": counts_json(&counts),
         });
         std::fs::write(part.join(META), format!("{meta:#}\n")).map_err(|e| io(&part.join(META), e))?;
-        if dest.exists() {
-            std::fs::remove_dir_all(&dest).map_err(|e| io(&dest, e))?;
-        }
         std::fs::rename(&part, &dest).map_err(|e| io(&dest, e))?;
         Ok(counts)
     })();
@@ -123,7 +145,18 @@ pub fn make(image: &Image, plan: &Plan, image_dir: &Path, digest: &str, root: &P
             return Err(e);
         }
     };
-    std::fs::write(root.join(CURRENT), &name).map_err(|e| io(&root.join(CURRENT), e))?;
+    let before = std::fs::read_to_string(root.join(CURRENT)).ok().map(|n| n.trim().to_owned());
+    // (current replaced by a rename: a query reads the old name or the new one, never half of one)
+    let next = root.join(format!(".{CURRENT}-{name}"));
+    std::fs::write(&next, &name).map_err(|e| io(&next, e))?;
+    std::fs::rename(&next, root.join(CURRENT)).map_err(|e| io(&root.join(CURRENT), e))?;
+    for entry in std::fs::read_dir(root).into_iter().flatten().flatten() {
+        let old = entry.file_name().to_string_lossy().into_owned();
+        let same_build = old.strip_prefix(&prefix).is_some_and(|rest| rest.starts_with('-'));
+        if same_build && index_name(&old) && old != name && before.as_deref() != Some(old.as_str()) {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
     Ok(Made { dir: dest, build, counts })
 }
 
@@ -142,19 +175,23 @@ pub fn address(text: &str) -> Result<u64> {
     u64::from_str_radix(t, 16).map_err(|_| format!("{text}: not a hex address"))
 }
 
-/// A constant: decimal, or hex with `0x`; either negative with `-`.
+/// A constant: decimal, or hex with `0x`; either negative with one `-`; at most 64 bits.
 pub fn number(text: &str) -> Result<i128> {
+    let bad = || format!("{text}: not a number of 64 bits (decimal, or hex with 0x; negative with -)");
     let t = text.trim().to_ascii_lowercase();
     let (neg, t) = match t.strip_prefix('-') {
         Some(rest) => (true, rest),
         None => (false, t.as_str()),
     };
-    let v = match t.strip_prefix("0x") {
-        Some(h) => i128::from_str_radix(h, 16),
-        None => t.parse::<i128>(),
+    let (digits, radix) = match t.strip_prefix("0x") {
+        Some(h) => (h, 16),
+        None => (t, 10),
+    };
+    if digits.is_empty() || !digits.chars().all(|c| c.is_digit(radix)) {
+        return Err(bad());
     }
-    .map_err(|_| format!("{text}: not a number (decimal, or hex with 0x)"))?;
-    Ok(if neg { -v } else { v })
+    let magnitude = u64::from_str_radix(digits, radix).map_err(|_| bad())?;
+    Ok(if neg { -i128::from(magnitude) } else { i128::from(magnitude) })
 }
 
 /// A row of an answer: its keys and values, in order (a `null` is left out of the text).
@@ -399,7 +436,7 @@ impl Index {
         let current = root.join(CURRENT);
         let name = std::fs::read_to_string(&current).map_err(|_| "no index yet".to_string())?;
         let name = name.trim();
-        if name.is_empty() || name.contains(['/', '\\']) || name.starts_with('.') {
+        if !index_name(name) {
             return Err(format!("{}: not an index's name", current.display()));
         }
         Index::open(&root.join(name))
@@ -550,18 +587,18 @@ impl Index {
     pub fn function(&self, text: &str) -> Result<u64> {
         let t = text.trim();
         let symbols = self.symbols()?;
-        let named = if t.starts_with("f_") || t.starts_with("0x") { None } else { symbols.by_name.get(t).copied() };
-        let a = match named {
-            Some(a) => a,
-            None => {
-                let digits = t.strip_prefix("f_").or_else(|| t.strip_prefix("0x")).unwrap_or(t);
-                let ok = (1..=16).contains(&digits.len()) && digits.chars().all(|c| c.is_ascii_hexdigit());
-                if !ok {
-                    return Err(format!("{t}: no function or export of that name"));
-                }
-                hex(digits).ok_or_else(|| format!("{t}: no function or export of that name"))?
-            }
+        // (as re.py: an export's name first, unless it starts as an address does; then the address; then an export
+        // whose name only looks like one, `f_main`)
+        let numeric = || {
+            let digits = t.strip_prefix("f_").or_else(|| t.strip_prefix("0x")).unwrap_or(t);
+            let ok = (1..=16).contains(&digits.len()) && digits.chars().all(|c| c.is_ascii_hexdigit());
+            if ok { hex(digits) } else { None }
         };
+        let looks_numeric = t.starts_with("f_") || t.starts_with("0x");
+        let a = if looks_numeric { None } else { symbols.by_name.get(t).copied() }
+            .or_else(numeric)
+            .or_else(|| symbols.by_name.get(t).copied())
+            .ok_or_else(|| format!("{t}: no function or export of that name"))?;
         if self.function_at(a)?.is_some() {
             return Ok(a);
         }
@@ -736,17 +773,25 @@ impl Index {
         values.sort_unstable();
         values.dedup();
         let sy = self.symbols()?;
-        // (consts.tsv is the largest file: read through once, nothing kept but the matches)
-        let consts = self.read("consts")?;
+        // (consts.tsv is the largest file: read a line at a time, nothing kept but the matches; every line checked, so a
+        // damaged index is said, never an empty answer)
+        let path = self.dir.join("consts.tsv");
+        let file = std::fs::File::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         let mut found: Vec<Vec<Row>> = vec![Vec::new(); values.len()];
-        for (n, line) in consts.lines().enumerate() {
-            let Some([f, pc, kind, value]) = cols(line) else {
+        for (n, line) in std::io::BufRead::lines(std::io::BufReader::new(file)).enumerate() {
+            let line = line.map_err(|e| format!("{}: {e}", path.display()))?;
+            let row = cols(&line).and_then(|[f, pc, kind, value]| {
+                Some((
+                    hex(f)?,
+                    hex(pc)?,
+                    ["mov", "imm", "fimm", "data4", "data8"].into_iter().find(|k| *k == kind)?,
+                    hex(value)?,
+                ))
+            });
+            let Some((f, pc, kind, value)) = row else {
                 return Err(format!("consts.tsv, line {}: not the facts' format: index again", n + 1));
             };
-            let Some(i) = hex(value).and_then(|x| values.iter().position(|&w| w == x)) else { continue };
-            let (Some(f), Some(pc)) = (hex(f), hex(pc)) else {
-                return Err(format!("consts.tsv, line {}: not the facts' format: index again", n + 1));
-            };
+            let Some(i) = values.iter().position(|&w| w == value) else { continue };
             found[i].push(vec![
                 ("function", json!(named(sy, f))),
                 ("pc", json!(format!("{pc:x}"))),
@@ -800,16 +845,8 @@ impl Index {
     pub fn disassembly(&self, f: u64) -> Result<Answer> {
         let func = self.function_at(f)?.ok_or_else(|| format!("f_{f:08x}: no function of the lift starts there"))?;
         let dir = self.meta["image"].as_str().ok_or("the index names no image: make it with mod re index")?;
-        let dir = Path::new(dir);
-        if let Some(want) = self.meta["image_sha256"].as_str()
-            && image_digest(dir)? != want
-        {
-            return Err(format!(
-                "{}: not the image the index was made of (another build of the game since?): index again",
-                dir.display()
-            ));
-        }
-        let image = Image::load(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let want = self.meta["image_sha256"].as_str().ok_or("the index names no image's digest: index again")?;
+        let image = verified_image(Path::new(dir), want)?;
         let sy = self.symbols()?;
         let mut at_pc: HashMap<u64, Vec<&Ref>> = HashMap::new();
         for r in self.refs()?.iter().filter(|r| r.f == f) {
@@ -834,6 +871,36 @@ impl Index {
         }
         Ok(Answer::Lines(out))
     }
+}
+
+/// The image in `dir`, when it is the one whose [`image_digest`] is `want`: `image.json` read before and after it is
+/// loaded (the same both times), and the digest made of that text and of the image's memory as loaded (`image.bin`'s
+/// bytes), so the bytes decoded are the bytes checked.
+fn verified_image(dir: &Path, want: &str) -> Result<Image> {
+    use sha2::{Digest, Sha256};
+    let not_it = || {
+        format!(
+            "{}: not the image the index was made of (another build of the game since?): index again",
+            dir.display()
+        )
+    };
+    let json_file = dir.join("image.json");
+    let read_json = || std::fs::read(&json_file).map_err(|e| format!("{}: {e}", json_file.display()));
+    let before = read_json()?;
+    let image = Image::load(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    if read_json()? != before {
+        return Err(not_it());
+    }
+    let len = usize::try_from(image.end() - image.base()).map_err(|_| not_it())?;
+    let mem = image.read(image.base(), len).ok_or_else(not_it)?;
+    let mut h = Sha256::new();
+    h.update(&before);
+    h.update(mem);
+    let got: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    if got != want {
+        return Err(not_it());
+    }
+    Ok(image)
 }
 
 fn named(s: &Symbols, addr: u64) -> String {

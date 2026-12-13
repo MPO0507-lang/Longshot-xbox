@@ -51,7 +51,7 @@ F is `f_80123450`, `0x80123450`, `80123450` or an export's name; addresses and s
 **For mod authors**, the builder has the same index and the queries `fn`, `dis`, `callers`, `callees`, `xrefs`,
 `strings`, `const`, `vtable` and `vslot`, with the same meanings: `Longshot.exe mod re` ([tools](../../modding/tools.md#re)),
 on the `re-index` crate, with no Python and no checkout. `mod re index` makes it from the image of the profile's game
-(its work folder in the builder's cache) into the builder's cache, `<cache>/re/<build>`: the facts' files themselves
+(its work folder in the builder's cache) into the builder's cache, `<cache>/re/<build>-<generation>`: the facts' files themselves
 and an `index.json` (no SQLite), which the queries read as they need them. `re.py` stays the developers' tool, with the
 trace, the write-watch, `float`, `vcalls`, `path` and `ir`.
 
