@@ -559,7 +559,8 @@ pub struct Gift {
     pub gives: ItemName,
     /// What it gives instead.
     pub item: ItemName,
-    /// How many, 1 to [`layout::GIFT_COUNT_MAX`]; 0 the event's own.
+    /// How many, 1 to [`layout::GIFT_COUNT_MAX`]; 0 the event's own (a dungeon's item by Longshot's name in place of
+    /// an item not of its kind: one).
     pub count: i32,
 }
 
@@ -659,11 +660,15 @@ struct DungeonGift {
     frame: u64,
     /// The dungeon's item by Longshot's name.
     item: ItemName,
-    /// How many: the gift's count of small keys (0: the action's), 1 for a reward by place.
+    /// How many: the gift's count of small keys (0: the action's, or one in place of an item not of its kind), 1 for
+    /// a reward by place.
     count: i32,
     /// For a gift in place of an item not of its kind, the frame's name buffer and the event's own item it held,
     /// before [`gift`] wrote the game's item of the kind there: put back when nothing is given.
     swapped: Option<(u64, ItemName)>,
+    /// The action's count [`gift`] read from its node before it wrote ([`node_count`]), for the count's site to
+    /// compare: `None` when it could not be read.
+    read: Option<i32>,
 }
 
 impl DungeonGift {
@@ -747,6 +752,9 @@ fn current_map() -> Vec<u8> {
 /// own item of its kind in its place, as any gift is written, and is given the same way: the gift's count of small
 /// keys, else one (never the action's: ten bombs are not ten keys), and the action gives one of the game's item. The
 /// event's own name is kept, and put back when the action takes (a count below 1) or the named dungeon is not given.
+/// The action reads its name between the two sites, so the game's item is not written at all when the give is known
+/// not to give: a count below 1 in the action's node ([`node_count`]: an event that takes the item), or a dungeon the
+/// game has no flags of. The put-back is for what could not be known here.
 pub fn gift(table: &GiftTable, frame: u64, node: u64) {
     GIFT_COUNT.set(None);
     DUNGEON_GIFT.set(None);
@@ -782,7 +790,7 @@ pub fn gift(table: &GiftTable, frame: u64, node: u64) {
                 .map(|g| (g.item, g.count.max(0))),
         };
         if let Some((item, count)) = target {
-            DUNGEON_GIFT.set(Some(DungeonGift { frame, item, count, swapped: None }));
+            DUNGEON_GIFT.set(Some(DungeonGift { frame, item, count, swapped: None, read: None }));
             return;
         }
     }
@@ -790,6 +798,12 @@ pub fn gift(table: &GiftTable, frame: u64, node: u64) {
     // (a dungeon's item by Longshot's name for any other item: no action knows the name, so the action gives the
     // game's own item of its kind, written as any gift's name, and gift_count_with gives the named dungeon's)
     if let Some(kind) = crate::items::dungeon_kind(best.item.as_str()) {
+        // (decided before the write: a dungeon the game has no flags of gives nothing, nor does a take; the event
+        // keeps its own item throughout)
+        let read = node_count(node);
+        if crate::items::dungeon_known(best.item.as_str()) == Some(false) || read.is_some_and(|c| c < 1) {
+            return;
+        }
         let actor = kind.actor().as_bytes();
         // (the event's own name is put back when nothing is given: one cut by the read, not ended where it was read
         // to, could not be, so the event keeps it)
@@ -804,6 +818,7 @@ pub fn gift(table: &GiftTable, frame: u64, node: u64) {
             item: best.item,
             count: best.count.max(0),
             swapped: Some((text, own)),
+            read,
         }));
         return;
     }
@@ -820,6 +835,18 @@ pub fn gift(table: &GiftTable, frame: u64, node: u64) {
         GIFT_COUNT.set(Some((frame, best.count)));
     }
 }
+
+/// The count of the action whose node `node` is (the action's x19), as the count's site loads it
+/// ([`layout::NODE_COUNT`]): `None` when it cannot be read.
+fn node_count(node: u64) -> Option<i32> {
+    let param = mem::read::<u64>(node.checked_add(layout::NODE_COUNT.offset())?, 0)? & !3;
+    if param == 0 {
+        return None;
+    }
+    mem::read::<i32>(param, 0)
+}
+
+static COUNT_DIFFERED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 /// (rewards.giftCount's inline C, while "rewards.gift" is published: `hos_rewards_gift_count`; the table is not
 /// read) The count of the gift [`gift`] just wrote for this frame on this thread when it has one, else the game's
@@ -862,6 +889,13 @@ pub fn gift_count_with(caller: &mut impl Caller, frame: u64, count: u32) -> u32 
         }
         let max = crate::layout::items::COUNT_MAX;
         let asked = count.cast_signed();
+        // (the count gift read from the node is the one loaded here: said once if not, and the put-back below decides)
+        if d.read.is_some_and(|r| r != asked) && !COUNT_DIFFERED.swap(true, Ordering::Relaxed) {
+            host_sys::log::info(&format!(
+                "rewards: the action's count read at its gift ({:?}) is not its count's ({asked}): put back on a take",
+                d.read
+            ));
+        }
         let n = match (d.count, d.swapped) {
             (n, _) if n > 0 => n.min(max),
             (_, Some(_)) => 1,

@@ -167,7 +167,7 @@ follows), while the event's text and the item it shows stay the game's. `give.co
 give gives, in place of the event's own count (**Preview**: not confirmed by a run yet):
 
 ```ts
-rewards.add({ where: { gives: "Item_Bomb", map: "KokiriForest" }, give: { item: "Item_Bomb", count: 5 } });
+rewards.add({ where: { gives: "Item_Bomb", map: "KokiriForest_Child" }, give: { item: "Item_Bomb", count: 5 } });
 ```
 
 A chest's reward that has no item model of its own (a song) is still given (the song learned), with its own get
@@ -193,18 +193,23 @@ Longshot's name is a chest's reward: a pot's or an enemy's drop keeps its own it
 any gift naming the chest.
 
 An event's give (`where.gives`: an NPC's prize, a scrub's sale, a Great Fairy's gift) can be one too, in place of any
-item the event gives:
+item the event gives (**Preview**: a game run has confirmed one small key outside a dungeon and inside another, by a
+shop's sale and by `items.grant`, kept by a save; not yet a count above one, a map, compass or Boss Key, nor an
+event that takes the item):
 
 ```ts
-rewards.add({ where: { gives: "Item_Shield_Deku", map: "KokiriForest" }, give: { item: "Item_Dungeon_SmallKey_ForestTemple" } });
+// (the Kokiri shop's Deku Shield: a sale gives it as Weapon_Shield_Deku)
+rewards.add({ where: { gives: "Weapon_Shield_Deku", map: "KokiriForest_Child" }, give: { item: "Item_Dungeon_SmallKey_ForestTemple" } });
 ```
 
 The event gives the game's own item of the kind (`Item_Dungeon_SmallKey`) in place of its own, and the named
-dungeon's: its `count` of small keys, else one. In place of the game's own item of the kind
+dungeon's: its `count` of small keys, else one (a map, compass or Boss Key is one, whatever the `count`). In place of the game's own item of the kind
 (`gives: "Item_Dungeon_SmallKey"`), no `count` gives the event's own count; in place of any other item, one, never
 the event's count (ten bombs give one key, not ten), and the event gives one of the game's item. As from a chest, the
 named dungeon's count goes up and no other dungeon's. An event that takes the item (`where.gives`) is left alone: it
-takes its own item, and nothing is given.
+takes its own item, and nothing is given. `where.gives` is the item as the event names it, which is not always the
+name a chest or `items.grant` uses: a shop sells its Deku Shield as `Weapon_Shield_Deku` (an `items.granted` listener
+shows the name, `reason: "bought"`).
 
 A name of a dungeon the game has no flags of (a typo, as `Item_Dungeon_SmallKey_ForestTempl`) is an ArgumentError;
 added before the game has loaded its data, the chest keeps its own item instead, and an event gives its own. A chest

@@ -357,5 +357,9 @@ These cases still need in-game verification:
   change. A chest that appears (on a switch or a room cleared) shows and gives its reward by place. A dungeon's
   compass or Boss Key by Longshot's name in a chest inside another dungeon.
 - A shop's price set is the one shown and the one paid.
+- A dungeon's item by Longshot's name as an event's gift in place of another item (#3924): a count above one, a map,
+  compass or Boss Key, an event that takes the item (the count read from the action's node before the name is
+  written), and an NPC's or a scrub's give. (One small key, by the Kokiri shop's sale of `Weapon_Shield_Deku` and by
+  `items.grant` outside a dungeon and inside Bottom of the Well, given once and kept by a save, was seen in game runs.)
 - A cow's milk is replaced by a bottle rule's content.
 - A rupee rule scales gains of its reason, and the wallet's size still holds a scaled gain.
