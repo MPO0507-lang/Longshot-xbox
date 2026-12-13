@@ -109,6 +109,9 @@ struct CaptureFlow {
     // faces. The river is drawn twice, its top side by one program and its underside by a sibling with the same
     // corners in the other order and values of its own: the side the game culls must not write a motion)
     uint32_t face = 0;
+    // (its draw's colour target is the one the frame's two light pictures are of, temporal_flow_lit: a water drawn
+    // into another scene-sized target in the frame has no pictures of its own, and its slide is not written)
+    bool lit = false;
 };
 /// (longshot, #1449) A flow-map water's light. The water is clear: a pixel of it shows the riverbed and the plants
 /// under it, which do not slide, or the surface's own light (its ripples' glints, its foam), which slides, and which one
@@ -121,6 +124,8 @@ struct CaptureFlow {
 /// temporal_flow_under: true when the frame has its picture (kept now or at an earlier draw)
 bool temporal_flow_under(VkCommandBuffer cmd, Texture* color, uint32_t level, uint32_t layer);
 void temporal_flow_over(VkCommandBuffer cmd);
+/// Whether this frame's picture under the water is of this target (the texture, its level and layer)
+bool temporal_flow_lit(const Texture* color, uint32_t level, uint32_t layer);
 /// (longshot, #1449) A fragment-stage scroll's draw (Zora's River's falls: the falling sheet and the foam at its base). Its
 /// fragment stage looks a texture up at UV + clock x speed: the clock is a constant-buffer word that runs from 0 to 1 and
 /// starts again, the speeds are whole numbers, so the texture is seamless at the restart. Read at the draw: the clock and

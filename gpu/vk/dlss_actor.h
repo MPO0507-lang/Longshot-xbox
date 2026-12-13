@@ -169,6 +169,10 @@ inline uint32_t with_taken(uint32_t formats, uint32_t influences) {
     if (influences < 1 || influences > 8) return formats;
     return (formats & ~(kTakenMask << kTakenShift)) | influences << kTakenShift;
 }
+/// The bone-count cache's key: the model and the influences a draw takes (formats' bits kTakenShift; 0: every slot)
+inline uint64_t bones_key(uint64_t model, uint32_t formats) {
+    return model ^ (0x9e3779b97f4a7c15ull * (uint64_t)(1u + ((formats >> kTakenShift) & kTakenMask)));
+}
 /// The slots of set `set` that are read: its layout's, less those past the influences the game takes (the sets in order).
 /// What shaders/dlss_actor.vert reads and what vk_temporal.cpp bones_used counts
 inline uint32_t slots_taken(uint32_t formats, int sets, int set) {

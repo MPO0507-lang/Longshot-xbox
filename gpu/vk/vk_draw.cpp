@@ -12333,15 +12333,42 @@ static void motion_capture(VkCommandBuffer cmd, const Program& p, const NvnState
 /// (vk_temporal.h temporal_capture_take; a capture into another depth target than the scene's is drawn only for a
 /// scroll). A query begun for the game's draw ends first (occ); none while RX_VK_DRAW_STATS's own query runs (stats).
 /// A function of its own, outside the draw's tail: the tail is cut for a game-free check (tests/draw u8_tail)
+/// The corners a triangle list's capture holds: transform feedback writes whole triangles, for each instance (a count
+/// that is not a multiple of 3 leaves its last corners out, and the next instance's follow at once). 0: none, or more
+/// than a capture's room can ever hold (16 MB at 16 bytes a corner)
+static uint32_t capture_corners(int count, int instances) {
+    const uint64_t corners = (uint64_t)(count > 0 ? count / 3 * 3 : 0) * (uint64_t)std::max(1, instances);
+    return corners <= (1u << 20) ? (uint32_t)corners : 0u;
+}
+
+/// Why a program's stages cannot be captured, or null: the capture draws it again with its vertex stage's copy alone
+/// changed, nothing rasterized. A tessellation or geometry stage would give other positions than that copy captures,
+/// and a stage before the rasterizer that writes a storage buffer or an image would write it twice. The default list's
+/// programs have neither; a list given by RX_VK_DLSS_CAPTURE can name any program
+static const char* capture_stages_unfit(const Program& p) {
+    for (const Stage& st : p.stages) {
+        if (st.nvn_stage >= 2 && st.nvn_stage <= 4) return "a tessellation or geometry stage";
+        if (st.nvn_stage != 0) continue;
+        for (const auto& d : st.info.storage_buffers_descriptors)
+            if (d.is_written) return "its vertex stage writes a storage buffer";
+        for (const auto& d : st.info.image_descriptors)
+            if (d.is_written) return "its vertex stage writes an image";
+    }
+    return nullptr;
+}
+
 template <class Query>
 static void motion_capture_after(VkCommandBuffer cmd, const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology topo,
                                  const DrawArgs& d, uint32_t first_index, bool stats, Query& occ) {
     const bool listed = temporal_capture_program(p.key);
+    const uint32_t corners = listed ? capture_corners(d.count, d.instances) : 0u;
+    const char* const unfit = listed ? capture_stages_unfit(p) : nullptr;
     if (listed) [[unlikely]] {   // (why a listed program's draw is not captured, once each)
         static std::mutex told_mu;
         static std::unordered_set<uint64_t> told;   // (program key ^ the reason's address: one line each, 64 at most)
         const char* why = stats ? "RX_VK_DRAW_STATS" : d.prim != NVN_DRAW_PRIMITIVE_TRIANGLES ? "not a triangle list"
-                        : d.count < 3 ? "under 3 indices" : d.indirect ? "indirect" : !at.depth ? "no depth target"
+                        : d.count < 3 ? "under 3 indices" : d.indirect ? "indirect" : !corners ? "too many corners" : unfit ? unfit
+                        : !at.depth ? "no depth target"
                         : !temporal_scene_size(at.width, at.height) ? "not scene-sized"
                         : (at.n && at.color[0] && !temporal_scene_format(at.color_format[0])) ? "not the scene's colour format"
                         : !temporal_capture_on() ? "capture off" : nullptr;
@@ -12354,14 +12381,15 @@ static void motion_capture_after(VkCommandBuffer cmd, const Program& p, const Nv
             logf("vk: upscaler: motion capture: program %016llx not captured: %s (prim %d, %d indices, %ux%u, colour format %d)",
                  (unsigned long long)p.key, why, (int)d.prim, d.count, at.width, at.height, at.n ? (int)at.color_format[0] : -1);
     }
-    if (listed && !stats && d.prim == NVN_DRAW_PRIMITIVE_TRIANGLES && d.count >= 3 &&
+    if (listed && !stats && d.prim == NVN_DRAW_PRIMITIVE_TRIANGLES && d.count >= 3 && corners && !unfit &&
         !d.indirect && at.depth && temporal_scene_size(at.width, at.height) &&
         (!at.n || !at.color[0] || temporal_scene_format(at.color_format[0])) && temporal_capture_on()) [[unlikely]] {
-        const uint32_t corners = (uint32_t)d.count * (uint32_t)std::max(1, d.instances);
         const uint64_t model = dlss_actor::key(s.vbuf[0].address, d.ibuf, d.count, d.base_vertex, p.key, 0);
         // (a flow-map water: its three UVs captured too, its flow map, foam mask and constants read here, as the draw had them)
         CaptureFlow flow{};
         const bool is_flow = flow_water(p, s, flow);
+        // (the frame's light pictures are of one target: a water drawn into another has no slide)
+        if (is_flow) flow.lit = at.n && at.color[0] && temporal_flow_lit(at.color[0], at.color_level[0], at.color_layer[0]);
         // (a fragment-stage scroll: its UV at Location 6 captured too, its clock and speeds read here, as the draw had them.
         // One that cannot be read is not captured)
         CaptureScroll scroll{};

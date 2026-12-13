@@ -52,9 +52,12 @@ void main() {
     // derivatives for both lookups)
     const vec2 foam_at = uv_foam * pc.foam_scale, foam_off = flow * pc.foam_reach;
     const vec2 fdx = jf[0] * pc.foam_scale, fdy = jf[1] * pc.foam_scale;
-    const float foam = mix(textureGrad(foam_mask, foam_at + foam_off * pc.foam_phase, fdx, fdy).r,
-                           textureGrad(foam_mask, foam_at + foam_off * fract(pc.foam_phase + 0.5), fdx, fdy).r,
-                           abs(pc.foam_phase - 0.5) * 2.0);
+    // (no foam layer, pc.foam_scale 0: the mask's binding holds a stand-in, and it is not read)
+    const float foam = pc.foam_scale != 0.0
+                           ? mix(textureGrad(foam_mask, foam_at + foam_off * pc.foam_phase, fdx, fdy).r,
+                                 textureGrad(foam_mask, foam_at + foam_off * fract(pc.foam_phase + 0.5), fdx, fdy).r,
+                                 abs(pc.foam_phase - 0.5) * 2.0)
+                           : 0.0;
     const uint scene = floatBitsToUint(texelFetch(scene_depth, ivec2(gl_FragCoord.xy), 0).r);
     const uint here = floatBitsToUint(gl_FragCoord.z);
     if ((here > scene && here - scene > pc.tolerance) || before.w <= 1e-6) discard;

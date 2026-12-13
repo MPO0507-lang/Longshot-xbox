@@ -195,3 +195,15 @@ TEST_CASE("the actor redraw takes the influences the game takes, not every slot 
     CHECK((read < count && count < bones && bones < kept));
     CHECK(src_has(chain, "dlss_actor::slots_taken(k.formats, k.sets, set)"));
 }
+
+TEST_CASE("the bone-count cache is keyed by the model and the influences its draw takes") {
+    using namespace dlss_actor;
+    const uint64_t model = 0x1234567800ull;
+    const uint32_t layout = 0;   // (every slot read)
+    CHECK(bones_key(model, with_taken(layout, 7)) != bones_key(model, with_taken(layout, 8)));
+    CHECK(bones_key(model, with_taken(layout, 7)) != bones_key(model, layout));   // (a draw whose count was not read)
+    CHECK(bones_key(model, with_taken(layout, 7)) == bones_key(model, with_taken(layout, 7)));
+    CHECK(bones_key(model, layout) != bones_key(model + 0x100, layout));
+    const std::string chain = read_repo_file("gpu/vk/vk_temporal.cpp");
+    CHECK(src_has(chain, "mb = s.model_bones.emplace(counted, bones_used(taken)).first;"));
+}

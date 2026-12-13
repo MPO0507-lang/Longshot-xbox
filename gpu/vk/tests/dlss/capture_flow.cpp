@@ -8,6 +8,7 @@
 #include "check.h"
 #include "source_text.h"
 #include "capture_push.h"
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -18,6 +19,8 @@
 #include "cut/capture_flow_phase_step.inc"
 #include "cut/capture_flow_light_ready.inc"
 #include "cut/capture_taken_already.inc"
+#include "cut/capture_stale.inc"
+#include "cut/capture_corners.inc"
 #include "cut/capture_flow_push.inc"
 ;
 
@@ -116,7 +119,12 @@ TEST_CASE("the light rule: the slide by the surface's share of the light, none w
     // the chain: the ramp, and no slide at all when the pictures are not this frame's (the shader then reads neither)
     CHECK(src_has(chain, "constexpr float kFlowShareLo = 0.45f, kFlowShareHi = 0.55f;"));
     CHECK(src_has(chain, "f.push.share_lo = kFlowShareLo, f.push.share_hi = kFlowShareHi;"));
-    CHECK(src_has(chain, "if (!light) f.push.k = f.push.foam_k = 0.0f, f.push.share_lo = f.push.share_hi = 0.0f;"));
+    CHECK(src_has(chain, "if (!light || !c.fl.lit) f.push.k = f.push.foam_k = 0.0f, f.push.share_lo = f.push.share_hi = 0.0f;"));
+    // a water drawn into another target than the pictures' has no slide; the pictures are read only for a draw that has one
+    CHECK(src_has(read_repo_file("gpu/vk/vk_draw.cpp"), "if (is_flow) flow.lit = at.n && at.color[0] && temporal_flow_lit(at.color[0], at.color_level[0], at.color_layer[0]);"));
+    CHECK(src_has(chain, "const bool read = f.push.share_hi > 0.0f;"));
+    // the copy is a linear blit: asked of the device for the target's format before it is recorded
+    CHECK(src_at(chain, "!flow_light_blit(color->format) ?") < src_at(chain, "vkCmdBlitImage(cmd, color->image, color->layout, to.image"));
     // the two pictures are of one target, the second only after the first of the same frame
     CHECK(src_has(chain, "if (s.flow_under_frame != texture_frame_no() || !s.flow_tex || s.flow_gen != texture_destroy_generation()) return;"));
     CHECK(src_has(chain, "if (flow_light_keep(cmd, s.flow_over, s.flow_tex, s.flow_level, s.flow_layer)) s.flow_over_frame = s.flow_under_frame;"));
@@ -145,4 +153,56 @@ TEST_CASE("a second upscale in one frame leaves the frame's captures what the ne
     const std::string chain = read_repo_file("gpu/vk/vk_temporal.cpp");
     CHECK(src_at(chain, "if (capture_taken_already(s.captures.empty(), s.captures_then.arena, s.captures_then.frame, texture_frame_no())) return 0;") <
           src_at(chain, "now.captures = std::move(s.captures);"));
+}
+
+TEST_CASE("captures of a frame with no upscale are not drawn as a later frame's") {
+    // (frame 6 captured and did not upscale; frame 7 has no listed draw, so nothing dropped them before its upscale)
+    CHECK(capture_stale(true, 6, 7));
+    CHECK_FALSE(capture_stale(true, 7, 7));    // (this frame's)
+    CHECK_FALSE(capture_stale(false, 6, 7));   // (none wait)
+    const std::string chain = read_repo_file("gpu/vk/vk_temporal.cpp");
+    CHECK(src_at(chain, "if (capture_stale(!s.captures.empty(), s.captures_frame, texture_frame_no()))") <
+          src_at(chain, "now.captures = std::move(s.captures);"));
+}
+
+TEST_CASE("a capture holds whole triangles for each instance, and no more corners than its room") {
+    CHECK(capture_corners(654, 1) == 654u);
+    CHECK(capture_corners(6, 3) == 18u);
+    // (transform feedback leaves an incomplete triangle out, and the next instance's corners follow at once)
+    CHECK(capture_corners(5, 2) == 6u);
+    CHECK(capture_corners(2, 4) == 0u);
+    CHECK(capture_corners(3, 0) == 3u);
+    // (a product past 32 bits is not a small number of corners)
+    CHECK(capture_corners(3 << 20, 1 << 12) == 0u);
+    CHECK(capture_corners(3, 1431655766) == 0u);   // (3 x that is 2^32 + 2: 2 in 32 bits)
+    CHECK(capture_corners(1 << 20, 1) == 1048575u);
+    CHECK(capture_corners((1 << 20) + 3, 1) == 0u);
+}
+
+TEST_CASE("the capture does not need ray tracing: transform feedback is asked for and loaded apart from it") {
+    const std::string scene = read_repo_file("gpu/vk/vk_rt_scene.cpp");
+    const std::string ext = src_block(scene, "void scene_device_extensions(");
+    CHECK(src_at(ext, "VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME") < src_at(ext, "if (const char* e = getenv(\"RX_VK_RT\"); e && atoi(e) == 0) return;"));
+    const std::string feat = src_block(scene, "void scene_device_features(void**& tail) {");
+    CHECK(src_at(feat, "if (xfb_asked) *tail = &f_xfb") < src_at(feat, "if (!asked) return;"));
+    const std::string made = src_block(scene, "void scene_device_made() {");
+    CHECK(src_at(made, "xfb_ok = xfb_bind && xfb_begin && xfb_end;") < src_at(made, "if (!asked) return;"));
+    // (the captures are read by their buffer's address)
+    CHECK(src_has(made, "if (xfb_asked && f_xfb.transformFeedback && dev.vk12.bufferDeviceAddress) {"));
+    // a listed program translated in this run keeps its vertex stage with ray tracing off too
+    const std::string kept = src_block(scene, "void scene_program_translated(");
+    CHECK(src_has(kept, "if (!tracing && !listed) return;"));
+    CHECK(src_has(read_repo_file("gpu/vk/vk_progcache.cpp"), "\n    rt::scene_program_translated(p, spirv);\n"));
+}
+
+TEST_CASE("the capture's pass is ordered after actor motion's, and only fit programs are drawn again") {
+    const std::string chain = read_repo_file("gpu/vk/vk_temporal.cpp");
+    const std::string pass = src_block(chain, "int capture_motion(VkCommandBuffer cmd");
+    CHECK(src_at(pass, "VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);") < src_at(pass, "vkCmdBeginRendering(cmd, &ri);"));
+    const std::string draw = read_repo_file("gpu/vk/vk_draw.cpp");
+    const std::string unfit = src_block(draw, "static const char* capture_stages_unfit(const Program& p) {");
+    CHECK(src_has(unfit, "if (st.nvn_stage >= 2 && st.nvn_stage <= 4) return"));
+    CHECK(src_has(unfit, "for (const auto& d : st.info.storage_buffers_descriptors)"));
+    CHECK(src_has(unfit, "for (const auto& d : st.info.image_descriptors)"));
+    CHECK(src_has(draw, "d.count >= 3 && corners && !unfit &&"));
 }

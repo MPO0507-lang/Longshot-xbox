@@ -2823,6 +2823,17 @@ void debug_counters_log(State& S) {
 
 // ---- vk_main.cpp's hooks ------------------------------------------------------------------------------------------------
 void scene_device_extensions(std::vector<const char*>& want, const std::vector<VkExtensionProperties>& all) {
+    // (transform feedback first, apart from ray tracing: the cascades' capture, RX_VK_RT_XFB, and the falling leaves',
+    // leaf_program, want it with ray tracing, and (longshot, #1449) the temporal chain's motion capture wants it on a
+    // device with no ray tracing and with RX_VK_RT=0 as well: vk_temporal.h temporal_capture_take)
+    for (const auto& e : all)
+        if (!strcmp(e.extensionName, VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME)) {
+            bool listed = false;
+            for (const char* w : want) listed |= !strcmp(w, VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME);
+            if (!listed) want.push_back(VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME);
+            xfb_asked = true;
+            break;
+        }
     // (asked whenever the device has them and RX_VK_RT does not say 0: the rows change while the game runs, and the extensions
     // are chosen once, with the device)
     if (const char* e = getenv("RX_VK_RT"); e && atoi(e) == 0) return;
@@ -2849,15 +2860,6 @@ void scene_device_extensions(std::vector<const char*>& want, const std::vector<V
                 omm_asked = true;
                 break;
             }
-    // (asked for the cascades' capture, RX_VK_RT_XFB, and for the falling leaves', leaf_program)
-    for (const auto& e : all)
-        if (!strcmp(e.extensionName, VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME)) {
-            bool listed = false;
-            for (const char* w : want) listed |= !strcmp(w, VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME);
-            if (!listed) want.push_back(VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME);
-            xfb_asked = true;
-            break;
-        }
     if (env_int("RX_VK_RT_FETCH", 1) != 0)
         for (const auto& e : all)
             if (!strcmp(e.extensionName, VK_KHR_RAY_TRACING_POSITION_FETCH_EXTENSION_NAME)) {
@@ -2868,15 +2870,16 @@ void scene_device_extensions(std::vector<const char*>& want, const std::vector<V
 }
 
 void scene_device_features(void**& tail) {
+    if (xfb_asked) *tail = &f_xfb, tail = (void**)&f_xfb.pNext;   // (apart from ray tracing: scene_device_extensions)
     if (!asked) return;
     *tail = &f_as, tail = &f_as.pNext;
     *tail = &f_rq, tail = &f_rq.pNext;
     if (omm_asked) *tail = &f_omm, tail = (void**)&f_omm.pNext;
     if (fetch_asked) *tail = &f_fetch, tail = (void**)&f_fetch.pNext;
-    if (xfb_asked) *tail = &f_xfb, tail = (void**)&f_xfb.pNext;
 }
 
 void scene_device_features_checked() {
+    f_xfb.geometryStreams = VK_FALSE;   // (apart from ray tracing; only the one stream is used)
     if (!asked) return;
     // (only the builds on the device and the queries are used)
     f_as.accelerationStructureCaptureReplay = VK_FALSE;
@@ -2884,12 +2887,19 @@ void scene_device_features_checked() {
     f_as.accelerationStructureHostCommands = VK_FALSE;
     f_as.descriptorBindingAccelerationStructureUpdateAfterBind = VK_FALSE;
     f_omm.micromapCaptureReplay = VK_FALSE, f_omm.micromapHostCommands = VK_FALSE;
-    f_xfb.geometryStreams = VK_FALSE;
 }
 
 void scene_device_made() {
-    if (!asked) return;
 #define RT_LOAD(var, name) var = (PFN_##name)vkGetDeviceProcAddr(dev.device, #name)
+    // (transform feedback apart from ray tracing: scene_device_extensions. The captures are read by their buffer's
+    // address, so it is counted as there only with bufferDeviceAddress)
+    if (xfb_asked && f_xfb.transformFeedback && dev.vk12.bufferDeviceAddress) {
+        RT_LOAD(xfb_bind, vkCmdBindTransformFeedbackBuffersEXT);
+        RT_LOAD(xfb_begin, vkCmdBeginTransformFeedbackEXT);
+        RT_LOAD(xfb_end, vkCmdEndTransformFeedbackEXT);
+        xfb_ok = xfb_bind && xfb_begin && xfb_end;
+    }
+    if (!asked) return;
     RT_LOAD(as_create, vkCreateAccelerationStructureKHR);
     RT_LOAD(as_destroy, vkDestroyAccelerationStructureKHR);
     RT_LOAD(as_sizes, vkGetAccelerationStructureBuildSizesKHR);
@@ -2903,12 +2913,6 @@ void scene_device_made() {
         omm_ok = mm_create && mm_destroy && mm_build && mm_sizes;
     }
     fetch_ok = fetch_asked && f_fetch.rayTracingPositionFetch;
-    if (xfb_asked && f_xfb.transformFeedback) {
-        RT_LOAD(xfb_bind, vkCmdBindTransformFeedbackBuffersEXT);
-        RT_LOAD(xfb_begin, vkCmdBeginTransformFeedbackEXT);
-        RT_LOAD(xfb_end, vkCmdEndTransformFeedbackEXT);
-        xfb_ok = xfb_bind && xfb_begin && xfb_end;
-    }
 #undef RT_LOAD
     VkPhysicalDeviceAccelerationStructurePropertiesKHR ap{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR};
     VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
@@ -4838,14 +4842,17 @@ bool scene_xfb_wanted(const Program& p) {
 
 void scene_program_translated(const Program& p, const std::vector<std::vector<uint32_t>>& spirv) {
     if (!xfb_ok || p.mesh || p.fallback || p.compute || spirv.size() != p.stages.size()) return;
+    // (called for every translated program, with ray tracing off too: then only the motion capture's programs are kept)
+    const bool tracing = on(), listed = temporal_capture_program(p.key);
+    if (!tracing && !listed) return;
     for (size_t k = 0; k < p.stages.size(); k++) {
         const Stage& stage = p.stages[k];
         // (the family xfb_note takes: a vertex stage with the particles' camera block; and (longshot, #1449) the programs the
         // temporal chain's motion capture lists: a program translated in this run is not in the program cache's file, so
         // without its stage kept here its capture never had a module)
         if (stage.nvn_stage != 0) continue;
-        const bool particles = (stage.info.constant_buffer_mask & (1u << 13)) && stage.info.constant_buffer_used_sizes[13] >= 192;
-        if (!particles && !temporal_capture_program(p.key)) continue;
+        const bool particles = tracing && (stage.info.constant_buffer_mask & (1u << 13)) && stage.info.constant_buffer_used_sizes[13] >= 192;
+        if (!particles && !listed) continue;
         constexpr size_t kXfbFresh = 512;
         State& S = st();
         std::lock_guard lk(S.xfb_mu);

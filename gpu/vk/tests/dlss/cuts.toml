@@ -351,6 +351,32 @@ replace = [
   ["return none_waiting && kept_arena >= 0 && kept_frame == frame;", "return none_waiting && kept_arena >= 0;"],
 ]
 
+[capture_stale]
+source = "gpu/vk/vk_temporal.cpp"
+block = "static bool capture_stale("
+
+[[capture_stale.mutant]]
+name = "captures of an earlier frame drawn as this frame's"
+replace = [
+  ["return waiting && taken_frame != frame;", "return false;"],
+]
+
+[capture_corners]
+source = "gpu/vk/vk_draw.cpp"
+block = "static uint32_t capture_corners("
+
+[[capture_corners.mutant]]
+name = "an incomplete triangle counted: the next instance's corners are read from the wrong place"
+replace = [
+  ["(count > 0 ? count / 3 * 3 : 0)", "(count > 0 ? count : 0)"],
+]
+
+[[capture_corners.mutant]]
+name = "the count multiplied in 32 bits"
+replace = [
+  ["const uint64_t corners = (uint64_t)(count > 0 ? count / 3 * 3 : 0) * (uint64_t)std::max(1, instances);", "const uint64_t corners = (uint32_t)((uint32_t)(count > 0 ? count / 3 * 3 : 0) * (uint32_t)std::max(1, instances));"],
+]
+
 [capture_flow_light_ready]
 source = "gpu/vk/vk_temporal.cpp"
 block = "static bool flow_light_ready("

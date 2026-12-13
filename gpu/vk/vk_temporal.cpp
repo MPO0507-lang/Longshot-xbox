@@ -340,7 +340,7 @@ struct State {
         float place[3]{};              // (dlss_actor::place_of)
     };
     std::unordered_map<uint64_t, Pose> poses;
-    std::unordered_map<uint64_t, uint32_t> model_bones;   // (by model: the bones its vertices use, 0 when unreadable)
+    std::unordered_map<uint64_t, uint32_t> model_bones;   // (by model and influences taken, dlss_actor::bones_key: the bones its vertices use, 0 when unreadable)
     struct PoseBuffer {
         VkBuffer buffer = VK_NULL_HANDLE;
         VmaAllocation memory = nullptr;
@@ -1180,6 +1180,11 @@ bool make_capture_arenas(State& s) {
     return true;
 }
 
+/// Whether the captures that wait were taken in another frame than `frame` (its upscale did not run): not this frame's
+static bool capture_stale(bool waiting, uint64_t taken_frame, uint64_t frame) {
+    return waiting && taken_frame != frame;
+}
+
 /// Whether the frame's captures were moved to the kept frame already (a second upscale in the frame `frame`): none are
 /// waiting, and the kept ones are this frame's
 static bool capture_taken_already(bool none_waiting, int kept_arena, uint64_t kept_frame, uint64_t frame) {
@@ -1193,6 +1198,10 @@ static bool capture_taken_already(bool none_waiting, int kept_arena, uint64_t ke
 /// are kept for the next. With the chain's lock held, after actor_motion. Returns the draws drawn
 int capture_motion(VkCommandBuffer cmd, const Camera& cam, uint32_t rw, uint32_t rh, VkImageView dview, bool history, uint64_t last) {
     State& s = st();
+    // (captures of an earlier frame that no upscale took: temporal_capture_take drops them at the frame's first listed
+    // draw, and a frame with no listed draw has none. Kept, they would be drawn as this frame's)
+    if (capture_stale(!s.captures.empty(), s.captures_frame, texture_frame_no()))
+        s.capture_stale += s.captures.size(), s.captures.clear(), s.arena_used = 0;
     if (s.captures.empty() && s.captures_then.arena < 0) return 0;
     // (the engine's second evaluation of one frame, after one that failed: the frame's captures were taken at the first.
     // They stay what the next frame pairs with; taken again here they would be an empty frame, and two frames would
@@ -1280,7 +1289,7 @@ int capture_motion(VkCommandBuffer cmd, const Camera& cam, uint32_t rw, uint32_t
             // (the light rule: the slide by the surface's share of the pixel's light, over the ramp. Without both pictures
             // of this frame the slide is not written; the shader then reads neither)
             f.push.share_lo = kFlowShareLo, f.push.share_hi = kFlowShareHi;
-            if (!light) f.push.k = f.push.foam_k = 0.0f, f.push.share_lo = f.push.share_hi = 0.0f;
+            if (!light || !c.fl.lit) f.push.k = f.push.foam_k = 0.0f, f.push.share_lo = f.push.share_hi = 0.0f;
             flows.push_back(f);
             continue;
         }
@@ -1305,6 +1314,10 @@ int capture_motion(VkCommandBuffer cmd, const Camera& cam, uint32_t rw, uint32_t
     flush_mapped(u.memory, dlss_actor::kHeadWords * 4);
     stage_barrier(cmd, VK_PIPELINE_STAGE_2_TRANSFORM_FEEDBACK_BIT_EXT, VK_ACCESS_2_TRANSFORM_FEEDBACK_WRITE_BIT_EXT,
                   VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT);   // (the captures written)
+    // (the motion image: actor motion's pass drew into it just before, and this pass loads it and draws over it)
+    stage_barrier(cmd, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                  VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                  VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
     VkRenderingAttachmentInfo ca{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
     ca.imageView = s.motion.view, ca.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
     ca.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, ca.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
@@ -1337,8 +1350,9 @@ int capture_motion(VkCommandBuffer cmd, const Camera& cam, uint32_t rw, uint32_t
             fw[3].dstBinding = 3, fw[3].descriptorCount = 1, fw[3].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
             fw[3].pImageInfo = &f.foam;
             // (the light's two pictures; not this frame's: the flow map stands in at their bindings, unread)
-            const VkDescriptorImageInfo under = light ? VkDescriptorImageInfo{s.linear, s.flow_under.view, VK_IMAGE_LAYOUT_GENERAL} : f.map;
-            const VkDescriptorImageInfo over = light ? VkDescriptorImageInfo{s.linear, s.flow_over.view, VK_IMAGE_LAYOUT_GENERAL} : f.map;
+            const bool read = f.push.share_hi > 0.0f;   // (this frame's pictures, of this draw's target)
+            const VkDescriptorImageInfo under = read ? VkDescriptorImageInfo{s.linear, s.flow_under.view, VK_IMAGE_LAYOUT_GENERAL} : f.map;
+            const VkDescriptorImageInfo over = read ? VkDescriptorImageInfo{s.linear, s.flow_over.view, VK_IMAGE_LAYOUT_GENERAL} : f.map;
             fw[4].dstBinding = 4, fw[4].descriptorCount = 1, fw[4].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
             fw[4].pImageInfo = &under;
             fw[5].dstBinding = 5, fw[5].descriptorCount = 1, fw[5].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
@@ -1895,10 +1909,13 @@ void temporal_note_skinned_draw(const SkinnedDraw& k) {
         take();
         std::lock_guard lk(s.mu, std::adopt_lock);
         // (only the bones its vertices use are taken: a palette holds up to 280, a model uses a few dozen)
-        auto mb = s.model_bones.find(model);
+        // (by the model and the influences this draw takes: bones_used counts those slots, and another draw of the
+        // model that takes more of them, or one whose block was not read, uses more bones)
+        const uint64_t counted = dlss_actor::bones_key(model, taken.formats);
+        auto mb = s.model_bones.find(counted);
         if (mb == s.model_bones.end()) {
             if (s.model_bones.size() > 4096) s.model_bones.clear();
-            mb = s.model_bones.emplace(model, bones_used(taken)).first;
+            mb = s.model_bones.emplace(counted, bones_used(taken)).first;
         }
         nbones = (uint32_t)std::min<uint64_t>(mb->second, std::min<uint64_t>(k.bones_size / 48, 280));
         if (!nbones) return spent();
@@ -2000,12 +2017,28 @@ bool temporal_capture_program(uint64_t program) {
     return false;
 }
 
+/// Whether the device blits `from` into the light's pictures (RGBA16F) with a linear filter: asked once a format
+static bool flow_light_blit(VkFormat from) {
+    static std::mutex mu;
+    static std::unordered_map<int, bool> known;
+    std::lock_guard lk(mu);
+    if (const auto it = known.find((int)from); it != known.end()) return it->second;
+    VkFormatProperties fs{}, fd{};
+    vkGetPhysicalDeviceFormatProperties(dev.physical, from, &fs);
+    vkGetPhysicalDeviceFormatProperties(dev.physical, VK_FORMAT_R16G16B16A16_SFLOAT, &fd);
+    const bool ok = (fs.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_SRC_BIT) &&
+                    (fs.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) &&
+                    (fd.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_DST_BIT);
+    return known[(int)from] = ok;
+}
+
 /// A flow-map water's light: the scene's colour (a level and layer of the game's target) into one of the two pictures, a
 /// quarter of its size (s.mu held; outside a pass). False: not kept (said once a reason)
 static bool flow_light_keep(VkCommandBuffer cmd, Image& to, Texture* color, uint32_t level, uint32_t layer) {
     const char* why = !color || !color->image ? "no colour target" : !temporal_scene_format(color->format) ? "not the scene's colour format"
                     : color->samples != VK_SAMPLE_COUNT_1_BIT ? "a multisampled target"
                     : !(color->usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) ? "its target cannot be copied from"
+                    : !flow_light_blit(color->format) ? "the device does not blit its target's format with a linear filter"
                     : level >= color->levels || layer >= color->layers ? "no such level or layer" : nullptr;
     const uint32_t w = why ? 1u : std::max(1u, color->width >> level), h = why ? 1u : std::max(1u, color->height >> level);
     const uint32_t tw = std::max(1u, w / 4), th = std::max(1u, h / 4);
@@ -2045,6 +2078,12 @@ bool temporal_flow_under(VkCommandBuffer cmd, Texture* color, uint32_t level, ui
         said = true, logf("vk: upscaler: motion capture: a flow-map water's light is kept (%ux%u of the scene's %ux%u)",
                           s.flow_under.width, s.flow_under.height, color->width, color->height);
     return true;
+}
+
+bool temporal_flow_lit(const Texture* color, uint32_t level, uint32_t layer) {
+    State& s = st();
+    std::lock_guard lk(s.mu);
+    return s.flow_under_frame == texture_frame_no() && s.flow_tex == color && s.flow_level == level && s.flow_layer == layer;
 }
 
 void temporal_flow_over(VkCommandBuffer cmd) {
