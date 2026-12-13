@@ -308,8 +308,8 @@ export type ContentSchedule = {
 };
 /** Where a talk's node goes on: another node's id; left out, the talk ends there. */
 type ContentTalkNext = string;
-/** What a talk asks, one thing: a bool flag (`flag`), an item in the pouch (`has`, at least `count`), rupees (at least
- *  `rupees`), the hours of the game's clock (`hours: [20, 6]`, whole hours 0 to 23), Link a child (`child: true`), or the toss of a coin
+/** What a talk asks, one thing: a bool flag (`flag`), an item in the pouch (`has`, at least `count`; a bottle is not one), rupees (at least
+ *  `rupees`), the hours of the game's clock (`hours: [20, 6]`, whole hours 0 to 23, the first included and the second not), Link a child (`child: true`), or the toss of a coin
  *  (`chance: true`). */
 export type ContentTalkIf =
   | { readonly flag: string } | { readonly has: string; readonly count?: number } | { readonly rupees: number }
@@ -333,7 +333,7 @@ export type ContentTalkNode =
   | { /** An animation of the character's (`finish`: the talk waits for its end). One its animations lack is said in
        *  the log's `content:` lines. */
       readonly play: string; readonly finish?: boolean; readonly next?: ContentTalkNext }
-  | { /** Seconds waited. */ readonly wait: number; readonly next?: ContentTalkNext }
+  | { /** Seconds waited, counted in the game's frames (60 to a second). */ readonly wait: number; readonly next?: ContentTalkNext }
   | { /** One of the game's own event flows run from an entry point, with its params: at most 16, a whole number in 32
        *  bits, a text up to 255 bytes. */
       readonly call: { readonly flow: string; readonly entry: string;

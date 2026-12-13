@@ -798,14 +798,14 @@ node is **one** thing:
 | Node | What |
 |---|---|
 | `say` | a text, in your languages ([control tags](#control-tags) too); `animation`: what the character does meanwhile. With `choices`, 2 to 4 answers, each with its `text` and where it leads (`to`) |
-| `if` | a question, and where its two answers lead (`then`, `else`): `{ flag }` (a bool flag: the game's, or yours `":Id"`), `{ has, count? }` (an item in the pouch), `{ rupees }` (at least so many), `{ hours: [20, 6] }` (the game's clock, whole hours 0 to 23), `{ child: true }`, `{ chance: true }` (a coin) |
+| `if` | a question, and where its two answers lead (`then`, `else`): `{ flag }` (a bool flag: the game's, or yours `":Id"`), `{ has, count? }` (an item in the pouch; a bottle is not one, the game keeps bottles apart), `{ rupees }` (at least so many), `{ hours: [20, 6] }` (the game's clock, whole hours 0 to 23: from the first up to, not including, the second, so `[h, h]` is never yes), `{ child: true }`, `{ chance: true }` (a coin) |
 | `set` | a bool flag set, or cleared with `value: false` |
 | `add` | `value` added to an int flag |
 | `give` | an item, with the scene of getting it: the game's, or your `item()`'s |
-| `take` | an item out of the pouch (`count`: 1 when left out) |
+| `take` | an item out of the pouch (`count`: 1 when left out; not a bottle, as for `has`) |
 | `rupees` | given (above 0) or taken (below 0) |
 | `play` | an animation of the character's own; `finish: true`: the talk waits for it. One its animations lack (a text's `animation` too) is said in the log's `content:` lines |
-| `wait` | seconds |
+| `wait` | seconds, which the game counts in its frames, 60 to a second: longer at a lower frame rate |
 | `call` | one of the game's own event flows from an entry point: `{ flow, entry, params? }`, at most 16 params (whole numbers in 32 bits, texts up to 255 bytes) |
 
 `near` is a text over its head as Link comes near. `greet: false` leaves out the turn to each other a talk starts with.

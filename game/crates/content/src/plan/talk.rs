@@ -604,7 +604,8 @@ pub(super) fn flow(c: &Content, e: &Decl) -> Flow {
             ];
             events.push(cast.action("Npc_EventStarter", "EventPlayAS", p, next));
         } else if let Some(seconds) = node.get("wait").and_then(Json::as_f64) {
-            let p = vec![flag("IsWaitEnd", true), int("Frames", (seconds * 30.0).round())];
+            // (the game's frames, 60 to a second: a wait of 2 at 30 lasted about 1 s in the game)
+            let p = vec![flag("IsWaitEnd", true), int("Frames", (seconds * 60.0).round())];
             events.push(cast.action("EventSystemActor", "EventWait", p, next));
         } else {
             let call = node.get(CALL).unwrap_or(&Json::Null);
