@@ -119,11 +119,18 @@ typedef struct {
     uint64_t flight;    /* (the flight cheat's packed stick and climb, nn_hid.c flight_input; 0 without it) */
     uint64_t axes;      /* (the free camera cheat's packed sticks, free_camera_axes) */
     int32_t height;     /* (the free camera's height: R up, L down) */
+    int32_t pause_cancel;   /* on disk: 1 after the pad. Playback may also deliver a skipped cancel before it. */
+    int32_t reorder;   /* Ctrl+Space held, independent of the player's normal Space binding */
 } MoviePad;
+
+/* A repeated read shares the first read's menu decision even when the pad on tape is unchanged
+   across several frames. The tape always holds the pad before menu routing. */
+enum { MOVIE_MERGE, MOVIE_PLAY_PAD, MOVIE_REPEAT_PAD };
+enum { MOVIE_CANCEL_BEFORE = 2 };   /* delivery only, never stored on tape */
 
 static inline int movie_pad_same(const MoviePad *a, const MoviePad *b) {
     return a->bits == b->bits && !memcmp(a->stick, b->stick, sizeof a->stick) && a->flight == b->flight &&
-           a->axes == b->axes && a->height == b->height;
+           a->axes == b->axes && a->height == b->height && a->pause_cancel == b->pause_cancel && a->reorder == b->reorder;
 }
 
 /* (NpadButton bits 0..15 as host/nn_hid.c's B_ names them; others as b<n>) */
@@ -150,8 +157,9 @@ static inline int movie_pad_line(char *out, size_t cap, uint32_t f, uint32_t fra
         snprintf(cheats, sizeof cheats, ",\"fl\":\"0x%llx\",\"fc\":\"0x%llx\",\"fh\":%d", (unsigned long long)p->flight,
                  (unsigned long long)p->axes, (int)p->height);
     const int n = snprintf(out, cap, "{\"f\":%u,\"cmd\":\"pad\",\"frames\":%u,\"bits\":\"0x%llx\",\"buttons\":\"%s\",\"lx\":%d,"
-                           "\"ly\":%d,\"rx\":%d,\"ry\":%d%s}\n", f, frames, (unsigned long long)p->bits, names, (int)p->stick[0],
-                           (int)p->stick[1], (int)p->stick[2], (int)p->stick[3], cheats);
+                           "\"ly\":%d,\"rx\":%d,\"ry\":%d%s%s%s}\n", f, frames, (unsigned long long)p->bits, names, (int)p->stick[0],
+                           (int)p->stick[1], (int)p->stick[2], (int)p->stick[3], cheats, p->pause_cancel ? ",\"cancel\":1" : "",
+                           p->reorder ? ",\"reorder\":1" : "");
     return n > 0 && (size_t)n < cap ? n : 0;
 }
 
@@ -197,7 +205,7 @@ typedef struct {
 static inline int movie_rec_step(MovieRun *r, uint32_t f, const MoviePad *p, MovieRun *done) {
     if (r->open && f >= r->f && f - r->f >= r->frames) {
         const uint32_t elapsed = f - r->f;
-        if (elapsed < MOVIE_RUN_MAX && movie_pad_same(&r->pad, p)) {
+        if (elapsed < MOVIE_RUN_MAX && !p->pause_cancel && movie_pad_same(&r->pad, p)) {
             r->frames = elapsed + 1;
             return 0;
         }
@@ -207,6 +215,21 @@ static inline int movie_rec_step(MovieRun *r, uint32_t f, const MoviePad *p, Mov
     if (ended) *done = *r;
     r->pad = *p, r->f = f, r->frames = 1, r->open = 1;
     return ended;
+}
+
+/* An editor owns Back outside the pad merge. Attach its cancellation to the latest
+   sampled frame, splitting off the unchanged prefix of an open run when necessary. */
+static inline int movie_rec_cancel(MovieRun *r, MovieRun *prefix) {
+    if (!r->open || r->pad.pause_cancel) return 0;
+    const int split = r->frames > 1;
+    if (split) {
+        *prefix = *r;
+        prefix->frames--;
+        r->f += prefix->frames;
+        r->frames = 1;
+    }
+    r->pad.pause_cancel = 1;
+    return split;
 }
 
 /* ---- the game's frames: their reads, run-length ---- */
@@ -672,6 +695,14 @@ static inline int movie_parse_line(MovieTape *t, const char *line) {
         movie_json_hex(line, "fl", &e.pad.flight);
         movie_json_hex(line, "fc", &e.pad.axes);
         if (movie_json_long(line, "fh", &h)) e.pad.height = (int32_t)(h < -1 ? -1 : h > 1 ? 1 : h);
+        if (movie_json_at(line, "cancel")) {
+            if (!movie_long_in(line, "cancel", 0, 1, &h)) return -1;
+            e.pad.pause_cancel = (int32_t)h;
+        }
+        if (movie_json_at(line, "reorder")) {
+            if (!movie_long_in(line, "reorder", 0, 1, &h)) return -1;
+            e.pad.reorder = (int32_t)h;
+        }
         if (t->ne && e.f < t->e[t->ne - 1].f + t->e[t->ne - 1].frames) return -1;   /* (runs in order, not overlapping) */
         if (!movie_push((void **)&t->e, &t->ne, &t->cap_e, sizeof e, &e)) return -1;
         if (e.f + e.frames > t->end) t->end = e.f + e.frames;
@@ -799,13 +830,24 @@ static inline int movie_parse_line(MovieTape *t, const char *line) {
     return 1;
 }
 
+/* Look between distinct reads before advancing the tape cursor. Several cancels
+   with no intervening pad have the same effect as one on the active editor. */
+static inline int movie_missed_cancel(const MovieTape *t, int64_t previous, uint32_t next) {
+    if (previous < 0 || previous >= (int64_t)next - 1) return 0;
+    for (size_t i = t->cursor; i < t->ne && t->e[i].f < next; i++)
+        if (t->e[i].f > previous && t->e[i].pad.pause_cancel) return 1;
+    return 0;
+}
+
 /* frame f's pad (frames come in order: a cursor); 0 once f is past the recording's end */
 static inline int movie_tape_pad(MovieTape *t, uint32_t f, MoviePad *out) {
     if (f >= t->end) return 0;
     if (t->cursor >= t->ne || t->e[t->cursor].f > f) t->cursor = 0;
     while (t->cursor < t->ne && t->e[t->cursor].f + t->e[t->cursor].frames <= f) t->cursor++;
-    if (t->cursor < t->ne && t->e[t->cursor].f <= f) *out = t->e[t->cursor].pad;
-    else memset(out, 0, sizeof *out);   /* (a gap: a neutral pad) */
+    if (t->cursor < t->ne && t->e[t->cursor].f <= f) {
+        *out = t->e[t->cursor].pad;
+        if (f != t->e[t->cursor].f) out->pause_cancel = 0;
+    } else memset(out, 0, sizeof *out);   /* (a gap: a neutral pad) */
     return 1;
 }
 

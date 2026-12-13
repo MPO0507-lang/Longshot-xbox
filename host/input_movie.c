@@ -559,16 +559,18 @@ static uint32_t movie_play_next(uint32_t next, double clock) {
         hos_log("input: playback waits at frame %u for its load to end (the recording's anchor %u)", at, S.anchors);
         return at;
     }
+    /* A hitch across the end must still deliver a final capture cancellation. */
+    if (next >= S.tape.end && S.tape.end && movie_missed_cancel(&S.tape, S.pad_frame, next))
+        return S.tape.end - 1;
     return next;
 }
 
 /* ---- the controller (nn_hid.c npad_states) ---- */
 
-/* Before each read of controller No.1: 0 when the read is to be made (the merge runs, and recording, hos_input_movie_end
-   takes its pad as the frame's); 1 when *given is the read's pad: a replay's (the recording's for this frame), or
-   recording, the frame's pad taken at its first read. */
+/* MOVIE_MERGE runs the normal merge, offered to hos_input_movie_end. Otherwise *given is
+   the raw pad for a fresh playback frame or a repeat of this frame in either mode. */
 int hos_input_movie_begin(MoviePad *given) {
-    if (movie_mode_now() == MOVIE_OFF) return 0;   /* (a player's game: no lock, no guest read) */
+    if (movie_mode_now() == MOVIE_OFF) return MOVIE_MERGE;   /* (a player's game: no lock, no guest read) */
     AcquireSRWLockExclusive(&movie_lock);
     const double clock = movie_clock();
     const int clocked = clock >= 0, new_frame = !clocked || clock != S.last_clock;   /* (no clock: each read a frame) */
@@ -609,24 +611,31 @@ int hos_input_movie_begin(MoviePad *given) {
             }
         }
     }
-    int r = 0;
+    int r = MOVIE_MERGE;
     if (movie_on()) {
         if (movie_mode == MOVIE_PLAY && S.frame >= S.tape.end) {
             S.over = 1;   /* (this read is the player's again: the recording ended with the frame before) */
             movie_summary("over");
             hos_log("input: the player's input from here");
         } else if (movie_mode == MOVIE_PLAY) {
-            if (S.pad_frame != S.frame) {
+            r = S.pad_frame == S.frame ? MOVIE_REPEAT_PAD : MOVIE_PLAY_PAD;
+            if (r == MOVIE_PLAY_PAD) {
+                const int missed = movie_missed_cancel(&S.tape, S.pad_frame, S.frame);
                 movie_tape_pad(&S.tape, S.frame, &S.frame_pad);
                 S.pad_frame = S.frame;
                 MovieRun ended;
-                char line[256];
+                char line[512];
+                /* Re-record the cancellation after the last pad actually delivered.
+                   Only the live handoff needs to distinguish before from after. */
+                if (S.rec && missed && movie_rec_cancel(&S.run, &ended))
+                    movie_write(line, movie_pad_line(line, sizeof line, ended.f, ended.frames, &ended.pad));
                 if (S.rec && movie_rec_step(&S.run, S.frame, &S.frame_pad, &ended))
                     movie_write(line, movie_pad_line(line, sizeof line, ended.f, ended.frames, &ended.pad));
+                if (missed) S.frame_pad.pause_cancel |= MOVIE_CANCEL_BEFORE;
             }
-            *given = S.frame_pad, r = 1;
+            *given = S.frame_pad;
         } else if (S.pad_frame == S.frame) {
-            *given = S.frame_pad, r = 1;   /* (recording: a later read of the frame gets its first read's pad) */
+            *given = S.frame_pad, r = MOVIE_REPEAT_PAD;
         }
         if (!S.over) S.reads++;
     }
@@ -642,9 +651,21 @@ void hos_input_movie_end(const MoviePad *p) {
     if (movie_on() && movie_mode == MOVIE_RECORD && S.pad_frame != S.frame) {
         S.frame_pad = *p, S.pad_frame = S.frame;
         MovieRun ended;
-        char line[256];
+        char line[512];
         if (movie_rec_step(&S.run, S.frame, p, &ended))
             movie_write(line, movie_pad_line(line, sizeof line, ended.f, ended.frames, &ended.pad));
+    }
+    ReleaseSRWLockExclusive(&movie_lock);
+}
+
+/* Only the logical cancel reaches a recording. No text, binding or synthetic game Back. */
+void hos_input_movie_pause_cancel(void) {
+    if (__atomic_load_n(&movie_mode, __ATOMIC_ACQUIRE) != MOVIE_RECORD) return;
+    AcquireSRWLockExclusive(&movie_lock);
+    MovieRun prefix;
+    if (movie_mode == MOVIE_RECORD && movie_on() && movie_rec_cancel(&S.run, &prefix)) {
+        char line[512];
+        movie_write(line, movie_pad_line(line, sizeof line, prefix.f, prefix.frames, &prefix.pad));
     }
     ReleaseSRWLockExclusive(&movie_lock);
 }

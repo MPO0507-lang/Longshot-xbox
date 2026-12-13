@@ -144,7 +144,9 @@ static int two_reads(int frames) {
         const int reads = fr == extra ? 3 : 2;
         for (int j = 0; j < reads; j++) {
             MoviePad given;
-            const int played = hos_input_movie_begin(&given);
+            const int read = hos_input_movie_begin(&given);
+            const int played = read != MOVIE_MERGE;
+            if (played && (read == MOVIE_REPEAT_PAD) != (j > 0)) return 1;
             MoviePad p;
             memset(&p, 0, sizeof p);
             p.bits = (uint64_t)((scramble ? 0x8000 : 0) + 0x100 * fr + j);
@@ -214,7 +216,7 @@ int movie_glue_main(int argc, char **argv) {
                    hos_input_play_start(getenv("RUNPLAY"), getenv("RUNSYNC") ? atoi(getenv("RUNSYNC")) : 1, 1.0f));
         if (fr == rec_stop && getenv("RUNREC")) hos_input_record_stop();
         MoviePad given;
-        const int played = hos_input_movie_begin(&given);
+        const int played = hos_input_movie_begin(&given) != MOVIE_MERGE;
         MoviePad p;
         memset(&p, 0, sizeof p);
         p.bits = scramble ? 0x8000 : fr >= 30 && fr < 40 ? 1 : fr >= 100 ? 2 : 0;

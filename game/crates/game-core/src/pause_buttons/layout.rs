@@ -39,7 +39,14 @@ pub const FIRST_PANE: usize = PANES.len();
 /// The added panes' (and their parts') names, a slot each.
 pub const NAMES: [&str; SLOTS] = ["Pa_Button_05", "Pa_Button_06"];
 
+/// One native transform and fade for all the caption templates recycled by the tab viewport.
+pub(crate) const TAB_ROW: &str = "N_ModTabs_00";
+/// This covers the 48:9 canvas at minimum tab width.
+pub(crate) static TAB_NAMES: std::sync::LazyLock<[String; 64]> =
+    std::sync::LazyLock::new(|| std::array::from_fn(|i| format!("Pa_ModTab_{i:02}")));
+
 const PANE_SIZE: usize = 0x44;
+const PANE_PARENT: usize = 0x28;
 const PANE_Y: usize = 0x20;
 const PANE_END: usize = 0x34;
 const PANE_FLAGS: usize = 0x38;
@@ -137,30 +144,71 @@ pub fn add_slots(layout: &[u8], base: u64) -> Option<Vec<u8>> {
         return None;
     }
     let panes = dict(layout, PANE_DICT, base)?;
-    let parts = dict(layout, PART_DICT, base)?;
     if panes.n != PANES.len() || (0..panes.n).any(|i| panes.name(layout, i) != Some(PANES[i].as_bytes())) {
         return None;
     }
-    let last = parts.n.checked_sub(1)?;
-    if parts.name(layout, last) != Some(b"Pa_Button_04".as_slice()) {
+    let last_pane = PANES.len() - 1;
+    let y4 = f32_at(layout, panes.item(layout, last_pane)? + PANE_Y)?;
+    let step = y4 - f32_at(layout, panes.item(layout, last_pane - 1)? + PANE_Y)?;
+    add_parts(layout, base, last_pane, &NAMES, step, &[0, 1, 2], None)
+}
+
+/// Add reusable captions by cloning the stock System caption within the native header.
+pub(crate) fn add_tabs(layout: &[u8], base: u64) -> Option<Vec<u8>> {
+    if size_of(layout)? != layout.len() {
         return None;
     }
-    let last_pane = PANES.len() - 1;
-    let pane4 = panes.item(layout, last_pane)?;
-    let pane3 = panes.item(layout, last_pane - 1)?;
+    let panes = dict(layout, PANE_DICT, base)?;
+    let original = (0..panes.n).find(|&i| panes.name(layout, i) == Some(b"Pa_Category_03"))?;
+    let row = u32_at(layout, panes.item(layout, original)? + PANE_PARENT)? as usize;
+    if row >= original || !panes.name(layout, row)?.starts_with(b"N_") {
+        return None;
+    }
+    let mut parent = row;
+    let mut ancestors = Vec::new();
+    while parent < original {
+        let record = panes.item(layout, parent)?;
+        if u32_at(layout, record + PANE_END)? as usize == panes.n {
+            ancestors.push(parent);
+        }
+        let next = u32_at(layout, record + PANE_PARENT)? as usize;
+        if next >= parent {
+            break;
+        }
+        parent = next;
+    }
+    // Inserting children inside the native row would renumber unrelated panes. Append a copy
+    // of its group instead, keeping the complete row contiguous in the layout's traversal order.
+    add_parts(layout, base, original, &*TAB_NAMES, 0.0, &ancestors, Some((TAB_ROW, row)))
+}
+
+fn add_parts(
+    layout: &[u8],
+    base: u64,
+    template: usize,
+    names: &[impl AsRef<str>],
+    step: f32,
+    ancestors: &[usize],
+    group: Option<(&str, usize)>,
+) -> Option<Vec<u8>> {
+    let panes = dict(layout, PANE_DICT, base)?;
+    let parts = dict(layout, PART_DICT, base)?;
+    let pane4 = panes.item(layout, template)?;
     let y4 = f32_at(layout, pane4 + PANE_Y)?;
-    let step = y4 - f32_at(layout, pane3 + PANE_Y)?;
-    let part4 = parts.item(layout, last)?;
-    // (the part's record runs to the next thing after it: the next part's, or 0xa0 bytes when none follows)
+    let part_index = (u32_at(layout, pane4 + PANE_PART)? >> 16) as usize;
+    let part4 = parts.item(layout, part_index)?;
     let part_end = (0..parts.n)
         .filter_map(|i| parts.item(layout, i))
         .filter(|&v| v > part4)
         .min()
         .unwrap_or(part4 + 0xa0)
         .min(layout.len());
-    if u32_at(layout, part4 + PART_PANE)? as usize != last_pane {
+    if parts.name(layout, part_index)? != panes.name(layout, template)?
+        || u32_at(layout, part4 + PART_PANE)? as usize != template
+    {
         return None;
     }
+    let mut parent = u32::try_from(*ancestors.iter().max()?).ok()?;
     let record4 = layout.get(pane4..pane4 + PANE_SIZE)?;
     let part_record = layout.get(part4..part_end)?;
 
@@ -168,16 +216,30 @@ pub fn add_slots(layout: &[u8], base: u64) -> Option<Vec<u8>> {
     // (per table: names, items, hashes; the hashes' entries are 0, so the lookup compares names)
     let mut pane_adds: [Vec<usize>; 3] = Default::default();
     let mut part_adds: [Vec<usize>; 3] = Default::default();
-    let old_index = format!("{last_pane}\0");
-    for (slot, name) in NAMES.iter().enumerate() {
-        let pane_index = FIRST_PANE + slot;
+    let first = panes.n + usize::from(group.is_some());
+    let end = u32::try_from(first + names.len()).ok()?;
+    if let Some((name, row)) = group {
+        let at = panes.item(layout, row)?;
+        let mut pane = layout.get(at..at + PANE_SIZE)?.to_vec();
+        put_u32(&mut pane, PANE_PARENT, parent)?;
+        put_u32(&mut pane, PANE_END, end)?;
+        pane[PANE_FLAGS] &= !1;
+        pane_adds[0].push(append(&mut out, &[name.as_bytes(), b"\0"].concat(), 1));
+        pane_adds[1].push(append(&mut out, &pane, 4));
+        pane_adds[2].push(0);
+        parent = u32::try_from(panes.n).ok()?;
+    }
+    let old_index = format!("{template}\0");
+    for (slot, name) in names.iter().enumerate() {
+        let pane_index = first + slot;
         let part_index = parts.n + slot;
-        let name_at = append(&mut out, &[name.as_bytes(), b"\0"].concat(), 1);
+        let name_at = append(&mut out, &[name.as_ref().as_bytes(), b"\0"].concat(), 1);
         let index_at = append(&mut out, format!("{pane_index}\0").as_bytes(), 1);
 
         let mut pane = record4.to_vec();
         let y = y4 + step * (slot + 1) as f32;
         put_u32(&mut pane, PANE_Y, y.to_bits())?;
+        put_u32(&mut pane, PANE_PARENT, parent)?;
         put_u32(&mut pane, PANE_END, u32::try_from(pane_index + 1).ok()?)?;
         pane[PANE_FLAGS] &= !1;
         put_u32(&mut pane, PANE_PART, (u32::try_from(part_index).ok()? << 16) | 0xffff)?;
@@ -214,14 +276,15 @@ pub fn add_slots(layout: &[u8], base: u64) -> Option<Vec<u8>> {
             let at = append(&mut out, &table, 8);
             put_ptr(&mut out, d.at + 8 * k, at, base)?;
         }
-        put_u32(&mut out, d.at + 24, u32::try_from(d.n + SLOTS).ok()?)?;
+        put_u32(&mut out, d.at + 24, u32::try_from(d.n + adds[0].len()).ok()?)?;
     }
     // (the panes whose subtree ran to the end hold the new ones too)
-    for i in 0..PANES.len() {
+    for &i in ancestors {
         let end_at = panes.item(layout, i)? + PANE_END;
-        if i < 3 && u32_at(layout, end_at)? as usize == PANES.len() {
-            put_u32(&mut out, end_at, u32::try_from(PANES.len() + SLOTS).ok()?)?;
+        if u32_at(layout, end_at)? as usize != panes.n {
+            return None;
         }
+        put_u32(&mut out, end_at, end)?;
     }
     let size = u32::try_from(out.len()).ok()?;
     put_u32(&mut out, FILE_SIZE, size)?;
@@ -277,6 +340,41 @@ pub(crate) fn synthetic() -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pause_tab_copies_share_one_row_without_moving_the_original_parts() {
+        let mut old = synthetic();
+        let original = PANES.len() - 1;
+        let panes = dict(&old, PANE_DICT, 0).unwrap();
+        let parts = dict(&old, PART_DICT, 0).unwrap();
+        let category = append(&mut old, b"Pa_Category_03\0", 1);
+        put_ptr(&mut old, panes.tables[0] + original * 8, category, 0).unwrap();
+        put_ptr(&mut old, parts.tables[0], category, 0).unwrap();
+        let row = panes.item(&old, 4).unwrap();
+        let source = panes.item(&old, original).unwrap();
+        put_u32(&mut old, source + PANE_PARENT, 4).unwrap();
+        put_u32(&mut old, row + PANE_PARENT, 2).unwrap();
+        let size = old.len() as u32;
+        put_u32(&mut old, FILE_SIZE, size).unwrap();
+
+        let new = add_tabs(&old, 0).unwrap();
+        let total = panes.n + 1 + TAB_NAMES.len();
+        assert_eq!(u32_at(&new, panes.at + 24), Some(total as u32));
+        assert_eq!(u32_at(&new, parts.at + 24), Some((parts.n + TAB_NAMES.len()) as u32));
+        assert_eq!(old[source..source + PANE_SIZE], new[source..source + PANE_SIZE]);
+        let item = |dict: &Dict, i| ptr_at(&new, ptr_at(&new, dict.at + 8, 0).unwrap() + 8 * i, 0).unwrap();
+        let group = item(&panes, panes.n);
+        assert_eq!(u32_at(&new, group + PANE_PARENT), Some(2));
+        assert_eq!(u32_at(&new, group + PANE_END), Some(total as u32));
+        for i in 0..TAB_NAMES.len() {
+            let index = panes.n + 1 + i;
+            let pane = item(&panes, index);
+            assert_eq!(u32_at(&new, pane + PANE_PARENT), Some(panes.n as u32));
+            assert_eq!(u32_at(&new, pane + PANE_END), Some((index + 1) as u32));
+            assert_eq!(new[pane + PANE_FLAGS] & 1, 0);
+            assert_eq!(u32_at(&new, item(&parts, parts.n + i) + PART_PANE), Some(index as u32));
+        }
+    }
 
     #[test]
     fn two_hidden_slots_follow_the_last_button() {

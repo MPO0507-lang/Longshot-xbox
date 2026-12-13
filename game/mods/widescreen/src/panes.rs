@@ -130,14 +130,24 @@ impl PaneMem for GameMem {
     }
 }
 
-/// What the HUD screen being updated on this thread says of the map ([`crate::screen`]): which map draws, and the
-/// minimap's custom transform.
+/// Placement specific to the screen being updated on this thread ([`crate::screen`]).
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Scope {
     /// The map that draws (Unscoped outside the map screen's update).
     pub map: MapMode,
     /// The minimap's transform (identity when not placed).
     pub minimap: HudTransform,
+    /// Width fit for this pause screen's projection, which can outlive a change of HUD layout.
+    pub pause_fit: Option<f32>,
+}
+
+impl Scope {
+    /// Half the height visible to pause art when the menu fits inside a taller picture.
+    pub(crate) fn pause_half_height(self) -> Option<f32> {
+        let fit = self.pause_fit?;
+        let ratio = crate::picture::ratio();
+        (ratio > 0.0 && ratio < crate::layout::SIXTEEN_NINE).then_some(crate::layout::CANVAS_HALF_Y * fit)
+    }
 }
 
 impl Ui {
@@ -275,7 +285,8 @@ impl Ui {
         };
         n.y0 = n.y1 - h;
         // (made from a parent moved out: already moved with it)
-        let side = if pushed != 0.0 {
+        let registered_tab = n.class.rule == Rule::Spread && game_core::menus::pause_pages::tab_highlights_active();
+        let side = if pushed != 0.0 || registered_tab {
             0.0
         } else if n.live_map_anchor() {
             shape.ex
@@ -333,18 +344,19 @@ impl Ui {
         // (the dungeon's map on the map page: fitted again it was drawn r / (16:9) smaller than the markers the game
         // places over it, off their rooms on 16:10 and narrower, Longshot #2069)
         let fitted_inside = map_page && n.class.fitted_inside;
+        let fit = scope.pause_fit.unwrap_or(shape.fit);
         if parent == 0
             && (!n.class.hud || map_page)
             && !fitted_inside
             && !whole
             && n.class.lkind != LayoutKind::Held
-            && shape.fit != 1.0
+            && fit != 1.0
         {
             // (a menu's root on a narrower screen: smaller to fit its width, about the canvas's middle; what is in it
             // is made from it)
-            mem.scale_transform(pane, 9, shape.fit);
-            mem.set_x(pane, mem.x(pane) * shape.fit);
-            mem.set_y(pane, mem.y(pane) * shape.fit);
+            mem.scale_transform(pane, 9, fit);
+            mem.set_x(pane, mem.x(pane) * fit);
+            mem.set_y(pane, mem.y(pane) * fit);
         }
         if n.wide != 1.0 && n.wide > 0.0 && n.kind == TYPE_CAPTURE {
             // (a capture is not drawn by the size's function: its across axis, wider or narrower)
@@ -365,7 +377,9 @@ impl Ui {
         }
         // (a list: widened as it is placed)
         let own_width = n.in_menu && n.wide > 1.0 && (n.kind == TYPE_HOST || n.kind == TYPE_SCISSOR);
-        let wide = (n.wide != 1.0 && n.wide > 0.0 && !own_width).then_some(n.wide);
+        let shared_highlight =
+            n.class.rule == Rule::PauseHighlight && game_core::menus::pause_pages::tab_highlights_active();
+        let wide = (n.wide != 1.0 && n.wide > 0.0 && !own_width && !shared_highlight).then_some(n.wide);
         let tall = (n.tall != 1.0 && n.tall > 0.0).then_some(n.tall);
         (wide, tall)
     }
@@ -1250,7 +1264,7 @@ mod tests {
                     let from_parent = down.get(&parent).copied().unwrap_or(0.0);
                     mem.set_x(pane, X + x_from_parent);
                     mem.set_y(pane, y + from_parent);
-                    ui.placed(mem, pane, parent, Scope { map: mode, minimap: IDENTITY });
+                    ui.placed(mem, pane, parent, Scope { map: mode, minimap: IDENTITY, ..Scope::default() });
                     across.insert(pane, mem.get(pane).x - X);
                     down.insert(pane, mem.get(pane).y - y);
                 }

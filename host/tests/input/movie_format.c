@@ -33,6 +33,10 @@ static void sparse_pad_reads(void) {
     held.stick[2] = 10000;
     MoviePad released = held;
     released.bits = 0;
+    released.reorder = 1;
+    MoviePad plain = released;
+    plain.reorder = 0;
+    CHECK(!movie_pad_same(&released, &plain));
     CHECK(movie_parse_line(&t, "{\"format\":\"" MOVIE_FORMAT "\",\"fps\":60}") > 0);
     for (uint32_t f = 0; f <= 16; f += 4) {
         const MoviePad *sample = f < 12 ? &held : f < 16 ? &released : &neutral;
@@ -49,6 +53,33 @@ static void sparse_pad_reads(void) {
     CHECK(movie_rec_step(&long_hold, MOVIE_RUN_MAX + 4, &held, &done));
     CHECK(done.f == 0 && done.frames == MOVIE_RUN_MAX + 4 && movie_pad_same(&done.pad, &held));
     CHECK(long_hold.f == MOVIE_RUN_MAX + 4 && long_hold.frames == 1);
+
+    /* A cancellation is a single UI command even when a sparse sample spans several ticks. */
+    MovieRun edits = {0};
+    MovieTape captures = {0};
+    CHECK(movie_parse_line(&captures, "{\"format\":\"" MOVIE_FORMAT "\",\"fps\":60}") > 0);
+    CHECK(!movie_rec_step(&edits, 0, &neutral, &done));
+    CHECK(!movie_rec_step(&edits, 1, &neutral, &done));
+    CHECK(movie_rec_cancel(&edits, &done));
+    append_pad_run(&captures, &done);
+    CHECK(movie_rec_step(&edits, 4, &neutral, &done));
+    append_pad_run(&captures, &done);
+    append_pad_run(&captures, &edits);
+    for (uint32_t f = 0; f <= 4; f++) {
+        CHECK(movie_tape_pad(&captures, f, &got));
+        CHECK(got.bits == 0 && got.pause_cancel == (f == 1));
+    }
+    /* A skipped cancellation must precede the next pad, even when the clock
+       steps past the entire run. Repeats and ordinary reads never add it. */
+    CHECK(movie_tape_pad(&captures, 0, &got));
+    CHECK(!movie_missed_cancel(&captures, 0, 1));
+    CHECK(movie_missed_cancel(&captures, 0, 2));
+    CHECK(movie_missed_cancel(&captures, 0, 4));
+    CHECK(movie_tape_pad(&captures, 2, &got) && !got.pause_cancel);
+    CHECK(!movie_missed_cancel(&captures, 2, 2));
+    CHECK(!movie_missed_cancel(&captures, 2, 4));
+    CHECK(!movie_missed_cancel(&captures, 2, 0));
+    movie_tape_free(&captures);
 }
 
 /* a run-time playback's start pose: put at the first mark MOVIE_POSE_PUTS times, then still for MOVIE_POSE_STILL updates;

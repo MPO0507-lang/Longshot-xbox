@@ -452,6 +452,8 @@ extern volatile uint64_t hos_hid_given;
 int hos_input_movie_active(void);
 /* 1 while a recording is played (started, not over). */
 int hos_input_movie_playing(void);
+/* Record one Back handled by a pause page's editor or binding listener. */
+void hos_input_movie_pause_cancel(void);
 /* The Debug tools' action to take at Link's update, given the live one (0 none); `*dropped` 1 when a playback took
    the live one away. */
 int hos_input_movie_action(int live, int *dropped);
@@ -593,6 +595,9 @@ extern volatile int hos_dynres_runs;
 extern volatile uint32_t hos_fixed_scale_bits;
 /* The 3D's resolution object (`f_831f3200`'s, whose +0xe5c is the 3D's scale), as `render.fixedScaleFlags` saw it. */
 extern volatile uint64_t hos_res_module;
+
+/* Mark the native pause header's first NVN draw with the page displayed in this guest frame. */
+void hos_nvn_pause_body_before(uint64_t frame, uint64_t page);
 
 /* ---- the present's and the output preview's C site callbacks (`game_host.h`; host/nvn_native.c, which keeps their
    state, and host/hos_thread.c for the poll's sleep), which the core installs as the engine's

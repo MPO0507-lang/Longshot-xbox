@@ -52,6 +52,15 @@ pub fn action(live: i32) -> (i32, bool) {
     }
 }
 
+/// Record a cancellation handled by a pause editor while the game pad was held.
+pub fn pause_cancel() {
+    #[cfg(not(feature = "fake"))]
+    // SAFETY: the recorder guards its own state and takes no pointers.
+    unsafe {
+        crate::ffi::hos_input_movie_pause_cancel();
+    }
+}
+
 /// The action the game took at Link's update, for a recording (0 none).
 pub fn action_taken(action: i32) {
     #[cfg(not(feature = "fake"))]

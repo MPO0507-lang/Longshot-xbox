@@ -37,7 +37,7 @@ HEADER_TEXT = {"format": re.compile(r"^ls-input-recording/2$"), "source": re.com
                "map": re.compile(r"^[0-9A-Za-z_-]{0,48}$"), "age": re.compile(r"^(child|adult|)$"),
                "profile": re.compile(r"^(route|full)$"), "save": re.compile(r"^[a-z0-9-]*$")}
 LINES = {
-    "pad": {"f", "cmd", "frames", "bits", "buttons", "lx", "ly", "rx", "ry", "fl", "fc", "fh"},
+    "pad": {"f", "cmd", "frames", "bits", "buttons", "lx", "ly", "rx", "ry", "fl", "fc", "fh", "cancel", "reorder"},
     "cam": {"f", "cmd", "n", "i", "native", "free", "held", "dyaw", "dpitch"},
     "gyro": {"f", "cmd", "c", "i", "live", "top", "upto"},
     "motion": {"f", "cmd", "n", "dt", "v"},
