@@ -78,6 +78,16 @@ class Routes(unittest.TestCase):
         for fields in ({}, {"f": -1}, {"f": 1.5}, {"f": True}, {"f": 0x80000000}):
             self.assertTrue(routes.check_lines(GOOD + [line(cmd="tab", page="items", **fields)], SAVES))
 
+    def test_tab_frames_must_be_nondecreasing(self):
+        first = line(f=42, cmd="tab", page="items")
+        # Other commands have their own frame order and do not reset the last tab.
+        for between in ([], [line(f=20, cmd="action", a=1005)]):
+            for frame in (41, 42, 43):
+                with self.subTest(between=between, frame=frame):
+                    second = line(f=frame, cmd="tab", page="system")
+                    problems = routes.check_lines(GOOD + [first] + between + [second], SAVES)
+                    self.assertEqual(not problems, frame >= 42, problems)
+
     def test_the_game_writes_no_guest_words_into_a_route(self):
         movie = (ROOT / "host" / "input_movie.c").read_text(encoding="utf-8")
         self.assertIn("if (S.route) v.has_w = 0, v.has_in = 0;", movie)
