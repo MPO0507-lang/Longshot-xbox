@@ -760,9 +760,12 @@ fn a_mark_sets_its_pages_then_its_first_page_s_group_byte() {
     if !(cfg!(target_arch = "x86_64") && cfg!(target_os = "linux")) {
         return;
     }
-    // (both of the lift's paths: without the GPU page bitmap, and with it, every page a GPU page)
-    for mark_bitmap in [false, true] {
-        let opts = Options { polls: false, mark_bitmap, dirty_pages: 4096, ..Options::default() };
+    // (each of the lift's paths: without the GPU page bitmap; with it, every page a GPU page; and the smaller marks
+    // (Slim), which test the first page alone, inline or in their helper)
+    let (marks, off) = (Slim { marks: true, ..Slim::default() }, Slim::default());
+    let calls = Slim { mark_calls: true, ..off };
+    for (n, (mark_bitmap, slim)) in [(false, off), (true, off), (true, marks), (true, calls)].into_iter().enumerate() {
+        let opts = Options { polls: false, mark_bitmap, dirty_pages: 4096, slim, ..Options::default() };
         let mut m = Module::new(opts);
         for (entry, bytes) in [(0x8000_1000u64, 8u32), (0x8000_2000, 4096)] {
             let mut f = Function::new(entry);
@@ -801,13 +804,14 @@ int main(void) {
     if (!(a64_dirty[0xfff] && a64_dirty[4096 + 15] && set() == 2)) return 3;
 #if BITMAP
     /* (the bitmap's gate: a mark of 0x1ff and 0x200 with one of them the GPU's marks both and the first page's group;
-       with neither, nothing) */
+       with neither, nothing. Setting a page sets the one before it too, as host/mark_bitmap.c does, without which the
+       smaller marks would leave out the mark that ends on 0x200) */
     for (int only = 0; only < 3; only++) {
         memset(a64_dirty, 0, sizeof a64_dirty);
         memset(a64_gpu_pages, 0, sizeof a64_gpu_pages);
         if (only < 2) {
             const int page = only == 0 ? 0x1ff : 0x200;
-            a64_gpu_pages[page >> 3] |= (uint8_t)(1u << (page & 7));
+            for (int p = page - SLIM; p <= page; p++) a64_gpu_pages[p >> 3] |= (uint8_t)(1u << (p & 7));
         }
         c.x[0] = 0x1ff800;
         f_80002000(&c);
@@ -817,14 +821,14 @@ int main(void) {
     return 0;
 }
 "#;
-        let dir =
-            std::env::temp_dir().join(format!("longshot-builder-llvm-summary-{}-{mark_bitmap}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("longshot-builder-llvm-summary-{}-{n}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("f.ll"), &text).unwrap();
         std::fs::write(dir.join("h.c"), harness).unwrap();
         let exe = dir.join("t");
         let built = std::process::Command::new(clang)
             .args(["-O1", "-Wno-override-module", "-mcx16", if mark_bitmap { "-DBITMAP=1" } else { "-DBITMAP=0" }])
+            .arg(if slim == off { "-DSLIM=0" } else { "-DSLIM=1" })
             .arg(dir.join("h.c"))
             .arg(dir.join("f.ll"))
             .arg("-o")
@@ -837,10 +841,13 @@ int main(void) {
         assert_eq!(
             ran.and_then(|s| s.code()),
             Some(0),
-            "the marks, then the first page's group's byte, bitmap {mark_bitmap} (exit code: which case)"
+            "the marks, then the first page's group's byte, bitmap {mark_bitmap}, {slim:?} (exit code: which case)"
         );
-        // (the order, which the bytes at the end do not show)
-        summary_stored_last(&text, 4096);
+        // (the order, which the bytes at the end do not show: in each function, or in the marks' one helper)
+        match text.split_once("@lifter.mark(i64 %a, i64 %last)") {
+            Some((_, helper)) => summary_stored_last(&format!("define {helper}"), 4096),
+            None => summary_stored_last(&text, 4096),
+        }
     }
 }
 
@@ -1466,4 +1473,224 @@ fn each_ordered_op_is_written_with_its_ordering() {
         }
         compiles(&text);
     }
+}
+
+/// A function of `blocks` blocks (their edges, reads, writes and calls drawn from `seed`) for the sync's checks.
+fn drawn(seed: u64, blocks: u32) -> Function {
+    let mut state = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+    let mut draw = |n: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state >> 33) % n
+    };
+    let locs = [Loc::X(0), Loc::X(9), Loc::X(19), Loc::Sp, Loc::X(30)];
+    let mut f = Function::new(0x8000_1000);
+    let ids: Vec<BlockId> =
+        std::iter::once(f.start).chain((1..blocks).map(|b| f.add_block(0x8000_1000 + 4 * u64::from(b)))).collect();
+    if draw(4) == 0 {
+        f.entries = vec![f.start, ids[draw(u64::from(blocks)) as usize]];
+    }
+    for &b in &ids {
+        for _ in 0..draw(5) {
+            let loc = locs[draw(locs.len() as u64) as usize];
+            match draw(8) {
+                0..=2 => {
+                    f.push(b, Op::Get(loc));
+                }
+                3..=5 => {
+                    let v = f.push(b, Op::Const { ty: Type::I64, value: 7 });
+                    f.push(b, Op::Set(loc, v));
+                }
+                6 => {
+                    f.push(b, Op::Call { target: 0x8000_2000 });
+                }
+                _ => {
+                    f.push(b, Op::Svc { imm: 1 });
+                }
+            }
+        }
+        let mut edge = || match draw(8) {
+            0 => Edge::new(Dest::Tail(0x8000_3000), false),
+            _ => Edge::new(Dest::Block(ids[draw(u64::from(blocks)) as usize]), false),
+        };
+        let (then, otherwise) = (edge(), edge());
+        let term = match draw(6) {
+            0 => Term::Return,
+            1 => Term::Jump(then),
+            _ => Term::Branch { cond: f.push(b, Op::Const { ty: Type::I1, value: 1 }), then, otherwise },
+        };
+        f.terminate(b, term);
+    }
+    f.verify().unwrap();
+    f
+}
+
+#[test]
+fn the_state_is_whole_wherever_it_is_read_with_the_stores_at_the_joins_and_without() {
+    let (mut edges, mut caught) = (0, 0);
+    for seed in 0..4000 {
+        let f = drawn(seed, 2 + (seed % 9) as u32);
+        for callee_saved in [true, false] {
+            let plain = sync::sync(&f, callee_saved, false);
+            assert!(plain.edges.is_empty());
+            assert_eq!(sync::check(&f, &plain, callee_saved), Ok(()), "{f}");
+            let mut s = sync::sync(&f, callee_saved, true);
+            assert_eq!(sync::check(&f, &s, callee_saved), Ok(()), "{f}");
+            // (without one of them, the check finds the stale place, where a run can reach the way with it written)
+            edges += s.edges.len();
+            for at in s.edges.keys().copied().collect::<Vec<_>>() {
+                let locs = s.edges.remove(&at).unwrap();
+                caught += usize::from(sync::check(&f, &s, callee_saved).is_err());
+                s.edges.insert(at, locs);
+            }
+        }
+    }
+    assert!(edges > 1000, "{edges} ways with stores");
+    assert!(caught > 1000, "{caught} of {edges} found missing");
+}
+
+#[test]
+fn a_location_written_on_one_way_into_a_join_is_stored_on_that_way_and_not_loaded_for_the_other() {
+    // (x9 is written on one side of a diamond between two calls: the other side neither loads nor stores it)
+    let mut f = Function::new(0x8000_1000);
+    let b0 = f.start;
+    let (b1, b2, b3) = (f.add_block(0x8000_1004), f.add_block(0x8000_1008), f.add_block(0x8000_100c));
+    f.push(b0, Op::Call { target: 0x8000_2000 });
+    let z = f.push(b0, Op::Get(Loc::Flag(Flag::Z)));
+    f.terminate(
+        b0,
+        Term::Branch { cond: z, then: Edge::new(Dest::Block(b1), false), otherwise: Edge::new(Dest::Block(b2), false) },
+    );
+    let seven = f.push(b1, Op::Const { ty: Type::I64, value: 7 });
+    f.push(b1, Op::Set(Loc::X(9), seven));
+    f.terminate(b1, Term::Jump(Edge::new(Dest::Block(b3), false)));
+    f.terminate(b2, Term::Jump(Edge::new(Dest::Block(b3), false)));
+    f.push(b3, Op::Call { target: 0x8000_2000 });
+    f.terminate(b3, Term::Return);
+    f.verify().unwrap();
+    let text = |sync: bool| {
+        let mut m = Module::new(Options { slim: Slim { sync, ..Slim::default() }, ..Options::default() });
+        m.add(&f, Runs::default());
+        let text = m.finish();
+        compiles(&text);
+        text
+    };
+    let x9 = |text: &str| text.matches("getelementptr inbounds i8, ptr %c, i64 72\n").count();
+    assert_eq!(x9(&text(false)), 2, "loaded after the first call, stored before the second");
+    let slim = text(true);
+    assert_eq!(x9(&slim), 1, "stored alone:\n{slim}");
+    let way = slim.split("\nb1:").nth(1).unwrap().split("\nb2:").next().unwrap();
+    assert!(way.contains("ptr %c, i64 72\n"), "on its way: {way}");
+}
+
+#[test]
+fn the_smaller_marks_ask_for_the_first_page_alone_and_only_when_asked() {
+    let text = |slim: Slim| {
+        let mut m = Module::new(Options { slim, ..Options::default() });
+        m.add(&sample(), Runs::default());
+        let text = m.finish();
+        compiles(&text);
+        text
+    };
+    let off = text(Slim::default());
+    assert!(!off.contains("lifter.mark") && !off.contains("lifter.poll") && !off.contains("preserve_"), "{off}");
+    let on = text(Slim::ON);
+    let (before, helpers) = on.split_once("define internal preserve_mostcc void @lifter.poll").unwrap();
+    assert_eq!(before.matches("@a64_gpu_pages, i64").count(), 1, "one page's bit:\n{on}");
+    assert!(!before.contains("ptr @a64_dirty, i64"), "no mark inline:\n{on}");
+    assert_eq!(before.matches("call preserve_allcc void @lifter.mark(i64 ").count(), 1, "{on}");
+    assert_eq!(helpers.matches("ptr @a64_dirty, i64").count(), 3, "two pages and the group:\n{on}");
+    // (no helper that calls or computes keeps the vectors: LLVM clears the upper halves it gave back)
+    assert_eq!(on.matches("preserve_allcc").count(), 2, "the mark's call and its definition alone:\n{on}");
+    let calls = text(Slim { mark_calls: true, ..Slim::default() });
+    assert!(!calls.split_once("@lifter.mark(i64 %a, i64 %last)").unwrap().0.contains("@a64_gpu_pages, i64"), "{calls}");
+    // (a timing build without the bitmap has the marks as they were)
+    let mut m = Module::new(Options { mark_bitmap: false, slim: Slim::ON, ..Options::default() });
+    m.add(&sample(), Runs::default());
+    assert!(!m.finish().contains("lifter.mark"));
+}
+
+#[test]
+fn what_lives_across_a_poll_and_a_mark_keeps_its_value() {
+    // (the helpers' conventions, as compiled for a CPU with 256-bit registers: general registers and whole vectors live
+    // across a mark and a poll whose host function writes every register it may. With both helpers keeping every
+    // register (`preserve_allcc`), the vectors' upper halves come back zero: LLVM's vzeroupper)
+    let Some(clang) = clang() else { return };
+    if !cfg!(all(target_arch = "x86_64", target_os = "linux")) {
+        return;
+    }
+    #[cfg(target_arch = "x86_64")]
+    if !std::arch::is_x86_feature_detected!("avx2") {
+        return;
+    }
+    let mut m = Module::new(Options { slim: Slim::ON, dirty_pages: 4096, ..Options::default() });
+    m.add(&sample(), Runs::default());
+    let text = m.finish()
+        + r#"
+define <4 x i64> @across(ptr %p, i64 %a, i64 %b, i64 %c, i64 %d, <4 x i64> %x, <4 x i64> %y) #0 {
+  %x1 = add <4 x i64> %x, %y
+  %y1 = xor <4 x i64> %x, %y
+  %a1 = add i64 %a, %b
+  %c1 = xor i64 %c, %d
+  call preserve_allcc void @lifter.mark(i64 %a, i64 7)
+  call preserve_mostcc void @lifter.poll(ptr %p)
+  %s = add i64 %a1, %c1
+  %i = insertelement <4 x i64> zeroinitializer, i64 %s, i64 3
+  %x2 = add <4 x i64> %x1, %y1
+  %r = add <4 x i64> %x2, %i
+  ret <4 x i64> %r
+}
+"#;
+    let harness = r#"
+#include <stdint.h>
+typedef long long v4 __attribute__((vector_size(32)));
+uint8_t a64_dirty[4096 + 16], a64_gpu_pages[512];
+static int polls;
+void a64_poll_cur(void) {
+    polls++;
+    __asm__ volatile("vpcmpeqd %%ymm0, %%ymm0, %%ymm0\n\tvmovdqa %%ymm0, %%ymm1\n\tvmovdqa %%ymm0, %%ymm2\n\t"
+                     "vmovdqa %%ymm0, %%ymm3\n\tvmovdqa %%ymm0, %%ymm8\n\tvmovdqa %%ymm0, %%ymm15\n\t"
+                     "mov $-1, %%rax\n\tmov %%rax, %%rcx\n\tmov %%rax, %%rdx\n\tmov %%rax, %%rsi\n\tmov %%rax, %%rdi\n\t"
+                     "mov %%rax, %%r8\n\tmov %%rax, %%r9\n\tmov %%rax, %%r10\n\tmov %%rax, %%r11"
+                     ::: "ymm0", "ymm1", "ymm2", "ymm3", "ymm8", "ymm15", "rax", "rcx", "rdx", "rsi", "rdi", "r8", "r9",
+                     "r10", "r11");
+}
+void a64_icall_site(void *c, uint64_t t, uint64_t *s) { (void)c; (void)t; (void)s; }
+void f_80002000(void *c) { (void)c; }
+void f_80003000(void *c) { (void)c; }
+void *a64_lookup(uint64_t a) { (void)a; return 0; }
+v4 across(int *p, uint64_t a, uint64_t b, uint64_t c, uint64_t d, v4 x, v4 y);
+int main(void) {
+    int flag = 1;
+    const v4 x = {1, 2, 3, 4}, y = {50, 60, 70, 80};
+    const v4 r = across(&flag, 0x5008, 7, 9, 32, x, y);
+    const v4 want = (x + y) + (x ^ y) + (v4){0, 0, 0, (0x5008 + 7) + (9 ^ 32)};
+    for (int i = 0; i < 4; i++)
+        if (r[i] != want[i]) return 1 + i;
+    return flag != 0 || polls != 1 || !a64_dirty[5] || !a64_dirty[4096] ? 9 : 0;
+}
+"#;
+    let run = |text: &str, name: &str| {
+        let dir = std::env::temp_dir().join(format!("longshot-builder-llvm-across-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("f.ll"), text).unwrap();
+        std::fs::write(dir.join("h.c"), harness).unwrap();
+        let built = std::process::Command::new(clang)
+            .args(["-O2", "-march=x86-64-v3", "-Wno-override-module"])
+            .arg(dir.join("h.c"))
+            .arg(dir.join("f.ll"))
+            .arg("-o")
+            .arg(dir.join("t"))
+            .output()
+            .unwrap();
+        let ran = built.status.success().then(|| std::process::Command::new(dir.join("t")).status().unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+        ran.and_then(|s| s.code())
+    };
+    assert_eq!(run(&text, "most"), Some(0), "(exit code: which lane, 9 the mark or the poll)");
+    // (the negative control: a poll that says it keeps every register and does not)
+    let broken = text.replace("call preserve_mostcc void @lifter.poll", "call preserve_allcc void @lifter.poll");
+    assert_ne!(run(&broken, "broken"), Some(0), "a poll whose caller trusts it with its vectors");
 }
