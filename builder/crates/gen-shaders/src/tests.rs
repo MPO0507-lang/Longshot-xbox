@@ -114,7 +114,7 @@ fn a_tree_that_cannot_be_written_is_refused_by_name() {
         eprintln!("skipped: this PC writes into a folder of mode 555 (running as root)");
         return;
     }
-    let why = unwritable(&tree).unwrap();
+    let why = unwritable(&tree).unwrap().unwrap();
     assert!(why.contains("gen"), "the reason names the folder it cannot make: {why}");
     assert!(make(&tree, &glslang, &Set::ALL).is_err(), "make fails at the same write");
     assert!(!tree.join("gen").exists(), "it made no gen folder in the tree: {why}");
@@ -513,7 +513,7 @@ fn a_tree_that_is_not_there_is_refused() {
     assert!(e.contains("no tree at"), "{e}");
     let e = make_for_build(&absent, &out, Path::new("glslang"), &Set::ALL).unwrap_err();
     assert!(e.contains("no tree at"), "{e}");
-    assert!(unwritable(&absent).is_some(), "and the asking says so");
+    assert!(unwritable(&absent).is_err_and(|e| e.contains("no tree at")), "and the asking says so");
     assert!(!out.exists(), "nothing was made for a tree that is not there");
 }
 

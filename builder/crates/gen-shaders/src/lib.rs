@@ -434,7 +434,7 @@ fn build_asking(root: &Path, out: &Path, glslang: &Path, sets: &[Set], ask: &Ask
     if sets == Set::ALL && current(&root, &root, &version_line(glslang)?) {
         return Ok(Made { at: root, made: 0, why: None });
     }
-    if let Some(why) = unwritable_asking(&root, ask) {
+    if let Some(why) = unwritable_asking(&root, ask)? {
         let made = make_into(&out, &root, glslang, sets)?;
         return Ok(Made { at: out, made, why: Some(why) });
     }
@@ -453,43 +453,53 @@ pub struct Made {
     pub why: Option<String>,
 }
 
-/// Whether `root` cannot hold its own generated shaders: why, when a folder that a full run writes into cannot be
-/// written there (a read-only checkout: a package manager's store, a packaging container, a test farm's sandbox).
-/// [`make`] fails at the same write; this lets a caller pick [`make_into`] before trying it. Every folder a full run
-/// writes into is asked, not only `gen`, so a tree that can hold its lock but not its renderer's headers is not promised
-/// a run that fails halfway. A partial run writes into fewer of them, and asking after the rest only spends a probe
-/// file. A tree that turns unwritable in between fails as it does without this, and one that turns writable merely gets
-/// its shaders in the other folder, which its builder then refuses until they are made in the tree.
-pub fn unwritable(root: &Path) -> Option<String> {
+/// Whether `root` cannot hold its own generated shaders: why, when a folder that a full run writes into refuses a new
+/// file for want of permission or on a read-only filesystem (a read-only checkout: a package manager's store, a
+/// packaging container, a test farm's sandbox). [`make`] fails at the same write; this lets a caller pick [`make_into`]
+/// before trying it. Every folder a full run writes into is asked, not only `gen`, so a tree that can hold its lock but
+/// not its renderer's headers is not promised a run that fails halfway. A partial run writes into fewer of them, and
+/// asking after the rest only spends a probe file. A tree that turns unwritable in between fails as it does without
+/// this, and one that turns writable merely gets its shaders in the other folder, which its builder then refuses until
+/// they are made in the tree.
+///
+/// Any other answer is an error, said as it is: a full disk, an I/O error, a process out of files, a file standing
+/// where a folder is needed, or a `game/mods` that cannot be listed is a fault to fix, not a tree to build beside.
+pub fn unwritable(root: &Path) -> Result<Option<String>, String> {
     unwritable_asking(root, &probe)
 }
 
 /// How a folder is asked whether it can hold a file: [`probe`], or a test's stand-in.
 type Asking = dyn Fn(&Path) -> std::io::Result<()>;
 
-fn unwritable_asking(root: &Path, ask: &Asking) -> Option<String> {
+fn unwritable_asking(root: &Path, ask: &Asking) -> Result<Option<String>, String> {
     if !root.is_dir() {
-        return Some(said(root, std::io::Error::other("there is no tree here")));
+        return Err(format!("there is no tree at {}", root.display()));
     }
-    // (a listing that cannot be read is not a promise that the tree can hold the shaders: answer unwritable, and let
-    //  the build make them beside the tree instead of guessing)
-    let dirs = match written(root, root) {
-        Ok(dirs) => dirs,
-        Err(why) => return Some(why),
-    };
-    for dir in dirs {
-        if let Err(e) = ask(&dir) {
-            return Some(said(&dir, e));
+    for dir in written(root, root)? {
+        match ask(&dir) {
+            Ok(()) => {}
+            // (only these say the tree cannot hold a file: everything else would fail the same way beside it, or is
+            //  a fault the person building has to see)
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem
+                ) =>
+            {
+                return Ok(Some(said(&dir, e)));
+            }
+            Err(e) => return Err(said(&dir, e)),
         }
     }
-    None
+    Ok(None)
 }
 
 /// Whether one file can be made and given back in the folder `dir` would live in: itself where it is a folder, else the
 /// nearest folder above it that is, which is the one that would have to allow it. Asking this way leaves nothing behind
 /// when the answer is no, and a folder blocked by a file of the same name is refused as the folder that cannot be made.
-/// The probe file is removed when it can be; a folder that will not give it back is answered as writable, because a
-/// program with the file open, or an antivirus on Windows, is not a tree that cannot hold its shaders.
+/// A file standing there instead is an error of its own, never a refusal. The probe file is removed when it can be; a
+/// folder that will not give it back is answered as writable, because a program with the file open, or an antivirus on
+/// Windows, is not a tree that cannot hold its shaders.
 fn probe(dir: &Path) -> std::io::Result<()> {
     let held = holder(dir);
     // (a file where a folder is wanted, at any depth of the path, is not a folder that can be made: the run would
