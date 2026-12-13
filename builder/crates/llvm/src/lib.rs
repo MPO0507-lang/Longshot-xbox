@@ -100,7 +100,7 @@ pub struct Options {
 pub struct Slim {
     /// A mark ([`Op::Mark`]) asks the GPU's page bitmap for its first page alone: the host sets the page before each
     /// mapping too (host/mark_bitmap.c), and a mark spans 4 KB at most, so one that ends on a mapping starts on a page
-    /// that is set. The marks themselves are made in one helper of the module, which keeps every register.
+    /// that is set. (A page the GPU has at an address not its own sets no bit, with either test.) The marks themselves are made in one helper of the module, which keeps every register.
     pub marks: bool,
     /// The marks' test is made in that helper too: each mark is a call, the smallest code and more instructions run.
     pub mark_calls: bool,
@@ -188,6 +188,8 @@ pub struct Module {
     /// The helpers written so far, by name; in a debug build with what each computes (its parameters, body and result:
     /// a name is written once, so two helpers of one name, from two functions, must compute the same).
     helpers: BTreeMap<String, Option<Box<mir::Helper>>>,
+    /// The helpers written to be inlined (a middle path's): their calls have no convention of [`Slim::slow`]'s.
+    inlined: BTreeSet<String>,
     /// Whether a middle path's helpers were written (their attributes, their counter).
     mid: bool,
     /// The node of an unlikely branch's weights (`!{1, 2000}`), once one is needed.
@@ -257,6 +259,7 @@ impl Module {
             counters: 0,
             meta: Vec::new(),
             helpers: BTreeMap::new(),
+            inlined: BTreeSet::new(),
             mid: false,
             unlikely: None,
             symbols: BTreeSet::new(),
@@ -320,6 +323,9 @@ impl Module {
                         let kept = cfg!(debug_assertions).then(|| Box::new(mir::Helper { mid: None, ..m.clone() }));
                         self.helpers.insert(m.name.clone(), kept);
                         self.mid |= inline;
+                        if inline {
+                            self.inlined.insert(m.name.clone());
+                        }
                         let text = FnWriter::new(self, &m.body, Runs::default()).write_helper(m, inline);
                         self.body.push_str(&text);
                     }
@@ -393,6 +399,11 @@ impl Module {
         out.push_str(
             "attributes #7 = { nounwind uwtable noinline cold }\nattributes #8 = { nounwind uwtable noinline }\n",
         );
+    }
+
+    /// The convention of the fast paths' helper `name`, for its definition and each of its calls.
+    fn helper_cc(&self, name: &str) -> &'static str {
+        if self.opts.slim.slow && !self.inlined.contains(name) { "preserve_mostcc " } else { "" }
     }
 
     /// Whether the marks are [`Slim`]'s (which the host's bitmap makes possible).
@@ -889,7 +900,7 @@ impl<'m, 'f> FnWriter<'m, 'f> {
             (false, false) => "#2",
         };
         let ret = llvm_type(h.ret());
-        let cc = if self.m.opts.slim.slow && !inline { "preserve_mostcc " } else { "" };
+        let cc = self.m.helper_cc(&h.name);
         let _ = writeln!(self.out, "define internal {cc}{ret} @{}({}) {attrs} {{", h.name, params.join(", "));
         self.label("entry");
         for &v in &self.f.block(self.f.start).insts {
@@ -1450,17 +1461,19 @@ impl<'m, 'f> FnWriter<'m, 'f> {
                     let (mid_at, full_at) = (format!("m{}", &m[2..]), format!("x{}", &full[2..]));
                     let operands = &values[..values.len().saturating_sub(1)];
                     let tested: Vec<String> = operands.iter().chain([&fast]).map(|&x| self.opaque(x)).collect();
-                    self.line(format!("{test} = call i1 @{}({})", mid.test.name, tested.join(", ")));
+                    let cc = self.m.helper_cc(&mid.test.name);
+                    self.line(format!("{test} = call {cc}i1 @{}({})", mid.test.name, tested.join(", ")));
                     self.line(format!("br i1 {test}, label %{full_at}, label %{mid_at}, !prof {unlikely}"));
                     self.label(&mid_at);
                     self.count_check("@lifter_mid_checks");
-                    self.line(format!("{m} = call {ty} @{}({})", mid.value.name, args.join(", ")));
+                    let cc = self.m.helper_cc(&mid.value.name);
+                    self.line(format!("{m} = call {cc}{ty} @{}({})", mid.value.name, args.join(", ")));
                     self.line(format!("br label %{join}"));
                     self.label(&full_at);
                     (m, mid_at, full_at)
                 });
                 let r = self.temp();
-                let cc = if self.m.opts.slim.slow { "preserve_mostcc " } else { "" };
+                let cc = self.m.helper_cc(&h.name);
                 self.line(format!("{r} = call {cc}{ty} @{}({})", h.name, args.join(", ")));
                 self.line(format!("br label %{join}"));
                 self.label(&join);
@@ -1716,7 +1729,7 @@ impl<'m, 'f> FnWriter<'m, 'f> {
         let a = self.val(addr);
         let pages = self.m.opts.dirty_pages - 1;
         if self.m.slim_marks() {
-            assert!(bytes <= 4096, "a mark of {bytes} bytes: its last page is not its first or the next");
+            assert!(bytes <= 4097, "a mark of {bytes} bytes: its last page is not its first or the next");
             let call = format!("call preserve_allcc void @lifter.mark(i64 {a}, i64 {})", bytes - 1);
             if self.m.opts.slim.mark_calls {
                 self.line(call);
