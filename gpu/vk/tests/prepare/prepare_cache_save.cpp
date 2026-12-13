@@ -24,7 +24,8 @@ bool actor = false;
 bool turf_listed() { return actor; }
 bool want_turf(uint64_t key) { return key == 11; }
 bool seed_is_compute(size_t k) { return k == 1; }
-bool prepare_stopped() { return false; }
+bool stop_on_save = false, stopped = false;
+bool prepare_stopped() { return stopped; }
 std::string precompile_built_path() { return keys_path + ".built"; }
 struct Program { size_t variant; uint64_t key = 11; };
 size_t added_variants = 0, warmed_variants = 0, saved_variants = 0;
@@ -95,6 +96,7 @@ void precompile_run(void (*progress)(size_t, size_t)) { calls.push_back(2), prog
 void pipeline_cache_save(bool force) {
     if (!force) std::exit(2);
     if (actor && precompile_covers_notes()) std::exit(31);
+    stopped = stop_on_save;
     pcache_save_outcome.what = fail_save ? precompile_save::Outcome::kWriteFailed : precompile_save::Outcome::kWritten;
     calls.push_back(3);
 }
@@ -164,10 +166,14 @@ static int run_case(const std::string& c) {   // ("mode level predicts complete"
     if (reuse_seed([](size_t, size_t) {}, false, true)) return 9;
     if (!precompile_covers_notes() || warmed_variants != 4 || saved_variants != 4) return 10;
     if (calls != std::vector<int>{9, 3, 6, 10}) return 11;   // one forced save for all four
-    fail_save = true;
-    warmed_variants = saved_variants = 0;
-    if (reuse_seed([](size_t, size_t) {}, false, true) || precompile_covers_notes() || saved_variants != 4) return 32;
-    fail_save = false;   // without the record the normal precompile must run
+    // None of these refreshes can leave a completion record, even when the file write succeeded.
+    for (bool* fault : {&fail_save, &stop_on_save, &pcache_file_rejected}) {
+        write_file(precompile_built_path(), built, sizeof built);
+        warmed_variants = saved_variants = 0;
+        *fault = true;
+        if (reuse_seed([](size_t, size_t) {}, false, true) || precompile_covers_notes() || saved_variants != 4) return 32;
+        *fault = stopped = false;
+    }
     calls.clear();
     saved_variants = 0;
     if (reuse_seed([](size_t, size_t) {}, false, true) || warmed_variants != 4 || saved_variants != 4) return 12;

@@ -65,6 +65,14 @@ replace = [["if (!moved) {", "if (false) {"]]
 name = "restore the All record after a failed pipeline cache write"
 replace = [["!precompile_save::in_file(pcache_save_outcome)", "false"]]
 
+[[prepare_already.mutant]]
+name = "restore the All record on a stop during save"
+replace = [["prepare_stopped() || pcache_file_rejected", "pcache_file_rejected"]]
+
+[[prepare_already.mutant]]
+name = "restore the All record after the driver rejected its cache"
+replace = [["prepare_stopped() || pcache_file_rejected", "prepare_stopped()"]]
+
 [seed_compute_save]
 source = "gpu/vk/vk_shader.cpp"
 block = "if (variants.insert(t.p->variant).second) {"
