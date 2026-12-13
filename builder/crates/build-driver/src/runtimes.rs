@@ -766,6 +766,13 @@ pub fn d3d12_files(out: &Path) -> Vec<PathBuf> {
     std::iter::once(module).chain(std::iter::once(&MESA_DLL).chain(XEFG_FILES).map(|f| out.join(f.dest))).collect()
 }
 
+/// [`d3d12_files`] a build that fetched `got` leaves in place though it places none of them: Intel's, when one of them
+/// is the player's own ([`take_or_keep`] then takes none), as frame generation needs both libraries.
+pub fn d3d12_stays(got: &Fetched, out: &Path, file: &Path) -> bool {
+    let intels = |p: &Path| XEFG_FILES.iter().any(|f| out.join(f.dest) == p);
+    intels(file) && got.kept.iter().any(|k| intels(&out.join(k)))
+}
+
 /// [`MESA_DLL`] in the cache, as [`cached`] keeps a file; when it is not there, [`MESA_7Z`] (`archive`) is downloaded by
 /// `get` and checked, the DLL taken out of it and checked, and the archive deleted.
 fn mesa_cached(
@@ -2087,6 +2094,12 @@ mod tests {
         assert!(state == D3D12_PLACED && names == ["spirv_to_dxil.dll", "libxess_fg.dll", "libxell.dll"], "{names:?}");
         assert!(got.xefg_sdk.unwrap().join("inc/xess_fg/xefg_swapchain_d3d12.h").is_file());
         assert_eq!(got.pins.len(), 3);
+        // (a player's own frame generation library: Intel's low latency beside it, which it needs, stays too; the rest,
+        // and all of it once none is the player's, goes)
+        let own = Fetched { kept: vec!["libxess_fg.dll".into()], ..Fetched::default() };
+        assert!(d3d12_stays(&own, &out, &out.join("libxell.dll")));
+        assert!(!d3d12_stays(&own, &out, &out.join("spirv_to_dxil.dll")));
+        assert!(!d3d12_stays(&Fetched::default(), &out, &out.join("libxell.dll")));
         // (every one of them goes again with the choice)
         let all = d3d12_files(&out);
         assert!(got.files.iter().all(|f| all.contains(&f.1)) && all.contains(&out.join("longshot_d3d12.dll")));

@@ -598,7 +598,7 @@ impl Host for Player<'_> {
         // chooses over it, host/rx_backend.c)
         if build_driver::shaders::plays_d3d12(program, build_driver::env) {
             c.env("RX_D3D12", "1");
-            if build_driver::shaders::d3d12_prepares_in_play(program, build_driver::env) {
+            if build_driver::shaders::d3d12_prepares_in_play(program, Some(profile), build_driver::env) {
                 c.env("RX_D3D12_PREPARE", "1");
             }
         }

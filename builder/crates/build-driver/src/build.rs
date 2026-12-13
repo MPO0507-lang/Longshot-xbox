@@ -776,7 +776,8 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
     }
     // (the Direct3D 12 back end and its files, those this build has none of: the choice turned off, a file not had)
     if windows {
-        remove.extend(runtimes::d3d12_files(&p.out).into_iter().filter(|d| !files.iter().any(|f| f.1 == *d)));
+        let goes = |d: &PathBuf| !files.iter().any(|f| f.1 == *d) && !runtimes::d3d12_stays(&fetched, &p.out, d);
+        remove.extend(runtimes::d3d12_files(&p.out).into_iter().filter(goes));
     }
     // Only the manifest can authorize removing a loose file from a previous build.
     for (_, dst) in &files {

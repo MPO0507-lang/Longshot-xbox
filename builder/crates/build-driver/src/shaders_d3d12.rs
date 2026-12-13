@@ -3,7 +3,7 @@
 //! prepared for the one it plays on, and one prepared already is not prepared again at each start. It is in the game
 //! folder's `cache/`, as that back end's caches are: they are no part of the shared shader cache folder.
 
-use crate::shaders::{D3D12_MODULE, driver_id};
+use crate::shaders::{D3D12_MODULE, chooses_d3d12, d3d12_driver_id, gpu_settings};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -27,9 +27,15 @@ struct Record {
     files: Vec<(String, u64, u64, String)>,
 }
 
-/// Whether the game folder `folder` has the Direct3D 12 back end, which the game then plays on.
-pub(crate) fn plays(folder: &Path, windows: bool) -> bool {
-    windows && folder.join(D3D12_MODULE).is_file()
+/// Whether the game in `folder` plays on the Direct3D 12 back end: the folder has it, and the environment (`get`) does
+/// not choose Vulkan over it.
+pub(crate) fn plays(folder: &Path, windows: bool, get: &impl Fn(&str) -> Option<String>) -> bool {
+    windows && folder.join(D3D12_MODULE).is_file() && chooses_d3d12(get)
+}
+
+/// The Direct3D drivers and the GPU the game in `folder` would play on with `profile`'s settings.
+fn driver_of(folder: &Path, profile: Option<&Path>, get: &impl Fn(&str) -> Option<String>) -> Option<String> {
+    d3d12_driver_id(|| gpu_settings(folder, profile), get)
 }
 
 /// What the preparation is made from: the back end, Mesa's compiler and the game's shader list.
@@ -71,13 +77,13 @@ fn kept_for(folder: &Path, driver: &str) -> bool {
 
 /// Whether the folder's last preparation still stands: the same back end, compiler, shader list and driver, and its
 /// caches there.
-pub(crate) fn kept(folder: &Path, get: &impl Fn(&str) -> Option<String>) -> bool {
-    driver_id(get).is_some_and(|d| kept_for(folder, &d))
+pub(crate) fn kept(folder: &Path, profile: Option<&Path>, get: &impl Fn(&str) -> Option<String>) -> bool {
+    driver_of(folder, profile, get).is_some_and(|d| kept_for(folder, &d))
 }
 
 /// Whether a build would prepare now: not kept, and not tried for these very inputs and failed.
-pub(crate) fn would_prepare(folder: &Path, get: &impl Fn(&str) -> Option<String>) -> bool {
-    let Some(driver) = driver_id(get) else { return true };
+pub(crate) fn would_prepare(folder: &Path, profile: Option<&Path>, get: &impl Fn(&str) -> Option<String>) -> bool {
+    let Some(driver) = driver_of(folder, profile, get) else { return true };
     if kept_for(folder, &driver) {
         return false;
     }
@@ -87,8 +93,8 @@ pub(crate) fn would_prepare(folder: &Path, get: &impl Fn(&str) -> Option<String>
 
 /// A preparation that got to its end, recorded (best effort: without it the next build prepares again, which only looks
 /// up what is kept).
-pub(crate) fn remember(folder: &Path, get: &impl Fn(&str) -> Option<String>) {
-    if let Some(d) = driver_id(get) {
+pub(crate) fn remember(folder: &Path, profile: Option<&Path>, get: &impl Fn(&str) -> Option<String>) {
+    if let Some(d) = driver_of(folder, profile, get) {
         remember_for(folder, &d);
     }
 }
@@ -106,8 +112,8 @@ pub(crate) fn forget(folder: &Path) {
 }
 
 /// A preparation that failed for these inputs, noted: not tried again at each start.
-pub(crate) fn note_failed(folder: &Path, get: &impl Fn(&str) -> Option<String>) {
-    if let Some(d) = driver_id(get) {
+pub(crate) fn note_failed(folder: &Path, profile: Option<&Path>, get: &impl Fn(&str) -> Option<String>) {
+    if let Some(d) = driver_of(folder, profile, get) {
         note_failed_for(folder, &d);
     }
 }
@@ -140,7 +146,8 @@ mod tests {
     #[test]
     fn a_preparation_is_kept_until_its_back_end_its_driver_or_its_caches_change() {
         let d = folder("d3d12-record");
-        assert!(plays(&d, true) && !plays(&d, false));
+        assert!(plays(&d, true, &|_| None) && !plays(&d, false, &|_| None));
+        assert!(!plays(&d, true, &|k| (k == "RX_D3D12").then(|| "0".into())), "Vulkan chosen: its shaders prepared");
         assert!(!kept_for(&d, "driver 1"), "never prepared: the Vulkan preparation's record says nothing of this one");
         remember_for(&d, "driver 1");
         assert!(kept_for(&d, "driver 1"));

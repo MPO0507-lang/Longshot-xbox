@@ -290,17 +290,24 @@ pub fn has_d3d12(exe: &Path) -> bool {
     exe.parent().is_some_and(|dir| dir.join(D3D12_MODULE).is_file())
 }
 
-/// Whether the builder starts the game program `exe` on the Direct3D 12 back end: it is beside it ([`has_d3d12`]) and no
-/// switch in the environment (`get`) chooses the renderer (`RX_D3D12`, `HOS_D3D12`: 0, Vulkan).
+/// Whether the game program `exe` starts on the Direct3D 12 back end: it is beside it ([`has_d3d12`]) and no switch in
+/// the environment chooses Vulkan ([`chooses_d3d12`]).
 pub fn plays_d3d12(exe: &Path, get: impl Fn(&str) -> Option<String>) -> bool {
-    has_d3d12(exe) && ["RX_D3D12", "HOS_D3D12"].iter().all(|k| get(k).is_none())
+    has_d3d12(exe) && chooses_d3d12(&get)
+}
+
+/// Whether the environment (`get`) leaves the Direct3D 12 back end chosen where a game folder has it: `RX_D3D12`, else
+/// `HOS_D3D12`, unset or 1 (host/rx_backend.c rx_start); anything else is Vulkan.
+pub(crate) fn chooses_d3d12(get: &impl Fn(&str) -> Option<String>) -> bool {
+    get("RX_D3D12").or_else(|| get("HOS_D3D12")).is_none_or(|v| v.starts_with('1'))
 }
 
 /// Whether the game at `exe`, started on the Direct3D 12 back end, is left its shaders' preparation: none that stands
 /// (the preparation off in the profile, or left to the start by the play that found a new driver). Vulkan's prepares by
 /// itself at such a start; this back end does when told (`RX_D3D12_PREPARE=1`, gpu/d3d12/d3d_prepare.cpp).
-pub fn d3d12_prepares_in_play(exe: &Path, get: impl Fn(&str) -> Option<String>) -> bool {
-    get("RX_D3D12_PREPARE").is_none() && exe.parent().is_some_and(|dir| shaders_d3d12::would_prepare(dir, &get))
+pub fn d3d12_prepares_in_play(exe: &Path, profile: Option<&Path>, get: impl Fn(&str) -> Option<String>) -> bool {
+    get("RX_D3D12_PREPARE").is_none()
+        && exe.parent().is_some_and(|dir| shaders_d3d12::would_prepare(dir, profile, &get))
 }
 
 /// [`prepare`]'s runs under the supervisor, each line of theirs (and the supervisor's) given to `line`, each run's
@@ -421,9 +428,8 @@ fn run_once(
         crate::play::game_profile(&mut cmd, profile);
     }
     cmd.env("LONGSHOT_JOBS", jobs.to_string());
-    if d3d12 {
-        cmd.env("RX_D3D12", "1"); // (host/rx_backend.c rx_prepare_shaders: the Direct3D 12 back end's preparation)
-    }
+    // (host/rx_backend.c rx_prepare_shaders: the back end to prepare, whatever the environment says)
+    cmd.env("RX_D3D12", if d3d12 { "1" } else { "0" });
     if let Some(dir) = shared {
         cmd.env(SHADER_CACHE_VAR, dir);
     }
@@ -518,8 +524,7 @@ pub(crate) fn pipeline_cache_identity(game: &Path, profile: Option<&Path>) -> Op
 }
 
 /// The game's GPU row from settings.toml or an older settings file, and its saved card ID (gpu_choice.h).
-#[cfg(any(windows, test))]
-fn gpu_settings(game: &Path, profile: Option<&Path>) -> (usize, String) {
+pub(crate) fn gpu_settings(game: &Path, profile: Option<&Path>) -> (usize, String) {
     let path = crate::folder::settings_path(profile, game);
     let dir = path.parent().expect("settings folder").to_path_buf();
     let mut menu = 0;
@@ -586,7 +591,6 @@ fn gpu_settings(game: &Path, profile: Option<&Path>) -> (usize, String) {
     (menu, card)
 }
 
-#[cfg(any(windows, test))]
 fn atoi(value: &str) -> i32 {
     let value = value.trim_start_matches([' ', '\t', '\n', '\r', '\x0b', '\x0c']);
     let sign_len = usize::from(value.starts_with(['+', '-']));
@@ -1206,8 +1210,8 @@ pub fn would_prepare(
     if skipped(true, windows, &get).is_some() {
         return false;
     }
-    if shaders_d3d12::plays(folder, windows) {
-        return shaders_d3d12::would_prepare(folder, &get);
+    if shaders_d3d12::plays(folder, windows, &get) {
+        return shaders_d3d12::would_prepare(folder, profile, &get);
     }
     let cache = cache_of(folder, &get);
     match Preparation::check(folder, &cache, profile, windows, level, &get) {
@@ -1236,8 +1240,8 @@ pub fn note_failed(
     level: CompileShaders,
     get: impl Fn(&str) -> Option<String>,
 ) {
-    if shaders_d3d12::plays(folder, windows) {
-        return shaders_d3d12::note_failed(folder, &get);
+    if shaders_d3d12::plays(folder, windows, &get) {
+        return shaders_d3d12::note_failed(folder, profile, &get);
     }
     let cache = cache_of(folder, &get);
     if let Some(p) = Preparation::check(folder, &cache, profile, windows, level, &get) {
@@ -1274,8 +1278,8 @@ pub fn prepare_unless_kept(
     };
     // (a game folder with the Direct3D 12 back end plays on it (longshot-builder's play.rs): its shaders alone, by a
     // record of their own; the Vulkan ones are prepared once the choice is back on Vulkan)
-    if shaders_d3d12::plays(folder, windows) {
-        let kept = shaders_d3d12::kept(folder, &get);
+    if shaders_d3d12::plays(folder, windows, &get) {
+        let kept = shaders_d3d12::kept(folder, profile, &get);
         r.shaders_cached(kept);
         if kept {
             r.stage(Stage::Shaders, D3D12_STEP);
@@ -1286,7 +1290,7 @@ pub fn prepare_unless_kept(
         shaders_d3d12::forget(folder);
         let done = prepare_d3d12(exe, folder, &cache, profile, level, jobs, r);
         if done {
-            shaders_d3d12::remember(folder, &get);
+            shaders_d3d12::remember(folder, profile, &get);
         }
         return done;
     }
@@ -1629,6 +1633,45 @@ fn windows_drivers(
     id
 }
 
+/// [`driver_id`] for the Direct3D 12 back end, which no Vulkan driver says anything of: each adapter's Direct3D driver
+/// and device, and what chooses among them (gpu/d3d12/d3d_device.cpp): `RX_D3D12_ADAPTER`, else the GPU device row,
+/// `row` ([`gpu_settings`]). `None` but on Windows.
+pub(crate) fn d3d12_driver_id(
+    row: impl FnOnce() -> (usize, String),
+    get: &impl Fn(&str) -> Option<String>,
+) -> Option<String> {
+    cfg!(windows).then(|| d3d12_drivers(build_core::machine_registry, row, get))
+}
+
+fn d3d12_drivers(
+    reg: impl Fn(&str) -> (Vec<(String, String)>, Vec<String>),
+    row: impl FnOnce() -> (usize, String),
+    get: &impl Fn(&str) -> Option<String>,
+) -> String {
+    let mut id = String::new();
+    let (_, mut adapters) = reg(WINDOWS_ADAPTERS);
+    adapters.sort();
+    for a in adapters.iter().filter(|a| !a.is_empty() && a.bytes().all(|b| b.is_ascii_digit())) {
+        let (values, _) = reg(&format!(r"{WINDOWS_ADAPTERS}\{a}"));
+        let value = |k: &str| values.iter().find(|v| v.0.eq_ignore_ascii_case(k)).map_or("", |v| v.1.as_str());
+        id.push_str(&format!(
+            "adapter {a} {} {} {} {}\n",
+            value("DriverDesc"),
+            value("MatchingDeviceId"),
+            value("DriverVersion"),
+            value("UserModeDriverName").replace('\n', " ")
+        ));
+    }
+    match get("RX_D3D12_ADAPTER").filter(|w| !w.is_empty()) {
+        Some(want) => id.push_str(&format!("named {want}\n")),
+        None => {
+            let (menu, card) = row();
+            id.push_str(&format!("row {menu} {card}\n"));
+        }
+    }
+    id
+}
+
 /// A driver manifest's line: its path, size and write time, then its library's (`"library_path"`: a path with a folder
 /// in it is the manifest's folder's when relative, as the loader takes it; a bare name is looked for in `search`).
 fn manifest_stamp(manifest: &Path, search: &[PathBuf]) -> String {
@@ -1701,6 +1744,45 @@ mod tests {
         assert!(!has_d3d12(&exe));
         std::fs::write(dir.join(D3D12_MODULE), b"").unwrap();
         assert!(has_d3d12(&exe));
+    }
+
+    #[test]
+    fn the_environment_s_renderer_is_the_one_prepared() {
+        let set = |rx: Option<&str>, hos: Option<&str>| {
+            let (rx, hos) = (rx.map(String::from), hos.map(String::from));
+            chooses_d3d12(&move |k: &str| match k {
+                "RX_D3D12" => rx.clone(),
+                "HOS_D3D12" => hos.clone(),
+                _ => None,
+            })
+        };
+        assert!(set(None, None) && set(Some("1"), None) && set(None, Some("1")) && set(Some("1"), Some("0")));
+        assert!(!set(Some("0"), None) && !set(None, Some("0")) && !set(Some("0"), Some("1")) && !set(Some(""), None));
+    }
+
+    #[test]
+    fn direct3d_12_s_drivers_are_the_adapters_own_and_the_gpu_chosen() {
+        let version = std::cell::Cell::new("32.0.101.8250");
+        // (an adapter with no Vulkan driver counts too)
+        let reg = |path: &str| -> (Vec<(String, String)>, Vec<String>) {
+            match path {
+                WINDOWS_ADAPTERS => (vec![], vec!["0000".into(), "Configuration".into()]),
+                p if p == format!(r"{WINDOWS_ADAPTERS}\0000") => (
+                    vec![("DriverDesc".into(), "A card".into()), ("DriverVersion".into(), version.get().into())],
+                    vec![],
+                ),
+                _ => (vec![], vec![]),
+            }
+        };
+        let row = |n: usize, id: &'static str| move || (n, id.to_string());
+        let first = d3d12_drivers(reg, row(0, ""), &|_| None);
+        assert!(first.contains("A card") && first.contains("32.0.101.8250"), "{first}");
+        assert_eq!(d3d12_drivers(reg, row(0, ""), &|_| None), first);
+        assert_ne!(d3d12_drivers(reg, row(2, "8086:e20b:0"), &|_| None), first, "another GPU chosen");
+        let named = |k: &str| (k == "RX_D3D12_ADAPTER").then(|| "Radeon".to_string());
+        assert_ne!(d3d12_drivers(reg, row(0, ""), &named), first);
+        version.set("32.0.101.9000");
+        assert_ne!(d3d12_drivers(reg, row(0, ""), &|_| None), first, "a driver update");
     }
 
     #[test]
