@@ -100,23 +100,35 @@ static const metal_archive::Gate metal_archive_gate{
 #endif
 
 bool load_global() {
+    // (longshot: NVIDIA DLSS Frame Generation through Streamline, vk_dlssg.cpp) NVIDIA Streamline's loader in place of
+    // vulkan-1.dll's when the rows as saved ask DLSS FG for frames and it started: it hooks the instance, the device, the
+    // swapchain and the present, and gives vulkan-1.dll's own for the rest. Null in a build without it
+    get_instance_proc = mkwvk::dlssg_load();
 #if defined(__APPLE__)
     if (!mkwvk::host->vulkan_library) {
         mkwvk::logf("vk: missing macOS host Vulkan library callback");
         return false;
     }
     HMODULE m = mkwvk::host->vulkan_library();
-#else
-#ifdef _WIN32   // (longshot: the loader from System32 only, not from the current folder or PATH)
-    HMODULE m = LoadLibraryExA("vulkan-1.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-#else
-    HMODULE m = LoadLibraryA("vulkan-1.dll");   // (linux: libvulkan.so.1, host/posix/win32_posix.c)
-#endif
-#endif
     if (!m) return false;
     get_instance_proc = (PFN_vkGetInstanceProcAddr)(void*)GetProcAddress(m, "vkGetInstanceProcAddr");
-#if defined(__APPLE__)
     if (!get_instance_proc) mkwvk::logf("vk: Vulkan library is missing vkGetInstanceProcAddr");
+#elif defined(_WIN32)
+    // Windows Vulkan shims can intercept the executable's imports but miss calls from this DLL.
+    if (get_instance_proc) {
+        // (Streamline loads vulkan-1.dll itself)
+    } else if (mkwvk::host && mkwvk::host->vulkan_loader_proc) {
+        get_instance_proc = reinterpret_cast<PFN_vkGetInstanceProcAddr>(mkwvk::host->vulkan_loader_proc());
+    } else {
+        // Older hosts leave System32 loader resolution to the renderer. The loader chooses the drivers in use.
+        HMODULE m = LoadLibraryExA("vulkan-1.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if (!m) return false;
+        get_instance_proc = (PFN_vkGetInstanceProcAddr)(void*)GetProcAddress(m, "vkGetInstanceProcAddr");
+    }
+#else
+    HMODULE m = LoadLibraryA("vulkan-1.dll");   // (linux: libvulkan.so.1, host/posix/win32_posix.c)
+    if (!m) return false;
+    get_instance_proc = (PFN_vkGetInstanceProcAddr)(void*)GetProcAddress(m, "vkGetInstanceProcAddr");
 #endif
     if (!get_instance_proc) return false;
 #define VKX_LOAD(f) f = (PFN_##f)get_instance_proc(nullptr, #f);

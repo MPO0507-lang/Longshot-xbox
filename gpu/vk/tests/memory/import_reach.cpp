@@ -92,7 +92,11 @@ static void retire_pool(std::map<uint64_t, Pool>::iterator);
 static bool alias_dirty = false;   // (alias isolation: off here)
 static uint64_t alias_epoch = 0;
 #include "cut/import_table.inc"
-template <class P> static void destroy_import(P&) {}   // (its view and backing: Apple's)
+template <class P> static void destroy_import(P& p) {   // (the owner's release, as off Apple: buffer, memory, pieces)
+    destroy_import_buffer(p.buffer);
+    vkFreeMemory(VK_NULL_HANDLE, p.memory, nullptr);
+    for (VkDeviceMemory m : p.pieces) vkFreeMemory(VK_NULL_HANDLE, m, nullptr);
+}
 // (alias isolation, memory_admit, SegMem: off here, as everywhere but macOS)
 static bool alias_isolation = false, admitting = false;
 static bool alias_conflict(uint64_t, uint64_t, VkDeviceMemory = VK_NULL_HANDLE) { return false; }
