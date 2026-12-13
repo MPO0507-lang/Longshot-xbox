@@ -3244,13 +3244,14 @@ fn a_listening_keybind_takes_the_mouse_side_buttons() {
 /// started it) is no part of it; the controller's moves do nothing meanwhile (B is a button to take). The keyboard's
 /// Esc stops it, Delete clears it. A key Keybind still takes a key.
 #[test]
-fn a_pad_keybind_keeps_a_let_go_between_two_ticks() {
+fn a_pad_keybind_keeps_the_let_gos_between_two_ticks() {
     // (presents the UI did not take yet are merged into one tick: Left, nothing, Right was dpadLeft+dpadRight)
     const A: u32 = 1;
     const B: u32 = 1 << 1;
     const L: u32 = 1 << 4;
     const R: u32 = 1 << 5;
     const LEFT: u32 = 1 << 12;
+    const UP: u32 = 1 << 13;
     const RIGHT: u32 = 1 << 14;
     let mut u = Ui::new();
     u.commit(json!([["create", 1, "Window", {"title": "W"}], ["style", 91, {"size": {"width": 540, "height": 60}}],
@@ -3275,9 +3276,19 @@ fn a_pad_keybind_keeps_a_let_go_between_two_ticks() {
     };
     listen(&mut u);
     let m = merged(&[LEFT, 0, RIGHT]);
-    assert_eq!((m.pad, m.pad_let_go), (RIGHT, Some((LEFT, 0))));
+    assert_eq!((m.pad, m.pad_trail.iter().collect::<Vec<_>>()), (RIGHT, vec![LEFT, 0]));
     u.tick(&m);
     assert_eq!(changes(&mut u), [Payload::Text("dpadLeft".into())], "Left let go ended it: Right came after");
+    u.tick(&pad(0));
+    // (several let-gos in one tick: R let go first does not end L+R; then all let go, then Up)
+    listen(&mut u);
+    u.tick(&merged(&[L | R, R, 0, UP]));
+    assert_eq!(changes(&mut u), [Payload::Text("l+r".into())], "ended at the let-go of both, before Up");
+    u.tick(&pad(0));
+    // (the A that started it let go in the same tick as two taps: the first tap is the button)
+    u.tick(&Input { nav: navb::CONFIRM, ..pad(A) });
+    u.tick(&merged(&[A, 0, LEFT, 0, RIGHT, 0, UP]));
+    assert_eq!(changes(&mut u), [Payload::Text("dpadLeft".into())]);
     u.tick(&pad(0));
     // (a tap between two ticks is still taken)
     listen(&mut u);
@@ -3289,11 +3300,24 @@ fn a_pad_keybind_keeps_a_let_go_between_two_ticks() {
     assert_eq!(changes(&mut u), [Payload::Text("l+r".into())]);
     // (nothing let go: one chord held, as before)
     listen(&mut u);
-    let m = merged(&[L, L | R]);
-    assert_eq!((m.pad, m.pad_let_go), (L | R, None));
-    u.tick(&m);
+    u.tick(&merged(&[L, L | R]));
     u.tick(&pad(0));
     assert_eq!(changes(&mut u), [Payload::Text("l+r".into())]);
+    // (the game's window no longer in front: what was held is not let go, nothing is kept)
+    listen(&mut u);
+    u.tick(&pad(L));
+    u.tick(&Input { pad_lost: true, ..pad(0) });
+    assert_eq!(changes(&mut u), [], "no chord from a lost front");
+    assert!(u.core.output().flags & out::LISTENS == 0, "it stopped");
+    // (the trail keeps its first changes; past them, the newest last)
+    let mut t = crate::input::PadTrail::default();
+    for p in 1..=20 {
+        t.push(p);
+        t.push(p);
+    }
+    let kept: Vec<u32> = t.iter().collect();
+    assert_eq!(kept.len(), crate::input::PadTrail::N);
+    assert_eq!((kept[0], kept[14], kept[15]), (1, 15, 20));
 }
 
 #[test]

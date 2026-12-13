@@ -139,7 +139,8 @@ unsafe fn input_of(c: &InputC) -> Input {
         glyphs: c.glyphs,
         // (the controls held are the game's to say: menu_input)
         pad: 0,
-        pad_let_go: None,
+        pad_trail: game_ui::input::PadTrail::default(),
+        pad_lost: false,
         keys: keys.to_vec(),
         repeat_keys: if c.version >= 14 {
             // SAFETY: the caller's: `nrepeat_keys` readable key codes.

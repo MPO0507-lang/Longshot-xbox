@@ -4479,9 +4479,10 @@ impl Core {
     /// A pad Keybind waiting (`k`) takes a button or a chord of them ([`Input::pad`]): every control pressed while it
     /// listens, named once all are let go ([`pad_name`]); one held as it began (the A that started it) only once let go
     /// and pressed again. The controller's moves are no moves meanwhile (B, the D-pad and the shoulders are buttons to
-    /// take); the keyboard's Esc stops it, Delete clears it (`""`), and no other key is a button.
+    /// take); the keyboard's Esc stops it, Delete clears it (`""`), and no other key is a button. The game's window no
+    /// longer in front ([`Input::pad_lost`]) stops it too, with no change: the buttons not seen held were not let go.
     fn listen_pad(&mut self, k: Key, inp: &Input) {
-        let esc = inp.keys.contains(&vk::ESCAPE);
+        let esc = inp.keys.contains(&vk::ESCAPE) || inp.pad_lost;
         if esc || inp.keys.contains(&vk::DELETE) {
             self.set_listening(None);
             if !esc {
@@ -4490,9 +4491,9 @@ impl Core {
             self.dirty_root_of(k);
             return;
         }
-        // (the presents merged since the last tick in their order: up to a let-go, just after it, then now)
-        let (before, after) = inp.pad_let_go.map_or((None, None), |(b, a)| (Some(b), Some(a)));
-        for pad in [before, after, Some(inp.pad)].into_iter().flatten() {
+        // (each present merged since the last tick in its order, then this one's: the chord ends at the first that let
+        // every control it took go)
+        for pad in inp.pad_trail.iter().chain([inp.pad]) {
             let pad = pad & PAD_BUTTONS;
             let [got, held_before] = self.chord;
             let held_before = held_before & pad;
