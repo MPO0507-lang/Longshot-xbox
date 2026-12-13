@@ -1,7 +1,7 @@
 // RX_VK_SYNC_WATCH_EVENT (vk_replay.cpp sync_watch and its kick, update_blocked, event_signal_queued, GpuWaiter: cut):
 // the watch of queues stopped at an event wait sleeps until there is something for it, not every millisecond. A process
 // a case (the watch runs for good): idle, a CPU signal, a race, guest-memory events, a GPU wait, a restop, overflow,
-// Threaded rendering, the switch off; then the switch's read and the submit's order.
+// Threaded rendering, RX_VK_ORDER_PIN, the switch off; then the switch's read and the submit's order.
 #include "self_run.h"
 #include "source_text.h"
 #include "std_all.h"
@@ -18,7 +18,14 @@ void SetThreadDescription(int, const wchar_t*) {}
 std::atomic<int> sleeps{0};
 void Sleep(int ms) { sleeps++; std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
 bool switch_on = true;
-bool env_on_or(const char* name, int) { EXPECT(!std::strcmp(name, "RX_VK_SYNC_WATCH_EVENT")); return switch_on; }
+bool order_pin = false;   // (RX_VK_ORDER_PIN: the order thread kept on the replay's core, replay_pin_keep)
+std::atomic<int> pin_keeps{0};
+bool replay_pin_keep() { pin_keeps++; return true; }
+bool env_on_or(const char* name, int) {
+    if (!std::strcmp(name, "RX_VK_ORDER_PIN")) return order_pin;
+    EXPECT(!std::strcmp(name, "RX_VK_SYNC_WATCH_EVENT"));
+    return switch_on;
+}
 template <class... T> void logf(const char*, T...) {}
 std::atomic<int> hold{60};
 int hold_ms() { return hold; }
@@ -129,6 +136,7 @@ static int run_case(const char* name) {
     if (c == "idle") {
         start_watch();
         asleep_idle();
+        EXPECT(pin_keeps == 0);   // (RX_VK_ORDER_PIN unset: pinned per replay, as before)
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
         EXPECT(sleeps == 0 && looks == 0);   // (nothing stopped: asleep)
         hold = 200;
@@ -229,6 +237,11 @@ static int run_case(const char* name) {
         for (int i = 0; i < 50; i++) stop(1), signal(), go(1);
         stop(1, true), stop(2), signal();
         EXPECT(mkwvk::st_watch_kicks.load() == 0 && blocked_since_ns.load() == 0);
+    } else if (c == "order_pin") {   // (RX_VK_ORDER_PIN=1: the watch keeps its pin once, before it first sleeps)
+        order_pin = true;
+        start_watch();
+        asleep_idle();
+        EXPECT(pin_keeps == 1);
     } else if (c == "off") {
         switch_on = false;
         start_watch();
@@ -247,7 +260,7 @@ static int run_case(const char* name) {
 }
 
 TEST_CASE("the watch sleeps until a queue stops, a signal comes or its deadline") {
-    for (const char* c : {"idle", "signal", "race", "memory", "gpu_wait", "restop", "overflow", "threaded", "off"}) {
+    for (const char* c : {"idle", "signal", "race", "memory", "gpu_wait", "restop", "overflow", "threaded", "order_pin", "off"}) {
         ScopedEnv a("RX_VK_HOLD_GPU_MS", nullptr), b("RX_VK_HOLD_MS", nullptr), s("RX_VK_SYNC_WATCH_EVENT", nullptr);
         const SelfRun r = run_self(c);
         CHECK_MESSAGE(r.status == 0, c, ": ", r.out);
