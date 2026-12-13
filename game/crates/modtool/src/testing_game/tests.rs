@@ -1162,7 +1162,8 @@ update.on(() => {
 /// A mod stopped outside play while its `fadeOut` covers the screen (it held a pause, the mode reads paused) has its
 /// screen brought back once play resumes; a mod whose fade the game took back (an event's fade clearing it, then the
 /// game's own covering) leaves the game's fade alone when it stops, and so does one that stops while an open the game
-/// asked for after its own waits.
+/// asked for after its own waits. A load ends a mod's fade, so a fade the game shows in it or after it is never taken
+/// for the mod's: neither a mod stopped in the load nor one stopped after it closes it.
 #[test]
 fn a_stopped_mods_fade_comes_back_in_play_and_never_closes_the_games() {
     let s = Scratch::new("fade-return");
@@ -1245,6 +1246,40 @@ update.on(() => {
 };"#,
     );
     passes(&s, "h");
+    // (a load ends the mod's fade: the game clears it and may show its own before play resumes, which a mod stopped in
+    // the load (l) or after it (m) must leave standing)
+    for (id, stop_in_load) in [("l", true), ("m", false)] {
+        s.write(&format!("{id}/mod.toml"), manifest(&format!("local/{id}")));
+        s.write(&format!("{id}/src/main.js"), &main.replace("HOLD", "false"));
+        s.write(
+            &format!("{id}/test/{id}.test.js"),
+            &r#"export default {
+  "fade": async (game, assert) => {
+    const look = () => { const f = game.fade(); return `${f.state} ${f.color}`; };
+    game.enterMap("test-field");
+    await game.frames(2);
+    assert.equal(look(), "out black", "the mod's fade, taken");
+    game.setState({ mode: "loading" });
+    if (STOP_IN_LOAD) game.stop();
+    await game.frames(1);
+    // (the load clears the mod's fade, then the game shows its own before play resumes)
+    game.gameFade(false);
+    await game.frames(1);
+    game.gameFade(true);
+    await game.frames(1);
+    game.enterMap("test-field");
+    await game.frames(2);
+    if (!STOP_IN_LOAD) {
+      game.stop();
+      await game.frames(2);
+    }
+    assert.equal(look(), "out black", "the game's own fade stands");
+  },
+};"#
+            .replace("STOP_IN_LOAD", if stop_in_load { "true" } else { "false" }),
+        );
+        passes(&s, id);
+    }
 }
 
 /// The game's fade layout takes a fade at its next update: a mod stopped after it asked for a `fadeOut` and before the

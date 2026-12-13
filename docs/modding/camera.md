@@ -264,10 +264,11 @@ update.on(() => {
   colour it is fading in: asking for black while a white fade is still fading out answers `true` and the fade stays
   white. Ask for a new colour once `fadeState()` reads `"out"` or `"clear"`.
 - **A mod that stops** (turned off, reloaded, stopped for faults) while its `fadeOut` covers the screen has the screen
-  brought back in play: at once, or, when it stops outside play (paused, in an event, a load or a menu), once play
-  resumes. Not when another mod's `fadeOut` or any `fadeIn` came after it, nor once the game's own fade has taken the
-  screen back (an event's fade clearing it, or asking for its own over it): a later fade of the game's is its own and
-  stays.
+  brought back in play: at once, or, when it stops outside play (paused, in an event or a menu), once play resumes.
+  Not when another mod's `fadeOut` or any `fadeIn` came after it, nor once the game's own fade has taken the screen
+  back (an event's fade clearing it, or asking for its own over it): a later fade of the game's is its own and stays.
+  A map's load or the title ends a mod's fade: the game's own fade takes the screen there, so the screen is not
+  brought back for a mod stopped in the load or after it.
 - **In play only**: elsewhere (the title screen, a map's load, an event, the pause menu from the moment it opens) both
   answer false and nothing fades. Call them from a frame's callback (`update`, a timer, an event), not from a
   `longshot/hooks` listener running in place at a serial hook site: there they and `fadeState()` throw `ContextError`.

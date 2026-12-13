@@ -753,7 +753,7 @@ impl Services {
     }
 
     /// At the frame step, only while a mod's fade is held or a stopped mod's waits to come back, and only where the fade
-    /// may be looked for ([`Services::fade_lookup_allowed`]). A held fade is marked
+    /// may be looked for ([`Services::fade_lookup_allowed`]); a load or the title ends both, unlooked. A held fade is marked
     /// taken once seen shown with nothing waiting; it ends (its live effect too) once the screen is no longer its own:
     /// clear (the game took it back), or an open waiting after it was taken (a later fade's). A stopped mod's screen
     /// comes back once a mod's fade may be played, while still its own.
@@ -762,7 +762,19 @@ impl Services {
         if p.fade.is_none() && p.fade_return.is_none() {
             return;
         }
-        // (the title, a load, the pause menu: not looked for, the held fade and a stopped one's left as they are)
+        // (a load or the title: the game's own fade takes the screen there, so the mod's fade has ended. Its hold and a
+        // stopped mod's waiting return end without a look-up: a fade the game shows before play resumes is never taken
+        // for the mod's)
+        if matches!(self.game_mode(), GameMode::Loading | GameMode::Title) {
+            let p = self.provided.get_mut();
+            p.fade_return = None;
+            let ended = p.fade.take();
+            if let Some((_, key, _)) = ended {
+                self.live_end(key);
+            }
+            return;
+        }
+        // (the pause menu, or pauses not read: not looked for, the held fade and a stopped one's left as they are)
         if !self.fade_lookup_allowed() {
             return;
         }
