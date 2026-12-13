@@ -1694,3 +1694,45 @@ int main(void) {
     let broken = text.replace("call preserve_mostcc void @lifter.poll", "call preserve_allcc void @lifter.poll");
     assert_ne!(run(&broken, "broken"), Some(0), "a poll whose caller trusts it with its vectors");
 }
+
+#[test]
+fn each_helper_is_called_by_the_convention_it_is_defined_with() {
+    // (a middle path's helpers are inlined and keep the C convention; a name is defined once, by the first function that
+    // has it, so a second one that has the same helper in the other place calls it as it was defined)
+    let first = mid_sample(0x8000_1000, Type::F32, true);
+    let value = first.helpers().find_map(|(_, h)| h.mid.as_ref()).unwrap().value.clone();
+    let value_name = value.name.clone();
+    let mut second = Function::new(0x8000_2000);
+    let h = second.add_helper(value);
+    let b = second.start;
+    let fpcr = second.push(b, Op::Get(Loc::Fpcr));
+    let bits = second.push(b, Op::Cast(mir::Cast::Trunc, Type::I32, fpcr));
+    let x = second.push(b, Op::Bitcast(Type::F32, bits));
+    let slow = second.push(b, Op::FClass(mir::FClass::NanOrSubnormal, x));
+    let r = second.push(b, Op::Checked { fast: x, slow, helper: h, args: vec![x, x, fpcr] });
+    let bits = second.push(b, Op::Bitcast(Type::I32, r));
+    let bits = second.push(b, Op::Cast(mir::Cast::Zext, Type::I64, bits));
+    second.push(b, Op::Set(Loc::X(0), bits));
+    second.terminate(b, Term::Return);
+    second.verify().unwrap();
+    for slim in [Slim::default(), Slim::ON] {
+        let mut m = Module::new(Options { slim, ..Options::default() });
+        m.add(&first, Runs::default());
+        m.add(&second, Runs::default());
+        let text = m.finish();
+        compiles(&text);
+        let cc = |line: &str| line.contains("preserve_mostcc ");
+        let name = |line: &str| line.split_once("@lifter.fp.").map(|(_, r)| r.split('(').next().unwrap().to_string());
+        let mut defined = std::collections::BTreeMap::new();
+        for l in text.lines().filter(|l| l.starts_with("define ")) {
+            name(l).map(|n| defined.insert(n, cc(l)));
+        }
+        let calls: Vec<&str> = text.lines().filter(|l| l.contains(" = call ") && name(l).is_some()).collect();
+        assert!(calls.len() >= 3 && !defined.is_empty(), "{text}");
+        for l in &calls {
+            assert_eq!(defined.get(&name(l).unwrap()), Some(&cc(l)), "{l}:\n{text}");
+        }
+        assert_eq!(calls.iter().any(|l| cc(l)), slim.slow, "{text}");
+        assert!(!calls.iter().any(|l| l.contains(&format!("@{value_name}(")) && cc(l)), "{text}");
+    }
+}

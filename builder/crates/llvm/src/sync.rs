@@ -47,6 +47,9 @@ pub(crate) struct Sync {
 /// again. Each way stores no more than it did at that later point, and one that had not written the location need
 /// neither load nor store it. (A loop stores no more either: a way around that writes the location again before it is
 /// exposed is a way on from the block that does.)
+///
+/// Between two points that expose the state the context holds whichever value was stored last, with this and without:
+/// what reads it there (a poll's `HOS_CHAIN` record of the link register) may read a newer one with it.
 fn joins(f: &Function, succs: &[Vec<usize>], preds: &[Vec<usize>]) -> Vec<u128> {
     let nb = f.block_count();
     let block = |b: usize| f.block(BlockId(b as u32));
