@@ -180,9 +180,9 @@ fn image_in(path: &Path) -> Result<PathBuf> {
 /// The image of the profile's game: the work folder in the builder's cache whose `game_folder.txt` names the profile's
 /// game folder (`builds/<its code mods' stamp>`, else `builds/default`; in the builds folder the builder resolves), its
 /// `image/`. A profile whose code mods' build is not made yet is refused rather than another build indexed; a work
-/// folder of the version folder itself (an older flat layout) is taken only when none names the game folder.
+/// folder of the version folder itself (an older flat layout) is taken only when none names the game folder, and only
+/// for a profile without code mods.
 fn game_image(cx: &BuilderCx<'_>) -> Result<PathBuf> {
-    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     let places = crate::mods_state::Places::of(cx, cx.profile_dir.clone());
     if places.stamp.is_some() && !places.built {
         return Err(Error::Failed(
@@ -192,8 +192,23 @@ fn game_image(cx: &BuilderCx<'_>) -> Result<PathBuf> {
         ));
     }
     let works = cx.cache_dir.join("work");
+    // (the version folder's own, an older flat layout, only for a profile without code mods: their build is another)
+    let legacy = cx.version_dir.as_deref().filter(|_| places.stamp.is_none());
+    pick(&works, &places.game_dir, legacy).ok_or_else(|| {
+        Error::Failed(format!(
+            "no lift of your game in {}: build the game first (Longshot.exe builds it from your game), or give \
+             --work DIR (a work folder) or --image DIR",
+            works.display()
+        ))
+    })
+}
+
+/// The image of the work folder under `works` whose `game_folder.txt` names `game` (the newest when several do), else
+/// one naming `legacy`.
+fn pick(works: &Path, game: &Path, legacy: Option<&Path>) -> Option<PathBuf> {
+    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     let mut notes: Vec<(PathBuf, PathBuf)> = Vec::new();
-    for entry in std::fs::read_dir(&works).into_iter().flatten().flatten() {
+    for entry in std::fs::read_dir(works).into_iter().flatten().flatten() {
         let dir = entry.path();
         let image = dir.join("image");
         if let Ok(note) = std::fs::read_to_string(dir.join("game_folder.txt"))
@@ -207,7 +222,7 @@ fn game_image(cx: &BuilderCx<'_>) -> Result<PathBuf> {
         let want = real(want);
         notes
             .iter()
-            .filter(|(game, _)| *game == want)
+            .filter(|(g, _)| *g == want)
             .map(|(_, image)| {
                 let at = std::fs::metadata(image.join("image.json")).and_then(|m| m.modified());
                 (at.unwrap_or(std::time::UNIX_EPOCH), image.clone())
@@ -215,13 +230,7 @@ fn game_image(cx: &BuilderCx<'_>) -> Result<PathBuf> {
             .max()
             .map(|(_, image)| image)
     };
-    newest(&places.game_dir).or_else(|| cx.version_dir.as_deref().and_then(newest)).ok_or_else(|| {
-        Error::Failed(format!(
-            "no lift of your game in {}: build the game first (Longshot.exe builds it from your game), or give \
-             --work DIR (a work folder) or --image DIR",
-            works.display()
-        ))
-    })
+    newest(game).or_else(|| legacy.and_then(newest))
 }
 
 #[cfg(test)]
@@ -339,6 +348,16 @@ mod tests {
         assert_eq!(image_in(&w).unwrap(), w.join("image"));
         assert_eq!(image_in(&w.join("image")).unwrap(), w.join("image"));
         assert!(image_in(&b.cache.path().join("nothing")).is_err());
+    }
+
+    #[test]
+    fn a_profile_with_code_mods_never_takes_the_older_layouts_image() {
+        let b = indexed("re-legacy");
+        let works = b.cache.path().join("work");
+        let version = b.version_dir.clone().unwrap();
+        let built = version.join("builds/0123abcd");
+        assert_eq!(pick(&works, &built, Some(&version)), Some(works.join("game-1/image")), "no code mods: taken");
+        assert_eq!(pick(&works, &built, None), None, "code mods: their own build or nothing");
     }
 
     #[test]

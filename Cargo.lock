@@ -5333,6 +5333,7 @@ dependencies = [
  "host-sys",
  "image 0.1.0",
  "regex",
+ "serde",
  "serde_json",
  "sha2",
 ]

@@ -16,6 +16,8 @@ cfg.workspace = true
 image.workspace = true
 # (`strings --regex`)
 regex.workspace = true
+# (`dis`: the image made of the bytes its digest is checked on)
+serde.workspace = true
 serde_json.workspace = true
 # (the index records the image's SHA-256, which `dis` and scripts/function_map check)
 sha2.workspace = true

@@ -123,7 +123,10 @@ pub fn make(image: &Image, plan: &Plan, image_dir: &Path, digest: &str, root: &P
     let build = build_id(image);
     let prefix = build_prefix(&build);
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-    let name = format!("{prefix}-{stamp:x}{:x}", std::process::id());
+    // (the time, the process and its count of indexes made: one name each, however many are made at once)
+    static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let name = format!("{prefix}-{stamp:x}{:x}{n:x}", std::process::id());
     let dest = root.join(&name);
     let part = root.join(format!(".part-{name}"));
     let io = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
@@ -135,7 +138,6 @@ pub fn make(image: &Image, plan: &Plan, image_dir: &Path, digest: &str, root: &P
             "image_sha256": digest, "counts": counts_json(&counts),
         });
         std::fs::write(part.join(META), format!("{meta:#}\n")).map_err(|e| io(&part.join(META), e))?;
-        std::fs::rename(&part, &dest).map_err(|e| io(&dest, e))?;
         Ok(counts)
     })();
     let counts = match written {
@@ -145,6 +147,15 @@ pub fn make(image: &Image, plan: &Plan, image_dir: &Path, digest: &str, root: &P
             return Err(e);
         }
     };
+    // (one index made at a time from here: its folder put in place, which one is current, and what goes, decided under
+    // the root's lock, so two made at once never remove the one the other put in place or named current)
+    let lock_file = root.join(".lock");
+    let lock = std::fs::File::create(&lock_file).map_err(|e| io(&lock_file, e))?;
+    lock.lock().map_err(|e| io(&lock_file, e))?;
+    if let Err(e) = std::fs::rename(&part, &dest) {
+        let _ = std::fs::remove_dir_all(&part);
+        return Err(io(&dest, e));
+    }
     let before = std::fs::read_to_string(root.join(CURRENT)).ok().map(|n| n.trim().to_owned());
     // (current replaced by a rename: a query reads the old name or the new one, never half of one)
     let next = root.join(format!(".{CURRENT}-{name}"));
@@ -157,6 +168,7 @@ pub fn make(image: &Image, plan: &Plan, image_dir: &Path, digest: &str, root: &P
             let _ = std::fs::remove_dir_all(entry.path());
         }
     }
+    drop(lock);
     Ok(Made { dir: dest, build, counts })
 }
 
@@ -873,34 +885,57 @@ impl Index {
     }
 }
 
-/// The image in `dir`, when it is the one whose [`image_digest`] is `want`: `image.json` read before and after it is
-/// loaded (the same both times), and the digest made of that text and of the image's memory as loaded (`image.bin`'s
-/// bytes), so the bytes decoded are the bytes checked.
+/// `image.json` as the image's loader reads it (image's lib.rs `Meta`): what [`verified_image`] makes an image of.
+#[derive(serde::Deserialize)]
+struct ImageMeta {
+    base: u64,
+    end: u64,
+    modules: Vec<ModuleMeta>,
+    #[serde(default)]
+    hooks: Vec<image::Hook>,
+    #[serde(default)]
+    exports: std::collections::BTreeMap<String, u64>,
+}
+
+#[derive(serde::Deserialize)]
+struct ModuleMeta {
+    #[serde(flatten)]
+    module: image::Module,
+    #[serde(default)]
+    init: u64,
+}
+
+/// The image in `dir`, when it is the one whose [`image_digest`] is `want`: `image.json` and `image.bin` read once,
+/// their digest checked, and the image made of those same bytes (as `Image::load` makes it), so the bytes decoded are
+/// the bytes checked.
 fn verified_image(dir: &Path, want: &str) -> Result<Image> {
     use sha2::{Digest, Sha256};
-    let not_it = || {
-        format!(
-            "{}: not the image the index was made of (another build of the game since?): index again",
-            dir.display()
-        )
+    let read = |name: &str| {
+        let p = dir.join(name);
+        std::fs::read(&p).map_err(|e| format!("{}: {e}", p.display()))
     };
-    let json_file = dir.join("image.json");
-    let read_json = || std::fs::read(&json_file).map_err(|e| format!("{}: {e}", json_file.display()));
-    let before = read_json()?;
-    let image = Image::load(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    if read_json()? != before {
-        return Err(not_it());
-    }
-    let len = usize::try_from(image.end() - image.base()).map_err(|_| not_it())?;
-    let mem = image.read(image.base(), len).ok_or_else(not_it)?;
+    let (json_bytes, bin) = (read("image.json")?, read("image.bin")?);
     let mut h = Sha256::new();
-    h.update(&before);
-    h.update(mem);
+    h.update(&json_bytes);
+    h.update(&bin);
     let got: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
     if got != want {
-        return Err(not_it());
+        return Err(format!(
+            "{}: not the image the index was made of (another build of the game since?): index again",
+            dir.display()
+        ));
     }
-    Ok(image)
+    let bad = |e: String| format!("{}: {e}", dir.display());
+    let meta: ImageMeta = serde_json::from_slice(&json_bytes).map_err(|e| bad(format!("image.json: {e}")))?;
+    if meta.end.checked_sub(meta.base) != Some(bin.len() as u64) {
+        return Err(bad("image.bin is not the size image.json says".into()));
+    }
+    let mut modules = meta.modules;
+    modules.sort_by_key(|m| m.module.base);
+    let inits = modules.iter().map(|m| m.init).collect();
+    let modules = modules.into_iter().map(|m| m.module).collect();
+    let image = Image::new(meta.base, bin, modules).map_err(|e| bad(e.to_string()))?;
+    Ok(image.with_tables(meta.hooks, meta.exports, inits))
 }
 
 fn named(s: &Symbols, addr: u64) -> String {

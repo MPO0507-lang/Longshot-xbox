@@ -31,7 +31,7 @@ fn indexes(root: &Path) -> Vec<String> {
         .unwrap()
         .flatten()
         .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|n| n != CURRENT)
+        .filter(|n| n != CURRENT && !n.starts_with('.'))
         .collect();
     v.sort();
     v
@@ -74,6 +74,27 @@ fn an_index_is_made_whole_and_named_current() {
     assert_eq!(indexes(&root), want);
     assert_eq!(Index::current(&root).unwrap().dir(), third.dir);
     assert!(Index::current(&d).unwrap_err().contains("no index yet"));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn indexes_made_at_once_leave_current_naming_one_that_is_there() {
+    let (d, root) = indexed("at-once");
+    let image_dir = d.join("image");
+    let digest = image_digest(&image_dir).unwrap();
+    for _ in 0..5 {
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| {
+                    let (image, plan) = fixture();
+                    make(&image, &plan, &image_dir, &digest, &root).unwrap();
+                });
+            }
+        });
+        let ix = Index::current(&root).unwrap();
+        assert!(ix.dir().join("functions.tsv").is_file(), "current names an index that is there");
+        assert!(indexes(&root).iter().filter(|n| !n.starts_with('.')).count() <= 2, "{:?}", indexes(&root));
+    }
     let _ = std::fs::remove_dir_all(&d);
 }
 
