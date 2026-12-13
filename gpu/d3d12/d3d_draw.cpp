@@ -496,9 +496,21 @@ bool logging_now() {
     frame_info(&p, nullptr, nullptr, nullptr);
     return p == log_frame();
 }
+/// (replay_mu) What was left out, by its reason: left_out_report says those since its last line
+struct LeftWhy {
+    const char* why;
+    int64_t n;
+};
+std::vector<LeftWhy> left_whys;   // (a few dozen at most: each a string in this file)
+void left_count(const char* why) {
+    for (LeftWhy& x : left_whys)
+        if (!strcmp(x.why, why)) return (void)x.n++;
+    left_whys.push_back({why, 1});
+}
 bool left(std::atomic<int64_t>& counter, const char* why) {
     counter++;
     left_why = why;
+    left_count(why);
     return false;
 }
 /// Left out while its program's back half or its pipeline is made on the workers: counted in work_report's line by kind (a draw,
@@ -3955,6 +3967,7 @@ struct DrawTargets {
     Target* ds = nullptr;
     uint32_t ct_level[8]{}, ds_level = 0;   // (the level each view draws into)
     DXGI_FORMAT dsv = DXGI_FORMAT_UNKNOWN;
+    bool once = false;   // (a compressed volume's blocks among them: drawn once as an area loads, so never left out meanwhile)
 };
 
 // (replay_mu) What bind_targets set on the open list: a draw into the same views as the one before it, with the same viewports,
@@ -4002,7 +4015,18 @@ bool draw_targets(const Attachment color[8], const Attachment& depth, DrawTarget
     g.ds_level = depth.level;
     if (g.ds) take(g.ds, depth.level);
     g.dsv = g.ds ? depth.format : DXGI_FORMAT_UNKNOWN;
+    for (int i = 0; i < 8; i++) g.once |= color[i].blocks != nullptr;
     return g.width && g.height;
+}
+
+/// draw_targets, and for a draw with no target bound at all (its fragment stage only stores to memory) none, over the viewport's
+/// area (the Vulkan back end's bare_targets). false: the game bound one there is no target of
+bool draw_targets_or_bare(const State& s, const Attachment color[8], const Attachment& depth, DrawTargets* out) {
+    if (draw_targets(color, depth, out)) return true;
+    if (depth.t || depth.missing || std::any_of(color, color + 8, [](const Attachment& a) { return a.t || a.missing; })) return false;
+    const auto end = [](float at, float size) { return (uint32_t)std::clamp(at + std::fabs(size), 1.0f, 16384.0f); };
+    out->width = end(s.viewport[0][0], s.viewport[0][2]), out->height = end(s.viewport[0][1], s.viewport[0][3]);
+    return true;
 }
 
 /// (before a draw's tables are taken, as draw_depth) Its colour targets, the level each slot draws into and the slots it writes
@@ -4060,6 +4084,7 @@ bool stage_writes_memory(const Stage& st) {
 /// Whether the targets of a draw kept a picture from an earlier frame: a draw left out of them shows for one frame (the Vulkan
 /// back end's targets_persistent)
 bool targets_persistent(const DrawTargets& g) {
+    if (g.once) return false;
     int64_t now = 0;
     frame_info(&now, nullptr, nullptr, nullptr);
     const auto earlier = [now](const Target* t) { return t && t->first_present >= 0 && t->first_present < now; };
@@ -4791,7 +4816,7 @@ static bool draw_one(const State& s, const Attachment color[8], const Attachment
     if (!s.has_prog || a.count <= 0 || a.instances <= 0) return left(st_other, "no program, or nothing to draw");
     if (!setup()) return left(st_other, "the draws' setup failed");
     DrawTargets tg;
-    if (!draw_targets(color, depth, &tg)) return left(st_other, "no target");
+    if (!draw_targets_or_bare(s, color, depth, &tg)) return left(st_other, "a target there is none of here");
     // (the scene's camera and depth for Intel XeSS, d3d_temporal.cpp: the vertex stage's uniform buffer 0, NVN's binding 0)
     if (temporal_on && tg.nrt && tg.ct[0] && tg.ds)
         temporal_note_scene(tg.ct[0], tg.rtv[0], tg.width, tg.height, tg.ds, tg.ds_level, s.ubo[0][0].addr, s.ubo[0][0].size);
@@ -5074,6 +5099,8 @@ static bool draw_one(const State& s, const Attachment color[8], const Attachment
     diag_draw_done(l, p->key, !in_place, sysmem_reads - sysmem_before);   // (RX_D3D12_GPU_TIMES=<presents>,draws)
     serial_barrier(l);
     if (count_blocks) blocks_copy(l, 1), blocks_copied = true, blocks_number = logged_draws;
+    if (tg.once)
+        for (int i = 0; i < 8; i++) blocks_back(color[i]);
     st_drawn++;
     return true;
 }
@@ -6690,7 +6717,8 @@ static bool mesh_one(const State& s, const Attachment color[8], const Attachment
     if (indirect && !m.indirect) return left(st_other, "an indirect mesh draw with no arguments");
     if (!setup()) return left(st_other, "the draws' setup failed");
     DrawTargets tg;
-    if (!draw_targets(color, depth, &tg)) return left(st_other, "no target");
+    if (!draw_targets_or_bare(s, color, depth, &tg)) return left(st_other, "a target there is none of here");
+    if (tg.once) return left(st_other, "a mesh draw into a compressed volume");   // (the game has none: its copy back is a draw's)
     if (temporal_on && tg.nrt && tg.ct[0] && tg.ds)   // (as draw_one's)
         temporal_note_scene(tg.ct[0], tg.rtv[0], tg.width, tg.height, tg.ds, tg.ds_level, s.ubo[0][0].addr, s.ubo[0][0].size);
     const Program* p = program_for(s, false, tg.types);
@@ -7107,6 +7135,16 @@ std::function<void()> draw_log_after() {
 bool draw_log_on() { return logging_now(); }
 int64_t draw_log_frame() { return log_frame(); }
 
+void left_out(const char* why) { left_count(why); }
+
+void left_out_report() {
+    std::sort(left_whys.begin(), left_whys.end(), [](const LeftWhy& a, const LeftWhy& b) { return a.n > b.n; });
+    std::string line;
+    for (const LeftWhy& x : left_whys) line += (line.empty() ? " " : "; ") + std::to_string(x.n) + ": " + x.why;
+    left_whys.clear();
+    if (!line.empty()) logf("d3d12: draws and dispatches left out since the last such line, by reason:%s", line.c_str());
+}
+
 void draw_log_present(int64_t number, int64_t frame_draws) {
     // (N[:after]: the frame `after` presents (5) past the first with N draws; the first few after a load may not be the game's
     // steady frames yet)
@@ -7209,19 +7247,41 @@ void list_state_lost() {
     bound_targets.list = ~0ull;
 }
 
+/// (the preparation's thread) The compute root signature its pipelines are made with: the draws' setup's, which comes at the
+/// game's first frame, waited for once, a minute at most. A --prepare-shaders run has no game and no frame: made here, the
+/// graphics one too, as the pipeline store's stamp holds both (roots_hash): with one alone, play would start the store over.
+/// null: none, the pipelines left to play
+static ID3D12RootSignature* prepare_root() {
+    constexpr int kWaits = 600;   // (of 100 ms)
+    static bool asked = false;
+    ID3D12RootSignature* root = early_root.load(std::memory_order_acquire);
+    if (root || asked) return root;
+    asked = true;
+    if (env_on("LONGSHOT_PREPARE_ONLY")) {
+        root_graphics.p = make_root(false);
+        root_compute.p = make_root(true);
+        if (root_graphics && root_compute) early_root.store(root = root_compute.get(), std::memory_order_release);
+        else logf("d3d12: the preparation: no root signature: compute pipelines are left to play");
+        return root;
+    }
+    for (int i = 0; !root && i < kWaits; i++)
+        std::this_thread::sleep_for(std::chrono::milliseconds(100)), root = early_root.load(std::memory_order_acquire);
+    if (!root) logf("d3d12: the preparation: no draws' setup in a minute: compute pipelines are left to play until it comes");
+    return root;
+}
+
+static std::atomic<int64_t> prepare_pending{0};   // (pipelines_prepare's started, not yet made: their DXIL's copies held)
+
+void pipelines_prepared() {
+    while (prepare_pending.load(std::memory_order_acquire) > 0) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+}
+
 // doc: docs/d3d12.md#37-the-pipeline-store
 size_t pipelines_prepare(const Program& p) {
     static const bool on = env_int("RX_D3D12_PREPARE_PIPELINES", 1) != 0;
-    static std::atomic<int64_t> pending{0};   // (started, not yet made: their DXIL's copies held)
     if (!on || p.failed || !(p.compute || p.mesh)) return 0;
-    ID3D12RootSignature* root = early_root.load(std::memory_order_acquire);
-    for (int i = 0; !root && i < 600; i++)   // (the preparation starts with the run: the draws' setup comes at the first frame)
-        std::this_thread::sleep_for(std::chrono::milliseconds(100)), root = early_root.load(std::memory_order_acquire);
-    if (!root) {
-        static std::atomic<int> told{0};
-        if (told++ < 1) logf("d3d12: the preparation: no draws' setup in a minute: compute pipelines are left to play");
-        return 0;
-    }
+    ID3D12RootSignature* root = prepare_root();
+    if (!root) return 0;
     size_t n = 0;
     const auto start = [&](const Stage& st) {
         if (st.dxil.empty()) return;
@@ -7233,8 +7293,8 @@ size_t pipelines_prepare(const Program& p) {
         // (on the workers, behind the jobs queued: play's urgent ones go first. The idle lane, two at a time, held the
         // preparation to 0.2 programs a second on the A750, its compute pipelines 2 to 19 s each. At most 32 wait, so their
         // copies stay few and the translations still go on: this thread waits meanwhile)
-        while (pending.load(std::memory_order_acquire) >= 32) std::this_thread::sleep_for(std::chrono::milliseconds(20));
-        pending++, n++;
+        while (prepare_pending.load(std::memory_order_acquire) >= 32) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        prepare_pending++, n++;
         (void)job_push([d, dxil] {
             Ref<ID3D12PipelineState> pso;
             bool stored = false;
@@ -7248,7 +7308,7 @@ size_t pipelines_prepare(const Program& p) {
                 logf("d3d12: the preparation: %lld compute pipelines made into the pipeline store (%lld failed), %.0f s of the "
                      "driver's compiler on the workers",
                      (long long)m, (long long)failed.load(), (double)made_ns.load() / 1e9);
-            pending--;
+            prepare_pending--;
         });
     };
     if (p.compute && !p.stages.empty()) start(p.stages[0]);

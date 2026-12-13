@@ -101,8 +101,12 @@ void pipelines_early(const Program& p);
 /// (d3d_draw.cpp; the preparation's thread) A prepared compute program's pipeline, and a mesh program's task and mesh stages',
 /// made on the workers into the pipeline store and let go, unless the store has it: play's dispatch then makes it
 /// from its blob in a moment, where the driver's compiler took up to 19 s on an Arc. The first call waits for the draws' setup
-/// (its root signature), a minute at most. RX_D3D12_PREPARE_PIPELINES=0: none made. Returns how many it started
+/// (its root signature), a minute at most; a --prepare-shaders run, which has no draws, makes the root signatures itself.
+/// RX_D3D12_PREPARE_PIPELINES=0: none made. Returns how many it started
 size_t pipelines_prepare(const Program& p);
+/// (the preparation's thread) Every pipeline pipelines_prepare started is made when it returns: the preparation's end, after
+/// which a --prepare-shaders run's process ends, the last ones with it
+void pipelines_prepared();
 /// (the preparation's thread) The pipelines_prepare of each variant of key the program cache has kept, read in as a draw's
 /// first want of it reads them (they stay, as that draw's would). Returns how many it started
 size_t pipelines_prepare_kept(uint64_t key);

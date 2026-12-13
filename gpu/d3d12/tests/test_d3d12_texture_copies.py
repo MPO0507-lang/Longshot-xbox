@@ -25,6 +25,10 @@ copied into, taken as current: its draws sampled what its new resource held (zer
   - the same with the upload ring full, and a texture copy into all of a new texture from one of another format (a
     converting copy, left out): the next draw that samples it uploads it from guest memory.
 
+A texture-to-buffer copy (copy_t2b) was left out: the game's buffer kept its old bytes. It is cut out too, the list's copy
+made here from a pattern: each row lands in guest memory at the copy's stride, the bytes between rows as they were, nothing
+before the GPU's step; a depth target's and a multisampled texture's are left out.
+
     python -I -B gpu/d3d12/tests/test_d3d12_texture_copies.py [--cxx clang++]
 """
 import argparse
@@ -50,6 +54,7 @@ HARNESS = r"""
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <memory>
 #include <span>
@@ -86,7 +91,16 @@ struct D3D12_RESOURCE_BARRIER {
     D3D12_RESOURCE_BARRIER_FLAGS Flags;
     D3D12_RESOURCE_TRANSITION_BARRIER Transition;
 };
-enum D3D12_RESOURCE_DIMENSION { D3D12_RESOURCE_DIMENSION_TEXTURE2D = 3, D3D12_RESOURCE_DIMENSION_TEXTURE3D = 4 };
+typedef uint64_t UINT64;
+typedef size_t SIZE_T;
+typedef int HRESULT;
+#define FAILED(h) ((h) < 0)
+struct D3D12_RANGE { SIZE_T Begin, End; };
+enum D3D12_TEXTURE_LAYOUT { D3D12_TEXTURE_LAYOUT_UNKNOWN = 0, D3D12_TEXTURE_LAYOUT_ROW_MAJOR = 1 };
+enum D3D12_HEAP_TYPE { D3D12_HEAP_TYPE_DEFAULT = 1, D3D12_HEAP_TYPE_READBACK = 3 };
+enum D3D12_HEAP_FLAGS { D3D12_HEAP_FLAG_NONE = 0 };
+struct D3D12_HEAP_PROPERTIES { D3D12_HEAP_TYPE Type; };
+enum D3D12_RESOURCE_DIMENSION { D3D12_RESOURCE_DIMENSION_BUFFER = 1, D3D12_RESOURCE_DIMENSION_TEXTURE2D = 3, D3D12_RESOURCE_DIMENSION_TEXTURE3D = 4 };
 struct DXGI_SAMPLE_DESC { UINT Count, Quality; };
 struct D3D12_RESOURCE_DESC {
     D3D12_RESOURCE_DIMENSION Dimension;
@@ -95,6 +109,7 @@ struct D3D12_RESOURCE_DESC {
     uint16_t DepthOrArraySize, MipLevels;
     DXGI_FORMAT Format;
     DXGI_SAMPLE_DESC SampleDesc;
+    D3D12_TEXTURE_LAYOUT Layout;
 };
 struct D3D12_BOX { UINT left, top, front, right, bottom, back; };
 enum D3D12_TEXTURE_COPY_TYPE { D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX = 0, D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT = 1 };
@@ -113,6 +128,9 @@ struct ID3D12Resource {
     D3D12_RESOURCE_DESC desc{};
     std::vector<D3D12_RESOURCE_STATES> states;
     std::vector<int> written;
+    std::vector<uint8_t> bytes;   // (a readback buffer's)
+    HRESULT Map(UINT, const D3D12_RANGE*, void** p) { return *p = bytes.data(), 0; }
+    void Unmap(UINT, const D3D12_RANGE*) {}
     UINT subresources() const { return (UINT)states.size(); }
 };
 // (the command list: each barrier's state before checked against the subresources', each copy's states checked)
@@ -140,9 +158,22 @@ struct ID3D12GraphicsCommandList {
         }
     }
     void CopyTextureRegion(const D3D12_TEXTURE_COPY_LOCATION* dst, UINT, UINT, UINT, const D3D12_TEXTURE_COPY_LOCATION* src,
-                           const D3D12_BOX*) {
+                           const D3D12_BOX* box) {
         copies++;
         ID3D12Resource* d = dst->pResource;
+        if (dst->Type == D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT) {   // (out of a texture: its texel x, y is x + y * 1000)
+            const D3D12_PLACED_SUBRESOURCE_FOOTPRINT& f = dst->PlacedFootprint;
+            CHECK(src->pResource->states[src->SubresourceIndex] == D3D12_RESOURCE_STATE_COPY_SOURCE,
+                  "a copy from subresource %u, not in COPY_SOURCE", src->SubresourceIndex);
+            CHECK(!(f.Offset % 512) && !(f.Footprint.RowPitch % 256), "a footprint D3D12 refuses");
+            CHECK(f.Footprint.Width == box->right - box->left && f.Footprint.Height == box->bottom - box->top, "another size");
+            for (UINT y = box->top; y < box->bottom; y++)
+                for (UINT x = box->left; x < box->right; x++) {
+                    const uint32_t v = x + y * 1000;
+                    std::memcpy(&d->bytes.at(f.Offset + (y - box->top) * f.Footprint.RowPitch + (x - box->left) * 4), &v, 4);
+                }
+            return;
+        }
         CHECK(d->states[dst->SubresourceIndex] == D3D12_RESOURCE_STATE_COPY_DEST,
               "a copy into subresource %u, which is in %#x, not COPY_DEST", dst->SubresourceIndex, d->states[dst->SubresourceIndex]);
         if (src->Type == D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX) {
@@ -189,11 +220,30 @@ void logf(const char* f, ...) {
     va_end(a);
 }
 D3D12_RESOURCE_DESC desc_of(ID3D12Resource* r) { return r->desc; }
-struct MkwVkHost { int (*fmt_bpb)(int format, int* bw, int* bh); };
+struct MkwVkHost {
+    int (*fmt_bpb)(int format, int* bw, int* bh);
+    int (*gpu_write)(uint64_t gpu, const void* src, uint64_t n);
+};
+static std::vector<uint8_t> game_buffer(1 << 16, 0xee);   // (guest memory from 0x900000 on)
+static int write_guest(uint64_t gpu, const void* src, uint64_t n) {
+    CHECK(gpu >= 0x900000 && gpu - 0x900000 + n <= game_buffer.size(), "a write outside the buffer");
+    return std::memcpy(&game_buffer.at(gpu - 0x900000), src, n), 1;
+}
 static int bpb_of(int, int* bw, int* bh) { return *bw = *bh = 1, 4; }   // (RGBA8)
-static const MkwVkHost host_stand_in{bpb_of};
+static const MkwVkHost host_stand_in{bpb_of, write_guest};
 const MkwVkHost* host = &host_stand_in;
-struct { bool lost = false; } dev;
+template <class T> struct Ref;
+struct Device {
+    HRESULT CreateCommittedResource(const D3D12_HEAP_PROPERTIES*, D3D12_HEAP_FLAGS, const D3D12_RESOURCE_DESC* d, D3D12_RESOURCE_STATES s,
+                                    const void*, ID3D12Resource** out) {
+        *out = new ID3D12Resource{*d, {s}, {0}, std::vector<uint8_t>(d->Width)};
+        return 0;
+    }
+};
+static Device the_device;
+struct { bool lost = false; Device* dev = &the_device; } dev;
+#define IID_PPV_ARGS(p) (p)
+bool device_ok(HRESULT h, const char*) { return !FAILED(h); }
 uint32_t memory_generation() { return 7; }
 uint64_t storage_mapping(uint64_t, uint64_t) { return 0; }
 uint32_t vmap_generation() { return 0; }
@@ -203,6 +253,7 @@ DXGI_FORMAT family(DXGI_FORMAT f) {
 template <class T> struct Ref {
     T* p = nullptr;
     T* get() const { return p; }
+    T** put() { return &p; }
     T* operator->() const { return p; }
     explicit operator bool() const { return p != nullptr; }
 };
@@ -286,6 +337,7 @@ std::atomic<int64_t> st_copies{0}, st_copies_skipped{0};
 @@HELD_FOR@@
 @@COPY_T2T@@
 @@COPY_B2T@@
+@@COPY_T2B@@
 
 // ---- the copies
 static nvn_tex texture(uint64_t gpu, uint32_t levels, uint32_t layers, int format = NVN_FORMAT_RGBA8) {
@@ -430,6 +482,39 @@ int main() {
         CHECK(x->uploads == 1, "uploaded %d times before its first draw: it samples what its new resource holds", x->uploads);
         states_kept();
     }
+    {
+        fresh("part of a render target into a buffer, its rows 300 bytes apart");
+        nvn_tex t = texture(0xc0000, 1, 1);
+        target(t.gpu, 1, 1, {D3D12_RESOURCE_STATE_RENDER_TARGET});
+        nvn_p_copy_bt p = buffer_copy(&t, 0x900000);
+        p.r = {3, 5, 0, 40, 20, 1};
+        uint64_t bytes = 0;
+        const auto write = copy_t2b(p, 300, &bytes);
+        CHECK(write && the_list.copies == 1 && bytes == 300 * 19 + 160, "%d copies of %llu bytes", the_list.copies,
+              (unsigned long long)bytes);
+        CHECK(game_buffer[0] == 0xee, "written before the GPU made the copy");
+        if (write) write();
+        for (uint32_t y = 0; y < 20; y++) {
+            for (uint32_t x = 0; x < 40; x++) {
+                uint32_t v = 0;
+                std::memcpy(&v, &game_buffer[y * 300 + x * 4], 4);
+                CHECK(v == x + 3 + (y + 5) * 1000, "texel %u,%u is %u", x, y, v);
+            }
+            CHECK(game_buffer[y * 300 + 160] == 0xee && game_buffer[y * 300 + 299] == 0xee, "the bytes after row %u written", y);
+        }
+        states_kept();
+    }
+    {
+        fresh("a depth target and a multisampled one into a buffer (left out)");
+        nvn_tex t = texture(0xd0000, 1, 1);
+        Target* rt = target(t.gpu, 1, 1, {D3D12_RESOURCE_STATE_RENDER_TARGET});
+        uint64_t bytes = 0;
+        rt->depth = true;
+        CHECK(!copy_t2b(buffer_copy(&t, 0x900000), 0, &bytes), "a depth target's texels copied");
+        rt->depth = false, rt->res->desc.SampleDesc.Count = 4;
+        CHECK(!copy_t2b(buffer_copy(&t, 0x900000), 0, &bytes) && !the_list.copies, "samples copied");
+        states_kept();
+    }
     std::printf("%d failures\n", failures);
     return failures ? 1 : 0;
 }
@@ -463,6 +548,8 @@ def main():
         "@@HELD_FOR@@": block(texture, "bool held_for(const nvn_tex* t, bool all, Held& h) {", where=TEXTURE),
         "@@COPY_T2T@@": block(texture, "void copy_t2t(const nvn_p_copy_tt& p) {", where=TEXTURE),
         "@@COPY_B2T@@": block(texture, "void copy_b2t(const nvn_p_copy_bt& p, int64_t stride) {", where=TEXTURE),
+        "@@COPY_T2B@@": block(texture, "std::function<void()> copy_t2b(const nvn_p_copy_bt& p, int64_t stride, uint64_t* bytes) {",
+                              where=TEXTURE),
     }
     code = HARNESS
     for k, v in cuts.items():

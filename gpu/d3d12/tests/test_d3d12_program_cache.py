@@ -32,6 +32,11 @@ the RX_VK_ and EDEN_ switches it takes (kTranslation) exactly the ones the trans
 menu, the FPS counter and the performance summary from gpu/vk too, which read RX_VK_ switches of their own: a stamp that
 took every RX_VK_ switch set made the cache again for a run with one of them (RX_VK_PERF_INTERVAL, the summaries' period).
 
+Mesa's DLL is told by its contents (d3d_shader.cpp contents_hash, run here): the same bytes written at another time are the
+same DLL, one byte changed or cut off is another, and a file that is not there is 0 (no cache). Its time written was in the
+stamp, so Direct3D 12 switched off and on in the builder, which takes the DLL away and puts it back, threw away every program
+the preparation had made.
+
     python -I -B gpu/d3d12/tests/test_d3d12_program_cache.py [--cxx clang++]
 """
 import argparse
@@ -88,10 +93,12 @@ ENV_READ = re.compile(r"\b(?:getenv|env_on|env_int|EnvSwitch)\s*\(\s*\"([A-Za-z0
 HARNESS = r"""
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -138,6 +145,8 @@ template <class T, size_t N> struct plain<std::array<T, N>> : plain<T> {};
 template <class T, size_t N> struct plain<T[N]> : plain<T> {};
 
 #include "info_members.inc"
+
+#include "contents.inc"
 
 using namespace d3d;
 using Rng = std::mt19937_64;
@@ -615,6 +624,29 @@ static void file(Rng& rng, const std::string& folder, const std::vector<bool>& m
                 "damaged on the disk not read\n");
 }
 
+// Mesa's DLL by its contents: its time written moves nothing, a byte does
+static void contents(const std::string& folder) {
+    const std::string path = folder + "/translator.dll";
+    std::vector<uint8_t> bytes((1 << 20) + 4097);   // (more than one read of it)
+    for (size_t i = 0; i < bytes.size(); i++) bytes[i] = (uint8_t)(i * 31 + (i >> 9));
+    const auto written = [&](int hours) {
+        FILE* f = fopen(path.c_str(), "wb");
+        if (!f || fwrite(bytes.data(), 1, bytes.size(), f) != bytes.size()) std::printf("FAIL: %s not written\n", path.c_str()), fails++;
+        if (f) fclose(f);
+        std::filesystem::last_write_time(path, std::filesystem::file_time_type::clock::now() - std::chrono::hours(hours));
+        return contents_hash(fopen(path.c_str(), "rb"));
+    };
+    const uint64_t first = written(0);
+    if (!first) std::printf("FAIL: the DLL's contents hash to 0\n"), fails++;
+    if (written(48) != first) std::printf("FAIL: the same DLL written at another time is another\n"), fails++;
+    bytes.back() ^= 1;
+    if (written(0) == first) std::printf("FAIL: a DLL with its last byte changed is the same\n"), fails++;
+    bytes.back() ^= 1;
+    bytes.pop_back();
+    if (written(0) == first) std::printf("FAIL: a DLL a byte shorter is the same\n"), fails++;
+    if (contents_hash(nullptr)) std::printf("FAIL: a DLL that does not open is not 0\n"), fails++;
+}
+
 int main(int argc, char** argv) {
     if (argc < 2) return std::printf("usage: test <folder>\n"), 2;
     Rng rng(20261117);
@@ -623,6 +655,7 @@ int main(int argc, char** argv) {
     records(rng, g, mask);
     answer_cases(rng, g, mask);
     file(rng, argv[1], mask);
+    contents(argv[1]);
     if (fails) return 1;
     std::printf("ok: program cache records\n");
     return 0;
@@ -752,8 +785,10 @@ def wiring(fails):
     off = set(re.findall(r"\"(\w+)\"", off.group(1))) if off else set()
     if not off:
         fails.append("translator_stamp: 0 (no cache) while a switch that patches or dumps the translation is set")
-    if "if (!m.convert) return 0;" not in stamp:
-        fails.append("translator_stamp: 0 with no Mesa")
+    if "if (!m.convert || !m.file) return 0;" not in stamp:
+        fails.append("translator_stamp: 0 with no Mesa, or one whose DLL was not read")
+    if 'r.file = contents_hash(_wfopen(loaded, L"rb"));' not in src or "ftLastWriteTime" in src:
+        fails.append("mesa: its DLL told by its contents (contents_hash), not by its time written")
     for word in ("LONGSHOT_D3D12_SHADER_STAMP", "m.version", "m.file", "dev.vendor", "host->depth_minus_w()",
                  "sizeof(Shader::Info)", "sizeof(Program)", "sizeof(Stage)", "_LIBCPP_VERSION",
                  "for (const char* name : kTranslation)"):
@@ -853,6 +888,8 @@ def wiring(fails):
         "shader_types.inc": between(header, "enum RegClass", "/// The program variant for the bound state", in_header),
         "progcache.inc": between(cache, "constexpr uint32_t kMagic", "ProgramFile file;", in_cache),
         "info_members.inc": asserts,
+        "contents.inc": block(src, "uint64_t hash_bytes(const void* p, size_t n, uint64_t h = 0xcbf29ce484222325ull) {", in_src) +
+        "\n" + block(src, "uint64_t contents_hash(FILE* f) {", in_src) + "\n",
     }
     return pieces
 

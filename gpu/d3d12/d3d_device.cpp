@@ -330,6 +330,16 @@ void gpu_wait(uint64_t value, bool slot) {
     if (t0) mkwvk::fps_wait(mkwvk::fps_gpu_wait_kind(), mkwvk::fps_clock() - t0);   // (the FPS counter's Breakdown)
 }
 
+/// What the draws need that the GPU or its driver has not, in words, or null: the unbounded tables' resource binding tier 3,
+/// the shaders' model 6.6 (the views indexed in the heap), and GPU upload heaps (resizable BAR), where the storage buffers'
+/// snapshots and guest memory's page table are: without them the shaders read zeros
+const char* device_lacks(int binding_tier, uint32_t shader_model_minor, bool gpu_upload_heaps) {
+    if (binding_tier < 3) return "resource binding tier 3";
+    if (shader_model_minor < 6) return "shader model 6.6";
+    if (!gpu_upload_heaps) return "GPU upload heaps (resizable BAR turned on, and Windows 11)";
+    return nullptr;
+}
+
 bool device_create() {
     diag_before_device();
     if (FAILED(CreateDXGIFactory2(debug_level() > 0 ? DXGI_CREATE_FACTORY_DEBUG : 0, IID_PPV_ARGS(dev.factory.put()))) &&
@@ -432,6 +442,13 @@ bool device_create() {
          (int)o7.MeshShaderTier, dev.caps.vrs_tier, dev.caps.vrs_4x ? " (4x4 too)" : "", o12.EnhancedBarriersSupported ? "yes" : "no",
          dev.caps.relaxed_casting ? "yes" : (o12.RelaxedFormatCastingSupported ? "off" : "no"), dev.tearing ? "yes" : "no");
     logf("report: gpu %s, Direct3D 12 driver %s", dev.name.c_str(), dev.driver.empty() ? "?" : dev.driver.c_str());
+    // (what the draws cannot do without: where one is missing this back end does not start, and the host starts Vulkan)
+    D3D12_FEATURE_DATA_D3D12_OPTIONS16 o16{};
+    dev.dev->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS16, &o16, sizeof o16);
+    if (const char* lacks = device_lacks(dev.caps.binding_tier, dev.caps.shader_model_minor, o16.GPUUploadHeapSupported != FALSE)) {
+        logf("d3d12: this GPU or its driver has no %s: this back end does not start", lacks);
+        return false;
+    }
     return true;
 }
 

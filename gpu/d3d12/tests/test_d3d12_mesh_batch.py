@@ -1949,7 +1949,7 @@ def cuts_of():
             "void set_pso(ID3D12GraphicsCommandList* l, ID3D12PipelineState* pso) {",   # (6e7b2991)
             "void set_topology(ID3D12GraphicsCommandList* l, D3D12_PRIMITIVE_TOPOLOGY t) {")),
         "depth_sampled": between(internal, "constexpr D3D12_RESOURCE_STATES kDepthSampled", ";") + ";",
-        "attachment": block(internal, "struct Attachment {") + ";",
+        "attachment": block(internal, "struct BlockSlice {") + ";\n" + block(internal, "struct Attachment {") + ";",
         "target_level_state": block(texture, "void target_level_state(Target* t, uint32_t first, uint32_t count, D3D12_RESOURCE_STATES to) {"),
         "target_level_is": block(texture, "bool target_level_is(const Target* t, uint32_t level, D3D12_RESOURCE_STATES s) {"),
         "targets": "\n\n".join([

@@ -308,11 +308,13 @@ void info_queue_setup() {
     // route, leaving none for what came before a removed device: 679, a pixel shader writing a target the pipeline has none
     // for (the writes are dropped); 245, an input element read as another type than its format (the format decides); 1361, a
     // comparison function on a sampler whose filter does not compare (it is not used); 1477, a depth format on a pipeline
-    // that neither tests nor writes depth. 1361 and 1477 are newer than llvm-mingw's header, so by their numbers)
+    // that neither tests nor writes depth; 1380, a texture too large for 4 KB alignment, which tex_place_res asks of each and
+    // then places at 64 KB. 1361, 1380 and 1477 are newer than llvm-mingw's header, so by their numbers)
     D3D12_MESSAGE_ID ids[] = {D3D12_MESSAGE_ID_DEPRECATED_API, D3D12_MESSAGE_ID_CLEARRENDERTARGETVIEW_MISMATCHINGCLEARVALUE,
                               D3D12_MESSAGE_ID_CLEARDEPTHSTENCILVIEW_MISMATCHINGCLEARVALUE,
                               D3D12_MESSAGE_ID_CREATEGRAPHICSPIPELINESTATE_RENDERTARGETVIEW_NOT_SET,
-                              D3D12_MESSAGE_ID_CREATEINPUTLAYOUT_TYPE_MISMATCH, (D3D12_MESSAGE_ID)1361, (D3D12_MESSAGE_ID)1477};
+                              D3D12_MESSAGE_ID_CREATEINPUTLAYOUT_TYPE_MISMATCH, (D3D12_MESSAGE_ID)1361, (D3D12_MESSAGE_ID)1380,
+                              (D3D12_MESSAGE_ID)1477};
     D3D12_INFO_QUEUE_FILTER filter{};
     filter.DenyList.NumSeverities = 2;
     filter.DenyList.pSeverityList = deny;

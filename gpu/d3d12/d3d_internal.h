@@ -340,15 +340,29 @@ Target* target_for(const nvn_tex* t);   // the render target for a texture, made
 /// end's texture_rendered), and the presents counted as its last use and write (Target::used_present, written_present)
 void target_rendered(Target* t);
 /// A render target as a draw or a clear binds it: through the game's view of it (gpu/vk/vk_draw.cpp targets)
+/// A level of a block-compressed 3D texture a view draws raw, a texel a block, and the slice of it (attachment_of)
+struct BlockSlice {
+    nvn_tex tex{};
+    uint32_t level = 0, slice = 0;
+};
 struct Attachment {
     Target* t = nullptr;
     D3D12_CPU_DESCRIPTOR_HANDLE view{};        // RTV or DSV
     DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;  // the view's
     uint32_t level = 0;                        // the level it draws into
+    bool missing = false;                      // the game bound one here, and there is no target of it (attachment_of)
+    std::shared_ptr<const BlockSlice> blocks;  // (t holds a compressed texture's blocks: copied into it after each draw, blocks_back)
 };
 /// The view of a render target for an NVN view of it: another format of its family (an sRGB view of a UNORM target encodes what
 /// is drawn), some of its layers, or another level; its own, the whole first level, for none. Each other view is made once
 Attachment target_view(Target* t, const nvn_view* v);
+// doc: docs/d3d12.md#89-block-compressed-volumes-drawn-a-texel-a-block
+/// What a bound texture and the game's view of it draw into (target_view of target_for), a block-compressed 3D texture too: its
+/// blocks, a texel each, in a target of their own the size of the level in blocks (the Vulkan back end's texture_attachment)
+Attachment attachment_of(const nvn_tex* t, const nvn_view* v);
+/// (replay_mu, after a draw or a clear of a is recorded) The slice's blocks copied into the compressed texture they are of; nothing
+/// for an attachment of another kind
+void blocks_back(const Attachment& a);
 /// The format a colour attachment of a texture through a view would draw in (target_for's and target_view's choice), with no
 /// target or view made: UNKNOWN for a depth format, one with no render target, or none. For draws the replay has not reached yet
 /// (d3d_replay.cpp translate_ahead)
@@ -441,7 +455,9 @@ bool target_bound(const Target* t);
 // the textures' texels; what the GPU wrote is a texture's content from then on (its storage's later CPU writes upload over it)
 /// (replay_mu) A buffer's rows into a texture's level, layers and region (stride: the game's copy stride; 0, the region's rows)
 void copy_b2t(const nvn_p_copy_bt& p, int64_t stride);
-void copy_t2b(const nvn_p_copy_bt& p);   // (replay_mu) not made yet: counted as left out
+/// (replay_mu) A texture's region copied into a readback buffer by the list open now: what writes it into guest memory, rows
+/// `stride` bytes apart (0: packed), once the GPU is past it. bytes: from p.buf on, how many it writes. None: left out
+std::function<void()> copy_t2b(const nvn_p_copy_bt& p, int64_t stride, uint64_t* bytes);
 /// (replay_mu) A texture's region into another's: a copy, or a multisampled one resolved (scaled or converting: left out)
 void copy_t2t(const nvn_p_copy_tt& p);
 void texels(const nvn_tex* t, unsigned level, unsigned layer0, const NVNcopyRegion* r, uint8_t* data, uint64_t row,

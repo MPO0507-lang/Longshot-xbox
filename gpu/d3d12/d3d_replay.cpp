@@ -68,8 +68,8 @@ namespace {
 
 // A memory operation of the GPU's timeline, done on the CPU once the GPU passed the work before it
 struct Deferred {
-    enum Kind : uint8_t { write32, add32, write, copy, fill } kind;
-    uint32_t value;
+    enum Kind : uint8_t { write32, add32, write, copy, fill, call } kind;
+    uint32_t value;        // (call: its place in Retire::calls, what writes the range)
     uint64_t dst, size;
     const uint8_t* data;   // (write) the record's bytes: alive until the value they belong to counts as replayed
     uint64_t src;          // (copy) the source's GPU address
@@ -80,6 +80,7 @@ struct Retire {
     uint64_t gpu = 0;     // the GPU timeline value that ends its work and all work before it
     bool ready = false;   // (retire_mu) replayed to its end: one stopped at a wait is not
     std::vector<Deferred> ops;
+    std::vector<std::function<void()>> calls;   // (ops' own, in their order among them: a texture-to-buffer copy's)
     std::vector<std::function<void()>> after;   // (once the GPU got there and ops are done: shots)
 };
 
@@ -228,6 +229,7 @@ void clear_color(Queue& q, const nvn_p_clear_color& c) {
     t->e5 = false;
     target_rendered(t);
     if (ID3D12GraphicsCommandList* l = cmd()) l->ClearRenderTargetView(a.view, c.rgba, 0, nullptr);
+    blocks_back(a);
 }
 void clear_ds(Queue& q, const nvn_p_clear_ds& c) {
     Target* t = q.depth.t;
@@ -559,9 +561,8 @@ void op(Queue& q, Pending& p, const nvn_op_hdr* h) {
     case NOP_SET_RT:
         if (const auto* s = payload<nvn_p_set_rt>(h)) {
             for (int i = 0; i < 8; i++)
-                q.color[i] = i < s->n && s->color[i] ? target_view(target_for(s->color[i]), s->has_cview[i] ? &s->cview[i] : nullptr)
-                                                     : Attachment{};
-            q.depth = s->depth ? target_view(target_for(s->depth), s->has_dview ? &s->dview : nullptr) : Attachment{};
+                q.color[i] = i < s->n ? attachment_of(s->color[i], s->has_cview[i] ? &s->cview[i] : nullptr) : Attachment{};
+            q.depth = attachment_of(s->depth, s->has_dview ? &s->dview : nullptr);
             if (draw_log_on()) {
                 std::string line = "d3d12: targets:";
                 char b[160];
@@ -618,10 +619,15 @@ void op(Queue& q, Pending& p, const nvn_op_hdr* h) {
         if (const auto* c = payload<nvn_p_copy_bt>(h)) {
             if (draw_log_on()) {
                 char b[160];
-                logf("d3d12: copy texture %s -> buffer %#llx (left out)", tex_name(c->tex, b, sizeof b), (unsigned long long)c->buf);
+                logf("d3d12: copy texture %s -> buffer %#llx", tex_name(c->tex, b, sizeof b), (unsigned long long)c->buf);
             }
             diag_pass(Pass::copies);
-            copy_t2b(*c);
+            uint64_t bytes = 0;
+            if (auto write = copy_t2b(*c, q.s.copy_stride, &bytes)) {
+                homes_stream_write(c->buf, bytes, "a texture's copy (on the CPU, once the GPU passed the work before it)");
+                p.retire->ops.push_back({Deferred::call, (uint32_t)p.retire->calls.size(), c->buf, bytes, nullptr, 0});
+                p.retire->calls.push_back(std::move(write));
+            }
         }
         break;
     case NOP_COPY_T2T:
@@ -679,7 +685,10 @@ void op(Queue& q, Pending& p, const nvn_op_hdr* h) {
                  d.indexed ? "indexed" : "arrays", d.max, d.stride, d.count_addr ? ", a count" : "",
                  q.render_enabled && !q.s.raster_discard ? "" : " (not drawn here either)");
         }
-        if (q.render_enabled && !q.s.raster_discard) skipped++, work.ops[kOpLeftOut]++;
+        if (q.render_enabled && !q.s.raster_discard) {
+            skipped++, work.ops[kOpLeftOut]++;
+            left_out("an indirect draw (not made yet)");
+        }
         break;
     case NOP_DISPATCH: {
         work.ops[kOpDispatch]++;
@@ -694,6 +703,7 @@ void op(Queue& q, Pending& p, const nvn_op_hdr* h) {
         work.ops[kOpDispatchIndirect]++;
         const auto d = payload_or_zero<nvn_p_dispatch_indirect>(h);
         if (!q.render_enabled) break;
+        if (!d.addr) left_out("an indirect dispatch with no arguments");
         if (d.addr && dispatch_indirect(q.s, d.addr)) dispatched++;
         else skipped++, work.ops[kOpLeftOut]++;
         break;
@@ -962,6 +972,7 @@ void apply(const Retire& r) {
         case Deferred::write: host->gpu_write(d.dst, d.data, d.size); break;
         case Deferred::copy: copy_memory(d.dst, d.src, d.size); break;
         case Deferred::fill: fill_memory(d.dst, d.size, d.value); break;
+        case Deferred::call: r.calls[d.value](); break;
         }
         // (the draws recorded meanwhile read guest memory as it is: their lists' uniform copies over these bytes are made
         // again. Not a uniform update's: its overlay showed them its bytes since its op, until this write put them there)

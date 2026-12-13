@@ -80,7 +80,7 @@ namespace {
 @@MKWVK_INIT@@
 
 int main() {
-    const MkwVkHost h{MKWVK_API_VERSION};
+    const MkwVkHost h{MKWVK_API_VERSION, nullptr, nullptr};
     const MkwVkRenderer* r = mkwvk_init(&h);
     printf("init %s devices %d settings %d\n", r ? "table" : "null", d3d::devices_made, d3d::settings_read);
     for (const std::string& line : d3d::logged) printf("log %s\n", line.c_str());

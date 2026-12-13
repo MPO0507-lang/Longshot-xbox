@@ -82,6 +82,11 @@ int64_t draw_log_frame();
 std::function<void()> draw_log_after();
 /// (frame_info, the log) draws made, and those left out by why
 void draw_stats(int64_t* drawn, int64_t* no_program, int64_t* no_pipeline, int64_t* other);
+/// (replay_mu) One left out by the replay itself, before a draw or a dispatch here: counted under why, a string that stays
+void left_out(const char* why);
+/// (replay_mu; d3d_present.cpp, each 600 presents) A line with what was left out since the last one, by reason, the most first
+/// (none: no line)
+void left_out_report();
 /// (replay_mu: the FPS counter's Dev lines, d3d_menu.cpp, in the present) the passes so far (draws into other targets than the
 /// draw before's) and the mesh draws drawn, both routes
 void draw_counts(int64_t* passes, int64_t* mesh);

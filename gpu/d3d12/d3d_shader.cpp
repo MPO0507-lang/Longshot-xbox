@@ -672,7 +672,7 @@ struct Mesa {
     spirv_to_dxil_free_fn release = nullptr;
     std::string where;
     uint64_t version = 0;   // (spirv_to_dxil_get_version's, when it has one)
-    uint64_t file = 0;      // (the DLL's size and time written: translator_stamp holds them)
+    uint64_t file = 0;      // (the DLL's contents, contents_hash: translator_stamp holds it)
 };
 
 std::wstring own_folder() {
@@ -686,7 +686,20 @@ std::wstring own_folder() {
     return slash == std::wstring::npos ? L"." : p.substr(0, slash);
 }
 
-/// spirv_to_dxil.dll: RX_D3D12_MESA (a folder or the DLL), else beside this DLL, else the game's folder
+/// A file's contents as one number, 0 when it is not read whole. Not its time written: the builder puts the same DLL back
+/// with another time when Direct3D 12 is switched off and on, and the programs prepared with it (half an hour's) are still good
+uint64_t contents_hash(FILE* f) {
+    if (!f) return 0;
+    uint64_t h = 0xcbf29ce484222325ull;
+    std::vector<uint8_t> part(1 << 20);
+    size_t n;
+    while ((n = fread(part.data(), 1, part.size(), f)) > 0) h = hash_bytes(part.data(), n, h);
+    const bool whole = !ferror(f);
+    fclose(f);
+    return whole ? (h ? h : 1) : 0;
+}
+
+/// spirv_to_dxil.dll: RX_D3D12_MESA (a folder or the DLL), else beside this DLL
 const Mesa& mesa() {
     static const Mesa m = [] {
         Mesa r;
@@ -697,9 +710,8 @@ const Mesa& mesa() {
             tries.push_back(w);
         }
         tries.push_back(own_folder() + L"\\spirv_to_dxil.dll");
-        tries.push_back(L"spirv_to_dxil.dll");
         for (const std::wstring& t : tries) {
-            HMODULE h = LoadLibraryExW(t.c_str(), nullptr, t.find(L'\\') != std::wstring::npos ? LOAD_WITH_ALTERED_SEARCH_PATH : 0);
+            HMODULE h = LoadLibraryExW(t.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
             if (!h) continue;
             r.convert = (spirv_to_dxil_fn)(void*)GetProcAddress(h, "spirv_to_dxil");
             r.release = (spirv_to_dxil_free_fn)(void*)GetProcAddress(h, "spirv_to_dxil_free");
@@ -712,11 +724,8 @@ const Mesa& mesa() {
             r.where = narrow(t.c_str());
             r.version = version ? version() : 0;
             wchar_t loaded[MAX_PATH];
-            WIN32_FILE_ATTRIBUTE_DATA fa{};
-            if (const DWORD n = GetModuleFileNameW(h, loaded, MAX_PATH);
-                n && n < MAX_PATH && GetFileAttributesExW(loaded, GetFileExInfoStandard, &fa))
-                r.file = ((uint64_t)fa.nFileSizeHigh << 32 | fa.nFileSizeLow) * 1099511628211ull ^
-                         ((uint64_t)fa.ftLastWriteTime.dwHighDateTime << 32 | fa.ftLastWriteTime.dwLowDateTime);
+            if (const DWORD n = GetModuleFileNameW(h, loaded, MAX_PATH); n && n < MAX_PATH)
+                r.file = contents_hash(_wfopen(loaded, L"rb"));
             logf("d3d12: shaders: Mesa's spirv_to_dxil from %s%s", r.where.c_str(),
                  version ? (" (version " + std::to_string(r.version) + ")").c_str() : "");
             break;
@@ -2480,7 +2489,7 @@ uint64_t translator_stamp() {
     return 0;   // (a build that does not stamp the translator's sources)
 #else
     const Mesa& m = mesa();
-    if (!m.convert) return 0;
+    if (!m.convert || !m.file) return 0;   // (no Mesa, or one not told from another)
     // (switches that patch the translation or dump it as it is made)
     for (const char* e : {"RX_D3D12_BLOCKS", "RX_D3D12_PROBE", "RX_D3D12_DUMP_SPV", "RX_D3D12_DUMP_DXIL"})
         if (const char* v = getenv(e); v && *v) return 0;

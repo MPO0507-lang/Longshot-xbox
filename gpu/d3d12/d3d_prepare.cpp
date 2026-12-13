@@ -217,6 +217,7 @@ void run() {
     }
     settle(0);
     fclose(f);
+    pipelines_prepared();
     if (stopped) {
         menu_prepare_progress(0, 0, false);   // (nothing kept: the note goes)
         logf("d3d12: the preparation: the program cache is off (RX_D3D12_NO_PROGRAM_CACHE, or no Mesa): nothing to keep it in");

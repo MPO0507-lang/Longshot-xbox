@@ -827,8 +827,50 @@ Attachment target_view(Target* t, const nvn_view* v) {
     return a;
 }
 
+namespace {
+/// The format a block-compressed 3D texture's blocks are drawn in through a raw view of it, a texel a block of as many bytes;
+/// UNKNOWN: another texture, or another view
+DXGI_FORMAT blocks_format(const nvn_tex* t, const nvn_view* v) {
+    if (!v || !v->set_format || t->d.target != NVN_TEXTURE_TARGET_3D) return DXGI_FORMAT_UNKNOWN;
+    int bw = 1, bh = 1, vw = 1, vh = 1;
+    const int bytes = host->fmt_bpb(t->d.format, &bw, &bh);
+    if (bw != 4 || bh != 4 || sample_format(t->d.format).astc || host->fmt_bpb(v->format, &vw, &vh) != bytes || vw != 1 || vh != 1)
+        return DXGI_FORMAT_UNKNOWN;
+    bool depth = false, stencil = false;
+    const DXGI_FORMAT f = dxgi_format(v->format, &depth, &stencil);
+    return depth || !is_integer(f) ? DXGI_FORMAT_UNKNOWN : f;
+}
+}  // namespace
+
+Attachment attachment_of(const nvn_tex* t, const nvn_view* v) {
+    Attachment a;
+    if (!t) return a;
+    if (t->gpu && t->d.width && t->d.height && blocks_format(t, v) != DXGI_FORMAT_UNKNOWN) {
+        auto b = std::make_shared<BlockSlice>();
+        b->tex = *t;
+        b->level = v->set_levels ? (uint32_t)v->base_level : 0;
+        const uint32_t slices = std::max(1u, t->d.depth >> b->level);
+        b->slice = v->set_layers ? std::min<uint32_t>((uint32_t)v->min_layer, slices - 1) : 0;
+        // (a target of the level's blocks at the texture's address: of another shape and family than the texture, so that nothing
+        // that samples it takes it for the texture, and let go as any other target)
+        nvn_tex raw = *t;
+        raw.d.format = v->format;
+        raw.d.width = (std::max(1u, t->d.width >> b->level) + 3) / 4, raw.d.height = (std::max(1u, t->d.height >> b->level) + 3) / 4;
+        raw.d.depth = slices, raw.d.levels = 1;
+        nvn_view one{};   // (that slice alone)
+        one.set_layers = 1, one.min_layer = b->slice, one.nlayers = 1;
+        a = target_view(target_for(&raw), &one);
+        if (a.t) a.blocks = std::move(b);
+    } else {
+        a = target_view(target_for(t), v);
+    }
+    a.missing = !a.t;
+    return a;
+}
+
 DXGI_FORMAT colour_format(const nvn_tex* t, const nvn_view* v) {
     if (!t || !t->gpu || !t->d.width || !t->d.height) return DXGI_FORMAT_UNKNOWN;
+    if (const DXGI_FORMAT raw = blocks_format(t, v); raw != DXGI_FORMAT_UNKNOWN) return raw;   // (attachment_of's)
     bool depth = false, stencil = false;
     const DXGI_FORMAT format = dxgi_format(t->d.format, &depth, &stencil);   // (target_for's)
     if (depth || format == DXGI_FORMAT_UNKNOWN) return DXGI_FORMAT_UNKNOWN;
@@ -2442,6 +2484,30 @@ bool held_for(const nvn_tex* t, bool all, Held& h) {
 
 }  // namespace
 
+void blocks_back(const Attachment& a) {
+    if (!a.blocks || !a.t || !a.t->res || dev.lost) return;
+    const BlockSlice& b = *a.blocks;
+    Held h;   // (the texture draws sample: made, and brought up to date with guest memory, the first time)
+    if (!held_for(&b.tex, false, h)) return skipped(2, "a compressed volume's drawn blocks: there is no texture of it", &b.tex);
+    if (b.level >= h.rd.MipLevels || b.slice >= std::max(1u, (uint32_t)h.rd.DepthOrArraySize >> b.level))
+        return skipped(4, "a compressed volume's drawn blocks: its texture here has no such level or slice", &b.tex);
+    target_level_state(a.t, a.level, 1, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    h.state(D3D12_RESOURCE_STATE_COPY_DEST);
+    ID3D12GraphicsCommandList* c = cmd();
+    if (!c) return;
+    D3D12_TEXTURE_COPY_LOCATION to{}, from{};
+    to.pResource = h.res, to.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, to.SubresourceIndex = b.level;
+    from.pResource = a.t->res.get(), from.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, from.SubresourceIndex = a.level;
+    const D3D12_BOX box{0, 0, b.slice, a.t->d.width, a.t->d.height, b.slice + 1};   // (the source's texels: blocks)
+    c->CopyTextureRegion(&to, 0, 0, b.slice, &from, &box), list_copied();
+    h.written();
+    st_copies++;
+    static int told;
+    if (!told++)
+        logf("d3d12: a compressed volume is drawn a texel a block (NVN format %#x, %ux%ux%u): each slice's blocks copied into it",
+             (unsigned)b.tex.d.format, b.tex.d.width, b.tex.d.height, b.tex.d.depth);
+}
+
 void copy_b2t(const nvn_p_copy_bt& p, int64_t stride) {
     const nvn_tex* t = p.tex;
     if (!t || !t->gpu || !p.buf || dev.lost) return;
@@ -2505,8 +2571,66 @@ void copy_b2t(const nvn_p_copy_bt& p, int64_t stride) {
     st_copies++;
 }
 
-void copy_t2b(const nvn_p_copy_bt& p) {   // (M3: the GPU's texels into guest memory once the GPU wrote them)
-    skipped(6, "a texture-to-buffer copy (not made yet)", p.tex);
+std::function<void()> copy_t2b(const nvn_p_copy_bt& p, int64_t stride, uint64_t* bytes) {
+    const nvn_tex* t = p.tex;
+    if (!t || !t->gpu || !p.buf || dev.lost) return nullptr;
+    const auto out = [t](int kind, const char* why) { return skipped(kind, why, t), nullptr; };
+    Side s;
+    if (!side_of(t, p.has_view ? &p.view : nullptr, p.r, s)) return out(0, "a texture-to-buffer region outside its texture");
+    const uint32_t wb = (s.w + s.bw - 1) / s.bw, hb = (s.h + s.bh - 1) / s.bh;
+    const uint64_t packed = (uint64_t)wb * s.bpb, row = stride > 0 ? (uint64_t)stride : packed;
+    if (row < packed) return out(1, "a texture-to-buffer copy's stride is shorter than its rows");
+    Held h;
+    if (!held_for(t, false, h)) return out(2, "a texture-to-buffer copy from a texture there is none of");
+    // (only texels the resource holds as the game's memory would: not decoded, widened, drawn in another layout, or samples)
+    if (h.f.depth || (h.target && (h.target->depth || h.target->e5)) || h.f.astc || h.f.widen || h.rd.SampleDesc.Count > 1)
+        return out(3, "a texture-to-buffer copy of texels kept in another layout here (depth, ASTC, 3 components, samples)");
+    if (s.level >= h.rd.MipLevels || (!s.vol && s.layer + s.layers > h.rd.DepthOrArraySize))
+        return out(4, "a texture-to-buffer copy of a level or layer its texture here has not");
+    const uint64_t pitch = (packed + D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1) & ~(uint64_t)(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1);
+    const uint64_t image = (pitch * hb + D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT - 1) &
+                           ~(uint64_t)(D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT - 1);
+    const uint32_t n = s.images();
+    D3D12_HEAP_PROPERTIES hp{};
+    hp.Type = D3D12_HEAP_TYPE_READBACK;
+    D3D12_RESOURCE_DESC bd{};
+    bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    bd.Width = image * n;
+    bd.Height = 1, bd.DepthOrArraySize = 1, bd.MipLevels = 1, bd.SampleDesc.Count = 1;
+    bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    auto rb = std::make_shared<Ref<ID3D12Resource>>();
+    ID3D12GraphicsCommandList* c = cmd();
+    if (!c || !device_ok(dev.dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+                                                          IID_PPV_ARGS(rb->put())),
+                         "CreateCommittedResource (a texture-to-buffer copy's readback)"))
+        return out(5, "no readback buffer for a texture-to-buffer copy");
+    h.state(D3D12_RESOURCE_STATE_COPY_SOURCE);
+    const uint32_t w = wb * (uint32_t)s.bw, rows = hb * (uint32_t)s.bh;   // (whole blocks: a box of a block format's is)
+    for (uint32_t k = 0; k < n; k++) {
+        D3D12_TEXTURE_COPY_LOCATION to{}, from{};
+        to.pResource = rb->get();
+        to.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        to.PlacedFootprint.Offset = image * k;
+        to.PlacedFootprint.Footprint = {h.rd.Format, w, rows, 1, (UINT)pitch};
+        from.pResource = h.res;
+        from.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        from.SubresourceIndex = h.sub(s, k);
+        const UINT z = s.vol ? s.z + k : 0;
+        const D3D12_BOX box{s.x, s.y, z, s.x + w, s.y + rows, z + 1};
+        c->CopyTextureRegion(&to, 0, 0, 0, &from, &box), list_copied();
+    }
+    st_copies++;
+    *bytes = row * ((uint64_t)hb * n - 1) + packed;
+    return [rb, buf = p.buf, row, packed, pitch, image, hb, n] {
+        void* m = nullptr;
+        const D3D12_RANGE whole{0, (SIZE_T)(image * n)}, none{0, 0};
+        if (FAILED((*rb)->Map(0, &whole, &m)) || !m) return;
+        const uint8_t* from = static_cast<const uint8_t*>(m);
+        for (uint32_t k = 0; k < n; k++)
+            for (uint32_t y = 0; y < hb; y++)
+                host->gpu_write(buf + ((uint64_t)k * hb + y) * row, from + image * k + pitch * y, packed);
+        (*rb)->Unmap(0, &none);
+    };
 }
 
 void copy_t2t(const nvn_p_copy_tt& p) {

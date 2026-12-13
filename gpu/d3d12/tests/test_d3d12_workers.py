@@ -618,7 +618,7 @@ struct Info {
 struct Stage { Info info; };
 struct Program { std::vector<Stage> stages, mesh_cs; };
 struct Target { int64_t first_present = -1; };
-struct DrawTargets { UINT nrt = 0; Target* ct[8]{}; Target* ds = nullptr; };
+struct DrawTargets { UINT nrt = 0; Target* ct[8]{}; Target* ds = nullptr; bool once = false; };
 static int64_t presents = 0;
 void frame_info(int64_t* p, int64_t*, int*, int*) { *p = presents; }
 int env_int(const char* name, int otherwise) {
@@ -717,6 +717,9 @@ int main(int argc, char** argv) {
             CHECK(!may_leave_out(old_color, w), "a mesh draw whose task or mesh stage writes memory (case %d) is never left out", k);
         }
         CHECK(may_leave_out(old_color, plain), "a draw that writes no memory, on a target an earlier frame drew, may be left out");
+        DrawTargets volume = old_color;   // (a compressed volume's blocks: drawn once as an area loads)
+        volume.once = true;
+        CHECK(!may_leave_out(volume, plain), "a draw into a compressed volume is never left out, whoever drew it before");
         CHECK(may_leave_out(depth_only, plain), "on a depth target an earlier frame drew, too");
         CHECK(may_leave_out(mixed, plain), "one target of an earlier frame's picture is enough");
         CHECK(!may_leave_out(new_color, plain), "not on a target this frame first drew");

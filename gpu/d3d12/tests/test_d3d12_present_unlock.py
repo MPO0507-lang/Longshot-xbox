@@ -215,6 +215,7 @@ void textures_frame(int64_t) {}
 void targets_pressure(int64_t) {}
 void diag_present(int64_t, int64_t) {}
 void texture_stats(int64_t*, int64_t*, int64_t*, int64_t*, int64_t*, int64_t*) {}
+void left_out_report() {}
 std::string textures_line() { return ""; }
 std::string targets_line() { return ""; }
 std::string pipelines_line() { return ""; }

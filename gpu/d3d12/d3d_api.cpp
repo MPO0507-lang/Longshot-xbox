@@ -39,7 +39,7 @@ std::wstring own_folder() {
 }
 
 /// Whether Mesa's spirv_to_dxil.dll is where the translator looks for it (d3d_shader.cpp mesa(): RX_D3D12_MESA, a folder or
-/// the DLL, else beside this DLL, else the game's folder), with the two calls it takes. Without it this back end draws
+/// the DLL, else beside this DLL: never by its name alone, which Windows looks for in the folder the game was started from too), with the two calls it takes. Without it this back end draws
 /// nothing, so mkwvk_init does not start it and the host starts Vulkan (host/rx_backend.c rx_start). The one found stays
 /// loaded: the translator's LoadLibraryExW takes the same
 bool translator_found() {
@@ -50,9 +50,8 @@ bool translator_found() {
         tries.push_back(w);
     }
     tries.push_back(own_folder() + L"\\spirv_to_dxil.dll");
-    tries.push_back(L"spirv_to_dxil.dll");
     for (const std::wstring& t : tries) {
-        HMODULE h = LoadLibraryExW(t.c_str(), nullptr, t.find(L'\\') != std::wstring::npos ? LOAD_WITH_ALTERED_SEARCH_PATH : 0);
+        HMODULE h = LoadLibraryExW(t.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
         if (!h) continue;
         if (GetProcAddress(h, "spirv_to_dxil") && GetProcAddress(h, "spirv_to_dxil_free")) return true;
         FreeLibrary(h);
