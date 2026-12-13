@@ -357,8 +357,6 @@ fn owned_by(file: &Path, mine: &Path, root: &Path) -> Result<(), String> {
     ))
 }
 
-/// The claim's bytes for a tree: its path as the filesystem spells it, and one line end. A lossy spelling is not safe
-/// here, since two folders can spell the same: a name that differs only in bytes the text cannot hold, or one that ends
 /// A run killed mid-claim leaves its staging file behind. The names carry a clock, so one run's leavings are never
 /// another run's name, but they do fill the folder until a later run is refused for too many of them: an hour of age
 /// says the run that made one is gone, and it is removed.
@@ -380,6 +378,8 @@ fn sweep_stale_stages(dir: &Path) {
     }
 }
 
+/// The claim's bytes for a tree: its path as the filesystem spells it, and one line end. A lossy spelling is not safe
+/// here, since two folders can spell the same: a name that differs only in bytes the text cannot hold, or one that ends
 /// in a space, would otherwise stand for the other and its outputs would be swept.
 fn claim_bytes(root: &Path) -> Vec<u8> {
     let mut bytes = path_bytes(root);
@@ -536,12 +536,6 @@ fn holder(dir: &Path) -> PathBuf {
     at.to_path_buf()
 }
 
-/// The folders a full run writes into under `dest`: `gen` (its `shaders.lock`), `gen/shaders` (its `STAMP` and the
-/// effects beside it), the renderer's two header folders, and the folder each built-in mod's effect lands in. Asking
-/// every folder an output needs, rather than only the top ones, is what keeps a tree that can hold its headers but not
-/// one mod's deeper folder from being promised a run that fails halfway through. The effect folders mirror the sources
-/// of `src`, which is how the `mods` set finds them, and `dest` is the tree itself except when a run is being asked
-/// where its outputs would land beside a tree.
 /// A folder listing that tolerates only "there is no folder here": absent, or a file standing where one is wanted.
 /// A folder that is there and cannot be listed is an error, so a caller that asks about it fails closed instead of
 /// answering from a list it could not read.
@@ -556,6 +550,12 @@ fn listed(dir: &Path, found: Result<Vec<PathBuf>, String>) -> Result<Vec<PathBuf
     }
 }
 
+/// The folders a full run writes into under `dest`: `gen` (its `shaders.lock`), `gen/shaders` (its `STAMP` and the
+/// effects beside it), the renderer's two header folders, and the folder each built-in mod's effect lands in. Asking
+/// every folder an output needs, rather than only the top ones, is what keeps a tree that can hold its headers but not
+/// one mod's deeper folder from being promised a run that fails halfway through. The effect folders mirror the sources
+/// of `src`, which is how the `mods` set finds them, and `dest` is the tree itself except when a run is being asked
+/// where its outputs would land beside a tree.
 fn written(dest: &Path, src: &Path) -> Result<Vec<PathBuf>, String> {
     let mut dirs = vec![
         at(dest, "gen"),
