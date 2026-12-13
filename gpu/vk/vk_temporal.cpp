@@ -357,6 +357,8 @@ struct State {
     } uploads[6];               // (the cameras: a ring, one in use stays so for a few frames, as what later() frees)
     int upload_at = 0;
     Upload pose_stages[6];      // (the poses read at the draws, staged for their copy into the pose buffer: a ring as the cameras')
+    Upload capture_uploads[6];  // (longshot, #1449: the motion capture's cameras, a ring of its own: one a frame, as actor motion's)
+    int capture_upload_at = 0;
     int pose_stage_at = 0;
     uint64_t actor_draws = 0, actor_frames = 0, actor_skipped = 0;
     // (longshot, #1449) the motion capture (temporal_capture_take): this frame's captured draws, each a model key, its
@@ -397,7 +399,6 @@ struct State {
     bool flow_tried = false;
     VkPipeline scroll = VK_NULL_HANDLE;   // (a fragment-stage scroll's motion: actor motion's layout)
     bool scroll_tried = false;
-    uint64_t flow_drawn = 0;
     // (a flow-map water's light, temporal_flow_under and temporal_flow_over: the scene's colour before the water's
     // draws and after them, a quarter of its size, the frame each was kept in, and the target they are of)
     Image flow_under, flow_over;
@@ -405,6 +406,7 @@ struct State {
     Texture* flow_tex = nullptr;
     uint32_t flow_level = 0, flow_layer = 0;
     uint64_t flow_gen = 0;
+    uint64_t flow_failed_frame = 0;   // (the frame a picture could not be kept in: not tried again at its other draws)
     uint64_t capture_taken = 0, capture_drawn = 0, capture_frames = 0;   // (counts for the log line every kCaptureTell frames)
     uint64_t capture_stale = 0;   // (... and the captures of frames with no upscale, dropped at the next frame's first)
     // (since the last status line: the poses taken as their draws read them, and those copied from the game's memory at the
@@ -1178,6 +1180,12 @@ bool make_capture_arenas(State& s) {
     return true;
 }
 
+/// Whether the frame's captures were moved to the kept frame already (a second upscale in the frame `frame`): none are
+/// waiting, and the kept ones are this frame's
+static bool capture_taken_already(bool none_waiting, int kept_arena, uint64_t kept_frame, uint64_t frame) {
+    return none_waiting && kept_arena >= 0 && kept_frame == frame;
+}
+
 /// The frame's captured draws (temporal_capture_take) paired with the frame before's (the same model key and n-th draw, the
 /// same corners, captured at the frame `last`; history: the engine has that frame) and drawn into the motion image over the
 /// camera's and the actors' motion: each pixel where the draw is what the scene shows (cam's depth) gets the move of its
@@ -1186,6 +1194,10 @@ bool make_capture_arenas(State& s) {
 int capture_motion(VkCommandBuffer cmd, const Camera& cam, uint32_t rw, uint32_t rh, VkImageView dview, bool history, uint64_t last) {
     State& s = st();
     if (s.captures.empty() && s.captures_then.arena < 0) return 0;
+    // (the engine's second evaluation of one frame, after one that failed: the frame's captures were taken at the first.
+    // They stay what the next frame pairs with; taken again here they would be an empty frame, and two frames would
+    // have no captured motion)
+    if (capture_taken_already(s.captures.empty(), s.captures_then.arena, s.captures_then.frame, texture_frame_no())) return 0;
     State::CaptureFrame now;
     now.captures = std::move(s.captures);
     s.captures.clear();
@@ -1258,7 +1270,7 @@ int capture_motion(VkCommandBuffer cmd, const Camera& cam, uint32_t rw, uint32_t
                 f.push.foam_phase = (float)(turns - std::floor(turns));
                 f.push.foam_reach = c.fl.foam_strength * c.fl.foam_scale, f.push.foam_scale = c.fl.foam_scale;
             }
-            static std::atomic<int> said{0};   // (the step every kCaptureTell frames, 8 lines a run)
+            static std::atomic<int> said{0};   // (each flow draw's step in every kCaptureTell-th frame, 8 lines a run)
             if (s.capture_frames % kCaptureTell == 1 && said++ < 8)
                 logf("vk: upscaler: motion capture: flow-map water: time step %.7f, rate %.0f, phase step %.4f a frame, k %.5f; "
                      "its foam: rate %.0f, phase step %.4f, k %.5f",
@@ -1283,8 +1295,8 @@ int capture_motion(VkCommandBuffer cmd, const Camera& cam, uint32_t rw, uint32_t
     if (!scrolls.empty() && !make_scroll_pipeline()) scrolls.clear();
     if (draws.empty() && flows.empty() && scrolls.empty()) return 0;
     // (the cameras' block, as actor motion's: this frame's jitter and the render size for the fragment stage)
-    State::Upload& u = s.uploads[s.upload_at];
-    s.upload_at = (s.upload_at + 1) % (int)(sizeof s.uploads / sizeof s.uploads[0]);
+    State::Upload& u = s.capture_uploads[s.capture_upload_at];
+    s.capture_upload_at = (s.capture_upload_at + 1) % (int)(sizeof s.capture_uploads / sizeof s.capture_uploads[0]);
     if (!u.buffer && !create_buffer_cached(dlss_actor::kHeadWords * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, u.buffer, u.memory, &u.map))
         return u = {}, 0;
     float* head = (float*)u.map;
@@ -1348,7 +1360,7 @@ int capture_motion(VkCommandBuffer cmd, const Camera& cam, uint32_t rw, uint32_t
     // (the arenas read here are written again by later captures, two frames on: those wait for these reads)
     stage_barrier(cmd, VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT,
                   VK_PIPELINE_STAGE_2_TRANSFORM_FEEDBACK_BIT_EXT, VK_ACCESS_2_TRANSFORM_FEEDBACK_WRITE_BIT_EXT);
-    s.capture_drawn += draws.size() + flows.size() + scrolls.size(), s.flow_drawn += flows.size();
+    s.capture_drawn += draws.size() + flows.size() + scrolls.size();
     return (int)(draws.size() + flows.size() + scrolls.size());
 }
 
@@ -1395,7 +1407,7 @@ void drop_all() {
             later([gone] { destroy_buffer(gone.buffer, gone.memory); });
             pb = {};
         }
-    for (auto* ring : {&s.uploads, &s.pose_stages})
+    for (auto* ring : {&s.uploads, &s.pose_stages, &s.capture_uploads})
         for (auto& u : *ring)
             if (u.buffer) {
                 const State::Upload gone = u;
@@ -2020,11 +2032,12 @@ bool temporal_flow_under(VkCommandBuffer cmd, Texture* color, uint32_t level, ui
     std::lock_guard lk(s.mu);
     const uint64_t frame = texture_frame_no();
     if (s.flow_under_frame == frame) return true;   // (kept at an earlier draw of this frame)
+    if (s.flow_failed_frame == frame) return false;   // (could not be kept at an earlier draw: the pass is not ended again)
     struct Disturbed {
         ~Disturbed() { descriptors_disturbed(); }
     } disturbed;
     end_pass(cmd);
-    if (!flow_light_keep(cmd, s.flow_under, color, level, layer)) return false;
+    if (!flow_light_keep(cmd, s.flow_under, color, level, layer)) return s.flow_failed_frame = frame, false;
     s.flow_under_frame = frame, s.flow_tex = color, s.flow_level = level, s.flow_layer = layer;
     s.flow_gen = texture_destroy_generation();
     static bool said = false;
@@ -2570,7 +2583,7 @@ bool draw_engine(VkCommandBuffer cmd, State& s, int mode, const Camera& cam, uin
         stage_barrier(cmd, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
                       VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_TRANSFER_BIT,
                       VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT | VK_ACCESS_2_TRANSFER_READ_BIT);
-    if (show_motion && actors) {   // (RX_VK_DLSS_DEBUG=motion: the motion as it is now, the actors' in it)
+    if (show_motion && (actors || captured)) {   // (RX_VK_DLSS_DEBUG=motion: the motion as it is now, the actors' and the captures' in it)
         pc.flags = 4;
         prep();
         stage_barrier(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_WRITE_BIT,

@@ -340,6 +340,17 @@ replace = [
 source = "gpu/vk/vk_temporal.cpp"
 block = "struct FlowPush {"
 
+[capture_taken_already]
+source = "gpu/vk/vk_temporal.cpp"
+block = "static bool capture_taken_already("
+
+# (every frame with no captured draw would keep the frame before's captures, and pair a later frame with an old one)
+[[capture_taken_already.mutant]]
+name = "any frame with nothing waiting taken for a second upscale of the same frame"
+replace = [
+  ["return none_waiting && kept_arena >= 0 && kept_frame == frame;", "return none_waiting && kept_arena >= 0;"],
+]
+
 [capture_flow_light_ready]
 source = "gpu/vk/vk_temporal.cpp"
 block = "static bool flow_light_ready("

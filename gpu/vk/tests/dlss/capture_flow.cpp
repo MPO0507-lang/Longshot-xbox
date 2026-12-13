@@ -17,6 +17,7 @@
 
 #include "cut/capture_flow_phase_step.inc"
 #include "cut/capture_flow_light_ready.inc"
+#include "cut/capture_taken_already.inc"
 #include "cut/capture_flow_push.inc"
 ;
 
@@ -128,4 +129,20 @@ TEST_CASE("the light rule: the slide by the surface's share of the light, none w
     // the draw: the picture under the water before a flow water's draw, the one over it before the first other draw
     const std::string draw = read_repo_file("gpu/vk/vk_draw.cpp");
     CHECK(src_at(draw, "temporal_flow_under(cmd, at.color[0], at.color_level[0], at.color_layer[0]))") < src_at(draw, "temporal_flow_over(cmd);"));
+    // both before DLAA at the bloom's first draw: when the water's draws are the scene's last, that draw is the first other
+    // one, and the upscale it starts must find the picture over the water
+    CHECK(src_at(draw, "temporal_flow_over(cmd);") < src_at(draw, "temporal_pre_bloom(cmd, p.key"));
+    // a picture that cannot be kept is not tried again at the frame's other draws (each try ends the pass)
+    CHECK(src_has(chain, "if (s.flow_failed_frame == frame) return false;"));
+}
+
+TEST_CASE("a second upscale in one frame leaves the frame's captures what the next frame pairs with") {
+    // (the engine evaluates a frame again after an evaluation that failed: nothing waits, the kept captures are this frame's)
+    CHECK(capture_taken_already(true, 1, 7, 7));
+    CHECK_FALSE(capture_taken_already(true, 1, 6, 7));    // (a frame with no captured draw: the kept ones are the frame before's)
+    CHECK_FALSE(capture_taken_already(false, 1, 7, 7));   // (captures wait: they are taken)
+    CHECK_FALSE(capture_taken_already(true, -1, 7, 7));   // (nothing kept yet)
+    const std::string chain = read_repo_file("gpu/vk/vk_temporal.cpp");
+    CHECK(src_at(chain, "if (capture_taken_already(s.captures.empty(), s.captures_then.arena, s.captures_then.frame, texture_frame_no())) return 0;") <
+          src_at(chain, "now.captures = std::move(s.captures);"));
 }

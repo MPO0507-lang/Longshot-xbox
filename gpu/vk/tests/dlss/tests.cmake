@@ -16,7 +16,7 @@ ls_test(dlss_why SOURCES why.cpp CUTS dlss_why_enum dlss_ngx_init INCLUDES "${RE
 # UVs; a flow-map water's phase step and push constants)
 ls_test(dlss_capture_scroll SOURCES capture_scroll.cpp CUTS capture_scroll capture_scroll_step capture_scroll_push WARN)
 ls_test(dlss_capture_xfb_patch SOURCES capture_xfb_patch.cpp CUTS capture_xfb_patch WARN)
-ls_test(dlss_capture_flow SOURCES capture_flow.cpp CUTS capture_flow_phase_step capture_flow_push capture_flow_light_ready WARN)
+ls_test(dlss_capture_flow SOURCES capture_flow.cpp CUTS capture_flow_phase_step capture_flow_push capture_flow_light_ready capture_taken_already WARN)
 # DLSS Frame Generation (NGX)
 ls_test(dlss_fg_exit SOURCES fg_exit.cpp CUTS fg_image fg_hint fg_struct fg_fgs fg_release fg_frames fg_idle fg_let_go fg_close
         fg_exit_temporal temporal_idle_start FLAGS -Wno-unused-parameter -Wno-unused-function WARN)

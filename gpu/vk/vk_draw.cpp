@@ -12213,6 +12213,7 @@ static bool flow_water(const Program& p, const NvnState& s, CaptureFlow& f) {
     const char* why = wr.prog != &p ? "the descriptors are not this draw's" : !map || !map->imageView ? "no flow map at its binding"
                     : !cbuf_word(s, p, w->time_b, w->time_w, &f.time) ? "its time not read"
                     : !cbuf_word(s, p, w->a_b, w->a_w, &a) || !cbuf_word(s, p, w->b_b, w->b_w, &b) ? "its strength or rate not read"
+                    : !std::isfinite(a) || !std::isfinite(b) || !std::isfinite(f.time) ? "a value of it is not a number"
                     : a == 0.0f ? "its strength is 0" : nullptr;
     if (why) {
         static std::mutex told_mu;
@@ -12989,6 +12990,20 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             for (const auto& ds : dw().depth_samples) gfx_depth_sampled().push_back(ds.tex);
         }
     }
+    // (longshot, #1449) a flow-map water's light (vk_temporal.h temporal_flow_under): the scene's colour is kept before
+    // the first of its captured draws in a frame, and again before the first other draw after them. Each ends the pass
+    // that is open (twice a frame at most). Before DLAA at the bloom's first draw below: when the water's draws are the
+    // scene's last, that draw is the first other one, and the upscale it starts reads both pictures
+    static std::atomic<bool> flow_over_due{false};
+    if (flow_water_key(p.key)) [[unlikely]] {
+        if (at.n && at.color[0] && at.depth && at.samples == VK_SAMPLE_COUNT_1_BIT && temporal_scene_size(at.width, at.height) &&
+            temporal_scene_format(at.color_format[0]) && temporal_capture_program(p.key) && temporal_capture_on() &&
+            temporal_flow_under(cmd, at.color[0], at.color_level[0], at.color_layer[0]))
+            flow_over_due.store(true, std::memory_order_relaxed);
+    } else if (flow_over_due.load(std::memory_order_relaxed)) [[unlikely]] {
+        flow_over_due.store(false, std::memory_order_relaxed);
+        temporal_flow_over(cmd);
+    }
     // (longshot) NVIDIA DLAA before the game's bloom and tone map: the frame's draws into the scene and those that read it, and
     // at the bloom's first draw DLAA on the scene, before this draw reads it (vk_temporal.cpp, pre_bloom.h). Its passes and
     // its actor motion's draws bound a pipeline, a viewport, vertex streams and descriptors of their own: this draw sets
@@ -13015,19 +13030,6 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         reactive_scene_draw(cmd, p, s, at);
     }
     if (rt::on()) rt::gi_before_draw(cmd, s, p, d, rt_guard.at), rt::refl_before_draw(cmd, s, p, d, rt_guard.at), rt::lamps_before_draw(cmd, s, p, d, rt_guard.at);   // (vk_rt.h: they may end the pass)
-    // (longshot, #1449) a flow-map water's light (vk_temporal.h temporal_flow_under): the scene's colour is kept before
-    // the first of its captured draws in a frame, and again before the first other draw after them. They end the pass,
-    // as the capture of each of those draws does
-    static std::atomic<bool> flow_over_due{false};
-    if (flow_water_key(p.key)) [[unlikely]] {
-        if (at.n && at.color[0] && at.depth && at.samples == VK_SAMPLE_COUNT_1_BIT && temporal_scene_size(at.width, at.height) &&
-            temporal_scene_format(at.color_format[0]) && temporal_capture_program(p.key) && temporal_capture_on() &&
-            temporal_flow_under(cmd, at.color[0], at.color_level[0], at.color_layer[0]))
-            flow_over_due.store(true, std::memory_order_relaxed);
-    } else if (flow_over_due.load(std::memory_order_relaxed)) [[unlikely]] {
-        flow_over_due.store(false, std::memory_order_relaxed);
-        temporal_flow_over(cmd);
-    }
     uint16_t writes, samples;
     {
         FINE_SCOPE(FT_HAZARD);
@@ -13561,7 +13563,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
                          (uint32_t)d.base_instance);
         // (longshot, #1449) the motion capture: a listed program's triangle list into a scene-sized depth target, with the
         // scene's colour or none (a mesh's depth-only draw), captured once more for its motion (vk_temporal.h
-        // temporal_capture_take; a capture into another depth target than the scene's is not drawn). A query begun for the
+        // temporal_capture_take; a capture into another depth target than the scene's is drawn only for a scroll). A query begun for the
         // game's draw ends first; none while RX_VK_DRAW_STATS's own query runs
         const bool listed = temporal_capture_program(p.key);
         if (listed) [[unlikely]] {   // (why a listed program's draw is not captured, once each)

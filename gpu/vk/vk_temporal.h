@@ -116,8 +116,8 @@ struct CaptureFlow {
 /// are under one mesh). So the scene's colour is kept twice, a quarter of its size: before the first captured draw of a
 /// flow-map water in a frame (temporal_flow_under: what is under the water) and before the first other draw after them
 /// (temporal_flow_over: the same with the water on it). The surface's share of a pixel's light is 1 - under / over, and
-/// the slide is written by that share (shaders/dlss_flow.frag). Both record into cmd outside a pass (they end it; the
-/// draw's descriptors are built after). Without both pictures of the frame the slide is not written.
+/// the slide is written by that share (shaders/dlss_flow.frag). Both record into cmd outside a pass: they end the one
+/// that is open, and the draw pushes its descriptors again. Without both pictures of the frame the slide is not written.
 /// temporal_flow_under: true when the frame has its picture (kept now or at an earlier draw)
 bool temporal_flow_under(VkCommandBuffer cmd, Texture* color, uint32_t level, uint32_t layer);
 void temporal_flow_over(VkCommandBuffer cmd);
