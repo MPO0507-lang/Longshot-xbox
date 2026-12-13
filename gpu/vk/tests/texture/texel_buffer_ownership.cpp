@@ -57,7 +57,7 @@ Pool second_pool{0x2000, 0x3000, 0, 0, handle<VkBuffer>(2), {}, {}, 0x200000};
 std::vector<Pool> seg_pools;   // (TexelDesc: a segmented domain's segments, or one large pool)
 std::mutex pools_mu;
 void note_in_place_read(bool = false) {}   // (the readback's part wait: gpu/vk/tests/readback/readback_part.cpp)
-Pool* pool_of(uint64_t guest, uint64_t) {
+Pool* pool_of(uint64_t guest, uint64_t size) {
     lookups++;
     if (strict) {
         for (Pool& p : seg_pools)

@@ -462,7 +462,7 @@ parts = [{between = ["enum OccNotBegun", "void StatsQuery::copy_args(VkCommandBu
 
 [occ_batch]
 source = "gpu/vk/vk_draw.cpp"
-block = "if (p.fallback_task && !d.indirect) {"
+block = "if (plain.fallback_task && !d.indirect) {"
 
 [occ_gate]
 source = "gpu/vk/vk_replay.cpp"

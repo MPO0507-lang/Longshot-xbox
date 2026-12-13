@@ -106,7 +106,6 @@ static uint64_t vkGetBufferDeviceAddress(int device, const VkBufferDeviceAddress
 static std::atomic<uint64_t> retire_value{0}, completed_value{0};
 [[maybe_unused]] static uint64_t vk_retirement_value() { return retire_value; }
 [[maybe_unused]] static uint64_t vk_timeline_completed() { return completed_value; }
-#define FALLBACK_SLOTS 1
 #include "cut/fallback_buffers.inc"
 
 // (the buffers are a recording thread's, not a program's (#1383): a failure is not remembered, the next draw tries again, and
@@ -356,7 +355,7 @@ TEST_CASE("fallback buffers: failures clean up, retries recover, slot payloads r
                           "records_address_crooked", "aligned_base_shared_on_growth", "records_only_address_zero",
                           "payload_address_zero", "records_only_success", "task_success", "pool_records", "warp_counters",
                           "warp_counters_pool", "invalid_program", "program_isolation", "payload_growth_keeps_records",
-                          "shared_records_payload_failure", "slot_growth_retires", "slot_thread_exit_retires"}) {
+                          "shared_records_payload_failure"}) {   // (the slot cases: RX_VK_FALLBACK_OVERLAP, gone with MeshBatch)
         CAPTURE(c);
         const SelfRun r = run_self(c);
         CAPTURE(r.out);

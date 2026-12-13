@@ -223,6 +223,8 @@ Pass& pass() { return g_pass; }
 Targets targets(NvnState&) { return g_targets; }
 VkRect2D clear_rect(const NvnState& s, uint32_t, uint32_t) { return s.scissor; }
 bool work_since_barrier = false;
+uint64_t w8_serial = 0;
+void widen8_before_pass(VkCommandBuffer, uint64_t) {}   // (Widen8: MoltenVK only)
 int64_t st_passes = 0, st_clears = 0, st_load_op_clears = 0;
 struct Trans { Texture* tex; VkImageLayout from, to; bool discard; };
 struct Begin {

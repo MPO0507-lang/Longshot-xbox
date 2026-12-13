@@ -7586,7 +7586,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
                                       ? dummies.null_compare_sampler
                                       : dummies.null_sampler;
                     }
-                    if (!view) view = dummies.view[(int)vt];   // (#403's generic view without nullDescriptor, and where a stand-in is missing)
+                    if (!view) view = dummy_view;   // (#403's generic view, a depth one for a depth sampler, without nullDescriptor and where a stand-in is missing)
                 }
                 if (!sampler) {
                     // (an image of one level: no anisotropy of the row's, sampler_make)

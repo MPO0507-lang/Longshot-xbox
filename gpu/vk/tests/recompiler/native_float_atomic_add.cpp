@@ -66,6 +66,7 @@ void EmitContext::define_storage_buffers(const Info& info) {
 #include "cut/fadd_storage.inc"
 }
 namespace Shader::Backend::SPIRV {
+inline bool frag_nan_guard = false;   // (mma_layout.h: RX_VK_NAN_GUARD, off in this check)
 #include "cut/fadd_atomic.inc"
 }
 

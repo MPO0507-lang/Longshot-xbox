@@ -488,6 +488,7 @@ between = ["struct PipeEntry {", "\n};"]
 [precompile_graphics]
 source = "gpu/vk/vk_draw.cpp"
 between = ["                if (p && note_key_holds(*p, n)) {", "\n            }\n            pre->done++;"]
+end_first = true
 
 # (precompile_compute_guard: the SEH wrapper and the arm, which checks the create info it is given)
 [guard_wrapper]

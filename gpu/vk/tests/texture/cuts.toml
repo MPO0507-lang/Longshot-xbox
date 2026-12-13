@@ -282,7 +282,7 @@ between = ["        const int arena_mode = tex_btree_fast_cur_mode();", "       
 
 [[burst_give_back.mutant]]
 name = "the arenas staged into a moment ago not kept (one made every second frame)"
-replace = [["recent ? std::max<uint64_t>(keep, 256ull << 20) : keep", "keep"]]
+replace = [["recent ? std::max<uint64_t>(keep_now, 256ull << 20) : keep_now", "keep_now"]]
 
 [[burst_give_back.mutant]]
 name = "no two kept warm against the idle cut"
@@ -453,7 +453,8 @@ parts = [{block = "bool resolve("}, {block = "void clear_tex("}]
 
 [xfer_copy_layout]
 source = "gpu/vk/vk_xfer.cpp"
-parts = [{block = "VkImageSubresourceLayers layers("}, {block = "VkOffset3D offset("}, {block = "VkExtent3D extent("}, {block = "bool buffer_side("}]
+parts = [{block = "VkImageSubresourceLayers layers("}, {block = "VkOffset3D offset("}, {block = "VkExtent3D extent("}, {block = "bool buffer_extent("},
+         {block = "bool buffer_side("}]
 
 # (test_widen_alpha)
 [tex_widen]
