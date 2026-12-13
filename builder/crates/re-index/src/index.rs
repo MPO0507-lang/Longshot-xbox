@@ -171,9 +171,10 @@ pub fn make(image: &Image, plan: &Plan, image_dir: &Path, digest: &str, root: &P
         if !same_build || !index_name(&old) || old == name {
             continue;
         }
-        // (marked gone while held exclusively, then removed: a query that takes its hold after the mark sees it and
-        // leaves the folder alone; one holding it before kept the exclusive try from succeeding. The hold is let go
-        // before the removal, which Windows needs to delete the file)
+        // (under the root's lock, which `Index::current` takes shared while it reads `current` and takes its hold: no
+        // query can start holding this one meanwhile, and one holding it already makes the exclusive try fail. Marked
+        // gone too, for `Index::open` called on the folder directly; the hold is let go before the removal, which
+        // Windows needs to delete the file)
         let gone = std::fs::File::open(entry.path().join(META))
             .is_ok_and(|f| f.try_lock().is_ok() && std::fs::write(entry.path().join(GONE), b"").is_ok());
         if gone {
@@ -472,19 +473,29 @@ impl Index {
     /// The index `<root>/current` names: the one made last.
     pub fn current(root: &Path) -> Result<Index> {
         let current = root.join(CURRENT);
-        let mut tries = 0;
-        loop {
-            let name = std::fs::read_to_string(&current).map_err(|_| "no index yet".to_string())?;
-            let name = name.trim();
-            if !index_name(name) {
-                return Err(format!("{}: not an index's name", current.display()));
+        // (`current` read and the index it names held under the root's lock, shared: [`make`] puts an index in place,
+        // renames `current` and removes the old ones under it, exclusive, so it either finishes removing one before
+        // this reads `current`, or finds this one's hold on the index and keeps it. With no lock file there, no index
+        // was ever made by `make` in this root: nothing removes one)
+        let lock_file = root.join(".lock");
+        let root_lock =
+            std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&lock_file);
+        let root_lock = match root_lock {
+            Ok(f) => {
+                f.lock_shared().map_err(|e| format!("{}: {e}", lock_file.display()))?;
+                Some(f)
             }
-            match Index::open(&root.join(name)) {
-                // (a newer index named and this one removed between the read and the hold: read current again)
-                Err(_) if tries < 3 && std::fs::read_to_string(&current).is_ok_and(|n| n.trim() != name) => tries += 1,
-                other => return other,
-            }
+            Err(_) if !lock_file.exists() => None,
+            Err(e) => return Err(format!("{}: {e}", lock_file.display())),
+        };
+        let name = std::fs::read_to_string(&current).map_err(|_| "no index yet".to_string())?;
+        let name = name.trim();
+        if !index_name(name) {
+            return Err(format!("{}: not an index's name", current.display()));
         }
+        let index = Index::open(&root.join(name));
+        drop(root_lock);
+        index
     }
 
     /// Its folder.

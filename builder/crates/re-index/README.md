@@ -30,7 +30,8 @@ Used by `longshot-builder` (`dev facts`, `dev disasm`) and `modtool` (`mod re`).
   replaced by a rename, and an index a query holds open (`Index::open` holds its `index.json` shared) is never
   removed (one is marked `gone` while held exclusively, then removed; a query that holds it after the mark leaves
   it), so a query never reads half of one or a mix of two. Making one (its folder put in place, `current`, the
-  older ones removed) is done under the root's `.lock`.
+  older ones removed) is done under the root's `.lock`, exclusive; `Index::current` reads `current` and takes its
+  hold under the same lock, shared, so it never opens an index being removed.
 - An index's folder name is made of hex digits alone (an image's build id is not trusted to name a path), and
   `current` is read only when it names such a folder.
 - `dis` refuses an image that is no longer the one the index was made of: the SHA-256 of the bytes it decodes (as

@@ -109,6 +109,44 @@ fn indexes_made_at_once_leave_current_naming_one_that_is_there() {
 }
 
 #[test]
+fn queries_racing_removals_always_read_a_whole_index() {
+    // (one thread makes index after index, each removing the older ones; others open the current one and query it
+    // meanwhile: every query reads a whole index, never one being removed)
+    let (d, root) = indexed("race");
+    let image_dir = d.join("image");
+    let digest = image_digest(&image_dir).unwrap();
+    let done = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            let (image, plan) = fixture();
+            for _ in 0..40 {
+                make(&image, &plan, &image_dir, &digest, &root).unwrap();
+            }
+            done.store(true, std::sync::atomic::Ordering::Relaxed);
+        });
+        for _ in 0..3 {
+            s.spawn(|| {
+                let mut queries = 0;
+                while !done.load(std::sync::atomic::Ordering::Relaxed) || queries == 0 {
+                    let ix = Index::current(&root).unwrap();
+                    assert_eq!(rows(&ix.calls(F2, true, 1).unwrap()).len(), 1);
+                    assert_eq!(rows(&ix.constants("0x123").unwrap()).len(), 1);
+                    assert_eq!(ix.strings("Hello", false).unwrap().json()[0]["text"], "Hello");
+                    assert!(matches!(ix.disassembly(F1).unwrap(), Answer::Lines(l) if l.len() == 10));
+                    queries += 1;
+                }
+            });
+        }
+    });
+    // (one a query held during the last make is kept by it; the next make, with nothing held, removes it)
+    assert!(indexes(&root).len() <= 4, "at most the current one and those held: {:?}", indexes(&root));
+    let (image, plan) = fixture();
+    make(&image, &plan, &image_dir, &digest, &root).unwrap();
+    assert_eq!(indexes(&root).len(), 1, "every older one removed once let go");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
 fn a_lock_that_fails_leaves_no_staged_index() {
     let (d, root) = indexed("lock-fails");
     let before = indexes(&root);
