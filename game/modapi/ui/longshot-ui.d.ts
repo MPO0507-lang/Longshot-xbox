@@ -530,6 +530,8 @@ declare module "longshot/ui" {
     /** A HUD root's place across its cell (default its column's), and its virtual px from the screen's edges (32). */
     anchor?: "start" | "center" | "end";
     margin?: number;
+    /** Pass false to position a HUD root from its region without taking or using space in that region's stack. */
+    stack?: boolean;
     /** A slot's owner (its mod's id) and name. */
     mod?: string;
     name?: string;
@@ -601,8 +603,11 @@ declare module "longshot/ui" {
   export function notify(text: string, options?: NotifyOptions): void;
   export function hideGameHud(): Handle;
 
+  export type DpadHudElement = "dpadUp" | "dpadDown" | "dpadLeft" | "dpadRight";
   /** Override a gameplay HUD element until release or unload. The newest request wins. Requires ui.hud. */
-  export function setHudVisibility(element: "minimap", visible: boolean): Handle;
+  export function setHudVisibility(element: "minimap" | DpadHudElement, visible: boolean): Handle;
+  /** A hidden D-pad shortcut's centre in HUD virtual pixels, or null until the game draws its HUD. Requires ui.hud. */
+  export function dpadIconAnchor(element: DpadHudElement): { readonly x: number; readonly y: number } | null;
   /** The Switch's buttons the action ring has a place for: the controls put each where its pad input is. */
   export type ActionButton = "A" | "B" | "X" | "Y";
   /** Shows `command` on the game's action ring, on the Switch button `button`, in place of what the game shows there,

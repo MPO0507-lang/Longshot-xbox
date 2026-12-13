@@ -2655,7 +2655,7 @@ impl Core {
             }
         }
         // (HUD roots of a region stacked; the player's region for it first)
-        if let Some(Surface::Hud { region, anchor, margin, .. }) = surface
+        if let Some(Surface::Hud { region, anchor, margin, stack, .. }) = surface
             && let Some(r) = self.roots.get_mut(k)
         {
             let region = self.hud_places.get(k).and_then(|p| p.0).filter(|r| *r < 9).unwrap_or(region);
@@ -2664,13 +2664,19 @@ impl Core {
             let col = f32::from(anchor.unwrap_or(region % 3));
             let row = region / 3;
             let x = m + (self.screen[0] - 2.0 * m - size[0]) * col * 0.5;
-            let used = hud_stack.entry(region).or_insert(0.0);
-            let y = match row {
-                0 => m + *used,
-                1 => (self.screen[1] - size[1]) * 0.5 + *used,
-                _ => self.screen[1] - m - size[1] - *used,
+            let used = if stack {
+                let used = hud_stack.entry(region).or_insert(0.0);
+                let before = *used;
+                *used += size[1] + 12.0;
+                before
+            } else {
+                0.0
             };
-            *used += size[1] + 12.0;
+            let y = match row {
+                0 => m + used,
+                1 => (self.screen[1] - size[1]) * 0.5 + used,
+                _ => self.screen[1] - m - size[1] - used,
+            };
             if r.at != [x, y] {
                 r.at = [x, y];
                 r.dirty = true;

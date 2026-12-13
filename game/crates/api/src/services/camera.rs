@@ -288,7 +288,13 @@ struct HeldPrompt {
 }
 
 /// HUD elements supported by the scripting API.
-pub use game_core::hud::Element as HudElement;
+pub use game_core::hud::{Element as HudElement, dpad::Direction as DpadHudDirection};
+
+/// The centre of a suppressed native shortcut in the mod UI's virtual screen coordinates.
+pub fn dpad_icon_anchor(direction: DpadHudDirection) -> Option<[f32; 2]> {
+    let ([w, h], scale) = super::ui::screen_now()?;
+    game_core::hud::dpad::anchor(direction, w as f32 / scale, h as f32 / scale)
+}
 
 struct HeldElement {
     key: LiveKey,
@@ -447,6 +453,12 @@ fn orthonormal(rows: &[[f64; 4]; 3]) -> bool {
 }
 
 impl CameraService {
+    fn publish_dpad(&self, element: HudElement) {
+        if let HudElement::Dpad(direction) = element {
+            game_core::hud::dpad::visible(direction, self.requested(element) != Some(false));
+        }
+    }
+
     fn requested(&self, element: HudElement) -> Option<bool> {
         self.elements
             .iter()
@@ -699,6 +711,9 @@ impl Services {
         element: game_core::hud::Element,
         visible: bool,
     ) -> ApiResult<Handle> {
+        if matches!(element, HudElement::Dpad(_)) && !game_core::hud::dpad::available() {
+            return Err(ApiError::not_available("ui.setHudVisibility"));
+        }
         let mut c = self.camera.borrow_mut();
         c.element_seq += 1;
         let seq = c.element_seq;
@@ -706,10 +721,14 @@ impl Services {
             .elements
             .insert(id, HeldElement { key: LiveKey::default(), element, visible, seq })
             .ok_or_else(|| ApiError::limit("too many HUD element overrides"))?;
+        c.publish_dpad(element);
         drop(c);
         let owner = id.clone();
         let key = self.live_add(main, id, format!("HUD element {element:?}"), move |s, _| {
-            s.camera.borrow_mut().elements.remove(&owner, h);
+            let mut c = s.camera.borrow_mut();
+            if c.elements.remove(&owner, h).is_some() {
+                c.publish_dpad(element);
+            }
         });
         if let Some(entry) = self.camera.borrow_mut().elements.get_mut(id, h) {
             entry.key = key;
@@ -719,8 +738,10 @@ impl Services {
 
     /// Release this mod's override. The newest remaining request wins.
     pub fn hud_element_release(&self, id: &ModId, h: Handle) {
-        let removed = self.camera.borrow_mut().elements.remove(id, h);
-        if let Some(entry) = removed {
+        let mut c = self.camera.borrow_mut();
+        if let Some(entry) = c.elements.remove(id, h) {
+            c.publish_dpad(entry.element);
+            drop(c);
             self.live_end(entry.key);
         }
     }

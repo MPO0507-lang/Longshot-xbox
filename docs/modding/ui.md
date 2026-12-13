@@ -47,9 +47,12 @@ A HUD root, a settings page, a slot and a map root specify their surface in `mou
 (`surface: "hud"`, `"settings"`, `"slot"` or `"map"`). A `Window` is a window unless it says `"debug"` (a
 [debug page](#a-debug-page)), and a `World` goes on the world. A HUD root's options: `region`, `id` and `title`
 (its name and label in the Mods tab's HUD layout, where the player may move it to another region or hide it), `anchor`
-and `margin`, `hideWithGame`. A slot's: `mod` and `name` (the slot's owner and its name). A map root's: `map` (which of
-the game's map screens, [below](#the-map-surface)). Permissions are `longshot/ui`'s: `ui.hud` (a map root's too),
-`ui.window`, `ui.settings`, `ui.pausemenu` for a pause page, and `gfx.world` for a `World`.
+and `margin`, `hideWithGame` and `stack`. HUD roots stack by region by default. Pass `stack: false` for a root
+that uses screen coordinates and has no space in that stack.
+
+A slot uses `mod` and `name` for the slot's owner and name. A map root uses `map` to choose
+[which game map to draw on](#the-map-surface). `longshot/ui` uses `ui.hud` for HUD and map roots,
+`ui.window` for windows, `ui.settings` for settings, `ui.pausemenu` for pause pages and `gfx.world` for a `World`.
 
 ## The primitives
 
@@ -810,9 +813,46 @@ hide with it too; windows do not.
 
 ### Gameplay HUD elements
 
-Use `setHudVisibility` from `longshot/ui` with the `ui.hud` permission. The first supported element is
-`"minimap"`. Pass `true` to show it during play or `false` to hide it. The full pause map is separate.
-The game controls visibility during loads, conversations and menus. Hiding the whole HUD takes precedence.
+Use `setHudVisibility` from `longshot/ui` with the `ui.hud` permission. For `"minimap"`, pass `true` to show
+it during play or `false` to hide it. The full pause map is separate. The game controls visibility during loads,
+conversations and menus. Hiding the whole HUD takes precedence.
+
+The D-pad shortcut pictures have four independent elements. `"dpadUp"` is the mask or Lens of Truth, `"dpadDown"`
+is the boots, `"dpadLeft"` is the ocarina and `"dpadRight"` is Navi. Pass `false` to hide that picture and
+`true` to let the game draw it when applicable. The D-pad glyph, input and equipment assignments follow the
+game's rules.
+
+To replace a picture, hold a hide handle for that direction and read `dpadIconAnchor(element)` when drawing
+your mod's HUD. It gives the centre in HUD virtual pixels from the top left of the screen, including the player's
+HUD placement. Centre an `Icon`, an `Image` or another HUD node on that point. The anchor is `null` before the
+game draws the shortcut layout, or when that direction is no longer hidden.
+
+```tsx
+import { Box, Icon, dpadIconAnchor, mount, setHudVisibility, useGame } from "longshot/ui";
+
+const hideBoots = setHudVisibility("dpadDown", false);
+
+function BootsShortcut() {
+  const pos = useGame(() => dpadIconAnchor("dpadDown"),
+    (before, after) => before?.x === after?.x && before?.y === after?.y);
+  if (!pos) return null;
+  const size = 44;
+  return (
+    <Box style={{ translate: { x: pos.x - size / 2, y: pos.y - size / 2 } }}>
+      <Icon item="Armor_Adult_HoverBoot" style={{ size: { width: size, height: size } }} />
+    </Box>
+  );
+}
+
+const replacement = mount(<Box><BootsShortcut /></Box>,
+  { surface: "hud", region: "top-left", margin: 0, stack: false });
+
+// When your replacement is disabled, unmount the root and release the hide.
+export function restoreBootsShortcut() {
+  replacement.unmount();
+  hideBoots.release();
+}
+```
 
 ```ts
 import { setHudVisibility } from "longshot/ui";
@@ -823,7 +863,7 @@ hide.release();
 ```
 
 The newest active request wins. Releasing a handle twice is safe. Unloading a mod releases its requests.
-With no request, the player's saved choice applies. Script requests never change the profile.
+With no request, the game controls each picture and the player's saved minimap choice applies.
 
 ### The game's action ring: showActionPrompt
 

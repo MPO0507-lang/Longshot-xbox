@@ -4,11 +4,15 @@ use game_sites::MainThread;
 use guest::{GameFn, call_own_thread};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
+pub mod dpad;
+
 /// A gameplay HUD element that can be controlled independently.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Element {
     /// The small gameplay map, never the pause map.
     Minimap,
+    /// The shortcut's picture beside the native D-pad.
+    Dpad(dpad::Direction),
 }
 
 // The controller publishes its preference. Only the main thread touches screens.
