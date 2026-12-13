@@ -2066,8 +2066,8 @@ uint64_t translator_stamp() {
         add(&msl_scope, sizeof msl_scope);
     }
     // (longshot, SubgroupVertex) and the stages translated with one-lane warps (make_profile: MoltenVK's vertex stages): only then,
-    // as the f16 word, so that other GPUs keep their caches
-    if (profile().supported_subgroup_stages != VK_SHADER_STAGE_ALL) {
+    // as the f16 word, so that other GPUs keep their caches (the stages are the device's list everywhere, #1448: on MoltenVK alone)
+    if (dev.driver_id == VK_DRIVER_ID_MOLTENVK) {
         const uint32_t one_lane[] = {0x73677631u, profile().supported_subgroup_stages};   // ("sgv1", and the stages with subgroups)
         add(one_lane, sizeof one_lane);
     }

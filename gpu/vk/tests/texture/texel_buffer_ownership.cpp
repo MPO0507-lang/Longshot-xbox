@@ -91,6 +91,7 @@ const std::map<int, int> kBpb = {
 Format vk_format(int nf) {
     if (nf == 42) return {VK_FORMAT_R32_UINT};
     if (nf == 43) return {VK_FORMAT_R32_SFLOAT};
+    if (nf == 44) return {VK_FORMAT_R32G32B32_SFLOAT};
     return {kBpb.count(nf) ? (VkFormat)nf : VK_FORMAT_UNDEFINED};   // (44: R32G32B32_SFLOAT, one the device has no texel buffers of)
 }
 VkFormatProperties format_props(VkFormat f) {   // (format 44: the device has no texel buffers of it)
