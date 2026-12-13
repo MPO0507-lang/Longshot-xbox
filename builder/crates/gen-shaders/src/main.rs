@@ -16,7 +16,8 @@ const USAGE: &str = "usage: gen-shaders [all|fsr3|host|builtin|mods] [--check] [
   --root             the tree (default: the current folder)
   --out              the tree read as it is, everything written under this folder instead: its own STAMP and lock, and
                      nothing made or changed in the tree. For a tree that cannot be written (a read-only checkout): the
-                     folder is outside the tree and belongs to that tree (gen/shaders/OWNER says which), and a build of
+                     folder is apart from the tree's gen, gpu/vk/shaders and gpu/vk/host_shaders (its target/ will do)
+                     and belongs to that tree (gen/shaders/OWNER says which), and a build of
                      the game from the tree still needs the shaders in the tree itself. A folder is asked whether it can
                      hold a file: a tree whose folders answer yes but whose files are marked read-only (Windows) is not
                      found this way, and its run fails where it fails without --out";

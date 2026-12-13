@@ -98,15 +98,17 @@ pub fn make(root: &Path, glslang: &Path, sets: &[Set]) -> Result<usize, String> 
 /// anything: cargo leaves a crate's `OUT_DIR` as it is between builds, so a folder reused across them keeps what is
 /// current, and the stale outputs of a source that has gone are removed by the run that finds them.
 ///
-/// `out` is never inside `root`: a read-only checkout's whole point is that nothing is written into it, and generated
-/// headers under a checkout that does not make them there would sit unignored beside it.
+/// `out` may be inside `root`, as cargo's `OUT_DIR` under the tree's `target/` is, but it is never the tree itself, nor
+/// in or over a folder the tree's own run writes into ([`MADE_IN_TREE`]): the two runs would write, and sweep, the same
+/// files.
 pub fn make_into(out: &Path, root: &Path, glslang: &Path, sets: &[Set]) -> Result<usize, String> {
     let (out, root) = (absolute(out)?, tree(root)?);
-    if settled(&out).starts_with(&root) {
+    if let Some(own) = over_trees_own(&settled(&out), &root) {
         return Err(format!(
-            "the output folder {} is inside the tree {}: pass a folder outside it, or no output folder at all",
+            "the output folder {} is where the tree {} makes its own shaders ({}): pass a folder apart from it",
             out.display(),
-            root.display()
+            root.display(),
+            own.display()
         ));
     }
     if let Some(why) = nested_in_claimed(&out) {
@@ -145,22 +147,34 @@ fn nested_in_claimed(out: &Path) -> Option<String> {
     None
 }
 
-/// Nothing a run writes under `out` may be the tree under another name: a `gen` linked back into the checkout, an
-/// output folder spelled with a climb that lands in it once its missing folders are made, or a link in one of the
-/// deeper folders would let a run that was promised to write nothing write the whole of it. Every folder a full run
-/// writes into is asked, each built-in mod's effect folder included, named from the tree's own sources.
+/// The folders a run in the tree writes into, from its root: `gen` (the lock, `STAMP`, the mods' effects) and the
+/// renderer's two header folders. An output folder beside a tree may be anywhere else in it.
+const MADE_IN_TREE: [&str; 3] = ["gen", "gpu/vk/shaders", "gpu/vk/host_shaders"];
+
+/// The folder of [`MADE_IN_TREE`] that `dir` is in or over, if any: the tree itself is over all of them.
+fn over_trees_own(dir: &Path, root: &Path) -> Option<PathBuf> {
+    MADE_IN_TREE.iter().map(|rel| at(root, rel)).find(|own| dir.starts_with(own) || own.starts_with(dir))
+}
+
+/// Nothing a run writes under `out` may be the tree's own shaders under another name: a `gen` linked back into the
+/// checkout, an output folder spelled with a climb that lands there once its missing folders are made, or a link in
+/// one of the deeper folders would let a run that was promised to leave the tree alone write the whole of it. Every
+/// folder a full run writes into is asked, each built-in mod's effect folder included, named from the tree's own
+/// sources.
 fn writes_outside(out: &Path, root: &Path) -> Result<(), String> {
     let home = absolute(out)?;
     for dir in std::iter::once(out.to_path_buf()).chain(written(out, root)?) {
         // (the spelling and where the folders that are there already really are: a `..` over a folder that is not
         //  there yet means something different once that folder is made)
         let (spelled, real) = (settled(&dir), absolute(&dir)?);
-        if spelled.starts_with(root) || real.starts_with(root) {
+        if let Some(own) = over_trees_own(&spelled, root).or_else(|| over_trees_own(&real, root)) {
             return Err(format!(
-                "{} would write into the tree after all: {} leads to {}, which is inside it",
+                "{} would write into the tree after all: {} leads to {}, which is in {}, where the tree makes its own \
+                 shaders",
                 out.display(),
                 dir.display(),
-                real.display()
+                real.display(),
+                own.display()
             ));
         }
         // (and it must stay inside the folder this run claims: a folder of the output that is a link elsewhere sends
