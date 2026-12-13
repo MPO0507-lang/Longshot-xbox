@@ -636,7 +636,8 @@ replace = [["g_clear_load_op = v != 0;", "g_clear_load_op = v == 0;"]]
 
 [u8_tail]
 source = "gpu/vk/vk_draw.cpp"
-between = ["    if (!vertex_complete) occ.drop(kOccVertexInput);", "\n}\n\n/// A dispatch over 2 ms"]
+# The index fixture stops at draw issuance. The fit witness recorded afterward has its own fixtures.
+between = ["    if (!vertex_complete) occ.drop(kOccVertexInput);", "\n    st_draws++, ps.draws++;"]
 
 [u8_restart]
 source = "gpu/vk/vk_draw.cpp"

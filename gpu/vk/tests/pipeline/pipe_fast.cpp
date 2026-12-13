@@ -27,6 +27,7 @@ struct Program {
     uint64_t variant = 0;
     bool mesh = false;
     bool fallback = false;
+    bool fit_coverage = false;
     std::vector<Stage> stages{};
 };
 struct NvnState {
