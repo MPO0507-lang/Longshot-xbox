@@ -1294,6 +1294,10 @@ update.on(() => {
     game.toTitle();
     game.showText("Title");
     await game.frames(2);
+    // (back in play with the pauses read: the title's box is still up, so the title's false left it, and it is seen and
+    // closed now)
+    game.enterMap("test-field");
+    await game.frames(3);
     // (the game's pauses not read (this build names no pause): not looked for, never seen, and it stays up)
     game.enterMap("test-field");
     game.allowPause(false);
@@ -1306,6 +1310,7 @@ update.on(() => {
       "seen play true", "up play true true", "later true false", "seen play false", "next false",
       "seen movie true", "up movie true true", "later true false", "seen movie false", "next false",
       "title false false", "title false false",
+      "seen play true", "up play true true", "later true false", "seen play false", "next false",
     ]);
   },
 };"#,
