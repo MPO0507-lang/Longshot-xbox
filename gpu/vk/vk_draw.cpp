@@ -12143,25 +12143,9 @@ static void rt_xfb_capture(VkCommandBuffer cmd, const Program& p, const NvnState
     rt::scene_xfb_end(cmd);
 }
 
-/// (longshot, #1449) The flow-map waters the motion capture knows (vk_temporal.h CaptureFlow): the program, and
-/// as its SPIR-V numbers its bindings, the flow map's, and the constant-buffer binding and word of the game's time (T), the
-/// flow's strength (A) and the value its rate is made of (B: the rate is roundEven(B / A x 0.3)). Read from the program's
-/// fragment stage (2026-12-08, Zora's River, child): ripple UV = UV6 x b11[56] + (flow map(UV8) x 2 - 1) x A x b11[56] x
-/// fract(rate x T), and the same with fract(rate x T + 0.5), the two cross-faded.
-/// Its second layer, a foam mask (the pale streaks on the river; its red channel blends the water toward foam): the mask's
-/// binding, and the words of its strength (A2), of the value its rate is made of (B2: the rate is roundEven(B2 / A2 x
-/// 0.4)) and of its scale (S2): mask UV = UV10 x S2 + (flow map(UV8) x 2 - 1) x A2 x S2 x fract(rate2 x T), and the same
-/// half a cycle on, the two cross-faded by |fract(rate2 x T) - 0.5| x 2 (plus the ripples' normal x 0.01, left out here)
-struct FlowWater {
-    uint64_t key;
-    uint32_t map, time_b, time_w, a_b, a_w, b_b, b_w;
-    uint32_t foam, fa_b, fa_w, fb_b, fb_w, fs_b, fs_w;
-};
-constexpr FlowWater kFlowWaters[] = {
-    {0xffbbbce750243eb1ull, 19, 9, 81, 11, 76, 11, 78, 20, 11, 77, 11, 79, 11, 57},
-};
-/// The NVN stage and constant buffer of a program's SPIR-V binding (bindings are numbered in make_layout's order: each
-/// stage's uniform buffers, storage buffers, texel buffers, textures, images). False: another kind of descriptor
+/// (longshot, #1449) The NVN stage and constant buffer of a program's SPIR-V binding (bindings are numbered in
+/// make_layout's order: each stage's uniform buffers, storage buffers, texel buffers, textures, images). False: another
+/// kind of descriptor
 static bool cbuf_of_binding(const Program& p, uint32_t binding, int* ns, uint32_t* cbuf) {
     uint32_t b = 0;
     for (const Stage& st : p.stages) {
@@ -12183,54 +12167,12 @@ static bool cbuf_word(const NvnState& s, const Program& p, uint32_t binding, uin
     if (!u.addr || (uint64_t)(word + 1) * 4 > u.size) return false;
     return ub_read(u.addr + (uint64_t)word * 4, v, 4);
 }
-/// Whether a known water's values are said now: the first time for its program (one line a program, 16 at most)
+/// Whether a known scroll's values are said now: the first time for its program (one line a program, 16 at most)
 static bool capture_values_first(uint64_t key) {
     static std::mutex mu;
     static std::unordered_set<uint64_t> said;
     std::lock_guard lk(mu);
     return said.size() < 16 && said.insert(key).second;
-}
-/// A known flow-map water's values at its draw: the flow map from the descriptors just built for it, the constants as it
-/// reads them. False: not one, or a value not to be had (said once a program)
-static bool flow_water(const Program& p, const NvnState& s, CaptureFlow& f) {
-    const FlowWater* w = nullptr;
-    for (const auto& x : kFlowWaters)
-        if (x.key == p.key) w = &x;
-    if (!w) return false;
-    const DescWriter& wr = dw();
-    const VkDescriptorImageInfo* map = nullptr;
-    if (wr.prog == &p)
-        for (const auto& x : wr.writes)
-            if (x.dstBinding == w->map && x.descriptorType == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER && x.pImageInfo) map = x.pImageInfo;
-    float a = 0, b = 0;
-    const char* why = wr.prog != &p ? "the descriptors are not this draw's" : !map || !map->imageView ? "no flow map at its binding"
-                    : !cbuf_word(s, p, w->time_b, w->time_w, &f.time) ? "its time not read"
-                    : !cbuf_word(s, p, w->a_b, w->a_w, &a) || !cbuf_word(s, p, w->b_b, w->b_w, &b) ? "its strength or rate not read"
-                    : a == 0.0f ? "its strength is 0" : nullptr;
-    if (why) {
-        static std::mutex told_mu;
-        static std::unordered_set<uint64_t> told;
-        std::lock_guard lk(told_mu);
-        if (told.size() < 16 && told.insert(p.key ^ p.variant ^ (uint64_t)(uintptr_t)why).second)
-            logf("vk: upscaler: motion capture: flow-map water %016llx: %s; its surface is captured alone", (unsigned long long)p.key, why);
-        return false;
-    }
-    f.map = *map, f.strength = a, f.rate = std::nearbyint(b / a * 0.3f);   // (round half to even, as the program's RoundEven)
-    // (the foam layer: its mask and its values. One that cannot be had leaves every pixel the ripples' motion)
-    const VkDescriptorImageInfo* foam = nullptr;
-    for (const auto& x : wr.writes)
-        if (x.dstBinding == w->foam && x.descriptorType == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER && x.pImageInfo) foam = x.pImageInfo;
-    float fa = 0, fb = 0, fs = 0;
-    if (foam && foam->imageView && cbuf_word(s, p, w->fa_b, w->fa_w, &fa) && cbuf_word(s, p, w->fb_b, w->fb_w, &fb) &&
-        cbuf_word(s, p, w->fs_b, w->fs_w, &fs) && std::isfinite(fa) && std::isfinite(fb) && std::isfinite(fs) && fa != 0.0f &&
-        std::isfinite(fb / fa))
-        f.foam = *foam, f.foam_strength = fa, f.foam_rate = std::nearbyint(fb / fa * 0.4f), f.foam_scale = fs;
-    if (capture_values_first(p.key))
-        logf("vk: upscaler: motion capture: flow-map water %016llx: time %.3f, strength %.4f, rate %.0f; its foam: strength %.4f, "
-             "rate %.0f, scale %.4f%s",
-             (unsigned long long)p.key, f.time, f.strength, f.rate, f.foam_strength, f.foam_rate, f.foam_scale,
-             f.foam.imageView ? "" : " (not read: the ripples' motion alone)");
-    return true;
 }
 
 /// (longshot, #1449) The fragment-stage texture scrolls the motion capture knows (vk_temporal.h CaptureScroll): the program,
@@ -12279,7 +12221,7 @@ static bool uv_scroll(const UvScroll& x, const Program& p, const NvnState& s, Ca
 
 /// (longshot, #1449) The same indexed draw once more for the temporal chain's motion capture (vk_temporal.h
 /// temporal_capture_take): rt_xfb_pipeline's pipeline (the draw's own state, its vertex stage the copy that captures its
-/// position, and with extra 1 its three UVs, with extra 2 its UV), nothing rasterized, into buf at off. Unlike the ray tracing scene's capture the
+/// position, and with extra 1 its UV), nothing rasterized, into buf at off. Unlike the ray tracing scene's capture the
 /// pass stays open (the positions are read at the upscale); the next draw sets its own pipeline and state again
 static void motion_capture(VkCommandBuffer cmd, const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology topo,
                            const DrawArgs& d, uint32_t first_index, VkBuffer buf, VkDeviceSize off, uint32_t corners, int extra) {
@@ -12311,7 +12253,7 @@ static void motion_capture(VkCommandBuffer cmd, const Program& p, const NvnState
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pl), cb.pipeline = pl;
     vkCmdSetRasterizerDiscardEnable(cmd, VK_TRUE);
     cb.dyn_valid = false;   // (the rasterizer's state is not the draws' any more: the next one sets its own)
-    rt::xfb_capture_begin(cmd, buf, off, (VkDeviceSize)corners * (extra == 1 ? 64 : extra == 2 ? 32 : 16));
+    rt::xfb_capture_begin(cmd, buf, off, (VkDeviceSize)corners * (extra == 1 ? 32 : 16));
     vkCmdDrawIndexed(cmd, (uint32_t)d.count, (uint32_t)std::max(1, d.instances), first_index, d.base_vertex, (uint32_t)d.base_instance);
     rt::xfb_capture_end(cmd);
     vkCmdSetRasterizerDiscardEnable(cmd, VK_FALSE);
@@ -13563,21 +13505,17 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             (!at.n || !at.color[0] || temporal_scene_format(at.color_format[0])) && temporal_capture_on()) [[unlikely]] {
             const uint32_t corners = (uint32_t)d.count * (uint32_t)std::max(1, d.instances);
             const uint64_t model = dlss_actor::key(s.vbuf[0].address, d.ibuf, d.count, d.base_vertex, p.key, 0);
-            // (a flow-map water: its three UVs captured too, its flow map, foam mask and constants read here, as the draw had them)
-            CaptureFlow flow{};
-            const bool is_flow = flow_water(p, s, flow);
             // (a fragment-stage scroll: its UV at Location 6 captured too, its clock and speeds read here, as the draw had them.
             // One that cannot be read is not captured)
             CaptureScroll scroll{};
-            const UvScroll* known = is_flow ? nullptr : uv_scroll_of(p.key);
+            const UvScroll* known = uv_scroll_of(p.key);
             const bool is_scroll = known && uv_scroll(*known, p, s, scroll);
             VkBuffer buf = VK_NULL_HANDLE;
             VkDeviceSize off = 0;
             if ((!known || is_scroll) &&
-                temporal_capture_take(model, corners, at.depth, &buf, &off, is_flow ? 64 : is_scroll ? 32 : 16, is_flow ? &flow : nullptr,
-                                      is_scroll ? &scroll : nullptr)) {
+                temporal_capture_take(model, corners, at.depth, &buf, &off, is_scroll ? 32 : 16, is_scroll ? &scroll : nullptr)) {
                 occ.end();
-                motion_capture(cmd, p, s, at, topo, d, first_index, buf, off, corners, is_flow ? 1 : is_scroll ? 2 : 0);
+                motion_capture(cmd, p, s, at, topo, d, first_index, buf, off, corners, is_scroll ? 1 : 0);
             }
         }
         if (rt::on() && rt::scene_xfb_wanted(p)) {

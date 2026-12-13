@@ -26,8 +26,6 @@ builtin = [
     { name = "dlss_actor_vert", source = "dlss_actor.vert", target = "vulkan1.3" },
     { name = "dlss_capture_frag", source = "dlss_capture.frag", target = "vulkan1.3" },
     { name = "dlss_capture_vert", source = "dlss_capture.vert", target = "vulkan1.3" },
-    { name = "dlss_flow_frag", source = "dlss_flow.frag", target = "vulkan1.3" },
-    { name = "dlss_flow_vert", source = "dlss_flow.vert", target = "vulkan1.3" },
     { name = "dlss_scroll_frag", source = "dlss_scroll.frag", target = "vulkan1.3" },
     { name = "dlss_scroll_vert", source = "dlss_scroll.vert", target = "vulkan1.3" },
     { name = "dlss_out_comp", source = "dlss_out.comp", target = "vulkan1.3" },

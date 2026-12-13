@@ -204,9 +204,8 @@ void scene_xfb_drop();
 bool xfb_available();
 /// scene_xfb_module by a program's key and variant: a ray tracing lit variant (vk_rt_lit.cpp make: its variant number is the
 /// plain program's XOR 0x5254000000000000 | bits << 48 | 0x4c49) has the plain program's vertex stage, which the program cache keeps
-/// extra 1: the module that also captures the stage's outputs at Locations 6, 8 and 10 (64 bytes a vertex: the motion
-/// capture's flow-map water, vk_temporal.h CaptureFlow); extra 2: the one that also captures its output at Location 6 (32 bytes a
-/// vertex: a fragment-stage scroll, CaptureScroll)
+/// extra 1: the module that also captures the stage's output at Location 6 (32 bytes a vertex: the motion capture's
+/// fragment-stage scroll, vk_temporal.h CaptureScroll)
 VkShaderModule scene_xfb_module_of(uint64_t key, uint64_t variant, int extra = 0);
 void xfb_capture_begin(VkCommandBuffer cmd, VkBuffer buffer, VkDeviceSize offset, VkDeviceSize size);
 void xfb_capture_end(VkCommandBuffer cmd);

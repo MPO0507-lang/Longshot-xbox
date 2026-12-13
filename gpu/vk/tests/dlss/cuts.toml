@@ -317,25 +317,3 @@ name = "every capture 16 bytes a vertex, whatever else it holds"
 replace = [
   ["const uint32_t stride = 16u * (uint32_t)(1 + also.size());", "const uint32_t stride = 16u;"],
 ]
-
-[capture_flow_phase_step]
-source = "gpu/vk/vk_temporal.cpp"
-block = "static float flow_phase_step("
-
-# (how it was first written: a step back was taken for a reset. The time is a cycle of 1, so once a minute the river's
-# slide was left out of one frame)
-[[capture_flow_phase_step.mutant]]
-name = "a time that starts again taken for a reset: no slide in that frame"
-replace = [
-  ["const double turns = (double)rate * ((double)time_now - (double)time_then);", "if (!(time_now > time_then)) return 0.0f; const double turns = (double)rate * ((double)time_now - (double)time_then);"],
-]
-
-[[capture_flow_phase_step.mutant]]
-name = "the phase's step not taken the nearer way round"
-replace = [
-  ["const double d = turns - std::nearbyint(turns);", "const double d = turns - std::floor(turns);"],
-]
-
-[capture_flow_push]
-source = "gpu/vk/vk_temporal.cpp"
-block = "struct FlowPush {"
