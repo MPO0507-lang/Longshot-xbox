@@ -34,7 +34,7 @@ fn main() {
     // (Longshot's shaders made current, and where they ended up: the tree, or OUT_DIR when the tree cannot hold them)
     let (shaders, compiled) = compile_shaders(&root, &out);
     // (so the crate's own tests read the compiled effects from where this build put them, instead of guessing)
-    println!("cargo:rustc-env=LONGSHOT_SHADERS={}", shaders.display());
+    println!("cargo::rustc-env=LONGSHOT_SHADERS={}", shaders.display());
     // (what the compile reads: it runs again only when one changes)
     for rel in ["tools.lock", "gpu/vk/shaders", "gpu/vk/host_shaders"] {
         println!("cargo::rerun-if-changed={}", root.join(rel).display());
