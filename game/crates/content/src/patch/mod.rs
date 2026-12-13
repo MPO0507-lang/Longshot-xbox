@@ -411,16 +411,15 @@ pub(crate) fn conflicts_up_to(uses: &[PatchUse<'_>], max: u64) -> Vec<Conflict> 
     // (flow patches' new events never conflict: each mod's are its own, named after it; two mods' params ops that
     // set one param of one event to different values do)
     flow_conflicts(uses, max, &mut checks, &mut out);
-    for j in 1..uses.len() {
-        for i in 0..j {
+    // (flow patches left out before the pairs: many mods' flow patches would be pairs visited outside the bound)
+    let others: Vec<usize> = (0..uses.len()).filter(|&k| uses[k].patch.kind != PatchKind::Flow).collect();
+    for (n, &j) in others.iter().enumerate() {
+        for &i in &others[..n] {
             if uses[i].layer == uses[j].layer {
                 continue;
             }
             let (a, b) = (uses[i].patch, uses[j].patch);
-            if a.kind == PatchKind::Flow
-                || a.kind != b.kind
-                || matches!((&a.file, &b.file), (Some(x), Some(y)) if x != y)
-            {
+            if a.kind != b.kind || matches!((&a.file, &b.file), (Some(x), Some(y)) if x != y) {
                 continue;
             }
             for oa in &a.ops {
@@ -459,28 +458,25 @@ fn prefix_of(a: &PatchOp, b: &PatchOp) -> bool {
 /// Two mods' params ops that set one param of one event (by its name in the flow) to different values: each a
 /// conflict, its path `<event>/<param>`, between the patches that wrote each mod's last value (a mod's later patch
 /// file, or later op, sets over its earlier one, as the patches apply). Each mod's values are folded once; a compare
-/// counts toward `max` with the other patches'.
+/// counts toward `max` with the other patches'. Only mods that set a param are paired, so each pair visited is a
+/// compare counted.
 fn flow_conflicts(uses: &[PatchUse<'_>], max: u64, checks: &mut u64, out: &mut Vec<Conflict>) {
     type Last<'a> = BTreeMap<(&'a str, &'a str), (&'a Value, usize)>;
-    let mut layers: Vec<(i32, Last<'_>)> = Vec::new();
+    let mut by_layer: BTreeMap<i32, Last<'_>> = BTreeMap::new();
     for (u, used) in uses.iter().enumerate().filter(|(_, x)| x.patch.kind == PatchKind::Flow) {
-        let k = match layers.iter().position(|(l, _)| *l == used.layer) {
-            Some(k) => k,
-            None => {
-                layers.push((used.layer, BTreeMap::new()));
-                layers.len() - 1
-            }
-        };
         for o in &used.patch.ops {
             let Some(raw) = o.raw.as_ref().filter(|r| r.get("op").and_then(Value::as_str) == Some("params")) else {
                 continue;
             };
             let (Some(event), Some(Value::Obj(set))) = (o.key.as_deref(), raw.get("set")) else { continue };
+            let last = by_layer.entry(used.layer).or_default();
             for (param, v) in set {
-                layers[k].1.insert((event, param.as_str()), (v, u));
+                last.insert((event, param.as_str()), (v, u));
             }
         }
     }
+    // (a pair's loser and winner are told apart by the uses' order, not the layers')
+    let layers: Vec<Last<'_>> = by_layer.into_values().filter(|m| !m.is_empty()).collect();
     // (two whole numbers as they are, an int param's; else a number by the f32 it is written as: 2 and 2.0 set a
     // float param alike)
     #[allow(clippy::cast_possible_truncation)]
@@ -494,12 +490,12 @@ fn flow_conflicts(uses: &[PatchUse<'_>], max: u64, checks: &mut u64, out: &mut V
     };
     for j in 1..layers.len() {
         for i in 0..j {
-            for (key, &(v, u)) in &layers[i].1 {
+            for (key, &(v, u)) in &layers[i] {
                 *checks += 1;
                 if *checks > max {
                     return;
                 }
-                if let Some(&(w, t)) = layers[j].1.get(key)
+                if let Some(&(w, t)) = layers[j].get(key)
                     && !same(v, w)
                 {
                     // (one pair of mods names a param once: their maps hold each once)

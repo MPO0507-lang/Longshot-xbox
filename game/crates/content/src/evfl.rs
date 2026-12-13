@@ -1107,10 +1107,9 @@ fn float_param(n: &Num) -> Result<Param, &'static str> {
     if f == 0.0 && n.value != 0.0 {
         return Err("this number is too small for it (it would be 0)");
     }
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    if let Some((_, mag)) = n.int
-        && f64::from(f).abs() as u128 != u128::from(mag)
-    {
+    // (however the number is written: 16777217, 16777217.0, 1.6777217e7; patch/parse.rs refuses one the f64 itself
+    // rounds)
+    if n.value.fract() == 0.0 && f64::from(f) != n.value {
         return Err("this whole number is past 16777216, and a float does not hold it exactly");
     }
     Ok(Param::Float(f))

@@ -565,7 +565,8 @@ fn read_params_op(o: &Value) -> Result<PatchOp, Why> {
 }
 
 /// Each flow op's problem with a number its params op's `set` has, read again from the text as the file wrote it: a
-/// value keeps only an f64, which loses a whole number past 64 bits (18446744073709551617 reads as 2^64) and makes a
+/// value keeps only an f64, which loses a whole number past 64 bits (18446744073709551617 reads as 2^64), rounds a
+/// whole number past 2^53 however it is written (9007199254740993.0 reads as 2^53, which a float holds) and makes a
 /// nonzero number under f64's least 0 (1e-400), so a param would get a number its op did not write. `None` for an op
 /// with no such number (any other op, a text this reader cannot follow: the op's own reader says why).
 fn params_numbers(body: &[u8]) -> Vec<Option<Why>> {
@@ -580,8 +581,14 @@ fn params_numbers(body: &[u8]) -> Vec<Option<Why>> {
         if !digits.starts_with(|c: char| c.is_ascii_digit()) {
             return Ok(());
         }
-        if !t.contains(['.', 'e', 'E']) && digits.parse::<u64>().is_err() {
+        if !t.contains(['.', 'e', 'E']) && t.parse::<i64>().is_err() && t.parse::<u64>().is_err() {
             return Err("a whole number past 64 bits");
+        }
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        if let Some(Some(exact)) = whole_of(digits)
+            && t.parse::<f64>().map_or(u128::MAX, |v| v.abs() as u128) != exact
+        {
+            return Err("a whole number a double does not hold exactly (past 2^53 it skips some)");
         }
         let mantissa = digits.split(['e', 'E']).next().unwrap_or_default();
         if mantissa.bytes().any(|c| (b'1'..=b'9').contains(&c)) && t.parse::<f64>().is_ok_and(|v| v == 0.0) {
@@ -592,7 +599,7 @@ fn params_numbers(body: &[u8]) -> Vec<Option<Why>> {
     flow.iter()
         .map(|op| {
             let o = serde_json::from_str::<Obj<'_>>(op.get()).ok()?;
-            if o.get("op").map(|v| v.get()) != Some("\"params\"") {
+            if o.get("op").and_then(|v| serde_json::from_str::<String>(v.get()).ok()).as_deref() != Some("params") {
                 return None;
             }
             let set = serde_json::from_str::<Obj<'_>>(o.get("set")?.get()).ok()?;
@@ -601,6 +608,34 @@ fn params_numbers(body: &[u8]) -> Vec<Option<Why>> {
             })
         })
         .collect()
+}
+
+/// A number's text (its sign left off) that is whole by its value, as written: its value, `Some(None)` for one past
+/// u128 (past any float's range); `None` for one with a fraction (or an exponent past i64).
+fn whole_of(t: &str) -> Option<Option<u128>> {
+    let (mantissa, exp) = t.split_once(['e', 'E']).unwrap_or((t, "0"));
+    let (int, frac) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let exp: i64 = exp.parse().ok()?;
+    let digits = || int.bytes().chain(frac.bytes());
+    let n = int.len() + frac.len();
+    let zeros = digits().rev().take_while(|&c| c == b'0').count();
+    if zeros == n {
+        return Some(Some(0));
+    }
+    let shift = exp.checked_sub(i64::try_from(frac.len()).ok()?)?.checked_add(i64::try_from(zeros).ok()?)?;
+    if shift < 0 {
+        return None;
+    }
+    let mut v: u128 = 0;
+    for c in digits().take(n - zeros) {
+        let Some(next) = v.checked_mul(10).and_then(|v| v.checked_add(u128::from(c - b'0'))) else { return Some(None) };
+        v = next;
+    }
+    for _ in 0..shift {
+        let Some(next) = v.checked_mul(10) else { return Some(None) };
+        v = next;
+    }
+    Some(Some(v))
 }
 
 /// A texts op.
@@ -998,6 +1033,7 @@ mod tests {
         for (op, v, why) in [
             ("params", "-9223372036854775809", "past 64 bits"),
             ("params", "9007199254740993.0", "a double does not hold exactly"),
+            ("params", "18446744073709551615", "a double does not hold exactly"),
             ("params", "9.007199254740993e15", "a double does not hold exactly"),
             ("p\\u0061rams", "18446744073709551617", "past 64 bits"),
         ] {
@@ -1008,7 +1044,7 @@ mod tests {
                 parse(text.as_bytes())
             );
         }
-        let zeros = r#"{"target": "a", "flow": [{"op": "params", "event": "E", "set": {"N": 0.0, "M": -0e5, "K": 18446744073709551615, "L": -9223372036854775808, "J": 9007199254740992.0, "I": 1e40, "H": 0.1}}]}"#;
+        let zeros = r#"{"target": "a", "flow": [{"op": "params", "event": "E", "set": {"N": 0.0, "M": -0e5, "L": -9223372036854775808, "J": 9007199254740992.0, "I": 1e40, "H": 0.1}}]}"#;
         assert!(parse(zeros.as_bytes()).is_ok(), "{:?}", parse(zeros.as_bytes()));
         let many: Vec<String> = (0..33).map(|i| format!(r#""P{i}": {i}"#)).collect();
         let op = format!(r#"{{"op": "params", "event": "E", "set": {{{}}}}}"#, many.join(", "));

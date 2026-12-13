@@ -361,8 +361,9 @@ new values for their params, by the flow's own event names, so the mod ships no 
 - **`params`** gives an `event` of the flow new values for params it has: an action's, a switch's query's, a subflow's
   (the values a call of another flow passes). `set` names 1 to 32 of them, as the event names them, each a value of the
   param's own type: a bool for a bool, a whole number of 32 bits for an int (`3`, not `3.0`), a number a 32-bit float
-  holds for a float (any number in its range; a whole one past 16777216 only when the float holds it exactly), text
-  for text. A number the file cannot keep as written (a whole one past 64 bits, a nonzero one so small it reads as 0)
+  holds for a float (any number in its range; a whole one past 16777216 only when the float holds it exactly, however
+  it is written: `16777217`, `16777217.0` and `1.6777217e7` alike), text for text. A number the file cannot keep as
+  written (a whole one past 64 bits, or past 2^53 where a double skips it, a nonzero one so small it reads as 0)
   refuses the patch file as it is read. The event's other params stay as they are. An event the flow does not have, a fork or a join (they have no
   params), a param the event does not have (the log lists the ones it has), a value of another type or one the param
   cannot hold, or a param that is none of those four (an argument of the flow, wide text, an array, an actor) is
