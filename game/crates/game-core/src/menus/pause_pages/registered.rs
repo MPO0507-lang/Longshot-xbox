@@ -1647,7 +1647,8 @@ mod tests {
         assert!(choose(screen, Tab::Custom(132), 0));
         host_sys::fake::advance(SLIDE_END_NS);
         let now = host_sys::time::now_ns().max(crate::player::seen_ns().unwrap_or_default());
-        super::super::header::update(&mut crate::call::OwnThread, screen, crate::layout::menus::PAUSE_BODY_VTABLE, now);
+        crate::locations::fake::shipped();
+        super::super::header::update(&mut crate::call::OwnThread, screen, crate::layout::menus::pause_body_vtable(), now);
         native(screen, Some(System), Some(System), None, now);
         let before = hosted_page().unwrap();
         let key = before.footer[0].input_key;
@@ -1685,7 +1686,8 @@ mod tests {
         assert!(choose(screen, Tab::Custom(125), 0));
         host_sys::fake::advance(SLIDE_END_NS);
         let now = host_sys::time::now_ns().max(crate::player::seen_ns().unwrap_or_default());
-        super::super::header::update(&mut crate::call::OwnThread, screen, crate::layout::menus::PAUSE_BODY_VTABLE, now);
+        crate::locations::fake::shipped();
+        super::super::header::update(&mut crate::call::OwnThread, screen, crate::layout::menus::pause_body_vtable(), now);
         let fade = |alpha| native(screen, Some(System), Some(System), Some((alpha, 0.0)), now);
         let shortcut = 1 << host_sys::input::HID_BITS[2];
         filter_for_screen(0, false, now);
@@ -1726,7 +1728,10 @@ mod tests {
         crate::menus::pause_header::update(
             &mut guest::GuestCtx::new(&mut raw),
             screen,
-            crate::layout::menus::PAUSE_BODY_VTABLE,
+            {
+                crate::locations::fake::shipped();
+                crate::layout::menus::pause_body_vtable()
+            },
             host_sys::time::now_ns(),
         );
         native(screen, Some(System), Some(System), None, 0);
@@ -1979,7 +1984,8 @@ mod tests {
         header::scene_started(7);
         let seen = crate::player::seen_ns().unwrap_or_default();
         fake::advance(seen);
-        header::update(&mut crate::call::OwnThread, 7, crate::layout::menus::PAUSE_BODY_VTABLE, seen);
+        crate::locations::fake::shipped();
+        header::update(&mut crate::call::OwnThread, 7, crate::layout::menus::pause_body_vtable(), seen);
         at(60.0);
         let start = turn_time(0);
         native(7, Some(Collection), Some(Collection), None, start);
@@ -2005,7 +2011,7 @@ mod tests {
         native(7, Some(System), Some(System), None, turn_time(wall + 3));
         let visit = hosted_page().unwrap().visit;
         assert_eq!(filter_buttons(1, true, CANCEL_AFTER, 0, false, true).0, 0);
-        header::update(&mut crate::call::OwnThread, 8, crate::layout::menus::PAUSE_OVERLAY_VTABLE, seen + wall);
+        header::update(&mut crate::call::OwnThread, 8, crate::layout::menus::pause_overlay_vtable(), seen + wall);
         let stalled = header::overlay_state(true);
         assert!(stalled.hosted_page().unwrap().interactive);
         assert_eq!(stalled.page_press(Some(visit)).buttons, 0);
@@ -2247,9 +2253,10 @@ mod tests {
     #[test]
     fn a_cached_close_cancels_an_unread_turn_even_from_a_stock_page() {
         use super::super::header;
-        use crate::layout::menus::PAUSE_BODY_VTABLE;
+        use crate::layout::menus::pause_body_vtable;
 
         let _alone = lock(&crate::menus::PAUSE_TESTS);
+        crate::locations::fake::shipped();
         let screen = 7;
         let now = host_sys::time::now_ns().max(crate::player::seen_ns().unwrap_or_default());
         started(screen);
@@ -2260,7 +2267,7 @@ mod tests {
         assert!(choose(screen, Tab::Custom(121), now));
         // The script frame observes a closed menu without any intervening controller read.
         assert_eq!(step_page(), None);
-        header::update(&mut crate::call::OwnThread, screen, PAUSE_BODY_VTABLE, now);
+        header::update(&mut crate::call::OwnThread, screen, pause_body_vtable(), now);
         assert_eq!(step_page(), None);
         let word = filter_for_screen(0, true, now + 1);
         let destination = native_turn(screen, Items, System, now + 2);
@@ -2274,9 +2281,10 @@ mod tests {
     #[test]
     fn a_page_detached_while_closed_returns_to_its_stock_origin_on_reopen() {
         use super::super::header;
-        use crate::layout::menus::PAUSE_BODY_VTABLE;
+        use crate::layout::menus::pause_body_vtable;
 
         let _alone = lock(&crate::menus::PAUSE_TESTS);
+        crate::locations::fake::shipped();
         let screen = 7;
         let now = host_sys::time::now_ns().max(crate::player::seen_ns().unwrap_or_default());
         let mut results = Vec::new();
@@ -2301,7 +2309,7 @@ mod tests {
             let gameplay = filter_for_screen(0, false, now + 1);
             let reopen = now + REQUEST_NS * 2;
             native(screen, Some(System), Some(System), None, reopen);
-            header::update(&mut crate::call::OwnThread, screen, PAUSE_BODY_VTABLE, reopen);
+            header::update(&mut crate::call::OwnThread, screen, pause_body_vtable(), reopen);
             assert_eq!(step_page(), None);
             let shoulder = filter_for_screen(0, true, reopen);
             let destination = native_turn(screen, System, Items, reopen + 1);
@@ -2317,14 +2325,15 @@ mod tests {
     #[test]
     fn inspector_follows_the_painted_body_across_stock_and_custom_handoffs() {
         use super::super::header;
-        use crate::layout::menus::PAUSE_BODY_VTABLE;
+        use crate::layout::menus::pause_body_vtable;
 
         let _alone = lock(&crate::menus::PAUSE_TESTS);
+        crate::locations::fake::shipped();
         host_sys::fake::reset();
         let screen = 7;
         crate::menus::pause_scene_started(screen);
         let now = host_sys::time::now_ns().max(crate::player::seen_ns().unwrap_or_default());
-        header::update(&mut crate::call::OwnThread, screen, PAUSE_BODY_VTABLE, now);
+        header::update(&mut crate::call::OwnThread, screen, pause_body_vtable(), now);
         assert!(add_page(135, "test", "notes", "Notes", 100.0, After(Equipment)));
         header_ready(true);
         native(screen, Some(Collection), Some(Collection), None, now);
@@ -2362,14 +2371,15 @@ mod tests {
     #[test]
     fn an_unbound_body_keeps_stock_navigation_even_after_a_native_turn() {
         use super::super::{carousel, header};
-        use crate::layout::menus::PAUSE_BODY_VTABLE;
+        use crate::layout::menus::pause_body_vtable;
 
         let _alone = lock(&crate::menus::PAUSE_TESTS);
+        crate::locations::fake::shipped();
         let screen = 7;
         host_sys::fake::reset();
         crate::menus::pause_scene_started(screen);
         let seen = host_sys::time::now_ns().max(crate::player::seen_ns().unwrap_or_default());
-        header::update(&mut crate::call::OwnThread, screen, PAUSE_BODY_VTABLE, seen);
+        header::update(&mut crate::call::OwnThread, screen, pause_body_vtable(), seen);
         assert!(add_page(134, "test", "extra", "Extra", 100.0, After(Equipment)));
         assert!(carousel::initial_focus(screen, Collection));
         carousel::update(screen, 0);

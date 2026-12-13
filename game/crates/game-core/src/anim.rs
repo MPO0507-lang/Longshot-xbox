@@ -83,7 +83,8 @@ pub struct Features {
 /// What this build offers (`game_anim_features`). Any thread.
 #[must_use]
 pub fn features() -> Features {
-    let build = host_sys::info::build_id() == layout::BUILD;
+    // (a build the site tables name: the layout is the same in each)
+    let build = game_sites::placed_in_build("actors.update").is_some();
     Features {
         read: build,
         hook: build && game_sites::placed("actors.animPlay"),
@@ -1296,7 +1297,7 @@ mod tests {
 
     fn anim_world() -> u64 {
         world();
-        fake::set_build("test", layout::BUILD);
+        fake::set_build("test", locations::SHIPPED_BUILD);
         locations::set(Location::anim_graph, GRAPH);
         put_actor(0, 100);
         put_controller(0, 9, &["FaceCalm", "FaceGlad", "Idle", "Roll"])

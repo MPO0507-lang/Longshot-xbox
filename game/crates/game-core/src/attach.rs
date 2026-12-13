@@ -49,17 +49,11 @@ pub const ASK_FRAMES: u32 = 30;
 /// The data rule's table.
 const TABLE: &str = "actors.binds";
 
-/// Whether this build offers attaching (`game_attach_features`' one bit): it is the build of the model bind's layout,
-/// and has GameActor's update, the bind's set and clear and the link setter.
+/// Whether this build offers attaching (`game_attach_features`' one bit): it names GameActor's update, the bind's set
+/// and clear and the link setter (the model bind's layout is the same in every build that does).
 #[must_use]
 pub fn features() -> bool {
-    host_sys::info::build_id() == layout::BUILD
-        && [
-            Location::actors_update,
-            Location::attach_modelBindSet,
-            Location::attach_modelBindClear,
-            Location::attach_linkSet,
-        ]
+    [Location::actors_update, Location::attach_modelBindSet, Location::attach_modelBindClear, Location::attach_linkSet]
         .iter()
         .all(|l| l.func().is_some())
 }
@@ -965,7 +959,7 @@ mod tests {
     /// the request's link into the component; the clear empties it).
     fn attach_world() {
         world();
-        fake::set_build("test", layout::BUILD);
+        fake::set_build("test", locations::SHIPPED_BUILD);
         locations::set(Location::attach_modelBindVtable, CLASS);
         locations::set(Location::attach_modelBindSet, SET);
         locations::set(Location::attach_modelBindClear, CLEAR);
@@ -1133,7 +1127,7 @@ mod tests {
         assert_eq!(a.bind(&AttachAsk { parent: actor(0), ..ask() }), None, "its own parent");
         assert_eq!(a.bind(&AttachAsk { offset: [f32::NAN; 12], ..ask() }), None);
         assert_eq!(a.bind(&AttachAsk { child: actor(1), parent: actor(0), ..ask() }), None, "no ModelBind");
-        fake::set_build("test", "another build");
+        locations::reset(); // (a build that names none of the routines)
         assert_eq!(a.bind(&ask()), None);
         assert_eq!(why_not(actor(0)).as_deref(), Some("this build has no model bind to make"));
     }

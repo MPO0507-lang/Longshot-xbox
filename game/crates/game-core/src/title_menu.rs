@@ -197,7 +197,7 @@ fn settle(s: &mut State, slot: u32, picked: Pick) {
 
 /// Whether the title shows a save: whether its first button is Continue.
 fn has_save() -> bool {
-    let Some(captions) = mem::read_ptr(layout::CAPTIONS_HOLDER, 0).filter(|&c| c != 0) else { return false };
+    let Some(captions) = mem::read_ptr(layout::captions_holder(), 0).filter(|&c| c != 0) else { return false };
     let at = if mem::read::<u8>(captions, MQ_MODE) == Some(1) { HAS_SAVE_MQ } else { HAS_SAVE };
     mem::read::<u8>(captions, at).is_some_and(|v| v != 0)
 }
@@ -330,7 +330,7 @@ pub fn answer_selected(g: &mut GuestCtx<'_>, route: Route, slot: u32) -> bool {
     let req = g.x(0);
     let Some((_, graph)) = title_wait(req) else { return false };
     let Some(screen) = mem::read_ptr(req, 16).and_then(|owner| owner.checked_sub(184)) else { return false };
-    if mem::read::<u64>(screen, 0) != Some(menus::TITLE_SCREEN_VTABLE) || !has_save() {
+    if mem::read::<u64>(screen, 0) != Some(menus::title_screen_vtable()) || !has_save() {
         return false;
     }
     let mut part = None;
@@ -433,6 +433,7 @@ mod tests {
     #[test]
     fn a_patched_word_is_put_back_only_into_its_own_graph() {
         fake::reset();
+        crate::locations::fake::shipped();
         fake::map(GRAPH, 0x1000);
         let at = GRAPH + 0x40;
         let patch = Patch { graph: GRAPH, at, old: 5, new: 9 };

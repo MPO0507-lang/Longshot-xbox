@@ -3,17 +3,21 @@
 //! cascade, after the light basis main+0x713620; `shadow.fitBox`, x20 the cascade, where the box fit's modes meet,
 //! main+0x713efc).
 //!
-//! The build e0f3ccfa (the game's 1.1.1) addresses and fields this mod reads and writes, its own (they were
-//! `game_core::layout`'s: the core names no mod).
+//! The fields this mod reads and writes, its own (they were `game_core::layout`'s: the core names no mod), and the
+//! addresses, by their named locations. The fields are build e0f3ccfa's; each step of the scene's chain checks the vtable
+//! it reaches, so a build whose fields moved declines there.
 
+use game_core::locations::Location;
 use game_core::mem::Field;
 
 /// The shadow object, at `shadow.cascadeSize`.
 pub const SHADOW_REG: usize = 19;
 /// The rounded size (w23).
 pub const SIZE_REG: usize = 23;
-/// The sun's shadow object's vtable.
-pub const SUN_SHADOW_VTABLE: u64 = 0x84ba_a0a8;
+/// The sun's shadow object's vtable (the named location shadows.sunClass; 0 in a build that names none).
+pub fn sun_shadow_vtable() -> u64 {
+    Location::shadows_sunClass.addr()
+}
 /// The largest of the game's running quality level's entries (the size it uses is 1600).
 pub const SIZE_HIGH: u32 = 2200;
 /// The game's highest level's size.
@@ -37,17 +41,21 @@ pub const FIT_BASIS_REG: usize = 19;
 pub const FIT_BOX_REG: usize = 20;
 /// The slice's bounds at `shadow.fitBox`: min x (s5), max x (s4), min y (s2), max y (s3).
 pub const FIT_BOX_VREGS: [usize; 4] = [5, 4, 2, 3];
-/// main's base, which the fit's addresses count from.
-pub const FIT_MAIN: u64 = 0x8002_0000;
-/// The pointer to the scene.
-pub const SCENE_SLOT: u64 = FIT_MAIN + 0x4e3_e258;
-/// The scene's vtable.
-pub const SCENE_VTABLE: u64 = FIT_MAIN + 0x4b8_95b0;
+/// The pointer to the scene (shadows.sceneSlot).
+pub fn scene_slot() -> u64 {
+    Location::shadows_sceneSlot.addr()
+}
+/// The scene's vtable (shadows.sceneClass).
+pub fn scene_vtable() -> u64 {
+    Location::shadows_sceneClass.addr()
+}
 /// The scene's renderer.
 pub const SCENE_RENDERER: Field<u64> = Field::new(0x1e8);
-/// The renderer's vtable.
-pub const RENDERER_VTABLE: u64 = FIT_MAIN + 0x4b8_bc00;
-/// The renderer's sun shadow object (its vtable [`SUN_SHADOW_VTABLE`]).
+/// The renderer's vtable (shadows.rendererClass).
+pub fn renderer_vtable() -> u64 {
+    Location::shadows_rendererClass.addr()
+}
+/// The renderer's sun shadow object (its vtable [`sun_shadow_vtable`]).
 pub const RENDERER_SUN: Field<u64> = Field::new(0xb30);
 /// The sun shadow's state.
 pub const SUN_STATE: Field<u64> = Field::new(8);
@@ -71,13 +79,3 @@ pub const CASCADE_P00: Field<f32> = Field::new(0x318);
 pub const CASCADE_P11: Field<f32> = Field::new(0x318 + 0x14);
 /// The camera's view: three rows of four floats, world to view.
 pub const CASCADE_VIEW: u64 = 0x2e8;
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_builds_addresses_agree() {
-        assert_eq!(FIT_MAIN + 0x4b8_a0a8, SUN_SHADOW_VTABLE, "the sun's shadow object, both ways");
-    }
-}

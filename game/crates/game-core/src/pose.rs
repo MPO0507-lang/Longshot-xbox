@@ -89,8 +89,7 @@ pub struct Features {
 /// What this build offers (`game_pose_features`). Any thread.
 #[must_use]
 pub fn features() -> Features {
-    let build = host_sys::info::build_id() == layout::BUILD;
-    Features { pose: build && game_sites::placed("actors.pose"), hold: build && game_sites::placed("actors.hold") }
+    Features { pose: game_sites::placed("actors.pose"), hold: game_sites::placed("actors.hold") }
 }
 
 /// How a bone's pose meets the game's own transform for the frame.
@@ -916,7 +915,7 @@ mod tests {
 
     fn pose_world() -> u64 {
         world();
-        fake::set_build("test", layout::BUILD);
+        fake::set_build("test", crate::locations::fake::SHIPPED_BUILD);
         put_actor(0, 100);
         put_skeleton(0)
     }

@@ -8,12 +8,27 @@ use crate::romfs::{self, Index};
 use build_core::{Error, IoContext, Result};
 use std::path::Path;
 
-/// The build of the game the patches, the site tables and the profiles were made for (main's build id, its start).
+/// The build of the game the patches, the site tables and the profiles were made first for (main's build id, its
+/// start): the update 1.1.1 (v131072). The one a test or a message names when it means the newest.
 pub const SUPPORTED_BUILD: &str = "e0f3ccfa";
 
 /// That build's whole id, as the game knows it (`host_sys::info::build_id`): what a mod's `game.builds` is matched
 /// against.
 pub const SUPPORTED_BUILD_ID: &str = "e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348";
+
+/// Every build Longshot builds (main's build id, its start), each with its version as the game shows it: the site
+/// tables have a `builds.<id>` entry for each (docs/dev/reference/hooks.md).
+pub const SUPPORTED_BUILDS: [(&str, &str); 2] = [(SUPPORTED_BUILD, "1.1.1"), ("33fa6c2c", "1.0.0")];
+
+/// The supported builds' ids, as [`check_build_in`] takes them.
+pub fn supported_ids() -> Vec<&'static str> {
+    SUPPORTED_BUILDS.iter().map(|(id, _)| *id).collect()
+}
+
+/// The version of the supported build `id` is (a build id or its start), or `None`.
+pub fn supported_version(id: &str) -> Option<&'static str> {
+    SUPPORTED_BUILDS.iter().find(|(b, _)| id.starts_with(b)).map(|(_, v)| *v)
+}
 
 /// Every module of an exefs is one the builder can read: an NSO (main.npdm aside, and a `.part` an unpack left).
 pub fn check_modules(exefs: &Path) -> Result<()> {
@@ -40,9 +55,10 @@ pub fn check_modules(exefs: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The words for another build than the supported one.
+/// The words for another build than the supported ones.
 fn other_build(id: &str) -> String {
-    format!("This is build {}. Longshot supports build {SUPPORTED_BUILD}.", &id[..id.len().min(8)])
+    let each: Vec<String> = SUPPORTED_BUILDS.iter().map(|(b, v)| format!("{b} ({v})")).collect();
+    format!("This is build {}. Longshot supports builds {}.", &id[..id.len().min(8)], each.join(" and "))
 }
 
 /// main's build id, or the player told the dump has no game executable.
@@ -52,12 +68,12 @@ pub fn main_build_id(exefs: &Path) -> Result<String> {
         .ok_or_else(|| Error::player("not_a_module", format!("{} is not a game executable.", main.display())))
 }
 
-/// main is the build Longshot supports.
+/// main is a build Longshot supports.
 pub fn check_supported_build(exefs: &Path) -> Result<()> {
-    check_build_in(exefs, &[SUPPORTED_BUILD])
+    check_build_in(exefs, &supported_ids())
 }
 
-/// main is one of `builds` (each a build id's start). A player's build asks for [`SUPPORTED_BUILD`] alone
+/// main is one of `builds` (each a build id's start). A player's build asks for [`SUPPORTED_BUILDS`]
 /// ([`check_supported_build`]); a test builds its synthetic game, of a build of its own, through this.
 pub fn check_build_in(exefs: &Path, builds: &[&str]) -> Result<()> {
     let id = main_build_id(exefs)?;
@@ -77,7 +93,7 @@ pub fn exefs_problem(exefs: &Path) -> Option<String> {
         return Some(e.to_string());
     }
     match main_build_id(exefs) {
-        Ok(id) if id.starts_with(SUPPORTED_BUILD) => None,
+        Ok(id) if supported_version(&id).is_some() => None,
         Ok(_) => Some("another build of the game".into()),
         Err(e) => Some(e.to_string()),
     }
@@ -106,8 +122,8 @@ pub fn check(nup: Option<&Path>, exefs: Option<&Path>) -> Result<(bool, String, 
         }
     };
     let short = id[..8.min(id.len())].to_string();
-    Ok(if id.starts_with(SUPPORTED_BUILD) {
-        (true, short.clone(), format!("This is the version Longshot supports (build {short})."))
+    Ok(if let Some(version) = supported_version(&id) {
+        (true, short.clone(), format!("This is a version Longshot supports ({version}, build {short})."))
     } else {
         (false, short, other_build(&id))
     })
@@ -331,7 +347,10 @@ mod tests {
         // (the synthetic main's id is e0 and zeros: not the supported build)
         let e = check_supported_build(&d).unwrap_err();
         assert_eq!(e.code(), "unsupported_build");
-        assert_eq!(e.to_string(), "This is build e0000000. Longshot supports build e0f3ccfa.");
+        assert_eq!(
+            e.to_string(),
+            "This is build e0000000. Longshot supports builds e0f3ccfa (1.1.1) and 33fa6c2c (1.0.0)."
+        );
         assert_eq!(exefs_problem(&d).as_deref(), Some("another build of the game"));
         check_build_in(&d, &["e000"]).unwrap();
         assert_eq!(check_build_in(&d, &["e0f3", "e1"]).unwrap_err().code(), "unsupported_build");

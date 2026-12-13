@@ -53,16 +53,26 @@ pub const ARG_STARTER_LINK: u64 = 0x1950;
 /// The arg's other actor link (`SeqOneShotRequestEvent` releases both after the request).
 pub const ARG_OTHER_LINK: u64 = 0x1968;
 /// What `SeqOneShotRequestEvent`'s clean-up writes into a link before releasing it.
-pub const LINK_RELEASED: u64 = 0x8499_4b20;
+pub fn link_released() -> u64 {
+    crate::locations::Location::travel_linkReleased.addr()
+}
 
 /// The arg made empty (`EventRequestArg`'s constructor): (arg).
-pub const MAKE_ARG: GameFn = GameFn(0x80d9_9f10);
+pub fn make_arg() -> GameFn {
+    GameFn(crate::locations::Location::travel_makeArg.addr())
+}
 /// The event request itself (`SeqOneShotRequestEvent`'s call, `f_80d9a820`): (event manager, arg), its answer in x0.
-pub const REQUEST: GameFn = GameFn(0x80d9_a820);
+pub fn request() -> GameFn {
+    GameFn(crate::locations::Location::travel_request.addr())
+}
 /// An actor link set: (link, actor, 0).
-pub const SET_LINK: GameFn = GameFn(0x802d_c440);
+pub fn set_link() -> GameFn {
+    GameFn(crate::locations::Location::attach_linkSet.addr())
+}
 /// An actor link released: (link).
-pub const RELEASE_LINK: GameFn = GameFn(0x8022_b6f0);
+pub fn release_link() -> GameFn {
+    GameFn(crate::locations::Location::travel_releaseLink.addr())
+}
 
 // ---- the teleport's strings: guest memory that stays, since the event reads them after the request returns ----
 

@@ -100,12 +100,12 @@ pub enum Kind {
     Other = 2,
 }
 
-/// A CPU allocation tried again: the call's return address, what the log calls it, its name in the counts, and which
-/// of `HOS_GPU_ALLOC_TEST_FAIL`'s numbers refuses it.
+/// A CPU allocation tried again: its hook site, what the log calls it, its name in the counts, and which of
+/// `HOS_GPU_ALLOC_TEST_FAIL`'s numbers refuses it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CpuSite {
-    /// The return address of the tryAlloc call.
-    pub lr: u64,
+    /// The hook site at its tryAlloc call (game/sites/sites.toml), which every build places where its call is.
+    pub site: &'static str,
     /// What the log calls it.
     pub what: &'static str,
     /// Its name in the counts.
@@ -118,22 +118,61 @@ pub struct CpuSite {
 /// heap.cpuAllocOther, heap.objectAlloc, heap.objectBuffer, heap.objectBufferOther, heap.blockBuffer, heap.blockObject.
 pub const CPU_SITES: [CpuSite; 7] = [
     // (f_804566e0: its MatBlock's +200, and +168)
-    CpuSite { lr: 0x8045_6910, what: "model buffer", name: "model buffer (0x8045690c)", kind: Kind::Cpu },
-    CpuSite { lr: layout::CPU_SECOND_LR, what: "model buffer", name: "model buffer (0x80456da0)", kind: Kind::Cpu },
+    CpuSite { site: "heap.cpuAlloc", what: "model buffer", name: "model buffer (heap.cpuAlloc)", kind: Kind::Cpu },
+    CpuSite {
+        site: "heap.cpuAllocOther",
+        what: "model buffer",
+        name: "model buffer (heap.cpuAllocOther)",
+        kind: Kind::Cpu,
+    },
     // (f_8044f420: the 0x238-byte object)
-    CpuSite { lr: 0x8044_f670, what: "model object", name: "model object (0x8044f66c)", kind: Kind::Other },
+    CpuSite {
+        site: "heap.objectAlloc",
+        what: "model object",
+        name: "model object (heap.objectAlloc)",
+        kind: Kind::Other,
+    },
     // (f_8044ed60: its two buffers)
-    CpuSite { lr: 0x8044_efc8, what: "object buffer", name: "object buffer (0x8044efc4)", kind: Kind::Other },
-    CpuSite { lr: 0x8044_f074, what: "object buffer", name: "object buffer (0x8044f070)", kind: Kind::Other },
+    CpuSite {
+        site: "heap.objectBuffer",
+        what: "object buffer",
+        name: "object buffer (heap.objectBuffer)",
+        kind: Kind::Other,
+    },
+    CpuSite {
+        site: "heap.objectBufferOther",
+        what: "object buffer",
+        name: "object buffer (heap.objectBufferOther)",
+        kind: Kind::Other,
+    },
     // (f_80443000: its buffer, and its 0x310-byte object)
-    CpuSite { lr: 0x8044_3200, what: "model block", name: "model block (0x804431fc)", kind: Kind::Other },
-    CpuSite { lr: 0x8044_3e30, what: "model block", name: "model block (0x80443e2c)", kind: Kind::Other },
+    CpuSite {
+        site: "heap.blockBuffer",
+        what: "model block",
+        name: "model block (heap.blockBuffer)",
+        kind: Kind::Other,
+    },
+    CpuSite {
+        site: "heap.blockObject",
+        what: "model block",
+        name: "model block (heap.blockObject)",
+        kind: Kind::Other,
+    },
 ];
 
-/// The CPU site whose tryAlloc returns to `lr`, by its index in [`CPU_SITES`].
+/// The CPU site of [`CPU_SITES`] named `site` (a hook site's name), by its index.
 #[must_use]
-pub fn cpu_site(lr: u64) -> Option<usize> {
-    CPU_SITES.iter().position(|s| s.lr == lr)
+pub fn cpu_site(site: &str) -> Option<usize> {
+    CPU_SITES.iter().position(|s| s.site == site)
+}
+
+/// `HOS_GPU_ALLOC_TEST_FILL`'s place: a CPU site of [`CPU_SITES`] (by its index), or a call's return address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    /// The CPU site at this index of [`CPU_SITES`].
+    Site(usize),
+    /// The tryAlloc call that returns here.
+    Return(u64),
 }
 
 /// `HOS_GPU_ALLOC_RETRY`: on unless set off.
@@ -186,18 +225,22 @@ pub fn test_fail_counts(value: Option<&str>) -> [i64; 3] {
     [n, atol(rest), others]
 }
 
-/// `HOS_GPU_ALLOC_TEST_FILL`'s count and place (the call's return address): `<n>[,<place>]`, the place in hex, left
-/// out the 0x238-byte object's (0x8044f66c).
+/// `HOS_GPU_ALLOC_TEST_FILL`'s count and place: `<n>[,<place>]`, the place a CPU site's name (`heap.blockBuffer`) or
+/// a call's address in hex (this build's), left out the 0x238-byte object's (`heap.objectAlloc`).
 #[must_use]
-pub fn test_fill_spec(value: Option<&str>) -> (i64, u64) {
-    let Some(e) = value else { return (0, 0) };
-    let place = e.find(',').map_or(layout::FILL_DEFAULT_PLACE, |at| {
-        let t = e[at + 1..].trim_start();
+pub fn test_fill_spec(value: Option<&str>) -> (i64, Place) {
+    let default = Place::Site(cpu_site(layout::FILL_DEFAULT_SITE).unwrap_or(0));
+    let Some(e) = value else { return (0, default) };
+    let place = e.find(',').map_or(default, |at| {
+        let t = e[at + 1..].trim();
+        if let Some(k) = cpu_site(t) {
+            return Place::Site(k);
+        }
         let t = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")).unwrap_or(t);
         let end = t.find(|ch: char| !ch.is_ascii_hexdigit()).unwrap_or(t.len());
-        u64::from_str_radix(&t[..end], 16).unwrap_or(0)
+        Place::Return(u64::from_str_radix(&t[..end], 16).unwrap_or(0).wrapping_add(4))
     });
-    (atol(e).max(0), place.wrapping_add(4))
+    (atol(e).max(0), place)
 }
 
 /// Whether this kind's allocation is refused by `HOS_GPU_ALLOC_TEST_FAIL` (its first n of each kind).
@@ -496,10 +539,10 @@ static REST_N: AtomicU64 = AtomicU64::new(0);
 
 /// `HOS_GPU_ALLOC_TEST_FILL`: at its place, a model's own heap (4 MB at most, not a parent a build was handed), once:
 /// all it has is taken.
-fn test_fill(g: &mut GuestCtx<'_>, heap: u64, holder: u64, lr: u64) {
+fn test_fill(g: &mut GuestCtx<'_>, heap: u64, holder: u64, lr: u64, site: usize) {
     struct Fill {
         left: i64,
-        at: u64,
+        at: Place,
         filled: Vec<u64>,
     }
     static FILL: OnceLock<Mutex<Fill>> = OnceLock::new();
@@ -512,7 +555,11 @@ fn test_fill(g: &mut GuestCtx<'_>, heap: u64, holder: u64, lr: u64) {
     }
     {
         let f = fill.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if f.left <= 0 || lr != f.at {
+        let here = match f.at {
+            Place::Site(k) => k == site,
+            Place::Return(at) => at == lr,
+        };
+        if f.left <= 0 || !here {
             return;
         }
     }
@@ -554,9 +601,9 @@ fn test_fill(g: &mut GuestCtx<'_>, heap: u64, holder: u64, lr: u64) {
 
 /// Whether a test switch refuses this CPU allocation (`hos_game_heap_refuse`): the site then makes no call.
 /// `HOS_GPU_ALLOC_TEST_FILL` fills the heap first when this is its place.
-pub fn heap_refuse(g: &mut GuestCtx<'_>, heap: u64, holder: u64, lr: u64) -> bool {
-    let Some(site) = cpu_site(lr) else { return false };
-    test_fill(g, heap, holder, lr);
+pub fn heap_refuse(g: &mut GuestCtx<'_>, heap: u64, holder: u64, lr: u64, site: Option<usize>) -> bool {
+    let Some(site) = site else { return false };
+    test_fill(g, heap, holder, lr, site);
     test_fail(CPU_SITES[site].kind)
 }
 
@@ -564,8 +611,7 @@ pub fn heap_refuse(g: &mut GuestCtx<'_>, heap: u64, holder: u64, lr: u64) -> boo
 /// in each parent with room (`hos_game_heap_retry`): x0 the block, or 0 still; and the rest of the build handed to that
 /// parent. `holder` is the heaps' holder as the place reads it: its +8 is the heap the build's allocations name, its
 /// +16 the GPU heap.
-pub fn heap_retry(g: &mut GuestCtx<'_>, heap: u64, size: u64, align: u64, lr: u64, holder: u64) {
-    let site = cpu_site(lr);
+pub fn heap_retry(g: &mut GuestCtx<'_>, heap: u64, size: u64, align: u64, lr: u64, holder: u64, site: Option<usize>) {
     let what = site.map_or("allocation", |k| CPU_SITES[k].what);
     if !retry_on() {
         host_sys::log::info(&format!(
@@ -667,18 +713,18 @@ pub fn rest_end(g: &mut GuestCtx<'_>, holder: u64) {
 /// The CPU allocations (replace `blr x8`, x30 set; x0 the heap, x1 the size, x2 the alignment): the heap's tryAlloc
 /// (not called while a test switch refuses it: x0 = 0), and a null tried in the heap's parents, which hands the rest of
 /// the build to the parent that had room through the heaps' holder, read as the place reads it, before the call.
-fn heap_alloc_site(g: &mut GuestCtx<'_>, holder: u64) {
+fn heap_alloc_site(g: &mut GuestCtx<'_>, holder: u64, site: Option<usize>) {
     let heap = g.x(layout::CPU_HEAP_REG);
     let size = g.x(layout::CPU_SIZE_REG);
     let align = g.x(layout::CPU_ALIGN_REG);
     let lr = g.lr();
     // (refused, or a tryAlloc that did not run: no allocation, not the heap pointer x0 still holds)
     let f = g.x(layout::CPU_FN_REG);
-    if (test_enabled() && heap_refuse(g, heap, holder, lr)) || !run(g, f) {
+    if (test_enabled() && heap_refuse(g, heap, holder, lr, site)) || !run(g, f) {
         g.set_x(layout::RESULT_REG, 0);
     }
     if g.x(layout::RESULT_REG) == 0 {
-        heap_retry(g, heap, size, align, lr, holder);
+        heap_retry(g, heap, size, align, lr, holder, site);
     }
 }
 
@@ -696,35 +742,39 @@ pub(crate) fn on_heap_gpu_alloc(cx: &mut SiteCx<'_, '_>) -> i32 {
 
 /// heap.cpuAlloc and heap.cpuAllocOther, in f_804566e0: the holder is its second argument, kept at sp+56.
 pub(crate) fn on_heap_cpu_alloc(cx: &mut SiteCx<'_, '_>) -> i32 {
+    let site = cpu_site(cx.site().name());
     let g = cx.guest();
     let holder = holder_at_sp56(g);
-    heap_alloc_site(g, holder);
+    heap_alloc_site(g, holder, site);
     0
 }
 
 /// heap.objectAlloc, f_8044f420's 0x238-byte object: the holder is x21.
 pub(crate) fn on_heap_object_alloc(cx: &mut SiteCx<'_, '_>) -> i32 {
+    let site = cpu_site(cx.site().name());
     let g = cx.guest();
     let holder = g.x(layout::OBJECT_HOLDER_REG);
-    heap_alloc_site(g, holder);
+    heap_alloc_site(g, holder, site);
     0
 }
 
 /// heap.objectBuffer and heap.objectBufferOther, f_8044ed60's two buffers: the holder is x22 (its heap just loaded
 /// from x22+8).
 pub(crate) fn on_heap_object_buffer(cx: &mut SiteCx<'_, '_>) -> i32 {
+    let site = cpu_site(cx.site().name());
     let g = cx.guest();
     let holder = g.x(layout::BUFFER_HOLDER_REG);
-    heap_alloc_site(g, holder);
+    heap_alloc_site(g, holder, site);
     0
 }
 
 /// heap.blockBuffer and heap.blockObject, f_80443000's buffer and 0x310-byte object: the holder is its fourth
 /// argument, kept at sp+0 (its heap just loaded from there).
 pub(crate) fn on_heap_block_alloc(cx: &mut SiteCx<'_, '_>) -> i32 {
+    let site = cpu_site(cx.site().name());
     let g = cx.guest();
     let holder = holder_word(g.sp(), 0);
-    heap_alloc_site(g, holder);
+    heap_alloc_site(g, holder, site);
     0
 }
 
@@ -855,20 +905,25 @@ mod tests {
 
     #[test]
     fn the_fill_switch_names_a_count_and_a_place() {
-        assert_eq!(test_fill_spec(None), (0, 0));
-        assert_eq!(test_fill_spec(Some("2")), (2, 0x8044_f670), "the 0x238-byte object's call, its return address");
-        assert_eq!(test_fill_spec(Some("1,804431fc")), (1, 0x8044_3200));
-        assert_eq!(test_fill_spec(Some("1,0x80443e2c")), (1, 0x8044_3e30));
-        assert_eq!(test_fill_spec(Some("-3")), (0, 0x8044_f670));
+        let object = Place::Site(2);
+        assert_eq!(test_fill_spec(None).0, 0);
+        assert_eq!(test_fill_spec(Some("2")), (2, object), "the 0x238-byte object's call");
+        assert_eq!(test_fill_spec(Some("1,heap.blockBuffer")), (1, Place::Site(5)));
+        assert_eq!(test_fill_spec(Some("1,804431fc")), (1, Place::Return(0x8044_3200)), "a call's address");
+        assert_eq!(test_fill_spec(Some("1,0x80443e2c")), (1, Place::Return(0x8044_3e30)));
+        assert_eq!(test_fill_spec(Some("-3")), (0, object));
     }
 
     #[test]
-    fn every_cpu_site_is_known_by_its_return_address() {
-        assert_eq!(cpu_site(0x8045_6910), Some(0));
-        assert_eq!(cpu_site(layout::CPU_SECOND_LR), Some(1));
-        assert_eq!(cpu_site(0x8044_f670).map(|k| CPU_SITES[k].kind), Some(Kind::Other));
-        assert_eq!(cpu_site(0x8044_3e30), Some(6));
-        assert_eq!(cpu_site(0x1234), None);
+    fn every_cpu_site_is_known_by_its_hook_site() {
+        assert_eq!(cpu_site("heap.cpuAlloc"), Some(0));
+        assert_eq!(cpu_site("heap.cpuAllocOther"), Some(1));
+        assert_eq!(cpu_site("heap.objectAlloc").map(|k| CPU_SITES[k].kind), Some(Kind::Other));
+        assert_eq!(cpu_site("heap.blockObject"), Some(6));
+        assert_eq!(cpu_site("heap.gpuAlloc"), None, "the GPU memory is not a CPU site");
+        for s in CPU_SITES {
+            assert!(game_sites::SiteId::by_name(s.site).is_some(), "{}", s.site);
+        }
         let kinds: Vec<Kind> = CPU_SITES.iter().map(|s| s.kind).collect();
         assert_eq!(kinds[..2], [Kind::Cpu, Kind::Cpu], "the two buffers; the rest are the other allocations");
         assert!(kinds[2..].iter().all(|&k| k == Kind::Other));

@@ -16,16 +16,10 @@ pub const STANCE_FLAGS_REG: usize = 8;
 /// The flags' dash input (bit 4 of the word at `*(Link + 0x50)`): the bit the game sets itself for the run that
 /// follows a roll.
 pub const DASH_INPUT: u64 = 0x10;
-/// Link's actor class.
-pub const LINK_CLASS: u64 = 0x84b6_dfc0;
-/// The pointer to the actor manager's pointer. (also layout::spawn)
-pub const ACTOR_MGR_HOLDER: u64 = 0x84c9_e0d0;
-/// The actor manager's class.
-pub const ACTOR_MGR_CLASS: u64 = 0x84bf_fe68;
+// (Link's actor class, the pointer to the actor manager's pointer and the manager's class are the named locations
+// actors.linkClass, actors.managerHolder and actors.managerClass; the controlled one's class actors.controlledClass)
 /// The actor manager's controlled one: the Link the player controls.
 pub const MGR_CONTROLLED: Field<u64> = Field::new(0x470);
-/// The controlled one's class.
-pub const CONTROLLED_CLASS: u64 = 0x84b6_9698;
 /// The controlled one's actor, which must be Link's own (Link's class has one more instance the player does not
 /// control).
 pub const CONTROLLED_ACTOR: Field<u64> = Field::new(0x18);

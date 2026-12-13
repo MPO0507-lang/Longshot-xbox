@@ -5,7 +5,7 @@ Longshot is built on your PC, from your own copy of the game, by the Longshot La
 
 ## 1. Check your PC
 
-Your copy of the game must be the supported version, as a `.nup` or `.nx` file, or a folder with its `romfs` and
+Your copy of the game must be a supported version, as a `.nup` or `.nx` file, or a folder with its `romfs` and
 `exefs` folders. Your PC needs a **Vulkan 1.3** graphics card with **6 GB** of video memory (8 GB and mesh shaders
 recommended), **12 GB** of system memory (16 GB recommended) and **10 GB** free for the build
 ([system requirements](requirements.md)).

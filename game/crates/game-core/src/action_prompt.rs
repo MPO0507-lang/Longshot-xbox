@@ -285,7 +285,7 @@ mod tests {
     fn fresh() -> std::sync::MutexGuard<'static, ()> {
         let one = ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         fake::reset();
-        fake::set_build("fake", crate::layout::queries::BUILD);
+        fake::set_build("fake", crate::locations::fake::SHIPPED_BUILD);
         fake::map(SCREEN_AT, 0x1000);
         fake::map(FRAME, 0x1000);
         lack_for_tests(false);

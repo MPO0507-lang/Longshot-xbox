@@ -90,7 +90,7 @@ pub struct SpawnFeatures {
 /// What this build offers.
 #[must_use]
 pub fn features() -> SpawnFeatures {
-    let on = host_sys::info::build_id() == layout::BUILD && ROUTINES.iter().all(|l| l.func().is_some());
+    let on = ROUTINES.iter().all(|l| l.func().is_some());
     SpawnFeatures { spawn: on, despawn: on }
 }
 
@@ -1237,7 +1237,7 @@ mod tests {
     /// its cell, the take hands over `MADE_ACTOR`.
     fn spawn_world() -> CallLog {
         world();
-        fake::set_build("t", layout::BUILD);
+        fake::set_build("t", locations::SHIPPED_BUILD);
         let calls = Rc::new(RefCell::new(Vec::new()));
         let names = ["create", "take", "drop", "find", "free", "delete_req", "delete", "matrix"];
         for (k, (at, name)) in ROUTINES.iter().zip(names).enumerate() {
@@ -1437,7 +1437,7 @@ mod tests {
         assert_eq!(sp.ask(&main, "", &[0.0; 3], &ROT), None);
         assert_eq!(sp.ask(&main, "Pack/Actor/x", &[0.0; 3], &ROT), None);
         assert_eq!(sp.ask(&main, "Pot", &[f32::INFINITY, 0.0, 0.0], &ROT), None);
-        fake::set_build("t", "another");
+        locations::reset(); // (a build that names none of the routines)
         assert_eq!(sp.ask(&main, "Pot", &[0.0; 3], &ROT), None);
         assert!(name_ok("Obj_Pot_A_01") && !name_ok(&"a".repeat(64)));
     }

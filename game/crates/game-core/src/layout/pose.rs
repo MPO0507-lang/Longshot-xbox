@@ -1,6 +1,8 @@
 //! The layout of an actor's skeleton (its bones' local transforms and world matrices) and of the frame flag that
 //! skips an actor's update: what posing and holding an actor read and write.
 //!
+//! Build 33fa6c2c (1.0.0) is the same: its functions read every offset here as e0f3ccfa's do.
+//!
 //! Read from the lifted code of build e0f3ccfa (docs/dev/reference/actors.md#posing):
 //!
 //! - a skeleton object (the site `actors.pose`'s x0) holds its resource at +0, its bones' local transforms at +0x18
@@ -17,9 +19,6 @@
 //!   rest of the frame when [`FRAME_SKIP`] is set.
 
 use crate::mem::Field;
-
-/// The one game build whose skeleton this is.
-pub const BUILD: &str = "e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348";
 
 // ---- an actor's frame flags ----
 

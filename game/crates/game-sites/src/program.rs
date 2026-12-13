@@ -167,8 +167,8 @@ impl Compiled {
 
 /// The site's arguments, as its row in the site tables names them.
 fn site_args(site: SiteId) -> Result<Vec<Arg>, String> {
-    let form = site.form().ok_or_else(|| format!("the site {} has no row in this Longshot's tables", site.name()))?;
-    form.args.split_whitespace().map(Arg::parse).collect()
+    let args = site.args().ok_or_else(|| format!("the site {} has no row in this Longshot's tables", site.name()))?;
+    args.split_whitespace().map(Arg::parse).collect()
 }
 
 fn find_arg<'a>(args: &'a [Arg], name: &str) -> Option<&'a Arg> {

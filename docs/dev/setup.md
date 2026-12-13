@@ -202,8 +202,8 @@ the player's. The receipt asked of players moves with the pin (`SL_PIN`).
 
 ## 4. Build a game folder from your dump
 
-You need your own dump of the supported version: program `0400486024DEC000`, update v131072, build `e0f3ccfa`. Other
-versions don't work, and the build reads the dump where it lies without changing it. A first build needs about 5 GB
+You need your own dump of a supported version: program `0400486024DEC000`, update v131072 (1.1.1, build `e0f3ccfa`) or
+the game without its update (1.0.0, build `33fa6c2c`). Other versions don't work, and the build reads the dump where it lies without changing it. A first build needs about 5 GB
 free ([the build's disk space](reference/build.md#disk-space)); build on an SSD if you can (a hard drive works, much slower, and the
 build warns). The game folder reads its romfs from the .nup: keep the .nup where it is. For memory at run time, see
 the [requirements](../user/requirements.md).

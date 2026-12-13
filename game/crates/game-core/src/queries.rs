@@ -88,13 +88,9 @@ impl Query {
     }
 }
 
-/// The queries this build has (`game_queries_features`): bit [`Query::bit`] each. None but on the build the queries
-/// were read from.
+/// The queries this build has (`game_queries_features`): bit [`Query::bit`] each, those whose function it names.
 #[must_use]
 pub fn features() -> u32 {
-    if host_sys::info::build_id() != layout::BUILD {
-        return 0;
-    }
     Query::ALL.iter().filter(|q| q.location().func().is_some()).fold(0, |f, q| f | q.bit())
 }
 
@@ -340,13 +336,10 @@ mod tests {
     }
 
     #[test]
-    fn the_queries_are_this_builds_only() {
+    fn a_query_is_offered_where_the_build_names_its_function() {
         world();
         crate::locations::fake::set(Location::queries_thrown, 0x8e50_0000);
         fake::add_function(0x8e50_0000, |_| host_sys::call::CallResult::default());
-        fake::set_build("t", "another");
-        assert_eq!(features(), 0);
-        fake::set_build("t", layout::BUILD);
         assert_eq!(features(), Query::Thrown.bit());
         assert!(has(Query::Thrown) && !has(Query::Dead));
     }

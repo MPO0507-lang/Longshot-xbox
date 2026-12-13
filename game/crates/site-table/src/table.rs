@@ -64,6 +64,8 @@ const DEF_KEYS: &[&str] = &[
     "signature_offset",
     "guards",
     "offset",
+    // (the offsets of the game's fields a callback reads, by name: a build's entry gives its own where they moved)
+    "fields",
 ];
 const LOC_KEYS: &[&str] = &[
     "name",
@@ -94,6 +96,7 @@ pub const BUILD_ENTRY_KEYS: &[&str] = &[
     "args",
     "vtable",
     "slot",
+    "fields",
 ];
 const ANCHOR_KEYS: &[&str] = &["words", "call", "vcall", "string", "at", "from", "to", "ordinal", "of", "shift"];
 const FINGERPRINT_KEYS: &[&str] = &["calls", "strings", "words", "size", "blocks"];
@@ -882,6 +885,9 @@ pub fn check_site(raw: &Table, engine: Option<&BTreeSet<String>>) -> Result<Site
         unknown.sort_unstable();
         return Err(format!("unknown key{} {}", plural(unknown.len()), unknown.join(", ")));
     }
+    if !fields_ok(raw) {
+        return Err("fields: a table from each field's name to its offset (a non-negative integer)".into());
+    }
     let name = match str_of(raw, "name") {
         Some(n) if is_name(n) => n.to_string(),
         _ => {
@@ -1579,7 +1585,7 @@ pub fn build_entry<'a>(row: &'a Table, id: &str) -> Option<&'a Table> {
 /// What a row is in build `id`: its keys, its entry's for the build over them (`fn` as `function`), without `builds`,
 /// and whether the entry located it. With no entry, a site its signature alone can find ([`found_alone`]); any other
 /// is `None`. An entry's `args` are the definition's, each the same name and type, perhaps in
-/// another register: else the fault says so.
+/// another register, then perhaps named ones of the build's own ([`same_args`]): else the fault says so.
 pub fn for_build(row: &Table, id: &str) -> Result<Option<(Table, bool)>, String> {
     let Some(entry) = build_entry(row, id) else { return Ok(found_alone(row).map(|m| (m, false))) };
     let mut merged: Table =
@@ -1592,13 +1598,39 @@ pub fn for_build(row: &Table, id: &str) -> Result<Option<(Table, bool)>, String>
             let names: Vec<&str> =
                 da.as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
             return Err(format!(
-                "args: the site's arguments ({}), each the same name and type, in this build's registers",
+                "args: the site's arguments ({}), each the same name and type, in this build's registers (then \
+                 perhaps named ones of this build's own)",
                 names.join(", ")
             ));
+        }
+        if k == "fields" {
+            merged.insert(k.clone(), Value::Table(build_fields(row.get("fields"), v)?));
+            continue;
         }
         merged.insert(if k == "fn" { "function".into() } else { k.clone() }, v.clone());
     }
     Ok(Some((merged, true)))
+}
+
+/// A row's `fields` as a build's entry has them: the row's, each the entry's value where it gives one. An entry's
+/// `fields` name only the row's, each an offset (an integer).
+fn build_fields(row: Option<&Value>, entry: &Value) -> Result<Table, String> {
+    let bad = || "fields: the site's fields (a table of offsets), each name one of the row's `fields`".to_owned();
+    let (Some(row), Some(entry)) = (row.and_then(Value::as_table), entry.as_table()) else { return Err(bad()) };
+    let mut out = row.clone();
+    for (k, v) in entry {
+        if !row.contains_key(k) || v.as_integer().is_none() {
+            return Err(bad());
+        }
+        out.insert(k.clone(), v.clone());
+    }
+    Ok(out)
+}
+
+/// Whether a row's `fields` is a table of offsets (each a non-negative integer), or it has none.
+fn fields_ok(row: &Table) -> bool {
+    row.get("fields")
+        .is_none_or(|f| f.as_table().is_some_and(|t| t.values().all(|v| v.as_integer().is_some_and(|i| i >= 0))))
 }
 
 /// A row as a build with no entry for it has it, when its signature alone can find it there (a `signature`, its
@@ -1631,13 +1663,21 @@ pub fn row_decides_on_worker(row: &Table) -> bool {
 }
 
 /// A location's arguments: the definition's, each the same type and name, perhaps in other registers.
+/// Whether an entry's arguments are the definition's: each of the definition's, in order, the same name and type
+/// (perhaps in another register), then perhaps more of the build's own, each named and none a name of the
+/// definition's (a value this build keeps in a register where another keeps it elsewhere: a callback reads it when the
+/// build names it).
 fn same_args(defined: &Value, located: &Value) -> bool {
     let (Some(d), Some(l)) = (defined.as_array(), located.as_array()) else { return false };
-    d.len() == l.len()
-        && d.iter().zip(l).all(|(d, l)| match (d.as_str().map(Arg::parse), l.as_str().map(Arg::parse)) {
-            (Some(Ok(d)), Some(Ok(l))) => d.ty == l.ty && d.name == l.name,
-            _ => false,
-        })
+    let parse = |v: &Value| v.as_str().map(Arg::parse).and_then(Result::ok);
+    let (Some(d), Some(l)) =
+        (d.iter().map(parse).collect::<Option<Vec<_>>>(), l.iter().map(parse).collect::<Option<Vec<_>>>())
+    else {
+        return false;
+    };
+    l.len() >= d.len()
+        && d.iter().zip(&l).all(|(d, l)| d.ty == l.ty && d.name == l.name)
+        && l[d.len()..].iter().all(|x| x.name.is_some() && !d.iter().any(|d| d.name == x.name))
 }
 
 /// One folder's rows as build `id` has them ([`for_build`]), in the rows' order: the merged tables (each with the file

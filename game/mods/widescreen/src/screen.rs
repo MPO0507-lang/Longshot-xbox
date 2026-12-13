@@ -107,7 +107,8 @@ fn mod_hides(screen: u64, vtable: u64) -> bool {
 /// "Conversation Log"), and the log with its backdrop once the player opens it.
 fn log_guide(screen: u64, vtable: u64) -> bool {
     use game_core::layout::pause as lp;
-    vtable == lp::MESSAGE_LOG_VTABLE
+    vtable != 0
+        && vtable == lp::message_log_vtable()
         && (lp::MESSAGE_LOG_FLAGS.read(screen).is_some_and(|f| f & lp::MESSAGE_LOG_SHOWN == 0)
             || lp::MESSAGE_LOG_STATE.read(screen) == Some(lp::MESSAGE_LOG_CLOSING))
 }
@@ -119,7 +120,8 @@ pub fn hud_update_begin(screen: u64) -> HudUpdate {
     let vtable =
         if screen != 0 && (running || by_a_mod) { game_core::mem::read::<u64>(screen, VTABLE).unwrap_or(0) } else { 0 };
     let previous_player_status = PLAYER_STATUS.with(|scope| {
-        scope.replace(running && vtable == crate::layout::PLAYER_STATUS_VTABLE && game_core::prompts::live_font_ready())
+        let status = game_core::locations::Location::hud_playerStatusClass.addr();
+        scope.replace(running && status != 0 && vtable == status && game_core::prompts::live_font_ready())
     });
     let mut u = HudUpdate { previous_player_status, ..HudUpdate::default() };
     if screen == 0 {
@@ -136,8 +138,10 @@ pub fn hud_update_begin(screen: u64) -> HudUpdate {
     }
     // The common backdrop, page and overlay retain their own projections across HUD layout
     // changes. Fit each against its actual projection so all three keep the same edges.
-    if matches!(vtable, game_core::layout::menus::PAUSE_BODY_VTABLE | game_core::layout::menus::PAUSE_OVERLAY_VTABLE)
-        || (vtable != 0 && vtable == game_core::locations::Location::wide_keepCommon.addr())
+    if (vtable != 0
+        && (vtable == game_core::layout::menus::pause_body_vtable()
+            || vtable == game_core::layout::menus::pause_overlay_vtable()
+            || vtable == game_core::locations::Location::wide_keepCommon.addr()))
     {
         let pause_fit = game_core::mem::read::<f32>(screen, crate::layout::HUD_PROJECTION)
             .filter(|&mx| mx.is_finite() && mx >= crate::layout::UI_M00)
@@ -220,6 +224,7 @@ mod tests {
         const SET: u64 = 0x9200_2000;
         fake::reset();
         locations::reset();
+        game_core::locations::fake::shipped();
         fake::map(MAP, 0x3000);
         locations::set(Location::minimap_class, MAP_SCREEN_VTABLE);
         fake::write_u64(MAP, MAP_SCREEN_VTABLE);

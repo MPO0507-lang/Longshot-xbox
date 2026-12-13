@@ -330,6 +330,24 @@ fn each_site_is_where_its_builds_entry_says() {
     let moved = DEFS.replace("offset = 8 }", "offset = 8, args = [\"x20:ptr:obj\", \"w8:u32\"] }");
     let args: Vec<String> = joined(&moved).unwrap()[0].args.iter().map(ToString::to_string).collect();
     assert_eq!(args, ["x20:ptr:obj", "w8:u32"], "the same arguments in this build's registers");
+    let fielded = DEFS
+        .replace("signature = \"d10043ff\"\n", "signature = \"d10043ff\"\nfields = { now = 0xe5c, base = 0xe50 }\n");
+    let moved = fielded.replace("offset = 8 }", "offset = 8, fields = { now = 0xe54 } }");
+    let (merged, _) = for_build(&parse_definitions(&moved, "d.toml").unwrap()[0], BUILD).unwrap().unwrap();
+    assert_eq!(
+        merged["fields"]
+            .as_table()
+            .unwrap()
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_integer().unwrap()))
+            .collect::<Vec<_>>(),
+        [("now", 0xe54), ("base", 0xe50)],
+        "the row's fields, each the entry's where it gives one"
+    );
+    assert!(joined(&moved).is_ok());
+    let more = DEFS.replace("offset = 8 }", "offset = 8, args = [\"x19:ptr:obj\", \"w9:u32\", \"w22:u32:full\"] }");
+    let args: Vec<String> = joined(&more).unwrap()[0].args.iter().map(ToString::to_string).collect();
+    assert_eq!(args, ["x19:ptr:obj", "w9:u32", "w22:u32:full"], "the definition's, then one of this build's own");
     // (no entry for the build: found by its signature alone, its function to be found; without one, no place)
     let other = DEFS.replace("builds.01234567", "builds.fedcba98");
     let s = joined(&other.replace(", offset = 8 }", " }\noffset = 8")).unwrap();
@@ -345,9 +363,22 @@ fn each_rule_of_the_builds_table() {
         assert!(e.contains(what), "{what:?} not in {e}");
         e
     };
-    for args in ["[\"x20:ptr:other\", \"w8:u32\"]", "[\"x20:u64:obj\", \"w8:u32\"]", "[\"x20:ptr:obj\"]"] {
+    for args in [
+        "[\"x20:ptr:other\", \"w8:u32\"]",
+        "[\"x20:u64:obj\", \"w8:u32\"]",
+        "[\"x20:ptr:obj\"]",
+        // (a build's own argument comes after the definition's, named, and is no name of the definition's)
+        "[\"w22:u32:full\", \"x20:ptr:obj\", \"w8:u32\"]",
+        "[\"x20:ptr:obj\", \"w8:u32\", \"w22:u32\"]",
+        "[\"x20:ptr:obj\", \"w8:u32\", \"x21:ptr:obj\"]",
+    ] {
         bad(&DEFS.replace("offset = 8 }", &format!("offset = 8, args = {args} }}")), "args: the site's arguments");
     }
+    // (an entry's fields name the row's; the row's are offsets)
+    let fielded = DEFS.replace("signature = \"d10043ff\"\n", "signature = \"d10043ff\"\nfields = { now = 0xe5c }\n");
+    bad(&fielded.replace("offset = 8 }", "offset = 8, fields = { later = 4 } }"), "fields: the site's fields");
+    bad(&DEFS.replace("offset = 8 }", "offset = 8, fields = { now = 4 } }"), "fields: the site's fields");
+    bad(&fielded.replace("now = 0xe5c", "now = \"x\""), "fields: a table");
     bad(&DEFS.replace("builds.01234567", "builds.0123"), "8 to 40");
     bad(&DEFS.replace("builds.01234567", "builds.0123456G"), "8 to 40");
     bad(

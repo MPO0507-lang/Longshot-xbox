@@ -136,13 +136,14 @@ pub fn press_footer_button(button: usize) {
 #[test]
 fn reading_the_fake_pause_selection_cannot_consume_a_pending_native_turn() {
     use super::super::header;
-    use crate::layout::menus::PAUSE_BODY_VTABLE;
+    use crate::layout::menus::pause_body_vtable;
 
     let _alone = lock(&crate::menus::PAUSE_TESTS);
+    crate::locations::fake::shipped();
     select(true, None, "items").unwrap();
     let now = host_sys::time::now_ns().max(crate::player::seen_ns().unwrap_or_default());
     header::scene_started(SCREEN);
-    header::update(&mut crate::call::OwnThread, SCREEN, PAUSE_BODY_VTABLE, now);
+    header::update(&mut crate::call::OwnThread, SCREEN, pause_body_vtable(), now);
     // Stage a native turn before the fake game's normal immediate handoff.
     let jump = super::NativeJump {
         from: PageId::Items,

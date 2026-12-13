@@ -37,10 +37,6 @@ pub mod heap {
     /// The address past the last the retry reads at: the guest space less a little room.
     pub const READABLE_TO: u64 = (1 << 39) - 0x100;
 
-    /// The return address of the second CPU buffer's tryAlloc (at 0x80456da0, stored at the MatBlock's +168); the
-    /// first's (at 0x8045690c) is 0x80456910.
-    pub const CPU_SECOND_LR: u64 = 0x8045_6da4;
-
     /// The heaps' holder (four words of f_804558a0's on its stack, handed down to the build): the CPU heap the build's
     /// allocations name.
     pub const HOLDER_CPU_HEAP: u64 = 8;
@@ -53,8 +49,8 @@ pub mod heap {
     /// heap.objectBuffer*'s register holding the holder (f_8044ed60).
     pub const BUFFER_HOLDER_REG: usize = 22;
 
-    /// `HOS_GPU_ALLOC_TEST_FILL`'s place when it names none: the 0x238-byte object's call (f_8044f420).
-    pub const FILL_DEFAULT_PLACE: u64 = 0x8044_f66c;
+    /// `HOS_GPU_ALLOC_TEST_FILL`'s place when it names none: the 0x238-byte object's call (f_8044f420), its site.
+    pub const FILL_DEFAULT_SITE: &str = "heap.objectAlloc";
     /// The largest heap `HOS_GPU_ALLOC_TEST_FILL` fills (a model's own, not a parent).
     pub const FILL_MAX_HEAP: u64 = 4 << 20;
 
@@ -83,66 +79,65 @@ pub mod heap {
     pub const LR_REG: usize = 30;
 }
 
-/// The job barriers ([`crate::fixes::barrier`]): where the five barrier loops of f_800998a0, f_800738e0 and f_8007e200
-/// keep their job block, their polled mask words, what the pass saw and the full value.
+/// The job barriers ([`crate::fixes::barrier`]): what the five barrier loops of f_800998a0, f_800738e0 and f_8007e200
+/// poll (their mask words' offsets in the job block, the same in every supported build) and where each keeps what the
+/// pass saw and the full value. Registers are named by the sites' arguments (`block`, `seen`, `full`, ...: each
+/// site's `args` in game/sites/sites.toml, a build's own registers in its `builds` entry), never numbered here.
 pub mod barrier {
     /// Where a polled word's value as the pass saw it comes from.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum Seen {
         /// The word itself, read at the site (the pass's own load, done again).
         Word,
-        /// A W register.
-        Reg(usize),
+        /// A W register: the site's argument of that name.
+        Arg(&'static str),
     }
 
     /// Where the value at which the loop leaves comes from.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum Full {
-        /// A W register.
-        Reg(usize),
-        /// A W register, inverted (the loop compares with its complement).
-        NotReg(usize),
-        /// A 32-bit word at an X register (31: SP) plus an offset (the frame's or the stack's).
+        /// A W register: the site's argument of that name.
+        Arg(&'static str),
+        /// A W register, inverted (the loop compares with its complement): the site's argument of that name.
+        NotArg(&'static str),
+        /// A 32-bit word at an X register (29: the frame; 31: SP) plus an offset.
         At(usize, i64),
+        /// The site's argument of that name where the build names one (a build keeping the value in a register),
+        /// else the word at an X register plus an offset, as [`Full::At`].
+        ArgOr(&'static str, usize, i64),
     }
 
-    /// One barrier loop's sleep: its job block's register, its one or two polled words (offset in the block, and the
-    /// value its pass saw), and its full value.
+    /// One barrier loop's sleep: its one or two polled words (offset in the job block, and the value its pass saw)
+    /// and its full value. The job block P is the site's argument [`BLOCK`].
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub struct Sleep {
-        /// The job block P's register.
-        pub block: usize,
         /// The polled words (the same twice for one word).
         pub words: [(u32, Seen); 2],
         /// The value at which the loop leaves.
         pub full: Full,
     }
 
+    /// The argument every barrier site names its job block P by.
+    pub const BLOCK: &str = "block";
     /// The jobs' own sleep between two looks at their barrier (SleepThread of 20 us, as switches.def's
     /// HOS_GAME_BARRIER_WAIT row says), taken on the host when the build has no SleepThread to call.
     pub const GAME_SLEEP_US: u64 = 20;
-    /// barrier.sleepClaim (f_800998a0's claim loop): P in x24, words +500 and +508, full w22.
-    pub const SLEEP_CLAIM: Sleep =
-        Sleep { block: 24, words: [(500, Seen::Word), (508, Seen::Word)], full: Full::Reg(22) };
-    /// barrier.sleepGather: P in x24, word +512 as w25, full w22.
+    /// barrier.sleepClaim (f_800998a0's claim loop): words +500 and +508, full the word at x29 - 100 (the full
+    /// mask's slot, written once at the function's +0x144: 1.1.1 compares a copy of it in w22, 1.0.0 one in w23).
+    pub const SLEEP_CLAIM: Sleep = Sleep { words: [(500, Seen::Word), (508, Seen::Word)], full: Full::At(29, -100) };
+    /// barrier.sleepGather: word +512 as `seen`, full the word at x29 - 100 (1.0.0 loads it again at each compare).
     pub const SLEEP_GATHER: Sleep =
-        Sleep { block: 24, words: [(512, Seen::Reg(25)), (512, Seen::Reg(25))], full: Full::Reg(22) };
-    /// barrier.sleepDone: P in x24, word +520 as w19, full the word at x29 - 100.
+        Sleep { words: [(512, Seen::Arg("seen")), (512, Seen::Arg("seen"))], full: Full::At(29, -100) };
+    /// barrier.sleepDone: word +520 as `seen`, full the word at x29 - 100.
     pub const SLEEP_DONE: Sleep =
-        Sleep { block: 24, words: [(520, Seen::Reg(19)), (520, Seen::Reg(19))], full: Full::At(29, -100) };
-    /// barrier.sleepOther (f_800738e0): P in x19, words +528 as w25 and +536 as w28, full the word at sp + 16.
+        Sleep { words: [(520, Seen::Arg("seen")), (520, Seen::Arg("seen"))], full: Full::At(29, -100) };
+    /// barrier.sleepOther (f_800738e0): words +528 as `seen` and +536 as `seenSecond`, full `full` where the build
+    /// names it (1.0.0 keeps it in w22), else the word at sp + 16 (1.1.1).
     pub const SLEEP_OTHER: Sleep =
-        Sleep { block: 19, words: [(528, Seen::Reg(25)), (536, Seen::Reg(28))], full: Full::At(31, 16) };
-    /// barrier.sleepThird (f_8007e200): P in x26, word +544 as w21, full the complement of w28.
+        Sleep { words: [(528, Seen::Arg("seen")), (536, Seen::Arg("seenSecond"))], full: Full::ArgOr("full", 31, 16) };
+    /// barrier.sleepThird (f_8007e200): word +544 as `seen`, full the complement of `notFull`.
     pub const SLEEP_THIRD: Sleep =
-        Sleep { block: 26, words: [(544, Seen::Reg(21)), (544, Seen::Reg(21))], full: Full::NotReg(28) };
-
-    /// barrier.orClaim, orClaimOther, orGather and orDone: the OR's base register (P).
-    pub const WAKE_X24: usize = 24;
-    /// barrier.orOther and orOtherSecond.
-    pub const WAKE_X19: usize = 19;
-    /// barrier.orThird.
-    pub const WAKE_X26: usize = 26;
+        Sleep { words: [(544, Seen::Arg("seen")), (544, Seen::Arg("seen"))], full: Full::NotArg("notFull") };
 }
 
 /// The high-fps fixes ([`crate::fixes::high_fps`]): the game's time object, the bodies, the music manager and the
@@ -158,16 +153,8 @@ pub mod high_fps {
 
     /// A sound module's vtable: its first word.
     pub const MODULE_VTABLE: Field<u64> = Field::new(0);
-    /// The music manager's vtable (game::Bgm: its vt+0x28 is f_83373400).
-    pub const MUSIC_VTABLE: u64 = 0x84bf_67c8;
-    /// The song playbacks' note module's (its vt+0x30 is f_806aa3b0, which writes the note flag).
-    pub const SONG_NOTE_VTABLE: u64 = 0x84bf_6df0;
-    /// The one-frame cues' module (its vt+0x30 is f_80ac6780, which starts the cues the game queues for a frame: the
-    /// Lens of Truth's on and off, the day's and night's start).
-    pub const EVENT_CUE_VTABLE: u64 = 0x84bf_6cb0;
-    /// The sound system's engine's slot: the object f_80435860 calls after the update, the one the sound system's
-    /// getter (f_80894fe0) returns; the effects' system has its own (0x84ea40d8).
-    pub const SOUND_ENGINE_SLOT: u64 = 0x84ea_4120;
+    // (the sound modules' vtables and the engine's slot are named locations: sound.musicClass, sound.songNoteClass,
+    // sound.eventCueClass, sound.engineSlot)
     /// The sound system's call count (f_8012f9c0 adds 1 at its end).
     pub const SOUND_COUNT: Field<u32> = Field::new(0x998);
     /// The music manager's change flags byte (x26 + 0x898; [[0x84c9dda0]]+0x4898 as the battle manager writes it).
@@ -280,8 +267,7 @@ pub mod box_light {
     pub const BOX_REG: usize = 20;
     /// Its vtable's field ...
     pub const VTABLE_FIELD: Field<u64> = Field::new(0);
-    /// ... a box light's vtable.
-    pub const VTABLE: u64 = 0x84ba_a5f8;
+    // (... a box light's vtable: the named location light.boxClass)
     /// Its parameters (rotation, half extents, the two blend vectors, the dimming), 32-bit words from here ...
     pub const PARAMS_FROM: u64 = 580;
     /// ... to here (not included).
@@ -302,8 +288,14 @@ pub mod sound_queue {
 /// The preload manager, OptimizeChangeBancMgr ([`crate::fixes::ocb_hold`]), as f_80d32c00 builds it and f_832b9880,
 /// f_832ba540 and f_832ba400 read it.
 pub mod ocb {
-    /// The manager's vtable: the build and the class.
-    pub const VTABLE: u64 = 0x84bc_1a28;
+    use crate::locations::Location;
+
+    /// The manager's vtable (the location `ocb.managerVtable`; 0 in a build that does not name it, where the hold is
+    /// off). The fields below are the same in every build that names it (1.1.1 added a byte after the units only).
+    #[must_use]
+    pub fn vtable() -> u64 {
+        Location::ocb_managerVtable.addr()
+    }
     /// A direct request is in (bit 0 of this byte).
     pub const DIRECT: u64 = 0x28;
     /// The load's state (0 to [`STATE_MAX`]; 1 to 4 loading or loaded, 5 cancelled).
@@ -341,8 +333,6 @@ pub mod ocb {
     pub const PATH_MAX: u64 = 0x100;
     /// The highest state the game has.
     pub const STATE_MAX: u64 = 7;
-    /// The build whose layout this is (main's build id).
-    pub const BUILD: &str = "e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348";
 
     /// preload.choice (before the update's `tbnz w21, #31`): the manager (x19).
     pub const MANAGER_REG: usize = 19;

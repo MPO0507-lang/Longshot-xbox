@@ -35,11 +35,15 @@ pub enum Pick {
     Cannot(&'static str),
 }
 
-/// Whether this is the game build the pick's addresses are of (`layout::title::BUILD`): on another, nothing of the
-/// skip's is made.
+/// Whether this game build names every address the pick reads and calls (`layout::title`'s locations): on one that
+/// does not, nothing of the skip's is made.
 #[must_use]
 pub fn this_build() -> bool {
-    host_sys::info::build_id() == layout::BUILD
+    layout::captions_holder() != 0
+        && layout::blackboard_holder() != 0
+        && layout::record().0 != 0
+        && layout::find_struct().0 != 0
+        && layout::set_int().0 != 0
 }
 
 /// Whether the title's graph has started (its first node set `UI_Debug_IsOpenedTitle`).
@@ -61,16 +65,16 @@ pub fn opened() -> bool {
 /// ([`route`]).
 pub fn pick(c: &mut impl Caller, quest: Option<bool>, record: u32, records: u32, fallback: bool) -> Pick {
     if !this_build() {
-        return Pick::Cannot("this is not the game build the save list's addresses are of");
+        return Pick::Cannot("this game build does not name the save list's addresses");
     }
     if !opened() {
         return Pick::NotYet;
     }
-    if !(layout::RECORD.exists() && layout::FIND_STRUCT.exists() && layout::SET_INT.exists()) {
+    if !(layout::record().exists() && layout::find_struct().exists() && layout::set_int().exists()) {
         return Pick::Cannot("this game build has not the save list's functions");
     }
     let (Some(captions), Some(blackboard)) =
-        (mem::read_ptr(layout::CAPTIONS_HOLDER, 0), mem::read_ptr(layout::BLACKBOARD_HOLDER, 0))
+        (mem::read_ptr(layout::captions_holder(), 0), mem::read_ptr(layout::blackboard_holder(), 0))
     else {
         return Pick::NotYet;
     };
@@ -232,13 +236,13 @@ pub mod fake {
         mq: bool,
     ) -> std::rc::Rc<std::cell::Cell<Option<(u64, u64)>>> {
         fake::reset();
-        fake::set_build("test", layout::BUILD);
         locations::reset();
+        locations::shipped();
         for (at, len) in [(MGR, 0x10_0000), (HOLDER, 0x1000), (STACK, 0x1_0000), (REC, 0x1000), (CAPTIONS, 0x1000)] {
             fake::map(at, len);
         }
-        fake::map(layout::CAPTIONS_HOLDER & !0xfff, 0x2000);
-        fake::map(layout::BLACKBOARD_HOLDER & !0xfff, 0x2000);
+        fake::map(layout::captions_holder() & !0xfff, 0x2000);
+        fake::map(layout::blackboard_holder() & !0xfff, 0x2000);
         // (GameDataMgr's bool container: one flag, UI_Debug_IsOpenedTitle)
         locations::set(Location::flags_manager, HOLDER);
         fake::write_u64(HOLDER, HOLDER + 0x100);
@@ -252,8 +256,8 @@ pub mod fake {
         let h = crate::flags::hash(layout::TITLE_OPENED.as_bytes());
         fake::write_u32(table + u64::from(h % 4) * 8, h);
         fake::write(entries + c.value, &[u8::from(opened)]);
-        fake::write_u64(layout::CAPTIONS_HOLDER, CAPTIONS);
-        fake::write_u64(layout::BLACKBOARD_HOLDER, BLACKBOARD);
+        fake::write_u64(layout::captions_holder(), CAPTIONS);
+        fake::write_u64(layout::blackboard_holder(), BLACKBOARD);
         fake::write(CAPTIONS + layout::MANAGER_MQ, &[u8::from(mq)]);
         fake::write(CAPTIONS + layout::MANAGER_STATE, &[layout::MANAGER_READY]);
         for &(i, slot) in records {
@@ -264,20 +268,20 @@ pub mod fake {
             fake::write_u64(r + 240, 0x1234);
         }
         let count = records.iter().map(|(i, _)| i + 1).max().unwrap_or(0);
-        fake::add_function(layout::RECORD.0, move |a| {
+        fake::add_function(layout::record().0, move |a| {
             if a[0] != CAPTIONS || a[2] >= count {
                 return CallResult::default();
             }
             fake::write_u64(a[1], REC + a[2] * 0x400);
             CallResult { x0: 1, ..CallResult::default() }
         });
-        fake::add_function(layout::FIND_STRUCT.0, |a| CallResult {
+        fake::add_function(layout::find_struct().0, |a| CallResult {
             x0: u64::from(a[0] == BLACKBOARD && a[2] == u64::from(layout::CAPTION_DATA)),
             ..CallResult::default()
         });
         let set = std::rc::Rc::new(std::cell::Cell::new(None));
         let noted = std::rc::Rc::clone(&set);
-        fake::add_function(layout::SET_INT.0, move |a| {
+        fake::add_function(layout::set_int().0, move |a| {
             if a[0] == BLACKBOARD && a[3] == u64::from(layout::SELECTED_SAVE) {
                 noted.set(Some((a[1], a[3])));
             }
@@ -486,10 +490,10 @@ mod tests {
     }
 
     #[test]
-    fn another_build_is_never_picked() {
+    fn a_build_without_the_addresses_is_never_picked() {
         let set = game(true);
-        fake::set_build("test", "0000000000000000000000000000000000000000");
-        assert!(!this_build());
+        crate::locations::fake::reset();
+        assert!(!this_build(), "a build that names none of the pick's addresses");
         assert!(matches!(pick_on(4), Pick::Cannot(_)));
         assert_eq!(set.get(), None, "nothing set");
     }

@@ -141,8 +141,21 @@ double multiplier_value(int position) { return double(std::clamp(position, 0, 20
 
 constexpr uint64_t guest_end = 0x8000000000ull;
 constexpr uint64_t resource_start = guest_end - 0x100000000ull;
-constexpr uint64_t palette_type = 0x84c12f90;
-constexpr uint64_t layer_type = 0x84c133e0;
+// The palette's and the layer's classes (their vtables, each resource's first word): the game build's named locations
+// fog.paletteType and fog.layerType (game/sites/sites.toml), 0 in a build that names none, where nothing is captured.
+// Kept once found; looked up again while 0 (the host may not have the build's table yet).
+inline uint64_t named_type(const char* name, uint64_t& kept) {
+    if (!kept && host && host->version >= 105 && host->game_location) kept = host->game_location(name);
+    return kept;
+}
+inline uint64_t palette_type() {
+    static uint64_t kept = 0;
+    return named_type("fog.paletteType", kept);
+}
+inline uint64_t layer_type() {
+    static uint64_t kept = 0;
+    return named_type("fog.layerType", kept);
+}
 
 enum class TargetKind { palette, ground, sky };
 struct Target {
@@ -171,17 +184,17 @@ uint64_t scan_cursor = 0;
 void capture_child(const Target& root, uint64_t link, TargetKind kind, std::vector<Target>& found) {
     auto target = root;
     if (!read(root.root + link, target.child) || target.child < resource_start || target.child >= guest_end ||
-        !read(target.child, target.child_header) || target.child_header[0] != layer_type) return;
+        !layer_type() || !read(target.child, target.child_header) || target.child_header[0] != layer_type()) return;
     target.link = link;
     target.kind = kind;
     found.push_back(target);
 }
 
 void capture_root(uint64_t address, std::vector<Target>& found = discovered) {
-    if (address < resource_start || address >= guest_end) return;
+    if (address < resource_start || address >= guest_end || !palette_type()) return;
     Target root;
     root.root = address;
-    if (!read(address, root.root_header) || root.root_header[0] != palette_type ||
+    if (!read(address, root.root_header) || root.root_header[0] != palette_type() ||
         root.root_header[6] != address + 0x2a8) return;
     found.push_back(root);
     capture_child(root, 0x40, TargetKind::ground, found);
@@ -234,7 +247,8 @@ void scan_step(int64_t now) {
     if (!host || !host->guest_base || !host->guest_size) return;
     const auto* base = host->guest_base();
     const uint64_t limit = std::min<uint64_t>(host->guest_size(), guest_end);
-    if (!base || limit <= resource_start) return;
+    const uint64_t palette = palette_type();
+    if (!base || limit <= resource_start || !palette) return;
     static std::vector<uint64_t> words((2u << 20) / sizeof(uint64_t));
     const auto deadline = (host->now_ns ? host->now_ns() : now) + 1'500'000;
     int reads = 0;
@@ -264,7 +278,7 @@ void scan_step(int64_t now) {
         SIZE_T got = 0;
         if (ReadProcessMemory(GetCurrentProcess(), current, words.data(), bytes, &got) && got == bytes) {
             for (size_t i = 0; i < bytes / sizeof(uint64_t); ++i)
-                if (words[i] == palette_type) capture_root(scan_cursor + i * sizeof(uint64_t));
+                if (words[i] == palette) capture_root(scan_cursor + i * sizeof(uint64_t));
         }
         scan_cursor += bytes;
         ++reads;
@@ -305,7 +319,7 @@ void scan_step(int64_t now) {
                 const size_t page_bytes = std::min<uint64_t>(4096, limit - address);
                 std::memcpy(words.data(), base + address, page_bytes);
                 for (size_t j = 0; j < page_bytes / sizeof(uint64_t); ++j)
-                    if (words[j] == palette_type) capture_root(address + j * sizeof(uint64_t));
+                    if (words[j] == palette) capture_root(address + j * sizeof(uint64_t));
             }
             scan_cursor += count * 4096;
             ++reads;
@@ -315,7 +329,7 @@ void scan_step(int64_t now) {
         const auto bytes = std::min<uint64_t>(high - scan_cursor, words.size() * sizeof(uint64_t));
         std::memcpy(words.data(), base + scan_cursor, bytes);
         for (size_t i = 0; i < bytes / sizeof(uint64_t); ++i)
-            if (words[i] == palette_type) capture_root(scan_cursor + i * sizeof(uint64_t));
+            if (words[i] == palette) capture_root(scan_cursor + i * sizeof(uint64_t));
         scan_cursor += bytes;
         ++reads;
         if (host->now_ns && host->now_ns() >= deadline) break;
@@ -371,7 +385,7 @@ uint64_t layer_parent(uint64_t address) {
     if (!read(address + 0x10, handle) || !handle || !read(address + 0x18, link) || !link ||
         !read(address + 0x20, generation) || !read(link + 0xc, linked_generation) ||
         generation != linked_generation || !read(link, found) || found < resource_start || found >= guest_end ||
-        !read(found, type) || type != layer_type) return 0;
+        !layer_type() || !read(found, type) || type != layer_type()) return 0;
     return found;
 }
 

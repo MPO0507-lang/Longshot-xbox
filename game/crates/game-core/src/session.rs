@@ -28,6 +28,7 @@ use host_sys::log;
 
 use crate::flags::GameData;
 use crate::layout::session as layout;
+use crate::locations::Location;
 use crate::mem;
 
 // ---- the game's settings read here ----
@@ -306,7 +307,17 @@ pub fn switch_on(value: &str) -> bool {
 /// reason (w1), and mode 0 (w2).
 #[must_use]
 pub fn is_transition_autosave(caller: u64, parent: u64, reason: u32, mode: u32) -> bool {
-    caller == layout::SAVE_QUEUE_CALLER && mode == 0 && layout::TRANSITION_SITES.contains(&(parent, reason))
+    is_save_queue_caller(caller)
+        && mode == 0
+        && parent != 0
+        && layout::TRANSITION_SITES.iter().any(|&(f, off, r)| f.addr() != 0 && parent == f.addr() + off && reason == r)
+}
+
+/// Whether `lr` is the save manager's queueing call's return ([`layout::SAVE_QUEUE_CALLER_OFFSET`] into
+/// `saves.request`), in a build that names it.
+fn is_save_queue_caller(lr: u64) -> bool {
+    let f = Location::saves_request.addr();
+    f != 0 && lr == f + layout::SAVE_QUEUE_CALLER_OFFSET
 }
 
 /// Who is told of a save request that goes on, beside the item service and the game watch: the script mods'
@@ -323,7 +334,7 @@ pub(crate) fn wire(w: crate::engine::Wiring) {
 /// the game watch and the API's storage.
 pub fn trace_save(g: &mut GuestCtx<'_>) -> bool {
     let caller = g.lr();
-    let parent = if caller == layout::SAVE_QUEUE_CALLER { layout::SAVE_PARENT.read(g.sp()).unwrap_or(0) } else { 0 };
+    let parent = if is_save_queue_caller(caller) { layout::SAVE_PARENT.read(g.sp()).unwrap_or(0) } else { 0 };
     let trace = trace_saves();
     if trace {
         log::info(&format!(
@@ -393,7 +404,7 @@ pub fn player_seen() -> bool {
 /// a resource named "Player".
 #[must_use]
 pub fn is_player(actor: u64) -> bool {
-    if mem::read::<u64>(actor, 0) != Some(layout::PLAYER_VTABLE) {
+    if mem::read::<u64>(actor, 0) != Some(layout::player_vtable()) {
         return false;
     }
     let Some(resource) = layout::PLAYER_RESOURCE.read_ptr(actor) else { return false };
@@ -411,12 +422,21 @@ mod tests {
 
     #[test]
     fn only_the_transition_autosave_is_dropped() {
+        // (1.1.1's return addresses: the functions' offsets are the same in 1.0.0, at its own functions)
+        crate::locations::fake::shipped();
         assert!(is_transition_autosave(0x80bc_7764, 0x80bc_7710, 6, 0));
         assert!(is_transition_autosave(0x80bc_7764, 0x80bc_7864, 2, 0));
         assert!(is_transition_autosave(0x80bc_7764, 0x832a_9764, 1, 0));
         assert!(!is_transition_autosave(0x80bc_7764, 0x80bc_7710, 2, 0), "another reason from that site");
         assert!(!is_transition_autosave(0x80bc_7764, 0x80bc_7710, 6, 1), "a mode other than 0");
         assert!(!is_transition_autosave(0x8000_0000, 0x80bc_7710, 6, 0), "through another caller");
+        // (1.0.0's: each function's own address, the same offsets)
+        crate::locations::fake::set(Location::saves_request, 0x80bc_7520);
+        crate::locations::fake::set(Location::session_transitionAsk, 0x80bc_74a0);
+        assert!(is_transition_autosave(0x80bc_7554, 0x80bc_7500, 6, 0));
+        // (a build that names none: nothing is the transition's)
+        crate::locations::fake::reset();
+        assert!(!is_transition_autosave(0x34, 0x60, 6, 0));
     }
 
     #[test]
@@ -448,7 +468,7 @@ mod tests {
         fake::map(MEM, 0x1000);
         let actor = MEM;
         let resource = MEM + 0x100;
-        fake::write_u64(actor, layout::PLAYER_VTABLE);
+        fake::write_u64(actor, layout::player_vtable());
         fake::write_u64(actor + layout::PLAYER_RESOURCE.offset(), resource);
         fake::write(resource + layout::RESOURCE_NAME_HEAD.offset(), b"Player\0");
         assert!(is_player(actor));

@@ -29,8 +29,8 @@
 //! pointer the game could have freed. Any mismatch: the game's own choice at that update.
 //!
 //! **The hold is a setting**: [`set_hold_ms`], which the API sets (the system mod "OCB hold's switch"); 2000 ms until
-//! it does, as the C's `HOS_OCB_HOLD_MS` default; 0, the game's own choice at every frame. Another build than the one
-//! the manager's layout comes from: the game's own too.
+//! it does, as the C's `HOS_OCB_HOLD_MS` default; 0, the game's own choice at every frame. A build that does not name
+//! the manager (the location `ocb.managerVtable`): the game's own too.
 //!
 //! **No neighbour is preloaded during play** unless the hidden setting `system/host-settings:ocb_preload` (the
 //! switch `HOS_OCB_PRELOAD=1`) is on: then the game's preload, with the hold. The preload costs more during play
@@ -193,7 +193,8 @@ fn slot(mgr: u64, k: i32) -> u64 {
 /// Whether `mgr` is the manager as this file knows it (`game_ocb_layout`): its vtable, each path pointing at the
 /// manager's own buffer of 0x100 bytes, a state the game has, in-use flags of 0 or 1. `false`: the game's own choice.
 pub fn layout_ok(ld: &impl Load, mgr: u64) -> bool {
-    if mgr == 0 || mgr & 7 != 0 || ld.load(mgr, 8) != layout::VTABLE {
+    let vtable = layout::vtable();
+    if vtable == 0 || mgr == 0 || mgr & 7 != 0 || ld.load(mgr, 8) != vtable {
         return false;
     }
     if ld.load(mgr + layout::CURRENT, 8) != mgr + layout::CURRENT_BUF
@@ -338,7 +339,7 @@ pub fn none(ld: &impl Load, mgr: u64, chosen: i32) -> i32 {
 }
 
 /// Whether no neighbour is preloaded during play (the `ocb_preload` setting off, its default; read once, said once).
-/// Another build than the one the manager's layout comes from: the game's preload (the hold's line says so).
+/// A build that does not name the manager: the game's preload (the hold's line says so).
 fn no_preload() -> bool {
     static NO: OnceLock<bool> = OnceLock::new();
     *NO.get_or_init(|| {
@@ -354,10 +355,9 @@ fn no_preload() -> bool {
     })
 }
 
-/// Whether this build is the one the manager's layout comes from (read once, said once when it is not).
+/// Whether this build names the manager (its vtable's location): the layout is the same in every build that does.
 fn build_ok() -> bool {
-    static OK: OnceLock<bool> = OnceLock::new();
-    *OK.get_or_init(|| host_sys::info::build_id() == layout::BUILD)
+    layout::vtable() != 0
 }
 
 /// The state: [`Hold`] (7 words), its [`MovieTime`] (3), the updates seen with a hold, and the hold last said in the
@@ -388,10 +388,7 @@ pub fn ocb_pick(mgr: u64, chosen: u64) -> u64 {
             lines[0] = Some(if ms > 0 && !build {
                 let id = host_sys::info::build_id();
                 format!(
-                    "ocb: build {:.8} is not the one the preload manager's layout comes from ({:.8}): the game's own \
-                     choice",
-                    id,
-                    layout::BUILD
+                    "ocb: build {id:.8} does not name the preload manager (ocb.managerVtable): the game's own choice"
                 )
             } else if hold_ns > 0 {
                 format!(
@@ -493,8 +490,9 @@ mod tests {
 
     /// A manager as the game builds it, with units `maps` in use (their layout paths), the one pending `pending`.
     fn manager(maps: &[&str], pending: &str) -> Mem {
+        crate::locations::fake::shipped();
         let mut m = Mem::default();
-        m.put(MGR, layout::VTABLE, 8);
+        m.put(MGR, layout::vtable(), 8);
         m.put(MGR + layout::CURRENT, MGR + layout::CURRENT_BUF, 8);
         m.put(MGR + layout::CURRENT_CAP, layout::PATH_MAX, 4);
         m.put(MGR + layout::PENDING, MGR + layout::PENDING_BUF, 8);

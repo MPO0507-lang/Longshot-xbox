@@ -315,14 +315,16 @@ fn a_finished_build_is_told_by_its_record() {
 
 #[test]
 fn the_copy_is_the_input_game() {
-    // (RecompLauncher's named input game: the .nup or the extracted folder, refused when its build ID isn't Longshot's)
+    // (RecompLauncher's named input game: the .nup or the extracted folder, refused when it isn't the game; its schema's
+    // nup_build_id names one build, and Longshot builds two (1.1.1 and 1.0.0), so the title's ID is checked and the
+    // builder's own check tells the versions apart)
     let manifest = manifest();
     assert!(manifest.get("game").is_none());
     let copy = &manifest["inputs"][0];
     assert_eq!((&copy["id"], &copy["role"]), (&json!("game"), &json!("game")));
     let types: Vec<&Value> = copy["formats"].as_array().unwrap().iter().map(|f| &f["type"]).collect();
     assert_eq!(types, [&json!("file"), &json!("folder")]);
-    assert_eq!(copy["check"], json!({"nup_build_id": "e0f3ccfa"}));
+    assert_eq!(copy["check"], json!({"ids": ["0400486024DEC000"]}));
 }
 
 #[test]

@@ -103,7 +103,10 @@ impl CascadeSize {
 pub fn cascade_size(g: &mut GuestCtx<'_>, size: Option<CascadeSize>) {
     let Some(size) = size else { return };
     let shadow = g.x(layout::SHADOW_REG);
-    if shadow == 0 || mem::read::<u64>(shadow, 0) != Some(layout::SUN_SHADOW_VTABLE) {
+    if shadow == 0
+        || layout::sun_shadow_vtable() == 0
+        || mem::read::<u64>(shadow, 0) != Some(layout::sun_shadow_vtable())
+    {
         return;
     }
     match size {
@@ -116,7 +119,7 @@ pub fn cascade_size(g: &mut GuestCtx<'_>, size: Option<CascadeSize>) {
 /// The pointer at `at` when the object it points to has `vtable`.
 fn linked(at: u64, vtable: u64) -> Option<u64> {
     let o = mem::read_ptr(at, 0)?;
-    (mem::read::<u64>(o, 0) == Some(vtable)).then_some(o)
+    (vtable != 0 && mem::read::<u64>(o, 0) == Some(vtable)).then_some(o)
 }
 
 /// `n` floats from `base + off`, `None` when any cannot be read.
@@ -130,9 +133,9 @@ fn floats<const N: usize>(base: u64, off: u64) -> Option<[f32; N]> {
 
 /// The sun's shadow object and its view (the one its cascades hang from). Guest memory alone.
 fn sun_and_view() -> Option<(u64, u64)> {
-    let scene = linked(layout::SCENE_SLOT, layout::SCENE_VTABLE)?;
-    let renderer = linked(layout::SCENE_RENDERER.addr(scene)?, layout::RENDERER_VTABLE)?;
-    let sun = linked(layout::RENDERER_SUN.addr(renderer)?, layout::SUN_SHADOW_VTABLE)?;
+    let scene = linked(layout::scene_slot(), layout::scene_vtable())?;
+    let renderer = linked(layout::SCENE_RENDERER.addr(scene)?, layout::renderer_vtable())?;
+    let sun = linked(layout::RENDERER_SUN.addr(renderer)?, layout::sun_shadow_vtable())?;
     let state = layout::SUN_STATE.read_ptr(sun)?;
     Some((sun, layout::STATE_VIEW.read_ptr(state)?))
 }
@@ -489,8 +492,9 @@ mod tests {
     #[test]
     fn the_size_is_raised_never_lowered() {
         fake::reset();
+        game_core::locations::fake::shipped();
         fake::map(0x9000_0000, 0x10);
-        fake::write_u64(0x9000_0000, layout::SUN_SHADOW_VTABLE);
+        fake::write_u64(0x9000_0000, layout::sun_shadow_vtable());
         let mut raw = guest::Ctx::zeroed();
         raw.x[19] = 0x9000_0000;
         raw.x[23] = 1600;
@@ -554,6 +558,7 @@ mod tests {
     #[test]
     fn the_basis_is_level_and_the_box_square_on_whole_texels() {
         fake::reset();
+        game_core::locations::fake::shipped();
         let c = 0x9000_0000u64;
         fake::map(c, 0x400);
         let put = |off: u64, v: &[f32]| {

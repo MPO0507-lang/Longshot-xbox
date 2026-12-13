@@ -1,6 +1,8 @@
 //! The layout of an actor's animation controller: its slots (the layers its animations play in), the animation state
 //! playing in each, each slot's speed and cross-fade, and the controller's named variables.
 //!
+//! Build 33fa6c2c (1.0.0) is the same: its functions read every offset here as e0f3ccfa's do.
+//!
 //! Read from the lifted code and the running game, build e0f3ccfa (docs/dev/reference/actors.md#animations says how
 //! sure each part is):
 //!
@@ -21,9 +23,6 @@
 //!   the game's own (integer, float, boolean), each answering 1 when the variable exists.
 
 use crate::mem::Field;
-
-/// The one game build whose animation controller this is.
-pub const BUILD: &str = "e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348";
 
 // ---- from an actor to its controller ----
 

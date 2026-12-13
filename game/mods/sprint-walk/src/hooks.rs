@@ -15,22 +15,34 @@ use game_sites::ValueId;
 use guest::GuestCtx;
 
 use crate::layout;
+use game_core::locations::Location;
 use game_core::mem;
 
 /// Whether `link` is the Link the player controls. Link's class has one more instance the player does not control:
 /// the game's actor manager names the controlled one, whose actor must be Link's own.
 #[must_use]
 pub fn is_controlled_link(link: u64) -> bool {
-    if link == 0 || mem::read::<u64>(link, 0) != Some(layout::LINK_CLASS) {
+    let [link_class, holder, mgr_class, ctl_class] = [
+        Location::actors_linkClass,
+        Location::actors_managerHolder,
+        Location::actors_managerClass,
+        Location::actors_controlledClass,
+    ]
+    .map(Location::addr);
+    // (a build that names none of them: no Link is the controlled one)
+    if link == 0 || [link_class, holder, mgr_class, ctl_class].contains(&0) {
         return false;
     }
-    let Some(holder) = mem::read_ptr(layout::ACTOR_MGR_HOLDER, 0) else { return false };
+    if mem::read::<u64>(link, 0) != Some(link_class) {
+        return false;
+    }
+    let Some(holder) = mem::read_ptr(holder, 0) else { return false };
     let Some(mgr) = mem::read_ptr(holder, 0) else { return false };
-    if mem::read::<u64>(mgr, 0) != Some(layout::ACTOR_MGR_CLASS) {
+    if mem::read::<u64>(mgr, 0) != Some(mgr_class) {
         return false;
     }
     let Some(ctl) = layout::MGR_CONTROLLED.read_ptr(mgr) else { return false };
-    if mem::read::<u64>(ctl, 0) != Some(layout::CONTROLLED_CLASS) {
+    if mem::read::<u64>(ctl, 0) != Some(ctl_class) {
         return false;
     }
     let Some(actor) = layout::CONTROLLED_ACTOR.read_ptr(ctl) else { return false };
@@ -240,17 +252,24 @@ mod tests {
     #[test]
     fn the_controlled_link_is_the_managers() {
         fake::reset();
+        // (1.1.1's: Link's class, the manager's holder, the manager's class, the controlled one's class)
+        let (link_class, holder, mgr_class, ctl_class) = (0x84b6_dfc0, 0x84c9_e0d0, 0x84bf_fe68, 0x84b6_9698);
+        use game_core::locations::fake as locs;
+        locs::set(Location::actors_linkClass, link_class);
+        locs::set(Location::actors_managerHolder, holder);
+        locs::set(Location::actors_managerClass, mgr_class);
+        locs::set(Location::actors_controlledClass, ctl_class);
         let heap = 0x9000_0000u64;
         fake::map(heap, 0x1000);
-        fake::map(layout::ACTOR_MGR_HOLDER, 8);
+        fake::map(holder, 8);
         let (link, actor, mgr, ctl) = (heap, heap + 0x100, heap + 0x200, heap + 0x800);
-        fake::write_u64(link, layout::LINK_CLASS);
+        fake::write_u64(link, link_class);
         fake::write_u64(link + layout::LINK_ACTOR.offset(), actor);
-        fake::write_u64(layout::ACTOR_MGR_HOLDER, heap + 0x900);
+        fake::write_u64(holder, heap + 0x900);
         fake::write_u64(heap + 0x900, mgr);
-        fake::write_u64(mgr, layout::ACTOR_MGR_CLASS);
+        fake::write_u64(mgr, mgr_class);
         fake::write_u64(mgr + layout::MGR_CONTROLLED.offset(), ctl);
-        fake::write_u64(ctl, layout::CONTROLLED_CLASS);
+        fake::write_u64(ctl, ctl_class);
         assert!(!is_controlled_link(link));
         fake::write_u64(ctl + layout::CONTROLLED_ACTOR.offset(), actor);
         assert!(is_controlled_link(link));

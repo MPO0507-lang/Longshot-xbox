@@ -332,33 +332,45 @@ pub fn wake(p: u64) {
     }
 }
 
-/// The words, their seen values and the full value of a barrier loop's sleep, from the site's registers.
-fn sleep_args(g: &GuestCtx<'_>, s: Sleep) -> (u64, [(u32, u32); 2], u32) {
-    let p = g.x(s.block);
+/// A barrier loop's sleep, as [`sleep_args`] reads it: the block, each word's offset and its seen value, the full value.
+type SleepArgs = (u64, [(u32, u32); 2], u32);
+
+/// The words, their seen values and the full value of a barrier loop's sleep, from the site's registers: `reg` gives
+/// the register of each of the site's arguments by name (the site's own, as this build keeps them:
+/// [`game_sites::SiteId::reg`]). `None` when the site lacks one of them.
+fn sleep_args(g: &GuestCtx<'_>, s: Sleep, reg: impl Fn(&str) -> Option<usize>) -> Option<SleepArgs> {
+    let p = g.x(reg(layout::BLOCK)?);
     let seen = |(off, from): (u32, Seen)| {
         let v = match from {
             Seen::Word => GuestPtr::<u32>::new(p.wrapping_add(u64::from(off))).read().unwrap_or(0),
-            Seen::Reg(r) => g.w(r),
+            Seen::Arg(name) => g.w(reg(name)?),
         };
-        (off, v)
+        Some((off, v))
     };
     let full = match s.full {
-        Full::Reg(r) => g.w(r),
-        Full::NotReg(r) => !g.w(r),
+        Full::Arg(name) => g.w(reg(name)?),
+        Full::NotArg(name) => !g.w(reg(name)?),
         Full::At(r, off) => GuestPtr::<u32>::new(g.x(r).wrapping_add_signed(off)).read().unwrap_or(0),
+        Full::ArgOr(name, r, off) => match reg(name) {
+            Some(n) => g.w(n),
+            None => GuestPtr::<u32>::new(g.x(r).wrapping_add_signed(off)).read().unwrap_or(0),
+        },
     };
-    (p, s.words.map(seen), full)
+    Some((p, [seen(s.words[0])?, seen(s.words[1])?], full))
 }
 
 /// barrier.sleep* (replace `bl` SleepThread's stub, x30 set): the wait, its words read only when the switch is on; the
 /// game's sleep (the site's callee, SleepThread as the lift calls it from the jobs' sleeps) when it is off or the wait
 /// answers no.
-fn sleep_site(g: &mut GuestCtx<'_>, sleep: u64, s: Sleep) {
-    if on() {
-        let (p, words, full) = sleep_args(g, s);
-        if wait(p, words, full) {
-            return;
-        }
+fn sleep_site(cx: &mut SiteCx<'_, '_>, s: Sleep) {
+    let sleep = cx.callee();
+    let site = cx.site();
+    let g = cx.guest();
+    if on()
+        && let Some((p, words, full)) = sleep_args(g, s, |name| site.reg(name))
+        && wait(p, words, full)
+    {
+        return;
     }
     if g.run(GameFn(sleep)).is_err() {
         // (no SleepThread to call: the job's loop would spin at once; the game's own sleep's length instead)
@@ -368,55 +380,40 @@ fn sleep_site(g: &mut GuestCtx<'_>, sleep: u64, s: Sleep) {
 
 /// barrier.sleepClaim.
 pub(crate) fn on_barrier_sleep_claim(cx: &mut SiteCx<'_, '_>) -> i32 {
-    let sleep = cx.callee();
-    sleep_site(cx.guest(), sleep, layout::SLEEP_CLAIM);
+    sleep_site(cx, layout::SLEEP_CLAIM);
     0
 }
 
 /// barrier.sleepGather.
 pub(crate) fn on_barrier_sleep_gather(cx: &mut SiteCx<'_, '_>) -> i32 {
-    let sleep = cx.callee();
-    sleep_site(cx.guest(), sleep, layout::SLEEP_GATHER);
+    sleep_site(cx, layout::SLEEP_GATHER);
     0
 }
 
 /// barrier.sleepDone.
 pub(crate) fn on_barrier_sleep_done(cx: &mut SiteCx<'_, '_>) -> i32 {
-    let sleep = cx.callee();
-    sleep_site(cx.guest(), sleep, layout::SLEEP_DONE);
+    sleep_site(cx, layout::SLEEP_DONE);
     0
 }
 
 /// barrier.sleepOther.
 pub(crate) fn on_barrier_sleep_other(cx: &mut SiteCx<'_, '_>) -> i32 {
-    let sleep = cx.callee();
-    sleep_site(cx.guest(), sleep, layout::SLEEP_OTHER);
+    sleep_site(cx, layout::SLEEP_OTHER);
     0
 }
 
 /// barrier.sleepThird.
 pub(crate) fn on_barrier_sleep_third(cx: &mut SiteCx<'_, '_>) -> i32 {
-    let sleep = cx.callee();
-    sleep_site(cx.guest(), sleep, layout::SLEEP_THIRD);
+    sleep_site(cx, layout::SLEEP_THIRD);
     0
 }
 
-/// barrier.orClaim, orClaimOther, orGather and orDone (after the `ldset` into a polled word): the waiters on the job
-/// block woken, P in x24.
-pub(crate) fn on_barrier_wake_x24(cx: &mut SiteCx<'_, '_>) -> i32 {
-    wake(cx.guest().x(layout::WAKE_X24));
-    0
-}
-
-/// barrier.orOther and orOtherSecond: P in x19.
-pub(crate) fn on_barrier_wake_x19(cx: &mut SiteCx<'_, '_>) -> i32 {
-    wake(cx.guest().x(layout::WAKE_X19));
-    0
-}
-
-/// barrier.orThird: P in x26.
-pub(crate) fn on_barrier_wake_x26(cx: &mut SiteCx<'_, '_>) -> i32 {
-    wake(cx.guest().x(layout::WAKE_X26));
+/// barrier.or* (after the `ldset` into a polled word): the waiters on the job block (the site's argument `block`)
+/// woken.
+pub(crate) fn on_barrier_wake(cx: &mut SiteCx<'_, '_>) -> i32 {
+    if let Some(r) = cx.site().reg(layout::BLOCK) {
+        wake(cx.guest().x(r));
+    }
     0
 }
 
@@ -427,13 +424,13 @@ pub(crate) const ENGINE_CALLBACKS: &[(&str, SiteFn)] = &[
     ("barrier.sleepDone", on_barrier_sleep_done),
     ("barrier.sleepOther", on_barrier_sleep_other),
     ("barrier.sleepThird", on_barrier_sleep_third),
-    ("barrier.orClaim", on_barrier_wake_x24),
-    ("barrier.orClaimOther", on_barrier_wake_x24),
-    ("barrier.orGather", on_barrier_wake_x24),
-    ("barrier.orDone", on_barrier_wake_x24),
-    ("barrier.orOther", on_barrier_wake_x19),
-    ("barrier.orOtherSecond", on_barrier_wake_x19),
-    ("barrier.orThird", on_barrier_wake_x26),
+    ("barrier.orClaim", on_barrier_wake),
+    ("barrier.orClaimOther", on_barrier_wake),
+    ("barrier.orGather", on_barrier_wake),
+    ("barrier.orDone", on_barrier_wake),
+    ("barrier.orOther", on_barrier_wake),
+    ("barrier.orOtherSecond", on_barrier_wake),
+    ("barrier.orThird", on_barrier_wake),
 ];
 
 #[cfg(test)]
@@ -639,15 +636,80 @@ mod tests {
         host_sys::fake::write_u32(0x8000_0800 - 100, 0x1f);
         raw.x[19] = 9;
         raw.x[28] = 0xffff_fff0;
+        // (the registers 1.1.1's claim and done loops name their arguments by)
+        let claim = |n: &str| match n {
+            "block" => Some(24),
+            "seen" => Some(19),
+            _ => None,
+        };
         let g = GuestCtx::new(&mut raw);
-        assert_eq!(sleep_args(&g, layout::SLEEP_CLAIM), (0x8000_0000, [(500, 3), (508, 4)], 0xff));
-        assert_eq!(sleep_args(&g, layout::SLEEP_DONE), (0x8000_0000, [(520, 9), (520, 9)], 0x1f));
+        // (the claim's full value is the frame's slot, whichever register the build compares a copy of it in)
+        assert_eq!(sleep_args(&g, layout::SLEEP_CLAIM, claim), Some((0x8000_0000, [(500, 3), (508, 4)], 0x1f)));
+        assert_eq!(sleep_args(&g, layout::SLEEP_DONE, claim), Some((0x8000_0000, [(520, 9), (520, 9)], 0x1f)));
+        // (a build keeping `seen` in another register: read from there)
+        let other = |n: &str| if n == "seen" { Some(22) } else { claim(n) };
+        assert_eq!(sleep_args(&g, layout::SLEEP_GATHER, other).map(|a| a.1[0].1), Some(0xff));
+        // (a site lacking an argument the sleep reads: no wait, the game's own sleep)
+        assert_eq!(sleep_args(&g, layout::SLEEP_THIRD, claim), None);
+        // (the second loop's full value: the word at sp + 16, or the register a build names `full`)
+        raw.x[31] = 0x8000_0900;
+        host_sys::fake::write_u32(0x8000_0900 + 16, 0x3f);
+        raw.x[25] = 1;
+        raw.x[27] = 2;
+        let g = GuestCtx::new(&mut raw);
+        let other = |n: &str| match n {
+            "block" => Some(24),
+            "seen" => Some(25),
+            "seenSecond" => Some(27),
+            _ => None,
+        };
+        assert_eq!(sleep_args(&g, layout::SLEEP_OTHER, other), Some((0x8000_0000, [(528, 1), (536, 2)], 0x3f)));
+        let in_w22 = |n: &str| if n == "full" { Some(22) } else { other(n) };
+        assert_eq!(sleep_args(&g, layout::SLEEP_OTHER, in_w22).map(|a| a.2), Some(0xff));
         let g = {
             raw.x[26] = 0x8000_0000;
             raw.x[21] = 2;
             GuestCtx::new(&mut raw)
         };
-        assert_eq!(sleep_args(&g, layout::SLEEP_THIRD), (0x8000_0000, [(544, 2), (544, 2)], 0xf));
+        let third = |n: &str| match n {
+            "block" => Some(26),
+            "seen" => Some(21),
+            "notFull" => Some(28),
+            _ => None,
+        };
+        assert_eq!(sleep_args(&g, layout::SLEEP_THIRD, third), Some((0x8000_0000, [(544, 2), (544, 2)], 0xf)));
+    }
+
+    #[test]
+    fn every_sleep_and_wake_site_names_the_arguments_it_reads() {
+        for (site, sleep) in [
+            ("barrier.sleepClaim", layout::SLEEP_CLAIM),
+            ("barrier.sleepGather", layout::SLEEP_GATHER),
+            ("barrier.sleepDone", layout::SLEEP_DONE),
+            ("barrier.sleepOther", layout::SLEEP_OTHER),
+            ("barrier.sleepThird", layout::SLEEP_THIRD),
+        ] {
+            let id = game_sites::SiteId::by_name(site).unwrap();
+            assert!(id.reg(layout::BLOCK).is_some(), "{site}: block");
+            for name in sleep.words.iter().filter_map(|(_, s)| match s {
+                Seen::Arg(n) => Some(*n),
+                Seen::Word => None,
+            }) {
+                assert!(id.reg(name).is_some(), "{site}: {name}");
+            }
+            if let Full::Arg(n) | Full::NotArg(n) = sleep.full {
+                assert!(id.reg(n).is_some(), "{site}: {n}");
+            }
+            if let Full::ArgOr(n, ..) = sleep.full {
+                assert!(id.reg(n).is_none(), "{site}: {n} is a build's own, not the definition's");
+            }
+        }
+        for (site, f) in ENGINE_CALLBACKS {
+            if site.starts_with("barrier.or") {
+                assert!(std::ptr::fn_addr_eq(*f, on_barrier_wake as SiteFn), "{site}");
+                assert!(game_sites::SiteId::by_name(site).unwrap().reg(layout::BLOCK).is_some(), "{site}");
+            }
+        }
     }
 
     #[test]

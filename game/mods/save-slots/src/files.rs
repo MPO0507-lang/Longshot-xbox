@@ -19,10 +19,15 @@ use crate::layout::GAME_SLOTS;
 pub use api::save_start::file_slot;
 
 /// `save.fileSlot` (replace `str w19, [x9, #0xc]` in `f_811f4910`; w19 the slot, already 6 higher in Master Quest
-/// (w10 bit 0): the game's `csel`): the mapped folder number stored, and kept in w19.
+/// (the sequence's byte at its `masterQuest` field, bit 0): the game's `csel`): the mapped folder number stored, and
+/// kept in w19.
 pub fn on_file_slot(cx: &mut SiteCx<'_, '_>) -> i32 {
+    let site = cx.site();
+    let (at, sequence) = (site.field("masterQuest"), site.reg("sequence"));
     let g = cx.guest();
-    let (request, slot, master_quest) = (g.x(9), g.w(19), g.w(10) & 1 != 0);
+    // (every build's row names both: the store is made whatever they read)
+    let master_quest = at.zip(sequence).and_then(|(at, r)| mem::read::<u8>(g.x(r), at)).is_some_and(|b| b & 1 != 0);
+    let (request, slot) = (g.x(9), g.w(19));
     let mut file = slot;
     if config::slots_at_boot() && (slot as i32) >= 0 {
         let logical = if master_quest { slot.wrapping_sub(GAME_SLOTS as u32) } else { slot };

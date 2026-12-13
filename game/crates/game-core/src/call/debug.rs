@@ -17,7 +17,7 @@ pub fn cct_change_position(caller: &mut impl Caller, controller: u64, arg: u64, 
 
 /// Sets the world clock (`ExecuteWmSetTime`'s call): `seconds` since midnight.
 pub fn set_world_time(caller: &mut impl Caller, world: u64, seconds: u64) -> Result<(), GameCallError> {
-    let f = fixed(layout::SET_TIME, "the world clock's set")?;
+    let f = fixed(layout::set_time(), "the world clock's set")?;
     caller.call(f, &[world, seconds])?;
     Ok(())
 }
@@ -31,10 +31,11 @@ mod tests {
     #[test]
     fn the_clock_is_set_in_seconds() {
         fake::reset();
+        crate::locations::fake::shipped();
         let mut raw = guest::Ctx::zeroed();
         let mut g = guest::GuestCtx::new(&mut raw);
         assert!(matches!(set_world_time(&mut g, 0x9000, 3600), Err(GameCallError::NotInBuild(_))));
-        fake::add_function(layout::SET_TIME.0, |a| {
+        fake::add_function(layout::set_time().0, |a| {
             assert_eq!(a[..2], [0x9000, 7 * 3600]);
             CallResult::default()
         });

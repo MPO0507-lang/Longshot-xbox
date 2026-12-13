@@ -18,7 +18,7 @@
 //!    is ready, with a 10-second settle deadline and a 90-second overall deadline. Once this graph is served,
 //!    a failed automatic pick can leave the game to load its previous selection.
 //!
-//! On a game build other than the one the pick's addresses are of ([`game_core::title::this_build`]): `refused`.
+//! On a game build that does not name the pick's addresses ([`game_core::title::this_build`]): `refused`.
 //!
 //! The title's graph started unchanged while a skip waited (it was read before the mod asked): `refused`, the title
 //! shows.
@@ -221,7 +221,7 @@ fn skip_in(saves: &Path, asked: Result<Option<u32>, String>, slots: bool) -> Tit
         return s.record();
     }
     if !game_core::title::this_build() {
-        s.end(TitleSkipState::Refused, "this is not the game build the save list's addresses are of");
+        s.end(TitleSkipState::Refused, "this game build does not name the save list's addresses");
         return s.record();
     }
     let asked = match asked {
@@ -624,7 +624,7 @@ mod tests {
         let _skip = SKIP_TESTS.lock().unwrap_or_else(PoisonError::into_inner);
         reset();
         host_sys::fake::reset();
-        host_sys::fake::set_build("test", game_core::layout::title::BUILD);
+        game_core::locations::fake::shipped();
         let root = saves("wired-normal", &[("slot_02", true), ("slot_24", true), ("slot_26", true)]);
         let got = skip_in(&root, Ok(Some(24)), true);
         assert_eq!(got.state, TitleSkipState::Waiting);
@@ -668,7 +668,7 @@ mod tests {
     fn no_save_the_list_can_show_leaves_the_title() {
         let _skip = SKIP_TESTS.lock().unwrap_or_else(PoisonError::into_inner);
         host_sys::fake::reset();
-        host_sys::fake::set_build("test", game_core::layout::title::BUILD);
+        game_core::locations::fake::shipped();
         for (name, folders, asked) in [
             ("mq-asked", &[("slot_07", true), ("slot_13", true)][..], Some(13)),
             ("mq-newest", &[("slot_07", true), ("slot_13", true)][..], None),
@@ -831,7 +831,7 @@ mod tests {
     fn a_save_past_the_game_s_thirteen_records_starts() {
         let _skip = SKIP_TESTS.lock().unwrap_or_else(PoisonError::into_inner);
         host_sys::fake::reset();
-        host_sys::fake::set_build("test", game_core::layout::title::BUILD);
+        game_core::locations::fake::shipped();
         for (name, folders, asked, start) in [
             ("past-13-asked", &[("slot_26", true)][..], Some(26), 26),
             ("past-13-newest", &[("slot_26", true), ("slot_28", true)][..], None, 28),
@@ -893,10 +893,10 @@ mod tests {
         reset();
         host_sys::fake::reset();
         // (another game build: refused, whatever the saves)
-        host_sys::fake::set_build("test", "0000000000000000000000000000000000000000");
+        game_core::locations::fake::reset();
         assert!(skip().why.unwrap().contains("game build"), "another build");
         reset();
-        host_sys::fake::set_build("test", game_core::layout::title::BUILD);
+        game_core::locations::fake::shipped();
         let first = skip();
         assert_eq!(first.state, TitleSkipState::Refused);
         assert!(first.why.is_some());
@@ -913,7 +913,7 @@ mod tests {
         let _skip = SKIP_TESTS.lock().unwrap_or_else(PoisonError::into_inner);
         reset();
         host_sys::fake::reset();
-        host_sys::fake::set_build("test", game_core::layout::title::BUILD);
+        game_core::locations::fake::shipped();
         host_sys::fake::set_switch(save_start::SWITCH, "2");
         arm(false);
         assert_eq!(state().state, TitleSkipState::None, "the row off: no skip, whatever the launcher's slot");

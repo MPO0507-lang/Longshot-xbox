@@ -1340,7 +1340,7 @@ the build log, `build.log` in the work folder.
 | `nup_damaged` | The .nup lists its files in a way the game would refuse at its start (a file's data past its end, two files sharing data of other sizes) | Copy the .nup again from the dumper, or dump again |
 | `nup_moved` | The game folder's index names a .nup that is gone or not the one it was built from (said by the game at its start) | The same .nup moved: `longshot-builder dev index --game <it> --out <folder>`; else build again from the .nup where it is now |
 | `not_the_same_nup` | `index` was given another .nup than the one the game folder was built from | Build the folder again from it |
-| `unsupported_build`, `not_a_module` | Not the supported version (program `0400486024DEC000`, v131072, build `e0f3ccfa`) | Dump the supported version; `check` says which build it is |
+| `unsupported_build`, `not_a_module` | Not a supported version (program `0400486024DEC000`: 1.1.1, v131072, build `e0f3ccfa`; or 1.0.0, build `33fa6c2c`) | Dump a supported version; `check` says which build it is |
 | `romfs_incomplete`, `dump_damaged`, `dump_has_links`, `dump_unreadable` | Files missing or damaged (more than the stand-ins can cover), or links in an unpacked dump | Dump again; `longshot_damaged_files.txt` lists what was damaged |
 | `work_folder_busy` | Another build holds the work folder | Wait for it, or stop it |
 | `game_folder_not_writable`, `game_folder_overlaps`, `game_files_overlap` | The game folder can't be written, or it and the builder's own folders or the game files are inside one another | Choose a folder of your own |

@@ -283,7 +283,8 @@ pub(in crate::menus) fn scene_gone(screen: u64) {
         if let Some(native) = &header.live {
             let overlay = native.screen;
             let table = at::SCREEN_LAYOUT.read_ptr(overlay).and_then(|layout| at::OVERLAY_TABLE.read_ptr(layout));
-            let current = table.filter(|_| mem::read::<u64>(overlay, 0) == Some(at::PAUSE_OVERLAY_VTABLE));
+            let overlay_vt = at::pause_overlay_vtable();
+            let current = table.filter(|_| overlay_vt != 0 && mem::read::<u64>(overlay, 0) == Some(overlay_vt));
             header.restore(overlay, current);
         }
         HIGHLIGHTS.store(false, Ordering::Relaxed);
@@ -324,14 +325,12 @@ pub(in crate::menus) fn focus(screen: u64, page: PageId) {
 }
 
 pub(in crate::menus) fn update(c: &mut impl Caller, screen: u64, vtable: u64, now: i64) {
-    match vtable {
-        at::PAUSE_BODY_VTABLE => {
-            let mut header = lock(&HEADER);
-            if header.body == screen {
-                header.body_seen = Some(now);
-            }
+    if vtable != 0 && vtable == at::pause_body_vtable() {
+        let mut header = lock(&HEADER);
+        if header.body == screen {
+            header.body_seen = Some(now);
         }
-        at::PAUSE_OVERLAY_VTABLE => {
+    } else if vtable != 0 && vtable == at::pause_overlay_vtable() {
             let labels = lock(&HEADER).update_overlay(screen, now);
             // Guest calls may re-enter the menu. Publish only successful writes to the same live slot.
             for job in labels {
@@ -360,9 +359,6 @@ pub(in crate::menus) fn update(c: &mut impl Caller, screen: u64, vtable: u64, no
             if let Some(right) = registered::take_cue() {
                 calls::pause_tab_sound(c, screen, right);
             }
-        }
-
-        _ => {}
     }
 }
 

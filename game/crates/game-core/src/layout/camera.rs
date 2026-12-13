@@ -65,9 +65,13 @@ pub mod lens {
     /// The views' first: the view the camera builds.
     pub const VIEWS_FIRST: Field<u64> = Field::new(8);
     /// The vtable of `sead::LookAtCamera`: only such a view is a gameplay view.
-    pub const LOOK_AT_CAMERA_VTABLE: u64 = 0x84c1_8a88;
+    pub fn look_at_camera_vtable() -> u64 {
+        crate::locations::Location::camera_lookAtClass.addr()
+    }
     /// The pointer to CameraMgr's pointer (`0x84ca6bc0`). (the free view makes the same check)
-    pub const CAMERA_MGR_HOLDER: u64 = 0x84ca_6bc0;
+    pub fn camera_mgr_holder() -> u64 {
+        crate::locations::Location::camera_managerHolder.addr()
+    }
     /// CameraMgr's count of cameras.
     pub const CAMERA_MGR_COUNT: Field<u32> = Field::new(32);
     /// CameraMgr's cameras: the first is camera zero, the one that supplies the gameplay view.
@@ -157,9 +161,13 @@ pub mod nodes {
     /// The player's mode, in which the right stick turns the view.
     pub const LOCK_ON_PLAYERS: u32 = 1;
     /// The vtables of LockOn's node and Target's (for the log).
-    pub const LOCK_ON_VTABLE: u64 = 0x849e_0b78;
+    pub fn lock_on_vtable() -> u64 {
+        crate::locations::Location::camera_lockOnClass.addr()
+    }
     /// ... Target's.
-    pub const TARGET_VTABLE: u64 = 0x849e_1448;
+    pub fn target_vtable() -> u64 {
+        crate::locations::Location::camera_targetClass.addr()
+    }
 }
 
 #[cfg(test)]

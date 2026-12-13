@@ -65,15 +65,34 @@ fn form_variant(at: &str) -> &'static str {
 /// sorted: the sites its entries locate, a built-in mod one of whose required sites the build has no place for left
 /// out whole (`site_table::load`, as the lift reads them). A site found by its signature alone in a build is not here:
 /// the game holds back a built-in mod that needs one.
-fn placed_tables(tables: &site_table::Tables, host: &site_table::HostList) -> Vec<(String, Vec<String>)> {
+///
+/// With each build, the located sites whose arguments it keeps in other registers than the definition's: (the
+/// site's name, its arguments as the build has them, written as the table writes them), sorted by name.
+#[allow(clippy::type_complexity, reason = "the generator's own rows, written out at once")]
+fn placed_tables(
+    tables: &site_table::Tables,
+    host: &site_table::HostList,
+    forms: &BTreeMap<String, Form>,
+) -> Vec<(String, Vec<String>, Vec<(String, String)>)> {
     let builds = tables.builds().unwrap_or_else(|e| panic!("{e}"));
     let mut out = Vec::new();
     for b in builds {
         let Some(loaded) = site_table::load(tables, &b, Some(host)).unwrap_or_else(|e| panic!("{e}")) else { continue };
-        let mut names: Vec<String> = loaded.sites.into_iter().filter(|s| s.located).map(|s| s.name).collect();
+        let located: Vec<site_table::Site> = loaded.sites.into_iter().filter(|s| s.located).collect();
+        let mut args: Vec<(String, String)> = located
+            .iter()
+            .filter_map(|s| {
+                let here = s.args.iter().map(ToString::to_string).collect::<Vec<_>>().join(" ");
+                let def = forms.get(&s.name).map(|f| f.args.as_str())?;
+                (here != def).then(|| (s.name.clone(), here))
+            })
+            .collect();
+        args.sort();
+        args.dedup();
+        let mut names: Vec<String> = located.into_iter().map(|s| s.name).collect();
         names.sort();
         names.dedup();
-        out.push((b, names));
+        out.push((b, names, args));
     }
     out.sort();
     out
@@ -148,8 +167,64 @@ fn main() {
          only those).\n",
     );
     o.push_str("pub static PLACED: &[(&str, &[&str])] = &[\n");
-    for (build, names) in placed_tables(&tables, &host) {
+    let placed = placed_tables(&tables, &host, &forms);
+    for (build, names, _) in &placed {
         writeln!(o, "    ({build:?}, &{names:?}),").unwrap();
+    }
+    o.push_str("];\n\n");
+    // ---- each build's own registers for a site's arguments (its builds.<id> entry's `args`) ----
+    o.push_str(
+        "/// Each supported game build (its id's first digits) and the sites whose arguments it keeps in other \
+         registers than the definition's: (the site's name, its arguments as that build has them).\n",
+    );
+    o.push_str("pub static BUILD_ARGS: &[(&str, &[(&str, &str)])] = &[\n");
+    for (build, _, args) in &placed {
+        writeln!(o, "    ({build:?}, &{args:?}),").unwrap();
+    }
+    o.push_str("];\n\n");
+    // ---- the offsets of the fields a site's callback reads (its row's `fields`, a build's entry's over them) ----
+    let fielded: Vec<(String, &toml::Table)> = owned
+        .iter()
+        .filter(|(_, t)| t.contains_key("fields"))
+        .filter_map(|(_, t)| Some((t.get("name")?.as_str()?.to_owned(), t)))
+        .collect();
+    let fields_of = |t: &toml::Table| -> Vec<(String, u64)> {
+        t.get("fields")
+            .and_then(toml::Value::as_table)
+            .map(|f| f.iter().filter_map(|(k, v)| Some((k.clone(), u64::try_from(v.as_integer()?).ok()?))).collect())
+            .unwrap_or_default()
+    };
+    let mut rows: Vec<(String, Vec<(String, u64)>)> = fielded.iter().map(|(n, t)| (n.clone(), fields_of(t))).collect();
+    rows.sort();
+    o.push_str(
+        "/// The sites whose callbacks read fields of the game's, sorted by name: (the site, each field's name and \
+         offset as its row has them).\n",
+    );
+    o.push_str(
+        "/// A site's fields: each one's name and offset.\npub type Fields = &'static [(&'static str, u64)];\n\n",
+    );
+    o.push_str("pub static SITE_FIELDS: &[(&str, Fields)] = &[\n");
+    for (name, f) in &rows {
+        writeln!(o, "    ({name:?}, &{f:?}),").unwrap();
+    }
+    o.push_str("];\n\n");
+    o.push_str(
+        "/// Each supported game build (its id's first digits) and the sites whose fields it keeps at other offsets \
+         than their rows': (the site, each field's name and offset in that build), sorted by name.\n",
+    );
+    o.push_str("pub static BUILD_FIELDS: &[(&str, &[(&str, Fields)])] = &[\n");
+    for (build, _, _) in &placed {
+        let mut moved: Vec<(String, Vec<(String, u64)>)> = fielded
+            .iter()
+            .filter_map(|(n, t)| {
+                let (merged, located) = site_table::for_build(t, build).ok()??;
+                let here = fields_of(&merged);
+                (located && here != fields_of(t)).then(|| (n.clone(), here))
+            })
+            .collect();
+        moved.sort();
+        let moved: Vec<String> = moved.iter().map(|(n, f)| format!("({n:?}, &{f:?})")).collect();
+        writeln!(o, "    ({build:?}, &[{}]),", moved.join(", ")).unwrap();
     }
     o.push_str("];\n\n");
     writeln!(

@@ -4,18 +4,25 @@ use crate::mem::Field;
 
 // ---- the save manager's request (save.request) ----
 
-/// The return address (LR) of the save manager's queueing call the Transition autosave comes through.
-pub const SAVE_QUEUE_CALLER: u64 = 0x80bc_7764;
+/// The return address (LR) of the save manager's queueing call the Transition autosave comes through: this far into
+/// `saves.request`'s function (the same in each build).
+pub const SAVE_QUEUE_CALLER_OFFSET: u64 = 0x34;
 /// From the stack pointer at the site: where that caller keeps the address it was asked from.
 pub const SAVE_PARENT: Field<u64> = Field::new(24);
-/// The Transition autosave's request sites, each with its reason (x1). A crossing can queue both arrival requests as
-/// well as the transition's.
-pub const TRANSITION_SITES: [(u64, u32); 3] = [(0x80bc_7710, 6), (0x80bc_7864, 2), (0x832a_9764, 1)];
+/// The Transition autosave's request sites, each a named function, the return address's offset into it (the same in
+/// each build) and its reason (x1). A crossing can queue both arrival requests as well as the transition's.
+pub const TRANSITION_SITES: [(crate::locations::Location, u64, u32); 3] = [
+    (crate::locations::Location::session_transitionAsk, 0x60, 6),
+    (crate::locations::Location::session_arrivalAsk, 0x44, 2),
+    (crate::locations::Location::session_arrivalAskOther, 0x1b44, 1),
+];
 
 // ---- Link ----
 
 /// The vtable the player's record has (other actors share it: the resource name tells Link).
-pub const PLAYER_VTABLE: u64 = 0x84b6_c460;
+pub fn player_vtable() -> u64 {
+    crate::locations::Location::rules_lifeVtable.addr()
+}
 /// The record's resource record.
 pub const PLAYER_RESOURCE: Field<u64> = Field::new(16);
 /// The resource's name, its first four bytes: "Play".

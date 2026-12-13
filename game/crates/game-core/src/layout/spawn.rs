@@ -1,14 +1,13 @@
 //! The layout of the actor spawner (pull request #68's, co-op): an actor's fields it checks and places, the cells a
 //! create request is made in, the play gate's flags, and a despawn's respawn record.
 //!
+//! Build 33fa6c2c (1.0.0) is the same: its functions read every offset here as e0f3ccfa's do.
+//!
 //! The functions are named locations (`spawn.create` ... `spawn.respawnSet`); the data they read are the named
 //! locations `spawn.actorMgr` (holds the actor manager), `spawn.actorSys` (its +0x458 the queue of pending creates),
 //! `spawn.matchVtable` and `spawn.emptyText`.
 
 use crate::mem::Field;
-
-/// The one game build whose spawner this is (#68's PLAYERS_BUILD).
-pub const BUILD: &str = "e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348";
 
 // ---- an actor's fields (#68's A_*) ----
 

@@ -4,8 +4,8 @@
 //! The build e0f3ccfa (the game's 1.1.1) addresses and fields this mod reads and writes, its own (they were
 //! `game_core::layout`'s: the core names no mod).
 
+use game_core::locations::Location;
 use game_core::mem::Field;
-use guest::GameFn;
 
 /// 16:9, the game's ratio.
 pub const SIXTEEN_NINE: f32 = 16.0 / 9.0;
@@ -205,10 +205,8 @@ pub const DRAWER_PACKED: u64 = 0x48;
 pub const INFO_PACK_A: Field<u64> = Field::new(0x18);
 /// ... the second.
 pub const INFO_PACK_B: Field<u64> = Field::new(0x20);
-/// f_8154f1c0(record, a, b): packs a picture's record into the frame's constants, returning them through x8.
-pub const BG_PACK: GameFn = GameFn(0x8154_f1c0);
-/// f_81550720(drawer, with): draws a drawer with the constants it keeps.
-pub const BG_DRAW: GameFn = GameFn(0x8155_0720);
+// (the picture record's pack and the drawer's draw are the named locations hud.backgroundPack and
+// hud.backgroundDraw)
 
 /// The HUD screens' update (0x802f1380, which the builder wraps in `hos_gameplay_hud_screen`): the screen (x0).
 pub const HUD_SCREEN_REG: usize = 0;
@@ -216,38 +214,49 @@ pub const HUD_SCREEN_REG: usize = 0;
 pub const HUD_PROJECTION: u64 = game_core::layout::menus::SCREEN_PROJECTION;
 /// The four floats of the projections whose zero collapses a draw: across and up of each (by the float's index).
 pub const HUD_PROJECTION_SCALES: [u64; 4] = [0, 5, 16, 21];
-/// The gameplay HUD's screens, by vtable: UIPlayerStatusScreen (hearts, magic, items), PlayerStatus3D_00 (the dive
-/// gauge), UIDoCommandScreen (the action prompts), UIActionGuideScreen, UICtrlGuideScreen, UIHorseGaugeScreen.
-pub const GAMEPLAY_HUD_VTABLES: [u64; 6] =
-    [PLAYER_STATUS_VTABLE, 0x84c0_afe0, 0x84c0_5a50, 0x84c0_2d48, 0x84c0_5318, 0x84c0_7400];
+/// The gameplay HUD's screens, by their vtables' named locations: UIPlayerStatusScreen (hearts, magic, items; it owns
+/// the item and shortcut prompts), PlayerStatus3D_00 (the dive gauge), UIDoCommandScreen (the action prompts),
+/// UIActionGuideScreen, UICtrlGuideScreen, UIHorseGaugeScreen.
+pub const GAMEPLAY_HUD_CLASSES: [Location; 6] = [
+    Location::hud_playerStatusClass,
+    Location::hud_diveGaugeClass,
+    Location::hud_doCommandClass,
+    Location::hud_actionGuideClass,
+    Location::hud_ctrlGuideClass,
+    Location::hud_horseGaugeClass,
+];
 
-/// UIPlayerStatusScreen, which owns the item and shortcut prompts.
-pub const PLAYER_STATUS_VTABLE: u64 = 0x84c0_b710;
-
-/// The screens a mod's `hideGameHud` hides besides the minimap, by vtable (each the screen update's slot-88 table
-/// below its type name's table): the text box (MessageDialogScreen) and its speaker's name (UIDemoNicknameScreen), the
-/// message screens (UIMessageInGameScreen, UIMessageDemoScreen, UIBalloonMessageScreen, UITalkScreen) and
-/// UIOcarinaScreen. The 2D layer that call hides does not draw them. The conversation log (UIMessageLogScreen01, opened
-/// by the player as the pause menu) and UISystemWindowScreen are left alone.
-pub const MOD_HIDDEN_VTABLES: [u64; 7] =
-    [0x84c0_91f8, 0x84c0_56b8, 0x84c0_9678, 0x84c0_8e60, 0x84c0_42e8, 0x84c0_ffb0, 0x84c0_a4f8];
+/// The screens a mod's `hideGameHud` hides besides the minimap, by their vtables' named locations (each the screen
+/// update's slot-88 table below its type name's table): the text box (MessageDialogScreen) and its speaker's name
+/// (UIDemoNicknameScreen), the message screens (UIMessageInGameScreen, UIMessageDemoScreen, UIBalloonMessageScreen,
+/// UITalkScreen) and UIOcarinaScreen. The 2D layer that call hides does not draw them. The conversation log
+/// (UIMessageLogScreen01, opened by the player as the pause menu) and UISystemWindowScreen are left alone.
+pub const MOD_HIDDEN_CLASSES: [Location; 7] = [
+    Location::hud_messageDialogClass,
+    Location::hud_demoNicknameClass,
+    Location::hud_messageInGameClass,
+    Location::hud_messageDemoClass,
+    Location::hud_balloonMessageClass,
+    Location::hud_talkClass,
+    Location::hud_ocarinaClass,
+];
 /// The HUD's other screens a mod's `hideGameHud` hides while a conversation has the 2D layer let go for its log (as
-/// the layer hides them otherwise, those drawn on it), by vtable as [`MOD_HIDDEN_VTABLES`]: UIAttentionLockOnScreen,
+/// the layer hides them otherwise, those drawn on it), as [`MOD_HIDDEN_CLASSES`]: UIAttentionLockOnScreen,
 /// UINumDisplayScreen, UINumDisplayMiniGameScreen, UIPlayerStatusMiniGameScreen, UITimerScreen, UIPickUpScreen,
 /// UIActionGuideTipsScreen, UIActionGuideTutorialScreen, UIEventSkipScreen, UIPointerScreen, UIEnemyInfoScreen. Menus,
 /// fades and the system's screens are left alone.
-pub const CONVERSATION_HIDDEN_VTABLES: [u64; 11] = [
-    0x84c0_3f50,
-    0x84c0_a140,
-    0x84c0_9da8,
-    0x84c0_b378,
-    0x84c1_0348,
-    0x84c0_ac28,
-    0x84c0_30e0,
-    0x84c0_3478,
-    0x84c0_68f8,
-    0x84c0_bea0,
-    0x84c0_5e30,
+pub const CONVERSATION_HIDDEN_CLASSES: [Location; 11] = [
+    Location::hud_attentionLockOnClass,
+    Location::hud_numDisplayClass,
+    Location::hud_numDisplayMiniGameClass,
+    Location::hud_playerStatusMiniGameClass,
+    Location::hud_timerClass,
+    Location::hud_pickUpClass,
+    Location::hud_actionGuideTipsClass,
+    Location::hud_actionGuideTutorialClass,
+    Location::hud_eventSkipClass,
+    Location::hud_pointerClass,
+    Location::hud_enemyInfoClass,
 ];
 
 #[cfg(test)]

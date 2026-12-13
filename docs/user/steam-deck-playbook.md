@@ -10,7 +10,7 @@ any PC is [getting started](getting-started.md).
 ## What you need
 
 - The launcher's Linux AppImage, from [the install page](https://longshot.magicbean.dev/install/).
-- Your own copy of the game, at the supported version ([requirements](requirements.md)).
+- Your own copy of the game, at a supported version ([requirements](requirements.md)).
 - Room: 10 GB free for the build ([requirements](requirements.md)), besides your copy of the game, which the game reads
   its files from: keep it where it was when you built. An SD card works for the finished game, but stutter when you
   arrive in an area is worse there: keep the game on the internal drive if you can.

@@ -91,7 +91,95 @@ fn placed_here() -> Option<&'static [&'static str]> {
     }
 }
 
+/// The named arguments of `args` (as a site's arguments are written) and their register numbers.
+fn named_regs(args: &str) -> impl Iterator<Item = (&str, usize)> {
+    args.split_whitespace().filter_map(|a| {
+        let mut parts = a.split(':');
+        let reg = parts.next()?.get(1..)?.parse().ok()?;
+        Some((parts.nth(1)?, reg))
+    })
+}
+
+/// This build's own registers for its sites' arguments (its `builds` entries' `args`), sorted by name; empty for a
+/// build that keeps every site's in the definition's registers. Looked up once a run, as [`placed_here`].
+fn build_args_here() -> &'static [(&'static str, &'static str)] {
+    let find = || {
+        let build = host_sys::info::build_id().to_ascii_lowercase();
+        table::BUILD_ARGS.iter().find(|(b, _)| !b.is_empty() && build.starts_with(b)).map_or(&[][..], |(_, a)| *a)
+    };
+    #[cfg(not(feature = "fake"))]
+    {
+        static HERE: std::sync::OnceLock<&'static [(&'static str, &'static str)]> = std::sync::OnceLock::new();
+        HERE.get_or_init(find)
+    }
+    #[cfg(feature = "fake")]
+    {
+        find()
+    }
+}
+
+/// This build's own offsets for its sites' fields (its `builds` entries' `fields`), sorted by site; empty for a build
+/// that keeps every one at its row's. Looked up once a run, as [`placed_here`].
+fn build_fields_here() -> &'static [(&'static str, &'static [(&'static str, u64)])] {
+    let find = || {
+        let build = host_sys::info::build_id().to_ascii_lowercase();
+        table::BUILD_FIELDS.iter().find(|(b, _)| !b.is_empty() && build.starts_with(b)).map_or(&[][..], |(_, f)| *f)
+    };
+    #[cfg(not(feature = "fake"))]
+    {
+        static HERE: std::sync::OnceLock<&'static [(&'static str, &'static [(&'static str, u64)])]> =
+            std::sync::OnceLock::new();
+        HERE.get_or_init(find)
+    }
+    #[cfg(feature = "fake")]
+    {
+        find()
+    }
+}
+
 impl SiteId {
+    /// The offset of the game's field of that name its callback reads (its row's `fields`), as this game build keeps
+    /// it: its `builds` entry's where the field moved. `None` when the row names no such field. A callback reads a
+    /// field's offset by name, so one callback serves every build whose fields moved.
+    #[must_use]
+    pub fn field(self, name: &str) -> Option<u64> {
+        let site = self.name();
+        let find = |list: &'static [(&'static str, &'static [(&'static str, u64)])]| {
+            list.binary_search_by(|(n, _)| (*n).cmp(site)).ok().map(|i| list[i].1)
+        };
+        let fields = find(build_fields_here()).or_else(|| find(table::SITE_FIELDS))?;
+        fields.iter().find(|(n, _)| *n == name).map(|(_, o)| *o)
+    }
+
+    /// Its arguments as this game build keeps them (`"x19:ptr:anim w9:u32:letters"`): its `builds` entry's `args` when
+    /// the build keeps them in other registers, else the definition's; `None` for a site no table of this checkout
+    /// has. A callback reads a register by its argument's name ([`SiteId::reg`]), so one callback serves every build.
+    #[must_use]
+    pub fn args(self) -> Option<&'static str> {
+        let form = self.form()?;
+        let name = self.name();
+        let here = build_args_here();
+        Some(here.binary_search_by(|(n, _)| (*n).cmp(name)).map_or(form.args, |i| here[i].1))
+    }
+
+    /// The register number of its argument `name` in this game build (`19` for `x19:ptr:anim`'s `anim`), `None` when
+    /// it has no argument of that name.
+    #[must_use]
+    pub fn reg(self, name: &str) -> Option<usize> {
+        #[cfg(not(feature = "fake"))]
+        {
+            // (each site's named registers in this build, made once: a hot site asks at every hit)
+            static NAMED: std::sync::OnceLock<Vec<Vec<(&'static str, usize)>>> = std::sync::OnceLock::new();
+            let all = NAMED.get_or_init(|| Self::all().map(|s| named_regs(s.args().unwrap_or("")).collect()).collect());
+            all[self.0].iter().find(|(n, _)| *n == name).map(|(_, r)| *r)
+        }
+        #[cfg(feature = "fake")]
+        {
+            // (the stand-in host's build can change between tests: looked up each time)
+            named_regs(self.args()?).find(|(n, _)| *n == name).map(|(_, r)| r)
+        }
+    }
+
     /// The site of that name (`"camera.lens"`), `None` when the host has none (another game build's).
     #[must_use]
     pub fn by_name(name: &str) -> Option<Self> {

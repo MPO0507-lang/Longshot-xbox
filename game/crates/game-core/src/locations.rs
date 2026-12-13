@@ -144,6 +144,8 @@ locations! {
     actors_handleRelease = "actors.handleRelease",
     /// The owned horse manager's (OwnedHorseMgr's) vtable: owned.horseWait acts on that manager only.
     actors_ownedHorseVtable = "actors.ownedHorseVtable",
+    /// The preload manager's (OptimizeChangeBancMgr's) vtable: the hold acts on that manager only.
+    ocb_managerVtable = "ocb.managerVtable",
     /// The character controller's rotation change.
     actors_cctChangeRotation = "actors.cctChangeRotation",
     /// The character controller's velocity set.
@@ -345,6 +347,12 @@ locations! {
     /// The slot of the game's framework object (its graphics at +0xd8), whose flag the preview's window swap sets.
     present_framework = "present.framework",
 
+    // ---- the fog's settings (gpu/vk/settings/fog_settings.h reads them, by their names: MkwVkHost.game_location) ----
+    /// The fog palette resource's class (its first word): how the renderer finds a palette in the game's memory.
+    fog_paletteType = "fog.paletteType",
+    /// A palette's ground and sky layers' class.
+    fog_layerType = "fog.layerType",
+
     // ---- the simulated turf (the grass system mod, game/mods/grass) ----
     /// The slot of the scene manager, whose native scene's turf holder has the area's turf resource.
     turf_sceneManager = "turf.sceneManager",
@@ -368,6 +376,14 @@ locations! {
     saves_listScreenVtable = "saves.listScreenVtable",
     /// The title's button wait node's vtable.
     title_waitNodeVtable = "title.waitNodeVtable",
+    /// The game data blackboard's holder.
+    title_blackboard = "title.blackboard",
+    /// The caption manager's i-th record into `out`.
+    title_captionRecord = "title.captionRecord",
+    /// The blackboard's struct lookup by name.
+    title_findStruct = "title.findStruct",
+    /// The blackboard's int setter.
+    title_setInt = "title.setInt",
     /// The list's button wait node's vtable.
     saves_waitNodeVtable = "saves.waitNodeVtable",
     /// The app menu overlay's vtable.
@@ -461,6 +477,176 @@ locations! {
     hud_heartGaugeSync = "hud.heartGaugeSync",
     /// The enter's second call.
     hud_heartGaugeShow = "hud.heartGaugeShow",
+    /// The cloth's bending pass (cloth.bend's function), run whole from its callback.
+    cloth_bendPass = "cloth.bendPass",
+    /// The cloth's skinned-anchor pass (cloth.anchor's function).
+    cloth_anchorPass = "cloth.anchorPass",
+    /// The cloth's Prepare Matrices (cloth.matrices' function).
+    cloth_matricesPass = "cloth.matricesPass",
+    /// The cloth solver's constants: the pointer the game keeps to them.
+    cloth_constants = "cloth.constants",
+    /// The 16-byte lane mask the cloth's capsule and sphere contact dispatch read.
+    cloth_laneMask = "cloth.laneMask",
+    /// The cloth capsule mode 0's four 15-entry u16 jump tables.
+    cloth_capsuleTables = "cloth.capsuleTables",
+    /// The cloth sphere mode 0's four 15-entry u16 jump tables.
+    cloth_sphereTables = "cloth.sphereTables",
+    /// The look-at camera's vtable (the gameplay view's camera).
+    camera_lookAtClass = "camera.lookAtClass",
+    /// The slot of the camera manager (the cameras' holder).
+    camera_managerHolder = "camera.managerHolder",
+    /// ExecutePlayerCameraLockOn's vtable.
+    camera_lockOnClass = "camera.lockOnClass",
+    /// ExecutePlayerCameraTarget's vtable.
+    camera_targetClass = "camera.targetClass",
+    /// The debug controller's vtable.
+    debug_controllerClass = "debug.controllerClass",
+    /// Sets the time of day.
+    debug_setTime = "debug.setTime",
+    /// The item choice screen's vtable.
+    menus_itemChoiceClass = "menus.itemChoiceClass",
+    /// The key items screen's vtable.
+    menus_keyItemsClass = "menus.keyItemsClass",
+    /// The threads screen's vtable.
+    menus_threadsClass = "menus.threadsClass",
+    /// The title screen's vtable.
+    menus_titleScreenClass = "menus.titleScreenClass",
+    /// Sets a menu's focus.
+    menus_focusSet = "menus.focusSet",
+    /// An item's key, the first look-up.
+    menus_itemKeyA = "menus.itemKeyA",
+    /// An item's key, the second look-up.
+    menus_itemKeyB = "menus.itemKeyB",
+    /// An item's pane name.
+    menus_itemPaneName = "menus.itemPaneName",
+    /// A layout's pane by its name.
+    menus_layoutPane = "menus.layoutPane",
+    /// A pane's position.
+    menus_panePos = "menus.panePos",
+    /// The item screen's refresh.
+    menus_itemRefresh = "menus.itemRefresh",
+    /// UIMessageLogScreen01's vtable (the conversation log).
+    pause_messageLogClass = "pause.messageLogClass",
+    /// The function whose autosave request (reason 6) a transition makes.
+    session_transitionAsk = "session.transitionAsk",
+    /// The function whose autosave request (reason 2) an arrival makes.
+    session_arrivalAsk = "session.arrivalAsk",
+    /// The function whose other arrival autosave request (reason 1) is made.
+    session_arrivalAskOther = "session.arrivalAskOther",
+    /// The graphics module's frame end, whose clock read tells the module.
+    video_graphicsFrameEnd = "video.graphicsFrameEnd",
+    /// What SeqOneShotRequestEvent's clean-up writes into a link before releasing it.
+    travel_linkReleased = "travel.linkReleased",
+    /// EventRequestArg's constructor (arg).
+    travel_makeArg = "travel.makeArg",
+    /// The event request SeqOneShotRequestEvent makes (event manager, arg).
+    travel_request = "travel.request",
+    /// Releases an actor link (link).
+    travel_releaseLink = "travel.releaseLink",
+    /// A pause menu button's part.
+    pauseButtons_part = "pauseButtons.part",
+    /// The allocation the pause buttons are made with.
+    pauseButtons_alloc = "pauseButtons.alloc",
+    /// A button's constructor.
+    pauseButtons_buttonNew = "pauseButtons.buttonNew",
+    /// A button's set-up.
+    pauseButtons_buttonInit = "pauseButtons.buttonInit",
+    /// A part's layout.
+    pauseButtons_partLayout = "pauseButtons.partLayout",
+    /// Plays a layout animation.
+    pauseButtons_animPlay = "pauseButtons.animPlay",
+    /// Stops a layout animation.
+    pauseButtons_animStop = "pauseButtons.animStop",
+    /// A button's decide.
+    pauseButtons_buttonDecide = "pauseButtons.buttonDecide",
+    /// A control's select.
+    pauseButtons_controlSelect = "pauseButtons.controlSelect",
+    /// A control's unselect.
+    pauseButtons_controlUnselect = "pauseButtons.controlUnselect",
+    /// Plays a UI sound.
+    pauseButtons_uiSound = "pauseButtons.uiSound",
+    /// A layout's pane, as the pause buttons look it up.
+    pauseButtons_layoutPane = "pauseButtons.layoutPane",
+    /// Sets a pane's text.
+    pauseButtons_setText = "pauseButtons.setText",
+    /// The slot of the scene the sun's shadow is rendered in.
+    shadows_sceneSlot = "shadows.sceneSlot",
+    /// The scene's vtable.
+    shadows_sceneClass = "shadows.sceneClass",
+    /// The scene's renderer's vtable.
+    shadows_rendererClass = "shadows.rendererClass",
+    /// The sun shadow's vtable.
+    shadows_sunClass = "shadows.sunClass",
+    /// The music manager's vtable (game::Bgm), a sound module's first word.
+    sound_musicClass = "sound.musicClass",
+    /// The song playbacks' note module's vtable.
+    sound_songNoteClass = "sound.songNoteClass",
+    /// The one-frame cues' sound module's vtable (the Lens of Truth's, the day's and night's start).
+    sound_eventCueClass = "sound.eventCueClass",
+    /// The sound system's engine's slot (the object the sound system's getter returns).
+    sound_engineSlot = "sound.engineSlot",
+    /// A box light's vtable.
+    light_boxClass = "light.boxClass",
+    /// Link's actor class (its first word).
+    actors_linkClass = "actors.linkClass",
+    /// The pointer to the actor manager's pointer.
+    actors_managerHolder = "actors.managerHolder",
+    /// The actor manager's class.
+    actors_managerClass = "actors.managerClass",
+    /// The class of the actor manager's controlled one (the Link the player controls).
+    actors_controlledClass = "actors.controlledClass",
+    /// Packs a picture's record into the frame's constants (record, a, b), returning them through x8.
+    hud_backgroundPack = "hud.backgroundPack",
+    /// Draws a picture drawer with the constants it keeps (drawer, with).
+    hud_backgroundDraw = "hud.backgroundDraw",
+    /// UIPlayerStatusScreen's vtable (hearts, magic, items; the item and shortcut prompts).
+    hud_playerStatusClass = "hud.playerStatusClass",
+    /// PlayerStatus3D_00's vtable (the dive gauge).
+    hud_diveGaugeClass = "hud.diveGaugeClass",
+    /// UIDoCommandScreen's vtable (the action prompts).
+    hud_doCommandClass = "hud.doCommandClass",
+    /// UIActionGuideScreen's vtable.
+    hud_actionGuideClass = "hud.actionGuideClass",
+    /// UICtrlGuideScreen's vtable.
+    hud_ctrlGuideClass = "hud.ctrlGuideClass",
+    /// UIHorseGaugeScreen's vtable.
+    hud_horseGaugeClass = "hud.horseGaugeClass",
+    /// MessageDialogScreen's vtable (the text box).
+    hud_messageDialogClass = "hud.messageDialogClass",
+    /// UIDemoNicknameScreen's vtable (the speaker's name).
+    hud_demoNicknameClass = "hud.demoNicknameClass",
+    /// UIMessageInGameScreen's vtable.
+    hud_messageInGameClass = "hud.messageInGameClass",
+    /// UIMessageDemoScreen's vtable.
+    hud_messageDemoClass = "hud.messageDemoClass",
+    /// UIBalloonMessageScreen's vtable.
+    hud_balloonMessageClass = "hud.balloonMessageClass",
+    /// UITalkScreen's vtable.
+    hud_talkClass = "hud.talkClass",
+    /// UIOcarinaScreen's vtable.
+    hud_ocarinaClass = "hud.ocarinaClass",
+    /// UIAttentionLockOnScreen's vtable.
+    hud_attentionLockOnClass = "hud.attentionLockOnClass",
+    /// UINumDisplayScreen's vtable.
+    hud_numDisplayClass = "hud.numDisplayClass",
+    /// UINumDisplayMiniGameScreen's vtable.
+    hud_numDisplayMiniGameClass = "hud.numDisplayMiniGameClass",
+    /// UIPlayerStatusMiniGameScreen's vtable.
+    hud_playerStatusMiniGameClass = "hud.playerStatusMiniGameClass",
+    /// UITimerScreen's vtable.
+    hud_timerClass = "hud.timerClass",
+    /// UIPickUpScreen's vtable.
+    hud_pickUpClass = "hud.pickUpClass",
+    /// UIActionGuideTipsScreen's vtable.
+    hud_actionGuideTipsClass = "hud.actionGuideTipsClass",
+    /// UIActionGuideTutorialScreen's vtable.
+    hud_actionGuideTutorialClass = "hud.actionGuideTutorialClass",
+    /// UIEventSkipScreen's vtable.
+    hud_eventSkipClass = "hud.eventSkipClass",
+    /// UIPointerScreen's vtable.
+    hud_pointerClass = "hud.pointerClass",
+    /// UIEnemyInfoScreen's vtable.
+    hud_enemyInfoClass = "hud.enemyInfoClass",
 }
 
 /// How many named locations there are.
@@ -522,6 +708,9 @@ pub mod fake {
         static TABLE: RefCell<[u64; COUNT]> = const { RefCell::new([0; COUNT]) };
     }
 
+    /// Build e0f3ccfa's id (1.1.1), whose site table and locations ([`shipped`]) a test reads.
+    pub const SHIPPED_BUILD: &str = "e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348";
+
     pub(super) fn get(at: Location) -> u64 {
         TABLE.with(|t| t.borrow()[at as usize])
     }
@@ -535,11 +724,56 @@ pub mod fake {
     pub fn reset() {
         TABLE.with(|t| *t.borrow_mut() = [0; COUNT]);
     }
+
+    /// Every location at its address in build e0f3ccfa (1.1.1), as the core's `game/sites/sites.toml` gives it, for
+    /// this test thread: the values a test written against that build's layout reads.
+    pub fn shipped() {
+        for (name, addr) in shipped_pairs() {
+            if let Some(at) = Location::by_name(&name) {
+                set(at, addr);
+            }
+        }
+    }
+
+    /// The `[[location]]` rows' e0f3ccfa entries (`{ data = 0x... }` or `{ fn = "f_..." }`), each with its row's name.
+    fn shipped_pairs() -> Vec<(String, u64)> {
+        let text = include_str!("../../../sites/sites.toml");
+        let (mut out, mut name, mut in_location) = (Vec::new(), String::new(), false);
+        for line in text.lines() {
+            let line = line.trim();
+            if line.starts_with("[[") {
+                in_location = line == "[[location]]";
+                continue;
+            }
+            if !in_location {
+                continue;
+            }
+            if let Some(rest) = line.strip_prefix("name = \"") {
+                name = rest.split('"').next().unwrap_or_default().to_owned();
+            } else if let Some(entry) = line.strip_prefix("builds.e0f3ccfa = {") {
+                let value = entry.split(['=', '}']).nth(1).unwrap_or_default().trim().trim_matches('"');
+                let hex = value.strip_prefix("f_").or_else(|| value.strip_prefix("0x")).unwrap_or(value);
+                if let Ok(addr) = u64::from_str_radix(&hex.replace('_', ""), 16) {
+                    out.push((name.clone(), addr));
+                }
+            }
+        }
+        out
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_shipped_addresses_are_the_tables() {
+        fake::shipped();
+        assert_eq!(Location::minimap_class.addr(), 0x84c0_8300);
+        assert_eq!(Location::cloth_bendPass.addr(), 0x81c7_f880);
+        assert_eq!(Location::actors_vtable.addr(), 0x84b4_5e18);
+        fake::reset();
+    }
 
     #[test]
     fn names_are_the_defs_and_unique() {

@@ -331,7 +331,7 @@ pub(crate) fn inventory_bind(site: &mut SiteCx<'_, '_>) -> i32 {
     }
     let Some((widgets, offset)) = widget_slot(page, c.x(22)) else { return 0 };
     let Some(layout) = mem::read(page, 0x20) else { return 0 };
-    if matches!(c.call(crate::layout::menus::LAYOUT_PANE, &[layout, key]), Ok(pane) if pane != 0) {
+    if matches!(c.call(crate::layout::menus::layout_pane(), &[layout, key]), Ok(pane) if pane != 0) {
         return 0;
     }
     if !mem::write(widgets, offset, 0u64) {
@@ -512,7 +512,7 @@ mod tests {
 
     #[test]
     fn confirmation_count_and_mod_shutdown_follow_the_registered_owner() {
-        host_sys::fake::set_build("test", "e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348");
+        host_sys::fake::set_build("test", crate::locations::fake::SHIPPED_BUILD);
         assert!(available());
         assert!(register("test/one", "Item_TestBeacon"));
         assert!(register("test/one", "Item_TestBeacon"));

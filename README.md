@@ -51,7 +51,7 @@ Longshot doesn't come ready to play: the **Longshot Launcher** builds it on your
 keeps it up to date. Download the launcher, not the builder: the files on
 [Longshot's releases](https://git.magicbean.dev/MagicBeanDev/Longshot/releases) are what the launcher installs for you.
 
-**You need** your own copy of the game (program `0400486024DEC000`, update v131072, build `e0f3ccfa`), 64-bit Windows
+**You need** your own copy of the game (program `0400486024DEC000`: 1.1.1, update v131072, build `e0f3ccfa`; or 1.0.0, build `33fa6c2c`), 64-bit Windows
 10/11 or Linux, a Vulkan 1.3 graphics card with 6 GB of video memory (mesh shaders and 8 GB recommended), 12 GB of RAM (16 GB
 recommended)
 and 10 GB free for the build ([requirements](docs/user/requirements.md)). The game reads its files from your copy of the game where it is, so keep it there.

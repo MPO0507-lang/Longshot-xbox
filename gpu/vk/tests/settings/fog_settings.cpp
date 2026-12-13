@@ -49,7 +49,7 @@ static void commit(uint64_t at, uint64_t size) {
 #endif
 }
 static void child_data(uint64_t at, float density) {
-    put(at, layer_type);
+    put(at, layer_type());
     put(at + fields[near_density].offset, density);
     put(at + fields[far_density].offset, density * 2);
     for (auto [f, v] : {std::pair{noise, 0.75f}, {mie, 0.7f}, {rayleigh, 1.0f}, {emission, 1.6f}}) put(at + fields[f].offset, v);
@@ -57,7 +57,7 @@ static void child_data(uint64_t at, float density) {
         if (field.presence) put(at + field.presence, uint8_t{1});
 }
 static void palette_data(uint64_t root, uint64_t ground, uint64_t sky) {
-    put(root, palette_type);
+    put(root, palette_type());
     put(root + 0x30, root + 0x2a8);
     put(root + 0x40, ground);
     put(root + 0x48, sky);
@@ -95,6 +95,10 @@ TEST_CASE("fog edits over a guest window") {
     };
     mock.mark_written = [](const void*, uint64_t) { writes++; };
     mock.game_fog_palette_next = [] { return std::exchange(loaded_palette, 0); };
+    mock.version = MKWVK_API_VERSION;
+    mock.game_location = [](const char* name) -> uint64_t {   // (build e0f3ccfa's, as game/sites/sites.toml names them)
+        return !std::strcmp(name, "fog.paletteType") ? 0x84c12f90 : !std::strcmp(name, "fog.layerType") ? 0x84c133e0 : 0;
+    };
 #ifdef _WIN32
     memory = static_cast<uint8_t*>(VirtualAlloc(nullptr, kWindow, MEM_RESERVE, PAGE_READWRITE));
     REQUIRE(memory);

@@ -15,10 +15,12 @@ fits, or the fix didn't work? [Still stuck?](#still-stuck) says where the log is
 
 ### The launcher says "This version isn't supported"
 
-Or: "Longshot supports build e0f3ccfa". Longshot builds from one version of the game only.
+Or: "Longshot supports builds e0f3ccfa (1.1.1) and 33fa6c2c (1.0.0)". Longshot builds from those two versions of the
+game only.
 
-1. **Check the version.** You need program `0400486024DEC000` with update **v131072** (build `e0f3ccfa`); see
-   [the requirements](requirements.md). The game without its update, or with another one, won't build.
+1. **Check the version.** You need program `0400486024DEC000` with update **v131072** (1.1.1, build `e0f3ccfa`), or the
+   game without its update (1.0.0, build `33fa6c2c`); see [the requirements](requirements.md). Another update won't
+   build.
 2. **Check the files you chose.** Use a `.nup` file, or the `romfs` and `exefs` folders. The launcher looks for `.nup`
    files in your Downloads, Desktop and Documents folders; if the right one isn't listed, point it at the file.
 

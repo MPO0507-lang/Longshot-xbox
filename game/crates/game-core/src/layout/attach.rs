@@ -1,5 +1,7 @@
 //! The layout of the game's model bind (an actor fixed to a bone of another) and of the request attach builds for it.
 //!
+//! Build 33fa6c2c (1.0.0) is the same: its functions read every offset here as e0f3ccfa's do.
+//!
 //! Read from the lifted code of build e0f3ccfa, not run (docs/dev/reference/actors.md#attaching):
 //!
 //! - an actor's ModelBind component is its components' +0x18 (its class: the named location
@@ -15,9 +17,6 @@
 //!   actor, whose state (+0x2c) is not 7 to 11 (being torn down).
 
 use crate::mem::Field;
-
-/// The one game build whose model bind this is.
-pub const BUILD: &str = "e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348";
 
 /// Of the components: the ModelBind component. (also layout::actors)
 pub const MODELBIND: Field<u64> = Field::new(0x18);

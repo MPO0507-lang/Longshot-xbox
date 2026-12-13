@@ -508,8 +508,9 @@ mod tests {
     #[test]
     fn the_cascade_handler_raises_the_suns_size() {
         fake::reset();
+        game_core::locations::fake::shipped();
         fake::map(0x9100_0000, 0x10);
-        fake::write_u64(0x9100_0000, layout::SUN_SHADOW_VTABLE);
+        fake::write_u64(0x9100_0000, layout::sun_shadow_vtable());
         let mut raw = guest::Ctx::zeroed();
         raw.x[layout::SHADOW_REG] = 0x9100_0000;
         raw.x[layout::SIZE_REG] = 1600;
@@ -535,6 +536,7 @@ mod tests {
     #[test]
     fn the_fit_handlers_leave_anything_but_the_suns_cascade_alone() {
         fake::reset();
+        game_core::locations::fake::shipped();
         let mut raw = guest::Ctx::zeroed();
         raw.x[layout::FIT_BOX_REG] = 0x9200_0000;
         let mut g = GuestCtx::new(&mut raw);
@@ -558,6 +560,7 @@ mod tests {
     #[test]
     fn it_does_not_start_without_its_permission() {
         fake::reset();
+        game_core::locations::fake::shipped();
         let main = MainThread::for_tests();
         let mut services = Services::for_tests(Arc::new(MemDisk::new()));
         let id = ModId::new(ID);

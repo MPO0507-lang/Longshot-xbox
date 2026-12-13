@@ -9,6 +9,7 @@ use guest::GuestCtx;
 use host_sys::render as host;
 
 use crate::layout::render as layout;
+use crate::mem::Field;
 
 /// A mod asks for the scene buffer in RGBA16F, or no more (the hdr system mod, for its tone map's range): the host takes
 /// it with Native HDR alone, and `render.sceneFormat` picks it from then on.
@@ -57,15 +58,18 @@ fn fixed_scale(g: &mut GuestCtx<'_>, bits: u32) {
 /// the 3D's scale is not the chosen one; a recompute every frame remade the render targets.
 pub fn on_fixed_scale_apply(cx: &mut SiteCx<'_, '_>) -> i32 {
     if host::fixed_resolution() {
-        fixed_scale_apply(cx.guest(), f32::from_bits(host::fixed_scale_bits()));
+        let site = cx.site();
+        fixed_scale_apply(cx.guest(), f32::from_bits(host::fixed_scale_bits()), |n| site.field(n));
     }
     0
 }
 
-fn fixed_scale_apply(g: &mut GuestCtx<'_>, want: f32) {
+/// `field`: a field's offset in the object by its name (the site's `fields`, as this build has them).
+fn fixed_scale_apply(g: &mut GuestCtx<'_>, want: f32, field: impl Fn(&str) -> Option<u64>) {
     let object = g.x(layout::RES_OBJECT_REG);
+    let read = |name: &str| Field::<f32>::new(field(name)?).read(object);
     let (Some(now), Some(base), Some(factor)) =
-        (layout::SCALE_NOW.read(object), layout::SCALE_BASE.read(object), layout::SCALE_FACTOR.read(object))
+        (read(layout::SCALE_NOW), read(layout::SCALE_BASE), read(layout::SCALE_FACTOR))
     else {
         return;
     };

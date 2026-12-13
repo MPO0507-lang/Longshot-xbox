@@ -124,9 +124,24 @@ An entry with other arguments looks like this (made up): the build keeps `anim` 
 builds.0123abcd = { fn = "f_80b1e2c0", offset = 0x7c, args = ["x20:ptr:anim", "w9:u32:letters", "s0:f32:time"] }
 ```
 
+An entry's `args` are the definition's, in order, each the same name and type; after them it may name more of its
+own, for a value that build keeps in a register where another build keeps it elsewhere (1.0.0's second barrier loop keeps
+its full mask in w22, which 1.1.1 keeps at `sp + 16`). The game side knows each build's registers from the same tables
+(`game-sites`' `build.rs` writes the entries' `args` into `BUILD_ARGS`): a callback reads a register by its argument's
+name, `cx.site().reg("full")` (`game_sites::SiteId::reg`), never by its number, so one callback serves every build,
+and an argument only some builds name is one it reads when the build names it (`None` otherwise).
+
+A row's `fields = { name = offset }` names the offsets of the game's objects its callback reads (`fields = { scaleNow =
+0xe5c, scaleBase = 0xe50 }` on `render.fixedScaleApply`). An entry may give some of them its own offsets, for a build
+that keeps that object another way; it names only the row's fields, each a non-negative integer. `build.rs` writes the
+rows' fields into `SITE_FIELDS` and each build's other offsets into `BUILD_FIELDS`, and a callback reads an offset by
+name, `cx.site().field("scaleNow")` (`game_sites::SiteId::field`): the build's own, else the row's, `None` for a name
+the row lacks.
+
 The reader takes each row as the build has it (its entry's keys over its own) and checks the whole before anything is
 placed. It stops on the first fault, naming the file, the site and the rule: a definition's key in an entry, an entry's
-`fn` outside one, other arguments than the definition's, a `builds` key that is no build's or that starts another.
+`fn` outside one, other arguments than the definition's (then perhaps named ones of the build's own), `fields` the row
+lacks, a `builds` key that is no build's or that starts another.
 Unknown keys are faults, so a misspelt key is not silently left out.
 
 #### The values and tables the rules read
@@ -301,8 +316,11 @@ before the callback (`game_sites::SiteCx::callee`), so the callback names no add
 held), or call it and then change what it returned. A `bl` to a function the lift does not call plainly (no entry, or a
 setjmp owner, whose call takes a host setjmp) cannot be replaced: the lift stops.
 
-A callback that names an address of the game's, a global's slot (the time object's, the cloth's clock) or a function, belongs to the one build whose table names its site: `game_core::layout` keeps those in
-one block each, named, for build e0f3ccfa. A second build's table brings its own values for them before it can reuse the callbacks. What a
+A callback never names an address of the game's (a global's slot, a vtable, a function) as a number: each is a
+[named location](#named-locations) with every supported build's value, read through `game_core::locations::Location`
+(0 or `None` in a build that names it not, and the callback declines). A register is the entry's `args` and an object's
+offset that moved the entry's `fields` (both read by name, above), so one callback serves every build. Tests set the
+locations to build e0f3ccfa's with `game_core::locations::fake::shipped()`. What a
 callback reads elsewhere in the function (a register a loop's head loaded, a stack slot written at the entry) the site
 checks with `guards`, so code that moved them does not resolve.
 
@@ -768,8 +786,10 @@ what needs it is off there. Struct offsets are not locations: they stay in `game
 
 The host's C reads a few by their names too, through `hos_locations_resolved` (each still has its line in the Rust
 list): `thread.wrapperEntry`, `thread.coreTlsKey` and `thread.coreTlsOwner` (`host/hos_thread.c`'s CPU pinning: the
-game's thread wrapper and its core cache). No game
-address of a build is written in the host's C for these; a build that names none leaves that code inert.
+game's thread wrapper and its core cache), `present.framework` (`host/nvn_native.c`'s output preview). The renderer
+reads `fog.paletteType` and `fog.layerType` (`gpu/vk/settings/fog_settings.h`) through `MkwVkHost.game_location`, which
+looks a name up there. No game address of a build is written in the host's C or the renderer for these; a build that
+names none leaves that code inert.
 
 `turf.sceneManager` and `turf.resourceVtable` are still in the list, from the grass system mod's per-area turf profiles;
 those are gone (the simulated turf is the renderer's, `gpu/vk/settings/sim_turf.cpp`), and nothing reads the two now.

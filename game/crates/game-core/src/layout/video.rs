@@ -8,10 +8,10 @@ use crate::mem::Field;
 
 // ---- the graphics module (the object whose frame-end clock read the host sees; `hos_gfx_module`) ----
 
-/// Where the graphics module's frame-end clock read returns to (main+0x346c770, the instruction after its `bl`): the
-/// host's `GetSystemTick` sees this link register with the module in `x19` (host/hos_thread.c), which is how the game
-/// side learns where the module is.
-pub const GRAPHICS_MODULE_CLOCK_READ_RETURN: u64 = 0x8348_c770;
+/// Where the graphics module's frame-end clock read returns to, this far into `video.graphicsFrameEnd` (the instruction
+/// after its `bl`; the same in each build): the host's `GetSystemTick` sees that link register with the module in `x19`
+/// (host/hos_thread.c), which is how the game side learns where the module is.
+pub const GRAPHICS_MODULE_CLOCK_READ_OFFSET: u64 = 0xf0;
 
 /// The engine's nominal frame rate, an int (main+0x6e6cc4 reads it; `f_83b6e300` makes the step's seconds from it):
 /// every frame steps by 60 / this, so the real-time step writes the frames' own rate here. 15 to 60 is a rate the

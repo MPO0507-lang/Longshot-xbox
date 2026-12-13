@@ -158,6 +158,7 @@ guards = [
     { offset = 0x16a0, signature = "bd02dbe8" },   # (str s8, [sp, #0x2d8]: ornament stored)
 ]
 builds.e0f3ccfa = { fn = "f_80587c80", offset = 0x167c }
+builds.33fa6c2c = { fn = "f_804ee200", offset = 0x1938, signature_offset = 0x192c, signature = "37c80008/fff8001f f94057f6 37d00008/fff8001f 529ae148 72a78468 1e270101 1e212921 1e212160", guards = [{ offset = 0x1860, signature = "bd404668" }, { offset = 0x1880, signature = "bd404269" }, { offset = 0x189c, signature = "bd403a6b" }, { offset = 0x18b8, signature = "bd403e6d" }, { offset = 0x18d4, signature = "bd40526e" }, { offset = 0x18f0, signature = "bd405660" }, { offset = 0x3c0c, signature = "17fff74b" }, { offset = 0x3c2c, signature = "17fff743" }, { offset = 0x3c3c, signature = "17fff73f" }, { offset = 0x1950, signature = "bd0a03e0" }, { offset = 0x1964, signature = "bd09ebe8" }], args = ["s8:f32:ornament", "s9:f32:shootLeaf", "s11:f32:lowTree", "s13:f32:lowTreeShadow", "s14:f32:range01", "s0:f32:range12"] }
 
 [[site]]
 name = "foliage.undergrowthDistances"
@@ -173,6 +174,7 @@ signature = "bd404a68 aa1403e0 39417408 aa0003f3 37000008/fff8001f f9400a68 b500
 # (ldr s8, [x19, #0x48]; mov x0, x20; ldrb w8, [x0, #0x5d]; mov x19, x0; tbnz w8, #0, *; ldr x8, [x19, #0x10]; cbnz x8, *; ldr s0, [x19, #0x4c])
 guards = [{ offset = 0xf98, signature = "bd0163e0" }]   # (str s0, [sp, #0x160])
 builds.e0f3ccfa = { fn = "f_80587c80", offset = 0xf84 }  # (after ldr s0, [x19, #0x4c])
+builds.33fa6c2c = { fn = "f_804ee200", offset = 0xf78, signature_offset = 0xf5c, signature = "bd404a68 aa1403e0 39417408 aa0003f3 37000008/fff8001f f9400a68 b5000008/ff00001f bd404e6a", guards = [{ offset = 0xf8c, signature = "bd0623ea" }], args = ["s8:f32:near", "s10:f32:far"] }
 
 # Ground detail, adapted from Jiro113's #1784. The two stack fields are written afresh for every view.
 [[site]]
@@ -182,10 +184,12 @@ at = "after"
 shape = "data"
 thread = "worker"
 args = ["s0:f32:squared"]
+fields = { fadeEnd = 0x16c, fadeSquared = 0x2b0 }   # (sp + these: the ground fade's end and its square, the two stack fields the mod scales)
 signature_offset = 0x14f4
 signature = "90023ec0 9107a000"
 guards = [{offset = 0x106c, signature = "b0023ec8 bd41ed04"}, {offset = 0x10ac, signature = "bd016fe4"}, {offset = 0x1508, signature = "bd02b3e0"}]
 builds.e0f3ccfa = { fn = "f_80587c80", offset = 0x1508 }
+builds.33fa6c2c = { fn = "f_804ee200", offset = 0x17b8, signature_offset = 0x1778, signature = "9107a000 aa1503e1 94000000/fc000000 d10323a0 1e204009 1e204028", guards = [{ offset = 0x10ec, signature = "d0024008 bd41ed02" }, { offset = 0x1124, signature = "bd064be2" }, { offset = 0x17b8, signature = "bd08b3e9" }], args = ["s9:f32:squared"], fields = { fadeEnd = 0x648, fadeSquared = 0x8b0 } }
 
 [[site]]
 name = "bloom.resolutionScale"
@@ -199,6 +203,7 @@ args = ["s10:f32:scale"]
 signature_offset = 0x128
 signature = "52800034 910603f5 91010261 52800502 1e21080a 52800517"   # (mov w20, #1; add x21, sp, #0x180; add x1, x19, #0x40; mov w2, #0x28; fmul s10, s0, s1; mov w23, #0x28)
 builds.e0f3ccfa = { fn = "f_8026a9e0", offset = 0x138 }
+builds.33fa6c2c = { fn = "f_8034de00", offset = 0x138 }
 
 # Volumetric fog (mods/detail): this frame's resolution scale, after the renderer stored it.
 [[site]]
@@ -214,3 +219,4 @@ args = ["x19:ptr:volumeFog"]
 signature_offset = 0xa04
 signature = "52823188 9a880128 8b080268 f9400109 f908b669 b9400909 bd516a61 b9117269"   # (mov w8, #0x118c; csel x8, x9, x8, eq; add x8, x19, x8; ldr x9, [x8]; str x9, [x19, #0x1168]; ldr w9, [x8, #8]; ldr s1, [x19, #0x1168]; str w9, [x19, #0x1170])
 builds.e0f3ccfa = { fn = "f_80491580", offset = 0xa20 }
+builds.33fa6c2c = { fn = "f_80445600", offset = 0xa20 }

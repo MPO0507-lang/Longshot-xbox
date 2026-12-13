@@ -11,27 +11,48 @@ use std::sync::{
 
 /// Native mod id.
 pub const ID: &str = "system/detail";
-/// A model-detail site's register past the 32 vector ones: the model in x(n - [`MODEL`]). Each such site is where a
-/// model has read the scene's model LOD coefficient (scene+0xd90), which is scaled there, never where the scene stores
-/// it: a read takes whatever the game stored, and a change of the setting reaches every model at once. A model with a
-/// progressive transition (its +0x8b bit 0: the trees) keeps the game's own coefficient: scaled, a far pine drew as a
-/// bare trunk (#3929), as the older port of these hooks found (#227).
-const MODEL: usize = 32;
-/// The flag of a model with a progressive transition: bit 0 of its byte at +0x8b.
+/// The flag of a model with a progressive transition: bit 0 of its byte at +0x8b. A model with a progressive
+/// transition (the trees) keeps the game's own coefficient: scaled, a far pine drew as a bare trunk (#3929).
 const PROGRESSIVE: (u64, u8) = (0x8b, 1);
-const SITES: [(&str, usize, &[usize]); 11] = [
-    ("lod.modelCoefRead1", 0, &[4, MODEL + 25]),
-    ("lod.modelCoefRead2", 0, &[4, MODEL + 24]),
-    ("lod.modelCoefRead3", 0, &[4, MODEL + 25]),
-    ("lod.modelCoefRead4", 0, &[10, MODEL + 22]),
-    ("lod.modelCoefRead5", 0, &[5, MODEL + 8]),
-    ("lod.modelCoefRead6", 0, &[5, MODEL + 20]),
-    ("lod.modelCoefRead7", 0, &[4, MODEL + 20]),
-    ("lod.modelCoefRead8", 0, &[5, MODEL + 23]),
-    ("foliage.lodDistances", 1, &[8, 9, 11, 12, 13, 0]),
-    ("foliage.undergrowthDistances", 1, &[8, 0]),
+/// Each site, its factor's row, and the arguments it scales, by name (their registers are the build's: the site's
+/// `args`). A model-detail site (`row == 0`) names `"coef"` and `"model"`; a site with none scales the two stack
+/// fields its row's `fields` name ([`FADE_END`], [`FADE_SQUARED`]).
+const SITES: [(&str, usize, &[&str]); 11] = [
+    ("lod.modelCoefRead1", 0, &["coef", "model"]),
+    ("lod.modelCoefRead2", 0, &["coef", "model"]),
+    ("lod.modelCoefRead3", 0, &["coef", "model"]),
+    ("lod.modelCoefRead4", 0, &["coef", "model"]),
+    ("lod.modelCoefRead5", 0, &["coef", "model"]),
+    ("lod.modelCoefRead6", 0, &["coef", "model"]),
+    ("lod.modelCoefRead7", 0, &["coef", "model"]),
+    ("lod.modelCoefRead8", 0, &["coef", "model"]),
+    ("foliage.lodDistances", 1, &["ornament", "shootLeaf", "lowTree", "lowTreeShadow", "range01", "range12"]),
+    ("foliage.undergrowthDistances", 1, &["near", "far"]),
     ("foliage.groundDetail", 2, &[]),
 ];
+/// `foliage.groundDetail`'s fields: the ground fade's end and its square, each at sp + its offset.
+const FADE_END: &str = "fadeEnd";
+const FADE_SQUARED: &str = "fadeSquared";
+
+/// What a site scales in this build: a model's LOD coefficient (with its model pointer), its arguments' registers, or
+/// the stack offsets of its fade's end and square.
+enum Scaled {
+    Model { coef: usize, model: usize },
+    Regs(Vec<usize>),
+    Fade(u64, u64),
+}
+
+/// `names`' registers at `site` in this build, or (none named) its fade's stack fields; `None` when the build lacks
+/// one (the site is left alone).
+fn scaled(site: game_sites::SiteId, names: &[&str]) -> Option<Scaled> {
+    if names.is_empty() {
+        return Some(Scaled::Fade(site.field(FADE_END)?, site.field(FADE_SQUARED)?));
+    }
+    if names == ["coef", "model"] {
+        return Some(Scaled::Model { coef: site.reg("coef")?, model: site.reg("model")? });
+    }
+    names.iter().map(|n| site.reg(n)).collect::<Option<Vec<_>>>().map(Scaled::Regs)
+}
 const FACTORS: [&[f32]; 3] =
     [&[0.75, 0.88, 1., 1.25, 1.5, 2.], &[0.6, 0.75, 1., 1.25, 1.5], &[1., 1., 1.5, 2., 2.5, 3., 3.5, 4.]];
 
@@ -41,28 +62,30 @@ fn ground(end: f32, squared: f32, f: f32) -> Option<(f32, f32)> {
     }
     Some((end * f, squared * f * f))
 }
-fn apply(g: &mut GuestCtx<'_>, regs: &[usize], f: f32) {
+fn apply(g: &mut GuestCtx<'_>, what: &Scaled, f: f32) {
     if f == 1. {
         return;
     }
-    if regs.is_empty() {
-        let sp = g.sp();
-        if let (Some(a), Some(b)) = (mem::read::<f32>(sp, 0x16c), mem::read::<f32>(sp, 0x2b0))
-            && let Some((end, sq)) = ground(a, b, f)
-        {
-            let _ = mem::write(sp, 0x16c, end);
-            let _ = mem::write(sp, 0x2b0, sq);
+    match *what {
+        Scaled::Fade(end_at, squared_at) => {
+            let sp = g.sp();
+            if let (Some(a), Some(b)) = (mem::read::<f32>(sp, end_at), mem::read::<f32>(sp, squared_at))
+                && let Some((end, sq)) = ground(a, b, f)
+            {
+                let _ = mem::write(sp, end_at, end);
+                let _ = mem::write(sp, squared_at, sq);
+            }
         }
-    } else if let &[coef, model] = regs
-        && model >= MODEL
-    {
-        let model = g.x(model - MODEL);
-        if model == 0 || !mem::read::<u8>(model, PROGRESSIVE.0).is_some_and(|b| b & PROGRESSIVE.1 != 0) {
-            g.set_vreg_f32(coef, g.vreg_f32(coef) * f);
+        Scaled::Model { coef, model } => {
+            let model = g.x(model);
+            if model == 0 || !mem::read::<u8>(model, PROGRESSIVE.0).is_some_and(|b| b & PROGRESSIVE.1 != 0) {
+                g.set_vreg_f32(coef, g.vreg_f32(coef) * f);
+            }
         }
-    } else {
-        for &reg in regs {
-            g.set_vreg_f32(reg, g.vreg_f32(reg) * f);
+        Scaled::Regs(ref regs) => {
+            for &reg in regs {
+                g.set_vreg_f32(reg, g.vreg_f32(reg) * f);
+            }
         }
     }
 }
@@ -129,11 +152,14 @@ impl Mod for Detail {
     fn start(&mut self, cx: &mut ModCx<'_>) -> Result<(), ModError> {
         cx.api.require(api::bindings::Permission::HooksUnsafe)?;
         self.refresh(cx);
-        for (name, row, regs) in SITES {
+        for (name, row, names) in SITES {
             let factor = self.factors[row].clone();
+            let what = game_sites::SiteId::by_name(name).and_then(|site| scaled(site, names));
             let handler = move |scx: &mut SiteCx<'_, '_>| {
                 let answer = scx.next();
-                apply(scx.guest(), regs, f32::from_bits(factor.load(Ordering::Relaxed)));
+                if let Some(what) = &what {
+                    apply(scx.guest(), what, f32::from_bits(factor.load(Ordering::Relaxed)));
+                }
                 answer
             };
             let _ = cx.api.site_handler(name, 0, Arc::new(handler))?;
@@ -162,6 +188,17 @@ api::native_mod!(Detail::default(), keys: [
     "lod_distance", "foliage_distance", "ground_detail_distance", "view_distance_preset", "bloom_resolution", "fog_resolution_limit"
 ]);
 #[test]
+fn each_site_names_what_it_scales() {
+    // (every name is one of its site's arguments, and the ground detail's fields are its row's: 1.1.1's offsets)
+    for (name, _, names) in SITES {
+        let site = game_sites::SiteId::by_name(name).unwrap_or_else(|| panic!("{name}"));
+        assert!(scaled(site, names).is_some(), "{name}");
+    }
+    let ground = game_sites::SiteId::by_name("foliage.groundDetail").unwrap();
+    assert!(matches!(scaled(ground, &[]), Some(Scaled::Fade(0x16c, 0x2b0))));
+}
+
+#[test]
 fn ground_keeps_fade_shape() {
     assert_eq!(ground(35., 125., 4.), Some((140., 2000.)));
     assert_eq!(ground(0., 125., 4.), None);
@@ -183,15 +220,22 @@ fn a_progressive_tree_reads_the_games_own_model_lod_coefficient() {
     let (stores, reads) = (rows(true), rows(false));
     assert!(!stores.is_empty() || !reads.is_empty(), "no model-detail site");
     // (the guest as a site sees it: every x register the model, every s register the coefficient)
-    let at = |regs: &[usize], coef: f32| {
+    let at = |name: &str, names: &[&str], coef: f32| {
+        let site = game_sites::SiteId::by_name(name).unwrap_or_else(|| panic!("{name}"));
+        let what = scaled(site, names).unwrap_or_else(|| panic!("{name}"));
+        let coef_reg = match what {
+            Scaled::Model { coef, .. } => coef,
+            Scaled::Regs(ref regs) => regs[0],
+            Scaled::Fade(_, _) => panic!("{name}"),
+        };
         let mut raw = guest::Ctx::zeroed();
         raw.x.fill(model);
         let mut g = GuestCtx::new(&mut raw);
         for v in 0..32 {
             g.set_vreg_f32(v, coef);
         }
-        apply(&mut g, regs, 2.0);
-        g.vreg_f32(regs[0])
+        apply(&mut g, &what, 2.0);
+        g.vreg_f32(coef_reg)
     };
     // (bit 0 alone: the byte's other bits don't exempt a model)
     for (flags, want) in [(0_u8, 2.0_f32), (1, 1.0), (2, 2.0), (3, 1.0)] {
@@ -201,13 +245,13 @@ fn a_progressive_tree_reads_the_games_own_model_lod_coefficient() {
         let stored: Vec<(&str, f32)> = if stores.is_empty() {
             vec![("the game's store", 1.0)]
         } else {
-            stores.iter().map(|s| (s.0, at(s.2, 1.0))).collect()
+            stores.iter().map(|s| (s.0, at(s.0, s.2, 1.0))).collect()
         };
         for (store, coef) in stored {
             let read: Vec<(&str, f32)> = if reads.is_empty() {
                 vec![("the stored value", coef)]
             } else {
-                reads.iter().map(|r| (r.0, at(r.2, coef))).collect()
+                reads.iter().map(|r| (r.0, at(r.0, r.2, coef))).collect()
             };
             for (site, value) in read {
                 assert_eq!(
@@ -221,19 +265,14 @@ fn a_progressive_tree_reads_the_games_own_model_lod_coefficient() {
 
 #[test]
 fn each_model_read_site_names_the_registers_its_table_entry_uses() {
-    // (the handler finds the coefficient and the model by the registers in SITES: the site's args must say the same)
-    let table = include_str!("../sites.toml");
     let mut reads = 0;
-    for (name, _, regs) in SITES {
-        let &[coef, model] = regs else { continue };
-        if model < MODEL {
+    for (name, _, names) in SITES {
+        if names != ["coef", "model"] {
             continue;
         }
         reads += 1;
-        let site = table.split("[[site]]").find(|s| s.contains(&format!("name = \"{name}\""))).expect(name);
-        let args = site.lines().find(|l| l.starts_with("args = ")).expect(name);
-        let want = format!("args = [\"x{}:ptr:model\", \"s{coef}:f32:coef\"]", model - MODEL);
-        assert_eq!(args, want, "{name}");
+        let site = game_sites::SiteId::by_name(name).expect(name);
+        assert!(matches!(scaled(site, names), Some(Scaled::Model { .. })), "{name}");
     }
     assert_eq!(reads, 8, "the eight places a model reads the coefficient");
 }

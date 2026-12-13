@@ -255,14 +255,15 @@ mod tests {
     /// The sun's chain, and `view` with `n` cascades on `g`'s splits (overlaps a metre each).
     fn scene(view: u64, g: &[f32]) -> usize {
         fake::reset();
-        fake::map(layout::SCENE_SLOT & !0xfff, 0x1000);
+        game_core::locations::fake::shipped();
+        fake::map(layout::scene_slot() & !0xfff, 0x1000);
         fake::map(SCENE, 0x8000);
-        fake::write_u64(layout::SCENE_SLOT, SCENE);
-        fake::write_u64(SCENE, layout::SCENE_VTABLE);
+        fake::write_u64(layout::scene_slot(), SCENE);
+        fake::write_u64(SCENE, layout::scene_vtable());
         fake::write_u64(SCENE + layout::SCENE_RENDERER.offset(), RENDERER);
-        fake::write_u64(RENDERER, layout::RENDERER_VTABLE);
+        fake::write_u64(RENDERER, layout::renderer_vtable());
         fake::write_u64(RENDERER + layout::RENDERER_SUN.offset(), SUN);
-        fake::write_u64(SUN, layout::SUN_SHADOW_VTABLE);
+        fake::write_u64(SUN, layout::sun_shadow_vtable());
         fake::write_u64(SUN + layout::SUN_STATE.offset(), STATE);
         fake::write_u64(STATE + layout::STATE_VIEW.offset(), VIEW);
         let n = g.len() - 1;

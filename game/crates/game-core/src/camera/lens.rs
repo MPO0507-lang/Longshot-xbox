@@ -91,7 +91,7 @@ pub fn compose(factors: impl IntoIterator<Item = f64>) -> f32 {
 pub fn is_gameplay_camera(camera: u64) -> bool {
     let Some(views) = layout::CAMERA_VIEWS.read_ptr(camera) else { return false };
     let Some(view) = layout::VIEWS_FIRST.read_ptr(views) else { return false };
-    if mem::read::<u64>(view, 0) != Some(layout::LOOK_AT_CAMERA_VTABLE) {
+    if mem::read::<u64>(view, 0) != Some(layout::look_at_camera_vtable()) {
         return false;
     }
     if main_camera_view() != Some(view) {
@@ -103,7 +103,7 @@ pub fn is_gameplay_camera(camera: u64) -> bool {
 /// The view CameraMgr's first camera builds, `None` when there is no manager or no camera.
 #[must_use]
 pub fn main_camera_view() -> Option<u64> {
-    let holder = mem::read_ptr(layout::CAMERA_MGR_HOLDER, 0)?;
+    let holder = mem::read_ptr(layout::camera_mgr_holder(), 0)?;
     let manager = mem::read_ptr(holder, 0)?;
     if layout::CAMERA_MGR_COUNT.read(manager)? == 0 {
         return None;
@@ -258,17 +258,18 @@ mod tests {
     pub(crate) fn world() -> World {
         fake::reset();
         locations::reset();
+        crate::locations::fake::shipped();
         locations::set(Location::state_eventMgr, EVENT_MGR_HOLDER);
         let heap = 0x9000_0000;
         fake::map(heap, 0x1000);
-        fake::map(layout::CAMERA_MGR_HOLDER, 8);
+        fake::map(layout::camera_mgr_holder(), 8);
         fake::map(EVENT_MGR_HOLDER, 8);
         let (camera, views, view, mgr, cameras, zero, holder, events) =
             (heap, heap + 0x100, heap + 0x200, heap + 0x300, heap + 0x400, heap + 0x500, heap + 0x800, heap + 0x900);
         fake::write_u64(camera + layout::CAMERA_VIEWS.offset(), views);
         fake::write_u64(views + layout::VIEWS_FIRST.offset(), view);
-        fake::write_u64(view, layout::LOOK_AT_CAMERA_VTABLE);
-        fake::write_u64(layout::CAMERA_MGR_HOLDER, holder);
+        fake::write_u64(view, layout::look_at_camera_vtable());
+        fake::write_u64(layout::camera_mgr_holder(), holder);
         fake::write_u64(holder, mgr);
         fake::write_u32(mgr + layout::CAMERA_MGR_COUNT.offset(), 1);
         fake::write_u64(mgr + layout::CAMERA_MGR_CAMERAS.offset(), cameras);
@@ -420,7 +421,7 @@ mod tests {
             (w.view, 0),
             (w.camera + layout::CAMERA_VIEWS.offset(), 0),
             (w.views + layout::VIEWS_FIRST.offset(), 0),
-            (layout::CAMERA_MGR_HOLDER, 0),
+            (layout::camera_mgr_holder(), 0),
             (w.holder, 0),
             (w.mgr + layout::CAMERA_MGR_CAMERAS.offset(), 0),
             (w.cameras, 0), // (a null first camera)

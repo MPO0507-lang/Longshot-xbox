@@ -145,13 +145,18 @@ pub fn frame_cap() -> Option<u32> {
     Some(FRAME_CAP.load(Ordering::Relaxed)).filter(|&c| c != 0)
 }
 
-/// The return address [`clock_read`] looks for (the host compares it inline and calls only there).
-pub const CLOCK_READ_LR: u64 = layout::GRAPHICS_MODULE_CLOCK_READ_RETURN;
+/// The return address [`clock_read`] looks for (the host compares it inline and calls only there): 0 in a build that
+/// names no graphics module frame end (no return address is 0).
+#[must_use]
+pub fn clock_read_lr() -> u64 {
+    let f = crate::locations::Location::video_graphicsFrameEnd.addr();
+    if f == 0 { 0 } else { f + layout::GRAPHICS_MODULE_CLOCK_READ_OFFSET }
+}
 
 /// The host's `GetSystemTick` was called (host/hos_thread.c): when the call returns to the graphics module's frame-end
 /// clock read, `x19` is the module, which the real-time step and the counters read.
 pub fn clock_read(lr: u64, x19: u64) {
-    if lr == CLOCK_READ_LR {
+    if lr != 0 && lr == clock_read_lr() {
         GRAPHICS_MODULE.store(x19, Ordering::Relaxed);
     }
 }
@@ -600,11 +605,12 @@ fn whole_into(g: &mut GuestCtx<'_>, dest: usize, key: u64) {
     g.set_w(dest, whole);
 }
 
-/// `frame.wholePickup`: `x12`, the pick-up indicator's step.
+/// `frame.wholePickup`: `step`, the pick-up indicator's step (w12 in 1.1.1, w11 in 1.0.0).
 pub(crate) fn on_frame_whole_pickup(cx: &mut SiteCx<'_, '_>) -> i32 {
+    let Some(step) = cx.site().reg("step") else { return 0 };
     let g = cx.guest();
     let key = g.x(19).wrapping_add(layout::PICKUP_SHOWN);
-    whole_into(g, 12, key);
+    whole_into(g, step, key);
     0
 }
 

@@ -3,7 +3,9 @@
 use crate::mem::Field;
 
 /// The camera manager's holder (host/hos_main.c `game_gameplay_view`).
-pub const CAMERAS_SLOT: u64 = 0x84ca_6bc0;
+pub fn cameras_slot() -> u64 {
+    crate::locations::Location::camera_managerHolder.addr()
+}
 /// The camera manager: how many cameras.
 pub const CAMERAS_COUNT: Field<u32> = Field::new(32);
 /// ... the cameras' list (its first is the gameplay camera).
@@ -11,7 +13,9 @@ pub const CAMERAS_LIST: Field<u64> = Field::new(40);
 /// A camera's view.
 pub const CAMERA_VIEW: Field<u64> = Field::new(120);
 /// A camera's view's vtable (`hos_game_free_view`): its first word.
-pub const VIEW_VTABLE: u64 = 0x84c1_8a88;
+pub fn view_vtable() -> u64 {
+    crate::locations::Location::camera_lookAtClass.addr()
+}
 /// A view's eye, three doubles.
 pub const VIEW_EYE: u64 = 96;
 /// A view's point looked at, three doubles.

@@ -423,7 +423,7 @@ pub fn copy_check(c: &GameCopy) -> DoctorCheck {
             "game_copy",
             "fail",
             format!("{}: {text}", path.display()),
-            "Dump the supported version of the game (`longshot-builder check --game <file>` says which one you have).",
+            "Dump a supported version of the game (`longshot-builder check --game <file>` says which one you have).",
         ),
     }
 }

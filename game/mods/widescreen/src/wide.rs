@@ -1013,19 +1013,24 @@ pub fn draw_piece(caller: &mut impl Caller, drawer: u64, with: u64, packed: [u64
 /// Whether a screen of `vtable` is one of the gameplay HUD's (hidden by the HUD toggle).
 #[must_use]
 pub fn is_gameplay_hud_screen(vtable: u64) -> bool {
-    layout::GAMEPLAY_HUD_VTABLES.contains(&vtable)
+    is_class_of(&layout::GAMEPLAY_HUD_CLASSES, vtable)
+}
+
+/// Whether `vtable` is one of `classes` in this build (a class the build does not name is none).
+fn is_class_of(classes: &[Location], vtable: u64) -> bool {
+    vtable != 0 && classes.iter().any(|c| c.addr() == vtable)
 }
 
 /// Whether a screen's vtable is one a mod's `hideGameHud` hides besides the minimap (the text boxes, the ocarina).
 #[must_use]
 pub fn is_mod_hidden_screen(vtable: u64) -> bool {
-    layout::MOD_HIDDEN_VTABLES.contains(&vtable)
+    is_class_of(&layout::MOD_HIDDEN_CLASSES, vtable)
 }
 
 /// Whether a screen's vtable is one a mod's `hideGameHud` hides while a conversation has the 2D layer let go.
 #[must_use]
 pub fn is_conversation_hidden_screen(vtable: u64) -> bool {
-    layout::CONVERSATION_HIDDEN_VTABLES.contains(&vtable)
+    is_class_of(&layout::CONVERSATION_HIDDEN_CLASSES, vtable)
 }
 
 /// Whether `screen` is UIMapMenuScreen, which runs both maps (`game_core::map`'s).
@@ -1075,14 +1080,14 @@ pub fn restore_projection(screen: u64, saved: [u32; 4]) {
 ///
 /// On the game's thread that draws (a site's context): the record is on that thread's stack.
 pub fn pack_picture(caller: &mut impl Caller, record: u64, a: u64, b: u64, out: u64) -> Result<(), GameCallError> {
-    let f = call::fixed(layout::BG_PACK, "the picture record's pack (f_8154f1c0)")?;
+    let f = call::func(Location::hud_backgroundPack)?;
     caller.call_with(f, CallOpts { x8: Some(out), ..CallOpts::default() }, &[record, a, b])?;
     Ok(())
 }
 
 /// f_81550720(drawer, with): draws the drawer with the constants it keeps (at its +0x48).
 pub fn draw_picture(caller: &mut impl Caller, drawer: u64, with: u64) -> Result<(), GameCallError> {
-    let f = call::fixed(layout::BG_DRAW, "the picture's draw (f_81550720)")?;
+    let f = call::func(Location::hud_backgroundDraw)?;
     caller.call(f, &[drawer, with])?;
     Ok(())
 }
@@ -1090,7 +1095,7 @@ pub fn draw_picture(caller: &mut impl Caller, drawer: u64, with: u64) -> Result<
 /// Whether this build has the picture's draw (the pieces are drawn only then).
 #[must_use]
 pub fn has_draw_picture() -> bool {
-    layout::BG_DRAW.exists()
+    Location::hud_backgroundDraw.func().is_some()
 }
 
 #[cfg(test)]
@@ -1143,6 +1148,7 @@ mod tests {
     #[test]
     fn a_ratio_of_16_9_becomes_the_pictures() {
         fake::reset();
+        game_core::locations::fake::shipped();
         fake::map(0x9000_0000, 0x100);
         let mut raw = guest::Ctx::zeroed();
         raw.x[0] = 0x9000_0000;
@@ -1187,6 +1193,7 @@ mod tests {
     fn movie_viewport_filled(margin: f32, ratio: f32, fill: bool) -> [f32; 4] {
         const FRAME: u64 = 0x9000_0100;
         fake::reset();
+        game_core::locations::fake::shipped();
         fake::map(0x9000_0000, 0x1000);
         let vp = FRAME - layout::MOVIE_VIEWPORT_BELOW;
         for (k, v) in [0.0f32, 0.0, 1920.0, 1080.0].into_iter().enumerate() {
@@ -1247,6 +1254,7 @@ mod tests {
     #[test]
     fn a_pane_is_its_layouts_while_it_is_in_its_array() {
         fake::reset();
+        game_core::locations::fake::shipped();
         let (lay, panes, res, names) = (0x9000_0000u64, 0x9000_1000u64, 0x9000_0400u64, 0x9000_0500u64);
         fake::map(lay, 0x2000);
         fake::write_u64(lay + layout::LAYOUT_PANES.offset(), panes);
@@ -1275,6 +1283,7 @@ mod tests {
     #[test]
     fn item_prompt_belongs_to_the_current_native_text_box() {
         fake::reset();
+        game_core::locations::fake::shipped();
         let base = 0x9000_0000u64;
         fake::map(base, 0x1000);
         let [pane, res, names, layout_name, pane_name, link, box_] =
@@ -1309,6 +1318,7 @@ mod tests {
     #[test]
     fn a_piece_takes_its_part_of_the_texture() {
         fake::reset();
+        game_core::locations::fake::shipped();
         let rec = 0x9000_0000u64;
         fake::map(rec, 0x800);
         let o = PictureRecord {

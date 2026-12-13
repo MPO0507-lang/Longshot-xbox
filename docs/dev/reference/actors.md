@@ -4,7 +4,8 @@ How `longshot/actors` and the actor parts of `longshot/rules` work inside the ga
 actors, what it reads of them, how a mod's writes, lit bombs, answers, attachments and spawns reach the game, and
 where the damage, life and scale rules apply. What a mod sees is in the modding docs:
 [Actors](../../modding/actors.md) and [Rules](../../modding/rules.md). Everything here was
-read from the lifted code of one game build (e0f3ccfa); each feature is offered only where its locations resolve.
+read from the lifted code of one game build (e0f3ccfa) and checked against 1.0.0's (33fa6c2c), whose functions read
+the same offsets; each feature is offered only where its locations resolve.
 
 | What | Where |
 |---|---|

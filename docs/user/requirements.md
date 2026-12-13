@@ -17,7 +17,8 @@ also runs below them.
 
 ## Your copy of the game
 
-Version **v131072** (build `e0f3ccfa`), as a `.nup` or `.nx` file, or as a folder with its `romfs` and `exefs`
+Version **1.1.1** (update v131072, build `e0f3ccfa`) or **1.0.0** (the game without its update, build `33fa6c2c`), as a
+`.nup` or `.nx` file, or as a folder with its `romfs` and `exefs`
 folders. Other versions aren't supported; the launcher checks your files before it builds. Keep them where they are afterwards: the game reads from
 them.
 

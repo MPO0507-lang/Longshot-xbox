@@ -20,6 +20,7 @@ args = ["x19:ptr:shadow", "w23:u32:size"]
 signature_offset = 0x680
 signature = "121d7117 d343fee8 aa1703e9 b35d7109 f9007269"   # (and w23, w8, #~7; lsr x8, x23, #3; mov x9, x23; bfi x9, x8, #35, #29; str x9, [x19, #0xe0])
 builds.e0f3ccfa = { fn = "f_80492370", offset = 0x680 }
+builds.33fa6c2c = { fn = "f_8044e6e0", offset = 0x680 }
 
 # The sun's cascade splits moved (mods/shadows, issue 2274).
 [[site]]
@@ -37,6 +38,7 @@ args = ["x19:ptr:view"]
 signature_offset = 0x20
 signature = "b9425008 b9438809 aa0003f3 7100051f"   # (ldr w8, [x0, #0x250]; ldr w9, [x0, #0x388]; mov x19, x0; cmp w8, #1)
 builds.e0f3ccfa = { fn = "f_80732f40", offset = 0x28 }
+builds.33fa6c2c = { fn = "f_801dee00", offset = 0x28 }
 
 # Steady sun shadows near Link (mods/shadows).
 [[site]]
@@ -59,6 +61,11 @@ fn = "f_80733120"
 signature_offset = 0x68
 signature = "94000000/fc000000 1e204120 1e204101 91020260"   # (bl *; fmov s0, s9; fmov s1, s8; add x0, x19, #0x80)
 point = { call = "f_80733620", shift = 1 }   # (+0x6c: the instruction after the call to the basis builder, at +0x68)
+[site.builds.33fa6c2c]
+fn = "f_801defe0"
+signature_offset = 0x68
+signature = "94000000/fc000000 1e204120 1e204101 91020260"
+point = { call = "f_801df4e0", shift = 1 }
 
 [[site]]
 name = "shadow.fitBox"
@@ -75,3 +82,4 @@ guards = [
     { offset = 0x121c, signature = "39585289 17fffc3f" },  # (ldrb w9, [x20, #0x614]; b +0x31c: back to the ldp)
 ]
 builds.e0f3ccfa = { fn = "f_80733be0", offset = 0x31c }
+builds.33fa6c2c = { fn = "f_801dfaa0", offset = 0x31c, guards = [{ offset = 0x314, signature = "54007860" }, { offset = 0x1220, signature = "39585289 17fffc3e" }] }

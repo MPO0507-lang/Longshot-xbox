@@ -1,5 +1,5 @@
 //! The layout the menus' mouse reads: the menu screens and their buttons, the pause menu's panes, Key Items' page, the
-//! map page's floors, and the functions of the game's it calls (all of build e0f3ccfa).
+//! map page's floors, and the functions of the game's it calls (the screens' vtables and the functions by their named locations; the fields are the same in each build).
 
 use guest::GameFn;
 
@@ -8,24 +8,40 @@ use crate::mem::Field;
 // ---- the screens, by vtable ----
 
 /// The pause menu's own screen. The panel frame also runs on the Map and the other panel pages.
-pub const PAUSE_SCREEN_VTABLE: u64 = 0x84c0_baa8;
+pub fn pause_screen_vtable() -> u64 {
+    crate::locations::Location::saves_pauseMenuVtable.addr()
+}
 /// The screens that stop Sprint.
-pub const SPRINT_MENU_VTABLES: [u64; 4] = [PAUSE_SCREEN_VTABLE, PANEL_FRAME_VTABLE, KEY_ITEMS_VTABLE, THREADS_VTABLE];
+pub fn sprint_menu_vtables() -> [u64; 4] {
+    [pause_screen_vtable(), panel_frame_vtable(), key_items_vtable(), threads_vtable()]
+}
 /// The R button's item choice (N_SlideList_00: a carousel of the items in a row, shown while R is held in play).
-pub const ITEM_CHOICE_VTABLE: u64 = 0x84c0_d430;
+pub fn item_choice_vtable() -> u64 {
+    crate::locations::Location::menus_itemChoiceClass.addr()
+}
 /// The panel's frame (Key Items, Threads of Time and the Map; it runs under the pause menu too): the Map page has no
 /// screen of its own, so the frame running alone is the Map page.
-pub const PANEL_FRAME_VTABLE: u64 = 0x84c0_8aa0;
+pub fn panel_frame_vtable() -> u64 {
+    crate::locations::Location::saves_pauseOverlayVtable.addr()
+}
 /// Key Items' screen (the panel's page 0), running only while it is shown.
-pub const KEY_ITEMS_VTABLE: u64 = 0x84c0_7798;
+pub fn key_items_vtable() -> u64 {
+    crate::locations::Location::menus_keyItemsClass.addr()
+}
 /// Threads of Time's screen (page 1; its list of threads: N_SlideList_00, the framework's buttons).
-pub const THREADS_VTABLE: u64 = 0x84c0_4a18;
+pub fn threads_vtable() -> u64 {
+    crate::locations::Location::menus_threadsClass.addr()
+}
 /// The game's HUD screen (the songs' icons, its 30 Pa_MelodyIcon_00; it runs through the play): it holds the map
 /// page's floors.
-pub const HUD_SCREEN_VTABLE: u64 = 0x84c0_8300;
+pub fn hud_screen_vtable() -> u64 {
+    crate::locations::Location::minimap_class.addr()
+}
 /// The title's screen: it updates on the title screen and the file select, and not in the opening movie, a load, play or
 /// the pause menu.
-pub const TITLE_SCREEN_VTABLE: u64 = 0x84c1_06e8;
+pub fn title_screen_vtable() -> u64 {
+    crate::locations::Location::menus_titleScreenClass.addr()
+}
 
 // ---- a screen ----
 
@@ -111,13 +127,19 @@ pub const PANE_Y: Field<f32> = Field::new(0x50);
 // ---- the overlays' prompts (their button guides: a key icon and a label, bottom right)
 
 /// The system screens' overlay (`SystemOverlay_00`: Save, Load, Options ...).
-pub const SYSTEM_OVERLAY_VTABLE: u64 = 0x84c0_f4a0;
+pub fn system_overlay_vtable() -> u64 {
+    crate::locations::Location::saves_overlayVtable.addr()
+}
 /// ... its guides shown (i32) and its guide panes (a pointer to them).
 pub const SYSTEM_OVERLAY_GUIDES: (u64, u64) = (0x2b8, 0x2c0);
 /// The pause menu's overlay (`MenuOverlay_00`).
-pub const PAUSE_OVERLAY_VTABLE: u64 = 0x84c0_8aa0;
+pub fn pause_overlay_vtable() -> u64 {
+    crate::locations::Location::saves_pauseOverlayVtable.addr()
+}
 /// The pause menu's body (`PlusMenu_00`).
-pub const PAUSE_BODY_VTABLE: u64 = PAUSE_SCREEN_VTABLE;
+pub fn pause_body_vtable() -> u64 {
+    pause_screen_vtable()
+}
 /// The screen canvas's two 4x4 projection matrices, the second flipping the Y axis.
 pub const SCREEN_PROJECTION: u64 = 0x1b8 + 8;
 /// The embedded pane table of the screen's layout (`MenuOverlay_00` for the header, `PlusMenu_00` for the body).
@@ -172,7 +194,9 @@ pub const BOX2_CENTRE: u64 = 0xfc;
 // ---- Key Items' items ----
 
 /// The item database's holder.
-pub const ITEM_DB_SLOT: u64 = 0x84c9_e0d0;
+pub fn item_db_slot() -> u64 {
+    crate::locations::Location::items_pouch.addr()
+}
 /// An item list: its count.
 pub const ITEM_LIST_COUNT: Field<i32> = Field::new(8);
 /// ... its entries.
@@ -183,23 +207,41 @@ pub const ITEM_LISTS: [u64; 2] = [4, 3];
 // ---- the game's functions ----
 
 /// The focus setter (screen, button, flag), as the game's screens call it (f_80795090).
-pub const FOCUS_SET: GameFn = GameFn(0x8088_ffc0);
+pub fn focus_set() -> GameFn {
+    GameFn(crate::locations::Location::menus_focusSet.addr())
+}
 /// The item database's list (db, which).
-pub const ITEM_LIST: GameFn = GameFn(0x80a8_f690);
+pub fn item_list() -> GameFn {
+    GameFn(crate::locations::Location::items_shortcutGroups.addr())
+}
 /// An entry's key, step one (f_8002a520).
-pub const ITEM_KEY_A: GameFn = GameFn(0x8002_a520);
+pub fn item_key_a() -> GameFn {
+    GameFn(crate::locations::Location::menus_itemKeyA.addr())
+}
 /// ... step two (f_80d666a0, its second argument 0).
-pub const ITEM_KEY_B: GameFn = GameFn(0x80d6_66a0);
+pub fn item_key_b() -> GameFn {
+    GameFn(crate::locations::Location::menus_itemKeyB.addr())
+}
 /// ... step three (f_8002a4c0): a string, its text first.
-pub const ITEM_KEY_C: GameFn = GameFn(0x8002_a4c0);
+pub fn item_key_c() -> GameFn {
+    GameFn(crate::locations::Location::items_shortcutName.addr())
+}
 /// An entry's pane's name (f_80a963c0: its text first).
-pub const ITEM_PANE_NAME: GameFn = GameFn(0x80a9_63c0);
+pub fn item_pane_name() -> GameFn {
+    GameFn(crate::locations::Location::menus_itemPaneName.addr())
+}
 /// The pane of a name in a layout (f_8078e2b0).
-pub const LAYOUT_PANE: GameFn = GameFn(0x8078_e2b0);
+pub fn layout_pane() -> GameFn {
+    GameFn(crate::locations::Location::menus_layoutPane.addr())
+}
 /// A pane's position (f_8078fcb0): x in s0, y in s1.
-pub const PANE_POS: GameFn = GameFn(0x8078_fcb0);
+pub fn pane_pos() -> GameFn {
+    GameFn(crate::locations::Location::menus_panePos.addr())
+}
 /// Key Items' refresh (f_833fda00: screen, its key buffer): the cursor's key and the item's name and description.
-pub const ITEM_REFRESH: GameFn = GameFn(0x833f_da00);
+pub fn item_refresh() -> GameFn {
+    GameFn(crate::locations::Location::menus_itemRefresh.addr())
+}
 
 // ---- the sites ----
 

@@ -300,6 +300,7 @@ pub(crate) fn test_start(m: Mode) -> std::sync::MutexGuard<'static, ()> {
     let g = TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     host_sys::fake::reset();
     host_sys::fake::set_switch("HOS_CLOTH_DECLINES", "1");
+    host_sys::fake::set_locations(&layout::E0F3CCFA);
     MODE.store(m as u8, Relaxed);
     stats::reset();
     declines::reset();

@@ -234,8 +234,8 @@ fn an_entry_site_with_nothing_to_do_returns_and_check_mode_runs_the_routine() {
     let mut c = Ctx::zeroed();
     // (no lifted routine: the hook stands aside)
     assert_eq!(run("cloth.bend", &mut c), 0);
-    stub_routine(crate::layout::BEND_FN);
-    stub_routine(crate::layout::PM_FN);
+    stub_routine(crate::layout::bend_fn());
+    stub_routine(crate::layout::pm_fn());
     assert_eq!(run("cloth.bend", &mut c), 1, "a count below 1: returns at once");
     assert_eq!(run("cloth.matrices", &mut c), 1, "no entry: returns at once");
     c.x[0] = 4;
@@ -258,7 +258,7 @@ fn matrix(c: [[f32; 4]; 4]) -> Vec<u8> {
 #[test]
 fn prepare_matrices_writes_the_kernels_output_and_hands_back_its_columns() {
     let _g = test_start(Mode::On);
-    stub_routine(crate::layout::PM_FN);
+    stub_routine(crate::layout::pm_fn());
     let m = matrix([[1.0, 0.5, 0.0, 0.0], [0.0, 2.0, 0.0, 0.0], [0.25, 0.0, 1.0, 0.0], [3.0, 4.0, 5.0, 1.0]]);
     let b = matrix([[0.5, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 2.0, 0.0], [1.0, 1.0, 1.0, 1.0]]);
     let e = matrix([[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 1.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.5, 0.5, 0.5, 1.0]]);
@@ -305,8 +305,8 @@ fn prepare_matrices_writes_the_kernels_output_and_hands_back_its_columns() {
 #[test]
 fn the_loops_answered_whole_hand_back_what_the_rest_reads() {
     let _g = test_start(Mode::On);
-    fake::map(crate::layout::TABLE_PTR & !0xfff, 0x1000);
-    fake::write_u64(crate::layout::TABLE_PTR, OBJ + 0x800);
+    fake::map(crate::layout::table_ptr() & !0xfff, 0x1000);
+    fake::write_u64(crate::layout::table_ptr(), OBJ + 0x800);
     fake::map(OBJ, 0x1000);
     fake::write(OBJ + 0x800 + 0x250, &f32s(&[1.0, 2.0, 3.0, 4.0]));
     fake::write_u64(OBJ + 0x18, OBJ + 0x400); // (the particle data)

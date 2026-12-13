@@ -468,6 +468,16 @@ static int host_screen_size(int *width, int *height) {
 /* (MkwVkHost.output_picture) the picture the run started with: the Handheld profile's 1536 x 864; else the widescreen
    picture hos_main.c made, or the Output resolution's size (the game's own, none chosen, 2048 x 1152) widened here where
    it made none: not run yet (--prepare-shaders), or the picture is 16:9 and this leaves it so. */
+/* MkwVkHost.game_location: a named location of the game build's by its name (hos_locations_resolved, game_host.h), 0
+   when the build names none */
+static uint64_t host_game_location(const char *name) {
+    const uint64_t *at = NULL;
+    const char *const *names = hos_locations_resolved(&at);
+    for (size_t i = 0; name && names && at && names[i]; ++i)
+        if (!strcmp(names[i], name)) return at[i];
+    return 0;
+}
+
 static void host_output_picture(uint32_t *width, uint32_t *height) {
     extern volatile uint64_t hos_wide_out;
     int hos_output_chosen(void);   /* nn_applet.c */
@@ -805,6 +815,7 @@ static const MkwVkHost vk_host = {
     .ui_hits = hos_display_ui_hits,   /* (version 100, longshot: a click over a UI window is the UI's, the same files) */
     .nvn_program_bound = nvn_program_bound,   /* (version 103, longshot: a released program's code kept while a recording binds it) */
     .nvn_gpu_snapshot = nvn_gpu_snapshot,   /* (version 103, longshot: and read by a copy that holds the mapping, commits nothing) */
+    .game_location = host_game_location,   /* (version 105, longshot: a named location of the build's, by its name) */
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */
