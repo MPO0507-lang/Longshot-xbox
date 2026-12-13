@@ -269,8 +269,20 @@ static int fixture_main(int argc, char** argv) {
     g_probe_release = false;
     // Hold the first cache reader in the OS probe, then advance the clock past the old throttle deadline.
     // The other 15 readers must not begin another probe while the first one owns it.
-    std::thread owner([] { (void)programs_start_over(); });
-    while (!g_probe_entered.load()) std::this_thread::yield();
+    std::atomic<bool> owner_returned{false};
+    std::thread owner([&] {
+        (void)programs_start_over();
+        owner_returned = true;
+    });
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (!g_probe_entered.load() && !owner_returned.load() && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::yield();
+    if (!g_probe_entered.load()) {
+        // A missing probe must fail the fixture instead of leaving it waiting for a thread that already returned.
+        NEED(owner_returned.load(), "timed out waiting for the first cache reader's RAM probe");
+        owner.join();
+        NEED(false, "first cache reader returned without making a RAM probe");
+    }
     g_clock_ns += 250000000;
     std::vector<std::thread> readers;
     for (unsigned i = 1; i < 16; ++i) readers.emplace_back([] { (void)programs_start_over(); });
