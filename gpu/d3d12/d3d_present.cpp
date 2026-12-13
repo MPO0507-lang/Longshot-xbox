@@ -589,6 +589,7 @@ void present(const nvn_tex* t, const int crop[4]) {
         rec::settle();
         pipes_remade(number);   // (here, with no list open: what drew with the pipelines put out of use ends at or before gpu)
         pipes_let_go(number);   // (as the remade: the unused pipelines' pso released once the GPU passes what drew with them)
+        programs_released_drop();   // (the freed programs' code no recording binds any more)
         ui_sent(gpu);   // (what the overlays let go before: released once the GPU passed it)
         xell_submitted();   // (XeLL: the frame's last list sent)
         // (here, before replay_mu is let go for the present itself: the values retire in the order they are queued, and a

@@ -79,6 +79,8 @@ CsLayout cs_layout(const State& s) {
         l = cs_layout_of(c);
         break;
     }
+    // (released before this or meanwhile: its memory may hold anything)
+    if (uint8_t ctl[0xb8]; kept_control(s.prog.serial, 5, ctl, sizeof ctl) > 0) l = cs_layout_of(ctl + 0x58);
     if (by_serial.size() > 4096) by_serial.clear();
     by_serial[s.prog.serial] = l;
     last_serial = s.prog.serial, last = l, have_last = true;

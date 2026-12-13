@@ -1461,4 +1461,12 @@ void sampler_registration(int id, const nvn_samp_par* p) {
     held.push_back(h);
 }
 
+void programs_released_drop() {
+    programs_kept_drop([](uint64_t serial) {
+        for (const auto& [key, q] : queues)
+            if (q.s.has_prog && q.s.prog.serial == serial) return true;
+        return false;
+    });
+}
+
 }  // namespace d3d

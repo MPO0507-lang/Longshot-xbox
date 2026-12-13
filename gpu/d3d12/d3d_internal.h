@@ -535,7 +535,13 @@ uint32_t driver_bank_word(const State& s, int bank, int stage, uint32_t offset);
 void driver_bank_fill(const State& s, int bank, int stage, uint8_t* d, uint32_t n);
 
 // ---- d3d_shader.cpp (d3d_shader.h has the rest; it needs Eden's headers first) ----
-void program_released(const nvn_prog* p);   // (any thread) the game freed a program: its translations go
+void program_released(const nvn_prog* p);   // (any thread) the game freed a program: its code goes, or is kept while a recording binds it
+void programs_released_drop();              // (d3d_replay.cpp, replay_mu, at each present) the code kept so that nothing binds now
+/// (replay_mu, at each present) The released programs' kept code let go once no live recording binds it nor, by `bound`, a queue's
+/// state
+void programs_kept_drop(bool (*bound)(uint64_t serial));
+/// The first n bytes of a kept program's control section of that stage: 1 read, 0 it has none, -1 the program is not kept
+int kept_control(uint64_t serial, uint16_t stage, uint8_t* ctl, size_t n);
 
 // ---- d3d_memory.cpp: the game's memory pools as the GPU sees them ----
 uint64_t pool_start(uint64_t gpu);   // the start of the memory pool gpu is in (0: none)

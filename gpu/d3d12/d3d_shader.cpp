@@ -166,13 +166,16 @@ Code parse_code(const uint8_t* ctl, const std::vector<uint8_t>& area) {
     return c;
 }
 
-Code read_code(const nvn_stage_data& sd) {
-    uint8_t ctl[kControlSize];
+/// A stage's bytes, its control section and its code area, by `read`: MkwVkHost's gpu_read, or its nvn_gpu_snapshot at a release
+struct StageBytes {
+    uint8_t control[kControlSize];
+    std::vector<uint8_t> area;
+};
+bool read_stage_bytes(const nvn_stage_data& sd, StageBytes& b, int (*read)(uint64_t gpu, void* dst, uint64_t n)) {
     uint32_t end = 0;
-    if (!sd.control || !sd.data || !host->gpu_read(sd.control, ctl, sizeof ctl) || !control_end(ctl, &end)) return Code{};
-    std::vector<uint8_t> area(end);
-    if (!host->gpu_read(sd.data, area.data(), end)) return Code{};
-    return parse_code(ctl, area);
+    if (!sd.control || !sd.data || !read(sd.control, b.control, sizeof b.control) || !control_end(b.control, &end)) return false;
+    b.area.resize(end);
+    return read(sd.data, b.area.data(), end) != 0;
 }
 
 const Shader::ProgramHeader& header_of(const Code& c) { return *reinterpret_cast<const Shader::ProgramHeader*>(c.sph); }
@@ -956,6 +959,14 @@ bool dxil_binds_given(Stage& st, std::string& why) {
 std::mutex shader_mu;
 std::unordered_map<uint64_t, std::vector<Code>> codes;                          // by program serial
 std::unordered_map<uint64_t, std::vector<std::unique_ptr<Program>>> programs;   // by key
+/// (shader_mu, then kept_mu, to change it; either to read it: cs_layout asks with shader_mu held or not) A released program's
+/// code while a recording or a queue's state may bind it, as the Vulkan back end keeps it
+/// (gpu/vk/vk_shader.cpp Kept): by serial, the bytes its stages had at the release. A recording made before the release and
+/// replayed after it draws with them, or with the code the draws before the release made: never with the program's memory, which
+/// the game may have written or given back since. Let go at a present once nothing binds it (programs_kept_drop)
+std::unordered_map<uint64_t, std::vector<StageBytes>> kept;
+std::mutex kept_mu;
+std::atomic<size_t> kept_n{0};   // (kept's size, for the askers that need no lock while there is none)
 
 // doc: docs/d3d12.md#35-signing-and-the-cache
 // (shader_mu) A key's variants read from the program cache on a worker (cache_read), as a translation's back half is made
@@ -1063,9 +1074,13 @@ Stage search_stage(const Stage& t) {
 
 const std::vector<Code>& codes_of(const State& s) {
     auto& v = codes[s.prog.serial];
-    if (v.empty())
-        for (uint32_t i = 0; i < s.prog.nstage && i < 6; i++) {
-            Code c = read_code(s.prog.sd[i]);
+    if (v.empty()) {
+        const auto k = kept.find(s.prog.serial);
+        std::vector<StageBytes> live;
+        for (uint32_t i = 0; k == kept.end() && i < s.prog.nstage && i < 6; i++)
+            if (StageBytes b; read_stage_bytes(s.prog.sd[i], b, host->gpu_read)) live.push_back(std::move(b));
+        for (const StageBytes& b : k == kept.end() ? live : k->second) {
+            Code c = parse_code(b.control, b.area);
             if (!c.ok && !c.why.empty()) {
                 static std::atomic<int> told{0};
                 if (told++ < 40) logf("d3d12: shaders: a stage (NVN stage %d) of program %llx: %s", c.stage,
@@ -1073,6 +1088,7 @@ const std::vector<Code>& codes_of(const State& s) {
             }
             if (c.ok) v.push_back(std::move(c));
         }
+    }
     return v;
 }
 
@@ -2764,8 +2780,48 @@ void program_wait(const Program& p) {
 
 void program_released(const nvn_prog* p) {
     if (!p) return;
-    std::lock_guard<std::mutex> lk(shader_mu);
-    codes.erase(p->serial);
+    std::lock_guard<std::mutex> lk(shader_mu);   // (a read of its memory under way ends first)
+    if (kept.count(p->serial)) return;   // (released again: the first release's bytes)
+    if (!host->nvn_program_bound || !host->nvn_program_bound(p->serial)) {
+        codes.erase(p->serial);
+        return;
+    }
+    // (its code made before the release stays; the bytes too, for its compute layout, and for the stages no draw asked for yet)
+    std::vector<StageBytes> bytes;
+    for (uint32_t i = 0; i < p->nstage && i < 6; i++)
+        if (StageBytes b; read_stage_bytes(p->sd[i], b, host->nvn_gpu_snapshot)) bytes.push_back(std::move(b));
+    std::lock_guard<std::mutex> kl(kept_mu);
+    kept.emplace(p->serial, std::move(bytes));
+    kept_n.store(kept.size(), std::memory_order_release);
+}
+
+void programs_kept_drop(bool (*bound)(uint64_t serial)) {
+    if (!kept_n.load(std::memory_order_acquire)) return;
+    std::unique_lock<std::mutex> lk(shader_mu, std::try_to_lock);   // (held through whole translations: a later present, then)
+    if (!lk.owns_lock()) return;
+    std::lock_guard<std::mutex> kl(kept_mu);
+    for (auto it = kept.begin(); it != kept.end();) {
+        if (host->nvn_program_bound(it->first) == 2 || bound(it->first)) {
+            ++it;
+            continue;
+        }
+        codes.erase(it->first);
+        it = kept.erase(it);
+    }
+    kept_n.store(kept.size(), std::memory_order_release);
+}
+
+int kept_control(uint64_t serial, uint16_t stage, uint8_t* ctl, size_t n) {
+    if (!kept_n.load(std::memory_order_acquire)) return -1;
+    std::lock_guard<std::mutex> lk(kept_mu);
+    const auto it = kept.find(serial);
+    if (it == kept.end()) return -1;
+    for (const StageBytes& b : it->second) {
+        uint16_t st = 0;
+        std::memcpy(&st, b.control + 0x56, 2);
+        if (st == stage) return std::memcpy(ctl, b.control, std::min(n, sizeof b.control)), 1;
+    }
+    return 0;
 }
 
 void shader_stats(int64_t* translated, int64_t* failed) {
