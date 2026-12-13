@@ -363,7 +363,7 @@ writer: every unit lifted, only the units whose text changed written.
 ### Smaller lifted code
 
 `LONGSHOT_SLIM` ([build](build.md#the-lift-switches); off by default) has the IR writer (`llvm::Slim`) write three things
-smaller. What the game, the host and the hooks see is the same:
+smaller. What the game sees is the same; the host's diagnostics may see a register stored earlier (below, `sync`):
 
 - `marks`: a page mark tests the bit of its first page alone. A mark spans 4 KB at most, so it ends on that page or the
   next, and the host sets the page before each GPU mapping too (`host/mark_bitmap.c`): a mark that ends on a GPU page
@@ -378,7 +378,8 @@ smaller. What the game, the host and the hooks see is the same:
 - `sync`: where a location is written on some ways into a block and not on others, and every way on gives it to the
   context before it is written again, it is stored on the ways that wrote it. Without it the store is made at that later
   point, and the ways that did not write it load it only to store it back. A host fault between the two points (a crash
-  record's registers) shows the stored value where the plain code shows the one before: the guest never sees it. `sync::check` follows each function's slots and
+  record's registers, or `HOS_CHAIN`'s link register at a poll) shows the stored value where the plain code shows the one
+  before: the guest never sees it. `sync::check` follows each function's slots and
   context on their own and finds a stale one; a builder with debug assertions runs it on every function it lifts.
 
 ## Units

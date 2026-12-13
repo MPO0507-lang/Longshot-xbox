@@ -753,6 +753,30 @@ fn a_table_of_fewer_pages_than_a_group_still_holds_its_group_s_byte() {
 }
 
 #[test]
+fn the_smaller_marks_read_the_bitmap_a_byte_at_a_time() {
+    // (a bitmap of 8 pages is one byte: a wider load at its last page would read past it)
+    for slim in [Slim { marks: true, ..Slim::default() }, Slim { mark_calls: true, ..Slim::default() }] {
+        let mut m =
+            Module::new(Options { polls: false, mark_bitmap: true, dirty_pages: 8, slim, ..Options::default() });
+        let mut f = Function::new(0x8000_1000);
+        let b0 = f.start;
+        let a = f.push(b0, Op::Get(Loc::X(0)));
+        f.push(b0, Op::Mark { addr: a, bytes: 8 });
+        f.terminate(b0, Term::Return);
+        f.verify().unwrap();
+        m.add(&f, Runs::default());
+        let text = m.finish();
+        assert!(text.contains("@a64_gpu_pages = external global [1 x i8]"), "{text}");
+        let reads: Vec<&str> =
+            text.lines().filter(|l| l.contains("getelementptr") && l.contains("@a64_gpu_pages")).collect();
+        assert!(
+            !reads.is_empty() && reads.iter().all(|l| l.contains("inbounds i8, ptr @a64_gpu_pages")),
+            "{slim:?}: {reads:?}"
+        );
+    }
+}
+
+#[test]
 fn a_mark_sets_its_pages_then_its_first_page_s_group_byte() {
     // (the marks' summary, rt/a64.h A64_DIRTY_SUM: after the marks in the same table, a byte per 256 pages; a mark sets the
     // byte of its first page's group alone, which answers for the next group's first page too: host/rx_backend.c)
