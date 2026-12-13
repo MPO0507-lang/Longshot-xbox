@@ -19,10 +19,17 @@ const GEAR: &[(&str, usize, Option<bool>)] = &[
     ("Armor_Adult_Goron", 2, Some(false)),
     ("Armor_Adult_Zora", 2, Some(false)),
     ("Armor_Child_Mask_Keaton", 3, None),
+    ("Armor_Adult_HeavyBoot", 4, Some(false)),
+    ("Armor_Adult_HoverBoot", 4, Some(false)),
 ];
 
-const SLOTS: [&str; 4] =
-    ["PlayerStatus.EquipWeapon", "PlayerStatus.EquipShield", "PlayerStatus.EquipArmor", "PlayerStatus.EquipHeadArmor"];
+const SLOTS: [&str; 5] = [
+    "PlayerStatus.EquipWeapon",
+    "PlayerStatus.EquipShield",
+    "PlayerStatus.EquipArmor",
+    "PlayerStatus.EquipHeadArmor",
+    "PlayerStatus.EquipBoot",
+];
 const WORN: &str = "PlayerStatus.IsActiveHeadArmor";
 const MP: &str = "PlayerStatus.MP";
 const CAPACITY: &str = "PlayerStatus.MPMax";
@@ -150,7 +157,7 @@ impl World {
 
     fn make_equipment(&mut self, pouch: u64) {
         let names = SLOTS.map(|flag| self.native_flag(flag, FlagKind::Text, FlagValue::Text(String::new())));
-        let worn = self.native_flag(WORN, FlagKind::Bool, FlagValue::Bool(false));
+        let worn = [self.native_flag(WORN, FlagKind::Bool, FlagValue::Bool(false)), self.alloc(8)];
         let members = SLOTS.map(|name| hash(name.trim_start_matches("PlayerStatus.").as_bytes()));
         self.native_function(Location::items_readEquipment, move |args| {
             let Some(slot) = members.iter().position(|&member| u64::from(member) == args[3]) else { return 0 };
@@ -161,7 +168,8 @@ impl World {
             1
         });
         self.native_function(Location::items_accessoryWorn, move |args| {
-            u64::from(args[0] == pouch && args[1] == 9 && game_core::mem::read::<u8>(worn, 0) == Some(1))
+            let address = worn.get(args[1].wrapping_sub(9) as usize);
+            u64::from(args[0] == pouch && address.is_some_and(|&addr| game_core::mem::read::<u8>(addr, 0) == Some(1)))
         });
         self.native_function(Location::items_equipByName, move |args| {
             let name = mem_text(read_u64(args[1]));
@@ -169,8 +177,8 @@ impl World {
                 let mut value = [0; 64];
                 value[..name.len()].copy_from_slice(name.as_bytes());
                 fake::write(names[*slot], &value);
-                if *slot == 3 {
-                    fake::write(worn, &[0]);
+                if let Some(&addr) = worn.get(slot.wrapping_sub(3)) {
+                    fake::write(addr, &[0]);
                 }
             }
             0
@@ -179,16 +187,19 @@ impl World {
             let name = mem_text(read_u64(args[1]));
             if let Some((_, slot, _)) = GEAR.iter().find(|row| row.0 == name) {
                 fake::write(names[*slot], &[0; 64]);
-                if *slot == 3 {
-                    fake::write(worn, &[0]);
+                if let Some(&addr) = worn.get(slot.wrapping_sub(3)) {
+                    fake::write(addr, &[0]);
                 }
             }
             0
         });
         self.function(Location::items_equipmentChanged);
         self.native_function(Location::items_setAccessoryWorn, move |args| {
-            if args[1] == 9 && !mem_text(names[3]).is_empty() {
-                fake::write(worn, &[args[2] as u8]);
+            let index = args[1].wrapping_sub(9) as usize;
+            if let Some(&addr) = worn.get(index)
+                && !mem_text(names[index + 3]).is_empty()
+            {
+                fake::write(addr, &[args[2] as u8]);
             }
             0
         });
@@ -246,6 +257,40 @@ impl World {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn boots_keep_their_down_assignment_when_returning_to_normal() {
+        use game_core::gear::{self, Slot};
+        let _one = super::super::super::ONE_GAME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut world = World::new();
+        world.set_map("test-field");
+        world.set_link(true);
+        world.set_mode(super::super::Mode::Play);
+        let boots = Slot::Boots;
+        let iron = "Armor_Adult_HeavyBoot";
+        let hover = "Armor_Adult_HoverBoot";
+        world.set_child(false);
+        assert_eq!(gear::is_worn(boots), Some(false));
+        assert_eq!(gear::eligible(boots, iron), Some(false));
+        World::set_held(iron, 1);
+        World::set_held(hover, 1);
+        world.set_child(true);
+        assert_eq!(gear::eligible(boots, iron), Some(false));
+        assert!(!gear::apply(boots, Some(iron)));
+        world.set_child(false);
+        assert!(gear::apply(boots, Some(iron)));
+        assert!(gear::set_worn(boots, true));
+        let wearing_iron = gear::assignment(boots).unwrap();
+        assert_eq!(gear::is_worn(boots), Some(true));
+        assert_eq!(gear::is_worn(Slot::Accessory), Some(false));
+        assert!(gear::set_worn(boots, false));
+        assert_eq!(gear::assignment(boots).unwrap().actor, iron);
+        assert_eq!(gear::is_worn(boots), Some(false));
+        assert!(gear::apply(boots, Some(hover)));
+        assert!(gear::set_worn(boots, true));
+        assert!(gear::restore(&wearing_iron));
+        assert_eq!(gear::assignment(boots), Some(wearing_iron));
+    }
 
     #[test]
     fn native_shortcut_undo_restores_a_registered_custom_item_and_preserves_a_later_native_pick() {
