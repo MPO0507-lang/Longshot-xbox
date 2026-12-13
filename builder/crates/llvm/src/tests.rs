@@ -773,6 +773,13 @@ fn the_smaller_marks_read_the_bitmap_a_byte_at_a_time() {
             !reads.is_empty() && reads.iter().all(|l| l.contains("inbounds i8, ptr @a64_gpu_pages")),
             "{slim:?}: {reads:?}"
         );
+        // (and each load through those addresses is a byte's)
+        let at: Vec<&str> = reads.iter().filter_map(|l| l.trim().split(" = ").next()).collect();
+        let loads: Vec<&str> = text
+            .lines()
+            .filter(|l| l.contains(" load ") && at.iter().any(|a| l.contains(&format!("ptr {a},"))))
+            .collect();
+        assert!(loads.len() == at.len() && loads.iter().all(|l| l.contains("load i8, ptr")), "{slim:?}: {loads:?}");
     }
 }
 
