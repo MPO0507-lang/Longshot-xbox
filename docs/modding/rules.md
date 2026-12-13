@@ -193,9 +193,9 @@ Longshot's name is a chest's reward: a pot's or an enemy's drop keeps its own it
 any gift naming the chest.
 
 An event's give (`where.gives`: an NPC's prize, a scrub's sale, a Great Fairy's gift) can be one too, in place of any
-item the event gives (**Preview**: a game run has confirmed one small key outside a dungeon and inside another, by a
-shop's sale and by `items.grant`, kept by a save; not yet a count above one, a map, compass or Boss Key, nor an
-event that takes the item):
+item the event gives (**Preview**: game runs have confirmed one small key outside a dungeon and inside another, by a
+shop's sale and by `items.grant`, kept by a save, three small keys and a map by `items.grant`, and a take of the
+event's own item giving nothing; not yet a compass or Boss Key, nor an NPC's or a scrub's give):
 
 ```ts
 // (the Kokiri shop's Deku Shield: a sale gives it as Weapon_Shield_Deku)
