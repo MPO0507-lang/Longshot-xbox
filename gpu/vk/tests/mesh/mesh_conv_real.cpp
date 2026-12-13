@@ -206,9 +206,9 @@ TEST_CASE("a fallback slice starts with the same eight words from one update as 
     from_fills.fill(99);
     for (const Fill& f : fills) {
         CHECK(f.buffer == 3);
-        CHECK((f.offset >= 32 && f.offset + f.size <= 64));
-        if (f.offset >= 32 && f.offset + f.size <= 64)
-            std::fill_n(from_fills.begin() + (f.offset - 32) / 4, f.size / 4, f.data);
+        REQUIRE((f.offset >= 32 && f.offset < 64 && f.size <= 64 - f.offset));
+        REQUIRE((f.offset % 4 == 0 && f.size != 0 && f.size % 4 == 0));
+        std::fill_n(from_fills.begin() + (f.offset - 32) / 4, f.size / 4, f.data);
     }
     fallback_header_update = true;
     reset_fallback_header(nullptr, 3, 32);
