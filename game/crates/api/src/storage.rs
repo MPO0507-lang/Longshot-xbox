@@ -1284,6 +1284,11 @@ impl Storage {
             return;
         }
         let mut inner = self.lock();
+        if on_title.is_none() {
+            // (the game cannot tell: a title screen may pass unseen, so the playthrough's end is not known. A slot
+            // made now is taken for a new game's, never a save that would carry the last playthrough's data over)
+            inner.title_seen = false;
+        }
         if let Some(title) = on_title {
             if title && !inner.title_was {
                 journal.playthrough_gone();
@@ -1806,6 +1811,31 @@ mod tests {
         assert_eq!(s.take_loaded(&main), None, "no new playthrough told");
         assert_eq!(s.slot(&main), Some(1));
         assert!(disk.text("/u/modstore/save/0001/slot_01/a~b.json").unwrap().contains("\"k\":1"));
+    }
+
+    #[test]
+    fn a_title_screen_missed_does_not_carry_the_last_playthroughs_data_into_a_new_game() {
+        // (#3718: with the game unable to tell the title screen, the end of a playthrough can pass unseen; a slot made
+        // then is a new game's, whose data starts empty)
+        host_sys::fake::reset();
+        let main = MainThread::for_tests();
+        let disk = Arc::new(MemDisk::new());
+        let mut s = storage(&disk);
+        Arc::get_mut(&mut s.writer).unwrap().synchronous = true;
+        let mut j = Journal::new();
+        s.attach(&main, "a/b", Version::new(1, 0, 0));
+        let notes = s.notes();
+        s.frame(&main, 0, Some(true), &mut j);
+        s.frame(&main, 0, Some(false), &mut j);
+        notes.note(Note::Written(0));
+        s.frame(&main, 0, Some(false), &mut j);
+        let _ = s.take_loaded(&main);
+        s.set(&main, "a/b", Scope::Save, "k", "1").unwrap();
+        s.frame(&main, 0, None, &mut j); // (the title screen passes here, unseen)
+        notes.note(Note::Created(1));
+        s.frame(&main, 0, Some(false), &mut j);
+        assert_eq!(s.get(&main, "a/b", Scope::Save, "k").unwrap(), None, "a new game's data starts empty");
+        assert_eq!(s.take_loaded(&main), Some(None));
     }
 
     /// The host's clock and the frame's both at `t` (a note is stamped with the host's clock as it is queued).
