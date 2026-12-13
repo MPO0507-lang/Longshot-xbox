@@ -1,7 +1,7 @@
 //! The decoder against LLVM's disassembler, word for word: random words in every encoding group (and words with each
 //! group's selector bits fixed), each decoded here and by `llvm-mc --disassemble -mcpu=cortex-a78c -M no-aliases`.
 //! Both must agree on whether the word is an instruction, and on its text. The loads and stores with a register offset
-//! are read without `-M no-aliases`, which writes an unshifted and a shifted index alike.
+//! are read without `-M no-aliases`, which writes an unshifted and a shifted X index (the LSL form) alike.
 //!
 //! Any llvm-mc from LLVM 18 on: CI installs Ubuntu 24.04's (LLVM 18), which names PRFM's SLC operations (`pldslckeep`)
 //! only with `-mattr=+prfm-slc-target` (newer LLVM names them either way), and reads two more encodings as an older
@@ -10,8 +10,9 @@
 //! What is not compared: the system registers this decoder does not name (llvm-mc names thousands), and the SYS
 //! aliases (DC, IC, AT, TLBI).
 //!
-//! Needs llvm-mc: the one `LLVM_MC` names, which must run (CI's rust job sets it), else the one on PATH; with
-//! neither, the check says so and passes. `LIFTER_WORDS=<n>` sets the words per group (default 40000).
+//! Needs llvm-mc: the one `LLVM_MC` names, which must run (CI's rust job sets it), else the one on PATH; with neither,
+//! the check fails, unless `LONGSHOT_NO_CLANG=1`, which passes over it. `LIFTER_WORDS=<n>` sets the words per group
+//! (default 40000).
 
 use a64::{Insn, decode};
 use std::collections::{BTreeMap, HashSet};
