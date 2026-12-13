@@ -1,5 +1,5 @@
 //! `longshot/gfx`'s `model`: a mod's glTF models, read off the game's thread for the world layer to draw
-//! (`gfx.world.model`, [`super::gfx`]; the spec's 10.1). And, with `game:` before the name (`model("game:Octorok")`),
+//! (`gfx.world.model`, [`super::gfx`]; the spec's 10.1). And, with `game:` before the name (`model("game:Enemy_Octorok")`),
 //! one of the game's own models (by an actor's name, through its ModelInfo, or a model's), read from the player's
 //! RomFS by [`content::assets::game_model::read`] into the same form, held in memory only. A mod's path never has a
 //! `:` ([`super::files::path_ok`] refuses one), so the prefix cannot name a file of the mod's.

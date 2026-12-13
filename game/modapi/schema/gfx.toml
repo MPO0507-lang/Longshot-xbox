@@ -158,8 +158,8 @@ glTF, is refused with ArgumentError saying why; a missing one is NotFoundError. 
 textures of at most 2048 pixels a side a model, its files 64 MB.
 
 **The game's** (`game:<name>`, feature `gfx.model.game`): a BFRES model of the player's game, by an actor's name \
-(`game:Npc_Kokiri_MC_001`: the model its ModelInfo names) or a model's (`game:Octorok`, the file \
-`Model/Octorok.Octorok.bfres.zs`, or `game:<project>.<fmdb>`), as `content.modelOf` takes them. The name is letters, \
+(`game:Npc_Kokiri_001_Shop_Child`: the model its ModelInfo names) or a model's (`game:Enemy_Octorok`, the file \
+`Model/Enemy_Octorok.Enemy_Octorok.bfres.zs`, or `game:<project>.<fmdb>`), as `content.modelOf` takes them. The name is letters, \
 digits, `_` and `-`, with one `.` at most, 128 bytes at most: another, or none, is ArgumentError. What is drawn is each \
 shape's triangles at rest (its skeleton's bind pose: a character stands as it was modelled, its arms out), at the \
 finest level of detail within 200,000 triangles, each in its material's base colour texture at the first of its mips \
@@ -168,6 +168,6 @@ grey), lit as a mod's model is. The game's own shading, its animations and packe
 model of only those, or one the game keeps as `.bfres.mc`, is refused with ArgumentError. A name the game has no actor \
 or model of is NotFoundError. Nothing of it is written anywhere: it is held for the mod while a handle or a shape \
 holds it."""
-params = [{ name = "path", type = "string", doc = "The mod's model, relative to its folder with `/` between folders (`models/hat.glb`); or `game:` and the name of one of the game's (`game:Octorok`, `game:Enemy_Octorok`)." }]
+params = [{ name = "path", type = "string", doc = "The mod's model, relative to its folder with `/` between folders (`models/hat.glb`); or `game:` and the name of one of the game's (`game:Enemy_Octorok`, `game:Npc_Kokiri_001_Shop_Child`)." }]
 returns = { type = "Model", async = true, doc = "The model, read." }
 throws = ["NotFoundError", "LimitError"]

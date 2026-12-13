@@ -114,9 +114,9 @@ the mod is about to place or spawn (a map editor's piece in front of the camera,
 spawning the actor itself, so nothing of it moves, thinks, collides or is hurt.
 
 ```js
-const ghost = await gfx.model("game:Npc_Kokiri_MC_001");         // an actor: the model its ModelInfo names
+const ghost = await gfx.model("game:Npc_Kokiri_001_Shop_Child"); // an actor: the model its ModelInfo names
 using shown = gfx.world.model(ghost, at, { yaw: 30, color: "#ffffffc0", occlude: "none" });
-const rock = await gfx.model("game:Octorok");                     // a model by its project (and ".<fmdb>")
+const rock = await gfx.model("game:Enemy_Octorok");               // a model by its project (and ".<fmdb>")
 ```
 
 The name after `game:` is an actor's or a model's, as `content.modelOf` takes it: the model file is
