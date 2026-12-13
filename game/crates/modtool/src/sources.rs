@@ -938,14 +938,24 @@ impl Place {
                 r.remove("requires");
                 r.remove("game_builds");
             }
-            // (written under a temporary name, then linked in: one an older builder wrote meanwhile stays)
+            // (written under a temporary name, then linked in: one an older builder wrote meanwhile stays; on a drive
+            // without hard links, made only where there is none, then written)
             let to = dir.join(LEGACY_LISTING);
             let tmp = build_core::fsx::temporary(&to);
             let older = serde_json::to_vec(&older).map_err(|e| failed(e.to_string()))?;
-            if std::fs::write(&tmp, &older).is_ok() {
-                let _ = std::fs::hard_link(&tmp, &to);
-            }
+            let linked = std::fs::write(&tmp, &older).and_then(|()| std::fs::hard_link(&tmp, &to));
             let _ = std::fs::remove_file(&tmp);
+            if let Err(e) = linked
+                && e.kind() != std::io::ErrorKind::AlreadyExists
+            {
+                use std::io::Write as _;
+                if let Ok(mut f) = std::fs::OpenOptions::new().write(true).create_new(true).open(&to)
+                    && f.write_all(&older).is_err()
+                {
+                    // (a part written is no listing: the older builder fetches the source again)
+                    let _ = std::fs::remove_file(&to);
+                }
+            }
         }
         Ok(())
     }
