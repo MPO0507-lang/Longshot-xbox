@@ -41,3 +41,14 @@ replace = [
 source = "gpu/vk/vk_draw.cpp"
 block = "void device_fault_report() {"
 
+[[fault_report.mutant]]
+name = "a second fault query that answers VK_INCOMPLETE is dropped"
+replace = [
+  ["r != VK_SUCCESS && r != VK_INCOMPLETE", "r != VK_SUCCESS"],
+]
+
+[[fault_report.mutant]]
+name = "the addresses the driver did not write are said"
+replace = [
+  ["addrs.resize(std::min<size_t>(addrs.size(), counts.addressInfoCount));", ""],
+]
