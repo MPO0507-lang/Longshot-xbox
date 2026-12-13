@@ -2785,11 +2785,11 @@ bool seed_is_compute(size_t i) {
     return seed_compute_stage(i) != nullptr;
 }
 
-size_t seed_compute_warm_count(size_t i, bool (*selected)(uint64_t)) {
+size_t seed_compute_warm_count(size_t i, bool (*stock)(uint64_t), bool (*selected)(uint64_t)) {
     const SeedStage* cs = seed_compute_stage(i);
     if (!cs || !cs->end) return 0;
     const bool alternate = Shader::Optimization::IsSimTurfPoolProducer(cs->key) && selected(turf_program_key(cs->key, true));
-    return size_t(selected(cs->key)) + size_t(alternate);
+    return size_t(stock(cs->key)) + size_t(alternate);
 }
 
 // (longshot) The seed's compute programs, each with its texture variants. A program's texture questions are answered in play by the
@@ -2798,7 +2798,8 @@ size_t seed_compute_warm_count(size_t i, bool (*selected)(uint64_t)) {
 // to cap: one of them is the variant play makes, which still_valid then finds kept. All go to longshot_programs.bin, as play keeps them,
 // and each new one is given to made (its modules live until it returns)
 SeedVariants seed_compute(size_t i, size_t cap, const std::function<void(Program&)>& made,
-                          const std::function<bool(uint64_t)>& want_actor) {
+                          const std::function<bool(uint64_t)>& want_actor,
+                          const std::function<bool(Program&)>& before_save) {
     static const uint8_t no_types[8]{};
     SeedVariants r;
     const SeedStage* cs = seed_compute_stage(i);
@@ -2912,12 +2913,15 @@ SeedVariants seed_compute(size_t i, size_t cap, const std::function<void(Program
     r.capped = kept.size() >= cap;
     for (Try& t : kept) {
         if (variants.insert(t.p->variant).second) {
-            program_cache_save(*t.p, t.spirv), r.variants++;
-            if (made) made(*t.p);
+            if (before_save && !before_save(*t.p)) r.failed = true;
+            else {
+                program_cache_save(*t.p, t.spirv), r.variants++;
+                if (made) made(*t.p);
+            }
         }
         drop(t);
     }
-    r.kept = had && !r.variants;
+    r.kept = had && !r.variants && !r.failed;
     return r;
 }
 

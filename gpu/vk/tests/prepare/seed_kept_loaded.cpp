@@ -24,11 +24,51 @@ static uint64_t turf_program_key(uint64_t key, bool actor) { return actor ? key 
 #include "cut/seed_compute_warm_count.inc"
 TEST_CASE("progress counts listed keys only when the seed can produce them") {
     const auto listed = [](uint64_t k) { return k == 1 || k == 2 || k == 11 || k == 12; };
-    CHECK(seed_compute_warm_count(0, listed) == 1);
-    CHECK(seed_compute_warm_count(1, listed) == 2);
-    CHECK(seed_compute_warm_count(1, [](uint64_t k) { return k == 12; }) == 1);
-    CHECK(seed_compute_warm_count(2, listed) == 0);
-    CHECK(seed_compute_warm_count(3, listed) == 0);
+    CHECK(seed_compute_warm_count(0, listed, listed) == 1);
+    CHECK(seed_compute_warm_count(1, listed, listed) == 2);
+    const auto alternate = [](uint64_t k) { return k == 12; };
+    CHECK(seed_compute_warm_count(1, alternate, alternate) == 1);
+    CHECK(seed_compute_warm_count(1, listed, alternate) == 2);
+    CHECK(seed_compute_warm_count(2, listed, listed) == 0);
+    CHECK(seed_compute_warm_count(3, listed, listed) == 0);
+}
+
+struct SeedVariants { size_t variants = 0; bool capped = false; };
+static bool prepare_stopped() { return false; }
+// Use the worker and seed_compute's real selection. Stop at the point where translation would start.
+template<class Warm>
+static SeedVariants seed_compute(size_t i, size_t, Warm warm, bool (*want_actor)(uint64_t) = nullptr) {
+#include "cut/seed_compute_selection.inc"
+    warm(key);
+    return {1};
+}
+
+TEST_CASE("fresh preparation warms stock and only listed alternates, each with its own progress") {
+    const auto run = [](bool (*want_turf)(uint64_t), bool capable, std::vector<uint64_t> expected) {
+        const size_t k = 1, i = 0;
+        const bool seed_turf = capable, apart = false;
+        const auto want_stock = [](uint64_t) { return true; };
+        bool warm_seen = false;
+        uint64_t warm_credited = 0, work = 0, made = 0, variants = 0, asking = 0, capped = 0;
+        struct { uint64_t warm_each = 5; } work_of;
+        std::vector<uint64_t> seen;
+        const auto warm_compute = [&](uint64_t key) {
+            CHECK(warm_credited == 0);
+            warm_seen = true;
+            warm_credited = 2;
+            work += warm_credited;
+            seen.push_back(key);
+        };
+#include "cut/seed_fresh_worker.inc"
+        CHECK(seen == expected);
+        CHECK(work == expected.size() * work_of.warm_each);
+        CHECK(variants == expected.size());
+        CHECK(made == 1);
+        CHECK(asking + capped == 0);
+    };
+    run([](uint64_t key) { return key == 12; }, true, {2, 12});
+    run([](uint64_t key) { return key == 11; }, true, {2});
+    run([](uint64_t key) { return key == 12; }, false, {2});
 }
 
 TEST_CASE("loaded_variants counts a key's ready programs that did not fail, and makes no entry for another key") {

@@ -14708,6 +14708,9 @@ bool turf_listed() {
 bool want_turf(uint64_t key) {
     return compute_warm_plan().keys.count(key) && !taau_key(key);
 }
+bool want_stock(uint64_t key) {
+    return compute_warm_plan().all ? !taau_key(key) : want_turf(key);
+}
 
 /// Every shader of the game, before its first start (vk_shader.cpp, the seed): translated once for this translator, and the
 /// driver's part made once for this driver (see PreparedFor). True: prepared now, either of them.
@@ -14731,6 +14734,28 @@ bool prepare_run(void (*progress)(size_t done, size_t total), bool background, b
     if (hash_ms > 0)
         logf("vk: the shader list was hashed (%.0f MB in %.0f ms): written since the last check, or too close to it to go by its time",
              prepared_for.seed_size / 1048576.0, hash_ms);
+    const auto warm_variant = [](Program& p) {
+        ensure_layout(p);
+        // (as a dispatch, a load and the precompile ask for it: the same pin, so the same pipeline in the caches)
+        const VkComputePipelineCreateInfo ci = compute_pipeline_info(p, true);
+        VkPipeline pl = VK_NULL_HANDLE;
+        bool built = false;
+        // (into the app's pipeline cache, saved to longshot_vk_pipelines.bin: without it the next start compiled them again in play
+        // where the driver's own cache missed them, AMD's 15 s culling compiles each time)
+        {
+            const ComputeTurn turn(ci);   // (as cached_compute: as many of the driver's compiles at once as the memory holds)
+            IntelDriverGate gate;   // (inside the turn, as cached_compute)
+            if (turn.ok() && guarded_compute_held(pcache, &ci, &pl) == VK_SUCCESS && pl) {
+                vkDestroyPipeline(dev.device, pl, nullptr);
+                built = true;
+                pcache_built_since_save++;
+            }
+        }
+        desc_template_destroy(p);
+        if (p.layout) vkDestroyPipelineLayout(dev.device, p.layout, nullptr), p.layout = VK_NULL_HANDLE;
+        if (p.set_layout) vkDestroyDescriptorSetLayout(dev.device, p.set_layout, nullptr), p.set_layout = VK_NULL_HANDLE;
+        return built;
+    };
     if (why == PrepareWhy::None && !env_on("RX_VK_PREPARE_AGAIN")) {
         // A Builder run can add pipeline states without changing the shader seed.
         const bool check = env_on("RX_VK_SEED_CHECK");
@@ -14738,9 +14763,30 @@ bool prepare_run(void (*progress)(size_t done, size_t total), bool background, b
             const size_t count = seed_open();
             if (count && refresh_states) {
                 // A new list can ask for an actor key that the previous preparation never translated.
-                if (turf_listed())
+                if (turf_listed()) {
+                    // Even All covers only the variants available at the time. If the warm pass will be
+                    // skipped, warm new variants before saving them. A failed one is retried on refresh.
+                    const bool covered = precompile_covers_notes();
+                    bool started = false;
+                    const auto refresh = [&](Program& p) {
+                        if (!covered) return true;
+                        if (!started) {
+                            if (FILE* f = fopen(warming.c_str(), "rb")) {
+                                fclose(f);
+                                return false;
+                            }
+                            crash_markers::begin(warming, 1, crash_markers::none);
+                            started = true;
+                            pcache_init();
+                        }
+                        if (warm_variant(p)) return true;
+                        logf("vk: preparation: could not warm grass compute %016llx, left for retry", (unsigned long long)p.key);
+                        return false;
+                    };
                     for (size_t k = 0; k < count && !prepare_stopped(); k++)
-                        if (seed_is_compute(k)) seed_compute(k, 64, {}, want_turf);
+                        if (seed_is_compute(k)) seed_compute(k, 64, {}, want_turf, refresh);
+                    if (started) crash_markers::end(warming);
+                }
                 state_list_prepare(progress);
             }
             if (!check) seed_close();
@@ -14831,9 +14877,9 @@ bool prepare_run(void (*progress)(size_t done, size_t total), bool background, b
     // count both keys only for producers present in this seed. work: in thirds of a graphics
     // program; warm_credited: what this thread's compute program has counted of its compiles so far, warm_seen: whether it compiled
     size_t warmed_computes = only ? std::min(only->size(), computes) : computes;
-    if (seed_turf && only) {
+    if (seed_turf) {
         warmed_computes = 0;
-        for (size_t i = 0; i < computes; ++i) warmed_computes += seed_compute_warm_count(order[i], want_turf);
+        for (size_t i = 0; i < computes; ++i) warmed_computes += seed_compute_warm_count(order[i], want_stock, want_turf);
     }
     const PrepareWork work_of(programs, warmed_computes, warm_cs);
     std::atomic<uint64_t> work{0};
@@ -14843,24 +14889,7 @@ bool prepare_run(void (*progress)(size_t done, size_t total), bool background, b
     const auto warm_compute = [&](Program& p) {
         if (!warm_cs || taau_key(p.key) || (apart && !warming_apart)) return;
         if (!apart && only && !only->count(p.key)) return;
-        ensure_layout(p);
-        // (as a dispatch, a load and the precompile ask for it: the same pin, so the same pipeline in the caches)
-        const VkComputePipelineCreateInfo ci = compute_pipeline_info(p, true);
-        VkPipeline pl = VK_NULL_HANDLE;
-        // (into the app's pipeline cache, saved to longshot_vk_pipelines.bin: without it the next start compiled them again in play
-        // where the driver's own cache missed them, AMD's 15 s culling compiles each time)
-        {
-            const ComputeTurn turn(ci);   // (as cached_compute: as many of the driver's compiles at once as the memory holds)
-            IntelDriverGate gate;   // (inside the turn, as cached_compute)
-            if (turn.ok() && guarded_compute_held(pcache, &ci, &pl) == VK_SUCCESS && pl) {
-                vkDestroyPipeline(dev.device, pl, nullptr);
-                libs++;
-                pcache_built_since_save++;
-            }
-        }
-        desc_template_destroy(p);
-        if (p.layout) vkDestroyPipelineLayout(dev.device, p.layout, nullptr), p.layout = VK_NULL_HANDLE;
-        if (p.set_layout) vkDestroyDescriptorSetLayout(dev.device, p.set_layout, nullptr), p.set_layout = VK_NULL_HANDLE;
+        if (warm_variant(p)) libs++;
         // (compiled on the worker that translated it: each variant moves the bar, its program's share at most. The pass apart
         // counts its own, below)
         warm_seen = true;
@@ -14884,14 +14913,18 @@ bool prepare_run(void (*progress)(size_t done, size_t total), bool background, b
                 if (i % 3 == 0) {
                     warm_credited = 0, warm_seen = false;
                     const SeedVariants v = seed_compute(k, 64, warm_compute);
+                    uint64_t credited = warm_credited;
                     SeedVariants turf;
-                    if (seed_turf && !prepare_stopped())
+                    if (seed_turf && !prepare_stopped()) {
+                        warm_credited = 0;   // the alternate gets its own share
                         turf = seed_compute(k, 64, warm_compute, want_turf);
+                        credited += warm_credited;
+                    }
                     if (!apart) {
                         // A kept key finishes its share too, even though warm_compute never sees it.
-                        const size_t keys = seed_turf && only ? seed_compute_warm_count(k, want_turf) : size_t(warm_seen);
+                        const size_t keys = seed_turf ? seed_compute_warm_count(k, want_stock, want_turf) : size_t(warm_seen);
                         const uint64_t budget = work_of.warm_each * keys;
-                        work += budget - std::min(warm_credited, budget);
+                        work += budget - std::min(credited, budget);
                     }
                     made += v.variants || turf.variants;
                     variants += v.variants + turf.variants;
