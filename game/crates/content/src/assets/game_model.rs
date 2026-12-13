@@ -1,8 +1,8 @@
 //! The game's own models (BFRES 10, `Model/<project>.<fmdb>.bfres.zs`) read into the [`gltf::Model`] a mod's glTF is read
-//! into, for the world layer to draw (`gfx.gameModel`): each shape's triangles at one level of detail, at rest (the
-//! skeleton's bind pose: a character stands as it was modelled, its arms out), with its material's base colour texture
-//! (`Tex/<name>.bntx`) at the first of its mips no side of which is over the limit. Lit and drawn as a mod's model is:
-//! not the game's shading.
+//! into, for the world layer to draw (`gfx.model("game:<name>")`): each shape's triangles at one level of detail, at
+//! rest (the skeleton's bind pose: a character stands as it was modelled, its arms out), with its material's base colour
+//! texture (`Tex/<name>.bntx`) at the first of its mips no side of which is over the limit. Lit and drawn as a mod's
+//! model is: not the game's shading.
 //!
 //! What it reads of the format (checked against the player's files: a character, an enemy, a building; the layout is
 //! phive-bfres-tools' docs/bfres.md's, where it was read from 1,145 of the game's models). Every offset is checked
@@ -645,6 +645,340 @@ pub fn read(b: &[u8], textures: &mut Textures<'_>, limits: &Limits) -> Result<Re
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::assets::bntx;
+    use crate::bin::{put_u16, put_u32, put_u64};
+
+    /// `bytes` after `b`, at the next multiple of 8: where they start.
+    fn put(b: &mut Vec<u8>, bytes: &[u8]) -> u64 {
+        while !b.len().is_multiple_of(8) {
+            b.push(0);
+        }
+        let at = b.len();
+        b.extend_from_slice(bytes);
+        at as u64
+    }
+
+    /// A string as the format keeps one (its u16 length, its bytes, a NUL): where it starts.
+    fn string(b: &mut Vec<u8>, s: &str) -> u64 {
+        put(b, &[&(s.len() as u16).to_le_bytes()[..], s.as_bytes(), &[0]].concat())
+    }
+
+    /// A vertex of the made model: its position, its normal (snorm 10 bits: 511 is 1) and the skeleton matrix `_i0`
+    /// names.
+    struct V([f32; 3], [i32; 3], u8);
+
+    /// Vertices, 24 bytes each: `_p0` f32x3, `_n0` snorm 10-10-10-2, `_u0` f16x2 (0.5, 1), `_i0` u8x4.
+    fn vertex_bytes(vs: &[V]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for V(p, n, i) in vs {
+            out.extend(p.iter().flat_map(|c| c.to_le_bytes()));
+            let c = |x: i32| (x as u32) & 0x3FF;
+            out.extend((c(n[0]) | c(n[1]) << 10 | c(n[2]) << 20).to_le_bytes());
+            out.extend([0x00, 0x38, 0x00, 0x3C]);
+            out.extend([*i, 0, 0, 0]);
+        }
+        out
+    }
+
+    /// A vertex buffer (FVTX) of `vs`, its data put in the GPU region `g`.
+    fn fvtx(b: &mut Vec<u8>, g: &mut Vec<u8>, names: &[u64; 4], vs: &[V]) -> Vec<u8> {
+        let data = vertex_bytes(vs);
+        let mut attrs = vec![0u8; 0x40];
+        for (k, (format, offset)) in
+            [(0x1805u32, 0u16), (0x0E02, 12), (0x1205, 16), (0x0B03, 20)].into_iter().enumerate()
+        {
+            put_u64(&mut attrs, 0x10 * k, names[k]);
+            put_u32(&mut attrs, 0x10 * k + 8, format);
+            put_u16(&mut attrs, 0x10 * k + 0xC, offset);
+        }
+        let attrs = put(b, &attrs);
+        let (mut size, mut stride) = (vec![0u8; 0x10], vec![0u8; 0x10]);
+        put_u32(&mut size, 0, data.len() as u32);
+        put_u32(&mut stride, 0, 24);
+        let (size, stride) = (put(b, &size), put(b, &stride));
+        let at = put(g, &data);
+        let mut r = vec![0u8; 0x58];
+        r[..4].copy_from_slice(b"FVTX");
+        put_u64(&mut r, 0x08, attrs);
+        put_u64(&mut r, 0x30, size);
+        put_u64(&mut r, 0x38, stride);
+        put_u32(&mut r, 0x48, at as u32);
+        r[0x4C] = 4;
+        r[0x4D] = 1;
+        put_u32(&mut r, 0x50, vs.len() as u32);
+        put_u16(&mut r, 0x56, 8);
+        r
+    }
+
+    /// A level of detail (a shape's mesh): `primitive` (3 triangles), index `format` (0 u8, 1 u16, 2 u32), `first`
+    /// added to each index; its indices put in the GPU region `g`.
+    fn mesh(g: &mut Vec<u8>, primitive: u32, format: u32, indices: &[u32], first: u32) -> Vec<u8> {
+        let bytes: Vec<u8> = match format {
+            0 => indices.iter().map(|&i| i as u8).collect(),
+            1 => indices.iter().flat_map(|&i| (i as u16).to_le_bytes()).collect(),
+            _ => indices.iter().flat_map(|&i| i.to_le_bytes()).collect(),
+        };
+        let at = put(g, &bytes);
+        let mut m = vec![0u8; 0x38];
+        put_u32(&mut m, 0x20, at as u32);
+        put_u32(&mut m, 0x24, primitive);
+        put_u32(&mut m, 0x28, format);
+        put_u32(&mut m, 0x2C, indices.len() as u32);
+        put_u32(&mut m, 0x30, first);
+        m
+    }
+
+    /// A shape (FSHP): its `flags` (0x10 packed meshlets), meshes, material, bone, vertex buffer and the bones a
+    /// vertex has.
+    fn fshp(b: &mut Vec<u8>, flags: u32, meshes: &[Vec<u8>], material: u16, bone: u16, vb: u16, skin: u8) -> Vec<u8> {
+        let at = put(b, &meshes.concat());
+        let mut r = vec![0u8; 0x60];
+        r[..4].copy_from_slice(b"FSHP");
+        put_u32(&mut r, 4, flags);
+        put_u64(&mut r, 0x18, at);
+        put_u16(&mut r, 0x52, material);
+        put_u16(&mut r, 0x54, bone);
+        put_u16(&mut r, 0x56, vb);
+        r[0x5A] = skin;
+        r[0x5B] = meshes.len() as u8;
+        r
+    }
+
+    /// A material (FMAT): its textures' names, and its samplers' dictionary when `samplers` names any.
+    fn fmat(b: &mut Vec<u8>, textures: &[&str], samplers: &[&str]) -> Vec<u8> {
+        let mut names = Vec::new();
+        for t in textures {
+            names.extend(string(b, t).to_le_bytes());
+        }
+        let arr = put(b, &names);
+        let mut r = vec![0u8; 0xB0];
+        r[..4].copy_from_slice(b"FMAT");
+        put_u64(&mut r, 0x20, arr);
+        r[0xA2] = textures.len() as u8;
+        if !samplers.is_empty() {
+            // (a dictionary: its count at +4, then its root entry and one of 16 bytes a key, the key's name at +8)
+            let mut d = vec![0u8; 8 + 16 * (samplers.len() + 1)];
+            put_u32(&mut d, 4, samplers.len() as u32);
+            for (i, s) in samplers.iter().enumerate() {
+                let p = string(b, s);
+                put_u64(&mut d, 8 + 16 * (i + 1) + 8, p);
+            }
+            let d = put(b, &d);
+            put_u64(&mut r, 0x38, d);
+        }
+        r
+    }
+
+    /// A BFRES 10 made by hand: `bfres::make::bfres`'s header, skeleton and string pool, then two materials, three
+    /// vertex buffers, five shapes and their GPU region after it.
+    ///
+    /// - Bones: `Root` at (0, 10, 0); `Arm`, its child, 2 along x; `Mirror`, its child, -2 along x and scaled -1 in x.
+    ///   The skeleton's matrices: `_i0` 0 is `Arm`, 1 is `Mirror`.
+    /// - Materials: 0 names `Body_Alb` and `Body_Color`, its `_a0` sampler the second; 1 names `Cloth_Alb` alone.
+    /// - Shapes: 0 rigid on `Root` (no bone a vertex), two levels of detail: a quad (u16 indices), then one triangle
+    ///   (u8 indices, first vertex 1); 1 packed meshlets; 2 one bone a vertex (u32 indices), a triangle on `Arm` and
+    ///   one on `Mirror`; 3 lines; 4 smooth (two bones a vertex: in the model's space), on bone `Arm`, which does not
+    ///   move it.
+    fn made() -> Vec<u8> {
+        let mut b = bfres::make::bfres("Thing", "Thing.Thing", &[], &["Root", "Arm", "Mirror"], 0);
+        for (i, parent, scale, t) in [
+            (0usize, 0xFFFFu16, [1.0f32, 1.0, 1.0], [0.0f32, 10.0, 0.0]),
+            (1, 0, [1.0, 1.0, 1.0], [2.0, 0.0, 0.0]),
+            (2, 0, [-1.0, 1.0, 1.0], [-2.0, 0.0, 0.0]),
+        ] {
+            let at = 0x270 + 0x58 * i;
+            put_u16(&mut b, at + 0x22, parent);
+            for (k, (s, v)) in scale.iter().zip(t).enumerate() {
+                put_u32(&mut b, at + 0x30 + 4 * k, s.to_bits());
+                put_u32(&mut b, at + 0x4C + 4 * k, v.to_bits());
+            }
+            // (a quaternion, w 1: no turn)
+            put_u32(&mut b, at + 0x48, 1f32.to_bits());
+        }
+        let (fmdl, fskl) = (0x100usize, 0x180usize);
+        let table = put(&mut b, &[1u16.to_le_bytes(), 2u16.to_le_bytes()].concat());
+        put_u64(&mut b, fskl + 0x18, table);
+        put_u16(&mut b, fskl + 0x3C, 2);
+        let mats = [fmat(&mut b, &["Body_Alb", "Body_Color"], &["_n0", "_a0"]), fmat(&mut b, &["Cloth_Alb"], &[])];
+        let mats = put(&mut b, &mats.concat());
+        put_u64(&mut b, fmdl + 0x38, mats);
+        put_u16(&mut b, fmdl + 0x6C, 2);
+        let names = ["_p0", "_n0", "_u0", "_i0"].map(|n| string(&mut b, n));
+        let mut g = Vec::new();
+        let up = [0, 511, 0];
+        let x = [511, 0, 0];
+        let vbs = [
+            fvtx(
+                &mut b,
+                &mut g,
+                &names,
+                &[
+                    V([0.0, 0.0, 0.0], up, 0),
+                    V([1.0, 0.0, 0.0], up, 0),
+                    V([0.0, 0.0, 1.0], up, 0),
+                    V([1.0, 0.0, 1.0], up, 0),
+                ],
+            ),
+            fvtx(
+                &mut b,
+                &mut g,
+                &names,
+                &[
+                    V([0.0, 0.0, 0.0], x, 0),
+                    V([0.0, 1.0, 0.0], x, 0),
+                    V([0.0, 0.0, 1.0], x, 0),
+                    V([1.0, 0.0, 0.0], x, 1),
+                    V([1.0, 1.0, 0.0], x, 1),
+                    V([1.0, 0.0, 1.0], x, 1),
+                ],
+            ),
+            fvtx(
+                &mut b,
+                &mut g,
+                &names,
+                &[V([5.0, 5.0, 5.0], up, 0), V([6.0, 5.0, 5.0], up, 0), V([5.0, 6.0, 5.0], up, 0)],
+            ),
+        ];
+        let vbs = put(&mut b, &vbs.concat());
+        put_u64(&mut b, fmdl + 0x20, vbs);
+        put_u16(&mut b, fmdl + 0x68, 3);
+        let shapes = [
+            fshp(
+                &mut b,
+                0,
+                &[mesh(&mut g, 3, 1, &[0, 1, 2, 2, 1, 3], 0), mesh(&mut g, 3, 0, &[0, 1, 2], 1)],
+                0,
+                0,
+                0,
+                0,
+            ),
+            fshp(&mut b, 0x10, &[mesh(&mut g, 3, 1, &[0, 1, 2], 0)], 0, 0, 0, 0),
+            fshp(&mut b, 0, &[mesh(&mut g, 3, 2, &[0, 1, 2, 3, 4, 5], 0)], 1, 0, 1, 1),
+            fshp(&mut b, 0, &[mesh(&mut g, 1, 1, &[0, 1], 0)], 0, 0, 2, 0),
+            fshp(&mut b, 0, &[mesh(&mut g, 3, 1, &[0, 1, 2], 0)], 0, 1, 2, 2),
+        ];
+        let shapes = put(&mut b, &shapes.concat());
+        put_u64(&mut b, fmdl + 0x28, shapes);
+        put_u16(&mut b, fmdl + 0x6A, 5);
+        // the GPU region, and the buffer info that says where it starts
+        let gpu = put(&mut b, &g);
+        let info = put(&mut b, &[0u8; 0x10]);
+        put_u64(&mut b, info as usize + 8, gpu);
+        put_u64(&mut b, 0xB0, info);
+        let n = b.len() as u32;
+        put_u32(&mut b, 0x1C, n);
+        b
+    }
+
+    /// A 16 x 16 texture of one colour, `holed`: its first pixel's alpha 0.
+    fn texture(name: &str, rgba: [u8; 4], holed: bool) -> Vec<u8> {
+        let mut px = rgba.repeat(256);
+        if holed {
+            px[3] = 0;
+        }
+        bntx::from_rgba(name, bntx::format::RGBA8_UNORM, [2, 3, 4, 5], &px, 16, 16).unwrap()
+    }
+
+    /// A model read whole from a BFRES 10 made by hand ([`made`]): the level of detail taken, the indices remapped
+    /// from each level's own (and its first vertex), each kind of vertex placement, the shapes left out, and the
+    /// textures (by the `_a0` sampler, read once, at the first mip within the side, the alpha cut, the limit).
+    #[test]
+    fn a_made_model_is_read_whole() {
+        let file = made();
+        let (body, cloth) =
+            (texture("Body_Color", [200, 100, 50, 255], false), texture("Cloth_Alb", [90, 90, 90, 255], true));
+        let limits = Limits { texture_side: 8, ..Limits::default() };
+        let mut asked = Vec::new();
+        let mut tex = |n: &str| {
+            asked.push(n.to_owned());
+            match n {
+                "Body_Color" => Some(body.clone()),
+                "Cloth_Alb" => Some(cloth.clone()),
+                _ => None,
+            }
+        };
+        let r = read(&file, &mut tex, &limits).unwrap();
+        let m = &r.model;
+        assert_eq!(r.lod, 0, "the finest level within the limit");
+        // (the rigid quad's 4 vertices, then the one-bone shape's 6 with its mirrored triangle wound back, then the
+        //  smooth triangle's 3: each shape's own indices remapped to the model's vertices, each vertex once)
+        assert_eq!(m.indices, [0, 1, 2, 2, 1, 3, 4, 5, 6, 7, 9, 8, 10, 11, 12]);
+        assert_eq!(m.vertices.len(), 13);
+        assert_eq!(m.parts.iter().map(|p| (p.first, p.count)).collect::<Vec<_>>(), [(0, 6), (6, 6), (12, 3)]);
+        let at = |i: usize| m.vertices[i].position;
+        // (rigid: in its own bone's space, Root's)
+        assert_eq!((at(0), at(3)), ([0.0, 10.0, 0.0], [1.0, 10.0, 1.0]));
+        assert_eq!(m.vertices[0].normal, [0.0, 1.0, 0.0]);
+        assert_eq!(m.vertices[0].uv, [0.5, 1.0]);
+        // (one bone a vertex: `_i0` names a matrix, the matrix a bone; Mirror's mirrors the normal too)
+        assert_eq!((at(4), at(5)), ([2.0, 10.0, 0.0], [2.0, 11.0, 0.0]));
+        assert_eq!(m.vertices[4].normal, [1.0, 0.0, 0.0]);
+        assert_eq!((at(7), at(8), at(9)), ([-3.0, 10.0, 0.0], [-3.0, 11.0, 0.0], [-3.0, 10.0, 1.0]));
+        assert_eq!(m.vertices[7].normal, [-1.0, 0.0, 0.0]);
+        // (two bones a vertex: already in the model's space, its shape's bone not applied)
+        assert_eq!((at(10), at(12)), ([5.0, 5.0, 5.0], [5.0, 6.0, 5.0]));
+        assert_eq!((m.min, m.max), ([-3.0, 5.0, 0.0], [6.0, 11.0, 5.0]));
+        // (the meshlet shape and the lines left out, the meshlets said)
+        assert_eq!(m.skipped, 2);
+        assert!(r.notes.iter().any(|n| n.contains("1 of its shapes are packed meshlets")), "{:?}", r.notes);
+        // (textures: material 0's by its `_a0` sampler, not its `_Alb` name, read once for both its shapes; each at
+        //  its first mip within 8 pixels; the one with alpha in it cut at a half)
+        assert_eq!(asked, ["Body_Color", "Cloth_Alb"]);
+        assert_eq!(m.textures.iter().map(|t| (t.width, t.height)).collect::<Vec<_>>(), [(8, 8), (8, 8)]);
+        assert_eq!(&m.textures[0].rgba[..4], &[200, 100, 50, 255]);
+        let parts = m.parts.iter().map(|p| (p.texture, p.alpha, p.color)).collect::<Vec<_>>();
+        assert_eq!(
+            parts,
+            [
+                (Some(0), gltf::AlphaMode::Opaque, [1.0; 4]),
+                (Some(1), gltf::AlphaMode::Mask, [1.0; 4]),
+                (Some(0), gltf::AlphaMode::Opaque, [1.0; 4]),
+            ]
+        );
+        assert!(r.notes.iter().all(|n| !n.contains("texture")), "{:?}", r.notes);
+    }
+
+    /// The level of detail: the first whose triangles, all shapes' together (a shape with fewer levels at its last),
+    /// are within the limit; none is an error. A level's first vertex is added to each of its indices.
+    #[test]
+    fn a_made_model_drops_to_a_coarser_level_within_the_limit() {
+        let file = made();
+        let mut none = |_: &str| None;
+        // (5 triangles at the finest; 4 at the next: the quad's one triangle, the one-bone shape's last level, 2)
+        let r = read(&file, &mut none, &Limits { triangles: 4, ..Limits::default() }).unwrap();
+        assert_eq!((r.lod, r.model.triangles()), (1, 4));
+        assert_eq!(&r.model.indices[..3], &[0, 1, 2]);
+        assert_eq!(r.model.vertices[0].position, [1.0, 10.0, 0.0], "its index 0 is vertex 1");
+        assert_eq!(r.model.vertices[2].position, [1.0, 10.0, 1.0]);
+        assert_eq!(r.model.parts[1].first, 3);
+        let e = read(&file, &mut none, &Limits { triangles: 3, ..Limits::default() }).unwrap_err();
+        assert!(e.0.contains("4 triangles even at its coarsest level of detail"), "{e}");
+    }
+
+    /// Textures past the limit, and ones the game has no file of, are left out (their parts grey), each said.
+    #[test]
+    fn a_made_models_textures_past_the_limit_are_left_out() {
+        let file = made();
+        let body = texture("Body_Color", [200, 100, 50, 255], false);
+        let mut asked = Vec::new();
+        let mut tex = |n: &str| {
+            asked.push(n.to_owned());
+            Some(body.clone())
+        };
+        let r = read(&file, &mut tex, &Limits { textures: 1, ..Limits::default() }).unwrap();
+        assert_eq!(asked, ["Body_Color"], "the one past the limit is not read");
+        assert_eq!(r.model.textures.len(), 1);
+        assert_eq!(r.model.textures[0].width, 16, "within 512: its first level");
+        let p = r.model.parts[1];
+        assert_eq!((p.texture, p.alpha, p.color), (None, gltf::AlphaMode::Opaque, [0.7, 0.7, 0.7, 1.0]));
+        assert!(r.notes.iter().any(|n| n == "Cloth_Alb: past 1 textures, left out"), "{:?}", r.notes);
+        let mut none = |_: &str| None;
+        let r = read(&file, &mut none, &Limits::default()).unwrap();
+        assert!(r.model.textures.is_empty() && r.model.parts.iter().all(|p| p.texture.is_none()));
+        for name in ["Body_Color", "Cloth_Alb"] {
+            assert!(r.notes.iter().any(|n| *n == format!("the game has no texture {name}")), "{:?}", r.notes);
+        }
+    }
 
     #[test]
     fn normals_turn_by_the_inverse_transpose_and_a_mirror_is_known() {
