@@ -649,9 +649,9 @@ void TaskEpilogue(EmitContext& ctx) {
                           LoadWord(ctx, PayloadWord(ctx, index)));
             });
         });
-        // (longshot, MeshCountDraws: the census) a task workgroup with meshlets whose first slot lies past the capacity: none run
+        // (longshot, MeshCountDraws: the census) a task workgroup with meshlets past the task workgroups a draw keeps: none run
         If(ctx, ctx.OpLogicalAnd(ctx.U1, ctx.OpLogicalAnd(ctx.U1, lead, ctx.OpINotEqual(ctx.U1, count, ctx.u32_zero_value)),
-                                 ctx.OpUGreaterThanEqual(ctx.U1, first_slot, ctx.Const(MESH_FALLBACK_CAPACITY))),
+                                 ctx.OpLogicalNot(ctx.U1, kept)),
            [&] { WithCensus(ctx, [&](auto add) { add(MESH_CENSUS_TASKS_PAST, ctx.Const(1U)); }); });
         return;
     }
