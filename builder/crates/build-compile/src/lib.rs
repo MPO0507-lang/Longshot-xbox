@@ -1136,6 +1136,8 @@ fn links(
             ]));
             cmd.push(format!("@{}", rsp.display()));
             cmd.extend(rust_link.iter().cloned());
+            // (the game's Rust carries C++, the mods' shader compiler's: the system's libc++ after it, as linux_cxx_runtime)
+            cmd.push("-lc++".into());
             cmd.extend(p.ffmpeg_macos_libs.iter().cloned());
             cmd.extend(host_libs.iter().cloned());
         } else if linux {
@@ -1433,6 +1435,9 @@ fn link_renderer(
             "-map".into(), format!("{}.map", vdll.display()),
             "-dead_strip".into(), "-undefined".into(), "error".into(), "-headerpad_max_install_names".into(),
             "-install_name".into(), "@rpath/longshot_vk.dylib".into(), "-rpath".into(), "@loader_path".into(),
+            // (host/posix/win32_posix.c's weak references, which the renderer's own copy leaves unresolved where the host
+            // has none: Mach-O resolves a weak one at load only when told it may be absent here)
+            "-U".into(), "_game_builder_message_box".into(), "-U".into(), "_hos_log_close".into(),
         ]));
         cmd.push(format!("@{}", vrsp.display()));
         // (the shared LLVM libc++: the host preloads the copy beside the game before Vulkan, so the renderer and that same

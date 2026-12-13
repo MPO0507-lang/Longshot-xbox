@@ -379,3 +379,6 @@ void hos_prof_start(void) {
     else CloseHandle(thread);
 }
 #endif
+
+/* (longshot) An ask to list the guest code again (host/posix/prof.c hos_prof_relist): the Darwin profile writer lists once */
+void hos_prof_relist(void) {}

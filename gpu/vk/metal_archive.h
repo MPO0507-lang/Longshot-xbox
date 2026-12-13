@@ -1,4 +1,5 @@
-// (longshot) macOS: MoltenVK's pipelines kept in Metal binary archives in a folder the caller chooses (RX_VK_METAL_ARCHIVE_DIR),
+// (longshot) macOS: MoltenVK's pipelines kept in Metal binary archives in a folder the caller chooses (RX_VK_METAL_ARCHIVE_DIR;
+// unset, ~/.cache/longshot/metal-archive: folder() below),
 // so that a warm start compiles no pipeline an earlier start compiled. Apart from Vulkan, so that tests/test_metal_archive.py
 // can run it with made-up Metal calls.
 //
@@ -30,7 +31,8 @@
 //   (the precompile's 16 workers on an M4 Max) and those not saved yet hold an estimated 1 GiB at most; past either a pipeline
 //   is compiled without them (counted at the close);
 // - one saver thread, at utility QoS, saves them one at a time, never on a compile's own thread; it waits while a giant compile
-//   is in flight or the game is in play, unless the archives not saved yet hold an estimated 512 MiB or more; the close saves
+//   is in flight (in play too, once the hand-off has closed the run archives: a crash in play would
+//   lose them), unless the archives not saved yet hold an estimated 512 MiB or more; the close saves
 //   the rest;
 // - a save that fails is logged with Metal's reason and tried once more 5 s later; after two failures the archive is let go and
 //   its pipelines are compiled again by the next start;
@@ -41,7 +43,7 @@
 //   to run archives of their own, so that a save Metal refuses with "expecting 'fragment' stage in pipeline no. N" (three
 //   saves of run #21) loses none of the others: if such an archive is let go for that reason, they are compiled without the
 //   archives for the rest of the start.
-// Unset, nothing is loaded, replaced or logged. Every refusal is logged and the start goes on as without the switch.
+// Off (empty, 0, off, false or no), nothing is loaded, replaced or logged. Every refusal is logged and the start goes on as without the switch.
 #pragma once
 
 #include <algorithm>
@@ -54,6 +56,7 @@
 #include <deque>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 #if defined(__APPLE__)
 #include <cerrno>
@@ -137,12 +140,33 @@ inline const char* class_name(Class c) {
 }
 inline unsigned long long mb(uint64_t bytes) { return (unsigned long long)((bytes + (uint64_t{1} << 19)) >> 20); }
 
+// The archives' folder: the switch's; unset, $XDG_CACHE_HOME/longshot/metal-archive (~/.cache/longshot/metal-archive without
+// it, beside the shader store), made here when missing, since without archives every start compiles again what Metal's cache
+// dropped (the Why above: 15 to 40 min a start on an M4 Max). Empty, 0, off, false or no: none (the archives off)
+inline std::string folder(const Calls& c) {
+    if (const char* s = c.env(kSwitch)) {
+        for (const char* off : {"", "0", "off", "false", "no"})
+            if (std::strcmp(s, off) == 0) return {};
+        return s;
+    }
+    std::string base;
+    if (const char* x = c.env("XDG_CACHE_HOME"); x && x[0] == '/') base = x;
+    else if (const char* h = c.env("HOME"); h && h[0] == '/') base = std::string(h) + "/.cache";
+    else return {};
+    for (const char* part : {"", "/longshot", "/longshot/metal-archive"}) {
+        const std::string p = base + part;
+        if (!c.is_dir(p.c_str()) && !c.make_dir(p.c_str())) return {};
+    }
+    return base + "/longshot/metal-archive";
+}
+
 class Archives {
 public:
     // After the device is made, before any pipeline: false (and nothing is replaced) when unset, refused or failing
     bool start(const Calls& c, const Gate& g, void* device, Log log) {
-        const char* dir = c.env(kSwitch);
-        if (!dir || !*dir) return false;   // (unset or empty: nothing is looked at, replaced or logged)
+        const std::string where = folder(c);
+        if (where.empty()) return false;   // (off, or no folder for the default: nothing is looked at, replaced or logged)
+        const char* dir = where.c_str();
         c_ = c, gate_ = g, log_ = log;
         std::string why;
         if (dir[0] != '/' || std::strlen(dir) > kMaxPath) why = "is not an absolute path of at most 1023 bytes";
@@ -186,6 +210,7 @@ public:
             return false;
         }
         archiver_ = c.archiver();
+        kept_live_ = !kept_.empty();   // (nothing to look up without them)
         on_ = true;
         log("vk: Metal binary archives: %zu from earlier starts (%llu MB%s) in %s (%s): MoltenVK's pipelines are looked up there "
             "first, and until the game shows its first frame each one compiled is added to a run archive, saved once at %llu MB "
@@ -204,7 +229,7 @@ public:
         bool asked = true;   // (as MoltenVK asked: off, closed, archives of its own, asked to fail on a miss, or no copy)
         if (on_ && !closed_.load() && !(options & kFailOnMiss) && c_.plain(k, desc)) {
             asked = false;
-            if (!kept_.empty() || may_add()) {
+            if (kept_live_.load() || may_add()) {
                 work = c_.copy(k, desc);
                 pristine = work ? c_.copy(k, desc) : nullptr;
                 asked = !pristine;
@@ -235,7 +260,9 @@ public:
             }
             if (due_.empty()) return false;
             const bool pressed = held_locked() >= kPress;
-            if (!closing && !pressed && (gate_.in_play() || gate_.giants() > 0)) return false;
+            // (in play too: no pipeline is added then, and a start that ends without its close (a crash, device lost)
+            // would lose them all, so its next start compiles them again)
+            if (!closing && !pressed && gate_.giants() > 0) return false;
             const double now = c_.now();
             for (auto it = due_.begin(); it != due_.end(); ++it)
                 if (closing || (*it)->retry_at <= now) {
@@ -346,7 +373,7 @@ private:
     // and the first frame come without a notice); ends at the close, which saves the rest itself
     void saver_loop() {
         for (;;) {
-            if (!may_add()) say_play();
+            if (!may_add()) say_play(), let_go_kept();
             while (!closed_.load() && service()) {
             }
             std::unique_lock<std::mutex> lock(m_);
@@ -361,7 +388,8 @@ private:
     void run(Job& j) {
         std::string why;
         bool done = false;
-        if (!kept_.empty()) {   // 1. an earlier start's archive
+        looking_++;
+        if (kept_live_.load()) {   // 1. an earlier start's archive
             const double t0 = c_.now();
             c_.attach(j.kind, j.work, kept_.data(), kept_.size());
             if (void* p = c_.make(j.kind, j.device, j.work, j.options | kFailOnMiss, &why)) {
@@ -372,6 +400,7 @@ private:
             }
             ns_look_ += ns(since(t0));
         }
+        looking_--;
         int counted = 0;   // (0: an add-path failure, 1: past the bounds, 2: in play)
         if (!done && may_add()) {   // 2. added to a run archive, made from there
             why.clear();
@@ -445,6 +474,20 @@ private:
         log_("vk: Metal binary archives: the game is in play: pipelines are only looked up from now on; %zu run archives (%llu "
              "pipelines, about %llu MB) wait for their save",
              free_.size() + due_.size() + (size_t)busy_, (unsigned long long)n, mb(held_locked()));
+    }
+
+    // In play, the earlier starts' archives let go: Metal holds what it read of them in the process's memory (run #6: 42 GB at
+    // the first frame with 88 of them, 6 GB on disk, against 11 GB with none), which in play pushed the Mac into swap and the
+    // GPU to device lost. In play a pipeline not made yet is compiled as without the switch, as one past the archives was
+    void let_go_kept() {
+        if (!gate_.in_play() || !kept_live_.exchange(false)) return;
+        while (looking_.load() > 0) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        const size_t n = kept_.size();
+        for (void* a : kept_) c_.release(a);
+        kept_.clear();
+        if (n) log_("vk: Metal binary archives: the game is in play: the %zu archives of earlier starts let go (%llu MB on disk), "
+                    "their memory with them; pipelines not made yet are compiled as without them",
+                    n, mb(kept_bytes_));
     }
 
     // The add path given up when it keeps failing before it ever worked: each failure there costs a compile of its own
@@ -579,7 +622,9 @@ private:
     Log log_ = nullptr;
     bool on_ = false;
     std::string dir_, run_, archiver_;
-    std::vector<void*> kept_;   // (earlier starts' archives: only looked up, for the whole process)
+    std::vector<void*> kept_;   // (earlier starts' archives: only looked up, until the game is in play: let_go_kept)
+    std::atomic<bool> kept_live_{false};
+    std::atomic<int> looking_{0};   // (jobs looking up kept_ now: let_go_kept waits for none)
     uint64_t kept_bytes_ = 0;
     int unused_ = 0;
     std::mutex m_;               // (the run archives' lists and counts)
@@ -905,8 +950,9 @@ constexpr const char* kCoreFoundation = "/System/Library/Frameworks/CoreFoundati
 
 // After the device is made, before any pipeline (vk_main.cpp): the switch read, the archives loaded, the calls replaced
 inline bool begin(Archives& archives, Log log, const Gate& gate) {
-    const char* dir = std::getenv(kSwitch);
-    if (!dir || !*dir) return false;
+    const std::string where = folder(mac::calls());
+    if (where.empty()) return false;
+    const char* dir = where.c_str();
     void* objc = dlopen(kObjc, RTLD_NOW | RTLD_LOCAL);
     void* metal = dlopen(kMetal, RTLD_NOW | RTLD_LOCAL);   // (never closed: Metal and libobjc stay loaded for MoltenVK)
     void* cf = dlopen(kCoreFoundation, RTLD_NOW | RTLD_LOCAL);

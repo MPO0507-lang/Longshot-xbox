@@ -6,6 +6,10 @@
 #include "effect_lexer.hpp"
 #include <cassert>
 #include <charconv> // std::from_chars
+#if defined(__APPLE__)
+#include <string>
+#include <xlocale.h> // strtof_l, newlocale
+#endif
 #include <string_view>
 #include <unordered_map> // Used for static lookup tables
 
@@ -1211,6 +1215,10 @@ void reshadefx::lexer::parse_numeric_literal(token &tok) const
 				e *= *d;
 
 		tok.literal_as_float = exponent_negative ? mantissa / static_cast<float>(e) : mantissa * static_cast<float>(e);
+#elif defined(__APPLE__)
+		// (macOS's libc++ has the floating-point std::from_chars only from macOS 26: strtof_l in the C locale)
+		static const locale_t c_locale = newlocale(LC_ALL_MASK, "C", nullptr);
+		tok.literal_as_float = strtof_l(std::string(begin, end).c_str(), nullptr, c_locale);
 #else
 		std::from_chars(begin, end, tok.literal_as_float);
 #endif

@@ -333,7 +333,19 @@ impl Block {
         use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
         // SAFETY: plain calls; the descriptor is owned below, the mapping unmapped in Drop.
         unsafe {
+            #[cfg(not(target_os = "macos"))]
             let fd = libc::memfd_create(c"longshot-crash".as_ptr(), libc::MFD_CLOEXEC);
+            // (macOS: no memfd. A shared memory object unlinked at once is the same anonymous file)
+            #[cfg(target_os = "macos")]
+            let fd = {
+                let name = std::ffi::CString::new(format!("/longshot-crash-{}", std::process::id())).unwrap_or_default();
+                let fd = libc::shm_open(name.as_ptr(), libc::O_RDWR | libc::O_CREAT | libc::O_EXCL, 0o600 as libc::c_uint);
+                if fd >= 0 {
+                    libc::shm_unlink(name.as_ptr());
+                    libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+                }
+                fd
+            };
             if fd < 0 {
                 return Err(std::io::Error::last_os_error());
             }

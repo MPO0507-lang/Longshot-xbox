@@ -73,7 +73,6 @@ const char *hos_version(void);   /* (host/version.c: the one file builder/crates
 #include "posix/darwin_mem.h"
 #include "posix/darwin_process.h"
 #include <dlfcn.h>
-#include "hos_relaunch.h"
 #include <sys/sysctl.h>
 extern char **environ;
 #endif
@@ -169,6 +168,7 @@ static void *reserve_large(SIZE_T size) {
 
 #if !defined(_WIN32) && !defined(A64_MEM_ZERO)
 extern int hos_guest_memfd;   /* (below) */
+static int startup_stderr = -1;   /* (keep startup warnings visible if stderr becomes longshot_log.txt) */
 #endif
 /* The guest window lives at the constant A64_HOST_BASE (rt/a64.h), so lifted code never loads its base. */
 static int reserve_guest(void) {
@@ -1077,6 +1077,12 @@ static DWORD WINAPI game_thread(void *p) {
 static void driver_cache_room(void) {
     setenv("__GL_SHADER_DISK_CACHE_SIZE", "10737418240", 0);   /* (10 GiB, bytes) */
     setenv("MESA_SHADER_CACHE_MAX_SIZE", "10G", 0);
+#if defined(__APPLE__)
+    /* (MoltenVK's Metal device with shouldMaximizeConcurrentCompilation: without it Metal runs 2 compiler services and a start's
+       MSL-to-library compiles, nearly all of a warm start's precompile (gpu/vk/metal_archive.h), left 46% of an M4 Max idle;
+       with it 12, and the precompile took 153 s, not 476. MoltenVK reads its settings once, when it is loaded; 0 keeps it off) */
+    setenv("MVK_CONFIG_SHOULD_MAXIMIZE_CONCURRENT_COMPILATION", "1", 0);
+#endif
 }
 #include <errno.h>
 #include <sys/stat.h>
@@ -1167,10 +1173,6 @@ int main(int argc, char **argv) {
         const int code = game_start_args(argc, argv);
         if (code >= 0) return code;
     }
-#if defined(__APPLE__)
-    const int saved = hos_relaunch_keep_startup(argc, argv, environ);
-    if (saved) fprintf(stderr, "restart: cannot retain the initial command/environment (%s); restart will be unavailable\n", strerror(saved));
-#endif
     hos_options_choose();   /* (host/options_path.c) */
 #if defined(__APPLE__)
     {   /* (the packaged Vulkan driver, KosmicKrisp or MoltenVK, set in the environment before any thread reads it) */

@@ -50,6 +50,32 @@ pub struct ChildEnd {
     write: std::os::windows::io::OwnedHandle,
 }
 
+/// (longshot, macOS) A message-preserving socket pair into `sv`, close-on-exec: SOCK_SEQPACKET with SOCK_CLOEXEC where
+/// the system has them; on macOS, which has neither for AF_UNIX, a datagram pair with its buffers raised so a frame of
+/// RECV_CAP fits, close-on-exec set after. 0 or -1 as socketpair.
+#[cfg(unix)]
+#[allow(unsafe_code)]
+pub fn message_socketpair(sv: &mut [libc::c_int; 2]) -> libc::c_int {
+    #[cfg(not(target_os = "macos"))]
+    // SAFETY: a plain call writing two descriptors into `sv`.
+    return unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC, 0, sv.as_mut_ptr()) };
+    #[cfg(target_os = "macos")]
+    // SAFETY: plain calls on the two descriptors just made.
+    unsafe {
+        if libc::socketpair(libc::AF_UNIX, libc::SOCK_DGRAM, 0, sv.as_mut_ptr()) != 0 {
+            return -1;
+        }
+        let size: libc::c_int = 4 << 20;
+        for &fd in sv.iter() {
+            libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+            for opt in [libc::SO_SNDBUF, libc::SO_RCVBUF] {
+                libc::setsockopt(fd, libc::SOL_SOCKET, opt, (&raw const size).cast(), std::mem::size_of_val(&size) as _);
+            }
+        }
+        0
+    }
+}
+
 /// A new pair.
 #[cfg(unix)]
 #[allow(unsafe_code)]
@@ -57,7 +83,7 @@ pub fn open() -> std::io::Result<(ServerEnd, ChildEnd)> {
     use std::os::fd::{FromRawFd, OwnedFd};
     let mut sv = [-1; 2];
     // SAFETY: a plain call writing two descriptors into `sv`, each owned below once it succeeded.
-    if unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC, 0, sv.as_mut_ptr()) } != 0 {
+    if message_socketpair(&mut sv) != 0 {
         return Err(std::io::Error::last_os_error());
     }
     // SAFETY: both descriptors are new and owned by nothing else.
@@ -350,7 +376,10 @@ pub fn recv_with_fd(sock: std::os::fd::BorrowedFd<'_>, buf: &mut [u8]) -> std::i
     m.msg_controllen = std::mem::size_of_val(&ctl) as _;
     let n = loop {
         // SAFETY: as above.
+        #[cfg(not(target_os = "macos"))]
         let n = unsafe { libc::recvmsg(sock.as_raw_fd(), &raw mut m, libc::MSG_CMSG_CLOEXEC) };
+        #[cfg(target_os = "macos")]   // (no MSG_CMSG_CLOEXEC: close-on-exec set on each fd received, below)
+        let n = unsafe { libc::recvmsg(sock.as_raw_fd(), &raw mut m, 0) };
         if n >= 0 {
             break n as usize;
         }
@@ -370,7 +399,10 @@ pub fn recv_with_fd(sock: std::os::fd::BorrowedFd<'_>, buf: &mut [u8]) -> std::i
                 let bytes = (*c).cmsg_len as usize - libc::CMSG_LEN(0) as usize;
                 let data = libc::CMSG_DATA(c).cast::<libc::c_int>();
                 for i in 0..bytes / std::mem::size_of::<libc::c_int>() {
-                    fds.push(OwnedFd::from_raw_fd(std::ptr::read_unaligned(data.add(i))));
+                    let fd = std::ptr::read_unaligned(data.add(i));
+                    #[cfg(target_os = "macos")]
+                    libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+                    fds.push(OwnedFd::from_raw_fd(fd));
                 }
             } else {
                 other = true;

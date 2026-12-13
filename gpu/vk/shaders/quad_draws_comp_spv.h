@@ -1,3 +1,4 @@
+// quad_draws.comp sha256 5e77af251416684c532702d64786ef17796b65d9e4e6d5bbe39edd30412f5328 (gen-shaders builtin: glslangValidator -V --target-env vulkan1.3 --vn QUAD_DRAWS_COMP_SPV)
 	// 1116.6.0
 	 #pragma once
 const uint32_t QUAD_DRAWS_COMP_SPV[] = {

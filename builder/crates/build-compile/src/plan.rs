@@ -356,11 +356,11 @@ pub fn plan(i: &Inputs) -> Result<Plan> {
                 Ok((c, libs)) => {
                     p.ffmpeg_macos_libs = libs;
                     p.notes.push(format!("FFmpeg: {}", c.join(" ")));
-                    plan_host(i, &mut p, &host, &posix, &tracy_flags, &c, &dirs)?;
+                    plan_host(i, &mut p, &host, &posix, &tracy_flags, &c)?;
                 }
                 Err(missing) => {
                     if matches!(o.mode, Mode::ThirdPartySet(_)) {
-                        plan_host(i, &mut p, &host, &posix, &tracy_flags, &[], &dirs)?;
+                        plan_host(i, &mut p, &host, &posix, &tracy_flags, &[])?;
                     } else {
                         return Err(Error::player("ffmpeg_missing", missing.join(" ")));
                     }
@@ -852,6 +852,11 @@ fn plan_renderer(i: &Inputs, p: &mut Plan, tracy_flags: &[String]) -> Result<()>
     if tc.windows {
         fx_vendor.extend(s(&["-include", "share.h"]));
     }
+    // (macOS: libc++'s floating from_chars is macOS 26's; the lexer's float literals read with strtof instead)
+    let fx_darwin = bridge.join("fx_from_chars_darwin.h");
+    if tc.macos {
+        fx_vendor.extend([String::from("-include"), fx_darwin.to_string_lossy().into_owned()]);
+    }
     for name in ["codegen_spirv", "expression", "lexer", "parser_exp", "parser_stmt", "preprocessor", "symbol_table"] {
         let (src, kind, tp) = if name == "preprocessor" {
             (l.made.join("reshade_preprocessor.cpp"), Kind::Generated, false)
@@ -868,6 +873,9 @@ fn plan_renderer(i: &Inputs, p: &mut Plan, tracy_flags: &[String]) -> Result<()>
         let mut f = [vf.clone(), pgo_flags.clone(), fx_inc.to_vec()].concat();
         if name == "texture" {
             f.push(inc(&l.r("third_party/stb_image")));
+        }
+        if tc.macos && name == "runtime" {
+            f.extend([String::from("-include"), fx_darwin.to_string_lossy().into_owned()]);
         }
         let src = bridge.join(format!("fx_{name}.cpp"));
         let mut u = vu(file_name(&src), Kind::Tree, cxx, src, format!("vk_reshade_fx_{name}.o"), f, false);

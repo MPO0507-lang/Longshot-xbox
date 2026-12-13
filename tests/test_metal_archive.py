@@ -3,7 +3,7 @@
 
 The real metal_archive.h runs against made-up Metal calls, a made-up folder and a made-up renderer (giant compiles in flight,
 the game in play), on any OS. Checked:
-- unset or empty: nothing is looked at, replaced or logged; a relative or too long path, a missing folder, a nameless machine,
+- off (empty, 0, off, false, no; unset without HOME): nothing is looked at, replaced or logged; a relative or too long path, a missing folder, a nameless machine,
   a folder that cannot be made and calls that cannot be replaced are each logged once as NOT applied, with nothing kept;
 - a first start adds every pipeline to a run archive (one compile each), hands it to MoltenVK's handler exactly once and saves
   the archive at the close; the next start finds every one in the saved archive and compiles none;
@@ -567,8 +567,8 @@ static void refused(const char* what, const char* reason) {
 int main() {
     std::setvbuf(stdout, nullptr, _IONBF, 0);   // (every line out, even if a check crashes)
     const uint64_t full = ma::kRunBytes / ma::kGuess;   // (pipelines a run archive takes before a save measured them: 1024)
-    // unset and empty: nothing at all
-    for (const char* value : {(const char*)nullptr, ""}) {
+    // off (and unset with no HOME for the default folder): nothing at all
+    for (const char* value : {(const char*)nullptr, "", "0", "off", "false", "no"}) {
         reset_world();
         if (value) env[ma::kSwitch] = value; else env.erase(ma::kSwitch);
         ma::Archives a;
@@ -577,6 +577,21 @@ int main() {
                "unset/empty: nothing is looked at, replaced, started or logged");
         a.close();
         expect(logs.empty(), "unset/empty: the close logs nothing");
+    }
+
+    // unset: the default folder under HOME (or XDG_CACHE_HOME), made when missing
+    for (const char* xdg : {(const char*)nullptr, "/x/cache"}) {
+        reset_world();
+        env.erase(ma::kSwitch);
+        env["HOME"] = "/home/u";
+        if (xdg) env["XDG_CACHE_HOME"] = xdg;
+        const std::string want = std::string(xdg ? xdg : "/home/u/.cache") + "/longshot/metal-archive";
+        ma::Archives a;
+        expect(begin(a) && a.on(), "unset: on in the default folder");
+        expect(dirs.count(want) == 1 && dirs.count(want + "/25G241-Fake_GPU") == 1, "unset: the default folder is made");
+        expect(logged("in " + want + "/25G241-Fake_GPU (RX_VK_METAL_ARCHIVE_DIR)") == 1, "unset: the start line names it");
+        a.close();
+        join_jobs();
     }
 
     // refusals
@@ -927,9 +942,12 @@ int main() {
         expect(logged("vk: Metal binary archives: the game is in play: pipelines are only looked up from now on; 1 run archives (5 "
                       "pipelines, about 0 MB) wait for their save") == 1,
                "4: the first frame is said once");
-        expect(!a.service() && saves == 1, "4: in play the open archive waits for the close");
+        giants_now = 1;
+        expect(!a.service() && saves == 1, "4: in play the open archive waits while a giant compiles");
+        giants_now = 0;
+        expect(a.service() && saves == 2 && saves_in_job == 0, "4: in play it is saved then, not left for the close");
         a.close();
-        expect(saves == 2 && saves_in_job == 0, "4: the close saves it");
+        expect(saves == 2, "4: the close has nothing left to save");
         expect(logged("3 in play with nothing to look up") == 1, "4: counted");
         each_once(hs, 1, "4"), each_once(open, 5000, "4"), each_once(miss, 6000, "4");
         balanced("4: in play");

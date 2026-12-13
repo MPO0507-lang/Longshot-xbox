@@ -354,7 +354,7 @@ mod os {
             m.msg_iovlen = 1;
             m.msg_control = ctl.as_mut_ptr().cast();
             m.msg_controllen = std::mem::size_of_val(&ctl) as _;
-            let n = libc::recvmsg(raw, &raw mut m, libc::MSG_CMSG_CLOEXEC | libc::MSG_DONTWAIT);
+            let n = libc::recvmsg(raw, &raw mut m, crate::builder_link::CMSG_CLOEXEC | libc::MSG_DONTWAIT);
             let mut fds = 0;
             let mut c = libc::CMSG_FIRSTHDR(&raw const m);
             while !c.is_null() {
@@ -363,6 +363,8 @@ mod os {
                     let k = ((*c).cmsg_len as usize - libc::CMSG_LEN(0) as usize) / std::mem::size_of::<libc::c_int>();
                     for i in 0..k {
                         let fd = std::ptr::read_unaligned(data.add(i));
+                        #[cfg(target_os = "macos")]
+                        libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
                         match keep.as_deref_mut() {
                             Some(slot) if fds == 0 => *slot = fd,
                             _ => {

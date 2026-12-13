@@ -1,3 +1,4 @@
+// count_draws.comp sha256 106b7ef7e9a81b8d44edfd4a2a29a982b5008d321d2c9c8a6e6b97c3eea7d3c1 (gen-shaders builtin: glslangValidator -V --target-env vulkan1.3 --vn COUNT_DRAWS_COMP_SPV)
 	// 1116.6.0
 	 #pragma once
 const uint32_t COUNT_DRAWS_COMP_SPV[] = {

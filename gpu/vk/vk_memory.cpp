@@ -475,15 +475,21 @@ bool darwin_import_view(uint64_t lo, uint64_t hi, Pool& p, std::shared_ptr<Darwi
     eb.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
     VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     bi.pNext = &eb, bi.size = hi - lo, bi.usage = kUsage;
-    VkBuffer buffer = VK_NULL_HANDLE;
-    import_step = "vkCreateBuffer";
-    import_result = vkCreateBuffer(dev.device, &bi, nullptr, &buffer);
-    if (import_result != VK_SUCCESS) return false;
+    // (the buffer's requirements asked without the buffer, and its memory made first: the buffer is made and bound together
+    // below. MoltenVK names every buffer with a device address in every command buffer from the moment it is made; one made
+    // here and bound 2 ms later, after the memory's allocation, was named unbound ("resource should not be nil", Metal's
+    // debug layer): the device lost entering the scene, "Invalid Resource")
+    VkDeviceBufferMemoryRequirements dq{VK_STRUCTURE_TYPE_DEVICE_BUFFER_MEMORY_REQUIREMENTS};
+    dq.pCreateInfo = &bi;
+    VkMemoryRequirements2 req2{VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2};
+    if (!vkGetDeviceBufferMemoryRequirements) {
+        import_step = "vkGetDeviceBufferMemoryRequirements", import_result = VK_ERROR_FEATURE_NOT_PRESENT;
+        return false;
+    }
+    vkGetDeviceBufferMemoryRequirements(dev.device, &dq, &req2);
+    const VkMemoryRequirements req = req2.memoryRequirements;
     DarwinImportView view;
-    view.buffer = buffer;
     view.backing = b;
-    VkMemoryRequirements req{};
-    vkGetBufferMemoryRequirements(dev.device, buffer, &req);
     if (extend_unallocated && !b->memory && req.size > b->hi - lo) {
         darwin_import::Range full;
         if (req.size > UINT64_MAX - lo || !darwin_import::rounded(b->lo, lo + req.size, align, host->guest_size(), full)) {
@@ -502,8 +508,21 @@ bool darwin_import_view(uint64_t lo, uint64_t hi, Pool& p, std::shared_ptr<Darwi
         return false;
     }
     if (!b->memory && !darwin_allocate_backing(*b, req.memoryTypeBits)) return false;
-    import_step = "vkBindBufferMemory";
-    import_result = vkBindBufferMemory(dev.device, buffer, b->memory, offset);
+    VkBuffer buffer = VK_NULL_HANDLE;
+    {   // (the queue's lock, so that no submission is made between the two: taken by trying, never waiting on the recorder,
+        // and for 50 ms at most (a caller holding it already goes on without it, as before)
+        const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(50);
+        bool locked = dev.present_mu.try_lock();
+        while (!locked && std::chrono::steady_clock::now() < until) std::this_thread::yield(), locked = dev.present_mu.try_lock();
+        import_step = "vkCreateBuffer";
+        import_result = vkCreateBuffer(dev.device, &bi, nullptr, &buffer);
+        if (import_result == VK_SUCCESS) {
+            import_step = "vkBindBufferMemory";
+            import_result = vkBindBufferMemory(dev.device, buffer, b->memory, offset);
+        }
+        if (locked) dev.present_mu.unlock();
+    }
+    if (buffer) view.buffer = buffer;   // (destroyed with the view on a failure from here)
     if (import_result != VK_SUCCESS) return false;
     VkBufferDeviceAddressInfo da{VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO};
     da.buffer = buffer;
@@ -752,6 +771,11 @@ bool import_pool(uint64_t lo, uint64_t hi, Pool& p) {
         import_remember_failure(lo, hi);
         return false;
     }
+#if defined(__APPLE__)
+    const bool ok = darwin_import_pool(lo, hi, p);
+    if (!ok && import_result != VK_NOT_READY) import_remember_failure(lo, hi);
+    return ok;
+#else
     p.lo = lo;
     p.hi = hi;
     uint8_t* ptr = host->guest_base() + lo;
@@ -858,6 +882,7 @@ bool import_pool(uint64_t lo, uint64_t hi, Pool& p) {
              (unsigned long long)p.address, (unsigned long long)(p.address + (hi - lo)));
     t4 = clk::now();
     return true;
+#endif
 }
 
 } // namespace
@@ -1821,6 +1846,14 @@ bool destroy_buffer_later(VkBuffer buffer, VmaAllocation alloc, uint64_t arena_b
                             cap_gone_cv.wait(lk, [] { return !cap_gone.empty(); });
                             batch.swap(cap_gone);
                         }
+#if defined(__APPLE__)
+                        // (longshot, the Mac: MoltenVK makes every live buffer with a device address resident in every
+                        // command buffer, so a capture buffer destroyed while any submission made in its life still runs
+                        // takes its MTLBuffer away under it: "Invalid Resource", the device lost entering the scene. The
+                        // batch goes with the queue idle and its lock held, so nothing is submitted meanwhile)
+                        std::unique_lock qlk(dev.present_mu);
+                        vkQueueWaitIdle(dev.queue);
+#endif
                         for (auto it = batch.begin(); it != batch.end(); ++it) {
                             if (cap_shutting_down.load()) break;
                             destroy_buffer(it->buffer, it->alloc);
@@ -6867,6 +6900,9 @@ extern std::deque<std::map<uint64_t, Pool>::node_type> evicted_pools;   // (impo
 int memory_guest_imported(uint64_t lo, uint64_t hi) {
     if (hi <= lo) return 0;
     std::lock_guard lk(pools_mu);
+#if defined(__APPLE__)
+    return darwin_guest_imported(lo, hi);
+#else
     auto it = imported.lower_bound(hi);   // (pools by lo: those starting below hi, the last ones checked first)
     while (it != imported.begin()) {
         --it;
@@ -6891,6 +6927,7 @@ int memory_guest_imported(uint64_t lo, uint64_t hi) {
     for (const auto& [start, p] : bg_ready)
         if (start < hi && lo < p.hi) return 1;
     return 0;
+#endif
 }
 
 bool mirror_make(Pool& pool);   // (below)

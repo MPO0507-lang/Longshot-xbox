@@ -913,8 +913,7 @@ fn net_channel(shared: &Arc<Shared>, id: u64) -> Result<(), OpError> {
         let mut sv = [-1i32; 2];
         // SAFETY: socketpair writes two new descriptors, owned below.
         #[allow(unsafe_code)]
-        let r =
-            unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC, 0, sv.as_mut_ptr()) };
+        let r = build_core::channel::message_socketpair(&mut sv);
         if r != 0 {
             return Err(failed(std::io::Error::last_os_error().to_string()));
         }

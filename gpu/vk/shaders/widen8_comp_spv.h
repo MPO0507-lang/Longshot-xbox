@@ -1,3 +1,4 @@
+// widen8.comp sha256 132c00df21d9c72d1673106fcaea9ffe2b51bf06d22e1e04cab13597c20ed49c (gen-shaders builtin: glslangValidator -V --target-env vulkan1.3 --vn WIDEN8_COMP_SPV)
 	// 1116.6.0
 	 #pragma once
 const uint32_t WIDEN8_COMP_SPV[] = {

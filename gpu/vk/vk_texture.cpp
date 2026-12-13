@@ -47,7 +47,6 @@
 #endif
 #include "null_dummies.h"    // (TexelDesc: the null descriptors' stand-ins; with texel_codec.h, the texel views' plans)
 #include "span_segments.h"   // (texel_pieces: a texel view cut at a segmented domain's cuts)
-#include "vk_menu.h"
 #include "settings/options.h"
 #include "vk_draw.h"
 #include "vk_programs.h"
@@ -208,6 +207,9 @@ VkFormat view_format_of(VkFormat image, bool astc_decoded, bool bc, int view_nvn
             f = srgb ? VK_FORMAT_BC3_SRGB_BLOCK : VK_FORMAT_BC3_UNORM_BLOCK;
     }
     if (use == ViewUse::Storage) f = force_format != VK_FORMAT_UNDEFINED ? force_format : storage_view_format(f);
+    // (the generic RGB9E5 stand-in's input on Apple, vk_draw.cpp: the shared image's own R11G11B10, as its draws wrote it.
+    // Only that one: the other forced sampled views keep their view's format)
+    if (use == ViewUse::Sample && force_format == VK_FORMAT_B10G11R11_UFLOAT_PACK32 && image == force_format) f = force_format;
     if (use == ViewUse::Attachment && (is_astc(f) || is_bc(f))) return VK_FORMAT_UNDEFINED;
     return f;
 }

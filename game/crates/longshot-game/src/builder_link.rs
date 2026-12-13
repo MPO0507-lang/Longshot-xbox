@@ -602,7 +602,7 @@ impl Read for PassReader {
             m.msg_iovlen = 1;
             m.msg_control = ctl.as_mut_ptr().cast();
             m.msg_controllen = std::mem::size_of_val(&ctl) as _;
-            let n = libc::recvmsg(self.0.as_raw_fd(), &raw mut m, libc::MSG_CMSG_CLOEXEC);
+            let n = libc::recvmsg(self.0.as_raw_fd(), &raw mut m, CMSG_CLOEXEC);
             if n < 0 {
                 return Err(std::io::Error::last_os_error());
             }
@@ -612,7 +612,10 @@ impl Read for PassReader {
                     let data = libc::CMSG_DATA(c).cast::<libc::c_int>();
                     let k = ((*c).cmsg_len as usize - libc::CMSG_LEN(0) as usize) / std::mem::size_of::<libc::c_int>();
                     for i in 0..k {
-                        let fd = OwnedFd::from_raw_fd(std::ptr::read_unaligned(data.add(i)));
+                        let raw_fd = std::ptr::read_unaligned(data.add(i));
+                        #[cfg(target_os = "macos")]
+                        libc::fcntl(raw_fd, libc::F_SETFD, libc::FD_CLOEXEC);
+                        let fd = OwnedFd::from_raw_fd(raw_fd);
                         let mut q = PASSED_FDS.lock().unwrap_or_else(PoisonError::into_inner);
                         if q.len() < 8 {
                             q.push_back(fd);
@@ -1117,6 +1120,12 @@ pub unsafe extern "C" fn game_builder_bug_report(
     }
 }
 
+/// recvmsg's flag for close-on-exec descriptors: MSG_CMSG_CLOEXEC; macOS has none (each fd received is set after).
+#[cfg(all(unix, not(target_os = "macos")))]
+pub(crate) const CMSG_CLOEXEC: libc::c_int = libc::MSG_CMSG_CLOEXEC;
+#[cfg(target_os = "macos")]
+pub(crate) const CMSG_CLOEXEC: libc::c_int = 0;
+
 /// The download's bytes in a file of the game's own: Linux a memory file; Windows a temporary file that goes when its
 /// last handle closes (the builder's copy included).
 #[cfg(unix)]
@@ -1124,7 +1133,19 @@ pub unsafe extern "C" fn game_builder_bug_report(
 fn download_file(bytes: &[u8]) -> Option<std::fs::File> {
     use std::os::fd::FromRawFd;
     // SAFETY: a plain call with a NUL-terminated name; the descriptor is owned by the File below.
+    #[cfg(not(target_os = "macos"))]
     let fd = unsafe { libc::memfd_create(c"longshot-download".as_ptr(), libc::MFD_CLOEXEC) };
+    // (macOS: no memfd; a shared memory object unlinked at once is the same anonymous file)
+    #[cfg(target_os = "macos")]
+    let fd = unsafe {
+        let name = std::ffi::CString::new(format!("/longshot-download-{}", std::process::id())).unwrap_or_default();
+        let fd = libc::shm_open(name.as_ptr(), libc::O_RDWR | libc::O_CREAT | libc::O_EXCL, 0o600 as libc::c_uint);
+        if fd >= 0 {
+            libc::shm_unlink(name.as_ptr());
+            libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+        }
+        fd
+    };
     if fd < 0 {
         return None;
     }
